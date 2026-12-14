@@ -24506,14 +24506,14 @@ async function main() {
         sources: {
           surface: () => landblockObjects.surfaceCellRegistry,
           indoorView: () => sceneManager.indoorView,
-          indoorClip: (cam) => floodIndoorClips(sceneManager.indoorView, cam, acgl2IndoorClips),
+          indoorClip: () => floodIndoorClips(sceneManager.indoorView, sceneManager.camera, acgl2IndoorClips),
           dungeon: {
             active: () => playerInDungeon && !!activeDungeonGroup,
             cells: () => dungeonRenderer.cellGroups,
-            drawnCells: (cam) => dungeonCellFlood.drawnCells(cam),
+            drawnCells: () => dungeonCellFlood.drawnCells(sceneManager.camera),
           },
           // An indoor view draws the landscape only while its backdrop test says so (retail: an outside portal in view); outdoors, as three does.
-          landscape: (cam) => (sceneManager.indoorView ? backdropVisible(cam, sceneManager.indoorView) : landblockObjects.landscapeVisible),
+          landscape: () => (sceneManager.indoorView ? backdropVisible(sceneManager.camera, sceneManager.indoorView) : landblockObjects.landscapeVisible),
         },
         // The retail viewer light (SmartBox::set_viewer): three's scene light, read as it stands this frame (visible by the player's cell, intensity / range as the slider set them).
         viewerLight: (out) => viewerLightToAcgl2(viewerLight, out),
