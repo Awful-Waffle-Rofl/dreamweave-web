@@ -1,0 +1,52 @@
+/**
+ * Registry check: no perf ablation may name a `__ac.gfxDebug` switch that nothing registers. An ablation whose switch is gone throws on the
+ * live page (the page answers `false` to an unknown name), so a feature deleted from the gfx pipeline must take its ablation with it.
+ * The names are read out of each ablation's page-side source (apply, revert, control), and each must be accepted by `gfxDebug.set` on a real
+ * install of the shipped features (GFX_FEATURES) plus the switches install.ts registers itself.
+ */
+import { describe, expect, it } from 'vitest';
+import * as THREE from 'three';
+import { ABLATIONS } from '../tools/lib/ablations.ts';
+import { GFX_DEBUG_TOOLS, GFX_FEATURES, installEnhancedGraphics, type GfxDebugTools } from '../packages/renderer/src/dreamweave/gfx/install.js';
+import { NO_EFFECTS, type GfxController, type GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
+
+/** `g.set('name'` / `gfxDebug.set('name'` call sites, and `['name', 'someFlag']` switch pairs handed to a helper. */
+function switchNames(src: string): string[] {
+  const out = new Set<string>();
+  for (const m of src.matchAll(/\bset\(\s*['"]([A-Za-z][A-Za-z0-9]*)['"]/g)) out.add(m[1]);
+  for (const m of src.matchAll(/\[\s*\[\s*['"]([A-Za-z][A-Za-z0-9]*)['"]\s*,\s*['"][A-Za-z0-9]*Enabled['"]/g)) out.add(m[1]);
+  return [...out];
+}
+
+function install(): { dbg: GfxDebugTools; uninstall: () => void } {
+  const state: GfxState = { chosen: 'classic', active: 'classic', effects: NO_EFFECTS, chosenEffects: NO_EFFECTS };
+  const controller: GfxController = {
+    get: () => state, subscribe: () => () => {}, setPreset: () => {}, setEffects: () => {}, shed: () => false, restore: () => false,
+  };
+  const bag: Record<string, unknown> = {};
+  const inst = installEnhancedGraphics({
+    sceneManager: { scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), frameHook: null, frameShed: null },
+    controller, setShaderExtension: () => {}, debugBag: bag, features: GFX_FEATURES,
+  });
+  return { dbg: bag[GFX_DEBUG_TOOLS] as GfxDebugTools, uninstall: () => inst.uninstall() };
+}
+
+describe('ablations name only gfxDebug switches that are registered', () => {
+  it('the name extractor finds the call forms the catalog uses (so an empty scan cannot pass vacuously)', () => {
+    expect(switchNames(`g.set('shadowIndoorSkip', false)`)).toEqual(['shadowIndoorSkip']);
+    expect(switchNames(`const sw = [['fooLights', 'fooEnabled']]`)).toEqual(['fooLights']);
+    const all = ABLATIONS.flatMap((a) => switchNames(`${a.apply}\n${a.revert}\n${a.control.observe}`));
+    expect(all).toContain('shadowIndoorSkip');
+  });
+
+  it('every switch an ablation sets is accepted by gfxDebug.set on the shipped feature set', () => {
+    const { dbg, uninstall } = install();
+    try {
+      const unknown: string[] = [];
+      for (const a of ABLATIONS) {
+        for (const n of switchNames(`${a.apply}\n${a.revert}\n${a.control.observe}`)) if (!dbg.set(n, true)) unknown.push(`${a.name}: ${n}`);
+      }
+      expect(unknown).toEqual([]);
+    } finally { uninstall(); }
+  });
+});

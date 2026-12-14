@@ -13,7 +13,7 @@
  * leaves `active` false and the root visible to three, which draws its own ring exactly as before.
  *
  * Differences from three's draw (README "Horizon ring"): acgl2's lighting is the landscape sum only (no hemisphere tint, HDR ceiling or light set, none of
- * which acgl2's terrain takes either), and the fog is the haze colour from the same sky probe cube the three programs sample.
+ * which acgl2's terrain takes either), and the fog is the plain fog colour (the haze colour tint and its sky probe are dropped, docs/acgl2-dropped-enhanced.md section 14).
  */
 import type * as THREE from 'three';
 
@@ -29,8 +29,6 @@ export interface HorizonRingTarget {
 export interface HorizonSource {
   /** The ring's root Object3D (`HORIZON_ROOT_NAME`), or null before the installer made it. */
   root(): THREE.Object3D | null;
-  /** The GL texture three holds for a three texture (its `__webglTexture`), or null while none exists yet. */
-  glTexture(tex: THREE.Texture): WebGLTexture | null;
 }
 
 interface Entry { mesh: THREE.Mesh; key: number; geo: THREE.BufferGeometry | null; seen: number }

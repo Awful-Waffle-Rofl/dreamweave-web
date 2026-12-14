@@ -121,7 +121,7 @@ try {
   const fail = core.health.ok ? core.finishPrograms() : core.health.reason;
   if (fail) throw new Error(`core unusable: ${fail}`);
   const builder = new FrameInputBuilder({ scene, camera, sun, ambient, objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 });
-  const adopter = new HorizonAdopter({ root: () => root, glTexture: () => null });
+  const adopter = new HorizonAdopter({ root: () => root });
   const emptyScene = new THREE.Scene();
   const readFb = (): WebGLFramebuffer | null => gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
   /** One acgl2 frame: the adopter, then the host frame with the ring root left out of three's main pass. */

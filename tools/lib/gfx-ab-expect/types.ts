@@ -13,7 +13,6 @@ export type GfxEffectName = keyof GfxEffects;
  * preset with only that effect on; `fx:none` sets 'high' with every effect off. Every variant sets the full
  * flag vector (overrides cannot be cleared) with persist: false. `fx:raw` is `fx:none` with the shader scaffold's raw-light
  * branch forced on (debug handle `__ac.gfxDebug`): the raw path with no step contributing must still equal Classic.
- * `fx:lights-static` is `fx:lights` with weapon lights off (`__ac.gfxDebug.weaponLights`): the outdoor static lamps alone.
  * Debug switches go through `__ac.gfxDebug.set(name, on)`. `fx:direct` is `fx:none` with `forceDirect`: the direct-light share compiled
  * and on, no step contributing (it must equal Classic). `fx:shadows-opaque` is `fx:shadows` with `shadowAlphaCasters` off.
  * `fx:sky-probe` is `fx:sky` with `veilProbe` on: the Veil's sky sphere draws flat magenta, so a row against `fx:sky` proves the
@@ -29,7 +28,7 @@ export type GfxEffectName = keyof GfxEffects;
  * `fx:haze-probe` is `fx:haze` with `hazeProbe` on: the haze fog colour draws flat magenta wherever the colour path is live.
  * `fx:horizon-probe` is `fx:horizon` with `horizonProbe` on: the horizon ring draws flat magenta, unfogged.
  */
-export type GfxVariant = GfxPreset | `fx:${GfxEffectName}` | 'fx:none' | 'fx:raw' | 'fx:direct' | 'fx:lights-static' | 'fx:shadows-opaque' | 'fx:sky-probe' | 'fx:sky-probe-stars' | 'fx:clouds-probe' | 'fx:skydetail-probe' | 'fx:water-probe' | 'fx:high-shed'
+export type GfxVariant = GfxPreset | `fx:${GfxEffectName}` | 'fx:none' | 'fx:raw' | 'fx:direct' | 'fx:shadows-opaque' | 'fx:sky-probe' | 'fx:sky-probe-stars' | 'fx:clouds-probe' | 'fx:skydetail-probe' | 'fx:water-probe' | 'fx:high-shed'
   | 'fx:watermirror-fullrate' | 'fx:watermirror-all-levers' | 'fx:low-nowater' | 'fx:haze-probe' | 'fx:horizon-probe';
 
 /**

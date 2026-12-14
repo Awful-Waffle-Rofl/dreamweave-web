@@ -24532,10 +24532,9 @@ async function main() {
       host: sceneManager, search: acgl2Search, debugBag, hub: acgl2Hub, skyWeather: acgl2SkyWeather,
       // A4.4c: acgl2 draws the world emitters three simulates (`?acgl2particles=0` keeps them on three).
       worldParticles: new WorldParticleAdopter(spellEffects),
-      // M6: acgl2 draws the Enhanced horizon ring three builds (`?acgl2horizon=0` keeps it on three); `__webglTexture` is the GL object three holds for the sky probe cube the haze fog samples.
+      // M6: acgl2 draws the Enhanced horizon ring three builds (`?acgl2horizon=0` keeps it on three).
       horizon: new HorizonAdopter({
         root: () => horizonShared.root,
-        glTexture: (tex) => ((sceneManager.renderer?.properties.get(tex) as { __webglTexture?: WebGLTexture } | undefined)?.__webglTexture ?? null),
       }),
       // M6: acgl2 draws the world markers (quest glyphs, pin and Nav beams, labels, Patrol's rings) after its alpha pass; the overlays keep their logic (`?acgl2markers=0` keeps them on three).
       markers: new MarkerAdopter({ quest: () => questMarkers, pins: () => pinBeams, nav: () => navBeam, patrol: () => patrolMarkers }),

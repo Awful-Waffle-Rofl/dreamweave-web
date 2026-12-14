@@ -137,7 +137,7 @@ Options:
                             (classic is always included; default all)
   --scenes <a,b,...>        subset of the scenes (default all): ${SCENES.map((s) => s.name).join(',')} plus any the --expect table adds
   --cost-variants <a,b,...> captures the frame-cost phase measures instead of --presets: presets, fx:<effect>, fx:none, fx:raw, fx:direct,
-                            fx:lights-static, fx:shadows-opaque, fx:sky-probe, fx:sky-probe-stars, fx:clouds-probe, fx:skydetail-probe, fx:water-probe, fx:high-shed,
+                            fx:shadows-opaque, fx:sky-probe, fx:sky-probe-stars, fx:clouds-probe, fx:skydetail-probe, fx:water-probe, fx:high-shed,
                             fx:watermirror-fullrate, fx:watermirror-all-levers, fx:low-nowater, fx:haze-probe, fx:horizon-probe; any may add +<switch>=0|1
                             (a debug switch, e.g. high+bloomInputCap=0)
                             (classic always included), e.g. classic,low,fx:grade,fx:aniso to bisect a preset's cost
@@ -299,7 +299,7 @@ export interface VariantSpec {
  * A numeric default marks a numeric debug value (`+<name>=<number>`): the water night look's tunables, at their shipped values.
  */
 export const DEBUG_DEFAULTS: Readonly<Record<string, boolean | number>> = Object.freeze({
-  forceRawLight: false, weaponLights: true, setupLights: true, fillerSkip: true, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false, cloudsProbe: false, skydetailProbe: false, waterProbe: false, hazeProbe: false, horizonProbe: false,
+  forceRawLight: false, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false, cloudsProbe: false, skydetailProbe: false, waterProbe: false, hazeProbe: false, horizonProbe: false,
   luminousClassicCeiling: true, bloomInputCap: true, bloomSkyMask: true, bloomSkyCeiling: true, bloomReach: true, clearNights: true, foliageAA: true, foliageAABlend: false,
   foliageAACentered: true, foliageAAMips: true,
   waterMirrorQuarterRes: false, waterMirrorFullRate: false, waterMirrorTerrainOnly: false, waterFieldSync: false, foliageMipsSync: false,
@@ -347,7 +347,6 @@ const EFFECT_NAMES = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;
  * 'high':
  *   fx:raw             no effects, debug forceRawLight (the scaffold's raw-light branch; it must still equal Classic)
  *   fx:direct          no effects, debug forceDirect (the direct-light share compiled and on, no step contributing; must equal Classic)
- *   fx:lights-static   fx:lights with debug weaponLights off (the outdoor statics alone)
  *   fx:shadows-opaque  only shadows, debug shadowAlphaCasters off (alpha-tested casters render opaque)
  *   fx:sky-probe       only sky, debug veilProbe on (the Veil's sky sphere draws flat magenta: its output reaches the frame or not)
  *   fx:sky-probe-stars only sky, debug veilProbeStars on (every star fragment draws flat magenta: the stars reach the frame or not)
@@ -389,7 +388,6 @@ export function variantSpec(c: GfxCapture | string): VariantSpec {
   if (c === 'fx:none') return { preset: 'high', effects: none(), debug: {} };
   if (c === 'fx:raw') return { preset: 'high', effects: none(), debug: { forceRawLight: true } };
   if (c === 'fx:direct') return { preset: 'high', effects: none(), debug: { forceDirect: true } };
-  if (c === 'fx:lights-static') return { preset: 'high', effects: { ...NO_EFFECTS, lights: true }, debug: { weaponLights: false } };
   if (c === 'fx:shadows-opaque') return { preset: 'high', effects: { ...NO_EFFECTS, shadows: true }, debug: { shadowAlphaCasters: false } };
   if (c === 'fx:sky-probe') return { preset: 'high', effects: { ...NO_EFFECTS, sky: true }, debug: { veilProbe: true } };
   if (c === 'fx:sky-probe-stars') return { preset: 'high', effects: { ...NO_EFFECTS, sky: true }, debug: { veilProbeStars: true } };
@@ -409,7 +407,7 @@ export function variantSpec(c: GfxCapture | string): VariantSpec {
     if (!EFFECT_NAMES.includes(e)) throw new Error(`unknown capture '${c}' (effects: ${EFFECT_NAMES.join(', ')})`);
     return { preset: 'high', effects: { ...NO_EFFECTS, [e]: true }, debug: {} };
   }
-  throw new Error(`unknown capture '${String(c)}' (a preset, fx:<effect>, fx:none, fx:raw, fx:direct, fx:lights-static, fx:shadows-opaque, fx:sky-probe, fx:sky-probe-stars, fx:clouds-probe, fx:skydetail-probe, fx:water-probe, fx:high-shed, fx:watermirror-fullrate, fx:watermirror-all-levers, fx:low-nowater, fx:haze-probe, fx:horizon-probe or classic@end)`);
+  throw new Error(`unknown capture '${String(c)}' (a preset, fx:<effect>, fx:none, fx:raw, fx:direct, fx:shadows-opaque, fx:sky-probe, fx:sky-probe-stars, fx:clouds-probe, fx:skydetail-probe, fx:water-probe, fx:high-shed, fx:watermirror-fullrate, fx:watermirror-all-levers, fx:low-nowater, fx:haze-probe, fx:horizon-probe or classic@end)`);
 }
 
 /**
@@ -417,14 +415,14 @@ export function variantSpec(c: GfxCapture | string): VariantSpec {
  * not take. Shipped into the page as source, so it names nothing from this module (the defaults come in as an argument). A debug switch
  * the page cannot set is an ERROR, never a silent skip: the variant would measure something else. A switch goes through
  * `gfxDebug.set(name, on)`; only when `set` is absent (a build older than the Wave C seam) does it fall back to the old named function
- * of the same name (forceRawLight, weaponLights), and any other name then throws. A `set` that answers false refused the name.
+ * of the same name (forceRawLight), and any other name then throws. A `set` that answers false refused the name.
  * Switches an earlier variant set and this one does not mention go back to their default first.
  */
 export const APPLY_VARIANT_JS = `const setSwitch = (name, on) => {
     const dbg = window.__ac && window.__ac.gfxDebug;
     if (dbg && typeof dbg.set === 'function') {
       if (dbg.set(name, on) !== true) throw new Error('gfxDebug.set refused the debug switch ' + name + ' (it must answer true; this build does not know it)');
-    } else if (dbg && (name === 'forceRawLight' || name === 'weaponLights') && typeof dbg[name] === 'function') dbg[name](on);
+    } else if (dbg && name === 'forceRawLight' && typeof dbg[name] === 'function') dbg[name](on);
     else throw new Error('the variant needs the debug switch ' + name + ': window.__ac.gfxDebug.set is missing' + (dbg ? '' : ' (no window.__ac.gfxDebug at all)') + ', and ' + name + ' has no older named function');
 };
 /* Puts every switch a variant set back to its default. Tries them all; rethrows the first failure after the last attempt. */

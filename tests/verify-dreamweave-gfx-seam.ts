@@ -1122,6 +1122,24 @@ describe('Wave C seam: GLSL placement', () => {
     expect(o).toBeLessThan(vs.indexOf(VERTEX_BACK_ANCHOR));
     expect(vs.indexOf('/* dw:once */', vs.indexOf('vDwRaw = clamp'))).toBeLessThan(o);
   });
+  it('dwPN is declared once, only with the share, and a lit step reads it there (plain normal otherwise)', () => {
+    // A plain test step in place of the dropped lights phase: its fragment light reads the shading normal.
+    const lit = () => step('lit', STEP_ORDER.lights, { fragmentLight: '\t\tvec3 dwLN = normalize( normal ); /* dw:lights */', fragmentLightDirect: '\t\tvec3 dwLN = dwPN; /* dw:lights */' });
+    const reg = createRetailShaderRegistry();
+    reg.add(lit());
+    for (const kind of LIT_KINDS) {
+      const fs = extended(reg, kind).fragmentShader;
+      expect([kind, count(fs, 'dwPN'), count(fs, 'vec3 dwLN = normalize( normal );')]).toEqual([kind, 0, 1]);
+    }
+    reg.add(step('probe', 1, { usesDirect: true }));
+    for (const kind of LIT_KINDS) {
+      const fs = extended(reg, kind).fragmentShader;
+      expect([kind, count(fs, 'vec3 dwPN ='), count(fs, 'vec3 dwLN = dwPN;'), count(fs, 'normalize( normal ) );')]).toEqual([kind, 1, 1, 0]);
+      expect(fs.indexOf('vec3 dwPN =')).toBeLessThan(fs.indexOf('vec3 dwLN = dwPN;'));
+      expect(fs.indexOf('/* dw:lights */')).toBeLessThan(fs.indexOf('vec3 dwLN = dwPN;') + 1);
+    }
+  });
+
   it('fragmentLightDirect replaces fragmentLight only where the share compiles', () => {
     const reg = createRetailShaderRegistry();
     reg.add(step('two', 2, { fragmentLight: '// PLAIN_F', fragmentLightDirect: '// DIRECT_F' }));

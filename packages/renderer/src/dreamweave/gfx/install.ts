@@ -28,7 +28,6 @@ import { setRetailShaderExtension, type RetailShaderExtension } from '../../mode
 import { GFX_DEBUG_HANDLE, NO_EFFECTS, type GfxController, type GfxState } from './contract.js';
 import { NULL_ENV, type GfxWorldEnv } from './env.js';
 import { GfxPipeline } from './GfxPipeline.js';
-import { setFillerSkipEnabled, setSetupLightsEnabled } from '../../effects/DatLightBudget.js';
 import { GfxDebugRegistry, GfxEffectsFanout, type GfxFeatureInstaller, type GfxRuntime } from './runtime.js';
 import { installShadows, installSunAim } from './shadows/index.js';
 import { installSky } from './sky/index.js';
@@ -241,8 +240,6 @@ export function installEnhancedGraphics(deps: GfxInstallDeps): GfxInstallation {
       if (host.frameShed) host.frameShed = null;
       if (deps.debugBag && deps.debugBag[GFX_DEBUG_HANDLE] === controller) delete deps.debugBag[GFX_DEBUG_HANDLE];
       if (deps.debugBag && deps.debugBag[GFX_DEBUG_TOOLS] === debugTools) delete deps.debugBag[GFX_DEBUG_TOOLS];
-      setSetupLightsEnabled(true);
-      setFillerSkipEnabled(true);
     },
   };
 }
