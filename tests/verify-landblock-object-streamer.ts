@@ -539,7 +539,8 @@ describe('VISUAL.dat-static-default-scripts — landblock statics carry their Se
     h.streamer.loadNow(0x20, 0x30);
     expect(h.attached.filter(o => o.userData[STATIC_SCRIPT_KEY])).toHaveLength(1);
     expect(h.anchors.size).toBe(1);
-    expect([...h.scene].filter(o => o.name.startsWith('static_script_'))).toHaveLength(0);
+    expect([...h.scene].filter(o => o.name.startsWith('static_script_'))).toHaveLength(1); // the one anchor; the script-less static has no node at all
+    expect(h.scene.size).toBe(1);
     const keep = objectUnloadRadius(RETAIL_FULL_DETAIL_RADIUS);
     h.streamer.unloadDistant(0x20 + keep + 1, 0x30);
     expect(h.scene.size).toBe(0);
@@ -808,17 +809,17 @@ describe('DreamWeave Enhanced Graphics seam: staticPlaced / blockUnloaded deps',
 });
 
 describe('DreamWeave collision-first: loadCollisionNow + the visual job', () => {
-  const CF_FAILING_STATIC = 0x02000099; // a Setup static whose mesh fails to build: no collision (the fallback `continue`)
+  const CF_FAILING_STATIC = 0x02000099; // a Setup static whose mesh fails to build: it still gets its collision (C3-sc: collision no longer waits on a three mesh)
   const CF_SCENERY_OK = 0x01000077, CF_SCENERY_UNRESOLVED = 0x01000078;
   const CF_PORTALS: PortalSpec[] = [{ flags: 0, otherCellId: 0x100, stabs: [0x100, 0x101] }];
   const CF_CELL_PORTALS = { 0x100: [0x101], 0x101: [0x100, 0x102, 0xffff], 0x102: [0x101] };
   const BK = (0x20 << 8) | 0x30;
   /**
-   * origin/main f775e14 LandblockObjectStreamer.loadNow on cfHarness's block: pooled + fallback statics (the
-   * failing one has none), stab cells 0x100 / 0x101 and the non-stab walkable 0x102, a cell static in 0x101,
-   * the building, and only the resolvable scenery placement.
+   * origin/main f775e14 LandblockObjectStreamer.loadNow on cfHarness's block: pooled + fallback statics, stab cells 0x100 / 0x101 and the non-stab
+   * walkable 0x102, a cell static in 0x101, the building, and only the resolvable scenery placement. One key differs from origin/main on purpose (C3-sc):
+   * the static whose three mesh fails to build (`st:8240:2:c0`) was skipped before its collision registered; statics build no mesh now, so it registers.
    */
-  const GOLDEN_KEYS = ['st:8240:0:c0', 'st:8240:1:c0', 540016896, 540016897, 'cs:540016897:0:c0', 540016898, 'bl:8240:0:c0', 'sc:8240:0:c0'];
+  const GOLDEN_KEYS = ['st:8240:0:c0', 'st:8240:1:c0', 'st:8240:2:c0', 540016896, 540016897, 'cs:540016897:0:c0', 540016898, 'bl:8240:0:c0', 'sc:8240:0:c0'];
   const GOLDEN_CELL_KEYS = [540016896, 540016897, 540016898];
 
   /** A block with every collision source kind (see GOLDEN_KEYS); `extra` overrides further deps. */
