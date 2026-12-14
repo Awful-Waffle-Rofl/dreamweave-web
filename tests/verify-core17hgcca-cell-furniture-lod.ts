@@ -274,6 +274,31 @@ describe('DegradeLod.updateParts — the object-distance branch + explicit objec
 
 const LB = 0x8602; // Training Academy
 
+describe('EnvCellRenderer.updateFurnitureLod - the drawn predicate (no DAT)', () => {
+  it('an undrawn cell (the dungeon record says so) skips its furniture LOD update; a drawn one runs it; no predicate runs both', () => {
+    const scene = new THREE.Scene();
+    const calls: number[] = [];
+    const furniture = new Set<{ group: THREE.Group; pool: { updateLod(v: THREE.Vector3): void } }>();
+    for (const id of [0x59500101, 0x59500102]) {
+      const group = new THREE.Group();
+      group.userData.envCellId = id;
+      scene.add(group);
+      furniture.add({ group, pool: { updateLod: () => { calls.push(id); } } });
+    }
+    // The renderer's constructor needs the DATs; the method reads only these two fields.
+    const r = Object.create(EnvCellRenderer.prototype) as { degradeLod: unknown; furniture: unknown; updateFurnitureLod(v: THREE.Vector3, d?: (id: number) => boolean): void };
+    r.degradeLod = {};
+    r.furniture = furniture;
+    r.updateFurnitureLod(new THREE.Vector3(), (id) => id === 0x59500102);
+    expect(calls).toEqual([0x59500102]);
+    calls.length = 0;
+    r.updateFurnitureLod(new THREE.Vector3(), () => false);
+    expect(calls).toEqual([]);
+    r.updateFurnitureLod(new THREE.Vector3());
+    expect(calls).toEqual([0x59500101, 0x59500102]);
+  });
+});
+
 describe.skipIf(!datPresent)('EnvCellRenderer — per-cell furniture degrade pools (needs DAT files)', () => {
   let renderer: import('../packages/renderer/src/world/EnvCellRenderer.js').EnvCellRenderer;
   let plain: import('../packages/renderer/src/world/EnvCellRenderer.js').EnvCellRenderer;
@@ -357,22 +382,6 @@ describe.skipIf(!datPresent)('EnvCellRenderer — per-cell furniture degrade poo
     expect(near.drawn).toBeGreaterThan(far.drawn);
     // Only level meshes (lod_N) are ever hidden while their family draws level 0.
     void hiddenLevelMeshes;
-  });
-
-  it('an undrawn cell (the dungeon record says so) skips its furniture LOD update; a drawn one runs it', () => {
-    const scene = new THREE.Scene();
-    for (const id of cellIds) { const g = renderer.createCellMesh(id); if (g) scene.add(g); }
-    scene.updateMatrixWorld(true);
-    const first = scene.children[0];
-    const at = new THREE.Vector3();
-    first.getWorldPosition(at);
-    renderer.updateFurnitureLod(at); // level 0 everywhere near the first cell
-    const near = renderer.furnitureLodCensus();
-    const far = new THREE.Vector3(1e5, 0, 1e5);
-    renderer.updateFurnitureLod(far, () => false);
-    expect(renderer.furnitureLodCensus().drawn).toBe(near.drawn);
-    renderer.updateFurnitureLod(far, () => true);
-    expect(renderer.furnitureLodCensus().drawn).toBeLessThan(near.drawn);
   });
 
   it('a cell removed from the scene is pruned from the pool registry on the next update', () => {
