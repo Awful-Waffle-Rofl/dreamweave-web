@@ -217,7 +217,7 @@ export class ViewportOffscreen implements OffscreenView {
   /**
    * The blits that bring the render target to the read framebuffer: (multisample only) the resolve, COLOR only, same rect (a multisample blit may not scale or
    * flip), NEAREST; then the flip, single sample to single sample, destination rows turned over. A blit is cut by the scissor test, which the renderer may have left
-   * on: it is turned off for the blits and put back. The raw draw-framebuffer binds make the cache's shadow of it untrue.
+   * on: it is turned off for the blits and put back (its shadow in the cache stays true: the same state again). The draw-framebuffer binds go through the cache, so its shadow of that stays true too; the READ binding is not cached.
    */
   private resolve(): void {
     const gl = this.gl, w = this.width, h = this.height;
@@ -226,16 +226,15 @@ export class ViewportOffscreen implements OffscreenView {
     let from = this.fb;
     if (this.resolveFb !== null) {
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, from);
-      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.resolveFb);
+      this.cache.bindDrawFramebuffer(this.resolveFb);
       gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
       from = this.resolveFb;
     }
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, from);
-    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.readFb);
+    this.cache.bindDrawFramebuffer(this.readFb);
     gl.blitFramebuffer(0, 0, w, h, 0, h, w, 0, gl.COLOR_BUFFER_BIT, gl.NEAREST);
-    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+    this.cache.bindDrawFramebuffer(null);
     if (scissor) gl.enable(gl.SCISSOR_TEST);
-    this.cache.invalidate();
   }
 
   /** The context was lost and restored: the objects are gone (not deleted: they belong to the old context); the next use builds them again. */
