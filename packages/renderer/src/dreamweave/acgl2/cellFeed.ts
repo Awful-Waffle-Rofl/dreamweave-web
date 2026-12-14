@@ -284,14 +284,18 @@ export class Acgl2CellFeedHub {
     if (sources.dungeon.active()) sources.dungeon.cells().forEach(this.visitDungeonCell);
     this.seen.forEach(this.dropStale);              // deleting during Map.forEach is defined
     if (this.resetBackoff) { this.resetBackoff = false; this.refusedTries.forEach(this.restartBackoff); }
-    // Oldest attempt first (a retry that fails re-enters `refused` at the end), at most CELL_RETRIES_PER_FRAME per frame.
-    let budget = CELL_RETRIES_PER_FRAME;
-    for (const [id, at] of this.refused) {
-      if (this.tick - at < cellRetryDelay(this.refusedTries.get(id) ?? 1)) continue;
-      this.request(id);
-      if (--budget <= 0) break;
-    }
+    // Oldest attempt first (a retry that fails re-enters `refused` at the end), at most CELL_RETRIES_PER_FRAME per frame. `forEach` with a bound callback: a `for...of` over the
+    // Map would allocate its iterator and entry arrays every frame a cell is refused.
+    this.retryBudget = CELL_RETRIES_PER_FRAME;
+    this.refused.forEach(this.retryRefused);
   }
+
+  private retryBudget = 0;
+  private readonly retryRefused = (at: number, id: number): void => {
+    if (this.retryBudget <= 0 || this.tick - at < cellRetryDelay(this.refusedTries.get(id) ?? 1)) return;
+    this.retryBudget--;
+    this.request(id);
+  };
 
   private readonly restartBackoff = (_n: number, id: number): void => { this.refusedTries.set(id, 1); };
 

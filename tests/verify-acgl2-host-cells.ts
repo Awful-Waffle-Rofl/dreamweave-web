@@ -47,6 +47,16 @@ class NullFeed implements Acgl2CellFeed {
   setCellFrame(): void { this.frames++; }
 }
 
+/** An acgl2 side that refuses the given cells for a non-streaming reason and records nothing but a count. */
+class RefusingFeed implements Acgl2CellFeed {
+  asks = 0;
+  constructor(private readonly refuse: Set<number>) {}
+  loadCell(id: number): boolean { if (!this.refuse.has(id)) return true; this.asks++; return false; }
+  lastRefusalWasMiss(): boolean { return false; }
+  unloadCell(): void { /* none */ }
+  setCellFrame(): void { /* none */ }
+}
+
 /** The acgl2 side: records the calls and keeps the loaded set; a frame is copied on receipt (the host reuses it). */
 class FakeAcgl2 implements Acgl2CellFeed {
   readonly loaded = new Set<number>();
@@ -666,6 +676,30 @@ describe('Acgl2CellFeedHub: no per-frame allocation', () => {
     expect([f.drawn, f.rects, f.openGate, f.pool]).toEqual(parts);
     parts.forEach((p, i) => expect([hub.lastFrame.drawn, hub.lastFrame.rects, hub.lastFrame.openGate, hub.lastFrame.pool][i]).toBe(p));
     expect(f.drawn.count).toBe(50);
+  });
+
+  it('PIN: a permanently refused cell (a whole-file session with a missing cell, a stuck stream) costs under 512 bytes per update, retries included, and the refused map is never iterated with an iterator', () => {
+    const w = busyWorld(50);
+    const feed = new RefusingFeed(new Set([full(BLOCK_A, 0x110), full(BLOCK_A, 0x111), full(BLOCK_A, 0x112)]));
+    const hub = new Acgl2CellFeedHub();
+    hub.attach(feed);
+    const src = w.sources();
+    hub.update(src, CAMERA, 1);
+    expect(hub.counts.refused).toBe(3);
+    const perFrame = heapGrowthPerCall((i) => hub.update(src, CAMERA, i + 2), 4000);
+    console.log('DBG perFrame', perFrame);
+    expect(perFrame).toBeLessThan(512);
+    expect(hub.counts.refused).toBe(3);
+    expect(feed.asks).toBeGreaterThan(100);                                // the retries really ran (every 30 frames each)
+    // The heap figure depends on the JIT (a warmed-up for...of can be escape-analysed away, as it is when the whole file runs), so pin the form itself: no iterator is made from the map.
+    const refused = (hub as unknown as { refused: Map<number, number> }).refused;
+    let iterators = 0;
+    for (const k of [Symbol.iterator, 'entries', 'keys', 'values'] as const) {
+      const orig = (refused as unknown as Record<string | symbol, () => unknown>)[k];
+      Object.defineProperty(refused, k, { value: function (this: unknown) { iterators++; return orig.call(this); }, configurable: true });
+    }
+    for (let i = 0; i < 200; i++) hub.update(src, CAMERA, i + 5000);
+    expect(iterators).toBe(0);
   });
 
   it('a dungeon frame is allocation-free too (the real DungeonCellFlood in the loop)', () => {
