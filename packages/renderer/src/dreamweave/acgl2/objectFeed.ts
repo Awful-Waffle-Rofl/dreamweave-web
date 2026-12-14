@@ -622,7 +622,7 @@ export class Acgl2ObjectFeed {
       else { rec.redressAt = this.frame + rec.redressDelay; rec.redressDelay = nextRetryDelay(rec.redressDelay, true, ++rec.redressFails); }
     }
     if (rec.kind !== kind) this.recharacter(t, rec, kind); // the same layer object, a new kind: the caster rule follows
-    if (rec.undrawn) { rec.undrawn = false; rec.lightsKept = false; t.setDrawn?.(rec.h, true); } // it was kept undrawn for its lights (NoDraw, Hidden, culled): drawn again
+    if (rec.undrawn) { rec.undrawn = false; t.setDrawn?.(rec.h, true); } // lightsKept stays until the pose below: a decline before it still takes the lights out // it was kept undrawn for its lights (NoDraw, Hidden, culled): drawn again
     // The held copies first. An ITEM is drawn only when every copy on it is (hiding a part hides the copy under it); a character is always drawn:
     // a copy acgl2 does not take (no desc for the item, a refused attach) is left out, never the creature or player holding it.
     const complete = this.syncCopies(t, rec, obj, rc);

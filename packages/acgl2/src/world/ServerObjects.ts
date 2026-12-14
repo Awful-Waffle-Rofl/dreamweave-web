@@ -375,8 +375,9 @@ export class ServerObjects {
     // An undrawn object (`setDrawn`) is composed and put in its cells, its parts are not filed: it is in the world (lights) when it has a cell.
     const ok = o.drawn ? this.dyn.setObjectPose(o.h, e, frames, nc > 0 ? o.lastCells : null, nc) : nc > 0;
     o.posed = ok && o.drawn; o.lightsAt = ok;
+    // The draw / light-only choice is made HERE, not in a helper that calls `poseItem`: a deeper inline chain exhausts V8's inlining budget (`poseItem` and `heldItemMatrixInto` stop inlining and the item's scale boxes).
     // `lightsAt` is written by the callers, not in `poseItem`: a bigger poseItem is no longer inlined and its double argument (the item's scale) boxes, 16 B per held item per frame (tests/verify-acgl2-server-objects.ts, the allocation probe).
-    if (ok) for (let k = 0; k < o.held.length; k++) { const it = o.held[k]; this.poseOrLight(it); it.lightsAt = true; } // an item is in its holder's cell (set_parent @ 00515a90 -> change_cell)
+    if (ok) for (let k = 0; k < o.held.length; k++) { const it = o.held[k]; if (it.drawn && o.posed) this.poseItem(it); else this.lightItem(it); it.lightsAt = true; } // an item is in its holder's cell (set_parent @ 00515a90 -> change_cell)
     return ok;
   }
 
