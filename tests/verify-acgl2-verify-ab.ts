@@ -645,8 +645,8 @@ describe('runPixels: the sky particle layers are hidden under the pinned clock',
     p.forEach((l, i) => { if (l === 'parent:capture') expect(p[i - 1]).toBe('parent:threehide'); });
     expect(p.filter((l) => l === 'parent:threehide').length).toBeGreaterThanOrEqual(3);
     const c = rig.log.filter((l) => l.startsWith('candidate:'));
-    c.forEach((l, i) => { if (l === 'candidate:capture') expect(c[i - 1]).toBe('candidate:probe:skyemitters'); });
-    expect(c.filter((l) => l === 'candidate:probe:skyemitters').length).toBeGreaterThanOrEqual(3);
+    c.forEach((l, i) => { if (l === 'candidate:capture') expect(c[i - 1]).toBe('candidate:hide'); }); // the acgl2 skyemitters script IS HIDE_SKY_PARTICLES_JS, which the rig logs as hide
+    expect(c.filter((l) => l === 'candidate:hide').length).toBeGreaterThanOrEqual(3);
     expect(res.hideProblem).toBeNull();
     const bad = await runPixels(pixelRig(() => false, () => true, () => false).open, { ...PIXELS, probes: { parent: 'skyemitters' }, drivers: { parent: 'three', candidate: 'acgl2' } });
     expect(bad.hideProblem).toMatch(/not hidden on the parent page/);
