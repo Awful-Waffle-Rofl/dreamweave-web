@@ -136,6 +136,8 @@ export class CellLoader {
     const ox = bx * BLOCK_SIZE, oz = by * BLOCK_SIZE;
     const entry: LoadedCell = { rec, slot, punchId: -1, parts: 0, stabs: 0, filed: [], unfiled: [] };
 
+    const stats = this.stats, before = { ...stats }; // restored if the cell is undone below
+
     // The cell's own mesh.
     const m = this.cells.writeWorldMatrix(rec, this.scratchM);
     // A cell with a punch but no drawable mesh (chain < 0, punchCount > 0) has no part to carry the punch, so the punch is not drawn. CellLib allows that state;
@@ -150,14 +152,13 @@ export class CellLoader {
     // refused, and the host's retry (`CELL_REFUSED_RETRY_FRAMES`) builds it again when the file is here. A model the dat does not hold at all moves no counter and stays a final noModel.
     const lights: number[] = [];
     const stabList = data.source.staticObjects;
-    const stats = this.stats, before = { stabs: stats.stabs, animatedSkipped: stats.animatedSkipped, scriptedSkipped: stats.scriptedSkipped, spilled: stats.spilled };
     let stabMissed = false;
     for (let si = 0; si < stabList.length; si++) {
       const stab = stabList[si];
       if (!stab.id) continue;
       let m = structuralMisses();
       const info = this.stabInfo(stab.id);
-      if (structuralMisses() !== m) stabMissed = true;
+      if (structuralMisses() !== m) { stabMissed = true; break; } // the first miss decides: the rest would be built (neighbour reads, parts) only to be undone
       if (!info) { entry.unfiled.push({ index: si, id: stab.id, reason: 'noModel' }); continue; }
       // A stab's DAT lights join the cell's pool whether or not acgl2 files the stab: an animated or scripted stab stays on three, but its LightInfo still counts in the
       // cell's light pool there (and a stab with no drawable geometry can still carry a light), so the bake and the objects must see it too.
@@ -175,7 +176,7 @@ export class CellLoader {
       if (info.scripted && !this.policy.fileScripted) { this.stats.scriptedSkipped++; entry.unfiled.push({ index: si, id: stab.id, reason: 'scripted' }); continue; }
       m = structuralMisses();
       const orec = this.lib.objectFor(stab.id, false);
-      if (structuralMisses() !== m) stabMissed = true;
+      if (structuralMisses() !== m) { stabMissed = true; break; }
       if (!orec) { entry.unfiled.push({ index: si, id: stab.id, reason: 'noModel' }); continue; }
       const spill = this.spillOf(id, stab, info, data);
       const n = this.world.addCellObject(id, orec, sm, PART_CELL, spill);
@@ -188,8 +189,7 @@ export class CellLoader {
       // Undo exactly what this call did (as `unloadCell` does for a held cell) and count nothing: the retry counts the stabs once.
       this.world.removeCell(id);
       this.cells.release(rec);
-      stats.stabs = before.stabs; stats.animatedSkipped = before.animatedSkipped; stats.scriptedSkipped = before.scriptedSkipped; stats.spilled = before.spilled;
-      stats.noData++;
+      Object.assign(stats, before); // every counter this attempt moved (stabs, skips, spills, punchOnlyDropped, spillUnknown): the retry counts them once. A refused attempt is not counted as `noData` either.
       this.dropBlockCaches(id);
       return false;
     }

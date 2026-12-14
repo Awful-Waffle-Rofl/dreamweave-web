@@ -470,9 +470,9 @@ export class ModelLib {
       b.triedAt = freed;
       const surfaceId = Math.floor(b.key / 2), clamp = (b.key & 1) === 1;
       const s = surfaceId ? this.readSurface(surfaceId) : null;
-      if (!s) { b.degraded = false; continue; }
+      if (!s) { b.degraded = false; if (waiting) { b.awaitSince = -1; this.awaiting--; } continue; }
       const isClip = (s.type & SurfaceType.Base1ClipMap) !== 0;
-      if (!(((s.type & SurfaceType.Base1Image) !== 0 || isClip) && s.origTextureId)) { b.degraded = false; continue; }
+      if (!(((s.type & SurfaceType.Base1Image) !== 0 || isClip) && s.origTextureId)) { b.degraded = false; if (waiting) { b.awaitSince = -1; this.awaiting--; } continue; }
       const id = `t:${s.origTextureId}:${s.origPaletteId}:${isClip ? 1 : 0}:${clamp ? 1 : 0}`;
       // A binding drawing a flat colour may now take a shrunk copy; one already on a shrunk copy only moves when the full image fits (a shrunk-for-shrunk swap would churn layers).
       const flat = b.imageId.startsWith('c:');
@@ -910,7 +910,11 @@ export class ModelLib {
         if (levelMesh[i] >= 0) { this.meshes[levelMesh[i]].refs++; if (bounds < 0) bounds = levelMesh[i]; } // counted at once: nothing later in this call may free it
       }
       if (structuralMisses() !== missed) { // a level's GfxObj is on its way: undo, build no chain now (the meshes already built stay cached for the retry)
-        for (let i = 0; i < ids.length; i++) if (levelMesh[i] >= 0) this.meshes[levelMesh[i]].refs--;
+        for (let i = 0; i < ids.length; i++) {
+          if (levelMesh[i] < 0) continue;
+          const m = this.meshes[levelMesh[i]];
+          if (--m.refs === 0 && !this.orphans.has(levelMesh[i])) this.orphans.set(levelMesh[i], { key: m.key, at: missNow() }); // kept for the retry, swept by `collect` if nobody asks again
+        }
         return -1;
       }
       if (bounds >= 0) {
@@ -1012,6 +1016,21 @@ export class ModelLib {
       this.idle.delete(rec);
       this.objects.delete(rec.key);
       for (const p of rec.parts) { const c = this.chains[p.chain]; if (--c.refs === 0) this.evictChain(p.chain); }
+    }
+    if (this.orphans.size > 0) this.sweepOrphans();
+  }
+
+  /**
+   * Meshes built for a chain whose later level was still on its way (`chainFor` undid the chain) sit at no references. They stay cached for the retry, which reuses them;
+   * one nobody asked for again within `MISS_GIVE_UP_MS` (the object never arrived, was given up on, or its block unloaded) is freed here, or its arena range would stay for good.
+   */
+  private readonly orphans = new Map<number, { key: number; at: number }>();
+  private sweepOrphans(): void {
+    const now = missNow();
+    for (const [idx, o] of this.orphans) {
+      const m = this.meshes[idx];
+      if (!m || m.dead || m.key !== o.key || m.refs > 0) { this.orphans.delete(idx); continue; } // taken again (or freed another way): not an orphan
+      if (now - o.at > MISS_GIVE_UP_MS) { this.freeMesh(idx); this.orphans.delete(idx); }
     }
   }
 

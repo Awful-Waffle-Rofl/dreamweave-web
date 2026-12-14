@@ -29,21 +29,35 @@ export function setMissClock(fn: (() => number) | null): void { clock = fn ?? ((
 let structural = 0;
 export function structuralMisses(): number { return structural; }
 
-/** The ids of the structural misses since `startMissRecord`: a block remembers which files it waits on, to tell progress (one of them arrived) from a stuck wait. */
-let recording: Set<number> | null = null;
-export function startMissRecord(): void { recording = new Set(); }
-export function takeMissRecord(): Set<number> { const r = recording ?? new Set<number>(); recording = null; return r; }
+/**
+ * The files the structural misses since `startMissRecord` named (id -> the dat it was read from): a block remembers which files it waits on, to tell progress (one of
+ * them arrived) from a stuck wait, and to ask the dat whether one is resident now. The map exists only once a miss was recorded, so a load that misses nothing (every
+ * whole-file dat) allocates nothing: `takeMissRecord` then answers the shared, frozen-by-convention `NO_MISSES`.
+ */
+export type MissRecord = ReadonlyMap<number, object>;
+export const NO_MISSES: MissRecord = new Map<number, object>();
+let recording = false;
+let recorded: Map<number, object> | null = null;
+export function startMissRecord(): void { recording = true; recorded = null; }
+export function takeMissRecord(): MissRecord { const r = recorded ?? NO_MISSES; recording = false; recorded = null; return r; }
 
 /** `src.getFileData(id)`, counting a null that is "not yet" (the epoch moved during the read) in `structuralMisses`. */
 export function readStruct(src: { getFileData(id: number): ArrayBuffer | null }, id: number): ArrayBuffer | null {
   const e = datMissEpoch();
   const d = src.getFileData(id);
-  if (d === null && !noDatMissSince(e)) { structural++; recording?.add(id); }
+  if (d === null && !noDatMissSince(e)) { structural++; if (recording) (recorded ??= new Map()).set(id, src); }
   return d;
+}
+
+/** Whether `src` holds `id` resident right now (a peek: no miss counted, no read queued, no copy), or null when the source cannot say. */
+export function residentNow(src: object, id: number): boolean | null {
+  const f = (src as { isResident?: (fileId: number) => boolean | null }).isResident;
+  return typeof f === 'function' ? f.call(src, id) : null;
 }
 
 /** True when a streamed file `id` is not here yet (a miss, not an absent file). Used before building something from files that may still be on their way. */
 export function isPending(src: { getFileData(id: number): ArrayBuffer | null }, id: number): boolean {
+  if (residentNow(src, id) === true) return false; // here: no read, so no copy of the file just to learn that
   const before = structural;
   try { readStruct(src, id); } catch { /* an unreadable file is not pending */ }
   return structural !== before;
