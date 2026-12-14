@@ -39,6 +39,8 @@ import { acgl2FindUnderRay, type Acgl2PickObjects } from '../packages/renderer/s
 import { ownFindUnderRay, type OwnPickHit } from '../packages/renderer/src/world/PickOcclusion.ts';
 import type { ServerObject } from '../packages/renderer/src/world/ServerObjectManager.ts';
 import { copyRecord, hangCopy, takeCopyOff } from './_harness/heldCopyFixture.ts';
+import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.ts';
+import { AnimationHookType } from '@ac/dat-parser';
 import { PART_HIDDEN_KEY, PART_TRANSLUCENCY_Q_KEY, PART_UNDRAWN_KEY, recordPart, refreshRecord } from '../packages/renderer/src/models/ObjectTranslucency.ts';
 import { PART_SCRIPT_MATERIAL_KEY } from '../packages/renderer/src/models/PartMaterialState.ts';
 import { Acgl2CellFeedHub, type CellFrameSources } from '../packages/renderer/src/dreamweave/acgl2/cellFeed.ts';
@@ -664,6 +666,37 @@ describe('held copies', () => {
       // nothing hides the holder's part for three any more, so no part is marked NO_DRAW for the light's carrier (the mark died with the main-pass hide)
       expect(holder.mesh.getObjectByName('part_1')!.userData['acNoDraw'], how).toBeUndefined();
     }
+  });
+});
+
+describe('C5c: a PhysicsScript on a held copy reaches acgl2 through the copy\'s record', () => {
+  it('the copy record\'s part fade, glow and dimming (written by the real script player) are the copy handle\'s setTranslucency / setLuminosity / setDiffuse calls', () => {
+    const holder = plain(0x80000050, 0x02000010, ItemType.Creature, 50);
+    const item = plain(0x80000051, 0x02000011, ItemType.MeleeWeapon, 0); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
+    (item as { physics: unknown }).physics = { scale: 1 };
+    const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+    hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
+    const r = rig([holder, item]);
+    r.run(2);
+    const ch = [...r.layer.attached.keys()][0];
+    expect(r.layer.matCalls.filter((c) => c[1] === ch)).toEqual([]); // nothing written to the copy yet
+    const player = new PhysicsScriptPlayer({
+      spellEffects: {} as never, soundPlayer: {} as never, loadEmitterInfo: () => null, getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
+      heldPartCount: () => PARTS,
+    });
+    const hook = (hookType: number, o: Record<string, unknown>) => ({ startTime: 0, hook: { hookType, direction: 0, ...o } });
+    player.play({ id: 0x33000001, steps: [
+      hook(AnimationHookType.TransparentPart, { part: 1, start: 0.6, end: 0.6, time: 0 }),
+      hook(AnimationHookType.LuminousPart, { part: 2, start: 0.75, end: 0.75, time: 0 }),
+      hook(AnimationHookType.Diffuse, { start: 0.3, end: 0.3, time: 0 }),
+    ] } as never, copyRecord(copy)!);
+    player.update(0.01);
+    r.run(2);
+    const fade = effective(r.layer, 't', ch, 0);
+    expect(fade[1]).toBeCloseTo(0.6, 5);
+    expect(fade.filter((_, i) => i !== 1)).toEqual([0, 0, 0, 0, 0]); // the item's own translucency is 0: the other parts keep it
+    expect(effective(r.layer, 'l', ch, -1)).toEqual([-1, -1, Math.fround(0.75), -1, -1, -1]);
+    expect(effective(r.layer, 'd', ch, 1)).toEqual(Array(PARTS).fill(Math.fround(0.3)));
   });
 });
 
