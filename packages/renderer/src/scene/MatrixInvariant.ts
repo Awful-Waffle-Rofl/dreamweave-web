@@ -19,7 +19,7 @@ import * as THREE from 'three';
  * three draws nothing there). Trusted as-is, with their subtree compared
  * against them: nodes whose world matrix three never writes
  * (matrixWorldAutoUpdate false: frozen statics, the warm-up root) and nodes
- * that replace updateMatrixWorld (ObjectLightCarrier copies its owner's).
+ * that replace updateMatrixWorld (the deleted ObjectLightCarrier copied its owner's).
  * Runs after the indoor view's second pass too (it renders with the scene's
  * auto-update off, after the first pass updated everything).
  */

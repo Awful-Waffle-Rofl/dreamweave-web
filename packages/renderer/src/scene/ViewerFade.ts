@@ -1,6 +1,5 @@
 import type * as THREE from 'three';
 import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
-import { setObjectNoDraw } from '../effects/ObjectLights.js';
 
 /**
  * CORE.18.b.a - the camera's translucency on the player's own model
@@ -10,8 +9,8 @@ import { setObjectNoDraw } from '../effects/ObjectLights.js';
  * The fade is state on the player's record (`viewerFadeQ`, millionths): acgl2's object feed reads it and draws the model faded. Calls with an unchanged value do
  * nothing, like retail's "only when t changes" guard.
  *
- * The three root is touched only for what still walks the scene graph (the torch's light carrier and the physics scripts' emitters stay live while the model is
- * not drawn, `setObjectNoDraw`; the root is `visible` only below a full fade) until C1b deletes the mesh. The per-mesh material clones this used to swap in are gone:
+ * The three root is touched only for what still walks the scene graph (the root is `visible` only below a full fade) until C1b deletes the mesh. A held torch's lights
+ * are acgl2's (ServerObjects keeps a hidden object's lights, C1b-3f-4), not the root's. The per-mesh material clones this used to swap in are gone:
  * nothing draws the player with three any more.
  */
 
@@ -24,9 +23,6 @@ export function applyViewerFade(rec: ObjectRecord, root: THREE.Object3D, translu
   if (rec.viewerFadeQ === q) return;
   rec.viewerFadeQ = q;
   root.visible = q < VIEWER_FADE_FULL_Q;
-  // Fully faded = not drawn, still in the world: a held torch stays lit
-  // (BUG.hidden-object-lights-leave-pool).
-  setObjectNoDraw(root, q >= VIEWER_FADE_FULL_Q);
 }
 
 /** The fade level last applied to the record (0 when never faded). */

@@ -341,7 +341,7 @@ function fakeViewport(calls: string[]): Acgl2ViewportLike {
   };
 }
 
-function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throwIn?: 'drawOpaque' | 'drawAlpha' | 'invalidateGlState' | null; attachThrows?: boolean; restoreThrows?: boolean; refuse?: number[]; viewports?: boolean; particles?: WorldParticleManager; horizon?: HorizonRingTarget; markers?: MarkerTarget; ready?: { r: { programsReady: boolean; uploadDebt: number; waitingBlocks: number }; settleThrows?: boolean } } = {}) {
+function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throwIn?: 'drawOpaque' | 'drawAlpha' | 'invalidateGlState' | null; attachThrows?: boolean; restoreThrows?: boolean; refuse?: number[]; viewports?: boolean; particles?: WorldParticleManager; horizon?: HorizonRingTarget; markers?: MarkerTarget; ready?: { r: { programsReady: boolean; uploadDebt: number; waitingBlocks: number }; settleThrows?: boolean }; lights?: { lit: number; stat: number; dyn: number; kept: number } } = {}) {
   const calls: string[] = [];
   const feedCalls: string[] = [];
   const a: Acgl2Instance & { calls: string[]; feedCalls: string[]; seenSky: unknown[] } = {
@@ -364,6 +364,7 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
     setObjectsLoaded: (id, on) => { feedCalls.push(`objects ${id.toString(16)} ${on}`); },
     restoreContext: () => { calls.push('restore'); if (opts.restoreThrows) throw new Error('rebuild failed'); },
     ...(opts.ready ? { readiness: () => ({ ...opts.ready!.r }), settleUploads: () => { calls.push('settle'); if (opts.ready!.settleThrows) throw new Error('settle broke'); opts.ready!.r.uploadDebt = 0; return 0; } } : {}),
+    ...(opts.lights ? { serverObjects: { litObjects: opts.lights.lit } as never, objectLightStats: { dynamicLights: opts.lights.kept, objectStatic: opts.lights.stat, objectDynamic: opts.lights.dyn } } : {}),
     ...(opts.particles ? { particles: opts.particles } : {}),
     ...(opts.horizon ? { horizon: opts.horizon } : {}),
     ...(opts.markers ? { markers: opts.markers } : {}),
@@ -638,6 +639,16 @@ describe('acgl2 world feed', () => {
     const { calls, feed } = collect();
     hub.attach(feed);
     expect(calls).toEqual(['load 10 false', 'load 20 false']);
+  });
+
+  it('info().lights reports the Setup lights of server objects the way the live light census reads them (C1b-3f-4): objects carrying lights, the lights they put in the pool, the kept dynamic list; null before acgl2 is built', async () => {
+    const r = rig({ acgl2: fakeAcgl2({ lights: { lit: 3, stat: 2, dyn: 4, kept: 5 } }) });
+    expect(r.inst.info().lights ?? null).toBeNull();
+    await r.enable();
+    expect(r.inst.info().lights).toEqual({ litObjects: 3, objectStatic: 2, objectDynamic: 4, dynamicLights: 5 });
+    const none = rig();
+    await none.enable();
+    expect(none.inst.info().lights ?? null).toBeNull(); // a core with no object-light books reports none
   });
 
   it('install attaches the dats once, turns profiling on, and replays the loaded blocks into the instance', async () => {

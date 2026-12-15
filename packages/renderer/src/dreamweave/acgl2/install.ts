@@ -57,6 +57,8 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   readonly textures?: { summary(): Acgl2TextureSummary } | null;
   /** Debug report only (optional): the env-cell loader's counters (`animatedHeld` / `animatedRest` = the animated cell stabs it holds / files at rest, C3-an) and the default-animation statics layer's (`held` = landscape and cell statics looping, `stepped` = steps taken; read from `statics.stats`). */
   readonly cellStats?: Readonly<Acgl2CellStats>;
+  /** Debug report only (optional): the object lights of the last frame (`objectStatic` / `objectDynamic` = the lights of objects in the pool cells; `dynamicLights` = the kept dynamic list). */
+  readonly objectLightStats?: Readonly<{ dynamicLights: number; objectStatic: number; objectDynamic: number }>;
   /** `webglcontextrestored`: rebuild the GPU side from the CPU records; `finishPrograms()` after. */
   restoreContext(): void;
   /** The env-cell feed (M2; optional: an older core lacks it and the host keeps three drawing every cell): see cellFeed.ts Acgl2CellFeed. */
@@ -66,7 +68,7 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   /** Back to the landscape alone (the cell feed went away). */
   clearCellFrame?(): void;
   /** The server-object layer (A3.2; optional: an older core, or one built without a dynamic band, lacks it: no server object is drawn). */
-  readonly serverObjects?: Acgl2ObjectTarget | null;
+  readonly serverObjects?: (Acgl2ObjectTarget & { readonly litObjects?: number }) | null;
   /** H4 (`knobs.objects.dynFeed`): 1 = compose a dynamic part's matrix only when its inputs changed (`DynamicParts.skipUnchanged`), 2 = also pad its filing (`paddedFiling`). Optional: an older core has none. */
   setDynFeed?(level: number): void;
   /** H12 (`knobs.objects.listFix`): reuse a static landscape part's visit while the camera state is unchanged (`World.reuseStatic`). */
@@ -265,6 +267,8 @@ export interface Acgl2Info {
   /** The env cells' counters and the looping statics' (C3-an census), null while not built or without the report. */
   cells?: Acgl2CellStats | null;
   statics?: Acgl2StaticStats | null;
+  /** The Setup lights of server objects (C1b-3f-4 census): objects that carry lights now, and the lights they put in the pool last frame. Null before acgl2 is built. */
+  lights?: { litObjects: number; objectStatic: number; objectDynamic: number; dynamicLights: number } | null;
 }
 
 /** The slice of `CellLoaderStats` the census reads. */
@@ -750,6 +754,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       markers: markerReading(),
       cells: instance?.cellStats ? { ...instance.cellStats } : null,
       statics: instance?.statics?.stats ? { ...instance.statics.stats } : null,
+      lights: instance?.objectLightStats ? { litObjects: instance.serverObjects?.litObjects ?? 0, ...instance.objectLightStats } : null,
     }),
     dispose() {
       setEnabled(false);

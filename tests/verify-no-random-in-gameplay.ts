@@ -92,6 +92,8 @@ describe('FAITHFUL.216 — server-authoritative gameplay (no client Math.random 
         textPattern: /random: \(\) => number = Math\.random/ },
       { dir: 'packages/renderer/src/dreamweave/quests/questListModel.ts', reason: "the Quest List's Random under a reward filter - the player's own pick of which quest to track, sent as an ordinary Track request the server validates; not a game rule",
         textPattern: /rng: \(\) => number = Math\.random/ },
+      { dir: 'packages/renderer/src/dreamweave/frontdoor/preview/effects.ts', reason: "the front-door preview's CallPES pause (retail CallPESHook::Execute plays the nested script after RollDice(0, pause)) - the same cosmetic visual-effect timing as effects/PhysicsScriptPlayer, run on the standalone preview instance with no world and no server; the default only applies when no rollDice is injected, and nothing it decides reaches a game rule",
+        textPattern: /src\.rollDice \?\? \(\(max: number\) => Math\.random\(\) \* max\)/ },
     ];
     const uses = findRandomUses(resolve(REPO, 'packages'));
     const violations = uses.filter(u => !APPROVED_DIRS.some(d =>
