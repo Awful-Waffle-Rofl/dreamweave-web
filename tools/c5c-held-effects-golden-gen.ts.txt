@@ -1,3 +1,4 @@
+// HISTORICAL (materials unit): this generator imports modules that no longer exist (ObjectTranslucency); it cannot run on this branch. Run it on the generation sha named below to regenerate its fixture.
 /**
  * Golden-value generator for tests/verify-acgl2-held-effects.ts (C5c): what a held item's PhysicsScript fade, glow and dimming leave in the copy's record on the OLD node path.
  *

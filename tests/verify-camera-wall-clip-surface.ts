@@ -460,9 +460,11 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('H
       return surfaceViewerDistance(w, 0xa9b40001, pivot, b.x, b.y, b.z, b.len);
     });
     const meanMs = st.meanMs, p99Ms = st.p99Ms;
-    // Golden: sha1 of every distance (9 dp). Re-pinned when the three building mesh was retired: the building shells are now the collision parts the production streamer builds
-    // (CollisionPartBuilder.buildingParts), not a three mesh read back, so the part list differs from the one the earlier golden (2de4f3e7, d87ed2ce...) was taken over, and the pivot filter now reads the real shell triangles. The behaviour
-    // assertions below (ray defect > 500, swept < ray / 10 against the independent shell triangles) are unchanged.
+    // Golden: sha1 of every distance (9 dp). The sweep code (ViewerBoom / cameraBoom) is byte-identical to the one the old golden (d87ed2ce...) was taken with; what changed is the INPUT.
+    // The old test cast against the three building mesh (17053 triangles) and filtered its pivots by that mesh; the building shells are now the collision parts the production
+    // streamer builds (CollisionPartBuilder.buildingParts, 1476 triangles), which also filter the pivots (184704 pivot-headings, was 184624). Reproduced from the pre-change tree
+    // (acgl2-c13c, probe run): the old test gives d87ed2ce..., and the c13c sweep over the c13c three collision world with THESE pivots gives exactly the value below.
+    // The behaviour assertions after it (ray defect > 500, swept < ray / 10 against the independent shell triangles) are unchanged.
     expect(st.checksum).toBe('5a9ba2142881a44100ab6c804de01f06846e504c');
     const stats = `samples ${samples}  eyes within ${eyeNear} of a shell triangle: ray ${ray}, swept ${fixed}; per clip mean ${meanMs.toFixed(3)} ms, p99 ${p99Ms.toFixed(3)} ms`;
     process.stderr.write(`[camera-wall-clip-surface] ${stats}\n`);

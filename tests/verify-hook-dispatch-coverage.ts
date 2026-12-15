@@ -15,6 +15,7 @@
  * NoOp draw and play nothing here.
  */
 import { recAnchor } from './_harness/objectRecordFixture.ts';
+import { linkedRoot } from '../packages/renderer/src/models/PartRecordLink.js';
 import { describe, it, expect, vi } from 'vitest';
 import * as THREE from 'three';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
@@ -63,7 +64,7 @@ function rig() {
   anchor.add(part);
   // C1b-3f-3: the part state a hook writes is the object's record's, so the object has one (linked here; the anchor is that record).
   const rec = recordFromRoot(anchor);
-  anchorRec = scriptAnchor(anchor);
+  anchorRec = recAnchor(anchor);
   const held = fileHeldCopy(anchorRec, 0x80001234, 1, NaN, undefined);
   heldRec = held;
   return {
@@ -131,8 +132,7 @@ describe('DECOMP.anim-hooks-filtered — executeHook runs every hook type (CAnim
       if (name === 'DestroyParticle' || name === 'StopParticle') {
         r.player.executeHook(hookOf(AnimationHookType.CreateParticle), scriptAnchor(r.anchor));
       }
-      // The material hooks write the object's record, which a server object has without a scene node (C1b-3f-5): they play on the nodeless record; the rest act on the node.
-      r.player.executeHook(hookOf(type), /^(Luminous|Diffuse|Transparent)/.test(name) ? recAnchor(r.anchor) : scriptAnchor(r.anchor));
+      r.player.executeHook(hookOf(type), recAnchor(r.anchor)); // the anchor's record is LINKED to its node here: the material hooks must still reach the record
       expect(effects[name]?.(r)).toBe(true);
     });
   }
@@ -148,6 +148,20 @@ describe('DECOMP.anim-hooks-filtered — executeHook runs every hook type (CAnim
       expect([map.offset.x, map.offset.y]).toEqual(off);
       expect(r.rec.version).toBeGreaterThan(v0);
       expect(r.player.activeCount).toBe(0);
+    }
+  });
+
+  it('a record that also has a linked scene node still takes the material and translucency hooks (the node writers are gone: a node must never swallow a fade)', () => {
+    for (const [type, read] of [
+      [AnimationHookType.Transparent, (r: ReturnType<typeof rig>) => r.rec.liveTranslucency === 0.5],
+      [AnimationHookType.TransparentPart, (r: ReturnType<typeof rig>) => r.rec.translucencyQ[0] === 500000],
+      [AnimationHookType.Luminous, (r: ReturnType<typeof rig>) => r.rec.luminous[0] === 0.5],
+      [AnimationHookType.DiffusePart, (r: ReturnType<typeof rig>) => r.rec.diffuse[0] === 0.5],
+    ] as const) {
+      const r = rig();
+      expect(linkedRoot(r.rec), 'the fixture links the record to its node').toBe(r.anchor);
+      r.player.executeHook(hookOf(type), recAnchor(r.anchor));
+      expect(read(r), AnimationHookType[type]).toBe(true);
     }
   });
 

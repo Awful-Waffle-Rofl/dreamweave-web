@@ -151,6 +151,9 @@ export interface EraWorldRules {
    * hardware light for the rest (N·L / d inside falloff × 1.5). 1999: 'software1999', one software
    * function @ 0x583330 for every point light on every vertex: range = falloff, the same
    * (cos θ + 0.5) / 1.5 wrap and 1/d² past a metre, no window, no cap.
+   *
+   * NO CONSUMER on acgl2 today: the three shader branch that read this (the retired RetailLighting.pointLightRule) went with the three material stack, and acgl2's cell bake and
+   * object lights implement the end-of-retail equations only. The value is kept as era data for when a 1999 world is hosted on acgl2 (a post-MVP port).
    */
   pointLight: PointLightRule;
   /**

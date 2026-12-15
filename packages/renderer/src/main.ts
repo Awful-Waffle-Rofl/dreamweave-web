@@ -2838,15 +2838,6 @@ async function main() {
   dungeonRenderer.staticScripts = staticScripts;
   // C3-sc / C3-cl: a streamed dungeon cell's script anchors' emitters ride records too (world/StaticAnchorRecords), linked as the cell streams in.
   dungeonRenderer.anchorRecords = staticAnchorRecords;
-  // PERF.browser-memory-crash — the resource sweep (models/ResourceSweep.ts).
-  let sweptUnloadCount = 0;
-  let lastResourceSweep = 0;
-  const sweepUnusedResources = (): Record<string, number> => {
-    const families = 0; // C3-sc: no world pool keeps families (the cell furniture pools retire theirs with their cell)
-    const out = { families };
-    console.log(`[AC] resource sweep: ${JSON.stringify(out)}`);
-    return out;
-  };
   const landblockObjects = new LandblockObjectStreamer({
     cellDb,
     animations: staticAnimations,
@@ -22753,18 +22744,7 @@ async function main() {
             (playerInDungeon || maintViewer.sealed) && (maintViewer.viewerCellId & 0xffff) >= 0x100
               ? maintViewer.viewerCellId : undefined);
         }
-        // PERF.browser-memory-crash — after landblocks unload, release the
-        // pooled meshes, templates, materials and textures nothing drawn
-        // still uses (models/ResourceSweep.ts). At most every 10 s.
-        // After unloads at most every 10 s, and every 60 s regardless (creatures
-        // that die in place free their textures without any block unloading).
         framePhases.mark(PHASE.anim);
-        const sinceSweep = performance.now() - lastResourceSweep;
-        if ((landblockObjects.unloadedBlockCount !== sweptUnloadCount && sinceSweep > 10_000) || sinceSweep > 60_000) {
-          sweptUnloadCount = landblockObjects.unloadedBlockCount;
-          lastResourceSweep = performance.now();
-          sweepUnusedResources();
-        }
         framePhases.mark(PHASE.sweep);
         serverObjectManager.updateAnimations(dt);
       }
@@ -23551,7 +23531,6 @@ async function main() {
     ...(apSpans.enabled ? { apSpans } : {}),
     ...(autoPlayDebugRun ? { autoPlayRun: autoPlayDebugRun } : {}),
     ...(autoPlayZoneGetter ? { autoPlayZone: autoPlayZoneGetter } : {}),
-    sweepUnusedResources,
     sceneManager, cameraController, cameraRig, terrainStreamer, terrainManager,
     textureManager, uiTextureManager, materialFactory, modelRenderer, setupModelRenderer,
     audioManager, soundPlayer, musicPlayer, motionManager,
