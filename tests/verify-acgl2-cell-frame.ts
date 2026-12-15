@@ -11,7 +11,7 @@ import {
   Acgl2, BLOCK_SIZE, CELL_PIPELINE_OF, CellLib, CellLoader, CellLightGather, CellLightStore, LIGHT_SET_OBJECT_BASE, ModelLib, PART_CELL_MESH, PIPELINE_COUNT,
   PIPE_CELL, PIPE_CELL_ADD_ONE, PIPE_CELL_ALPHA, PIPE_CELL_ALPHA_ADD, PIPE_CELL_CLIP, PIPE_CELL_INVALPHA, PIPE_CELL_INVALPHA_ADD, PIPE_MESH_ADD_ONE, PIPE_MESH_ALPHA,
   PIPE_MESH_ALPHA_ADD, PIPE_MESH_CLIP, PIPE_MESH_INVALPHA, PIPE_MESH_INVALPHA_ADD, PIPE_MESH_OPAQUE, PIPE_PUNCH, PIPE_LAND, REC_INTS, REC_PIPELINE, REC_PART, StaticLightPool,
-  PART_CELL, PART_NO_DEGRADE, Particles, WorldLoader, particleHostOf, type CellData, type CellFrameInput, type DrawTarget, type FrameInput, type ObjectRec,
+  PART_CELL, PART_DYNAMIC, PART_NO_DEGRADE, Particles, WorldLoader, particleHostOf, type CellData, type CellFrameInput, type DrawTarget, type FrameInput, type ObjectRec,
 } from '../packages/acgl2/src/index.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import type { CellStruct } from '../packages/dat-parser/src/file-types/Environment.js';
@@ -998,6 +998,23 @@ describe('acgl2 outdoor doorway cull: World.cullCells asks the frame\'s judge pe
     r.a.clearCellFrame();
     r.a.beginFrame(frameInput(CAM));
     expect(j.calls.length).toBe(n);
+  });
+
+  it('a server object\'s part (PART_DYNAMIC, filed in the cell by its pose) is judged with the \'gate\' scope, so its recorded cell lagging the mesh cannot hide it from a neighbouring room', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A);
+    const rec = r.lib.objectFor(0x02000002, false)!;
+    const m = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, OX + 12, 1, OZ + 12, 1]);
+    const dyn = r.w.addCellPart(CELL_A, rec.parts[0].chain, m, OX + 12, 1, OZ + 12, PART_DYNAMIC);
+    expect(dyn).toBeGreaterThanOrEqual(0);
+    const j = judge([CELL_A], (c) => c.fn === 'sphere' && c.scope === 'gate');
+    r.a.setCellFrame(frame(0, true, [CELL_A], j));
+    r.a.beginFrame(frameInput(CAM));
+    const scopes = j.calls.filter((c) => c.fn === 'sphere').map((c) => c.scope);
+    expect(scopes.filter((x) => x === 'gate').length).toBe(1);
+    expect(scopes.filter((x) => x === true).length).toBe(r.w.cellOwnedParts(CELL_A).length - 2); // the other stabs (furniture scope); the structure is the box or false
+    expect(drawnParts(r, CELL_A)).not.toContain(dyn);
+    expect(r.w.stats.doorwayCulled).toBe(1);
   });
 
   it('the local player\'s own parts (PART_NO_DEGRADE) are never judged or skipped', () => {

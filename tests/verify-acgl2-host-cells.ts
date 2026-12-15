@@ -32,6 +32,7 @@ import { CellCameraArrays } from '../packages/renderer/src/dreamweave/acgl2/fram
 import { DungeonCellFlood, setDungeonCellFloodOverride } from '../packages/renderer/src/dreamweave/perf/dungeonCellFlood.js';
 import { UnreachedFlood } from '../packages/renderer/src/dreamweave/perf/unreachedCells.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
+import { DOOR_TRIS, LB as LB_SC, POSES as POSES_SC, ROOMS as ROOMS_SC, cellDataOf, viewProjOf } from './_harness/doorwayCullScenarios.js';
 
 /** A gc function for this process: the runner is not started with --expose-gc, so switch it on at runtime and take it from a fresh context. */
 function gcFn(): () => void {
@@ -93,11 +94,14 @@ class FakeAcgl2 implements Acgl2CellFeed {
   }
   setCellFrame(f: CellFrame): void {
     if (this.throwOn === 'frame') throw new Error('frame boom');
+    this.judge = f.doorway ?? null;
     const list = (set: { ids: Uint32Array; count: number }): number[] => Array.from(set.ids.subarray(0, set.count)).sort((x, y) => x - y);
     const rects: Array<[number, number, number, number, number]> = [];
     for (let i = 0; i < f.rects.count; i++) rects.push([f.rects.ids[i], f.rects.vals[i * 4], f.rects.vals[i * 4 + 1], f.rects.vals[i * 4 + 2], f.rects.vals[i * 4 + 3]]);
     this.frames.push({ mode: f.mode, frameNo: f.frameNo, landscape: f.landscape, drawn: list(f.drawn), open: list(f.openGate), pool: list(f.pool), rects: rects.sort((x, y) => x[0] - y[0]) });
   }
+  /** The doorway judge the latest frame carried (CellFrame.doorway), by reference: the host reuses it. */
+  judge: CellFrame['doorway'] = null;
   get last() { return this.frames[this.frames.length - 1]; }
 }
 
@@ -823,4 +827,117 @@ describe.skipIf(!haveDat)('Acgl2CellFeedHub on the real dungeon 0x5950', () => {
     expect(fake.doubleLoads + fake.doubleUnloads).toBe(0);
     expect(hub.counts.loads).toBe(hub.counts.unloads);
   }, 300_000);
+});
+
+describe('Acgl2CellFeedHub: the outdoor doorway cull (CellFrameSources.doorway)', () => {
+  // A camera at the origin looking down -Z with a plain 90 degree projection (view = identity, so proj * view = proj).
+  const cam = (): CellCamera => ({
+    view: new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+    proj: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1.0002, -1, 0, 0, -0.20002, 0]),
+    cameraPos: new Float64Array([0, 0, 0]),
+  });
+  // The doorway: a 2 x 4 m quad at depth 10 (two triangles), NDC [-0.1, 0.1] x [-0.2, 0.2].
+  const TRIS = Float64Array.of(-1, -2, -10, 1, -2, -10, 1, 2, -10, -1, -2, -10, 1, 2, -10, -1, 2, -10);
+  function setup(opts: { complete?: boolean; shown?: boolean } = {}) {
+    const w = new World();
+    w.block(BLOCK_A, [0x100], [0x100, 0x101]);
+    const reg = w.registry.get(BLOCK_A) as unknown as { meshes: Map<number, Mesh>; gates: unknown[] };
+    for (const m of reg.meshes.values()) m.visible = true;
+    reg.gates = [{ cells: [0x100], punch: { visible: opts.shown !== false, tris: TRIS }, punchComplete: opts.complete !== false }];
+    const calls = { cellData: 0 };
+    let on = true;
+    const sources = (): CellFrameSources => ({
+      ...w.sources(),
+      doorway: { enabled: () => on, planes: () => true, cellData: () => { calls.cellData++; return null; }, generation: () => 1 },
+    });
+    const fake = new FakeAcgl2();
+    const hub = new Acgl2CellFeedHub();
+    hub.attach(fake);
+    return { w, fake, hub, sources, calls, off: () => { on = false; } };
+  }
+
+  it('outdoors with a shown complete punch: the frame carries the judge, the held cell is clipped to a rectangle, an unreached cell is not', () => {
+    const t = setup();
+    t.hub.update(t.sources(), cam(), 1);
+    expect(t.fake.last.mode).toBe(CELL_MODE_OUTDOORS);
+    expect(t.fake.judge).not.toBeNull();
+    const held = full(BLOCK_A, 0x100);
+    expect(t.fake.judge!.cellClipped(BLOCK_A, 0x100)).toBe(true);
+    expect(t.fake.judge!.cellClipped(BLOCK_A, 0x101)).toBe(false);
+    // The doorway cell has no cell data (a load in progress), so its room falls back to the union: no rectangle of its own, and parts over the doorway stay.
+    expect(t.fake.judge!.cullSphere(BLOCK_A, 0x100, true, Float64Array.of(0, 0, -10, 0.3))).toBe(false);
+    expect(t.fake.judge!.cullSphere(BLOCK_A, 0x100, true, Float64Array.of(30, 0, -10, 0.3))).toBe(true);
+    expect(t.calls.cellData).toBeGreaterThan(0);
+    expect(held).toBe(full(BLOCK_A, 0x100));
+  });
+
+  it('a closed gate (punch not shown), an incomplete punch, the source switched off, an indoor view and a frame without the landscape give no judge', () => {
+    for (const mk of [() => setup({ shown: false }), () => setup({ complete: false })]) {
+      const t = mk();
+      t.hub.update(t.sources(), cam(), 1);
+      // The judge is handed over (the cull ran) but holds nothing.
+      expect(t.fake.judge?.cellClipped(BLOCK_A, 0x100) ?? false).toBe(false);
+    }
+    const off = setup(); off.off();
+    off.hub.update(off.sources(), cam(), 1);
+    expect(off.fake.judge).toBeNull();
+    const nolandscape = setup(); nolandscape.w.landscape = false;
+    nolandscape.hub.update(nolandscape.sources(), cam(), 1);
+    expect(nolandscape.fake.judge).toBeNull();
+    const indoor = setup();
+    indoor.w.indoor = { blockKey: BLOCK_A, cells: new Set([0x100]) } as unknown as IndoorViewLike;
+    indoor.hub.update(indoor.sources(), cam(), 1);
+    expect(indoor.fake.last.mode).toBe(CELL_MODE_INDOOR_VIEW);
+    expect(indoor.fake.judge).toBeNull();
+    // A host without the source at all (the field absent) draws as before.
+    const none = setup();
+    none.hub.update({ ...none.sources(), doorway: undefined }, cam(), 1);
+    expect(none.fake.judge).toBeNull();
+  });
+
+  it('the judge is not left over: a later frame that stands the cull down clears it', () => {
+    const t = setup();
+    t.hub.update(t.sources(), cam(), 1);
+    expect(t.fake.judge).not.toBeNull();
+    t.off();
+    t.hub.update(t.sources(), cam(), 2);
+    expect(t.fake.judge).toBeNull();
+  });
+
+  it('a throw inside the cull costs only the cull: the frame is still handed over, without a judge, and the error is reported', () => {
+    const t = setup();
+    const errors: string[] = [];
+    const hub = new Acgl2CellFeedHub((where) => { errors.push(where); });
+    hub.attach(t.fake);
+    const src = { ...t.sources(), doorway: { enabled: () => true, planes: () => true, cellData: () => { throw new Error('boom'); }, generation: () => 1 } };
+    hub.update(src, cam(), 1);
+    expect(errors).toEqual(['doorway']);
+    expect(t.fake.judge).toBeNull();
+    expect(t.fake.last.drawn.length).toBe(2);
+  });
+
+  it('the held rooms\' rectangles are published in CellFrame.rects: the flood\'s answer per reached room, none for a room it does not reach or a cell no gate holds', () => {
+    const w = new World();
+    w.block(LB_SC, [0x100], [...ROOMS_SC]);
+    const reg = w.registry.get(LB_SC) as unknown as { meshes: Map<number, Mesh>; gates: unknown[] };
+    for (const m of reg.meshes.values()) m.visible = true;
+    reg.gates = [{ cells: [...ROOMS_SC], punch: { visible: true, tris: Float64Array.from(DOOR_TRIS) }, punchComplete: true }];
+    const pose = POSES_SC[0];
+    const camera: CellCamera = { view: viewProjOf(pose), proj: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), cameraPos: Float64Array.from(pose.pos) };
+    const fake = new FakeAcgl2();
+    const hub = new Acgl2CellFeedHub();
+    hub.attach(fake);
+    hub.update({ ...w.sources(), doorway: { enabled: () => true, planes: () => true, cellData: cellDataOf, generation: () => 1 } }, camera, 1);
+    const byCell = new Map(fake.last.rects.map((r) => [r[0] & 0xffff, r.slice(1)]));
+    // The doorway room 0x100 is seeded with the punch's rectangle (NDC [-0.1, 0.1] x [-0.2, 0.2]); B (0x101) is seen through a portal inside it; C, D and H are not reached.
+    expect([...byCell.keys()].sort((a, b) => a - b)).toEqual([0x100, 0x101]);
+    const a = byCell.get(0x100)!, b = byCell.get(0x101)!;
+    [-0.1, -0.2, 0.1, 0.2].forEach((v, i) => expect(a[i]).toBeCloseTo(v, 9));
+    expect(b[0]).toBeGreaterThanOrEqual(a[0]); expect(b[1]).toBeGreaterThanOrEqual(a[1]); expect(b[2]).toBeLessThanOrEqual(a[2]); expect(b[3]).toBeLessThanOrEqual(a[3]);
+    expect(b[2] - b[0]).toBeLessThan(a[2] - a[0]);
+    // The judge agrees: held cells are the gate's, and a wall far outside the doorway rectangle is hidden.
+    expect(fake.judge!.cellClipped(LB_SC, 0x105)).toBe(true);
+    expect(fake.judge!.cullSphere(LB_SC, 0x102, false, Float64Array.of(0, 0, -14, 0.2))).toBe(true);
+    expect(fake.judge!.cullSphere(LB_SC, 0x100, false, Float64Array.of(0, 0, -14, 0.2))).toBe(false);
+  });
 });

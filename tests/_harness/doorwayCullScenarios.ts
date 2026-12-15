@@ -2,7 +2,7 @@
  * Plain-data scenarios for the outdoor doorway cull (world-geom doorwayCull.ts). No three: a camera pose, a five-room building with a doorway punch and a grid of
  * walls, furniture and server-object parts, as numbers. The golden verdicts in doorwayCullGoldenValues.ts were produced by running the SAME data through the
  * pre-acgl2 client's three-based cull (fdf0e334 world/doorwayRectCull.ts, `DoorwayRectCull.update`, with its flood and planes stages on), so the new cull is pinned
- * to the old one's answers rather than to itself. tools/doorway-cull-golden-gen.ts is the generator (it needs that old tree; see its header).
+ * to the old one's answers rather than to itself. tools/doorway-cull-golden-gen.fdf0e334.ts.txt is the generator (it needs that old tree; see its header).
  *
  * World coordinates are the renderers' Y-up space: the camera looks down -Z at yaw 0, the doorway is the 2 x 4 m opening at z = -10, the cells' portals are
  * `portal()` quads in AC order (three (x, y, z) -> AC (x, z, y)).

@@ -5,8 +5,8 @@
  *
  * It only runs in a checkout of fdf0e334 (it imports the three-based renderer files that tree has and acgl2 does not), with this file and the scenarios module
  * copied in:
- *   git worktree add --detach <dir> fdf0e334; cp tools/doorway-cull-golden-gen.ts <dir>/tools/; cp tests/_harness/doorwayCullScenarios.ts <dir>/tests/_harness/
- *   (in <dir>) npx tsx tools/doorway-cull-golden-gen.ts
+ *   git worktree add --detach <dir> fdf0e334; cp tools/doorway-cull-golden-gen.fdf0e334.ts.txt <dir>/tools/doorway-cull-golden-gen.ts; cp tests/_harness/doorwayCullScenarios.ts <dir>/tests/_harness/
+ *   (in <dir>) npx tsx tools/doorway-cull-golden-gen.ts   (kept as .txt here: it imports three and fdf0e334-only files, so it must not be compiled or scanned in this tree)
  * The scenarios module imports a CellPortalData type from world-geom/portalFlood.js, which fdf0e334 has too (it is a type: erased at run time).
  */
 import * as THREE from 'three';

@@ -2,7 +2,7 @@
  * The outdoor doorway cull (world-geom doorwayCull.ts, acgl2 World.cullCells): a port of the pre-acgl2 client's doorway rectangle and planes stages (fdf0e334).
  *
  * 1. Goldens: the verdict of every item of tests/_harness/doorwayCullScenarios.ts, for four camera poses and five stage combinations, equals what fdf0e334's own cull
- *    (`DoorwayRectCull.update`) answered for the same data (tests/_harness/doorwayCullGoldenValues.ts, made by tools/doorway-cull-golden-gen.ts). No three here.
+ *    (`DoorwayRectCull.update`) answered for the same data (tests/_harness/doorwayCullGoldenValues.ts, made by tools/doorway-cull-golden-gen.fdf0e334.ts.txt). No three here.
  * 2. The clipped-cell rule and the punch record (makeGatePunch) the gates carry.
  * 3. The consumer: `World.cullCells` asks the judge per part of a held cell, skips the part's entry in THAT cell's list when it says hide, never asks outside an outdoor
  *    frame, never skips the player's own parts, and counts what it did.

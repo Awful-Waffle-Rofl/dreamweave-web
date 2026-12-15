@@ -1,7 +1,7 @@
 /**
  * Golden verdicts of the outdoor doorway cull: one character per item of doorwayCullScenarios.ts ITEMS (1 = hidden, 0 = kept), per camera pose and stage combination.
  * GENERATED, not hand-written: the answers of the pre-acgl2 client's three-based cull (fdf0e334 `DoorwayRectCull.update`) for the same scenes, produced by
- * tools/doorway-cull-golden-gen.ts run in a checkout of fdf0e334 (see its header). Regenerate only if the scenarios change; never edit by hand.
+ * tools/doorway-cull-golden-gen.fdf0e334.ts.txt run in a checkout of fdf0e334 (see its header). Regenerate only if the scenarios change; never edit by hand.
  */
 export const DOORWAY_CULL_GOLDEN: { items: number; verdicts: Record<string, Record<string, string>> } = {
   items: 330,
