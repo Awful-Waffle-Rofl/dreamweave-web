@@ -10,7 +10,7 @@
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { DEFAULT_RUNS_DIR, defaultDeps } from './perf-ablate.ts';
+import { defaultDeps } from './perf-ablate.ts';
 import { gotoFailureText } from './lib/perf-scenario.ts';
 
 const INSTANCE = `(window.__ac.acgl2 && window.__ac.acgl2.debugInstance && window.__ac.acgl2.debugInstance())`;
@@ -27,7 +27,7 @@ export async function main(argv: string[]): Promise<number> {
   const log = (s: string): void => { console.error(s); };
   const flag = (n: string, dflt: string): string => { const i = argv.indexOf(`--${n}`); return i >= 0 && argv[i + 1] ? argv[i + 1]! : dflt; };
   const scenarioName = flag('scenario', 'door-hill-a9b4'), label = flag('label', 'pose-probe');
-  const runsDir = flag('runs-dir', DEFAULT_RUNS_DIR), settleMs = Number(flag('settle-ms', '12000'));
+  const runsDir = flag('runs-dir', 'runs-acgl2'), settleMs = Number(flag('settle-ms', '12000'));
   const exps = flag('exp', 'base').split(',').map((s) => s.trim()).filter(Boolean);
   for (const e of exps) if (!(e in EXPERIMENTS)) { log(`[pose-probe] unknown experiment ${e} (${Object.keys(EXPERIMENTS).join(', ')})`); return 2; }
   const deps = defaultDeps(log, { argv });
@@ -46,7 +46,7 @@ export async function main(argv: string[]): Promise<number> {
       for (const e of exps) {
         const applied = await page.evaluate(EXPERIMENTS[e]!);
         await page.waitForTimeout(2500);
-        const cellFrame = await page.evaluate(`(() => { const a = window.__ac && window.__ac.acgl2; const r = a && a.cellFrameRecord; return r ? { mode: r.mode, landscape: r.landscape, drawn: r.drawn } : null; })()`);
+        const cellFrame = await page.evaluate(`(() => { const a = window.__ac && window.__ac.acgl2 && window.__ac.acgl2.debugInstance && window.__ac.acgl2.debugInstance(); const r = a && a.cellFrameRecord; return r ? { mode: r.mode, landscape: r.landscape, drawn: r.drawn } : null; })()`);
         if (raw) writeFileSync(join(dir, `${e}.png`), await raw.screenshot({ type: 'png' }));
         else log('[pose-probe] no raw page: no screenshot');
         report.push({ exp: e, applied, cellFrame });

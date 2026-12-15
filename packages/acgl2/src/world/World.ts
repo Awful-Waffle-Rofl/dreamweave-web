@@ -27,7 +27,7 @@ import type { PartMatrices } from '../gl/DataTextures.js';
 import type { FrameUbos, FrameUboInput } from '../gl/Ubo.js';
 import type { MeshArena, MeshRec } from '../gl/MeshArena.js';
 import { REC_INTS } from '../draw/Executor.js';
-import { PIPE_LAND, PIPE_PUNCH } from '../draw/Pipelines.js';
+import { PIPE_LAND, PIPE_PUNCH, PIPE_PUNCH_MARK } from '../draw/Pipelines.js';
 import { ListFill } from './ListFill.js';
 import { PUNCH_SIDE_STRIDE, placePunchPlanes, punchSideOpen } from './PunchSides.js';
 import { CasterCursor } from './PartCaster.js';
@@ -1394,16 +1394,26 @@ export class World {
 
 
   /**
+   * One punch range as its two passes (the planner sorts every mark ahead of every erase, after all the terrain): the MARK depth-tests the doorway polygon against the terrain and
+   * stamps the stencil bit where it is in front, the ERASE then writes the far plane under that bit only. A doorway the terrain hides is marked nowhere and erases nothing
+   * (the pre-acgl2 build's two-pass punch, world/PortalPunch.ts at fdf0e334).
+   */
+  private pushPunchPasses(fill: ListFill, part: number, first: number, count: number): void {
+    fill.pushPre(PIPE_PUNCH_MARK, -1, part, 0, first, count);
+    fill.pushPre(PIPE_PUNCH, -1, part, 0, first, count);
+  }
+
+  /**
    * Push a landscape part's punch: the whole range, or (a building doorway punch with `sides`) only the polygons whose enterable side the camera is on,
    * the test `gateOpen` (world-geom) makes for the three path and retail's `ConstructView @ 005a59a0` makes before it draws the portal polygon.
    */
   private pushPunch(fill: ListFill, i: number, pun: number): void {
     const planes = this.partPunchPlanes.get(i);
     const first = this.punchFirst[pun];
-    if (planes === undefined) { fill.pushPre(PIPE_PUNCH, -1, i, 0, first, this.punchCount[pun]); return; }
+    if (planes === undefined) { this.pushPunchPasses(fill, i, first, this.punchCount[pun]); return; }
     const fv = this.fv, cx = fv[FV_CAM_X], cy = fv[FV_CAM_Y], cz = fv[FV_CAM_Z];
     for (let k = 0; k + PUNCH_SIDE_STRIDE - 1 < planes.length; k += PUNCH_SIDE_STRIDE) {
-      if (punchSideOpen(planes, k, cx, cy, cz)) fill.pushPre(PIPE_PUNCH, -1, i, 0, first + planes[k], planes[k + 1]);
+      if (punchSideOpen(planes, k, cx, cy, cz)) this.pushPunchPasses(fill, i, first + planes[k], planes[k + 1]);
     }
   }
 

@@ -31,7 +31,7 @@ import {
 } from '@ac/world-geom';
 import { REC_INTS } from '../draw/Executor.js';
 import {
-  CELL_PIPELINE_OF, PIPE_CELL, PIPE_CELL_CLIP, PIPE_LAND, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_PUNCH,
+  CELL_PIPELINE_OF, PIPE_CELL, PIPE_CELL_CLIP, PIPE_LAND, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_PUNCH, PIPE_PUNCH_MARK,
 } from '../draw/Pipelines.js';
 import { MAX_BLOCKS } from '../gl/Capabilities.js';
 import type { BatchTable } from './ModelLib.js';
@@ -45,7 +45,7 @@ export const MAX_PLANNED_CELLS = PART_ID_BASE;
 
 const CELLS_PER_BLOCK = 64;
 const KEY_BUCKETS = 1024;
-/** Sort ranks of the immediate records: pre-pass land and punch, opaque, (3 unused), the ordered tail, then the env-cell program's. */
+/** Sort ranks of the immediate records: pre-pass land, the punches' mark then erase, opaque, the ordered tail, then the env-cell program's. */
 const RANKS = 7;
 const CELL_RANK_BASE = 5;
 const TAIL_RANK = 4;
@@ -53,8 +53,9 @@ const TAIL_RANK = 4;
 function rankOf(pipeline: number): number {
   switch (pipeline) {
     case PIPE_LAND: return 0;
-    case PIPE_PUNCH: return 1;
-    case PIPE_MESH_OPAQUE: return 2;
+    case PIPE_PUNCH_MARK: return 1; // every mark before any erase, and all of them after all the terrain: the mark tests the doorway against the whole landscape's depth
+    case PIPE_PUNCH: return 2;
+    case PIPE_MESH_OPAQUE: return 3;
     case PIPE_CELL: return CELL_RANK_BASE;
     case PIPE_CELL_CLIP: return CELL_RANK_BASE + 1;
     default: return TAIL_RANK;
@@ -222,7 +223,7 @@ export class ListFill {
     this.visFlag[i] = 1; this.batch0[i] = batchStart; this.orderedFlag[i] = ordered ? 1 : 0; this.cellFlag[i] = cellWalk ? 1 : 0; this.fadedFlag[i] = faded ? 1 : 0; this.remapOf[i] = remap; this.ordOf[i] = ordinal;
   }
 
-  /** A land / punch record (terrain, a portal punch): drawn first, in the first segment, ranked LAND then PUNCH. */
+  /** A land / punch record (terrain, a portal punch's mark or erase): drawn first, in the first segment, ranked LAND, MARK, then PUNCH. */
   pushPre(pipeline: number, bucket: number, part: number, slot: number, first: number, count: number): void {
     this.preN++;
     this.pushOp(pipeline, bucket, part, slot, first, count, 0, rankOf(pipeline));

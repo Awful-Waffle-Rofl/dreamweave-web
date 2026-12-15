@@ -5,8 +5,10 @@
  * What the GL receives is pinned here (the pipeline state and the punch program's z); the real-pixel counterpart is the "punch" scenarios of tools/acgl2-gl-smoke.ts.
  */
 import { describe, expect, it } from 'vitest';
-import { PORTAL_PUNCH_D3D_Z } from '@ac/world-geom';
-import { PIPE_LAND, PIPE_MESH_OPAQUE, PIPE_PUNCH, makeStandardPipelines } from '../packages/acgl2/src/draw/Pipelines.js';
+import { PORTAL_PUNCH_D3D_Z, PORTAL_PUNCH_STENCIL_BIT } from '@ac/world-geom';
+import { PIPE_LAND, PIPE_MESH_OPAQUE, PIPE_PUNCH, PIPE_PUNCH_MARK, makeStandardPipelines } from '../packages/acgl2/src/draw/Pipelines.js';
+import { Executor, REC_INTS, type ExecContext } from '../packages/acgl2/src/draw/Executor.js';
+import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.js';
 import type { ProgramSet } from '../packages/acgl2/src/gl/ProgramSet.js';
 import { programSources } from '../packages/acgl2/src/shaders/index.js';
 import { PUNCH_NDC_Z } from '../packages/acgl2/src/shaders/punch.js';
@@ -43,6 +45,71 @@ describe('portal punch: retail DrawPortalPolyInternal (depth ALWAYS, far plane, 
       // control: the geometry programs that depth-test against the punch do not force their z
       for (const other of src.filter((s) => ['land', 'mesh', 'cell', 'meshMulti', 'cellMulti'].includes(s.name))) expect(/gl_Position\.z\s*=/.test(other.vertex), other.name).toBe(false);
     }
+  });
+});
+
+describe('portal punch: two passes (owner report 2026-12-14: doors, steps and crates drawn over the hill in front of them)', () => {
+  // Retail runs the ERASE alone because it draws terrain per land cell, so a nearer cell's terrain draws over a doorway behind it. acgl2 draws all terrain first, so the erase alone also
+  // punched doorways the terrain hides, and whatever stood behind them (a door, steps, crates) drew over the hill. The pre-acgl2 build's fix (world/PortalPunch.ts at fdf0e334) is the
+  // MARK pass: the doorway polygon at its real depth against the terrain, a stencil bit where it is in front; the ERASE writes the far plane only under that bit.
+  it('the mark pass depth-tests LESS at the polygon\'s real depth, writes no colour and no depth, and stamps the punch stencil bit where it passes', () => {
+    const { gl } = createFakeGl();
+    const mark = makeStandardPipelines(gl, programs)[PIPE_PUNCH_MARK];
+    expect(mark.depthTest).toBe(true);
+    expect(mark.depthFunc).toBe(gl.LESS);
+    expect(mark.depthWrite).toBe(false);
+    expect(mark.colorWrite).toBe(false);
+    expect(mark.pass).toBe(1); // u_pass 1 = the punch program keeps the real depth (shaders/punch.ts)
+    expect(mark.stencil).toEqual({ func: gl.ALWAYS, ref: PORTAL_PUNCH_STENCIL_BIT, funcMask: PORTAL_PUNCH_STENCIL_BIT, writeMask: PORTAL_PUNCH_STENCIL_BIT, zpass: gl.REPLACE });
+  });
+
+  it('the erase pass is held to the marked pixels (stencil EQUAL the punch bit, no stencil write) and is still the retail ALWAYS + depth write at the far plane', () => {
+    const { gl } = createFakeGl();
+    const erase = makeStandardPipelines(gl, programs)[PIPE_PUNCH];
+    expect(erase.stencil).toEqual({ func: gl.EQUAL, ref: PORTAL_PUNCH_STENCIL_BIT, funcMask: PORTAL_PUNCH_STENCIL_BIT, writeMask: 0, zpass: gl.KEEP });
+    expect(erase.depthFunc).toBe(gl.ALWAYS);
+    expect(erase.depthWrite).toBe(true);
+    expect(erase.pass).toBe(0);
+  });
+
+  it('the punch program forces the far z only for pass 0 (the erase), in the plain and the multi-draw variant; pass 1 (the mark) keeps the projected depth', () => {
+    for (const multiDraw of [false, true]) {
+      const src = programSources({ partsPerRow: 256, surfacesPerRow: 512, multiDraw });
+      const vs = src.find((s) => s.name === (multiDraw ? 'punchMulti' : 'punch'))!.vertex;
+      expect(/uniform int u_pass;/.test(vs), `multiDraw ${multiDraw} declares u_pass`).toBe(true);
+      expect(/if \(u_pass == 0\) gl_Position\.z = [0-9.]+ \* gl_Position\.w;/.test(vs), `multiDraw ${multiDraw} forces z under u_pass == 0 only`).toBe(true);
+    }
+  });
+
+  it('the executor hands the GL the mark then the erase: stencil test on with the mark\'s state, then EQUAL under the bit, and the next ordinary pipeline turns the test off', () => {
+    const fake = createFakeGl();
+    const gl = fake.gl;
+    const mk = (name: string) => ({ name, handle: { name } as unknown as WebGLProgram, uDraw: { n: `${name}.u_draw` } as unknown as WebGLUniformLocation, uMultiPart: null as never, uPass: { n: `${name}.u_pass` } as unknown as WebGLUniformLocation });
+    const progs = { get: (n: string) => mk(n), programs: new Map() } as unknown as ProgramSet;
+    const table = makeStandardPipelines(gl, progs);
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, 1 << 16, gl.STATIC_DRAW);
+    gl.bindVertexArray(null);
+    const ctx: ExecContext = { vao, pipelines: table, bucketTexture: () => null };
+    const rows = [[PIPE_PUNCH_MARK, -1, 4, 0, 0, 6], [PIPE_PUNCH, -1, 4, 0, 0, 6], [PIPE_MESH_OPAQUE, -1, 4, 0, 0, 6]];
+    const l = new Int32Array(rows.length * REC_INTS);
+    rows.forEach((r, i) => l.set(r, i * REC_INTS));
+    fake.log.length = 0;
+    new Executor(new GlStateCache(gl), null).execute(l, rows.length, ctx);
+    const names = fake.names();
+    const draws = names.reduce<number[]>((a, n, i) => (n === 'drawElements' ? [...a, i] : a), []);
+    expect(draws.length).toBe(3);
+    const stencilCalls = (from: number, to: number) => fake.log.slice(from, to).filter((c) => c.name === 'stencilFunc' || c.name === 'stencilOp' || c.name === 'stencilMask').map((c) => [c.name, ...c.args]);
+    // before the first draw (the mark): func ALWAYS ref bit mask bit, op KEEP KEEP REPLACE, write mask bit
+    expect(stencilCalls(0, draws[0])).toEqual([['stencilFunc', gl.ALWAYS, PORTAL_PUNCH_STENCIL_BIT, PORTAL_PUNCH_STENCIL_BIT], ['stencilOp', gl.KEEP, gl.KEEP, gl.REPLACE], ['stencilMask', PORTAL_PUNCH_STENCIL_BIT]]);
+    // between the mark and the erase: func EQUAL, op KEEP KEEP KEEP, no write
+    expect(stencilCalls(draws[0], draws[1])).toEqual([['stencilFunc', gl.EQUAL, PORTAL_PUNCH_STENCIL_BIT, PORTAL_PUNCH_STENCIL_BIT], ['stencilOp', gl.KEEP, gl.KEEP, gl.KEEP], ['stencilMask', 0]]);
+    // the ordinary mesh pipeline after them sets no stencil func (the test is switched off, so the stencil buffer is never touched by the objects)
+    expect(stencilCalls(draws[1], draws[2])).toEqual([]);
+    const tests = fake.log.filter((c) => c.name === 'enable' || c.name === 'disable').filter((c) => c.args[0] === gl.STENCIL_TEST).map((c) => c.name);
+    expect(tests).toEqual(['enable', 'disable']);
   });
 });
 

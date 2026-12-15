@@ -733,7 +733,12 @@ colour off. `PIPE_PUNCH` tests ALWAYS and `shaders/punch.ts` forces NDC z to `PU
 doorway and the building's cells drawn after it show through the terrain (a punch that stamped the polygon's real depth blocked every interior surface
 behind the doorway plane: the 2026-12-13 owner reports of building interiors missing from outside). A building doorway's punch is drawn only from its enterable side
 (`World.addPunchMesh` `sides`; retail's `PView::ConstructView @ 005a59a0` returns before `DrawPortalPolyInternal` for a viewer on the wrong side), so a
-back-facing portal, or a ridge between the camera and a doorway seen from behind, does not erase the terrain's depth. Every vertex shader declares
+back-facing portal, or a ridge between the camera and a doorway seen from behind, does not erase the terrain's depth. Retail erases with the single pass because it draws terrain
+per land cell (a nearer cell's terrain draws over a doorway behind it); acgl2 draws ALL terrain first, so the erase is preceded by a MARK pass (`PIPE_PUNCH_MARK`, the pre-acgl2
+build's `portalPunchMarkMaterial`): the doorway polygon at its real depth, LESS against the terrain, no colour or depth write, a stencil bit (`PORTAL_PUNCH_STENCIL_BIT`) set where it
+passes. The erase tests that bit (EQUAL), so a doorway the terrain hides is marked nowhere and erases nothing (2026-12-14 owner report: a house's door, steps and crates
+drew over the hill in front of them). The planner sorts every mark after all the terrain and ahead of every erase. A target without a stencil buffer passes the test everywhere (the single
+pass). Every vertex shader declares
 `invariant gl_Position` so two programs produce the same depth.
 
 ## Detail textures (A4.6): buildings and env cells only

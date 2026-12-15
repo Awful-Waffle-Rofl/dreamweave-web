@@ -15,7 +15,7 @@
  *   - growth on a real driver: arena vertex/index buffers, a texture-array bucket and both data textures grown past their start
  */
 import {
-  Acgl2, BatchTable, Particles, SkyPass, particleHostOf, PIPE_CELL, PIPE_CELL_CLIP, PIPE_LAND, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_PUNCH, PIPE_SHADOW, runSelfCheck,
+  Acgl2, BatchTable, Particles, SkyPass, particleHostOf, PIPE_CELL, PIPE_CELL_CLIP, PIPE_LAND, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_PUNCH, PIPE_PUNCH_MARK, PIPE_SHADOW, runSelfCheck,
   packVertexColor, Viewport, creatureEntryInto, type ExecOptions, type ModelLib, type ObjectRec, type SurfaceRecord, type ViewportHost,
 } from '../../packages/acgl2/src/index.js';
 import type { ParticleEmitterInfo } from '../../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
@@ -535,16 +535,24 @@ function main(): unknown {
   }
 
   // 9. punch (retail DrawPortalPolyInternal @ 0059bc90): colour untouched, depth ERASED to the far plane inside the polygon (DEPTHTEST_ALWAYS, z 0.99999899): a surface behind
-  //    the punched pixels' earlier depth draws there, and a surface behind the punch's own plane draws too
-  const punchOnly = rowsOf(PIPE_PUNCH, -1, [[0, 0]]);
+  //    the punched pixels' earlier depth draws there, and a surface behind the punch's own plane draws too. The erase is held to the pixels the MARK pass stamped (the doorway polygon at its
+  //    real depth, LESS against what is drawn so far): a doorway the terrain hides is marked nowhere, so it erases nothing (the owner's depth bug 2026-12-14: doors, steps and crates over the hill).
+  const punchPair = (parts: Array<[number, number]>, b = batch): number[][] => [...rowsOf(PIPE_PUNCH_MARK, -1, parts, b), ...rowsOf(PIPE_PUNCH, -1, parts, b)];
+  const punchOnly = punchPair([[0, 0]]);
   check('punch: writes no colour', draw(punchOnly), [{ part: 0, want: [0, 0, 0] }]);
   check('punch then a LESS redraw of a nearer surface: the surface draws (the punch no longer blocks what is in front of the far plane)', draw([...punchOnly, ...rowsOf(PIPE_MESH_OPAQUE, bucket4, [[0, 0]])]), [{ part: 0, want: R.slice(0, 3) }]);
   {
-    const nearB = meshBatch(tri(0.3)), farB = meshBatch(tri(0.7)); // ident view / proj: NDC z is the vertex z
-    const terrain = rowsOf(PIPE_MESH_OPAQUE, bucket4, [[0, 1], [1, 1]], nearB); // green stand-ins for the terrain at parts 0 and 1
+    const nearB = meshBatch(tri(0.3)), farB = meshBatch(tri(0.7)); // ident view / proj: NDC z is the vertex z; the punch polygon is the default batch at 0.5
+    const terrain = rowsOf(PIPE_MESH_OPAQUE, bucket4, [[0, 1], [1, 1]], nearB); // green stand-ins for the terrain at parts 0 and 1, in FRONT of the doorway
     const interior = rowsOf(PIPE_MESH_OPAQUE, bucket4, [[0, 0], [1, 0]], farB); // red surfaces BEHIND the terrain (the interior of a building)
     check('control, no punch: the terrain hides the farther interior', draw([...terrain, ...interior]), [{ part: 0, want: G.slice(0, 3) }, { part: 1, want: G.slice(0, 3) }]);
-    check('punch over part 0 only: the interior shows through the terrain at part 0 and stays hidden at part 1 (the owner doorway bug)', draw([...terrain, ...punchOnly, ...interior]), [{ part: 0, want: R.slice(0, 3) }, { part: 1, want: G.slice(0, 3) }]);
+    check('a doorway BEHIND the terrain erases nothing: the interior stays hidden at part 0 where the punch is, and at part 1 (the owner depth bug: before the mark pass part 0 showed the interior through the hill)', draw([...terrain, ...punchOnly, ...interior]), [{ part: 0, want: G.slice(0, 3) }, { part: 1, want: G.slice(0, 3) }]);
+    check('the erase alone (no mark pass) erases nothing: the stencil it tests is unset', draw([...terrain, ...rowsOf(PIPE_PUNCH, -1, [[0, 0]]), ...interior]), [{ part: 0, want: G.slice(0, 3) }, { part: 1, want: G.slice(0, 3) }]);
+    // the doorway in FRONT of the terrain (doorway 0.5, terrain 0.8, interior 0.9 behind the terrain): the erase happens at part 0 only
+    const wall = rowsOf(PIPE_MESH_OPAQUE, bucket4, [[0, 1], [1, 1]], meshBatch(tri(0.8)));
+    const deepInterior = rowsOf(PIPE_MESH_OPAQUE, bucket4, [[0, 0], [1, 0]], meshBatch(tri(0.9)));
+    check('control, no punch: the terrain at 0.8 hides the interior at 0.9', draw([...wall, ...deepInterior]), [{ part: 0, want: G.slice(0, 3) }, { part: 1, want: G.slice(0, 3) }]);
+    check('a doorway in FRONT of the terrain erases it: the interior shows through at part 0 and stays hidden at part 1', draw([...wall, ...punchOnly, ...deepInterior]), [{ part: 0, want: R.slice(0, 3) }, { part: 1, want: G.slice(0, 3) }]);
   }
 
   // 10. land: block-local vertices + Blocks.offset; ambient scale fixed at 1 (objectAmbientScale ignored); blocks 1 and 2 only
@@ -769,7 +777,7 @@ function main(): unknown {
   // 12. the opt-in modes must not change a pixel (mesh, and punch + redraw)
   const modes: Record<string, Partial<ExecOptions>> = { plain: { coalesce: false, multidraw: false }, coalesce: { coalesce: true, multidraw: false }, multidraw: { coalesce: false, multidraw: true } };
   const sameSurface = rowsOf(PIPE_MESH_OPAQUE, bucket4, [[0, 0], [1, 0], [2, 0]]);
-  const punchRedraw = [...rowsOf(PIPE_PUNCH, -1, [[0, 0], [1, 0], [2, 0]]), ...rowsOf(PIPE_MESH_OPAQUE, bucket4, [[0, 0], [1, 0], [2, 0]])];
+  const punchRedraw = [...punchPair([[0, 0], [1, 0], [2, 0]]), ...rowsOf(PIPE_MESH_OPAQUE, bucket4, [[0, 0], [1, 0], [2, 0]])];
   const frames: Record<string, Uint8Array> = {};
   const pframes: Record<string, Uint8Array> = {};
   const cframes: Record<string, Uint8Array> = {};

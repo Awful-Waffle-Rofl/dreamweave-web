@@ -58,6 +58,11 @@ export interface ExecPipeline {
   /** Written to u_pass when the program has one: 0 opaque, 1 clip, 2 alpha. */
   pass: number;
   polygonOffset?: { factor: number; units: number };
+  /**
+   * The stencil state of a pipeline that uses the stencil buffer (the portal punch's mark and erase passes): test `func` against `ref` under `funcMask`, `zpass` the op when the depth test
+   * passes (stencil fail and depth fail keep), `writeMask` the bits a write may change. Absent: the stencil test is off. A target with no stencil buffer treats the test as passed (GL).
+   */
+  stencil?: { func: number; ref: number; funcMask: number; writeMask: number; zpass: number };
 }
 
 export interface ExecContext {
@@ -130,7 +135,13 @@ export class Executor {
     // State three.js leaves behind and the cache does not otherwise own: winding, alpha-to-coverage, stencil test.
     c.frontFace(gl.CCW);
     c.setAlphaToCoverage(false);
-    c.setStencilTest(false);
+    const st = pl.stencil;
+    if (st) {
+      c.setStencilTest(true);
+      gl.stencilFunc(st.func, st.ref, st.funcMask);
+      gl.stencilOp(gl.KEEP, gl.KEEP, st.zpass);
+      gl.stencilMask(st.writeMask);
+    } else c.setStencilTest(false);
     c.setCull(pl.cullBack);
     if (pl.cullBack) c.cullFace(gl.BACK);
     c.colorMask(pl.colorWrite, pl.colorWrite, pl.colorWrite, pl.colorWrite);

@@ -6,7 +6,7 @@
 import { getHeapSpaceStatistics } from 'node:v8';
 import { describe, expect, it } from 'vitest';
 import {
-  Acgl2, BatchTable, DEFAULT_DEGRADE_DISTANCE, STAMP_LIMIT, PIPE_LAND, PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_PUNCH, REC_INTS, World,
+  Acgl2, BatchTable, DEFAULT_DEGRADE_DISTANCE, STAMP_LIMIT, PIPE_LAND, PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_PUNCH, PIPE_PUNCH_MARK, REC_INTS, World,
   type ChainRec, type FrameInput, type MeshArena, type ModelStore,
 } from '../packages/acgl2/src/index.js';
 import { degradeLevelDerived } from '../packages/world-geom/src/index.js';
@@ -252,9 +252,11 @@ describe('acgl2 world: list order', () => {
     (r.w as unknown as { terrain: unknown[] }).terrain[slot] = { src: {}, meshes: new Map(), current: { rec: { firstIndex: 6, indexCount: 12 }, side: 8 } };
     r.w.cull(frame([96, 3, 60]));
     const op = records(r.w.opaqueList, r.w.opaqueCount);
-    expect(op.map((x) => x[0])).toEqual([PIPE_LAND, PIPE_PUNCH, PIPE_MESH_OPAQUE]);
+    // the doorway is two passes now (the mark depth-tests it against the terrain, the erase writes the far plane under the mark): land, mark, erase, then the objects
+    expect(op.map((x) => x[0])).toEqual([PIPE_LAND, PIPE_PUNCH_MARK, PIPE_PUNCH, PIPE_MESH_OPAQUE]);
     expect(op[0].slice(1)).toEqual([-1, slot, 0, 6, 12]);
     expect(op[1].slice(1)).toEqual([-1, 0, 0, 0, 3]);
+    expect(op[2].slice(1)).toEqual(op[1].slice(1)); // the same range, so the erase covers exactly the pixels the mark stamped
   });
 });
 
@@ -287,6 +289,19 @@ describe('acgl2 world: building punch side gate (retail ConstructView @ 005a59a0
     const turned = matrix(96, 0, 100); turned[0] = -1; turned[10] = -1; // 180 degrees about the up axis
     expect(punchRecords(rig(), [116, 3, 60], turned, SIDES)).toEqual([[-1, 0, 0, 106, 6]]);
     expect(punchRecords(rig(), [76, 3, 60], turned, SIDES)).toEqual([[-1, 0, 0, 100, 6]]);
+  });
+
+  it('every doorway polygon is marked before ANY polygon is erased (the mark tests the whole landscape, a later erase never changes an earlier mark), each pair on one range', () => {
+    const r = rig();
+    const slot = r.w.addBlock(0x00000000);
+    const mesh = addMesh(r, [PIPE_MESH_OPAQUE]);
+    const c = addChain(r, [mesh]);
+    const pun = r.w.addPunchMesh(100, 12, SIDES);
+    r.w.addPart(slot, c, matrix(96, 0, 100), 96, 0, 100, 0, pun);
+    r.w.cull(frame([96, 3, 60])); // in the plane: both polygons pass the side gate
+    const passes = records(r.w.opaqueList, r.w.opaqueCount).filter((x) => x[0] === PIPE_PUNCH_MARK || x[0] === PIPE_PUNCH);
+    expect(passes.map((x) => x[0])).toEqual([PIPE_PUNCH_MARK, PIPE_PUNCH_MARK, PIPE_PUNCH, PIPE_PUNCH]);
+    expect(passes.slice(0, 2).map((x) => x.slice(1))).toEqual(passes.slice(2).map((x) => x.slice(1)));
   });
 
   it('a back-facing portal pushes no PIPE_PUNCH at all', () => {
