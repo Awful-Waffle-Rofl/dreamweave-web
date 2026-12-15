@@ -583,7 +583,7 @@ describe('server objects: attach, detach, hide, remove', () => {
     const withRemap = w.dyn.debugModel(h)!;
     expect(withRemap.remap).toEqual({ from: [11, 12], toSlot: [42, 43], part: [-1, 2] });
     expect(withRemap.remap!.from).not.toBe(remap.from);
-    withRemap.remap!.toSlot[0] = 999; (withRemap.parts as Array<{ chain: number }>)[0].chain = -5; // writing the copy never reaches the live books
+    withRemap.remap!.toSlot[0] = 999; (withRemap.parts as unknown as Array<{ chain: number }>)[0].chain = -5; // writing the copy never reaches the live books
     expect(Array.from(remap.toSlot)).toEqual([42, 43]);
     expect(w.so.recOf(h)!.parts[0].chain).toBe(rec.parts[0].chain);
     expect(w.dyn.debugModel(h)!.remap!.toSlot).toEqual([42, 43]);
