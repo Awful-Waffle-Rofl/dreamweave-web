@@ -110,20 +110,20 @@ function rig(opts: { preset?: GfxPreset; bake?: SkyInstallerDeps['bake']; dome?:
   }, (f) => { feature = f; });
   const capture: GfxFeatureInstaller = (rt) => installer({
     ...rt,
-    onEffects: rt.onEffects, debugSwitch: rt.debugSwitch, debugInfo: rt.debugInfo, env: rt.env, shader: rt.shader,
+    onEffects: rt.onEffects, debugSwitch: rt.debugSwitch, debugInfo: rt.debugInfo, env: rt.env,
     pipeline: {
       addFrameHook: (h) => { hook = h; return rt.pipeline.addFrameHook(h); },
     },
   });
   const bag: Record<string, unknown> = {};
-  const inst = installEnhancedGraphics({ sceneManager: host, controller: ctrl, setShaderExtension: () => {}, env, features: [capture], debugBag: bag });
+  const inst = installEnhancedGraphics({ sceneManager: host, controller: ctrl, env, features: [capture], debugBag: bag });
   const renderer = { getPixelRatio: () => 2 };
   Object.assign(r, {
     host, ctrl, inst, env, sky, renderer,
     debug: bag[GFX_DEBUG_TOOLS] as GfxDebugTools,
     hook: () => hook!, feature: () => feature!,
     ctx: (over: Partial<GfxFrameContext> = {}) => ({
-      renderer: renderer as unknown as WorldCanvas, scene: host.scene, camera: host.camera,
+      renderer: renderer as unknown as WorldCanvas,
       effects: ctrl.get().effects, env, frame: 1, ...over,
     }),
   });
@@ -173,7 +173,7 @@ describe('Veil: constants and wiring', () => {
     expect(GFX_FEATURES.at(-4)).toBe(installSky);
     const r = rig({ preset: 'low' });
     try {
-      expect(r.inst.pipeline.frameHookIds).toEqual(['scaffold', SKY_HOOK_ID]);
+      expect(r.inst.pipeline.frameHookIds).toEqual([SKY_HOOK_ID]);
       expect(SKY_DEBUG_SWITCH).toBe('veil');
       expect(SKY_DEBUG_INFO).toBe('sky');
       expect(Object.keys(r.debug.info())).toContain('sky');

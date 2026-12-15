@@ -69,7 +69,7 @@ describe.skipIf(!existsSync(PORTAL))('the cloud dome surface 0x08000023 (DAT)', 
     expect(rain.blending).toBe(THREE.AdditiveBlending);
   });
 
-  it('SkyboxRenderer draws the Cloudy cloud dome lit and alpha-composited', () => {
+  it('SkyboxRenderer records the Cloudy cloud dome as a cloud layer whose one surface is the alpha-blended map (the draw is acgl2\'s, pinned in verify-acgl2-sky-pass)', () => {
     const cloudy = {
       tickSize: 30, lightTickSize: 30,
       dayGroups: [{
@@ -88,94 +88,18 @@ describe.skipIf(!existsSync(PORTAL))('the cloud dome surface 0x08000023 (DAT)', 
       }],
     } as never;
     const sky = new SkyboxRenderer(cloudy);
-    // The real GfxObj through the real MaterialFactory.
+    // The real surface through the real MaterialFactory: the layer's part is the one the renderer's skyLayer would report.
     const modelRenderer = {
-      createMesh: () => {
-        const g = new THREE.Group();
-        const m = new THREE.Mesh(new THREE.BufferGeometry(), factory.getMaterial(0x08000023));
-        m.userData.surfaceId = 0x08000023;
-        g.add(m);
-        return g;
-      },
-      getSurface: (id: number) => factory.getSurface(id),
+      skyLayer: () => [{ surfaceId: 0x08000023, ...factory.surfaceLayerPart(0x08000023)! }],
     } as never;
     sky.initSkyObjects(modelRenderer);
     sky.updateTimeOfDay(0.02);
-    const entries = (sky as unknown as {
-      skyObjectEntries: Array<{ litMaterials: Array<{ material: THREE.MeshLambertMaterial }> }>;
-    }).skyObjectEntries;
-    expect(entries).toHaveLength(1);
-    expect(entries[0].litMaterials).toHaveLength(1);
-    const lit = entries[0].litMaterials[0].material;
-    expect(lit.blending).toBe(THREE.CustomBlending);
-    expect(lit.blendSrc).toBe(THREE.SrcAlphaFactor);
-    expect(lit.blendDst).toBe(THREE.OneMinusSrcAlphaFactor);
-    // Emissive = the replace luminosity (15 → 0.15), opaque at transparent 0.
-    expect(lit.emissive.r).toBeCloseTo(0.15, 5);
-    expect(lit.opacity).toBeCloseTo(1, 5);
+    expect(sky.skyObjectsGroup!.children).toHaveLength(0);
+    expect(sky.layers.layers).toHaveLength(1);
+    expect(sky.layers.layers[0].cloud).toBe(true);
+    // The dome's surface 0x08000023 is Additive|Alpha|Translucent|ClipMap: the translucent clip map loses the additive blend (D3DPolyRender::SetSurface), so the layer's part is mapped and NOT additive (the fog gate reads it).
+    expect(sky.layers.layers[0].parts).toEqual([{ surfaceId: 0x08000023, mapped: true, additive: false }]);
   });
 });
 
-describe('VISUAL.night-sky-clouds-vs-retail: sky meshes sit at the viewer landblock origin', () => {
-  // GameSky::UpdatePosition @ 00506dd0 keeps a non-weather sky object at
-  // (0, 0, 0) of the viewer's landblock; a weather object (props & 0x4)
-  // takes the viewer's position at z −120 (skyObjectFrame).
-  function skyWith(properties: number): SkyboxRenderer {
-    const sky = new SkyboxRenderer({
-      tickSize: 30, lightTickSize: 30,
-      dayGroups: [{
-        chanceOfOccur: 5, dayName: 'Test',
-        skyObjects: [{
-          // a non-weather arc object that is not a disc (the sun and the moons have no three mesh since C4-sk layer 1): the star dome is a record layer since layer 3
-          beginTime: 0, endTime: 0.3, beginAngle: 0, endAngle: 180, texVelocityX: 0, texVelocityY: 0,
-          defaultGFXObjectId: 0x01001f70, defaultPESObjectId: 0, properties,
-        }],
-        skyTime: [0, 0.5].map(begin => ({
-          begin, dirBright: 0.25, dirHeading: 90, dirPitch: 0.9, dirColor: 0xffdcdcdc,
-          ambBright: 0.4, ambColor: 0xffc864ff, minWorldFog: 0, maxWorldFog: 400,
-          worldFogColor: 0xff171728, worldFog: 1, skyObjReplace: [],
-        })),
-      }],
-    } as never);
-    sky.initSkyObjects({
-      createMesh: () => new THREE.Group().add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshLambertMaterial())),
-      getSurface: () => null,
-    } as never);
-    return sky;
-  }
-  const worldPos = (sky: SkyboxRenderer): THREE.Vector3 => {
-    const group = sky.skyObjectsGroup!;
-    group.updateMatrixWorld(true);
-    const e = (sky as unknown as { skyObjectEntries: Array<{ mesh: THREE.Object3D }> }).skyObjectEntries[0];
-    return e.mesh.getWorldPosition(new THREE.Vector3());
-  };
-
-  it('a high viewer looks down at the dome: its centre is ¼ of the way to the landblock origin', () => {
-    const sky = skyWith(0);
-    const cam = new THREE.Vector3(500, 200, 700); // landblock corner (384, 0, 576)
-    sky.updateSkyObjectPositions(cam);
-    const p = worldPos(sky);
-    // camera + the group's SwiftShader epsilon (1.13, 0, 0.61) + (anchor − camera) / 4
-    expect(p.x).toBeCloseTo(500 + 1.13 + (384 - 500) / 4, 5);
-    expect(p.y).toBeCloseTo(200 + (0 - 200) / 4, 5);
-    expect(p.z).toBeCloseTo(700 + 0.61 + (576 - 700) / 4, 5);
-  });
-
-  it('follows the viewer into the next landblock', () => {
-    const sky = skyWith(0);
-    sky.updateSkyObjectPositions(new THREE.Vector3(600, 50, 100));
-    const p = worldPos(sky);
-    expect(p.x).toBeCloseTo(600 + 1.13 + (576 - 600) / 4, 5);
-    expect(p.y).toBeCloseTo(50 - 50 / 4, 5);
-    expect(p.z).toBeCloseTo(100 + 0.61 + (0 - 100) / 4, 5);
-  });
-
-  it('a weather object stays over the viewer at z −120', () => {
-    const sky = skyWith(0x4);
-    sky.updateSkyObjectPositions(new THREE.Vector3(500, 200, 700));
-    const p = worldPos(sky);
-    expect(p.x).toBeCloseTo(500 + 1.13, 5);
-    expect(p.y).toBeCloseTo(200 + (-120 - 200) / 4, 5);
-    expect(p.z).toBeCloseTo(700 + 0.61, 5);
-  });
-});
+// The sky meshes' placement (the landblock origin, the weather object over the viewer at z -120) is acgl2's since C4-sk layer 4: pinned in verify-acgl2-sky-pass.ts (the u_skyModel hand-off) and verify-acgl2-sky-frame.ts (the placement golden).

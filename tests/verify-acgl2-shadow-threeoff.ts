@@ -65,7 +65,7 @@ function installRig(calls: string[], search = '') {
   const a = fakeAcgl2(calls);
   const inst = installAcgl2({
     host, search, debugBag: () => ({}), hub: new Acgl2FeedHub(),
-    roots: { skyPivots: () => null },
+    roots: { skyPresent: () => false },
     sources: { degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
     dats: () => FAKE_DATS, outdoors: () => true,
     load: () => Promise.resolve(() => a), log: (...a: unknown[]) => { logs.push(a.map(String).join(' ')); }, now: () => 0,
@@ -97,7 +97,7 @@ describe('threeOff plus acgl2shadow: the cascade fit runs, acgl2 draws the near 
     r.camera.updateMatrixWorld(true);
     r.host.cameraRecord.setPose(10, 3, -4, 0, 0, 0, 1); r.host.cameraRecord.update();
     const gfx = installEnhancedGraphics({
-      sceneManager: r.host as never, controller: tierController(tier), setShaderExtension: () => undefined,
+      sceneManager: r.host as never, controller: tierController(tier),
       features: [installShadows, installSunAim], env: { ...NULL_ENV, sun: () => r.sunLight, cameraRecord: () => r.host.cameraRecord },
     });
     await r.enable();
@@ -137,7 +137,7 @@ describe('threeOff plus acgl2shadow: the cascade fit runs, acgl2 draws the near 
       expect(got.some((v, i) => i < 15 && v !== 0)).toBe(true);
       const twin = new ShadowRecord();
       twin.takeover = () => true;
-      new ShadowHost({ record: twin }).frame({ renderer: {} as never, scene: new THREE.Scene(), camera: r.camera, effects: SHADOWS_ON, env: { ...NULL_ENV, sun: () => r.sunLight, cameraRecord: () => r.host.cameraRecord }, frame: 1 });
+      new ShadowHost({ record: twin }).frame({ renderer: {} as never, effects: SHADOWS_ON, env: { ...NULL_ENV, sun: () => r.sunLight, cameraRecord: () => r.host.cameraRecord }, frame: 1 });
       expect(got).toEqual(Array.from(twin.map));
       // The state the readers see between frames: acgl2 drew its casters.
       expect(shadowRecord.drawn).toBe(true);

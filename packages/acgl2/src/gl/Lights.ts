@@ -7,7 +7,14 @@
  *                          vec4 pos   xyz = light position MINUS the camera (f64 subtraction at pack time, like the block offsets), w = RANGE
  *                          vec4 col   rgb = colour * intensity (the D3D light's Diffuse), w = 1 for a STATIC light, 0 for a dynamic one
  *   16 + MAX_LIGHTS*32   ivec4  u_lightSets[MAX_LIGHT_SETS * 2]   a set is 8 light indices = two ivec4; an unused slot is -1
- * Total LIGHTS_BYTES = 14352, under the 16384 bytes a uniform block is guaranteed (MAX_UNIFORM_BLOCK_SIZE minimum).
+ *   GLOW_OFFSET          Light  u_glow[GLOW_MAX]       the GLOW lights (below), same record shape; pos.w = range, col.rgb already times the frame's gain, col.w unused
+ * The head's z = glow lights in use (`u_lightCount.z`). Total LIGHTS_BYTES = 14608, under the 16384 bytes a uniform block is guaranteed (MAX_UNIFORM_BLOCK_SIZE minimum).
+ *
+ * ---- Glow lights (the DreamWeave outdoor lamp / torch light, NOT a retail light) -----------------------------------------------------
+ *   Retail lights the landscape and every object outside an env cell with the sun alone (`useSunlightSet(1)`), so a torch on a post lights no ground. The pre-acgl2
+ *   DreamWeave build added the nearest 8 lamps / torches as a per-pixel term on land and objects (`gfx/lights`, docs/acgl2-dropped-enhanced.md section 6). They live
+ *   in their own 8-slot region, apart from the retail table: they never take a retail light slot, never join a light set, and only the `land` and `mesh` programs
+ *   read them (per fragment, `glowLight` in shaders/common.ts). `LightTable.setGlow` writes one; `reset` forgets them all.
  *
  * ---- What the numbers mean --------------------------------------------------------------------------------------------------------
  *   range    = falloff * 1.5: `PrimD3DRender::config_hardware_light` @ 0059ad30 programs D3DLIGHT.Range = falloff * rangeAdjust (.data 0x820cc4
@@ -59,7 +66,10 @@ export const LIGHT_BYTES = 32;
 export const LIGHTS_OFFSET = LIGHTS_HEAD_BYTES;
 export const LIGHT_SETS_OFFSET = LIGHTS_OFFSET + MAX_LIGHTS * LIGHT_BYTES;
 export const LIGHT_SET_BYTES = LIGHT_SET_SIZE * 4;
-export const LIGHTS_BYTES = LIGHT_SETS_OFFSET + MAX_LIGHT_SETS * LIGHT_SET_BYTES;
+/** The glow lights' region: `GLOW_MAX` light records (32 bytes each) after the sets. */
+export const GLOW_MAX = 8;
+export const GLOW_OFFSET = LIGHT_SETS_OFFSET + MAX_LIGHT_SETS * LIGHT_SET_BYTES;
+export const LIGHTS_BYTES = GLOW_OFFSET + GLOW_MAX * LIGHT_BYTES;
 
 /** DAT LightInfo types (config_hardware_light @ 0059ad30). Only LIGHT_TYPE_POINT is implemented. */
 export const LIGHT_TYPE_POINT = 0;
@@ -83,6 +93,7 @@ export class LightTable {
   private readonly i32 = new Int32Array(this.bytes.buffer);
   private count = 0;
   private setCount = 0;
+  private glow = 0;
   /** The camera the positions are stored relative to (f64), as given to the last `reset`. */
   readonly camera = new Float64Array(3);
   private cx = 0;
@@ -95,10 +106,12 @@ export class LightTable {
 
   get lightCount(): number { return this.count; }
   get setsInUse(): number { return this.setCount; }
+  /** Glow lights written this frame (see the header). */
+  get glowCount(): number { return this.glow; }
 
   /** Start a frame: forget every light and set; positions are stored relative to `camera` (world space, f64). */
   reset(camera: ArrayLike<number>): void {
-    this.count = 0; this.setCount = 0;
+    this.count = 0; this.setCount = 0; this.glow = 0;
     this.cx = camera[0]; this.cy = camera[1]; this.cz = camera[2];
     this.camera[0] = this.cx; this.camera[1] = this.cy; this.camera[2] = this.cz;
     this.unsupportedLights = 0; this.droppedLights = 0; this.droppedSets = 0; this.truncatedSets = 0;
@@ -151,9 +164,22 @@ export class LightTable {
     return s;
   }
 
-  /** The block's lights and set counts, as the head ivec4 will carry them. Call once, before upload. */
+  /**
+   * Write the next glow light: `x, y, z` the WORLD position (f64), `r, g, b` the colour already times the frame's gain, `range` in metres (a hard cutoff).
+   * Returns false when the region is full (GLOW_MAX).
+   */
+  addGlow(x: number, y: number, z: number, r: number, g: number, b: number, range: number): boolean {
+    if (this.glow >= GLOW_MAX) return false;
+    const o = (GLOW_OFFSET + this.glow++ * LIGHT_BYTES) >> 2;
+    const f = this.f32;
+    f[o] = x - this.cx; f[o + 1] = y - this.cy; f[o + 2] = z - this.cz; f[o + 3] = range;
+    f[o + 4] = r; f[o + 5] = g; f[o + 6] = b; f[o + 7] = 0;
+    return true;
+  }
+
+  /** The block's lights, set and glow counts, as the head ivec4 will carry them. Call once, before upload. */
   finish(): void {
-    this.i32[0] = this.count; this.i32[1] = this.setCount; this.i32[2] = 0; this.i32[3] = 0;
+    this.i32[0] = this.count; this.i32[1] = this.setCount; this.i32[2] = this.glow; this.i32[3] = 0;
   }
 
   get stats(): LightTableStats {
@@ -186,11 +212,32 @@ export class LightUbo {
       gl.bufferSubData(gl.COPY_WRITE_BUFFER, LIGHT_SETS_OFFSET, table.bytes, LIGHT_SETS_OFFSET, table.setsInUse * LIGHT_SET_BYTES);
       this.uploads++; calls++;
     }
+    if (table.glowCount > 0) {
+      gl.bufferSubData(gl.COPY_WRITE_BUFFER, GLOW_OFFSET, table.bytes, GLOW_OFFSET, table.glowCount * LIGHT_BYTES);
+      this.uploads++; calls++;
+    }
     this.cache.note(calls);
     this.bind();
   }
 
   bind(): void { this.cache.bindBufferBase(UBO_BINDING_LIGHTS, this.buffer); }
 
-  dispose(): void { this.gl.deleteBuffer(this.buffer); }
+  private empty: WebGLBuffer | null = null;
+  /**
+   * Bind a block that is all zeros (no lights, no sets, no glow): for a pass that draws with its OWN camera and lights (a second viewport, `world/Viewports.ts`). The main
+   * frame's block holds positions relative to the main camera, so a viewport that read it would be lit by the world's lamps at the wrong place. The next `bind()` (the main
+   * frame's draws bind it first) puts the real one back.
+   */
+  bindEmpty(): void {
+    if (this.empty === null) {
+      const gl = this.gl;
+      this.empty = gl.createBuffer()!;
+      gl.bindBuffer(gl.COPY_WRITE_BUFFER, this.empty);
+      gl.bufferData(gl.COPY_WRITE_BUFFER, LIGHTS_BYTES, gl.STATIC_DRAW);
+      this.cache.note(2);
+    }
+    this.cache.bindBufferBase(UBO_BINDING_LIGHTS, this.empty);
+  }
+
+  dispose(): void { this.gl.deleteBuffer(this.buffer); if (this.empty !== null) { this.gl.deleteBuffer(this.empty); this.empty = null; } }
 }

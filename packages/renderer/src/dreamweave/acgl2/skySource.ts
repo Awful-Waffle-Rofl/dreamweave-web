@@ -3,6 +3,8 @@ import type { SkyFrameInput } from '@ac/acgl2';
 /** The slice of SkyboxRenderer the acgl2 sky input reads (structural: the host passes the real one). */
 export interface SkyClock {
   readonly currentTimeOfDay: number;
+  /** The phase the sky objects' timeline state is at (the era's cadence); omitted = the live phase. */
+  readonly timelineTimeOfDay?: number;
   readonly dayGroupIndex: number;
   readonly isWeatherEnabled: boolean;
   readonly isPlayerOutside: boolean;
@@ -18,10 +20,11 @@ export interface SkyClock {
  * set jumps 192 m at a landblock line.
  */
 export function skyFrameSource(sky: SkyClock, follow: () => boolean): () => SkyFrameInput {
-  const out: SkyFrameInput = { dayGroup: -1, timeOfDay: 0, weatherEnabled: true, playerOutside: true, fogOverrideActive: false, cloudUvTime: 0, follow: false };
+  const out: SkyFrameInput = { dayGroup: -1, timeOfDay: 0, timelineTimeOfDay: 0, weatherEnabled: true, playerOutside: true, fogOverrideActive: false, cloudUvTime: 0, follow: false };
   return () => {
     out.dayGroup = sky.dayGroupIndex;
     out.timeOfDay = sky.currentTimeOfDay;
+    out.timelineTimeOfDay = sky.timelineTimeOfDay ?? sky.currentTimeOfDay;
     out.weatherEnabled = sky.isWeatherEnabled;
     out.playerOutside = sky.isPlayerOutside;
     out.fogOverrideActive = sky.isFogOverrideActive;

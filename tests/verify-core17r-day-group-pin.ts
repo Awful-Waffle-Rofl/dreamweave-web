@@ -190,8 +190,8 @@ describe('CORE.17.r — pinDayGroup holds the sky\'s day group for deterministic
     expect(b.currentTimeOfDay).toBeCloseTo(0.5, 10);
   });
 
-  /** The built sky objects of the active day group: the three pivots and Setup carriers plus the record layers. */
-  const objectSet = (sky: SkyboxRenderer): number => (sky.skyObjectsGroup?.children.length ?? 0) + sky.layers.layers.length;
+  /** The built sky objects of the active day group, as the sky records them (C4-sk layer 4: no GfxObj sky object has a three mesh): the layer GfxObj ids and the weather flag. */
+  const objectSet = (sky: SkyboxRenderer): string => `${sky.layers.layers.map(l => l.gfxId.toString(16)).join(',')}${sky.layers.weather ? '+weather' : ''}`;
 
   it('wired like main.ts, a pin swaps the sky object set to the pinned group\'s DAT objects', () => {
     const sky = new SkyboxRenderer(makeSkyDesc(EOL_LIKE), { dayLength: 10 } as never);
@@ -199,14 +199,14 @@ describe('CORE.17.r — pinDayGroup holds the sky\'s day group for deterministic
     sky.initSkyObjects(mr);
     sky.onDayGroupChange = () => sky.rebuildSkyObjects(mr);
     sky.pinDayGroup('Rainy');
-    expect(objectSet(sky)).toBe(3);
+    expect(objectSet(sky)).toBe('1004c35+weather');
     sky.pinDayGroup('Sunny');
-    expect(objectSet(sky)).toBe(1);
+    expect(objectSet(sky)).toBe('10015ee');
     sky.pinDayGroup(1);
-    expect(objectSet(sky)).toBe(2);
+    expect(objectSet(sky)).toBe('10015ee,1004c36');
     // and the day boundary leaves the pinned set alone
     runDays(sky, 5);
-    expect(objectSet(sky)).toBe(2);
+    expect(objectSet(sky)).toBe('10015ee,1004c36');
     expect(sky.dayGroupIndex).toBe(1);
   });
 });

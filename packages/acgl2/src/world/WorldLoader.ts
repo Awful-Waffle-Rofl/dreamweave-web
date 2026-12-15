@@ -16,12 +16,13 @@ import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { PortalFileType } from '@ac/dat-parser/DatFileType.js';
 import type { RegionDesc } from '@ac/dat-parser/file-types/RegionDesc.js';
 import type { SetupModel } from '@ac/dat-parser/file-types/SetupModel.js';
-import { acFrameMatrix, buildingCellMask, generateScenery, makeTerrainSampler, getPartPlacements, sceneryPlacementMatrix, type AcQuat } from '@ac/world-geom';
+import { acFrameMatrix, buildingCellMask, eraLightColor, generateScenery, makeTerrainSampler, getPartPlacements, retailLightRange, sceneryPlacementMatrix, type AcQuat } from '@ac/world-geom';
 import type { MeshArena, MeshGeometryInput } from '../gl/MeshArena.js';
 import { ModelLib, type ObjectRec } from './ModelLib.js';
 import { MAX_BLOCKS } from '../gl/Capabilities.js';
 import { World, PART_BUILDING, PART_SCENERY, BLOCK_SIZE } from './World.js';
 import { StaticAnimations } from './StaticAnimations.js';
+import { GLOW_FLOATS, GlowIndex, STATIC_MAX_INTENSITY, STATIC_RANGE_SCALE, recentreLight } from './GlowLights.js';
 import { doorwaySide } from './PunchSides.js';
 import { MISS_GIVE_UP_MS, missNow, readStruct, residentNow, startMissRecord, structuralMisses, takeMissRecord, type MissRecord } from './MissGate.js';
 
@@ -95,11 +96,46 @@ export class WorldLoader {
     readonly lib: ModelLib,
     private readonly src: LoaderSources,
     private arena: MeshArena,
-    opts: { animatedStatics?: boolean; staticMinQuantum?: number } = {},
+    opts: { animatedStatics?: boolean; staticMinQuantum?: number; glow?: GlowIndex } = {},
   ) {
+    this.glow = opts.glow ?? null;
     this.statics = world.dyn && opts.animatedStatics !== false
       ? new StaticAnimations(world.dyn, (id) => { const d = readStruct(src.portal, id); return d ? new Animation(new DatReader(d)) : null; }, opts.staticMinQuantum)
       : null;
+  }
+
+  /** Where each landblock static's Setup lights are reported (the lamp / torch glow, world/GlowLights.ts); null: none are. */
+  private readonly glow: GlowIndex | null;
+  /** A Setup's glow lights in its own frame, per Setup: GLOW_FLOATS per light [x y z (render axes), r g b (times the capped intensity), range], or null for none. */
+  private readonly glowOfSetup = new Map<number, Float64Array | null>();
+
+  /**
+   * The glow lights of a Setup (the pre-acgl2 build's `setupWorldLights`): the era's light colour times the intensity (at most STATIC_MAX_INTENSITY), range
+   * `retailLightRange(falloff) * STATIC_RANGE_SCALE`, a lone light outside the sorting sphere recentred over it. Read once per Setup; a Setup still on its way is not cached.
+   */
+  private glowOf(objId: number): Float64Array | null {
+    if (((objId >>> 24) & 0xff) !== PortalFileType.Setup) return null;
+    const have = this.glowOfSetup.get(objId);
+    if (have !== undefined) return have;
+    const missed = structuralMisses();
+    const setup = this.lib.setupOf(objId);
+    let out: Float64Array | null = null;
+    if (setup && setup.lights && setup.lights.size > 0) {
+      const n = setup.lights.size;
+      out = new Float64Array(n * GLOW_FLOATS);
+      const g = new Float64Array(2);
+      let k = 0;
+      for (const l of setup.lights.values()) {
+        const o = l.viewerSpaceLocation.origin;
+        recentreLight(o.x, o.y, setup.sortingSphere, n, g);
+        const c = eraLightColor(l.color), i = Math.min(l.intensity, STATIC_MAX_INTENSITY);
+        out[k++] = g[0]; out[k++] = o.z; out[k++] = g[1]; // AC (x, y, z up) -> render axes (x, z, y)
+        out[k++] = c[0] * i; out[k++] = c[1] * i; out[k++] = c[2] * i;
+        out[k++] = retailLightRange(l.falloff) * STATIC_RANGE_SCALE;
+      }
+    }
+    if (structuralMisses() === missed) this.glowOfSetup.set(objId, out);
+    return out;
   }
 
   /** The Setup's DefaultAnimation id (0 = none, or not a Setup), read once per Setup. */
@@ -214,6 +250,7 @@ export class WorldLoader {
     const info = this.loaded.get(uid);
     if (!info) return;
     this.statics?.removeSlot(info.slot);
+    this.glow?.dropBlock(uid);
     this.world.clearObjects(info.slot);
     info.statics = info.buildings = info.scenery = info.parts = 0;
   }
@@ -225,6 +262,7 @@ export class WorldLoader {
     if (!this.loaded.has(id)) return;
     const gone = this.loaded.get(id)!;
     this.statics?.removeSlot(gone.slot);
+    this.glow?.dropBlock(id);
     this.world.removeBlock(id);
     this.loaded.delete(id);
   }
@@ -313,10 +351,26 @@ export class WorldLoader {
       info.parts += world.addObject(slot, rec, m, flags, punch ? (gfx) => this.punchFor(gfx, portalFlags) : undefined, this.lib.uvVelocityOf(objId)); // a static's DefaultScript texture scroll (ScriptScroll.ts)
       return true;
     };
+    const glowOut: number[] = [];
+    const glowSeen = new Set<string>(); // the pre-acgl2 dedupe: a stab listed twice (same Setup, same place to the centimetre) lights once and takes one pick slot
     if (li) {
       for (const stab of li.objects) {
         if (!stab.id) continue;
         if (placeFrame(stab.id, stab.frame, 0, false, [])) info.statics++;
+        // The static's Setup lights, whether or not it drew anything (a static with no geometry can still carry a light).
+        const gl = this.glow ? this.glowOf(stab.id) : null;
+        if (gl !== null) {
+          // The static's frame (render axes, block origin added) applied to each light's offset: its world position.
+          const sm = acFrameMatrix(stab.frame.origin, stab.frame.orientation, null);
+          sm[12] += ox; sm[14] += oz;
+          const key = `${stab.id >>> 0}:${Math.round(sm[12] * 100)},${Math.round(sm[13] * 100)},${Math.round(sm[14] * 100)}`;
+          if (glowSeen.has(key)) continue;
+          glowSeen.add(key);
+          for (let k = 0; k + GLOW_FLOATS <= gl.length; k += GLOW_FLOATS) {
+            const lx = gl[k], ly = gl[k + 1], lz = gl[k + 2];
+            glowOut.push(sm[0] * lx + sm[4] * ly + sm[8] * lz + sm[12], sm[1] * lx + sm[5] * ly + sm[9] * lz + sm[13], sm[2] * lx + sm[6] * ly + sm[10] * lz + sm[14], gl[k + 3], gl[k + 4], gl[k + 5], gl[k + 6]);
+          }
+        }
       }
       for (const b of li.buildings) {
         if (!b.modelId) continue;
@@ -353,6 +407,7 @@ export class WorldLoader {
       } else info.parts += world.addObject(slot, rec, entry, PART_SCENERY, undefined, this.lib.uvVelocityOf(p.objId));
       info.scenery++;
     }
+    this.glow?.setBlock(id, glowOut.length > 0 ? Float64Array.from(glowOut) : null);
   }
 
   // ---------------------------------------------------------------------------------------------------------- punch
