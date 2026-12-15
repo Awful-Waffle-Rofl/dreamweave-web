@@ -258,7 +258,7 @@ describe('C1b-3e-3 - the self record holds the player\'s parts exactly while the
   it('filing again (a re-sent own CreateObject) resets the slots: a script value left on a part does not survive', () => {
     const rec = new ObjectRecord();
     fileSelfParts(rec, setup(3) as never, 0x65);
-    rec.setPart(1, 400000, false, false, 0.5, NaN);
+    rec.setPart(1, 400000, false, 0.5, NaN);
     rec.liveTranslucency = 0.4; // the object's own fade a script left
     rec.translucencyOriginal = 0.3; // the floor an earlier object left (#679)
     expect(fileSelfParts(rec, setup(3) as never, 0x65)).toBe(3);
