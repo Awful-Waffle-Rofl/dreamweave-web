@@ -396,7 +396,7 @@ export class DungeonRenderer {
     }
     this.loadedCellMeshes.clear();
     this.record.cells.clear();
-    this.streaming = false;
     this.pinnedCellId = 0;
+    this.streaming = false;
   }
 }
