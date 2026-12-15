@@ -109,10 +109,10 @@ describe('PhysicsScriptPlayer CreateParticle — endless emitters + sprite passt
   it('applies the hook Frame offset with the AC z-up → THREE y-up swap', () => {
     const { deps, spawned } = makeDeps({ 0x320002CD: endlessEmitterInfo() });
     const player = new PhysicsScriptPlayer(deps as never);
-    const anchor = new TestNode();
-    anchor.position.set(100, 50, 200);
-    // AC offset z=0.15 (up) must land on THREE y.
-    player.play(makeScript(0x3300067A, [{ t: 0, hook: createParticleHook(0x320002CD, 0.15) }]), scriptAnchor(anchor));
+    const anchor = looseAnchor();
+    anchor.pos[0] = 100; anchor.pos[1] = 50; anchor.pos[2] = 200;
+    // AC offset z=0.15 (up) must land on the renderer's y.
+    player.play(makeScript(0x3300067A, [{ t: 0, hook: createParticleHook(0x320002CD, 0.15) }]), anchor);
     expect(spawned[0].pos).toEqual({ x: 100, y: 50.15, z: 200 });
   });
 

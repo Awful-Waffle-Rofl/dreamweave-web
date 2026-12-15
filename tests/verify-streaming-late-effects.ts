@@ -15,7 +15,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { PhysicsScriptPlayer } from '@ac/renderer/effects/PhysicsScriptPlayer.js';
 import { AnimationHookType } from '@ac/dat-parser';
 import type { PhysicsScript, ParticleEmitterInfo } from '@ac/dat-parser';
-import { scriptAnchor } from './_harness/testNode.js';
+import { looseAnchor } from './_harness/testNode.js';
 
 function makeScript(id: number, steps: Array<{ t: number; hook: object | null }>): PhysicsScript {
   return { id, steps: steps.map((s) => ({ startTime: s.t, hook: s.hook as never })) } as never;
@@ -43,16 +43,14 @@ function setup(pending: () => Promise<void> | null) {
     emitterPending: vi.fn((_id: number) => pending()),
   };
   const player = new PhysicsScriptPlayer(deps as never);
-  const scene = new TestNode();
-  const anchor = new TestNode();
-  scene.add(anchor);
-  return { deps, player, anchor, spawned, scene };
+  const anchor = looseAnchor(); // a built object's record (C14z: there is no scene; `anchor.geometry = false` is the object leaving)
+  return { deps, player, anchor, spawned };
 }
 
 describe('a streamed emitter waits for its files instead of drawing white (2026-10-06)', () => {
   it('files resident: created at once with its sprite', () => {
     const { player, anchor, spawned, deps } = setup(() => null);
-    player.play(makeScript(0x33000331, [{ t: 0, hook }]), scriptAnchor(anchor));
+    player.play(makeScript(0x33000331, [{ t: 0, hook }]), anchor);
     expect(spawned).toHaveLength(1);
     expect(deps.emitterPending).toHaveBeenCalledWith(0x3200028C);
   });
@@ -61,7 +59,7 @@ describe('a streamed emitter waits for its files instead of drawing white (2026-
     let land!: () => void;
     const arrival = new Promise<void>((r) => { land = r; });
     const { player, anchor, spawned, deps } = setup(() => arrival);
-    player.play(makeScript(0x33000331, [{ t: 0, hook }]), scriptAnchor(anchor));
+    player.play(makeScript(0x33000331, [{ t: 0, hook }]), anchor);
     expect(spawned).toHaveLength(0);
     land();
     await arrival; await Promise.resolve();
@@ -74,9 +72,9 @@ describe('a streamed emitter waits for its files instead of drawing white (2026-
   it('the object left before the files landed: no emitter', async () => {
     let land!: () => void;
     const arrival = new Promise<void>((r) => { land = r; });
-    const { player, anchor, spawned, scene } = setup(() => arrival);
-    player.play(makeScript(0x33000331, [{ t: 0, hook }]), scriptAnchor(anchor));
-    scene.remove(anchor);
+    const { player, anchor, spawned } = setup(() => arrival);
+    player.play(makeScript(0x33000331, [{ t: 0, hook }]), anchor);
+    anchor.geometry = false; // the object left: its record has no model any more
     land();
     await arrival; await Promise.resolve();
     expect(spawned).toHaveLength(0);
@@ -86,7 +84,7 @@ describe('a streamed emitter waits for its files instead of drawing white (2026-
     const failed = Promise.reject(new Error('net'));
     failed.catch(() => {});
     const { player, anchor, spawned } = setup(() => failed);
-    player.play(makeScript(0x33000331, [{ t: 0, hook }]), scriptAnchor(anchor));
+    player.play(makeScript(0x33000331, [{ t: 0, hook }]), anchor);
     await Promise.resolve(); await Promise.resolve();
     expect(spawned).toHaveLength(0);
   });

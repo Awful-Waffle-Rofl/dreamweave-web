@@ -714,17 +714,6 @@ describe('the link\'s boundaries', () => {
   });
 });
 
-describe('PhysicsScript hooks reach the record through the same writers', () => {
-  function player(): PhysicsScriptPlayer {
-    return new PhysicsScriptPlayer({
-      spellEffects: {} as never, soundPlayer: {} as never, loadEmitterInfo: () => null, getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
-    } as never);
-  }
-  const script = (hook: object): never => ({ id: 0x33000071, steps: [{ startTime: 0, hook }] }) as never;
-
-});
-
-
 describe('the feed over a record the real writers filled (C1a-2)', () => {
   it('a part hidden by the real writer is written to that part alone; unhidden, the whole-object value returns; a plain object takes no part write', () => {
     const a = creature(0x80000b01), b = creature(0x80000b02, 40);

@@ -17,7 +17,7 @@
  *    25·v/d² beyond, dB = ceil(log2(v)·6.0206), not played below VOL_MIN
  *    (−50 dB). The listener is the viewer (SmartBox::set_viewer @ 00452c40).
  */
-import { TestNode } from './_harness/testNode.js';
+import { TestNode, looseAnchor } from './_harness/testNode.js';
 import { describe, it, expect, beforeAll, vi } from 'vitest';
 import fs from 'node:fs';
 import { resolve } from 'node:path';
@@ -101,10 +101,9 @@ describe('the object hook path', () => {
       spellEffects: {} as never, soundPlayer: { playPositionalSound } as never, loadEmitterInfo: () => null,
       getListenerPos: () => ({ x: 7, y: 8, z: 9 }),
     });
-    const creature = new TestNode();
-    creature.position.set(40, 2, 60);
-    creature.updateMatrixWorld(true);
-    player.executeHook({ hookType: AnimationHookType.Sound, direction: 0, soundId: 0x0a000123 } as never, scriptAnchor(creature));
+    const creature = looseAnchor(); // a record: its pose is the object's place
+    creature.pos[0] = 40; creature.pos[1] = 2; creature.pos[2] = 60;
+    player.executeHook({ hookType: AnimationHookType.Sound, direction: 0, soundId: 0x0a000123 } as never, creature);
     expect(playPositionalSound).toHaveBeenCalledWith(0x0a000123, { x: 40, y: 2, z: 60 }, { x: 7, y: 8, z: 9 }, 'effects', 1);
   });
 

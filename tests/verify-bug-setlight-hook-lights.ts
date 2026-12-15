@@ -155,11 +155,4 @@ describe('NoDraw hook → CPhysicsObj::set_nodraw on the server object', () => {
     som.updateInteriorVisibility(() => true);
     expect(obj.record!.drawn).toBe(true);
   });
-
-  it('an anchor that is not a server object is hidden directly', () => {
-    const { player } = rig(0);
-    const g = new TestNode();
-    player.play(noDrawScript(1), scriptAnchor(g));
-    expect(g.visible).toBe(false);
-  });
 });

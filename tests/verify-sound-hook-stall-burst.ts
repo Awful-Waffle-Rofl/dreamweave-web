@@ -25,7 +25,8 @@ import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScr
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import type { PhysicsScript } from '@ac/dat-parser';
 import { openDat } from './_harness/dat.js';
-import { scriptAnchor } from './_harness/testNode.js';
+import { looseAnchor, scriptAnchor } from './_harness/testNode.js';
+import { markStaticAnchor } from '@ac/renderer/effects/ScriptAnchors.js';
 
 const hasDat = fs.existsSync(resolve(__dirname, '..', 'dat/client_portal.dat'));
 
@@ -62,14 +63,15 @@ describe('ServerObjectManager.updateAnimations — update_object\'s HUGE_QUANTUM
 describe('PhysicsScriptPlayer — what a stall skips and what it does not', () => {
   it('SetOmega spin (UpdatePhysicsInternal) does not jump by the stall', () => {
     const { player } = scriptPlayer();
-    const anchor = new TestNode();
+    const anchor = looseAnchor();
+    markStaticAnchor(anchor); // a static's anchor IS its record: the spin turns the record's quaternion
     player.play(makeScript(0x33000901, [
       { t: 0, hook: { hookType: AnimationHookType.SetOmega, direction: 0, axis: { x: 0, y: 0, z: 1 } } },
-    ]), scriptAnchor(anchor));
+    ]), anchor);
     player.update(10);
-    expect(anchor.quaternion.y).toBe(0);
+    expect(anchor.quat[1]).toBe(0);
     player.update(0.5);
-    expect(Math.abs(anchor.quaternion.y)).toBeCloseTo(Math.sin(0.25), 6);
+    expect(Math.abs(anchor.quat[1])).toBeCloseTo(Math.sin(0.25), 6);
   });
 
   it('a script\'s overdue hooks still run after a stall (ScriptManager reads absolute time)', () => {
