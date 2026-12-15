@@ -2,7 +2,7 @@
  * The Frame uniform block (std140) and the block-offset data texture: pure packers plus the GL objects that hold them (updated once per
  * frame with bufferSubData / texSubImage2D).
  *
- * ---- Frame (binding 0), 160 bytes, floats [index] ---------------------------------------------------------------------
+ * ---- Frame (binding 0), 176 bytes, floats [index] ---------------------------------------------------------------------
  *   mat4  viewProj        [0..15]   column-major; proj * (view ROTATION only). View translation is left out on purpose:
  *                                   every position the shaders see is camera-relative (block offset - camera, see Blocks).
  *   vec4  sunDir          [16..19]  xyz = unit vector from the surface TOWARD the sun, world space (Y up); w = landTexScale (the land program's terrain texture coordinates per
@@ -15,7 +15,9 @@
  *   vec4  fogColor        [28..31]  rgb = fog colour as retail holds it (gamma space, mixed in gamma space; NOT three's linear-converted uniform); w = 1 when fog is on
  *   vec4  fogParams       [32..35]  x = near, y = far (view-space depth), z = outputSrgb (1 = the target stores display-encoded values, i.e. the canvas OR any scene target three.js treats as sRGB, whatever its storage format: the gamma-space result is written as-is; 0 = only a target three.js treats as linear: decoded to linear once), w = time (s)
  *   vec4  detail          [36..39]  x = BUILDING detail tiling, y = ENVIRONMENT detail tiling (the region's detail_tex_tiling), each 0 when that kind is off (the option is off, or
- *                                   the region names no detail image for it): the `mesh` program reads x for building parts, the `cell` program y for env-cell structure; z, w unused
+ *                                   the region names no detail image for it): the `mesh` program reads x for building parts, the `cell` program y for env-cell structure;
+ *                                   z, w unused (the land program never reads a detail member: retail's EoL forces landscape detail off)
+ *   vec4  look            [40..43]  x = hemisphere ambient tint on (1) / off (0), read by `hemiTint` (shaders/common.ts); y, z, w unused
  * std140 rules applied: mat4 = 4 vec4 columns; every member here is a vec4/mat4, so there is no padding to get wrong.
  *
  * ---- Blocks (texture unit TEX_UNIT_BLOCKS), RGBA32F, BLOCK_TEX_WIDTH x BLOCK_TEX_ROWS texels; texel i = block slot i ---------------
@@ -27,7 +29,7 @@ import type { GlStateCache } from './GlStateCache.js';
 import { BLOCK_TEX_ROWS, BLOCK_TEX_WIDTH, MAX_BLOCKS } from './Capabilities.js';
 import { TEX_UNIT_BLOCKS, UBO_BINDING_FRAME } from './Units.js';
 
-export const FRAME_FLOATS = 40;
+export const FRAME_FLOATS = 44;
 export const FRAME_BYTES = FRAME_FLOATS * 4;
 export const BLOCKS_FLOATS = MAX_BLOCKS * 4;
 export const BLOCKS_BYTES = BLOCKS_FLOATS * 4;
@@ -35,7 +37,7 @@ export const BLOCKS_BYTES = BLOCKS_FLOATS * 4;
 /** Float offsets of every Frame member (std140). */
 export const FRAME_OFFSET = {
   viewProj: 0, sunDir: 16, sunColor: 20, ambient: 24, objectAmbientScale: 27, fogColor: 28, fogEnabled: 31,
-  fogNear: 32, fogFar: 33, outputSrgb: 34, time: 35, landTexScale: 19, mipBias: 23, detailBuilding: 36, detailEnvironment: 37,
+  fogNear: 32, fogFar: 33, outputSrgb: 34, time: 35, landTexScale: 19, mipBias: 23, detailBuilding: 36, detailEnvironment: 37, hemi: 40,
 } as const;
 
 export interface FrameUboInput {
@@ -57,6 +59,8 @@ export interface FrameUboInput {
   /** Detail tiling for building parts / env-cell structure, 0 = off (Frame.detail.x / .y); 0 when omitted. */
   detailBuilding?: number;
   detailEnvironment?: number;
+  /** The hemisphere ambient tint is on (Frame.look.x = 1); off when omitted. */
+  hemi?: boolean;
 }
 
 const ROT_SCRATCH = new Float64Array(16);
@@ -89,6 +93,7 @@ export function packFrame(out: Float32Array, f: FrameUboInput): void {
   out[FRAME_OFFSET.mipBias] = f.mipBias ?? 0;
   out[FRAME_OFFSET.detailBuilding] = f.detailBuilding ?? 0;
   out[FRAME_OFFSET.detailEnvironment] = f.detailEnvironment ?? 0;
+  out[FRAME_OFFSET.hemi] = f.hemi ? 1 : 0;
   out[FRAME_OFFSET.objectAmbientScale] = f.objectAmbientScale;
   if (f.fog) {
     for (let i = 0; i < 3; i++) out[FRAME_OFFSET.fogColor + i] = f.fog.color[i];
@@ -162,6 +167,18 @@ export class FrameUbos {
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, BLOCK_TEX_WIDTH, rows, gl.RGBA, gl.FLOAT, this.blocksData, 0); // srcOffset form: no subarray view per frame
     this.blockUploads++;
     this.cache.note(3);
+    this.bind();
+  }
+
+  /**
+   * Pack and upload the Frame block alone (one bufferSubData) and bind it; the block-offset texture is left as it is. For a pass whose shaders read no block origin (the sky probe's
+   * faces, `sky/SkyProbe.ts`): it owns a one-row `FrameUbos`, so the world's Frame block is never rewritten for a face.
+   */
+  updateFrameBlock(frame: FrameUboInput): void {
+    packFrame(this.frameData, frame);
+    this.gl.bindBuffer(this.gl.COPY_WRITE_BUFFER, this.frameBuffer);
+    this.gl.bufferSubData(this.gl.COPY_WRITE_BUFFER, 0, this.frameData);
+    this.cache.note(2);
     this.bind();
   }
 

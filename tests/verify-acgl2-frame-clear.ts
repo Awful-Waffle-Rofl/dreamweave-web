@@ -68,6 +68,28 @@ describe('the world frame boundary: the clear', () => {
     expect(r3.calls.find((x) => x[0] === 'clearColor')).toEqual(['clearColor', 0.25, 0.5, 0.75, 1]);
   });
 
+  it('hands the frame\'s clear colour to acgl2 for a sky probe: fog on, fog off with a background, a dungeon, nothing (the value the clear itself used)', () => {
+    const fogOn = { on: true, color: new Float32Array([0.25, 0.5, 0.75]), near: 1, far: 2 } as never;
+    const run = (extra: Partial<Acgl2FrameDeps>): { seen: number[] | null; clear: unknown[] } => {
+      const r = rig();
+      let seen: number[] | null = null;
+      const input: { skyProbeClear?: ArrayLike<number> } = {};
+      const acgl2 = { invalidateGlState: () => {}, beginFrame: (f: typeof input) => { seen = f.skyProbeClear ? Array.from(f.skyProbeClear) : null; }, drawOpaque: () => {}, drawAlpha: () => {} };
+      r.draw({ acgl2: acgl2 as never, input: () => input as never, ...extra });
+      return { seen, clear: r.calls.find((x) => x[0] === 'clearColor')! };
+    };
+    const fogged = run({ fog: fogOn, background: { r: 0.9, g: 0.9, b: 0.9 } });
+    expect(fogged.seen).toEqual([0.25, 0.5, 0.75]);
+    expect(fogged.clear).toEqual(['clearColor', 0.25, 0.5, 0.75, 1]);
+    const bg = run({ background: { r: 0.1, g: 0.2, b: 0.3 } }); // fog off: the scene background, which the probe used to miss
+    expect(bg.seen).toEqual([expect.closeTo(0.1, 6), expect.closeTo(0.2, 6), expect.closeTo(0.3, 6)]);
+    expect(bg.clear).toEqual(['clearColor', expect.closeTo(0.1, 6), expect.closeTo(0.2, 6), expect.closeTo(0.3, 6), 1]);
+    const dungeon = run({ fog: fogOn, background: { r: 0, g: 0, b: 0 }, dungeon: true });
+    expect(dungeon.seen).toEqual([0, 0, 0]);
+    const none = run({});
+    expect(none.seen).toEqual([0, 0, 0]);
+  });
+
   it('a frame that dies part-way is re-cleared the same way (a dungeon frame stays black)', () => {
     const fogOn = { on: true, color: new Float32Array([0.25, 0.5, 0.75]), near: 1, far: 2 } as never;
     const r = rig();
