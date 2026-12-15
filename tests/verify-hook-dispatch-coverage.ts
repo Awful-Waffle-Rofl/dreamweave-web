@@ -63,7 +63,7 @@ function rig() {
   anchor.add(part);
   // C1b-3f-3: the part state a hook writes is the object's record's, so the object has one (linked here; the anchor is that record).
   const rec = recordFromRoot(anchor);
-  anchorRec = recAnchor(anchor);
+  anchorRec = scriptAnchor(anchor);
   const held = fileHeldCopy(anchorRec, 0x80001234, 1, NaN, undefined);
   heldRec = held;
   return {
@@ -112,7 +112,7 @@ describe('DECOMP.anim-hooks-filtered — executeHook runs every hook type (CAnim
     Transparent: (r) => r.rec.translucencyQ[0] === 500000 && r.rec.liveTranslucency === 0.5,
     TransparentPart: (r) => r.rec.translucencyQ[0] === 500000,
     Ethereal: (r) => r.anchor.userData.ethereal === true,
-    DefaultScript: (r) => r.resolveDefaultScript.mock.calls[0]?.[0] === recAnchor(r.anchor),
+    DefaultScript: (r) => r.resolveDefaultScript.mock.calls[0]?.[0] === scriptAnchor(r.anchor),
     DefaultScriptPart: (r) => r.resolveDefaultScript.mock.calls[0]?.[0] === r.held,
     CallPES: (r) => r.loadScript.mock.calls[0]?.[0] === 0x33000077,
     SetOmega: (r) => { r.player.update(0.5); return Math.abs(r.anchor.quaternion.y) > 0.1; },
@@ -129,9 +129,10 @@ describe('DECOMP.anim-hooks-filtered — executeHook runs every hook type (CAnim
       const r = rig();
       // Destroy / Stop address an emitter the object already owns under the hook's id.
       if (name === 'DestroyParticle' || name === 'StopParticle') {
-        r.player.executeHook(hookOf(AnimationHookType.CreateParticle), recAnchor(r.anchor));
+        r.player.executeHook(hookOf(AnimationHookType.CreateParticle), scriptAnchor(r.anchor));
       }
-      r.player.executeHook(hookOf(type), recAnchor(r.anchor));
+      // The material hooks write the object's record, which a server object has without a scene node (C1b-3f-5): they play on the nodeless record; the rest act on the node.
+      r.player.executeHook(hookOf(type), /^(Luminous|Diffuse|Transparent)/.test(name) ? recAnchor(r.anchor) : scriptAnchor(r.anchor));
       expect(effects[name]?.(r)).toBe(true);
     });
   }
@@ -141,7 +142,7 @@ describe('DECOMP.anim-hooks-filtered — executeHook runs every hook type (CAnim
       const r = rig();
       const map = r.mat.map!, off = [map.offset.x, map.offset.y];
       const v0 = r.rec.version;
-      r.player.executeHook(hookOf(type), recAnchor(r.anchor));
+      r.player.executeHook(hookOf(type), scriptAnchor(r.anchor));
       r.player.update(1);
       expect(r.mat.map).toBe(map);
       expect([map.offset.x, map.offset.y]).toEqual(off);
@@ -153,7 +154,7 @@ describe('DECOMP.anim-hooks-filtered — executeHook runs every hook type (CAnim
   it('NoOp, Attack and AnimationDone draw and play nothing', () => {
     for (const type of [AnimationHookType.NoOp, AnimationHookType.Attack, AnimationHookType.AnimationDone]) {
       const r = rig();
-      r.player.executeHook(hookOf(type), recAnchor(r.anchor));
+      r.player.executeHook(hookOf(type), scriptAnchor(r.anchor));
       expect(r.playPositionalSound).not.toHaveBeenCalled();
       expect(r.playSoundTableSound).not.toHaveBeenCalled();
       expect(r.spawnParticleEffect).not.toHaveBeenCalled();

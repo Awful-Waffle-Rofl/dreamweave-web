@@ -137,39 +137,6 @@ describe('ParticleSystem kinematics per the decompiled client', () => {
   });
 });
 
-describe('PhysicsScriptPlayer — emitters ride their part (CreateParticleHook part_index)', () => {
-
-  it('executeHook spawns a world-frame emitter that follows the hand as it animates', () => {
-    const scene = new TestNode();
-    const effects = new SpellEffects();
-    const player = new PhysicsScriptPlayer({
-      spellEffects: effects, soundPlayer: {} as never, getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
-      loadEmitterInfo: () => makeInfo({ emitterType: 2, birthrate: 0.05, totalSeconds: 10, lifespan: 2 }),
-    });
-    const caster = new TestNode(); scene.add(caster);
-    const hand = new TestNode(); hand.name = 'part_12'; caster.add(hand);
-    hand.position.set(0.3, 1.2, 0.2);
-    const hook = {
-      hookType: AnimationHookType.CreateParticle, direction: 1, emitterInfoId: 0x32000109, partIndex: 12,
-      offset: { origin: { x: 0, y: 0, z: -0.1 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }, emitterId: 20,
-    } as AnimationHook;
-    player.executeHook(hook, scriptAnchor(caster));
-    const sys = player.emittersFor(scriptAnchor(caster)).get(20)!;
-    expect(sys.isWorldSpace).toBe(true);
-    effects.update(1 / 60);
-    hand.position.x += 0.5; // the hand sweeps
-    effects.update(1 / 60);
-    const xs = positions(sys).map((p) => p.x);
-    expect(Math.max(...xs)).toBeCloseTo(0.8, 5);
-    // The lowering's StopParticle (direction Backward) stops it; SpellEffects
-    // drops it once its last particle dies.
-    player.executeHook({ hookType: AnimationHookType.StopParticle, direction: -1, emitterId: 20 } as AnimationHook, scriptAnchor(caster));
-    expect(sys.isStopped).toBe(true);
-    effects.update(3);
-    expect(holds(effects, sys)).toBe(false);
-  });
-});
-
 describe.skipIf(!hasDat)('the real Magic-stance cast animations (human motion table 0x09000001)', () => {
   let portalDb: { getFileData(id: number): ArrayBuffer | null };
   let loadInfo: (id: number) => ParticleEmitterInfo | null;

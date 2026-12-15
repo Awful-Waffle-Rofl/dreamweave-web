@@ -1,7 +1,7 @@
 /**
  * ObjDesc appearance derivation, three-free: the wire-format appearance arrays an ObjDesc carries, converted to the part-change map, the per-part
  * texture-override maps and the composite palette every consumer draws from (acgl2's dress, the paperdoll and examine figures, the chargen preview).
- * Moved from the renderer's models/AppearanceOverrides.ts (C1b-2a) with the bodies unchanged; tests/fixtures/appearance-golden.json pins them.
+ * Moved from the renderer's models/AppearanceOverrides.ts (C1b-2a) with the bodies unchanged; the golden fixture that pinned them went with the three mesh build (materials unit).
  *
  * BUG.own-objdescevent-dropped - the local player's own ObjDescEvent (equip/dequip texture+palette swaps, barber results, ShowYourHelm / ShowYourCloak
  * toggles, all sent to self by ACE's EnqueueBroadcast(sendSelf: true)) needs the same ObjDesc conversion the initial CreateObject player build uses
