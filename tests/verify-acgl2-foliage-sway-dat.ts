@@ -59,7 +59,6 @@ describe.skipIf(!HAS_DATS)('the loader\'s vegetation call against the dat surfac
           const sd = sid ? portal.getFileData(sid) : null;
           if (sd) out.push(Surface.read(new DatReader(sd)).type);
         });
-        if (process.env.V5_CENSUS_DEBUG || id === 0x010007c4) console.log(`  [dat] 0x${id.toString(16)} gfx 0x${g.toString(16)} surfaces=${gfx.surfaces.length} used=${[...used].sort().join(',')} types=${gfx.surfaces.map((sid) => { const sd = sid ? portal.getFileData(sid) : null; return sd ? '0x' + Surface.read(new DatReader(sd)).type.toString(16) : 'none'; }).join(',')}`);
       }
       return out;
     };
