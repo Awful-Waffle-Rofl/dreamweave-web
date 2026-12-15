@@ -206,7 +206,7 @@ describe('Acgl2 steps its sky probes in drawSky pass 0', () => {
       expect(iAttach).toBeLessThan(iClear);
       // the gradient drew into it with CW as the front face (and CCW for the main frame's own gradient draw)
       const ff = calls.filter((c) => c.name === 'frontFace').map((c) => c.args[0]);
-      expect(ff).toEqual([gl.CW, gl.CCW]); // the cache drops a redundant set: CCW was already current for the frame's own draw; the face sets CW, then puts CCW back for whatever draws next
+      expect(ff.slice(-2)).toEqual([gl.CW, gl.CCW]); // the face sets CW, then puts CCW back for whatever draws next (the cache drops a redundant set, so the frame's own CCW shows only on the first frame, when the state was unknown)
       expect(calls.filter((c) => c.name === 'drawElements')).toHaveLength(2); // the main frame's gradient, then the face's
       expect(g.drawnTriangles).toBe(1); // the frame's own stat is the frame's: the face did not write it
       // the probe's Frame block holds that face's proj * view; the world's block was not rewritten during drawSky
