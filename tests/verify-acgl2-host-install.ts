@@ -394,7 +394,7 @@ function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayF
     getDrawingBufferSize: (t: { x: number; y: number }) => { t.x = 100; t.y = 50; return t; }, getContext: () => gl, domElement: new EventTarget(),
   };
   const cameraRecord = recordOfCamera(camera);
-  const host: Acgl2SceneHost = { scene, camera, cameraRecord, renderer: renderer as unknown as WorldCanvas, worldDrawHook: null };
+  const host: Acgl2SceneHost = { scene, cameraRecord, renderer: renderer as unknown as WorldCanvas, worldDrawHook: null };
   const a = opts.acgl2 ?? fakeAcgl2();
   const bag: Record<string, unknown> = {};
   const bagRef = { cur: bag };
@@ -805,7 +805,7 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
     r.frame(); r.frame();
     expect(r.renders).toEqual([]);
     // The control: the recorder does see a three render (a direct call), so the empty list above is a measurement, not a dead recorder.
-    (r.host.renderer as unknown as { render(s: unknown, c: unknown): void }).render(r.host.scene, r.host.camera);
+    (r.host.renderer as unknown as { render(s: unknown, c: unknown): void }).render(r.host.scene, null);
     expect(r.renders.length).toBeGreaterThan(0);
   });
 

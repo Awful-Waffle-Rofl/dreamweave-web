@@ -4,7 +4,6 @@
  */
 import { recordOfCamera } from './_harness/cameraRecordOf.js';
 import type { CameraRecord } from '@ac/world-geom/records/camera.js';
-import { feedThreeCamera } from '../packages/renderer/src/scene/WorldCameraBridge.js';
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import { ShadowRecord } from '@ac/world-geom/records/shadow.js';
@@ -576,13 +575,13 @@ describe('perf/indoor-shadow-skip: an indoor frame with no landscape fits no sha
       expect(bare.outdoorSurfacesInView()).toBe(true);
     });
 
-    it('turning the camera from the doorway to the wall turns the fit off in the same frame, the pose driven through the record and the production feed (feedThreeCamera): no stale view', () => {
+    it('turning the camera from the doorway to the wall turns the fit off in the same frame, the pose driven through the record: no stale view', () => {
       const c = cam();
       const rec = recordOfCamera(c);
       const e = sourceEnv(view(), c, () => rec); // the gate reads the published world camera record, not the three camera
       const { host } = rigOf();
-      /** A pose change as the shipped frame makes it: into the record, then fed to the three camera (no updateMatrixWorld here: the feed brings the matrices current). */
-      const turn = (yaw: number): void => { rec.setPose(0, 0, 0, 0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2)); rec.update(); feedThreeCamera(c, rec); };
+      /** A pose change as the shipped frame makes it: into the record, which derives its matrices. */
+      const turn = (yaw: number): void => { rec.setPose(0, 0, 0, 0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2)); rec.update(); };
       expect(runFrame(host, ctxFor(1, { env: e, camera: c })).valid).toBe(true); // looking at the doorway
       turn(Math.PI); // the doorway is now behind
       expect([runFrame(host, ctxFor(2, { env: e, camera: c })).valid, host.report().indoorSkipped]).toEqual([false, 1]);

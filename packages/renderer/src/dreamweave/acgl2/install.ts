@@ -125,8 +125,7 @@ export type Acgl2Factory = (init: Acgl2Init) => Acgl2Instance;
 /** The slice of SceneManager the host drives. */
 export interface Acgl2SceneHost {
   readonly scene: THREE.Scene;
-  readonly camera: THREE.Camera;
-  /** The world camera record (SceneManager.cameraRecord): the camera acgl2 reads. `camera` above is the three camera the scene graph still carries. */
+  /** The world camera record (SceneManager.cameraRecord): the camera acgl2 reads. There is no three camera. */
   readonly cameraRecord: CameraRecord;
   /** The world canvas and its GL context (SceneManager.renderer; three-free): acgl2 draws on it. */
   readonly renderer: WorldCanvas | null;

@@ -1,3 +1,9 @@
+/**
+ * TEST FIXTURE (moved out of packages/renderer/src/scene/WorldMirror.ts by the picking unit): a three PerspectiveCamera that draws the (x,z,y)-built world the right way round, as the
+ * world camera did before it became the camera record. The record's projection carries the CORE.18 mirror (@ac/world-geom cameraProjectionInto); what still needs a three camera with the same
+ * projection is the fixtures that build a reference one (the doorway flood tests, the acgl2 smoke pages), and they call this. No production code does. The front-face culling hook that went with
+ * the mirrored three camera (`installMirrorAwareCulling`) is deleted with the three renderer.
+ */
 import { mat4 } from '@ac/world-geom/math/index.js';
 
 /**
@@ -30,10 +36,7 @@ import { mat4 } from '@ac/world-geom/math/index.js';
 /** scale(-1, 1, 1), column-major: the clip-space x reflection. */
 const MIRROR_X = new Float64Array([-1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
 
-/**
- * The slice of a three camera this module reads and writes, as a structural type: the module imports no three (C13c residual). It has no production caller (the world camera is the camera
- * record, whose projection carries the mirror); what still calls it is the tests and tools that build a three camera as a reference, and it goes with them.
- */
+/** The slice of a three camera this fixture reads and writes, as a structural type (it imports no three). */
 export interface MirrorableCamera {
   userData: Record<string, unknown>;
   updateProjectionMatrix(): void;
@@ -67,64 +70,4 @@ export function mirrorCameraX<C extends MirrorableCamera>(camera: C): C {
   };
   camera.updateProjectionMatrix();
   return camera;
-}
-
-/** The slice of THREE.WebGLRenderer the culling hook wraps (structural: no three import). */
-/* eslint-disable @typescript-eslint/no-explicit-any -- the draw call's three arguments are opaque here: the hook only reads `camera.userData`; the tests' fakes type them as three's own. */
-export interface MirrorCullingRenderer {
-  renderBufferDirect(
-    camera: { userData?: Record<string, unknown> }, scene: any, geometry: any,
-    material: any, object: any, group: unknown,
-  ): void;
-  state: { setMaterial(material: any, frontFaceCW: boolean): void };
-}
-/* eslint-enable @typescript-eslint/no-explicit-any */
-
-const CULLING_INSTALLED = Symbol('acMirrorCulling');
-
-/**
- * three.js picks the front face per draw from the OBJECT's handedness only
- * (WebGLRenderer.renderBufferDirect: frontFaceCW = matrixWorld.determinant()
- * < 0 → state.setMaterial → gl.frontFace). A mirrored camera flips every
- * triangle's screen winding, so for draws through one the front face is
- * inverted too. Draws through any other camera (UI previews, portal space)
- * are untouched. Idempotent.
- */
-export function installMirrorAwareCulling(renderer: MirrorCullingRenderer): void {
-  const tagged = renderer as unknown as Record<symbol, boolean>;
-  if (tagged[CULLING_INSTALLED]) return;
-  tagged[CULLING_INSTALLED] = true;
-
-  let mirrored = false;
-  // BUG.chargen-preview-blank — a context restore (WebGLRenderer
-  // onContextRestore → initGLContext) replaces `renderer.state` with a new
-  // WebGLState. Patching only the first one left every later frame culling
-  // the mirrored world's FRONT faces: after a GPU reset the chargen figure
-  // and the world drew inside out (the backs of the far polygons, flat and
-  // dark). Patch whichever state object is current before each draw.
-  //
-  // PERF.mirror-wrapper-lean (2026-11-16) — this runs on every draw (~300-600
-  // a frame indoors), so it does only what it must: a state-identity compare
-  // instead of a WeakSet lookup, and no bind / try-finally. `mirrored` needs
-  // no reset after the draw: three calls state.setMaterial only from
-  // renderBufferDirect (WebGLRenderer, three r186), which sets it first.
-  const patched = new WeakSet<object>();
-  let current: object | null = null;
-  const patchState = (): void => {
-    const state = renderer.state;
-    current = state ?? null;
-    if (!state || patched.has(state)) return;
-    patched.add(state);
-    const setMaterial = state.setMaterial.bind(state);
-    state.setMaterial = (material, frontFaceCW) => {
-      setMaterial(material, mirrored ? !frontFaceCW : frontFaceCW);
-    };
-  };
-  patchState();
-  const renderBufferDirect = renderer.renderBufferDirect;
-  renderer.renderBufferDirect = function (camera, scene, geometry, material, object, group) {
-    if (renderer.state !== current) patchState();
-    mirrored = camera.userData?.[AC_MIRROR_X_KEY] === true;
-    renderBufferDirect.call(renderer, camera, scene, geometry, material, object, group);
-  };
 }

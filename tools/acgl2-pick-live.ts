@@ -28,13 +28,13 @@ interface Cand { guid: number; name: string; creature: boolean; x: number; y: nu
 
 /** The live non-player server objects whose chest point projects into the middle of the view, nearest to the camera first. */
 const candidatesJs = (creature: number, player: number): string => `(() => {
-  const dbg = window.acDebug, cam = window.__ac.sceneManager.camera;
+  const dbg = window.acDebug, cam = window.__ac.sceneManager.cameraRecord.pos;
   const w = innerWidth, h = innerHeight, out = [];
   for (const o of dbg.getObjects()) {
     if ((o.objectDescFlags & ${player}) !== 0) continue;
     const p = dbg.screenPosOf(o.guid);
     if (!p || p.x < w * 0.15 || p.x > w * 0.85 || p.y < h * 0.2 || p.y > h * 0.75) continue;
-    const d = o.pos ? Math.hypot(o.pos.x - cam.position.x, o.pos.y - cam.position.y, o.pos.z - cam.position.z) : 1e9;
+    const d = o.pos ? Math.hypot(o.pos.x - cam[0], o.pos.y - cam[1], o.pos.z - cam[2]) : 1e9;
     out.push({ guid: o.guid, name: o.name, creature: (o.type & ${creature}) !== 0, x: p.x, y: p.y, dist: +d.toFixed(2) });
   }
   out.sort((a, b) => a.dist - b.dist);

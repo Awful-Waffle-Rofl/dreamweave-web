@@ -197,8 +197,8 @@ export function pixelAbTask(o: PixelABOptions): string {
         let pure = 0;
         for (let i = 0; i < c2.px.length; i += 4) if (c2.px[i] !== c3.px[i] || c2.px[i + 1] !== c3.px[i + 1] || c2.px[i + 2] !== c3.px[i + 2]) pure++;
         // What is drawn where: every visible mesh's world bounding sphere, projected (column-major matrices).
-        const cam = sm.camera; cam.updateMatrixWorld();
-        const V = cam.matrixWorldInverse.elements, P = cam.projectionMatrix.elements;
+        const camRec = sm.cameraRecord;
+        const V = camRec.view, P = camRec.projection;
         const drawn = [];
         const visit = (o, path) => {
           if (!o.visible) return;

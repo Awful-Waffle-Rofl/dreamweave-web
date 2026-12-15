@@ -246,8 +246,8 @@ describe('S5 DECOMP.camera-far-plane — Render::zfar 4000', () => {
     const sm = new SceneManager();
     expect(RETAIL_ZFAR).toBe(4000);
     expect(RETAIL_ZNEAR).toBe(0.1);
-    expect(sm.camera.far).toBe(4000);
-    expect(sm.camera.near).toBe(0.1);
+    expect(sm.cameraRecord.far).toBe(4000);
+    expect(sm.cameraRecord.near).toBe(0.1);
   });
 
   it('the largest EoL sky dome (~10087 m) still fits inside the far plane once scaled', () => {

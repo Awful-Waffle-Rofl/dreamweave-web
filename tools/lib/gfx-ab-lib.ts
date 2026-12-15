@@ -440,6 +440,37 @@ export const SHADOW_INFO_JS = `(() => { const d = window.__ac && window.__ac.gfx
  */
 export const AIM_CAMERA_JS = `const aimCamera = (cam, look, w, h, sm) => {
   if (!look) return () => {};
+  // A build with no three camera (acgl2 cutover: SceneManager.camera is gone, the record is the camera): aim the record alone, with the quaternion three's Camera.lookAt would give
+  // (up = +Y, the camera looks down its local -Z). The pose is put back through the same publish. A baseline build that still has the three camera takes the path below.
+  if (!cam) {
+    const rec = sm && sm.cameraRecord && typeof sm.cameraRecord.setLens === 'function' ? sm.cameraRecord : null;
+    if (!rec || typeof sm.publishCameraPose !== 'function') throw new Error('aimCamera: no three camera and no camera record');
+    const q0 = { x: rec.quat[0], y: rec.quat[1], z: rec.quat[2], w: rec.quat[3] }, fov0 = rec.fovDeg;
+    const setFovR = (deg) => { rec.setLens(deg, rec.aspect, rec.near, rec.far); rec.update(); };
+    const publishQ = (q) => sm.publishCameraPose(rec.pos[0], rec.pos[1], rec.pos[2], q);
+    const lookQuat = (a, b) => {
+      // z = eye - target = -forward; x = up cross z; y = z cross x (Matrix4.lookAt); then the rotation matrix's quaternion (Quaternion.setFromRotationMatrix).
+      let zx = -Math.sin(a) * Math.cos(b), zy = -Math.sin(b), zz = -Math.cos(a) * Math.cos(b);
+      let xx = zz, xy = 0, xz = -zx; // (0,1,0) cross z
+      if (xx * xx + xy * xy + xz * xz === 0) { zx += 0.0001; const n = Math.hypot(zx, zy, zz); zx /= n; zy /= n; zz /= n; xx = zz; xz = -zx; }
+      const xl = Math.hypot(xx, xy, xz); xx /= xl; xy /= xl; xz /= xl;
+      const yx = zy * xz - zz * xy, yy = zz * xx - zx * xz, yz = zx * xy - zy * xx;
+      const m11 = xx, m12 = yx, m13 = zx, m21 = xy, m22 = yy, m23 = zy, m31 = xz, m32 = yz, m33 = zz, tr = m11 + m22 + m33;
+      let qx, qy, qz, qw;
+      if (tr > 0) { const s = 0.5 / Math.sqrt(tr + 1); qw = 0.25 / s; qx = (m32 - m23) * s; qy = (m13 - m31) * s; qz = (m21 - m12) * s; }
+      else if (m11 > m22 && m11 > m33) { const s = 2 * Math.sqrt(1 + m11 - m22 - m33); qw = (m32 - m23) / s; qx = 0.25 * s; qy = (m12 + m21) / s; qz = (m13 + m31) / s; }
+      else if (m22 > m33) { const s = 2 * Math.sqrt(1 + m22 - m11 - m33); qw = (m13 - m31) / s; qx = (m12 + m21) / s; qy = 0.25 * s; qz = (m23 + m32) / s; }
+      else { const s = 2 * Math.sqrt(1 + m33 - m11 - m22); qw = (m21 - m12) / s; qx = (m13 + m31) / s; qy = (m23 + m32) / s; qz = 0.25 * s; }
+      return { x: qx, y: qy, z: qz, w: qw };
+    };
+    const restoreR = () => { setFovR(fov0); publishQ(q0); };
+    try {
+      const D = Math.PI / 180;
+      setFovR(2 * Math.atan(Math.tan(look.hfov * D / 2) * h / w) / D);
+      publishQ(lookQuat(look.az * D, look.alt * D));
+    } catch (e) { restoreR(); throw e; }
+    return restoreR;
+  }
   const q = cam.quaternion.clone(), up = cam.up.clone();
   // The lens lives in the camera RECORD (C13b): SceneManager.publishCameraPose feeds the three camera's fov, aspect and projection from it, so a fov written to the three camera alone is overwritten
   // by the publish and the aimed view would draw at the game fov. A page without a record (a pre-C13a build, the fdf0e334 baseline) keeps the old three-camera write.
