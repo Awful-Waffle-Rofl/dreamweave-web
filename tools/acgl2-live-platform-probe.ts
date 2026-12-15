@@ -7,7 +7,7 @@
  *  - WALK-ON: teleports 2.5 m short of the biggest nearby cylinder (the platform: Setup 0x020018c5's CylSphere, no physics BSP) facing east, walks forward, and reads the feet height every 100 ms;
  *  - WALK-OFF: the same walk carries on over the far rim, where the feet must come back down to the floor;
  *  - ARRIVE-ON: teleports onto the top;
- *  - DROP-ON: teleports to the cylinder's centre `--drop` m above its top (default 1.5, within the human's step down) and then 2 m above it
+ *  - DROP-ON: teleports to the cylinder's centre `--drop` m above its top (default 1.5, at the edge of the human's step-down reach) and then 2 m above it 2.5 m off the axis
  *    (beyond it: a fall), reading the feet height as the player settles and the floor follow's per-frame trace (acDebug.groundTrace).
  * Verdict line PLATFORM_STAND: ok when every settle stands within 0.15 m of the cylinder's top (`topY`), the walk stood on the top inside its
  * rim and came back down past it; BELOW otherwise; NO_CYLINDER when none was registered.
@@ -156,9 +156,9 @@ export async function main(argv: string[]): Promise<number> {
       await shot('arrive-on');
       // DROP-ON: arrivals over the top, within the step down (`--drop`, default 1.5) and beyond it (3 m: a fall), each with the floor follow's
       // per-frame trace (acDebug.groundTrace: search height, ground, airborne, feet; the teleport and any server correction).
-      const dropOn = async (height: number, name: string): Promise<number> => {
+      const dropOn = async (height: number, name: string, offX = 0): Promise<number> => {
         await page.evaluate('window.acDebug.groundTrace(true)');
-        await teleport(page, tele(cx, cy, Math.max(0, plat.y1) + height), 8000);
+        await teleport(page, tele(cx + offX, cy, Math.max(0, plat.y1) + height), 8000);
         await page.waitForTimeout(1500);
         const st = await state();
         const trace = await page.evaluate('window.acDebug.groundTrace(false)') as Array<Record<string, unknown>>;
@@ -169,7 +169,12 @@ export async function main(argv: string[]): Promise<number> {
         return st.feetY as number;
       };
       const feet = await dropOn(drop, 'drop-on');
-      const feetFall = await dropOn(2, 'drop-fall'); // beyond the step down, under the 3.18 m surface over the fountain
+      // Beyond the step down, 2.5 m off the axis: clear of whatever stood a 3 m drop over the centre on a surface at 3.18 m (no static of the
+      // cell has a physics BSP there: tools/dump-cell-statics.ts 0x00070144). The interior collision's own reading from 3.4 m over the centre
+      // (server objects are not in it) says whether that surface is the cell's.
+      out.centreAbove = await page.evaluate(`window.acDebug.bodyFloorAt(${plat.x}, ${plat.z}, ${plat.y1 + 3})`);
+      log(`CENTRE-ABOVE (bodyFloorAt from ${(plat.y1 + 3).toFixed(2)} over the centre, no server objects) ${JSON.stringify(out.centreAbove)}`);
+      const feetFall = await dropOn(2, 'drop-fall', 2.5);
       // A drop settles ON the top: within the tolerance either side (a higher surface caught it otherwise).
       const onTop = (f: number): 'ok' | 'BELOW' | 'ABOVE' => (Math.abs(f - plat.y1) <= 0.15 ? 'ok' : f < plat.y1 ? 'BELOW' : 'ABOVE');
       const verdict = onTop(feet);
