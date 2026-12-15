@@ -47,7 +47,7 @@ describe('creatureBlockRadius', () => {
 describe('ServerObjectManager.getBlockersNear', () => {
   const setup = { radius: 0.62, height: 1.53, cylSpheres: [], spheres: [{ radius: 0.436 }, { radius: 0.436 }] };
   function som() {
-    const { som: m } = makeSom({ setup, meshes: 'create', appearance: 'palette' });
+    const { som: m } = makeSom({ setup, numParts: 1, appearance: 'palette' });
     m.setPlayerGuid(0x50000001);
     return m;
   }

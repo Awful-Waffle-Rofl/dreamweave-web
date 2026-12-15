@@ -150,7 +150,7 @@ describe.skipIf(!hasDat)('a remote drudge running: its run-cycle SoundTable hook
     const { SoundTable } = await import('../packages/dat-parser/src/file-types/SoundTable.js');
     const { DatReader } = await import('../packages/dat-parser/src/DatReader.js');
     const scene = new THREE.Scene();
-    const som = new ServerObjectManager({} as never, {} as never, scene as never);
+    const som = new ServerObjectManager({} as never, {} as never);
     som.setPortalDb(portalDb as never);
     const group = new THREE.Group();
     for (let i = 0; i < 34; i++) { const p = new THREE.Object3D(); p.name = `part_${i}`; group.add(p); }

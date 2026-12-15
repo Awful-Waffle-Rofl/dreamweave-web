@@ -4,7 +4,7 @@
  * Setup 0x020001B3 plays 0x3300067A at creation, whose CreateParticle hook
  * starts the endless emitter 0x320002CD on part 0. With streaming the portal's
  * GfxObj 0x0100168B arrives after the first build, ServerObjectManager.
- * rebuildMesh swaps the mesh, and transferAnchor moved the emitter to the new
+ * rebuildMesh swapped the mesh, and transferAnchor moved the emitter to the new
  * mesh but left its frame source on the OLD part_0 — out of the scene, so the
  * emitter read its parent as gone and stopped (done + disposed, 0 particles).
  * Whole-DAT loads build once and never showed it.
@@ -22,8 +22,6 @@ import { PhysicsScriptPlayer, makeEmitterFrameSource } from '../packages/rendere
 import { ParticleSystem, type ParticleFrameSource } from '../packages/renderer/src/effects/ParticleSystem.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
-import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
-import { transferAnchorNodes } from './_harness/scriptAnchors.js';
 
 /** 0x320002CD's shape: endless (no total time / count), 1 particle per 1/6 s, 2 s lifespan. */
 const PORTAL_SWIRL = {
@@ -77,15 +75,13 @@ function portalData() {
 }
 
 describe('a streamed GfxObj rebuild keeps the object\'s part emitters running', () => {
-  it('the Training Academy portal swirl survives rebuildMesh and follows the new part_0', () => {
-    const scene = new THREE.Scene();
-    // First build: the GfxObj not resident yet (part at x=0); the rebuild has it (part at x=3).
-    const builds = [portalMesh(0), portalMesh(3)];
+  it('the Training Academy portal swirl survives partsArrived and follows the part_0 of the record', () => {
+    // The Setup is resident from the first build; the GfxObj of its part arrives later (streaming). Nothing is rebuilt (C1b-3f-5): the object keeps its record and its part slots.
     const som = new ServerObjectManager(
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      { createSetupMeshWithOverrides: () => builds.shift() ?? portalMesh(3), loadSetupModel: () => PORTAL_SETUP } as any,
+      { loadSetupModel: () => PORTAL_SETUP } as any,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      { loadPaletteColors: () => null } as any, scene);
+      { loadPaletteColors: () => null } as any);
     const systems: ParticleSystem[] = [];
     const player = new PhysicsScriptPlayer({
       spellEffects: {
@@ -101,24 +97,18 @@ describe('a streamed GfxObj rebuild keeps the object\'s part emitters running', 
       getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
     } as any);
-    som.onMeshReplaced = (obj, oldMesh) => {
-      if (obj.mesh) transferAnchorNodes(player, oldMesh, obj.mesh);
-      else player.stopForAnchor(scriptAnchor(oldMesh));
-    };
-
     const obj = som.createObject(portalData())!;
-    expect(obj.mesh!.parent).toBe(scene);
-    player.play(CREATION_SCRIPT as never, scriptAnchor(obj.mesh!));
+    const record = obj.record!;
+    expect(record.geometry).toBe(true);
+    player.play(CREATION_SCRIPT as never, record);
     expect(systems).toHaveLength(1);
     const swirl = systems[0];
     swirl.update(0.5);
     expect(swirl.activeCount).toBeGreaterThan(0);
 
-    // The streamed GfxObj arrives: the mesh is rebuilt with real parts.
-    const oldMesh = obj.mesh!;
-    som.rebuildMesh(obj.guid);
-    expect(obj.mesh).not.toBe(oldMesh);
-    expect(oldMesh.parent).toBeNull();
+    // The streamed GfxObj arrives: the object already has its parts, so there is nothing to redo.
+    expect(som.partsArrived(obj.guid)).toBe('rebuilt');
+    expect(obj.record).toBe(record);
 
     for (let i = 0; i < 30; i++) swirl.update(0.1);
     expect(swirl.isStopped).toBe(false);
@@ -133,13 +123,31 @@ describe('a streamed GfxObj rebuild keeps the object\'s part emitters running', 
     expect(obj.record!.wantPartFrames).toBe(0); // the claim goes with the emitter: an object with no part emitter costs nothing
   });
 
-  it('a held copy\'s emitter follows the pose composed from the holder\'s record (C1b-3d-2), not the copy node: the record path, the claim on the COPY\'s record, no claim on the holder\'s', () => {
-    const scene = new THREE.Scene();
+  it('an object whose Setup was not resident gets its parts for the record it holds (partsArrived "built"): the same record, its part slots filed, a creation script then follows part_0', () => {
+    let resident = false;
     const som = new ServerObjectManager(
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      { createSetupMeshWithOverrides: () => portalMesh(0), loadSetupModel: () => PORTAL_SETUP } as any,
+      { loadSetupModel: () => (resident ? PORTAL_SETUP : null) } as any,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      { loadPaletteColors: () => null } as any, scene);
+      { loadPaletteColors: () => null } as any);
+    const obj = som.createObject(portalData())!;
+    const record = obj.record!;
+    expect(record.geometry).toBe(false);
+    expect(record.partCount).toBe(0);
+    resident = true;
+    expect(som.partsArrived(obj.guid, portalData())).toBe('built');
+    expect(obj.record).toBe(record);
+    expect(record.geometry).toBe(true);
+    expect(record.partCount).toBe(1);
+    expect(som.partsArrived(obj.guid, portalData())).toBe('rebuilt');
+  });
+
+  it('a held copy\'s emitter follows the pose composed from the holder\'s record (C1b-3d-2), not the copy node: the record path, the claim on the COPY\'s record, no claim on the holder\'s', () => {
+    const som = new ServerObjectManager(
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      { loadSetupModel: () => PORTAL_SETUP } as any,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      { loadPaletteColors: () => null } as any);
     const systems: ParticleSystem[] = [];
     const player = new PhysicsScriptPlayer({
       spellEffects: {
@@ -156,10 +164,8 @@ describe('a streamed GfxObj rebuild keeps the object\'s part emitters running', 
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
     } as any);
     const holder = som.createObject(portalData())!;
-    holder.mesh!.position.set(10, 0, 0); holder.mesh!.updateMatrixWorld(true);
     holder.record!.pos[0] = 10; // the record is what the pose is composed from
     const copy = fileHeldCopy(holder.record!, 0x80000044, 1, 0, HELD_INFO);
-    scene.updateMatrixWorld(true);
     expect(holder.record!.held).toHaveLength(1); // the copy has a record of its own
     player.play(CREATION_SCRIPT as never, copy);
     expect(systems).toHaveLength(1);
@@ -190,12 +196,11 @@ describe('a streamed GfxObj rebuild keeps the object\'s part emitters running', 
       ],
     };
     const run = (setup: unknown) => {
-      const scene = new THREE.Scene();
       const som = new ServerObjectManager(
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        { createSetupMeshWithOverrides: () => portalMesh(0), loadSetupModel: () => setup } as any,
+        { loadSetupModel: () => setup } as any,
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        { loadPaletteColors: () => null } as any, scene);
+        { loadPaletteColors: () => null } as any);
       const sounds: Array<{ x: number; y: number; z: number }> = [];
       const systems: ParticleSystem[] = [];
       const player = new PhysicsScriptPlayer({
@@ -215,7 +220,6 @@ describe('a streamed GfxObj rebuild keeps the object\'s part emitters running', 
       const holder = som.createObject(portalData())!;
       holder.record!.pos[0] = 10;
       const copy = fileHeldCopy(holder.record!, 0x80000046, 1, 0, HELD_INFO);
-      scene.updateMatrixWorld(true);
       player.play(SOUND_SCRIPT as never, copy);
       player.update(0.1);
       return { sounds, systems, rec: holder.record!.held[0] };
@@ -238,12 +242,11 @@ describe('a streamed GfxObj rebuild keeps the object\'s part emitters running', 
   });
 
   it('a record emitter ends with its object: the record goes back to the pool, so no emitter keeps a dangling parent', () => {
-    const scene = new THREE.Scene();
     const som = new ServerObjectManager(
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      { createSetupMeshWithOverrides: () => portalMesh(0), loadSetupModel: () => PORTAL_SETUP } as any,
+      { loadSetupModel: () => PORTAL_SETUP } as any,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      { loadPaletteColors: () => null } as any, scene);
+      { loadPaletteColors: () => null } as any);
     const systems: ParticleSystem[] = [];
     const player = new PhysicsScriptPlayer({
       spellEffects: {
@@ -260,7 +263,7 @@ describe('a streamed GfxObj rebuild keeps the object\'s part emitters running', 
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
     } as any);
     const obj = som.createObject(portalData())!;
-    player.play(CREATION_SCRIPT as never, scriptAnchor(obj.mesh!));
+    player.play(CREATION_SCRIPT as never, obj.record!);
     const swirl = systems[0];
     swirl.update(0.5);
     expect(swirl.isStopped).toBe(false);
@@ -331,19 +334,18 @@ describe('a streamed GfxObj rebuild keeps the object\'s part emitters running', 
 });
 
 /** C1b-3b review F1 + F3: a held copy's script is found by the copy's OWN record, which must outlive its holder's rebuild and be stopped before it is pooled. */
-describe('a held copy\'s DefaultScript and its holder\'s rebuild', () => {
+describe('a held copy\'s DefaultScript and its holder\'s appearance change', () => {
   const HELD_GUID = 0x80000045;
   const descEvent = () => ({
     guid: 0x7a5b400b, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [], visualDescSequence: 1,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
   } as any);
   function heldRig() {
-    const scene = new THREE.Scene();
     const som = new ServerObjectManager(
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      { createSetupMeshWithOverrides: () => portalMesh(0), loadSetupModel: () => PORTAL_SETUP } as any,
+      { loadSetupModel: () => PORTAL_SETUP } as any,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      { loadPaletteColors: () => null } as any, scene);
+      { loadPaletteColors: () => null } as any);
     const systems: ParticleSystem[] = [];
     const player = new PhysicsScriptPlayer({
       spellEffects: {
@@ -360,14 +362,13 @@ describe('a held copy\'s DefaultScript and its holder\'s rebuild', () => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
     } as any);
     const holder = som.createObject(portalData())!;
-    scene.updateMatrixWorld(true);
     const copy = fileHeldCopy(holder.record!, HELD_GUID, 1, 0, HELD_INFO);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const tables = (): Map<unknown, Set<unknown>> => (player as any).objectSystems;
     return { som, player, systems, holder, copy, tables };
   }
 
-  it('F1: an ObjDesc rebuild of the holder keeps the copy\'s record (same instance, same epoch) and its looping emitter', () => {
+  it('F1: an ObjDesc change of the holder (nothing is rebuilt) keeps the copy\'s record (same instance, same epoch) and its looping emitter', () => {
     const { som, player, systems, holder, copy, tables } = heldRig();
     expect(copy.heldGuid).toBe(HELD_GUID);
     player.play(CREATION_SCRIPT as never, copy);

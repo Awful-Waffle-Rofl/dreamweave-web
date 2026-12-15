@@ -222,7 +222,7 @@ describe('FAITHFUL.376 — ServerObjectManager.createObject() propagates the ove
 
   async function makeSOM() {
     const { makeSom } = await import('./_harness/somFixture.js');
-    const { som } = makeSom({ setup: null, meshes: 'create', appearance: 'palette', scene: 'noop' });
+    const { som } = makeSom({ setup: null, numParts: 1, appearance: 'palette' });
     return som;
   }
 

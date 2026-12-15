@@ -54,7 +54,7 @@ await a.waitForTimeout(1000);
 }
 // W6
 {
-  out.W6 = JSON.parse(await ev(`(() => { const som = window.__ac.serverObjectManager; let n = 0, off = 0, maxd = 0; for (const o of som.getAllObjects().values()) { if (!o.position || !o.mesh || o.wielderId) continue; n++; const d = Math.abs(o.worldY - o.position.z); if (d > 0.02) off++; maxd = Math.max(maxd, d); } return JSON.stringify({ objects: n, offFromServerZ: off, maxDelta: +maxd.toFixed(3) }); })()`) as string);
+  out.W6 = JSON.parse(await ev(`(() => { const som = window.__ac.serverObjectManager; let n = 0, off = 0, maxd = 0; for (const o of som.getAllObjects().values()) { if (!o.position || !(o.record && o.record.geometry) || o.wielderId) continue; n++; const d = Math.abs(o.worldY - o.position.z); if (d > 0.02) off++; maxd = Math.max(maxd, d); } return JSON.stringify({ objects: n, offFromServerZ: off, maxDelta: +maxd.toFixed(3) }); })()`) as string);
 }
 console.log(JSON.stringify(out, null, 1));
 await browser.close();

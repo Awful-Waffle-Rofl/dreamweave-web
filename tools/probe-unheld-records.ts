@@ -55,7 +55,7 @@ const COUNT_JS = `(() => { const ac = window.__ac; const som = ac.serverObjectMa
   const inScene = (o) => { for (let p = o; p; p = p.parent) if (p === scene) return true; return false; };
   const all = [...som.getAllObjects().values()];
   const orphans = all.filter((o) => (o.guid >>> 0) !== me && o.outOfWorld && !o.wielderId && !o.objCellId)
-    .map((o) => ({ guid: (o.guid >>> 0).toString(16), name: o.name, containerId: ((o.containerId || 0) >>> 0).toString(16), hasMesh: !!o.mesh, meshInScene: !!o.mesh && inScene(o.mesh), position: !!o.position }));
+    .map((o) => ({ guid: (o.guid >>> 0).toString(16), name: o.name, containerId: ((o.containerId || 0) >>> 0).toString(16), hasMesh: !!(o.record && o.record.geometry), meshInScene: !!(o.record && o.record.geometry) && inScene(o.mesh), position: !!o.position }));
   return { total: all.length, placed: all.filter((o) => !o.outOfWorld && o.objCellId).length, orphans,
     unheldQueued: som.unheldObjectCount ?? null, released: som.releasedRecordCount ?? null, sceneChildren: scene.children.length }; })()`;
 

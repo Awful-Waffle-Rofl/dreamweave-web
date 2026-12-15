@@ -79,8 +79,8 @@ export const oneProgOn: () => boolean = pagePerfSwitch('oneprog', ONE_PROG_DREAM
 
 /**
  * Perf-lab candidate (elideparts, models/ElidedParts.ts): a server object's never-drawn placeholder parts (a human's 17 parts of GfxObj 0x010001EC)
- * stay out of the scene graph and DegradeLod until something needs the node (a particle emitter on the part). Pixels are unchanged: those parts
- * can never draw. On in DreamWeave; `?elideparts=0` builds every part as before.
+ * are not live slots of the object's record (acgl2 never files them) unless something needs the part (a particle emitter on it). Pixels are unchanged: those parts
+ * can never draw. On in DreamWeave; `?elideparts=0` makes every placement part live as before.
  */
 export const ELIDE_PARTS_DREAMWEAVE_DEFAULT = true;
 
@@ -90,7 +90,7 @@ let elidePartsOverride: boolean | null = null;
 /** Tools and tests: force the switch on or off (null: the page's). The draw census runs in no edition, so it forces the DreamWeave default. */
 export function setElidePartsOverride(on: boolean | null): void { elidePartsOverride = on; }
 
-/** `?elideparts=`: a server object's never-drawn parts are dormant (SetupModelRenderer.createSetupMeshWithOverrides `elideNeverDrawn`). */
+/** `?elideparts=`: a server object's never-drawn parts are not live on its record (ServerObjectManager asks SetupModelRenderer.livePartIndices with `elide` true), and the nametag height skips them (NametagHeight.nametagDegrade). */
 export const elidePartsOn: () => boolean = () => elidePartsOverride ?? elidePartsPage();
 
 /**

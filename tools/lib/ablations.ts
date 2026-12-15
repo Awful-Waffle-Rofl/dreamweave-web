@@ -32,6 +32,7 @@
  * page.evaluate; there is no game-side code.
  */
 import { hideParticlesTask, restoreParticlesTask, PARTICLE_NAME_SOURCE } from './inline-ab.ts';
+import { SERVER_OBJECT_NODE_JS } from './server-object-node.ts';
 
 /** Frames a control observes over. */
 export const CONTROL_FRAMES = 3;
@@ -267,11 +268,12 @@ const SCENE = `window.__ac.sceneManager.scene`;
 /** Top-level scene children whose name starts with a pool prefix (main.ts: 'sceneryinst', 'staticinst', 'bldginst'; SceneryInstancePool names a mesh `${prefix}_${gfxObjId}${suffix}`). */
 const poolRoots = (prefix: string): string => `() => ${SCENE}.children.filter((o) => typeof o.name === 'string' && o.name.startsWith(${JSON.stringify(prefix + '_')}))`;
 
-/** Remote server objects' meshes (ServerObject.mesh), the local player's own mesh excluded. */
+/** Remote server objects' meshes, the local player's own mesh excluded. A server object has no mesh since C1b-3f-5: with one that has parts this THROWS (SERVER_OBJECT_NODE_JS) instead of answering an empty list. */
 export const OBJECT_ROOTS_JS = `() => {
+  ${SERVER_OBJECT_NODE_JS}
   const som = window.__ac.serverObjectManager; if (!som) return [];
   const me = som.localPlayerGuid; const out = [];
-  for (const o of som.getAllObjects().values()) if (o && o.mesh && o.guid !== me) out.push(o.mesh);
+  for (const o of som.getAllObjects().values()) { const m = o && o.guid !== me ? nodeOf(o, 'OBJECT_ROOTS_JS') : null; if (m) out.push(m); }
   return out;
 }`;
 
@@ -481,13 +483,14 @@ const particlesHidden: Ablation = {
  * method. Revert removes the replacement (only while it is still the one installed; otherwise `replacedByGame` refuses the row) and then has the real
  * method re-derive each remembered object's visibility.
  */
-const OBJECTS_HIDDEN_APPLY = `const som = ${SOM};
-    if (som) for (const ob of som.getAllObjects().values()) if (ob && ob.mesh && rec.prev.has(ob.mesh)) rec.objs.add(ob);
+const OBJECTS_HIDDEN_APPLY = `${SERVER_OBJECT_NODE_JS}
+    const som = ${SOM};
+    if (som) for (const ob of som.getAllObjects().values()) if (nodeOf(ob, 'objects.hidden') && rec.prev.has(ob.mesh)) rec.objs.add(ob);
     if (som && !rec.stub) {
       if (typeof som.applyVisibility !== 'function') throw new Error('objects.hidden: serverObjectManager.applyVisibility is missing (renamed?), so the game would show the objects again each frame');
       rec.own = Object.prototype.hasOwnProperty.call(som, 'applyVisibility'); rec.fn = som.applyVisibility;
       rec.stub = function (ob) {
-        if (ob && ob.mesh && ob.guid !== this.localPlayerGuid) {
+        if (ob && nodeOf(ob, 'objects.hidden') && ob.guid !== this.localPlayerGuid) {
           if (!rec.prev.has(ob.mesh)) rec.prev.set(ob.mesh, ob.mesh.visible);
           rec.objs.add(ob); ob.mesh.visible = false;
           return;
@@ -1014,6 +1017,7 @@ const particlesFreezeOff = particleLeverOff('particles.freeze.off', 'setParticle
 
 /** Page prelude shared by the unreached rows: `flood`, `low`, `objCell`, `inFrustum` and the helpers that list the unreached objects and emitters. */
 const UNREACHED_PRELUDE = `
+    ${SERVER_OBJECT_NODE_JS}
     const ac = window.__ac, cam = ac.sceneManager.camera, som = ac.serverObjectManager;
     const cv = ac.cellVisibility ? ac.cellVisibility() : null;
     if (!cv || !cv.flood) throw new Error('unreached rows: __ac.cellVisibility() answered no flood (not in a dungeon, or its portal data is not loaded)');
@@ -1028,7 +1032,7 @@ const UNREACHED_PRELUDE = `
     const unreachedObjects = (inView) => {
       const out = []; const me = som.localPlayerGuid;
       for (const o of som.getAllObjects().values()) {
-        if (!o || !o.mesh || o.guid === me || o.wielderId || o.outOfWorld) continue;
+        if (!o || !nodeOf(o, 'objects.unreached') || o.guid === me || o.wielderId || o.outOfWorld) continue;
         const c = objCell(o); if (c < 0x100 || flood.has(c)) continue;
         const p = o.mesh.position; if (inView && !inFrustum(p.x, p.y + 0.9, p.z, 2.0)) continue;
         out.push(o);
@@ -1050,12 +1054,12 @@ const UNREACHED_PRELUDE = `
 const objectsSubsetApply = (listJs: string): string => `{ ${UNREACHED_PRELUDE}
     rec.guids = new Set((${listJs}).map((o) => o.guid));
     const som2 = ${SOM};
-    if (som2) for (const ob of som2.getAllObjects().values()) if (ob && ob.mesh && rec.guids.has(ob.guid)) rec.objs.add(ob);
+    if (som2) for (const ob of som2.getAllObjects().values()) if (ob && nodeOf(ob, 'objects.unreached.hidden') && rec.guids.has(ob.guid)) rec.objs.add(ob);
     if (som2 && !rec.stub) {
       if (typeof som2.applyVisibility !== 'function') throw new Error('applyVisibility is missing (renamed?), so the game would show the objects again each frame');
       rec.own = Object.prototype.hasOwnProperty.call(som2, 'applyVisibility'); rec.fn = som2.applyVisibility;
       rec.stub = function (ob) {
-        if (ob && ob.mesh && rec.guids.has(ob.guid)) {
+        if (ob && nodeOf(ob, 'objects.unreached.hidden') && rec.guids.has(ob.guid)) {
           if (!rec.prev.has(ob.mesh)) rec.prev.set(ob.mesh, ob.mesh.visible);
           rec.objs.add(ob); ob.mesh.visible = false;
           return;

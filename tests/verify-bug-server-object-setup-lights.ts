@@ -13,7 +13,7 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import * as THREE from 'three';
+import { makeSom as makeFixtureSom, fakeSetup } from './_harness/somFixture.js';
 import { PhysicsState } from '@ac/shared';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { carriesLights } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.js';
@@ -32,13 +32,7 @@ function light(over: Partial<LightInfo> = {}): LightInfo {
 
 describe('ServerObjectManager - the host notes what acgl2 needs of an object that carries Setup lights', () => {
   function makeSom(setup: { lights: Map<number, LightInfo> }) {
-    const smr = {
-      createSetupMeshWithOverrides: () => new THREE.Group(),
-      loadSetupModel: () => setup,
-    };
-    const scene = new THREE.Scene();
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    return { som: new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any, scene), scene };
+    return makeFixtureSom({ setup: { ...fakeSetup(1), ...setup }, appearance: 'palette' });
   }
   const base = (over: Record<string, unknown> = {}) => ({
     guid: 0x80000001, name: 'Torch', weenieClassId: 1, itemType: 0, setupId: 0x02000001,
@@ -71,15 +65,15 @@ describe('ServerObjectManager - the host notes what acgl2 needs of an object tha
     expect([obj.setupHasLights, carriesLights(obj, obj.physicsState)]).toEqual([false, false]);
   });
 
-  it('an appearance rebuild keeps the note (on the new mesh) and the object scale', () => {
+  it('an appearance change keeps the note and the object scale (nothing is rebuilt)', () => {
     const { som } = makeSom({ lights: new Map([[0, light()]]) });
     const obj = som.createObject(base({ physicsState: PhysicsState.LightingOn, objScale: 1.5 }))!;
-    const old = obj.mesh!;
+    const rec = obj.record!;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     som.updateAppearance({ guid: obj.guid, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [], visualDescSequence: 1 } as any);
-    expect(obj.mesh).not.toBe(old);
+    expect(obj.record).toBe(rec);
     expect(carriesLights(obj, obj.physicsState)).toBe(true);
-    expect(obj.mesh!.scale.x).toBeCloseTo(1.5, 6);
+    expect(rec.objScale).toBeCloseTo(1.5, 6);
   });
 });
 

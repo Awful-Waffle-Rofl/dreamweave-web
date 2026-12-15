@@ -15,7 +15,7 @@ const OUT = 'verification/creature-collision';
 const COLLIDERS = `(() => { const ac = window.__ac, cs = window.acDebug.collisionState();
   const blockers = ac.serverObjectManager.getBlockersNear(cs.x, cs.z, 15).map((b) => ({ x: +b.worldX.toFixed(1), z: +b.worldZ.toFixed(1), r: +b.collisionRadius.toFixed(3) }));
   return { blockers, creatures: [...ac.serverObjectManager.objects.values()].filter((o) => (o.itemType & 0x10) !== 0 && o.collisionRadius > 0)
-    .map((o) => ({ name: o.name, guid: o.guid.toString(16), r: +o.collisionRadius.toFixed(2), vis: !!(o.mesh && o.mesh.visible),
+    .map((o) => ({ name: o.name, guid: o.guid.toString(16), r: +o.collisionRadius.toFixed(2), vis: !!((o.record && o.record.geometry) && o.record.drawn),
       state: (o.physicsState >>> 0).toString(16), d: +Math.hypot(o.worldX - cs.x, o.worldZ - cs.z).toFixed(2) }))
     .filter((o) => o.d < 15) }; })()`;
 
@@ -47,7 +47,7 @@ async function main(): Promise<void> {
   // The spawn's Create PlayScript (0x33000232: Transparent 1 → 0 over 1 s)
   // must leave it SOLID — it used to fade it out to invisible.
   console.log('spawned drudge opacity (min over its materials):', await s.page.evaluate(`(() => { const o = window.__ac.serverObjectManager.getObject(${foe}); let m = 1;
-    o && o.mesh && o.mesh.traverse((c) => { if (c.isMesh) for (const mat of [].concat(c.material)) m = Math.min(m, mat.opacity); }); return m; })()`));
+    if (o && o.record && o.record.geometry) for (let i = 0; i < o.record.partCount; i++) m = Math.min(m, 1 - o.record.translucencyQ[i] / 1e6); return m; })()`));
   await shot(s.page, `${OUT}/0-spawned.png`);
   await s.page.evaluate(`window.acDebug.select(${foe})`);
   await s.page.evaluate(`window.acDebug.combatMode('melee')`);
@@ -69,7 +69,7 @@ async function main(): Promise<void> {
   await adminCommand(s.page, '@smite');
   await s.page.waitForTimeout(8000);
   const objs = await s.page.evaluate(`(() => { const cs = window.acDebug.collisionState(); return [...window.__ac.serverObjectManager.objects.values()]
-    .map((o) => ({ name: o.name, guid: o.guid.toString(16), type: o.itemType, r: o.collisionRadius, x: o.worldX, z: o.worldZ, vis: !!(o.mesh && o.mesh.visible), d: Math.hypot(o.worldX - cs.x, o.worldZ - cs.z) }))
+    .map((o) => ({ name: o.name, guid: o.guid.toString(16), type: o.itemType, r: o.collisionRadius, x: o.worldX, z: o.worldZ, vis: !!((o.record && o.record.geometry) && o.record.drawn), d: Math.hypot(o.worldX - cs.x, o.worldZ - cs.z) }))
     .filter((o) => o.d < 10); })()`) as Array<{ name: string; x: number; z: number; d: number; r: number }>;
   console.log('objects after smite', JSON.stringify(objs));
   const corpse = objs.find((o) => /corpse/i.test(o.name));

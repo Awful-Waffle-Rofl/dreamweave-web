@@ -27,7 +27,7 @@ function actionsEvent(guid: number, actions: Array<{ cmd: number; seq: number }>
 }
 
 function harness(local = false, era1999 = false) {
-  const som = new ServerObjectManager({} as never, {} as never, { add: () => {}, remove: () => {} } as never);
+  const som = new ServerObjectManager({} as never, {} as never);
   if (era1999) som.actionStampIsNewer = isServerActionNewer1999;
   const queued: number[] = [];
   const mm = {
