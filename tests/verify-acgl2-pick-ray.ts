@@ -13,12 +13,13 @@ import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
 import { acgl2FindUnderRay, aimPickCaster, aimPickCasterAlong, aimPickCasterAt, createPickCaster, type Acgl2PickFeed } from '../packages/renderer/src/dreamweave/acgl2/pick.js';
 import { PICK_GOLDEN, type PickGoldenRow } from './_harness/pickRayGolden.js';
 
-/** A SceneManager set up the way the golden row was: viewport, game fov, portal zoom, pose. */
+/** A SceneManager set up the way the golden row was: viewport, game fov, portal zoom, a haze far plane where the row has one, pose. */
 function worldFor(r: PickGoldenRow): SceneManager {
   const sm = new SceneManager();
   sm.resize(r.w, r.h);
   sm.setGameFov(r.gameFov);
   sm.setViewDistanceRatio(r.ratio);
+  if (r.far != null) { const rec = sm.cameraRecord; rec.setLens(rec.fovDeg, rec.aspect, rec.near, r.far); rec.update(); } // haze's far write: the record's setLens, then update
   sm.publishCameraPose(r.pos[0], r.pos[1], r.pos[2], { x: r.quat[0], y: r.quat[1], z: r.quat[2], w: r.quat[3] });
   return sm;
 }
@@ -28,9 +29,15 @@ const triple = (p: { x: number; y: number; z: number }): number[] => [p.x + 0, p
 
 describe('aimPickCaster against the three Raycaster of the old path', () => {
   it('the golden covers every viewport, pose and corner it claims (the set is not silently shrunk)', () => {
-    expect(PICK_GOLDEN.length).toBe(128);
-    expect(new Set(PICK_GOLDEN.map((r) => `${r.w}x${r.h}/${r.gameFov}/${r.ratio}`)).size).toBe(4);
+    expect(PICK_GOLDEN.length).toBe(288);
+    expect(new Set(PICK_GOLDEN.map((r) => `${r.w}x${r.h}/${r.gameFov}/${r.ratio}/${r.far ?? 'default'}`)).size).toBe(9);
     expect(new Set(PICK_GOLDEN.map((r) => r.pos.join(','))).size).toBe(4);
+  });
+
+  it('the golden holds ultrawide aspects (21:9 and 32:9) and non-default far planes (150, 800, 12000), not just 16:9 at the default far', () => {
+    const aspects = new Set(PICK_GOLDEN.map((r) => (r.w / r.h).toFixed(2)));
+    expect(aspects.has('2.39') && aspects.has('3.56')).toBe(true);
+    expect([...new Set(PICK_GOLDEN.filter((r) => r.far != null).map((r) => r.far))].sort((a, b) => (a as number) - (b as number))).toEqual([150, 800, 12000]);
   });
 
   it('every client point: the ray origin and unit direction are the old Raycaster.setFromCamera ones, bit for bit', () => {
