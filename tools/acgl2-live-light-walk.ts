@@ -33,10 +33,19 @@ export const LIGHT_SAMPLE_JS = `(() => {
   odD.sort((a, b) => a - b);
   const os = inst.objStatic, osD = []; for (let i = 0; i < os.count; i++) osD.push(+Math.hypot(os.data[i * 8] - pp[0], os.data[i * 8 + 1] - pp[1], os.data[i * 8 + 2] - pp[2]).toFixed(1));
   osD.sort((a, b) => a - b);
+  // Baked walls: cells whose colours are all black while a pooled light stands within 6 m of the cell's frame origin (the same reading on both builds; a lit room has a light that close).
+  let darkNearLight = 0, nearLight = 0;
+  for (const e of inst.cellBake.entries.values()) {
+    const o = e.src.origin; let near = false;
+    for (let i = 0; i < pool.count && !near; i++) if (Math.hypot(pool.data[i * 8] - o[0], pool.data[i * 8 + 1] - o[1], pool.data[i * 8 + 2] - o[2]) < 6) near = true;
+    if (!near) continue; nearLight++;
+    let black = true; const c = e.result.colors; for (let v = 0; v < c.length; v++) if ((c[v] >>> 0) !== 0xff000000) { black = false; break; }
+    if (black) darkNearLight++;
+  }
   const bs = inst.cellBake.stats;
   return { ok: true, cell: s.cellId >>> 0, x: +s.x.toFixed(1), z: +s.z.toFixed(1), poolCells: inst.poolN, poolStatic: pool.count, poolFarthest: +far.toFixed(1), maxStatic: inst.maxStatic, maxDynamic: inst.maxDynamic,
     objStatic: os.count, objDynamic: od.count, dynKept: inst.dynN, dynKeptDist: dyn, objDynamicDist: odD.slice(0, 40), objStaticDist: osD.slice(0, 40), drawnCells: inst.cellsDrawnN,
-    bake: { cells: bs.cells, bakes: bs.bakes, rebakes: bs.rebakes }, litObjects: inst.serverObjects ? inst.serverObjects.litObjects : -1 };
+    bake: { cells: bs.cells, bakes: bs.bakes, rebakes: bs.rebakes }, nearLight, darkNearLight, litObjects: inst.serverObjects ? inst.serverObjects.litObjects : -1 };
 })()`;
 
 /** The host's lit objects, nearest first: physics state and distance from the player (the guid and name are left out). */
@@ -66,6 +75,7 @@ export async function main(argv: string[]): Promise<number> {
     try {
       session = await deps.openSession(scenario);
       const page = session.page;
+      const raw = session.rawPage as { screenshot(o: { type: 'jpeg'; quality: number }): Promise<Buffer> } | undefined;
       const went = await deps.goto(page, scenario);
       if (!went.arrived || !went.report || !went.report.held) { log(`[light-walk] ${scenarioName}: ${gotoFailureText(went)}`); return 3; }
       await page.waitForTimeout(9000);
@@ -94,6 +104,7 @@ export async function main(argv: string[]): Promise<number> {
         await holdKey(page, 'KeyW', stepMs * 3);
         const r = await page.evaluate(LIGHT_SAMPLE_JS);
         entries.push({ rep: k, ...(r as object) });
+        if (raw) { mkdirSync(join(resolve(runsDir), label), { recursive: true }); writeFileSync(join(resolve(runsDir), label, `entry-${k}.jpg`), await raw.screenshot({ type: 'jpeg', quality: 70 })); }
         log(`[light-walk] entry ${k} ${JSON.stringify(r)}`);
       }
       const dir = join(resolve(runsDir), label);
