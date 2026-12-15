@@ -6384,7 +6384,7 @@ async function main() {
           dungeonStreamActive = true;
           // Load initial cells near player
           const { localX, localY } = dungeonRenderer.worldToLocal(startX, startZ);
-          dungeonRenderer.updateStream(localX, localY);
+          dungeonRenderer.updateStream(localX, localY, dungeonLandblockId);
           console.log(`[AC] Dungeon stream started: ${dungeonRenderer.streamCellCount} cells loaded near player`);
 
           // Initialize collision from BSP physics data + rendering meshes
@@ -6639,7 +6639,7 @@ async function main() {
         if (dungeonRenderer.initStream(dungeonGeometryLandblock)) {
           dungeonStreamActive = true;
           const { localX, localY } = dungeonRenderer.worldToLocal(worldX, worldZ);
-          dungeonRenderer.updateStream(localX, localY);
+          dungeonRenderer.updateStream(localX, localY, dungeonLandblockId);
 
           dungeonCollision = new DungeonCollision();
           exposeDebugGlobal('__dungeonCollision', dungeonCollision);
@@ -6839,7 +6839,7 @@ async function main() {
           dungeonFloorY = z;
           lastFloorAwareGroundY = z;
           const { localX, localY } = dungeonRenderer.worldToLocal(decision.worldX, decision.worldZ);
-          dungeonRenderer.updateStream(localX, localY);
+          dungeonRenderer.updateStream(localX, localY, dungeonLandblockId);
           cameraController.setPosition(decision.worldX, z + EYE_HEIGHT, decision.worldZ);
         } else {
           terrainStreamer.update(decision.worldX, decision.worldZ);
@@ -23079,7 +23079,7 @@ async function main() {
       // Dungeon cell streaming — load/unload cells based on proximity
       if (playerInDungeon) {
         const { localX, localY } = dungeonRenderer.worldToLocal(playerWorldX, playerWorldZ);
-        dungeonRenderer.updateStream(localX, localY);
+        dungeonRenderer.updateStream(localX, localY, dungeonLandblockId);
       }
 
       // BUG.10 — live current-cell tracking. Pre-fix the interior cell id

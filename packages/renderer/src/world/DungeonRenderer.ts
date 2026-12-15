@@ -50,6 +50,10 @@ export class DungeonRenderer {
   /** Landblock world offset for proximity checks (AC coords). */
   private streamOffsetX = 0;
   private streamOffsetY = 0;
+  /** The landblock prefix (0xXXYY0000) of the active stream: `includeCell` takes a cell of this landblock only. */
+  private streamPrefix = 0;
+  /** The env cell the player stands in (set by `updateStream`, 0 = none): loaded whatever its distance and never unloaded for distance while the player is in it. */
+  private pinnedCellId = 0;
   /**
    * RELEASE.dat-streaming — cells of the active dungeon whose EnvCell missed
    * at the pre-scan (re-scanned by updateStream until they arrive), and
@@ -149,6 +153,8 @@ export class DungeonRenderer {
 
     this.streamOffsetX = landblockX(landblockId) * 192;
     this.streamOffsetY = landblockY(landblockId) * 192;
+    this.streamPrefix = (landblockId & 0xFFFF0000) >>> 0;
+    this.pinnedCellId = 0;
 
     // Pre-scan all cell origins (fast — just parses position, doesn't build geometry)
     this.cellInfos = [];
@@ -174,9 +180,14 @@ export class DungeonRenderer {
    * Loads nearby cells, unloads distant ones. Call each frame or on movement.
    * @param playerLocalX Player X in AC landblock-local coords
    * @param playerLocalY Player Y in AC landblock-local coords (north)
+   * @param playerCellId The env cell the player stands in (full id), 0 = unknown. The stream always holds it: `includeCell` indexes it and it is PINNED, loaded whatever the distance
+   *   from its origin to the player (a large hall's origin can be far from where the player stands) and kept by the unload rule while the player is in it. It unloads by the usual distance
+   *   rule once the player's cell is another.
    */
-  updateStream(playerLocalX: number, playerLocalY: number): void {
+  updateStream(playerLocalX: number, playerLocalY: number, playerCellId = 0): void {
     if (!this.streaming) return;
+    this.pinnedCellId = playerCellId >>> 0;
+    if (playerCellId !== 0) this.includeCell(playerCellId);
     if (this.unscannedCellIds.length > 0) {
       const pending = this.unscannedCellIds;
       this.unscannedCellIds = [];
@@ -192,7 +203,7 @@ export class DungeonRenderer {
       const dx = info.x - playerLocalX;
       const dy = info.y - playerLocalY;
       const dist2 = dx * dx + dy * dy;
-      if (dist2 <= loadR2) {
+      if (dist2 <= loadR2 || info.cellId === this.pinnedCellId) {
         const epoch = datMissEpoch();
         const mesh = this.envCellRenderer.createCellAnchors(info.cellId, this.anchorRecords ? (spec) => this.anchorRecords!.make(spec) : null);
         if (mesh) {
@@ -212,7 +223,7 @@ export class DungeonRenderer {
       const dx = info.x - playerLocalX;
       const dy = info.y - playerLocalY;
       const dist2 = dx * dx + dy * dy;
-      if (dist2 > unloadR2) {
+      if (dist2 > unloadR2 && cellId !== this.pinnedCellId) {
         this.disposeCellMesh(mesh);
         this.loadedCellMeshes.delete(cellId);
         this.record.cells.delete(cellId);
@@ -236,6 +247,22 @@ export class DungeonRenderer {
    */
   detachScripts(): void {
     for (const group of this.loadedCellMeshes.values()) this.staticScripts?.detach(group);
+  }
+
+  /**
+   * The player's own cell is always part of the stream. `findInteriorCells` takes the ids 0x0100 .. 0x0100 + LandblockInfo.numCells, a run the dat does not always keep: a
+   * landblock whose cells reach past its stated count (the Drift rooms of landblock 0x0007 have ids up to 0x02c5 against a count of 205) left the cell the SERVER put the
+   * player in out of the stream, so acgl2 never held it and every object filed there, the player included, was absent (objectFeed FeedWhy.CellNotHeld). Retail reads a cell
+   * by id when the viewer is in it (CObjCell::GetVisible), whatever the landblock's count says. A cell of another landblock, one that is no interior cell, one the dat does
+   * not hold, and one already known are left alone; one whose EnvCell is not resident yet waits in `unscannedCellIds` like any other.
+   */
+  includeCell(cellId: number): void {
+    if (!this.streaming) return;
+    const id = cellId >>> 0;
+    if (((id & 0xFFFF0000) >>> 0) !== this.streamPrefix || (id & 0xffff) < 0x100 || (id & 0xffff) >= 0xfffe) return;
+    if (this.cellInfoById.has(id) || this.unscannedCellIds.includes(id)) return;
+    if (!this.cellDb.hasFile(id)) return;
+    this.scanCells([id]);
   }
 
   /** Parse each cell's origin; a cell whose EnvCell is not resident yet waits for the next update. */
@@ -370,5 +397,6 @@ export class DungeonRenderer {
     this.loadedCellMeshes.clear();
     this.record.cells.clear();
     this.streaming = false;
+    this.pinnedCellId = 0;
   }
 }
