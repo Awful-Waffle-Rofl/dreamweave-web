@@ -54,7 +54,7 @@ export interface CostOptions {
 
 export const COST_USAGE = `gfx-ab cost mode (default): per-effect cost on the acgl2 frame, one key on versus off at a time.
 
-Usage: bash tools/acgl2-live-twin.sh npx tsx tools/gfx-ab.ts [options]      (a sim job: --class batch --no-page; an on/off A/B (both arms in one job, as this is) runs with --machine alt, default priority (midrange1 has one slot; --priority attended is the lander's))
+Usage: bash tools/acgl2-live-twin.sh npx tsx tools/gfx-ab.ts [options]      (a sim job; every perf A/B is paired in one job and submitted --class exclusive --machine alt, or midrange1 or main: sim submit --class exclusive --machine alt --no-page --mem 5 --budget 70m --source commit:<sha> --repo dreamweave-web --pull runs-acgl2 -- ...)
 Env:   AC_BASE (live-twin sets it) and the pool account (AC_ACCOUNT, a staff account: the scenes teleport). Never pin --account.
 
 Options:
