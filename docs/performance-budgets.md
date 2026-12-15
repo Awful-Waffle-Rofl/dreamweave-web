@@ -681,8 +681,8 @@ warns, and compares only with runs in the same state (absent = off).
 (`packages/renderer/src/dreamweave/gfx/contract.ts`); `--effects` takes any of them. The logic is `tools/lib/gfx-ab-cost.ts`, pinned by `tests/verify-gfx-ab-cost.ts`.
 
 ```
-# PERF A/B STANDARD: an on/off run is paired inside ONE job and submitted --class exclusive on --machine alt (or midrange1 or main), so no neighbour job shares the GPU; never pin --account
-sim submit --class exclusive --machine alt --no-page --mem 5 --source worktree:<abs path> --repo dreamweave-web --pull runs-acgl2 -- \
+# PERF A/B STANDARD (one page, one account, so exclusive works; --scene 0:0x<landblock> per scene, from `tools/perf-scenario.ts scene <name>`: eastham-square 0xCE94, holtburg-town-view 0xA8B5, inn-a9b4 0xA9B4, dungeon-1 0x8602): an on/off run is paired inside ONE job and submitted --class exclusive on --machine alt (or midrange1 or main), so no neighbour job shares the GPU; never pin --account
+sim submit --class exclusive --machine alt --scene 0:0xCE94 --no-page --mem 5 --source worktree:<abs path> --repo dreamweave-web --pull runs-acgl2 -- \
   bash tools/acgl2-live-twin.sh npx tsx tools/gfx-ab.ts --label f0 --effects lights,shadows \
     --expect-diff lights@eastham-square-night,shadows@eastham-square --expect-none smoothing@eastham-square
 npx tsx tools/gfx-ab.ts --help
@@ -691,7 +691,7 @@ npx tsx tools/gfx-ab.ts --help
 One effect key at one scene (the call builders use), e.g. `lights` at `eastham-square-night`; swap `--effects` and `--scenes`, and repeat the control flags for the key:
 
 ```
-sim submit --class exclusive --machine alt --no-page --mem 5 --budget 40m --source commit:<sha> --repo dreamweave-web --pull runs-acgl2 -- \
+sim submit --class exclusive --machine alt --scene 0:0xCE94 --no-page --mem 5 --budget 40m --source commit:<sha> --repo dreamweave-web --pull runs-acgl2 -- \
   bash -c 'bash tools/acgl2-live-twin.sh npx tsx tools/gfx-ab.ts --label <name> --scenes eastham-square-night --effects lights --expect-diff lights@eastham-square-night; r=$?; echo F0_EXIT=$r; exit $r'
 ```
 
