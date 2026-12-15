@@ -53,6 +53,31 @@ describe('the world frame boundary: the clear', () => {
     expect(c).toEqual(['clearColor', 0.25, 0.5, 0.75, 1]);
   });
 
+  it('a dungeon frame clears to the scene background (black in a sealed interior), not the outdoor fog colour, with the fog on', () => {
+    const fogOn = { on: true, color: new Float32Array([0.25, 0.5, 0.75]), near: 1, far: 2 } as never;
+    const r = rig();
+    r.draw({ fog: fogOn, background: { r: 0, g: 0, b: 0 }, dungeon: true });
+    expect(r.calls.find((x) => x[0] === 'clearColor')).toEqual(['clearColor', 0, 0, 0, 1]);
+    // no background colour at all: black, never the fog colour
+    const r2 = rig();
+    r2.draw({ fog: fogOn, dungeon: true });
+    expect(r2.calls.find((x) => x[0] === 'clearColor')).toEqual(['clearColor', 0, 0, 0, 1]);
+    // control: the same fog and background without the dungeon flag still clear to the fog colour (the outdoor rule is unchanged)
+    const r3 = rig();
+    r3.draw({ fog: fogOn, background: { r: 0, g: 0, b: 0 } });
+    expect(r3.calls.find((x) => x[0] === 'clearColor')).toEqual(['clearColor', 0.25, 0.5, 0.75, 1]);
+  });
+
+  it('a frame that dies part-way is re-cleared the same way (a dungeon frame stays black)', () => {
+    const fogOn = { on: true, color: new Float32Array([0.25, 0.5, 0.75]), near: 1, far: 2 } as never;
+    const r = rig();
+    const acgl2 = { beginFrame: () => { throw new Error('boom'); }, drawOpaque: () => {}, drawAlpha: () => {}, invalidateGlState: () => {} };
+    expect(() => r.draw({ fog: fogOn, dungeon: true, acgl2: acgl2 as never, input: () => ({}) as never })).toThrow();
+    const colours = r.calls.filter((x) => x[0] === 'clearColor');
+    expect(colours.length).toBeGreaterThanOrEqual(2);
+    for (const c of colours) expect(c).toEqual(['clearColor', 0, 0, 0, 1]);
+  });
+
   for (const [hex, lin, srgb] of GOLDEN) {
   }
 
