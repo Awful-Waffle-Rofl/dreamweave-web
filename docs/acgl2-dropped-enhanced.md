@@ -20,7 +20,7 @@ Deleted in C7 (with the three shadow pass): the foliage alpha-to-coverage files 
 | Per-pixel lighting | `smoothing` | no | no | yes | 8 |
 | Foliage alpha-to-coverage | `foliage` | yes | yes | yes | 9 |
 | Far shading | `farShading` | yes | yes | yes | 10 |
-| Water: flow and sky tint | `water` | yes | yes | yes | 11 |
+| Water: flow and sky tint (REINSTATED, see section 11) | `water` | yes | yes | yes | 11 |
 | Water: sky reflection, ripples, glints, foam | `waterdetail` | no | yes | yes | 12 |
 | Water: planar mirror (High) | `watermirror` | no | no | yes | 13 |
 | Haze colour tint and sky probe | `haze` (colour half) | yes | yes | yes | 14 |
@@ -112,6 +112,8 @@ Reinstating, in general: acgl2 has no post-process target of its own. The host o
 - **To reinstate:** a mesh-build option in acgl2's terrain LOD build (`packages/acgl2/src/world/Terrain.ts`): compute the vertex normals of a reduced block from the full-resolution grid. No shader or pass change.
 
 ## 11. Water: flow and sky tint (level 1)
+
+**Reinstated under acgl2** (E11, branch `acgl2-enh-e11`): the CPU water field is `packages/acgl2/src/water/WaterField.ts` (shore distance and flow toward the nearest still water, built from the 81 terrain bytes `World.setBlockTerrain` already holds, fed through `World.waterFeed`), drained within 1 ms a frame while loading and not at all at steady state by `water/WaterSystem.ts`, which also owns the RGBA8 field texture (unit 15, only the rows a drain wrote are uploaded) and the std140 `Water` block (binding 2). The shader is a second variant of the land fragment program, `landWater` (`shaders/water.ts`, `ShaderParams.water`), compiled in a ProgramSet of its own on the first frame that asks for water and swapped into the land pipeline for the world list while it draws: the water terrain types 0x10-0x14 drift, warp and (running water, 0x10) flow along the field's flow axis in two phases, and the lit colour is tinted toward the reflected sky by `0.2 * Schlick` of the view angle before the fog. The host gate is `dreamweave/acgl2/waterHost.ts` (the `water` effect family, the old `waterLevel` rule, `records/water.ts` into `FrameInput.water`); Graphics settings are unchanged. Off (no `FrameInput.water`) is the plain `land` program with no field, texture, upload or extra bind. Not reinstated: levels 2 and 3 (sections 12 and 13; the field's per-cell grid is kept CPU-side and the `Water` block carries the level as their seams), the old land-overlay (foam) role, and the old mirror-only height summaries. The text below is the original deleted feature.
 
 - **Looks like:** water textures drift and flow in the direction the water runs, and carry a subtle sky tint that depends on the viewing angle.
 - **Presets:** Low, Medium, High (`GfxSettings.ts:21`, effect `water`).
