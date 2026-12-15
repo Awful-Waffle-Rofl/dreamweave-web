@@ -55,8 +55,8 @@ function fakePage(key: string, f: FakeOpts = {}) {
       const n = Number(/for \(let i = 0; i < (\d+); i\+\+\) one\(true\)/.exec(js)![1]);
       const cpu: number[] = [], total: number[] = [];
       for (let i = 0; i < n; i++) {
-        const c = 4 + (on ? f.dCpu ?? 0 : 0) + noise();
-        cpu.push(c); total.push(c + 3 + (on ? f.dSync ?? 0 : 0) + noise());
+        const c = 6 + (on ? f.dCpu ?? 0 : 0) + noise(); // total about 12.3 ms: between the 90 and 75 Hz periods, so the vsync guard stays quiet
+        cpu.push(c); total.push(c + 6.3 + (on ? f.dSync ?? 0 : 0) + noise());
       }
       return { ok: true, cpu, total };
     },

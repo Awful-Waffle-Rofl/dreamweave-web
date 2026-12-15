@@ -266,7 +266,7 @@ export interface CostResult {
 
 /** Common display refresh periods (ms): 240, 165, 144, 120, 100, 90, 75, 60, 50, 30 and 20 Hz. */
 export const REFRESH_PERIODS_MS: readonly number[] = [1000 / 240, 1000 / 165, 1000 / 144, 1000 / 120, 10, 1000 / 90, 1000 / 75, 1000 / 60, 20, 1000 / 30, 50];
-/** A total median this close to a refresh period (the larger of 0.6 ms and 4% of the period), with a p95 less than 1 ms above it, in BOTH arms, is a vsync lock. */
+/** A total median this close to a refresh period (the larger of 0.6 ms and 4% of the period), with a p95 less than 0.5 ms above it, in BOTH arms, is a vsync lock. */
 export const VSYNC_NEAR_MS = 0.6;
 
 /**
@@ -276,12 +276,12 @@ export const VSYNC_NEAR_MS = 0.6;
  */
 export function vsyncLock(columns: Record<CostColumn, ColumnStat>): string | null {
   const near = (arm: ArmStat): number | null => {
-    if (!Number.isFinite(arm.median) || !Number.isFinite(arm.p95) || arm.p95 - arm.median >= 1) return null;
+    if (!Number.isFinite(arm.median) || !Number.isFinite(arm.p95) || arm.p95 - arm.median >= 0.5) return null;
     return REFRESH_PERIODS_MS.find((p) => Math.abs(arm.median - p) <= Math.max(VSYNC_NEAR_MS, p * 0.04)) ?? null;
   };
   const off = near(columns.total.off), on = near(columns.total.on);
   if (off === null || on === null || off !== on) return null;
-  return `total sits on the ${off.toFixed(1)} ms refresh interval in both arms (off ${columns.total.off.median.toFixed(2)}, on ${columns.total.on.median.toFixed(2)} ms, p95 within 1 ms): the run is vsync-locked and measured the display, not the effect`;
+  return `total sits on the ${off.toFixed(1)} ms refresh interval in both arms (off ${columns.total.off.median.toFixed(2)}, on ${columns.total.on.median.toFixed(2)} ms, p95 within 0.5 ms): the run is vsync-locked and measured the display, not the effect`;
 }
 
 export function readsOf(columns: Record<CostColumn, ColumnStat>, pixels: PixelCheck): { reads: 'difference' | 'none'; why: string } {

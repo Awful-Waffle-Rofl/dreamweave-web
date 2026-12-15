@@ -710,7 +710,7 @@ through `gfx.setEffects` with the full vector (`persist: false`).
   something but costs nothing measurable still reads as a difference here.
 - **Vsync-free.** The chunk never waits for a rAF: it calls the game loop's frame back to back inside one page task (the same method as the removed vsync-free
   acgl2 A/B), so `total` is the frame's own CPU plus the GPU drain, normally a few ms. A run whose `total` median sits on a display refresh interval (60, 120, 144 Hz ...)
-  in BOTH arms with a tight p95 is `VSYNC-LOCKED`: the present blocked on vblank, `sync` then holds the wait and not GPU work, and the result is printed as
+  in BOTH arms with a p95 within 0.5 ms of the median is `VSYNC-LOCKED`: the present blocked on vblank, `sync` then holds the wait and not GPU work, and the result is printed as
   `VSYNC-LOCKED, NOT JUDGED`, fails any control it is part of and exits 3. Never quote a locked line.
 - **Reading.** `DIFFERENCE` when a column moved or the pixels differ, otherwise `no difference`. The pixel floor is each arm's own repeat count and the drift of the OFF
   frame across a switch there and back (frames are taken off, on, off again), so a key that changes nothing does not read as a difference from settling state.
