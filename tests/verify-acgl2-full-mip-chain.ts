@@ -86,11 +86,11 @@ describe('the frame input and acgl2 carry the switch down to the sampler', () =>
     r.record.full = true;
     r.a.beginFrame(r.builder.build(true)); r.a.textures!.flush();
     expect(r.a.textures!.maxMipLevels).toBe(0);
-    expect(r.maxLevels()).toEqual([3, 6]);
+    expect(r.maxLevels()).toEqual([6]); // the one array texture holds its latest cap
     r.record.full = false;
     r.a.beginFrame(r.builder.build(true)); r.a.textures!.flush();
     expect(r.a.textures!.maxMipLevels).toBe(4);
-    expect(r.maxLevels()).toEqual([3, 6, 3]);
+    expect(r.maxLevels()).toEqual([3]);
   });
 
   it('every level of the chain is uploaded whether the switch is on or off (nothing is built or uploaded for the switch)', () => {
