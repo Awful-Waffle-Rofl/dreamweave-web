@@ -18197,7 +18197,8 @@ async function main() {
         if (!dc) return null;
         const all = [...dc.cylinders.entries()].map(([k, c]) => ({ key: String(k), x: c.x, z: c.z, r: c.radius, y0: c.bottomY, y1: c.topY, d: Math.hypot(c.x - playerWorldX, c.z - playerWorldZ) }));
         all.sort((a, b) => a.d - b.d);
-        return { cylinders: all.length, cells: dc.cells.size, player: { x: playerWorldX, y: playerFeetY, z: playerWorldZ }, nearest: all.slice(0, n) };
+        const b = dungeonCollision as unknown as { stepUpHeight: number; bodySphereRadius: number; bodySphereHeights: number[]; restFloat: number };
+        return { body: { stepUp: b.stepUpHeight, radius: b.bodySphereRadius, heights: b.bodySphereHeights, restFloat: b.restFloat }, cylinders: all.length, cells: dc.cells.size, player: { x: playerWorldX, y: playerFeetY, z: playerWorldZ }, nearest: all.slice(0, n) };
       },
       /** Inspect day/night cycle state (FAITHFUL.207;
        *  BUG.daynight-phase-not-server-synced adds the server clock). */

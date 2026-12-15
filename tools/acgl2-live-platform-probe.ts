@@ -16,7 +16,7 @@ import { gotoFailureText } from './lib/perf-scenario.ts';
 import { grabFrame, installCapture, teleport } from './lib/acgl2-live-drive.ts';
 
 interface Cyl { key: string; x: number; z: number; r: number; y0: number; y1: number; d: number }
-interface CylInfo { cylinders: number; cells: number; player: { x: number; y: number; z: number }; nearest: Cyl[] }
+interface CylInfo { body: { stepUp: number; radius: number; heights: number[]; restFloat: number }; cylinders: number; cells: number; player: { x: number; y: number; z: number }; nearest: Cyl[] }
 
 /** The standing verdict from the settled feet height against the cylinder top. */
 export function standVerdict(feetY: number, topY: number | null, tolerance = 0.15): 'ok' | 'BELOW' | 'NO_CYLINDER' {
@@ -69,6 +69,16 @@ export async function main(argv: string[]): Promise<number> {
       const cell = (pf.length ? (await state()).cell : 0) as number;
       const lbHi = ((cell >>> 0) & 0xffff0000) >>> 0;
       const tele = (lx: number, ly: number, lz: number): string => `@teleloc 0x${((lbHi | 0x144) >>> 0).toString(16).padStart(8, '0')} [${lx.toFixed(3)} ${ly.toFixed(3)} ${lz.toFixed(3)}] 0.7071 0 0 -0.7071`;
+      // EDGE PROBE: one collided 0.1 m move toward the platform from feet height 0, at gaps from 1.2 m to the edge, as the live walk takes it.
+      log(`body ${JSON.stringify(info.body)}`);
+      const edge: Array<Record<string, unknown>> = [];
+      for (let gap = 1.2; gap >= -0.2; gap -= 0.1) {
+        const wx = plat.x - plat.r - gap; // world x of the start (plat.x is already world)
+        const r = await page.evaluate(`window.acDebug.probeMove(0.1, 0, ${wx}, 0, ${plat.z})`) as { adjusted: number[]; stepUp: number } | null;
+        edge.push({ gap: +gap.toFixed(2), adjusted: r?.adjusted, stepUp: r?.stepUp });
+      }
+      out.edge = edge;
+      log(`EDGE (gap from the cylinder edge to the feet centre -> adjusted dx, step-up lift): ${edge.map((e) => `${e.gap}:${(e.adjusted as number[] | undefined)?.[0]?.toFixed(3)}/${(e.stepUp as number | undefined)?.toFixed(3)}`).join(' ')}`);
       // WALK-ON
       await teleport(page, tele(cx - plat.r - 2.5, cy, 0), 8000);
       const s1 = await state();
@@ -87,6 +97,13 @@ export async function main(argv: string[]): Promise<number> {
       log(`WALK-ON trace (local x,y,z | feet y, every 400 ms): ${trace.join(' ; ')}`);
       log(`walk-on end ${JSON.stringify(s2)}`);
       await shot('walk-on-end');
+      // ARRIVE-ON: a teleport that puts the server's feet on the platform top (the owner's arrival).
+      await teleport(page, tele(cx, cy, Math.max(0, plat.y1)), 8000);
+      await page.waitForTimeout(1500);
+      const sA = await state();
+      out.arriveOn = sA;
+      log(`ARRIVE-ON at the top (${plat.y1.toFixed(2)}): ${JSON.stringify(sA)}`);
+      await shot('arrive-on');
       // DROP-ON
       await teleport(page, tele(cx, cy, Math.max(0, plat.y1) + drop), 8000);
       await page.waitForTimeout(1500);
