@@ -41,6 +41,8 @@ describe('the Enhanced water allocates nothing per frame at steady state', () =>
       r.a.drawOpaque(target);
       builder.build(true);
     };
+    for (let i = 0; i < 5; i++) once(); // the field is built and the water program linked while the fake GL still answers link queries (quiet mode skips its bookkeeping)
+    expect(r.a.waterDrawing).toBe(true);
     r.fake.setQuiet(true);
     try {
       for (let i = 0; i < 40_000; i++) once();
