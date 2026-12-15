@@ -1396,7 +1396,7 @@ function installRig(opts: { withLayer?: boolean; search?: string } = {}) {
   const factoryInits: unknown[] = [];
   const install = installAcgl2({
     host, search: opts.search ?? '', debugBag: () => ({}), hub: new Acgl2FeedHub(),
-    roots: { skyPivots: () => null },
+    roots: { skyPresent: () => false },
     sources: { degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
     dats: () => FAKE_DATS, outdoors: () => true,
     objects: { feed },

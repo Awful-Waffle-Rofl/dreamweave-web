@@ -6,6 +6,7 @@
  * texel copy, retail materials are tracked only when DreamWeave turns tracking on, the renderer's state survives a throwing pass, and renderer.info keeps
  * the world draw's counts.
  */
+import { createSkyLayersRecord, setSkyLayers } from '@ac/world-geom/records/skyLayers.js';
 import { createSkyVeilRecord } from '@ac/world-geom/records/skyVeil.js';
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import * as THREE from 'three';
@@ -257,11 +258,8 @@ describe('acgl2 threeOff (M6 step 5): the Enhanced frame hook renders nothing', 
     const h = host();
     const ctrl = fakeController('classic', presetEffects('high')); // the effects High carries (the fake controller does not derive them from the preset), so every feature's hooks are live
     // The real feature set with the Veil's bake swapped for a tiny one (the default bakes 512 cube faces in a worker) and a world env that carries a star dome, so the Veil's build runs in this frame.
-    const dome = new THREE.Group();
-    const pivot = new THREE.Group();
-    pivot.userData.skyStaticOverlay = true; pivot.userData.skyGfxId = REPLACED_GFX_IDS[0];
-    pivot.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial({ transparent: false, fog: false })));
-    dome.add(pivot);
+    const dome = createSkyLayersRecord();
+    setSkyLayers(dome, [{ index: 1, gfxId: REPLACED_GFX_IDS[0], cloud: false, base: false, dome: true, parts: [{ surfaceId: 0x08000005, mapped: true, additive: false }], shown: true, opacity: 1 }], true);
     let veil: SkyFeature | null = null;
     const skyInstaller = createSkyInstaller({
       bake: async () => ({ faces: Array.from({ length: 6 }, () => new Uint8Array(2 * 2 * 4).fill(40)), stars: { count: 1, dir: new Float32Array([0, 1, 0]), color: new Float32Array([1, 1, 1]), sigma: new Float32Array([0.6]), halo: new Float32Array([0]) } }),
@@ -270,7 +268,7 @@ describe('acgl2 threeOff (M6 step 5): the Enhanced frame hook renders nothing', 
     }, (f) => { veil = f; });
     const features = GFX_FEATURES.map((f) => (f === installSky ? skyInstaller : f));
     expect(features).toContain(skyInstaller);
-    const inst = installEnhancedGraphics({ sceneManager: h, controller: ctrl, features, env: { ...NULL_ENV, skyObjects: () => dome } });
+    const inst = installEnhancedGraphics({ sceneManager: h, controller: ctrl, features, env: { ...NULL_ENV, skyLayers: () => dome } });
     ctrl.setPreset('high', { persist: false });
     const leaks: string[] = [];
     const boom = (name: string) => () => { leaks.push(name); throw new Error(`three ${name} leaked into a threeOff frame`); };

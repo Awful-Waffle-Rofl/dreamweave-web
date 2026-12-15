@@ -14,7 +14,7 @@
  */
 import type { SkyObject, SkyTimeOfDay } from '@ac/dat-parser/file-types/RegionDesc.js';
 import {
-  skyObjectArcAngle, skyObjectFlags, skyObjectFrameRaw, skyObjectHasArc, skyObjectHiddenByState, skyObjectStaticRotate,
+  skyObjectArcAngleInto, skyObjectFlags, skyObjectFrameRaw, skyObjectHasArc, skyObjectHiddenByState, skyObjectStaticRotate,
   type SkyObjectFlags, type SkyObjectFrameRaw,
 } from './skyState.js';
 
@@ -53,8 +53,8 @@ export function skyWrapUnit(x: number): number {
 
 /**
  * Least-squares fit of u and v against x / z over `positions` (xyz triples, dome-local, Y up) and `uvs` (uv pairs); null without usable data or when the position
- * matrix is singular. The same normal equations as skyFollow.ts `fitPlanarUv` (three's Matrix3 inverse), solved here by Cramer's rule; the residual is computed alike.
- * Returns the fit only when its residual is within SKY_PLANAR_UV_TOLERANCE (skyFollow.ts `planarUvOf`).
+ * matrix is singular. The same normal equations as the deleted skyFollow `fitPlanarUv` (three's Matrix3 inverse), solved here by Cramer's rule; the residual is computed alike.
+ * Returns the fit only when its residual is within SKY_PLANAR_UV_TOLERANCE (the deleted skyFollow `planarUvOf`).
  */
 export function fitSkyPlanarUv(positions: ArrayLike<number>, uvs: ArrayLike<number>): SkyPlanarUv | null {
   const n = Math.floor(positions.length / 3);
@@ -90,12 +90,12 @@ export function fitSkyPlanarUv(positions: ArrayLike<number>, uvs: ArrayLike<numb
   return { ux: cu[0], uz: cu[1], u0: cu[2], vx: cv[0], vz: cv[1], v0: cv[2], maxResidual };
 }
 
-/** A border channel at or under this byte counts as black (dreamweave/world/skyQuadEdge.ts EDGE_BLACK_MAX). */
+/** A border channel at or under this byte counts as black (the three skyQuadEdge.ts EDGE_BLACK_MAX, deleted in C4-sk layer 4). */
 export const SKY_EDGE_BLACK_MAX = 2;
 /** Fraction of the inscribed radius where the additive-quad edge fade starts (EDGE_FADE_INNER). */
 export const SKY_EDGE_FADE_INNER = 0.7;
 
-/** The brightest colour channel among the outermost texel ring's texels with alpha > 0 (skyQuadEdge.ts `borderMaxVisible`). */
+/** The brightest colour channel among the outermost texel ring's texels with alpha > 0 (the deleted skyQuadEdge.ts `borderMaxVisible`). */
 export function skyBorderMaxVisible(img: { data: ArrayLike<number>; width: number; height: number }): number {
   const { data, width: w, height: h } = img;
   let max = 0;
@@ -110,7 +110,7 @@ export function skyBorderMaxVisible(img: { data: ArrayLike<number>; width: numbe
   return max;
 }
 
-/** The radial window at texel (x, y) of a w x h image: 1 inside SKY_EDGE_FADE_INNER of the inscribed radius, smoothstepping to 0 at the circle (skyQuadEdge.ts `edgeWindow`). */
+/** The radial window at texel (x, y) of a w x h image: 1 inside SKY_EDGE_FADE_INNER of the inscribed radius, smoothstepping to 0 at the circle (the deleted skyQuadEdge.ts `edgeWindow`). */
 export function skyEdgeWindow(x: number, y: number, w: number, h: number): number {
   const half = Math.min(w, h) / 2;
   const r = Math.sqrt((x + 0.5 - w / 2) * (x + 0.5 - w / 2) + (y + 0.5 - h / 2) * (y + 0.5 - h / 2)) / half;
@@ -153,6 +153,10 @@ export class SkyObjectsFrame {
   private readonly planar: ReadonlyArray<SkyPlanarUv | null>;
   /** `repIdx[k * count + i]`: the index in keyframe k's skyObjReplace of the first row for object i, -1 = none. */
   private readonly repIdx: Int32Array;
+  /** The timeline phase of the current `updateIn` (a typed cell: a double passed to `slot` would box). */
+  private readonly tl = new Float64Array(1);
+  /** Scratch cells for the arc angle at the live phase [0] and at the timeline phase [1]. */
+  private readonly ang = new Float64Array(2);
   private readonly fr: SkyObjectFrameRaw = { cellX: 0, cellY: 0, cellZ: 0, localX: 0, localY: 0, localZ: 0 };
   // The keyframe pair of the last `update` (read back by tests).
   private prevIdx = 0;
@@ -160,11 +164,11 @@ export class SkyObjectsFrame {
   private frac = 0;
   /**
    * The per-frame doubles (day phase, cloud time, viewer x/y/z) as a typed array: a double passed as an ARGUMENT to a call V8 does not inline is boxed (a heap number per
-   * call), so the per-frame path (`updateFrame`) reads them from here, where `SkyPass` writes them. `update` / `scroll` / `place` are the same code for tests and tools.
+   * call), so the per-frame path (`updateFrame`) reads them from here, where `SkyPass` writes them. `inp[5]` is the day phase the TIMELINE state is evaluated at (the era's cadence: the last 0.8 s tick in 1999, the live phase otherwise); `inp[0]` is the live phase the arc angle takes every frame. `update` / `scroll` / `place` are the same code for tests and tools.
    */
-  readonly inp = new Float64Array(5);
+  readonly inp = new Float64Array(6).fill(-1, 5); // inp[5] = -1: unset (the timeline phase follows inp[0])
 
-  /** `drawable[i]` = 0 marks an object with no mesh (the renderer's `litMaterials.length === 0`): it never draws. Omitted = all draw. */
+  /** `drawable[i]` = 0 marks an object with no mesh (a GfxObj the renderer found no geometry for): it never draws. Omitted = all draw. */
   constructor(objects: readonly SkyObject[], skyTime: readonly SkyTimeOfDay[], drawable?: ArrayLike<number>, planar?: ReadonlyArray<SkyPlanarUv | null>) {
     const n = objects.length;
     this.planar = planar ?? [];
@@ -202,7 +206,7 @@ export class SkyObjectsFrame {
 
   /** The keyframe pair of the last `update` and its interpolation factor (skyState.findTimeSlot, without the result object). */
   private slot(): void {
-    const t = this.inp[0];
+    const t = this.tl[0];
     const st = this.skyTime;
     let prevIdx = 0;
     for (let i = 1; i < st.length; i++) {
@@ -222,14 +226,21 @@ export class SkyObjectsFrame {
    * The timeline and motion half of a frame at day phase `t` (0..1): SkyboxRenderer.updateSkyObjectProperties then updateSkyMotion's rotation. An object
    * hidden by the draw state keeps its sticky values and rotation (the renderer `continue`s before touching them). `hide` is read, never stored.
    */
-  update(t: number, hide: SkyHideInput): void {
+  update(t: number, hide: SkyHideInput, timelineT: number = t): void {
     this.inp[0] = t;
+    this.inp[5] = timelineT;
     this.updateIn(hide);
   }
 
-  /** `update` at the day phase in `inp[0]`. */
+  /**
+   * `update` at the day phases in `inp[0]` (live: the arc angle) and `inp[5]` (the timeline: keyframe pair, replace columns, the arc window). `inp[5]` applies to ONE call: it is consumed
+   * here and reset to -1 (unset), and unset means the timeline is evaluated at the live phase `inp[0]`, so a caller that writes only `inp[0]` gets the live-phase result and never a stale phase.
+   */
   updateIn(hide: SkyHideInput): void {
     const t = this.inp[0];
+    const tt = this.inp[5] >= 0 ? this.inp[5] : t;
+    this.tl[0] = tt;
+    this.inp[5] = -1;
     const n = this.count;
     if (n === 0 || this.skyTime.length === 0) return;
     this.slot();
@@ -242,7 +253,7 @@ export class SkyObjectsFrame {
       if (skyObjectHiddenByState(fl.isWeather, skyObj.properties, fl.hideOnFogOverride, hide)) {
         this.visible[i] = 0;
         // updateSkyMotion runs for every entry, hidden or not: an arc object still takes its angle.
-        if (skyObjectHasArc(skyObj)) { const hiddenAngle = skyObjectArcAngle(skyObj, t); if (!Number.isNaN(hiddenAngle)) { this.rotY[i] = 0; this.rotZ[i] = hiddenAngle * Math.PI / 180; } }
+        if (skyObjectHasArc(skyObj) && skyObjectArcAngleInto(skyObj, t, this.ang, 0)) { this.rotY[i] = 0; this.rotZ[i] = this.ang[0] * Math.PI / 180; }
         continue;
       }
       this.applied[i] = 1;
@@ -269,11 +280,12 @@ export class SkyObjectsFrame {
       this.opacity[i] = fl.isBaseSky ? 1 : 1 - translucency;
       const visible = this.drawable[i] === 1 && (fl.isBaseSky || translucency < 1);
       if (skyObjectHasArc(skyObj)) {
-        const angle = skyObjectArcAngle(skyObj, t);
-        if (Number.isNaN(angle)) { this.visible[i] = 0; continue; }
+        // The window (show / hide) is the timeline's, at the era's cadence; the angle is the live phase's, every frame, and an object past its window holds its last angle (retail).
+        const live = skyObjectArcAngleInto(skyObj, t, this.ang, 0); // the angles go through a typed cell, not a returned double (a heap number per call otherwise)
+        const inWindow = tt === t ? live : skyObjectArcAngleInto(skyObj, tt, this.ang, 1);
+        if (!inWindow) { this.visible[i] = 0; if (live) { this.rotY[i] = 0; this.rotZ[i] = this.ang[0] * Math.PI / 180; } continue; }
         this.visible[i] = visible ? 1 : 0;
-        this.rotY[i] = 0;
-        this.rotZ[i] = angle * Math.PI / 180;
+        if (live) { this.rotY[i] = 0; this.rotZ[i] = this.ang[0] * Math.PI / 180; }
         continue;
       }
       this.visible[i] = visible ? 1 : 0;
@@ -306,7 +318,7 @@ export class SkyObjectsFrame {
 
   /**
    * The texture scroll of every layer that has a velocity, at `cloudUvTime` seconds. With `follow` (the DreamWeave edition) a cloud layer (not weather) with a planar
-   * UV fit also takes the parallax that keeps its clouds fixed over the world: offset = wrap(scroll + J * R^T * viewer) (skyFollow.ts `applyCloudParallax`; R = the pivot
+   * UV fit also takes the parallax that keeps its clouds fixed over the world: offset = wrap(scroll + J * R^T * viewer) (the three code this replaced, skyFollow `applyCloudParallax`, deleted in C4-sk layer 2; its values are the goldens in tests/_harness/skyCloudLayersGolden.ts; R = the pivot
    * rotation, the viewer in `inp[2..4]`, which `place` / the host set), so call it after `update` and with the viewer written.
    */
   scroll(cloudUvTime: number, follow = false): void {

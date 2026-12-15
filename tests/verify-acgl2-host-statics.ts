@@ -53,7 +53,7 @@ function rig(opts: { statics?: boolean; updateThrows?: boolean } = {}) {
   const logs: string[] = [];
   const inst = installAcgl2({
     host, search: '', debugBag: () => ({}), hub: new Acgl2FeedHub(),
-    roots: { skyPivots: () => null },
+    roots: { skyPresent: () => false },
     sources: { degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
     dats: () => FAKE_DATS, outdoors: () => true,
     ...(opts.statics === false ? {} : { statics: true }),

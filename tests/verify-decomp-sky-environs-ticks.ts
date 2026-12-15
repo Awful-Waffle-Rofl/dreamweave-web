@@ -13,6 +13,7 @@
  *  S6 DECOMP.lighting-tick-cadence — fog every sky_info.tick_size, light every
  *     light_tick_size, sky objects per frame; SetDay resets both timers.
  */
+import { SKY_OBJ_SCALE } from '@ac/world-geom/skyFrame.js';
 import { describe, it, expect, beforeAll } from 'vitest';
 import fs from 'node:fs';
 import * as THREE from 'three';
@@ -251,22 +252,10 @@ describe('S5 DECOMP.camera-far-plane — Render::zfar 4000', () => {
   });
 
   it('the largest EoL sky dome (~10087 m) still fits inside the far plane once scaled', () => {
-    const { sky } = makeSky();
-    const renderer = { createMesh: () => { const g = new THREE.Group(); g.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial())); return g; } };
-    const desc = {
-      tickSize: 0.8, lightTickSize: 15,
-      dayGroups: [{ chanceOfOccur: 5, dayName: 'Sunny', skyTime: [NIGHT, NOON, NIGHT_END], skyObjects: [{
-        beginTime: 0, endTime: 0, beginAngle: 0, endAngle: 0, texVelocityX: 0.01, texVelocityY: 0,
-        defaultGFXObjectId: 0x01004c42, defaultPESObjectId: 0, properties: 0,
-      }] }],
-    } as never;
-    const s2 = new SkyboxRenderer(desc, null);
-    s2.initSkyObjects(renderer as never);
-    const mesh = s2.skyObjectsGroup!.children[0].children[0];
-    expect(10087 * mesh.scale.x).toBeLessThan(RETAIL_ZFAR);
-    // GameSky::Draw draws the sky at zfar × 4: our single frustum holds it at ¼ scale.
-    expect(mesh.scale.x).toBeCloseTo(1 / 4, 6);
-    expect(sky).toBeTruthy();
+    // The sky set's uniform scale is world-geom's SKY_OBJ_SCALE (the frame evaluator acgl2 draws the set with; three's meshes are gone since C4-sk layer 4).
+    expect(10087 * SKY_OBJ_SCALE).toBeLessThan(RETAIL_ZFAR);
+    // GameSky::Draw draws the sky at zfar x 4: our single frustum holds it at 1/4 scale.
+    expect(SKY_OBJ_SCALE).toBeCloseTo(1 / 4, 6);
   });
 });
 

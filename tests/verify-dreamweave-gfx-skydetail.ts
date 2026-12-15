@@ -15,7 +15,7 @@ import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettin
 import { NULL_ENV, type GfxWorldEnv } from '../packages/renderer/src/dreamweave/gfx/env.js';
 import type { GfxFrameContext, GfxFrameHook } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
 import type { GfxFeatureInstaller } from '../packages/renderer/src/dreamweave/gfx/runtime.js';
-import { applyRetailLighting } from '../packages/renderer/src/models/RetailLighting.js';
+import { createSkyLayersRecord, setSkyLayers, type SkyLayer, type SkyLayersRecord } from '@ac/world-geom/records/skyLayers.js';
 import {
   createSkyDetailInstaller, installSkyDetail, MOON_SCALE, SKYDETAIL_DEBUG_INFO, SKYDETAIL_HOOK_ID, skyDetailTargets, SUN_GFX_ID, type SkyDetailFeature,
 } from '../packages/renderer/src/dreamweave/gfx/skydetail/index.js';
@@ -274,27 +274,6 @@ function fakeController(chosen: GfxPreset = 'classic'): GfxController {
   };
 }
 
-type SkyMat = THREE.MeshLambertMaterial & { map: THREE.DataTexture };
-
-/** A retail-lit sky material as SkyboxRenderer builds one (CustomBlending SRC_ALPHA / ONE for an arc). */
-function skyMaterial(map: THREE.DataTexture, opts: { base?: boolean; additive?: boolean } = {}): SkyMat {
-  const m = new THREE.MeshLambertMaterial({
-    map, transparent: false, depthWrite: false, depthTest: false,
-    ...(opts.base ? { blending: THREE.NormalBlending } : {
-      blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneFactor,
-    }),
-  });
-  applyRetailLighting(m, 'sky');
-  m.userData.skyDatAdditive = opts.additive === true;
-  return m as SkyMat;
-}
-
-function dataTex(w: number, h: number, data = new Uint8Array(w * h * 4)): THREE.DataTexture {
-  const t = new THREE.DataTexture(data, w, h);
-  t.colorSpace = THREE.SRGBColorSpace;
-  return t;
-}
-
 /** Moon B as the sky disc record carries it (records/skyDisc.ts): the GfxObj's vertex-box centre in object space and the disc surface's decoded source image. */
 function moonDisc(image: SkyDiscImage | null): SkyDisc {
   return { gfxId: MOON_B, kind: 'moon', index: 3, begin: 0, end: 0.23, cx: 2066.8, cy: 0, cz: 576.3, image, shown: true, rotY: 0, rotZ: 0.3, posX: 5, posY: 6, posZ: 7 };
@@ -305,25 +284,25 @@ function sunDisc(image: SkyDiscImage | null): SkyDisc {
 const moonImage = (): SkyDiscImage => ({ width: 32, height: 32, data: synthDisc(32, 16, 16, 12) });
 const sunImage = (): SkyDiscImage => ({ width: 32, height: 32, data: synthSun(32, 15.6, 16.4) });
 
-function domePivot(gfxId: number): { pivot: THREE.Group; mats: SkyMat[] } {
-  const pivot = new THREE.Group();
-  pivot.userData.skyBase = true;
-  pivot.userData.skyGfxId = gfxId;
-  const gfx = new THREE.Group();
-  const mats = [skyMaterial(dataTex(64, 128), { base: true }), skyMaterial(dataTex(128, 128), { base: true })];
-  for (const m of mats) gfx.add(new THREE.Mesh(new THREE.BufferGeometry(), m));
-  pivot.add(gfx);
-  return { pivot, mats };
+/** The base sky box as the sky layer record carries it: two textured surfaces (the day dome the detail samples) and one the surface asks no texture for. */
+function baseLayer(gfxId: number): SkyLayer {
+  return { index: 0, gfxId, cloud: false, base: true, dome: false, shown: true, opacity: 1, parts: [
+    { surfaceId: 0x08000001, mapped: true, additive: false }, { surfaceId: 0x08000002, mapped: true, additive: false }, { surfaceId: 0x08000003, mapped: false, additive: false },
+  ] };
 }
+/** The star dome: neither a moon, the sun nor the base dome. */
+const starLayer = (): SkyLayer => ({ index: 1, gfxId: 0x010015ef, cloud: false, base: false, dome: true, shown: true, opacity: 0.7, parts: [{ surfaceId: 0x08000005, mapped: true, additive: false }] });
+const DOME_SURFACES = 2; // the mapped parts of baseLayer
 
 interface Rig {
   ctrl: GfxController;
   inst: ReturnType<typeof installEnhancedGraphics>;
-  group: THREE.Group;
+  /** The sky layer record the rig's env hands out (the base sky box and the star dome). */
+  rec: SkyLayersRecord;
   /** The sky disc record the rig's env hands out (Moon B, and the sun when asked for). */
   discs: SkyDiscRecord;
-  dome: ReturnType<typeof domePivot>;
-  other: SkyMat;
+  dome: SkyLayer;
+  other: SkyLayer;
   env: GfxWorldEnv & { sealed: boolean };
   debug: GfxDebugTools;
   feature: () => SkyDetailFeature;
@@ -336,14 +315,11 @@ function rig(preset: GfxPreset = 'classic', opts: { sun?: boolean } = {}): Rig {
   const ctrl = fakeController(preset);
   const discs = createSkyDiscRecord();
   setSkyDiscs(discs, opts.sun ? [sunDisc(sunImage()), moonDisc(moonImage())] : [moonDisc(moonImage())]);
-  const dome = domePivot(0x010015ee);
-  const other = skyMaterial(dataTex(16, 16));
-  const otherPivot = new THREE.Group();
-  otherPivot.userData.skyGfxId = 0x010015ef; // the star dome: neither a moon, the sun nor the base dome
-  otherPivot.add(new THREE.Mesh(new THREE.BufferGeometry(), other));
-  const group = new THREE.Group();
-  group.add(dome.pivot, otherPivot);
-  const env = { ...NULL_ENV, sealed: false, skyObjects: () => group, skyDiscs: () => discs, sealedInterior: () => env.sealed } as Rig['env'];
+  const dome = baseLayer(0x010015ee);
+  const other = starLayer();
+  const rec = createSkyLayersRecord();
+  setSkyLayers(rec, [dome, other], true);
+  const env = { ...NULL_ENV, sealed: false, skyLayers: () => rec, skyDiscs: () => discs, sealedInterior: () => env.sealed } as Rig['env'];
   let hook: GfxFrameHook | null = null;
   let feature: SkyDetailFeature | null = null;
   const record = createSkyDetailRecord();
@@ -358,7 +334,7 @@ function rig(preset: GfxPreset = 'classic', opts: { sun?: boolean } = {}): Rig {
   const inst = installEnhancedGraphics({ sceneManager: host, controller: ctrl, env, features: [capture], debugBag: bag });
   const renderer = { capabilities: { getMaxAnisotropy: () => 16 } } as unknown as WorldCanvas;
   return {
-    ctrl, inst, group, discs, dome, other, env, record,
+    ctrl, inst, rec, discs, dome, other, env, record,
     debug: bag[GFX_DEBUG_TOOLS] as GfxDebugTools,
     feature: () => feature!,
     frame: () => {
@@ -391,13 +367,14 @@ describe('skydetail: wiring', () => {
     } finally { r.inst.uninstall(); }
   });
 
-  it('finds the base dome materials in the sky group, and the moons and the sun in the sky disc record, nothing else', () => {
+  it('finds the base dome surfaces in the sky layer record, and the moons and the sun in the sky disc record, nothing else', () => {
     const r = rig('low', { sun: true });
-    expect(skyDetailTargets(r.group).domes).toEqual(r.dome.mats);
-    expect(skyDetailTargets(null)).toEqual({ domes: [] });
+    expect(skyDetailTargets(r.rec).domes).toBe(DOME_SURFACES); // the mapped parts of the base layer; the star dome and the unmapped part are not dome surfaces
+    expect(skyDetailTargets(null).domes).toBe(0);
+    expect(skyDetailTargets(createSkyLayersRecord()).domes).toBe(0);
     r.frame();
     expect(moonsOf(r.record)).toEqual([MOON_B]);
-    expect((r.debug.info()[SKYDETAIL_DEBUG_INFO] as { domes: number; moons: number; suns: number })).toMatchObject({ domes: r.dome.mats.length, moons: 1, suns: 1 });
+    expect((r.debug.info()[SKYDETAIL_DEBUG_INFO] as { domes: number; moons: number; suns: number })).toMatchObject({ domes: DOME_SURFACES, moons: 1, suns: 1 });
     r.inst.uninstall();
   });
 
@@ -408,15 +385,15 @@ describe('skydetail: wiring', () => {
 });
 
 describe('skydetail: the record', () => {
-  it('writes nothing in Classic; on from Low it patches nothing in three (the dome materials) and edits nothing in the disc record', () => {
+  it('writes nothing in Classic; on from Low it edits nothing in the layer or the disc records', () => {
     const r = rig('classic', { sun: true });
     r.frame();
     expect([r.record.on, r.record.domeOn, r.record.moonCount, r.record.discCount]).toEqual([false, false, 0, 0]);
     r.inst.uninstall();
     const lo = rig('low', { sun: true });
-    const before = [(lo.dome.mats[0] as SkyMat).map, (lo.dome.mats[0] as SkyMat).dithering, lo.discs.discs.map((d) => [d.rotZ, d.posX, d.shown, d.image]), lo.discs.epoch];
+    const before = [lo.dome.shown, lo.dome.opacity, lo.rec.epoch, lo.discs.discs.map((d) => [d.rotZ, d.posX, d.shown, d.image]), lo.discs.epoch];
     lo.frame();
-    expect([(lo.dome.mats[0] as SkyMat).map, (lo.dome.mats[0] as SkyMat).dithering, lo.discs.discs.map((d) => [d.rotZ, d.posX, d.shown, d.image]), lo.discs.epoch]).toEqual(before);
+    expect([lo.dome.shown, lo.dome.opacity, lo.rec.epoch, lo.discs.discs.map((d) => [d.rotZ, d.posX, d.shown, d.image]), lo.discs.epoch]).toEqual(before);
     expect(lo.record.on).toBe(true);
     lo.inst.uninstall();
   });
@@ -473,12 +450,11 @@ describe('skydetail: the record', () => {
   it('survives a day-group rebuild: the new dome is found, the moon of the new sky is found, nothing is left of the old', async () => {
     const r = rig('low');
     r.frame();
-    r.group.remove(r.dome.pivot);
+    setSkyLayers(r.rec, [r.other], true); // the base sky box is gone
     setSkyDiscs(r.discs, []);
     r.frame();
     expect([r.record.on, r.record.domeOn, r.record.moonCount]).toEqual([false, false, 0]); // only the star dome is left: nothing to act on
-    const fresh = domePivot(0x010015f0);
-    r.group.add(fresh.pivot);
+    setSkyLayers(r.rec, [baseLayer(0x010015f0), r.other], true); // the rebuilt sky's base sky box
     setSkyDiscs(r.discs, [moonDisc(moonImage())]);
     r.frame();
     expect([r.record.on, r.record.domeOn, moonsOf(r.record)]).toEqual([true, true, [MOON_B]]);

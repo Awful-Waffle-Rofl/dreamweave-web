@@ -28,6 +28,7 @@
  * wired like main.ts.
  */
 import { describe, it, expect, beforeAll } from 'vitest';
+import { skyCloudScroll } from '@ac/world-geom/skyFrame.js';
 import * as THREE from 'three';
 import {
   SkyboxRenderer, retailDayGroupIndex, absoluteDayFromClock, aceEmuTicksNow, ACE_EMU_EPOCH_MS,
@@ -80,6 +81,7 @@ function stubModelRenderer() {
       g.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial()));
       return g;
     },
+    skyLayer: () => [{ surfaceId: 0x08000001, mapped: true, additive: false }], // the cloud layers and the dome are record layers (C4-sk layers 2 and 3), counted below with the pivots
   } as never;
 }
 
@@ -188,20 +190,23 @@ describe('CORE.17.r — pinDayGroup holds the sky\'s day group for deterministic
     expect(b.currentTimeOfDay).toBeCloseTo(0.5, 10);
   });
 
+  /** The built sky objects of the active day group, as the sky records them (C4-sk layer 4: no GfxObj sky object has a three mesh): the layer GfxObj ids and the weather flag. */
+  const objectSet = (sky: SkyboxRenderer): string => `${sky.layers.layers.map(l => l.gfxId.toString(16)).join(',')}${sky.layers.weather ? '+weather' : ''}`;
+
   it('wired like main.ts, a pin swaps the sky object set to the pinned group\'s DAT objects', () => {
     const sky = new SkyboxRenderer(makeSkyDesc(EOL_LIKE), { dayLength: 10 } as never);
     const mr = stubModelRenderer();
     sky.initSkyObjects(mr);
     sky.onDayGroupChange = () => sky.rebuildSkyObjects(mr);
     sky.pinDayGroup('Rainy');
-    expect(sky.skyObjectsGroup?.children.length).toBe(3);
+    expect(objectSet(sky)).toBe('1004c35+weather');
     sky.pinDayGroup('Sunny');
-    expect(sky.skyObjectsGroup?.children.length).toBe(1);
+    expect(objectSet(sky)).toBe('10015ee');
     sky.pinDayGroup(1);
-    expect(sky.skyObjectsGroup?.children.length).toBe(2);
+    expect(objectSet(sky)).toBe('10015ee,1004c36');
     // and the day boundary leaves the pinned set alone
     runDays(sky, 5);
-    expect(sky.skyObjectsGroup?.children.length).toBe(2);
+    expect(objectSet(sky)).toBe('10015ee,1004c36');
     expect(sky.dayGroupIndex).toBe(1);
   });
 });
@@ -313,24 +318,10 @@ describe('CORE.17.r — freezeTimeOfDay also pins the cloud scroll phase', () =>
   // accumulated for however long each session took to log in before the
   // freeze. A freeze now resets it, so the scroll phase is the same in
   // every frozen capture.
-  function texturedModelRenderer() {
-    return {
-      createMesh: () => {
-        const g = new THREE.Group();
-        g.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial({ map: new THREE.Texture() })));
-        return g;
-      },
-    } as never;
-  }
+  // The cloud layers are SkyObjectsFrame's since C4-sk layer 2 (no three map): the offset is skyCloudScroll(cloudTime, velocity), which is what the host reads from `cloudTime`.
+  function texturedModelRenderer() { return {} as never; }
   function cloudOffsets(sky: SkyboxRenderer): Array<[number, number]> {
-    const out: Array<[number, number]> = [];
-    sky.skyObjectsGroup?.traverse((c) => {
-      if (c instanceof THREE.Mesh) {
-        const m = c.material as THREE.MeshBasicMaterial;
-        if (m.map) out.push([m.map.offset.x, m.map.offset.y]);
-      }
-    });
-    return out;
+    return [[skyCloudScroll(sky.cloudTime, 0.013), skyCloudScroll(sky.cloudTime, -0.013)]];
   }
   const cloud = { name: 'Cloudy', objects: [{ ...skyObject(0x01004c35), texVelocityX: 0.013, texVelocityY: -0.013 }] };
 

@@ -98,27 +98,22 @@ function skyWith(gfxIds: number[]) {
   } as never;
 }
 
+import { skyLayerPartFogged } from '@ac/world-geom/records/skyLayers.js';
+
 describe('sky objects take the Environs fog override too, except Additive surfaces', () => {
   it('a normal sky surface fogs under the override; a DAT-Additive one never does', async () => {
     const { SkyboxRenderer } = await import('../packages/renderer/src/effects/SkyboxRenderer.js');
     const sky = new SkyboxRenderer(skyWith([0x01000001, 0x01000002]));
     const RED_FOG = { fogColor: 0x960000, fogMin: 0, fogMax: 50, ambientColor: 0x960000, ambientLevel: 0.4 };
+    // these static objects are record layers since C4-sk layer 3 (no three material to fog): the layer's surfaces carry the DAT additive bit, and the record the override flag
     const modelRenderer = {
-      createMesh: (id: number) => {
-        const g = new THREE.Group();
-        g.add(new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshStandardMaterial({
-          blending: id === 0x01000002 ? THREE.AdditiveBlending : THREE.NormalBlending,
-        })));
-        return g;
-      },
+      skyLayer: (id: number) => [{ surfaceId: id, mapped: true, additive: id === 0x01000002 }],
+      createMesh: () => null,
     };
     sky.initSkyObjects(modelRenderer as never);
     const fogOfObj = (gfx: string): boolean[] => {
-      const out: boolean[] = [];
-      sky.skyObjectsGroup!.getObjectByName(`sky_obj_${gfx === '0x01000001' ? 0 : 1}_${gfx}`)!.traverse((o) => {
-        if ((o as THREE.Mesh).isMesh) out.push(((o as THREE.Mesh).material as THREE.MeshBasicMaterial).fog);
-      });
-      return out;
+      const layer = sky.layers.layers.find((l) => l.gfxId === Number(gfx))!;
+      return layer.parts.map((p) => skyLayerPartFogged(sky.layers, p));
     };
     expect(fogOfObj('0x01000001')).toEqual([false]);
     expect(fogOfObj('0x01000002')).toEqual([false]);

@@ -114,7 +114,6 @@ async function main(): Promise<unknown> {
   scene.background = new THREE.Color().setRGB(SKY[0], SKY[1], SKY[2], THREE.SRGBColorSpace);
   const lights = createSkyLightsRecord(); setSunDir(lights, 35, 82, 45); lights.sunColor.set([1, 0.97, 0.9]); lights.sunIntensity = 1; lights.ambientColor.set([0.35, 0.35, 0.4]); lights.ambientIntensity = 1;
   // Nothing here is drawn by three any more: the sky roots are empty (the old sun disc, veil stripe, marker box and ported decoy were three draws, gone with the three draw path).
-  const skyRoot = new THREE.Group();
 
   // The terrain placement reference (C): the same blocks through LandblockMesh, drawn flat red and double sided by a raw-GL program below, from the mirrored three camera's own matrices (independent of acgl2's pipeline).
   const refMeshes: Array<{ geom: THREE.BufferGeometry; ox: number; oz: number }> = [];
@@ -142,7 +141,7 @@ async function main(): Promise<unknown> {
   for (const id of data.objectBlocks) hub.objectsShown(id, true);
   const installation = installAcgl2({
     host: host as never, search: '', debugBag: () => bag, hub,
-    roots: { skyPivots: () => [skyRoot] },
+    roots: { skyPresent: () => true },
     sources: { lights, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 },
     dats: () => ({ cell: src, portal: src, region } as never),
     outdoors: () => true,

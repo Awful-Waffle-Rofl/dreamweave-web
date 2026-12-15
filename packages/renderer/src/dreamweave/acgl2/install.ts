@@ -132,10 +132,15 @@ export interface Acgl2SceneHost {
   worldDrawHook: ((world: WorldCanvas, scene: THREE.Scene) => void) | null;
 }
 
-/** What main.ts supplies of the world's roots: the sky objects' pivots (the retail sky objects acgl2 draws). */
+/** What main.ts supplies of the world's roots: whether there is a sky for acgl2 to draw. */
 export interface Acgl2Roots {
-  /** The pivots of the retail sky objects (SkyboxRenderer's entries), or null when there are none to draw. Called every frame. */
-  skyPivots(): readonly THREE.Object3D[] | null;
+  /**
+   * Whether the host builds a sky at all. It is a constant `true` in the game (main.ts: the skybox always exists, and the old `skyPivots()` list it replaces was never null either, so
+   * this is parity, not a new gate); false only for hosts that never build a sky (the tests and the smoke pages). It does NOT say whether the loaded region has sky data or whether the
+   * sky has loaded: before the first day group SkyPass draws nothing and the records start empty. Its one consumer is `skyOn` in the frame (the sky passes, the gradient and layer adopters,
+   * `skyWeather`). Called every frame.
+   */
+  skyPresent(): boolean;
 }
 
 export interface Acgl2InstallDeps {
@@ -608,8 +613,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       }
     }
     // The sky objects are acgl2's. A layer acgl2 cannot draw (the instance lacks its detail, or the adopter refuses what it cannot mirror) is absent; the sky objects stay.
-    const skyPivotsNow = deps.roots.skyPivots();
-    const skyOn = skyPivotsNow !== null;
+    const skyOn = deps.roots.skyPresent();
     const cloudTarget = deps.skyClouds !== undefined && skyOn && a.sky?.cloud != null ? a.sky.cloud : null;
     if (deps.skyClouds && (cloudsAdopted || cloudTarget !== null)) {
       try { cloudsAdopted = deps.skyClouds.frame(cloudTarget) === 'taken'; } catch (err) {

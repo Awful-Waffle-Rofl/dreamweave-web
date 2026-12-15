@@ -9,7 +9,7 @@
  *   a night keeps its cover across midnight, where the day number steps), so every player sees the same night: about half
  *   the nights clear, 30 percent partly cloudy, 20 percent at the day group's retail density (nightCover).
  * - A day group that carries weather objects (the Rainy groups: rain domes and storm Setups) keeps retail cover, so rain
- *   never falls from a clear sky. SkyboxRenderer tags those pivots and Setup anchors `userData.skyWeather`. A player who
+ *   never falls from a clear sky. SkyboxRenderer flags the sky record `weather` from the day group's weather GfxObjects (flags.isWeather) and from the Setup anchors tagged `userData.skyWeather`. A player who
  *   turned weather off sees none of it drawn, so for them a Rainy night thins like any other. The switch is the signal,
  *   not each weather object's visibility, which follows its own time window and would pop the cover mid-night.
  * - The thinning follows the retail star dome's own opacity (1 - its translucency, the same night window the Veil uses), so
@@ -19,7 +19,6 @@
  *   is immediate (the factor is 1 again).
  * - A layer the server fog override fogs (the sky pass skips the scale while its fog is on), a sealed interior and Classic are left alone.
  */
-import type * as THREE from 'three';
 import type { GfxEffects } from '../contract.js';
 import type { GfxFrameContext } from '../GfxPipeline.js';
 import type { GfxFeatureInstaller } from '../runtime.js';
@@ -68,12 +67,6 @@ export function cloudOpacityScale(cover: NightCover, night: number): number {
   return 1 - n * (1 - NIGHT_COVER_SCALE[cover]);
 }
 
-/** Whether the sky group carries a weather object (SkyboxRenderer tags its pivot or Setup anchor `userData.skyWeather`). */
-export function hasWeather(group: THREE.Object3D): boolean {
-  for (const pivot of group.children) if (pivot.userData.skyWeather === true) return true;
-  return false;
-}
-
 export interface ClearNightsState {
   /** Why the last frame did or did not thin: 'thinned' | 'off' | 'switch' | 'no-sky' | 'sealed' | 'weather' | 'day' | 'dense'. */
   readonly lastReason: string;
@@ -96,11 +89,12 @@ export function createClearNightsInstaller(onCreated?: (s: ClearNightsState) => 
       if (!ctx.effects.sky) { lastReason = 'off'; return; }
       if (!switchOn) { lastReason = 'switch'; return; }
       const env = ctx.env;
-      const group = env.skyObjects();
-      if (!group || !group.visible) { lastReason = 'no-sky'; return; }
+      const layers = env.skyLayers();
+      if (!layers.present || !layers.visible) { lastReason = 'no-sky'; return; }
       if (env.sealedInterior()) { lastReason = 'sealed'; return; }
-      if (env.weatherEnabled() && hasWeather(group)) { lastReason = 'weather'; return; }
-      const dome = readDome(group);
+      // layers.weather: the day group has a weather object (SkyboxRenderer: a properties & 0x4 weather GfxObj or Setup carrier)
+      if (env.weatherEnabled() && layers.weather) { lastReason = 'weather'; return; }
+      const dome = readDome(layers);
       const weight = dome ? dome.opacity : 0;
       lastNight = nightOf(env.absoluteDay(), env.timeOfDay());
       lastCover = nightCover(lastNight);

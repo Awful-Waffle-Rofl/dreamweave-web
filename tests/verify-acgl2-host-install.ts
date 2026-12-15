@@ -210,7 +210,7 @@ describe('acgl2 failure: a blank world and a notice, never a three.js frame', ()
 
   it.each([
     ['a throw outside any frame phase (invalidateGlState)', { acgl2: fakeAcgl2({ throwIn: 'invalidateGlState' }) }],
-    ['a throw in the host before the frame (the sky root list)', { skyPivotsFn: () => { throw new Error('sky roots broke'); } }],
+    ['a throw in the host before the frame (the sky root list)', { skyPresentFn: () => { throw new Error('sky roots broke'); } }],
   ])('%s: one notice, a blank world, no three frame and no throw on any later frame', async (_name, extra) => {
     const notices: Array<string | null> = [];
     const r = rig({ search: '', notices, ...extra });
@@ -375,12 +375,11 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
 
 const FAKE_DATS = { cell: { getFileData: () => null }, portal: { getFileData: () => null, hasFile: () => false }, region: {} } as unknown as Acgl2Dats;
 
-function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayFrame) => void; search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; skyPivots?: boolean; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; markers?: MarkerAdopter; skyGradient?: SkyGradientAdopter; skyPivotsFn?: () => readonly THREE.Object3D[] | null; skyClouds?: SkyCloudAdopter; skyDetail?: SkyDetailAdopter; skyVeil?: SkyVeilAdopter; objects?: NonNullable<Parameters<typeof installAcgl2>[0]['objects']> } = {}) {
+function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayFrame) => void; search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; skyPresent?: boolean; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; markers?: MarkerAdopter; skyGradient?: SkyGradientAdopter; skyPresentFn?: () => boolean; skyClouds?: SkyCloudAdopter; skyDetail?: SkyDetailAdopter; skyVeil?: SkyVeilAdopter; objects?: NonNullable<Parameters<typeof installAcgl2>[0]['objects']> } = {}) {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera();
   const sky = new THREE.Mesh(); scene.add(sky);
   const land = new THREE.Mesh(); scene.add(land);
-  const pivot = new THREE.Mesh(); // not in the scene: only its visibility is the install's business, and the scene-mesh counts of the older tests stay as they were
   const renders: string[] = [];
   /** The child count of every private (sky pre-pass) scene the renderer was asked to render: 0 = a bare clear. */
   const preKids: number[] = [];
@@ -404,7 +403,7 @@ function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayF
   const state = { outdoors: opts.outdoors ?? true };
   const inst = installAcgl2({
     host, search: opts.search ?? '', notice: opts.notices ? (t) => { opts.notices!.push(t); } : undefined, debugBag: () => bagRef.cur, hub,
-    roots: { skyPivots: opts.skyPivotsFn ?? (() => (opts.skyPivots ? [pivot] : null)) },
+    roots: { skyPresent: opts.skyPresentFn ?? (() => !!opts.skyPresent) },
     sources: { sky: () => ({ dayGroup: 3, timeOfDay: 0.5, weatherEnabled: true, playerOutside: true, fogOverrideActive: false, cloudUvTime: 1, follow: false }), degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
     dats: () => (opts.dats === undefined ? FAKE_DATS : opts.dats),
     outdoors: () => state.outdoors,
@@ -796,7 +795,7 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
   const SKY_CALLS = /^(gl:clear|begin|sky0|opaque|sky1|alpha)$/;
 
   it('the frame is clear, begin, sky pass 0, opaque, sky pass 1, alpha, with ZERO three render calls and no plain() hand-back', async () => {
-    const r = rig({ search: '?acgl2=1&acgl2threeoff=1', skyPivots: true });
+    const r = rig({ search: '?acgl2=1&acgl2threeoff=1', skyPresent: true });
     expect(await r.enable()).toBe(true);
     r.a.calls.length = 0;
     r.frame();
@@ -842,7 +841,7 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
   });
 
   it('hides nothing from three: no hide list, the ported roots and the sky roots stay visible through the whole frame', async () => {
-    const r = rig({ search: '?acgl2=1&acgl2threeoff=1', skyPivots: true });
+    const r = rig({ search: '?acgl2=1&acgl2threeoff=1', skyPresent: true });
     await r.enable();
     const seen: boolean[] = [];
     r.a.drawOpaque = () => { seen.push(r.land.visible, r.sky.visible); };
@@ -887,7 +886,7 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
     const record = new MarkerRecord();
     const nav = new NavWaypointOverlay(record, (text) => ({ width: 10 + text.length * 6, height: 16 }));
     const adopter = new MarkerAdopter(record);
-    const r = rig({ search: '?acgl2=1&acgl2threeoff=1', skyPivots: true, markers: adopter, acgl2: fakeAcgl2({ markers: rec }) });
+    const r = rig({ search: '?acgl2=1&acgl2threeoff=1', skyPresent: true, markers: adopter, acgl2: fakeAcgl2({ markers: rec }) });
     const base = pinWorld({ cellId: CELL, x: 60, y: 60, z: 30 });
     const cam = { far: 6000, pos: [base.x, base.y + 1.7, base.z] };
     // A route 8 m away: the beam, the ground ring (within the ring range) and the label.
@@ -910,7 +909,7 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
 
   it('stopAfter and gpuProbe reach the threeOff frame: the bisect ends after sky 0 / opaque / sky 1, and the probe wraps the passes', async () => {
     const run = async (stop: 'none' | 'sky' | 'opaque' | 'main', probe: 'none' | 'discard' = 'none') => {
-      const r = rig({ search: '?acgl2=1&acgl2threeoff=1', skyPivots: true });
+      const r = rig({ search: '?acgl2=1&acgl2threeoff=1', skyPresent: true });
       await r.enable();
       r.inst.handle.knobs.stopAfter = stop;
       r.inst.handle.knobs.gpuProbe = probe;
@@ -947,7 +946,7 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
     const obj = new THREE.Mesh();
     const seen: Array<MarkerTarget | null> = [];
     const ad = { frame: (t: MarkerTarget | null) => { seen.push(t); return t ? 1 : 0; }, release: () => {} } as unknown as MarkerAdopter;
-    const r = rig({ search: '?acgl2=1', skyPivots: true, markers: ad, acgl2: fakeAcgl2({ markers: TARGET }) });
+    const r = rig({ search: '?acgl2=1', skyPresent: true, markers: ad, acgl2: fakeAcgl2({ markers: TARGET }) });
     r.host.scene.add(obj);
     await r.enable();
     seen.length = 0;
@@ -960,7 +959,7 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
   it('an adopter refusing a layer does not take the sky back: the layer is absent, the sky passes still run', async () => {
     const veil: SkyVeilAdopter = { frame: () => 'refused', release: () => {} } as unknown as SkyVeilAdopter;
     const mkRig = (search: string) => rig({
-      search, skyPivots: true, skyVeil: veil,
+      search, skyPresent: true, skyVeil: veil,
       acgl2: Object.assign(fakeAcgl2(), { sky: { veil: {} as SkyVeilTarget } }) as ReturnType<typeof fakeAcgl2>,
     });
     const r = mkRig('?acgl2=1&acgl2threeoff=1&acgl2skyveil=1');
@@ -975,7 +974,7 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
     ['not outdoors and no cell feed', (r: ReturnType<typeof rig>) => { r.state.outdoors = false; }],
     ['a lost context', (r: ReturnType<typeof rig>) => { r.canvas.dispatchEvent(new Event('webglcontextlost')); }],
   ])('%s: a cleared frame, acgl2 draws nothing, three is never asked (no render, no plain)', async (_name, arrange) => {
-    const r = rig({ search: '?acgl2=1&acgl2threeoff=1', skyPivots: true });
+    const r = rig({ search: '?acgl2=1&acgl2threeoff=1', skyPresent: true });
     await r.enable();
     arrange(r);
     r.a.calls.length = 0;
@@ -1285,7 +1284,7 @@ describe('acgl2 Enhanced sky layers on the installation: each adopter gets its t
     return { seen, grad, cloud, veil, detail };
   };
   const build = (m: ReturnType<typeof mk>, withSky = true) => rig({
-    skyPivots: true, skyGradient: m.grad, skyClouds: m.cloud, skyVeil: m.veil, skyDetail: m.detail,
+    skyPresent: true, skyGradient: m.grad, skyClouds: m.cloud, skyVeil: m.veil, skyDetail: m.detail,
     acgl2: Object.assign(fakeAcgl2(), withSky ? { skyGradient: GRAD, sky } : {}) as ReturnType<typeof fakeAcgl2>,
   });
 
@@ -1303,7 +1302,7 @@ describe('acgl2 Enhanced sky layers on the installation: each adopter gets its t
     expect(r.renders).toEqual([]);
   });
 
-  it('an instance without a layer\'s detail never calls that adopter; without sky pivots no sky pass runs and no adopter is called', async () => {
+  it('an instance without a layer\'s detail never calls that adopter; without a sky no sky pass runs and no adopter is called', async () => {
     const m = mk();
     const bare = build(m, false);
     await bare.enable();
@@ -1337,11 +1336,11 @@ describe('acgl2 Enhanced sky layers on the installation: each adopter gets its t
     expect(t.a.calls).toContain('opaque');
   });
 
-  it('a layer taken last frame is released once when the sky pivots go away, then not called again', async () => {
+  it('a layer taken last frame is released once when the sky goes away, then not called again', async () => {
     const m = mk();
     let on = true;
     const r = rig({
-      skyPivotsFn: () => (on ? [new THREE.Mesh()] : null), skyGradient: m.grad, skyClouds: m.cloud, skyVeil: m.veil, skyDetail: m.detail,
+      skyPresentFn: () => on, skyGradient: m.grad, skyClouds: m.cloud, skyVeil: m.veil, skyDetail: m.detail,
       acgl2: Object.assign(fakeAcgl2(), { skyGradient: GRAD, sky }) as ReturnType<typeof fakeAcgl2>,
     });
     await r.enable();

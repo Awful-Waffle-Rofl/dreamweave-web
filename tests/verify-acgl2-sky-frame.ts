@@ -14,10 +14,8 @@ import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { ACGL2_SKY_GOLDEN } from './_harness/acgl2SkyGoldenValues.js';
 import { SKY_OBJ_SCALE, SkyObjectsFrame, skyCloudScroll, type SkyHideInput } from '@ac/world-geom/skyFrame.js';
-import { skyObjectArcAngle, fitSkyPlanarUv, skyBorderMaxVisible, skyEdgeWindow, SKY_PLANAR_UV_TOLERANCE } from '@ac/world-geom';
-import * as THREE from 'three';
-import { applyCloudParallax, fitPlanarUv } from '../packages/renderer/src/dreamweave/world/skyFollow.ts';
-import { borderMaxVisible, edgeWindow } from '../packages/renderer/src/dreamweave/world/skyQuadEdge.ts';
+import { skyObjectArcAngle, skyObjectArcAngleInto, fitSkyPlanarUv, skyBorderMaxVisible, skyEdgeWindow, SKY_PLANAR_UV_TOLERANCE } from '@ac/world-geom';
+import { SKY_CLOUD_LAYERS_GOLDEN as GOLD } from './_harness/skyCloudLayersGolden.js';
 
 const HOURS = [0, 3, 6, 9, 12, 15, 18, 21];
 const VIEWERS: ReadonlyArray<readonly [number, number, number]> = [[100, 50, 100], [5000.25, 12, -7000.75]];
@@ -111,6 +109,33 @@ describe('SkyObjectsFrame (synthetic)', () => {
     begin, dirBright: 1, dirHeading: 0, dirPitch: 0, dirColor: 0, ambBright: 1, ambColor: 0, minWorldFog: 0, maxWorldFog: 0, worldFogColor: 0, worldFog: 0, skyObjReplace: [],
   });
 
+  it('skyObjectArcAngleInto is skyObjectArcAngle without the returned double: the same angle inside the window, false (cell untouched) outside it, begin = end = 0 always on', () => {
+    const cell = new Float64Array(2).fill(-999);
+    for (const o of [obj({ beginAngle: 10, endAngle: 170, beginTime: 0.25, endTime: 0.75 }), obj({ beginAngle: -23, endAngle: 203, beginTime: 0.16, endTime: 0.94 }), obj({ beginAngle: 37, endAngle: 0 })]) {
+      for (let t = 0; t <= 1.0001; t += 0.0125) {
+        const want = skyObjectArcAngle(o, t);
+        cell[1] = -999;
+        const ok = skyObjectArcAngleInto(o, t, cell, 1);
+        expect(ok).toBe(!Number.isNaN(want));
+        expect(cell[1]).toBe(ok ? want : -999);
+      }
+    }
+  });
+
+  it('inp[5] (the timeline phase) is unset by default and applies to ONE updateIn: a caller that writes only inp[0] gets the live-phase result, and never a stale phase', () => {
+    const hide: SkyHideInput = { weatherEnabled: true, playerOutside: true, fogOverrideActive: false };
+    const sun = obj({ beginAngle: 10, endAngle: 170, beginTime: 0.25, endTime: 0.75 });
+    const f = new SkyObjectsFrame([sun], [key(0), key(0.5)]);
+    expect(f.inp[5]).toBe(-1);
+    f.inp[0] = 0.5; f.updateIn(hide);                 // only the live phase written: the window is at 0.5 too
+    expect(f.visible[0]).toBe(1);
+    f.update(0.5, hide, 0.2);                         // an explicit timeline phase before the window: hidden
+    expect(f.visible[0]).toBe(0);
+    expect(f.inp[5]).toBe(-1);                        // consumed
+    f.inp[0] = 0.5; f.updateIn(hide);                 // the next call must not reuse 0.2
+    expect(f.visible[0]).toBe(1);
+  });
+
   it('places at 1/4 scale about the viewer, retail frame and follow frame', () => {
     const f = new SkyObjectsFrame([obj({}), obj({ properties: 0x4 })], [key(0), key(0.5)]);
     f.place(500, 20, 300, false);
@@ -157,7 +182,7 @@ describe('SkyObjectsFrame (synthetic)', () => {
   });
 });
 
-describe('DreamWeave sky pieces the evaluator carries (owner ruling 2026-12-02), against the three.js code', () => {
+describe('DreamWeave sky pieces the evaluator carries (owner ruling 2026-12-02), against the three.js code\'s goldens', () => {
   /** A cloud dome: a 9 x 9 grid in x / z, dome-local metres, with a planar UV (u = 0.004 x + 0.001 z + 0.3, v = -0.002 x + 0.005 z + 0.7). */
   const dome = () => {
     const pos: number[] = []; const uv: number[] = [];
@@ -175,41 +200,29 @@ describe('DreamWeave sky pieces the evaluator carries (owner ruling 2026-12-02),
     skyObjReplace: [{ objectIndex: 0, gfxObjId: 0, rotate, transparent: -1, luminosity: -1, maxBright: 0 }],
   });
 
-  it('the planar fit equals three\'s fitPlanarUv on the same vertices, and a non-planar mesh gets none', () => {
+  it('the planar fit equals the three.js code\'s (golden, skyFollow.fitPlanarUv at the generation sha) on the same vertices, and a non-planar mesh gets none', () => {
     const { pos, uv } = dome();
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-    const t = fitPlanarUv(g)!;
     const f = fitSkyPlanarUv(pos, uv)!;
-    for (const k of ['ux', 'uz', 'u0', 'vx', 'vz', 'v0'] as const) expect(f[k]).toBeCloseTo(t[k], 9);
+    for (const k of ['ux', 'uz', 'u0', 'vx', 'vz', 'v0'] as const) expect(f[k]).toBeCloseTo(GOLD.fit[k], 9);
     expect(f.maxResidual).toBeLessThanOrEqual(SKY_PLANAR_UV_TOLERANCE);
     const bent = Float32Array.from(uv); bent[10] += 0.05; // one vertex off the plane
     expect(fitSkyPlanarUv(pos, bent)).toBeNull();
   });
 
-  it('the cloud offset (scroll + parallax) equals three\'s applyCloudParallax for a rotated dome over a grid of viewers and times; a landblock crossing does not move the sky', () => {
+  it('the cloud offset (scroll + parallax) equals the three.js applyCloudParallax\'s (golden) for a rotated dome over a grid of viewers and times; a landblock crossing does not move the sky', () => {
     const { pos, uv } = dome();
     const rotate = 37;
     const o = obj({});
     const f = new SkyObjectsFrame([o], [key(0, rotate), key(0.5, rotate)], undefined, [fitSkyPlanarUv(pos, uv)]);
     f.update(0.25, { weatherEnabled: true, playerOutside: true, fogOverrideActive: false });
     expect(f.rotY[0]).toBeCloseTo(rotate * Math.PI / 180, 12); // the control: a real, non-zero rotation (the parallax goes through it)
-    // three: pivot (rotation.y) -> mesh (scale 1/4) -> the dome, one scrolling map
-    const geom = new THREE.BufferGeometry();
-    geom.setAttribute('position', new THREE.BufferAttribute(pos, 3)); geom.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-    const map = new THREE.Texture();
-    const mat = new THREE.MeshBasicMaterial({ map });
-    const mesh = new THREE.Mesh(geom, mat); mesh.scale.setScalar(SKY_OBJ_SCALE);
-    const pivot = new THREE.Group(); pivot.rotation.y = f.rotY[0]; pivot.add(mesh);
-    const group = new THREE.Group(); group.add(pivot);
-    const entry = { mesh: pivot, skyObj: { texVelocityX: o.texVelocityX, texVelocityY: o.texVelocityY, properties: 0 }, isWeather: false, litMaterials: [{ material: mat }] };
+    expect(GOLD.parallax.length).toBe(20);
     let moved = 0;
-    for (const t of [0, 3.7, 123.456, 9999.1]) for (const v of [[100, 50, 100], [191.9, 0, 5], [192.1, 0, 5], [5000.25, 12, -7000.75], [-300, 4, 250]] as const) {
-      applyCloudParallax([entry], t, new THREE.Vector3(v[0], v[1], v[2]), SKY_OBJ_SCALE);
-      f.inp[2] = v[0]; f.inp[3] = v[1]; f.inp[4] = v[2];
+    for (const [t, vx, vy, vz, gu, gv] of GOLD.parallax) {
+      f.inp[2] = vx; f.inp[3] = vy; f.inp[4] = vz;
       f.scroll(t, true);
-      expect(f.uvX[0]).toBeCloseTo(map.offset.x, 9);
-      expect(f.uvY[0]).toBeCloseTo(map.offset.y, 9);
+      expect(f.uvX[0]).toBeCloseTo(gu, 9);
+      expect(f.uvY[0]).toBeCloseTo(gv, 9);
       if (Math.abs(f.uvX[0] - skyCloudScroll(t, o.texVelocityX)) > 1e-6) moved++;
     }
     expect(moved).toBeGreaterThan(10); // the control: the parallax term is not zero for most of the grid
@@ -230,10 +243,12 @@ describe('DreamWeave sky pieces the evaluator carries (owner ruling 2026-12-02),
     expect(f.uvX[1]).toBe(skyCloudScroll(7.7, 0.013));
   });
 
-  it('the additive-quad edge window and the border test equal skyQuadEdge.ts', () => {
-    for (const [x, y] of [[0, 0], [63, 63], [10, 64], [100, 30], [127, 127], [64, 5], [20, 20]]) expect(skyEdgeWindow(x, y, 128, 128)).toBeCloseTo(edgeWindow(x, y, 128, 128), 12);
+  it('the additive-quad edge window and the border test equal the three code\'s (golden: skyQuadEdge.edgeWindow / borderMaxVisible at the generation sha, deleted in C4-sk layer 4)', () => {
+    const EDGE_GOLD: ReadonlyArray<readonly [number, number, number]> = [
+      [0, 0, 0], [63, 63, 1], [10, 64, 0.5699255754023922], [100, 30, 0.847081762293393], [127, 127, 0], [64, 5, 0.19902605188617928], [20, 20, 0.04580216967507156],
+    ];
+    for (const [x, y, w] of EDGE_GOLD) expect(skyEdgeWindow(x, y, 128, 128)).toBeCloseTo(w, 12);
     const img = (edge: number) => { const d = new Uint8Array(16 * 16 * 4).fill(0); for (let i = 0; i < 16 * 16; i++) d[i * 4 + 3] = 255; for (let x = 0; x < 16; x++) d[x * 4] = edge; return { data: d, width: 16, height: 16 }; };
-    for (const e of [0, 2, 3, 12]) expect(skyBorderMaxVisible(img(e))).toBe(borderMaxVisible(img(e)));
-    expect(skyBorderMaxVisible(img(12))).toBe(12);
+    for (const e of [0, 2, 3, 12]) expect(skyBorderMaxVisible(img(e))).toBe(e); // the brightest visible border channel, what the three borderMaxVisible returned
   });
 });

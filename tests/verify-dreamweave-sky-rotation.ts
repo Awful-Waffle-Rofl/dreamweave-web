@@ -1,10 +1,11 @@
 /**
  * The Veil night sky, step 3: the sky's turn about The Anchor, the REF -> three.js conversion, reading the
- * retail star dome's state from the sky-object group, and the two new GfxWorldEnv members.
+ * retail star dome's state from the sky layer record, and the two new GfxWorldEnv members.
  */
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { ANCHOR_AXIS, celestialAngle, celestialMatrix, refToThree, rotateRef } from '../packages/renderer/src/dreamweave/gfx/sky/rotation.js';
+import { createSkyLayersRecord, setSkyLayers, type SkyLayer, type SkyLayersRecord } from '@ac/world-geom/records/skyLayers.js';
 import { readDome } from '../packages/renderer/src/dreamweave/gfx/sky/dome.js';
 import { REPLACED_GFX_IDS, T_REF, TURNS_PER_DAY } from '../packages/renderer/src/dreamweave/gfx/sky/constants.js';
 import { altOf, azOf, dirAzAlt, dot } from '../packages/renderer/src/dreamweave/gfx/sky/skyMath.js';
@@ -81,62 +82,61 @@ describe('Veil rotation', () => {
   });
 });
 
-function pivotWith(opts: { tagged?: boolean; gfxId?: number; opacity?: number; fog?: boolean; visible?: boolean; order?: number }): THREE.Group {
-  const pivot = new THREE.Group();
-  const inner = new THREE.Group();
-  inner.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ opacity: opts.opacity ?? 1, fog: opts.fog ?? false, transparent: true })));
-  pivot.add(inner);
-  if (opts.tagged !== false) { pivot.userData.skyStaticOverlay = true; pivot.userData.skyGfxId = opts.gfxId ?? 0x010015EF; }
-  pivot.visible = opts.visible ?? true;
-  pivot.renderOrder = opts.order ?? -49;
-  return pivot;
+/** A sky layer record with a dome layer as SkyboxRenderer writes it (`tagged` false: not the static overlay; `fog`: the server fog override is on; `order`: the draw order, -50 + the object index). */
+function recWith(opts: { tagged?: boolean; gfxId?: number; opacity?: number; fog?: boolean; visible?: boolean; order?: number; additive?: boolean }): SkyLayersRecord {
+  const rec = createSkyLayersRecord();
+  const layer: SkyLayer = {
+    index: (opts.order ?? -49) + 50, gfxId: opts.gfxId ?? 0x010015EF, cloud: false, base: false, dome: opts.tagged !== false,
+    parts: [{ surfaceId: 0x08000005, mapped: true, additive: opts.additive ?? false }], shown: opts.visible ?? true, opacity: opts.opacity ?? 1,
+  };
+  setSkyLayers(rec, [layer], true);
+  rec.fogOverride = opts.fog ?? false;
+  return rec;
 }
-const groupOf = (...pivots: THREE.Object3D[]) => { const g = new THREE.Group(); for (const p of pivots) g.add(p); return g; };
 
 describe('readDome', () => {
   it('reads a visible, opaque, unfogged dome', () => {
-    const p = pivotWith({ order: -49 });
-    const d = readDome(groupOf(pivotWith({ tagged: false }), p))!;
-    expect(d.pivot).toBe(p);
-    expect(d).toMatchObject({ visible: true, opacity: 1, renderOrder: -49, fogged: false });
+    const d = readDome(recWith({ order: -49 }))!;
+    expect({ ...d }).toEqual({ visible: true, opacity: 1, fogged: false });
   });
   it('reports a hidden dome (translucency 1)', () => {
-    expect(readDome(groupOf(pivotWith({ visible: false })))!.visible).toBe(false);
+    expect(readDome(recWith({ visible: false }))!.visible).toBe(false);
   });
   it('reports partial opacity', () => {
-    expect(readDome(groupOf(pivotWith({ opacity: 0.35 })))!.opacity).toBeCloseTo(0.35, 6);
+    expect(readDome(recWith({ opacity: 0.35 }))!.opacity).toBeCloseTo(0.35, 6);
   });
-  it('reports fog', () => {
-    expect(readDome(groupOf(pivotWith({ fog: true })))!.fogged).toBe(true);
+  it('reports fog: under the override, unless the surface is additive', () => {
+    expect(readDome(recWith({ fog: true }))!.fogged).toBe(true);
+    expect(readDome(recWith({ fog: true, additive: true }))!.fogged).toBe(false);
+    expect(readDome(recWith({ fog: false }))!.fogged).toBe(false);
   });
-  it('ignores untagged pivots and pivots of other gfx objects', () => {
-    expect(readDome(groupOf(pivotWith({ tagged: false })))).toBeNull();
-    expect(readDome(groupOf(pivotWith({ gfxId: 0x010015EE })))).toBeNull();
-    const p = pivotWith({}); p.userData.skyStaticOverlay = false;
-    expect(readDome(groupOf(p))).toBeNull();
+  it('ignores layers that are not the static overlay and layers of other gfx objects', () => {
+    expect(readDome(recWith({ tagged: false }))).toBeNull();
+    expect(readDome(recWith({ gfxId: 0x010015EE }))).toBeNull();
   });
-  it('is null for a null, undefined or empty group', () => {
-    expect(readDome(null)).toBeNull();
-    expect(readDome(undefined)).toBeNull();
-    expect(readDome(new THREE.Group())).toBeNull();
+  it('is null for an empty record', () => {
+    expect(readDome(createSkyLayersRecord())).toBeNull();
+  });
+  it('allocates nothing per call: the result is the shared object, and an own `out` is filled in place', () => {
+    const rec = recWith({ opacity: 0.5 });
+    expect(readDome(rec)).toBe(readDome(rec));
+    const out = { visible: false, opacity: 0, fogged: true };
+    expect(readDome(rec, out)).toBe(out);
+    expect(out).toEqual({ visible: true, opacity: 0.5, fogged: false });
   });
 });
 
 describe('GfxWorldEnv sky members', () => {
-  it('NULL_ENV has no sky group and reads noon', () => {
-    expect(NULL_ENV.skyObjects()).toBeNull();
+  it('NULL_ENV reads noon', () => {
     expect(NULL_ENV.timeOfDay()).toBe(0.5);
   });
-  it('createGfxWorldEnv forwards the skybox group and time of day', () => {
-    const group = new THREE.Group();
-    const skybox = { lights: null, isSealedInterior: false, skyObjectsGroup: group as THREE.Object3D | null, currentTimeOfDay: 0.25 };
+  it('createGfxWorldEnv forwards the time of day (the sky has no three object to forward since C4-sk layer 4)', () => {
+    const skybox = { lights: null, isSealedInterior: false, currentTimeOfDay: 0.25 };
     const env = createGfxWorldEnv({
       skybox, setupModels: { loadSetupModel: () => null }, serverObjects: () => null, equipment: () => null,
     });
-    expect(env.skyObjects()).toBe(group);
     expect(env.timeOfDay()).toBe(0.25);
-    skybox.skyObjectsGroup = null; skybox.currentTimeOfDay = 0.75;
-    expect(env.skyObjects()).toBeNull();
+    skybox.currentTimeOfDay = 0.75;
     expect(env.timeOfDay()).toBe(0.75);
   });
 });

@@ -72,6 +72,8 @@ function stubModelRenderer(matParams: ConstructorParameters<typeof THREE.MeshSta
       g.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial(matParams)));
       return g;
     },
+    // a cloud layer (a scrolling, non-weather object) is a record layer since C4-sk layer 2: the surfaces it would have drawn
+    skyLayer: () => [{ surfaceId: 0x08000001, mapped: true, additive: false }],
   } as never;
 }
 
@@ -155,118 +157,18 @@ describe('CORE.9 — weather sky objects (properties bits per decomp GameSky)', 
     return sky;
   }
 
-  it('keeps every sky object, static domes included (CORE.9.d)', () => {
+  it('the Rainy objects build no three pivot (C4-sk layer 4: acgl2 draws every GfxObj sky object from the DAT): the day group is flagged weather, the static dome is a record layer, the cloud layer too', () => {
     const sky = makeRainySky();
-    // rain domes + cloud + static dome all created, in DAT index order
-    expect(pivots(sky).length).toBe(4);
-    const names = pivots(sky).map(p => p.name);
-    expect(names.some(n => n.startsWith('sky_obj_0_'))).toBe(true);
-    expect(names.some(n => n.startsWith('sky_obj_1_'))).toBe(true);
-    expect(names.some(n => n.startsWith('sky_obj_2_'))).toBe(true);
-    expect(names.some(n => n.startsWith('sky_obj_3_'))).toBe(true);
-  });
-
-  it('a weather object with no texture velocity is still kept (properties&0x4 alone)', () => {
-    const sky = new SkyboxRenderer(
-      makeSkyDesc(['Rainy'], [skyObject({ properties: 0x4 })]), { dayLength: 10 } as never);
-    sky.initSkyObjects(stubModelRenderer());
-    expect(pivots(sky).length).toBe(1);
-  });
-
-  it('setWeatherEnabled(false) hides ONLY the weather objects; re-enable restores them', () => {
-    const sky = makeRainySky();
-    const [back, front, cloud] = pivots(sky);
-    expect(back.visible).toBe(true);
-    expect(front.visible).toBe(true);
-    expect(cloud.visible).toBe(true);
-
-    sky.setWeatherEnabled(false);
-    expect(sky.isWeatherEnabled).toBe(false);
-    expect(back.visible).toBe(false);
-    expect(front.visible).toBe(false);
-    expect(cloud.visible).toBe(true);
-
-    // per-frame timeline updates must not resurrect gated weather objects
-    sky.updateTimeOfDay(0.6);
-    expect(back.visible).toBe(false);
-    expect(front.visible).toBe(false);
-
-    sky.setWeatherEnabled(true);
-    expect(back.visible).toBe(true);
-    expect(front.visible).toBe(true);
-  });
-
-  it('weather objects initialize hidden when weather is already disabled', () => {
-    const sky = new SkyboxRenderer(makeSkyDesc(['Rainy'], rainyObjects), { dayLength: 10 } as never);
-    sky.setWeatherEnabled(false);
-    sky.initSkyObjects(stubModelRenderer());
-    sky.updateTimeOfDay(0.5);
-    const [back, front, cloud] = pivots(sky);
-    expect(back.visible).toBe(false);
-    expect(front.visible).toBe(false);
-    expect(cloud.visible).toBe(true);
-  });
-
-  it('preserves the DAT surface Additive bit (rain streaks add, not alpha-wash)', () => {
-    // The Rainy rain-dome surfaces (0x80000c5, type 0x10112) carry the
-    // Additive bit; MaterialFactory encodes that as AdditiveBlending on
-    // the source material. The sky material swap must keep dst=ONE.
-    const sky = new SkyboxRenderer(
-      makeSkyDesc(['Rainy'], [skyObject({ properties: 0x4, texVelocityX: 0.02, texVelocityY: -2 })]),
-      { dayLength: 10 } as never);
-    sky.initSkyObjects(stubModelRenderer({ blending: THREE.AdditiveBlending }));
-    const mat = pivotMaterial(pivots(sky)[0]);
-    expect(mat.blendDst).toBe(THREE.OneFactor);
-
-    // and a plain (non-additive) cloud keeps alpha compositing
-    const sky2 = new SkyboxRenderer(
-      makeSkyDesc(['Cloudy'], [skyObject({ texVelocityX: 0.013, texVelocityY: 0.013 })]),
-      { dayLength: 10 } as never);
-    sky2.initSkyObjects(stubModelRenderer());
-    expect(pivotMaterial(pivots(sky2)[0]).blendDst).toBe(THREE.OneMinusSrcAlphaFactor);
-  });
-
-  it('scrolling layers clone a shared texture so per-object UV offsets do not alias', () => {
-    // TextureManager caches textures by id: both rain domes resolve the
-    // same rain texture but scroll at different DAT velocities — sharing
-    // one instance made the offsets fight (last writer wins).
-    const sharedTex = new THREE.Texture();
-    const sky = new SkyboxRenderer(
-      makeSkyDesc(['Rainy'], [
-        skyObject({ properties: 0x4, texVelocityX: 0.02, texVelocityY: -2 }),
-        skyObject({ properties: 0x5, texVelocityX: 0.02, texVelocityY: -1.7 }),
-      ]),
-      { dayLength: 10 } as never);
-    sky.initSkyObjects(stubModelRenderer({ map: sharedTex }));
-    const [a, b] = pivots(sky).map(p => pivotMaterial(p).map);
-    expect(a).toBeTruthy();
-    expect(b).toBeTruthy();
-    expect(a).not.toBe(sharedTex);
-    expect(b).not.toBe(sharedTex);
-    expect(a).not.toBe(b);
-  });
-
-  it('after-sky objects (properties&0x1) draw over the world; before-sky behind it', () => {
-    const sky = makeRainySky();
-    const [back, front, cloud] = pivots(sky);
-    // front rain dome: retail after_sky_cell pass — transparent pass, late order
-    expect(front.renderOrder).toBeGreaterThan(0);
-    expect(pivotMaterial(front).transparent).toBe(true);
-    expect(pivotMaterial(front).depthTest).toBe(false);
-    // back dome + cloud: sky pass behind the world, DAT index order
-    // (CORE.9.d: -50 + index, always negative)
-    expect(back.renderOrder).toBe(-50);
-    expect(pivotMaterial(back).transparent).toBe(false);
-    expect(cloud.renderOrder).toBe(-48);
-    expect(cloud.renderOrder).toBeGreaterThan(back.renderOrder);
-    expect(cloud.renderOrder).toBeLessThan(0);
+    expect(sky.skyObjectsGroup!.children.length).toBe(0);
+    expect(sky.layers.weather).toBe(true);
+    expect(sky.layers.layers.map(l => [l.index, l.cloud, l.dome])).toEqual([[2, true, false], [3, false, true]]);
   });
 });
 
 describe('CORE.9 — rebuildSkyObjects (retail GameSky::CreateDeletePhysicsObjects)', () => {
   it('replaces the mesh set in place, preserving scene parent and visibility', () => {
     const sky = new SkyboxRenderer(
-      makeSkyDesc(['Rainy'], [skyObject({ properties: 0x4, texVelocityX: 0.02, texVelocityY: -2 })]),
+      makeSkyDesc(['Rainy'], [skyObject({ defaultGFXObjectId: 0x02000714, properties: 0x4 })]), // a Setup anchor: the one kind of sky object left in the group
       { dayLength: 10 } as never);
     const stub = stubModelRenderer();
     sky.initSkyObjects(stub);
@@ -313,11 +215,11 @@ describe('CORE.9 — rebuildSkyObjects (retail GameSky::CreateDeletePhysicsObjec
     const seenCounts = new Set<number>();
     for (let day = 0; day < 60 && seenCounts.size < 2; day++) {
       for (let i = 0; i < 10; i++) sky.update(1.01);
-      seenCounts.add(pivots(sky).length);
+      seenCounts.add(sky.layers.weather ? 1 : 0);
     }
-    // Sunny group: its single static dome renders (CORE.9.d) → 1 pivot;
-    // Rainy group: both weather domes kept → 2 pivots.
-    expect(seenCounts.has(1)).toBe(true);
-    expect(seenCounts.has(2)).toBe(true);
+    // Sunny group: its single static dome renders (CORE.9.d) as a record layer (C4-sk layer 3) → 0 pivots;
+    // Rainy group: both weather domes kept → 2 pivots, and no layer.
+    expect(seenCounts.has(0)).toBe(true); // Sunny: no weather object
+    expect(seenCounts.has(1)).toBe(true); // Rainy: the day group is flagged weather
   });
 });

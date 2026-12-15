@@ -37,7 +37,7 @@ function group(): DayGroup {
   };
 }
 
-function build() {
+function build(mutate?: (g: DayGroup) => void) {
   const r = rig();
   // one mesh per sky object: base opaque, sun alpha, cloud alpha, rain with one DAT additive batch and one alpha batch
   const meshes = [
@@ -55,7 +55,9 @@ function build() {
     slotSurface: (slot: number) => ({ surfaceId: SURF0 + slot }),
     retainObject() { r.refs.retained++; }, releaseObject() { r.refs.released++; },
   } as unknown as ModelLib;
-  const sky = new SkyPass(particleHostOf(r.a, lib), [group()]);
+  const grp = group();
+  mutate?.(grp);
+  const sky = new SkyPass(particleHostOf(r.a, lib), [grp]);
   const input: SkyFrameInput = { dayGroup: 0, timeOfDay: 0.5, weatherEnabled: true, playerOutside: true, fogOverrideActive: false, cloudUvTime: 3.5, follow: false };
   const cam = new Float64Array([100, 50, 100]);
   // Frame block and data textures: a real beginFrame through the rig's frame (no world content), so the uniform block is written.
@@ -119,6 +121,53 @@ describe('SkyPass - what each pass draws and in what state', () => {
     expect(p0.blends[2]).toEqual([gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA]);          // a cloud layer
     expect(p1.blends[0]).toEqual([gl.SRC_ALPHA, gl.ONE]);                          // the rain sheet's DAT additive surface
     expect(p1.blends[1]).toEqual([gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA]);          // its alpha surface
+  });
+
+  it('a static overlay (the star dome: no arc, no scroll, driven by a replace row) alpha-composites over the base sky, never additive, with the opacity its transparent column drives (review F4)', () => {
+    const t = build((g) => {
+      g.skyObjects.push({ beginTime: 0, endTime: 0, beginAngle: 0, endAngle: 0, texVelocityX: 0, texVelocityY: 0, defaultGFXObjectId: GFX[2], defaultPESObjectId: 0, properties: 0 }); // index 5, on the cloud's alpha mesh
+      for (const k of g.skyTime) k.skyObjReplace.push({ objectIndex: 5, gfxObjId: 0, rotate: 0, transparent: 40, luminosity: 0, maxBright: 0 });
+    });
+    t.sky.update(t.input, t.cam);
+    const p0 = observe(t, 0);
+    const gl = t.r.fake.gl as unknown as { SRC_ALPHA: number; ONE: number; ONE_MINUS_SRC_ALPHA: number };
+    expect(p0.draws).toBe(4); // base, sun, cloud, the overlay
+    expect(p0.blends[3]).toEqual([gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA]);
+    expect(p0.blends[3]).not.toEqual([gl.SRC_ALPHA, gl.ONE]);
+    expect(p0.params[3][2]).toBeCloseTo(0.6, 6); // opacity = 1 - 40 / 100
+    expect(p0.params[0][2]).toBe(1);             // the base sky never takes a translucency
+  });
+
+  it('the era cadence (fdf0e334 parity): the timeline state (replace columns, the arc window) is evaluated at timelineTimeOfDay, the arc angle at the live timeOfDay every frame; omitted, both are the live phase', () => {
+    const overlay = (g: DayGroup): void => {
+      g.skyObjects.push({ beginTime: 0, endTime: 0, beginAngle: 0, endAngle: 0, texVelocityX: 0, texVelocityY: 0, defaultGFXObjectId: GFX[2], defaultPESObjectId: 0, properties: 0 }); // index 5
+      g.skyTime[0].skyObjReplace.push({ objectIndex: 5, gfxObjId: 0, rotate: 0, transparent: 0, luminosity: 0, maxBright: 0 });
+      g.skyTime[1].skyObjReplace.push({ objectIndex: 5, gfxObjId: 0, rotate: 0, transparent: 80, luminosity: 0, maxBright: 0 });
+    };
+    // the replace column: halfway between the two keyframes at the timeline phase 0.25 (transparent 40), whatever the live phase
+    const t = build(overlay);
+    t.input.timeOfDay = 0.5; t.input.timelineTimeOfDay = 0.25;
+    t.sky.update(t.input, t.cam);
+    expect(observe(t, 0).params[3][2]).toBeCloseTo(0.6, 6);
+    // omitted: the live phase 0.5 is the second keyframe's own value (transparent 80)
+    const u = build(overlay);
+    u.input.timeOfDay = 0.5; u.sky.update(u.input, u.cam);
+    expect(observe(u, 0).params[3][2]).toBeCloseTo(0.2, 6);
+    // the arc window (the sun, 0.25 - 0.75) is the timeline's: before it at the timeline phase 0.2 the sun is hidden although the live phase 0.5 is inside it
+    const w = build();
+    w.input.timeOfDay = 0.5; w.input.timelineTimeOfDay = 0.2;
+    w.sky.update(w.input, w.cam);
+    expect(w.sky.evaluator!.visible[1]).toBe(0);
+    expect(w.sky.evaluator!.rotZ[1]).toBeCloseTo(90 * Math.PI / 180, 9); // the angle is the live phase's: 10 + (170 - 10) * 0.5 = 90 degrees
+    // an object past its window at the live phase holds its last angle until the timeline hides it (the 1999 hold)
+    const h = build();
+    h.input.timeOfDay = 0.5; h.input.timelineTimeOfDay = 0.5; h.sky.update(h.input, h.cam);
+    expect(h.sky.evaluator!.visible[1]).toBe(1);
+    h.input.timeOfDay = 0.8; h.sky.update(h.input, h.cam); // live: past the window; timeline: still at the last tick
+    expect(h.sky.evaluator!.visible[1]).toBe(1);
+    expect(h.sky.evaluator!.rotZ[1]).toBeCloseTo(90 * Math.PI / 180, 9);
+    h.input.timelineTimeOfDay = 0.8; h.sky.update(h.input, h.cam); // the tick arrives
+    expect(h.sky.evaluator!.visible[1]).toBe(0);
   });
 
   it('fog is off for the sky unless the environs override is active (GameSky::Draw SetFFFogEnable(m_override_enabled)), per draw, as a uniform', () => {
@@ -223,6 +272,71 @@ describe('SkyPass DreamWeave sky (follow): what the shader receives', () => {
     t.sky.update({ ...t.input, follow: false }, t.cam);
     const retail = observe(t, 0).uvAtDraw[2];
     expect(retail[0]).toBeCloseTo(scrollU, 6); expect(retail[1]).toBeCloseTo(scrollV, 6);
+  });
+
+  it('follow: the texel over a fixed world point does not change when the viewer walks 50 m on each axis (the deleted three raycast test, at the shader hand-off: the drawn model and u_skyUv)', () => {
+    // The EoL cloud dome (client_portal.dat, AC axes (x, y, z) -> the arena's Y up (x, z, y)), rotated by a real replace row's heading (37 degrees about the vertical).
+    const VERTS: ReadonlyArray<readonly [number, number, number, number, number]> = [
+      [5044.6, -5044.6, 487.5, 3.5089, 3.5089], [-5044.6, -5044.6, 487.5, 1.4911, 3.5089], [0, 0, 780, 2.5, 2.5], [10087.7, -10087.7, -400, 4.5175, 4.5175],
+      [-10087.7, -10087.7, -400, 0.4825, 4.5175], [5044.6, 5044.6, 487.5, 3.5089, 1.4911], [10087.7, 10087.7, -400, 4.5175, 0.4825], [-5044.6, 5044.6, 487.5, 1.4911, 1.4911],
+      [-10087.7, 10087.7, -400, 0.4825, 0.4825],
+    ];
+    const TRIS = [[0, 1, 2], [3, 4, 1], [1, 0, 3], [5, 6, 3], [3, 0, 5], [5, 0, 2], [7, 8, 6], [6, 5, 7], [7, 5, 2], [1, 4, 8], [8, 7, 1], [1, 7, 2]];
+    const positions = Float32Array.from(VERTS.flatMap(([x, y, z]) => [x, z, y]));
+    const uvs = Float32Array.from(VERTS.flatMap(([, , , u, v]) => [u, v]));
+    const t = build((g) => { for (const k of g.skyTime) k.skyObjReplace.push({ objectIndex: 2, gfxObjId: 0, rotate: 37, transparent: 0, luminosity: -1, maxBright: -1 }); });
+    (t.r.meshes[2] as { geom?: unknown }).geom = { positions, uvs };
+    const EPS = [1.13, 0, 0.61]; // the group's offset (the camera-relative scene point of a world point W is (W - cam) / 4 + EPS)
+    const frame = (cam: number[]): { m: number[]; off: number[] } => {
+      t.cam[0] = cam[0]; t.cam[1] = cam[1]; t.cam[2] = cam[2];
+      t.sky.update({ ...t.input, follow: true }, t.cam);
+      return { m: models(t, 0)[2], off: observe(t, 0).uvAtDraw[2] };
+    };
+    const hit = (m: number[], dir: number[]): { q: number[]; uv: [number, number] } | null => {
+      const P = (i: number): number[] => { const x = positions[i * 3], y = positions[i * 3 + 1], z = positions[i * 3 + 2]; return [m[0] * x + m[4] * y + m[8] * z + m[12], m[1] * x + m[5] * y + m[9] * z + m[13], m[2] * x + m[6] * y + m[10] * z + m[14]]; };
+      const sub = (a: number[], b: number[]): number[] => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+      const cross = (a: number[], b: number[]): number[] => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+      const dot = (a: number[], b: number[]): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+      for (const [i0, i1, i2] of TRIS) {
+        const a = P(i0), b = P(i1), c = P(i2);
+        const e1 = sub(b, a), e2 = sub(c, a), h = cross(dir, e2), det = dot(e1, h);
+        if (Math.abs(det) < 1e-12) continue;
+        const sv = sub([0, 0, 0], a), u = dot(sv, h) / det;
+        if (u < 0 || u > 1) continue;
+        const q = cross(sv, e1), v = dot(dir, q) / det;
+        if (v < 0 || u + v > 1) continue;
+        const tt = dot(e2, q) / det;
+        if (tt <= 0) continue;
+        const w = 1 - u - v;
+        return { q: [dir[0] * tt, dir[1] * tt, dir[2] * tt], uv: [w * uvs[i0 * 2] + u * uvs[i1 * 2] + v * uvs[i2 * 2], w * uvs[i0 * 2 + 1] + u * uvs[i1 * 2 + 1] + v * uvs[i2 * 2 + 1]] };
+      }
+      return null;
+    };
+    const wrapDiff = (a: number, b: number): number => { const d = skyWrapUnit(a - b); return d > 0.5 ? d - 1 : d; };
+    for (const cam1 of [[100, 60, 120], [32532, 94, 34461]]) {
+      const f1 = frame(cam1);
+      const h1 = hit(f1.m, [0.1, 1, 0.05])!;
+      expect(h1).not.toBeNull();
+      const world = [0, 1, 2].map((k) => cam1[k] + (h1.q[k] - EPS[k]) * 4); // the unscaled world point this ray found
+      const texel1 = [h1.uv[0] + f1.off[0], h1.uv[1] + f1.off[1]];
+      let walked = 0;
+      for (const d of [[50, 0, 0], [0, 0, 50], [-50, 0, 50]]) {
+        const cam2 = [cam1[0] + d[0], cam1[1], cam1[2] + d[2]];
+        const f2 = frame(cam2);
+        const dir2 = [0, 1, 2].map((k) => (world[k] - cam2[k]) / 4 + EPS[k]);
+        const h2 = hit(f2.m, dir2)!;
+        expect(h2).not.toBeNull();
+        const world2 = [0, 1, 2].map((k) => cam2[k] + (h2.q[k] - EPS[k]) * 4);
+        expect(Math.hypot(world2[0] - world[0], world2[2] - world[2])).toBeLessThan(1); // the ray found (about) the same world point...
+        // ...and the same texel there (1e-4 texture units = 0.5 m; without the parallax it is off by 0.01 = 50 m)
+        expect(Math.abs(wrapDiff(h2.uv[0] + f2.off[0], texel1[0]))).toBeLessThan(1e-4);
+        expect(Math.abs(wrapDiff(h2.uv[1] + f2.off[1], texel1[1]))).toBeLessThan(1e-4);
+        // the control: the bare scroll (no parallax term) would have moved the texel
+        const bare = [skyCloudScroll(3.5, 0.01), skyCloudScroll(3.5, 0.02)];
+        if (Math.abs(wrapDiff(h2.uv[0] + bare[0], h1.uv[0] + bare[0])) > 1e-3 || Math.abs(wrapDiff(h2.uv[1] + bare[1], h1.uv[1] + bare[1])) > 1e-3) walked++;
+      }
+      expect(walked).toBe(3);
+    }
   });
 
   it('follow: only the arc whose texture border is not black gets the edge fade (u_skyUv.w); without follow none does', () => {
