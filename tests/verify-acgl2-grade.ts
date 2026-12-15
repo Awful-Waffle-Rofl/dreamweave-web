@@ -266,6 +266,32 @@ describe('the grade stage on the instance\'s real post chain', () => {
       } finally { done(); }
     }
   });
+  it('the state a direct stage draws onto the canvas with: after the last bind of framebuffer null and before the draw, scissor, blend and depth test are off, the colour mask is full and depth writes are off', () => {
+    const { fake, a, done } = make();
+    try {
+      a.post.grade = true;
+      const from = fake.log.length;
+      a.post.active(); a.post.begin(64, 32, false); a.post.end();
+      const gl = fake.gl;
+      let draw = -1;
+      for (let i = from; i < fake.log.length; i++) if (fake.log[i].name === 'drawArrays') draw = i;
+      expect(draw, 'the frame drew').toBeGreaterThan(from);
+      let bind = -1;
+      for (let k = draw; k >= from; k--) { const c = fake.log[k]; if (c.name === 'bindFramebuffer' && c.args[0] === gl.FRAMEBUFFER) { bind = k; break; } }
+      expect(fake.log[bind].args[1], 'the draw is onto the default framebuffer').toBeNull();
+      // the last word on each piece of state between the bind and the draw (or, for the depth mask, anywhere before the draw: it is set once at the top of end())
+      const last = (name: string, pred: (args: unknown[]) => boolean, lo: number): unknown[] | null => {
+        for (let k = draw - 1; k >= lo; k--) { const c = fake.log[k]; if (c.name === name && pred(c.args)) return c.args; }
+        return null;
+      };
+      expect(last('disable', (x) => x[0] === gl.SCISSOR_TEST, bind), 'scissor test disabled before the draw').not.toBeNull();
+      expect(last('disable', (x) => x[0] === gl.BLEND, bind), 'blend disabled before the draw').not.toBeNull();
+      expect(last('disable', (x) => x[0] === gl.DEPTH_TEST, bind), 'depth test disabled before the draw').not.toBeNull();
+      expect(last('enable', (x) => x[0] === gl.SCISSOR_TEST || x[0] === gl.BLEND || x[0] === gl.DEPTH_TEST, bind), 'nothing re-enables them').toBeNull();
+      expect(last('colorMask', () => true, bind), 'the colour mask is set after the bind').toEqual([true, true, true, true]);
+      expect(last('depthMask', () => true, from), 'depth writes are off for the draw').toEqual([false]);
+    } finally { done(); }
+  });
   it('`direct` only counts for the LAST enabled stage: a direct stage with another after it draws into the ping-pong target, and the last stage here (not direct) is followed by the copy', () => {
     const fake = createFakeGl({ canvasSamples: 4, extensions: ['EXT_color_buffer_float'] });
     const chain = new PostChain(fake.gl, { log: () => {} });

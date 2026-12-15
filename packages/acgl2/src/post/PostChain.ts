@@ -8,10 +8,12 @@
  *                    context has EXT_color_buffer_float; DEPTH24_STENCIL8 renderbuffer, the stencil the building portal punches use). The sample count is the one the canvas's default
  *                    framebuffer has (`gl.SAMPLES` with it bound, capped by what the format supports), so alpha-to-coverage keeps working on this target;
  *   end()            resolve the multisampled colour (and the depth, when a stage or the markers need it) into sampleable textures, run the enabled stages in order (each reads the
- *                    picture so far and writes the other of two ping-pong textures), then the FINAL COMPOSITE: an exact pixel copy onto the default framebuffer.
+ *                    picture so far and writes the other of two ping-pong textures), then the FINAL COMPOSITE: an exact pixel copy onto the default framebuffer, UNLESS the last enabled
+ *                    stage declared `direct` and the markers do not need the scene depth: that stage then draws onto the default framebuffer itself and the copy is skipped.
  *
  * The host runs its overlay hook after `end()` on the default framebuffer, so nothing it draws there is post-processed. The world markers (the quest glyphs, pins, nav beams and
- * labels) are acgl2's own pass, drawn after the composite too: `end()` can write the scene depth into the default framebuffer for them (`keepDepth`), so they are still hidden by the world.
+ * labels) are acgl2's own pass, drawn after the composite too: `end()` can write the scene depth into the default framebuffer for them (`keepDepth`), so they are still hidden by the world
+ * (with `keepDepth` the copy always runs, because only it carries the depth, and a `direct` stage then renders to a ping-pong texture like any other).
  *
  * NO STAGE ENABLED = no chain at all: `active()` is false, the host draws on framebuffer null exactly as before, and nothing is allocated. Targets are freed after `idleFrames` frames
  * with no enabled stage (a stage that flips on and off, as a bloom does at a sealed interior, would otherwise reallocate about 100 MB at 1080p on every flip).
@@ -237,20 +239,20 @@ export class PostChain implements PostFrameApi {
     }
     // The final composite onto the default framebuffer: an exact copy (texelFetch), with the scene depth written for the markers when asked. Skipped when a direct stage already drew there.
     if (!direct) {
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, w, h);
-    gl.disable(gl.SCISSOR_TEST); gl.disable(gl.BLEND); gl.colorMask(true, true, true, true);
-    gl.useProgram(withDepth ? (this.copyDepthProgram ??= this.compileComposite(POST_COPY_DEPTH_FRAGMENT, true)) : (this.copyProgram ??= this.compileComposite(POST_COPY_FRAGMENT, false)));
-    gl.bindTexture(gl.TEXTURE_2D, cur);
-    if (withDepth) {
-      gl.activeTexture(gl.TEXTURE1);
-      gl.bindTexture(gl.TEXTURE_2D, g.depthTex);
-      gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.ALWAYS); gl.depthMask(true); // a depth write needs the test enabled; ALWAYS makes it a plain store
-    } else {
-      gl.disable(gl.DEPTH_TEST);
-    }
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-    passes++;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, w, h);
+      gl.disable(gl.SCISSOR_TEST); gl.disable(gl.BLEND); gl.colorMask(true, true, true, true);
+      gl.useProgram(withDepth ? (this.copyDepthProgram ??= this.compileComposite(POST_COPY_DEPTH_FRAGMENT, true)) : (this.copyProgram ??= this.compileComposite(POST_COPY_FRAGMENT, false)));
+      gl.bindTexture(gl.TEXTURE_2D, cur);
+      if (withDepth) {
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, g.depthTex);
+        gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.ALWAYS); gl.depthMask(true); // a depth write needs the test enabled; ALWAYS makes it a plain store
+      } else {
+        gl.disable(gl.DEPTH_TEST);
+      }
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      passes++;
     }
     // Leave nothing of ours bound (the host re-binds what it needs after `invalidateGlState`).
     gl.bindTexture(gl.TEXTURE_2D, null);
