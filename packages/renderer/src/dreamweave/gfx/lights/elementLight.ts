@@ -1,7 +1,6 @@
 /**
- * Element light colours: the UiEffects element bits (ACE UiEffects.cs) and the colour each one lights with. Kept for the
- * spell projectile tint (spellLightTint.ts). The elemental weapon glow that first used them is dropped under acgl2
- * (docs/acgl2-dropped-enhanced.md section 7).
+ * Element light colours: the UiEffects element bits (ACE UiEffects.cs) and the colour each one lights with. Two consumers: the spell projectile tint
+ * (spellLightTint.ts) and the elemental weapon glow, which acgl2 draws again (dreamweave/acgl2/weaponGlow.ts, docs/acgl2-dropped-enhanced.md section 7).
  */
 
 /** UiEffects element bits (ACE UiEffects.cs). */
