@@ -35,26 +35,21 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { aceReferenceExists } from './_harness/reference.js';
 import { buildJumpActionPayload, parseJumpActionPayload, BinaryReader } from '@ac/network';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import { jumpLaunchVelocity } from '../packages/renderer/src/player/JumpLaunch.js';
 import { RUN_ANIM_SPEED } from '../packages/shared/src/index.js';
 
 const REPO = resolve(__dirname, '..');
-const PLAYER_CS = readFileSync(
-  resolve(REPO, 'reference/ACE/Source/ACE.Server/WorldObjects/Player.cs'),
-  'utf8',
-);
-const JUMPACT_CS = readFileSync(
-  resolve(REPO, 'reference/ACE/Source/ACE.Server/Network/GameAction/Actions/GameActionJump.cs'),
-  'utf8',
-);
-const JUMPPACK_CS = readFileSync(
-  resolve(REPO, 'reference/ACE/Source/ACE.Server/Network/Structure/JumpPack.cs'),
-  'utf8',
-);
+// reference/ACE is gitignored and absent on sim checkouts: skip the source anchors there (same as the
+// harness-based ACE tests); on CI aceReferenceExists throws if the clone is missing.
+const HAVE_ACE = aceReferenceExists(resolve(REPO, 'reference/ACE/Source/ACE.Server/WorldObjects/Player.cs'));
+const PLAYER_CS = HAVE_ACE ? readFileSync(resolve(REPO, 'reference/ACE/Source/ACE.Server/WorldObjects/Player.cs'), 'utf8') : '';
+const JUMPACT_CS = HAVE_ACE ? readFileSync(resolve(REPO, 'reference/ACE/Source/ACE.Server/Network/GameAction/Actions/GameActionJump.cs'), 'utf8') : '';
+const JUMPPACK_CS = HAVE_ACE ? readFileSync(resolve(REPO, 'reference/ACE/Source/ACE.Server/Network/Structure/JumpPack.cs'), 'utf8') : '';
 
-describe('ACE source anchors the wire format we send (FAITHFUL.563)', () => {
+describe.skipIf(!HAVE_ACE)('ACE source anchors the wire format we send (FAITHFUL.563)', () => {
   it('GameActionJump.cs constructs JumpPack from payload then reads guid+spellId u32', () => {
     expect(JUMPACT_CS).toMatch(/new JumpPack\(message\.Payload\)/);
     expect(JUMPACT_CS).toMatch(/message\.Payload\.ReadUInt32\(\);[\s\S]+message\.Payload\.ReadUInt32\(\);/);
