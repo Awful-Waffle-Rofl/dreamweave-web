@@ -3,7 +3,7 @@
  * frame before the frame input is built, whether the `water` effect family is in force (the Low tier and up, the Graphics panel is unchanged), and writes the level, the clock, the
  * streamed radius and the sky colours into the water record (packages/world-geom/src/records/water.ts), which the frame input reads.
  *
- * The level rule is the pre-acgl2 build's `waterLevel` (gfx/water/contract.ts:21, 95ea11c5): mirror 3, detail 2, base 1, else 0. Only level 1 draws today (E11); 2 and 3 are the
+ * The level rule is the pre-acgl2 build's `waterLevel` (gfx/water/contract.ts:21, 95ea11c5): mirror 3, detail 2, base 1, else 0, but gated on `water` (water off is off whatever the other two keys say). Only level 1 draws today (E11); 2 and 3 are the
  * seams for E12 and E13. The clock is the host's cloud time wrapped by `waterClock` (the field's drift, warp and flow rates all land on a whole period at the wrap).
  */
 import { skyGradient as sharedGradient, type SkyGradientRecord } from '@ac/world-geom/records/skyGradient.js';

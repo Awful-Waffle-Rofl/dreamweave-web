@@ -72,6 +72,8 @@ export class WaterField {
   private readonly blocks = new Map<number, ArrayLike<number>>();
   /** One flag per texel ROW of `vertex` written since the last `takeDirtyRows` (the GL texture uploads those rows only). */
   private readonly dirtyRows: Uint8Array;
+  /** How many rows of `dirtyRows` are flagged. */
+  private dirtyCount: number;
   private readonly shoreQueue: number[] = [];
   private readonly shoreQueued = new Set<number>();
   private readonly win = new Float32Array(WIN * WIN);
@@ -94,10 +96,13 @@ export class WaterField {
     this.vOwner = new Uint32Array(n * n);
     this.cOwner = new Uint32Array(n * n);
     this.dirtyRows = new Uint8Array(n).fill(1);
+    this.dirtyCount = n;
   }
 
   /** Flag the texel row of vertex index `i`. */
-  private touch(i: number): void { this.dirtyRows[(i / this.n) | 0] = 1; }
+  private touch(i: number): void { this.markRow((i / this.n) | 0); }
+  /** Flag texel row `r` and keep the count of flagged rows (so `dirty` is a compare, not a scan of the whole flag array every frame). */
+  private markRow(r: number): void { if (this.dirtyRows[r] === 0) { this.dirtyRows[r] = 1; this.dirtyCount++; } }
 
   /**
    * The texel rows of `vertex` written since the last call, as runs of [first row, row count] pairs appended to `out` (cleared first); the flags are cleared. A fresh field reports every row
@@ -113,13 +118,14 @@ export class WaterField {
       while (e < n && d[e]) e++;
       out.push(r, e - r); runs++;
       d.fill(0, r, e);
+      this.dirtyCount -= e - r;
       r = e;
     }
     return runs;
   }
 
   /** True when a `takeDirtyRows` would report something. */
-  get dirty(): boolean { return this.dirtyRows.includes(1); }
+  get dirty(): boolean { return this.dirtyCount > 0; }
 
   hasBlock(id: number): boolean { return this.blocks.has(id); }
   blockCount(): number { return this.blocks.size; }
@@ -391,7 +397,7 @@ export class WaterField {
       let bx = FIELD_STILL, bz = FIELD_STILL;
       if (len >= 1e-6) [bx, bz] = encodeFlow(sx / len, sz / len, 1);
       // Only a texel whose bytes change flags its row: a pass over a region whose flow did not move uploads nothing.
-      if (this.vertex[o + 2] !== bx || this.vertex[o + 3] !== bz) { this.vertex[o + 2] = bx; this.vertex[o + 3] = bz; this.dirtyRows[(i / n) | 0] = 1; }
+      if (this.vertex[o + 2] !== bx || this.vertex[o + 3] !== bz) { this.vertex[o + 2] = bx; this.vertex[o + 3] = bz; this.markRow((i / n) | 0); }
     }
     this.emitCursor = end;
     if (end >= total) this.flowState = 0;

@@ -27,7 +27,12 @@ export function createWaterRecord(): WaterRecord {
 /** The shared record the water hook writes and acgl2's frame input reads. */
 export const waterRecord: WaterRecord = createWaterRecord();
 
-/** The active water level for an effects record: the pre-acgl2 build's `waterLevel` rule (gfx/water/contract.ts:21), the highest enabled of mirror (3), detail (2), base (1), else 0. */
+/**
+ * The active water level for an effects record: the pre-acgl2 build's `waterLevel` rule (gfx/water/contract.ts:21), the highest enabled of mirror (3), detail (2), base (1), else 0 -
+ * EXCEPT that `water` off means 0 whatever `waterdetail` or `watermirror` say (the old rule let them switch the water on alone; the presets keep the three keys nested, so only a hand-set
+ * key differed). Off = today: no key but `water` can turn the feature on.
+ */
 export function waterLevelOf(effects: { readonly water?: boolean; readonly waterdetail?: boolean; readonly watermirror?: boolean }): number {
-  return effects.watermirror ? 3 : effects.waterdetail ? 2 : effects.water ? 1 : 0;
+  if (!effects.water) return 0;
+  return effects.watermirror ? 3 : effects.waterdetail ? 2 : 1;
 }

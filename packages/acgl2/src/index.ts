@@ -457,6 +457,8 @@ export class Acgl2 {
   private waterProgState: 'none' | 'compiling' | 'ready' | 'failed' = 'none';
   private waterFailure: string | null = null;
   private waterWarned = false;
+  /** The reusable `landWater` land pipeline `waterSwapIn` puts in the table. */
+  private waterPipe: ExecPipeline | null = null;
   /** The plain land pipeline while `runWorldList` has the water one swapped into the table (restored after the list). */
   private waterSwapped: ExecPipeline | null = null;
 
@@ -1320,7 +1322,11 @@ export class Acgl2 {
     if (!this.waterDrawing || !this.waterProgs) return;
     const table = pl as ExecPipeline[];
     this.waterSwapped = table[PIPE_LAND];
-    table[PIPE_LAND] = { ...this.waterSwapped, program: this.waterProgs.get('landWater') };
+    // one scratch pipeline for the life of the instance, refreshed from the plain one each list (Object.assign into existing slots: no allocation per frame)
+    const wp = (this.waterPipe ??= { ...this.waterSwapped });
+    Object.assign(wp, this.waterSwapped);
+    wp.program = this.waterProgs.get('landWater');
+    table[PIPE_LAND] = wp;
     try { this.waterSys!.bind(); } catch (e) { table[PIPE_LAND] = this.waterSwapped; this.waterSwapped = null; this.waterFail(`water bind threw: ${e instanceof Error ? e.message : String(e)}`); }
   }
   private waterSwapOut(pl: readonly ExecPipeline[]): void {

@@ -12,7 +12,7 @@
 import type { GlStateCache } from '../gl/GlStateCache.js';
 import { TEX_UNIT_WATER, UBO_BINDING_WATER } from '../gl/Units.js';
 import {
-  FIELD_DEFAULT_RADIUS, FIELD_DRAIN_BUDGET_MS, FIELD_VERTEX_TEXEL_OFFSET, WATER_BLOCK_BYTES, WATER_BLOCK_FLOATS, WATER_BLOCK_OFFSET, WATER_NOISE_PERIOD_M, camVertex, fieldSize,
+  FIELD_DEFAULT_RADIUS, FIELD_DRAIN_BUDGET_MS, FIELD_VERTEX_TEXEL_OFFSET, WATER_BLOCK_BYTES, WATER_BLOCK_FLOATS, WATER_BLOCK_OFFSET, WATER_NOISE_PERIOD_M, camVertexAxis, fieldSize,
 } from './contract.js';
 import { WaterField, idOf } from './WaterField.js';
 
@@ -154,8 +154,7 @@ export class WaterSystem {
     st.unitsLastFrame = this.drain();
     this.upload();
     const d = this.uboData, o = WATER_BLOCK_OFFSET;
-    const [cx, cz] = camVertex(cameraX, cameraZ, this.n);
-    d[o.xf] = cx; d[o.xf + 1] = cz; d[o.xf + 2] = 1 / this.n; d[o.xf + 3] = FIELD_VERTEX_TEXEL_OFFSET;
+    d[o.xf] = camVertexAxis(cameraX, this.n); d[o.xf + 1] = camVertexAxis(cameraZ, this.n); d[o.xf + 2] = 1 / this.n; d[o.xf + 3] = FIELD_VERTEX_TEXEL_OFFSET;
     d[o.time] = w.time; d[o.level] = w.level;
     d[o.noiseX] = ((cameraX % WATER_NOISE_PERIOD_M) + WATER_NOISE_PERIOD_M) % WATER_NOISE_PERIOD_M;
     d[o.noiseZ] = ((cameraZ % WATER_NOISE_PERIOD_M) + WATER_NOISE_PERIOD_M) % WATER_NOISE_PERIOD_M;

@@ -55,8 +55,11 @@ export function fieldTexelIndex(vx: number, vz: number, n: number): number {
 
 /** camVertex: the camera's world (x, z) / 24, each reduced mod N in JS double precision, so the uniform stays small and a region-origin shift never rebuilds the field. contract.ts:219. */
 export function camVertex(cameraX: number, cameraZ: number, n: number): [number, number] {
-  const m = (a: number): number => ((a % n) + n) % n;
-  return [m(cameraX / FIELD_SPACING_M), m(cameraZ / FIELD_SPACING_M)];
+  return [camVertexAxis(cameraX, n), camVertexAxis(cameraZ, n)];
+}
+/** One axis of `camVertex`, allocation-free (the per-frame path calls this, never the tuple form). */
+export function camVertexAxis(worldCoord: number, n: number): number {
+  return (((worldCoord / FIELD_SPACING_M) % n) + n) % n;
 }
 
 /**

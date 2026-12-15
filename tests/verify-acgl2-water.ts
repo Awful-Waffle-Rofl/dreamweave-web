@@ -697,12 +697,16 @@ describe('Acgl2 frame path: FrameInput.water on and off', () => {
 });
 
 describe('the host: the level rule, the clock, the record and the frame input', () => {
-  it('waterLevelOf is the old rule: mirror 3, detail 2, base 1, else 0', () => {
+  it('waterLevelOf is the old rule (mirror 3, detail 2, base 1, else 0) gated on `water`', () => {
     expect(waterLevelOf({})).toBe(0);
     expect(waterLevelOf({ water: true })).toBe(1);
     expect(waterLevelOf({ water: true, waterdetail: true })).toBe(2);
     expect(waterLevelOf({ water: true, waterdetail: true, watermirror: true })).toBe(3);
-    expect(waterLevelOf({ watermirror: true })).toBe(3);
+    // `water` off means off, whatever the other two keys say (off = today)
+    expect(waterLevelOf({ watermirror: true })).toBe(0);
+    expect(waterLevelOf({ waterdetail: true })).toBe(0);
+    expect(waterLevelOf({ water: false, waterdetail: true, watermirror: true })).toBe(0);
+    expect(waterLevelOf({ water: true, watermirror: true })).toBe(3);
   });
   const ctx = (effects: Record<string, boolean>, t = 40, radius = 25) => ({ effects, env: { cloudTime: () => t, terrainLoadRadius: () => radius } }) as never;
   it('WaterHost writes level, wrapped clock, radius and the sky gradient colours when the water effect is on, only level 0 when off, and clears it after the frame', () => {
@@ -719,6 +723,10 @@ describe('the host: the level rule, the clock, the record and the frame input', 
     h.endFrame();
     expect(record.level).toBe(0);
     h.frame(ctx({ water: false }));
+    expect(record.level).toBe(0);
+    expect(h.level).toBe(0);
+    // `water` off is off even with the Medium or High water keys on (off = today): no frame input, no field, no program
+    h.frame(ctx({ water: false, waterdetail: true, watermirror: true }));
     expect(record.level).toBe(0);
     expect(h.level).toBe(0);
   });
