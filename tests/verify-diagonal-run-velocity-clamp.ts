@@ -13,20 +13,18 @@
  * Behavioral: drives the real CameraController and measures displacement.
  */
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import { RUN_ANIM_SPEED } from '../packages/shared/src/index.js';
 
 /** Metres travelled horizontally in 1 simulated second. */
 function travel(runRate: number, keys: string[], running = true): number {
-  const camera = new THREE.PerspectiveCamera(60, 1.6, 0.1, 1000);
-  const cc = new CameraController(camera);
+  const cc = new CameraController();
   cc.runRate = runRate;
   cc.runIsDefault = running;
   for (const key of keys) cc.simulateKeyDown(key);
-  const start = camera.position.clone();
+  const start = cc.camera.position.clone();
   for (let i = 0; i < 100; i++) cc.update(0.01);
-  return Math.hypot(camera.position.x - start.x, camera.position.z - start.z);
+  return Math.hypot(cc.camera.position.x - start.x, cc.camera.position.z - start.z);
 }
 
 describe('BUG.diagonal-run-velocity-unclamped: ACE combined-velocity clamp', () => {

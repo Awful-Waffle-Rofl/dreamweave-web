@@ -12,22 +12,22 @@
  * headless-safe).
  */
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
+import { Vec3 } from '../packages/world-geom/src/math/vec3obj.js';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import { RetailCameraRig } from '../packages/renderer/src/scene/RetailCameraRig.js';
 import { CAMERA_DEFAULT_PIVOT_Z } from '../packages/renderer/src/scene/RetailCamera.js';
 
 function make(): CameraController {
-  const cc = new CameraController(new THREE.PerspectiveCamera(75, 1, 0.1, 1000));
+  const cc = new CameraController();
   for (let i = 0; i < 20; i++) cc.frameRate.push(1 / 60);
   return cc;
 }
 
 /** One rig update for `cc` with the player at `x`; returns the sought viewer. */
-function rigStep(rig: RetailCameraRig, cc: CameraController, x: number): THREE.Vector3 {
+function rigStep(rig: RetailCameraRig, cc: CameraController, x: number): Vec3 {
   const boom = cc.thirdPersonBoom();
   rig.update({
-    pivot: new THREE.Vector3(x, CAMERA_DEFAULT_PIVOT_Z, 0), facing: 0, back: boom.back, up: boom.up,
+    pivot: new Vec3(x, CAMERA_DEFAULT_PIVOT_Z, 0), facing: 0, back: boom.back, up: boom.up,
     inHead: cc.isFirstPerson, inHeadAhead: 0.18, lookPitch: 0,
     align: false, velocity: { x: 0, y: 0, z: 0 }, contactNormal: null,
     tStiffness: cc.tStiffness, rStiffness: cc.rStiffness, dt: 1 / 60,

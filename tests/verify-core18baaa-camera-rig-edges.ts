@@ -16,7 +16,8 @@
  * CameraController / DungeonCollision code.
  */
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
+import { Vec3 } from '../packages/world-geom/src/math/vec3obj.js';
+import { eulerYXZ, type QuatLike } from './_harness/quatMath.js';
 import { makePlane } from '@ac/shared';
 import type { PhysicsPolygon } from '@ac/shared';
 import { DungeonCollision } from '@ac/renderer/world/DungeonCollision.js';
@@ -32,7 +33,7 @@ const DEG = Math.PI / 180;
 
 function rigInput(over: Partial<RigInput> = {}): RigInput {
   return {
-    pivot: new THREE.Vector3(0, CAMERA_DEFAULT_PIVOT_Z, 0), facing: 0,
+    pivot: new Vec3(0, CAMERA_DEFAULT_PIVOT_Z, 0), facing: 0,
     back: DEFAULT_VIEWER_BACK, up: DEFAULT_VIEWER_UP, inHead: false, inHeadAhead: 0.18,
     lookPitch: 0, align: false, velocity: { x: 0, y: 0, z: 0 },
     contactNormal: { x: 0, y: 1, z: 0 }, tStiffness: 0.45, rStiffness: 0.45, dt: 1 / 60,
@@ -46,7 +47,7 @@ function slopeNormal(deg: number): { x: number; y: number; z: number } {
   return { x: 0, y: Math.cos(a), z: Math.sin(a) };
 }
 
-const eulerOf = (q: THREE.Quaternion) => new THREE.Euler().setFromQuaternion(q, 'YXZ');
+const eulerOf = (q: QuatLike) => eulerYXZ(q);
 
 describe('CORE.18.b.a.a.a — SetTargetForOffset flag table', () => {
   it('the default offset (0, −2.75, 0.825) aligns, looks in direction, and looks at the pivot (z > 0.75)', () => {
@@ -86,7 +87,7 @@ describe('CORE.18.b.a.a.a — mouse-look orbits viewer_offset inside the player 
     const facing = 0.7, orbit = 0.3;
     rig.update(rigInput({ facing, orbit }));
     const yaw = facing + orbit;
-    const expected = new THREE.Vector3(
+    const expected = new Vec3(
       Math.sin(yaw) * DEFAULT_VIEWER_BACK, CAMERA_DEFAULT_PIVOT_Z + DEFAULT_VIEWER_UP, Math.cos(yaw) * DEFAULT_VIEWER_BACK);
     expect(rig.targetPosition.distanceTo(expected)).toBeLessThan(1e-9);
     // Looking at the pivot: the view yaw is the boom's, whatever the player faces.
@@ -124,7 +125,7 @@ describe('CORE.18.b.a.a.a — mouse-look orbits viewer_offset inside the player 
   });
 
   it("the controller's looksAtPivot follows the orbit", () => {
-    const cc = new CameraController(new THREE.PerspectiveCamera());
+    const cc = new CameraController();
     expect(cc.looksAtPivot).toBe(true); // default z 0.825 > 0.75
     cc.pitch = 0.1; // lower the viewer into the level band
     const lowered = cc.thirdPersonBoom();

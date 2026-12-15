@@ -12,7 +12,6 @@
  * SidestepFactor 0.5, MaxSidestepAnimRate 3.0.
  */
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
 import { CameraController } from '@ac/renderer/scene/CameraController.js';
 
 const RUN_ANIM_SPEED = 4.0;
@@ -22,8 +21,7 @@ const SIDESTEP_ANIM_SPEED = 1.25;
 const SIDESTEP_FACTOR = 0.5;
 
 function makeController(): CameraController {
-  const camera = new THREE.PerspectiveCamera(90, 1, 0.1, 1000);
-  return new CameraController(camera);
+  return new CameraController();
 }
 
 describe('CameraController movement math (scratch-vector refactor)', () => {

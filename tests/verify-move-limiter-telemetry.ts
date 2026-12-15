@@ -6,7 +6,6 @@
  * bridge's sanitizer for the line it logs.
  */
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
-import * as THREE from 'three';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import { MovementSync, type MovementState, type PlayerPosition } from '../packages/renderer/src/network/MovementSync.js';
 import { MoveLimiterReporter, type MoveLimiterEvent } from '../packages/renderer/src/telemetry/MoveLimiterReporter.ts';
@@ -29,7 +28,7 @@ function page() {
   let seq = 0;
   let clock = 1000;
   const sync = new MovementSync({ sendMessage: () => {} } as never, () => ++seq, () => seq);
-  const cam = new CameraController(new THREE.PerspectiveCamera());
+  const cam = new CameraController();
   cam.onMovementEvent = () => sync.sendMovementEventNow(stateOf(cam), POS, clock);
   const reporter = new MoveLimiterReporter({
     endpoint: 'https://bridge.example/__client', build: 'test', trace: 'abcdef0123456789', era: () => 'classic-dereth-1-0', server: () => null,
@@ -148,7 +147,7 @@ describe('OBS.stop-moving-input-source: Stop Moving is named by the input that r
   });
 
   it('the keyboard route: a trusted press dispatches as a key, an untrusted one as synthetic, an OS repeat not at all', () => {
-    const cam = new CameraController(new THREE.PerspectiveCamera());
+    const cam = new CameraController();
     // main.ts's document keydown listener: routeGameKeyDown with dispatch → dispatchAction(id, e.isTrusted ? 'key' : 'synthetic').
     const route = (e: { code: string; repeat: boolean; isTrusted: boolean }) => routeGameKeyDown(e, {
       textFocused: () => false, automationHotkey: () => false, syncMaps: () => {},
@@ -187,7 +186,7 @@ describe('OBS.stop-moving-input-source: real DOM events into CameraController', 
     domWindow.document.body.appendChild(root);
     canvas = domWindow.document.createElement('canvas');
     root.appendChild(canvas);
-    c = new CameraController(new THREE.PerspectiveCamera());
+    c = new CameraController();
     c.bind(root);
   });
 

@@ -12,7 +12,6 @@
  * - Reversal: routeResume.ts (the leg nearest, the far end of it) and the engine after a fight.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import * as THREE from 'three';
 import { AgentApi, compassToYaw, yawToCompass } from '../packages/renderer/src/agent/AgentApi.ts';
 import { mapCoordsText } from '../packages/renderer/src/agent/RoutineEngine.ts';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
@@ -28,7 +27,7 @@ const turned = (a: number, b: number): number => { const d = (((b - a) % 360) + 
 describe('CameraController: an agent steer target is turned toward on every frame', () => {
   let c: CameraController;
   let now = 100;
-  beforeEach(() => { c = new CameraController(new THREE.PerspectiveCamera()); c.frameRate.push(1 / 60); now = 100; c.clock = () => now; });
+  beforeEach(() => { c = new CameraController(); c.frameRate.push(1 / 60); now = 100; c.clock = () => now; });
   const frame = (dt = 1 / 60): void => { now += dt; c.update(dt); };
 
   it('turns by at most rate x dt a frame, the short way round, and stops exactly on the target', () => {
@@ -71,7 +70,7 @@ describe('CameraController: an agent steer target is turned toward on every fram
 describe('agentYawHost: the heading entry points over the camera, as main.ts wires them', () => {
   let c: CameraController;
   let now = 100;
-  beforeEach(() => { c = new CameraController(new THREE.PerspectiveCamera()); c.frameRate.push(1 / 60); now = 100; c.clock = () => now; });
+  beforeEach(() => { c = new CameraController(); c.frameRate.push(1 / 60); now = 100; c.clock = () => now; });
   const frame = (): void => { now += 1 / 60; c.update(1 / 60); };
 
   it('setYaw after a steer target holds the heading it gave: the older target does not pull it back', () => {
@@ -130,7 +129,7 @@ describe('the real walk, the body turned a frame at a time (agent ticked every s
     host = new FakeHost();
     api = new AgentApi(host);
     vi.spyOn(console, 'log').mockImplementation(() => {});
-    cam = new CameraController(new THREE.PerspectiveCamera());
+    cam = new CameraController();
     cam.frameRate.push(FRAME_S);
     cam.clock = () => host.t / 1000;
     host.physics = (dtMs: number): void => {

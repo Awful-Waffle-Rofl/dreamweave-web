@@ -61,6 +61,7 @@ import { boomDistanceWithObjects, createViewerObjectSweep } from './scene/Viewer
 import { cellPortalGraph, outsidePortalPolygons, type ClipRect, type PortalGraph } from '@ac/world-geom/portalFlood.js';
 import { cameraGateView } from './scene/cameraGateView.js';
 import type { Vec3Like } from '@ac/world-geom/gatePortalPoly.js';
+import { Vec3 } from '@ac/world-geom/math/vec3obj.js';
 import { RetailCameraRig } from './scene/RetailCameraRig.js';
 import { applyViewerFade, VIEWER_FADE_FULL_Q } from './scene/ViewerFade.js';
 import { ObjectRecordStore, type ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
@@ -822,8 +823,10 @@ const radarDotFeed = new RadarDotFeed<RadarServerObject>();
 // REND.per-frame-allocations — animate()'s scratch vectors: the collision
 // probe position (wall slide checks, camera boom sweep — each consumed
 // immediately) and the camera rig's velocity input.
-const collisionProbePos = new THREE.Vector3();
-const rigVelocity = new THREE.Vector3();
+const collisionProbePos = new Vec3();
+/** The camera position handed to the three sky renderer (SkyboxRenderer.updateSkyObjectPositions takes a three Vector3); it goes with the sky renderer (C4-sk). */
+const skyViewerPos = new THREE.Vector3();
+const rigVelocity = new Vec3();
 // BUG.webac11-radar-1999 — the era client's InqShowableOnRadar (end of
 // retail: RadarBehavior 2/3/4 alike; 1999: 2 and 3 only near, moving or in
 // combat). Its rule is set from eraClientRules at boot, its motion source
@@ -2191,7 +2194,7 @@ async function main() {
    * which PlaySoundInternal @ 00550170 pans against
    * (RECON.ambient-sound-weighting.pan).
    */
-  const viewerDirScratch = new THREE.Vector3();
+  const viewerDirScratch = new Vec3();
   const viewerHeading = (): number => {
     sceneManager.cameraRecord.directionInto(viewerDirScratch);
     return retailCompassHeading(viewerDirScratch.x, viewerDirScratch.z);
@@ -2442,7 +2445,9 @@ async function main() {
     textureSamplerPrefs.setMaxAnisotropy(sceneManager.renderer.getMaxAnisotropy());
   }
 
-  const cameraController = new CameraController(sceneManager.camera);
+  const cameraController = new CameraController();
+  // The controller tracks its own pose (scene/CameraPose.ts); it starts where the world camera is (the record), as it did when it moved the three camera.
+  cameraController.setPosition(sceneManager.cameraRecord.pos[0], sceneManager.cameraRecord.pos[1], sceneManager.cameraRecord.pos[2]);
   /** PERF.slow-first-minute-diagnostics — WebGL programs three.js created (telemetry/MainThreadCost.ts). */
   // PERF.firefox-cover-compile-stall — which frame created (and so linked) which programs (__ac.compileTrace).
   // DreamWeave fork: dev and probe builds only (dreamweave/diagBuild.ts); a deployed bundle carries no trace.
@@ -3085,12 +3090,12 @@ async function main() {
   let surfaceCellZeroFrames = 0;          // debounce for transient containment misses
   // CORE.14.b.1 — reused per-frame view state for portal gating (alloc-free)
   let surfacePortalGatingEnabled = true; // acDebug A/B toggle for verification
-  const surfaceCamPos = new THREE.Vector3();
+  const surfaceCamPos = new Vec3();
   /** The camera as plain arrays for the shadow gate's backdrop test and the on-demand flood probe (each its own, so neither aliases the cell feed's or the dungeon flood's). */
   const indoorBackdropCam = new CellCameraArrays();
   const probeFloodCam = new CellCameraArrays();
   /** The boom's start this frame (THREE world), for surfaceViewerCell's transition walk (BUG.camera-door-threshold); NaN until the first boom (no path). */
-  const surfaceViewerPivot = new THREE.Vector3(NaN, NaN, NaN);
+  const surfaceViewerPivot = new Vec3(NaN, NaN, NaN);
   const surfacePvs = new Set<number>();
   const surfaceView: SurfaceView = {
     // BUG.doorway-pvs-over-terrain - the camera alone (scene/cameraGateView.ts).
@@ -3926,9 +3931,9 @@ async function main() {
   // CORE.18.b.a.a — the retail viewer frame (stiffness ease, slope alignment)
   // and the player position it last saw (old_velocities input).
   const cameraRig = new RetailCameraRig();
-  const rigPivot = new THREE.Vector3();
-  const rigSweep = new THREE.Vector3();
-  const rigTrackTarget = new THREE.Vector3();
+  const rigPivot = new Vec3();
+  const rigSweep = new Vec3();
+  const rigTrackTarget = new Vec3();
   const LEVEL_CONTACT_NORMAL = { x: 0, y: 1, z: 0 } as const;
   let lastRigPlayerX = 0;
   let lastRigPlayerY = 0;
@@ -6783,7 +6788,7 @@ async function main() {
     // and eases back out to the boom at the camera stiffness.
     {
       const arrivalFeetY = cameraController.camera.position.y - EYE_HEIGHT;
-      cameraRig.snapTo(new THREE.Vector3(worldX, arrivalFeetY, worldZ), cameraController.yaw);
+      cameraRig.snapTo(new Vec3(worldX, arrivalFeetY, worldZ), cameraController.yaw);
       lastRigPlayerX = worldX;
       lastRigPlayerY = arrivalFeetY;
       lastRigPlayerZ = worldZ;
@@ -6925,7 +6930,7 @@ async function main() {
           const feetY = z;
           if (blipResetsViewer(preSnapPos, { x: decision.worldX, y: feetY, z: decision.worldZ },
             (landblock & 0xffff) >= 0x100)) {
-            cameraRig.snapTo(new THREE.Vector3(decision.worldX, feetY, decision.worldZ), cameraController.yaw);
+            cameraRig.snapTo(new Vec3(decision.worldX, feetY, decision.worldZ), cameraController.yaw);
             lastRigPlayerX = decision.worldX;
             lastRigPlayerY = feetY;
             lastRigPlayerZ = decision.worldZ;
@@ -7298,12 +7303,12 @@ async function main() {
     },
     (img) => iconRgbaToDataURL(img),
   );
-  const vtiRight = new THREE.Vector3();
-  const vtiUp = new THREE.Vector3();
-  const vtiForward = new THREE.Vector3();
-  const vtiEye = new THREE.Vector3();
-  const vtiCenter = new THREE.Vector3();
-  const vtiScratch = new THREE.Vector3();
+  const vtiRight = new Vec3();
+  const vtiUp = new Vec3();
+  const vtiForward = new Vec3();
+  const vtiEye = new Vec3();
+  const vtiCenter = new Vec3();
+  const vtiScratch = new Vec3();
   const vtiCamera: VtiCamera = {
     position: vtiEye, right: vtiRight, up: vtiUp, forward: vtiForward,
     project(p) {
@@ -9082,7 +9087,7 @@ async function main() {
     requestLuma: (done) => sceneManager.requestLumaSample(done),
     indoorView: () => {
       if (!gameStarted) return null;
-      const cam = new THREE.Vector3().fromArray(sceneManager.cameraRecord.pos);
+      const cam = new Vec3().fromArray(sceneManager.cameraRecord.pos);
       if (playerInDungeon) {
         const dc = dungeonCollision;
         return {
@@ -22370,7 +22375,7 @@ async function main() {
       frameStats.lastPhysDt = physDt;
       if (physSteps.length === 0) frameStats.droppedFrames++;
 
-      const camPos = sceneManager.camera.position;
+      const camPos = cameraController.camera.position;
       // CORE.18.b.a.a — SceneTool::m_FramesPerSecond counts render frames.
       cameraController.frameRate.push(dt);
       // CORE.18.b.a.a.a.a.a — CameraSet::UpdateCamera: held Rotate / Raise / Lower tick once per frame.
@@ -23146,7 +23151,7 @@ async function main() {
       skybox.setPlayerOutside(isPlayerOutside());
       if (!cellsBlocking) {
         skybox.update(dt);
-        skybox.updateSkyObjectPositions(camPos);
+        skybox.updateSkyObjectPositions(skyViewerPos.set(camPos.x, camPos.y, camPos.z));
       }
       // CORE.17.q — the retail viewer light rides the player everywhere
       // (SmartBox::set_viewer → Render::add_dynamic_light every frame).
@@ -23750,7 +23755,7 @@ async function main() {
     cellVisibility: () => {
       if (!gameStarted || !playerInDungeon || !dungeonCollision) return null;
       const camRec = sceneManager.cameraRecord;
-      const p = new THREE.Vector3().fromArray(camRec.pos);
+      const p = new Vec3().fromArray(camRec.pos);
       const camCell = dungeonCollision.findCellContaining(p.x, p.z, p.y, dungeonLandblockId) >>> 0;
       if (!camCell) return { camCell: 0, pvs: [], flood: [], graphCells: 0 };
       const env = envCellRenderer.loadEnvCell(camCell);
@@ -23995,7 +24000,7 @@ async function main() {
         if (!on || !opts?.ahead) return null;
         // Synthetic tagged spots on the ground ahead of the camera (metres along its heading, alternating sides), so a live run has a tag in frame at known ranges.
         const cam = sceneManager.cameraRecord;
-        const f = cam.directionInto(new THREE.Vector3());
+        const f = cam.directionInto(new Vec3());
         const fl = Math.hypot(f.x, f.z) || 1, fx = f.x / fl, fz = f.z / fl, rx = -fz, rz = fx;
         const made: Array<{ guid: number; name: string; ahead: number }> = [];
         opts.ahead.forEach((d, i) => {

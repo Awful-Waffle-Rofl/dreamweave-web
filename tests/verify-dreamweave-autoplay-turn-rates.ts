@@ -17,7 +17,6 @@
  *    (StickyManager::adjust_offset @ 00555430) sets the heading to face its target, which retail does as a whole-difference snap.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import * as THREE from 'three';
 import { PLAYER_TURN_RATE_RAD_S, RUN_TURN_FACTOR } from '@ac/shared';
 import { AgentApi, compassToYaw, yawToCompass } from '../packages/renderer/src/agent/AgentApi.ts';
 import { mapCoordsText } from '../packages/renderer/src/agent/RoutineEngine.ts';
@@ -56,7 +55,7 @@ describe('the retail numbers the auto-play steer is built on', () => {
 describe('the steer rate is the keyboard turn the player has (one shared rate)', () => {
   let c: CameraController;
   let now = 100;
-  beforeEach(() => { c = new CameraController(new THREE.PerspectiveCamera()); c.frameRate.push(FRAME_S); now = 100; c.clock = () => now; });
+  beforeEach(() => { c = new CameraController(); c.frameRate.push(FRAME_S); now = 100; c.clock = () => now; });
   const frame = (): void => { now += FRAME_S; c.update(FRAME_S); };
 
   it.each([[false, true], [true, false]])('A held for a second turns what turnRateRadPerS says (Shift down: %s, Run hold key: %s)', (shift, holdRun) => {
@@ -84,7 +83,7 @@ describe('the walk steers at the hold key\'s rate, standing as well as running',
     host = new FakeHost();
     api = new AgentApi(host);
     vi.spyOn(console, 'log').mockImplementation(() => {});
-    cam = new CameraController(new THREE.PerspectiveCamera());
+    cam = new CameraController();
     cam.frameRate.push(FRAME_S);
     cam.clock = () => host.t / 1000;
     rates = [];
@@ -149,7 +148,7 @@ describe('a server turn-for-action turns at 1.5 rad/s x the wire speed x the Run
   };
 
   function rig(holdKeyNow: number) {
-    const cam = new CameraController(new THREE.PerspectiveCamera());
+    const cam = new CameraController();
     cam.frameRate.push(FRAME_S);
     let now = 100;
     cam.clock = () => now;
@@ -244,7 +243,7 @@ describe('a server turn-for-action turns at 1.5 rad/s x the wire speed x the Run
   });
 
   it('wireServerTurnGate (main.ts\'s wiring): the camera\'s gate reads our character\'s manager and motion live', () => {
-    const cam = new CameraController(new THREE.PerspectiveCamera());
+    const cam = new CameraController();
     const motion = readyMotion();
     let moveTo: { isMovingTo(): boolean } | null = null; // the manager does not exist yet when main.ts wires the camera
     wireServerTurnGate(cam, () => moveTo, motion);

@@ -17,7 +17,8 @@
  * Drives the real RetailCamera / RetailCameraRig / CameraController.
  */
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
+import { Vec3 } from '../packages/world-geom/src/math/vec3obj.js';
+import { eulerYXZ } from './_harness/quatMath.js';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import { RetailCameraRig, type RigInput } from '../packages/renderer/src/scene/RetailCameraRig.js';
 import {
@@ -27,7 +28,7 @@ import {
 
 function rigInput(over: Partial<RigInput> = {}): RigInput {
   return {
-    pivot: new THREE.Vector3(0, CAMERA_DEFAULT_PIVOT_Z, 0), facing: 0,
+    pivot: new Vec3(0, CAMERA_DEFAULT_PIVOT_Z, 0), facing: 0,
     back: DEFAULT_VIEWER_BACK, up: DEFAULT_VIEWER_UP, inHead: false, inHeadAhead: 0.18,
     lookPitch: 0, align: false, velocity: { x: 0, y: 0, z: 0 },
     contactNormal: { x: 0, y: 1, z: 0 }, tStiffness: 0.45, rStiffness: 0.45, dt: 1 / 60,
@@ -111,12 +112,12 @@ describe('CORE.18.b.a.a — ALIGN_WITH_PLANE', () => {
       rig.update(rigInput({ align: true, velocity: moving, contactNormal: slopeNormal(20), up: 0.5 }));
     }
     const aligned = rig.targetPosition.clone();
-    const alignedPitch = new THREE.Euler().setFromQuaternion(rig.targetQuaternion, 'YXZ').x;
+    const alignedPitch = eulerYXZ(rig.targetQuaternion).x;
     const flat = new RetailCameraRig();
     flat.update(rigInput({ align: false, up: 0.5 }));
     expect(aligned.y).toBeLessThan(flat.targetPosition.y);
     expect(alignedPitch * 180 / Math.PI).toBeCloseTo(20, 4);
-    expect(new THREE.Euler().setFromQuaternion(flat.targetQuaternion, 'YXZ').x).toBeCloseTo(0, 9);
+    expect(eulerYXZ(flat.targetQuaternion).x).toBeCloseTo(0, 9);
   });
 });
 
@@ -127,7 +128,7 @@ describe('CORE.18.b.a.a — the viewer eases toward its target', () => {
     expect(rig.soughtPosition.distanceTo(rig.targetPosition)).toBe(0);
     rig.commit(rig.soughtPosition);
     const before = rig.soughtPosition.clone();
-    rig.update(rigInput({ pivot: new THREE.Vector3(4, CAMERA_DEFAULT_PIVOT_Z, 0) }));
+    rig.update(rigInput({ pivot: new Vec3(4, CAMERA_DEFAULT_PIVOT_Z, 0) }));
     const gap = rig.targetPosition.x - before.x;
     expect(rig.soughtPosition.x - before.x).toBeCloseTo(gap * 0.075, 9);
   });
@@ -138,7 +139,7 @@ describe('CORE.18.b.a.a — the viewer eases toward its target', () => {
     let x = 0;
     for (let i = 0; i < 600; i++) {
       x += speed / 60;
-      rig.update(rigInput({ pivot: new THREE.Vector3(x, CAMERA_DEFAULT_PIVOT_Z, 0) }));
+      rig.update(rigInput({ pivot: new Vec3(x, CAMERA_DEFAULT_PIVOT_Z, 0) }));
       rig.commit(rig.soughtPosition);
     }
     // Discrete steady state: gap × blend = speed × dt × (1 − blend) → lag = v·dt·(1 − b) / b.
@@ -151,13 +152,13 @@ describe('CORE.18.b.a.a — the viewer eases toward its target', () => {
     rig.update(rigInput({ up: 0.5 }));
     rig.commit(rig.soughtPosition);
     rig.update(rigInput({ up: 0.5, facing: 1 }));
-    const yaw = new THREE.Euler().setFromQuaternion(rig.soughtQuaternion, 'YXZ').y;
+    const yaw = eulerYXZ(rig.soughtQuaternion).y;
     expect(yaw).toBeCloseTo(0.075, 3);
   });
 
   it('the collision sweep runs from the pivot toward the viewer — behind the player, not ahead', () => {
     const rig = new RetailCameraRig();
-    const pivot = new THREE.Vector3(10, CAMERA_DEFAULT_PIVOT_Z, 20);
+    const pivot = new Vec3(10, CAMERA_DEFAULT_PIVOT_Z, 20);
     rig.update(rigInput({ pivot }));
     const sweep = rig.sweepFrom(pivot);
     // facing 0 looks toward −z, so behind is +z and the boom rises 0.825 m.
@@ -169,9 +170,9 @@ describe('CORE.18.b.a.a — the viewer eases toward its target', () => {
 
   it('after a teleport the viewer starts on the player and eases out', () => {
     const rig = new RetailCameraRig();
-    const feet = new THREE.Vector3(100, 20, 50);
+    const feet = new Vec3(100, 20, 50);
     rig.snapTo(feet, 0);
-    rig.update(rigInput({ pivot: new THREE.Vector3(100, 20 + CAMERA_DEFAULT_PIVOT_Z, 50) }));
+    rig.update(rigInput({ pivot: new Vec3(100, 20 + CAMERA_DEFAULT_PIVOT_Z, 50) }));
     const expected = feet.clone().lerp(rig.targetPosition, 0.075);
     expect(rig.soughtPosition.distanceTo(expected)).toBeLessThan(1e-9);
   });
@@ -179,7 +180,7 @@ describe('CORE.18.b.a.a — the viewer eases toward its target', () => {
 
 describe('CORE.18.b.a.a — CameraController stiffness rules', () => {
   function make(): CameraController {
-    const c = new CameraController(new THREE.PerspectiveCamera());
+    const c = new CameraController();
     for (let i = 0; i < 20; i++) c.frameRate.push(1 / 60);
     return c;
   }
