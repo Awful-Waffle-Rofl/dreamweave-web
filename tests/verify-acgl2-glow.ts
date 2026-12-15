@@ -81,7 +81,7 @@ describe('the consumers: land and mesh declare the Lights block and add the glow
       expect(f, p.name).toContain('uniform Lights {');
       expect(f, p.name).toContain('if (u_lightCount.z > 0) lit += glowLight(v_rel, normalize(v_nrm));');
       expect(f.indexOf('lit += glowLight'), p.name).toBeGreaterThan(f.indexOf('vec3 lit = shadedLight(v_light);'));
-      expect(f.indexOf('lit += glowLight'), p.name).toBeLessThan(f.indexOf('else rgb = retailColor(')); // the CALL in main, not the function definition above it
+      expect(f.indexOf('lit += glowLight'), p.name).toBeLessThan(f.indexOf('else rgb = retailColorCeil(')); // the CALL in main, not the function definition above it
       expect(norm(p.vertex), p.name).toContain('v_rel = rel;');
       expect(norm(p.vertex), p.name).toContain('v_nrm = n;');
     }

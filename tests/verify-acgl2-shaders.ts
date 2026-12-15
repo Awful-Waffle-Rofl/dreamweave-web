@@ -144,7 +144,7 @@ describe('acgl2 colour path is retail\'s gamma-space model', () => {
   it('texel * clamp(light + emissive) with no sRGB round trip, fog mixed in the same space, one decode at the end', () => {
     const path = norm(GLSL_COLOR_PATH);
     const order = [
-      'vec3 c = texel * clamp( light + vec3(emissive), 0.0, 1.0 );',
+      'vec3 c = texel * clamp( light + vec3(emissive), 0.0, emissive > 0.001 ? 1.0 : lightMax );', // E5: a luminous surface keeps retail's 1.0; a lit one may reach the HDR ceiling (1.0 unless the frame says more)
       'if (!additive) c = mix( c, u_fogColor.rgb, vfog.x / vfog.y );',
       'return u_fogParams.z > 0.5 ? c : acSRGBToLinear( c );',
     ];

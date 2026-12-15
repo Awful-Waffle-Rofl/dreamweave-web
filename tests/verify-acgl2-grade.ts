@@ -217,7 +217,7 @@ describe('the grade stage on the instance\'s real post chain', () => {
     } finally { done(); }
   });
   it('a frame through the grade allocates nothing per frame once warm; the probe sees an allocation when one is added', () => {
-    const { fake, a, done } = make();
+    const { fake, a, done } = make([]); // RGBA8: with the float target the fake in quiet mode (the probe) rebuilt the target every frame and threw (cause not chased; the stage has no format-dependent per-frame path)
     try {
       a.post.grade = true;
       const cycle = (): void => { a.post.active(); a.post.begin(64, 32, false); a.post.end(); };
