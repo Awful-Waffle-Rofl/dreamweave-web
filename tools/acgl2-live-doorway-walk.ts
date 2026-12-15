@@ -4,7 +4,7 @@
  * the pair of rows to compare. Written for the owner's doorway flash of 2026-12-14 (walking into a building showed one or two frames of the full interior with no exterior).
  *
  *   bash tools/acgl2-milestone.sh shots-cand -- ...    (ACGL2_MILESTONE_TOOL=tools/acgl2-live-doorway-walk.ts; shots-ref serves the three reference)
- *   --scenario owner-bug-cottage-doorway --label walk --runs-dir runs-acgl2 [--reps 1] [--cycles 8] [--step-ms 900] [--pulses 14] [--walk-in-ms 1800]
+ *   --scenario owner-bug-cottage-doorway --label walk --runs-dir runs-acgl2 [--reps 2] [--cycles 0] [--step-ms 900] [--pulses 14] [--walk-in-ms 1800]
  *
  * Phase A walks continuously (key held) for `reps` round trips and records a row per animation frame; phase B walks in pulses of one short key press and takes a screenshot after each
  * (a static look at every step of the doorway). Output `<runs-dir>/<label>/walk.json` (rows, flashes, transitions, shot list) and `shot-<n>.jpg`. Exit 0, 3 the page did not arrive.
@@ -20,11 +20,17 @@ import { yawOfCompass } from './acgl2-milestone-shots.ts';
 
 export type WalkRow = [number, number, number, number, number, number, number, number, number, number, number];
 
-/** The recorder, one row per animation frame. The reference has no cell frame record (mode -1); its indoor view is `sceneManager.indoorView` (non-null while the viewer's cell draws). */
+/**
+ * The recorder, one row per animation frame. The reference has no cell frame record (mode -1); its indoor view is `sceneManager.indoorView` (non-null while the viewer's cell draws).
+ * Every frame the world canvas is snapshotted (createImageBitmap, a GPU copy; the tick runs after the game's own animation-frame callback, so the drawing buffer holds the frame just
+ * rendered) into a ring of the last 3; when the indoor flag or the viewer cell changes between two frames, the ring and the next 3 frames are kept (at most 6 changes), and TAKE_JS
+ * hands them back as JPEG data URLs tagged with their row index.
+ */
 export const RECORD_JS = `(() => {
   const w = window; if (w.__walkRec) w.__walkRec.stop = true;
-  const rec = { rows: [], stop: false, err: null }; w.__walkRec = rec;
-  const ac = w.__ac, sm = ac.sceneManager, v3 = { x: 0, y: 0, z: 0 };
+  const rec = { rows: [], stop: false, err: null, ring: [], keep: [], post: 0, changes: 0, prev: '' }; w.__walkRec = rec;
+  const ac = w.__ac, sm = ac.sceneManager;
+  const canvas = [...document.querySelectorAll('canvas')].sort((a, b) => b.width * b.height - a.width * a.height)[0];
   const camPos = () => {
     if (sm.cameraRecord && sm.cameraRecord.pos) { const p = sm.cameraRecord.pos; return [p[0], p[1], p[2]]; }
     sm.camera.updateMatrixWorld(); const e = sm.camera.matrixWorld.elements; return [e[12], e[13], e[14]];
@@ -35,8 +41,16 @@ export const RECORD_JS = `(() => {
     try {
       const c = camPos(), s = w.acDebug.collisionState(), iv = indoor();
       const inst = ac.acgl2 && ac.acgl2.debugInstance && ac.acgl2.debugInstance(), cf = inst && inst.cellFrameRecord;
+      const row = rec.rows.length;
       rec.rows.push([+performance.now().toFixed(1), +c[0].toFixed(3), +c[1].toFixed(3), +c[2].toFixed(3), s.cellId >>> 0, +s.x.toFixed(3), +s.z.toFixed(3),
         iv ? 1 : 0, iv ? (iv.viewerCell >>> 0) : 0, cf ? cf.mode : -1, cf ? (cf.landscape ? 1 : 0) : -1]);
+      const key = (iv ? 1 : 0) + ':' + (iv ? iv.viewerCell : 0);
+      if (canvas) {
+        const cap = { row, p: createImageBitmap(canvas) };
+        if (rec.prev !== '' && key !== rec.prev && rec.changes < 6) { rec.changes++; for (const r of rec.ring) rec.keep.push(r); rec.post = 3; }
+        if (rec.post > 0) { rec.keep.push(cap); rec.post--; } else { rec.ring.push(cap); if (rec.ring.length > 3) { const old = rec.ring.shift(); old.p.then((b) => b.close()).catch(() => {}); } }
+      }
+      rec.prev = key;
     } catch (e) { rec.err = String(e); }
     w.requestAnimationFrame(tick);
   };
@@ -44,6 +58,20 @@ export const RECORD_JS = `(() => {
   return true;
 })()`;
 export const TAKE_JS = `(() => { const r = window.__walkRec; const rows = r ? r.rows : []; if (r) r.rows = []; return { rows, err: r && r.err || null }; })()`;
+/** Convert the kept frames to JPEG data URLs (async: the bitmaps resolve first) and clear them. */
+export const TAKE_CAPS_JS = `(async () => {
+  const r = window.__walkRec; if (!r) return [];
+  const keep = r.keep; r.keep = []; r.changes = 0; r.post = 0;
+  const out = [];
+  for (const k of keep) {
+    try {
+      const bmp = await k.p, c = document.createElement('canvas'); c.width = bmp.width; c.height = bmp.height;
+      c.getContext('2d').drawImage(bmp, 0, 0); bmp.close();
+      out.push({ row: k.row, url: c.toDataURL('image/jpeg', 0.7) });
+    } catch (e) { out.push({ row: k.row, err: String(e) }); }
+  }
+  return out;
+})()`;
 
 /** Use the nearest door within 12 m (`acDebug.getObjects` and `acDebug.useObject`, on both builds): a closed door stops the walk at the threshold. Answers what it saw, for the log. */
 export const OPEN_DOOR_JS = `(() => {
@@ -88,7 +116,7 @@ export async function main(argv: string[]): Promise<number> {
   const flag = (n: string, dflt: string): string => { const i = argv.indexOf(`--${n}`); return i >= 0 && argv[i + 1] ? argv[i + 1]! : dflt; };
   const scenarioName = flag('scenario', 'owner-bug-cottage-doorway'), label = flag('label', 'doorway-walk');
   const runsDir = flag('runs-dir', 'runs-acgl2'), settleMs = Number(flag('settle-ms', '12000'));
-  const reps = Number(flag('reps', '1')), cycles = Number(flag('cycles', '8')), stepMs = Number(flag('step-ms', '900')), pulses = Number(flag('pulses', '14')), inMs = Number(flag('walk-in-ms', '1800')), outMs = Number(flag('walk-out-ms', '4500'));
+  const reps = Number(flag('reps', '2')), cycles = Number(flag('cycles', '0')), stepMs = Number(flag('step-ms', '900')), pulses = Number(flag('pulses', '0')), inMs = Number(flag('walk-in-ms', '2200')), outMs = Number(flag('walk-out-ms', '2500'));
   const inYaw = yawOfCompass(Number(flag('in-heading', '315'))), outYaw = yawOfCompass(Number(flag('out-heading', '135')));
   const deps = defaultDeps(log, { argv });
   const scenario = deps.loadScenario(scenarioName);
@@ -113,13 +141,14 @@ export async function main(argv: string[]): Promise<number> {
         await page.evaluate(`window.acDebug.setPlayerYaw(${inYaw})`);
         await page.waitForTimeout(1200);
       };
-      // phase A: walk in to the threshold, then dither across it (a short walk out, a short walk back in) `cycles` times with the door open: every crossing of the doorway is a chance for the
-      // camera's cell to switch, and the recording is per frame
-      const walks: Array<{ rep: number; rows: WalkRow[]; flashes: ReturnType<typeof findFlashes>; transitions: ReturnType<typeof transitions> }> = [];
+      // phase A: walk in through the open door, turn round and walk back out (the door swings shut after a few seconds, so a blocked exit uses it again and retries); every change of the
+      // indoor flag or the viewer cell keeps the frames around it (cap-<rep>-<row>.jpg)
+      const walks: Array<{ rep: number; rows: WalkRow[]; flashes: ReturnType<typeof findFlashes>; transitions: ReturnType<typeof transitions>; caps: Array<{ row: number; file: string }> }> = [];
       for (let rep = 0; rep < reps; rep++) {
         await teleport(page, scenario.teleport, 6000);
         await openAndReturn();
         await take();
+        await page.evaluate(TAKE_CAPS_JS);
         await holdKey(page, 'KeyW', inMs);
         for (let c = 0; c < cycles; c++) {
           await page.evaluate(`window.acDebug.setPlayerYaw(${outYaw})`);
@@ -128,32 +157,51 @@ export async function main(argv: string[]): Promise<number> {
           await holdKey(page, 'KeyW', stepMs);
         }
         await page.evaluate(`window.acDebug.setPlayerYaw(${outYaw})`);
-        await holdKey(page, 'KeyW', outMs);
+        for (let tryN = 0; tryN < 4; tryN++) {
+          await holdKey(page, 'KeyW', outMs);
+          const cell = await page.evaluate('window.acDebug.collisionState().cellId >>> 0') as number;
+          if ((cell & 0xffff) < 0x100) break;
+          log(`[doorway-walk] rep ${rep}: still inside (cell ${cell.toString(16)}) after exit try ${tryN}: using the door again`);
+          await page.evaluate(OPEN_DOOR_JS);
+          await page.waitForTimeout(1800);
+        }
         const rows = await take();
-        const w = { rep, rows, flashes: findFlashes(rows), transitions: transitions(rows) };
+        const caps = (await page.evaluate(TAKE_CAPS_JS)) as Array<{ row: number; url?: string; err?: string }>;
+        const saved: Array<{ row: number; file: string }> = [];
+        for (const k of caps) {
+          if (!k.url) { log(`[doorway-walk] capture of row ${k.row} failed: ${k.err}`); continue; }
+          const file = `cap-${rep}-${String(k.row).padStart(4, '0')}.jpg`;
+          writeFileSync(join(dir, file), Buffer.from(k.url.slice(k.url.indexOf(',') + 1), 'base64'));
+          saved.push({ row: k.row, file });
+        }
+        const w = { rep, rows, flashes: findFlashes(rows), transitions: transitions(rows), caps: saved };
         walks.push(w);
-        log(`[doorway-walk] rep ${rep}: ${rows.length} frames, ${w.transitions.length} state changes, flashes ${JSON.stringify(w.flashes)}`);
+        log(`[doorway-walk] rep ${rep}: ${rows.length} frames, ${w.transitions.length} state changes, flashes ${JSON.stringify(w.flashes)}, captures ${saved.map((x) => x.row).join(',')}`);
         log(`[doorway-walk] rep ${rep} transitions ${JSON.stringify(w.transitions)}`);
       }
-      // phase B: pulses with a screenshot after each
       const shots: Array<{ n: number; phase: string; row: WalkRow | null }> = [];
-      await teleport(page, scenario.teleport, 6000);
-      await openAndReturn();
-      await take();
-      let n = 0;
-      const shot = async (phase: string): Promise<void> => {
-        await page.waitForTimeout(350);
-        const rows = await take();
-        const last = rows.length > 0 ? rows[rows.length - 1]! : null;
-        if (raw) writeFileSync(join(dir, `shot-${String(n).padStart(2, '0')}.jpg`), await raw.screenshot({ type: 'jpeg', quality: 70 }));
-        shots.push({ n, phase, row: last });
-        log(`[doorway-walk] shot ${n} ${phase}: ${last ? `indoor=${last[7]} viewer=${last[8].toString(16)} playerCell=${last[4].toString(16)} mode=${last[9]} landscape=${last[10]} cam=${last[1]},${last[2]},${last[3]}` : 'no row'}`);
-        n++;
-      };
-      await shot('start');
-      for (let i = 0; i < pulses; i++) { await holdKey(page, 'KeyW', 250); await shot(`in-${i}`); }
-      await page.evaluate(`window.acDebug.setPlayerYaw(${outYaw})`);
-      for (let i = 0; i < pulses; i++) { await holdKey(page, 'KeyW', 250); await shot(`out-${i}`); }
+      if (pulses > 0) {
+        // phase B: pulses with a screenshot after each
+
+        await teleport(page, scenario.teleport, 6000);
+        await openAndReturn();
+        await take();
+        let n = 0;
+        const shot = async (phase: string): Promise<void> => {
+          await page.waitForTimeout(350);
+          const rows = await take();
+          const last = rows.length > 0 ? rows[rows.length - 1]! : null;
+          if (raw) writeFileSync(join(dir, `shot-${String(n).padStart(2, '0')}.jpg`), await raw.screenshot({ type: 'jpeg', quality: 70 }));
+          shots.push({ n, phase, row: last });
+          log(`[doorway-walk] shot ${n} ${phase}: ${last ? `indoor=${last[7]} viewer=${last[8].toString(16)} playerCell=${last[4].toString(16)} mode=${last[9]} landscape=${last[10]} cam=${last[1]},${last[2]},${last[3]}` : 'no row'}`);
+          n++;
+        };
+        await shot('start');
+        for (let i = 0; i < pulses; i++) { await holdKey(page, 'KeyW', 250); await shot(`in-${i}`); }
+        await page.evaluate(`window.acDebug.setPlayerYaw(${outYaw})`);
+        for (let i = 0; i < pulses; i++) { await holdKey(page, 'KeyW', 250); await shot(`out-${i}`); }
+
+      }
       writeFileSync(join(dir, 'walk.json'), JSON.stringify({ scenario: scenarioName, walks, shots }) + '\n');
       return 0;
     } finally { await deps.closeOwnPages(); }
