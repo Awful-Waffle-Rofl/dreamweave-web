@@ -16,13 +16,14 @@ import { cameraRecordOf, recordOfCamera } from './_harness/cameraRecordOf.js';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { noteDatMiss, noteDatMissResolved, onDatMissResolved, DAT_ARRIVAL_COALESCE_MS } from '@ac/dat-parser/streaming/DatMiss.js';
 import { ClientConnection, decodeCaptureFrames, type ConnectionEvent, type CreateObjectData } from '@ac/network';
 import { ItemType, ObjectDescriptionFlag, PhysicsState } from '@ac/shared';
 import { PART_FADED, PART_UNDRAWN, RECOMMENDED_DYNAMIC_PARTS, fadeBitsOf, type Acgl2Dats, type FrameStats } from '../packages/acgl2/src/index.ts';
 import { Acgl2FeedHub } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import {
-  ACGL2_DYNAMIC_PARTS, Acgl2ObjectFeed, DRESSES_PER_FRAME, FEED_WHY_NAMES, FeedWhy, type Acgl2ObjectDresser, type FeedAppearance, OBJECT_REFUSED_RETRY_FRAMES, CHARACTER_REFUSED_RETRY_MAX, OBJECT_REFUSED_RETRY_MAX, RETRY_STORM_AFTER, STORM_EVIDENCE_FRAMES, kindOf, recoloured,
+  ACGL2_DYNAMIC_PARTS, Acgl2ObjectFeed, DRESSES_PER_FRAME, FEED_WHY_NAMES, FeedWhy, type Acgl2ObjectDresser, type FeedAppearance, OBJECT_REFUSED_RETRY_FRAMES, CHARACTER_REFUSED_RETRY_MAX, OBJECT_REFUSED_RETRY_MAX, RETRY_STORM_AFTER, STORM_EVIDENCE_FRAMES, MISS_ARRIVAL_WINDOW_FRAMES, kindOf, recoloured,
   type Acgl2ObjectTarget, type FeedFrame, type FeedObject, type FeedPlayer, type ObjectFeedSources,
 } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
 import { HELD_REFRESH_FRAMES, SelfFeedSource, type SelfHeldVisual } from '../packages/renderer/src/dreamweave/acgl2/selfSource.ts';
@@ -112,6 +113,8 @@ class FakeLayer implements Acgl2ObjectTarget {
   readonly attached = new Map<number, { holder: number; location: number; placement: number | undefined }>();
   readonly unfiled = new Set<number>();
   readonly refuseSetups = new Set<number>();
+  /** Setups whose files are on their way (streaming): `create` reads them as "not yet" (counts a dat miss) and refuses. */
+  readonly notYetSetups = new Set<number>();
   readonly refuseAttachSetups = new Set<number>();
   readonly throwPose = new Set<number>();
   throwCreate = false;
@@ -124,6 +127,7 @@ class FakeLayer implements Acgl2ObjectTarget {
   create(init: { setupId: number; objScale?: number; placement?: number; desc?: unknown; physicsState?: number; noDegrade?: boolean; lightTint?: readonly [number, number, number] | null }): number {
     if (this.throwCreate) throw new Error('create fault');
     if (this.refuseSetups.has(init.setupId)) return -1;
+    if (this.notYetSetups.has(init.setupId)) { noteDatMiss(); return -1; } // a streamed read of a file that is not resident yet: null, and the dat's miss epoch moves
     const h = this.next++;
     this.creates++;
     this.live.set(h, { setupId: init.setupId, scale: init.objScale, placement: init.placement, desc: init.desc ?? null });
@@ -222,7 +226,7 @@ interface Rig {
   parts(): TestNode[];
 }
 
-function rig(objs: FeedObject[] = [], cellHeldOverride?: (id: number) => boolean, opts: { dress?: boolean; player?: () => FeedPlayer | null; playerModel?: () => TestNode | null; lightTintOf?: ObjectFeedSources['lightTintOf'] } = {}): Rig {
+function rig(objs: FeedObject[] = [], cellHeldOverride?: (id: number) => boolean, opts: { dress?: boolean; player?: () => FeedPlayer | null; playerModel?: () => TestNode | null; lightTintOf?: ObjectFeedSources['lightTintOf']; onFilesArrived?: ObjectFeedSources['onFilesArrived'] } = {}): Rig {
   const world = new Map<number, FeedObject>();
   for (const o of objs) world.set(o.guid, o);
   const frames = new Map<number, FeedFrame[]>();
@@ -242,6 +246,7 @@ function rig(objs: FeedObject[] = [], cellHeldOverride?: (id: number) => boolean
     appearanceOf: (o) => { const ov = buildAppearanceOverrides(o as never, () => PALETTE); return ov.perPartTextureOverrides || ov.paletteColors ? { perPartTextureOverrides: ov.perPartTextureOverrides, paletteColors: ov.paletteColors } : null; },
     ...(opts.player ? { player: opts.player } : {}),
     ...(opts.lightTintOf ? { lightTintOf: opts.lightTintOf } : {}),
+    ...(opts.onFilesArrived ? { onFilesArrived: opts.onFilesArrived } : {}),
   };
   r.feed = new Acgl2ObjectFeed(sources, (where, err) => { errors.push(`${where}: ${err instanceof Error ? err.message : String(err)}`); });
   r.feed.attach(r.layer, opts.dress === false ? null : r.dresser);
@@ -1105,6 +1110,62 @@ describe('M6: a creature in any per-part state is DRAWN by acgl2 (per-part write
     const g = plain(0x80003fff, 0x02000091, ItemType.Creature, 300); r.world.set(g.guid, g); // the first create the layer takes after the quiet stretch
     r.run(OBJECT_REFUSED_RETRY_FRAMES + 18); // the reset is staggered by guid & 15
     expect(crs.every((c) => r.feed.isDrawn(c.guid))).toBe(true);
+  });
+
+  it('a creature acgl2 refused because its files were not resident YET, held past the long backoff while others create fine, is drawn within 2 frames of its files arriving (the real arrival signal); a Setup refused for good is not asked by the arrival (control)', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    const unsub: Array<() => void> = [];
+    try {
+      const cold = Array.from({ length: 5 }, (_, i) => plain(0x80000f00 + i, 0x020000a1, ItemType.Creature, 10 + i)); // a camp of one Setup whose GfxObjs are still streaming
+      const gone = plain(0x80000f10, 0x020000a2, ItemType.Creature, 30); // control: a Setup the layer refuses with no dat miss (not in the dats)
+      const r = rig([...cold, gone], undefined, { onFilesArrived: (l) => { const u = onDatMissResolved(l); unsub.push(u); return u; } });
+      r.layer.notYetSetups.add(0x020000a1);
+      r.layer.refuseSetups.add(0x020000a2);
+      let creates = 0;
+      const create = r.layer.create.bind(r.layer);
+      r.layer.create = (init) => { if (init.setupId === 0x020000a1) creates++; return create(init); };
+      let n = 0;
+      for (let f = 0; f < 3000; f++) {
+        if (f % 50 === 0) { const g = plain(0x80004000 + n, 0x02000091, ItemType.Creature, 100 + n); r.world.set(g.guid, g); n++; } // the rest of the world keeps creating fine
+        r.run(1);
+      }
+      expect(cold.some((c) => r.feed.isDrawn(c.guid))).toBe(false);
+      expect(creates).toBeLessThan(5 * 3000 / CHARACTER_REFUSED_RETRY_MAX); // the backoff still holds them while the files are away (no per-frame asks)
+      // The files land: the store resolves the miss, the batched signal runs after DAT_ARRIVAL_COALESCE_MS.
+      r.layer.notYetSetups.clear();
+      r.layer.refuseSetups.delete(0x020000a2); // the control's Setup would be taken now too, but nothing asks it before its backoff
+      noteDatMissResolved();
+      vi.advanceTimersByTime(DAT_ARRIVAL_COALESCE_MS + 1);
+      r.run(2);
+      expect(cold.every((c) => r.feed.isDrawn(c.guid))).toBe(true);
+      expect(r.feed.isDrawn(gone.guid)).toBe(false);
+    } finally {
+      for (const u of unsub) u();
+      vi.useRealTimers();
+    }
+  });
+
+  it('the arrival retry is bounded: a record whose files have been "not yet" for over MISS_ARRIVAL_WINDOW_FRAMES is not asked per arrival, only on its backoff; within the window each arrival asks once', () => {
+    const cr = plain(0x80000f20, 0x020000a3, ItemType.Misc, 10); // an item: its backoff runs to OBJECT_REFUSED_RETRY_MAX
+    const r = rig([cr]);
+    r.layer.notYetSetups.add(0x020000a3);
+    let creates = 0;
+    const create = r.layer.create.bind(r.layer);
+    r.layer.create = (init) => { if (init.setupId === 0x020000a3) creates++; return create(init); };
+    r.run(2000); // well into the long wait
+    let before = creates;
+    r.feed.filesArrived(); r.run(1);
+    expect(creates).toBe(before + 1); // within the window: asked at once
+    before = creates;
+    r.run(2); expect(creates).toBe(before); // once per arrival, not every frame after it
+    r.run(MISS_ARRIVAL_WINDOW_FRAMES);
+    before = creates;
+    r.feed.filesArrived(); r.run(1);
+    r.feed.filesArrived(); r.run(1);
+    expect(creates - before).toBeLessThanOrEqual(1); // past the window: only the backoff can ask (at most once in two frames)
+    r.layer.notYetSetups.clear();
+    r.run(OBJECT_REFUSED_RETRY_MAX + 1);
+    expect(r.feed.isDrawn(cr.guid)).toBe(true); // still drawn once its backoff asks
   });
 
   it('a held copy that stays partly dressed for good is not redressed every 120 frames forever either: 5000 frames cost a bounded number of dress calls and the holder is drawn throughout', () => {

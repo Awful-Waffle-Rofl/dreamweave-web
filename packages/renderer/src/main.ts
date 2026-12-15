@@ -23795,6 +23795,8 @@ async function main() {
           appearanceOf: (obj) => serverObjectManager?.appearanceOf(obj) ?? null,
           lightTintOf: lightTintSource(() => serverObjectManager),
           player: selfSource.read,
+          // A create acgl2 refused for a streamed file not resident yet is asked again once files land (the host's build never read its GfxObjs, so no rebuild comes).
+          onFilesArrived: onDatMissResolved,
         }, (where, err) => console.warn(`[acgl2] object feed ${where} failed`, err))),
       },
       // Default-animation statics (A4.3): acgl2 loops the ones it holds; their three.js part meshes (per-object groups the streamer built) skip three's main pass.

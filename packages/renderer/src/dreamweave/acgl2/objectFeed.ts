@@ -3,6 +3,7 @@ import type { ServerObject } from '../../world/ServerObjectManager.js';
 import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import type { LightingLevels } from '../../world/SelectionLighting.js';
 import type { Acgl2ObjectKnobs } from './switch.js';
+import { datMissEpoch, noDatMissSince } from '@ac/dat-parser/streaming/DatMiss.js';
 
 /**
  * The host's server-object feed for acgl2 (M3, A3.3): creatures, NPCs, players, items on the ground and the items they hold are POSED into acgl2's
@@ -67,6 +68,12 @@ export const CHARACTER_REFUSED_RETRY_MAX = 120;
 export const RETRY_STORM_AFTER = 8;
 /** A refusal counts toward RETRY_STORM_AFTER only when some create succeeded within this many frames: a full band refuses everything alike, and says nothing about one Setup. */
 export const STORM_EVIDENCE_FRAMES = 120;
+/**
+ * A create refused because a streamed file it read is not resident YET (the dat's miss epoch moved during the create) is asked again on the first frame after the next
+ * arrival signal (`sources.onFilesArrived`), whatever its backoff says, for this many frames after its first such refusal (about MISS_GIVE_UP_MS of acgl2's loaders at 60 fps).
+ * Past it the backoff alone asks again, so a file that never arrives cannot cost a create per arrival for the rest of the session.
+ */
+export const MISS_ARRIVAL_WINDOW_FRAMES = 7200;
 /** A record's fault counter starts again after this many frames without a fault. */
 export const FAULT_QUIET_FRAMES = 600;
 /** At most this many recoloured objects are dressed per frame (each decodes its palette-indexed textures on first sight); the rest stay on three until a later frame. */
@@ -166,6 +173,11 @@ export interface ObjectFeedSources {
   player?(): FeedPlayer | null;
   /** The colour a white Setup light of this object takes (DreamWeave's spell projectile glow), or null for the dat's. Called once per create. Absent: the dat colours. */
   lightTintOf?(obj: FeedObject): readonly [number, number, number] | null;
+  /**
+   * The streamed dat's arrival signal (`onDatMissResolved`: files some read missed are resident now, batched), subscribed once by the constructor. A create refused for a file
+   * that was not resident yet is asked again on the next frame after it (see MISS_ARRIVAL_WINDOW_FRAMES), not at the end of its backoff. Absent: the backoff alone asks again.
+   */
+  onFilesArrived?(listener: () => void): unknown;
 }
 
 /** The local player as the host gives it to the feed (see ObjectFeedSources.player). */
@@ -318,6 +330,10 @@ class ObjRec extends PartCache {
   retryDelay = OBJECT_REFUSED_RETRY_FRAMES;
   /** The Setup the last refused create asked for (-1: none yet): what the quiet-stretch reset looks at. */
   wantSetup = -1;
+  /** The feed's arrival count when the last create was refused for a file not resident yet (-1: the last refusal was not such a miss): a later arrival asks again at once. */
+  missAt = -1;
+  /** The frame of the first of the consecutive "not yet" refusals (-1: none): the arrival retry stops MISS_ARRIVAL_WINDOW_FRAMES after it. */
+  missSince = -1;
   readonly held: HeldRec[] = [];
   /** Faults of this record (the layer threw on a later call): a record that keeps faulting escalates to the long wait, and the count starts again after FAULT_QUIET_FRAMES quiet frames. */
   faultN = 0;
@@ -391,6 +407,8 @@ export class Acgl2ObjectFeed {
   private player: FeedPlayer | null = null;
   private frame = 0;
   private gen = 0;
+  /** Arrival signals seen (`filesArrived`): a record refused for a missing file at an older count is asked again. */
+  private arrivals = 0;
   private knobs: Acgl2ObjectKnobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true };
   private dresser: Acgl2ObjectDresser | null = null;
   /** How many records were drawn this frame (posed and filed). */
@@ -425,7 +443,16 @@ export class Acgl2ObjectFeed {
   private copiesNow = 0;
   private copiesRefusedNow = 0;
 
-  constructor(private readonly sources: ObjectFeedSources, private readonly onError: (where: string, err: unknown) => void = () => {}) {}
+  constructor(private readonly sources: ObjectFeedSources, private readonly onError: (where: string, err: unknown) => void = () => {}) {
+    sources.onFilesArrived?.(() => this.filesArrived());
+  }
+
+  /**
+   * Streamed files some read missed are resident now (the host's `onDatMissResolved`; `sources.onFilesArrived` calls this). Every record whose create was refused for a file
+   * that was not resident yet is asked again on its next visit, its backoff reset: three rebuilt such an object on arrival (`rebuildMesh`), and acgl2's create reads files
+   * (GfxObjs, degrades, surfaces) that the host's own build never read, so no host rebuild is scheduled for them.
+   */
+  filesArrived(): void { this.arrivals++; }
 
   /** Start feeding `target`. A second attach replaces the first; the next `update` creates every object the host has then. */
   attach(target: Acgl2ObjectTarget, dresser: Acgl2ObjectDresser | null = null): void {
@@ -623,6 +650,7 @@ export class Acgl2ObjectFeed {
       if (self) { rec.self = true; rec.selfGuid = guid; this.selfRec = rec; } else this.recs.set(guid, rec);
     }
     if (rec.h < 0) {
+      if (rec.missAt >= 0 && rec.missAt !== this.arrivals) this.arrived(rec);
       if (this.frame < rec.retryAt) { this.refusedNow++; this.decline(FeedWhy.Backoff, guid); return; }
       if (this.dressesNow >= this.dressCap() && recoloured(obj) && !(self || kind !== 'item')) { this.refusedNow++; this.decline(FeedWhy.DressCap, guid); return; } // an item: later frames (the cap is per frame, not a backoff); a character is created undressed instead
       if (!this.build(t, rec, obj, kind, rc)) { this.refusedNow++; this.decline(FeedWhy.CreateRefused, guid); return; }
@@ -685,6 +713,7 @@ export class Acgl2ObjectFeed {
     if (!rec) { rec = new ObjRec(); rec.gen = this.gen; this.recs.set(guid, rec); }
     rec.gen = this.gen;
     if (rec.h < 0) {
+      if (rec.missAt >= 0 && rec.missAt !== this.arrivals) this.arrived(rec);
       if (this.frame < rec.retryAt) { this.refusedNow++; return true; }
       if (this.dressesNow >= this.dressCap() && recoloured(obj) && kind === 'item') { this.refusedNow++; return true; }
       if (!this.build(t, rec, obj, kind, rc)) { this.refusedNow++; return true; }
@@ -832,25 +861,26 @@ export class Acgl2ObjectFeed {
   private build(t: Acgl2ObjectTarget, rec: ObjRec, obj: FeedObject, kind: ObjectKind, rc: ObjectRecord): boolean {
     let h = -1;
     this.creates++;
+    const missEpoch = datMissEpoch();
     try {
       h = t.create({ setupId: obj.setupId, objScale: rc.objScale, placement: obj.placement, desc: obj, physicsState: stateOf(obj), noDegrade: rc.noDegrade, lightTint: this.sources.lightTintOf ? this.sources.lightTintOf(obj) : null });
     } catch (err) { this.faults++; this.onError('create', err); }
     const character = rec.self || kind !== 'item';
-    if (h < 0) { this.refuse(rec, character, obj.setupId); return false; }
+    if (h < 0) { this.refuse(rec, character, obj.setupId, !noDatMissSince(missEpoch)); return false; }
     this.createTaken(obj.setupId);
     // A character over the dress cap is created UNDRESSED and drawn (zero missing characters); the redress below dresses it on a later frame, under the cap.
     const deferDress = character && recoloured(obj) && this.canDress(this.knobs) && this.dressesNow >= this.dressCap();
     let dressed = deferDress ? DRESS_PARTIAL : this.dress(t, h, obj);
     if (character && dressed === DRESS_FAILED) dressed = DRESS_PARTIAL; // a refused dress (or a thrown one) leaves the model in its own colours: drawn, and dressed again on the backoff
     // A character is drawn partly dressed rather than absent (zero missing creatures and players, in every frame): the surfaces the layer refused show the model's own, and it is dressed again below.
-    if (dressed !== DRESS_FULL && !character) { this.removeFrom(t, h); this.refuse(rec, character, obj.setupId); return false; }
+    if (dressed !== DRESS_FULL && !character) { this.removeFrom(t, h); this.refuse(rec, character, obj.setupId, !noDatMissSince(missEpoch)); return false; }
     rec.partial = dressed === DRESS_PARTIAL; rec.redressAt = this.frame + (deferDress ? 0 : OBJECT_REFUSED_RETRY_FRAMES); rec.redressDelay = OBJECT_REFUSED_RETRY_FRAMES; rec.redressFails = 0;
     this.guidOfHandle.set(h, obj.guid);
     rec.character = rec.self || kind !== 'item';
     this.markCharacter(t, h, rec.character);
     rec.physicsState = stateOf(obj); rec.h = h; rec.kind = kind; rec.record = rc; rec.epoch = rc.epoch; rec.scale = scaleOf(rc.objScale); rec.cellVer = -1; rec.placement = obj.placement; rec.setupId = obj.setupId;
     rec.basePalette = obj.basePalette; rec.subPalettes = obj.subPalettes; rec.textureChanges = obj.textureChanges; rec.animPartChanges = obj.animPartChanges;
-    rec.retryDelay = OBJECT_REFUSED_RETRY_FRAMES;
+    rec.retryDelay = OBJECT_REFUSED_RETRY_FRAMES; rec.missAt = -1; rec.missSince = -1;
     rec.mat.lit = null; rec.mat.t = 0; rec.mat.qp = -1; rec.mat.qv = -1; rec.mat.pm = null; // a new layer object starts from the defaults
     return true;
   }
@@ -861,7 +891,8 @@ export class Acgl2ObjectFeed {
    * only when another create succeeded within STORM_EVIDENCE_FRAMES (a full band refuses everything, so a whole crowd on one Setup would otherwise be slowed by one
    * bad second). `setupId` -1 is a fault: the record's own fault count escalates it instead.
    */
-  private refuse(rec: ObjRec, character: boolean, setupId: number): void {
+  private refuse(rec: ObjRec, character: boolean, setupId: number, notYet = false): void {
+    if (notYet) { rec.missAt = this.arrivals; if (rec.missSince < 0) rec.missSince = this.frame; } else { rec.missAt = -1; rec.missSince = -1; }
     let n = 0;
     if (setupId >= 0) {
       n = this.setupRefusals.get(setupId) ?? 0;
@@ -877,6 +908,14 @@ export class Acgl2ObjectFeed {
     }
     rec.retryAt = this.frame + rec.retryDelay;
     rec.retryDelay = nextRetryDelay(rec.retryDelay, character, n);
+  }
+
+  /** An arrival signal came after the record's "not yet" refusal: asked again this visit, from the short wait, while within MISS_ARRIVAL_WINDOW_FRAMES of the first one. */
+  private arrived(rec: ObjRec): void {
+    rec.missAt = -1;
+    if (this.frame - rec.missSince > MISS_ARRIVAL_WINDOW_FRAMES) return;
+    rec.retryAt = this.frame;
+    rec.retryDelay = OBJECT_REFUSED_RETRY_FRAMES;
   }
 
   /** Whether a create of a Setup OTHER than `setupId` was taken within STORM_EVIDENCE_FRAMES (the Setup's own creates say nothing: 5 of 20 players taken and the band full is not evidence against the other 15). */
