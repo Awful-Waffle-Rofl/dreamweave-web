@@ -1,0 +1,69 @@
+/**
+ * VISUAL.lifestone-crystal-opacity - retail back-face culls every object
+ * polygon except SidesType 1 (CullMode.None):
+ *  - D3DPolyRender::RenderMeshSubset @ 0059ca10 sets CULLMODE_CW unless
+ *    override_cull_state (never written in the EoL client);
+ *  - the mesh build (decomp ≈ :400477 / :400720) gives a SidesType 1 polygon
+ *    a second, reversed copy with negated normals (copyVert sign -1) - what
+ *    THREE.DoubleSide's back-face lighting does; SidesType 2's negative batch
+ *    keeps the front winding.
+ * We drew every object face double-sided, so the lifestone crystal
+ * (GfxObj 0x01000CFA: 58 SidesType-0 polygons on translucency-0.25 surface
+ * 0x080011DE) stacked its back faces behind its front ones and read nearly
+ * opaque where retail's shows the town through it (retail-ab yaraq).
+ */
+import { describe, it, expect } from 'vitest';
+import { PlainMesh, FrontSide, planeGeometry } from './_harness/plainScene.js';
+import { buildGfxObjGeometry } from '../packages/renderer/src/models/GfxObjMesh.js';
+import { ModelRenderer } from '../packages/renderer/src/models/ModelRenderer.js';
+import { MaterialFactory } from '@ac/renderer/models/MaterialFactory.js';
+import { Surface } from '@ac/dat-parser/file-types/Surface.js';
+import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
+import { loadCollisionMeshes } from './_harness/worldGeomBoomScene.js';
+
+function quadGfxObj(sides: number[]): never {
+  const vertices = new Map<number, unknown>();
+  const corners = [[0, 0], [1, 0], [1, 1], [0, 1]];
+  corners.forEach(([x, y], i) => vertices.set(i, { origin: { x, y, z: 0 }, normal: { x: 0, y: 0, z: 1 }, uvs: [{ u: x, v: y }] }));
+  return {
+    surfaces: [0x08000001],
+    vertexArray: { vertices },
+    polygons: sides.map((sidesType) => ({ vertexIndices: [0, 1, 2, 3], posUVIndices: [0, 0, 0, 0], negUVIndices: [], posSurface: 0, negSurface: 0, sidesType, stippling: 0 })),
+    physicsPolygons: new Map(),
+  } as never;
+}
+
+function factory(): MaterialFactory {
+  const tex = { image: { width: 1, height: 1 }, needsUpdate: true } as unknown as object;
+  const tm = { getTexture: () => tex, getTextureWithPalette: () => tex } as unknown as ConstructorParameters<typeof MaterialFactory>[1];
+  const db = { getFileData: () => null } as unknown as ConstructorParameters<typeof MaterialFactory>[0];
+  const f = new MaterialFactory(db, tm);
+  const s = new Surface();
+  s.type = 0x12; s.origTextureId = 0x05002b92; s.translucency = 0.25; s.luminosity = 0.75; s.diffuse = 1;
+  // @ts-expect-error reach the private loader with a synthetic surface
+  f.loadSurface = () => s;
+  return f;
+}
+
+describe('per-polygon sidedness', () => {
+  it('geometry tags each triangle double-sided only for SidesType 1', () => {
+    const g = buildGfxObjGeometry(quadGfxObj([0, 1, 2]));
+    // three quads → six fan triangles, plus the SidesType 2 quad's negative
+    // copy (ConstructMesh @ 0059dfa0: same winding, culled like the front)
+    expect(g.doubleSided).toEqual([false, false, true, true, false, false, false, false]);
+  });
+
+
+
+  it('outdoor collision rays still hit both faces without writing DoubleSide into the shared materials', () => {
+    const wall = new PlainMesh(planeGeometry(4, 4), FrontSide); // faces +Z
+    const dc = new DungeonCollision();
+    loadCollisionMeshes(dc, [wall]);
+    expect(wall.material.side).toBe(FrontSide);
+    // the part is double sided: a boom from behind the wall (-Z side, going +Z) meets its back face, 2 m out, so the camera stops 0.3 m short
+    expect(dc.collisionParts.all()).toHaveLength(1);
+    expect(dc.collisionParts.all()[0].side).toBe(2);
+    expect(dc.getCameraDistance({ x: 0.5, y: 1.2, z: -2 }, 0, 5, 5, 0, 0, 0.5)).toBeCloseTo(1.7, 9);
+    expect(wall.material.side).toBe(FrontSide);
+  });
+});
