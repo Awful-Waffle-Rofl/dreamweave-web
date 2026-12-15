@@ -712,7 +712,7 @@ State of acgl2's `beginFrame` (measured, origin/acgl2 5424a01f): 0 B/frame (prob
   checks need a browser, so they run on the main PC, not through the sim queue.
 - The world on a real context (SwiftShader), with a per-cell and per-quadrant terrain pixel check against a CPU composite of the same layers (diff image written; the quadrants make a wrong alpha-map rotation fail): `npx tsx tools/acgl2-world-smoke.ts`.
 - The same view with culling on and off (the pipelines' `cullBack` cleared): a model wound the right way draws nearly the same either way, one wound inside out does not (ground 0.0135 vs 0.2499 of pixels differing); the smoke fails past 0.05 / 0.01. Reverting the `ModelLib.addMesh` swap makes it FAIL.
-- What three.js generates for the colour output and fog: `npx tsx tools/acgl2-capture-three-programs.ts`.
+- What three.js generated for the colour output and fog: the capture tool retired with three (C14z materials); the structure is pinned in `tests/verify-acgl2-shaders.ts`.
 
 ## Colour and fog: retail, not three.js
 
@@ -725,7 +725,7 @@ linear takes the finished colour decoded once at the end (`Frame.fogParams.z = 0
 Fog is retail's `FOGVERTEXMODE=LINEAR`: the VERTEX stage computes `(depth - near) / (far - near)` clamped, the fragment stage mixes
 it. D3D interpolates that factor in screen space; the varying carries `vec2(f * w, w)` so the divide in the fragment stage recovers
 the screen-space value exactly (GLSL ES 3.00 has no `noperspective`). three.js does something else (an sRGB round trip and a
-per-fragment smoothstep): `tools/acgl2-capture-three-programs.ts` prints it, and `shaders/common.ts` says why acgl2 differs.
+per-fragment smoothstep): `shaders/common.ts` says why acgl2 differs (the capture tool that printed it retired with three).
 
 Depth: retail's Z compare is LESS (`zfuncVal`, SetSurface `0059c4d0`), so the standard pipelines use LESS. The portal punch is the exception
 (`D3DPolyRender::DrawPortalPolyInternal @ 0059bc90`): DEPTHTEST_ALWAYS with depth write on and every vertex at z = 0.99999899 (the far plane),

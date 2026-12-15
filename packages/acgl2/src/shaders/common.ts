@@ -10,7 +10,7 @@
  * and HalfFloat forms). Only a target three.js treats as LINEAR takes the finished colour decoded to linear ONCE at the end (z = 0). Sun, ambient and fog colours
  * in the Frame block are therefore retail's raw gamma-space values, not three's converted uniforms.
  *
- * What three.js does instead (kept for reference, NOT used): `tools/acgl2-capture-three-programs.ts` prints it. With sRGB output
+ * What three.js does instead (for reference, NOT used; the capture tool retired with three). With sRGB output
  * its retail-lit Lambert fragment decodes an SRGB8_ALPHA8 sample to linear, re-encodes it (`sRGBTransferOETF`), multiplies by the
  * vertex light, decodes again (`acSRGBToLinear`), then encodes for the output, and mixes its fog per FRAGMENT with
  * `smoothstep(near, far, vFogDepth)` after that encode. That round trip is three-specific and is why acgl2 does not copy it.
