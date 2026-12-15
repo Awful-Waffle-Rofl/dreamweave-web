@@ -18,7 +18,7 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { existsSync } from 'node:fs';
 import { acFrameMatrix, mul4Into, type AcFrameVec3 } from '@ac/world-geom/acFrame.js';
-import { heldItemMatrix, heldItemMatrixInto, heldItemPartMatrixInto, type HeldHoldFrame, type HeldPartFrame } from '@ac/world-geom/heldItem.js';
+import { heldItemMatrix, heldItemMatrixInto, heldItemMatrixFromInto, heldItemPartMatrixInto, type HeldHoldFrame, type HeldPartFrame } from '@ac/world-geom/heldItem.js';
 import { getPartPlacements, PLACEMENT_RESTING } from '@ac/world-geom/SetupModelGroup.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { SetupModel } from '../packages/dat-parser/src/file-types/SetupModel.js';
@@ -125,6 +125,19 @@ describe('heldItemMatrix equals the frozen three.js matrixWorld of an attached h
       n++;
     }
     expect(n).toBe(4 * 2 * 3 * 2);
+  });
+
+  it('heldItemMatrixFromInto (the scale read from the item) is heldItemMatrixInto bit for bit, with and without a chain scale', () => {
+    let n = 0;
+    for (const root of ROOTS) for (const ps of PART_SCALES) for (const h of HOLDS) for (const sc of [1, 1.1, 0.35, 2.5]) for (const withChain of [true, false]) {
+      const partW = mul4Into(new Float64Array(16), rootMatrix(root), frameMatrix(HOLDER_PART3.frame, ps.scale));
+      const chain = withChain ? chainOf(root, ps.scale) : null;
+      const want = heldItemMatrixInto(new Float64Array(16), partW, h.frame, sc, chain);
+      const got = heldItemMatrixFromInto(new Float64Array(16), partW, h.frame, { scale: sc }, chain);
+      expect(Array.from(got).map(String)).toEqual(Array.from(want).map(String));
+      n++;
+    }
+    expect(n).toBeGreaterThan(100);
   });
 
   it('out may be the holder part matrix itself', () => {

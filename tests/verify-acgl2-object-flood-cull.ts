@@ -6,13 +6,13 @@
  * `_culledByCell`, never `visible`, so the cull moved to those: `ServerObjectManager.applyFloodCull`, run once per frame after the camera is final.
  *
  * What is pinned is what the consumer receives: the record the feed reads, and the feed's own verdict (filed in acgl2's layer or not) for plain-object roots, no three.
- * The exemptions the three era kept are pinned too: the player's own cell, a root holding a light, a root already hidden, a root not parented to the scene (a held item).
+ * The exemptions the three era kept are pinned too: the player's own cell, a root already hidden, a root not parented to the scene (a held item). An object that carries Setup lights is NOT exempt
+ * (C1b-3f-4): it is culled like any other, and the object feed keeps its lights in the cell undrawn (`keepLit`), pinned below.
  */
 import { describe, expect, it } from 'vitest';
-import { ItemType } from '@ac/shared';
+import { ItemType, PhysicsState } from '@ac/shared';
 import { Acgl2ObjectFeed, type Acgl2ObjectTarget, type FeedObject, type ObjectFeedSources } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
 import type { Acgl2ObjectKnobs } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
-import { OBJECT_LIGHT_CARRIER } from '../packages/renderer/src/effects/ObjectLights.ts';
 import { CellFloodFrame, cullObjectsByFlood, objectFloodCell, playerCellForFlood } from '../packages/renderer/src/dreamweave/perf/dungeonCellFlood.ts';
 import type { CellCamera } from '@ac/world-geom/records/cellVisibility.js';
 import { addObject, makeSom, newFrame } from './_harness/floodCullFixture.ts';
@@ -59,11 +59,23 @@ describe('ServerObjectManager.applyFloodCull: what the record holds after the fr
     expect(objectFloodCell(B, cellId(B))).toBe(0);
   });
 
-  it('a root that holds a light stays drawn in an unreached cell (its carrier is the three era\'s light keep)', () => {
+  it('an object whose Setup has lights and LightingOn is culled in an unreached cell like any other (no light exemption: the feed keeps its lights, `keepLit`)', () => {
     const r = rig();
-    (r.inB.mesh as unknown as Record<symbol, unknown>)[OBJECT_LIGHT_CARRIER] = {};
+    const lit = (o: { physicsState: number; setupHasLights?: boolean }, state: number, has: boolean): void => { o.physicsState = state; o.setupHasLights = has; };
+    lit(r.inB, PhysicsState.LightingOn | PhysicsState.Static, true);
+    lit(r.inC, PhysicsState.Static, true);
     r.som.applyFloodCull(new Set([A]), 0);
-    expect(drawn(r.inB, r.inC)).toEqual([true, false]);
+    expect(drawn(r.inB, r.inC)).toEqual([false, false]);
+    expect([r.inB, r.inC].map((o) => o._culledByCell === true)).toEqual([true, true]);
+  });
+
+  it('the PVS pass (updateInteriorVisibility) culls a lit object in a cell that is not drawn like any other', () => {
+    const r = rig();
+    r.inB.physicsState = PhysicsState.LightingOn | PhysicsState.Static; r.inB.setupHasLights = true;
+    r.inC.physicsState = PhysicsState.Static; r.inC.setupHasLights = true;
+    r.som.updateInteriorVisibility((cell) => (cell & 0xffff) === A);
+    expect([r.inA, r.inB, r.inC].map((o) => o._culledByCell === true)).toEqual([false, true, true]);
+    expect(drawn(r.inA, r.inB, r.inC)).toEqual([true, false, false]);
   });
 
   it('a root that is already hidden, or hangs under something other than the scene (a held item), is left alone', () => {
@@ -91,13 +103,17 @@ describe('ServerObjectManager.applyFloodCull: what the record holds after the fr
 class Layer implements Acgl2ObjectTarget {
   next = 1;
   readonly posed = new Set<number>();
+  /** Undrawn objects (`setDrawn(h, false)`) and the cells each was last posed into: filed for their lights only. */
+  readonly undrawn = new Set<number>();
+  readonly cells = new Map<number, number[]>();
   create(): number { return this.next++; }
-  setPose(h: number): boolean { this.posed.add(h); return true; }
+  setPose(h: number, _e?: unknown, _f?: unknown, cells?: ArrayLike<number> | null, n?: number): boolean { this.posed.add(h); this.cells.set(h, cells ? Array.from(cells).slice(0, n ?? cells.length) : []); return true; }
+  setDrawn(h: number, drawn: boolean): boolean { if (drawn) this.undrawn.delete(h); else this.undrawn.add(h); return true; }
   attach(): boolean { return true; }
   detach(): boolean { return false; }
   hide(h: number): boolean { this.posed.delete(h); return true; }
   remove(h: number): boolean { this.posed.delete(h); return true; }
-  isFiled(h: number): boolean { return this.posed.has(h); }
+  isFiled(h: number): boolean { return this.posed.has(h) && !this.undrawn.has(h); }
   setScale(): boolean { return true; }
   setPhysicsState(): boolean { return true; }
   setTranslucency(): boolean { return true; }
@@ -139,6 +155,46 @@ describe('the object feed files exactly the objects the cull leaves drawn', () =
     som.applyFloodCull(new Set([A, B]), 0);
     feed.update(++frame, KNOBS);
     expect(filed()).toEqual([11, 12, 13]); // drawn again once its cell is reached
+  });
+});
+
+describe('a lit object in a culled cell: not drawn, still lit (the feed\'s keepLit)', () => {
+  it('the flood cull leaves a lamp in an unreached cell undrawn but posed in its cell (its lights stay, as in retail); an unlit object there is not in acgl2 at all; the cell reached again draws the lamp', () => {
+    const { som, scene } = makeSom();
+    const lamp = addObject(som, scene, 31, cellId(B));
+    const plain = addObject(som, scene, 32, cellId(B));
+    for (const o of [lamp, plain]) {
+      (o as { setupId: number }).setupId = 0x02000001;
+      (o as { itemType: number }).itemType = ItemType.Misc;
+      (o.mesh as unknown as { name: string; children: unknown[] }).name = `server_${o.guid.toString(16)}`;
+      (o.mesh as unknown as { children: unknown[] }).children = [];
+    }
+    (lamp as { physicsState: number }).physicsState = PhysicsState.LightingOn | PhysicsState.Static;
+    (lamp as { setupHasLights?: boolean }).setupHasLights = true;
+    (plain as { physicsState: number }).physicsState = PhysicsState.Static;
+    (plain as { setupHasLights?: boolean }).setupHasLights = true; // lights in the Setup, lamp off
+    const sources: ObjectFeedSources = { objects: () => som.getAllObjects() as unknown as ReadonlyMap<number, FeedObject>, frames: () => null };
+    const feed = new Acgl2ObjectFeed(sources);
+    const layer = new Layer();
+    feed.attach(layer);
+    let frame = 0;
+    const step = (cells: ReadonlySet<number>): void => { newFrame(som); som.updateInteriorVisibility(() => true); som.applyFloodCull(cells, 0); feed.update(++frame, KNOBS); };
+
+    step(new Set([A, B]));
+    expect([lamp, plain].map((o) => layer.isFiled(feed.handleOf(o.guid)))).toEqual([true, true]); // control: reached, both drawn
+
+    step(new Set([A]));
+    const h = feed.handleOf(lamp.guid);
+    expect(lamp.record!.drawn).toBe(false);
+    expect(layer.isFiled(h)).toBe(false); // not drawn
+    expect(layer.undrawn.has(h)).toBe(true);
+    expect(layer.posed.has(h)).toBe(true); // posed into its cell: its lights are in the pool
+    expect(layer.cells.get(h)).toEqual([cellId(B) | 0]);
+    expect(layer.isFiled(feed.handleOf(plain.guid))).toBe(false); // an unlit object in the same cell is not drawn and has no lights to keep
+
+    step(new Set([A, B]));
+    expect(layer.isFiled(h)).toBe(true);
+    expect(layer.undrawn.has(h)).toBe(false);
   });
 });
 
