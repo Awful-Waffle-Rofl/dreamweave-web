@@ -195,7 +195,7 @@ describe('gl call census: bucket attribution', () => {
     const r = await w.run(2);
     expect(r.attribution.rootCount).toBe(0); // no object manager: no roots (the local player has no three mesh since C1b-3e-3, so it is no root either)
     // Only the batch mesh (its own tag) is recognised; the stand-in object root and the npc's parts are not attributed.
-    expect(r.attribution.rbdCalls).toEqual({ objects: 1 * 2, frame: 4 * 2, shadow: 0 });
+    expect(r.attribution.rbdCalls).toEqual({ objects: 1 * 2, frame: 5 * 2, shadow: 0 }); // the player stand-in draw moved from the objects bucket to the frame bucket (it is no root)
     expect(r.series.drawsObjects).toEqual([1, 1]);
   });
 
