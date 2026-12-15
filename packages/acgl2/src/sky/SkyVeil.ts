@@ -22,7 +22,10 @@ export interface SkyVeilHost {
   readonly ubos: { bind(): void } | null;
 }
 
-interface Prog { handle: WebGLProgram; rot: WebGLUniformLocation | null; opacity: WebGLUniformLocation | null; pix: WebGLUniformLocation | null; pipe: import('../draw/Executor.js').ExecPipeline }
+interface Prog { handle: WebGLProgram; rot: WebGLUniformLocation | null; opacity: WebGLUniformLocation | null; pix: WebGLUniformLocation | null; pipe: import('../draw/Executor.js').ExecPipeline; /** `pipe` with CW as the front face: what a sky probe's cube face draws with (the cube convention reverses the winding). */ pipeCw: import('../draw/Executor.js').ExecPipeline }
+
+/** What a sky probe's cube-face draw changes about the Veil's: the cube-convention winding, and the stars (`pixelRatio` the splat scale of the face's texels; 0 = no stars). */
+export interface SkyVeilProbeDraw { readonly starPixelRatio: number }
 
 export class SkyVeil {
   /** The host's word for this frame: true = `SkyPass` draws the Veil in place of the star dome object. */
@@ -50,11 +53,15 @@ export class SkyVeil {
   private starVboGl: WebGLBuffer | null = null;
   private readonly rot = new Float32Array(9);
   private readonly pix = new Float32Array(2);
+  private readonly probePix = new Float32Array(2);
   private opacity = 1;
   private sphereProg: Prog | null = null;
   private starProg: Prog | null = null;
   uploads = 0;
   drawnStars = 0;
+
+  /** The pixel ratio the host last gave `setState` (the star splat scale of the frame's own target). */
+  get pixelRatio(): number { return this.pix[0]; }
 
   /** Whether everything the draw needs is held. */
   get hasData(): boolean { return this.faces !== null && this.spherePos !== null && this.starBuf !== null; }
@@ -112,7 +119,7 @@ export class SkyVeil {
     const pipe = name === 'veil'
       ? { ...base, blend: { src: gl.SRC_ALPHA, dst: gl.ONE_MINUS_SRC_ALPHA }, cullBack: true }
       : { ...base, blend: { src: gl.ONE, dst: gl.ONE }, cullBack: false };
-    return { handle: p.handle, rot: gl.getUniformLocation(p.handle, 'u_veilRot'), opacity: gl.getUniformLocation(p.handle, 'u_veilOpacity'), pix: gl.getUniformLocation(p.handle, 'u_veilPix'), pipe };
+    return { handle: p.handle, rot: gl.getUniformLocation(p.handle, 'u_veilRot'), opacity: gl.getUniformLocation(p.handle, 'u_veilOpacity'), pix: gl.getUniformLocation(p.handle, 'u_veilPix'), pipe, pipeCw: { ...pipe, frontCw: true } };
   }
 
   private upload(host: SkyVeilHost): void {
@@ -153,9 +160,10 @@ export class SkyVeil {
   /**
    * Draw the sphere, then the stars (inside the sky pass, at the dome's place). Returns the draw calls issued (0 when something is missing). The caller re-applies its own program
    * and vertex array afterwards (this leaves the pipeline of the last program it drew).
+   * `probe` (a sky probe's cube face, `SkyProbe.ts`): the sphere draws with CW as the front face, the stars with `probe.starPixelRatio` (none at 0), and `drawnStars` is left alone (it reports the frame's).
    */
-  draw(host: SkyVeilHost): number {
-    this.drawnStars = 0;
+  draw(host: SkyVeilHost, probe?: SkyVeilProbeDraw): number {
+    if (!probe) this.drawnStars = 0;
     if (!this.active || !this.hasData) return 0;
     const gl = host.gl, cache = host.cache;
     this.sphereProg = this.program(host, 'veil', this.sphereProg);
@@ -167,21 +175,22 @@ export class SkyVeil {
     cache.bindTextureCube(TEX_UNIT_SKY_VEIL, this.cube);
     let draws = 0;
     const sp = this.sphereProg;
-    host.executor.applyPipeline(sp.pipe);
+    host.executor.applyPipeline(probe ? sp.pipeCw : sp.pipe);
     gl.uniformMatrix3fv(sp.rot, false, this.rot);
     gl.uniform1f(sp.opacity, this.opacity);
     cache.bindVertexArray(this.sphereVao);
     cache.drawElements(gl.TRIANGLES, this.sphereIdx.length, gl.UNSIGNED_INT, 0);
     draws++;
+    if (probe && !(probe.starPixelRatio > 0)) return draws; // the face draws no stars (a star splat is sized in the frame's device pixels: in a small face it saturates the horizon)
     const st = this.starProg;
     host.executor.applyPipeline(st.pipe);
     gl.uniformMatrix3fv(st.rot, false, this.rot);
     gl.uniform1f(st.opacity, this.opacity);
-    gl.uniform2fv(st.pix, this.pix);
+    if (probe) { const pp = this.probePix; pp[0] = probe.starPixelRatio; pp[1] = this.pix[1]; gl.uniform2fv(st.pix, pp); } else gl.uniform2fv(st.pix, this.pix);
     cache.bindVertexArray(this.starVao);
     gl.drawArrays(gl.POINTS, 0, this.starCount);
     cache.note(6);
-    this.drawnStars = this.starCount;
+    if (!probe) this.drawnStars = this.starCount;
     draws++;
     return draws;
   }

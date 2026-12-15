@@ -36,6 +36,7 @@ import { MarkerPass } from './world/Markers.js';
 import { PostChain } from './post/PostChain.js';
 import { SkyPass, type SkyFrameInput } from './sky/SkyPass.js';
 import { SkyGradient } from './sky/SkyGradient.js';
+import { SkyProbe, type SkyProbeOptions } from './sky/SkyProbe.js';
 import { CellLib } from './world/CellLib.js';
 import { CellLoader, type CellLoaderStats, type CellStabs } from './world/CellLoader.js';
 import { CellBakeCache, StaticLightPool, SEALED_CELL_AMBIENT, MAX_STATIC_LIGHTS, type CellBakeResult } from './world/CellBake.js';
@@ -94,6 +95,10 @@ export * from './particles/Particles.js';
 export { SkyPass, type SkyFrameInput, type SkyStats } from './sky/SkyPass.js';
 export { SkyGradient, GRADIENT_IDLE_FREE_FRAMES } from './sky/SkyGradient.js';
 export { SkyVeil } from './sky/SkyVeil.js';
+export {
+  SkyProbe, SkyProbeSchedule, SKY_PROBE_HAZE, SKY_PROBE_WATER, SKY_PROBE_TOD_JUMP, SKY_PROBE_MOVE_M, SKY_PROBE_NEAR, SKY_PROBE_FAR, SKY_PROBE_FACE_FORWARD, SKY_PROBE_FACE_UP, skyProbeFaceView, skyProbeProjection,
+  type SkyProbeOptions, type SkyProbeState, type SkyProbeStars,
+} from './sky/SkyProbe.js';
 export { SkyCloudDetail } from './sky/SkyCloudDetail.js';
 export * from './world/Markers.js';
 export { HorizonRing, IDLE_FREE_FRAMES, RING_POLY_OFFSET_FACTOR, RING_POLY_OFFSET_UNITS, type HorizonRingStats } from './world/HorizonRing.js';
@@ -176,6 +181,12 @@ export interface FrameInput {
    */
   detailFade?: boolean;
   /**
+   * The hemisphere ambient tint (docs/acgl2-dropped-enhanced.md section 4): the render ambient is tinted by the world-up component of each surface normal, cool sky colour above, warm
+   * ground colour below (`hemiTint`, shaders/common.ts), on the landscape, objects and the env cells (not the horizon ring, which the old step never tinted). true: on (Frame.look.x = 1). false or omitted: off, and every program computes
+   * exactly what it did before. A sealed interior (cell frame mode 2) is off whatever this says. The host sets it from the `hemi` effect.
+   */
+  hemi?: boolean;
+  /**
    * The weapon glow's gain this frame (the DreamWeave elemental weapon light, `ServerObjects.setGlow`; docs/acgl2-dropped-enhanced.md section 7): the intensity of every glowing object's
    * light is multiplied by it, in BOTH tables the light reaches - the outdoor glow region (land and mesh) and the dynamic lights of the env cells (the cell program). 0 or omitted: the
    * feature is off and no weapon light is collected. It is separate from `glowGain` because the viewer's own gain rule differs (a lamp never lights a dungeon, a weapon does).
@@ -212,6 +223,12 @@ export interface FrameInput {
    */
   farLodScheme?: FarLodScheme;
   /**
+   * Far shading (docs/acgl2-dropped-enhanced.md section 10): reduced terrain blocks (side 4 / 2 / 1) are built with the normals of the FULL-resolution grid at their vertices instead of the
+   * coarse grid's, so distant hills keep their slopes. true: a reduced block takes them. false or omitted: the retail coarse normals. The mode is part of the mesh-cache key, so a change re-plans every
+   * loaded reduced block (the other variant is built under the LOD build budget and the block switches at once; the old variant stays cached until the block unloads). The host sets it from the `farShading` effect.
+   */
+  farShading?: boolean;
+  /**
    * PENDING: the AC1999 Landscape Detail Textures box. Retail's landscape detail pass is off in the ToD / EoL client and acgl2 draws none, so it is only carried
    * into `Acgl2.options`. true when omitted.
    */
@@ -240,6 +257,11 @@ export interface FrameInput {
    * omitted = no sky state is evaluated (a host that keeps three.js drawing the sky passes none).
    */
   sky?: SkyFrameInput;
+  /**
+   * The colour the host cleared this frame to (fog colour while the fog is on outdoors, else the scene background, else black; display-encoded rgb), for a sky probe's faces to clear to the
+   * same colour where no sky draw covers them. Read during the frame only (the host may reuse the array). Absent: a probe clears to the fog colour, else black.
+   */
+  skyProbeClear?: ArrayLike<number>;
 }
 
 /**
@@ -1160,6 +1182,10 @@ export class Acgl2 {
   private skyAfterOn = false;
   private submitMs = 0;
   private lastFrame: FrameInput | null = null;
+  /** The sky probes `createSkyProbe` made, stepped by `drawSky(t, 0)` (empty = nothing runs). */
+  private readonly skyProbes: SkyProbe[] = [];
+  /** Where the next `stepSkyProbes` starts looking for a probe with a face due (round robin: with two probes at periodS 0 neither starves). */
+  private skyProbeNext = 0;
 
   /** The anisotropy last asked for, so a terrain array made by a later `attachDats` starts at it. */
   private wantAniso = 1;
@@ -1392,7 +1418,42 @@ export class Acgl2 {
     // Pass 1 only while GameSky::Draw @ 00506ff0 draws it (the player outside AND weather enabled), pass 0 with a sky state; the emitters keep running either way.
     const layer = (pass === 0 ? this.skyBeforeOn : this.skyAfterOn) ? this.skyParticles?.[pass] : undefined;
     if (layer) { this.bindTarget(t); drawn += layer.draw(0) + layer.draw(1); }
+    if (pass === 0 && this.skyProbes.length > 0) this.stepSkyProbes(t);
     return drawn;
+  }
+
+  /**
+   * A sky probe (F2, `sky/SkyProbe.ts`): acgl2's own sky rendered into a small cube texture from the camera, one face per frame, on a cadence (`SKY_PROBE_HAZE`, `SKY_PROBE_WATER`). `drawSky(t, 0)` steps it
+   * after its own draws. The caller reads `probe.texture` / `probe.ready` / `probe.state` and `dispose()`s it. Null while the GL core is unhealthy.
+   */
+  createSkyProbe(opts: SkyProbeOptions): SkyProbe | null {
+    if (!this.healthState.ok) return null;
+    const p = new SkyProbe(this, opts);
+    this.skyProbes.push(p);
+    return p;
+  }
+
+  /** A disposed probe leaves the list at once (`SkyProbe.dispose` calls this). */
+  releaseSkyProbe(p: SkyProbe): void {
+    const i = this.skyProbes.indexOf(p);
+    if (i >= 0) this.skyProbes.splice(i, 1);
+  }
+
+  /**
+   * Step the sky probes (pass 0 of `drawSky`, after its own draws): ONE face per frame across all of them, however many probes exist (a haze probe and a water probe never double the
+   * frame's cost). The probes take turns, starting after the one that drew last; a probe with no face due costs one schedule check. Then the host's target and the world's Frame block are bound again.
+   */
+  private stepSkyProbes(t: DrawTarget): void {
+    const f = this.lastFrame, w = this.world, ps = this.skyProbes;
+    if (!f || !w) return;
+    const n = ps.length;
+    let drew = false;
+    for (let k = 0, i = this.skyProbeNext % (n || 1); k < n && !drew; k++, i = i + 1 >= n ? 0 : i + 1) {
+      const p = ps[i];
+      if (p.isDisposed) continue;
+      if (p.step(f, w.frameUboInput, t.height)) { drew = true; this.skyProbeNext = i + 1; }
+    }
+    if (drew) { this.bindTarget(t); this.ubos?.bind(); }
   }
 
   /**
@@ -1471,6 +1532,7 @@ export class Acgl2 {
     this.post.contextLost();
     this.skyGradient?.contextLost();
     this.sky?.contextLost();
+    for (const p of this.skyProbes) p.contextLost();
     this.world.rebuildUbos(this.ubos!);
     this.world.rebuildArena(this.arena!);
     this.loader?.rebuild(this.arena!);
@@ -1533,6 +1595,8 @@ export class Acgl2 {
     this.offArrival = null;
     this.stopPoll?.();
     this.viewports?.dispose();
+    for (const p of this.skyProbes) p.dispose();
+    this.skyProbes.length = 0;
     this.particles?.dispose();
     this.sky?.dispose();
     this.horizon?.dispose();

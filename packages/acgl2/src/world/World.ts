@@ -45,6 +45,9 @@ const FV_CAM_X = 0, FV_CAM_Y = 1, FV_CAM_Z = 2, FV_DEG_MUL = 3, FV_OBJ_DIST2 = 4
 export const DEFAULT_DEGRADE_DISTANCE = 50;
 /** The per-frame stamp wraps here (well inside Int32 range). */
 export const STAMP_LIMIT = 0x3fffffff;
+/** Mesh-cache key bit of a reduced block built with far shading (blockLodKey stays far below 2^30). */
+const FAR_SHADING_KEY = 0x40000000;
+
 /** Terrain LOD meshes a call to the LOD pick may build for blocks that already draw a mesh (new blocks always build theirs). */
 export const LOD_BUILDS_PER_FRAME = 2;
 import { farLodBlock, blockLodKey, type BlockLod, type FarLodScheme } from '@ac/world-geom';
@@ -115,6 +118,10 @@ export interface FrameInputLike {
   mipBias?: number;
   /** The far-terrain LOD scheme (see FrameInput.farLodScheme); 'retail' when omitted. */
   farLodScheme?: FarLodScheme;
+  /** Far shading (see FrameInput.farShading); off when omitted. */
+  farShading?: boolean;
+  /** The hemisphere ambient tint is on this frame (see FrameInput.hemi); off when omitted. */
+  hemi?: boolean;
 }
 
 export interface WorldStats {
@@ -357,6 +364,10 @@ export class World {
   private scheme: FarLodScheme = 'retail';
   /** The far-terrain LOD scheme the landscape blocks are planned with now (FrameInput.farLodScheme). */
   get farLodScheme(): FarLodScheme { return this.scheme; }
+  /** Far shading (FrameInput.farShading): the reduced blocks take the full-resolution normals. The mode is part of the mesh-cache key (`lodKey`), so a change re-plans every reduced block (`lodDirty`) and builds the other variant under the LOD build budget; the old variant stays cached until the block unloads. */
+  private fullResFarNormals = false;
+  /** The far-shading mode in force (tests). */
+  get farShading(): boolean { return this.fullResFarNormals; }
 
   /**
    * Draw lists, written by `cull` through `ListFill`. `opaqueList`: terrain and punches, then per retail segment its immediate draws (batched by pipeline
@@ -476,8 +487,8 @@ export class World {
     this.cellTex?.clearRow(slot);
   }
 
-  /** The mesh-cache key: world-geom's `blockLodKey` (side count, seam plan, retail seam where it draws), the one rule TerrainRenderer.sameLod also uses. */
-  private lodKey(l: BlockLod): number { return blockLodKey(l); }
+  /** The mesh-cache key: world-geom's `blockLodKey` (side count, seam plan, retail seam where it draws), the one rule TerrainRenderer.sameLod also uses, plus bit 30 for a reduced block (side < 8) built with far shading (only reduced blocks differ by the mode). */
+  private lodKey(l: BlockLod): number { return blockLodKey(l) + (this.fullResFarNormals && l.sideCells < 8 ? FAR_SHADING_KEY : 0); }
 
   /** Build (once) the mesh of a block at `lod` and keep it in the block's mesh cache. Null when the block has no terrain or the world has no terrain textures. */
   private buildLod(slot: number, lod: BlockLod): { rec: MeshRec; words: Uint32Array; minY: number; maxY: number; side: number } | null {
@@ -486,7 +497,7 @@ export class World {
     const key = this.lodKey(lod);
     let m = t.meshes.get(key);
     if (!m) {
-      const g = buildTerrainGeometry(t.src, lod, this.texMerge);
+      const g = buildTerrainGeometry(t.src, lod, this.texMerge, this.fullResFarNormals);
       const rec = this.arena.add(g.geom, () => ({ slot: 0, list: 'opaque' }));
       remapLayers(g.words, g.side * g.side, this.terrainTex.terrainLayer, this.terrainTex.alphaLayer);
       m = { rec, words: g.words, minY: g.minY, maxY: g.maxY, side: g.side };
@@ -1306,6 +1317,8 @@ export class World {
     const cam = f.cameraPos;
     const camX = cam[0], camY = cam[1], camZ = cam[2];
     const vbx = Math.floor(camX / BLOCK_SIZE), vby = Math.floor(camZ / BLOCK_SIZE);
+    const farShading = f.farShading === true;
+    if (farShading !== this.fullResFarNormals) { this.fullResFarNormals = farShading; this.lodDirty = true; } // before any block is built below; the key carries the mode, so every reduced block re-plans
     const scheme = f.farLodScheme ?? 'retail';
     if (scheme !== this.scheme) { this.scheme = scheme; this.lodDirty = true; } // the Distant Terrain Detail row changed: every block re-plans its level
     if (this.lodDirty || vbx !== this.viewerBX || vby !== this.viewerBY) {
@@ -1863,8 +1876,11 @@ export class World {
     u.view = f.view; u.proj = f.proj; u.sunDir = f.env.sunDir; u.sunColor = f.env.sunColor; u.ambient = this.ambientOverride ?? f.env.ambient;
     u.objectAmbientScale = this.ambientOverride ? 1 : f.env.objectAmbientScale; u.fog = f.env.fog; u.outputSrgb = f.outputSrgb; u.time = f.timeSec ?? 0; u.landTexScale = f.landscapeTexScale ?? 1; u.mipBias = f.mipBias ?? 0;
     u.detailBuilding = this.detailBuilding; u.detailEnvironment = this.detailEnvironment;
+    u.hemi = f.hemi === true && !this.ambientOverride; // a sealed interior (ambientOverride, cell frame mode 2) has no sky to tint the ambient: off whatever the host says
     this.ubos.update(u, this.blockOrigins, this.blockCount, f.cameraPos, this.blockSide);
   }
+  /** The Frame block's input as `updateUniforms` last wrote it (read-only; the sky probe copies the light, fog and clock out of it, `sky/SkyProbe.ts`). */
+  get frameUboInput(): Readonly<FrameUboInput> { return this.uboIn; }
   /** The detail tilings the Frame block carries (0 = off): set by `setDetailTilings`, read by `updateUniforms`. */
   detailBuilding = 0;
   detailEnvironment = 0;
