@@ -615,6 +615,40 @@ describe('server objects: noDegrade (A5.4, CPhysicsPart::UpdateViewerDistance @ 
     expect(w.so.setNoDegrade(plain, true)).toBe(false);
   });
 
+  it('the doorway-cull exemption (World.doorExempt) covers a never-degrading object AND the items it holds, follows attach, detach and the setter, and never reaches another object', () => {
+    const { w } = degradeWorld();
+    const exempt = (h: number): number[] => { const o = { first: 0, count: 0 }; expect(w.dyn.rowsOf(h, o)).toBe(true); return Array.from({ length: o.count }, (_, k) => w.r.w.doorExempt[o.first + k]); };
+    const player = w.so.create({ setupId: HOLDER_ID, noDegrade: true });
+    const sword = w.so.create({ setupId: ITEM_ID });
+    const other = w.so.create({ setupId: ITEM_ID });
+    expect(exempt(player).every((v) => v === 1)).toBe(true);
+    expect(exempt(sword).every((v) => v === 0)).toBe(true);
+    expect(w.so.attach(player, sword, 1)).toBe(true);
+    expect(exempt(sword).every((v) => v === 1)).toBe(true); // held by the player: exempt, though it still degrades
+    expect(exempt(other).every((v) => v === 0)).toBe(true);
+    expect(w.so.detach(sword)).toBe(true);
+    expect(exempt(sword).every((v) => v === 0)).toBe(true);
+    expect(w.so.attach(player, sword, 1)).toBe(true);
+    expect(w.so.setNoDegrade(player, false)).toBe(true); // the player flag cleared: its held item follows
+    expect(exempt(player).every((v) => v === 0)).toBe(true);
+    expect(exempt(sword).every((v) => v === 0)).toBe(true);
+    expect(w.so.setNoDegrade(player, true)).toBe(true);
+    expect(exempt(sword).every((v) => v === 1)).toBe(true);
+    // an item held by a plain object is not exempt, and a row reused by a later object starts clean
+    const plain = w.so.create({ setupId: HOLDER_ID }), tool = w.so.create({ setupId: ITEM_ID });
+    expect(w.so.attach(plain, tool, 1)).toBe(true);
+    expect(exempt(tool).every((v) => v === 0)).toBe(true);
+    // a row freed by an exempt object and reused by the next one starts clean (the first fit hands the same rows back)
+    const gone = w.so.create({ setupId: ITEM_ID, noDegrade: true });
+    const g = { first: 0, count: 0 }; expect(w.dyn.rowsOf(gone, g)).toBe(true);
+    expect(exempt(gone).every((v) => v === 1)).toBe(true);
+    expect(w.so.remove(gone)).toBe(true);
+    const reused = w.so.create({ setupId: ITEM_ID });
+    const rr = { first: 0, count: 0 }; expect(w.dyn.rowsOf(reused, rr)).toBe(true);
+    expect(rr.first).toBe(g.first);
+    expect(exempt(reused).every((v) => v === 0)).toBe(true);
+  });
+
   it('pickLevel agrees with the frame: level 0 for a flagged row at any distance, the distance level for an unflagged one; a removed flagged object\'s row does not carry the flag to the next object', () => {
     const { w, far } = degradeWorld();
     const a = w.so.create({ setupId: ITEM_ID, noDegrade: true });

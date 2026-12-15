@@ -325,6 +325,7 @@ export class DynamicParts {
       const i = first + k, p = rec.parts[k];
       this.partObj[i] = x; this.posedRow[i] = 0; this.rowSlot[i] = -1; this.filedN[i] = 0; this.envN[i] = 0;
       this.partT[i] = 0; this.partL[i] = -1; this.partD[i] = 0; this.partU[i] = 0; this.partV[i] = 0; this.lvl[i] = 0;
+      w.doorExempt[i] = 0;
       w.chainOf[i] = p.chain; w.flags[i] = PART_DYNAMIC; w.alive[i] = 1; w.stamp[i] = -1; w.punchOf[i] = -1;
       w.casterFlags[i] = w.store.casterBits ? w.store.casterBits(p.chain, false) : 0;
       w.objOf[i] = rec.objId | 0; w.blockOf[i] = 0; w.nextInBlock[i] = -1;
@@ -678,6 +679,18 @@ export class DynamicParts {
     if (x < 0) return false;
     const first = this.objFirst[x], n = this.objCount[x], fl = this.w.flags;
     for (let k = 0; k < n; k++) fl[first + k] = on ? fl[first + k] | PART_NO_DEGRADE : fl[first + k] & ~PART_NO_DEGRADE;
+    return true;
+  }
+
+  /**
+   * Mark every part row of THIS object as exempt from the outdoor doorway cull (`World.doorExempt`) or clear it. Separate from `setObjectNoDegrade`: retail degrades an item the player
+   * holds, but fdf0e334's doorway clip left the player's whole tree alone, so a held sword is never skipped while the body is drawn. Allocates nothing. False for a dead handle.
+   */
+  setObjectDoorwayExempt(h: number, on: boolean): boolean {
+    const x = this.slotOfHandle(h);
+    if (x < 0) return false;
+    const first = this.objFirst[x], n = this.objCount[x], de = this.w.doorExempt;
+    for (let k = 0; k < n; k++) de[first + k] = on ? 1 : 0;
     return true;
   }
 

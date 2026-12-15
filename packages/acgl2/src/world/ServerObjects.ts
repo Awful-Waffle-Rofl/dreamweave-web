@@ -115,7 +115,7 @@ export interface ServerObjectLib {
  * What the layer needs of the band it poses into: `DynamicParts` (the world's band) implements it, and so does a second viewport's band
  * (`Viewport`, A4.8), which reserves rows in the same part texture but writes them for its own camera instead of filing them in the world.
  */
-export type ServerObjectBand = Pick<DynamicParts, 'cap' | 'addObject' | 'removeObject' | 'isLive' | 'hideObject' | 'setObjectPose' | 'setPartTranslucency' | 'setPartLuminosity' | 'setPartDiffuse' | 'setPartUvVelocity' | 'setObjectNoDegrade' | 'setObjectCharacter' | 'isFiled'>;
+export type ServerObjectBand = Pick<DynamicParts, 'cap' | 'addObject' | 'removeObject' | 'isLive' | 'hideObject' | 'setObjectPose' | 'setPartTranslucency' | 'setPartLuminosity' | 'setPartDiffuse' | 'setPartUvVelocity' | 'setObjectNoDegrade' | 'setObjectDoorwayExempt' | 'setObjectCharacter' | 'isFiled'>;
 
 export interface ServerObjectStats {
   /** Live objects, and how many of them are attached to a holder. */
@@ -149,6 +149,8 @@ class ServerObj {
   /** An attached item's own placement frames when the ParentEvent named one (else null: the record's). */
   restFrames: ArrayLike<PoseFrame> | null = null;
   readonly held: ServerObj[] = [];
+  /** The object is marked never-degrading (the local player): the outdoor doorway cull leaves it and what it holds alone (`exemptNow`). */
+  noDegrade = false;
   /** The Setup's LightInfo (A3.4) as `LIGHT_FLOATS` records [offset x y z in render axes, r g b, intensity, falloff], or null for none. */
   lightDefs: Float64Array | null = null;
   physicsState = CTOR_PHYSICS_STATE;
@@ -223,7 +225,7 @@ export class ServerObjects {
     // no state is given none: it carries no light (the host that has the server's state passes it).
     this.objs[h % this.dyn.cap] = o;
     this.nObjects++;
-    if (init.noDegrade === true) this.dyn.setObjectNoDegrade(h, true);
+    if (init.noDegrade === true) { this.dyn.setObjectNoDegrade(h, true); o.noDegrade = true; this.dyn.setObjectDoorwayExempt(h, true); }
     this.buildLights(o);
     this.applyState(o, init.physicsState !== undefined && Number.isFinite(init.physicsState) ? init.physicsState | 0 : 0);
     if (desc && this.onObjDesc) {
@@ -432,6 +434,7 @@ export class ServerObjects {
     item.restFrames = placement === undefined || !item.setup ? null : resolveSetupParts(item.setup, placement).map((p) => p.frame);
     holder.held.push(item);
     this.nAttached++;
+    this.syncDoorwayExempt(item);
     if (holder.lightsAt) this.poseOrLight(item); else { this.dyn.hideObject(item.h); item.posed = false; }
     item.lightsAt = holder.lightsAt; // in its holder's cell, drawn or not (a Hidden holder keeps its children in the cell)
     return true;
@@ -452,11 +455,22 @@ export class ServerObjects {
     if (k >= 0) holder.held.splice(k, 1);
     item.holder = null; item.hold = null; item.restFrames = null;
     this.nAttached--;
+    this.syncDoorwayExempt(item);
   }
 
-  /** Mark the object as never degrading, or clear it (A5.4; see `ServerObjectInit.noDegrade`). Applies to this object's own parts, not to an item it holds. False for a dead handle. */
+  /** Mark the object as never degrading, or clear it (A5.4; see `ServerObjectInit.noDegrade`). The degrade flag covers this object's own parts only; the doorway cull exemption also covers the items it holds. False for a dead handle. */
   setNoDegrade(h: number, on: boolean): boolean {
-    return this.lookup(h) !== null && this.dyn.setObjectNoDegrade(h, on);
+    const o = this.lookup(h);
+    if (o === null || !this.dyn.setObjectNoDegrade(h, on)) return false;
+    o.noDegrade = on;
+    this.syncDoorwayExempt(o);
+    for (let k = 0; k < o.held.length; k++) this.syncDoorwayExempt(o.held[k]);
+    return true;
+  }
+
+  /** The doorway cull's exemption of an object: the object is never-degrading itself, or is held by one (fdf0e334 left the player's whole tree alone). */
+  private syncDoorwayExempt(o: ServerObj): void {
+    this.dyn.setObjectDoorwayExempt(o.h, o.noDegrade || (o.holder !== null && o.holder.noDegrade));
   }
 
   // ============================================================================================================ translucency (A4.0)

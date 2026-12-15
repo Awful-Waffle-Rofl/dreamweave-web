@@ -41,7 +41,7 @@ import { CellBakeCache, StaticLightPool, SEALED_CELL_AMBIENT, MAX_STATIC_LIGHTS,
 import { CellLightGather, CellLightStore } from './world/CellLights.js';
 import { GlowIndex } from './world/GlowLights.js';
 import { CellIdLookup, LightList, OBJECT_LIGHT_SLOTS, pickObjectLights } from './world/ObjectLights.js';
-import { SKY_OBJ_SCALE, ac1999LightCapsOf, skyAfterPassDrawn, degradeLevelDerived, type FarLodScheme } from '@ac/world-geom';
+import { SKY_OBJ_SCALE, ac1999LightCapsOf, skyAfterPassDrawn, degradeLevelDerived, type DoorwayJudge, type FarLodScheme } from '@ac/world-geom';
 import type { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
 import type { DatFileSource } from '@ac/dat-parser/RangedDat.js';
 import { onDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
@@ -243,6 +243,8 @@ export interface CellFrameInput {
   readonly pool: CellIdListInput;
   /** The indoor view's record (mode 1 only): what the landscape backdrop clip bounds its openings from (`BackdropClip.ts`). Absent or null: the landscape draws whole. */
   readonly indoor?: BackdropIndoorInput | null;
+  /** The frame's outdoor doorway cull (the host's `DoorwayCull`, structurally `DoorwayJudge`); absent or null: nothing is skipped. */
+  readonly doorway?: DoorwayJudge | null;
 }
 
 /** What `setCellFrame` last recorded (scalars only: no per-frame allocation). */
@@ -896,6 +898,7 @@ export class Acgl2 {
     if (!w) return;
     w.setCellDraw(frame.mode, frame.landscape, frame.drawn.ids, frame.drawn.count);
     w.backdrop.setFrame(frame);
+    w.setDoorway(frame.mode === 0 ? frame.doorway ?? null : null);
     const n = frame.pool.count;
     if (n > this.poolIds.length) { let c = this.poolIds.length; while (c < n) c *= 2; this.poolIds = new Int32Array(c); }
     for (let i = 0; i < n; i++) this.poolIds[i] = frame.pool.ids[i] | 0;

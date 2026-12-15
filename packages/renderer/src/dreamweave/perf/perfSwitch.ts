@@ -91,3 +91,20 @@ export const elidePartsOn: () => boolean = () => elidePartsOverride ?? elidePart
  */
 export const BLACK_FRAME_DREAMWEAVE_DEFAULT = false;
 export const blackFrameOn: () => boolean = pagePerfSwitch('blackframe', BLACK_FRAME_DREAMWEAVE_DEFAULT);
+
+/** The outdoor doorway cull (world-geom doorwayCull.ts; fdf0e334 parity): on in DreamWeave; `?doorwaycull=0` stands it down. */
+export const DOORWAY_CULL_DREAMWEAVE_DEFAULT = true;
+const doorwayCullPage: () => boolean = pagePerfSwitch('doorwaycull', DOORWAY_CULL_DREAMWEAVE_DEFAULT);
+let doorwayCullOverride: boolean | null = null;
+/** Tools: force the cull on or off at runtime (null: the page's switch). `acDebug.setDoorwayCull` calls it; the same-frame doorway A/B (tools/acgl2-doorway-twin.ts) flips it between captures of one frame. */
+export function setDoorwayCullOverride(on: boolean | null): void { doorwayCullOverride = on; }
+export const doorwayCullOverrideValue = (): boolean | null => doorwayCullOverride;
+export const doorwayCullOn: () => boolean = () => doorwayCullOverride ?? doorwayCullPage();
+/** The planes stage of that cull (fdf0e334 `?doorwayplanes=`): on in DreamWeave; `?doorwayplanes=0` leaves the rectangle stages alone. */
+export const DOORWAY_PLANES_DREAMWEAVE_DEFAULT = true;
+const doorwayPlanesPage: () => boolean = pagePerfSwitch('doorwayplanes', DOORWAY_PLANES_DREAMWEAVE_DEFAULT);
+let doorwayPlanesOverride: boolean | null = null;
+/** As `setDoorwayCullOverride`, for the planes stage. */
+export function setDoorwayPlanesOverride(on: boolean | null): void { doorwayPlanesOverride = on; }
+export const doorwayPlanesOverrideValue = (): boolean | null => doorwayPlanesOverride;
+export const doorwayPlanesOn: () => boolean = () => doorwayPlanesOverride ?? doorwayPlanesPage();

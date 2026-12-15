@@ -23,6 +23,7 @@ export * from './buildingGates.js';
 export * from './portalPunch.js';
 export * from './portalViews.js';
 export * from './backdropOpenings.js';
+export * from './doorwayCull.js';
 export * from './cellStaticSpill.js';
 export * from './setupParts.js';
 export * from './heldItem.js';
