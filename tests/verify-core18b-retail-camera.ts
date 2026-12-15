@@ -54,7 +54,7 @@ function composedCamera(c: CameraController, sm: SceneManager): THREE.Perspectiv
 }
 
 function screenY(cam: THREE.PerspectiveCamera, p: Vec3, h: number): number {
-  const v = p.clone().project(cam);
+  const v = new THREE.Vector3(p.x, p.y, p.z).project(cam);
   return (1 - v.y) / 2 * h;
 }
 

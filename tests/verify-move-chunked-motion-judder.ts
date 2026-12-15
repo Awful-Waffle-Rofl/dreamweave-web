@@ -138,7 +138,7 @@ function driveLocal(portal: ReturnType<typeof openDat>, o: LocalOptions): Sample
     const draw = new Vec3(sim.x - lag.x, 0, sim.z - lag.z);
     anim.update(dt, cam);
     rig.update({
-      pivot: draw.clone().setY(1.6), facing: cam.playerYaw, back: 2.75, up: 0.825, inHead: false, inHeadAhead: 0, lookPitch: 0,
+      pivot: new Vec3(draw.x, 1.6, draw.z), facing: cam.playerYaw, back: 2.75, up: 0.825, inHead: false, inHeadAhead: 0, lookPitch: 0,
       align: false, velocity: { x: 0, y: 0, z: 0 }, contactNormal: null, tStiffness: cam.tStiffness, rStiffness: cam.rStiffness, dt,
     });
     rig.commit(rig.soughtPosition.clone());

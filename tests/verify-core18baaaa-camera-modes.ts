@@ -102,8 +102,10 @@ describe('CORE.18.b.a.a.a.a — the rig in the overhead view', () => {
       // Frame: forward f = level·cos p + up·sin p, frame up u ⟂ f (no roll).
       const c = Math.cos(LOOK_DOWN_PITCH), s = Math.sin(LOOK_DOWN_PITCH);
       const level = new Vec3(-Math.sin(facing), 0, -Math.cos(facing));
-      const f = level.clone().multiplyScalar(c).setY(s);
-      const u = level.clone().multiplyScalar(-s).setY(c);
+      const f = level.clone().multiplyScalar(c);
+      f.y = s;
+      const u = level.clone().multiplyScalar(-s);
+      u.y = c;
       const want = new Vec3(0, CAMERA_DEFAULT_PIVOT_Z, 0).addScaledVector(f, -2).addScaledVector(u, 0.75);
       expect(rig.targetPosition.distanceTo(want)).toBeLessThan(1e-9);
       // High above the pivot, a little behind it.
