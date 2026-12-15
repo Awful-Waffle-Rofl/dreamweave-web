@@ -52,7 +52,7 @@ describe('portal punch: two passes (owner report 2026-12-14: doors, steps and cr
   // Retail runs the ERASE alone because it draws terrain per land cell, so a nearer cell's terrain draws over a doorway behind it. acgl2 draws all terrain first, so the erase alone also
   // punched doorways the terrain hides, and whatever stood behind them (a door, steps, crates) drew over the hill. The pre-acgl2 build's fix (world/PortalPunch.ts at fdf0e334) is the
   // MARK pass: the doorway polygon at its real depth against the terrain, a stencil bit where it is in front; the ERASE writes the far plane only under that bit.
-  it('the mark pass depth-tests LEQUAL (the default fdf0e334's mark kept) at the polygon\'s real depth, writes no colour and no depth, and stamps the punch stencil bit where it passes', () => {
+  it('the mark pass depth-tests LEQUAL (the default the fdf0e334 mark kept) at the polygon\'s real depth, writes no colour and no depth, and stamps the punch stencil bit where it passes', () => {
     const { gl } = createFakeGl();
     const mark = makeStandardPipelines(gl, programs)[PIPE_PUNCH_MARK];
     expect(mark.depthTest).toBe(true);
