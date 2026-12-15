@@ -196,8 +196,8 @@ export interface FrameInput {
   farLodScheme?: FarLodScheme;
   /**
    * Far shading (docs/acgl2-dropped-enhanced.md section 10): reduced terrain blocks (side 4 / 2 / 1) are built with the normals of the FULL-resolution grid at their vertices instead of the
-   * coarse grid's, so distant hills keep their slopes. true: a reduced block BUILT while this is true takes them. false or omitted: the retail coarse normals. Read when a block's mesh is
-   * built; a mesh already built (cached) is not rebuilt when this changes, so a change shows on blocks built afterwards. The host sets it from the `farShading` effect.
+   * coarse grid's, so distant hills keep their slopes. true: a reduced block takes them. false or omitted: the retail coarse normals. The mode is part of the mesh-cache key, so a change re-plans every
+   * loaded reduced block (the other variant is built under the LOD build budget and the block switches at once; the old variant stays cached until the block unloads). The host sets it from the `farShading` effect.
    */
   farShading?: boolean;
   /**

@@ -44,6 +44,9 @@ const FV_CAM_X = 0, FV_CAM_Y = 1, FV_CAM_Z = 2, FV_DEG_MUL = 3, FV_OBJ_DIST2 = 4
 export const DEFAULT_DEGRADE_DISTANCE = 50;
 /** The per-frame stamp wraps here (well inside Int32 range). */
 export const STAMP_LIMIT = 0x3fffffff;
+/** Mesh-cache key bit of a reduced block built with far shading (blockLodKey stays far below 2^30). */
+const FAR_SHADING_KEY = 0x40000000;
+
 /** Terrain LOD meshes a call to the LOD pick may build for blocks that already draw a mesh (new blocks always build theirs). */
 export const LOD_BUILDS_PER_FRAME = 2;
 import { farLodBlock, blockLodKey, type BlockLod, type FarLodScheme } from '@ac/world-geom';
@@ -344,8 +347,9 @@ export class World {
   private scheme: FarLodScheme = 'retail';
   /** The far-terrain LOD scheme the landscape blocks are planned with now (FrameInput.farLodScheme). */
   get farLodScheme(): FarLodScheme { return this.scheme; }
-  /** Far shading (FrameInput.farShading): the reduced blocks built from now on take the full-resolution normals. Cached meshes are not rebuilt when it changes. */
+  /** Far shading (FrameInput.farShading): the reduced blocks take the full-resolution normals. The mode is part of the mesh-cache key (`lodKey`), so a change re-plans every reduced block (`lodDirty`) and builds the other variant under the LOD build budget; the old variant stays cached until the block unloads. */
   private fullResFarNormals = false;
+  /** The far-shading mode in force (tests). */
   get farShading(): boolean { return this.fullResFarNormals; }
 
   /**
@@ -466,8 +470,8 @@ export class World {
     this.cellTex?.clearRow(slot);
   }
 
-  /** The mesh-cache key: world-geom's `blockLodKey` (side count, seam plan, retail seam where it draws), the one rule TerrainRenderer.sameLod also uses. */
-  private lodKey(l: BlockLod): number { return blockLodKey(l); }
+  /** The mesh-cache key: world-geom's `blockLodKey` (side count, seam plan, retail seam where it draws), the one rule TerrainRenderer.sameLod also uses, plus bit 30 for a reduced block (side < 8) built with far shading (only reduced blocks differ by the mode). */
+  private lodKey(l: BlockLod): number { return blockLodKey(l) + (this.fullResFarNormals && l.sideCells < 8 ? FAR_SHADING_KEY : 0); }
 
   /** Build (once) the mesh of a block at `lod` and keep it in the block's mesh cache. Null when the block has no terrain or the world has no terrain textures. */
   private buildLod(slot: number, lod: BlockLod): { rec: MeshRec; words: Uint32Array; minY: number; maxY: number; side: number } | null {
@@ -1291,7 +1295,8 @@ export class World {
     const cam = f.cameraPos;
     const camX = cam[0], camY = cam[1], camZ = cam[2];
     const vbx = Math.floor(camX / BLOCK_SIZE), vby = Math.floor(camZ / BLOCK_SIZE);
-    this.fullResFarNormals = f.farShading === true; // before any block is built below: a block built this frame takes the new value
+    const farShading = f.farShading === true;
+    if (farShading !== this.fullResFarNormals) { this.fullResFarNormals = farShading; this.lodDirty = true; } // before any block is built below; the key carries the mode, so every reduced block re-plans
     const scheme = f.farLodScheme ?? 'retail';
     if (scheme !== this.scheme) { this.scheme = scheme; this.lodDirty = true; } // the Distant Terrain Detail row changed: every block re-plans its level
     if (this.lodDirty || vbx !== this.viewerBX || vby !== this.viewerBY) {

@@ -2,7 +2,7 @@
  * acgl2 far shading (DreamWeave Enhanced `farShading`, docs/acgl2-dropped-enhanced.md section 10): a reduced (far) terrain block is lit from the full-resolution normals.
  * Each link of the path is pinned:
  *   1. the BUILD option: `buildTerrainGeometry(..., fullResNormals)` changes a reduced block's normals and nothing else, and off is the retail coarse normals (hand-derived goldens);
- *   2. the CONSUMER: the real World passes `FrameInput.farShading` to the build (a spy on the real `buildTerrainGeometry` over the Holtburg dats), and a cached mesh is not rebuilt;
+ *   2. the CONSUMER: the real World passes `FrameInput.farShading` to the build (a spy on the real `buildTerrainGeometry` over the Holtburg dats), and a flip rebuilds the reduced blocks (the mode is in the mesh-cache key);
  *   3. the host's rule (the effect) and that the frame input carries the record.
  */
 import { existsSync } from 'node:fs';
@@ -10,9 +10,13 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 import * as Terrain from '../packages/acgl2/src/world/Terrain.js';
 import { Acgl2, type Acgl2Dats, type FrameInput } from '../packages/acgl2/src/index.js';
 import { farLodBlock, type BlockLod, type LayerTexMerge } from '../packages/world-geom/src/index.js';
-import { createFarShadingRecord } from '../packages/world-geom/src/records/farShading.js';
+import { createFarShadingRecord, farShadingRecord } from '../packages/world-geom/src/records/farShading.js';
+import { GFX_DEBUG_TOOLS, GFX_FEATURES, installEnhancedGraphics, type GfxDebugTools, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
+import { NO_EFFECTS, type GfxController, type GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
+import { NULL_ENV } from '../packages/renderer/src/dreamweave/gfx/env.js';
+import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
 import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/frameInput.ts';
-import { FarShadingHost } from '../packages/renderer/src/dreamweave/acgl2/farShadingHost.ts';
+import { FarShadingHost, installFarShading } from '../packages/renderer/src/dreamweave/acgl2/farShadingHost.ts';
 import { cameraRecordOf } from './_harness/cameraRecordOf.ts';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
@@ -125,18 +129,41 @@ describe.skipIf(!HAS_DATS)('the World hands FrameInput.farShading to the terrain
     expect(b.world!.farShading).toBe(false);
     expect(flags().every((f) => f === false)).toBe(true);
   });
-  it('a key change takes effect for blocks built afterwards: already-built (cached) blocks are NOT rebuilt', () => {
+  it('a flip re-plans the reduced blocks: each is rebuilt once with the new mode (side 8 is not), a flip back reuses the cached variant, and a late-loaded block takes the current mode', () => {
     spy.mockClear();
     const a = run(false, 40);
-    const built = spy.mock.calls.length;
     const target = { framebuffer: null, width: 32, height: 32 };
+    const frames = (n: number, on: boolean, t0: number): void => { for (let i = 0; i < n; i++) { a.beginFrame(topDown(0xa9 * 192 + 96, 0xb4 * 192 + 96, 600, t0 + i, on)); a.drawOpaque(target); a.drawAlpha(target); } };
+    const w = a.world!;
+    const slotsBySide = (): { reduced: number[]; full: number[] } => {
+      const reduced: number[] = [], full: number[] = [];
+      for (let s = 0; s < 4096; s++) { const m = w.terrainMesh(s); if (m) (m.side < 8 ? reduced : full).push(s); }
+      return { reduced, full };
+    };
+    const { reduced, full } = slotsBySide();
+    expect(reduced.length, 'control: some reduced blocks are drawn').toBeGreaterThan(4);
+    expect(full.length, 'control: some full-resolution blocks are drawn').toBeGreaterThan(0);
+    const keyOf = (s: number): number => w.terrainLodKey(s);
+    const keysOff = new Map([...reduced, ...full].map((s) => [s, keyOf(s)]));
     spy.mockClear();
-    for (let i = 0; i < 20; i++) { a.beginFrame(topDown(0xa9 * 192 + 96, 0xb4 * 192 + 96, 600, 100 + i, true)); a.drawOpaque(target); a.drawAlpha(target); }
-    expect(a.world!.farShading).toBe(true);
-    expect(spy.mock.calls.length, `no block that settled (${built} built) is rebuilt by the flip alone`).toBe(0);
-    // a block loaded after the flip is built with it
+    frames(60, true, 100);
+    expect(w.farShading).toBe(true);
+    const rebuilt = spy.mock.calls.map((c) => ({ side: (c[1] as BlockLod).sideCells, flag: c[3] as boolean }));
+    expect(rebuilt.length, 'the flip rebuilt blocks').toBeGreaterThan(0);
+    expect(rebuilt.every((r) => r.side < 8 && r.flag === true), 'only reduced blocks are rebuilt, all with the new mode').toBe(true);
+    for (const s of reduced) expect(keyOf(s), `reduced slot ${s} switched to the far-shading variant`).not.toBe(keysOff.get(s));
+    for (const s of full) expect(keyOf(s), `full-res slot ${s} keeps its mesh`).toBe(keysOff.get(s));
+    // the flip back: the retail variants are still cached, so nothing is built and the keys return
+    spy.mockClear();
+    frames(40, false, 300);
+    expect(w.farShading).toBe(false);
+    expect(spy.mock.calls.length, 'a flip back builds nothing (the retail variants are cached)').toBe(0);
+    for (const s of reduced) expect(keyOf(s), `reduced slot ${s} is back on the retail variant`).toBe(keysOff.get(s));
+    // a block loaded after a flip takes the mode in force
+    frames(40, true, 400);
+    spy.mockClear();
     a.loadBlock(blockId(0xa9 + 6, 0xb4), false);
-    for (let i = 0; i < 20; i++) { a.beginFrame(topDown(0xa9 * 192 + 96, 0xb4 * 192 + 96, 600, 200 + i, true)); a.drawOpaque(target); a.drawAlpha(target); }
+    frames(40, true, 500);
     expect(spy.mock.calls.length).toBeGreaterThan(0);
     expect(flags().every((f) => f === true)).toBe(true);
   });
@@ -155,5 +182,33 @@ describe('the host: the switch and the frame input', () => {
     const b = new FrameInputBuilder({ camera: cameraRecordOf(), farShading: record, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 });
     record.on = true; expect(b.build(true).farShading).toBe(true);
     record.on = false; expect(b.build(true).farShading).toBe(false);
+  });
+});
+
+describe('the real install: installEnhancedGraphics with the shipped feature', () => {
+  /** Install on a stub controller, run ONE frame through the scene host's frame hook (the pipeline), and read the record inside the draw, the FrameInput it feeds, and after the frame. */
+  const frameWith = (farShading: boolean): { during: boolean; input: boolean | undefined; after: boolean; info: unknown } => {
+    const host = { frameHook: null, frameShed: null } as GfxSceneHost;
+    const effects = { ...NO_EFFECTS, farShading };
+    const state: GfxState = { chosen: 'low', active: 'low', effects, chosenEffects: effects };
+    const controller: GfxController = { get: () => state, subscribe: () => () => {}, setPreset: () => {}, setEffects: () => {}, shed: () => false, restore: () => false };
+    const bag: Record<string, unknown> = {};
+    const inst = installEnhancedGraphics({ sceneManager: host, controller, env: NULL_ENV, features: [installFarShading], debugBag: bag });
+    try {
+      const builder = new FrameInputBuilder({ camera: cameraRecordOf(), degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 }); // the SHARED records
+      let during = false, input: boolean | undefined;
+      expect(host.frameHook, 'a non-classic state attaches the frame hook').not.toBeNull();
+      host.frameHook!({} as WorldCanvas, () => { during = farShadingRecord.on; input = builder.build(true).farShading; });
+      return { during, input, after: farShadingRecord.on, info: (bag[GFX_DEBUG_TOOLS] as GfxDebugTools).info().farShading };
+    } finally { inst.uninstall(); farShadingRecord.on = false; }
+  };
+  it('GFX_FEATURES contains installFarShading (identity, not just the length)', () => { expect(GFX_FEATURES).toContain(installFarShading); });
+  it('effects.farShading on: the shared record is on during the draw, FrameInput.farShading carries it, the frame clears it', () => {
+    expect(frameWith(true)).toEqual({ during: true, input: true, after: false, info: { on: false } });
+  });
+  it('effects.farShading off: off during the draw', () => {
+    const r = frameWith(false);
+    expect(r.during).toBe(false);
+    expect(r.input).toBe(false);
   });
 });

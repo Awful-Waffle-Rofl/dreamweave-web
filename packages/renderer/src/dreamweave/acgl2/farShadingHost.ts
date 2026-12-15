@@ -5,7 +5,7 @@
  * the frame input reads into `FrameInput.farShading`.
  *
  * It replaces the pre-acgl2 build's farshading installer (gfx/farshading/index.ts at 95ea11c5), which called `terrainHost().setFullResFarNormals`. That one rebuilt the blocks already
- * loaded; this one does not (see World.buildLod): a key change takes effect for blocks built afterwards.
+ * loaded; this one gets the same result from the mesh-cache key (World.lodKey carries the mode, so a change re-plans the reduced blocks and the other variant is built).
  */
 import { farShadingRecord, type FarShadingRecord } from '@ac/world-geom/records/farShading.js';
 import type { GfxFrameContext } from '../gfx/GfxPipeline.js';
