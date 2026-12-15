@@ -34,3 +34,25 @@ export const ACGL2_OBJECT_MODEL_JS = `const acgl2Inst = () => { const h = window
     rec.parts.forEach((p, k) => { for (const s of inst.lib.chainSlots(p.chain)) { let t = s; if (rm) for (let j = 0; j < rm.from.length; j++) if (rm.from[j] === s && (rm.part[j] < 0 || rm.part[j] === k)) { t = rm.toSlot[j]; if (rm.part[j] >= 0) break; } slots.add(t); } });
     return { parts: rec.parts.length, slots: [...slots], remapped: !!rm };
   };`;
+
+/** The perf-material-census page expression: one row per drawn remote object ({name, meshes = parts, materials = distinct surface slots, inFrustum}); a shared string so the live probe runs the very text the tool does. */
+export const MATERIAL_CENSUS_JS = `
+(() => {
+  ${SERVER_OBJECT_RECORDS_JS}
+  ${ACGL2_OBJECT_MODEL_JS}
+  const sm = window.__ac.sceneManager; const camera = sm.camera; const som = window.__ac.serverObjectManager;
+  camera.updateMatrixWorld(true);
+  const rows = [];
+  const m4 = camera.projectionMatrix.clone().multiply(camera.matrixWorldInverse);
+  const e = m4.elements;
+  const planes = [[e[3]+e[0],e[7]+e[4],e[11]+e[8],e[15]+e[12]],[e[3]-e[0],e[7]-e[4],e[11]-e[8],e[15]-e[12]],[e[3]+e[1],e[7]+e[5],e[11]+e[9],e[15]+e[13]],[e[3]-e[1],e[7]-e[5],e[11]-e[9],e[15]-e[13]],[e[3]+e[2],e[7]+e[6],e[11]+e[10],e[15]+e[14]],[e[3]-e[2],e[7]-e[6],e[11]-e[10],e[15]-e[14]]];
+  const inFrustum = (b) => { if (!b) return false; for (const p of planes) { if (p[0]*b.cx + p[1]*b.cy + p[2]*b.cz + p[3] < -b.r * Math.hypot(p[0],p[1],p[2])) return false; } return true; };
+  const inst = acgl2Inst(); const feed = objectFeed();
+  for (const o of remoteObjects(som)) {
+    const rc = o.record; if (!rc.drawn) continue;
+    // An object acgl2 holds no model for (not created yet, or declined by the feed) is a row with 0 parts: summarize() counts it in objects and not in objectsWithMeshes.
+    const m = modelOf(inst, feed, o);
+    rows.push({ name: String(o.name || ''), meshes: m ? m.parts : 0, materials: m ? m.slots.length : 0, inFrustum: inFrustum({ cx: rc.pos[0], cy: rc.pos[1] + 0.9, cz: rc.pos[2], r: 2 }) });
+  }
+  return rows;
+})()`;

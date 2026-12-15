@@ -50,7 +50,8 @@ export function capturePixelsTask(maskServerObjects: boolean): string {
         if (vz >= -0.1) continue; // behind the camera
         const clipW = -vz;
         const ndcX = (P[0]*vx) / clipW, ndcY = (P[5]*vy) / clipW;
-        const rx = (P[0]*r*${MASK_GROW}) / clipW, ry = (P[5]*r*${MASK_GROW}) / clipW;
+        // |P[0]|, |P[5]|: the game camera's projection is mirrored in x (P[0] < 0, found live 2026-12-15: a signed radius made every rectangle run backwards, so no pixel was masked).
+        const rx = (Math.abs(P[0])*r*${MASK_GROW}) / clipW, ry = (Math.abs(P[5])*r*${MASK_GROW}) / clipW;
         const x0 = Math.floor((ndcX - rx) * 0.5 * w + 0.5 * w), x1 = Math.ceil((ndcX + rx) * 0.5 * w + 0.5 * w);
         const y0 = Math.floor((ndcY - ry) * 0.5 * h + 0.5 * h), y1 = Math.ceil((ndcY + ry) * 0.5 * h + 0.5 * h);
         if (x1 < 0 || y1 < 0 || x0 > w || y0 > h) continue;
