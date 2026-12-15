@@ -813,6 +813,36 @@ describe('acgl2 cell frame: lighting', () => {
     expect(word() >>> 0).toBe(lit);
   });
 
+  it('a pool that swaps one lamp for another at the SAME count relights the cell the new lamp stands in (owner playtest 2026-12-15: lit flames, dark walls)', () => {
+    // Retail compares the pooled count alone; with every streamed cell feeding a pool that sits at its cap the count never moves, so a cell baked against the lamps near
+    // ANOTHER cell kept black walls when the player arrived at it. D is loaded while the pool holds A's lamp, then becomes the pool: one lamp in, one lamp out.
+    const D = 0xa9b40104;
+    const cells = new Map<number, CellData>([
+      [CELL_A, cellData({ x: 10, y: 10, z: 0 }, 0xffff, [{ id: LAMP_ID, frame: frameAt(12, 12, 1) }])],
+      [D, cellData({ x: 100, y: 100, z: 0 }, 0xffff, [{ id: LAMP_ID, frame: frameAt(102, 102, 1) }])],
+    ]);
+    const r = rig(cells);
+    r.cl.loadCell(CELL_A);
+    r.a.setCellFrame(cellFrame(2, false, [CELL_A], [CELL_A]));
+    r.a.beginFrame(frameInput(CAM));
+    expect(r.a.staticLights.count).toBe(1);
+    r.cl.loadCell(D); // baked at load against the pool of the last frame: A's lamp, 130 m away
+    const rec = r.lib.meshes[r.cellLib.get(D)!.mesh].rec;
+    const word = (): number => { const bytes = r.fake.bufferBytes(r.a.arena!.vertexBuffer)!; return new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength >> 2)[rec.vertexBase * 9 + 8] >>> 0; };
+    r.a.setCellFrame(cellFrame(2, false, [D], [D]));
+    r.a.beginFrame(frameInput(CAM));
+    r.a.drawOpaque(TARGET);
+    expect(r.a.staticLights.count).toBe(1);
+    expect(Array.from(r.a.staticLights.data.subarray(0, 3))).toEqual([OX + 102, 2, OZ + 102]); // the pool now holds D's lamp
+    expect(word()).not.toBe(0xff000000);
+    expect(word() & 0xff).toBeGreaterThan(0);
+    // The pool swaps back to A's lamp at the same count: D's lamp left, so D's walls go dark again (the colours follow the pool, not the first bake).
+    r.a.setCellFrame(cellFrame(2, false, [D], [CELL_A]));
+    r.a.beginFrame(frameInput(CAM));
+    r.a.drawOpaque(TARGET);
+    expect(word()).toBe(0xff000000);
+  });
+
   it('a building of many cells is lit in ONE frame: every cell whose bake is at another pooled count is rebaked before the first draw, not 8 a frame; a cell loaded later is lit the frame it first draws', () => {
     const cells = new Map<number, CellData>();
     const ids: number[] = [];

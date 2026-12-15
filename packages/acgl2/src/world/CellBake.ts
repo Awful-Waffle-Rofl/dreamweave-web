@@ -50,15 +50,22 @@ export const SEALED_CELL_AMBIENT: readonly [number, number, number] = Object.fre
  * The host's pooled static lights, in f64 world space (render axes), nearest the player first (the order retail sums them in). `count` is the bake trigger.
  * Fill it with `clear()` + `add()` whenever the host's pool is rebuilt; the cache compares `count` only, as retail does.
  */
+const HASH_F32 = new Float32Array(STATIC_LIGHT_STRIDE);
+const HASH_I32 = new Int32Array(HASH_F32.buffer);
+
 export class StaticLightPool {
   readonly data = new Float64Array(MAX_STATIC_LIGHTS * STATIC_LIGHT_STRIDE);
+  /** One 32-bit hash per light (its eight numbers), parallel to `data`: `CellBakeCache` sums the ones that reach a cell into that cell's signature. */
+  readonly hashes = new Int32Array(MAX_STATIC_LIGHTS);
+  /** Order-independent hash of the whole set (the sum of the per-light hashes): changes when ANY light is swapped for another, whatever the count. */
+  sig = 0;
   private n = 0;
   /** Lights `add` refused (pool full, or a non-finite value), since construction. */
   refused = 0;
 
   get count(): number { return this.n; }
 
-  clear(): void { this.n = 0; }
+  clear(): void { this.n = 0; this.sig = 0; }
 
   /**
    * One static point light: position (world, f64), `r g b` the raw DAT colour bytes / 255 (NOT multiplied by the intensity), `intensity`, `falloff` (the
@@ -72,6 +79,13 @@ export class StaticLightPool {
     const o = this.n * STATIC_LIGHT_STRIDE;
     const d = this.data;
     d[o] = x; d[o + 1] = y; d[o + 2] = z; d[o + 3] = r; d[o + 4] = g; d[o + 5] = b; d[o + 6] = intensity; d[o + 7] = falloff;
+    const f = HASH_F32, w = HASH_I32;
+    f[0] = x; f[1] = y; f[2] = z; f[3] = r; f[4] = g; f[5] = b; f[6] = intensity; f[7] = falloff;
+    let h = 0x811c9dc5 | 0;
+    for (let k = 0; k < STATIC_LIGHT_STRIDE; k++) h = Math.imul(h ^ w[k], 0x01000193);
+    h ^= h >>> 15; h = Math.imul(h, 0x85ebca6b); h ^= h >>> 13;
+    this.hashes[this.n] = h;
+    this.sig = (this.sig + h) | 0;
     return this.n++;
   }
 }
@@ -188,7 +202,38 @@ interface Entry {
   src: CellBakeSource;
   ambient: Float64Array | null;
   result: CellBakeResult;
+  /** The cell's bounding sphere in the renderer's world space: centre (f64) and radius. A pooled light whose range misses it cannot change one vertex colour. */
+  bx: number; by: number; bz: number; br: number;
+  /** The signature of the pooled lights that reach the sphere, as of the last bake; and the pool `sig` it was last checked against (so an unchanged pool costs one compare). */
+  relSig: number;
+  seenPoolSig: number;
 }
+
+/** The bake's range is `falloff * 1.3` (`retailStaticPointLightInto`): a light farther than that from every vertex adds exactly nothing. */
+const BAKE_RANGE_FACTOR = 1.3;
+
+/** A cell's bounding sphere in world space: the centre of its local bounding box (rotated and placed with the cell frame) and the farthest vertex from it. */
+function boundSphere(src: CellBakeSource, out: Float64Array): void {
+  const pos = src.positions, vc = (pos.length / 3) | 0;
+  if (vc === 0) { out[0] = out[1] = out[2] = 0; out[3] = 0; return; }
+  let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+  for (let v = 0; v < vc; v++) {
+    const x = pos[v * 3], y = pos[v * 3 + 1], z = pos[v * 3 + 2];
+    if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; if (z < z0) z0 = z; if (z > z1) z1 = z;
+  }
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, cz = (z0 + z1) / 2;
+  let r2 = 0;
+  for (let v = 0; v < vc; v++) { const dx = pos[v * 3] - cx, dy = pos[v * 3 + 1] - cy, dz = pos[v * 3 + 2] - cz; const d = dx * dx + dy * dy + dz * dz; if (d > r2) r2 = d; }
+  const q = src.orientation, qx = q ? q[0] : 0, qy = q ? q[1] : 0, qz = q ? q[2] : 0, qw = q ? q[3] : 1;
+  // world = origin + rotate(q, c): v' = v + w t + u x t, t = 2 u x v
+  const tx = 2 * (qy * cz - qz * cy), ty = 2 * (qz * cx - qx * cz), tz = 2 * (qx * cy - qy * cx);
+  out[0] = (src.origin ? src.origin[0] : 0) + cx + qw * tx + (qy * tz - qz * ty);
+  out[1] = (src.origin ? src.origin[1] : 0) + cy + qw * ty + (qz * tx - qx * tz);
+  out[2] = (src.origin ? src.origin[2] : 0) + cz + qw * tz + (qx * ty - qy * tx);
+  out[3] = Math.sqrt(r2);
+}
+
+const BOUND_SCRATCH = new Float64Array(4);
 
 export interface CellBakeStats {
   /** Cells baked or rebaked, cumulative. */
@@ -223,6 +268,8 @@ export class CellBakeCache {
    * dropped to -1 the moment any cell may disagree, so it can never hide a stale cell.
    */
   private uniformCount = -1;
+  /** The pool `sig` the uniform count was established at; the zero-work shortcut also needs the pool's content to be the one every cell was checked against. */
+  private uniformSig = 0;
   readonly stats: CellBakeStats = { bakes: 0, rebakes: 0, cells: 0 };
 
   constructor(readonly pool: StaticLightPool) {}
@@ -238,7 +285,36 @@ export class CellBakeCache {
   /** True when the cell is unknown or was baked at a different pool count. */
   isStale(key: number): boolean {
     const e = this.entries.get(key | 0);
-    return !e || e.result.bakedCount !== this.pool.count;
+    return !e || this.stale(e);
+  }
+
+  /**
+   * Whether a held cell's colours no longer match the pool. Retail compares the pooled COUNT alone (`burnedInStaticLights`), and that is kept as the first test; it is
+   * not enough here: with every streamed cell feeding the pool the count sits at its cap, so a cell baked while the player was elsewhere (its own lamps not among the
+   * nearest) kept dark walls when the player came to it, and a lit room could stay dark until the count happened to move. The second test is the CONTENT: when the pool
+   * changed, a cell is stale only if the set of pooled lights that reach its bounding sphere changed (a light that cannot reach it leaves every vertex colour exactly
+   * as it was), checked once per pool change per cell.
+   */
+  private stale(e: Entry): boolean {
+    if (e.result.bakedCount !== this.pool.count) return true;
+    const sig = this.pool.sig;
+    if (e.seenPoolSig === sig) return false;
+    if (this.reachSig(e) !== e.relSig) return true; // stays unmarked: a throttled `update` must find it stale again next call
+    e.seenPoolSig = sig;
+    return false;
+  }
+
+  /** The order-independent signature of the pooled lights whose bake range reaches the cell's bounding sphere. Allocates nothing. */
+  private reachSig(e: Entry): number {
+    const pool = this.pool, d = pool.data, n = pool.count, h = pool.hashes;
+    let sum = 0, k = 0;
+    for (let i = 0; i < n; i++) {
+      const o = i * STATIC_LIGHT_STRIDE;
+      const dx = d[o] - e.bx, dy = d[o + 1] - e.by, dz = d[o + 2] - e.bz;
+      const reach = d[o + 7] * BAKE_RANGE_FACTOR + e.br;
+      if (dx * dx + dy * dy + dz * dz <= reach * reach) { sum = (sum + h[i]) | 0; k++; }
+    }
+    return (sum + Math.imul(k, 0x9e3779b1)) | 0;
   }
 
   /**
@@ -254,7 +330,9 @@ export class CellBakeCache {
     const result: CellBakeResult = old ? old.result : { colors: new Uint32Array(vc), backColors: back ? new Uint32Array(vc) : null, bakedCount: -1 };
     if (result.colors.length !== vc) result.colors = new Uint32Array(vc);
     if (back) { if (!result.backColors || result.backColors.length !== vc) result.backColors = new Uint32Array(vc); } else result.backColors = null;
+    boundSphere({ positions: src.positions, normals: src.normals, origin: src.origin, orientation: src.orientation }, BOUND_SCRATCH);
     const entry: Entry = {
+      bx: BOUND_SCRATCH[0], by: BOUND_SCRATCH[1], bz: BOUND_SCRATCH[2], br: BOUND_SCRATCH[3], relSig: 0, seenPoolSig: 0,
       src: {
         positions: src.positions,
         normals: src.normals,
@@ -267,7 +345,7 @@ export class CellBakeCache {
     if (!old) this.stats.cells++;
     this.entries.set(key, entry);
     this.run(entry);
-    if (this.entries.size === 1) this.uniformCount = result.bakedCount;
+    if (this.entries.size === 1) { this.uniformCount = result.bakedCount; this.uniformSig = this.pool.sig; }
     else if (this.uniformCount !== result.bakedCount) this.uniformCount = -1;
     return result;
   }
@@ -286,7 +364,7 @@ export class CellBakeCache {
   refresh(key: number, onRebaked: (key: number, result: CellBakeResult) => void): boolean {
     const k = key | 0;
     const e = this.entries.get(k);
-    if (!e || e.result.bakedCount === this.pool.count) return false;
+    if (!e || !this.stale(e)) return false;
     this.run(e);
     this.stats.rebakes++;
     onRebaked(k, e.result);
@@ -306,10 +384,10 @@ export class CellBakeCache {
    */
   update(onRebaked: (key: number, result: CellBakeResult) => void, maxCells = DEFAULT_MAX_CELLS_PER_UPDATE): number {
     const count = this.pool.count;
-    if (count === this.uniformCount) return 0;
+    if (count === this.uniformCount && this.pool.sig === this.uniformSig) return 0;
     let done = 0;
     for (const [key, e] of this.entries) {
-      if (e.result.bakedCount === count) continue;
+      if (!this.stale(e)) continue;
       if (done >= maxCells) { this.uniformCount = -1; return done; } // cells are left at the old count: the next call continues
       this.run(e);
       this.stats.rebakes++;
@@ -317,6 +395,7 @@ export class CellBakeCache {
       done++;
     }
     this.uniformCount = count;
+    this.uniformSig = this.pool.sig;
     return done;
   }
 
@@ -324,6 +403,8 @@ export class CellBakeCache {
     bakeCellColors(e.src, this.pool, e.result.colors, { ambient: e.ambient });
     if (e.result.backColors) bakeCellColors(e.src, this.pool, e.result.backColors, { ambient: e.ambient, negateNormals: true });
     e.result.bakedCount = this.pool.count;
+    e.relSig = this.reachSig(e);
+    e.seenPoolSig = this.pool.sig;
     this.stats.bakes++;
   }
 }
