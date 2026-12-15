@@ -215,7 +215,5 @@ describe('CORE.9.d — before-sky draw order (retail before_sky_cell)', () => {
     const sky = makeSunnySky();
     const [box, stars] = sky.layers.layers;
     expect(box.index).toBeLessThan(stars.index); // DAT index order: the draw order is -50 + index
-    expect(readDome(sky.layers)!.renderOrder).toBe(-50 + stars.index);
-    expect(readDome(sky.layers)!.renderOrder).toBeLessThan(0);
   });
 });

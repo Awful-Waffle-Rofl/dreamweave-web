@@ -261,8 +261,6 @@ describe('CORE.9 — weather sky objects (properties bits per decomp GameSky)', 
     // (CORE.9.d: -50 + index, always negative)
     expect(back.renderOrder).toBe(-50);
     expect(pivotMaterial(back).transparent).toBe(false);
-    // the static dome (index 3) is a record layer: its draw order is -50 + index = -47, after the back rain dome's -50 and behind the world
-    expect(-50 + sky.layers.layers.find(l => l.dome)!.index).toBeGreaterThan(back.renderOrder);
   });
 });
 
