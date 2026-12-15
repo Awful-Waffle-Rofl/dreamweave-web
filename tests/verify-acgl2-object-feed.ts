@@ -34,18 +34,18 @@ import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packag
 import { createObjectPlacement } from '../packages/renderer/src/models/WieldedItemVisual.ts';
 import { dropHeldRecordsOf, setHeldCopyScale } from '../packages/renderer/src/models/HeldRecords.ts';
 import { buildAppearanceOverrides } from '../packages/world-geom/src/appearance.js';
-import { NO_DRAW_KEY, destroyObjectLights, initObjectLights, objectLightCarrierOf, setObjectNoDraw } from '../packages/renderer/src/effects/ObjectLights.ts';
 import { acgl2FindUnderRay, type Acgl2PickObjects } from '../packages/renderer/src/dreamweave/acgl2/pick.ts';
 import { ownFindUnderRay, type OwnPickHit } from '../packages/renderer/src/world/PickOcclusion.ts';
 import type { ServerObject } from '../packages/renderer/src/world/ServerObjectManager.ts';
 import { copyRecord, hangCopy, takeCopyOff } from './_harness/heldCopyFixture.ts';
+import { lightTintSource, wireSpellLightTint } from '../packages/renderer/src/dreamweave/gfx/lights/spellLightTint.js';
+import { elementLightColor, UI_EFFECTS_FIRE } from '../packages/renderer/src/dreamweave/gfx/lights/elementLight.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.ts';
 import { AnimationHookType } from '@ac/dat-parser';
-import { PART_HIDDEN_KEY, PART_TRANSLUCENCY_Q_KEY, PART_UNDRAWN_KEY, recordPart, refreshRecord } from '../packages/renderer/src/models/ObjectTranslucency.ts';
-import { PART_SCRIPT_MATERIAL_KEY } from '../packages/renderer/src/models/PartMaterialState.ts';
+import { refreshRecord, setPartTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.ts';
+import { setPartMaterialValue } from '../packages/renderer/src/models/PartMaterialState.ts';
 import { Acgl2CellFeedHub, type CellFrameSources } from '../packages/renderer/src/dreamweave/acgl2/cellFeed.ts';
 import type { LightInfo } from '@ac/dat-parser/file-types/SetupModel.js';
-import { TRANSLUCENCY_KEY } from '../packages/renderer/src/models/ObjectTranslucency.ts';
 import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { recordFromRoot } from './_harness/objectRecordFixture.ts';
 import { noopGl } from './_harness/acgl2NoopGl.ts';
@@ -120,7 +120,7 @@ class FakeLayer implements Acgl2ObjectTarget {
   record = true;
   /** The `noDegrade` each object was created with (A5.4). */
   readonly noDegrade = new Map<number, boolean | undefined>();
-  create(init: { setupId: number; objScale?: number; placement?: number; desc?: unknown; physicsState?: number; noDegrade?: boolean }): number {
+  create(init: { setupId: number; objScale?: number; placement?: number; desc?: unknown; physicsState?: number; noDegrade?: boolean; lightTint?: readonly [number, number, number] | null }): number {
     if (this.throwCreate) throw new Error('create fault');
     if (this.refuseSetups.has(init.setupId)) return -1;
     const h = this.next++;
@@ -128,6 +128,7 @@ class FakeLayer implements Acgl2ObjectTarget {
     this.live.set(h, { setupId: init.setupId, scale: init.objScale, placement: init.placement, desc: init.desc ?? null });
     this.states.set(h, init.physicsState);
     this.noDegrade.set(h, init.noDegrade);
+    this.tints.set(h, init.lightTint);
     return h;
   }
   setPose(h: number, entry: ArrayLike<number>, frames?: unknown, cells?: ArrayLike<number> | null, nCells?: number): boolean {
@@ -152,7 +153,11 @@ class FakeLayer implements Acgl2ObjectTarget {
     for (const hit of this.rayHits) if ((this.isFiled(hit.handle) || this.attached.has(hit.handle)) && (best === null || hit.distance < best.distance)) best = hit;
     return best;
   }
-  hide(h: number): boolean { this.hides++; this.posed.delete(h); return this.live.has(h); }
+  /** Every `hide`: the handle and whether the object left the world (its lights go) or only stopped being drawn (its lights stay). */
+  hideCalls: Array<[number, boolean | undefined]> = [];
+  hide(h: number, leaveWorld?: boolean): boolean { this.hides++; this.hideCalls.push([h, leaveWorld]); this.posed.delete(h); return this.live.has(h); }
+  /** What `create` was given as `lightTint` per handle. */
+  readonly tints = new Map<number, readonly [number, number, number] | null | undefined>();
   remove(h: number): boolean {
     if (!this.live.has(h)) return false;
     this.removes.push(h);
@@ -160,7 +165,10 @@ class FakeLayer implements Acgl2ObjectTarget {
     this.attached.delete(h); this.live.delete(h); this.posed.delete(h);
     return true;
   }
-  isFiled(h: number): boolean { return this.live.has(h) && this.posed.has(h) && !this.unfiled.has(h); }
+  /** The handles `setDrawn(h, false)` left undrawn (posed into a cell for their lights only), and every `setDrawn` call. */
+  readonly undrawn = new Set<number>(); drawCalls: Array<[number, boolean]> = [];
+  setDrawn(h: number, drawn: boolean): boolean { if (!this.live.has(h)) return false; this.drawCalls.push([h, drawn]); if (drawn) this.undrawn.delete(h); else this.undrawn.add(h); return true; }
+  isFiled(h: number): boolean { return this.live.has(h) && this.posed.has(h) && !this.unfiled.has(h) && !this.undrawn.has(h); }
   /** What `create` was given as `physicsState` per handle, and every `setPhysicsState` call. */
   states = new Map<number, number | undefined>(); stateCalls: Array<[number, number]> = [];
   refuseScale = false;
@@ -180,7 +188,7 @@ class FakeLayer implements Acgl2ObjectTarget {
     return true;
   }
   /** Handles of the objects (not their items) that are posed now. */
-  posedHandles(): number[] { return [...this.posed.keys()].filter((h) => !this.attached.has(h)); }
+  posedHandles(): number[] { return [...this.posed.keys()].filter((h) => !this.attached.has(h) && !this.undrawn.has(h)); }
 }
 const NO_POSE: Posed = { entry: [], frames: null, cells: [] };
 
@@ -213,7 +221,7 @@ interface Rig {
   parts(): THREE.Object3D[];
 }
 
-function rig(objs: FeedObject[] = [], cellHeldOverride?: (id: number) => boolean, opts: { dress?: boolean; player?: () => FeedPlayer | null; playerModel?: () => THREE.Object3D | null } = {}): Rig {
+function rig(objs: FeedObject[] = [], cellHeldOverride?: (id: number) => boolean, opts: { dress?: boolean; player?: () => FeedPlayer | null; playerModel?: () => THREE.Object3D | null; lightTintOf?: ObjectFeedSources['lightTintOf'] } = {}): Rig {
   const world = new Map<number, FeedObject>();
   for (const o of objs) world.set(o.guid, o);
   const frames = new Map<number, FeedFrame[]>();
@@ -232,6 +240,7 @@ function rig(objs: FeedObject[] = [], cellHeldOverride?: (id: number) => boolean
     cellVersion: () => r.cellVer ?? -1,
     appearanceOf: (o) => { const ov = buildAppearanceOverrides(o as never, () => PALETTE); return ov.perPartTextureOverrides || ov.paletteColors ? { perPartTextureOverrides: ov.perPartTextureOverrides, paletteColors: ov.paletteColors } : null; },
     ...(opts.player ? { player: opts.player } : {}),
+    ...(opts.lightTintOf ? { lightTintOf: opts.lightTintOf } : {}),
   };
   r.feed = new Acgl2ObjectFeed(sources, (where, err) => { errors.push(`${where}: ${err instanceof Error ? err.message : String(err)}`); });
   r.feed.attach(r.layer, opts.dress === false ? null : r.dresser);
@@ -650,10 +659,9 @@ describe('held copies', () => {
     expect(r2.parts().length).toBe(0);
   });
 
-  it('a copy carrying a light and a translucent item are attached and the holder drawn (M6: nothing to fall back to); only the held opt-out leaves the holder on three', () => {
-    for (const how of ['light', 'translucent', 'skip'] as const) {
+  it('a translucent item is attached and the holder drawn (M6: nothing to fall back to); only the held opt-out leaves the holder on three', () => {
+    for (const how of ['translucent', 'skip'] as const) {
       const { holder, item, copy } = holderWithCopy();
-      if (how === 'light') initObjectLights(copy, [{ viewerSpaceLocation: { origin: { x: 0, y: 0, z: 1 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }, color: 0xffc89664, intensity: 3, falloff: 8, coneAngle: 0 } as LightInfo], false, null);
       if (how === 'translucent') (item as { translucency: number }).translucency = 0.5;
       const r = rig([holder, item]);
       r.run(2, KNOBS({ skipHeld: how === 'skip' }));
@@ -780,13 +788,6 @@ describe('held copies are re-evaluated every frame', () => {
     r.run(1, KNOBS());
     back(r, holder);
   });
-  it('a light added to the copy after the attach: the copy stays attached and the holder stays drawn', () => {
-    const { holder, copy, r } = attached();
-    initObjectLights(copy, [{ viewerSpaceLocation: { origin: { x: 0, y: 0, z: 1 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }, color: 0xffc89664, intensity: 3, falloff: 8, coneAngle: 0 } as LightInfo], false, null);
-    r.run(2);
-    expect(r.layer.attached.size).toBe(1);
-    expect(r.feed.isDrawn(holder.guid)).toBe(true);
-  });
   it('a recoloured held item is dressed and kept; the appearance kill switch flipped live takes it out, and back', () => {
     const { holder, item, r } = attached();
     (item as { textureChanges: unknown }).textureChanges = [{ partIndex: 0, oldTexture: 1, newTexture: 2 }];
@@ -894,22 +895,19 @@ function effective(layer: FakeLayer, kind: 't' | 'l' | 'd', h: number, init: num
   return out;
 }
 
-/** A part flag written by hand on `node` (a part, or one of its meshes) is filed into the object's record the way the writers in ObjectTranslucency / PartMaterialState end. */
-function filed(node: THREE.Object3D): void { recordPart(node.name.startsWith('part_') ? node : node.parent!); }
-
 describe('M6: a creature in any per-part state is DRAWN by acgl2 (per-part writes), never declined', () => {
-  const keys: Array<[string, (o: Fed) => THREE.Object3D, string, unknown, (layer: FakeLayer, h: number) => void]> = [
-    ['PART_HIDDEN (a part with no draw, on the part node)', (o) => o.mesh.getObjectByName('part_2')!, PART_HIDDEN_KEY, true,
+  // Each state is written by the real writer (ObjectTranslucency / PartMaterialState: the record's part slot); `set` applies it to an object and `clear` takes it off again.
+  const keys: Array<[string, (o: Fed) => void, (o: Fed) => void, (layer: FakeLayer, h: number) => void]> = [
+    ['part hidden (a part with no draw)', (o) => setPartTranslucency(o.mesh.getObjectByName('part_2')!, 1), (o) => setPartTranslucency(o.mesh.getObjectByName('part_2')!, 0),
       (layer, h) => expect(effective(layer, 't', h, 0)).toEqual([0, 0, 1, 0, 0, 0])],
-    ['PART_UNDRAWN (on one of the part\'s meshes)', (o) => o.mesh.getObjectByName('part_3')!.children[0]!, PART_UNDRAWN_KEY, true,
-      (layer, h) => expect(effective(layer, 't', h, 0)).toEqual([0, 0, 0, 1, 0, 0])],
-    ['PART_SCRIPT_MATERIAL (script luminosity / diffusion on a part)', (o) => o.mesh.getObjectByName('part_1')!, PART_SCRIPT_MATERIAL_KEY, { luminous: 1, diffuse: 0.5 },
+    ['script material (luminosity / diffusion on a part)', (o) => { const p = o.mesh.getObjectByName('part_1')!; setPartMaterialValue('luminous', p, 1); setPartMaterialValue('diffuse', p, 0.5); },
+      (o) => o.record.setPart(1, 0, false, NaN, NaN),
       (layer, h) => { expect(effective(layer, 'l', h, -1)).toEqual([-1, 1, -1, -1, -1, -1]); expect(effective(layer, 'd', h, 1)).toEqual([1, 0.5, 1, 1, 1, 1]); }],
   ];
-  for (const [name, node, key, value, pins] of keys) {
+  for (const [name, set, clear, pins] of keys) {
     it(`${name}: created and drawn with the part written; the flag cleared, the whole-object values come back; set later, it stays drawn`, () => {
       const a = plain(0x80000070, 0x02000001, ItemType.Creature, 10), b = plain(0x80000071, 0x02000002, ItemType.Creature, 20);
-      node(a).userData[key] = value; filed(node(a));
+      set(a);
       const r = rig([a, b]);
       r.feed.traceWhy(true);
       r.run(3);
@@ -926,12 +924,12 @@ describe('M6: a creature in any per-part state is DRAWN by acgl2 (per-part write
       const n = r.layer.matCalls.length; r.run(3);
       expect(r.layer.matCalls.length).toBe(n);
       const creates = r.layer.creates;
-      delete node(a).userData[key]; filed(node(a)); // a writer of the flags files the part into the record the feed reads (ObjectTranslucency / PartMaterialState do)
+      clear(a);
       r.run(2);
       expect(effective(r.layer, 't', ha, 0)).toEqual(Array(PARTS).fill(0));
       expect(effective(r.layer, 'l', ha, -1)).toEqual(Array(PARTS).fill(-1));
       expect(effective(r.layer, 'd', ha, 1)).toEqual(Array(PARTS).fill(1));
-      node(b).userData[key] = value; filed(node(b));
+      set(b);
       r.run(2);
       pins(r.layer, hb);
       expect(r.layer.creates).toBe(creates); // never rebuilt, never unfiled
@@ -942,7 +940,7 @@ describe('M6: a creature in any per-part state is DRAWN by acgl2 (per-part write
 
   it('parts at different translucencies (a PartTranslucency hook) are each written with their own value; the root\'s viewer fade combines with every one', () => {
     const a = plain(0x80000072, 0x02000001, ItemType.Creature, 10);
-    const set = (i: number, q: number): void => { const p = a.mesh.getObjectByName(`part_${i}`)!; p.userData[PART_TRANSLUCENCY_Q_KEY] = q; recordPart(p); };
+    const set = (i: number, q: number): void => { setPartTranslucency(a.mesh.getObjectByName(`part_${i}`)!, q / 1e6); };
     set(1, 250000); set(4, 500000);
     const r = rig([a]);
     r.run(2);
@@ -957,7 +955,7 @@ describe('M6: a creature in any per-part state is DRAWN by acgl2 (per-part write
 
   it('a script value on a part wins over the selection highlight on that part, the highlight reaches the others, and it restores', () => {
     const a = plain(0x80000073, 0x02000001, ItemType.Creature, 10);
-    a.mesh.getObjectByName('part_1')!.userData[PART_SCRIPT_MATERIAL_KEY] = { luminous: 0.7 }; recordPart(a.mesh.getObjectByName('part_1')!);
+    setPartMaterialValue('luminous', a.mesh.getObjectByName('part_1')!, 0.7);
     const r = rig([a]);
     r.run(2);
     const h = r.feed.handleOf(a.guid);
@@ -975,7 +973,7 @@ describe('M6: a creature in any per-part state is DRAWN by acgl2 (per-part write
     const tr = plain(0x80000041, 0x02000005, ItemType.Creature, 20), tf = plain(0x80000042, 0x02000006, ItemType.Creature, 30), op = plain(0x80000043, 0x02000007, ItemType.Creature, 40);
     for (const o of [tr, tf, op]) { o.mesh.clear(); refreshRecord(o.mesh); } // a root with no parts: the record has no slots
     (tr as { translucency: number }).translucency = 0.5;
-    tf.mesh.userData[TRANSLUCENCY_KEY] = 0.3; tf.record.liveTranslucency = 0.3; // setObjectTranslucency writes both
+    tf.record.liveTranslucency = 0.3; // setObjectTranslucency writes it
     const r = rig([tr, tf, op]);
     r.feed.traceWhy(true);
     r.run(2);
@@ -986,8 +984,8 @@ describe('M6: a creature in any per-part state is DRAWN by acgl2 (per-part write
     expect(r.layer.matCalls.filter((c) => c[1] === r.feed.handleOf(tf.guid))).toEqual([['t', r.feed.handleOf(tf.guid), -1, 0.3]]);
     expect(r.layer.matCalls.filter((c) => c[1] === r.feed.handleOf(op.guid))).toEqual([]);
     (tr as { translucency: number }).translucency = 0;
-    tr.mesh.userData[TRANSLUCENCY_KEY] = 0; tr.record.liveTranslucency = 0;
-    tf.mesh.userData[TRANSLUCENCY_KEY] = 0; tf.record.liveTranslucency = 0;
+    tr.record.liveTranslucency = 0;
+    tf.record.liveTranslucency = 0;
     r.run(2);
     expect(r.layer.live.size).toBe(3);
     expect(effective(r.layer, 't', r.feed.handleOf(tr.guid), 0)[0]).toBe(0);
@@ -1000,8 +998,8 @@ describe('M6: a creature in any per-part state is DRAWN by acgl2 (per-part write
     (item as { physics: unknown }).physics = { scale: 1 };
     const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
     for (let i = 0; i < 2; i++) { const p = new THREE.Group(); p.name = `part_${i}`; p.add(new THREE.Mesh()); copy.add(p); }
-    copy.getObjectByName('part_1')!.userData[PART_HIDDEN_KEY] = true;
     hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
+    setPartTranslucency(copy.getObjectByName('part_1')!, 1);
     const r = rig([holder, item]);
     r.run(3);
     expect(r.feed.isDrawn(holder.guid)).toBe(true);
@@ -2044,10 +2042,9 @@ describe('the local player (A4.7b)', () => {
         expect(r.parts(), how).toEqual([]);
       }
       // the control: the same copy, plain, is drawn; so is the player holding a torch or a translucent item
-      for (const how of ['plain', 'light', 'translucent'] as const) {
+      for (const how of ['plain', 'translucent'] as const) {
         const { r, w } = selfRig();
         const copy = addCopy(w, 0x80000011);
-        if (how === 'light') initObjectLights(copy, [{ viewerSpaceLocation: { origin: { x: 0, y: 0, z: 1 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }, color: 0xffc89664, intensity: 3, falloff: 8, coneAngle: 0 } as LightInfo], false, null);
         if (how === 'translucent') (w.visuals.get(0x80000011) as { translucency?: number }).translucency = 0.5;
         r.run(2);
         expect(r.feed.isDrawn(GUID), how).toBe(true);
@@ -2290,5 +2287,326 @@ describe('acgl2 object feed: the drawn stamp and the record gate (read by tools/
     const h2 = r.feed.handleOf(a.guid);
     expect(h2).toBeGreaterThan(0);
     expect(h2).not.toBe(h1);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------- Setup lights of an unfiled object (C1b-3f-4)
+describe('an object that is not drawn keeps its Setup lights while it is in a cell (retail set_hidden @ 00514c60, set_nodraw @ 0050fca0, leave_cell @ 00510f50)', () => {
+  const LIT = PhysicsState.LightingOn;
+  const CELL = 0xa9b40151 | 0;
+  /** A lamp indoors: its Setup has lights (the host noted them) and LightingOn is set. */
+  const lamp = (guid = 0x80000300, cell: number = CELL): Fed => {
+    const o = plain(guid, 0x02000300, ItemType.Misc) as Fed & { physicsState: number; setupHasLights: boolean };
+    o.physicsState = LIT; o.setupHasLights = true; o.record.cellId = cell;
+    return o;
+  };
+  const lastHide = (r: Rig, o: Fed): [number, boolean | undefined] | undefined => r.layer.hideCalls.filter((c) => c[0] === r.feed.handleOf(o.guid)).at(-1);
+  const hideHow = (o: Fed, how: 'nodraw' | 'drawn' | 'culled'): void => {
+    if (how === 'nodraw') (o as { physicsState: number }).physicsState = LIT | PhysicsState.NoDraw;
+    if (how === 'drawn') o.record.drawn = false;
+    if (how === 'culled') { (o as { _culledByCell?: boolean })._culledByCell = true; o.record.drawn = false; }
+  };
+
+  it('a lit object that turns NoDraw, not drawn or culled by a cell stays in acgl2 undrawn and posed in its cell (lights stay, nothing is hidden), and is drawn again when it turns live', () => {
+    for (const how of ['nodraw', 'drawn', 'culled'] as const) {
+      const o = lamp();
+      const r = rig([o]);
+      r.run(2);
+      const h = r.feed.handleOf(o.guid);
+      expect(r.layer.isFiled(h), how).toBe(true);
+      hideHow(o, how);
+      r.run(2);
+      expect(r.layer.undrawn.has(h), how).toBe(true);
+      expect(r.layer.isFiled(h), how).toBe(false);
+      expect(r.layer.posed.get(h)!.cells, how).toEqual([CELL]);
+      expect(r.layer.hideCalls.filter((c) => c[0] === h), how).toEqual([]);
+      expect(r.feed.isDrawn(o.guid), how).toBe(false);
+      if (how === 'nodraw') (o as { physicsState: number }).physicsState = LIT; else { o.record.drawn = true; (o as { _culledByCell?: boolean })._culledByCell = false; }
+      r.run(2);
+      expect(r.layer.undrawn.has(h), how).toBe(false);
+      expect(r.layer.isFiled(h), how).toBe(true);
+      expect(r.feed.isDrawn(o.guid), how).toBe(true);
+    }
+  });
+
+  it('the undrawn lit object is posed EVERY frame, so its lights follow it', () => {
+    const o = lamp();
+    const r = rig([o]);
+    r.run(2);
+    (o as { physicsState: number }).physicsState = LIT | PhysicsState.NoDraw;
+    r.run(2);
+    const h = r.feed.handleOf(o.guid);
+    const before = r.layer.poses;
+    o.record.pos[0] += 5;
+    r.run(3);
+    expect(r.layer.poses).toBe(before + 3);
+    expect(r.layer.posed.get(h)!.entry[12]).toBeCloseTo(o.record.pos[0], 4);
+  });
+
+  it('NEVER DRAWN: a lit object that is NoDraw or Hidden-and-not-drawn from its first sighting is built and posed undrawn (it lights; before it did not exist in acgl2)', () => {
+    for (const how of ['nodraw', 'drawn', 'culled'] as const) {
+      const o = lamp();
+      hideHow(o, how);
+      const r = rig([o]);
+      r.run(3);
+      const h = r.feed.handleOf(o.guid);
+      expect(h, how).toBeGreaterThan(0);
+      expect(r.layer.creates, how).toBe(1);
+      expect(r.layer.undrawn.has(h), how).toBe(true);
+      expect(r.layer.posed.get(h)!.cells, how).toEqual([CELL]);
+      expect(r.layer.states.get(h), how).toBe(o.physicsState);
+      expect(r.feed.isDrawn(o.guid), how).toBe(false);
+      expect(r.layer.isFiled(h), how).toBe(false);
+    }
+  });
+
+  it('an object nothing lights is not kept: no lights (no LightingOn, or no Setup lights), or no env cell (outdoors) or a cell acgl2 does not hold', () => {
+    const cases: Array<[string, (o: Fed & { physicsState: number; setupHasLights: boolean }) => void]> = [
+      ['lamp off', (o) => { o.physicsState = PhysicsState.NoDraw; }],
+      ['no setup lights', (o) => { o.setupHasLights = false; o.physicsState = LIT | PhysicsState.NoDraw; }],
+      ['outdoors', (o) => { o.record.cellId = 0; o.physicsState = LIT | PhysicsState.NoDraw; }],
+    ];
+    for (const [name, apply] of cases) {
+      const o = lamp() as Fed & { physicsState: number; setupHasLights: boolean };
+      apply(o);
+      const r = rig([o]);
+      r.run(3);
+      expect(r.layer.creates, name).toBe(0);
+      expect(r.feed.handleOf(o.guid), name).toBe(-1);
+    }
+    const o = lamp(); (o as { physicsState: number }).physicsState = LIT | PhysicsState.NoDraw;
+    const r = rig([o]); r.heldCells = new Set(); r.cellVer = 1;
+    r.run(3);
+    expect(r.layer.creates).toBe(0);
+  });
+
+  it('a lit object that was undrawn and then loses its cell, leaves the world or loses its light is taken out of the world (leaveWorld) or its lamp goes out', () => {
+    for (const how of ['lost', 'out'] as const) {
+      const o = lamp();
+      const r = rig([o]);
+      (o as { physicsState: number }).physicsState = LIT | PhysicsState.NoDraw;
+      r.run(3);
+      const h = r.feed.handleOf(o.guid);
+      expect(r.layer.undrawn.has(h), how).toBe(true);
+      if (how === 'lost') (o as { lostCell?: boolean }).lostCell = true; else (o as { outOfWorld?: boolean }).outOfWorld = true;
+      r.run(2);
+      expect(lastHide(r, o), how).toEqual([h, true]);
+    }
+    const o = lamp();
+    const r = rig([o]);
+    (o as { physicsState: number }).physicsState = LIT | PhysicsState.NoDraw;
+    r.run(3);
+    const h = r.feed.handleOf(o.guid);
+    (o as { physicsState: number }).physicsState = PhysicsState.NoDraw; // the lamp went out
+    r.run(2);
+    expect(r.layer.stateCalls.filter((c) => c[0] === h).at(-1)).toEqual([h, PhysicsState.NoDraw]);
+    expect(r.layer.removes).toContain(h); // C2: nothing left to light, so the kept object leaves the layer (its handle with it)
+    expect(r.layer.live.has(h)).toBe(false);
+    expect(r.feed.handleOf(o.guid)).toBe(-1);
+    const poses = r.layer.poses; r.run(2);
+    expect(r.layer.poses).toBe(poses); // and no more poses: nothing to follow
+    (o as { physicsState: number }).physicsState = LIT | PhysicsState.NoDraw; // lit again while still NoDraw: built again, kept again
+    r.run(2);
+    const h2 = r.feed.handleOf(o.guid);
+    expect(h2).toBeGreaterThan(0);
+    expect(r.layer.undrawn.has(h2)).toBe(true);
+  });
+
+  it('an unlit NoDraw / not drawn object is unfiled without its lights being touched (leaveWorld false) as before; one that lost its cell or is not taken goes with leaveWorld true', () => {
+    for (const how of ['nodraw', 'drawn', 'culled'] as const) {
+      const o = lamp(); (o as { setupHasLights: boolean }).setupHasLights = false;
+      const r = rig([o]);
+      r.run(2);
+      const h = r.feed.handleOf(o.guid);
+      hideHow(o, how);
+      r.run(2);
+      expect(r.layer.posed.has(h), how).toBe(false);
+      expect(r.layer.hideCalls.filter((c) => c[0] === h), how).toEqual([[h, false]]);
+    }
+    for (const how of ['lost', 'out', 'knob', 'cellNotHeld'] as const) {
+      const o = lamp();
+      const r = rig([o]);
+      r.run(2);
+      const h = r.feed.handleOf(o.guid);
+      let knobs = KNOBS();
+      if (how === 'lost') (o as { lostCell?: boolean }).lostCell = true;
+      if (how === 'out') (o as { outOfWorld?: boolean }).outOfWorld = true;
+      if (how === 'knob') knobs = KNOBS({ skipItem: true });
+      if (how === 'cellNotHeld') { r.heldCells = new Set(); r.cellVer = 1; }
+      r.run(2, knobs);
+      expect(lastHide(r, o), how).toEqual([h, true]);
+    }
+  });
+
+  it('F1 (review of f795fd30): an object unfiled with its lights KEPT is still taken out of the world when it then loses its cell, leaves the world or sits in a cell acgl2 does not hold (the unfile guard reads `lightsKept`, not only `posed`)', () => {
+    const steps: Array<[string, (o: Fed, r: Rig) => void]> = [
+      ['lostCell', (o) => { (o as { lostCell?: boolean }).lostCell = true; }],
+      ['outOfWorld', (o) => { (o as { outOfWorld?: boolean }).outOfWorld = true; }],
+      // drawn again, but in a cell acgl2 does not hold: the live path declines it (the not-live path never asks about the cell)
+      ['cellNotHeld', (o, r) => { (o as { physicsState: number }).physicsState = LIT; o.record.drawn = true; (o as { _culledByCell?: boolean })._culledByCell = false; r.heldCells = new Set(); r.cellVer = 1; }],
+    ];
+    for (const lit of [false, true]) for (const how of ['nodraw', 'drawn', 'culled'] as const) for (const [name, apply] of steps) {
+      const o = lamp(); (o as { setupHasLights: boolean }).setupHasLights = lit;
+      const r = rig([o]);
+      r.run(2);
+      const h = r.feed.handleOf(o.guid);
+      hideHow(o, how);
+      r.run(3);
+      const before = r.layer.hideCalls.filter((c) => c[0] === h);
+      // the control: while the object stays hidden in its cell the layer is not told to leave the world again and again
+      expect(before.filter((c) => c[1] === true), `${lit} ${how} ${name} before`).toEqual([]);
+      expect(before.length, `${lit} ${how} ${name} before`).toBe(lit ? 0 : 1);
+      apply(o, r);
+      r.run(2);
+      expect(lastHide(r, o), `${lit} ${how} ${name}`).toEqual([h, true]);
+      const n = r.layer.hideCalls.length; r.run(3);
+      expect(r.layer.hideCalls.length, `${lit} ${how} ${name} repeat`).toBe(n);
+    }
+  });
+
+  it('R1 (re-review of 6256a76e): a lit lamp that was DRAWN and then turns NoDraw, not drawn or culled where keepLit declines it (a cell acgl2 does not hold, or outdoors) is taken out of the world, not left lit at its old pose; an unlit one is hidden as before', () => {
+    for (const where of ['notHeld', 'outdoors'] as const) for (const how of ['nodraw', 'drawn', 'culled'] as const) for (const lit of [true, false]) {
+      const o = lamp(); (o as { setupHasLights: boolean }).setupHasLights = lit;
+      const r = rig([o]);
+      r.run(2);
+      const h = r.feed.handleOf(o.guid);
+      expect(r.layer.isFiled(h), `${where} ${how} ${lit}`).toBe(true);
+      if (where === 'notHeld') { r.heldCells = new Set(); r.cellVer = 1; } else o.record.cellId = 0;
+      hideHow(o, how);
+      r.run(3);
+      expect(lastHide(r, o), `${where} ${how} ${lit}`).toEqual([h, lit]);
+      expect(r.layer.undrawn.has(h), `${where} ${how} ${lit}`).toBe(false); // never kept
+      const n = r.layer.hideCalls.length; r.run(3);
+      expect(r.layer.hideCalls.length, `${where} ${how} ${lit} repeat`).toBe(n);
+    }
+  });
+
+  it('F6: the REAL spell tint rule (wireSpellLightTint through lightTintSource, as main.ts wires it) reaches the layer\'s create as the element colour; a manager without the rule gives null', () => {
+    const holder: { objectLightTint: ((o: never) => readonly [number, number, number] | null) | null } = { objectLightTint: null };
+    const bolt = lamp(0x80000310) as Fed & { name: string; physicsState: number };
+    bolt.name = 'Flame Bolt'; bolt.physicsState = LIT | PhysicsState.Missile;
+    const r = rig([bolt], undefined, { lightTintOf: lightTintSource(() => holder) as ObjectFeedSources['lightTintOf'] });
+    r.run(2);
+    expect(r.layer.tints.get(r.feed.handleOf(bolt.guid))).toBeNull(); // no rule wired yet
+    wireSpellLightTint(true, holder as never);
+    const bolt2 = lamp(0x80000311) as Fed & { name: string; physicsState: number };
+    bolt2.name = 'Flame Bolt'; bolt2.physicsState = LIT | PhysicsState.Missile;
+    const r2 = rig([bolt2], undefined, { lightTintOf: lightTintSource(() => holder) as ObjectFeedSources['lightTintOf'] });
+    r2.run(2);
+    expect(r2.layer.tints.get(r2.feed.handleOf(bolt2.guid))).toEqual(elementLightColor(UI_EFFECTS_FIRE));
+    const plainLamp = lamp(0x80000312);
+    const r3 = rig([plainLamp], undefined, { lightTintOf: lightTintSource(() => holder) as ObjectFeedSources['lightTintOf'] });
+    r3.run(2);
+    expect(r3.layer.tints.get(r3.feed.handleOf(plainLamp.guid))).toBeNull(); // not a projectile
+  });
+
+  it('a LightingOn edge still reaches the layer while the object is not drawn, once, and a change of the state is not repeated every frame', () => {
+    const o = lamp();
+    const r = rig([o]);
+    r.run(2);
+    const h = r.feed.handleOf(o.guid);
+    (o as { physicsState: number }).physicsState = PhysicsState.NoDraw; // lamp off AND not drawn, in one SetState
+    r.run(4);
+    expect(r.layer.stateCalls.filter((c) => c[0] === h)).toEqual([[h, PhysicsState.NoDraw]]);
+    expect(r.layer.states.get(h)).toBe(PhysicsState.NoDraw);
+    (o as { physicsState: number }).physicsState = PhysicsState.NoDraw | LIT; // lit again, still not drawn
+    r.run(2);
+    expect(r.layer.stateCalls.filter((c) => c[0] === h).at(-1)).toEqual([h, PhysicsState.NoDraw | LIT]);
+  });
+
+  it('the host\'s light tint reaches create once (a white Setup light takes it in acgl2); a host without one passes null', () => {
+    const tint = [0.9, 0.3, 0.1] as const;
+    const o = lamp();
+    let asked = 0;
+    const r = rig([o], undefined, { lightTintOf: (x) => { asked++; return x.guid === o.guid ? tint : null; } });
+    r.run(5);
+    expect(asked).toBe(1);
+    expect(r.layer.tints.get(r.feed.handleOf(o.guid))).toEqual(tint);
+    const p = lamp(0x80000301);
+    const r2 = rig([p]);
+    r2.run(2);
+    expect(r2.layer.tints.get(r2.feed.handleOf(p.guid))).toBeNull();
+  });
+});
+
+describe('a held copy that burns Setup lights under a holder that is Hidden or not drawn (retail set_parent @ 00515a90, set_hidden @ 00514c60, enter_cell @ 00510ed0)', () => {
+  const LIT = PhysicsState.LightingOn;
+  const CELL = 0xa9b40151 | 0;
+  function holderWithTorch(lit = true) {
+    const holder = plain(0x80000010, 0x02000010, ItemType.Creature, 50) as Fed & { physicsState: number };
+    holder.record.cellId = CELL;
+    const item = plain(0x80000011, 0x02000011, ItemType.MeleeWeapon, 0) as Fed & { physicsState: number; setupHasLights: boolean };
+    (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
+    item.physicsState = lit ? LIT : 0; item.setupHasLights = lit;
+    const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+    hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
+    return { holder, item, copy };
+  }
+  const handles = (r: Rig, holder: Fed): { h: number; c: number } => ({ h: r.feed.handleOf(holder.guid), c: [...r.layer.attached.keys()][0] ?? -1 });
+
+  it('a Hidden holder (drawn, frozen) keeps a lit copy attached and UNDRAWN; the copy is drawn again when the holder is shown', () => {
+    const { holder, item } = holderWithTorch();
+    const r = rig([holder, item]);
+    r.run(2);
+    let { c } = handles(r, holder);
+    expect(c).toBeGreaterThan(0);
+    expect(r.layer.undrawn.has(c)).toBe(false);
+    holder.physicsState = PhysicsState.Hidden;
+    r.run(2);
+    expect(r.layer.attached.has(c)).toBe(true);
+    expect(r.layer.undrawn.has(c)).toBe(true);
+    expect(r.layer.removes).toEqual([]);
+    expect(r.feed.isDrawn(holder.guid)).toBe(true);
+    holder.physicsState = 0;
+    r.run(2);
+    expect(r.layer.attached.has(c)).toBe(true);
+    expect(r.layer.undrawn.has(c)).toBe(false);
+    ({ c } = handles(r, holder));
+    expect(r.layer.drawCalls.filter((d) => d[0] === c)).toEqual([[c, false], [c, true]]);
+  });
+
+  it('a Hidden holder still takes an UNLIT copy out of acgl2, as before (set_hidden gives the children NoDraw and nothing needs them)', () => {
+    const { holder, item } = holderWithTorch(false);
+    const r = rig([holder, item]);
+    r.run(2);
+    expect(r.layer.attached.size).toBe(1);
+    holder.physicsState = PhysicsState.Hidden;
+    r.run(2);
+    expect(r.layer.attached.size).toBe(0);
+    expect(r.layer.drawCalls).toEqual([]);
+  });
+
+  it('a lamp that goes out while its holder is Hidden loses its copy; one lit again comes back undrawn', () => {
+    const { holder, item } = holderWithTorch();
+    const r = rig([holder, item]);
+    holder.physicsState = PhysicsState.Hidden;
+    r.run(2);
+    expect(r.layer.attached.size).toBe(1);
+    item.physicsState = 0; item.setupHasLights = true;
+    r.run(2);
+    expect(r.layer.attached.size).toBe(0);
+    item.physicsState = LIT;
+    r.run(2);
+    const c = [...r.layer.attached.keys()][0];
+    expect(c).toBeGreaterThan(0);
+    expect(r.layer.undrawn.has(c)).toBe(true);
+  });
+
+  it('a holder that is NoDraw (and carries no light itself) from its first sighting is built undrawn for its lit copy', () => {
+    const { holder, item } = holderWithTorch();
+    holder.physicsState = PhysicsState.NoDraw;
+    const r = rig([holder, item]);
+    r.run(3);
+    const { h, c } = handles(r, holder);
+    expect(h).toBeGreaterThan(0);
+    expect(r.layer.undrawn.has(h)).toBe(true);
+    expect(c).toBeGreaterThan(0);
+    expect(r.layer.undrawn.has(c)).toBe(true);
+    expect(r.layer.posed.get(h)!.cells).toEqual([CELL]);
+    // the same holder with an unlit copy is not built at all
+    const u = holderWithTorch(false); u.holder.physicsState = PhysicsState.NoDraw;
+    const r2 = rig([u.holder, u.item]);
+    r2.run(3);
+    expect(r2.layer.creates).toBe(0);
   });
 });

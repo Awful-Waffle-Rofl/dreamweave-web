@@ -113,7 +113,7 @@ const STATE_JS = `((mx, my) => {
     obj.mesh.traverse((c) => {
       if (material) return;
       const m = Array.isArray(c.material) ? c.material[0] : c.material;
-      if (m && m.emissive) material = { type: m.type, emissive: m.emissive.r, color: m.color.r, copies: obj.lightingCopies ? obj.lightingCopies.size : null };
+      if (m && m.emissive) material = { type: m.type, emissive: m.emissive.r, color: m.color.r, levels: obj.lightLevels ? { luminosity: obj.lightLevels.luminosity, diffuse: obj.lightLevels.diffuse } : null };
     });
   }
   const l = document.getElementById('name-labels'); const lab = l && l.firstElementChild;

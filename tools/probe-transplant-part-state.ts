@@ -19,7 +19,7 @@ const state = () => ev<Record<string, unknown>>(`(async () => {
   const ac = window.__ac; const pm = ac.playerModel; const sys = ac.physicsScriptPlayer.objectSystems.get(anchors.scriptAnchorIfAny(pm));
   const live = sys ? [...sys].filter(s => !s.isDone && !s.isDisposed) : [];
   const parts = pm.children.filter(c => /^part_/.test(c.name));
-  return { systems: sys ? sys.size : 0, live: live.length, uuids: parts.map(p => p.uuid.slice(0, 6)).join(','), translucency: pm.userData.acTranslucency ?? 0 };
+  return { systems: sys ? sys.size : 0, live: live.length, uuids: parts.map(p => p.uuid.slice(0, 6)).join(','), translucency: ac.serverObjectManager.records.self.liveTranslucency || 0 };
 })()`);
 // An endless emitter on part 12 (the portal swirl 0x320002CD).
 await ev(`(async () => { const anchors = await import('/src/effects/ScriptAnchors.ts'); window.__ac.physicsScriptPlayer.play({ id: 0x3300ffff, steps: Array.from({ length: 34 }, (_, i) => ({ startTime: 0, hook: { hookType: 13, direction: 0, emitterInfoId: 0x320002cd, partIndex: i, offset: { origin: { x: 0, y: 0, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }, emitterId: 0 } })) }, anchors.scriptAnchor(window.__ac.playerModel)); })()`);

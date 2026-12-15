@@ -97,17 +97,15 @@ describe('CORE.18.b.a applyViewerFade', () => {
     expect(rebuilt.visible).toBe(true);
     applyViewerFade(rec, rebuilt, 1); // the camera is still in the head
     expect(rebuilt.visible).toBe(false);
-    expect(rebuilt.userData.acNoDraw).toBe(true);
     expect(rec.viewerFadeQ).toBe(1000000);
   });
 
-  it('fully translucent hides the root and marks it no-draw; the next fade level brings it back', () => {
+  it('fully translucent hides the root; the next fade level brings it back', () => {
     const { root, rec } = playerLike();
     applyViewerFade(rec, root, 0.5);
     expect(root.visible).toBe(true);
     applyViewerFade(rec, root, 1);
     expect(root.visible).toBe(false);
-    expect(root.userData.acNoDraw).toBe(true);
     applyViewerFade(rec, root, 0);
     expect(root.visible).toBe(true);
     expect(root.userData.acNoDraw).toBeUndefined();
