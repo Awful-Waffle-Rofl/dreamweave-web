@@ -117,7 +117,7 @@ export interface DoorwayCullStats {
 const tmpCorners = new Float64Array(24);
 
 /** The NDC rectangle of 8 world corners into `out`; false when any corner is at or behind the eye (the box's projection is then not bounded by the corners'). */
-export function boxNdcRect(e: ArrayLike<number>, corners: ArrayLike<number>, out: NdcRect): boolean {
+export function doorwayBoxNdcRect(e: ArrayLike<number>, corners: ArrayLike<number>, out: NdcRect): boolean {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (let i = 0; i < 8; i++) {
     const x = corners[i * 3], y = corners[i * 3 + 1], z = corners[i * 3 + 2];
@@ -142,7 +142,7 @@ export function sphereNdcRect(e: ArrayLike<number>, x: number, y: number, z: num
     c[i * 3 + 1] = i & 2 ? y + r : y - r;
     c[i * 3 + 2] = i & 4 ? z + r : z - r;
   }
-  return boxNdcRect(e, c, out);
+  return doorwayBoxNdcRect(e, c, out);
 }
 
 // Sutherland-Hodgman scratch for one triangle cut at w >= PUNCH_MIN_W (at most 4 vertices out).
@@ -332,7 +332,7 @@ export class DoorwayCull implements DoorwayJudge {
   cullBox(blockKey: number, cell: number, corners: ArrayLike<number>): boolean {
     if (!this.ran) return false;
     const rect = this.rect;
-    const bounded = boxNdcRect(this.e, corners, rect);
+    const bounded = doorwayBoxNdcRect(this.e, corners, rect);
     return this.judge(blockKey, cell, false, bounded, rect, null, corners);
   }
 
