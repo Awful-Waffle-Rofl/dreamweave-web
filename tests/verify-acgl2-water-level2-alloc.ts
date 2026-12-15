@@ -1,0 +1,81 @@
+/**
+ * The Enhanced water at LEVEL 2 (E12) allocates nothing per frame once its field has settled and its sky probe exists: the host's level 2 writer (`WaterHost.frame`: sun, night, moons from the sky
+ * disc record), the record-to-input copy, `Acgl2.beginFrame` (the water frame, the probe's life, the level 2 Water block write) and `drawOpaque` (the program swap, the cube bind), with the
+ * frame input and the camera reused. The probe's own face draws are F2's (its allocation test is verify-acgl2-sky-probe-alloc); no sky is drawn here.
+ *
+ * Its own file on purpose: young-generation deltas in a shared worker carry the allocations of whatever ran before (see tests/verify-acgl2-options-alloc.ts), so this file does nothing else, and
+ * warms the path up first.
+ */
+import { getHeapSpaceStatistics } from 'node:v8';
+import { describe, expect, it } from 'vitest';
+import { type FrameInput } from '../packages/acgl2/src/index.js';
+import { idOf } from '../packages/acgl2/src/water/WaterField.js';
+import { createWaterRecord } from '../packages/world-geom/src/records/water.js';
+import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/frameInput.ts';
+import { WaterHost } from '../packages/renderer/src/dreamweave/acgl2/waterHost.ts';
+import { createSkyGradientRecord } from '../packages/world-geom/src/records/skyGradient.js';
+import { createSkyFogRecord } from '../packages/world-geom/src/records/skyLight.js';
+import { cameraRecordOf } from './_harness/cameraRecordOf.ts';
+import { frame, rig } from './_harness/acgl2WorldRig.ts';
+
+const LAKE_BYTE = 0x11 << 2; // terrain word: the type sits in bits 2-6
+
+const LAKE_BYTE = 0x11 << 2; // terrain word: the type sits in bits 2-6
+
+describe('the Enhanced water level 2 allocates nothing per frame at steady state', () => {
+  it('host writer + record copy + beginFrame + drawOpaque at level 2 (camera moving, field idle, probe made) stay flat in the young generation (positive control: one object per frame is seen)', () => {
+    const r = rig();
+    for (let by = 10; by < 12; by++) {
+      for (let bx = 10; bx < 12; bx++) {
+        const slot = r.w.addBlock(idOf(bx, by));
+        r.w.setBlockTerrain(slot, { landblockId: idOf(bx, by), heights: new Array(81).fill(0), terrain: new Array(81).fill(LAKE_BYTE) });
+      }
+    }
+    const target = { framebuffer: null, width: 640, height: 480 };
+    const cam = new Float64Array(3);
+    // the host half: the real WaterHost writing the shared record from a stub context (the sun, two moon discs), then the builder copying it into the frame input
+    const record = createWaterRecord();
+    const gradient = createSkyGradientRecord(); gradient.bottom.set([0.8, 0.7, 0.6]); gradient.top.set([0.1, 0.2, 0.5]);
+    const host = new WaterHost({ record, gradient, fog: createSkyFogRecord() });
+    const sunRec = { sunDir: new Float64Array([0.3, 0.12, 0.9]), sunColor: new Float64Array([1, 0.9, 0.8]), sunIntensity: 1 };
+    const disc = (gfxId: number) => ({ gfxId, kind: 'moon' as const, index: 0, begin: 0, end: 0, cx: 0, cy: 0, cz: 0, image: null, shown: true, rotY: 0, rotZ: 0, posX: 5, posY: 100, posZ: 5 });
+    const discs = { discs: [disc(0x01001f67), disc(0x01001f6a)], epoch: 1 };
+    const ctx = { effects: { water: true, waterdetail: true }, env: { cloudTime: () => 3, terrainLoadRadius: () => 5, sealedInterior: () => false, indoorView: () => false, sun: () => sunRec, skyDiscs: () => discs } } as never;
+    const builder = new FrameInputBuilder({ camera: cameraRecordOf(), water: record, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 });
+    const f: FrameInput = { ...frame([0, 0, 0]) };
+
+    let n = 0;
+    const once = (): void => {
+      cam[0] = (++n % 1000) * 0.37; cam[2] = (n % 777) * 0.11; // moving camera
+      host.frame(ctx);
+      const built = builder.build(true);
+      (f as { water?: FrameInput['water'] }).water = built.water;
+      (f.cameraPos as Float64Array)[0] = cam[0]; (f.cameraPos as Float64Array)[2] = cam[2];
+      r.a.beginFrame(f);
+      r.a.drawOpaque(target);
+    };
+    for (let i = 0; i < 6; i++) once(); // field built, both programs linked, the probe made, while the fake GL still answers link queries
+    expect(r.a.waterDrawing).toBe(true);
+    expect(r.a.water2Drawing).toBe(true);
+    expect(r.a.waterSkyProbe).not.toBeNull();
+    r.fake.setQuiet(true);
+    try {
+      for (let i = 0; i < 40_000; i++) once();
+      expect(r.a.water2Drawing).toBe(true);
+      expect(r.a.waterSystem!.idle).toBe(true);
+      expect(r.a.waterStats!.unitsLastFrame).toBe(0);
+      const young = (): number => getHeapSpaceStatistics().find((x) => x.space_name === 'new_space')!.space_used_size;
+      const measure = (fn: () => void): number => { let d = -1; for (let k = 0; k < 6 && d < 0; k++) { const before = young(); fn(); d = young() - before; } return d; };
+      const delta = measure(() => { for (let i = 0; i < 20_000; i++) once(); });
+      let keep: unknown = null;
+      const control = measure(() => { for (let i = 0; i < 20_000; i++) { once(); keep = { n: i }; } });
+      void keep;
+      expect(delta).toBeGreaterThanOrEqual(0);
+      expect(delta).toBeLessThan(100_000); // 20000 frames: one 16-byte allocation per frame would be 320 KB
+      expect(control).toBeGreaterThan(delta + 400_000); // ~1 MB of {n} objects: the probe sees allocation
+      expect(r.a.water2Drawing).toBe(true); // still drawing at level 2 at the end
+    } finally {
+      r.fake.setQuiet(false);
+    }
+  });
+});

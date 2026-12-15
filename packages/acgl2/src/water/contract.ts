@@ -1,7 +1,7 @@
 /**
  * Enhanced water, level 1 (Low): the numbers and the field encoding, three-free. A port of the pre-acgl2 build's `gfx/water/contract.ts`, `constants.ts` and the
  * level-1 half of `patch.ts` (`WATER_LOOK`), read at commit 95ea11c5 (`git show 95ea11c5:packages/renderer/src/dreamweave/gfx/water/<file>`); each constant
- * names its old line. What is NOT here: the level 2 and 3 uniforms (ripples, glints, Fresnel mix, foam, mirror), which are E12 / E13.
+ * names its old line. Level 2 (Medium, E12: sky reflection, ripples, sun and moon glints, shore foam, depth tint) is the second half of this file (`WATER_LOOK2` and below); the level 3 mirror is E13 and is not here.
  *
  * The field is two toroidal grids of edge N: the per-vertex RGBA8 (R water flag, G shore distance, B/A flow axis) and the per-cell R8 (1 where the cell's BASE
  * type is water). Level 1 reads only B/A (the flow); G and the cell grid are built because level 2's depth tint and foam read them (E12), and uploaded when it does.
@@ -137,3 +137,81 @@ export const WATER_BLOCK_BYTES = WATER_BLOCK_FLOATS * 4;
  *   skyZ  [12..15] rgb = the zenith sky colour (the record's `top`)
  */
 export const WATER_BLOCK_OFFSET = { xf: 0, time: 4, level: 5, noiseX: 6, noiseZ: 7, skyH: 8, skyZ: 12 } as const;
+
+// ------------------------------------------------------------------------------------------------ level 2 (Medium and High: E12)
+
+/**
+ * The level 2 look values, ported from 95ea11c5 `water/patch.ts:83-101` (`WATER_LOOK`: the ripple and foam entries) unchanged. The ripples' lattice is in noise cells per WATER_NOISE_PERIOD_M and their
+ * scroll in lattice cells per second, so neither depends on the terrain texture's repeat (the drift's rate-unit trap of E11 does not apply: no rate here is in texture repeats).
+ */
+export const WATER_LOOK2 = Object.freeze({
+  /** Ripple octaves: lattice (cells per period) and scroll (lattice cells per second, x and z). patch.ts:94-95. */
+  rippleLattice: Object.freeze([384, 768] as const),
+  rippleScroll: Object.freeze([[0.9, 0.55], [-0.7, 1.1]] as const),
+  /** Ripple slope scale, and the distance (m) over which ripples fade to flat. patch.ts:97-98. */
+  rippleAmp: 0.15,
+  rippleFade: Object.freeze([80, 500] as const),
+  /** Foam: colour (display, before the light), noise lattice, scroll (cells per second) and pulse rate (rad per second). patch.ts:105-108. */
+  foamColor: Object.freeze([0.92, 0.95, 0.96] as const),
+  foamLattice: 192,
+  foamScroll: 0.35,
+  foamPulse: 0.9,
+  /** Foam fades out between these distances (m); coarse (reduced) blocks draw none. patch.ts:110. */
+  foamFade: Object.freeze([300, 450] as const),
+});
+/** The Fresnel reflection's cap. 95ea11c5 water/constants.ts:16. */
+export const WATER_FRESNEL_MAX = 0.3;
+/** How far the reflection takes on the water's own hue on the GRADIENT sky (constants.ts:19) and on the REAL sky (the probe cube; constants.ts:28). */
+export const WATER_REFL_TINT = 0.6;
+export const WATER_REFL_TINT_SKY = 0.2;
+/** The sun glint's and the moon glint's exponents (constants.ts:30, :42). Their strengths and fades are the host's (world-geom records/water.ts): the Water block carries them already applied. */
+export const WATER_GLINT_POWER = 200;
+export const WATER_MOON_GLINT_POWER = 60;
+/** Foam draws where the water share is within this band (constants.ts:57). */
+export const WATER_FOAM_BAND: readonly [number, number] = Object.freeze([0.35, 0.8]) as readonly [number, number];
+/** The night look (uniforms.ts:99 `WATER_NIGHT_DEFAULTS`): the body's colour factor at full night, and the cap's boost at full night (the cap itself is WATER_FRESNEL_MAX). The night WEIGHT is the host's (records/water.ts `waterNightness`). */
+export const WATER_NIGHT_BODY = 0.35;
+export const WATER_NIGHT_REFL_BOOST = 0.35;
+/**
+ * The mip level the reflection reads the sky cube at. The old shader sampled with `textureCube` and the hardware picked the level from the screen-space derivatives; the land program's water
+ * code runs per fragment inside divergent control flow (a cell with no water skips it), where derivatives are undefined, so the level is fixed. 1 is the smoothing the ripples' tilt (about
+ * 12 degrees) asks of a 128 px cube (0.7 degrees a texel at level 0).
+ */
+export const WATER_SKY_LOD = 1;
+
+/**
+ * The depth tint presets (uniforms.ts:132, LINEAR RGB multipliers reached at the field's shore cap): fresh still water, sea, running water. The old build multiplied its LINEAR light by them;
+ * acgl2's lit colour is display-encoded, so the shader multiplies by the sRGB encoding of each (`WATER_TINTS_DISPLAY`), which is the same perceived darkening.
+ */
+export const WATER_TINTS = Object.freeze({
+  fresh: Object.freeze([0.8, 0.9, 0.86] as const),
+  sea: Object.freeze([0.66, 0.79, 0.9] as const),
+  running: Object.freeze([0.9, 0.96, 0.95] as const),
+});
+/** 0x11 fresh; 0x12-0x14 sea; 0x10 running (uniforms.ts:138 `waterTintPreset`). */
+export function waterTintPreset(terrainType: number): keyof typeof WATER_TINTS {
+  if (terrainType === RUNNING_WATER_TYPE) return 'running';
+  return terrainType === 0x11 ? 'fresh' : 'sea';
+}
+/** The sRGB transfer (linear to display) of one channel. */
+export function srgbEncode(c: number): number {
+  return c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+}
+export const WATER_TINTS_DISPLAY = Object.freeze({
+  fresh: Object.freeze(WATER_TINTS.fresh.map(srgbEncode)),
+  sea: Object.freeze(WATER_TINTS.sea.map(srgbEncode)),
+  running: Object.freeze(WATER_TINTS.running.map(srgbEncode)),
+});
+
+/**
+ * The level 2 Water block (the `landWater2` program declares it; the level 1 program declares only the first WATER_BLOCK_FLOATS, a prefix of this buffer). Float offsets, after the level 1 members:
+ *   sun    [16..19] xyz = unit direction TOWARD the sun, w = night 0..1 (`waterNightness`; 0 indoors)
+ *   sunCol [20..23] rgb = the sun glint colour, already faded by the sun's elevation (0 at night); w = the sky reflection's weight: 0 = the gradient, 1 = the probe's cube
+ *   moon0  [24..27] xyz = unit direction toward Moon A, w = its glint strength (0 while hidden)
+ *   moon1  [28..31] xyz = unit direction toward Moon B, w = its glint strength
+ */
+export const WATER_BLOCK2_FLOATS = 32;
+export const WATER_BLOCK2_BYTES = WATER_BLOCK2_FLOATS * 4;
+export const WATER_BLOCK2_OFFSET = { sun: 16, night: 19, sunCol: 20, skyOn: 23, moon0: 24, moon1: 28 } as const;
+/** The active level from which the level 2 look draws (E11's block carries 1 Low, 2 Medium, 3 High; 3 draws the level 2 look until E13). */
+export const WATER_LEVEL2 = 2;

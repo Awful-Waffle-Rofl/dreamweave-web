@@ -111,6 +111,10 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   readonly waterDrawing?: boolean;
   readonly waterProgramFailure?: string | null;
   readonly waterStats?: Readonly<Record<string, number>> | null;
+  /** Enhanced water level 2 (E12; optional): the level 2 program draws the terrain now, why level 2 was turned off (null: it was not), and the sky probe's state (null while level 2 is not asked for). */
+  readonly water2Drawing?: boolean;
+  readonly water2ProgramFailure?: string | null;
+  readonly waterSkyProbe?: { readonly ready: boolean; readonly size: number; readonly state: { readonly faces: number; readonly cycles: number; readonly restarts: number } } | null;
   /** The sky gradient sphere (M6; optional: an older core lacks it: it is not drawn): see skyGradientAdopter.ts. */
   readonly skyGradient?: SkyGradientTarget | null;
   /** The sky pass (A4.5), whose cloud detail (M6; optional: an older core lacks it) the cloud adopter drives: see skyCloudAdopter.ts. */
@@ -281,7 +285,11 @@ export interface Acgl2Info {
   /** The marker pass's books (meshes, textures, items and draws of the last frame, skipped) and the items the adopter queued for it; null before the pass exists. */
   markers?: { meshes: number; textures: number; items: number; draws: number; skipped: number; queued: number } | null;
   /** The Enhanced water: drawing now, the reason it was turned off for good (a link failure or a throw; null while healthy) and the field's counters; null before acgl2 is built or when the core has no water. */
-  water?: { drawing: boolean; failure: string | null; stats: Readonly<Record<string, number>> | null } | null;
+  water?: {
+    drawing: boolean; failure: string | null; stats: Readonly<Record<string, number>> | null;
+    /** Level 2 (E12): the level 2 program draws, why it was turned off, and the sky probe (ready, its schedule counters, its size in texels); absent on an older core. */
+    level2?: { drawing: boolean; failure: string | null; probe: { ready: boolean; size: number; faces: number; cycles: number; restarts: number } | null };
+  } | null;
   /** The env cells' counters and the looping statics' (C3-an census), null while not built or without the report. */
   cells?: Acgl2CellStats | null;
   /** The last cell frame: its mode (0 outdoors, 1 indoor view, 2 dungeon), how many cells drew, how many were in the light pool, and the static lights pooled (the bake's input). Null while not built. */
@@ -783,7 +791,13 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       textureArrays: instance?.textures ? instance.textures.summary() : null,
       sceneViews: sceneViews.report(),
       markers: markerReading(),
-      water: instance && instance.waterDrawing !== undefined ? { drawing: instance.waterDrawing, failure: instance.waterProgramFailure ?? null, stats: instance.waterStats ?? null } : null,
+      water: instance && instance.waterDrawing !== undefined ? {
+        drawing: instance.waterDrawing, failure: instance.waterProgramFailure ?? null, stats: instance.waterStats ?? null,
+        level2: instance.water2Drawing !== undefined ? {
+          drawing: instance.water2Drawing, failure: instance.water2ProgramFailure ?? null,
+          probe: instance.waterSkyProbe ? { ready: instance.waterSkyProbe.ready, size: instance.waterSkyProbe.size, faces: instance.waterSkyProbe.state.faces, cycles: instance.waterSkyProbe.state.cycles, restarts: instance.waterSkyProbe.state.restarts } : null,
+        } : undefined,
+      } : null,
       cells: instance?.cellStats ? { ...instance.cellStats } : null,
       cellFrame: instance?.cellFrameRecord ? { mode: instance.cellFrameRecord.mode, drawn: instance.cellFrameRecord.drawn, pool: instance.cellFrameRecord.pool, staticLights: instance.staticLights?.count ?? 0, bakes: instance.cellBake?.stats.bakes ?? 0, rebakes: instance.cellBake?.stats.rebakes ?? 0 } : null,
       statics: instance?.statics?.stats ? { ...instance.statics.stats } : null,

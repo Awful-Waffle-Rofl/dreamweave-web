@@ -52,3 +52,9 @@ export const TEX_UNIT_PART_UV = 14;
 export const TEX_UNIT_WATER = 15;
 /** The std140 `Water` block (water/contract.ts WATER_BLOCK_OFFSET): the field transform, clock, level and sky colours of the `landWater` program. */
 export const UBO_BINDING_WATER = 2;
+
+/**
+ * The water's sky reflection (E12: `samplerCube`, fragment stage of the `landWater2` program only): the sky probe's cube (`Acgl2.createSkyProbe(SKY_PROBE_WATER)`), bound only on a frame that program draws.
+ * It shares the number of the sky-noise texture (a plain 2D bound while a cloud layer draws): a texture unit keeps one binding per target, the state cache shadows them apart, and no program samples both.
+ */
+export const TEX_UNIT_WATER_SKY = 10;

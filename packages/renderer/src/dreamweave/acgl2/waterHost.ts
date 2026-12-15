@@ -3,12 +3,15 @@
  * frame before the frame input is built, whether the `water` effect family is in force (the Low tier and up, the Graphics panel is unchanged), and writes the level, the clock, the
  * streamed radius and the sky colours into the water record (packages/world-geom/src/records/water.ts), which the frame input reads.
  *
- * The level rule is the pre-acgl2 build's `waterLevel` (gfx/water/contract.ts:21, 95ea11c5): mirror 3, detail 2, base 1, else 0, but gated on `water` (water off is off whatever the other two keys say). Only level 1 draws today (E11); 2 and 3 are the
- * seams for E12 and E13. The clock is the host's cloud time wrapped by `waterClock` (the field's drift, warp and flow rates all land on a whole period at the wrap).
+ * The level rule is the pre-acgl2 build's `waterLevel` (gfx/water/contract.ts:21, 95ea11c5): mirror 3, detail 2, base 1, else 0, but gated on `water` (water off is off whatever the other two keys say). Levels 1 and 2 draw (E11, E12: a level 2
+ * frame also gets the sun, the night weight and the moons below); 3 is the seam for E13 and draws as 2. The clock is the host's cloud time wrapped by `waterClock` (the field's drift, warp and flow rates all land on a whole period at the wrap).
  */
 import { skyGradient as sharedGradient, type SkyGradientRecord } from '@ac/world-geom/records/skyGradient.js';
 import { skyFog as sharedFog, type SkyFogRecord } from '@ac/world-geom/records/skyLight.js';
-import { waterLevelOf, waterRecord, type WaterRecord } from '@ac/world-geom/records/water.js';
+import { SKY_MOON_GFX_IDS, skyDiscDirection } from '@ac/world-geom/records/skyDisc.js';
+import {
+  WATER_MOON_GLINT_FADE_Y, WATER_MOON_GLINT_SCALE, WATER_SUN_GLINT_FADE_Y, glintFade, waterLevelOf, waterNightness, waterRecord, type WaterRecord,
+} from '@ac/world-geom/records/water.js';
 import type { GfxFrameContext } from '../gfx/GfxPipeline.js';
 import type { GfxFeatureInstaller } from '../gfx/runtime.js';
 
@@ -49,6 +52,43 @@ export class WaterHost {
     const g = this.gradient;
     for (let i = 0; i < 3; i++) { r.skyH[i] = g.bottom[i]; r.skyZ[i] = g.top[i]; }
     r.skyOk = this.skyTicked();
+    if (level >= 2) this.writeLevel2(ctx, r);
+  }
+
+  private readonly dir = new Float64Array(3);
+
+  /**
+   * The level 2 inputs, the pre-acgl2 writer's (95ea11c5 `water/uniforms.ts` `writeWaterFrameUniforms`, `water/moonGlint.ts` `writeWaterMoonUniforms`): the sun's direction, its glint colour (the light's colour times its level,
+   * each channel at most 1, faded in over the sun's first 0.2 of elevation), the night weight (never indoors or in a sealed interior), and each moon's direction and glint strength from the sky disc record (a shown moon only;
+   * none indoors). Allocation-free.
+   */
+  private writeLevel2(ctx: GfxFrameContext, r: WaterRecord): void {
+    const env = ctx.env;
+    const indoors = env.sealedInterior() || env.indoorView();
+    const sun = env.sun();
+    if (sun) {
+      const len = Math.sqrt(sun.sunDir[0] * sun.sunDir[0] + sun.sunDir[1] * sun.sunDir[1] + sun.sunDir[2] * sun.sunDir[2]);
+      if (len > 0) { r.sunDir[0] = sun.sunDir[0] / len; r.sunDir[1] = sun.sunDir[1] / len; r.sunDir[2] = sun.sunDir[2] / len; } else { r.sunDir[0] = 0; r.sunDir[1] = 1; r.sunDir[2] = 0; }
+      const k = sun.sunIntensity * glintFade(r.sunDir[1], WATER_SUN_GLINT_FADE_Y);
+      for (let i = 0; i < 3; i++) r.sunGlint[i] = Math.min(1, sun.sunColor[i] * k);
+      r.night = indoors ? 0 : waterNightness(r.sunDir[1]);
+    } else {
+      r.sunDir[0] = 0; r.sunDir[1] = 1; r.sunDir[2] = 0; r.sunGlint[0] = 0; r.sunGlint[1] = 0; r.sunGlint[2] = 0; r.night = 0;
+    }
+    r.moon0 = 0; r.moon1 = 0;
+    if (indoors) return;
+    const discs = env.skyDiscs().discs;
+    for (let i = 0; i < discs.length; i++) {
+      const d = discs[i];
+      if (d.kind !== 'moon' || !d.shown) continue;
+      const slot = d.gfxId === SKY_MOON_GFX_IDS[0] ? 0 : d.gfxId === SKY_MOON_GFX_IDS[1] ? 1 : -1;
+      if (slot < 0 || !skyDiscDirection(d, this.dir)) continue;
+      const k = WATER_MOON_GLINT_SCALE * glintFade(this.dir[1], WATER_MOON_GLINT_FADE_Y);
+      if (!(k > 0)) continue;
+      const out = slot === 0 ? r.moonDir0 : r.moonDir1;
+      out[0] = this.dir[0]; out[1] = this.dir[1]; out[2] = this.dir[2];
+      if (slot === 0) r.moon0 = k; else r.moon1 = k;
+    }
   }
 
   /**

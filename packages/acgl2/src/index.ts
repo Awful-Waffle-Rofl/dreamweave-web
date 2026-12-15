@@ -14,7 +14,7 @@ import { LightTable, LightUbo, MAX_LIGHT_SETS } from './gl/Lights.js';
 import { ProgramSet } from './gl/ProgramSet.js';
 import { TEX_UNIT_CELLS, TEX_UNIT_PART_UV, TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from './gl/Units.js';
 import { DetailTextures } from './gl/DetailTextures.js';
-import { multiProgramSources, programSources, waterProgramSources, type ShaderParams } from './shaders/index.js';
+import { multiProgramSources, programSources, waterLevel2ProgramSources, waterProgramSources, type ShaderParams } from './shaders/index.js';
 import { WaterSystem, type WaterFrameInput, type WaterStats } from './water/WaterSystem.js';
 import { ParticleSplitter } from './draw/ParticleSplit.js';
 import { Executor, clipBox, type ExecContext, type ExecOptions, type ExecPipeline, type ExecSummary, type PartClip } from './draw/Executor.js';
@@ -37,7 +37,7 @@ import { MarkerPass } from './world/Markers.js';
 import { PostChain } from './post/PostChain.js';
 import { SkyPass, type SkyFrameInput } from './sky/SkyPass.js';
 import { SkyGradient } from './sky/SkyGradient.js';
-import { SkyProbe, type SkyProbeOptions } from './sky/SkyProbe.js';
+import { SkyProbe, SKY_PROBE_WATER, type SkyProbeOptions } from './sky/SkyProbe.js';
 import { CellLib } from './world/CellLib.js';
 import { CellLoader, type CellLoaderStats, type CellStabs } from './world/CellLoader.js';
 import { CellBakeCache, StaticLightPool, SEALED_CELL_AMBIENT, MAX_STATIC_LIGHTS, type CellBakeResult } from './world/CellBake.js';
@@ -50,7 +50,8 @@ import type { DatFileSource } from '@ac/dat-parser/RangedDat.js';
 import { onDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
 import { MISS_POLL_MS, structuralMisses } from './world/MissGate.js';
 import { CellLayerTexture, TerrainTextures } from './world/Terrain.js';
-import { TEX_UNIT_ALPHA, TEX_UNIT_TERRAIN } from './gl/Units.js';
+import { TEX_UNIT_ALPHA, TEX_UNIT_TERRAIN, TEX_UNIT_WATER_SKY } from './gl/Units.js';
+import { WATER_LEVEL2 } from './water/contract.js';
 
 export * from './post/PostStage.js';
 export * from './post/PostChain.js';
@@ -459,6 +460,12 @@ export class Acgl2 {
   private waterWarned = false;
   /** The reusable `landWater` land pipeline `waterSwapIn` puts in the table. */
   private waterPipe: ExecPipeline | null = null;
+  // ---- Enhanced water level 2 (E12): the `landWater2` program (its own set: a failure costs the level 2 look, not the water) and the sky probe whose cube it reflects; both exist only while a frame asks for level 2.
+  private water2Progs: ProgramSet | null = null;
+  private water2State: 'none' | 'compiling' | 'ready' | 'failed' = 'none';
+  private water2Failure: string | null = null;
+  private water2Warned = false;
+  private waterProbe: SkyProbe | null = null;
   /** The plain land pipeline while `runWorldList` has the water one swapped into the table (restored after the list). */
   private waterSwapped: ExecPipeline | null = null;
 
@@ -1281,7 +1288,12 @@ export class Acgl2 {
         w.waterFeed = sys;
         this.waterSys = sys;
       }
-      this.waterSys.beginFrame(wf, f.cameraPos);
+      const sys = this.waterSys;
+      const level2 = wf.level >= WATER_LEVEL2 && this.water2State !== 'failed';
+      if (level2) this.water2Frame(f); else if (this.water2Progs !== null || this.waterProbe !== null) this.water2Release();
+      // the sky reflection's weight: the probe's cube once all six faces exist, and not while a server environs override owns the sky (the old build faded it out then)
+      sys.skyOn = this.waterProbe !== null && this.waterProbe.ready && !(f.sky?.fogOverrideActive === true) ? 1 : 0;
+      sys.beginFrame(wf, f.cameraPos);
       if (this.waterProgState === 'none') {
         this.waterProgs = new ProgramSet(this.gl, this.caps, waterProgramSources(this.shaderParams));
         this.waterProgState = 'compiling';
@@ -1291,6 +1303,47 @@ export class Acgl2 {
       }
     } catch (e) { this.waterFail(`water frame threw: ${e instanceof Error ? e.message : String(e)}`); }
   }
+
+  /**
+   * Level 2 (E12), per frame while the frame asks for it: make the sky probe (128 px, refreshed on F2's schedule, stepped by `drawSky`) and compile `landWater2` in its own set. Until the program has linked
+   * the frame draws the level 1 water (`waterSwapIn` picks the program). A failure here (a link failure, a throw) drops the level 2 look for good and keeps the level 1 water.
+   */
+  private water2Frame(f: FrameInput): void {
+    try {
+      if (this.waterProbe === null) this.waterProbe = this.createSkyProbe(SKY_PROBE_WATER);
+      if (this.water2State === 'none') {
+        this.water2Progs = new ProgramSet(this.gl, this.caps, waterLevel2ProgramSources(this.shaderParams));
+        this.water2State = 'compiling';
+      } else if (this.water2State === 'compiling' && this.water2Progs && this.water2Progs.ready()) {
+        const fail = this.water2Progs.finish();
+        if (fail) this.water2Fail(fail); else this.water2State = 'ready';
+      }
+    } catch (e) { this.water2Fail(`water level 2 frame threw: ${e instanceof Error ? e.message : String(e)}`); }
+  }
+
+  /** Level 2 has failed: the level 1 water goes on, the probe and the program are freed, and the level 2 look stays off until a context restore. Nothing here may throw. */
+  private water2Fail(why: string): void {
+    this.water2Failure = why;
+    this.water2State = 'failed';
+    if (!this.water2Warned) { this.water2Warned = true; console.warn('[acgl2] water level 2 disabled:', why); }
+    try { this.water2Release(); } catch { this.water2Progs = null; this.waterProbe = null; }
+  }
+
+  /** Free what only level 2 owns: the cube is unbound from its unit (the state cache must not keep naming a texture about to be deleted), then the probe and the program are freed. */
+  private water2Release(): void {
+    const probe = this.waterProbe, progs = this.water2Progs;
+    this.waterProbe = null; this.water2Progs = null;
+    if (this.water2State !== 'failed') this.water2State = 'none';
+    if (probe) { this.cache.bindTextureCube(TEX_UNIT_WATER_SKY, null); probe.dispose(); }
+    if (progs) progs.dispose();
+  }
+
+  /** Whether the level 2 program (`landWater2`) is the one drawing the terrain: the level 1 water draws, the level 2 program has linked, and the frame asked for level 2. */
+  get water2Drawing(): boolean { return this.waterDrawing && this.water2State === 'ready' && this.waterSys !== null && this.waterSys.level2; }
+  /** Why level 2 was turned off (a link failure or a throw), or null. */
+  get water2ProgramFailure(): string | null { return this.water2Failure; }
+  /** The sky probe the level 2 reflection reads, or null while level 2 is not asked for. */
+  get waterSkyProbe(): SkyProbe | null { return this.waterProbe; }
 
   /** The water has failed (a link failure, or a throw while building or binding it): it is off for good, the world is not touched. Nothing here may throw. */
   private waterFail(why: string): void {
@@ -1303,6 +1356,7 @@ export class Acgl2 {
   }
 
   private waterRelease(): void {
+    if (this.water2Progs !== null || this.waterProbe !== null) this.water2Release(); // level 2 only exists on top of the water
     if (this.world) this.world.waterFeed = null;
     this.waterSys?.dispose();
     this.waterSys = null;
@@ -1325,9 +1379,10 @@ export class Acgl2 {
     // one scratch pipeline for the life of the instance, refreshed from the plain one each list (Object.assign into existing slots: no allocation per frame)
     const wp = (this.waterPipe ??= { ...this.waterSwapped });
     Object.assign(wp, this.waterSwapped);
-    wp.program = this.waterProgs.get('landWater');
+    const l2 = this.water2Drawing && this.water2Progs !== null;
+    wp.program = l2 ? this.water2Progs!.get('landWater2') : this.waterProgs.get('landWater');
     table[PIPE_LAND] = wp;
-    try { this.waterSys!.bind(); } catch (e) { table[PIPE_LAND] = this.waterSwapped; this.waterSwapped = null; this.waterFail(`water bind threw: ${e instanceof Error ? e.message : String(e)}`); }
+    try { this.waterSys!.bind(); if (l2 && this.waterProbe !== null) this.waterProbe.bind(TEX_UNIT_WATER_SKY); } catch (e) { table[PIPE_LAND] = this.waterSwapped; this.waterSwapped = null; this.waterFail(`water bind threw: ${e instanceof Error ? e.message : String(e)}`); }
   }
   private waterSwapOut(pl: readonly ExecPipeline[]): void {
     if (this.waterSwapped) { (pl as ExecPipeline[])[PIPE_LAND] = this.waterSwapped; this.waterSwapped = null; }
@@ -1595,7 +1650,8 @@ export class Acgl2 {
     const gl = this.gl;
     const mutable = this as { -readonly [K in 'programs' | 'arena' | 'ubos' | 'lights']: Acgl2[K] };
     this.programsDone = false; this.pipelines = null; this.programFailure = null;
-    this.waterProgs = null; this.waterProgState = 'none'; this.waterFailure = null; this.waterSwapped = null; this.waterSys?.contextLost(); // the water programs are recompiled by the next frame that asks for water
+    this.waterProgs = null; this.waterProgState = 'none'; this.waterFailure = null; this.waterSwapped = null; this.waterSys?.contextLost();
+    this.water2Progs = null; this.water2State = 'none'; this.water2Failure = null; // the level 2 program is recompiled by the next level 2 frame (the probe rebuilds itself on its next step) // the water programs are recompiled by the next frame that asks for water
     mutable.programs = new ProgramSet(gl, this.caps, programSources({ ...this.shaderParams, multiDraw: this.wantsMulti(this.executor.options) }));
     this.multiBuilt = this.wantsMulti(this.executor.options);
     mutable.arena = new MeshArena(gl, init.arena);

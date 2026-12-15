@@ -20,7 +20,7 @@
  */
 import { CELL_BLOCKS_PER_ROW, CELL_BLOCKS_PER_ROW_LOG2, CELL_TEXELS_PER_BLOCK } from '../gl/Capabilities.js';
 import { GLSL_SHADOW_FRAGMENT, GLSL_SHADOW_VERTEX } from './shadow.js';
-import { GLSL_WATER_FRAGMENT } from './water.js';
+import { GLSL_WATER_FRAGMENT, GLSL_WATER_FRAGMENT_L2 } from './water.js';
 import {
   GLSL_BLOCKS, GLSL_BLOCK_OFFSETS, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_GLOW, GLSL_LIGHTS_BLOCK, encodeFunc, reencode, texelSample, GLSL_PRECISION, GLSL_VERTEX_FOG, GLSL_VERSION, surfaceFetch, vertexLight, type ShaderParams,
 } from './common.js';
@@ -65,7 +65,8 @@ export function landFragment(p: ShaderParams): string {
   // The water variant (ShaderParams.water, Enhanced water level 1) adds the Water block, a per-fragment water state and a layer sampler that drifts the water layers' sample point,
   // and tints the lit colour toward the sky before the fog (shaders/water.ts). Every piece is the empty string for the plain program, whose text is unchanged.
   const w = p.water === true;
-  const wDecl = w ? GLSL_WATER_FRAGMENT : '';
+  const w2 = w && p.waterLevel2 === true; // level 2 (E12): the Water block grows, water layers depth-tint, the composite is shaded by retailColorWater2
+  const wDecl = w ? (w2 ? GLSL_WATER_FRAGMENT_L2 : GLSL_WATER_FRAGMENT) : '';
   const wPre = w ? `  uint baseType = h & 31u;
   uint bTypes = t0.w >> 16;
   bool anyWater = dwWaIsWater(baseType);
@@ -78,7 +79,7 @@ export function landFragment(p: ShaderParams): string {
   const wBlend = w ? '    wW = mix(wW, dwWaIsWater((bTypes >> uint(5 * i)) & 31u) ? 1.0 : 0.0, a);\n' : '';
   const wRoadFull = w ? '      wW = 0.0;\n' : '';
   const wRoad = w ? '        wW = mix(wW, 0.0, a);\n' : '';
-  const finalColor = w ? 'retailColorWater(texel.rgb, shadedLight(v_light) + glow, v_fog, v_rel, wW)' : 'retailColor(texel.rgb, shadedLight(v_light) + glow, 0.0, v_fog, false)';
+  const finalColor = w2 ? 'retailColorWater2(texel.rgb, shadedLight(v_light) + glow, v_fog, v_rel, wW, v_side == 8)' : w ? 'retailColorWater(texel.rgb, shadedLight(v_light) + glow, v_fog, v_rel, wW)' : 'retailColor(texel.rgb, shadedLight(v_light) + glow, 0.0, v_fog, false)';
   return `${GLSL_VERSION}${GLSL_PRECISION}precision highp usampler2D;
 ${GLSL_BLOCKS}${GLSL_LIGHTS_BLOCK}${GLSL_GLOW}${surfaceFetch(p)}${GLSL_SHADOW_FRAGMENT}uniform sampler2DArray u_tex;
 uniform sampler2DArray u_terr;
