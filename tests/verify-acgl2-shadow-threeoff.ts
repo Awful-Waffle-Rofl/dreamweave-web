@@ -97,7 +97,7 @@ describe('threeOff plus acgl2shadow: the cascade fit runs, acgl2 draws the near 
     r.camera.updateMatrixWorld(true);
     r.host.cameraRecord.setPose(10, 3, -4, 0, 0, 0, 1); r.host.cameraRecord.update();
     const gfx = installEnhancedGraphics({
-      sceneManager: r.host as never, controller: tierController(tier), setShaderExtension: () => undefined,
+      sceneManager: r.host as never, controller: tierController(tier),
       features: [installShadows, installSunAim], env: { ...NULL_ENV, sun: () => r.sunLight, cameraRecord: () => r.host.cameraRecord },
     });
     await r.enable();
@@ -137,7 +137,7 @@ describe('threeOff plus acgl2shadow: the cascade fit runs, acgl2 draws the near 
       expect(got.some((v, i) => i < 15 && v !== 0)).toBe(true);
       const twin = new ShadowRecord();
       twin.takeover = () => true;
-      new ShadowHost({ record: twin }).frame({ renderer: {} as never, scene: new THREE.Scene(), camera: r.camera, effects: SHADOWS_ON, env: { ...NULL_ENV, sun: () => r.sunLight, cameraRecord: () => r.host.cameraRecord }, frame: 1 });
+      new ShadowHost({ record: twin }).frame({ renderer: {} as never, effects: SHADOWS_ON, env: { ...NULL_ENV, sun: () => r.sunLight, cameraRecord: () => r.host.cameraRecord }, frame: 1 });
       expect(got).toEqual(Array.from(twin.map));
       // The state the readers see between frames: acgl2 drew its casters.
       expect(shadowRecord.drawn).toBe(true);

@@ -11,16 +11,14 @@ export type GfxEffectName = keyof GfxEffects;
 /**
  * What one capture renders. A preset sets the preset and exactly its effects; `fx:<effect>` sets the 'high'
  * preset with only that effect on; `fx:none` sets 'high' with every effect off. Every variant sets the full
- * flag vector (overrides cannot be cleared) with persist: false. `fx:raw` is `fx:none` with the shader scaffold's raw-light
- * branch forced on (debug handle `__ac.gfxDebug`): the raw path with no step contributing must still equal Classic.
- * Debug switches go through `__ac.gfxDebug.set(name, on)`. `fx:direct` is `fx:none` with `forceDirect`: the direct-light share compiled
- * and on, no step contributing (it must equal Classic).
+ * flag vector (overrides cannot be cleared) with persist: false.
+ * Debug switches go through `__ac.gfxDebug.set(name, on)`.
  * `fx:high-shed` is High chosen and then shed one step: the ACTIVE preset is Medium while High's programs are compiled (chosen effects stay High's).
  */
-export type GfxVariant = GfxPreset | `fx:${GfxEffectName}` | 'fx:none' | 'fx:raw' | 'fx:direct' | 'fx:high-shed';
+export type GfxVariant = GfxPreset | `fx:${GfxEffectName}` | 'fx:none' | 'fx:high-shed';
 
 /**
- * A capture: a variant, a variant with debug switches moved (`high+luminousClassicCeiling=0`; the names are
+ * A capture: a variant, a variant with debug switches moved (`high+clearNights=0`; the names are
  * DEBUG_DEFAULTS keys in tools/lib/gfx-ab-lib.ts), or Classic captured again after every other variant of the scene ran.
  */
 export type GfxCapture = GfxVariant | `${GfxVariant}+${string}` | 'classic@end';

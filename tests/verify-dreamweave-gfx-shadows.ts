@@ -58,7 +58,7 @@ const HIGH_FX = (): GfxEffects => ({ ...presetEffects('high') });
 /** The gate and the fit read the frame's effects, env and camera only: three renders nothing, so no renderer or scene content is needed. */
 function ctxFor(frame: number, o: { effects?: GfxEffects; env?: GfxWorldEnv; camera?: THREE.Camera } = {}): GfxFrameContext {
   const camera = o.camera ?? new THREE.PerspectiveCamera(90, 1.8, 0.1, 4000);
-  return { renderer: {} as never, scene: new THREE.Scene(), camera, effects: o.effects ?? SHADOWS_ON, env: withCameraRecord(o.env ?? env(), camera), frame };
+  return { renderer: {} as never, effects: o.effects ?? SHADOWS_ON, env: withCameraRecord(o.env ?? env(), camera), frame };
 }
 
 /** A host on its own record, with acgl2 asking for a shadow (the install's takeover). */
@@ -358,8 +358,8 @@ describe('High sun aim: the world draw and the fit', () => {
 
 describe('High sun aim: installed', () => {
   const mk = (features: Parameters<typeof installEnhancedGraphics>[0]['features'], over: Partial<Parameters<typeof installEnhancedGraphics>[0]> = {}) => installEnhancedGraphics({
-    sceneManager: { scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), frameHook: null, frameShed: null },
-    controller: fixedController(HIGH_FX()), setShaderExtension: () => {}, features, ...over,
+    sceneManager: { frameHook: null, frameShed: null },
+    controller: fixedController(HIGH_FX()), features, ...over,
   });
 
   it('the shadow hook and the aim hook are registered in order, the aim right after shadows and before clouds; it needs the shadow host; the switch is registered', () => {
@@ -373,15 +373,14 @@ describe('High sun aim: installed', () => {
     const withSwitch = mk([installShadows, installSunAim], { debugBag: bag });
     try { expect((bag[GFX_DEBUG_TOOLS] as GfxDebugTools).set(SUN_AIM_DEBUG_SWITCH, false)).toBe(true); } finally { withSwitch.uninstall(); }
     const alone = mk([installSunAim]);
-    try { expect(alone.pipeline.frameHookIds).toEqual(['scaffold']); } finally { alone.uninstall(); }
+    try { expect(alone.pipeline.frameHookIds).toEqual([]); } finally { alone.uninstall(); }
   });
 
-  it('install: the frame hook, the indoor-skip switch and the report are registered, with no shader step; info().shadows reports the gate, strength and fit', () => {
+  it('install: the frame hook, the indoor-skip switch and the report are registered; info().shadows reports the gate, strength and fit', () => {
     const bag: Record<string, unknown> = {};
     const inst = mk([installShadows], { debugBag: bag });
     try {
-      expect(inst.shader.ids).toEqual([]);
-      expect(inst.pipeline.frameHookIds).toEqual(['scaffold', 'shadows']);
+      expect(inst.pipeline.frameHookIds).toEqual(['shadows']);
       const dbg = bag[GFX_DEBUG_TOOLS] as GfxDebugTools;
       expect(dbg.info().shadows).toEqual({ active: false, indoorSkip: expect.any(Boolean), indoorSkipped: 0, strength: 0, fitted: false, sunKeyChanges: 0 });
     } finally { inst.uninstall(); }
@@ -464,8 +463,8 @@ describe('perf/indoor-shadow-skip: an indoor frame with no landscape fits no sha
 
   it('the debug switch is registered as gfxDebug.set(shadowIndoorSkip) and reports through info().shadows.indoorSkip', () => {
     const bag: Record<string, unknown> = {};
-    const host = { scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), frameHook: null, frameShed: null };
-    const inst = installEnhancedGraphics({ sceneManager: host, controller: fixedController({ ...presetEffects('high') }), setShaderExtension: () => {}, debugBag: bag, features: [installShadows] });
+    const host = { frameHook: null, frameShed: null };
+    const inst = installEnhancedGraphics({ sceneManager: host, controller: fixedController({ ...presetEffects('high') }), debugBag: bag, features: [installShadows] });
     const dbg = bag[GFX_DEBUG_TOOLS] as GfxDebugTools;
     const rep = (): { indoorSkip: boolean; indoorSkipped: number } => dbg.info().shadows as never;
     const page = rep().indoorSkip; // the page default (the edition decides; a test page is not DreamWeave)

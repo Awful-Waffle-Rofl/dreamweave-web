@@ -8,7 +8,6 @@
  * must name captures variantSpec accepts, and a `fx:<effect>` capture must name an effect an installed feature still implements.
  */
 import { describe, expect, it } from 'vitest';
-import * as THREE from 'three';
 import { readFileSync } from 'node:fs';
 import { ABLATIONS } from '../tools/lib/ablations.ts';
 import { EXPECT_TABLES } from '../tools/lib/gfx-ab-expect/index.ts';
@@ -31,8 +30,8 @@ function install(): { dbg: GfxDebugTools; uninstall: () => void } {
   };
   const bag: Record<string, unknown> = {};
   const inst = installEnhancedGraphics({
-    sceneManager: { scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), frameHook: null, frameShed: null },
-    controller, setShaderExtension: () => {}, debugBag: bag, features: GFX_FEATURES,
+    sceneManager: { frameHook: null, frameShed: null },
+    controller, debugBag: bag, features: GFX_FEATURES,
   });
   return { dbg: bag[GFX_DEBUG_TOOLS] as GfxDebugTools, uninstall: () => inst.uninstall() };
 }
@@ -67,7 +66,7 @@ describe('the gfx-ab harness names only gfxDebug switches that are registered', 
 
   it('the variant scan finds the variants (so an empty scan cannot pass vacuously)', () => {
     const names = variantNames();
-    expect(names).toEqual(expect.arrayContaining(['classic', 'fx:raw', 'fx:direct']));
+    expect(names).toEqual(expect.arrayContaining(['classic', 'fx:none', 'fx:high-shed']));
     for (const n of names) { try { variantSpec(n); } catch (e) { throw new Error(`variantSpec(${n}) threw: ${String(e)}`); } }
   });
 

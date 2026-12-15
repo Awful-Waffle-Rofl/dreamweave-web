@@ -1,38 +1,40 @@
 /**
- * The cell-delayed material variant (models/RetailLighting.ts cellObjectVariantOf, models/MaterialOwnership.ts, shaderRegistry `skipsCellDelayed`): a delayed-list material drawn inside a
- * building shares the `object` kind's program, minus any compiled step that opts out. These tests came with the sun-shadow receiver step (the one step that opted out) and now use a stand-in
- * step with the same opt-out, because the receiver step went with the three shadow pass (C7). The mechanism itself is three shader plumbing: it goes with the three lighting path (D1).
+ * The cell-delayed material variant (models/RetailLighting.ts cellObjectVariantOf, models/MaterialOwnership.ts): a delayed-list material drawn inside a
+ * building shares the `object` kind's program, minus whatever the shader extension leaves out of a `cellDelayed` material (`skipsCellDelayed`). These tests came with
+ * the sun-shadow receiver step (the one step that opted out) and the shader registry that compiled it; both are gone under acgl2, so the tests now drive RetailLighting's
+ * own hook with a stand-in extension that behaves the way the registry's did (a `dwShOn` uniform and a `dwShadow *=` line, compiled by preset, skipped for a `cellDelayed`
+ * material). The mechanism itself is three shader plumbing: it goes with the three lighting path (D1).
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import * as THREE from 'three';
-import { applyRetailLighting, cellObjectBaseOf, cellObjectVariantOf, isCellDelayedVariant, setCellLighting, setRetailShaderExtension } from '../packages/renderer/src/models/RetailLighting.js';
+import { applyRetailLighting, cellObjectBaseOf, cellObjectVariantOf, isCellDelayedVariant, setCellLighting, setRetailShaderExtension, type RetailShaderExtension } from '../packages/renderer/src/models/RetailLighting.js';
 import { retailLightingKindOf } from '@ac/world-geom/lightingMath.js';
 import { markSharedMaterial } from '../packages/renderer/src/models/MaterialOwnership.js';
 import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
-import { createRetailShaderRegistry, type RetailShaderStep } from '../packages/renderer/src/dreamweave/gfx/shaderRegistry.js';
-import { STEP_ORDER } from '../packages/renderer/src/dreamweave/gfx/uniforms.js';
-import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
 
 afterEach(() => { setRetailShaderExtension(null); });
 
-/** A step that opts out of a cell's delayed-list program, shaped like the old receiver step: a `dwShOn` uniform and a `dwShadow *=` line, compiled with the `shadows` effect (High). */
-function standInStep(): RetailShaderStep {
-  return {
-    id: 'shadows', order: STEP_ORDER.shadows, kinds: ['landscape', 'object'], skipsCellDelayed: true, compile: { effect: 'shadows' }, usesDirect: true,
-    uniforms: { dwShOn: { value: 0 } }, fragmentPars: 'uniform float dwShOn;', fragmentLight: 'dwShadow *= 1.0 - dwShOn;', needsDirect: () => true,
-  };
+/**
+ * A stand-in for the registry's extension with the sun-shadow receiver step: while `compiled` it adds `dwShOn` and a `dwShadow *=` line to the landscape and object
+ * programs, except into a `cellDelayed` material; `skipsCellDelayed` is true exactly while that step is compiled. `keep` adds a step that does not opt out (`dwKeepMe`).
+ */
+function standInExtension(compiled: boolean, keep = false): RetailShaderExtension {
+  const ext = ((shader: THREE.WebGLProgramParametersWithUniforms, kind: string, flags?: { cellDelayed?: boolean }) => {
+    if (keep && kind === 'object') { shader.uniforms.dwKeepMe = { value: 1 }; shader.fragmentShader = `uniform float dwKeepMe;\n${shader.fragmentShader}`; }
+    if (!compiled || flags?.cellDelayed || (kind !== 'landscape' && kind !== 'object')) return;
+    shader.uniforms.dwShOn = { value: 0 };
+    shader.fragmentShader = `uniform float dwShOn;\n${shader.fragmentShader}\n// dwShadow *= 1.0 - dwShOn;`;
+  }) as RetailShaderExtension;
+  ext.skipsCellDelayed = () => compiled;
+  return ext;
 }
+const install = (compiled: boolean, keep = false): void => { setRetailShaderExtension(standInExtension(compiled, keep), `stand${compiled ? '-shadows' : ''}${keep ? '-keep' : ''}`); };
 
 
 // ---------------------------------------------------------------- cell-delayed variant: nothing in a cell takes a sun shadow
 
 describe('cell-delayed variant: a delayed-list object inside a cell never receives the sun shadow, in any frame', () => {
-  const highRegistry = (): void => {
-    const reg = createRetailShaderRegistry();
-    reg.add(standInStep());
-    reg.setCompiled(presetEffects('high'));
-    setRetailShaderExtension(reg.extension(), reg.cacheKey());
-  };
+  const highRegistry = (): void => install(true);
   const programOf = (m: THREE.Material) => {
     const shader = { uniforms: {} as Record<string, THREE.IUniform>, vertexShader: THREE.ShaderLib.lambert.vertexShader, fragmentShader: THREE.ShaderLib.lambert.fragmentShader };
     (m as THREE.MeshLambertMaterial).onBeforeCompile(shader as never, null as never);
@@ -74,10 +76,7 @@ describe('cell-delayed variant: a delayed-list object inside a cell never receiv
     highRegistry();
     const v = programOf(cellObjectVariantOf(transparent()));
     // The reference: the same base compiled while the shadows preset is not chosen (no receiver step compiled anywhere).
-    const reg = createRetailShaderRegistry();
-    reg.add(standInStep());
-    reg.setCompiled(presetEffects('medium'));
-    setRetailShaderExtension(reg.extension(), reg.cacheKey());
+    install(false);
     const ref = programOf(transparent());
     expect(v.vertexShader).toBe(ref.vertexShader);
     expect(v.fragmentShader).toBe(ref.fragmentShader);
@@ -98,12 +97,7 @@ describe('cell-delayed variant: a delayed-list object inside a cell never receiv
   });
 
   it('a step opts out only by its own flag: a step without skipsCellDelayed is still compiled into the variant', () => {
-    const reg = createRetailShaderRegistry();
-    const keep = { id: 'keepme', order: 1, kinds: ['object'] as const, compile: 'always' as const, uniforms: { dwKeepMe: { value: 1 } }, fragmentPars: 'uniform float dwKeepMe;\n' };
-    reg.add(keep as never);
-    reg.add(standInStep());
-    reg.setCompiled(presetEffects('high'));
-    setRetailShaderExtension(reg.extension(), reg.cacheKey());
+    install(true, true);
     const s = programOf(cellObjectVariantOf(transparent()));
     expect(['dwKeepMe' in s.uniforms, 'dwShOn' in s.uniforms]).toEqual([true, false]);
   });
@@ -113,12 +107,7 @@ describe('cell-delayed variant: a delayed-list object inside a cell never receiv
 
 describe('re-review R2: the in-cell variant shares the base program unless a compiled step skips it', () => {
   const base = (): THREE.MeshLambertMaterial => { const m = applyRetailLighting(new THREE.MeshLambertMaterial({ transparent: true }), 'object'); markSharedMaterial(m); return m; };
-  const withPreset = (preset: 'medium' | 'high'): void => {
-    const reg = createRetailShaderRegistry();
-    reg.add(standInStep());
-    reg.setCompiled(presetEffects(preset));
-    setRetailShaderExtension(reg.extension(), reg.cacheKey());
-  };
+  const withPreset = (preset: 'medium' | 'high'): void => install(preset === 'high');
 
   it('no extension (Classic, the upstream edition): the same program key as the base', () => {
     setRetailShaderExtension(null);
@@ -136,15 +125,6 @@ describe('re-review R2: the in-cell variant shares the base program unless a com
     expect(v.customProgramCacheKey()).toContain('|celldelayed');
     withPreset('medium');
     expect(v.customProgramCacheKey()).toBe(b.customProgramCacheKey());
-  });
-
-  it('the registry reports skipsCellDelayed only for a compiled step that applies to object and opts out', () => {
-    const reg = createRetailShaderRegistry();
-    reg.add(standInStep());
-    reg.setCompiled(presetEffects('medium'));
-    expect(reg.extension().skipsCellDelayed?.()).toBe(false);
-    reg.setCompiled(presetEffects('high'));
-    expect(reg.extension().skipsCellDelayed?.()).toBe(true);
   });
 });
 
