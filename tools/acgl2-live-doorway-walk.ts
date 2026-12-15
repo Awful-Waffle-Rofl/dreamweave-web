@@ -1,0 +1,142 @@
+/**
+ * acgl2-live-doorway-walk: walk the player through a building doorway and back out in the real client, and record per frame what decides the indoor view: the camera position,
+ * the player's cell, whether the indoor view is on, and the viewer cell it draws from. Works on BOTH builds (the acgl2 build and the pre-acgl2 three reference), so the same walk gives
+ * the pair of rows to compare. Written for the owner's doorway flash of 2026-12-14 (walking into a building showed one or two frames of the full interior with no exterior).
+ *
+ *   bash tools/acgl2-milestone.sh shots-cand -- ...    (ACGL2_MILESTONE_TOOL=tools/acgl2-live-doorway-walk.ts; shots-ref serves the three reference)
+ *   --scenario owner-bug-cottage-doorway --label walk --runs-dir runs-acgl2 [--reps 2] [--pulses 14] [--walk-in-ms 4200]
+ *
+ * Phase A walks continuously (key held) for `reps` round trips and records a row per animation frame; phase B walks in pulses of one short key press and takes a screenshot after each
+ * (a static look at every step of the doorway). Output `<runs-dir>/<label>/walk.json` (rows, flashes, transitions, shot list) and `shot-<n>.jpg`. Exit 0, 3 the page did not arrive.
+ * Row: [t ms, camX, camY, camZ, playerCell, playerX, playerZ, indoor (0 | 1), viewerCell, acgl2 cell mode (-1 on the reference), acgl2 landscape (0 | 1 | -1)]. Camera axes are the
+ * build's own (three world). Never reads or logs `location.search`.
+ */
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { defaultDeps } from './perf-ablate.ts';
+import { gotoFailureText } from './lib/perf-scenario.ts';
+import { holdKey, teleport } from './lib/acgl2-live-drive.ts';
+import { yawOfCompass } from './acgl2-milestone-shots.ts';
+
+export type WalkRow = [number, number, number, number, number, number, number, number, number, number, number];
+
+/** The recorder, one row per animation frame. The reference has no cell frame record (mode -1); its indoor view is `sceneManager.indoorView` (non-null while the viewer's cell draws). */
+export const RECORD_JS = `(() => {
+  const w = window; if (w.__walkRec) w.__walkRec.stop = true;
+  const rec = { rows: [], stop: false, err: null }; w.__walkRec = rec;
+  const ac = w.__ac, sm = ac.sceneManager, v3 = { x: 0, y: 0, z: 0 };
+  const camPos = () => {
+    if (sm.cameraRecord && sm.cameraRecord.pos) { const p = sm.cameraRecord.pos; return [p[0], p[1], p[2]]; }
+    sm.camera.updateMatrixWorld(); const e = sm.camera.matrixWorld.elements; return [e[12], e[13], e[14]];
+  };
+  const indoor = () => ('indoorView' in ac && ac.indoorView !== undefined) ? ac.indoorView : (sm.indoorView || null);
+  const tick = () => {
+    if (rec.stop) return;
+    try {
+      const c = camPos(), s = w.acDebug.collisionState(), iv = indoor();
+      const inst = ac.acgl2 && ac.acgl2.debugInstance && ac.acgl2.debugInstance(), cf = inst && inst.cellFrameRecord;
+      rec.rows.push([+performance.now().toFixed(1), +c[0].toFixed(3), +c[1].toFixed(3), +c[2].toFixed(3), s.cellId >>> 0, +s.x.toFixed(3), +s.z.toFixed(3),
+        iv ? 1 : 0, iv ? (iv.viewerCell >>> 0) : 0, cf ? cf.mode : -1, cf ? (cf.landscape ? 1 : 0) : -1]);
+    } catch (e) { rec.err = String(e); }
+    w.requestAnimationFrame(tick);
+  };
+  w.requestAnimationFrame(tick);
+  return true;
+})()`;
+export const TAKE_JS = `(() => { const r = window.__walkRec; const rows = r ? r.rows : []; if (r) r.rows = []; return { rows, err: r && r.err || null }; })()`;
+
+/** The indoor-view state a row is in: the flag and the viewer cell (a change of either is a switch of the frame's drawing root). */
+const stateOf = (r: WalkRow): string => `${r[7]}:${r[8]}:${r[9]}:${r[10]}`;
+
+/** Runs of at most `maxRun` rows whose state differs from the rows on both sides, which agree with each other (the one-frame flash). */
+export function findFlashes(rows: readonly WalkRow[], maxRun = 3): Array<{ at: number; frames: number; from: string; to: string; cam: number[]; player: number[] }> {
+  const out: Array<{ at: number; frames: number; from: string; to: string; cam: number[]; player: number[] }> = [];
+  for (let i = 1; i < rows.length; i++) {
+    if (stateOf(rows[i]!) === stateOf(rows[i - 1]!)) continue;
+    for (let run = 1; run <= maxRun && i + run < rows.length; run++) {
+      if (stateOf(rows[i + run]!) === stateOf(rows[i - 1]!) && stateOf(rows[i + run - 1]!) === stateOf(rows[i]!)) {
+        const r = rows[i]!;
+        out.push({ at: i, frames: run, from: stateOf(rows[i - 1]!), to: stateOf(r), cam: [r[1], r[2], r[3]], player: [r[4], r[5], r[6]] });
+        i += run; break;
+      }
+    }
+  }
+  return out;
+}
+
+/** Every change of state, in order (a flash is two of them close together; a real entry is one). */
+export function transitions(rows: readonly WalkRow[]): Array<{ at: number; from: string; to: string; cam: number[]; playerCell: number }> {
+  const out: Array<{ at: number; from: string; to: string; cam: number[]; playerCell: number }> = [];
+  for (let i = 1; i < rows.length; i++) if (stateOf(rows[i]!) !== stateOf(rows[i - 1]!)) out.push({ at: i, from: stateOf(rows[i - 1]!), to: stateOf(rows[i]!), cam: [rows[i]![1], rows[i]![2], rows[i]![3]], playerCell: rows[i]![4] });
+  return out;
+}
+
+export async function main(argv: string[]): Promise<number> {
+  const log = (s: string): void => { console.error(s); };
+  const flag = (n: string, dflt: string): string => { const i = argv.indexOf(`--${n}`); return i >= 0 && argv[i + 1] ? argv[i + 1]! : dflt; };
+  const scenarioName = flag('scenario', 'owner-bug-cottage-doorway'), label = flag('label', 'doorway-walk');
+  const runsDir = flag('runs-dir', 'runs-acgl2'), settleMs = Number(flag('settle-ms', '12000'));
+  const reps = Number(flag('reps', '2')), pulses = Number(flag('pulses', '14')), inMs = Number(flag('walk-in-ms', '4200')), outMs = Number(flag('walk-out-ms', '5200'));
+  const inYaw = yawOfCompass(Number(flag('in-heading', '315'))), outYaw = yawOfCompass(Number(flag('out-heading', '135')));
+  const deps = defaultDeps(log, { argv });
+  const scenario = deps.loadScenario(scenarioName);
+  const dir = join(resolve(runsDir), label);
+  mkdirSync(dir, { recursive: true });
+  return deps.runLive(async () => {
+    const session = await deps.openSession(scenario);
+    const page = session.page;
+    const raw = session.rawPage as { screenshot(o: { type: 'jpeg'; quality: number }): Promise<Buffer> } | undefined;
+    try {
+      const went = await deps.goto(page, scenario);
+      if (!went.arrived) { log(`[doorway-walk] ${gotoFailureText(went)}`); return 3; }
+      await page.waitForTimeout(settleMs);
+      await page.evaluate(RECORD_JS);
+      const take = async (): Promise<WalkRow[]> => { const g = await page.evaluate(TAKE_JS) as { rows: WalkRow[]; err: string | null }; if (g.err) log(`[doorway-walk] recorder error ${g.err}`); return g.rows; };
+      // phase A: continuous round trips
+      const walks: Array<{ rep: number; rows: WalkRow[]; flashes: ReturnType<typeof findFlashes>; transitions: ReturnType<typeof transitions> }> = [];
+      for (let rep = 0; rep < reps; rep++) {
+        await teleport(page, scenario.teleport, 6000);
+        await page.evaluate(`window.acDebug.setPlayerYaw(${inYaw})`);
+        await page.waitForTimeout(1500);
+        await take();
+        await holdKey(page, 'KeyW', inMs);
+        await page.evaluate(`window.acDebug.setPlayerYaw(${outYaw})`);
+        await holdKey(page, 'KeyW', outMs);
+        const rows = await take();
+        const w = { rep, rows, flashes: findFlashes(rows), transitions: transitions(rows) };
+        walks.push(w);
+        log(`[doorway-walk] rep ${rep}: ${rows.length} frames, ${w.transitions.length} state changes, flashes ${JSON.stringify(w.flashes)}`);
+        log(`[doorway-walk] rep ${rep} transitions ${JSON.stringify(w.transitions)}`);
+      }
+      // phase B: pulses with a screenshot after each
+      const shots: Array<{ n: number; phase: string; row: WalkRow | null }> = [];
+      await teleport(page, scenario.teleport, 6000);
+      await page.evaluate(`window.acDebug.setPlayerYaw(${inYaw})`);
+      await page.waitForTimeout(1500);
+      await take();
+      let n = 0;
+      const shot = async (phase: string): Promise<void> => {
+        await page.waitForTimeout(350);
+        const rows = await take();
+        const last = rows.length > 0 ? rows[rows.length - 1]! : null;
+        if (raw) writeFileSync(join(dir, `shot-${String(n).padStart(2, '0')}.jpg`), await raw.screenshot({ type: 'jpeg', quality: 70 }));
+        shots.push({ n, phase, row: last });
+        log(`[doorway-walk] shot ${n} ${phase}: ${last ? `indoor=${last[7]} viewer=${last[8].toString(16)} playerCell=${last[4].toString(16)} mode=${last[9]} landscape=${last[10]} cam=${last[1]},${last[2]},${last[3]}` : 'no row'}`);
+        n++;
+      };
+      await shot('start');
+      for (let i = 0; i < pulses; i++) { await holdKey(page, 'KeyW', 250); await shot(`in-${i}`); }
+      await page.evaluate(`window.acDebug.setPlayerYaw(${outYaw})`);
+      for (let i = 0; i < pulses; i++) { await holdKey(page, 'KeyW', 250); await shot(`out-${i}`); }
+      writeFileSync(join(dir, 'walk.json'), JSON.stringify({ scenario: scenarioName, walks, shots }) + '\n');
+      return 0;
+    } finally { await deps.closeOwnPages(); }
+  });
+}
+
+if (process.argv[1] && /acgl2-live-doorway-walk\.ts$/.test(process.argv[1])) {
+  void main(process.argv.slice(2)).then(async (code) => {
+    const { exitAfterClosingOwnPages } = await import('./lib/game-session.ts');
+    await exitAfterClosingOwnPages(code);
+  });
+}
