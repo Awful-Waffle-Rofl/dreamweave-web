@@ -50,10 +50,16 @@ describe.skipIf(!HAS_DATS)('the loader\'s vegetation call against the dat surfac
       for (const g of gfxIds) {
         const gd = portal.getFileData(g);
         if (!gd) continue;
-        for (const sid of new GfxObj(new DatReader(gd)).surfaces) {
+        const gfx = new GfxObj(new DatReader(gd));
+        // only a surface some drawing polygon uses is drawn (the loader batches polygons by surface index; a listed-but-unused surface draws nothing)
+        const used = new Set<number>();
+        for (const poly of gfx.polygons) { if (poly.posSurface >= 0) used.add(poly.posSurface); if (poly.negSurface >= 0) used.add(poly.negSurface); }
+        gfx.surfaces.forEach((sid, idx) => {
+          if (!used.has(idx)) return;
           const sd = sid ? portal.getFileData(sid) : null;
           if (sd) out.push(Surface.read(new DatReader(sd)).type);
-        }
+        });
+        if (process.env.V5_CENSUS_DEBUG || id === 0x010007c4) console.log(`  [dat] 0x${id.toString(16)} gfx 0x${g.toString(16)} surfaces=${gfx.surfaces.length} used=${[...used].sort().join(',')} types=${gfx.surfaces.map((sid) => { const sd = sid ? portal.getFileData(sid) : null; return sd ? '0x' + Surface.read(new DatReader(sd)).type.toString(16) : 'none'; }).join(',')}`);
       }
       return out;
     };

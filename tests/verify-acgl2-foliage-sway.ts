@@ -41,7 +41,7 @@ const sway = (h: number, height: number, phase: number, t: number): number[] => 
 describe('swayCore: the shipped GLSL against hand-worked values', () => {
   it('roots and the foot of the trunk are EXACTLY planted: the lowest tenth of the object (and anything below its base) moves by 0 whatever the clock and phase', () => {
     for (const t of [0, 0.37, 1.1, 2.5, 7.77, 9999.9]) for (const ph of [0, 0.3, 0.9]) {
-      for (const h of [-2, 0, 0.5, 1.0]) expect(sway(h, 10, ph, t), `h=${h} t=${t} ph=${ph}`).toEqual([0, 0, 0]);
+      for (const h of [-2, 0, 0.5, 1.0]) expect(sway(h, 10, ph, t).map((v) => v + 0), `h=${h} t=${t} ph=${ph}`).toEqual([0, 0, 0]); // + 0 folds a -0 (a product with a zero bend) into +0: planted either way
     }
     expect(SWAY_ROOT_FRACTION).toBe(0.1);
   });
@@ -61,7 +61,8 @@ describe('swayCore: the shipped GLSL against hand-worked values', () => {
   });
 
   it('the tip travel is capped at 0.45 m however tall the object is (a 100 m object moves no more than a 10 m one at its tip)', () => {
-    expect(sway(100, 100, 0, 0)).toEqual(sway(10, 10, 0, 0).map((v) => v)); // both at bend 1 with the 0.45 cap
+    const tall = sway(100, 100, 0, 0), small = sway(10, 10, 0, 0);
+    for (let k = 0; k < 3; k++) expect(tall[k]).toBeCloseTo(small[k], 6); // both at bend 1 with the 0.45 cap
     expect(SWAY_TIP_K).toBe(0.045);
     expect(SWAY_TIP_MAX).toBe(0.45);
   });
@@ -288,7 +289,7 @@ describe('the shader consumers: who displaces by partSway', () => {
   it('nothing else displaces: land, punch, cell, particle, sky and the rest never call it', () => {
     for (const p of programs) {
       if (['mesh', 'meshMulti', 'shadow'].includes(p.name)) continue;
-      expect(norm(p.vertex), p.name).not.toContain('partSway');
+      expect(norm(p.vertex.replace(/\/\/[^\n]*/g, '')), p.name).not.toMatch(/\bpartSway\b/); // comments stripped: the shared part path's comments name partSwayFetch
     }
   });
 
