@@ -742,7 +742,7 @@ describe.skipIf(!HAVE_DATS)('phase 2 over the real portal.dat', () => {
       const clothingRenderer = new ClothingTables(db);
       const builder = new CharacterModelBuilder(db, setupModelRenderer, clothingRenderer, new AppearanceManager(db));
       const appearance = { hairStyle: 0, hairColor: 0, eyesStrip: 0, eyeColor: 0, skinColor: 0, noseStyle: 0, mouthStyle: 0, headgearStyle: 0, headgearColor: 0, shirtStyle: 0, shirtColor: 0, pantsStyle: 0, pantsColor: 0, footwearStyle: 0, footwearColor: 0 };
-      for (const heritage of [1, 2, 3]) for (const gender of [1, 2]) buildCharacterModel(builder, setupModelRenderer, heritage, gender, appearance as never);
+      for (const heritage of [1, 2, 3]) for (const gender of [1, 2]) buildCharacterModel(builder, setupModelRenderer, heritage, gender, appearance as never, 0, { models: modelRenderer, materials: materialFactory, textures: textureManager });
     };
     const epoch = datMissEpoch();
     await buildFigures(sd.portal);

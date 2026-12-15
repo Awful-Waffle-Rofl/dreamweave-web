@@ -31,7 +31,7 @@ import {
 import { PHYSICS_NODRAW_MASK, ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.ts';
 import { cameraPlayerTranslucency } from '../packages/renderer/src/scene/RetailCamera.ts';
 import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
-import { recordFromRoot } from './_harness/objectRecordFixture.ts';
+import { recordFromRoot, recAnchor } from './_harness/objectRecordFixture.ts';
 import { hangCopy, takeCopyOff } from './_harness/heldCopyFixture.ts';
 import { applyViewerFade } from '../packages/renderer/src/scene/ViewerFade.ts';
 import {
@@ -736,13 +736,13 @@ describe('PhysicsScript hooks reach the record through the same writers', () => 
   it('a PartTranslucency ramp moves that slot, the others stay; a Transparent ramp moves them all and the live value', () => {
     const { root, rec } = figure();
     const sp = player();
-    sp.play(script({ hookType: AnimationHookType.TransparentPart, direction: 0, part: 1, start: 0, end: 1, time: 1 }), scriptAnchor(root));
+    sp.play(script({ hookType: AnimationHookType.TransparentPart, direction: 0, part: 1, start: 0, end: 1, time: 1 }), recAnchor(root));
     sp.update(0.5);
     expect(q(rec, 1)).toBeGreaterThan(300000); expect(q(rec, 1)).toBeLessThan(700000);
     expect(q(rec, 0)).toBe(0);
     sp.update(0.5);
     expect(rec.partHidden[1]).toBe(1);
-    sp.play(script({ hookType: AnimationHookType.Transparent, direction: 0, start: 0, end: 0.5, time: 1 }), scriptAnchor(root));
+    sp.play(script({ hookType: AnimationHookType.Transparent, direction: 0, start: 0, end: 0.5, time: 1 }), recAnchor(root));
     sp.update(1);
     expect(rec.liveTranslucency).toBeCloseTo(0.5, 4);
     expect(q(rec, 0)).toBeCloseTo(500000, -2);
@@ -750,7 +750,7 @@ describe('PhysicsScript hooks reach the record through the same writers', () => 
   it('a LuminousPart ramp files the luminosity of its part', () => {
     const { root, rec } = figure();
     const sp = player();
-    sp.play(script({ hookType: AnimationHookType.LuminousPart, direction: 0, part: 2, start: 0, end: 0.8, time: 1 }), scriptAnchor(root));
+    sp.play(script({ hookType: AnimationHookType.LuminousPart, direction: 0, part: 2, start: 0, end: 0.8, time: 1 }), recAnchor(root));
     sp.update(1);
     expect(rec.luminous[2]).toBeCloseTo(0.8, 4);
     expect(rec.luminous[0]).toBeNaN();
