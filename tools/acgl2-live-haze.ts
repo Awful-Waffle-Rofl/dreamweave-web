@@ -9,7 +9,10 @@
  *
  *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-live-haze.ts --scenario holtburg-town-view --tods 0.5,0.75 --label e14-haze --runs-dir runs-acgl2
  *
- * Output: `<runs-dir>/<label>/<scenario>-tod<tod>-{on,off}.png` and `haze-live.json`. Exit 0 when every shot was taken and every ON shot had a ready probe with a strength above 0 while every OFF shot had no
+ * `--cost 1` adds the cost of the tint: after the pictures, `--rounds` interleaved on/off rounds (alternating which arm goes first) of 120 frames of `sceneManager.render()` each (the first 10 dropped), CPU and
+ * CPU + `gl.finish()` per frame; the sync column is total - CPU, a GPU PROXY. Frames are rendered back to back in one page task, so the numbers are not vsync-locked (a total near 16.7 ms on both arms would be).
+ *
+ * Output: `<runs-dir>/<label>/<scenario>-tod<tod>-{on,off}.png`, `haze-live.json` (with `cost` when asked). Exit 0 when every shot was taken and every ON shot had a ready probe with a strength above 0 while every OFF shot had no
  * probe and strength 0; 4 when not; 3 when the page did not load or has no acgl2 contract. Never reads or logs `location.search`.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -18,6 +21,9 @@ import { DEFAULT_RUNS_DIR, defaultDeps } from './perf-ablate.ts';
 import { gotoFailureText } from './lib/perf-scenario.ts';
 import { pinWorldLook } from './lib/acgl2-verify-run.ts';
 import { redactAll } from './lib/acgl2-verify-redact.ts';
+import { prebuildAcgl2 } from './perf-pixel-twin.ts';
+import { FINISH_INSTALL_JS, INSTALL_TWIN_JS, UNINSTALL_TWIN_JS } from './lib/pixel-twin-lib.ts';
+import { COST_ROUND_JS } from './acgl2-live-weapon-glow.ts';
 
 export const SET_HAZE_JS = (on: boolean): string => `(() => { const g = window.__ac.gfx; g.setEffects({ haze: ${on} }, { persist: false }); return g.get().effects ? g.get().effects.haze : null; })()`;
 
@@ -32,6 +38,9 @@ export const HAZE_STATE_JS = `(() => {
   } catch (e) { return { error: String(e) }; }
 })()`;
 
+const median = (xs: number[]): number => { const s = [...xs].sort((a, b) => a - b); return s.length === 0 ? NaN : s[(s.length - 1) >> 1]!; };
+const p95 = (xs: number[]): number => { const s = [...xs].sort((a, b) => a - b); return s.length === 0 ? NaN : s[Math.min(s.length - 1, Math.ceil(s.length * 0.95) - 1)]!; };
+
 interface Shot { tag: string; tod: number; arm: 'on' | 'off'; state: Record<string, unknown>; retakes: number; swirlSuspect: boolean; ok: boolean }
 
 /** One arm's verdict: ON needs a ready probe and a strength above 0; OFF needs no probe and exactly 0. */
@@ -44,7 +53,7 @@ export async function main(argv: string[]): Promise<number> {
   const log = (s: string): void => { console.error(redactAll(s)); };
   const flag = (n: string, dflt: string): string => { const i = argv.indexOf(`--${n}`); return i >= 0 && argv[i + 1] ? argv[i + 1]! : dflt; };
   const scenarioName = flag('scenario', 'holtburg-town-view'), label = flag('label', 'e14-haze'), runsDir = flag('runs-dir', DEFAULT_RUNS_DIR);
-  const tods = flag('tods', '0.5,0.75').split(',').map(Number);
+  const tods = flag('tods', '0.5,0.75').split(',').map(Number), cost = flag('cost', '0') === '1', rounds = Number(flag('rounds', '10'));
   if (!/^[A-Za-z0-9._-]+$/.test(label) || tods.some((t) => !(t >= 0 && t <= 1))) { log('[haze-live] --label is letters, digits, dot, underscore, hyphen; --tods are numbers in 0..1'); return 2; }
   const deps = defaultDeps(log, { argv });
   const scenario = deps.loadScenario(scenarioName);
@@ -86,11 +95,40 @@ export async function main(argv: string[]): Promise<number> {
         }
       }
       await page.evaluate(SET_HAZE_JS(true));
-      writeFileSync(join(dir, 'haze-live.json'), JSON.stringify({ scenario: scenarioName, shots }, null, 1) + '\n');
+      let costRes: unknown = null;
+      if (cost) {
+        await page.evaluate(SET_HAZE_JS(true));
+        // The cost rounds call sceneManager.render() directly: the game loop is handed over the way the weapon-glow tool does it (twin install), and acgl2 is built first.
+        await page.waitForTimeout(1000);
+        const inst = await page.evaluate(INSTALL_TWIN_JS) as { ok: boolean; why?: string };
+        if (!inst.ok) { log(`[haze-live] ${inst.why}`); return 3; }
+        await page.waitForTimeout(1500);
+        const fin = await page.evaluate(FINISH_INSTALL_JS) as { found: boolean };
+        if (!fin.found) { log('[haze-live] game loop not found'); return 3; }
+        if ((await prebuildAcgl2(page, log)) !== 'built') { log('[haze-live] acgl2 not built'); return 3; }
+        await pinWorldLook({ evaluate: (js: string) => page.evaluate(js), waitForTimeout: (ms: number) => page.waitForTimeout(ms), front: async () => undefined, close: async () => undefined } as never, 2500, { timeOfDay: scenario.pins.timeOfDay, dayGroup: scenario.pins.dayGroup });
+        await page.evaluate(SET_HAZE_JS(true)); await page.waitForTimeout(9000); // the probe's six faces
+        const arms = { on: { cpu: [] as number[], total: [] as number[] }, off: { cpu: [] as number[], total: [] as number[] } };
+        const strengthOn: unknown[] = [];
+        for (let r = 0; r < rounds; r++) {
+          for (const arm of (r % 2 === 0 ? ['on', 'off'] : ['off', 'on']) as Array<'on' | 'off'>) {
+            await page.evaluate(SET_HAZE_JS(arm === 'on')); await page.waitForTimeout(arm === 'on' ? 1500 : 400);
+            if (arm === 'on' && r === 0) strengthOn.push(await page.evaluate(HAZE_STATE_JS));
+            const o = await page.evaluate(COST_ROUND_JS) as { cpu: number[]; total: number[] };
+            arms[arm].cpu.push(...o.cpu); arms[arm].total.push(...o.total);
+          }
+        }
+        const row = (a: { cpu: number[]; total: number[] }) => ({ n: a.cpu.length, cpuMedian: +median(a.cpu).toFixed(3), cpuP95: +p95(a.cpu).toFixed(3), totalMedian: +median(a.total).toFixed(3), totalP95: +p95(a.total).toFixed(3), syncMedian: +median(a.total.map((t, i) => t - a.cpu[i]!)).toFixed(3), syncP95: +p95(a.total.map((t, i) => t - a.cpu[i]!)).toFixed(3) });
+        costRes = { scenario: scenarioName, on: row(arms.on), off: row(arms.off), onState: strengthOn[0] ?? null, note: 'cpu = sceneManager.render(); total = render + gl.finish(); sync = total - cpu, a GPU PROXY; interleaved rounds, 110 measured frames per round per arm' };
+        log(`[haze-live] cost ${JSON.stringify(costRes)}`);
+      }
+      writeFileSync(join(dir, 'haze-live.json'), JSON.stringify({ scenario: scenarioName, shots, cost: costRes }, null, 1) + '\n');
       console.log(`HAZE_LIVE shots=${shots.length} ok=${shots.filter((s) => s.ok).length} dir=${dir}`);
       return exit;
     } finally {
+      try { if (cost) await session.page.evaluate(UNINSTALL_TWIN_JS).catch(() => undefined); } finally {
       try { await session.close(); } finally { await deps.closeOwnPages(); }
+      }
     }
   });
 }
