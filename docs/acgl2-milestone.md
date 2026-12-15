@@ -23,6 +23,10 @@ It stages the tip plus the `fdf0e334` tarball into a scratch commit (never pushe
 
 ## Limits
 
+- dungeon-1 is PERF ONLY: it is timed (it is in `PERF_SCENES`) but has no gallery shot, because its pink is a shifting light / haze that cannot be compared frame to frame. No other existing scenario is a verified stable, evenly lit dungeon spot, so none replaces it.
+- The "dungeon login black" check (a login directly inside a dungeon must not show a black screen) is `tests/verify-bug-dungeon-login-black.ts`, already in the `milestone` vitest set of `tools/gate-cache/sets.json`: run it with the rest of that set, `bash tools/gate-vitest.sh --set milestone`. It is a real-dat test, not a gallery shot.
+- The gallery is pulled and built as soon as the shots job finishes, while the perf jobs are still running.
+
 - Sky particles step on real time: the sky-particle shot seeds `Math.random` on both pages and compares density, colour and motion, not positions. Every other shot hides the sky emitters on both builds.
 - The nametag shot is acgl2 only: `acDebug.nametagsProbe` does not exist in `fdf0e334`. A remote holding a tall item is an in-game check.
 - Reference shots exist only for what `fdf0e334` can reach: a shot whose scene needs a server-side setup (a prep command, a spawn) is not in the manifest.
