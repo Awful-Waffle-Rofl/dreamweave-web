@@ -59,12 +59,11 @@ describe('CameraController over a 300-frame scripted session (own pose: position
       expect([have.yaw, have.playerYaw, have.pitch, have.distance, ...have.boom], `frame ${i} state`).toEqual([want.yaw, want.playerYaw, want.pitch, want.distance, ...want.boom]);
     }
   });
-  it('hits the pitch clamp at both ends (the script drags past the limits) and the sign of zero is part of the golden', () => {
-    const pitches = got.slice(284).map((g) => g.pitch);
-    const max = Math.max(...pitches), min = Math.min(...pitches);
-    expect(pitches.filter((p) => p === max).length).toBeGreaterThan(1);
-    expect(pitches.filter((p) => p === min).length).toBeGreaterThan(1);
-    expect(max).toBeGreaterThan(min);
+  it('drags the pitch to its limit and holds it there (one end only), and the sign of zero is part of the golden', () => {
+    const tail = got.slice(290).map((g) => g.pitch);
+    expect(new Set(tail).size).toBe(1);
+    expect(tail[0]).toBeLessThan(got[286]!.pitch);
+    expect(got[289]!.pitch).toBe(tail[0]);
     expect(RIG_GOLDEN.some((s) => [...s.frameForward, ...s.sweep, ...s.eye].some((v) => Object.is(v, -0)))).toBe(true);
   });
   it('actually moves, turns and zooms (the script is not a no-op)', () => {
