@@ -17,6 +17,8 @@ import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { SkyWeatherEmitters, type SkyWeatherTarget } from '../packages/renderer/src/dreamweave/acgl2/skyWeather.js';
+import { skyFollowEdition, skyFrameSource } from '../packages/renderer/src/dreamweave/acgl2/skySource.js';
+import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.js';
 import { addChain, addMesh, makeRec, matrix, rig, type Rig } from './_harness/acgl2WorldRig.ts';
 
 const HW = 0x01000777;
@@ -260,7 +262,7 @@ describe('SkyWeatherEmitters: the carrier frame and the sink', () => {
   const anchorOf = (props: number) => skyAnchor(props);
 
   it('an emitter made before acgl2 draws the sky waits, and starts the first frame it does (never fed, sky not drawn, after a release)', () => {
-    const w = new SkyWeatherEmitters();
+    const w = new SkyWeatherEmitters(() => false);
     const { t, started } = target();
     const a0 = w.sink(anchorOf(0), info(), { x: 0, y: 0, z: 0 }) as unknown as { isDone: boolean; acgl2Handle: number };
     expect(a0).not.toBeNull();                       // never fed: three draws no particles, so the sink takes it and keeps it
@@ -281,7 +283,7 @@ describe('SkyWeatherEmitters: the carrier frame and the sink', () => {
   });
 
   it('a release puts the running emitters back to waiting, and they start again with the next frames; a stopped one does not', () => {
-    const w = new SkyWeatherEmitters();
+    const w = new SkyWeatherEmitters(() => false);
     const { t } = target();
     w.frame(t, [0, 0, 0], 0, true);
     const keep = w.sink(anchorOf(0x5), info(), { x: 0, y: 0, z: 0 }) as unknown as { acgl2Handle: number; isDone: boolean };
@@ -297,7 +299,7 @@ describe('SkyWeatherEmitters: the carrier frame and the sink', () => {
   });
 
   it('a waiting emitter that is stopped or released starts never; one acgl2 builds nothing for ends', () => {
-    const w = new SkyWeatherEmitters();
+    const w = new SkyWeatherEmitters(() => false);
     const { t } = target();
     const s = w.sink(anchorOf(0), info(), { x: 0, y: 0, z: 0 }) as unknown as { stop(): void; isDone: boolean };
     const r = w.sink(anchorOf(0), info(), { x: 0, y: 0, z: 0 }) as unknown as { releaseAcgl2(): void; isDisposed: boolean };
@@ -316,7 +318,7 @@ describe('SkyWeatherEmitters: the carrier frame and the sink', () => {
     const a = t.r.a as unknown as { particles: Particles; skyParticles: [Particles, Particles] };
     a.particles = t.p;
     a.skyParticles = [t.p.createSkyLayer(0.25, 64), t.p.createSkyLayer(0.25, 64)];
-    const w = new SkyWeatherEmitters();
+    const w = new SkyWeatherEmitters(() => false);
     const anchor = skyAnchor(0);
     expect(w.sink(anchor, info(), { x: 0, y: 0, z: 0 })).not.toBeNull(); // the window opened at login, before acgl2's first frame
     const lay = (): void => { // the layers' books are written when a frame lays them out
@@ -336,7 +338,7 @@ describe('SkyWeatherEmitters: the carrier frame and the sink', () => {
   });
 
   it('the matrix is the retail frame: the viewer\'s landblock origin; a weather carrier the viewer\'s own x / z at y -120; both follow a landblock crossing', () => {
-    const w = new SkyWeatherEmitters();
+    const w = new SkyWeatherEmitters(() => false);
     const { t, started } = target();
     w.frame(t, [300, 10, 400], 0, true);
     w.sink(anchorOf(0), info(), { x: 0, y: 0, z: 250 });             // a plain carrier (the always-on drifters)
@@ -374,6 +376,22 @@ describe('SkyWeatherEmitters: the carrier frame and the sink', () => {
     follow = false; // the switch is read per frame: off is the retail frame again
     w.frame(t, [100, 10, 400], 48, true);
     expect(at(0)).toEqual([0, 0, 384]);
+  });
+
+  it('skyFollowEdition, the one switch main.ts hands both readers: the sky input\'s follow and the drifter carrier\'s placement agree in each edition', () => {
+    const clock = { currentTimeOfDay: 0.5, dayGroupIndex: 0, isWeatherEnabled: true, isPlayerOutside: true, isFogOverrideActive: false, cloudTime: 0 };
+    try {
+      for (const [ed, follows] of [['dreamweave', true], ['webac', false]] as const) {
+        setEdition({ edition: ed, features: { automation: false } });
+        expect(skyFrameSource(clock, skyFollowEdition)().follow).toBe(follows);
+        const w = new SkyWeatherEmitters(skyFollowEdition);
+        const { t, started } = target();
+        w.frame(t, [300, 10, 400], 0, true);
+        w.sink(anchorOf(0), info(), { x: 0, y: 0, z: 250 });
+        w.frame(t, [300, 10, 400], 16, true);
+        expect([started[0].matrix[12], started[0].matrix[13], started[0].matrix[14]]).toEqual(follows ? [300, 0, 400] : [192, 0, 384]);
+      }
+    } finally { resetEdition(); }
   });
 
   it('a new carrier is framed BEFORE its emitter starts (the initial burst reads the matrix), from the sink and from the waiting queue, with and without follow', () => {
@@ -417,7 +435,7 @@ describe('SkyWeatherEmitters: the carrier frame and the sink', () => {
   });
 
   it('steps acgl2\'s particles by the elapsed time while a carrier holds an emitter, and not before the second frame', () => {
-    const w = new SkyWeatherEmitters();
+    const w = new SkyWeatherEmitters(() => false);
     const { t } = target();
     w.frame(t, [0, 0, 0], 1000, true);
     w.sink(anchorOf(0x5), info(), { x: 0, y: 0, z: 0 });
@@ -428,7 +446,7 @@ describe('SkyWeatherEmitters: the carrier frame and the sink', () => {
   });
 
   it('single step owner: a frame steps each sky layer once and the main manager (the world emitters) never', () => {
-    const w = new SkyWeatherEmitters();
+    const w = new SkyWeatherEmitters(() => false);
     const { t } = target();
     w.frame(t, [0, 0, 0], 1000, true);
     w.sink(anchorOf(0x5), info(), { x: 0, y: 0, z: 0 });
@@ -439,7 +457,7 @@ describe('SkyWeatherEmitters: the carrier frame and the sink', () => {
   });
 
   it('a carrier whose anchor left the scene and whose emitters finished is dropped, and its swap-removed neighbours keep their matrices current', () => {
-    const w = new SkyWeatherEmitters();
+    const w = new SkyWeatherEmitters(() => false);
     const { t, live, started } = target();
     w.frame(t, [0, 0, 0], 0, true);
     const a0 = anchorOf(0), a1 = anchorOf(0x5), a2 = anchorOf(0xd);
@@ -461,7 +479,7 @@ describe('SkyWeatherEmitters: the carrier frame and the sink', () => {
   });
 
   it('an emitter queued while acgl2 drew no sky is not started once its anchor left the sky (no sky data: no carrier to ride)', () => {
-    const w = new SkyWeatherEmitters();
+    const w = new SkyWeatherEmitters(() => false);
     const { t, started } = target();
     w.frame(t, [0, 0, 0], 0, false); // acgl2 is not drawing the sky
     const a = anchorOf(0x5);
@@ -478,7 +496,7 @@ describe('SkyWeatherEmitters: the carrier frame and the sink', () => {
   });
 
   it('the handle: stop reaches acgl2, isDone follows the emitter, release destroys it', () => {
-    const w = new SkyWeatherEmitters();
+    const w = new SkyWeatherEmitters(() => false);
     const { t, live } = target();
     w.frame(t, [0, 0, 0], 0, true);
     const h = w.sink(anchorOf(0x5), info(), { x: 0, y: 0, z: 0 }) as unknown as { stop(): void; isDone: boolean; isDisposed: boolean; releaseAcgl2(): void };

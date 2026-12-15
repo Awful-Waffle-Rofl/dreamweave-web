@@ -54,8 +54,11 @@ interface SkyHandle {
 const SCRATCH: SkyObjectFrameRaw = { cellX: 0, cellY: 0, cellZ: 0, localX: 0, localY: 0, localZ: 0 };
 
 export class SkyWeatherEmitters {
-  /** `follow`: the DreamWeave edition's smooth-follow sky (the same switch as `SkyFrameInput.follow`); a non-weather carrier then sits under the viewer (see the header). */
-  constructor(private readonly follow: () => boolean = () => false) {}
+  /**
+   * `follow`: the DreamWeave edition's smooth-follow sky; a non-weather carrier then sits under the viewer (see the header). Required, with no default, so the host cannot drop it:
+   * main.ts passes `skyFollowEdition` (skySource.ts), the one switch the sky input's `follow` reads too.
+   */
+  constructor(private readonly follow: () => boolean) {}
 
   private target: SkyWeatherTarget | null = null;
   private active = false;

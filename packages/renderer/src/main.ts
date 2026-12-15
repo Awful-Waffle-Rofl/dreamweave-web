@@ -195,7 +195,7 @@ import { Acgl2ObjectFeed } from './dreamweave/acgl2/objectFeed.js';
 import { SelfFeedSource } from './dreamweave/acgl2/selfSource.js';
 import { createSelectionApplier, createSelfSourceDeps } from './dreamweave/acgl2/selfGlue.js';
 import { acgl2FindUnderRay, aimPickCaster, aimPickCasterAlong, aimPickCasterAt, createPickCaster } from './dreamweave/acgl2/pick.js';
-import { skyFrameSource } from './dreamweave/acgl2/skySource.js';
+import { skyFollowEdition, skyFrameSource } from './dreamweave/acgl2/skySource.js';
 import { SkyWeatherEmitters } from './dreamweave/acgl2/skyWeather.js';
 import { WorldParticleAdopter } from './dreamweave/acgl2/worldParticles.js';
 import { HorizonAdopter } from './dreamweave/acgl2/horizonAdopter.js';
@@ -228,7 +228,7 @@ import type { AgentScreen, AgentSelf } from './agent/types.js';
 
 /** The agent's tap on every UseDone (its WeenieError code; 0 = done), set when the agent API is on. */
 /** The sky's weather carriers' emitters, drawn by acgl2 while it draws the sky (A4.5b); inert until the acgl2 frame feeds it (every build; knobs diagnostics-only). */
-const acgl2SkyWeather = new SkyWeatherEmitters(() => isDreamWeave()); // the sky input's own follow switch (skyFrameSource below)
+const acgl2SkyWeather = new SkyWeatherEmitters(skyFollowEdition); // the sky input's own follow switch (skyFrameSource below)
 let agentUseDoneTap: ((code: number) => void) | null = null;
 /**
  * The routine engine's login boundaries (BUG.macro-runs-across-character-change), set when the agent API is on: a
@@ -23749,7 +23749,7 @@ async function main() {
           degrade: degradeLod, textures: textureSamplerPrefs, detail: detailTexturing, ac1999LightPool,
           farLodScheme: () => landblockEvents.farLodScheme, multiPassAlpha: () => gameUI.optionsSettings.multiPassAlpha === true,
         }),
-        sky: skyFrameSource(skybox, () => isDreamWeave()),
+        sky: skyFrameSource(skybox, skyFollowEdition),
       },
       // The client dats acgl2 loads its world from: the same world portal, cell and region three's world is built from (and the highres dat
       // when the portal is shared, as the world's TextureManager gets it). Null until the region parsed, or on a pre-ToD / 1999 era world
