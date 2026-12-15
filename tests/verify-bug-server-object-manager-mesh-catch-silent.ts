@@ -106,7 +106,7 @@ describe('BUG.server-object-manager-mesh-catch-silent — happy path unaffected'
     const { fakeSetup } = await import('./_harness/somFixture.js');
     const som = await makeSOM({ loadSetupModel: () => fakeSetup(2) });
 
-    const obj = som.createObject(baseData({ objScale: 2.0 }));
+    const obj = som.createObject(baseData({ objScale: 2.0, position: { landblock: 0xA9B40017, x: 10, y: 10, z: 0, rw: 1, rx: 0, ry: 0, rz: 0 } })); // in the world (a position-less object is out of it, so not drawn)
 
     expect(obj).not.toBeNull();
     expect(obj!.record!.geometry).toBe(true);

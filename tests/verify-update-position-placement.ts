@@ -58,19 +58,20 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('SetPlacementFrame on a built obj
     expect(part.position.y).toBeCloseTo(0, 6);
   });
 
-  it('ServerObjectManager.setPlacementFrame re-poses only on a change, and the placement survives for rebuilds', async () => {
+  it('ServerObjectManager.setPlacementFrame records a placement only on a change, and the placement stays on the object for the parts it poses (the object has no node to re-pose)', async () => {
     const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const som = new ServerObjectManager({} as any, {} as any);
-    const posed: number[] = [];
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (som as any).setupModelRenderer = { posePlacement: (_g: unknown, _s: number, p: number) => { posed.push(p); return true; } };
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const obj = { guid: 1, setupId: SETUP, mesh: fakeGroup(), placement: undefined } as any;
-    som.setPlacementFrame(obj, 0x65); // CreateObject without a placement is already Resting
+    const obj = { guid: 1, setupId: SETUP, placement: undefined } as any;
+    som.setPlacementFrame(obj, 0x65); // CreateObject without a placement is already Resting: nothing to record
+    expect(obj.placement).toBeUndefined();
     som.setPlacementFrame(obj, 0);
+    expect(obj.placement).toBe(0);
+    obj.placement = 0x77; // a marker: a repeat of the same placement must not write again
+    som.setPlacementFrame(obj, 0x77);
+    expect(obj.placement).toBe(0x77);
     som.setPlacementFrame(obj, 0);
-    expect(posed).toEqual([0]);
     expect(obj.placement).toBe(0);
   });
 });

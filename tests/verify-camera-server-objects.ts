@@ -19,6 +19,7 @@
 import { describe, it, expect, beforeAll, vi } from 'vitest';
 import { existsSync } from 'node:fs';
 import * as THREE from 'three';
+import { fakeSetup } from './_harness/somFixture.js';
 import { ItemType, ObjectDescriptionFlag, PhysicsState } from '@ac/shared';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { SetupModel } from '../packages/dat-parser/src/file-types/SetupModel.js';
@@ -279,8 +280,7 @@ describe('cylinder and sphere objects block by their shapes', () => {
 
 describe('getViewerBlockersNear: the retail viewer filter', () => {
   const smr = {
-    createSetupMeshWithOverrides: () => new THREE.Group(),
-    loadSetupModel: () => ({ defaultAnimation: 0, defaultMotionTable: 0, cylSpheres: [], spheres: [{ origin: { x: 0, y: 0, z: 0 }, radius: 0.3 }], radius: 0.5, height: 1 }),
+    loadSetupModel: () => ({ ...fakeSetup(1), defaultAnimation: 0, defaultMotionTable: 0, cylSpheres: [], spheres: [{ origin: { x: 0, y: 0, z: 0 }, radius: 0.3 }], radius: 0.5, height: 1 }),
   };
   const som = () => {
     const m = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never);
@@ -392,8 +392,7 @@ describe('a part BSP far from its origin is still a candidate', () => {
   const far: ObjectPhysicsModel = { ...base, parts: [{ ...base.parts[0], frame: { origin: { x: 0, y: 4, z: 0 }, orientation: IDQ } }] };
   const rig = () => {
     const smr = {
-      createSetupMeshWithOverrides: () => new THREE.Group(),
-      loadSetupModel: () => ({ defaultAnimation: 0, defaultMotionTable: 0, cylSpheres: [], spheres: [], radius: 0.5, height: 1 }),
+      loadSetupModel: () => ({ ...fakeSetup(1), defaultAnimation: 0, defaultMotionTable: 0, cylSpheres: [], spheres: [], radius: 0.5, height: 1 }),
     };
     const m = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never);
     m.setPlayerGuid(0x50000001);
