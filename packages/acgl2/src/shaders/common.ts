@@ -46,6 +46,13 @@ export const GLSL_BLOCKS = `layout(std140) uniform Frame {
   vec4 u_detailTiling;
   vec4 u_look;
 };
+// The hemisphere ambient tint (Frame.look.x = 1 when on; docs/acgl2-dropped-enhanced.md section 4): the multiplier on the render ambient for a surface with world normal n,
+// ground colour at n.y = -1, sky colour at n.y = +1, linear in between (n.y * 0.5 + 0.5). 1.0 exactly when off, so the ambient times it is bit-identical to the ambient.
+// Colours: the pre-acgl2 build's HEMI_GROUND / HEMI_SKY (look/hemi.ts:16-17 at 95ea11c5).
+vec3 hemiTint(vec3 n) {
+  if (u_look.x < 0.5) return vec3(1.0);
+  return mix(vec3(0.80, 0.68, 0.55), vec3(1.02, 1.08, 1.28), clamp(n.y * 0.5 + 0.5, 0.0, 1.0));
+}
 `;
 
 /**
@@ -233,13 +240,13 @@ ivec2 surfaceTexel(int slot) { return ivec2((slot % SURFACES_PER_ROW) * 2, slot 
  * result is then bit-identical to retail's clamp) instead of the literal 1.0. The pre-acgl2 build clamped the per-vertex raw light to its ceiling the same way (`shaderRegistry.ts:206`,
  * `RAW_VARYING = clamp(dwSum, 0.0, DW_CEIL)` at 95ea11c5). The horizon ring, particles and cells never pass it: they keep 1.0.
  */
-export function vertexLight(ambientScale: string, hdr = false): string {
+export function vertexLight(ambientScale: string, hemi = true, hdr = false): string {
   // `vertexLightD` takes the part material's diffuse (A4.7): D3D's fixed-function sum is Emissive + MatAmbient * (render-state ambient + lights' ambient) +
   // MatDiffuse * sum(N.L * light diffuse). `CMaterial::SetDiffuseSimple @ 00539750` writes only Diffuse, the CMaterial constructor (@ 00539770) leaves Ambient at
   // (1, 1, 1), `SetCurrentMaterial @ 0059fee0` takes both colour sources from the material, and the world ambient is the render-state ambient
   // (`PrimD3DRender::UpdateLightsInternal @ 0059aed0` -> `SetFFAmbientColor32`), so the diffuse scales the sun / light term and NOT the ambient.
   return `vec3 vertexLightD(vec3 n, float diffuse) {
-  vec3 sum = u_ambient.rgb * ${ambientScale} + u_sunColor.rgb * clamp(dot(n, u_sunDir.xyz), 0.0, 1.0) * diffuse;
+  vec3 sum = u_ambient.rgb * ${ambientScale}${hemi ? ' * hemiTint(n)' : ''} + u_sunColor.rgb * clamp(dot(n, u_sunDir.xyz), 0.0, 1.0) * diffuse;
   return clamp(sum, 0.0, ${hdr ? 'u_look.y' : '1.0'});
 }
 vec3 vertexLight(vec3 n) { return vertexLightD(n, 1.0); }

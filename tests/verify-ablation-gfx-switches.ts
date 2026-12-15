@@ -101,14 +101,14 @@ describe('the gfx-ab harness names only gfxDebug switches that are registered', 
   });
 
   /**
-   * The effect flags a shipped feature still implements: shadows, lights (the acgl2 lamp / torch glow), grade (the colour grade and HDR ceiling), sky, clouds, skydetail, haze and horizon (GFX_FEATURES: shadows,
-   * sunAim, glow, grade, clouds, skydetail, sky, clearNights, horizon, haze). The other GfxEffects keys are panel keys with no installer (docs/acgl2-dropped-enhanced.md).
+   * The effect flags a shipped feature still implements: shadows, lights (the acgl2 lamp / torch glow), farShading (the full-resolution far terrain normals), hemi (the ambient tint), grade (the colour grade and HDR ceiling), sky, clouds, skydetail, haze and horizon (GFX_FEATURES: shadows,
+   * sunAim, glow, farShading, hemi, grade, clouds, skydetail, sky, clearNights, horizon, haze). The other GfxEffects keys are panel keys with no installer (docs/acgl2-dropped-enhanced.md).
    * The length pin forces a look here when a feature is added or removed.
    */
-  const LIVE_EFFECTS = ['shadows', 'lights', 'grade', 'sky', 'clouds', 'skydetail', 'haze', 'horizon'];
+  const LIVE_EFFECTS = ['shadows', 'lights', 'farShading', 'hemi', 'grade', 'sky', 'clouds', 'skydetail', 'haze', 'horizon'];
 
   it('every expectation-table row names captures that resolve, and fx:<effect> captures name a live effect', () => {
-    expect(GFX_FEATURES.length).toBe(10);
+    expect(GFX_FEATURES.length).toBe(12);
     const bad: string[] = [];
     let rows = 0;
     const seen = new Set<unknown>();

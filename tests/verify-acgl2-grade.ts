@@ -92,7 +92,7 @@ describe('the vertex light: ceiling 1.0 is the pre-ceiling formula, 1.3 lets a l
     const nl = Math.min(1, Math.max(0, n[0] * sd[0] + n[1] * sd[1] + n[2] * sd[2]));
     return [0, 1, 2].map((k) => Math.min(ceil, Math.max(0, amb[k] * scale + sun[k] * nl * dif)));
   };
-  const src = vertexLight('u_ambient.w', true);
+  const src = vertexLight('u_ambient.w', false, true); // no hemi tint: the ceiling alone
   const fn = src.slice(0, src.indexOf('vec3 vertexLight(vec3 n)'));
   const run = (c: { n: number[]; dif: number; amb: number[]; scale: number; sun: number[]; sd: number[] }, ceil: number): number[] =>
     glslFunction(fn, { names: { u_ambient: [...c.amb, c.scale], u_sunColor: [...c.sun, 0], u_sunDir: [...c.sd, 0], u_look: [0, ceil, 0, 0] } })(c.n, c.dif) as number[];
@@ -115,7 +115,7 @@ describe('the vertex light: ceiling 1.0 is the pre-ceiling formula, 1.3 lets a l
     expect(run(cases[1], 1)).toEqual([1, 1, 1]);
   });
   it('the programs that do not take the ceiling keep the literal 1.0 clamp', () => {
-    const plain = vertexLight('u_ambient.w');
+    const plain = vertexLight('u_ambient.w', false);
     expect(norm(plain)).toContain('return clamp(sum, 0.0, 1.0);');
     expect(norm(plain)).not.toContain('u_look.y');
   });

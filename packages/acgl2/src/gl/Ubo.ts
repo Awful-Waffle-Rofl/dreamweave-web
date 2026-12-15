@@ -15,9 +15,10 @@
  *   vec4  fogColor        [28..31]  rgb = fog colour as retail holds it (gamma space, mixed in gamma space; NOT three's linear-converted uniform); w = 1 when fog is on
  *   vec4  fogParams       [32..35]  x = near, y = far (view-space depth), z = outputSrgb (1 = the target stores display-encoded values, i.e. the canvas OR any scene target three.js treats as sRGB, whatever its storage format: the gamma-space result is written as-is; 0 = only a target three.js treats as linear: decoded to linear once), w = time (s)
  *   vec4  detail          [36..39]  x = BUILDING detail tiling, y = ENVIRONMENT detail tiling (the region's detail_tex_tiling), each 0 when that kind is off (the option is off, or
- *                                   the region names no detail image for it): the `mesh` program reads x for building parts, the `cell` program y for env-cell structure; z, w unused
- *   vec4  look            [40..43]  y = the HDR light ceiling (1 = retail's clamp; the E5 HDR ceiling lifts it, read by the `land` and `mesh` programs only: `retailColorCeil`, `vertexLight`
- *                                   with `hdr`); x, z, w unused
+  *                                   the region names no detail image for it): the `mesh` program reads x for building parts, the `cell` program y for env-cell structure;
+  *                                   z, w unused (the land program never reads a detail member: retail's EoL forces landscape detail off)
+  *   vec4  look            [40..43]  x = hemisphere ambient tint on (1) / off (0), read by `hemiTint` (shaders/common.ts); y = the HDR light ceiling (1 = retail's clamp; the E5 HDR ceiling lifts it,
+  *                                   read by the `land` and `mesh` programs only: `retailColorCeil`, `vertexLight` with `hdr`); z, w unused
  * std140 rules applied: mat4 = 4 vec4 columns; every member here is a vec4/mat4, so there is no padding to get wrong.
  *
  * ---- Blocks (texture unit TEX_UNIT_BLOCKS), RGBA32F, BLOCK_TEX_WIDTH x BLOCK_TEX_ROWS texels; texel i = block slot i ---------------
@@ -37,7 +38,7 @@ export const BLOCKS_BYTES = BLOCKS_FLOATS * 4;
 /** Float offsets of every Frame member (std140). */
 export const FRAME_OFFSET = {
   viewProj: 0, sunDir: 16, sunColor: 20, ambient: 24, objectAmbientScale: 27, fogColor: 28, fogEnabled: 31,
-  fogNear: 32, fogFar: 33, outputSrgb: 34, time: 35, landTexScale: 19, mipBias: 23, detailBuilding: 36, detailEnvironment: 37, hdrCeiling: 41,
+  fogNear: 32, fogFar: 33, outputSrgb: 34, time: 35, landTexScale: 19, mipBias: 23, detailBuilding: 36, detailEnvironment: 37, hemi: 40, hdrCeiling: 41,
 } as const;
 
 export interface FrameUboInput {
@@ -59,6 +60,8 @@ export interface FrameUboInput {
   /** Detail tiling for building parts / env-cell structure, 0 = off (Frame.detail.x / .y); 0 when omitted. */
   detailBuilding?: number;
   detailEnvironment?: number;
+  /** The hemisphere ambient tint is on (Frame.look.x = 1); off when omitted. */
+  hemi?: boolean;
   /** The light ceiling the `land` and `mesh` programs clamp a lit surface to (Frame.look.y); 1 (retail's clamp) when omitted. Never below 1. */
   hdrCeiling?: number;
 }
@@ -93,6 +96,7 @@ export function packFrame(out: Float32Array, f: FrameUboInput): void {
   out[FRAME_OFFSET.mipBias] = f.mipBias ?? 0;
   out[FRAME_OFFSET.detailBuilding] = f.detailBuilding ?? 0;
   out[FRAME_OFFSET.detailEnvironment] = f.detailEnvironment ?? 0;
+  out[FRAME_OFFSET.hemi] = f.hemi ? 1 : 0;
   out[FRAME_OFFSET.hdrCeiling] = f.hdrCeiling !== undefined && f.hdrCeiling > 1 ? f.hdrCeiling : 1;
   out[FRAME_OFFSET.objectAmbientScale] = f.objectAmbientScale;
   if (f.fog) {

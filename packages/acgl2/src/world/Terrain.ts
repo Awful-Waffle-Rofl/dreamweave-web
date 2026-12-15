@@ -39,14 +39,15 @@ export interface TerrainGeometry {
 }
 
 /** A block's geometry arrays and the per-cell inputs of the layer planner, at one LOD. */
-function blockView(src: BlockSource, lod: BlockLod): { positions: Float32Array; normals: Float32Array; uvs: Float32Array; indices: Uint16Array; view: CellView } {
+function blockView(src: BlockSource, lod: BlockLod, fullResNormals = false): { positions: Float32Array; normals: Float32Array; uvs: Float32Array; indices: Uint16Array; view: CellView } {
   const data: LandblockData = { heights: src.heights, terrain: src.terrain, landHeightTable: src.landHeightTable, landblockId: src.landblockId };
   if (lod.sideCells === 8) {
     const m = new LandblockMesh(data, lod.stitch);
     const { positions, normals, uvs, indices } = m.geometry;
     return { positions, normals, uvs, indices, view: { side: 8, positions, cellTerrainTypes: m.cellTerrainTypes, cellRoadMasks: m.cellRoadMasks, cellCornerTerrainTypes: m.cellCornerTerrainTypes, cellCornerRoadBits: m.cellCornerRoadBits } };
   }
-  const m = buildLandblockLod(data, lod);
+  // A reduced block (side 4 / 2 / 1) takes the full-resolution grid's normals when asked (far shading, docs/acgl2-dropped-enhanced.md section 10): only the normals move, never the positions, UVs or indices.
+  const m = buildLandblockLod(data, lod, { fullResNormals });
   const { positions, normals, uvs, indices } = m.geometry;
   return { positions, normals, uvs, indices, view: { side: lod.sideCells, positions, cellTerrainTypes: m.cellTerrainTypes, cellRoadMasks: m.cellRoadMasks, cellCornerTerrainTypes: m.cellCornerTerrainTypes, cellCornerRoadBits: m.cellCornerRoadBits } };
 }
@@ -56,9 +57,12 @@ export function planBlockLayers(src: BlockSource, lod: BlockLod, texMerge: Layer
   return planCellLayers(blockView(src, lod).view, texMerge);
 }
 
-/** Build one block's geometry and packed layer words (layer ids still dat ids; call `remapLayers`). */
-export function buildTerrainGeometry(src: BlockSource, lod: BlockLod, texMerge: LayerTexMerge): TerrainGeometry {
-  const { positions, normals, uvs, indices, view } = blockView(src, lod);
+/**
+ * Build one block's geometry and packed layer words (layer ids still dat ids; call `remapLayers`). `fullResNormals` (far shading, FrameInput.farShading): a reduced block is lit from the
+ * full-resolution normals; a full-resolution block (side 8) already is, so it is the same either way. Default false: the retail coarse normals, byte for byte.
+ */
+export function buildTerrainGeometry(src: BlockSource, lod: BlockLod, texMerge: LayerTexMerge, fullResNormals = false): TerrainGeometry {
+  const { positions, normals, uvs, indices, view } = blockView(src, lod, fullResNormals);
   // Winding: the same order `ModelLib.addMesh` gives models (world-geom's, two indices swapped; back faces culled, the host's view
   // carries the AC -> Y-up mirror), i.e. the right-handed cross product of a ground triangle points DOWN. Terrain index order comes from the three.js
   // path, which draws it double sided and so never needed to agree: wind every triangle that way.

@@ -30,7 +30,7 @@ layout(location = 0) in vec3 a_pos;
 layout(location = 1) in vec3 a_normal;
 layout(location = 2) in vec2 a_uv;
 ${GLSL_BLOCKS}${GLSL_BLOCK_OFFSETS}uniform ivec2 u_draw;
-${GLSL_VERTEX_FOG}${vertexLight('1.0', true)}${GLSL_SHADOW_VERTEX}out vec2 v_local;
+${GLSL_VERTEX_FOG}${vertexLight('1.0', true, true)}${GLSL_SHADOW_VERTEX}out vec2 v_local;
 out vec2 v_uv;
 out vec3 v_light;
 out vec3 v_rel;
