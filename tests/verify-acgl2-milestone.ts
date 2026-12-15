@@ -17,6 +17,7 @@ import {
 } from '../tools/lib/acgl2-milestone-lib.ts';
 import { parseShotsArgs, prepareCaster, scriptsFor, yawOfCompass } from '../tools/acgl2-milestone-shots.ts';
 import { diffImages } from '../tools/acgl2-milestone-gallery.ts';
+import { threeNoSkyEmitters } from '../tools/lib/acgl2-verify-run.ts';
 import { rowsOfFile } from '../tools/acgl2-milestone-perf.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -33,7 +34,10 @@ describe('the shot manifest', () => {
       expect(s.watch.length, s.id).toBeGreaterThan(20);
     }
     // the items the owner's watch list names, by id, so dropping one is a visible test change
-    for (const id of ['eastham-noon', 'eastham-night', 'holtburg', 'inn-a9b4', 'dungeon-1', 'drift-hub', 'drift-021e', 'drift-026e', 'sky-particles-night', 'hand-cast', 'nametag-height', 'transparent-part-pulse', 'magma-uv-scroll']) expect(ids, id).toContain(id);
+    for (const id of ['eastham-noon', 'eastham-night', 'holtburg', 'inn-a9b4', 'drift-hub', 'drift-021e', 'drift-026e', 'sky-particles-night', 'hand-cast', 'nametag-height', 'transparent-part-pulse', 'magma-uv-scroll']) expect(ids, id).toContain(id);
+    // dungeon-1 is perf only (a shifting pink light / haze cannot be compared frame to frame): timed, never a gallery pair
+    expect(ids).not.toContain('dungeon-1');
+    expect(PERF_SCENES).toContain('dungeon-1');
     expect(() => shotById('nope')).toThrow(/unknown shot/);
   });
 
@@ -248,9 +252,20 @@ describe('the camera and the arguments', () => {
     expect(() => parseShotsArgs(['--driver', 'both'])).toThrow(/--driver/);
     expect(() => parseShotsArgs(['--driver', 'three', '--only', 'zzz'])).toThrow(/unknown shot/);
     expect(() => parseShotsArgs(['--driver', 'three', '--side', 'a b'])).toThrow(/--side/);
-    const a = parseShotsArgs(['--driver', 'acgl2', '--only', 'hand-cast,dungeon-1', '--settle-s', '5']);
-    expect([a.side, a.only, a.settleS]).toEqual(['candidate', ['hand-cast', 'dungeon-1'], 5]);
+    const a = parseShotsArgs(['--driver', 'acgl2', '--only', 'hand-cast,inn-a9b4', '--settle-s', '5']);
+    expect([a.side, a.only, a.settleS]).toEqual(['candidate', ['hand-cast', 'inn-a9b4'], 5]);
     expect(parseShotsArgs(['--driver', 'three']).side).toBe('reference');
+  });
+});
+
+describe('the sky emitter hide note', () => {
+  it('an indoor page with the hook in place and no emitters is "no sky emitters present"; a missing hook or a failed answer is still a failure', () => {
+    expect(threeNoSkyEmitters('{"hidden":0,"hooked":true}')).toBe(true);
+    expect(threeNoSkyEmitters('{"hidden":3,"hooked":true}')).toBe(false); // emitters existed and were hidden: the normal note
+    expect(threeNoSkyEmitters('{"hidden":0,"hooked":false}')).toBe(false);
+    expect(threeNoSkyEmitters('{"hidden":0}')).toBe(false);
+    expect(threeNoSkyEmitters(false)).toBe(false);
+    expect(threeNoSkyEmitters('not json')).toBe(false);
   });
 });
 
@@ -267,6 +282,8 @@ describe('the wrappers', () => {
     expect(run).not.toContain('milestone-perf --pull');
     expect(run).not.toMatch(/--machine (?!midrange1)[a-z]/);
     expect(run).toContain('tools/acgl2-milestone-gallery.ts');
+    // the gallery is built as soon as the shots job is done, before the perf jobs are waited on
+    expect(run.indexOf('acgl2-milestone-gallery.ts')).toBeLessThan(run.indexOf('for J in "${PJ[@]}"'));
     expect(run).toContain('tools/acgl2-milestone-perf.ts');
     for (const f of ['tools/acgl2-milestone.sh', 'tools/acgl2-milestone-run.sh', 'tools/acgl2-milestone-shots.ts']) expect(existsSync(join(ROOT, f)), f).toBe(true);
   });

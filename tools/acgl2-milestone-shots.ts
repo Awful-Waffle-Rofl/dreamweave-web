@@ -23,7 +23,7 @@ import { chunkTaskJs } from './lib/acgl2-ab-lib.ts';
 import { MEASURE_ARM, type Capture } from './lib/acgl2-verify-lib.ts';
 import { redactAll } from './lib/acgl2-verify-redact.ts';
 import { driverReadiness, pngOfRgba, type Driver } from './lib/acgl2-reference-lib.ts';
-import { HIDE_SKY_PARTICLES_JS, NOISE_PIN_CLOCK_MS, NOISE_PIN_DATE_MS, SKY_PROBES, captureFrame, pinWorldLook, threeEmittersHidden, type BuildPage, type WorldLook } from './lib/acgl2-verify-run.ts';
+import { HIDE_SKY_PARTICLES_JS, NOISE_PIN_CLOCK_MS, NOISE_PIN_DATE_MS, SKY_PROBES, captureFrame, pinWorldLook, threeEmittersHidden, threeNoSkyEmitters, type BuildPage, type WorldLook } from './lib/acgl2-verify-run.ts';
 import { acHeadingToYaw } from '../packages/renderer/src/scene/AcHeading.ts';
 import { ensureCaster, type SetupPage } from './lib/views-setup.ts';
 import { MILESTONE_SHOTS, SKY_SEED, seededRandomJs, type PageScripts, type ShotFile, type ShotManifest, type ShotResult, type ShotSpec } from './lib/acgl2-milestone-lib.ts';
@@ -135,7 +135,7 @@ async function main(): Promise<number> {
           if (first) res.notes.push(ok ? 'sky particles hidden for determinism' : 'sky particles NOT hidden (no acgl2 skyParticles)');
         } else {
           const h = await page.evaluate(SKY_PROBES.skyemitters.three);
-          if (first) res.notes.push(threeEmittersHidden(h, true) ? `three sky emitters hidden for determinism (${String(h)})` : `three sky emitters NOT hidden (answer ${String(h)})`);
+          if (first) res.notes.push(threeEmittersHidden(h, true) ? `three sky emitters hidden for determinism (${String(h)})` : threeNoSkyEmitters(h) ? 'no sky emitters present (nothing to hide; the hide hook is in place for later births)' : `three sky emitters NOT hidden (answer ${String(h)})`);
         }
       };
       await hideEmitters(true);
