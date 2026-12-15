@@ -4,7 +4,7 @@
  * the pair of rows to compare. Written for the owner's doorway flash of 2026-12-14 (walking into a building showed one or two frames of the full interior with no exterior).
  *
  *   bash tools/acgl2-milestone.sh shots-cand -- ...    (ACGL2_MILESTONE_TOOL=tools/acgl2-live-doorway-walk.ts; shots-ref serves the three reference)
- *   --scenario owner-bug-cottage-doorway --label walk --runs-dir runs-acgl2 [--reps 2] [--pulses 14] [--walk-in-ms 4200]
+ *   --scenario owner-bug-cottage-doorway --label walk --runs-dir runs-acgl2 [--reps 1] [--cycles 8] [--step-ms 900] [--pulses 14] [--walk-in-ms 1800]
  *
  * Phase A walks continuously (key held) for `reps` round trips and records a row per animation frame; phase B walks in pulses of one short key press and takes a screenshot after each
  * (a static look at every step of the doorway). Output `<runs-dir>/<label>/walk.json` (rows, flashes, transitions, shot list) and `shot-<n>.jpg`. Exit 0, 3 the page did not arrive.
@@ -88,7 +88,7 @@ export async function main(argv: string[]): Promise<number> {
   const flag = (n: string, dflt: string): string => { const i = argv.indexOf(`--${n}`); return i >= 0 && argv[i + 1] ? argv[i + 1]! : dflt; };
   const scenarioName = flag('scenario', 'owner-bug-cottage-doorway'), label = flag('label', 'doorway-walk');
   const runsDir = flag('runs-dir', 'runs-acgl2'), settleMs = Number(flag('settle-ms', '12000'));
-  const reps = Number(flag('reps', '2')), pulses = Number(flag('pulses', '14')), inMs = Number(flag('walk-in-ms', '4200')), outMs = Number(flag('walk-out-ms', '5200'));
+  const reps = Number(flag('reps', '1')), cycles = Number(flag('cycles', '8')), stepMs = Number(flag('step-ms', '900')), pulses = Number(flag('pulses', '14')), inMs = Number(flag('walk-in-ms', '1800')), outMs = Number(flag('walk-out-ms', '4500'));
   const inYaw = yawOfCompass(Number(flag('in-heading', '315'))), outYaw = yawOfCompass(Number(flag('out-heading', '135')));
   const deps = defaultDeps(log, { argv });
   const scenario = deps.loadScenario(scenarioName);
@@ -113,13 +113,20 @@ export async function main(argv: string[]): Promise<number> {
         await page.evaluate(`window.acDebug.setPlayerYaw(${inYaw})`);
         await page.waitForTimeout(1200);
       };
-      // phase A: continuous round trips
+      // phase A: walk in to the threshold, then dither across it (a short walk out, a short walk back in) `cycles` times with the door open: every crossing of the doorway is a chance for the
+      // camera's cell to switch, and the recording is per frame
       const walks: Array<{ rep: number; rows: WalkRow[]; flashes: ReturnType<typeof findFlashes>; transitions: ReturnType<typeof transitions> }> = [];
       for (let rep = 0; rep < reps; rep++) {
         await teleport(page, scenario.teleport, 6000);
         await openAndReturn();
         await take();
         await holdKey(page, 'KeyW', inMs);
+        for (let c = 0; c < cycles; c++) {
+          await page.evaluate(`window.acDebug.setPlayerYaw(${outYaw})`);
+          await holdKey(page, 'KeyW', stepMs);
+          await page.evaluate(`window.acDebug.setPlayerYaw(${inYaw})`);
+          await holdKey(page, 'KeyW', stepMs);
+        }
         await page.evaluate(`window.acDebug.setPlayerYaw(${outYaw})`);
         await holdKey(page, 'KeyW', outMs);
         const rows = await take();
