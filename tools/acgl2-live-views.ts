@@ -56,13 +56,17 @@ const PARTS_JS = `(() => {
   const check = (guid, _root, rec) => {
     if (!rec) return;
     out.objects++;
-    // The part values live in the record only (C1b-3f-3) and a server object has no part nodes (C1b-3f-5): the check is that the record has parts, every slot is live, and the count of slots away from the defaults.
+    // The part values live in the record only (C1b-3f-3) and a server object has no part nodes (C1b-3f-5): the check is that the record has parts and at least one live slot. A slot that is not live is a
+    // never-drawn placeholder part the elision switch (?elideparts=, on by default) left out, as the node build left it dormant, so it is counted, not a mismatch; the others are counted for their values.
     if (rec.geometry && rec.partCount === 0) bad('no-parts', guid, -1, 0, null);
+    let live = 0;
     for (let i = 0; i < rec.partCount; i++) {
       out.parts++;
-      if (rec.partLive[i] !== 1) { bad('slot-not-live', guid, i, rec.partCount, null); continue; }
+      if (rec.partLive[i] !== 1) { out.elided = (out.elided || 0) + 1; continue; }
+      live++;
       if (rec.partHidden[i] !== 0 || rec.translucencyQ[i] !== 0 || !Number.isNaN(rec.luminous[i]) || !Number.isNaN(rec.diffuse[i])) out.nonDefault++;
     }
+    if (rec.geometry && rec.partCount > 0 && live === 0) bad('no-live-part', guid, -1, rec.partCount, null);
   };
   // C1b-3d-3: a held item is a record on its holder's list and nothing else: every copy has an item guid and a location, and none holds a copy; no wielded_<n> node may exist under the holder.
   const heldOf = (guid, root, rec, self) => {
