@@ -445,7 +445,7 @@ describe('the tint composition, EVALUATED from the shipped text (not pinned as t
     near(colorWater()([0.4, 0.6, 0.8], [0.5, 0.5, 0.5], [1, 4], REL, 1), tinted.map((c) => c + (0.5 - c) * 0.25));
   });
   it('THE SHIPPED land variant statement drives it: the o_color expression of the landWater fragment, evaluated, tints by the water share and is NOT the plain retailColor', () => {
-    const m = /o_color = vec4\(([^;]*retailColor[^;]*), 1\.0\);/.exec(waterProgramSources({ partsPerRow: 256, surfacesPerRow: 512 })[0].fragment);
+    const m = [...waterProgramSources({ partsPerRow: 256, surfacesPerRow: 512 })[0].fragment.matchAll(/o_color = vec4\(([^;]*retailColor[^;]*), 1\.0\);/g)].pop() ?? null; // the LAST one: the composite's final colour (an earlier line is the punch path)
     expect(m, 'the variant writes o_color from one expression').not.toBeNull();
     const probe = glslFunction(`vec3 probe( vec3 texel, vec3 v_light, vec3 glow, vec2 v_fog, vec3 v_rel, float wW ) { return ${m![1]}; }`, {
       names: { false: 0, true: 1 },
