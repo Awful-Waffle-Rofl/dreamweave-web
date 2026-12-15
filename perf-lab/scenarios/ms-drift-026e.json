@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "name": "ms-drift-026e",
+  "teleport": "@teleloc 0x0007026e [130 -80 12.01] 0.7071 0 0 0.7071",
+  "realm": 1,
+  "heading": 270,
+  "pitch": 0,
+  "cameraDistance": 0,
+  "preset": "high",
+  "tier": {
+    "landscapeDrawDistance": 15,
+    "degradeDistance": 100,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": 1
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.5,
+    "dayGroup": 0,
+    "skyEmitters": "hidden"
+  },
+  "population": {
+    "mode": "live"
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "local",
+    "buildId": "seed",
+    "at": "2026-12-14T00:00:00.000Z"
+  },
+  "notes": "Milestone A/B watch item (#661): Drift interior cell 0x0007026e, standing point and facing copied from the C3-an diagnosis ([130 -80 12.01], compass 270). The acgl2 capture there was empty (a dark void and one flame emitter) while the hub at 0x0133 drew. Compare the room geometry with fdf0e334. LOCAL server only (realm 1). The standing point is the 021e one: the 026e cell has no recorded standing point, so if the server refuses the teleport the run reports it as arrive-failed."
+}
