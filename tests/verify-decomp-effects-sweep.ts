@@ -10,8 +10,8 @@ import { ParticleSystem } from '../packages/renderer/src/effects/ParticleSystem.
 import { fallbackParticleGfx } from '../packages/renderer/src/effects/ParticleGfx.js';
 import { SpellEffects } from '../packages/renderer/src/effects/SpellEffects.js';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
-import { setServerTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.js';
-import { recordFromRoot } from './_harness/objectRecordFixture.js';
+import { setServerTranslucency } from './_harness/nodePartWriters.ts';
+import { recordFromRoot, recAnchor } from './_harness/objectRecordFixture.js';
 import { fakeSetup } from './_harness/somFixture.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
@@ -159,7 +159,7 @@ describe('E4 DECOMP.transparent-tween-clobbers — a fade is the part\'s record 
   it('an UnHide fade (1 → 0) runs the part from no-draw through its translucency back to the default', () => {
     const { player } = makePlayer();
     const { root, mat, rec } = object();
-    player.play(script(1, [{ t: 0, hook: { hookType: AnimationHookType.Transparent, start: 1, end: 0, time: 1 } }]), scriptAnchor(root));
+    player.play(script(1, [{ t: 0, hook: { hookType: AnimationHookType.Transparent, start: 1, end: 0, time: 1 } }]), recAnchor(root));
     // SWEEP1006 part no-draw — the part's no-draw bit (CPhysicsPart draw_state bit 1) in its slot; neither the mesh nor the material is touched.
     expect(rec.partHidden[0]).toBe(1);
     expect((root.children[0].children[0] as THREE.Mesh).visible).toBe(true);
@@ -190,7 +190,7 @@ describe('E4 DECOMP.transparent-tween-clobbers — a fade is the part\'s record 
     const heldMat = new THREE.MeshBasicMaterial();
     held.add(new THREE.Mesh(new THREE.BufferGeometry(), heldMat));
     part.add(held);
-    player.executeHook({ hookType: AnimationHookType.Transparent, direction: 0, start: 0.5, end: 0.5, time: 0 } as never, scriptAnchor(root));
+    player.executeHook({ hookType: AnimationHookType.Transparent, direction: 0, start: 0.5, end: 0.5, time: 0 } as never, recAnchor(root));
     expect(rec.translucencyQ[0]).toBe(500000);
     expect(rec.partCount).toBe(1); // no slot for the held item's part
     expect(heldMat.opacity).toBe(1);
@@ -338,7 +338,7 @@ describe('E1 DECOMP.anim-hooks-filtered — the part hooks target the object\'s 
   it('TransparentPart 1 fades the owner\'s part_1, not the wielded item\'s part_1 (found first depth-first)', () => {
     const { player } = makePlayer();
     const o = owner();
-    player.executeHook({ hookType: AnimationHookType.TransparentPart, direction: 0, part: 1, start: 0.5, end: 0.5, time: 0 } as never, scriptAnchor(o.root));
+    player.executeHook({ hookType: AnimationHookType.TransparentPart, direction: 0, part: 1, start: 0.5, end: 0.5, time: 0 } as never, recAnchor(o.root));
     expect([o.rec.translucencyQ[1], o.rec.translucencyQ[0]]).toEqual([500000, 0]);
     expect(o.heldMat.opacity).toBe(1);
   });

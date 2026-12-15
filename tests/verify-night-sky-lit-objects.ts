@@ -28,7 +28,6 @@ import * as THREE from 'three';
 import {
   SkyboxRenderer, skyReplaceAt, applySkyReplace, type SkyMaterialState,
 } from '../packages/renderer/src/effects/SkyboxRenderer.js';
-import { applyRetailLighting, setSkyDiffuse, skyDiffuseOf, patchLambertVertex, SKY_DEFINE, SKY_DIFFUSE_UNIFORM } from '../packages/renderer/src/models/RetailLighting.js';
 import { SkyObjectsFrame } from '@ac/world-geom/skyFrame.js';
 import { retailLightingKindOf } from '@ac/world-geom/lightingMath.js';
 
@@ -159,41 +158,7 @@ describe('VISUAL.night-sky-vs-retail: SkyDesc::GetSky replace semantics', () => 
 });
 
 describe('VISUAL.night-sky-vs-retail: the sky lighting kind', () => {
-  it('compiles with AC_SKY and scales only the sun term by the per-material Diffuse', () => {
-    const vs = patchLambertVertex(THREE.ShaderLib.lambert.vertexShader, 'sky');
-    expect(vs.startsWith(`#define ${SKY_DEFINE}`)).toBe(true);
-    expect(vs).toContain(`uniform float ${SKY_DIFFUSE_UNIFORM};`);
-    expect(vs).toMatch(/acSum \+= AC_SUN_DIFFUSE \* directionalLights\[ i \]\.color/);
-    // The ambient term is NOT scaled (material Ambient stays 1).
-    expect(vs).toContain('vec3 acSum = ambientLightColor * acAmbientScale;');
-  });
 
-  it('gives each material its own Diffuse uniform (default 1) and binds it at compile', () => {
-    const a = applyRetailLighting(new THREE.MeshLambertMaterial(), 'sky');
-    const b = applyRetailLighting(new THREE.MeshLambertMaterial(), 'sky');
-    expect(retailLightingKindOf(a)).toBe('sky');
-    expect(skyDiffuseOf(a)).toBe(1);
-    setSkyDiffuse(a, 0.15);
-    expect(skyDiffuseOf(a)).toBeCloseTo(0.15, 6);
-    expect(skyDiffuseOf(b)).toBe(1);
-    const shader = {
-      uniforms: {} as Record<string, { value: unknown }>,
-      vertexShader: THREE.ShaderLib.lambert.vertexShader,
-      fragmentShader: THREE.ShaderLib.lambert.fragmentShader,
-    };
-    a.onBeforeCompile(shader as never, undefined as never);
-    expect((shader.uniforms[SKY_DIFFUSE_UNIFORM] as { value: number }).value).toBeCloseTo(0.15, 6);
-    // Object materials share the program family but carry no sky uniform.
-    const obj = applyRetailLighting(new THREE.MeshLambertMaterial(), 'object');
-    const objShader = {
-      uniforms: {} as Record<string, unknown>,
-      vertexShader: THREE.ShaderLib.lambert.vertexShader,
-      fragmentShader: THREE.ShaderLib.lambert.fragmentShader,
-    };
-    obj.onBeforeCompile(objShader as never, undefined as never);
-    expect(objShader.uniforms[SKY_DIFFUSE_UNIFORM]).toBeUndefined();
-    expect(objShader.vertexShader).toContain('#define AC_SUN_DIFFUSE 1.0');
-  });
 });
 
 describe('VISUAL.night-sky-vs-retail: SkyboxRenderer lights its sky objects', () => {

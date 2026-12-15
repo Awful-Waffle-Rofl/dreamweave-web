@@ -19,8 +19,7 @@ import { DegradeLod, type DegradeChain } from '../packages/renderer/src/models/D
 import { chainNeverDraws, DegradeMode, selectDegradeLevel } from '@ac/world-geom/degrade.js';
 import { SetupModelRenderer } from '../packages/renderer/src/models/SetupModelRenderer.js';
 import { elidePart, elidedPartIndices, elidedPartOf, hasElidedParts } from '../packages/renderer/src/models/ElidedParts.js';
-import { objectParts, setObjectTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.js';
-import { emitterParentNode } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
+import { objectParts, setObjectTranslucency } from './_harness/nodePartWriters.ts';
 import { recordFromRoot } from './_harness/objectRecordFixture.js';
 
 const PH = 0x010001ec;        // the human placeholder
@@ -91,127 +90,9 @@ function fakeSetup(opts: FakeSetupOptions = {}) {
 
 interface Rig { smr: SetupModelRenderer; lod: DegradeLod; made: number[]; build: (elide: boolean, partChanges?: Map<number, number>) => THREE.Group }
 
-function rig(opts: FakeSetupOptions = {}): Rig {
-  const lod = new DegradeLod(null);
-  lod.setChain(PH, chainOf(PH_LEVELS));
-  lod.setNeverDrawn(PH, true);
-  lod.setChain(REAL, chainOf(REAL_LEVELS));
-  lod.setChain(REAL2, chainOf([lvl(REAL2, 10, 25, 50), ...REAL_LEVELS.slice(1)]));
-  const made: number[] = [];
-  const model = {
-    createMesh: (id: number): THREE.Group => {
-      made.push(id);
-      const g = new THREE.Group();
-      g.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial()));
-      return g;
-    },
-  };
-  const smr = new SetupModelRenderer(null as never, model as never);
-  smr.setDegradeLod(lod);
-  const setup = fakeSetup(opts);
-  (smr as unknown as { loadSetupModel: () => unknown }).loadSetupModel = () => setup;
-  return {
-    smr, lod, made,
-    build: (elide, partChanges) => smr.createSetupMeshWithOverrides(setup.id, 0, partChanges, undefined, undefined, false, false, elide)!,
-  };
-}
 
-const names = (g: THREE.Object3D): string[] => g.children.map((c) => c.name).sort();
 
-describe('SetupModelRenderer builds dormant parts', () => {
-  it('off: every part is built and registered, as before', () => {
-    const r = rig();
-    const g = r.build(false);
-    expect(names(g)).toEqual(['part_0', 'part_1', 'part_2', 'part_3', 'part_4', 'part_5']);
-    expect(hasElidedParts(g)).toBe(false);
-    expect(r.lod.partCount).toBe(6);
-  });
 
-  it('on: placeholders 2-4 are dormant; the holding-location placeholder 5 and the real parts are built', () => {
-    const r = rig();
-    const g = r.build(true);
-    expect(names(g)).toEqual(['part_0', 'part_1', 'part_5']);
-    expect(elidedPartIndices(g)).toEqual([2, 3, 4]);
-    expect(r.made.sort()).toEqual([REAL, REAL2, PH]); // no mesh was built for a dormant part
-    expect(r.lod.partCount).toBe(3);                   // DegradeLod never registered them
-  });
-
-  it('a connection point keeps its part too', () => {
-    const g = rig({ holding: [], connection: [[0, 3]] }).build(true);
-    expect(names(g)).toContain('part_3');
-    expect(elidedPartIndices(g)).toEqual([2, 4, 5]);
-  });
-
-  it('an ObjDesc part change decides on the part that is built: a placeholder made real is built, a real part made a placeholder is dormant', () => {
-    const r = rig();
-    const g = r.build(true, new Map([[2, REAL], [0, PH]]));
-    expect(names(g)).toEqual(['part_1', 'part_2', 'part_5']);
-    expect(elidedPartIndices(g)).toEqual([0, 3, 4]);
-    expect(elidedPartOf(g, 0)!.gfxObjId).toBe(PH);
-    // and back: the rebuild an appearance update does is a whole new group, so nothing carries over
-    const back = r.build(true);
-    expect(elidedPartIndices(back)).toEqual([2, 3, 4]);
-    expect(names(back)).toEqual(['part_0', 'part_1', 'part_5']);
-  });
-
-  it('without a DegradeLod nothing is elided (no chain to judge by)', () => {
-    const r = rig();
-    r.smr.setDegradeLod(null);
-    expect(names(r.build(true))).toHaveLength(6);
-  });
-
-  it('the matrix walk and DegradeLod.updateParts visit fewer nodes and parts, and the real parts are updated as before', () => {
-    const count = (elide: boolean) => {
-      const r = rig();
-      const scene = new THREE.Scene();
-      const g = r.build(elide);
-      scene.add(g);
-      scene.updateMatrixWorld(true);
-      r.lod.updateParts(new THREE.Vector3(0, 0, 30), scene);
-      let nodes = 0; scene.traverse(() => nodes++);
-      return { nodes, evaluated: r.lod.lastUpdate.evaluated, levels: r.lod.levelCensus() };
-    };
-    const off = count(false), on = count(true);
-    expect(off.nodes - on.nodes).toBe(3 * 2);  // each placeholder: the part group and its one mesh
-    expect(off.evaluated - on.evaluated).toBe(3);
-  });
-});
-
-describe('dormant parts: what still reads them', () => {
-  it('an object whose every part is dormant is not its own part: a translucency or luminosity write must not reach what is held on the root', () => {
-    const lod = new DegradeLod(null);
-    lod.setNeverDrawn(PH, true);
-    const root = new THREE.Group();
-    const held = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());
-    held.userData.wieldedGuid = 0x5000000a;
-    root.add(held);
-    elidePart(root, 2, { gfxObjId: PH });
-    expect(objectParts(root)).toEqual([]);
-    const rec = recordFromRoot(root);
-    setObjectTranslucency(root, 1);
-    expect(held.visible).toBe(true);
-    expect(rec.partCount).toBe(0); // no part slot was written for the held item
-    expect(rec.liveTranslucency).toBe(1);
-    // with no dormant part either, a bare mesh still is its own part
-    expect(objectParts(held)).toEqual([held]);
-  });
-
-  it('the node path\'s emitter parent: a dormant part has no node, so the object is the parent (as for a part that is not in the setup)', () => {
-    const lazy = rig().build(true);
-    expect(emitterParentNode(lazy, 3)).toBe(lazy);
-    expect(emitterParentNode(lazy, 0xffffffff)).toBe(lazy);
-    expect(emitterParentNode(lazy, 99)).toBe(lazy);
-    expect(emitterParentNode(lazy, 0)).toBe(lazy.children.find((c) => c.name === 'part_0'));
-  });
-
-  it('Object3D.clone (the examine portrait) neither throws nor carries dormant parts', () => {
-    const lazy = rig().build(true);
-    const copy = lazy.clone(true);
-    expect(hasElidedParts(lazy)).toBe(true);
-    expect(hasElidedParts(copy)).toBe(false);
-    expect(copy.children.map((c) => c.name).sort()).toEqual(['part_0', 'part_1', 'part_5']);
-  });
-});
 
 describe('the elide switch', () => {
   it('the override (the draw census states the DreamWeave default) wins over the page', async () => {

@@ -28,11 +28,7 @@ import { installClouds } from '../packages/renderer/src/dreamweave/gfx/clouds/in
 import { installSkyDetail } from '../packages/renderer/src/dreamweave/gfx/skydetail/index.js';
 import { installHaze } from '../packages/renderer/src/dreamweave/gfx/haze/index.js';
 import { installHorizon } from '../packages/renderer/src/dreamweave/gfx/horizon/index.js';
-import {
-  GLSL_AC_POINT_LIGHT_FN, GLSL_POINT_LIGHT_STRUCT, GLSL_RETAIL_POINT_LIGHT, patchLambertVertex,
-} from '../packages/renderer/src/models/RetailLighting.js';
 import { ModelRenderer } from '../packages/renderer/src/models/ModelRenderer.js';
-import { prepareSurfaceMesh, surfaceMeshHooks, CLIP_LIST_KEY, type MaterialFactory } from '../packages/renderer/src/models/MaterialFactory.js';
 import type { GfxObj } from '../packages/dat-parser/src/file-types/GfxObj.js';
 import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
 import { makeFog } from './_harness/skyFogRecord.js';
@@ -396,16 +392,6 @@ describe('Wave B seam: gfx-ab expectation tables', () => {
 const LIT_KINDS = ['landscape', 'object', 'envcell', 'cellobject'] as const;
 
 describe('Wave C seam: the retail point-light GLSL', () => {
-  it('the exported point-light GLSL is the retail vertex stage\'s own text (one struct, one term, in order)', () => {
-    expect(GLSL_RETAIL_POINT_LIGHT).toBe(GLSL_POINT_LIGHT_STRUCT + GLSL_AC_POINT_LIGHT_FN);
-    expect(GLSL_POINT_LIGHT_STRUCT).toMatch(/^\tstruct PointLight \{[\s\S]*\t\};\n$/);
-    expect(GLSL_AC_POINT_LIGHT_FN).toMatch(/^\tvec3 acPointLight\( const in PointLight light, const in vec3 p, const in vec3 n \) \{/);
-    for (const kind of LIT_KINDS) {
-      const vs = patchLambertVertex(THREE.ShaderLib.lambert.vertexShader, kind, 'd3d');
-      expect([kind, count(vs, GLSL_POINT_LIGHT_STRUCT), count(vs, GLSL_AC_POINT_LIGHT_FN)]).toEqual([kind, 1, 1]);
-      expect(vs.indexOf(GLSL_POINT_LIGHT_STRUCT)).toBeLessThan(vs.indexOf(GLSL_AC_POINT_LIGHT_FN));
-    }
-  });
 });
 
 
@@ -483,16 +469,6 @@ function hookGfx(): GfxObj {
   } as unknown as GfxObj;
 }
 
-function hookRenderer(): ModelRenderer {
-  const factory = {
-    getMaterial: () => new THREE.MeshLambertMaterial(),
-    getSurface: () => null,
-  } as unknown as MaterialFactory;
-  const mr = new ModelRenderer({ getFileData: () => null } as unknown as DatDatabase, factory);
-  mr.loadGfxObj = () => hookGfx();
-  return mr;
-}
-
 /** What a built group looks like, as data. */
 function shapeOf(g: THREE.Group) {
   return g.children.map((c) => {
@@ -501,43 +477,6 @@ function shapeOf(g: THREE.Group) {
   });
 }
 
-describe('Wave C seam: the upstream surface hook (null by default; called once per sub-mesh when set)', () => {
-  afterEach(() => { surfaceMeshHooks.prepared = null; });
-
-  it('the hook starts null', () => {
-    expect(surfaceMeshHooks.prepared).toBeNull();
-  });
-
-  it('createMesh: with the hook null the plain mesh; set, it sees each sub-mesh once and changes nothing', () => {
-    const plain = shapeOf(hookRenderer().createMesh(0x01000001)!);
-    expect(plain).toHaveLength(2);
-    expect(plain.every((p) => p.attrs.join() === 'normal,position,uv')).toBe(true);
-    const prepared: THREE.Mesh[] = [];
-    surfaceMeshHooks.prepared = (mesh) => prepared.push(mesh);
-    const g = hookRenderer().createMesh(0x01000001)!;
-    expect(shapeOf(g)).toEqual(plain);
-    expect(prepared).toEqual(g.children as THREE.Mesh[]);
-  });
-
-  it('prepareSurfaceMesh: render order unchanged with the hook null or set; the hook is called once per mesh, after the order is set; a throw is swallowed', () => {
-    const clip = new THREE.MeshLambertMaterial();
-    clip.userData[CLIP_LIST_KEY] = true;
-    const mk = (m: THREE.Material) => new THREE.Mesh(new THREE.BufferGeometry(), m);
-    const orders = (): number[] => {
-      const a = mk(new THREE.MeshLambertMaterial()), b = mk(clip), c = mk(new THREE.MeshLambertMaterial());
-      prepareSurfaceMesh(a); prepareSurfaceMesh(b, 5); prepareSurfaceMesh(c, 7);
-      return [a.renderOrder, b.renderOrder, c.renderOrder];
-    };
-    const plain = orders();
-    const seen: number[] = [];
-    surfaceMeshHooks.prepared = (mesh) => seen.push(mesh.renderOrder);
-    expect(orders()).toEqual(plain);
-    expect(seen).toEqual(plain);
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-    surfaceMeshHooks.prepared = () => { throw new Error('hook'); };
-    expect(orders()).toEqual(plain);
-  });
-});
 
 // ---------------------------------------------------------------- review follow-ups (F3, F5, F6)
 

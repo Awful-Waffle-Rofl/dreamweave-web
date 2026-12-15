@@ -17,7 +17,6 @@ import {
   FRAME_PHASES, PHASE, ROUTINE_PHASES, ProgramKindLog, programKindLabel,
   PROGRAM_KEY_OFFSET, PROGRAM_KIND_LABEL_MAX,
 } from '../packages/renderer/src/telemetry/MainThreadCost';
-import { applyRetailLighting } from '../packages/renderer/src/models/RetailLighting';
 import { sanitizeClientWorld, PROGRAM_KINDS_MAX as BRIDGE_PROGRAM_KINDS_MAX } from '../services/ws-tcp-bridge/src/clientWorld';
 import { CLIENT_PREWORLD_MAX_BODY } from '../services/ws-tcp-bridge/src/clientPreworld';
 
@@ -86,19 +85,6 @@ describe('programKindLabel — a program\'s kind from its real cache key', () =>
     expect(tokens[at + PROGRAM_KEY_OFFSET.custom - 1]).toBe(THREE.SRGBColorSpace);
   });
 
-  it('a retail-lit, mapped, alpha-tested, double-sided Lambert in fog under 3 point lights and a sun', () => {
-    const m = applyRetailLighting(new THREE.MeshLambertMaterial({ map: new THREE.Texture(), alphaTest: 0.5, side: THREE.DoubleSide }), 'object');
-    const scene = new THREE.Scene();
-    scene.fog = new THREE.Fog(0xffffff, 1, 100);
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(), m);
-    const p = programFor(mesh, scene, 3, 1);
-    expect(p.cacheKey.length).toBeGreaterThan(200);                 // the raw key is never sent
-    expect(programKindLabel(p, true)).toBe('Lambert/object:maf2o.p3.d1+w');
-    expect(programKindLabel(p, false)).toBe('Lambert/object:maf2o.p3.d1+n');
-    expect(programKindLabel(p)).toBe('Lambert/object:maf2o.p3.d1');
-    // Only the light count changed: the same kind with another .p (a light-budget recompile).
-    expect(programKindLabel(programFor(mesh, scene, 4, 1))).toBe('Lambert/object:maf2o.p4.d1');
-  });
 
   it('transparent, vertex colours, skinning and instancing read apart; no fog flag without scene fog', () => {
     const scene = new THREE.Scene();

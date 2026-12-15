@@ -1,6 +1,6 @@
 import type * as THREE from 'three';
 import { buildAppearanceOverrides } from '@ac/world-geom/appearance.js';
-import { setServerTranslucency } from '../../packages/renderer/src/models/ObjectTranslucency.js';
+import { setServerTranslucency } from './nodePartWriters.ts';
 import { heldItemPlacement, type ItemVisualDesc } from '../../packages/renderer/src/models/WieldedItemVisual.js';
 
 /**

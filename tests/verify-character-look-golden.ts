@@ -138,11 +138,8 @@ describe.skipIf(!datPresent)('character look golden (needs portal.dat)', () => {
     const materials = new MaterialFactory(db, new TextureManager(db));
     const models = new ModelRenderer(db, materials);
     const setups = new SetupModelRenderer(db, models);
-    // Capture what the build hands the mesh builder; no mesh is built.
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (setups as any).createSetupMeshWithOverrides = (...args: unknown[]) => { captured = args; return ({ name: '' } as never); };
     builder = new CharacterModelBuilder(db, setups, new ClothingTables(db), new AppearanceManager(db));
-    buildModel = (...a: [number, number, AppearanceInfo, number?]) => figure.buildCharacterModel(builder, setups, ...a);
+    buildModel = (...a: [number, number, AppearanceInfo, number?]) => { const g = figure.buildCharacterModel(builder, setups, ...a); captured = g ? g.meshArgs : null; return g; }; // the args the retired mesh builder was handed
   }, 120_000);
 
   function record(): Record<string, Digest & { named: boolean }> {

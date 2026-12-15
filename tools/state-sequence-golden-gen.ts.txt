@@ -1,3 +1,4 @@
+// HISTORICAL (materials unit): this generator imports modules that no longer exist (ObjectTranslucency, PartMaterialState); it cannot run on this branch. Run it on the generation sha named below to regenerate its fixture.
 /**
  * Golden generator for tests/fixtures/state-sequence-golden.json (C1b-3f-3): the per-part translucency / draw-state / script-material state, the selection blink and the
  * drawn / hidden flags of a server object's record over the scripted sequence in tests/_harness/stateSequence.ts.

@@ -1,39 +1,18 @@
-import * as THREE from 'three';
-import { hasElidedParts } from './ElidedParts.js';
-import { linkedRecord } from './PartRecordLink.js';
+import { hasElidedParts } from '../../packages/renderer/src/models/ElidedParts.ts';
+import { linkedRecord } from '../../packages/renderer/src/models/PartRecordLink.ts';
 
 /**
- * DECOMP.transparent-tween-clobbers - an object's translucency, the way retail's CPhysicsObj / CPhysicsPart hold it. The state lives in the object's `ObjectRecord`
- * (C1b-3f-3): nothing here writes a material or a mesh flag, acgl2 draws the object from the record.
- *
- *  - CPhysicsObj::SetTranslucencyInternal @ 0050f960 clamps the value to `translucencyOriginal` (the PhysicsDesc Translucency the server sent;
- *    set_description @ :267607: the record's `translucencyOriginal`), remembers it (`liveTranslucency`) and hands it to every PART
- *    (CPartArray::SetTranslucencyInternal @ 00518340) - the object's own parts, never the objects it holds (children are SetTranslucencyHierarchical only).
- *  - CPhysicsPart::SetTranslucency @ 0050e670: 1.0 sets the part's no-draw bit (`partHidden`; the part's value is left as it is); any other value clears it
- *    and stores the value (`translucencyQ`, millionths). acgl2 then draws the part at material alpha 1 - t over the surface's own, or not at all.
- *  - CPhysicsPart::SetLuminosity / SetDiffusion @ 0050e5f0: the part's `luminous` / `diffuse` (`models/PartMaterialState.ts`).
- *
- * A part is found through its root's record link (PartRecordLink): a root with no link (a clone, a preview figure) writes nothing. Retail swaps only a part's GfxObj when
- * its look changes (CPartArray::SetPart @ 00518580), so a part's state outlives the node that was drawn for it: the slot keeps its values across a rebuild of the nodes.
+ * Fixture-only: the node-side part writers (the retired models/ObjectTranslucency.ts and the setPartMaterialValue of models/PartMaterialState.ts, copied from their last
+ * production revision, three-free). Production no longer writes a part state through a scene node: the host writes the record (models/HeldCopyState, the record's own setters).
+ * The acgl2 feed tests build a record, link a fixture node to it (`recordFromRoot`) and drive the state through these, so their expected values stay the ones the old writers
+ * produced; the feed they exercise reads only the record.
  */
+interface Node { name: string; parent: Node | null; children: Node[]; userData: Record<string, unknown> }
 
-/**
- * userData key on an object root: its CPhysicsObj::state (PhysicsState),
- * kept current by ServerObjectManager. Only the Cloaked bit is read here.
- */
 export const PHYSICS_STATE_KEY = 'acPhysicsState';
-
-/** A node at or under a server object (a creature, the player, an item): the objects whose materials change at run time, so the ones with variants to warm. */
-export function isServerObjectNode(node: THREE.Object3D): boolean {
-  for (let o: THREE.Object3D | null = node; o; o = o.parent) if (o.userData[PHYSICS_STATE_KEY] !== undefined) return true;
-  return false;
-}
-
-/** PhysicsState.Cloaked. */
 const STATE_CLOAKED = 0x100000;
-
 /** The part's CPhysicsObj is Cloaked (a `part_N` node's owner is its parent group). */
-function ownerCloaked(part: THREE.Object3D): boolean {
+function ownerCloaked(part: Node): boolean {
   const owner = /^part_\d+$/.test(part.name) ? part.parent : part;
   const state = owner?.userData[PHYSICS_STATE_KEY] as number | undefined;
   return state !== undefined && (state & STATE_CLOAKED) !== 0;
@@ -47,7 +26,7 @@ export const DEFAULT_TRANSLUCENCY = 0;
  * children (a wielded item's own `part_N` never counts). An anchor with no
  * part children (a bare mesh) is its own single part.
  */
-export function objectParts(root: THREE.Object3D): THREE.Object3D[] {
+export function objectParts(root: Node): Node[] {
   const parts = root.children.filter(c => /^part_\d+$/.test(c.name));
   // An object whose every part is dormant (ElidedParts) still has parts: none draws, so there is nothing to write to,
   // and it must not fall back to treating the whole root (held items included) as its one part.
@@ -55,25 +34,10 @@ export function objectParts(root: THREE.Object3D): THREE.Object3D[] {
 }
 
 /** The object's part `index` (a direct `part_N` child), or null. */
-export function objectPart(root: THREE.Object3D, index: number): THREE.Object3D | null {
+export function objectPart(root: Node, index: number): Node | null {
   const name = `part_${index >>> 0}`;
   for (const c of root.children) if (c.name === name) return c;
   return null;
-}
-
-/**
- * The meshes a part draws itself - not the objects attached to it (a
- * wielded item is a child CPhysicsObj on the CHILDLIST, tagged
- * `userData.wieldedGuid`).
- */
-export function partMeshes(part: THREE.Object3D, out: THREE.Mesh[] = []): THREE.Mesh[] {
-  const walk = (n: THREE.Object3D): void => {
-    if (n !== part && n.userData.wieldedGuid !== undefined) return;
-    if (n instanceof THREE.Mesh) out.push(n);
-    for (const c of n.children) walk(c);
-  };
-  walk(part);
-  return out;
 }
 
 /** The index of a `part_<digits>` node name, or -1 for any other name. A charCodeAt scan: no regex match array per call (this runs on every part write). */
@@ -94,7 +58,7 @@ export function partIndexOf(name: string): number {
  * `1` sets the slot's no-draw bit and leaves its stored value; any other value clears the bit and stores the value. A part of an unlinked root, or a root that is itself
  * a bare mesh (no `part_N` name, so no slot), writes nothing. Allocates nothing.
  */
-export function setPartTranslucency(part: THREE.Object3D, value: number): void {
+export function setPartTranslucency(part: Node, value: number): void {
   // `physobj == NULL || (physobj->state & 0x100000) == 0`: a Cloaked object's parts keep whatever they show
   // (the object's own translucency value is still recorded by setObjectTranslucency).
   if (ownerCloaked(part)) return;
@@ -115,7 +79,7 @@ export function setPartTranslucency(part: THREE.Object3D, value: number): void {
  * CPhysicsObj::SetTranslucencyInternal @ 0050f960: clamp to the object's translucencyOriginal, remember it as the object's translucency (the record's `liveTranslucency`:
  * what a root with no `part_N` child is drawn at) and set every part. Returns the value used. A root with no record link keeps nothing.
  */
-export function setObjectTranslucency(root: THREE.Object3D, value: number): number {
+export function setObjectTranslucency(root: Node, value: number): number {
   const rec = linkedRecord(root);
   const floor = rec !== undefined ? rec.translucencyOriginal : DEFAULT_TRANSLUCENCY;
   const t = Math.max(0, Math.min(1, value < floor ? floor : value));
@@ -129,7 +93,7 @@ export function setObjectTranslucency(root: THREE.Object3D, value: number): numb
  * object's `translucencyOriginal` - the floor every later fade clamps to -
  * and the object's translucency.
  */
-export function setServerTranslucency(root: THREE.Object3D, value: number): void {
+export function setServerTranslucency(root: Node, value: number): void {
   const t = Math.max(0, Math.min(1, value));
   const rec = linkedRecord(root);
   if (rec !== undefined) rec.translucencyOriginal = t;
@@ -137,7 +101,7 @@ export function setServerTranslucency(root: THREE.Object3D, value: number): void
 }
 
 /** Part `part` of a linked root exists as a slot of its record (a built node is a live slot). Values already in the slot stay. Allocates nothing once the arrays hold it. */
-export function recordPart(part: THREE.Object3D): void {
+export function recordPart(part: Node): void {
   const parent = part.parent;
   if (parent === null) return;
   const rec = linkedRecord(parent);
@@ -151,7 +115,7 @@ export function recordPart(part: THREE.Object3D): void {
  * its values (the node is new, the part's state is not). For the host to call once a root is built and linked, and again after the nodes were swapped. A root with no link does
  * nothing. The root's own live translucency stays too.
  */
-export function refreshRecord(root: THREE.Object3D): void {
+export function refreshRecord(root: Node): void {
   const rec = linkedRecord(root);
   if (rec === undefined) return;
   const idx: number[] = [];
@@ -162,3 +126,21 @@ export function refreshRecord(root: THREE.Object3D): void {
   }
   rec.setLiveParts(idx);
 }
+
+/**
+ * CPhysicsPart::SetLuminosity @ 0050e5f0 / SetDiffusion on one part (a PhysicsScript hook): the part's `luminous` / `diffuse` in its object's record (C1b-3f-3), which acgl2 draws
+ * the part with. Retail's part draws every degrade level through one CMaterial, so the value is the part's, not a level's: nothing is written on a material. An unlinked part
+ * (a clone, a preview figure), or a root that is itself a bare mesh (no `part_N` name, so no slot), writes nothing. Allocates nothing.
+ */
+export function setPartMaterialValue(kind: 'luminous' | 'diffuse', part: Node, value: number): void {
+  const parent = part.parent;
+  if (parent === null) return;
+  const rec = linkedRecord(parent);
+  if (rec === undefined) return;
+  const i = partIndexOf(part.name);
+  if (i < 0) return;
+  const live = i < rec.partCount;
+  const lum = live ? rec.luminous[i] : NaN, dif = live ? rec.diffuse[i] : NaN;
+  rec.setPart(i, live ? rec.translucencyQ[i] : 0, live && rec.partHidden[i] !== 0, kind === 'luminous' ? value : lum, kind === 'diffuse' ? value : dif);
+}
+

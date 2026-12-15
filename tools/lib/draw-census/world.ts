@@ -149,7 +149,7 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
   sceneManager.resize(CENSUS_VIEWPORT.width, CENSUS_VIEWPORT.height);
 
   // main.ts:2334-2335, :2350-2352 - one TextureManager (shared portal; no highres companion: it swaps texels, never draws).
-  const textureManager = new TextureManager(portalDb, 2048, 4096, null);
+  const textureManager = new TextureManager(portalDb, 4096, null);
   const materialFactory = new MaterialFactory(portalDb, textureManager);
   const modelRenderer = new ModelRenderer(portalDb, materialFactory);
   const setupModelRenderer = new SetupModelRenderer(portalDb, modelRenderer);

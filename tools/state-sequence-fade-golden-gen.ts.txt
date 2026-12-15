@@ -1,3 +1,4 @@
+// HISTORICAL (materials unit): this generator imports modules that no longer exist (ObjectTranslucency, PartMaterialState); it cannot run on this branch. Run it on the generation sha named below to regenerate its fixture.
 /**
  * PROVENANCE ONLY. Generator of tests/fixtures/state-sequence-fade-golden.json (review of #688, F2): the record state after a script's fade is in flight when an ObjDesc arrives,
  * produced by the PRE-CHANGE code. It ran as a vitest file in a `git archive` of the generation sha named in the fixture, next to tests/_harness/fadeSequence.ts (copied) and the

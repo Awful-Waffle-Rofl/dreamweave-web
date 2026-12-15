@@ -10,7 +10,7 @@ import * as THREE from 'three';
 import { PhysicsState } from '@ac/shared';
 import {
   setPartTranslucency, setObjectTranslucency, PHYSICS_STATE_KEY,
-} from '../packages/renderer/src/models/ObjectTranslucency.js';
+} from './_harness/nodePartWriters.ts';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { fakeSetup } from './_harness/somFixture.js';
 import { recordFromRoot } from './_harness/objectRecordFixture.js';

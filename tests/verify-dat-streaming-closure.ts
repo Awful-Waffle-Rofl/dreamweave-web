@@ -113,7 +113,7 @@ describe.skipIf(!HAVE_DATS)('DatClosure over the real EoL DATs', () => {
     const { DegradeLod } = await import('../packages/renderer/src/models/DegradeLod.js');
     const { EnvCellRenderer } = await import('../packages/renderer/src/world/EnvCellRenderer.js');
     const { createSceneryModelGate } = await import('../packages/renderer/src/world/sceneryModelGate.js');
-    const textureManager = new TextureManager(portalDb, 2048, 4096, null);
+    const textureManager = new TextureManager(portalDb, 4096, null);
     const materialFactory = new MaterialFactory(portalDb, textureManager);
     const modelRenderer = new ModelRenderer(portalDb, materialFactory);
     const setupModelRenderer = new SetupModelRenderer(portalDb, modelRenderer);
@@ -122,6 +122,13 @@ describe.skipIf(!HAVE_DATS)('DatClosure over the real EoL DATs', () => {
     const envCellRenderer = new EnvCellRenderer(portalDb, cellDb, materialFactory, setupModelRenderer, modelRenderer);
     const sceneryHasModel = createSceneryModelGate({ loadSetupModel: (id) => setupModelRenderer.loadSetupModel(id), hasGeometry: (id) => (modelRenderer.getGeometry(id)?.indices.length ?? 0) > 0 });
     return { portalDb, cellDb, textureManager, materialFactory, modelRenderer, setupModelRenderer, degradeLod, envCellRenderer, sceneryHasModel };
+  }
+
+  /** What acgl2 reads to draw a Setup (the three mesh build retired with models/MaterialFactory's material building): the Setup model and each part's GfxObj geometry. */
+  function readSetup(r: Awaited<ReturnType<typeof rendererStack>>, setupId: number) {
+    const m = r.setupModelRenderer.loadSetupModel(setupId);
+    if (m) for (const g of m.parts) r.modelRenderer.getGeometry(g);
+    return m;
   }
 
   it('a Holtburg arrival: the gate makes the 3×3 ring resident in a few waves, then the real streamer builds it with no miss', async () => {
@@ -289,14 +296,14 @@ describe.skipIf(!HAVE_DATS)('DatClosure over the real EoL DATs', () => {
     expect(sprites.result.every((sp) => sp !== null)).toBe(true);
   }, 120_000);
 
-  it('the player\'s model: Setup + motion table roots, then the real model build + default stance with no miss', async () => {
+  it('the player\'s model: Setup + motion table roots, then the real model read + default stance with no miss', async () => {
     const roots = appearanceRoots({ setupId: 0x02000001, motionTableId: 0x09000001 });
     const res = await closure.ensure(roots);
     expect(res.waves).toBeGreaterThan(0);
     const r = await renderers();
     const { MotionManager } = await import('../packages/renderer/src/animation/MotionManager.js');
     const { result, scope } = store.scoped(() => {
-      const mesh = r.setupModelRenderer.createSetupMesh(0x02000001);
+      const mesh = readSetup(r, 0x02000001);
       const mm = new MotionManager(r.portalDb);
       const t = mm.loadMotionTable(0x09000001);
       if (t) { mm.setMotionTable(t); mm.setDefaultStance(); mm.update(0.1); }
@@ -306,17 +313,17 @@ describe.skipIf(!HAVE_DATS)('DatClosure over the real EoL DATs', () => {
     expect(result).not.toBeNull();
   }, 120_000);
 
-  it('without a prefetch the build misses; rebuilding on arrival converges to a complete model', async () => {
+  it('without a prefetch the read misses; re-reading on arrival converges to a complete model', async () => {
     const r = await renderers();
     // A Setup far from Holtburg's closure: the highest-numbered one in the DAT.
     const setupId = Math.max(...r.portalDb.listFileIds(0x02));
     let rounds = 0;
-    let last = store.scoped(() => r.setupModelRenderer.createSetupMesh(setupId));
+    let last = store.scoped(() => readSetup(r, setupId));
     expect(last.scope.missed).toBe(true);
     while (last.scope.missed && rounds < 6) {
       await store.ensure(last.scope.keys);
       rounds++;
-      last = store.scoped(() => r.setupModelRenderer.createSetupMesh(setupId));
+      last = store.scoped(() => readSetup(r, setupId));
     }
     expect(last.scope.missed).toBe(false);
     expect(rounds).toBeLessThanOrEqual(4); // GfxObj → surfaces → textures → palettes
