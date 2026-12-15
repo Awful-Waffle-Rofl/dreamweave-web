@@ -697,9 +697,9 @@ export class Acgl2 {
    * read at the next call, a frame boundary) and then rebuild the pipeline table. Nothing here goes through `finishPrograms`, so the standard programs, `programsDone` and the
    * `ShadowPass` are never touched and no draw blocks on these links. A failed link turns the fade off for good (`fadeFailure`, logged once); the renderer stays healthy.
    */
-  private fadeProgramsReady(): boolean {
+  private fadeProgramsReady(forceMulti = false): boolean {
     if (!this.programs || this.fadeFailure !== null || !this.healthState.ok) return false;
-    const multi = this.wantsMulti(this.executor.options);
+    const multi = forceMulti || this.wantsMulti(this.executor.options);
     const needSingle = !this.fadeSingleBuilt, needMulti = multi && !this.fadeMultiBuilt;
     if (needSingle || needMulti) {
       const src = fadeProgramSources(this.shaderParams, needSingle, needMulti);
@@ -722,6 +722,20 @@ export class Acgl2 {
       if (this.programsDone && this.pipelines !== null) this.pipelines = makeStandardPipelines(this.gl, this.programs, this.fadeSet);
     }
     return this.fadeResolved && this.programsDone && this.pipelines !== null;
+  }
+
+  /**
+   * Compile and link the V4 fade variants now and wait for them (the GL smoke and tests; the frame path never blocks, it polls `fadeProgramsReady`). `multi` also builds the gl_DrawID
+   * pair (needs WEBGL_multi_draw). Call after `finishPrograms()`. Returns the failure reason (a variant that does not compile or link) or null; false on timeout is reported as a reason.
+   */
+  linkFadeProgramsNow(multi = false, timeoutMs = 20000): string | null {
+    const t0 = Date.now();
+    while (!this.fadeProgramsReady(multi)) {
+      if (this.fadeFailure !== null) return this.fadeFailure;
+      if (!this.healthState.ok) return this.healthState.reason ?? 'unhealthy';
+      if (Date.now() - t0 > timeoutMs) return `the fade programs did not finish linking in ${timeoutMs} ms`;
+    }
+    return null;
   }
 
   /** The standard pipeline table (finishes the programs first); null when unhealthy. */

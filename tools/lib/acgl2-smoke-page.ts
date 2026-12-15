@@ -120,6 +120,11 @@ function main(): unknown {
   const fail = a.finishPrograms();
   if (fail) { out.linkFailure = fail; return out; }
   e.err('finishPrograms');
+  // V4: the four detail-fade variants of the mesh and cell programs (plain and gl_DrawID forms) compile and link on this driver; the frame path compiles them lazily, so nothing else here would.
+  const fadeFail = a.linkFadeProgramsNow(a.caps.multiDraw != null);
+  if (fadeFail) { out.linkFailure = `fade variants: ${fadeFail}`; return out; }
+  e.err('fade variants');
+  results.push({ name: 'fade variants: the detail-fade mesh and cell programs link on this driver', samples: [], ok: true, note: a.caps.multiDraw != null ? '4 programs, gl_DrawID forms included' : '2 programs, no WEBGL_multi_draw on this context' });
 
   // ---- content: textures, surfaces, three meshes, parts
   const colours: Array<[string, number[]]> = [['red', [200, 40, 40, 255]], ['green', [40, 200, 40, 255]], ['blue', [40, 40, 200, 255]], ['halfAlpha', [200, 200, 40, 128]], ['lowAlpha', [200, 40, 200, 100]]];
