@@ -155,6 +155,12 @@ export function threeEmittersHidden(answer: unknown, first = true): boolean {
   try { const j = JSON.parse(answer) as { hidden?: unknown; hooked?: unknown }; return j.hooked === true && typeof j.hidden === 'number' && (j.hidden > 0 || !first); } catch { return false; }
 }
 
+/** The first-application answer that is a hook in place over a sky with no emitters alive (an indoor scene): `hooked:true, hidden:0`. threeEmittersHidden still calls it a failed hide (the A/B pixel runs want an emitter on the first look); the milestone shots report it as "no sky emitters present", and keep "NOT hidden" for an answer that has no hook or that lost emitters it should have hidden. */
+export function threeNoSkyEmitters(answer: unknown): boolean {
+  if (typeof answer !== 'string') return false;
+  try { const j = JSON.parse(answer) as { hidden?: unknown; hooked?: unknown }; return j.hooked === true && j.hidden === 0; } catch { return false; }
+}
+
 export interface PixelRunOptions {
   /** Named sky probes per build (SKY_PROBES); a probe that finds nothing to hide is logged. */
   probes?: Partial<Record<Build, string>>;
