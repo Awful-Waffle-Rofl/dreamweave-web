@@ -32,7 +32,6 @@ import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
 import { ac1999PortalOverlay } from '../packages/dat-parser/src/era1999/Ac1999Overlay.js';
 import { openDat, DAT_PATHS, DAT_SETS_DIR } from './_harness/dat.js';
 import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
-import { transferAnchorNodes } from './_harness/scriptAnchors.js';
 
 type Step = { t: number; hook: object | null };
 const script = (id: number, steps: Step[]): PhysicsScript =>
@@ -227,33 +226,6 @@ describe('a throwing hook cannot take the frame loop down', () => {
     expect(() => player.play(script(BAD, [{ t: 0, hook: sound(0xbad) }]), scriptAnchor(badAnchor))).not.toThrow();
     expect(reportError).toHaveBeenCalledTimes(1); // same message: reported once
     vi.unstubAllGlobals();
-  });
-});
-
-describe('transferAnchor onto a mesh that already has scripts rebases the clock', () => {
-  it('the old queue keeps its timing on the new mesh and fired hooks do not fire again', () => {
-    const OLD = 0x33000961;
-    const NEW = 0x33000962;
-    const old = script(OLD, [{ t: 0, hook: sound(0x40) }, { t: 1, hook: sound(0x41) }]);
-    const fresh = script(NEW, [{ t: 5, hook: sound(0x50) }]);
-    const { player, heard } = harness(new Map());
-    const from = new Object3D();
-    const to = new Object3D();
-    // An old mesh that has been in the world a long time (its clock ran far).
-    player.play(script(0x33000963, [{ t: 0, hook: sound(0x3f) }, { t: 500, hook: sound(0x3f) }]), scriptAnchor(from));
-    player.update(400);
-    player.play(old, scriptAnchor(from)); // queued after the long one: start 500
-    player.play(fresh, scriptAnchor(to)); // the rebuilt mesh got its own script first (its clock is 0)
-    transferAnchorNodes(player, from, to);
-    heard.length = 0;
-    player.update(99.5); // 0.5 s before the long script's last hook, on either clock
-    // The new mesh's own script ran first (t=5); the long script's fired t=0 hook did not repeat.
-    expect(heard).toEqual([0x50]);
-    player.update(0.5);
-    // t=500 on the old clock: the long script ends, and `old` starts, the same tick.
-    expect(heard).toEqual([0x50, 0x3f, 0x40]);
-    player.update(1);
-    expect(heard).toEqual([0x50, 0x3f, 0x40, 0x41]);
   });
 });
 

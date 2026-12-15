@@ -61,18 +61,6 @@ function makeCreateData(guid: number, objectDescFlags: number): CreateObjectData
   };
 }
 
-function fakeMesh(): object {
-  return {
-    visible: true,
-    name: '',
-    position: { set: () => {}, copy: () => {}, clone: () => ({}) },
-    quaternion: { set: () => {}, copy: () => {} },
-    scale: { setScalar: () => {}, x: 1 },
-    traverse: () => {},
-    children: [],
-  };
-}
-
 const RAY = { ray: { origin: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 0, z: 1 } }, near: 0, far: Infinity };
 /** acgl2's feed answering that `guid` is the nearest drawn object under the ray, `distance` away. */
 const feedHitting = (guid: number, distance: number): Acgl2PickFeed => ({ attached: true, pick: () => ({ guid, distance }) });
@@ -80,16 +68,12 @@ const feedHitting = (guid: number, distance: number): Acgl2PickFeed => ({ attach
 describe('BUG.uihidden-never-read — create-time seeding', () => {
   it('an object arriving with ObjectDescriptionFlag.UiHidden (0x80) is marked uiHidden', () => {
     const som = makeSOM();
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (som as any).buildMesh = () => fakeMesh();
     const obj = som.createObject(makeCreateData(0x80000001, ObjectDescriptionFlag.UiHidden));
     expect(obj?.uiHidden).toBe(true);
   });
 
   it('an object arriving without the flag is not uiHidden', () => {
     const som = makeSOM();
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (som as any).buildMesh = () => fakeMesh();
     const obj = som.createObject(makeCreateData(0x80000002, ObjectDescriptionFlag.Attackable));
     expect(obj?.uiHidden).toBe(false);
   });
@@ -97,8 +81,6 @@ describe('BUG.uihidden-never-read — create-time seeding', () => {
 
 describe('BUG.uihidden-never-read - acgl2FindUnderRay (retail 004e5ad0 guard)', () => {
   function addObj(som: ServerObjectManager, guid: number, uiHidden: boolean): ServerObject {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (som as any).buildMesh = () => fakeMesh();
     const obj = som.createObject(makeCreateData(guid, uiHidden ? ObjectDescriptionFlag.UiHidden : 0))!;
     return obj;
   }
