@@ -1,14 +1,13 @@
 import type * as THREE from 'three';
 import { buildAppearanceOverrides } from '@ac/world-geom/appearance.js';
-import { setServerTranslucency } from '../../../models/ObjectTranslucency.js';
-import { heldItemPlacement, type ItemVisualDesc } from '../../../models/WieldedItemVisual.js';
+import { setServerTranslucency } from '../../packages/renderer/src/models/ObjectTranslucency.js';
+import { heldItemPlacement, type ItemVisualDesc } from '../../packages/renderer/src/models/WieldedItemVisual.js';
 
 /**
  * The front door's held-item mesh kit: a held item built as a three mesh and hung on the select doll's figure part as `wielded_<ParentLocation>`.
  *
- * C1b-3d-3: this is the preview's own copy of what the world used to do. The world no longer builds any held mesh (a held item is an `ObjectRecord` on its holder's record,
- * `models/HeldRecords`, drawn by acgl2 from the item's own Setup), so these helpers have exactly one user, the preview kit (`./held`, `./figure`), and go with it when C11b ports the
- * preview onto acgl2. No records are filed here: the doll has no holder record.
+ * C13c: the front-door preview kit that used this is gone (C11b put the preview on acgl2), so it lives here as the ORACLE the held-copy pose tests compare acgl2's matrices with: the three
+ * node tree the old held copy was. No world code builds a held mesh (a held item is an `ObjectRecord` on its holder's record, `models/HeldRecords`). It dies with those oracle tests.
  */
 
 /** The SetupModelRenderer entry point the preview's item build drives. */

@@ -165,7 +165,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('lod fast on the real dat', () =>
       if (f === 680) for (const r of [rootsA[6], rootsB[6]]) r.userData[DegradeLod.NO_DEGRADE_KEY] = true;
       if (f === 690) for (const r of [rootsA[9], rootsB[9]]) delete r.userData[DegradeLod.LAND_CELL_KEY];
       if (f === 740) for (const r of [rootsA[6], rootsB[6]]) delete r.userData[DegradeLod.NO_DEGRADE_KEY];
-      if (f === 700) for (const r of [rootsA[4], rootsB[4]]) { r.userData[DegradeLod.DRAW_GATE_KEY] = true; r.visible = false; }
+      if (f === 700) for (const r of [rootsA[4], rootsB[4]]) r.visible = false;
       if (f === 760) for (const r of [rootsA[4], rootsB[4]]) r.visible = true;
       if (f === 800) both((w) => w.lod.setPrefs({ degradeDistance: 100, adaptiveDegradeBias: 1 }));
       // The viewer: out to 320 m and back on a zig-zag, 1.6 m up.

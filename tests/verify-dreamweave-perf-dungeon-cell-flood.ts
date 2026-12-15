@@ -17,7 +17,7 @@ import type { CellPortalData } from '@ac/world-geom/portalFlood.js';
 import { Acgl2CellFeedHub, type CellFrameSources } from '../packages/renderer/src/dreamweave/acgl2/cellFeed.js';
 import { CellCameraArrays } from '../packages/renderer/src/dreamweave/acgl2/frameInput.js';
 import { UnreachedEmitters, setUnreachedEmittersOverride } from '../packages/renderer/src/dreamweave/perf/unreachedEmitters.js';
-import { installHiddenSubtreeMatrixSkip } from '../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.js';
+import { installHiddenSubtreeMatrixSkip } from './_harness/hiddenSubtreeMatrixSkipOracle.js';
 import { addObject, makeSom, newFrame } from './_harness/floodCullFixture.ts';
 import { CellFloodFrame, DungeonCellFlood, OncePerFrame, cellDrawnWithFlood, objectFloodCell, playerCellForFlood, setDungeonCellFloodOverride, trackDungeonCell } from '../packages/renderer/src/dreamweave/perf/dungeonCellFlood.js';
 import { HOLD_CAMERA_CELL_FRAMES, UnreachedFlood, createDungeonCameraCell } from '../packages/renderer/src/dreamweave/perf/unreachedCells.js';

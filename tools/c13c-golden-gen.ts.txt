@@ -1,0 +1,217 @@
+/**
+ * C13c golden generator (a vitest file, kept as .txt so tsc and vitest skip it). Run on the PRE-change tree (acgl2-c1b-3f5 head 1ed8ce55) by copying it to tests/zz-c13c-golden-gen.ts in a checkout of that sha: the static script anchors and the
+ * local player's script anchor as THREE NODES. It prints one JSON object (the C13C_GOLDEN line) that tests/verify-c13c-record-anchors.ts pins (S1-S6). Provenance of the numbers there.
+ */
+import { describe, it, expect, vi } from 'vitest';
+import * as THREE from 'three';
+import { PhysicsScriptPlayer } from '@ac/renderer/effects/PhysicsScriptPlayer.js';
+import { StaticAnchorRecords } from '@ac/renderer/world/StaticAnchorRecords.js';
+import { StaticScriptDriver, tagStaticScriptAnchor } from '@ac/renderer/world/StaticScriptDriver.js';
+import { setCellLighting } from '@ac/renderer/models/RetailLighting.js';
+import { linkPartRecord } from '@ac/renderer/models/PartRecordLink.js';
+import { fileHeldCopy } from '@ac/renderer/models/HeldRecords.js';
+import { ObjectRecordStore } from '@ac/world-geom/records/objectRecord.js';
+import { AnimationHookType } from '@ac/dat-parser';
+import type { PhysicsScript, ParticleEmitterInfo } from '@ac/dat-parser';
+import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
+
+const EMITTER: Partial<ParticleEmitterInfo> = {
+  id: 0x32000020, emitterType: 1, particleType: 9, gfxObjId: 0, hwGfxObjId: 0x0100162D,
+  birthrate: 0.1, maxParticles: 8, initialParticles: 4, totalParticles: 0, totalSeconds: 0, lifespan: 1, lifespanRand: 0,
+};
+const r6 = (v: number) => Math.round(v * 1e6) / 1e6;
+
+interface Spawn { start: number[]; pos: number[]; quat: number[]; offset: number[]; inCell: boolean; ownerCell: number; inLandCell: boolean; handle: { visible: boolean } }
+
+function rig(needFrame = true) {
+  const spawns: Spawn[] = [];
+  const sources: any[] = [];
+  const sounds: number[][] = [];
+  const spawnParticleEffect = vi.fn((_info: unknown, start: { x: number; y: number; z: number }, _c: unknown, _s: unknown, opts: { frameSource?: any }) => {
+    const fs = opts.frameSource!;
+    const pos = new THREE.Vector3(), quat = new THREE.Quaternion();
+    sources.push(fs);
+    if (needFrame) expect(fs.getFrame(pos, quat)).toBe(true);
+    const handle = { visible: true };
+    spawns.push({
+      start: [start.x, start.y, start.z].map(r6), pos: pos.toArray().map(r6), quat: quat.toArray().map(r6), offset: [fs.offset.x, fs.offset.y, fs.offset.z].map(r6),
+      inCell: fs.inCell?.() === true, ownerCell: fs.ownerCell?.() ?? -1, inLandCell: fs.inLandCell?.() === true, handle,
+    });
+    return { stop() {}, isStopped: false, isDone: false, isDisposed: false, handle, rebindParent() {} } as never;
+  });
+  const player = new PhysicsScriptPlayer({
+    spellEffects: { spawnParticleEffect, removeParticleSystem: vi.fn() } as never,
+    soundPlayer: { playPositionalSound: vi.fn((_id: number, p: { x: number; y: number; z: number }) => { sounds.push([r6(p.x), r6(p.y), r6(p.z)]); return Promise.resolve(); }) } as never,
+    loadEmitterInfo: () => EMITTER as never,
+    getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
+    resolveEmitterSprite: () => ({ map: { isTexture: true }, additive: true, sizeScale: 1 }) as never,
+  } as never);
+  return { player, spawns, sounds, sources };
+}
+
+const identity = { origin: { x: 0, y: 0, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } };
+const createOn = (partIndex: number, x: number, y: number, z: number) => ({
+  startTime: 0,
+  hook: { hookType: AnimationHookType.CreateParticle, direction: 0, emitterInfoId: EMITTER.id, partIndex, emitterId: 0,
+    offset: { origin: { x, y, z }, orientation: { w: 1, x: 0, y: 0, z: 0 } } },
+});
+const hookStep = (h: Record<string, unknown>) => ({ startTime: 0, hook: { direction: 0, ...h } });
+const scriptOf = (steps: unknown[]) => ({ id: 0x33000001, steps }) as unknown as PhysicsScript;
+const c = Math.SQRT1_2;
+const setup = {
+  parts: [0x01000001, 0x01000002], parentIndex: [] as number[],
+  defaultScale: [{ x: 1, y: 1, z: 1 }, { x: 2, y: 3, z: 4 }],
+  placementFrames: new Map([[0x65, { frames: [
+    { origin: { x: 0.5, y: 0, z: 1 }, orientation: { w: c, x: 0, y: 0, z: c } },
+    { origin: { x: 0, y: 2, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } },
+  ] }], [0, { frames: [identity, identity] }]]),
+} as never;
+
+describe('C13c golden generator (pre-change tree)', () => {
+  it('prints the golden', async () => {
+    const out: Record<string, unknown> = {};
+
+    // S1: a static anchor at a turned, scaled pose; sound, root emitter, part emitters
+    {
+      const { player, spawns, sounds } = rig();
+      const scene = new THREE.Scene();
+      const anchor = new THREE.Object3D();
+      anchor.position.set(10, 20, 30);
+      anchor.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), 0.5);
+      anchor.scale.setScalar(1.5);
+      tagStaticScriptAnchor(anchor, 0x02000b50, 0x33000001);
+      scene.add(anchor);
+      const records = new StaticAnchorRecords();
+      const rec = records.link(anchor, setup);
+      player.playInternal(scriptOf([
+        hookStep({ hookType: AnimationHookType.Sound, soundId: 0x0a000001 }),
+        createOn(0xffffffff, 0, 0, 0.5), createOn(0, 1, 0, 0), createOn(1, 0, 0, 1),
+      ]), scriptAnchor(anchor));
+      out.s1 = { spawns: spawns.map(({ handle: _h, ...s }) => s), sounds, rec: { pos: [...rec.pos].map(r6), quat: [...rec.quat].map(r6), objScale: rec.objScale, partPos: [...rec.partPos].slice(0, 6).map(r6) } };
+    }
+
+    // S2: a Scale ramp, a SetOmega spin and a NoDraw on a static anchor (record read after the per-frame sync)
+    {
+      const { player, spawns } = rig();
+      const scene = new THREE.Scene();
+      const anchor = new THREE.Object3D();
+      anchor.position.set(4, 5, 6);
+      tagStaticScriptAnchor(anchor, 0x02000b50, 0x33000001);
+      scene.add(anchor);
+      const records = new StaticAnchorRecords();
+      const rec = records.link(anchor, setup);
+      const play = vi.fn((id: number, a: THREE.Object3D) => { void id; player.playInternal(scriptOf([
+        createOn(0xffffffff, 0, 0, 0),
+        hookStep({ hookType: AnimationHookType.Scale, end: 2, time: 0 }),
+        hookStep({ hookType: AnimationHookType.SetOmega, axis: { x: 0, y: 0, z: 2 } }),
+      ]), scriptAnchor(a)); });
+      const visibility: boolean[] = [];
+      const driver = new StaticScriptDriver({
+        play, stop: (a) => player.stopForNode(a),
+        setParticlesVisible: (a, v) => { visibility.push(v); player.setAnchorParticlesVisible(scriptAnchor(a), v); },
+      });
+      driver.attach(anchor);
+      driver.sync();
+      player.update(0.25);
+      records.sync();
+      const afterSpin = { quat: [...rec.quat].map(r6), objScale: rec.objScale, pos: [...rec.pos].map(r6) };
+      // NoDraw: the anchor hides, the driver hides its emitters
+      player.playInternal(scriptOf([hookStep({ hookType: AnimationHookType.NoDraw, noDraw: 1 })]), scriptAnchor(anchor));
+      driver.sync();
+      const hiddenByNoDraw = [...visibility];
+      const emitterVisibleAfterNoDraw = spawns[0].handle.visible;
+      out.s2 = { afterSpin, hiddenByNoDraw, spawnCount: spawns.length, emitterVisibleAfterNoDraw };
+    }
+
+    // S3: a cell group: anchors under an invisible group do not draw their emitters
+    {
+      const { player } = rig();
+      const scene = new THREE.Scene();
+      const group = new THREE.Group();
+      group.visible = false;
+      const anchor = new THREE.Object3D();
+      tagStaticScriptAnchor(anchor, 0x02000b50, 0x33000001);
+      group.add(anchor);
+      scene.add(group);
+      const vis: boolean[] = [];
+      const started: number[] = [];
+      const driver = new StaticScriptDriver({ play: (id) => { started.push(id); }, stop: () => {}, setParticlesVisible: (_a, v) => { vis.push(v); } });
+      driver.attach(group);
+      driver.sync();
+      group.visible = true;
+      driver.sync();
+      group.visible = false;
+      driver.sync();
+      scene.remove(group);
+      driver.sync();
+      out.s3 = { started, vis };
+      void player;
+    }
+
+    // S4: the local player: the script anchor node linked to the self record; cell flags, sound place, spin
+    {
+      const { player, spawns, sounds } = rig();
+      const store = new ObjectRecordStore();
+      const self = store.self;
+      self.pos[0] = 7; self.pos[1] = 8; self.pos[2] = 9;
+      self.quat[0] = 0; self.quat[1] = Math.sin(0.25); self.quat[2] = 0; self.quat[3] = Math.cos(0.25);
+      const anchor = new THREE.Object3D();
+      linkPartRecord(anchor, self);
+      const scene = new THREE.Scene();
+      scene.add(anchor);
+      setCellLighting(anchor, true);
+      player.playInternal(scriptOf([hookStep({ hookType: AnimationHookType.Sound, soundId: 0x0a000001 }), createOn(0xffffffff, 0, 0, 1)]), self);
+      setCellLighting(anchor, false);
+      player.playInternal(scriptOf([createOn(0xffffffff, 0, 0, 1)]), self);
+      out.s4 = { spawns: spawns.map(({ handle: _h, ...s }) => s), sounds };
+    }
+
+    // S5: the local player's HELD COPY (a wielded item) rides the self record's flags: cell flag, owner cell, land-cell flag as the emitter reads them
+    {
+      const { player, spawns } = rig(false);
+      const store = new ObjectRecordStore();
+      const self = store.self;
+      const anchor = new THREE.Object3D();
+      linkPartRecord(anchor, self);
+      const scene = new THREE.Scene();
+      scene.add(anchor);
+      const copy = fileHeldCopy(self, 77, 1, 0x65, { setupId: 0x02000b50, objScale: 1 });
+      copy.partFrameStamp = 1; // the host composed the copy's pose (without it the emitter has no frame to follow and does not start)
+      setCellLighting(anchor, true);
+      player.playInternal(scriptOf([createOn(0xffffffff, 0, 0, 1)]), copy);
+      setCellLighting(anchor, false);
+      player.playInternal(scriptOf([createOn(0xffffffff, 0, 0, 1)]), copy);
+      out.s5 = { spawns: spawns.map(({ handle: _h, start: _s, pos: _p, quat: _q, ...s }) => s) };
+    }
+
+    // S6: SetOmega z=2, four 0.25 s steps: the followed frame's quat after EACH step; then the anchor is released mid-spin and one more step runs
+    {
+      const { player, sources } = rig();
+      const scene = new THREE.Scene();
+      const anchor = new THREE.Object3D();
+      anchor.position.set(4, 5, 6);
+      tagStaticScriptAnchor(anchor, 0x02000b50, 0x33000001);
+      scene.add(anchor);
+      const records = new StaticAnchorRecords();
+      const rec = records.link(anchor, setup);
+      player.playInternal(scriptOf([createOn(0xffffffff, 0, 0, 0), hookStep({ hookType: AnimationHookType.SetOmega, axis: { x: 0, y: 0, z: 2 } })]), scriptAnchor(anchor));
+      const steps: number[][] = [];
+      const pos = new THREE.Vector3(), quat = new THREE.Quaternion();
+      for (let i = 0; i < 4; i++) {
+        player.update(0.25);
+        records.sync();
+        scene.updateMatrixWorld(true);
+        sources[0].getFrame(pos, quat);
+        steps.push(quat.toArray().map(r6));
+      }
+      const spun = [...rec.quat].map(r6);
+      player.stopForNode(anchor);
+      scene.remove(anchor);
+      records.unlink(anchor);
+      player.update(0.25);
+      out.s6 = { steps, spun, nodeAfterRelease: anchor.quaternion.toArray().map(r6) };
+    }
+
+    console.log('C13C_GOLDEN ' + JSON.stringify(out));
+  });
+});

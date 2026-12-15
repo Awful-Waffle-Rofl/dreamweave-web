@@ -85,11 +85,10 @@ describe('CORE.18.b.a applyViewerFade', () => {
 
   it('an own object made again while in first person is faded again: initLocalPlayerObject resets the record\'s level, so the next applyViewerFade fades the new object', () => {
     const rec = new ObjectRecord();
-    const anchor = new THREE.Object3D();
-    initLocalPlayerObject(anchor, { name: 'me', setupId: 0x02000001, objScale: 1 }, rec);
+    initLocalPlayerObject({ name: 'me', setupId: 0x02000001, objScale: 1 }, rec);
     applyViewerFade(rec, 1); // first person
     expect(rec.viewerFadeQ).toBe(1000000);
-    initLocalPlayerObject(anchor, { name: 'me', setupId: 0x02000001, objScale: 1 }, rec); // a re-sent own CreateObject: the same record
+    initLocalPlayerObject({ name: 'me', setupId: 0x02000001, objScale: 1 }, rec); // a re-sent own CreateObject: the same record
     expect(rec.viewerFadeQ).toBe(0);
     applyViewerFade(rec, 1); // the camera is still in the head
     expect(rec.viewerFadeQ).toBe(1000000);

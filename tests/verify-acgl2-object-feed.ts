@@ -1770,8 +1770,8 @@ describe('the local player (A4.7b)', () => {
     expect(w.record.partCount).toBeGreaterThan(0);
     expect(r.layer.attached.size).toBe(1); // control: the lit torch is in acgl2 with the player
     const own = new OwnObject();
-    own.ensureAnchor(() => ({ name: '', parent: null }) as never);
-    own.end({ stopForNode: () => {}, record: w.record, releaseHeld: () => {}, resetDefaults: () => {} });
+    own.begin();
+    own.end({ stopForAnchor: () => {}, record: w.record, releaseHeld: () => {}, resetDefaults: () => {} });
     expect(w.record.partCount).toBe(0);
     r.run(3);
     expect(r.feed.isDrawn(GUID)).toBe(false);
