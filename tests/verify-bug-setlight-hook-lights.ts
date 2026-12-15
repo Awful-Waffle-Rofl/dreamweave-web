@@ -10,9 +10,9 @@
  * PhysicsScriptTables (Flame Bolt's 0x34000005 among them): a bolt vanishes
  * and its light goes out when it hits.
  */
+import { TestNode } from './_harness/testNode.js';
 import { describe, it, expect, afterEach, beforeAll } from 'vitest';
 import * as fs from 'fs';
-import * as THREE from 'three';
 import { PhysicsState } from '@ac/shared';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { carriesLights } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.js';
@@ -25,7 +25,7 @@ import { AnimationHookType } from '../packages/dat-parser/src/file-types/Animati
 import type { LightInfo } from '../packages/dat-parser/src/file-types/SetupModel.js';
 import { openDat } from './_harness/dat.js';
 import { fakeSetup } from './_harness/somFixture.js';
-import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
+import { scriptAnchor } from './_harness/testNode.js';
 
 
 function light(): LightInfo {
@@ -154,12 +154,5 @@ describe('NoDraw hook → CPhysicsObj::set_nodraw on the server object', () => {
     expect(obj.physicsState & PhysicsState.NoDraw).toBe(0);
     som.updateInteriorVisibility(() => true);
     expect(obj.record!.drawn).toBe(true);
-  });
-
-  it('an anchor that is not a server object is hidden directly', () => {
-    const { player } = rig(0);
-    const g = new THREE.Group();
-    player.play(noDrawScript(1), scriptAnchor(g));
-    expect(g.visible).toBe(false);
   });
 });

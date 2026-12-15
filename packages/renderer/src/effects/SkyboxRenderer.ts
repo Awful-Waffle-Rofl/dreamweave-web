@@ -1,4 +1,3 @@
-import * as THREE from 'three';
 import type { SkyDesc, DayGroup, GameTime, SkyObject } from '@ac/dat-parser/file-types/RegionDesc.js';
 import { PortalFileType } from '@ac/dat-parser/DatFileType.js';
 import type { ModelRenderer } from '../models/ModelRenderer.js';
@@ -10,10 +9,13 @@ import { skyDiscs as sharedDiscs, skyDiscKind, setSkyDiscs, type SkyDisc, type S
 import { skyLayers as sharedLayers, setSkyLayers, type SkyLayer, type SkyLayersRecord } from '@ac/world-geom/records/skyLayers.js';
 import { SkyObjectsFrame } from '@ac/world-geom/skyFrame.js';
 import { isDreamWeave } from '../dreamweave/edition.js';
+import { Vec3 } from '@ac/world-geom/math/vec3obj.js';
+import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
+import { createSkyAnchor, releaseSkyAnchor, type SkyAnchorInfo } from './SkyAnchors.js';
 import { followViewerFrame } from '../dreamweave/world/skyFollow.js';
 import {
   retailDayGroupIndex, absoluteDayFromClock, aceEmuTicksNow, skyArgbToRgb, skyLightTick, skyFogTick, skySunDirection,
-  skyDirBrightnessAt, skyReplaceAt, applySkyReplace, skyObjectFlags, skyAfterPassDrawn,
+  skyDirBrightnessAt, skyReplaceAt, applySkyReplace, skyObjectFlags,
   stepOverrideTransition, skyTickSchedule, skySetupWindowOpen, skyObjectFrameRaw, ENVIRON_OVERRIDE_TRANSITION_STEP,
   RETAIL_INITIAL_SUNLIGHT, RETAIL_INITIAL_SUNLIGHT_BRIGHTNESS, RETAIL_DEFAULT_DEVICE_FOG, ACE_EMU_EPOCH_MS,
   type EnvironOverride, type SkyFogExtension, type SkyMaterialState, type SkyObjectFrameRaw, type SkyTickSchedule, type SkyTickDue,
@@ -29,13 +31,34 @@ import {
  */
 
 
+/** three's `SRGBToLinear` (a display-encoded channel to the linear working space), what `new THREE.Color(hex)` applied. */
+function srgbToLinear(c: number): number {
+  return c < 0.04045 ? c * 0.0773993808 : Math.pow(c * 0.9478672986 + 0.0521327014, 2.4);
+}
+
+/** three's `LinearToSRGB`. */
+function linearToSrgb(c: number): number {
+  return c < 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 0.41666) - 0.055;
+}
+
 /**
- * CORE.17.e - write a raw-byte colour (see above) into a managed THREE.Color so that, after three.js's working-to-output
- * conversion, the DISPLAYED value is the DAT byte. Used for fog + background: D3D8 blended the fog colour bytes straight into
- * the frame.
+ * A colour (r, g, b), three-free: the sky gradient's two ends and the fog tick's colour. The gradient is held LINEAR (the record acgl2 draws from takes it so; `fromHex` decodes a
+ * display-encoded hex the way `new THREE.Color(hex)` did); the fog colour is held as the raw display-encoded bytes (`set`, no conversion).
  */
-function setSrgbFromRaw(target: THREE.Color, raw: { r: number; g: number; b: number }): void {
-  target.setRGB(raw.r, raw.g, raw.b, THREE.SRGBColorSpace);
+export class SkyRgb {
+  constructor(public r = 1, public g = 1, public b = 1) {}
+  static fromHex(hex: number): SkyRgb {
+    return new SkyRgb(srgbToLinear(((hex >> 16) & 255) / 255), srgbToLinear(((hex >> 8) & 255) / 255), srgbToLinear((hex & 255) / 255));
+  }
+  set(r: number, g: number, b: number): this { this.r = r; this.g = g; this.b = b; return this; }
+  copy(c: { readonly r: number; readonly g: number; readonly b: number }): this { this.r = c.r; this.g = c.g; this.b = c.b; return this; }
+  clone(): SkyRgb { return new SkyRgb(this.r, this.g, this.b); }
+  multiplyScalar(s: number): this { this.r *= s; this.g *= s; this.b *= s; return this; }
+  lerp(c: { readonly r: number; readonly g: number; readonly b: number }, alpha: number): this {
+    this.r += (c.r - this.r) * alpha; this.g += (c.g - this.g) * alpha; this.b += (c.b - this.b) * alpha; return this;
+  }
+  /** Into `out`: this linear colour display-encoded (three's `getRGB(target, SRGBColorSpace)`). */
+  getSrgb(out: SkyRgb): SkyRgb { out.r = linearToSrgb(this.r); out.g = linearToSrgb(this.g); out.b = linearToSrgb(this.b); return out; }
 }
 
 // The pure sky state moved to @ac/world-geom/skyState.ts; these names stay importable from here.
@@ -72,9 +95,9 @@ const SKY_OBJ_SCALE = 1 / SKY_ZFAR_MULTIPLIER;
  */
 export interface SkySetupScriptEngine {
   /** Called when a Setup sky object's time window opens. */
-  start(anchor: THREE.Object3D, setupId: number): void;
+  start(anchor: ObjectRecord, setupId: number): void;
   /** Called when the window closes — must cancel loops (CallPES timers). */
-  stop(anchor: THREE.Object3D): void;
+  stop(anchor: ObjectRecord): void;
 }
 
 /** CORE.9.a — one SETUP sky object slot from the day-group timeline. */
@@ -89,14 +112,14 @@ export interface SkySetupScriptEngine {
  * `local` the frame origin inside it.
  */
 export interface SkyObjectFrame {
-  local: THREE.Vector3;
-  cell: THREE.Vector3;
+  local: { x: number; y: number; z: number; set(x: number, y: number, z: number): unknown };
+  cell: { x: number; y: number; z: number; set(x: number, y: number, z: number): unknown };
 }
 
 const scratchFrame: SkyObjectFrameRaw = { cellX: 0, cellY: 0, cellZ: 0, localX: 0, localY: 0, localZ: 0 };
 
 /** GameSky::UpdatePosition @ 00506dd0 for one sky object (see SkyObjectFrame; the math is skyObjectFrameRaw). */
-export function skyObjectFrame(properties: number, viewer: THREE.Vector3, out: SkyObjectFrame): SkyObjectFrame {
+export function skyObjectFrame(properties: number, viewer: { readonly x: number; readonly y: number; readonly z: number }, out: SkyObjectFrame): SkyObjectFrame {
   const f = skyObjectFrameRaw(properties, viewer.x, viewer.y, viewer.z, scratchFrame);
   out.cell.set(f.cellX, f.cellY, f.cellZ);
   out.local.set(f.localX, f.localY, f.localZ);
@@ -104,10 +127,10 @@ export function skyObjectFrame(properties: number, viewer: THREE.Vector3, out: S
 }
 
 interface SetupSkyEntry {
-  /** Empty anchor inside the sky group — scripts fire sounds at its world
-   *  position; its userData carries the sky object's frame (skyFrame) and
-   *  draw pass (skyPass) for the particle emitters its script creates. */
-  anchor: THREE.Group;
+  /** The sky object's script anchor (a record of SkyAnchors) - scripts fire sounds at its world
+   *  position; `info` carries the sky object's frame and draw pass for the particle emitters its script creates. */
+  anchor: ObjectRecord;
+  info: SkyAnchorInfo;
   skyObj: SkyObject;
   index: number;
   setupId: number;
@@ -127,15 +150,16 @@ interface SetupSkyEntry {
 export class SkyboxRenderer {
   /** The lights record the light tick writes (the shared one the frame reads unless `setLights` links another). */
   private lightsRec: SkyLightsRecord = sharedLights;
-  private sceneBackground: THREE.Color | null = null;
+  /** The clear colour while the fog is off (and the backdrop where no geometry draws): raw display-encoded bytes, the fog colour outdoors, black in a sealed interior. The host reads it. */
+  readonly backdrop = new SkyRgb(0x87 / 255, 0xce / 255, 0xeb / 255); // sky blue until a publish: a region with no DAT sky and no written fog record clears to it, as the scene's constructor colour did
   /** The fog record the fog tick writes (the shared one the frame reads unless `setFog` links another). */
   private fogRec: SkyFogRecord = sharedFog;
   private timeOfDay = 0.5;
   /** The phase of the last sky tick (skyObjectsOnTick): what the sky objects' timeline state was last evaluated at. */
   private tickTimeOfDay = 0.5;
   /** The gradient's colours (linear, three's working space): the light tick writes them, `publishGradient` copies them into the record acgl2 draws from. */
-  private readonly gradTop = new THREE.Color(0x87ceeb);
-  private readonly gradBottom = new THREE.Color(0x446688);
+  private readonly gradTop = SkyRgb.fromHex(0x87ceeb);
+  private readonly gradBottom = SkyRgb.fromHex(0x446688);
 
   /** The active DayGroup selected from SkyDesc. */
   private activeDayGroup: DayGroup | null = null;
@@ -164,7 +188,6 @@ export class SkyboxRenderer {
   private gameClockTicks: number | null = null;
 
   /** Sky objects (clouds, sun, moon, stars, weather layers) from DAT. */
-  private skyObjectGroup: THREE.Group | null = null;
   /**
    * The sun and moon discs (C4-sk layer 1): no three mesh or pivot. Their sky objects are not built into `skyObjectGroup`; `discRec` (records/skyDisc.ts) carries what the readers need, and
    * `discFrame` is the world-geom evaluator (the one acgl2's sky pass runs) over this day group with only the discs drawable, so their state each frame is `SkyObjectsFrame`'s.
@@ -184,7 +207,7 @@ export class SkyboxRenderer {
    *  camera's) is an outdoor cell. Gates the after-sky pass (setPlayerOutside). */
   private playerOutside = true;
   /** The last viewer position updateSkyObjectPositions saw (Render::viewer_pos). */
-  private readonly skyViewer = new THREE.Vector3();
+  private readonly skyViewer = new Vec3();
   /** Scratch frame for placing the sky meshes (updateSkyObjectPositions). */
   private setupScriptEngine: SkySetupScriptEngine | null = null;
   /** CORE.9.a — mirrors retail LScape::m_override_enabled (the server's
@@ -218,8 +241,8 @@ export class SkyboxRenderer {
   private litDirBright = 0;
 
   /** Cached interpolation colors to avoid per-frame allocations. */
-  private readonly tmpFogColor = new THREE.Color();
-  private readonly tmpFallbackFog = new THREE.Color();
+  private readonly tmpFogColor = new SkyRgb();
+  private readonly tmpFallbackFog = new SkyRgb();
 
   constructor(skyDesc?: SkyDesc | null, gameTime?: GameTime | null, private readonly gradient: SkyGradientRecord = sharedGradient, private readonly discRec: SkyDiscRecord = sharedDiscs, private readonly layerRec: SkyLayersRecord = sharedLayers) {
     // The gradient sphere is acgl2's draw (records/skyGradient.ts); three keeps only its colours and its place.
@@ -339,8 +362,6 @@ export class SkyboxRenderer {
   initSkyObjects(modelRenderer: ModelRenderer): void {
     if (!this.activeDayGroup || this.activeDayGroup.skyObjects.length === 0) return;
 
-    this.skyObjectGroup = new THREE.Group();
-    this.skyObjectGroup.name = 'sky_objects';
     const discs: SkyDisc[] = [];
     const layers: SkyLayer[] = [];
     this.layerRec.fogOverride = this.fogOverrideActive;
@@ -370,31 +391,26 @@ export class SkyboxRenderer {
       // The placeholder tri itself is not rendered.
       if (highByte === PortalFileType.Setup) {
         const setupProps = (skyObj.properties ?? 0) >>> 0;
-        const anchor = new THREE.Group();
-        anchor.name = `sky_setup_${i}_0x${gfxId.toString(16).padStart(8, '0')}`;
-        // CORE.9.b — mark the anchor as sky-cell-resident so script-spawned
-        // particle emitters are parented to it (following the camera like
-        // retail's before/after_sky_cell) instead of being dropped into the
-        // scene at whatever world position the anchor held at spawn time.
-        anchor.userData.skyTracked = true;
-        anchor.userData.skyProps = setupProps; // the carrier's properties (afterWorld = & 1, weather = & 4, & 8): the acgl2 weather emitters rebuild its retail frame from them
-        // Enhanced clear nights (dreamweave/gfx/sky/clearNights.ts) keeps retail cover on a day group with weather.
-        anchor.userData.skyWeather = (setupProps & 0x4) !== 0;
-        // VISUAL.night-sky-vs-retail.a — the object's physics frame
-        // (updated with the viewer) and the pass its emitters draw in:
-        // before_sky_cell objects draw before the world in index order,
-        // after_sky_cell (props&0x1) ones after it (GameSky::Draw).
-        anchor.userData.skyFrame = skyObjectFrame(setupProps, this.skyViewer, {
-          local: new THREE.Vector3(), cell: new THREE.Vector3(),
-        });
-        anchor.userData.skyPass = {
-          renderOrder: (setupProps & 0x1) !== 0 ? 1000 : -50 + i,
-          afterWorld: (setupProps & 0x1) !== 0,
-          viewScale: SKY_OBJ_SCALE,
+        // CORE.9.b / VISUAL.night-sky-vs-retail.a - the anchor is sky-resident: the script-spawned particle emitters follow the sky object's frame in the viewer's landblock
+        // (like retail's before/after_sky_cell) instead of being dropped into the world at whatever place the anchor held at spawn time. `props` is the carrier's properties
+        // (afterWorld = & 1, weather = & 4, & 8: the acgl2 weather emitters rebuild its retail frame from them); `weather` keeps retail cover on a day group with weather in
+        // Enhanced clear nights (dreamweave/gfx/sky/clearNights.ts). VISUAL.night-sky-vs-retail.a - the frame is the object's physics frame (updated with the viewer) and the
+        // pass its emitters draw in: before_sky_cell objects draw before the world in index order, after_sky_cell (props&0x1) ones after it (GameSky::Draw).
+        const info: SkyAnchorInfo = {
+          props: setupProps,
+          weather: (setupProps & 0x4) !== 0,
+          frame: skyObjectFrame(setupProps, this.skyViewer, { local: new Vec3(), cell: new Vec3() }),
+          pass: {
+            renderOrder: (setupProps & 0x1) !== 0 ? 1000 : -50 + i,
+            afterWorld: (setupProps & 0x1) !== 0,
+            viewScale: SKY_OBJ_SCALE,
+          },
+          position: new Vec3(),
+          alive: true,
         };
-        this.skyObjectGroup.add(anchor);
+        const anchor = createSkyAnchor(info);
         this.setupSkyEntries.push({
-          anchor, skyObj, index: i, setupId: gfxId,
+          anchor, info, skyObj, index: i, setupId: gfxId,
           isWeather: (setupProps & 0x4) !== 0,
           active: false,
         });
@@ -449,7 +465,7 @@ export class SkyboxRenderer {
     this.discFrame = discs.length > 0 ? new SkyObjectsFrame(this.activeDayGroup.skyObjects, this.activeDayGroup.skyTime, drawable) : null;
     setSkyDiscs(this.discRec, discs);
     this.layerFrame = layers.length > 0 ? new SkyObjectsFrame(this.activeDayGroup.skyObjects, this.activeDayGroup.skyTime, layerDrawable) : null;
-    setSkyLayers(this.layerRec, layers, true, hasWeatherObject || this.skyObjectGroup.children.some((c) => c.userData.skyWeather === true));
+    setSkyLayers(this.layerRec, layers, true, hasWeatherObject || this.setupSkyEntries.some((e) => e.info.weather));
 
     console.log(`[Sky] Initialized ${this.activeDayGroup.skyObjects.length} sky objects (${discs.length} discs, ${layers.length} layers, ${this.setupSkyEntries.length} setups)`);
   }
@@ -522,35 +538,27 @@ export class SkyboxRenderer {
   /** A server environs override is active (GameSky::Draw's fog switch, LScape::m_override_enabled). */
   get isFogOverrideActive(): boolean { return this.fogOverrideActive; }
 
-  /** The Setup anchors' group (C4-sk layer 4: the only three sky objects left; the script player parents the sky emitters to them). */
-  get skyObjectsGroup(): THREE.Group | null {
-    return this.skyObjectGroup;
-  }
-
   /** Update sky object positions to follow the camera. Call each frame. */
-  updateSkyObjectPositions(cameraPosition: THREE.Vector3): void {
-    if (this.skyObjectGroup) {
-      // CORE.9.d — offset the sky set slightly off the camera. A perfectly
-      // camera-centered sky BOX (0x10015ee: axis-aligned, round coordinates)
-      // puts its horizon-ring vertices EXACTLY in the camera's eye plane
-      // (clip w=0) whenever the yaw is a 45° multiple — where SwiftShader's
-      // triangle setup degenerates and rasterizes the face with a constant
-      // garbage UV (a uniform slab of the texture's clamp-corner texel;
-      // diagnosed via uv-debug texture readback, verification/core9d/).
-      // Hardware rasterizers clip w=0 exactly, but the epsilon costs nothing
-      // visually (~0.4° on a 189-unit box) and keeps every renderer safe.
-      this.skyObjectGroup.position.set(
-        cameraPosition.x + 1.13, cameraPosition.y, cameraPosition.z + 0.61);
-    }
+  updateSkyObjectPositions(cameraPosition: { readonly x: number; readonly y: number; readonly z: number }): void {
+    // CORE.9.d - the sky set sits slightly off the camera (the Setup anchors' place). A perfectly
+    // camera-centered sky BOX (0x10015ee: axis-aligned, round coordinates)
+    // puts its horizon-ring vertices EXACTLY in the camera's eye plane
+    // (clip w=0) whenever the yaw is a 45 degree multiple - where SwiftShader's
+    // triangle setup degenerates and rasterizes the face with a constant
+    // garbage UV (a uniform slab of the texture's clamp-corner texel;
+    // diagnosed via uv-debug texture readback, verification/core9d/).
+    // Hardware rasterizers clip w=0 exactly, but the epsilon costs nothing
+    // visually (~0.4 degrees on a 189-unit box) and keeps every renderer safe.
+    for (const e of this.setupSkyEntries) { const p = e.info.position; p.x = cameraPosition.x + 1.13; p.y = cameraPosition.y; p.z = cameraPosition.z + 0.61; }
     this.skyViewer.copy(cameraPosition);
     // The Setup anchors sit where GameSky::UpdatePosition puts their physics objects (skyObjectFrame); the DreamWeave edition follows the viewer horizontally so nothing jumps at a
     // landblock line (dreamweave/world/skyFollow.ts). Every other sky object is acgl2's: its placement is world-geom's SkyObjectsFrame.
     const dw = isDreamWeave();
     for (const e of this.setupSkyEntries) {
-      const frame = e.anchor.userData.skyFrame as SkyObjectFrame | undefined;
+      const frame = e.info.frame;
       const props = (e.skyObj.properties ?? 0) >>> 0;
-      if (frame) skyObjectFrame(props, cameraPosition, frame);
-      if (frame && dw) followViewerFrame(props, cameraPosition, frame);
+      skyObjectFrame(props, cameraPosition, frame);
+      if (dw) followViewerFrame(props, cameraPosition, frame);
     }
     const df = this.discFrame;
     if (df) {
@@ -589,11 +597,11 @@ export class SkyboxRenderer {
     return this.timeOfDay;
   }
 
-  get skyColor(): THREE.Color {
+  get skyColor(): SkyRgb {
     return this.gradTop;
   }
 
-  get horizonColor(): THREE.Color {
+  get horizonColor(): SkyRgb {
     return this.gradBottom;
   }
 
@@ -659,12 +667,6 @@ export class SkyboxRenderer {
     this.fogRec = rec;
   }
 
-  /** Link scene background color so it updates with fog for seamless horizon. */
-  setSceneBackground(bg: THREE.Color): void {
-    this.sceneBackground = bg;
-    this.publishBackground();
-  }
-
   /**
    * CORE.17.q — sealed-interior mode (the viewer's cell is an EnvCell with
    * no SeenOutside flag). `SmartBox::RenderNormalMode` @ 00453aa0 draws an
@@ -726,7 +728,7 @@ export class SkyboxRenderer {
     const was = this.sealedInterior;
     this.sealedInterior = sealed;
     this.gradient.on = !sealed;
-    if (this.skyObjectGroup) { this.skyObjectGroup.visible = !sealed; this.layerRec.visible = !sealed; }
+    this.layerRec.visible = !sealed;
     if (sealed) {
       // The sealed arm of CellManager::ChangePosition: ambient_color =
       // white · DUNGEON_LIGHT_MINIMUM, for env cells and objects alike (no
@@ -783,15 +785,15 @@ export class SkyboxRenderer {
 
   /** The linked scene backdrop: fog colour outdoors, black in a sealed interior. */
   private publishBackground(): void {
-    if (!this.sceneBackground) return;
+    const bg = this.backdrop;
     if (this.sealedInterior) {
-      this.sceneBackground.setRGB(0, 0, 0);
+      bg.set(0, 0, 0);
     } else if (this.activeDayGroup && this.activeDayGroup.skyTime.length >= 2) {
-      setSrgbFromRaw(this.sceneBackground, this.tmpFogColor);
+      bg.copy(this.tmpFogColor);
     } else if (this.fogRec.far > 0) {
       // No DAT sky: the backdrop is the fallback fog colour. A record nobody has written (far still 0) paints nothing, as a renderer with no linked fog never did.
       const c = this.fogRec.color;
-      this.sceneBackground.setRGB(c[0], c[1], c[2], THREE.SRGBColorSpace);
+      bg.set(c[0], c[1], c[2]);
     }
   }
 
@@ -911,11 +913,6 @@ export class SkyboxRenderer {
     return this.playerOutside;
   }
 
-  /** GameSky::Draw(sky, 1) runs: player outside AND weather enabled. */
-  private afterSkyPassDrawn(): boolean {
-    return skyAfterPassDrawn(this.playerOutside, this.weatherEnabled);
-  }
-
   /**
    * CORE.9.a — wire the SETUP sky object playback engine (PhysicsScriptPlayer
    * in main.ts). Slots whose windows are already open start immediately.
@@ -1030,10 +1027,8 @@ export class SkyboxRenderer {
       const shouldRun = inWindow
         && (this.weatherEnabled || !e.isWeather)
         && this.setupScriptEngine !== null;
-      // After-sky Setups (props&0x1) keep running but are not drawn while
-      // the after-sky pass is skipped (setPlayerOutside); hiding the anchor
-      // hides the emitters parented to it.
-      if (e.anchor.userData.skyPass?.afterWorld === true) e.anchor.visible = this.afterSkyPassDrawn();
+      // After-sky Setups (props&0x1) keep running while the after-sky pass is skipped
+      // (setPlayerOutside); acgl2 gates that pass itself (skyAfterPassDrawn), so nothing is hidden here.
       if (shouldRun && !e.active) {
         e.active = true;
         this.setupScriptEngine!.start(e.anchor, e.setupId);
@@ -1054,19 +1049,10 @@ export class SkyboxRenderer {
    * group's visibility (hidden while indoors).
    */
   rebuildSkyObjects(modelRenderer: ModelRenderer): void {
-    const old = this.skyObjectGroup;
-    const parent = old?.parent ?? null;
-    const wasVisible = old?.visible ?? true;
-    if (old && parent) parent.remove(old);
+    const wasVisible = this.layerRec.visible;
     this.disposeSkyObjectEntries();
-    this.skyObjectGroup = null;
     this.initSkyObjects(modelRenderer);
-    if (this.skyObjectGroup) {
-      const group = this.skyObjectGroup as THREE.Group;
-      group.visible = wasVisible;
-      this.layerRec.visible = wasVisible;
-      if (parent) parent.add(group);
-    }
+    this.layerRec.visible = wasVisible;
     // Apply current time-of-day state to the fresh meshes.
     this.updateTimeOfDay(this.timeOfDay);
   }
@@ -1249,7 +1235,7 @@ export class SkyboxRenderer {
     });
     this.worldFogOn = tick.on;
     if (!tick.on) return;
-    this.tmpFogColor.setRGB(tick.color.r, tick.color.g, tick.color.b);
+    this.tmpFogColor.set(tick.color.r, tick.color.g, tick.color.b);
     if (tick.overrideBlending && advanceTransition) this.overrideTransition = stepOverrideTransition(this.overrideTransition);
     const fogNear = tick.near;
     const fogFar = tick.far;
@@ -1336,13 +1322,13 @@ export class SkyboxRenderer {
     setSunDir(lr, Math.cos(angle) * 200, Math.max(Math.sin(angle) * 200, -50), 50);
 
     // Sky colors
-    const night = new THREE.Color(0x000822);
-    const day = new THREE.Color(0x87ceeb);
+    const night = SkyRgb.fromHex(0x000822);
+    const day = SkyRgb.fromHex(0x87ceeb);
     topColor.copy(night).lerp(day, brightness);
-    bottomColor.copy(new THREE.Color(0x000411)).lerp(new THREE.Color(0x446688), brightness);
+    bottomColor.copy(SkyRgb.fromHex(0x000411)).lerp(SkyRgb.fromHex(0x446688), brightness);
 
     // The fallback fog colour is the gradient's bottom (a working-space colour), stored raw.
-    bottomColor.getRGB(this.tmpFallbackFog, THREE.SRGBColorSpace);
+    bottomColor.getSrgb(this.tmpFallbackFog);
     this.setFogRaw(this.tmpFallbackFog.r, this.tmpFallbackFog.g, this.tmpFallbackFog.b);
     this.publishGradient();
   }
@@ -1375,6 +1361,7 @@ export class SkyboxRenderer {
         e.active = false;
         this.setupScriptEngine?.stop(e.anchor);
       }
+      releaseSkyAnchor(e.anchor);
     }
     this.setupSkyEntries = [];
   }

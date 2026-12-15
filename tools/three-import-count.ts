@@ -24,8 +24,8 @@ const SELF = new Set(['tools/three-import-count.ts', 'tests/verify-three-import-
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', 'coverage', 'vitest-report', 'test-results']);
 // Strings are kept (so a `//` inside one is not a comment); block and line comments are dropped.
 const COMMENT_OR_STRING = /("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g;
-// One regex over the whole comment-free text: `from 'three'` (any line layout), `import 'three'`, `import('three')`, `require('three')`,
-// `import T = require('three')`. The specifier may be quoted with ', " or a backtick; `three-x` and `./three` do not match.
+// One regex over the whole comment-free text: a `from` clause, a bare `import`, a dynamic `import(...)`, `require(...)` and `import T = require(...)` naming the module.
+// The specifier may be quoted with ', " or a backtick; a `-x` suffixed package and a relative path do not match.
 const THREE_IMPORT = /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|^\s*import\s*)(['"`])three(?:\/[^'"`]*)?\1/m;
 
 /** Pure: the text with comments removed (string literals kept). */

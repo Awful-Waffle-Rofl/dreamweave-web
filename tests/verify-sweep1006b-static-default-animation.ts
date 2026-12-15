@@ -123,7 +123,7 @@ describe('StaticAnimationDriver (records)', () => {
       driver.update(1 / 30); // frame 2: nothing wanted the part frames, so none were written
       expect(rec.partFrameStamp).toBe(0);
       // an emitter born AFTER the driver's step (a script step with a start time, run by the script player) claims the frames and reads at once
-      const src = makeRecordEmitterFrameSource(undefined, rec, { x: 0, y: 0, z: 0 }, 0, false);
+      const src = makeRecordEmitterFrameSource(rec, { x: 0, y: 0, z: 0 }, 0, false);
       expect(rec.wantPartFrames).toBe(1);
       const p = { x: 0, y: 0, z: 0 }, q = { x: 0, y: 0, z: 0, w: 1 };
       expect(src.getFrame(p, q)).toBe(true);

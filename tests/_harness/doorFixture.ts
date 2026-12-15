@@ -10,7 +10,7 @@
  * 0x03000C20, plus a one-part slab GfxObj) that runs in CI, and the real
  * DAT door (Setup 0x020019FF), opened by the caller inside beforeAll.
  */
-import * as THREE from 'three';
+import { Vec3 } from './testNode.js';
 import { makePlane, PhysicsState, type PhysicsPolygon } from '@ac/shared';
 import { parseMovementData, type CreateObjectData } from '@ac/network';
 import { ServerObjectManager } from '../../packages/renderer/src/world/ServerObjectManager.js';
@@ -222,7 +222,7 @@ export function tick(som: ServerObjectManager, seconds: number): void {
  */
 export function walk(rig: DoorRig, from: { x: number; y: number }, dir: { x: number; y: number }, dist: number): { x: number; y: number } {
   const dc = new DungeonCollision();
-  const p = new THREE.Vector3(rig.ox + from.x, rig.floor, rig.oy + from.y);
+  const p = new Vec3(rig.ox + from.x, rig.floor, rig.oy + from.y);
   const step = 0.05;
   for (let s = 0; s < dist; s += step) {
     const keys = addCreatureObstacles(dc, rig.som.getBlockersNear(p.x, p.z, 10), rig.physics);

@@ -264,7 +264,8 @@ function hiddenKind(name: string, describe: string, rootsJs: string, extra: { ap
 // ---------------------------------------------------------------------------------------------------------------------
 // Roots by kind (page expressions `() => Object3D[]`)
 
-const SCENE = `window.__ac.sceneManager.scene`;
+/** C14z: the world has no scene graph, so a build without one reads an EMPTY scene here (every node-based row then finds nothing instead of throwing). */
+const SCENE = `(window.__ac.sceneManager.scene || { children: [], userData: {}, traverse() {}, isNoScene: true })`;
 /** Top-level scene children whose name starts with a pool prefix (main.ts: 'sceneryinst', 'staticinst', 'bldginst'; SceneryInstancePool names a mesh `${prefix}_${gfxObjId}${suffix}`). */
 const poolRoots = (prefix: string): string => `() => ${SCENE}.children.filter((o) => typeof o.name === 'string' && o.name.startsWith(${JSON.stringify(prefix + '_')}))`;
 
@@ -1219,7 +1220,7 @@ export function fingerprintTask(): string {
     const ids = (window.__perfFnIds ||= new WeakMap()); let next = (window.__perfFnNext ||= 1);
     const idOf = (f) => { if (typeof f !== 'function') return f === null || f === undefined ? 'none' : typeof f; let i = ids.get(f); if (i === undefined) { i = next++; window.__perfFnNext = next; ids.set(f, i); } return 'fn' + i; };
     const own = (o, k) => !!o && Object.prototype.hasOwnProperty.call(o, k);
-    const nodes = {}; sm.scene.traverse((o) => { nodes[o.uuid] = o.visible ? 1 : 0; });
+    const nodes = {}; if (sm.scene) sm.scene.traverse((o) => { nodes[o.uuid] = o.visible ? 1 : 0; });
     const c = ac.gameUI && ac.gameUI.container;
     const dbg = window.acDebug;
     const handles = {

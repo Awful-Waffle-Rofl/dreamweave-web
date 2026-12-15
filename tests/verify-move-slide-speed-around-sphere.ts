@@ -27,7 +27,6 @@
  */
 import { describe, it, expect, beforeAll } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import { stepPlayerMovement, type MovementServices, type SlideState } from '../packages/renderer/src/player/OutdoorMovement.js';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';

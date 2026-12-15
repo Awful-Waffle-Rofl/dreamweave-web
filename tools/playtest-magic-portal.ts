@@ -72,7 +72,7 @@ async function screenPos(page: Page, guid: number, yOff = 1.0): Promise<{ x: num
     const o = objs.find(o => o.guid === ${guid});
     if (!o || !o.pos) return null;
     const sm = window.__ac.sceneManager;
-    const cam = sm.camera;
+    const cam = sm.cameraRecord; // the world camera record (C14z: there is no three camera)
     const rect = sm.renderer.domElement.getBoundingClientRect();
     const v = o.pos.clone(); v.y += ${yOff};
     v.project(cam);

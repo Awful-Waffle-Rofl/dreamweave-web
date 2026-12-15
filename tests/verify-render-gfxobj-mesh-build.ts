@@ -14,7 +14,6 @@
  */
 import { describe, it, expect, beforeAll } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
 import { buildGfxObjGeometry, clampedSurfaceBatches } from '../packages/renderer/src/models/GfxObjMesh.js';
 import { TextureManager } from '../packages/renderer/src/models/TextureManager.js';
 import { ModelRenderer } from '../packages/renderer/src/models/ModelRenderer.js';

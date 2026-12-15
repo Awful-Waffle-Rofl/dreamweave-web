@@ -4,8 +4,6 @@
  * census measure-perf runs), the result schema, the ratchet comparison and the live calibration comparison.
  * tests/verify-draw-census-lib.ts runs all of it against synthetic three.js scenes on the stub renderer.
  */
-import * as THREE from 'three';
-import { DRAW_CENSUS_SRC, CENSUS_CATEGORY_SRC, type DrawCensus } from './scene-census.js';
 import { estimateRealGpu, headingBin, HEADING_BINS } from '../perf-ratchet-lib.js';
 
 export const DRAW_CENSUS_SCHEMA = 3;
@@ -61,90 +59,8 @@ export function headingSector(yaw: number): number {
 }
 export { HEADING_BINS };
 
-/**
- * Nodes the per-frame matrix walk visits, with the hidden-subtree skip's semantics
- * (tests/_harness/hiddenSubtreeMatrixSkipOracle.ts (deleted from the game in C13c)): the scene, every node of a visible top-level child's subtree (or of one
- * whose class overrides updateMatrixWorld), and only the child itself for a hidden one. `recomposes` counts
- * the visited nodes that re-compose their local matrix (matrixAutoUpdate on).
- */
-export function matrixWalkVisits(scene: THREE.Object3D): { visits: number; recomposes: number } {
-  const base = THREE.Object3D.prototype.updateMatrixWorld;
-  let visits = 1, recomposes = scene.matrixAutoUpdate ? 1 : 0;
-  const all = (o: THREE.Object3D): void => {
-    visits++;
-    if (o.matrixAutoUpdate) recomposes++;
-    for (const c of o.children) all(c);
-  };
-  for (const child of scene.children) {
-    if (child.visible || child.updateMatrixWorld !== base) all(child);
-    else { visits++; if (child.matrixAutoUpdate) recomposes++; }
-  }
-  return { visits, recomposes };
-}
-
 /** A pass: one entry into the renderer (render(root, camera)) and the draws inside it. */
 export interface PassCount { key: string; draws: number }
-
-/**
- * Attribute every renderBufferDirect call to the pass that issued it. Wraps renderer.render; a draw is
- * charged to the innermost active entry. Keys are deterministic: `render:<root>><target>`, where <root> is
- * the root's name or type and <target> is `screen` or the render target's size. (There is no shadow-map entry: three's
- * sun-shadow pass is deleted, acgl2 draws the shadow map.) Repeated identical keys in one frame are summed. `take()` returns the frame's passes in first-seen order.
- */
-export function createPassAttribution(renderer: THREE.WebGLRenderer): { take(): PassCount[]; takeBuckets(): Record<string, number>; uninstall(): void } {
-  const stack: string[] = [];
-  const order: string[] = [];
-  const counts = new Map<string, number>();
-  const buckets = new Map<string, number>();
-  const catOf = new WeakMap<object, string>();
-  const charge = (key: string, object: THREE.Object3D): void => {
-    if (!counts.has(key)) { counts.set(key, 0); order.push(key); }
-    counts.set(key, counts.get(key)! + 1);
-    let c = catOf.get(object);
-    if (c === undefined) { c = censusCategory(object); catOf.set(object, c); }
-    buckets.set(c, (buckets.get(c) ?? 0) + 1);
-  };
-  const r = renderer as unknown as Record<string, unknown> & THREE.WebGLRenderer;
-  const ownRender = Object.prototype.hasOwnProperty.call(r, 'render');
-  const ownRBD = Object.prototype.hasOwnProperty.call(r, 'renderBufferDirect');
-  const origRender = renderer.render;
-  const origRBD = renderer.renderBufferDirect;
-  const label = (o: THREE.Object3D | null | undefined): string => (o ? (o.name || o.type) : '?');
-  const target = (): string => {
-    const t = renderer.getRenderTarget();
-    return t ? `rt${t.width}x${t.height}` : 'screen';
-  };
-  r.render = function (scene: THREE.Object3D, camera: THREE.Camera) {
-    stack.push(`render:${label(scene)}>${target()}`);
-    try { return origRender.call(this, scene, camera); } finally { stack.pop(); }
-  };
-  r.renderBufferDirect = function (this: unknown, ...a: unknown[]) {
-    charge(stack.length ? stack[stack.length - 1] : 'outside', a[4] as THREE.Object3D);
-    return (origRBD as (...x: unknown[]) => unknown).apply(this, a);
-  } as THREE.WebGLRenderer['renderBufferDirect'];
-  return {
-    take(): PassCount[] {
-      const out = order.map((key) => ({ key, draws: counts.get(key)! }));
-      order.length = 0; counts.clear();
-      return out;
-    },
-    /** The frame's draws by census bucket (CENSUS_CATEGORY_SRC), as integer counts; clears them. */
-    takeBuckets(): Record<string, number> {
-      const out = Object.fromEntries(buckets);
-      buckets.clear();
-      return out;
-    },
-    uninstall(): void {
-      if (ownRender) r.render = origRender; else delete (r as Record<string, unknown>).render;
-      if (ownRBD) r.renderBufferDirect = origRBD; else delete (r as Record<string, unknown>).renderBufferDirect;
-    },
-  };
-}
-
-const drawCensus = new Function(`return (${DRAW_CENSUS_SRC})`)() as
-  (r: THREE.WebGLRenderer, frames: number, next: () => Promise<void>) => Promise<DrawCensus>;
-/** CENSUS_CATEGORY_SRC as a function: the bucket a drawn object falls in. */
-export const censusCategory = new Function(`return (${CENSUS_CATEGORY_SRC})`)() as (o: THREE.Object3D) => string;
 
 export interface FrameCensus {
   /** Mean draws per measured frame (exact: frames is a power of two). */
@@ -174,50 +90,13 @@ export function defaultCensusFrames(preset: CensusPreset): number {
 }
 
 /**
- * Measure a frame: `frame()` runs the whole frame (pre-draw steps and the draw). One warm-up call, then `frames`
- * measured calls. Draws, buckets and passes are counted as integers per frame and reported as the MEAN per
- * measured frame, unrounded: `frames` must be a power of two (CENSUS_FRAME_COUNTS), so every mean is k / frames
- * exactly, bucket means sum exactly to the total mean, and the ratchet compares exact values. DRAW_CENSUS_SRC
- * (the source measure-perf evaluates in the page) runs alongside as a cross-check: its 0.1-rounded total and
- * buckets must equal ours rounded the same way, or this throws.
+ * Run a frame: `frame()` runs the whole frame (pre-draw steps and the draw): one warm-up call, then `frames` measured calls. The three.js half of the census is retired (three
+ * draws nothing on the world canvas, so every row would count zero draws): the counts here are zero and the acgl2 census (draw-census/acgl2.ts) is what carries the numbers.
  */
-export async function measureFrame(renderer: THREE.WebGLRenderer, frame: () => void, frames = 1): Promise<FrameCensus> {
+export async function measureFrame(frame: () => void, frames = 1): Promise<FrameCensus> {
   if (!(CENSUS_FRAME_COUNTS as readonly number[]).includes(frames)) throw new Error(`frames must be one of ${CENSUS_FRAME_COUNTS.join(', ')}, got ${frames}`);
-  const passes = createPassAttribution(renderer);
-  const acc = new Map<string, number>();
-  const order: string[] = [];
-  const bucketSum = new Map<string, number>();
-  let n = 0;
-  try {
-    const dc = await drawCensus(renderer, frames, async () => {
-      passes.take(); passes.takeBuckets();
-      frame();
-      const taken = passes.take();
-      const tb = passes.takeBuckets();
-      if (n++ === 0) return;
-      for (const p of taken) {
-        if (!acc.has(p.key)) { acc.set(p.key, 0); order.push(p.key); }
-        acc.set(p.key, acc.get(p.key)! + p.draws);
-      }
-      for (const [k, v] of Object.entries(tb)) bucketSum.set(k, (bucketSum.get(k) ?? 0) + v);
-    });
-    if (n !== frames + 1) throw new Error(`measured ${n - 1} frames, expected ${frames}`);
-    const raw = order.reduce((x, k) => x + acc.get(k)!, 0);
-    const round1 = (x: number): number => Math.round(x * 10) / 10;
-    const mean = (x: number): number => x / frames;
-    const buckets = Object.fromEntries([...bucketSum.keys()].sort().map((k) => [k, mean(bucketSum.get(k)!)]));
-    if (round1(mean(raw)) !== dc.drawsPerFrame) throw new Error(`census total ${mean(raw)} != DRAW_CENSUS_SRC ${dc.drawsPerFrame}`);
-    const dcb = sortedKeys(dc.byCategory);
-    const ours = Object.fromEntries(Object.entries(buckets).map(([k, v]) => [k, round1(v)]));
-    if (JSON.stringify(ours) !== JSON.stringify(dcb)) throw new Error(`census buckets ${JSON.stringify(ours)} != DRAW_CENSUS_SRC ${JSON.stringify(dcb)}`);
-    return {
-      draws: mean(raw), buckets, blend: sortedKeys(dc.byBlend),
-      passes: order.map((key) => ({ key, draws: mean(acc.get(key)!) })),
-      distinctMaterials: dc.distinctMaterials, distinctGeometries: dc.distinctGeometries,
-    };
-  } finally {
-    passes.uninstall();
-  }
+  for (let i = 0; i <= frames; i++) frame();
+  return { draws: 0, buckets: {}, blend: {}, passes: [], distinctMaterials: 0, distinctGeometries: 0 };
 }
 
 // ---- determinism ----

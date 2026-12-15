@@ -16,12 +16,13 @@
  * The cloud layers' counter-scroll (the parallax that keeps the cloud pattern fixed over the world as the dome follows the viewer) is not three's any more
  * (C4-sk layer 2): the cloud layers are not three meshes, and acgl2 draws them with world-geom's `SkyObjectsFrame.scroll` (`fitSkyPlanarUv`, `skyCloudScroll`).
  */
-import type * as THREE from 'three';
+/** A point the frame is written into (a world-geom Vec3 satisfies it). */
+export interface FollowPoint { x: number; y: number; z: number; set(x: number, y: number, z: number): unknown }
 
 /** SkyboxRenderer.SkyObjectFrame, structurally (this module must not import SkyboxRenderer: it imports this one). */
 export interface FollowFrame {
-  local: THREE.Vector3;
-  cell: THREE.Vector3;
+  local: FollowPoint;
+  cell: FollowPoint;
 }
 
 /** SkyObject.properties bit 0x4: a weather object (already on the viewer). */
@@ -36,7 +37,7 @@ export function followsViewer(properties: number): boolean {
  * Overwrite a retail frame (skyObjectFrame's output) so a non-weather object sits under the viewer horizontally:
  * cell = (viewer.x, 0, viewer.z), local = 0. Weather objects keep the retail frame. Returns the frame.
  */
-export function followViewerFrame<F extends FollowFrame>(properties: number, viewer: THREE.Vector3, frame: F): F {
+export function followViewerFrame<F extends FollowFrame>(properties: number, viewer: { readonly x: number; readonly y: number; readonly z: number }, frame: F): F {
   if (!followsViewer(properties)) return frame;
   frame.cell.set(viewer.x, 0, viewer.z);
   frame.local.set(0, 0, 0);

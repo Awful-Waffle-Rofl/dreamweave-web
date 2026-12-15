@@ -16,10 +16,10 @@
  * Non-vacuous: rays hit objects, acgl2 answers a large share of them, degraded parts answer from 60 m, and the end-to-end check runs on most rays.
  * Skips without the dats.
  */
+import { Mat4, Vec3 } from './_harness/testNode.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
-import * as THREE from 'three';
 import { ClientConnection, decodeCaptureFrames, type ConnectionEvent, type CreateObjectData } from '@ac/network';
 import { Acgl2, RECOMMENDED_DYNAMIC_PARTS } from '../packages/acgl2/src/index.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
@@ -151,14 +151,14 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs the retail selection test on recorded 
         let ss = 0;
         for (const c of [0, 1, 2, 4, 5, 6, 8, 9, 10]) ss += m16[c] * m16[c];
         const rec = a.serverObjects!.recOf(h);
-        out.push({ h, part: rec ? rec.parts[k].index : -1, level, polys: retailPolys(store.meshes[mi].gfxId), inv: new THREE.Matrix4().fromArray(m16 as unknown as number[]).invert().toArray(), scaleNorm: Math.sqrt(ss) });
+        out.push({ h, part: rec ? rec.parts[k].index : -1, level, polys: retailPolys(store.meshes[mi].gfxId), inv: new Mat4().fromArray(m16 as unknown as number[]).invert().toArray(), scaleNorm: Math.sqrt(ss) });
       }
     }
     return out;
   };
   let partSlack = 0;
   /** The part's answer under `rules`: the world distance of its first (or nearest) polygon hit, Infinity for none. */
-  const partT = (r: Row, o: THREE.Vector3, d: THREE.Vector3, rules: Rules): number => {
+  const partT = (r: Row, o: Vec3, d: Vec3, rules: Rules): number => {
     const e = r.inv;
     // World ray -> the row's local frame (three's Y-up) -> AC's Z-up (y and z swapped back). The direction is not renormalised, so t stays the world distance.
     const qx = e[0] * o.x + e[4] * o.y + e[8] * o.z + e[12], qy = e[1] * o.x + e[5] * o.y + e[9] * o.z + e[13], qz = e[2] * o.x + e[6] * o.y + e[10] * o.z + e[14];
@@ -191,7 +191,7 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs the retail selection test on recorded 
     return best;
   };
   /** Diagnostic for a ray acgl2 answers on object `h` where the oracle does not: every polygon of `h` whose fan triangles the ray crosses, and why the oracle passes it. */
-  const whyMiss = (rows: Row[], o: THREE.Vector3, d: THREE.Vector3, h: number, label: string): void => {
+  const whyMiss = (rows: Row[], o: Vec3, d: Vec3, h: number, label: string): void => {
     const lines: string[] = [`[a53b] WHY ${label} handle ${h}`];
     for (const r of rows) {
       if (r.h !== h) continue;
@@ -230,7 +230,7 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs the retail selection test on recorded 
     console.log(lines.slice(0, 12).join('\n')); // eslint-disable-line no-console
   };
   let whyCount = 0;
-  const oracle = (rows: Row[], o: THREE.Vector3, d: THREE.Vector3, rules: Rules): { h: number; part: number; t: number; level: number; slack: number } => {
+  const oracle = (rows: Row[], o: Vec3, d: Vec3, rules: Rules): { h: number; part: number; t: number; level: number; slack: number } => {
     let t = Infinity, h = -1, part = -1, level = -1, slack = 0;
     for (const r of rows) { const pt = partT(r, o, d, rules); if (pt < t) { t = pt; h = r.h; part = r.part; level = r.level; slack = partSlack; } }
     return { h, part, t, level, slack };
@@ -245,7 +245,7 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs the retail selection test on recorded 
   const tally = () => ({ rays: 0, answers: 0, agree: 0, nonPlanar: 0, edge: 0, firstInListRays: 0, st2BackRays: 0, grazingRays: 0 });
   type Tally = ReturnType<typeof tally>;
   /** One ray: acgl2's own answer against the retail oracle (must agree, or be an edge ray). */
-  const judge = (n: Tally, diffs: string[], rows: Row[], o: THREE.Vector3, d: THREE.Vector3, mine: { guid: number; distance: number } | null, minePart: number, label: string): ReturnType<typeof oracle> => {
+  const judge = (n: Tally, diffs: string[], rows: Row[], o: Vec3, d: Vec3, mine: { guid: number; distance: number } | null, minePart: number, label: string): ReturnType<typeof oracle> => {
     const g = (h: number): number => (h >= 0 ? feed.handleToGuid(h) : 0);
     const r = oracle(rows, o, d, RETAIL);
     const mg = mine?.guid ?? 0, md = mine?.distance ?? 0;
@@ -279,7 +279,7 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs the retail selection test on recorded 
     const n = tally();
     let found = 0, drawnFrames = 0, endToEnd = 0;
     const diffs: string[] = [];
-    const dir = new THREE.Vector3();
+    const dir = new Vec3();
     let frameNo = 0;
     for (const o of objects) {
       const cam: [number, number, number] = [o.x, o.y + 1.2, o.z - 8];
@@ -288,7 +288,7 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs the retail selection test on recorded 
       a.drawOpaque(TARGET); a.drawAlpha(TARGET);
       if (feed.counts.drawn > 0) drawnFrames++;
       const rows = drawnRows();
-      const origin = new THREE.Vector3(cam[0], cam[1], cam[2]);
+      const origin = new Vec3(cam[0], cam[1], cam[2]);
       for (let ix = -3; ix <= 3; ix++) for (let iy = 0; iy < 4; iy++) {
         dir.set(o.x + ix * 0.4 - cam[0], o.y + 0.2 + iy * 0.5 - cam[1], o.z - cam[2]).normalize();
         const ownRay = { origin: { x: cam[0], y: cam[1], z: cam[2] }, direction: { x: dir.x, y: dir.y, z: dir.z }, near: 0, far: Infinity };
@@ -324,7 +324,7 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs the retail selection test on recorded 
   });
 
   it('from 60 m, where parts draw at degraded levels: acgl2 equals the RETAIL selection test over each drawn row\'s level GfxObj', () => {
-    const dir = new THREE.Vector3();
+    const dir = new Vec3();
     const n = tally();
     let degradedRows = 0, degradedHits = 0, frameNo = 100_000;
     const diffs: string[] = [];
@@ -335,7 +335,7 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs the retail selection test on recorded 
       a.drawOpaque(TARGET); a.drawAlpha(TARGET);
       const rows = drawnRows();
       for (const r of rows) if (r.level > 0) degradedRows++;
-      const origin = new THREE.Vector3(cam[0], cam[1], cam[2]);
+      const origin = new Vec3(cam[0], cam[1], cam[2]);
       for (let ix = -3; ix <= 3; ix++) for (let iy = 0; iy < 4; iy++) {
         dir.set(o.x + ix * 0.4 - cam[0], o.y + 0.2 + iy * 0.5 - cam[1], o.z - cam[2]).normalize();
         const ownRay = { origin: { x: cam[0], y: cam[1], z: cam[2] }, direction: { x: dir.x, y: dir.y, z: dir.z }, near: 0, far: Infinity };

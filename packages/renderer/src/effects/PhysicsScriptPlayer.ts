@@ -1,12 +1,11 @@
-import * as THREE from 'three';
 import {
   AnimationHookType,
   type AnimationHook, type SoundHookData, type CreateParticleHookData,
   type SetLightHookData, type NoDrawHookData,
   type ScaleHookData, type LuminousHookData, type DiffuseHookData,
   type TransparentHookData,
-  type EtherealHookData, type CallPESHookData, type SetOmegaHookData,
-  type SoundTweakedHookData,
+  type CallPESHookData, type SetOmegaHookData,
+  type ReplaceObjectHookData, type SoundTweakedHookData,
   type DestroyParticleHookData, type StopParticleHookData,
   type LuminousPartHookData, type DiffusePartHookData, type TransparentPartHookData, type TextureVelocityHookData, type TextureVelocityPartHookData,
   type SoundTableHookData,
@@ -18,12 +17,11 @@ import type { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmit
 import type { SpellEffects } from './SpellEffects.js';
 import type { SoundPlayer } from '../audio/SoundPlayer.js';
 import type { ParticleFrameSource, ParticleSkyPass, ParticleSpriteOptions, ParticleSystem } from './ParticleSystem.js';
-import type { SkyAnchorNode } from '../dreamweave/acgl2/skyWeather.js';
-import type { SkyObjectFrame } from './SkyboxRenderer.js';
-import { DegradeLod } from '../models/DegradeLod.js';
-import { linkedRecord, linkedRoot, requestPartFrames } from '../models/PartRecordLink.js';
-import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
-import { type AnchorNode, isStaticAnchor, releaseScriptAnchor, scriptAnchor, scriptAnchorIfAny, scriptAnchorNode } from './ScriptAnchors.js';
+import { requestPartFrames } from '../models/PartRecordLink.js';
+import { Quat, Vec3 } from '@ac/world-geom/math/vec3obj.js';
+import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
+import { isStaticAnchor } from './ScriptAnchors.js';
+import { skyAnchorInfo, type SkyAnchorFrame } from './SkyAnchors.js';
 import { makeRecordEmitterFrameSource } from './RecordEmitterFrame.js';
 import { heldCopyInfo, holderRecordOf } from '../models/HeldRecords.js';
 import { setCopyObjectTranslucency, setCopyPartMaterial, setCopyPartTranslucency, type HeldCopyShape } from '../models/HeldCopyState.js';
@@ -31,8 +29,8 @@ import { setCopyObjectTranslucency, setCopyPartMaterial, setCopyPartTranslucency
 /**
  * PhysicsScriptPlayer — the per-object script, hook and particle machinery of
  * retail's CPhysicsObj, driven against an ObjectRecord anchor (an
- * NPC, item, portal, the player, a static, a held copy, …; C1b-3b: the key is the record INSTANCE, a rebuilt mesh does not change it). The three node the
- * node-bound state (part translucency / materials, userData) acts on is `scriptAnchorNode(record)`.
+ * NPC, item, portal, the player, a static, a held copy, …; C1b-3b: the key is the record INSTANCE, a rebuilt mesh does not change it). There is no node:
+ * a sky object's anchor is a record of `SkyAnchors`.
  *
  *  - ScriptManager (AddScriptInternal @ 0051b310 / UpdateScripts @ 0051b480):
  *    each object plays its PhysicsScripts ONE AFTER ANOTHER — a script added
@@ -94,7 +92,7 @@ export interface PhysicsScriptDeps {
    * emitter and returns a handle shaped like a ParticleSystem (`stop`, `isDone`, `isDisposed`, `handle`, `rebindParent`, and `releaseAcgl2` which the player
    * calls instead of SpellEffects.removeParticleSystem); null = not taken (the owner builds none), and the player builds its own simulation-only emitter, which nothing draws. Asked once per emitter, at creation: an owner that cannot start it yet keeps it waiting itself.
    */
-  skyEmitterSink?: (anchor: SkyAnchorNode, info: ParticleEmitterInfo, offset: { x: number; y: number; z: number }) => ParticleSystem | null;
+  skyEmitterSink?: (anchor: ObjectRecord, info: ParticleEmitterInfo, offset: { x: number; y: number; z: number }) => ParticleSystem | null;
   /**
    * SoundTableHook::Execute — play `soundType` from the anchor's own
    * SoundTable (CPhysicsObj::play_sound → its sound table) at `pos`.
@@ -105,7 +103,6 @@ export interface PhysicsScriptDeps {
    * SetLightHook::Execute @ 00526fd0 → CPhysicsObj::set_lights @ 0050fcf0 on
    * the anchor's object: LightingOn on/off and its Setup lights built /
    * destroyed (ServerObjectManager.setLights). Absent → only
-   * `anchor.userData.lit` records it.
    */
   setLights?: (anchor: ObjectRecord, on: boolean) => void;
   /**
@@ -140,74 +137,6 @@ export const F_EPSILON = 0.0002;
 const NO_PART = 0xFFFFFFFF;
 
 /**
- * ParticleEmitter::SetParenting @ 0051c190 — the frame an emitter follows:
- * the parent node's live world transform, with the hook's offset in the
- * parent's local frame (AC axes). Gone once the node leaves the scene graph
- * (after having been in it, whether at the emitter's birth or since).
- */
-export function makeEmitterFrameSource(node: THREE.Object3D, offset: { x: number; y: number; z: number }): ParticleFrameSource {
-  const inScene = (): boolean => {
-    let root: THREE.Object3D = node;
-    while (root.parent) root = root.parent;
-    return (root as THREE.Scene).isScene === true;
-  };
-  // A parent that was drawn and has since left the scene (despawned) is
-  // gone; one never placed in a scene is a bare frame. A rebuilt parent is
-  // not gone: rebind moves the frame to the new mesh's matching node.
-  let wasInScene = inScene();
-  return {
-    offset: { x: offset.x, y: offset.y, z: offset.z },
-    rebind(fromObj, toObj) {
-      const from = fromObj as THREE.Object3D, to = toObj as THREE.Object3D;
-      if (!isUnder(node, from)) return;
-      node = to;
-      wasInScene = inScene();
-    },
-    getFrame(outPos, outQuat) {
-      // Placed after the emitter started (the local player's Hidden-script
-      // bubbles start before its model joins the scene): from then on its
-      // leaving the scene ends the emitter too. Unlatched, a world teardown
-      // mid-login left those bubbles standing where the player had been.
-      if (!wasInScene) wasInScene = inScene();
-      else if (!inScene()) return false;
-      node.updateWorldMatrix(true, false);
-      node.matrixWorld.decompose(EMITTER_POS_SCRATCH, EMITTER_QUAT_SCRATCH, EMITTER_SCALE_SCRATCH);
-      outPos.x = EMITTER_POS_SCRATCH.x; outPos.y = EMITTER_POS_SCRATCH.y; outPos.z = EMITTER_POS_SCRATCH.z;
-      outQuat.x = EMITTER_QUAT_SCRATCH.x; outQuat.y = EMITTER_QUAT_SCRATCH.y; outQuat.z = EMITTER_QUAT_SCRATCH.z; outQuat.w = EMITTER_QUAT_SCRATCH.w;
-      return true;
-    },
-    // VISUAL.particle-surfaces-unlit - a node owner is never in an env cell: nothing sets a cell-lighting flag on a node any more (a record owner answers from its record).
-    inCell() {
-      return false;
-    },
-    // The cell the owner object's emitters are judged by: ServerObjectManager.updateInteriorVisibility stamps `emitterCellId` on the object's root every frame
-    // (its cell, or 0 for a projectile, whose cell is stale in flight).
-    ownerCell() {
-      for (let n: THREE.Object3D | null = node; n; n = n.parent) {
-        const v = n.userData.emitterCellId;
-        if (typeof v === 'number') return v >>> 0;
-      }
-      return 0;
-    },
-    // The particle object shares its parent's cell: an outdoor (land-cell)
-    // owner is tagged DegradeLod.LAND_CELL_KEY by the object streamers.
-    inLandCell() {
-      for (let n: THREE.Object3D | null = node; n; n = n.parent) {
-        const v = n.userData[DegradeLod.LAND_CELL_KEY];
-        if (v !== undefined) return v === true;
-      }
-      return false;
-    },
-  };
-}
-const EMITTER_POS_SCRATCH = new THREE.Vector3();
-/** The omega block of update() (a node spin): scratch shared by every frame, so a level of spinning statics allocates nothing per frame. */
-const OMEGA_QUAT_SCRATCH = new THREE.Quaternion();
-const OMEGA_VEC_SCRATCH = new THREE.Vector3();
-const EMITTER_QUAT_SCRATCH = new THREE.Quaternion();
-const EMITTER_SCALE_SCRATCH = new THREE.Vector3();
-
-/**
  * VISUAL.night-sky-vs-retail.a — the frame a SETUP sky object's emitter
  * rides: the sky object's physics frame (SkyObjectFrame, GameSky::
  * UpdatePosition @ 00506dd0), LOCAL to the viewer's current landblock, with
@@ -218,16 +147,17 @@ const EMITTER_SCALE_SCRATCH = new THREE.Vector3();
  * DreamWeave edition centres the frame on the viewer instead, so new
  * particles never jump at a landblock line: dreamweave/world/skyFollow.ts.)
  * The anchor
- * leaving the sky group (slot closed, group rebuilt) ends the frame.
+ * leaving the sky (slot closed, group rebuilt) ends the frame.
  */
-export function makeSkyEmitterFrameSource(anchor: THREE.Object3D, frame: SkyObjectFrame, offset: { x: number; y: number; z: number }): ParticleFrameSource {
+export function makeSkyEmitterFrameSource(anchor: ObjectRecord, frame: SkyAnchorFrame, offset: { x: number; y: number; z: number }): ParticleFrameSource {
+  const epoch = anchor.epoch;
   return {
     offset: { x: offset.x, y: offset.y, z: offset.z },
     getFrame(outPos, outQuat) {
-      if (!anchor.parent) return false;
-      const l = frame.local, q = anchor.quaternion;
+      if (anchor.epoch !== epoch || skyAnchorInfo(anchor) === undefined) return false;
+      const l = frame.local, q = anchor.quat;
       outPos.x = l.x; outPos.y = l.y; outPos.z = l.z;
-      outQuat.x = q.x; outQuat.y = q.y; outQuat.z = q.z; outQuat.w = q.w;
+      outQuat.x = q[0]; outQuat.y = q[1]; outQuat.z = q[2]; outQuat.w = q[3];
       return true;
     },
     cellOrigin(out) {
@@ -355,22 +285,6 @@ export class PhysicsScriptPlayer {
   /** `update`'s sweep of `born` (a bound field: no closure per frame). */
   private readonly sweepBorn = (e: number, rec: ObjectRecord): void => { if (e !== rec.epoch) this.stopForAnchor(rec); };
 
-  /** The node `anchor`'s node-bound state acts on, or undefined (an anchor with no mesh: only its record-side state runs). */
-  private nodeOf(anchor: ObjectRecord): THREE.Object3D | undefined {
-    return scriptAnchorNode(anchor) as THREE.Object3D | undefined;
-  }
-
-  /**
-   * The node an EMITTER on `anchor` reads its flags from: the anchor's own, or for a held copy (a record with no node, C1b-3d-3) its holder's, whose cell flags a copy shares. The emitter's
-   * frame is the copy's own record, never this node.
-   */
-  private emitterOwnerNode(anchor: ObjectRecord): THREE.Object3D | undefined {
-    const own = this.nodeOf(anchor);
-    if (own !== undefined || anchor.heldGuid === 0) return own;
-    const holder = holderRecordOf(anchor);
-    return holder === undefined ? undefined : this.nodeOf(holder);
-  }
-
   /**
    * The scratch `HeldCopyShape` of a record whose part state lives on the record, not on part nodes: a held copy (its Setup's part count and the item's own translucency), the local player
    * (C1b-3e-3: it has no part nodes; its slots are filed on the self record, and the Cloaked bit is the host's), or a server object (C1b-3f-5: its parts are the record's slots, its floor
@@ -402,7 +316,6 @@ export class PhysicsScriptPlayer {
    * anchor (C13c: a record of world/StaticAnchorRecords). Its emitters ride its record.
    */
   private isRecordAnchor(anchor: ObjectRecord): boolean {
-    if (this.nodeOf(anchor) !== undefined) return false;
     if (anchor.self || isStaticAnchor(anchor)) return true;
     return anchor.heldGuid !== 0 ? holderRecordOf(anchor) !== undefined : anchor.geometry;
   }
@@ -583,7 +496,6 @@ export class PhysicsScriptPlayer {
   private processFpHook(anchor: ObjectRecord, h: FPHook, value: number): void {
     switch (h.kind) {
       case 'scale':
-        this.nodeOf(anchor)?.scale.setScalar(value);
         if (isStaticAnchor(anchor)) anchor.objScale = value; // a static's anchor IS its record: the scale lands where the emitters and the script's next ramp read it (C13c)
         this.deps.setScale?.(anchor, value);
         break;
@@ -636,8 +548,6 @@ export class PhysicsScriptPlayer {
     // UpdateScripts and FPHook::Execute read absolute time, so overdue
     // script hooks still run on return (UpdateTexVelocity takes the raw delta).
     if (this.omegaAnchors.size > 0) {
-      const tmpQuat = OMEGA_QUAT_SCRATCH;
-      const tmpVec = OMEGA_VEC_SCRATCH;
       for (const rec of this.omegaAnchors) {
         if (this.suspendedAnchors.has(rec)) continue;
         const omega = this.omegaAxes.get(rec);
@@ -647,14 +557,9 @@ export class PhysicsScriptPlayer {
         if (len === 0) { this.omegaAnchors.delete(rec); this.omegaAxes.delete(rec); continue; }
         // A mover: CPhysicsObj::UpdatePhysicsInternal @ 00510700 grotates by omega * dt, skipped on a step over HUGE_QUANTUM.
         if (dt > HUGE_QUANTUM) continue;
-        // AC Z-up → THREE Y-up: swap Y and Z.
-        const node = this.nodeOf(rec);
-        if (node) {
-          tmpVec.set(omega.x / len, omega.z / len, omega.y / len);
-          tmpQuat.setFromAxisAngle(tmpVec, len * dt);
-          node.quaternion.multiplyQuaternions(tmpQuat, node.quaternion);
-        } else if (isStaticAnchor(rec)) {
-          // C13c: a static's anchor is its record: the spin turns the record's own quaternion (the same product the node took: the step's rotation times the current one).
+        // AC Z-up -> renderer Y-up: swap Y and Z.
+        if (isStaticAnchor(rec)) {
+          // A static's (or a sky object's) anchor is its record: the spin turns the record's own quaternion (the step's rotation times the current one).
           const half = len * dt / 2, sn = Math.sin(half) / len;
           const ax = omega.x * sn, ay = omega.z * sn, az = omega.y * sn, aw = Math.cos(half);
           const q = rec.quat, bx = q[0], by = q[1], bz = q[2], bw = q[3];
@@ -753,17 +658,6 @@ export class PhysicsScriptPlayer {
   queuedScripts(anchor: ObjectRecord): readonly PhysicsScript[] {
     this.fresh(anchor);
     return (this.states.get(anchor)?.scripts ?? []).map(d => d.script);
-  }
-
-  /**
-   * `stopForAnchor` for a caller that holds only the three node (a static anchor, a held copy, a sky object, the front door's figure): the node's record, if it has one, stops,
-   * and a loose record made for the node goes back.
-   */
-  stopForNode(node: AnchorNode): void {
-    if (node instanceof ObjectRecord) throw new Error('stopForNode takes a three node, not a record: use stopForAnchor');
-    const rec = scriptAnchorIfAny(node);
-    if (rec !== undefined) this.stopForAnchor(rec);
-    releaseScriptAnchor(node);
   }
 
   /** Cancel everything targeting the given anchor (e.g. when the object unloads). */
@@ -869,9 +763,7 @@ export class PhysicsScriptPlayer {
     for (const anchor of holders) {
       if (this.suspendedAnchors.has(anchor)) continue;
       if (anchor.heldGuid !== 0) { if (holderRecordOf(anchor) === undefined) n++; continue; } // a held copy has no node (C1b-3d-3): it is attached while it is on its holder's list
-      const node = this.nodeOf(anchor);
-      if (node === undefined) { if (!anchor.geometry && !anchor.self && !isStaticAnchor(anchor)) n++; continue; } // a server object has no node (C1b-3f-5): it is attached while its record has parts; a static's anchor while it is held (C13c: released = unmarked); the player's self record is the host's to end (OwnObject.end stops it)
-      if (!inScene(node)) n++;
+      if (!anchor.geometry && !anchor.self && !isStaticAnchor(anchor)) n++; // a server object is attached while its record has parts; a static's or sky anchor while it is held (released = unmarked); the player's self record is the host's to end (OwnObject.end stops it)
     }
     return n;
   }
@@ -919,7 +811,7 @@ export class PhysicsScriptPlayer {
    * part at the hook's offset (SetParenting @ 0051c190) and burst its
    * initial particles (InitEnd @ 0051d400).
    */
-  private createParticleEmitter(data: CreateParticleHookData, anchor: ObjectRecord, worldPos: THREE.Vector3, arrived = false): void {
+  private createParticleEmitter(data: CreateParticleHookData, anchor: ObjectRecord, worldPos: Vec3, arrived = false): void {
     this.fresh(anchor); // first: state left on a record that was reset and pooled goes before anything here reads or writes this anchor's tables
     const emitterId = (data.emitterId ?? 0) >>> 0;
     if (emitterId !== 0) this.destroyEmitter(anchor, emitterId);
@@ -947,9 +839,8 @@ export class PhysicsScriptPlayer {
         settle();
         // The record went back to its store meanwhile (the object left the world): it is another object's now.
         if (slot.cancelled || anchor.epoch !== born) return;
-        const cur = this.emitterOwnerNode(anchor);
-        if (cur === undefined ? !this.isRecordAnchor(anchor) : !cur.parent) return;
-        const at = this.placeOf(anchor, anchor.heldGuid !== 0 ? undefined : cur);
+        if (!this.isRecordAnchor(anchor)) return;
+        const at = this.placeOf(anchor);
         if (at === null) return; // a held copy the host could not compose: no place to start at
         this.createParticleEmitter(data, anchor, at, true);
         // A StopParticle that came first: created, then stopped, as retail ran them.
@@ -976,20 +867,17 @@ export class PhysicsScriptPlayer {
     // → AddObjectToSingleCell(before/after_sky_cell)): their emitters ride
     // the sky object's frame in the viewer's landblock, stamp each particle
     // with the landblock it was born in, and draw in GameSky::Draw's pass.
-    const node = this.emitterOwnerNode(anchor);
-    if (node === undefined && !this.isRecordAnchor(anchor)) return; // an anchor with no node whose object is gone: nothing to ride
-    const skyTracked = node !== undefined && anchor.heldGuid === 0 && node.userData.skyTracked === true;
+    const sky = anchor.heldGuid === 0 ? skyAnchorInfo(anchor) : undefined;
+    if (sky === undefined && !this.isRecordAnchor(anchor)) return; // an anchor whose object is gone: nothing to ride
     let system: ParticleSystem | undefined;
-    if (skyTracked) {
-      // An anchor SkyboxRenderer never framed sits at the world origin.
-      const frame = (node!.userData.skyFrame as SkyObjectFrame | undefined)
-        ?? { local: new THREE.Vector3(), cell: new THREE.Vector3() };
-      const skyPass = node!.userData.skyPass as ParticleSkyPass | undefined;
-      const taken = this.deps.skyEmitterSink?.(node!, info, rawOff) ?? null;
+    if (sky !== undefined) {
+      const frame = sky.frame;
+      const skyPass = sky.pass;
+      const taken = this.deps.skyEmitterSink?.(anchor, info, rawOff) ?? null;
       if (taken) {
-        system = taken; // drawn by the sink's owner: three builds nothing for it (no skySystems entry: the fog override is the owner's)
+        system = taken; // drawn by the sink's owner: nothing builds a simulation for it (no skySystems entry: the fog override is the owner's)
       } else {
-        const frameSource = makeSkyEmitterFrameSource(node!, frame, rawOff);
+        const frameSource = makeSkyEmitterFrameSource(anchor, frame, rawOff);
         system = this.deps.spellEffects.spawnParticleEffect(
           info, { x: 0, y: 0, z: 0 }, undefined, sprite, { frameSource },
         );
@@ -1000,25 +888,14 @@ export class PhysicsScriptPlayer {
         }
       }
     } else {
-      // Every other emitter follows its parent frame — the object or the
-      // named part (a casting hand) — at the hook offset, rotated with it.
-      // C5b: a server object's or the local player's emitter reads its parent frame from the object's record (root pose, or the part's frame the animation step wrote); anything
-      // without a record (a loose anchor: the front door's figure, a probe) still follows its three node. C1b-3d-2: a HELD COPY's record is composed by the host from the
-      // holder's records (`world/HeldCopyPose`), so it takes the record path like any object.
-      const rec = anchor.heldGuid !== 0 || linkedRoot(anchor) !== undefined || node === undefined ? anchor : undefined;
-      let frameSource: ParticleFrameSource;
-      const v = new THREE.Vector3(rawOff.x, rawOff.z, rawOff.y);
-      const start = new THREE.Vector3();
-      if (rec !== undefined) {
-        frameSource = makeRecordEmitterFrameSource(node, rec, rawOff, data.partIndex, !(anchor.self || isStaticAnchor(anchor)));
-        const q = new THREE.Quaternion();
-        frameSource.getFrame(start, q);
-        v.applyQuaternion(q);
-      } else {
-        frameSource = makeEmitterFrameSource(node!, rawOff);
-        v.applyQuaternion(node!.getWorldQuaternion(new THREE.Quaternion()));
-        start.copy(worldPos);
-      }
+      // Every other emitter follows its parent frame - the object or the named part (a casting hand) - at the hook offset, rotated with it. The frame is the object's record
+      // (root pose, or the part's frame the animation step wrote; a HELD COPY's record is composed by the host from the holder's records, `world/HeldCopyPose`).
+      const v = new Vec3(rawOff.x, rawOff.z, rawOff.y);
+      const start = new Vec3();
+      const frameSource = makeRecordEmitterFrameSource(anchor, rawOff, data.partIndex, !(anchor.self || isStaticAnchor(anchor)));
+      const q = new Quat();
+      frameSource.getFrame(start, q);
+      v.applyQuaternion(q);
       system = this.deps.spellEffects.spawnParticleEffect(
         info, { x: start.x + v.x, y: start.y + v.y, z: start.z + v.z }, undefined, sprite,
         { frameSource, partIndex: data.partIndex },
@@ -1057,24 +934,24 @@ export class PhysicsScriptPlayer {
    * The anchor's place now. A held copy's is composed from records (`world/HeldCopyPose`, asked for here: the host's per-frame step composes only the copies something wants);
    * any other anchor's is its node's world position, or (no node: a record whose mesh is not built or is gone) the record's own pose.
    */
-  private placeOf(anchor: ObjectRecord, node: THREE.Object3D | undefined): THREE.Vector3 | null {
-    if (anchor.self) return new THREE.Vector3(anchor.pos[0], anchor.pos[1], anchor.pos[2]); // the local player's place is its record's (it has no model to ask)
+  private placeOf(anchor: ObjectRecord): Vec3 | null {
+    if (anchor.self) return new Vec3(anchor.pos[0], anchor.pos[1], anchor.pos[2]); // the local player's place is its record's (it has no model to ask)
     if (anchor.heldGuid !== 0) {
       requestPartFrames(anchor, anchor);
       // The host could not compose the copy (no holding location, an unknown holder, no Setup yet): its record holds no pose, only the reset (0, 0, 0). A hook that needs a place is skipped, as
       // the record emitter frame source ends an emitter on the same stamp.
       if (anchor.partFrameStamp === 0) return null;
     }
-    else if (node) return node.getWorldPosition(new THREE.Vector3());
-    return new THREE.Vector3(anchor.pos[0], anchor.pos[1], anchor.pos[2]);
+    const sky = skyAnchorInfo(anchor);
+    if (sky !== undefined) return new Vec3(sky.position.x, sky.position.y, sky.position.z); // a sky anchor sits at the sky set's place, a little off the camera
+    return new Vec3(anchor.pos[0], anchor.pos[1], anchor.pos[2]);
   }
 
   /** CAnimHook::Execute for one hook on `anchor`. */
   private dispatchHook(hook: AnimationHook | null, anchor: ObjectRecord): void {
     if (!hook) return;
-    const node = this.nodeOf(anchor);
-    // The object's place: its node's world position, or (no node: a record whose mesh is not built or is gone) the record's own pose.
-    const worldPos = this.placeOf(anchor, node);
+    // The object's place: its record's own pose (a sky anchor's, the sky set's).
+    const worldPos = this.placeOf(anchor);
     // A held copy with no composed pose has no place: the hooks that need one are skipped (the others do not read it).
     if (worldPos === null) {
       switch (hook.hookType) {
@@ -1142,9 +1019,7 @@ export class PhysicsScriptPlayer {
         // PhysicsState (set_nodraw sets bit 0x20), which its per-frame
         // visibility reads; writing only mesh.visible was undone next frame.
         if (this.deps.setNoDraw?.(anchor, !!data.noDraw)) break;
-        if (!node) break;
-        node.visible = !data.noDraw;
-        break;
+        break; // a record with no server object has no draw switch of its own
       }
       case AnimationHookType.SetLight: {
         // BUG.setlight-hook-emissive-only — SetLightHook::Execute @ 00526fd0
@@ -1157,7 +1032,6 @@ export class PhysicsScriptPlayer {
         // bolt vanishes and its light goes out on impact.
         const data = hook as SetLightHookData;
         const lit = data.lightsOn !== 0;
-        if (node) node.userData.lit = lit;
         this.deps.setLights?.(anchor, lit);
         break;
       }
@@ -1165,7 +1039,7 @@ export class PhysicsScriptPlayer {
         // ScaleHook::Execute @ 00526e40 → CPhysicsObj::SetScale @ 005136a0:
         // from the current scale to `end` over `time`.
         const data = hook as ScaleHookData;
-        this.addRamp(anchor, 'scale', node ? node.scale.x : anchor.objScale, data.end, data.time);
+        this.addRamp(anchor, 'scale', anchor.objScale, data.end, data.time);
         break;
       }
       case AnimationHookType.Luminous: {
@@ -1207,11 +1081,7 @@ export class PhysicsScriptPlayer {
         break;
       }
       case AnimationHookType.Ethereal: {
-        // EtherealHook::Execute @ 00526bc0 → CPhysicsObj::set_ethereal: the
-        // flag rides on userData for collision queries against this anchor.
-        // A held copy has no node and nothing reads the flag of a copy (models/HeldCopyState: not ported).
-        const data = hook as EtherealHookData;
-        if (node) node.userData.ethereal = data.ethereal !== 0;
+        // EtherealHook::Execute @ 00526bc0 -> CPhysicsObj::set_ethereal: no consumer reads the flag here (it only ever rode on a node's userData), so the hook does nothing.
         break;
       }
       case AnimationHookType.DefaultScript: {
@@ -1251,8 +1121,7 @@ export class PhysicsScriptPlayer {
         // SetOmegaHook::Execute @ 00526f30 → set_omega: the object's spin
         // (axis × radians/s), applied each update(); a zero axis stops it.
         const data = hook as SetOmegaHookData;
-        if (!node && !isStaticAnchor(anchor)) break; // a record with no node of its own (a server object, a held copy, the player) does not spin here
-        if (node) node.userData.omega = data.axis;
+        if (!isStaticAnchor(anchor)) break; // a server object, a held copy and the player do not spin here
         if (data.axis.x !== 0 || data.axis.y !== 0 || data.axis.z !== 0) {
           this.omegaAxes.set(anchor, data.axis);
           this.omegaAnchors.add(anchor);
@@ -1301,16 +1170,4 @@ export class PhysicsScriptPlayer {
         break;
     }
   }
-}
-
-/** Whether `node` hangs under a three Scene (a drawn tree). */
-function inScene(node: THREE.Object3D): boolean {
-  let root = node;
-  while (root.parent) root = root.parent;
-  return (root as THREE.Scene).isScene === true;
-}
-
-function isUnder(node: THREE.Object3D, root: THREE.Object3D): boolean {
-  for (let n: THREE.Object3D | null = node; n; n = n.parent) if (n === root) return true;
-  return false;
 }

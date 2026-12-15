@@ -4,8 +4,8 @@
  * The hook is split: the near cascade FIT still runs and reaches acgl2's caster draw; three's pass, its caster render, its receiver and every render or compile call stay out.
  * (The knob, the record and the install step in a three frame are verify-acgl2-shadow-host.ts.)
  */
+import { TestCamera, TestNode } from './_harness/testNode.js';
 import { cameraRecordOf, recordOfCamera } from './_harness/cameraRecordOf.js';
-import * as THREE from 'three';
 import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
 import { createSkyLightsRecord, setSunDir } from '@ac/world-geom/records/skyLight.js';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -45,10 +45,10 @@ function fakeAcgl2(calls: string[]): Acgl2Instance {
 }
 
 function installRig(calls: string[], search = '') {
-  const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera();
-  const sky = new THREE.Mesh(); scene.add(sky);
-  const land = new THREE.Mesh(); land.name = 'land'; scene.add(land);
+  const scene = new TestNode();
+  const camera = new TestCamera();
+  const sky = new TestNode(); scene.add(sky);
+  const land = new TestNode(); land.name = 'land'; scene.add(land);
   const sunLight = createSkyLightsRecord();
   // The raw GL calls of the threeOff clear (bindFramebuffer, viewport, clear, ...) are no-ops.
   const gl = new Proxy({} as Record<string, unknown>, { get: (t, k) => (k in t ? t[k as string] : () => undefined) });
@@ -61,7 +61,7 @@ function installRig(calls: string[], search = '') {
     shadowMap: { enabled: false, render() { leaks.push('shadowMap.render'); } },
     getDrawingBufferSize: (t: { x: number; y: number }) => { t.x = 100; t.y = 50; return t; }, getContext: () => gl, domElement: new EventTarget(),
   };
-  const host: Acgl2SceneHost = { scene, cameraRecord: recordOfCamera(camera), renderer: renderer as unknown as WorldCanvas, worldDrawHook: null };
+  const host: Acgl2SceneHost = { cameraRecord: recordOfCamera(camera), renderer: renderer as unknown as WorldCanvas, worldDrawHook: null };
   const a = fakeAcgl2(calls);
   const inst = installAcgl2({
     host, search, debugBag: () => ({}), hub: new Acgl2FeedHub(),
@@ -70,7 +70,7 @@ function installRig(calls: string[], search = '') {
     dats: () => FAKE_DATS, outdoors: () => true,
     load: () => Promise.resolve(() => a), log: (...a: unknown[]) => { logs.push(a.map(String).join(' ')); }, now: () => 0,
   });
-  const frame = (): void => { host.worldDrawHook!(host.renderer!, host.scene); };
+  const frame = (): void => { host.worldDrawHook!(host.renderer!, { r: 0, g: 0, b: 0 }); };
   const enable = async (): Promise<void> => { inst.setEnabled(true); await new Promise<void>((r) => setTimeout(r, 0)); };
   return { inst, calls, frame, enable, host, scene, camera, leaks, logs, sunLight };
 }
@@ -106,7 +106,7 @@ describe('threeOff plus acgl2shadow: the cascade fit runs, acgl2 draws the near 
       const rend = r.host.renderer!;
       // The one host object is both the acgl2 scene host and the gfx scene host (SceneManager is both).
       const h = r.host as Acgl2SceneHost & GfxSceneHost;
-      const world = (): void => h.worldDrawHook!(rend, h.scene);
+      const world = (): void => h.worldDrawHook!(rend, { r: 0, g: 0, b: 0 });
       if (h.frameHook) h.frameHook(rend, world); else world(); // Classic installs no Enhanced frame hook at all: the world draw runs bare
     };
     return { ...r, gfx, frame };

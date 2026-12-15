@@ -7,9 +7,9 @@
  *     input (camera outside the cells, data not loaded) answering null (= no flood answer, the PVS rule alone).
  *   - createDungeonCameraCell: the camera's cell, held for a few frames while the boom stands in a wall's thickness.
  */
+import { TestCamera } from './_harness/testNode.js';
 import { recordOfCamera } from './_harness/cameraRecordOf.js';
 import { describe, expect, it } from 'vitest';
-import * as THREE from 'three';
 import {
   GRAPH_CACHE_MAX, HOLD_CAMERA_CELL_FRAMES, RETRY_FRAMES, UnreachedFlood, createDungeonCameraCell,
 } from '../packages/renderer/src/dreamweave/perf/unreachedCells.js';
@@ -19,7 +19,7 @@ import type { CellCamera } from '@ac/world-geom/records/cellVisibility.js';
 
 /** The camera arrays of a three camera (the conversion the page uses); one shared instance, overwritten by each call. */
 const camArrays = new CellCameraArrays();
-const arr = (c: THREE.Camera): CellCamera => camArrays.write(recordOfCamera(c as THREE.PerspectiveCamera));
+const arr = (c: TestCamera): CellCamera => camArrays.write(recordOfCamera(c as TestCamera));
 
 // ---------------------------------------------------------------------------------------------------------------
 // Fixture: three cells in a row along AC +x, each portal a 2 x 2 quad (y -1..1, z 0..2): A (0x100) | x=10 | B (0x101) | x=20 | C (0x102).
@@ -53,8 +53,8 @@ function cellData(loaded: () => boolean = () => true): (cellId: number) => CellP
 }
 
 /** A camera in cell A (AC x = 5, z = 1, y = 0 -> three (5, 1, 0)), looking along three +X (toward the doorways) or -X (away). */
-function cameraIn(look: 'toward' | 'away'): THREE.PerspectiveCamera {
-  const cam = new THREE.PerspectiveCamera(65, 16 / 9, 0.1, 500);
+function cameraIn(look: 'toward' | 'away'): TestCamera {
+  const cam = new TestCamera(65, 16 / 9, 0.1, 500);
   cam.position.set(5, 1, 0);
   cam.lookAt(look === 'toward' ? 50 : -50, 1, 0);
   cam.updateMatrixWorld();
@@ -161,7 +161,7 @@ describe('UnreachedFlood', () => {
 });
 
 describe('the camera cell and the object cell the page hands the flood', () => {
-  const cam = new THREE.PerspectiveCamera(65, 16 / 9, 0.1, 500);
+  const cam = new TestCamera(65, 16 / 9, 0.1, 500);
   cam.position.set(3, 5, 7); // three (x, y, z) = AC (x = 3, y = 7, z = 5)
   cam.updateMatrixWorld();
 

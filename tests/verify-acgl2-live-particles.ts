@@ -32,9 +32,10 @@ describe('acgl2-live-particles verdict', () => {
     expect(verdict({ ...good, healthOk: false }, 1, 1, 0).why).toEqual(['acgl2 instance not healthy']);
     expect(verdict({ ...good, enabled: false }, 1, 1, 0).why).toEqual(['acgl2 not enabled']);
   });
-  it('the page task reads books only: it names the three counters and never the page address', () => {
-    expect(PARTICLES_JS).toContain('particle_gfx');
-    expect(PARTICLES_JS).toContain('isInstancedMesh');
+  it('the page task reads books only: it reads no scene (there is none) and never the page address', () => {
+    expect(PARTICLES_JS).toContain('threeMeshes'); // the regression-guard counters stay in the report, constant 0
+    expect(PARTICLES_JS).not.toContain('traverse');
+    expect(PARTICLES_JS).not.toContain('sceneManager');
     expect(PARTICLES_JS).not.toContain('location');
   });
   it('C5b: record emitters and part frames that match the posed frames pass; a drift or too few emitters each fail for their own reason', () => {

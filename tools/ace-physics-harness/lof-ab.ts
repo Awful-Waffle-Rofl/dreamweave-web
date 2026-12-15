@@ -4,7 +4,7 @@
 //   ALL=1 STEP=1 tools/ace-physics-harness/run.sh grid 01D2 02000001 1.25 54 76 -120 -100 7 > /tmp/grid.txt
 //   npx tsx tools/ace-physics-harness/lof-ab.ts /tmp/grid.txt 01D2 02000001 1.25      # SHOW=20 lists disagreements, ONLYDIFF=1 old/new splits
 // Prints {n, agreeNew, agreeOld, falseRefNew, falseClrNew, …, spawnRefNew, spawnFalseNew}. Added 2026-10-17 (Mountain Keep).
-import * as THREE from 'three';
+import { TestNode } from '../../tests/_harness/testNode.js';
 import { readFileSync } from 'node:fs';
 import { ItemType } from '@ac/shared';
 import { DatReader } from '../../packages/dat-parser/src/DatReader.js';
@@ -57,7 +57,7 @@ const mk = (dc: DungeonCollision) => {
 const A = mk(build(true)), B = mk(build(false));
 let me = { x: 0, y: 0, z: 0 };
 for (const s of [A, B]) s.missileLocalPlayer = () => ({ x: BX + me.x, y: BY + me.y, z: me.z, radius: human.radius, height: human.height, physicsRadius: human.spheres[0].radius });
-const mesh = new THREE.Group(); mesh.scale.setScalar(scale);
+const mesh = new TestNode(); mesh.scale.setScalar(scale);
 const T = 0x80000001;
 const stats = { n: 0, agreeNew: 0, agreeOld: 0, falseRefNew: 0, falseClrNew: 0, falseRefOld: 0, falseClrOld: 0, spawnRefNew: 0, spawnFalseNew: 0 };
 const out: string[] = [];

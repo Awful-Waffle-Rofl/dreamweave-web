@@ -217,7 +217,10 @@ async function unoccludedPointOf(page: Page, guid: number): Promise<{ x: number;
     const rect = sm.renderer.domElement.getBoundingClientRect();
     const h = Math.max(obj.collisionHeight, 1);
     return [0.95, 0.85, 0.75, 0.6, 0.45, 0.3, 0.15].map((f) => {
-      const p = new sm.camera.position.constructor(obj.record.pos[0], obj.record.pos[1] + h * f, obj.record.pos[2]); p.project(sm.camera);
+      const cr = sm.cameraRecord, V = cr.view, P = cr.projection, wx = obj.record.pos[0], wy = obj.record.pos[1] + h * f, wz = obj.record.pos[2];
+      const vx = V[0] * wx + V[4] * wy + V[8] * wz + V[12], vy = V[1] * wx + V[5] * wy + V[9] * wz + V[13], vz = V[2] * wx + V[6] * wy + V[10] * wz + V[14];
+      const cw = P[3] * vx + P[7] * vy + P[11] * vz + P[15], iw = 1 / cw;
+      const p = { x: (P[0] * vx + P[4] * vy + P[8] * vz + P[12]) * iw, y: (P[1] * vx + P[5] * vy + P[9] * vz + P[13]) * iw, z: (P[2] * vx + P[6] * vy + P[10] * vz + P[14]) * iw };
       return p.z > 1 ? null : { x: rect.left + (p.x + 1) / 2 * rect.width, y: rect.top + (1 - p.y) / 2 * rect.height };
     }).filter(Boolean);
   })()`) as Array<{ x: number; y: number }>;
