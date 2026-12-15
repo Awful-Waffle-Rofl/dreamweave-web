@@ -8,9 +8,14 @@
 export interface GlowRecord {
   /** The multiplier on every picked glow light's colour: the daylight gain (`glowGain`) while the effect is on and the viewer is not in a sealed interior, else 0. */
   gain: number;
+  /**
+   * The multiplier on the weapon glow lights' intensity (the elemental weapon / missile light, `FrameInput.weaponGlowGain`): the daylight gain outdoors, the night gain while the viewer is
+   * indoors (the sun reaches no cell), 0 while the `lights` effect is off. The weapon adopter (dreamweave/acgl2/weaponGlow.ts) reads it too: 0 = it gives acgl2 no weapon glow.
+   */
+  weaponGain: number;
 }
 
-export function createGlowRecord(): GlowRecord { return { gain: 0 }; }
+export function createGlowRecord(): GlowRecord { return { gain: 0, weaponGain: 0 }; }
 
 /** The shared record the glow hook writes and acgl2's frame input reads. */
 export const glowRecord: GlowRecord = createGlowRecord();

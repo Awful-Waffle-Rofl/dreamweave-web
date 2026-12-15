@@ -1,17 +1,22 @@
-import type { DrawTarget, FrameInput } from '@ac/acgl2';
+import type { DrawTarget, FrameInput, PostFrameApi } from '@ac/acgl2';
 import { skyFog as sharedFog, type SkyFogRecord } from '@ac/world-geom/records/skyLight.js';
 
 /** The acgl2 calls one frame makes (the `Acgl2` class satisfies this; tests pass a recording fake). */
 export interface Acgl2FrameApi {
   beginFrame(f: FrameInput): void;
   drawOpaque(t: DrawTarget): void;
-  drawAlpha(t: DrawTarget): void;
+  /** `deferMarkers` (F1): leave the world markers out; the frame draws them with `drawMarkers` after the post chain's composite. Absent or false: they draw at the end, as always. */
+  drawAlpha(t: DrawTarget, deferMarkers?: boolean): void;
   invalidateGlState(): void;
+  /** F1: the world markers, drawn on the default framebuffer after the post composite (every frame `drawAlpha` deferred them). Absent: the frame never defers them. */
+  drawMarkers?(t: DrawTarget): void;
+  /** F1: the marker pass has something to draw this frame, so the post composite keeps the scene depth for it. Absent: false. */
+  markersActive?(): boolean;
   /** The sky (A4.5): pass 0 before drawOpaque, pass 1 after drawAlpha. Absent: no sky is drawn. */
   drawSky?(t: DrawTarget, pass: 0 | 1): number;
 }
 
-export type Acgl2Phase = 'clear' | 'beginFrame' | 'drawSky' | 'drawOpaque' | 'drawAlpha';
+export type Acgl2Phase = 'clear' | 'beginFrame' | 'drawSky' | 'drawOpaque' | 'drawAlpha' | 'post' | 'drawMarkers';
 
 /** acgl2 threw. The frame is already cleared when this reaches the caller. */
 export class Acgl2FrameError extends Error {
@@ -22,7 +27,7 @@ export class Acgl2FrameError extends Error {
 }
 
 export interface Acgl2FrameResult {
-  /** beginFrame + drawOpaque + drawAlpha wall time: acgl2's own CPU cost. */
+  /** beginFrame + drawOpaque + drawAlpha wall time: acgl2's own CPU cost (with the post chain on, also its resolve, stages and composite, and the deferred markers). */
   frameMs: number;
 }
 
@@ -86,9 +91,16 @@ export interface Acgl2FrameDeps {
    * colour. The fog still blends the cells and objects it covers; it just is not the colour of the void where nothing is drawn. Absent: false.
    */
   dungeon?: boolean;
+  /**
+   * The post chain (F1). Absent, or with no stage enabled (`post.active()` false): the world draws on the canvas (framebuffer null) exactly as it always did, not one extra GL call.
+   * Active: the world draws into the chain's offscreen scene target (if the chain cannot make it, `post.disable` turns it off and the frame draws on the canvas; a chain without `disable` fails the frame as phase 'post'), and the chain composites onto the canvas BEFORE the overlay hook (and the deferred world markers), so those are never post-processed.
+   */
+  post?: PostFrameApi | null;
 }
 
 const CLEAR_RGB = new Float32Array(3);
+/** The post chain's scene target as the passes see it (one reused object; written once a frame). */
+const SCENE: DrawTarget = { framebuffer: null, width: 0, height: 0 };
 
 /** The sRGB transfer of a linear component (three's `LinearToSRGB`, what `Color.getRGB(.., SRGBColorSpace)` applies per channel). */
 export function linearToSrgb(c: number): number {
@@ -138,6 +150,9 @@ function clearTarget(gl: WebGL2RenderingContext | WebGLRenderingContext, framebu
  *   3. acgl2: beginFrame, sky pass 0, opaque, sky pass 1, alpha;
  *   4. the overlay hook.
  *
+ * With a post stage enabled (`d.post.active()`, F1) 2 and 3 run on the post chain's offscreen scene target instead of the canvas, and between 3 and 4 the chain resolves it, runs its stages and
+ * composites onto the canvas (framebuffer null); the world markers (deferred out of the alpha pass) and the overlay hook then draw on the canvas, after it, unprocessed.
+ *
  * The scene's world matrices are walked by SceneManager before the hook runs (the object feeds read them), not here. What acgl2 cannot draw is absent. A throw in 2 or 3 is rethrown
  * as Acgl2FrameError after the frame was cleared (best effort: a lost context ignores GL calls). `acgl2: null` draws steps 1 and 2 only.
  */
@@ -149,14 +164,41 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
   const target: DrawTarget = { framebuffer, width, height };
   const stopAt = d.stopAfter ?? 'none';
   const sky = d.sky && acgl2 !== null && typeof acgl2.drawSky === 'function';
+  // F1: the frame goes through the post chain only while a stage is enabled (decided inside the try, as phase 'post'); the canvas target, `target`, is then the chain's final destination and
+  // `scene` is what the world draws into (the one reused object: the canvas target itself when no chain runs).
+  let post: PostFrameApi | null = null;
+  let scene: DrawTarget = target;
+  let deferMarkers = false;
   let input: FrameInput | null = null;
   let phase: Acgl2Phase | null = null;
   let frameMs = 0;
   let finished = false;
   try {
+    if (acgl2 !== null && d.post != null) {
+      phase = 'post';
+      if (d.post.active()) post = d.post;
+    }
     phase = 'clear';
     if (acgl2) input = d.input(true, sky);
-    clearTarget(world.getContext(), framebuffer, width, height, clearColour(d.fog ?? sharedFog, d.background, CLEAR_RGB, d.dungeon === true));
+    // A drawing buffer with no pixels (a hidden or not-yet-laid-out canvas, size 0) is a transient condition, not a driver refusal: draw this frame on the canvas and leave the chain alone, so it
+    // is back on the moment the canvas has a size (`begin` would throw on it, and the failure path below latches the chain off until a context restore).
+    if (post !== null && !(width >= 1 && height >= 1)) post = null;
+    if (post !== null) {
+      phase = 'post';
+      deferMarkers = acgl2 !== null && typeof acgl2.drawMarkers === 'function';
+      SCENE.framebuffer = null; SCENE.width = width; SCENE.height = height;
+      try {
+        SCENE.framebuffer = post.begin(width, height, deferMarkers && acgl2!.markersActive?.() === true);
+        scene = SCENE;
+      } catch (err) {
+        // The driver refused the scene target. Nothing has been drawn: the chain turns itself off and this frame (and every one after) draws on the canvas as it did before any stage existed.
+        if (typeof post.disable !== 'function') throw err;
+        post.disable(err);
+        post = null; deferMarkers = false;
+      }
+      phase = 'clear';
+    }
+    clearTarget(world.getContext(), scene.framebuffer, width, height, clearColour(d.fog ?? sharedFog, d.background, CLEAR_RGB, d.dungeon === true));
     phase = null;
     if (!acgl2 || !input) { finished = true; return { frameMs }; }
     acgl2.invalidateGlState();
@@ -166,17 +208,22 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
     d.shadow?.();
     const probeOn = probeBegin(world, d.gpuProbe);
     try {
-      if (sky) { phase = 'drawSky'; acgl2.drawSky!(target, 0); }
-      if (stopAt === 'sky') { phase = null; frameMs += d.now() - t; finished = true; return { frameMs }; }
+      if (sky) { phase = 'drawSky'; acgl2.drawSky!(scene, 0); }
+      if (stopAt === 'sky') { if (post !== null) { phase = 'post'; presentPost(post, acgl2); } phase = null; frameMs += d.now() - t; finished = true; return { frameMs }; }
       phase = 'drawOpaque';
-      acgl2.drawOpaque(target);
+      acgl2.drawOpaque(scene);
     } finally { probeEnd(world, probeOn); }
-    if (stopAt === 'opaque') { phase = null; frameMs += d.now() - t; finished = true; return { frameMs }; }
-    if (sky) { phase = 'drawSky'; acgl2.drawSky!(target, 1); }
-    if (stopAt === 'main') { phase = null; frameMs += d.now() - t; finished = true; return { frameMs }; }
+    if (stopAt === 'opaque') { if (post !== null) { phase = 'post'; presentPost(post, acgl2); } phase = null; frameMs += d.now() - t; finished = true; return { frameMs }; }
+    if (sky) { phase = 'drawSky'; acgl2.drawSky!(scene, 1); }
+    if (stopAt === 'main') { if (post !== null) { phase = 'post'; presentPost(post, acgl2); } phase = null; frameMs += d.now() - t; finished = true; return { frameMs }; }
     phase = 'drawAlpha';
     const probeAlpha = probeBegin(world, d.gpuProbe);
-    try { acgl2.drawAlpha(target); } finally { probeEnd(world, probeAlpha); }
+    try { if (deferMarkers) acgl2.drawAlpha(scene, true); else acgl2.drawAlpha(scene); } finally { probeEnd(world, probeAlpha); }
+    if (post !== null) {
+      phase = 'post';
+      presentPost(post, acgl2);
+      if (deferMarkers) { phase = 'drawMarkers'; acgl2.drawMarkers!(target); }
+    }
     frameMs += d.now() - t;
     phase = null;
     if (d.overlay) {
@@ -187,10 +234,17 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
     if (phase === null) throw err;
     throw new Acgl2FrameError(phase, err);
   } finally {
-    // A frame that died part-way is a cleared frame, not half a world (best effort: a lost context ignores GL calls; the original error is the one to surface).
+    // A frame that died part-way is a cleared frame, not half a world (best effort: a lost context ignores GL calls; the original error is the one to surface). It is the CANVAS that is
+    // cleared, also when the world was drawing into the post chain's scene target: the canvas is what the player sees.
     if (!finished) {
       try { clearTarget(world.getContext(), framebuffer, width, height, clearColour(d.fog ?? sharedFog, d.background, CLEAR_RGB, d.dungeon === true)); } catch { /* nothing more to do */ }
     }
   }
   return { frameMs };
+}
+
+/** F1: the chain's resolve, stages and composite onto the canvas, then the instance forgets its GL shadow (the chain issued raw GL). */
+function presentPost(post: PostFrameApi, acgl2: Acgl2FrameApi): void {
+  post.end();
+  acgl2.invalidateGlState();
 }
