@@ -14,7 +14,7 @@
  */
 import type { SkyObject, SkyTimeOfDay } from '@ac/dat-parser/file-types/RegionDesc.js';
 import {
-  skyObjectArcAngle, skyObjectFlags, skyObjectFrameRaw, skyObjectHasArc, skyObjectHiddenByState, skyObjectStaticRotate,
+  skyObjectArcAngleInto, skyObjectFlags, skyObjectFrameRaw, skyObjectHasArc, skyObjectHiddenByState, skyObjectStaticRotate,
   type SkyObjectFlags, type SkyObjectFrameRaw,
 } from './skyState.js';
 
@@ -155,6 +155,8 @@ export class SkyObjectsFrame {
   private readonly repIdx: Int32Array;
   /** The timeline phase of the current `updateIn` (a typed cell: a double passed to `slot` would box). */
   private readonly tl = new Float64Array(1);
+  /** Scratch cells for the arc angle at the live phase [0] and at the timeline phase [1]. */
+  private readonly ang = new Float64Array(2);
   private readonly fr: SkyObjectFrameRaw = { cellX: 0, cellY: 0, cellZ: 0, localX: 0, localY: 0, localZ: 0 };
   // The keyframe pair of the last `update` (read back by tests).
   private prevIdx = 0;
@@ -251,7 +253,7 @@ export class SkyObjectsFrame {
       if (skyObjectHiddenByState(fl.isWeather, skyObj.properties, fl.hideOnFogOverride, hide)) {
         this.visible[i] = 0;
         // updateSkyMotion runs for every entry, hidden or not: an arc object still takes its angle.
-        if (skyObjectHasArc(skyObj)) { const hiddenAngle = skyObjectArcAngle(skyObj, t); if (!Number.isNaN(hiddenAngle)) { this.rotY[i] = 0; this.rotZ[i] = hiddenAngle * Math.PI / 180; } }
+        if (skyObjectHasArc(skyObj) && skyObjectArcAngleInto(skyObj, t, this.ang, 0)) { this.rotY[i] = 0; this.rotZ[i] = this.ang[0] * Math.PI / 180; }
         continue;
       }
       this.applied[i] = 1;
@@ -279,10 +281,11 @@ export class SkyObjectsFrame {
       const visible = this.drawable[i] === 1 && (fl.isBaseSky || translucency < 1);
       if (skyObjectHasArc(skyObj)) {
         // The window (show / hide) is the timeline's, at the era's cadence; the angle is the live phase's, every frame, and an object past its window holds its last angle (retail).
-        const angle = skyObjectArcAngle(skyObj, t);
-        if (Number.isNaN(skyObjectArcAngle(skyObj, tt))) { this.visible[i] = 0; if (!Number.isNaN(angle)) { this.rotY[i] = 0; this.rotZ[i] = angle * Math.PI / 180; } continue; }
+        const live = skyObjectArcAngleInto(skyObj, t, this.ang, 0); // the angles go through a typed cell, not a returned double (a heap number per call otherwise)
+        const inWindow = tt === t ? live : skyObjectArcAngleInto(skyObj, tt, this.ang, 1);
+        if (!inWindow) { this.visible[i] = 0; if (live) { this.rotY[i] = 0; this.rotZ[i] = this.ang[0] * Math.PI / 180; } continue; }
         this.visible[i] = visible ? 1 : 0;
-        if (!Number.isNaN(angle)) { this.rotY[i] = 0; this.rotZ[i] = angle * Math.PI / 180; }
+        if (live) { this.rotY[i] = 0; this.rotZ[i] = this.ang[0] * Math.PI / 180; }
         continue;
       }
       this.visible[i] = visible ? 1 : 0;

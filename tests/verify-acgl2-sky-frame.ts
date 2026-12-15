@@ -14,7 +14,7 @@ import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { ACGL2_SKY_GOLDEN } from './_harness/acgl2SkyGoldenValues.js';
 import { SKY_OBJ_SCALE, SkyObjectsFrame, skyCloudScroll, type SkyHideInput } from '@ac/world-geom/skyFrame.js';
-import { skyObjectArcAngle, fitSkyPlanarUv, skyBorderMaxVisible, skyEdgeWindow, SKY_PLANAR_UV_TOLERANCE } from '@ac/world-geom';
+import { skyObjectArcAngle, skyObjectArcAngleInto, fitSkyPlanarUv, skyBorderMaxVisible, skyEdgeWindow, SKY_PLANAR_UV_TOLERANCE } from '@ac/world-geom';
 import { SKY_CLOUD_LAYERS_GOLDEN as GOLD } from './_harness/skyCloudLayersGolden.js';
 
 const HOURS = [0, 3, 6, 9, 12, 15, 18, 21];
@@ -107,6 +107,19 @@ describe('SkyObjectsFrame (synthetic)', () => {
   });
   const key = (begin: number): DayGroup['skyTime'][number] => ({
     begin, dirBright: 1, dirHeading: 0, dirPitch: 0, dirColor: 0, ambBright: 1, ambColor: 0, minWorldFog: 0, maxWorldFog: 0, worldFogColor: 0, worldFog: 0, skyObjReplace: [],
+  });
+
+  it('skyObjectArcAngleInto is skyObjectArcAngle without the returned double: the same angle inside the window, false (cell untouched) outside it, begin = end = 0 always on', () => {
+    const cell = new Float64Array(2).fill(-999);
+    for (const o of [obj({ beginAngle: 10, endAngle: 170, beginTime: 0.25, endTime: 0.75 }), obj({ beginAngle: -23, endAngle: 203, beginTime: 0.16, endTime: 0.94 }), obj({ beginAngle: 37, endAngle: 0 })]) {
+      for (let t = 0; t <= 1.0001; t += 0.0125) {
+        const want = skyObjectArcAngle(o, t);
+        cell[1] = -999;
+        const ok = skyObjectArcAngleInto(o, t, cell, 1);
+        expect(ok).toBe(!Number.isNaN(want));
+        expect(cell[1]).toBe(ok ? want : -999);
+      }
+    }
   });
 
   it('inp[5] (the timeline phase) is unset by default and applies to ONE updateIn: a caller that writes only inp[0] gets the live-phase result, and never a stale phase', () => {
