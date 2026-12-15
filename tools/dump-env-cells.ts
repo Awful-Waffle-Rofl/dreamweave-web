@@ -23,7 +23,7 @@ const py = process.argv[4] === undefined ? null : Number(process.argv[4]);
 
 const db = new DatDatabase(readFileSync(join(dir, 'client_cell_1.dat')).buffer as ArrayBuffer);
 const rows: Array<{ id: number; flags: number; x: number; y: number; z: number; d: number | null; stabs: number }> = [];
-for (let i = 0x0100; i < 0xffff; i++) {
+for (let i = 0x0100; i < 0xfffe; i++) {
   const id = ((lb << 16) | i) >>> 0;
   if (!db.hasFile(id)) continue;
   const data = db.getFileData(id);
