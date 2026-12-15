@@ -7,7 +7,7 @@
  */
 import { existsSync } from 'node:fs';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { Acgl2, CELL_SIZE, PART_BUILDING, PIPE_LAND, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_PUNCH, REC_INTS, type FrameInput } from '../packages/acgl2/src/index.js';
+import { Acgl2, CELL_SIZE, PART_BUILDING, PIPE_LAND, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_PUNCH, PIPE_PUNCH_MARK, REC_INTS, type FrameInput } from '../packages/acgl2/src/index.js';
 import { Frustum } from '../packages/acgl2/src/world/Frustum.js';
 import {
   DrawPlan, RetailDrawPlanner, ENTRY_ALPHA, ENTRY_CLIP, ENTRY_IMMEDIATE, SURFACE_ALPHA, SURFACE_CLIP, SURFACE_IMMEDIATE, degradeLevelDerived, MAX_CELL_2D_DEGRADE_DISTANCE,
@@ -199,9 +199,9 @@ describe.skipIf(!HAS_DATS)('acgl2 list fill over the real Holtburg scene (needs 
       const gotAlpha: string[] = [];
       for (let i = 0; i < w.alphaCount; i++) gotAlpha.push(rec(w.alphaList, i));
       expect(gotAlpha).toEqual(wantAlpha);
-      // the opaque pass: terrain and punches first, then per segment its immediates (as a multiset) and its clip entries (in order)
+      // the opaque pass: terrain, then the punch marks and erases, first, then per segment its immediates (as a multiset) and its clip entries (in order)
       let at = 0;
-      while (at < w.opaqueCount && (w.opaqueList[at * REC_INTS] === PIPE_LAND || w.opaqueList[at * REC_INTS] === PIPE_PUNCH)) at++;
+      while (at < w.opaqueCount && (w.opaqueList[at * REC_INTS] === PIPE_LAND || w.opaqueList[at * REC_INTS] === PIPE_PUNCH_MARK || w.opaqueList[at * REC_INTS] === PIPE_PUNCH)) at++;
       for (const seg of wantSeg) {
         const got = [];
         for (let k = 0; k < seg.imm.length; k++) got.push(rec(w.opaqueList, at++));
