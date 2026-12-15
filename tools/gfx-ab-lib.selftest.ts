@@ -314,8 +314,7 @@ eq('the diff under the tolerance does not count as over (differs)', rowVerdict(r
 // --- planFor / runScenes ---
 eq('no --expect: a control row plus one informational row per non-classic preset', planFor(null, ['classic', 'low', 'high']).rows.map((r) => [r.a, r.b, r.expect]), [['classic', 'classic', 'identical'], ['classic', 'low', 'any'], ['classic', 'high', 'any']]);
 eq('identical: every preset must match', planFor('identical', ['classic', 'medium']).rows.map((r) => [r.b, r.expect]), [['classic', 'identical'], ['medium', 'identical']]);
-eq('base: the five base rows, classic as A, all identical', planFor('base', []).rows.map((r) => [r.a, r.b, r.expect]), [['classic', 'classic', 'identical'], ['classic', 'fx:none', 'identical'], ['classic', 'fx:raw', 'identical'], ['classic', 'fx:direct', 'identical'], ['classic', 'classic@end', 'identical']]);
-eq('base: the fx:direct row applies to every scene', planFor('base', []).rows.filter((r) => r.b === 'fx:direct').map((r) => [r.scene, r.a, r.expect]), [['*', 'classic', 'identical']]);
+eq('base: the three base rows, classic as A, all identical', planFor('base', []).rows.map((r) => [r.a, r.b, r.expect]), [['classic', 'classic', 'identical'], ['classic', 'fx:none', 'identical'], ['classic', 'classic@end', 'identical']]);
 eq('runScenes starts with the three stock scenes', runScenes('waveb').slice(0, 3).map((x) => x.name), ['holtburg-noon', 'holtburg-midnight', 'dungeon']);
 
 // --- overallVerdict / report ---

@@ -390,9 +390,7 @@ describe('High sun aim: installed', () => {
     const sunLight = retailSun(62.79, 270);
     const retailPos = lightDir(sunLight);
     const { rec, expected } = skyWithSun(VIEWER, 133.46, 96.3);
-    const scene = new THREE.Scene();
-    const camera = cameraAt(VIEWER);
-    const inst = mk([installShadows, installSunAim], { sceneManager: { scene, camera, frameHook: null, frameShed: null }, env: aimEnv(sunLight, rec) });
+    const inst = mk([installShadows, installSunAim], { sceneManager: { frameHook: null, frameShed: null }, env: aimEnv(sunLight, rec) });
     const cc = { color: new THREE.Color(), alpha: 1 };
     const clear = Object.assign(() => {}, { setRGB: (x: number, y: number, z: number) => cc.color.setRGB(x, y, z), copy: (c: THREE.Color) => cc.color.copy(c) });
     const r = {
