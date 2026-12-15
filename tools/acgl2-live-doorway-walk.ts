@@ -45,6 +45,17 @@ export const RECORD_JS = `(() => {
 })()`;
 export const TAKE_JS = `(() => { const r = window.__walkRec; const rows = r ? r.rows : []; if (r) r.rows = []; return { rows, err: r && r.err || null }; })()`;
 
+/** Use the nearest door within 12 m through the agent API (`__acAgent.look` / `.use`, on both builds): a closed door stops the walk at the threshold. Answers what it saw, for the log. */
+export const OPEN_DOOR_JS = `(() => {
+  const a = window.__acAgent;
+  if (!a || !a.look || !a.use) return { err: 'no agent api' };
+  const near = a.look({ radius: 12, max: 100 }).nearby.map((o) => ({ guid: o.guid, name: o.name, kind: o.kind, dist: +o.dist.toFixed(1) }));
+  const doors = near.filter((o) => /door/i.test(o.name || '')).sort((x, y) => x.dist - y.dist);
+  if (doors.length === 0) return { err: 'no door within 12 m', near: near.slice(0, 8) };
+  a.use(doors[0].guid);
+  return { used: doors[0], doors: doors.length };
+})()`;
+
 /** The indoor-view state a row is in: the flag and the viewer cell (a change of either is a switch of the frame's drawing root). */
 const stateOf = (r: WalkRow): string => `${r[7]}:${r[8]}:${r[9]}:${r[10]}`;
 
@@ -92,12 +103,20 @@ export async function main(argv: string[]): Promise<number> {
       await page.waitForTimeout(settleMs);
       await page.evaluate(RECORD_JS);
       const take = async (): Promise<WalkRow[]> => { const g = await page.evaluate(TAKE_JS) as { rows: WalkRow[]; err: string | null }; if (g.err) log(`[doorway-walk] recorder error ${g.err}`); return g.rows; };
+      // a closed door blocks the walk: use it, let it swing, then stand at the scenario pose again (the door stays open for a while)
+      const openAndReturn = async (): Promise<void> => {
+        const o = await page.evaluate(OPEN_DOOR_JS);
+        log(`[doorway-walk] open door: ${JSON.stringify(o)}`);
+        await page.waitForTimeout(3500);
+        await teleport(page, scenario.teleport, 3500);
+        await page.evaluate(`window.acDebug.setPlayerYaw(${inYaw})`);
+        await page.waitForTimeout(1200);
+      };
       // phase A: continuous round trips
       const walks: Array<{ rep: number; rows: WalkRow[]; flashes: ReturnType<typeof findFlashes>; transitions: ReturnType<typeof transitions> }> = [];
       for (let rep = 0; rep < reps; rep++) {
         await teleport(page, scenario.teleport, 6000);
-        await page.evaluate(`window.acDebug.setPlayerYaw(${inYaw})`);
-        await page.waitForTimeout(1500);
+        await openAndReturn();
         await take();
         await holdKey(page, 'KeyW', inMs);
         await page.evaluate(`window.acDebug.setPlayerYaw(${outYaw})`);
@@ -111,8 +130,7 @@ export async function main(argv: string[]): Promise<number> {
       // phase B: pulses with a screenshot after each
       const shots: Array<{ n: number; phase: string; row: WalkRow | null }> = [];
       await teleport(page, scenario.teleport, 6000);
-      await page.evaluate(`window.acDebug.setPlayerYaw(${inYaw})`);
-      await page.waitForTimeout(1500);
+      await openAndReturn();
       await take();
       let n = 0;
       const shot = async (phase: string): Promise<void> => {
