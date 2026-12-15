@@ -1,6 +1,6 @@
 /**
  * The OLD three side of the P1 goldens (acgl2 cutover prep): what three.js and the three-built models say for the held-copy
- * matrices. ONLY the golden generator (tools/wg-held-golden-gen.ts) imports this file; no test does. It is the one three importer
+ * matrices. The golden generators import this file (tools/wg-held-golden-gen.ts was retired with measureReal); no test does. It is the one three importer
  * the P1 goldens add (it replaces the three import of tests/verify-world-geom-held-item.ts, so the tests bucket of the three ratchet
  * does not grow), and it is deleted with the held-copy tree (3d-3), when the goldens can no longer be regenerated. Its nametag-height
  * half went in C1b-3f-2 (the height is figureBoundsAc now; tests/verify-nametag-drawn-height.ts pins it against the frozen goldens).
@@ -140,18 +140,3 @@ export function heldRenderer(portal: DatDatabase): SetupModelRenderer {
   return new SetupModelRenderer(portal, { createMesh: () => new THREE.Group() } as unknown as ModelRenderer);
 }
 
-/** The real holder and item Setups, built and attached as the wield path does. One renderer per group-3 case set (it mutates the holder). */
-export function measureReal(r: SetupModelRenderer, c: RealCase): HeldMeasure {
-  const holder = r.loadSetupModel(c.holderId)!;
-  if (c.scaledHolder) scaleHolder(holder);
-  const loc = holder.holdingLocations.get(c.location)!;
-  const root = r.createSetupMeshWithOverrides(c.holderId)!;
-  applyRoot(root, c.rx);
-  const partMesh = root.getObjectByName(`part_${loc.partId}`)!;
-  const item = buildWieldedItemMesh(r, itemVisualDescOf({ setupId: c.itemId, objScale: c.objScale })!, c.placement, () => null)!;
-  item.position.set(loc.frame.origin.x, loc.frame.origin.z, loc.frame.origin.y);
-  item.quaternion.set(-loc.frame.orientation.x, -loc.frame.orientation.z, -loc.frame.orientation.y, loc.frame.orientation.w);
-  attachHeldChild(root, partMesh, item, c.location, 9000 + c.location);
-  const itemParts = getPartPlacements(r.loadSetupModel(c.itemId)!, c.placement);
-  return measure({ root, holdPart: loc.partId, item, itemParts });
-}

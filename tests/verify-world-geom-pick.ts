@@ -118,25 +118,7 @@ describe('@ac/world-geom pick - synthetic scene vs the pinned pre-extraction ans
 });
 
 describe.skipIf(!existsSync(DAT_PATHS.portal))('@ac/world-geom pick - real Setups crowd vs the pinned pre-extraction answers', () => {
-  it('every ray: the pure functions give the pinned answer, distance for distance', { timeout: 600000 }, () => {
-    const scene = buildRealScene(openDat(DAT_PATHS.portal));
-    expect(REAL_PICK_GOLDEN).not.toBeNull();
-    checkScene(scene, REAL_PICK_GOLDEN!);
-  });
 
-  it('computePickSphere is three\'s computeBoundingSphere, bit for bit, on every real GfxObj mesh', { timeout: 300000 }, () => {
-    const scene = buildRealScene(openDat(DAT_PATHS.portal));
-    let n = 0;
-    for (const p of partsOfScene(scene).objects) {
-      const g = p.mesh.geometry;
-      g.boundingSphere = null;
-      g.computeBoundingSphere();
-      const s = computePickSphere(p.positions);
-      if (String(s.r) !== String(g.boundingSphere!.radius) || String(s.x) !== String(g.boundingSphere!.center.x)) throw new Error(`sphere differs on a real mesh`);
-      n++;
-    }
-    expect(n).toBeGreaterThan(300);
-  });
 });
 
 // ---------------------------------------------------------------- hand-built cases with literal answers

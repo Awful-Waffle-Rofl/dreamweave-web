@@ -36,11 +36,11 @@ import { hangCopy, takeCopyOff } from './_harness/heldCopyFixture.ts';
 import { applyViewerFade } from '../packages/renderer/src/scene/ViewerFade.ts';
 import {
   PHYSICS_STATE_KEY, setObjectTranslucency, setPartTranslucency, setServerTranslucency, refreshRecord,
-} from '../packages/renderer/src/models/ObjectTranslucency.ts';
+} from './_harness/nodePartWriters.ts';
 import { AnimationHookType } from '@ac/dat-parser';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.ts';
 import { initLocalPlayerObject } from '../packages/renderer/src/world/LocalPlayerObject.ts';
-import { setPartMaterialValue } from '../packages/renderer/src/models/PartMaterialState.ts';
+import { setPartMaterialValue } from './_harness/nodePartWriters.ts';
 import { linkedRecord, linkPartRecord, unlinkPartRecord } from '../packages/renderer/src/models/PartRecordLink.ts';
 import { dropHeldCopy, dropHeldRecordsOf, fileHeldCopy, heldRecordPoolSize } from '../packages/renderer/src/models/HeldRecords.ts';
 import { DIFFUSE_STEP, diffuseOfQ, diffuseQOf } from '../packages/acgl2/src/gl/DataTextures.js';

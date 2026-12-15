@@ -353,7 +353,7 @@ async function main(): Promise<void> {
   rec.setPhase('portal-space');
   tryRun('portal space', () => {
     portalDb.getFileData(0x25000010);
-    setupModelRenderer.createSetupMesh(0x02000306);
+    setupModelRenderer.loadSetupModel(0x02000306);
     portalDb.getFileData(0x030005AC);
   });
 
@@ -390,7 +390,7 @@ async function main(): Promise<void> {
     for (const r of didStmt.all(wcid) as Array<{ type: number; value: number }>) dids.set(r.type, r.value >>> 0);
     tryRun(`weenie ${wcid}`, () => {
       const setup = dids.get(1); // PropertyDataId.Setup
-      if (setup) setupModelRenderer.createSetupMesh(setup);
+      if (setup) setupModelRenderer.loadSetupModel(setup);
       const mt = dids.get(2); // MotionTable
       if (mt) { const mm = new MotionManager(portalDb); const t = mm.loadMotionTable(mt); if (t) { mm.setMotionTable(t); mm.setDefaultStance(); mm.update(0.1); } }
       const st = dids.get(3); if (st) portalDb.getFileData(st); // SoundTable (waves load on play)

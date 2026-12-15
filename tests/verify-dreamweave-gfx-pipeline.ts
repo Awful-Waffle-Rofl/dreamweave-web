@@ -20,9 +20,6 @@ import {
   GFX_DEBUG_HANDLE, GFX_PRESET_ORDER, NO_EFFECTS,
   type GfxController, type GfxEffects, type GfxPreset, type GfxState,
 } from '../packages/renderer/src/dreamweave/gfx/contract.js';
-import {
-  applyRetailLighting, enableRetailExtensionTracking, retailExtensionTrackedCount, setRetailShaderExtension,
-} from '../packages/renderer/src/models/RetailLighting.js';
 import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
 import { setRenderAdaptConfig } from '../packages/renderer/src/scene/RenderScale.js';
 import { drawAcgl2Frame } from '../packages/renderer/src/dreamweave/acgl2/frame.js';
@@ -103,16 +100,6 @@ function frame(h: GfxSceneHost, r: FakeRenderer): void {
 
 describe('Enhanced Graphics P0: Classic attaches nothing', () => {
   // First in the file: module state starts with tracking off, as in the upstream edition.
-  it('retail materials are not tracked until enableRetailExtensionTracking() (upstream pays nothing)', () => {
-    const before = retailExtensionTrackedCount();
-    applyRetailLighting(new THREE.MeshLambertMaterial(), 'object');
-    applyRetailLighting(new THREE.MeshLambertMaterial(), 'landscape');
-    expect(before).toBe(0);
-    expect(retailExtensionTrackedCount()).toBe(0);
-    enableRetailExtensionTracking();
-    applyRetailLighting(new THREE.MeshLambertMaterial(), 'object');
-    expect(retailExtensionTrackedCount()).toBe(1);
-  });
 
   it('classic: no frame hook, no targets; the frame draws straight to the canvas', () => {
     const h = host();
@@ -129,32 +116,6 @@ describe('Enhanced Graphics P0: Classic attaches nothing', () => {
     expect(h.frameShed?.shed()).toBe(false);
   });
 
-  it('a retail program compiled with no extension is byte-identical and keeps its cache key after an extension came and went', () => {
-    const compile = (m: THREE.Material) => {
-      const shader = { uniforms: {}, vertexShader: THREE.ShaderLib.lambert.vertexShader, fragmentShader: THREE.ShaderLib.lambert.fragmentShader };
-      m.onBeforeCompile(shader as never, null as never);
-      return shader;
-    };
-    enableRetailExtensionTracking(); // DreamWeave turns it on before the first material
-    const mat = applyRetailLighting(new THREE.MeshLambertMaterial(), 'object');
-    const key0 = mat.customProgramCacheKey();
-    const shader0 = compile(mat);
-    const v0 = mat.version;
-    const ext = vi.fn((s: { fragmentShader: string }) => { s.fragmentShader += '\n// enhanced'; });
-    setRetailShaderExtension(ext as never, 'test');
-    // Installed: a different key (no program sharing) and the material is due a program lookup.
-    expect(mat.customProgramCacheKey()).not.toBe(key0);
-    expect(mat.version).toBeGreaterThan(v0);
-    expect(compile(mat).fragmentShader.endsWith('// enhanced')).toBe(true);
-    expect(ext).toHaveBeenCalledWith(expect.anything(), 'object');
-    const v1 = mat.version;
-    setRetailShaderExtension(null);
-    expect(mat.customProgramCacheKey()).toBe(key0);
-    expect(mat.version).toBeGreaterThan(v1);
-    const shader1 = compile(mat);
-    expect(shader1.vertexShader).toBe(shader0.vertexShader);
-    expect(shader1.fragmentShader).toBe(shader0.fragmentShader);
-  });
 });
 
 describe('Enhanced Graphics P0: classic -> low -> classic installs, then removes and frees everything', () => {

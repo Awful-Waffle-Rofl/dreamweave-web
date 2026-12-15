@@ -1,14 +1,21 @@
 /**
- * The three.js build of a character, as the preview kit's `buildCharacterModel` made it before the front door preview moved to acgl2 (C11b): the builder's look handed to
- * `SetupModelRenderer.createSetupMeshWithOverrides`. The front door no longer builds this (it draws the look's data through acgl2); tests of the world's three build path
- * of a character (the DAT-access probes, the model-build checks) keep exercising it through this helper. No three import here: the group type comes from the renderer.
+ * A character's build as the world reads it: the preview kit's look (`CharacterModelBuilder.buildCharacterLook`) and its Setup model. Until the three mesh builders retired
+ * (C14z materials), this handed the look to `SetupModelRenderer.createSetupMeshWithOverrides` and returned the three group; acgl2 draws the look's data, so the harness
+ * keeps only the DAT reads (the Setup load) and returns the look with its setup. A test that inspected the group's nodes was retired with the builder.
  */
 import type { AppearanceInfo, Gender, Heritage } from '@ac/shared';
 import type { CharacterModelBuilder } from '../../packages/renderer/src/models/CharacterModelBuilder.js';
-import type { SetupModelRenderer } from '../../packages/renderer/src/models/SetupModelRenderer.js';
 import { PLACEMENT_RESTING } from '../../packages/renderer/src/models/SetupModelGroup.js';
+import type { SetupModelRenderer } from '../../packages/renderer/src/models/SetupModelRenderer.js';
 
-export type CharacterGroup = ReturnType<SetupModelRenderer['createSetupMeshWithOverrides']>;
+type Look = NonNullable<ReturnType<CharacterModelBuilder['buildCharacterLook']>>;
+export interface CharacterGroup {
+  name: string;
+  look: Look;
+  setup: ReturnType<SetupModelRenderer['loadSetupModel']> | null;
+  /** What the retired mesh builder was handed: [setup id, placement, part changes | undefined, texture overrides | undefined, palette colours | undefined]. */
+  meshArgs: [number, number, Look['partChanges'] | undefined, Look['perPartTextureOverrides'] | undefined, number[] | undefined];
+}
 
 export function buildCharacterModel(
   builder: CharacterModelBuilder,
@@ -21,13 +28,10 @@ export function buildCharacterModel(
 ): CharacterGroup | null {
   const look = builder.buildCharacterLook(heritage, gender, appearance);
   if (!look) return null;
-  const group = setups.createSetupMeshWithOverrides(
-    setupIdOverride || look.setupId,
-    PLACEMENT_RESTING,
-    look.partChanges.size > 0 ? look.partChanges : undefined,
-    look.perPartTextureOverrides.size > 0 ? look.perPartTextureOverrides : undefined,
-    look.paletteColors ?? undefined,
-  );
-  if (group) group.name = 'player_character';
-  return group;
+  const setupId = setupIdOverride || look.setupId;
+  const setup = typeof setups.loadSetupModel === 'function' ? setups.loadSetupModel(setupId) : null;
+  return {
+    name: 'player_character', look, setup,
+    meshArgs: [setupId, PLACEMENT_RESTING, look.partChanges.size > 0 ? look.partChanges : undefined, look.perPartTextureOverrides.size > 0 ? look.perPartTextureOverrides : undefined, look.paletteColors ?? undefined],
+  };
 }

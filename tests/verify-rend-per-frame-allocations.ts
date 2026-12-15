@@ -265,26 +265,6 @@ describe('TextureManager — LRU in Map insertion order', () => {
     expect(reads).toEqual([0x06000002]); // was evicted → re-read
   });
 
-  it('texture cache: evicts the LRU entry without disposing it (sweep() owns disposal); 0 = unlimited', () => {
-    const { db } = fakeDb();
-    const tm = new TextureManager(db as never, 0);
-    const disposed: number[] = [];
-    const t1 = tm.getTexture(0x05000001)!; t1.addEventListener('dispose', () => disposed.push(1));
-    const t2 = tm.getTexture(0x05000002)!; t2.addEventListener('dispose', () => disposed.push(2));
-    expect(tm.getTexture(0x05000001)).toBe(t1); // hit → t2 is now LRU
-    tm.getTexture(0x05000003);
-    expect(disposed).toEqual([]); // PERF.browser-memory-crash: eviction forgets only
-    expect(tm.getTexture(0x05000001)).toBe(t1);
-    expect(tm.stats.textures).toBe(2);
-    tm.sweep(new Set([t1]));
-    expect(disposed).toEqual([2]);
-
-    const { db: db2 } = fakeDb();
-    const unlimited = new TextureManager(db2 as never, 0);
-    for (let i = 1; i <= 50; i++) unlimited.getTexture(0x05000000 + i);
-    expect(unlimited.stats.textures).toBe(50);
-    expect(unlimited.stats.rgbaEntries).toBe(50);
-  });
 });
 
 /* ─────────────── DegradeLod ancestor memo ─────────────── */

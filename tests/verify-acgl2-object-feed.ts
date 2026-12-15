@@ -43,8 +43,8 @@ import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScr
 import { AnimationHookType } from '@ac/dat-parser';
 import { lightTintSource, wireSpellLightTint } from '../packages/renderer/src/dreamweave/gfx/lights/spellLightTint.js';
 import { elementLightColor, UI_EFFECTS_FIRE } from '../packages/renderer/src/dreamweave/gfx/lights/elementLight.js';
-import { refreshRecord, setPartTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.ts';
-import { setPartMaterialValue } from '../packages/renderer/src/models/PartMaterialState.ts';
+import { refreshRecord, setPartTranslucency } from './_harness/nodePartWriters.ts';
+import { setPartMaterialValue } from './_harness/nodePartWriters.ts';
 import { Acgl2CellFeedHub, type CellFrameSources } from '../packages/renderer/src/dreamweave/acgl2/cellFeed.ts';
 import type { LightInfo } from '@ac/dat-parser/file-types/SetupModel.js';
 import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';

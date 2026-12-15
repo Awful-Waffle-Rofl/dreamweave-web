@@ -103,37 +103,6 @@ describe.skipIf(!hasPortalDat)('Phase 13 — Multi-Part Models + Clothing Appear
       }
     });
 
-    it('should assemble multi-part models into Three.js Groups', () => {
-      const ids = findSetupIds(100);
-      let assembled = 0;
-
-      for (const id of ids) {
-        const setup = setupModelRenderer.loadSetupModel(id);
-        if (!setup || setup.parts.length < 2) continue;
-
-        // Check that at least some parts produce meshes via createMesh
-        let meshCount = 0;
-        for (const partId of setup.parts) {
-          const mesh = modelRenderer.createMesh(partId);
-          if (mesh) meshCount++;
-        }
-        if (meshCount === 0) continue;
-
-        const group = setupModelRenderer.createSetupMesh(id);
-        if (!group) continue;
-
-        // Count total descendants including nested children
-        let totalDescendants = 0;
-        group.traverse(() => { totalDescendants++; });
-        totalDescendants -= 1; // exclude root
-
-        if (totalDescendants > 0) {
-          assembled++;
-        }
-        if (assembled >= 10) break;
-      }
-      expect(assembled).toBeGreaterThanOrEqual(5);
-    });
 
     it('should position parts using Frame transforms from PlacementFrames', () => {
       const ids = findSetupIds(50);
@@ -175,44 +144,6 @@ describe.skipIf(!hasPortalDat)('Phase 13 — Multi-Part Models + Clothing Appear
       expect(withDimensions / ids.length).toBeGreaterThanOrEqual(0.5);
     });
 
-    it('should respect parentIndex hierarchy when building groups', () => {
-      const ids = findSetupIds(200);
-      let tested = 0;
-
-      for (const id of ids) {
-        const setup = setupModelRenderer.loadSetupModel(id);
-        if (!setup || setup.parentIndex.length === 0 || setup.parts.length < 3) continue;
-
-        // Check that at least some parts have valid geometry
-        let hasDrawable = false;
-        for (const partId of setup.parts) {
-          const gfxObj = modelRenderer.loadGfxObj(partId);
-          if (gfxObj && (gfxObj.polygons.length > 0 || gfxObj.physicsPolygons.size > 0)) {
-            hasDrawable = true;
-            break;
-          }
-        }
-        if (!hasDrawable) continue;
-
-        const group = setupModelRenderer.createSetupMesh(id);
-        if (!group) continue;
-
-        // Count total descendants (including nested children)
-        let totalDescendants = 0;
-        group.traverse(() => { totalDescendants++; });
-        // Subtract the root group itself
-        totalDescendants -= 1;
-
-        if (totalDescendants === 0) continue;
-
-        // With parentIndex, some parts should be nested under others
-        // The total object count should be at least some of the parts
-        expect(totalDescendants).toBeGreaterThan(0);
-        tested++;
-        if (tested >= 5) break;
-      }
-      expect(tested).toBeGreaterThanOrEqual(1);
-    });
 
     it('should cache loaded SetupModels', () => {
       const ids = findSetupIds(5);
@@ -451,37 +382,7 @@ describe.skipIf(!hasPortalDat)('Phase 13 — Multi-Part Models + Clothing Appear
       }
     });
 
-    it('should build character model for Aluvian male', () => {
-      const model = buildCharacterModel(characterModelBuilder, setupModelRenderer,
-        Heritage.Aluvian,
-        Gender.Male,
-        makeDefaultAppearance(),
-      );
-      expect(model).not.toBeNull();
-      expect(model!.name).toBe('player_character');
 
-      // Should have multiple body parts
-      let partCount = 0;
-      model!.traverse((child) => {
-        if (child.name.startsWith('part_')) partCount++;
-      });
-      expect(partCount).toBeGreaterThan(5);
-    });
-
-    it('should build character model for Gharundim female', () => {
-      const model = buildCharacterModel(characterModelBuilder, setupModelRenderer,
-        Heritage.Gharundim,
-        Gender.Female,
-        makeDefaultAppearance(),
-      );
-      expect(model).not.toBeNull();
-
-      let partCount = 0;
-      model!.traverse((child) => {
-        if (child.name.startsWith('part_')) partCount++;
-      });
-      expect(partCount).toBeGreaterThan(5);
-    });
 
     it('should build character model for all heritages', () => {
       const heritages = [Heritage.Aluvian, Heritage.Gharundim, Heritage.Sho, Heritage.Viamontian];
@@ -531,35 +432,6 @@ describe.skipIf(!hasPortalDat)('Phase 13 — Multi-Part Models + Clothing Appear
       }
     });
 
-    it('should create setup mesh with part overrides', () => {
-      const sexCG = characterModelBuilder.getSexCG(Heritage.Aluvian, Gender.Male);
-      expect(sexCG).not.toBeNull();
-
-      // Create a mesh with no overrides
-      const base = setupModelRenderer.createSetupMesh(sexCG!.setupId);
-      expect(base).not.toBeNull();
-
-      // Create with overrides (using base ObjDesc part changes)
-      const partChanges = new Map<number, number>();
-      for (const apc of sexCG!.baseObjDesc.animPartChanges) {
-        partChanges.set(apc.partIndex, apc.partId);
-      }
-
-      const withOverrides = setupModelRenderer.createSetupMeshWithOverrides(
-        sexCG!.setupId,
-        0,
-        partChanges.size > 0 ? partChanges : undefined,
-      );
-      expect(withOverrides).not.toBeNull();
-
-      // Both should have body parts
-      let basePartCount = 0;
-      let overridePartCount = 0;
-      base!.traverse((child) => { if (child.name.startsWith('part_')) basePartCount++; });
-      withOverrides!.traverse((child) => { if (child.name.startsWith('part_')) overridePartCount++; });
-      expect(basePartCount).toBeGreaterThan(0);
-      expect(overridePartCount).toBeGreaterThan(0);
-    });
 
     it('should create texture with composite palette', () => {
       const sexCG = characterModelBuilder.getSexCG(Heritage.Aluvian, Gender.Male);

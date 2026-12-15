@@ -202,7 +202,7 @@ describe.skipIf(!HAVE_DATS)('character select over the streamed char-select set 
     const sky = new SkyboxRenderer(rd.skyInfo, rd.gameTime);
     expect(missesOf(() => {
       // The terrain's dat reads (acgl2 plans its terrain from these textures; C3-tr deleted the three.js builders that used to make them): ground, road and alpha maps.
-      for (const d of texMerge.terrainDesc) textureManager.getTexture(d.terrainTex.texGID, undefined, false, 'landscape');
+      for (const d of texMerge.terrainDesc) textureManager.getRGBA(d.terrainTex.texGID);
       for (const g of [...texMerge.roadMaps.map((m) => m.roadTexGID), ...texMerge.cornerTerrainMaps.map((m) => m.texGID), ...texMerge.sideTerrainMaps.map((m) => m.texGID)]) textureManager.getRGBA(g);
       detailTexturing.loadSurfaces(texMerge, textureManager);
       for (let g = 0; g < (rd.skyInfo?.dayGroups.length ?? 0); g++) {
@@ -218,7 +218,7 @@ describe.skipIf(!HAVE_DATS)('character select over the streamed char-select set 
           const parts = modelRenderer.skyLayer(o.defaultGFXObjectId);
           if (!parts) continue;
           gfxRead++;
-          for (const part of parts) materialFactory.getMaterial(part.surfaceId);
+          for (const part of parts) materialFactory.getSurface(part.surfaceId);
         }
       }
       expect(gfxRead).toBeGreaterThan(0); // control: the loop read something

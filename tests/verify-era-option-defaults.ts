@@ -348,9 +348,9 @@ describe('BUG.ac1999-texture-resolution-defaults: the 1999 texture-resolution me
   it('item L of the 1999 menu is our value L + 1: the same shift as 1999\'s {0, 1, 2, 4}[L] (.rdata 0x5f75a8 / 0x5fe0d8), for landscape and environment', () => {
     const shift1999 = [0, 1, 2, 4];
     expect(AC1999_TEXTURE_DETAIL_MENU.shifts).toEqual(shift1999);
-    const p1999 = new TextureSamplerPrefs({ value: 0 });
+    const p1999 = new TextureSamplerPrefs();
     expect(p1999.setEnvironmentShifts(R1999.world.textureDetailMenu)).toBe(true);
-    const pEor = new TextureSamplerPrefs({ value: 0 });
+    const pEor = new TextureSamplerPrefs();
     expect(pEor.setEnvironmentShifts(EOR.world.textureDetailMenu)).toBe(false);
     AC1999_TEXTURE_DETAIL_MENU.values.forEach((v, item) => {
       expect(retailLandscapeShift(v), `landscape ${v}`).toBe(shift1999[item]);
@@ -385,7 +385,7 @@ describe('BUG.ac1999-texture-resolution-defaults: the 1999 texture-resolution me
       .toEqual({ textureFiltering: 1, landscapeTextureDetail: 1, environmentTextureDetail: 1 });
     expect(eraTexturePrefs(EOR.world, { environmentTextureDetail: 0 })).toEqual({ environmentTextureDetail: 0 });
     // Through the samplers: 1999 never reports the highres level.
-    const prefs = new TextureSamplerPrefs({ value: 0 });
+    const prefs = new TextureSamplerPrefs();
     prefs.set(eraTexturePrefs(R1999.world, { environmentTextureDetail: 0 }));
     prefs.setHighResMounted(true);
     expect(prefs.usesHighResLevel('environment')).toBe(false);

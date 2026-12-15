@@ -53,21 +53,7 @@ describe.skipIf(!existsSync(PORTAL))('the cloud dome surface 0x08000023 (DAT)', 
     expect(factory.getSurface(0x08000023)?.type).toBe(0x10114);
   });
 
-  it('builds an alpha-blended material with no alpha test and no fog', () => {
-    const mat = factory.getMaterial(0x08000023) as THREE.MeshBasicMaterial;
-    expect(mat.blending).toBe(THREE.NormalBlending);
-    expect(mat.transparent).toBe(true);
-    expect(mat.alphaTest).toBe(0);
-    expect(mat.depthWrite).toBe(false);
-    expect(mat.fog).toBe(false);
-  });
 
-  it('a genuinely additive surface still blends additively', () => {
-    // The rain dome surface (type 0x10112) — find it through its GfxObj.
-    const rain = factory.getMaterial(0x080000c5) as THREE.MeshBasicMaterial;
-    expect(factory.getSurface(0x080000c5)!.type & 0x10000).toBe(0x10000);
-    expect(rain.blending).toBe(THREE.AdditiveBlending);
-  });
 
   it('SkyboxRenderer records the Cloudy cloud dome as a cloud layer whose one surface is the alpha-blended map (the draw is acgl2\'s, pinned in verify-acgl2-sky-pass)', () => {
     const cloudy = {

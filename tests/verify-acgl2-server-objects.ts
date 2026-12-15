@@ -16,7 +16,7 @@ import * as THREE from 'three';
 import { PLACEMENT_RESTING, acFrameMatrix, resolveSetupParts, type ResolvedSetupPart, type SetupPartsSource } from '../packages/world-geom/src/index.js';
 import { PIPE_MESH_OPAQUE, REC_INTS, ServerObjects, type ObjDesc, type ObjectRec, type PoseFrame, type ServerObjectLib } from '../packages/acgl2/src/index.js';
 import { Acgl2ObjectFeed, type Acgl2ObjectTarget, type FeedObject } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
-import { setPartTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.ts';
+import { setPartTranslucency } from './_harness/nodePartWriters.ts';
 import { recordFromRoot } from './_harness/objectRecordFixture.ts';
 import { ItemType } from '@ac/shared';
 import { attachHeldChild } from './_harness/heldMeshOracle.js'; // the three held-copy kit, kept for the preview figure: here the oracle

@@ -1,6 +1,6 @@
 import { dropHeldCopy, fileHeldCopy } from '../../packages/renderer/src/models/HeldRecords.ts';
 import { linkPartRecord, linkedRecord, unlinkPartRecord } from '../../packages/renderer/src/models/PartRecordLink.ts';
-import { refreshRecord } from '../../packages/renderer/src/models/ObjectTranslucency.ts';
+import { refreshRecord } from './nodePartWriters.ts';
 import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 
 /** The slice of a scene node the held-copy helpers touch (no three import: a fixture node is any object of this shape). */

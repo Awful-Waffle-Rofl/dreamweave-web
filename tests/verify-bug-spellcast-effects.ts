@@ -39,7 +39,7 @@ import fs from 'node:fs';
 import { resolve } from 'node:path';
 import * as THREE from 'three';
 import { ParticleSystem } from '../packages/renderer/src/effects/ParticleSystem.js';
-import { PhysicsScriptPlayer, emitterParentNode, makeEmitterFrameSource } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
+import { PhysicsScriptPlayer, makeEmitterFrameSource } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { SpellEffects } from '../packages/renderer/src/effects/SpellEffects.js';
 import { AnimationHookType, type AnimationHook } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
@@ -196,15 +196,6 @@ describe('ParticleSystem kinematics per the decompiled client', () => {
 });
 
 describe('PhysicsScriptPlayer — emitters ride their part (CreateParticleHook part_index)', () => {
-  it('parents to the owner\'s DIRECT part_N child, the object itself for part 0xFFFFFFFF', () => {
-    const owner = new THREE.Group();
-    const hand = new THREE.Object3D(); hand.name = 'part_12'; owner.add(hand);
-    const item = new THREE.Group(); const itemPart = new THREE.Object3D(); itemPart.name = 'part_15'; item.add(itemPart); hand.add(item);
-    expect(emitterParentNode(owner, 12)).toBe(hand);
-    expect(emitterParentNode(owner, 0xFFFFFFFF)).toBe(owner);
-    // A wielded item's own part_15 is not the owner's part 15.
-    expect(emitterParentNode(owner, 15)).toBe(owner);
-  });
 
   it('executeHook spawns a world-frame emitter that follows the hand as it animates', () => {
     const scene = new THREE.Scene();

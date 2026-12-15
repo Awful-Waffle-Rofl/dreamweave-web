@@ -10,7 +10,7 @@ import { ParticleSystem } from '../packages/renderer/src/effects/ParticleSystem.
 import { fallbackParticleGfx } from '../packages/renderer/src/effects/ParticleGfx.js';
 import { SpellEffects } from '../packages/renderer/src/effects/SpellEffects.js';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
-import { setServerTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.js';
+import { setServerTranslucency } from './_harness/nodePartWriters.ts';
 import { recordFromRoot } from './_harness/objectRecordFixture.js';
 import { fakeSetup } from './_harness/somFixture.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';

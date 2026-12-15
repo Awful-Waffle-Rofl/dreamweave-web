@@ -29,7 +29,8 @@ import { surfaceViewerDistance, type SurfaceViewerWorld } from '../packages/rend
 import { CAMERA_MIN_BOOM } from '../packages/renderer/src/scene/RetailCamera.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { clipStats } from './_harness/clipStats.js';
-import { loadCollisionMeshes, cellGeometryGroup } from './_harness/worldGeomBoomScene.js';
+import { loadCollisionMeshes, loadCollisionParts, partsOfRoots, cellGeometryGroup } from './_harness/worldGeomBoomScene.js';
+import type { BoomMeshPart } from '@ac/world-geom/cameraBoom.js';
 
 type V3 = [number, number, number];
 const IDQ = { w: 1, x: 0, y: 0, z: 0 };
@@ -380,19 +381,16 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('H
     const prefix = ((0xa9 << 24) | (0xb4 << 16)) >>> 0;
     const info = new LandblockInfo(new DatReader(cell.getFileData((prefix | 0xfffe) >>> 0)!));
     const objs: THREE.Object3D[] = [];
+    // The building shells as the collision parts the camera ray casts (CollisionPartBuilder: the building pass, what the retired three building mesh was read as).
+    const buildingParts: BoomMeshPart[] = [];
     for (const b of info.buildings) {
-      const g = (b.modelId >>> 24) === 2 ? sr.createSetupMesh(b.modelId, undefined, true) : mr.createMesh(b.modelId, undefined, undefined, true);
-      if (!g) continue;
-      const p = b.frame.origin, q = b.frame.orientation;
-      g.position.set(0xa9 * 192 + p.x, p.z, 0xb4 * 192 + p.y);
-      g.quaternion.set(-q.x, -q.z, -q.y, q.w);
-      objs.push(g);
+      for (const part of env.collisionBuilder.buildingParts(b.modelId, 0xa9 * 192, 0xb4 * 192, b.frame.origin, b.frame.orientation)) buildingParts.push({ ...part, id: buildingParts.length } as BoomMeshPart);
     }
     for (let i = 0x100; i < 0x100 + info.numCells; i++) {
       const m = cellGeometryGroup(env, (prefix | i) >>> 0);
       if (m) objs.push(m);
     }
-    loadCollisionMeshes(dc, objs);
+    loadCollisionParts(dc, [...buildingParts, ...partsOfRoots(objs, 'meshes')]);
     terrain = base.terrain as TerrainCollision;
     w = { collision: dc, terrain, seenOutside: (id) => ((env.loadEnvCell(id)?.flags ?? 0) & 1) !== 0 };
     // The buildings' shell triangles in world space (the independent measure of the eye's distance to a wall).
