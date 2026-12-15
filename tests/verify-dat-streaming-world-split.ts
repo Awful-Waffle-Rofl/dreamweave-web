@@ -336,7 +336,7 @@ describe.skipIf(!HAVE_DATS)('the split world pack over the real EoL DATs: the lo
     const { UITextureLoader } = await import('../packages/renderer/src/ui/UITextureLoader.js');
     const { LayoutRenderer } = await import('../packages/renderer/src/ui/LayoutRenderer.js');
     const { GameUI } = await import('../packages/renderer/src/ui/GameUI.js');
-    const textureManager = new TextureManager(portalDb, 2048, 4096, null);
+    const textureManager = new TextureManager(portalDb, 4096, null);
     const layoutRenderer = new LayoutRenderer(localDb, new UITextureLoader(textureManager));
     const container = win.document.createElement('div');
     win.document.body.appendChild(container);
@@ -381,7 +381,7 @@ describe.skipIf(!HAVE_DATS)('the split world pack over the real EoL DATs: the lo
     const texMerge = rd.terrainInfo.landSurfaces.texMerge!;
     expect(missesOf(() => {
       // The terrain's dat reads (acgl2 plans its terrain from these textures; C3-tr deleted the three.js builders that used to make them): ground, road and alpha maps.
-      for (const d of texMerge.terrainDesc) textureManager.getTexture(d.terrainTex.texGID, undefined, false, 'landscape');
+      for (const d of texMerge.terrainDesc) textureManager.getRGBA(d.terrainTex.texGID);
       for (const g of [...texMerge.roadMaps.map((m) => m.roadTexGID), ...texMerge.cornerTerrainMaps.map((m) => m.texGID), ...texMerge.sideTerrainMaps.map((m) => m.texGID)]) textureManager.getRGBA(g);
       detailTexturing.loadSurfaces(texMerge, textureManager);
     })).toEqual([]);

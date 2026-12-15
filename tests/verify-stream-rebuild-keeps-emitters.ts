@@ -272,23 +272,6 @@ describe('a streamed GfxObj rebuild keeps the object\'s part emitters running', 
     expect(swirl.isStopped).toBe(true); // the parent is gone: the emitter stops
   });
 
-  it('rebind re-resolves the hook\'s part on the new mesh, even when the first build fell back to the object root', () => {
-    const scene = new THREE.Scene();
-    const first = new THREE.Group(); // no part_2 yet → emitterParentNode fell back to the root
-    scene.add(first);
-    const src = makeEmitterFrameSource(first, { x: 0, y: 0, z: 0 }, 2);
-    const sys = new ParticleSystem({ ...PORTAL_SWIRL, initialParticles: 1 } as ParticleEmitterInfo, 0xffffff, undefined, src);
-    const rebuilt = new THREE.Group();
-    const part2 = new THREE.Group(); part2.name = 'part_2'; part2.position.set(0, 0, 7); rebuilt.add(part2);
-    scene.remove(first); scene.add(rebuilt);
-    sys.rebindParent(first, rebuilt);
-    sys.update(0.2);
-    expect(sys.isStopped).toBe(false);
-    const pos = new THREE.Vector3(); const quat = new THREE.Quaternion();
-    expect(src.getFrame(pos, quat)).toBe(true);
-    expect(pos.z).toBeCloseTo(7, 5);
-    sys.dispose();
-  });
 
   it('an emitter born before its parent joined the scene stops once the parent leaves it (login bubbles left behind by a teardown)', () => {
     // The local player's Hidden script starts on its model before the model is
@@ -296,7 +279,7 @@ describe('a streamed GfxObj rebuild keeps the object\'s part emitters running', 
     // the bubbles stayed where the player had stood (Coldeve, 2026-10-12).
     const scene = new THREE.Scene();
     const mesh = portalMesh(0);
-    const src = makeEmitterFrameSource(mesh.children[0], { x: 0, y: 0, z: 0 }, 0);
+    const src = makeEmitterFrameSource(mesh.children[0], { x: 0, y: 0, z: 0 });
     const sys = new ParticleSystem(PORTAL_SWIRL, 0xffffff, undefined, src);
     const pos = new THREE.Vector3(); const quat = new THREE.Quaternion();
     expect(src.getFrame(pos, quat)).toBe(true); // a bare frame before placement
@@ -324,7 +307,7 @@ describe('a streamed GfxObj rebuild keeps the object\'s part emitters running', 
   it('a parent that really despawned (no rebuild) still stops its emitter', () => {
     const scene = new THREE.Scene();
     const mesh = portalMesh(0); scene.add(mesh);
-    const sys = new ParticleSystem(PORTAL_SWIRL, 0xffffff, undefined, makeEmitterFrameSource(mesh.children[0], { x: 0, y: 0, z: 0 }, 0));
+    const sys = new ParticleSystem(PORTAL_SWIRL, 0xffffff, undefined, makeEmitterFrameSource(mesh.children[0], { x: 0, y: 0, z: 0 }));
     sys.update(0.5);
     scene.remove(mesh);
     sys.update(0.1);

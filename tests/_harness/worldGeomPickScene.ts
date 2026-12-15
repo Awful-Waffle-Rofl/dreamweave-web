@@ -256,55 +256,6 @@ export function buildSyntheticScene(): PickScene {
 const REAL_HOLDERS = [0x0200004e, 0x02000040, 0x02000038, 0x020004d6, 0x02000001];
 const REAL_ITEMS = [0x020000a9, 0x02000124, 0x02000162, 0x020000ce];
 
-export function buildRealScene(portal: DatDatabase): PickScene {
-  const mf = new MaterialFactory(portal, new TextureManager(portal));
-  const smr = new SetupModelRenderer(portal, new ModelRenderer(portal, mf));
-  const rnd = mulberry32(0xa9b4);
-  const ids = portal.listFileIds(0x02).sort((a, b) => a - b);
-  const sample: number[] = [];
-  for (let k = 0; k < 34; k++) sample.push(ids[Math.floor(((k + 0.5) * ids.length) / 34)]);
-  const setups = [...REAL_HOLDERS, ...REAL_ITEMS, ...sample];
-  const placed: Placed[] = [];
-  const heldKnown: number[] = [];
-  const extraKnown: number[] = [];
-  let guid = 0x80001000;
-  for (const setupId of setups) {
-    let model: THREE.Object3D | null = null;
-    try { model = smr.createSetupMeshWithOverrides(setupId); } catch { model = null; }
-    if (!model) continue;
-    const i = placed.length;
-    // Holders hold an item at their first holding location; every other holder's item is known to the manager.
-    if (REAL_HOLDERS.includes(setupId)) {
-      const holder = smr.loadSetupModel(setupId)!;
-      for (const [location, loc] of holder.holdingLocations) {
-        const partNode = model.getObjectByName(`part_${loc.partId}`);
-        if (!partNode) continue;
-        const itemId = REAL_ITEMS[location % REAL_ITEMS.length];
-        const item = buildWieldedItemMesh(smr, itemVisualDescOf({ setupId: itemId, objScale: 1 })!, 0, () => null);
-        if (!item) continue;
-        item.position.set(loc.frame.origin.x, loc.frame.origin.z, loc.frame.origin.y);
-        item.quaternion.set(-loc.frame.orientation.x, -loc.frame.orientation.z, -loc.frame.orientation.y, loc.frame.orientation.w);
-        const held = 0x80002000 + i * 16 + location;
-        attachHeldChild(model, partNode, item, location, held);
-        if (location % 2 === 0) { heldKnown.push(held); extraKnown.push(held); }
-        if (location > 3) break;
-      }
-    }
-    const gx = rnd() * 36, gz = rnd() * 36;
-    placed.push({ guid: guid++, model, pos: [gx, rnd() * 0.4, gz], yaw: rnd() * Math.PI * 2, scale: 0.8 + rnd() * 0.8, hidden: i % 17 === 5, uiHidden: i % 19 === 8 });
-  }
-  const self = smr.createSetupMeshWithOverrides(0x02000001)!;
-  const selfSword = buildWieldedItemMesh(smr, itemVisualDescOf({ setupId: REAL_ITEMS[0], objScale: 1 })!, 0, () => null);
-  const sloc = smr.loadSetupModel(0x02000001)!.holdingLocations;
-  const [location, loc] = [...sloc][0];
-  if (selfSword) {
-    selfSword.position.set(loc.frame.origin.x, loc.frame.origin.z, loc.frame.origin.y);
-    selfSword.quaternion.set(-loc.frame.orientation.x, -loc.frame.orientation.z, -loc.frame.orientation.y, loc.frame.orientation.w);
-    attachHeldChild(self, self.getObjectByName(`part_${loc.partId}`)!, selfSword, location, 0x80003001);
-  }
-  return assemble('real', placed, self, [18, 0, 18], heldKnown, extraKnown);
-}
-
 // ---------------------------------------------------------------- rays
 
 export interface RayCase { name: string; origin: [number, number, number]; direction: [number, number, number]; near: number; far: number }

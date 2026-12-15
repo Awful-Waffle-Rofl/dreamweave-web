@@ -1,3 +1,4 @@
+// HISTORICAL (materials unit): this generator imports modules that no longer exist (RetailLighting, ObjectTranslucency, PartMaterialState); it cannot run on this branch. Run it on the generation sha named below to regenerate its fixture.
 /**
  * C13c golden generator (a vitest file, kept as .txt so tsc and vitest skip it). Run on the PRE-change tree (acgl2-c1b-3f5 head 1ed8ce55) by copying it to tests/zz-c13c-golden-gen.ts in a checkout of that sha: the static script anchors and the
  * local player's script anchor as THREE NODES. It prints one JSON object (the C13C_GOLDEN line) that tests/verify-c13c-record-anchors.ts pins (S1-S6). Provenance of the numbers there.

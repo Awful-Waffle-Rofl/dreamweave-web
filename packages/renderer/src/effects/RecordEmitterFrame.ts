@@ -1,6 +1,5 @@
 import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { DegradeLod } from '../models/DegradeLod.js';
-import { CELL_LIGHTING_KEY } from '../models/RetailLighting.js';
 import { linkedRoot, requestPartFrames } from '../models/PartRecordLink.js';
 import { holderRecordOf } from '../models/HeldRecords.js';
 import type { ParticleFrameSource } from './ParticleSystem.js';
@@ -72,11 +71,7 @@ export function makeRecordEmitterFrameSource(root: object | undefined, rec: Obje
     inCell() {
       const node = flagNode();
       if (node === null) return flagRec().inCell;
-      for (let n: FlagNode | null = node; n; n = n.parent) {
-        const v = n.userData[CELL_LIGHTING_KEY];
-        if (v !== undefined) return v === true;
-      }
-      return false;
+      return false; // a node owner: nothing sets a cell flag on a node any more (the cell-lighting node key went with the mesh builders)
     },
     ownerCell() {
       const node = flagNode();

@@ -25,7 +25,7 @@ describe('changing options every frame allocates nothing in acgl2\'s frame path'
     const fake = createFakeGl({ extensions: ['EXT_texture_filter_anisotropic'], maxAnisotropy: 16 });
     const a = new Acgl2({ gl: fake.gl });
     expect(a.finishPrograms()).toBeNull();
-    const prefs = new TextureSamplerPrefs({ value: 0 });
+    const prefs = new TextureSamplerPrefs();
     prefs.setMaxAnisotropy(16);
     const camera = new THREE.PerspectiveCamera(60, 1.5, 0.5, 2000);
     camera.updateMatrixWorld();

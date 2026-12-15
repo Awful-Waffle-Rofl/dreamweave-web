@@ -99,39 +99,6 @@ class SpyModel {
   }
 }
 
-/** Build `setupId` through the OLD-or-NEW SetupModelRenderer and write one line per part (ascending part index), plus the lod's part count. */
-export function linesViaRenderer(portal: DatDatabase | null, setupId: number, setup: unknown | null, lod: LodLike | null, v: Variant): string[] {
-  const smr = new SetupModelRenderer((portal ?? { getFileData: () => null }) as DatDatabase, new SpyModel() as never);
-  if (setup) (smr as unknown as { setupCache: Map<number, unknown> }).setupCache.set(setupId, setup);
-  smr.setDegradeLod(v.withLod ? (lod as never) : null);
-  const before = lod?.partCount ?? 0;
-  const group = smr.createSetupMeshWithOverrides(setupId, v.placementKey, v.partChanges, v.perPartTextureOverrides, v.paletteColors, v.buildingPass, v.oneProgram, v.elideNeverDrawn);
-  if (!group) return ['null'];
-  const rows: Array<[number, string]> = [];
-  const chainOf = (gfx: number): { infoId: number; levelIds: number[] } | null => (v.withLod && lod ? lod.chainFor(gfx) : null);
-  for (const child of group.children) {
-    const index = Number(/^part_(\d+)$/.exec(child.name)![1]);
-    const spy = child.userData.spy as { gfxObjId: number; tex?: Map<number, number>; pal?: number[]; buildingPass: boolean; oneProgram: boolean };
-    const gfx = child.userData.gfxObjId as number;
-    rows.push([index, partLine(index, gfx, true, spy.tex,
-      { pos: [child.position.x, child.position.y, child.position.z], quat: [child.quaternion.x, child.quaternion.y, child.quaternion.z, child.quaternion.w], scale: [child.scale.x, child.scale.y, child.scale.z] },
-      chainOf(gfx), flagsText(spy.buildingPass, spy.oneProgram, spy.pal !== undefined))]);
-  }
-  // A dormant part keeps only its index and GfxObj now (C1b-3c: no node, no pose of its own): the row's pose is the Setup's placement for it, which is what the old record held.
-  const loaded = (smr as unknown as { loadSetupModel(id: number): Parameters<typeof getPartPlacements>[0] | null }).loadSetupModel(setupId)!;
-  const placements = new Map(getPartPlacements(loaded, v.placementKey).map((pl) => [pl.partIndex, pl]));
-  for (let i = 0; i < loaded.parts.length; i++) {
-    const rec = elidedPartOf(group, i);
-    if (!rec) continue;
-    const pl = placements.get(i)!;
-    rows.push([i, partLine(i, rec.gfxObjId, false, undefined, poseOf(pl.frame, pl.scale), chainOf(rec.gfxObjId), '-')]);
-  }
-  rows.sort((a, b) => a[0] - b[0]);
-  const lines = rows.map((r) => r[1]);
-  lines.push(`lod-attached=${(lod?.partCount ?? 0) - before}`);
-  return lines;
-}
-
 export function digestLines(lines: readonly string[]): string {
   return createHash('sha256').update(lines.join('\n')).digest('hex').slice(0, 32);
 }

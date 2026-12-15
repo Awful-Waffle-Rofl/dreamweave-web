@@ -6,7 +6,6 @@ import { GfxObj } from '@ac/dat-parser/file-types/GfxObj.js';
 import { Surface, SurfaceType } from '@ac/dat-parser/file-types/Surface.js';
 import { GfxObjDegradeInfo, type GfxObjLOD } from '@ac/dat-parser/file-types/GfxObjDegradeInfo.js';
 import { LruMap } from '../utils/LruMap.js';
-import { inheritPartState } from './PartMaterialState.js';
 import { datMissEpoch, noDatMissSince, onDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
 import {
   DegradeMode, INVALID_DID, LAND_CELL_SIZE, MAX_CELL_2D_DEGRADE_DISTANCE, RETAIL_DEGRADE_PREFS, STARTUP_OBJECT_DISTANCE_2DSQ,
@@ -990,11 +989,6 @@ export class DegradeLod {
           holder.quaternion.identity();
           holder.scale.set(1, 1, 1);
           entry.part.add(holder);
-          // RENDER.lazy-lod-misses-state — every level shares the part's
-          // surface array and CMaterial in retail (SetGfxObjArray @
-          // 0050e2e0): the new level starts in the object's light set and
-          // with the part's translucency / luminosity / diffuse.
-          inheritPartState(entry.part, holder);
         }
       }
     }

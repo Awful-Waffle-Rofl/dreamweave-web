@@ -150,128 +150,9 @@ describe('CORE.17.h.g.c.d — RenderTexture::DropUnwantedLevels + the HiFi DAT i
 });
 
 describe('CORE.17.h.g.c.d — the prefs registry swaps the highres level in and out', () => {
-  it('environment textures draw the highres level only at Very High with the DAT mounted', () => {
-    const prefs = new TextureSamplerPrefs({ value: 0 });
-    const portal = rgba(64, 64, 0x10);
-    const hi = rgba(128, 128, 0x20);
-    let loads = 0;
-    const tex = dataTexture(portal);
-    prefs.register(tex, 'environment', portal, { hiRes: () => { loads++; return hi; } });
-    expect(prefs.hasHighResLevel(tex)).toBe(true);
-    expect(prefs.isAtHighRes(tex)).toBe(false);
-    expect(dims(tex)).toEqual([64, 64]);
-    expect(loads).toBe(0);
 
-    // Very High without the DAT = High (retail without the HiFi DAT).
-    prefs.set({ environmentTextureDetail: 0 });
-    expect(prefs.usesHighResLevel('environment')).toBe(false);
-    expect(dims(tex)).toEqual([64, 64]);
-    expect(prefs.isAtHighRes(tex)).toBe(false);
-    expect(loads).toBe(0);
 
-    // Mounting the DAT re-applies every registered texture.
-    const before = tex.source;
-    expect(prefs.setHighResMounted(true)).toBe(true);
-    expect(prefs.setHighResMounted(true)).toBe(false);
-    expect(prefs.highResMounted).toBe(true);
-    expect(prefs.usesHighResLevel('environment')).toBe(true);
-    expect(dims(tex)).toEqual([128, 128]);
-    expect(tex.source).not.toBe(before);
-    expect(px0(tex)).toBe(0x20);
-    expect(prefs.isAtHighRes(tex)).toBe(true);
-    expect(loads).toBe(1);
-    expect(prefs.census().environment).toMatchObject({ count: 1, withHiRes: 1, atHiRes: 1 });
 
-    // High → the portal level again; back to Very High → the memoised highres image (no second decode).
-    prefs.set({ environmentTextureDetail: 1 });
-    expect(dims(tex)).toEqual([64, 64]);
-    expect(px0(tex)).toBe(0x10);
-    expect(prefs.isAtHighRes(tex)).toBe(false);
-    prefs.set({ environmentTextureDetail: 0 });
-    expect(dims(tex)).toEqual([128, 128]);
-    expect(loads).toBe(1);
-
-    // Low with the DAT mounted: the portal level at shift 2 (DropUnwantedLevels drops the highres level).
-    prefs.set({ environmentTextureDetail: 3 });
-    expect(dims(tex)).toEqual([16, 16]);
-    expect(prefs.isAtHighRes(tex)).toBe(false);
-
-    // Unmounting under Very High falls back to the portal level.
-    prefs.set({ environmentTextureDetail: 0 });
-    expect(dims(tex)).toEqual([128, 128]);
-    prefs.setHighResMounted(false);
-    expect(dims(tex)).toEqual([64, 64]);
-    expect(prefs.isAtHighRes(tex)).toBe(false);
-  });
-
-  it('landscape textures, textures without a highres level, and a source that has none keep the portal level', () => {
-    const prefs = new TextureSamplerPrefs({ value: 0 });
-    prefs.setHighResMounted(true);
-    prefs.set({ environmentTextureDetail: 0, landscapeTextureDetail: 2 });
-    const land = dataTexture(rgba(64, 64));
-    let landLoads = 0;
-    prefs.register(land, 'landscape', undefined, { hiRes: () => { landLoads++; return rgba(128, 128); } });
-    expect(prefs.usesHighResLevel('landscape')).toBe(false);
-    expect(dims(land)).toEqual([64, 64]);
-    expect(landLoads).toBe(0);
-    expect(prefs.isAtHighRes(land)).toBe(false);
-
-    const plain = dataTexture(rgba(32, 32));
-    prefs.register(plain, 'environment');
-    expect(prefs.hasHighResLevel(plain)).toBe(false);
-    expect(dims(plain)).toEqual([32, 32]);
-
-    let orphanLoads = 0;
-    const orphan = dataTexture(rgba(32, 32));
-    prefs.register(orphan, 'environment', undefined, { hiRes: () => { orphanLoads++; return null; } });
-    expect(dims(orphan)).toEqual([32, 32]);
-    expect(prefs.isAtHighRes(orphan)).toBe(false);
-    expect(orphanLoads).toBe(1);
-    // The null result is memoised too.
-    prefs.set({ environmentTextureDetail: 1 });
-    prefs.set({ environmentTextureDetail: 0 });
-    expect(orphanLoads).toBe(1);
-    expect(prefs.census().environment).toMatchObject({ count: 2, withHiRes: 1, atHiRes: 0 });
-    expect(prefs.census().landscape).toMatchObject({ count: 1, withHiRes: 1, atHiRes: 0 });
-  });
-
-  it('a texture built from the highres level registers as already at that level and drops to the portal level on High', () => {
-    const prefs = new TextureSamplerPrefs({ value: 0 });
-    prefs.setHighResMounted(true);
-    prefs.set({ environmentTextureDetail: 0 });
-    const portal = rgba(64, 64, 0x10);
-    const hi = rgba(128, 128, 0x20);
-    let loads = 0;
-    const tex = dataTexture(hi);
-    const source = tex.source;
-    prefs.register(tex, 'environment', portal, { hiRes: () => { loads++; return hi; }, builtFromHiRes: true });
-    expect(prefs.isAtHighRes(tex)).toBe(true);
-    expect(tex.source).toBe(source);     // nothing re-imaged
-    expect(loads).toBe(0);
-    expect(prefs.fullResOf(tex)).toBe(portal);
-    prefs.set({ environmentTextureDetail: 1 });
-    expect(dims(tex)).toEqual([64, 64]);
-    expect(px0(tex)).toBe(0x10);
-    prefs.set({ environmentTextureDetail: 0 });
-    expect(dims(tex)).toEqual([128, 128]);
-    expect(loads).toBe(0);               // the constructed image was memoised
-    prefs.set({ environmentTextureDetail: 2 });
-    expect(dims(tex)).toEqual([32, 32]);
-  });
-
-  it('a highres level whose dimensions equal the portal level still re-images on the swap', () => {
-    const prefs = new TextureSamplerPrefs({ value: 0 });
-    const portal = rgba(64, 64, 0x10);
-    const hi = rgba(64, 64, 0x20);
-    const tex = dataTexture(portal);
-    prefs.register(tex, 'environment', portal, { hiRes: () => hi });
-    prefs.setHighResMounted(true);
-    prefs.set({ environmentTextureDetail: 0 });
-    expect(px0(tex)).toBe(0x20);
-    expect(prefs.isAtHighRes(tex)).toBe(true);
-    prefs.set({ environmentTextureDetail: 1 });
-    expect(px0(tex)).toBe(0x10);
-  });
 });
 
 describe('CORE.17.h.g.c.d — TextureManager resolves level 0 from portal.dat, then client_highres.dat', () => {
@@ -314,70 +195,7 @@ describe('CORE.17.h.g.c.d — TextureManager resolves level 0 from portal.dat, t
     expect(tm.getDirectRGBA(TEX_ORPHAN)).toBeNull();
   });
 
-  it('getTexture hands the registry a lazy highres source; Very High draws it once the DAT is mounted', () => {
-    const tm = new TextureManager(fakeDb(portalFiles()));
-    const two = tm.getTexture(ST_TWO_LEVEL)!;
-    const single = tm.getTexture(ST_SINGLE)!;
-    const inPortal = tm.getTexture(ST_PORTAL_L0)!;
-    expect(shared.hasHighResLevel(two)).toBe(true);
-    expect(shared.hasHighResLevel(single)).toBe(false);
-    expect(shared.hasHighResLevel(inPortal)).toBe(true);
-    expect(dims(two)).toEqual([8, 8]);
 
-    shared.set({ environmentTextureDetail: 0 });
-    expect(dims(two)).toEqual([8, 8]);            // unmounted: Very High == High
-    expect(dims(inPortal)).toEqual([8, 8]);       // the portal-resident level 0 waits for the mount too (ShouldDropHighDetail)
-
-    tm.setHighResDb(fakeDb(highResFiles()));
-    shared.setHighResMounted(true);
-    expect(dims(two)).toEqual([16, 16]);
-    expect(shared.isAtHighRes(two)).toBe(true);
-    expect(dims(inPortal)).toEqual([16, 16]);
-    expect(shared.isAtHighRes(inPortal)).toBe(true);
-    expect(dims(single)).toEqual([8, 8]);
-    expect(shared.isAtHighRes(single)).toBe(false);
-
-    // A texture first built while Very High is active starts at the highres level.
-    const late = tm.getTexture(ST_TWO_LEVEL, undefined, true)!;   // the clipmap variant is a separate entry
-    expect(late).not.toBe(two);
-    expect(dims(late)).toEqual([16, 16]);
-    expect(shared.isAtHighRes(late)).toBe(true);
-    // Landscape-kind requests never take the highres level.
-    const land = tm.getTexture(ST_TWO_LEVEL, undefined, false, 'landscape')!;
-    expect(dims(land)).toEqual([8, 8]);
-    expect(shared.isAtHighRes(land)).toBe(false);
-
-    shared.set({ environmentTextureDetail: 1 });
-    expect(dims(two)).toEqual([8, 8]);
-    expect(dims(late)).toEqual([8, 8]);
-    expect(dims(inPortal)).toEqual([8, 8]);
-    tm.clear();
-    expect(shared.isRegistered(two)).toBe(false);
-  });
-
-  it('composite-palette textures and detail-pass textures follow the same level rule', () => {
-    const files = portalFiles();
-    const tm = new TextureManager(fakeDb(files), 2048, 4096, fakeDb(highResFiles()));
-    expect(tm.stats.highResMounted).toBe(true);
-    // A8R8G8B8 sources ignore the palette, so the level is all that differs.
-    const palette = new Array(256).fill(0xffffffff) as number[];
-    const pal = tm.getTextureWithPalette(ST_TWO_LEVEL, palette)!;
-    expect(dims(pal)).toEqual([8, 8]);
-    expect(shared.hasHighResLevel(pal)).toBe(true);
-    shared.setHighResMounted(true);
-    shared.set({ environmentTextureDetail: 0 });
-    expect(dims(pal)).toEqual([16, 16]);
-    expect(tm.getRGBAWithPalette(ST_TWO_LEVEL, palette, false, 'hires')!.width).toBe(16);
-    expect(tm.getRGBAWithPalette(ST_SINGLE, palette, false, 'hires')).toBeNull();
-
-    const detail = DetailTexturing.createDetailTexture(tm.getRGBA(ST_TWO_LEVEL), () => tm.getHighResRGBA(ST_TWO_LEVEL))!;
-    expect(dims(detail)).toEqual([16, 16]);
-    expect(shared.isAtHighRes(detail)).toBe(true);
-    shared.set({ environmentTextureDetail: 1 });
-    expect(dims(detail)).toEqual([8, 8]);
-    const plainDetail = DetailTexturing.createDetailTexture(tm.getRGBA(ST_SINGLE))!;
-    expect(shared.hasHighResLevel(plainDetail)).toBe(false);
-  });
 });
 
 describe.skipIf(!existsSync(PORTAL_DAT) || !existsSync(HIGHRES_DAT))('CORE.17.h.g.c.d — the EoL client_highres.dat against portal.dat', () => {
@@ -425,39 +243,6 @@ describe.skipIf(!existsSync(PORTAL_DAT) || !existsSync(HIGHRES_DAT))('CORE.17.h.
     expect({ single, two, inPortal, inHighRes }).toEqual({ single: 4197, two: 3024, inPortal: 740, inHighRes: 2284 });
   });
 
-  it('0x0500000c: the highres level is 256×256 over the 128×128 portal level, drawn only at Very High with the DAT mounted', () => {
-    const tm = new TextureManager(portal);
-    const st = SurfaceTexture.read(new DatReader(portal.getFileData(0x0500000c)!));
-    expect(st.textures.map((x) => x.toString(16))).toEqual(['6003b9d', '6003b9e']);
-    expect(tm.getHighResRGBA(0x0500000c)).toBeNull();
-    const tex = tm.getTexture(0x0500000c)!;
-    expect(dims(tex)).toEqual([128, 128]);
-    textureSamplerPrefs.set({ environmentTextureDetail: 0 });
-    expect(dims(tex)).toEqual([128, 128]);
-
-    tm.setHighResDb(highres);
-    const t0 = Texture.read(new DatReader(highres.getFileData(st.textures[0])!));
-    expect([t0.width, t0.height]).toEqual([256, 256]);
-    const hi = tm.getHighResRGBA(0x0500000c)!;
-    expect([hi.width, hi.height]).toEqual([256, 256]);
-    textureSamplerPrefs.setHighResMounted(true);
-    expect(dims(tex)).toEqual([256, 256]);
-    expect(textureSamplerPrefs.isAtHighRes(tex)).toBe(true);
-    // The two levels are the same picture at two densities: 2×2 box-filtering
-    // the highres level lands within a few shades of the portal texel.
-    const lo = tm.getRGBA(0x0500000c)!;
-    let err = 0;
-    for (let y = 0; y < 128; y++) for (let x = 0; x < 128; x++) {
-      for (let c = 0; c < 3; c++) {
-        const s = (hi.data[((2 * y) * 256 + 2 * x) * 4 + c] + hi.data[((2 * y) * 256 + 2 * x + 1) * 4 + c]
-          + hi.data[((2 * y + 1) * 256 + 2 * x) * 4 + c] + hi.data[((2 * y + 1) * 256 + 2 * x + 1) * 4 + c]) / 4;
-        err += Math.abs(s - lo.data[(y * 128 + x) * 4 + c]);
-      }
-    }
-    expect(err / (128 * 128 * 3)).toBeLessThan(24);
-    textureSamplerPrefs.set({ environmentTextureDetail: 1 });
-    expect(dims(tex)).toEqual([128, 128]);
-  });
 
   it('the EoL region\'s terrain textures are single-level (no highres landscape level to draw); the road/blend alpha maps have a same-size one', () => {
     const region = new RegionDesc(new DatReader(portal.getFileData(0x13000000)!));

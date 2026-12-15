@@ -39,7 +39,7 @@ import fs from 'node:fs';
 import { resolve } from 'node:path';
 import * as THREE from 'three';
 import { ParticleSystem } from '../packages/renderer/src/effects/ParticleSystem.js';
-import { PhysicsScriptPlayer, emitterParentNode, makeEmitterFrameSource } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
+import { PhysicsScriptPlayer, makeEmitterFrameSource } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { SpellEffects } from '../packages/renderer/src/effects/SpellEffects.js';
 import { AnimationHookType, type AnimationHook } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
@@ -192,48 +192,6 @@ describe('ParticleSystem kinematics per the decompiled client', () => {
     sys.update(0);
     expect(sys.scaleAt(0)).toBeCloseTo(2, 5);
     sys.dispose();
-  });
-});
-
-describe('PhysicsScriptPlayer — emitters ride their part (CreateParticleHook part_index)', () => {
-  it('parents to the owner\'s DIRECT part_N child, the object itself for part 0xFFFFFFFF', () => {
-    const owner = new THREE.Group();
-    const hand = new THREE.Object3D(); hand.name = 'part_12'; owner.add(hand);
-    const item = new THREE.Group(); const itemPart = new THREE.Object3D(); itemPart.name = 'part_15'; item.add(itemPart); hand.add(item);
-    expect(emitterParentNode(owner, 12)).toBe(hand);
-    expect(emitterParentNode(owner, 0xFFFFFFFF)).toBe(owner);
-    // A wielded item's own part_15 is not the owner's part 15.
-    expect(emitterParentNode(owner, 15)).toBe(owner);
-  });
-
-  it('executeHook spawns a world-frame emitter that follows the hand as it animates', () => {
-    const scene = new THREE.Scene();
-    const effects = new SpellEffects();
-    const player = new PhysicsScriptPlayer({
-      spellEffects: effects, soundPlayer: {} as never, getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
-      loadEmitterInfo: () => makeInfo({ emitterType: 2, birthrate: 0.05, totalSeconds: 10, lifespan: 2 }),
-    });
-    const caster = new THREE.Group(); scene.add(caster);
-    const hand = new THREE.Object3D(); hand.name = 'part_12'; caster.add(hand);
-    hand.position.set(0.3, 1.2, 0.2);
-    const hook = {
-      hookType: AnimationHookType.CreateParticle, direction: 1, emitterInfoId: 0x32000109, partIndex: 12,
-      offset: { origin: { x: 0, y: 0, z: -0.1 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }, emitterId: 20,
-    } as AnimationHook;
-    player.executeHook(hook, scriptAnchor(caster));
-    const sys = player.emittersFor(scriptAnchor(caster)).get(20)!;
-    expect(sys.isWorldSpace).toBe(true);
-    effects.update(1 / 60);
-    hand.position.x += 0.5; // the hand sweeps
-    effects.update(1 / 60);
-    const xs = positions(sys).map((p) => p.x);
-    expect(Math.max(...xs)).toBeCloseTo(0.8, 5);
-    // The lowering's StopParticle (direction Backward) stops it; SpellEffects
-    // drops it once its last particle dies.
-    player.executeHook({ hookType: AnimationHookType.StopParticle, direction: -1, emitterId: 20 } as AnimationHook, scriptAnchor(caster));
-    expect(sys.isStopped).toBe(true);
-    effects.update(3);
-    expect(holds(effects, sys)).toBe(false);
   });
 });
 

@@ -22,7 +22,7 @@ import { PhysicsScriptPlayer } from '@ac/renderer/effects/PhysicsScriptPlayer.js
 import { AnimationHookType } from '@ac/dat-parser';
 import type { PhysicsScript } from '@ac/dat-parser';
 import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
-import { recordFromRoot } from './_harness/objectRecordFixture.js';
+import { recordFromRoot, recAnchor } from './_harness/objectRecordFixture.js';
 
 /** Build a minimal PhysicsScript instance with synthetic steps for unit testing. */
 function makeScript(id: number, steps: Array<{ t: number; hook: object | null }>): PhysicsScript {
@@ -242,7 +242,7 @@ describe('PhysicsScriptPlayer — tween hooks (Scale / Luminous / Diffuse / Tran
     const script = makeScript(0x33000061, [
       { t: 0, hook: { hookType: AnimationHookType.Luminous, direction: 0, start: 0, end: 2.0, time: 1.0 } },
     ]);
-    player.play(script, scriptAnchor(anchor));
+    player.play(script, recAnchor(anchor));
     expect(rec.luminous[0]).toBeCloseTo(0);
     player.update(0.5);
     expect(rec.luminous[0]).toBeCloseTo(1.0, 1);
@@ -263,7 +263,7 @@ describe('PhysicsScriptPlayer — tween hooks (Scale / Luminous / Diffuse / Tran
     const script = makeScript(0x33000062, [
       { t: 0, hook: { hookType: AnimationHookType.Transparent, direction: 0, start: 1.0, end: 0.0, time: 2.0 } },
     ]);
-    player.play(script, scriptAnchor(anchor));
+    player.play(script, recAnchor(anchor));
     // Translucency 1.0 = invisible: CPhysicsPart::SetTranslucency sets the part's no-draw bit (SWEEP1006 part no-draw): the part's slot says so, and neither the mesh nor the material is touched.
     expect(rec.partHidden[0]).toBe(1);
     expect(mesh.visible).toBe(true);
@@ -348,19 +348,6 @@ describe('PhysicsScriptPlayer — Ethereal/ReplaceObject/CallPES/SetOmega', () =
     expect(anchor.userData.ethereal).toBe(false);
   });
 
-  it('ReplaceObject hook tags a named part with replacePartId', () => {
-    const deps = makeFakeDeps();
-    const player = new PhysicsScriptPlayer(deps);
-    const anchor = new Object3D();
-    const part = new Object3D();
-    part.name = 'part_3';
-    anchor.add(part);
-    const script = makeScript(0x33000072, [
-      { t: 0, hook: { hookType: AnimationHookType.ReplaceObject, direction: 0, partIndex: 3, partId: 0x01000abc } },
-    ]);
-    player.play(script, scriptAnchor(anchor));
-    expect(part.userData.replacePartId).toBe(0x01000abc);
-  });
 
   it('CallPES with pause=0 invokes the nested script synchronously', () => {
     const deps = makeFakeDeps();
@@ -451,7 +438,7 @@ describe('PhysicsScriptPlayer — per-part tween hooks (LuminousPart / DiffusePa
     const script = makeScript(0x33000095, [
       { t: 0, hook: { hookType: AnimationHookType.LuminousPart, direction: 0, part: 2, start: 0, end: 2.0, time: 1.0 } },
     ]);
-    player.play(script, scriptAnchor(anchor));
+    player.play(script, recAnchor(anchor));
     expect(rec.luminous[0]).toBeNaN();
     expect(rec.luminous[2]).toBeCloseTo(0);
     player.update(0.5);
@@ -467,7 +454,7 @@ describe('PhysicsScriptPlayer — per-part tween hooks (LuminousPart / DiffusePa
     const script = makeScript(0x33000096, [
       { t: 0, hook: { hookType: AnimationHookType.DiffusePart, direction: 0, part: 1, start: 1.0, end: 0.5, time: 1.0 } },
     ]);
-    player.play(script, scriptAnchor(anchor));
+    player.play(script, recAnchor(anchor));
     expect(rec.diffuse[0]).toBeNaN();
     expect(rec.diffuse[1]).toBeCloseTo(1.0);
     player.update(1.0);
@@ -481,7 +468,7 @@ describe('PhysicsScriptPlayer — per-part tween hooks (LuminousPart / DiffusePa
     const script = makeScript(0x33000097, [
       { t: 0, hook: { hookType: AnimationHookType.TransparentPart, direction: 0, part: 5, start: 1.0, end: 0.0, time: 1.0 } },
     ]);
-    player.play(script, scriptAnchor(anchor));
+    player.play(script, recAnchor(anchor));
     // Translucency 1 → 0: the named part fades in from invisible (its no-draw bit); others untouched.
     expect([rec.partHidden[5], rec.partHidden[0]]).toEqual([1, 0]);
     expect(p0.children[0].visible).toBe(true);

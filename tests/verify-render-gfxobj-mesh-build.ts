@@ -123,22 +123,6 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('EoL GfxObjs (DAT)', () => {
     expect(buildGfxObjGeometry(b).surfaceIndices).toContain(2);
   });
 
-  it('0x010008AA / 0x0100326E: sub-meshes draw in surface-index order, the lower batch winning the shared face', () => {
-    const models = new ModelRenderer(portal, new MaterialFactory(portal, new TextureManager(portal)));
-    const orderOf = (id: number) => {
-      const out = new Map<number, number>();
-      for (const c of models.createMesh(id)!.children) out.set(c.userData.surfaceId as number, c.renderOrder);
-      return out;
-    };
-    // 0x010008AA: front on surface index 1 (0x08000CEE), copy on index 0 (0x08000102) → the copy wins
-    const a = orderOf(0x010008aa);
-    expect(a.get(0x08000102)!).toBeLessThan(a.get(0x08000cee)!);
-    // 0x0100326E: front on index 1 (0x080003EE), copy on index 2 (0x080003EF) → the front wins
-    const b = orderOf(0x0100326e);
-    expect(b.get(0x080003ee)!).toBeLessThan(b.get(0x080003ef)!);
-    // an ordinary GfxObj keeps renderOrder 0 on its opaque sub-meshes
-    for (const c of models.createMesh(0x01000ee1)!.children) expect(c.renderOrder).toBe(0);
-  });
 
   it('a stippled (tiling) batch wraps and every clamped batch keeps its UVs inside [0, 1]', () => {
     for (const id of [0x010014c3, 0x01002286, 0x010016d3, 0x01000ee1]) {
@@ -160,17 +144,4 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('EoL GfxObjs (DAT)', () => {
     expect(pyramid.surfaceIndices.some((s, t) => s === 2 && !pyramid.clampUV[t])).toBe(true);
   });
 
-  it('TextureManager hands a clamped batch a ClampToEdge twin and tags palettized textures', () => {
-    const tm = new TextureManager(portal);
-    const surf = Surface.read(new DatReader(portal.getFileData(0x08000233)!)); // pyramid stone wall
-    const wrap = tm.getTexture(surf.origTextureId, surf.origPaletteId || undefined)!;
-    const clamp = tm.getTexture(surf.origTextureId, surf.origPaletteId || undefined, false, 'environment', true)!;
-    expect(wrap.wrapS).toBe(THREE.RepeatWrapping);
-    expect(clamp.wrapS).toBe(THREE.ClampToEdgeWrapping);
-    expect(clamp.wrapT).toBe(THREE.ClampToEdgeWrapping);
-    expect(clamp).not.toBe(wrap);
-    expect(tm.getTexture(surf.origTextureId, surf.origPaletteId || undefined, false, 'environment', true)).toBe(clamp);
-    expect(typeof clamp.userData.acPaletted).toBe('boolean');
-    expect(clamp.userData.acPaletted).toBe(wrap.userData.acPaletted);
-  });
 });
