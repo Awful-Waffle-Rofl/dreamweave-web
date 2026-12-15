@@ -172,6 +172,12 @@ export interface FrameInput {
    */
   anisotropy?: number;
   /**
+   * true: the model, building and env-cell texture arrays sample their WHOLE stored mip chain (TEXTURE_MAX_LEVEL at the last level) instead of retail's 4 levels
+   * (`ImgTex::CreateD3DTexture @ 0053edb0`), so a distant surface stops shimmering. The chain is stored and uploaded in full either way: only the sampler's cap changes, live, with no
+   * upload. The host sets it from the `aniso` effect (Low and up). false / omitted: retail's 4 (Classic). The terrain arrays are not capped and are not affected.
+   */
+  fullMipChain?: boolean;
+  /**
    * Retail's Texture Filtering as the mip filter it picks (RenderDeviceD3D::SetSamplerFilterMode @ 005a3350): 'linear' (Trilinear, Sharp, Anisotropic; the
    * default), 'nearest' (Bilinear: the mip filter drops to POINT) or 'none' (a sampler with no mips, the AC1999 client). Every texture array.
    */
@@ -1165,6 +1171,7 @@ export class Acgl2 {
     this.setAnisotropy(f.anisotropy ?? 1);
     this.setMipFilter(f.mipFilter ?? 'linear');
     this.textures?.setBaseShift(f.environmentTextureShift ?? 0);
+    this.textures?.setMaxMipLevels(f.fullMipChain === true ? 0 : RETAIL_MAX_MIP_LEVELS);
     const o = this.options;
     o.landscapeDetailTextures = f.landscapeDetailTextures ?? true; o.multiPassAlpha = f.multiPassAlpha ?? false;
     // The detail option: tiling 0 turns a kind off in the Frame block (a kind with no detail image is 0 whatever the option says).

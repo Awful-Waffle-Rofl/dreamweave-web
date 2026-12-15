@@ -3,6 +3,7 @@ import type { OptionSources } from './optionSources.js';
 import type { CellCamera } from '@ac/world-geom/records/cellVisibility.js';
 import type { CameraRecord } from '@ac/world-geom/records/camera.js';
 import { glowRecord as sharedGlow, type GlowRecord } from '@ac/world-geom/records/glow.js';
+import { mipChainRecord as sharedMipChain, type MipChainRecord } from '@ac/world-geom/records/mipChain.js';
 import { skyFog as sharedFog, skyLights as sharedLights, type SkyFogRecord, type SkyLightsRecord } from '@ac/world-geom/records/skyLight.js';
 
 /** The wrap period of `FrameInput.timeSec` in seconds: the core's `TEXTURE_SCROLL_PERIOD_S` (a test pins them equal; the renderer imports the core's types only). */
@@ -18,6 +19,8 @@ export interface FrameInputSources extends Partial<OptionSources> {
   lights?: SkyLightsRecord;
   /** The glow record (`records/glow`): this frame's lamp / torch glow gain (glowHost.ts writes it). Absent: the shared one. */
   glow?: GlowRecord;
+  /** The mip chain record (`records/mipChain`): whether the object textures sample their whole chain (mipChainHost.ts writes it). Absent: the shared one. */
+  mipChain?: MipChainRecord;
   /** The degrade controller's degMul in [-1, 1] (0 when there is none). */
   degMul(): number;
   /** Render::object_distance_2dsq as the degrade controller holds it (A5.4; `FrameInput.objectDistance2dSq`). Absent: acgl2 derives it from `degMul`. */
@@ -81,6 +84,7 @@ export class FrameInputBuilder {
   private readonly fogRec: SkyFogRecord;
   private readonly lightsRec: SkyLightsRecord;
   private readonly glowRec: GlowRecord;
+  private readonly mipChainRec: MipChainRecord;
   private readonly cam: CellCamera;
   private readonly out: FrameInput;
   private frameNo = 0;
@@ -91,6 +95,7 @@ export class FrameInputBuilder {
     this.fogRec = src.fog ?? sharedFog;
     this.lightsRec = src.lights ?? sharedLights;
     this.glowRec = src.glow ?? sharedGlow;
+    this.mipChainRec = src.mipChain ?? sharedMipChain;
     this.out = {
       view: this.view, proj: this.proj, cameraPos: this.cameraPos,
       env: {
@@ -133,6 +138,7 @@ export class FrameInputBuilder {
     this.out.landscapeTexScale = this.src.landscapeTexScale();
     this.out.glowGain = this.glowRec.gain;
     this.out.anisotropy = this.src.anisotropy();
+    this.out.fullMipChain = this.mipChainRec.full;
     // The retail graphics option rows beyond the four above (optionSources.ts owns what each means); a source the host did not give is the field's default.
     const src = this.src;
     this.out.mipFilter = src.mipFilter ? src.mipFilter() : 'linear';
