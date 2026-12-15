@@ -27,7 +27,7 @@ import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/fra
 import { FoliageHost, installFoliage } from '../packages/renderer/src/dreamweave/acgl2/foliageHost.ts';
 import { GFX_FEATURES } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { PNG } from 'pngjs';
-import { crop2x, densestWindow, differingShare, median, p95 } from '../tools/lib/foliage-live-lib.ts';
+import { crop2x, densestWindow, differingShare, median, noiseMask, p95 } from '../tools/lib/foliage-live-lib.ts';
 import { cameraRecordOf } from './_harness/cameraRecordOf.ts';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 import { glslFunction } from './_harness/glslEval.ts';
@@ -577,6 +577,19 @@ describe('the live check helpers', () => {
     expect(differingShare(a, b)).toBeCloseTo((12 * 12) / (64 * 48), 9);
     expect(differingShare(a, a)).toBe(0);
     expect(() => densestWindow(a, img(8, 8, () => [0, 0, 0]), 4, 4)).toThrow();
+  });
+  it('noiseMask ignores pixels that moved between two shots of the same side, so the window and the share are read where the control is still', () => {
+    const off = img(64, 48, () => [10, 10, 10]);
+    const off2 = img(64, 48, (x, y) => (x < 16 && y < 16 ? [250, 250, 250] : [10, 10, 10])); // the moving corner (an idle player)
+    const on = img(64, 48, (x, y) => (x < 16 && y < 16 ? [0, 0, 0] : x >= 40 && x < 52 && y >= 30 && y < 40 ? [120, 10, 10] : [10, 10, 10]));
+    const still = noiseMask(off, off2, 8, 0);
+    expect(still[0]).toBe(1); expect(still[47 * 64 + 63]).toBe(0);
+    expect(densestWindow(off, on, 16, 16, 4).x).toBeLessThan(16); // unmasked, the moving corner wins
+    const w = densestWindow(off, on, 16, 16, 4, still);
+    expect(w.x).toBeGreaterThan(24); // masked, the real difference wins
+    expect(differingShare(off, on, 8, still)).toBeGreaterThan(0);
+    expect(differingShare(off, off, 8, still)).toBe(0);
+    expect(() => noiseMask(off, img(8, 8, () => [0, 0, 0]))).toThrow();
   });
   it('crop2x doubles every pixel with no smoothing', () => {
     const src = img(4, 4, (x, y) => [x * 10, y * 10, 0]);

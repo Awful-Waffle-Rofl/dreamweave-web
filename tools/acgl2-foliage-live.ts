@@ -19,7 +19,7 @@ import { LIVE_VIEWPORT, ablateGameUrl, defaultDeps } from './perf-ablate.ts';
 import type { PerfScenario } from './lib/perf-scenario.ts';
 import { redactAll } from './lib/acgl2-verify-redact.ts';
 import { pinWorldLook } from './lib/acgl2-verify-run.ts';
-import { crop2x, densestWindow, differingShare, median, p95, r2 } from './lib/foliage-live-lib.ts';
+import { crop2x, densestWindow, differingShare, median, noiseMask, p95, r2 } from './lib/foliage-live-lib.ts';
 import { acHeadingToYaw } from '../packages/renderer/src/scene/AcHeading.ts';
 
 interface FoliageBooks { a2cLists: number; noSamples: number; probes: number; lastSamples: number; coverageMips: boolean; cutoutLayers: number; coverageQueued: number; coverageBuilt: number; coverageFlipped: number; coverageTooBig: number }
@@ -37,7 +37,7 @@ async function main(argv: string[]): Promise<number> {
   const flag = (n: string, d: string): string => { const i = argv.indexOf(`--${n}`); return i >= 0 && argv[i + 1] !== undefined && !argv[i + 1]!.startsWith('--') ? argv[i + 1]! : d; };
   const log = (s: string): void => { console.error(redactAll(s)); };
   const scenarioName = flag('scenario', 'holtburg-town-view'), out = resolve(flag('out', 'runs-acgl2/foliage'));
-  const headings = flag('headings', '135,315').split(',').map(Number).filter(Number.isFinite);
+  const headings = flag('headings', '315,135,45,225').split(',').map(Number).filter(Number.isFinite);
   const reps = Number(flag('reps', '8')), secs = Number(flag('secs', '4'));
   const base = process.env.AC_BASE;
   if (!base) { log('[foliage] AC_BASE is not set: run this through tools/acgl2-live-twin.sh'); return 2; }
@@ -67,8 +67,8 @@ async function main(argv: string[]): Promise<number> {
       await page.waitForTimeout(3000);
       const png: Record<string, PNG> = {};
       const books: Record<string, { before: FoliageBooks | null; after: FoliageBooks | null; effect: boolean }> = {};
-      for (const side of ['off', 'on'] as const) {
-        const effect = await page.evaluate(SET_JS(side === 'on')) as boolean;
+      for (const side of ['off', 'on', 'off2'] as const) {
+        const effect = await page.evaluate(SET_JS(side === 'on')) as boolean; // off2 is a second shot of the OFF side: the noise control
         await page.waitForTimeout(6000); // the coverage mips are built at 4 ms a frame: give a tree-heavy view time to finish
         const before = await page.evaluate(BOOKS_JS) as FoliageBooks | null;
         await page.screenshot({ path: join(out, `h${h}-${side}.png`) });
@@ -78,14 +78,17 @@ async function main(argv: string[]): Promise<number> {
         png[side] = PNG.sync.read((await import('node:fs')).readFileSync(join(out, `h${h}-${side}.png`)));
         log(`[foliage] h${h} ${side}: effect=${String(effect)} books=${JSON.stringify(after)}`);
       }
-      const win = densestWindow(png.off!, png.on!, 160, 120);
+      // The control: pixels that moved between the two OFF shots (the idle player, water, wind) are not the effect; read the difference only where the control is still.
+      const still = noiseMask(png.off!, png.off2!);
+      const stillShare = still.reduce((n, v) => n + (v === 0 ? 1 : 0), 0) / still.length;
+      const win = densestWindow(png.off!, png.on!, 160, 120, 8, still);
       writeFileSync(join(out, `h${h}-crop-off.png`), PNG.sync.write(crop2x(png.off!, win.x, win.y, 160, 120)));
       writeFileSync(join(out, `h${h}-crop-on.png`), PNG.sync.write(crop2x(png.on!, win.x, win.y, 160, 120)));
-      const share = differingShare(png.off!, png.on!);
+      const share = differingShare(png.off!, png.on!, 8, still), controlShare = differingShare(png.off!, png.off2!);
       const onRan = books.on!.after !== null && books.off!.after !== null && books.on!.after.a2cLists > books.on!.before!.a2cLists && books.on!.after.lastSamples >= 2;
       const offFrozen = books.off!.after !== null && books.off!.after.a2cLists === books.off!.before!.a2cLists;
-      shots.push({ heading: h, crop: win, differingShare: r2(share * 100) / 100, onRan, offFrozen, books });
-      log(`[foliage] h${h}: crop window ${JSON.stringify(win)}, ${(share * 100).toFixed(3)}% of pixels differ, onRan=${String(onRan)} offFrozen=${String(offFrozen)}`);
+      shots.push({ heading: h, crop: win, differingSharePct: r2(share * 100), controlOffVsOff2Pct: r2(controlShare * 100), stillSharePct: r2(stillShare * 100), onRan, offFrozen, books });
+      log(`[foliage] h${h}: crop window ${JSON.stringify(win)}, ${(share * 100).toFixed(3)}% of the still pixels differ on vs off (off vs off2 control: ${(controlShare * 100).toFixed(3)}% of all pixels, ${(stillShare * 100).toFixed(1)}% still), onRan=${String(onRan)} offFrozen=${String(offFrozen)}`);
       if (!onRan || !offFrozen) exit = 4;
     }
     // the cost: interleaved off/on rounds
