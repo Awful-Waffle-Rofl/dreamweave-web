@@ -25,7 +25,7 @@ import { LandblockEvents } from '@ac/world-geom/records/landblockEvents.js';
 import { Acgl2FeedHub } from '../../packages/renderer/src/dreamweave/acgl2/feed.js';
 import { FrameInputBuilder } from '../../packages/renderer/src/dreamweave/acgl2/frameInput.js';
 import { createSkyLightsRecord, setSunDir, skyFog } from '../../packages/world-geom/src/records/skyLight.js';
-import { mirrorCameraX } from '../../packages/renderer/src/scene/WorldMirror.js';
+import { mirrorCameraX } from '../../tests/_harness/mirrorCameraX.js';
 import { CameraRecord } from '../../packages/world-geom/src/records/camera.js';
 import { syncCameraRecord } from './cameraRecordSync.js';
 

@@ -149,8 +149,8 @@ export function objectCensusJs(c: PageConsts, warm: number, maxObjects = 4000): 
     if (anyCell && window.acDebug && typeof window.acDebug.dungeonCellDrawn === 'function') { const lb = (anyCell >>> 16) * 65536; for (let i = 0x100; i < 0x200; i++) { if (window.acDebug.dungeonCellDrawn((lb + i) >>> 0) === true) out.drawnCells.push(i); } }
     const pm = selfRec && selfRec.partCount > 0; // C1b-3e-3: the player exists while its record holds its parts
     if (pm) { const s = stampOf(selfRec); out.player = { present: true, drawn: s !== undefined && s === max && max >= 0 }; }
-    const cam = sm.camera;
-    if (cam && cam.projectionMatrix && cam.matrixWorldInverse) { cam.updateMatrixWorld(true); out.camera = { view: Array.from(cam.matrixWorldInverse.elements), proj: Array.from(cam.projectionMatrix.elements) }; }
+    const camRec = sm.cameraRecord;
+    if (camRec && camRec.projection && camRec.view) out.camera = { view: Array.from(camRec.view), proj: Array.from(camRec.projection) };
     out.acgl2Enabled = h.enabled === true;
     if (feed && feed.counts) {
       const k = feed.counts, dec = {};

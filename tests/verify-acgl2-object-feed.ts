@@ -1389,7 +1389,7 @@ function installRig(opts: { withLayer?: boolean; search?: string } = {}) {
     },
     getDrawingBufferSize: (t: { x: number; y: number }) => { t.x = 100; t.y = 50; return t; }, getContext: () => gl, domElement: new EventTarget(),
   };
-  const host: Acgl2SceneHost = { scene, camera, cameraRecord: recordOfCamera(camera), renderer: renderer as unknown as WorldCanvas, worldDrawHook: null };
+  const host: Acgl2SceneHost = { scene, cameraRecord: recordOfCamera(camera), renderer: renderer as unknown as WorldCanvas, worldDrawHook: null };
   const world = new Map<number, FeedObject>([[a.guid, a], [b.guid, b]]);
   const errors: string[] = [];
   const feed = new Acgl2ObjectFeed({ objects: () => world, frames: () => null }, (w, e) => { errors.push(`${w}: ${e instanceof Error ? e.message : String(e)}`); });

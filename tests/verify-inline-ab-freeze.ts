@@ -6,6 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
+import { CameraRecord } from '@ac/world-geom/records/camera.js';
 import { PARTICLE_NAME_SOURCE, frozenTask, hideParticlesTask, pixelAbTask, restoreParticlesTask, type PixelLocate } from '../tools/lib/inline-ab.js';
 import { CALIBRATION_EXCLUDE } from '../tools/lib/draw-census-lib.js';
 
@@ -28,8 +29,8 @@ function fakePage(opts: { bDiffers?: boolean; hides?: boolean; leaks?: boolean; 
   const scene = new THREE.Scene();
   const mover = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial());
   mover.name = 'mover';
-  // Pixel 40 -> NDC (40.5 / 64) * 2 - 1 = 0.265625; at depth 10 with a 90 degree fov that is x = y = 2.65625.
-  mover.position.set(2.65625, 2.65625, -10);
+  // Pixel 40 -> NDC (40.5 / 64) * 2 - 1 = 0.265625; at depth 10 with a 90 degree fov that is y = 2.65625, and x = -2.65625 because the world camera's projection carries the CORE.18 mirror (x reflected).
+  mover.position.set(-2.65625, 2.65625, -10);
   const other = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial());
   other.name = 'other';
   other.position.set(-6, -6, -10);
@@ -43,6 +44,10 @@ function fakePage(opts: { bDiffers?: boolean; hides?: boolean; leaks?: boolean; 
   scene.add(mover, other, wall, sticky);
   scene.updateMatrixWorld(true);
   const camera = new THREE.PerspectiveCamera(90, 1, 0.1, 1000);
+  const cameraRecord = new CameraRecord();
+  cameraRecord.setPose(0, 0, 0, 0, 0, 0, 1);
+  cameraRecord.setLens(90, 1, 0.1, 1000);
+  cameraRecord.update();
   const gl = {
     drawingBufferWidth: W, drawingBufferHeight: H, RGBA: 0x1908, UNSIGNED_BYTE: 0x1401,
     readPixels: (x: number, y: number, w: number, h: number, _f: number, _t: number, px: Uint8Array) => {
@@ -50,7 +55,7 @@ function fakePage(opts: { bDiffers?: boolean; hides?: boolean; leaks?: boolean; 
     },
   };
   const sm = {
-    scene, camera,
+    scene, camera, cameraRecord,
     renderer: {
       getContext: () => gl, info: { render: { get calls() { return calls; } } },
       // A three-shaped render list of the visible objects (the wall's z is NaN: a key no comparator can order).

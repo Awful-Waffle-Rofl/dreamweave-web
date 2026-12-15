@@ -38,7 +38,7 @@ function arg(name: string, dflt: string): string {
 interface Cand { guid: number; name: string; x: number; y: number; dist: number }
 
 const candidatesJs = (creature: number, player: number): string => `(() => {
-  const dbg = window.acDebug, cam = window.__ac.sceneManager.camera;
+  const dbg = window.acDebug, cam = window.__ac.sceneManager.cameraRecord.pos;
   const w = innerWidth, h = innerHeight, out = [];
   for (const o of dbg.getObjects()) {
     if ((o.objectDescFlags & ${player}) !== 0 || (o.type & ${creature}) === 0) continue;
@@ -46,7 +46,7 @@ const candidatesJs = (creature: number, player: number): string => `(() => {
     if (!p || p.x < w * 0.15 || p.x > w * 0.85 || p.y < h * 0.2 || p.y > h * 0.75) continue;
     const ob = window.__ac.serverObjectManager.getObject(o.guid);
     if (!ob || !ob.record || !ob.record.drawn || ob.record.partCount < 1) continue;
-    const d = o.pos ? Math.hypot(o.pos.x - cam.position.x, o.pos.y - cam.position.y, o.pos.z - cam.position.z) : 1e9;
+    const d = o.pos ? Math.hypot(o.pos.x - cam[0], o.pos.y - cam[1], o.pos.z - cam[2]) : 1e9;
     out.push({ guid: o.guid, name: o.name, x: p.x, y: p.y, dist: +d.toFixed(2) });
   }
   out.sort((a, b) => a.dist - b.dist);

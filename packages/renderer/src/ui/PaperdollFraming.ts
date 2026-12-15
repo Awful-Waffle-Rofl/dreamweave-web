@@ -29,7 +29,7 @@
  *
  * CORE.18.f — AC's frame is z-up (x east, y north); the renderer builds
  * models with AC (x, y, z) → three.js (x, z, y), a reflection the world
- * camera undoes with WorldMirror.mirrorCameraX. The paperdoll scene is the
+ * camera undoes with the world camera's mirrored projection (world-geom cameraProjectionInto). The paperdoll scene is the
  * retail one put through that same mapping — camera at three (0.12, 0.88,
  * −2.4) looking +z, the figure turned by Frame::set_heading(191.3679) — and
  * drawn by a mirrored camera (CreatureViewCamera.ts), which is exactly the
