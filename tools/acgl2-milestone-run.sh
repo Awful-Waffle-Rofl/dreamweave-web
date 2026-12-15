@@ -6,7 +6,7 @@
 # It stages the acgl2 tree plus the pinned three.js reference (fdf0e334) into a scratch commit (never pushed), submits two sim jobs, waits for them, pulls their results and builds:
 #   <out>/gallery/index.html   every candidate shot beside its stored fdf0e334 reference, with a diff image and the share of pixels that differ (tools/acgl2-milestone-gallery.ts)
 #   <out>/perf-table.md        the interleaved perf A/B on midrange1: median and p95 per-frame CPU and finished-frame time at the standard scenes, a flag where acgl2 is >10% worse
-# Jobs: SHOTS (class batch, no page, the shots of tools/acgl2-milestone-shots.ts on the tip) and PERF (class batch on midrange1, --accounts 2, one tools/acgl2-verify-ab.sh run per scene).
+# Jobs: SHOTS (class batch, no page, the shots of tools/acgl2-milestone-shots.ts on the tip) and PERF (one class-batch job per scene on midrange1, --accounts 2, each a tools/acgl2-verify-ab.sh run).
 # The reference shots are NOT retaken: fdf0e334 is fixed. `--take-ref` takes them (a third job) into --ref-dir when the directory has no manifest.json.
 #
 # (--account pins the SHOTS job only: pinning the reference job too would make the two wait for the same account.)
@@ -69,13 +69,14 @@ if [[ "$WHAT" == *shots* ]]; then
   if [ "$DRY" = 1 ]; then say "DRY: sim submit --class batch --no-page --mem 5 --budget 95m ${ACC[*]} --source commit:$S --repo dreamweave-web --label milestone-shots --pull runs-acgl2 -- bash -c '$CMD'"
   else SHOTS_JOB=$(submit --class batch --no-page --mem 5 --budget 95m "${ACC[@]}" --source "commit:$S" --repo dreamweave-web --label milestone-shots --pull runs-acgl2 -- bash -c "$CMD"); say "shots job $SHOTS_JOB"; fi
 fi
+PERF_JOBS=()   # "scene job" pairs: one job per scene, so a lost job (a supervisor dying on the perf machine) costs one scene and its verify-perf.json is still pulled for the others
 if [[ "$WHAT" == *perf* ]]; then
-  CMD="r=0; export ACGL2_MILESTONE_REPS=$REPS; "
   IFS=',' read -ra SC <<< "$SCENES"
-  for s in "${SC[@]}"; do CMD+="timeout -k 30 1500 bash tools/acgl2-milestone.sh perf $s; x=\$?; echo PERF_${s//[^A-Za-z0-9]/_}=\$x; r=\$((r|x)); "; done
-  CMD+="echo PERF_EXIT=\$r; exit \$r"
-  if [ "$DRY" = 1 ]; then say "DRY: sim submit --class batch --no-page --mem 5 --budget 190m --machine midrange1 --accounts 2 --source commit:$S --repo dreamweave-web --label milestone-perf --pull runs-acgl2 -- bash -c '$CMD'"
-  else PERF_JOB=$(submit --class batch --no-page --mem 5 --budget 190m --machine midrange1 --accounts 2 --source "commit:$S" --repo dreamweave-web --label milestone-perf --pull runs-acgl2 -- bash -c "$CMD"); say "perf job $PERF_JOB"; fi
+  for s in "${SC[@]}"; do
+    CMD="export ACGL2_MILESTONE_REPS=$REPS; timeout -k 30 2700 bash tools/acgl2-milestone.sh perf $s; r=\$?; echo PERF_EXIT=\$r; exit \$r"
+    if [ "$DRY" = 1 ]; then say "DRY: sim submit --class batch --no-page --mem 5 --budget 50m --machine midrange1 --accounts 2 --source commit:$S --repo dreamweave-web --label milestone-perf-$s --pull runs-acgl2 -- bash -c '$CMD'"
+    else J=$(submit --class batch --no-page --mem 5 --budget 50m --machine midrange1 --accounts 2 --source "commit:$S" --repo dreamweave-web --label "milestone-perf-$s" --pull runs-acgl2 -- bash -c "$CMD"); PERF_JOBS+=("$s $J"); say "perf job $s $J"; fi
+  done
 fi
 if [ "$TAKE_REF" = 1 ] && [ ! -f "$REF_DIR/manifest.json" ]; then
   CMD="timeout -k 30 5400 bash tools/acgl2-milestone.sh shots-ref; r=\$?; echo REFSHOTS_EXIT=\$r; exit \$r"
@@ -87,7 +88,8 @@ fi
 # 2. Wait, then pull. `sim wait` exits with the job's code; a non-zero code of a shots job still leaves its manifest (a failed shot is a row, not a lost run).
 BAD=0
 artdir() { sim artifacts "$1" 2>/dev/null | awk '/runs-acgl2/ {print $1; exit}'; }
-for J in $REF_JOB $SHOTS_JOB $PERF_JOB; do
+PJ=(); for pj in "${PERF_JOBS[@]}"; do PJ+=("${pj#* }"); done
+for J in $REF_JOB $SHOTS_JOB "${PJ[@]}"; do
   sim wait "$J" < /dev/null >> "$LOG" 2>&1; rc=$?
   say "job $J exit $rc"
   [ "$rc" -ne 0 ] && BAD=1
@@ -101,11 +103,12 @@ if [ -n "$SHOTS_JOB" ]; then
     npx tsx tools/acgl2-milestone-gallery.ts --ref "$REF_DIR" --cand "$OUT/cand" --out "$OUT/gallery" --title "acgl2 ${CAND:0:8} vs fdf0e334" | tee -a "$LOG" || BAD=1
   else say "no gallery: need $REF_DIR/manifest.json and $OUT/cand/manifest.json"; BAD=1; fi
 fi
-if [ -n "$PERF_JOB" ]; then
-  A=$(artdir "$PERF_JOB"); ARGS=()
-  IFS=',' read -ra SC <<< "$SCENES"
-  for s in "${SC[@]}"; do
-    mkdir -p "$OUT/perf/$s"; cp "$A/milestone-perf-$s/verify-perf.json" "$OUT/perf/$s/" 2>/dev/null && ARGS+=("$OUT/perf/$s") || { say "no verify-perf.json for $s"; BAD=1; }
+if [ ${#PERF_JOBS[@]} -gt 0 ]; then
+  ARGS=()
+  for pj in "${PERF_JOBS[@]}"; do
+    s=${pj%% *}; J=${pj#* }; A=$(artdir "$J")
+    mkdir -p "$OUT/perf/$s"
+    if [ -n "$A" ] && cp "$A/milestone-perf-$s/verify-perf.json" "$OUT/perf/$s/" 2>/dev/null; then ARGS+=("$OUT/perf/$s"); else say "no verify-perf.json for $s (job $J)"; BAD=1; fi
   done
   [ ${#ARGS[@]} -gt 0 ] && { npx tsx tools/acgl2-milestone-perf.ts "${ARGS[@]}" --out "$OUT/perf-table.md" | tee -a "$LOG"; }
 fi

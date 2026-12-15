@@ -211,6 +211,8 @@ describe('the wrappers', () => {
     expect(inJob).toContain('tools/acgl2-milestone-shots.ts');
     expect(run).toContain('REF_REV="fdf0e334"');
     expect(run).toContain('--machine midrange1 --accounts 2');
+    expect(run).toContain('PERF_JOBS+=');
+    expect(run).not.toContain('milestone-perf --pull');
     expect(run).not.toMatch(/--machine (?!midrange1)[a-z]/);
     expect(run).toContain('tools/acgl2-milestone-gallery.ts');
     expect(run).toContain('tools/acgl2-milestone-perf.ts');
