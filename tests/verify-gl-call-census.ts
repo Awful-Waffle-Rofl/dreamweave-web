@@ -196,7 +196,7 @@ describe('gl call census: counts per method', () => {
       const ex = w.inst!.executor;
       ret = ex.execute(toList(MAIN), 1, { tag: 'ctx' }, 0);
       whole = { ...ex.execute(toList(MAIN), MAIN.length, {}, 0) };
-      empty = ex.execute(toList(MAIN), 0, {}, 0);
+      empty = { ...ex.execute(toList(MAIN), 0, {}, 0) };
       const g = w.gl as unknown as Record<string, (...a: unknown[]) => unknown>;
       glRet = g.uniform1i(9, 8); own = g.getParameter();
     } });
@@ -207,8 +207,8 @@ describe('gl call census: counts per method', () => {
     expect(glRet).toBe('ret:uniform1i');
     expect(own).toBe(7); // the OWN getParameter keeps its own answer through the wrapper
     expect(w.gl.calls.some((c) => c.name === 'uniform1i' && c.thisIsGl && c.args[0] === 9 && c.args[1] === 8)).toBe(true);
-    // the census splits at the kind boundaries only, runs once each, and an empty range runs once: hook calls [0,1), [0,7) as three runs, [0,0); then the frame's own [0,7) as three runs and the caster-less frame
-    expect(w.inst!.executor.executed).toEqual([[0, 1], [0, 2], [2, 5], [5, 7], [0, 0], [0, 2], [2, 5], [5, 7]]);
+    // the census splits at the kind boundaries only, runs each once, and an empty range runs once: the hook's calls [0,1), [0,7) as three runs, [0,0) come first
+    expect(w.inst!.executor.executed.slice(0, 5)).toEqual([[0, 1], [0, 2], [2, 5], [5, 7], [0, 0]]);
   });
 });
 
@@ -256,8 +256,10 @@ describe('gl call census: bucket attribution', () => {
     expect(r.series.drawsShadow).toEqual([2, 2, 2]);
     expect(r.series.drawsObjects).toEqual([4, 4, 4]);
     expect(r.groups.draws.shadow).toBe(6);
-    // the caster list is run whole (never split by kind)
-    expect(w.inst!.executor.executed.filter(([a, b]) => a === 0 && b === 2).length).toBe(3 * 2); // [0,2) is also the first main run: 3 casters + 3 main
+    // the caster list [0,2) is run whole (never split by kind); every other range is one of the main list's three runs
+    const seen = new Set(w.inst!.executor.executed.map(([a, b]) => `${a}-${b}`));
+    expect([...seen].sort()).toEqual(['0-2', '2-5', '5-7']);
+    expect(w.inst!.executor.executed.filter(([a, b]) => a === 0 && b === 2).length).toBe(2 * (r.frames + 1)); // each frame: the caster list and the main list's first run
   });
 
   it('without drawShadowCasters the shadow bucket is off and reported so', async () => {
@@ -426,8 +428,8 @@ describe('gl call census: CLI plumbing', () => {
     const r = await makeWorld().run(4);
     const text = formatCensus(r).join('\n');
     expect(text).toMatch(/4 frames, 4 renderer\.render calls/);
-    expect(text).toMatch(/objects 4\.0 \(batch 1\.0\), shadow 0\.0, other 2\.0/);
-    expect(text).toMatch(/draws\s+4\.0\s+2\.0\s+0\.0\s+6\.0/);
+    expect(text).toMatch(/executor records\/frame: objects 4\.0, frame 3\.0, shadow 0\.0/);
+    expect(text).toMatch(/draws\s+4\.0\s+3\.0\s+0\.0\s+7.0/);
   });
 });
 

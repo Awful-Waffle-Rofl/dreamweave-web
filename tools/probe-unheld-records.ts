@@ -52,7 +52,7 @@ const TRACE_JS = `(() => { const som = window.__ac.serverObjectManager; if (wind
   } })()`;
 
 const COUNT_JS = `(() => { const ac = window.__ac; const som = ac.serverObjectManager; const scene = ac.sceneManager.scene; const me = ac.charGuid >>> 0;
-  // C1b-3f-5: a server object has no mesh or scene node; the record is what stays behind, and acgl2 draws it while the record's gate is open (`drawn`) and the object feed files it (`fed`).
+  // C1b-3f-5: a server object has no mesh or scene node; the record is what stays behind, and acgl2 draws it while the record's gate is open (drawn) and the object feed files it (fed).
   const feed = ac.acgl2 && typeof ac.acgl2.objectFeed === 'function' ? ac.acgl2.objectFeed() : null;
   const all = [...som.getAllObjects().values()];
   const orphans = all.filter((o) => (o.guid >>> 0) !== me && o.outOfWorld && !o.wielderId && !o.objCellId)

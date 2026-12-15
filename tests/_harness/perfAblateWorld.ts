@@ -331,6 +331,9 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   const addObject = (guid: number, name: string, meshName: string, animated: boolean): void => {
     const g = new THREE.Group(); g.name = meshName; g.add(mesh('part_0')); g.add(mesh('part_1')); add(g);
     const record: FakeRecord = { geometry: true, drawn: true, epoch: 1, drawnFrame: -1, pos: Float64Array.of(guid % 7, 0, guid % 5), quat: Float64Array.of(0, 0, 0, 1), objScale: 1, partCount: 2 };
+    // The fake's stand-in for the parts acgl2 draws is the group: it shows exactly while the record's draw gate is open (the feed's rule), however the gate was written.
+    let gate = true;
+    Object.defineProperty(record, 'drawn', { get: () => gate, set: (v: boolean) => { gate = v; g.visible = v; }, enumerable: true, configurable: true });
     objects.set(guid, { guid, name, record, mesh: g, hiddenByGame: false, objCellId: guid % 2 === 0 ? 0x70133 : 0x70140 });
     if (animated) animatedObjects.set(guid, new FakeAnimated());
   };
@@ -697,7 +700,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     if (doorEngaged()) for (const m of doorHidden) m.visible = false;
     // The object feed (acgl2, inside the world draw): an object is filed, posed and drawn only while its record's gate is open. The fake's stand-in for the drawn parts is the object's group,
     // shown while the gate is open; the stamp is the feed's (`drawnFrame = frame`, read by `feed.drewRecord`).
-    for (const o of objects.values()) { if (o.mesh) o.mesh.visible = o.record.drawn; if (o.record.drawn) o.record.drawnFrame = frameNo; }
+    for (const o of objects.values()) { if (!o.record) continue; if (o.mesh) o.mesh.visible = o.record.drawn; if (o.record.drawn) o.record.drawnFrame = frameNo; }
     sceneManager.render();
     if (spec.acgl2) { acgl2State.stats.draws = acgl2Draws; acgl2State.stats.glCalls = acgl2Draws * 3; acgl2State.frameMs = 0.8; }
     animLodFrozen = 0;

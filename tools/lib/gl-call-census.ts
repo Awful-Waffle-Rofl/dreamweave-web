@@ -276,7 +276,7 @@ export function formatCensus(r: GlCensusResult, topMethods = 25): string[] {
   const lines: string[] = [];
   lines.push(`gl-call-census: ${r.frames} frames, ${r.renderCalls} renderer.render calls, ${r.wrapped} methods wrapped${r.extensionsWrapped.length ? ` (extensions ${r.extensionsWrapped.join(',')})` : ' (no draw extension present)'}${r.missing.length ? `, missing ${r.missing.join(',')}` : ''}`);
   const a = r.attribution;
-  lines.push(`  attribution ${a.executor ? 'on' : 'OFF (no acgl2 executor on the page: every call is in frame)'}${a.shadow ? '' : ', shadow bucket OFF (drawShadowCasters not wrapped)'}; dynamic band ${a.dynCap} rows; executor records/frame: objects ${(a.records.objects / f).toFixed(1)}, shadow ${(a.records.shadow / f).toFixed(1)}, other ${(a.records.frame / f).toFixed(1)}`);
+  lines.push(`  attribution ${a.executor ? 'on' : 'OFF (no acgl2 executor on the page: every call is in frame)'}${a.shadow ? '' : ', shadow bucket OFF (drawShadowCasters not wrapped)'}; dynamic band ${a.dynCap} rows; executor records/frame: objects ${(a.records.objects / f).toFixed(1)}, frame ${(a.records.frame / f).toFixed(1)}, shadow ${(a.records.shadow / f).toFixed(1)}`);
   lines.push(`  calls per frame: total mean ${mean(r.series.total).toFixed(1)}, draws mean ${mean(r.series.draws).toFixed(1)} (objects ${mean(r.series.drawsObjects).toFixed(1)}, shadow ${mean(r.series.drawsShadow).toFixed(1)})`);
   lines.push(`  ${'group'.padEnd(16)}${'objects'.padStart(9)}${'frame'.padStart(9)}${'shadow'.padStart(9)}${'total'.padStart(9)}   (mean calls per frame)`);
   for (const g of Object.keys(r.groups) as GlGroup[]) {

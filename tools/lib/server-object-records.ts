@@ -24,12 +24,12 @@ export const SERVER_OBJECT_RECORDS_JS = `const recOf = (o) => (o && o.record && 
  *   `acgl2Inst()`           the built Acgl2 instance (`__ac.acgl2.debugInstance()`), THROWING without its model library or dynamic band (a page that draws no server object);
  *   `modelOf(inst, feed, o)` what acgl2 holds for the object in its dynamic band: `parts` (its Setup record's parts: the "meshes"), `slots` (the distinct surface slots those parts bind after
  *                           the object's own surface remap, which an ObjDesc recolour or texture change makes: the "materials") and `remapped`; null when acgl2 holds no object for the guid.
- * It reads library and band books (`lib.chainSlots`, `world.dyn.objRec` / `objRemap`, indexed by the object handle's slot: `handle = gen * cap + slot`), never writes one.
+ * It reads library and band books (`lib.chainSlots`, `world.dyn.recOf(handle)` and the band's `objRemap` at `slotOfHandle(handle)`: a TypeScript-private field read at run time, no accessor added to the package), never writes one.
  */
 export const ACGL2_OBJECT_MODEL_JS = `const acgl2Inst = () => { const h = window.__ac && window.__ac.acgl2; const i = h && typeof h.debugInstance === 'function' ? h.debugInstance() : null; if (!i || !i.lib || !i.world || !i.world.dyn) throw new Error('__ac.acgl2.debugInstance() has no model library or dynamic band: this page draws no server object through acgl2'); return i; };
   const modelOf = (inst, feed, o) => {
     const h = feed.handleOf(o.guid); if (typeof h !== 'number' || h < 0) return null;
-    const dyn = inst.world.dyn; const x = h % dyn.objLive.length; const rec = dyn.objRec[x]; if (!rec) return null; const rm = dyn.objRemap[x];
+    const dyn = inst.world.dyn; const x = dyn.slotOfHandle(h); if (x < 0) return null; const rec = dyn.recOf(h); if (!rec) return null; const rm = dyn.objRemap[x];
     const slots = new Set();
     rec.parts.forEach((p, k) => { for (const s of inst.lib.chainSlots(p.chain)) { let t = s; if (rm) for (let j = 0; j < rm.from.length; j++) if (rm.from[j] === s && (rm.part[j] < 0 || rm.part[j] === k)) { t = rm.toSlot[j]; if (rm.part[j] >= 0) break; } slots.add(t); } });
     return { parts: rec.parts.length, slots: [...slots], remapped: !!rm };

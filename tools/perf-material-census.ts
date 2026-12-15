@@ -63,7 +63,7 @@ const CENSUS = `(() => {
   const inst = acgl2Inst(); const feed = objectFeed();
   for (const o of remoteObjects(som)) {
     const rc = o.record; if (!rc.drawn) continue;
-    // An object acgl2 holds no model for (not created yet, or declined by the feed) is a row with 0 parts: summarize() counts it in `objects` and not in `objectsWithMeshes`.
+    // An object acgl2 holds no model for (not created yet, or declined by the feed) is a row with 0 parts: summarize() counts it in objects and not in objectsWithMeshes.
     const m = modelOf(inst, feed, o);
     rows.push({ name: String(o.name || ''), meshes: m ? m.parts : 0, materials: m ? m.slots.length : 0, inFrustum: inFrustum({ cx: rc.pos[0], cy: rc.pos[1] + 0.9, cz: rc.pos[2], r: 2 }) });
   }

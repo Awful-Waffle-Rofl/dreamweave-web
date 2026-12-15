@@ -150,9 +150,9 @@ export const CENSUS_CAPTURE_SRC = String.raw`async function censusCapture(render
   const orig = renderer.renderBufferDirect;
   const ownRender = Object.prototype.hasOwnProperty.call(renderer, 'render');
   const origRender = renderer.render;
-  // The server objects the game holds, with their visibility AS THE GAME WILL DRAW THEM: taken when the world's render() starts (the game's own rules have set \`drawn\` by then).
+  // The server objects the game holds, with their visibility AS THE GAME WILL DRAW THEM: taken when the world's render() starts (the game's own rules have set drawn by then).
   // C1b-3f-5: a server object is its ObjectRecord and acgl2 draws it, so it has no scene node and none of its parts is a three draw: the snapshot reads the records, under the
-  // names the three roots had (server_<guid hex>_<name>, player_character for the local player), so a root with \`v\` false is "closed by the game's visibility rules" and an open one
+  // names the three roots had (server_<guid hex>_<name>, player_character for the local player), so a root with v false is "closed by the game's visibility rules" and an open one
   // is "drawn by acgl2" (it never reaches the occlusion queries below, which see three draws only).
   let serverRoots = [];
   /** The root's origin in the camera's normalised device coordinates [x, y, w]: w is the view depth (negative or zero: behind the camera). null when the camera has no matrices. */
@@ -182,7 +182,7 @@ export const CENSUS_CAPTURE_SRC = String.raw`async function censusCapture(render
   };
   /** The sphere test of a record's root (2 m around its place) against the frustum planes: true when it is not wholly outside one. */
   const sphereInside = (planes, p, rad) => { if (!planes) return true; for (let i = 0; i < 6; i++) if (planes[i][0] * p[0] + planes[i][1] * p[1] + planes[i][2] * p[2] + planes[i][3] < -rad) return false; return true; };
-  /** One record as a server root row: parts = the live parts the record holds (\`m\`), those not hidden while its gate is open (\`vis\`), those whose root sphere (2 m) is in the frustum (\`fr\`), and those both (\`ok\`). */
+  /** One record as a server root row: parts = the live parts the record holds (m), those not hidden while its gate is open (vis), those whose root sphere (2 m) is in the frustum (fr), and those both (ok). */
   const rootRow = (name, rc, cellId, camera, planes) => {
     const pos = [r1(rc.pos[0]), r1(rc.pos[1]), r1(rc.pos[2])];
     let live = 0, shown = 0; for (let i = 0; i < rc.partCount; i++) if (rc.partLive[i] === 1) { live++; if (rc.partHidden[i] !== 1) shown++; }
