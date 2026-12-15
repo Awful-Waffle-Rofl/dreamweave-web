@@ -96,7 +96,9 @@ export class PostChain implements PostFrameApi {
   private readonly stages: PostStage[] = [];
   private readonly seq = new Map<PostStage, number>();
   private nextSeq = 0;
+  /** The enabled stages of the last `active()`: the first `enabledN` slots. A count, not `length = 0` + `push`: setting the length to 0 drops the array's backing store and the next push allocates a new one every frame. */
   private readonly enabledStages: PostStage[] = [];
+  private enabledN = 0;
   private wantHdr = false;
   private wantDepth = false;
   private keepDepth = false;
@@ -145,17 +147,19 @@ export class PostChain implements PostFrameApi {
 
   active(): boolean {
     const en = this.enabledStages;
-    en.length = 0;
-    if (this.broken) return false;
+    let n = 0;
+    if (this.broken) { this.enabledN = 0; return false; }
     let hdr = false, depth = false;
     for (let i = 0; i < this.stages.length; i++) {
       const s = this.stages[i];
       if (!s.enabled()) continue;
-      en.push(s);
+      if (n < en.length) en[n] = s; else en.push(s);
+      n++;
       if (s.hdr === true) hdr = true;
       if (s.needsDepth === true) depth = true;
     }
-    const on = en.length > 0 || this.debug === 'target' || this.debug === 'identity';
+    this.enabledN = n;
+    const on = n > 0 || this.debug === 'target' || this.debug === 'identity';
     this.wantHdr = on && hdr;
     this.wantDepth = on && depth;
     if (on) { this.idle = 0; return true; }
@@ -200,8 +204,8 @@ export class PostChain implements PostFrameApi {
     c.width = w; c.height = h; c.hdr = g.format === 'rgba16f';
     c.depth = this.wantDepth ? g.depthTex : null;
     let cur = g.texA, curIsA = true, passes = 0;
-    const en = this.enabledStages;
-    for (let i = 0; i < en.length; i++) {
+    const en = this.enabledStages, nEn = this.enabledN;
+    for (let i = 0; i < nEn; i++) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, curIsA ? g.fbB : g.fbA);
       gl.viewport(0, 0, w, h);
       gl.disable(gl.SCISSOR_TEST); gl.disable(gl.BLEND); gl.disable(gl.DEPTH_TEST); gl.colorMask(true, true, true, true); // a stage may leave its own state behind
@@ -264,13 +268,13 @@ export class PostChain implements PostFrameApi {
     try { this.release(); } catch { /* a lost context ignores the deletes */ }
   }
 
-  dispose(): void { this.release(); this.stages.length = 0; this.seq.clear(); this.enabledStages.length = 0; }
+  dispose(): void { this.release(); this.stages.length = 0; this.seq.clear(); this.enabledStages.length = 0; this.enabledN = 0; }
 
   info(): PostChainInfo {
     const g = this.gpu;
     return {
-      active: this.enabledStages.length > 0 || this.debug !== 'none', format: g ? g.format : null, samples: g ? g.samples : null, width: g ? g.width : 0, height: g ? g.height : 0,
-      stages: this.enabledStages.map((s) => s.id), depthTexture: g ? g.depthTexture : false, frames: this.frames, lastPasses: this.lastPasses,
+      active: this.enabledN > 0 || this.debug !== 'none', format: g ? g.format : null, samples: g ? g.samples : null, width: g ? g.width : 0, height: g ? g.height : 0,
+      stages: this.enabledStages.slice(0, this.enabledN).map((s) => s.id), depthTexture: g ? g.depthTexture : false, frames: this.frames, lastPasses: this.lastPasses,
     };
   }
 

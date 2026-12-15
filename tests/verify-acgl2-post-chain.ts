@@ -527,6 +527,26 @@ describe('PostChain: nothing is looked up or allocated per frame', () => {
   }, 60_000);
 });
 
+describe('PostChain: the reused enabled-stage list', () => {
+  it('shrinking and regrowing the enabled set runs exactly the enabled stages, in order, never a stale slot', () => {
+    const r = rig();
+    const a = stage(r.fake, 'a', { order: 1 }), b = stage(r.fake, 'b', { order: 2 }), c = stage(r.fake, 'c', { order: 3 });
+    r.chain.register(a); r.chain.register(b); r.chain.register(c);
+    const run = (): string[] => { const before = [a, b, c].map((s) => s.seen.length); frame(r); return [a, b, c].filter((s, i) => s.seen.length > before[i]).map((s) => s.id); };
+    expect(run()).toEqual(['a', 'b', 'c']);
+    b.on = false; c.on = false;
+    expect(run()).toEqual(['a']);
+    expect(r.chain.info().stages).toEqual(['a']);
+    a.on = false; c.on = true;
+    expect(run()).toEqual(['c']);
+    b.on = true; a.on = true;
+    expect(run()).toEqual(['a', 'b', 'c']);
+    a.on = b.on = c.on = false;
+    expect(r.chain.active()).toBe(false);
+    expect(r.chain.info().stages).toEqual([]);
+  });
+});
+
 describe('PostChain: stage removal, disabling, HDR verdicts', () => {
   it('the remover releases the stage\'s own GL objects (programs created == deleted after remove + dispose), and does nothing on a lost context', () => {
     const r = rig();
