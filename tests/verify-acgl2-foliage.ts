@@ -27,7 +27,7 @@ import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/fra
 import { FoliageHost, installFoliage } from '../packages/renderer/src/dreamweave/acgl2/foliageHost.ts';
 import { GFX_FEATURES } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { PNG } from 'pngjs';
-import { crop2x, densestWindow, differingShare, median, noiseMask, p95, sameFx, waitForQuietFx } from '../tools/lib/foliage-live-lib.ts';
+import { crop2x, densestWindow, differingShare, median, noiseMask, otherPlayersJs, p95, sameFx, waitForNoOtherPlayers, waitForQuietFx } from '../tools/lib/foliage-live-lib.ts';
 import { cameraRecordOf } from './_harness/cameraRecordOf.ts';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 import { glslFunction } from './_harness/glslEval.ts';
@@ -638,5 +638,26 @@ describe('waitForQuietFx: the login-effect wait is decided by the script player 
     expect(r.quiet).toBe(false);
     const none = await waitForQuietFx(fake([null]).page, { minMs: 0, stableFor: 2, maxMs: 4000 });
     expect(none.quiet).toBe(false);
+  });
+});
+
+describe('waitForNoOtherPlayers: no capture while another player object is in the scene (their login or logout shows as the portal swirl)', () => {
+  const seq = (rs: Array<{ count: number; nearest: number | null } | null>) => { let i = 0; return { evaluate: async () => rs[Math.min(i++, rs.length - 1)] ?? null, waitForTimeout: async () => undefined }; };
+  it('waits through polls that see another player and returns after clearFor clear polls, counting what it saw', async () => {
+    const r = await waitForNoOtherPlayers(seq([{ count: 2, nearest: 3 }, { count: 1, nearest: 5 }, { count: 0, nearest: null }, { count: 1, nearest: 4 }, { count: 0, nearest: null }, { count: 0, nearest: null }, { count: 0, nearest: null }]), 'js', { clearFor: 3, maxMs: 60000 });
+    expect(r.clear).toBe(true);
+    expect(r.sawOthers).toBe(3);
+    expect(r.maxSeen).toBe(2);
+    expect(r.polls).toBe(7); // the clear poll at index 2 did not count: another player came back
+  });
+  it('an unanswerable page is never clear, and a scene that never empties gives up at maxMs', async () => {
+    expect((await waitForNoOtherPlayers(seq([null]), 'js', { clearFor: 2, maxMs: 3000 })).clear).toBe(false);
+    expect((await waitForNoOtherPlayers(seq([{ count: 1, nearest: 2 }]), 'js', { clearFor: 2, maxMs: 3000 })).clear).toBe(false);
+  });
+  it('the page task counts player objects other than the own character, by the Player descriptor bit', () => {
+    const js = otherPlayersJs(8);
+    expect(js).toContain('ownGuids');
+    expect(js).toContain('& 8) === 0');
+    expect(js).not.toContain(String.fromCharCode(96, 96));
   });
 });

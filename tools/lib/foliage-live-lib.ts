@@ -74,3 +74,39 @@ export async function waitForQuietFx(page: { evaluate: (js: string) => Promise<u
   return { quiet: false, waitedMs: waited, samples, first, last: prev, changes };
 }
 
+
+/**
+ * Page task: the player objects the host holds other than the own character (the census's own test: `objectDescFlags` carries the Player bit, `ownGuids()` the own character). Live jobs share
+ * one ACE server and every sim character stands at the same spot, so another job's character logging in or out beside this one shows as the purple portal swirl, which differs between any
+ * two frames. Returns the count (`nearest` is always null: the host's object coordinates are not the camera's frame, so no distance is claimed; the whole object map is the scope, which is wider than the frustum and therefore stricter). Plain strings only, no backtick.
+ */
+export const otherPlayersJs = (playerFlag: number): string => `(() => {
+  const ac = window.__ac, som = ac && ac.serverObjectManager;
+  if (!som || typeof som.getAllObjects !== 'function') return null;
+  const own = new Set(typeof som.ownGuids === 'function' ? Array.from(som.ownGuids()) : []);
+  let n = 0;
+  for (const [guid, o] of som.getAllObjects()) {
+    if (own.has(guid) || (((typeof o.objectDescFlags === 'number' ? o.objectDescFlags : 0) & ${playerFlag}) === 0)) continue;
+    n++;
+  }
+  return { count: n, nearest: null };
+})()`;
+
+export interface OtherPlayers { count: number; nearest: number | null }
+
+/**
+ * Wait until no other player object is held, polled once a second; the answer says how long it waited and how many polls saw one. `null` readings (the page cannot answer) never count as clear.
+ * Gives up at `maxMs` (clear: false), and the run is then untrusted.
+ */
+export async function waitForNoOtherPlayers(page: { evaluate: (js: string) => Promise<unknown>; waitForTimeout: (ms: number) => Promise<void> }, js: string, opts: { maxMs?: number; clearFor?: number } = {}): Promise<{ clear: boolean; waitedMs: number; polls: number; sawOthers: number; maxSeen: number }> {
+  const maxMs = opts.maxMs ?? 120000, clearFor = opts.clearFor ?? 3;
+  let waited = 0, polls = 0, sawOthers = 0, maxSeen = 0, run = 0;
+  while (waited <= maxMs) {
+    const r = await page.evaluate(js) as OtherPlayers | null;
+    polls++;
+    if (r !== null && r.count === 0) run++; else { run = 0; if (r !== null) { sawOthers++; maxSeen = Math.max(maxSeen, r.count); } }
+    if (run >= clearFor) return { clear: true, waitedMs: waited, polls, sawOthers, maxSeen };
+    await page.waitForTimeout(1000); waited += 1000;
+  }
+  return { clear: false, waitedMs: waited, polls, sawOthers, maxSeen };
+}
