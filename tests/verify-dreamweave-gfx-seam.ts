@@ -471,16 +471,6 @@ function hookGfx(): GfxObj {
   } as unknown as GfxObj;
 }
 
-function hookRenderer(): ModelRenderer {
-  const factory = {
-    getMaterial: () => new THREE.MeshLambertMaterial(),
-    getSurface: () => null,
-  } as unknown as MaterialFactory;
-  const mr = new ModelRenderer({ getFileData: () => null } as unknown as DatDatabase, factory);
-  mr.loadGfxObj = () => hookGfx();
-  return mr;
-}
-
 /** What a built group looks like, as data. */
 function shapeOf(g: THREE.Group) {
   return g.children.map((c) => {

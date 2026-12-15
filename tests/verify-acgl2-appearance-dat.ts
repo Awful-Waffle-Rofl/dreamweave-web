@@ -15,7 +15,7 @@ import { ClientConnection, decodeCaptureFrames, type ConnectionEvent } from '@ac
 import { Acgl2, AppearanceLib, ModelLib, RECOMMENDED_DYNAMIC_PARTS, REC_INTS, ServerObjects, type ObjectRec } from '../packages/acgl2/src/index.js';
 import { hashPaletteColors, resolveSetupParts } from '../packages/world-geom/src/index.js';
 import type { DatFileSource } from '../packages/dat-parser/src/RangedDat.js';
-import { MaterialFactory, overrideCacheKey } from '../packages/renderer/src/models/MaterialFactory.js';
+import { MaterialFactory } from '../packages/renderer/src/models/MaterialFactory.js';
 import { buildAppearanceOverrides, type AppearanceData } from '../packages/world-geom/src/appearance.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';

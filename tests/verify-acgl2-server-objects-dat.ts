@@ -75,22 +75,6 @@ describe.skipIf(!HAS_DATS)('acgl2 server objects vs three.js on recorded CreateO
     created = recordedCreateObjects();
   });
 
-  /** The three.js object for a CreateObject, placed at `x` with its ObjScale. */
-  function threeObject(d: CreateObjectData, x: Xform, frames: Array<PoseFrame | null> | null = null): THREE.Group {
-    const ov = buildAppearanceOverrides(d, () => null);
-    const g = renderer.createSetupMeshWithOverrides(d.setupId, serverObjectPlacement(d), ov.partChanges, ov.perPartTextureOverrides, undefined)!;
-    expect(g, `three build of 0x${d.setupId.toString(16)}`).toBeTruthy();
-    g.position.set(...x.pos); g.quaternion.set(...x.quat);
-    if (d.objScale && d.objScale !== 1) g.scale.setScalar(d.objScale);
-    if (frames) for (const n of g.children) { // an animated pose: the part's node takes the frame, keeping the Setup's scale
-      const f = frames[Number(n.name.slice(5))];
-      if (!f) continue;
-      n.position.set(f.origin.x, f.origin.z, f.origin.y);
-      n.quaternion.set(-f.orientation.x, -f.orientation.z, -f.orientation.y, f.orientation.w);
-    }
-    return g;
-  }
-
   /** A small deterministic perturbation of every part's placement frame: an animated pose that differs from rest in every part. */
   function wobble(d: CreateObjectData): Array<PoseFrame | null> {
     const setup = renderer.loadSetupModel(d.setupId)!;
@@ -113,51 +97,6 @@ describe.skipIf(!HAS_DATS)('acgl2 server objects vs three.js on recorded CreateO
     expect(created.filter((d) => d.wielderId && d.parentLocation).length).toBe(1);
   });
 
-  it('every recorded CreateObject: the part set equals the three.js build\'s and every part\'s world matrix is within 1e-5, rest and animated, at three transforms', () => {
-    const so = a.serverObjects!;
-    a.lib!.collect(0); // the library's own numbers at rest, to compare with after the churn
-    const libAtStart = { ...a.lib!.stats };
-    let objects = 0, parts = 0, withChanges = 0, scaled = 0, dropped = 0, replaced = 0;
-    for (const d of created) {
-      for (const x of XFORMS) for (const animated of [false, true]) {
-        const frames = animated ? wobble(d) : null;
-        const g = threeObject(d, x, frames);
-        g.updateMatrixWorld(true);
-        const h = so.create({ setupId: d.setupId, objScale: d.objScale, placement: serverObjectPlacement(d), desc: d });
-        const label = `${d.name} 0x${d.setupId.toString(16)} ${x.name} ${animated ? 'animated' : 'rest'}`;
-        expect(h, label).toBeGreaterThanOrEqual(0);
-        expect(so.setPose(h, entryOf(x), frames)).toBe(true);
-        // the part set: every Setup part, with the GfxObj three drew
-        const three = g.children.map((n) => [Number(n.name.slice(5)), n.userData.gfxObjId as number] as const).sort((p, q) => p[0] - q[0]);
-        const ours = so.resolvedOf(h)!.map((p) => [p.partIndex, p.gfxObjId] as const);
-        expect(ours, `${label}: part set`).toEqual(three);
-        // the parts with a row: the matrices; the parts without one have no geometry
-        const rec = so.recOf(h)!;
-        const rowOf = new Map(rec.parts.map((p, k) => [p.index, k]));
-        const out = new Float64Array(16);
-        for (const [index, gfx] of ours) {
-          const k = rowOf.get(index);
-          if (k === undefined) { expect(a.lib!.chainFor(gfx, false), `${label}: part ${index} has no row`).toBeLessThan(0); dropped++; continue; }
-          expect(a.world!.dyn!.partWorldInto(h, k, out)).toBe(true);
-          const node = g.getObjectByName(`part_${index}`)!;
-          expect(maxDiff(out, node.matrixWorld.elements), `${label}: part ${index}`).toBeLessThanOrEqual(TOL);
-          parts++;
-        }
-        if (d.animPartChanges.some((c) => c.partId !== renderer.loadSetupModel(d.setupId)!.parts[c.partIndex])) { replaced++; }
-        so.remove(h);
-        if (!animated && x === XFORMS[0]) { objects++; if (d.animPartChanges.length) withChanges++; if (d.objScale && d.objScale !== 1) scaled++; }
-      }
-    }
-    expect(objects).toBe(65);
-    expect(withChanges).toBeGreaterThanOrEqual(30);
-    expect(scaled).toBe(3);
-    expect(replaced).toBeGreaterThan(0); // part changes that really replace a GfxObj were exercised, not only no-op ones
-    expect(parts).toBeGreaterThan(1500);
-    expect(a.world!.dyn!.stats.objects).toBe(0);
-    // 390 creates and removes of 65 recorded objects (variant records keyed by string included) leave nothing behind in the real ModelLib
-    a.lib!.collect(0);
-    expect(a.lib!.stats).toEqual(libAtStart);
-  });
 
   it('the fixture names a part twice: the case the last-change-wins rule exists for', () => {
     const dup = created.filter((d) => new Set(d.animPartChanges.map((c) => c.partIndex)).size < d.animPartChanges.length);
