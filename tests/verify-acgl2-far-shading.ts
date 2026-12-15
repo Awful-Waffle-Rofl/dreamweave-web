@@ -62,16 +62,16 @@ describe('buildTerrainGeometry: the fullResNormals option', () => {
   it('on changes only the normals: positions, uvs, indices and the layer words are identical', () => {
     const lod = farLodBlock('retail', 9, 9);
     const a = Terrain.buildTerrainGeometry(src, lod, MERGE, false), b = Terrain.buildTerrainGeometry(src, lod, MERGE, true);
-    expect([...b.geom.positions]).toEqual([...a.geom.positions]);
-    expect([...b.geom.uvs]).toEqual([...a.geom.uvs]);
-    expect([...b.geom.indices]).toEqual([...a.geom.indices]);
-    expect([...b.words]).toEqual([...a.words]);
+    expect(Array.from(b.geom.positions)).toEqual(Array.from(a.geom.positions));
+    expect(Array.from(b.geom.uvs)).toEqual(Array.from(a.geom.uvs));
+    expect(Array.from(b.geom.indices)).toEqual(Array.from(a.geom.indices));
+    expect(Array.from(b.words)).toEqual(Array.from(a.words));
     expect([b.minY, b.maxY, b.side]).toEqual([a.minY, a.maxY, a.side]);
-    expect([...b.geom.normals]).not.toEqual([...a.geom.normals]);
+    expect(Array.from(b.geom.normals)).not.toEqual(Array.from(a.geom.normals));
   });
   it('a full-resolution block (side 8) is the same either way: it already has its own normals', () => {
     const a = Terrain.buildTerrainGeometry(src, near, MERGE, false), b = Terrain.buildTerrainGeometry(src, near, MERGE, true);
-    expect([...b.geom.normals]).toEqual([...a.geom.normals]);
+    expect(Array.from(b.geom.normals)).toEqual(Array.from(a.geom.normals));
   });
 });
 
