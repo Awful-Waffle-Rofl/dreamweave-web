@@ -55,6 +55,8 @@ export const UBO_BINDING_WATER = 2;
 
 /**
  * The water's sky reflection (E12: `samplerCube`, fragment stage of the `landWater2` program only): the sky probe's cube (`Acgl2.createSkyProbe(SKY_PROBE_WATER)`), bound only on a frame that program draws.
- * It shares the number of the sky-noise texture (a plain 2D bound while a cloud layer draws): a texture unit keeps one binding per target, the state cache shadows them apart, and no program samples both.
+ * All 16 units are taken, so it SHARES unit 11 with the Veil's baked cube on purpose (not a TEX_UNIT_ export: the unique-slot guard, tests/verify-acgl2-texture-units.ts, is about accidental
+ * collisions). Safe because both are `samplerCube`, no program samples both (`landWater2` has no `u_veilCube`, the sky programs no `u_waSkyCube`: tests/verify-acgl2-water-level2.ts pins it), the
+ * Veil draws in the sky pass before the world and every bind of either goes through the state cache, so whichever draws next binds its own cube. A probe's face draw also uses unit 11 and unbinds it.
  */
-export const TEX_UNIT_WATER_SKY = 10;
+export const WATER_SKY_CUBE_UNIT = TEX_UNIT_SKY_VEIL;

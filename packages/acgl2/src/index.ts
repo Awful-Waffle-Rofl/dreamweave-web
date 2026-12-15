@@ -50,7 +50,7 @@ import type { DatFileSource } from '@ac/dat-parser/RangedDat.js';
 import { onDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
 import { MISS_POLL_MS, structuralMisses } from './world/MissGate.js';
 import { CellLayerTexture, TerrainTextures } from './world/Terrain.js';
-import { TEX_UNIT_ALPHA, TEX_UNIT_TERRAIN, TEX_UNIT_WATER_SKY } from './gl/Units.js';
+import { TEX_UNIT_ALPHA, TEX_UNIT_TERRAIN, WATER_SKY_CUBE_UNIT } from './gl/Units.js';
 import { WATER_LEVEL2 } from './water/contract.js';
 
 export * from './post/PostStage.js';
@@ -1334,7 +1334,7 @@ export class Acgl2 {
     const probe = this.waterProbe, progs = this.water2Progs;
     this.waterProbe = null; this.water2Progs = null;
     if (this.water2State !== 'failed') this.water2State = 'none';
-    if (probe) { this.cache.bindTextureCube(TEX_UNIT_WATER_SKY, null); probe.dispose(); }
+    if (probe) { this.cache.bindTextureCube(WATER_SKY_CUBE_UNIT, null); probe.dispose(); }
     if (progs) progs.dispose();
   }
 
@@ -1382,7 +1382,7 @@ export class Acgl2 {
     const l2 = this.water2Drawing && this.water2Progs !== null;
     wp.program = l2 ? this.water2Progs!.get('landWater2') : this.waterProgs.get('landWater');
     table[PIPE_LAND] = wp;
-    try { this.waterSys!.bind(); if (l2 && this.waterProbe !== null) this.waterProbe.bind(TEX_UNIT_WATER_SKY); } catch (e) { table[PIPE_LAND] = this.waterSwapped; this.waterSwapped = null; this.waterFail(`water bind threw: ${e instanceof Error ? e.message : String(e)}`); }
+    try { this.waterSys!.bind(); if (l2 && this.waterProbe !== null) this.waterProbe.bind(WATER_SKY_CUBE_UNIT); } catch (e) { table[PIPE_LAND] = this.waterSwapped; this.waterSwapped = null; this.waterFail(`water bind threw: ${e instanceof Error ? e.message : String(e)}`); }
   }
   private waterSwapOut(pl: readonly ExecPipeline[]): void {
     if (this.waterSwapped) { (pl as ExecPipeline[])[PIPE_LAND] = this.waterSwapped; this.waterSwapped = null; }

@@ -20,8 +20,6 @@ import { frame, rig } from './_harness/acgl2WorldRig.ts';
 
 const LAKE_BYTE = 0x11 << 2; // terrain word: the type sits in bits 2-6
 
-const LAKE_BYTE = 0x11 << 2; // terrain word: the type sits in bits 2-6
-
 describe('the Enhanced water level 2 allocates nothing per frame at steady state', () => {
   it('host writer + record copy + beginFrame + drawOpaque at level 2 (camera moving, field idle, probe made) stay flat in the young generation (positive control: one object per frame is seen)', () => {
     const r = rig();

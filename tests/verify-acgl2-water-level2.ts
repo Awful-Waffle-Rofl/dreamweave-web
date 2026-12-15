@@ -12,7 +12,7 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { PIPE_LAND, type FrameInput } from '../packages/acgl2/src/index.js';
 import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.js';
-import { TEX_UNIT_WATER, TEX_UNIT_WATER_SKY } from '../packages/acgl2/src/gl/Units.js';
+import { TEX_UNIT_WATER, WATER_SKY_CUBE_UNIT } from '../packages/acgl2/src/gl/Units.js';
 import { programSources, waterLevel2ProgramSources, waterProgramSources } from '../packages/acgl2/src/shaders/index.js';
 import {
   GLSL_WATER_FRAGMENT, GLSL_WATER_FRAGMENT_L2, GLSL_WA_DEPTH_TINT, GLSL_WA_FOAM_BAND, GLSL_WA_FRESNEL_MIX, GLSL_WA_GLINTS, GLSL_WA_REFL_CAP, GLSL_WA_REFL_TINT_WEIGHT, GLSL_WA_SHADE_COMPOSITE, GLSL_WA_SKY_AT,
@@ -80,10 +80,10 @@ describe('the level 2 program text', () => {
       fns: { shadedLight: (c) => c, retailColorWater2: (...a) => { seen = a; return 7; } },
     });
     expect(probe([0.1, 0.2, 0.3], [0.5, 0.5, 0.5], [0, 0, 0], [0, 1], [1, 2, 3], 0.6, 8)).toBe(7);
-    expect(seen[5]).toBe(0.6); // the water share
-    expect(seen[6]).toBe(1); // v_side == 8: a full-resolution block draws foam
+    expect(seen[4]).toBe(0.6); // the water share
+    expect(seen[5]).toBe(1); // v_side == 8: a full-resolution block draws foam
     probe([0.1, 0.2, 0.3], [0.5, 0.5, 0.5], [0, 0, 0], [0, 1], [1, 2, 3], 0.6, 4);
-    expect(seen[6]).toBe(0); // a reduced block does not (the old build drew none on its coarse materials)
+    expect(seen[5]).toBe(0); // a reduced block does not (the old build drew none on its coarse materials)
   });
 });
 
@@ -291,8 +291,8 @@ describe('Acgl2 frame path: level 2 on, level 1, and off', () => {
     const gl = r.fake.gl;
     let unit = -1; const bound: Array<[number, unknown]> = [];
     for (const c of r.fake.log) { if (c.name === 'activeTexture') unit = (c.args[0] as number) - gl.TEXTURE0; else if (c.name === 'bindTexture' && c.args[0] === gl.TEXTURE_CUBE_MAP) bound.push([unit, c.args[1]]); }
-    expect(bound.some(([u, t]) => u === TEX_UNIT_WATER_SKY && t === cubeTexOf(r))).toBe(true);
-    expect(TEX_UNIT_WATER_SKY).not.toBe(TEX_UNIT_WATER);
+    expect(bound.some(([u, t]) => u === WATER_SKY_CUBE_UNIT && t === cubeTexOf(r))).toBe(true);
+    expect(WATER_SKY_CUBE_UNIT).not.toBe(TEX_UNIT_WATER);
   });
   it('THE CUBE LIFECYCLE: made while level 2 is asked for, then on the way down (level 1, or off) it is UNBOUND from its unit and only then deleted, the program freed, the probe off the list', () => {
     for (const down of [water({ level: 1 }), undefined]) {
@@ -309,7 +309,7 @@ describe('Acgl2 frame path: level 2 on, level 1, and off', () => {
       let unit = -1, unbind = -1, del = -1;
       calls.forEach((c, i) => {
         if (c.name === 'activeTexture') unit = (c.args[0] as number) - gl.TEXTURE0;
-        else if (c.name === 'bindTexture' && c.args[0] === gl.TEXTURE_CUBE_MAP && c.args[1] === null && unit === TEX_UNIT_WATER_SKY && unbind < 0) unbind = i;
+        else if (c.name === 'bindTexture' && c.args[0] === gl.TEXTURE_CUBE_MAP && c.args[1] === null && unit === WATER_SKY_CUBE_UNIT && unbind < 0) unbind = i;
         else if (c.name === 'deleteTexture' && c.args[0] === tex) del = i;
       });
       expect(unbind, 'the cube is unbound from its unit').toBeGreaterThanOrEqual(0);
@@ -337,7 +337,7 @@ describe('Acgl2 frame path: level 2 on, level 1, and off', () => {
     r.a.beginFrame(fr(water({ level: 2 })));
     const cubes = (): number => r.fake.created('texture').filter((t) => (t as { storage?: unknown[] | null }).storage?.[3] === 128).length;
     expect(cubes()).toBe(1);
-    const t = r.fake.created('texture').find((t) => (t as { storage?: unknown[] | null }).storage?.[3] === 128) as { storage: unknown[] };
+    const t = r.fake.created('texture').find((t) => (t as { storage?: unknown[] | null }).storage?.[3] === 128) as unknown as { storage: unknown[] };
     expect(t.storage[1]).toBe(8); // 128 -> 1: eight levels (the old cube generated mips for a rough reflection)
     frames(r, water({ level: 2 }), 3);
     expect(cubes()).toBe(1);
@@ -346,9 +346,9 @@ describe('Acgl2 frame path: level 2 on, level 1, and off', () => {
     const r = rig();
     const on = (extra: Partial<FrameInput> = {}): number => {
       r.a.beginFrame(fr(water({ level: 2 }), extra));
-      const bufs = r.fake.created('buffer');
-      const b = r.fake.bufferBytes(bufs[bufs.length - 1])!;
-      return new Float32Array(b.buffer, b.byteOffset, b.byteLength / 4)[WATER_BLOCK2_OFFSET.skyOn];
+      // the Water block write: the last bufferSubData of a whole 32-float block (the probe makes buffers of its own, so the last buffer made is not the Water block)
+      const w = r.fake.log.filter((c) => c.name === 'bufferSubData' && (c.args[2] as Float32Array).length === WATER_BLOCK2_FLOATS && c.args[4] === WATER_BLOCK2_FLOATS).pop();
+      return (w!.args[2] as Float32Array)[WATER_BLOCK2_OFFSET.skyOn];
     };
     expect(on()).toBe(0);
     on(); // the probe exists
@@ -356,6 +356,13 @@ describe('Acgl2 frame path: level 2 on, level 1, and off', () => {
     r.a.waterSkyProbe!.state.ready = true; // all six faces drawn (F2 pins the schedule; this test pins the consumer)
     expect(on()).toBe(1);
     expect(on({ sky: { dayGroup: 0, timeOfDay: 0.5, weatherEnabled: false, playerOutside: true, fogOverrideActive: true, cloudUvTime: 0, follow: false } })).toBe(0);
+  });
+  it('the cube shares its unit with the Veil cube only: both samplerCube, and no program text samples both', () => {
+    expect(WATER_SKY_CUBE_UNIT).toBe(11);
+    const all = [...programSources(PARAMS), ...waterProgramSources(PARAMS), ...waterLevel2ProgramSources(PARAMS)];
+    for (const s of all) expect(s.fragment.includes('u_waSkyCube') && s.fragment.includes('u_veilCube'), s.name).toBe(false);
+    expect(waterLevel2ProgramSources(PARAMS)[0].fragment).not.toContain('u_veilCube');
+    expect(all.filter((s) => s.fragment.includes('u_waSkyCube')).map((s) => s.name)).toEqual(['landWater2']);
   });
   it('a link failure of landWater2 costs the level 2 look only: the level 1 water keeps drawing, the probe is freed, one warning', () => {
     const q = rig();
