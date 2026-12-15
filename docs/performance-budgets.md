@@ -708,6 +708,11 @@ through `gfx.setEffects` with the full vector (`persist: false`).
   half width (Student t). A column "moved" only if that interval excludes 0 AND |change| is at least `--tolerance-ms` (default 0.1).
 - **Pixels.** One frozen frame per arm; the count of pixels over `--pixel-threshold` (of 255) between them, judged against each arm's own repeat floor. A key that draws
   something but costs nothing measurable still reads as a difference here.
+- **Settled before it captures.** After the scene is entered the tool waits until `acDebug.fxState()` (live emitters, scripts, detached holders) has read the same for 5
+  polls a second apart and at least 6 s have passed, up to 60 s, and throws if it never settles: the login effect (the purple swirl around the character) is a particle
+  system that differs between any two frames and would make every key read as a difference. A scene's own standing effects (torches) keep a non-zero steady count, so
+  the signal is "unchanged", not "zero". All three frames of a key (off, on, off again) freeze the clock at ONE reading taken before them, so time-driven flicker and sway
+  agree between arms.
 - **Vsync-free.** The chunk never waits for a rAF: it calls the game loop's frame back to back inside one page task (the same method as the removed vsync-free
   acgl2 A/B), so `total` is the frame's own CPU plus the GPU drain, normally a few ms. A run whose `total` median sits on a display refresh interval (60, 120, 144 Hz ...)
   in BOTH arms with a p95 within 0.5 ms of the median is `VSYNC-LOCKED`: the present blocked on vblank, `sync` then holds the wait and not GPU work, and the result is printed as

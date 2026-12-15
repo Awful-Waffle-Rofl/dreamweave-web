@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import type { BuildPage } from '../tools/lib/acgl2-verify-run.ts';
 import {
   ARM_OFF, ARM_ON, COST_COLUMNS, EFFECT_KEYS, STANDARD_SCENES, armEffects, checkSwitch, columnStat, controlFailures, costExitCode, costLine, formatCostReport, pairedDeltas,
-  parseCostArgs, pixelCheck, readsOf, runKeyCost, switchEffectJs, tCritical975, type CostOptions, type CostRecord, type CostResult, type CostRun,
+  parseCostArgs, pixelCheck, fxSettled, waitFxSettled, readsOf, runKeyCost, switchEffectJs, tCritical975, type CostOptions, type CostRecord, type CostResult, type CostRun,
 } from '../tools/lib/gfx-ab-cost.ts';
 import { vsyncLock } from '../tools/lib/gfx-ab-cost.ts';
 import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
@@ -36,6 +36,7 @@ function fakePage(key: string, f: FakeOpts = {}) {
   const r = rng(7);
   let on = false;
   const switches: boolean[] = [];
+  const clocks: string[] = [];
   const noise = (): number => ((r() + r() + r() + r()) - 2) * (f.noiseSd ?? 0.05);
   const page: BuildPage = {
     async evaluate(js: string): Promise<unknown> {
@@ -46,8 +47,10 @@ function fakePage(key: string, f: FakeOpts = {}) {
         switches.push(on);
         return { ok: true, active: f.classic ? 'classic' : 'high', effects: f.ignoreSwitch ? { ...NO_EFFECTS } : vec };
       }
+      if (js.includes('clockMs: performance.now()')) return { clockMs: 1234.5, dateMs: 99 };
       if (js.includes('acgl2Info')) return { failure: null, built: true, enabled: true };
       if (js.includes('if (true) {')) { // the capture chunk
+        clocks.push(/const t0 = (\S+) \?\?/.exec(js)![1]);
         const b = new Uint8Array(W * H * 4).fill(100);
         if (on && f.changesPixels) for (let i = 0; i < 12; i++) b[i * 4] = 200;
         return { ok: true, cpu: [1], total: [2], capture: { w: W, h: H, same: true, repeatOver: 0, b64: Buffer.from(b).toString('base64') } };
@@ -63,13 +66,13 @@ function fakePage(key: string, f: FakeOpts = {}) {
     async waitForTimeout() { /* nothing to wait for */ },
     async close() { /* nothing */ },
   };
-  return { page, switches };
+  return { page, switches, clocks };
 }
 
 const OPTS = { reps: 12, chunk: 20, warm: 2, settleMs: 0, pixelThreshold: 4, toleranceMs: 0.1 };
 const run = (key: string, f: FakeOpts, reps = OPTS.reps) => {
   const p = fakePage(key, f);
-  return runKeyCost(p.page, 'eastham-square', key as keyof typeof NO_EFFECTS, { ...OPTS, reps }, Number.POSITIVE_INFINITY).then((r) => ({ ...r, switches: p.switches }));
+  return runKeyCost(p.page, 'eastham-square', key as keyof typeof NO_EFFECTS, { ...OPTS, reps }, Number.POSITIVE_INFINITY).then((r) => ({ ...r, switches: p.switches, clocks: p.clocks }));
 };
 
 describe('gfx-ab cost mode: the run over a fake page', () => {
@@ -156,6 +159,34 @@ describe('gfx-ab cost mode: controls', () => {
     const b = await run('smoothing', {});
     const results = [{ ...a.result, scene: 'eastham-square-night' }, b.result];
     expect(controlFailures(results, o.expectations)).toEqual([]);
+  });
+});
+
+describe('gfx-ab cost mode: the login effect and the shared clock', () => {
+  const r = (e: number, s = 0, d = 0) => ({ emitters: e, scripts: s, detached: d });
+  it('fxSettled needs the last 5 readings equal: a decaying swirl is not settled, standing torches that stopped moving are', () => {
+    expect(fxSettled([r(9), r(7), r(5), r(3), r(2), r(2)])).toBe(false);
+    expect(fxSettled([r(4), r(4), r(4), r(4)])).toBe(false); // fewer than 5 readings
+    expect(fxSettled([r(9), r(3), r(2), r(2), r(2), r(2), r(2)])).toBe(true); // 2 standing emitters (a dungeon's torches), nothing changing
+    expect(fxSettled([r(2), r(2), r(2), r(2), r(2, 1)])).toBe(false); // a script started
+  });
+  it('waitFxSettled waits out the effect (not before the minimum), returns the final counts, and gives up with a reason at the ceiling', async () => {
+    let t = 0; const seq = [r(8), r(6), r(4), r(3), r(3), r(3), r(3), r(3), r(3), r(3)]; let i = 0;
+    const page = { evaluate: async () => seq[Math.min(i++, seq.length - 1)], waitForTimeout: async (ms: number) => { t += ms; }, close: async () => undefined } as unknown as BuildPage;
+    const ok = await waitFxSettled(page, () => t);
+    expect(ok).toMatchObject({ settled: true, final: r(3) });
+    expect(ok.waitedMs).toBeGreaterThanOrEqual(6000);
+    t = 0; i = 0;
+    const churn = { evaluate: async () => r(i++), waitForTimeout: async (ms: number) => { t += ms; }, close: async () => undefined } as unknown as BuildPage;
+    const bad = await waitFxSettled(churn, () => t);
+    expect(bad.settled).toBe(false);
+    expect(bad.why).toContain('still changing');
+    const none = { evaluate: async () => null, waitForTimeout: async () => undefined, close: async () => undefined } as unknown as BuildPage;
+    expect((await waitFxSettled(none, () => 0)).why).toContain('no acDebug.fxState');
+  });
+  it('every capture of a key freezes time at the SAME instant (one clock reading handed to all three frames)', async () => {
+    const { clocks } = await run('lights', {});
+    expect(clocks).toEqual(['1234.5', '1234.5', '1234.5']);
   });
 });
 

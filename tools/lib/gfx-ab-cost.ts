@@ -303,6 +303,51 @@ export function pixelCheck(off: { w: number; h: number; b64: string; repeatOver?
   return { n: d.n, share: d.share, threshold, w: off.w, h: off.h, floor, differs: d.n > floor };
 }
 
+// ---- settling: the login effect, and one clock for every capture ------------------------------------------------------------------------
+
+/** Page expression: the live emitter, script and detached-holder counts (`acDebug.fxState`, the relog-leak probe's reading), or null when the page has no such tool. */
+export const FX_STATE_JS = `(() => { const d = window.acDebug; if (!d || typeof d.fxState !== 'function') return null; const s = d.fxState(); return s ? { emitters: s.emitters, scripts: s.scripts, detached: s.detached } : null; })()`;
+
+export interface FxReading { emitters: number; scripts: number; detached: number }
+
+/** Polls in a row that must read the same counts before the page counts as settled, the earliest settle and the give-up time. */
+export const FX_STABLE_POLLS = 5;
+export const FX_POLL_MS = 1000;
+export const FX_MIN_MS = 6000;
+export const FX_MAX_MS = 60_000;
+
+/**
+ * Whether the effects on the page have finished: the last `need` readings are all the same counts. The login (or logout) effect around the player is a particle system
+ * and a script that END; a scene's own torches and fires are emitters that do not, so "no emitters at all" would never come in a dungeon. A count that has stopped moving
+ * for `need` polls is the signal that works for both: the player's swirl has ended and what is left is the scene's standing effects (which `settledNote` names).
+ */
+export function fxSettled(readings: readonly FxReading[], need: number = FX_STABLE_POLLS): boolean {
+  if (readings.length < need) return false;
+  const tail = readings.slice(-need);
+  return tail.every((r) => r.emitters === tail[0].emitters && r.scripts === tail[0].scripts && r.detached === tail[0].detached);
+}
+
+/**
+ * Waits for fxSettled before any capture of a scene. Returns what it saw. A page without `fxState` cannot be waited on: that is reported, never silently skipped, because
+ * the swirl differs between any two frames and would read as a difference for every key.
+ */
+export async function waitFxSettled(page: BuildPage, now: () => number = Date.now): Promise<{ settled: boolean; waitedMs: number; final: FxReading | null; why: string }> {
+  const t0 = now();
+  const readings: FxReading[] = [];
+  for (;;) {
+    const r = await page.evaluate(FX_STATE_JS) as FxReading | null;
+    if (r === null) return { settled: false, waitedMs: now() - t0, final: null, why: 'the page has no acDebug.fxState, so the login effect cannot be waited out' };
+    readings.push(r);
+    const waited = now() - t0;
+    if (waited >= FX_MIN_MS && fxSettled(readings)) return { settled: true, waitedMs: waited, final: r, why: `emitters ${r.emitters}, scripts ${r.scripts}, detached ${r.detached} unchanged for ${FX_STABLE_POLLS} polls` };
+    if (waited >= FX_MAX_MS) return { settled: false, waitedMs: waited, final: r, why: `the effect counts were still changing after ${FX_MAX_MS / 1000} s (emitters ${r.emitters}, scripts ${r.scripts}, detached ${r.detached})` };
+    await page.waitForTimeout(FX_POLL_MS);
+  }
+}
+
+/** Page expression: the page's own clock readings, taken ONCE per key and handed to every capture so each arm freezes time at the same instant (time-driven flicker and sway then agree between arms). */
+export const CLOCK_JS = `({ clockMs: performance.now(), dateMs: Date.now() })`;
+
 // ---- the run ------------------------------------------------------------------------------------------------------------------------
 
 export interface CostRun { results: CostResult[]; stopped: string | null }
@@ -330,7 +375,10 @@ export async function runKeyCost(page: BuildPage, scene: string, key: keyof GfxE
   // One frozen frame per arm: the same state, so a key that draws nothing reads zero pixels apart from the determinism floor.
   const frames: Record<string, Awaited<ReturnType<typeof captureFrame>>> = {};
   if (!stopped) {
-    for (const arm of [...ARMS, ARM_OFF + '-again']) { await sw(arm === ARM_ON); frames[arm] = await captureFrame(page, o.warm, { repeatThreshold: o.pixelThreshold }); }
+    // One pinned clock for the three frames: without it each capture froze time at its own start, and anything time-driven (torch flicker, sway, a sky term) differed
+    // between the arms for that reason alone.
+    const clk = await page.evaluate(CLOCK_JS) as { clockMs: number; dateMs: number };
+    for (const arm of [...ARMS, ARM_OFF + '-again']) { await sw(arm === ARM_ON); frames[arm] = await captureFrame(page, o.warm, { repeatThreshold: o.pixelThreshold, clockMs: clk.clockMs, dateMs: clk.dateMs }); }
   }
   await sw(false); // leave the page with the key off
   const columns = Object.fromEntries(COST_COLUMNS.map((c) => [c, columnStat(records, c, o.toleranceMs)])) as Record<CostColumn, ColumnStat>;

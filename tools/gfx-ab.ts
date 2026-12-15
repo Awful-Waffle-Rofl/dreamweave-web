@@ -32,7 +32,7 @@ import { gotoFailureText, needsLocalOnly, type PerfScenario } from './lib/perf-s
 import { redactAll } from './lib/acgl2-verify-redact.ts';
 import { driverReadiness } from './lib/acgl2-reference-lib.ts';
 import { HIDE_SKY_PARTICLES_JS, type BuildPage } from './lib/acgl2-verify-run.ts';
-import { COST_USAGE, CostUsageError, costExitCode, formatCostReport, parseCostArgs, preparePresetJs, runKeyCost, type CostResult, type CostRun } from './lib/gfx-ab-cost.ts';
+import { COST_USAGE, CostUsageError, costExitCode, formatCostReport, parseCostArgs, waitFxSettled, preparePresetJs, runKeyCost, type CostResult, type CostRun } from './lib/gfx-ab-cost.ts';
 
 // tsx's keepNames wraps named functions in __name(); page code built from function source needs the shim.
 (globalThis as unknown as { __name: (f: unknown) => unknown }).__name = (f) => f;
@@ -266,6 +266,9 @@ async function mainCost(argv: string[]): Promise<number> {
       const fin = await page.evaluate(FINISH_INSTALL_JS) as { found: boolean };
       if (!fin.found) throw new Error(`${scenario.name}: game loop not found`);
       driverReadiness('acgl2', await prebuildAcgl2(pp, logR));
+      const fx = await waitFxSettled(bp, Date.now);
+      logR(`[gfx-ab] ${scenario.name}: effects ${fx.settled ? 'settled' : 'NOT settled'} after ${(fx.waitedMs / 1000).toFixed(0)} s (${fx.why})`);
+      if (!fx.settled) throw new Error(`${scenario.name}: ${fx.why}; a captured frame would hold the login effect and every key would read as a difference`);
       if (await page.evaluate(HIDE_SKY_PARTICLES_JS) !== true) logR(`[gfx-ab] ${scenario.name}: no acgl2 sky particles to hide (indoor scene, or none built)`);
       const prep = await page.evaluate(preparePresetJs(o.preset)) as { ok: boolean; why?: string };
       if (!prep.ok) throw new Error(`${scenario.name}: ${prep.why}`);
