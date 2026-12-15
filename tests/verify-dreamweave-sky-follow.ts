@@ -190,6 +190,3 @@ describe('DreamWeave sky follow: the cloud layers are the record\'s, not three m
     expect([f.uvX[0], f.uvY[0]]).toEqual([0, 0]);
   });
 });
-
-describe('upstream edition: retail landblock anchoring is unchanged', () => {
-});
