@@ -9,7 +9,7 @@
  *
  *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-effect-ab.ts --effect hemi --scenarios eastham-square,eastham-square-night,inn-a9b4 --label e4 --runs-dir runs-acgl2
  *   (--states off or --states on: ONE state per session, for an effect that only shows on content BUILT after the switch (farShading); --bounce <scenario>: after the key is set, go to that
- *    scenario first and come back, so the scenario's blocks are unloaded and rebuilt with the key in force)
+ *    scenario and come back, once per state, so the scenario's blocks are unloaded and rebuilt with the key in force)
  *
  * Output `<runs-dir>/<label>/effect-ab.json` plus `<scenario>-<state>.png`. Exit 0, 3 when the page has no acgl2 contract, 1 on error. Never reads `location.search`.
  */
@@ -99,17 +99,21 @@ export async function main(argv: string[]): Promise<number> {
           if (r.value !== (st === 'on')) throw new Error(`${effect} did not take ${st}: ${JSON.stringify(r)}`);
         };
         await set(states[0]!, true);
-        if (bounce) {
-          const away = deps.loadScenario(bounce);
-          await deps.goto(page, away); await page.waitForTimeout(6000);
+        // --bounce: leave for another scenario and come back, so the blocks are unloaded and rebuilt with the key now in force (a key that only applies to content BUILT after the switch).
+        const rebuild = async (): Promise<boolean> => {
+          if (!bounce) return true;
+          await deps.goto(page, deps.loadScenario(bounce)); await page.waitForTimeout(6000);
           went = await deps.goto(page, scenario); await page.waitForTimeout(settleMs);
-          if (!went.arrived) { log(`[effect-ab] ${gotoFailureText(went)}`); exit = 3; return 3; }
-        }
+          if (!went.arrived) { log(`[effect-ab] ${gotoFailureText(went)}`); return false; }
+          return true;
+        };
+        if (!(await rebuild())) { exit = 3; return 3; }
         await page.evaluate(HIDE_HUD_JS);
         const sceneRep: Record<string, unknown> = {};
         const grabs: Record<string, unknown> = {};
         for (const st of states) {
           await set(st, false);
+          if (st !== states[0] && !(await rebuild())) { exit = 3; return 3; } // the first state was built by the bounce above
           await page.waitForTimeout(1500);
           grabs[st] = await page.evaluate(GRAB_JS(st, st === 'on' && states.includes('off') ? 'off' : null));
           if (raw && raw.screenshot) await raw.screenshot({ path: join(dir, `${name}-${st}.png`) });
