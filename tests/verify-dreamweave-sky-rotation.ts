@@ -97,7 +97,7 @@ function recWith(opts: { tagged?: boolean; gfxId?: number; opacity?: number; fog
 describe('readDome', () => {
   it('reads a visible, opaque, unfogged dome', () => {
     const d = readDome(recWith({ order: -49 }))!;
-    expect({ ...d }).toEqual({ visible: true, opacity: 1, renderOrder: -49, fogged: false });
+    expect({ ...d }).toEqual({ visible: true, opacity: 1, fogged: false });
   });
   it('reports a hidden dome (translucency 1)', () => {
     expect(readDome(recWith({ visible: false }))!.visible).toBe(false);
@@ -120,9 +120,9 @@ describe('readDome', () => {
   it('allocates nothing per call: the result is the shared object, and an own `out` is filled in place', () => {
     const rec = recWith({ opacity: 0.5 });
     expect(readDome(rec)).toBe(readDome(rec));
-    const out = { visible: false, opacity: 0, renderOrder: 0, fogged: true };
+    const out = { visible: false, opacity: 0, fogged: true };
     expect(readDome(rec, out)).toBe(out);
-    expect(out).toEqual({ visible: true, opacity: 0.5, renderOrder: -49, fogged: false });
+    expect(out).toEqual({ visible: true, opacity: 0.5, fogged: false });
   });
 });
 

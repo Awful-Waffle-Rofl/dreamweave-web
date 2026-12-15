@@ -134,10 +134,10 @@ describe('sky layers: the base sky box and the star dome are record layers', () 
 });
 
 describe('sky layers: the readers over the record the renderer wrote', () => {
-  it('readDome reads the star dome: its opacity, its draw order (-50 + index) and the override fog on its non-additive surface', () => {
+  it('readDome reads the star dome: its opacity and the override fog on its non-additive surface', () => {
     const { sky, rec } = built();
     sky.updateTimeOfDay(0.2);
-    expect({ ...readDome(rec)! }).toEqual({ visible: true, opacity: 1, renderOrder: -49, fogged: false });
+    expect({ ...readDome(rec)! }).toEqual({ visible: true, opacity: 1, fogged: false });
     sky.setEnvironOverride(FOG);
     expect(readDome(rec)!.fogged).toBe(true); // PARTS has a non-additive surface
     sky.setEnvironOverride(null);
@@ -147,6 +147,54 @@ describe('sky layers: the readers over the record the renderer wrote', () => {
   it('skyDetailTargets counts the base box\'s textured surfaces only (the unmapped additive one and the dome\'s do not count)', () => {
     const { rec } = built();
     expect(skyDetailTargets(rec).domes).toBe(1);
+  });
+});
+
+describe('sky layers: the cadence of the layer-writing path (review F2: per frame by default, per tick under skyObjectsOnTick, like the pivot properties they replaced)', () => {
+  function solo(onTick: boolean) {
+    setEdition({ edition: 'dreamweave', features: { automation: false } });
+    const rec = createSkyLayersRecord();
+    // a day 1000 s long: a 0.5 s frame moves the phase by 0.0005, inside the dome's 0.2 -> 0.4 fade
+    const sky = new SkyboxRenderer(descWith([obj(BOX), obj(STARS), obj(CLOUD, { texVelocityX: 0.013, texVelocityY: -0.013, properties: 0x2 })]), { dayLength: 1000 } as never, undefined, createSkyDiscRecord(), rec);
+    sky.skyObjectsOnTick = onTick;
+    sky.initSkyObjects(stubModels());
+    sky.updateTimeOfDay(0.2);
+    sky.resetTickTimers();
+    return { sky, rec, dome: rec.layers.find((l) => l.dome)!, cloud: rec.layers.find((l) => l.cloud)! };
+  }
+
+  it('by default the dome\'s opacity follows every frame', () => {
+    const { sky, dome } = solo(false);
+    const o0 = dome.opacity;
+    sky.update(0.5);
+    const o1 = dome.opacity;
+    sky.update(0.5);
+    const o2 = dome.opacity;
+    expect(o1).toBeLessThan(o0);
+    expect(o2).toBeLessThan(o1);
+  });
+
+  it('under skyObjectsOnTick (1999) it moves only on the sky tick: two frames inside one tick leave it as the tick set it, the next tick moves it', () => {
+    const { sky, dome } = solo(true);
+    sky.update(0.5); // the first frame may carry a tick
+    const o1 = dome.opacity;
+    const phase1 = sky.currentTimeOfDay;
+    sky.update(0.5);
+    expect(sky.currentTimeOfDay).toBeGreaterThan(phase1); // the day moved...
+    expect(dome.opacity).toBe(o1); // ...the layer did not (no tick between the frames)
+    sky.update(31); // past the 30 s tick
+    expect(dome.opacity).toBeLessThan(o1);
+  });
+
+  it('a state switch changes the layer at once in either era (setEnvironOverride hides a before-sky cloud bank, props & 2)', () => {
+    for (const onTick of [false, true]) {
+      const { sky, cloud } = solo(onTick);
+      expect(cloud.shown).toBe(true);
+      sky.setEnvironOverride(FOG);
+      expect(cloud.shown).toBe(false);
+      sky.setEnvironOverride(null);
+      expect(cloud.shown).toBe(true);
+    }
   });
 });
 
@@ -179,7 +227,6 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('sky layers on the real portal.da
           sky.updateTimeOfDay(tod);
           const d = readDome(rec);
           expect(d ? [d.visible ? 1 : 0, r6(d.opacity), d.fogged ? 1 : 0] : null, `group ${g} tod ${tod} fog ${fog} weather ${weather} outside ${outside}`).toEqual(dome);
-          if (d) expect(d.renderOrder).toBe(-50 + rec.layers.find((l) => l.dome)!.index);
           sky.setPlayerOutside(true);
           compared++;
         }

@@ -123,6 +123,21 @@ describe('SkyPass - what each pass draws and in what state', () => {
     expect(p1.blends[1]).toEqual([gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA]);          // its alpha surface
   });
 
+  it('a static overlay (the star dome: no arc, no scroll, driven by a replace row) alpha-composites over the base sky, never additive, with the opacity its transparent column drives (review F4)', () => {
+    const t = build((g) => {
+      g.skyObjects.push({ beginTime: 0, endTime: 0, beginAngle: 0, endAngle: 0, texVelocityX: 0, texVelocityY: 0, defaultGFXObjectId: GFX[2], defaultPESObjectId: 0, properties: 0 }); // index 5, on the cloud's alpha mesh
+      for (const k of g.skyTime) k.skyObjReplace.push({ objectIndex: 5, gfxObjId: 0, rotate: 0, transparent: 40, luminosity: 0, maxBright: 0 });
+    });
+    t.sky.update(t.input, t.cam);
+    const p0 = observe(t, 0);
+    const gl = t.r.fake.gl as unknown as { SRC_ALPHA: number; ONE: number; ONE_MINUS_SRC_ALPHA: number };
+    expect(p0.draws).toBe(4); // base, sun, cloud, the overlay
+    expect(p0.blends[3]).toEqual([gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA]);
+    expect(p0.blends[3]).not.toEqual([gl.SRC_ALPHA, gl.ONE]);
+    expect(p0.params[3][2]).toBeCloseTo(0.6, 6); // opacity = 1 - 40 / 100
+    expect(p0.params[0][2]).toBe(1);             // the base sky never takes a translucency
+  });
+
   it('fog is off for the sky unless the environs override is active (GameSky::Draw SetFFFogEnable(m_override_enabled)), per draw, as a uniform', () => {
     const t = build();
     t.sky.update(t.input, t.cam);
