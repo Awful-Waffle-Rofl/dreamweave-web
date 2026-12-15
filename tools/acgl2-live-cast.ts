@@ -91,6 +91,9 @@ export async function main(argv: string[]): Promise<number> {
       }
       const before = await page.evaluate(CAST_SAMPLE_JS) as Sample;
       log(`[live-cast] worn before the cast: ${JSON.stringify(before.equipment)}; emitters adopted ${before.world?.emitters}, instances ${before.world?.instances}`);
+      // The server refuses a cast with 'You don't have all the components' (UseDone 0x400) once the account has burned its components: turn the requirement off for this character.
+      await page.evaluate(`window.acDebug.sendChat('@requirecomps off')`);
+      await page.waitForTimeout(1000);
       const answer = await page.evaluate(CAST_JS(spell));
       log(`[live-cast] cast ${spell} answered ${String(answer)}`);
       const samples: Sample[] = [];
