@@ -40,7 +40,7 @@ async function main(): Promise<void> {
     let prev = null;
     setInterval(() => {
       const o = som.objects.get(g), a = som.animatedObjects.get(g);
-      if (!o || !o.mesh) { rec.tl.push({ t: t(), missing: true }); return; }
+      if (!o || !(o.record && o.record.geometry)) { rec.tl.push({ t: t(), missing: true }); return; }
       const qs = (som.partFramesOf(g) ?? []).map((f) => f.orientation.x + f.orientation.y * 3 + f.orientation.z * 5 + f.origin.z * 7); // the part frames the record is written from (the part nodes are no longer posed)
       const sig = qs.reduce((s, v) => s + v, 0);
       rec.tl.push({ t: t(), x: +o.worldX.toFixed(2), z: +o.worldZ.toFixed(2), anim: !!a, mm: a ? (a.motionManager.currentMotionId ?? a.motionManager.motion ?? 0).toString(16) : '-', action: a ? a.motionManager.isPlayingAction : null, poseDelta: prev === null ? 0 : +Math.abs(sig - prev).toFixed(4) });

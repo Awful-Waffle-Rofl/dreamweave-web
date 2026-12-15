@@ -47,7 +47,7 @@ const STATS = `(() => {
   let pointVisible = 0; scene.traverseVisible((o) => { if (o.isPointLight) pointVisible++; });
   return {
     t: Math.round(performance.now() - window.__olt.t0),
-    objects: all.length, withMesh: all.filter(o => o.mesh).length, lost: som.lostObjectCount,
+    objects: all.length, withMesh: all.filter(o => o.record && o.record.geometry).length, lost: som.lostObjectCount,
     portals: all.filter(o => o.setupId === 0x020001b3).length,
     scripts: window.acDebug.activeScripts(),
     carriers: scene.children.filter(c => c.name === 'object-light-carrier').length,
@@ -60,9 +60,9 @@ const STATS = `(() => {
 const portalInfo = (guid: number): string => `(() => {
   const ac = window.__ac, o = ac.serverObjectManager.getObject(${guid});
   if (!o) return null;
-  const carrier = ac.sceneManager.scene.children.find(c => c.name === 'object-light-carrier' && c.owner === o.mesh);
+  const carrier = ac.sceneManager.scene.children.find(c => c.name === 'object-light-carrier' && c.owner === o.record);
   return { guid: '0x' + o.guid.toString(16), name: o.name, phys: '0x' + (o.physicsState >>> 0).toString(16),
-    lightingOn: (o.physicsState & 0x800) !== 0, lostCell: !!o.lostCell, meshVisible: !!(o.mesh && o.mesh.visible),
+    lightingOn: (o.physicsState & 0x800) !== 0, lostCell: !!o.lostCell, meshVisible: !!((o.record && o.record.geometry) && o.record.drawn),
     lights: carrier ? carrier.children.length : 0, lightsLit: carrier ? carrier.children.filter(l => l.visible).length : 0 };
 })()`;
 
@@ -84,7 +84,7 @@ async function main(): Promise<void> {
   await page.waitForTimeout(8000);
   const humsTown = (await page.evaluate('window.__olt.pos') as Array<{ wave: string }>).filter((x) => x.wave === HUM).length;
   const portals = await page.evaluate(`(() => { const ac = window.__ac, me = ac.playerModel.position;
-    return [...ac.serverObjectManager.getAllObjects().values()].filter(o => o.setupId === 0x020001b3 && o.mesh)
+    return [...ac.serverObjectManager.getAllObjects().values()].filter(o => o.setupId === 0x020001b3 && o.record && o.record.geometry)
       .map(o => ({ guid: o.guid, d: Math.hypot(o.worldX - me.x, o.worldZ - me.z) })).sort((a, b) => a.d - b.d); })()`) as Array<{ guid: number; d: number }>;
   console.log(`town: ${humsTown} hums in 8 s, ${portals.length} portals`);
   await page.screenshot({ path: `${OUT}/town-portal.jpg`, type: 'jpeg', quality: 80 });
@@ -110,7 +110,7 @@ async function main(): Promise<void> {
   await page.evaluate('window.__olt.pos = []');
   const dungeonIn = await stats('dungeon +8 s');
   const townLeft = await page.evaluate(`(() => { const som = window.__ac.serverObjectManager; const g = ${JSON.stringify(townGuids)};
-    const known = g.map(x => som.getObject(x)).filter(Boolean); return { known: known.length, lost: known.filter(o => o.lostCell).length, visible: known.filter(o => o.mesh && o.mesh.visible).length }; })()`);
+    const known = g.map(x => som.getObject(x)).filter(Boolean); return { known: known.length, lost: known.filter(o => o.lostCell).length, visible: known.filter(o => (o.record && o.record.geometry) && o.record.drawn).length }; })()`);
   console.log('town objects in dungeon +8 s:', JSON.stringify(townLeft));
   await page.waitForTimeout(12_000);
   const humsDungeon = (await page.evaluate('window.__olt.pos') as Array<{ wave: string }>).filter((x) => x.wave === HUM).length;

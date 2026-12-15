@@ -7331,7 +7331,7 @@ async function main() {
     // contained item can still have a record and a hidden mesh at a stale
     // place (a monster's weapon left in its corpse, a create that came before
     // its container's contents list), so containment is tested, not assumed.
-    // A held item is framed where its copy hangs on the holder (drawnRoot).
+    // A held item is framed where its copy hangs on the holder (drawnRecord).
     const inContainer = !!obj && vtiInContainer({
       inGroundContainer: openContainer.has(guid),
       ownedByVendor: gameUI.vendorHasItem(guid),

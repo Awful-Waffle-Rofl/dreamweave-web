@@ -213,11 +213,11 @@ async function unoccludedPointOf(page: Page, guid: number): Promise<{ x: number;
   const points = await page.evaluate(`(() => {
     const { serverObjectManager: som, sceneManager: sm } = window.__ac;
     const obj = som.getObject(${guid});
-    if (!obj?.mesh || !sm.renderer) return [];
+    if (!obj?.record?.geometry || !sm.renderer) return [];
     const rect = sm.renderer.domElement.getBoundingClientRect();
     const h = Math.max(obj.collisionHeight, 1);
     return [0.95, 0.85, 0.75, 0.6, 0.45, 0.3, 0.15].map((f) => {
-      const p = obj.mesh.position.clone(); p.y += h * f; p.project(sm.camera);
+      const p = new sm.camera.position.constructor(obj.record.pos[0], obj.record.pos[1] + h * f, obj.record.pos[2]); p.project(sm.camera);
       return p.z > 1 ? null : { x: rect.left + (p.x + 1) / 2 * rect.width, y: rect.top + (1 - p.y) / 2 * rect.height };
     }).filter(Boolean);
   })()`) as Array<{ x: number; y: number }>;

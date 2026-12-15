@@ -163,8 +163,8 @@ const PAGE_HELPERS = `(() => {
       const som = window.__ac.serverObjectManager;
       if (!som) return out;
       for (const [guid, o] of som.getAllObjects()) {
-        if (!o.mesh) continue;
-        const sig = modelSig(o.mesh);
+        if (!(o.record && o.record.geometry)) continue;
+        const sig = { ['parts']: o.record.partCount }; // a server object has no node to hash (C1b-3f-5): its part count
         out[(guid >>> 0).toString(16)] = Object.entries(sig).sort().map(([k, n]) => k + '*' + n).join(',');
       }
       return out;

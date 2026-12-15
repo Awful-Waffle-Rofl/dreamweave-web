@@ -289,6 +289,6 @@ describe('a remote body\'s cell follows the interpolation, not the newest positi
     const o = { guid: 7, objCellId: outCell, cellId: outCell & 0xffff, physicsState: 0, record: Object.assign(new ObjectRecord(), { geometry: true }), physics } as unknown as ServerObject;
     som.getAllObjects().set(7, o);
     som.updateInteriorVisibility(() => true);
-    expect(o.record.emitterCell).toBe(ROOM_CELL); // the cell the object's emitters sort by (RecordEmitterFrame reads it)
+    expect(o.record!.emitterCell).toBe(ROOM_CELL); // the cell the object's emitters sort by (RecordEmitterFrame reads it)
   });
 });

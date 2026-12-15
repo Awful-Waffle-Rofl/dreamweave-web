@@ -65,10 +65,10 @@ const probeJs = (frames: number): string => `(async () => {
       const key = wcid + '|' + why + '|' + kind + '|' + detail;
       const g = groups.get(key) || { wcid, name, why, kind, detail, n: 0, sampleGuid: guid };
       g.n++; groups.set(key, g);
-      if (why === 'not-filed' && g.n <= 3 && o.mesh) {
-        const m = o.mesh, p = m.position;
+      if (why === 'not-filed' && g.n <= 3 && o.record && o.record.geometry) {
+        const m = o.record, p = { x: m.pos[0], y: m.pos[1], z: m.pos[2] };
         const e = (g.samples = g.samples || []);
-        e.push({ guid, pos: [p.x, p.y, p.z], scale: m.scale.x, cell: m.userData.objCellId === undefined ? null : m.userData.objCellId, setupId: o.setupId });
+        e.push({ guid, pos: [p.x, p.y, p.z], scale: m.objScale, cell: m.cellId, setupId: o.setupId });
       }
     }
     const inst = typeof h.debugInstance === 'function' ? h.debugInstance() : null;

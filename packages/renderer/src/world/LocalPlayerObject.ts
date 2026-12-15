@@ -5,7 +5,7 @@
  *
  * Our client builds the local player's model apart from ServerObjectManager
  * (its own CreateObject returns early there), so everything
- * `onObjectCreated` / `buildObjectMesh` did for other objects was missed
+ * `onObjectCreated` / `buildObjectParts` does for other objects was missed
  * for ours. The visible case (Levistras, 2026-10-21): Undead, Umbraen,
  * Penumbraen and Empyrean characters' Setups carry a DefaultScript whose
  * CreateParticle hooks draw the flaming skull, the smoke body and crown, the
@@ -58,7 +58,7 @@ export interface LocalPlayerCreate {
 
 /**
  * The local player's freshly built model, made into its CPhysicsObj the way
- * ServerObjectManager.buildObjectMesh makes every other object: its name,
+ * ServerObjectManager.buildObjectParts makes every other object: its name,
  * its own parts never degrade (CPhysicsPart::UpdateViewerDistance skips
  * physobj id == player_iid), the wire sound table (set_description @
  * 00514f40), ObjScale from the PhysicsDesc, and its Setup tag.
@@ -83,7 +83,7 @@ export function initLocalPlayerObject(model: THREE.Object3D, create: LocalPlayer
 
 /**
  * InitDefaults for our own model, once it stands where it is. Other objects
- * play their Setup DefaultScript in onObjectCreated, after buildObjectMesh
+ * play their Setup DefaultScript in onObjectCreated, after buildObjectParts
  * has placed them; our model is placed by the frame loop (its feet height is
  * known only there), and an emitter's initial burst (ParticleEmitter::
  * InitEnd) is born at its parent's frame of that moment. So `built` arms the

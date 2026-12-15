@@ -115,7 +115,7 @@ async function main(): Promise<void> {
   //    on the player, on a creature with a table, on a portal with none, on an unknown guid.
   const targets = await page.evaluate(`(() => {
     const ac = window.__ac, me = ac.playerModel.position;
-    const all = [...ac.serverObjectManager.getAllObjects().values()].filter(o => o.mesh && o.guid !== ac.charGuid);
+    const all = [...ac.serverObjectManager.getAllObjects().values()].filter(o => (o.record && o.record.geometry) && o.guid !== ac.charGuid);
     const d = (o) => Math.hypot(o.worldX - me.x, o.worldZ - me.z);
     const creature = all.filter(o => o.soundTableId && o.motionTableId).sort((a, b) => d(a) - d(b))[0];
     const portal = all.filter(o => o.setupId === 0x020001b3 && !o.soundTableId).sort((a, b) => d(a) - d(b))[0];

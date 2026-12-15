@@ -400,7 +400,7 @@ export interface ServerObject {
   objCellId?: number;
   /**
    * The object's record (world-geom records/objectRecord.ts): pose, scale, cell, drawn and viewer-fade state as acgl2 reads them. Made when the object's Setup id is known
-   * (`buildObjectMesh`: the object has a model) and given back with the object, whether or not the three mesh was built: `record !== undefined` is what "this object has a model"
+   * (`buildObjectParts`: the object has a model) and given back with the object, whether or not the three mesh was built: `record !== undefined` is what "this object has a model"
    * means, `record.geometry` what "its build produced parts" means (every reader that asked "is there a mesh" asks it: collision, missiles, body sync, melee reach) and `record.drawn`
    * what "it is drawable now" means (a record with no mesh is neither). Written in place by the manager; the acgl2 object feed reads it.
    */
@@ -798,7 +798,7 @@ export class ServerObjectManager {
    * sequence yet because its streamed motion table / animation was not
    * resident. Retail's CMotionInterp holds the state whatever the parts can
    * show; ours is applied when the streamed rebuild brings the sequence up
-   * (rebuildMesh → initStreamedAnimation).
+   * (partsArrived → initStreamedAnimation).
    */
   private pendingMotion = new Map<number, ParsedMovementData>();
 
@@ -1593,7 +1593,7 @@ export class ServerObjectManager {
    */
   private markPartless(rec: ObjectRecord): void {
     rec.drawn = false; rec.hidden = false; rec.geometry = false;
-    // The parts are gone, and their state with them (a build starts from the server's value again: buildObjectMesh applies the PhysicsDesc Translucency).
+    // The parts are gone, and their state with them (a build starts from the server's value again: buildObjectParts applies the PhysicsDesc Translucency).
     rec.clearParts(); rec.liveTranslucency = RECORD_NONE; rec.translucencyOriginal = 0;
   }
 
@@ -4054,7 +4054,7 @@ export class ServerObjectManager {
 
   /**
    * Where `obj` is drawn, as a world position in `out`: its mesh's position, or the pose of the copy it is held as (the holder's animated hand). False when nothing draws it.
-   * `drawnRoot(obj).getWorldPosition` read the holder's `part_N` node, which is at the rest pose now.
+   * `drawnRoot(obj).getWorldPosition` (the node accessor, gone with C1b-3f-5) read the holder's `part_N` node, which is at the rest pose now.
    */
   drawnPosition(obj: ServerObject, out: { x: number; y: number; z: number }): boolean {
     if (!obj.wielderId) {

@@ -32,7 +32,7 @@ import type { ServerObject } from '../packages/renderer/src/world/ServerObjectMa
 import { cmdCheck, cmdImport } from '../tools/perf-scenario.ts';
 
 const obj = (guid: number, wcid: number, worldX: number, worldZ: number, extra: Partial<ObjsendObject> = {}): ObjsendObject => ({
-  guid, weenieClassId: wcid, itemType: 0, setupId: 0x02000001, physicsState: 0, worldX, worldZ, objCellId: 0xa9b40019, mesh: null, ...extra,
+  guid, weenieClassId: wcid, itemType: 0, setupId: 0x02000001, physicsState: 0, worldX, worldZ, objCellId: 0xa9b40019, ...extra,
 });
 
 const VIEWER = { x: 100, z: 200, guid: 0x50000001 };
@@ -282,7 +282,7 @@ const DEGRADE_PREFS: DegradePrefs = { degradeDistance: 100, adaptiveDegradeBias:
 const toServerObject = (o: ObjsendObject): ServerObject => ({
   guid: o.guid, name: `obj${o.guid}`, weenieClassId: o.weenieClassId, setupId: o.setupId, iconId: 0, itemType: o.itemType, physicsState: o.physicsState,
   position: null, worldX: o.worldX, worldY: 0, worldZ: o.worldZ, radarColor: 0, radarBehavior: 0, usable: 0, targetType: 0, useRadius: 0, stackSize: 1,
-  mesh: null, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [], motionTableId: 0, soundTableId: 0, objectDescFlags: 0,
+  basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [], motionTableId: 0, soundTableId: 0, objectDescFlags: 0,
   wielderId: o.wielderId ?? 0, wieldedLocation: 0, parentLocation: 0, collisionRadius: 0, blockRadius: 0, collisionHeight: 0,
   cellId: o.objCellId ?? 0, healthCurrent: 0, healthMax: 0, staminaCurrent: 0, staminaMax: 0, manaCurrent: 0, manaMax: 0, lastStateSequence: 0, lastVisualDescSeq: 0,
   objCellId: o.objCellId, outOfWorld: o.outOfWorld,
