@@ -44,7 +44,7 @@ export const CAST_SAMPLE_JS = `(() => {
 interface Sample { t: number; equipment?: string[] | null; scripts: number | null; simulated: number | null; recordEmitters: number; nodeEmitters: number; wantPartFrames: number | null; world: { emitters: number; particles: number; instances: number; refused: number; dropped: number; degradedOut: number } | null }
 
 /** The strip's frames (ms after the cast), as the milestone's hand-cast shot. */
-const FRAME_MS = [150, 400, 800, 1400, 2300];
+const FRAME_MS_DEFAULT = [150, 400, 800, 1400, 2300];
 
 /** The verdict: at some sample acgl2 adopted more emitters than before the cast and drew at least `minInstances` more particle instances. */
 export function castVerdict(before: Sample, samples: readonly Sample[], minInstances: number): { ok: boolean; peakInstances: number; peakSimulated: number; peakAdopted: number; baseInstances: number; baseAdopted: number } {
@@ -65,6 +65,7 @@ export async function main(argv: string[]): Promise<number> {
   const scenarioName = flag('scenario', 'ms-hand-cast'), label = flag('label', 'acgl2-live-cast');
   const runsDir = flag('runs-dir', DEFAULT_RUNS_DIR), settleMs = Number(flag('settle-ms', '8000'));
   const spell = Number(flag('spell', '1161')), stepMs = Number(flag('step-ms', '100')), spanMs = Number(flag('span-ms', '3000')), minInstances = Number(flag('min-instances', '1'));
+  const FRAME_MS = flag('frames-ms', '') === '' ? FRAME_MS_DEFAULT : flag('frames-ms', '').split(',').map(Number);
   const deps = defaultDeps(log, { argv });
   const scenario = deps.loadScenario(scenarioName);
   const dir = join(resolve(runsDir), label);
