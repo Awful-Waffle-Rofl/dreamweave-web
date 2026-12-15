@@ -193,7 +193,7 @@ interface ObjectBlock {
   objects: AnchorHolder[];
   /** Objects THIS streamer hid (ring or sealed interior); restored when both allow. */
   suppressed: Set<AnchorHolder>;
-  /** Building fallbacks — the camera/collision raycast list (loadedBuildingMeshes). */
+  /** Building fallbacks — the camera/collision raycast list (loadedBuildingMeshes). Always empty since C13c (no building mesh is built); no reader is left, so C14z deletes it with `loadedBuildingMeshes`. */
   raycastMeshes: AnchorHolder[];
   collisionKeys: CollisionKey[];
   /** Interior cells as records (cellVisibility.ts): one slot per built cell, the drawn flag the surface rule writes and the acgl2 cell feed reads, + stab set + doorway gates (null: no cells). */

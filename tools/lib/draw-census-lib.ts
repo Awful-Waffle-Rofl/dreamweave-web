@@ -262,8 +262,8 @@ export interface HeadingResult extends FrameCensus {
   yaw: number;
   sector: number;
   /**
-   * The per-frame matrix walk at this heading. Without server objects it is the same at every heading; with them
-   * it is not (an env-cell object is hidden with its cell, and which cells draw depends on the heading).
+   * The per-frame matrix walk of the world scene at this heading, recorded for the history only (C13c: the scene holds just the sky stack now, so this counts sky nodes
+   * and is not compared by the ratchet; before C13c it followed which env cells drew at the heading).
    */
   matrixWalk: { visits: number; recomposes: number };
 }
@@ -337,7 +337,7 @@ export function determinismView(r: CensusResult): CensusResult {
 export interface RatchetDiff { path: string; baseline: number; current: number }
 export interface RatchetResult { verdict: 'same' | 'rise' | 'fall' | 'mixed'; rises: RatchetDiff[]; falls: RatchetDiff[]; mismatch: string[] }
 
-/** Every compared number of a result, by path: per row, per heading, total draws, each bucket, each pass and the matrix walk. */
+/** Every compared number of a result, by path: per row, per heading, total draws, each bucket and each pass (the matrix walk is recorded but not compared since C13c). */
 export function ratchetLeaves(r: Pick<CensusResult, 'rows'>): Map<string, number> {
   const out = new Map<string, number>();
   for (const row of r.rows) {
@@ -345,7 +345,7 @@ export function ratchetLeaves(r: Pick<CensusResult, 'rows'>): Map<string, number
       const p = `${row.id}/h${h.heading}`;
       out.set(`${p}/draws`, h.draws);
       for (const [k, v] of Object.entries(h.buckets)) out.set(`${p}/bucket/${k}`, v);
-      out.set(`${p}/matrixWalk/visits`, h.matrixWalk.visits);
+      // C13c: the matrix walk is NOT a ratchet leaf any more. The world scene holds only the sky stack (every world object is a record), so the number counts a handful of sky nodes and a rise or fall would mean nothing about the world. The heading still records it.
       for (const pass of h.passes) out.set(`${p}/pass/${pass.key}`, (out.get(`${p}/pass/${pass.key}`) ?? 0) + pass.draws);
     }
   }
@@ -407,9 +407,7 @@ export function checkExitCode(r: RatchetResult): number {
 export function formatRatchet(r: RatchetResult, limit = 40): string {
   const lines: string[] = [];
   for (const m of r.mismatch) lines.push(`MISMATCH ${m}`);
-  // matrixWalk visits are a node COUNT, not CPU time (docs/performance-budgets.md "Perf testing standard")
-  const unit = (path: string): string => (path.includes('/matrixWalk/') ? ' (nodes visited: a count, not time)' : '');
-  for (const d of r.rises.slice(0, limit)) lines.push(`RISE  ${d.path}: ${d.baseline} -> ${d.current}${unit(d.path)}`);
+  for (const d of r.rises.slice(0, limit)) lines.push(`RISE  ${d.path}: ${d.baseline} -> ${d.current}`);
   if (r.rises.length > limit) lines.push(`... ${r.rises.length - limit} more rises`);
   for (const d of r.falls.slice(0, limit)) lines.push(`FALL  ${d.path}: ${d.baseline} -> ${d.current}${unit(d.path)}`);
   if (r.falls.length > limit) lines.push(`... ${r.falls.length - limit} more falls`);

@@ -2480,6 +2480,7 @@ async function main() {
     programKinds: (coverLift) => programKinds.drain(coverLift),
     // C13b: `programsCreated` is the world canvas's own link count (acgl2's programs; three created none). No `rendererState`: its geometries have no GL-level equivalent (the report carries null).
     programsCreated: () => sceneManager.renderer?.stats.programsCreated ?? null,
+    // C13c: the `sceneObjects` WIRE key (telemetry contract, perf-measure content rows) now counts the SKY scene's nodes (the world scene holds nothing else: every world object is a record), so it is a handful, not "how much world is loaded". serverObjects / landblockModelsPlaced are the world counts.
     sceneObjects: () => {
       let n = 0;
       sceneManager.scene.traverse(() => { n++; });
@@ -23358,6 +23359,7 @@ async function main() {
     cullObjectsByFlood(cellFloodFrame, dungeonCamArrays, serverObjectManager, playerInDungeon, dungeonLandblockId);
     // DreamWeave perf (dungeonCellFlood, C2-dg): settle this frame's drawn-cell record (the camera flood's cells, the player's cell, the spill) after the camera is final; the cell feed reads it inside the draw.
     dungeonCellFlood.settle(dungeonCamArrays);
+    // C13c note for C14z: no part registers in production now (createSetupMesh has no caller outside models/), so this walks an empty set; it is the last per-frame call that takes the scene.
     degradeLod.updateParts(lodViewerPos, sceneManager.scene);
 
     // PERF.4 — under the portal-space cover: texture uploads, compileAsync
@@ -23552,12 +23554,12 @@ async function main() {
     get indoorView() { return acgl2IndoorViewRecord.active ? acgl2IndoorViewRecord : null; },
     /** PERF.p1-warm-timeline - how much world there is, read on demand (one scene walk per read, never per frame). */
     get contentSize() {
-      let sceneObjects = 0;
+      let sceneObjects = 0; // the sky scene's nodes since C13c (see the telemetry source above): kept under its wire name, not a world count
       sceneManager.scene.traverse(() => { sceneObjects++; });
       const lbCensus = landblockObjects.census();
       return {
         shownBlocks: lbCensus.shownBlocks, shownModels: lbCensus.shownModels,
-        sceneChildren: sceneManager.scene.children.length, sceneObjects,
+        skySceneChildren: sceneManager.scene.children.length, sceneObjects,
         serverObjects: serverObjectManager?.objectCount ?? null, landblockModelsPlaced: landblockObjects.totalModelsPlaced,
         collisionKeys: lbCensus.collisionKeys, terrainBlocks: terrainStreamer.loadedBlockCount,
         // Collision keys of the last arrival's ring blocks only (the exact check: prefetch blocks outside the ring load in timing order); null with no active ring.
