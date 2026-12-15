@@ -67,12 +67,16 @@ export const CELL_PIPELINE_OF: Int32Array = (() => {
   return m;
 })();
 
-export function makeStandardPipelines(gl: WebGL2RenderingContext, programs: ProgramSet): ExecPipeline[] {
-  const mesh = programs.get('mesh');
-  const meshMulti = programs.programs.get('meshMulti');
+/**
+ * `sway` (V5): the foliage-sway variants of the mesh and shadow caster programs (`meshSway`, `meshMultiSway`, `shadowSway`) stand in for `mesh`, `meshMulti` and `shadow`. The host asks for it only
+ * while its `foliage` switch is on (`Acgl2.syncSway`), so with it off the table is today's, program for program.
+ */
+export function makeStandardPipelines(gl: WebGL2RenderingContext, programs: ProgramSet, sway = false): ExecPipeline[] {
+  const mesh = programs.get(sway ? 'meshSway' : 'mesh');
+  const meshMulti = programs.programs.get(sway ? 'meshMultiSway' : 'meshMulti');
   const punch = programs.get('punch');
   const punchMulti = programs.programs.get('punchMulti');
-  const shadow = programs.get('shadow');
+  const shadow = programs.get(sway ? 'shadowSway' : 'shadow');
   const cell = programs.get('cell');
   const cellMulti = programs.programs.get('cellMulti');
   // Retail's Z compare is DEPTHTEST_LESS ("zfuncVal" in SetSurface @ 0059c4d0 is .data 0x820e1c = 2 = LESS, never written;

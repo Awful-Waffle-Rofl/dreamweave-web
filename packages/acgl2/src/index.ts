@@ -14,7 +14,7 @@ import { LightTable, LightUbo, MAX_LIGHT_SETS } from './gl/Lights.js';
 import { ProgramSet } from './gl/ProgramSet.js';
 import { TEX_UNIT_CELLS, TEX_UNIT_PART_UV, TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from './gl/Units.js';
 import { DetailTextures } from './gl/DetailTextures.js';
-import { multiProgramSources, programSources, type ShaderParams } from './shaders/index.js';
+import { multiProgramSources, programSources, swayMultiProgramSources, swayProgramSources, type ShaderParams } from './shaders/index.js';
 import { ParticleSplitter } from './draw/ParticleSplit.js';
 import { Executor, clipBox, type ExecContext, type ExecOptions, type ExecPipeline, type ExecSummary, type PartClip } from './draw/Executor.js';
 import { makeStandardPipelines } from './draw/Pipelines.js';
@@ -182,8 +182,8 @@ export interface FrameInput {
   hemi?: boolean;
   /**
    * Foliage wind sway (docs/acgl2-dropped-enhanced.md, V5): the vertices of scenery vegetation (an object with an alpha-tested leaf surface, flagged at load) move with the wind, by an amount that grows
-   * with the height above the object's base and is exactly 0 in its lowest tenth (`partSway`, shaders/common.ts; the shadow caster applies the same offset). The clock is `timeSec`. true: on (Frame.look.w = 1).
-   * false or omitted: off, and every program draws exactly what it did before. The host sets it from the `foliage` effect.
+   * with the height above the object's base and is exactly 0 in its lowest tenth (`partSway`, shaders/common.ts; the shadow caster applies the same offset). The clock is `timeSec`. true: on (the sway program variants are built the first time and bound while it stays on; Frame float 43 = 1).
+   * false or omitted: off, and every program draws exactly what it did before (the base programs are byte-identical to before V5). The host sets it from the `foliage` effect.
    */
   sway?: boolean;
   /**
@@ -448,6 +448,9 @@ export class Acgl2 {
   private shaderParams: ShaderParams = { partsPerRow: 0, surfacesPerRow: 0 };
   private filterSpace: FilterSpace = 'gamma';
   private multiBuilt = false;
+  /** V5: the foliage-sway program variants are compiled (the first frame the switch was on) / bound (the switch is on this frame). */
+  private swayBuilt = false;
+  private swayActive = false;
 
   private readonly initOpts: Acgl2Init;
 
@@ -597,9 +600,10 @@ export class Acgl2 {
     const fail = this.programs.finish();
     this.programsDone = true;
     if (fail) { this.programFailure = fail; this.healthState = { ok: false, reason: fail }; return fail; }
-    this.pipelines = makeStandardPipelines(this.gl, this.programs);
+    this.pipelines = makeStandardPipelines(this.gl, this.programs, this.swayActive);
     this.shadowPass?.dispose();
     this.shadowPass = new ShadowPass(this.gl, this.cache, this.programs);
+    this.shadowPass.setSway(this.swayActive);
     return null;
   }
 
@@ -673,6 +677,7 @@ export class Acgl2 {
     if (this.wantsMulti(this.executor.options) && !this.multiBuilt && this.programs) {
       this.multiBuilt = true;
       this.programs.compile(multiProgramSources(this.shaderParams));
+      if (this.swayBuilt) this.programs.compile(swayMultiProgramSources(this.shaderParams));
       this.programsDone = false;
       this.pipelines = null;
     }
@@ -1215,10 +1220,33 @@ export class Acgl2 {
     this.terrainArrays?.alpha.setMipFilter(mode);
   }
 
+  /**
+   * V5 foliage sway. The first frame the host's `foliage` switch is on, the sway records the loader kept aside are written (`PartMatrices.activateSway`) and the sway program variants are compiled
+   * and linked (one blocking link, like the multidraw programs); from then on the variants are bound while the switch is on and today's programs while it is off. A build whose switch never turns on
+   * (Classic) compiles nothing, writes nothing and draws with today's programs.
+   */
+  private syncSway(on: boolean): void {
+    if (on === this.swayActive || !this.programs || !this.parts) return;
+    if (on) {
+      if (!this.swayBuilt) {
+        this.swayBuilt = true;
+        this.programs.compile(swayProgramSources(this.shaderParams));
+        if (this.multiBuilt) this.programs.compile(swayMultiProgramSources(this.shaderParams));
+        const fail = this.programs.finish();
+        if (fail) { this.programFailure = fail; this.healthState = { ok: false, reason: fail }; throw new Error(`acgl2: unusable (${fail})`); }
+      }
+      this.parts.activateSway();
+    }
+    this.swayActive = on;
+    this.pipelines = makeStandardPipelines(this.gl, this.programs, on);
+    this.shadowPass?.setSway(on);
+  }
+
   /** Cull, pick levels and fill the lists, then upload the uniforms. CPU work plus the uniform upload. */
   beginFrame(f: FrameInput): void {
     const w = this.world;
     if (!this.healthState.ok || !w || !this.ubos) throw new Error(NOT_READY);
+    this.syncSway(f.sway === true);
     this.cache.resetFrame();
     this.shadowPass?.beginFrame();
     this.parts?.tex.resetFrameStats();
@@ -1516,6 +1544,7 @@ export class Acgl2 {
     this.programsDone = false; this.pipelines = null; this.programFailure = null;
     mutable.programs = new ProgramSet(gl, this.caps, programSources({ ...this.shaderParams, multiDraw: this.wantsMulti(this.executor.options) }));
     this.multiBuilt = this.wantsMulti(this.executor.options);
+    this.swayBuilt = false; this.swayActive = false; // the new program set has no sway variants: the next frame with the switch on builds them
     mutable.arena = new MeshArena(gl, init.arena);
     mutable.ubos = new FrameUbos(gl, this.cache);
     mutable.lights = new LightUbo(gl, this.cache);

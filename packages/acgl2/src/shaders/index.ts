@@ -14,7 +14,7 @@ import { skyVeilFragment, skyVeilStarsFragment, skyVeilStarsVertex, skyVeilVerte
 export type { ShaderParams } from './common.js';
 export { MULTIDRAW_MAX_RUN } from './common.js';
 
-export type ProgramName = 'land' | 'mesh' | 'punch' | 'shadow' | 'cell' | 'particle' | 'sky' | 'horizon' | 'marker' | 'skygrad' | 'veil' | 'veilstars' | 'meshMulti' | 'punchMulti' | 'cellMulti';
+export type ProgramName = 'land' | 'mesh' | 'punch' | 'shadow' | 'cell' | 'particle' | 'sky' | 'horizon' | 'marker' | 'skygrad' | 'veil' | 'veilstars' | 'meshMulti' | 'punchMulti' | 'cellMulti' | 'meshSway' | 'shadowSway' | 'meshMultiSway';
 
 export interface ProgramSource {
   name: ProgramName;
@@ -51,4 +51,22 @@ export function multiProgramSources(p: ShaderParams): ProgramSource[] {
     { name: 'punchMulti', vertex: punchVertex(m), fragment: punchFragment() },
     { name: 'cellMulti', vertex: cellVertex(m), fragment: cellFragment(m) },
   ];
+}
+
+/**
+ * The foliage-sway variants of the mesh and shadow caster programs (V5): the same text with `partSway()` added to the vertex position. Compiled the first time the host's `foliage` switch
+ * turns on and bound only while it is on, so a build that never turns it on (Classic) runs today's programs unchanged.
+ */
+export function swayProgramSources(p: ShaderParams): ProgramSource[] {
+  const s: ShaderParams = { ...p, multiDraw: false, sway: true };
+  return [
+    { name: 'meshSway', vertex: meshVertex(s), fragment: meshFragment(s) },
+    { name: 'shadowSway', vertex: shadowVertex(s), fragment: shadowFragment(s) },
+  ];
+}
+
+/** The gl_DrawID form of the mesh sway variant (compiled with the multidraw programs once both multidraw and sway exist). */
+export function swayMultiProgramSources(p: ShaderParams): ProgramSource[] {
+  const m: ShaderParams = { ...p, multiDraw: true, sway: true };
+  return [{ name: 'meshMultiSway', vertex: meshVertex(m), fragment: meshFragment(m) }];
 }

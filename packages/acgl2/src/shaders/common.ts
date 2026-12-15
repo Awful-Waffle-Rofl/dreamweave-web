@@ -160,6 +160,8 @@ export interface ShaderParams {
   surfacesPerRow: number;
   /** Compile the gl_DrawID variant (needs WEBGL_multi_draw). */
   multiDraw?: boolean;
+  /** The foliage-sway variant (V5): `partToCameraRel` also leaves the vertex's height above its part origin in `g_partY`, and the mesh and shadow vertex programs add `partSway()`. Absent: today's text, byte for byte. The host binds the variant only while its `foliage` switch is on (`Acgl2`). */
+  sway?: boolean;
   /** The colour arrays are SRGB8_ALPHA8 (TextureArraysOptions.filterSpace 'linear'): every colour sample is encoded back to gamma space. A measurement mode, off by default. */
   linearTex?: boolean;
 }
@@ -175,6 +177,9 @@ export function multiDrawHeader(p: ShaderParams): string {
  * Vertex-stage part fetch: `u_draw.x` is the part index (plus gl_InstanceID when instanced; the multi-draw variant reads
  * u_multiPart[gl_DrawID] instead). Declares `worldRel(pos, normal, out normal)` = camera-relative position of the vertex.
  */
+/** The sway variant's declaration of `g_partY`: the vertex's height above the part's origin along the world up axis (the part matrix's Y row dotted with the model position), which `partSway` reads. */
+const SWAY_PARTY_DECL = '// The vertex\'s height above the part\'s origin along the world up axis (the part matrix\'s Y row dotted with the model position): the foliage sway reads it (partSwayFetch).\nfloat g_partY;\n';
+
 export function partFetch(p: ShaderParams): string {
   const partExpr = p.multiDraw ? 'u_multiPart[gl_DrawID]' : 'u_draw.x + gl_InstanceID';
   return `${GLSL_BLOCK_OFFSETS}uniform sampler2D u_parts;
@@ -186,9 +191,7 @@ vec4 g_partMeta;
 // A4.7: texel 3 x = blockIndex + 4096 * (dq + 256 * uvFlag); the part diffuse is 1 - dq / 255 (dq 0 = the material's own diffuse), which multiplies the part's vertex light.
 float partDiffuse() { return 1.0 - float((int(g_partMeta.x + 0.5) >> 12) & 255) / 255.0; }
 int g_part;
-// The vertex's height above the part's origin along the world up axis (the part matrix's Y row dotted with the model position): the foliage sway reads it (partSwayFetch).
-float g_partY;
-vec3 partToCameraRel(vec3 pos, vec3 nrm, out vec3 nrmWorld) {
+${p.sway ? SWAY_PARTY_DECL : ''}vec3 partToCameraRel(vec3 pos, vec3 nrm, out vec3 nrmWorld) {
   int part = ${partExpr};
   g_part = part;
   ivec2 t = ivec2((part % PARTS_PER_ROW) * 4, part / PARTS_PER_ROW);
@@ -199,8 +202,7 @@ vec3 partToCameraRel(vec3 pos, vec3 nrm, out vec3 nrmWorld) {
   g_partMeta = meta;
   vec4 p = vec4(pos, 1.0);
   vec3 w = vec3(dot(r0, p), dot(r1, p), dot(r2, p));
-  g_partY = w.y - r1.w;
-  // Normal through the inverse transpose of the linear part, renormalised: M = R S gives R S^-1 n = M (n / s^2) with s the column lengths
+${p.sway ? '  g_partY = w.y - r1.w;\n' : ''}  // Normal through the inverse transpose of the linear part, renormalised: M = R S gives R S^-1 n = M (n / s^2) with s the column lengths
   // (what three.js does for an instance matrix). A Setup part may carry a non-uniform scale (29 of 1297 Holtburg parts do); for a uniform scale this
   // is the plain rotation after the normalise.
   vec3 sc2 = vec3(dot(vec3(r0.x, r1.x, r2.x), vec3(r0.x, r1.x, r2.x)), dot(vec3(r0.y, r1.y, r2.y), vec3(r0.y, r1.y, r2.y)), dot(vec3(r0.z, r1.z, r2.z), vec3(r0.z, r1.z, r2.z)));
@@ -220,7 +222,7 @@ vec3 partToCameraRel(vec3 pos, vec3 nrm, out vec3 nrmWorld) {
 export function partUvFetch(p: ShaderParams): string {
   return `uniform sampler2D u_partUv;
 vec2 partUvScroll() {
-  if (((int(g_partMeta.x + 0.5) >> 20) & 1) == 0) return vec2(0.0);
+  if ((int(g_partMeta.x + 0.5) >> 20) == 0) return vec2(0.0);
   return texelFetch(u_partUv, ivec2(g_part % ${p.partsPerRow * 4}, g_part / ${p.partsPerRow * 4}), 0).xy;
 }
 `;
@@ -228,7 +230,7 @@ vec2 partUvScroll() {
 
 /**
  * Foliage wind sway (V5, docs/acgl2-dropped-enhanced.md): `partSway()` is the camera-relative offset to add to a vertex's position, (0, 0, 0) unless the host's `foliage` switch is on
- * (Frame.look.w) AND the part carries a sway record (texel-3 x bit 21: `PART_SWAY_FLAG`, set at load for the parts of a scenery object that has an alpha-tested leaf surface, see
+ * (the program is the sway variant, which the host binds only while the switch is on) AND the part carries a sway record (texel-3 x bit 21: `PART_SWAY_FLAG`, set at load for the parts of a scenery object that has an alpha-tested leaf surface, see
  * ModelLib.isFoliage). The record is two floats in the part's UV texel (`PartMatrices.uv`): z = riseQ + 4096 * heightQ (the part origin's height above the object's base in 1/32 m offset by 64 m,
  * the object's height in 1/16 m), w = a phase in [0, 1). Needs partFetch's `g_part`, `g_partMeta` and `g_partY` (read after `partToCameraRel`).
  *
@@ -256,13 +258,14 @@ export const GLSL_SWAY_CORE = `vec3 swayCore(float h, float height, float phase,
 `;
 export function partSwayFetch(p: ShaderParams, declareSampler: boolean): string {
   return `${declareSampler ? 'uniform sampler2D u_partUv;\n' : ''}${GLSL_SWAY_CORE}vec3 partSway() {
-  if (u_look.w < 0.5) return vec3(0.0);
   if (((int(g_partMeta.x + 0.5) >> 21) & 1) == 0) return vec3(0.0);
   vec4 s = texelFetch(u_partUv, ivec2(g_part % ${p.partsPerRow * 4}, g_part / ${p.partsPerRow * 4}), 0);
   int zi = int(s.z + 0.5);
   float rise = float(zi & 4095) / 32.0 - 64.0;
   float height = max(float(zi >> 12) / 16.0, 0.0625);
-  return swayCore(g_partY + rise, height, s.w, u_fogParams.w);
+  float h = g_partY + rise;
+  if (h < ${SWAY_ROOT_FRACTION.toFixed(2)} * height) return vec3(0.0); // the root band is exactly 0 (swayCore clamps to it): skip the sines
+  return swayCore(h, height, s.w, u_fogParams.w);
 }
 `;
 }

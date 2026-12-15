@@ -3,8 +3,8 @@
  *
  * How vegetation is identified (the PR body says the same): `ModelLib.isFoliage` asks whether any part of the object has a LEVEL-0 mesh that draws a surface of the alpha-tested kind
  * (`SurfaceType.Base1ClipMap`, the type the dat gives a leaf card or a blade of grass). It never reads a texture name. Here, for every landscape object of two real blocks (Holtburg
- * 0xA9B4 and the Eastham square 0xCE94: scenery AND landblock statics, no buildings), the same question is answered from the dat alone (Setup -> part GfxObjs -> Surface ids -> `Surface.type`),
- * and the two must agree object by object: no flagged object without a clip-map surface, no unflagged one with. A clip-map surface that also carries an Alpha/InvAlpha/Additive
+ * 0xA9B4 and the Eastham square 0xCE94: every object of the two kinds that reach the loader as landscape: scenery and landblock statics, no buildings; only scenery may sway), the same question is answered from the dat alone (Setup -> part GfxObjs -> Surface ids -> `Surface.type`),
+ * and the two must agree object by object: no flagged object without a clip-map surface, no unflagged SCENERY object with one, and no flagged static at all. A clip-map surface that also carries an Alpha/InvAlpha/Additive
  * bit draws as 'alpha' (`surfaceDelayList`'s precedence), so it does not count as a clip surface on either side.
  *
  * The census it prints (one line per object: id, parts, flagged, height, clip-map surfaces / surfaces) is what the live check and the PR body quote.
@@ -40,6 +40,8 @@ describe.skipIf(!HAS_DATS)('the loader\'s vegetation call against the dat surfac
     a.attachDats({ cell, portal: portal as never, region });
     for (const b of BLOCKS) a.loadBlock(b, true);
     const w = a.world!, parts = a.parts!;
+    expect(parts.swayPending).toBeGreaterThan(0); // the loader kept the records aside (the switch never turned on)
+    parts.activateSway(); // the first frame with the switch on: write them, so the census reads what the draw side would receive
     // independent reading of the dat: the clip-map surface count of a model's level-0 GfxObjs
     const surfaceTypes = (id: number): number[] => {
       const d = portal.getFileData(id);
@@ -86,10 +88,14 @@ describe.skipIf(!HAS_DATS)('the loader\'s vegetation call against the dat surfac
     expect(census.filter((c) => !c.flagged).length).toBeGreaterThan(0);
   });
 
-  it('every flagged object has a clip-map surface in the dat, and every object with one is flagged: the two readings agree object by object', () => {
+  it('every flagged object has a clip-map surface in the dat, and every SCENERY object with one is flagged: the two readings agree object by object', () => {
     const wrongFlag = census.filter((c) => c.flagged && c.clip === 0).map((c) => c.objId.toString(16));
-    const missed = census.filter((c) => !c.flagged && c.clip > 0).map((c) => c.objId.toString(16));
+    const missed = census.filter((c) => c.scenery && !c.flagged && c.clip > 0).map((c) => c.objId.toString(16));
     expect({ wrongFlag, missed }).toEqual({ wrongFlag: [], missed: [] });
+  });
+
+  it('only scenery sways: no landblock static (or building) is flagged, whatever its surfaces', () => {
+    expect(census.filter((c) => c.flagged && !c.scenery).map((c) => c.objId.toString(16))).toEqual([]);
   });
 
   it('a flagged object\'s recorded height is a plausible height (0.06 m .. 64 m): trees of several metres are in the set', () => {

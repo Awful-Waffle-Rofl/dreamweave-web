@@ -31,7 +31,7 @@ import { PIPE_LAND, PIPE_PUNCH, PIPE_PUNCH_MARK } from '../draw/Pipelines.js';
 import { ListFill } from './ListFill.js';
 import { PUNCH_SIDE_STRIDE, placePunchPlanes, punchSideOpen } from './PunchSides.js';
 import { CasterCursor } from './PartCaster.js';
-import { PART_BUILDING, PART_CELL, PART_CELL_MESH, PART_NO_DEGRADE } from './PartFlags.js';
+import { PART_BUILDING, PART_CELL, PART_CELL_MESH, PART_NO_DEGRADE, PART_SCENERY } from './PartFlags.js';
 import { PART_FADED, PART_UNDRAWN } from './PartFade.js';
 import { LIGHT_SET_OBJECT_BASE } from '../gl/Lights.js';
 import { cellBaseTerrainType, selectDegradeLevel, degradeLevelDerived, MAX_CELL_2D_DEGRADE_DISTANCE, billboardRotationInto, isBillboardMode } from '@ac/world-geom';
@@ -684,8 +684,9 @@ export class World {
     const m = this.scratchM;
     this.curObj = rec.objId | 0;
     this.curRec = rec;
-    // V5: a landscape object (scenery or a landblock static, not a building) with a leaf surface gets a sway record on every part, written once here; the shader moves it only while the host's switch is on.
-    const sway = (flags & PART_BUILDING) === 0 && this.store.isFoliage !== undefined && this.store.isFoliage(rec);
+    // V5: a scenery object with a leaf surface gets a sway record on every part, handed to `PartMatrices.setSway` once here (kept aside until the host's switch first turns on; landblock statics, buildings and
+    // everything else are never swayed). The sway program variant moves it only while the switch is on.
+    const sway = (flags & PART_SCENERY) !== 0 && this.store.isFoliage !== undefined && this.store.isFoliage(rec);
     const swayHeight = sway ? this.objectHeight(rec, entry) : 0;
     for (const p of rec.parts) {
       mul4(m, entry, p.local);

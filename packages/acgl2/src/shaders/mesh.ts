@@ -21,7 +21,7 @@ export function meshVertex(p: ShaderParams): string {
 layout(location = 0) in vec3 a_pos;
 layout(location = 1) in vec3 a_normal;
 layout(location = 2) in vec2 a_uv;
-${GLSL_BLOCKS}${partFetch(p)}${partUvFetch(p)}${partSwayFetch(p, false)}${surfaceFetch(p)}${GLSL_VERTEX_FOG}${vertexLight('u_ambient.w')}${GLSL_SHADOW_VERTEX}${GLSL_DETAIL_TILING_MESH}out vec2 v_uv;
+${GLSL_BLOCKS}${partFetch(p)}${partUvFetch(p)}${p.sway ? partSwayFetch(p, false) : ''}${surfaceFetch(p)}${GLSL_VERTEX_FOG}${vertexLight('u_ambient.w')}${GLSL_SHADOW_VERTEX}${GLSL_DETAIL_TILING_MESH}out vec2 v_uv;
 out vec3 v_light;
 out vec3 v_rel;
 out vec3 v_nrm;
@@ -33,8 +33,7 @@ out vec2 v_duv;
 void main() {
   vec3 n;
   vec3 rel = partToCameraRel(a_pos, a_normal, n);
-  rel += partSway(); // V5: foliage wind sway (0 unless Frame.look.w is on and the part carries a sway record); the shadow caster applies the same offset
-  gl_Position = u_viewProj * vec4(rel, 1.0);
+${p.sway ? '  rel += partSway(); // V5: foliage wind sway (the sway variant only; 0 unless the part carries a sway record); the shadow caster applies the same offset\n' : ''}  gl_Position = u_viewProj * vec4(rel, 1.0);
   v_fog = vertexFog(length(rel), gl_Position.w);
   v_sh = shadowCoord(rel, n);
   v_sunShare = sunShareD(n, partDiffuse());
