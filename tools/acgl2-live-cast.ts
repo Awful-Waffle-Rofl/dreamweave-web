@@ -12,9 +12,9 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { DEFAULT_RUNS_DIR, defaultDeps } from './perf-ablate.ts';
 import { gotoFailureText } from './lib/perf-scenario.ts';
-import { CAST_JS } from './lib/acgl2-milestone-lib.ts';
+import { CAST_JS, HAND_CASTER } from './lib/acgl2-milestone-lib.ts';
 import { CAPTURE_LIT_JS } from './lib/acgl2-live-read.ts';
-import { ensureHeld } from './lib/views-setup.ts';
+import { ensureCaster } from './lib/views-setup.ts';
 
 /** Page task: hook the console for the PlayScript and cast lines (plain strings only). */
 export const CAST_CONSOLE_JS = `(() => {
@@ -83,18 +83,13 @@ export async function main(argv: string[]): Promise<number> {
       // A bare-handed or melee-wielding character cannot enter magic mode (CompatibleCombatMode), so the client sends no cast: put a wand in the main hand first.
       if (!argv.includes('--no-caster')) {
         try {
-          for (const slot of ['MeleeWeapon', 'Held', 'TwoHanded', 'MissileWeapon']) await page.evaluate(`window.acDebug.unwield(${JSON.stringify(slot)})`);
-          await page.waitForTimeout(1500);
-          const got = await ensureHeld(page, flag('caster-wcid', '2472'), flag('caster-name', 'Wand'));
-          log(`[live-cast] setup: "${flag('caster-name', 'Wand')}" held (${got.how})`);
+          const got = await ensureCaster(page, flag('caster-wcid', HAND_CASTER.wcid), flag('caster-name', HAND_CASTER.name));
+          log(`[live-cast] setup: "${flag('caster-name', HAND_CASTER.name)}" held (${got.how})`);
           await page.waitForTimeout(1500);
         } catch (e) { log(`[live-cast] VIEWS_SETUP: ${(e as Error).message}`); return 3; }
       }
       const before = await page.evaluate(CAST_SAMPLE_JS) as Sample;
       log(`[live-cast] worn before the cast: ${JSON.stringify(before.equipment)}; emitters adopted ${before.world?.emitters}, instances ${before.world?.instances}`);
-      // The server refuses a cast with 'You don't have all the components' (UseDone 0x400) once the account has burned its components: turn the requirement off for this character.
-      await page.evaluate(`window.acDebug.sendChat('@requirecomps off')`);
-      await page.waitForTimeout(1000);
       const answer = await page.evaluate(CAST_JS(spell));
       log(`[live-cast] cast ${spell} answered ${String(answer)}`);
       const samples: Sample[] = [];

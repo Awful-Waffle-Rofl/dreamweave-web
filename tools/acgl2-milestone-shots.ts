@@ -25,6 +25,7 @@ import { redactAll } from './lib/acgl2-verify-redact.ts';
 import { driverReadiness, pngOfRgba, type Driver } from './lib/acgl2-reference-lib.ts';
 import { HIDE_SKY_PARTICLES_JS, NOISE_PIN_CLOCK_MS, NOISE_PIN_DATE_MS, SKY_PROBES, captureFrame, pinWorldLook, threeEmittersHidden, type BuildPage, type WorldLook } from './lib/acgl2-verify-run.ts';
 import { acHeadingToYaw } from '../packages/renderer/src/scene/AcHeading.ts';
+import { ensureCaster, type SetupPage } from './lib/views-setup.ts';
 import { MILESTONE_SHOTS, SKY_SEED, seededRandomJs, type PageScripts, type ShotFile, type ShotManifest, type ShotResult, type ShotSpec } from './lib/acgl2-milestone-lib.ts';
 
 export interface ShotsArgs { driver: Driver; side: string; out: string; only: string[]; settleS: number; holdMs: number; warm: number }
@@ -42,6 +43,17 @@ export function parseShotsArgs(argv: readonly string[]): ShotsArgs {
 }
 
 /** The page scripts of `s` that apply to `driver`: the shared one first. */
+/** The shot's own state setup: the caster it names is the only main-hand item (see `ShotSpec.caster`). Null when done or not asked for; else why it failed (a `SETUP` text). */
+export async function prepareCaster(page: SetupPage, spec: ShotSpec, notes: string[]): Promise<string | null> {
+  if (!spec.caster) return null;
+  try {
+    const got = await ensureCaster(page, spec.caster.wcid, spec.caster.name);
+    notes.push(`caster: "${spec.caster.name}" held (${got.how})`);
+    await page.waitForTimeout(1500);
+    return null;
+  } catch (e) { return (e as Error).message; }
+}
+
 export function scriptsFor(s: PageScripts | undefined, driver: Driver): string[] {
   if (!s) return [];
   return [s.both, driver === 'three' ? s.three : s.acgl2].filter((x): x is string => typeof x === 'string');
@@ -141,6 +153,9 @@ async function main(): Promise<number> {
         res.files.push(f);
         log(`[milestone] ${args.side} ${spec.id} ${name}: ${cap.w}x${cap.h}`);
       };
+      // A cast needs a caster in the hand (a character that wields none cannot enter magic mode and the client sends no cast): the shot sets up its own state, on both builds.
+      const casterFailure = await prepareCaster(page, spec, res.notes);
+      if (casterFailure !== null) { res.status = 'failed'; res.why = casterFailure; return res; }
       if (spec.kind === 'still') {
         for (const off of spec.headings) {
           await page.evaluate(`window.acDebug.setPlayerYaw(${yawOfCompass(baseHeading + off)})`);

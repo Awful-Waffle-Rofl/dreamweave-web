@@ -35,6 +35,8 @@ export interface ShotSpec {
   gapsMs?: readonly number[];
   /** The account the shot needs ('god': a Developer account that can cast and use staff commands; pin it with --account). */
   needs?: 'god';
+  /** The shot needs this item (weenie class id and exact name) in the main hand before its action: a character that wields no caster (or a melee weapon) cannot enter magic mode, and the client then sends no cast (`Cast suppressed: ... magic mode refused`). */
+  caster?: { wcid: string; name: string };
   /** The reference build cannot take this shot (the page hook does not exist there): why. The shot is then candidate-only. */
   noReference?: string;
 }
@@ -53,10 +55,13 @@ export function mulberry32(seed: number): () => number {
 
 export const SKY_SEED = 20261214;
 
-/** The cast the C5b live check uses (tools/acgl2-live-particles.ts --cast): `@god` and `@addspell` first (a Developer account; the spell must be known), a pause for the server, then `window.__castSpell` (exposed by main.ts on fdf0e334 and on acgl2), self-cast. A page without it answers 'no __castSpell'. */
-export const CAST_JS = (spellId: number): string => `(async () => { const f = window.__castSpell, c = window.acDebug && window.acDebug.sendChat; if (typeof f !== 'function') return 'no __castSpell'; if (typeof c === 'function') { c('@god'); c('@addspell ${spellId}'); await new Promise((r) => setTimeout(r, 1500)); } try { f(${spellId}, null); return true; } catch (e) { return 'threw ' + String(e && e.message || e).slice(0, 120); } })()`;
+/** The cast the C5b live check uses (tools/acgl2-live-particles.ts --cast): `@god` and `@addspell` first (a Developer account; the spell must be known), a pause for the server, then `window.__castSpell` (exposed by main.ts on fdf0e334 and on acgl2), self-cast. A page without it answers 'no __castSpell'. `@requirecomps off` turns the character's spell-component requirement off: every cast burns the components, and a cast of a character that has run out is refused by the server (UseDone 0x400) before any windup or effect, which the shot then showed as "nothing drawn". */
+export const CAST_JS = (spellId: number): string => `(async () => { const f = window.__castSpell, c = window.acDebug && window.acDebug.sendChat; if (typeof f !== 'function') return 'no __castSpell'; if (typeof c === 'function') { c('@god'); c('@addspell ${spellId}'); c('@requirecomps off'); await new Promise((r) => setTimeout(r, 1500)); } try { f(${spellId}, null); return true; } catch (e) { return 'threw ' + String(e && e.message || e).slice(0, 120); } })()`;
 
 export const HAND_SPELL = 1161;
+
+/** The caster the hand-cast shot holds: the plain Wand (weenie 2472, a Held-slot caster), created with `@ci` when the character carries none. */
+export const HAND_CASTER = { wcid: '2472', name: 'Wand' } as const;
 
 /**
  * The shot list. Each id is the file stem in `<out>/<side>/`. Scenarios are perf-lab/scenarios names; every scenario carries the owner's usual graphics settings
@@ -74,7 +79,7 @@ export const MILESTONE_SHOTS: readonly ShotSpec[] = [
   { id: 'drift-021e', scenario: 'ms-drift-021e', kind: 'still', headings: [0, 180], watch: 'Drift interior cell 0x0007021e (#661): fdf0e334 draws the room geometry; acgl2 captured a dark void and one flame emitter' },
   { id: 'drift-026e', scenario: 'ms-drift-026e', kind: 'still', headings: [0, 180], watch: 'Drift interior cell 0x0007026e (#661): same check (no recorded standing point: the 021e one is used)' },
   { id: 'sky-particles-night', scenario: 'ms-sky-particles-night', kind: 'strip', headings: [0], absoluteDay: 1000, skyParticles: 'seeded', gapsMs: [0, 1500, 1500], watch: 'sky particle emitters at night, Math.random seeded on both pages; compare density, colour and motion of the streaks, not positions' },
-  { id: 'hand-cast', scenario: 'ms-hand-cast', kind: 'strip', headings: [0], needs: 'god', action: { both: CAST_JS(HAND_SPELL) }, gapsMs: [150, 250, 400, 600, 900], watch: 'hand / weapon part emitter while casting spell 1161: a glow at the hand on fdf0e334; no part-emitter claim on acgl2 at 12-14 (#633)' },
+  { id: 'hand-cast', scenario: 'ms-hand-cast', kind: 'strip', headings: [0], needs: 'god', action: { both: CAST_JS(HAND_SPELL) }, caster: HAND_CASTER, gapsMs: [150, 250, 400, 600, 900], watch: 'hand / weapon part emitter while casting spell 1161: a glow at the hand on fdf0e334; no part-emitter claim on acgl2 at 12-14 (#633)' },
   { id: 'nametag-height', scenario: 'eastham-square', kind: 'still', headings: [0], watch: 'nametag height (#670): acgl2 only (acDebug.nametagsProbe is not in fdf0e334); a remote holding a tall item is an owner in-game check', action: { acgl2: `(() => { const d = window.acDebug; if (!d || typeof d.nametagsProbe !== 'function') return 'no nametagsProbe'; d.nametagsProbe(true); return true; })()` }, noReference: 'fdf0e334 has no acDebug.nametagsProbe (git grep fdf0e334 returns nothing); the tag needs a plugin window there' },
   { id: 'transparent-part-pulse', scenario: 'ms-pulse-statics', kind: 'strip', headings: [0], gapsMs: [0, 1500, 1500, 1500, 1500, 1500], watch: 'TransparentPart pulse: a Setup 0x020011c3 static fades part 0 in and out over a loop of about 8 s; six frames 1.5 s apart' },
   { id: 'magma-uv-scroll', scenario: 'ms-magma-006e', kind: 'strip', headings: [0], gapsMs: [0, 700, 700, 700], watch: 'lava / portal UV scroll: the magma floor of dungeon 0x006E (Setup 0x02000da8 tiles) scrolls between frames' },
