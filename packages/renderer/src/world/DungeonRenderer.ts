@@ -53,6 +53,8 @@ export class DungeonRenderer {
   private streamOffsetY = 0;
   /** The landblock prefix (0xXXYY0000) of the active stream: `includeCell` takes a cell of this landblock only. */
   private streamPrefix = 0;
+  /** The env cell the player stands in (set by `updateStream`, 0 = none): loaded whatever its distance and never unloaded for distance while the player is in it. */
+  private pinnedCellId = 0;
   /**
    * RELEASE.dat-streaming — cells of the active dungeon whose EnvCell missed
    * at the pre-scan (re-scanned by updateStream until they arrive), and
@@ -153,6 +155,7 @@ export class DungeonRenderer {
     this.streamOffsetX = landblockX(landblockId) * 192;
     this.streamOffsetY = landblockY(landblockId) * 192;
     this.streamPrefix = (landblockId & 0xFFFF0000) >>> 0;
+    this.pinnedCellId = 0;
 
     // Pre-scan all cell origins (fast — just parses position, doesn't build geometry)
     this.cellInfos = [];
@@ -180,10 +183,13 @@ export class DungeonRenderer {
    * Loads nearby cells, unloads distant ones. Call each frame or on movement.
    * @param playerLocalX Player X in AC landblock-local coords
    * @param playerLocalY Player Y in AC landblock-local coords (north)
-   * @param playerCellId The env cell the player stands in (full id), 0 = unknown. The stream always holds it (`includeCell`).
+   * @param playerCellId The env cell the player stands in (full id), 0 = unknown. The stream always holds it: `includeCell` indexes it and it is PINNED, loaded whatever the distance
+   *   from its origin to the player (a large hall's origin can be far from where the player stands) and kept by the unload rule while the player is in it. It unloads by the usual distance
+   *   rule once the player's cell is another.
    */
   updateStream(playerLocalX: number, playerLocalY: number, playerCellId = 0): void {
     if (!this.streamGroup) return;
+    this.pinnedCellId = playerCellId >>> 0;
     if (playerCellId !== 0) this.includeCell(playerCellId);
     if (this.unscannedCellIds.length > 0) {
       const pending = this.unscannedCellIds;
@@ -200,7 +206,7 @@ export class DungeonRenderer {
       const dx = info.x - playerLocalX;
       const dy = info.y - playerLocalY;
       const dist2 = dx * dx + dy * dy;
-      if (dist2 <= loadR2) {
+      if (dist2 <= loadR2 || info.cellId === this.pinnedCellId) {
         const epoch = datMissEpoch();
         const mesh = this.envCellRenderer.createCellAnchors(info.cellId, (anchor, setup) => this.anchorRecords?.link(anchor, setup));
         if (mesh) {
@@ -221,7 +227,7 @@ export class DungeonRenderer {
       const dx = info.x - playerLocalX;
       const dy = info.y - playerLocalY;
       const dist2 = dx * dx + dy * dy;
-      if (dist2 > unloadR2) {
+      if (dist2 > unloadR2 && cellId !== this.pinnedCellId) {
         this.streamGroup.remove(mesh);
         this.disposeCellMesh(mesh);
         this.loadedCellMeshes.delete(cellId);
@@ -388,6 +394,7 @@ export class DungeonRenderer {
     }
     this.loadedCellMeshes.clear();
     this.record.cells.clear();
+    this.pinnedCellId = 0;
     this.streamGroup = null;
   }
 }

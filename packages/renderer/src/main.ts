@@ -6702,7 +6702,7 @@ async function main() {
           sceneManager.add(dungeonGroup);
           activeDungeonGroup = dungeonGroup;
           const { localX, localY } = dungeonRenderer.worldToLocal(worldX, worldZ);
-          dungeonRenderer.updateStream(localX, localY);
+          dungeonRenderer.updateStream(localX, localY, dungeonLandblockId);
 
           dungeonCollision = new DungeonCollision();
           exposeDebugGlobal('__dungeonCollision', dungeonCollision);

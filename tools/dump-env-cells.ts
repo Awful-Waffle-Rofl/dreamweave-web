@@ -11,15 +11,15 @@ import { join } from 'node:path';
 import { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { EnvCell } from '../packages/dat-parser/src/file-types/EnvCell.js';
+import { parseDumpEnvCellsArgs } from './lib/dump-env-cells-args.ts';
 
 const LOAD_RADIUS = 80;
 
-const lb = Number(process.argv[2] ?? '');
-if (!Number.isInteger(lb) || lb < 0 || lb > 0xffff) { console.error('usage: dump-env-cells.ts <landblock, e.g. 0x0007> [x y]'); process.exit(2); }
+const parsed = parseDumpEnvCellsArgs(process.argv.slice(2));
+if (typeof parsed === 'string') { console.error(`${parsed}\nusage: dump-env-cells.ts <landblock, e.g. 0x0007> [x y]`); process.exit(2); }
+const { lb, px, py } = parsed;
 const dir = process.env.ACJS_DAT_DIR;
 if (!dir) { console.error('ACJS_DAT_DIR is not set'); process.exit(2); }
-const px = process.argv[3] === undefined ? null : Number(process.argv[3]);
-const py = process.argv[4] === undefined ? null : Number(process.argv[4]);
 
 const db = new DatDatabase(readFileSync(join(dir, 'client_cell_1.dat')).buffer as ArrayBuffer);
 const portal = existsSync(join(dir, 'client_portal.dat')) ? new DatDatabase(readFileSync(join(dir, 'client_portal.dat')).buffer as ArrayBuffer) : null;
@@ -33,6 +33,7 @@ for (let i = 0x0100; i < 0xfffe; i++) {
   const o = c.position.origin;
   rows.push({ env: c.environmentId, envInDat: portal ? portal.hasFile(c.environmentId) : null, id, flags: c.flags, x: o.x, y: o.y, z: o.z, d: px === null || py === null ? null : Math.hypot(o.x - px, o.y - py), stabs: c.staticObjects.length });
 }
+if (rows.length === 0) { console.error(`landblock 0x${lb.toString(16)} holds no env cells in client_cell_1.dat`); process.exit(1); }
 rows.sort((a, b) => (a.d ?? a.id) - (b.d ?? b.id));
 for (const r of rows) {
   console.log(`0x${r.id.toString(16).padStart(8, '0')} flags=0x${r.flags.toString(16)} env=0x${r.env.toString(16)} envInDat=${String(r.envInDat)} seenOutside=${(r.flags & 1) !== 0} origin=(${r.x.toFixed(1)}, ${r.y.toFixed(1)}, ${r.z.toFixed(1)}) ${r.d === null ? '' : `dist=${r.d.toFixed(1)} `}stabs=${r.stabs}`);

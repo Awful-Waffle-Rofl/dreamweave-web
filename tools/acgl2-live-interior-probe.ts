@@ -6,7 +6,9 @@
  *
  * Read: the player record (cell id as int32, drawn, hidden, viewer fade, pose), why the object feed left the player out (`info().objects.declined` by reason), the cell counters, the collision
  * state (the cell the host thinks the player is in), the camera position, the sealed-interior flag, and how many distinct byte values the captured frame holds.
- * Verdict INTERIOR_PLAYER: the player record is filed and drawn by acgl2 (`objects.drawn >= 1` and no decline of the player) AND the frame holds more than 3 distinct byte values.
+ * Verdict INTERIOR_PLAYER (`interiorVerdict`): the acgl2 host is on, the page state read cleanly, the PLAYER's own record was posed by the object feed (its `drawnFrame` stamp is set and still advances 300 ms later: a declined
+ * record keeps -1), no object was declined for CellUnknown or CellNotHeld, acgl2 holds the player's cell, AND the frame holds a lit scene (at least 64 distinct byte values, 1000 colours, 10000 non-background pixels;
+ * the flat frame this probe was written for held 3 byte values and 1 colour).
  * Output: `<runs-dir>/<label>/interior.json`, `interior.png`. Exit 0 verdict ok, 4 verdict failed, 3 the page did not load or has no acgl2. Never reads `location.search`.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -52,6 +54,45 @@ export const INTERIOR_STATE_JS = `(() => {
   const cellFrame = inst && inst.cellFrameRecord ? { ...inst.cellFrameRecord } : null;
   return { self, coll, cam, sealed, held, dungeon, stream, cellFrame };
 })()`;
+
+/** The numbers the verdict reads. */
+export interface InteriorReading {
+  enabled: boolean | null;
+  declined: readonly number[];
+  state: { self?: { cellId?: number; drawnFrame?: number } | null; held?: Record<string, boolean>; coll?: unknown; err?: unknown; stream?: { scan?: { err?: unknown } } } | null;
+  /** The self record's `drawnFrame` re-read after a pause. */
+  selfFrameLater: number | null;
+  frame: { byteValues: number; colours: number; nonBackground: number } | null;
+}
+export const FLOOR_BYTE_VALUES = 64, FLOOR_COLOURS = 1000, FLOOR_NON_BACKGROUND = 10000;
+/** Why the interior frame is not the player lit in its room (empty = pass). Each reason is one check, so a failing run says which. */
+export function interiorVerdict(r: InteriorReading): string[] {
+  const why: string[] = [];
+  if (r.enabled !== true) why.push('acgl2 is not enabled');
+  const st = r.state;
+  if (st === null || typeof st !== 'object') { why.push('the page state was not read'); return why; }
+  if (typeof st.coll === 'string' || st.err !== undefined || (st.stream?.scan !== undefined && typeof st.stream.scan.err === 'string')) why.push('the page state read reported an error');
+  const self = st.self;
+  if (!self) why.push('no player record');
+  else {
+    const f = self.drawnFrame;
+    if (typeof f !== 'number' || f < 0) why.push('the player record was not posed by the object feed (drawnFrame unset)');
+    else if (typeof r.selfFrameLater !== 'number' || r.selfFrameLater <= f) why.push('the player record is no longer posed (drawnFrame did not advance)');
+    const cell = typeof self.cellId === 'number' ? self.cellId >>> 0 : 0;
+    if ((cell & 0xffff) < 0x100) why.push('the player is not in an env cell');
+    else if (st.held && st.held['0x' + cell.toString(16)] !== true) why.push('acgl2 does not hold the player\'s cell');
+  }
+  if ((r.declined[10] ?? 0) > 0) why.push('an object was declined for CellUnknown');
+  if ((r.declined[11] ?? 0) > 0) why.push('an object was declined for CellNotHeld');
+  const fr = r.frame;
+  if (fr === null) why.push('no frame was captured');
+  else {
+    if (fr.byteValues < FLOOR_BYTE_VALUES) why.push(`the frame holds ${fr.byteValues} byte values (floor ${FLOOR_BYTE_VALUES})`);
+    if (fr.colours < FLOOR_COLOURS) why.push(`the frame holds ${fr.colours} colours (floor ${FLOOR_COLOURS})`);
+    if (fr.nonBackground < FLOOR_NON_BACKGROUND) why.push(`the frame has ${fr.nonBackground} non-background pixels (floor ${FLOOR_NON_BACKGROUND})`);
+  }
+  return why;
+}
 
 /** Distinct byte values (over R, G, B, A together) and distinct RGB triples of a PNG, to tell "one flat colour" from a frame with something in it. */
 export function frameDistinct(png: Buffer): { w: number; h: number; byteValues: number; colours: number; nonBackground: number } {
@@ -99,6 +140,8 @@ export async function main(argv: string[]): Promise<number> {
       const reading = await page.evaluate(READ_JS) as { enabled: boolean | null; info: { objects?: { drawn?: number; declined?: number[] } } | null; stats: { draws?: number } | null };
       const state = await page.evaluate(INTERIOR_STATE_JS);
       const msgs = await page.evaluate(`window.__acgl2ProbeMsgs || []`);
+      await page.waitForTimeout(300);
+      const selfFrameLater = await page.evaluate(`(() => { const r = window.__ac && window.__ac.serverObjectManager && window.__ac.serverObjectManager.records ? window.__ac.serverObjectManager.records.self : null; return r && typeof r.drawnFrame === 'number' ? r.drawnFrame : null; })()`) as number | null;
       let frame = null as ReturnType<typeof frameDistinct> | null;
       if (typeof cap.url === 'string' && cap.url.startsWith('data:image/png;base64,')) {
         const buf = Buffer.from(cap.url.slice(22), 'base64');
@@ -107,10 +150,12 @@ export async function main(argv: string[]): Promise<number> {
       }
       const drawn = reading.info?.objects?.drawn ?? 0;
       const declined = reading.info?.objects?.declined ?? [];
-      const ok = reading.enabled === true && drawn >= 1 && frame !== null && frame.byteValues > 3;
-      writeFileSync(join(dir, 'interior.json'), JSON.stringify({ scenario: scenarioName, ok, frame, state, info: reading.info, stats: reading.stats, msgs }, null, 2) + '\n');
+      const why = interiorVerdict({ enabled: reading.enabled, declined, state: state as InteriorReading['state'], selfFrameLater, frame });
+      const ok = why.length === 0;
+      writeFileSync(join(dir, 'interior.json'), JSON.stringify({ scenario: scenarioName, ok, why, selfFrameLater, frame, state, info: reading.info, stats: reading.stats, msgs }, null, 2) + '\n');
       log(`[interior] drawn=${drawn} declined=${JSON.stringify(declined)} draws=${reading.stats?.draws ?? 0} frame=${JSON.stringify(frame)}`);
       log(`[interior] state=${JSON.stringify(state)}`);
+      for (const w of why) log(`[interior] FAIL: ${w}`);
       console.log(`INTERIOR_PLAYER ${ok ? 'PASS' : 'FAIL'} scenario=${scenarioName} drawn=${drawn} distinctBytes=${frame?.byteValues ?? 'n/a'} nonBackground=${frame?.nonBackground ?? 'n/a'}`);
       return ok ? 0 : 4;
     } finally {

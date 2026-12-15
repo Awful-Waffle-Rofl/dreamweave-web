@@ -16,7 +16,7 @@ import type { SkyVeilAdopter, SkyVeilTarget } from './skyVeilAdopter.js';
 import { FrameInputBuilder, SCROLL_CLOCK_PERIOD_S, type FrameInputSources } from './frameInput.js';
 import type { CameraRecord } from '@ac/world-geom/records/camera.js';
 import { Acgl2FeedHub, type Acgl2WorldFeed } from './feed.js';
-import { CELL_MODE_DUNGEON, type Acgl2CellFeed, type Acgl2CellFeedHub, type CellFrame, type CellFrameSources } from './cellFeed.js';
+import type { Acgl2CellFeed, Acgl2CellFeedHub, CellFrame, CellFrameSources } from './cellFeed.js';
 import { ACGL2_DYNAMIC_PARTS, type Acgl2ObjectDresser, type Acgl2ObjectFeed, type Acgl2ObjectTarget, type ObjectFeedCounts } from './objectFeed.js';
 import { CreatureViewsHost, type Acgl2CreatureViews, type Acgl2ViewportSetLike, type CreatureViewHostDeps } from './creatureViews.js';
 import { SceneViewsHost, type Acgl2SceneViews, type SceneViewportSetLike } from './sceneViews.js';
@@ -319,6 +319,8 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
 
   // The frame clock a scrolling texture (a TextureVelocity part) runs on, wrapped so it keeps float32 precision; a host source of its own wins.
   const inputs = new FrameInputBuilder({ timeSec: () => (now() / 1000) % SCROLL_CLOCK_PERIOD_S, ...deps.sources, camera: host.cameraRecord });
+  /** The host says the player is in a dungeon: the predicate the cell feed takes its mode 2 from (`CellFrameSources.dungeon.active`). Read from the host, not from the last cell frame, so a frame whose cell frame was not taken, or that acgl2 cannot draw, clears the same way (the scene background: nothing outdoors draws in a dungeon). */
+  const inDungeon = (): boolean => deps.cells !== undefined && deps.cells.sources.dungeon.active();
   let factory: Acgl2Factory | null = null;
   let loading = false;
   let instance: Acgl2Instance | null = null;
@@ -544,7 +546,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       releaseAdopters(); // acgl2 draws nothing this frame: its copies go, and the next drawn frame adopts again
       // Nothing acgl2 can draw this frame (not built, a lost context, a view without a feed): a clear.
       try {
-        drawAcgl2Frame({ world, background, acgl2: null, sky: false, input: (srgb, sky) => inputs.build(srgb, sky), now, fog: deps.sources.fog });
+        drawAcgl2Frame({ world, background, acgl2: null, sky: false, dungeon: inDungeon(), input: (srgb, sky) => inputs.build(srgb, sky), now, fog: deps.sources.fog });
         noteAcgl2Frame();
       } catch (err) {
         // A lost device ignores GL calls and is restored (or fails) on its own event; any other throw from the clear is the install failing, once.
@@ -649,8 +651,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     try {
       const res = drawAcgl2Frame({
         world, background, acgl2: a, sky: skyOn,
-        // The cell frame just built says whether this is a dungeon (mode 2: nothing outdoors draws): its clear is the scene background, not the outdoor fog colour.
-        dungeon: cellState === 'attached' && deps.cells !== undefined && deps.cells.hub.lastFrameTaken && deps.cells.hub.lastFrame.mode === CELL_MODE_DUNGEON,
+        dungeon: inDungeon(),
         input: (srgb, sky) => inputs.build(srgb, sky), now,
         stopAfter: handle.knobs.stopAfter, gpuProbe: handle.knobs.gpuProbe,
         overlay: deps.overlay, onOverlayError: (err) => log('[acgl2] overlay threw', err),
