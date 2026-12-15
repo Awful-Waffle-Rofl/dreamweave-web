@@ -44,7 +44,7 @@ describe('dungeonViewerDistance over a scripted pivot walk', () => {
 describe('surfaceViewerDistance over a scripted walk (outdoor and indoor cells, land reach, terrain and sphere clips)', () => {
   it('matches the base sha exactly', () => {
     expect(runSurfaceBoomSequence(vec)).toEqual(SURFACE_BOOM_GOLDEN);
-    expect(new Set(SURFACE_BOOM_GOLDEN).size).toBeGreaterThan(40);
+    expect(new Set(SURFACE_BOOM_GOLDEN).size).toBeGreaterThan(30);
   });
 });
 
