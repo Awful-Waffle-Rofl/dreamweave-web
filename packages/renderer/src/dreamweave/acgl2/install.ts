@@ -53,7 +53,9 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   readonly world?: { readonly liveBlocks: number; readonly partLimit: number } | null;
   /** Debug report only (optional): the model library's books and the texture arrays' (a texture that did not fit draws as a flat colour: `degradedBindings`). */
   readonly lib?: { readonly stats: Acgl2ModelStats; degradedList(max?: number): Array<{ surfaceId: number; textureId: number; clamp: boolean }> } | null;
-  readonly textures?: { summary(): Acgl2TextureSummary } | null;
+  readonly textures?: { summary(): Acgl2TextureSummary; readonly coverageMips?: boolean; readonly cutoutLayers?: number; readonly coverageQueued?: number; readonly coverageStats?: Readonly<Record<string, number>> } | null;
+  /** The `foliage` effect's books (`Acgl2.foliage`): lists drawn with the A2C table, frames the target had no samples, SAMPLES queries, the last sample count. */
+  readonly foliage?: Readonly<{ a2cLists: number; noSamples: number; probes: number; lastSamples: number }>;
   /** Debug report only (optional): the env-cell loader's counters (`animatedHeld` / `animatedRest` = the animated cell stabs it holds / files at rest, C3-an) and the default-animation statics layer's (`held` = landscape and cell statics looping, `stepped` = steps taken; read from `statics.stats`). */
   readonly cellStats?: Readonly<Acgl2CellStats>;
   /** Debug report only (optional): the last cell frame's scalars (`pool` = the cells whose DAT lights counted) and the pooled static light count (`staticLights.count`) the cells were baked against. */
@@ -271,6 +273,8 @@ export interface Acgl2Info {
   sceneViews: Array<{ meshes: number; items: number; draws: number; skipped: number; meshUploads: number }>;
   /** The marker pass's books (meshes, textures, items and draws of the last frame, skipped) and the items the adopter queued for it; null before the pass exists. */
   markers?: { meshes: number; textures: number; items: number; draws: number; skipped: number; queued: number } | null;
+  /** The `foliage` effect (alpha-to-coverage clip draws and coverage alpha mips): its books, null while not built or without the report. */
+  foliage?: { a2cLists: number; noSamples: number; probes: number; lastSamples: number; coverageMips: boolean; cutoutLayers: number; coverageQueued: number; coverageBuilt: number; coverageFlipped: number; coverageTooBig: number } | null;
   /** The env cells' counters and the looping statics' (C3-an census), null while not built or without the report. */
   cells?: Acgl2CellStats | null;
   /** The last cell frame: its mode (0 outdoors, 1 indoor view, 2 dungeon), how many cells drew, how many were in the light pool, and the static lights pooled (the bake's input). Null while not built. */
@@ -762,6 +766,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       textureArrays: instance?.textures ? instance.textures.summary() : null,
       sceneViews: sceneViews.report(),
       markers: markerReading(),
+      foliage: instance?.foliage ? { ...instance.foliage, coverageMips: instance.textures?.coverageMips ?? false, cutoutLayers: instance.textures?.cutoutLayers ?? 0, coverageQueued: instance.textures?.coverageQueued ?? 0, coverageBuilt: instance.textures?.coverageStats?.built ?? 0, coverageFlipped: instance.textures?.coverageStats?.flipped ?? 0, coverageTooBig: instance.textures?.coverageStats?.tooBig ?? 0 } : null,
       cells: instance?.cellStats ? { ...instance.cellStats } : null,
       cellFrame: instance?.cellFrameRecord ? { mode: instance.cellFrameRecord.mode, drawn: instance.cellFrameRecord.drawn, pool: instance.cellFrameRecord.pool, staticLights: instance.staticLights?.count ?? 0, bakes: instance.cellBake?.stats.bakes ?? 0, rebakes: instance.cellBake?.stats.rebakes ?? 0 } : null,
       statics: instance?.statics?.stats ? { ...instance.statics.stats } : null,
