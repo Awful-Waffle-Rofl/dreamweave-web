@@ -21,15 +21,12 @@ import type { ParticleFrameSource, ParticleSkyPass, ParticleSpriteOptions, Parti
 import type { SkyAnchorNode } from '../dreamweave/acgl2/skyWeather.js';
 import type { SkyObjectFrame } from './SkyboxRenderer.js';
 import { DegradeLod } from '../models/DegradeLod.js';
-import { CELL_LIGHTING_KEY } from '../models/RetailLighting.js';
-import { setPartMaterialValue } from '../models/PartMaterialState.js';
 import { linkedRecord, linkedRoot, requestPartFrames } from '../models/PartRecordLink.js';
 import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { type AnchorNode, isStaticAnchor, releaseScriptAnchor, scriptAnchor, scriptAnchorIfAny, scriptAnchorNode } from './ScriptAnchors.js';
 import { makeRecordEmitterFrameSource } from './RecordEmitterFrame.js';
 import { heldCopyInfo, holderRecordOf } from '../models/HeldRecords.js';
 import { setCopyObjectTranslucency, setCopyPartMaterial, setCopyPartTranslucency, type HeldCopyShape } from '../models/HeldCopyState.js';
-import { DEFAULT_TRANSLUCENCY, objectPart, objectParts, partMeshes, setObjectTranslucency, setPartTranslucency } from '../models/ObjectTranslucency.js';
 
 /**
  * PhysicsScriptPlayer — the per-object script, hook and particle machinery of
@@ -142,26 +139,13 @@ export const F_EPSILON = 0.0002;
 /** CreateParticleHook part_index meaning "the object itself" (0xFFFFFFFF). */
 const NO_PART = 0xFFFFFFFF;
 
-const PART_NAME_RE = /^part_\d+$/;
-
-/**
- * The node an emitter rides: the object, or its part `partIndex` — the
- * setup group's DIRECT `part_N` child (a wielded item's own `part_N` must
- * not shadow the owner's; see PartNodePose.collectPartObjects). A dormant (elided) part has no node: the emitter rides the object. Only the node path
- * (a held copy, a loose record) comes here; a server object's, the local player's and a static's emitter reads its record's part frames.
- */
-export function emitterParentNode(anchor: THREE.Object3D, partIndex: number): THREE.Object3D {
-  if ((partIndex >>> 0) === NO_PART) return anchor;
-  return objectPart(anchor, partIndex) ?? anchor;
-}
-
 /**
  * ParticleEmitter::SetParenting @ 0051c190 — the frame an emitter follows:
  * the parent node's live world transform, with the hook's offset in the
  * parent's local frame (AC axes). Gone once the node leaves the scene graph
  * (after having been in it, whether at the emitter's birth or since).
  */
-export function makeEmitterFrameSource(node: THREE.Object3D, offset: { x: number; y: number; z: number }, partIndex?: number): ParticleFrameSource {
+export function makeEmitterFrameSource(node: THREE.Object3D, offset: { x: number; y: number; z: number }): ParticleFrameSource {
   const inScene = (): boolean => {
     let root: THREE.Object3D = node;
     while (root.parent) root = root.parent;
@@ -176,12 +160,7 @@ export function makeEmitterFrameSource(node: THREE.Object3D, offset: { x: number
     rebind(fromObj, toObj) {
       const from = fromObj as THREE.Object3D, to = toObj as THREE.Object3D;
       if (!isUnder(node, from)) return;
-      // A part node swapped in place (the local player's part transplant):
-      // the emitter rides its replacement.
-      node = node === from && PART_NAME_RE.test(from.name) ? to
-        : partIndex !== undefined ? emitterParentNode(to, partIndex)
-        : node === from ? to
-        : (/^part_\d+$/.test(node.name) ? objectPart(to, Number(node.name.slice(5))) : null) ?? to;
+      node = to;
       wasInScene = inScene();
     },
     getFrame(outPos, outQuat) {
@@ -197,14 +176,8 @@ export function makeEmitterFrameSource(node: THREE.Object3D, offset: { x: number
       outQuat.x = EMITTER_QUAT_SCRATCH.x; outQuat.y = EMITTER_QUAT_SCRATCH.y; outQuat.z = EMITTER_QUAT_SCRATCH.z; outQuat.w = EMITTER_QUAT_SCRATCH.w;
       return true;
     },
-    // VISUAL.particle-surfaces-unlit — the particle object is drawn in its
-    // parent's pass: an owner in an env cell (setCellLighting's
-    // CELL_LIGHTING_KEY) draws its particles under useSunlightSet(0).
+    // VISUAL.particle-surfaces-unlit - a node owner is never in an env cell: nothing sets a cell-lighting flag on a node any more (a record owner answers from its record).
     inCell() {
-      for (let n: THREE.Object3D | null = node; n; n = n.parent) {
-        const v = n.userData[CELL_LIGHTING_KEY];
-        if (v !== undefined) return v === true;
-      }
       return false;
     },
     // The cell the owner object's emitters are judged by: ServerObjectManager.updateInteriorVisibility stamps `emitterCellId` on the object's root every frame
@@ -612,19 +585,14 @@ export class PhysicsScriptPlayer {
         this.deps.setScale?.(anchor, value);
         break;
       case 'translucency': {
-        // A held copy has no node (C1b-3d-3): its translucency is written on its own record, which the feed reads (models/HeldCopyState).
+        // The translucency is written on the object's own record, which the feed reads (models/HeldCopyState). A record with no shape (a sky anchor) has nothing to fade.
         const shape = this.heldShape(anchor);
-        if (shape !== undefined) { setCopyObjectTranslucency(anchor, value, shape); break; }
-        const node = this.nodeOf(anchor);
-        if (node) setObjectTranslucency(node, value);
+        if (shape !== undefined) setCopyObjectTranslucency(anchor, value, shape);
         break;
       }
       case 'partTranslucency': {
         const shape = this.heldShape(anchor);
-        if (shape !== undefined) { setCopyPartTranslucency(anchor, h.part, value, shape); break; }
-        const node = this.nodeOf(anchor);
-        const part = node ? objectPart(node, h.part) : null;
-        if (part) setPartTranslucency(part, value);
+        if (shape !== undefined) setCopyPartTranslucency(anchor, h.part, value, shape);
         break;
       }
       case 'luminosity': this.applyMaterialValue('luminous', anchor, value); break;
@@ -714,23 +682,11 @@ export class PhysicsScriptPlayer {
   }
 
   /**
-   * Apply a luminous / diffuse value to the anchor's parts' materials — or,
-   * with `partIdx`, to that one DIRECT part (never a wielded item's part).
+   * Apply a luminous / diffuse value to the anchor's parts - or, with `partIdx`, to that one part - on its record.
    */
   private applyMaterialValue(kind: 'luminous' | 'diffuse', rec: ObjectRecord, value: number, partIdx?: number): void {
     const shape = this.heldShape(rec);
-    if (shape !== undefined) { setCopyPartMaterial(rec, kind, value, partIdx, shape); return; } // a held copy: its own record (models/HeldCopyState)
-    const anchor = this.nodeOf(rec);
-    if (!anchor) return;
-    let parts: THREE.Object3D[];
-    if (partIdx !== undefined) {
-      const part = objectPart(anchor, partIdx);
-      if (!part) return;
-      parts = [part];
-    } else {
-      parts = objectParts(anchor);
-    }
-    for (const part of parts) setPartMaterialValue(kind, part, value);
+    if (shape !== undefined) setCopyPartMaterial(rec, kind, value, partIdx, shape); // the object's own record (models/HeldCopyState)
   }
 
   /** Anchors whose emitters are hidden (their static object is not drawn). */
@@ -1056,10 +1012,9 @@ export class PhysicsScriptPlayer {
         frameSource.getFrame(start, q);
         v.applyQuaternion(q);
       } else {
-        const parent = emitterParentNode(node!, data.partIndex);
-        frameSource = makeEmitterFrameSource(parent, rawOff, data.partIndex);
-        v.applyQuaternion(parent.getWorldQuaternion(new THREE.Quaternion()));
-        start.copy(parent === node ? worldPos : parent.getWorldPosition(new THREE.Vector3()));
+        frameSource = makeEmitterFrameSource(node!, rawOff);
+        v.applyQuaternion(node!.getWorldQuaternion(new THREE.Quaternion()));
+        start.copy(worldPos);
       }
       system = this.deps.spellEffects.spawnParticleEffect(
         info, { x: start.x + v.x, y: start.y + v.y, z: start.z + v.z }, undefined, sprite,
@@ -1254,14 +1209,6 @@ export class PhysicsScriptPlayer {
         // A held copy has no node and nothing reads the flag of a copy (models/HeldCopyState: not ported).
         const data = hook as EtherealHookData;
         if (node) node.userData.ethereal = data.ethereal !== 0;
-        break;
-      }
-      case AnimationHookType.ReplaceObject: {
-        // ReplaceObject swaps a SetupModel part to a different GfxObj at
-        // partIndex: tag the object's own part with the new ID.
-        const data = hook as ReplaceObjectHookData;
-        const part = node ? objectPart(node, data.partIndex) : null;
-        if (part) part.userData.replacePartId = data.partId;
         break;
       }
       case AnimationHookType.DefaultScript: {

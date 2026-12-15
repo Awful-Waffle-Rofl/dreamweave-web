@@ -132,7 +132,7 @@ describe('TextureManager.getTextureWithPalette across a streamed highres miss', 
     ]);
     const hiFiles = new Map<number, Uint8Array>([[0x06000021, p8TextureBytes(0x06000021, 8)]]);
     const withheld = new Set([0x06000021]);
-    const tm = new TextureManager(streamedDat(portalFiles, new Set()), 64, 64, streamedDat(hiFiles, withheld));
+    const tm = new TextureManager(streamedDat(portalFiles, new Set()), 64, streamedDat(hiFiles, withheld));
     const colors = [0xff000000, 0xffff0000];
     const first = tm.getTextureWithPalette(0x05000020, colors)!;
     expect(first.image.width).toBe(2); // the portal level while the highres one streams

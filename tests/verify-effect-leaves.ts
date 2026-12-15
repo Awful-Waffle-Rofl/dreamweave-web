@@ -132,7 +132,7 @@ async function renderStack(store: DatStore) {
   const { SetupModelRenderer } = await import('../packages/renderer/src/models/SetupModelRenderer.js');
   const { DegradeLod } = await import('../packages/renderer/src/models/DegradeLod.js');
   const { resolveEmitterSprite } = await import('../packages/renderer/src/effects/EmitterSprite.js');
-  const textureManager = new TextureManager(portalDb, 2048, 4096, null);
+  const textureManager = new TextureManager(portalDb, 4096, null);
   const modelRenderer = new ModelRenderer(portalDb, new MaterialFactory(portalDb, textureManager));
   const setupModelRenderer = new SetupModelRenderer(portalDb, modelRenderer);
   setupModelRenderer.setDegradeLod(new DegradeLod(portalDb));

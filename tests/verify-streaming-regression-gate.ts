@@ -72,7 +72,7 @@ describe('TextureManager across a streamed palette miss', () => {
   it('a paletted texture decoded without its palette is not cached; after arrival it decodes with the palette', () => {
     const files = new Map<number, Uint8Array>([[0x05000010, surfaceTextureBytes()], [0x06000010, p8TextureBytes()], [0x04000010, paletteBytes()]]);
     const withheld = new Set([0x04000010]);
-    const tm = new TextureManager(streamedPortal(files, withheld), 64, 64, null);
+    const tm = new TextureManager(streamedPortal(files, withheld), 64, null);
     const before = tm.getDirectRGBA(0x06000010)!;
     const firstTex = tm.getTexture(0x05000010);
     expect(before.data[0]).not.toBe(0xff); // the palette-less fallback (index as grey)

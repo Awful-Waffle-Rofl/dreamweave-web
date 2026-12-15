@@ -1,9 +1,4 @@
-import * as THREE from 'three';
-import { datMissEpoch, noDatMissSince, onDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
-import {
-  RETAIL_MIN_TEX_SIZE, isPalettedImage, markPalettedImage, shiftedTextureSize, boxDownsampleRGBA, downsampleRGBA,
-  scaleRGBAForShift, cropRGBA, pointSubsampleRGBA, type RgbaImage, type HiResSource,
-} from '@ac/world-geom/TextureDecoder.js';
+import { RETAIL_MIN_TEX_SIZE } from '@ac/world-geom/TextureDecoder.js';
 
 /**
  * CORE.17.h.g.c — the Config tab's Rendering Quality texture preferences
@@ -152,16 +147,6 @@ export const EOL_REGION_BASE_TEX_SIZE = 1024;
  */
 export type TextureKind = 'landscape' | 'landscapeAlpha' | 'environment';
 
-/**
- * How a landscape texture is laid over the cells: `uvCells` = how many 24 m
- * cells its UV 0..1 spans (8 for the landblock mesh, 1 for a per-cell
- * overlay quad), `baseTexSize` = the region's TexMerge::base_tex_size.
- */
-export interface LandscapeLayout {
-  uvCells: number;
-  baseTexSize: number;
-}
-
 export interface TexturePrefValues {
   textureFiltering: TextureFilteringMode;
   landscapeTextureDetail: number;
@@ -240,9 +225,11 @@ export function landscapeRepeatsPerCell(mergedSize: number, sourceSize: number):
   return mergedSize / landscapeTerrainImageSize(mergedSize, sourceSize);
 }
 
+/** How a texture's mip chain is sampled: `linear` (trilinear), `nearest` (Bilinear: the mip filter demoted to POINT) or `none` (no mip chain). */
+export type MipFilter = 'linear' | 'nearest' | 'none';
+
 export interface SamplerFilters {
-  minFilter: THREE.MinificationTextureFilter;
-  magFilter: THREE.MagnificationTextureFilter;
+  mipFilter: MipFilter;
   anisotropy: number;
 }
 
@@ -250,21 +237,21 @@ export interface SamplerFilters {
  * RenderDeviceD3D::SetSamplerFilterMode for a LINEAR/LINEAR/LINEAR request
  * (the world material default, :74076-74078): Bilinear demotes the mip
  * filter to POINT; Trilinear and Sharp keep LINEAR mips (Sharp adds the LOD
- * bias, see `mipBiasUniform`); Anisotropic promotes min + mag to
+ * bias, see `mipLodBiasFor`); Anisotropic promotes min + mag to
  * ANISOTROPIC at the device's cap (D3D's MAXANISOTROPY is left at the
- * device value, so the degree is the driver's — ours uses the WebGL max).
+ * device value, so the degree is the driver's - ours uses the WebGL max).
  */
 export function samplerFilters(mode: TextureFilteringMode, maxAnisotropy: number): SamplerFilters {
   const aniso = Math.max(1, Math.floor(maxAnisotropy));
   switch (mode) {
     case TEXTURE_FILTERING.BILINEAR:
-      return { minFilter: THREE.LinearMipmapNearestFilter, magFilter: THREE.LinearFilter, anisotropy: 1 };
+      return { mipFilter: 'nearest', anisotropy: 1 };
     case TEXTURE_FILTERING.ANISOTROPIC:
-      return { minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, anisotropy: aniso };
+      return { mipFilter: 'linear', anisotropy: aniso };
     case TEXTURE_FILTERING.SHARP:
     case TEXTURE_FILTERING.TRILINEAR:
     default:
-      return { minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, anisotropy: 1 };
+      return { mipFilter: 'linear', anisotropy: 1 };
   }
 }
 
@@ -293,120 +280,14 @@ export type TextureSamplingRule = 'prefs' | 'bilinearNoMips';
 /** The filters an era's rule fixes, or null when the Config page's choice decides (`'prefs'`). */
 export function fixedSamplerFilters(rule: TextureSamplingRule): SamplerFilters | null {
   return rule === 'bilinearNoMips'
-    ? { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, anisotropy: 1 }
+    ? { mipFilter: 'none', anisotropy: 1 }
     : null;
 }
 
-// ── Sharp-mode mip LOD bias in the shaders ────────────────────────────────
-
 /**
- * D3DSAMP_MIPMAPLODBIAS has no WebGL sampler state; the GLSL `texture(s,
- * uv, bias)` overload adds the same bias to the computed LOD. One shared
- * uniform (default 0 = byte-identical LOD selection) reaches every world
- * material; Sharp sets it to −1.4.
- */
-export const mipBiasUniform = { value: 0 };
-
-export const MIP_BIAS_UNIFORM = 'acMipBias';
-export const SAMPLER_BIAS_CACHE_KEY = 'acSamplerBias';
-
-const MAP_INCLUDE = '#include <map_fragment>';
-const ALPHAMAP_INCLUDE = '#include <alphamap_fragment>';
-const MAP_SAMPLE = 'texture2D( map, vMapUv )';
-const ALPHAMAP_SAMPLE = 'texture2D( alphaMap, vAlphaMapUv )';
-
-/**
- * Rewrite a three.js fragment shader so the diffuse map and alpha map are
- * sampled with the shared LOD bias. Throws if the three.js (r186) chunks lost their
- * anchors (a silent fall-through would leave Sharp a no-op).
- */
-export function patchSamplerBias(fragmentShader: string): string {
-  if (fragmentShader.includes(`uniform float ${MIP_BIAS_UNIFORM};`)) return fragmentShader;
-  const map = THREE.ShaderChunk.map_fragment;
-  const alpha = THREE.ShaderChunk.alphamap_fragment;
-  if (!map.includes(MAP_SAMPLE)) throw new Error('TextureSamplerPrefs: map_fragment lost its texture2D anchor');
-  if (!alpha.includes(ALPHAMAP_SAMPLE)) throw new Error('TextureSamplerPrefs: alphamap_fragment lost its texture2D anchor');
-  if (!fragmentShader.includes(MAP_INCLUDE)) throw new Error('TextureSamplerPrefs: fragment shader has no map_fragment include');
-  const mapPatched = map.split(MAP_SAMPLE).join(`texture2D( map, vMapUv, ${MIP_BIAS_UNIFORM} )`);
-  const alphaPatched = alpha.split(ALPHAMAP_SAMPLE).join(`texture2D( alphaMap, vAlphaMapUv, ${MIP_BIAS_UNIFORM} )`);
-  return `uniform float ${MIP_BIAS_UNIFORM};\n` + fragmentShader
-    .replace(MAP_INCLUDE, mapPatched)
-    .replace(ALPHAMAP_INCLUDE, alphaPatched);
-}
-
-const biasPatched = new WeakSet<THREE.Material>();
-
-export function hasSamplerBias(material: THREE.Material): boolean {
-  return biasPatched.has(material);
-}
-
-/**
- * Install the shared mip-bias sampling on a material that has no other
- * onBeforeCompile (the MaterialFactory's luminous/additive
- * MeshBasicMaterials). Lambert materials get it through RetailLighting's
- * patch instead (one onBeforeCompile per material). Idempotent; a clone()
- * drops onBeforeCompile and must be re-applied.
- */
-export function applySamplerBias<T extends THREE.Material>(material: T): T {
-  if (biasPatched.has(material)) return material;
-  // Hand-written GLSL (ShaderMaterial) has no map_fragment chunk to bias.
-  if ((material as unknown as { isShaderMaterial?: boolean }).isShaderMaterial) return material;
-  const prev = material.customProgramCacheKey;
-  material.onBeforeCompile = (shader) => {
-    shader.uniforms[MIP_BIAS_UNIFORM] = mipBiasUniform;
-    shader.fragmentShader = patchSamplerBias(shader.fragmentShader);
-  };
-  const prevKey = typeof prev === 'function' && prev !== THREE.Material.prototype.customProgramCacheKey
-    ? prev.call(material) : '';
-  material.customProgramCacheKey = () => `${prevKey}|${SAMPLER_BIAS_CACHE_KEY}`;
-  material.needsUpdate = true;
-  biasPatched.add(material);
-  return material;
-}
-
-/** Mark a material whose own onBeforeCompile already applies the bias patch. */
-export function markSamplerBias(material: THREE.Material): void {
-  biasPatched.add(material);
-}
-
-// ── The live preference set + texture registry ────────────────────────────
-
-export interface RegisterOptions {
-  /** The level-0 source for an environment texture (ignored for landscape textures). */
-  hiRes?: HiResSource;
-  /** The texture was constructed from `hiRes`'s image already (its current image IS the highres level at shift 0). */
-  builtFromHiRes?: boolean;
-  /** With `builtFromHiRes`: the decoded highres image itself (keeps its palettized mark). */
-  hiResImage?: RgbaImage;
-  /** CORE.17.h.g.c.a — a 'landscape' texture's cell layout; its UV repeat then follows the detail level. */
-  landscape?: LandscapeLayout;
-}
-
-interface Registration {
-  kind: TextureKind;
-  fullRes: RgbaImage;
-  /**
-   * What the current image was built for — the shift (environment) or the
-   * merge size (landscape kinds); −1 = unknown, decided by the dimensions.
-   */
-  state: number;
-  /** A 'landscape' texture's cell layout (drives its UV repeat). */
-  landscape?: LandscapeLayout;
-  /** Lazy level-0 source; undefined = the texture has no highres level. */
-  hiRes?: HiResSource;
-  /** Memoised `hiRes()` result: undefined = not asked yet, null = the level is unavailable. */
-  hiResImage?: RgbaImage | null;
-  /** The current image was built from the highres level. */
-  atHiRes: boolean;
-}
-
-/**
- * Holds the three preference values and every world DataTexture, and
- * re-applies filters / anisotropy / detail scaling to them on change —
- * retail's Render::UpdateFromPreferences + FlushGraphicsResources rolled
- * into one (a changed detail level rebuilds every texture; a changed
- * filter re-uploads them with the new sampler state, three.js has no
- * lighter path).
+ * Holds the three preference values and the live sampler state (the era's rule, the anisotropy boost and cap, the HiFi mount, the era's environment shifts): what the
+ * Config page chose, as acgl2's world samplers read it every frame. Retail's Render::UpdateFromPreferences + FlushGraphicsResources, minus the texture re-upload
+ * (acgl2 owns its textures).
  */
 export class TextureSamplerPrefs {
   private filtering: TextureFilteringMode = RETAIL_DEFAULT_TEXTURE_FILTERING;
@@ -415,41 +296,12 @@ export class TextureSamplerPrefs {
   private maxAnisotropy = 1;
   /** RenderTexture::ShouldDropHighDetail's DBCache probe: client_highres.dat is mounted. */
   private hiFiMounted = false;
-  private readonly registry = new Map<THREE.Texture, Registration>();
-  /**
-   * Streamed DATs: textures whose highres level missed (client_highres.dat
-   * mounts at once, its files arrive later). They draw the portal level
-   * and re-apply when streamed files land.
-   */
-  private readonly hiResPending = new Set<THREE.Texture>();
-  private unsubscribeArrival: (() => void) | null = null;
-  private readonly bias: { value: number };
+  /** The mip LOD bias (Sharp: -1.4; an era's fixed samplers: 0). */
+  private bias = mipLodBiasFor(this.filtering);
   /** The era's fixed samplers (EraWorldRules.textureSampling), or null for the Config page's choice. */
   private fixed: SamplerFilters | null = null;
   /** Enhanced Graphics' maximum-anisotropy boost (setAnisotropyBoost); off = the Config page's choice alone. */
   private anisoBoost = false;
-
-  /** Called after a preference change re-applied every registered texture (not after a single `register`). */
-  private readonly changeListeners = new Set<() => void>();
-
-  /**
-   * Subscribe to preference changes that re-applied the registered textures (`set`, the sampling rule, the anisotropy boost and cap,
-   * the HiFi mount, the era's environment shifts). A holder that COPIES texture state (a texture array built from member textures'
-   * images and samplers) rebuilds its copy here. Returns the unsubscribe function.
-   */
-  onChanged(listener: () => void): () => void {
-    this.changeListeners.add(listener);
-    return () => { this.changeListeners.delete(listener); };
-  }
-
-  private notifyChanged(): void {
-    for (const l of [...this.changeListeners]) l();
-  }
-
-  constructor(bias: { value: number } = mipBiasUniform) {
-    this.bias = bias;
-    this.bias.value = mipLodBiasFor(this.filtering);
-  }
 
   get values(): TexturePrefValues {
     return {
@@ -462,23 +314,19 @@ export class TextureSamplerPrefs {
   get textureFiltering(): TextureFilteringMode { return this.filtering; }
   get landscapeTextureDetail(): number { return this.landscapeDetail; }
   get environmentTextureDetail(): number { return this.environmentDetail; }
-  get registeredCount(): number { return this.registry.size; }
-  get mipLodBias(): number { return this.bias.value; }
+  get mipLodBias(): number { return this.bias; }
 
   /**
    * The era's sampling rule (EraWorldRules.textureSampling), set once at boot before the first
-   * world texture: `'bilinearNoMips'` draws every registered texture with bilinear min / mag, no
-   * mip chain (generateMipmaps off, so none is allocated either), anisotropy 1 and no LOD bias,
+   * world texture: `'bilinearNoMips'` samples every world texture bilinear, no mip chain, anisotropy 1 and no LOD bias,
    * whatever Texture Filtering a session of another era stored (the stored value is kept).
-   * Re-applies every registered texture when the rule changes. Returns whether it changed.
+   * Returns whether it changed.
    */
   setSamplingRule(rule: TextureSamplingRule): boolean {
     const next = fixedSamplerFilters(rule);
     if ((next === null) === (this.fixed === null)) return false;
     this.fixed = next;
-    this.bias.value = next ? 0 : mipLodBiasFor(this.filtering);
-    for (const tex of this.registry.keys()) this.applyTo(tex);
-    this.notifyChanged();
+    this.bias = next ? 0 : mipLodBiasFor(this.filtering);
     return true;
   }
 
@@ -486,80 +334,52 @@ export class TextureSamplerPrefs {
   get samplingRule(): TextureSamplingRule { return this.fixed ? 'bilinearNoMips' : 'prefs'; }
 
   /**
-   * Enhanced Graphics' anisotropy boost: while on (and no era fixes the samplers) every registered texture
+   * Enhanced Graphics' anisotropy boost: while on (and no era fixes the samplers) every world texture
    * uses the device's maximum anisotropy, whatever Texture Filtering the Config page chose; off puts the
-   * Config page's choice back. The 1999 era rule ignores it. Re-applies every registered texture when the
-   * effective setting changes (a re-upload, as for a filter change). Returns whether it changed anything.
+   * Config page's choice back. The 1999 era rule ignores it. Returns whether it changed anything.
    */
   setAnisotropyBoost(on: boolean): boolean {
     if (on === this.anisoBoost) return false;
     this.anisoBoost = on;
-    if (this.fixed) return false;
-    for (const tex of this.registry.keys()) this.applyTo(tex);
-    this.notifyChanged();
-    return true;
+    return !this.fixed;
   }
 
   get anisotropyBoost(): boolean { return this.anisoBoost; }
 
-  /** The device cap (renderer.capabilities.getMaxAnisotropy()); re-applies when Anisotropic is active. */
+  /** The device cap (renderer.capabilities.getMaxAnisotropy()). */
   setMaxAnisotropy(max: number): void {
-    const v = Math.max(1, Math.floor(max));
-    if (v === this.maxAnisotropy) return;
-    this.maxAnisotropy = v;
-    if ((this.filtering === TEXTURE_FILTERING.ANISOTROPIC || this.anisoBoost) && !this.fixed) {
-      for (const tex of this.registry.keys()) this.applyTo(tex);
-      this.notifyChanged();
-    }
+    this.maxAnisotropy = Math.max(1, Math.floor(max));
   }
 
   getMaxAnisotropy(): number { return this.maxAnisotropy; }
 
   /**
-   * The filters a registered texture is sampled with right now: the era's fixed samplers, else the Config page's choice, with the
-   * Enhanced Graphics boost lifting the anisotropy to the device cap (never under a fixed era rule). `applyTo` applies exactly this.
-   */
-  private effectiveFilters(): SamplerFilters {
-    const f = this.fixed ?? samplerFilters(this.filtering, this.maxAnisotropy);
-    if (this.anisoBoost && !this.fixed && f.anisotropy < this.maxAnisotropy) return { ...f, anisotropy: this.maxAnisotropy };
-    return f;
-  }
-
-  /**
-   * The anisotropy every registered world texture is sampled at right now (what `applyTo` sets on `tex.anisotropy`): 1 under a fixed era
+   * The anisotropy every world texture is sampled at right now: 1 under a fixed era
    * rule (AC1999's bilinear), else the Config page's filtering (the device cap for Anisotropic) or the device cap under the Enhanced
-   * boost. A second renderer that samples the same textures (acgl2) reads this instead of re-deriving the rule.
+   * boost. acgl2 reads this every frame, so it allocates nothing.
    */
   effectiveAnisotropy(): number {
-    // `effectiveFilters().anisotropy` without building the filter objects: the second renderer reads this every frame.
     if (this.fixed) return this.fixed.anisotropy;
     const own = this.filtering === TEXTURE_FILTERING.ANISOTROPIC ? Math.max(1, Math.floor(this.maxAnisotropy)) : 1;
     return this.anisoBoost && own < this.maxAnisotropy ? this.maxAnisotropy : own;
   }
 
   /**
-   * The mip filter every registered world texture is sampled with right now (`effectiveFilters().minFilter` as acgl2's three names): Bilinear demotes the mip
+   * The mip filter every world texture is sampled with right now: Bilinear demotes the mip
    * filter to POINT ('nearest'), the 1999 era's fixed sampler has no mips ('none'), every other choice keeps linear mips. Allocation-free: acgl2 reads it every frame.
    */
-  effectiveMipFilter(): 'linear' | 'nearest' | 'none' {
-    if (this.fixed) return this.fixed.minFilter === THREE.LinearFilter ? 'none' : this.fixed.minFilter === THREE.LinearMipmapNearestFilter ? 'nearest' : 'linear';
+  effectiveMipFilter(): MipFilter {
+    if (this.fixed) return this.fixed.mipFilter;
     return this.filtering === TEXTURE_FILTERING.BILINEAR ? 'nearest' : 'linear';
   }
 
   /** Whether client_highres.dat is mounted (the HiFi DAT ShouldDropHighDetail looks for). */
   get highResMounted(): boolean { return this.hiFiMounted; }
 
-  /**
-   * Mount / unmount the HiFi DAT. Retail mounts it at startup when the file
-   * exists; ours fetches it on demand, so mounting re-applies every
-   * registered texture (Very High swaps the highres level in at once).
-   */
+  /** Mount / unmount the HiFi DAT. Retail mounts it at startup when the file exists; ours fetches it on demand. Returns whether it changed. */
   setHighResMounted(mounted: boolean): boolean {
     if (mounted === this.hiFiMounted) return false;
     this.hiFiMounted = mounted;
-    const retargeted = new Map<THREE.TextureSource<unknown>, THREE.TextureSource<unknown>>();
-    for (const tex of this.registry.keys()) this.applyTo(tex, retargeted);
-    this.notifyChanged();
     return true;
   }
 
@@ -593,7 +413,7 @@ export class TextureSamplerPrefs {
    * The era's environment-texture shifts (EraWorldRules.textureDetailMenu): `shifts[i]` for
    * `values[i]`. 1999 shifts every non-landscape texture by .rdata 0x5f75a8 = {0, 1, 2, 4}[item]
    * (0x0042a732), so its coarsest item ("1/8") is a 4-bit shift where end of retail's Very Low is 3.
-   * Null keeps end of retail's. Set once at boot; re-applies every registered texture on a change.
+   * Null keeps end of retail's. Set once at boot.
    */
   setEnvironmentShifts(menu: { values: readonly number[]; shifts: readonly number[] } | null): boolean {
     const next = menu ? new Map(menu.values.map((v, i) => [v, menu.shifts[i]] as const)) : null;
@@ -601,8 +421,6 @@ export class TextureSamplerPrefs {
       : this.envShifts !== null && next.size === this.envShifts.size && [...next].every(([k, v]) => this.envShifts!.get(k) === v);
     if (same) return false;
     this.envShifts = next;
-    for (const tex of this.registry.keys()) this.applyTo(tex);
-    this.notifyChanged();
     return true;
   }
 
@@ -613,8 +431,7 @@ export class TextureSamplerPrefs {
 
   /**
    * Adopt (partial) preference values; invalid values fall back to the
-   * retail defaults. Returns true when anything changed (and every
-   * registered texture was re-applied).
+   * retail defaults. Returns true when anything changed.
    */
   set(prefs: Partial<Record<keyof TexturePrefValues, unknown>>): boolean {
     const next: TexturePrefValues = {
@@ -633,223 +450,8 @@ export class TextureSamplerPrefs {
     this.filtering = next.textureFiltering;
     this.landscapeDetail = next.landscapeTextureDetail;
     this.environmentDetail = next.environmentTextureDetail;
-    this.bias.value = this.fixed ? 0 : mipLodBiasFor(this.filtering);
-    const retargeted = new Map<THREE.TextureSource<unknown>, THREE.TextureSource<unknown>>();
-    for (const tex of this.registry.keys()) this.applyTo(tex, retargeted);
-    this.notifyChanged();
+    this.bias = this.fixed ? 0 : mipLodBiasFor(this.filtering);
     return true;
-  }
-
-  /**
-   * Register a world DataTexture. `fullRes` is the source image at the
-   * portal level (defaults to the texture's current image); it is kept
-   * aside — not in userData, which `Texture.clone()` JSON-copies — so a
-   * lower detail level can be undone. Applies the current prefs at once.
-   */
-  register(tex: THREE.DataTexture, kind: TextureKind, fullRes?: RgbaImage, opts: RegisterOptions = {}): THREE.DataTexture {
-    const image = tex.image as unknown as RgbaImage;
-    const prev = this.registry.get(tex);
-    const src = fullRes ?? prev?.fullRes ?? { data: image.data, width: image.width, height: image.height };
-    const hiRes = opts.hiRes ?? prev?.hiRes;
-    const landscape = opts.landscape ?? prev?.landscape;
-    if (opts.builtFromHiRes) {
-      // Constructed straight from the highres level (Very High was already
-      // active): its current image is that level at shift 0.
-      this.registry.set(tex, {
-        kind, fullRes: src, state: 0, hiRes, atHiRes: true, landscape,
-        hiResImage: opts.hiResImage ?? { data: image.data, width: image.width, height: image.height },
-      });
-    } else {
-      // State unknown: applyTo re-images only when the current dimensions
-      // differ from the level's target, so a texture handed over at its
-      // full-resolution image, a re-registration, or a clone sharing an
-      // already-scaled Source keeps its image when it already fits.
-      const atFull = image.width === src.width && image.height === src.height;
-      this.registry.set(tex, {
-        kind, fullRes: src, state: -1, landscape,
-        hiRes, hiResImage: prev?.hiResImage, atHiRes: atFull ? false : (prev?.atHiRes ?? false),
-      });
-    }
-    this.applyTo(tex);
-    return tex;
-  }
-
-  unregister(tex: THREE.Texture): void {
-    this.registry.delete(tex);
-    this.hiResPending.delete(tex);
-  }
-
-  /** Textures still waiting for a streamed highres level (probes / tests). */
-  get pendingHighResCount(): number { return this.hiResPending.size; }
-
-  /** Streamed files landed: re-apply the textures whose highres level missed. */
-  private retryPendingHighRes(): void {
-    const pending = [...this.hiResPending];
-    this.hiResPending.clear();
-    const retargeted = new Map<THREE.TextureSource<unknown>, THREE.TextureSource<unknown>>();
-    for (const tex of pending) this.applyTo(tex, retargeted);
-    // A landed highres level re-images the textures: byte copies of them (the terrain overlay texture arrays, OverlayArrayMerge.ts) are
-    // stale until told. Only landscape-kind textures have such copies; today only 'environment' textures draw a highres level
-    // (usesHighResLevel), so this fires for a landscape texture only if that rule ever widens. Telling on environment arrivals would
-    // regroup every overlay array for nothing.
-    if (pending.some((tex) => this.registry.get(tex)?.kind !== 'environment')) this.notifyChanged();
-    if (this.hiResPending.size === 0) {
-      this.unsubscribeArrival?.();
-      this.unsubscribeArrival = null;
-    }
-  }
-
-  isRegistered(tex: THREE.Texture): boolean {
-    return this.registry.has(tex);
-  }
-
-  kindOf(tex: THREE.Texture): TextureKind | null {
-    return this.registry.get(tex)?.kind ?? null;
-  }
-
-  fullResOf(tex: THREE.Texture): RgbaImage | null {
-    return this.registry.get(tex)?.fullRes ?? null;
-  }
-
-  /** Whether a registered texture currently draws its highres (level-0) image. */
-  isAtHighRes(tex: THREE.Texture): boolean {
-    return this.registry.get(tex)?.atHiRes ?? false;
-  }
-
-  /** Whether a registered texture carries a highres level source at all. */
-  hasHighResLevel(tex: THREE.Texture): boolean {
-    return this.registry.get(tex)?.hiRes !== undefined;
-  }
-
-  /**
-   * Diagnostics for probes/tests: per kind, how many textures are
-   * registered, the size histogram of their CURRENT images, the sampler
-   * state they carry, and (CORE.17.h.g.c.d) how many carry a highres level
-   * / draw it now.
-   */
-  census(): Record<TextureKind, { count: number; sizes: Record<string, number>; minFilters: number[]; magFilters: number[]; anisotropy: number[]; withHiRes: number; atHiRes: number }> {
-    const out = {
-      landscape: { count: 0, sizes: {} as Record<string, number>, minFilters: [] as number[], magFilters: [] as number[], anisotropy: [] as number[], withHiRes: 0, atHiRes: 0 },
-      landscapeAlpha: { count: 0, sizes: {} as Record<string, number>, minFilters: [] as number[], magFilters: [] as number[], anisotropy: [] as number[], withHiRes: 0, atHiRes: 0 },
-      environment: { count: 0, sizes: {} as Record<string, number>, minFilters: [] as number[], magFilters: [] as number[], anisotropy: [] as number[], withHiRes: 0, atHiRes: 0 },
-    };
-    for (const [tex, reg] of this.registry) {
-      const o = out[reg.kind];
-      const image = tex.image as unknown as RgbaImage;
-      const key = `${image.width}x${image.height}`;
-      o.count++;
-      o.sizes[key] = (o.sizes[key] ?? 0) + 1;
-      if (reg.hiRes) o.withHiRes++;
-      if (reg.atHiRes) o.atHiRes++;
-      if (!o.minFilters.includes(tex.minFilter)) o.minFilters.push(tex.minFilter);
-      if (!o.magFilters.includes(tex.magFilter)) o.magFilters.push(tex.magFilter);
-      if (!o.anisotropy.includes(tex.anisotropy)) o.anisotropy.push(tex.anisotropy);
-    }
-    return out;
-  }
-
-  /**
-   * Re-apply the current prefs to one registered texture.
-   *
-   * A changed detail level needs GPU storage of a different size, and
-   * three.js allocates storage (immutable `texStorage2D`) only when it
-   * creates a WebGLTexture — which it keys by (Source, sampler state) and
-   * deletes only once no Texture uses it. Mutating `tex.image` (= the
-   * shared `Source.data`) after `dispose()` is therefore not enough when a
-   * clone shares the Source (TerrainRenderer's tiled blend textures): the
-   * WebGLTexture survives with its old storage, `texSubImage2D` of the new
-   * image either writes a corner of it (smaller) or fails outright
-   * (larger), and the world stays at the old level — live on 2026-09-11 the
-   * landscape never left Very Low again. So the re-imaged texture gets a
-   * NEW Source; `retargeted` (one map per `set()` pass) lets every texture
-   * that shared the old Source adopt the same new one, so clones keep
-   * sharing a single WebGLTexture as before.
-   */
-  applyTo(tex: THREE.Texture, retargeted: Map<THREE.TextureSource<unknown>, THREE.TextureSource<unknown>> = new Map()): void {
-    const reg = this.registry.get(tex);
-    if (!reg) return;
-    let dirty = false;
-    const f = this.effectiveFilters();
-    if (tex.minFilter !== f.minFilter) { tex.minFilter = f.minFilter; dirty = true; }
-    if (tex.magFilter !== f.magFilter) { tex.magFilter = f.magFilter; dirty = true; }
-    if (tex.anisotropy !== f.anisotropy) { tex.anisotropy = f.anisotropy; dirty = true; }
-    // An era with no mip chain (1999's ImgTex_InitOther: one level) allocates none: three.js r186
-    // builds the chain whenever generateMipmaps is on, whatever the min filter. Under the prefs a
-    // texture keeps the mip setting its creator gave it.
-    if (this.fixed && tex.generateMipmaps) { tex.generateMipmaps = false; dirty = true; }
-    // CORE.17.h.g.c.d — DropUnwantedLevels: Very High + the HiFi DAT keeps
-    // the highres level (drawn at scale 0, ConstructTexture sizes the D3D
-    // texture at that level); any other choice, or no highres level for
-    // this texture, draws the portal level at the kind's shift.
-    let hiImage: RgbaImage | null = null;
-    if (reg.hiRes && this.usesHighResLevel(reg.kind)) {
-      if (reg.hiResImage === undefined) {
-        // A streamed highres level not resident yet (or decoded without its
-        // palette) is not "unavailable": draw the portal level for now and
-        // ask again when the files land.
-        const epoch = datMissEpoch();
-        const img = reg.hiRes();
-        if (noDatMissSince(epoch)) {
-          reg.hiResImage = img;
-        } else {
-          this.hiResPending.add(tex);
-          this.unsubscribeArrival ??= onDatMissResolved(() => this.retryPendingHighRes());
-        }
-      }
-      hiImage = reg.hiResImage ?? null;
-    }
-    const atHiRes = hiImage !== null;
-    const source = hiImage ?? reg.fullRes;
-    // The bound image's palette decides SetSurface's alpha-test ref (PALETTED_IMAGES).
-    tex.userData.acPaletted = isPalettedImage(source);
-    // Environment: CreateD3DTexture's `size >> shift`. Landscape kinds
-    // (CORE.17.h.g.c.a): the TexMerge window M — terrain images cropped to
-    // min(M, S), alpha maps point-subsampled to it; never filtered.
-    let state: number;
-    let targetW: number;
-    let targetH: number;
-    let build: () => RgbaImage;
-    if (reg.kind === 'environment') {
-      const shift = hiImage ? 0 : this.shiftFor(reg.kind);
-      state = shift;
-      targetW = shiftedTextureSize(source.width, shift);
-      targetH = shiftedTextureSize(source.height, shift);
-      build = () => scaleRGBAForShift(source, shift);
-    } else {
-      const m = landscapeMergedSize(this.landscapeDetail, reg.landscape?.baseTexSize);
-      state = m;
-      targetW = landscapeTerrainImageSize(m, source.width);
-      targetH = landscapeTerrainImageSize(m, source.height);
-      build = reg.kind === 'landscape'
-        ? () => cropRGBA(source, targetW, targetH)
-        : () => pointSubsampleRGBA(source, targetW, targetH);
-      if (reg.kind === 'landscape' && reg.landscape) {
-        const rx = reg.landscape.uvCells * landscapeRepeatsPerCell(m, source.width);
-        const ry = reg.landscape.uvCells * landscapeRepeatsPerCell(m, source.height);
-        if (tex.repeat.x !== rx || tex.repeat.y !== ry) tex.repeat.set(rx, ry);
-      }
-    }
-    if (state !== reg.state || atHiRes !== reg.atHiRes) {
-      const image = tex.image as unknown as RgbaImage;
-      // A level swap always re-images (the highres and portal images can
-      // share dimensions after a shift); a pure size change re-images only
-      // when the size moves.
-      if (atHiRes !== reg.atHiRes || image.width !== targetW || image.height !== targetH) {
-        const shared = retargeted.get(tex.source);
-        const next = shared ?? new THREE.TextureSource<unknown>(build());
-        if (!shared) retargeted.set(tex.source, next);
-        // Release this texture's hold on the old WebGLTexture (deleted once
-        // the last sharer lets go), then move to the new Source: an unseen
-        // Source makes three.js create + allocate a fresh WebGLTexture at
-        // the new size on the next upload.
-        tex.dispose();
-        tex.source = next;
-        dirty = true;
-      }
-      reg.state = state;
-      reg.atHiRes = atHiRes;
-    }
-    if (dirty) tex.needsUpdate = true;
   }
 }
 

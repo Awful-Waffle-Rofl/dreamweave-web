@@ -252,7 +252,7 @@ function fakeDb() {
 describe('TextureManager — LRU in Map insertion order', () => {
   it('RGBA cache: a hit refreshes recency; the least recently used entry is evicted', () => {
     const { db, reads } = fakeDb();
-    const tm = new TextureManager(db as never, 0, 3);
+    const tm = new TextureManager(db as never, 3);
     for (const id of [0x06000001, 0x06000002, 0x06000003]) tm.getDirectRGBA(id);
     tm.getDirectRGBA(0x06000001); // hit → most recent; order 2,3,1
     expect(reads.filter(r => r === 0x06000001)).toHaveLength(1);
@@ -267,7 +267,7 @@ describe('TextureManager — LRU in Map insertion order', () => {
 
   it('texture cache: evicts the LRU entry without disposing it (sweep() owns disposal); 0 = unlimited', () => {
     const { db } = fakeDb();
-    const tm = new TextureManager(db as never, 2, 0);
+    const tm = new TextureManager(db as never, 0);
     const disposed: number[] = [];
     const t1 = tm.getTexture(0x05000001)!; t1.addEventListener('dispose', () => disposed.push(1));
     const t2 = tm.getTexture(0x05000002)!; t2.addEventListener('dispose', () => disposed.push(2));
@@ -280,7 +280,7 @@ describe('TextureManager — LRU in Map insertion order', () => {
     expect(disposed).toEqual([2]);
 
     const { db: db2 } = fakeDb();
-    const unlimited = new TextureManager(db2 as never, 0, 0);
+    const unlimited = new TextureManager(db2 as never, 0);
     for (let i = 1; i <= 50; i++) unlimited.getTexture(0x05000000 + i);
     expect(unlimited.stats.textures).toBe(50);
     expect(unlimited.stats.rgbaEntries).toBe(50);

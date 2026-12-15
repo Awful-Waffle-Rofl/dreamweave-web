@@ -7,11 +7,22 @@
  */
 import { Sound } from '@ac/shared';
 import type { TextureSamplingRule } from '../models/TextureSamplerPrefs.js';
-import type { PointLightRule } from '../models/RetailLighting.js';
 import type { LightColourRule } from '@ac/world-geom/lightingMath.js';
 
 /** Which lights make the world pool: the end-of-retail rule or the 1999 client's (caps `ac1999LightCapsOf` in @ac/world-geom). */
 export type LightPoolRule = 'eor' | 'ac1999';
+
+/**
+ * How a point light falls off in the era's client (EraWorldRules.pointLight, BUG.ac1999-point-light-falloff).
+ *
+ * - `'d3d'` (end of retail and the classic eras, which run its exe): static DAT lights on env-cell vertices through `calc_point_light` @ 0059c8b0, every other point
+ *   light through the D3D hardware light (N·L / d inside falloff × 1.5).
+ * - `'software1999'` (AC1999): every point light, static or dynamic, on every lit vertex (env cells and the objects in them alike) through the one software function
+ *   @ 0x583330. The 1999 client never uses D3D lights for the world (its draws pass D3DDP_DONOTLIGHT; BUG.ac1999-grey-lighting), so there is no hardware term and no
+ *   falloff × 1.5 / × 1.3 range scale. The polygon lighter @ 0x583090 runs in mode 2 (.data 0x61c4f4 = 2): ambient (0x5831e0), then the static list (0x583140 -> 0x583430 ->
+ *   0x583330 per vertex) and the dynamic list (0x583190, the viewer light among them); 0x5834a0 then clamps the sum to [0, 1.0] (.data 0x61c520), with no per-light cap.
+ */
+export type PointLightRule = 'd3d' | 'software1999';
 
 /** The chargen "you have unspent credits" requesters (gmCharGenMainUI::DoFinish / the 1999 CG pages). */
 export interface ChargenCreditWarnings {
@@ -134,7 +145,7 @@ export interface EraWorldRules {
    */
   lightColour: LightColourRule;
   /**
-   * How a point light falls off (RetailLighting.pointLightRule, BUG.ac1999-point-light-falloff).
+   * How a point light falls off (BUG.ac1999-point-light-falloff).
    * End of retail: 'd3d', calc_point_light @ 0059c8b0 for static lights on env cells (range
    * falloff × 1.3, a (1 − d/range) window, 1/d² past a metre, capped at the colour) and the D3D
    * hardware light for the rest (N·L / d inside falloff × 1.5). 1999: 'software1999', one software

@@ -73,7 +73,7 @@ describe('MaterialFactory across a streamed-DAT miss', () => {
     const files = new Map<number, Uint8Array>([[0x08000001, surfaceBytes()], [0x05000001, surfaceTextureBytes()], [0x06000001, textureBytes()]]);
     const withheld = new Set([0x06000001]);
     const portal = streamedPortal(files, withheld);
-    const mf = new MaterialFactory(portal, new TextureManager(portal, 64, 64, null));
+    const mf = new MaterialFactory(portal, new TextureManager(portal, 64, null));
     const first = mf.getMaterial(0x08000001) as THREE.MeshLambertMaterial;
     expect(first.map ?? null).toBeNull();
     // Arrival.
@@ -87,7 +87,7 @@ describe('MaterialFactory across a streamed-DAT miss', () => {
   it('with whole DATs (no miss) the first material is cached as before', () => {
     const files = new Map<number, Uint8Array>([[0x08000001, surfaceBytes()], [0x05000001, surfaceTextureBytes()], [0x06000001, textureBytes()]]);
     const portal = streamedPortal(files, new Set());
-    const mf = new MaterialFactory(portal, new TextureManager(portal, 64, 64, null));
+    const mf = new MaterialFactory(portal, new TextureManager(portal, 64, null));
     expect(mf.getMaterial(0x08000001)).toBe(mf.getMaterial(0x08000001));
   });
 });

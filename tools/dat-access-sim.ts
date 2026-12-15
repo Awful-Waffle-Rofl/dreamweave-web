@@ -239,7 +239,7 @@ async function main(): Promise<void> {
   rec.setPhase('init');
   const dp = await import('@ac/dat-parser');
   const { TextureManager } = await import('../packages/renderer/src/models/TextureManager.js');
-  const textureManager = new TextureManager(portalDb, 2048, 4096, null);
+  const textureManager = new TextureManager(portalDb, 4096, null);
   let regionDesc: RegionDesc | null = null;
   tryRun('init tables', () => {
     dp.setMasterPropertyTypes(dp.parseMasterProperty(portalDb.getReader(0x39000001)));

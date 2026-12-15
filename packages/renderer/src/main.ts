@@ -76,7 +76,6 @@ import { gatherAmbientVertices, type AmbientBlockSource } from './terrain/terrai
 import { TerrainStreamer } from './terrain/TerrainStreamer.js';
 import { LandblockEvents } from '@ac/world-geom/records/landblockEvents.js';
 import { createSceneryModelGate } from './world/sceneryModelGate.js';
-import { collectLiveResources } from './models/ResourceSweep.js';
 import { Surface, SurfaceType } from '@ac/dat-parser/file-types/Surface.js';
 import { ChatPoseTable } from '@ac/dat-parser/file-types/ChatPoseTable.js';
 import { ContractTable } from '@ac/dat-parser/file-types/ContractTable.js';
@@ -571,7 +570,6 @@ import { accountEndCause, accountRefusalRoute, characterErrorRoute, disconnected
 import { characterRestoreRefusalText } from './session/CharacterRestore.js';
 import { CharacterError, runExpr } from '@ac/shared';
 import { setViewerLightLevel, writeViewerLight, viewerLightActive, viewerLightToAcgl2 } from './effects/ViewerLight.js';
-import { pointLightRule } from './models/RetailLighting.js';
 import { lightColourRule } from '@ac/world-geom/lightingMath.js';
 import type { MovementState, PlayerPosition } from './network/MovementSync.js';
 import { parsePlayerDescription } from './network/PlayerDescriptionParser.js';
@@ -1957,8 +1955,6 @@ async function main() {
     // 1999's texture-resolution shifts {0, 1, 2, 4} (EraWorldRules.textureDetailMenu); null elsewhere.
     textureSamplerPrefs.setEnvironmentShifts(eraWorld.textureDetailMenu);
     lightColourRule.value = eraWorld.lightColour;
-    // …and its point-light falloff (1999: one software light @ 0x583330, BUG.ac1999-point-light-falloff).
-    pointLightRule.value = eraWorld.pointLight;
     const persisted = GameUI.readPersistedOptionsSettings(pageOptionsEra());
     // webac#23 — the landscape detail texture pass, only in an era whose client had it (1999's
     // Performance panel "Detail Texture: Landscape", default off); set before any terrain material.
@@ -2544,8 +2540,8 @@ async function main() {
   // separate world portal. client_highres.dat is the end-of-retail portal's
   // HiFi companion, so only the end-of-retail portal's textures mount it.
   const sharedPortal = worldPortalDb === uiPortalDb;
-  const textureManager = new TextureManager(worldPortalDb, 2048, 4096, sharedPortal ? highResDb : null);
-  const uiTextureManager = sharedPortal ? textureManager : new TextureManager(uiPortalDb, 2048, 4096, highResDb);
+  const textureManager = new TextureManager(worldPortalDb, 4096, sharedPortal ? highResDb : null);
+  const uiTextureManager = sharedPortal ? textureManager : new TextureManager(uiPortalDb, 4096, highResDb);
   highResMounters.push((db) => uiTextureManager.setHighResDb(db));
   // CORE.17.h.g.c.b — Render.BuildingDetailTextures is applied before the
   // first detail material compiles; GameUI's toggle arrives through
@@ -2846,12 +2842,7 @@ async function main() {
   let lastResourceSweep = 0;
   const sweepUnusedResources = (): Record<string, number> => {
     const families = 0; // C3-sc: no world pool keeps families (the cell furniture pools retire theirs with their cell)
-    const live = collectLiveResources([sceneManager.scene]);
-    const out = {
-      families,
-      materials: materialFactory.sweep(live.materials),
-      textures: textureManager.sweep(live.textures),
-    };
+    const out = { families };
     console.log(`[AC] resource sweep: ${JSON.stringify(out)}`);
     return out;
   };
@@ -3310,7 +3301,6 @@ async function main() {
       console.log(`[AC] Texture prefs → filtering ${v.textureFiltering}, landscape detail ${v.landscapeTextureDetail}`
         + ` (merge ${textureSamplerPrefs.landscapeMergedSize()} px/cell), environment detail ${v.environmentTextureDetail}`
         + ` (shift ${textureSamplerPrefs.shiftFor('environment')}), mip bias ${textureSamplerPrefs.mipLodBias};`
-        + ` ${textureSamplerPrefs.registeredCount} textures re-applied`
         + (textureSamplerPrefs.usesHighResLevel('environment') ? '; highres level active' : ''));
     }
     // CORE.17.h.g.c.d — Very High asks for the HiFi DAT; once it lands the
@@ -23377,11 +23367,6 @@ async function main() {
     if ((!draw && !sceneManager.capturePending) || gameUI.worldHiddenByPortalSpace) { sceneManager.skipDraw(); }
     else {
       updateIndoorView(); // the indoor view's record and context for this frame, before the world draw
-      // webac#23 — the landscape detail UVs are taken relative to the camera's landblock.
-      if (detailTexturing.landscapeAvailable) {
-        const cp = sceneManager.cameraRecord.pos;
-        detailTexturing.setLandscapeOrigin(cp[0], cp[2]);
-      }
       renderWorldGated();
     }
     // C9: before the world is entered the page canvas is visibility:hidden (the splash and char-select hide it), so a login tunnel is drawn into nothing:

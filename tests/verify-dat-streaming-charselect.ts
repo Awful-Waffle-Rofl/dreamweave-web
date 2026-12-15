@@ -147,7 +147,7 @@ describe.skipIf(!HAVE_DATS)('character select over the streamed char-select set 
     const { UITextureLoader } = await import('../packages/renderer/src/ui/UITextureLoader.js');
     const { LayoutRenderer } = await import('../packages/renderer/src/ui/LayoutRenderer.js');
     const { GameUI } = await import('../packages/renderer/src/ui/GameUI.js');
-    const textureManager = new TextureManager(portalDb, 2048, 4096, null);
+    const textureManager = new TextureManager(portalDb, 4096, null);
     expect(missesOf(() => {
       new CursorManager(portalDb, textureManager).getCursorCSS('Default');
     })).toEqual([]);
