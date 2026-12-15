@@ -20,7 +20,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import * as THREE from 'three';
 import { parseMoveToStatePayload } from '@ac/network';
 import { GameActionType } from '@ac/network';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
@@ -88,7 +87,7 @@ function simulate(name: string, style: number, keyTimes: number[], endMs: number
     anim.setStance(style);
     for (let i = 0; i < 300; i++) mm.update(FRAME); // the stance change settles
   }
-  const cam = new CameraController(new THREE.PerspectiveCamera());
+  const cam = new CameraController();
   cam.runRate = runRate;
   cam.sequenceStep = (dt, st) => localSequenceStep({ motionManager: mm, update: (d, m) => mm.update(d, m) }, dt, st);
   // main.ts: the keyboard turn takes its rate from the motion table's omega.

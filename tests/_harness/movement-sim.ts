@@ -13,7 +13,6 @@
  * hand-written scenarios; verify-retail-movement-sweep.ts, the combination
  * sweep) — docs/movement-ab.md.
  */
-import * as THREE from 'three';
 import { MotionManager } from '../../packages/renderer/src/animation/MotionManager.js';
 import { CharacterAnimController } from '../../packages/renderer/src/animation/CharacterAnimController.js';
 import { MotionStance } from '../../packages/renderer/src/animation/MotionCommands.js';
@@ -124,7 +123,7 @@ export function simulateKeys(o: SimOptions): SimResult {
     anim.setStance(o.style);
     for (let i = 0; i < 300; i++) mm.update(FRAME); // the stance change settles
   }
-  const cam = new CameraController(new THREE.PerspectiveCamera());
+  const cam = new CameraController();
   cam.runRate = o.runRate;
   cam.sequenceStep = (dt, st) => localSequenceStep({ motionManager: mm, update: (d, m) => mm.update(d, m) }, dt, st);
   // main.ts: the keyboard turn takes its rate from the motion table's omega.

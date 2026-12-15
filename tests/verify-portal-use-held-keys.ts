@@ -18,7 +18,6 @@
  * sent while a Use was outstanding and the UseDone timing — what tells the 2026-11-04 shape apart next time.
  */
 import { describe, expect, it } from 'vitest';
-import * as THREE from 'three';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import { MovementSync, type MovementState, type PlayerPosition } from '../packages/renderer/src/network/MovementSync.js';
 import {
@@ -36,7 +35,7 @@ const stateOf = (c: CameraController): MovementState => ({
 
 /** The real interpreter and sync, wired as main.ts wires them (key events send at once; frames run update). */
 function client() {
-  const c = new CameraController(new THREE.PerspectiveCamera());
+  const c = new CameraController();
   let sent = 0;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const sync = new MovementSync({ sendMessage: () => {} } as any, () => 1);

@@ -20,7 +20,6 @@
  */
 import { beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { MotionManager } from '../packages/renderer/src/animation/MotionManager.js';
 import { CharacterAnimController } from '../packages/renderer/src/animation/CharacterAnimController.js';
@@ -45,7 +44,7 @@ describe.skipIf(!haveDat)('a held turn modifier survives Falling and is re-appli
     mm.setDefaultStance(1);
     const anim = new CharacterAnimController(mm);
     anim.runRate = 1.635;
-    const cam = new CameraController(new THREE.PerspectiveCamera());
+    const cam = new CameraController();
     cam.runRate = 1.635;
     const keys = new KeybindRegistry(DEFAULT_KEYBINDS);
     keys.setActiveInputMaps(activeInputMaps(CombatMode.NonCombat));

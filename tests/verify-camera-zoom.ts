@@ -7,12 +7,11 @@
  */
 import { describe, it, expect, beforeEach, afterEach, afterAll } from 'vitest';
 import { loadDomWindow, restoreDomGlobals } from './_harness/dom.js';
-import * as THREE from 'three';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 
 /** A controller whose frame-rate meter has seen 20 frames at `fps`. */
 function makeController(cfg?: ConstructorParameters<typeof CameraController>[1], fps = 60): CameraController {
-  const c = new CameraController(new THREE.PerspectiveCamera(), cfg);
+  const c = new CameraController(undefined, cfg);
   for (let i = 0; i < 20; i++) c.frameRate.push(1 / fps);
   return c;
 }
@@ -60,7 +59,7 @@ describe('CameraController zoom', () => {
   });
 
   it('with no frame time yet the step is refused (1 / 0 overshoots every limit)', () => {
-    const fresh = new CameraController(new THREE.PerspectiveCamera());
+    const fresh = new CameraController();
     fresh.zoomBy(-1);
     fresh.zoomBy(1);
     expect(fresh.cameraDistance).toBeCloseTo(HOME, 6);
