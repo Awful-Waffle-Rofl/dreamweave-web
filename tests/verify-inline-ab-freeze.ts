@@ -29,8 +29,8 @@ function fakePage(opts: { bDiffers?: boolean; hides?: boolean; leaks?: boolean; 
   const scene = new THREE.Scene();
   const mover = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial());
   mover.name = 'mover';
-  // Pixel 40 -> NDC (40.5 / 64) * 2 - 1 = 0.265625; at depth 10 with a 90 degree fov that is x = y = 2.65625.
-  mover.position.set(2.65625, 2.65625, -10);
+  // Pixel 40 -> NDC (40.5 / 64) * 2 - 1 = 0.265625; at depth 10 with a 90 degree fov that is y = 2.65625, and x = -2.65625 because the world camera's projection carries the CORE.18 mirror (x reflected).
+  mover.position.set(-2.65625, 2.65625, -10);
   const other = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial());
   other.name = 'other';
   other.position.set(-6, -6, -10);
