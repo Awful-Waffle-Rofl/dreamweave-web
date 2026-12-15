@@ -21,13 +21,14 @@
  *
  *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-live-views.ts --scenario eastham-square --label c1a1-views --runs-dir runs-acgl2
  *
- * Output: `<runs-dir>/<label>/views.json` and `views-*.png`. Exit 0 when every asserted stage passed, 4 when one failed, 3 when the page did not load or has no acgl2.
+ * Output: `<runs-dir>/<label>/views.json` and `views-*.png`. Exit 0 when every asserted stage passed, 4 when one failed, 3 when the page did not load, has no acgl2, or the wield setup failed (a `VIEWS_SETUP:` line says why).
  * Keys and zoom go through `__ac.cameraController` (the PerfPage seam has only `evaluate`; the controller's own listeners are on document.body and a DOM event sent to the window never reaches them). Never reads `location.search`.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { DEFAULT_RUNS_DIR, defaultDeps } from './perf-ablate.ts';
 import { gotoFailureText } from './lib/perf-scenario.ts';
+import { SetupError, ensureHeld } from './lib/views-setup.ts';
 import { CAPTURE_CONSOLE_JS, CAPTURE_LIT_JS, READ_JS } from './lib/acgl2-live-read.ts';
 
 /** Page task: the records of up to `max` other objects and the local player's, as plain numbers. */
@@ -221,9 +222,17 @@ export async function main(argv: string[]): Promise<number> {
         await page.waitForTimeout(5000);
       };
       if (wieldWcid !== '' && wieldName !== '') {
-        await chatLine(`@ci ${wieldWcid}`);
-        await page.waitForTimeout(3500);
-        await wieldNow();
+        // Self-sufficient setup: the item is found (or created) and held before p0, whatever an earlier run left on the character.
+        try {
+          const got = await ensureHeld(page, wieldWcid, wieldName);
+          wieldCalls.push(...got.wieldCalls);
+          log(`[views] setup: "${wieldName}" held (${got.how})`);
+        } catch (e) {
+          if (!(e instanceof SetupError)) throw e;
+          console.log(`VIEWS_${e.message}`);
+          log(`[views] ${e.message}`);
+          return 3;
+        }
       }
       if (spawnWielder !== '') { await chatLine(`@create ${spawnWielder}`); await page.waitForTimeout(6000); }
       const p0 = await partsRead();
