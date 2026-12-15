@@ -146,7 +146,7 @@ describe('FAITHFUL.374 — parseCreateObject captures objScale from the wire', (
   });
 });
 
-describe('FAITHFUL.374 — ServerObjectManager.createObject() applies objScale onto the object's record', () => {
+describe('FAITHFUL.374 — ServerObjectManager.createObject() applies objScale onto the object record', () => {
   function baseCreateObjectData(overrides: Partial<CreateObjectData> = {}): CreateObjectData {
     return {
       guid: 0x80007777,
