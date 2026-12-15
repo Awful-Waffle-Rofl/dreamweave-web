@@ -1,7 +1,6 @@
 /**
  * probe-object-model - live proof that the acgl2 object-model read the material tools use (tools/lib/server-object-records.ts: the feed handle, the band's read-only
- * `debugModel`, the library's `chainSlots`) answers on a real page. perf-material-census and probe-object-materials launch their own browser, which a sim job has no copy of, so
- * this runs the VERY page expression of perf-material-census (MATERIAL_CENSUS_JS) in the attached session:
+ * `debugModel`, the library's `chainSlots`) answers on a real page. It runs MATERIAL_CENSUS_JS in the attached session:
  *
  *   bash tools/acgl2-live-twin.sh npx tsx tools/probe-object-model.ts --scenario eastham-square
  *

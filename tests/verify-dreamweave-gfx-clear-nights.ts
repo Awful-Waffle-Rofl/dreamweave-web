@@ -4,8 +4,8 @@
  * `skyVeil` record (`cloudScale`, which acgl2's sky pass multiplies the cloud layers' opacity by; no material is touched), on plain three objects shaped
  * like SkyboxRenderer's sky group, plus the SkyboxRenderer and env wiring the hook reads.
  */
+import { TestGeometry, TestMaterial, TestNode, TestTexture } from './_harness/testNode.js';
 import { afterEach, describe, expect, it } from 'vitest';
-import * as THREE from 'three';
 import {
   CLEAR_NIGHTS_DEBUG_SWITCH, CLEAR_NIGHTS_HOOK_ID, NIGHT_COVER_SCALE, cloudOpacityScale, createClearNightsInstaller, nightCover, nightOf,
   type ClearNightsState, type NightCover,
@@ -233,7 +233,7 @@ describe('clear nights: what the hook reads is wired', () => {
         }],
       } as never);
       sky.initSkyObjects({
-        createMesh: () => new THREE.Group().add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshLambertMaterial({ map: new THREE.DataTexture(new Uint8Array(16), 2, 2) }))),
+        createMesh: () => new TestNode().add(new TestNode(new TestGeometry(), new TestMaterial({ map: new TestTexture(new Uint8Array(16), 2, 2) }))),
         skyLayer: () => [{ surfaceId: 0x08000001, mapped: true, additive: false }],
         getSurface: () => null,
       } as never);

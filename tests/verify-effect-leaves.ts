@@ -132,7 +132,7 @@ async function renderStack(store: DatStore) {
   const { SetupModelRenderer } = await import('../packages/renderer/src/models/SetupModelRenderer.js');
   const { DegradeLod } = await import('../packages/renderer/src/models/DegradeLod.js');
   const { resolveEmitterSprite } = await import('../packages/renderer/src/effects/EmitterSprite.js');
-  const textureManager = new TextureManager(portalDb, 2048, 4096, null);
+  const textureManager = new TextureManager(portalDb, 4096, null);
   const modelRenderer = new ModelRenderer(portalDb, new MaterialFactory(portalDb, textureManager));
   const setupModelRenderer = new SetupModelRenderer(portalDb, modelRenderer);
   setupModelRenderer.setDegradeLod(new DegradeLod(portalDb));
@@ -153,7 +153,7 @@ async function renderStack(store: DatStore) {
     return [...out].filter((id) => portalDb.hasFile(id));
   };
   const sprite = (emitterId: number) => resolveEmitterSprite(new ParticleEmitterInfo(new DatReader(portalDb.getFileData(emitterId)!)), portalDb, textureManager);
-  return { portalDb, setupModelRenderer, tableEmitters, sprite };
+  return { portalDb, setupModelRenderer, modelRenderer, tableEmitters, sprite };
 }
 
 /** Build every root Setup and every root table's emitters in one miss scope: what missed (hex ids). */
@@ -165,10 +165,8 @@ async function missesBuilding(store: DatStore, roots: readonly number[]): Promis
     let tris = 0;
     let blank = 0;
     for (const id of setups) {
-      r.setupModelRenderer.createSetupMesh(id)?.traverse((c) => {
-        const g = (c as { geometry?: { index?: { count: number } | null; attributes?: { position?: { count: number } } } }).geometry;
-        if (g) tris += (g.index ? g.index.count : g.attributes?.position?.count ?? 0) / 3;
-      });
+      // What acgl2 reads to draw a Setup: the Setup's parts' GfxObj geometry (the three mesh build retired).
+      for (const gid of r.setupModelRenderer.loadSetupModel(id)?.parts ?? []) tris += (r.modelRenderer.getGeometry(gid)?.indices.length ?? 0) / 3;
     }
     for (const e of emitters) { const sp = r.sprite(e); if (!sp?.map) blank++; }
     return { tris, blank };

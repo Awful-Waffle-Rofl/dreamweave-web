@@ -3,7 +3,6 @@
  * never import main.ts's closures. main.ts builds it once with createGfxWorldEnv; tests use NULL_ENV or
  * a plain object. Sealed-interior and sun state are read only through here.
  */
-import type * as THREE from 'three';
 import type { SetupModel } from '@ac/dat-parser/file-types/SetupModel.js';
 import type { FogExtension } from '../../effects/SkyboxRenderer.js';
 import { skyFog as sharedFog, type SkyFogRecord, type SkyLightsRecord } from '@ac/world-geom/records/skyLight.js';

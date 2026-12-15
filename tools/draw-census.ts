@@ -65,7 +65,7 @@ import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import {
   calibrationAgeGitArgs, calibrationAgeWarn, calibrationSince, CENSUS_FRAME_COUNTS, CENSUS_PRESETS, CALIBRATION_STALE_COMMITS, DAT_HEAD_BYTES, applyCalibrationAllow, calibrationNotes, calibrationPassesWithAllow, calibrationRowSpec, defaultCensusFrames, effectGaps, tierConfigRows, DRAW_CENSUS_SCHEMA, RATCHET_LDD, censusRows, checkExitCode, compareCalibrationHeading,
-  compareCensus, createVirtualClock, formatRatchet, headingSector, headingYaw, matrixWalkVisits, measureFrame, rowEstimate, rowTotals,
+  compareCensus, createVirtualClock, formatRatchet, headingSector, headingYaw, measureFrame, rowEstimate, rowTotals,
   type CalibrationAllow, type CalibrationRow, type CensusPreset, type CensusResult, type CensusRowSpec, type DatIdentity, type HeadingResult, type LiveRecording, type RowResult,
 } from './lib/draw-census-lib.js';
 // The acgl2 lib (and with it any acgl2 module) is imported only when --acgl2 runs, so the three.js census never depends on acgl2 code.
@@ -278,10 +278,10 @@ async function runRow(spec: CensusRowSpec, spot: { bx: number; by: number; x: nu
       const rec = recorded?.[k];
       const yaw = rec ? rec.yaw : headingYaw(k, headings);
       placeCamera(world, rec ? { kind: 'recorded', x: spot.x, z: spot.z, feetY, matrixWorld: rec.matrixWorld, projectionMatrix: rec.projectionMatrix } : { kind: 'rig', x: spot.x, z: spot.z, yaw }, feetY);
-      const fc = await measureFrame(world.renderer, step, frames);
+      const fc = await measureFrame(step, frames);
       if (capturePose) poses.push(capturePose(world, k, yaw));
       // Per heading: with server objects the walk changes with the heading (env-cell objects follow their cells).
-      out.push({ heading: rec ? rec.heading : k, yaw: Math.round(yaw * 1e6) / 1e6, sector: headingSector(yaw), ...fc, matrixWalk: matrixWalkVisits(world.sceneManager.scene) });
+      out.push({ heading: rec ? rec.heading : k, yaw: Math.round(yaw * 1e6) / 1e6, sector: headingSector(yaw), ...fc, matrixWalk: { visits: 0, recomposes: 0 } }); // the three scene walk is gone (C14z)
     }
     const gaps = effectGaps(spec.id, gfx.effects, gfx.info());
     const totals = rowTotals(out);

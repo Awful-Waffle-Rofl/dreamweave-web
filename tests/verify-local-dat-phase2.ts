@@ -698,9 +698,9 @@ describe.skipIf(!HAVE_DATS)('phase 2 over the real portal.dat', () => {
     const region = new RegionDesc(new DatReader(sd.portal.getFileData(0x13000000)!));
     const texMerge = region.terrainInfo.landSurfaces.texMerge!;
     const buildTerrain = (db: typeof sd.portal): void => {
-      const textureManager = new TextureManager(db, 2048, 4096, null);
+      const textureManager = new TextureManager(db, 4096, null);
       // The terrain's dat reads (acgl2 plans its terrain from these textures; C3-tr deleted the three.js builders that used to make them): ground, road and alpha maps.
-      for (const d of texMerge.terrainDesc) textureManager.getTexture(d.terrainTex.texGID, undefined, false, 'landscape');
+      for (const d of texMerge.terrainDesc) textureManager.getRGBA(d.terrainTex.texGID);
       for (const g of [...texMerge.roadMaps.map((m) => m.roadTexGID), ...texMerge.cornerTerrainMaps.map((m) => m.texGID), ...texMerge.sideTerrainMaps.map((m) => m.texGID)]) textureManager.getRGBA(g);
       detailTexturing.loadSurfaces(texMerge, textureManager);
     };
@@ -734,7 +734,7 @@ describe.skipIf(!HAVE_DATS)('phase 2 over the real portal.dat', () => {
       const { buildCharacterModel } = await import('./_harness/characterModelBuild.js');
       const { AppearanceManager } = await import('../packages/renderer/src/models/AppearanceManager.js');
       const { CharacterModelBuilder } = await import('../packages/renderer/src/models/CharacterModelBuilder.js');
-      const textureManager = new TextureManager(db, 2048, 4096, null);
+      const textureManager = new TextureManager(db, 4096, null);
       const materialFactory = new MaterialFactory(db, textureManager);
       const modelRenderer = new ModelRenderer(db, materialFactory);
       const setupModelRenderer = new SetupModelRenderer(db, modelRenderer);
@@ -742,7 +742,7 @@ describe.skipIf(!HAVE_DATS)('phase 2 over the real portal.dat', () => {
       const clothingRenderer = new ClothingTables(db);
       const builder = new CharacterModelBuilder(db, setupModelRenderer, clothingRenderer, new AppearanceManager(db));
       const appearance = { hairStyle: 0, hairColor: 0, eyesStrip: 0, eyeColor: 0, skinColor: 0, noseStyle: 0, mouthStyle: 0, headgearStyle: 0, headgearColor: 0, shirtStyle: 0, shirtColor: 0, pantsStyle: 0, pantsColor: 0, footwearStyle: 0, footwearColor: 0 };
-      for (const heritage of [1, 2, 3]) for (const gender of [1, 2]) buildCharacterModel(builder, setupModelRenderer, heritage, gender, appearance as never);
+      for (const heritage of [1, 2, 3]) for (const gender of [1, 2]) buildCharacterModel(builder, setupModelRenderer, heritage, gender, appearance as never, 0, { models: modelRenderer, materials: materialFactory, textures: textureManager });
     };
     const epoch = datMissEpoch();
     await buildFigures(sd.portal);

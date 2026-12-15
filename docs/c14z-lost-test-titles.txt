@@ -1,0 +1,1650 @@
+C14z (uninstall three.js): test titles that no longer exist, against origin/acgl2-materials.
+DELETED = the whole test file is gone; PORTED = the file stays and these titles were dropped.
+
+PORTED tests/verify-ac1999-implied-degrade.ts: dropped 1
+  - body and clothing parts draw their chain\'s level 0 (the detailed mesh) up close, as 1999 and end of retail do
+
+DELETED tests/verify-acgl2-billboard-dat.ts: 2 tests
+  - the dats put real billboard Setup parts in these blocks, (the modes found are printed)
+  - over a camera grid every sampled part matches the three.js pose within 1e-5 and picks the same level as DegradeLod
+
+DELETED tests/verify-acgl2-billboard.ts: 19 tests
+  - golden: a Billboard (mode 2) part with the viewer east of it faces +X (hand-derived), keeps position and scale
+  - golden: an AroundZ (mode 5) part spins about their own axis only
+  - parity with the three.js pose over a camera grid: modes 2, 4, 5 and 3, three heading sources, a rotated and a mirrored non-uniform part, within 1e-5
+  - decompose / compose round-trip a rotated, scaled, mirrored matrix to the f64 base (the restore path is exact up to rounding)
+  - a second identical cull makes zero setPose calls and leaves every row byte-identical; moving the camera rewrites them all, a still camera again none
+  - a level change, and a heading-source change at the same camera position, rewrite exactly the parts they affect
+  - acgl2 composes T * R_billboard * S as retail does; for a truly anisotropic scale that differs from DegradeLod holder composition (pinned), for a uniform scale they agree
+  - a frame that draws no landscape (a dungeon view) poses no outdoor billboard part; the first landscape frame after it poses them for that frame\'s camera
+  - an env-cell stab whose chain is a billboard level is never re-oriented: addCellPart, drawn by the cell walk with the landscape on, keeps its placed row and gets no setPose
+  - a dynamic-band row is never written by the billboard pass: setPose only ever sees static rows, and the band\'s own bytes are unchanged across frames that move the camera
+  - a part that is a billboard only at its far levels gets its own matrix back, exactly, when the level is plain again
+  - a part outside the view is left alone; it is posed the first frame it is back in view
+  - only billboard parts are touched: plain parts keep their rows and cost no row write
+  - the dirty rows coalesce with other per-frame row writes into contiguous upload runs (a gap makes a second run: the probe is live)
+  - a freed billboard part leaves the list; its reused part index is a plain part and is never re-oriented
+  - removing one of several billboard parts keeps the others tracked (swap-remove)
+  - an env-cell part (PART_CELL) is never tracked: the cell draw path keeps its own pose
+  - a billboard part is culled on a sphere around its origin that holds every orientation of its offset mesh
+  - the billboard pass allocates nothing per frame once warm, and the probe sees an allocation when one is added
+
+PORTED tests/verify-acgl2-frame-clear.ts: dropped 1
+  - fog off: a scene background of ${hex} clears to three's getRGB(SRGBColorSpace) of it
+
+PORTED tests/verify-acgl2-host-frame.ts: dropped 1
+  - the mirror moves from proj to view: proj is the plain perspective, view has eye-x negated, and proj * view is three\'s own clip transform
+
+PORTED tests/verify-acgl2-host-install.ts: dropped 1
+  - the frame is clear, begin, sky pass 0, opaque, sky pass 1, alpha, with ZERO three render calls and no plain() hand-back
+
+PORTED tests/verify-acgl2-object-state.ts: dropped 3
+  - linking a record to a second root (a rebuilt model) cuts the first one off
+  - a PartTranslucency ramp moves that slot, the others stay; a Transparent ramp moves them all and the live value
+  - a LuminousPart ramp files the luminosity of its part
+
+DELETED tests/verify-acgl2-pick.ts: 14 tests
+  - nearest wins, and its distance is three.js\'s own for the same quad; a ray beside every quad finds nothing
+  - nearest wins among FRONT-ONLY quads too (the front-only branch of the walk), from whichever side sees them
+  - nothing is found before a first frame has drawn the object
+  - a held item answers with the ITEM\'s handle, a hit on its holder with the holder\'s
+  - a part is tested on the mesh of the level it was DRAWN at: level 0 near, level 1 far, and level 0 again once the viewer is close
+  - an undrawn part (translucency 1) is skipped, so the object behind it is found; a faded part (0 < t < 1) is still found
+  - a part the last frame did not draw (outside the frustum) is not found, and is found again once a frame draws it
+  - a front-only triangle is hit from its front side only (three\'s FrontSide), a double-sided one from both
+  - retail rule 1: inside a part the FIRST polygon in list order that the ray hits answers, not the nearest (GfxObjUnderSelectionRay @ 0054c740)
+  - retail rule 2: a SidesType 1 or 2 polygon is hit from either side, a SidesType 0 polygon from its front only (CPolygon::polygon_hits_ray @ 005395e0)
+  - retail rule 3: a ray all but lying in a polygon\'s plane does not hit it: |dir . N| < 0.0002 with retail\'s 1 / sqrt(sx^2 + sy^2 + sz^2) long direction (Plane::compute_time_of_intersection @ 00538320, GfxObjUnderSelectionRay @ 0054c740)
+  - retail rule 3, a held item: the cut scales with the ITEM\'s own scale, not the scale-2 holder\'s (heldItemMatrixInto divides the chain scale out)
+  - retail rule 3, non-uniform scale (1, 2, 3): the cut is 0.0002 * sqrt(1 + 4 + 9), the Frobenius norm of the part matrix (retail\'s norm, applied to acgl2\'s model-space cosine; not identical to retail\'s rotated world direction)
+  - allocates nothing per pick once warm (hits and misses over 20 objects); the probe sees an allocation when one is added
+
+PORTED tests/verify-acgl2-record-emitter-frame.ts: dropped 2
+  - rebind (a rebuilt mesh) keeps the frame: the record does not change
+  - the flag reads (cell, land cell) still come from the owner root
+
+PORTED tests/verify-acgl2-server-objects.ts: dropped 6
+  - the object poses at its placement key: rest rows are entry x that placement\'s frames
+  - ObjScale is applied by the layer: every part matches a three.js group scaled by ObjScale, rest and animated; a bad scale is 1
+  - every holding location x holder transform x item scale x item placement x rest and animated holder equals three.js\'s matrixWorld of the attached copy, for every item part
+  - N1: a holder rescaled after create (setScale) poses itself and its held item exactly like a holder created at that scale, and like three.js; a dead handle and a bad scale
+  - the held item follows its holder: a holder part that moves, the holder walking and ObjScale all re-pose it, and each pose equals three.js
+  - a held item hangs on a holding location whose part has no geometry (no row, a frame from the pose or the placement)
+
+PORTED tests/verify-acgl2-sky-disc.ts: dropped 2
+  - the sun and both moons are in the record from the DAT data and in the sky group not at all
+  - a rebuild replaces the entries (epoch steps) and dispose empties the record
+
+PORTED tests/verify-acgl2-sky-dome-layers.ts: dropped 1
+  - the base and the dome are in the record with their flags and DAT parts, the cloud keeps its own, and none of them builds a three pivot
+
+DELETED tests/verify-bug-doorway-pvs-two-sided-sweep.ts: 1 tests
+  - (a) nothing retail shows is missing; (b) what retail would not draw stays within the rectangle bound
+
+DELETED tests/verify-bug-dungeon-login-black.ts: 15 tests
+  - a black frame: mean 0, every sample dark
+  - a lit frame: the Rec. 709 mean of the bytes, none dark
+  - a quarter of the frame lit: the dark share is 75 %
+  - no pixels: null
+  - draws the whole canvas into LUMA_SAMPLE_W × LUMA_SAMPLE_H and reads it
+  - a canvas with no size, no 2D context or a failing read: null, never a throw
+  - the reported shape: drawn at 6 s, left at 15 s - the event carries a black sample and the dungeon view
+  - later samples replace earlier ones (every LUMA_EVERY_MS), one in flight at a time
+  - a sample that could not be read, or one landing after the next login, is not reported
+  - a camera out of every cell reads 00000000; a throwing source sends nulls
+  - the bridge keeps the fields, drops malformed ones, and the body stays under the cap
+  - 608 sealed cells, all registered for collision
+  - from every cell\'s centre the body stays in a cell, the PVS draws, and lit front faces are in view
+  - a body far outside the dungeon (a stray snap) still leaves its cell (the 3 m rule, inverse)
+  - every sealed landblock\'s every cell centre, on its floor: in a cell or kept
+
+DELETED tests/verify-bug-env-cell-cell-array-leftovers.ts: 15 tests
+  - the two cells are registered, overlap, and no portal path joins them
+  - a body in its basement walks where the other basement\'s wall stands
+  - its floor is its own cell\'s, not the other basement\'s 8 cm above it
+  - stepping on from a neighbour, the body is found in the next cell of its own basement
+  - a body outdoors (no body cell) still meets every cell
+  - a body in 0x015D walks through where 0x01A2 (the other mound) stands
+  - the dangling cell is registered, and its walls no longer hold a body in the entry room
+  - the camera from the entry room passes through the dangling cell\'s geometry
+  - a body in bunker A\'s room walks north where bunker B\'s room wall stands
+  - coming down bunker B\'s stairs into the overlap, the body is in B\'s room, not A\'s
+  - a tree\'s CylSphere over the room does not block a body in it; the room\'s own static does
+  - a missile\'s sphere meets the land deep in the room no, at the hut\'s doorway yes (main.ts terrain sweep)
+  - interpolating out of the ramp, the body keeps the ramp\'s cell until it crosses the doorway
+  - interpolating into the ramp, the cell turns the ramp\'s only past the doorway; the server\'s height stays
+  - the indoor view sorts the object by that cell (ServerObjectManager.updateInteriorVisibility)
+
+DELETED tests/verify-bug-feet-sunk-cell-floor.ts: 3 tests
+  - the dungeon cell is sealed and the Holtburg cell SeenOutside (the fixtures mean what they say)
+  - a sealed cell draws its floor exactly where bodies stand (no sunk feet)
+  - a SeenOutside building cell draws its floor exactly where bodies stand too
+
+PORTED tests/verify-bug-remote-anim-sound-hooks.ts: dropped 1
+  - Drudge (wcid 7089: setup 0x020007DD, motion 0x09000008, sounds 0x20000007) - Walk1 hooks resolve to a wave in its own table
+
+PORTED tests/verify-bug-scenery-pop-in-order.ts: dropped 1
+  - per-object parts (DegradeLod.holderFor): a missed level is built when its files land
+
+PORTED tests/verify-bug-spellcast-effects.ts: dropped 4
+  - rotates the hook offset into the parent frame and starts particles there
+  - a non-parent-local particle stays where it was emitted; a parent-local one rides the parent
+  - BirthratePerMeter emits one particle per update once the parent moved more than `birthrate` metres (@ 00517420)
+  - a world-frame emitter whose parent left the scene stops
+
+DELETED tests/verify-bug-viewer-cell-rule.ts: 44 tests
+  - a sphere clear of the plane never collides
+  - a path that began outdoors collides whenever the sphere dips in
+  - a path that began in an env cell collides only on the step that crosses the plane
+  - an outdoor player\'s viewer begins outdoors
+  - from an env cell: the pivot\'s cell; out of every cell, a SeenOutside cell lets it outside, a sealed one keeps it
+  - returns the first radius step that reaches the land cells
+  - 0 when the pivot already reaches them; Infinity when the boom never does; the last step is the remainder
+  - deep in the cell the terrain overhead never clips the boom (pre-fix: the camera in the head)
+  - out through the outside portal, the step that crosses the terrain plane meets it
+  - a building shell inside the cell is no wall to the boom; the cell\'s own geometry is
+  - past the outside portal the shells count again
+  - a scenery cylinder inside the cell is skipped; a cell static\'s cylinder is not
+  - outdoors nothing changes: shells, cylinders and terrain all clip
+  - the viewer\'s cell is the camera\'s: in the cell, outdoors once out by the doorway (a sealed cell holds it)
+  - past the portal-less east wall (a wall pocket): still the room, not outdoors
+  - past the sides of the room (north / south walls) likewise
+  - out the west end (the outside portal): outdoors, wherever along the boom the camera ended
+  - the decision follows the path: a camera that is outdoors by the west portal is outdoors from every pivot inside
+  - a path that never was in a cell (pivot and camera both far outside) keeps the player\'s cell: retail\'s failed transition
+  - on whenever the player is in an env cell: the camera\'s cell is no input
+  - always on in a dungeon, off for no cell at all
+  - the frame\'s answer: the diagnostic override wins, else the player\'s cell and dungeon flag
+  - a seam gap between two cells is walked through: the next cell it enters holds the viewer
+  - left through an outside portal at the gap: outdoors at once, whatever lies past it
+  - the cell array of the LAST cell is asked, and a portal of the next cell it enters counts at its own end
+  - an unset pivot (NaN) or one far from the camera is no path: the player\'s cell, no walk
+  - the path cap is the real longest boom: the far zoom limit at the steepest elevation, plus a metre
+  - a boom at the far zoom limit and the steepest pitch is walked, not refused
+  - a path past the cap (a stale pivot) is refused with the camera lookup only
+  - the normal the first three vertices give really is flipped for the reflex-first polygon
+  - portalPlaneOnly takes the normal from every edge (Newell): the polygon\'s own winding, whichever corner comes first
+  - ${name}: a point over the polygon's area is its plane distance away; a point over the cut-out corner is not
+  - at the top of the stairs, the pivot just over the terrain, the camera stays behind the player both ways
+  - 2 m down the ramp (the pivot just over the town\'s ground) the camera stays behind the player up and down the ramp
+  - near the doorway a boom out through it still meets the pedestal\'s shell (land cells reached)
+  - the viewer is outdoors only when the boom passes an outside portal: never from a wall pocket
+  - before: the SeenOutside rule put the viewer outdoors for camera points in a wall (the sweep sees them)
+  - standing at the south wall of the side room (0x154), booming south into the wall: the viewer stays in the room
+  - ...and with no 0.5 m floor the viewer sphere stops the camera a radius off the wall, still in the room
+  - every outside portal of the block: a boom through it is outdoors, one that misses them all is not
+  - a boom that crosses an outside portal polygon and ends beyond it puts the viewer outdoors
+  - a cell id whose low word is below 0x100 is outdoors (sun only); an env cell is active; 0 is outdoors
+  - an outdoor cell leaves it off and an env cell (>= 0x0100) turns it on, with the pose at the player + 2 m
+  - a dungeon flag turns it on whatever the cell; the diagnostic override wins both ways; no player parks it on the viewer
+
+DELETED tests/verify-building-portal-faces.ts: 2 tests
+  - the textured test is DrawMesh\'s (type & 6)
+  - the 0xB2AA cells (only untextured pink 0x08000B79 / 0x08000B7A faces) draw no structure; a dungeon cell still does
+
+DELETED tests/verify-camera-corner-flicker.ts: 4 tests
+  - caps every request past the contact at wall − 0.3, including requests just short of the wall
+  - leaves a request clear of the sphere alone
+  - settles: easing out from last frame\'s clip converges instead of sawtoothing
+  - does the same for a cylinder obstacle
+
+DELETED tests/verify-camera-wall-clip-surface.ts: 19 tests
+  - a boom at a shallow angle to a shell wall keeps the eye a viewer radius off its plane (the ray left 0.3 * sin(angle))
+  - a boom that just misses a doorway jamb\'s edge stops a viewer radius short of the jamb\'s face (the ray was not stopped at all)
+  - a scenery cylinder 0.02 m outside the ray\'s padding (0.25) but inside the sphere\'s (0.3) stops the boom
+  - a land object with a physics BSP and no render mesh (a column) behind the player stops the boom a viewer radius short of its face
+  - the boom moving AWAY from a column the pivot touches is not stopped by it
+  - the 0.5 m minimum boom is gone: a render-mesh wall 0.4 m behind the pivot puts the eye where the ray puts it, not 0.1 m inside the wall
+  - a shell wall 0.33 m behind (the player\'s own standing distance) leaves the 0.05 m minimum boom, never less
+  - a sphere contact nearer than the minimum boom never lifts the boom past an earlier (terrain) clip
+  - terrain nearer than a column: the terrain\'s answer
+  - a column nearer than the terrain: the sphere\'s answer
+  - standing in the doorway outdoors, the boom trailing back into the building meets a cell static the ray never sees
+  - ...the same standing in the cell\'s doorway (the cell is the player\'s: landFrom 0, the portal plane within the radius)
+  - deep in the cell a land object (a landblock static) between the pivot and the portal is no wall, and the terrain overhead is none either
+  - a building\'s CylSphere (an unscoped land object) counts from landFrom too: not from deep in the cell, a wall from outdoors
+  - ...but a cell\'s own static counts from the pivot
+  - out through the outside portal the land objects count again, from the step that reaches the portal
+  - indoor starts give the same answer back to back on one instance, interleaved, and on a fresh instance (no scratch carries over)
+  - over a grid of outdoor pivots and 16 headings the sphere stage keeps every eye off the shells it can see
+  - indoor starts (the player in a building cell, landFrom > 0 through the portals) are pinned by a golden taken before the allocation trim
+
+DELETED tests/verify-camera-wall-clip.ts: 19 tests
+  - a static object with a physics BSP (a column) behind the player clips the boom a viewer radius short of its face, not of the wall behind it
+  - the ray alone clipped at the wall behind the column, which is how the camera ended inside it
+  - a boom beside the column (clear of it by the sphere) still reaches the wall\'s clip
+  - a request that stops short of everything is left alone
+  - a boom at a shallow angle to a wall keeps the eye a viewer radius off its plane (the ray left 0.3 * sin(angle))
+  - a pivot already against the geometry it moves away from is not clipped to nothing
+  - a ceiling 0.2 m over the pivot, which the rising boom moves into, blocks it at once - the wall behind it does not matter
+  - ...and the answer is continuous as the ceiling crosses 0.3 m from the pivot (no pop from the minimum to the whole boom)
+  - a wall 0.48 m behind (the body\'s radius) puts the viewer (0.48 - 0.3) m back, not at the old 0.5 m floor inside the wall\'s reach
+  - a wall 0.33 m behind leaves the 0.05 m minimum boom, never less
+  - a cylinder static the boom moves AWAY from does not stop it: the wall behind is met
+  - a Sphere static the boom moves away from does not stop it either
+  - a BSP face the sphere overlaps at the pivot but is leaving does not stop it either (a floor 0.2 m under a rising boom)
+  - A, B, C, ..., A, B, C on one instance, and in reverse, equal each boom on a fresh instance; the booms differ from one another
+  - the scratch sweep result is the one live result; the public sweepSphere copies it
+  - samples a real spread of standable pivots
+  - the dungeon clip leaves no eye outside the cells, nor within a near-plane corner of a drawn wall
+  - the cells\' static objects change the clip on the real geometry, and no eye ends inside a wall or a static
+  - the mesh ray alone left eyes outside the cells and inside the near-plane corner distance (the defect, on the real cells)
+
+PORTED tests/verify-cloud-dome-translucent-blend.ts: dropped 1
+  - SkyboxRenderer records the Cloudy cloud dome as a cloud layer whose one surface is the alpha-blended map (the draw is acgl2\'s, pinned in verify-acgl2-sky-pass)
+
+DELETED tests/verify-collision-parts-fallback.ts: 3 tests
+  - every movement and floor query gives the recorded answer
+  - positive controls: the queries meet walls (the move is deflected or stopped), floors, and miss them
+  - with no parts loaded the fallbacks pass the move through and find no floor
+
+DELETED tests/verify-core9b-sky-tracked-emitters.ts: 9 tests
+  - initSkyObjects marks every Setup slot anchor userData.skyTracked
+  - skyTracked anchor: a world-frame system on the sky object frame (local + landblock)
+  - untagged anchor keeps the world-position scene-root spawn (no parent)
+  - removeParticleSystem drops a system from the live list and disposes it
+  - a non-weather object takes the viewer landblock with origin (0, 0, 0)
+  - a weather object (props&0x4) takes the viewer origin, z −120 unless props&0x8
+  - particles sit at the viewer landblock origin + 250 m and keep their birth landblock
+  - carries its anchor\'s sky pass (acgl2 draws sky emitters in its own sky layers; three draws nothing)
+  - closing the window removes the endless system
+
+PORTED tests/verify-core9d-sky-render-model.ts: dropped 1
+  - sky object group follows the camera at a small fixed offset, never dead-center
+
+PORTED tests/verify-decomp-sky-environs-ticks.ts: dropped 1
+  - SceneManager owns no ambient light at all (no second, additive ambient)
+
+DELETED tests/verify-degrade-lod-viewport-scene.ts: 3 tests
+  - a part in another scene is held at level 0 when the world scene is named; a world part still degrades
+  - a part whose level-0 GfxObj missed falls back to its own base instead of drawing nothing
+  - a disposed degrade system no longer hears DAT arrivals
+
+DELETED tests/verify-draw-census-lib.ts: 41 tests
+  - an InstancedMesh with many instances is one draw
+  - a mesh with three geometry groups and three materials is three draws
+  - a double-sided transparent mesh is two draws (back faces, then front)
+  - a mesh outside the frustum is no draw
+  - one render is one pass keyed by its root and target
+  - an extra render to a target is its own pass
+  - averages over several measured frames, after one warm-up
+  - counts a pass that runs every 4th frame, at every phase, as its exact per-frame mean
+  - keeps classic at one measured frame and enhanced presets at four, and refuses a non-power-of-two count
+  - restores the renderer after measuring
+  - counts every node of visible top-level subtrees and only the root of hidden ones
+  - counts nodes with matrixAutoUpdate off as visits but not recomposes
+  - identical results are the same and pass
+  - label, timestamp and commit never count
+  - a rise in any bucket fails with exit 3
+  - a fall passes and is reported
+  - a renamed bucket is a fall of the old name and a rise of the new one, and fails
+  - a different row set or setup is a mismatch and fails
+  - a matrix-walk change is not compared (C13c: the world scene holds only the sky, so the number says nothing about the world)
+  - a change in one pass key alone (same total, same buckets) is a rise and a fall, and fails
+  - only ${field} differing is a setup mismatch and fails, with no leaf diffs
+  - replays the Config rows the live page recorded, not the tier row
+  - a named exception excuses exactly its heading and bucket, up to twice the granted difference
+  - an excepted pair that drifts past twice its granted difference still fails
+  - an excepted pair back in tolerance passes and says the exception can be dropped
+  - never excuses a heading total
+  - refuses an exception granted at an outsized gap, and the calibration fails
+  - refuses an exception whose live value the run no longer matches (a re-recorded run must re-justify it)
+  - notes a spot with no calibration, and each row a calibration did not validate
+  - refuses a recording that predates the Config rows
+  - passes inside tolerance and judges only buckets of 20 or more draws
+  - fails a total off by more than 5% and a bucket off by more than 10% and 5 draws
+  - a small bucket within 5 draws passes even past 10%
+  - excludes particles, scripts, markers and the player by name
+  - names a listed effect that left no evidence, and nothing for one that drew
+  - each preset at its tier draw distance, then classic at the ratchet LDD
+  - 12 headings land one per ratchet sector, heading 0 at yaw 0
+  - a wall-time budget loop ends and repeats exactly under the virtual clock
+  - counts commits after the record that touch the census/renderer paths, though the record\'s commit is not on HEAD
+  - prefers calibratedAt over recordedAt, normalises to ISO, and is null without a readable time
+  - warns past the stale threshold, when the count fails, and when the record has no time; silent otherwise
+
+PORTED tests/verify-dreamweave-anim-lod.ts: dropped 2
+  - root and part emitters on a copy start where the old tree puts them, at the frame the holder was drawn with
+  - follows the frame drawn: through a distance freeze (no pose step) the holder\'s root moves it, and a thaw onto a new frame moves it again
+
+DELETED tests/verify-dreamweave-cell-delayed-variant.ts: 2 tests
+  - two real render() calls run the hook once each (the indoor view is no longer drawn through three: the render counter and the memo hand-off to renderIndoorView are gone)
+  - with no world draw hook (before the acgl2 install, after its dispose) a frame draws nothing: three\'s render is never called, with or without a frame hook, and the hook draws once it is set
+
+DELETED tests/verify-dreamweave-gfx-pipeline.ts: 9 tests
+  - classic: no frame hook, no targets; the frame draws straight to the canvas
+  - attaches on low (the frame hook), detaches on classic; the hooks run around the world draw and nothing is rendered by the pipeline
+  - a shed to classic detaches the same way; uninstall stops following the controller
+  - render() hands the world draw to frameHook when set; with no world draw hook the draw is nothing (three never draws the world)
+  - frameShed reaches the dynamic-resolution controller: a slow fill-bound frame sheds instead of lowering the ratio
+  - no scene target, no pass, no composite, no render call; the world draw runs once and the hooks run around it
+  - a hook that throws in `before` stops the later hooks, the draw still runs, and every entered `after` runs
+  - F2: the real Enhanced feature set at High plus an acgl2 threeOff frame reaches no three render, compile or probe (the renderer records and throws), pipeline hooks included; the Veil build it starts goes straight to ready without compileAsync
+  - the real feature set registers the shadows, sun aim, horizon and haze hooks
+
+DELETED tests/verify-dreamweave-gfx-seam.ts: 30 tests
+  - before runs in registration order ahead of the world draw; after runs in reverse once the frame is done
+  - after A throws: B\'s after still runs, the renderer is restored, and A\'s error is rethrown
+  - before B throws: B is logged once, C\'s before and after never run, A and B unwind, and the world still draws once
+  - after runs, and the renderer is restored, when the draw throws
+  - the context carries the effects, the env and a frame counter
+  - the default features are shadows, the sun aim, the lamp glow gain, cloud detail, sky detail, the Veil, clear nights, the horizon ring and far haze, each called once with the runtime
+  - onEffects: nothing at Classic, the effects on attach and on change, NO_EFFECTS on detach
+  - onEffects: uninstall while attached fires NO_EFFECTS
+  - a throwing listener does not stop the others or the detach
+  - with no phase installed (features: []) the pipeline has no frame hook, and a High frame just runs the world draw
+  - NULL_ENV is empty
+  - NULL_ENV defaults for the far-haze accessors: draw distance 8, no fog host, fog on, not map view
+  - NULL_ENV and an env without the horizon sources have no land heights and no terrain centre
+  - createGfxWorldEnv passes the land heights through and reads the terrain centre live
+  - createGfxWorldEnv reads the draw distance, fog host, fog and map-view state live
+  - loadedDrawDistance: Infinity (no lag) in NULL_ENV and without a source; otherwise the source, read live
+  - worldFogActive: NULL_ENV and a sky without the field say true; otherwise the sky\'s value, read live
+  - fogHost passes restoreRetailFog through when the sky has it, and omits it when it does not
+  - createGfxWorldEnv without the far-haze sources falls back to the NULL_ENV defaults
+  - createGfxWorldEnv reads main\'s objects live, including the ones created late
+  - the env has no player root and no fallback sky colours (the player has no three node; nothing read the sky colours)
+  - base: every scene gets classic vs classic, fx:none and classic@end, all identical (the fx:raw and fx:direct scaffold rows went with the scaffold); waveb is the base table alone
+  - set returns true for a registered switch and false for an unknown one (never throws); info has no report until a phase registers one
+  - GfxDebugRegistry: bad or duplicate names throw; a throwing report reads as its error
+  - GFX_FEATURES is shadows, the sun aim, the lamp glow gain, cloud detail, sky detail, the Veil, clear nights, the horizon ring and far haze (the dropped Enhanced effects are gone)
+  - wavec is base + shadows + sky; both tables carry rows
+  - a chosen-only change emits, with the same effects in force and the new chosen set; a repeat emits nothing
+  - the fanout starts at NO_EFFECTS for both: Classic at install emits nothing, and the first attach carries both sets
+  - NULL_ENV: outdoors view, no blocks, radius 0
+  - createGfxWorldEnv forwards the indoor view and terrain live; absent sources read empty
+
+DELETED tests/verify-dreamweave-gfx-shadows.ts: 29 tests
+  - a frame with the gate open fits the near cascade into the record: valid, a 2048 map, the strength, the sun it was fitted for; endFrame spends it
+  - nothing is fitted without the takeover, with the effect off, sealed, at night, with no sun, or with a non-perspective camera
+  - the near volume is published before the safety net runs and the map after it; a throwing net is dropped and the frame still fits
+  - the gate is asked once per frame however many callers ask (the frame hook and the aim hook), and runs again on the next frame
+  - a camera that moves keeps the map\'s world extent and moves its centre in whole texels (the fit follows the camera the FrameInput reads)
+  - follows the disc: elevation and azimuth are the disc\'s, whatever retail says
+  - a shown disc below the horizon floors the elevation at min(retail, floor)
+  - the weight is 1 in the window and eases to 0 over its last SUN_AIM_END_RAMP
+  - finds the sun in the sky disc record by kind and measures it from the viewer, viewer height included
+  - t=${t}: shading and the shadow both point at the disc on High, and the light is retail again after the frame
+  - Low and Medium keep the retail direction exactly; leaving High restores it on the next frame
+  - retail, untouched, whenever the disc is not shown: hidden, Always Daylight, sealed, no disc
+  - the end of the arc window ramps back to retail instead of stepping when the disc hides
+  - the sunAim debug switch off is fully retail: direction, the fit and retail\'s fade band
+  - the shadow fade follows the disc: a disc at the floor casts nothing while retail stands at 20 deg
+  - a sun hovering on a quantization boundary keeps its key (hysteresis); a real move requantizes
+  - the shadow hook and the aim hook are registered in order, the aim right after shadows and before clouds; it needs the shadow host; the switch is registered
+  - install: the frame hook, the indoor-skip switch and the report are registered; info().shadows reports the gate, strength and fit
+  - through GfxPipeline.renderFrame: aimed while the world draws, retail after, also when the draw throws
+  - no landscape in an indoor frame: nothing is fitted and the frame is counted; with the landscape the same frame fits
+  - the switch decides: off fits with no landscape in view, the debug override beats the page switch both ways, and nothing is asked while it is off
+  - the debug switch is registered as gfxDebug.set(shadowIndoorSkip) and reports through info().shadows.indoorSkip
+  - the env is asked at most once per frame, and never when the gate is already off or the skip is off
+  - resume: the first frame back fits fresh from that frame\'s camera, so no map from before the skip is read (no flicker)
+  - indoorShadowSkip is on only for the switch AND no landscape, and does not ask the env while the switch is off
+  - createIndoorBackdropSource: the record\'s own backdrop test on this frame\'s camera arrays; null with no indoor view or no camera; a doorway ahead draws, one behind does not, no portal data always does
+  - createGfxWorldEnv.outdoorSurfacesInView is false only for a frame whose indoor view draws no backdrop; NULL_ENV and an env with no source are always true
+  - turning the camera from the doorway to the wall turns the fit off in the same frame, the pose driven through the record: no stale view
+  - noon differs, midnight and dungeon identical, the tree line differs at noon; wavec carries them
+
+DELETED tests/verify-dreamweave-perf-dungeon-cell-flood.ts: 47 tests
+  - facing the doorways draws the cells in line and not the unconnected one; facing away only the camera cell
+  - the player\'s own cell always draws, even when the camera\'s flood does not reach it (the boom ended behind a wall)
+  - a cell the PVS hid but the camera\'s flood reaches is drawn (the camera in a neighbouring cell)
+  - draws what the camera cell\'s flood reaches, not what the player\'s cell would: the camera in B facing +x draws B and C only
+  - leaves the PVS slots alone: switch off, no flood answer, an empty answer; not in a dungeon there is no answer at all
+  - stands down rather than draw nothing: the flood\'s cells are not streamed and the player\'s cell is not either
+  - a cell the PVS hid and the flood does not reach stays out
+  - lastReached follows the last settled frame (server objects use it for cells the PVS hid) and clears when none settled
+  - playerCellForFlood: the live dungeon cell while in a dungeon, 0 otherwise (a stale id exempts nothing)
+  - cellDrawnWithFlood: a PVS-hidden cell the last flood reached draws; undefined and drawn answers stay
+  - trackDungeonCell: a found different cell moves the player cell, the same cell and a failed lookup (0) keep it
+  - OncePerFrame computes once per tick for any number of consumers, and again after tick()
+  - a null answer is also taken once per frame (a failing flood is not retried by the second consumer)
+  - holds the last cell while the lookup misses, across a player cell change inside the landblock
+  - reset() forgets the hold: after a teleport inside the landblock a missed lookup answers 0, not the cell held from before; a hit after it still resolves
+  - the hold still ends by itself after HOLD_CAMERA_CELL_FRAMES misses
+  - UnreachedFlood answers when the page says the flood is enabled (the dungeon cells consume it) and not when it says no
+  - from every 6th cell\'s centre the flood reaches the camera cell, stays inside its PVS, and the rule draws it and cuts the PVS on average
+  - the owner of a stair that runs into the camera\'s room draws, though the flood from the camera cell (looking away) never reaches it
+  - control: without the spill, the same frame hides B
+  - statics that reach into the PLAYER\'s cell count too (the boom stands in a cell the flood does not tie to it), and one that reaches an unreached cell does not
+  - statics that reach into the PLAYER\'s cell draw when the camera\'s flood does not include that cell (the keep path), and lastReached follows
+  - lastReached never asks for a spill of a cell index below 0x100 (outdoor and land cells), and asks lazily: not when the flood already reached the cell
+  - a spill into a cell the PVS hid shows the owner
+  - a part that runs into the next room spills there; one inside its own room spills nowhere
+  - touching or grazing a seam is not an overlap: it needs more than OVERLAP_EPSILON of penetration on every axis
+  - the walk goes on only through cells a part overlaps: a long part reaches the second room, a short one does not
+  - answers null while the owner, a neighbour\'s box or a static\'s model is not loaded (never a partial answer to cache)
+  - worldBoxOfPart carries a part box through its scale, its placement frame and the object frame (a quarter turn about z swaps the extents)
+  - a cell\'s group, its server objects and its emitters draw together: B\'s statics spill into the camera\'s room A, so B draws whole; C and D hide whole
+  - control: with no spill the same frame hides B whole (group, object and emitter)
+  - control: with the objects and emitters left on the plain flood (the old wiring), B\'s group draws but its object and emitter do not
+  - the answer follows the view frame to frame (beginFrame): turning to the doorways reaches B and C by the flood, and the spill still adds nothing more
+  - statics that reach into the player\'s cell draw their objects too (the boom behind a wall)
+  - drawnCells: the flood\'s cells, the player\'s cell and the spilled cells; one reused Set; recomputed after beginFrame, not within a frame
+  - beginFrame after an abandoned frame (decide asked, settle never came): the next frame computes again and settle publishes the new answer
+  - CellFloodFrame.beginFrame starts both answers: an abandoned frame (a consumer asked, run never came) does not leak its flood or its drawn set into the next frame
+  - CellFloodFrame: unbound it hands the consumers the plain flood; the flood is computed once per frame however often it is asked
+  - settle publishes exactly the cells drawnCells handed out, whoever asked first
+  - every missing input hands the consumers the plain flood: switch off, not in a dungeon, no flood answer, an empty one
+  - never fewer cells than the plain flood, for any flood and any spill
+  - the stair\'s owner cell 0x01C9 reaches into the room 0x01C8 (and not the cells above it or the corridor): staticSpillCells
+  - the owner\'s pose on stage (0x01C8, y -71.2, heading north) resolves to 0x01C8 for the player and the stair is on screen
+  - the bug: along the descent there are poses with the stair in view, the camera NOT in its owner cell and the camera flood not reaching the owner (plain rule hides the stairs)
+  - the fix: in every pose where the stair is in view and the camera or the player stands in a cell it reaches into, its owner group draws
+  - objects and emitters follow the group: in every pose, the drawn-cell answer holds the stair\'s owner exactly when its group draws, and the plain flood misses it in the poses that hid the stairs
+  - a creature standing on the stair (cell 0x01C9) in front of a camera in 0x01C8 is drawn with the drawn-cell answer and was culled by the plain flood
+
+DELETED tests/verify-dreamweave-perf-particle-cull.ts: 24 tests
+  - a box straight ahead is inside, a box behind the camera is outside, one far to the side is outside
+  - the slack keeps a box just outside the frustum counted as inside, and not one further out
+  - a land cell is in view when any of its 24 m footprint overlaps the frustum, even if the parent origin is in the next cell
+  - the cell box reaches below and above the parent: a frustum that sees only ground 20 m under it, or air 40 m over it, still has the cell in view
+  - the cell box covers the tallest landblock of the DAT (retail clips over the block\'s own z range, decomp 005050a0): a camera on a 350 m slope looking level at the cell still has it
+  - a loaded block\'s own z range gives a tight box, an unknown one the loose 420 m fallback: a camera 400 m above a 14 m block, looking level, does not have the cell
+  - the parent\'s own height stays inside the cell box even outside its block\'s terrain range (a tower, a pit): the box only grows
+  - the mirrored world camera record gives the same answers as three\'s plain camera for boxes and cells in all directions
+  - an outdoor persistent emitter whose cell leaves the view freezes (no draw, no ageing) and resumes drawing when it returns
+  - an indoor (non-land-cell) emitter never freezes for the view, wherever it is
+  - without a frustum on the view (the owner has none) every emitter counts as in view
+  - switched off, an outdoor emitter behind the camera updates as before
+  - the distance half still wins and is reported as distance: far and in view freezes as before
+  - only a PERSISTENT emitter freezes for the view: a bounded one (total seconds or total particles) behind the camera keeps being created and shows when the camera turns
+  - a bounded emitter still freezes for DISTANCE (retail\'s distance half is unchanged)
+  - a hook offset does not move the emitter\'s cell: it is the PARENT\'s (set_parent: change_cell(this, parent->cell)), whichever side of the camera the hook point is on
+  - a tall block does not freeze the emitter: a parent at the foot of a 350 m hill, seen only by a camera level with the top, is in view
+  - the freeze uses the parent\'s own block z range: a loaded SHORT block freezes the emitter the loose box would have kept, a block still loading does not, a loaded tall one keeps it
+  - no burst and no time jump after a long freeze: 100 s out of view, then one update brings at most one new particle and the old ones are where they were
+  - a parent far to the side is out of view too, a parent whose cell straddles the frustum edge is not frozen
+  - a loaded block: its range is the min and max of its heights through the land height table, read once
+  - without a land height table the height is raw * 2
+  - a block that is still loading answers null, is not cached, and is asked again after PENDING_RETRY_FRAMES frames
+  - an absent block answers null for good, and a block outside the 256 x 256 landscape is never read
+
+DELETED tests/verify-dreamweave-perf-unreached-emitters.ts: 24 tests
+  - hides an env-cell emitter whose cell the flood does not reach, keeps a reached one
+  - hides a cell the PVS says is not drawn, with or without a flood answer
+  - never judges an unknown or outdoor owner cell, and never the player\'s own cell by the flood
+  - a cell the PVS drew but the flood misses is hidden; no flood answer and no PVS verdict is "draw"
+  - a cell the PVS hid that last frame\'s flood reached draws (cellDrawnWithFlood), as for the objects
+  - switch off: all three rooms\' emitters are handed to the renderer; on: the room behind the wall is not
+  - puts the node back after the draw: nothing outside it ever reads the emitter as hidden
+  - restores even when the render throws
+  - the same emitter is hidden facing away from its room\'s doorway and drawn again the frame the camera turns to it (one flood, the view changes)
+  - the player\'s own cell is never hidden by the flood (the boom behind a wall still draws the player\'s room)
+  - an emitter riding a part of its owner follows the owner\'s cell
+  - an emitter with no stamped cell (the player, a static) and an outdoor one are never hidden
+  - an emitter node somebody else already hid stays hidden after the draw
+  - ServerObjectManager stamps a missile with cell 0 for its emitters and leaves the object\'s own cell alone
+  - the bolt\'s emitter is drawn although its launch cell is unreached; a non-missile emitter in the same cell is hidden
+  - an owner stamped emitterCellId 0 is never judged whatever its objCellId says
+  - no flood answer (the camera cell lost for longer than its hold): the PVS rule still drops the emitters of cells the frame does not draw
+  - no flood answer and no PVS verdict draws everything, as before (the frustum alone)
+  - the switch off
+  - the surface indoor view up (it toggles top-level children itself)
+  - a gate with no emitters yet
+  - a throw while gating puts back what it hid
+  - particles age and respawn as before, so the emitter is in step the frame its cell is reached
+  - the same pose at eight headings: the gate drops the emitters of cells the flood does not reach, and keeps every reached one
+
+DELETED tests/verify-dreamweave-sky-follow.ts: 7 tests
+  - a Setup sky object\'s emitter frame follows the viewer too (its new particles are born around the viewer)
+  - the emitter frame source a Setup sky object\'s particles ride follows the viewer
+  - followViewerFrame leaves a weather frame alone and centres the rest
+  - a cloud layer or the star dome builds no three pivot or material: they are in the sky layer record (flagged cloud / dome, with their surfaces)
+  - the dome UVs fit a planar projection of 1/5000 per metre (the derived mapping, fitted by world-geom\'s fit)
+  - the evaluator\'s offset for the dome stays in [0, 1) far from the origin and composes scroll and parallax; a frozen clock leaves only the parallax
+  - the star dome gets no parallax (it is at infinity): the evaluator gives a non-scrolling object no offset even with a planar fit
+
+PORTED tests/verify-dreamweave-sky-veil.ts: dropped 1
+  - the sphere is THREE.SphereGeometry(1, 96, 48) vertex for vertex (golden values taken from three\'s own geometry)
+
+DELETED tests/verify-dungeon-collision-goldens.ts: 5 tests
+  - names the commit the goldens came from
+  - surface world: every pose answers as recorded
+  - dungeon world: every pose answers as recorded
+  - positive controls: the poses meet walls, lift steps, sweeps and floors, so the digests are not over empty answers
+  - ${key}: every pose answers as recorded
+
+PORTED tests/verify-environ-change.ts: dropped 1
+  - RedFog ends on the one fog object + backdrop at the retail colour / range; Clear restores the day fog
+
+DELETED tests/verify-first-minute-after-cover-programs.ts: 11 tests
+  - the key offsets match the installed three.js: lights, map, the two masks, the output colour space before the custom key
+  - transparent, vertex colours, skinning and instancing read apart; no fog flag without scene fog
+  - a named ShaderMaterial with defines; bounded labels of a closed character set; a missing or odd key still labels
+  - existing = in the world at the cover lift, new = added since, null = not created by a draw
+  - is bounded: past the cap the rest is one ? note with its count
+  - names the programs from the first world-drawn frame on, most first, with new vs existing content
+  - a minute that never drew, or a page without the source, sends them null; every other field is unchanged
+  - caps at twelve entries, the twelfth summing the rest as other
+  - a new world entry resets the kinds
+  - keeps a real event whole, drops malformed entries, nulls an oversize or non-array list, adds none for an older page
+  - the largest event, with twelve longest kinds, still fits the body limit
+
+DELETED tests/verify-fx-relog-leak.ts: 14 tests
+  - the old teardown (stopForAnchor on the model, then remove) left the wand\'s loop running on a copy nothing draws
+  - the teardown drops the held copies (scripts stopped while the record is theirs), then stops the player\'s anchor (its self record: no node is left to remove)
+  - relog after relog comes back to the same counts
+  - a replaced copy is stopped before its record is pooled; its sibling (the dart beside the atlatl) is left running
+  - telemetry: a copy on its holder\'s list is attached (detached 0) while its script runs; a copy dropped WITHOUT stopping its script is the leak shape (detached 1)
+  - a kill\'s Wielder = 0 drop (detach by guid) stops the weapon copy; the creature keeps its parts and its own script
+  - each unload / reload left one more looping anchor behind; now none (a node-less record is released with its static, SetOmega never reaches the player)
+  - a static that both animates and runs a DefaultScript is stopped once; one still loaded keeps looping
+  - an anchor that was never attached stops nothing
+  - degraded out with its parent gone: done on the next update (it froze forever before)
+  - SpellEffects drops it, so the frame loop stops updating it
+  - inverse: a live parent out of range still freezes (retail), and a gone parent in range plays its particles out
+  - fxEmitters / fxScripts / fxDetached ride the event and pass the bridge sanitizer; absent sources read null
+  - a real PhysicsScriptPlayer reports its live counts
+
+DELETED tests/verify-inline-ab-freeze.ts: 15 tests
+  - without it, a render that reads the clock or Math.random moves between A and the repeat
+  - with it, A and the repeat match, and the clocks and Math.random are the page\'s own again afterwards
+  - rendersBeforeGrab: each capture is preceded by that many renders under the same side, so a cadenced pass (the far shadow cascade, every 4th render) has run on it
+  - does not hide a real A/B difference
+  - reports the changed-pixel clusters, the pure-repeat control and the mesh drawn there
+  - stays silent on a clean heading
+  - names JS state B changed (A vs A\') while A twice in a row stays identical
+  - a clean B leaves no state diff
+  - shows each B-hidden mesh alone in the B state and reports the one that puts A\'s pixels back
+  - dumps both frames\' RGB and finds the last-writing draw in A (the wall, draw 3 of 4) and in B (the clear)
+  - hides every visible particle object by name, catches later emitters, and restores exactly what it hid
+  - matches only names the census already excludes as particles
+  - reports non-finite sort keys and where each last writer sits, after A and after B
+  - runs the body with stopped clocks and a replayable random stream, then restores them
+  - a render that throws while a hidden mesh is shown: the mesh is hidden again, then the page is put back to A
+
+DELETED tests/verify-material-audit.ts: 47 tests
+  - identity and bookkeeping do not matter: id, uuid, name, userData, version
+  - every state three reads is part of the key
+  - the program cache key and an own onBeforeCompile are part of the key
+  - texture keys: strict sees Texture objects, share sees Sources plus sampler state, loose sees Sources only
+  - the textures a material holds are listed once with their Source id
+  - uniform values three holds are in the key, scene-wide light and fog uniforms are not
+  - a texture held by a uniform (a patch\'s array texture) counts as a texture, shared by Source
+  - ShaderMaterial uniforms are compared by value, not by object
+  - names the renderer gives its roots map to their subsystem
+  - a BatchedMesh is the object batch whatever its parent, and an unnamed chain says what hangs under the scene
+  - records one row per renderBufferDirect call, the lists, group and render orders, object kinds and passes, and restores the renderer
+  - a mesh outside the frustum is not recorded; a pass over another scene is recorded apart and left out of the tables
+  - end to end through the page task: the same source string, a fake window, one JSON-able record
+  - a page with no renderer refuses with NO_RENDERER
+  - counts the duplicate group, its subsystems and the three collapse levels
+  - the re-sort model reproduces three\'s real order for the real ids, in every frame
+  - what the model predicts for sharing is what three draws once the materials ARE shared
+  - models program switches: three sorts by material id, so two programs created alternately switch on every draw until sorted by program
+  - names the code that makes a group\'s materials
+  - F1: equal keys are not enough, per-object copies are counted as owned and never as safely mergeable
+  - F1: a material with any draw in an owned subsystem is owned, even when it also draws as scenery
+  - F2: the state level is printed as a lower bound sharing cannot reach, and why
+  - F4: equal keys whose draws carry different geometry inputs are flagged, not safe
+  - F4: equal keys, equal geometry inputs and equal programs are safe; a recorded program difference alone flags the group
+  - F4: a record without geometry signatures still analyses, says so, and runs only the program check
+  - F6: a two-pass transparent DoubleSide material costs a refresh on each of its rows; forceSinglePass makes it one
+  - F7: each render() call is its own pass: two renders of one scene in a frame restart the material run
+  - F3: a frame that never comes rejects after the in-page timeout and leaves both renderer methods as they were
+  - F3: a capture that fails on any path restores renderBufferDirect and render
+  - F7: a throw in the recording bookkeeping never reaches the game draw; the capture then refuses with CAPTURE_FAILED and restores
+  - is robust to a frame with no world draw
+  - without re-sorting a refresh is every change of identity, the first draw included
+  - re-sorting an opaque list clusters equal identities inside one (groupOrder, renderOrder) block and never across blocks
+  - F5: identities sort by numeric material id, not by first appearance (the review counterexample)
+  - F5: a merged class sorts by its lowest member id
+  - F5: a BatchedMesh sorts as variant 0 (three knows only instanced and skinned): it does not group apart from plain meshes
+  - transparent lists keep their z order: sharing only removes refreshes between neighbours
+  - an object kind change under one identity is a program switch, so a refresh
+  - parseArgs reads the flags, rejects the rest, and defaults to a few frames
+  - utcStamp formats a UTC time without separators
+  - success: exit 0, one JSON file with the analysis and the raw record, close before closeOwnPages
+  - a page with no renderer exits 3 with no file and says how to fix it
+  - a record in which no world draw was seen exits 3 with no file
+  - a teleport that never lands, and a pin that does not hold, exit 3 with no file and still clean up in order
+  - any other page failure rejects, writes no file, and still closes the session then the pages
+  - a preflight skip (10) or error (2) yields that code, no file, and never opens a session
+  - an unknown scenario exits 64 before the lock is taken
+
+PORTED tests/verify-night-sky-lit-objects.ts: dropped 1
+  - the DisableMostWeatherEffects gate still hides it, and the renderer flags the day group as having weather (the clear nights keep retail cover) without building a mesh
+
+DELETED tests/verify-perf-ablate-refusal-drop.ts: 27 tests
+  - a vacuous row is dropped after its second cycle and refused with the reason the full run gives; the other row keeps its verdict
+  - a dead control (the game re-shows the meshes) is dropped after its first ablated slice, as a refusal that is NOT vacuous
+  - when every row is refused the run ends once the last of them is dropped, and the analysis still reports every row
+  - keys merged back into a swapped map (mergedKeys) drop the row after the cycle that shows them, with the full run\'s reason
+  - a revert that did not restore what the ablation touched (restore.mismatched) drops the row after that cycle, with the full run\'s reason
+  - a stub the game replaced mid-slice (replacedByGame) drops the row after that cycle
+  - these refusals outrank a vacuous base reading, exactly as in analyze: a row with both is dropped after cycle 1 as a NON-vacuous refusal
+  - a vacuous row waits for its second cycle: a 0 base reading seen only in the first cycle does not drop it after cycle 1, and does after cycle 2
+  - a base reading of 0 that first appears in the second cycle is caught after cycle 2 (the case a one-cycle rule would have called measurable and dropped nothing)
+  - a dead control is not held back: it is dropped after cycle 1
+  - analyze refuses a stops entry for a row that is not refused (only a refused row can be dropped)
+  - replays the run: the vacuous row is dropped after cycle 2 with the same outcome, the measured row is unchanged, and slices are saved
+  - skips, with a reason, a run whose stored result the current analysis does not reproduce, and a run recorded with the drop on
+  - outcomeOf compares refusals by class: the numbers in a reason are masked, vacuous is its own class
+  - main reads a runs directory, replays each run and prints the totals
+  - rows with a large effect, a small one or none run every cycle, with exactly the fixed schedule and the verdicts of the full run
+  - decideDrops on a measured row returns nothing at any cycle, however clear its effect already is
+  - --no-refusal-drop: runs exactly the fixed schedule and drops nothing, even where a row is vacuous
+  - a dropped row loses its ablation slice only: every cycle still has the full run\'s n+1 base slices, one slice per row still measured, and no ablation slice has a neighbour that is not a base slice
+  - rows dropped at different cycles (a schedule built by hand) keep every base slice and every cycle B A ... B, with no two ablation slices adjacent
+  - the ablation order rotates exactly as in the fixed schedule whoever has dropped out: each remaining row still takes each position once in any window of as many cycles as there are rows
+  - the schedule with no row dropped is buildSchedule\'s, slice for slice
+  - replayed over a stored run: the measured rows come out exactly as the full run (same floor, delta, CI, phases), the dropped row is refused as the full run refuses it, and only ablation slices are gone
+  - the refusal drop is on by default and --no-refusal-drop turns it off
+  - ablate.json lists which rows stopped, at which cycle and why, how many slices ran, and marks each stopped row
+  - with the refusal drop off the whole schedule runs and nothing is listed as stopped
+  - a session whose every row is vacuous still ends in exit 3, after two cycles instead of all of them
+
+DELETED tests/verify-perf-ablate.ts: 208 tests
+  - has the v1 entries, each with apply, revert and a control
+  - refuses an unknown name and says what the catalog holds
+  - ${a.name}: apply changes the scene fingerprint and revert restores it exactly
+  - a root that was already hidden goes back hidden
+  - objects.hidden leaves the local player visible; objects.anim leaves no own property after revert
+  - C1b-3f-5: a server object that draws from its ObjectRecord (no mesh node) makes the object rows throw instead of hiding nothing
+  - interiors.hidden hides the cell groups only while renderer.render runs, and the game keeps its own visible flags
+  - interiors.hidden gives a group the game already hid back as it was, and walks the scene once per JS task
+  - a frameHook that was set goes back as the same function
+  - ${a.name}: observed quantity is above 0 in base and passes its control once applied
+  - the draw observer agrees with an independent host-side count
+  - the call observer counts one real updateAnimations per frame
+  - judgeControl marks ONLY the base-0 refusal as vacuous (the other failures are faults, not data)
+  - a control with nothing to observe is vacuous and fails (zero draws everywhere would pass a naive check)
+  - dungeoncells.flood.off: adds work, flips the cell flood off and back to the override it found, and the control reads 0 off
+  - dungeoncells.flood.off: a page without acDebug.setDungeonCellFlood refuses at apply, naming the missing handle
+  - lod.fast.off: adds work, flips the grouped path off and back to the override it found, and the control reads 0 off
+  - lod.fast.off: a page without acDebug.setLodFast refuses at apply, naming the missing handle
+  - ${name}: adds work, flips the switch off and back to the override it found, and the control reads 0 off
+  - ${name}: a page without acDebug.${setter} refuses at apply, naming the missing handle
+  - particles.hidden: its apply info carries the emitter census of the base state (total, drawing, frozen, frozenView, rootHidden, and the instances and draws of acgl2)
+  - anim.lod.off: adds work, sets the lever to 0 and back to the override it found, records the census, and the control reads 0 off
+  - anim.lod.off: a page without acDebug.setAnimLod refuses at apply, naming the missing handle
+  - interiors.far: the rule is on by default, so the base arm opens with ?farinterior=0; the control (doorway gates open and not closed by the rule) drops once it is on, and apply, a second apply and revert keep the override record
+  - the fingerprint carries acDebug.unreachedEmitters as one scalar handle, so a run that left the emitter gate forced is caught
+  - interiors.far: the fingerprint carries the switch as one scalar handle, so an apply the revert did not undo fails the restore check
+  - interiors.far: a page with the rule already on (no ?farinterior=0) refuses at apply, and a spot where it closes no gate refuses too; both leave the override as found
+  - two rows that need different values of one page switch cannot share a base arm (a synthetic pair; the real rows use distinct keys)
+  - judgeControl: zero, dropBy, empty and non-finite inputs
+  - alternates base and ablation slices, each ablation once per cycle, and ends every cycle with a base
+  - includes base/base pairs (a cycle ends with the base the next cycle starts after)
+  - rotates the ablation order one place per cycle and numbers slices from 0
+  - refuses empty, duplicate and bad cycle counts
+  - runSchedule runs the schedule in order against the page and records every slice
+  - the recorder refuses a page without diagnostics
+  - attributes each ablation its modelled cost, with the floor, and keeps counts out of cost
+  - stats come from perf-stats: the row equals perf-stats run by hand on the same slices
+  - a cheap ablation under heavy noise is neutral, not a verdict of zero cost
+  - fewer than 6 slices per arm is flagged low power
+  - refuses a row whose control did not see the effect (the game re-shows the meshes), keeps the others, and carries no deltas
+  - refuses a row whose ablation had nothing to remove
+  - refuses a row whose revert left the scene changed
+  - refuses to analyse a slice that recorded no frames, and too few cycles
+  - flags a visible flip and a handle change, and in strict mode an added or removed node
+  - tolerant mode ignores nodes that came or went but still flags shared ones
+  - parses the documented flags and defaults
+  - refuses bad input with one clear line
+  - a preflight skip returns 10 and opens no session
+  - a preflight error returns 2 and opens no session (a skip reason wins over an error)
+  - the lock is held for the whole session: taken before the session opens, released only after it is closed
+  - the real withLiveLock holds its locks while the session runs and frees them after (temp lock paths)
+  - LOCK ORDER: perf-ablate never waits for the vitest lock while holding the live-stack lock - with the vitest lock held by a live process, the stack lock is free at every step of the wait, no session opens, and the run ends as a skip (10)
+  - the real runLive (perf-preflight) over temp locks: a skip returns 10 and an error 2, neither opens a session, and the lock is free after
+  - a scenario with a crowd: the cleanup runs on the open page after the run, before the page closes (and while the lock is held)
+  - a failed spawn step refuses the run (exit 3), logs why, and still runs the cleanup
+  - a non-local target (or --attach) for a crowd scenario refuses the run (exit 3) with nothing sent: no teleport, no spawn, no cleanup page to delete through
+  - a page whose own connection is not local (an attached browser) refuses the run at the goto, exit 3, and the cleanup still runs on that page
+  - a cleanup that throws is logged and never replaces the run\'s result
+  - a crowd that stood still: exit 0, the verdict is in the result and the log says so; the crowd is read exactly twice (start after the settle, end after the last slice)
+  - a STANDING density crowd with a tolerated shortfall (97 of 100): exit 0, the log names the empty spots, and ablate.json carries found/planned/emptySpots; 4 missing refuses
+  - a crowd member that walked 3 m during the run makes the run UNTRUSTED: exit 3 (EXIT_REFUSED), the result still carries the rows and names the member
+  - a crowd member that died (gone at the end) makes the run untrusted as well
+  - a scenario with no crowd (the snapshot answers null) has no gate: crowd is null and the exit is 0; a run with no snapshot dep at all behaves the same
+  - the summary prints the crowd verdict line
+  - a fight in every slice: a pack that MOVED 20 m (the standing gate would refuse it) passes with exit 0, and the verdict, the opt-out and the standing reading are all in ablate.json and the summary
+  - the SAME moving reads with population.combat absent still refuse (exit 3): the default of every existing scenario is unchanged
+  - VACUOUS FIGHT: a pack that never came into range (nearest 30 m in every slice) refuses the run, exit 3, and says the pack is not fighting
+  - VACUOUS CHAT: creatures in range but no combat line appended in any base slice refuses the run
+  - a slice with no probe answer (the crowd read returned null) is a failure of the run, never a pass
+  - only the stationarity refusal is relaxed: a failing control, a pins drift or an all-vacuous run still refuse a combat scenario
+  - the combat run meters chat on every slice (so the gate has its numbers) and leaves the chat prototype as it found it
+  - SHORT CREW: 49 planned but 40 gone by the end of the run (the survivors fight, chat flows) refuses the run, naming the gone members; the fight numbers are kept
+  - a member lost mid-run that is back (or never counted) at the end is still caught by the slice that read it short
+  - CHAT is judged over the run, not per slice: the recorded density runs (a 4 s lull in a live fight, 3 of 24 base slices at worst) pass, an idle pack and a pack that stops fighting still refuse
+  - every recorded run passes (20 runs, 9 of which the per-slice rule refused for one silent base slice); the fixture itself is complete
+  - F1 boundary: 6 TRAILING silent base slices of 24 (25 percent, the tail of the run) refuse on the last-third median; 3 SCATTERED silent base slices pass
+  - the tail rule starts at 10 base slices: 9 base slices ending in two quiet ones pass (no tail reading), 10 ending in four refuse
+  - F1 contiguity: 4 silent base slices in a row mid-run pass, 5 in a row refuse (observed worst: 3)
+  - a pack that stops fighting at 1/4, 1/2 and 3/4 of the run, an idle pack and a trickle all refuse
+  - F2: an ABLATION arm that reads 0 lines throughout refuses (base healthy); chat.append.off at 0 passes by design; a scattered silent slice in an arm does not refuse
+  - the exempt arm name is the catalog\'s chat row, whose meter is chat-append (a rename must fail here, not silently un-exempt it)
+  - an EMPTY crowd at the start refuses (nothing to fight); a start count short of the expected crowd size by more than max(1, floor(3 percent)) refuses, and the owner\'s general ~2 percent tolerance (2026-12-09, spawn crowds included) lets 1 missing of 7 pass
+  - ENGAGEMENT cannot hold before a fight: the standing layout reaches at most 2 creatures within 4 m, the gate wants 5 in every slice; 4 engaged refuses, 5 passes
+  - probeCombat and judgeCombat are pure: range is inclusive, the nearest member is reported, an empty or missing crowd has 0 engaged
+  - F2: when openSession throws part-way, the page it opened is closed before the lock is released
+  - F3: a ${where} that rejects still closes the session and the pages, with the lock held, before it is released
+  - F3: a clean run closes the session and the pages before the lock is released too
+  - F1: ownPorts / preflightPorts read AC_BASE and the attach endpoint (argv or AC_ATTACH)
+  - F1: AC_BASE on 3215 plus attach on 9345, with ss listing both, does not skip
+  - F1: a port in DEFAULT_PORTS that is not the run\'s own still skips (10), opening no session
+  - the default deps run through the real runLive, not a refusal
+  - the preflight facts the run was cleared on are recorded in ablate.json
+  - --settle-population runs the gate after goto and before the first slice, and records the fingerprint
+  - --settle-population is off by default (no settle call), and a failed gate exits 3 before any slice
+  - --settle-population parses as a flag
+  - --gpu-flush-at-begin and --gpu-flush-after-shadow parse as flags and are off (keys absent) by default
+  - the flush flags reach the page recorder (context.flushAtBegin / flushAfterShadow), are written to ablate.json options and printed in the summary; off by default
+  - a real run on the fake page (no timestamp queries) prints the line exactly once in formatSummary, ahead of the rows
+  - an unknown scenario exits 64 without opening a session
+  - a teleport that never lands, or a pin that does not hold, exits 3 with no file
+  - a full run writes ablate.json with a row per ablation (deltaMs, ci95, floor, phases, control) and exits 0
+  - a refused row makes the run exit 3 but still writes the file with the evidence
+  - a row refused ONLY as vacuous (nothing to remove at this place) is data: exit 0, the row is in ablate.json as refused + vacuous, the summary says so, and the log names it
+  - R4-1: a session in which EVERY row is vacuous measured nothing: exit 3, the log says so, and ablate.json still records the rows as vacuous data
+  - R4-1: one measured row next to a vacuous one keeps the session at exit 0 (the vacuous row stays data)
+  - a vacuous row does not hide a REAL refusal: with a row refused for another reason the run still exits 3
+  - a vacuous row does not hide a failed pin or a moved crowd: those still exit 3
+  - a pin that no longer holds at the end exits 3, logs which pin moved and records it in ablate.json
+  - a run whose pins hold at the end records no end pin failures
+  - N3: a page that crashes on its 4th read exits 1 and leaves a parseable records.partial.json with the 3 slices recorded
+  - --attended parses as a flag and is off by default
+  - --attended sets the preflight idle minimum to 0 and keeps every other check; the run records attended and the summary says so
+  - --attended keeps every other preflight check: another bridge session, a running acclient.exe and a busy port still skip
+  - records the WebGL renderer string, canvas size and DPR in ablate.json and prints them in the summary
+  - re-reads the renderer after the teleport, pins and tier settle, stores both reads and warns when they differ
+  - a renderer that turns into a software one after the settle is refused too
+  - refuses a software renderer with exit 3 before the teleport, writing no file
+  - a masked renderer (no WEBGL_debug_renderer_info) is recorded as unknown and warned about, not refused
+  - isSoftwareRenderer: software names are refused, real GPU strings are not
+  - readRenderer reads UNMASKED_RENDERER_WEBGL through the page\'s renderer context and formats one line
+  - stores the base work ms per frame (perf-stats: the median of the base slices\' medians) in ablate.json and prints it
+  - never touches GameUI.container, which stands for document.body
+  - a missing GameUI is a loud failure, not a vacuous pass
+  - hides the pooled exteriors and the tagged fallback, never an EnvCell mesh, and cells keep drawing
+  - the control counts only the exteriors: cell draws do not make a failed hide look unfinished or a vacuous one look real
+  - objects.hidden: an object the game un-culled mid-slice stays visible after revert
+  - objects.hidden: an object the game culled mid-slice is not shown by the restore
+  - pooled meshes: only a mesh still hidden by the ablation is restored; one the game showed is left
+  - an unrelated node flipping mid-slice does not refuse the row, and shows in sceneDiff
+  - restoreCheck: a touched node that differs refuses, a game-owned one does not, a handle id change refuses
+  - a page that throws mid-slice is left clean: the ablation reverted, the recorder gone, partial records on the error
+  - render.null: a frameHook the game replaced mid-slice is left, and the row is refused
+  - a stub the game left alone is restored, with and without a hook (Classic leaves frameHook null)
+  - objects.anim.remote: the local player keeps animating, every remote entity stops, and revert restores all of it
+  - objects.anim describes what it stubs (all of updateAnimations, local player included)
+  - objects.anim.remote control: observes remote entity steps, above 0 in base and 0 once applied
+  - N1: a renamed updateProjectiles makes apply throw, and leaves nothing behind
+  - N1: an own-property updateProjectiles (already patched) is refused too
+  - N1: through the runner a renamed method fails the schedule with partial records, never a wrong row
+  - N1: the control observes the SUM of remote entity updates and prototype updateProjectiles calls: base above 0, applied 0
+  - N1: the observer refuses a world whose updateProjectiles is not a prototype method
+  - N1: a projectile update that still runs while applied fails the control
+  - N2: entries the real call adds to a swapped map are merged back and counted at revert
+  - N2: with no spawn the merged count is 0 (a clean run is not refused)
+  - N2: through the runner the row is refused and the reason says the maps were changed
+  - ${a.name}: apply/revert restores the fingerprint and the control passes without a gfx hook
+  - counts distinct base/base splits exactly
+  - the lean default of 8 rounds keeps floor support for 1 to 9 ablations (owner ruling 2026-12-04)
+  - the exact command line of the live ml-fight-replay run parses: its rows exist in the catalog, combine in one session and keep floor support at the default 8 slices
+  - refuses a plan whose floor would rest on fewer than 20 distinct splits, before and after the run
+  - the floor is built from distinct splits only (no repeated draws)
+  - NOTES state that the CI and floor are within one session only, and the README says so
+  - the exit codes are the perf-lab convention and come from perf-preflight
+  - bad arguments exit 64 through main
+  - the fake world runs the game\'s per-frame pass: a one-time `visible = false` is shown again before the next draw (the old objects.hidden)
+  - apply keeps every server mesh hidden through the per-frame pass (0 draws), the local player stays, culled ones stay culled, and revert restores the game\'s state
+  - an object that spawns while applied is hidden by the wrapper and comes back at revert; the control and the restore check hold
+  - through the runner and analysis the row is NOT refused and attributes the modelled cost (the live run refused it: ablated quantity reached 24)
+  - the harness charges the forced subtree matrix walk that showing a stale hidden top-level mesh triggers (HiddenSubtreeMatrixSkip.ts:70-81), one matrixPerNode per node
+  - the real applyVisibility is NOT called for a remote object while applied (it would show the mesh and force the stale subtree walk), and still is for the local player
+  - the row sheds the matrix walk and does not move it into the stream phase: render.matrix + stream is lower than base by the matrix cost of the visible server subtrees
+  - a game that replaces applyVisibility mid-slice makes revert leave its value alone and refuses the row (replacedByGame)
+  - a renamed applyVisibility makes apply throw rather than run a vacuous ablation, and the runner leaves nothing behind
+  - adds work and needs no page parameter
+  - the control reads 1 skipped frame per frame on, 0 off, and the sun pass draws only while the skip is off (the draws are the pass, not a flag)
+  - a switch that was already off goes back off (revert restores what apply found, not "on")
+  - apply and revert change the scene fingerprint (the switch is in it) and restore it; a second apply keeps the first record
+  - a pose the skip never fires at (outdoors, a dungeon, a doorway in view) reads 0 in base and the row is refused as vacuous
+  - a page without the report or the switch refuses at apply, naming the missing handle, and records nothing
+  - a Classic page (no gfx hook, so no pass and no skip) reads 0 in base: refused as vacuous, never a pass
+  - through analyze: not refused, the control base carries the 1 and the ablated arm 0
+  - the four rows are in the catalog, after the older ones (so a named slice of the catalog is unchanged), and remove work
+  - the control counts the manager\'s own transitionStats.runs per frame (host-side count agrees), reaches 0 once applied, and revert puts the same world object back
+  - a standing crowd runs no transition: the base reads 0 and the row is refused as VACUOUS, not passed
+  - a stub that does not take effect (the game keeps the world) fails the control, and a world the game replaces mid-slice makes revert refuse
+  - a page without transitionStats refuses at apply, naming the counter, and records nothing
+  - prices the transitions: the row\'s work delta is the modelled cost per frame, and it lands in the anim phase
+  - the control counts real appendLineToTab calls per second (host-side count agrees), reads 0 once the stub is on, and leaves the prototype as it found it
+  - the control watches long enough for a bursty fight: a place that appends one line every 40 frames reads above 0 (a 3-frame window would read 0 and refuse the row)
+  - a quiet place appends nothing: base 0, refused as VACUOUS
+  - CHAT COST IS INVISIBLE TO THE WORK METRIC: lines appended between frames move no frame phase, so work reads about 0, while the row\'s meter and frame-interval percentiles carry the cost
+  - the meter reports long-animation-frame and long-task totals when the page supports them, says so when it does not, and takes itself off the prototype either way
+  - an install over an installed meter refuses (a second wrapper would leave the prototype wrapped when the first is read)
+  - the control counts real CombatOverlayWiring.frame calls per frame (host-side count agrees), reaches 0 once applied, and revert removes the own property
+  - both overlay toggles off (the wiring is inactive and main.ts never calls frame): base 0, refused as VACUOUS
+  - a page without __ac.combatOverlay (the wiring is not built, or an older build) refuses at apply, naming the handle
+  - prices the overlay frame in the hud phase, not in a phase it does not run in
+  - hud.hidden does NOT remove the overlay frame (it is called outside updateHUD): under hud.hidden the control still reads 1
+  - the control counts real ParticleSystem.update calls per frame (one per live emitter), reaches 0 once applied, and revert removes the own property
+  - is the complement of particles.hidden: hiding the particle objects leaves every emitter updating, and the update stub leaves every particle object visible
+  - no live emitter: base 0, refused as VACUOUS; the control does not throw on an empty list
+  - prices the emitter updates in the fx phase (3 emitters at the modelled cost)
+  - the transition control watches a time window, not 3 frames: a pack that moves in a burst every 40 frames reads above 0 in base and 0 once applied
+  - the particle control watches a window too: no emitter live when it starts, one spawned 30 frames later and gone 10 frames after that, still reads above 0 in base and 0 once applied
+  - an ABLATED slice with no live emitter is a REFUSAL, not a 0 that reads as took-effect: the control answers null (no reading), judgeControl refuses it (not as vacuous), and a base slice with none still reads 0 (vacuous)
+  - NOT SEPARABLE (pinned): while particles.update.off is on, no emitter is reaped (isDone only turns true inside an emitter\'s own update), so the backlog grows; after revert the backlog resumes and ends; the describe says so
+  - the chat row\'s describe states the meter asymmetry (the wrapper cost sits in the base arm only)
+  - every row is refused as vacuous (not as a fault) on the standing crowd, and the run still analyses: the replay shows none of these costs, which is the reason for the rows
+  - the live command line of ml-fight-replay with the four new rows parses, combines in one session and keeps floor support at the default 8 slices
+  - prints the median, the mean, the total draws and how many frames the timer answered for
+  - prints nothing, never a 0, when no frame carried a GPU time (no extension, or the results never landed)
+  - the formatted summary of a real row carries the line, and the analysis stores the mean beside the median
+  - carries acgl2Ms {base, ablated} (mean of render.acgl2, base 0 while off), and the acgl2Draws / acgl2GlCalls medians, from the recorded frames
+  - is null (never 0) on a page without acgl2
+  - prints each part base -> ablated (mean), the medians, and how many frames carried stamps
+  - prints nothing, never a 0, when either arm has no split (no queryCounterEXT, a disjoint GPU, or results that never landed)
+  - the analysis stores the split per arm, null (unavailable) on the fake page, which has no timer
+  - says once, in the terminal summary, that the split is unavailable and why, from the recorder context; silent when it is available
+
+DELETED tests/verify-perf-browser-flag.ts: 53 tests
+  - pins the hashes origin/main computed (golden literals)
+  - an Edge identity passed as `browser` makes the same key as the bare `edge` field (the edge name never enters the hash)
+  - an independent re-derivation: the Edge hash input is the four-key JSON origin/main hashed, with no browser key
+  - a Firefox key differs from the Edge key, follows the Firefox version, ignores the Edge version, and needs a version
+  - browserFrom: the flag beats the environment beats edge; anything else is refused, never quietly Edge
+  - attachBidiFrom: flag, then env, a bare flag is the lab default, a non-ws URL is refused
+  - the lab port, profile-independent defaults agree across modules (9346)
+  - ownBidiPort: only a Firefox run owns a lab port: the attach endpoint\'s, else the lab default
+  - ownBidiPort: an endpoint on ANOTHER host owns no local port (a local listener on that number is somebody else\'s)
+  - the preflight\'s busy-port list: an Edge run never checks 9346; a Firefox run checks it unless it is its own attach endpoint
+  - perf-ablate: --browser / --attach-bidi parse; a bad value is a usage error
+  - perf-ab: --browser / --attach-bidi parse, and both go to the --screen child
+  - gl-call-census: --browser / --attach-bidi parse
+  - firefoxScenarioProblem names every scenario that asks for throttle > 1 and passes the rest
+  - reads the smallest distinct step of performance.now() over a spin, in microseconds: 20 us for the lab profile, 1000 us for the default Firefox clock
+  - the spin runs for the stated WALL time (150 ms by default), so a frozen performance.now() ends the check instead of hanging the page
+  - judgeTimerStep: at most 100 us passes; over it, a null step and a frozen clock refuse, with the sentence that names the lost pref
+  - measureTimerStep sends the spin through the page and rejects an unusable answer
+  - enters the world as the perf account with staff check, the viewport and the attach URL, and returns the identity and the measured step
+  - no attach given: the option is left out, so enterWorldFirefox uses AC_ATTACH_BIDI or the lab default
+  - the Firefox lane passes its short wait limits to enterWorldFirefox (import 60 s stall / 240 s cap, world 90 s), and AC_DW_IMPORT_TIMEOUT_MS still overrides the import cap
+  - a clock over 100 us (the lab profile lost its pref) closes the session FIRST and refuses with exit 3
+  - a frozen clock (no step at all) and a failing check both close the session; the failing check rethrows its own error
+  - FirefoxEnterError codes (3 no answer, 10 session held, 2 other) become BrowserSessionError with the same code; other errors pass through
+  - a scenario with throttle > 1 exits 64 BEFORE the lock, the preflight or any session (and the same scenario is fine for Edge)
+  - a Firefox session\'s identity and timer step land in ablate.json and the log; an Edge session\'s file has neither key
+  - a BrowserSessionError from the session (timer 3, held 10, silent 3) is that exit code, with the session cleanup still run
+  - CONSUMER PIN: defaultDeps with --browser firefox opens the lab Firefox through the Firefox opener, with the URL, viewport and attach endpoint it was given
+  - the REAL runLive over fake commands: a listener on 9346 is no skip for the Firefox run that owns it nor for an Edge run, and skips a Firefox run attached elsewhere (exit 10); the Firefox run records the other-firefox count
+  - the count is the fact `otherFirefoxProcesses`; the key is absent when the run did not ask
+  - other Firefox processes are never a skip reason, and a count that cannot be read is null, never an error and never a reason
+  - the count command skips the lab\'s own processes (parent not firefox, command line not naming the lab folder) and runs with the lab folder name from perf-firefox.ts
+  - a listener on 9346 skips only when the list carries it: the Edge default list does not, a Firefox run\'s list does
+  - PERF_HOST=alt: the firefox.exe count is not taken (it would count the main PC\'s browsers); the fact stays null and nothing is skipped or errored
+  - the census file carries the browser and the timer step when the session reports them, and nothing extra otherwise
+  - throttle > 1 exits 64 before the lock; a BrowserSessionError is its code with the pages closed
+  - CONSUMER PIN: defaultDeps with --browser firefox opens through the Firefox opener with the attach endpoint
+  - a profile request is answered "unavailable (firefox)" and carries the timer step in its context; no gpuMs key
+  - a throttled scenario without CDP stops the run with exit 64 before anything is installed; with CDP hooks (Edge) throttle is set for the window and restored
+  - parseMachineQuery: a FIREFOX= line is the Firefox version and never a GPU; an Edge-shaped answer parses exactly as before
+  - Edge: the key is the golden key (nothing about the browser flag reaches it) and the answer carries the edge identity
+  - Firefox: the version is the installed firefox.exe\'s, and NO BiDi session is opened to read it (a session before the lock could take the lab Firefox from a run in progress)
+  - Firefox never asks an Edge: --attach and AC_ATTACH are ignored, and the Edge version is not in the key
+  - firefoxMajor / sameFirefoxMajor compare the leading integer, whatever the rest of the format
+  - a lab Firefox of another major version than the key was built from stops the run with exit 3, after closing the session
+  - the same major passes the check (the run goes on to the scenarios: here to a missing build dir, which is NOT the version stop), and the session is closed once
+  - a log that throws still closes the session (the one BiDi session must not leak)
+  - laneRefusal: Firefox + throttle 4 is 64 with a line naming the scenario; Edge and an unthrottled Firefox scenario are null
+  - CONSUMER PIN: main() itself returns 64 for --browser firefox on a throttled scenario, before the machine query, any build or any lock
+  - resultFile: an Edge run\'s result.json has no `browser` key (origin/main\'s shape); a Firefox run\'s names the browser
+  - ${sig}: session.end is sent BEFORE exit(${code}), and neither the live-lock nor the account-lock handler re-raises the signal first
+  - ${sig} DURING THE LOGIN (the real enterWorldFirefox polling for the world): session.end before exit(${code})
+  - the session\'s close() removes the listeners (a later signal is not ours) and the refusal paths remove them too
+
+DELETED tests/verify-perf-degrade-hidden-roots.ts: 4 tests
+  - control: with every root visible it evaluates every part and picks the origin/main levels
+  - object-level distances are worked out once per object, not once per part
+  - the object pass marks the record, and an object whose cell is drawn again is drawn again
+  - a NoDraw physics state also hides: set_state clears the record\'s drawn and clearing it draws again
+
+DELETED tests/verify-perf-degrade-part-scale.ts: 3 tests
+  - matches decompose on random, mirrored and chained (sheared) matrices
+  - det = 0 gives 1, as decompose does
+  - picks the decompose path\'s levels for 200 scaled parts and never decomposes a non-billboard part
+
+DELETED tests/verify-perf-indoor-two-pass-cost.ts: 5 tests
+  - cell-local vertices through the Frame and the landblock offset, AC (x, y, z) -> three (x, z, y)
+  - the viewer\'s cells have outside portals, and they lie in the block; the eye stands in the viewer\'s cell
+  - facing the way out the backdrop draws; facing away it is skipped (the near plane stays in the viewer\'s cell)
+  - the reported view: against the hall\'s west wall, turned 135°, no outside portal is in view yet the wall is cut - the backdrop draws
+  - sweep: wherever the frame sees past the cells, the backdrop draws; it is still skipped in a good share of poses
+
+DELETED tests/verify-perf-ladder.ts: 54 tests
+  - judgeControl equals: only the ablated readings are judged, and a base of 0 is not vacuous
+  - runs the node apply before the page apply, settles for the longer of the two waits, and reverts the page side before the node side
+  - reverts the node hooks when the slice throws after they ran (settled throws), and when the node apply itself throws
+  - refuses a row whose condition did not take effect, and one whose revert reports a mismatch; a row that holds is measured
+  - a refusal-dropped row stops getting slices once its condition is known dead, and every base slice of the other rows still runs
+  - READ_STATE_JS reports the window, the pixel ratio, the drawing buffer, the visibility and the panels window
+  - PIN_RATIO_JS pins the buffer to the window ratio and UNPIN_RATIO_JS puts the saved ratio back; both refuse nothing silently under dynamic resolution
+  - the control observes the drawing-buffer code, plus the missing-panels marker only when the row wants the panels window
+  - headless: three rows canvas, canvas+dpr, canvas+dpr+panels; each applies its steps in order, reverts in reverse, and ends on the base state
+  - the runner reports a rung whose emulation did not take effect as refused, with the control reading in its reason
+  - a headed arm has no DPR step (the launch sets it) and sizes the window by the measured chrome, then restores the bounds
+  - panel keys on a window that shows one panel at a time: the second key REPLACES the first (an opening, not a closing), and the revert presses only while the window differs from base
+  - a key that only closes a panel the base had open is pressed back at once and counted as no opening
+  - a key that REPLACES a panel open at base is refused at the apply, with the key and the panel named (a key press cannot put it back)
+  - reverting in the runner\'s order (page task, then node hook) restores a headless target; the other order fails on the pinned renderer ratio
+  - the control shortfall reads once: what the control saw, then what the row needs
+  - a revert that leaves the browser changed THROWS (it is fatal to the launch, not a refused row), naming what is still different
+  - F1: a revert that does not take ends the run before any later base slice is measured; with a revert that does take, the same run completes
+  - F2: the revert and the apply wait for the page to follow the window (the buffer updates after the command returns), and give up after a deadline
+  - the headless canvas revert re-asserts the base size and never clears the override: live (Eastham, headless Edge) a clear + setViewportSize left 1256x708, the unemulated window
+  - the panels rung has one name in every arm, and a headed arm has no dpr step
+  - F7: panels already open at base stay open: the revert closes only what the rung\'s keys opened, and the base ids are recorded
+  - F7: a key that closes a panel open at base is pressed back at once, and a panels rung whose keys opened nothing is refused, never reported as panels
+  - parses a target and refuses anything else, with no default
+  - plans the balanced order A B C C B A A B C, and the shorter ones
+  - parses --arms, refusing unknown and repeated names
+  - asks for DSF 1 on arm B only when the machine can set one, and matches a running browser to the arm it is
+  - reads the refresh from blank-page intervals and refuses to invent one from too few
+  - reads the environment and drops unknown capability words
+  - refuses a launch the environment cannot do, with the reason the report prints
+  - writes a v1 request atomically, with n strictly increasing, and returns the reply
+  - continues numbering after what is already in the directory and keeps one request outstanding
+  - turns a refused reply, an errored reply, a timeout and a malformed reply into CtlErrors of the right kind
+  - F5: after a timeout no new request is written until the old one is answered (a late reply counts) or abandoned
+  - a launch is one session: arm base values are one per ok launch, and a refused launch contributes none
+  - compares arms with a CI at 3 launches, with the pooled within-arm spread as the floor; below 3 it reports medians and spread only
+  - compareAllArms covers the base and every rung present in both arms
+  - F3: the cross-launch floor is 3 pooled launch sds; a seeded A/A simulation keeps false "differs" at 3 launches per arm at or below 4%, and shows 1 sd does not
+  - F4: fps and slow % are not compared between arms whose refresh differs by more than 5%; the ms stats still are, and the arms table carries each refresh
+  - the panels rung compares across arms because it has the same name in each
+  - the report states refusals with reasons, and says plainly when there is no CI
+  - without browser control only the current launch runs; every other arm is refused with the unset-CTL reason, and a repeat of the current arm too
+  - with only the headless capability, headed arms are refused with the capability reason and no restart is requested for them
+  - records a refused reply and a timed-out reply as launch refusals with the manager\'s words, and carries on with the other launches
+  - runs every arm in the balanced order when the manager can do everything, and exits 0 only when nothing was refused
+  - a launch that throws is recorded as failed and the next launch still runs; a rung refusal inside an ok launch is listed
+  - a bad scenario name exits 64 before the lock; the run writes ladder.json and ladder.md
+  - the under-3-launches banner follows the launches that COMPLETED: one refused launch of three leaves an arm at 2, and the report says so
+  - records whether the manager wiped the profile (the reply\'s wiped field) in ladder.json and the report; absent is recorded as null
+  - F5: a hung manager costs ONE wait, not one per launch: after the timeout the other restart launches are refused at once and no further request is written
+  - after the blank page: wrong mode, wrong DPR, a hidden headed window, no refresh
+  - in the world: a software rasteriser, a hidden headed window; and a scenario pin that did not hold
+  - after the slices: a headed launch whose window was not visible at the end of any slice is refused; a headless one never is
+  - F6: a combat run\'s own probe and the ladder\'s visibility read coexist (neither replaces the other), in the options and in the slice record
+
+DELETED tests/verify-perf-portal-views.ts: 12 tests
+  - a skipped bound never has a sampled pixel inside the padded opening (random cameras, rectangles and triangles, spheres and boxes, in front of and behind the eye)
+  - the unpadded opening too: no sampled pixel of a skipped bound lies inside the opening itself (delta 0)
+  - the margin ring: a bound whose whole image lies within delta outside the opening is KEPT (flipping the margin sign skips it)
+  - past the margin the same bounds ARE skipped (the ring cases are not trivially kept): a sphere 3 margins outside every side
+  - a box stretched behind the eye is skipped when it lies outside the doorway (today\'s corner rectangle cannot bound it)
+  - a sphere around the eye is kept by every opening (it reaches every pixel)
+  - a set skips a bound only when it is outside EVERY opening: inside one is enough to keep; an empty set skips; an opening with no half-space never lets a bound go
+  - a triangle has three half-spaces, a rectangle four, and the triangle opening is tighter than its bounding rectangle
+  - a triangle with no part in front of the eye has no image (-1, nothing added); one crossing the eye plane is bounded without a cut
+  - a triangle seen exactly edge-on falls back to the bounding rectangle of its part in front: a bound over the line is kept, one off it by more than the margin is skipped
+  - margin and bound size are honoured: a sphere whose radius reaches into the opening is kept, a smaller one beside it is skipped
+  - the pools survive clear(): a second set of openings after a clear answers as a fresh view
+
+PORTED tests/verify-perf-scenario.ts: dropped 1
+  - R4-2: perf-scenario goto and draw-census-live log in through perfLoginUrl with their own cb, never a bare gameUrl (window.__ac needs debug=1 on a production-shaped build)
+
+DELETED tests/verify-perf-scene-census.ts: 4 tests
+  - counts an InstancedMesh under a moved cell group by where its instances are, not 0,0,0
+  - counts a mesh at the origin whose vertices are baked in world space (portal punch) by its geometry
+  - still counts genuinely far meshes as far, and hidden ancestors as not visible
+  - counts renderBufferDirect calls per frame by category and blend class, then restores the renderer
+
+DELETED tests/verify-perf-steps.ts: 74 tests
+  - tokenize groups quoted words and drops the quotes
+  - an inline step is tool, scenario, then the tool args
+  - a step file is an array or {steps}, and each step is validated
+  - the flags the runner owns are refused in a step, not silently overridden
+  - each step gets its own NN-id label, and two steps with one id are refused
+  - the CLI arguments: steps, budget from SIM_BUDGET_S, the reserve check, plan flags, a bad flag
+  - plan flags: distinct scenarios in first-use order, one --scene flag per place
+  - urlKey ignores the tool tag and the parameter order, never the rest
+  - the shipped step files parse with every tool\'s own parser
+  - each tool says what it spawns and which window it wants
+  - a bad step names its position and tool: an unknown ablation, a missing --on, an unknown shots flag, an unknown scenario, a repeated id
+  - no state: fresh
+  - the same scenario: reuse; the same scene with other pins: repin (no teleport)
+  - another scene: move, removing the old crowd only when one stands
+  - a combat scenario is never reused; a crowd the previous step did not spawn (or one this step does not want) forces a re-prep
+  - the account is reset between scenarios only when the old one left state the new one does not set again
+  - sceneKey ignores pins, name and notes but not the place or the crowd
+  - handleLeaks ignores the handles that change on their own; handleResetJs builds the setter call from the baseline, or null for an unknown handle
+  - three steps on one scenario: one login, one prep by the first tool, the later two re-apply the pins and run prepared
+  - a second scenario: the old crowd goes, the account is reset only when the old scenario left state, and there is still one login
+  - the time-of-day override is a re-pin of the same scene: pins applied for the new scenario, no second own-prep
+  - a step that needs another page URL logs in again (crowd removed first); another window size only resizes
+  - a tool that failed before its prep finished leaves no state: the next step prepares again, and its crowd is removed
+  - pins that do not hold on a reused scenario: the step is prepared again by its tool, not run on a drifted scene
+  - a crowd that is not where the prep left it: prepared again
+  - a switch a step left set is put back and verified by reading the handles again; the page is not reopened
+  - a switch that cannot be put back reopens the page: the step then starts from a login, with its own prep
+  - no leak: no reset, no reopen
+  - every step has its own directory under <out>/<label>, and steps.json lists the per-step exit codes
+  - a failing step does not stop the next one; the session is still closed and the first failing code is the run\'s
+  - --stop-on-fail: the later steps are recorded as skipped and never run
+  - a step that throws is an error with exit 1 and the run goes on
+  - a tool that fails before its prep finished: whatever it spawned is removed and the next step starts from a fresh prep
+  - a host failure inside a step is that step\'s error, the session is dropped and the next step logs in again
+  - a page that stopped answering ends the session; the next step logs in again
+  - a step whose estimate does not fit before the command deadline is not started; all-ok-but-skipped exits 5
+  - a stop request (SIGTERM) starts no further step
+  - a clean run restores once, after the last step, with every scenario named once
+  - a failing step (and a throwing one) still ends in exactly one restore, and the run\'s own code is kept
+  - a restore that never reaches 0 is exit 79 whatever the steps did
+  - only the unobserved positive control is retriable
+  - withProbeRetries: recovers on a later attempt, stops at the cap, never retries another reason, waits between attempts
+  - parseRetries: the standalone default is 0 (the old verdicts), a step defaults to 2, 0 to 10, anything else a usage error; retrySummary counts recovered and still-untrusted
+  - probe-indoor-shots: a heading whose positive control was blind is asked again and ends trusted (exit 0), the attempts are in pixel-shots.json
+  - probe-indoor-shots: still blind after the retries is untrusted (exit 3) with 1 + retries attempts; a repeat-control failure is not retried; retries 0 is the old behaviour
+  - probe-indoor-shots on a prepared scenario does not call goto; unprepared, it does once and hands the prep back
+  - perf-pixel-twin: a sample whose positive control was blind is sampled again; recovered it is trusted, the exit is 0 and the attempts are in the JSON
+  - perf-pixel-twin: still blind after the retries is untrusted (exit 3); retries 0 samples once
+  - each step receives its position, how its scenario was reached and whether the page was warm
+  - a pixel-twin step retries by default (1 + 2 attempts) and writes the marker; --retries in the step wins; the standalone parse defaults to 0
+  - an indoor-shots step retries by default and writes the marker; a standalone run (no marker) writes none
+  - a perf-ablate STEP (the adapter, not ablateOnSession directly) hands its marker to the tool
+  - perf-ablate writes the marker into ablate.json only when it ran as a step
+  - unprepared: the tool\'s own goto runs once and what it established is handed to onPrepared
+  - prepared: no goto and no onPrepared, the measurement still runs and writes its own directory
+  - another page URL (the session is closed and reopened): the realm scenario\'s account state is still undone before the next scenario
+  - a tool that failed before its prep finished: the next scenario still resets the account
+  - a dead page: the next scenario, on a new login, still resets the account
+  - a leaked switch that cannot be put back reopens the page: the account reset still comes
+  - the same scenario twice does not reset; the reset is done once, not on every later step
+  - a scenario that sets the same prep again needs no reset between the two
+  - the step is an error (exit 1) and not run, the rest are not run, and the run still ends cleanly for the restore
+  - a reset that throws is the same failure
+  - and perf-with-restore still restores exactly once afterwards
+  - a step with no estS is not started in the last margin (a default estimate stands in)
+  - after a step has finished, the longest finished step is the estimate for the next one without estS
+  - a failed step\'s time is kept out of the estimate for a step with no estS
+  - a quick finished step does not shrink the estimate below the default floor for a step with no estS
+  - the step in flight is on disk as `running` before it runs, so a killed run names where it died
+  - withRestore tells the command which scenarios it will restore, and a real child sees it
+  - a list that uses a crowd scenario the wrapper does not name is refused; a superset, no wrapper, a repeated scenario and a step that spawns nothing are fine
+  - a wrapper with no --crowd still runs a list that uses no crowd scenario (realm, indoor and plain scenarios are not crowds)
+  - SIGTERM sets the stop flag, dispose removes the listener, and a stop request starts no further step
+  - the account reset hands restoreSession the restore-only arguments, the scenario that left state, no home scenario, and answers its exit code
+
+PORTED tests/verify-perf-trace.ts: dropped 1
+  - every name is a method of a three.js class in the installed three (or a renderer closure seen in the real trace)
+
+DELETED tests/verify-phase11.ts: 21 tests
+  - creates the Scene and the world camera record
+  - scene has no light of its own
+  - camera has default position above ground
+  - renderer is null before initRenderer
+  - add/remove objects to scene
+  - resize updates camera aspect ratio
+  - fog is set when configured
+  - creates controller with camera
+  - WASD moves camera position
+  - strafing moves perpendicular to look direction
+  - mouse look changes yaw and pitch
+  - pitch is clamped to min/max
+  - setPosition updates camera position
+  - no movement when no keys pressed
+  - worldToBlock converts correctly
+  - blockToFileId and fileIdToBlock are inverse operations
+  - landblock mesh positions span 192m
+  - 5×5 grid loads 25 landblocks
+  - vite.config.ts exists
+  - renderer index.html exists
+  - renderer main.ts entry point exists
+
+DELETED tests/verify-phase12.ts: 22 tests
+  - converts 20 GfxObj to geometry with correct vertex/index counts
+  - no NaN in normal attributes for parsed GfxObj
+  - polygon indices within vertex range
+  - surface indices reference valid GfxObj surfaces
+  - loads 10 textures with valid width/height/data
+  - creates THREE.DataTexture with correct dimensions
+  - caches textures (same ID returns same object)
+  - getPaletteColors loads valid palette data
+  - clear() disposes textures and empties caches
+  - creates materials for valid surface IDs
+  - returns fallback material for invalid surface ID
+  - caches materials (same ID returns same object)
+  - creates transparent material for translucent surfaces
+  - loadGfxObj returns parsed GfxObj for valid IDs
+  - loadGfxObj returns null for invalid IDs
+  - createBufferGeometry returns valid Three.js geometry for drawable GfxObj
+  - createMesh returns Three.js Group with child meshes for drawable GfxObj
+  - createMesh returns null for invalid IDs
+  - placeModel sets position correctly
+  - getGeometry caches results
+  - model positions are finite numbers when placed
+  - model with rotation has valid quaternion
+
+DELETED tests/verify-phase14.ts: 30 tests
+  - should find interior cells in cell.dat
+  - should parse EnvCell data with valid position frames
+  - should have valid environment IDs (0x0D prefix)
+  - should have valid surface IDs (0x08 prefix)
+  - should load Environment files from portal.dat
+  - should have CellStruct with vertices and polygons
+  - should create Three.js geometry for dungeon cells
+  - should position cells at finite world coordinates
+  - should have geometry with no NaN in position attributes
+  - should have portal connections between interior cells
+  - should reference valid cell IDs in portal connections
+  - should find dungeon landblocks in cell.dat
+  - should assemble dungeon cells into anchor groups
+  - should have multiple cells in a dungeon group
+  - should have rotated cells with static objects in the DAT
+  - should compute correct world positions for static objects in rotated cells
+  - should parse LandblockInfo with building data
+  - should have valid position frames in buildings
+  - should have landblocks with both buildings and interior cells
+  - should exclude building exterior models from collision set (interior cells only)
+  - should filter portal opening polygons from cell geometry (stippling 0x04)
+  - should swap exterior/interior visibility based on player position
+  - should use raycaster for wall collision when no BSP cells loaded
+  - should find floor height from render meshes
+  - should find floor below player position
+  - should NOT find ceiling above player (raycast goes downward only)
+  - should return null when no floor is beneath player
+  - should undo parent rotation so world position equals landblock offset + stab origin
+  - should work correctly with 180-degree rotated cells
+  - should be identity (no displacement) for unrotated cells
+
+DELETED tests/verify-phase16.ts: 17 tests
+  - should find particle emitter files in portal.dat (0x32)
+  - should parse particle emitters with valid data
+  - should have valid velocity vectors (A, B, C)
+  - should parse 100% of particle emitters without errors
+  - should emit particles over time from real emitter data
+  - should move particles according to velocity
+  - should remove expired particles
+  - should produce instanced meshes (one draw per GfxObj surface)
+  - should create the sun and ambient lights
+  - should have different colors at noon vs midnight
+  - should vary colors across the full day cycle
+  - should sync fog color with skybox
+  - should change sun position with time of day
+  - should advance time with update(deltaTime)
+  - should have lower sun intensity at night
+  - has no procedural effect API - only DAT emitters
+  - runs a DAT emitter and removes it once it is done
+
+DELETED tests/verify-phase18.ts: 19 tests
+  - should create scene with camera and default lights
+  - should support CameraController for input processing
+  - should load terrain and build geometry without NaN
+  - should convert terrain to Three.js BufferGeometry
+  - should load GfxObj and build renderable geometry without NaN
+  - should convert GfxObj geometry to Three.js BufferGeometry
+  - should assemble SetupModel multi-part models
+  - should load animation and interpolate frames
+  - should resolve MotionTable → Animation chain
+  - should apply animation to skeleton system
+  - should create particle system from real emitter data
+  - should create skybox with time-of-day variations
+  - SpellEffects starts empty and invents no effects (BUG.invented-portal-burst-and-spell-effects)
+  - should initialize AudioManager with categories
+  - should load and decode wave files from portal.dat
+  - should manage MusicPlayer state
+  - should process multiple terrain landblocks + models in one scene
+  - should parse all DAT file types used during rendering without errors
+  - should keep bounded vertex/texture counts (no memory leak pattern)
+
+DELETED tests/verify-phase31.ts: 17 tests
+  - should parse Region from portal.dat with valid LandDefs
+  - should have LandHeightTable with 256 float entries
+  - should have TerrainDesc with terrain types
+  - should have TMTerrainDesc with ≥20 entries
+  - should have valid TerrainTex TexGID values that exist in portal.dat
+  - should parse GameTime data
+  - should produce different heights than byte * 2 when using LandHeightTable
+  - should extract cellTerrainTypes for each landblock cell
+  - should negate Y in AC→Three.js rotation conversion
+  - should handle identity quaternion correctly
+  - should clamp camera Y to terrain height via TerrainCollision
+  - should interpolate terrain heights between vertices
+  - should instantiate AudioManager with 4 categories
+  - should instantiate SoundPlayer and MusicPlayer
+  - should instantiate animation system components
+  - should instantiate SkyboxRenderer with day/night support
+  - should have no NaN in LandblockMesh positions when using LandHeightTable
+
+PORTED tests/verify-physics-script-player.ts: dropped 5
+  - toggles anchor.visible when the NoDraw hook fires
+  - Scale hook interpolates anchor.scale from current to end over time
+  - Ethereal hook sets userData.ethereal flag on anchor
+  - Ethereal hook with ethereal=0 sets flag to false
+  - SetOmega hook stashes axis on anchor.userData.omega
+
+DELETED tests/verify-polygon-sides-culling.ts: 2 tests
+  - geometry tags each triangle double-sided only for SidesType 1
+  - outdoor collision rays still hit both faces without writing DoubleSide into the shared materials
+
+DELETED tests/verify-portal-tunnel-cover.ts: 6 tests
+  - true while the tunnel covers the world: from the first teleport tick until teardown
+  - worldHiddenByPortalSpace is retail SmartBox::hidden: from the tunnel showing until its fade-out, which draws again under the cover
+  - updates the scene graph\'s world matrices (what render() would) and needs no renderer
+  - keeps long frames and frames that created programs, with the programs (shader name + key hash) and the cover state
+  - show + end back to back (startGame\'s own tunnel): covered and the world hidden before the teleport loop has run once
+  - a logoff\'s world fade-out still shows the world until the tunnel fades in
+
+DELETED tests/verify-rend-per-frame-allocations.ts: 17 tests
+  - matches the reference populate for every blip-shape branch and the range edge
+  - reuses the array + records frame to frame, and re-reads an in-place roster edit
+  - FIFO lifetimes: the buffer is always the newest k spawns in spawn order, with freshly randomized offsets
+  - mixed lifetimes: survivors keep their relative order (normal-blend draw order)
+  - an expired particle (and its vectors) is reused by the next spawn - steady state allocates no particles
+  - RGBA cache: a hit refreshes recency; the least recently used entry is evicted
+  - a no-degrade mark on a grandparent applies to every sibling part; clearing it is seen next frame
+  - a part moved between frames under a detached group is pruned; its siblings are kept
+  - a part's own LAND_CELL_KEY still counts even when a sibling under the same parent lacks it
+  - 400 frames with a part attached or removed every 10 frames and limbs growing (resamples firing): updateParts calls no Map / Set iterator, entries, keys or values and no Vector3.clone
+  - every probe answers exactly as a collision holding only the cells under it would
+  - a rotated, block-offset cell still reports its ramp normal right at the polygon edge
+  - a SCALED source keeps its floor: the bounds reject uses the scaled footprint
+  - OFF: a control that was never enabled adds no hook to the frame loop (no shadowed render, skipDraw, listener, GL call or microtask)
+  - OFF: the frame loop through the real SceneManager allocates nothing (heap growth under 8 bytes per frame; measured 0.9-1.5)
+  - ON: the page wiring, the record and the luminance read stay under 200 bytes of heap growth per drawn frame (measured 112 B: the four performance.now() results, a boxed double each, plus the cost figure; not zero)
+  - the allocation probe can see an allocation (positive control: one small array per frame reads above the OFF bound)
+
+DELETED tests/verify-scene-hidden-canvas-no-draw.ts: 6 tests
+  - skips the draw while the canvas is hidden, but keeps world matrices current
+  - a drawn frame walks the scene and the camera matrices BEFORE the world hook runs, and a frame with no hook walks nothing (C13b: the walk moved out of the acgl2 frame function)
+  - draws every frame once the canvas is revealed (in world)
+  - a canvas with no inline visibility (default) draws
+  - enter world → draws; logout teardown → no draw behind char select; re-enter → draws
+  - is a no-op without a renderer (Node / headless construction)
+
+DELETED tests/verify-script-anchor-record.ts: 7 tests
+  - a script queued on one record is not on another, and stopping one leaves the other
+  - a hook fires on the record it was given, at that record\'s pose when it has no node
+  - a record handed back to the pool and acquired by another object starts clean
+  - update() sweeps what a handed-back record left, even if nobody touches it again
+  - a held copy\'s record is its own: a script on the copy is not on the holder
+  - a record is refused as a three node: at compile time (the type) and at run time (a throw), never a silent loose record
+  - filing the same item again on the same holder replaces its copy: a new record instance, the old one released first
+
+DELETED tests/verify-sky-after-pass-player-outside.ts: 6 tests
+  - outdoors: both passes draw
+  - inside a SeenOutside building: props&0x1 objects and after-world Setups hide at once; the before-sky pass stays
+  - the after-sky scripts keep running indoors (only the draw is skipped)
+  - stepping back outside redraws the after-sky pass
+  - weather disabled: the whole after-sky pass is skipped, props&0x4 or not (LScape::draw gate)
+  - stepping back outside keeps the weather-disabled hide
+
+DELETED tests/verify-sky-setup-scripts.ts: 12 tests
+  - starts the script when the window opens and stops it when it closes
+  - window edges are strict (begin < t < end, per SkyDesc::GetSky)
+  - begin==end slots are always-on and start as soon as the engine is wired
+  - weather-flagged (props&0x4) slots stop while weather is disabled and resume on enable
+  - rebuildSkyObjects stops all active playbacks (retail CreateDeletePhysicsObjects)
+  - hides the cloud bank while the EnvironChange fog override is active
+  - does not hide objects without the 0x2 bit
+  - passes the hook volume as playPositionalSound volumeScale
+  - the Rainy day group timeline carries the documented Setup slots
+  - each weather Setup’s DefaultScript matches its timeline pes (the retail playback path)
+  - the ambient rain loops ping-pong via CallPES every 2.8s at DAT volumes
+  - the thunder cycle self-loops every 30s with probabilistic claps + a lightning flash
+
+PORTED tests/verify-stream-rebuild-keeps-emitters.ts: dropped 3
+  - an emitter born before its parent joined the scene stops once the parent leaves it (login bubbles left behind by a teardown)
+  - a frame never placed in a scene stays a bare frame
+  - a parent that really despawned (no rebuild) still stops its emitter
+
+DELETED tests/verify-three-census.ts: 26 tests
+  - the scripted frames hold what the script did (the runtime, not the math, counted them)
+  - uses only frames that drew
+  - means, minima and maxima over the used frames
+  - per-draw ratios divide the summed counter by the summed draws, not a mean of per-frame ratios
+  - merges the nested maps over the union of keys, a missing key counting as 0
+  - shares
+  - answers zeros, not NaN, for an empty or all-idle recording
+  - formatSummary prints the header, the busiest counters and the shares
+  - defaults
+  - --param is repeatable and passed through; --frames, --out-dir, --attended, --json
+  - --label is recorded, and must be a plain file-name-safe token
+  - --attach with and without an endpoint is accepted (game-session reads it)
+  - rejects a missing scenario, a bad frame count (0, above the ring, fractional, text), an unknown flag and a stray argument
+  - the frame ceiling is the runtime ring size
+  - utcStamp
+  - waits for the requested number of closed frames, then answers the last ones with the build id
+  - rejects with NOT_A_COUNTER_BUILD when window.__threeCounters is missing
+  - rejects, naming the progress, when frames stop closing
+  - clamps the frame count to the ring
+  - success: exit 0, one JSON file with the summary and the raw records, close before closeOwnPages
+  - a page that is not a counter build exits 3 with no file and says how to fix it
+  - a recording in which no frame drew exits 3 with no file
+  - a teleport that never lands, and a pin that does not hold, exit 3 with no file and still clean up in order
+  - any other page failure rejects, writes no file, and still closes the session then the pages
+  - a preflight skip (10) or error (2) from runLive yields that code, no file, and never opens a session
+  - an unknown scenario exits 64 before the lock is taken
+
+DELETED tests/verify-three-counters.ts: 27 tests
+  - every edit finds its anchor the expected number of times
+  - the transformed module is valid ES module syntax and carries the runtime
+  - keeps every line of three.module.js on its own line number (profile frames stay symbolicated)
+  - is a pure function of its input (same text twice)
+  - the anchor-line fixture transforms
+  - a missing anchor throws and names it: ${e.name}
+  - an extra occurrence throws: ${e.name}
+  - refuses a module that is already transformed
+  - reports every missing anchor at once, not just the first
+  - is null unless ACJS_THREE_COUNTERS is exactly 1
+  - transforms only three.module.js (any path spelling, with a query), and only in a build
+  - /x/node_modules/three/build/three.module.js.map
+  - throws at buildEnd when three.module.js was never seen, and not when it was
+  - vite.config.ts adds the plugin to a build only under the env var
+  - publishes window.__threeCounters on the first render or draw, and closes a frame at each animation frame
+  - keeps the last 120 closed frames, oldest first, across the wrap
+  - reset() empties the ring and the frame counter
+  - stamps each frame with the milliseconds since the previous boundary and counts distinct materials
+  - classifies draws: scene null = shadow, a bound render target = target, otherwise main; and counts mesh kinds
+  - counts draws, set-program calls and the two-pass transparent draw of a steady frame
+  - attributes the needsProgramChange of the two-pass draws to material.version, and nothing else changes program
+  - counts the per-object uniform sets once per draw, by name
+  - keeps the refresh flags consistent with each other and with the uploads
+  - counts the light uniforms a lit material uploads, and the mark calls that decide them
+  - counts a draw made while a render target is bound as a target draw, not a main one
+  - counts the draws three\'s own shadow map makes as shadow draws
+  - does not change what three draws (the same scene on the untouched three.module.js makes the same GL draw count)
+
+DELETED tests/verify-visibility-census-lib.ts: 56 tests
+  - records a sampled and an unsampled draw, with each draw bracketed by its own query
+  - draws with the real material and changes nothing about what is drawn (controls aside)
+  - classifies passes: the world scene to the canvas, shadow draws (scene null), a render target, another scene
+  - the world drawn into a target the size of the drawing buffer (the gfx pipeline\'s scene target) is the main pass; a smaller target is rt
+  - puts the control meshes in the scene only while recording, and they are never the game\'s draws
+  - polls without blocking: a query that answers late still resolves, one that never answers is counted and the wait ends
+  - restores renderBufferDirect and render, removes the controls and frees the queries even when a frame throws
+  - refuses a context without WebGL2 queries and a scene it cannot build the controls from
+  - a failing control fails the census: a full-screen quad with no samples, an off-screen mesh with samples
+  - a draw three submitted no call for is counted apart from a zero-sample draw
+  - records the dry-run cull tag from the object or any ancestor, and a tagged draw with samples is a false cull
+  - server roots carry the visibility three sees when the world render begins, not the one left after it
+  - server roots carry where their origin falls in the camera view, and the report says why a root was not submitted
+  - the not-submitted cause comes from the parts: hidden parts, parts outside the frustum, parts drawable
+  - a pass that runs on only some frames does not split a draw into two identities
+  - draws the page expression from the library source (what the page evaluates is what is tested)
+  - interior cells are the 0x100 and up EnvCell indices, never the landblock info ids
+  - addressable means hiding the object removes the draw; pooled, merged and batched draws are not
+  - env-cell roles, punch roles and server names
+  - parses arguments and refuses nonsense
+  - an unknown scenario is a usage error and nothing runs
+  - page errors map to refusals, not crashes
+  - a failed control exits 4 and the file is still written
+  - a record with no main-pass draw is refused
+  - every row matches the independent recount
+  - the controls passed in every recorded frame and are in no table
+  - the row invariants hold: outcomes add up, the oracle set is inside the distinct set, addressable and pooled partition it
+  - interiors: 253 distinct main-pass env-cell draws in 50 cells, 116 room and 137 furniture, 228 zero in every frame (all addressable)
+  - addressable and pooled: scenery, statics, buildings, terrain and the object batch are pooled; env cells and server objects are addressable
+  - the doorway punch: 18 mark and 18 erase draws, 12 of each zero in every frame, and the zero mark draws are flagged stencil-writing
+  - server objects: 49 roots, 19 in interior cells, 14 of those not submitted with every part hidden, 2 submitted with zero samples
+  - a far shadow cascade seen in one frame is counted apart, not in the oracle set
+  - mutation: one sample in one frame takes a draw out of the oracle set; an unanswered query does too
+  - mutation: a failed control is reported even when every table looks fine
+  - the dry-run tag: tagging a drawn envcell group with samples makes false culls, tagging only zero draws makes none
+  - the summary prints every section
+  - a draw with samples but no counted call is sampled, not "no draw call"; the object is not removable; the tally and the exit say the counter lies
+  - a tagged draw with samples is a false cull whatever the call counter says
+  - A: the two sides of a two-pass DoubleSide draw are two slots; the object is removable only when both are zero
+  - B: the same object zero in one pass slot and sampled in another slot of one frame (the indoor-view group passes)
+  - C: zero in the main pass says nothing about the shadow-map draw of the same object
+  - D: a mirror proxy that shares the source name blocks the source while it has samples
+  - an unanswered draw, a one-frame zero and an object seen with samples all keep an object out; a draw that issued no call and never sampled does not
+  - the report names the removal set and says the per-slot columns are diagnostics
+  - on the fixture the object-level set never exceeds the per-slot count of any subsystem
+  - the capture builds six controls: the occluder is nearer than the quad behind it, both tiny, last, double-sided in a single pass; the near-plane quad tests depth; the stencil one fails the stencil test
+  - a depth-tested draw that reads 0, an occluded draw that reads samples, or a stencil-Never draw that reads samples fails the census
+  - a legacy record with only the two plumbing controls still checks those two
+  - a wrapper installed over the capture\'s during the run survives, and the record says what was skipped
+  - a NO_FRAME rejection mid-record releases every query it made
+  - the per-draw query bookkeeping is a Set, not a linear search
+  - names the real contents of each pass kind
+  - the capture records 2 for a mesh with dwWouldCull and dwWouldCullCasterKept (on it or an ancestor), 1 with dwWouldCull alone
+  - a kept caster sampled only in the shadow pass is not a false cull and is counted as expected; the summary says so
+  - a kept caster sampled in the MAIN pass is still a false cull
+  - a plain tag (1) sampled in the shadow pass is still a false cull: only kept casters are excused
+
+DELETED tests/verify-visibility-sweep-aggregate.ts: 61 tests
+  - per bucket mean, p50, p90, max and the poses with any
+  - waste per pose is the sum of the six waste buckets and ms uses the labelled rate
+  - naive against final: only the draws measured both ways count
+  - per object visibility: poses in which the object was visible over the poses it was submitted in
+  - setups: mean draws per pose over ALL trusted poses, keyed by subsystem, kind and material
+  - an object zero in every pose it was submitted lands in neverVisible
+  - untrusted poses are counted but contribute no numbers
+  - shadow accounting: casters with no visible main-pass draw, and those not submitted at all
+  - control failures and pixel results are tallied over every pose, trusted or not
+  - doorway-tagged zero draws are counted apart and stay out of every ranking (F9)
+  - a caster-kept tag counts as tagged, in the rankings and the buckets; a 32-only row from an older sweep file does too (F1)
+  - precision suspects are averaged over trusted poses
+  - percentile interpolates linearly and is NaN on nothing
+  - MUTATION GUARD: the waste buckets exclude visible, infra and noDraw (sum of the six only)
+  - is deterministic, distinct, prefers road cells up to the share and spreads over the grid
+  - returns what exists when there are too few, and nothing for nothing
+  - fills the road share from off-road cells when roads run out and the other way round
+  - yaw headings are evenly spaced compass degrees
+  - parses defaults and flags
+  - rejects bad input
+  - plans poses per location kind: positions = ceil(poses / yaws)
+  - a teleport into an interior cell is a dungeon
+  - utcStamp has no separators
+  - the HTML is self-contained, escaped, and carries the numbers
+  - an untrusted file says so
+  - the summaries say whether each location is trusted and the share of poses that are
+  - a pose summary carries the per-pose trusted flag, the MSAA samples, the suspects and the thin-sliver read
+  - a pose summary carries the why-5 count and the first draws with their stencil state and pass; a pose without one carries none
+  - the chart has one bar per waste bucket
+  - the console summary carries the per-bucket table and the naive comparison
+  - summarizePose folds codes and the naive zero count
+  - a covered draw is waste, in its own bucket, summed over the passes of the frame
+  - a pass that carries no control meshes is not judged against them
+  - the ranking puts the slowest measured pose first, then unmeasured ones by draws, untrusted ones last
+  - totals: passes by kind with their mean GPU time, and the unjudged passes with their game-side counts
+  - the HTML has an indoor section ranking the poses by frame time, with draws by category and pass; the console too
+  - without a GPU timer the report says unavailable, never a number
+  - a pinned location, whose own row is its indoor group, prints the trust line, totals and bucket table once; a town keeps its indoor ones
+  - a location with no indoor group prints no indoor section
+  - is counted visible, in no waste total and not in the noRaster why breakdown, whichever way the file labelled it
+  - a rescued draw is visible whatever its code says (a row that kept a waste code with the flag set is relabelled), and is never in a waste bucket
+  - counts rescues per pose and ranks the objects rescued most; the bisect work is summarised
+  - trusted-only and all-captured are two aggregations: a failed pose is in the second and not the first
+  - L3: a noRaster draw the naive stage sampled is counted visible whatever label the why queries gave it (old files)
+  - sums noRaster and frustum draws by why and ranks the setups
+  - sums draws per subsystem and reason, per pose
+  - names the tagged draws that read visible, apart from the precision suspects, and counts the poses
+  - an unnamed mesh is still identified: its path, position, bound and material are in the note
+  - a caster-kept tag (tagged | casterKept, and the 32-only rows of older files) is named too (F1)
+  - is null when every tagged draw is waste, and when nothing is tagged (a visible draw nobody tagged is not a false cull)
+  - counts server-object draws outside the backdrop pass and the draws of poses that have no backdrop
+  - a backdrop clip that removes only backdrop draws leaves the population unchanged
+  - a crowd that came and went is named, and so is a baseline without the data
+  - a batched crowd that grows 20x at the SAME draw count is named (objbatch-proxy triangles outside the backdrop pass)
+  - a backdrop pass does not count toward the object triangles
+  - LIMIT, pinned: a crowd that changes only inside the backdrop pass is NOT seen (a clip and a backdrop-only crowd are indistinguishable here)
+  - a baseline written before the triangle count existed says so instead of passing the batched crowd unchecked
+  - the aggregate\'s population is over the trusted poses only (a failed pose does not speak for the crowd)
+  - a difference inside 5 percent (or 3 draws) passes
+  - applyPopulationBaseline footnotes the location and its indoor group, once each, and says when a location is missing
+  - parseArgs reads --baseline
+
+DELETED tests/verify-visibility-sweep-lib.ts: 87 tests
+  - reads 0 in the final image with the pre-pass, and the old per-draw census method (stage N) read it as visible
+  - depth-writes every opaque draw (colour off) before the first final-stage query, and queries with depthWrite off and depthFunc EQUAL
+  - transparent, alphaTest and alpha-to-coverage draws write no pre-pass depth: they do not hide what is behind them, and are tested against the opaque depth as-is
+  - MUTATION: with the pre-pass removed the final stage reads the wrong thing (the tests above would fail)
+  - WHY: a back face reads back-facing, a forced out-of-frustum draw reads frustumCulled=false; with the why stage off nothing is asked
+  - WHY 3 vs 5: a stencil-Never draw that the naive stage also found empty is stencil (3); a draw the naive stage sampled would be the suspect 5
+  - MUTATION: leaving the face cull on in the why stage reads the back face as geometry (4), not back-facing (1)
+  - names the first stage that reads zero
+  - keeps controls out of the rows, counts the codes, and every control reads what it must
+  - MUTATION: a ladder that tests the buildings stage before the terrain stage mislabels the terrain case
+  - MUTATION: dropping the no-raster stage makes the back face read as hidden by objects
+  - restores material state, render and renderBufferDirect, the render target and the info counters; the scene has no control meshes after
+  - a second capture reports only the objects it has not reported before
+  - hiding a visible mesh changes the image, hiding a zero-sample mesh does not, and a repeat render is identical
+  - PIXEL TOLERANCE: a few sub-perceptual pixels pass and are listed; anything above 16 px or 10/255 fails; the positive control is never tolerated
+  - POSITIVE CANDIDATES skip a no-depth-write mesh (a sky dome: hiding it changed 0 to 4 px live); the mutant picks it
+  - RANDOM STANDS STILL: a readback that draws random numbers gives the same image twice and names nothing moved; without the reseed it differs
+  - PIN BEAM: the World Pins beam sprite (it pulses between two renders) is hidden for the pixel window and shown again; the mutant leaves it and the renders differ
+  - WARM-UP RENDER: a first render that differs from every later one (a one-time state change) does not fail the determinism control; without the warm-up it does
+  - MOVED: a mesh that changes between the two renders is named in the diagnostics
+  - POSITIVE CONTROL: a readback that ignores the scene (nothing hidden ever changes the image) fails every candidate and fails the pose
+  - TIME STANDS STILL: a readback that reads the clock gives the same image twice; without the freeze it does not
+  - judgePixel names every failure
+  - R1: a positive that changed only by 1/255 does not pass (judge), a later candidate that changes more is chosen (page); the mutants fail
+  - positive candidates on a nearly black patch of the frame are tried LAST, the rest largest first; 12 candidates are tried by default
+  - the positive control reports its candidate pool (why it has the size it has) and a failing positive names it
+  - an empty candidate list keeps the pool: the note names why nothing could be hidden
+  - MIXED POOL: an object with visible and zero draws is a positive candidate, tried after the pure-visible ones; the pass rule is the same
+  - the pass rule is unchanged: a candidate must still change more than 16 px by more than 1/255, whichever is tried first
+  - R2 (the why-5 safety net, tested by INJECTION: no real scene reaches it): a draw whose naive query sampled but whose c query reads zero is counted VISIBLE with why 5, tallied, in no waste total and recorded with its stencil state; the mutant leaves it in noRaster
+  - R6: a clipped draw that a nearer draw covers is read by its stencil as the GAME built it (game order, partial depth), not as the final depth rebuilds it: hidden by objects, never a replay mismatch
+  - R7: c is read at the draw\'s place in the frame: a punch drawn AFTER the clipped draw has not marked yet, so the draw reads clipped (noRaster, n = 0), not as the end-of-frame stencil would have it
+  - R3: the why stage replays the stencil writers, so a back-facing draw behind a passing stencil test is labelled back-facing (1), not stencil (3)
+  - R4: the frozen clock and Math.random are restored after a capture, and also when the capture throws inside the window
+  - R5: a canvas that throws while a crop is built costs a note, not the pose; the mutant (err on failure) fails the capture
+  - suspects over 5% fail the pass and the capture; why-5 draws never do (c is read in game order, so n and c of one draw cannot disagree)
+  - accepts a healthy set (either face quad may be the one that rasterises)
+  - fails a covered pre-pass control that samples, a face pair that agrees, and a missing control
+  - with a Color background (the game\'s) the covered draw is still found and the controls hold
+  - MUTATION: leaving the background on wipes the depth between stages (pp_near reads 0)
+  - queries that answer two frames late give the right verdicts
+  - MUTATION: reading a result without asking whether it is available reads null as zero (every draw hidden)
+  - a query that never answers stays unanswered: the draw is not read as zero and the pose is not trusted
+  - copies the MSAA sample count from the target the world renders to
+  - a 1x scene target gets a 1x replay target; the canvas defaults to 4x
+  - MUTATION: a 1x replay target against a 4x scene target is caught by the sample assertion
+  - records the sub-pixel control but never judges it
+  - all-true zeros: hiding every one leaves the image alone
+  - a false zero among the zeros is bisected, RESCUED (its draws become visible, flagged) and the pose keeps its verdicts
+  - MUTATION: without the row rewrite the rescued draw stays a waste draw
+  - the rescue needs a clean re-check: what is left hidden must stay inside the tolerance, or the pose fails and keeps its original rows
+  - MUTATION: a re-check that is not enforced rewrites the rows of a pose that is about to fail
+  - the bisect budget is a cap: when it runs out every draw not yet cleared is rescued unexplained, the renders stay within the cap, and the pose still has to pass the re-check
+  - a pose that had to rescue more than the cap (10%) of its zero objects fails, at the cap it passes
+  - MUTATION: the page cap is a judgePixel term, pinned on a hand-built result (the term removed, the cap test above fails)
+  - the search is seeded with the objects that cover the changed pixels: one blind object among 300 zeros is found in at most 4 renders
+  - when no zero object covers the changed pixels the whole set is bisected as before (the seed is a shortcut, never a requirement)
+  - SPREAD SEED: offenders in different parts of the frame are all covered by the seed sample (up to 32 pixels over the whole change), so a false zero in the first rows no longer defeats it
+  - the default bisect budget is 64 renders
+  - the first rescued objects are recorded with what each of their draws read at every stage
+  - a baseline that moved over the window fails the pose (one more plain render at the end must equal it)
+  - a rescued pose that keeps its rescue writes no negative crop; a pose that fails its re-check keeps its crop and the owners of the diff
+  - a negative read inside any of the three tiers is not a failure and rescues nothing (the page judges with the node side tiers)
+  - MUTATION: hiding one zero object (the old control) misses the false zero
+  - a draw that misses EQUAL against its own pre-pass depth but passes LEQUAL with a pull toward the camera is counted visible and reported
+  - MUTATION: without the fallback the drifting draw is called hidden
+  - a draw clipped by a stencil the frame wrote is queried against the replayed stencil
+  - MUTATION: without the stencil replay in the final stage the clipped draw reads hidden
+  - F1: a replay that loses the stencil writers in BOTH the final and the why stage (no precision suspect, no why 5) is caught by the pixel negative control: the clipped draws are false zeros and the pose fails on the rescue cap
+  - a frame that draws the world twice is multi-pass and the pose is not trusted
+  - MUTATION: without the per-frame main-render count a two-render frame passes as one
+  - a single render per frame is not multi-pass; an indoor view with no frame host is refused
+  - judgeCapture names a draw-count difference and a replay mismatch
+  - the replay\'s draw count equals the frame\'s own on a clean scene
+  - a real draw whose only pixels are the controls\' corner reads visible
+  - MUTATION: the controls in the shared pre-pass hide the corner draw
+  - counts one frame of shadow draws even when several frames were rendered before the capture
+  - MUTATION: without the per-frame reset the settle frames pile up
+  - a time-driven water draw is hidden for the pixel renders, so two renders match; it is shown again after
+  - MUTATION: with the animated subsystems left on, the same scene fails determinism
+  - a HalfFloat game target (the high preset) gets an UnsignedByte replay target with the same samples, and the pixel controls read back
+  - the real three readback is called with an UnsignedByte read into a Uint8Array
+  - MUTATION: copying the game target\'s colour type back onto the replay target makes the readback fail
+  - a false zero on a terrain draw is hidden with the zero set and named
+  - MUTATION: with terrain left out of the zero set the same false zero ships unnoticed
+  - 1 suspect in 2 judged draws is over the cap and is named; the same pose with a clean share passes
+  - the cap is 5% of the judged draws: 1 in 20 is allowed, 2 in 20 is not
+
+DELETED tests/verify-visibility-sweep-run.ts: 29 tests
+  - sanity: the page tasks the fake answers are the ones the run issues (CAPTURE and setYawTask forms)
+  - a healthy location is trusted with 100% of its poses
+  - a tolerated pixel difference keeps the pose trusted and is listed in the location notes; one over the limit fails the pose
+  - a location reports the trusted poses and every captured pose side by side, and lists every zero-set rescue in the notes
+  - a crop that cannot be saved is a note, not a failed pose
+  - a systematic control failure aborts the location after exactly 5 poses, names the problem and still disposes the page
+  - 4 bad poses in a row do not abort, and a good pose resets the run
+  - a few flaky poses leave the location trusted when at least 95% are fine, and they are left out of the numbers
+  - more than 5% flaky poses (no 5 in a row) make the location untrusted without aborting it
+  - writes the file and exits EXIT_ABORTED (5), not the untrusted code, and a later healthy location keeps its own trusted flag
+  - 15% of the pose budget is spent in env cells: 8 yaws per indoor position, the rest outdoors
+  - the indoor poses are captured from env-cell positions at 8 yaws and carry their own trust, passes, GPU time and unjudged counts
+  - a pass that cannot be replayed is unjudged with the game\'s counts: the pose stands, the pass is out of the numbers, and nothing is dropped silently
+  - an indoor failure never costs the outdoor numbers: the indoor group aborts alone after 5 bad poses
+  - no env cell in range: a note, no indoor poses, no failure of the outdoor group
+  - the scenario is the owner\'s own @teleloc line, in an env cell, facing the owner\'s heading
+  - the pose plan is that exact position and 16 yaws round the owner\'s heading (heading first), all indoors
+  - runLocation teleports to the exact position (no candidate search), takes the 16 yaws indoors and reports them as the indoor group
+  - a pinned location with 15 of 16 poses trusted is not trusted, and its row says so (93.75%, below the 95% bar), exactly as its indoor group does
+  - a kill after location 1 leaves that location\'s data on disk: a parseable, partial, untrusted file the night script\'s done check does not accept
+  - a complete run ends with ONE file per kind (the partial one is overwritten), final, with the top-level trusted flag the done check reads
+  - the write is atomic: the file is replaced by a rename of a temporary file
+  - the tent location (pinned, all indoors) aborted by the smoke gate gives EXIT_ABORTED, not the untrusted code, and the file is written
+  - a missing baseline file stops the run BEFORE any live work: EXIT_REFUSED, no session opened, nothing written
+  - a baseline that is not a sweep file is refused the same way
+  - a valid baseline whose crowd drifted adds the POPULATION MISMATCH note to the location and leaves the exit code 0; a matching one adds none
+  - dry sets the planes stage dry next to flood, rule 1 and rule 2; keep touches none of them
+  - dispose puts the planes override back to the page switch (null), like the other rules
+  - the help text names the planes stage
+
+DELETED tests/verify-weather-daygroups.ts: 6 tests
+  - walks the retail SkyDesc::CalcPresentDayGroup sequence day by day and notifies on each CHANGE
+  - is deterministic: two renderers built on the same day agree, day after day
+  - forceDaylight pins only the lighting: the days (and so the day group) still advance
+  - the Rainy objects build no three pivot (C4-sk layer 4: acgl2 draws every GfxObj sky object from the DAT): the day group is flagged weather, the static dome is a record layer, the cloud layer too
+  - replaces the mesh set in place, preserving scene parent and visibility
+  - day-group re-roll listener can rebuild to the new group\'s object set
+
+DELETED tests/verify-world-geom-boom.ts: 16 tests
+  - surface world: every pose, the shipped path and the pure functions give the pinned answer, distance for distance
+  - dungeon world: every pose, the shipped path and the pure functions give the pinned answer, distance for distance
+  - positive controls: the poses meet meshes, cylinders, the clamp floor and the sphere stage
+  - Holtburg A9B4: every outdoor and interior pose, shipped and pure
+  - Facility Hub: every pose, shipped and pure
+  - a land contact counts once the sphere centre would be at or past landFrom
+  - a land mesh is skipped only with a positive landFrom and before it; an apart source is skipped outright at landFrom 0
+  - the answer stops a viewer radius short of the contact, never beyond maxDist, never below the floor; no contact is maxDist
+  - a sphere contact replaces the ray only when nearer, floored, never longer
+  - a cylinder ahead is met at the padded disc; behind, off to the side, inside, above or below it is not
+  - the mesh stage: both faces count, a grazing ray misses, the nearest accepted hit wins, landFrom and apart gate parts
+  - boomRayDistance: a plane ahead stops the boom a viewer radius short; no parts and no cylinders leave maxDist; a zero boom is maxDist
+  - surface: the nearer of ray and terrain, then the sphere only when it is nearer, floored
+  - surface from an env cell: the land cells are reached where viewerReachesLand says, and carried to the ray, the terrain and the sphere
+  - dungeon: the ray, then the sphere only when nearer
+  - the client re-exports the very same constants and rules (RetailCamera)
+
+DELETED tests/verify-world-geom-pick.ts: 15 tests
+  - every ray: the pure functions give the pinned answer, distance for distance
+  - positive controls: the rays reach picks, held copies, UI-hidden nothing-found, the player rules and the occluder
+  - computePickSphere is three\'s computeBoundingSphere, bit for bit, on every mesh
+  - front-facing hit distance, culling by side
+  - a miss outside the triangles, and near / far bounds the distance
+  - the part matrix moves, scales and rotates the geometry (a world scale of 2 doubles the quad)
+  - the world bounding sphere grows by the LARGEST column scale (a ray that reaches the far end of a stretched part still hits)
+  - a non-indexed part reads consecutive triples
+  - a given sphere and box are used; a box the ray misses rejects a part whose triangles it would hit
+  - a ray that starts inside the bounding sphere is tested against the triangles
+  - nearest wins; the first part wins a tie; UI-hidden nearest is nothing found, not what is behind it
+  - the player rules: the player wins with no target, or when strictly nearer; the occluder needs both hits and strictly nearer
+  - a pick allocates nothing per part (positive control: a fresh record per call does)
+  - the retail-rule part test (rayPartFirstHitBuf, A5.3b) allocates nothing per call either, its per-part grazing cut included
+  - quad at z = 2 from z = 10
+
+DELETED tests/verify-world-geom-setup-parts.ts: 8 tests
+  - pins every hand-built Setup and variant (the golden table is complete)
+  - ${c.name} / ${v.name}: the pure function resolves exactly what the old build built
+  - positive controls: the fixtures reach elision, the anchored exemption, swaps, per-part textures and the missing-key fallback
+  - no overrides, no degrade system: every part built, no chain, Resting placement
+  - elideNeverDrawn without a degrade system elides nothing; a degrade system without elideNeverDrawn only supplies chains
+  - pins 20 Setups across the four categories, each with the full variant list
+  - the pure function resolves exactly what the old build built, for every Setup and variant
+  - positive controls: elision, the anchored exemption, ObjDesc swaps and per-part textures all occur in the pinned set
+
+TOTAL: 1434 titles in deleted files, 42 dropped from kept files

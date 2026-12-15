@@ -15,14 +15,14 @@
  *  - a StopParticle / DestroyParticle for an emitter still waiting for its
  *    streamed files must apply when it is created (retail builds it at once).
  */
+import { TestNode } from './_harness/testNode.js';
 import { describe, it, expect, vi } from 'vitest';
-import { Object3D, Scene } from 'three';
 import { PhysicsScriptPlayer } from '@ac/renderer/effects/PhysicsScriptPlayer.js';
 import { PendingPlayScripts, playScriptTypeInOrder, type PlayScriptSink } from '@ac/renderer/effects/PlayScriptResolve.js';
 import { AnimationHookType } from '@ac/dat-parser';
 import type { PhysicsScript, ParticleEmitterInfo, PhysicsScriptTable } from '@ac/dat-parser';
 import { PlayScript } from '@ac/shared';
-import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
+import { scriptAnchor } from './_harness/testNode.js';
 
 function makeScript(id: number, steps: Array<{ t: number; hook: object }>): PhysicsScript {
   return { id, steps: steps.map((s) => ({ startTime: s.t, hook: s.hook as never })) } as never;
@@ -70,8 +70,8 @@ function rig(pending: () => Promise<void> | null = () => null) {
     emitterPending: (_id: number) => pending(),
   };
   const player = new PhysicsScriptPlayer(deps as never);
-  const scene = new Scene();
-  const anchor = new Object3D();
+  const scene = new TestNode();
+  const anchor = new TestNode();
   scene.add(anchor);
   return { player, anchor, systems, scene, deps };
 }

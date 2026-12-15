@@ -8,7 +8,6 @@
  * sex.EyeColorList[EyeColor] (PlayerFactory.cs:100).
  */
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
 import { buildCharacterCreate } from '@ac/network';
 import { Gender, Heritage } from '@ac/shared';
 import type { AppearanceInfo } from '@ac/shared';
@@ -108,7 +107,7 @@ describe('BUG.chargen-eyes-strip-sent-as-eye-colour — the model builder', () =
 
   it('picks eyeStripList[eyesStrip] for the eye texture and eyeColorList[eyeColor] for its palette', () => {
     const calls: Array<{ tex?: Map<number, Map<number, number>>; pal?: number[] }> = [];
-    const setups = { createSetupMeshWithOverrides: (_s: number, _d: number, _p: unknown, tex?: Map<number, Map<number, number>>, pal?: number[]) => { calls.push({ tex, pal }); return new THREE.Group(); } };
+    const setups = {};
     const builder = new CharacterModelBuilder(
       {} as never,
       setups as never,
@@ -121,6 +120,7 @@ describe('BUG.chargen-eyes-strip-sent-as-eye-colour — the model builder', () =
     (builder as unknown as { charGen: unknown }).charGen = { heritageGroups: new Map([[Heritage.Aluvian, { genders: new Map([[Gender.Male, sex]]) }]]) };
     const group = buildCharacterModel(builder, setups as never, Heritage.Aluvian, Gender.Male, appearance({ eyesStrip: 9, eyeColor: 2 }));
     expect(group).not.toBeNull();
+    calls.push({ tex: group!.meshArgs[3], pal: group!.meshArgs[4] });
     expect(calls).toHaveLength(1);
     // Strip 9's texture swap, not strip 2's.
     expect(calls[0].tex?.get(EYE_PART)?.get(OLD_EYE_TEX)).toBe(0x05000109);

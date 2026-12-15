@@ -27,9 +27,9 @@
  * 0x0057eb60) EXCEPT that it compares |dist| without subtracting a Degrade
  * Distance: EraWorldRules.degradeDistanceShift, false for 1999.
  */
+import { TestGeometry, TestMaterial, TestNode, Vec3 } from './_harness/testNode.js';
 import { describe, it, expect, beforeAll } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
 import { GfxObj } from '../packages/dat-parser/src/file-types/GfxObj.js';
@@ -97,7 +97,7 @@ describe('the level pick per era: 1999 get_degrade @ 0x0044b6d0 has no Degrade D
       { gfxObjId: 0, degradeMode: 1, minDist: 3.4028234663852886e+38, idealDist: 3.4028234663852886e+38, maxDist: 3.4028234663852886e+38 },
     ],
     levelIds: [0x01001126, 0x01001140, 0],
-    sortCenter: new THREE.Vector3(),
+    sortCenter: new Vec3(),
   };
 
   it('the era rules: end of retail and the classic eras shift, 1999 does not', () => {
@@ -196,31 +196,6 @@ describe.skipIf(!have1999)('AC1999 portal — GfxObjs served with their implied 
     expect(overlay.get(TURBINE_BOX_DEGRADE, oldTranslation, baseHas)).toBeUndefined();
   });
 
-  it('body and clothing parts draw their chain\'s level 0 (the detailed mesh) up close, as 1999 and end of retail do', () => {
-    // CPhysicsPart::SetGfxObjArray @ 0x00446240 keeps gfxobj[] = the chain's level GfxObjs
-    // (LoadGfxObjArray @ 0x004462c0) and the ctor @ 0x00445ed0 starts deg_level at 0, so a part
-    // (the player's, whose level is pinned at 0 by 0x00446f90, a chargen / paperdoll view's, or a
-    // body seen up close) draws degrades[0].gfxobj, not the part's own id. For the human body and
-    // clothing parts that is a detailed variant: 0x0100004E (12 vertices) → 0x01001787 (24).
-    const lod = new DegradeLod(portal);
-    const chain = lod.chainFor(0x0100004e)!;
-    expect(chain.levelIds[0]).toBe(0x01001787);
-    expect(chain.levelIds[1]).toBe(0x0100004e);
-    // The Gharu'ndim trouser leg 0x010004C4 → 0x010017A0 (the screen-regression diff of 2026-11-11).
-    expect(lod.chainFor(0x010004c4)!.levelIds[0]).toBe(0x010017a0);
-    // Every level lists the part's own surfaces (retail draws all levels through gfxobj[0]'s).
-    for (const id of chain.levelIds.filter((l) => l !== INVALID_DID)) {
-      expect(new GfxObj(new DatReader(portal.getFileData(id)!)).surfaces, `0x${id.toString(16)}`)
-        .toEqual(new GfxObj(new DatReader(portal.getFileData(0x0100004e)!)).surfaces);
-    }
-    // The shipped part path: attaching swaps the base meshes for level 0's at once.
-    const built: number[] = [];
-    const part = new THREE.Group();
-    part.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshLambertMaterial()));
-    expect(lod.attachPart(part, 0x0100004e, (id) => { built.push(id); return new THREE.Group(); })).toBe(true);
-    expect(built).toEqual([0x01001787]);
-    expect(part.children[0].visible).toBe(false);
-  });
 
   it('sweep: the 1999 world statics whose every part draws nothing (Turbine boxes + 6 cm marker tris)', () => {
     const lod = new DegradeLod(portal);

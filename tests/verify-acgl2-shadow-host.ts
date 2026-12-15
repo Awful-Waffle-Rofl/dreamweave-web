@@ -2,8 +2,8 @@
  * acgl2 M6 lightweight sun shadow, host side: the knob (`?acgl2shadow=1` forces it on, `=0` off, no parameter is on; the tier gate is verify-acgl2-shadow-threeoff.ts), the near-cascade record the host's
  * fit publishes (world-geom records/shadow.ts, written by dreamweave/acgl2/shadowHost.ts), and the install's step after `beginFrame` that hands the map to acgl2 only on frames acgl2 draws.
  */
+import { TestCamera, TestNode } from './_harness/testNode.js';
 import { cameraRecordOf, recordOfCamera } from './_harness/cameraRecordOf.js';
-import * as THREE from 'three';
 import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
 import { createSkyLightsRecord, setSunDir, type SkyLightsRecord } from '@ac/world-geom/records/skyLight.js';
 import { ShadowRecord, shadowRecord } from '@ac/world-geom/records/shadow.js';
@@ -52,7 +52,7 @@ function sun(): SkyLightsRecord {
 }
 
 /** The world camera record the fit reads: the pose and lens the ctx's three camera used to carry. */
-const CTX_CAMERA = recordOfCamera(new THREE.PerspectiveCamera(90, 1.8, 0.1, 4000));
+const CTX_CAMERA = recordOfCamera(new TestCamera(90, 1.8, 0.1, 4000));
 
 function ctx(frame = 1): GfxFrameContext {
   return { renderer: {} as never, effects: SHADOWS_ON, env: { ...NULL_ENV, sun: () => sun(), cameraRecord: () => CTX_CAMERA }, frame };
@@ -108,16 +108,16 @@ function fakeAcgl2(calls: string[]): Acgl2Instance {
 }
 
 function installRig(calls: string[], search = '') {
-  const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera();
-  const sky = new THREE.Mesh(); scene.add(sky);
-  const land = new THREE.Mesh(); land.name = 'land'; scene.add(land);
+  const scene = new TestNode();
+  const camera = new TestCamera();
+  const sky = new TestNode(); scene.add(sky);
+  const land = new TestNode(); land.name = 'land'; scene.add(land);
   const gl = noopGl();
   const renderer = {
     autoClear: true, info: { autoReset: true, reset() {} }, render() {},
     getDrawingBufferSize: (t: { x: number; y: number }) => { t.x = 100; t.y = 50; return t; }, getContext: () => gl, domElement: new EventTarget(),
   };
-  const host: Acgl2SceneHost = { scene, cameraRecord: recordOfCamera(camera), renderer: renderer as unknown as WorldCanvas, worldDrawHook: null };
+  const host: Acgl2SceneHost = { cameraRecord: recordOfCamera(camera), renderer: renderer as unknown as WorldCanvas, worldDrawHook: null };
   const a = fakeAcgl2(calls);
   const inst = installAcgl2({
     host, search, debugBag: () => ({}), hub: new Acgl2FeedHub(),
@@ -131,7 +131,7 @@ function installRig(calls: string[], search = '') {
     rec.valid = true; rec.size = 2048; rec.strength = 0.6; rec.offset = 0.1; rec.bias = 0.002;
     rec.sx = 0; rec.sy = 1; rec.sz = 0; rec.map.fill(0); rec.map[0] = rec.map[5] = rec.map[10] = rec.map[15] = 1;
   };
-  const frame = (): void => { host.worldDrawHook!(host.renderer!, host.scene); };
+  const frame = (): void => { host.worldDrawHook!(host.renderer!, { r: 0, g: 0, b: 0 }); };
   const enable = async (): Promise<void> => { inst.setEnabled(true); await new Promise<void>((r) => setTimeout(r, 0)); };
   return { inst, calls, publish, frame, enable };
 }

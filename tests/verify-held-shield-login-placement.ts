@@ -12,9 +12,9 @@
  * the real DAT frames, so the live repro can look elsewhere (the holder's
  * pose), and pins the inverse: Resting (0x65) really does turn the shield.
  */
+import { Quat, radToDeg } from './_harness/testNode.js';
 import { describe, it, expect, beforeAll } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
 import { openDat, DAT_PATHS } from './_harness/dat.js';
 import { SetupModel } from '../packages/dat-parser/src/file-types/SetupModel.js';
 import { getPartPlacements, PLACEMENT_RESTING, resolvedPlacementFrameId } from '../packages/renderer/src/models/SetupModelGroup.js';
@@ -45,7 +45,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('webac#26 — held round shield: 
   const filed = (visual: { placement?: number }, parentEvent: number | undefined) => heldItemPlacement(parentEvent, visual as never);
   const partQuat = (placement: number) => {
     const o = getPartPlacements(setup, placement)[0].frame.orientation;
-    return new THREE.Quaternion(-o.x, -o.z, -o.y, o.w);
+    return new Quat(-o.x, -o.z, -o.y, o.w);
   };
 
   it('login (CreateObject Placement 6, ACE / ClassicACE) = re-equip (ParentEvent 6) = GDLE login (0)', () => {
@@ -61,7 +61,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('webac#26 — held round shield: 
     expect(partQuat(gdleLogin).angleTo(partQuat(reequip))).toBeLessThan(1e-6);
     // Setup 0x02000162 has no frame 6: both are the Default (identity) frame.
     expect(resolvedPlacementFrameId(setup, reequip)).toBe(0);
-    expect(partQuat(reequip).angleTo(new THREE.Quaternion())).toBeLessThan(1e-6);
+    expect(partQuat(reequip).angleTo(new Quat())).toBeLessThan(1e-6);
   });
 
   it('a CreateObject with neither AnimationFrame nor Movement (the AC1999 server at login) builds Default, as re-equip does', () => {
@@ -69,13 +69,13 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('webac#26 — held round shield: 
     const none = buildInventoryEntry(shieldCreateObject(undefined)).visualDesc!;
     const login = filed(none, undefined);
     expect(login).toBe(0);
-    expect(partQuat(login).angleTo(new THREE.Quaternion())).toBeLessThan(1e-6);
+    expect(partQuat(login).angleTo(new Quat())).toBeLessThan(1e-6);
   });
 
   it('inverse: with Movement and no placement it keeps Resting (0x65), a 90° turn about the shield X axis (the reported pose)', () => {
     const moving = buildInventoryEntry({ ...shieldCreateObject(undefined), initialMotion: {} }).visualDesc!;
     const resting = filed(moving, undefined);
     expect(resting).toBe(PLACEMENT_RESTING);
-    expect(THREE.MathUtils.radToDeg(partQuat(resting).angleTo(new THREE.Quaternion()))).toBeCloseTo(90, 1);
+    expect(radToDeg(partQuat(resting).angleTo(new Quat()))).toBeCloseTo(90, 1);
   });
 });

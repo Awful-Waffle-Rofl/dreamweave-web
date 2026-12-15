@@ -42,7 +42,6 @@
  * Both need the whole world (no block list, no --sample). Neither runs in CI (no DATs there).
  */
 import { resolve } from 'node:path';
-import * as THREE from 'three';
 import { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { FileDatBytes } from '../packages/dat-parser/src/node/FileDatBytes.js';
@@ -198,9 +197,8 @@ export function makeProbeStreamer(d: ReturnType<typeof openProbeDats>) {
   });
   const deps: LandblockObjectStreamerDeps = {
     cellDb: d.cellDb,
-    addToScene: () => {}, removeFromScene: () => {},
     envCells: {
-      createCellAnchors: () => new THREE.Group(),
+      createCellAnchors: () => ({ visible: true, cellId: 0, anchors: [] }),
       getCellCollisionData: (id) => d.env.getCellCollisionData(id),
       loadEnvCell: (id) => d.env.loadEnvCell(id),
     },

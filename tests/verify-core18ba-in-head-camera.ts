@@ -9,7 +9,6 @@
  * the viewer is within CAMERA_MIN_CHAR_DIST2 (0.45) of the pivot, else 0.
  */
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import {
   CAMERA_IN_HEAD_Y, CAMERA_MIN_CHAR_DIST2, CAMERA_MIN_CHAR_TRANS_DIST, cameraPlayerTranslucency,
@@ -85,11 +84,10 @@ describe('CORE.18.b.a applyViewerFade', () => {
 
   it('an own object made again while in first person is faded again: initLocalPlayerObject resets the record\'s level, so the next applyViewerFade fades the new object', () => {
     const rec = new ObjectRecord();
-    const anchor = new THREE.Object3D();
-    initLocalPlayerObject(anchor, { name: 'me', setupId: 0x02000001, objScale: 1 }, rec);
+    initLocalPlayerObject({ name: 'me', setupId: 0x02000001, objScale: 1 }, rec);
     applyViewerFade(rec, 1); // first person
     expect(rec.viewerFadeQ).toBe(1000000);
-    initLocalPlayerObject(anchor, { name: 'me', setupId: 0x02000001, objScale: 1 }, rec); // a re-sent own CreateObject: the same record
+    initLocalPlayerObject({ name: 'me', setupId: 0x02000001, objScale: 1 }, rec); // a re-sent own CreateObject: the same record
     expect(rec.viewerFadeQ).toBe(0);
     applyViewerFade(rec, 1); // the camera is still in the head
     expect(rec.viewerFadeQ).toBe(1000000);

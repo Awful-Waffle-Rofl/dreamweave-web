@@ -5,7 +5,6 @@
  * a real CameraController on body. (The CameraController is built over a THREE camera: that is its own subject, not this view's.)
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import * as THREE from 'three';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
 import { FakeSceneView, fakeSceneViews } from './_harness/fakeSceneView.js';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';

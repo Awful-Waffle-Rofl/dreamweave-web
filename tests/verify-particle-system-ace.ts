@@ -20,8 +20,8 @@
  *    cos(B.z t)·C.z) + offset
  *  - InitEnd bursts initial_particles (not total_particles)
  */
+import { TestTexture } from './_harness/testNode.js';
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
 import { ParticleSystem, particleStats } from '@ac/renderer/effects/ParticleSystem.js';
 import type { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
 
@@ -292,7 +292,7 @@ describe('FAITHFUL.604: ParticleSystem ACE-exact physics', () => {
   });
 
   it('a sprite texture with no HW GfxObj is not an untextured white square (whiteFallback)', () => {
-    const tex = new THREE.DataTexture(new Uint8Array([255, 0, 255, 255]), 1, 1);
+    const tex = new TestTexture(new Uint8Array([255, 0, 255, 255]), 1, 1);
     const before = particleStats.whiteFallback;
     const sys = new ParticleSystem(makeInfo({ initialParticles: 1, maxParticles: 1 }), 0xffffff, { map: tex, additive: true });
     expect(particleStats.whiteFallback).toBe(before);

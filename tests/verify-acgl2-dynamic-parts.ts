@@ -4,8 +4,8 @@
  * re-filed only when the set changes, block loads and unloads), the draw-once stamp shared with static parts, the drawn-last-frame bitmap, the
  * surface remap as the draw list receives it, the upload stats, and zero allocation per frame once warm. No dats: hand-built models.
  */
+import { Mat4, Quat, Vec3 } from './_harness/testNode.js';
 import { describe, expect, it } from 'vitest';
-import * as THREE from 'three';
 import { acFrameMatrix } from '../packages/world-geom/src/index.js';
 import {
   MAX_DYNAMIC_RADIUS, PART_DYNAMIC, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, REC_INTS, RECOMMENDED_DYNAMIC_PARTS, SurfaceRemap, World,
@@ -141,7 +141,7 @@ describe('dynamic parts: the pose', () => {
     r.meshes[m].cx = 0.5; r.meshes[m].cy = 1.5; r.meshes[m].cz = -0.25;
     const chain = addChain(r, [m]);
     r.chains[chain].sortX = 0.3; r.chains[chain].sortY = 0.7; r.chains[chain].sortZ = -0.2;
-    const rot = new THREE.Matrix4().compose(new THREE.Vector3(1 * 192 + 190, 3, 1 * 192 + 60), new THREE.Quaternion().setFromEuler(new THREE.Euler(0.3, 1.1, -0.4)), new THREE.Vector3(1.5, 2, 1.5));
+    const rot = new Mat4().compose(new Vec3(1 * 192 + 190, 3, 1 * 192 + 60), new Quat().setFromEuler(0.3, 1.1, -0.4), new Vec3(1.5, 2, 1.5));
     const mats = [Float64Array.from(rot.elements), matrix(1 * 192 + 48, 0, 1 * 192 + 72), matrix(2 * 192, 1, 1 * 192 + 100, 3), matrix(1 * 192 + 5, 0, 1 * 192 + 5, 0.2)];
     for (const mat of mats) {
       const s = r.w.addPart(s0, chain, mat, mat[12], mat[13], mat[14]);
@@ -174,10 +174,10 @@ describe('dynamic parts: the pose', () => {
       { origin: { x: 99, y: 99, z: 99 }, orientation: { x: 0, y: 0, z: 0, w: 1 } }, // Setup part 1: nothing draws it, nobody may read it
       { origin: { x: -4, y: 0.5, z: 6 }, orientation: { x: -0.3, y: 0.1, z: 0.5, w: 0.8 } },
     ];
-    const entry = new THREE.Matrix4().compose(new THREE.Vector3(40, 2, 60), new THREE.Quaternion().setFromEuler(new THREE.Euler(0.2, 0.9, 0.1)), new THREE.Vector3(1, 1, 1));
+    const entry = new Mat4().compose(new Vec3(40, 2, 60), new Quat().setFromEuler(0.2, 0.9, 0.1), new Vec3(1, 1, 1));
     r.w.dyn!.setObjectPose(h, entry.elements, frames);
     const o = { first: 0, count: 0 }; r.w.dyn!.rowsOf(h, o);
-    const want = (f: PoseFrame, sc: typeof scale2 | null): number[] => new THREE.Matrix4().multiplyMatrices(entry, new THREE.Matrix4().fromArray(Array.from(acFrameMatrix(f.origin, f.orientation, sc)))).elements.slice();
+    const want = (f: PoseFrame, sc: typeof scale2 | null): number[] => new Mat4().multiplyMatrices(entry, new Mat4().fromArray(Array.from(acFrameMatrix(f.origin, f.orientation, sc)))).elements.slice();
     expectClose(rowMatrix(r, o.first), want(frames[0], null));
     expectClose(rowMatrix(r, o.first + 1), want(frames[2], scale2));
     // no frames: the rest pose (the record's own local, here a translation)
@@ -185,10 +185,10 @@ describe('dynamic parts: the pose', () => {
     const h2 = r.w.dyn!.addObject(rec2);
     r.w.dyn!.setObjectPose(h2, entry.elements);
     const o2 = { first: 0, count: 0 }; r.w.dyn!.rowsOf(h2, o2);
-    expectClose(rowMatrix(r, o2.first), new THREE.Matrix4().multiplyMatrices(entry, new THREE.Matrix4().makeTranslation(3, 4, 5)).elements.slice());
+    expectClose(rowMatrix(r, o2.first), new Mat4().multiplyMatrices(entry, new Mat4().makeTranslation(3, 4, 5)).elements.slice());
     // a part whose frame is missing takes its rest pose
     r.w.dyn!.setObjectPose(h, entry.elements, [frames[0]]);
-    expectClose(rowMatrix(r, o.first + 1), new THREE.Matrix4().multiplyMatrices(entry, new THREE.Matrix4().fromArray(Array.from(rec.parts[1].local))).elements.slice());
+    expectClose(rowMatrix(r, o.first + 1), new Mat4().multiplyMatrices(entry, new Mat4().fromArray(Array.from(rec.parts[1].local))).elements.slice());
   });
 
   it('a pose identical to the last writes nothing: no row dirtied, nothing uploaded, nothing re-filed; a changed pose dirties exactly its own rows', () => {

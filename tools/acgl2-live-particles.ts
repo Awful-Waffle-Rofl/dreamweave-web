@@ -29,10 +29,6 @@ export const PARTICLES_JS = `(() => {
   if (ac && ac.spellEffects) {
     threeSimulated = ac.spellEffects.activeCount;
     threeMeshes = 0; threeInstanced = 0;
-    ac.sceneManager.scene.traverse((o) => {
-      if (typeof o.name === 'string' && o.name.startsWith('particle_gfx')) threeMeshes++;
-      if (o.isInstancedMesh && o.parent && typeof o.parent.name === 'string' && o.parent.name.startsWith('particles_')) threeInstanced++;
-    });
   }
   // C5b: where the emitters' parent frames come from, and (for an object with a part emitter) the record's part frames against the three part node they replace.
   let selfClaim = null, selfChecked = null, selfMaxDelta = null, selfSet = null;

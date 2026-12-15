@@ -35,7 +35,7 @@ export const ACGL2_OBJECT_MODEL_JS = `const acgl2Inst = () => { const h = window
     return { parts: dm.parts.length, slots: [...slots], remapped: !!rm };
   };`;
 
-/** The perf-material-census page expression: one row per drawn remote object ({name, meshes = parts, materials = distinct surface slots, inFrustum}); a shared string so the live probe runs the very text the tool does. */
+/** The object-model census page expression: one row per drawn remote object ({name, meshes = parts, materials = distinct surface slots, inFrustum}); run by tools/probe-object-model.ts. */
 export const MATERIAL_CENSUS_JS = `
 (() => {
   ${SERVER_OBJECT_RECORDS_JS}

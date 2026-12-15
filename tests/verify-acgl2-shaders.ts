@@ -1,8 +1,8 @@
 /**
  * @ac/acgl2 shader family: structure of the generated GLSL and the RETAIL colour model (gamma-space modulate, per-vertex linear
  * fog, one decode at the end for a linear target). acgl2 deliberately does NOT copy three's sRGB round trip or its per-fragment
- * smoothstep fog; one test keeps the capture of three's program (tools/acgl2-capture-three-programs.ts) to prove the difference
- * is real. Compiling the GLSL in a browser is tools/glsl-compile-check.ts --provider acgl2 (not run from vitest); pixels are
+ * smoothstep fog; the one test that proved the difference against a capture of three's program retired with the capture tool
+ * (three was frozen). Compiling the GLSL in a browser is tools/glsl-compile-check.ts --provider acgl2 (not run from vitest); pixels are
  * tools/acgl2-gl-smoke.ts.
  */
 import { describe, expect, it } from 'vitest';
@@ -11,7 +11,6 @@ import { GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_LIGHTS_BLOCK, GLSL_VERTEX_FOG }
 import { GLSL_CELL_LIGHT } from '../packages/acgl2/src/shaders/cell.js';
 import { LIGHTS_BYTES, LIGHT_SET_SIZE, MAX_LIGHTS, MAX_LIGHT_SETS } from '../packages/acgl2/src/gl/Lights.js';
 import { BLOCK_TEX_WIDTH, CELL_BLOCKS_PER_ROW, CELL_BLOCKS_PER_ROW_LOG2, CELL_TEXELS_PER_BLOCK } from '../packages/acgl2/src/gl/Capabilities.js';
-import { report } from '../tools/acgl2-capture-three-programs.ts';
 
 const norm = (s: string): string => s.replace(/\s+/g, ' ').trim();
 
@@ -201,14 +200,6 @@ describe('acgl2 colour path is retail\'s gamma-space model', () => {
     expect(mesh).toContain('if (u_pass == 1 && texel.a < s0.z) discard;');
   });
 
-  it('three\'s program is a DIFFERENT chain (the capture proves it): an sRGB round trip and a per-fragment smoothstep fog', () => {
-    const srgb = report();
-    for (const p of srgb.programs) {
-      expect(p.fragmentTail, p.name).toContain('sRGBTransferOETF( vec4( diffuseColor.rgb, 1.0 ) )');
-      expect(p.fragmentTail, p.name).toContain('float fogFactor = smoothstep( fogNear, fogFar, vFogDepth );');
-      expect(norm(GLSL_COLOR_FUNCS), p.name).not.toContain(norm(p.sRGBTransferOETF));
-    }
-  });
 });
 
 describe('acgl2 cell program (A2.0): baked colour + ambient + dynamic lights, per vertex', () => {

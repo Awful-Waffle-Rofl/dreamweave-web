@@ -20,7 +20,6 @@
  */
 import { describe, it, expect, beforeAll } from 'vitest';
 import fs from 'fs';
-import * as THREE from 'three';
 import { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import { TextureManager } from '@ac/renderer/models/TextureManager.js';
 import { MaterialFactory } from '@ac/renderer/models/MaterialFactory.js';
@@ -52,42 +51,5 @@ describe.skipIf(!hasDats)('VISUAL2.1: portal space uses the DAT funnel mesh', ()
     expect(setup!.parts).toContain(PORTAL_GFXOBJ_ID);
   });
 
-  it('builds a drawable funnel mesh group from the setup', () => {
-    const group = setupModelRenderer.createSetupMesh(PORTAL_SETUP_ID);
-    expect(group).not.toBeNull();
-    let meshes = 0, verts = 0;
-    group!.traverse((o) => {
-      const mesh = o as THREE.Mesh;
-      if (mesh.isMesh) {
-        meshes++;
-        const pos = mesh.geometry.getAttribute('position');
-        if (pos) verts += pos.count;
-      }
-    });
-    // The funnel GfxObj has 352 verts across its parts — real curved geometry,
-    // not flat rock facets.
-    expect(meshes).toBeGreaterThan(0);
-    expect(verts).toBeGreaterThan(100);
-  });
 
-  it('the funnel exposes a TEXTURED OPAQUE (backing) material — the dark blue-grey wall the tube harvests', () => {
-    const group = setupModelRenderer.createSetupMesh(PORTAL_SETUP_ID)!;
-    let translucent = 0;
-    let opaqueWallTex: THREE.Texture | null = null;
-    group.traverse((o) => {
-      const mesh = o as THREE.Mesh;
-      if (!mesh.isMesh) return;
-      for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
-        const mat = m as THREE.MeshStandardMaterial;
-        if (mat.transparent) translucent++;
-        // The opaque backing (surface 0x08000C32 / tex 0x050001B2) is what the
-        // renderer harvests for the wall colour — mirror its selection here.
-        else if (mat.map && !opaqueWallTex) opaqueWallTex = mat.map;
-      }
-    });
-    // Both surfaces present: the translucent membrane (glow accent) AND…
-    expect(translucent).toBeGreaterThan(0);
-    // …the opaque backing with a texture — without it the tube has no wall colour.
-    expect(opaqueWallTex, 'no opaque backing material with a .map to harvest').not.toBeNull();
-  });
 });

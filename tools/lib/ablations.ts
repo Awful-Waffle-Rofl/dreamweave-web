@@ -21,7 +21,7 @@
  * `updateBuildingShells` (main.ts) is a one-line forwarder to `landblockObjects.updateBuildingShells`, which is a bounding-box loop and not a
  * draw cost, so it is not an ablation.
  *
- * What "hidden" means for the matrix walk: the scene's per-frame matrix walk stops at a hidden TOP-LEVEL child (scene/HiddenSubtreeMatrixSkip.ts).
+ * What "hidden" means for the matrix walk: the scene's per-frame matrix walk stops at a hidden TOP-LEVEL child (tests/_harness/hiddenSubtreeMatrixSkipOracle.ts (deleted from the game in C13c)).
  * Kinds whose roots are top-level scene children (the pooled scenery, statics and building meshes, the terrain pool meshes,
  * the retail sky) therefore shed their matrix walk AND their draw submission, so their delta is the whole of their cost on those two paths.
  * objects.hidden is not a scene root at all since C1b-3f-5: a server object is its record, and the row closes the draw gate acgl2's object feed reads (`record.drawn`), shedding the feed's filing and
@@ -265,7 +265,8 @@ function hiddenKind(name: string, describe: string, rootsJs: string, extra: { ap
 // ---------------------------------------------------------------------------------------------------------------------
 // Roots by kind (page expressions `() => Object3D[]`)
 
-const SCENE = `window.__ac.sceneManager.scene`;
+/** C14z: the world has no scene graph, so a build without one reads an EMPTY scene here (every node-based row then finds nothing instead of throwing). */
+const SCENE = `(window.__ac.sceneManager.scene || { children: [], userData: {}, traverse() {}, isNoScene: true })`;
 /** Top-level scene children whose name starts with a pool prefix (main.ts: 'sceneryinst', 'staticinst', 'bldginst'; SceneryInstancePool names a mesh `${prefix}_${gfxObjId}${suffix}`). */
 const poolRoots = (prefix: string): string => `() => ${SCENE}.children.filter((o) => typeof o.name === 'string' && o.name.startsWith(${JSON.stringify(prefix + '_')}))`;
 
@@ -1246,7 +1247,7 @@ export function fingerprintTask(): string {
     const ids = (window.__perfFnIds ||= new WeakMap()); let next = (window.__perfFnNext ||= 1);
     const idOf = (f) => { if (typeof f !== 'function') return f === null || f === undefined ? 'none' : typeof f; let i = ids.get(f); if (i === undefined) { i = next++; window.__perfFnNext = next; ids.set(f, i); } return 'fn' + i; };
     const own = (o, k) => !!o && Object.prototype.hasOwnProperty.call(o, k);
-    const nodes = {}; sm.scene.traverse((o) => { nodes[o.uuid] = o.visible ? 1 : 0; });
+    const nodes = {}; if (sm.scene) sm.scene.traverse((o) => { nodes[o.uuid] = o.visible ? 1 : 0; });
     // A server object has no node (C1b-3f-5): the draw gate the object rows close is its record's \`drawn\`, carried under the id the rows name it by (rec:<guid hex>).
     const som0 = ac.serverObjectManager;
     if (som0 && typeof som0.getAllObjects === 'function') for (const o of som0.getAllObjects().values()) if (o && o.record && o.record.geometry === true) nodes['rec:' + (o.guid >>> 0).toString(16)] = o.record.drawn ? 1 : 0;

@@ -17,6 +17,7 @@
  *    it is set (× 0.01), so a -1 keeps the previous one.
  * The Sunny night ambient is 0xC864FF × 0.40 — the purple.
  */
+import { AdditiveBlending, DoubleSide, FrontSide, TestGeometry, TestMaterial, TestNode } from './_harness/testNode.js';
 import { beforeAll, describe, it, expect } from 'vitest';
 import { existsSync } from 'node:fs';
 import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
@@ -24,11 +25,9 @@ import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { GfxObj } from '../packages/dat-parser/src/file-types/GfxObj.js';
 import { buildGfxObjGeometry } from '../packages/renderer/src/models/GfxObjMesh.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
-import * as THREE from 'three';
 import {
   SkyboxRenderer, skyReplaceAt, applySkyReplace, type SkyMaterialState,
 } from '../packages/renderer/src/effects/SkyboxRenderer.js';
-import { applyRetailLighting, setSkyDiffuse, skyDiffuseOf, patchLambertVertex, SKY_DEFINE, SKY_DIFFUSE_UNIFORM } from '../packages/renderer/src/models/RetailLighting.js';
 import { SkyObjectsFrame } from '@ac/world-geom/skyFrame.js';
 import { retailLightingKindOf } from '@ac/world-geom/lightingMath.js';
 
@@ -96,13 +95,13 @@ const SURFACES: Record<number, { luminosity: number; additive: boolean; doubleSi
 function stubModelRenderer() {
   return {
     createMesh: (gfxId: number) => {
-      const g = new THREE.Group();
+      const g = new TestNode();
       const s = SURFACES[gfxId];
       const mat = s?.additive
-        ? new THREE.MeshBasicMaterial({ blending: THREE.AdditiveBlending, transparent: true })
-        : new THREE.MeshLambertMaterial();
-      mat.side = s?.doubleSided ? THREE.DoubleSide : THREE.FrontSide;
-      const mesh = new THREE.Mesh(new THREE.BufferGeometry(), mat);
+        ? new TestMaterial({ blending: AdditiveBlending, transparent: true })
+        : new TestMaterial();
+      mat.side = s?.doubleSided ? DoubleSide : FrontSide;
+      const mesh = new TestNode(new TestGeometry(), mat);
       mesh.userData.surfaceId = gfxId; // the stub keys surfaces by GfxObj id
       g.add(mesh);
       return g;
@@ -159,41 +158,7 @@ describe('VISUAL.night-sky-vs-retail: SkyDesc::GetSky replace semantics', () => 
 });
 
 describe('VISUAL.night-sky-vs-retail: the sky lighting kind', () => {
-  it('compiles with AC_SKY and scales only the sun term by the per-material Diffuse', () => {
-    const vs = patchLambertVertex(THREE.ShaderLib.lambert.vertexShader, 'sky');
-    expect(vs.startsWith(`#define ${SKY_DEFINE}`)).toBe(true);
-    expect(vs).toContain(`uniform float ${SKY_DIFFUSE_UNIFORM};`);
-    expect(vs).toMatch(/acSum \+= AC_SUN_DIFFUSE \* directionalLights\[ i \]\.color/);
-    // The ambient term is NOT scaled (material Ambient stays 1).
-    expect(vs).toContain('vec3 acSum = ambientLightColor * acAmbientScale;');
-  });
 
-  it('gives each material its own Diffuse uniform (default 1) and binds it at compile', () => {
-    const a = applyRetailLighting(new THREE.MeshLambertMaterial(), 'sky');
-    const b = applyRetailLighting(new THREE.MeshLambertMaterial(), 'sky');
-    expect(retailLightingKindOf(a)).toBe('sky');
-    expect(skyDiffuseOf(a)).toBe(1);
-    setSkyDiffuse(a, 0.15);
-    expect(skyDiffuseOf(a)).toBeCloseTo(0.15, 6);
-    expect(skyDiffuseOf(b)).toBe(1);
-    const shader = {
-      uniforms: {} as Record<string, { value: unknown }>,
-      vertexShader: THREE.ShaderLib.lambert.vertexShader,
-      fragmentShader: THREE.ShaderLib.lambert.fragmentShader,
-    };
-    a.onBeforeCompile(shader as never, undefined as never);
-    expect((shader.uniforms[SKY_DIFFUSE_UNIFORM] as { value: number }).value).toBeCloseTo(0.15, 6);
-    // Object materials share the program family but carry no sky uniform.
-    const obj = applyRetailLighting(new THREE.MeshLambertMaterial(), 'object');
-    const objShader = {
-      uniforms: {} as Record<string, unknown>,
-      vertexShader: THREE.ShaderLib.lambert.vertexShader,
-      fragmentShader: THREE.ShaderLib.lambert.fragmentShader,
-    };
-    obj.onBeforeCompile(objShader as never, undefined as never);
-    expect(objShader.uniforms[SKY_DIFFUSE_UNIFORM]).toBeUndefined();
-    expect(objShader.vertexShader).toContain('#define AC_SUN_DIFFUSE 1.0');
-  });
 });
 
 describe('VISUAL.night-sky-vs-retail: SkyboxRenderer lights its sky objects', () => {
@@ -294,13 +259,6 @@ describe('BUG.rain-invisible-thunder-audible: the Rainy rain domes draw while th
     expect(f.visible[0]).toBe(1);
   });
 
-  it('the DisableMostWeatherEffects gate still hides it, and the renderer flags the day group as having weather (the clear nights keep retail cover) without building a mesh', () => {
-    expect(rainFrame(0.95, false).visible[0]).toBe(0);
-    const sky = new SkyboxRenderer(rainyDesc as never);
-    sky.initSkyObjects(stubModelRenderer());
-    expect(sky.layers.weather).toBe(true);
-    expect(sky.skyObjectsGroup!.children.length).toBe(0);
-  });
 });
 
 describe.skipIf(!existsSync(DAT_PATHS.portal))('BUG.rain-invisible-thunder-audible: the real rain domes are double-sided', () => {

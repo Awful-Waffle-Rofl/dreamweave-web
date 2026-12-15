@@ -24,7 +24,6 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { Vec3 } from '../packages/world-geom/src/math/vec3obj.js';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import * as THREE from 'three';
 import { fakeSetup } from './_harness/somFixture.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { MotionManager } from '../packages/renderer/src/animation/MotionManager.js';

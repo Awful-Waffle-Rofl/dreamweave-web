@@ -1,10 +1,9 @@
-import type * as THREE from 'three';
 import type { WorldCanvas } from '../../scene/WorldCanvas.js';
 import type { Acgl2Dats, Acgl2Health, Acgl2Init, FrameStats, WorldReadiness } from '@ac/acgl2';
 import type { WorldReadySource } from './worldReady.js';
 import { shadowRecord } from '@ac/world-geom/records/shadow.js';
 import { noteAcgl2Frame } from './frameCount.js';
-import { Acgl2FrameError, drawAcgl2Frame, type Acgl2FrameApi, type Acgl2OverlayFrame } from './frame.js';
+import { Acgl2FrameError, drawAcgl2Frame, type Acgl2FrameApi, type FrameBackground, type Acgl2OverlayFrame } from './frame.js';
 import type { SkyWeatherEmitters, SkyWeatherTarget } from './skyWeather.js';
 import type { WorldParticleAdopter, WorldParticleManager } from './worldParticles.js';
 import type { HorizonAdopter, HorizonRingTarget } from './horizonAdopter.js';
@@ -124,12 +123,11 @@ export type Acgl2Factory = (init: Acgl2Init) => Acgl2Instance;
 
 /** The slice of SceneManager the host drives. */
 export interface Acgl2SceneHost {
-  readonly scene: THREE.Scene;
   /** The world camera record (SceneManager.cameraRecord): the camera acgl2 reads. There is no three camera. */
   readonly cameraRecord: CameraRecord;
   /** The world canvas and its GL context (SceneManager.renderer; three-free): acgl2 draws on it. */
   readonly renderer: WorldCanvas | null;
-  worldDrawHook: ((world: WorldCanvas, scene: THREE.Scene) => void) | null;
+  worldDrawHook: ((world: WorldCanvas, backdrop: FrameBackground | null) => void) | null;
 }
 
 /** What main.ts supplies of the world's roots: whether there is a sky for acgl2 to draw. */
@@ -528,22 +526,21 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
    * The world draw hook. Whatever throws inside a frame, the frame is never left to escape into the render loop (it would throw again on every frame with no notice): an error that
    * is not an `Acgl2FrameError` (a throw from a cell hub update, the viewer light, a root list, `invalidateGlState`, a clear) fails the install like one, once: blank world and the notice.
    */
-  function hook(world: WorldCanvas, scene: THREE.Scene): void {
+  function hook(world: WorldCanvas, background: FrameBackground | null): void {
     try {
-      hookBody(world, scene);
+      hookBody(world, background);
     } catch (err) {
       // After the first failure every frame is a clear: a clear that keeps throwing must not rebuild the notice plate each frame, so only the first failure is reported.
       if (failure === null) fail(`hook threw: ${err instanceof Error ? err.message : String(err)}`, err);
     }
   }
 
-  function hookBody(world: WorldCanvas, scene: THREE.Scene): void {
+  function hookBody(world: WorldCanvas, background: FrameBackground | null): void {
     const a = instance;
     drewLastFrame = false; // set again below only when this frame is drawn to the end
     hub.sync(); // C3-tr: the landblocks the terrain streamer loaded or unloaded since the last frame, into the hub (and on to acgl2's world once it is attached)
     shadowRecord.drawn = false; // set again by shadowStep when acgl2 clears and draws its casters this frame; read between frames
     // A frame acgl2 cannot draw is a clear: acgl2 is off or not built, the context is lost, or the view has no feed (indoors without the cell feed).
-    const background = scene.background !== null && (scene.background as THREE.Color).isColor === true ? (scene.background as THREE.Color) : null;
     if (!handle.enabled || !a || contextLost || !(cellState === 'attached' || deps.outdoors())) {
       handle.frameMs = 0;
       copyStats(handle.stats, ZERO_STATS);

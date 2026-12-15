@@ -1,7 +1,5 @@
 import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
-import { DegradeLod } from '../models/DegradeLod.js';
-import { CELL_LIGHTING_KEY } from '../models/RetailLighting.js';
-import { linkedRoot, requestPartFrames } from '../models/PartRecordLink.js';
+import { requestPartFrames } from '../models/PartRecordLink.js';
 import { holderRecordOf } from '../models/HeldRecords.js';
 import type { ParticleFrameSource } from './ParticleSystem.js';
 
@@ -18,39 +16,30 @@ import type { ParticleFrameSource } from './ParticleSystem.js';
  * A held copy (`heldGuid` set) is a record nobody writes from a three node: its pose comes from `world/HeldCopyPose`, composed by the host for a copy with `wantPartFrames` (a root
  * emitter takes the claim too) and at once when an emitter starts (`requestPartFrames`). A copy the host could not compose (`partFrameStamp` still 0) has no frame: getFrame false.
  *
- * The cell flags are `inCell`, `ownerCell` and `inLandCell`. A SERVER object has no three node any more (C1b-3f-5): they are its record's (`inCell`, `emitterCell`; a land cell is not an
- * env cell). The local player's model, a static's anchor and a loose anchor still have a node, and carry them in its userData (CELL_LIGHTING_KEY, `emitterCellId`, DegradeLod.LAND_CELL_KEY).
- */
+ * The cell flags are `inCell`, `ownerCell` and `inLandCell`. A node-less owner has them on its record (`inCell`, `emitterCell`; a land cell is not an env cell). A DAT static's script anchor and the
+ * local player's self record (C13c: both are records now) answer `inLandCell` false whatever their `inCell` says, as their nodes did (no LAND_CELL_KEY was ever set on them): `landCellFollowsRecord` false.
+ *  */
 export const NO_PART = 0xFFFFFFFF;
-
-/** The slice of a three object the flag reads need (structural: no three import). */
-interface FlagNode { readonly userData: Record<string, unknown>; readonly parent: FlagNode | null }
 
 export interface Vec3Like { x: number; y: number; z: number }
 export interface QuatLike { x: number; y: number; z: number; w: number }
 
-export function makeRecordEmitterFrameSource(root: object | undefined, rec: ObjectRecord, offset: Vec3Like, partIndex: number): ParticleFrameSource {
-  let owner = root as FlagNode | undefined;
+export function makeRecordEmitterFrameSource(rec: ObjectRecord, offset: Vec3Like, partIndex: number, landCellFollowsRecord = true): ParticleFrameSource {
   const epoch = rec.epoch;
   const part = (partIndex >>> 0) === NO_PART ? -1 : partIndex;
   // A held copy has no pose of its own to read: the host composes it (`world/HeldCopyPose`) for a copy somebody wants, and that is a root emitter's pose as much as a part's.
   const held = rec.heldGuid !== 0;
   const wants = part >= 0 || held;
-  // A held copy has no node of its own: its cell flags are its HOLDER's, read from the holder's node as it is NOW (a rebuild of the holder's mesh moves the root).
+  // A held copy's cell flags are its HOLDER's.
   const flagRec = (): ObjectRecord => (held ? holderRecordOf(rec) ?? rec : rec);
-  // The node the flags are read off, or null when the owner has none (a server object: its record carries them).
-  const flagNode = (): FlagNode | null => { const r = flagRec(); return r === rec && owner !== undefined ? owner : ((linkedRoot(r) as FlagNode | undefined) ?? null); };
   let released = false;
   if (wants) {
     rec.wantPartFrames++;
-    requestPartFrames(owner ?? rec, rec); // the part's frame (a copy's pose) for THIS frame: the animation step has already run
+    requestPartFrames(rec, rec); // the part's frame (a copy's pose) for THIS frame: the animation step has already run
   }
   return {
     kind: 'record',
     offset: { x: offset.x, y: offset.y, z: offset.z },
-    rebind(from: object, to: object) {
-      if (owner === (from as FlagNode)) owner = to as FlagNode;
-    },
     getFrame(outPos: Vec3Like, outQuat: QuatLike): boolean {
       if (rec.epoch !== epoch) return false;
       if (held && rec.partFrameStamp === 0) return false; // the host could not compose the copy (no holding location, no Setup): there is no pose to follow
@@ -69,31 +58,15 @@ export function makeRecordEmitterFrameSource(root: object | undefined, rec: Obje
       if (wants && rec.epoch === epoch && rec.wantPartFrames > 0) rec.wantPartFrames--;
     },
     inCell() {
-      const node = flagNode();
-      if (node === null) return flagRec().inCell;
-      for (let n: FlagNode | null = node; n; n = n.parent) {
-        const v = n.userData[CELL_LIGHTING_KEY];
-        if (v !== undefined) return v === true;
-      }
-      return false;
+      return flagRec().inCell;
     },
     ownerCell() {
-      const node = flagNode();
-      if (node === null) return flagRec().emitterCell >>> 0;
-      for (let n: FlagNode | null = node; n; n = n.parent) {
-        const v = n.userData.emitterCellId;
-        if (typeof v === 'number') return v >>> 0;
-      }
-      return 0;
+      return flagRec().emitterCell >>> 0;
     },
     inLandCell() {
-      const node = flagNode();
-      if (node === null) return !flagRec().inCell;
-      for (let n: FlagNode | null = node; n; n = n.parent) {
-        const v = n.userData[DegradeLod.LAND_CELL_KEY];
-        if (v !== undefined) return v === true;
-      }
-      return false;
+      // The player's own record and its held copies (flagRec is the holder) say false: they were a childless anchor node with no land-cell tag; every other record says "not in a cell".
+      const f = flagRec();
+      return landCellFollowsRecord && !f.self ? !f.inCell : false;
     },
   };
 }

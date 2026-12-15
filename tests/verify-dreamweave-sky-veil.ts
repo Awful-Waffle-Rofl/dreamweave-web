@@ -2,9 +2,9 @@
  * The Veil night sky: the `sky` feature's lifecycle and frame hook writing the three-free `skyVeil` record (C4-vl), the record and its data, the JS mirrors of the draw, and its gfx-ab rows.
  * Every assertion calls the shipped functions (no source text is read).
  */
+import { TestCamera, TestGeometry, TestNode } from './_harness/testNode.js';
 import { effectGaps } from '../tools/lib/draw-census-lib.js';
 import { describe, expect, it } from 'vitest';
-import * as THREE from 'three';
 import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
 import { installEnhancedGraphics, GFX_FEATURES, GFX_DEBUG_TOOLS, type GfxDebugTools, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { NO_EFFECTS, type GfxController, type GfxPreset, type GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
@@ -74,7 +74,7 @@ const tinyStars = (): VeilStars => ({
 });
 
 interface Rig {
-  host: GfxSceneHost & { scene: THREE.Scene };
+  host: GfxSceneHost & { scene: TestNode };
   ctrl: GfxController;
   inst: ReturnType<typeof installEnhancedGraphics>;
   hook: () => GfxFrameHook;
@@ -89,7 +89,7 @@ interface Rig {
 }
 
 function rig(opts: { preset?: GfxPreset; bake?: SkyInstallerDeps['bake']; dome?: Parameters<typeof skyGroup>[0] } = {}): Rig {
-  const host = { scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), frameHook: null, frameShed: null } as Rig['host'];
+  const host = { scene: new TestNode(), camera: new TestCamera(), frameHook: null, frameShed: null } as Rig['host'];
   const ctrl = fakeController(opts.preset ?? 'classic');
   const sky = skyGroup(opts.dome);
   const env = {
@@ -461,7 +461,7 @@ describe('Veil: the record and its data', () => {
     expect([r.on, r.cloudScale, r.faces?.length]).toEqual([false, 1, 6]);
   });
 
-  it('the sphere is THREE.SphereGeometry(1, 96, 48) vertex for vertex (golden values taken from three\'s own geometry)', () => {
+  it('the sphere is TestGeometry(1, 96, 48) vertex for vertex (golden values taken from three\'s own geometry)', () => {
     const sp = veilSphere();
     expect(veilSphere()).toBe(sp);
     expect([sp.positions.length, sp.indices.length, sp.indices.constructor.name]).toEqual([14259, 27072, 'Uint16Array']);
