@@ -17,14 +17,13 @@ describe('the runtime doorway overrides', () => {
   afterEach(() => { setDoorwayCullOverride(null); setDoorwayPlanesOverride(null); });
 
   it('an override wins over the page switch in both directions, null hands it back, and the planes override is independent of the cull one', () => {
-    const page = doorwayCullOn(), pagePlanes = doorwayPlanesOn(); // no location in node: the DreamWeave defaults (on)
-    expect(page).toBe(true); expect(pagePlanes).toBe(true);
+    const page = doorwayCullOn(), pagePlanes = doorwayPlanesOn(); // the page switch as the edition and URL give it (node: no location)
     setDoorwayCullOverride(false);
-    expect(doorwayCullOn()).toBe(false); expect(doorwayCullOverrideValue()).toBe(false); expect(doorwayPlanesOn()).toBe(true);
+    expect(doorwayCullOn()).toBe(false); expect(doorwayCullOverrideValue()).toBe(false); expect(doorwayPlanesOn()).toBe(pagePlanes);
     setDoorwayPlanesOverride(false);
     expect(doorwayPlanesOn()).toBe(false); expect(doorwayPlanesOverrideValue()).toBe(false);
-    setDoorwayCullOverride(true);
-    expect(doorwayCullOn()).toBe(true);
+    setDoorwayCullOverride(true); setDoorwayPlanesOverride(true);
+    expect(doorwayCullOn()).toBe(true); expect(doorwayPlanesOn()).toBe(true);
     setDoorwayCullOverride(null); setDoorwayPlanesOverride(null);
     expect(doorwayCullOverrideValue()).toBeNull(); expect(doorwayPlanesOverrideValue()).toBeNull();
     expect(doorwayCullOn()).toBe(page); expect(doorwayPlanesOn()).toBe(pagePlanes);

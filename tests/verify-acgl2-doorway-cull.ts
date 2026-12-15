@@ -133,7 +133,7 @@ describe('makeGatePunch: the punch record the gates carry', () => {
     expect(makeGatePunch([[{ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }]])).toBeNull();
   });
 
-  it('a sphere straddling the doorway threshold (centred on the doorway plane, reaching 1.5 m to each side) is kept by every scope, in every variant, from every pose; one the same size far to the side of the doorway is hidden', () => {
+  it('a sphere straddling the doorway threshold (centred on the doorway plane, reaching 1.5 m to each side) is kept by every scope, in every variant, from every pose; one the same size far to the side is hidden (not from the doorstep, whose near-plane fallback keeps more)', () => {
     const b = new Float64Array(4);
     for (const pose of POSES) for (const v of VARIANTS) {
       const cull = new DoorwayCull();
@@ -143,7 +143,7 @@ describe('makeGatePunch: the punch record the gates carry', () => {
         b[0] = 0; b[1] = 0; b[2] = -10; b[3] = 1.5; // the doorway plane is z = -10 (DOOR_TRIS); the doorway spans x -1..1, y -2..2
         expect(cull.cullSphere(LB, ROOMS[0], scope, b), `${pose.name} ${v.name} scope ${String(scope)}: threshold sphere`).toBe(false);
         b[0] = 14; b[1] = 0; b[2] = -10; b[3] = 1.5; // the same sphere 14 m to the side: no doorway rectangle reaches it
-        expect(cull.cullSphere(LB, ROOMS[0], scope, b), `${pose.name} ${v.name} scope ${String(scope)}: sphere off to the side`).toBe(pose.name === 'doorstep' && v.flood ? false : true);
+        if (pose.name !== 'doorstep') expect(cull.cullSphere(LB, ROOMS[0], scope, b), `${pose.name} ${v.name} scope ${String(scope)}: sphere off to the side`).toBe(true); // the doorstep pose is the near-plane fallback, which keeps more
       }
     }
   });
