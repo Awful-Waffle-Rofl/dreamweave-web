@@ -1000,8 +1000,6 @@ export class World {
    */
   private doorway: DoorwayJudge | null = null;
   private readonly dwSphere = new Float64Array(4);
-  /** Per part: the frame stamp of the last time the doorway cull skipped it in a drawn cell's list (a part filed in two drawn cells can be skipped in one and added in the other). */
-  private dwHideStamp = new Int32Array(0);
   setDoorway(j: DoorwayJudge | null): void { this.doorway = j; }
   get doorwayJudge(): DoorwayJudge | null { return this.doorway; }
 
@@ -1504,8 +1502,6 @@ export class World {
     const planned = fill.plannedCells;
     st.envCellsDrawn = this.cellDrawN;
     const dj = punchOn ? this.doorway : null;
-    if (dj !== null && this.dwHideStamp.length < this.stamp.length) this.dwHideStamp = new Int32Array(this.stamp.length);
-    const dwStamp = this.dwHideStamp;
     for (let k = 0; k < this.cellDrawN; k++) {
       const objSet = LIGHT_SET_OBJECT_BASE + this.cellSetOf[k];
       // A cell the doorway cull holds to the shown doorways (an outdoor frame): its parts are tested against them below.
@@ -1523,8 +1519,7 @@ export class World {
         if (this.stamp[i] === stampNow) {
           vis = fill.visible(i);
           // Draw once: a part the landscape walk already claimed is planned in the landscape pass, and the indoor pass (a fresh planner stamp) would draw it again.
-          // ...except a part the DOORWAY cull skipped in an earlier drawn cell this frame: it was never added anywhere, so this cell (if it is not held, or the part passes there) must still add it.
-          if (vis && !fill.cellWalked(i) && !(dj !== null && dwStamp[i] === stampNow)) continue;
+          if (vis && !fill.cellWalked(i)) continue;
           // A part this walk already visited (found in a second drawn cell) keeps the set the first visit gave it; one the LANDSCAPE walk claimed is drawn by the landscape pass (the
           // `mesh` program, sun only, retail's useSunlightSet(1)), which reads no light set.
         } else {
@@ -1540,7 +1535,7 @@ export class World {
           }
         }
         if (!vis || k >= planned) continue;
-        if (dwHeld && this.doorwayHides(dj!, i, isMesh, dwBlock, dwCell, dwBox)) { st.doorwayCulled++; dwStamp[i] = stampNow; continue; }
+        if (dwHeld && this.doorwayHides(dj!, i, isMesh, dwBlock, dwCell, dwBox)) { st.doorwayCulled++; continue; }
         if (isMesh) fill.setIndoorStructure(k, i); else fill.addToIndoorCell(k, i);
       }
     }
