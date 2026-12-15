@@ -217,6 +217,54 @@ describe('a hall of dynamic lights (the Drift network): the list budget and the 
     expect(channelOf(bare.r, bare.meshes[1]).ch, 'no light reaches cell 1: the no-set channel').toBe(-1);
   });
 
+  it('a full set table: cells whose own set does not fit keep the shared set (cellMeshNoRoom counts them), the table never passes MAX_LIGHT_SETS, and a stab in such a cell has a valid channel', () => {
+    // 31 lights of varied falloff and 1200 small cells scattered over the same 18 m square (a fixed LCG, so the run is repeatable): the lights that reach a cell change with its place, so the cells pick many distinct sets.
+    let seed = 12345;
+    const rnd = (): number => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+    const lightAt: Array<[number, number, number]> = [];
+    for (let q = 0; q < 31; q++) lightAt.push([LX - 9 + 18 * rnd(), OZ - 3 + 18 * rnd(), 1.2 + 2.6 * rnd()]); // x, z, falloff
+    const cellAt: Array<[number, number]> = [];
+    for (let n = 0; n < 1200; n++) cellAt.push([LX - 9 + 18 * rnd(), OZ - 3 + 18 * rnd()]);
+    const r = listRig();
+    const slot = r.w.ensureCellBlock(BLOCK);
+    const ids: number[] = [], meshes: number[] = [], stabs: number[] = [];
+    for (let n = 0; n < 1200; n++) {
+      const cell = (BLOCK | (0x100 + n)) >>> 0;
+      expect(r.w.openCell(cell, slot)).toBe(true);
+      const [x, z] = cellAt[n];
+      const m = addMesh(r, [o], { radius: 0.6 });
+      Object.assign(r.meshes[m] as unknown as Record<string, number>, { bx0: -0.3, bx1: 0.3, by0: -2, by1: 2, bz0: -0.3, bz1: 0.3 });
+      meshes.push(r.w.addCellPart(cell, addChain(r, [m]), matrix(x, 2, z), x, 2, z, PART_CELL_MESH));
+      // A stab in each of the last 40 cells (the table fills in cell order, so these are the cells that lose their own geometry set).
+      if (n >= 1160) stabs.push(r.w.addCellPart(cell, addChain(r, [addMesh(r, [o], { radius: 0.5 })]), matrix(x, 2, z), x, 2, z, 0));
+      ids.push(cell);
+    }
+    (r.a as unknown as { serverObjects: unknown }).serverObjects = {
+      collectLights: (_pool: unknown, _os: unknown, od: OdList) => { for (const [lx, lz, f] of lightAt) od.add(lx, 2, lz, 1, 0.5, 0.25, 1, f, lx, 2, lz); },
+    };
+    const big = { ids: new Uint32Array(1300), count: ids.length, has: (id: number) => ids.includes(id) };
+    big.ids.set(ids);
+    r.a.setCellFrame({ mode: 1, frameNo: 1, landscape: false, drawn: big, rects: { ids: new Uint32Array(0), vals: new Float64Array(0), count: 0 }, openGate: { ids: new Uint32Array(0), count: 0 }, pool: big } as unknown as CellFrameInput);
+    r.a.beginFrame(frame([LX, 2, OZ - 30])); // the camera well back, so every cell and stab is in view
+    const st = r.a.objectLightStats;
+    expect(st.dynamicLights).toBe(31);
+    expect(st.cellMeshNoRoom, `the table filled: some cells could not have their own set (cell sets ${st.cellMeshSets}, in use ${r.a.lightTable.setsInUse})`).toBeGreaterThan(0);
+    expect(st.cellMeshSets, 'and the others did').toBeGreaterThan(0);
+    expect(r.a.lightTable.setsInUse).toBeLessThanOrEqual(192); // MAX_LIGHT_SETS
+    let shared = 0;
+    for (let k = 0; k < ids.length; k++) if (r.w.drawnCellMeshSet(k) === r.w.cellMeshLightSet) shared++;
+    expect(shared, 'a cell without room draws with the shared set').toBeGreaterThanOrEqual(st.cellMeshNoRoom);
+    // Every cell's geometry channel is a valid one (a set, or the shared set), and the shared set holds lights (the 8 nearest the player).
+    for (const row of meshes) { const c = channelOf(r, row); expect(c.ch).toBeGreaterThanOrEqual(-1); expect(c.ch).toBeLessThan(LIGHT_SET_OBJECT_BASE - 1); }
+    const sharedCell = ids.findIndex((_, k) => r.w.drawnCellMeshSet(k) === r.w.cellMeshLightSet);
+    expect(sharedCell, 'a cell fell back to the shared set').toBeGreaterThanOrEqual(0);
+    expect(channelOf(r, meshes[sharedCell]).lights.length, 'the shared set holds lights, not none').toBeGreaterThan(0);
+    // Objects: each stab has a valid channel (its own set, the cell fallback set, or ambient only when the table is out), and most of them still get lights.
+    let lit = 0;
+    for (const row of stabs) { const c = channelOf(r, row); expect(c.ch).toBeGreaterThanOrEqual(LIGHT_SET_OBJECT_BASE - 1); if (c.lights.length > 0) lit++; }
+    expect(lit, 'stabs in the cells that lost their set still get lights').toBeGreaterThan(stabs.length / 2);
+  });
+
   it('the Lights block holds the same sets the CPU table does (the cull adds the cell sets before the upload)', () => {
     const { r, meshes } = hall(12);
     r.a.beginFrame(frame(CAM));
