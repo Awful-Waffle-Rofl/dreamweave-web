@@ -4,7 +4,7 @@
  *   1. the GLSL `hemiTint` numerically against GOLDEN values worked by hand from the pre-acgl2 build's constants (look/hemi.ts:16-17 at 95ea11c5), and exactly 1 when off;
  *   2. OFF = TODAY: `vertexLightD` with the switch off equals the pre-hemi formula (golden, hand-written here), bit for bit;
  *   3. the CONSUMERS: land, mesh, horizon and the cell program call it on the ambient term (particles do not);
- *   4. the Frame block carries the switch (detail.z), and the real frame path (`Acgl2.beginFrame`) writes it, off for a sealed interior;
+ *   4. the Frame block carries the switch (Frame.look.x), and the real frame path (`Acgl2.beginFrame`) writes it, off for a sealed interior;
  *   5. the host's rule (effect on, not sealed) and that the frame input carries the record.
  */
 import { describe, expect, it } from 'vitest';
@@ -23,7 +23,7 @@ const programs = programSources({ partsPerRow: 256, surfacesPerRow: 512 });
 const byName = (n: string) => programs.find((p) => p.name === n)!;
 const norm = (s: string): string => s.replace(/\s+/g, ' ');
 const HEMI_SRC = GLSL_BLOCKS.slice(GLSL_BLOCKS.indexOf('vec3 hemiTint('));
-const tint = (on: number, n: number[]): number[] => glslFunction(HEMI_SRC, { names: { u_detailTiling: [0, 0, on, 0] } })(n) as number[];
+const tint = (on: number, n: number[]): number[] => glslFunction(HEMI_SRC, { names: { u_look: [on, 0, 0, 0] } })(n) as number[];
 const close = (got: number[], want: number[]): void => { for (let i = 0; i < 3; i++) expect(got[i]).toBeCloseTo(want[i], 6); };
 
 describe('hemiTint: the shipped GLSL against the pre-acgl2 constants', () => {
@@ -35,7 +35,7 @@ describe('hemiTint: the shipped GLSL against the pre-acgl2 constants', () => {
     close(tint(1, [1, 0, 0]), [0.91, 0.88, 0.915]);
     close(tint(1, [0, 0.5, 0.8660254]), [0.80 + 0.75 * 0.22, 0.68 + 0.75 * 0.40, 0.55 + 0.75 * 0.73]);
   });
-  it('off (Frame.detail.z = 0): exactly 1 for every normal', () => {
+  it('off (Frame.look.x = 0): exactly 1 for every normal', () => {
     for (const n of [[0, 1, 0], [0, -1, 0], [1, 0, 0], [0.3, 0.6, 0.74]]) expect(tint(0, n)).toEqual([1, 1, 1]);
   });
 });
@@ -54,7 +54,7 @@ describe('off = today: the vertex light with the switch off is the pre-hemi form
     { n: [0.6, 0, 0.8], dif: 1, amb: [0.4, 0.4, 0.4], scale: 1.5, sun: [0.2, 0.2, 0.2], sd: [0.6, 0, 0.8] },
   ];
   const run = (c: typeof cases[number], on: number): number[] => {
-    const hemi = glslFunction(HEMI_SRC, { names: { u_detailTiling: [0, 0, on, 0] } });
+    const hemi = glslFunction(HEMI_SRC, { names: { u_look: [on, 0, 0, 0] } });
     return glslFunction(fn, { names: { u_ambient: [...c.amb, c.scale], u_sunColor: [...c.sun, 0], u_sunDir: [...c.sd, 0] }, fns: { hemiTint: (n) => hemi(n) } })(c.n, c.dif) as number[];
   };
   it('off: equals the golden formula to the last bit', () => {
@@ -83,7 +83,7 @@ describe('consumers: which programs call hemiTint', () => {
     expect(norm(GLSL_CELL_DELAYED_LIGHT)).toContain('clamp(cellAmbient() * hemiTint(n) + u_sunColor');
   });
   it('the cell program, evaluated numerically: the delayed object light tints its ambient and leaves the sun term', () => {
-    const hemi = glslFunction(HEMI_SRC, { names: { u_detailTiling: [0, 0, 1, 0] } });
+    const hemi = glslFunction(HEMI_SRC, { names: { u_look: [1, 0, 0, 0] } });
     const f = glslFunction(GLSL_CELL_DELAYED_LIGHT, { names: { u_sunColor: [0, 0, 0, 0], u_sunDir: [0, 1, 0, 0] }, fns: { cellAmbient: () => [0.2, 0.2, 0.2], hemiTint: (n) => hemi(n) } });
     close(f([0, -1, 0], 1) as number[], [0.2 * 0.80, 0.2 * 0.68, 0.2 * 0.55]);
   });
@@ -94,13 +94,13 @@ describe('the Frame block carries the switch', () => {
     view: new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), proj: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
     sunDir: [0, 1, 0], sunColor: [1, 1, 1], ambient: [0.1, 0.2, 0.3], objectAmbientScale: 1, fog: null, outputSrgb: true, time: 0,
   };
-  it('detail.z is float 38; on writes 1; omitted and false write the same block as before the feature existed (0)', () => {
-    expect(FRAME_OFFSET.hemi).toBe(38);
+  it('look.x is float 40; on writes 1; omitted and false write the same block as before the feature existed (0)', () => {
+    expect(FRAME_OFFSET.hemi).toBe(40);
     const a = new Float32Array(FRAME_FLOATS), b = new Float32Array(FRAME_FLOATS), c = new Float32Array(FRAME_FLOATS);
     packFrame(a, base); packFrame(b, { ...base, hemi: false }); packFrame(c, { ...base, hemi: true });
     expect([...a]).toEqual([...b]);
-    expect(a[38]).toBe(0);
-    expect(c[38]).toBe(1);
+    expect(a[40]).toBe(0);
+    expect(c[40]).toBe(1);
     expect([...c].filter((v, i) => v !== a[i]).length).toBe(1); // nothing else moved
   });
   const floats = (r: ReturnType<typeof rig>): Float32Array => { const b = r.fake.bufferBytes(r.a.ubos!.frameBuffer)!; return new Float32Array(b.buffer, b.byteOffset, FRAME_BYTES / 4); };

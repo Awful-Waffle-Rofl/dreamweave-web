@@ -44,12 +44,13 @@ export const GLSL_BLOCKS = `layout(std140) uniform Frame {
   vec4 u_fogColor;
   vec4 u_fogParams;
   vec4 u_detailTiling;
+  vec4 u_look;
 };
-// The hemisphere ambient tint (Frame.detail.z = 1 when on; docs/acgl2-dropped-enhanced.md section 4): the multiplier on the render ambient for a surface with world normal n,
+// The hemisphere ambient tint (Frame.look.x = 1 when on; docs/acgl2-dropped-enhanced.md section 4): the multiplier on the render ambient for a surface with world normal n,
 // ground colour at n.y = -1, sky colour at n.y = +1, linear in between (n.y * 0.5 + 0.5). 1.0 exactly when off, so the ambient times it is bit-identical to the ambient.
 // Colours: the pre-acgl2 build's HEMI_GROUND / HEMI_SKY (look/hemi.ts:16-17 at 95ea11c5).
 vec3 hemiTint(vec3 n) {
-  if (u_detailTiling.z < 0.5) return vec3(1.0);
+  if (u_look.x < 0.5) return vec3(1.0);
   return mix(vec3(0.80, 0.68, 0.55), vec3(1.02, 1.08, 1.28), clamp(n.y * 0.5 + 0.5, 0.0, 1.0));
 }
 `;

@@ -1,5 +1,5 @@
 /**
- * The host half of acgl2's hemisphere ambient tint (docs/acgl2-dropped-enhanced.md section 4): WHEN it runs. acgl2 owns the tint (the `hemiTint` shader function, Frame.detail.z);
+ * The host half of acgl2's hemisphere ambient tint (docs/acgl2-dropped-enhanced.md section 4): WHEN it runs. acgl2 owns the tint (the `hemiTint` shader function, Frame.look.x);
  * this file decides, once per frame before the frame input is built, whether it is on and writes that into the hemi record (packages/world-geom/src/records/hemi.ts), which the
  * frame input reads into `FrameInput.hemi`.
  *
