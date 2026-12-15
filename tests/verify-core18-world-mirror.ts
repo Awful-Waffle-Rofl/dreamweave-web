@@ -2,44 +2,52 @@
  * CORE.18 — the 3D world rendered as an east-west mirror image of Dereth.
  *
  * World geometry is built with AC (x, y, z) → three (x, z, y) (three +X = AC
- * east, +Z = AC north): a reflection. The world camera now carries the one
- * compensating mirror (scene/WorldMirror.ts), the renderer inverts the front
- * face for draws through it, and the controls turn/strafe/look the way the
- * (now true-handed) screen shows. Retail reference (same ACE, same spot,
- * facing north): the Holtburg lifestone draws LEFT of centre, the east-side
- * objects RIGHT — verification/retail-client/ab/retail-holtburg.png.
+ * east, +Z = AC north): a reflection. The world camera (the camera record,
+ * @ac/world-geom records/camera.ts) carries the one compensating mirror in its
+ * projection, and the controls turn/strafe/look the way the (now true-handed)
+ * screen shows. Retail reference (same ACE, same spot, facing north): the
+ * Holtburg lifestone draws LEFT of centre, the east-side objects RIGHT -
+ * verification/retail-client/ab/retail-holtburg.png.
  *
- * Every test drives the shipped modules: SceneManager's world camera, the
- * CameraController, buildGfxObjGeometry and the culling hook.
+ * Every test drives the shipped modules: SceneManager's world camera record, the CameraController and buildGfxObjGeometry. There is no three camera and no three renderer
+ * any more (the mirror's front-face culling hook and `mirrorCameraX` went with them), so the screen readings are the world-geom projections of the record.
  */
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
+import { quat } from '@ac/world-geom/math/index.js';
+import { cameraProjectionInto, rayThroughNdcInto, worldToNdcInto } from '@ac/world-geom/cameraMatrices.js';
 import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
-import {
-  mirrorCameraX, installMirrorAwareCulling, type MirrorCullingRenderer,
-} from '../packages/renderer/src/scene/WorldMirror.js';
+import { CameraPose } from '../packages/renderer/src/scene/CameraPose.js';
 import { buildGfxObjGeometry } from '../packages/renderer/src/models/GfxObjMesh.js';
 
+interface P3 { x: number; y: number; z: number }
 /** AC world (east, north, up) → the renderer's three space (x, z, y). */
-function acToThree(east: number, north: number, up: number): THREE.Vector3 {
-  return new THREE.Vector3(east, up, north);
+function acToThree(east: number, north: number, up: number): P3 {
+  return { x: east, y: up, z: north };
+}
+
+/** The controller's pose, published to the world camera record the way the frame's camera commit does (the pose's Euler is YXZ). */
+function publish(sm: SceneManager, pose: CameraPose): void {
+  const q = quat.setFromEuler(new Float64Array(4), pose.rotation.x, pose.rotation.y, pose.rotation.z, 'YXZ');
+  sm.publishCameraPose(pose.position.x, pose.position.y, pose.position.z, { x: q[0], y: q[1], z: q[2], w: q[3] });
 }
 
 /** A world camera at the origin, 1.6 m up, facing AC north (yaw π). */
-function northFacingWorldCamera(): { sm: SceneManager; cc: CameraController } {
+function northFacingWorldCamera(): { sm: SceneManager; cc: CameraController; pose: CameraPose } {
   const sm = new SceneManager();
-  sm.resize(1600, 900); // the production lens writer: the camera record, fed onto the three camera (C13b: no updateProjectionMatrix shim re-mirrors a direct three call)
-  const cc = new CameraController(sm.camera);
+  sm.resize(1600, 900); // the production lens writer: the camera record
+  const pose = new CameraPose();
+  const cc = new CameraController(pose);
   cc.setPosition(0, 1.6, 0);
   cc.playerYaw = Math.PI;
   cc.update(0);
-  sm.camera.updateMatrixWorld(true);
-  return { sm, cc };
+  publish(sm, pose);
+  return { sm, cc, pose };
 }
 
-function ndcX(camera: THREE.Camera, p: THREE.Vector3): number {
-  return p.clone().project(camera).x;
+const scratch: P3 = { x: 0, y: 0, z: 0 };
+function ndcX(sm: SceneManager, p: P3): number {
+  return worldToNdcInto(scratch, sm.cameraRecord, p.x, p.y, p.z).x;
 }
 
 /** AC forward (east, north) of the controller's player heading. */
@@ -55,76 +63,68 @@ describe('CORE.18 — world camera projection is true-handed', () => {
     // arrangement from the A/B probe, scaled into view.
     const east = acToThree(+20, 30, 1.6);
     const west = acToThree(-20, 30, 1.6);
-    expect(ndcX(sm.camera, east)).toBeGreaterThan(0.2);
-    expect(ndcX(sm.camera, west)).toBeLessThan(-0.2);
+    expect(ndcX(sm, east)).toBeGreaterThan(0.2);
+    expect(ndcX(sm, west)).toBeLessThan(-0.2);
   });
 
-  it('the same scene through an un-mirrored three camera is the east-west mirror image (the defect)', () => {
+  it('the same scene through the un-mirrored projection is the east-west mirror image (the defect)', () => {
     const { sm } = northFacingWorldCamera();
-    const plain = new THREE.PerspectiveCamera(sm.camera.fov, sm.camera.aspect, 0.1, 2000);
-    plain.position.copy(sm.camera.position);
-    plain.quaternion.copy(sm.camera.quaternion);
-    plain.updateMatrixWorld(true);
+    const rec = sm.cameraRecord;
+    const plain = cameraProjectionInto(new Float64Array(16), rec.fovDeg, rec.aspect, 0.1, 2000, false);
     const east = acToThree(+20, 30, 1.6);
-    expect(ndcX(plain, east)).toBeCloseTo(-ndcX(sm.camera, east), 6);
+    const plainNdc = worldToNdcInto({ x: 0, y: 0, z: 0 }, { view: rec.view, projection: plain }, east.x, east.y, east.z);
+    expect(plainNdc.x).toBeCloseTo(-ndcX(sm, east), 6);
   });
 
-  it('the mirror survives resize / FOV changes (SceneManager.resize and the game FOV, which feed the three camera from the record)', () => {
+  it('the mirror survives resize / FOV changes (SceneManager.resize and the game FOV write the record)', () => {
     const { sm } = northFacingWorldCamera();
     sm.resize(1600, 900);
     sm.setGameFov(70);
-    sm.camera.updateMatrixWorld(true);
-    expect(ndcX(sm.camera, acToThree(10, 30, 1.6))).toBeGreaterThan(0);
-    // projectionMatrixInverse stays the exact inverse (unproject / picking)
-    const id = sm.camera.projectionMatrix.clone().multiply(sm.camera.projectionMatrixInverse);
-    const e = id.elements;
-    const I = new THREE.Matrix4().elements;
-    for (let i = 0; i < 16; i++) expect(e[i]).toBeCloseTo(I[i], 9);
+    expect(ndcX(sm, acToThree(10, 30, 1.6))).toBeGreaterThan(0);
+    // projectionInverse stays the exact inverse (the pick's unprojection)
+    const rec = sm.cameraRecord;
+    for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) {
+      let v = 0;
+      for (let k = 0; k < 4; k++) v += rec.projection[k * 4 + r] * rec.projectionInverse[c * 4 + k];
+      expect(v).toBeCloseTo(r === c ? 1 : 0, 9);
+    }
   });
 
-  it('mirrorCameraX is idempotent (a second call does not un-mirror)', () => {
-    const cam = new THREE.PerspectiveCamera(90, 1, 0.1, 100);
-    mirrorCameraX(cam);
-    const once = cam.projectionMatrix.clone();
-    mirrorCameraX(cam);
-    cam.updateProjectionMatrix();
-    expect(cam.projectionMatrix.equals(once)).toBe(true);
-  });
-
-  it('picking follows the mirror: a Raycaster through the projected screen point hits the east object', () => {
+  it('picking follows the mirror: the ray through the projected screen point passes through the east object and not the west one', () => {
     const { sm } = northFacingWorldCamera();
-    const box = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), new THREE.MeshBasicMaterial());
-    box.position.copy(acToThree(+8, 25, 1.6));
-    box.updateMatrixWorld(true);
-    const decoy = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), new THREE.MeshBasicMaterial());
-    decoy.position.copy(acToThree(-8, 25, 1.6));
-    decoy.updateMatrixWorld(true);
-    const ndc = box.position.clone().project(sm.camera);
+    const east = acToThree(+8, 25, 1.6), west = acToThree(-8, 25, 1.6);
+    const ndc = worldToNdcInto({ x: 0, y: 0, z: 0 }, sm.cameraRecord, east.x, east.y, east.z);
     expect(ndc.x).toBeGreaterThan(0);
-    const rc = new THREE.Raycaster();
-    rc.setFromCamera(new THREE.Vector2(ndc.x, ndc.y), sm.camera);
-    const hits = rc.intersectObjects([box, decoy]);
-    expect(hits[0]?.object).toBe(box);
+    const ray = rayThroughNdcInto({ origin: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 0, z: 0 } }, sm.cameraRecord, ndc.x, ndc.y);
+    /** Distance from a point to the ray (the ray's direction is a unit vector). */
+    const miss = (p: P3): number => {
+      const vx = p.x - ray.origin.x, vy = p.y - ray.origin.y, vz = p.z - ray.origin.z;
+      const t = vx * ray.direction.x + vy * ray.direction.y + vz * ray.direction.z;
+      return Math.hypot(vx - t * ray.direction.x, vy - t * ray.direction.y, vz - t * ray.direction.z);
+    };
+    expect(miss(east)).toBeLessThan(1e-6);
+    expect(miss(west)).toBeGreaterThan(10);
   });
 
   it('frustum culling built from the mirrored projection keeps objects on both sides in view', () => {
     const { sm } = northFacingWorldCamera();
-    const f = new THREE.Frustum().setFromProjectionMatrix(
-      new THREE.Matrix4().multiplyMatrices(sm.camera.projectionMatrix, sm.camera.matrixWorldInverse));
-    expect(f.containsPoint(acToThree(10, 30, 1.6))).toBe(true);
-    expect(f.containsPoint(acToThree(-10, 30, 1.6))).toBe(true);
-    expect(f.containsPoint(acToThree(0, -30, 1.6))).toBe(false); // behind
+    const rec = sm.cameraRecord;
+    expect(rec.sphereInView(10, 1.6, 30, 0)).toBe(true);
+    expect(rec.sphereInView(-10, 1.6, 30, 0)).toBe(true);
+    expect(rec.sphereInView(0, 1.6, -30, 0)).toBe(false); // behind
   });
 });
 
-describe('CORE.18 — front faces survive the mirror (culling hook + mesh winding)', () => {
+describe('CORE.18 — the mesh winding survives the mirror', () => {
   /** Signed screen area (NDC, y up): > 0 = counter-clockwise on screen. */
-  function screenArea(camera: THREE.Camera, a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3): number {
-    const A = a.clone().project(camera), B = b.clone().project(camera), C = c.clone().project(camera);
+  function screenArea(sm: SceneManager, a: P3, b: P3, c: P3): number {
+    const A = worldToNdcInto({ x: 0, y: 0, z: 0 }, sm.cameraRecord, a.x, a.y, a.z);
+    const B = worldToNdcInto({ x: 0, y: 0, z: 0 }, sm.cameraRecord, b.x, b.y, b.z);
+    const C = worldToNdcInto({ x: 0, y: 0, z: 0 }, sm.cameraRecord, c.x, c.y, c.z);
     return (B.x - A.x) * (C.y - A.y) - (C.x - A.x) * (B.y - A.y);
   }
 
-  it('a GfxObj polygon whose outward normal faces the camera is front-facing under the mirrored camera + inverted front face', () => {
+  it('a GfxObj polygon whose outward normal faces the camera is clockwise on screen under the mirrored projection (the order acgl2 culls its front face by)', () => {
     // AC polygon 5 m north of the viewer, outward normal pointing SOUTH (at
     // the viewer), vertices counter-clockwise about that normal (right-hand
     // rule — the sanity check below proves the order).
@@ -137,87 +137,21 @@ describe('CORE.18 — front faces survive the mirror (culling hook + mesh windin
     };
     // Sanity: the chosen order is CCW about the outward normal in AC space.
     const P = [gfx.vertexArray.vertices.get(0)!.origin, gfx.vertexArray.vertices.get(2)!.origin, gfx.vertexArray.vertices.get(1)!.origin];
-    const e1 = new THREE.Vector3(P[1].x - P[0].x, P[1].y - P[0].y, P[1].z - P[0].z);
-    const e2 = new THREE.Vector3(P[2].x - P[0].x, P[2].y - P[0].y, P[2].z - P[0].z);
-    expect(e1.cross(e2).dot(new THREE.Vector3(n.x, n.y, n.z))).toBeGreaterThan(0);
+    const e1 = [P[1].x - P[0].x, P[1].y - P[0].y, P[1].z - P[0].z];
+    const e2 = [P[2].x - P[0].x, P[2].y - P[0].y, P[2].z - P[0].z];
+    const cross = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+    expect(cross[0] * n.x + cross[1] * n.y + cross[2] * n.z).toBeGreaterThan(0);
 
     const geo = buildGfxObjGeometry(gfx as never);
     expect(geo.indices.length).toBe(3);
-    const pos = (i: number) => new THREE.Vector3(geo.positions[i * 3], geo.positions[i * 3 + 1], geo.positions[i * 3 + 2]);
+    const pos = (i: number): P3 => ({ x: geo.positions[i * 3], y: geo.positions[i * 3 + 1], z: geo.positions[i * 3 + 2] });
     const [a, b, c] = [pos(geo.indices[0]), pos(geo.indices[1]), pos(geo.indices[2])];
 
-    const { sm } = northFacingWorldCamera();
-    sm.camera.position.set(0, 1, 0);
-    sm.camera.updateMatrixWorld(true);
-    // Mirrored projection: the triangle is CLOCKWISE on screen …
-    expect(screenArea(sm.camera, a, b, c)).toBeLessThan(0);
-    // … and the hook hands three frontFaceCW = true for it (gl.frontFace CW),
-    // so it is the FRONT face and is drawn — exactly as the un-mirrored
-    // camera drew it CCW with gl.frontFace CCW.
-    const seen: boolean[] = [];
-    const fake: MirrorCullingRenderer = {
-      state: { setMaterial: (_m, cw) => { seen.push(cw); } },
-      renderBufferDirect(camera, _s, _g, material, object) {
-        const cw = (object as THREE.Mesh).isMesh && object.matrixWorld.determinant() < 0;
-        this.state.setMaterial(material, cw);
-      },
-    };
-    installMirrorAwareCulling(fake);
-    const mesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial());
-    // The hook keys on the camera three is handed: the world camera no longer goes through a three renderer (C13b), so this is the preview kit's mirrored camera (mirrorCameraX), the hook's remaining user.
-    fake.renderBufferDirect(mirrorCameraX(new THREE.PerspectiveCamera()), null, mesh.geometry, mesh.material as THREE.Material, mesh, null);
-    expect(seen).toEqual([true]);
-  });
-
-  it('draws through an un-mirrored camera (UI previews, portal space) keep three\'s own front face', () => {
-    const seen: boolean[] = [];
-    const fake: MirrorCullingRenderer = {
-      state: { setMaterial: (_m, cw) => { seen.push(cw); } },
-      renderBufferDirect(_c, _s, _g, material, object) {
-        this.state.setMaterial(material, object.matrixWorld.determinant() < 0);
-      },
-    };
-    installMirrorAwareCulling(fake);
-    installMirrorAwareCulling(fake); // idempotent: a double install must not cancel out
-    const plain = new THREE.PerspectiveCamera();
-    const mirrored = mirrorCameraX(new THREE.PerspectiveCamera());
-    const flipped = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial());
-    flipped.scale.set(-1, 1, 1);
-    flipped.updateMatrixWorld(true);
-    const upright = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial());
-    const m = upright.material as THREE.Material;
-    fake.renderBufferDirect(plain, null, upright.geometry, m, upright, null);
-    fake.renderBufferDirect(plain, null, flipped.geometry, m, flipped, null);
-    fake.renderBufferDirect(mirrored, null, upright.geometry, m, upright, null);
-    fake.renderBufferDirect(mirrored, null, flipped.geometry, m, flipped, null);
-    expect(seen).toEqual([false, true, true, false]);
-  });
-});
-
-describe('PERF.mirror-wrapper-lean — the per-draw hook stays exact', () => {
-  it('a replaced renderer state (context restore) is patched; a throwing draw leaves the next draw its own face', () => {
-    const seen: boolean[] = [];
-    let boom = false;
-    const mkState = () => ({ setMaterial: (_m: THREE.Material, cw: boolean) => { seen.push(cw); if (boom) throw new Error('lost context'); } });
-    const fake: MirrorCullingRenderer = {
-      state: mkState(),
-      renderBufferDirect(_c, _s, _g, material, object) {
-        this.state.setMaterial(material, object.matrixWorld.determinant() < 0);
-      },
-    };
-    installMirrorAwareCulling(fake);
-    const plain = new THREE.PerspectiveCamera();
-    const mirrored = mirrorCameraX(new THREE.PerspectiveCamera());
-    const mesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial());
-    const m = mesh.material as THREE.Material;
-    boom = true;
-    expect(() => fake.renderBufferDirect(mirrored, null, mesh.geometry, m, mesh, null)).toThrow();
-    boom = false;
-    fake.renderBufferDirect(plain, null, mesh.geometry, m, mesh, null);
-    fake.state = mkState(); // WebGLRenderer.initGLContext after a restore
-    fake.renderBufferDirect(mirrored, null, mesh.geometry, m, mesh, null);
-    fake.renderBufferDirect(plain, null, mesh.geometry, m, mesh, null);
-    expect(seen).toEqual([true, false, true, false]);
+    const { sm, pose, cc } = northFacingWorldCamera();
+    cc.setPosition(0, 1, 0);
+    publish(sm, pose);
+    // Mirrored projection: the triangle is CLOCKWISE on screen.
+    expect(screenArea(sm, a, b, c)).toBeLessThan(0);
   });
 });
 
@@ -237,27 +171,27 @@ describe('CORE.18 — controls match the true-handed screen', () => {
   });
 
   it('turning left moves a straight-ahead object to the RIGHT of the screen (the view pans left)', () => {
-    const { sm, cc } = northFacingWorldCamera();
+    const { sm, cc, pose } = northFacingWorldCamera();
     const ahead = acToThree(0, 30, 1.6);
-    expect(Math.abs(ndcX(sm.camera, ahead))).toBeLessThan(1e-6);
+    expect(Math.abs(ndcX(sm, ahead))).toBeLessThan(1e-6);
     cc.simulateKeyDown('KeyA');
     cc.update(0.1);
-    sm.camera.updateMatrixWorld(true);
-    expect(ndcX(sm.camera, ahead)).toBeGreaterThan(0);
+    publish(sm, pose);
+    expect(ndcX(sm, ahead)).toBeGreaterThan(0);
   });
 
   it('strafe left (Z) facing north moves WEST, strafe right (C) moves EAST', () => {
-    const { sm, cc } = northFacingWorldCamera();
+    const { pose, cc } = northFacingWorldCamera();
     cc.simulateKeyDown('KeyZ');
     cc.update(0.1);
     cc.simulateKeyUp('KeyZ');
-    expect(sm.camera.position.x).toBeLessThan(0); // three x = AC east
-    expect(Math.abs(sm.camera.position.z)).toBeLessThan(1e-9);
+    expect(pose.position.x).toBeLessThan(0); // three x = AC east
+    expect(Math.abs(pose.position.z)).toBeLessThan(1e-9);
 
-    const { sm: sm2, cc: cc2 } = northFacingWorldCamera();
+    const { pose: pose2, cc: cc2 } = northFacingWorldCamera();
     cc2.simulateKeyDown('KeyC');
     cc2.update(0.1);
-    expect(sm2.camera.position.x).toBeGreaterThan(0);
+    expect(pose2.position.x).toBeGreaterThan(0);
   });
 
   it('mouse-look right is Rotate Camera Right (retail MouseLookHandler → Rotate(0) in 3rd person): the view moves exactly as the key moves it', () => {
@@ -266,16 +200,16 @@ describe('CORE.18 — controls match the true-handed screen', () => {
     const k = northFacingWorldCamera();
     let tk = 100; k.cc.clock = () => tk;
     k.cc.startRotate('right'); tk += 0.1; k.cc.tickHeldActions(); k.cc.stopRotate();
-    k.cc.update(0); k.sm.camera.updateMatrixWorld(true);
-    const keySign = Math.sign(ndcX(k.sm.camera, ahead));
+    k.cc.update(0); publish(k.sm, k.pose);
+    const keySign = Math.sign(ndcX(k.sm, ahead));
     expect(keySign).not.toBe(0);
     // The mouse: mouse-look on, drag right over >5 consecutive updates.
     const m = northFacingWorldCamera();
     let tm = 100; m.cc.clock = () => tm;
     m.cc.setMouseLook(true);
     for (let i = 0; i < 8; i++) { tm += 0.016; m.cc.simulateMouseMove(20, 0); m.cc.update(0); }
-    m.sm.camera.updateMatrixWorld(true);
-    expect(Math.sign(ndcX(m.sm.camera, ahead))).toBe(keySign);
+    publish(m.sm, m.pose);
+    expect(Math.sign(ndcX(m.sm, ahead))).toBe(keySign);
     expect(Math.sign(m.cc.cameraYawOffset)).toBe(Math.sign(k.cc.cameraYawOffset));
     // mouse look orbits the camera only; the player heading is unchanged
     expect(m.cc.playerYaw).toBe(Math.PI);

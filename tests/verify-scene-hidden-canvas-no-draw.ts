@@ -43,11 +43,11 @@ describe('BUG.hidden-canvas-gpu-backlog — no world draw into a hidden canvas',
     const obj = new THREE.Object3D();
     sm.add(obj);
     obj.position.set(3, 4, 5);
-    sm.camera.position.set(7, 8, 9);
+    sm.publishCameraPose(7, 8, 9, { x: 0, y: 0, z: 0, w: 1 });
     sm.render(); // no hook installed: nothing runs
     expect(obj.matrixWorld.elements[12]).toBe(0);
     const seen: number[][] = [];
-    sm.worldDrawHook = () => { seen.push([obj.matrixWorld.elements[12], sm.camera.matrixWorld.elements[12]]); };
+    sm.worldDrawHook = () => { seen.push([obj.matrixWorld.elements[12], sm.cameraRecord.world[12]]); };
     sm.render();
     expect(seen).toEqual([[3, 7]]);
     obj.position.set(6, 4, 5);
