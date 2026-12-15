@@ -18024,6 +18024,24 @@ async function main() {
         }
         return { distance: -1, id: -1, toChest: 2.5, heldGuid, rays, ownGuidsSeen: [...seen] };
       },
+      /**
+       * BUG.doorway-flash - the camera cell rule's inputs as the last frame left them (the live doorway recorder reads it every frame): the player's cell as the cell tracker holds it
+       * (collisionState().cellId is the last cell SENT to the server, which lags), the boom pivot, the camera, which cell contains the camera with and without the player's cell as the
+       * hint, and what surfaceViewerCell answers for them.
+       */
+      viewerCellProbe: () => {
+        const cam = sceneManager.cameraRecord.pos;
+        surfaceCamPos.fromArray(cam);
+        return {
+          playerCell: currentSurfaceCellId >>> 0,
+          pivot: [surfaceViewerPivot.x, surfaceViewerPivot.y, surfaceViewerPivot.z],
+          cam: [cam[0], cam[1], cam[2]],
+          contains: outdoorCollision.findCellContaining(cam[0], cam[2], cam[1]) >>> 0,
+          containsHinted: outdoorCollision.findCellContaining(cam[0], cam[2], cam[1], currentSurfaceCellId) >>> 0,
+          viewer: surfaceViewerCell(surfaceViewerWorld, currentSurfaceCellId, surfaceCamPos, surfaceViewerPivot) >>> 0,
+          indoorViewCell: indoorViewCellId >>> 0,
+        };
+      },
       collisionState: () => ({
         /** False while ACE still holds us Hidden in a login / teleport (no LoginComplete sent yet). */
         loginComplete: !loginCompleteOutstanding,

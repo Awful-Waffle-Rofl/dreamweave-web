@@ -18,7 +18,7 @@ import { gotoFailureText } from './lib/perf-scenario.ts';
 import { holdKey, teleport } from './lib/acgl2-live-drive.ts';
 import { yawOfCompass } from './acgl2-milestone-shots.ts';
 
-export type WalkRow = [number, number, number, number, number, number, number, number, number, number, number];
+export type WalkRow = [number, number, number, number, number, number, number, number, number, number, number, unknown?];
 
 /**
  * The recorder, one row per animation frame. The reference has no cell frame record (mode -1); its indoor view is `sceneManager.indoorView` (non-null while the viewer's cell draws).
@@ -39,11 +39,11 @@ export const RECORD_JS = `(() => {
   const tick = () => {
     if (rec.stop) return;
     try {
-      const c = camPos(), s = w.acDebug.collisionState(), iv = indoor();
+      const c = camPos(), s = w.acDebug.collisionState(), iv = indoor(), pr = w.acDebug.viewerCellProbe ? w.acDebug.viewerCellProbe() : null;
       const inst = ac.acgl2 && ac.acgl2.debugInstance && ac.acgl2.debugInstance(), cf = inst && inst.cellFrameRecord;
       const row = rec.rows.length;
       rec.rows.push([+performance.now().toFixed(1), +c[0].toFixed(3), +c[1].toFixed(3), +c[2].toFixed(3), s.cellId >>> 0, +s.x.toFixed(3), +s.z.toFixed(3),
-        iv ? 1 : 0, iv ? (iv.viewerCell >>> 0) : 0, cf ? cf.mode : -1, cf ? (cf.landscape ? 1 : 0) : -1]);
+        iv ? 1 : 0, iv ? (iv.viewerCell >>> 0) : 0, cf ? cf.mode : -1, cf ? (cf.landscape ? 1 : 0) : -1, pr ? [pr.playerCell, pr.contains, pr.containsHinted, pr.viewer, pr.indoorViewCell, pr.pivot.map((v) => +v.toFixed(3))] : null]);
       const key = (iv ? 1 : 0) + ':' + (iv ? iv.viewerCell : 0);
       if (canvas) {
         const cap = { row, p: createImageBitmap(canvas) };
