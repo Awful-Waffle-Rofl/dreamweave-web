@@ -31,6 +31,7 @@ import { fallbackParticleGfx } from '../packages/renderer/src/effects/ParticleGf
 import { SpellEffects } from '../packages/renderer/src/effects/SpellEffects.js';
 import { makeEmitterFrameSource } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { unlinkPartRecord } from '../packages/renderer/src/models/PartRecordLink.js';
+import { OwnObject } from '../packages/renderer/src/world/OwnObject.js';
 import { dropHeldCopy, dropHeldRecordsOf, fileHeldCopy, findHeldCopy } from '../packages/renderer/src/models/HeldRecords.js';
 import { StaticAnimationDriver } from '../packages/renderer/src/world/StaticAnimationDriver.js';
 import { StaticAnchorRecords } from '../packages/renderer/src/world/StaticAnchorRecords.js';
@@ -149,10 +150,13 @@ describe('FX.relog-leak 1 — the local player model is destroyed with its held 
     const stopped: Array<{ rec: unknown; held: number }> = [];
     const release = (c: typeof copy): void => { stopped.push({ rec: c, held: c.heldGuid }); psp.stopForAnchor(c); };
     dropHeldRecordsOf(holder, release);
-    // main.ts's session-end teardown of the own object: its scripts and emitters stop through the anchor, the node leaves the scene, the link to the self record goes.
-    psp.stopForNode(player);
-    player.parent?.remove(player);
-    unlinkPartRecord(player);
+    // main.ts's session-end teardown of the own object, the module's own `end` (what main.ts calls): the held copies go first (above), then its scripts and emitters stop through the anchor, the node leaves the scene, the link to the self record goes.
+    const own = new OwnObject();
+    own.ensureAnchor(() => player);
+    let defaultsReset = 0;
+    own.end({ stopForNode: (n) => psp.stopForNode(n), record: holder, releaseHeld: release, resetDefaults: () => { defaultsReset++; } });
+    expect(defaultsReset).toBe(1);
+    expect(own.anchor).toBeNull();
     expect(player.parent).toBeNull();
     expect(stopped).toEqual([{ rec: copy, held: 0x80001234 }]); // stopped while it was still the copy's, once
     expect(psp.queuedScripts(copy)).toHaveLength(0);

@@ -369,7 +369,6 @@ import { runRetryingOnArrival } from './dat/streaming/RetryOnArrival.js';
 import { resolveObjectPhysics, createServerObjectMissileSweep, type ObjectPhysicsModel } from './world/ObjectCollision.js';
 import { physicsDescDefaultScriptId, playCreationDefaultScript, playScriptTypeInOrder, playScriptDid, PendingPlayScripts, type PlayScriptSink } from './effects/PlayScriptResolve.js';
 import { LocalPlayerDefaults, fileSelfParts, initLocalPlayerObject, initSetupDefaults, type SetupDefaultsDeps } from './world/LocalPlayerObject.js';
-import { unlinkPartRecord } from './models/PartRecordLink.js';
 import { examineHeldItem, resolveExamineHeader } from './ui/examineHeader.js';
 import { chooseExaminePage, examineTitle, examineInscription, type ExaminationView } from './ui/examine/ExaminationWindow.js';
 import { buildItemAppraisalText, type ItemAppraisalContext } from './ui/examine/ItemAppraisalText.js';
@@ -537,7 +536,8 @@ import { ServerObjectManager, isSequenceNewer, isServerActionNewer1999, applyPub
 import { type AppearanceData } from '@ac/world-geom/appearance.js';
 import { createExamineFigureSource, createPaperdollFigureSource } from './ui/PaperdollFigure.js';
 import { heldItemPlacement, itemVisualDescOf, serverObjectPlacement, type ItemVisualDesc } from './models/WieldedItemVisual.js';
-import { dropHeldCopy, dropHeldRecordsOf, findHeldCopy, fileHeldCopy, heldCopyInfo } from './models/HeldRecords.js';
+import { OwnObject } from './world/OwnObject.js';
+import { dropHeldCopy, findHeldCopy, fileHeldCopy, heldCopyInfo } from './models/HeldRecords.js';
 import { SelectionLighting, SearchReason } from './world/SelectionLighting.js';
 import { worldHoverTooltipText } from './ui/WorldHoverTooltip.js';
 import { worldHoverHint1999 } from './ui/HudTooltips.js';
@@ -2160,7 +2160,7 @@ async function main() {
   const playScriptSink: PlayScriptSink<ObjectRecord> = {
     target: (guid) => {
       const isPlayer = aceCharGuid !== null && guid === aceCharGuid;
-      if (isPlayer) return playerAnchor ? { anchor: objectRecords.self, peTableId: playerPeTableId ?? 0, setupId: playerSetupId ?? 0 } : null;
+      if (isPlayer) return ownObject.anchor ? { anchor: objectRecords.self, peTableId: playerPeTableId ?? 0, setupId: playerSetupId ?? 0 } : null;
       const obj = serverObjectManager?.getObject(guid);
       // A held item's effects play on its drawn copy (its own mesh is out of the world): the copy's own record.
       if (obj) {
@@ -2203,7 +2203,7 @@ async function main() {
     const obj = isPlayer ? null : serverObjectManager?.getObject(guid);
     const anchor: THREE.Object3D | null | undefined = isPlayer ? null : obj && serverObjectManager!.drawnRoot(obj); // a held item has none: its copy's record places it (drawnPosition); the player's place is its record's
     const table = isPlayer
-      ? (playerAnchor ? playerSoundTable : null)
+      ? ownObject.serverSoundTable()
       : (obj ? (obj.soundTableId || 0) : null);
     const r = resolveServerSound(table, soundType, volume, (id) => soundPlayer.loadSoundTable(id));
     if (r.played) {
@@ -3467,11 +3467,9 @@ async function main() {
    * What remains of the old model is this SCRIPT ANCHOR, a childless three node linked to the self record (`initLocalPlayerObject`): PhysicsScriptPlayer binds an emitter's cell
    * flags (`setCellLighting`), its in-scene latch and a script's omega to a node. Owner of its removal: C13c-a, on the node-less record anchors the script player takes (C1b-3f-5). null before the player is made.
    */
-  let playerAnchor: THREE.Object3D | null = null;
+  const ownObject = new OwnObject();
   /** The own figure's serial: bumped for each own object made (login, a re-sent own CreateObject); 0 before, and after the session ends. The paperdoll tells another figure (a relog) by it. */
-  let playerFigureSerial = 0;
   /** Our own SoundTable DID: the own CreateObject's (`soundTableId`, 0 = none), then every PropertyDataId.SoundTable update (set_description @ 00514f40). */
-  let playerSoundTable = 0;
   // C2-ob: a server object in a dungeon env cell the portal flood from the CAMERA's cell does not reach is not drawn, though the PVS-only dungeon draw keeps it (the rooms behind a wall):
   // ServerObjectManager.applyFloodCull writes it to the object's record (`drawn`) once the camera is final. The old frustum suppression (three's draw only) is gone with three's world draw.
   const dungeonCameraCell = createDungeonCameraCell({
@@ -3622,7 +3620,7 @@ async function main() {
    * No-ops gracefully when any prerequisite is missing (no own object, no visual desc, no holdingLocations entry, etc.) - silent on the fast path; only logs when something WAS attached.
    */
   function attachWieldedToPlayer(wieldedGuid: number, parentLocation: number, placement?: number): void {
-    if (!playerAnchor || !playerSetupId || !serverObjectManager) return;
+    if (!ownObject.anchor || !playerSetupId || !serverObjectManager) return;
     const equipped = playerState.equipment.getAll().find(e => e.id === wieldedGuid);
     if (!equipped) return;
     // RECON.wielded-item-objdesc - the item's own CreateObject visual desc (setup, scale, ObjDesc), as retail parents the item's own CPhysicsObj.
@@ -3677,7 +3675,7 @@ async function main() {
     playerModelRebuilds++;
   }
   const applyPlayerAppearance = createOwnLookApplier<ObjDescEventData>({
-    setupId: () => (playerAnchor && playerSetupId ? playerSetupId : null),
+    setupId: () => (ownObject.anchor && playerSetupId ? playerSetupId : null),
     lastSequence: () => playerLastVisualDescSeq,
     setLastSequence: (seq) => { playerLastVisualDescSeq = seq; },
     isNewer: isSequenceNewer,
@@ -3717,7 +3715,7 @@ async function main() {
     const roots = appearanceRoots({ setupId, ...app });
     if (roots.every((k) => sd.closure.isClosed(k))) return;
     void sd.closure.ensure(roots, FetchPriority.Critical).then(() => {
-      if (playerAppearance !== app || playerSetupId !== setupId || !playerAnchor) return;
+      if (playerAppearance !== app || playerSetupId !== setupId || !ownObject.anchor) return;
       playerModelRebuilds++;
       gameUI.onPlayerObjDescChanged();
       refreshSelfExamineFigure?.();
@@ -7009,19 +7007,9 @@ async function main() {
     gameUI.resetSquareRadarInputs(); // the HUD's ring and map input: the next session's HUD starts from the defaults
     worldMapSessionEnd(worldMapWindow); // the pop-out World Map: the HUD sweep would leave it open as a ghost
     dungeon3d?.sessionEnd(); // the Dungeon 3D View: closes and frees its renderer
-    if (playerAnchor) {
-      // ~CPhysicsObj takes its scripts and emitters with it (the Hidden
-      // script's login bubbles when a session ends before UnHide), and its
-      // held items' own objects (a wand's looping DefaultScript).
-      physicsScriptPlayer.stopForNode(playerAnchor);
-      playerAnchor.parent?.remove(playerAnchor);
-      unlinkPartRecord(playerAnchor);
-      dropHeldRecordsOf(objectRecords.self, heldCopyRelease); // its held items' own objects go with it (a wand's looping DefaultScript)
-      playerAnchor = null;
-      playerFigureSerial = 0;
-      localPlayerDefaults.reset();
-      objectRecords.self.clearParts(); // no parts: the self record holds none, so the feed and the own find see no player
-    }
+    // ~CPhysicsObj takes its scripts and emitters with it (the Hidden script's login bubbles when a session ends before UnHide) and its held items' own objects (a wand's looping
+    // DefaultScript); the figure serial is NOT reset (a relog is another figure: world/OwnObject).
+    ownObject.end({ stopForNode: (n) => physicsScriptPlayer.stopForNode(n), record: objectRecords.self, releaseHeld: heldCopyRelease, resetDefaults: () => localPlayerDefaults.reset() });
     applyPlayerAppearance.reset(); // a look still held for its files belongs to the session that ended
     playerAnimated = null;
     animController = null;
@@ -10561,8 +10549,8 @@ async function main() {
         if (!audioManager.isRunning) return;
         // A held copy has no node: its tag is the item's Setup (the default sound table fallback), as InitDefaults tagged the copy's node.
         const heldInfo = anchor.heldGuid !== 0 ? heldCopyInfo(anchor) : undefined;
-        // Our own character's table is the host's (`playerSoundTable`: the wire's, then every SoundTable DID update); it has no node tag.
-        const tableId = anchor === objectRecords.self ? playerSoundTable >>> 0
+        // Our own character's table is the host's (`ownObject.soundTable`: the wire's, then every SoundTable DID update); it has no node tag.
+        const tableId = anchor === objectRecords.self ? ownObject.soundTable >>> 0
           : resolveAnchorSoundTable(heldInfo ? { setupId: heldInfo.setupId } : (scriptAnchorNode(anchor) as THREE.Object3D | undefined)?.userData ?? {},
             (setupId) => setupModelRenderer.loadSetupModel(setupId)?.defaultSoundTable ?? 0);
         if (!tableId) return;
@@ -13072,7 +13060,7 @@ async function main() {
               break;
             case 3 /* PropertyDataId.SoundTable */:
               playerState.soundTableId = val;
-              playerSoundTable = val;
+              ownObject.soundTable = val;
               break;
             case 8 /* PropertyDataId.Icon */:
               playerState.iconId = val;
@@ -14520,7 +14508,7 @@ async function main() {
           // Apply's world half (ListenToElementMessage @ 004df260):
           // destroy_particle_manager, play_script, Event_FinishBarber.
           dispatchBarberApply(result, {
-            destroyPlayerParticles: () => { if (playerAnchor) physicsScriptPlayer.stopForNode(playerAnchor); },
+            destroyPlayerParticles: () => { if (ownObject.anchor) physicsScriptPlayer.stopForNode(ownObject.anchor); },
             playPlayerScript: (did) => { if (aceCharGuid !== null) playScriptDid(playScriptSink, aceCharGuid, did); },
             finishBarber: (fields) => gameActions.finishBarber(fields),
           });
@@ -20840,28 +20828,20 @@ async function main() {
                 // placement set_description leaves (Resting: the player's desc carries Movement).
                 playerPlacement = serverObjectPlacement(obj);
                 const ownSetup = setupModelRenderer.loadSetupModel(obj.setupId);
-                const hadAnchor = playerAnchor !== null;
-                if (ownSetup && playerAnchor === null) {
-                  playerAnchor = new THREE.Object3D();
-                  playerAnchor.name = 'player-script-anchor';
-                }
                 // A re-sent own CreateObject replaces our object (HandleCreateObject
                 // destroys the old CPhysicsObj): its scripts, emitters and held
-                // copies go with it.
-                if (hadAnchor) {
-                  physicsScriptPlayer.stopForNode(playerAnchor!);
-                  dropHeldRecordsOf(objectRecords.self, heldCopyRelease); // its held copies go with it; the equipment attach below files them again
-                }
-                if (playerAnchor && ownSetup && fileSelfParts(objectRecords.self, ownSetup, playerPlacement) > 0) {
+                // copies go with it (the equipment attach below files them again).
+                ownObject.replaced({ stopForNode: (n) => physicsScriptPlayer.stopForNode(n), record: objectRecords.self, releaseHeld: heldCopyRelease });
+                if (ownSetup) ownObject.ensureAnchor(() => new THREE.Object3D());
+                if (ownObject.anchor && ownSetup && fileSelfParts(objectRecords.self, ownSetup, playerPlacement) > 0) {
                   // CORE.17.h.g.c.c / BUG.self-heritage-effects — our object is
                   // made like every other (world/LocalPlayerObject): never-degraded
                   // parts and ObjScale on its record; once the frame loop places it,
                   // InitDefaults @ 005139d0 plays the Setup's DefaultScript - the
                   // Undead flaming skull, the Umbraen / Penumbraen smoke and crown,
                   // the Empyrean glow.
-                  initLocalPlayerObject(playerAnchor, obj, objectRecords.self);
-                  playerSoundTable = obj.soundTableId || 0; // set_description @ 00514f40
-                  playerFigureSerial++;
+                  initLocalPlayerObject(ownObject.anchor, obj, objectRecords.self);
+                  ownObject.made(obj.soundTableId); // set_description @ 00514f40: the sound table; and another figure
                   localPlayerDefaults.built(objectRecords.self, obj.setupId);
                   playerDefaultScript = { override: obj.defaultScript || 0, intensity: obj.defaultScriptIntensity ?? 0 };
                   playerSetupId = obj.setupId;
@@ -20876,7 +20856,7 @@ async function main() {
                   // plays its Hidden script — the pink bubbles UnHide stops.
                   playerPhysicsState = PHYSICS_STATE_CTOR_DEFAULT;
                   applyPlayerPhysicsState(obj.physicsState ?? 0);
-                  sceneManager.add(playerAnchor);
+                  sceneManager.add(ownObject.anchor);
                   whenOwnLookFilesLand();
                   console.log(`[AC] Player object made from server data: setup=0x${obj.setupId.toString(16)}, ` +
                     `${obj.animPartChanges.length} part changes, ${obj.textureChanges.length} tex changes, ` +
@@ -21938,7 +21918,7 @@ async function main() {
     const combatTmp = new THREE.Vector3(); // its own scratch: the nametag helpers' nametagTmp is not shared with this host
     const combatSelfGuid = (): number => aceCharGuid ?? myPlayerGuid ?? 0;
     // Our own character is no ServerObject (see resolveDefaultScript): its height is its drawn model's. The parts are
-    // measured again whenever its look changes or its streamed files land (playerModelRebuilds), for another own object (playerFigureSerial) and
+    // measured again whenever its look changes or its streamed files land (playerModelRebuilds), for another own object (ownObject.figureSerial) and
     // whenever the last measure came up empty (parts not drawn yet).
     let combatSelfFigure = 0;
     let combatSelfRebuilds = -1;
@@ -21962,8 +21942,8 @@ async function main() {
         let drawnHeight: number;
         if (guid === combatSelfGuid()) {
           if (!selfBuilt()) return false;
-          if (combatSelfFigure !== playerFigureSerial || combatSelfRebuilds !== playerModelRebuilds || combatSelfHeight <= 0) {
-            combatSelfFigure = playerFigureSerial;
+          if (combatSelfFigure !== ownObject.figureSerial || combatSelfRebuilds !== playerModelRebuilds || combatSelfHeight <= 0) {
+            combatSelfFigure = ownObject.figureSerial;
             combatSelfRebuilds = playerModelRebuilds;
             combatSelfHeight = nametagHeights.measure(playerSetupId, objectRecords.self.objScale, playerAppearanceDrawn, serverObjectManager?.partFramesOf(guid) ?? null, playerPlacement, () => heldFiguresOf(objectRecords.self, (id) => setupModelRenderer.loadSetupModel(id)));
           }
@@ -22799,7 +22779,7 @@ async function main() {
       playerDrawX = playerWorldX - drawLag.x;
       playerDrawZ = playerWorldZ - drawLag.z;
       const drawFeetY = characterFeetY - drawLag.y;
-      if (playerAnchor) {
+      if (ownObject.anchor) {
         objectRecords.self.pos[0] = playerDrawX; objectRecords.self.pos[1] = drawFeetY; objectRecords.self.pos[2] = playerDrawZ;
         // CORE.18.b.a — visibility is the camera's translucency, applied
         // below once the viewer position is known (applyViewerFade).
@@ -23054,7 +23034,7 @@ async function main() {
       // CORE.18.b.a — CameraSet::UpdateCamera: the player is fully translucent
       // in the head and fades as the (collision-clipped) viewer closes within
       // CAMERA_MIN_CHAR_DIST2 of the pivot.
-      if (playerAnchor) {
+      if (ownObject.anchor) {
         const vdx = camPos.x - playerDrawX;
         const vdy = camPos.y - pivotY;
         const vdz = camPos.z - playerDrawZ;
@@ -23102,7 +23082,7 @@ async function main() {
       // PView::DrawCells' useSunlightSet(0) span inside any env cell (no
       // sun, the pool lights), the sun-only landscape pass outdoors.
       playerInCellLighting = playerInDungeon || viewerLightActive(currentSurfaceCellId);
-      if (playerAnchor) setCellLighting(playerAnchor, playerInCellLighting); // the script player's emitters of the player draw in this pass (the anchor has no mesh to swap)
+      if (ownObject.anchor) setCellLighting(ownObject.anchor, playerInCellLighting); // the script player's emitters of the player draw in this pass (the anchor has no mesh to swap)
       // VISUAL.particles-oriented-quads — particles are world-size GfxObj
       // meshes laid out against Render::viewer_pos (the camera) and the
       // degrade preferences (billboards, the particle LOD cut).
@@ -23598,7 +23578,7 @@ async function main() {
       }
       : undefined,
     appearanceManager,
-    playerFigure: () => playerFigureSerial,
+    playerFigure: () => ownObject.figure,
     cameraController,
     setGameFov: (deg: number) => sceneManager.setGameFov(deg),
     get gameFov() { return sceneManager.gameFov; },
@@ -23678,7 +23658,7 @@ async function main() {
     skyFog,
     /** C1b-3e-3: the player's place (the self record's pose, Y-up) and sound table: the live probes' reads of the old `playerModel`. A fresh object per read (a debug getter, not a frame path). */
     get selfPos() { const p = objectRecords.self.pos; return { x: p[0], y: p[1], z: p[2] }; },
-    get playerSoundTable() { return playerSoundTable; },
+    get playerSoundTable() { return ownObject.soundTable; },
     /** How many times the own look was re-dressed or its files landed (the probes' read of an own appearance change; the old part-version proxy moved with the part transplant). */
     get ownLookRebuilds() { return playerModelRebuilds; },
     /** Own character GUID (ACE mode) — lets live probes self-appraise for
