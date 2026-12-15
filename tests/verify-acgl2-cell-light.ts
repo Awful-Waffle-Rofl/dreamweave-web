@@ -196,8 +196,8 @@ describe('acgl2 cell light: the per-vertex sum', () => {
 });
 
 describe('acgl2 Lights block (std140)', () => {
-  it('is 14352 bytes: a 16 byte head, 256 two-vec4 lights, 192 sets of two ivec4, every offset on a vec4 boundary, under the guaranteed 16384', () => {
-    expect(LIGHTS_BYTES).toBe(14352);
+  it('is 14608 bytes: a 16 byte head, 256 two-vec4 lights, 192 sets of two ivec4, 8 glow lights, every offset on a vec4 boundary, under the guaranteed 16384', () => {
+    expect(LIGHTS_BYTES).toBe(14608);
     expect(LIGHTS_OFFSET).toBe(16);
     expect(LIGHT_BYTES).toBe(32);
     expect(LIGHT_SETS_OFFSET).toBe(16 + 256 * 32);
@@ -205,7 +205,7 @@ describe('acgl2 Lights block (std140)', () => {
     expect(LIGHT_SET_SIZE).toBe(8);
     for (const o of [LIGHTS_OFFSET, LIGHT_SETS_OFFSET, LIGHT_BYTES, LIGHT_SET_BYTES]) expect(o % 16).toBe(0);
     expect(LIGHTS_BYTES).toBeLessThanOrEqual(16384);
-    expect(LIGHT_SETS_OFFSET + MAX_LIGHT_SETS * LIGHT_SET_BYTES).toBe(LIGHTS_BYTES);
+    expect(LIGHT_SETS_OFFSET + MAX_LIGHT_SETS * LIGHT_SET_BYTES + 8 * LIGHT_BYTES).toBe(LIGHTS_BYTES); // the glow region (gl/Lights.ts) follows the sets
   });
 
   it('packs a light as pos-minus-camera and range, colour times intensity and the static flag, at its documented floats', () => {

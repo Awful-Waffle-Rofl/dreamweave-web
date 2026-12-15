@@ -55,7 +55,7 @@ function sun(): SkyLightsRecord {
 const CTX_CAMERA = recordOfCamera(new THREE.PerspectiveCamera(90, 1.8, 0.1, 4000));
 
 function ctx(frame = 1): GfxFrameContext {
-  return { renderer: {} as never, scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(90, 1.8, 0.1, 4000), effects: SHADOWS_ON, env: { ...NULL_ENV, sun: () => sun(), cameraRecord: () => CTX_CAMERA }, frame };
+  return { renderer: {} as never, effects: SHADOWS_ON, env: { ...NULL_ENV, sun: () => sun(), cameraRecord: () => CTX_CAMERA }, frame };
 }
 
 describe('the near cascade record', () => {
