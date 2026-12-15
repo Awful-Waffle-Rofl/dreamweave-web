@@ -89,7 +89,8 @@ fi
 BAD=0
 artdir() { sim artifacts "$1" 2>/dev/null | awk '/runs-acgl2/ {print $1; exit}'; }
 PJ=(); for pj in "${PERF_JOBS[@]}"; do PJ+=("${pj#* }"); done
-for J in $REF_JOB $SHOTS_JOB "${PJ[@]}"; do
+# The shot jobs first: the gallery is pulled and built as soon as they finish, while the perf jobs (midrange1, slower to start) are still running.
+for J in $REF_JOB $SHOTS_JOB; do
   sim wait "$J" < /dev/null >> "$LOG" 2>&1; rc=$?
   say "job $J exit $rc"
   [ "$rc" -ne 0 ] && BAD=1
@@ -101,8 +102,14 @@ if [ -n "$SHOTS_JOB" ]; then
   A=$(artdir "$SHOTS_JOB"); mkdir -p "$OUT/cand"; cp -r "$A"/milestone-cand/. "$OUT/cand"/ 2>/dev/null || { say "no candidate shots in $A"; BAD=1; }
   if [ -f "$OUT/cand/manifest.json" ] && [ -f "$REF_DIR/manifest.json" ]; then
     npx tsx tools/acgl2-milestone-gallery.ts --ref "$REF_DIR" --cand "$OUT/cand" --out "$OUT/gallery" --title "acgl2 ${CAND:0:8} vs fdf0e334" | tee -a "$LOG" || BAD=1
+    say "gallery ready: $OUT/gallery/index.html (perf jobs still running)"
   else say "no gallery: need $REF_DIR/manifest.json and $OUT/cand/manifest.json"; BAD=1; fi
 fi
+for J in "${PJ[@]}"; do
+  sim wait "$J" < /dev/null >> "$LOG" 2>&1; rc=$?
+  say "job $J exit $rc"
+  [ "$rc" -ne 0 ] && BAD=1
+done
 if [ ${#PERF_JOBS[@]} -gt 0 ]; then
   ARGS=()
   for pj in "${PERF_JOBS[@]}"; do
