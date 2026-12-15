@@ -62,7 +62,7 @@ import type { AcVec3 } from './CreatureViewCamera.js';
 // the world's (x, z, y) reflection drawn through a mirrored camera.
 export type { AcVec3 } from './CreatureViewCamera.js';
 export {
-  CREATURE_MODE_FOV_RADIANS, CREATURE_MODE_FOV_DEGREES, acToThree, headingToModelYaw, distantLightPosition,
+  CREATURE_MODE_FOV_RADIANS, CREATURE_MODE_FOV_DEGREES, acToThree, headingToModelYaw,
 } from './CreatureViewCamera.js';
 
 /** The appearance page layout and its viewport / button-group elements. */

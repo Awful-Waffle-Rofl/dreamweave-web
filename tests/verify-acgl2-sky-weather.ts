@@ -423,7 +423,7 @@ describe('PhysicsScriptPlayer: a sky carrier\'s emitter through the sink', () =>
   function script(steps: Array<{ t: number; hook: object }>) { return { id: 0x330007db, steps: steps.map((s) => ({ startTime: s.t, hook: s.hook as never })) } as never; }
   const create = { hookType: AnimationHookType.CreateParticle, direction: 0, emitterInfoId: 0x32000455, partIndex: 0, offset: { origin: { x: 0, y: 0, z: 250 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }, emitterId: 7 };
   function mk(sink: (a: THREE.Object3D, i: ParticleEmitterInfo, o: { x: number; y: number; z: number }) => unknown) {
-    const spawn = vi.fn(() => ({ isDone: false, isDisposed: false, object3D: (() => { const o = new THREE.Object3D(); new THREE.Group().add(o); return o; })(), stop: vi.fn(), setSkyPass: vi.fn(), setFogEnabled: vi.fn(), rebindParent: vi.fn() }) as never);
+    const spawn = vi.fn(() => ({ isDone: false, isDisposed: false, handle: (() => { const o = new THREE.Object3D(); new THREE.Group().add(o); return o; })(), stop: vi.fn(), setSkyPass: vi.fn(), setFogEnabled: vi.fn(), rebindParent: vi.fn() }) as never);
     const remove = vi.fn();
     const player = new PhysicsScriptPlayer({
       spellEffects: { spawnParticleEffect: spawn, removeParticleSystem: remove } as never,
@@ -440,7 +440,7 @@ describe('PhysicsScriptPlayer: a sky carrier\'s emitter through the sink', () =>
   }
 
   it('a taken emitter builds nothing in three; StopParticle stops it and DestroyParticle releases it through its own hook, not SpellEffects', () => {
-    const taken = { isDone: false, isDisposed: false, object3D: new THREE.Object3D(), stop: vi.fn(), rebindParent: vi.fn(), releaseAcgl2: vi.fn() };
+    const taken = { isDone: false, isDisposed: false, handle: new THREE.Object3D(), stop: vi.fn(), rebindParent: vi.fn(), releaseAcgl2: vi.fn() };
     const sink = vi.fn(() => taken);
     const { player, anchor, spawn, remove } = mk(sink);
     player.play(script([{ t: 0, hook: create }, { t: 0.01, hook: { hookType: AnimationHookType.StopParticle, direction: 0, emitterId: 7 } }]), scriptAnchor(anchor));

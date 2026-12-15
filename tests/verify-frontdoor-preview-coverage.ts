@@ -10,7 +10,10 @@
  * through ChargenSetFetcher and builds; its DatDatabase holds ONLY what the
  * fetcher made resident. A read of a file that exists in the DAT but is not
  * resident fails the test (indexed or not), and so does a miss in the view's
- * idle / rest animation. A mutation case drops one dep from one index (the
+ * idle / rest animation. The figure is DRAWN through the real standalone acgl2
+ * instance the front door runs (a fake GL context), so what acgl2 reads for a
+ * figure (parts, surfaces, textures, palettes) counts, not only what the look
+ * derivation reads. A mutation case drops one dep from one index (the
  * pack re-written, re-hashed and re-pointed, so it travels the wire) and
  * expects the same walk to fail.
  *
@@ -30,8 +33,9 @@ import { PreviewFigures, type CharacterLook } from '../packages/renderer/src/dre
 import { PreviewController, type PreviewStatus } from '../packages/renderer/src/dreamweave/frontdoor/preview/controller.js';
 import { ChargenViewAnimator } from '../packages/renderer/src/ui/ChargenViewAnimation.js';
 import { createPreviewEffects } from '../packages/renderer/src/dreamweave/frontdoor/preview/effects.js';
-import * as THREE from 'three';
-import { textureSamplerPrefs } from '../packages/renderer/src/models/TextureSamplerPrefs.js';
+import type { CreatureFigure } from '../packages/renderer/src/dreamweave/acgl2/creatureViews.js';
+import type { ResidentMiss } from '../packages/renderer/src/dreamweave/frontdoor/preview/fetcher.js';
+import { standaloneDoll } from './_harness/standaloneDoll.js';
 import { buildChargenSet, chargenClickVariants, defaultAppearance, chargenCoverageVariants, gzipStable, type BuiltSet } from '../tools/lib/chargen-set-build.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 
@@ -67,7 +71,13 @@ async function walk(real: DatDatabase, tree: Tree, heritage: number, gender: num
   const s = serve(tree);
   const fetcher = new ChargenSetFetcher({ fetch: s.fn, sleep: async () => undefined });
   const figures = new PreviewFigures(fetcher);
+  const doll = standaloneDoll(figures.db);
   const failures: string[] = [];
+  /** A build's own reads plus what acgl2 reads to draw its figure. */
+  const drawn = (b: { figure: CreatureFigure | null; misses: ResidentMiss[]; unknownReads: number[] }) => {
+    const d = doll.show(b.figure, () => fetcher.resident.takeMisses());
+    return { misses: [...b.misses, ...d.filter((m) => m.known)], unknownReads: [...b.unknownReads, ...d.filter((m) => !m.known).map((m) => m.id)] };
+  };
   const check = (label: string, b: { misses: { id: number }[]; unknownReads: number[] }) => {
     for (const m of b.misses) failures.push(`${name} ${label}: 0x${m.id.toString(16)} (indexed, not fetched)`);
     for (const id of b.unknownReads) if (real.hasFile(id)) failures.push(`${name} ${label}: 0x${id.toString(16)} (not in the set)`);
@@ -81,24 +91,24 @@ async function walk(real: DatDatabase, tree: Tree, heritage: number, gender: num
   await figures.prepareAppearance(heritage, gender, def as never);
   const firstRequests = s.log.length;
   const firstBytes = fetcher.stats.bytes;
-  check('first figure', figures.buildAppearance(heritage, gender, def as never));
+  check('first figure', drawn(figures.buildAppearance(heritage, gender, def as never)));
   // The view's animation on the first figure.
   fetcher.resident.takeMisses();
   const anim = new ChargenViewAnimator(figures.db);
-  const g = figures.buildAppearance(heritage, gender, def as never).group!;
-  anim.bind(g, heritage);
+  anim.bindHeritage(heritage);
   if (!anim.start()) failures.push(`${name}: idle animation did not start`);
   if (!anim.stop()) failures.push(`${name}: rest animation did not start`);
   check('animation', { misses: fetcher.resident.takeMisses().filter((m) => m.known), unknownReads: [] });
-  // The figure's Setup DefaultScript (effects.ts): the script, its emitters and their sprite textures (the
-  // Umbraen smoke body). A sprite whose texture is not resident draws as a solid square, so a miss fails.
-  const scene = new THREE.Scene();
-  scene.add(g);
-  const fx = createPreviewEffects(scene, { db: figures.db, textures: figures.textures, setupDefaultScript: (id) => figures.setups.loadSetupModel(id)?.defaultScript });
+  // The figure's Setup DefaultScript (effects.ts): the script and its emitter infos are read by the runner, the emitters' sprites by acgl2 when it draws them (the
+  // Umbraen smoke body). An emitter whose files are not resident draws nothing, so a miss fails.
+  const fx = createPreviewEffects({ db: figures.db, setupDefaultScript: (id) => figures.setups.loadSetupModel(id)?.defaultScript });
   fetcher.resident.takeMisses();
-  fx.attach(g, sex.setupId);
+  fx.attach(doll.view, sex.setupId);
   fx.update(1 / 30);
+  doll.view.stepParticles(1 / 30);
+  doll.draw();
   check('default script', { misses: fetcher.resident.takeMisses().filter((m) => m.known), unknownReads: [] });
+  fx.detach();
   fx.dispose();
 
   let builds = 1;
@@ -106,10 +116,11 @@ async function walk(real: DatDatabase, tree: Tree, heritage: number, gender: num
   for (const [label, a] of variants) {
     const fetched = await figures.prepareAppearance(heritage, gender, a as never);
     if (clicks.has(label)) clickObjects.push(fetched.length);
-    check(label, figures.buildAppearance(heritage, gender, a as never));
+    check(label, drawn(figures.buildAppearance(heritage, gender, a as never)));
     builds++;
     fetcher.resident.forgetForTest(fetched); // the next click starts from the first figure again
   }
+  doll.dispose();
   figures.dispose();
   return { failures, builds, firstRequests, firstBytes, clickObjects };
 }
@@ -198,7 +209,7 @@ describe.skipIf(!present)('front door preview: the kit never misses over the rea
     expect(real.hasFile(foreignSetup)).toBe(true);
     await c.setLook({ ...look, setup: foreignSetup }, owner);
     expect(statuses.at(-1)).toEqual({ state: 'partial', dropped: 1 });
-    expect(c.shown?.group.children.length).toBeGreaterThan(0);
+    expect(c.shown?.figure.setupId).toBe(sex.setupId);
     // The contract's golden sample, as received: its pieces the set lacks are exactly the ones dropped.
     const golden = JSON.parse(GOLDEN_SUMMARIES).characters[0] as { heritage: number; gender: number; look: CharacterLook };
     const gIndex = readPack(built.packs.find((k) => k.heritage === golden.heritage && k.gender === golden.gender)!.raw).index;
@@ -219,33 +230,6 @@ describe.skipIf(!present)('front door preview: the kit never misses over the rea
     expect(setups.at(-1)).toBe(sex.setupId);
     c.dispose();
     figures.dispose();
-  }, 300_000);
-
-  it('N rebuilds do not grow the global texture sampler registry (or the kit\'s own texture set)', async () => {
-    const p = built.packs[0];
-    const fetcher = new ChargenSetFetcher({ fetch: serve(tree).fn, sleep: async () => undefined });
-    const figures = new PreviewFigures(fetcher);
-    const c = new PreviewController(figures, () => undefined, { setTimer: () => 0, clearTimer: () => undefined, intentAllowed: () => false });
-    await fetcher.pack(p.heritage, p.gender);
-    const sex = figures.sex(p.heritage, p.gender)!;
-    const base = defaultAppearance(sex);
-    const looks = [base, { ...base, shirtStyle: 1, shirtHue: 0.4 }, { ...base, hairStyle: 1, pantsStyle: 1 }, { ...base, shirtColor: 1, footwearHue: 0.7 }];
-    const start = textureSamplerPrefs.registeredCount;
-    const after: number[] = [];
-    const owned: number[] = [];
-    for (let i = 0; i < 24; i++) {
-      await c.setAppearance(p.heritage, p.gender, looks[i % looks.length] as never);
-      after.push(textureSamplerPrefs.registeredCount - start);
-      owned.push(figures.textures.ownedCount);
-    }
-    console.info(`registry growth per figure: ${after.join(',')}; kit-owned textures: ${owned.join(',')}`);
-    // Each look's count is the same every time it comes round: nothing accumulates across rebuilds.
-    for (let i = looks.length; i < after.length; i++) expect(after[i], `rebuild ${i}`).toBe(after[i - looks.length]);
-    expect(Math.max(...after)).toBeLessThan(200);
-    expect(after[0]).toBeGreaterThan(0); // positive control: a figure does register textures
-    c.dispose();
-    figures.dispose();
-    expect(textureSamplerPrefs.registeredCount).toBe(start); // dispose() takes the rest out
   }, 300_000);
 
   it('MUTATION: dropping one dep from one index (re-packed, re-pointed) makes the same walk fail', async () => {

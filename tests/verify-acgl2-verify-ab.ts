@@ -659,17 +659,17 @@ describe('runPixels: the sky particle layers are hidden under the pinned clock',
     expect(lines.some((l) => /candidate: sky probe veildump reports /.test(l))).toBe(true);
   });
   it('the three skyemitters page script: hides every emitter, hooks the set so a later emitter is hidden at birth, answers false without a player', () => {
-    const mk = () => ({ object3D: { visible: true } as { visible: boolean } });
+    const mk = () => ({ handle: { visible: true } as { visible: boolean } });
     const set = new Set<ReturnType<typeof mk>>();
     const a = mk(); set.add(a);
     const win = { __ac: { physicsScriptPlayer: { skyEmitters: set } } };
     const out = new Script(SKY_PROBES.skyemitters.three).runInNewContext({ window: win });
     expect(JSON.parse(out as string)).toEqual({ hidden: 1, hooked: true });
-    expect(a.object3D.visible).toBe(false);
-    a.object3D.visible = true; // the sim's own re-show is ignored
-    expect(a.object3D.visible).toBe(false);
+    expect(a.handle.visible).toBe(false);
+    a.handle.visible = true; // the sim's own re-show is ignored
+    expect(a.handle.visible).toBe(false);
     const b = mk(); set.add(b); // born after the hide (a warm frame)
-    expect(b.object3D.visible).toBe(false);
+    expect(b.handle.visible).toBe(false);
     expect(JSON.parse(new Script(SKY_PROBES.skyemitters.three).runInNewContext({ window: win }) as string).hidden).toBe(2);
     expect(new Script(SKY_PROBES.skyemitters.three).runInNewContext({ window: { __ac: {} } })).toBe(false);
     expect(new Script(SKY_PROBES.skyemitters.three).runInNewContext({ window: { __ac: { physicsScriptPlayer: { skyEmitters: [] } } } })).toBe(false); // no `add`: not the player's emitter set

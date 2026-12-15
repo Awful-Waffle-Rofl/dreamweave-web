@@ -32,14 +32,14 @@ interface Spawn { start: { x: number; y: number; z: number }; world: THREE.Vecto
 /** A player whose particle spawns are recorded: the spawn point it is given and where its frame source puts the emitter. */
 function rig() {
   const spawns: Spawn[] = [];
-  const spawnParticleEffect = vi.fn((_info: unknown, start: { x: number; y: number; z: number }, _c: unknown, _s: unknown, _l: unknown, opts: { frameSource?: { offset: { x: number; y: number; z: number }; getFrame(p: THREE.Vector3, q: THREE.Quaternion): boolean } }) => {
+  const spawnParticleEffect = vi.fn((_info: unknown, start: { x: number; y: number; z: number }, _c: unknown, _s: unknown, opts: { frameSource?: { offset: { x: number; y: number; z: number }; getFrame(p: THREE.Vector3, q: THREE.Quaternion): boolean } }) => {
     const fs = opts.frameSource!;
     const pos = new THREE.Vector3(), quat = new THREE.Quaternion();
     expect(fs.getFrame(pos, quat)).toBe(true);
     // ParticleFrameSource: the offset is in the node's local frame, AC axes (x, y, z) -> three (x, z, y).
     const world = new THREE.Vector3(fs.offset.x, fs.offset.z, fs.offset.y).applyQuaternion(quat).add(pos);
     spawns.push({ start: { ...start }, world });
-    return { stop() {}, isStopped: false, isDone: false, isDisposed: false, object3D: { visible: true }, rebindParent() {} } as never;
+    return { stop() {}, isStopped: false, isDone: false, isDisposed: false, handle: { visible: true }, rebindParent() {} } as never;
   });
   const player = new PhysicsScriptPlayer({
     spellEffects: { spawnParticleEffect, removeParticleSystem: vi.fn() } as never,

@@ -36,25 +36,25 @@ describe('ObjectRecord part slots written whole (C1a-2)', () => {
   it('setPart makes the slot live, grows the arrays to hold it, and bumps version only when a value changed', () => {
     const r = new ObjectRecord();
     const v0 = r.version;
-    r.setPart(3, 250000, false, false, NaN, NaN);
+    r.setPart(3, 250000, false, NaN, NaN);
     expect(r.partCount).toBe(4);
     expect(Array.from(r.partLive.subarray(0, 4))).toEqual([0, 0, 0, 1]); // slots 0-2 exist as slots but have no part node
     expect(r.translucencyQ[3]).toBe(250000);
     const v1 = r.version;
     expect(v1).toBeGreaterThan(v0);
-    r.setPart(3, 250000, false, false, NaN, NaN); // the same values again (NaN is "none", equal to NaN)
+    r.setPart(3, 250000, false, NaN, NaN); // the same values again (NaN is "none", equal to NaN)
     expect(r.version).toBe(v1);
-    r.setPart(3, 250000, false, false, 0.7, NaN); // a luminosity arrives: Float32 storage must not read as a change on the NEXT identical write
+    r.setPart(3, 250000, false, 0.7, NaN); // a luminosity arrives: Float32 storage must not read as a change on the NEXT identical write
     const v2 = r.version;
     expect(v2).toBeGreaterThan(v1);
-    r.setPart(3, 250000, false, false, 0.7, NaN);
+    r.setPart(3, 250000, false, 0.7, NaN);
     expect(r.version).toBe(v2);
     expect(r.luminous[3]).toBeCloseTo(0.7, 6);
-    r.setPart(3, 250000, true, false, 0.7, NaN);
+    r.setPart(3, 250000, true, 0.7, NaN);
     expect(r.partHidden[3]).toBe(1);
     expect(r.version).toBeGreaterThan(v2);
-    r.setPart(3, 250000, true, true, 0.7, 0.5);
-    expect(r.undrawnKids[3]).toBe(1); expect(r.diffuse[3]).toBeCloseTo(0.5, 6);
+    r.setPart(3, 250000, true, 0.7, 0.5);
+    expect(r.diffuse[3]).toBeCloseTo(0.5, 6);
   });
   it('ensurePart marks a slot live without touching its values; clearParts drops every slot and a regrown slot starts at the defaults', () => {
     const r = new ObjectRecord();
@@ -64,16 +64,16 @@ describe('ObjectRecord part slots written whole (C1a-2)', () => {
     const v = r.version;
     r.ensurePart(1);
     expect(r.version).toBe(v);
-    r.setPart(1, 900000, true, true, 1, 1);
+    r.setPart(1, 900000, true, 1, 1);
     r.clearParts();
     expect(r.partCount).toBe(0);
     r.ensurePart(1);
-    expect(r.partLive[1]).toBe(1); expect(r.translucencyQ[1]).toBe(0); expect(r.partHidden[1]).toBe(0); expect(r.undrawnKids[1]).toBe(0);
+    expect(r.partLive[1]).toBe(1); expect(r.translucencyQ[1]).toBe(0); expect(r.partHidden[1]).toBe(0);
     expect(r.luminous[1]).toBeNaN(); expect(r.diffuse[1]).toBeNaN();
   });
   it('part slots are not live after reset, and a pooled record\'s next object never sees the last one\'s parts', () => {
     const st = new ObjectRecordStore();
-    const a = st.acquire(1); a.setPart(2, 1000000, true, false, 0.5, 0.5);
+    const a = st.acquire(1); a.setPart(2, 1000000, true, 0.5, 0.5);
     st.remove(1);
     const b = st.acquire(2);
     expect(b).toBe(a);
@@ -85,7 +85,7 @@ describe('ObjectRecord part slots written whole (C1a-2)', () => {
     const r = new ObjectRecord();
     r.setPartCount(8);
     let n = 0;
-    const once = (): void => { n++; r.setPart(n & 7, (n % 90) * 10000, (n & 1) === 0, false, (n % 10) / 10, NaN); };
+    const once = (): void => { n++; r.setPart(n & 7, (n % 90) * 10000, (n & 1) === 0, (n % 10) / 10, NaN); };
     const res = allocPerFrame(once, {});
     expect(res.bytesPerFrame, describeAlloc(res)).toBeLessThan(8);
   });
@@ -99,7 +99,6 @@ describe('ObjectRecord parts', () => {
     for (let i = 0; i < 5; i++) {
       expect(r.translucencyQ[i]).toBe(0);
       expect(r.partHidden[i]).toBe(0);
-      expect(r.undrawnKids[i]).toBe(0);
       expect(r.luminous[i]).toBeNaN();
       expect(r.diffuse[i]).toBeNaN();
     }
@@ -107,12 +106,11 @@ describe('ObjectRecord parts', () => {
   it('growing past the capacity keeps the live values', () => {
     const r = new ObjectRecord();
     r.setPartCount(3);
-    r.translucencyQ[1] = 500000; r.partHidden[2] = 1; r.undrawnKids[0] = 1; r.luminous[1] = 0.5; r.diffuse[2] = 0.25;
+    r.translucencyQ[1] = 500000; r.partHidden[2] = 1; r.luminous[1] = 0.5; r.diffuse[2] = 0.25;
     r.setPartCount(40);
     expect(r.translucencyQ.length).toBeGreaterThanOrEqual(40);
     expect(r.translucencyQ[1]).toBe(500000);
     expect(r.partHidden[2]).toBe(1);
-    expect(r.undrawnKids[0]).toBe(1);
     expect(r.luminous[1]).toBeCloseTo(0.5, 6);
     expect(r.diffuse[2]).toBeCloseTo(0.25, 6);
     expect(r.luminous[3]).toBeNaN();
@@ -267,7 +265,7 @@ describe('held copy records (C1b-1; no scene root needed: a root is any object)'
     expect(holder.held).toEqual([a]);
     expect([a.heldGuid, a.heldLoc, a.objScale]).toEqual([0x80000001, 3, 1.5]);
     expect(a.heldPlacement).toBeNaN();
-    expect(heldCopyInfo(a)).toEqual({ setupId: 0x02000005, objScale: 1.5 });
+    expect(heldCopyInfo(a)).toEqual({ setupId: 0x02000005, objScale: 1.5, translucency: 0 }); // C5c: the item's own translucency (0 when the caller gives none)
     expect(findHeldCopy(holder, 0x80000001)).toBe(a);
     // The same item again replaces its copy: a NEW record, so the feed sees a new copy; the old one is released first and its record is pooled.
     const seen: number[] = [];

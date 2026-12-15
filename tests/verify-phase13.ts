@@ -24,7 +24,7 @@ import { SetupModelRenderer } from '@ac/renderer/models/SetupModelRenderer.js';
 import { ClothingTables } from '@ac/renderer/models/ClothingTables.js';
 import { AppearanceManager } from '@ac/renderer/models/AppearanceManager.js';
 import { CharacterModelBuilder } from '@ac/renderer/models/CharacterModelBuilder.js';
-import { buildCharacterModel } from '@ac/renderer/dreamweave/frontdoor/preview/figure.js';
+import { buildCharacterModel } from './_harness/characterModelBuild.js';
 import { getPartPlacements } from '@ac/renderer/models/SetupModelGroup.js';
 import { openDat } from './_harness/dat.js';
 

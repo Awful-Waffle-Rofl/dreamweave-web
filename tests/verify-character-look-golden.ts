@@ -1,7 +1,7 @@
 /**
  * CharacterModelBuilder look golden (A4.8c.5 prep, no-behaviour-change extraction).
  *
- * The preview kit's `buildCharacterModel` (frontdoor/preview/figure.ts) hands `SetupModelRenderer.createSetupMeshWithOverrides` five things: the setup id, the part
+ * The world's three build of a character (`buildCharacterModel`, tests/_harness/characterModelBuild.ts; the front door preview no longer builds it) hands `SetupModelRenderer.createSetupMeshWithOverrides` five things: the setup id, the part
  * changes, the per-part texture overrides and the composite palette (the "look"). tests/fixtures/character-look-golden.json
  * holds a digest of those arguments for every heritage x gender the portal.dat's CharGen offers, over several
  * appearance presets, recorded from the code as it stood BEFORE the look was split out of the three build
@@ -13,7 +13,6 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
-import * as THREE from 'three';
 import type { AppearanceInfo } from '@ac/shared';
 import { openDat, DAT_PATHS } from './_harness/dat.js';
 import { PLACEMENT_RESTING } from '../packages/renderer/src/models/SetupModelGroup.js';
@@ -122,7 +121,7 @@ describe('ChargenViewAnimator.frames (no DATs)', () => {
 describe.skipIf(!datPresent)('character look golden (needs portal.dat)', () => {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let builder: any;
-  let buildModel: (heritage: number, gender: number, appearance: AppearanceInfo, setupIdOverride?: number) => THREE.Group | null;
+  let buildModel: (heritage: number, gender: number, appearance: AppearanceInfo, setupIdOverride?: number) => { name: string } | null;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let captured: any[] | null = null;
 
@@ -132,7 +131,7 @@ describe.skipIf(!datPresent)('character look golden (needs portal.dat)', () => {
     const { ModelRenderer } = await import('../packages/renderer/src/models/ModelRenderer.js');
     const { SetupModelRenderer } = await import('../packages/renderer/src/models/SetupModelRenderer.js');
     const { ClothingTables } = await import('../packages/renderer/src/models/ClothingTables.js');
-    const figure = await import('../packages/renderer/src/dreamweave/frontdoor/preview/figure.js');
+    const figure = await import('./_harness/characterModelBuild.js');
     const { AppearanceManager } = await import('../packages/renderer/src/models/AppearanceManager.js');
     const { CharacterModelBuilder } = await import('../packages/renderer/src/models/CharacterModelBuilder.js');
     const db = openDat(DAT_PATHS.portal);
@@ -141,7 +140,7 @@ describe.skipIf(!datPresent)('character look golden (needs portal.dat)', () => {
     const setups = new SetupModelRenderer(db, models);
     // Capture what the build hands the mesh builder; no mesh is built.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (setups as any).createSetupMeshWithOverrides = (...args: unknown[]) => { captured = args; return new THREE.Group(); };
+    (setups as any).createSetupMeshWithOverrides = (...args: unknown[]) => { captured = args; return ({ name: '' } as never); };
     builder = new CharacterModelBuilder(db, setups, new ClothingTables(db), new AppearanceManager(db));
     buildModel = (...a: [number, number, AppearanceInfo, number?]) => figure.buildCharacterModel(builder, setups, ...a);
   }, 120_000);

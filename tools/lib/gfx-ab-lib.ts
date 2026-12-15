@@ -71,9 +71,9 @@ export const HIDE_SKY_EMITTERS_JS = `const hideSkyEmitters = (hide) => {
   const p = window.__ac.physicsScriptPlayer;
   // A build without the player would leave the emitters drawn, and the scene's sky differing between runs: refuse instead.
   if (!p || !p.skyEmitters) throw new Error('skyEmitters hidden: window.__ac.physicsScriptPlayer.skyEmitters is missing');
-  const shown = [...p.skyEmitters].filter((s) => s.object3D && s.object3D.visible);
-  for (const s of shown) s.object3D.visible = false;
-  return () => { for (const s of shown) s.object3D.visible = true; };
+  const shown = [...p.skyEmitters].filter((s) => s.handle && s.handle.visible);
+  for (const s of shown) s.handle.visible = false;
+  return () => { for (const s of shown) s.handle.visible = true; };
 };`;
 
 const HOLTBURG = '@teleloc 0xA9B40019 [84.3 5.0 94] 0.9969 0 0 -0.0785';
@@ -447,14 +447,18 @@ export const SHADOW_INFO_JS = `(() => { const d = window.__ac && window.__ac.gfx
  */
 export const AIM_CAMERA_JS = `const aimCamera = (cam, look, w, h, sm) => {
   if (!look) return () => {};
-  const q = cam.quaternion.clone(), fov = cam.fov, up = cam.up.clone();
+  const q = cam.quaternion.clone(), up = cam.up.clone();
+  // The lens lives in the camera RECORD (C13b): SceneManager.publishCameraPose feeds the three camera's fov, aspect and projection from it, so a fov written to the three camera alone is overwritten
+  // by the publish and the aimed view would draw at the game fov. A page without a record (a pre-C13a build, the fdf0e334 baseline) keeps the old three-camera write.
+  const rec = sm && sm.cameraRecord && typeof sm.cameraRecord.setLens === 'function' ? sm.cameraRecord : null;
+  const fov = rec ? rec.fovDeg : cam.fov;
+  const setFov = (deg) => { if (rec) { rec.setLens(deg, rec.aspect, rec.near, rec.far); rec.update(); } else { cam.fov = deg; cam.updateProjectionMatrix(); } };
   // The world draw reads the camera RECORD (acgl2's FrameInput, the shadow fit), not the three camera: the aimed and the restored pose are published through the scene manager.
   const publish = () => { if (sm && typeof sm.publishCameraPose === 'function') sm.publishCameraPose(cam.position.x, cam.position.y, cam.position.z, cam.quaternion); };
-  const restore = () => { cam.quaternion.copy(q); cam.up.copy(up); cam.fov = fov; cam.updateProjectionMatrix(); cam.updateMatrixWorld(true); publish(); };
+  const restore = () => { cam.quaternion.copy(q); cam.up.copy(up); setFov(fov); cam.updateMatrixWorld(true); publish(); };
   try {
     const D = Math.PI / 180, a = look.az * D, b = look.alt * D;
-    cam.fov = 2 * Math.atan(Math.tan(look.hfov * D / 2) * h / w) / D;
-    cam.updateProjectionMatrix();
+    setFov(2 * Math.atan(Math.tan(look.hfov * D / 2) * h / w) / D);
     cam.up.set(0, 1, 0);
     cam.lookAt(cam.position.x + Math.sin(a) * Math.cos(b), cam.position.y + Math.sin(b), cam.position.z + Math.cos(a) * Math.cos(b));
     cam.updateMatrixWorld(true);

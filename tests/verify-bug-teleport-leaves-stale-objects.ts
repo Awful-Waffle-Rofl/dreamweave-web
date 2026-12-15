@@ -122,12 +122,12 @@ function rig() {
   const smr = { createSetupMeshWithOverrides: () => new THREE.Group(), loadSetupModel: () => ({ lights: new Map([[0, light()]]), defaultScript: 0x3300067A }) };
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const som = new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any, scene);
-  const systems = new Set<{ object3D: THREE.Object3D }>();
+  const systems = new Set<{ handle: THREE.Object3D }>();
   const sounds: number[] = [];
   const player = new PhysicsScriptPlayer({
     spellEffects: {
-      spawnParticleEffect: () => { const s = { object3D: new THREE.Object3D(), stop() {} }; systems.add(s); return s; },
-      removeParticleSystem: (s: { object3D: THREE.Object3D }) => { systems.delete(s); },
+      spawnParticleEffect: () => { const s = { handle: new THREE.Object3D(), stop() {} }; systems.add(s); return s; },
+      removeParticleSystem: (s: { handle: THREE.Object3D }) => { systems.delete(s); },
     } as never,
     soundPlayer: { playPositionalSound: vi.fn(async (id: number) => { sounds.push(id); }) } as never,
     loadEmitterInfo: (id: number) => ({ id, hwGfxObjId: 0x01000001, lifespan: 1, lifespanRand: 0, totalSeconds: 0, totalParticles: 0 } as never),
@@ -162,7 +162,7 @@ describe('ServerObjectManager.updateObjectMaint — leave visibility, freeze, de
     expect(portal.lostCell).toBe(true);
     expect(som.lostObjectCount).toBe(1);
     expect(mesh.visible).toBe(false);
-    expect([...systems].every((s) => s.object3D.visible === false)).toBe(true);
+    expect([...systems].every((s) => s.handle.visible === false)).toBe(true);
     // Frozen: 10 s pass, the 2.7 s hum never fires.
     player.update(10);
     expect(sounds.length).toBe(1);
@@ -195,7 +195,7 @@ describe('ServerObjectManager.updateObjectMaint — leave visibility, freeze, de
     som.updateObjectMaint(loaded, 20);
     expect(portal.lostCell).toBe(false);
     expect(portal.mesh!.visible).toBe(true);
-    expect([...systems].every((s) => s.object3D.visible)).toBe(true);
+    expect([...systems].every((s) => s.handle.visible)).toBe(true);
     // The script resumes at 1.0 s: the 2.7 s hum is 1.7 s away, not 20 s late.
     player.update(1.6);
     expect(sounds.length).toBe(1);

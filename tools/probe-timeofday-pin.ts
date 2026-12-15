@@ -97,9 +97,7 @@ async function main(): Promise<void> {
   // What else could the falling specks be? Count live particle systems.
   const particles = await page.evaluate(() => {
     let systems = 0;
-    (window as any).__ac?.sceneManager?.scene?.traverse((o: any) => {
-      if (typeof o.name === 'string' && o.name.startsWith('particles_')) systems++;
-    });
+    (window as any).__ac?.spellEffects?.forEachSystem(() => { systems++; }); // C5c: an emitter is no scene node
     return systems;
   });
   console.log(`[wx] live particle systems in scene: ${particles}`);

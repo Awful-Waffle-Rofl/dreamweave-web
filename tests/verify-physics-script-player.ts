@@ -22,6 +22,7 @@ import { PhysicsScriptPlayer } from '@ac/renderer/effects/PhysicsScriptPlayer.js
 import { AnimationHookType } from '@ac/dat-parser';
 import type { PhysicsScript } from '@ac/dat-parser';
 import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
+import { recordFromRoot } from './_harness/objectRecordFixture.js';
 
 /** Build a minimal PhysicsScript instance with synthetic steps for unit testing. */
 function makeScript(id: number, steps: Array<{ t: number; hook: object | null }>): PhysicsScript {
@@ -227,27 +228,27 @@ describe('PhysicsScriptPlayer — tween hooks (Scale / Luminous / Diffuse / Tran
     expect(anchor.scale.x).toBeCloseTo(2.0, 4);
   });
 
-  // CPhysicsPart::SetLuminosity → CMaterial::SetLuminositySimple: the value
-  // IS the D3D Emissive grey (VISUAL.lifestone-crystal-glow).
-  it('Luminous hook interpolates the emissive grey on the anchor mesh material', async () => {
+  // CPhysicsPart::SetLuminosity → CMaterial::SetLuminositySimple: the value IS the part's luminosity. The slot in the object's record holds it (C1b-3f-3: no material is written).
+  it('Luminous hook interpolates the luminosity of every part in the object\'s record', async () => {
     const { MeshLambertMaterial, Mesh, BufferGeometry } = await import('three');
     const deps = makeFakeDeps();
     const player = new PhysicsScriptPlayer(deps);
     const anchor = new Object3D();
     const mat = new MeshLambertMaterial();
-    const mesh = new Mesh(new BufferGeometry(), mat);
-    anchor.add(mesh);
+    const part = new Object3D(); part.name = 'part_0';
+    part.add(new Mesh(new BufferGeometry(), mat));
+    anchor.add(part);
+    const rec = recordFromRoot(anchor);
     const script = makeScript(0x33000061, [
       { t: 0, hook: { hookType: AnimationHookType.Luminous, direction: 0, start: 0, end: 2.0, time: 1.0 } },
     ]);
     player.play(script, scriptAnchor(anchor));
-    expect(mat.emissive.r).toBeCloseTo(0);
+    expect(rec.luminous[0]).toBeCloseTo(0);
     player.update(0.5);
-    expect(mat.emissive.r).toBeCloseTo(1.0, 1);
+    expect(rec.luminous[0]).toBeCloseTo(1.0, 1);
     player.update(0.5);
-    expect(mat.emissive.r).toBeCloseTo(2.0, 4);
-    expect(mat.emissive.g).toBeCloseTo(2.0, 4);
-    expect(mat.emissiveIntensity).toBe(1);
+    expect(rec.luminous[0]).toBeCloseTo(2.0, 4);
+    expect(mat.emissive.r).toBe(0); // the material is not written
   });
 
   it('Transparent hook tweens TRANSLUCENCY (CPhysicsObj::SetTranslucency2 @ 0050fb50): 1 → 0 fades in', async () => {
@@ -257,23 +258,25 @@ describe('PhysicsScriptPlayer — tween hooks (Scale / Luminous / Diffuse / Tran
     const anchor = new Object3D();
     const mat = new MeshBasicMaterial();
     const mesh = new Mesh(new BufferGeometry(), mat);
-    anchor.add(mesh);
+    const part = new Object3D(); part.name = 'part_0'; part.add(mesh); anchor.add(part);
+    const rec = recordFromRoot(anchor);
     const script = makeScript(0x33000062, [
       { t: 0, hook: { hookType: AnimationHookType.Transparent, direction: 0, start: 1.0, end: 0.0, time: 2.0 } },
     ]);
     player.play(script, scriptAnchor(anchor));
-    // Translucency 1.0 = invisible: CPhysicsPart::SetTranslucency sets the
-    // part's no-draw bit (the material itself is untouched — SWEEP1006 part no-draw).
-    expect(mesh.visible).toBe(false);
+    // Translucency 1.0 = invisible: CPhysicsPart::SetTranslucency sets the part's no-draw bit (SWEEP1006 part no-draw): the part's slot says so, and neither the mesh nor the material is touched.
+    expect(rec.partHidden[0]).toBe(1);
+    expect(mesh.visible).toBe(true);
     expect(mat.visible).toBe(true);
     player.update(1.0);
-    expect(mesh.visible).toBe(true);
-    expect(mat.opacity).toBeCloseTo(0.5, 1);
-    expect(mat.transparent).toBe(true);
+    expect(rec.partHidden[0]).toBe(0);
+    expect(rec.translucencyQ[0]).toBeGreaterThan(400000);
+    expect(rec.translucencyQ[0]).toBeLessThan(600000);
+    expect(rec.liveTranslucency).toBeCloseTo(0.5, 1);
     player.update(1.0);
     // BUG.transparent-hook-inverted — ends SOLID (the Create fade-in), not invisible.
-    expect(mat.opacity).toBeCloseTo(1.0, 4);
-    expect(mat.transparent).toBe(false);
+    expect([rec.translucencyQ[0], rec.partHidden[0]]).toEqual([0, 0]);
+    expect([mat.opacity, mat.transparent]).toEqual([1, false]);
   });
 });
 
@@ -434,95 +437,61 @@ describe('PhysicsScriptPlayer — Ethereal/ReplaceObject/CallPES/SetOmega', () =
 });
 
 describe('PhysicsScriptPlayer — per-part tween hooks (LuminousPart / DiffusePart / TransparentPart)', () => {
-  it('LuminousPart interpolates the emissive grey only on the named part subtree', async () => {
-    const { MeshLambertMaterial, Mesh, BufferGeometry } = await import('three');
-    const deps = makeFakeDeps();
-    const player = new PhysicsScriptPlayer(deps);
+  const twoParts = async (n0: number, n1: number) => {
+    const { MeshBasicMaterial, Mesh, BufferGeometry } = await import('three');
     const anchor = new Object3D();
-    // Part 0 — should NOT be affected
-    const mat0 = new MeshLambertMaterial();
-    const part0 = new Object3D();
-    part0.name = 'part_0';
-    part0.add(new Mesh(new BufferGeometry(), mat0));
-    anchor.add(part0);
-    // Part 2 — target of the LuminousPart hook
-    const mat2 = new MeshLambertMaterial();
-    const part2 = new Object3D();
-    part2.name = 'part_2';
-    part2.add(new Mesh(new BufferGeometry(), mat2));
-    anchor.add(part2);
+    const mk = (n: number) => { const p = new Object3D(); p.name = `part_${n}`; p.add(new Mesh(new BufferGeometry(), new MeshBasicMaterial())); anchor.add(p); return p; };
+    const p0 = mk(n0), p1 = mk(n1);
+    return { anchor, p0, p1, rec: recordFromRoot(anchor) };
+  };
 
+  it('LuminousPart interpolates the luminosity only on the named part\'s slot', async () => {
+    const { anchor, rec } = await twoParts(0, 2);
+    const player = new PhysicsScriptPlayer(makeFakeDeps());
     const script = makeScript(0x33000095, [
       { t: 0, hook: { hookType: AnimationHookType.LuminousPart, direction: 0, part: 2, start: 0, end: 2.0, time: 1.0 } },
     ]);
     player.play(script, scriptAnchor(anchor));
-    expect(mat0.emissive.r).toBeCloseTo(0);
-    expect(mat2.emissive.r).toBeCloseTo(0);
+    expect(rec.luminous[0]).toBeNaN();
+    expect(rec.luminous[2]).toBeCloseTo(0);
     player.update(0.5);
-    expect(mat0.emissive.r).toBeCloseTo(0); // unaffected
-    expect(mat2.emissive.r).toBeCloseTo(1.0, 1);
+    expect(rec.luminous[0]).toBeNaN(); // unaffected
+    expect(rec.luminous[2]).toBeCloseTo(1.0, 1);
     player.update(0.5);
-    expect(mat2.emissive.r).toBeCloseTo(2.0, 4);
+    expect(rec.luminous[2]).toBeCloseTo(2.0, 4);
   });
 
-  it('DiffusePart scales color on the named part subtree only', async () => {
-    const { MeshBasicMaterial, Mesh, BufferGeometry } = await import('three');
-    const deps = makeFakeDeps();
-    const player = new PhysicsScriptPlayer(deps);
-    const anchor = new Object3D();
-    const mat0 = new MeshBasicMaterial({ color: 0xffffff });
-    const part0 = new Object3D();
-    part0.name = 'part_0';
-    part0.add(new Mesh(new BufferGeometry(), mat0));
-    anchor.add(part0);
-    const mat1 = new MeshBasicMaterial({ color: 0xffffff });
-    const part1 = new Object3D();
-    part1.name = 'part_1';
-    part1.add(new Mesh(new BufferGeometry(), mat1));
-    anchor.add(part1);
-
+  it('DiffusePart scales the diffusion only on the named part\'s slot', async () => {
+    const { anchor, rec } = await twoParts(0, 1);
+    const player = new PhysicsScriptPlayer(makeFakeDeps());
     const script = makeScript(0x33000096, [
       { t: 0, hook: { hookType: AnimationHookType.DiffusePart, direction: 0, part: 1, start: 1.0, end: 0.5, time: 1.0 } },
     ]);
     player.play(script, scriptAnchor(anchor));
-    expect(mat0.color.r).toBeCloseTo(1.0);
-    expect(mat1.color.r).toBeCloseTo(1.0);
+    expect(rec.diffuse[0]).toBeNaN();
+    expect(rec.diffuse[1]).toBeCloseTo(1.0);
     player.update(1.0);
-    expect(mat0.color.r).toBeCloseTo(1.0); // unaffected
-    expect(mat1.color.r).toBeCloseTo(0.5, 4);
+    expect(rec.diffuse[0]).toBeNaN(); // unaffected
+    expect(rec.diffuse[1]).toBeCloseTo(0.5, 4);
   });
 
-  it('TransparentPart tweens translucency on the named part subtree only', async () => {
-    const { MeshBasicMaterial, Mesh, BufferGeometry } = await import('three');
-    const deps = makeFakeDeps();
-    const player = new PhysicsScriptPlayer(deps);
-    const anchor = new Object3D();
-    const mat0 = new MeshBasicMaterial();
-    const part0 = new Object3D();
-    part0.name = 'part_5';
-    part0.add(new Mesh(new BufferGeometry(), mat0));
-    anchor.add(part0);
-    const matOther = new MeshBasicMaterial();
-    const otherPart = new Object3D();
-    otherPart.name = 'part_0';
-    otherPart.add(new Mesh(new BufferGeometry(), matOther));
-    anchor.add(otherPart);
-
+  it('TransparentPart tweens translucency on the named part\'s slot only', async () => {
+    const { anchor, p0, rec } = await twoParts(5, 0);
+    const player = new PhysicsScriptPlayer(makeFakeDeps());
     const script = makeScript(0x33000097, [
       { t: 0, hook: { hookType: AnimationHookType.TransparentPart, direction: 0, part: 5, start: 1.0, end: 0.0, time: 1.0 } },
     ]);
     player.play(script, scriptAnchor(anchor));
-    // Translucency 1 → 0: the named part fades in from invisible; others untouched.
-    expect(part0.children[0].visible).toBe(false);
-    expect(mat0.visible).toBe(true);
-    expect(otherPart.children[0].visible).toBe(true);
-    expect(matOther.opacity).toBeCloseTo(1.0);
+    // Translucency 1 → 0: the named part fades in from invisible (its no-draw bit); others untouched.
+    expect([rec.partHidden[5], rec.partHidden[0]]).toEqual([1, 0]);
+    expect(p0.children[0].visible).toBe(true);
     player.update(0.5);
-    expect(part0.children[0].visible).toBe(true);
-    expect(mat0.opacity).toBeCloseTo(0.5, 4);
+    expect(rec.partHidden[5]).toBe(0);
+    expect(rec.translucencyQ[5]).toBeGreaterThan(400000);
+    expect(rec.translucencyQ[5]).toBeLessThan(600000);
+    expect(rec.translucencyQ[0]).toBe(0);
     player.update(0.5);
-    expect(mat0.opacity).toBeCloseTo(1.0, 4);
-    expect(matOther.opacity).toBeCloseTo(1.0);
+    expect([rec.translucencyQ[5], rec.translucencyQ[0]]).toEqual([0, 0]);
   });
 });
 
@@ -597,7 +566,7 @@ describe('PhysicsScriptPlayer — SetLight (SetLightHook::Execute → CPhysicsOb
   });
 });
 
-describe('PhysicsScriptPlayer — continuous effects (SetOmega rotation + TextureVelocity scroll)', () => {
+describe('PhysicsScriptPlayer — continuous effects (SetOmega rotation)', () => {
   it('SetOmega rotates the anchor over time on update(dt)', () => {
     const deps = makeFakeDeps();
     const player = new PhysicsScriptPlayer(deps);
@@ -634,34 +603,6 @@ describe('PhysicsScriptPlayer — continuous effects (SetOmega rotation + Textur
     expect(anchor.quaternion.y).toBeCloseTo(snapY, 4);
   });
 
-  it('TextureVelocity scrolls the part\'s own copy of its map (the shared texture never moves)', async () => {
-    const { MeshBasicMaterial, Mesh, BufferGeometry, DataTexture } = await import('three');
-    const deps = makeFakeDeps();
-    const player = new PhysicsScriptPlayer(deps);
-    const anchor = new Object3D();
-    const tex = new DataTexture(new Uint8Array(4), 1, 1);
-    const mat = new MeshBasicMaterial({ map: tex });
-    const mesh = new Mesh(new BufferGeometry(), mat);
-    anchor.add(mesh);
-    const script = makeScript(0x33000410, [
-      { t: 0, hook: { hookType: AnimationHookType.TextureVelocity, direction: 0, uSpeed: 1.0, vSpeed: 0.5 } },
-    ]);
-    player.play(script, scriptAnchor(anchor));
-    player.update(0.5);
-    const own = (mesh.material as InstanceType<typeof MeshBasicMaterial>).map!;
-    expect(own).not.toBe(tex);
-    expect(own.image).toBe(tex.image);
-    expect(tex.offset.x).toBe(0);
-    expect(own.offset.x).toBeCloseTo(0.5, 4);
-    expect(own.offset.y).toBeCloseTo(0.25, 4);
-    player.update(0.5);
-    expect(own.offset.x).toBeCloseTo(1.0, 4);
-    expect(own.offset.y).toBeCloseTo(0.5, 4);
-    // UpdateTexVelocity @ 00509820: an offset that has reached 1 wraps back by 1.
-    player.update(0.5);
-    expect(own.offset.x).toBeCloseTo(0.5, 4);
-  });
-
   it('stopForAnchor clears continuous omega + texture-velocity', () => {
     const deps = makeFakeDeps();
     const player = new PhysicsScriptPlayer(deps);
@@ -680,38 +621,22 @@ describe('PhysicsScriptPlayer — continuous effects (SetOmega rotation + Textur
 });
 
 describe('PhysicsScriptPlayer — TextureVelocity / TextureVelocityPart', () => {
-  it('TextureVelocity sets every part\'s GfxObj velocity', () => {
+  it('both hooks run in a script without a throw and leave the parts as they were (the UV scroll has no acgl2 path yet; the hooks stay parsed)', () => {
     const deps = makeFakeDeps();
     const player = new PhysicsScriptPlayer(deps);
     const anchor = new Object3D();
     const part = new Object3D();
     part.name = 'part_0';
-    part.userData.gfxObjId = 0x01000aaa;
     anchor.add(part);
+    const before = JSON.stringify(part.userData);
     const script = makeScript(0x33000300, [
       { t: 0, hook: { hookType: AnimationHookType.TextureVelocity, direction: 0, uSpeed: 0.5, vSpeed: 0.0 } },
+      { t: 0, hook: { hookType: AnimationHookType.TextureVelocityPart, direction: 0, partIndex: 0, uSpeed: 1.0, vSpeed: 0.5 } },
     ]);
     player.play(script, scriptAnchor(anchor));
-    expect(player.gfxVelocityOf(part)).toMatchObject({ u: 0.5, v: 0 });
-  });
-
-  it('TextureVelocityPart sets only that direct part\'s GfxObj', () => {
-    const deps = makeFakeDeps();
-    const player = new PhysicsScriptPlayer(deps);
-    const anchor = new Object3D();
-    const part = new Object3D();
-    part.name = 'part_2';
-    part.userData.gfxObjId = 0x01000bbb;
-    const other = new Object3D();
-    other.name = 'part_0';
-    other.userData.gfxObjId = 0x01000ccc;
-    anchor.add(part, other);
-    const script = makeScript(0x33000301, [
-      { t: 0, hook: { hookType: AnimationHookType.TextureVelocityPart, direction: 0, partIndex: 2, uSpeed: 1.0, vSpeed: 0.5 } },
-    ]);
-    player.play(script, scriptAnchor(anchor));
-    expect(player.gfxVelocityOf(part)).toMatchObject({ u: 1.0, v: 0.5 });
-    expect(player.gfxVelocityOf(other)).toBeNull();
+    player.update(1);
+    expect(JSON.stringify(part.userData)).toBe(before);
+    expect(player.detachedAnchorCount()).toBe(0);
   });
 });
 
@@ -719,9 +644,9 @@ describe('PhysicsScriptPlayer — DestroyParticle / StopParticle address the emi
   /** Deps whose spawnParticleEffect hands back a stoppable fake system. */
   function depsWithSystems() {
     const deps = makeFakeDeps();
-    const systems: Array<{ stop: ReturnType<typeof vi.fn>; object3D: Object3D }> = [];
+    const systems: Array<{ stop: ReturnType<typeof vi.fn>; handle: Object3D }> = [];
     deps.spawnParticleEffect.mockImplementation(() => {
-      const sys = { stop: vi.fn(), object3D: new Object3D() };
+      const sys = { stop: vi.fn(), handle: new Object3D() };
       systems.push(sys);
       return sys;
     });

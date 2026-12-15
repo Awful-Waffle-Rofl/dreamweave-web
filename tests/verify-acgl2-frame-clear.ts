@@ -1,0 +1,75 @@
+/**
+ * C13b - the GL state the world frame leaves at the frame boundary, and the colour it clears to. The expected values come from the OLD frame
+ * (drawAcgl2FrameThreeOff on origin/acgl2): its `clearTarget` call sequence (unchanged raw GL), and its clear colour, which was three's
+ * `Color.getRGB(.., SRGBColorSpace)` of the scene background. The numbers below were printed by three r186 itself (a scratch script over
+ * `new THREE.Color(hex).getRGB(out, SRGBColorSpace)`), not computed by the code under test. This test does not import three.
+ */
+import { describe, it, expect } from 'vitest';
+import { drawAcgl2Frame, linearToSrgb, type Acgl2FrameDeps } from '../packages/renderer/src/dreamweave/acgl2/frame.js';
+
+/** [hex, linear rgb (three's Color after setHex), sRGB rgb (getRGB with SRGBColorSpace)], printed by three r186. */
+const GOLDEN: Array<[string, number[], number[]]> = [
+  ['0x87ceeb', [0.24228112245478564, 0.6172065624120635, 0.8307698767709715], [0.5294172880223214, 0.8078459130300977, 0.9215698345046687]],
+  ['0x336699', [0.033104766565152086, 0.13286832154414627, 0.31854677811435356], [0.20000579378002176, 0.40000612249739637, 0.6000049954151406]],
+  ['0x000000', [0, 0, 0], [0, 0, 0]],
+];
+const TRANSFER: Array<[number, number]> = [
+  [0, 0], [0.001, 0.012920000000000001], [0.0031308, 0.0404535769446528], [0.01, 0.09985757696445793], [0.1, 0.3491964172249713], [0.2140411, 0.5000056601646008], [0.5, 0.7353606352856507],
+];
+
+function rig() {
+  const calls: unknown[][] = [];
+  const consts = { FRAMEBUFFER: 0x8d40, SCISSOR_TEST: 0x0c11, COLOR_BUFFER_BIT: 0x4000, DEPTH_BUFFER_BIT: 0x100, STENCIL_BUFFER_BIT: 0x400 } as Record<string, unknown>;
+  const gl = new Proxy(consts, { get: (t, k) => (typeof k === 'string' && k in t ? t[k] : (...a: unknown[]) => { calls.push([String(k), ...a]); }) });
+  const world = { getDrawingBufferSize: (v: { x: number; y: number }) => { v.x = 64; v.y = 32; return v; }, getContext: () => gl as unknown as WebGL2RenderingContext };
+  const fogOff = { on: false, color: new Float32Array(3), near: 0, far: 0 };
+  const draw = (extra: Partial<Acgl2FrameDeps>) => drawAcgl2Frame({ world, background: null, acgl2: null, sky: false, input: () => ({}) as never, now: () => 0, fog: fogOff as never, ...extra });
+  return { calls, draw };
+}
+
+describe('the world frame boundary: the clear', () => {
+  it('the clear is the old clearTarget sequence, on framebuffer null at the drawing buffer size (golden call order)', () => {
+    const r = rig();
+    r.draw({});
+    expect(r.calls).toEqual([
+      ['bindFramebuffer', 0x8d40, null],
+      ['viewport', 0, 0, 64, 32],
+      ['disable', 0x0c11],
+      ['disable', 0x8c89],
+      ['colorMask', true, true, true, true],
+      ['depthMask', true],
+      ['stencilMask', 0xff],
+      ['clearDepth', 1],
+      ['clearStencil', 0],
+      ['clearColor', 0, 0, 0, 1],
+      ['clear', 0x4000 | 0x100 | 0x400],
+    ]);
+  });
+
+  it('with the fog on the clear colour is the fog record\'s colour, untouched (what the old code did, three or no three)', () => {
+    const r = rig();
+    r.draw({ fog: { on: true, color: new Float32Array([0.25, 0.5, 0.75]), near: 1, far: 2 } as never, background: { r: 0.9, g: 0.9, b: 0.9 } });
+    const c = r.calls.find((x) => x[0] === 'clearColor')!;
+    expect(c).toEqual(['clearColor', 0.25, 0.5, 0.75, 1]);
+  });
+
+  for (const [hex, lin, srgb] of GOLDEN) {
+    it(`fog off: a scene background of ${hex} clears to three's getRGB(SRGBColorSpace) of it`, () => {
+      const r = rig();
+      r.draw({ background: { r: lin[0], g: lin[1], b: lin[2] } });
+      const c = r.calls.find((x) => x[0] === 'clearColor')!;
+      for (let i = 0; i < 3; i++) expect(Math.abs((c[i + 1] as number) - srgb[i])).toBeLessThan(1e-7);
+      expect(c[4]).toBe(1);
+    });
+  }
+
+  it('the sRGB transfer matches three\'s LinearToSRGB at its knee and in the body (golden values printed by three)', () => {
+    for (const [lin, want] of TRANSFER) expect(Math.abs(linearToSrgb(lin) - want)).toBeLessThan(1e-9);
+  });
+
+  it('no fog and no background: black', () => {
+    const r = rig();
+    r.draw({});
+    expect(r.calls.find((x) => x[0] === 'clearColor')).toEqual(['clearColor', 0, 0, 0, 1]);
+  });
+});

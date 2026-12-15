@@ -364,7 +364,6 @@ function partStateOfRecord(rc: ObjectRecord, out: Float64Array): boolean {
     const pt = hidden ? 1000000 : rc.translucencyQ[i];
     if (n === 0) t0 = pt; else if (pt !== t0) return true;
     n++;
-    if (rc.undrawnKids[i] !== 0 && !hidden) return true;
   }
   out[0] = t0 / 1e6; out[1] = n; out[2] = t0;
   return false;
@@ -787,8 +786,7 @@ export class Acgl2ObjectFeed {
     for (let idx = 0; idx < n; idx++) {
       if (rc.partLive[idx] === 0) continue;
       pm.fit(idx);
-      const undrawn = rc.partHidden[idx] !== 0 || rc.undrawnKids[idx] !== 0;
-      const pt = undrawn ? 1 : rc.translucencyQ[idx] / 1e6;
+      const pt = rc.partHidden[idx] !== 0 ? 1 : rc.translucencyQ[idx] / 1e6;
       const tt = tv > 0 ? 1 - (1 - pt) * (1 - tv) : pt;
       if (tt !== pm.t[idx]) { pm.t[idx] = tt; t.setTranslucency(h, idx, tt); }
       let lum = lv ? lv.luminosity : -1, dif = lv ? lv.diffuse : 1;

@@ -1,18 +1,18 @@
 /**
  * acgl2 host bridge (dreamweave/acgl2/install.ts, switch.ts, feed.ts): the URL switch, the live toggle, the `__ac.acgl2` handle
- * shape, the unhealthy / throwing / indoor / unmirrored / context-lost fallbacks, and the world feed (objects signal, replay, terrain observer).
+ * shape, the unhealthy / throwing / indoor / context-lost fallbacks, and the world feed (objects signal, replay, terrain observer).
  */
 import { cameraRecordOf, recordOfCamera } from './_harness/cameraRecordOf.js';
 import * as THREE from 'three';
+import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Acgl2Dats, Acgl2Health, FrameStats } from '../packages/acgl2/src/index.ts';
 import { ACGL2_EXEC_DEFAULT, ACGL2_STAT_KEYS, acgl2ExecFromSearch, acgl2FilterSpace, acgl2SearchFor, acgl2TextureBudgetBytes, createAcgl2Handle } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { LandblockEvents } from '@ac/world-geom/records/landblockEvents.js';
 import { Acgl2FeedHub, fileIdOfBlockKey, type Acgl2WorldFeed } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
-import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 import type { Acgl2ViewportLike } from '../packages/renderer/src/dreamweave/acgl2/creatureViews.ts';
 import { ACGL2_FAILURE_NOTICE, installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
-import { drawAcgl2FrameThreeOff, type Acgl2OverlayFrame } from '../packages/renderer/src/dreamweave/acgl2/frame.ts';
+import type { Acgl2OverlayFrame } from '../packages/renderer/src/dreamweave/acgl2/frame.ts';
 import { acgl2FrameCount } from '../packages/renderer/src/dreamweave/acgl2/frameCount.ts';
 import type { WorldParticleAdopter, WorldParticleManager } from '../packages/renderer/src/dreamweave/acgl2/worldParticles.ts';
 import type { HorizonAdopter, HorizonRingTarget } from '../packages/renderer/src/dreamweave/acgl2/horizonAdopter.ts';
@@ -375,10 +375,9 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
 
 const FAKE_DATS = { cell: { getFileData: () => null }, portal: { getFileData: () => null, hasFile: () => false }, region: {} } as unknown as Acgl2Dats;
 
-function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayFrame) => void; search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; unmirrored?: boolean; skyPivots?: boolean; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; markers?: MarkerAdopter; skyGradient?: SkyGradientAdopter; skyPivotsFn?: () => readonly THREE.Object3D[] | null; skyClouds?: SkyCloudAdopter; skyDetail?: SkyDetailAdopter; skyVeil?: SkyVeilAdopter; objects?: NonNullable<Parameters<typeof installAcgl2>[0]['objects']> } = {}) {
+function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayFrame) => void; search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; skyPivots?: boolean; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; markers?: MarkerAdopter; skyGradient?: SkyGradientAdopter; skyPivotsFn?: () => readonly THREE.Object3D[] | null; skyClouds?: SkyCloudAdopter; skyDetail?: SkyDetailAdopter; skyVeil?: SkyVeilAdopter; objects?: NonNullable<Parameters<typeof installAcgl2>[0]['objects']> } = {}) {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera();
-  if (!opts.unmirrored) mirrorCameraX(camera);
   const sky = new THREE.Mesh(); scene.add(sky);
   const land = new THREE.Mesh(); scene.add(land);
   const pivot = new THREE.Mesh(); // not in the scene: only its visibility is the install's business, and the scene-mesh counts of the older tests stay as they were
@@ -391,13 +390,11 @@ function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayF
   const gl = new Proxy(glBase, { get: (t, k) => (typeof k === 'string' && k in t ? t[k] : (...args: unknown[]) => { glCalls.push(`${String(k)} ${args.join(',')}`); if (k === 'clear') a.calls.push('gl:clear'); }) });
   const renderer = {
     autoClear: true, info: { autoReset: true, reset() {} },
-    resetState() {}, getRenderTarget: () => null, setRenderTarget() {},
     render(s: THREE.Object3D) { renders.push(s === scene ? scene.children.filter((c) => (c as THREE.Mesh).isMesh && c.visible).length + ' meshes' : 'empty'); if (s !== scene) preKids.push(s.children.length); },
-    getDrawingBufferSize: (t: THREE.Vector2) => t.set(100, 50), getContext: () => gl, domElement: new EventTarget(),
+    getDrawingBufferSize: (t: { x: number; y: number }) => { t.x = 100; t.y = 50; return t; }, getContext: () => gl, domElement: new EventTarget(),
   };
   const cameraRecord = recordOfCamera(camera);
-  cameraRecord.mirrored = !opts.unmirrored; // the record's mirror flag is what the host reads: a test of the winding refusal clears it
-  const host: Acgl2SceneHost = { scene, camera, cameraRecord, renderer: renderer as unknown as THREE.WebGLRenderer, worldDrawHook: null };
+  const host: Acgl2SceneHost = { scene, camera, cameraRecord, renderer: renderer as unknown as WorldCanvas, worldDrawHook: null };
   const a = opts.acgl2 ?? fakeAcgl2();
   const bag: Record<string, unknown> = {};
   const bagRef = { cur: bag };
@@ -426,7 +423,7 @@ function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayF
   });
   /** What SceneManager.drawWorld does with the hook. */
   const frame = () => {
-    if (host.worldDrawHook) host.worldDrawHook(renderer as unknown as THREE.WebGLRenderer, scene, camera);
+    if (host.worldDrawHook) host.worldDrawHook(renderer as unknown as WorldCanvas, scene);
   };
   const settle = () => new Promise<void>((r) => setTimeout(r, 0));
   /** Turn the switch on and wait for the (lazy) module load; true when it is drawing. */
@@ -711,15 +708,6 @@ describe('acgl2 world feed', () => {
 });
 
 describe('acgl2 camera mirror and context loss', () => {
-  it('a camera without the CORE.18 mirror is a clear (acgl2\'s winding assumes the mirror)', async () => {
-    const r = rig({ search: '?acgl2=1', unmirrored: true });
-    await r.settle();
-    r.frame();
-    expect(r.renders).toEqual([]);
-    expect(r.a.calls).not.toContain('begin');
-    expect(r.inst.handle.stats.draws).toBe(0);
-  });
-
   it('context lost: the frame is a clear (no three draw); restored: acgl2 rebuilds (restoreContext, finishPrograms) and draws again', async () => {
     const r = rig({ search: '?acgl2=1' });
     await r.settle();
@@ -817,7 +805,7 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
     r.frame(); r.frame();
     expect(r.renders).toEqual([]);
     // The control: the recorder does see a three render (a direct call), so the empty list above is a measurement, not a dead recorder.
-    r.host.renderer!.render(r.host.scene, r.host.camera);
+    (r.host.renderer as unknown as { render(s: unknown, c: unknown): void }).render(r.host.scene, r.host.camera);
     expect(r.renders.length).toBeGreaterThan(0);
   });
 
@@ -853,28 +841,6 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
     expect(r.renders).toEqual([]);
   });
 
-  it('keeps three\'s matrix walk: the scene and the camera are updated although three renders nothing', async () => {
-    const r = rig({ search: '?acgl2=1&acgl2threeoff=1' });
-    await r.enable();
-    r.land.position.set(5, 0, 0);
-    r.host.camera.position.set(3, 4, 5);
-    const camBefore = r.host.camera.matrixWorld.elements.slice();
-    expect(r.land.matrixWorld.elements[12]).toBe(0);
-    r.frame();
-    expect(r.land.matrixWorld.elements[12]).toBe(5);
-    expect(r.host.camera.matrixWorld.elements).not.toEqual(camBefore);
-    expect(r.renders).toEqual([]);
-    // A frame acgl2 cannot draw walks the matrices too (nothing else in it would: the FrameInput is not built there).
-    r.state.outdoors = false;
-    r.land.position.set(6, 0, 0);
-    r.host.camera.position.set(8, 9, 10);
-    const camMid = r.host.camera.matrixWorld.elements.slice();
-    r.frame();
-    expect(r.land.matrixWorld.elements[12]).toBe(6);
-    expect(r.host.camera.matrixWorld.elements).not.toEqual(camMid);
-    expect(r.renders).toEqual([]);
-  });
-
   it('hides nothing from three: no hide list, the ported roots and the sky roots stay visible through the whole frame', async () => {
     const r = rig({ search: '?acgl2=1&acgl2threeoff=1', skyPivots: true });
     await r.enable();
@@ -898,17 +864,6 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
     expect(at('disable 35977')).toBeLessThan(clear); // before the clear, or it would be dropped
     expect(at('clearDepth 1')).toBeLessThan(clear);
     expect(at('clearStencil 0')).toBeLessThan(clear);
-  });
-
-  it('the framebuffer is read back only for a render target: the canvas is framebuffer null without asking', async () => {
-    const r = rig({ search: '?acgl2=1&acgl2threeoff=1' });
-    await r.enable();
-    let reads = 0;
-    const deps = { scene: r.host.scene, camera: r.host.camera, acgl2: null, sky: false, input: () => { throw new Error('no input without acgl2'); }, readFramebuffer: () => { reads++; return null; }, now: () => 0 };
-    drawAcgl2FrameThreeOff({ ...deps, renderer: r.renderer as never });
-    expect(reads).toBe(0);
-    drawAcgl2FrameThreeOff({ ...deps, renderer: { ...r.renderer, getRenderTarget: () => ({ width: 8, height: 8, samples: 0 }) } as never });
-    expect(reads).toBe(1);
   });
 
   it('a Nav waypoint is acgl2\'s under threeOff: the real overlay and the real adopter hand the marker pass its beam, ring and label, and three draws nothing for it', async () => {
@@ -1031,11 +986,7 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
     expect(r.glCalls.some((c) => c.startsWith('clear '))).toBe(true);
   });
 
-  it('an unmirrored camera is a cleared frame too, and the hook is in before the module arrives (the frames meanwhile are clears, not three draws)', async () => {
-    const un = rig({ search: '?acgl2=1&acgl2threeoff=1', unmirrored: true });
-    await un.enable();
-    un.frame();
-    expect(un.renders).toEqual([]);
+  it('the hook is in before the module arrives (the frames meanwhile are clears, not three draws)', async () => {
     const early = rig({ search: '?acgl2=1&acgl2threeoff=1' });
     expect(early.host.worldDrawHook).not.toBeNull(); // the module has not loaded: nothing is built yet
     expect(early.inst.handle.enabled).toBe(false);
@@ -1256,14 +1207,6 @@ describe('acgl2 world particles on the installation: every frame three draws alo
     r.state.outdoors = true;
     r.frame();
     expect(last(events)).toBe('frame mgr');
-  });
-
-  it('a camera without the mirror (three draws the whole frame) releases', async () => {
-    const { ad, events } = adopterLog();
-    const r = rig({ search: '?acgl2=1', unmirrored: true, worldParticles: ad, acgl2: fakeAcgl2({ particles: MGR }) });
-    await r.settle();
-    r.frame();
-    expect(events).toEqual(['release']);
   });
 
   it('an adopter that throws is logged and released; the frame still draws, and the next frame tries again', async () => {

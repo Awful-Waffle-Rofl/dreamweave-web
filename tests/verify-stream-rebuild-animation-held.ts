@@ -20,7 +20,7 @@ import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { heldItemsOf } from '../packages/renderer/src/world/WieldAttach.js';
-import { PHYSICS_STATE_KEY, TRANSLUCENCY_KEY, TRANSLUCENCY_ORIGINAL_KEY } from '../packages/renderer/src/models/ObjectTranslucency.js';
+import { PHYSICS_STATE_KEY } from '../packages/renderer/src/models/ObjectTranslucency.js';
 import { AnimatedEntity } from '../packages/renderer/src/animation/AnimatedEntity.js';
 import { MotionManager } from '../packages/renderer/src/animation/MotionManager.js';
 import { MotionCommand, MotionStance } from '../packages/renderer/src/animation/MotionCommands.js';
@@ -405,8 +405,9 @@ describe('STREAM.meshless-translucency-lost', () => {
     resident = true;
     expect(som.rebuildMesh(d.guid, d)).toBe('built');
     const mesh = som.getObject(d.guid)!.mesh!;
-    expect(mesh.userData[TRANSLUCENCY_ORIGINAL_KEY]).toBeCloseTo(0.6, 6);
-    expect(mesh.userData[TRANSLUCENCY_KEY]).toBeCloseTo(0.6, 6);
+    const rec = som.getObject(d.guid)!.record!;
+    expect(rec.translucencyOriginal).toBeCloseTo(0.6, 6);
+    expect(rec.liveTranslucency).toBeCloseTo(0.6, 6);
     expect(mesh.scale.x).toBe(2);
   });
 
@@ -416,7 +417,7 @@ describe('STREAM.meshless-translucency-lost', () => {
     const d = data(0x80005002);
     som.createObject(d);
     som.setServerTranslucency(d.guid, 0.5);
-    expect(som.getObject(d.guid)!.mesh!.userData[TRANSLUCENCY_ORIGINAL_KEY]).toBeCloseTo(0.5, 6);
+    expect(som.getObject(d.guid)!.record!.translucencyOriginal).toBeCloseTo(0.5, 6);
     som.setServerTranslucency(d.guid, 2); // out of range: ignored
     expect(som.getObject(d.guid)!.translucency).toBeCloseTo(0.5, 6);
   });

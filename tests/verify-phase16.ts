@@ -151,9 +151,9 @@ describe.skipIf(!hasPortalDat)('Phase 16 — Particles, Skybox, Visual Effects',
         const system = new ParticleSystem(info);
         system.update(0.1);
 
-        // The system is a scene node holding the simulation; acgl2 lays the particles out
-        const obj = system.object3D;
-        expect(obj).toBeInstanceOf(THREE.Object3D);
+        // The system's handle (no scene node since C5c) carries the simulation's draw gate; acgl2 lays the particles out
+        const obj = system.handle;
+        expect(obj.visible).toBe(true);
 
         system.dispose();
         break;
@@ -200,7 +200,7 @@ describe.skipIf(!hasPortalDat)('Phase 16 — Particles, Skybox, Visual Effects',
       const info = new ParticleEmitterInfo(new DatReader(data));
       const system = new ParticleSystem(info);
 
-      expect(system.object3D).toBeInstanceOf(THREE.Object3D);
+      expect(system.handle).toBeInstanceOf(THREE.Object3D);
       expect(system.adoptionSource).toBeNull(); // a bare emitter (no parent frame): acgl2 takes only parented systems
 
       system.dispose();
@@ -334,7 +334,7 @@ describe.skipIf(!hasPortalDat)('Phase 16 — Particles, Skybox, Visual Effects',
     });
 
     it('runs a DAT emitter and removes it once it is done', () => {
-      const effects = new SpellEffects(scene);
+      const effects = new SpellEffects();
       const info = Object.assign(Object.create(ParticleEmitterInfo.prototype), {
         id: 0x32000001, emitterType: 1, particleType: 1, gfxObjId: 0, hwGfxObjId: 0,
         birthrate: 0, maxParticles: 4, initialParticles: 4, totalParticles: 4, totalSeconds: 0,
@@ -345,10 +345,11 @@ describe.skipIf(!hasPortalDat)('Phase 16 — Particles, Skybox, Visual Effects',
       });
       effects.spawnParticleEffect(info, { x: 1, y: 2, z: 3 });
       expect(effects.activeCount).toBe(1);
-      expect(scene.getObjectByName('particles_32000001')).toBeDefined();
+      const names: string[] = [];
+      effects.forEachSystem((_s, node) => names.push(node.name)); // an emitter is no scene node (C5c): its handle carries the name
+      expect(names).toEqual(['particles_32000001']);
       for (let i = 0; i < 20; i++) effects.update(0.1);
       expect(effects.activeCount).toBe(0);
-      expect(scene.getObjectByName('particles_32000001')).toBeUndefined();
     });
   });
 });

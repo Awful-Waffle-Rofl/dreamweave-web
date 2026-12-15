@@ -5,6 +5,7 @@
 import { effectGaps } from '../tools/lib/draw-census-lib.js';
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
+import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
 import { installEnhancedGraphics, GFX_FEATURES, GFX_DEBUG_TOOLS, type GfxDebugTools, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { NO_EFFECTS, type GfxController, type GfxPreset, type GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
@@ -127,7 +128,7 @@ function rig(opts: { preset?: GfxPreset; bake?: SkyInstallerDeps['bake']; dome?:
     debug: bag[GFX_DEBUG_TOOLS] as GfxDebugTools,
     hook: () => hook!, feature: () => feature!,
     ctx: (over: Partial<GfxFrameContext> = {}) => ({
-      renderer: renderer as unknown as THREE.WebGLRenderer, scene: host.scene, camera: host.camera,
+      renderer: renderer as unknown as WorldCanvas, scene: host.scene, camera: host.camera,
       effects: ctrl.get().effects, env, frame: 1, ...over,
     }),
   });
@@ -423,7 +424,7 @@ describe('Veil: the frame hook writes the record and leaves three alone', () => 
       await ready(r);
       frame(r);
       expect(r.record.on).toBe(true);
-      const ctx = r.ctx({ renderer: { getPixelRatio: () => { throw new Error('lost context'); } } as unknown as THREE.WebGLRenderer });
+      const ctx = r.ctx({ renderer: { getPixelRatio: () => { throw new Error('lost context'); } } as unknown as WorldCanvas });
       expect(() => r.hook().before!(ctx)).toThrow('lost context');
       expect(r.record.on).toBe(false); // set false first: a frame that threw never leaves the Veil standing in
       expect(r.sky.pivot.visible).toBe(true);
@@ -529,9 +530,9 @@ describe('Veil: the record and its data', () => {
     expect(splatParams(sigma, 1, true).radius).toBe(Math.ceil(2.4 * sigma * 3));
     expect(splatParams(sigma, 1, false).size).toBeLessThan(splatParams(sigma, 1, true).size);
     expect(splatParams(splatSigma(1.6), 40, true, 63).size).toBe(63);
-    expect(readMaxPointSize({ getContext: () => ({ ALIASED_POINT_SIZE_RANGE: 33901, getParameter: () => new Float32Array([1, 1024]) }) } as unknown as THREE.WebGLRenderer)).toBe(1024);
-    expect(readMaxPointSize({} as THREE.WebGLRenderer)).toBe(POINT_SIZE_FALLBACK_MAX);
-    expect(readMaxPointSize({ getContext: () => { throw new Error('lost'); } } as unknown as THREE.WebGLRenderer)).toBe(POINT_SIZE_FALLBACK_MAX);
+    expect(readMaxPointSize({ getContext: () => ({ ALIASED_POINT_SIZE_RANGE: 33901, getParameter: () => new Float32Array([1, 1024]) }) } as unknown as WorldCanvas)).toBe(1024);
+    expect(readMaxPointSize({} as unknown as WorldCanvas)).toBe(POINT_SIZE_FALLBACK_MAX);
+    expect(readMaxPointSize({ getContext: () => { throw new Error('lost'); } } as unknown as WorldCanvas)).toBe(POINT_SIZE_FALLBACK_MAX);
   });
 
   it('the narrower window and the discard drop less than 1/255 from any pixel, for every catalog star over the darkest sky', () => {

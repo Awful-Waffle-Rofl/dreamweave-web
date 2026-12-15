@@ -6,11 +6,9 @@
  * fallback: whenever acgl2 draws nothing (no view, a failed draw, no animation), the portrait area is left empty.
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
-import * as THREE from 'three';
 import type { AppearanceData } from '../packages/world-geom/src/appearance.js';
 import { createExamineFigureSource, createPaperdollFigureSource } from '../packages/renderer/src/ui/PaperdollFigure.js';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
-import { applyRetailLighting } from '../packages/renderer/src/models/RetailLighting.js';
 import { CreatureViewsHost, type Acgl2ViewportLike, type CreatureViewHostDeps } from '../packages/renderer/src/dreamweave/acgl2/creatureViews.ts';
 import type { PaperdollFigureSource } from '../packages/renderer/src/ui/UIHost.js';
 import { PAPERDOLL_AMBIENT, PAPERDOLL_DISTANT_LIGHT, PAPERDOLL_HEADING_DEG, PAPERDOLL_LIGHT_DIRECTION } from '../packages/renderer/src/ui/PaperdollFraming.js';
@@ -28,16 +26,9 @@ const FRAMES = [
   { origin: { x: 0.1, y: 0.2, z: 0.3 }, orientation: { x: 0, y: 0, z: 0.7071, w: 0.7071 } },
 ];
 
-/** The player's model with `nParts` Setup parts (part_0 .. part_N-1, as the model builder names them; GameUI still holds it for the portrait canvas). */
-function playerModel(nParts = 17): THREE.Group {
-  const g = new THREE.Group();
-  g.scale.setScalar(1.1);
-  for (let i = 0; i < nParts; i++) {
-    const part = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.5), applyRetailLighting(new THREE.MeshLambertMaterial(), 'object'));
-    part.name = `part_${i}`;
-    g.add(part);
-  }
-  return g;
+/** The player's model: the paperdoll code only compares it by identity (the figure it draws comes from `paperdollFigure`), so a plain token stands in. */
+function playerModel(_nParts = 17): never {
+  return { name: 'player_model' } as never;
 }
 
 /** The player's drawn ObjDesc, and its appearance as `ServerObjectManager.appearanceOf` would build it (a fixed stand-in: the test compares references). */
@@ -93,7 +84,6 @@ function rig(): Rig {
     }),
     wanted: () => state.wanted,
     contextLost: () => false,
-    resetState: () => {},
     log: () => {},
   };
   r.host = new CreatureViewsHost(deps);
@@ -236,20 +226,20 @@ describe('A4.8c.3 paperdoll through acgl2 creature views (happy-dom, recording f
     expect(el.querySelector('canvas')).toBe(first);
   });
 
-  it('a new look (or heritage) replaces the figure: the old one is removed, the new one dressed and posed', () => {
+  it('a new look (or heritage) replaces the figure: the new one is built, then the old one is removed, then it is dressed and posed', () => {
     const { r, ui, draw } = setup();
     draw();
     look = lookOf(2);
     r.log.length = 0;
     draw();
-    expect(r.log.slice(0, 3)).toEqual(['remove 7', 'create', expect.stringMatching(/^camera /)]);
+    expect(r.log.slice(0, 3)).toEqual(['create', 'remove 7', expect.stringMatching(/^camera /)]);
     expect(r.dressed).toHaveLength(2);
     expect(r.dressed[1].input).toBe(look.appearance);
     expect((r.created[1] as Record<string, unknown>).desc).toBe(look.desc);
     ui.paperdollHeritage = 8;
     r.log.length = 0;
     draw();
-    expect(r.log[0]).toBe('remove 8');
+    expect(r.log).toContain('remove 8');
     expect(r.placed).toHaveLength(3);
   });
 
@@ -476,6 +466,12 @@ describe('the paperdoll figure source (UIHost.paperdollFigure)', () => {
     const first = a.appearance;
     expect(get()!.appearance).toBe(first);
     expect(state.appearanceCalls).toBe(1);
+  });
+
+  it('a Hidden (translucency 1) or faded local player at login is still the figure the doll shows: the source carries no translucency field, so the view draws no setTranslucency call', () => {
+    const { get } = source();
+    const fig = get()!;
+    expect(Object.keys(fig).sort()).toEqual(['appearance', 'desc', 'objScale', 'setupId']);
   });
 
   it('a model rebuilt in place under the same look (streamed files landed) gets its appearance made again', () => {

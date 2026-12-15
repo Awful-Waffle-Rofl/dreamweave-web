@@ -6,6 +6,7 @@
  */
 import { cameraRecordOf, recordOfCamera } from './_harness/cameraRecordOf.js';
 import * as THREE from 'three';
+import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
 import { createSkyLightsRecord, setSunDir } from '@ac/world-geom/records/skyLight.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Acgl2Dats, Acgl2Health, FrameStats } from '../packages/acgl2/src/index.ts';
@@ -19,7 +20,6 @@ import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettin
 import { NULL_ENV } from '../packages/renderer/src/dreamweave/gfx/env.ts';
 import { installAcgl2, SHADOW_IDLE_FRAMES, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
 import { Acgl2FeedHub } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
-import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 
 afterEach(() => { shadowRecord.reset(); shadowRecord.takeover = null; shadowRecord.onFit = null; });
 
@@ -47,7 +47,6 @@ function fakeAcgl2(calls: string[]): Acgl2Instance {
 function installRig(calls: string[], search = '') {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera();
-  mirrorCameraX(camera);
   const sky = new THREE.Mesh(); scene.add(sky);
   const land = new THREE.Mesh(); land.name = 'land'; scene.add(land);
   const sunLight = createSkyLightsRecord();
@@ -57,12 +56,12 @@ function installRig(calls: string[], search = '') {
   const leaks: string[] = [];
   const logs: string[] = [];
   const renderer = {
-    autoClear: true, info: { autoReset: true, reset() {} }, resetState() {}, getRenderTarget: () => null, setRenderTarget() {}, render() { leaks.push('render'); },
+    autoClear: true, info: { autoReset: true, reset() {} }, render() { leaks.push('render'); },
     compile() { leaks.push('compile'); }, compileAsync() { leaks.push('compileAsync'); return Promise.resolve(); }, renderBufferDirect() { leaks.push('renderBufferDirect'); },
     shadowMap: { enabled: false, render() { leaks.push('shadowMap.render'); } },
-    getDrawingBufferSize: (t: THREE.Vector2) => t.set(100, 50), getContext: () => gl, domElement: new EventTarget(),
+    getDrawingBufferSize: (t: { x: number; y: number }) => { t.x = 100; t.y = 50; return t; }, getContext: () => gl, domElement: new EventTarget(),
   };
-  const host: Acgl2SceneHost = { scene, camera, cameraRecord: recordOfCamera(camera), renderer: renderer as unknown as THREE.WebGLRenderer, worldDrawHook: null };
+  const host: Acgl2SceneHost = { scene, camera, cameraRecord: recordOfCamera(camera), renderer: renderer as unknown as WorldCanvas, worldDrawHook: null };
   const a = fakeAcgl2(calls);
   const inst = installAcgl2({
     host, search, debugBag: () => ({}), hub: new Acgl2FeedHub(),
@@ -71,7 +70,7 @@ function installRig(calls: string[], search = '') {
     dats: () => FAKE_DATS, outdoors: () => true,
     load: () => Promise.resolve(() => a), log: (...a: unknown[]) => { logs.push(a.map(String).join(' ')); }, now: () => 0,
   });
-  const frame = (): void => { host.worldDrawHook!(host.renderer!, host.scene, host.camera); };
+  const frame = (): void => { host.worldDrawHook!(host.renderer!, host.scene); };
   const enable = async (): Promise<void> => { inst.setEnabled(true); await new Promise<void>((r) => setTimeout(r, 0)); };
   return { inst, calls, frame, enable, host, scene, camera, leaks, logs, sunLight };
 }
@@ -107,7 +106,7 @@ describe('threeOff plus acgl2shadow: the cascade fit runs, acgl2 draws the near 
       const rend = r.host.renderer!;
       // The one host object is both the acgl2 scene host and the gfx scene host (SceneManager is both).
       const h = r.host as Acgl2SceneHost & GfxSceneHost;
-      const world = (): void => h.worldDrawHook!(rend, h.scene, h.camera);
+      const world = (): void => h.worldDrawHook!(rend, h.scene);
       if (h.frameHook) h.frameHook(rend, world); else world(); // Classic installs no Enhanced frame hook at all: the world draw runs bare
     };
     return { ...r, gfx, frame };

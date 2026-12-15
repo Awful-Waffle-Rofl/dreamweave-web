@@ -18,7 +18,6 @@ import { SpellEffects } from '../packages/renderer/src/effects/SpellEffects.js';
 import { ParticleSystem, type ParticleView } from '../packages/renderer/src/effects/ParticleSystem.js';
 import { fallbackParticleGfx } from '../packages/renderer/src/effects/ParticleGfx.js';
 import { makeEmitterFrameSource } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
-import { setVisibleQuiet } from '../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.js';
 import { UnreachedFlood } from '../packages/renderer/src/dreamweave/perf/unreachedCells.js';
 import { cellDrawnWithFlood } from '../packages/renderer/src/dreamweave/perf/dungeonCellFlood.js';
 import {
@@ -26,11 +25,12 @@ import {
 } from '../packages/renderer/src/dreamweave/perf/unreachedEmitters.js';
 import type { CellPortalData } from '@ac/world-geom/portalFlood.js';
 import { CellCameraArrays } from '../packages/renderer/src/dreamweave/acgl2/frameInput.js';
+import type { CameraRecord } from '@ac/world-geom/records/camera.js';
 import type { CellCamera } from '@ac/world-geom/records/cellVisibility.js';
 
 /** The camera arrays of a three camera (the conversion the page uses); one shared instance, overwritten by each call. */
 const camArrays = new CellCameraArrays();
-const arr = (c: THREE.Camera): CellCamera => camArrays.write(recordOfCamera(c as THREE.PerspectiveCamera));
+const arr = (c: CameraRecord): CellCamera => camArrays.write(c);
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import { DAT_PATHS, openDat } from './_harness/dat.ts';
 import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
@@ -55,7 +55,7 @@ const PREFIX = 0;
 /** A world of emitters: a scene, a real SpellEffects, one owner object per emitter carrying the cell ObjectManager.updateInteriorVisibility stamps. */
 function world(viewer: THREE.Vector3) {
   const scene = new THREE.Scene();
-  const effects = new SpellEffects(scene);
+  const effects = new SpellEffects();
   const view: ParticleView = { viewer: viewer.clone() };
   effects.setParticleView(view);
   const owners: THREE.Object3D[] = [];
@@ -68,7 +68,7 @@ function world(viewer: THREE.Vector3) {
     owner.updateMatrixWorld(true);
     let parent: THREE.Object3D = owner;
     if (part) { parent = new THREE.Object3D(); parent.name = 'part_0'; owner.add(parent); parent.updateMatrixWorld(true); }
-    const system = effects.spawnParticleEffect(emitterInfo(), at, 0xffffff, sprite(), undefined, { frameSource: makeEmitterFrameSource(parent, { x: 0, y: 0, z: 0 }) });
+    const system = effects.spawnParticleEffect(emitterInfo(), at, 0xffffff, sprite(), { frameSource: makeEmitterFrameSource(parent, { x: 0, y: 0, z: 0 }) });
     owners.push(owner);
     return { owner, system };
   };
@@ -80,19 +80,16 @@ function world(viewer: THREE.Vector3) {
  * What the world draw is handed for the emitters: at render time, the emitter nodes (`particles_*`) that are visible. acgl2 draws an adopted system when its node is
  * visible (worldParticles.ts `drawn`), so the node count is what the draw is handed; three builds no instanced meshes any more (C5a).
  */
-function drawCensus(scene: THREE.Scene): { nodes: number } {
+function drawCensus(effects: SpellEffects): { nodes: number } {
   let nodes = 0;
-  for (const c of scene.children) {
-    if (!c.name.startsWith('particles_') || !c.visible) continue;
-    nodes++;
-  }
+  effects.forEachSystem((_s, node) => { if (node.visible) nodes++; });
   return { nodes };
 }
 
-/** The census taken inside the draw callback `gate.draw` wraps. */
-function censusDuring(gate: UnreachedEmitters, scene: THREE.Scene, camera: THREE.Camera, indoorView = false): { nodes: number } {
+/** The census taken inside the draw callback `gate.draw` wraps (the page hands the gate the camera RECORD; a test's three camera is converted). */
+function censusDuring(gate: UnreachedEmitters, effects: SpellEffects, camera: THREE.Camera, indoorView = false): { nodes: number } {
   let seen = { nodes: -1 };
-  gate.draw(camera, indoorView, () => { seen = drawCensus(scene); });
+  gate.draw(recordOfCamera(camera as THREE.PerspectiveCamera), indoorView, () => { seen = drawCensus(effects); });
   return seen;
 }
 
@@ -150,7 +147,6 @@ function gateFor(w: { effects: SpellEffects }, o: GateOpts = {}): UnreachedEmitt
     floodCells: (cam) => (f ? f.reachedCells(arr(cam)) : null),
     cellDrawn: o.cellDrawn ?? (() => undefined),
     playerCell: () => o.playerCell ?? 0,
-    setVisibleQuiet,
   });
 }
 
@@ -198,10 +194,10 @@ describe('the draw census with a camera inside a cell (case a)', () => {
     const w = threeRooms();
     const cam = camera();
     setUnreachedEmittersOverride(false);
-    const before = censusDuring(gateFor(w), w.scene, cam);
+    const before = censusDuring(gateFor(w), w.effects, cam);
     setUnreachedEmittersOverride(true);
     const gate = gateFor(w);
-    const after = censusDuring(gate, w.scene, cam);
+    const after = censusDuring(gate, w.effects, cam);
     expect(before).toMatchObject({ nodes: 3 });
     expect(after).toMatchObject({ nodes: 2 });
     expect(gate.stats.hiddenLast).toBe(1);
@@ -211,16 +207,16 @@ describe('the draw census with a camera inside a cell (case a)', () => {
   it('puts the node back after the draw: nothing outside it ever reads the emitter as hidden', () => {
     const w = threeRooms();
     const gate = gateFor(w);
-    censusDuring(gate, w.scene, camera());
-    expect(w.c.system.object3D.visible).toBe(true);
-    expect(drawCensus(w.scene)).toMatchObject({ nodes: 3 });
+    censusDuring(gate, w.effects, camera());
+    expect(w.c.system.handle.visible).toBe(true);
+    expect(drawCensus(w.effects)).toMatchObject({ nodes: 3 });
   });
 
   it('restores even when the render throws', () => {
     const w = threeRooms();
     const gate = gateFor(w);
-    expect(() => gate.draw(camera(), false, () => { throw new Error('draw failed'); })).toThrow('draw failed');
-    expect(w.c.system.object3D.visible).toBe(true);
+    expect(() => gate.draw(recordOfCamera(camera()), false, () => { throw new Error('draw failed'); })).toThrow('draw failed');
+    expect(w.c.system.handle.visible).toBe(true);
   });
 
   it('the same emitter is hidden facing away from its room\'s doorway and drawn again the frame the camera turns to it (one flood, the view changes)', () => {
@@ -231,22 +227,22 @@ describe('the draw census with a camera inside a cell (case a)', () => {
     const away = camera();
     away.lookAt(-50, 1, 0);
     away.updateMatrixWorld();
-    expect(censusDuring(gate, w.scene, toward).nodes).toBe(1);
-    expect(censusDuring(gate, w.scene, away).nodes).toBe(0);
-    expect(censusDuring(gate, w.scene, toward).nodes).toBe(1);
+    expect(censusDuring(gate, w.effects, toward).nodes).toBe(1);
+    expect(censusDuring(gate, w.effects, away).nodes).toBe(0);
+    expect(censusDuring(gate, w.effects, toward).nodes).toBe(1);
   });
 
   it('the player\'s own cell is never hidden by the flood (the boom behind a wall still draws the player\'s room)', () => {
     const w = threeRooms();
     const gate = gateFor(w, { playerCell: PREFIX | C });
-    expect(censusDuring(gate, w.scene, camera())).toMatchObject({ nodes: 3 });
+    expect(censusDuring(gate, w.effects, camera())).toMatchObject({ nodes: 3 });
   });
 
   it('an emitter riding a part of its owner follows the owner\'s cell', () => {
     const w = world(new THREE.Vector3(5, 1, 0));
     w.add(new THREE.Vector3(7, 1, 0), PREFIX | A, true);
     w.add(new THREE.Vector3(25, 1, 0), PREFIX | C, true);
-    expect(censusDuring(gateFor(w), w.scene, camera())).toMatchObject({ nodes: 1 });
+    expect(censusDuring(gateFor(w), w.effects, camera())).toMatchObject({ nodes: 1 });
   });
 
   it('an emitter with no stamped cell (the player, a static) and an outdoor one are never hidden', () => {
@@ -254,17 +250,17 @@ describe('the draw census with a camera inside a cell (case a)', () => {
     w.add(new THREE.Vector3(25, 1, 0)); // no emitterCellId
     w.add(new THREE.Vector3(26, 1, 0), 0x00070000 | 0x3f); // an outdoor land cell
     w.add(new THREE.Vector3(27, 1, 0), 0); // stamped, none
-    expect(censusDuring(gateFor(w), w.scene, camera())).toMatchObject({ nodes: 3 });
+    expect(censusDuring(gateFor(w), w.effects, camera())).toMatchObject({ nodes: 3 });
   });
 
   it('an emitter node somebody else already hid stays hidden after the draw', () => {
     const w = threeRooms();
-    w.c.system.object3D.visible = false;
-    w.a.system.object3D.visible = false;
+    w.c.system.handle.visible = false;
+    w.a.system.handle.visible = false;
     const gate = gateFor(w);
-    expect(censusDuring(gate, w.scene, camera()).nodes).toBe(1); // only B
-    expect(w.c.system.object3D.visible).toBe(false);
-    expect(w.a.system.object3D.visible).toBe(false);
+    expect(censusDuring(gate, w.effects, camera()).nodes).toBe(1); // only B
+    expect(w.c.system.handle.visible).toBe(false);
+    expect(w.a.system.handle.visible).toBe(false);
     expect(gate.stats.hiddenLast).toBe(0);
   });
 });
@@ -281,7 +277,7 @@ describe('a projectile\'s emitter (a bolt in flight)', () => {
     mesh.updateMatrixWorld(true);
     (som as unknown as { objects: Map<number, unknown> }).objects.set(GUID, { guid: GUID, mesh, record: Object.assign(new ObjectRecord(), { geometry: true }), objCellId: C, physicsState: 0, cellId: C });
     if (missile) (som as unknown as { projectiles: Map<number, unknown> }).projectiles.set(GUID, {});
-    w.effects.spawnParticleEffect(emitterInfo(), mesh.position, 0xffffff, sprite(), undefined, { frameSource: makeEmitterFrameSource(mesh, { x: 0, y: 0, z: 0 }) });
+    w.effects.spawnParticleEffect(emitterInfo(), mesh.position, 0xffffff, sprite(), { frameSource: makeEmitterFrameSource(mesh, { x: 0, y: 0, z: 0 }) });
     som.updateInteriorVisibility(() => undefined);
     return { ...w, som, mesh };
   }
@@ -296,16 +292,16 @@ describe('a projectile\'s emitter (a bolt in flight)', () => {
 
   it('the bolt\'s emitter is drawn although its launch cell is unreached; a non-missile emitter in the same cell is hidden', () => {
     const bolt = somWith(true);
-    expect(censusDuring(gateFor(bolt), bolt.scene, camera()).nodes).toBe(1);
+    expect(censusDuring(gateFor(bolt), bolt.effects, camera()).nodes).toBe(1);
     const prop = somWith(false);
-    expect(censusDuring(gateFor(prop), prop.scene, camera()).nodes).toBe(0);
+    expect(censusDuring(gateFor(prop), prop.effects, camera()).nodes).toBe(0);
   });
 
   it('an owner stamped emitterCellId 0 is never judged whatever its objCellId says', () => {
     const w = world(new THREE.Vector3(5, 1, 0));
     const { owner } = w.add(new THREE.Vector3(25, 1, 0), 0);
     owner.userData.objCellId = C;
-    expect(censusDuring(gateFor(w), w.scene, camera()).nodes).toBe(1);
+    expect(censusDuring(gateFor(w), w.effects, camera()).nodes).toBe(1);
   });
 });
 
@@ -315,16 +311,16 @@ describe('the draw census with the camera in a wall gap (case b)', () => {
     const cam = camera();
     const notDrawn = (id: number): boolean | undefined => ((id & 0xffff) === C ? false : true);
     setUnreachedEmittersOverride(false);
-    const before = censusDuring(gateFor(w, { flood: null, cellDrawn: notDrawn }), w.scene, cam);
+    const before = censusDuring(gateFor(w, { flood: null, cellDrawn: notDrawn }), w.effects, cam);
     setUnreachedEmittersOverride(true);
-    const after = censusDuring(gateFor(w, { flood: null, cellDrawn: notDrawn }), w.scene, cam);
+    const after = censusDuring(gateFor(w, { flood: null, cellDrawn: notDrawn }), w.effects, cam);
     expect(before.nodes).toBe(3);
     expect(after.nodes).toBe(2);
   });
 
   it('no flood answer and no PVS verdict draws everything, as before (the frustum alone)', () => {
     const w = threeRooms();
-    expect(censusDuring(gateFor(w, { flood: null }), w.scene, camera())).toMatchObject({ nodes: 3 });
+    expect(censusDuring(gateFor(w, { flood: null }), w.effects, camera())).toMatchObject({ nodes: 3 });
   });
 });
 
@@ -333,16 +329,16 @@ describe('inputs that must change nothing', () => {
     setUnreachedEmittersOverride(false);
     expect(unreachedEmittersOn()).toBe(false);
     const w = threeRooms();
-    expect(censusDuring(gateFor(w), w.scene, camera()).nodes).toBe(3);
+    expect(censusDuring(gateFor(w), w.effects, camera()).nodes).toBe(3);
   });
   it('the surface indoor view up (it toggles top-level children itself)', () => {
     const w = threeRooms();
-    expect(censusDuring(gateFor(w), w.scene, camera(), true).nodes).toBe(3);
+    expect(censusDuring(gateFor(w), w.effects, camera(), true).nodes).toBe(3);
   });
   it('a gate with no emitters yet', () => {
     const gate = new UnreachedEmitters({ emitters: () => null, floodCells: () => null, cellDrawn: () => undefined, playerCell: () => 0 });
     let ran = false;
-    gate.draw(camera(), false, () => { ran = true; });
+    gate.draw(recordOfCamera(camera()), false, () => { ran = true; });
     expect(ran).toBe(true);
   });
   it('a throw while gating puts back what it hid', () => {
@@ -353,10 +349,9 @@ describe('inputs that must change nothing', () => {
       floodCells: () => new Set([A]),
       cellDrawn: () => { if (++n === 3) throw new Error('boom'); return undefined; },
       playerCell: () => 0,
-      setVisibleQuiet,
-    });
-    expect(() => gate.draw(camera(), false, () => {})).toThrow('boom');
-    expect(drawCensus(w.scene).nodes).toBe(3);
+      });
+    expect(() => gate.draw(recordOfCamera(camera()), false, () => {})).toThrow('boom');
+    expect(drawCensus(w.effects).nodes).toBe(3);
   });
 });
 
@@ -367,12 +362,12 @@ describe('the emitter keeps simulating while its draw is left out', () => {
     const live = (): number => (w.c.system as unknown as { sim: { particles: unknown[] } }).sim.particles.length;
     let inside = -1;
     for (let i = 0; i < 12; i++) {
-      gate.draw(camera(), false, () => { inside = drawCensus(w.scene).nodes; });
+      gate.draw(recordOfCamera(camera()), false, () => { inside = drawCensus(w.effects).nodes; });
       w.effects.update(0.1);
     }
     expect(inside).toBe(2);
     expect(live()).toBeGreaterThan(0);
-    expect(w.c.system.object3D.visible).toBe(true);
+    expect(w.c.system.handle.visible).toBe(true);
   });
 });
 
@@ -434,13 +429,13 @@ describe.skipIf(!datPresent)('Drift hub 0x0007 cell 0x0133, real cell data: emit
       const rad = (h * 45 * Math.PI) / 180;
       cam.lookAt(eye.x + Math.sin(rad) * 50, eye.y, eye.z + Math.cos(rad) * 50);
       cam.updateMatrixWorld(true);
-      const reached = f.reachedCells(arr(cam));
+      const reached = f.reachedCells(arr(recordOfCamera(cam as THREE.PerspectiveCamera)));
       expect(reached, 'the flood must answer inside the hub').not.toBeNull();
       expect(reached!.has(HUB_CELL)).toBe(true);
       setUnreachedEmittersOverride(false);
-      const before = censusDuring(gateFor(w, { flood: f, playerCell: full(HUB_CELL) }), w.scene, cam);
+      const before = censusDuring(gateFor(w, { flood: f, playerCell: full(HUB_CELL) }), w.effects, cam);
       setUnreachedEmittersOverride(true);
-      const after = censusDuring(gateFor(w, { flood: f, playerCell: full(HUB_CELL) }), w.scene, cam);
+      const after = censusDuring(gateFor(w, { flood: f, playerCell: full(HUB_CELL) }), w.effects, cam);
       const expected = placed.filter((c) => reached!.has(c) || c === HUB_CELL).length;
       expect(before.nodes).toBe(placed.length);
       expect(after.nodes).toBe(expected);

@@ -314,7 +314,7 @@ async function main(): Promise<void> {
   const { SetupModelRenderer } = await import('../packages/renderer/src/models/SetupModelRenderer.js');
   const { DegradeLod } = await import('../packages/renderer/src/models/DegradeLod.js');
   const { ClothingTables } = await import('../packages/renderer/src/models/ClothingTables.js');
-  const { buildCharacterModel } = await import('../packages/renderer/src/dreamweave/frontdoor/preview/figure.js');
+  const { buildCharacterModel } = await import('../tests/_harness/characterModelBuild.js');
   const { AppearanceManager } = await import('../packages/renderer/src/models/AppearanceManager.js');
   const { CharacterModelBuilder } = await import('../packages/renderer/src/models/CharacterModelBuilder.js');
   const { MotionManager } = await import('../packages/renderer/src/animation/MotionManager.js');
