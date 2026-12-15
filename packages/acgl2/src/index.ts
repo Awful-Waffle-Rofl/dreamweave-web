@@ -14,7 +14,7 @@ import { LightTable, LightUbo, MAX_LIGHT_SETS } from './gl/Lights.js';
 import { ProgramSet } from './gl/ProgramSet.js';
 import { TEX_UNIT_CELLS, TEX_UNIT_PART_UV, TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from './gl/Units.js';
 import { DetailTextures } from './gl/DetailTextures.js';
-import { multiProgramSources, programSources, type ShaderParams } from './shaders/index.js';
+import { fadeProgramSources, multiProgramSources, programSources, type ShaderParams } from './shaders/index.js';
 import { ParticleSplitter } from './draw/ParticleSplit.js';
 import { Executor, clipBox, type ExecContext, type ExecOptions, type ExecPipeline, type ExecSummary, type PartClip } from './draw/Executor.js';
 import { makeStandardPipelines } from './draw/Pipelines.js';
@@ -448,6 +448,9 @@ export class Acgl2 {
   private shaderParams: ShaderParams = { partsPerRow: 0, surfacesPerRow: 0 };
   private filterSpace: FilterSpace = 'gamma';
   private multiBuilt = false;
+  /** V4: the fade variants of the mesh / cell programs (plain pair, gl_DrawID pair) are compiled the first time a frame asks for the fade, so Classic never links them. */
+  private fadeSingleBuilt = false;
+  private fadeMultiBuilt = false;
 
   private readonly initOpts: Acgl2Init;
 
@@ -676,6 +679,27 @@ export class Acgl2 {
       this.programsDone = false;
       this.pipelines = null;
     }
+  }
+
+  /**
+   * V4: true when the fade program variants exist and are linked into the pipeline table. The first call that finds them missing starts their compile (the plain pair, and the
+   * gl_DrawID pair when multidraw is on) and returns false; once the links are done (`programsReady()`) it resolves them here, so it never blocks on a link.
+   */
+  private fadeProgramsReady(): boolean {
+    if (!this.programs) return false;
+    const multi = this.wantsMulti(this.executor.options);
+    const needSingle = !this.fadeSingleBuilt, needMulti = multi && !this.fadeMultiBuilt;
+    if (needSingle || needMulti) {
+      this.programs.compile(fadeProgramSources(this.shaderParams, needSingle, needMulti));
+      this.fadeSingleBuilt = true; this.fadeMultiBuilt = this.fadeMultiBuilt || multi;
+      this.programsDone = false; this.pipelines = null;
+      return false;
+    }
+    if (!this.programsDone) {
+      if (!this.programs.ready()) return false;
+      this.finishPrograms();
+    }
+    return this.healthState.ok && this.pipelines !== null;
   }
 
   /** The standard pipeline table (finishes the programs first); null when unhealthy. */
@@ -1234,7 +1258,11 @@ export class Acgl2 {
     this.frameCamera[0] = f.cameraPos[0]; this.frameCamera[1] = f.cameraPos[1]; this.frameCamera[2] = f.cameraPos[2];
     this.cameraKnown = true;
     this.prepareCells(f);
+    // V4: a frame asks for the detail fade only once its program variants are linked (the first such frame compiles them and is drawn without the fade); a coded record never meets a plain program.
+    const fadeWanted = f.detailFade === true;
+    if (fadeWanted && !this.fadeProgramsReady()) f.detailFade = false;
     w.cull(f);
+    if (fadeWanted) f.detailFade = true;
     const glowN = this.prepareGlow(f);
     if (w.cellFrameActive || glowN > 0 || this.glowWasLive) this.updateLights(); // after the cull: the per-part object sets are added during it (see prepareCells)
     this.glowWasLive = glowN > 0;
@@ -1516,6 +1544,7 @@ export class Acgl2 {
     this.programsDone = false; this.pipelines = null; this.programFailure = null;
     mutable.programs = new ProgramSet(gl, this.caps, programSources({ ...this.shaderParams, multiDraw: this.wantsMulti(this.executor.options) }));
     this.multiBuilt = this.wantsMulti(this.executor.options);
+    this.fadeSingleBuilt = false; this.fadeMultiBuilt = false; // the new program set has no fade variants: the next fade frame builds them again
     mutable.arena = new MeshArena(gl, init.arena);
     mutable.ubos = new FrameUbos(gl, this.cache);
     mutable.lights = new LightUbo(gl, this.cache);

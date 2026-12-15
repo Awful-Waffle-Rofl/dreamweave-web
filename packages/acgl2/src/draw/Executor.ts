@@ -33,6 +33,7 @@ import type { GlStateCache, MultiDrawExt } from '../gl/GlStateCache.js';
 import type { LinkedProgram } from '../gl/ProgramSet.js';
 import { MULTIDRAW_MAX_RUN } from '../shaders/common.js';
 import { TEX_UNIT_ARRAY } from '../gl/Units.js';
+import { DETAIL_FADE_SHIFT } from '../world/DetailFade.js';
 
 export const REC_INTS = 6;
 export const REC_PIPELINE = 0;
@@ -46,6 +47,9 @@ export interface ExecPipeline {
   program: LinkedProgram;
   /** The gl_DrawID variant of `program`, used when multidraw is on and the extension exists. */
   programMulti?: LinkedProgram;
+  /** V4: the detail-fade variant of `program`, bound for a record whose surface slot carries a fade code (bits 24 and up); `programMultiFade` is its gl_DrawID form. Only the mesh and cell pipelines have them. */
+  programFade?: LinkedProgram;
+  programMultiFade?: LinkedProgram;
   /** null = blending off. */
   blend: { src: number; dst: number; srcA?: number; dstA?: number } | null;
   depthTest: boolean;
@@ -224,16 +228,20 @@ export class Executor {
       const o = i * REC_INTS;
       const plIndex = list[o + REC_PIPELINE];
       const pl = ctx.pipelines[plIndex];
-      const multiHere = haveMulti && pl.programMulti != null;
+      const slot = list[o + REC_SURFACE];
+      // A record with a fade code (V4, bits 24 and up of the slot) takes the pipeline's fade program; every other record runs the plain program, so a frame with no fade is today's draw exactly.
+      // The world only files coded records once the fade programs are linked (Acgl2.beginFrame), so the fallback to the plain program is never a coded draw.
+      const fade = (slot >>> DETAIL_FADE_SHIFT) !== 0;
+      const multiProg = fade ? pl.programMultiFade : pl.programMulti;
+      const multiHere = haveMulti && multiProg != null;
       if (wantMulti && !multiHere) sum.multiFallback = true;
-      const prog = multiHere ? pl.programMulti! : pl.program;
+      const prog = multiHere ? multiProg! : (fade ? pl.programFade ?? pl.program : pl.program);
       if (pl !== curPl || prog !== curProg) { this.apply(pl, prog); curPl = pl; curProg = prog; }
       const bucket = list[o + REC_BUCKET];
       if (bucket !== curBucket) {
         if (bucket >= 0) c.bindTextureArray(TEX_UNIT_ARRAY, ctx.bucketTexture(bucket));
         curBucket = bucket;
       }
-      const slot = list[o + REC_SURFACE];
       const last = this.lastOf(prog);
       const grp = clip === null ? -1 : groupOf(clip, list[o + REC_PART]);
       if (clip !== null && grp !== curGroup) { this.applyClip(clip, grp); curGroup = grp; }

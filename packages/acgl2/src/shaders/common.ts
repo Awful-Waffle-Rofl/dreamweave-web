@@ -127,9 +127,8 @@ export const GLSL_PART_ALPHA = `float partAlpha( float partT ) {
 export const GLSL_PART_FADE = GLSL_PART_EMISSIVE + GLSL_PART_ALPHA;
 
 /**
- * V4, the detail-level dither fade (world/DetailFade.ts has the contract and the CPU twins): the surface slot a record hands in `u_draw.y` carries a fade code above bit 24.
- * `drawSlot` is the real slot (vertex stage); `detailFadeDiscard` runs first in the fragment stage on the code the vertex stage forwarded in `v_slot`, and is a single compare
- * for every record that is not fading (the code is 0 whenever the host's `detailFade` is off). `bayer8` is the same expression as DetailFade.ts's.
+ * V4, the detail-level dither fade (world/DetailFade.ts has the contract and the CPU twins): the surface slot a record hands in `u_draw.y` carries a fade code above bit 24. Only the FADE program variants (ShaderParams.fade) contain this code; the Executor binds them for records with a nonzero code, so every other record runs today's program text.
+ * `drawSlot` is the real slot (vertex stage); `detailFadeDiscard` runs first in the fragment stage on the code the vertex stage forwarded in `v_slot`, and the variants only see coded records. `bayer8` is the same expression as DetailFade.ts's.
  */
 export const GLSL_DETAIL_FADE = `float bayer8( ivec2 p ) {
   int a = ( p.x ^ p.y ) & 7, b = p.y & 7;
@@ -182,6 +181,8 @@ export interface ShaderParams {
   multiDraw?: boolean;
   /** The colour arrays are SRGB8_ALPHA8 (TextureArraysOptions.filterSpace 'linear'): every colour sample is encoded back to gamma space. A measurement mode, off by default. */
   linearTex?: boolean;
+  /** The V4 detail-fade variant of the mesh and cell programs (shaders/index.ts `fadeProgramSources`): masks the surface slot and runs `detailFadeDiscard`. Unset: today's program text, exactly. */
+  fade?: boolean;
 }
 
 /** Sub-draws one multi-draw run may hold (size of u_multiPart). */

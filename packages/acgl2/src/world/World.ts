@@ -676,7 +676,7 @@ export class World {
     this.ox[i] = originX; this.oy[i] = originY; this.oz[i] = originZ;
     this.invScale[i] = sy > 1e-6 ? 1 / sy : 1;
     this.chainOf[i] = chain; this.blockOf[i] = slot; this.flags[i] = flags; this.alive[i] = 1; this.stamp[i] = -1; this.reuseGen[i] = 0;
-    this.lastLvl[i] = 255; this.fadeFrom[i] = 255; this.lastSeen[i] = -1e30; // V4: a new (or reused) row has no level history
+    this.resetFadeState(i);
     // Nothing in an env cell casts: its own mesh is the host's `envcell` kind (never a caster), and a stab (`cellobject`) is excluded by the owner (2026-12-13): its shadow
     // would land on cell floors, which do not receive. Every other object part is classified like the host's.
     this.casterFlags[i] = (flags & PART_CELL) !== 0 || !this.store.casterBits ? 0 : this.store.casterBits(chain, false);
@@ -1408,6 +1408,11 @@ export class World {
     fill.setPart(i, lib.batches, mesh.batchStart, mesh.batchEnd, mesh.ordered, rm, rm !== null ? this.dyn!.ordinalOf(i) : -1, cellWalk, (fl & PART_FADED) !== 0);
     if (fadeFrom >= 0) { const old = lib.meshes[fadeFrom]; fill.setFade(i, lib.batches, old.batchStart, old.batchEnd, this.fadeStepOut); this.fadingParts++; }
     return true;
+  }
+
+  /** V4: forget a row's level history (a new part, or a recycled dynamic row: DynamicParts.addObject), so the next object on it starts with no fade. */
+  resetFadeState(i: number): void {
+    this.lastLvl[i] = 255; this.fadeFrom[i] = 255; this.lastSeen[i] = -1e30;
   }
 
   private fadeStepOut = 0;

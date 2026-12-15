@@ -68,15 +68,47 @@ export function diffRegion(a: PNG, b: PNG, thr = 24): { box: [number, number, nu
   return { box: x1 >= 0 ? [x0, y0, x1, y1] : null, changed, mean: sum / (a.width * a.height * 3) };
 }
 
-/** A 2x nearest-neighbour crop of `box` grown to at most 160 x 160 source pixels around its centre. */
-export function crop2x(src: PNG, box: [number, number, number, number]): PNG {
-  const cx = (box[0] + box[2]) >> 1, cy = (box[1] + box[3]) >> 1, half = 80;
+/** A nearest-neighbour crop of the (2 * half)-square around (cx, cy), scaled `scale` times (default 2, half 80: the old crop2x). */
+export function cropAt(src: PNG, cx: number, cy: number, half = 80, scale = 2): PNG {
   const x0 = Math.max(0, Math.min(src.width - 2 * half, cx - half)), y0 = Math.max(0, Math.min(src.height - 2 * half, cy - half));
   const w = Math.min(2 * half, src.width - x0), h = Math.min(2 * half, src.height - y0);
-  const out = new PNG({ width: w * 2, height: h * 2 });
-  for (let y = 0; y < h * 2; y++) for (let x = 0; x < w * 2; x++) {
-    const s = ((y0 + (y >> 1)) * src.width + x0 + (x >> 1)) * 4, d = (y * w * 2 + x) * 4;
+  const out = new PNG({ width: w * scale, height: h * scale });
+  for (let y = 0; y < h * scale; y++) for (let x = 0; x < w * scale; x++) {
+    const s = ((y0 + Math.floor(y / scale)) * src.width + x0 + Math.floor(x / scale)) * 4, d = (y * w * scale + x) * 4;
     out.data[d] = src.data[s]!; out.data[d + 1] = src.data[s + 1]!; out.data[d + 2] = src.data[s + 2]!; out.data[d + 3] = 255;
+  }
+  return out;
+}
+export function crop2x(src: PNG, box: [number, number, number, number]): PNG { return cropAt(src, (box[0] + box[2]) >> 1, (box[1] + box[3]) >> 1); }
+
+/**
+ * Where the fade is: the `n` non-overlapping `win`-px windows holding the most pixels that differ between the held mid-fade shot and the fade-off shot (`thr`), MINUS the pixels that also
+ * differ between two fade-off shots taken back to back (`off2`: water, animation, glow flicker). What is left is the dither of the fading parts. Centres, densest first.
+ */
+export function ditherWindows(on: PNG, off: PNG, off2: PNG, win = 96, n = 2, thr = 24): { cx: number; cy: number; count: number }[] {
+  const W = on.width, H = on.height;
+  if (off.width !== W || off.height !== H || off2.width !== W || off2.height !== H) return [];
+  const ii = new Int32Array((W + 1) * (H + 1));
+  const sum3 = (a: PNG, b: PNG, o: number): number => Math.abs(a.data[o]! - b.data[o]!) + Math.abs(a.data[o + 1]! - b.data[o + 1]!) + Math.abs(a.data[o + 2]! - b.data[o + 2]!);
+  for (let y = 0; y < H; y++) {
+    let row = 0;
+    for (let x = 0; x < W; x++) {
+      const o = (y * W + x) * 4;
+      if (sum3(on, off, o) > thr && sum3(off, off2, o) <= 8) row++;
+      ii[(y + 1) * (W + 1) + x + 1] = ii[y * (W + 1) + x + 1]! + row;
+    }
+  }
+  const at = (x: number, y: number): number => ii[y * (W + 1) + x]!;
+  const out: { cx: number; cy: number; count: number }[] = [];
+  for (let k = 0; k < n; k++) {
+    let best = -1, bx = 0, by = 0;
+    for (let y = 0; y + win <= H; y += 8) for (let x = 0; x + win <= W; x += 8) {
+      if (out.some((q) => Math.abs(q.cx - (x + win / 2)) < win && Math.abs(q.cy - (y + win / 2)) < win)) continue;
+      const c = at(x + win, y + win) - at(x, y + win) - at(x + win, y) + at(x, y);
+      if (c > best) { best = c; bx = x; by = y; }
+    }
+    if (best <= 0) break;
+    out.push({ cx: bx + win / 2, cy: by + win / 2, count: best });
   }
   return out;
 }
@@ -162,7 +194,9 @@ async function main(argv: string[]): Promise<number> {
         await page.evaluate(SET_JS(`{ mode: 'off', frozen: false }`));
         await page.waitForTimeout(400);
         const off = await shot('shot-off.png');
-        swirl = on.swirl || off.swirl;
+        await page.waitForTimeout(300);
+        const off2 = await shot('shot-off2.png'); // a second fade-off shot: what differs between the two is noise (water, animation), not the fade
+        swirl = on.swirl || off.swirl || off2.swirl;
         retakes = k;
         if (!swirl || k === 2) break;
         log('[v4-live] another player appeared or vanished in the capture window: retake');
@@ -175,11 +209,15 @@ async function main(argv: string[]): Promise<number> {
       const b = PNG.sync.read(readFileSync(join(dir, 'shot-off.png')));
       const reg = diffRegion(a, b);
       if (reg.box) { writeFileSync(join(dir, 'crop-on.png'), PNG.sync.write(crop2x(a, reg.box))); writeFileSync(join(dir, 'crop-off.png'), PNG.sync.write(crop2x(b, reg.box))); }
+      // Aimed crops: the densest dither windows (on vs off, noise removed by the off/off2 pair), 4x, one pair per window: `dither-<k>-on.png` / `dither-<k>-off.png`.
+      const b2 = PNG.sync.read(readFileSync(join(dir, 'shot-off2.png')));
+      const wins = ditherWindows(a, b, b2);
+      wins.forEach((q, k) => { writeFileSync(join(dir, `dither-${k}-on.png`), PNG.sync.write(cropAt(a, q.cx, q.cy, 48, 4))); writeFileSync(join(dir, `dither-${k}-off.png`), PNG.sync.write(cropAt(b, q.cx, q.cy, 48, 4))); });
       const out = {
         scenario: scenarioName, caught: true, walkedMs, retakes, swirlInFinalShot: swirl,
         statWalkMs: statMs, statOn: { ...statOn, meanRecords: statOn.recSum / Math.max(1, statOn.frames) }, statOff: { ...statOff, meanRecords: statOff.recSum / Math.max(1, statOff.frames) }, armA,
         fadeHeld: { fadingAtFreeze: armA.fadingAtFreeze, rowsAtFreeze: armA.rowsAtFreeze, nowFadingParts: rowsHeld.fadingParts, nowFadeRows: rowsHeld.fadeRows },
-        diff: reg,
+        diff: reg, ditherWindows: wins,
       };
       writeFileSync(join(dir, 'detail-fade.json'), JSON.stringify(out, null, 2) + '\n');
       log(`[v4-live] on ${armA.fadingAtFreeze} parts / ${armA.rowsAtFreeze} old-level records fading at the held frame; shots differ in ${reg.changed} px (mean ${reg.mean.toFixed(3)}), box ${JSON.stringify(reg.box)}`);

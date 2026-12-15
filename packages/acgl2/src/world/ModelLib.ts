@@ -34,6 +34,7 @@ import type { TextureArrays, LayerHandle } from '../gl/TextureArrays.js';
 import { SURFACE_FLAG_ADDITIVE, type SurfaceRecords, type SurfaceRecord } from '../gl/DataTextures.js';
 import { buildPickGeometry, type PickGeometry } from './Pick.js';
 import { MISS_GIVE_UP_MS, datMissEpoch, isPending, missNow, noDatMissSince, readStruct, structuralMisses } from './MissGate.js';
+import { DETAIL_FADE_SLOT_MASK } from './DetailFade.js';
 import { PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, alphaPipelineFor } from '../draw/Pipelines.js';
 import { SURF_NO_CAST, hasCutoutTexels, isTranslucentOnlyType, partCasterBits, surfaceCasterClass } from './PartCaster.js';
 
@@ -221,6 +222,15 @@ export class ModelLib {
   private readonly slotPipeline: number[] = [];
   private nextSlot = 0;
   private readonly freeSlots: number[] = [];
+  /**
+   * A surface slot. V4 packs a detail-fade code into bits 24 and up of the slot a record carries (world/DetailFade.ts), so a real slot must stay below 2^24: a larger one
+   * would read as a fade code. 16.7 M slots is thousands of times any real surface count, so reaching it is a bug, refused loudly here.
+   */
+  private takeSlot(): number {
+    const slot = this.freeSlots.pop() ?? this.nextSlot++;
+    if (slot > DETAIL_FADE_SLOT_MASK) throw new Error(`ModelLib: surface slot ${slot} does not fit under the detail-fade code (below 2^24)`);
+    return slot;
+  }
   private readonly freeMeshIdx: number[] = [];
   private readonly freeChainIdx: number[] = [];
   /** Batch-table row ranges of freed meshes, by row count. */
@@ -395,7 +405,7 @@ export class ModelLib {
     const delay = surfaceDelayList(type);
     const list = delay === 'none' ? 'opaque' : delay;
     const rec = this.recordFor(s, type, layer, paletted);
-    const slot = this.freeSlots.pop() ?? this.nextSlot++;
+    const slot = this.takeSlot();
     this.surfaces.set(slot, rec);
     this.setSlotCaster(slot, s, type, cutouts);
     delete this.slotBucket[slot];
@@ -638,7 +648,7 @@ export class ModelLib {
       if (!sc) return OVERRIDE_REFUSED;
       layer = sc.h; held = sc.id;
     }
-    const slot = this.freeSlots.pop() ?? this.nextSlot++;
+    const slot = this.takeSlot();
     this.surfaces.set(slot, this.recordFor(s, s.type, layer, paletted));
     this.setSlotCaster(slot, s, s.type, ocut);
     delete this.slotBucket[slot];
@@ -668,7 +678,7 @@ export class ModelLib {
     if (r === REFUSED && this.flushGrace() > 0) r = this.acquire(imageId, decode, true);
     if (r === REFUSED) return OVERRIDE_REFUSED;
     if (!r) return null;
-    const slot = this.freeSlots.pop() ?? this.nextSlot++;
+    const slot = this.takeSlot();
     this.surfaces.set(slot, this.recordFor(s, s.type, r.h, r.paletted));
     delete this.slotBucket[slot];
     const ob: OverrideBinding = { key, slot, bucket: r.h.bucket, imageId, palette: undefined, refs: 1 };

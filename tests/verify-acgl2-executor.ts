@@ -390,3 +390,29 @@ describe('acgl2 Executor: the clip rectangle math (clipBox through partClip)', (
     expect(r.fake.gl.isEnabled(r.fake.gl.SCISSOR_TEST)).toBe(false);
   });
 });
+
+describe('acgl2 Executor: the V4 detail-fade programs', () => {
+  const FADE = 1 << 24; // a fade code in bits 24 and up of the surface slot
+  function fadeRig(multiExt: boolean) {
+    const r = rig({ multiExt, multidraw: multiExt });
+    const fade = prog('meshFade'), fadeMulti = prog('meshMultiFade');
+    for (const pl of r.pipelines) if (pl.program.name === 'mesh') { pl.programFade = fade; pl.programMultiFade = fadeMulti; }
+    return r;
+  }
+  /** The program handles `useProgram` bound, in order. */
+  const used = (r: Rig): string[] => r.fake.log.filter((c) => c.name === 'useProgram').map((c) => (c.args[0] as { name: string }).name);
+
+  it('a record with a fade code binds the fade program, a plain record the plain one, and a list with no code never touches a fade program', () => {
+    const r = fadeRig(false);
+    r.exec.execute(list([[0, 0, 1, 0, 0, 30], [0, 0, 2, 0 | FADE, 0, 30], [0, 0, 3, 1 | (FADE * 3), 30, 60], [0, 0, 4, 1, 30, 60]]), 4, r.ctx);
+    expect(used(r)).toEqual(['mesh', 'meshFade', 'mesh']);
+    const r2 = fadeRig(false);
+    r2.exec.execute(list([[0, 0, 1, 0, 0, 30], [0, 0, 2, 1, 30, 60]]), 2, r2.ctx);
+    expect(used(r2)).toEqual(['mesh']);
+  });
+  it('multidraw: coded records take the gl_DrawID fade program and never share a run with plain ones', () => {
+    const r = fadeRig(true);
+    r.exec.execute(list([[0, 0, 1, 0, 0, 30], [0, 0, 2, 0, 0, 30], [0, 0, 3, 0 | FADE, 0, 30], [0, 0, 4, 0 | FADE, 0, 30]]), 4, r.ctx);
+    expect(used(r)).toEqual(['meshMulti', 'meshMultiFade']);
+  });
+});

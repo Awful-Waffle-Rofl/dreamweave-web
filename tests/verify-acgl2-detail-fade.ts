@@ -7,10 +7,11 @@
  * exactly one level, with a plain slot, which is retail's pop.
  */
 import { describe, expect, it } from 'vitest';
-import { PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, REC_INTS, World } from '../packages/acgl2/src/index.js';
+import { ModelLib, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, REC_INTS, World } from '../packages/acgl2/src/index.js';
 import { REC_SURFACE } from '../packages/acgl2/src/draw/Executor.js';
 import { GLSL_DETAIL_FADE, GLSL_DRAW_SLOT } from '../packages/acgl2/src/shaders/common.js';
-import { programSources } from '../packages/acgl2/src/shaders/index.js';
+import { fadeProgramSources, programSources } from '../packages/acgl2/src/shaders/index.js';
+import { createHash } from 'node:crypto';
 import { DETAIL_FADE_S, DETAIL_FADE_SHIFT, DETAIL_FADE_STEPS, bayer8, detailFadeCode, detailFadeKeeps, detailFadeStep } from '../packages/acgl2/src/world/DetailFade.js';
 import { createDetailFadeRecord } from '../packages/world-geom/src/records/detailFade.js';
 import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/frameInput.ts';
@@ -21,6 +22,13 @@ import { addChain, addMesh, blockId, frame, makeRec, matrix, rig, type Rig } fro
 
 const TARGET = { framebuffer: null, width: 640, height: 480 };
 const OX = 60, OZ = 60;
+/** sha256/16 of `vertex + NUL + fragment` of the plain programs, computed by running programSources at origin/acgl2 cbfa0f639 (before V4), never from this build's code. */
+const PARENT_PLAIN_HASHES: Record<string, string> = {
+  'plain-false-mesh': '8444c32bc74bd7d9', 'plain-false-cell': 'f991fe93cfc0fd8a', 'plain-true-mesh': '8444c32bc74bd7d9', 'plain-true-cell': 'f991fe93cfc0fd8a',
+  'plain-true-meshMulti': 'a987f9b1170b8d9e', 'plain-true-cellMulti': '0985c966bd8981f9',
+  'linear-false-mesh': '5a444c1e13e215a8', 'linear-false-cell': '21eb8d10df3a562b', 'linear-true-mesh': '5a444c1e13e215a8', 'linear-true-cell': '21eb8d10df3a562b',
+  'linear-true-meshMulti': '3c904b4d8728c4f2', 'linear-true-cellMulti': '68c7baaf50f9b0c4',
+};
 const NEAR_CAM: [number, number, number] = [OX, 0, OZ - 5]; // 5 m: level 0
 const FAR_CAM: [number, number, number] = [OX, 0, OZ - 8]; // 8 m: level 1
 const lod = (g: number, mode: number, min: number, ideal: number, max: number): never => ({ gfxObjId: g, degradeMode: mode, minDist: min, idealDist: ideal, maxDist: max }) as never;
@@ -111,17 +119,30 @@ describe('V4 detail fade: the GLSL text computes the same masks (evaluated, not 
     }
     expect(discard(0xffffff, 5, 6)).toBe(false);
   });
-  it('the mesh and cell programs call it and mask the slot in both stages, and the program text declares the helpers once', () => {
-    const all = programSources({ partsPerRow: 64, surfacesPerRow: 64, multiDraw: true });
-    for (const name of ['mesh', 'cell', 'meshMulti', 'cellMulti'] as const) { // the gl_DrawID variants carry the same change
-      const src = all.find((x) => x.name === name)!;
-      expect(src, name).toBeDefined();
-      expect(src.fragment).toContain('detailFadeDiscard(v_slot)');
-      expect(src.fragment).toContain('surfaceTexel(v_slot & 16777215)');
-      expect(src.vertex).toContain('surfaceTexel(drawSlot())');
-      expect(src.vertex).toContain(GLSL_DRAW_SLOT);
-      expect(src.fragment.split('bool detailFadeDiscard').length).toBe(2);
+  it('only the FADE variants of the mesh and cell programs carry the fade (both stages, gl_DrawID forms too); the plain programs have none of it', () => {
+    const P = { partsPerRow: 64, surfacesPerRow: 64 };
+    const fade = fadeProgramSources(P, true, true);
+    expect(fade.map((x) => x.name).sort()).toEqual(['cellFade', 'cellMultiFade', 'meshFade', 'meshMultiFade']);
+    for (const src of fade) {
+      expect(src.fragment, src.name).toContain('detailFadeDiscard(v_slot)');
+      expect(src.fragment, src.name).toContain('surfaceTexel(v_slot & 16777215)');
+      expect(src.vertex, src.name).toContain('surfaceTexel(drawSlot())');
+      expect(src.vertex, src.name).toContain(GLSL_DRAW_SLOT);
+      expect(src.fragment.split('bool detailFadeDiscard').length, src.name).toBe(2);
     }
+    expect(fadeProgramSources(P, true, false).map((x) => x.name)).toEqual(['meshFade', 'cellFade']);
+    for (const src of programSources({ ...P, multiDraw: true })) {
+      expect(src.vertex + src.fragment, src.name).not.toMatch(/detailFade|bayer8|drawSlot/);
+    }
+  });
+  it('Classic and non-fading Enhanced run today\'s program text exactly: the plain mesh and cell programs hash to the values computed from origin/acgl2 before V4 (cbfa0f639)', () => {
+    const got: Record<string, string> = {};
+    for (const [k, extra] of Object.entries({ plain: {}, linear: { linearTex: true } })) for (const multi of [false, true]) {
+      for (const s of programSources({ partsPerRow: 64, surfacesPerRow: 64, multiDraw: multi, ...extra })) {
+        if (['mesh', 'cell', 'meshMulti', 'cellMulti'].includes(s.name)) got[`${k}-${multi}-${s.name}`] = createHash('sha256').update(`${s.vertex}\u0000${s.fragment}`).digest('hex').slice(0, 16);
+      }
+    }
+    expect(got).toEqual(PARENT_PLAIN_HASHES);
   });
 });
 
@@ -266,6 +287,39 @@ describe('V4 detail fade: the records a degrade switch produces', () => {
     expect(records(r).map((x) => codeOf(x.slot)).sort()).toEqual([detailFadeCode(0, false), detailFadeCode(0, true)].sort());
     r.w.cull(frameAt(FAR_CAM, 0.4, true));
     expect(records(r).length).toBe(1);
+  });
+});
+
+describe('V4 detail fade: dynamic rows are recycled', () => {
+  it('a new object on a recycled band row starts with no fade history (the dead object\'s fade does not carry over)', () => {
+    const r = rig({ dynamicParts: 16 });
+    r.w.addBlock(blockId(0, 0));
+    const near = addMesh(r, [PIPE_MESH_OPAQUE], { radius: 0.5 });
+    const far = addMesh(r, [PIPE_MESH_OPAQUE], { radius: 0.5, slotBase: 5 });
+    const chain = addChain(r, [near, far], [lod(1, 1, 0, 6, 6), lod(2, 1, 6, 1e9, 1e9)]);
+    const h = r.w.dyn!.addObject(makeRec(900, [chain]));
+    expect(r.w.dyn!.setObjectPose(h, matrix(OX, 0, OZ))).toBe(true);
+    r.w.cull(frameAt(NEAR_CAM, 0, true));
+    r.w.cull(frameAt(FAR_CAM, 0.05, true));
+    expect(records(r).length).toBe(2); // the fade is running
+    r.w.dyn!.removeObject(h);
+    const h2 = r.w.dyn!.addObject(makeRec(901, [chain])); // the freed row is reused
+    expect(r.w.dyn!.setObjectPose(h2, matrix(OX, 0, OZ))).toBe(true);
+    r.w.cull(frameAt(FAR_CAM, 0.10, true));
+    const recs = records(r);
+    expect(recs.length).toBe(1);
+    expect(codeOf(recs[0].slot)).toBe(0);
+  });
+});
+
+describe('V4 detail fade: the surface slot stays under the code bits', () => {
+  it('ModelLib refuses a slot at 2^24 (it would read as a fade code), and hands out the last legal one', () => {
+    const r = rig();
+    const lib = new ModelLib({ portal: { getFileData: () => null, hasFile: () => false } }, r.a.arena!, r.a.textures!, r.a.surfaces!);
+    const priv = lib as unknown as { nextSlot: number; takeSlot(): number };
+    priv.nextSlot = (1 << DETAIL_FADE_SHIFT) - 1;
+    expect(priv.takeSlot()).toBe((1 << DETAIL_FADE_SHIFT) - 1);
+    expect(() => priv.takeSlot()).toThrow(/does not fit under the detail-fade code/);
   });
 });
 
