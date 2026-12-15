@@ -22,10 +22,11 @@ import { MaterialFactory } from '@ac/renderer/models/MaterialFactory.js';
 import { EnvCellRenderer } from '@ac/renderer/world/EnvCellRenderer.js';
 import { DungeonRenderer } from '@ac/renderer/world/DungeonRenderer.js';
 import { DungeonCollision } from '@ac/renderer/world/DungeonCollision.js';
-import { openDat } from './_harness/dat.js';
+import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { loadCollisionMeshes, cellGeometryGroup } from './_harness/worldGeomBoomScene.js';
 
-const hasRequiredDat = fs.existsSync('dat/client_portal.dat') && fs.existsSync('dat/client_cell_1.dat');
+// DAT_PATHS resolves this checkout's dat/ or ACJS_DAT_DIR (a bare relative 'dat/...' skipped every test on sim).
+const hasRequiredDat = fs.existsSync(DAT_PATHS.portal) && fs.existsSync(DAT_PATHS.cell);
 
 let portalDb: DatDatabase;
 let cellDb: DatDatabase;
@@ -36,13 +37,13 @@ let dungeonRenderer: DungeonRenderer;
 
 beforeAll(() => {
   if (!hasRequiredDat) return;
-  portalDb = openDat('dat/client_portal.dat');
-  cellDb = openDat('dat/client_cell_1.dat');
+  portalDb = openDat(DAT_PATHS.portal);
+  cellDb = openDat(DAT_PATHS.cell);
   textureManager = new TextureManager(portalDb);
   materialFactory = new MaterialFactory(portalDb, textureManager);
   envCellRenderer = new EnvCellRenderer(portalDb, cellDb, materialFactory);
   dungeonRenderer = new DungeonRenderer(cellDb, envCellRenderer);
-});
+}, 300_000);
 
 /**
  * Find landblock IDs that have interior cells (dungeons).
