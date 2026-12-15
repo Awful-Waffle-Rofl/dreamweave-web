@@ -193,8 +193,13 @@ export class SkyProbe {
   readonly excludeWeather: boolean;
   readonly schedule = new SkyProbeSchedule();
   readonly state: SkyProbeState = { ready: false, cycling: false, nextFace: -1, faces: 0, cycles: 0, restarts: 0, lastFace: -1, lastFaceStep: -1, failed: false };
-  /** CPU ms of the last face drawn and of the slowest one (the wall time of the GL calls, not the GPU's). */
+  /**
+   * CPU ms of the last face drawn and of the slowest one (the wall time of the GL calls, not the GPU's). Zero until `measureWith(clock)` hands the probe a clock: reading a clock
+   * returns a heap number, so a probe that times itself would allocate every face (the allocation test caught it at 32 B a step), and a probe nobody measures does not.
+   */
   readonly cpuMs = new Float64Array(2);
+  private clock: (() => number) | null = null;
+  private readonly tm = new Float64Array(2);
   private tex: WebGLTexture | null = null;
   private fbo: WebGLFramebuffer | null = null;
   private ubos: FrameUbos | null = null;
@@ -210,7 +215,7 @@ export class SkyProbe {
   private hostView: ProbeHostView | null = null;
   private readonly drawOpts: { host: SkyVeilHost; excludeWeather: boolean; starPixelRatio: number };
 
-  constructor(private readonly owner: SkyProbeOwner, o: SkyProbeOptions, private readonly now: () => number = () => performance.now()) {
+  constructor(private readonly owner: SkyProbeOwner, o: SkyProbeOptions) {
     if (!(o.size >= 1) || !Number.isInteger(o.size)) throw new Error(`acgl2: SkyProbe size must be a positive integer (${o.size})`);
     if (!(o.periodS >= 0)) throw new Error(`acgl2: SkyProbe periodS must be >= 0 (${o.periodS})`);
     this.size = o.size; this.periodS = o.periodS; this.mipmaps = o.mipmaps === true; this.stars = o.stars ?? 'hide'; this.excludeWeather = o.excludeWeather === true;
@@ -222,6 +227,9 @@ export class SkyProbe {
 
   /** The cube texture (null while the GL objects do not exist: after a context loss, until the next step, or once disposed). Sample it by the world direction; see the file header. */
   get texture(): WebGLTexture | null { return this.tex; }
+
+  /** Time every face from now on with `clock` (for example `() => performance.now()`) into `cpuMs`; null stops. Off by default (see `cpuMs`). */
+  measureWith(clock: (() => number) | null): void { this.clock = clock; }
 
   get isDisposed(): boolean { return this.disposed; }
 
@@ -277,7 +285,8 @@ export class SkyProbe {
     st.restarts = this.schedule.restarts; st.nextFace = this.schedule.nextFace; st.cycling = st.nextFace >= 0;
     if (face < 0) return false;
     if (!this.made) { this.make(); if (!this.made) return false; }
-    const t0 = this.now();
+    const clock = this.clock, tm = this.tm;
+    if (clock) tm[0] = clock();
     const gl = owner.gl, cache = owner.cache;
     // The face's Frame block: its own view and projection, the frame's light, fog and clock.
     const u = this.ubo, v = this.view, fv = FACE_VIEWS[face];
@@ -298,7 +307,9 @@ export class SkyProbe {
     const host = (this.hostView ??= new ProbeHostView(owner, this.ubos!));
     const d = this.drawOpts;
     d.host = host;
-    d.starPixelRatio = this.stars === 'hide' ? 0 : typeof this.stars === 'object' ? this.stars.pixelRatio : starScale(pass ? pass.veil.pixelRatio : 1, this.size, f.proj, targetHeight);
+    if (this.stars === 'hide') d.starPixelRatio = 0;
+    else if (typeof this.stars === 'object') d.starPixelRatio = this.stars.pixelRatio;
+    else starScaleInto(d, pass ? pass.veil.pixelRatio : 1, this.size, f.proj, targetHeight);
     const grad = owner.skyGradient;
     if (grad) grad.drawProbe(cam, this.bindOwnFrame);
     if (pass && pass.hasDraws(0)) pass.draw(0, d as SkyProbeDraw);
@@ -310,8 +321,7 @@ export class SkyProbe {
       if (this.mipmaps) { cache.bindDrawFramebuffer(null); cache.bindTextureCube(TEX_UNIT_SKY_VEIL, this.tex); gl.generateMipmap(gl.TEXTURE_CUBE_MAP); cache.bindTextureCube(TEX_UNIT_SKY_VEIL, null); cache.note(3); }
     }
     cache.frontFace(gl.CCW); // the faces drew with CW as the front face: leave the state as every other acgl2 draw expects it
-    const ms = this.now() - t0, m = this.cpuMs;
-    m[0] = ms; if (ms > m[1]) m[1] = ms;
+    if (clock) { const m = this.cpuMs; tm[1] = clock() - tm[0]; m[0] = tm[1]; if (tm[1] > m[1]) m[1] = tm[1]; }
     return true;
   }
 
@@ -340,9 +350,9 @@ export class SkyProbe {
  * The Veil's star splat scale in a face's texels (the old water capture, `water/skyCapture.ts:445-449`): the frame's focal length is `H / 2 * proj[5]` device pixels against the face's `N / 2`, so
  * a star covers the same angle it does in the frame; the frame's own pixel ratio rides along.
  */
-function starScale(framePixelRatio: number, size: number, proj: ArrayLike<number>, targetHeight: number): number {
+function starScaleInto(d: { starPixelRatio: number }, framePixelRatio: number, size: number, proj: ArrayLike<number>, targetHeight: number): void {
   const frameFocal = (targetHeight / 2) * proj[5];
-  return frameFocal > 0 ? framePixelRatio * (size / 2) / frameFocal : 0;
+  d.starPixelRatio = frameFocal > 0 ? framePixelRatio * (size / 2) / frameFocal : 0;
 }
 
 /** The Veil's host surface for a face draw: the core's GL objects (read live: the programs are replaced on a context restore) and the probe's own Frame block as `ubos`. */

@@ -347,6 +347,23 @@ describe('Acgl2 steps its sky probes in drawSky pass 0', () => {
     expect(p.state.restarts).toBe(2);
   });
 
+  it('times a face only when handed a clock (an unmeasured probe reads zero, and allocates nothing)', () => {
+    const { r, drawFrame } = setup();
+    const p = r.a.createSkyProbe({ size: 8, periodS: 100 })!;
+    drawFrame(0);
+    expect(Array.from(p.cpuMs)).toEqual([0, 0]);
+    let t = 0;
+    p.measureWith(() => (t += 2.5));
+    p.invalidate();
+    drawFrame(0.1);
+    expect(p.cpuMs[0]).toBe(2.5);
+    expect(p.cpuMs[1]).toBe(2.5);
+    p.measureWith(null);
+    p.invalidate();
+    drawFrame(0.2);
+    expect(p.cpuMs[0]).toBe(2.5); // stopped: the last reading stays
+  });
+
   it('refuses a bad size or period', () => {
     const { r } = setup();
     expect(() => new SkyProbe(r.a as unknown as SkyProbeOwner, { size: 0, periodS: 1 })).toThrow();

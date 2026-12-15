@@ -29,6 +29,7 @@ const costJs = (arm: Arm, warm: number, frames: number): string => `(() => {
   const opts = ${JSON.stringify(arm)} === 'haze' ? { size: 16, periodS: 0, stars: 'hide' }
     : ${JSON.stringify(arm)} === 'water' ? { size: 128, periodS: 0, mipmaps: true, stars: 'scaled', excludeWeather: true } : null;
   const p = opts ? inst.createSkyProbe(opts) : null;
+  if (p) p.measureWith(() => performance.now());
   const px = new Uint8Array(4), cpu = [], sync = [];
   const f0 = p ? p.state.faces : 0;
   for (let i = 0; i < ${warm} + ${frames}; i++) {
