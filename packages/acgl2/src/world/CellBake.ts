@@ -62,17 +62,42 @@ const HASH_I32 = new Int32Array(HASH_F32.buffer);
 export class StaticLightPool {
   readonly data = new Float64Array(MAX_STATIC_LIGHTS * STATIC_LIGHT_STRIDE);
   /** One 30-bit hash per light (its eight numbers), parallel to `data`: `CellBakeCache` sums the ones that reach a cell into that cell's signature. */
-  readonly hashes = new Int32Array(MAX_STATIC_LIGHTS);
+  private readonly hashArr = new Int32Array(MAX_STATIC_LIGHTS);
   /** Order-independent hash of the whole set (the sum of the per-light hashes): changes when ANY light is swapped for another, whatever the count. */
   private sigSum = 0;
-  get sig(): number { return this.sigSum; }
+  /** True when `add` / `clear` ran since the hashes were last computed: they are made on the first read, NOT in `add` (see `rehash`). */
+  private dirty = false;
+  get sig(): number { if (this.dirty) this.rehash(); return this.sigSum; }
+  /** The per-light hashes, parallel to `data` (computed on read, see `sig`). */
+  get hashes(): Int32Array { if (this.dirty) this.rehash(); return this.hashArr; }
   private n = 0;
   /** Lights `add` refused (pool full, or a non-finite value), since construction. */
   refused = 0;
 
   get count(): number { return this.n; }
 
-  clear(): void { this.n = 0; this.sigSum = 0; }
+  /**
+   * Hash every light and sum them into `sigSum`. Done on read rather than inside `add`: `add` takes eight doubles and is called once per pooled light per frame, and V8 passes
+   * them unboxed only while it inlines `add` into the caller; the extra hashing made it too big to inline, which boxed every position into a heap number (about 640 B a frame in
+   * tests/verify-acgl2-object-lights-alloc-dat.ts). The pool is refilled every frame but its signature is only read when something needs it.
+   */
+  private rehash(): void {
+    const d = this.data, f = HASH_F32, w = HASH_I32, hs = this.hashArr;
+    let sum = 0;
+    for (let i = 0; i < this.n; i++) {
+      const o = i * STATIC_LIGHT_STRIDE;
+      for (let k = 0; k < STATIC_LIGHT_STRIDE; k++) f[k] = d[o + k];
+      let h = 0x811c9dc5 | 0;
+      for (let k = 0; k < STATIC_LIGHT_STRIDE; k++) h = Math.imul(h ^ w[k], 0x01000193);
+      h ^= h >>> 15; h = Math.imul(h, 0x85ebca6b); h ^= h >>> 13; h &= SIG_MASK;
+      hs[i] = h;
+      sum = (sum + h) & SIG_MASK;
+    }
+    this.sigSum = sum;
+    this.dirty = false;
+  }
+
+  clear(): void { this.n = 0; this.sigSum = 0; this.dirty = false; }
 
   /**
    * One static point light: position (world, f64), `r g b` the raw DAT colour bytes / 255 (NOT multiplied by the intensity), `intensity`, `falloff` (the
@@ -86,13 +111,7 @@ export class StaticLightPool {
     const o = this.n * STATIC_LIGHT_STRIDE;
     const d = this.data;
     d[o] = x; d[o + 1] = y; d[o + 2] = z; d[o + 3] = r; d[o + 4] = g; d[o + 5] = b; d[o + 6] = intensity; d[o + 7] = falloff;
-    const f = HASH_F32, w = HASH_I32;
-    f[0] = x; f[1] = y; f[2] = z; f[3] = r; f[4] = g; f[5] = b; f[6] = intensity; f[7] = falloff;
-    let h = 0x811c9dc5 | 0;
-    for (let k = 0; k < STATIC_LIGHT_STRIDE; k++) h = Math.imul(h ^ w[k], 0x01000193);
-    h ^= h >>> 15; h = Math.imul(h, 0x85ebca6b); h ^= h >>> 13; h &= SIG_MASK;
-    this.hashes[this.n] = h;
-    this.sigSum = (this.sigSum + h) & SIG_MASK;
+    this.dirty = true;
     return this.n++;
   }
 }
