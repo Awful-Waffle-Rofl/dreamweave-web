@@ -554,6 +554,35 @@ describe('Acgl2 frame path: FrameInput.water on and off', () => {
     r.a.beginFrame({ ...frame([0, 0, 0]), water: water() }); // stays off: no retry storm
     expect(r.a.waterSystem).toBeNull();
   });
+  it('a throw while building the field costs the water, not the frame: the frame still begins, acgl2 stays healthy and the plain land is drawn', () => {
+    const r = rig();
+    const gl = r.fake.gl as unknown as { texStorage2D: (...a: unknown[]) => void };
+    const real = gl.texStorage2D;
+    gl.texStorage2D = () => { throw new Error('boom'); };
+    expect(() => r.a.beginFrame({ ...frame([0, 0, 0]), water: water() })).not.toThrow();
+    gl.texStorage2D = real;
+    expect(r.a.waterProgramFailure).toContain('boom');
+    expect(r.a.waterSystem).toBeNull();
+    expect(r.w.waterFeed).toBeNull();
+    expect(r.a.health.ok).toBe(true);
+    expect(landProgramOfDraw(r)).toBe(tableLand(r));
+    r.a.beginFrame({ ...frame([0, 0, 0]), water: water() }); // permanent: no retry
+    expect(r.a.waterSystem).toBeNull();
+  });
+  it('a throw while binding the water for the draw puts the plain land pipeline back and turns the water off', () => {
+    const r = rig();
+    r.a.beginFrame({ ...frame([0, 0, 0]), water: water() });
+    r.a.beginFrame({ ...frame([0, 0, 0]), water: water() });
+    expect(r.a.waterDrawing).toBe(true);
+    const plain = tableLand(r);
+    r.a.waterSystem!.bind = () => { throw new Error('bindboom'); };
+    r.a.beginFrame({ ...frame([0, 0, 0]), water: water() });
+    expect(landProgramOfDraw(r)).toBe(plain);
+    expect(tableLand(r)).toBe(plain);
+    expect(r.a.waterProgramFailure).toContain('bindboom');
+    expect(r.a.waterDrawing).toBe(false);
+    expect(r.a.health.ok).toBe(true);
+  });
   it('the draw time of a streaming frame is bounded: a cold fill of hundreds of blocks drains in budget-sized slices over frames', () => {
     const r = rig();
     for (let i = 0; i < 60; i++) { const s = r.w.addBlock(idOf(10 + (i % 10), 10 + Math.floor(i / 10))); r.w.setBlockTerrain(s, { landblockId: idOf(10 + (i % 10), 10 + Math.floor(i / 10)), heights: new Array(81).fill(0), terrain: terrainOf(10, 10, () => LAND) }); }

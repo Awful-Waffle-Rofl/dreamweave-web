@@ -1216,20 +1216,31 @@ export class Acgl2 {
   private waterFrame(f: FrameInput): void {
     const wf = f.water, w = this.world;
     if (!wf || !(wf.level > 0) || this.waterProgState === 'failed' || !w || !this.programs) { if (this.waterSys) this.waterRelease(); return; }
-    if (!this.waterSys) {
-      const sys = new WaterSystem(this.gl, this.cache);
-      w.forEachTerrainSource((id, t) => sys.addBlock(id, t));
-      w.waterFeed = sys;
-      this.waterSys = sys;
-    }
-    this.waterSys.beginFrame(wf, f.cameraPos[0], f.cameraPos[2]);
-    if (this.waterProgState === 'none') {
-      this.waterProgs = new ProgramSet(this.gl, this.caps, waterProgramSources(this.shaderParams));
-      this.waterProgState = 'compiling';
-    } else if (this.waterProgState === 'compiling' && this.waterProgs && this.waterProgs.ready()) {
-      const fail = this.waterProgs.finish();
-      if (fail) { this.waterFailure = fail; this.waterProgState = 'failed'; this.waterProgs.dispose(); this.waterProgs = null; this.waterRelease(); } else this.waterProgState = 'ready';
-    }
+    try {
+      if (!this.waterSys) {
+        const sys = new WaterSystem(this.gl, this.cache);
+        w.forEachTerrainSource((id, t) => sys.addBlock(id, t));
+        w.waterFeed = sys;
+        this.waterSys = sys;
+      }
+      this.waterSys.beginFrame(wf, f.cameraPos[0], f.cameraPos[2]);
+      if (this.waterProgState === 'none') {
+        this.waterProgs = new ProgramSet(this.gl, this.caps, waterProgramSources(this.shaderParams));
+        this.waterProgState = 'compiling';
+      } else if (this.waterProgState === 'compiling' && this.waterProgs && this.waterProgs.ready()) {
+        const fail = this.waterProgs.finish();
+        if (fail) this.waterFail(fail); else this.waterProgState = 'ready';
+      }
+    } catch (e) { this.waterFail(`water frame threw: ${e instanceof Error ? e.message : String(e)}`); }
+  }
+
+  /** The water has failed (a link failure, or a throw while building or binding it): it is off for good, the world is not touched. Nothing here may throw. */
+  private waterFail(why: string): void {
+    this.waterFailure = why;
+    this.waterProgState = 'failed';
+    try { this.waterProgs?.dispose(); } catch { /* the water is gone either way */ }
+    this.waterProgs = null;
+    try { this.waterRelease(); } catch { this.waterSys = null; if (this.world) this.world.waterFeed = null; }
   }
 
   private waterRelease(): void {
@@ -1253,7 +1264,7 @@ export class Acgl2 {
     const table = pl as ExecPipeline[];
     this.waterSwapped = table[PIPE_LAND];
     table[PIPE_LAND] = { ...this.waterSwapped, program: this.waterProgs.get('landWater') };
-    this.waterSys!.bind();
+    try { this.waterSys!.bind(); } catch (e) { table[PIPE_LAND] = this.waterSwapped; this.waterSwapped = null; this.waterFail(`water bind threw: ${e instanceof Error ? e.message : String(e)}`); }
   }
   private waterSwapOut(pl: readonly ExecPipeline[]): void {
     if (this.waterSwapped) { (pl as ExecPipeline[])[PIPE_LAND] = this.waterSwapped; this.waterSwapped = null; }
