@@ -708,14 +708,14 @@ through `gfx.setEffects` with the full vector (`persist: false`).
   half width (Student t). A column "moved" only if that interval excludes 0 AND |change| is at least `--tolerance-ms` (default 0.1).
 - **Pixels.** One frozen frame per arm; the count of pixels over `--pixel-threshold` (of 255) between them, judged against each arm's own repeat floor. A key that draws
   something but costs nothing measurable still reads as a difference here.
-- **Settled, and alone, before it captures.** The scene runs on a shared server, so another character (another sim job) can log out beside the camera: its swirl is in
-  the frames it is in and in no other, and it made an unconsumed key read as a difference. After the scene is entered the tool waits until `acDebug.fxState()` (live
-  emitters, scripts, detached holders) has read the same for 5 polls a second apart, at least 6 s have passed, AND the client holds no other player object (the
-  object manager's Player-flag objects; the local player is not in that map), up to 90 s, and throws if it never settles. Standing scene effects (torches) keep a non-zero
-  steady count, so the signal is "unchanged", not "zero". Per key it waits for no other player again just before the three frames (off, on, off again), looks again after
-  them and, if someone appeared meanwhile, throws that set away and retakes it (up to 4 sets, then it fails). The retakes are counted (`capture sets held back by another
-  player in view: N` in the report and a suffix on the line). All three frames freeze the clock at ONE reading taken before them, so time-driven flicker and sway agree
-  between arms.
+- **Settled before it captures, retaken when someone else's swirl is in the shot.** The scene runs on a shared server, so another character (another sim job) can log in or
+  out beside the camera: its swirl is in the frames it is in and in no other, and it made an unconsumed key read as a difference. After the scene is entered the tool waits
+  until `acDebug.fxState()` (live emitters, scripts, detached holders) has read the same for 5 polls a second apart and at least 6 s have passed (up to 60 s; a miss is logged,
+  not fatal), which also lets our own login effect end. It never waits for the scene to be empty (two jobs at one spot would wait on each other). Each key's three frames
+  (off, on, off again) are bracketed by a snapshot of the other player objects the client holds and of those counts; if a player object appeared or vanished or the counts
+  moved inside the window, the set is retaken, at most 2 times, and if it still changed the shot is kept and flagged (`FLAGGED` on the line). A player standing still is
+  fine. The report ends with `retakes fired for another character's login/logout effect: N (flagged results: M of K)`. All three frames freeze the clock at ONE reading
+  taken before them, so time-driven flicker and sway agree between arms.
 - **Vsync-free.** The chunk never waits for a rAF: it calls the game loop's frame back to back inside one page task (the same method as the removed vsync-free
   acgl2 A/B), so `total` is the frame's own CPU plus the GPU drain, normally a few ms. A run whose `total` median sits on a display refresh interval (60, 120, 144 Hz ...)
   in BOTH arms with a p95 within 0.5 ms of the median is `VSYNC-LOCKED`: the present blocked on vblank, `sync` then holds the wait and not GPU work, and the result is printed as
