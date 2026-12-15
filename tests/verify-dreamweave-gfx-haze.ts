@@ -2,7 +2,6 @@
  * Enhanced Graphics far haze, fog reach math (dreamweave/gfx/haze/fogReach): the per-tier fog end, how far the
  * loaded terrain actually reaches, the scaled fog start, the camera far plane, the eased fog end and the shared far state.
  */
-import { TestColor } from './_harness/testNode.js';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { CameraRecord } from '@ac/world-geom/records/camera.js';
 import { SkyboxRenderer, type EnvironOverride } from '../packages/renderer/src/effects/SkyboxRenderer.js';
@@ -126,7 +125,6 @@ function hzMakeSky() {
   const sky = new SkyboxRenderer(desc, { dayLength: 1e9, zeroTimeOfYear: 0, zeroYear: 10, daysPerYear: 360 } as never);
   const fog = makeFog(0x000000, 1, 2);
   sky.setFog(fog);
-  sky.setSceneBackground(new TestColor(0, 0, 0));
   return { sky, fog };
 }
 

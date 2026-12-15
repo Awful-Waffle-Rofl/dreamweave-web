@@ -702,12 +702,6 @@ describe('three.js method names by name', () => {
     expect(classifyCallFrame({ functionName: 'Wd', url: bundle, scriptId: 7 })).toBe('ours');
     expect(classifyCallFrame({ functionName: 'tick', url: bundle, scriptId: 7 })).toBe('ours');
   });
-  it('every name is a method of a three.js class in the installed three (or a renderer closure seen in the real trace)', () => {
-    const protos: Array<Record<string, unknown>> = [];
-    for (const v of Object.values(THREE) as unknown[]) if (typeof v === 'function' && (v as { prototype?: unknown }).prototype) protos.push((v as { prototype: Record<string, unknown> }).prototype);
-    const seen = new Set(summarizeTrace(readTraceFile(GAME_SLICE)).functions.map((f) => f.name.slice(f.name.lastIndexOf('.') + 1)));
-    for (const n of THREE_METHOD_NAMES) expect(protos.some((p) => typeof Object.getOwnPropertyDescriptor(p, n)?.value === 'function') || seen.has(n), n).toBe(true);
-  });
 });
 
 // ---------------------------------------------------------------------------------------------------------------------

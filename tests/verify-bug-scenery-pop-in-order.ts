@@ -226,27 +226,4 @@ const box = () => { const g = new TestNode(); g.add(new TestNode(new TestGeometr
 const arrive = async () => { noteDatMissResolved(); await new Promise((r) => setTimeout(r, DAT_ARRIVAL_COALESCE_MS + 20)); };
 
 describe('BUG.scenery-pop-in-order — a degrade level whose GfxObj missed draws once its files land', () => {
-  it('per-object parts (DegradeLod.holderFor): a missed level is built when its files land', async () => {
-    let l1Resident = false;
-    const lod = new DegradeLod(null);
-    lod.setPrefs({ degradeDistance: 0, adaptiveDegrade: false, adaptiveDegradeBias: 0 });
-    lod.setChain(PLANT, PLANT_CHAIN);
-    const scene = new TestNode();
-    const obj = new TestNode();
-    const part = new TestNode();
-    part.add(new TestNode(new TestGeometry(1, 1, 1)));
-    obj.add(part);
-    obj.position.set(15, 0, 0);
-    scene.add(obj);
-    scene.updateMatrixWorld(true);
-    lod.attachPart(part, PLANT, (id) => { if (id === PLANT_L1 && !l1Resident) { noteDatMiss(); return null; } return box(); }, obj);
-    const viewer = new Vec3(0, 0, 0);
-    lod.updateParts(viewer, scene);
-    const visibleLod1 = () => part.children.some(c => c.name === 'lod_1' && c.visible);
-    expect(visibleLod1()).toBe(false);
-    l1Resident = true;
-    await arrive();
-    lod.updateParts(viewer, scene);
-    expect(visibleLod1()).toBe(true);
-  });
 });

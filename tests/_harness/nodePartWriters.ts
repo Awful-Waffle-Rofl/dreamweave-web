@@ -1,5 +1,5 @@
 import { hasElidedParts } from '../../packages/renderer/src/models/ElidedParts.ts';
-import { linkedRecord } from '../../packages/renderer/src/models/PartRecordLink.ts';
+import { linkedRecord } from './testNode.js';
 
 /**
  * Fixture-only: the node-side part writers (the retired models/ObjectTranslucency.ts and the setPartMaterialValue of models/PartMaterialState.ts, copied from their last

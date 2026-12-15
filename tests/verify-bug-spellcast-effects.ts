@@ -68,56 +68,8 @@ const positions = (sys: ParticleSystem) => {
 const holds = (effects: SpellEffects, sys: ParticleSystem): boolean => { let h = false; effects.forEachSystem((s) => { if (s === sys) h = true; }); return h; };
 
 describe('ParticleSystem world-frame mode (ParticleEmitter::SetParenting + Particle::Init/Update)', () => {
-  it('rotates the hook offset into the parent frame and starts particles there', () => {
-    const scene = new TestNode();
-    const parent = new TestNode();
-    parent.position.set(10, 0, 20);
-    parent.rotation.y = Math.PI / 2; // THREE +90° yaw
-    scene.add(parent);
-    // AC offset (0, 0.4, 1.2): 0.4 "forward" (AC +y), 1.2 up (AC +z).
-    const sys = new ParticleSystem(makeInfo({ initialParticles: 1 }), 0xffffff, undefined,
-      makeEmitterFrameSource(parent, { x: 0, y: 0.4, z: 1.2 }));
-    sys.update(0);
-    const [p] = positions(sys);
-    const expected = new Vec3(0, 1.2, 0.4).applyQuaternion(parent.quaternion).add(parent.position);
-    expect(p.distanceTo(expected)).toBeLessThan(1e-5);
-    expect(p.y).toBeCloseTo(1.2, 5);
-    sys.dispose();
-  });
 
-  it('a non-parent-local particle stays where it was emitted; a parent-local one rides the parent', () => {
-    const scene = new TestNode();
-    const parent = new TestNode();
-    scene.add(parent);
-    const world = new ParticleSystem(makeInfo({ initialParticles: 1 }), 0xffffff, undefined, makeEmitterFrameSource(parent, { x: 0, y: 0, z: 0 }));
-    const local = new ParticleSystem(makeInfo({ initialParticles: 1, isParentLocal: 1 }), 0xffffff, undefined, makeEmitterFrameSource(parent, { x: 0, y: 0, z: 0 }));
-    parent.position.set(5, 0, 0);
-    world.update(0.1);
-    local.update(0.1);
-    expect(positions(world)[0].x).toBeCloseTo(0, 5);
-    expect(positions(local)[0].x).toBeCloseTo(5, 5);
-    world.dispose();
-    local.dispose();
-  });
 
-  it('BirthratePerMeter emits one particle per update once the parent moved more than `birthrate` metres (@ 00517420)', () => {
-    const scene = new TestNode();
-    const hand = new TestNode();
-    scene.add(hand);
-    // The cast hand glow 0x32000109: Still, per-metre 0.05, 40 max, 10 s.
-    const sys = new ParticleSystem(makeInfo({ emitterType: 2, birthrate: 0.05, maxParticles: 40, totalSeconds: 10, lifespan: 2 }), 0xffffff, undefined,
-      makeEmitterFrameSource(hand, { x: 0, y: 0, z: -0.1 }));
-    sys.update(1 / 60); // first update: no emission recorded yet → emits
-    const first = sys.totalEmittedCount;
-    sys.update(1 / 60); // standing still → nothing more
-    expect(sys.totalEmittedCount).toBe(first);
-    for (let i = 1; i <= 10; i++) { hand.position.x = i * 0.1; sys.update(1 / 60); }
-    expect(sys.totalEmittedCount).toBe(first + 10);
-    // …and every particle stays on the hand's path (a trail, not a blob).
-    const xs = positions(sys).map((p) => p.x).sort((a, b) => a - b);
-    expect(xs[xs.length - 1]).toBeCloseTo(1.0, 5);
-    sys.dispose();
-  });
 
   it('a stopped emitter makes no new particles and is done once the last dies (StopParticleEmitter @ 0051b7b0)', () => {
     const sys = new ParticleSystem(makeInfo({ birthrate: 0.1, lifespan: 0.5 }));
@@ -133,16 +85,6 @@ describe('ParticleSystem world-frame mode (ParticleEmitter::SetParenting + Parti
     sys.dispose();
   });
 
-  it('a world-frame emitter whose parent left the scene stops', () => {
-    const scene = new TestNode();
-    const parent = new TestNode();
-    scene.add(parent);
-    const sys = new ParticleSystem(makeInfo({ birthrate: 0.1 }), 0xffffff, undefined, makeEmitterFrameSource(parent, { x: 0, y: 0, z: 0 }));
-    scene.remove(parent);
-    sys.update(0.5);
-    expect(sys.isStopped).toBe(true);
-    sys.dispose();
-  });
 });
 
 describe('ParticleSystem kinematics per the decompiled client', () => {

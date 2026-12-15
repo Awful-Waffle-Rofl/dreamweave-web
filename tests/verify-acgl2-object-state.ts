@@ -41,7 +41,7 @@ import { AnimationHookType } from '@ac/dat-parser';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.ts';
 import { initLocalPlayerObject } from '../packages/renderer/src/world/LocalPlayerObject.ts';
 import { setPartMaterialValue } from './_harness/nodePartWriters.ts';
-import { linkedRecord, linkPartRecord, unlinkPartRecord } from '../packages/renderer/src/models/PartRecordLink.ts';
+import { linkedRecord, linkPartRecord, unlinkPartRecord } from './_harness/testNode.js';
 import { dropHeldCopy, dropHeldRecordsOf, fileHeldCopy, heldRecordPoolSize } from '../packages/renderer/src/models/HeldRecords.ts';
 import { DIFFUSE_STEP, diffuseOfQ, diffuseQOf } from '../packages/acgl2/src/gl/DataTextures.js';
 import { meshVertex } from '../packages/acgl2/src/shaders/mesh.js';

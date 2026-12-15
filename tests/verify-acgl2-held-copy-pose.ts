@@ -335,7 +335,7 @@ describe('a held copy\'s emitter frame source', () => {
     const { rec } = heldRec();
     const asked: ObjectRecord[] = [];
     setPartFramePublisher((_root, r) => { asked.push(r); r.partFrameStamp = 1; r.pos.set([1, 2, 3]); });
-    const src = makeRecordEmitterFrameSource(ROOT(), rec, { x: 0, y: 0, z: 0 }, NO_PART);
+    const src = makeRecordEmitterFrameSource(rec, { x: 0, y: 0, z: 0 }, NO_PART);
     expect(rec.wantPartFrames).toBe(1);
     expect(asked).toEqual([rec]);
     const p = v3(), q = q4();
@@ -345,13 +345,13 @@ describe('a held copy\'s emitter frame source', () => {
     expect(rec.wantPartFrames).toBe(0);
 
     const plain = new ObjectRecord();
-    makeRecordEmitterFrameSource(ROOT(), plain, { x: 0, y: 0, z: 0 }, NO_PART);
+    makeRecordEmitterFrameSource(plain, { x: 0, y: 0, z: 0 }, NO_PART);
     expect(plain.wantPartFrames).toBe(0); // unchanged for a server object's root emitter
   });
 
   it('a copy the host could not compose has no frame: getFrame false (the emitter ends instead of standing at the origin)', () => {
     const { rec } = heldRec();
-    const src = makeRecordEmitterFrameSource(ROOT(), rec, { x: 0, y: 0, z: 0 }, NO_PART);
+    const src = makeRecordEmitterFrameSource(rec, { x: 0, y: 0, z: 0 }, NO_PART);
     expect(src.getFrame(v3(), q4())).toBe(false);
     rec.partFrameStamp = 4;
     expect(src.getFrame(v3(), q4())).toBe(true);
@@ -360,7 +360,7 @@ describe('a held copy\'s emitter frame source', () => {
   it('a pooled copy record ends its emitter, the claim is not taken back from the next incarnation', () => {
     const { rec, holder } = heldRec();
     rec.partFrameStamp = 1;
-    const src = makeRecordEmitterFrameSource(ROOT(), rec, { x: 0, y: 0, z: 0 }, NO_PART);
+    const src = makeRecordEmitterFrameSource(rec, { x: 0, y: 0, z: 0 }, NO_PART);
     dropHeldRecordsOf(holder);
     expect(src.getFrame(v3(), q4())).toBe(false);
     src.release?.();

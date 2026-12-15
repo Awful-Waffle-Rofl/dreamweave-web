@@ -1389,7 +1389,7 @@ function installRig(opts: { withLayer?: boolean; search?: string } = {}) {
     },
     getDrawingBufferSize: (t: { x: number; y: number }) => { t.x = 100; t.y = 50; return t; }, getContext: () => gl, domElement: new EventTarget(),
   };
-  const host: Acgl2SceneHost = { scene, cameraRecord: recordOfCamera(camera), renderer: renderer as unknown as WorldCanvas, worldDrawHook: null };
+  const host: Acgl2SceneHost = { cameraRecord: recordOfCamera(camera), renderer: renderer as unknown as WorldCanvas, worldDrawHook: null };
   const world = new Map<number, FeedObject>([[a.guid, a], [b.guid, b]]);
   const errors: string[] = [];
   const feed = new Acgl2ObjectFeed({ objects: () => world, frames: () => null }, (w, e) => { errors.push(`${w}: ${e instanceof Error ? e.message : String(e)}`); });
@@ -1403,7 +1403,7 @@ function installRig(opts: { withLayer?: boolean; search?: string } = {}) {
     load: () => Promise.resolve((init) => { factoryInits.push(init); return inst; }), log: () => {}, now: (() => { let t = 0; return () => (t += 0.5); })(),
   });
   const frame = () => {
-    if (host.worldDrawHook) host.worldDrawHook(renderer as unknown as WorldCanvas, scene);
+    if (host.worldDrawHook) host.worldDrawHook(renderer as unknown as WorldCanvas, { r: 0, g: 0, b: 0 });
   };
   const enable = async (): Promise<boolean> => { install.setEnabled(true); await new Promise<void>((r) => setTimeout(r, 0)); return install.handle.enabled; };
   return { install, frame, enable, layer, calls, a, b, feed, world, renders, errors, factoryInits };

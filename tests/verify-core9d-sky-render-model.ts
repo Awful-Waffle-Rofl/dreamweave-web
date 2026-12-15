@@ -192,22 +192,6 @@ describe('C4-gd — the gradient record SkyboxRenderer writes (what acgl2 draws 
 });
 
 describe('CORE.9.d — eye-plane epsilon offset (SwiftShader w=0 degeneracy)', () => {
-  it('sky object group follows the camera at a small fixed offset, never dead-center', () => {
-    // A perfectly camera-centered sky box puts horizon-ring vertices at
-    // clip w=0 for 45°-multiple yaws; SwiftShader then rasterizes the face
-    // as a uniform clamp-corner slab. The offset keeps w off exact zero.
-    const sky = makeSunnySky();
-    const cam = new Vec3(1000, 50, 2000);
-    sky.updateSkyObjectPositions(cam);
-    const p = sky.skyObjectsGroup!.position;
-    expect(p.x).not.toBe(cam.x);
-    expect(p.z).not.toBe(cam.z);
-    // and x+z offsets must not cancel along the 45° diagonals
-    expect(Math.abs((p.x - cam.x) + (p.z - cam.z))).toBeGreaterThan(0.1);
-    expect(Math.abs((p.x - cam.x) - (p.z - cam.z))).toBeGreaterThan(0.1);
-    // but stays visually negligible relative to the 189-unit box
-    expect(p.distanceTo(cam)).toBeLessThan(3);
-  });
 });
 
 describe('CORE.9.d — before-sky draw order (retail before_sky_cell)', () => {

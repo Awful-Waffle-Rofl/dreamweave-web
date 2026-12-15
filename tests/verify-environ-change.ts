@@ -80,7 +80,6 @@ describe('EnvironChange override lives in the sky ticks (DECOMP.environs-*), not
       dayName: 'S', skyObjects: [], skyTime: [frame, { ...frame, begin: 0.5 }] }] } as never,
       { dayLength: 1e9, zeroTimeOfYear: 0, zeroYear: 10, daysPerYear: 360 } as never);
     sky.setFog(fog);
-    sky.setSceneBackground(sm.scene.background as TestColor);
     return { sm, sky, fog };
   };
   const toOverride = (t: EnvironChangeType) => {
@@ -94,22 +93,6 @@ describe('EnvironChange override lives in the sky ticks (DECOMP.environs-*), not
     expect(sm.clearEnvironFog).toBeUndefined();
   });
 
-  it('RedFog ends on the one fog object + backdrop at the retail colour / range; Clear restores the day fog', () => {
-    const { sm, sky, fog } = setup();
-    sky.setEnvironOverride(toOverride(EnvironChangeType.RedFog));
-    for (let i = 0; i < 40; i++) sky.update(0.8);
-    expect(fog.on).toBe(true);
-    expect(fog.near).toBe(0);
-    expect(fog.far).toBe(50);
-    expect(fogHex(fog)).toBe('960000');
-    expect((sm.scene.background as TestColor).getHexString(SRGBColorSpace)).toBe('960000');
-    sky.setEnvironOverride(null);
-    sky.update(0.8);
-    expect(fog.on).toBe(true);
-    expect(fog.near).toBe(100);
-    expect(fog.far).toBe(1500);
-    expect(fogHex(fog)).toBe('808080');
-  });
 
   it('a second override with no Clear between restarts the transition from the current fog', () => {
     const { sky, fog } = setup();

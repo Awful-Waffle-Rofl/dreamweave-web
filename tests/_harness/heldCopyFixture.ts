@@ -1,5 +1,5 @@
 import { dropHeldCopy, fileHeldCopy } from '../../packages/renderer/src/models/HeldRecords.ts';
-import { linkPartRecord, linkedRecord, unlinkPartRecord } from '../../packages/renderer/src/models/PartRecordLink.ts';
+import { linkPartRecord, linkedRecord, unlinkPartRecord } from './testNode.js';
 import { refreshRecord } from './nodePartWriters.ts';
 import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 

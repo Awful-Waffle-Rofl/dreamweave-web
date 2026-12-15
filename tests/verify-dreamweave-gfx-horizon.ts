@@ -960,7 +960,6 @@ describe('SkyboxRenderer.reapplyFog', () => {
     const sky = new SkyboxRenderer(desc, { dayLength: 1e9, zeroTimeOfYear: 0, zeroYear: 10, daysPerYear: 360 } as never);
     const fog = makeFog(0x000000, 1, 2);
     sky.setFog(fog);
-    sky.setSceneBackground(new TestColor(0, 0, 0));
     sky.noteLandscapeLoaded();
     let far = 6000;
     sky.setFogExtension(() => ({ near: 300, far }));

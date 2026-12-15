@@ -22,7 +22,7 @@ export class TestNode {
   userData: Record<string, unknown> = {};
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   geometry: any; material: any;
-  readonly rotation = { x: 0, y: 0, z: 0 };
+  readonly rotation = new Vec3();
   readonly matrixWorld = new Mat4();
   isMesh = true;
   // A test passes what the three constructor took (geometry, material): kept as plain fields, nothing reads them.
@@ -31,7 +31,7 @@ export class TestNode {
   updateWorldMatrix(_up?: boolean, _down?: boolean): void { /* none */ }
   removeFromParent(): this { this.parent?.remove(this); return this; }
   clear(): this { for (const c of [...this.children]) this.remove(c); return this; }
-  clone(): TestNode { const n = new TestNode(this.geometry, this.material); n.name = this.name; n.visible = this.visible; n.position.copy(this.position); n.userData = { ...this.userData }; return n; }
+  clone(_recursive?: boolean): TestNode { const n = new TestNode(this.geometry, this.material); n.name = this.name; n.visible = this.visible; n.position.copy(this.position); n.userData = { ...this.userData }; return n; }
   getWorldPosition(target: Vec3): Vec3 { return target.copy(this.position); }
   add(...nodes: TestNode[]): this {
     for (const n of nodes) { n.parent?.remove(n); n.parent = this; this.children.push(n); }
@@ -72,7 +72,7 @@ export class TestCamera extends TestNode {
     return this;
   }
   /** Publish the pose and lens into the record and copy its matrices. */
-  updateMatrixWorld(): void {
+  updateMatrixWorld(_force?: boolean): void {
     const r = this.record;
     r.setLens(this.fov, this.aspect, this.near, this.far);
     r.setPose(this.position.x, this.position.y, this.position.z, this.quaternion.x, this.quaternion.y, this.quaternion.z, this.quaternion.w);
@@ -164,6 +164,12 @@ export class Vec4 {
   set(x: number, y: number, z: number, w: number): this { this.x = x; this.y = y; this.z = z; this.w = w; return this; }
   copy(v: { x: number; y: number; z: number; w: number }): this { this.x = v.x; this.y = v.y; this.z = v.z; this.w = v.w; return this; }
   clone(): Vec4 { return new Vec4(this.x, this.y, this.z, this.w); }
+  applyMatrix4(m: { readonly elements: ArrayLike<number> }): this {
+    const x = this.x, y = this.y, z = this.z, w = this.w, e = m.elements;
+    this.x = e[0]! * x + e[4]! * y + e[8]! * z + e[12]! * w; this.y = e[1]! * x + e[5]! * y + e[9]! * z + e[13]! * w;
+    this.z = e[2]! * x + e[6]! * y + e[10]! * z + e[14]! * w; this.w = e[3]! * x + e[7]! * y + e[11]! * z + e[15]! * w;
+    return this;
+  }
 }
 export { Mat4, Quat, Vec3 };
 export const radToDeg = (r: number): number => r * 180 / Math.PI;
@@ -183,3 +189,9 @@ export function skyAnchor(props = 0, over: { weather?: boolean } = {}): ObjectRe
   return createSkyAnchor({ props, weather: over.weather ?? (props & 12) !== 0, frame: { local: new Vec3(), cell: new Vec3() }, pass: 'before' as never, position: { x: 0, y: 0, z: 0 }, alive: true });
 }
 export function leaveSky(anchor: ObjectRecord): void { const i = skyAnchorInfo(anchor); if (i) i.alive = false; }
+
+const partLinks = new WeakMap<object, ObjectRecord>();
+/** TEST FIXTURE: the old production link between a node and its record (PartRecordLink, deleted in C14z: nothing in production linked a node any more). */
+export function linkPartRecord(node: object, rec: ObjectRecord): void { partLinks.set(node, rec); }
+export function unlinkPartRecord(node: object): void { partLinks.delete(node); }
+export function linkedRecord(node: object): ObjectRecord | undefined { return partLinks.get(node); }

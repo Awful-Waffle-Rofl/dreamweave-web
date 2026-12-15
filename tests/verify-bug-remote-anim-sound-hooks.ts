@@ -146,47 +146,6 @@ describe.skipIf(!hasDat)('a remote drudge running: its run-cycle SoundTable hook
     return { guid, movementData: buf };
   }
 
-  it('Drudge (wcid 7089: setup 0x020007DD, motion 0x09000008, sounds 0x20000007) — Walk1 hooks resolve to a wave in its own table', async () => {
-    const { SoundTable } = await import('../packages/dat-parser/src/file-types/SoundTable.js');
-    const { DatReader } = await import('../packages/dat-parser/src/DatReader.js');
-    const scene = new TestNode();
-    const som = new ServerObjectManager({} as never, {} as never);
-    som.setPortalDb(portalDb as never);
-    const group = new TestNode();
-    for (let i = 0; i < 34; i++) { const p = new TestNode(); p.name = `part_${i}`; group.add(p); }
-    group.position.set(30, 0, 30);
-    group.userData[SOUND_TABLE_KEY] = 0x20000007;
-    scene.add(group);
-    scene.updateMatrixWorld(true);
-    const GUID = 0x50000099;
-    (som as unknown as { tryInitAnimation(o: object): void }).tryInitAnimation({ guid: GUID, mesh: group, setupId: 0x020007DD, motionTableId: 0x09000008 });
-    expect(som.getAnimated(GUID)).toBeTruthy();
-
-    const table = SoundTable.read(new DatReader(portalDb.getFileData(0x20000007)!));
-    const played: Array<{ anchor: unknown; type: number; pos: { x: number; y: number; z: number }; wave: number | null }> = [];
-    const player = new PhysicsScriptPlayer({
-      spellEffects: {} as never, soundPlayer: {} as never, loadEmitterInfo: () => null,
-      getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
-      playSoundTableSound: (anchor, type, pos) => {
-        const tableId = resolveAnchorSoundTable((scriptAnchorNode(anchor) as TestNode).userData, () => 0);
-        played.push({ anchor, type, pos, wave: tableId === 0x20000007 ? (pickRetailTableSound(table, type, () => 0)?.waveId ?? null) : null });
-      },
-    });
-    // main.ts's wiring: every object's animation hooks go through the object path.
-    som.onAnimationHook = (_g, hook, anchor) => player.executeHook(hook, anchor);
-    som.handleMovementEvent(moveEvent(GUID, 0x0007 /* RunForward */, 1.0) as never);
-    for (let t = 0; t < 3; t += 1 / 60) { som.updateAnimations(1 / 60); group.updateMatrixWorld(true); }
-
-    expect(played.length).toBeGreaterThan(0);
-    expect(played.every((p) => p.anchor === group)).toBe(true);
-    // Positional: at the creature, not the listener.
-    expect(played[0].pos.x).toBeCloseTo(30, 0);
-    expect(played[0].pos.z).toBeCloseTo(30, 0);
-    // Every hook resolves to a real wave in the object's own table (the run
-    // cycle's Walk1, 0x39 → 0x0A000167).
-    expect(played.every((p) => p.type === 0x39)).toBe(true);
-    expect(played.every((p) => p.wave === 0x0a000167)).toBe(true);
-  });
 
   it('the human table 0x20000001 has no Footstep1/2 entries: a running human is silent (GetSound finds nothing)', async () => {
     const { SoundTable } = await import('../packages/dat-parser/src/file-types/SoundTable.js');

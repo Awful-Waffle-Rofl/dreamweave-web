@@ -1,5 +1,5 @@
 import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
-import { linkPartRecord } from '../../packages/renderer/src/models/PartRecordLink.ts';
+import { linkPartRecord } from './testNode.js';
 import { refreshRecord } from './nodePartWriters.ts';
 
 /** The slice of a scene root `recordFromRoot` reads. */

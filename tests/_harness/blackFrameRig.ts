@@ -172,7 +172,7 @@ export function makeRig(opts: { width?: number; height?: number; now?: () => num
   } as unknown as Rig['renderer'];
   const sm = new SceneManager();
   sm.renderer = renderer as unknown as WorldCanvas;
-  sm.worldDrawHook = (rr, s) => { (rr as unknown as Rig['renderer']).render(s, undefined as unknown as TestCamera); }; // stands in for acgl2's hook: the only world draw
+  sm.worldDrawHook = (rr, s) => { (rr as unknown as Rig['renderer']).render(s as never, undefined as unknown as TestCamera); }; // stands in for acgl2's hook: the only world draw
   const win = Object.assign(fakeTarget(), { innerWidth: canvas.width, innerHeight: canvas.height });
   const doc = Object.assign(fakeTarget(), { visibilityState: 'visible', body: { children: [] as unknown[] } as { children: unknown[] } | null });
   const page = { covering: false, worldHidden: false, revealPending: false, busy: false, indoor: false, state: 0, epoch: 0 } as unknown as Rig['page'];

@@ -74,7 +74,7 @@ function rig(withCells: boolean, outdoors: boolean, viewer: { on: boolean } | nu
     },
     getDrawingBufferSize: (t: { x: number; y: number }) => { t.x = 100; t.y = 50; return t; }, getContext: () => gl, domElement: new EventTarget(),
   };
-  const host: Acgl2SceneHost = { scene, cameraRecord: recordOfCamera(camera), renderer: renderer as unknown as WorldCanvas, worldDrawHook: null };
+  const host: Acgl2SceneHost = { cameraRecord: recordOfCamera(camera), renderer: renderer as unknown as WorldCanvas, worldDrawHook: null };
   const a = fakeAcgl2(withCells, viewer !== null, refuse, faults);
   const cellHub = new Acgl2CellFeedHub();
   const cellsMap = new Map<number, { visible: boolean }>([[0x59500101, { visible: true }]]);
@@ -96,7 +96,7 @@ function rig(withCells: boolean, outdoors: boolean, viewer: { on: boolean } | nu
     load: () => Promise.resolve(() => a), log: () => {}, now: (() => { let t = 0; return () => (t += 0.5); })(),
   });
   const frame = () => {
-    if (host.worldDrawHook) host.worldDrawHook(renderer as unknown as WorldCanvas, scene);
+    if (host.worldDrawHook) host.worldDrawHook(renderer as unknown as WorldCanvas, { r: 0, g: 0, b: 0 });
   };
   const enable = async (): Promise<boolean> => { inst.setEnabled(true); await new Promise<void>((r) => setTimeout(r, 0)); return inst.handle.enabled; };
   return { inst, a, frame, enable, renders, hiddenAtRender, cellHub, c, c2, land, state, refuse, faults, host, scene };

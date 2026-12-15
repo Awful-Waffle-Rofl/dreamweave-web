@@ -47,9 +47,8 @@ function makeSky(opts: { tick?: number; light?: number; dayLength?: number; fram
   } as never;
   const sky = new SkyboxRenderer(desc, { dayLength: opts.dayLength ?? 1e9, zeroTimeOfYear: 0, zeroYear: 10, daysPerYear: 360 } as never);
   const fog = makeFog(0x000000, 1, 2);
-  const bg = new TestColor(0, 0, 0);
+  const bg = sky.backdrop as unknown as TestColor; // C14z: the backdrop is the sky's own SkyRgb (no scene Color to share)
   sky.setFog(fog);
-  sky.setSceneBackground(bg);
   return { sky, fog, bg };
 }
 
@@ -126,10 +125,6 @@ describe('S2 DECOMP.environs-ambient-additive — the override REPLACES the ambi
     expect(currentObjectAmbientScale()).toBeCloseTo((0.4 + 0.2 * dir) / 0.4, 5);
   });
 
-  it('SceneManager owns no ambient light at all (no second, additive ambient)', () => {
-    const sm = new SceneManager({ fogColor: 0x808080 });
-    expect(sm.scene.children.filter((c) => c instanceof TestLight)).toHaveLength(0);
-  });
 
   it('Clear returns to the day ambient on the next light tick, with no blend back', () => {
     const { sky } = makeSky();

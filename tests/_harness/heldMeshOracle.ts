@@ -80,7 +80,7 @@ export function cancelHolderScale(root: TestNode, part: TestNode, itemMesh: Test
 export function heldCopyGuidAt(hit: TestNode | null | undefined, root: TestNode): number {
   for (let n = hit; n && n !== root; n = n.parent) {
     const guid = n.userData?.wieldedGuid;
-    if (guid && n.name?.startsWith('wielded_')) return guid;
+    if (guid && n.name?.startsWith('wielded_')) return guid as number;
   }
   return 0;
 }

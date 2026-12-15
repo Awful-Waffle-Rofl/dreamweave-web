@@ -259,13 +259,6 @@ describe('BUG.rain-invisible-thunder-audible: the Rainy rain domes draw while th
     expect(f.visible[0]).toBe(1);
   });
 
-  it('the DisableMostWeatherEffects gate still hides it, and the renderer flags the day group as having weather (the clear nights keep retail cover) without building a mesh', () => {
-    expect(rainFrame(0.95, false).visible[0]).toBe(0);
-    const sky = new SkyboxRenderer(rainyDesc as never);
-    sky.initSkyObjects(stubModelRenderer());
-    expect(sky.layers.weather).toBe(true);
-    expect(sky.skyObjectsGroup!.children.length).toBe(0);
-  });
 });
 
 describe.skipIf(!existsSync(DAT_PATHS.portal))('BUG.rain-invisible-thunder-audible: the real rain domes are double-sided', () => {

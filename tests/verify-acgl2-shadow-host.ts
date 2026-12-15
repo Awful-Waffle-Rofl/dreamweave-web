@@ -117,7 +117,7 @@ function installRig(calls: string[], search = '') {
     autoClear: true, info: { autoReset: true, reset() {} }, render() {},
     getDrawingBufferSize: (t: { x: number; y: number }) => { t.x = 100; t.y = 50; return t; }, getContext: () => gl, domElement: new EventTarget(),
   };
-  const host: Acgl2SceneHost = { scene, cameraRecord: recordOfCamera(camera), renderer: renderer as unknown as WorldCanvas, worldDrawHook: null };
+  const host: Acgl2SceneHost = { cameraRecord: recordOfCamera(camera), renderer: renderer as unknown as WorldCanvas, worldDrawHook: null };
   const a = fakeAcgl2(calls);
   const inst = installAcgl2({
     host, search, debugBag: () => ({}), hub: new Acgl2FeedHub(),
@@ -131,7 +131,7 @@ function installRig(calls: string[], search = '') {
     rec.valid = true; rec.size = 2048; rec.strength = 0.6; rec.offset = 0.1; rec.bias = 0.002;
     rec.sx = 0; rec.sy = 1; rec.sz = 0; rec.map.fill(0); rec.map[0] = rec.map[5] = rec.map[10] = rec.map[15] = 1;
   };
-  const frame = (): void => { host.worldDrawHook!(host.renderer!, host.scene); };
+  const frame = (): void => { host.worldDrawHook!(host.renderer!, { r: 0, g: 0, b: 0 }); };
   const enable = async (): Promise<void> => { inst.setEnabled(true); await new Promise<void>((r) => setTimeout(r, 0)); };
   return { inst, calls, publish, frame, enable };
 }
