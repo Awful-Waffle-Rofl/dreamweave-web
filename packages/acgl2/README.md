@@ -432,7 +432,7 @@ the viewer's), and only a weather object (props & 4) takes the viewer's origin, 
 smooth-follow sky three.js draws (`dreamweave/world/skyFollow.ts`), and acgl2 matches it point by point, pinned against the three.js code (`tests/verify-acgl2-sky-frame.ts`):
 - placement: a non-weather object sits under the viewer horizontally (vertical anchor world 0), so a landblock crossing does not move the sky; a weather object keeps the retail frame;
 - cloud drift: a cloud layer (not weather, with a texture velocity) adds the counter-scroll that keeps its clouds fixed over the world, offset = wrap(scroll + J * R^T * viewer), J the
-  planar UV fit of its mesh (`fitSkyPlanarUv`, the same least squares as three's `fitPlanarUv`; a mesh whose UVs are not planar to 1e-3 gets none) and R the pivot rotation
+  planar UV fit of its mesh (`fitSkyPlanarUv`, the same least squares as three's `fitPlanarUv`, deleted with the three cloud layers in C4-sk layer 2; a mesh whose UVs are not planar to 1e-3 gets none) and R the pivot rotation
   (`SkyObjectsFrame.scroll(t, follow)`);
 - moon halo: an additive arc quad whose texture's outer ring is brighter than 2 (only Moon B's halo, surface 0x080000d7, texture 0x06003899) fades to black over the outer 30% of its
   inscribed radius (`u_skyUv.w`, the window of `skyQuadEdge.ts`, applied to the interpolated UV in the fragment stage where three fades the texture's texels first; `ModelLib.arcEdgeFadeSurfaces` decides
