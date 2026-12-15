@@ -478,7 +478,7 @@ export const CAPTURE_PLAN: readonly boolean[] = [false, true, false, false, fals
 export async function captureSequence(page: BuildPage, key: keyof GfxEffects, warm: number): Promise<{ offs: Frame[]; on: Frame }> {
   if (page.front) await page.front();
   const vecs = CAPTURE_PLAN.map((on) => armEffects(key, on));
-  const r = await page.evaluate(chunkTaskJs(MEASURE_ARM, warm, 1, { liveTime: false, capture: true, captureSeq: vecs })) as { ok: boolean; why?: string; seq?: Array<{ w: number; h: number; b64: string; effects: Record<string, boolean>; effectsAfter: Record<string, boolean> }> };
+  const r = await page.evaluate(chunkTaskJs(MEASURE_ARM, warm, 1, { liveTime: false, capture: true, captureSeq: vecs as unknown as Array<Record<string, boolean>> })) as { ok: boolean; why?: string; seq?: Array<{ w: number; h: number; b64: string; effects: Record<string, boolean>; effectsAfter: Record<string, boolean> }> };
   if (!r || !r.ok || !r.seq || r.seq.length !== vecs.length) throw new Error(`${key}: the capture task failed: ${r?.why ?? 'no frames came back'}`);
   r.seq.forEach((f, i) => {
     for (const [when, got] of [['at the switch', f.effects], ['after the warm frames', f.effectsAfter]] as const) {
