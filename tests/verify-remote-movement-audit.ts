@@ -20,7 +20,6 @@
  */
 import { describe, it, expect, beforeAll } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
 import { makeSom } from './_harness/somFixture.js';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import {
@@ -265,7 +264,7 @@ describe.skipIf(!HAVE_DAT)('DAT: the sequence\'s root motion is how fast a chara
     const e = new AnimatedEntity(db);
     e.initFromMotionTable(0x09000001);
     const mm = e.motionManager;
-    const cc = new CameraController(new THREE.PerspectiveCamera(60, 1.6, 0.1, 1000));
+    const cc = new CameraController();
     cc.runRate = 2;
     cc.rootMotion = (s) => sequenceRootVelocity(mm.activeMotionTable!, STYLE, s, (id) => mm.loadAnimation(id));
     cc.simulateKeyDown('KeyW');

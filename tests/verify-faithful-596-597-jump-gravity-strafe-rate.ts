@@ -17,7 +17,6 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
 import { integrateAirborneStep, getJumpVelocity, getJumpHeight } from '@ac/shared';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import { MotionManager } from '../packages/renderer/src/animation/MotionManager.js';
@@ -78,14 +77,13 @@ describe('FAITHFUL.597: running strafe scales by run rate (MotionInterp.cs:550-5
 
   /** Metres actually travelled sideways in 1s by the real CameraController. */
   function strafeSpeed(runRate: number): number {
-    const camera = new THREE.PerspectiveCamera(60, 1.6, 0.1, 1000);
-    const cc = new CameraController(camera);
+    const cc = new CameraController();
     cc.runRate = runRate;
     cc.runIsDefault = true; // running without synthesizing a Shift state
     cc.simulateKeyDown('KeyC'); // strafe right
-    const start = camera.position.clone();
+    const start = cc.camera.position.clone();
     for (let i = 0; i < 100; i++) cc.update(0.01);
-    return Math.hypot(camera.position.x - start.x, camera.position.z - start.z);
+    return Math.hypot(cc.camera.position.x - start.x, cc.camera.position.z - start.z);
   }
 
   it('MotionManager strafe anim rate tracks runRate, not a hardcoded 2.0', () => {

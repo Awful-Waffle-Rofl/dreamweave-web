@@ -20,7 +20,7 @@
  * auto-run always runs forward (its own hold key; turns and sidesteps keep Shift's).
  */
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
+import { CameraPose } from '../packages/renderer/src/scene/CameraPose.js';
 import { CameraController } from '../packages/renderer/src/scene/CameraController';
 import { RUN_ANIM_SPEED } from '../packages/shared/src/index.js';
 import {
@@ -32,13 +32,13 @@ import {
 import { WALK_ANIM_SPEED } from '../packages/shared/src/physics/MovementSystem';
 
 function makeController(): CameraController {
-  return new CameraController(new THREE.PerspectiveCamera());
+  return new CameraController();
 }
 
 /** Displacement magnitude from one 1s update() with the given keys held. */
 function forwardDistance(cc: CameraController, keys: string[]): number {
-  const cam = new THREE.PerspectiveCamera();
-  (cc as unknown as { camera: THREE.PerspectiveCamera }).camera = cam;
+  const cam = new CameraPose();
+  (cc as unknown as { camera: CameraPose }).camera = cam;
   cam.position.set(0, 0, 0);
   for (const k of keys) cc.simulateKeyDown(k);
   cc.update(1.0);

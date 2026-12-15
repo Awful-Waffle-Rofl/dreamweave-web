@@ -23,7 +23,8 @@
  *     treating it as translucency 0 would see parts that disagree where retail's parts do not).
  *   - `translucencyQ` Int32Array (millionths, CPhysicsPart::curTranslucency), `partHidden` Uint8Array (CPhysicsPart draw_state bit 1: translucency 1, the part has no
  *     draw), `luminous` and `diffuse` Float32Array
- *     (a PhysicsScript's SetLuminosity / SetDiffusion value, NaN = none written).
+ *     (a PhysicsScript's SetLuminosity / SetDiffusion value, NaN = none written), `uvVelU` / `uvVelV` Float32Array (a TextureVelocity / TextureVelocityPart hook's texture-scroll velocity
+ *     in uv units per second, 0 = none; retail `CPhysics::AddGfxVelocity @ 00509b60`, which SETS it).
  *   - `version`: a counter bumped when a part value or the part set changes (`setPart`, `ensurePart`, `setPartCount`, `touchParts`), so a reader can skip an unchanged record.
  *
  * Held copies (C1b-1): a held item is drawn as a copy hung on its holder's part, and the copy has a record of its own (the same class: its part slots are the copy's parts).
@@ -90,6 +91,12 @@ export class ObjectRecord {
   partHidden: Uint8Array<ArrayBuffer> = new Uint8Array(0);
   luminous: Float32Array<ArrayBuffer> = new Float32Array(0);
   diffuse: Float32Array<ArrayBuffer> = new Float32Array(0);
+  /** Per Setup part: the texture-scroll velocity (uv units per second) a TextureVelocity / TextureVelocityPart hook set; 0, 0 = none. Sized by `setPartUvVelocity`, not by `partCount`. */
+  uvVelU: Float32Array<ArrayBuffer> = new Float32Array(0);
+  uvVelV: Float32Array<ArrayBuffer> = new Float32Array(0);
+  /** The velocity a TextureVelocity (whole object) hook last SET: a part slot the arrays do not reach (a part built after the hook) reads it. */
+  uvAllU = 0;
+  uvAllV = 0;
   /** Bumped by `touchParts` and by `setPartCount` when the part set changes. */
   version = 0;
 
@@ -202,6 +209,40 @@ export class ObjectRecord {
   }
 
   /**
+   * Set part `i`'s texture-scroll velocity (uv units per second; 0, 0 = none): what a TextureVelocity hook says for the whole object (every part) or a TextureVelocityPart hook for one
+   * (`CPhysics::AddGfxVelocity @ 00509b60` SETS it, never adds). A velocity belongs to the Setup part, not to a built part node: it outlives `clearParts` and a rebuilt mesh (the
+   * physics system keeps it by GfxObj in retail), so these arrays are sized by the writes, not by `partCount`, and only `reset` clears them. `version` moves only when the value changed.
+   * Allocates only when `i` passes the arrays' capacity.
+   */
+  setPartUvVelocity(i: number, u: number, v: number): void {
+    if (i < 0 || !Number.isInteger(i)) throw new RangeError('part index must be a non-negative integer');
+    const fu = Math.fround(u), fv = Math.fround(v);
+    if (i >= this.uvVelU.length) {
+      if (fu === this.uvAllU && fv === this.uvAllV) return; // the slot already reads this (the whole-object value)
+      const old = this.uvVelU.length, cap = Math.max(i + 1, old * 2, 8);
+      const vu = new Float32Array(cap); vu.set(this.uvVelU); vu.fill(this.uvAllU, old); this.uvVelU = vu;
+      const vv = new Float32Array(cap); vv.set(this.uvVelV); vv.fill(this.uvAllV, old); this.uvVelV = vv;
+    }
+    if (this.uvVelU[i] === fu && this.uvVelV[i] === fv) return;
+    this.uvVelU[i] = fu; this.uvVelV[i] = fv;
+    this.version++;
+  }
+
+  /**
+   * Set EVERY part's texture-scroll velocity (a TextureVelocity hook: `CPartArray::SetTextureVelocityInternal @ 00518cb0` SETS it on each part): the slots written so far and any part
+   * built later. `version` moves only when something changed.
+   */
+  setUvVelocityAll(u: number, v: number): void {
+    const fu = Math.fround(u), fv = Math.fround(v);
+    let changed = fu !== this.uvAllU || fv !== this.uvAllV;
+    for (let i = 0; i < this.uvVelU.length && !changed; i++) if (this.uvVelU[i] !== fu || this.uvVelV[i] !== fv) changed = true;
+    if (!changed) return;
+    this.uvAllU = fu; this.uvAllV = fv;
+    this.uvVelU.fill(fu); this.uvVelV.fill(fv);
+    this.version++;
+  }
+
+  /**
    * The host filed the object's parts again (a build, a transplant): exactly `indices` are live afterwards. A slot that stays keeps its values (they are the part's, not the node's:
    * retail swaps only the part's GfxObj, CPartArray::SetPart @ 00518580); a slot that is not in the list goes back to the defaults, and the count follows the highest index.
    * Allocates (a rebuild, not a frame).
@@ -249,6 +290,7 @@ export class ObjectRecord {
     this.resetParts(0, this.partCount);
     this.partCount = 0;
     this.wantPartFrames = 0; this.partFrameStamp = 0; this.partFrameSet.fill(0);
+    this.uvVelU.fill(0); this.uvVelV.fill(0); this.uvAllU = 0; this.uvAllV = 0;
     this.version++;
   }
 }

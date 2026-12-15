@@ -21,6 +21,7 @@
  * real AnimatedEntity on the human motion table.
  */
 import { beforeAll, describe, expect, it } from 'vitest';
+import { Vec3 } from '../packages/world-geom/src/math/vec3obj.js';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import * as THREE from 'three';
@@ -68,7 +69,7 @@ function frameTimes(hz: number, seconds: number, jitter: number, seed = 7): numb
   return out;
 }
 
-interface Sample { dt: number; sim: THREE.Vector3; draw: THREE.Vector3; yaw: number; cam: THREE.Vector3 }
+interface Sample { dt: number; sim: Vec3; draw: Vec3; yaw: number; cam: Vec3 }
 
 /**
  * Per-frame speeds (m/s) of a track over [from, to) seconds. `which` picks
@@ -107,14 +108,14 @@ function driveLocal(portal: ReturnType<typeof openDat>, o: LocalOptions): Sample
   mm.setDefaultStance(1);
   const anim = new CharacterAnimController(mm);
   anim.runRate = o.runRate;
-  const cam = new CameraController(new THREE.PerspectiveCamera());
+  const cam = new CameraController();
   cam.runRate = o.runRate;
   cam.sequenceStep = (dt, st) => localSequenceStep({ motionManager: mm, update: (d, m) => mm.update(d, m) }, dt, st);
   const smoother = new StepSmoother();
   const rig = new RetailCameraRig();
   const player = mm.animationPlayer;
   for (const k of o.keys) cam.handleKeyDown(k);
-  const sim = new THREE.Vector3();
+  const sim = new Vec3();
   const track: Sample[] = [];
   let t = 0;
   let released = false;
@@ -135,10 +136,10 @@ function driveLocal(portal: ReturnType<typeof openDat>, o: LocalOptions): Sample
         steps: player.takeSteps(), phase: player.stepPhase, epoch: player.nodeEpoch, sequenceDriven: true,
         before: { x: before.x, y: 0, z: before.z }, after: { x: sim.x, y: 0, z: sim.z }, dt,
       });
-    const draw = new THREE.Vector3(sim.x - lag.x, 0, sim.z - lag.z);
+    const draw = new Vec3(sim.x - lag.x, 0, sim.z - lag.z);
     anim.update(dt, cam);
     rig.update({
-      pivot: draw.clone().setY(1.6), facing: cam.playerYaw, back: 2.75, up: 0.825, inHead: false, inHeadAhead: 0, lookPitch: 0,
+      pivot: new Vec3(draw.x, 1.6, draw.z), facing: cam.playerYaw, back: 2.75, up: 0.825, inHead: false, inHeadAhead: 0, lookPitch: 0,
       align: false, velocity: { x: 0, y: 0, z: 0 }, contactNormal: null, tStiffness: cam.tStiffness, rStiffness: cam.rStiffness, dt,
     });
     rig.commit(rig.soughtPosition.clone());

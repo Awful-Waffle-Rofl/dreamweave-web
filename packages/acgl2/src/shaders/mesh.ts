@@ -12,7 +12,7 @@
  */
 import { GLSL_SHADOW_FRAGMENT, GLSL_SHADOW_VERTEX } from './shadow.js';
 import {
-  GLSL_BLOCKS, GLSL_DETAIL_FRAGMENT, GLSL_DETAIL_TILING_MESH, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_PART_FADE, GLSL_PRECISION, encodeFunc, reencode, GLSL_VERTEX_FOG, GLSL_VERSION, multiDrawHeader, partFetch, surfaceFetch, vertexLight,
+  GLSL_BLOCKS, GLSL_DETAIL_FRAGMENT, GLSL_DETAIL_TILING_MESH, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_PART_FADE, GLSL_PRECISION, encodeFunc, reencode, GLSL_VERTEX_FOG, GLSL_VERSION, multiDrawHeader, partFetch, partUvFetch, surfaceFetch, vertexLight,
   type ShaderParams,
 } from './common.js';
 
@@ -21,7 +21,7 @@ export function meshVertex(p: ShaderParams): string {
 layout(location = 0) in vec3 a_pos;
 layout(location = 1) in vec3 a_normal;
 layout(location = 2) in vec2 a_uv;
-${GLSL_BLOCKS}${partFetch(p)}${surfaceFetch(p)}${GLSL_VERTEX_FOG}${vertexLight('u_ambient.w')}${GLSL_SHADOW_VERTEX}${GLSL_DETAIL_TILING_MESH}out vec2 v_uv;
+${GLSL_BLOCKS}${partFetch(p)}${partUvFetch(p)}${surfaceFetch(p)}${GLSL_VERTEX_FOG}${vertexLight('u_ambient.w')}${GLSL_SHADOW_VERTEX}${GLSL_DETAIL_TILING_MESH}out vec2 v_uv;
 out vec3 v_light;
 out vec2 v_fog;
 flat out int v_slot;
@@ -37,7 +37,7 @@ void main() {
   v_sunShare = sunShareD(n, partDiffuse());
   v_light = vertexLightD(n, partDiffuse()); // A4.7: the part material's diffuse scales the sun term only, not the ambient (see vertexLightD)
   vec4 s1 = texelFetch(u_surfaces, surfaceTexel(u_draw.y) + ivec2(1, 0), 0);
-  v_uv = a_uv + s1.yz * u_fogParams.w;
+  v_uv = a_uv + (s1.yz + partUvScroll()) * u_fogParams.w; // surface scroll plus the part's (a TextureVelocity hook's velocity), both uv/s x time; the detail UV below is the raw surface UV
   v_slot = u_draw.y;
   v_part = g_partMeta.zw; // A4.0: part translucency, part luminosity
   float dt = detailTiling();

@@ -20,8 +20,8 @@
  * stepPlayerMovement's collision, which the keyboard walk already tests.
  */
 import { describe, expect, it } from 'vitest';
+import { Vec3 } from '../packages/world-geom/src/math/vec3obj.js';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
 import { CombatMode } from '@ac/shared';
 import { KeybindRegistry } from '../packages/renderer/src/input/KeybindRegistry.js';
 import { DEFAULT_KEYBINDS, MOVEMENT_CANONICAL, activeInputMaps } from '../packages/renderer/src/input/KeybindDefaults.js';
@@ -63,7 +63,7 @@ function makeRig(stance: number) {
   mm.setDefaultStance(1);
   const anim = new CharacterAnimController(mm);
   anim.runRate = RUN_RATE;
-  const cam = new CameraController(new THREE.PerspectiveCamera());
+  const cam = new CameraController();
   cam.runRate = RUN_RATE;
   const keys = new KeybindRegistry(DEFAULT_KEYBINDS);
   keys.setActiveInputMaps(activeInputMaps(CombatMode.NonCombat));
@@ -140,7 +140,7 @@ function moveAhead(rig: ReturnType<typeof makeRig>, dist: number, over: Partial<
 /** MoveToManager's cylinder distance to a point target: centre distance less our 0.5 m radius. */
 /** A far target that still walks (walkRunThreshold past it), so a longer window covers whole cycles. */
 const FAR_WALK = { walkRunThreshold: 200 };
-const dist2 = (a: THREE.Vector3, b: { x: number; y: number }) => Math.hypot(a.x - b.x, a.z - b.y) - 0.5;
+const dist2 = (a: Vec3, b: { x: number; y: number }) => Math.hypot(a.x - b.x, a.z - b.y) - 0.5;
 
 describe.skipIf(!haveDat)('a server MoveTo walk moves the body by the walk cycle for the stance (MoveToManager only issues commands)', () => {
   for (const [name, stance, expected] of WALK_SPEED) {
@@ -314,7 +314,7 @@ describe.skipIf(!haveDat)('a MoveTo walk is drawn smoothed, like keyboard moveme
         steps: player.takeSteps(), phase: player.stepPhase, epoch: player.nodeEpoch, sequenceDriven: driven,
         before: { x: before.x, y: 0, z: before.z }, after: { x: after.x, y: 0, z: after.z }, dt,
       });
-      const draw = new THREE.Vector3(after.x - lag.x, 0, after.z - lag.z);
+      const draw = new Vec3(after.x - lag.x, 0, after.z - lag.z);
       steps.push(draw.distanceTo(prevDraw));
       prevDraw = draw;
     }

@@ -45,7 +45,7 @@ describe('CORE.18.b.a retail camera translucency curve', () => {
 
 describe('CORE.18.b.a in-head camera', () => {
   it('the wheel alone never yields the in-head translucency', () => {
-    const c = new CameraController(new THREE.PerspectiveCamera());
+    const c = new CameraController();
     c.zoomBy(-1000);
     for (let i = 0; i < 300; i++) c.update(1 / 60);
     expect(c.isFirstPerson).toBe(false);

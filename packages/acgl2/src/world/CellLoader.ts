@@ -201,7 +201,7 @@ export class CellLoader {
         if (held) { n = orec.parts.length; this.stats.animatedHeld++; }
       }
       if (n === 0) {
-        n = this.world.addCellObject(id, orec, sm, PART_CELL, spill);
+        n = this.world.addCellObject(id, orec, sm, PART_CELL, spill, info.scripted ? this.lib.uvVelocityOf(stab.id) : null); // a scripted stab's DefaultScript texture scroll (ScriptScroll.ts)
         if (n > 0 && info.animated) this.stats.animatedRest++;
       }
       if (n > 0) {

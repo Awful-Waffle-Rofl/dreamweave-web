@@ -188,6 +188,9 @@ export class DynamicParts {
   private readonly partL: Float32Array;
   /** Per band row: the part's diffuse as a dq (`diffuseQOf`: 0 = the material's own diffuse 1, A4.7). */
   private readonly partD: Uint8Array;
+  /** Per band row: the part's texture scroll velocity in uv units per second, what a TextureVelocity hook's host wrote (0, 0 = none; retail CPhysics::AddGfxVelocity @ 00509b60). */
+  private readonly partU: Float32Array;
+  private readonly partV: Float32Array;
   private readonly rowSlot: Int32Array;
   private readonly worldM: Float64Array;
   private readonly filed: Array<Int32Array | null>;
@@ -236,6 +239,8 @@ export class DynamicParts {
     this.partT = new Float32Array(cap);
     this.partL = new Float32Array(cap).fill(-1);
     this.partD = new Uint8Array(cap);
+    this.partU = new Float32Array(cap);
+    this.partV = new Float32Array(cap);
     this.rowSlot = new Int32Array(cap).fill(-1);
     this.worldM = new Float64Array(cap * 16);
     this.filed = new Array<Int32Array | null>(cap).fill(null);
@@ -319,7 +324,7 @@ export class DynamicParts {
     for (let k = 0; k < n; k++) {
       const i = first + k, p = rec.parts[k];
       this.partObj[i] = x; this.posedRow[i] = 0; this.rowSlot[i] = -1; this.filedN[i] = 0; this.envN[i] = 0;
-      this.partT[i] = 0; this.partL[i] = -1; this.partD[i] = 0; this.lvl[i] = 0;
+      this.partT[i] = 0; this.partL[i] = -1; this.partD[i] = 0; this.partU[i] = 0; this.partV[i] = 0; this.lvl[i] = 0;
       w.chainOf[i] = p.chain; w.flags[i] = PART_DYNAMIC; w.alive[i] = 1; w.stamp[i] = -1; w.punchOf[i] = -1;
       w.casterFlags[i] = w.store.casterBits ? w.store.casterBits(p.chain, false) : 0;
       w.objOf[i] = rec.objId | 0; w.blockOf[i] = 0; w.nextInBlock[i] = -1;
@@ -547,6 +552,7 @@ export class DynamicParts {
     bo[0] = w.blockOrigins[so]; bo[1] = w.blockOrigins[so + 1]; bo[2] = w.blockOrigins[so + 2];
     this.parts.set(i, m, bo, slot);
     this.parts.setFadeFast(i, this.partT[i], this.partL[i], this.partD[i]); // the first set of a row starts at the defaults: a value set before the first pose lands here
+    this.parts.setUvVelocityFast(i, this.partU[i], this.partV[i]);
     this.rowSlot[i] = slot; w.blockOf[i] = slot;
   }
 
@@ -573,6 +579,37 @@ export class DynamicParts {
   setPartDiffuse(h: number, part: number, d: number): boolean {
     if (!(d === d)) return false;
     return this.setFade(h, part, diffuseQOf(d), 2);
+  }
+
+  /**
+   * Set part texture scroll: the UV velocity (uv units per second) of a TextureVelocity / TextureVelocityPart hook (retail `CPhysics::AddGfxVelocity @ 00509b60`; each frame the part's
+   * subsets add velocity * time to their surface UV, retail's `UpdateTexVelocity @ 00509820` offset). `part` is a Setup part index, or -1 for every part of THIS object. (0, 0) clears it.
+   * False for a dead handle, an unknown part or a non-finite value. Allocates nothing.
+   */
+  setPartUvVelocity(h: number, part: number, u: number, v: number): boolean {
+    if (!Number.isFinite(u) || !Number.isFinite(v)) return false;
+    const x = this.slotOfHandle(h);
+    if (x < 0) return false;
+    const rec = this.objRec[x]!, first = this.objFirst[x], n = this.objCount[x];
+    const fu = Math.fround(u), fv = Math.fround(v);
+    let found = false;
+    for (let k = 0; k < n; k++) {
+      if (part !== -1 && rec.parts[k].index !== part) continue;
+      found = true;
+      const i = first + k;
+      this.partU[i] = fu; this.partV[i] = fv;
+      if (this.rowSlot[i] >= 0) this.parts.setUvVelocityFast(i, fu, fv);
+    }
+    return found;
+  }
+
+  /** The texture scroll velocity the host last set for `part` (a Setup part index) of `h` into `out`; false for a dead handle or an unknown part. */
+  partUvVelocityOf(h: number, part: number, out: { u: number; v: number }): boolean {
+    const x = this.slotOfHandle(h);
+    if (x < 0) return false;
+    const rec = this.objRec[x]!, first = this.objFirst[x];
+    for (let k = 0; k < rec.parts.length; k++) if (rec.parts[k].index === part) { out.u = this.partU[first + k]; out.v = this.partV[first + k]; return true; }
+    return false;
   }
 
   /** The translucency / luminosity the host last set for `part` (a Setup part index) of `h`; NaN for a dead handle or an unknown part. */

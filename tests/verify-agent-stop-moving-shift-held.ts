@@ -19,7 +19,6 @@
  * built with the real agentStopMovingNeeded. Shared code: the same in end of retail, Dark Majesty and AC1999.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import * as THREE from 'three';
 import { AgentApi, agentStopMovingNeeded, compassToYaw } from '../packages/renderer/src/agent/AgentApi.ts';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import { MovementSync, type MovementState, type PlayerPosition } from '../packages/renderer/src/network/MovementSync.js';
@@ -39,7 +38,7 @@ function wiredPage() {
   const sync = new MovementSync({ sendMessage: (b: Uint8Array) => { sent.push(b); } } as never, () => ++seq, () => seq);
   const limiter: string[] = [];
   sync.onLimiter = (kind) => { limiter.push(kind); };
-  const cam = new CameraController(new THREE.PerspectiveCamera());
+  const cam = new CameraController();
   cam.onMovementEvent = () => sync.sendMovementEventNow(stateOf(cam), POS, 1000);
   const mts = () => sent.map((b) => decodeMessage(b)).filter((a) => a?.kind === 'moveToState');
   return { sync, cam, mts, limiter };

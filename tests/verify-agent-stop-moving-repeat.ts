@@ -14,7 +14,6 @@
  * retail, Dark Majesty (classic) and AC1999.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import * as THREE from 'three';
 import { AgentApi, agentStopMovingNeeded } from '../packages/renderer/src/agent/AgentApi.ts';
 import { ClaudeControl } from '../packages/renderer/src/agent/claudeControl.ts';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
@@ -36,7 +35,7 @@ function wiredPage() {
   const sync = new MovementSync(conn as never, () => ++seq, () => seq);
   const limiter: string[] = [];
   sync.onLimiter = (kind) => { limiter.push(kind); };
-  const cam = new CameraController(new THREE.PerspectiveCamera());
+  const cam = new CameraController();
   const clock = 1000;
   cam.onMovementEvent = () => sync.sendMovementEventNow(stateOf(cam), POS, clock);
   /** Another game action through the same counter (a Use, whose server MoveTo a stop then cancels). */
@@ -125,7 +124,7 @@ describe('an agent stop with nothing moving sends no further MoveToState (every 
 
   it('without the action counter\'s peek it can\'t tell, and the stop always goes (as before)', () => {
     const sync = new MovementSync({ sendMessage: () => {} } as never, () => 1);
-    const cam = new CameraController(new THREE.PerspectiveCamera());
+    const cam = new CameraController();
     cam.onMovementEvent = () => sync.sendMovementEventNow(stateOf(cam), POS, 1000);
     cam.stopMoving();
     expect(sync.standingStopSent).toBe(false);
