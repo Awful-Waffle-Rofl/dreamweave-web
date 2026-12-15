@@ -269,9 +269,9 @@ describe('the boom from a cell under the ground (surfaceViewerDistance)', () => 
     // cell (there was none) and answer the player's cell: one frame drawn from inside.
     it('a pivot just outside the outside portal (in no cell) begins in the player\'s cell: a camera out on the street is outdoors', () => {
       expect(w().dc.findCellContaining(14.9, RY, 1.5)).toBe(0);
-      for (const x of [14.5, 12, 10]) expect(surfaceViewerCell(w(), CELL, new THREE.Vector3(x, 2, RY), pivotAt(14.9)), `x ${x}`).toBe(0);
+      for (const x of [14.5, 12, 10]) expect(surfaceViewerCell(w(), CELL, new Vec3(x, 2, RY), pivotAt(14.9)), `x ${x}`).toBe(0);
       // ...and a camera that the boom took back into the room is still the room's
-      expect(surfaceViewerCell(w(), CELL, new THREE.Vector3(18, 2, RY), pivotAt(14.9))).toBe(CELL);
+      expect(surfaceViewerCell(w(), CELL, new Vec3(18, 2, RY), pivotAt(14.9))).toBe(CELL);
     });
   });
 });
@@ -849,10 +849,10 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('B
   let c: Awaited<ReturnType<typeof cameraWorld>>;
   beforeAll(async () => { c = await cameraWorld(0xce, 0x95, { portal: DAT_PATHS.portal, cell: DAT_PATHS.cell }); }, 120_000);
   /** Walk-in heading (compass 315 in THREE x, z: -x, +z) and the live boom's direction from the pivot (back and up). */
-  const IN = new THREE.Vector3(-1, 0, 1).normalize();
-  const BOOM = new THREE.Vector3(2.9, 0.825, -2.9).normalize();
+  const IN = new Vec3(-1, 0, 1).normalize();
+  const BOOM = new Vec3(2.9, 0.825, -2.9).normalize();
   const FEET = 21.0, PIVOT_UP = 0.5;
-  const find = (v: THREE.Vector3, hint = 0) => c.dc.findCellContaining(v.x, v.z, v.y, hint) >>> 0;
+  const find = (v: Vec3, hint = 0) => c.dc.findCellContaining(v.x, v.z, v.y, hint) >>> 0;
 
   interface WalkFrame { body: number; pivotCell: number; playerCell: number; camCell: number; viewer: number }
   /**
@@ -861,7 +861,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('B
    * camera trails the drawn pivot `boom` m along the live boom direction.
    */
   function walkIn(lag: number, boom: number): WalkFrame[] {
-    const start = new THREE.Vector3(39642.141, FEET, 28616.959).addScaledVector(IN, -1);
+    const start = new Vec3(39642.141, FEET, 28616.959).addScaledVector(IN, -1);
     const out: WalkFrame[] = [];
     let cell = 0xce950019;
     for (let s = 0; s <= 2; s += 0.01) {
@@ -877,7 +877,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('B
 
   it('the live flash frame: body in 0x105, pivot just outside the portal, camera 4.1 m out: drawn outdoors', () => {
     // walk9b row 28's pivot was in the cell (viewer outdoors); the flash frame's pivot trailed the body out of it.
-    const body = new THREE.Vector3(39642.141, FEET, 28616.959);
+    const body = new Vec3(39642.141, FEET, 28616.959);
     expect(c.dc.nextBodyCell(0, body.x, body.z, FEET) >>> 0).toBe(DOORWAY);
     const pivot = body.clone().addScaledVector(IN, -0.1).setY(FEET + PIVOT_UP);
     expect(find(pivot, DOORWAY)).toBe(0);
