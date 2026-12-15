@@ -13,7 +13,8 @@
  *   - `drawn`: the result of the host's visibility rules for the root (cell, offscreen and hide rules); acgl2 files the object only while it is true.
  *   - `hidden`: the object's PhysicsState Hidden bit as the host last wrote it. `noDegrade`: the object's parts never degrade (the local player's own model).
  *   - `viewerFadeQ`: the camera's viewer fade on the root in millionths (0 = none, 1_000_000 = fully faded), an integer so the feed can compare it unboxed.
- *   - `liveTranslucency`: the root's own live translucency (the server's value with the floor applied), NaN = none written yet.
+ *   - `liveTranslucency`: the root's own live translucency (the server's value with the floor applied), NaN = none written yet. `translucencyOriginal`: the server's Translucency
+ *     (CPhysicsObj::translucencyOriginal), the floor every later fade clamps to; 0 until the server sends one.
  *   - `drawnFrame`: the frame number the object feed last filed and posed the object in (-1 = never, or since the record was handed back). The feed writes it, `drewRecord` reads it, and the object
  *     census (tools/acgl2-object-census) judges "drawn by acgl2" from it; it replaces the stamp the feed used to write on the three root.
  *
@@ -21,7 +22,7 @@
  *   - `partLive` Uint8Array: 1 when the slot has a part node on the host's object (a Setup part the host dropped or has not built stays 0 and is never read: a reader
  *     treating it as translucency 0 would see parts that disagree where retail's parts do not).
  *   - `translucencyQ` Int32Array (millionths, CPhysicsPart::curTranslucency), `partHidden` Uint8Array (CPhysicsPart draw_state bit 1: translucency 1, the part has no
- *     draw), `undrawnKids` Uint8Array (1 when a mesh of the part is marked not drawn although the part itself is not hidden), `luminous` and `diffuse` Float32Array
+ *     draw), `luminous` and `diffuse` Float32Array
  *     (a PhysicsScript's SetLuminosity / SetDiffusion value, NaN = none written), `uvVelU` / `uvVelV` Float32Array (a TextureVelocity / TextureVelocityPart hook's texture-scroll velocity
  *     in uv units per second, 0 = none; retail `CPhysics::AddGfxVelocity @ 00509b60`, which SETS it).
  *   - `version`: a counter bumped when a part value or the part set changes (`setPart`, `ensurePart`, `setPartCount`, `touchParts`), so a reader can skip an unchanged record.
@@ -32,8 +33,8 @@
  *     store: the host takes it from its own pool (`models/HeldRecords.ts`) and hands it back when the copy goes.
  *
  * Writers of the part values (all in the renderer, through `models/ObjectTranslucency.ts` and `models/PartMaterialState.ts`, which find the record by the object's root):
- * a part's translucency (server value, a fade / cloak, a PhysicsScript PartTranslucency or Transparent hook), a part's draw state, a script's luminosity / diffusion, a streamed or
- * degrade-level mesh built after the part state was set, and a rebuilt part node that carries the old one's state. Readers: the acgl2 object feed.
+ * a part's translucency (server value, a fade / cloak, a PhysicsScript PartTranslucency or Transparent hook), a part's draw state and a script's luminosity / diffusion. The record
+ * is the only place that state lives (C1b-3f-3): a slot outlives its part node, so a streamed or rebuilt node needs no carry. Readers: the acgl2 object feed.
  */
 
 /** The marker for "no value" in the float fields (`liveTranslucency`, `luminous`, `diffuse`). */
@@ -66,6 +67,7 @@ export class ObjectRecord {
   noDegrade = false;
   viewerFadeQ = 0;
   liveTranslucency = RECORD_NONE;
+  translucencyOriginal = 0;
   /** The frame number the object feed last posed this object in (-1 = never): the feed's drawn-frame stamp, kept on the record instead of on a three root. */
   drawnFrame = -1;
 
@@ -81,7 +83,6 @@ export class ObjectRecord {
   translucencyQ: Int32Array<ArrayBuffer> = new Int32Array(0);
   partLive: Uint8Array<ArrayBuffer> = new Uint8Array(0);
   partHidden: Uint8Array<ArrayBuffer> = new Uint8Array(0);
-  undrawnKids: Uint8Array<ArrayBuffer> = new Uint8Array(0);
   luminous: Float32Array<ArrayBuffer> = new Float32Array(0);
   diffuse: Float32Array<ArrayBuffer> = new Float32Array(0);
   /** Per Setup part: the texture-scroll velocity (uv units per second) a TextureVelocity / TextureVelocityPart hook set; 0, 0 = none. Sized by `setPartUvVelocity`, not by `partCount`. */
@@ -118,7 +119,6 @@ export class ObjectRecord {
       const tq = new Int32Array(cap); tq.set(this.translucencyQ.subarray(0, old)); this.translucencyQ = tq;
       const pl = new Uint8Array(cap); pl.set(this.partLive.subarray(0, old)); this.partLive = pl;
       const ph = new Uint8Array(cap); ph.set(this.partHidden.subarray(0, old)); this.partHidden = ph;
-      const uk = new Uint8Array(cap); uk.set(this.undrawnKids.subarray(0, old)); this.undrawnKids = uk;
       const lu = new Float32Array(cap).fill(NaN); lu.set(this.luminous.subarray(0, old)); this.luminous = lu;
       const df = new Float32Array(cap).fill(NaN); df.set(this.diffuse.subarray(0, old)); this.diffuse = df;
     }
@@ -184,17 +184,17 @@ export class ObjectRecord {
   }
 
   /**
-   * Write slot `i` whole (it becomes live): the part's translucency in millionths, its draw-state bit, whether one of its meshes is undrawn, and the script's luminosity /
+   * Write slot `i` whole (it becomes live): the part's translucency in millionths, its draw-state bit, and the script's luminosity /
    * diffuse (NaN = none). `version` moves only when a value changed, so a writer may call this on every update. Allocates nothing once the arrays hold the slot.
    */
-  setPart(i: number, translucencyQ: number, hidden: boolean, undrawnKids: boolean, luminous: number, diffuse: number): void {
+  setPart(i: number, translucencyQ: number, hidden: boolean, luminous: number, diffuse: number): void {
     this.ensurePart(i);
-    const h = hidden ? 1 : 0, u = undrawnKids ? 1 : 0;
+    const h = hidden ? 1 : 0;
     const lu = Math.fround(luminous), df = Math.fround(diffuse);
     const sameL = lu === this.luminous[i] || (lu !== lu && this.luminous[i] !== this.luminous[i]);
     const sameD = df === this.diffuse[i] || (df !== df && this.diffuse[i] !== this.diffuse[i]);
-    if (this.translucencyQ[i] === translucencyQ && this.partHidden[i] === h && this.undrawnKids[i] === u && sameL && sameD) return;
-    this.translucencyQ[i] = translucencyQ; this.partHidden[i] = h; this.undrawnKids[i] = u;
+    if (this.translucencyQ[i] === translucencyQ && this.partHidden[i] === h && sameL && sameD) return;
+    this.translucencyQ[i] = translucencyQ; this.partHidden[i] = h;
     this.luminous[i] = lu; this.diffuse[i] = df;
     this.version++;
   }
@@ -219,6 +219,26 @@ export class ObjectRecord {
     this.version++;
   }
 
+  /**
+   * The host filed the object's parts again (a build, a transplant): exactly `indices` are live afterwards. A slot that stays keeps its values (they are the part's, not the node's:
+   * retail swaps only the part's GfxObj, CPartArray::SetPart @ 00518580); a slot that is not in the list goes back to the defaults, and the count follows the highest index.
+   * Allocates (a rebuild, not a frame).
+   */
+  setLiveParts(indices: readonly number[]): void {
+    let n = 0;
+    for (const i of indices) if (i + 1 > n) n = i + 1;
+    const keep = new Uint8Array(Math.max(n, this.partCount));
+    for (const i of indices) keep[i] = 1;
+    if (keep.length > this.partCount) this.setPartCount(keep.length);
+    for (let i = 0; i < keep.length; i++) {
+      if (keep[i] !== 0) { if (this.partLive[i] === 0) { this.partLive[i] = 1; this.version++; } }
+      else if (this.partLive[i] !== 0 || this.translucencyQ[i] !== 0 || this.partHidden[i] !== 0 || this.luminous[i] === this.luminous[i] || this.diffuse[i] === this.diffuse[i]) {
+        this.translucencyQ[i] = 0; this.partLive[i] = 0; this.partHidden[i] = 0; this.luminous[i] = NaN; this.diffuse[i] = NaN; this.version++;
+      }
+    }
+    if (n < this.partCount) { this.partCount = n; this.version++; }
+  }
+
   /** The host rebuilt the object's parts: every slot goes (the arrays keep their capacity) and the writers refill what exists. */
   clearParts(): void {
     this.resetParts(0, this.partCount);
@@ -230,7 +250,6 @@ export class ObjectRecord {
     this.translucencyQ.fill(0, from, to);
     this.partLive.fill(0, from, to);
     this.partHidden.fill(0, from, to);
-    this.undrawnKids.fill(0, from, to);
     this.luminous.fill(NaN, from, to);
     this.diffuse.fill(NaN, from, to);
   }
@@ -243,7 +262,7 @@ export class ObjectRecord {
     this.quat.fill(0); this.quat[3] = 1;
     this.objScale = 1; this.cellId = 0;
     this.geometry = false; this.drawn = false; this.hidden = false; this.noDegrade = false;
-    this.viewerFadeQ = 0; this.liveTranslucency = RECORD_NONE; this.drawnFrame = -1;
+    this.viewerFadeQ = 0; this.liveTranslucency = RECORD_NONE; this.translucencyOriginal = 0; this.drawnFrame = -1;
     this.heldGuid = 0; this.heldLoc = -1; this.heldPlacement = NaN; this.held.length = 0;
     this.resetParts(0, this.partCount);
     this.partCount = 0;

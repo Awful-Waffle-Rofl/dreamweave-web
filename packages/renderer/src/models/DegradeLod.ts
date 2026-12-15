@@ -1061,7 +1061,7 @@ export class DegradeLod {
           // surface array and CMaterial in retail (SetGfxObjArray @
           // 0050e2e0): the new level starts in the object's light set and
           // with the part's translucency / luminosity / diffuse.
-          inheritPartState(entry.part, holder, entry.base);
+          inheritPartState(entry.part, holder);
         }
       }
     }

@@ -18,6 +18,7 @@ import { disposeObjectTree, isSharedMaterial } from '../packages/renderer/src/mo
 import { cellObjectBaseOf, setCellLighting } from '../packages/renderer/src/models/RetailLighting.js';
 import { setPartMaterialValue } from '../packages/renderer/src/models/PartMaterialState.js';
 import { setObjectTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.js';
+import { recordFromRoot } from './_harness/objectRecordFixture.js';
 import { noteDatMiss } from '@ac/dat-parser/streaming/DatMiss.js';
 import { Surface } from '@ac/dat-parser/file-types/Surface.js';
 
@@ -131,37 +132,23 @@ describe('PERF.lod-material-share - degrade level meshes draw the shared overrid
     expect(matOf(holderMeshes(b, 0, 1)[0])).not.toBe(matOf(holderMeshes(a, 0, 1)[0]));
   });
 
-  it('a translucency fade on one object copies its level materials and never touches its twin', () => {
+  it('a translucency fade or a script value on one object writes no level material: the state is the object record\'s (C1b-3f-3)', () => {
     const { build, view } = world();
-    const a = build(palette(5), 0);
-    const b = build(palette(5), 10);
-    view(100);
-    const shared = matOf(holderMeshes(a, 0, 1)[0]);
-    expect(matOf(holderMeshes(b, 0, 1)[0])).toBe(shared);
-    setObjectTranslucency(a, 0.6);
-    const faded = matOf(holderMeshes(a, 0, 1)[0]);
-    expect(faded).not.toBe(shared);
-    expect(faded.opacity).toBeCloseTo(0.4, 6);
-    expect(shared.opacity).toBe(1);
-    expect(matOf(holderMeshes(b, 0, 1)[0])).toBe(shared);
-    expect(matOf(holderMeshes(b, 0, 1)[0]).opacity).toBe(1);
-  });
-
-  it('a level built AFTER the object faded inherits the fade on a copy, not on the shared material', () => {
-    const { build, view } = world();
-    const near = build(palette(6), 0);   // 2 m from the viewer: level 0
-    const far = build(palette(6), 10);   // 100 m: level 1 builds the shared set first
+    const near = build(palette(5), 0);   // 2 m from the viewer: level 0
+    const far = build(palette(5), 10);   // 100 m: level 1 builds the shared set first
     near.position.z = 2; far.position.z = 100;
+    const rec = recordFromRoot(near);
     view(0);
     const shared = matOf(holderMeshes(far, 0, 1)[0]);
     expect(near.getObjectByName('part_0')!.getObjectByName('lod_1')).toBeUndefined();
     setObjectTranslucency(near, 0.5);
+    setPartMaterialValue('luminous', near.getObjectByName('part_0')!, 0.8);
+    expect([rec.translucencyQ[0], rec.luminous[0]]).toEqual([500000, Math.fround(0.8)]); // the record holds both
     near.position.z = 100;           // now it degrades: lod_1 is built after the fade
     view(0);
-    const inherited = matOf(holderMeshes(near, 0, 1)[0]);
-    expect(inherited).not.toBe(shared);
-    expect(inherited.opacity).toBeCloseTo(0.5, 6);
+    expect(matOf(holderMeshes(near, 0, 1)[0])).toBe(shared); // the level draws the shared material: nothing was copied for it
     expect(shared.opacity).toBe(1);
+    expect((shared as THREE.MeshLambertMaterial).emissive.getHex()).toBe(0);
     expect(matOf(holderMeshes(far, 0, 1)[0])).toBe(shared);
   });
 
@@ -262,24 +249,6 @@ describe('PERF.lod-material-share - degrade level meshes draw the shared overrid
     setCellLighting(a, false, true);     // leaving the cell lands back on the shared base
     expect(matOf(holderMeshes(a, 0, 1)[0])).toBe(shared);
     expect(state(shared)).toBe(before);
-  });
-
-  it('a script luminosity set on the part before its level is built lands on a copy, not on the shared material', () => {
-    const { build, view } = world();
-    const a = build(palette(11), 0);
-    const b = build(palette(11), 10);
-    a.position.z = 2; b.position.z = 100;
-    view(0);
-    const shared = matOf(holderMeshes(b, 0, 1)[0]) as THREE.MeshLambertMaterial;
-    const before = shared.emissive.getHex();
-    setPartMaterialValue('luminous', a.getObjectByName('part_0')!, 0.8);
-    a.position.z = 100;
-    view(0);
-    const own = matOf(holderMeshes(a, 0, 1)[0]) as THREE.MeshLambertMaterial;
-    expect(own).not.toBe(shared);
-    expect(own.emissive.getHex()).not.toBe(before);
-    expect(shared.emissive.getHex()).toBe(before);
-    expect(matOf(holderMeshes(b, 0, 1)[0])).toBe(shared);
   });
 
   it('an object with no override materials builds its levels as before (no signature, no scope)', () => {

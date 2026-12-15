@@ -350,9 +350,9 @@ export class MaterialFactory {
     splitVariant = false,
   ): THREE.Material {
     // When overrides are present the Material INSTANCE must stay unique:
-    // applyTranslucency (ServerObjectManager.ts) mutates materials in place
-    // per object, so sharing instances across characters would bleed ghost
-    // translucency between them. ASSESS: the expensive part — the composite
+    // a part's own material write (a texture scroll, the cell pass) mutates
+    // materials in place per object, so sharing instances across characters
+    // would bleed it between them. ASSESS: the expensive part — the composite
     // palette texture decode + GPU upload — is now content-hash cached in
     // TextureManager.getTextureWithPalette, so this fresh Material object is
     // just a cheap JS wrapper around a cached texture.

@@ -19,10 +19,11 @@ import {
   isSharedMaterial, disposeObjectTree, ownMeshMaterials, releaseOwnedCopies, disposeOwnedMaterials,
 } from '../packages/renderer/src/models/MaterialOwnership.js';
 import { cellObjectVariantOf } from '../packages/renderer/src/models/RetailLighting.js';
-import { applyTranslucency, ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
+import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
+import { recordFromRoot } from './_harness/objectRecordFixture.js';
 
 const SURFACE = 0x08000123;
 
@@ -141,22 +142,12 @@ describe('clone-on-first-mutate', () => {
     expect(spy.count).toBe(1);
   });
 
-  it('applyTranslucency on one object never fades the other object sharing the surface', () => {
-    const mf = factory();
-    const shared = mf.getMaterial(SURFACE);
-    const a = meshWith(shared);
-    const b = meshWith(shared);
-    applyTranslucency(a, 0.75);
-    expect((a.material as THREE.Material).opacity).toBeCloseTo(0.25, 6);
-    expect(shared.opacity).toBe(1);
-    expect(shared.transparent).toBe(false);
-    expect(b.material).toBe(shared);
-  });
-
-  it('PhysicsScriptPlayer luminous / diffuse / transparent tweens write the anchor\'s own copy', () => {
+  it('PhysicsScriptPlayer luminous / diffuse / transparent tweens write the anchor\'s record slots and never a material (C1b-3f-3)', () => {
     const mf = factory();
     const shared = mf.getMaterial(SURFACE) as THREE.MeshLambertMaterial;
-    const anchor = new THREE.Group().add(meshWith(shared));
+    const part = new THREE.Group(); part.name = 'part_0'; part.add(meshWith(shared));
+    const anchor = new THREE.Group().add(part);
+    const rec = recordFromRoot(anchor);
     const other = meshWith(shared);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const player = new PhysicsScriptPlayer({ getListenerPos: () => ({ x: 0, y: 0, z: 0 }) } as any);
@@ -164,14 +155,12 @@ describe('clone-on-first-mutate', () => {
     player.executeHook({ hookType: AnimationHookType.Luminous, direction: 0, start: 0, end: 0.8, time: 0 } as never, scriptAnchor(anchor));
     player.executeHook({ hookType: AnimationHookType.Diffuse, direction: 0, start: 0, end: 0.3, time: 0 } as never, scriptAnchor(anchor));
     player.executeHook({ hookType: AnimationHookType.Transparent, direction: 0, start: 0, end: 0.5, time: 0 } as never, scriptAnchor(anchor));
-    const own = (anchor.children[0] as THREE.Mesh).material as THREE.MeshLambertMaterial;
-    expect(own).not.toBe(shared);
-    expect(own.opacity).toBe(0.5);
-    expect(own.color.r).toBeCloseTo(0.3, 6);
-    expect(shared.opacity).toBe(1);
-    expect(shared.color.r).toBe(1);
-    expect(own.emissive.r).toBeCloseTo(0.8, 6);
-    expect(shared.emissive.r).toBe(0);
+    expect(rec.luminous[0]).toBeCloseTo(0.8, 6);
+    expect(rec.diffuse[0]).toBeCloseTo(0.3, 6);
+    expect(rec.translucencyQ[0]).toBe(500000);
+    const own = (part.children[0] as THREE.Mesh).material as THREE.MeshLambertMaterial;
+    expect(own).toBe(shared); // nothing copied the material for the write
+    expect([shared.opacity, shared.color.r, shared.emissive.r]).toEqual([1, 1, 0]);
     expect(other.material).toBe(shared);
   });
 });

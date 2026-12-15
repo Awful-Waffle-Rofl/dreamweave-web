@@ -6,12 +6,9 @@
  *   - what the draw-list fill RECEIVES for a faded part: which list each batch row goes to and with which pipeline, in the landscape walk and in the
  *     env-cell walk, and that a part at translucency 1 draws nothing and does not count as drawn;
  *   - what the shader receives: the part row's texel 3 (z = translucency, w = luminosity) after the API calls, before and after the first pose;
- *   - agreement with the three.js client's own part fade (ObjectTranslucency.setPartTranslucency) for the same inputs: visible or not, material opacity,
- *     depth write, alpha test and blend factors, per authored surface kind.
  * Pixels are tools/acgl2-gl-smoke.ts (the `part fade` scenarios); the allocation probe is tests/verify-acgl2-part-fade-alloc.ts.
  */
 import { describe, expect, it } from 'vitest';
-import * as THREE from 'three';
 import { classifySurface, SURFACE_ALPHA, SURFACE_CLIP, SURFACE_IMMEDIATE } from '../packages/world-geom/src/index.js';
 import {
   PART_FADED, PART_UNDRAWN, PIPE_CELL, PIPE_CELL_ALPHA, PIPE_CELL_CLIP, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, REC_INTS,
@@ -20,7 +17,6 @@ import {
 import { GLSL_PART_ALPHA, GLSL_PART_EMISSIVE } from '../packages/acgl2/src/shaders/common.js';
 import { meshFragment, meshVertex } from '../packages/acgl2/src/shaders/mesh.js';
 import { cellFragment } from '../packages/acgl2/src/shaders/cell.js';
-import { setPartTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.js';
 import { addChain, addMesh, blockId, frame, makeRec, rig, matrix, type Rig } from './_harness/acgl2WorldRig.ts';
 import { glslFunction } from './_harness/glslEval.ts';
 
@@ -267,49 +263,5 @@ describe('part fade: what the shader receives (part row texel 3)', () => {
     so.setPose(h, matrix(50, 0, 50));
     const sh = r.a.parts!.tex.shadow;
     expect([sh[14], sh[15]]).toEqual([0.5, 0.5]);
-  });
-});
-
-describe('part fade: agreement with the three.js client (ObjectTranslucency.setPartTranslucency)', () => {
-  /** An authored surface kind: the three material and the acgl2 batch pipeline it corresponds to. */
-  const KINDS: Array<{ name: string; make: () => THREE.MeshLambertMaterial; pipeline: number; blending: THREE.Blending }> = [
-    { name: 'opaque', make: () => new THREE.MeshLambertMaterial(), pipeline: PIPE_MESH_OPAQUE, blending: THREE.NormalBlending },
-    { name: 'clip (alpha test)', make: () => new THREE.MeshLambertMaterial({ alphaTest: 0.5 }), pipeline: PIPE_MESH_CLIP, blending: THREE.NormalBlending },
-    { name: 'alpha blend', make: () => new THREE.MeshLambertMaterial({ transparent: true, opacity: 0.6 }), pipeline: PIPE_MESH_ALPHA, blending: THREE.NormalBlending },
-    { name: 'additive', make: () => new THREE.MeshLambertMaterial({ transparent: true, blending: THREE.AdditiveBlending }), pipeline: PIPE_MESH_ALPHA_ADD, blending: THREE.AdditiveBlending },
-  ];
-
-  it.each([0.25, 0.5, 0.9])('t = %f: depth write off, alpha test off, the same blend factors, opacity = authored x (1 - t)', (t) => {
-    for (const k of KINDS) {
-      const part = new THREE.Group(); part.name = 'part_0';
-      const mat = k.make();
-      const authoredOpacity = mat.opacity;
-      part.add(new THREE.Mesh(new THREE.BufferGeometry(), mat));
-      const root = new THREE.Group(); root.add(part);
-      setPartTranslucency(part, t);
-      const m = (part.children[0] as THREE.Mesh).material as THREE.MeshLambertMaterial;
-      // three: the faded part's material
-      expect(m.depthWrite, k.name).toBe(false);
-      expect(m.alphaTest, k.name).toBe(0);
-      expect(m.transparent, k.name).toBe(true);
-      expect(m.blending, k.name).toBe(k.blending);
-      expect(m.opacity, k.name).toBeCloseTo(authoredOpacity * partAlphaOf(t), 6);
-      // acgl2: the pipeline the faded row draws with is the alpha pipeline of the same blend (its table entry has no depth write, no test, that blend)
-      const p = fadedPipeline(k.pipeline);
-      expect(p, k.name).toBe(k.blending === THREE.AdditiveBlending ? PIPE_MESH_ALPHA_ADD : PIPE_MESH_ALPHA);
-    }
-  });
-
-  it('t = 1: three does not draw the part; acgl2 flags it undrawn. t = 0: three restores the authored material; acgl2 has no flag', () => {
-    const part = new THREE.Group(); part.name = 'part_0';
-    const mesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshLambertMaterial());
-    part.add(mesh);
-    new THREE.Group().add(part);
-    setPartTranslucency(part, 1);
-    expect(mesh.visible).toBe(false);
-    expect(fadeBitsOf(1)).toBe(PART_UNDRAWN);
-    setPartTranslucency(part, 0);
-    expect(mesh.visible).toBe(true);
-    expect(fadeBitsOf(0)).toBe(0);
   });
 });
