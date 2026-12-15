@@ -1757,6 +1757,30 @@ describe('the local player (A4.7b)', () => {
   }
   const tWrites = (r: Rig, h: number): number[] => r.layer.matCalls.filter((c) => c[0] === 't' && c[1] === h).map((c) => c[3]);
 
+  it('C1b-3e-3 / #680: the local player at a FULL viewer fade (first person) stays filed and posed, and the lit torch in its hand keeps its copy in acgl2 (its lights stay in the pool); it is not unfiled the way a hidden object is', () => {
+    const LIT = PhysicsState.LightingOn;
+    const item = plain(0x80000011, 0x02000011, ItemType.MeleeWeapon, 0) as Fed & { physicsState: number; setupHasLights: boolean };
+    (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = GUID;
+    item.physicsState = LIT; item.setupHasLights = true;
+    const { r, w } = selfRig({ objs: [item] });
+    addCopy(w, item.guid);
+    r.run(3);
+    const h = r.feed.handleOf(GUID);
+    expect(r.layer.attached.size).toBe(1); // the control: the lit torch is attached to the self before the fade
+    expect(r.feed.isDrawn(GUID)).toBe(true);
+    applyViewerFade(w.record, 1); // first person: viewerFadeQ = 1e6
+    r.run(3);
+    expect(w.record.viewerFadeQ).toBe(1000000);
+    expect(r.feed.isDrawn(GUID)).toBe(true); // filed: faded to translucency 1, not unfiled
+    expect(r.layer.posed.has(h)).toBe(true); // and still posed (its torch carrier follows the hand)
+    expect(r.layer.hideCalls.filter((x) => x[0] === h)).toEqual([]); // never taken out of the world, with or without its lights
+    expect(r.layer.attached.size).toBe(1); // the torch's copy (and so its lights) is still there
+    expect(r.layer.removes).toEqual([]);
+    applyViewerFade(w.record, 0);
+    r.run(2);
+    expect(r.layer.attached.size).toBe(1);
+  });
+
   it('is created once, posed every frame from the frames the source gives THAT frame (never kept), at the model\'s place, and is no object of the world walk', () => {
     const { r, w } = selfRig();
     const f1 = FR(0.5), f2 = FR(0.75);
