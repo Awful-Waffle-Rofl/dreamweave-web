@@ -279,9 +279,8 @@ export class SkyObjectsFrame {
       const visible = this.drawable[i] === 1 && (fl.isBaseSky || translucency < 1);
       if (skyObjectHasArc(skyObj)) {
         // The window (show / hide) is the timeline's, at the era's cadence; the angle is the live phase's, every frame, and an object past its window holds its last angle (retail).
-        // one evaluation when the timeline is live (every era but 1999's between ticks): a double returned from a call V8 does not inline is a heap number
         const angle = skyObjectArcAngle(skyObj, t);
-        if (Number.isNaN(tt === t ? angle : skyObjectArcAngle(skyObj, tt))) { this.visible[i] = 0; if (!Number.isNaN(angle)) { this.rotY[i] = 0; this.rotZ[i] = angle * Math.PI / 180; } continue; }
+        if (Number.isNaN(skyObjectArcAngle(skyObj, tt))) { this.visible[i] = 0; if (!Number.isNaN(angle)) { this.rotY[i] = 0; this.rotZ[i] = angle * Math.PI / 180; } continue; }
         this.visible[i] = visible ? 1 : 0;
         if (!Number.isNaN(angle)) { this.rotY[i] = 0; this.rotZ[i] = angle * Math.PI / 180; }
         continue;
