@@ -20,10 +20,10 @@ async function main(): Promise<void> {
   await adminCommand(page, '@teleloc 0xA9B40019 [84.3 5.0 94] 0.9969 0 0 -0.0785');
   await page.waitForTimeout(20000);
   const cam = (): Promise<Record<string, number | boolean>> => page.evaluate(`(() => {
-    const cc = window.__ac.cameraController, cam = window.__ac.sceneManager.camera, cs = window.acDebug.collisionState();
+    const cc = window.__ac.cameraController, cam = window.__ac.sceneManager.cameraRecord, cs = window.acDebug.collisionState();
     const r = (v) => +(+v).toFixed(2);
     return { boom: r(cc.cameraDistance), pitchDeg: r(cc.viewPitch * 180 / Math.PI), orbitDeg: r(cc.cameraYawOffset * 180 / Math.PI), lookPitchDeg: r(cc.pitch * 180 / Math.PI),
-      inHead: !!cc.inHead, camUp: r(cam.position.y - cs.feetY), camBack: r(Math.hypot(cam.position.x - cs.x, cam.position.z - cs.z)) };
+      inHead: !!cc.inHead, camUp: r(cam.pos[1] - cs.feetY), camBack: r(Math.hypot(cam.pos[0] - cs.x, cam.pos[2] - cs.z)) };
   })()`) as Promise<Record<string, number | boolean>>;
   const out: Record<string, unknown> = {};
   await page.mouse.click(800, 350);

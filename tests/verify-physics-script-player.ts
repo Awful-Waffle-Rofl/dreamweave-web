@@ -678,7 +678,7 @@ describe('PhysicsScriptPlayer — DestroyParticle / StopParticle address the emi
   it('StopParticle stops only the emitter holding that id (StopParticleEmitter @ 0051b7b0)', () => {
     const { deps, systems } = depsWithSystems();
     const player = new PhysicsScriptPlayer(deps);
-    const anchor = new Object3D();
+    const anchor = new TestNode();
     player.executeHook(create(19) as never, recAnchor(anchor));
     player.executeHook(create(20) as never, recAnchor(anchor));
     player.executeHook({ hookType: AnimationHookType.StopParticle, direction: 0, emitterId: 19 } as never, recAnchor(anchor));
@@ -691,7 +691,7 @@ describe('PhysicsScriptPlayer — DestroyParticle / StopParticle address the emi
   it('DestroyParticle removes the emitter and its particles at once (DestroyParticleEmitter @ 0051b770)', () => {
     const { deps, systems, removeParticleSystem } = depsWithSystems();
     const player = new PhysicsScriptPlayer(deps);
-    const anchor = new Object3D();
+    const anchor = new TestNode();
     player.executeHook(create(7) as never, recAnchor(anchor));
     player.executeHook({ hookType: AnimationHookType.DestroyParticle, direction: 0, emitterId: 7 } as never, recAnchor(anchor));
     expect(removeParticleSystem).toHaveBeenCalledWith(systems[0]);
@@ -701,7 +701,7 @@ describe('PhysicsScriptPlayer — DestroyParticle / StopParticle address the emi
   it('a CreateParticle reusing a live id replaces that emitter (CreateParticleEmitter @ 0051b6c0)', () => {
     const { deps, systems, removeParticleSystem } = depsWithSystems();
     const player = new PhysicsScriptPlayer(deps);
-    const anchor = new Object3D();
+    const anchor = new TestNode();
     player.executeHook(create(1) as never, recAnchor(anchor));
     player.executeHook(create(1) as never, recAnchor(anchor));
     expect(removeParticleSystem).toHaveBeenCalledWith(systems[0]);
@@ -712,7 +712,7 @@ describe('PhysicsScriptPlayer — DestroyParticle / StopParticle address the emi
     const { deps } = depsWithSystems();
     deps.loadEmitterInfo.mockImplementation((id: number) => ({ id, hwGfxObjId: 0, gfxObjId: 0x01000001, lifespan: 1, lifespanRand: 0 }) as never);
     const player = new PhysicsScriptPlayer(deps);
-    player.executeHook(create(3) as never, recAnchor(new Object3D()));
+    player.executeHook(create(3) as never, recAnchor(new TestNode()));
     expect(deps.spawnParticleEffect).not.toHaveBeenCalled();
   });
 });

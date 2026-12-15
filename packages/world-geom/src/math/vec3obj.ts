@@ -58,6 +58,10 @@ export class Vec3 {
     this.z = (e[2] * x + e[6] * y + e[10] * z + e[14]) * w;
     return this;
   }
+  /** three's `project(camera)` for a world camera RECORD (`view` and `projection`, column-major; the projection carries the CORE.18 mirror): the point in NDC. */
+  project(cam: { readonly view: ArrayLike<number>; readonly projection: ArrayLike<number> }): this {
+    return this.applyMatrix4({ elements: cam.view }).applyMatrix4({ elements: cam.projection });
+  }
   setFromMatrixPosition(m: { readonly elements: ArrayLike<number> }): this { const e = m.elements; this.x = e[12]; this.y = e[13]; this.z = e[14]; return this; }
   /** three's applyAxisAngle (a unit axis). */
   applyAxisAngle(axis: { readonly x: number; readonly y: number; readonly z: number }, angle: number): this {
