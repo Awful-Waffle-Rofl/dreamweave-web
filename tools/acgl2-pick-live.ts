@@ -116,8 +116,8 @@ async function main(): Promise<number> {
       console.log(`PICK_LOS ${losOk ? 'PASS' : 'FAIL'}: ${los ? `own body at ${los.distance.toFixed(2)} m, chest at ${los.toChest.toFixed(2)} m, id ${los.id}` : 'no own-body find (model not drawn, or the ray missed it)'}`);
       // Use: double-click a door / portal when one is on screen (target selection happens before the use is sent).
       const doorish = objs.filter((c) => DOORISH.test(c.name));
-      let useOk = true, useTried = 0;
-      for (const c of doorish.slice(0, 3)) {
+      let useOk = false, useTried = 0;
+      for (const c of doorish.slice(0, 8)) {
         const at = await page.evaluate(`window.acDebug.screenPosOf(${c.guid})`) as { x: number; y: number } | null;
         if (!at) continue;
         await raw.mouse.move(at.x, at.y);
@@ -126,10 +126,10 @@ async function main(): Promise<number> {
         await page.waitForTimeout(800);
         const sel = (await page.evaluate('window.acDebug.getTarget()')) as number | null;
         useTried++;
-        console.log(`PICK_USE click ${useTried}: intended ${hex(c.guid)} "${c.name}" -> selected ${hex(sel)} ${sel === c.guid ? 'MATCH' : 'other'}`);
+        console.log(`PICK_USE click ${useTried}: intended ${hex(c.guid)} "${c.name}" at (${Math.round(at.x)},${Math.round(at.y)}) -> selected ${hex(sel)} ${sel === c.guid ? 'MATCH' : 'other'}`);
         if (sel === c.guid) { useOk = true; break; }
-        useOk = false;
       }
+      if (useTried === 0) useOk = true; // nothing to try: the line below says SKIPPED
       console.log(`PICK_USE ${useTried === 0 ? 'SKIPPED: no door, portal or gate object on screen' : useOk ? 'PASS' : 'FAIL'}`);
       const npcOk = results.NPC.passed !== null, objOk = results.OBJECT.passed !== null;
       console.log(`PICK_NPC ${npcOk ? 'PASS' : 'FAIL'}: ${npcOk ? `selected ${hex(results.NPC.passed!.guid)} "${results.NPC.passed!.name}"` : 'no creature selected its own guid'} after ${results.NPC.clicks} click(s)`);
