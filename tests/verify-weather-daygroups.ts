@@ -31,8 +31,8 @@
  *  3. rebuildSkyObjects swaps the mesh set for the current group while
  *     preserving scene parent and group visibility (hidden while indoors).
  */
+import { TestGeometry, TestMaterial, TestNode } from './_harness/testNode.js';
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
 import { SkyboxRenderer, retailDayGroupIndex } from '../packages/renderer/src/effects/SkyboxRenderer.js';
 
 function timeEntry(begin: number) {
@@ -65,11 +65,11 @@ function makeSkyDesc(names: string[], skyObjects: ReturnType<typeof skyObject>[]
 }
 
 /** Minimal ModelRenderer stub: every GfxObj id resolves to one textured mesh. */
-function stubModelRenderer(matParams: ConstructorParameters<typeof THREE.MeshStandardMaterial>[0] = {}) {
+function stubModelRenderer(matParams: ConstructorParameters<typeof TestMaterial>[0] = {}) {
   return {
     createMesh: () => {
-      const g = new THREE.Group();
-      g.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial(matParams)));
+      const g = new TestNode();
+      g.add(new TestNode(new TestGeometry(), new TestMaterial(matParams)));
       return g;
     },
     // a cloud layer (a scrolling, non-weather object) is a record layer since C4-sk layer 2: the surfaces it would have drawn
@@ -78,14 +78,14 @@ function stubModelRenderer(matParams: ConstructorParameters<typeof THREE.MeshSta
 }
 
 /** The pivots initSkyObjects added (children of the sky_objects group). */
-function pivots(sky: SkyboxRenderer): THREE.Group[] {
-  return (sky.skyObjectsGroup?.children ?? []) as THREE.Group[];
+function pivots(sky: SkyboxRenderer): TestNode[] {
+  return (sky.skyObjectsGroup?.children ?? []) as TestNode[];
 }
 
-function pivotMaterial(pivot: THREE.Group): THREE.MeshBasicMaterial {
-  let mat: THREE.MeshBasicMaterial | null = null;
+function pivotMaterial(pivot: TestNode): TestMaterial {
+  let mat: TestMaterial | null = null;
   pivot.traverse((c) => {
-    if (c instanceof THREE.Mesh && !mat) mat = c.material as THREE.MeshBasicMaterial;
+    if (c instanceof TestNode && !mat) mat = c.material as TestMaterial;
   });
   if (!mat) throw new Error('pivot has no mesh material');
   return mat;
@@ -172,7 +172,7 @@ describe('CORE.9 — rebuildSkyObjects (retail GameSky::CreateDeletePhysicsObjec
       { dayLength: 10 } as never);
     const stub = stubModelRenderer();
     sky.initSkyObjects(stub);
-    const scene = new THREE.Scene();
+    const scene = new TestNode();
     scene.add(sky.skyObjectsGroup!);
     const oldGroup = sky.skyObjectsGroup!;
 

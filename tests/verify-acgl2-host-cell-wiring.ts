@@ -3,8 +3,8 @@
  * indoor view, dungeon), the hub's snapshot reaches acgl2 BEFORE its frame begins, three's main pass skips exactly the drawables of the cells acgl2 drew, and an
  * instance without the cell feed keeps three drawing the non-outdoor frames as before.
  */
+import { TestCamera, TestLight, TestNode } from './_harness/testNode.js';
 import { cameraRecordOf, recordOfCamera } from './_harness/cameraRecordOf.js';
-import * as THREE from 'three';
 import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
 import { describe, expect, it } from 'vitest';
 import type { Acgl2Dats, FrameStats } from '../packages/acgl2/src/index.ts';
@@ -41,32 +41,32 @@ function fakeAcgl2(withCells: boolean, withViewer = false, refuse: Set<number> =
 
 /** A cell group the way EnvCellRenderer builds one: cell geometry mesh, an instanced furniture pool mesh, per-object stab groups (one animated), an anchor with a light. */
 function cellGroup() {
-  const g = new THREE.Group();
-  const geom = new THREE.Mesh(); geom.userData.cellGeometry = true;
-  const pool = new THREE.Mesh(); pool.name = 'envfurninst';
-  const plain = new THREE.Group(); const plainMesh = new THREE.Mesh(); const plainLight = new THREE.PointLight(); plain.add(plainMesh, plainLight);
-  const animated = new THREE.Group(); const animMesh = new THREE.Mesh(); animated.add(animMesh);
-  const anchor = new THREE.Object3D(); const anchorLight = new THREE.PointLight(); anchor.add(anchorLight);
+  const g = new TestNode();
+  const geom = new TestNode(); geom.userData.cellGeometry = true;
+  const pool = new TestNode(); pool.name = 'envfurninst';
+  const plain = new TestNode(); const plainMesh = new TestNode(); const plainLight = new TestLight(); plain.add(plainMesh, plainLight);
+  const animated = new TestNode(); const animMesh = new TestNode(); animated.add(animMesh);
+  const anchor = new TestNode(); const anchorLight = new TestLight(); anchor.add(anchorLight);
   g.add(geom, pool, plain, animated, anchor);
   return { g, geom, pool, plain, plainMesh, plainLight, animated, animMesh, anchor, anchorLight };
 }
 
 const SECOND = 0x59500102;
 function rig(withCells: boolean, outdoors: boolean, viewer: { on: boolean } | null = null, second = false) {
-  const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera();
-  const sky = new THREE.Mesh(); scene.add(sky);
-  const land = new THREE.Mesh(); scene.add(land);
+  const scene = new TestNode();
+  const camera = new TestCamera();
+  const sky = new TestNode(); scene.add(sky);
+  const land = new TestNode(); scene.add(land);
   const c = cellGroup(); scene.add(c.g);
   const c2 = cellGroup(); if (second) scene.add(c2.g);
   const refuse = new Set<number>();
   const faults = { build: false, set: false };
   const renders: string[] = [];
   const gl = noopGl();
-  const hiddenAtRender: THREE.Object3D[] = [];
+  const hiddenAtRender: TestNode[] = [];
   const renderer = {
     autoClear: true, info: { autoReset: true, reset() {} },
-    render(s: THREE.Object3D) {
+    render(s: TestNode) {
       if (s !== scene) { renders.push('empty'); return; }
       renders.push('main');
       hiddenAtRender.length = 0;

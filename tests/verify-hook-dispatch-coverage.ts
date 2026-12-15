@@ -14,8 +14,8 @@
  * and AnimationDone (CPartArray::AnimationDone — the motion system's own) and
  * NoOp draw and play nothing here.
  */
+import { TestGeometry, TestMaterial, TestNode, TestTexture } from './_harness/testNode.js';
 import { describe, it, expect, vi } from 'vitest';
-import * as THREE from 'three';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { AnimationHookType } from '@ac/dat-parser';
 import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
@@ -32,7 +32,7 @@ function rig() {
   const removed: unknown[] = [];
   const stopped: unknown[] = [];
   const spawnParticleEffect = vi.fn(() => {
-    const sys = { handle: new THREE.Object3D(), isDone: false, isDisposed: false, stop: () => { stopped.push(sys); } };
+    const sys = { handle: new TestNode(), isDone: false, isDisposed: false, stop: () => { stopped.push(sys); } };
     return sys;
   });
   const nested = { id: 0x33000077, steps: [{ startTime: 0, hook: { hookType: AnimationHookType.NoOp, direction: 0 } }] };
@@ -54,11 +54,11 @@ function rig() {
   });
   // An object: a setup group with a direct part_0 that draws a textured mesh
   // and holds a wielded item (a CHILDLIST object on that part).
-  const anchor = new THREE.Group();
-  const part = new THREE.Group();
+  const anchor = new TestNode();
+  const part = new TestNode();
   part.name = 'part_0';
-  const mat = new THREE.MeshLambertMaterial({ map: new THREE.Texture() });
-  part.add(new THREE.Mesh(new THREE.BufferGeometry(), mat));
+  const mat = new TestMaterial({ map: new TestTexture() });
+  part.add(new TestNode(new TestGeometry(), mat));
   anchor.add(part);
   // C1b-3f-3: the part state a hook writes is the object's record's, so the object has one (linked here; the anchor is that record).
   const rec = recordFromRoot(anchor);

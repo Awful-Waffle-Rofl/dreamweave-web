@@ -5,7 +5,6 @@
  * server object whose build missed is rebuilt (ServerObjectManager.partsArrived).
  */
 import { describe, expect, it } from 'vitest';
-import * as THREE from 'three';
 import { DatDatabase, type DatResidentSource } from '../packages/dat-parser/src/DatDatabase.js';
 import { datMissEpoch, noDatMissSince, noteDatMiss } from '../packages/dat-parser/src/streaming/DatMiss.js';
 import { MaterialFactory } from '../packages/renderer/src/models/MaterialFactory.js';

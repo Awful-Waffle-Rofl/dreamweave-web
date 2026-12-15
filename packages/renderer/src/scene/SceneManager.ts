@@ -1,4 +1,3 @@
-import * as THREE from 'three';
 import { WorldCanvas } from './WorldCanvas.js';
 import { CameraRecord } from '@ac/world-geom/records/camera.js';
 import { worldCameraLens } from '@ac/world-geom/cameraMatrices.js';
@@ -31,12 +30,10 @@ export interface SceneManagerConfig {
  * The scene and the camera record are always available (they work without WebGL). The world canvas (`renderer`, a three-free WorldCanvas that owns the WebGL2 context acgl2
  * draws on) is created only when a canvas is provided (browser context).
  *
- * C13c: the scene holds NOTHING of the world any more (no object, static, dungeon or player node; no per-frame matrix walk). What is left in it is the sky stack's, until the sky's owner
- * (C4-sk, #689) removes it: the sky objects group (`skybox.skyObjectsGroup`, the carriers the script player's sky emitters ride) and the `background` colour the clear reads. Nothing
- * draws from it; `worldDrawHook` hands it to acgl2's host for that colour.
+ * C14z: there is no scene graph at all (C13c emptied it of the world, C14z of the sky stack): nothing is drawn from a node. What the world draw needs of the manager is the camera
+ * record, the world canvas and `backdrop`, the clear colour the sky's tick writes (`worldDrawHook` hands it to acgl2's host).
  */
 export class SceneManager {
-  readonly scene: THREE.Scene;
   /**
    * The world camera (C13a): pose, lens and every matrix, three-free. Written here (`publishCameraPose`, `applyGameFov`); every reader reads it
    * (see records/camera.ts for the list). There is no three camera: the mouse pick unprojects through this record (dreamweave/acgl2/pick.ts `aimPickCaster`).
@@ -45,6 +42,11 @@ export class SceneManager {
   /** The world canvas and its GL context (three-free, scene/WorldCanvas.ts); null until `initRenderer`. */
   renderer: WorldCanvas | null = null;
   readonly clearColor: number;
+  /**
+   * The clear colour while the fog is off (raw display-encoded components, 0..1): linked to the sky's `backdrop` (main.ts), which its tick rewrites from the DAT every frame; the
+   * constructor's `clearColor` until then. Null: black.
+   */
+  backdrop: { readonly r: number; readonly g: number; readonly b: number } | null;
 
   private aspect: number = 1;
   /**
@@ -106,7 +108,6 @@ export class SceneManager {
     // camera-centred sky set into this frustum instead).
     const far = config?.far ?? RETAIL_ZFAR;
 
-    this.scene = new THREE.Scene();
     this.gameFovDeg = fov;
     this.baseNear = near;
     // CORE.18 — the world is built with AC (x,y,z) → three (x,z,y), a
@@ -120,7 +121,7 @@ export class SceneManager {
 
     // Background handled by SkyboxRenderer's sky sphere.
     // Set clear color as fallback (visible if sky sphere doesn't cover viewport).
-    this.scene.background = new THREE.Color(this.clearColor);
+    this.backdrop = { r: ((this.clearColor >> 16) & 255) / 255, g: ((this.clearColor >> 8) & 255) / 255, b: (this.clearColor & 255) / 255 };
 
     // Fog for distance fade: the initial values of the fog record (SkyboxRenderer ticks them from the sky keyframes).
     this.fogRec = config?.fogRecord ?? sharedFog;
@@ -335,13 +336,12 @@ export class SceneManager {
   frameHook: ((world: WorldCanvas, draw: () => void) => void) | null = null;
   /**
    * DreamWeave acgl2 (dreamweave/acgl2/install.ts): draws the world frame; installed at boot, so it is null only before the install runs or after it is disposed (then
-   * nothing is drawn). A frame acgl2 cannot draw is a clear. The scene is what the hook reads its background colour from.
+   * nothing is drawn). A frame acgl2 cannot draw is a clear. The backdrop is the clear colour the hook reads.
    */
-  worldDrawHook: ((world: WorldCanvas, scene: THREE.Scene) => void) | null = null;
+  worldDrawHook: ((world: WorldCanvas, backdrop: { readonly r: number; readonly g: number; readonly b: number } | null) => void) | null = null;
   private readonly drawWorld = (): void => {
     if (this.worldDrawHook && this.renderer) {
-      this.updateWorldMatrices();
-      this.worldDrawHook(this.renderer, this.scene);
+      this.worldDrawHook(this.renderer, this.backdrop);
     }
   };
 
@@ -379,27 +379,8 @@ export class SceneManager {
     if (!shown) this.framePresented = false;
   }
 
-  /**
-   * A frame with the world hidden (retail SmartBox::hidden — the portal-space
-   * tunnel covers it): no draw, but the scene's world matrices (the sky stack's nodes) stay current for code
-   * that reads them meanwhile.
-   */
+  /** A frame with the world hidden (retail SmartBox::hidden - the portal-space tunnel covers it): no draw. The camera's matrices are the record's, current since the frame's pose publish. */
   skipDraw(): void {
-    this.updateWorldMatrices();
-  }
-
-  /** The scene's world matrices (every drawn and every skipped frame: what the object feeds and the position readers read). The camera's are the record's, current since the frame's pose publish. */
-  private updateWorldMatrices(): void {
-    if (this.scene.matrixWorldAutoUpdate) this.scene.updateMatrixWorld();
-  }
-
-  /** Add an object to the scene (the sky stack's group; C4-sk removes the last of it). */
-  add(object: THREE.Object3D): void {
-    this.scene.add(object);
-  }
-
-  /** Remove an object from the scene. */
-  remove(object: THREE.Object3D): void {
-    this.scene.remove(object);
+    // nothing to keep current: no scene graph (C14z)
   }
 }

@@ -20,8 +20,8 @@
  * day-bright night sky (lum=11 at 1AM → 89% of the day sky added) — and
  * skipped the star dome entirely, so stars never rendered.
  */
+import { TestGeometry, TestMaterial, TestNode, Vec3 } from './_harness/testNode.js';
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
 import { createSkyGradientRecord, type SkyGradientRecord } from '@ac/world-geom/records/skyGradient.js';
 import { SkyObjectsFrame } from '@ac/world-geom/skyFrame.js';
 import { readDome } from '../packages/renderer/src/dreamweave/gfx/sky/dome.js';
@@ -84,8 +84,8 @@ function frameAt(group: { skyObjects: unknown[]; skyTime: unknown[] }, t: number
 function stubModelRenderer() {
   return {
     createMesh: () => {
-      const g = new THREE.Group();
-      g.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial()));
+      const g = new TestNode();
+      g.add(new TestNode(new TestGeometry(), new TestMaterial()));
       return g;
     },
     // the base sky box and the star dome are record layers (C4-sk layer 3), not meshes: the surfaces they would draw
@@ -167,7 +167,7 @@ describe('C4-gd — the gradient record SkyboxRenderer writes (what acgl2 draws 
   it('centres the sphere exactly on the camera (unlike the sky set, which is offset); the no-DAT fallback sky carries its two colours, and they follow the clock', () => {
     const day = createSkyGradientRecord();
     const sky = makeSunnySky(day);
-    const cam = new THREE.Vector3(1000, 50, 2000);
+    const cam = new Vec3(1000, 50, 2000);
     sky.updateSkyObjectPositions(cam);
     expect([day.x, day.y, day.z]).toEqual([1000, 50, 2000]);
     // the no-DAT fallback sky writes the record too, and its colours follow the clock (noon against midnight)
@@ -197,7 +197,7 @@ describe('CORE.9.d — eye-plane epsilon offset (SwiftShader w=0 degeneracy)', (
     // clip w=0 for 45°-multiple yaws; SwiftShader then rasterizes the face
     // as a uniform clamp-corner slab. The offset keeps w off exact zero.
     const sky = makeSunnySky();
-    const cam = new THREE.Vector3(1000, 50, 2000);
+    const cam = new Vec3(1000, 50, 2000);
     sky.updateSkyObjectPositions(cam);
     const p = sky.skyObjectsGroup!.position;
     expect(p.x).not.toBe(cam.x);

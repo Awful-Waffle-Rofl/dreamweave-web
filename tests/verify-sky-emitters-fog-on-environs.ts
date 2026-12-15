@@ -13,9 +13,9 @@
  * Drives the real PhysicsScriptPlayer + SpellEffects + ParticleSystem and
  * SkyboxRenderer.
  */
+import { TestNode } from './_harness/testNode.js';
 import { describe, it, expect, vi } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
-import * as THREE from 'three';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { SpellEffects } from '../packages/renderer/src/effects/SpellEffects.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
@@ -46,7 +46,7 @@ const script = (emitterInfoId: number): PhysicsScript => ({
 }) as never;
 
 function setup() {
-  const scene = new THREE.Scene();
+  const scene = new TestNode();
   const effects = new SpellEffects();
   const player = new PhysicsScriptPlayer({
     spellEffects: effects,
@@ -54,10 +54,10 @@ function setup() {
     loadEmitterInfo: (id: number) => emitterInfo(id) as never,
     getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
   } as never);
-  const sky = new THREE.Group();
+  const sky = new TestNode();
   sky.userData.skyTracked = true;
   scene.add(sky);
-  const ground = new THREE.Group();
+  const ground = new TestNode();
   scene.add(ground);
   return { scene, effects, player, sky, ground };
 }

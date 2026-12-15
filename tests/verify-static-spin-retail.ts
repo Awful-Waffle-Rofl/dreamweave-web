@@ -7,15 +7,15 @@
  * (`StaticAnimations`, tests/verify-acgl2-static-anim.ts and -dat.ts, whose spin cases are pinned against the decompiled arithmetic); the script player's old per-static
  * spin branch (keyed on a `userData` tag only the deleted three-mesh driver wrote) is gone, and the StaticAnimationDriver no longer forwards SetOmega.
  */
+import { Quat, TestNode } from './_harness/testNode.js';
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
 import { AnimationHookType, type AnimationHook } from '@ac/dat-parser/file-types/AnimationHook.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
 
 type V3 = { x: number; y: number; z: number };
-const angleOf = (q: THREE.Quaternion): number => 2 * Math.acos(Math.min(1, Math.abs(q.w)));
-const same = (a: THREE.Quaternion, b: THREE.Quaternion): void => {
+const angleOf = (q: Quat): number => 2 * Math.acos(Math.min(1, Math.abs(q.w)));
+const same = (a: Quat, b: Quat): void => {
   expect(Math.abs(a.x - b.x) + Math.abs(a.y - b.y) + Math.abs(a.z - b.z) + Math.abs(a.w - b.w)).toBeLessThan(1e-9);
 };
 const setOmega = (axis: V3): AnimationHook => ({ hookType: AnimationHookType.SetOmega, direction: 0, axis }) as unknown as AnimationHook;
@@ -23,7 +23,7 @@ const player = (): PhysicsScriptPlayer => new PhysicsScriptPlayer({ getListenerP
 
 describe('SetOmega on a mover (the script player)', () => {
   it('a MOVER keeps omega * dt every update with the old axis map (UpdatePhysicsInternal @ 00510700 is not changed here)', () => {
-    const p = player(), m = new THREE.Group();
+    const p = player(), m = new TestNode();
     const o = { x: 0, y: 0, z: 0.5 };
     p.executeHook(setOmega(o), scriptAnchor(m));
     p.update(0.001); // no quantum gate for a mover

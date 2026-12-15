@@ -23,8 +23,8 @@
  * sanitizer). Retail: ~CPhysicsObj takes the object's script manager, hook list and particle
  * manager with it (CPhysicsObj::unparent_children for the held children).
  */
+import { TestGeometry, TestMaterial, TestNode, Vec3 } from './_harness/testNode.js';
 import { describe, it, expect, vi } from 'vitest';
-import * as THREE from 'three';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { ParticleSystem } from '../packages/renderer/src/effects/ParticleSystem.js';
 import { fallbackParticleGfx } from '../packages/renderer/src/effects/ParticleGfx.js';
@@ -80,7 +80,7 @@ const GLOW: PhysicsScript = {
 } as never;
 
 function rig() {
-  const scene = new THREE.Scene();
+  const scene = new TestNode();
   const effects = new SpellEffects();
   const player = new PhysicsScriptPlayer({
     spellEffects: effects,
@@ -94,21 +94,21 @@ function rig() {
 }
 
 /** A drawn object: a group with `n` parts, each holding one mesh with its own geometry. */
-function model(name: string, n = 3): { root: THREE.Group; geometries: THREE.BufferGeometry[] } {
-  const root = new THREE.Group();
+function model(name: string, n = 3): { root: TestNode; geometries: TestGeometry[] } {
+  const root = new TestNode();
   root.name = name;
-  const geometries: THREE.BufferGeometry[] = [];
+  const geometries: TestGeometry[] = [];
   for (let i = 0; i < n; i++) {
-    const part = new THREE.Group();
+    const part = new TestNode();
     part.name = `part_${i}`;
-    const geo = new THREE.BufferGeometry();
+    const geo = new TestGeometry();
     geometries.push(geo);
-    part.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial()));
+    part.add(new TestNode(geo, new TestMaterial()));
     root.add(part);
   }
   return { root, geometries };
 }
-function disposedCount(geos: THREE.BufferGeometry[]): () => number {
+function disposedCount(geos: TestGeometry[]): () => number {
   let n = 0;
   for (const g of geos) g.addEventListener('dispose', () => { n++; });
   return () => n;
@@ -326,12 +326,12 @@ describe('FX.relog-leak 3 - an animated-only DAT static is stopped when its bloc
 });
 
 describe('FX.relog-leak 4 — a persistent emitter whose parent left the scene far from the viewer finishes', () => {
-  const far = { viewer: new THREE.Vector3(1000, 0, 0) };
-  const near = { viewer: new THREE.Vector3(1, 0, 0) };
+  const far = { viewer: new Vec3(1000, 0, 0) };
+  const near = { viewer: new Vec3(1, 0, 0) };
 
   function worldEmitter() {
-    const scene = new THREE.Scene();
-    const parent = new THREE.Object3D();
+    const scene = new TestNode();
+    const parent = new TestNode();
     scene.add(parent);
     const sys = new ParticleSystem(emitterInfo({ initialParticles: 3, lifespan: 1, birthrate: 0.01 }), 0xffffff,
       sprite(), makeEmitterFrameSource(parent, { x: 0, y: 0, z: 0 }));
@@ -351,9 +351,9 @@ describe('FX.relog-leak 4 — a persistent emitter whose parent left the scene f
   });
 
   it('SpellEffects drops it, so the frame loop stops updating it', () => {
-    const scene = new THREE.Scene();
+    const scene = new TestNode();
     const effects = new SpellEffects();
-    const parent = new THREE.Object3D();
+    const parent = new TestNode();
     scene.add(parent);
     effects.setParticleView(near);
     effects.spawnParticleEffect(emitterInfo({ initialParticles: 3, lifespan: 1, birthrate: 0.01 }), { x: 0, y: 0, z: 0 },
@@ -409,7 +409,7 @@ describe('FX.relog-leak telemetry — first_minute carries the fx counts', () =>
 
   it('a real PhysicsScriptPlayer reports its live counts', () => {
     const { scene, player: psp } = rig();
-    const obj = new THREE.Object3D();
+    const obj = new TestNode();
     scene.add(obj);
     psp.play(GLOW, scriptAnchor(obj));
     expect(psp.fxState()).toEqual({ emitters: 1, scripts: 1, detached: 0 });

@@ -6,7 +6,6 @@
  * then runs the game with HUD, terrain, models, and game logic.
  */
 import { outdoorGroundY, floorSearchFromY, dungeonBodyGroundY, outdoorBodyGround, floorObjectRegistrar, objectLandingZ, unwalkableTerrainNormal, standsOnTerrain, type OutdoorGroundSources, type OutdoorBodyGroundServices, type ObjectSurfaceSources } from './world/outdoorGround.js';
-import * as THREE from 'three';
 import { installCpuBacked2dCanvases } from './ui/CanvasBacking.js';
 import { installContextHealth, uiCanvasHealth } from './ui/ContextHealth.js';
 import { ContextLostNotice } from './ui/ContextLostNotice.js';
@@ -85,7 +84,6 @@ import { NameFilterTable } from '@ac/dat-parser/file-types/NameFilterTable.js';
 import { TabooTable } from '@ac/dat-parser/file-types/TabooTable.js';
 import { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
 import { PhysicsScriptPlayer } from './effects/PhysicsScriptPlayer.js';
-import { scriptAnchor, scriptAnchorNode } from './effects/ScriptAnchors.js';
 import { TeleportAnimState } from './effects/PortalSpaceModel.js';
 import { pickRetailTableSound, retailCompassHeading, resolveAnchorSoundTable, resolveServerSound, SOUND_TABLE_KEY, type ServerSoundOutcome } from './audio/RetailSound.js';
 import { ExamineFigurePoser } from './ui/ExamineFigurePose.js';
@@ -819,8 +817,8 @@ const radarDotFeed = new RadarDotFeed<RadarServerObject>();
 // probe position (wall slide checks, camera boom sweep — each consumed
 // immediately) and the camera rig's velocity input.
 const collisionProbePos = new Vec3();
-/** The camera position handed to the three sky renderer (SkyboxRenderer.updateSkyObjectPositions takes a three Vector3); it goes with the sky renderer (C4-sk). */
-const skyViewerPos = new THREE.Vector3();
+/** The camera position handed to the sky (SkyboxRenderer.updateSkyObjectPositions). */
+const skyViewerPos = new Vec3();
 const rigVelocity = new Vec3();
 // BUG.webac11-radar-1999 — the era client's InqShowableOnRadar (end of
 // retail: RadarBehavior 2/3/4 alike; 1999: 2 and 3 only near, moving or in
@@ -2209,8 +2207,8 @@ async function main() {
       const at = heldAt && serverObjectManager!.drawnPosition(obj!, heldAt) ? heldAt
         : isPlayer ? { x: sp[0], y: sp[1], z: sp[2] }
         : objRec
-          ? new THREE.Vector3(objRec.pos[0], objRec.pos[1], objRec.pos[2])
-          : new THREE.Vector3(obj!.worldX, obj!.worldY, obj!.worldZ);
+          ? new Vec3(objRec.pos[0], objRec.pos[1], objRec.pos[2])
+          : new Vec3(obj!.worldX, obj!.worldY, obj!.worldZ);
       soundPlayer.playPositionalSound(r.waveId, { x: at.x, y: at.y, z: at.z }, soundListener(),
         'effects', r.volume).catch(() => { /* decode failure */ });
     }
@@ -2446,7 +2444,7 @@ async function main() {
   // DreamWeave fork: dev and probe builds only (dreamweave/diagBuild.ts); a deployed bundle carries no trace.
   const compileTrace = DW_DIAG_BUILD ? new CompileTrace() : null;
   // TELEM.first-minute-after-cover-programs — each program's kind, and whether its object was in the world at the cover lift.
-  const programKinds = new ProgramKindLog((visit) => sceneManager.scene.traverse(visit));
+  const programKinds = new ProgramKindLog(() => { /* the world holds no scene graph: nothing to walk (C14z) */ });
   if (diagOn && compileTrace) compileTrace.kinds = programKinds; // DreamWeave fork: each program's kind only feeds the first-minute report
   // C13b: three draws nothing on the world canvas. Programs now come from the world canvas's GL link hook: every program acgl2
   // links reaches the compile trace (and, through it, the first_minute program-kind log) with the source-hash name as its kind.
@@ -2476,11 +2474,7 @@ async function main() {
     programKinds: (coverLift) => programKinds.drain(coverLift),
     // C13b: `programsCreated` is the world canvas's own link count (acgl2's programs; three created none). No `rendererState`: its geometries have no GL-level equivalent (the report carries null).
     programsCreated: () => sceneManager.renderer?.stats.programsCreated ?? null,
-    sceneObjects: () => {
-      let n = 0;
-      sceneManager.scene.traverse(() => { n++; });
-      return n;
-    },
+    sceneObjects: () => 0, // no scene graph (C14z)
   });
 
   // ── Rebindable keyboard system (VISUAL.127) ────────────────────────────
@@ -2837,15 +2831,6 @@ async function main() {
   dungeonRenderer.staticScripts = staticScripts;
   // C3-sc / C3-cl: a streamed dungeon cell's script anchors' emitters ride records too (world/StaticAnchorRecords), linked as the cell streams in.
   dungeonRenderer.anchorRecords = staticAnchorRecords;
-  // PERF.browser-memory-crash — the resource sweep (models/ResourceSweep.ts).
-  let sweptUnloadCount = 0;
-  let lastResourceSweep = 0;
-  const sweepUnusedResources = (): Record<string, number> => {
-    const families = 0; // C3-sc: no world pool keeps families (the cell furniture pools retire theirs with their cell)
-    const out = { families };
-    console.log(`[AC] resource sweep: ${JSON.stringify(out)}`);
-    return out;
-  };
   const landblockObjects = new LandblockObjectStreamer({
     cellDb,
     animations: staticAnimations,
@@ -2931,17 +2916,11 @@ async function main() {
   // 2.25 intensity, 10 m falloff × 1.5 range, 2 m above the player origin,
   // added to the dynamic light list every frame indoors and out. Since C4-lt it is the viewer half of the
   // three-free sky lights record (`skyLights`, which the sky's light tick also writes the sun and ambient into); there are no three light objects.
-  if (sceneManager.scene.background instanceof THREE.Color) {
-    skybox.setSceneBackground(sceneManager.scene.background);
-  }
+  sceneManager.backdrop = skybox.backdrop; // the sky's tick rewrites the clear colour in place every frame
 
   // Initialize sky objects (clouds, sun, moon, stars) from DAT
   worldInit('sky objects', () => {
     skybox.initSkyObjects(modelRenderer);
-    if (skybox.skyObjectsGroup) {
-      // the Setup anchors' group (the sky emitters parent to them): the only three sky objects left, C5c
-      sceneManager.scene.add(skybox.skyObjectsGroup);
-    }
     // Re-apply time of day after sky objects are loaded so their initial
     // properties (visibility, color, arc position) are set correctly
     skybox.updateTimeOfDay(skybox.currentTimeOfDay);
@@ -7035,12 +7014,6 @@ async function main() {
       setLandscapeVisible(true);
       // CORE.17.q — leave sealed-interior mode (sky/sun back, fog colour backdrop)
       skybox.setSealedInterior(false);
-      // Re-link a fresh background Color to the skybox — it rewrites the
-      // linked Color from RegionDesc DAT data every frame, so no hardcoded
-      // sky color is needed here (skybox.setSceneBackground, main.ts init).
-      const bg = new THREE.Color();
-      sceneManager.scene.background = bg;
-      skybox.setSceneBackground(bg);
     }
     playerInDungeon = false;
     dungeonLandblockId = 0;
@@ -7271,7 +7244,6 @@ async function main() {
   };
   const vtiBlipInputs = { blipColor: 0, objectDescFlags: 0, itemType: 0, isFellow: false, isFellowshipLeader: false };
   /** VividTargetIndicator::OnDraw for this frame's selection (after the render, so matrices are current). */
-  const vtiScale = new THREE.Vector3();
   const vtiPointScratch = { x: 0, y: 0, z: 0 };
   function updateVividTargetIndicator(): void {
     const guid = gameStarted ? selectedObjectId() : 0;
@@ -10512,7 +10484,7 @@ async function main() {
         // A server object has no node (C1b-3f-5): its table is the wire stable_id (0 = none) and its Setup the fallback tag.
         const sobj = heldInfo || anchor === objectRecords.self ? undefined : serverObjectManager?.objectForRecord(anchor);
         const tableId = anchor === objectRecords.self ? ownObject.soundTable >>> 0
-          : resolveAnchorSoundTable(heldInfo ? { setupId: heldInfo.setupId } : sobj ? { [SOUND_TABLE_KEY]: sobj.soundTableId || 0, setupId: sobj.setupId } : staticAnchorSetupTag(anchor) ?? (scriptAnchorNode(anchor) as THREE.Object3D | undefined)?.userData ?? {},
+          : resolveAnchorSoundTable(heldInfo ? { setupId: heldInfo.setupId } : sobj ? { [SOUND_TABLE_KEY]: sobj.soundTableId || 0, setupId: sobj.setupId } : staticAnchorSetupTag(anchor) ?? {},
             (setupId) => setupModelRenderer.loadSetupModel(setupId)?.defaultSoundTable ?? 0);
         if (!tableId) return;
         const table = soundPlayer.loadSoundTable(tableId);
@@ -10535,9 +10507,9 @@ async function main() {
         const setup = setupModelRenderer.loadSetupModel(setupId);
         const scriptId = setup?.defaultScript ?? 0;
         const script = scriptId ? loadPhysicsScript(scriptId) : null;
-        if (script) physicsScriptPlayer.play(script, scriptAnchor(anchor));
+        if (script) physicsScriptPlayer.play(script, anchor);
       },
-      stop: (anchor) => physicsScriptPlayer.stopForNode(anchor),
+      stop: (anchor) => physicsScriptPlayer.stopForAnchor(anchor),
     });
     // BUG.remote-moveto-stands-still — a chasing creature's MoveToObject target is us.
     serverObjectManager.localPlayerPosition = () => ({
@@ -17669,13 +17641,13 @@ async function main() {
         const result: Array<{
           guid: number; name: string; type: number;
           objectDescFlags: number; radarColor: number;
-          pos: THREE.Vector3 | undefined;
+          pos: Vec3 | undefined;
         }> = [];
         objs.forEach((obj, guid) => {
           result.push({
             guid, name: obj.name, type: obj.itemType,
             objectDescFlags: obj.objectDescFlags, radarColor: obj.radarColor,
-            pos: obj.record ? new THREE.Vector3().fromArray(obj.record.pos) : undefined,
+            pos: obj.record ? new Vec3().fromArray(obj.record.pos) : undefined,
           });
         });
         return result;
@@ -17700,7 +17672,7 @@ async function main() {
         const obj = serverObjectManager?.getObject(guid);
         if (!obj?.record?.geometry || !sceneManager.renderer) return null;
         // The model's centre: its record's place, half the collision height up (no scene node to measure a box on).
-        const c = new THREE.Vector3(obj.record.pos[0], obj.record.pos[1] + obj.collisionHeight / 2, obj.record.pos[2]);
+        const c = new Vec3(obj.record.pos[0], obj.record.pos[1] + obj.collisionHeight / 2, obj.record.pos[2]);
         worldToNdcInto(c, sceneManager.cameraRecord, c.x, c.y, c.z);
         if (c.z > 1) return null;
         const rect = sceneManager.renderer.domElement.getBoundingClientRect();
@@ -18128,7 +18100,7 @@ async function main() {
         if (on !== undefined) setLodFastOverride(on === null ? null : !!on);
         const skipped = lodFastStats.skipped, evaluated = lodFastStats.evaluated;
         lodFastStats.skipped = 0; lodFastStats.evaluated = 0;
-        return { on: lodFastOn(), override: lodFastOverride(), skipped, evaluated, registered: degradeLod.partCount };
+        return { on: lodFastOn(), override: lodFastOverride(), skipped, evaluated, registered: 0 };
       },
       /**
        * DreamWeave perf - A/B: the draw-time frustum cull of particle emitter draws (dreamweave/perf/particleCull.ts; `?particlecull=0` is the page switch).
@@ -18592,7 +18564,7 @@ async function main() {
       floorPlanesAt: (x: number, z: number) => (playerInDungeon ? dungeonCollision : outdoorCollision)?.floorPlanesAt(x, z) ?? [],
       /** One collided move of (dx, dz) from the player, or from (x, y, z) (feet height y) when given. */
       probeMove: (dx: number, dz: number, x?: number, y?: number, z?: number) => {
-        const pos = new THREE.Vector3(x ?? playerWorldX, y ?? lastFloorAwareGroundY, z ?? playerWorldZ);
+        const pos = new Vec3(x ?? playerWorldX, y ?? lastFloorAwareGroundY, z ?? playerWorldZ);
         const coll = playerInDungeon ? dungeonCollision : outdoorCollision;
         if (!coll) return null;
         const [adjX, adjZ] = coll.getAdjustedMovement(pos, dx, dz);
@@ -18751,7 +18723,7 @@ async function main() {
         // The local player is no ServerObject: its chest (the point ownBodyPickProbe aims at), so a probe can right-click the own avatar.
         const own = !obj && guid === myPlayerGuid && selfBuilt(); // visible or not: acgl2 draws the avatar
         if (!(own || obj?.record?.geometry) || !sceneManager.renderer) return null;
-        const p = own ? new THREE.Vector3(playerWorldX, playerFeetY + 1.0, playerWorldZ) : new THREE.Vector3().fromArray(obj!.record!.pos);
+        const p = own ? new Vec3(playerWorldX, playerFeetY + 1.0, playerWorldZ) : new Vec3().fromArray(obj!.record!.pos);
         if (!own) p.y += Math.max(obj!.collisionHeight, 1) * 0.6;
         worldToNdcInto(p, sceneManager.cameraRecord, p.x, p.y, p.z);
         if (p.z > 1) return null;
@@ -21683,7 +21655,6 @@ async function main() {
   // discriminator between a movement-speed defect and a frame-pacing one.
   const frameStats = { frames: 0, rawDtTotal: 0, physDtTotal: 0, lastRawDt: 0, lastPhysDt: 0, droppedFrames: 0 };
 
-  const lodViewerPos = new THREE.Vector3();
   // BUG.ac1999-point-light-falloff — the 1999 pool (EraWorldRules.lightPool): acgl2 takes 0x43ffd0's caps (`FrameInput.ac1999LightCaps`).
   const ac1999LightPool = eraRules.world.lightPool === 'ac1999';
 
@@ -22752,18 +22723,7 @@ async function main() {
             (playerInDungeon || maintViewer.sealed) && (maintViewer.viewerCellId & 0xffff) >= 0x100
               ? maintViewer.viewerCellId : undefined);
         }
-        // PERF.browser-memory-crash — after landblocks unload, release the
-        // pooled meshes, templates, materials and textures nothing drawn
-        // still uses (models/ResourceSweep.ts). At most every 10 s.
-        // After unloads at most every 10 s, and every 60 s regardless (creatures
-        // that die in place free their textures without any block unloading).
         framePhases.mark(PHASE.anim);
-        const sinceSweep = performance.now() - lastResourceSweep;
-        if ((landblockObjects.unloadedBlockCount !== sweptUnloadCount && sinceSweep > 10_000) || sinceSweep > 60_000) {
-          sweptUnloadCount = landblockObjects.unloadedBlockCount;
-          lastResourceSweep = performance.now();
-          sweepUnusedResources();
-        }
         framePhases.mark(PHASE.sweep);
         serverObjectManager.updateAnimations(dt);
       }
@@ -23330,7 +23290,6 @@ async function main() {
     // CORE.17.h.g.c.c — degrade levels: Render::CalcDegLevel (auto bias)
     // then CPhysicsPart::UpdateViewerDistance for every pooled instance and
     // every registered per-object part (Render::viewer_pos = the camera).
-    lodViewerPos.fromArray(sceneManager.cameraRecord.pos);
     degradeLod.tick(dt);
     // BUG.chargen-preview-after-sweep — only the world scene's parts take the
     // world camera's distance; the UI viewports' own scenes stay at level 0.
@@ -23340,7 +23299,6 @@ async function main() {
     cullObjectsByFlood(cellFloodFrame, dungeonCamArrays, serverObjectManager, playerInDungeon, dungeonLandblockId);
     // DreamWeave perf (dungeonCellFlood, C2-dg): settle this frame's drawn-cell record (the camera flood's cells, the player's cell, the spill) after the camera is final; the cell feed reads it inside the draw.
     dungeonCellFlood.settle(dungeonCamArrays);
-    degradeLod.updateParts(lodViewerPos, sceneManager.scene);
 
     // PERF.4 — under the portal-space cover: texture uploads, compileAsync
     // and scissored warm passes; during play, newly streamed subtrees get an
@@ -23529,12 +23487,9 @@ async function main() {
     get indoorView() { return acgl2IndoorViewRecord.active ? acgl2IndoorViewRecord : null; },
     /** PERF.p1-warm-timeline - how much world there is, read on demand (one scene walk per read, never per frame). */
     get contentSize() {
-      let sceneObjects = 0;
-      sceneManager.scene.traverse(() => { sceneObjects++; });
       const lbCensus = landblockObjects.census();
       return {
         shownBlocks: lbCensus.shownBlocks, shownModels: lbCensus.shownModels,
-        sceneChildren: sceneManager.scene.children.length, sceneObjects,
         serverObjects: serverObjectManager?.objectCount ?? null, landblockModelsPlaced: landblockObjects.totalModelsPlaced,
         collisionKeys: lbCensus.collisionKeys, terrainBlocks: terrainStreamer.loadedBlockCount,
         // Collision keys of the last arrival's ring blocks only (the exact check: prefetch blocks outside the ring load in timing order); null with no active ring.
@@ -23549,7 +23504,6 @@ async function main() {
     ...(apSpans.enabled ? { apSpans } : {}),
     ...(autoPlayDebugRun ? { autoPlayRun: autoPlayDebugRun } : {}),
     ...(autoPlayZoneGetter ? { autoPlayZone: autoPlayZoneGetter } : {}),
-    sweepUnusedResources,
     sceneManager, cameraController, cameraRig, terrainStreamer, terrainManager,
     textureManager, uiTextureManager, materialFactory, modelRenderer, setupModelRenderer,
     audioManager, soundPlayer, musicPlayer, motionManager,
@@ -23634,8 +23588,6 @@ async function main() {
     setDegradePrefs,
     degradeLod,
     lodCensus: () => ({
-      parts: degradeLod.levelCensus(),
-      partCount: degradeLod.partCount,
       prefs: { ...degradeLod.prefs },
       bias: degradeLod.bias,
       degMul: degradeLod.controller.degMul,

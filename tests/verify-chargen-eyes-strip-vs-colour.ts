@@ -8,7 +8,6 @@
  * sex.EyeColorList[EyeColor] (PlayerFactory.cs:100).
  */
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
 import { buildCharacterCreate } from '@ac/network';
 import { Gender, Heritage } from '@ac/shared';
 import type { AppearanceInfo } from '@ac/shared';

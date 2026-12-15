@@ -4,8 +4,8 @@
  * The hook is split: the near cascade FIT still runs and reaches acgl2's caster draw; three's pass, its caster render, its receiver and every render or compile call stay out.
  * (The knob, the record and the install step in a three frame are verify-acgl2-shadow-host.ts.)
  */
+import { TestCamera, TestNode } from './_harness/testNode.js';
 import { cameraRecordOf, recordOfCamera } from './_harness/cameraRecordOf.js';
-import * as THREE from 'three';
 import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
 import { createSkyLightsRecord, setSunDir } from '@ac/world-geom/records/skyLight.js';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -45,10 +45,10 @@ function fakeAcgl2(calls: string[]): Acgl2Instance {
 }
 
 function installRig(calls: string[], search = '') {
-  const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera();
-  const sky = new THREE.Mesh(); scene.add(sky);
-  const land = new THREE.Mesh(); land.name = 'land'; scene.add(land);
+  const scene = new TestNode();
+  const camera = new TestCamera();
+  const sky = new TestNode(); scene.add(sky);
+  const land = new TestNode(); land.name = 'land'; scene.add(land);
   const sunLight = createSkyLightsRecord();
   // The raw GL calls of the threeOff clear (bindFramebuffer, viewport, clear, ...) are no-ops.
   const gl = new Proxy({} as Record<string, unknown>, { get: (t, k) => (k in t ? t[k as string] : () => undefined) });

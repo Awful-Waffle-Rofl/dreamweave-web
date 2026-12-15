@@ -11,10 +11,10 @@
  *   - the per-kind knobs, the looks acgl2 cannot draw yet, a changed appearance, a hidden root, a cell acgl2 does not hold;
  *   - 1000 frames of 80 moving objects build, remove and refuse nothing and pose every object every frame (allocation is NOT pinned: see the note there).
  */
+import { Mat4, Quat, TestCamera, TestNode, TestRaycaster, Vec3 } from './_harness/testNode.js';
 import { cameraRecordOf, recordOfCamera } from './_harness/cameraRecordOf.js';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import * as THREE from 'three';
 import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ClientConnection, decodeCaptureFrames, type ConnectionEvent, type CreateObjectData } from '@ac/network';
@@ -73,20 +73,20 @@ function recordedCreateObjects(): CreateObjectData[] {
 const PARTS = 6;
 
 /** A server object's three.js root the way SetupModelRenderer builds one: `part_N` children (each a Mesh holder), placed with a position and a rotation. */
-function rootOf(name: string, x: number, y: number, z: number, scale = 1): THREE.Group {
-  const g = new THREE.Group();
+function rootOf(name: string, x: number, y: number, z: number, scale = 1): TestNode {
+  const g = new TestNode();
   g.name = name;
-  for (let i = 0; i < PARTS; i++) { const p = new THREE.Group(); p.name = `part_${i}`; p.add(new THREE.Mesh()); g.add(p); }
+  for (let i = 0; i < PARTS; i++) { const p = new TestNode(); p.name = `part_${i}`; p.add(new TestNode()); g.add(p); }
   g.position.set(x, y, z);
-  g.quaternion.setFromAxisAngle(new THREE.Vector3(0.2, 0.9, 0.3).normalize(), 0.7 + x * 0.001);
+  g.quaternion.setFromAxisAngle(new Vec3(0.2, 0.9, 0.3).normalize(), 0.7 + x * 0.001);
   if (scale !== 1) g.scale.setScalar(scale);
   return g;
 }
 
 /** A fixture root and its record (what the host's manager makes together). */
-function withRecord(mesh: THREE.Group): { mesh: THREE.Group; record: ObjectRecord } { return { mesh, record: recordFromRoot(mesh) }; }
+function withRecord(mesh: TestNode): { mesh: TestNode; record: ObjectRecord } { return { mesh, record: recordFromRoot(mesh) }; }
 
-type Fed = FeedObject & { mesh: THREE.Group; record: ObjectRecord };
+type Fed = FeedObject & { mesh: TestNode; record: ObjectRecord };
 
 /** A host ServerObject for a CreateObject, with a mesh unless it is carried (no position and no wielder). */
 function fromCreate(d: CreateObjectData): Fed {
@@ -219,10 +219,10 @@ interface Rig {
   cellVer: number | null; cellCalls: number;
   dresser: FakeDresser;
   run(n?: number, knobs?: Acgl2ObjectKnobs): void;
-  parts(): THREE.Object3D[];
+  parts(): TestNode[];
 }
 
-function rig(objs: FeedObject[] = [], cellHeldOverride?: (id: number) => boolean, opts: { dress?: boolean; player?: () => FeedPlayer | null; playerModel?: () => THREE.Object3D | null; lightTintOf?: ObjectFeedSources['lightTintOf'] } = {}): Rig {
+function rig(objs: FeedObject[] = [], cellHeldOverride?: (id: number) => boolean, opts: { dress?: boolean; player?: () => FeedPlayer | null; playerModel?: () => TestNode | null; lightTintOf?: ObjectFeedSources['lightTintOf'] } = {}): Rig {
   const world = new Map<number, FeedObject>();
   for (const o of objs) world.set(o.guid, o);
   const frames = new Map<number, FeedFrame[]>();
@@ -231,7 +231,7 @@ function rig(objs: FeedObject[] = [], cellHeldOverride?: (id: number) => boolean
     world, frames, errors, heldCells: null, cellVer: null, cellCalls: 0, layer: new FakeLayer(), dresser: new FakeDresser(),
     feed: null as unknown as Acgl2ObjectFeed,
     run(n = 1, knobs = KNOBS()) { for (let i = 0; i < n; i++) r.feed.update(++frameNo, knobs); },
-    parts() { const p = opts.player?.(); return drawnParts<THREE.Object3D>(r.feed, world.values(), [], p ? { guid: p.guid, mesh: opts.playerModel?.() ?? null } : null); },
+    parts() { const p = opts.player?.(); return drawnParts<TestNode>(r.feed, world.values(), [], p ? { guid: p.guid, mesh: opts.playerModel?.() ?? null } : null); },
   };
   let frameNo = 0;
   const sources: ObjectFeedSources = {
@@ -257,7 +257,7 @@ function plain(guid: number, setupId: number, itemType: number, x = 100, scale =
   } as unknown as Fed;
 }
 
-const matrixOf = (o: { record: ObjectRecord }): number[] => { const r = o.record; const e = new THREE.Matrix4().compose(new THREE.Vector3(r.pos[0], r.pos[1], r.pos[2]), new THREE.Quaternion(r.quat[0], r.quat[1], r.quat[2], r.quat[3]), new THREE.Vector3(1, 1, 1)).elements; return Array.from(e); };
+const matrixOf = (o: { record: ObjectRecord }): number[] => { const r = o.record; const e = new Mat4().compose(new Vec3(r.pos[0], r.pos[1], r.pos[2]), new Quat(r.quat[0], r.quat[1], r.quat[2], r.quat[3]), new Vec3(1, 1, 1)).elements; return Array.from(e); };
 
 // ---------------------------------------------------------------------------------------------------------------- tests
 
@@ -450,7 +450,7 @@ describe('the recorded session', () => {
     const r = rig(objs);
     const holder = withMesh.find((o) => o.guid === held[0].wielderId)!;
     expect(holder).toBeTruthy();
-    const copy = new THREE.Group(); copy.name = 'wielded_1'; copy.userData.wieldedGuid = held[0].guid; copy.userData.acWieldedPlacement = 3;
+    const copy = new TestNode(); copy.name = 'wielded_1'; copy.userData.wieldedGuid = held[0].guid; copy.userData.acWieldedPlacement = 3;
     hangCopy(holder.mesh.getObjectByName('part_2')!, copy);
     r.run(Math.ceil(withMesh.length / DRESSES_PER_FRAME) + 2, KNOBS({ recolour: true }));
     expect(r.errors).toEqual([]);
@@ -600,7 +600,7 @@ describe('held copies', () => {
     const holder = plain(0x80000010, 0x02000010, ItemType.Creature, 50);
     const item = plain(0x80000011, 0x02000011, ItemType.MeleeWeapon, 0); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
     (item as { physics: unknown }).physics = { scale: 1.25 };
-    const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+    const copy = new TestNode(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
     hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
     return { holder, item, copy };
   }
@@ -626,7 +626,7 @@ describe('held copies', () => {
     r.run(1);
     expect(r.layer.attached.size).toBe(0);
     expect(r.layer.live.size).toBe(1);
-    const copy2 = new THREE.Group(); copy2.name = 'wielded_3'; copy2.userData.wieldedGuid = 0x80000011;
+    const copy2 = new TestNode(); copy2.name = 'wielded_3'; copy2.userData.wieldedGuid = 0x80000011;
     hangCopy(holder.mesh.getObjectByName('part_1')!, copy2);
     r.run(1);
     expect(r.layer.attached.size).toBe(1);
@@ -651,7 +651,7 @@ describe('held copies', () => {
     const box = plain(0x80000030, 0x02000030, ItemType.Misc, 80);
     const boxItem = plain(0x80000031, 0x02000031, ItemType.MeleeWeapon, 0); (boxItem as { mesh: unknown }).mesh = null; (boxItem as { wielderId: number }).wielderId = box.guid;
     (boxItem as { physics: unknown }).physics = { scale: 1 };
-    const boxCopy = new THREE.Group(); boxCopy.name = 'wielded_3'; boxCopy.userData.wieldedGuid = boxItem.guid;
+    const boxCopy = new TestNode(); boxCopy.name = 'wielded_3'; boxCopy.userData.wieldedGuid = boxItem.guid;
     hangCopy(box.mesh.getObjectByName('part_1')!, boxCopy);
     const r2 = rig([box, boxItem]);
     r2.layer.refuseAttachSetups.add(boxItem.setupId);
@@ -683,7 +683,7 @@ describe('C5c: a PhysicsScript on a held copy reaches acgl2 through the copy\'s 
     const holder = plain(0x80000050, 0x02000010, ItemType.Creature, 50);
     const item = plain(0x80000051, 0x02000011, ItemType.MeleeWeapon, 0); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
     (item as { physics: unknown }).physics = { scale: 1 };
-    const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+    const copy = new TestNode(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
     hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
     const r = rig([holder, item]);
     r.run(2);
@@ -712,7 +712,7 @@ describe('C5c: a PhysicsScript on a held copy reaches acgl2 through the copy\'s 
     const holder = plain(0x80000052, 0x02000010, ItemType.Creature, 50);
     const item = plain(0x80000053, 0x02000011, ItemType.MeleeWeapon, 0); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
     (item as { physics: unknown }).physics = { scale: 1 };
-    const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+    const copy = new TestNode(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
     hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
     const r = rig([holder, item]);
     r.run(2);
@@ -737,7 +737,7 @@ describe('held copies are re-evaluated every frame', () => {
     const holder = plain(0x80000010, 0x02000010, ItemType.Creature, 50);
     const item = plain(0x80000011, 0x02000011, ItemType.MeleeWeapon, 0); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
     (item as { physics: unknown }).physics = { scale: 1 };
-    const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+    const copy = new TestNode(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
     hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
     const r = rig([holder, item]);
     r.run(2);
@@ -841,7 +841,7 @@ describe('held copies are re-evaluated every frame', () => {
       (item as { physics: unknown }).physics = { scale: 1 };
       (item as { basePalette: number }).basePalette = 0x04000001;
       (item as { subPalettes: unknown }).subPalettes = [{ paletteId: 0x04000001, offset: 0, length: 4 }];
-      const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+      const copy = new TestNode(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
       hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
       holders.push(holder); items.push(item);
     }
@@ -868,7 +868,7 @@ describe('held copies are re-evaluated every frame', () => {
     (item as { physics: unknown }).physics = { scale: 1 };
     (item as { basePalette: number }).basePalette = 0x04000001;
     (item as { subPalettes: unknown }).subPalettes = [{ paletteId: 0x04000001, offset: 0, length: 4 }];
-    const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+    const copy = new TestNode(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
     hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
     const r = rig([holder, item]);
     r.dresser.refuse = true;
@@ -997,8 +997,8 @@ describe('M6: a creature in any per-part state is DRAWN by acgl2 (per-part write
     const holder = plain(0x80000010, 0x02000010, ItemType.Creature, 50);
     const item = plain(0x80000011, 0x02000011, ItemType.MeleeWeapon, 0); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
     (item as { physics: unknown }).physics = { scale: 1 };
-    const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
-    for (let i = 0; i < 2; i++) { const p = new THREE.Group(); p.name = `part_${i}`; p.add(new THREE.Mesh()); copy.add(p); }
+    const copy = new TestNode(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+    for (let i = 0; i < 2; i++) { const p = new TestNode(); p.name = `part_${i}`; p.add(new TestNode()); copy.add(p); }
     hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
     setPartTranslucency(copy.getObjectByName('part_1')!, 1);
     const r = rig([holder, item]);
@@ -1112,7 +1112,7 @@ describe('M6: a creature in any per-part state is DRAWN by acgl2 (per-part write
     const item = plain(0x80000b22, 0x02000011, ItemType.MeleeWeapon, 0); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
     (item as { physics: unknown }).physics = { scale: 1 };
     (item as { textureChanges: unknown }).textureChanges = [{ partIndex: 0, oldTexture: 0x05000001, newTexture: 0x05000002 }];
-    const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+    const copy = new TestNode(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
     hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
     const r = rig([holder, item]);
     r.dresser.partialAll = true;
@@ -1281,7 +1281,7 @@ describe('what stays on three on purpose', () => {
     expect(r.layer.removes.length).toBe(2);
     expect(r.layer.live.get(r.feed.handleOf(a.guid))!.placement).toBe(7);
     const rebuilt = rootOf('rebuilt', 1, 2, 3);
-    (a as { mesh: THREE.Group }).mesh = rebuilt;
+    (a as { mesh: TestNode }).mesh = rebuilt;
     (a as { record: ObjectRecord }).record = recordFromRoot(rebuilt); // the host's rebuilt object: a new record
     r.run(2);
     expect(r.layer.removes.length).toBe(3);
@@ -1290,7 +1290,7 @@ describe('what stays on three on purpose', () => {
   });
   it('only visible part nodes are listed, and never the root or a non-part child', () => {
     const a = plain(0x80000070, 0x02000001, ItemType.Creature);
-    const extra = new THREE.Group(); extra.name = 'emitter_anchor'; a.mesh.add(extra);
+    const extra = new TestNode(); extra.name = 'emitter_anchor'; a.mesh.add(extra);
     a.mesh.getObjectByName('part_0')!.visible = false;
     const r = rig([a]);
     r.run(1);
@@ -1325,16 +1325,16 @@ describe('steady state', () => {
     for (let i = 0; i < 80; i += 10) {
       const item = { ...(plain(0x80000200 + i, 0x02000011, ItemType.MeleeWeapon) as object), mesh: null, wielderId: objs[i].guid, physics: { scale: 1 } } as unknown as FeedObject;
       r.world.set(item.guid, item);
-      const c = new THREE.Group(); c.name = 'wielded_1'; c.userData.wieldedGuid = item.guid; hangCopy(objs[i].mesh.getObjectByName('part_0')!, c);
+      const c = new TestNode(); c.name = 'wielded_1'; c.userData.wieldedGuid = item.guid; hangCopy(objs[i].mesh.getObjectByName('part_0')!, c);
     }
-    const hidden: THREE.Object3D[] = [];
+    const hidden: TestNode[] = [];
     let t = 0;
     const once = (): void => {
       t++;
       for (let i = 0; i < objs.length; i++) { const m = objs[i].record; m.pos[0] = 5 + i * 3 + (t % 50) * 0.1; m.quat[1] = Math.sin(t * 0.01 + i); m.quat[3] = Math.cos(t * 0.01 + i); m.quat[0] = 0; m.quat[2] = 0; }
       r.feed.update(1000 + t, K);
       hidden.length = 0;
-      drawnParts<THREE.Object3D>(r.feed, r.world.values(), hidden);
+      drawnParts<TestNode>(r.feed, r.world.values(), hidden);
     };
     for (let i = 0; i < 5; i++) once();
     expect(hidden.length).toBe(80 * PARTS); // everything was really drawn: an idle loop's zero is not evidence
@@ -1354,7 +1354,7 @@ describe('steady state', () => {
     expect(r.layer.removes.length).toBe(removed);
     expect(r.layer.poses - posesBefore).toBe(80 * 1000); // every object posed every frame
     expect(r.feed.counts).toMatchObject({ drawn: 80, refused: 0, faults: 0, copies: 8 });
-    const sink = drawnParts<THREE.Object3D>(r.feed, r.world.values());
+    const sink = drawnParts<TestNode>(r.feed, r.world.values());
     expect(sink.length).toBe(80 * PARTS);
   }, 120_000);
 });
@@ -1366,8 +1366,8 @@ const FAKE_DATS = { cell: { getFileData: () => null }, portal: { getFileData: ()
 
 function installRig(opts: { withLayer?: boolean; search?: string } = {}) {
   const withLayer = opts.withLayer ?? true;
-  const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera();
+  const scene = new TestNode();
+  const camera = new TestCamera();
   const a = plain(0x80000001, 0x02000001, ItemType.Creature, 10), b = plain(0x80000002, 0x02000002, ItemType.Misc, 20);
   scene.add(a.mesh, b.mesh);
   const layer = new FakeLayer();
@@ -1383,7 +1383,7 @@ function installRig(opts: { withLayer?: boolean; search?: string } = {}) {
   const renders: string[] = [];
   const renderer = {
     autoClear: true, info: { autoReset: true, reset() {} },
-    render(s: THREE.Object3D) {
+    render(s: TestNode) {
       if (s !== scene) { renders.push('empty'); return; }
       renders.push('main');
     },
@@ -1486,7 +1486,7 @@ describe('review round 2: holder rescale, partial dress, dress cap, ObjDescEvent
     const holder = plain(0x80000110, 0x02000010, ItemType.Creature, 50, 1.5);
     const item = plain(0x80000111, 0x02000011, ItemType.MeleeWeapon, 0); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
     (item as { physics: unknown }).physics = { scale: 1 };
-    const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+    const copy = new TestNode(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
     hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
     const r = rig([holder, item]);
     r.run(2);
@@ -1507,7 +1507,7 @@ describe('review round 2: holder rescale, partial dress, dress cap, ObjDescEvent
     const holder = plain(0x80000112, 0x02000010, ItemType.Creature, 50, 1.5);
     const item = plain(0x80000113, 0x02000011, ItemType.MeleeWeapon, 0); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
     (item as { physics: unknown }).physics = { scale: 1 };
-    const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+    const copy = new TestNode(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
     hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
     const r = rig([holder, item]);
     r.run(2);
@@ -1537,7 +1537,7 @@ describe('review round 2: holder rescale, partial dress, dress cap, ObjDescEvent
     const item = plain(0x80000181, 0x02000011, ItemType.MeleeWeapon, 0); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
     (item as { physics: unknown }).physics = { scale: 1 };
     (item as { physicsState: number }).physicsState = 0x800;
-    const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+    const copy = new TestNode(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
     hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
     const free = plain(0x80000182, 0x02000001, ItemType.Misc, 90);
     (free as { physicsState: number }).physicsState = 0x80000000 | 0x800; // above 2^31: an int32 to the layer
@@ -1579,7 +1579,7 @@ describe('review round 2: holder rescale, partial dress, dress cap, ObjDescEvent
       const holder = plain(0x80000160 + i, 0x02000010, ItemType.Creature, 50 + i);
       const item = recol(plain(0x80000170 + i, 0x02000011, ItemType.MeleeWeapon, 0)); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
       (item as { physics: unknown }).physics = { scale: 1 };
-      const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+      const copy = new TestNode(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
       hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
       holders.push(holder); items.push(item);
     }
@@ -1640,7 +1640,7 @@ describe('review round 2: holder rescale, partial dress, dress cap, ObjDescEvent
     const holder = plain(0x80000130, 0x02000010, ItemType.Creature, 50);
     const item = recol(plain(0x80000131, 0x02000011, ItemType.MeleeWeapon, 0)); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
     (item as { physics: unknown }).physics = { scale: 1 };
-    const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+    const copy = new TestNode(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
     hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
     const r = rig([holder, item]);
     r.dresser.partialAll = true;
@@ -1711,7 +1711,7 @@ describe('review round 2: holder rescale, partial dress, dress cap, ObjDescEvent
     (item as { physics: unknown }).physics = { scale: 1 };
     (item as { basePalette: number }).basePalette = 0x04000001;
     (item as { subPalettes: unknown }).subPalettes = [{ paletteId: 0x04000001, offset: 0, length: 4 }];
-    const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+    const copy = new TestNode(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
     hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
     const r = rig([holder, item]);
     r.run(2);
@@ -1730,7 +1730,7 @@ describe('the local player (A4.7b)', () => {
   const PLAYER_SETUP = 0x02000001;
   const NO_APP: NonNullable<SelfWorld['app']> = { basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [] };
   interface SelfWorld {
-    model: THREE.Group | null; guid: number | null; record: ObjectRecord;
+    model: TestNode | null; guid: number | null; record: ObjectRecord;
     app: { basePalette: number; subPalettes: Array<{ paletteId: number; offset: number; length: number }>; textureChanges: Array<{ partIndex: number; oldTexture: number; newTexture: number }>; animPartChanges: Array<{ partIndex: number; partId: number }> } | null;
     placement: number | undefined; ps: number; frames: FeedFrame[] | null; cell: number; visuals: Map<number, SelfHeldVisual>;
   }
@@ -1750,8 +1750,8 @@ describe('the local player (A4.7b)', () => {
     return { r, w, src };
   }
   /** A `wielded_<loc>` copy under part_1 of the player's model, with the item's desc in the host's equipment. */
-  function addCopy(w: SelfWorld, guid: number, loc = 3): THREE.Group {
-    const copy = new THREE.Group(); copy.name = `wielded_${loc}`; copy.userData.wieldedGuid = guid;
+  function addCopy(w: SelfWorld, guid: number, loc = 3): TestNode {
+    const copy = new TestNode(); copy.name = `wielded_${loc}`; copy.userData.wieldedGuid = guid;
     hangCopy(w.model!.getObjectByName('part_1')!, copy);
     w.visuals.set(guid, { setupId: 0x02000011, objScale: 1.25, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [] });
     return copy;
@@ -2003,7 +2003,7 @@ describe('the local player (A4.7b)', () => {
       addCopy(w, 0x80000011);
       r.run(3);
       const me = r.feed.handleOf(GUID), other = r.feed.handleOf(NPC), sword = [...r.layer.attached.keys()][0];
-      const rc = new THREE.Raycaster(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, 1));
+      const rc = new TestRaycaster(new Vec3(0, 0, 0), new Vec3(0, 0, 1));
       const own: OwnPickHit = { guid: 0, distance: 0 };
       const holds = (g: number): boolean => g === 0x80000011;
       hits(r, [[me, 6], [other, 2]]);
@@ -2557,7 +2557,7 @@ describe('a held copy that burns Setup lights under a holder that is Hidden or n
     const item = plain(0x80000011, 0x02000011, ItemType.MeleeWeapon, 0) as Fed & { physicsState: number; setupHasLights: boolean };
     (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
     item.physicsState = lit ? LIT : 0; item.setupHasLights = lit;
-    const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+    const copy = new TestNode(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
     hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
     return { holder, item, copy };
   }

@@ -10,9 +10,9 @@
  * The materialized part is checked to stand exactly where the old build's part stood after the same animation.
  * Skipped without the dats (ACJS_DAT_DIR).
  */
+import { TestMaterial, TestNode } from './_harness/testNode.js';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
 import { fakeSetup } from './_harness/somFixture.js';
 import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
 import { DegradeLod } from '../packages/renderer/src/models/DegradeLod.js';
@@ -47,13 +47,13 @@ function arm(portal: DatDatabase): Arm {
 }
 
 /** The meshes that can produce a pixel: visible, every ancestor up to the root visible, material opacity above 0. */
-function drawn(root: THREE.Object3D): string[] {
+function drawn(root: TestNode): string[] {
   const out: string[] = [];
   root.traverse((o) => {
-    const m = o as THREE.Mesh;
+    const m = o as TestNode;
     if (!m.isMesh) return;
-    for (let q: THREE.Object3D | null = o; q; q = q.parent) if (!q.visible) return;
-    const mat = (Array.isArray(m.material) ? m.material[0] : m.material) as THREE.Material;
+    for (let q: TestNode | null = o; q; q = q.parent) if (!q.visible) return;
+    const mat = (Array.isArray(m.material) ? m.material[0] : m.material) as TestMaterial;
     if (mat.opacity <= 0) return;
     let part = o; while (part.parent && part.parent !== root) part = part.parent;
     out.push(`${part.name}/${m.userData.surfaceId}/${m.geometry.index?.count ?? m.geometry.attributes.position.count}/${mat.transparent ? 't' : 'o'}`);

@@ -13,9 +13,9 @@
  * rain dome GfxObj (0x1004c44, props 0x5), a before-sky cloud (props 0), an
  * after-sky storm Setup (0x2000ba6, props 0xd) and a before-sky Setup.
  */
+import { TestGeometry, TestMaterial, TestNode } from './_harness/testNode.js';
 import { SkyObjectsFrame } from '@ac/world-geom/skyFrame.js';
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
 import { SkyboxRenderer, type SkySetupScriptEngine } from '../packages/renderer/src/effects/SkyboxRenderer.js';
 
 function timeEntry(begin: number) {
@@ -59,8 +59,8 @@ function rainySky() {
   } as never);
   sky.initSkyObjects({
     createMesh: () => {
-      const g = new THREE.Group();
-      g.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial()));
+      const g = new TestNode();
+      g.add(new TestNode(new TestGeometry(), new TestMaterial()));
       return g;
     },
     skyLayer: () => [{ surfaceId: 0x08000001, mapped: true, additive: false }], // the static objects (the cloud and the after-sky plain one) are record layers since C4-sk layer 3

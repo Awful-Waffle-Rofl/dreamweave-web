@@ -17,10 +17,10 @@
  *    25·v/d² beyond, dB = ceil(log2(v)·6.0206), not played below VOL_MIN
  *    (−50 dB). The listener is the viewer (SmartBox::set_viewer @ 00452c40).
  */
+import { TestNode } from './_harness/testNode.js';
 import { describe, it, expect, beforeAll, vi } from 'vitest';
 import fs from 'node:fs';
 import { resolve } from 'node:path';
-import * as THREE from 'three';
 import {
   retailSoundAttenuation, pickRetailTableSound, resolveAnchorSoundTable, SOUND_TABLE_KEY,
   RETAIL_VOL_MIN_DIST, RETAIL_VOL_MIN_DB,
@@ -101,7 +101,7 @@ describe('the object hook path', () => {
       spellEffects: {} as never, soundPlayer: { playPositionalSound } as never, loadEmitterInfo: () => null,
       getListenerPos: () => ({ x: 7, y: 8, z: 9 }),
     });
-    const creature = new THREE.Group();
+    const creature = new TestNode();
     creature.position.set(40, 2, 60);
     creature.updateMatrixWorld(true);
     player.executeHook({ hookType: AnimationHookType.Sound, direction: 0, soundId: 0x0a000123 } as never, scriptAnchor(creature));
@@ -116,7 +116,7 @@ describe('the object hook path', () => {
       spellEffects: {} as never, soundPlayer: { playPositionalSound, effectsVolume: 0.5 } as never, loadEmitterInfo: () => null,
       getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
     });
-    const o = new THREE.Group();
+    const o = new TestNode();
     o.updateMatrixWorld(true);
     player.executeHook({ hookType: AnimationHookType.Sound, direction: 0, soundId: 0x0a000124 } as never, scriptAnchor(o));
     expect(playPositionalSound.mock.calls[0][3]).toBe('effects');
@@ -149,11 +149,11 @@ describe.skipIf(!hasDat)('a remote drudge running: its run-cycle SoundTable hook
   it('Drudge (wcid 7089: setup 0x020007DD, motion 0x09000008, sounds 0x20000007) — Walk1 hooks resolve to a wave in its own table', async () => {
     const { SoundTable } = await import('../packages/dat-parser/src/file-types/SoundTable.js');
     const { DatReader } = await import('../packages/dat-parser/src/DatReader.js');
-    const scene = new THREE.Scene();
+    const scene = new TestNode();
     const som = new ServerObjectManager({} as never, {} as never);
     som.setPortalDb(portalDb as never);
-    const group = new THREE.Group();
-    for (let i = 0; i < 34; i++) { const p = new THREE.Object3D(); p.name = `part_${i}`; group.add(p); }
+    const group = new TestNode();
+    for (let i = 0; i < 34; i++) { const p = new TestNode(); p.name = `part_${i}`; group.add(p); }
     group.position.set(30, 0, 30);
     group.userData[SOUND_TABLE_KEY] = 0x20000007;
     scene.add(group);
@@ -168,7 +168,7 @@ describe.skipIf(!hasDat)('a remote drudge running: its run-cycle SoundTable hook
       spellEffects: {} as never, soundPlayer: {} as never, loadEmitterInfo: () => null,
       getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
       playSoundTableSound: (anchor, type, pos) => {
-        const tableId = resolveAnchorSoundTable((scriptAnchorNode(anchor) as THREE.Object3D).userData, () => 0);
+        const tableId = resolveAnchorSoundTable((scriptAnchorNode(anchor) as TestNode).userData, () => 0);
         played.push({ anchor, type, pos, wave: tableId === 0x20000007 ? (pickRetailTableSound(table, type, () => 0)?.waveId ?? null) : null });
       },
     });

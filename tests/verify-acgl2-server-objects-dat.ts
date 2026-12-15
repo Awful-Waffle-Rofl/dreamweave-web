@@ -10,10 +10,10 @@
  * Pinned: the part set (every Setup part's GfxObj: the same list resolveSetupParts gives the three path), each part's world matrix within 1e-5, and the
  * held item's, for every holding location of the real holders. Skips without the dats.
  */
+import { Mat4, Quat, TestNode, Vec3 } from './_harness/testNode.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
-import * as THREE from 'three';
 import { ClientConnection, decodeCaptureFrames, type ConnectionEvent, type CreateObjectData } from '@ac/network';
 import { Acgl2, RECOMMENDED_DYNAMIC_PARTS, type Acgl2Dats } from '../packages/acgl2/src/index.js';
 import type { PoseFrame } from '../packages/acgl2/src/index.js';
@@ -50,13 +50,13 @@ function recordedCreateObjects(): CreateObjectData[] {
 const maxDiff = (a: ArrayLike<number>, b: ArrayLike<number>): number => { let m = 0; for (let i = 0; i < 16; i++) m = Math.max(m, Math.abs(a[i] - b[i])); return m; };
 
 interface Xform { name: string; pos: [number, number, number]; quat: [number, number, number, number] }
-const rq = (() => { const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0.3, 0.8, 0.5).normalize(), 1.1); return [q.x, q.y, q.z, q.w] as [number, number, number, number]; })();
+const rq = (() => { const q = new Quat().setFromAxisAngle(new Vec3(0.3, 0.8, 0.5).normalize(), 1.1); return [q.x, q.y, q.z, q.w] as [number, number, number, number]; })();
 const XFORMS: Xform[] = [
   { name: 'origin', pos: [0, 0, 0], quat: [0, 0, 0, 1] },
   { name: 'rotated, in a landblock', pos: [1234.5, 31.25, 876.5], quat: rq },
   { name: 'far east, rotated', pos: [41000.25, 70, 16000.5], quat: [0, Math.sin(0.35), 0, Math.cos(0.35)] },
 ];
-const entryOf = (x: Xform): Float64Array => Float64Array.from(new THREE.Matrix4().compose(new THREE.Vector3(...x.pos), new THREE.Quaternion(...x.quat), new THREE.Vector3(1, 1, 1)).elements);
+const entryOf = (x: Xform): Float64Array => Float64Array.from(new Mat4().compose(new Vec3(...x.pos), new Quat(...x.quat), new Vec3(1, 1, 1)).elements);
 
 describe.skipIf(!HAS_DATS)('acgl2 server objects vs three.js on recorded CreateObjects (real dats)', () => {
   let a: Acgl2;
@@ -71,7 +71,7 @@ describe.skipIf(!HAS_DATS)('acgl2 server objects vs three.js on recorded CreateO
     a = new Acgl2({ gl: fake.gl, dynamicParts: RECOMMENDED_DYNAMIC_PARTS });
     expect(a.finishPrograms()).toBeNull();
     a.attachDats({ cell: cellDb, portal: portalDb, region } as unknown as Acgl2Dats);
-    renderer = new SetupModelRenderer(portalDb, { createMesh: () => new THREE.Group() } as unknown as ModelRenderer);
+    renderer = new SetupModelRenderer(portalDb, { createMesh: () => new TestNode() } as unknown as ModelRenderer);
     created = recordedCreateObjects();
   });
 

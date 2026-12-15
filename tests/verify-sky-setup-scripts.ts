@@ -33,9 +33,9 @@
  *  6. SoundTweaked hooks pass their DAT volume to playPositionalSound.
  *  7. The real DAT carries the documented Setup→script chains.
  */
+import { TestGeometry, TestMaterial, TestNode } from './_harness/testNode.js';
 import { describe, it, expect, beforeAll } from 'vitest';
 import { existsSync, readFileSync } from 'fs';
-import * as THREE from 'three';
 import { SkyboxRenderer, type SkySetupScriptEngine } from '../packages/renderer/src/effects/SkyboxRenderer.js';
 import { SkyObjectsFrame } from '@ac/world-geom/skyFrame.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
@@ -86,8 +86,8 @@ function makeSkyDesc(skyObjects: ReturnType<typeof skyObject>[]) {
 function stubModelRenderer() {
   return {
     createMesh: () => {
-      const g = new THREE.Group();
-      g.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial()));
+      const g = new TestNode();
+      g.add(new TestNode(new TestGeometry(), new TestMaterial()));
       return g;
     },
   } as never;
@@ -249,7 +249,7 @@ describe('CORE.9.a: SoundTweaked hook volume reaches the sound player', () => {
       soundId: 0x0a00038b, priority: 1, probability: 1, volume: 0.35,
     };
     const script = { id: 0x33000428, steps: [{ startTime: 0, hook }] } as never;
-    player.play(script, scriptAnchor(new THREE.Object3D()));
+    player.play(script, scriptAnchor(new TestNode()));
     expect(calls).toHaveLength(1);
     // (waveId, pos, listener, category, volume)
     expect(calls[0][0]).toBe(0x0a00038b);

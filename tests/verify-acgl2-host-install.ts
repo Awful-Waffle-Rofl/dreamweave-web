@@ -2,8 +2,8 @@
  * acgl2 host bridge (dreamweave/acgl2/install.ts, switch.ts, feed.ts): the URL switch, the live toggle, the `__ac.acgl2` handle
  * shape, the unhealthy / throwing / indoor / context-lost fallbacks, and the world feed (objects signal, replay, terrain observer).
  */
+import { SRGBColorSpace, TestCamera, TestColor, TestNode } from './_harness/testNode.js';
 import { cameraRecordOf, recordOfCamera } from './_harness/cameraRecordOf.js';
-import * as THREE from 'three';
 import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Acgl2Dats, Acgl2Health, FrameStats } from '../packages/acgl2/src/index.ts';
@@ -376,10 +376,10 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
 const FAKE_DATS = { cell: { getFileData: () => null }, portal: { getFileData: () => null, hasFile: () => false }, region: {} } as unknown as Acgl2Dats;
 
 function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayFrame) => void; search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; skyPresent?: boolean; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; markers?: MarkerAdopter; skyGradient?: SkyGradientAdopter; skyPresentFn?: () => boolean; skyClouds?: SkyCloudAdopter; skyDetail?: SkyDetailAdopter; skyVeil?: SkyVeilAdopter; objects?: NonNullable<Parameters<typeof installAcgl2>[0]['objects']> } = {}) {
-  const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera();
-  const sky = new THREE.Mesh(); scene.add(sky);
-  const land = new THREE.Mesh(); scene.add(land);
+  const scene = new TestNode();
+  const camera = new TestCamera();
+  const sky = new TestNode(); scene.add(sky);
+  const land = new TestNode(); scene.add(land);
   const renders: string[] = [];
   /** The child count of every private (sky pre-pass) scene the renderer was asked to render: 0 = a bare clear. */
   const preKids: number[] = [];
@@ -389,7 +389,7 @@ function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayF
   const gl = new Proxy(glBase, { get: (t, k) => (typeof k === 'string' && k in t ? t[k] : (...args: unknown[]) => { glCalls.push(`${String(k)} ${args.join(',')}`); if (k === 'clear') a.calls.push('gl:clear'); }) });
   const renderer = {
     autoClear: true, info: { autoReset: true, reset() {} },
-    render(s: THREE.Object3D) { renders.push(s === scene ? scene.children.filter((c) => (c as THREE.Mesh).isMesh && c.visible).length + ' meshes' : 'empty'); if (s !== scene) preKids.push(s.children.length); },
+    render(s: TestNode) { renders.push(s === scene ? scene.children.filter((c) => (c as TestNode).isMesh && c.visible).length + ' meshes' : 'empty'); if (s !== scene) preKids.push(s.children.length); },
     getDrawingBufferSize: (t: { x: number; y: number }) => { t.x = 100; t.y = 50; return t; }, getContext: () => gl, domElement: new EventTarget(),
   };
   const cameraRecord = recordOfCamera(camera);
@@ -833,7 +833,7 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
       return r.glCalls.find((c) => c.startsWith('clearColor '))!.slice('clearColor '.length).split(',').map((v) => Math.round(Number(v) * 1000) / 1000);
     };
     expect(clearOf()).toEqual([0, 0, 0, 1]);
-    r.host.scene.background = new THREE.Color().setRGB(0.1, 0.2, 0.3, THREE.SRGBColorSpace);
+    r.host.scene.background = new TestColor().setRGB(0.1, 0.2, 0.3, SRGBColorSpace);
     expect(clearOf()).toEqual([0.1, 0.2, 0.3, 1]);
     fogOn(0.5, 0.25, 0.75);
     expect(clearOf()).toEqual([0.5, 0.25, 0.75, 1]);
@@ -943,7 +943,7 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
 
   it('the world markers are acgl2\'s on every drawn frame, with nothing kept between frames (three draws nothing)', async () => {
     const TARGET = {} as MarkerTarget;
-    const obj = new THREE.Mesh();
+    const obj = new TestNode();
     const seen: Array<MarkerTarget | null> = [];
     const ad = { frame: (t: MarkerTarget | null) => { seen.push(t); return t ? 1 : 0; }, release: () => {} } as unknown as MarkerAdopter;
     const r = rig({ search: '?acgl2=1', skyPresent: true, markers: ad, acgl2: fakeAcgl2({ markers: TARGET }) });

@@ -31,10 +31,10 @@
  * the release is appended AFTER the link — it must not cut the link short,
  * and nothing may drift (every node its exact length, overshoot carried).
  */
+import { TestNode } from './_harness/testNode.js';
 import { describe, it, expect, beforeAll } from 'vitest';
 import fs from 'node:fs';
 import { resolve } from 'node:path';
-import * as THREE from 'three';
 import { AnimatedEntity } from '../packages/renderer/src/animation/AnimatedEntity.js';
 
 const PORTAL = resolve(__dirname, '..', 'dat/client_portal.dat');
@@ -85,8 +85,8 @@ describe.skipIf(!hasDat)('cast timing on the real human motion table 0x09000001 
   async function runCast(gesture: number) {
     const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
     const som = new ServerObjectManager({} as never, {} as never);
-    const group = new THREE.Group();
-    for (let i = 0; i < 34; i++) { const p = new THREE.Object3D(); p.name = `part_${i}`; group.add(p); }
+    const group = new TestNode();
+    for (let i = 0; i < 34; i++) { const p = new TestNode(); p.name = `part_${i}`; group.add(p); }
     const ent = new AnimatedEntity(portalDb as never);
     expect(ent.initFromMotionTable(0x09000001)).toBe(true);
     const mm = ent.motionManager;

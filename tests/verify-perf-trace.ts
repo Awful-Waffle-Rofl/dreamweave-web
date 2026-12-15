@@ -14,7 +14,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { afterAll, describe, expect, it } from 'vitest';
-import * as THREE from 'three';
 import { applyPinsJs, loadScenario, parseScenario, scenarioTierRows, type PerfScenario } from '../tools/lib/perf-scenario.ts';
 import { TIER_ROWS } from '../packages/renderer/src/dreamweave/gfx/qualityTiers.ts';
 import { GFX_PRESET_ORDER } from '../packages/renderer/src/dreamweave/gfx/contract.ts';

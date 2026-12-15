@@ -56,12 +56,12 @@ export interface Acgl2OverlayFrame {
   readonly input: FrameInput;
 }
 
-/** A background colour as the scene holds it (a `THREE.Color` satisfies it): LINEAR components, the working space. */
+/** The clear colour while the fog is off: raw display-encoded components (0..1), as the sky's backdrop holds them. */
 export interface FrameBackground { readonly r: number; readonly g: number; readonly b: number }
 
 export interface Acgl2FrameDeps {
   world: FrameWorld;
-  /** The scene background colour (the clear colour while the fog is off), or null when it is not a colour: black. */
+  /** The backdrop colour (the clear colour while the fog is off), or null when it is not a colour: black. */
   background: FrameBackground | null;
   /** Null when acgl2 cannot draw this frame (not built, a lost context, a view it has no feed for): the frame is the clear alone. */
   acgl2: Acgl2FrameApi | null;
@@ -97,7 +97,7 @@ function clearColour(fog: SkyFogRecord, bg: FrameBackground | null, out: Float32
     return out;
   }
   if (bg) {
-    out[0] = linearToSrgb(bg.r); out[1] = linearToSrgb(bg.g); out[2] = linearToSrgb(bg.b);
+    out[0] = bg.r; out[1] = bg.g; out[2] = bg.b;
     return out;
   }
   out[0] = out[1] = out[2] = 0;

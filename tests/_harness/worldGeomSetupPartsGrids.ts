@@ -11,8 +11,8 @@
  *
  * This file imports nothing from the carve: it must run at the pre-carve commit.
  */
+import { TestNode } from './testNode.js';
 import { createHash } from 'node:crypto';
-import * as THREE from 'three';
 import type { DatDatabase } from '../../packages/dat-parser/src/DatDatabase.js';
 import { DatReader } from '../../packages/dat-parser/src/DatReader.js';
 import { ClothingTable } from '../../packages/dat-parser/src/file-types/ClothingTable.js';
@@ -45,7 +45,7 @@ export interface Variant {
 export interface LodLike {
   neverDrawn(gfxObjId: number): boolean;
   chainFor(gfxObjId: number): { infoId: number; levelIds: number[] } | null;
-  attachPart(part: THREE.Object3D, gfxObjId: number, build: (levelId: number, level: number) => THREE.Object3D | null): boolean;
+  attachPart(part: TestNode, gfxObjId: number, build: (levelId: number, level: number) => TestNode | null): boolean;
   readonly partCount: number;
 }
 
@@ -92,8 +92,8 @@ export function linesFromResolved(
 
 /** A ModelRenderer stand-in: every createMesh returns an empty group stamped with the arguments it got. */
 class SpyModel {
-  createMesh(gfxObjId: number, tex?: Map<number, number>, pal?: number[], buildingPass = false, oneProgram = false): THREE.Group {
-    const g = new THREE.Group();
+  createMesh(gfxObjId: number, tex?: Map<number, number>, pal?: number[], buildingPass = false, oneProgram = false): TestNode {
+    const g = new TestNode();
     g.userData.spy = { gfxObjId, tex, pal, buildingPass, oneProgram };
     return g;
   }

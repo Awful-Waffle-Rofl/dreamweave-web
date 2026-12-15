@@ -10,8 +10,8 @@
  *    landed was cached without its spritesheet. Fonts are now layout art (the
  *    UI prefetch walks Font → glyph + halo surfaces).
  */
+import { TestNode } from './_harness/testNode.js';
 import { describe, it, expect, vi } from 'vitest';
-import { Object3D, Scene } from 'three';
 import { PhysicsScriptPlayer } from '@ac/renderer/effects/PhysicsScriptPlayer.js';
 import { AnimationHookType } from '@ac/dat-parser';
 import type { PhysicsScript, ParticleEmitterInfo } from '@ac/dat-parser';
@@ -43,8 +43,8 @@ function setup(pending: () => Promise<void> | null) {
     emitterPending: vi.fn((_id: number) => pending()),
   };
   const player = new PhysicsScriptPlayer(deps as never);
-  const scene = new Scene();
-  const anchor = new Object3D();
+  const scene = new TestNode();
+  const anchor = new TestNode();
   scene.add(anchor);
   return { deps, player, anchor, spawned, scene };
 }
@@ -95,7 +95,7 @@ describe('a streamed emitter waits for its files instead of drawing white (2026-
 describe('ParticleSystem counts white-fallback systems for the streaming A/B gate', () => {
   it('a system with no sprite (untextured fallback quad) counts; a textured one does not', async () => {
     const { ParticleSystem, particleStats } = await import('@ac/renderer/effects/ParticleSystem.js');
-    const { Texture } = await import('three');
+    const { TestTexture: Texture } = await import('./_harness/testNode.js');
     const before = particleStats.whiteFallback;
     const info = { ...EMITTER, initialParticles: 0 };
     new ParticleSystem(info as never, 0xffffff, undefined);

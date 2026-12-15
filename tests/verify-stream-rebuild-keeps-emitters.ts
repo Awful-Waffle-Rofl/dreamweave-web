@@ -14,8 +14,8 @@
  * part on the new parts. Drives the real ServerObjectManager rebuild path,
  * PhysicsScriptPlayer and ParticleSystem.
  */
+import { Quat, TestGeometry, TestMaterial, TestNode, Vec3 } from './_harness/testNode.js';
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { fileHeldCopy } from '../packages/renderer/src/models/HeldRecords.js';
 import { PhysicsScriptPlayer, makeEmitterFrameSource } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
@@ -39,10 +39,10 @@ const CREATION_SCRIPT = {
 };
 
 /** A one-part portal mesh with its part 0 at `x` metres along THREE x. */
-function portalMesh(x: number): THREE.Group {
-  const g = new THREE.Group();
-  const part = new THREE.Group(); part.name = 'part_0'; part.position.set(x, 0, 0);
-  part.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshLambertMaterial()));
+function portalMesh(x: number): TestNode {
+  const g = new TestNode();
+  const part = new TestNode(); part.name = 'part_0'; part.position.set(x, 0, 0);
+  part.add(new TestNode(new TestGeometry(), new TestMaterial()));
   g.add(part);
   return g;
 }
@@ -277,11 +277,11 @@ describe('a streamed GfxObj rebuild keeps the object\'s part emitters running', 
     // The local player's Hidden script starts on its model before the model is
     // added to the scene; a world teardown before UnHide removed the model and
     // the bubbles stayed where the player had stood (Coldeve, 2026-10-12).
-    const scene = new THREE.Scene();
+    const scene = new TestNode();
     const mesh = portalMesh(0);
     const src = makeEmitterFrameSource(mesh.children[0], { x: 0, y: 0, z: 0 });
     const sys = new ParticleSystem(PORTAL_SWIRL, 0xffffff, undefined, src);
-    const pos = new THREE.Vector3(); const quat = new THREE.Quaternion();
+    const pos = new Vec3(); const quat = new Quat();
     expect(src.getFrame(pos, quat)).toBe(true); // a bare frame before placement
     sys.update(0.5);
     expect(sys.isStopped).toBe(false);
@@ -297,15 +297,15 @@ describe('a streamed GfxObj rebuild keeps the object\'s part emitters running', 
   });
 
   it('a frame never placed in a scene stays a bare frame', () => {
-    const node = new THREE.Group(); node.position.set(1, 2, 3);
+    const node = new TestNode(); node.position.set(1, 2, 3);
     const src = makeEmitterFrameSource(node, { x: 0, y: 0, z: 0 });
-    const pos = new THREE.Vector3(); const quat = new THREE.Quaternion();
+    const pos = new Vec3(); const quat = new Quat();
     for (let i = 0; i < 3; i++) expect(src.getFrame(pos, quat)).toBe(true);
     expect(pos.x).toBeCloseTo(1, 5);
   });
 
   it('a parent that really despawned (no rebuild) still stops its emitter', () => {
-    const scene = new THREE.Scene();
+    const scene = new TestNode();
     const mesh = portalMesh(0); scene.add(mesh);
     const sys = new ParticleSystem(PORTAL_SWIRL, 0xffffff, undefined, makeEmitterFrameSource(mesh.children[0], { x: 0, y: 0, z: 0 }));
     sys.update(0.5);

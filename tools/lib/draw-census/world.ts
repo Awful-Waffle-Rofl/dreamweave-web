@@ -1,7 +1,7 @@
 /**
  * Draw census (tools/draw-census.ts): the world assembler. Builds the shipped world around one spot in Node -
  * the real SceneManager, the real builders (terrain, landblock objects, scenery / statics / building pools,
- * interior cells, sky) and a real THREE.WebGLRenderer on the recording stub context
+ * interior cells, sky) and a no-op world canvas
  * (tests/_harness/stubGl.ts) - so three.js itself decides culling, groups, instancing and passes.
  *
  * v1 MIRRORS main.ts's world wiring (design decision: no upstream extraction, keep upstream diffs minimal).
@@ -12,14 +12,12 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import * as THREE from 'three';
 import { DatDatabase } from '../../../packages/dat-parser/src/DatDatabase.js';
 import { DatReader } from '../../../packages/dat-parser/src/DatReader.js';
 import { RegionDesc } from '../../../packages/dat-parser/src/file-types/RegionDesc.js';
 import { CellLandblock } from '../../../packages/dat-parser/src/file-types/CellLandblock.js';
 import { SceneManager } from '../../../packages/renderer/src/scene/SceneManager.js';
 import type { WorldCanvas } from '../../../packages/renderer/src/scene/WorldCanvas.js';
-import { installMirrorAwareCulling, type MirrorCullingRenderer } from '../../../packages/renderer/src/scene/WorldMirror.js';
 import { TextureManager } from '../../../packages/renderer/src/models/TextureManager.js';
 import { MaterialFactory } from '../../../packages/renderer/src/models/MaterialFactory.js';
 import { ModelRenderer } from '../../../packages/renderer/src/models/ModelRenderer.js';
@@ -43,7 +41,6 @@ import { createGfxWorldEnv } from '../../../packages/renderer/src/dreamweave/gfx
 import { createGfxSettings, presetEffects } from '../../../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
 import { createLandHeights } from '../../../packages/renderer/src/dreamweave/gfx/horizon/landHeights.js';
 import type { GfxController, GfxPreset } from '../../../packages/renderer/src/dreamweave/gfx/contract.js';
-import { createStubRenderer, type StubGl } from '../../../tests/_harness/stubGl.js';
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 
@@ -105,8 +102,6 @@ export function openCensusDats(datRoot = join(REPO_ROOT, 'dat')): Dats {
 /** Everything the frame step (frame.ts) and the census need from an assembled world. */
 export interface CensusWorld {
   sceneManager: SceneManager;
-  renderer: THREE.WebGLRenderer;
-  stub: StubGl;
   dats: Dats;
   terrainManager: TerrainManager;
   terrainStreamer: TerrainStreamer;
@@ -143,10 +138,8 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
   // main.ts:2221-2227 - the scene manager with the shipped fog; initRenderer touches window, so the stub
   // renderer is assigned instead and given what initRenderer gives it (SceneManager.ts:172-179).
   const sceneManager = new SceneManager({ clearColor: 0x87ceeb, fogColor: 0x87ceeb, fogNear: 300, fogFar: 1800 });
-  const { renderer, stub } = createStubRenderer(CENSUS_VIEWPORT.width, CENSUS_VIEWPORT.height, { extensions: CENSUS_GL_EXTENSIONS });
-  renderer.setClearColor(sceneManager.clearColor);
-  // The census draws with a real THREE.WebGLRenderer on the stub GL (it counts three's draws); SceneManager only sizes it here, so the slice it touches is all it needs.
-  sceneManager.renderer = renderer as unknown as WorldCanvas;
+  // The census draws nothing on a canvas (acgl2 draws the rows in draw-census/acgl2.ts on the recording fake context): SceneManager only sizes the world canvas, so a no-op stand-in is all it needs.
+  sceneManager.renderer = { setSize() {}, setPixelRatio() {}, domElement: null } as unknown as WorldCanvas;
   sceneManager.resize(CENSUS_VIEWPORT.width, CENSUS_VIEWPORT.height);
 
   // main.ts:2334-2335, :2350-2352 - one TextureManager (shared portal; no highres companion: it swaps texels, never draws).
@@ -235,15 +228,13 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
   const skybox = new SkyboxRenderer(regionDesc.skyInfo, regionDesc.gameTime);
   skybox.pinDayGroup(options.dayGroup ?? 0);
   skybox.updateTimeOfDay(options.timeOfDay ?? 0.5);
-  if (sceneManager.scene.background instanceof THREE.Color) skybox.setSceneBackground(sceneManager.scene.background);
   // main.ts:2777-2787 - sky objects (clouds, sun, moons, stars), then the phase re-applied.
   skybox.initSkyObjects(modelRenderer);
-  if (skybox.skyObjectsGroup) sceneManager.scene.add(skybox.skyObjectsGroup);
   skybox.freezeTimeOfDay(options.timeOfDay ?? 0.5);
   skybox.updateTimeOfDay(options.timeOfDay ?? 0.5);
 
   const world: CensusWorld = {
-    sceneManager, renderer, stub, dats, terrainManager, terrainStreamer, landblockEvents, landblockObjects, envCellRenderer,
+    sceneManager, dats, terrainManager, terrainStreamer, landblockEvents, landblockObjects, envCellRenderer,
     setupModelRenderer, modelRenderer, materialFactory, textureManager, appearanceManager, degradeLod,
     outdoorCollision, entryCounts, skybox, options,
     setDrawDistance(blocks: number): void {

@@ -27,9 +27,9 @@
  * 0x0057eb60) EXCEPT that it compares |dist| without subtracting a Degrade
  * Distance: EraWorldRules.degradeDistanceShift, false for 1999.
  */
+import { TestGeometry, TestMaterial, TestNode, Vec3 } from './_harness/testNode.js';
 import { describe, it, expect, beforeAll } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
 import { GfxObj } from '../packages/dat-parser/src/file-types/GfxObj.js';
@@ -97,7 +97,7 @@ describe('the level pick per era: 1999 get_degrade @ 0x0044b6d0 has no Degrade D
       { gfxObjId: 0, degradeMode: 1, minDist: 3.4028234663852886e+38, idealDist: 3.4028234663852886e+38, maxDist: 3.4028234663852886e+38 },
     ],
     levelIds: [0x01001126, 0x01001140, 0],
-    sortCenter: new THREE.Vector3(),
+    sortCenter: new Vec3(),
   };
 
   it('the era rules: end of retail and the classic eras shift, 1999 does not', () => {
@@ -215,9 +215,9 @@ describe.skipIf(!have1999)('AC1999 portal — GfxObjs served with their implied 
     }
     // The shipped part path: attaching swaps the base meshes for level 0's at once.
     const built: number[] = [];
-    const part = new THREE.Group();
-    part.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshLambertMaterial()));
-    expect(lod.attachPart(part, 0x0100004e, (id) => { built.push(id); return new THREE.Group(); })).toBe(true);
+    const part = new TestNode();
+    part.add(new TestNode(new TestGeometry(), new TestMaterial()));
+    expect(lod.attachPart(part, 0x0100004e, (id) => { built.push(id); return new TestNode(); })).toBe(true);
     expect(built).toEqual([0x01001787]);
     expect(part.children[0].visible).toBe(false);
   });

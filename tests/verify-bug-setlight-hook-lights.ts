@@ -10,9 +10,9 @@
  * PhysicsScriptTables (Flame Bolt's 0x34000005 among them): a bolt vanishes
  * and its light goes out when it hits.
  */
+import { TestNode } from './_harness/testNode.js';
 import { describe, it, expect, afterEach, beforeAll } from 'vitest';
 import * as fs from 'fs';
-import * as THREE from 'three';
 import { PhysicsState } from '@ac/shared';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { carriesLights } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.js';
@@ -158,7 +158,7 @@ describe('NoDraw hook → CPhysicsObj::set_nodraw on the server object', () => {
 
   it('an anchor that is not a server object is hidden directly', () => {
     const { player } = rig(0);
-    const g = new THREE.Group();
+    const g = new TestNode();
     player.play(noDrawScript(1), scriptAnchor(g));
     expect(g.visible).toBe(false);
   });

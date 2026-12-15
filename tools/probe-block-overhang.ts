@@ -42,7 +42,6 @@
  * Both need the whole world (no block list, no --sample). Neither runs in CI (no DATs there).
  */
 import { resolve } from 'node:path';
-import * as THREE from 'three';
 import { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { FileDatBytes } from '../packages/dat-parser/src/node/FileDatBytes.js';

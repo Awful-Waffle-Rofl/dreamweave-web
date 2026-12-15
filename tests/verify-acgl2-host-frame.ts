@@ -2,8 +2,8 @@
  * acgl2 host bridge (dreamweave/acgl2/frame.ts + frameInput.ts): the FrameInput the builder produces, and the world frame's diagnostics knobs.
  * The frame order itself (clear, sky pass 0, opaque, sky pass 1, alpha) is pinned by verify-acgl2-host-install.ts.
  */
+import { Mat4, TestCamera, TestNode, Vec3, Vec4 } from './_harness/testNode.js';
 import { cameraRecordOf, recordOfCamera } from './_harness/cameraRecordOf.js';
-import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { Acgl2FrameError, drawAcgl2Frame, type Acgl2FrameDeps } from '../packages/renderer/src/dreamweave/acgl2/frame.ts';
 import { mirrorCameraX } from './_harness/mirrorCameraX.js';
@@ -12,9 +12,9 @@ import { createSkyFogRecord, createSkyLightsRecord, setSunDir, skyLights } from 
 
 describe('FrameInputBuilder', () => {
   function world() {
-    const scene = new THREE.Scene();
+    const scene = new TestNode();
     const fog = createSkyFogRecord();
-    const camera = new THREE.PerspectiveCamera(60, 2, 0.1, 4000);
+    const camera = new TestCamera(60, 2, 0.1, 4000);
     camera.position.set(123456.789, 12.5, -98765.4321);
     camera.rotation.y = 0.7;
     mirrorCameraX(camera); // the reference: three's own mirrored camera, which the record must reproduce
@@ -34,17 +34,17 @@ describe('FrameInputBuilder', () => {
     expect(f.cameraPos[0]).toBe(123456.789); // a Float32 would read 123456.7890625
     expect(f.cameraPos[2]).toBe(-98765.4321);
     expect(f.view).toBeInstanceOf(Float64Array);
-    const inv = new THREE.Matrix4().copy(camera.matrixWorld).invert().toArray();
+    const inv = new Mat4().copy(camera.matrixWorld).invert().toArray();
     for (let i = 0; i < 16; i++) expect(Math.abs(f.view[i] - (i % 4 === 0 ? -inv[i] : inv[i])) <= 1e-9 * Math.max(1, Math.abs(inv[i])), `view[${i}]`).toBe(true);
-    const plain = new THREE.PerspectiveCamera(60, 2, 0.1, 4000).projectionMatrix.elements;
+    const plain = new TestCamera(60, 2, 0.1, 4000).projectionMatrix.elements;
     for (let i = 0; i < 16; i++) expect(f.proj[i]).toBeCloseTo(Math.fround(plain[i]), 6); // (a negated zero reads -0)
     // The clip position of points around the camera, camera-relative so f32 precision is not the subject, equals three's.
-    const three = new THREE.Matrix4().copy(camera.projectionMatrix).multiply(new THREE.Matrix4().copy(camera.matrixWorld).invert());
-    const mine = new THREE.Matrix4().fromArray(Array.from(f.proj)).multiply(new THREE.Matrix4().fromArray(Array.from(f.view)));
+    const three = new Mat4().copy(camera.projectionMatrix).multiply(new Mat4().copy(camera.matrixWorld).invert());
+    const mine = new Mat4().fromArray(Array.from(f.proj)).multiply(new Mat4().fromArray(Array.from(f.view)));
     for (const d of [[0, 0, -10], [5, 1, -20], [-7, 2, 3], [100, -3, 40], [-2, 9, -300]]) {
-      const w = new THREE.Vector3(camera.position.x + d[0], camera.position.y + d[1], camera.position.z + d[2]);
-      const c1 = new THREE.Vector4(w.x, w.y, w.z, 1).applyMatrix4(three);
-      const c2 = new THREE.Vector4(w.x, w.y, w.z, 1).applyMatrix4(mine);
+      const w = new Vec3(camera.position.x + d[0], camera.position.y + d[1], camera.position.z + d[2]);
+      const c1 = new Vec4(w.x, w.y, w.z, 1).applyMatrix4(three);
+      const c2 = new Vec4(w.x, w.y, w.z, 1).applyMatrix4(mine);
       for (const k of ['x', 'y', 'z', 'w'] as const) expect(c2[k]).toBeCloseTo(c1[k], 2);
     }
   });
@@ -55,7 +55,7 @@ describe('FrameInputBuilder', () => {
     expect(c.cameraPos[0]).toBe(123456.789);
     expect(c.cameraPos[1]).toBe(12.5);
     expect(c.cameraPos[2]).toBe(-98765.4321);
-    const inv = new THREE.Matrix4().copy(camera.matrixWorld).invert().toArray();
+    const inv = new Mat4().copy(camera.matrixWorld).invert().toArray();
     for (let i = 0; i < 16; i++) expect(Math.abs(c.view[i] - (i % 4 === 0 ? -inv[i] : inv[i])) <= 1e-9 * Math.max(1, Math.abs(inv[i])), `view[${i}]`).toBe(true);
     const f = b.build(true);
     expect(c.view).toBe(f.view);

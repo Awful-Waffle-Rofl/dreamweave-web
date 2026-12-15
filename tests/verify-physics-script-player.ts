@@ -16,8 +16,8 @@
  *
  * Reference: packages/renderer/src/effects/PhysicsScriptPlayer.ts
  */
+import { TestNode, Vec3 } from './_harness/testNode.js';
 import { describe, it, expect, vi } from 'vitest';
-import { Object3D, Vector3 } from 'three';
 import { PhysicsScriptPlayer } from '@ac/renderer/effects/PhysicsScriptPlayer.js';
 import { AnimationHookType } from '@ac/dat-parser';
 import type { PhysicsScript } from '@ac/dat-parser';
@@ -49,7 +49,7 @@ describe('PhysicsScriptPlayer.play — synchronous t=0 dispatch', () => {
   it('fires Sound hooks at t=0 synchronously before update() is called', () => {
     const deps = makeFakeDeps();
     const player = new PhysicsScriptPlayer(deps);
-    const anchor = new Object3D();
+    const anchor = new TestNode();
     anchor.position.set(10, 20, 30);
     const script = makeScript(0x33000001, [
       { t: 0, hook: { hookType: AnimationHookType.Sound, direction: 0, soundId: 0x0A000042 } },
@@ -65,7 +65,7 @@ describe('PhysicsScriptPlayer.play — synchronous t=0 dispatch', () => {
   it('fires CreateParticle hooks at t=0 with resolved emitter info', () => {
     const deps = makeFakeDeps();
     const player = new PhysicsScriptPlayer(deps);
-    const anchor = new Object3D();
+    const anchor = new TestNode();
     anchor.position.set(5, 5, 5);
     const script = makeScript(0x33000002, [
       {
@@ -89,7 +89,7 @@ describe('PhysicsScriptPlayer.play — synchronous t=0 dispatch', () => {
   it('skips CreateParticle hooks when the emitter info is missing', () => {
     const deps = makeFakeDeps();
     const player = new PhysicsScriptPlayer(deps);
-    const anchor = new Object3D();
+    const anchor = new TestNode();
     const script = makeScript(0x33000003, [
       {
         t: 0,
@@ -112,7 +112,7 @@ describe('PhysicsScriptPlayer.update — time-based dispatch', () => {
   it('fires later hooks when elapsed time crosses their startTime', () => {
     const deps = makeFakeDeps();
     const player = new PhysicsScriptPlayer(deps);
-    const anchor = new Object3D();
+    const anchor = new TestNode();
     const script = makeScript(0x33000010, [
       { t: 0.5, hook: { hookType: AnimationHookType.Sound, direction: 0, soundId: 0x0A000001 } },
       { t: 1.5, hook: { hookType: AnimationHookType.Sound, direction: 0, soundId: 0x0A000002 } },
@@ -139,7 +139,7 @@ describe('PhysicsScriptPlayer.update — time-based dispatch', () => {
   it('does not double-fire hooks across multiple update() ticks', () => {
     const deps = makeFakeDeps();
     const player = new PhysicsScriptPlayer(deps);
-    const anchor = new Object3D();
+    const anchor = new TestNode();
     const script = makeScript(0x33000011, [
       { t: 0.1, hook: { hookType: AnimationHookType.Sound, direction: 0, soundId: 0x0A000003 } },
     ]);
@@ -155,8 +155,8 @@ describe('PhysicsScriptPlayer.stopForAnchor — cancellation', () => {
   it('removes only the scripts targeting that anchor', () => {
     const deps = makeFakeDeps();
     const player = new PhysicsScriptPlayer(deps);
-    const a = new Object3D();
-    const b = new Object3D();
+    const a = new TestNode();
+    const b = new TestNode();
     const longScript = makeScript(0x33000020, [
       { t: 10, hook: { hookType: AnimationHookType.Sound, direction: 0, soundId: 0x0A000099 } },
     ]);
@@ -178,7 +178,7 @@ describe('PhysicsScriptPlayer — NoDraw hook', () => {
   it('toggles anchor.visible when the NoDraw hook fires', () => {
     const deps = makeFakeDeps();
     const player = new PhysicsScriptPlayer(deps);
-    const anchor = new Object3D();
+    const anchor = new TestNode();
     expect(anchor.visible).toBe(true);
     const script = makeScript(0x33000030, [
       { t: 0, hook: { hookType: AnimationHookType.NoDraw, direction: 0, noDraw: 1 } },
@@ -192,7 +192,7 @@ describe('PhysicsScriptPlayer — tween hooks (Scale / Luminous / Diffuse / Tran
   it('Scale hook interpolates anchor.scale from current to end over time', () => {
     const deps = makeFakeDeps();
     const player = new PhysicsScriptPlayer(deps);
-    const anchor = new Object3D();
+    const anchor = new TestNode();
     anchor.scale.setScalar(1.0);
     const script = makeScript(0x33000060, [
       { t: 0, hook: { hookType: AnimationHookType.Scale, direction: 0, end: 2.0, time: 1.0 } },
@@ -212,7 +212,7 @@ describe('PhysicsScriptPlayer — tween hooks (Scale / Luminous / Diffuse / Tran
   it('Scale hook reports every value it writes to the host (the setScale dep), so the host can keep the object\'s record in step', () => {
     const setScale = vi.fn();
     const player = new PhysicsScriptPlayer({ ...makeFakeDeps(), setScale });
-    const anchor = new Object3D();
+    const anchor = new TestNode();
     const script = makeScript(0x33000061, [
       { t: 0, hook: { hookType: AnimationHookType.Scale, direction: 0, end: 2.0, time: 1.0 } },
     ]);
@@ -230,12 +230,12 @@ describe('PhysicsScriptPlayer — tween hooks (Scale / Luminous / Diffuse / Tran
 
   // CPhysicsPart::SetLuminosity → CMaterial::SetLuminositySimple: the value IS the part's luminosity. The slot in the object's record holds it (C1b-3f-3: no material is written).
   it('Luminous hook interpolates the luminosity of every part in the object\'s record', async () => {
-    const { MeshLambertMaterial, Mesh, BufferGeometry } = await import('three');
+    const { TestMaterial: MeshLambertMaterial, TestNode: Mesh, TestGeometry: BufferGeometry } = await import('./_harness/testNode.js');
     const deps = makeFakeDeps();
     const player = new PhysicsScriptPlayer(deps);
-    const anchor = new Object3D();
+    const anchor = new TestNode();
     const mat = new MeshLambertMaterial();
-    const part = new Object3D(); part.name = 'part_0';
+    const part = new TestNode(); part.name = 'part_0';
     part.add(new Mesh(new BufferGeometry(), mat));
     anchor.add(part);
     const rec = recordFromRoot(anchor);
@@ -252,13 +252,13 @@ describe('PhysicsScriptPlayer — tween hooks (Scale / Luminous / Diffuse / Tran
   });
 
   it('Transparent hook tweens TRANSLUCENCY (CPhysicsObj::SetTranslucency2 @ 0050fb50): 1 → 0 fades in', async () => {
-    const { MeshBasicMaterial, Mesh, BufferGeometry } = await import('three');
+    const { TestMaterial: MeshBasicMaterial, TestNode: Mesh, TestGeometry: BufferGeometry } = await import('./_harness/testNode.js');
     const deps = makeFakeDeps();
     const player = new PhysicsScriptPlayer(deps);
-    const anchor = new Object3D();
+    const anchor = new TestNode();
     const mat = new MeshBasicMaterial();
     const mesh = new Mesh(new BufferGeometry(), mat);
-    const part = new Object3D(); part.name = 'part_0'; part.add(mesh); anchor.add(part);
+    const part = new TestNode(); part.name = 'part_0'; part.add(mesh); anchor.add(part);
     const rec = recordFromRoot(anchor);
     const script = makeScript(0x33000062, [
       { t: 0, hook: { hookType: AnimationHookType.Transparent, direction: 0, start: 1.0, end: 0.0, time: 2.0 } },
@@ -284,7 +284,7 @@ describe('PhysicsScriptPlayer — SoundTweaked (probability-gated)', () => {
   it('fires the sound when probability is 1.0', () => {
     const deps = makeFakeDeps();
     const player = new PhysicsScriptPlayer(deps);
-    const anchor = new Object3D();
+    const anchor = new TestNode();
     const script = makeScript(0x33000080, [
       {
         t: 0,
@@ -306,7 +306,7 @@ describe('PhysicsScriptPlayer — SoundTweaked (probability-gated)', () => {
   it('skips the sound when probability is 0.0', () => {
     const deps = makeFakeDeps();
     const player = new PhysicsScriptPlayer(deps);
-    const anchor = new Object3D();
+    const anchor = new TestNode();
     const script = makeScript(0x33000081, [
       {
         t: 0,
@@ -329,7 +329,7 @@ describe('PhysicsScriptPlayer — Ethereal/ReplaceObject/CallPES/SetOmega', () =
   it('Ethereal hook sets userData.ethereal flag on anchor', () => {
     const deps = makeFakeDeps();
     const player = new PhysicsScriptPlayer(deps);
-    const anchor = new Object3D();
+    const anchor = new TestNode();
     const script = makeScript(0x33000070, [
       { t: 0, hook: { hookType: AnimationHookType.Ethereal, direction: 0, ethereal: 1 } },
     ]);
@@ -340,7 +340,7 @@ describe('PhysicsScriptPlayer — Ethereal/ReplaceObject/CallPES/SetOmega', () =
   it('Ethereal hook with ethereal=0 sets flag to false', () => {
     const deps = makeFakeDeps();
     const player = new PhysicsScriptPlayer(deps);
-    const anchor = new Object3D();
+    const anchor = new TestNode();
     const script = makeScript(0x33000071, [
       { t: 0, hook: { hookType: AnimationHookType.Ethereal, direction: 0, ethereal: 0 } },
     ]);
@@ -351,8 +351,8 @@ describe('PhysicsScriptPlayer — Ethereal/ReplaceObject/CallPES/SetOmega', () =
   it('ReplaceObject hook tags a named part with replacePartId', () => {
     const deps = makeFakeDeps();
     const player = new PhysicsScriptPlayer(deps);
-    const anchor = new Object3D();
-    const part = new Object3D();
+    const anchor = new TestNode();
+    const part = new TestNode();
     part.name = 'part_3';
     anchor.add(part);
     const script = makeScript(0x33000072, [
@@ -377,7 +377,7 @@ describe('PhysicsScriptPlayer — Ethereal/ReplaceObject/CallPES/SetOmega', () =
     ]));
     deps.playPositionalSound = nestedSound as never;
     const player = new PhysicsScriptPlayer({ ...deps, soundPlayer: { playPositionalSound: nestedSound.mockResolvedValue(undefined) } as never });
-    const anchor = new Object3D();
+    const anchor = new TestNode();
     const script = makeScript(0x33000073, [
       { t: 0, hook: { hookType: AnimationHookType.CallPES, direction: 0, pes: 0x33000099, pause: 0 } },
     ]);
@@ -389,7 +389,7 @@ describe('PhysicsScriptPlayer — Ethereal/ReplaceObject/CallPES/SetOmega', () =
   it('SetOmega hook stashes axis on anchor.userData.omega', () => {
     const deps = makeFakeDeps();
     const player = new PhysicsScriptPlayer(deps);
-    const anchor = new Object3D();
+    const anchor = new TestNode();
     const script = makeScript(0x33000074, [
       { t: 0, hook: { hookType: AnimationHookType.SetOmega, direction: 0, axis: { x: 0, y: 1, z: 0 } } },
     ]);
@@ -405,7 +405,7 @@ describe('PhysicsScriptPlayer — Ethereal/ReplaceObject/CallPES/SetOmega', () =
     ]));
     const rollDice = vi.fn((_min: number, max: number) => max * 0.5);
     const player = new PhysicsScriptPlayer({ ...deps, rollDice, soundPlayer: { playPositionalSound: nestedSound } as never });
-    const anchor = new Object3D();
+    const anchor = new TestNode();
     const script = makeScript(0x33000075, [
       { t: 0, hook: { hookType: AnimationHookType.CallPES, direction: 0, pes: 0x330000a0, pause: 2 } },
     ]);
@@ -425,7 +425,7 @@ describe('PhysicsScriptPlayer — Ethereal/ReplaceObject/CallPES/SetOmega', () =
       { t: 0, hook: { hookType: AnimationHookType.Sound, direction: 0, soundId: 0x0A0000ac } },
     ]));
     const player = new PhysicsScriptPlayer({ ...deps, rollDice: (_a, max) => max, soundPlayer: { playPositionalSound: nestedSound } as never });
-    const anchor = new Object3D();
+    const anchor = new TestNode();
     const script = makeScript(0x33000076, [
       { t: 0, hook: { hookType: AnimationHookType.CallPES, direction: 0, pes: 0x330000a1, pause: 2 } },
     ]);
@@ -438,9 +438,9 @@ describe('PhysicsScriptPlayer — Ethereal/ReplaceObject/CallPES/SetOmega', () =
 
 describe('PhysicsScriptPlayer — per-part tween hooks (LuminousPart / DiffusePart / TransparentPart)', () => {
   const twoParts = async (n0: number, n1: number) => {
-    const { MeshBasicMaterial, Mesh, BufferGeometry } = await import('three');
-    const anchor = new Object3D();
-    const mk = (n: number) => { const p = new Object3D(); p.name = `part_${n}`; p.add(new Mesh(new BufferGeometry(), new MeshBasicMaterial())); anchor.add(p); return p; };
+    const { TestMaterial: MeshBasicMaterial, TestNode: Mesh, TestGeometry: BufferGeometry } = await import('./_harness/testNode.js');
+    const anchor = new TestNode();
+    const mk = (n: number) => { const p = new TestNode(); p.name = `part_${n}`; p.add(new Mesh(new BufferGeometry(), new MeshBasicMaterial())); anchor.add(p); return p; };
     const p0 = mk(n0), p1 = mk(n1);
     return { anchor, p0, p1, rec: recordFromRoot(anchor) };
   };
@@ -506,7 +506,7 @@ describe('PhysicsScriptPlayer — DefaultScript / DefaultScriptPart', () => {
       ...deps,
       soundPlayer: { playPositionalSound: nestedSound } as never,
     });
-    const anchor = new Object3D();
+    const anchor = new TestNode();
     anchor.userData.setupId = 0x02000081;
     const script = makeScript(0x33000200, [
       { t: 0, hook: { hookType: AnimationHookType.DefaultScript, direction: 0 } },
@@ -520,7 +520,7 @@ describe('PhysicsScriptPlayer — DefaultScript / DefaultScriptPart', () => {
     const deps = makeFakeDeps();
     deps.resolveDefaultScript = vi.fn(() => null);
     const player = new PhysicsScriptPlayer(deps);
-    const anchor = new Object3D();
+    const anchor = new TestNode();
     const script = makeScript(0x33000201, [
       { t: 0, hook: { hookType: AnimationHookType.DefaultScript, direction: 0 } },
     ]);
@@ -532,10 +532,10 @@ describe('PhysicsScriptPlayer — SetLight (SetLightHook::Execute → CPhysicsOb
   // BUG.setlight-hook-emissive-only — the hook switches the OBJECT's lights
   // (LightingOn + InitLights / DestroyLights), never its materials.
   it('SetLight lightsOn=1 asks the object to build its lights and leaves emissive alone', async () => {
-    const { MeshStandardMaterial, Mesh, BufferGeometry } = await import('three');
+    const { TestMaterial: MeshStandardMaterial, TestNode: Mesh, TestGeometry: BufferGeometry } = await import('./_harness/testNode.js');
     const setLights = vi.fn();
     const player = new PhysicsScriptPlayer({ ...makeFakeDeps(), setLights });
-    const anchor = new Object3D();
+    const anchor = new TestNode();
     const mat = new MeshStandardMaterial({ emissive: 0xff8000 });
     mat.emissiveIntensity = 0;
     anchor.add(new Mesh(new BufferGeometry(), mat));
@@ -549,10 +549,10 @@ describe('PhysicsScriptPlayer — SetLight (SetLightHook::Execute → CPhysicsOb
   });
 
   it('SetLight lightsOn=0 asks the object to destroy its lights', async () => {
-    const { MeshStandardMaterial, Mesh, BufferGeometry } = await import('three');
+    const { TestMaterial: MeshStandardMaterial, TestNode: Mesh, TestGeometry: BufferGeometry } = await import('./_harness/testNode.js');
     const setLights = vi.fn();
     const player = new PhysicsScriptPlayer({ ...makeFakeDeps(), setLights });
-    const anchor = new Object3D();
+    const anchor = new TestNode();
     const mat = new MeshStandardMaterial({ emissive: 0xff8000 });
     mat.emissiveIntensity = 1.0;
     anchor.add(new Mesh(new BufferGeometry(), mat));
@@ -570,7 +570,7 @@ describe('PhysicsScriptPlayer — continuous effects (SetOmega rotation)', () =>
   it('SetOmega rotates the anchor over time on update(dt)', () => {
     const deps = makeFakeDeps();
     const player = new PhysicsScriptPlayer(deps);
-    const anchor = new Object3D();
+    const anchor = new TestNode();
     // omega.z = π/2 rad/sec around AC Z (= our Y) → 90° per second.
     const script = makeScript(0x33000400, [
       { t: 0, hook: { hookType: AnimationHookType.SetOmega, direction: 0, axis: { x: 0, y: 0, z: Math.PI / 2 } } },
@@ -587,7 +587,7 @@ describe('PhysicsScriptPlayer — continuous effects (SetOmega rotation)', () =>
   it('SetOmega with zero axis stops an existing rotation', () => {
     const deps = makeFakeDeps();
     const player = new PhysicsScriptPlayer(deps);
-    const anchor = new Object3D();
+    const anchor = new TestNode();
     player.play(makeScript(0x33000401, [
       { t: 0, hook: { hookType: AnimationHookType.SetOmega, direction: 0, axis: { x: 0, y: 0, z: 1 } } },
     ]), scriptAnchor(anchor));
@@ -606,7 +606,7 @@ describe('PhysicsScriptPlayer — continuous effects (SetOmega rotation)', () =>
   it('stopForAnchor clears continuous omega + texture-velocity', () => {
     const deps = makeFakeDeps();
     const player = new PhysicsScriptPlayer(deps);
-    const anchor = new Object3D();
+    const anchor = new TestNode();
     player.play(makeScript(0x33000420, [
       { t: 0, hook: { hookType: AnimationHookType.SetOmega, direction: 0, axis: { x: 0, y: 0, z: 1 } } },
       { t: 0, hook: { hookType: AnimationHookType.TextureVelocity, direction: 0, uSpeed: 1.0, vSpeed: 0.0 } },
@@ -622,8 +622,8 @@ describe('PhysicsScriptPlayer — continuous effects (SetOmega rotation)', () =>
 
 describe('PhysicsScriptPlayer — TextureVelocity / TextureVelocityPart write the record (acgl2 scrolls in the shader; the feed hands the velocity to the draw side)', () => {
   const rigRec = () => {
-    const anchor = new Object3D();
-    for (let i = 0; i < 2; i++) { const part = new Object3D(); part.name = `part_${i}`; anchor.add(part); }
+    const anchor = new TestNode();
+    for (let i = 0; i < 2; i++) { const part = new TestNode(); part.name = `part_${i}`; anchor.add(part); }
     return { anchor, rec: recordFromRoot(anchor) };
   };
   const slot = (rec: { uvVelU: Float32Array; uvVelV: Float32Array; uvAllU: number; uvAllV: number }, i: number): [number, number] => (i < rec.uvVelU.length ? [rec.uvVelU[i], rec.uvVelV[i]] : [rec.uvAllU, rec.uvAllV]);
@@ -672,9 +672,9 @@ describe('PhysicsScriptPlayer — DestroyParticle / StopParticle address the emi
   /** Deps whose spawnParticleEffect hands back a stoppable fake system. */
   function depsWithSystems() {
     const deps = makeFakeDeps();
-    const systems: Array<{ stop: ReturnType<typeof vi.fn>; handle: Object3D }> = [];
+    const systems: Array<{ stop: ReturnType<typeof vi.fn>; handle: TestNode }> = [];
     deps.spawnParticleEffect.mockImplementation(() => {
-      const sys = { stop: vi.fn(), handle: new Object3D() };
+      const sys = { stop: vi.fn(), handle: new TestNode() };
       systems.push(sys);
       return sys;
     });
@@ -690,7 +690,7 @@ describe('PhysicsScriptPlayer — DestroyParticle / StopParticle address the emi
   it('StopParticle stops only the emitter holding that id (StopParticleEmitter @ 0051b7b0)', () => {
     const { deps, systems } = depsWithSystems();
     const player = new PhysicsScriptPlayer(deps);
-    const anchor = new Object3D();
+    const anchor = new TestNode();
     player.executeHook(create(19) as never, scriptAnchor(anchor));
     player.executeHook(create(20) as never, scriptAnchor(anchor));
     player.executeHook({ hookType: AnimationHookType.StopParticle, direction: 0, emitterId: 19 } as never, scriptAnchor(anchor));
@@ -703,7 +703,7 @@ describe('PhysicsScriptPlayer — DestroyParticle / StopParticle address the emi
   it('DestroyParticle removes the emitter and its particles at once (DestroyParticleEmitter @ 0051b770)', () => {
     const { deps, systems, removeParticleSystem } = depsWithSystems();
     const player = new PhysicsScriptPlayer(deps);
-    const anchor = new Object3D();
+    const anchor = new TestNode();
     player.executeHook(create(7) as never, scriptAnchor(anchor));
     player.executeHook({ hookType: AnimationHookType.DestroyParticle, direction: 0, emitterId: 7 } as never, scriptAnchor(anchor));
     expect(removeParticleSystem).toHaveBeenCalledWith(systems[0]);
@@ -713,7 +713,7 @@ describe('PhysicsScriptPlayer — DestroyParticle / StopParticle address the emi
   it('a CreateParticle reusing a live id replaces that emitter (CreateParticleEmitter @ 0051b6c0)', () => {
     const { deps, systems, removeParticleSystem } = depsWithSystems();
     const player = new PhysicsScriptPlayer(deps);
-    const anchor = new Object3D();
+    const anchor = new TestNode();
     player.executeHook(create(1) as never, scriptAnchor(anchor));
     player.executeHook(create(1) as never, scriptAnchor(anchor));
     expect(removeParticleSystem).toHaveBeenCalledWith(systems[0]);
@@ -724,7 +724,7 @@ describe('PhysicsScriptPlayer — DestroyParticle / StopParticle address the emi
     const { deps } = depsWithSystems();
     deps.loadEmitterInfo.mockImplementation((id: number) => ({ id, hwGfxObjId: 0, gfxObjId: 0x01000001, lifespan: 1, lifespanRand: 0 }) as never);
     const player = new PhysicsScriptPlayer(deps);
-    player.executeHook(create(3) as never, scriptAnchor(new Object3D()));
+    player.executeHook(create(3) as never, scriptAnchor(new TestNode()));
     expect(deps.spawnParticleEffect).not.toHaveBeenCalled();
   });
 });
@@ -733,7 +733,7 @@ describe('PhysicsScriptPlayer.play — empty / single-step scripts', () => {
   it('no-ops for scripts with zero steps', () => {
     const deps = makeFakeDeps();
     const player = new PhysicsScriptPlayer(deps);
-    const anchor = new Object3D();
+    const anchor = new TestNode();
     const script = makeScript(0x33000040, []);
     player.play(script, scriptAnchor(anchor));
     expect(player.activeCount).toBe(0);
@@ -744,14 +744,14 @@ describe('PhysicsScriptPlayer.play — empty / single-step scripts', () => {
     const deps = makeFakeDeps();
     const player = new PhysicsScriptPlayer(deps);
     // Build a parent-child chain so anchor's worldPosition != localPosition.
-    const parent = new Object3D();
+    const parent = new TestNode();
     parent.position.set(100, 200, 300);
-    const anchor = new Object3D();
+    const anchor = new TestNode();
     anchor.position.set(1, 2, 3);
     parent.add(anchor);
     // Crucial: invoke updateMatrixWorld so getWorldPosition returns the composed value.
     parent.updateMatrixWorld(true);
-    expect(anchor.getWorldPosition(new Vector3())).toEqual(new Vector3(101, 202, 303));
+    expect(anchor.getWorldPosition(new Vec3())).toEqual(new Vec3(101, 202, 303));
     const script = makeScript(0x33000050, [
       { t: 0, hook: { hookType: AnimationHookType.Sound, direction: 0, soundId: 0x0A000050 } },
     ]);

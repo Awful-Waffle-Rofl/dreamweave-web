@@ -13,10 +13,10 @@
  *  S6 DECOMP.lighting-tick-cadence — fog every sky_info.tick_size, light every
  *     light_tick_size, sky objects per frame; SetDay resets both timers.
  */
+import { SRGBColorSpace, TestColor, TestLight } from './_harness/testNode.js';
 import { SKY_OBJ_SCALE } from '@ac/world-geom/skyFrame.js';
 import { describe, it, expect, beforeAll } from 'vitest';
 import fs from 'node:fs';
-import * as THREE from 'three';
 import {
   SkyboxRenderer, ENVIRON_OVERRIDE_TRANSITION_STEP, type EnvironOverride,
 } from '../packages/renderer/src/effects/SkyboxRenderer.js';
@@ -47,7 +47,7 @@ function makeSky(opts: { tick?: number; light?: number; dayLength?: number; fram
   } as never;
   const sky = new SkyboxRenderer(desc, { dayLength: opts.dayLength ?? 1e9, zeroTimeOfYear: 0, zeroYear: 10, daysPerYear: 360 } as never);
   const fog = makeFog(0x000000, 1, 2);
-  const bg = new THREE.Color(0, 0, 0);
+  const bg = new TestColor(0, 0, 0);
   sky.setFog(fog);
   sky.setSceneBackground(bg);
   return { sky, fog, bg };
@@ -61,8 +61,8 @@ const RED_OVERRIDE: EnvironOverride = {
 
 const rawBytes = (c: ArrayLike<number>): [number, number, number] =>
   [Math.round(c[0] * 255), Math.round(c[1] * 255), Math.round(c[2] * 255)];
-const srgbBytes = (c: THREE.Color): [number, number, number] => {
-  const s = c.getRGB(new THREE.Color(), THREE.SRGBColorSpace);
+const srgbBytes = (c: TestColor): [number, number, number] => {
+  const s = c.getRGB(new TestColor(), SRGBColorSpace);
   return [Math.round(s.r * 255), Math.round(s.g * 255), Math.round(s.b * 255)];
 };
 
@@ -128,7 +128,7 @@ describe('S2 DECOMP.environs-ambient-additive — the override REPLACES the ambi
 
   it('SceneManager owns no ambient light at all (no second, additive ambient)', () => {
     const sm = new SceneManager({ fogColor: 0x808080 });
-    expect(sm.scene.children.filter((c) => c instanceof THREE.AmbientLight)).toHaveLength(0);
+    expect(sm.scene.children.filter((c) => c instanceof TestLight)).toHaveLength(0);
   });
 
   it('Clear returns to the day ambient on the next light tick, with no blend back', () => {

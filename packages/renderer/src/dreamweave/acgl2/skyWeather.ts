@@ -20,6 +20,8 @@
 import type { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
 import { skyObjectFrameRaw, type SkyObjectFrameRaw } from '@ac/world-geom';
 import { ParticleNode, type ParticleSystem } from '../../effects/ParticleSystem.js';
+import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
+import { skyAnchorInfo } from '../../effects/SkyAnchors.js';
 
 /** The slice of the acgl2 instance this reads (checked by shape: the instance comes from a dynamic import). */
 export interface SkyWeatherTarget {
@@ -29,11 +31,8 @@ export interface SkyWeatherTarget {
   readonly skyParticles?: readonly { update(dt: number): void }[] | null;
 }
 
-/**
- * The sky object a carrier follows (the script player's anchor node for a SETUP sky object): what this file reads of it is its `userData.skyProps` and whether it is still in the sky group
- * (`parent`). Structural, so this module imports no three (SkyboxRenderer's anchor is a three group and satisfies it).
- */
-export interface SkyAnchorNode { readonly parent: object | null; readonly userData: Record<string, unknown> }
+/** The sky object a carrier follows: the script player's anchor for a SETUP sky object (a record of effects/SkyAnchors, whose `props` this file reads and whose `alive` says it is still in the sky). */
+type SkyAnchorNode = ObjectRecord;
 
 interface Carrier { anchor: SkyAnchorNode; matrix: Float64Array; props: number; handles: number[] }
 
@@ -83,7 +82,7 @@ export class SkyWeatherEmitters {
   /** Start `sh` in acgl2 on its carrier; false when acgl2 built none (no hardware GfxObj). Needs `canStart()`. */
   private start(sh: SkyHandle): boolean {
     const t = this.target!;
-    const props = Number(sh.anchor.userData.skyProps ?? 0) >>> 0;
+    const props = (skyAnchorInfo(sh.anchor)?.props ?? 0) >>> 0;
     let c = this.byAnchor.get(sh.anchor);
     if (!c) { c = { anchor: sh.anchor, matrix: new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), props, handles: [] }; this.byAnchor.set(sh.anchor, c); this.list.push(c); }
     const h = t.startSkyParticle!((props & 1) !== 0, sh.info, c.matrix, sh.offset);
@@ -107,7 +106,7 @@ export class SkyWeatherEmitters {
     // Backwards, so a swap-remove puts an already-visited carrier into the freed slot.
     for (let i = list.length - 1; i >= 0; i--) {
       const c = list[i];
-      if (!c.anchor.parent && c.handles.length === 0) { this.removeCarrier(i); continue; }
+      if (skyAnchorInfo(c.anchor)?.alive !== true && c.handles.length === 0) { this.removeCarrier(i); continue; }
       const f = skyObjectFrameRaw(c.props, camera[0], camera[1], camera[2], SCRATCH);
       c.matrix[12] = f.cellX + f.localX; c.matrix[13] = f.cellY + f.localY; c.matrix[14] = f.cellZ + f.localZ;
       const hs = c.handles;

@@ -13,8 +13,8 @@
  * The real-Setup draw-list identity (a human NPC at many distances and across an appearance swap) is in
  * verify-perf-elide-parts-dats.ts.
  */
+import { TestNode, Vec3 } from './_harness/testNode.js';
 import { describe, expect, it } from 'vitest';
-import * as THREE from 'three';
 import { DegradeLod, type DegradeChain } from '../packages/renderer/src/models/DegradeLod.js';
 import { chainNeverDraws, DegradeMode, selectDegradeLevel } from '@ac/world-geom/degrade.js';
 import { SetupModelRenderer } from '../packages/renderer/src/models/SetupModelRenderer.js';
@@ -31,7 +31,7 @@ const lvl = (gfxObjId: number, min: number, ideal: number, max: number) => ({ gf
 const PH_LEVELS = [lvl(PH, 0, 0, 0), lvl(0, INF, INF, INF)];
 const REAL_LEVELS = [lvl(REAL, 10, 25, 50), lvl(0x01000020, 25, 50, 100), lvl(0, INF, INF, INF)];
 const chainOf = (levels: ReturnType<typeof lvl>[]): DegradeChain => ({
-  infoId: 0x11000000, degrades: levels, levelIds: levels.map((l) => l.gfxObjId), sortCenter: new THREE.Vector3(),
+  infoId: 0x11000000, degrades: levels, levelIds: levels.map((l) => l.gfxObjId), sortCenter: new Vec3(),
 });
 
 describe('which chains never draw', () => {
@@ -88,7 +88,7 @@ function fakeSetup(opts: FakeSetupOptions = {}) {
   };
 }
 
-interface Rig { smr: SetupModelRenderer; lod: DegradeLod; made: number[]; build: (elide: boolean, partChanges?: Map<number, number>) => THREE.Group }
+interface Rig { smr: SetupModelRenderer; lod: DegradeLod; made: number[]; build: (elide: boolean, partChanges?: Map<number, number>) => TestNode }
 
 
 

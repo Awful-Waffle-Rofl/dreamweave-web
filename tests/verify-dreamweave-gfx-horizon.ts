@@ -2,10 +2,10 @@
  * Enhanced Graphics horizon ring: sector geometry (dreamweave/gfx/horizon/ringGeometry), the data source (landHeights,
  * TerrainManager.readBlock) and the time-sliced installer (horizon/index).
  */
+import { TestColor } from './_harness/testNode.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { RING_SAMPLE_CELLS, RING_SINK_M, RING_SKIRT_M, buildRingSector, ringIncludesBlock, type RingBlockData, type RingSectorInput } from '../packages/renderer/src/dreamweave/gfx/horizon/ringGeometry.js';
 import { LandblockMesh } from '../packages/renderer/src/terrain/LandblockMesh.js';
-import * as THREE from 'three';
 import { createHorizonRingRecord, type HorizonRingRecord, type HorizonSector } from '@ac/world-geom/records/horizonRing.js';
 import { noteDatMiss } from '@ac/dat-parser/streaming/DatMiss.js';
 import { NO_EFFECTS, type GfxEffects } from '../packages/renderer/src/dreamweave/gfx/contract.js';
@@ -960,7 +960,7 @@ describe('SkyboxRenderer.reapplyFog', () => {
     const sky = new SkyboxRenderer(desc, { dayLength: 1e9, zeroTimeOfYear: 0, zeroYear: 10, daysPerYear: 360 } as never);
     const fog = makeFog(0x000000, 1, 2);
     sky.setFog(fog);
-    sky.setSceneBackground(new THREE.Color(0, 0, 0));
+    sky.setSceneBackground(new TestColor(0, 0, 0));
     sky.noteLandscapeLoaded();
     let far = 6000;
     sky.setFogExtension(() => ({ near: 300, far }));

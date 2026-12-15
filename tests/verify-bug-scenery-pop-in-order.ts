@@ -31,8 +31,8 @@
  *
  * The real-DAT walks over the pooled instances (tools/probe-scenery-popin-order.ts) went with the pools (C3-sc): the world's scenery is acgl2's.
  */
+import { TestGeometry, TestMaterial, TestNode, Vec3 } from './_harness/testNode.js';
 import { describe, it, expect, vi } from 'vitest';
-import * as THREE from 'three';
 import { LandblockLoadScheduler, blockLoadScore, type LoadViewer } from '../packages/renderer/src/world/LandblockLoadScheduler.js';
 import { LandblockObjectStreamer, MAX_PREFETCH_BLOCK_FETCHES, type LandblockObjectStreamerDeps } from '../packages/renderer/src/world/LandblockObjectStreamer.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
@@ -220,9 +220,9 @@ const PLANT_CHAIN: DegradeChain = {
   infoId: 0x11000aaa,
   degrades: [lodEntry(PLANT, 0, 10, 20), lodEntry(PLANT_L1, 10, 20, 40), lodEntry(INVALID_DID, 3.4e38, 3.4e38, 3.4e38)],
   levelIds: [PLANT, PLANT_L1, INVALID_DID],
-  sortCenter: new THREE.Vector3(),
+  sortCenter: new Vec3(),
 };
-const box = () => { const g = new THREE.Group(); g.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial())); return g; };
+const box = () => { const g = new TestNode(); g.add(new TestNode(new TestGeometry(1, 1, 1), new TestMaterial())); return g; };
 const arrive = async () => { noteDatMissResolved(); await new Promise((r) => setTimeout(r, DAT_ARRIVAL_COALESCE_MS + 20)); };
 
 describe('BUG.scenery-pop-in-order — a degrade level whose GfxObj missed draws once its files land', () => {
@@ -231,16 +231,16 @@ describe('BUG.scenery-pop-in-order — a degrade level whose GfxObj missed draws
     const lod = new DegradeLod(null);
     lod.setPrefs({ degradeDistance: 0, adaptiveDegrade: false, adaptiveDegradeBias: 0 });
     lod.setChain(PLANT, PLANT_CHAIN);
-    const scene = new THREE.Scene();
-    const obj = new THREE.Group();
-    const part = new THREE.Group();
-    part.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1)));
+    const scene = new TestNode();
+    const obj = new TestNode();
+    const part = new TestNode();
+    part.add(new TestNode(new TestGeometry(1, 1, 1)));
     obj.add(part);
     obj.position.set(15, 0, 0);
     scene.add(obj);
     scene.updateMatrixWorld(true);
     lod.attachPart(part, PLANT, (id) => { if (id === PLANT_L1 && !l1Resident) { noteDatMiss(); return null; } return box(); }, obj);
-    const viewer = new THREE.Vector3(0, 0, 0);
+    const viewer = new Vec3(0, 0, 0);
     lod.updateParts(viewer, scene);
     const visibleLod1 = () => part.children.some(c => c.name === 'lod_1' && c.visible);
     expect(visibleLod1()).toBe(false);

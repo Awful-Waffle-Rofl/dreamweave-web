@@ -14,7 +14,6 @@
  */
 import { describe, it, expect, beforeAll } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
 import { MaterialFactory } from '../packages/renderer/src/models/MaterialFactory.js';
 import { surfaceBlendsAdditive } from '@ac/world-geom/surfaceState.js';
 import { TextureManager } from '../packages/renderer/src/models/TextureManager.js';

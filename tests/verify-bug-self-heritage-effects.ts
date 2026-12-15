@@ -18,9 +18,9 @@
  * initSetupDefaults; these tests build our character and another player
  * from the same CreateObject data and require the same emitters on both.
  */
+import { TestNode } from './_harness/testNode.js';
 import { describe, it, expect, beforeAll } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { ObjectRecord, ObjectRecordStore } from '@ac/world-geom/records/objectRecord.js';
@@ -59,9 +59,9 @@ interface Loaders {
  * the emitters each anchor's scripts create.
  */
 function rig(load: Loaders) {
-  const scene = new THREE.Scene();
+  const scene = new TestNode();
   const smr = {
-    createSetupMeshWithOverrides: () => new THREE.Group(),
+    createSetupMeshWithOverrides: () => new TestNode(),
     loadSetupModel: (id: number) => { const su = load.setup(id); return su ? { ...fakeSetup(1), ...su } : su; },
   };
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -70,7 +70,7 @@ function rig(load: Loaders) {
   let spawned = 0;
   const player = new PhysicsScriptPlayer({
     spellEffects: {
-      spawnParticleEffect: () => { spawned++; return { handle: new THREE.Object3D(), stop() {}, isDone: false, isDisposed: false }; },
+      spawnParticleEffect: () => { spawned++; return { handle: new TestNode(), stop() {}, isDone: false, isDisposed: false }; },
       removeParticleSystem: () => {},
     } as never,
     soundPlayer: { playPositionalSound: async () => {} } as never,

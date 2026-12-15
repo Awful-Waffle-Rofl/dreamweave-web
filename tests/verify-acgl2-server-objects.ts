@@ -11,8 +11,8 @@
  * distinct variant), ObjScale and placement, held items following every pose of their holder (rotation, scale chain, holding location, item placement),
  * attach / detach / hide / remove, and zero allocation per pose with held items (with a positive control).
  */
+import { Mat4, Quat, TestNode, Vec3 } from './_harness/testNode.js';
 import { describe, expect, it } from 'vitest';
-import * as THREE from 'three';
 import { PLACEMENT_RESTING, acFrameMatrix, resolveSetupParts, type ResolvedSetupPart, type SetupPartsSource } from '../packages/world-geom/src/index.js';
 import { PIPE_MESH_OPAQUE, REC_INTS, ServerObjects, type ObjDesc, type ObjectRec, type PoseFrame, type ServerObjectLib } from '../packages/acgl2/src/index.js';
 import { Acgl2ObjectFeed, type Acgl2ObjectTarget, type FeedObject } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
@@ -132,7 +132,7 @@ function world(opts: { dynamicParts?: number } = {}) {
 const maxDiff = (a: ArrayLike<number>, b: ArrayLike<number>): number => { let m = 0; for (let i = 0; i < 16; i++) m = Math.max(m, Math.abs(a[i] - b[i])); return m; };
 
 /** SetupModelRenderer's poseSetupPart and part scale swap (both private there). */
-function poseNode(node: THREE.Object3D, f: PoseFrame, scale?: V3 | null): void {
+function poseNode(node: TestNode, f: PoseFrame, scale?: V3 | null): void {
   const o = f.origin, q = f.orientation;
   node.position.set(o.x, o.z, o.y);
   node.quaternion.set(-q.x, -q.z, -q.y, q.w);
@@ -140,7 +140,7 @@ function poseNode(node: THREE.Object3D, f: PoseFrame, scale?: V3 | null): void {
 }
 
 interface Xform { name: string; pos: [number, number, number]; quat: [number, number, number, number]; objScale: number }
-const rq = (() => { const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0.3, 0.8, 0.5).normalize(), 1.1); return [q.x, q.y, q.z, q.w] as [number, number, number, number]; })();
+const rq = (() => { const q = new Quat().setFromAxisAngle(new Vec3(0.3, 0.8, 0.5).normalize(), 1.1); return [q.x, q.y, q.z, q.w] as [number, number, number, number]; })();
 const XFORMS: Xform[] = [
   { name: 'unit', pos: [0, 0, 0], quat: [0, 0, 0, 1], objScale: 1 },
   { name: 'scaled 1.7', pos: [4, 1, -2], quat: [0, 0, 0, 1], objScale: 1.7 },
@@ -149,14 +149,14 @@ const XFORMS: Xform[] = [
 ];
 
 /** The object's world matrix WITHOUT its ObjScale: what the host passes. */
-const entryOf = (x: Xform): Float64Array => Float64Array.from(new THREE.Matrix4().compose(new THREE.Vector3(...x.pos), new THREE.Quaternion(...x.quat), new THREE.Vector3(1, 1, 1)).elements);
+const entryOf = (x: Xform): Float64Array => Float64Array.from(new Mat4().compose(new Vec3(...x.pos), new Quat(...x.quat), new Vec3(1, 1, 1)).elements);
 
 /** A three Group for a Setup's parts posed from `frames` (by part index; missing = the placement frame), at transform `x`. */
-function threeObject(setup: SetupPartsSource, placement: number, frames: Array<PoseFrame | null> | null, x: Xform): THREE.Group {
-  const g = new THREE.Group();
+function threeObject(setup: SetupPartsSource, placement: number, frames: Array<PoseFrame | null> | null, x: Xform): TestNode {
+  const g = new TestNode();
   g.position.set(...x.pos); g.quaternion.set(...x.quat); g.scale.setScalar(x.objScale);
   for (const p of resolveSetupParts(setup, placement)) {
-    const n = new THREE.Group();
+    const n = new TestNode();
     n.name = `part_${p.partIndex}`;
     poseNode(n, frames?.[p.partIndex] ?? p.frame, p.scale);
     g.add(n);
@@ -165,7 +165,7 @@ function threeObject(setup: SetupPartsSource, placement: number, frames: Array<P
 }
 
 /** The band's f64 world matrix of every part row of `h`, keyed by Setup part index, compared with three's `part_<index>` nodes under `root`. */
-function expectPartsEqualThree(w: ReturnType<typeof world>, h: number, root: THREE.Object3D, label: string): number {
+function expectPartsEqualThree(w: ReturnType<typeof world>, h: number, root: TestNode, label: string): number {
   const rec = w.so.recOf(h)!;
   const out = new Float64Array(16);
   let n = 0;
@@ -235,7 +235,7 @@ describe('server objects: the build', () => {
     for (const placement of [PLACEMENT_RESTING, 0, 3, 77]) { // 77: no such key, falls back to Default as placementFrameOf does
       const h = w.so.create({ setupId: HOLDER_ID, placement });
       expect(w.so.setPose(h, entryOf(x))).toBe(true);
-      expectPartsEqualThree(w, h, ((): THREE.Group => { const g = threeObject(HOLDER, placement, null, x); g.scale.setScalar(1); g.updateMatrixWorld(true); return g; })(), `placement ${placement}`);
+      expectPartsEqualThree(w, h, ((): TestNode => { const g = threeObject(HOLDER, placement, null, x); g.scale.setScalar(1); g.updateMatrixWorld(true); return g; })(), `placement ${placement}`);
     }
   });
 
@@ -325,13 +325,13 @@ describe('server objects: isFiled (A3.3)', () => {
 interface HeldCase { holdLoc: number; itemPlacement: number | undefined; itemScale: number; x: Xform; frames: Array<PoseFrame | null> | null }
 
 /** Build the three.js side of a held item as main.ts attachWieldedToCreature does, and return its root and the item group. */
-function threeHeld(c: HeldCase): { root: THREE.Group; item: THREE.Group } {
+function threeHeld(c: HeldCase): { root: TestNode; item: TestNode } {
   const root = threeObject(HOLDER, PLACEMENT_RESTING, c.frames, c.x);
   const loc = HOLDER.holdingLocations.get(c.holdLoc)!;
-  const item = new THREE.Group();
+  const item = new TestNode();
   if (c.itemScale !== 1) item.scale.setScalar(c.itemScale);
   const key = c.itemPlacement ?? PLACEMENT_RESTING;
-  for (const p of resolveSetupParts(ITEM, key)) { const n = new THREE.Group(); n.name = `part_${p.partIndex}`; poseNode(n, p.frame, p.scale); item.add(n); }
+  for (const p of resolveSetupParts(ITEM, key)) { const n = new TestNode(); n.name = `part_${p.partIndex}`; poseNode(n, p.frame, p.scale); item.add(n); }
   item.position.set(loc.frame.origin.x, loc.frame.origin.z, loc.frame.origin.y);
   item.quaternion.set(-loc.frame.orientation.x, -loc.frame.orientation.z, -loc.frame.orientation.y, loc.frame.orientation.w);
   const partMesh = root.getObjectByName(`part_${loc.partId}`)!;
@@ -757,11 +757,11 @@ describe('the feed over the REAL layer: a hidden `part_N` lands on the Setup par
     w.r.w.addBlock(blockId(0, 0));
     // HOLDER: parts G(10)..G(14). AnimPartChanges turns part 1 into G(14), which has no geometry, so the layer's rows are the parts 0, 2, 3 (row 1 is Setup part 2).
     const desc = { animPartChanges: [{ partIndex: 1, partId: G(14) }] };
-    const root = new THREE.Group();
+    const root = new TestNode();
     root.name = 'server_80000a01';
-    for (const i of [0, 2, 3]) { const p = new THREE.Group(); p.name = `part_${i}`; p.add(new THREE.Mesh()); root.add(p); }
+    for (const i of [0, 2, 3]) { const p = new TestNode(); p.name = `part_${i}`; p.add(new TestNode()); root.add(p); }
     root.position.set(50, 1, 50);
-    const obj = { guid: 0x80000a01, setupId: HOLDER_ID, itemType: ItemType.Creature, objectDescFlags: 0, mesh: root, record: recordFromRoot(root), basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: desc.animPartChanges, wielderId: 0, placement: undefined, translucency: 0, physics: { scale: 1 } } as unknown as FeedObject & { mesh: THREE.Group };
+    const obj = { guid: 0x80000a01, setupId: HOLDER_ID, itemType: ItemType.Creature, objectDescFlags: 0, mesh: root, record: recordFromRoot(root), basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: desc.animPartChanges, wielderId: 0, placement: undefined, translucency: 0, physics: { scale: 1 } } as unknown as FeedObject & { mesh: TestNode };
     const objs = new Map<number, FeedObject>([[obj.guid, obj]]);
     const feed = new Acgl2ObjectFeed({ objects: () => objs, frames: () => null });
     feed.attach(w.so as unknown as Acgl2ObjectTarget);

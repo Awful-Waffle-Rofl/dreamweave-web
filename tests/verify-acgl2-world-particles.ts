@@ -7,8 +7,8 @@
  *  4. what acgl2 cannot draw (no hardware GfxObj model, a bare emitter, a sky-pass emitter) is absent;
  *  5. acgl2's own step never touches an adopted simulation (one step owner).
  */
+import { Quat, Vec3 } from './_harness/testNode.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import * as THREE from 'three';
 import { Particles, particleHostOf, PIPE_MESH_ALPHA, PIPE_MESH_OPAQUE, type ModelLib } from '../packages/acgl2/src/index.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import type { ParticleFrameSource, ParticleView } from '../packages/renderer/src/effects/ParticleSystem.js';
@@ -59,7 +59,7 @@ function movingParent(): { src: ParticleFrameSource; tick(dt: number): void } {
   return { src, tick: (dt) => { t += dt; } };
 }
 
-function view(x = 38, y = 3, z = 50): ParticleView { return { viewer: new THREE.Vector3(x, y, z) }; }
+function view(x = 38, y = 3, z = 50): ParticleView { return { viewer: new Vec3(x, y, z) }; }
 
 /** The emitters' systems as `SpellEffects` holds them, and the adopter over them. */
 function world(manager: WorldParticleManager | null = acgl2Side().p) {
@@ -89,10 +89,10 @@ describe('acgl2 lays out the particles the simulation holds', () => {
       for (let i = 0; i < 40; i++) { parent.tick(1 / 60); fx.update(1 / 60); }
       expect(sys.activeCount).toBeGreaterThan(4); // a real stream: births, ageing, the parent moving and turning
       // The reference is the simulation's own per-particle state (`ParticleSystem.positionAt` etc., the arrays acgl2 reads): a particle with no opacity left is not drawn.
-      const want: Array<{ pos: THREE.Vector3; scale: number; quat: THREE.Quaternion; alpha: number }> = [];
+      const want: Array<{ pos: Vec3; scale: number; quat: Quat; alpha: number }> = [];
       for (let i = 0; i < sys.activeCount; i++) {
         if (sys.alphaAt(i) <= 0) continue;
-        want.push({ pos: sys.positionAt(i) as THREE.Vector3, scale: sys.scaleAt(i), quat: sys.orientationAt(i) as THREE.Quaternion, alpha: sys.alphaAt(i) });
+        want.push({ pos: sys.positionAt(i) as Vec3, scale: sys.scaleAt(i), quat: sys.orientationAt(i) as Quat, alpha: sys.alphaAt(i) });
       }
       const n = want.length;
       expect(n).toBeGreaterThan(0);

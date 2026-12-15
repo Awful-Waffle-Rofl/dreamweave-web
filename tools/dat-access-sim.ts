@@ -32,11 +32,11 @@
  * Usage: npx tsx tools/dat-access-sim.ts [--json out.json]
  * Assumptions and caveats: docs/dat-streaming.md §1.
  */
+import { TestNode } from '../tests/_harness/testNode.js';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeFileSync, existsSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
-import * as THREE from 'three';
 import Database from 'better-sqlite3';
 import { DatDatabase, type DatBytes } from '../packages/dat-parser/src/DatDatabase.js';
 import { FileDatBytes } from '../packages/dat-parser/src/node/FileDatBytes.js';
@@ -340,7 +340,7 @@ async function main(): Promise<void> {
   rec.setPhase('world-init');
   const { TerrainManager } = await import('../packages/renderer/src/terrain/TerrainManager.js');
   const { detailTexturing } = await import('../packages/renderer/src/models/DetailTexturing.js');
-  const scene = new THREE.Scene();
+  const scene = new TestNode();
   const rd = regionDesc as RegionDesc | null;
   const terrainManager = new TerrainManager({ loadRadius: 8, landHeightTable: rd?.landDefs.landHeightTable });
   terrainManager.init(cellDb, { read: (r: DatReader) => CellLandblock.read(r) });

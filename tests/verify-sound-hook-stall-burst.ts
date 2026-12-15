@@ -13,10 +13,10 @@
  *    still run once update_object resumes; CPhysics::UseTime's
  *    UpdateTexVelocity takes the raw delta.
  */
+import { TestNode } from './_harness/testNode.js';
 import { describe, it, expect, beforeAll, vi } from 'vitest';
 import fs from 'node:fs';
 import { resolve } from 'node:path';
-import * as THREE from 'three';
 import { makeSom } from './_harness/somFixture.js';
 import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { HUGE_QUANTUM } from '@ac/shared';
@@ -62,7 +62,7 @@ describe('ServerObjectManager.updateAnimations — update_object\'s HUGE_QUANTUM
 describe('PhysicsScriptPlayer — what a stall skips and what it does not', () => {
   it('SetOmega spin (UpdatePhysicsInternal) does not jump by the stall', () => {
     const { player } = scriptPlayer();
-    const anchor = new THREE.Object3D();
+    const anchor = new TestNode();
     player.play(makeScript(0x33000901, [
       { t: 0, hook: { hookType: AnimationHookType.SetOmega, direction: 0, axis: { x: 0, y: 0, z: 1 } } },
     ]), scriptAnchor(anchor));
@@ -74,7 +74,7 @@ describe('PhysicsScriptPlayer — what a stall skips and what it does not', () =
 
   it('a script\'s overdue hooks still run after a stall (ScriptManager reads absolute time)', () => {
     const { player, playPositionalSound } = scriptPlayer();
-    const anchor = new THREE.Object3D();
+    const anchor = new TestNode();
     player.play(makeScript(0x33000902, [
       { t: 0, hook: { hookType: AnimationHookType.Sound, direction: 0, soundId: 0x0a000001 } },
       { t: 3, hook: { hookType: AnimationHookType.Sound, direction: 0, soundId: 0x0a000002 } },

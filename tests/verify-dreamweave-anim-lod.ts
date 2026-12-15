@@ -7,8 +7,8 @@
  *   2. the real ServerObjectManager.updateAnimations with a counting entity: the freeze edge, position-only movement, every exemption, the
  *      hysteresis, the thaw frame, the engaged hold, the off switch, the frame gauges;
  */
+import { Quat, TestNode, Vec3 } from './_harness/testNode.js';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import * as THREE from 'three';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import {
   ANIM_LOD_DREAMWEAVE_DEFAULT_M, ANIM_LOD_ENGAGED_HOLD_S, ANIM_LOD_HYSTERESIS_M, animLodDistance, animLodEngaged, animLodFrozen,
@@ -806,7 +806,7 @@ describe('held copy emitters (C1b-3d-2): the record pose, against the old copy t
   ]);
 
   /** A part node posed the way applyPartTransforms poses it (AC frame, Y-up axes) with the Setup scale. */
-  function pose(node: THREE.Object3D, f: ReturnType<typeof frameOf>, scale?: { x: number; y: number; z: number }): void {
+  function pose(node: TestNode, f: ReturnType<typeof frameOf>, scale?: { x: number; y: number; z: number }): void {
     node.position.set(f.origin.x, f.origin.z, f.origin.y);
     node.quaternion.set(-f.orientation.x, -f.orientation.z, -f.orientation.y, f.orientation.w);
     if (scale) node.scale.set(scale.x, scale.z, scale.y);
@@ -835,8 +835,8 @@ describe('held copy emitters (C1b-3d-2): the record pose, against the old copy t
       getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
     } as never);
     // The ORACLE tree, built here (the server object has no scene node any more): a root that follows the object's record and one part node per Setup part, which `draw` poses.
-    const rootNode = new THREE.Group();
-    const holderParts = [0, 1].map((i) => { const g = new THREE.Group(); g.name = `part_${i}`; rootNode.add(g); return g; });
+    const rootNode = new TestNode();
+    const holderParts = [0, 1].map((i) => { const g = new TestNode(); g.name = `part_${i}`; rootNode.add(g); return g; });
     syncOracle = () => {
       const rec = r.obj.record!;
       rootNode.position.set(rec.pos[0], rec.pos[1], rec.pos[2]);
@@ -849,8 +849,8 @@ describe('held copy emitters (C1b-3d-2): the record pose, against the old copy t
     draw(FRAME_A);
     (r.ent as unknown as { posedFrames: () => unknown }).posedFrames = () => frames;
     // The wield step, as main.ts does it: the item's mesh at its own scale, hung on the holder's holding part at the holding frame.
-    const item = new THREE.Group();
-    ITEM_FRAMES.forEach((fr, i) => { const g = new THREE.Group(); g.name = `part_${i}`; pose(g, fr, i === 1 ? { x: 1, y: 2, z: 0.5 } : undefined); item.add(g); });
+    const item = new TestNode();
+    ITEM_FRAMES.forEach((fr, i) => { const g = new TestNode(); g.name = `part_${i}`; pose(g, fr, i === 1 ? { x: 1, y: 2, z: 0.5 } : undefined); item.add(g); });
     item.scale.setScalar(1.3);
     pose(item, HOLD);
     attachHeldChild(rootNode, holderParts[1], item, 1, 0x80000099); // only the ORACLE: what the old tree's node says
@@ -860,15 +860,15 @@ describe('held copy emitters (C1b-3d-2): the record pose, against the old copy t
 
   /** What the old tree's node says: matrixWorld decomposed, as makeEmitterFrameSource.getFrame did (the oracle's root first follows the record). */
   let syncOracle: () => void = () => {};
-  function oracle(node: THREE.Object3D): { p: THREE.Vector3; q: THREE.Quaternion } {
+  function oracle(node: TestNode): { p: Vec3; q: Quat } {
     syncOracle();
     node.updateWorldMatrix(true, false);
-    const p = new THREE.Vector3(), qq = new THREE.Quaternion();
-    node.matrixWorld.decompose(p, qq, new THREE.Vector3());
+    const p = new Vec3(), qq = new Quat();
+    node.matrixWorld.decompose(p, qq, new Vec3());
     return { p, q: qq };
   }
-  function expectSource(src: ParticleFrameSource, want: { p: THREE.Vector3; q: THREE.Quaternion }, what: string): void {
-    const p = new THREE.Vector3(), qq = new THREE.Quaternion();
+  function expectSource(src: ParticleFrameSource, want: { p: Vec3; q: Quat }, what: string): void {
+    const p = new Vec3(), qq = new Quat();
     expect(src.getFrame(p, qq), `${what}: has a frame`).toBe(true);
     expect(p.distanceTo(want.p), `${what}: position`).toBeLessThan(1e-6);
     expect(Math.abs(Math.abs(qq.dot(want.q)) - 1), `${what}: rotation`).toBeLessThan(1e-9);
@@ -901,10 +901,10 @@ describe('held copy emitters (C1b-3d-2): the record pose, against the old copy t
     expectSource(w.sources[0], oracle(w.item), 'frozen, root emitter');
     expectSource(w.sources[1], oracle(w.item.getObjectByName('part_1')!), 'frozen, part emitter');
     // the holder's root moves while frozen (a server position): the copy goes with it, in the same step
-    const before = new THREE.Vector3(); w.sources[0].getFrame(before, new THREE.Quaternion());
+    const before = new Vec3(); w.sources[0].getFrame(before, new Quat());
     w.obj.physics!.pos.x += 3;
     w.step(1);
-    const after = new THREE.Vector3(); w.sources[0].getFrame(after, new THREE.Quaternion());
+    const after = new Vec3(); w.sources[0].getFrame(after, new Quat());
     expect(after.distanceTo(before)).toBeGreaterThan(1);
     expectSource(w.sources[0], oracle(w.item), 'frozen then moved, root emitter');
     // thawed onto another pose: the drawn frame changes, the emitter follows it
@@ -914,6 +914,6 @@ describe('held copy emitters (C1b-3d-2): the record pose, against the old copy t
     expect(w.obj.animLod?.frozen).toBe(false);
     expectSource(w.sources[0], oracle(w.item), 'thawed, root emitter');
     expectSource(w.sources[1], oracle(w.item.getObjectByName('part_1')!), 'thawed, part emitter');
-    expect(w.sources[0].getFrame(new THREE.Vector3(), new THREE.Quaternion())).toBe(true);
+    expect(w.sources[0].getFrame(new Vec3(), new Quat())).toBe(true);
   });
 });

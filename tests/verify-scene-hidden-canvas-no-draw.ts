@@ -7,8 +7,8 @@
  * thread (minutes with the streamed AC1999 world). SceneManager.render() must
  * not draw into a hidden canvas, and must draw once it is revealed.
  */
+import { TestGeometry, TestMaterial, TestNode, Vec3 } from './_harness/testNode.js';
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
 import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
 import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.js';
 
@@ -27,20 +27,20 @@ describe('BUG.hidden-canvas-gpu-backlog — no world draw into a hidden canvas',
     const { r, calls } = fakeRenderer('hidden');
     sm.renderer = r as unknown as WorldCanvas;
     sm.worldDrawHook = (rr) => { (rr as unknown as { render(): void }).render(); }; // stands in for acgl2's hook: the only world draw
-    const obj = new THREE.Object3D();
+    const obj = new TestNode();
     sm.add(obj);
     obj.position.set(3, 4, 5);
     for (let i = 0; i < 10; i++) sm.render();
     expect(calls.length).toBe(0);
     // skipDraw's contract: matrices three.js would update in render() stay current.
-    expect(new THREE.Vector3().setFromMatrixPosition(obj.matrixWorld).toArray()).toEqual([3, 4, 5]);
+    expect(new Vec3().setFromMatrixPosition(obj.matrixWorld).toArray()).toEqual([3, 4, 5]);
   });
 
   it('a drawn frame walks the scene and the camera matrices BEFORE the world hook runs, and a frame with no hook walks nothing (C13b: the walk moved out of the acgl2 frame function)', () => {
     const sm = new SceneManager();
     const { r } = fakeRenderer('visible');
     sm.renderer = r as unknown as WorldCanvas;
-    const obj = new THREE.Object3D();
+    const obj = new TestNode();
     sm.add(obj);
     obj.position.set(3, 4, 5);
     sm.publishCameraPose(7, 8, 9, { x: 0, y: 0, z: 0, w: 1 });
@@ -84,7 +84,7 @@ describe('PERF.charselect-after-logout-renders-world — logout hides the world 
     const { r, calls } = fakeRenderer('hidden');
     sm.renderer = r as unknown as WorldCanvas;
     sm.worldDrawHook = (rr) => { (rr as unknown as { render(): void }).render(); }; // stands in for acgl2's hook: the only world draw
-    sm.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial()));
+    sm.add(new TestNode(new TestGeometry(), new TestMaterial()));
     sm.render();
     expect(calls.length).toBe(0); // pre-world char select
 

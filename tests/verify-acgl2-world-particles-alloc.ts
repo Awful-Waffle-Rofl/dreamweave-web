@@ -8,8 +8,8 @@
  * The three.js side (`SpellEffects.update`, which steps the systems) is not in the measured step: it is not this feature's cost, and the emitters sit at their cap with a
  * long life so the step is a steady state. What is measured is exactly what A4.4c adds to a frame: the adopter's walk and acgl2's layout of the adopted emitters.
  */
+import { Vec3 } from './_harness/testNode.js';
 import { describe, expect, it } from 'vitest';
-import * as THREE from 'three';
 import { Particles, particleHostOf, PIPE_MESH_ALPHA, PIPE_MESH_OPAQUE, type ModelLib } from '../packages/acgl2/src/index.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import type { ParticleFrameSource } from '../packages/renderer/src/effects/ParticleSystem.js';
@@ -35,7 +35,7 @@ describe('WorldParticleAdopter.frame and the layout of adopted emitters allocate
     const lib = { batches: r.batches, meshes: r.meshes, chains: r.chains, objectFor: () => rec, retainObject() { /* none */ }, releaseObject() { /* none */ } } as unknown as ModelLib;
     const p = new Particles(particleHostOf(r.a, lib), { getFileData: () => null });
     const fx = new SpellEffects();
-    fx.setParticleView({ viewer: new THREE.Vector3(38, 3, 50) });
+    fx.setParticleView({ viewer: new Vec3(38, 3, 50) });
     const adopter = new WorldParticleAdopter(fx);
     const src: ParticleFrameSource = {
       offset: { x: 0.1, y: 0, z: 0.5 },

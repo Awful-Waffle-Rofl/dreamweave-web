@@ -11,7 +11,6 @@
  *  (held items built across a miss: the held copy is a record the object feed re-dresses until complete, C1b-3d-3; pinned in verify-acgl2-object-feed.ts)
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import * as THREE from 'three';
 import { DatDatabase, type DatResidentSource } from '../packages/dat-parser/src/DatDatabase.js';
 import { DAT_ARRIVAL_COALESCE_MS, noteDatMiss, noteDatMissResolved, onDatMissResolved } from '../packages/dat-parser/src/streaming/DatMiss.js';
 import { TextureManager } from '../packages/renderer/src/models/TextureManager.js';

@@ -4,11 +4,11 @@
  * ranges / radar-blank + the sound mapping vs the retail client's
  * Handle_Admin__Environs (transcribed in @ac/shared EnvironChange).
  */
+import { SRGBColorSpace, TestColor } from './_harness/testNode.js';
 import { describe, it, expect } from 'vitest';
 import { aceReferenceExists } from './_harness/reference.js';
 import { readFileSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import * as THREE from 'three';
 import {
   EnvironChangeType, ENVIRON_FOG, ENVIRON_SOUND, isEnvironFog, isEnvironSound, Sound,
 } from '../packages/shared/src/index.js';
@@ -80,7 +80,7 @@ describe('EnvironChange override lives in the sky ticks (DECOMP.environs-*), not
       dayName: 'S', skyObjects: [], skyTime: [frame, { ...frame, begin: 0.5 }] }] } as never,
       { dayLength: 1e9, zeroTimeOfYear: 0, zeroYear: 10, daysPerYear: 360 } as never);
     sky.setFog(fog);
-    sky.setSceneBackground(sm.scene.background as THREE.Color);
+    sky.setSceneBackground(sm.scene.background as TestColor);
     return { sm, sky, fog };
   };
   const toOverride = (t: EnvironChangeType) => {
@@ -102,7 +102,7 @@ describe('EnvironChange override lives in the sky ticks (DECOMP.environs-*), not
     expect(fog.near).toBe(0);
     expect(fog.far).toBe(50);
     expect(fogHex(fog)).toBe('960000');
-    expect((sm.scene.background as THREE.Color).getHexString(THREE.SRGBColorSpace)).toBe('960000');
+    expect((sm.scene.background as TestColor).getHexString(SRGBColorSpace)).toBe('960000');
     sky.setEnvironOverride(null);
     sky.update(0.8);
     expect(fog.on).toBe(true);

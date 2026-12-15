@@ -10,8 +10,8 @@
  *  - DungeonCollision floor queries skip cells whose polygons can't lie
  *    under the probe (identical results to the full scan).
  */
+import { TestGeometry, TestMaterial, TestNode, Vec3 } from './_harness/testNode.js';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
-import * as THREE from 'three';
 import { makePlane } from '@ac/shared';
 import type { PhysicsPolygon } from '@ac/shared';
 import {
@@ -277,11 +277,11 @@ const CHAIN: DegradeChain = {
   infoId: 0x11000000,
   degrades: [lod(GFX, 10, 25, 50), lod(0x01000101, 25, 50, 100), lod(0, 1e38, 1e38, 1e38)],
   levelIds: [GFX, 0x01000101, 0],
-  sortCenter: new THREE.Vector3(),
+  sortCenter: new Vec3(),
 };
-function meshGroup(): THREE.Object3D {
-  const g = new THREE.Group();
-  g.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial()));
+function meshGroup(): TestNode {
+  const g = new TestNode();
+  g.add(new TestNode(new TestGeometry(), new TestMaterial()));
   return g;
 }
 
@@ -292,15 +292,15 @@ for (const lodFast of [false, true]) describe(`DegradeLod.updateParts - per-call
   function setup() {
     const lodSys = new DegradeLod(null);
     lodSys.setChain(GFX, CHAIN);
-    const scene = new THREE.Scene();
-    const holder = new THREE.Group(); // e.g. the landblock group
+    const scene = new TestNode();
+    const holder = new TestNode(); // e.g. the landblock group
     scene.add(holder);
-    const obj = new THREE.Group();
+    const obj = new TestNode();
     obj.position.set(500, 0, 0); // far → INVALID (level 2) when degradable
     holder.add(obj);
     const parts = [0, 1, 2].map(() => {
-      const p = new THREE.Group();
-      p.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial()));
+      const p = new TestNode();
+      p.add(new TestNode(new TestGeometry(), new TestMaterial()));
       obj.add(p);
       expect(lodSys.attachPart(p, GFX, () => meshGroup())).toBe(true);
       return p;
@@ -312,20 +312,20 @@ for (const lodFast of [false, true]) describe(`DegradeLod.updateParts - per-call
   it('a no-degrade mark on a grandparent applies to every sibling part; clearing it is seen next frame', () => {
     const { lodSys, holder, parts } = setup();
     holder.userData[DegradeLod.NO_DEGRADE_KEY] = true;
-    lodSys.updateParts(new THREE.Vector3());
+    lodSys.updateParts(new Vec3());
     for (const p of parts) expect(p.userData.acDegrade.level).toBe(0);
     delete holder.userData[DegradeLod.NO_DEGRADE_KEY];
-    lodSys.updateParts(new THREE.Vector3());
+    lodSys.updateParts(new Vec3());
     for (const p of parts) expect(p.userData.acDegrade.level).toBe(2);
   });
 
   it('a part moved between frames under a detached group is pruned; its siblings are kept', () => {
     const { lodSys, parts } = setup();
-    lodSys.updateParts(new THREE.Vector3());
+    lodSys.updateParts(new Vec3());
     expect(lodSys.partCount).toBe(3);
-    const limbo = new THREE.Group();
+    const limbo = new TestNode();
     limbo.add(parts[0]);
-    lodSys.updateParts(new THREE.Vector3());
+    lodSys.updateParts(new Vec3());
     expect(lodSys.partCount).toBe(2);
   });
 
@@ -334,7 +334,7 @@ for (const lodFast of [false, true]) describe(`DegradeLod.updateParts - per-call
     obj.position.set(0, 200, 90); // 219 m 3-D; land cell centre (12, 84) → 84.9 m 2-D
     obj.updateMatrixWorld(true);
     parts[0].userData[DegradeLod.LAND_CELL_KEY] = true;
-    lodSys.updateParts(new THREE.Vector3());
+    lodSys.updateParts(new Vec3());
     // cell path: 84.9 − 50 = 34.9 → level 1; object path: 219 − 50 → INVALID
     expect(parts[0].userData.acDegrade.level).toBe(1);
     expect(parts[1].userData.acDegrade.level).toBe(2);
@@ -349,13 +349,13 @@ describe('DegradeLod grouped path (lod fast on) - no Map / Set iterator and no V
     setLodFastOverride(true);
     const lodSys = new DegradeLod(null);
     lodSys.setChain(GFX, CHAIN);
-    const scene = new THREE.Scene();
-    const roots: THREE.Group[] = [], limbs: THREE.Group[] = [], spare: THREE.Group[] = [];
+    const scene = new TestNode();
+    const roots: TestNode[] = [], limbs: TestNode[] = [], spare: TestNode[] = [];
     for (let i = 0; i < 20; i++) {
       // A ring 3 m around the viewer: inside the startup object-sort distance (5 m), so the per-part branch (the one the resample serves).
-      const obj = new THREE.Group(); obj.position.set(Math.sin(i * 0.314) * 3, 0, Math.cos(i * 0.314) * 3); scene.add(obj); roots.push(obj);
+      const obj = new TestNode(); obj.position.set(Math.sin(i * 0.314) * 3, 0, Math.cos(i * 0.314) * 3); scene.add(obj); roots.push(obj);
       for (let k = 0; k < 3; k++) {
-        const p = new THREE.Group(); p.position.set(0, k * 0.5, 0); p.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial())); obj.add(p);
+        const p = new TestNode(); p.position.set(0, k * 0.5, 0); p.add(new TestNode(new TestGeometry(), new TestMaterial())); obj.add(p);
         lodSys.attachPart(p, GFX, () => meshGroup(), obj);
         if (k === 2) limbs.push(p);
       }
@@ -372,14 +372,14 @@ describe('DegradeLod grouped path (lod fast on) - no Map / Set iterator and no V
     trap(Map.prototype, Symbol.iterator, 'Map iterator'); trap(Map.prototype, 'entries', 'Map.entries'); trap(Map.prototype, 'keys', 'Map.keys'); trap(Map.prototype, 'values', 'Map.values');
     // Set.prototype.keys is the same function object as Set.prototype.values, so trapping values alone leaves keys() open: trap both.
     trap(Set.prototype, Symbol.iterator, 'Set iterator'); trap(Set.prototype, 'values', 'Set.values'); trap(Set.prototype, 'keys', 'Set.keys'); trap(Set.prototype, 'entries', 'Set.entries');
-    trap(THREE.Vector3.prototype, 'clone', 'Vector3.clone');
-    const viewer = new THREE.Vector3(0, 1.6, 0);
+    trap(Vec3.prototype, 'clone', 'Vector3.clone');
+    const viewer = new Vec3(0, 1.6, 0);
     let rebuilds = 0;
     try {
       for (let f = 0; f < 400; f++) {
         if (f > 0 && f % 10 === 0) {
           const r = roots[(f / 10) % roots.length];
-          if (f % 20 === 0) { const p = new THREE.Group(); p.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial())); r.add(p); lodSys.attachPart(p, GFX, () => meshGroup(), r); spare.push(p); }
+          if (f % 20 === 0) { const p = new TestNode(); p.add(new TestNode(new TestGeometry(), new TestMaterial())); r.add(p); lodSys.attachPart(p, GFX, () => meshGroup(), r); spare.push(p); }
           else { const p = spare.shift(); if (p) p.parent?.remove(p); }
           rebuilds++;
         }

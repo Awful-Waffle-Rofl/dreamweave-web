@@ -11,8 +11,8 @@
  * These pin the world position the particle system RECEIVES (the spawn point and the frame source it follows), not the
  * records the fix writes.
  */
+import { Quat, Vec3 } from './_harness/testNode.js';
 import { describe, it, expect, beforeAll, vi } from 'vitest';
-import * as THREE from 'three';
 import { existsSync } from 'node:fs';
 import { PhysicsScriptPlayer } from '@ac/renderer/effects/PhysicsScriptPlayer.js';
 import { StaticAnchorRecords } from '@ac/renderer/world/StaticAnchorRecords.js';
@@ -31,17 +31,17 @@ const EMITTER: Partial<ParticleEmitterInfo> = {
 const anchorAt = (setup: unknown, pos: number[], quat: number[] = [0, 0, 0, 1], records = new StaticAnchorRecords()): StaticAnchor =>
   records.make({ name: 'static_script_t', setupId: 0x02000b50, scriptId: 0x33000001, setup: setup as never, pose: [pos[0], pos[1], pos[2], quat[0], quat[1], quat[2], quat[3], 1] });
 
-interface Spawn { start: { x: number; y: number; z: number }; world: THREE.Vector3 }
+interface Spawn { start: { x: number; y: number; z: number }; world: Vec3 }
 
 /** A player whose particle spawns are recorded: the spawn point it is given and where its frame source puts the emitter. */
 function rig() {
   const spawns: Spawn[] = [];
-  const spawnParticleEffect = vi.fn((_info: unknown, start: { x: number; y: number; z: number }, _c: unknown, _s: unknown, opts: { frameSource?: { offset: { x: number; y: number; z: number }; getFrame(p: THREE.Vector3, q: THREE.Quaternion): boolean } }) => {
+  const spawnParticleEffect = vi.fn((_info: unknown, start: { x: number; y: number; z: number }, _c: unknown, _s: unknown, opts: { frameSource?: { offset: { x: number; y: number; z: number }; getFrame(p: Vec3, q: Quat): boolean } }) => {
     const fs = opts.frameSource!;
-    const pos = new THREE.Vector3(), quat = new THREE.Quaternion();
+    const pos = new Vec3(), quat = new Quat();
     expect(fs.getFrame(pos, quat)).toBe(true);
     // ParticleFrameSource: the offset is in the node's local frame, AC axes (x, y, z) -> three (x, z, y).
-    const world = new THREE.Vector3(fs.offset.x, fs.offset.z, fs.offset.y).applyQuaternion(quat).add(pos);
+    const world = new Vec3(fs.offset.x, fs.offset.z, fs.offset.y).applyQuaternion(quat).add(pos);
     spawns.push({ start: { ...start }, world });
     return { stop() {}, isStopped: false, isDone: false, isDisposed: false, handle: { visible: true }, rebindParent() {} } as never;
   });
@@ -122,11 +122,11 @@ describe('BUG.chandelier-flames-detached: a part-attached emitter on a transform
     player.playInternal(scriptOf([createOn(0, 1, 0, 0), createOn(1, 0, 0, 1)]), rec);
     // Hook 0: AC offset (1,0,0) turned 90 about z is AC (0,1,0); plus the part's (0.5,0,1) -> AC (0.5, 1, 1) -> three (0.5, 1, 1).
     // Hook 1: part 1 at AC (0,2,0) + offset (0,0,1) -> AC (0, 2, 1) -> three (0, 1, 2). Scale never moves an emitter.
-    const toWorld = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z).applyAxisAngle(new THREE.Vector3(0, 1, 0), 0.5).add(new THREE.Vector3(10, 20, 30));
-    for (const [i, local] of [[0, new THREE.Vector3(0.5, 1, 1)], [1, new THREE.Vector3(0, 1, 2)]] as const) {
+    const toWorld = (x: number, y: number, z: number) => new Vec3(x, y, z).applyAxisAngle(new Vec3(0, 1, 0), 0.5).add(new Vec3(10, 20, 30));
+    for (const [i, local] of [[0, new Vec3(0.5, 1, 1)], [1, new Vec3(0, 1, 2)]] as const) {
       const want = toWorld(local.x, local.y, local.z);
       expect(spawns[i].world.distanceTo(want)).toBeLessThan(1e-5);
-      expect(new THREE.Vector3(spawns[i].start.x, spawns[i].start.y, spawns[i].start.z).distanceTo(want)).toBeLessThan(1e-5);
+      expect(new Vec3(spawns[i].start.x, spawns[i].start.y, spawns[i].start.z).distanceTo(want)).toBeLessThan(1e-5);
     }
     // The record the emitters ride carries the placement the per-object mesh would pose (swap y/z, negate the vector part).
     expect(rec.partQuat[0]).toBeCloseTo(0, 6); expect(rec.partQuat[1]).toBeCloseTo(-c, 6); expect(rec.partQuat[2]).toBeCloseTo(0, 6); expect(rec.partQuat[3]).toBeCloseTo(c, 6);

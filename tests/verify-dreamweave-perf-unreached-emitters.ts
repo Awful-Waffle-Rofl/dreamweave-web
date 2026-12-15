@@ -9,10 +9,10 @@
  * counts, at render time, the emitter nodes the draw would be handed. The real-DAT block at the end counts the same at the Drift
  * hub (landblock 0x0007 cell 0x0133, the perf-lab `drift-hub-wall` pose) with one emitter per PVS cell, when the DATs are present.
  */
+import { TestCamera, TestNode, Vec3 } from './_harness/testNode.js';
 import { recordOfCamera } from './_harness/cameraRecordOf.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { SpellEffects } from '../packages/renderer/src/effects/SpellEffects.js';
 import { ParticleSystem, type ParticleView } from '../packages/renderer/src/effects/ParticleSystem.js';
@@ -54,21 +54,21 @@ const sprite = () => ({ gfx: { ...fallbackParticleGfx(1), degrades: [] } });
 const PREFIX = 0;
 
 /** A world of emitters: a scene, a real SpellEffects, one owner object per emitter carrying the cell ObjectManager.updateInteriorVisibility stamps. */
-function world(viewer: THREE.Vector3) {
-  const scene = new THREE.Scene();
+function world(viewer: Vec3) {
+  const scene = new TestNode();
   const effects = new SpellEffects();
   const view: ParticleView = { viewer: viewer.clone() };
   effects.setParticleView(view);
-  const owners: THREE.Object3D[] = [];
+  const owners: TestNode[] = [];
   /** One emitter riding an owner at `at` (three coordinates) whose stamped cell is `cell` (a full id; omit for an owner with no cell). */
-  const add = (at: THREE.Vector3, cell?: number, part = false): { owner: THREE.Object3D; system: ParticleSystem } => {
-    const owner = new THREE.Object3D();
+  const add = (at: Vec3, cell?: number, part = false): { owner: TestNode; system: ParticleSystem } => {
+    const owner = new TestNode();
     owner.position.copy(at);
     if (cell !== undefined) owner.userData.emitterCellId = cell;
     scene.add(owner);
     owner.updateMatrixWorld(true);
-    let parent: THREE.Object3D = owner;
-    if (part) { parent = new THREE.Object3D(); parent.name = 'part_0'; owner.add(parent); parent.updateMatrixWorld(true); }
+    let parent: TestNode = owner;
+    if (part) { parent = new TestNode(); parent.name = 'part_0'; owner.add(parent); parent.updateMatrixWorld(true); }
     const system = effects.spawnParticleEffect(emitterInfo(), at, 0xffffff, sprite(), { frameSource: makeEmitterFrameSource(parent, { x: 0, y: 0, z: 0 }) });
     owners.push(owner);
     return { owner, system };
@@ -88,9 +88,9 @@ function drawCensus(effects: SpellEffects): { nodes: number } {
 }
 
 /** The census taken inside the draw callback `gate.draw` wraps (the page hands the gate the camera RECORD; a test's three camera is converted). */
-function censusDuring(gate: UnreachedEmitters, effects: SpellEffects, camera: THREE.Camera, indoorView = false): { nodes: number } {
+function censusDuring(gate: UnreachedEmitters, effects: SpellEffects, camera: TestCamera, indoorView = false): { nodes: number } {
   let seen = { nodes: -1 };
-  gate.draw(recordOfCamera(camera as THREE.PerspectiveCamera), indoorView, () => { seen = drawCensus(effects); });
+  gate.draw(recordOfCamera(camera as TestCamera), indoorView, () => { seen = drawCensus(effects); });
   return seen;
 }
 
@@ -120,8 +120,8 @@ function cellData(cellId: number): CellPortalData | null {
   });
   return { cellStruct: { vertexArray: { vertices }, polygons }, position: { origin: { x: 0, y: 0, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }, outsidePortalPolygonIds: [], cellPortals } as unknown as CellPortalData;
 }
-function camera(): THREE.PerspectiveCamera {
-  const cam = new THREE.PerspectiveCamera(65, 16 / 9, 0.1, 500);
+function camera(): TestCamera {
+  const cam = new TestCamera(65, 16 / 9, 0.1, 500);
   cam.position.set(5, 1, 0);
   cam.lookAt(50, 1, 0);
   cam.updateMatrixWorld();
@@ -133,10 +133,10 @@ function flood(): UnreachedFlood {
 
 /** The emitters of the three rooms, each straight ahead of the camera (three (x, 1, 0)), all inside its frustum. */
 function threeRooms() {
-  const w = world(new THREE.Vector3(5, 1, 0));
-  const a = w.add(new THREE.Vector3(7, 1, 0), PREFIX | A);
-  const b = w.add(new THREE.Vector3(15, 1, 0), PREFIX | B);
-  const c = w.add(new THREE.Vector3(25, 1, 0), PREFIX | C);
+  const w = world(new Vec3(5, 1, 0));
+  const a = w.add(new Vec3(7, 1, 0), PREFIX | A);
+  const b = w.add(new Vec3(15, 1, 0), PREFIX | B);
+  const c = w.add(new Vec3(25, 1, 0), PREFIX | C);
   return { ...w, a, b, c };
 }
 
@@ -221,8 +221,8 @@ describe('the draw census with a camera inside a cell (case a)', () => {
   });
 
   it('the same emitter is hidden facing away from its room\'s doorway and drawn again the frame the camera turns to it (one flood, the view changes)', () => {
-    const w = world(new THREE.Vector3(5, 1, 0));
-    w.add(new THREE.Vector3(12, 1, 0), PREFIX | B); // in room B
+    const w = world(new Vec3(5, 1, 0));
+    w.add(new Vec3(12, 1, 0), PREFIX | B); // in room B
     const gate = gateFor(w);
     const toward = camera();
     const away = camera();
@@ -240,17 +240,17 @@ describe('the draw census with a camera inside a cell (case a)', () => {
   });
 
   it('an emitter riding a part of its owner follows the owner\'s cell', () => {
-    const w = world(new THREE.Vector3(5, 1, 0));
-    w.add(new THREE.Vector3(7, 1, 0), PREFIX | A, true);
-    w.add(new THREE.Vector3(25, 1, 0), PREFIX | C, true);
+    const w = world(new Vec3(5, 1, 0));
+    w.add(new Vec3(7, 1, 0), PREFIX | A, true);
+    w.add(new Vec3(25, 1, 0), PREFIX | C, true);
     expect(censusDuring(gateFor(w), w.effects, camera())).toMatchObject({ nodes: 1 });
   });
 
   it('an emitter with no stamped cell (the player, a static) and an outdoor one are never hidden', () => {
-    const w = world(new THREE.Vector3(5, 1, 0));
-    w.add(new THREE.Vector3(25, 1, 0)); // no emitterCellId
-    w.add(new THREE.Vector3(26, 1, 0), 0x00070000 | 0x3f); // an outdoor land cell
-    w.add(new THREE.Vector3(27, 1, 0), 0); // stamped, none
+    const w = world(new Vec3(5, 1, 0));
+    w.add(new Vec3(25, 1, 0)); // no emitterCellId
+    w.add(new Vec3(26, 1, 0), 0x00070000 | 0x3f); // an outdoor land cell
+    w.add(new Vec3(27, 1, 0), 0); // stamped, none
     expect(censusDuring(gateFor(w), w.effects, camera())).toMatchObject({ nodes: 3 });
   });
 
@@ -270,7 +270,7 @@ describe('a projectile\'s emitter (a bolt in flight)', () => {
   const GUID = 0x50000001;
   /** A real ServerObjectManager holding one object with a record in unreached room C, optionally a missile; its emitter rides the record (a server object has no scene node, C1b-3f-5). */
   function somWith(missile: boolean) {
-    const w = world(new THREE.Vector3(5, 1, 0));
+    const w = world(new Vec3(5, 1, 0));
     const som = new ServerObjectManager({} as never, {} as never);
     const record = Object.assign(new ObjectRecord(), { geometry: true });
     record.pos[0] = 25; record.pos[1] = 1; record.pos[2] = 0;
@@ -297,8 +297,8 @@ describe('a projectile\'s emitter (a bolt in flight)', () => {
   });
 
   it('an owner stamped emitterCellId 0 is never judged whatever its objCellId says', () => {
-    const w = world(new THREE.Vector3(5, 1, 0));
-    const { owner } = w.add(new THREE.Vector3(25, 1, 0), 0);
+    const w = world(new Vec3(5, 1, 0));
+    const { owner } = w.add(new Vec3(25, 1, 0), 0);
     owner.userData.objCellId = C;
     expect(censusDuring(gateFor(w), w.effects, camera()).nodes).toBe(1);
   });
@@ -398,14 +398,14 @@ describe.skipIf(!datPresent)('Drift hub 0x0007 cell 0x0133, real cell data: emit
 
     // The landblock id's high byte is x, the next y (0x0007: x 0, y 7); its world offset is 192 m per block.
     const bx = (HUB_BLOCK >> 8) & 0xff, by = HUB_BLOCK & 0xff;
-    const cellOrigin = (c: number): THREE.Vector3 | null => {
+    const cellOrigin = (c: number): Vec3 | null => {
       const d = env.getCellCollisionData(full(c));
       if (!d) return null;
       const o = d.position.origin;
       // AC (x, y, z) -> three (x, z, y), at the landblock's world offset
-      return new THREE.Vector3(bx * 192 + o.x, o.z + 1, by * 192 + o.y);
+      return new Vec3(bx * 192 + o.x, o.z + 1, by * 192 + o.y);
     };
-    const eye = new THREE.Vector3(bx * 192 + HUB_POS.x, HUB_POS.z + EYE, by * 192 + HUB_POS.y);
+    const eye = new Vec3(bx * 192 + HUB_POS.x, HUB_POS.z + EYE, by * 192 + HUB_POS.y);
     const w = world(eye);
     const placed: number[] = [];
     for (const c of pvs) {
@@ -422,13 +422,13 @@ describe.skipIf(!datPresent)('Drift hub 0x0007 cell 0x0133, real cell data: emit
     const rows: string[] = [];
     let anyDropped = false;
     for (let h = 0; h < 8; h++) {
-      const cam = new THREE.PerspectiveCamera(65, 16 / 9, 0.1, 500);
+      const cam = new TestCamera(65, 16 / 9, 0.1, 500);
       cam.position.copy(eye);
       // AC heading 0 = north (+y = three +z), 90 = east (+x)
       const rad = (h * 45 * Math.PI) / 180;
       cam.lookAt(eye.x + Math.sin(rad) * 50, eye.y, eye.z + Math.cos(rad) * 50);
       cam.updateMatrixWorld(true);
-      const reached = f.reachedCells(arr(recordOfCamera(cam as THREE.PerspectiveCamera)));
+      const reached = f.reachedCells(arr(recordOfCamera(cam as TestCamera)));
       expect(reached, 'the flood must answer inside the hub').not.toBeNull();
       expect(reached!.has(HUB_CELL)).toBe(true);
       setUnreachedEmittersOverride(false);

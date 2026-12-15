@@ -34,10 +34,10 @@
  * count, scale/trans were never randomized, and StopParticle / DestroyParticle
  * only tagged userData.
  */
+import { TestNode, Vec3 } from './_harness/testNode.js';
 import { describe, it, expect, beforeAll, vi } from 'vitest';
 import fs from 'node:fs';
 import { resolve } from 'node:path';
-import * as THREE from 'three';
 import { ParticleSystem } from '../packages/renderer/src/effects/ParticleSystem.js';
 import { PhysicsScriptPlayer, makeEmitterFrameSource } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { SpellEffects } from '../packages/renderer/src/effects/SpellEffects.js';
@@ -62,15 +62,15 @@ function makeInfo(overrides: Partial<ParticleEmitterInfo>): ParticleEmitterInfo 
 }
 
 const positions = (sys: ParticleSystem) => {
-  return [...Array(sys.activeCount)].map((_, i) => { const p = sys.positionAt(i); return new THREE.Vector3(p.x, p.y, p.z); });
+  return [...Array(sys.activeCount)].map((_, i) => { const p = sys.positionAt(i); return new Vec3(p.x, p.y, p.z); });
 };
 /** Whether `effects` still holds `sys` (C5c: an emitter is no scene child any more; SpellEffects' own list is what a done emitter leaves). */
 const holds = (effects: SpellEffects, sys: ParticleSystem): boolean => { let h = false; effects.forEachSystem((s) => { if (s === sys) h = true; }); return h; };
 
 describe('ParticleSystem world-frame mode (ParticleEmitter::SetParenting + Particle::Init/Update)', () => {
   it('rotates the hook offset into the parent frame and starts particles there', () => {
-    const scene = new THREE.Scene();
-    const parent = new THREE.Object3D();
+    const scene = new TestNode();
+    const parent = new TestNode();
     parent.position.set(10, 0, 20);
     parent.rotation.y = Math.PI / 2; // THREE +90° yaw
     scene.add(parent);
@@ -79,15 +79,15 @@ describe('ParticleSystem world-frame mode (ParticleEmitter::SetParenting + Parti
       makeEmitterFrameSource(parent, { x: 0, y: 0.4, z: 1.2 }));
     sys.update(0);
     const [p] = positions(sys);
-    const expected = new THREE.Vector3(0, 1.2, 0.4).applyQuaternion(parent.quaternion).add(parent.position);
+    const expected = new Vec3(0, 1.2, 0.4).applyQuaternion(parent.quaternion).add(parent.position);
     expect(p.distanceTo(expected)).toBeLessThan(1e-5);
     expect(p.y).toBeCloseTo(1.2, 5);
     sys.dispose();
   });
 
   it('a non-parent-local particle stays where it was emitted; a parent-local one rides the parent', () => {
-    const scene = new THREE.Scene();
-    const parent = new THREE.Object3D();
+    const scene = new TestNode();
+    const parent = new TestNode();
     scene.add(parent);
     const world = new ParticleSystem(makeInfo({ initialParticles: 1 }), 0xffffff, undefined, makeEmitterFrameSource(parent, { x: 0, y: 0, z: 0 }));
     const local = new ParticleSystem(makeInfo({ initialParticles: 1, isParentLocal: 1 }), 0xffffff, undefined, makeEmitterFrameSource(parent, { x: 0, y: 0, z: 0 }));
@@ -101,8 +101,8 @@ describe('ParticleSystem world-frame mode (ParticleEmitter::SetParenting + Parti
   });
 
   it('BirthratePerMeter emits one particle per update once the parent moved more than `birthrate` metres (@ 00517420)', () => {
-    const scene = new THREE.Scene();
-    const hand = new THREE.Object3D();
+    const scene = new TestNode();
+    const hand = new TestNode();
     scene.add(hand);
     // The cast hand glow 0x32000109: Still, per-metre 0.05, 40 max, 10 s.
     const sys = new ParticleSystem(makeInfo({ emitterType: 2, birthrate: 0.05, maxParticles: 40, totalSeconds: 10, lifespan: 2 }), 0xffffff, undefined,
@@ -134,8 +134,8 @@ describe('ParticleSystem world-frame mode (ParticleEmitter::SetParenting + Parti
   });
 
   it('a world-frame emitter whose parent left the scene stops', () => {
-    const scene = new THREE.Scene();
-    const parent = new THREE.Object3D();
+    const scene = new TestNode();
+    const parent = new TestNode();
     scene.add(parent);
     const sys = new ParticleSystem(makeInfo({ birthrate: 0.1 }), 0xffffff, undefined, makeEmitterFrameSource(parent, { x: 0, y: 0, z: 0 }));
     scene.remove(parent);
@@ -198,14 +198,14 @@ describe('ParticleSystem kinematics per the decompiled client', () => {
 describe('PhysicsScriptPlayer — emitters ride their part (CreateParticleHook part_index)', () => {
 
   it('executeHook spawns a world-frame emitter that follows the hand as it animates', () => {
-    const scene = new THREE.Scene();
+    const scene = new TestNode();
     const effects = new SpellEffects();
     const player = new PhysicsScriptPlayer({
       spellEffects: effects, soundPlayer: {} as never, getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
       loadEmitterInfo: () => makeInfo({ emitterType: 2, birthrate: 0.05, totalSeconds: 10, lifespan: 2 }),
     });
-    const caster = new THREE.Group(); scene.add(caster);
-    const hand = new THREE.Object3D(); hand.name = 'part_12'; caster.add(hand);
+    const caster = new TestNode(); scene.add(caster);
+    const hand = new TestNode(); hand.name = 'part_12'; caster.add(hand);
     hand.position.set(0.3, 1.2, 0.2);
     const hook = {
       hookType: AnimationHookType.CreateParticle, direction: 1, emitterInfoId: 0x32000109, partIndex: 12,
@@ -257,11 +257,11 @@ describe.skipIf(!hasDat)('the real Magic-stance cast animations (human motion ta
   it('a remote caster\'s windup + gesture run the DAT particle hooks on its hands and chest, blue and additive', async () => {
     const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
     const { resolveEmitterSprite } = await import('../packages/renderer/src/effects/EmitterSprite.js');
-    const scene = new THREE.Scene();
+    const scene = new TestNode();
     const som = new ServerObjectManager({} as never, {} as never);
     som.setPortalDb(portalDb as never);
-    const group = new THREE.Group();
-    for (let i = 0; i < 34; i++) { const p = new THREE.Object3D(); p.name = `part_${i}`; group.add(p); }
+    const group = new TestNode();
+    for (let i = 0; i < 34; i++) { const p = new TestNode(); p.name = `part_${i}`; group.add(p); }
     scene.add(group);
     const GUID = 0x50000077;
     // ServerObjectManager wires every animated server object's hooks (tryInitAnimation).
@@ -340,7 +340,7 @@ describe('the cast path draws nothing of its own', () => {
   });
 
   it('a done emitter leaves SpellEffects the tick it is done', () => {
-    const scene = new THREE.Scene();
+    const scene = new TestNode();
     const effects = new SpellEffects();
     const sys = effects.spawnParticleEffect(makeInfo({ initialParticles: 2, totalParticles: 2, lifespan: 0.2 }), { x: 0, y: 0, z: 0 });
     effects.update(0.1);
@@ -353,14 +353,14 @@ describe('the cast path draws nothing of its own', () => {
     const effects = new SpellEffects();
     const sys = effects.spawnParticleEffect(makeInfo({}), { x: 0, y: 0, z: 0 });
     const setView = vi.spyOn(sys, 'setView');
-    const view = { viewer: new THREE.Vector3(0, 0, 10) };
+    const view = { viewer: new Vec3(0, 0, 10) };
     effects.setParticleView(view);
     expect(setView).toHaveBeenCalledWith(view);
     effects.setParticleView(view); // same object: no re-lay
     expect(setView).toHaveBeenCalledTimes(1);
     const born = effects.spawnParticleEffect(makeInfo({}), { x: 0, y: 0, z: 0 });
     const spy2 = vi.spyOn(born, 'setView');
-    effects.setParticleView({ viewer: new THREE.Vector3() });
+    effects.setParticleView({ viewer: new Vec3() });
     expect(spy2).toHaveBeenCalledTimes(1);
   });
 });

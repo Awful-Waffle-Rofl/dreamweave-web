@@ -26,8 +26,8 @@
  *
  * Behavioral: drives the real SkyboxRenderer and the RetailLighting uniforms.
  */
+import { SRGBColorSpace, TestColor } from './_harness/testNode.js';
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
 import { SkyboxRenderer } from '../packages/renderer/src/effects/SkyboxRenderer.js';
 import { DUNGEON_LIGHT_MINIMUM, DUNGEON_AMBIENT_COLOR, LSCAPE_LIGHT_MINIMUM, currentObjectAmbientScale, retailObjectAmbientScale } from '@ac/world-geom/lightingMath.js';
 import { makeFog, fogBytes } from './_harness/skyFogRecord.js';
@@ -54,8 +54,8 @@ function makeSky(): SkyboxRenderer {
   return new SkyboxRenderer(desc, null);
 }
 
-const bytes = (c: THREE.Color): [number, number, number] => {
-  const s = c.getRGB(new THREE.Color(), THREE.SRGBColorSpace);
+const bytes = (c: TestColor): [number, number, number] => {
+  const s = c.getRGB(new TestColor(), SRGBColorSpace);
   return [Math.round(s.r * 255), Math.round(s.g * 255), Math.round(s.b * 255)];
 };
 

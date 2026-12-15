@@ -26,8 +26,8 @@
  *     follows the viewer's landblock, the sky pass draws before the world
  *     scaled about the viewer, and closing the window removes the system.
  */
+import { Quat, TestNode, Vec3 } from './_harness/testNode.js';
 import { describe, it, expect, vi } from 'vitest';
-import * as THREE from 'three';
 import { SkyboxRenderer, skyObjectFrame } from '../packages/renderer/src/effects/SkyboxRenderer.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { SpellEffects } from '../packages/renderer/src/effects/SpellEffects.js';
@@ -89,7 +89,7 @@ function makeSkyDesc() {
   } as never;
 }
 
-const stubModelRenderer = () => ({ createMesh: () => new THREE.Group() }) as never;
+const stubModelRenderer = () => ({ createMesh: () => new TestNode() }) as never;
 
 describe('CORE.9.b: SETUP sky anchors are tagged skyTracked', () => {
   it('initSkyObjects marks every Setup slot anchor userData.skyTracked', () => {
@@ -119,19 +119,19 @@ describe('CORE.9.b: PhysicsScriptPlayer spawns skyTracked emitters on the sky ob
   it('skyTracked anchor: a world-frame system on the sky object frame (local + landblock)', () => {
     const { deps, spawnParticleEffect } = makeDeps(drifterEmitterInfo());
     const player = new PhysicsScriptPlayer(deps as never);
-    const parent = new THREE.Group();
-    const anchor = new THREE.Object3D();
+    const parent = new TestNode();
+    const anchor = new TestNode();
     parent.add(anchor);
     anchor.position.set(1000, 5, 2000); // the anchor's own transform must NOT leak in
     anchor.userData.skyTracked = true;
-    anchor.userData.skyFrame = { local: new THREE.Vector3(0, 0, 0), cell: new THREE.Vector3(32448, 0, 34368) };
+    anchor.userData.skyFrame = { local: new Vec3(0, 0, 0), cell: new Vec3(32448, 0, 34368) };
     player.play(makeScript(0x330007db, [{ t: 0, hook: createParticleHook(0x32000455, 250) }]), scriptAnchor(anchor));
 
     expect(spawnParticleEffect).toHaveBeenCalledTimes(1);
     const call = spawnParticleEffect.mock.calls[0] as unknown[];
     const src = (call[4] as { frameSource: import('../packages/renderer/src/effects/ParticleSystem.js').ParticleFrameSource }).frameSource;
     expect(src.offset).toEqual({ x: 0, y: 0, z: 250 }); // AC axes, the hook offset
-    const pos = new THREE.Vector3(), quat = new THREE.Quaternion(), cell = new THREE.Vector3();
+    const pos = new Vec3(), quat = new Quat(), cell = new Vec3();
     expect(src.getFrame(pos, quat)).toBe(true);
     expect(pos.toArray()).toEqual([0, 0, 0]);
     src.cellOrigin!(cell);
@@ -144,7 +144,7 @@ describe('CORE.9.b: PhysicsScriptPlayer spawns skyTracked emitters on the sky ob
   it('untagged anchor keeps the world-position scene-root spawn (no parent)', () => {
     const { deps, spawnParticleEffect } = makeDeps(drifterEmitterInfo());
     const player = new PhysicsScriptPlayer(deps as never);
-    const anchor = new THREE.Object3D();
+    const anchor = new TestNode();
     anchor.position.set(100, 50, 200);
     player.play(makeScript(0x330007db, [{ t: 0, hook: createParticleHook(0x32000455, 0.15) }]), scriptAnchor(anchor));
 
@@ -175,14 +175,14 @@ function stillDrifter(): ParticleEmitterInfo {
 }
 
 describe('skyObjectFrame (GameSky::UpdatePosition @ 00506dd0)', () => {
-  const frame = () => ({ local: new THREE.Vector3(), cell: new THREE.Vector3() });
+  const frame = () => ({ local: new Vec3(), cell: new Vec3() });
   it('a non-weather object takes the viewer landblock with origin (0, 0, 0)', () => {
-    const f = skyObjectFrame(0, new THREE.Vector3(32532, 40, 34461), frame());
+    const f = skyObjectFrame(0, new Vec3(32532, 40, 34461), frame());
     expect(f.cell.toArray()).toEqual([32448, 0, 34368]);
     expect(f.local.toArray()).toEqual([0, 0, 0]);
   });
   it('a weather object (props&0x4) takes the viewer origin, z −120 unless props&0x8', () => {
-    const v = new THREE.Vector3(32532, 40, 34461);
+    const v = new Vec3(32532, 40, 34461);
     expect(skyObjectFrame(0x4, v, frame()).local.toArray()).toEqual([84, -120, 93]);
     expect(skyObjectFrame(0xd, v, frame()).local.toArray()).toEqual([84, 40, 93]);
   });
@@ -193,7 +193,7 @@ const at = (p: { x: number; y: number; z: number }): number[] => [p.x, p.y, p.z]
 
 describe('CORE.9.b / VISUAL.night-sky-vs-retail.a: end to end', () => {
   function world() {
-    const scene = new THREE.Scene();
+    const scene = new TestNode();
     const effects = new SpellEffects();
     const player = new PhysicsScriptPlayer({
       spellEffects: effects,
@@ -211,7 +211,7 @@ describe('CORE.9.b / VISUAL.night-sky-vs-retail.a: end to end', () => {
   it('particles sit at the viewer landblock origin + 250 m and keep their birth landblock', () => {
     const { effects, player, sky, script } = world();
     // The viewer is in Holtburg's landblock 0xA9B4 when the window opens.
-    sky.updateSkyObjectPositions(new THREE.Vector3(32532, 94, 34461));
+    sky.updateSkyObjectPositions(new Vec3(32532, 94, 34461));
     sky.setSetupScriptEngine({
       start: (anchor) => player.play(script, scriptAnchor(anchor)),
       stop: (anchor) => player.stopForAnchor(scriptAnchor(anchor)),
@@ -225,7 +225,7 @@ describe('CORE.9.b / VISUAL.night-sky-vs-retail.a: end to end', () => {
 
     // The viewer walks into the next landblock east: the live particles stay
     // in the landblock they were born in…
-    sky.updateSkyObjectPositions(new THREE.Vector3(32700, 94, 34461));
+    sky.updateSkyObjectPositions(new Vec3(32700, 94, 34461));
     effects.update(1);
     expect(at(system.positionAt(0))).toEqual([32448, 250, 34368]);
     // …and once they die, the re-emitted ones are born in the new one.
@@ -238,7 +238,7 @@ describe('CORE.9.b / VISUAL.night-sky-vs-retail.a: end to end', () => {
 
   it('carries its anchor\'s sky pass (acgl2 draws sky emitters in its own sky layers; three draws nothing)', () => {
     const { player, sky, script } = world();
-    sky.updateSkyObjectPositions(new THREE.Vector3(32532, 94, 34461));
+    sky.updateSkyObjectPositions(new Vec3(32532, 94, 34461));
     sky.setSetupScriptEngine({ start: (a) => player.play(script, scriptAnchor(a)), stop: (a) => player.stopForAnchor(scriptAnchor(a)) });
     const system = [...player.skyEmitters][0];
     expect(system.skyPassState).toEqual({ renderOrder: -50, afterWorld: false, viewScale: 0.25 });

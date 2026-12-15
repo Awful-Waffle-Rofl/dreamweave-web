@@ -17,6 +17,7 @@
  *    it is set (× 0.01), so a -1 keeps the previous one.
  * The Sunny night ambient is 0xC864FF × 0.40 — the purple.
  */
+import { AdditiveBlending, DoubleSide, FrontSide, TestGeometry, TestMaterial, TestNode } from './_harness/testNode.js';
 import { beforeAll, describe, it, expect } from 'vitest';
 import { existsSync } from 'node:fs';
 import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
@@ -24,7 +25,6 @@ import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { GfxObj } from '../packages/dat-parser/src/file-types/GfxObj.js';
 import { buildGfxObjGeometry } from '../packages/renderer/src/models/GfxObjMesh.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
-import * as THREE from 'three';
 import {
   SkyboxRenderer, skyReplaceAt, applySkyReplace, type SkyMaterialState,
 } from '../packages/renderer/src/effects/SkyboxRenderer.js';
@@ -95,13 +95,13 @@ const SURFACES: Record<number, { luminosity: number; additive: boolean; doubleSi
 function stubModelRenderer() {
   return {
     createMesh: (gfxId: number) => {
-      const g = new THREE.Group();
+      const g = new TestNode();
       const s = SURFACES[gfxId];
       const mat = s?.additive
-        ? new THREE.MeshBasicMaterial({ blending: THREE.AdditiveBlending, transparent: true })
-        : new THREE.MeshLambertMaterial();
-      mat.side = s?.doubleSided ? THREE.DoubleSide : THREE.FrontSide;
-      const mesh = new THREE.Mesh(new THREE.BufferGeometry(), mat);
+        ? new TestMaterial({ blending: AdditiveBlending, transparent: true })
+        : new TestMaterial();
+      mat.side = s?.doubleSided ? DoubleSide : FrontSide;
+      const mesh = new TestNode(new TestGeometry(), mat);
       mesh.userData.surfaceId = gfxId; // the stub keys surfaces by GfxObj id
       g.add(mesh);
       return g;
