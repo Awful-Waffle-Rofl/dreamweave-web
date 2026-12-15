@@ -23726,6 +23726,14 @@ async function main() {
       sceneManager, effectiveDrawDistance: () => lastAppliedDrawDistance,
       loadedDrawDistance: () => terrainManager.getLoadedRadius(),
       landHeights: () => horizonLand,
+      // V3 contact shadows: the local player has no ServerObject (one reused subject, rewritten in place), and the ground under a point is the terrain outdoors or the dungeon collision's floor indoors.
+      selfShadowSubject: (() => {
+        const subject = { record: objectRecords.self, setupId: 0 };
+        return () => (ownObject.present && playerSetupId ? (subject.setupId = playerSetupId, subject) : null);
+      })(),
+      groundHeight: (x, z, fromY, indoor) => (indoor
+        ? (playerInDungeon && dungeonCollision ? dungeonCollision.getFloorHeight(x, z, fromY, 4) : null)
+        : terrainCollision.getHeightAt(x, z)),
     });
     installEnhancedGraphics({ sceneManager, controller: gfx, debugBag: debugBag(), env });
     // The once-only slow prompt (armed until shown, off on Classic and on a software GPU) and the detection chat line.

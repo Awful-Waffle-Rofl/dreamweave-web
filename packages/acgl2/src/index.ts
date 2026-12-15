@@ -33,6 +33,7 @@ import { PortalTunnel } from './world/PortalTunnel.js';
 import { Particles } from './particles/Particles.js';
 import { HorizonRing } from './world/HorizonRing.js';
 import { MarkerPass } from './world/Markers.js';
+import { ContactShadowPass, type ContactShadowInput } from './world/ContactShadows.js';
 import { SkyPass, type SkyFrameInput } from './sky/SkyPass.js';
 import { SkyGradient } from './sky/SkyGradient.js';
 import { CellLib } from './world/CellLib.js';
@@ -90,6 +91,7 @@ export { SkyGradient, GRADIENT_IDLE_FREE_FRAMES } from './sky/SkyGradient.js';
 export { SkyVeil } from './sky/SkyVeil.js';
 export { SkyCloudDetail } from './sky/SkyCloudDetail.js';
 export * from './world/Markers.js';
+export * from './world/ContactShadows.js';
 export { HorizonRing, IDLE_FREE_FRAMES, RING_POLY_OFFSET_FACTOR, RING_POLY_OFFSET_UNITS, type HorizonRingStats } from './world/HorizonRing.js';
 export { ParticleEmitter, newParentFrame, PARENT_GONE, PARENT_POSED, PARENT_WAIT, type ParentFrame, type ParentReader, type ParentState } from './particles/ParticleEmitter.js';
 export * from './world/CellBake.js';
@@ -164,6 +166,11 @@ export interface FrameInput {
    * the frame carries no glow light. The host computes it (full at night, nearly gone at noon, 0 in a sealed interior or when the effect is off).
    */
   glowGain?: number;
+  /**
+   * The contact (blob) shadows of this frame (Enhanced V3, world/ContactShadows.ts): ground ellipses the host lists, nearest first. Absent or a count of 0: the frame draws none, and nothing
+   * of the pass touches GL. The data is read inside `beginFrame` and not kept.
+   */
+  contactShadows?: ContactShadowInput | null;
   /**
    * Anisotropic filtering for every texture array: the model and surface textures and both terrain arrays (colour and alpha maps,
    * which three's TextureSamplerPrefs filters the same way as every registered texture). Retail's Texture Filtering = Anisotropic
@@ -391,6 +398,8 @@ export class Acgl2 {
   readonly horizon: HorizonRing | null = null;
   /** The world markers (M6): the host's quest glyphs, pin and nav beams, patrol rings and labels, handed over as data and drawn at the end of `drawAlpha` while `markers.active`. Null until the programs are built. */
   readonly markers: MarkerPass | null = null;
+  /** The contact (blob) shadows (Enhanced V3): the host's list of ground ellipses (`FrameInput.contactShadows`), drawn in one instanced draw at the end of `drawOpaque`. Null until the programs are built. */
+  readonly contactShadows: ContactShadowPass | null = null;
   /** The sky gradient sphere (M6): DreamWeave's layer under the sky objects, handed over by the host and drawn first by `drawSky(t, 0)` while `skyGradient.active`. Null until the programs are built. */
   readonly skyGradient: SkyGradient | null = null;
   /** The sky's weather-carrier particle layers (A4.5b), [before the world, after it]: started with `startSkyParticle`, laid out in `beginFrame`, drawn by `drawSky`. Null until `attachDats`. */
@@ -445,6 +454,11 @@ export class Acgl2 {
     (this as { markers: MarkerPass | null }).markers = new MarkerPass({
       gl, cache: this.cache, executor: this.executor,
       program: () => this.programs?.programs.get('marker') ?? null,
+      bindFrame: () => { this.ubos?.bind(); },
+    });
+    (this as { contactShadows: ContactShadowPass | null }).contactShadows = new ContactShadowPass({
+      gl, cache: this.cache, executor: this.executor,
+      program: () => this.programs?.programs.get('contact') ?? null,
       bindFrame: () => { this.ubos?.bind(); },
     });
     (this as { skyGradient: SkyGradient | null }).skyGradient = new SkyGradient({
@@ -1180,6 +1194,7 @@ export class Acgl2 {
     w.updateUniforms(f);
     this.horizon?.beginFrame(f.view, f.proj);
     this.markers?.beginFrame(f.view);
+    this.contactShadows?.stage(f.contactShadows, f.cameraPos, f.degradeDistance); // Enhanced V3: copies the host's list (nothing when the frame carries none)
     this.particles?.beginFrame(f);
     if (this.skyParticles) {
       for (const layer of this.skyParticles) { if (f.sky) layer.partFogMode = f.sky.fogOverrideActive ? 2 : 1; layer.beginFrame(f); }
@@ -1382,6 +1397,7 @@ export class Acgl2 {
       this.particles?.draw(0);
       this.horizon?.draw(this.frameCamera); // the horizon ring (M6): after the terrain, with a polygon offset, so the terrain wins where they meet; draws nothing unless the host set `active`
     }
+    this.contactShadows?.draw(); // Enhanced V3: the blob shadows, over everything opaque, under the alpha list; returns before any GL call when the frame carries none
   }
 
   /** The alpha list, back to front. Call after everything opaque (including the host's own passes). */
@@ -1419,6 +1435,7 @@ export class Acgl2 {
     this.particles?.contextLost();
     this.horizon?.contextLost();
     this.markers?.contextLost();
+    this.contactShadows?.contextLost();
     this.skyGradient?.contextLost();
     this.sky?.contextLost();
     this.world.rebuildUbos(this.ubos!);
@@ -1487,6 +1504,7 @@ export class Acgl2 {
     this.sky?.dispose();
     this.horizon?.dispose();
     this.markers?.dispose();
+    this.contactShadows?.dispose();
     this.skyGradient?.dispose();
     this.arena?.dispose();
     this.textures?.dispose();

@@ -3,6 +3,7 @@ import type { OptionSources } from './optionSources.js';
 import type { CellCamera } from '@ac/world-geom/records/cellVisibility.js';
 import type { CameraRecord } from '@ac/world-geom/records/camera.js';
 import { glowRecord as sharedGlow, type GlowRecord } from '@ac/world-geom/records/glow.js';
+import { contactShadowRecord as sharedContact, type ContactShadowRecord } from '@ac/world-geom/records/contactShadow.js';
 import { skyFog as sharedFog, skyLights as sharedLights, type SkyFogRecord, type SkyLightsRecord } from '@ac/world-geom/records/skyLight.js';
 
 /** The wrap period of `FrameInput.timeSec` in seconds: the core's `TEXTURE_SCROLL_PERIOD_S` (a test pins them equal; the renderer imports the core's types only). */
@@ -18,6 +19,8 @@ export interface FrameInputSources extends Partial<OptionSources> {
   lights?: SkyLightsRecord;
   /** The glow record (`records/glow`): this frame's lamp / torch glow gain (glowHost.ts writes it). Absent: the shared one. */
   glow?: GlowRecord;
+  /** The contact shadow record (`records/contactShadow`): this frame's blob shadow list (contactShadowHost.ts writes it). Absent: the shared one. */
+  contactShadows?: ContactShadowRecord;
   /** The degrade controller's degMul in [-1, 1] (0 when there is none). */
   degMul(): number;
   /** Render::object_distance_2dsq as the degrade controller holds it (A5.4; `FrameInput.objectDistance2dSq`). Absent: acgl2 derives it from `degMul`. */
@@ -81,6 +84,7 @@ export class FrameInputBuilder {
   private readonly fogRec: SkyFogRecord;
   private readonly lightsRec: SkyLightsRecord;
   private readonly glowRec: GlowRecord;
+  private readonly contactRec: ContactShadowRecord;
   private readonly cam: CellCamera;
   private readonly out: FrameInput;
   private frameNo = 0;
@@ -91,6 +95,7 @@ export class FrameInputBuilder {
     this.fogRec = src.fog ?? sharedFog;
     this.lightsRec = src.lights ?? sharedLights;
     this.glowRec = src.glow ?? sharedGlow;
+    this.contactRec = src.contactShadows ?? sharedContact;
     this.out = {
       view: this.view, proj: this.proj, cameraPos: this.cameraPos,
       env: {
@@ -132,6 +137,7 @@ export class FrameInputBuilder {
     this.out.ac1999LightCaps = this.src.ac1999LightCaps ? this.src.ac1999LightCaps() : undefined;
     this.out.landscapeTexScale = this.src.landscapeTexScale();
     this.out.glowGain = this.glowRec.gain;
+    this.out.contactShadows = this.contactRec.active ? this.contactRec : null; // Enhanced V3: the host wrote a list this frame (Low / Medium), else the frame carries none
     this.out.anisotropy = this.src.anisotropy();
     // The retail graphics option rows beyond the four above (optionSources.ts owns what each means); a source the host did not give is the field's default.
     const src = this.src;
