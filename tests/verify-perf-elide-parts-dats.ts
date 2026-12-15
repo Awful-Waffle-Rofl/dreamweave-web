@@ -1,16 +1,13 @@
 /**
  * PERF.elide-never-drawn-parts (`?elideparts=`) on the REAL human Setup and dat: the pixels cannot change.
  *
- * "Pixel identical" is pinned at the draw list: for a human built with and without dormant parts, the meshes that can
- * produce a pixel (visible, with every ancestor visible, at an opacity above 0) are the same set at every distance
- * and degrade distance, with Map View's DisableDegrades and a forced level, and across an appearance swap that turns a
- * placeholder into a real part and a real part into a placeholder. The one thing the old build drew that the new one
- * does not is the placeholder's own triangle, and that is fully translucent (surface 0x08000015, type 0x14,
- * translucency 1): the test asserts every extra mesh in the old arm has opacity 0.
- * The materialized part is checked to stand exactly where the old build's part stood after the same animation.
+ * "Pixel identical" is pinned at the part list the record is built from (acgl2 has no scene graph, so there is no mesh to walk): for the real human
+ * Setup built with and without dormant parts, every part the elided build leaves out has an effective GfxObj that DegradeLod judges never drawn (a level-0 chain whose
+ * surface is fully translucent, such as the placeholder's 0x08000015), and every part that is NOT never-drawn stays live. That holds across an appearance swap that
+ * turns a placeholder into a real part (it must be built) and a real part into a placeholder (it may be elided). DegradeLod.neverDrawn is itself pinned on the real dat
+ * below (the placeholder, a zero-range level, the Map View chains). The materialized part's pose is checked against the animation in the two loop tests.
  * Skipped without the dats (ACJS_DAT_DIR).
  */
-import { TestMaterial, TestNode } from './_harness/testNode.js';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
 import { fakeSetup } from './_harness/somFixture.js';
@@ -21,7 +18,7 @@ import { ModelRenderer } from '../packages/renderer/src/models/ModelRenderer.js'
 import { SetupModelRenderer } from '../packages/renderer/src/models/SetupModelRenderer.js';
 import { TextureManager } from '../packages/renderer/src/models/TextureManager.js';
 import { PLACEMENT_RESTING } from '../packages/renderer/src/models/SetupModelGroup.js';
-import { elidedPartIndices } from '../packages/renderer/src/models/ElidedParts.js';
+import { resolveSetupParts } from '@ac/world-geom/setupParts.js';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { setElidePartsOverride } from '../packages/renderer/src/dreamweave/perf/perfSwitch.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
@@ -46,21 +43,6 @@ function arm(portal: DatDatabase): Arm {
   return { smr, lod, model };
 }
 
-/** The meshes that can produce a pixel: visible, every ancestor up to the root visible, material opacity above 0. */
-function drawn(root: TestNode): string[] {
-  const out: string[] = [];
-  root.traverse((o) => {
-    const m = o as TestNode;
-    if (!m.isMesh) return;
-    for (let q: TestNode | null = o; q; q = q.parent) if (!q.visible) return;
-    const mat = (Array.isArray(m.material) ? m.material[0] : m.material) as TestMaterial;
-    if (mat.opacity <= 0) return;
-    let part = o; while (part.parent && part.parent !== root) part = part.parent;
-    out.push(`${part.name}/${m.userData.surfaceId}/${m.geometry.index?.count ?? m.geometry.attributes.position.count}/${mat.transparent ? 't' : 'o'}`);
-  });
-  return out.sort();
-}
-
 describe.skipIf(!existsSync(DAT_PATHS.portal))('never-drawn parts on the real dat', () => {
   let portal: DatDatabase;
   beforeAll(() => { portal = openDat(DAT_PATHS.portal); });
@@ -81,13 +63,33 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('never-drawn parts on the real da
 
 
   describe('draw list identity for a human', () => {
-    const swaps: Array<[string, (() => Map<number, number> | undefined)]> = [
-      ['no swap', () => undefined],
-      ['a placeholder (part 18) made a real part', () => new Map([[18, BODY_PART]])],
-      ['a real part (part 2) made a placeholder', () => new Map([[2, PLACEHOLDER]])],
-      ['both at once', () => new Map([[19, BODY_PART], [3, PLACEHOLDER]])],
+    // the part indices the human's placeholders sit at, and what each swap does to the set of dormant parts (a placeholder made real is built; a real part made a placeholder is elided)
+    const swaps: Array<[string, (() => Map<number, number> | undefined), number[], number[]]> = [
+      ['no swap', () => undefined, [], []],
+      ['a placeholder (part 18) made a real part', () => new Map([[18, BODY_PART]]), [18], []],
+      ['a real part (part 2) made a placeholder', () => new Map([[2, PLACEHOLDER]]), [], [2]],
+      ['both at once', () => new Map([[19, BODY_PART], [3, PLACEHOLDER]]), [19], [3]],
     ];
-    for (const [label, partChanges] of swaps) {
+    for (const [label, partChanges, nowBuilt, nowDormant] of swaps) {
+      it(`${label}: the elided build leaves out exactly the parts that can never draw`, () => {
+        const { smr, lod } = arm(portal);
+        const changes = partChanges();
+        const setup = smr.loadSetupModel(HUMAN)!;
+        const every = resolveSetupParts(setup, PLACEMENT_RESTING, { partChanges: changes }, lod, false);
+        expect(every.some((p) => p.elided), 'without elideNeverDrawn nothing is elided').toBe(false);
+        const live = smr.livePartIndices(HUMAN, PLACEMENT_RESTING, changes, true)!;
+        expect(smr.livePartIndices(HUMAN, PLACEMENT_RESTING, changes, false), 'the old build keeps every part live').toEqual(every.map((p) => p.partIndex));
+        const kept = new Set(live);
+        const dormant = every.filter((p) => !kept.has(p.partIndex));
+        // the pixel claim: a part left out has nothing that can draw, at any distance or degrade setting
+        expect(dormant.length).toBeGreaterThan(0);
+        for (const p of dormant) expect(lod.neverDrawn(p.gfxObjId), `part ${p.partIndex} (gfx ${p.gfxObjId.toString(16)}) is elided`).toBe(true);
+        // and nothing that can draw is left out (a part with a real GfxObj, or one a swap made real, stays live)
+        for (const p of every) if (!lod.neverDrawn(p.gfxObjId)) expect(kept.has(p.partIndex), `part ${p.partIndex} can draw and is live`).toBe(true);
+        const expected = HUMAN_PLACEHOLDERS.filter((i) => !nowBuilt.includes(i)).concat(nowDormant).sort((a, b) => a - b);
+        expect(dormant.map((p) => p.partIndex).sort((a, b) => a - b), 'the dormant set is the placeholders, adjusted by the swap').toEqual(expected);
+        for (const i of nowBuilt) expect(kept.has(i), `part ${i} was a placeholder and a swap made it real: built`).toBe(true);
+      });
     }
   });
 
