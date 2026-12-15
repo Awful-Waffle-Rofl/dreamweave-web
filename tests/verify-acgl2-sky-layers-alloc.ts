@@ -34,12 +34,11 @@ function built() {
 }
 
 describe('the sky layer record: readers and writer allocate nothing per frame', () => {
-  const probe = (name: string, make: (rec: ReturnType<typeof built>['rec']) => () => number): void => {
+  const probe = (name: string, make: (rec: ReturnType<typeof built>['rec'], sink: Float64Array) => () => void): void => {
     it(`${name} over a built record`, () => {
       const { rec } = built();
-      const read = make(rec);
-      const sink = new Float64Array(1); // a typed-array cell: a closure `let` accumulator would box a HeapNumber per frame and read as 16 B
-      const step = (): void => { sink[0] += read(); };
+      const sink = new Float64Array(1); // a typed-array cell: a closure `let` accumulator, or a double returned out of the step, boxes a HeapNumber per frame and reads as 16 B
+      const step = make(rec, sink);
       for (let i = 0; i < 8; i++) step();
       expect(sink[0]).toBeGreaterThan(0); // the control: the reader found layers, so the step read something
       const got = allocPerFrame(step, { frames: 2000, warmup: 20000 });
@@ -50,9 +49,9 @@ describe('the sky layer record: readers and writer allocate nothing per frame', 
       expect(ctl.bytesPerFrame, describeAlloc(ctl)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
     });
   };
-  probe('readCloudLayers', (rec) => () => readCloudLayers(rec).materials);
-  probe('readDome', (rec) => () => readDome(rec)?.opacity ?? 0);
-  probe('skyDetailTargets', (rec) => () => skyDetailTargets(rec).domes);
+  probe('readCloudLayers', (rec, sink) => () => { sink[0] += readCloudLayers(rec).materials; });
+  probe('readDome', (rec, sink) => () => { const d = readDome(rec); if (d) sink[0] += d.opacity; });
+  probe('skyDetailTargets', (rec, sink) => () => { sink[0] += skyDetailTargets(rec).domes; });
 
   it('SkyboxRenderer\'s layer writer (the frame that writes shown and opacity) over a built sky', () => {
     const { sky, rec } = built();
