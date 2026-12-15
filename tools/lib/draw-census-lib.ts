@@ -409,7 +409,7 @@ export function formatRatchet(r: RatchetResult, limit = 40): string {
   for (const m of r.mismatch) lines.push(`MISMATCH ${m}`);
   for (const d of r.rises.slice(0, limit)) lines.push(`RISE  ${d.path}: ${d.baseline} -> ${d.current}`);
   if (r.rises.length > limit) lines.push(`... ${r.rises.length - limit} more rises`);
-  for (const d of r.falls.slice(0, limit)) lines.push(`FALL  ${d.path}: ${d.baseline} -> ${d.current}${unit(d.path)}`);
+  for (const d of r.falls.slice(0, limit)) lines.push(`FALL  ${d.path}: ${d.baseline} -> ${d.current}`);
   if (r.falls.length > limit) lines.push(`... ${r.falls.length - limit} more falls`);
   return lines.join('\n');
 }
