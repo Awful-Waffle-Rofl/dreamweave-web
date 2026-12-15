@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.js';
 import type { LinkedProgram } from '../packages/acgl2/src/gl/ProgramSet.js';
-import { Executor, REC_INTS, type ExecContext, type ExecPipeline } from '../packages/acgl2/src/draw/Executor.js';
+import { Executor, REC_INTS, type ExecContext, type ExecPipeline, type PartClip } from '../packages/acgl2/src/draw/Executor.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 
 function prog(name: string, hasPass = true): LinkedProgram {
@@ -290,5 +290,103 @@ describe('acgl2 Executor: multidraw (opt-in)', () => {
     r.exec.execute(list(many), 70, r.ctx);
     const calls = r.fake.log.filter((c) => c.name === 'multiDrawElementsWEBGL');
     expect(calls.map((c) => c.args[6])).toEqual([64, 6]);
+  });
+});
+
+describe('acgl2 Executor: the cell clip (partClip, BUG.outside-viewer-wall)', () => {
+  /** parts 1, 2 stamped (group 1 = a rectangle, group 0 = empty), part 3 not stamped. */
+  function clipOf(): PartClip {
+    const group = new Int32Array(8), stamp = new Int32Array(8);
+    stamp[1] = 5; group[1] = 1; stamp[2] = 5; group[2] = 0; stamp[4] = 4; group[4] = 1; // part 4 was stamped on an OLDER frame: unclipped now
+    const rects = new Float64Array([1, 1, -1, -1, -0.5, -0.25, 0.5, 0.25]);
+    return { group, stamp, now: 5, rects, width: 640, height: 480 };
+  }
+  /** The scissor state each draw ran under, in order: the box (x, y, w, h) or null for the test off. */
+  function trace(r: Rig): Array<number[] | null> {
+    const SC = r.fake.gl.SCISSOR_TEST;
+    const out: Array<number[] | null> = [];
+    let on = false, box: number[] = [];
+    for (const c of r.fake.log) {
+      if (c.name === 'enable' && c.args[0] === SC) on = true;
+      else if (c.name === 'disable' && c.args[0] === SC) on = false;
+      else if (c.name === 'scissor') box = c.args as number[];
+      else if (c.name === 'drawElements' || c.name === 'drawElementsInstanced' || c.name === 'multiDrawElementsWEBGL') out.push(on ? [...box] : null);
+    }
+    return out;
+  }
+
+  it('each record draws under its part\'s group: a rectangle with a pixel margin, the empty box, or no scissor; equal neighbours share one switch; the test is off afterwards', () => {
+    const r = rig();
+    r.exec.partClip = clipOf();
+    r.exec.execute(list([[0, 0, 1, 0, 0, 3], [0, 0, 1, 1, 3, 3], [0, 0, 2, 0, 6, 3], [0, 0, 3, 0, 9, 3], [0, 0, 4, 0, 12, 3], [0, 0, 1, 0, 15, 3]]), 6, r.ctx);
+    expect(trace(r)).toEqual([[159, 179, 322, 122], [159, 179, 322, 122], [0, 0, 0, 0], null, null, [159, 179, 322, 122]]);
+    expect(r.fake.gl.isEnabled(r.fake.gl.SCISSOR_TEST)).toBe(false);
+    expect(r.fake.count('scissor')).toBe(3); // rectangle, empty, rectangle again: the run of equal groups and the unclipped run cost no call
+  });
+
+  it('without a partClip no scissor call is ever made, and a clip that stamped nothing this frame leaves every record unclipped', () => {
+    const r = rig();
+    r.exec.execute(list([[0, 0, 1, 0, 0, 3], [0, 0, 2, 0, 3, 3]]), 2, r.ctx);
+    expect(r.fake.count('scissor')).toBe(0);
+    expect(r.fake.log.some((c) => (c.name === 'enable' || c.name === 'disable') && c.args[0] === r.fake.gl.SCISSOR_TEST)).toBe(false);
+    const c = clipOf(); c.now = 9;
+    r.exec.partClip = c;
+    r.fake.log.length = 0;
+    r.exec.execute(list([[0, 0, 1, 0, 0, 3], [0, 0, 2, 0, 3, 3]]), 2, r.ctx);
+    expect(trace(r)).toEqual([null, null]);
+  });
+
+  it('coalesce and multidraw never merge records of different groups', () => {
+    for (const mode of ['coalesce', 'multidraw'] as const) {
+      const r = rig({ multiExt: true, coalesce: mode === 'coalesce', multidraw: mode === 'multidraw' });
+      const c = clipOf();
+      c.stamp[5] = 5; c.group[5] = 1; c.stamp[6] = 5; c.group[6] = 0;
+      r.exec.partClip = c;
+      // parts 5 and 6 are consecutive with identical geometry (they would coalesce / share a multi-draw run), but sit in different groups
+      r.exec.execute(list([[0, 0, 5, 0, 0, 3], [0, 0, 6, 0, 0, 3]]), 2, r.ctx);
+      expect(trace(r), mode).toEqual([[159, 179, 322, 122], [0, 0, 0, 0]]);
+    }
+  });
+});
+
+describe('acgl2 Executor: the clip rectangle math (clipBox through partClip)', () => {
+  /** One record whose part sits in group 1 = `rect` (NDC x0, y0, x1, y1) on a `w` x `h` target: the scissor box it drew under (null = none). */
+  function boxFor(rect: number[], w: number, h: number): number[] | null {
+    const r = rig();
+    const group = new Int32Array(4), stamp = new Int32Array(4);
+    stamp[1] = 1; group[1] = 1;
+    r.exec.partClip = { group, stamp, now: 1, rects: new Float64Array([1, 1, -1, -1, ...rect]), width: w, height: h };
+    r.exec.execute(list([[0, 0, 1, 0, 0, 3]]), 1, r.ctx);
+    const calls = r.fake.log.filter((c) => c.name === 'scissor');
+    return calls.length === 0 ? null : (calls[calls.length - 1].args as number[]);
+  }
+
+  it('an off-centre rectangle on a non-square target: bottom-left origin, X and Y not mirrored, a pixel of margin each side', () => {
+    // (0.25, -0.75, 0.75, -0.25) on 800 x 600: x 0.625 -> 500, 0.875 -> 700; y 0.125 -> 75, 0.375 -> 225
+    expect(boxFor([0.25, -0.75, 0.75, -0.25], 800, 600)).toEqual([499, 74, 202, 152]);
+    // wide and short target: width and height are not swapped
+    expect(boxFor([-0.5, -0.25, 0.5, 0.25], 1000, 200)).toEqual([249, 74, 502, 52]);
+  });
+
+  it('a rectangle past an edge is clamped to the target on every side', () => {
+    expect(boxFor([-1.5, -2, 0.5, 0.25], 640, 480)).toEqual([0, 0, 481, 301]);   // low side
+    expect(boxFor([0.5, 0.25, 1.5, 2], 640, 480)).toEqual([479, 299, 161, 181]); // high side
+  });
+
+  it('a rectangle wholly off the target is a box of no width; a zero-size one keeps its margin; an inverted one (either axis) is the empty box', () => {
+    expect(boxFor([2, 2, 3, 3], 640, 480)).toEqual([959, 719, 0, 0]);
+    expect(boxFor([0, 0, 0, 0], 640, 480)).toEqual([319, 239, 2, 2]);
+    expect(boxFor([0.5, -0.5, -0.5, 0.5], 640, 480)).toEqual([0, 0, 0, 0]);  // x1 < x0
+    expect(boxFor([-0.5, 0.5, 0.5, -0.5], 640, 480)).toEqual([0, 0, 0, 0]);  // y1 < y0
+  });
+
+  it('a draw that throws midway still turns the scissor test off (the clip never leaks into the host\'s next pass)', () => {
+    const r = rig();
+    const c = { group: new Int32Array(4), stamp: new Int32Array(4), now: 1, rects: new Float64Array([1, 1, -1, -1, -0.5, -0.25, 0.5, 0.25]), width: 640, height: 480 };
+    c.stamp[1] = 1; c.group[1] = 1;
+    r.exec.partClip = c;
+    const ctx = { ...r.ctx, bucketTexture: (b: number) => { if (b === 1) throw new Error('boom'); return r.ctx.bucketTexture(b); } };
+    expect(() => r.exec.execute(list([[0, 0, 1, 0, 0, 3], [0, 1, 1, 0, 3, 3]]), 2, ctx)).toThrow('boom');
+    expect(r.fake.gl.isEnabled(r.fake.gl.SCISSOR_TEST)).toBe(false);
   });
 });

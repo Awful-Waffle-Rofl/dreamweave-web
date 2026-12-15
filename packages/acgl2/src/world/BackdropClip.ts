@@ -221,6 +221,28 @@ export class BackdropClip {
     return true;
   }
 
+  /**
+   * Whether this frame's eye (the frame's `cameraPos`, three axes) lies in NO interior cell: the camera is out on the street while the indoor view draws from a cell
+   * (the viewer cell held by the doorway walk, BUG.outside-viewer-wall). False without an indoor frame or a cell lookup (nothing is then known about the eye).
+   */
+  eyeOutsideCells(cameraPos: Float64Array): boolean {
+    const at = this.snapCellAt;
+    return this.modeIndoor && at !== undefined && at(cameraPos[0], cameraPos[2], cameraPos[1]) === 0;
+  }
+
+  /** The index of the cell (a FULL id) among this frame's flooded cells, -1 when the flood did not reach it. `floodRect(k, out)` then gives its rectangle. */
+  floodIndexOf(cellId: number): number {
+    const id = cellId | 0;
+    for (let k = 0; k < this.floodN; k++) if (this.floodLow[k] === id) return k;
+    return -1;
+  }
+
+  /** The NDC rectangle (x0, y0, x1, y1) of flooded cell `k` written to `out[at .. at + 4)`. */
+  floodRect(k: number, out: Float64Array, at: number): void {
+    const o = k * 4, r = this.floodRects;
+    out[at] = r[o]; out[at + 1] = r[o + 1]; out[at + 2] = r[o + 2]; out[at + 3] = r[o + 3];
+  }
+
   /** The k-th merged opening of this frame (NDC; tests and diagnostics). */
   openingRect(k: number): { x0: number; y0: number; x1: number; y1: number } { return this.list.rects[k]; }
 
