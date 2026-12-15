@@ -25,7 +25,12 @@ export const INTERIOR_STATE_JS = `(() => {
   let coll = null; try { const c = d.collisionState(); coll = { cell: hex(c.cellId), inDungeon: c.inDungeon === undefined ? null : !!c.inDungeon, frame: c.serverFrame ? { x: c.serverFrame.x, y: c.serverFrame.y, z: c.serverFrame.z } : null }; } catch (e) { coll = String(e); }
   const cam = ac && ac.sceneManager && ac.sceneManager.camera ? { x: ac.sceneManager.camera.position.x, y: ac.sceneManager.camera.position.y, z: ac.sceneManager.camera.position.z } : null;
   const sealed = !!(ac && ac.skybox && ac.skybox.isSealedInterior);
-  return { self, coll, cam, sealed };
+  // acgl2's own books for the cells: whether it holds the player's cell and its neighbours, and the last cell frame it was handed (mode 2 = dungeon).
+  const inst = ac && ac.acgl2 && typeof ac.acgl2.debugInstance === 'function' ? ac.acgl2.debugInstance() : null;
+  const held = {};
+  if (inst && typeof inst.cellStabs === 'function') for (const id of [0x7021e, 0x7026e, 0x70279, 0x70178, 0x70216]) held[hex(id)] = inst.cellStabs(id) !== undefined;
+  const cellFrame = inst && inst.cellFrameRecord ? { ...inst.cellFrameRecord } : null;
+  return { self, coll, cam, sealed, held, cellFrame };
 })()`;
 
 /** Distinct byte values (over R, G, B, A together) and distinct RGB triples of a PNG, to tell "one flat colour" from a frame with something in it. */
