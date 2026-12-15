@@ -15,6 +15,9 @@
  * Drives the real SkyboxRenderer with the 1999 DAT's own values (Region 0x13000000 through
  * transcodeRegion1999: day 7620 s, tick 0.8 s, the moon 0x010015F5 at −20°→190° over day phase
  * 0.04→0.21, the Rainy sheet 0x01001642 at (0.02, −2) /s).
+ *
+ * The rain sheet carries the weather bit (properties 5 = weather | after-sky) here: a scrolling object WITHOUT it is a cloud layer, which since C4-sk layer 2 is a record
+ * layer with no three map (its scroll is SkyObjectsFrame's, driven by the clock acgl2 reads: verify-acgl2-sky-frame). The weather sheet is the three path that still scrolls.
  */
 import { describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
@@ -43,7 +46,7 @@ function skyDesc() {
         { beginTime: 0.03999999910593033, endTime: 0.20999999344348907, beginAngle: -20, endAngle: 190,
           texVelocityX: 0, texVelocityY: 0, defaultGFXObjectId: MOON, defaultPESObjectId: 0, properties: 0 },
         { beginTime: 0, endTime: 0, beginAngle: 0, endAngle: 0,
-          texVelocityX: 0.019999999552965164, texVelocityY: -2, defaultGFXObjectId: RAIN, defaultPESObjectId: 0, properties: 1 },
+          texVelocityX: 0.019999999552965164, texVelocityY: -2, defaultGFXObjectId: RAIN, defaultPESObjectId: 0, properties: 5 },
       ],
     }],
   } as never;

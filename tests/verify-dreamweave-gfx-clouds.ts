@@ -12,9 +12,9 @@ import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettin
 import { NULL_ENV, type GfxWorldEnv } from '../packages/renderer/src/dreamweave/gfx/env.js';
 import type { GfxFrameContext, GfxFrameHook } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
 import type { GfxFeatureInstaller } from '../packages/renderer/src/dreamweave/gfx/runtime.js';
-import { applyRetailLighting } from '../packages/renderer/src/models/RetailLighting.js';
+import { createSkyLayersRecord, setSkyLayers, type SkyLayer, type SkyLayersRecord } from '@ac/world-geom/records/skyLayers.js';
 import {
-  CLOUD_NOISE_DRIFT, CLOUDS_DEBUG_INFO, CLOUDS_HOOK_ID, cloudMaterials, createCloudsInstaller, installClouds, type CloudsFeature,
+  CLOUD_NOISE_DRIFT, CLOUDS_DEBUG_INFO, CLOUDS_HOOK_ID, createCloudsInstaller, readCloudLayers, installClouds, type CloudsFeature,
 } from '../packages/renderer/src/dreamweave/gfx/clouds/index.js';
 import { buildCloudNoise, cloudNoiseAt, CLOUD_NOISE_SIZE } from '../packages/renderer/src/dreamweave/gfx/clouds/noise.js';
 import { SKY_CLOUD_EROSION, SKY_CLOUD_EROSION_BIAS, SKY_CLOUD_NOISE_FREQ } from '../packages/acgl2/src/shaders/sky.js';
@@ -58,29 +58,15 @@ function fakeController(chosen: GfxPreset = 'classic'): GfxController {
   };
 }
 
-/** A retail-lit sky material over a cloned 256 x 256 map, as SkyboxRenderer builds a cloud layer's. */
-function skyMaterial(opts: { fog?: boolean; anisotropy?: number } = {}): THREE.MeshLambertMaterial & { map: THREE.DataTexture } {
-  const map = new THREE.DataTexture(new Uint8Array(256 * 256 * 4), 256, 256);
-  map.anisotropy = opts.anisotropy ?? 1;
-  const m = applyRetailLighting(new THREE.MeshLambertMaterial({ map, fog: opts.fog ?? false, transparent: false }), 'sky');
-  return m as THREE.MeshLambertMaterial & { map: THREE.DataTexture };
-}
-
-function pivotWith(mat: THREE.Material, cloud: boolean): THREE.Group {
-  const pivot = new THREE.Group();
-  pivot.userData.skyCloud = cloud;
-  const inner = new THREE.Group();
-  inner.add(new THREE.Mesh(new THREE.BufferGeometry(), mat));
-  pivot.add(inner);
-  return pivot;
+/** A sky layer as SkyboxRenderer writes it: one textured, non-additive surface unless `parts` says otherwise. */
+function layer(cloud: boolean, index = 0, parts: SkyLayer['parts'] = [{ surfaceId: 0x08000100 + index, mapped: true, additive: false }]): SkyLayer {
+  return { index, gfxId: 0x01004c35 + index, cloud, parts };
 }
 
 interface Rig {
   ctrl: GfxController;
   inst: ReturnType<typeof installEnhancedGraphics>;
-  group: THREE.Group;
-  cloud: ReturnType<typeof skyMaterial>;
-  other: ReturnType<typeof skyMaterial>;
+  layers: SkyLayersRecord;
   env: GfxWorldEnv & { sealed: boolean; cloudT: number };
   camera: THREE.Camera;
   debug: GfxDebugTools;
@@ -92,13 +78,12 @@ interface Rig {
 function rig(preset: GfxPreset = 'classic', opts: { fog?: boolean } = {}): Rig {
   const host = { scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), frameHook: null, frameShed: null } as GfxSceneHost & { scene: THREE.Scene };
   const ctrl = fakeController(preset);
-  const cloud = skyMaterial({ fog: opts.fog });
-  const other = skyMaterial();
-  const group = new THREE.Group();
-  group.add(pivotWith(other, false), pivotWith(cloud, true));
+  const layers = createSkyLayersRecord();
+  setSkyLayers(layers, [layer(false, 0), layer(true, 1)], true);
+  layers.fogOverride = opts.fog ?? false;
   const sun = createSkyLightsRecord();
   setSunDir(sun, 0, 200, 50);
-  const env = { ...NULL_ENV, sealed: false, cloudT: 0, skyObjects: () => group, sealedInterior: () => env.sealed, sun: () => sun, cloudTime: () => env.cloudT } as Rig['env'];
+  const env = { ...NULL_ENV, sealed: false, cloudT: 0, skyLayers: () => layers, sealedInterior: () => env.sealed, sun: () => sun, cloudTime: () => env.cloudT } as Rig['env'];
   let hook: GfxFrameHook | null = null;
   let feature: CloudsFeature | null = null;
   const record = createSkyCloudsRecord();
@@ -113,22 +98,13 @@ function rig(preset: GfxPreset = 'classic', opts: { fog?: boolean } = {}): Rig {
   const inst = installEnhancedGraphics({ sceneManager: host, controller: ctrl, setShaderExtension: () => {}, env, features: [capture], debugBag: bag });
   const renderer = { capabilities: { getMaxAnisotropy: () => 16 } } as unknown as WorldCanvas;
   return {
-    ctrl, inst, group, cloud, other, env, camera: host.camera, record,
+    ctrl, inst, layers, env, camera: host.camera, record,
     debug: bag[GFX_DEBUG_TOOLS] as GfxDebugTools,
     feature: () => feature!,
     frame: () => {
       const ctx: GfxFrameContext = { renderer, scene: host.scene, camera: host.camera, effects: ctrl.get().effects, env, frame: 1 };
       hook!.before!(ctx);
     },
-  };
-}
-
-/** Everything about a material and its map that a patching effect would touch (the cloud feature touches none of it any more). */
-function snapshot(m: THREE.MeshLambertMaterial & { map: THREE.Texture }) {
-  return {
-    onBeforeCompile: m.onBeforeCompile, ownCompile: Object.prototype.hasOwnProperty.call(m, 'onBeforeCompile'),
-    customProgramCacheKey: m.customProgramCacheKey, ownKey: Object.prototype.hasOwnProperty.call(m, 'customProgramCacheKey'),
-    map: m.map, anisotropy: m.map.anisotropy, version: m.map.version, opacity: m.opacity,
   };
 }
 
@@ -213,17 +189,21 @@ describe('clouds: wiring', () => {
     } finally { r.inst.uninstall(); }
   });
 
-  it('cloudMaterials finds only the tagged cloud layers', () => {
-    const r = rig();
-    expect(cloudMaterials(r.group)).toEqual([r.cloud]);
-    expect(cloudMaterials(null)).toEqual([]);
+  it('readCloudLayers counts only the cloud layers\' textured surfaces, and reads the fog override against each surface\'s additive flag', () => {
+    const rec = createSkyLayersRecord();
+    expect({ ...readCloudLayers(rec) }).toEqual({ materials: 0, unfogged: false });
+    setSkyLayers(rec, [layer(false, 0), layer(true, 1, [{ surfaceId: 1, mapped: true, additive: false }, { surfaceId: 2, mapped: false, additive: false }, { surfaceId: 3, mapped: true, additive: false }])], true);
+    expect({ ...readCloudLayers(rec) }).toEqual({ materials: 2, unfogged: true });
+    rec.fogOverride = true;
+    expect({ ...readCloudLayers(rec) }).toEqual({ materials: 2, unfogged: false }); // both mapped surfaces fogged; the unmapped one and the non-cloud layer do not count
+    setSkyLayers(rec, [layer(true, 1, [{ surfaceId: 1, mapped: true, additive: false }, { surfaceId: 4, mapped: true, additive: true }])], true);
+    expect({ ...readCloudLayers(rec) }).toEqual({ materials: 2, unfogged: true }); // an additive surface is never fogged
   });
 });
 
 describe('clouds: the skyClouds record', () => {
-  it('Classic writes nothing; Low writes the record (on, the noise bytes once) and no material is touched', () => {
+  it('Classic writes nothing; Low writes the record (on, the noise bytes once)', () => {
     const r = rig('classic');
-    const cloudBefore = snapshot(r.cloud), otherBefore = snapshot(r.other);
     r.frame();
     expect(r.record.on).toBe(false);
     expect(r.record.noise).toBeNull();
@@ -235,8 +215,6 @@ describe('clouds: the skyClouds record', () => {
     expect(r.record.noiseVersion).toBe(1);
     r.frame(); r.frame();
     expect(r.record.noiseVersion).toBe(1); // built once, not per frame
-    expect(snapshot(r.cloud)).toEqual(cloudBefore);
-    expect(snapshot(r.other)).toEqual(otherBefore);
     r.inst.uninstall();
   });
 
@@ -260,14 +238,16 @@ describe('clouds: the skyClouds record', () => {
     const r = rig('low');
     r.frame();
     expect(r.record.on).toBe(true);
-    r.group.clear();
-    r.group.add(pivotWith(skyMaterial(), true));
+    setSkyLayers(r.layers, [layer(true, 2)], true);
     r.frame();
     expect(r.record.on).toBe(true);
-    r.group.clear();
-    r.group.add(pivotWith(skyMaterial(), false));
+    setSkyLayers(r.layers, [layer(false, 3)], true);
     r.frame();
     expect(r.record.on).toBe(false);
+    expect((r.debug.info()[CLOUDS_DEBUG_INFO] as { lastReason: string }).lastReason).toBe('no-clouds');
+    setSkyLayers(r.layers, [], false);
+    r.frame();
+    expect((r.debug.info()[CLOUDS_DEBUG_INFO] as { lastReason: string }).lastReason).toBe('no-sky');
     r.inst.uninstall();
   });
 
@@ -279,10 +259,10 @@ describe('clouds: the skyClouds record', () => {
     r.frame();
     expect(r.record.on).toBe(false);
     r.env.sealed = false;
-    r.cloud.fog = true;
+    r.layers.fogOverride = true;
     r.frame();
     expect(r.record.on).toBe(false);
-    r.cloud.fog = false;
+    r.layers.fogOverride = false;
     r.frame();
     expect(r.record.on).toBe(true);
     r.inst.uninstall();

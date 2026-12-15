@@ -28,6 +28,7 @@
  * wired like main.ts.
  */
 import { describe, it, expect, beforeAll } from 'vitest';
+import { skyCloudScroll } from '@ac/world-geom/skyFrame.js';
 import * as THREE from 'three';
 import {
   SkyboxRenderer, retailDayGroupIndex, absoluteDayFromClock, aceEmuTicksNow, ACE_EMU_EPOCH_MS,
@@ -313,24 +314,10 @@ describe('CORE.17.r — freezeTimeOfDay also pins the cloud scroll phase', () =>
   // accumulated for however long each session took to log in before the
   // freeze. A freeze now resets it, so the scroll phase is the same in
   // every frozen capture.
-  function texturedModelRenderer() {
-    return {
-      createMesh: () => {
-        const g = new THREE.Group();
-        g.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial({ map: new THREE.Texture() })));
-        return g;
-      },
-    } as never;
-  }
+  // The cloud layers are SkyObjectsFrame's since C4-sk layer 2 (no three map): the offset is skyCloudScroll(cloudTime, velocity), which is what the host reads from `cloudTime`.
+  function texturedModelRenderer() { return {} as never; }
   function cloudOffsets(sky: SkyboxRenderer): Array<[number, number]> {
-    const out: Array<[number, number]> = [];
-    sky.skyObjectsGroup?.traverse((c) => {
-      if (c instanceof THREE.Mesh) {
-        const m = c.material as THREE.MeshBasicMaterial;
-        if (m.map) out.push([m.map.offset.x, m.map.offset.y]);
-      }
-    });
-    return out;
+    return [[skyCloudScroll(sky.cloudTime, 0.013), skyCloudScroll(sky.cloudTime, -0.013)]];
   }
   const cloud = { name: 'Cloudy', objects: [{ ...skyObject(0x01004c35), texVelocityX: 0.013, texVelocityY: -0.013 }] };
 

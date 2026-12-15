@@ -1,19 +1,19 @@
 /**
  * Enhanced Graphics: cloud detail (effect `clouds`, on from Low). Registers through the GfxRuntime only: one frame hook and one debug report (`clouds`).
  *
- * The retail cloud layers (sky objects that scroll their texture and are not weather; SkyboxRenderer tags their pivots `userData.skyCloud`) keep their retail material, colour, coverage
- * and lighting: nothing here patches a material any more. acgl2 draws the sky, and draws the detail (smooth B-spline sampling, noise-eroded edges, a faint forward scatter toward the sun)
+ * The retail cloud layers (sky objects that scroll their texture and are not weather; SkyboxRenderer writes them into the three-free sky layer record `@ac/world-geom/records/skyLayers.js`,
+ * flagged `cloud`, no three mesh) keep their retail material, colour, coverage and lighting: nothing here patches a material any more. acgl2 draws the sky, and draws the detail (smooth B-spline sampling, noise-eroded edges, a faint forward scatter toward the sun)
  * itself; this feature only decides, per frame, WHETHER and with what, and writes that into the three-free record `@ac/world-geom/records/skyClouds.js` for the acgl2 host adapter
  * (dreamweave/acgl2/skyCloudAdopter.ts) to read.
  *
- * - before (the frame hook's before phase): reads the cloud materials of the sky group (scanned once per sky build). The detail is ON (`record.on`) while the effect is wanted, at least
+ * - before (the frame hook's before phase): reads the cloud layers' materials from the sky layer record. The detail is ON (`record.on`) while the effect is wanted, at least
  *   one cloud material exists whose layer is not fogged (the server fog override fogs the material: retail hides those layers under the override, the Veil stands down the same way),
  *   and the viewer is not in a sealed interior. Then it writes the noise drift (by the sky's own cloud clock, so freezeTimeOfDay pins it), the sun as a WORLD direction and its strength
  *   (the sun's height times 5, clamped to 0..1), and, once, the noise bytes. Otherwise it clears the record (the layers draw plain).
  * - Effects without `clouds` (NO_EFFECTS on the way back to Classic, and an override turning it off): the record is cleared.
  * Classic never attaches the pipeline, so none of this runs there (install.ts).
  */
-import type * as THREE from 'three';
+import { skyLayerPartFogged, type SkyLayersRecord } from '@ac/world-geom/records/skyLayers.js';
 import { clearSkyCloudsRecord, setSkyCloudsNoise, skyClouds, type SkyCloudsRecord } from '@ac/world-geom/records/skyClouds.js';
 import type { GfxEffects } from '../contract.js';
 import type { GfxFrameContext } from '../GfxPipeline.js';
@@ -30,42 +30,37 @@ export interface CloudsFeature {
   readonly wanted: boolean;
 }
 
-type CloudMaterial = THREE.Material & { map: THREE.Texture };
-
-/** The last scan of a sky group: its children then, and the cloud materials found under them. */
-const scanCache = new WeakMap<THREE.Object3D, { children: THREE.Object3D[]; mats: CloudMaterial[] }>();
-
-function sameChildren(a: readonly THREE.Object3D[], b: readonly THREE.Object3D[]): boolean {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
-  return true;
+/** What the sky layer record says about the cloud layers of the sky in force (a pure read of `records/skyLayers`). */
+export interface CloudLayerRead {
+  /** The textured materials of the cloud layers (one per surface that asks for a map): retail's `mats.length`. */
+  materials: number;
+  /** Whether any of them draws unfogged: the detail is on while ANY cloud material is not fogged. */
+  unfogged: boolean;
 }
 
-const EMPTY: readonly CloudMaterial[] = Object.freeze([]);
+const sharedRead: CloudLayerRead = { materials: 0, unfogged: false };
 
 /**
- * The cloud-layer materials under the sky group: meshes under pivots tagged skyCloud, with a map. Scanned once per
- * sky build (SkyboxRenderer makes a new group, or new children, on a day-group change); every other call returns the
- * cached list without allocating.
+ * The cloud layers' materials as the record has them: the layers tagged `cloud`, their surfaces that ask for a texture, and whether any is not fogged (the server fog override fogs a non-additive
+ * surface; a layer the override fogs is hidden by retail and the Veil stands down the same way). Writes into `out` (the shared scratch by default): a frame allocates nothing.
  */
-export function cloudMaterials(group: THREE.Object3D | null | undefined): readonly CloudMaterial[] {
-  if (!group) return EMPTY;
-  const hit = scanCache.get(group);
-  if (hit && sameChildren(hit.children, group.children)) return hit.mats;
-  const mats: CloudMaterial[] = [];
-  for (const pivot of group.children) {
-    if (pivot.userData.skyCloud !== true) continue;
-    pivot.traverse((o) => {
-      const mat = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
-      if (!mat || !(o as THREE.Mesh).isMesh) return;
-      for (const m of Array.isArray(mat) ? mat : [mat]) {
-        const map = (m as { map?: THREE.Texture | null }).map;
-        if (map && !mats.includes(m as CloudMaterial)) mats.push(m as CloudMaterial);
-      }
-    });
+export function readCloudLayers(rec: SkyLayersRecord, out: CloudLayerRead = sharedRead): CloudLayerRead {
+  let materials = 0;
+  let unfogged = false;
+  const layers = rec.layers;
+  for (let i = 0; i < layers.length; i++) {
+    const l = layers[i];
+    if (!l.cloud) continue;
+    for (let k = 0; k < l.parts.length; k++) {
+      const part = l.parts[k];
+      if (!part.mapped) continue;
+      materials++;
+      if (!skyLayerPartFogged(rec, part)) unfogged = true;
+    }
   }
-  scanCache.set(group, { children: [...group.children], mats });
-  return mats;
+  out.materials = materials;
+  out.unfogged = unfogged;
+  return out;
 }
 
 export function createCloudsInstaller(onCreated?: (f: CloudsFeature) => void, record: SkyCloudsRecord = skyClouds): GfxFeatureInstaller {
@@ -75,13 +70,12 @@ export function createCloudsInstaller(onCreated?: (f: CloudsFeature) => void, re
 
     const before = (ctx: GfxFrameContext): void => {
       if (!wanted || !ctx.effects.clouds) { lastReason = 'off'; clearSkyCloudsRecord(record); return; }
-      const group = ctx.env.skyObjects();
-      const mats = cloudMaterials(group);
+      const layers = ctx.env.skyLayers();
+      const read = readCloudLayers(layers);
       const sealed = ctx.env.sealedInterior();
       // One state for every layer, as the retail sampling flag is per material but the rest is shared: the detail is on while ANY cloud material is not fogged.
-      let on = false;
-      if (!sealed) for (let i = 0; i < mats.length; i++) if ((mats[i] as { fog?: boolean }).fog !== true) { on = true; break; }
-      lastReason = mats.length === 0 ? (group ? 'no-clouds' : 'no-sky') : sealed ? 'sealed' : on ? 'drawn' : 'fogged';
+      const on = !sealed && read.unfogged;
+      lastReason = read.materials === 0 ? (layers.present ? 'no-clouds' : 'no-sky') : sealed ? 'sealed' : on ? 'drawn' : 'fogged';
       if (!on) { clearSkyCloudsRecord(record); return; }
       if (record.noise === null) setSkyCloudsNoise(record, CLOUD_NOISE_SIZE, buildCloudNoise());
       // The noise drift by the sky's own cloud clock, and the sun as a WORLD direction: the sky pass turns it into the camera's view space itself.

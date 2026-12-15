@@ -14,7 +14,10 @@ import { afterEach, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { SkyboxRenderer } from '../packages/renderer/src/effects/SkyboxRenderer.js';
 import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.js';
-import { fitPlanarUv, followViewerFrame, wrapUnit } from '../packages/renderer/src/dreamweave/world/skyFollow.js';
+import { followViewerFrame } from '../packages/renderer/src/dreamweave/world/skyFollow.js';
+import { SkyObjectsFrame, skyCloudScroll, skyWrapUnit } from '@ac/world-geom/skyFrame.js';
+import { fitSkyPlanarUv } from '@ac/world-geom';
+import { createSkyLayersRecord } from '@ac/world-geom/records/skyLayers.js';
 import { makeSkyEmitterFrameSource } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 
 afterEach(() => { resetEdition(); });
@@ -46,7 +49,7 @@ function domeGeometry(): THREE.BufferGeometry {
 
 interface ObjDef { gfx: number; velX: number; velY: number; properties: number }
 
-function skyWith(objs: ObjDef[]): SkyboxRenderer {
+function skyWith(objs: ObjDef[], layers = createSkyLayersRecord()): SkyboxRenderer {
   const sky = new SkyboxRenderer({
     tickSize: 30, lightTickSize: 30,
     dayGroups: [{
@@ -61,8 +64,9 @@ function skyWith(objs: ObjDef[]): SkyboxRenderer {
         worldFogColor: 0xff171728, worldFog: 1, skyObjReplace: [],
       })),
     }],
-  } as never);
+  } as never, null, undefined, undefined, layers);
   sky.initSkyObjects({
+    skyLayer: () => [{ surfaceId: 0x08000001, mapped: true, additive: false }],
     createMesh: () => {
       const map = new THREE.DataTexture(new Uint8Array(4 * 4), 2, 2);
       return new THREE.Group().add(new THREE.Mesh(domeGeometry(), new THREE.MeshLambertMaterial({ map, side: THREE.DoubleSide })));
@@ -87,37 +91,11 @@ function meshWorldPos(sky: SkyboxRenderer, i: number): THREE.Vector3 {
 /** The sky set is drawn at 1/4 about the camera (SkyboxRenderer SKY_OBJ_SCALE). */
 const S = 1 / 4;
 
-/** The texel (uv + the map's offset, repeat 1) a ray from the camera hits on the cloud dome, and the hit's world point. */
-function texelAlong(sky: SkyboxRenderer, cam: THREE.Vector3, dir: THREE.Vector3): { texel: THREE.Vector2; world: THREE.Vector3 } {
-  const group = sky.skyObjectsGroup!;
-  group.updateMatrixWorld(true);
-  const e = entries(sky)[0];
-  const hits = new THREE.Raycaster(cam, dir.clone().normalize(), 0, 1e7).intersectObject(e.mesh, true);
-  expect(hits.length).toBeGreaterThan(0);
-  const h = hits[0];
-  const map = e.litMaterials[0].material.map!;
-  expect(map.repeat.x).toBe(1);
-  expect(map.repeat.y).toBe(1);
-  const eps = group.position.clone().sub(cam);
-  // A scene point S = cam + eps + (W - cam) / 4 stands for the unscaled world point W (the sky set's 1/4 scale about the camera).
-  const world = h.point.clone().sub(cam).sub(eps).divideScalar(S).add(cam);
-  return { texel: new THREE.Vector2(h.uv!.x + map.offset.x, h.uv!.y + map.offset.y), world };
-}
-
-/** The direction from `cam` to the scene point that stands for world point `w`. */
-function dirToWorld(sky: SkyboxRenderer, cam: THREE.Vector3, w: THREE.Vector3): THREE.Vector3 {
-  const eps = sky.skyObjectsGroup!.position.clone().sub(cam);
-  return w.clone().sub(cam).multiplyScalar(S).add(eps);
-}
-
-/** Wrapped texel difference in (-0.5, 0.5]. */
-const wrapDiff = (a: number, b: number): number => { const d = wrapUnit(a - b); return d > 0.5 ? d - 1 : d; };
-
 describe('DreamWeave sky follow: positions are continuous across a landblock line', () => {
   it('every non-weather sky mesh moves with the viewer, not 48 units at x = 192', () => {
     DW();
-    const sky = skyWith([CLOUD, STAR_DOME]);
-    for (const i of [0, 1]) {
+    const sky = skyWith([STAR_DOME]);
+    for (const i of [0]) {
       sky.updateSkyObjectPositions(new THREE.Vector3(191.9, 60, 500));
       const a = meshWorldPos(sky, i);
       sky.updateSkyObjectPositions(new THREE.Vector3(192.1, 60, 500));
@@ -130,7 +108,7 @@ describe('DreamWeave sky follow: positions are continuous across a landblock lin
 
   it('the anchor stays at world height 0: a high viewer still looks down at the dome rim', () => {
     DW();
-    const sky = skyWith([CLOUD]);
+    const sky = skyWith([STAR_DOME]);
     const cam = new THREE.Vector3(500, 200, 700);
     sky.updateSkyObjectPositions(cam);
     const p = meshWorldPos(sky, 0);
@@ -189,9 +167,20 @@ describe('DreamWeave sky follow: positions are continuous across a landblock lin
   });
 });
 
-describe('DreamWeave sky follow: the clouds stay fixed over the world', () => {
-  it('the dome UVs fit a planar projection of 1/5000 per metre (the derived mapping)', () => {
-    const f = fitPlanarUv(domeGeometry())!;
+describe('DreamWeave sky follow: the cloud layers are the record\'s, not three meshes (C4-sk layer 2)', () => {
+  it('a cloud layer builds no three pivot or material: it is in the sky layer record (flagged cloud, with its surfaces) and the star dome still is a pivot', () => {
+    DW();
+    const rec = createSkyLayersRecord();
+    const sky = skyWith([CLOUD, STAR_DOME], rec);
+    expect(rec.present).toBe(true);
+    expect(rec.layers.map((l) => [l.index, l.gfxId, l.cloud, l.parts.map((p) => [p.surfaceId, p.mapped, p.additive])])).toEqual([[0, CLOUD.gfx, true, [[0x08000001, true, false]]]]);
+    expect(sky.skyPivots.length).toBe(1);
+    expect(sky.skyPivots[0].userData.skyGfxId).toBe(STAR_DOME.gfx);
+    expect(sky.skyObjectsGroup!.children.length).toBe(1);
+  });
+
+  it('the dome UVs fit a planar projection of 1/5000 per metre (the derived mapping, fitted by world-geom\'s fit)', () => {
+    const f = fitSkyPlanarUv(Float32Array.from(DOME_VERTS.flatMap(([x, y, z]) => [x, z, y])), Float32Array.from(DOME_VERTS.flatMap(([, , , u, v]) => [u, v])))!;
     expect(f.maxResidual).toBeLessThan(1e-3);
     // three x = AC x, three z = AC y: u grows east, v grows south.
     expect(f.ux).toBeCloseTo(0.0002, 7);
@@ -200,52 +189,25 @@ describe('DreamWeave sky follow: the clouds stay fixed over the world', () => {
     expect(f.vz).toBeCloseTo(-0.0002, 7);
   });
 
-  for (const [label, cam1] of [['near the origin', new THREE.Vector3(100, 60, 120)], ['at Holtburg', new THREE.Vector3(32532, 94, 34461)]] as const) {
-    it(`the texel over a fixed world point does not change when the viewer walks 50 m on each axis (${label})`, () => {
-      DW();
-      const sky = skyWith([CLOUD]);
-      sky.updateSkyObjectPositions(cam1);
-      const first = texelAlong(sky, cam1, new THREE.Vector3(0, 1, 0)); // the zenith texel
-      for (const d of [new THREE.Vector3(50, 0, 0), new THREE.Vector3(0, 0, 50), new THREE.Vector3(-50, 0, 50)]) {
-        const cam2 = cam1.clone().add(d);
-        sky.updateSkyObjectPositions(cam2);
-        const again = texelAlong(sky, cam2, dirToWorld(sky, cam2, first.world));
-        // The ray found (about) the same world point...
-        expect(Math.hypot(again.world.x - first.world.x, again.world.z - first.world.z)).toBeLessThan(1);
-        // ...and the same texel there (1e-4 texture units = 0.5 m; without the parallax it is off by 0.01 = 50 m).
-        expect(Math.abs(wrapDiff(again.texel.x, first.texel.x))).toBeLessThan(1e-4);
-        expect(Math.abs(wrapDiff(again.texel.y, first.texel.y))).toBeLessThan(1e-4);
-      }
-    });
-  }
-
-  it('the scroll and the parallax compose: after update(37.3) the offset is wrap(scroll + parallax), and a frozen clock leaves only the parallax', () => {
-    DW();
-    const sky = skyWith([CLOUD]);
-    const cam = new THREE.Vector3(32532, 94, 34461);
-    sky.updateSkyObjectPositions(cam);
-    // The parallax term from the dome's own fit (about u += x / 5000, v -= z / 5000, three axes; the fixture's UVs
-    // are rounded to 4 places, so use the fitted slopes, not the round number).
-    const fit = fitPlanarUv(domeGeometry())!;
-    const pu = fit.ux * cam.x + fit.uz * cam.z, pv = fit.vx * cam.x + fit.vz * cam.z;
-    const map = entries(sky)[0].litMaterials[0].material.map!;
-    sky.update(37.3);
-    expect(map.offset.x).toBeCloseTo(wrapUnit((37.3 * CLOUD.velX) % 1 + pu), 6);
-    expect(map.offset.y).toBeCloseTo(wrapUnit((37.3 * CLOUD.velY) % 1 + pv), 6);
-    sky.freezeTimeOfDay(0.5);
-    sky.update(5);
-    sky.update(5);
-    expect(map.offset.x).toBeCloseTo(wrapUnit(pu), 6);
-    expect(map.offset.y).toBeCloseTo(wrapUnit(pv), 6);
-    expect(sky.cloudTime).toBe(0);
-  });
-
-  it('the offset handed to the GPU stays in [0, 1) far from the origin', () => {
-    DW();
-    const sky = skyWith([CLOUD]);
-    sky.updateSkyObjectPositions(new THREE.Vector3(48000, 0, 48000));
-    const o = entries(sky)[0].litMaterials[0].material.map!.offset;
-    for (const c of [o.x, o.y]) { expect(c).toBeGreaterThanOrEqual(0); expect(c).toBeLessThan(1); }
+  it('the evaluator\'s offset for the dome stays in [0, 1) far from the origin and composes scroll and parallax; a frozen clock leaves only the parallax', () => {
+    const fit = fitSkyPlanarUv(Float32Array.from(DOME_VERTS.flatMap(([x, y, z]) => [x, z, y])), Float32Array.from(DOME_VERTS.flatMap(([, , , u, v]) => [u, v])))!;
+    const f = new SkyObjectsFrame(
+      [{ beginTime: 0, endTime: 0, beginAngle: 0, endAngle: 0, texVelocityX: CLOUD.velX, texVelocityY: CLOUD.velY, defaultGFXObjectId: CLOUD.gfx, defaultPESObjectId: 0, properties: 2 }],
+      [{ begin: 0, dirBright: 0, dirHeading: 0, dirPitch: 0, dirColor: 0, ambBright: 0, ambColor: 0, minWorldFog: 0, maxWorldFog: 0, worldFogColor: 0, worldFog: 0, skyObjReplace: [] }],
+      undefined, [fit],
+    );
+    f.update(0.5, { weatherEnabled: true, playerOutside: true, fogOverrideActive: false });
+    const cam = [32532, 94, 34461];
+    f.place(cam[0], cam[1], cam[2], true);
+    const pu = fit.ux * cam[0] + fit.uz * cam[2], pv = fit.vx * cam[0] + fit.vz * cam[2];
+    f.scroll(37.3, true);
+    expect(f.uvX[0]).toBeCloseTo(skyWrapUnit(skyCloudScroll(37.3, CLOUD.velX) + pu), 6);
+    expect(f.uvY[0]).toBeCloseTo(skyWrapUnit(skyCloudScroll(37.3, CLOUD.velY) + pv), 6);
+    f.scroll(0, true);
+    expect(f.uvX[0]).toBeCloseTo(skyWrapUnit(pu), 6);
+    f.place(48000, 0, 48000, true);
+    f.scroll(9999.1, true);
+    for (const c of [f.uvX[0], f.uvY[0]]) { expect(c).toBeGreaterThanOrEqual(0); expect(c).toBeLessThan(1); }
   });
 
   it('the star dome gets no parallax (it is at infinity)', () => {
@@ -257,55 +219,14 @@ describe('DreamWeave sky follow: the clouds stay fixed over the world', () => {
   });
 });
 
-describe('DreamWeave sky follow: the cloud cover over time is retail\'s (owner report 2026-12-02, "very dense since the cloud update")', () => {
-  // Retail anchors the dome at the viewer's landblock corner; the follow anchors it on the viewer and adds the parallax. For a
-  // viewer standing still the texel overhead must then differ from retail's by one constant shift only, and move at the same
-  // texVelocity per second: the same clouds pass overhead at the same pace, with the same clear spells between them.
-  it('standing still, the zenith texel scrolls at texVelocity per second in both editions and differs from retail by a constant', () => {
-    const cam = new THREE.Vector3(32532, 94, 34461); // Holtburg, mid-landblock
-    const zenith = new THREE.Vector3(0, 1, 0);
-    const run = (dw: boolean): THREE.Vector2[] => {
-      resetEdition();
-      if (dw) DW();
-      const sky = skyWith([CLOUD]);
-      const out: THREE.Vector2[] = [];
-      for (let i = 0; i < 40; i++) {
-        sky.update(i === 0 ? 0 : 37.3);
-        sky.updateSkyObjectPositions(cam);
-        out.push(texelAlong(sky, cam, zenith).texel);
-      }
-      return out;
-    };
-    const retail = run(false), ours = run(true);
-    const shift = new THREE.Vector2(wrapDiff(ours[0].x, retail[0].x), wrapDiff(ours[0].y, retail[0].y));
-    for (let i = 1; i < retail.length; i++) {
-      // the same pace: one step is 37.3 s of texVelocity in both
-      for (const seq of [retail, ours]) {
-        expect(wrapDiff(seq[i].x, seq[i - 1].x)).toBeCloseTo(wrapDiff(37.3 * CLOUD.velX, 0), 4);
-        expect(wrapDiff(seq[i].y, seq[i - 1].y)).toBeCloseTo(wrapDiff(37.3 * CLOUD.velY, 0), 4);
-      }
-      // and the same pattern, shifted once
-      expect(wrapDiff(ours[i].x, retail[i].x)).toBeCloseTo(shift.x, 4);
-      expect(wrapDiff(ours[i].y, retail[i].y)).toBeCloseTo(shift.y, 4);
-    }
-  });
-});
-
 describe('upstream edition: retail landblock anchoring is unchanged', () => {
   it('the sky meshes still snap 192 m (48 scene units) at the landblock line', () => {
-    const sky = skyWith([CLOUD]);
+    const sky = skyWith([STAR_DOME]);
     sky.updateSkyObjectPositions(new THREE.Vector3(191.9, 60, 500));
     const a = meshWorldPos(sky, 0);
     sky.updateSkyObjectPositions(new THREE.Vector3(192.1, 60, 500));
     const b = meshWorldPos(sky, 0);
     // world = camera * 3/4 + epsilon + landblock corner / 4: 0.2 * 3/4 of walking plus the 192 / 4 jump.
     expect(b.x - a.x).toBeCloseTo(0.2 * 0.75 + 192 / 4, 5);
-  });
-
-  it('no cloud parallax: the texture offset is the retail scroll alone', () => {
-    const sky = skyWith([CLOUD]);
-    sky.updateSkyObjectPositions(new THREE.Vector3(32532, 94, 34461));
-    const o = entries(sky)[0].litMaterials[0].material.map!.offset;
-    expect([o.x, o.y]).toEqual([0, 0]);
   });
 });

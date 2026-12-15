@@ -15,6 +15,7 @@ import { LandblockEvents } from '@ac/world-geom/records/landblockEvents.js';
 import { skyDetail, createSkyDetailRecord, pushSkyDetailMoon, clearSkyDetailRecord } from '@ac/world-geom/records/skyDetail.js';
 import { skyClouds, createSkyCloudsRecord } from '@ac/world-geom/records/skyClouds.js';
 import { skyDiscs, createSkyDiscRecord, setSkyDiscs, skyDiscKind } from '@ac/world-geom/records/skyDisc.js';
+import { skyLayers, createSkyLayersRecord, setSkyLayers, skyLayerPartFogged } from '@ac/world-geom/records/skyLayers.js';
 import { horizonRing, createHorizonRingRecord, setHorizonSector, clearHorizonRing } from '@ac/world-geom/records/horizonRing.js';
 
 describe('world-geom records: three-free', () => {
@@ -42,6 +43,10 @@ describe('world-geom records: three-free', () => {
     const discs = createSkyDiscRecord();
     setSkyDiscs(discs, []);
     expect([discs.epoch, discs.discs.length, skyDiscs.discs.length, skyDiscKind(0x01001348), skyDiscKind(0x01001f6a), skyDiscKind(0x010015ee)]).toEqual([1, 0, 0, 'sun', 'moon', null]);
+    const layers = createSkyLayersRecord();
+    setSkyLayers(layers, [], true);
+    layers.fogOverride = true;
+    expect([layers.epoch, layers.present, skyLayers.present, skyLayers.fogOverride, skyLayerPartFogged(layers, { surfaceId: 1, mapped: true, additive: false }), skyLayerPartFogged(layers, { surfaceId: 2, mapped: true, additive: true })]).toEqual([1, true, false, false, true, false]);
   });
   it('no source file under src/records imports three (static, deep, type-only, dynamic or require)', () => {
     // The counter reads the files itself (the hygiene ratchet bans test files that read packages/ source text).
