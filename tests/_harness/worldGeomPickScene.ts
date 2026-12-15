@@ -27,7 +27,7 @@ import { ModelRenderer } from '../../packages/renderer/src/models/ModelRenderer.
 import { SetupModelRenderer } from '../../packages/renderer/src/models/SetupModelRenderer.js';
 import { TextureManager } from '../../packages/renderer/src/models/TextureManager.js';
 import { itemVisualDescOf } from '../../packages/renderer/src/models/WieldedItemVisual.js';
-import { attachHeldChild, buildWieldedItemMesh } from './heldMeshOracle.js'; // the three held-copy kit now lives with its one user, the front-door preview (C1b-3d-3)
+import { attachHeldChild, buildWieldedItemMesh } from './heldMeshOracle.js'; // the three held-copy kit now lives with its one user, the front-door preview (C1b-3d-3); C13c moved it to the test harness
 import { SceneManager } from '../../packages/renderer/src/scene/SceneManager.js';
 import { ServerObjectManager } from '../../packages/renderer/src/world/ServerObjectManager.js';
 import {

@@ -140,7 +140,8 @@ export function cellGeometryGroup(env: EnvCellRenderer, cellId: number): PoseNod
   });
   const mesh = new PlainMesh({ positions: data.positions, index: Uint16Array.from(index), groups }, FrontSide);
   mesh.userData.cellGeometry = true;
-  group.add(mesh);
+  // A cell with no structural face (the 0xB2AA cells: only untextured faces) has no structure mesh, as the cell mesh it replaced had none.
+  if (index.length > 0) group.add(mesh);
   if (data.holeBoxes) group.userData.holeBoxes = data.holeBoxes;
   const pos = envCell.position;
   group.position.set(landblockX(cellId) * 192 + pos.origin.x, pos.origin.z, landblockY(cellId) * 192 + pos.origin.y);

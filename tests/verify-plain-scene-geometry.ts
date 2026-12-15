@@ -23,6 +23,7 @@ const rowOf = (name: string, g: PlainGeometry): [string, string, string, number,
   [name, fnv(g.positions, true), fnv(Float64Array.from(g.index ?? []), false), g.positions.length, g.index?.length ?? 0];
 
 const THREE_ROWS: ReadonlyArray<[string, string, string, number, number]> = [
+  ['plane 6x6', '00731885', '95d266dd', 12, 6],
   ['plane 30x10', '9d663565', '95d266dd', 12, 6],
   ['plane 1.2x1.2', '65be3095', '95d266dd', 12, 6],
   ['box 3x3x3', '2d619d85', '1c1a5189', 72, 36],
