@@ -13,7 +13,7 @@
  * where the vertex light had clamped at 1 the subtraction darkens a little more than the exact `clamp(ambient + share * f)` would.
  */
 import {
-  GLSL_BLOCKS, GLSL_PRECISION, GLSL_VERSION, multiDrawHeader, partFetch, surfaceFetch, type ShaderParams,
+  GLSL_BLOCKS, GLSL_PRECISION, GLSL_VERSION, multiDrawHeader, partFetch, partSwayFetch, surfaceFetch, type ShaderParams,
 } from './common.js';
 
 export function shadowVertex(p: ShaderParams): string {
@@ -21,12 +21,13 @@ export function shadowVertex(p: ShaderParams): string {
 layout(location = 0) in vec3 a_pos;
 layout(location = 1) in vec3 a_normal;
 layout(location = 2) in vec2 a_uv;
-${GLSL_BLOCKS}${partFetch(p)}uniform mat4 u_lightVP;
+${GLSL_BLOCKS}${partFetch(p)}${partSwayFetch(p, true)}uniform mat4 u_lightVP;
 out vec2 v_uv;
 flat out int v_slot;
 void main() {
   vec3 n;
   vec3 rel = partToCameraRel(a_pos, a_normal, n);
+  rel += partSway(); // V5: the SAME foliage sway the mesh program applies (shaders/common.ts partSwayFetch), so a swaying crown's shadow moves with it
   gl_Position = u_lightVP * vec4(rel, 1.0);
   v_uv = a_uv;
   v_slot = u_draw.y;

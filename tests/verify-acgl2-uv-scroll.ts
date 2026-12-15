@@ -389,7 +389,7 @@ describe('the programs that draw surfaces scroll by velocity x time', () => {
   for (const [name, src] of [['mesh', meshVertex(P)], ['cell', cellVertex(P)]] as const) {
     it(`${name}: reads the part's velocity behind the texel-3 flag and adds it, with the surface's, times Frame.fogParams.w`, () => {
       expect(src).toContain('uniform sampler2D u_partUv;');
-      expect(src).toMatch(/if \(\(int\(g_partMeta\.x \+ 0\.5\) >> 20\) == 0\) return vec2\(0\.0\);/);
+      expect(src).toMatch(/if \(\(\(int\(g_partMeta\.x \+ 0\.5\) >> 20\) & 1\) == 0\) return vec2\(0\.0\);/); // bit 20 alone: the sway flag above it (bit 21) must not make a swaying part scroll
       expect(src).toContain('texelFetch(u_partUv, ivec2(g_part % 1024, g_part / 1024), 0).xy');
       expect(src).toContain('v_uv = a_uv + (s1.yz + partUvScroll()) * u_fogParams.w;');
       expect(src).toContain('(int(g_partMeta.x + 0.5) >> 12) & 255'); // the diffuse dq no longer owns the whole high field

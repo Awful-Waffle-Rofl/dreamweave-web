@@ -4,6 +4,7 @@ import type { CellCamera } from '@ac/world-geom/records/cellVisibility.js';
 import type { CameraRecord } from '@ac/world-geom/records/camera.js';
 import { farShadingRecord as sharedFarShading, type FarShadingRecord } from '@ac/world-geom/records/farShading.js';
 import { glowRecord as sharedGlow, type GlowRecord } from '@ac/world-geom/records/glow.js';
+import { foliageRecord as sharedFoliage, type FoliageRecord } from '@ac/world-geom/records/foliage.js';
 import { hemiRecord as sharedHemi, type HemiRecord } from '@ac/world-geom/records/hemi.js';
 import { skyFog as sharedFog, skyLights as sharedLights, type SkyFogRecord, type SkyLightsRecord } from '@ac/world-geom/records/skyLight.js';
 
@@ -24,6 +25,8 @@ export interface FrameInputSources extends Partial<OptionSources> {
   farShading?: FarShadingRecord;
   /** The hemisphere record (`records/hemi`): whether the ambient tint is on this frame (hemiHost.ts writes it). Absent: the shared one. */
   hemi?: HemiRecord;
+  /** The foliage record (`records/foliage`): whether the wind sway is on this frame (foliageHost.ts writes it). Absent: the shared one. */
+  foliage?: FoliageRecord;
   /** The degrade controller's degMul in [-1, 1] (0 when there is none). */
   degMul(): number;
   /** Render::object_distance_2dsq as the degrade controller holds it (A5.4; `FrameInput.objectDistance2dSq`). Absent: acgl2 derives it from `degMul`. */
@@ -89,6 +92,7 @@ export class FrameInputBuilder {
   private readonly glowRec: GlowRecord;
   private readonly farShadingRec: FarShadingRecord;
   private readonly hemiRec: HemiRecord;
+  private readonly foliageRec: FoliageRecord;
   private readonly cam: CellCamera;
   private readonly out: FrameInput;
   private frameNo = 0;
@@ -101,6 +105,7 @@ export class FrameInputBuilder {
     this.glowRec = src.glow ?? sharedGlow;
     this.farShadingRec = src.farShading ?? sharedFarShading;
     this.hemiRec = src.hemi ?? sharedHemi;
+    this.foliageRec = src.foliage ?? sharedFoliage;
     this.out = {
       view: this.view, proj: this.proj, cameraPos: this.cameraPos,
       env: {
@@ -143,6 +148,7 @@ export class FrameInputBuilder {
     this.out.landscapeTexScale = this.src.landscapeTexScale();
     this.out.glowGain = this.glowRec.gain;
     this.out.hemi = this.hemiRec.on;
+    this.out.sway = this.foliageRec.on;
     this.out.weaponGlowGain = this.glowRec.weaponGain;
     this.out.anisotropy = this.src.anisotropy();
     // The retail graphics option rows beyond the four above (optionSources.ts owns what each means); a source the host did not give is the field's default.

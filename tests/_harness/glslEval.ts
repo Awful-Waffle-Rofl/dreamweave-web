@@ -4,7 +4,7 @@
  * with itself). Supported: one function `<type> name( [const in] <type> arg, ... ) { ... }`; statements
  * `float|vec3 x = e;`, `if ( e ) return e;`, `if ( e ) { ... }`, `return e;`; expressions with + - * / (scalar
  * broadcast), unary -, comparisons, && ||, ?:, member access (`light.position`), and the builtins max, min,
- * clamp, mix, abs, length, dot, exp, smoothstep, saturate, vec3. Anything else throws, so an unsupported edit to the
+ * clamp, mix, abs, length, dot, exp, smoothstep, saturate, sin, fract, vec2, vec3 (float, vec2 and vec3 locals). Anything else throws, so an unsupported edit to the
  * GLSL fails the test loudly rather than evaluating wrongly.
  *
  * Optional `ctx`: `names` supplies free names (uniforms), read at each call, so a test may change them between calls;
@@ -58,6 +58,9 @@ const BUILTINS: Record<string, (...a: GVal[]) => GVal> = {
   dot: (a, b) => (a as number[]).reduce((s, x, i) => s + x * (b as number[])[i], 0),
   smoothstep: (e0, e1, x) => map(x, (v) => smooth(num(e0), num(e1), v)),
   vec3: (...a) => (a.length === 1 ? [num(a[0]), num(a[0]), num(a[0])] : a.map(num)),
+  vec2: (...a) => (a.length === 1 ? [num(a[0]), num(a[0])] : a.map(num)),
+  sin: (a) => map(a, Math.sin),
+  fract: (a) => map(a, (x) => x - Math.floor(x)),
 };
 
 function swizzle(v: readonly number[], f: string): GVal {
@@ -159,7 +162,7 @@ export function glslFunction(src: string, ctx: GlslEvalContext = {}): (...args: 
       const body = isOp('{') ? block() : statement();
       return (env) => { if (num(c(env))) body(env); };
     }
-    if (t.t === 'id' && (t.v === 'float' || t.v === 'vec3')) {
+    if (t.t === 'id' && (t.v === 'float' || t.v === 'vec3' || t.v === 'vec2')) {
       eat(); const n = eat().v as string; eat('='); const e = expr(); eat(';');
       return (env) => { env.set(n, e(env)); };
     }

@@ -23,7 +23,7 @@
  */
 import { MAX_BLOCKS } from '../gl/Capabilities.js';
 import type { GlStateCache } from '../gl/GlStateCache.js';
-import type { PartMatrices } from '../gl/DataTextures.js';
+import { swayPhase, type PartMatrices } from '../gl/DataTextures.js';
 import type { FrameUbos, FrameUboInput } from '../gl/Ubo.js';
 import type { MeshArena, MeshRec } from '../gl/MeshArena.js';
 import { REC_INTS, type PartClip } from '../draw/Executor.js';
@@ -80,6 +80,8 @@ export interface ModelStore {
   casterBits?(chain: number, character: boolean): number;
   /** M6: the caster class (PartCaster.ts SURF_*) of batch row `row`. Absent: nothing casts. */
   batchCaster?(row: number): number;
+  /** V5: whether the object `rec` is vegetation (it has an alpha-tested leaf surface; ModelLib.isFoliage). Absent: nothing sways. */
+  isFoliage?(rec: ObjectRec): boolean;
 }
 
 /** `cellMeshSetOf` before `setDrawnCellMeshSet` ran for the cell this frame. */
@@ -119,6 +121,8 @@ export interface FrameInputLike {
   farShading?: boolean;
   /** The hemisphere ambient tint is on this frame (see FrameInput.hemi); off when omitted. */
   hemi?: boolean;
+  /** Foliage wind sway is on this frame (see FrameInput.sway); off when omitted. */
+  sway?: boolean;
 }
 
 export interface WorldStats {
@@ -680,13 +684,36 @@ export class World {
     const m = this.scratchM;
     this.curObj = rec.objId | 0;
     this.curRec = rec;
+    // V5: a landscape object (scenery or a landblock static, not a building) with a leaf surface gets a sway record on every part, written once here; the shader moves it only while the host's switch is on.
+    const sway = (flags & PART_BUILDING) === 0 && this.store.isFoliage !== undefined && this.store.isFoliage(rec);
+    const swayHeight = sway ? this.objectHeight(rec, entry) : 0;
     for (const p of rec.parts) {
       mul4(m, entry, p.local);
       const i = this.addPart(slot, p.chain, m, entry[12], entry[13], entry[14], flags, punchOf ? punchOf(p.gfxId) : -1);
-      if (i >= 0) { n++; this.store.retainObject?.(rec); if (uvVel) this.scrollPart(i, uvVel, p.index); }
+      if (i >= 0) { n++; this.store.retainObject?.(rec); if (uvVel) this.scrollPart(i, uvVel, p.index); if (sway) this.parts.setSway(i, m[13] - entry[13], swayHeight, swayPhase(entry[12], entry[14])); }
     }
     this.curRec = null;
     return n;
+  }
+  /**
+   * The height of object `rec` placed at `entry` above its base (the entry's origin), in metres along the world up axis: the highest corner of any part's local bounding box through the part's world
+   * matrix. A part with no box (a test store) is judged by its bounding sphere. At least 0.0625 m (the sway record's smallest height).
+   */
+  private objectHeight(rec: ObjectRec, entry: ArrayLike<number>): number {
+    const m = this.scratchM2;
+    let top = 0;
+    for (const p of rec.parts) {
+      mul4(m, entry, p.local);
+      const mesh = this.store.meshes[this.store.chains[p.chain].boundsMesh];
+      if (!mesh) continue;
+      if (mesh.bx0 !== undefined && mesh.by0 !== undefined && mesh.bz0 !== undefined && mesh.bx1 !== undefined && mesh.by1 !== undefined && mesh.bz1 !== undefined) {
+        for (let k = 0; k < 8; k++) {
+          const y = m[1] * ((k & 1) !== 0 ? mesh.bx1 : mesh.bx0) + m[5] * ((k & 2) !== 0 ? mesh.by1 : mesh.by0) + m[9] * ((k & 4) !== 0 ? mesh.bz1 : mesh.bz0) + m[13];
+          if (y - entry[13] > top) top = y - entry[13];
+        }
+      } else top = Math.max(top, m[1] * mesh.cx + m[5] * mesh.cy + m[9] * mesh.cz + m[13] - entry[13] + mesh.radius * Math.max(colLen(m, 0), colLen(m, 1), colLen(m, 2)));
+    }
+    return Math.max(top, 0.0625);
   }
   /** A static part's texture scroll: the Setup's DefaultScript velocity of its Setup part `index` (`ModelLib.uvVelocityOf`), written to the part's row (`PartMatrices.setUvVelocityFast`). */
   private scrollPart(i: number, uvVel: Float32Array, index: number): void {
@@ -694,6 +721,7 @@ export class World {
     if (k + 1 < uvVel.length && (uvVel[k] !== 0 || uvVel[k + 1] !== 0)) this.parts.setUvVelocityFast(i, uvVel[k], uvVel[k + 1]);
   }
   private readonly scratchM = new Float64Array(16);
+  private readonly scratchM2 = new Float64Array(16);
   private curObj = 0;
   private curRec: ObjectRec | null = null;
   /** The object record each live part was placed from (released when the part is freed); null for a bare addPart. */
@@ -1823,6 +1851,7 @@ export class World {
     u.objectAmbientScale = this.ambientOverride ? 1 : f.env.objectAmbientScale; u.fog = f.env.fog; u.outputSrgb = f.outputSrgb; u.time = f.timeSec ?? 0; u.landTexScale = f.landscapeTexScale ?? 1; u.mipBias = f.mipBias ?? 0;
     u.detailBuilding = this.detailBuilding; u.detailEnvironment = this.detailEnvironment;
     u.hemi = f.hemi === true && !this.ambientOverride; // a sealed interior (ambientOverride, cell frame mode 2) has no sky to tint the ambient: off whatever the host says
+    u.sway = f.sway === true;
     this.ubos.update(u, this.blockOrigins, this.blockCount, f.cameraPos, this.blockSide);
   }
   /** The Frame block's input as `updateUniforms` last wrote it (read-only; the sky probe copies the light, fog and clock out of it, `sky/SkyProbe.ts`). */

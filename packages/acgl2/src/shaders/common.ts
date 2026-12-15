@@ -186,6 +186,8 @@ vec4 g_partMeta;
 // A4.7: texel 3 x = blockIndex + 4096 * (dq + 256 * uvFlag); the part diffuse is 1 - dq / 255 (dq 0 = the material's own diffuse), which multiplies the part's vertex light.
 float partDiffuse() { return 1.0 - float((int(g_partMeta.x + 0.5) >> 12) & 255) / 255.0; }
 int g_part;
+// The vertex's height above the part's origin along the world up axis (the part matrix's Y row dotted with the model position): the foliage sway reads it (partSwayFetch).
+float g_partY;
 vec3 partToCameraRel(vec3 pos, vec3 nrm, out vec3 nrmWorld) {
   int part = ${partExpr};
   g_part = part;
@@ -197,6 +199,7 @@ vec3 partToCameraRel(vec3 pos, vec3 nrm, out vec3 nrmWorld) {
   g_partMeta = meta;
   vec4 p = vec4(pos, 1.0);
   vec3 w = vec3(dot(r0, p), dot(r1, p), dot(r2, p));
+  g_partY = w.y - r1.w;
   // Normal through the inverse transpose of the linear part, renormalised: M = R S gives R S^-1 n = M (n / s^2) with s the column lengths
   // (what three.js does for an instance matrix). A Setup part may carry a non-uniform scale (29 of 1297 Holtburg parts do); for a uniform scale this
   // is the plain rotation after the normalise.
@@ -217,8 +220,49 @@ vec3 partToCameraRel(vec3 pos, vec3 nrm, out vec3 nrmWorld) {
 export function partUvFetch(p: ShaderParams): string {
   return `uniform sampler2D u_partUv;
 vec2 partUvScroll() {
-  if ((int(g_partMeta.x + 0.5) >> 20) == 0) return vec2(0.0);
+  if (((int(g_partMeta.x + 0.5) >> 20) & 1) == 0) return vec2(0.0);
   return texelFetch(u_partUv, ivec2(g_part % ${p.partsPerRow * 4}, g_part / ${p.partsPerRow * 4}), 0).xy;
+}
+`;
+}
+
+/**
+ * Foliage wind sway (V5, docs/acgl2-dropped-enhanced.md): `partSway()` is the camera-relative offset to add to a vertex's position, (0, 0, 0) unless the host's `foliage` switch is on
+ * (Frame.look.z) AND the part carries a sway record (texel-3 x bit 21: `PART_SWAY_FLAG`, set at load for the parts of a scenery object that has an alpha-tested leaf surface, see
+ * ModelLib.isFoliage). The record is two floats in the part's UV texel (`PartMatrices.uv`): z = riseQ + 4096 * heightQ (the part origin's height above the object's base in 1/32 m offset by 64 m,
+ * the object's height in 1/16 m), w = a phase in [0, 1). Needs partFetch's `g_part`, `g_partMeta` and `g_partY` (read after `partToCameraRel`).
+ *
+ * The bend is a cantilever: with `h` the vertex's height above the object's base (`g_partY` plus the part's rise) and `H` the object's height, `x = clamp((h / H - 0.1) / 0.9, 0, 1.2)` and
+ * `bend = x * x`, so the lowest tenth of the object (roots, the trunk's foot) moves by exactly 0 and the crown moves the most. The tip's travel is `SWAY_TIP_K * H` capped at `SWAY_TIP_MAX`
+ * metres. The direction is a steady lean downwind plus a gust: two sines of the frame clock (periods 5 s and 2 s) and a cross sway (4 s), each offset by the part's phase so a wood does
+ * not move in step. Every period divides the clock's wrap (`TEXTURE_SCROLL_PERIOD_S`, 10000 s), so the wrap is invisible. The clock is `Frame.fogParams.w`, the frame input's `timeSec`.
+ * Horizontal only: the offset is added to the camera-relative position in world axes, before the camera or the sun's light matrix, so the main pass and the shadow caster pass (which both
+ * call this function) displace identically and a shadow cannot detach from its tree. `declareSampler` is false where `partUvFetch` already declared `u_partUv`.
+ */
+export const SWAY_TIP_K = 0.045;
+export const SWAY_TIP_MAX = 0.45;
+export const SWAY_ROOT_FRACTION = 0.1;
+/** `swayCore` alone (no fetch, no bit twiddling): a test evaluates this text numerically (tests/_harness/glslEval.ts). `h` = the vertex's height above the object's base (m), `height` = the object's height (m), `phase` in [0, 1), `t` = the frame clock (s). */
+export const GLSL_SWAY_CORE = `vec3 swayCore(float h, float height, float phase, float t) {
+  float x = clamp((h / height - ${SWAY_ROOT_FRACTION.toFixed(2)}) / ${(1 - SWAY_ROOT_FRACTION).toFixed(2)}, 0.0, 1.2);
+  float bend = x * x;
+  float gust = 0.65 * sin(6.2831853 * (fract(t * 0.2) + phase)) + 0.35 * sin(6.2831853 * (fract(t * 0.5) + 2.3 * phase));
+  float lateral = sin(6.2831853 * (fract(t * 0.25) + 1.7 * phase + 0.25));
+  float tip = min(${SWAY_TIP_K.toFixed(3)} * height, ${SWAY_TIP_MAX.toFixed(2)}) * bend;
+  vec2 wind = vec2(0.8, 0.6);
+  vec2 d = wind * (0.30 + 0.70 * gust) + vec2(-wind.y, wind.x) * (0.35 * lateral);
+  return vec3(d.x, 0.0, d.y) * tip;
+}
+`;
+export function partSwayFetch(p: ShaderParams, declareSampler: boolean): string {
+  return `${declareSampler ? 'uniform sampler2D u_partUv;\n' : ''}${GLSL_SWAY_CORE}vec3 partSway() {
+  if (u_look.z < 0.5) return vec3(0.0);
+  if (((int(g_partMeta.x + 0.5) >> 21) & 1) == 0) return vec3(0.0);
+  vec4 s = texelFetch(u_partUv, ivec2(g_part % ${p.partsPerRow * 4}, g_part / ${p.partsPerRow * 4}), 0);
+  int zi = int(s.z + 0.5);
+  float rise = float(zi & 4095) / 32.0 - 64.0;
+  float height = max(float(zi >> 12) / 16.0, 0.0625);
+  return swayCore(g_partY + rise, height, s.w, u_fogParams.w);
 }
 `;
 }
