@@ -53,6 +53,28 @@ describe('the sky layer record: readers and writer allocate nothing per frame', 
   probe('readDome', (rec, sink) => () => { const d = readDome(rec); if (d) sink[0] += d.opacity; });
   probe('skyDetailTargets', (rec, sink) => () => { sink[0] += skyDetailTargets(rec).domes; });
 
+  it('SkyboxRenderer\'s disc writer (updateDiscs: the frame that writes shown, turn and place of the sun and moons, with the live and the timeline phase, both through the evaluator\'s typed array) over a built sky', () => {
+    setEdition({ edition: 'dreamweave', features: { automation: false } });
+    const rec = createSkyDiscRecord();
+    const desc = { tickSize: 30, lightTickSize: 30, dayGroups: [{ chanceOfOccur: 5, dayName: 'T', skyObjects: [obj(0x01001348, { beginTime: 0.16, endTime: 0.94, beginAngle: -23, endAngle: 203 })], skyTime: [row(0.2, 0), row(0.6, 0)] }] } as never;
+    const sky = new SkyboxRenderer(desc, { dayLength: 1000 } as never, undefined, rec);
+    const log = console.log; console.log = () => {};
+    try { sky.initSkyObjects({ skyDisc: () => ({ centre: [1, 2, 3], surfaceId: 0, image: null }), createMesh: () => null, getSurface: () => null } as never); } finally { console.log = log; }
+    sky.updateTimeOfDay(0.5);
+    const w = sky as unknown as { updateDiscs(): void };
+    w.updateDiscs();
+    expect(rec.discs.length).toBe(1);
+    expect(rec.discs[0].shown).toBe(true); // the control: the writer ran and the sun is inside its window
+    const step = (): void => { w.updateDiscs(); };
+    for (let i = 0; i < 8; i++) step();
+    const got = allocPerFrame(step, { frames: 2000, warmup: 20000 });
+    console.log(`SkyboxRenderer.updateDiscs: ${describeAlloc(got)}`);
+    expect(got.bytesPerFrame, describeAlloc(got)).toBeGreaterThan(-1);
+    expect(got.bytesPerFrame, describeAlloc(got)).toBeLessThan(8);
+    const ctl = positiveControl();
+    expect(ctl.bytesPerFrame, describeAlloc(ctl)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
+  });
+
   it('SkyboxRenderer\'s layer writer (the frame that writes shown and opacity) over a built sky', () => {
     const { sky, rec } = built();
     const w = sky as unknown as { updateLayers(): void };

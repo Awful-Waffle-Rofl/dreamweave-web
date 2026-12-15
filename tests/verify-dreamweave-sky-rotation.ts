@@ -127,20 +127,16 @@ describe('readDome', () => {
 });
 
 describe('GfxWorldEnv sky members', () => {
-  it('NULL_ENV has no sky group and reads noon', () => {
-    expect(NULL_ENV.skyObjects()).toBeNull();
+  it('NULL_ENV reads noon', () => {
     expect(NULL_ENV.timeOfDay()).toBe(0.5);
   });
-  it('createGfxWorldEnv forwards the skybox group and time of day', () => {
-    const group = new THREE.Group();
-    const skybox = { lights: null, isSealedInterior: false, skyObjectsGroup: group as THREE.Object3D | null, currentTimeOfDay: 0.25 };
+  it('createGfxWorldEnv forwards the time of day (the sky has no three object to forward since C4-sk layer 4)', () => {
+    const skybox = { lights: null, isSealedInterior: false, currentTimeOfDay: 0.25 };
     const env = createGfxWorldEnv({
       skybox, setupModels: { loadSetupModel: () => null }, serverObjects: () => null, equipment: () => null,
     });
-    expect(env.skyObjects()).toBe(group);
     expect(env.timeOfDay()).toBe(0.25);
-    skybox.skyObjectsGroup = null; skybox.currentTimeOfDay = 0.75;
-    expect(env.skyObjects()).toBeNull();
+    skybox.currentTimeOfDay = 0.75;
     expect(env.timeOfDay()).toBe(0.75);
   });
 });

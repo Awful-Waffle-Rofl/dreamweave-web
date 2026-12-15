@@ -308,10 +308,18 @@ export const BUILDING_ROOTS_JS = `() => {
   return out;
 }`;
 
-/** The retail sky objects (SkyboxRenderer.skyObjectsGroup). The gradient and the Veil belong to acgl2 now (the skyGradient and skyVeil records): they have no three object to hide. */
+/**
+ * The three sky objects (SkyboxRenderer.skyObjectsGroup). Since C4-sk layer 4 the group holds only the Setup anchors (empty carriers); every GfxObj sky object is a record layer or a SkyPass
+ * draw of acgl2's. Hiding a group with no mesh would measure nothing and read as "the sky is free", so a group with no mesh under it fails the row loudly. Cost the sky through acgl2's own sky
+ * pass (`?acgl2sky=0`, knobs.sky) instead.
+ */
 export const SKY_ROOTS_JS = `() => {
   const sb = window.__ac.skybox; const out = [];
-  if (sb && sb.skyObjectsGroup) out.push(sb.skyObjectsGroup);
+  if (sb && sb.skyObjectsGroup) {
+    let meshes = 0; sb.skyObjectsGroup.traverse((o) => { if (o.isMesh) meshes++; });
+    if (meshes === 0) throw new Error('sky.hidden: skyObjectsGroup holds no mesh (only the Setup anchors since C4-sk layer 4); the sky is drawn by acgl2 - use the acgl2sky knob to cost it');
+    out.push(sb.skyObjectsGroup);
+  }
   return out;
 }`;
 
@@ -1195,7 +1203,7 @@ export const ABLATIONS: readonly Ablation[] = [
   hiddenKind('scenery.hidden', 'hides the pooled landscape scenery (sceneryinst_*: trees, rocks, plants); landblock statics (staticinst_*) are not touched', poolRoots('sceneryinst')),
   hiddenKind('statics.hidden', 'hides the pooled landblock statics (staticinst_*: wells, carts, signs); scenery (sceneryinst_*) is not touched', poolRoots('staticinst')),
   particlesHidden,
-  hiddenKind('sky.hidden', 'hides the retail sky box and its sky objects (top-level: matrix walk and submit shed) (the Veil belongs to acgl2 now and is not hidden); the scene background colour and fog still apply', SKY_ROOTS_JS),
+  hiddenKind('sky.hidden', 'hides the three sky objects (skyObjectsGroup); since C4-sk layer 4 that group has no mesh, so on a current build the row throws (see SKY_ROOTS_JS): the sky is acgl2\'s', SKY_ROOTS_JS),
   hudHidden,
   renderNull,
   interiorsHidden,

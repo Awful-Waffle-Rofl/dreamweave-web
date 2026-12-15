@@ -223,10 +223,13 @@ describe('CORE.9.a: fog-override hide bit (props&0x2)', () => {
     ]));
     sky.initSkyObjects(stubModelRenderer());
     sky.updateTimeOfDay(0.3);
-    const pivot = sky.skyObjectsGroup!.children[0] as THREE.Group;
-    expect(pivot.visible).toBe(true);
+    const g = (sky as unknown as { activeDayGroup: { skyObjects: never[]; skyTime: never[] } }).activeDayGroup;
+    const f = new SkyObjectsFrame(g.skyObjects, g.skyTime); // the evaluator acgl2 draws with (a weather sheet has no three mesh since C4-sk layer 4)
+    const drawn = (): boolean => { f.update(0.3, { weatherEnabled: true, playerOutside: true, fogOverrideActive: sky.isFogOverrideActive }); return f.visible[0] === 1; };
+    expect(drawn()).toBe(true);
     sky.setEnvironOverride(RED_FOG);
-    expect(pivot.visible).toBe(true);
+    expect(sky.isFogOverrideActive).toBe(true);
+    expect(drawn()).toBe(true);
   });
 });
 

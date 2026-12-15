@@ -472,6 +472,22 @@ export function skyObjectArcAngle(skyObj: SkyObject, t: number): number {
 }
 
 /**
+ * `skyObjectArcAngle` without the returned double: writes the angle into `out[k]` and answers whether the object is inside its window (false = the NaN case, `out[k]` untouched). The same
+ * arithmetic, for the per-frame loop (a double returned from a call V8 does not inline is a heap number per call; `SkyObjectsFrame.updateIn` calls it once or twice per arc object per frame).
+ */
+export function skyObjectArcAngleInto(skyObj: SkyObject, t: number, out: Float64Array, k: number): boolean {
+  const bt = skyObj.beginTime;
+  const et = skyObj.endTime;
+  if (bt !== 0 || et !== 0) {
+    if (t < bt || t > et) return false;
+    out[k] = lerp(skyObj.beginAngle, skyObj.endAngle, (t - bt) / (et - bt));
+    return true;
+  }
+  out[k] = skyObj.beginAngle;
+  return true;
+}
+
+/**
  * SkyDesc::GetSky @ 00501ec0: a static object's (no arc) heading in degrees = the PREVIOUS keyframe's replace `rotate` when
  * non-zero - never interpolated (luminosity / max_bright / transparent are; rotate is not). 0 = leave the rotation alone.
  */
