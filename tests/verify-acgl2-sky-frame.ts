@@ -16,7 +16,6 @@ import { ACGL2_SKY_GOLDEN } from './_harness/acgl2SkyGoldenValues.js';
 import { SKY_OBJ_SCALE, SkyObjectsFrame, skyCloudScroll, type SkyHideInput } from '@ac/world-geom/skyFrame.js';
 import { skyObjectArcAngle, fitSkyPlanarUv, skyBorderMaxVisible, skyEdgeWindow, SKY_PLANAR_UV_TOLERANCE } from '@ac/world-geom';
 import { SKY_CLOUD_LAYERS_GOLDEN as GOLD } from './_harness/skyCloudLayersGolden.js';
-import { borderMaxVisible, edgeWindow } from '../packages/renderer/src/dreamweave/world/skyQuadEdge.ts';
 
 const HOURS = [0, 3, 6, 9, 12, 15, 18, 21];
 const VIEWERS: ReadonlyArray<readonly [number, number, number]> = [[100, 50, 100], [5000.25, 12, -7000.75]];
@@ -217,10 +216,12 @@ describe('DreamWeave sky pieces the evaluator carries (owner ruling 2026-12-02),
     expect(f.uvX[1]).toBe(skyCloudScroll(7.7, 0.013));
   });
 
-  it('the additive-quad edge window and the border test equal skyQuadEdge.ts', () => {
-    for (const [x, y] of [[0, 0], [63, 63], [10, 64], [100, 30], [127, 127], [64, 5], [20, 20]]) expect(skyEdgeWindow(x, y, 128, 128)).toBeCloseTo(edgeWindow(x, y, 128, 128), 12);
+  it('the additive-quad edge window and the border test equal the three code\'s (golden: skyQuadEdge.edgeWindow / borderMaxVisible at the generation sha, deleted in C4-sk layer 4)', () => {
+    const EDGE_GOLD: ReadonlyArray<readonly [number, number, number]> = [
+      [0, 0, 0], [63, 63, 1], [10, 64, 0.5699255754023922], [100, 30, 0.847081762293393], [127, 127, 0], [64, 5, 0.19902605188617928], [20, 20, 0.04580216967507156],
+    ];
+    for (const [x, y, w] of EDGE_GOLD) expect(skyEdgeWindow(x, y, 128, 128)).toBeCloseTo(w, 12);
     const img = (edge: number) => { const d = new Uint8Array(16 * 16 * 4).fill(0); for (let i = 0; i < 16 * 16; i++) d[i * 4 + 3] = 255; for (let x = 0; x < 16; x++) d[x * 4] = edge; return { data: d, width: 16, height: 16 }; };
-    for (const e of [0, 2, 3, 12]) expect(skyBorderMaxVisible(img(e))).toBe(borderMaxVisible(img(e)));
-    expect(skyBorderMaxVisible(img(12))).toBe(12);
+    for (const e of [0, 2, 3, 12]) expect(skyBorderMaxVisible(img(e))).toBe(e); // the brightest visible border channel, what the three borderMaxVisible returned
   });
 });
