@@ -46,26 +46,28 @@ export const MAX_STATIC_LIGHTS = 127;
  */
 export const SEALED_CELL_AMBIENT: readonly [number, number, number] = Object.freeze([DUNGEON_LIGHT_MINIMUM, DUNGEON_LIGHT_MINIMUM, DUNGEON_LIGHT_MINIMUM] as [number, number, number]);
 
-/**
- * The host's pooled static lights, in f64 world space (render axes), nearest the player first (the order retail sums them in). `count` is the bake trigger.
- * Fill it with `clear()` + `add()` whenever the host's pool is rebuilt; the cache compares `count` only, as retail does.
- */
 const HASH_F32 = new Float32Array(STATIC_LIGHT_STRIDE);
 const HASH_I32 = new Int32Array(HASH_F32.buffer);
 
+/**
+ * The host's pooled static lights, in f64 world space (render axes), nearest the player first (the order retail sums them in). `count` is the first bake trigger
+ * (retail's); `sig` is the second: the cache also rebakes a cell when the set of pooled lights that reach it changed, at the same count.
+ * Fill it with `clear()` + `add()` whenever the host's pool is rebuilt.
+ */
 export class StaticLightPool {
   readonly data = new Float64Array(MAX_STATIC_LIGHTS * STATIC_LIGHT_STRIDE);
   /** One 32-bit hash per light (its eight numbers), parallel to `data`: `CellBakeCache` sums the ones that reach a cell into that cell's signature. */
   readonly hashes = new Int32Array(MAX_STATIC_LIGHTS);
   /** Order-independent hash of the whole set (the sum of the per-light hashes): changes when ANY light is swapped for another, whatever the count. */
-  sig = 0;
+  private sigSum = 0;
+  get sig(): number { return this.sigSum; }
   private n = 0;
   /** Lights `add` refused (pool full, or a non-finite value), since construction. */
   refused = 0;
 
   get count(): number { return this.n; }
 
-  clear(): void { this.n = 0; this.sig = 0; }
+  clear(): void { this.n = 0; this.sigSum = 0; }
 
   /**
    * One static point light: position (world, f64), `r g b` the raw DAT colour bytes / 255 (NOT multiplied by the intensity), `intensity`, `falloff` (the
@@ -85,7 +87,7 @@ export class StaticLightPool {
     for (let k = 0; k < STATIC_LIGHT_STRIDE; k++) h = Math.imul(h ^ w[k], 0x01000193);
     h ^= h >>> 15; h = Math.imul(h, 0x85ebca6b); h ^= h >>> 13;
     this.hashes[this.n] = h;
-    this.sig = (this.sig + h) | 0;
+    this.sigSum = (this.sigSum + h) | 0;
     return this.n++;
   }
 }
@@ -116,8 +118,9 @@ function quat(q: ArrayLike<number> | undefined, out: Float64Array): void {
 
 /**
  * Bake `src` against `pool` into `out` (one packed RGBA8 word per vertex, alpha 255; the same word `MeshGeometryInput.colors` takes). `out` is `Uint32Array`
- * or any array of the same length; a new `Uint32Array` is made when omitted. Allocates one small scratch array per call: a bake is a load-time and
- * count-change event, never per frame.
+ * or any array of the same length; a new `Uint32Array` is made when omitted. Allocates a few small scratch arrays per call (the pool's lights in the cell frame, their
+ * views, the vertex scratch). A bake is a load-time and pool-change event, but while the player walks through a dense interior it can recur on many frames (the cells
+ * drawn are rebaked unthrottled), so that allocation is per rebake, not zero; the cost per walk step is in the PR.
  *
  * Per channel: `clamp01(ambient + the sum of the static terms)`. Retail clamps the static sum to [0,1] and the pipeline adds the ambient and clamps again; for a
  * static sum over 1 both orders give 1 (the ambient is never negative), so one clamp is exact.
@@ -282,7 +285,7 @@ export class CellBakeCache {
   /** The cell's current result, or undefined. */
   get(key: number): CellBakeResult | undefined { return this.entries.get(key | 0)?.result; }
 
-  /** True when the cell is unknown or was baked at a different pool count. */
+  /** True when the cell is unknown, was baked at a different pool count, or the pooled lights that reach it are no longer the ones it was baked with. */
   isStale(key: number): boolean {
     const e = this.entries.get(key | 0);
     return !e || this.stale(e);
@@ -304,7 +307,11 @@ export class CellBakeCache {
     return false;
   }
 
-  /** The order-independent signature of the pooled lights whose bake range reaches the cell's bounding sphere. Allocates nothing. */
+  /**
+   * The order-independent signature of the pooled lights whose bake range reaches the cell's bounding sphere. Allocates nothing. It is a PROBABILISTIC test: a 32-bit additive
+   * hash, so a swap whose sum collides with the old one (about 2^-32 per cell per pool change) leaves the cell as it was until the next change, and a light moved by less than
+   * a float32 step is not seen. Neither is visible; `invalidateAll` is the escape hatch, and two 32-bit lanes would make it exact.
+   */
   private reachSig(e: Entry): number {
     const pool = this.pool, d = pool.data, n = pool.count, h = pool.hashes;
     let sum = 0, k = 0;

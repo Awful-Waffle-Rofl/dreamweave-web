@@ -7,7 +7,7 @@
  * dynamic list). Stage B: walk forward in steps; at every step stand still and record the light selection acgl2 made that frame: the pool cells, the pooled static lights
  * (and the farthest one's distance), the lights server objects add (static / dynamic), the dynamic list kept (distances) against its cap, and the cell bake counters.
  * Stage C: `--reps` teleports back to the start and forward again: the number of baked cells whose own lights are in the pool at the end of each entry (walls dark when 0).
- * Output `<runs-dir>/<label>/light-walk.json` (counts and distances only: no account, URL or guid). Exit 0, 3 the page or acgl2 did not come up.
+ * Output `<runs-dir>/<label>/light-walk.json` (counts and distances only: no account, URL or guid) and `entry-<k>.jpg`, a screenshot of the live client after each entry: it can show the character name, chat and HUD text, so it stays in the gitignored runs dir and is never attached to a public PR or comment. Exit 0, 3 the page or acgl2 did not come up.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
