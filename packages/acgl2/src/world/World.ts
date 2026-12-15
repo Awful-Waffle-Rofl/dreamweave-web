@@ -112,6 +112,8 @@ export interface FrameInputLike {
   mipBias?: number;
   /** The far-terrain LOD scheme (see FrameInput.farLodScheme); 'retail' when omitted. */
   farLodScheme?: FarLodScheme;
+  /** Far shading (see FrameInput.farShading); off when omitted. */
+  farShading?: boolean;
 }
 
 export interface WorldStats {
@@ -342,6 +344,9 @@ export class World {
   private scheme: FarLodScheme = 'retail';
   /** The far-terrain LOD scheme the landscape blocks are planned with now (FrameInput.farLodScheme). */
   get farLodScheme(): FarLodScheme { return this.scheme; }
+  /** Far shading (FrameInput.farShading): the reduced blocks built from now on take the full-resolution normals. Cached meshes are not rebuilt when it changes. */
+  private fullResFarNormals = false;
+  get farShading(): boolean { return this.fullResFarNormals; }
 
   /**
    * Draw lists, written by `cull` through `ListFill`. `opaqueList`: terrain and punches, then per retail segment its immediate draws (batched by pipeline
@@ -471,7 +476,7 @@ export class World {
     const key = this.lodKey(lod);
     let m = t.meshes.get(key);
     if (!m) {
-      const g = buildTerrainGeometry(t.src, lod, this.texMerge);
+      const g = buildTerrainGeometry(t.src, lod, this.texMerge, this.fullResFarNormals);
       const rec = this.arena.add(g.geom, () => ({ slot: 0, list: 'opaque' }));
       remapLayers(g.words, g.side * g.side, this.terrainTex.terrainLayer, this.terrainTex.alphaLayer);
       m = { rec, words: g.words, minY: g.minY, maxY: g.maxY, side: g.side };
@@ -1286,6 +1291,7 @@ export class World {
     const cam = f.cameraPos;
     const camX = cam[0], camY = cam[1], camZ = cam[2];
     const vbx = Math.floor(camX / BLOCK_SIZE), vby = Math.floor(camZ / BLOCK_SIZE);
+    this.fullResFarNormals = f.farShading === true; // before any block is built below: a block built this frame takes the new value
     const scheme = f.farLodScheme ?? 'retail';
     if (scheme !== this.scheme) { this.scheme = scheme; this.lodDirty = true; } // the Distant Terrain Detail row changed: every block re-plans its level
     if (this.lodDirty || vbx !== this.viewerBX || vby !== this.viewerBY) {

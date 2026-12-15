@@ -2,6 +2,7 @@ import type { FrameInput, SkyFrameInput } from '@ac/acgl2';
 import type { OptionSources } from './optionSources.js';
 import type { CellCamera } from '@ac/world-geom/records/cellVisibility.js';
 import type { CameraRecord } from '@ac/world-geom/records/camera.js';
+import { farShadingRecord as sharedFarShading, type FarShadingRecord } from '@ac/world-geom/records/farShading.js';
 import { glowRecord as sharedGlow, type GlowRecord } from '@ac/world-geom/records/glow.js';
 import { skyFog as sharedFog, skyLights as sharedLights, type SkyFogRecord, type SkyLightsRecord } from '@ac/world-geom/records/skyLight.js';
 
@@ -18,6 +19,8 @@ export interface FrameInputSources extends Partial<OptionSources> {
   lights?: SkyLightsRecord;
   /** The glow record (`records/glow`): this frame's lamp / torch glow gain (glowHost.ts writes it). Absent: the shared one. */
   glow?: GlowRecord;
+  /** The far-shading record (`records/farShading`): whether reduced terrain blocks take the full-resolution normals (farShadingHost.ts writes it). Absent: the shared one. */
+  farShading?: FarShadingRecord;
   /** The degrade controller's degMul in [-1, 1] (0 when there is none). */
   degMul(): number;
   /** Render::object_distance_2dsq as the degrade controller holds it (A5.4; `FrameInput.objectDistance2dSq`). Absent: acgl2 derives it from `degMul`. */
@@ -81,6 +84,7 @@ export class FrameInputBuilder {
   private readonly fogRec: SkyFogRecord;
   private readonly lightsRec: SkyLightsRecord;
   private readonly glowRec: GlowRecord;
+  private readonly farShadingRec: FarShadingRecord;
   private readonly cam: CellCamera;
   private readonly out: FrameInput;
   private frameNo = 0;
@@ -91,6 +95,7 @@ export class FrameInputBuilder {
     this.fogRec = src.fog ?? sharedFog;
     this.lightsRec = src.lights ?? sharedLights;
     this.glowRec = src.glow ?? sharedGlow;
+    this.farShadingRec = src.farShading ?? sharedFarShading;
     this.out = {
       view: this.view, proj: this.proj, cameraPos: this.cameraPos,
       env: {
@@ -139,6 +144,7 @@ export class FrameInputBuilder {
     this.out.mipBias = src.mipBias ? src.mipBias() : 0;
     this.out.environmentTextureShift = src.environmentTextureShift ? src.environmentTextureShift() : 0;
     this.out.farLodScheme = src.farLodScheme ? src.farLodScheme() : 'retail';
+    this.out.farShading = this.farShadingRec.on;
     this.out.detailTexturing = src.detailTexturing ? src.detailTexturing() : false;
     this.out.landscapeDetailTextures = src.landscapeDetailTextures ? src.landscapeDetailTextures() : true;
     this.out.multiPassAlpha = src.multiPassAlpha ? src.multiPassAlpha() : false;

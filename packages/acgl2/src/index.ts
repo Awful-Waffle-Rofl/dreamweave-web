@@ -195,6 +195,12 @@ export interface FrameInput {
    */
   farLodScheme?: FarLodScheme;
   /**
+   * Far shading (docs/acgl2-dropped-enhanced.md section 10): reduced terrain blocks (side 4 / 2 / 1) are built with the normals of the FULL-resolution grid at their vertices instead of the
+   * coarse grid's, so distant hills keep their slopes. true: a reduced block BUILT while this is true takes them. false or omitted: the retail coarse normals. Read when a block's mesh is
+   * built; a mesh already built (cached) is not rebuilt when this changes, so a change shows on blocks built afterwards. The host sets it from the `farShading` effect.
+   */
+  farShading?: boolean;
+  /**
    * PENDING: the AC1999 Landscape Detail Textures box. Retail's landscape detail pass is off in the ToD / EoL client and acgl2 draws none, so it is only carried
    * into `Acgl2.options`. true when omitted.
    */
