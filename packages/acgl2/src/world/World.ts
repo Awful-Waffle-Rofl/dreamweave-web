@@ -48,6 +48,7 @@ export const STAMP_LIMIT = 0x3fffffff;
 export const LOD_BUILDS_PER_FRAME = 2;
 import { farLodBlock, blockLodKey, type BlockLod, type FarLodScheme } from '@ac/world-geom';
 import { Frustum } from './Frustum.js';
+import { BackdropClip } from './BackdropClip.js';
 import { colLen, mul4 } from './Math4.js';
 import { buildTerrainGeometry, remapLayers, CellLayerTexture, TerrainTextures, type BlockSource } from './Terrain.js';
 import type { BatchTable, ChainRec, MeshEntry, ObjectRec } from './ModelLib.js';
@@ -959,6 +960,8 @@ export class World {
   markDrawn(i: number): SurfaceRemap | null { return i < this.dynCap ? this.dyn!.partDrawn(i) : null; }
 
   // ----------------------------------------------------------------------------------------------- the cell frame (M2, A2.5)
+  /** The indoor view's landscape backdrop clip (BackdropClip.ts): prepared once per indoor `cull`, tested by the landscape walks. */
+  readonly backdrop = new BackdropClip();
   /** Which cells draw this frame and how (`setCellDraw`, called by `Acgl2.setCellFrame`): the ids are COPIED, the host reuses its sets. */
   private cellFrameOn = false;
   private cellMode = 0;
@@ -1250,8 +1253,10 @@ export class World {
     // Safe with the version scheme: bbLast* only advances inside the pass, so the first pass after the landscape returns sees the camera it last posed for.
     if (this.reuseStatic) this.noteCameraState();
     if (this.billCount > 0 && this.landscapeDraws) this.orientBillboards(camX, camY, camZ, degMul, objDist2dSq, dd);
-    if (this.landscapeDraws) this.cullLandscape(stampNow);
-    if (this.landscapeDraws && this.wideN > 0) this.cullWide(stampNow, camX, camZ);
+    // The indoor view's backdrop clip: with the openings bounded, the landscape walks skip what lies wholly outside every opening (BackdropClip.ts).
+    const bd = this.cellMode === 1 && this.landscapeDraws && this.backdrop.prepare(f.view, f.proj, f.cameraPos, this.cx, this.cy, this.cz, this.rad) ? this.backdrop : null;
+    if (this.landscapeDraws) this.cullLandscape(stampNow, bd);
+    if (this.landscapeDraws && this.wideN > 0) this.cullWide(stampNow, camX, camZ, bd);
     else { this.wideDrawn = 0; this.wideNoCell = 0; }
     if (cells) this.cullCells(stampNow);
     fill.cam[0] = camX; fill.cam[1] = camZ;
@@ -1344,7 +1349,7 @@ export class World {
    * budget is spent per half: with both halves in one body a call in the hot loop stopped being inlined and boxed a number per frame (measured, A2.5).
    * A visible part is a candidate in EVERY visited cell that holds it (the planner draws it at the first in ring order); a building part only in its owner cell.
    */
-  private cullLandscape(stampNow: number): void {
+  private cullLandscape(stampNow: number, bd: BackdropClip | null): void {
     const st = this.stats, fr = this.frustum, fill = this.fill;
     for (let a = 0, na = this.activeCount; a < na; a++) {
       const slot = this.activeSlots[a];
@@ -1356,7 +1361,7 @@ export class World {
       if (!fr.sphereVisible(bx0 + 96, midY, bz0 + 96, blockR)) continue;
       st.blocksDrawn++;
       const tr = this.terrain[slot];
-      if (tr && tr.current) { fill.pushPre(PIPE_LAND, -1, slot, 0, tr.current.rec.firstIndex, tr.current.rec.indexCount); st.waterCellsDrawn += this.blockWaterCells[slot]; }
+      if (tr && tr.current && !(bd !== null && bd.blockOut(bx0, bz0, BLOCK_SIZE, minY, maxY))) { fill.pushPre(PIPE_LAND, -1, slot, 0, tr.current.rec.firstIndex, tr.current.rec.indexCount); st.waterCellsDrawn += this.blockWaterCells[slot]; }
       const cellR = Math.sqrt(2 * 12 * 12 + (halfH + OBJECT_HEIGHT_PAD) * (halfH + OBJECT_HEIGHT_PAD));
       for (let c = 0; c < CELLS_PER_BLOCK; c++) {
         let n = this.head[slot * CELLS_PER_BLOCK + c];
@@ -1368,6 +1373,7 @@ export class World {
           const i = this.nodePart[n];
           let vis: boolean;
           if (this.stamp[i] === stampNow) vis = fill.visible(i);
+          else if (bd !== null && bd.partOut(i)) vis = false; // wholly outside every opening of the indoor view: not listed, and not stamped (an env-cell walk may still visit it)
           else {
             this.stamp[i] = stampNow;
             st.partsTested++;
@@ -1412,12 +1418,13 @@ export class World {
    * that its footprint circle touches: the viewer's own cell when the circle covers it, else the circle's point nearest the viewer. A point over no loaded block draws nothing
    * (retail files an object only in cells that exist). Allocation free: indices and doubles only.
    */
-  private cullWide(stampNow: number, camX: number, camZ: number): void {
+  private cullWide(stampNow: number, camX: number, camZ: number, bd: BackdropClip | null): void {
     const st = this.stats, fill = this.fill;
     let drawn = 0, none = 0;
     for (let a = 0, n = this.wideN; a < n; a++) {
       const i = this.wideRows[a];
       if (this.stamp[i] === stampNow) continue;
+      if (bd !== null && bd.partOut(i)) continue; // see cullLandscape
       this.stamp[i] = stampNow;
       st.partsTested++;
       if (!this.visitPart(i, false)) continue;
