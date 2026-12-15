@@ -1026,13 +1026,12 @@ const particlesFreezeOff = particleLeverOff('particles.freeze.off', 'setParticle
 /** Page prelude shared by the unreached rows: `flood`, `low`, `objCell`, `inFrustum` and the helpers that list the unreached objects and emitters. */
 const UNREACHED_PRELUDE = `
     ${SERVER_OBJECT_NODE_JS}
-    const ac = window.__ac, cam = ac.sceneManager.camera, som = ac.serverObjectManager;
+    const ac = window.__ac, cam = ac.sceneManager.cameraRecord, som = ac.serverObjectManager;
     const cv = ac.cellVisibility ? ac.cellVisibility() : null;
     if (!cv || !cv.flood) throw new Error('unreached rows: __ac.cellVisibility() answered no flood (not in a dungeon, or its portal data is not loaded)');
     const flood = new Set(cv.flood); const low = (c) => (c >>> 0) & 0xffff;
     const objCell = (o) => low((o.physics && o.physics.inCell ? o.physics.cell : o.objCellId) || 0);
-    cam.updateMatrixWorld();
-    const vp = cam.projectionMatrix.clone().multiply(cam.matrixWorldInverse).elements;
+    const vp = cam.viewProj;
     const rowOf = (i) => [vp[i], vp[i + 4], vp[i + 8], vp[i + 12]]; const r3 = rowOf(3); const planes = [];
     for (const i of [0, 1, 2]) { const r = rowOf(i); planes.push(r3.map((v, k) => v + r[k]), r3.map((v, k) => v - r[k])); }
     const inFrustum = (x, y, z, rad) => { for (const p of planes) { const l = Math.hypot(p[0], p[1], p[2]); if ((p[0] * x + p[1] * y + p[2] * z + p[3]) / l < -rad) return false; } return true; };
@@ -1049,7 +1048,7 @@ const UNREACHED_PRELUDE = `
     };
     // Live particle systems whose emitter stands in an env cell the flood does not reach.
     const unreachedEmitters = () => {
-      const out = []; const dc = ac.dungeonCollision; const lb = cv.camCell >>> 0; const V = cam.position.constructor;
+      const out = []; const dc = ac.dungeonCollision; const lb = cv.camCell >>> 0; const V = function () { this.x = 0; this.y = 0; this.z = 0; };
       for (const ps of ac.spellEffects.activeParticleSystems) {
         const w = ps.system.anchorWorldPosition(new V()); if (!w) continue; // C5c: an emitter is no scene node; its parent frame answers where it stands
         const c = low(dc.findCellContaining(w.x, w.z, w.y + 0.5, lb)); if (c < 0x100 || flood.has(c)) continue;

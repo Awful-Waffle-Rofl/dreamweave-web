@@ -9,7 +9,6 @@ import { TerrainManager } from '../../../packages/renderer/src/terrain/TerrainMa
 import { TerrainCollision } from '../../../packages/shared/src/physics/TerrainCollision.js';
 import { RetailCameraRig } from '../../../packages/renderer/src/scene/RetailCameraRig.js';
 import { CAMERA_DEFAULT_PIVOT_Z, CAMERA_IN_HEAD_Y, DEFAULT_VIEWER_BACK, DEFAULT_VIEWER_UP } from '../../../packages/renderer/src/scene/RetailCamera.js';
-import { CameraRecord } from '../../../packages/world-geom/src/records/camera.js';
 import { cameraGateView } from '../../../packages/renderer/src/scene/cameraGateView.js';
 import { applySurfaceCellVisibility, objectCellDrawn, type SurfaceView } from '../../../packages/renderer/src/world/buildingCells.js';
 import { FAR_INTERIOR_DREAMWEAVE_DEFAULT } from '../../../packages/renderer/src/dreamweave/world/farBuildingInterior.js';
@@ -76,15 +75,6 @@ export function streamSettled(world: CensusWorld, x: number, z: number, yaw: num
   throw new Error('landblock streamer did not settle in 64 pumps');
 }
 
-/** The camera record of a three camera's pose and its CURRENT projection (a recorded pose carries its own projection matrix, so the lens is read back from it): what main.ts's gate view reads. */
-function recordOfThreeCamera(cam: THREE.PerspectiveCamera): CameraRecord {
-  const e = cam.projectionMatrix.elements;
-  const rec = new CameraRecord();
-  rec.setLens(2 * Math.atan(1 / e[5]) * 180 / Math.PI, e[5] / Math.abs(e[0]), e[14] / (e[10] - 1), e[14] / (e[10] + 1));
-  rec.setPose(cam.position.x, cam.position.y, cam.position.z, cam.quaternion.x, cam.quaternion.y, cam.quaternion.z, cam.quaternion.w);
-  rec.update();
-  return rec;
-}
 
 const rig = new RetailCameraRig();
 const rigPivot = new THREE.Vector3();
@@ -97,13 +87,15 @@ const ZERO_V = { x: 0, y: 0, z: 0 };
  * camera collision sweep (main.ts:22122-22162) is not mirrored: an open spot never clips the boom.
  */
 export function placeCamera(world: CensusWorld, pose: CensusPose, feetY: number): void {
-  const cam = world.sceneManager.camera;
+  const sm = world.sceneManager;
   if (pose.kind === 'recorded') {
     const m = new THREE.Matrix4().fromArray(pose.matrixWorld);
-    m.decompose(cam.position, cam.quaternion, cam.scale);
-    cam.updateMatrixWorld(true);
-    cam.projectionMatrix.fromArray(pose.projectionMatrix);
-    cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
+    const p = new THREE.Vector3(), q = new THREE.Quaternion(), sc = new THREE.Vector3();
+    m.decompose(p, q, sc);
+    // A recorded pose carries its own projection matrix: the world camera record's lens is read back from it (fov, aspect, near, far), and it derives the matrices.
+    const e = pose.projectionMatrix;
+    sm.cameraRecord.setLens(2 * Math.atan(1 / e[5]) * 180 / Math.PI, e[5] / Math.abs(e[0]), e[14] / (e[10] - 1), e[14] / (e[10] + 1));
+    sm.publishCameraPose(p.x, p.y, p.z, q);
     return;
   }
   rig.reset();
@@ -114,9 +106,7 @@ export function placeCamera(world: CensusWorld, pose: CensusPose, feetY: number)
     inHead: false, inHeadAhead: CAMERA_IN_HEAD_Y, lookPitch: 0, align: false,
     velocity: ZERO_V, contactNormal: null, tStiffness: 0.45, rStiffness: 0.45, dt: 1 / 60,
   });
-  cam.position.copy(rig.soughtPosition);
-  cam.quaternion.copy(rig.soughtQuaternion);
-  cam.updateMatrixWorld(true);
+  sm.publishCameraPose(rig.soughtPosition.x, rig.soughtPosition.y, rig.soughtPosition.z, rig.soughtQuaternion);
 }
 
 const surfaceView: SurfaceView = {
@@ -137,9 +127,7 @@ const applied = new WeakMap<CensusWorld, number>();
 export function frameStep(world: CensusWorld, st: FrameState, dt = 1 / 60): void {
   const lbo = world.landblockObjects;
   lbo.updateBuildingShells(st.playerX, st.playerZ);
-  const cam = world.sceneManager.camera;
-  cam.updateMatrixWorld();
-  cam.getWorldPosition(viewerPos);
+  viewerPos.fromArray(world.sceneManager.cameraRecord.pos);
 
   // main.ts:22195-22198 - the sky (clock held by freezeTimeOfDay: update re-applies the frozen phase).
   world.skybox.setPlayerOutside(true);
@@ -159,7 +147,7 @@ export function frameStep(world: CensusWorld, st: FrameState, dt = 1 / 60): void
       applied.set(world, lbo.surfaceCellGeneration);
       lbo.retireSurfaceCells(((Math.floor(st.playerX / 192) & 0xff) << 8) | (Math.floor(st.playerZ / 192) & 0xff));
     }
-    cameraGateView(recordOfThreeCamera(world.sceneManager.camera), surfaceView);
+    cameraGateView(world.sceneManager.cameraRecord, surfaceView);
     // main.ts updateSurfaceCellVisibility: the far-interior rule's level pick is every part's (DegradeLod.levelFor).
     surfaceView.interiorLevel = (st.farInterior ?? FAR_INTERIOR_DREAMWEAVE_DEFAULT) ? (chain, distance) => world.degradeLod.levelFor(chain, distance) : undefined;
     applySurfaceCellVisibility(lbo.surfaceCellRecord.blocks, -1, emptyPvs, surfaceView);

@@ -32,7 +32,7 @@ import * as THREE from 'three';
 import { cellPortalGraph as cellPortalGraphAt, type CellPortalData, type CellPortalView as WgCellPortalView, type PortalGraph as WgPortalGraph } from '@ac/world-geom/portalFlood.js';
 import { floodFromCamera as floodIndoorView } from './_harness/indoorFlood.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
-import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.js';
+import { mirrorCameraX } from './_harness/mirrorCameraX.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { EnvCellFlags } from '../packages/dat-parser/src/file-types/EnvCell.js';
 import { LandblockInfo } from '../packages/dat-parser/src/file-types/LandblockInfo.js';

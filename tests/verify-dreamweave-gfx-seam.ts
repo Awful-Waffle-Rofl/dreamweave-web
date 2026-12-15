@@ -258,9 +258,9 @@ describe('Wave B seam: the world env', () => {
       .toEqual([null, false, null, [], undefined]);
   });
 
-  it('NULL_ENV defaults for the far-haze accessors: no camera, draw distance 8, no fog host, fog on, not map view', () => {
-    expect([NULL_ENV.camera(), NULL_ENV.effectiveDrawDistance(), NULL_ENV.fogHost(), NULL_ENV.distanceFogEnabled(), NULL_ENV.mapView()])
-      .toEqual([null, 8, null, true, false]);
+  it('NULL_ENV defaults for the far-haze accessors: draw distance 8, no fog host, fog on, not map view', () => {
+    expect([NULL_ENV.effectiveDrawDistance(), NULL_ENV.fogHost(), NULL_ENV.distanceFogEnabled(), NULL_ENV.mapView()])
+      .toEqual([8, null, true, false]);
   });
 
   it('NULL_ENV and an env without the horizon sources have no land heights and no terrain centre', () => {
@@ -286,18 +286,16 @@ describe('Wave B seam: the world env', () => {
     expect(env.terrainCentre()).toEqual({ x: 12, y: 34 });
   });
 
-  it('createGfxWorldEnv reads the camera, draw distance, fog host, fog and map-view state live', () => {
-    const cam = new THREE.PerspectiveCamera();
+  it('createGfxWorldEnv reads the draw distance, fog host, fog and map-view state live', () => {
     const host = { setFogExtension: (_e: unknown) => {} };
     const fog = makeFog(0, 1, 2);
-    const sm = { camera: cam, isFogSystemDisabled: false };
+    const sm = { isFogSystemDisabled: false };
     let dd = 5;
     const env = createGfxWorldEnv({
       skybox: { lights: null, isSealedInterior: false, ...host }, setupModels: { loadSetupModel: () => null },
       serverObjects: () => null, equipment: () => null,
       sceneManager: sm, fog, effectiveDrawDistance: () => dd,
     });
-    expect(env.camera()).toBe(cam);
     expect(env.effectiveDrawDistance()).toBe(5);
     dd = 9;
     expect(env.effectiveDrawDistance()).toBe(9);
@@ -348,8 +346,8 @@ describe('Wave B seam: the world env', () => {
       skybox: { lights: null, isSealedInterior: false }, setupModels: { loadSetupModel: () => null },
       serverObjects: () => null, equipment: () => null,
     });
-    expect([env.camera(), env.effectiveDrawDistance(), env.fogHost(), env.distanceFogEnabled(), env.mapView()])
-      .toEqual([null, 8, null, true, false]);
+    expect([env.effectiveDrawDistance(), env.fogHost(), env.distanceFogEnabled(), env.mapView()])
+      .toEqual([8, null, true, false]);
   });
 
   it('createGfxWorldEnv reads main\'s objects live, including the ones created late', () => {

@@ -31,7 +31,7 @@ function runChunk(js: string, withAcgl2: boolean): { out: Record<string, any>; c
       for (let i = 0; i < w * h * 4; i += 4) { buf[i] = t; buf[i + 1] = r; buf[i + 2] = 7; buf[i + 3] = 255; }
     },
   };
-  const sm: Record<string, any> = { renderer: { getContext: () => gl, info: { render: { calls: 1, triangles: 2 }, programs: [] } }, camera: {}, render() { calls.push('render'); } };
+  const sm: Record<string, any> = { renderer: { getContext: () => gl, info: { render: { calls: 1, triangles: 2 }, programs: [] } }, cameraRecord: { view: new Float64Array(16), projection: new Float64Array(16), pos: new Float64Array(3), viewProj: new Float64Array(16) }, render() { calls.push('render'); } };
   win.__twin = { loop: () => { calls.push('loop'); sm.render(); } };
   win.__ac = { sceneManager: sm, ...(withAcgl2 ? { acgl2: { enabled: true, knobs: {}, stats: null } } : {}) };
   win.acDebug = withAcgl2 ? { [RETIRED_SWITCH]: (on: boolean) => { calls.push(`${RETIRED_SWITCH}(${on})`); } } : {}; // a page that still has the retired switch: the chunk must never call it

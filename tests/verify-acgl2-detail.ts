@@ -23,7 +23,7 @@ import { PART_SCENERY } from '../packages/acgl2/src/world/World.js';
 import { retailDetailColor } from '../packages/acgl2/src/shaders/detailMirror.js';
 import { retailDetailModulation } from '../packages/renderer/src/models/DetailTexturing.ts';
 import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/frameInput.ts';
-import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
+import { mirrorCameraX } from './_harness/mirrorCameraX.js';
 import { ANISO_PNAME, createFakeGl } from './_harness/acgl2FakeGl.ts';
 
 const TEXTURE0 = 0x84c0;

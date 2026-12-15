@@ -38,8 +38,8 @@ export function capturePixelsTask(maskServerObjects: boolean): string {
     const masks = [];
     if (${maskServerObjects}) {
       ${SERVER_OBJECT_NODE_JS}
-      const cam = sm.camera; cam.updateMatrixWorld();
-      const V = cam.matrixWorldInverse.elements, P = cam.projectionMatrix.elements;
+      const camRec = sm.cameraRecord;
+      const V = camRec.view, P = camRec.projection;
       const all = ac.serverObjectManager && ac.serverObjectManager.getAllObjects && ac.serverObjectManager.getAllObjects();
       if (all) for (const [, o] of all) {
         const m = nodeOf(o, 'perf-ab pixel masks'); if (!m || !m.visible) continue;

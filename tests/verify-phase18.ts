@@ -29,6 +29,7 @@ import { Wave } from '@ac/dat-parser/file-types/Wave.js';
 import { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
 import { LandblockMesh } from '@ac/renderer/terrain/LandblockMesh.js';
 import { SceneManager } from '@ac/renderer/scene/SceneManager.js';
+import { CameraPose } from '../packages/renderer/src/scene/CameraPose.js';
 import { CameraController } from '@ac/renderer/scene/CameraController.js';
 import { buildGfxObjGeometry } from '@ac/renderer/models/GfxObjMesh.js';
 import { getPartPlacements } from '@ac/renderer/models/SetupModelGroup.js';
@@ -62,18 +63,18 @@ describe.skipIf(!hasRequiredDat)('Phase 18 — CHECKPOINT: Renderer Smoke Test',
     it('should create scene with camera and default lights', () => {
       const sm = new SceneManager();
       expect(sm.scene).toBeInstanceOf(THREE.Scene);
-      expect(sm.camera).toBeInstanceOf(THREE.PerspectiveCamera);
+      expect(sm.cameraRecord.mirrored).toBe(true);
       expect(sm.objectCount).toBeGreaterThanOrEqual(0);
     });
 
     it('should support CameraController for input processing', () => {
-      const sm = new SceneManager();
-      const cam = new CameraController(sm.camera);
+      const pose = new CameraPose();
+      const cam = new CameraController(pose);
       cam.simulateKeyDown('KeyW');
       cam.update(0.1);
       cam.simulateKeyUp('KeyW');
       // Camera should have moved forward
-      const pos = sm.camera.position;
+      const pos = pose.position;
       expect(Number.isFinite(pos.x)).toBe(true);
       expect(Number.isFinite(pos.y)).toBe(true);
       expect(Number.isFinite(pos.z)).toBe(true);
