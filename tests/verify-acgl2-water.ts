@@ -250,29 +250,29 @@ describe('WaterSystem: the budgeted drain and the texture upload', () => {
     let t = 0;
     const { sys } = mkSystem(() => { const v = t; t += 0.5; return v; });
     for (let i = 0; i < 10; i++) sys.addBlock(idOf(10 + i, 10), terrainOf(10 + i, 10, () => LAND));
-    sys.beginFrame(input(), 0, 0);
+    sys.beginFrame(input(), [0, 0, 0]);
     expect(sys.stats.unitsLastFrame).toBe(2); // t0 = 0; unit -> 0.5 (< 1); unit -> 1.0 (>= 1): stop
     expect(sys.idle).toBe(false);
     let guard = 0;
-    while (!sys.idle && guard++ < 400) sys.beginFrame(input(), 0, 0);
+    while (!sys.idle && guard++ < 400) sys.beginFrame(input(), [0, 0, 0]);
     expect(sys.idle).toBe(true);
   });
   it('always does at least one unit when the clock jumps past the budget', () => {
     let t = 0;
     const { sys } = mkSystem(() => (t += 100));
     for (let i = 0; i < 5; i++) sys.addBlock(idOf(10 + i, 10), terrainOf(10 + i, 10, () => LAND));
-    sys.beginFrame(input(), 0, 0);
+    sys.beginFrame(input(), [0, 0, 0]);
     expect(sys.stats.unitsLastFrame).toBe(1);
   });
   it('0 units and 0 ms at steady state, and the field texture is not uploaded again', () => {
     const { fake, sys } = mkSystem(() => 0, 1e9);
     for (let i = 0; i < 6; i++) sys.addBlock(idOf(10 + i, 10), terrainOf(10 + i, 10, () => LAKE));
-    sys.beginFrame(input(), 0, 0);
+    sys.beginFrame(input(), [0, 0, 0]);
     expect(sys.idle).toBe(true);
     expect(sys.stats.unitsLastFrame).toBeGreaterThanOrEqual(6);
     const subs = fake.count('texSubImage2D');
     const ms = sys.stats.drainMsTotal, units = sys.stats.unitsTotal;
-    sys.beginFrame(input(), 100, 100);
+    sys.beginFrame(input(), [100, 0, 100]);
     expect(sys.stats.unitsLastFrame).toBe(0);
     expect(sys.stats.drainMsLastFrame).toBe(0);
     expect(sys.stats.rowsUploadedLastFrame).toBe(0);
@@ -281,12 +281,12 @@ describe('WaterSystem: the budgeted drain and the texture upload', () => {
   });
   it('the first frame creates the texture and uploads all of it; a later drain uploads only the rows it wrote', () => {
     const { fake, sys } = mkSystem(() => 0, 1e9);
-    sys.beginFrame(input(), 0, 0);
+    sys.beginFrame(input(), [0, 0, 0]);
     expect(sys.stats.rowsUploadedLastFrame).toBe(sys.size);
     expect(sys.texture).not.toBeNull();
     sys.addBlock(idOf(10, 10), terrainOf(10, 10, () => LAKE));
     const before = fake.count('texSubImage2D');
-    sys.beginFrame(input(), 0, 0);
+    sys.beginFrame(input(), [0, 0, 0]);
     expect(sys.stats.rowsUploadedLastFrame).toBeGreaterThan(0);
     expect(sys.stats.rowsUploadedLastFrame).toBeLessThan(sys.size);
     expect(fake.count('texSubImage2D') - before).toBe(sys.stats.uploadCallsLastFrame);
@@ -294,14 +294,14 @@ describe('WaterSystem: the budgeted drain and the texture upload', () => {
   it('a different streamed radius reallocates, re-ingests every known block and re-uploads; the same radius does not', () => {
     const { sys } = mkSystem(() => 0, 1e9);
     sys.addBlock(idOf(10, 10), terrainOf(10, 10, () => LAKE));
-    sys.beginFrame(input({ loadRadius: 5 }), 0, 0);
+    sys.beginFrame(input({ loadRadius: 5 }), [0, 0, 0]);
     const n5 = sys.size;
     expect(n5).toBe(fieldSize(5));
     expect(sys.field.waterByte(84, 84)).toBe(255);
     const first = sys.stats.reallocations; // the system starts at the default radius, so the first frame's radius already reallocated once
-    sys.beginFrame(input({ loadRadius: 5 }), 0, 0);
+    sys.beginFrame(input({ loadRadius: 5 }), [0, 0, 0]);
     expect(sys.stats.reallocations).toBe(first);
-    sys.beginFrame(input({ loadRadius: 7 }), 0, 0);
+    sys.beginFrame(input({ loadRadius: 7 }), [0, 0, 0]);
     expect(sys.stats.reallocations).toBe(first + 1);
     expect(sys.size).toBe(fieldSize(7));
     expect(sys.field.waterByte(84, 84)).toBe(255); // re-ingested from the known set
@@ -310,17 +310,17 @@ describe('WaterSystem: the budgeted drain and the texture upload', () => {
   it('a removed block leaves the field; removing one never added is ignored', () => {
     const { sys } = mkSystem(() => 0, 1e9);
     sys.addBlock(idOf(10, 10), terrainOf(10, 10, () => LAKE));
-    sys.beginFrame(input(), 0, 0);
+    sys.beginFrame(input(), [0, 0, 0]);
     expect(sys.field.waterByte(84, 84)).toBe(255);
     sys.removeBlock(idOf(10, 10));
     sys.removeBlock(idOf(99, 99));
-    sys.beginFrame(input(), 0, 0);
+    sys.beginFrame(input(), [0, 0, 0]);
     expect(sys.field.waterByte(84, 84)).toBe(0);
   });
   it('the Water block carries the frame: field transform, clock, level, camera noise phase and both sky colours', () => {
     const { fake, sys } = mkSystem(() => 0, 1e9);
     const cx = 5000.3, cz = -777.7;
-    sys.beginFrame(input({ time: 321.5, level: 1 }), cx, cz);
+    sys.beginFrame(input({ time: 321.5, level: 1 }), [cx, 0, cz]);
     // the UBO is the last COPY_WRITE buffer the system wrote
     const bufs = fake.created('buffer');
     const ubo = fake.bufferBytes(bufs[bufs.length - 1])!;
@@ -747,7 +747,7 @@ describe('the host: the level rule, the clock, the record and the frame input', 
     const b = new FrameInputBuilder({ camera: cameraRecordOf(), water: record, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 });
     const fake = createFakeGl();
     const sys = new WaterSystem(fake.gl, new GlStateCache(fake.gl), () => 0, 1e9);
-    sys.beginFrame(b.build(true).water!, 0, 0);
+    sys.beginFrame(b.build(true).water!, [0, 0, 0]);
     expect(sys.size).toBe(fieldSize(3));
     const bufs = fake.created('buffer');
     const ubo = fake.bufferBytes(bufs[bufs.length - 1])!;
@@ -757,7 +757,7 @@ describe('the host: the level rule, the clock, the record and the frame input', 
     expect(f[WATER_BLOCK_OFFSET.skyH + 2]).toBeCloseTo(0.75, 6);
     expect(f[WATER_BLOCK_OFFSET.skyH + 3]).toBe(0); // skyOk was never set: the tint is off
     record.skyOk = true;
-    sys.beginFrame(b.build(true).water!, 0, 0);
+    sys.beginFrame(b.build(true).water!, [0, 0, 0]);
     expect(new Float32Array(fake.bufferBytes(bufs[bufs.length - 1])!.buffer, fake.bufferBytes(bufs[bufs.length - 1])!.byteOffset, WATER_BLOCK_BYTES / 4)[WATER_BLOCK_OFFSET.skyH + 3]).toBe(1);
   });
   it('the sky tint waits for the first fog tick: skyOk is false for a record never written and for the constructor constants, true once the horizon IS the fog colour', () => {

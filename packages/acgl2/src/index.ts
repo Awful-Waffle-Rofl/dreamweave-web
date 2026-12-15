@@ -1281,7 +1281,7 @@ export class Acgl2 {
         w.waterFeed = sys;
         this.waterSys = sys;
       }
-      this.waterSys.beginFrame(wf, f.cameraPos[0], f.cameraPos[2]);
+      this.waterSys.beginFrame(wf, f.cameraPos);
       if (this.waterProgState === 'none') {
         this.waterProgs = new ProgramSet(this.gl, this.caps, waterProgramSources(this.shaderParams));
         this.waterProgState = 'compiling';

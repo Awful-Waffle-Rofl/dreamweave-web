@@ -143,10 +143,11 @@ export class WaterSystem {
   contextLost(): void { this.tex = null; this.lost = true; this.ubo = this.gl.createBuffer()!; this.gl.bindBuffer(this.gl.COPY_WRITE_BUFFER, this.ubo); this.gl.bufferData(this.gl.COPY_WRITE_BUFFER, WATER_BLOCK_BYTES, this.gl.DYNAMIC_DRAW); }
 
   /**
-   * One frame: follow the radius, drain within the budget, upload the rows it wrote, write the Water block. `cameraX` / `cameraZ` are the camera's world position (f64).
+   * One frame: follow the radius, drain within the budget, upload the rows it wrote, write the Water block. `cameraPos` is the camera's world position (f64; x at 0, z at 2).
    * The block is written even when nothing drained: its xf and clock change every frame.
    */
-  beginFrame(w: WaterFrameInput, cameraX: number, cameraZ: number): void {
+  beginFrame(w: WaterFrameInput, cameraPos: ArrayLike<number>): void {
+    const cameraX = cameraPos[0], cameraZ = cameraPos[2]; // the array, not two number arguments: a double passed to a non-inlined function is boxed (a heap number per call), measured at 32 bytes a frame
     const r = w.loadRadius !== undefined && w.loadRadius > 0 ? Math.floor(w.loadRadius) : FIELD_DEFAULT_RADIUS;
     if (r !== this.radius) this.reallocate(r);
     const st = this.stats;
