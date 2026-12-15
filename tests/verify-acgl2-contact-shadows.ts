@@ -184,7 +184,7 @@ describe('the host writes the list', () => {
     expect(wantsContactShadow(ItemType.Creature, { drawn: true, geometry: true, hidden: false })).toBe(true);
   });
   it('the local player is listed through the env subject, and is not listed twice', () => {
-    const w = world(); const me = new ObjectRecord(); me.pos[0] = 7; me.drawn = true; me.geometry = true;
+    const w = world(); const me = new ObjectRecord(); me.pos[0] = 7; me.drawn = true; me.partCount = 4; // the real self record: parts filed, no geometry flag
     w.setSelf({ record: me, setupId: 1 });
     const rec = new ContactShadowRecord(); new ContactShadowHost({ record: rec }).write(true, w.env);
     expect(rec.count).toBe(1); expect(inst(rec, 0)[0]).toBe(7);

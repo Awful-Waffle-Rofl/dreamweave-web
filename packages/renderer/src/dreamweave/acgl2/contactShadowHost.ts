@@ -149,7 +149,8 @@ export class ContactShadowHost {
     const cx = cam.pos[0], cy = cam.pos[1], cz = cam.pos[2];
     this.candN = 0; this.candMax = 0; this.candMaxAt = 0;
     const self = env.selfShadowSubject?.() ?? null;
-    if (self && self.setupId !== 0 && self.record.drawn && self.record.geometry) this.consider(self.record, self.setupId, cx, cy, cz);
+    // The self record carries no `geometry` flag (selfSource never sets it); its parts being filed is the same fact.
+    if (self && self.setupId !== 0 && self.record.drawn && !self.record.hidden && (self.record.geometry || self.record.partCount > 0)) this.consider(self.record, self.setupId, cx, cy, cz);
     for (const o of env.serverObjects()) {
       const r = o.record;
       if (!r || o.wielderId || !wantsContactShadow(o.itemType, r)) continue;
