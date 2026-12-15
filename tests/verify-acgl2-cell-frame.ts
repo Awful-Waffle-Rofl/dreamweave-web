@@ -1017,6 +1017,26 @@ describe('acgl2 outdoor doorway cull: World.cullCells asks the frame\'s judge pe
     expect(r.w.stats.doorwayCulled).toBe(1);
   });
 
+  it('a stab filed in two drawn cells is skipped only in the cell that holds it: where the other cell does not, it still draws (either order of the drawn cells)', () => {
+    for (const order of [[CELL_A, CELL_B], [CELL_B, CELL_A]]) {
+      const r = rig();
+      r.cl.loadCell(CELL_A); r.cl.loadCell(CELL_B);
+      const rec = r.lib.objectFor(0x02000002, false)!;
+      const m = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, OX + 14, 1, OZ + 12, 1]);
+      const spilled = r.w.addCellPart(CELL_A, rec.parts[0].chain, m, OX + 14, 1, OZ + 12, 0, -1, [CELL_B]);
+      expect(spilled).toBeGreaterThanOrEqual(0);
+      const j = judge([CELL_A], () => true); // only A is held; every part of A is hidden there
+      r.a.setCellFrame(frame(0, true, order, j));
+      r.a.beginFrame(frameInput(CAM));
+      expect(opaqueRecords(r).filter((x) => x.part === spilled).length, `order ${order.map((c) => c.toString(16))}`).toBe(1); // B draws it (B is not held)
+      // With both cells held the part is skipped everywhere.
+      const both = judge([CELL_A, CELL_B], () => true);
+      r.a.setCellFrame(frame(0, true, order, both));
+      r.a.beginFrame(frameInput(CAM));
+      expect(opaqueRecords(r).filter((x) => x.part === spilled).length).toBe(0);
+    }
+  });
+
   it('the local player\'s own parts (PART_NO_DEGRADE) are never judged or skipped', () => {
     const r = rig();
     r.cl.loadCell(CELL_A);
