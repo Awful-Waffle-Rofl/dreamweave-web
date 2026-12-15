@@ -15,6 +15,7 @@
  * NoOp draw and play nothing here.
  */
 import { TestGeometry, TestMaterial, TestNode, TestTexture } from './_harness/testNode.js';
+import { recAnchor } from './_harness/objectRecordFixture.ts';
 import { describe, it, expect, vi } from 'vitest';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { AnimationHookType } from '@ac/dat-parser';
@@ -111,7 +112,6 @@ describe('DECOMP.anim-hooks-filtered — executeHook runs every hook type (CAnim
     Transparent: (r) => r.rec.translucencyQ[0] === 500000 && r.rec.liveTranslucency === 0.5,
     TransparentPart: (r) => r.rec.translucencyQ[0] === 500000,
     Ethereal: (r) => r.anchor.userData.ethereal === true,
-    ReplaceObject: (r) => r.part.userData.replacePartId === 0x01000999,
     DefaultScript: (r) => r.resolveDefaultScript.mock.calls[0]?.[0] === scriptAnchor(r.anchor),
     DefaultScriptPart: (r) => r.resolveDefaultScript.mock.calls[0]?.[0] === r.held,
     CallPES: (r) => r.loadScript.mock.calls[0]?.[0] === 0x33000077,
@@ -124,14 +124,15 @@ describe('DECOMP.anim-hooks-filtered — executeHook runs every hook type (CAnim
 
   for (const [name, type] of Object.entries(AnimationHookType)) {
     if (typeof type !== 'number') continue;
-    if (name === 'NoOp' || name === 'Attack' || name === 'AnimationDone') continue;
+    if (name === 'NoOp' || name === 'Attack' || name === 'AnimationDone' || name === 'ReplaceObject') continue; // ReplaceObject: its only effect was a node tag nothing read (retired with the node writers)
     it(`${name} executes on the object`, () => {
       const r = rig();
       // Destroy / Stop address an emitter the object already owns under the hook's id.
       if (name === 'DestroyParticle' || name === 'StopParticle') {
         r.player.executeHook(hookOf(AnimationHookType.CreateParticle), scriptAnchor(r.anchor));
       }
-      r.player.executeHook(hookOf(type), scriptAnchor(r.anchor));
+      // The material hooks write the object's record, which a server object has without a scene node (C1b-3f-5): they play on the nodeless record; the rest act on the node.
+      r.player.executeHook(hookOf(type), /^(Luminous|Diffuse|Transparent)/.test(name) ? recAnchor(r.anchor) : scriptAnchor(r.anchor));
       expect(effects[name]?.(r)).toBe(true);
     });
   }
@@ -161,10 +162,10 @@ describe('DECOMP.anim-hooks-filtered — executeHook runs every hook type (CAnim
     }
   });
 
-  it('every type but NoOp / Attack / AnimationDone / the dropped UV-scroll pair has an effect entry (no hook left unexecuted)', () => {
+  it('every type but NoOp / Attack / AnimationDone / ReplaceObject / the dropped UV-scroll pair has an effect entry (no hook left unexecuted)', () => {
     const covered = new Set(Object.keys(effects));
     for (const [name] of names) {
-      if (name === 'NoOp' || name === 'Attack' || name === 'AnimationDone') continue;
+      if (name === 'NoOp' || name === 'Attack' || name === 'AnimationDone' || name === 'ReplaceObject') continue; // ReplaceObject: its only effect was a node tag nothing read (retired with the node writers)
       expect(covered.has(name), name).toBe(true);
     }
   });
