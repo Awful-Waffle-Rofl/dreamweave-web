@@ -228,7 +228,7 @@ import type { AgentScreen, AgentSelf } from './agent/types.js';
 
 /** The agent's tap on every UseDone (its WeenieError code; 0 = done), set when the agent API is on. */
 /** The sky's weather carriers' emitters, drawn by acgl2 while it draws the sky (A4.5b); inert until the acgl2 frame feeds it (every build; knobs diagnostics-only). */
-const acgl2SkyWeather = new SkyWeatherEmitters();
+const acgl2SkyWeather = new SkyWeatherEmitters(() => isDreamWeave()); // the sky input's own follow switch (skyFrameSource below)
 let agentUseDoneTap: ((code: number) => void) | null = null;
 /**
  * The routine engine's login boundaries (BUG.macro-runs-across-character-change), set when the agent API is on: a

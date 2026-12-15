@@ -356,6 +356,66 @@ describe('SkyWeatherEmitters: the carrier frame and the sink', () => {
     expect(at(1)).toEqual([100, -120, 400]);
   });
 
+  it('DreamWeave follow (the sky input\'s follow): a non-weather carrier sits under the viewer at height 0 and never jumps at a landblock line; weather carriers keep the retail frame', () => {
+    let follow = true;
+    const w = new SkyWeatherEmitters(() => follow);
+    const { t, started } = target();
+    w.frame(t, [300, 10, 400], 0, true);
+    w.sink(anchorOf(0), info(), { x: 0, y: 0, z: 250 });             // the always-on drifters (Setup 0x2000714)
+    w.sink(anchorOf(0x5), info(), { x: 0, y: 0, z: 0 });             // weather + after-sky
+    w.sink(anchorOf(0x4 | 0x8), info(), { x: 0, y: 0, z: 0 });      // weather, vertical anchor at the viewer
+    const at = (i: number): number[] => [started[i].matrix[12], started[i].matrix[13], started[i].matrix[14]];
+    w.frame(t, [300, 10, 400], 16, true);
+    expect(at(0)).toEqual([300, 0, 400]);
+    expect(at(1)).toEqual([300, -120, 400]);
+    expect(at(2)).toEqual([300, 10, 400]);
+    w.frame(t, [100, 10, 400], 32, true); // across the landblock line: the plain carrier stays under the viewer
+    expect(at(0)).toEqual([100, 0, 400]);
+    follow = false; // the switch is read per frame: off is the retail frame again
+    w.frame(t, [100, 10, 400], 48, true);
+    expect(at(0)).toEqual([0, 0, 384]);
+  });
+
+  it('a new carrier is framed BEFORE its emitter starts (the initial burst reads the matrix), from the sink and from the waiting queue, with and without follow', () => {
+    for (const follow of [true, false]) {
+      const w = new SkyWeatherEmitters(() => follow);
+      const { t } = target();
+      const atCall: number[][] = [];
+      t.startSkyParticle.mockImplementation(((_after: boolean, _i: unknown, m: ArrayLike<number>) => { atCall.push([m[12], m[13], m[14]]); return atCall.length; }) as never);
+      w.sink(anchorOf(0), info(), { x: 0, y: 0, z: 250 }); // before the first frame: waits
+      w.frame(t, [300, 10, 400], 0, true);               // starts it from the queue
+      w.sink(anchorOf(0), info(), { x: 0, y: 0, z: 250 }); // a second emitter on the same anchor: the carrier exists and is already framed
+      w.sink(anchorOf(0x4), info(), { x: 0, y: 0, z: 0 }); // a new weather carrier straight from the sink
+      const plain = follow ? [300, 0, 400] : [192, 0, 384];
+      expect(atCall).toEqual([plain, plain, [300, -120, 400]]);
+    }
+  });
+
+  it('with a real acgl2 target and follow on: the drifter\'s initial burst is laid out above the viewer (view-scaled), not at the world origin or the landblock corner', () => {
+    const t = setup();
+    const a = t.r.a as unknown as { particles: Particles; skyParticles: [Particles, Particles] };
+    a.particles = t.p;
+    a.skyParticles = [t.p.createSkyLayer(0.25, 64), t.p.createSkyLayer(0.25, 64)];
+    const w = new SkyWeatherEmitters(() => true);
+    expect(w.sink(skyAnchor(0), info(), { x: 0, y: 0, z: 30 })).not.toBeNull();
+    const viewer = [300, 10, 400];
+    w.frame(t.r.a as unknown as SkyWeatherTarget, viewer, 0, true); // starts the emitter: InitEnd bursts its 3 initial particles
+    t.r.a.beginFrame({
+      view: new Float64Array(16), proj: new Float32Array(16), cameraPos: new Float64Array(viewer),
+      env: { sunDir: new Float32Array([0, 1, 0]), sunColor: new Float32Array([1, 1, 1]), ambient: new Float32Array([0.3, 0.3, 0.3]), objectAmbientScale: 1, fog: null },
+      degMul: 0, outputSrgb: true, frameNo: 1,
+      sky: { dayGroup: 0, timeOfDay: 0.5, weatherEnabled: true, playerOutside: true, fogOverrideActive: false, cloudUvTime: 0, follow: true },
+    } as never);
+    const layer = a.skyParticles[0];
+    expect(layer.instanceCount).toBe(3);
+    const d = layer.instanceData;
+    for (let i = 0; i < 3; i++) {
+      // (emitter - viewer) x 0.25: emitter = (300, 0, 400) + hook offset 30 up (AC z = render y)
+      expect([d[i * 9], d[i * 9 + 1], d[i * 9 + 2]]).toEqual([0, (30 - 10) * 0.25, 0]);
+      expect(d[i * 9 + 3]).toBe(2 * 0.25);
+    }
+  });
+
   it('steps acgl2\'s particles by the elapsed time while a carrier holds an emitter, and not before the second frame', () => {
     const w = new SkyWeatherEmitters();
     const { t } = target();
