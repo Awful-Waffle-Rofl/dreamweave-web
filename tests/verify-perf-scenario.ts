@@ -31,7 +31,7 @@ import { farLimitBoom } from '../packages/renderer/src/dreamweave/perf/cameraFar
 import { RealmError, parseRealmLine, restoreRealmTask } from '../tools/lib/perf-realm.ts';
 import { sweepNames } from '../tools/gen-particle-sweep.ts';
 
-const SEEDS = ['a9b4-census', 'a9b4-census-classic', 'a9b4-census-low', 'a9b4-census-medium', 'crowd-ml-n40-day-classic', 'crowd-ml-n40-day-low', 'crowd-ml-n40-day-medium', 'far-interior-hill-classic', 'autoplay-fight', 'crowd-npcs', 'drift-hub-east', 'drift-hub-wall', 'dungeon-1', 'dungeon-1-east', 'door-hill-a9b4', 'eastham-square', 'eastham-square-classic', 'eastham-square-low', 'eastham-square-medium', 'holtburg-away', 'holtburg-town-view', 'inn-a9b4', 'inn-a9b4-classic', 'inn-a9b4-low', 'inn-a9b4-medium', 'ml-fight', 'ml-fight-replay', 'ml-fight-replay-combat', 'ml-fight-replay-x2', 'ml-fight-replay-x2-combat', 'town-hub-west', 'town-hub-west-rain', 'tent-a1a4', 'tent-a1a4-h120', 'tent-a1a4-h195', 'tent-a1a4-h345', 'tent-a1a4-h96', 'tower-5950', 'town-40fps', 'town-noon'];
+const SEEDS = ['a9b4-census', 'a9b4-census-classic', 'a9b4-census-low', 'a9b4-census-medium', 'crowd-ml-n40-day-classic', 'crowd-ml-n40-day-low', 'crowd-ml-n40-day-medium', 'far-interior-hill-classic', 'autoplay-fight', 'crowd-npcs', 'drift-hub-east', 'drift-hub-wall', 'dungeon-1', 'dungeon-1-east', 'eastham-square', 'eastham-square-classic', 'eastham-square-low', 'eastham-square-medium', 'holtburg-away', 'holtburg-town-view', 'inn-a9b4', 'inn-a9b4-classic', 'inn-a9b4-low', 'inn-a9b4-medium', 'ml-fight', 'ml-fight-replay', 'ml-fight-replay-combat', 'ml-fight-replay-x2', 'ml-fight-replay-x2-combat', 'town-hub-west', 'town-hub-west-rain', 'tent-a1a4', 'tent-a1a4-h120', 'tent-a1a4-h195', 'tent-a1a4-h345', 'tent-a1a4-h96', 'tower-5950', 'town-40fps', 'town-noon'];
 /** The nine scenarios tools/gen-crowd-scenarios.ts writes (the crowd perf matrix); every per-scenario check below runs over them too. */
 const CROWD_MATRIX = ['crowd-ml-n0-day', 'crowd-ml-n0-night', 'crowd-ml-n20-day', 'crowd-ml-n20-night', 'crowd-ml-n40-day', 'crowd-ml-n40-night', 'crowd-exc-n0', 'crowd-exc-n20', 'crowd-exc-n40'];
 /** The eleven density-realm (control 0 and ten steps) scenarios tools/gen-ml-fight-replay.ts writes (tests/verify-perf-density.ts pins them). */
@@ -45,7 +45,7 @@ const REALM_SCENES_FILES = ['crowd-npcs', 'autoplay-fight', 'crowd-exc-n20', 'cr
 /** The two night twins of the High sky scenes (the Veil stands in at night only; the acgl2 sky A/B and frozen twin use them). */
 const SKY_NIGHT = ['eastham-square-night', 'inn-a9b4-night'];
 /** The two owner-reported acgl2 bug spots (2026-12-13): a doorway and an archway seen from outdoors. */
-const OWNER_BUGS = ['owner-bug-cottage-doorway', 'owner-bug-seethrough'];
+const OWNER_BUGS = ['door-hill-a9b4', 'owner-bug-cottage-doorway', 'owner-bug-seethrough'];
 /** The rain twin of the eastham sky scene (Rainy day group inside the storm window, sky emitters shown): the live sky particle check's scenario. */
 const SKY_RAIN = ['eastham-square-rain'];
 /** The seven milestone A/B scenes (tools/acgl2-milestone-shots.ts; docs/acgl2-milestone.md): one per watch-list item that has no scenario of its own. */
