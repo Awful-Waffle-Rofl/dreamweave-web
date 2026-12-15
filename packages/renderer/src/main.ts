@@ -537,6 +537,7 @@ import { type AppearanceData } from '@ac/world-geom/appearance.js';
 import { createExamineFigureSource, createPaperdollFigureSource } from './ui/PaperdollFigure.js';
 import { heldItemPlacement, itemVisualDescOf, serverObjectPlacement, type ItemVisualDesc } from './models/WieldedItemVisual.js';
 import { OwnObject } from './world/OwnObject.js';
+import { createOwnLookFilesWatcher } from './world/OwnLookFiles.js';
 import { dropHeldCopy, findHeldCopy, fileHeldCopy, heldCopyInfo } from './models/HeldRecords.js';
 import { SelectionLighting, SearchReason } from './world/SelectionLighting.js';
 import { worldHoverTooltipText } from './ui/WorldHoverTooltip.js';
@@ -3708,20 +3709,21 @@ async function main() {
    * look while they were missing ask again once the closure lands - the combat overlay's body height (`playerModelRebuilds`), the paperdoll and an open self-examination. acgl2 loads the
    * files itself; there is no model to rebuild (C1b-3e-3). A look or a session that replaced this one in the meantime is not asked again.
    */
-  function whenOwnLookFilesLand(): void {
-    const sd = worldStreamingDats;
-    if (!sd || !playerAppearance || !playerSetupId) return;
-    const app = playerAppearance, setupId = playerSetupId;
-    const roots = appearanceRoots({ setupId, ...app });
-    if (roots.every((k) => sd.closure.isClosed(k))) return;
-    void sd.closure.ensure(roots, FetchPriority.Critical).then(() => {
-      if (playerAppearance !== app || playerSetupId !== setupId || !ownObject.anchor) return;
+  const whenOwnLookFilesLand = createOwnLookFilesWatcher({
+    current: () => {
+      const sd = worldStreamingDats;
+      if (!sd || !playerAppearance || !playerSetupId || !ownObject.anchor) return null;
+      return { look: playerAppearance, setupId: playerSetupId, roots: appearanceRoots({ setupId: playerSetupId, ...playerAppearance }) };
+    },
+    resident: (roots) => !worldStreamingDats || roots.every((k) => worldStreamingDats!.closure.isClosed(k)),
+    ensure: (roots) => worldStreamingDats!.closure.ensure(roots, FetchPriority.Critical),
+    landed: () => {
       playerModelRebuilds++;
       gameUI.onPlayerObjDescChanged();
       refreshSelfExamineFigure?.();
       console.log('[AC:DatStream] own look files landed');
-    }, () => { /* a failed fetch: the figure stays as drawn */ });
-  }
+    },
+  });
   // A held item is a record (C1b-3d-3): acgl2 loads its Setup itself and the composed pose asks again for a Setup that is not resident yet (HeldCopyPoses), so there is nothing to
   // re-attach when streamed files land (it used to rebuild the held meshes built across a miss here).
   if (worldStreamingDats) {
