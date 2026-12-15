@@ -1,7 +1,7 @@
 /**
  * acgl2-live-light-walk: log the ACTIVE LIGHT SET as the player walks, in the real client (the Drift hub portal hallway and candle rooms, owner playtest 2026-12-15).
  *
- *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-live-light-walk.ts --scenario drift-hub-east --label lightwalk --runs-dir runs-acgl2 [--steps 14] [--step-ms 700] [--heading 90]
+ *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-live-light-walk.ts --scenario drift-hub-east --label lightwalk --runs-dir runs-acgl2 [--steps 14] [--step-ms 700] [--heading 90] [--teleport '@teleloc 0x... [x y z] qw qx qy qz'] [--shots 0|1]
  *
  * One session. Stage A: a census of the host's lit objects (a Setup with LightInfo and LightingOn) by distance from the player, with the physics state (Static decides pool vs
  * dynamic list). Stage B: walk forward in steps; at every step stand still and record the light selection acgl2 made that frame: the pool cells, the pooled static lights
@@ -30,9 +30,9 @@ export const LIGHT_SAMPLE_JS = `(() => {
   const pp = inst.playerPos, pool = inst.staticLights;
   let far = 0; for (let i = 0; i < pool.count; i++) { const o = i * 8; const d = Math.hypot(pool.data[o] - pp[0], pool.data[o + 1] - pp[1], pool.data[o + 2] - pp[2]); if (d > far) far = d; }
   const dyn = []; for (let j = 0; j < inst.dynN; j++) dyn.push(+Math.hypot(inst.dynSel[j * 4] - pp[0], inst.dynSel[j * 4 + 1] - pp[1], inst.dynSel[j * 4 + 2] - pp[2]).toFixed(1));
-  const od = inst.objDynamic, odP = []; for (let i = 0; i < od.count; i++) odP.push([+Math.hypot(od.data[i * 8] - pp[0], od.data[i * 8 + 1] - pp[1], od.data[i * 8 + 2] - pp[2]).toFixed(1), +od.data[i * 8 + 7].toFixed(1)]);
+  const od = inst.objDynamic, odP = []; for (let i = 0; i < od.count; i++) odP.push([+Math.hypot(od.data[i * 8] - pp[0], od.data[i * 8 + 1] - pp[1], od.data[i * 8 + 2] - pp[2]).toFixed(1), +od.data[i * 8 + 7].toFixed(1), +od.data[i * 8].toFixed(1), +od.data[i * 8 + 1].toFixed(1), +od.data[i * 8 + 2].toFixed(1)]);
   odP.sort((a, b) => a[0] - b[0]);
-  const odD = odP.map((q) => q[0]), odF = odP.map((q) => q[1]);
+  const odD = odP.map((q) => q[0]), odF = odP.map((q) => q[1]), odPos = odP.map((q) => [q[2], q[3], q[4]]);
   // Reach audit, the same reading on both builds: for every drawn env cell, the dynamic object lights whose range (falloff x 1.5, the shader's cutoff) touches the cell's world box
   // (reach pairs), and how many of those are in the light set the cell's GEOMETRY draws with (delivered pairs). A light is matched by position (the block holds it relative to the camera).
   const w = inst.world, LT = inst.lightTable, I32 = new Int32Array(LT.bytes.buffer), F32 = new Float32Array(LT.bytes.buffer), cam = LT.camera;
@@ -73,7 +73,7 @@ export const LIGHT_SAMPLE_JS = `(() => {
   }
   const bs = inst.cellBake.stats;
   return { ok: true, cell: s.cellId >>> 0, x: +s.x.toFixed(1), z: +s.z.toFixed(1), poolCells: inst.poolN, poolStatic: pool.count, poolFarthest: +far.toFixed(1), maxStatic: inst.maxStatic, maxDynamic: inst.maxDynamic,
-    objStatic: os.count, objDynamic: od.count, dynKept: inst.dynN, dynKeptDist: dyn, objDynamicDist: odD.slice(0, 40), objDynamicFalloff: odF.slice(0, 40),
+    objStatic: os.count, objDynamic: od.count, dynKept: inst.dynN, dynKeptDist: dyn, objDynamicDist: odD.slice(0, 40), objDynamicFalloff: odF.slice(0, 40), objDynamicPos: odPos.slice(0, 40), playerPos: [+pp[0].toFixed(1), +pp[1].toFixed(1), +pp[2].toFixed(1)],
     reach: { auditCells, noBox, reachPairs, deliveredPairs, avgCellSetLen: auditCells ? +(setLenSum / auditCells).toFixed(2) : 0, droppedLights: LT.droppedLights, droppedSets: LT.droppedSets, lights: LT.lightCount, sets: LT.setsInUse }, objStaticDist: osD.slice(0, 40), drawnCells: inst.cellsDrawnN,
     bake: { cells: bs.cells, bakes: bs.bakes, rebakes: bs.rebakes }, nearLight, darkNearLight, litObjects: inst.serverObjects ? inst.serverObjects.litObjects : -1 };
 })()`;
@@ -98,7 +98,9 @@ export async function main(argv: string[]): Promise<number> {
   const steps = Number(flag('steps', '14')), stepMs = Number(flag('step-ms', '700')), reps = Number(flag('reps', '3')), heading = Number(flag('heading', 'NaN'));
   if (!/^[A-Za-z0-9._-]+$/.test(label)) { log('[light-walk] --label may hold letters, digits, dot, underscore and hyphen only'); return 2; }
   const deps = defaultDeps(log, { argv, attended: false });
-  const scenario = deps.loadScenario(scenarioName);
+  const baseScenario = deps.loadScenario(scenarioName);
+  const tele = flag('teleport', '');
+  const scenario = tele !== '' ? { ...baseScenario, teleport: tele } : baseScenario; // a vantage of the caller's choosing in the same scenario (realm, prep and tier stay the scenario's)
   const yaw = yawOfCompass(Number.isFinite(heading) ? heading : scenario.heading ?? 0);
   return deps.runLive(async () => {
     let session: Awaited<ReturnType<typeof deps.openSession>> | null = null;
