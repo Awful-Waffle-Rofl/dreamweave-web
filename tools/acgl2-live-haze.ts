@@ -163,12 +163,12 @@ export async function main(argv: string[]): Promise<number> {
         const ctl = diffShare(png[`${scenarioName}-tod${t}-off`]!, png[`${scenarioName}-tod${t}-off2`]!);
         const need = floor === null ? null : Math.max(floor, NOISE_MULT * (ctl.pct ?? 0));
         const noiseOk = floor === null || (ctl.pct !== null && ctl.pct < NOISE_MAX_PCT);
-        const dir = view ? directionCheck(png[`${scenarioName}-tod${t}-on`]!, png[`${scenarioName}-tod${t}-off`]!) : null;
-        const dirOk = dir === null || floor === null || dir.ok;
+        const dirc = view ? directionCheck(png[`${scenarioName}-tod${t}-on`]!, png[`${scenarioName}-tod${t}-off`]!) : null;
+        const dirOk = dirc === null || floor === null || dirc.ok;
         const pok = d.pct !== null && (need === null || d.pct >= need) && noiseOk && dirOk;
         if (!pok) exit = 4;
-        pairs.push({ tod, pct: d.pct, maxD: d.maxD, floor, offVsOffPct: ctl.pct, need, direction: dir, ok: pok });
-        log(`[haze-live] tod ${tod}: on vs off ${d.pct}% of pixels over ${PIXEL_TOL}/255, max delta ${d.maxD}, floor ${floor === null ? 'none (report only)' : `${floor}%`}, needs ${need === null ? 'none' : need}; OFF-vs-OFF control ${ctl.pct}% (limit ${NOISE_MAX_PCT}); direction ${dir ? JSON.stringify(dir) : 'n/a (scenario view)'} ok=${pok}`);
+        pairs.push({ tod, pct: d.pct, maxD: d.maxD, floor, offVsOffPct: ctl.pct, need, direction: dirc, ok: pok });
+        log(`[haze-live] tod ${tod}: on vs off ${d.pct}% of pixels over ${PIXEL_TOL}/255, max delta ${d.maxD}, floor ${floor === null ? 'none (report only)' : `${floor}%`}, needs ${need === null ? 'none' : need}; OFF-vs-OFF control ${ctl.pct}% (limit ${NOISE_MAX_PCT}); direction ${dirc ? JSON.stringify(dirc) : 'n/a (scenario view)'} ok=${pok}`);
       }
       writeFileSync(join(dir, 'haze-live.json'), JSON.stringify({ scenario: scenarioName, view: view ? 'far-hill' : 'scenario', shots, pairs }, null, 1) + '\n');
       console.log(`HAZE_LIVE shots=${shots.length} ok=${shots.filter((s) => s.ok).length} dir=${dir}`);
