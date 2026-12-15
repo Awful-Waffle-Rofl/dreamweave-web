@@ -52,6 +52,7 @@ export function recAnchor(root: object): ReturnType<typeof scriptAnchor> {
     if (m) n = Math.max(n, Number(m[1]) + 1);
   }
   if (rec.partCount < n) rec.partCount = n;
+  rec.geometry = true; // the fixture hands the object a built root: its build produced parts
   played.set(root, rec as ReturnType<typeof scriptAnchor>);
   return rec as ReturnType<typeof scriptAnchor>;
 }

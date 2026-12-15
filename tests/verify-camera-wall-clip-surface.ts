@@ -461,9 +461,9 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('H
     });
     const meanMs = st.meanMs, p99Ms = st.p99Ms;
     // Golden: sha1 of every distance (9 dp). Re-pinned when the three building mesh was retired: the building shells are now the collision parts the production streamer builds
-    // (CollisionPartBuilder.buildingParts), not a three mesh read back, so the part list differs from the one the earlier golden (2de4f3e7, d87ed2ce...) was taken over. The behaviour
+    // (CollisionPartBuilder.buildingParts), not a three mesh read back, so the part list differs from the one the earlier golden (2de4f3e7, d87ed2ce...) was taken over, and the pivot filter now reads the real shell triangles. The behaviour
     // assertions below (ray defect > 500, swept < ray / 10 against the independent shell triangles) are unchanged.
-    expect(st.checksum).toBe('4a67b44db462ae9156962e3b335784d463b8811a');
+    expect(st.checksum).toBe('5a9ba2142881a44100ab6c804de01f06846e504c');
     const stats = `samples ${samples}  eyes within ${eyeNear} of a shell triangle: ray ${ray}, swept ${fixed}; per clip mean ${meanMs.toFixed(3)} ms, p99 ${p99Ms.toFixed(3)} ms`;
     process.stderr.write(`[camera-wall-clip-surface] ${stats}\n`);
     expect(samples, stats).toBeGreaterThan(100_000);

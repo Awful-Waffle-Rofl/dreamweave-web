@@ -195,10 +195,6 @@ describe('ParticleSystem kinematics per the decompiled client', () => {
   });
 });
 
-describe('PhysicsScriptPlayer — emitters ride their part (CreateParticleHook part_index)', () => {
-
-});
-
 describe.skipIf(!hasDat)('the real Magic-stance cast animations (human motion table 0x09000001)', () => {
   let portalDb: { getFileData(id: number): ArrayBuffer | null };
   let loadInfo: (id: number) => ParticleEmitterInfo | null;
