@@ -445,7 +445,7 @@ describe('cell program: an object\'s delayed (clip / alpha) batch takes the land
   it('the GLSL function equals the JS mirror (the GL smoke computes its expected pixel from the mirror)', () => {
     for (const c of cases) {
       const ambient = [c.amb[0], c.amb[1], c.amb[2], c.scale];
-      const glsl = glslFunction(GLSL_CELL_DELAYED_LIGHT, { names: { u_sunColor: [...c.sun, 0], u_sunDir: [...c.sunDir, 0] }, fns: { cellAmbient: () => [ambient[0] * ambient[3], ambient[1] * ambient[3], ambient[2] * ambient[3]] } });
+      const glsl = glslFunction(GLSL_CELL_DELAYED_LIGHT, { names: { u_sunColor: [...c.sun, 0], u_sunDir: [...c.sunDir, 0] }, fns: { cellAmbient: () => [ambient[0] * ambient[3], ambient[1] * ambient[3], ambient[2] * ambient[3]], hemiTint: () => [1, 1, 1] } }); // hemi off: the tint is exactly 1 (tests/verify-acgl2-hemi.ts pins the tint itself)
       const got = glsl(c.n, c.dif) as number[];
       const want = cellDelayedObjectLight(c.n, c.amb, c.scale, c.sun, c.sunDir, c.dif);
       for (let k = 0; k < 3; k++) expect(got[k]).toBeCloseTo(want[k], 9);
@@ -458,7 +458,7 @@ describe('cell program: an object\'s delayed (clip / alpha) batch takes the land
     let differs = 0;
     for (const c of cases) {
       const ambient = [c.amb[0], c.amb[1], c.amb[2], c.scale];
-      const mesh = glslFunction(meshFn, { names: { u_ambient: ambient, u_sunColor: [...c.sun, 0], u_sunDir: [...c.sunDir, 0] } })(c.n, c.dif) as number[];
+      const mesh = glslFunction(meshFn, { names: { u_ambient: ambient, u_sunColor: [...c.sun, 0], u_sunDir: [...c.sunDir, 0] }, fns: { hemiTint: () => [1, 1, 1] } })(c.n, c.dif) as number[]; // hemi off
       const mine = cellDelayedObjectLight(c.n, c.amb, c.scale, c.sun, c.sunDir, c.dif);
       for (let k = 0; k < 3; k++) expect(mine[k]).toBeCloseTo(mesh[k], 9);
       // control: the same object read through its light set with one strong point light differs

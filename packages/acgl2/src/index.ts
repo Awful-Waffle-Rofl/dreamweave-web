@@ -165,6 +165,12 @@ export interface FrameInput {
    */
   glowGain?: number;
   /**
+   * The hemisphere ambient tint (docs/acgl2-dropped-enhanced.md section 4): the render ambient is tinted by the world-up component of each surface normal, cool sky colour above, warm
+   * ground colour below (`hemiTint`, shaders/common.ts), on the landscape, the horizon ring, objects and the env cells. true: on (Frame.detail.z = 1). false or omitted: off, and every program computes
+   * exactly what it did before. A sealed interior (cell frame mode 2) is off whatever this says. The host sets it from the `hemi` effect.
+   */
+  hemi?: boolean;
+  /**
    * Anisotropic filtering for every texture array: the model and surface textures and both terrain arrays (colour and alpha maps,
    * which three's TextureSamplerPrefs filters the same way as every registered texture). Retail's Texture Filtering = Anisotropic
    * samples at the device's cap. The max anisotropy wanted, clamped to the device's (EXT_texture_filter_anisotropic; 1 or an absent
