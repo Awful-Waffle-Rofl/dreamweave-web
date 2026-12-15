@@ -17697,6 +17697,8 @@ async function main() {
       getTarget: () => currentTargetGuid,
       /** The guid the last hover find (the per-frame sr_MouseOver find: `hoverWorldAt`) named, 0 for none: what the pick live check reads after a mouse move. */
       hoverFound: () => lastHoverFoundGuid,
+      /** The guid the mouse find names at a client point (0 for none), without a mouse event: the pick live check scans a door's screen box for the points that are unambiguously the door. */
+      findAt: (x: number, y: number): number => findWorldObjectAt(x, y)?.id ?? 0,
       getObjects: () => {
         // guid is intentionally returned as a number — feeding it back into
         // acDebug.attack/equip/etc. previously broke silently when the helper

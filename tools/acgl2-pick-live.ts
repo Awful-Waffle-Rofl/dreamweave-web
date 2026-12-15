@@ -116,23 +116,34 @@ async function main(): Promise<number> {
       console.log(`PICK_LOS ${losOk ? 'PASS' : 'FAIL'}: ${los ? `own body at ${los.distance.toFixed(2)} m, chest at ${los.toChest.toFixed(2)} m, id ${los.id}` : 'no own-body find (model not drawn, or the ray missed it)'}`);
       // Use: double-click a door / portal when one is on screen (target selection happens before the use is sent).
       const doorish = objs.filter((c) => DOORISH.test(c.name));
+      // The door's own pixels: scan a box around its centre point with the mouse find (acDebug.findAt, no mouse event) and keep the points whose find IS the door; aim at the match nearest their centroid.
+      // Then the gesture proper: a real mouse move there (the hover find must name the door), a real double-click, and the wire send ("Sent Use (0x0036) for entity 0x<guid>") read off the page console.
+      const sent: number[] = [];
+      raw.on('console', (m) => { const r = /Sent Use \(0x0036\) for entity 0x([0-9a-f]+)/i.exec(m.text()); if (r) sent.push(parseInt(r[1], 16)); });
       let useOk = false, useTried = 0;
       for (const c of doorish.slice(0, 8)) {
         const at = await page.evaluate(`window.acDebug.screenPosOf(${c.guid})`) as { x: number; y: number } | null;
         if (!at) continue;
-        await raw.mouse.move(at.x, at.y);
+        const pts = (await page.evaluate(`(() => { const out = []; const W = window.innerWidth, H = window.innerHeight; for (let y = ${at.y} - 160; y <= ${at.y} + 160; y += 8) for (let x = ${at.x} - 160; x <= ${at.x} + 160; x += 8) { if (x < 2 || y < 2 || x > W - 2 || y > H - 2) continue; if (window.acDebug.findAt(x, y) === ${c.guid}) out.push([x, y]); } return out; })()`)) as Array<[number, number]>;
+        if (pts.length === 0) { console.log(`PICK_USE door ${hex(c.guid)} "${c.name}": no point in the 320 px box around ${Math.round(at.x)},${Math.round(at.y)} finds it (hidden or off screen); next`); continue; }
+        const cx = pts.reduce((t, q) => t + q[0], 0) / pts.length, cy = pts.reduce((t, q) => t + q[1], 0) / pts.length;
+        const [px, py] = pts.reduce((best, q) => (Math.hypot(q[0] - cx, q[1] - cy) < Math.hypot(best[0] - cx, best[1] - cy) ? q : best), pts[0]);
+        await raw.mouse.move(px - 30, py - 30);
         await page.waitForTimeout(300);
-        await raw.mouse.dblclick(at.x, at.y);
-        await page.waitForTimeout(800);
+        await raw.mouse.move(px, py);
+        await page.waitForTimeout(700);
+        const hov = (await page.evaluate('window.acDebug.hoverFound()')) as number;
+        sent.length = 0;
+        await raw.mouse.dblclick(px, py);
+        await page.waitForTimeout(1500);
         const sel = (await page.evaluate('window.acDebug.getTarget()')) as number | null;
         useTried++;
-        console.log(`PICK_USE click ${useTried}: intended ${hex(c.guid)} "${c.name}" at (${Math.round(at.x)},${Math.round(at.y)}) -> selected ${hex(sel)} ${sel === c.guid ? 'MATCH' : 'other'}`);
-        if (sel === c.guid) { useOk = true; break; }
+        const wire = sent.includes(c.guid);
+        console.log(`PICK_USE door ${hex(c.guid)} "${c.name}": ${pts.length} finding points, aimed (${Math.round(px)},${Math.round(py)}); hover find ${hex(hov)} ${hov === c.guid ? 'OK' : 'WRONG'}; selected ${hex(sel)} ${sel === c.guid ? 'OK' : 'WRONG'}; Use sent for ${sent.map(hex).join(',') || 'nothing'} ${wire ? 'OK' : 'MISSING'}`);
+        if (hov === c.guid && sel === c.guid && wire) { useOk = true; break; }
       }
-      if (useTried === 0) useOk = true; // nothing to try: the line below says SKIPPED
-      // A door's `screenPosOf` point is a body-centre heuristic, not a pick-buffer point: a click there can land on a neighbour (an NPC standing by the door, or the next door). The 1ed8ce55 control run (three ray)
-      // selected the same guids at the same points, so a miss here is UNRESOLVED (the aim is not proven to be on the door), never a pass and never counted as a pick regression.
-      console.log(`PICK_USE ${useTried === 0 ? 'SKIPPED: no door, portal or gate object on screen' : useOk ? 'PASS' : 'UNRESOLVED: no tried door was selected by its own centre point'}`);
+      console.log(`PICK_USE ${useTried === 0 ? 'SKIPPED: no door, portal or gate had a point that finds it' : useOk ? 'PASS: the hover find, the selection and the wire Use all named the same door' : 'FAIL: a door point was found but the gesture did not carry it through'}`);
+      if (useTried === 0) useOk = false; // a stage that tried nothing proves nothing: not a pass
       const npcOk = results.NPC.passed !== null, objOk = results.OBJECT.passed !== null;
       console.log(`PICK_NPC ${npcOk ? 'PASS' : 'FAIL'}: ${npcOk ? `selected ${hex(results.NPC.passed!.guid)} "${results.NPC.passed!.name}"` : 'no creature selected its own guid'} after ${results.NPC.clicks} click(s)`);
       console.log(`PICK_OBJECT ${objOk ? 'PASS' : 'FAIL'}: ${objOk ? `selected ${hex(results.OBJECT.passed!.guid)} "${results.OBJECT.passed!.name}"` : 'no object selected its own guid'} after ${results.OBJECT.clicks} click(s)`);
