@@ -573,7 +573,7 @@ import { accountEndCause, accountRefusalRoute, characterErrorRoute, disconnected
 import { characterRestoreRefusalText } from './session/CharacterRestore.js';
 import { CharacterError, runExpr } from '@ac/shared';
 import { setViewerLightLevel, writeViewerLight, viewerLightActive, viewerLightToAcgl2 } from './effects/ViewerLight.js';
-import { enableRetailExtensionTracking, pointLightRule, setCellLighting } from './models/RetailLighting.js';
+import { pointLightRule, setCellLighting } from './models/RetailLighting.js';
 import { lightColourRule } from '@ac/world-geom/lightingMath.js';
 import type { MovementState, PlayerPosition } from './network/MovementSync.js';
 import { parsePlayerDescription } from './network/PlayerDescriptionParser.js';
@@ -1627,8 +1627,6 @@ async function main() {
   // DreamWeave fork: the edition, its feature switches, read once (dreamweave/edition.ts).
   setEdition(runtimeConfig);
   if (isDreamWeave()) document.title = 'DreamWeave';
-  // Enhanced Graphics: track retail materials for a shader-extension change, before the first one exists.
-  if (isDreamWeave()) enableRetailExtensionTracking();
 
   // DreamWeave fork: the diagnostics switch (dreamweave/diagnostics.ts), read once. Off (the DreamWeave default, `?diag=1`
   // turns it on), the reporters below are never built: error capture stays, and everything that steers behaviour.

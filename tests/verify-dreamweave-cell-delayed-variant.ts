@@ -2,13 +2,14 @@
  * The cell-delayed material variant (models/RetailLighting.ts cellObjectVariantOf, models/MaterialOwnership.ts): a delayed-list material drawn inside a
  * building shares the `object` kind's program, minus whatever the shader extension leaves out of a `cellDelayed` material (`skipsCellDelayed`). These tests came with
  * the sun-shadow receiver step (the one step that opted out) and the shader registry that compiled it; both are gone under acgl2, so the tests now drive RetailLighting's
- * own hook with a stand-in extension that behaves the way the registry's did (a `dwShOn` uniform and a `dwShadow *=` line, compiled by preset, skipped for a `cellDelayed`
- * material). The mechanism itself is three shader plumbing: it goes with the three lighting path (D1).
+ * own hook with a stand-in extension. The stand-in implements only the extension contract RetailLighting calls (the `flags.cellDelayed` argument and
+ * `skipsCellDelayed`, plus a `dwShOn` uniform and a `dwShadow *=` line so a compiled program differs); it does not reproduce the deleted registry, so these tests
+ * pin RetailLighting's side of the contract and nothing about the registry. The mechanism itself is three shader plumbing: it goes with the three lighting path (D1).
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import * as THREE from 'three';
 import { applyRetailLighting, cellObjectBaseOf, cellObjectVariantOf, isCellDelayedVariant, setCellLighting, setRetailShaderExtension, type RetailShaderExtension } from '../packages/renderer/src/models/RetailLighting.js';
-import { retailLightingKindOf } from '@ac/world-geom/lightingMath.js';
+import { retailLightingKindOf, type RetailLightingKind } from '@ac/world-geom/lightingMath.js';
 import { markSharedMaterial } from '../packages/renderer/src/models/MaterialOwnership.js';
 import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
 
@@ -19,7 +20,7 @@ afterEach(() => { setRetailShaderExtension(null); });
  * programs, except into a `cellDelayed` material; `skipsCellDelayed` is true exactly while that step is compiled. `keep` adds a step that does not opt out (`dwKeepMe`).
  */
 function standInExtension(compiled: boolean, keep = false): RetailShaderExtension {
-  const ext = ((shader: THREE.WebGLProgramParametersWithUniforms, kind: string, flags?: { cellDelayed?: boolean }) => {
+  const ext = ((shader: THREE.WebGLProgramParametersWithUniforms, kind: RetailLightingKind, flags?: { cellDelayed?: boolean }) => {
     if (keep && kind === 'object') { shader.uniforms.dwKeepMe = { value: 1 }; shader.fragmentShader = `uniform float dwKeepMe;\n${shader.fragmentShader}`; }
     if (!compiled || flags?.cellDelayed || (kind !== 'landscape' && kind !== 'object')) return;
     shader.uniforms.dwShOn = { value: 0 };
