@@ -28,6 +28,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { Vec3 } from '@ac/world-geom/math/vec3obj.js';
 import { PlainMesh, PoseNode, planeGeometry } from './_harness/plainScene.js';
 import { DungeonCollision, collisionKey } from '../packages/renderer/src/world/DungeonCollision.js';
 import { RemotePhysicsObject, landCellAt, type RemotePhysicsEnv } from '../packages/renderer/src/world/RemotePhysics.js';

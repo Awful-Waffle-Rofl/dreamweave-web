@@ -176,7 +176,7 @@ function sweepCell(b: Block, viewer: number, counts: Counts, opts: { step: numbe
   });
   const pvsMeshes = [...pvs].map((c) => b.meshes.get(c)).filter((m): m is PoseNode => !!m);
   const cellOf = (o: PoseNode | null): number => {
-    for (; o; o = o.parent as PoseNode | null) if (o.userData.envCellId !== undefined) return o.userData.envCellId & 0xffff;
+    for (; o; o = o.parent as PoseNode | null) if (o.userData.envCellId !== undefined) return (o.userData.envCellId as number) & 0xffff;
     return -1;
   };
   const ray: Ray3 = { origin: new Vec3(), direction: new Vec3() };
