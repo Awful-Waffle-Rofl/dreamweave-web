@@ -23,11 +23,11 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import * as THREE from 'three';
 import { PhysicsState } from '@ac/shared';
 import type { CreateObjectData } from '@ac/network';
 import { PendingCastQueue, PENDING_CAST_TTL_MS } from '../packages/renderer/src/magic/PendingCastQueue';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
+import { fakeSetup } from './_harness/somFixture.js';
 
 const REPO = resolve(__dirname, '..');
 const MAIN_TS = readFileSync(resolve(REPO, 'packages/renderer/src/main.ts'), 'utf-8');
@@ -41,17 +41,16 @@ describe('BUG.spell-projectile-physics — the server SpellProjectile is the pro
 
   it('a server Missile CreateObject becomes a tracked, flying ServerObject', () => {
     const som = new ServerObjectManager(
-      { loadSetupModel: () => ({ spheres: [{ origin: { x: 0, y: 0, z: 0 }, radius: 0.2 }] }) } as never,
-      {} as never, new THREE.Scene(),
+      { loadSetupModel: () => ({ ...fakeSetup(1), spheres: [{ origin: { x: 0, y: 0, z: 0 }, radius: 0.2 }] }) } as never,
+      {} as never,
     );
-    (som as unknown as { buildMesh: () => THREE.Group }).buildMesh = () => new THREE.Group();
     const obj = som.createObject({
       guid: 0x80001441, name: 'Flame Bolt', setupId: 0x02000123, physicsState: 0x28b48, itemType: 0,
       position: { landblock: 0xAAB40021, x: 50, y: 60, z: 30, rw: 1, rx: 0, ry: 0, rz: 0 },
       velocityX: 0, velocityY: 14.98, velocityZ: -0.75,
       subPalettes: [], textureChanges: [], animPartChanges: [], objectDescFlags: 0,
     } as unknown as CreateObjectData)!;
-    expect(obj.mesh).not.toBeNull();
+    expect(obj.record?.geometry).toBe(true);
     expect(som.isProjectile(obj.guid)).toBe(true);
     const z0 = obj.worldZ;
     som.updateAnimations(0.1);

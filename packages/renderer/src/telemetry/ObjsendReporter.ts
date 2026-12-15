@@ -31,12 +31,10 @@
  * or unrendered:
  *  - `lostCell`: ObjectMaint took it out of the world because its cell is not
  *    loaded (CPhysicsObj::leave_visibility; ServerObjectManager.updateObjectMaint),
- *  - `noMesh`: it has a Setup but no built mesh (the Setup or a part was not
- *    resident and the streamed rebuild has not landed, or the build threw):
- *    a record with no mesh, or no record at all with a Setup id,
- *  - `detached`: a mesh that is not in the scene graph,
- *  - `invisible`: a mesh in the scene whose root is not visible for none of
- *    the reasons above.
+ *  - `noMesh`: it has a Setup but no parts (the Setup was not resident and the streamed
+ *    arrival has not landed): a record with no parts (`geometry` false), or no record at all with a Setup id,
+ *  - `detached`: always 0 since C1b-3f-5 (there is no scene graph to be missing from; the key stays so the report keeps its shape),
+ *  - `invisible`: a record whose `drawn` is false for none of the reasons above.
  * `releasedInView` counts objects ObjectMaint deleted (out of sight 25 s)
  * whose last place is in view: ACE may still count them as known and send no
  * CreateObject for them until something about them changes.
@@ -87,9 +85,8 @@ export interface ObjsendObject {
   lostCell?: boolean;
   outOfWorld?: boolean;
   _culledByCell?: boolean;
-  /** The object's record: present once its Setup id is known (it has a model), whether or not the three mesh was built. */
-  record?: unknown;
-  mesh: { visible: boolean; parent: unknown } | null;
+  /** The object's record: present once its Setup id is known (it has a model), whether or not it has parts yet (`geometry`). */
+  record?: { geometry: boolean; drawn: boolean };
 }
 
 export interface ObjsendCounts {
@@ -142,10 +139,9 @@ export function summarizeObjects(
     let why: 'lostCell' | 'noMesh' | 'detached' | 'invisible' | null = null;
     if (o.lostCell) why = 'lostCell';
     else if (o.record === undefined) { if (o.setupId) why = 'noMesh'; }
-    else if (!o.mesh) why = 'noMesh';
-    else if (!o.mesh.parent) why = 'detached';
+    else if (!o.record.geometry) why = 'noMesh';
     else if (o._culledByCell) { c.culledByCell++; continue; }
-    else if (!o.mesh.visible) why = 'invisible';
+    else if (!o.record.drawn) why = 'invisible';
     if (!why) continue;
     c[why]++;
     c.unrendered++;

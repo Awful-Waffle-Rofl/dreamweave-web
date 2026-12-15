@@ -14,7 +14,6 @@
  *     un-parented object in the cell (0052b750); a closed dungeon door
  *     (`door` 0x0200024F, HasPhysicsBSP) stopped our bolt only when the
  *     server's SetState arrived. Which objects obstruct, and how, now follows
- *     FindObjCollisions @ 0050f050 / OBJECTINFO::missile_ignore @ 0050ceb0 /
  *     report_object_collision @ 00513060 (MissilePhysics.
  *     classifyMissileObstacle); the object's own Setup collision comes from
  *     ObjectCollision.createServerObjectMissileSweep.
@@ -36,6 +35,7 @@ import {
   type MissileCollisionEvent, type V3,
 } from '../packages/renderer/src/world/MissilePhysics.js';
 import { ServerObjectManager, type ServerObject } from '../packages/renderer/src/world/ServerObjectManager.js';
+import { fakeSetup } from './_harness/somFixture.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import { createServerObjectMissileSweep, type ObjectPhysicsModel } from '../packages/renderer/src/world/ObjectCollision.js';
 import { openDat } from './_harness/dat.js';
@@ -87,12 +87,10 @@ const DRUDGE_SPHERES = [{ origin: v(0, 0, 0.4325), radius: 0.436 }, { origin: v(
 function makeSOM(sphereRadius: number): ServerObjectManager {
   const som = new ServerObjectManager(
     { loadSetupModel: (id: number) => (id === DRUDGE_SETUP
-      ? { cylSpheres: [], spheres: DRUDGE_SPHERES, radius: 0.617, height: 1.53 }
-      : { spheres: [{ origin: v(0, 0, 0), radius: sphereRadius }], radius: 0.5, height: 1.8 }) } as never,
+      ? { ...fakeSetup(1), cylSpheres: [], spheres: DRUDGE_SPHERES, radius: 0.617, height: 1.53 }
+      : { ...fakeSetup(1), spheres: [{ origin: v(0, 0, 0), radius: sphereRadius }], radius: 0.5, height: 1.8 }) } as never,
     {} as never,
-    new THREE.Scene(),
   );
-  (som as unknown as { buildMesh: () => THREE.Group }).buildMesh = () => new THREE.Group();
   som.setPlayerGuid(PLAYER_GUID);
   return som;
 }
@@ -100,12 +98,12 @@ function makeSOM(sphereRadius: number): ServerObjectManager {
 /** Put a world object straight into the objects map (THREE world position). */
 function place(som: ServerObjectManager, over: Partial<ServerObject> & { guid: number; worldX: number; worldY: number; worldZ: number }): ServerObject {
   const o = {
-    name: 'Thing', itemType: 0, physicsState: 0, mesh: new THREE.Group(), setupId: 0x02000999,
+    name: 'Thing', itemType: 0, physicsState: 0, setupId: 0x02000999,
     collisionRadius: 0, collisionHeight: 0, cellId: 0x21, wielderId: 0,
     lerpT: 1, velX: 0, velY: 0, velZ: 0, ...over,
   } as unknown as ServerObject;
-  o.mesh!.position.set(o.worldX, o.worldY, o.worldZ);
-  o.record = recordFromRoot(o.mesh!, o.cellId);
+  // The record the host files for a built object: its place, scale 1, the env cell and drawn (no scene node exists any more, C1b-3f-5).
+  o.record = recordFromRoot({ position: { x: o.worldX, y: o.worldY, z: o.worldZ }, quaternion: { x: 0, y: 0, z: 0, w: 1 }, scale: { x: 1 } }, o.cellId);
   (som as unknown as { objects: Map<number, ServerObject> }).objects.set(o.guid, o);
   return o;
 }
@@ -289,7 +287,6 @@ describe('Flame Arc VI — the server\'s ballistic solution, flown with gravity,
       guid: 0x800008cc, name: 'Drudge Skulker', itemType: ItemType.Creature, physicsState: 0x408, setupId: DRUDGE_SETUP,
       worldX: 32624.46, worldY: 35.77, worldZ: 34778.06, collisionRadius: 0.62, collisionHeight: 1.53,
     });
-    drudge.mesh!.scale.setScalar(0.95);
     drudge.record!.objScale = 0.95;
     const played: number[] = [];
     som.onMissileDefaultScript = (o) => played.push(o.guid);
@@ -405,7 +402,7 @@ describe.skipIf(!existsSync(PORTAL))('Holtburg Dungeon `door` 0x0200024F — its
 
   // Live: the door at THREE (302, −18, 47026.76), identity rotation; our bolt
   // at height −16.78 heading north stopped at z 47025.79–47025.91.
-  const door = { guid: 0x701f6011, setupId: 0x0200024f, worldX: 302, worldY: -18, worldZ: 47026.76, mesh: new THREE.Group() };
+  const door = { guid: 0x701f6011, setupId: 0x0200024f, worldX: 302, worldY: -18, worldZ: 47026.76 };
 
   it('a bolt heading north at the door leaf contacts it just short of the door origin', () => {
     const c = sweep(door, v(302, 47024.17, -16.78), v(302, 47028.17, -16.78), 0.1)!;
@@ -440,7 +437,6 @@ describe('a missile against a creature\'s own Setup shapes', () => {
       const som = makeSOM(0.1);
       const bolt = som.createObject(missileData(0x80000901, BOLT_STATE, 32624.46, 36.8, 34770, v(0, 15, 0)))!;
       const d = place(som, { guid: 0x800009cc, itemType: ItemType.Creature, setupId: DRUDGE_SETUP, worldX: 32624.46, worldY: 35.77, worldZ: 34778.06, collisionRadius: 0.62, collisionHeight: 1.53 });
-      d.mesh!.scale.setScalar(scale);
       d.record!.objScale = scale;
       fly(som, 1);
       return d.worldZ - bolt.worldZ;

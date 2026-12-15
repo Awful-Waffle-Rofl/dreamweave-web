@@ -6,7 +6,7 @@
  * The entities are real AnimatedEntity objects over a stubbed MotionManager, so nothing here reads a dat.
  */
 import { afterEach, describe, expect, it } from 'vitest';
-import * as THREE from 'three';
+import { fakeSetup } from './_harness/somFixture.js';
 import { ObjectDescriptionFlag, PhysicsState } from '@ac/shared';
 import type { CreateObjectData } from '@ac/network';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
@@ -34,9 +34,7 @@ function rig(): ServerObjectManager {
   const w = new WaterMap();
   w.setLandblock(0xa9, 0xb4, new Array(256).fill(1));
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const som = new ServerObjectManager({ loadSetupModel: () => ({ ...SETUP, cylSpheres: [] }) } as any, {} as any, { add: () => {}, remove: () => {} } as any);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  (som as any).buildMesh = () => new THREE.Group();
+  const som = new ServerObjectManager({ loadSetupModel: () => ({ ...fakeSetup(1), ...SETUP, cylSpheres: [] }) } as any, {} as any);
   som.setPlayerGuid(ME);
   som.setTerrainCollision(t as never);
   som.localPlayerPosition = () => ({ x: 50, z: 50, y: GROUND, radius: ME_R, height: 1.8, bodySpheres: { radius: ME_R, heights: [0.475, 1.35] } });

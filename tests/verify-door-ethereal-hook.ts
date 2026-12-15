@@ -26,7 +26,7 @@ import { blocksLocalPlayer } from '../packages/renderer/src/world/CreatureCollis
 const CLOSED_DOOR = PhysicsState.HasPhysicsBSP | PhysicsState.ReportCollisions | PhysicsState.IgnoreCollisions; // 0x10018
 
 function doorManager() {
-  const { som } = makeSom({ meshes: 'build', scene: 'noop' });
+  const { som } = makeSom({ numParts: 1 });
   const door = som.createObject({
     guid: 0x7016f008, name: 'Door', setupId: 0x0200024f, physicsState: CLOSED_DOOR, objectDescFlags: 0,
     position: { landblock: 0x016f012f, x: 29.98, y: -65.15, z: -6, rw: 0, rx: 0, ry: 0, rz: -1 },

@@ -10,9 +10,10 @@
  * The materialized part is checked to stand exactly where the old build's part stood after the same animation.
  * Skipped without the dats (ACJS_DAT_DIR).
  */
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
 import * as THREE from 'three';
+import { fakeSetup } from './_harness/somFixture.js';
 import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
 import { DegradeLod } from '../packages/renderer/src/models/DegradeLod.js';
 import { MaterialFactory, surfaceMaterialState } from '../packages/renderer/src/models/MaterialFactory.js';
@@ -22,10 +23,12 @@ import { TextureManager } from '../packages/renderer/src/models/TextureManager.j
 import { PLACEMENT_RESTING } from '../packages/renderer/src/models/SetupModelGroup.js';
 import { elidedPartIndices } from '../packages/renderer/src/models/ElidedParts.js';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
+import { setElidePartsOverride } from '../packages/renderer/src/dreamweave/perf/perfSwitch.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { Animation } from '../packages/dat-parser/src/file-types/Animation.js';
-import { elidePart } from '../packages/renderer/src/models/ElidedParts.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
+
+afterEach(() => setElidePartsOverride(null));
 
 const HUMAN = 0x02000001;
 const PLACEHOLDER = 0x010001ec;
@@ -157,19 +160,18 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('never-drawn parts on the real da
     }
   });
 
-  it('a server object on the Setup DefaultAnimation loop: a dormant part\'s pose is the loop\'s current frame and keeps following it', () => {
+  it('a server object on the Setup DefaultAnimation loop: an ELIDED part (not live on the record) still has the loop\'s current frame written and keeps following it', () => {
     const FROST_BOLT_ANIM = 0x03000623;
     const anim = new Animation(new DatReader(portal.getFileData(FROST_BOLT_ANIM)!));
-    const setup = { defaultAnimation: FROST_BOLT_ANIM, defaultMotionTable: 0, lights: undefined };
-    const som = new ServerObjectManager({ loadSetupModel: () => setup } as never, {} as never, { add: () => {}, remove: () => {} } as never);
     const last = anim.numParts - 1;
-    (som as unknown as { buildMesh: () => THREE.Group }).buildMesh = () => {
-      const g = new THREE.Group();
-      for (let i = 0; i < last; i++) { const p = new THREE.Group(); p.name = `part_${i}`; g.add(p); }
-      elidePart(g, last, { gfxObjId: PLACEHOLDER });
-      return g;
-    };
+    // the Setup has every part of the loop's animation; the last one is the dormant (placeholder) part: it is a part slot like any other now (a server object has no node tree, C1b-3f-5)
+    const total = anim.numParts + 1; // the animation's parts plus one real part after them (the loop has no frame for it)
+    const setup = { ...fakeSetup(total), defaultAnimation: FROST_BOLT_ANIM, defaultMotionTable: 0, lights: undefined };
+    // the renderer's side of `?elideparts=`: it answers every part but the last (the placeholder), so the SOM files the last slot not-live while the animation still writes its frame
+    const live = Array.from({ length: total }, (_, i) => i).filter((i) => i !== last);
+    const som = new ServerObjectManager({ loadSetupModel: () => setup, livePartIndices: () => live } as never, {} as never);
     som.setPortalDb(portal);
+    setElidePartsOverride(true);
     const o = som.createObject({
       guid: 0x7401, name: 'Bolt', weenieClassId: 1, itemType: 0x80,
       position: { landblock: 0xA9B40017, x: 100, y: 120, z: 12, rw: 1, rx: 0, ry: 0, rz: 0 },
@@ -180,30 +182,39 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('never-drawn parts on the real da
       velocityX: 0, velocityY: 0, velocityZ: 0, soundTableId: 0, objScale: 1, translucency: 0, defaultScript: 0, defaultScriptIntensity: 1,
       iconOverlayId: 0, iconUnderlayId: 0, cooldownId: 0, cooldownDuration: 0, timestamps: [1, 1, 1, 1, 1, 1, 1, 1, 5],
     } as never)!;
+    expect(o.record!.partLive[last] ?? 0, 'the placeholder part is elided: not live on the record').toBe(0);
+    expect(o.record!.partLive[total - 1], 'a real part is live').toBe(1);
     som.updateAnimations(10 / 30);
     const frame = (n: number) => anim.partFrames[n].frames[last];
-    // a dormant part has no node: its pose is the loop's frame for that part index, which is what the object's record is written from
+    // an elided part's pose is the loop's frame for that part index, and the record's slot for it holds that frame (the writer fills every Setup part, live or not; AC (x, y, z) is the record's (x, z, y))
     const dormant = () => som.partFramesOf(o.guid)![last];
+    const rec = o.record!;
+    rec.wantPartFrames = 1; // a consumer (an emitter on a part) asks the host for this object's frames
+    som.updateAnimations(0);
+    expect(rec.partFrameSet[last], 'the elided slot has a frame in the record').toBe(1);
+    expect(rec.partPos[last * 3]).toBeCloseTo(frame(10).origin.x, 5);
+    expect(rec.partPos[last * 3 + 2]).toBeCloseTo(frame(10).origin.y, 5);
     expect(dormant().origin.x).toBeCloseTo(frame(10).origin.x, 5);
     expect(dormant().origin.z).toBeCloseTo(frame(10).origin.z, 5);
     som.updateAnimations(5 / 30);
+    expect(rec.partPos[last * 3]).toBeCloseTo(frame(15).origin.x, 5);
+    expect(rec.partPos[last * 3 + 2]).toBeCloseTo(frame(15).origin.y, 5);
     expect(dormant().origin.x).toBeCloseTo(frame(15).origin.x, 5);
     expect(dormant().origin.z).toBeCloseTo(frame(15).origin.z, 5);
   });
 
-  it('a failed motion-table start does not leave a dead sequence in place of the DefaultAnimation loop\'s frames', () => {
+  it('a failed motion-table start does not leave a dead sequence in place of the DefaultAnimation loop\'s frames (the elided part\'s included)', () => {
     const FROST_BOLT_ANIM = 0x03000623;
     const anim = new Animation(new DatReader(portal.getFileData(FROST_BOLT_ANIM)!));
-    const setup = { defaultAnimation: FROST_BOLT_ANIM, defaultMotionTable: 0, lights: undefined };
-    const som = new ServerObjectManager({ loadSetupModel: () => setup } as never, {} as never, { add: () => {}, remove: () => {} } as never);
     const last = anim.numParts - 1;
-    (som as unknown as { buildMesh: () => THREE.Group }).buildMesh = () => {
-      const g = new THREE.Group();
-      for (let i = 0; i < last; i++) { const p = new THREE.Group(); p.name = `part_${i}`; g.add(p); }
-      elidePart(g, last, { gfxObjId: PLACEHOLDER });
-      return g;
-    };
+    // the Setup has every part of the loop's animation; the last one is the dormant (placeholder) part: it is a part slot like any other now (a server object has no node tree, C1b-3f-5)
+    const total = anim.numParts + 1; // the animation's parts plus one real part after them (the loop has no frame for it)
+    const setup = { ...fakeSetup(total), defaultAnimation: FROST_BOLT_ANIM, defaultMotionTable: 0, lights: undefined };
+    // the renderer's side of `?elideparts=`: it answers every part but the last (the placeholder), so the SOM files the last slot not-live while the animation still writes its frame
+    const live = Array.from({ length: total }, (_, i) => i).filter((i) => i !== last);
+    const som = new ServerObjectManager({ loadSetupModel: () => setup, livePartIndices: () => live } as never, {} as never);
     som.setPortalDb(portal);
+    setElidePartsOverride(true);
     const o = som.createObject({
       guid: 0x7402, name: 'Bolt', weenieClassId: 1, itemType: 0x80,
       position: { landblock: 0xA9B40017, x: 100, y: 120, z: 12, rw: 1, rx: 0, ry: 0, rz: 0 },
@@ -218,13 +229,23 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('never-drawn parts on the real da
     (o as { motionTableId: number }).motionTableId = 0x09ffffff;
     (som as unknown as { tryInitAnimation: (x: unknown) => void }).tryInitAnimation(o);
     expect(som.getAnimated(0x7402)).toBeUndefined();
+    expect(o.record!.partLive[last] ?? 0, 'the placeholder part is elided: not live on the record').toBe(0);
+    expect(o.record!.partLive[total - 1], 'a real part is live').toBe(1);
     som.updateAnimations(10 / 30);
     const frame = (n: number) => anim.partFrames[n].frames[last];
-    // a dormant part has no node: its pose is the loop's frame for that part index, which is what the object's record is written from
+    // an elided part's pose is the loop's frame for that part index, and the record's slot for it holds that frame (the writer fills every Setup part, live or not; AC (x, y, z) is the record's (x, z, y))
     const dormant = () => som.partFramesOf(o.guid)![last];
+    const rec = o.record!;
+    rec.wantPartFrames = 1; // a consumer (an emitter on a part) asks the host for this object's frames
+    som.updateAnimations(0);
+    expect(rec.partFrameSet[last], 'the elided slot has a frame in the record').toBe(1);
+    expect(rec.partPos[last * 3]).toBeCloseTo(frame(10).origin.x, 5);
+    expect(rec.partPos[last * 3 + 2]).toBeCloseTo(frame(10).origin.y, 5);
     expect(dormant().origin.x).toBeCloseTo(frame(10).origin.x, 5);
     expect(dormant().origin.z).toBeCloseTo(frame(10).origin.z, 5);
     som.updateAnimations(5 / 30);
+    expect(rec.partPos[last * 3]).toBeCloseTo(frame(15).origin.x, 5);
+    expect(rec.partPos[last * 3 + 2]).toBeCloseTo(frame(15).origin.y, 5);
     expect(dormant().origin.x).toBeCloseTo(frame(15).origin.x, 5);
     expect(dormant().origin.z).toBeCloseTo(frame(15).origin.z, 5);
   });

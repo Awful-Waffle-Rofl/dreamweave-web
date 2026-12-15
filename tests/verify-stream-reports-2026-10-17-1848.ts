@@ -296,7 +296,7 @@ describe('dungeon statics that are only a CylSphere (item 2)', () => {
       const setup = (id: number) => new SetupModel(new DatReader(portal.getFileData(id)!));
       const tusker = setup(0x02000964), human = setup(0x02000001);
       tus = tusker;
-      som = new ServerObjectManager({ loadSetupModel: (id: number) => (id === 0x02000964 ? tusker : null) } as never, {} as never, new THREE.Scene());
+      som = new ServerObjectManager({ loadSetupModel: (id: number) => (id === 0x02000964 ? tusker : null) } as never, {} as never);
       som.missileEnvironmentSweep = (from, to, r) => {
         const h = dc.sweepSphere({ x: from.x, y: from.z, z: from.y }, { x: to.x, y: to.z, z: to.y }, r);
         return h ? { t: h.t, normal: { x: h.normal.x, y: h.normal.z, z: h.normal.y } } : null;

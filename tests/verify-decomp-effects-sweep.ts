@@ -12,6 +12,7 @@ import { SpellEffects } from '../packages/renderer/src/effects/SpellEffects.js';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { setServerTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.js';
 import { recordFromRoot } from './_harness/objectRecordFixture.js';
+import { fakeSetup } from './_harness/somFixture.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
@@ -196,7 +197,6 @@ describe('E4 DECOMP.transparent-tween-clobbers — a fade is the part\'s record 
   });
 });
 
-
 describe('E6 DECOMP.blocking-emitter-restarts — CreateBlockingParticle does nothing while its emitter lives', () => {
   const hook = (type: number) => ({
     hookType: type, direction: 0, emitterInfoId: 0x32000001, partIndex: 0xFFFFFFFF,
@@ -365,10 +365,9 @@ describe('E1 DECOMP.anim-hooks-filtered — the part hooks target the object\'s 
 
 describe('ServerObjectManager.objectForRecord — the object behind a hook anchor', () => {
   it('resolves an object record, the local player\'s own record and a wielded item\'s held copy record (its own, never the holder\'s)', () => {
-    const scene = new THREE.Scene();
-    const smr = { createSetupMeshWithOverrides: () => new THREE.Group(), loadSetupModel: () => null };
+    const smr = { loadSetupModel: () => fakeSetup(1) };
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const som = new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any, scene);
+    const som = new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any);
     const data = (guid: number) => ({
       guid, name: 'x', weenieClassId: 1, itemType: 0, position: null, setupId: 0x02000001,
       motionTableId: 0, iconId: 0, physicsState: 0, objectDescFlags: 0, radarColor: 0, radarBehavior: 0,

@@ -28,8 +28,8 @@ export interface HeldCopyShape {
   /** The item's own PhysicsDesc Translucency, 0..1 (the object's `translucencyOriginal`). */
   floor: number;
   /**
-   * The owner is Cloaked (the local player's PhysicsState bit; never a held copy): CPhysicsPart::SetTranslucency @ 0050e670 reads it and writes nothing to a part, so a part write
-   * is skipped (the object's own value is still recorded). Absent = false.
+   * The owner is Cloaked (PhysicsState 0x100000, the local player's or a server object's, read from its `physicsState`; never a held copy): CPhysicsPart::SetTranslucency @ 0050e670
+   * leaves its parts as they are (`physobj == NULL || (physobj->state & 0x100000) == 0`), so a part write is skipped and the object's own value is still recorded. Absent = false.
    */
   cloaked?: boolean;
 }
@@ -95,4 +95,14 @@ export function setCopyPartMaterial(copy: ObjectRecord, kind: 'luminous' | 'diff
     for (let i = 0; i < copy.partCount; i++) if (copy.partLive[i] !== 0) arr[i] = v;
   }
   copy.touchParts();
+}
+
+/**
+ * The server's Translucency on a SERVER object's record (set_description @ :267600): it becomes the object's `translucencyOriginal` (the floor every later fade clamps to) and its
+ * translucency, handed to every part. `cloaked`: the object's PhysicsState has Cloaked, so its parts keep what they show (the value is still remembered).
+ */
+export function setRecordServerTranslucency(rec: ObjectRecord, value: number, cloaked: boolean): void {
+  const t = clamp01(value);
+  rec.translucencyOriginal = t;
+  setCopyObjectTranslucency(rec, t, { partCount: rec.partCount, floor: t, cloaked });
 }

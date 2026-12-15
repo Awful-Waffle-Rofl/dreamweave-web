@@ -63,7 +63,7 @@ for (const { era, portal, linkMs } of ERAS) {
     async function rig(viaState: boolean) {
       const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const som = new ServerObjectManager({} as any, {} as any, { add: () => {}, remove: () => {} } as any);
+      const som = new ServerObjectManager({} as any, {} as any);
       const mm = new MotionManager(db);
       expect(mm.loadMotionTable(0x09000001)).toBeTruthy();
       expect(mm.setStanceFromId(CROSSBOW)).toBe(true);

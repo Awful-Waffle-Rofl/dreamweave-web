@@ -70,7 +70,7 @@ function movementBuffer(opts: {
 async function makeSOM() {
   const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const som = new ServerObjectManager({} as any, {} as any, { add: () => {}, remove: () => {} } as any);
+  const som = new ServerObjectManager({} as any, {} as any);
   const forward: Array<{ key: number; speed: number }> = [];
   const mm = {
     queueAction: () => {},

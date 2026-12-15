@@ -109,7 +109,7 @@ function data(guid: number): CreateObjectData {
 
 /** The observer: the real ServerObjectManager with the mover as a remote whose motion manager has the human table. */
 function observerRig(table: MotionTable) {
-  const { som } = makeSom({ smr: { loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] }) }, meshes: 'build', scene: 'noop' });
+  const { som } = makeSom({ smr: { loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] }) }, numParts: 1 });
   som.setPlayerGuid(ME);
   som.setTerrainCollision({ getHeightAt: () => 10 } as never);
   som.localPlayerPosition = () => ({ x: 0xa9 * 192 + 100, z: 0xb4 * 192 + 110, y: 10, radius: 0.45, height: 1.8 });

@@ -1,0 +1,449 @@
+{
+ "generatedAt": "25b2693603c7dc377b3ef97b45aa54b702e90b93",
+ "steps": [
+  {
+   "step": "created",
+   "drawn": true,
+   "hidden": false,
+   "live": null,
+   "light": null,
+   "parts": [
+    {
+     "live": 1,
+     "q": 0,
+     "undrawn": 0,
+     "lum": null,
+     "dif": null
+    },
+    {
+     "live": 1,
+     "q": 0,
+     "undrawn": 0,
+     "lum": null,
+     "dif": null
+    },
+    {
+     "live": 1,
+     "q": 0,
+     "undrawn": 0,
+     "lum": null,
+     "dif": null
+    },
+    {
+     "live": 1,
+     "q": 0,
+     "undrawn": 0,
+     "lum": null,
+     "dif": null
+    }
+   ]
+  },
+  {
+   "step": "server 0.4",
+   "drawn": true,
+   "hidden": false,
+   "live": 400000,
+   "light": null,
+   "parts": [
+    {
+     "live": 1,
+     "q": 400000,
+     "undrawn": 0,
+     "lum": null,
+     "dif": null
+    },
+    {
+     "live": 1,
+     "q": 400000,
+     "undrawn": 0,
+     "lum": null,
+     "dif": null
+    },
+    {
+     "live": 1,
+     "q": 400000,
+     "undrawn": 0,
+     "lum": null,
+     "dif": null
+    },
+    {
+     "live": 1,
+     "q": 400000,
+     "undrawn": 0,
+     "lum": null,
+     "dif": null
+    }
+   ]
+  },
+  {
+   "step": "fade 0.7",
+   "drawn": true,
+   "hidden": false,
+   "live": 700000,
+   "light": null,
+   "parts": [
+    {
+     "live": 1,
+     "q": 700000,
+     "undrawn": 0,
+     "lum": null,
+     "dif": null
+    },
+    {
+     "live": 1,
+     "q": 700000,
+     "undrawn": 0,
+     "lum": null,
+     "dif": null
+    },
+    {
+     "live": 1,
+     "q": 700000,
+     "undrawn": 0,
+     "lum": null,
+     "dif": null
+    },
+    {
+     "live": 1,
+     "q": 700000,
+     "undrawn": 0,
+     "lum": null,
+     "dif": null
+    }
+   ]
+  },
+  {
+   "step": "part writes in flight",
+   "drawn": true,
+   "hidden": false,
+   "live": 700000,
+   "light": null,
+   "parts": [
+    {
+     "live": 1,
+     "q": 700000,
+     "undrawn": 0,
+     "lum": null,
+     "dif": null
+    },
+    {
+     "live": 1,
+     "q": 700000,
+     "undrawn": 0,
+     "lum": null,
+     "dif": null
+    },
+    {
+     "live": 1,
+     "q": 600000,
+     "undrawn": 0,
+     "lum": null,
+     "dif": null
+    },
+    {
+     "live": 1,
+     "q": 700000,
+     "undrawn": 0,
+     "lum": 0.9,
+     "dif": null
+    }
+   ]
+  },
+  {
+   "step": "rebuild with the fade at 0.7 over server 0.4",
+   "drawn": true,
+   "hidden": false,
+   "live": 700000,
+   "light": null,
+   "parts": [
+    {
+     "live": 1,
+     "q": 700000,
+     "undrawn": 0,
+     "lum": null,
+     "dif": null
+    },
+    {
+     "live": 1,
+     "q": 700000,
+     "undrawn": 0,
+     "lum": null,
+     "dif": null
+    },
+    {
+     "live": 1,
+     "q": 700000,
+     "undrawn": 0,
+     "lum": null,
+     "dif": null
+    },
+    {
+     "live": 1,
+     "q": 700000,
+     "undrawn": 0,
+     "lum": 0.9,
+     "dif": null
+    }
+   ]
+  },
+  {
+   "step": "fade 0.1 clamps to the floor",
+   "drawn": true,
+   "hidden": false,
+   "live": 400000,
+   "light": null,
+   "parts": [
+    {
+     "live": 1,
+     "q": 400000,
+     "undrawn": 0,
+     "lum": null,
+     "dif": null
+    },
+    {
+     "live": 1,
+     "q": 400000,
+     "undrawn": 0,
+     "lum": null,
+     "dif": null
+    },
+    {
+     "live": 1,
+     "q": 400000,
+     "undrawn": 0,
+     "lum": null,
+     "dif": null
+    },
+    {
+     "live": 1,
+     "q": 400000,
+     "undrawn": 0,
+     "lum": 0.9,
+     "dif": null
+    }
+   ]
+  },
+  {
+   "step": "rebuild with the live value on the floor",
+   "drawn": true,
+   "hidden": false,
+   "live": 400000,
+   "light": null,
+   "parts": [
+    {
+     "live": 1,
+     "q": 400000,
+     "undrawn": 0,
+     "lum": null,
+     "dif": null
+    },
+    {
+     "live": 1,
+     "q": 400000,
+     "undrawn": 0,
+     "lum": null,
+     "dif": null
+    },
+    {
+     "live": 1,
+     "q": 400000,
+     "undrawn": 0,
+     "lum": null,
+     "dif": null
+    },
+    {
+     "live": 1,
+     "q": 400000,
+     "undrawn": 0,
+     "lum": 0.9,
+     "dif": null
+    }
+   ]
+  },
+  {
+   "step": "server 0",
+   "drawn": true,
+   "hidden": false,
+   "live": 0,
+   "light": null,
+   "parts": [
+    {
+     "live": 1,
+     "q": 0,
+     "undrawn": 0,
+     "lum": null,
+     "dif": null
+    },
+    {
+     "live": 1,
+     "q": 0,
+     "undrawn": 0,
+     "lum": null,
+     "dif": null
+    },
+    {
+     "live": 1,
+     "q": 0,
+     "undrawn": 0,
+     "lum": null,
+     "dif": null
+    },
+    {
+     "live": 1,
+     "q": 0,
+     "undrawn": 0,
+     "lum": 0.9,
+     "dif": null
+    }
+   ]
+  },
+  {
+   "step": "fade 0.5, part 1 hidden",
+   "drawn": true,
+   "hidden": false,
+   "live": 500000,
+   "light": null,
+   "parts": [
+    {
+     "live": 1,
+     "q": 500000,
+     "undrawn": 0,
+     "lum": null,
+     "dif": null
+    },
+    {
+     "live": 1,
+     "q": 500000,
+     "undrawn": 1,
+     "lum": null,
+     "dif": null
+    },
+    {
+     "live": 1,
+     "q": 500000,
+     "undrawn": 0,
+     "lum": null,
+     "dif": null
+    },
+    {
+     "live": 1,
+     "q": 500000,
+     "undrawn": 0,
+     "lum": 0.9,
+     "dif": null
+    }
+   ]
+  },
+  {
+   "step": "rebuild with the fade at 0.5 over server 0",
+   "drawn": true,
+   "hidden": false,
+   "live": 500000,
+   "light": null,
+   "parts": [
+    {
+     "live": 1,
+     "q": 500000,
+     "undrawn": 0,
+     "lum": null,
+     "dif": null
+    },
+    {
+     "live": 1,
+     "q": 500000,
+     "undrawn": 0,
+     "lum": null,
+     "dif": null
+    },
+    {
+     "live": 1,
+     "q": 500000,
+     "undrawn": 0,
+     "lum": null,
+     "dif": null
+    },
+    {
+     "live": 1,
+     "q": 500000,
+     "undrawn": 0,
+     "lum": 0.9,
+     "dif": null
+    }
+   ]
+  },
+  {
+   "step": "fade 0, part 2 0.6",
+   "drawn": true,
+   "hidden": false,
+   "live": 0,
+   "light": null,
+   "parts": [
+    {
+     "live": 1,
+     "q": 0,
+     "undrawn": 0,
+     "lum": null,
+     "dif": null
+    },
+    {
+     "live": 1,
+     "q": 0,
+     "undrawn": 0,
+     "lum": null,
+     "dif": null
+    },
+    {
+     "live": 1,
+     "q": 600000,
+     "undrawn": 0,
+     "lum": null,
+     "dif": null
+    },
+    {
+     "live": 1,
+     "q": 0,
+     "undrawn": 0,
+     "lum": 0.9,
+     "dif": null
+    }
+   ]
+  },
+  {
+   "step": "rebuild with the live value 0",
+   "drawn": true,
+   "hidden": false,
+   "live": null,
+   "light": null,
+   "parts": [
+    {
+     "live": 1,
+     "q": 0,
+     "undrawn": 0,
+     "lum": null,
+     "dif": null
+    },
+    {
+     "live": 1,
+     "q": 0,
+     "undrawn": 0,
+     "lum": null,
+     "dif": null
+    },
+    {
+     "live": 1,
+     "q": 600000,
+     "undrawn": 0,
+     "lum": null,
+     "dif": null
+    },
+    {
+     "live": 1,
+     "q": 0,
+     "undrawn": 0,
+     "lum": 0.9,
+     "dif": null
+    }
+   ]
+  }
+ ]
+}

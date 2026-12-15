@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
-  ABLATIONS, ABLATION_NAMES, CONTROL_FRAMES, ablationAddsWork, ablationBaseParams, ablationByName, diffFingerprints, fingerprintTask, judgeControl, restoreCheck,
+  ABLATIONS, ABLATION_NAMES, OBJECT_ROOTS_JS, CONTROL_FRAMES, ablationAddsWork, ablationBaseParams, ablationByName, diffFingerprints, fingerprintTask, judgeControl, restoreCheck,
   type Ablation, type SceneFingerprint,
 } from '../tools/lib/ablations.ts';
 import {
@@ -103,6 +103,16 @@ describe('apply then revert', () => {
     expect(Object.prototype.hasOwnProperty.call(w.som, 'updateAnimations')).toBe(true);
     await w.page.evaluate(ablationByName('objects.anim').revert);
     expect(Object.prototype.hasOwnProperty.call(w.som, 'updateAnimations')).toBe(false);
+  });
+  it('C1b-3f-5: a server object that draws from its ObjectRecord (no mesh node) makes the object rows throw instead of hiding nothing', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const roots = `(${OBJECT_ROOTS_JS})().length`;
+    // control: a partless record-only object is not an error (nothing to hide, nothing hidden by mistake)
+    (w.som.getAllObjects() as Map<number, unknown>).set(0x7fff0001, { guid: 0x7fff0001, record: { geometry: false } });
+    expect(await w.page.evaluate(roots)).toBe(FULL_WORLD.objects);
+    (w.som.getAllObjects() as Map<number, unknown>).set(0x7fff0002, { guid: 0x7fff0002, record: { geometry: true } });
+    await expect(w.page.evaluate(roots)).rejects.toThrow(/ObjectRecord.*has not been ported/);
+    await expect(w.page.evaluate(ablationByName('objects.hidden').apply)).rejects.toThrow(/server object 7fff0002 draws from its ObjectRecord/);
   });
   it('interiors.hidden hides the cell groups only while renderer.render runs, and the game keeps its own visible flags', async () => {
     const w = createFakeWorld(FULL_WORLD);

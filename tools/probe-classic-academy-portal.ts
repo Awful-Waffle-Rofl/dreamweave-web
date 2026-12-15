@@ -57,11 +57,11 @@ for (const [n, off] of [['a', 0], ['b', 0.5], ['c', -0.5]] as const) {
 }
 console.log(JSON.stringify(await ev(`(() => { const p = window.__ac.selfPos; return [p.x, p.y, p.z]; })()`)));
 const pst = await ev(`(async () => { const anchors = await import('/src/effects/ScriptAnchors.ts'); const ac = window.__ac; const psp = ac.physicsScriptPlayer; const som = ac.serverObjectManager; let o; som.getAllObjects().forEach(x => { if (/Training Academy Portal/.test(x.name)) o = x; });
-  if (!o) return 'no portal'; const rec = anchors.scriptAnchorIfAny(o.mesh); const sys = psp.objectSystems.get(rec); const st = psp.states.get(rec);
-  return { systems: sys ? [...sys].map(s => ({ done: s.isDone, disp: s.isDisposed, n: s.sim && s.sim.particles.length, id: s.sim && s.sim.info.id.toString(16) })) : null, suspended: psp.isAnchorSuspended(rec), hidden: psp.hiddenAnchors && psp.hiddenAnchors.has(rec), queued: st ? st.scripts.map(x => x.script.id && x.script.id.toString(16)) : null, clock: st && st.clock, parent: !!o.mesh.parent }; })()`);
+  if (!o) return 'no portal'; const rec = o.record; const sys = psp.objectSystems.get(rec); const st = psp.states.get(rec);
+  return { systems: sys ? [...sys].map(s => ({ done: s.isDone, disp: s.isDisposed, n: s.sim && s.sim.particles.length, id: s.sim && s.sim.info.id.toString(16) })) : null, suspended: psp.isAnchorSuspended(rec), hidden: psp.hiddenAnchors && psp.hiddenAnchors.has(rec), queued: st ? st.scripts.map(x => x.script.id && x.script.id.toString(16)) : null, clock: st && st.clock, parent: !!(o.record && o.record.geometry) }; })()`);
 console.log('PORTALSTATE', JSON.stringify(pst));
-const door = await ev(`(() => { const som = window.__ac.serverObjectManager; const r = []; som.getAllObjects().forEach((o, g) => { if (!/Door/.test(o.name)) return; const m = o.mesh; let vis = true; let p = m; while (p) { if (!p.visible) vis = false; p = p.parent; }
-  r.push({ g: g.toString(16), name: o.name, wcid: o.weenieClassId, setup: o.setupId.toString(16), ps: (o.physicsState||0).toString(16), mvis: m && m.visible, vis, pos: m && [m.position.x.toFixed(1), m.position.y.toFixed(1), m.position.z.toFixed(1)], cell: (o.cellId||0).toString(16), objCell: (o.objCellId||0).toString(16), ud: m && JSON.stringify(m.userData).slice(0,300), motion: o.motionState && JSON.stringify(o.motionState).slice(0,200) }); }); return r; })()`);
+const door = await ev(`(() => { const som = window.__ac.serverObjectManager; const r = []; som.getAllObjects().forEach((o, g) => { if (!/Door/.test(o.name)) return; const m = o.record; const vis = !!(m && m.drawn);
+  r.push({ g: g.toString(16), name: o.name, wcid: o.weenieClassId, setup: o.setupId.toString(16), ps: (o.physicsState||0).toString(16), mvis: m && m.drawn, vis, pos: m && [m.pos[0].toFixed(1), m.pos[1].toFixed(1), m.pos[2].toFixed(1)], cell: (o.cellId||0).toString(16), objCell: (o.objCellId||0).toString(16), ud: null, motion: o.motionState && JSON.stringify(o.motionState).slice(0,200) }); }); return r; })()`);
 console.log(JSON.stringify(door, null, 1));
 if (process.env.HIDES) {
   await ev(`window.__ac.cameraController.cameraYawOffset = 0`);
@@ -111,8 +111,8 @@ if (process.env.CHECK_ANIM) {
   const snap = () => ev<Record<string, { name: string; animated: boolean; defaultAnim: boolean; q: number[] }>>(`(() => {
     const som = window.__ac.serverObjectManager; const out = {};
     som.getAllObjects().forEach((o, g) => {
-      if (!(o.itemType & 0x10) || !o.mesh || g === window.__ac.charGuid) return;
-      const p = o.mesh.children.find(c => /^part_/.test(c.name));
+      if (!(o.itemType & 0x10) || !(o.record && o.record.geometry) || g === window.__ac.charGuid) return;
+      const p = null; // a server object has no part node (C1b-3f-5)
       out[g.toString(16)] = { name: o.name, animated: som.animatedObjects.has(g), defaultAnim: som.defaultAnims.has(g), q: p ? p.quaternion.toArray().map(v => +v.toFixed(4)) : [] };
     });
     return out; })()`);

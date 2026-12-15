@@ -152,6 +152,9 @@ export const CENSUS_CAPTURE_SRC = String.raw`async function censusCapture(render
   const origRender = renderer.render;
   // The server objects the scene holds (top-level server_ and player_ roots, found by a walk that does not descend into them), with their visibility AS THREE WILL SEE IT:
   // taken when the world's render() starts (the doorway cull and the game's own rules have set visible by then, and some of them put it back after the render).
+  // C1b-3f-5: a server object has no scene node, so the walk below for server_ roots would find none and the census would read clean: refuse while any object has parts on its record.
+  { const som0 = typeof window !== 'undefined' && window.__ac && window.__ac.serverObjectManager;
+    if (som0 && som0.getAllObjects) for (const o0 of som0.getAllObjects().values()) if (o0 && o0.record && o0.record.geometry === true) throw new Error('visibility-census: server objects have no scene node (C1b-3f-5), so the scene walk would see no server_ roots; this tool has not been ported to the record'); }
   let serverRoots = [];
   /** The root's origin in the camera's normalised device coordinates [x, y, w]: w is the view depth (negative or zero: behind the camera). null when the camera has no matrices. */
   const clipOf = (camera, pos) => {

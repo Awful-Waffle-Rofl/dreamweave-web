@@ -134,7 +134,7 @@ function fakeAnimated() {
 }
 
 function rig(stickySwings = true) {
-  const { som } = makeSom({ smr: { loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] }) }, meshes: 'build', scene: 'noop' });
+  const { som } = makeSom({ smr: { loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] }) }, numParts: 1 });
   som.setPlayerGuid(ME);
   som.stickySwings = stickySwings; // main.ts: isDreamWeave()
   som.setTerrainCollision({ getHeightAt: () => 10 } as never);
@@ -206,7 +206,7 @@ describe('a remote creature sticks to the target of its own swing', () => {
     som.registerAnimatedEntity(DRUDGE, fakeAnimated().entity as any);
     som.handleMovementEvent({ guid: DRUDGE, movementData: swingMovement({ sticky: ME }) } as never);
     expect(obj.physics!.sticky.targetId).toBe(0);
-    expect(makeSom({ scene: 'noop' }).som.stickySwings).toBe(false);
+    expect(makeSom({ }).som.stickySwings).toBe(false);
   });
 
   it('a swing without the sticky flag does not stick', () => {

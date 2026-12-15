@@ -217,8 +217,7 @@ describe('BUG.loom-invisible-floor - a plate created by the real ServerObjectMan
   function rig() {
     const { som } = makeSom({
       setup: { defaultAnimation: 0, defaultMotionTable: 0, cylSpheres: [], spheres: [], radius: 3, height: 6 },
-      meshes: 'create', numParts: 1, appearance: 'palette',
-    });
+      numParts: 1, appearance: 'palette' });
     som.setPlayerGuid(0x50000001);
     const obj = som.createObject(objectData({
       guid: 0x7526af90, name: 'Floor', weenieClassId: 1000060, itemType: 0x80,

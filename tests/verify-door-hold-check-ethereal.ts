@@ -26,7 +26,6 @@ import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { ac1999PortalOverlay } from '../packages/dat-parser/src/era1999/Ac1999Overlay.js';
 import { SetupModel } from '../packages/dat-parser/src/file-types/SetupModel.js';
 import { GfxObj } from '../packages/dat-parser/src/file-types/GfxObj.js';
-import { PHYSICS_STATE_KEY } from '../packages/renderer/src/models/ObjectTranslucency.js';
 import { resolveObjectPhysics, type ObjectPhysicsModel } from '../packages/renderer/src/world/ObjectCollision.js';
 import { DAT_PATHS } from './_harness/dat.js';
 import {
@@ -58,9 +57,9 @@ describe('synthetic door: set_ethereal(0) holds a door that closes on our charac
     expect(r.som.getAnimated(r.guid)!.motionManager.animationPlayer.currentFrameIndex).toBe(0);
     expect(isEthereal(r)).toBe(true);
     expect(door(r).checkEthereal).toBe(true);
-    // The physics object and the mesh carry the held state too.
+    // The physics object and the object's own state carry the held state too.
     expect(door(r).physics!.state & PhysicsState.Ethereal).toBeTruthy();
-    expect(door(r).mesh!.userData[PHYSICS_STATE_KEY] & PhysicsState.Ethereal).toBeTruthy();
+    expect(door(r).physicsState & PhysicsState.Ethereal).toBeTruthy(); // acgl2's feed reads the object's state (the mesh userData mirror is gone, C1b-3f-5)
     // Out through the closed slab's plane: nothing in the way.
     expect(walk(r, { x: 0, y: 1 }, { x: 1, y: 0 }, 3).x).toBeGreaterThan(2.9);
   });
@@ -76,7 +75,7 @@ describe('synthetic door: set_ethereal(0) holds a door that closes on our charac
     expect(isEthereal(r)).toBe(false);
     expect(door(r).checkEthereal).toBe(false);
     expect(door(r).physics!.state & PhysicsState.Ethereal).toBe(0);
-    expect(door(r).mesh!.userData[PHYSICS_STATE_KEY]).toBe(DOOR_STATE);
+    expect(door(r).physicsState).toBe(DOOR_STATE);
     const end = walk(r, { x: -3, y: 1 }, { x: 1, y: 0 }, 6);
     expect(end.x).toBeLessThan(-0.5);
   });
@@ -119,7 +118,7 @@ describe('synthetic door: set_ethereal(0) holds a door that closes on our charac
     expect(isEthereal(r)).toBe(true);
     r.som.setPhysicsState(r.guid, DOOR_STATE);
     expect(door(r).physicsState).toBe(DOOR_STATE);
-    expect(door(r).mesh!.userData[PHYSICS_STATE_KEY]).toBe(DOOR_STATE);
+    expect(door(r).physicsState).toBe(DOOR_STATE);
   });
 
   it('the Ethereal(1) hook on reopening clears a pending CHECK_ETHEREAL', () => {

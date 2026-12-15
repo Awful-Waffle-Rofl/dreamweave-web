@@ -73,7 +73,7 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs the retail selection test on recorded 
     a = new Acgl2({ gl: fake.gl, dynamicParts: RECOMMENDED_DYNAMIC_PARTS });
     expect(a.finishPrograms()).toBeNull();
     a.attachDats({ cell: cellDb, portal: portalDb as never, region });
-    som = new ServerObjectManager(world.setupModelRenderer, world.appearanceManager, world.sceneManager.scene);
+    som = new ServerObjectManager(world.setupModelRenderer, world.appearanceManager);
     som.setPortalDb(portalDb);
     const blocks = new Set<number>();
     for (const d of recordedCreateObjects()) {
@@ -83,15 +83,13 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs the retail selection test on recorded 
       if (o?.record) o.record.cellId = 0;
     }
     for (const b of blocks) a.world!.addBlock(b);
-    world.sceneManager.scene.updateMatrixWorld(true);
     feed = new Acgl2ObjectFeed({
       objects: () => som.getAllObjects(),
       frames: (guid) => som.partFramesOf(guid),
       appearanceOf: (obj) => som.appearanceOf(obj),
     });
     feed.attach(a.serverObjects as never, a.appearance as never);
-    const wp = new THREE.Vector3();
-    objects = [...som.getAllObjects().values()].filter((o) => o.mesh && o.mesh.visible && !o.wielderId).map((o) => { o.mesh!.getWorldPosition(wp); return { guid: o.guid, x: wp.x, y: wp.y, z: wp.z }; });
+    objects = [...som.getAllObjects().values()].filter((o) => o.record?.geometry && o.record.drawn && !o.wielderId).map((o) => ({ guid: o.guid, x: o.record!.pos[0], y: o.record!.pos[1], z: o.record!.pos[2] }));
   });
 
   // ---- The retail oracle: an independent port of retail's selection test over each drawn row's PARSED GfxObj polygons (AC Z-up, list order). ----

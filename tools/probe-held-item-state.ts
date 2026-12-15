@@ -28,18 +28,17 @@ const CRYSTAL_CAUL = 8022;
 const heldOn = (page: Page, holderGuid: number) => page.evaluate(`(async () => {
   const anchors = await import('/src/effects/ScriptAnchors.ts'); // the script player is keyed by records (C1b-3b); a held copy's record is its own
   const ac = window.__ac; const som = ac.serverObjectManager; const psp = ac.physicsScriptPlayer;
-  const h = som.getObject(${holderGuid}); if (!h || !h.mesh) return null;
-  h.mesh.updateMatrixWorld(true);
+  const h = som.getObject(${holderGuid}); if (!h || !(h.record && h.record.geometry)) return null;
   const out = [];
   for (const rec of h.record.held) { // C1b-3d-3: a held item is a copy RECORD on its holder (no node): its scale is the record's, its fade is the item's own translucency
     const item = som.getObject(rec.heldGuid);
     const systems = [...(psp.objectSystems.get(rec) || []), ...((psp.emittersById.get(rec) || new Map()).values())];
-    const irec = item && item.mesh ? anchors.scriptAnchorIfAny(item.mesh) : undefined;
+    const irec = item && item.record && item.record.geometry ? item.record : undefined;
     const ownSystems = irec ? [...(psp.objectSystems.get(irec) || []), ...((psp.emittersById.get(irec) || new Map()).values())] : [];
     const minOpacity = 1 - (item && item.translucency ? item.translucency : 0);
     out.push({
       item: rec.heldGuid, name: item ? item.name : null, wcid: item ? item.weenieClassId : null,
-      worldScale: +rec.objScale.toFixed(3), itemScale: item && item.physics ? item.physics.scale : 1, holderScale: +h.mesh.scale.x.toFixed(3),
+      worldScale: +rec.objScale.toFixed(3), itemScale: item && item.physics ? item.physics.scale : 1, holderScale: +h.record.objScale.toFixed(3),
       emitters: systems.length, emittersVisible: systems.filter((s) => s.handle.visible).length,
       ownMeshEmittersVisible: ownSystems.filter((s) => s.handle.visible).length, minOpacity: +minOpacity.toFixed(3),
     });

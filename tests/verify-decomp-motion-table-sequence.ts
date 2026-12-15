@@ -247,7 +247,7 @@ describe('DECOMP.emote-cycles-freeze — every cycle loops; holds are framerate-
 describe('DECOMP.style-change-speed — a style change plays at 1.0 and is not cut by the run that follows', () => {
   it('a remote player drawing while running (HandCombat + RunForward @ 2.5): the draw at 1.0, then the run link and cycle at 2.5', async () => {
     const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
-    const som = new ServerObjectManager({} as never, {} as never, { add: () => {}, remove: () => {} } as never);
+    const som = new ServerObjectManager({} as never, {} as never);
     const group = new THREE.Group();
     const p = new THREE.Object3D(); p.name = 'part_0'; group.add(p);
     const ent = new AnimatedEntity({ getFileData: () => null } as never);

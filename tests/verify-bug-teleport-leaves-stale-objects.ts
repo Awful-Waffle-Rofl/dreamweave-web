@@ -25,7 +25,7 @@
  * (no 80-script cap).
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import * as THREE from 'three';
+import { fakeSetup } from './_harness/somFixture.js';
 import { PhysicsState } from '@ac/shared';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { isCellLoaded, NONVISIBLE_OBJECT_DESTRUCTION_TIME, type ViewerLoadPoint } from '../packages/renderer/src/world/ObjectMaint.js';
@@ -35,7 +35,6 @@ import { playCreationDefaultScript } from '../packages/renderer/src/effects/Play
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import type { PhysicsScript } from '../packages/dat-parser/src/index.js';
 import type { LightInfo } from '../packages/dat-parser/src/file-types/SetupModel.js';
-import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
 
 
 const HOLTBURG = 0xA9B4FFFF >>> 0;
@@ -118,16 +117,15 @@ function humScript(): PhysicsScript {
 
 /** The wiring main.ts does: SOM + the real script player (no light pool: acgl2 pools its own lights from the object records). */
 function rig() {
-  const scene = new THREE.Scene();
-  const smr = { createSetupMeshWithOverrides: () => new THREE.Group(), loadSetupModel: () => ({ lights: new Map([[0, light()]]), defaultScript: 0x3300067A }) };
+  const smr = { loadSetupModel: () => ({ ...fakeSetup(1), lights: new Map([[0, light()]]), defaultScript: 0x3300067A }) };
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const som = new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any, scene);
-  const systems = new Set<{ handle: THREE.Object3D }>();
+  const som = new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any);
+  const systems = new Set<{ handle: { visible: boolean } }>();
   const sounds: number[] = [];
   const player = new PhysicsScriptPlayer({
     spellEffects: {
-      spawnParticleEffect: () => { const s = { handle: new THREE.Object3D(), stop() {} }; systems.add(s); return s; },
-      removeParticleSystem: (s: { handle: THREE.Object3D }) => { systems.delete(s); },
+      spawnParticleEffect: () => { const s = { handle: { visible: true }, stop() {} }; systems.add(s); return s; },
+      removeParticleSystem: (s: { handle: { visible: boolean } }) => { systems.delete(s); },
     } as never,
     soundPlayer: { playPositionalSound: vi.fn(async (id: number) => { sounds.push(id); }) } as never,
     loadEmitterInfo: (id: number) => ({ id, hwGfxObjId: 0x01000001, lifespan: 1, lifespanRand: 0, totalSeconds: 0, totalParticles: 0 } as never),
@@ -135,23 +133,23 @@ function rig() {
     setLights: (anchor, on) => { const o = som.objectForRecord(anchor); if (o) som.setLights(o.guid, on); },
   });
   som.onObjectCreated = (obj) => {
-    playCreationDefaultScript(obj.mesh!, 0x3300067A, () => humScript(), (script, anchor) => player.play(script, scriptAnchor(anchor)));
+    playCreationDefaultScript(obj.record!, 0x3300067A, () => humScript(), (script, anchor) => player.play(script, anchor));
   };
-  som.onObjectLeftWorld = (obj) => { if (obj.mesh) player.setAnchorSuspended(scriptAnchor(obj.mesh), true); };
-  som.onObjectReenteredWorld = (obj) => { if (obj.mesh) player.setAnchorSuspended(scriptAnchor(obj.mesh), false); };
-  som.onObjectDeleted = (obj) => { if (obj.mesh) player.stopForAnchor(scriptAnchor(obj.mesh)); };
-  return { scene, som, player, systems, sounds };
+  som.onObjectLeftWorld = (obj) => { if (obj.record?.geometry) player.setAnchorSuspended(obj.record, true); };
+  som.onObjectReenteredWorld = (obj) => { if (obj.record?.geometry) player.setAnchorSuspended(obj.record, false); };
+  som.onObjectDeleted = (obj) => { if (obj.record?.geometry) player.stopForAnchor(obj.record); };
+  return { som, player, systems, sounds };
 }
 
 describe('ServerObjectManager.updateObjectMaint — leave visibility, freeze, destroy after 25 s', () => {
   it('a teleport away hides + freezes the old area (no hum, no lights, no emitters) and deletes it 25 s later', () => {
-    const { scene, som, player, systems, sounds } = rig();
+    const { som, player, systems, sounds } = rig();
     const portal = som.createObject(createData(0x7A9B4001, 0xA9B40021) as never)!;
-    const mesh = portal.mesh!;
+    const rec = portal.record!;
     let v = viewer();
     const loaded = (id: number) => isCellLoaded(id, v);
     som.updateObjectMaint(loaded, 100);
-    expect(mesh.visible).toBe(true);
+    expect(rec.drawn).toBe(true);
     expect(systems.size).toBe(1);
     expect(sounds.length).toBe(1);
     expect(carriesLights(portal, portal.physicsState)).toBe(true); // the Setup lights are acgl2's now (ServerObjects.collectLights); the host notes that the object has them
@@ -161,12 +159,12 @@ describe('ServerObjectManager.updateObjectMaint — leave visibility, freeze, de
     som.updateObjectMaint(loaded, 101);
     expect(portal.lostCell).toBe(true);
     expect(som.lostObjectCount).toBe(1);
-    expect(mesh.visible).toBe(false);
+    expect(rec.drawn).toBe(false);
     expect([...systems].every((s) => s.handle.visible === false)).toBe(true);
     // Frozen: 10 s pass, the 2.7 s hum never fires.
     player.update(10);
     expect(sounds.length).toBe(1);
-    expect(player.isAnchorSuspended(scriptAnchor(mesh))).toBe(true);
+    expect(player.isAnchorSuspended(rec)).toBe(true);
 
     // 24.9 s after leaving it is still known…
     som.updateObjectMaint(loaded, 101 + 24.9);
@@ -177,7 +175,7 @@ describe('ServerObjectManager.updateObjectMaint — leave visibility, freeze, de
     expect(som.lostObjectCount).toBe(0);
     expect(systems.size).toBe(0);
     expect(player.activeCount).toBe(0);
-    expect(mesh.parent).toBeNull();
+    expect(rec.geometry).toBe(false); // the record went back to the pool
   });
 
   it('coming back within 25 s: the object reappears and its scripts carry on', () => {
@@ -194,7 +192,7 @@ describe('ServerObjectManager.updateObjectMaint — leave visibility, freeze, de
     v = viewer();
     som.updateObjectMaint(loaded, 20);
     expect(portal.lostCell).toBe(false);
-    expect(portal.mesh!.visible).toBe(true);
+    expect(portal.record!.drawn).toBe(true);
     expect([...systems].every((s) => s.handle.visible)).toBe(true);
     // The script resumes at 1.0 s: the 2.7 s hum is 1.7 s away, not 20 s late.
     player.update(1.6);
@@ -233,14 +231,13 @@ describe('ServerObjectManager.updateObjectMaint — leave visibility, freeze, de
     const v = viewer();
     som.updateObjectMaint((id) => isCellLoaded(id, v), 0);
     expect(obj.lostCell).toBe(true);
-    const before = obj.mesh!.position.clone();
+    const before = [obj.record!.pos[0], obj.record!.pos[1], obj.record!.pos[2]];
     som.updateAnimations(1);
-    expect(obj.mesh!.position.equals(before)).toBe(true);
+    expect([obj.record!.pos[0], obj.record!.pos[1], obj.record!.pos[2]]).toEqual(before);
   });
 
-  it('ten teleports: nothing accumulates — objects, scripts, emitters, lights and scene nodes return to the baseline', () => {
-    const { scene, som, player, systems } = rig();
-    const baselineChildren = scene.children.length;
+  it('ten teleports: nothing accumulates — objects, scripts, emitters and lights return to the baseline (no scene node exists to leak: C1b-3f-5)', () => {
+    const { som, player, systems } = rig();
     let v = viewer();
     const loaded = (id: number) => isCellLoaded(id, v);
     let t = 0;
@@ -260,7 +257,6 @@ describe('ServerObjectManager.updateObjectMaint — leave visibility, freeze, de
     expect(som.getAllObjects().size).toBe(0);
     expect(player.activeCount).toBe(0);
     expect(systems.size).toBe(0);
-    expect(scene.children.length).toBe(baselineChildren);
   });
 });
 
@@ -382,7 +378,7 @@ describe('BUG.ghost-objects — what the server stops mentioning does not stay',
     som.updateObjectMaint(loaded, 5);
     expect(som.getObject(0x8000e941)!.lostCell).toBe(true);
     expect(som.getObject(0x50000002)!.lostCell).toBe(true);
-    expect(som.getObject(0x8000e941)!.mesh!.visible).toBe(false);
+    expect(som.getObject(0x8000e941)!.record!.drawn).toBe(false);
     som.updateObjectMaint(loaded, 5 + NONVISIBLE_OBJECT_DESTRUCTION_TIME);
     expect(som.getObject(0x8000e941)).toBeUndefined();
     expect(som.getObject(0x50000002)).toBeUndefined();
@@ -426,7 +422,7 @@ describe('BUG.ghost-objects — what the server stops mentioning does not stay',
     som.updatePosition({ guid: fellow.guid, flags: 0x4, landblock: 0xA9B40021, x: 10, y: 10, z: 0, rw: 1, rx: 0, ry: 0, rz: 0 } as never);
     som.updateObjectMaint(loaded, 1);
     expect(fellow.lostCell).toBe(true);
-    expect(fellow.mesh!.visible).toBe(false);
+    expect(fellow.record!.drawn).toBe(false);
     som.updateObjectMaint(loaded, 1 + NONVISIBLE_OBJECT_DESTRUCTION_TIME);
     expect(som.getObject(fellow.guid)).toBeUndefined();
   });
@@ -492,7 +488,7 @@ describe('a sealed viewer keeps its own cell and that cell\'s visible cells (Arw
     v = sealedAt(c(0x029A));
     som.updateObjectMaint(loaded, 10, c(0x029A));
     expect(hoarder.lostCell).toBe(true);
-    expect(hoarder.mesh!.visible).toBe(false);
+    expect(hoarder.record!.drawn).toBe(false);
     // 25 s on, still standing in 0x029A: ACE has not run its DestroyObjects (it does on your cell change), so it still
     // counts the Hoarder as known and would send no CreateObject if it walked back: keep the copy, hidden.
     som.updateObjectMaint(loaded, 10 + NONVISIBLE_OBJECT_DESTRUCTION_TIME + 5, c(0x029A));
@@ -521,7 +517,7 @@ describe('a sealed viewer keeps its own cell and that cell\'s visible cells (Arw
     som.updateObjectMaint(loaded, 41, c(0x029A));
     expect(som.getObject(slave.guid)).toBeDefined();
     expect(slave.lostCell).toBe(false);
-    expect(slave.mesh!.visible).toBe(true);
+    expect(slave.record!.drawn).toBe(true);
     void v;
   });
 
@@ -608,7 +604,7 @@ describe('a released object the server speaks of again is re-made (Mountain Keep
     setViewer(c(0x010C));
     som.updateObjectMaint(loaded, 50, c(0x010C));
     expect(back.lostCell).toBeFalsy();
-    expect(back.mesh!.visible).toBe(true);
+    expect(back.record!.drawn).toBe(true);
     // Taken once.
     expect(som.releasedRecordCount).toBe(0);
     expect(som.reviveReleased(BULWARK, () => { throw new Error('made twice'); })).toBe(false);

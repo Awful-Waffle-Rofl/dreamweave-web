@@ -109,7 +109,7 @@ describe('addCreatureObstacles — a HasPhysicsBSP object collides by its part B
 describe('ServerObjectManager.getBlockersNear — every in-cell object, not only creatures', () => {
   const LB = 0xA9B40017;
   function som() {
-    const { som: m } = makeSom({ setup: { radius: 1, height: 3, cylSpheres: [], spheres: [] }, meshes: 'create', appearance: 'palette' });
+    const { som: m } = makeSom({ setup: { radius: 1, height: 3, cylSpheres: [], spheres: [] }, numParts: 1, appearance: 'palette' });
     m.setPlayerGuid(0x50000001);
     return m;
   }

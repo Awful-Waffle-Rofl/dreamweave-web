@@ -17,7 +17,7 @@ async function main(): Promise<void> {
   await adminCommand(s.page, '@create 19257');
   await s.page.waitForTimeout(4000);
   const targets = await s.page.evaluate(`(() => { const cs = window.acDebug.collisionState(); const out = [];
-    for (const o of window.__ac.serverObjectManager.objects.values()) { if (!(o.itemType & 0x10) || !o.mesh || !o.mesh.visible || o.guid === window.__ac.charGuid) continue;
+    for (const o of window.__ac.serverObjectManager.objects.values()) { if (!(o.itemType & 0x10) || !(o.record && o.record.geometry) || !o.record.drawn || o.guid === window.__ac.charGuid) continue;
       const at = window.acDebug.screenPosOf(o.guid); if (!at || at.x < 20 || at.x > 1200 || at.y < 60 || at.y > 640) continue;
       out.push({ guid: o.guid, name: o.name, d: Math.hypot(o.worldX - cs.x, o.worldZ - cs.z), at }); }
     out.sort((a, b) => a.d - b.d);
@@ -33,7 +33,7 @@ async function main(): Promise<void> {
   }
   // A character page: select the nearest visible NPC (any heading) and press E.
   const npc = await s.page.evaluate(`(() => { const cs = window.acDebug.collisionState(); let best = null;
-    for (const o of window.__ac.serverObjectManager.objects.values()) { if (!(o.itemType & 0x10) || !o.mesh || !o.mesh.visible || /drudge/i.test(o.name) || o.guid === window.__ac.charGuid || (o.objectDescFlags & 0x8)) continue;
+    for (const o of window.__ac.serverObjectManager.objects.values()) { if (!(o.itemType & 0x10) || !(o.record && o.record.geometry) || !o.record.drawn || /drudge/i.test(o.name) || o.guid === window.__ac.charGuid || (o.objectDescFlags & 0x8)) continue;
       const d = Math.hypot(o.worldX - cs.x, o.worldZ - cs.z); if (!best || d < best.d) best = { guid: o.guid, name: o.name, d }; }
     return best; })()`) as { guid: number; name: string } | null;
   console.log('npc', JSON.stringify(npc));

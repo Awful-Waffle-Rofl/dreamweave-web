@@ -544,7 +544,7 @@ export class Acgl2ObjectFeed {
   private readonly visit = (obj: FeedObject, guid: number): void => {
     try {
       const rc = obj.record;
-      // A record with no mesh (a build that gave none, a failed appearance rebuild: `ServerObjectManager.markMeshless`) passes this gate and is declined by `rc.drawn` (NotLive), not here.
+      // A record with no mesh (a build that gave none, a failed appearance rebuild: `ServerObjectManager.markPartless`) passes this gate and is declined by `rc.drawn` (NotLive), not here.
       // A carried or wielded item is drawn as its holder's copy; an object with no model (no Setup id) has no record (the host files one when the Setup id is known, whether or not it built a mesh), so nothing to draw.
       // Neither is stamped: a feed record it had goes.
       if (rc === undefined || obj.wielderId) return;
@@ -1143,6 +1143,6 @@ export function kindOf(obj: Pick<FeedObject, 'itemType' | 'objectDescFlags'>): O
 
 /** Whether the object's look carries a palette or texture change (acgl2's A3.1 appearance layer draws those; until it lands they draw in their base colours). */
 export function recoloured(obj: Pick<FeedObject, 'subPalettes' | 'textureChanges'>): boolean {
-  // A base palette alone changes nothing: three builds a palette only when sub-palettes ride on it (ServerObjectManager.buildMesh).
+  // A base palette alone changes nothing: three builds a palette only when sub-palettes ride on it (the old three build).
   return (obj.subPalettes?.length ?? 0) > 0 || (obj.textureChanges?.length ?? 0) > 0;
 }

@@ -29,7 +29,7 @@
  * on the real fileHeldCopy / findHeldCopy / dropHeldCopy (a held item is a copy record on its holder's record: C1b-3d-3).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import * as THREE from 'three';
+import { fakeSetup } from './_harness/somFixture.js';
 import { PhysicsTimestamp, type CreateObjectData } from '@ac/network';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { createObjectBlobGate, gateObjectHandlers } from '../packages/renderer/src/world/ObjectBlobGate.js';
@@ -80,12 +80,7 @@ function heldItemCreate(guid: number, location: number, positionSeq: number): Cr
 
 /** An observer client: the real object table and blob gate, with main.ts's held-copy glue mirrored. */
 function observer() {
-  const som = new ServerObjectManager({} as never, {} as never, { add: () => {}, remove: () => {} } as never);
-  (som as unknown as { buildMesh: () => THREE.Group }).buildMesh = () => {
-    const g = new THREE.Group();
-    for (let i = 0; i < 4; i++) { const p = new THREE.Group(); p.name = `part_${i}`; g.add(p); }
-    return g;
-  };
+  const som = new ServerObjectManager({ loadSetupModel: () => fakeSetup(4) } as never, {} as never); // a Setup with 4 parts: the holder's part slots
   const queue = new PendingPlayScripts();
   const gate = createObjectBlobGate({
     queue,
@@ -98,8 +93,8 @@ function observer() {
   // main.ts attachWieldedToCreature: the item's copy on the holder's holding part.
   const attach = (holder: number, item: number, location: number): void => {
     const creature = som.getObject(holder);
-    const part = creature?.mesh?.getObjectByName(`part_${location}`);
-    if (!som.getObject(item) || !creature?.mesh || !part) return;
+    const hasPart = creature?.record?.partLive[location] === 1; // the holder has a part at the holding location
+    if (!som.getObject(item) || !creature?.record?.geometry || !hasPart) return;
     fileHeldCopy(creature.record!, item, location, NaN, { setupId: 0x02000181, objScale: 1 });
   };
   // main.ts detachWieldedItemFromAnyWielder: every held copy of the guid, off whichever holder wears it.

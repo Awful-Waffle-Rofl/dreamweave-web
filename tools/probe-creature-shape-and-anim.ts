@@ -52,7 +52,7 @@ async function main(): Promise<void> {
     // The drudge as the bolt meets it (it stands still; read before the cast).
     const drudgeInfo = await page.evaluate(`(() => { const d = window.__ac.serverObjectManager.getObject(${drudge});
       const ds = window.__ac.setupModelRenderer.loadSetupModel(d.setupId);
-      return { at: [d.worldX, d.worldY, d.worldZ], scale: d.mesh.scale.x,
+      return { at: [d.worldX, d.worldY, d.worldZ], scale: d.record.objScale,
         spheres: ds ? ds.spheres.map((s) => ({ z: s.origin.z, r: s.radius })) : null, cyl: ds ? ds.cylSpheres.length : null, radius: ds ? ds.radius : null }; })()`) as
       { at: number[]; scale: number; spheres: Array<{ z: number; r: number }> | null; cyl: number | null; radius: number | null };
     await page.evaluate(`window.acDebug.select(${drudge})`);

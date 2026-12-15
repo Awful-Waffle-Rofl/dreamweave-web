@@ -19,7 +19,7 @@
  */
 import { describe, it, expect, beforeAll } from 'vitest';
 import fs from 'fs';
-import * as THREE from 'three';
+import { fakeSetup } from './_harness/somFixture.js';
 import { PhysicsState, PlayScript } from '@ac/shared';
 import { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
@@ -61,11 +61,10 @@ describe('ServerObjectManager fires the Hidden / UnHide scripts on the state edg
   } as any);
   function som() {
     const setupModelRenderer = {
-      createSetupMeshWithOverrides: () => new THREE.Group().add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial())),
-      loadSetupModel: () => null,
+      loadSetupModel: () => fakeSetup(1),
     };
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const m = new ServerObjectManager(setupModelRenderer as any, { loadPaletteColors: () => null } as any, new THREE.Scene());
+    const m = new ServerObjectManager(setupModelRenderer as any, { loadPaletteColors: () => null } as any);
     const played: Array<[number, number]> = [];
     m.onHiddenStateScript = (guid, script) => { played.push([guid, script]); };
     return { m, played };

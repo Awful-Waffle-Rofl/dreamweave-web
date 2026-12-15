@@ -15,18 +15,24 @@
  *    run outside the try, so a bug in that code now surfaces as a real
  *    exception instead of being silently absorbed.
  *
+ * C1b-3f-5: the build step is now the part resolution (livePartIndices: the Setup's parts at the
+ * object's placement) and there is no scene: a failed resolution leaves the record with no parts.
+ *
  * This suite drives the real ServerObjectManager end to end (no source-text
- * pins): a mocked SetupModelRenderer/scene is used to force each side of the
- * behavior.
+ * pins): a mocked SetupModelRenderer is used to force each side of the behavior.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { Group } from 'three';
 
-async function makeSOM(setupModelRenderer: Record<string, unknown>, scene: Record<string, unknown>) {
+async function makeSOM(setupModelRenderer: Record<string, unknown>) {
   const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
   const appearanceManager = { loadPaletteColors: () => null };
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  return new ServerObjectManager(setupModelRenderer as any, appearanceManager as any, scene as any);
+  return new ServerObjectManager(setupModelRenderer as any, appearanceManager as any);
+}
+
+/** A Setup with one part whose placement table throws when the manager resolves the parts (the part-resolution step, the one that can fail on a missing DAT asset). */
+function brokenSetup(boom: Error): Record<string, unknown> {
+  return { parts: [0x01000001], get placementFrames(): never { throw boom; }, defaultScale: [], parentIndex: [], lights: new Map(), spheres: [], cylSpheres: [], radius: 0, height: 0 };
 }
 
 function baseData(overrides: Record<string, unknown> = {}) {
@@ -45,24 +51,19 @@ function baseData(overrides: Record<string, unknown> = {}) {
   } as any;
 }
 
-describe('BUG.server-object-manager-mesh-catch-silent — buildMesh failures', () => {
+describe('BUG.server-object-manager-mesh-catch-silent - part-resolution failures', () => {
   let warnSpy: import('vitest').MockInstance;
   beforeEach(() => { warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {}); });
   afterEach(() => { warnSpy.mockRestore(); });
 
   it('logs the error (guid + setupId) instead of swallowing it silently', async () => {
     const boom = new Error('missing DAT asset');
-    const setupModelRenderer = {
-      createSetupMeshWithOverrides: () => { throw boom; },
-      loadSetupModel: () => null,
-    };
-    const scene = { add: vi.fn(), remove: vi.fn() };
-    const som = await makeSOM(setupModelRenderer, scene);
+    const som = await makeSOM({ loadSetupModel: () => brokenSetup(boom) });
 
     const obj = som.createObject(baseData());
 
     expect(obj).not.toBeNull();
-    expect(obj!.mesh).toBeNull();
+    expect(obj!.record?.geometry).toBe(false); // was `obj.mesh` null: no parts, so the record is not a drawable
     expect(warnSpy).toHaveBeenCalledTimes(1);
     const [msg, err] = warnSpy.mock.calls[0];
     expect(String(msg)).toContain('0x80007777');
@@ -70,26 +71,18 @@ describe('BUG.server-object-manager-mesh-catch-silent — buildMesh failures', (
     expect(err).toBe(boom);
   });
 
-  it('does not add anything to the scene when buildMesh throws', async () => {
-    const setupModelRenderer = {
-      createSetupMeshWithOverrides: () => { throw new Error('bad SetupModel'); },
-      loadSetupModel: () => null,
-    };
-    const scene = { add: vi.fn(), remove: vi.fn() };
-    const som = await makeSOM(setupModelRenderer, scene);
+  it('a failed part resolution leaves the record not drawn (the former "nothing is added to the scene")', async () => {
+    const som = await makeSOM({ loadSetupModel: () => brokenSetup(new Error('bad SetupModel')) });
 
-    som.createObject(baseData());
+    const obj = som.createObject(baseData());
 
-    expect(scene.add).not.toHaveBeenCalled();
+    expect(obj!.record).toBeDefined();
+    expect(obj!.record!.geometry).toBe(false);
+    expect(obj!.record!.drawn).toBe(false);
   });
 
-  it('a buildMesh throw does not prevent the ServerObject itself from being created/tracked', async () => {
-    const setupModelRenderer = {
-      createSetupMeshWithOverrides: () => { throw new Error('bad SetupModel'); },
-      loadSetupModel: () => null,
-    };
-    const scene = { add: vi.fn(), remove: vi.fn() };
-    const som = await makeSOM(setupModelRenderer, scene);
+  it('a part-resolution throw does not prevent the ServerObject itself from being created/tracked', async () => {
+    const som = await makeSOM({ loadSetupModel: () => brokenSetup(new Error('bad SetupModel')) });
 
     const obj = som.createObject(baseData({ guid: 0x80008888 }));
 
@@ -98,36 +91,26 @@ describe('BUG.server-object-manager-mesh-catch-silent — buildMesh failures', (
   });
 });
 
-describe('BUG.server-object-manager-mesh-catch-silent — errors outside buildMesh are no longer swallowed', () => {
-  it('an exception raised after a successful buildMesh() (e.g. scene.add) propagates instead of vanishing', async () => {
-    const mesh = new Group();
-    const setupModelRenderer = {
-      createSetupMeshWithOverrides: () => mesh,
-      loadSetupModel: () => null,
-    };
-    const boom = new Error('scene graph corrupted');
-    const scene = { add: () => { throw boom; }, remove: vi.fn() };
-    const som = await makeSOM(setupModelRenderer, scene);
+describe('BUG.server-object-manager-mesh-catch-silent - errors outside the part resolution are no longer swallowed', () => {
+  it('an exception raised after the parts were resolved (the part-array cylinder reading the Setup) propagates instead of vanishing', async () => {
+    const boom = new Error('setup corrupted');
+    const setup = { parts: [0x01000001], placementFrames: new Map(), defaultScale: [], parentIndex: [], lights: new Map(), spheres: [], cylSpheres: [], get radius(): never { throw boom; }, height: 0 };
+    const som = await makeSOM({ loadSetupModel: () => setup });
 
     expect(() => som.createObject(baseData())).toThrow(boom);
   });
 });
 
 describe('BUG.server-object-manager-mesh-catch-silent — happy path unaffected', () => {
-  it('a successful buildMesh() still applies scale/translucency and adds to the scene', async () => {
-    const mesh = new Group();
-    const setupModelRenderer = {
-      createSetupMeshWithOverrides: () => mesh,
-      loadSetupModel: () => null,
-    };
-    const scene = { add: vi.fn(), remove: vi.fn() };
-    const som = await makeSOM(setupModelRenderer, scene);
+  it('a successful part resolution still applies the scale and files the parts on the record', async () => {
+    const { fakeSetup } = await import('./_harness/somFixture.js');
+    const som = await makeSOM({ loadSetupModel: () => fakeSetup(2) });
 
-    const obj = som.createObject(baseData({ objScale: 2.0 }));
+    const obj = som.createObject(baseData({ objScale: 2.0, position: { landblock: 0xA9B40017, x: 10, y: 10, z: 0, rw: 1, rx: 0, ry: 0, rz: 0 } })); // in the world (a position-less object is out of it, so not drawn)
 
     expect(obj).not.toBeNull();
-    expect(obj!.mesh).toBe(mesh);
-    expect(mesh.scale.x).toBeCloseTo(2.0);
-    expect(scene.add).toHaveBeenCalledWith(mesh);
+    expect(obj!.record!.geometry).toBe(true);
+    expect(obj!.record!.drawn).toBe(true);
+    expect(obj!.record!.objScale).toBeCloseTo(2.0);
   });
 });
