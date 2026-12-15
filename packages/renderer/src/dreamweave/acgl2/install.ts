@@ -1,5 +1,5 @@
 import type { WorldCanvas } from '../../scene/WorldCanvas.js';
-import type { Acgl2Dats, Acgl2Health, Acgl2Init, FrameStats, WorldReadiness } from '@ac/acgl2';
+import type { Acgl2Dats, Acgl2Health, Acgl2Init, FrameStats, PostDebugMode, PostFrameApi, WorldReadiness } from '@ac/acgl2';
 import type { WorldReadySource } from './worldReady.js';
 import { shadowRecord } from '@ac/world-geom/records/shadow.js';
 import { noteAcgl2Frame } from './frameCount.js';
@@ -35,6 +35,8 @@ export const SHADOW_IDLE_FRAMES = 300;
 /** The part of `Acgl2` the host uses (the real class satisfies it; tests give a fake). */
 export interface Acgl2Instance extends Acgl2FrameApi {
   readonly health: Acgl2Health;
+  /** F1: the post chain the world frame goes through while a stage is enabled (`debug` is the diagnostics switch the host copies from `knobs.post` every frame). Optional: a fake has none and the frame is the canvas draw. */
+  readonly post?: PostFrameApi & { debug: PostDebugMode; /** Free the chain's targets and programs (the registry stays): called when acgl2 is switched off, because the idle release only runs while frames are drawn. */ release?(): void };
   programsReady(): boolean;
   finishPrograms(): string | null;
   /** What is left that would land on the first frame, and the upload drain that needs no draw (C0w; optional: an older core lacks them and the tunnel is not held for acgl2). */
@@ -667,8 +669,9 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       try { const cp = host.cameraRecord.pos; camArr[0] = cp[0]; camArr[1] = cp[1]; camArr[2] = cp[2]; deps.skyWeather.frame(a as unknown as SkyWeatherTarget, camArr, now(), skyOn); } catch (err) { log('[acgl2] sky weather threw', err); }
     }
     try {
+      if (a.post) a.post.debug = handle.knobs.post;
       const res = drawAcgl2Frame({
-        world, background, acgl2: a, sky: skyOn,
+        world, background, acgl2: a, sky: skyOn, post: a.post ?? null,
         dungeon: inDungeon(),
         input: (srgb, sky) => inputs.build(srgb, sky), now,
         stopAfter: handle.knobs.stopAfter, gpuProbe: handle.knobs.gpuProbe,
@@ -700,6 +703,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       sceneViews.closeAll(true);
       tunnel.release(); // the instance goes with the switch: so does its tunnel viewport (the next draw builds a new one)
       views.closeAll(true); // the views' figures take band rows the world feed shares: give them back (the next open builds them again)
+      try { instance?.post?.release?.(); } catch (err) { log('[acgl2] post chain release threw', err); } // no frames, no idle release: the scene targets (about 100 MB at 1080p) go back now
       try { instance?.clearCellFrame?.(); } catch (err) { log('[acgl2] clearCellFrame threw', err); } // frames stop: its last cell frame must not outlive them
       try { deps.objects?.feed.release(); } catch (err) { log('[acgl2] object feed release threw', err); } // frames stop: its objects are taken back out (the next enable builds them again)
       return false;

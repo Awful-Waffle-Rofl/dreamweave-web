@@ -75,6 +75,12 @@ export interface FakeGlOptions {
   maxSamples?: number;
   /** checkFramebufferStatus result is incomplete. */
   incompleteFramebuffer?: boolean;
+  /** checkFramebufferStatus answers this when given (a status enum), taking precedence over `incompleteFramebuffer`: lets a test refuse one kind of target. */
+  framebufferStatus?: () => number;
+  /** getParameter(SAMPLES): the sample count of the bound framebuffer, which is the canvas's default framebuffer for the post chain's probe (default 0). */
+  canvasSamples?: number;
+  /** getInternalformatParameter(.., SAMPLES): the counts a format supports, descending (default [8, 4, 2, 1]). */
+  formatSamples?: number[];
   /** isContextLost() answer (default false). */
   contextLost?: boolean;
   /** Throw from the Nth texelFetch-style draw: used to test that a self-check exception is caught. */
@@ -129,6 +135,8 @@ const REAL: Record<string, number> = {
   VERTEX_SHADER: 0x8b31, FRAGMENT_SHADER: 0x8b30, COMPILE_STATUS: 0x8b81, LINK_STATUS: 0x8b82, CURRENT_PROGRAM: 0x8b8d,
   FRAMEBUFFER_COMPLETE: 0x8cd5, INVALID_INDEX: 0xffffffff, VIEWPORT: 0x0ba2, ACTIVE_TEXTURE: 0x84e0, VERTEX_ARRAY_BINDING: 0x85b5,
   DRAW_FRAMEBUFFER_BINDING: 0x8ca6, READ_FRAMEBUFFER_BINDING: 0x8caa, TEXTURE_BINDING_2D: 0x8069,
+  SAMPLES: 0x80a9, FRAMEBUFFER: 0x8d40, READ_FRAMEBUFFER: 0x8ca8, DRAW_FRAMEBUFFER: 0x8ca9, RENDERBUFFER: 0x8d41, COLOR_ATTACHMENT0: 0x8ce0, DEPTH_STENCIL_ATTACHMENT: 0x821a,
+  RGBA8: 0x8058, RGBA16F: 0x881a, DEPTH24_STENCIL8: 0x88f0, COLOR_BUFFER_BIT: 0x4000, DEPTH_BUFFER_BIT: 0x100, NEAREST: 0x2600, ALWAYS: 0x0207, LESS: 0x0201,
   COMPLETION_STATUS_KHR: 0x91b1, NONE: 0, BROWSER_DEFAULT_WEBGL: 0x9244, CW: 0x0900, CCW: 0x0901,
   COLOR_WRITEMASK: 0x0c23, UNIFORM_BUFFER_BINDING: 0x8a28, UNIFORM_BUFFER_START: 0x8a29, UNIFORM_BUFFER_SIZE: 0x8a2a, COPY_WRITE_BUFFER_BINDING: 0x8f37,
 };
@@ -228,6 +236,7 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
       switch (p) {
         case REAL.MAX_TEXTURE_SIZE: return limits.maxTextureSize;
         case REAL.MAX_SAMPLES: return opts.maxSamples ?? 0;
+        case REAL.SAMPLES: return opts.canvasSamples ?? 0;
         case REAL.MAX_ARRAY_TEXTURE_LAYERS: return limits.maxArrayTextureLayers;
         case REAL.MAX_UNIFORM_BLOCK_SIZE: return limits.maxUniformBlockSize;
         case REAL.MAX_UNIFORM_BUFFER_BINDINGS: return limits.maxUniformBufferBindings;
@@ -367,7 +376,8 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
     getProgramInfoLog: () => (opts.failLink ? 'link failed (fake)' : ''),
     getUniformBlockIndex: (_p, name) => (name === 'Frame' ? 0 : name === 'Blocks' ? 1 : name === 'Check' ? 0 : name === 'Lights' ? 2 : REAL.INVALID_INDEX),
     getUniformLocation: (p, name) => (uniformLive(p as FakeObject, name as string) ? { kind: 'uniformLocation', program: p, name } : null),
-    checkFramebufferStatus: () => (opts.incompleteFramebuffer ? 0 : REAL.FRAMEBUFFER_COMPLETE),
+    checkFramebufferStatus: () => (opts.framebufferStatus ? opts.framebufferStatus() : opts.incompleteFramebuffer ? 0 : REAL.FRAMEBUFFER_COMPLETE),
+    getInternalformatParameter: () => Int32Array.from(opts.formatSamples ?? [8, 4, 2, 1]),
     readPixels: (...a) => {
       const out = a[6] as Uint8Array;
       // WebGL2: an UNSIGNED_BYTE read needs a Uint8Array (a Uint8ClampedArray is INVALID_OPERATION on a real driver; the caller wraps its memory)

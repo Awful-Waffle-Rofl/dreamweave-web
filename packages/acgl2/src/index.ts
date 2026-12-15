@@ -33,6 +33,7 @@ import { PortalTunnel } from './world/PortalTunnel.js';
 import { Particles } from './particles/Particles.js';
 import { HorizonRing } from './world/HorizonRing.js';
 import { MarkerPass } from './world/Markers.js';
+import { PostChain } from './post/PostChain.js';
 import { SkyPass, type SkyFrameInput } from './sky/SkyPass.js';
 import { SkyGradient } from './sky/SkyGradient.js';
 import { CellLib } from './world/CellLib.js';
@@ -49,6 +50,10 @@ import { MISS_POLL_MS, structuralMisses } from './world/MissGate.js';
 import { CellLayerTexture, TerrainTextures } from './world/Terrain.js';
 import { TEX_UNIT_ALPHA, TEX_UNIT_TERRAIN } from './gl/Units.js';
 
+export * from './post/PostStage.js';
+export * from './post/PostChain.js';
+export * from './post/IdentityStage.js';
+export { compilePostProgram, POST_VERTEX, POST_COPY_FRAGMENT, POST_COPY_DEPTH_FRAGMENT } from './post/shaders.js';
 export * from './gl/Capabilities.js';
 export * from './gl/GlStateCache.js';
 export * from './gl/MeshArena.js';
@@ -399,6 +404,11 @@ export class Acgl2 {
   readonly horizon: HorizonRing | null = null;
   /** The world markers (M6): the host's quest glyphs, pin and nav beams, patrol rings and labels, handed over as data and drawn at the end of `drawAlpha` while `markers.active`. Null until the programs are built. */
   readonly markers: MarkerPass | null = null;
+  /**
+   * The post chain (F1): the host's frame draws into its offscreen scene target while a registered stage is enabled, and finishes with a composite onto the default framebuffer (post/PostChain.ts).
+   * Always present; it allocates nothing and issues no GL call until a stage is enabled. Register stages with `post.register`.
+   */
+  readonly post: PostChain;
   /** The sky gradient sphere (M6): DreamWeave's layer under the sky objects, handed over by the host and drawn first by `drawSky(t, 0)` while `skyGradient.active`. Null until the programs are built. */
   readonly skyGradient: SkyGradient | null = null;
   /** The sky's weather-carrier particle layers (A4.5b), [before the world, after it]: started with `startSkyParticle`, laid out in `beginFrame`, drawn by `drawSky`. Null until `attachDats`. */
@@ -417,6 +427,7 @@ export class Acgl2 {
     this.initOpts = init;
     const gl = init.gl;
     this.gl = gl;
+    this.post = new PostChain(gl);
     this.caps = readCapabilities(gl);
     this.cache = new GlStateCache(gl);
     this.executor = new Executor(this.cache, this.caps.multiDraw, init.executor);
@@ -1403,13 +1414,27 @@ export class Acgl2 {
   }
 
   /** The alpha list, back to front. Call after everything opaque (including the host's own passes). */
-  drawAlpha(t: DrawTarget): void {
+  drawAlpha(t: DrawTarget, deferMarkers = false): void {
     const w = this.world;
     if (!w) throw new Error(NOT_READY);
     // The particle alpha records go INTO the world's list by distance (executeWithParticles); with none, the plain list.
     this.runWorldList(w.alphaList, w.alphaCount, t, -1, this.particles !== null && this.particles.recordCount(1) > 0, this.landAlphaDrawn ? this.alphaFrom : 0);
-    this.markers?.draw(this.frameCamera); // M6: the host's world markers, after the alpha list (the target is still bound); draws nothing unless the host set `active`
+    if (!deferMarkers) this.markers?.draw(this.frameCamera); // M6: the host's world markers, after the alpha list (the target is still bound); draws nothing unless the host set `active`
   }
+
+  /**
+   * The world markers, on their own (F1): the host calls this INSTEAD of the marker draw inside `drawAlpha(t, true)` when the world went through the post chain, after the chain's composite,
+   * on the default framebuffer, so a marker is never post-processed. It must run every frame the markers were deferred (the pass frees its retired GPU objects in `draw`).
+   */
+  drawMarkers(t: DrawTarget): void {
+    const m = this.markers;
+    if (!m) return;
+    if (m.active) this.bindTarget(t);
+    m.draw(this.frameCamera);
+  }
+
+  /** Whether the marker pass will draw this frame (the host asks before it decides to keep the scene depth for the post composite). */
+  markersActive(): boolean { return this.markers?.active === true; }
 
   /**
    * `webglcontextrestored`: every GL object is gone. Rebuild what is GPU-side from the CPU-side records: recompile the programs, new
@@ -1437,6 +1462,7 @@ export class Acgl2 {
     this.particles?.contextLost();
     this.horizon?.contextLost();
     this.markers?.contextLost();
+    this.post.contextLost();
     this.skyGradient?.contextLost();
     this.sky?.contextLost();
     this.world.rebuildUbos(this.ubos!);
@@ -1505,6 +1531,7 @@ export class Acgl2 {
     this.sky?.dispose();
     this.horizon?.dispose();
     this.markers?.dispose();
+    this.post.dispose();
     this.skyGradient?.dispose();
     this.arena?.dispose();
     this.textures?.dispose();

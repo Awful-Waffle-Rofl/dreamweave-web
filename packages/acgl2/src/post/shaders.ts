@@ -1,0 +1,45 @@
+/** GLSL for the post chain: the fullscreen-triangle vertex shader every stage shares, the copy fragment (identity stage, composite) and its depth-writing variant. */
+import { GLSL_PRECISION, GLSL_VERSION } from '../shaders/common.js';
+
+/** One triangle that covers the viewport, from `gl_VertexID` alone (no vertex buffer): `v_uv` runs 0..1 across the viewport. */
+export const POST_VERTEX = `${GLSL_VERSION}${GLSL_PRECISION}out vec2 v_uv;
+void main() {
+  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+  v_uv = p;
+  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}
+`;
+
+/** An exact pixel copy: `texelFetch` at the fragment's own pixel, no filtering, so a copy of a copy is byte-identical. */
+export const POST_COPY_FRAGMENT = `${GLSL_VERSION}${GLSL_PRECISION}uniform sampler2D u_color;
+out vec4 o_color;
+void main() {
+  o_color = texelFetch(u_color, ivec2(gl_FragCoord.xy), 0);
+}
+`;
+
+/** The copy that also writes the scene depth into the default framebuffer, so the markers drawn after the composite are tested against the world they stand in. */
+export const POST_COPY_DEPTH_FRAGMENT = `${GLSL_VERSION}${GLSL_PRECISION}uniform sampler2D u_color;
+uniform sampler2D u_depth;
+out vec4 o_color;
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  o_color = texelFetch(u_color, p, 0);
+  gl_FragDepth = texelFetch(u_depth, p, 0).r;
+}
+`;
+
+/** Compile and link a post program (the shared vertex shader + `fragment`). Throws with the driver's log on failure; the shaders are freed after the link. */
+export function compilePostProgram(gl: WebGL2RenderingContext, fragment: string): WebGLProgram {
+  const vs = gl.createShader(gl.VERTEX_SHADER)!, fs = gl.createShader(gl.FRAGMENT_SHADER)!;
+  gl.shaderSource(vs, POST_VERTEX); gl.compileShader(vs);
+  gl.shaderSource(fs, fragment); gl.compileShader(fs);
+  const program = gl.createProgram()!;
+  gl.attachShader(program, vs); gl.attachShader(program, fs);
+  gl.linkProgram(program);
+  const ok = gl.getProgramParameter(program, gl.LINK_STATUS) === true;
+  const log = ok ? '' : `vertex: ${(gl.getShaderInfoLog(vs) ?? '').trim()} fragment: ${(gl.getShaderInfoLog(fs) ?? '').trim()} ${(gl.getProgramInfoLog(program) ?? '').trim()}`;
+  gl.deleteShader(vs); gl.deleteShader(fs);
+  if (!ok) { gl.deleteProgram(program); throw new Error(`acgl2 post: program failed to link: ${log}`); }
+  return program;
+}
