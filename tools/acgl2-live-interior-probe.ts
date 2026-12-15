@@ -39,6 +39,16 @@ export const INTERIOR_STATE_JS = `(() => {
     try { cell = ac.envCellRenderer.loadEnvCell(id); env = cell ? ac.envCellRenderer.loadEnvironment(cell.environmentId) : null; struct = cell && env ? ac.envCellRenderer.getCellStruct(cell) : null; } catch (e) { err = String(e).slice(0, 160); }
     stream.cells[hex(id)] = { inRecord: ac.dungeonRenderer.record.cells.has(id), cell: !!cell, env: cell ? hex(cell.environmentId) + ':' + !!env : null, structIdx: cell ? cell.cellStructure : null, struct: !!struct, err };
   }
+  // The stream's own books (private fields, read by name): the interior cells the landblock scan found, the ones it has an origin for, the deferred ones, and which ids the record holds.
+  if (ac && ac.dungeonRenderer) {
+    const dr = ac.dungeonRenderer;
+    let found = null; try { found = dr.findInteriorCells(0x0007ffff); } catch (e) { found = String(e); }
+    const ids = Array.isArray(found) ? found : [];
+    stream.scan = { found: Array.isArray(found) ? found.length : found, hasTarget: ids.includes(0x7021e), cellInfos: dr.cellInfos ? dr.cellInfos.length : null, unscanned: dr.unscannedCellIds ? dr.unscannedCellIds.length : null, incomplete: dr.incompleteCells ? dr.incompleteCells.size : null,
+      info021e: dr.cellInfoById && dr.cellInfoById.get(0x7021e) ? dr.cellInfoById.get(0x7021e) : null, offset: [dr.streamOffsetX, dr.streamOffsetY], maxFound: ids.length ? hex(Math.max(...ids)) : null };
+    const rec = [...dr.record.cells.keys()].sort((a, b) => a - b);
+    stream.recordIds = { first: rec.slice(0, 6).map(hex), last: rec.slice(-6).map(hex), n: rec.length };
+  }
   const cellFrame = inst && inst.cellFrameRecord ? { ...inst.cellFrameRecord } : null;
   return { self, coll, cam, sealed, held, dungeon, stream, cellFrame };
 })()`;
