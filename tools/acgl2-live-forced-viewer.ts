@@ -65,7 +65,7 @@ export async function main(argv: string[]): Promise<number> {
         await page.waitForTimeout(800);
         if (walkMs > 0) await holdKey(page, 'KeyW', walkMs);
         // acgl2 only: the cell clip off is the build before the fix (`World.cellClipEnabled`), so one run gives before and after at the same pose
-        const setClip = (on: boolean): Promise<unknown> => page.evaluate(`(() => { const i = window.__ac.acgl2 && window.__ac.acgl2.debugInstance && window.__ac.acgl2.debugInstance(); if (!i || !i.world) return 'n/a'; i.world.cellClipEnabled = ${on}; return on; })()`);
+        const setClip = (on: boolean): Promise<unknown> => page.evaluate(`(() => { const i = window.__ac.acgl2 && window.__ac.acgl2.debugInstance && window.__ac.acgl2.debugInstance(); if (!i || !i.world) return 'n/a'; i.world.cellClipEnabled = ${on}; return ${on}; })()`);
         for (const variant of ['off', 'before', 'after'] as const) {
           const hold = variant !== 'off';
           if (variant === 'before') log(`[forced-viewer] cell clip ${JSON.stringify(await setClip(false))}`);
