@@ -19,7 +19,6 @@
  */
 import { describe, it, expect, beforeEach, afterAll } from 'vitest';
 import { loadDomWindow, restoreDomGlobals } from './_harness/dom.js';
-import * as THREE from 'three';
 import { CombatMode } from '@ac/shared';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import { CAMERA_ROTATE_RADIANS, MOUSE_LOOK_SCALE } from '../packages/renderer/src/scene/RetailCamera.js';
@@ -27,7 +26,7 @@ import { KeybindRegistry } from '../packages/renderer/src/input/KeybindRegistry.
 import { ACT, DEFAULT_KEYBINDS, HELD_CAMERA_ACTIONS, INPUT_MAP, activeInputMaps } from '../packages/renderer/src/input/KeybindDefaults.js';
 
 function controller(): CameraController {
-  const c = new CameraController(new THREE.PerspectiveCamera());
+  const c = new CameraController();
   c.frameRate.push(1 / 60);
   let t = 100;
   c.clock = () => (t += 1 / 60);
@@ -82,7 +81,7 @@ describe('mouse-look math = CameraSet::MouseLookHandler', () => {
 describe('mouse-look calls are non-held (Rotate / Raise / Lower param 0 → the last-tick time is cleared)', () => {
   it('a Rotate Camera key pressed long after mouse-look gets one normal 1 / fps tick, not the whole gap (found live 2026-09-26: 64.8 rad in one tick)', () => {
     let t = 100;
-    const c = new CameraController(new THREE.PerspectiveCamera());
+    const c = new CameraController();
     for (let i = 0; i < 20; i++) c.frameRate.push(1 / 60); // a full FPS_WINDOW at 60 fps
     c.clock = () => t;
     c.setMouseLook(true);

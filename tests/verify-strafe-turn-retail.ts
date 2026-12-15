@@ -21,7 +21,6 @@
  */
 import { beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
 import type { MotionTable } from '@ac/dat-parser';
 import { CombatMode } from '@ac/shared';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
@@ -111,7 +110,7 @@ function makeRig(wired = true) {
   mm.setDefaultStance(1);
   const anim = new CharacterAnimController(mm);
   anim.runRate = RUN_RATE;
-  const cam = new CameraController(new THREE.PerspectiveCamera());
+  const cam = new CameraController();
   cam.runRate = RUN_RATE;
   cam.sequenceStep = (dt, st) => localSequenceStep({ motionManager: mm, update: (d, m) => mm.update(d, m) }, dt, st);
   if (wired) cam.turnOmega = createLocalTurnOmega(mm, anim, () => cam);

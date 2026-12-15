@@ -15,7 +15,6 @@
  * getter and was dropped, so world-town-far equalled world-town-day.
  */
 import { describe, it, expect, afterEach } from 'vitest';
-import * as THREE from 'three';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import { CAMERA_RESET_JS, ZOOM_FARTHEST, cameraZoomToJs } from '../tools/lib/camera-pins.js';
 import { readFileSync } from 'node:fs';
@@ -101,7 +100,7 @@ describe('VISUAL.scorecard-world-town-framing — the camera pin zooms the real 
   afterEach(() => { if (had) g.window = prev; else delete g.window; });
 
   function rig(): CameraController {
-    const c = new CameraController(new THREE.PerspectiveCamera());
+    const c = new CameraController();
     for (let i = 0; i < 20; i++) c.frameRate.push(1 / 60);
     g.window = { __ac: { cameraController: c } };
     return c;

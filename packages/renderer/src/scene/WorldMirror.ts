@@ -70,13 +70,15 @@ export function mirrorCameraX<C extends MirrorableCamera>(camera: C): C {
 }
 
 /** The slice of THREE.WebGLRenderer the culling hook wraps (structural: no three import). */
+/* eslint-disable @typescript-eslint/no-explicit-any -- the draw call's three arguments are opaque here: the hook only reads `camera.userData`; the tests' fakes type them as three's own. */
 export interface MirrorCullingRenderer {
   renderBufferDirect(
-    camera: { userData?: Record<string, unknown> }, scene: unknown, geometry: unknown,
-    material: unknown, object: unknown, group: unknown,
+    camera: { userData?: Record<string, unknown> }, scene: any, geometry: any,
+    material: any, object: any, group: unknown,
   ): void;
-  state: { setMaterial(material: unknown, frontFaceCW: boolean): void };
+  state: { setMaterial(material: any, frontFaceCW: boolean): void };
 }
+/* eslint-enable @typescript-eslint/no-explicit-any */
 
 const CULLING_INSTALLED = Symbol('acMirrorCulling');
 

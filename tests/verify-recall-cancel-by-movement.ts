@@ -31,7 +31,6 @@
  * MovementSync (tests/_harness/movement-sim.ts) and checks the wire.
  */
 import { beforeAll, describe, expect, it } from 'vitest';
-import * as THREE from 'three';
 import type { DatDatabase } from '@ac/dat-parser';
 import { existsSync } from 'node:fs';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
@@ -112,7 +111,7 @@ describe.skipIf(!haveDat)('moving during a recall (BUG.recall-not-cancelled-by-m
     mm.setDefaultStance(1);
     const anim = new CharacterAnimController(mm);
     anim.runRate = 2.5;
-    const cam = new CameraController(new THREE.PerspectiveCamera());
+    const cam = new CameraController();
     cam.runRate = 2.5;
     cam.sequenceStep = (dt, st) => localSequenceStep({ motionManager: mm, update: (d, m) => mm.update(d, m) }, dt, st);
     cam.onTakeControlFromServer = () => anim.stopCompletely(cam);

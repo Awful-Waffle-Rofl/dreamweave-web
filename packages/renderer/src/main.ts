@@ -825,6 +825,8 @@ const radarDotFeed = new RadarDotFeed<RadarServerObject>();
 // probe position (wall slide checks, camera boom sweep — each consumed
 // immediately) and the camera rig's velocity input.
 const collisionProbePos = new Vec3();
+/** The camera position handed to the three sky renderer (SkyboxRenderer.updateSkyObjectPositions takes a three Vector3); it goes with the sky renderer (C4-sk). */
+const skyViewerPos = new THREE.Vector3();
 const rigVelocity = new Vec3();
 // BUG.webac11-radar-1999 — the era client's InqShowableOnRadar (end of
 // retail: RadarBehavior 2/3/4 alike; 1999: 2 and 3 only near, moving or in
@@ -23177,7 +23179,7 @@ async function main() {
       skybox.setPlayerOutside(isPlayerOutside());
       if (!cellsBlocking) {
         skybox.update(dt);
-        skybox.updateSkyObjectPositions(camPos);
+        skybox.updateSkyObjectPositions(skyViewerPos.set(camPos.x, camPos.y, camPos.z));
       }
       // CORE.17.q — the retail viewer light rides the player everywhere
       // (SmartBox::set_viewer → Render::add_dynamic_light every frame).

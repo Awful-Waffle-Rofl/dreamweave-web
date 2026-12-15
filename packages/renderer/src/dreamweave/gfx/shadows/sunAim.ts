@@ -54,7 +54,7 @@ export function sunAimWeightOf(timeOfDay: number, begin: number, end: number): n
  * shown disc's (unit). Elevation max(disc, min(retail, floor)); azimuth the disc's, or retail's when the disc is
  * straight overhead. Written to `out` (may alias either input). Pure.
  */
-export function aimSunDirection(retail: Vec3, disc: Vec3, out: Vec3, floorDeg = SUN_AIM_FLOOR_DEG): Vec3 {
+export function aimSunDirection<V extends Vec3>(retail: Vec3, disc: Vec3, out: V, floorDeg = SUN_AIM_FLOOR_DEG): V {
   const elOf = (v: Vec3): number => Math.asin(Math.max(-1, Math.min(1, v.y)));
   const floor = Math.min(elOf(retail), floorDeg * D2R);
   const el = Math.max(elOf(disc), floor);
@@ -64,7 +64,7 @@ export function aimSunDirection(retail: Vec3, disc: Vec3, out: Vec3, floorDeg = 
 }
 
 /** `retail` moved `w` of the way to `aimed` (both unit), renormalized, into `out` (may alias either). Pure. */
-export function blendAim(retail: Vec3, aimed: Vec3, w: number, out: Vec3): Vec3 {
+export function blendAim<V extends Vec3>(retail: Vec3, aimed: Vec3, w: number, out: V): V {
   if (w >= 1) return out.copy(aimed);
   if (w <= 0) return out.copy(retail);
   return out.lerpVectors(retail, aimed, w).normalize();
