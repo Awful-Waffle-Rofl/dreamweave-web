@@ -6,8 +6,11 @@
  * `props & 1`, after it (and then only while the player is outside AND weather is enabled; acgl2's `drawSky` applies that gate to the after-world layer). acgl2 draws a
  * pass's emitters after that pass's sky objects; where retail draws a pass-0 emitter relative to the objects is NOT established (an emitter's parts go to the object's cell
  * list through `CPhysicsObj::AddPartToShadowCells @ 00510e00`, and where the before-sky cell's list is drawn was not traced). Its frame is `GameSky::UpdatePosition @ 00506dd0`: (0, 0, 0) of the viewer's landblock, or, for a weather object (`props & 4`),
- * the viewer's origin (z -120 unless `props & 8`); a particle keeps the position it was born at. That is `skyObjectFrameRaw`, and it is what this file feeds acgl2: the
- * DreamWeave follow of the sky domes (owner ruling 2026-12-02) does not apply to weather in acgl2 (owner ruling 2026-12-13: weather follows retail).
+ * the viewer's origin (z -120 unless `props & 8`); a particle keeps the position it was born at. That is `skyObjectFrameRaw`, and it is what this file feeds acgl2 for a
+ * weather carrier (owner ruling 2026-12-13: weather follows retail). A NON-weather carrier (the always-on sky particle spawner, Setup 0x2000714, props 0) takes the DreamWeave
+ * follow of the sky domes (owner ruling 2026-12-02) when `follow()` says so, exactly as acgl2's own sky objects (world-geom skyFrame.ts `placeIn`) and three's Setup anchors
+ * (skyFollow.ts `followViewerFrame`) do: under the viewer horizontally, height 0. Left at the landblock corner it sat up to ~270 m off the viewer, and its big faint sheets
+ * then crossed the view as a wide diagonal smear the reference build never drew.
  *
  * Three's script player keeps the scripts (the sounds, the thunder cycle, the StopParticle / DestroyParticle hooks); only the emitter is built here, through
  * `PhysicsScriptDeps.skyEmitterSink`, and three builds nothing for it. This class keeps each carrier's world matrix current for acgl2 and steps the two SKY layers.
@@ -51,9 +54,17 @@ interface SkyHandle {
 const SCRATCH: SkyObjectFrameRaw = { cellX: 0, cellY: 0, cellZ: 0, localX: 0, localY: 0, localZ: 0 };
 
 export class SkyWeatherEmitters {
+  /**
+   * `follow`: the DreamWeave edition's smooth-follow sky; a non-weather carrier then sits under the viewer (see the header). Required, with no default, so the host cannot drop it:
+   * main.ts passes `skyFollowEdition` (skySource.ts), the one switch the sky input's `follow` reads too.
+   */
+  constructor(private readonly follow: () => boolean) {}
+
   private target: SkyWeatherTarget | null = null;
   private active = false;
   private lastNowMs = -1;
+  /** The viewer of the last `frame` (a carrier made between frames is framed from it). */
+  private readonly camera = new Float64Array(3);
   /** The sink's lookup by anchor; `list` is what `frame` walks (by index, so a frame allocates nothing). */
   private readonly byAnchor = new Map<SkyAnchorNode, Carrier>();
   private readonly list: Carrier[] = [];
@@ -86,7 +97,12 @@ export class SkyWeatherEmitters {
     if (anchorInfo === undefined || !anchorInfo.alive) { sh.ended = true; return false; } // the anchor was released (its day group was rebuilt) while this emitter waited: it has no carrier to ride
     const props = anchorInfo.props >>> 0;
     let c = this.byAnchor.get(sh.anchor);
-    if (!c) { c = { anchor: sh.anchor, matrix: new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), props, handles: [] }; this.byAnchor.set(sh.anchor, c); this.list.push(c); }
+    if (!c) {
+      c = { anchor: sh.anchor, matrix: new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), props, handles: [] };
+      // Framed before the emitter starts: its initial burst (InitEnd) reads this matrix, and an identity one would put those particles at the world origin, kilometres off.
+      this.place(c, this.camera, this.follow());
+      this.byAnchor.set(sh.anchor, c); this.list.push(c);
+    }
     const h = t.startSkyParticle!((props & 1) !== 0, sh.info, c.matrix, sh.offset);
     if (h === 0) { sh.ended = true; return false; }
     sh.h = h;
@@ -100,22 +116,30 @@ export class SkyWeatherEmitters {
   frame(target: SkyWeatherTarget, camera: ArrayLike<number>, nowMs: number, skyDrawn: boolean): void {
     this.target = target;
     this.active = skyDrawn;
+    this.camera[0] = camera[0]; this.camera[1] = camera[1]; this.camera[2] = camera[2];
     const dt = this.lastNowMs < 0 ? 0 : Math.max(0, (nowMs - this.lastNowMs) * 0.001);
     this.lastNowMs = nowMs;
     if (this.pending.length > 0 && this.canStart()) this.startPending();
     const live = target.particles;
     const list = this.list;
+    const follow = list.length > 0 && this.follow();
     // Backwards, so a swap-remove puts an already-visited carrier into the freed slot.
     for (let i = list.length - 1; i >= 0; i--) {
       const c = list[i];
       if (skyAnchorInfo(c.anchor)?.alive !== true && c.handles.length === 0) { this.removeCarrier(i); continue; }
-      const f = skyObjectFrameRaw(c.props, camera[0], camera[1], camera[2], SCRATCH);
-      c.matrix[12] = f.cellX + f.localX; c.matrix[13] = f.cellY + f.localY; c.matrix[14] = f.cellZ + f.localZ;
+      this.place(c, camera, follow);
       const hs = c.handles;
       if (live) for (let j = hs.length - 1; j >= 0; j--) if (live.emitterOf(hs[j]) === undefined) { this.byHandle.delete(hs[j]); removeAt(hs, j); }
     }
     const layers = target.skyParticles;
     if (layers && list.length > 0 && dt > 0) for (let i = 0; i < layers.length; i++) layers[i].update(dt);
+  }
+
+  /** The carrier's frame for a viewer at `camera`: the DreamWeave follow for a non-weather carrier (world-geom skyFrame.ts `placeIn`), else the retail frame. */
+  private place(c: Carrier, camera: ArrayLike<number>, follow: boolean): void {
+    if (follow && (c.props & 0x4) === 0) { c.matrix[12] = camera[0]; c.matrix[13] = 0; c.matrix[14] = camera[2]; return; }
+    const f = skyObjectFrameRaw(c.props, camera[0], camera[1], camera[2], SCRATCH);
+    c.matrix[12] = f.cellX + f.localX; c.matrix[13] = f.cellY + f.localY; c.matrix[14] = f.cellZ + f.localZ;
   }
 
   private removeCarrier(i: number): void {

@@ -1,4 +1,11 @@
 import type { SkyFrameInput } from '@ac/acgl2';
+import { isDreamWeave } from '../edition.js';
+
+/**
+ * THE sky follow switch of the host: the DreamWeave edition's smooth-follow sky (owner ruling 2026-12-02). main.ts hands this one function to both readers, the sky input
+ * (`skyFrameSource`, acgl2's sky objects) and the weather carriers (`SkyWeatherEmitters`, the non-weather Setup carriers), so the two cannot disagree.
+ */
+export const skyFollowEdition = (): boolean => isDreamWeave();
 
 /** The slice of SkyboxRenderer the acgl2 sky input reads (structural: the host passes the real one). */
 export interface SkyClock {

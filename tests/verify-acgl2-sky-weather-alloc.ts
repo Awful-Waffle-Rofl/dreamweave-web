@@ -14,29 +14,38 @@ import { allocPerFrame, describeAlloc, positiveControl } from './_harness/allocP
 
 const anchorOf = (props: number) => skyAnchor(props);
 
+/** Warm `frame` over 3 carriers with 2 handles each (one non-weather, two weather) and measure it; `follow` is the edition switch the carriers read every frame. */
+function measure(follow: () => boolean, label: string): void {
+  const w = new SkyWeatherEmitters(follow);
+  const alive = {};
+  const noop = (): void => { /* none */ };
+  let n = 1;
+  const t = {
+    startSkyParticle: () => n++,
+    particles: { stop: () => true, destroy: () => true, emitterOf: () => alive },
+    skyParticles: [{ update: noop }, { update: noop }],
+  } as unknown as SkyWeatherTarget;
+  const camera = new Float64Array([300, 10, 400]);
+  w.frame(t, camera, 0, true);
+  const info = {} as unknown as ParticleEmitterInfo;
+  for (const props of [0, 0x5, 0xd]) { const a = anchorOf(props); w.sink(a, info, { x: 0, y: 0, z: 0 }); w.sink(a, info, { x: 0, y: 0, z: 0 }); }
+  expect(w.carrierCount).toBe(3);
+  const clock = new Float64Array(1); // a captured `let` double would box one heap number per frame in the test itself
+  const step = (): void => { clock[0] += 16; camera[0] += 0.01; w.frame(t, camera, clock[0], true); };
+  for (let i = 0; i < 8; i++) step();
+  const r = allocPerFrame(step, { frames: 2000, warmup: 20000 });
+  console.log(`SkyWeatherEmitters.frame (${label}): ${describeAlloc(r)}`);
+  expect(r.bytesPerFrame).toBeGreaterThan(-1);
+  expect(r.bytesPerFrame).toBeLessThan(8);
+  expect(positiveControl().bytesPerFrame).toBeGreaterThan(r.bytesPerFrame);
+}
+
 describe('SkyWeatherEmitters.frame allocates nothing once warm', () => {
   it('3 carriers with 2 handles each, both sky layers stepped every frame: under the probe ceiling, and the probe sees a positive control', () => {
-    const w = new SkyWeatherEmitters();
-    const alive = {};
-    const noop = (): void => { /* none */ };
-    let n = 1;
-    const t = {
-      startSkyParticle: () => n++,
-      particles: { stop: () => true, destroy: () => true, emitterOf: () => alive },
-      skyParticles: [{ update: noop }, { update: noop }],
-    } as unknown as SkyWeatherTarget;
-    const camera = new Float64Array([300, 10, 400]);
-    w.frame(t, camera, 0, true);
-    const info = {} as unknown as ParticleEmitterInfo;
-    for (const props of [0, 0x5, 0xd]) { const a = anchorOf(props); w.sink(a, info, { x: 0, y: 0, z: 0 }); w.sink(a, info, { x: 0, y: 0, z: 0 }); }
-    expect(w.carrierCount).toBe(3);
-    const clock = new Float64Array(1); // a captured `let` double would box one heap number per frame in the test itself
-    const step = (): void => { clock[0] += 16; camera[0] += 0.01; w.frame(t, camera, clock[0], true); };
-    for (let i = 0; i < 8; i++) step();
-    const r = allocPerFrame(step, { frames: 2000, warmup: 20000 });
-    console.log(`SkyWeatherEmitters.frame: ${describeAlloc(r)}`);
-    expect(r.bytesPerFrame).toBeGreaterThan(-1);
-    expect(r.bytesPerFrame).toBeLessThan(8);
-    expect(positiveControl().bytesPerFrame).toBeGreaterThan(r.bytesPerFrame);
+    measure(() => false, 'follow off');
+  }, 120_000);
+
+  it('the same with the DreamWeave follow on: the non-weather carrier takes the follow branch every frame, still under the ceiling', () => {
+    measure(() => true, 'follow on');
   }, 120_000);
 });
