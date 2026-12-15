@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "name": "ms-hand-cast",
+  "teleport": "@teleloc 0xCE940030 [132 180 20] 1 0 0 0",
+  "heading": 0,
+  "pitch": -5,
+  "cameraDistance": 3,
+  "preset": "high",
+  "tier": {
+    "landscapeDrawDistance": 15,
+    "degradeDistance": 100,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": 1
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.5,
+    "dayGroup": 0,
+    "skyEmitters": "hidden"
+  },
+  "population": {
+    "mode": "live"
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "local",
+    "buildId": "seed",
+    "at": "2026-12-14T00:00:00.000Z"
+  },
+  "notes": "Milestone A/B watch item (hand and weapon part emitter on a cast): the Eastham square from a close boom (3 m) so the character and its hands fill the frame; the tool casts spell 1161 (window.__castSpell) and captures a strip of live frames. Needs a character that can cast (a Developer account)."
+}
