@@ -44,9 +44,10 @@ export type CellMode = typeof CELL_MODE_OUTDOORS | typeof CELL_MODE_INDOOR_VIEW 
  *   Valid until the next `update`.
  * - `openGate`: drawn surface cells that belong to their block's building-portal stab set (visible through an open doorway gate).
  * - `landscape`: whether the landscape draws this frame (false in a dungeon and in a sealed or portal-less indoor view).
- * - `pool`: the cells whose DAT lights count this frame. Indoor view: the viewer's cell and its PVS. Dungeon: every streamed cell unless the source says
- *   otherwise (retail's light table is not narrowed by the view flood: CEnvCell::add_dynamic_lights @ 0052d410 walks the whole `visible_cell_table`),
- *   so a lamp in a cell the flood hides still lights what is drawn.
+ * - `pool`: the cells whose DAT lights count this frame. Outdoors and in an indoor view (since #705): every streamed building cell, drawn or not, so the pool and the
+ *   burnt colours do not change with where the camera looks or stands; the lights are ranked from the PLAYER's position, not the camera's (see `collectSurfaceCell`).
+ *   Dungeon: every streamed cell unless the source says otherwise (retail's light table is not narrowed by the view flood: CEnvCell::add_dynamic_lights @ 0052d410
+ *   walks the whole `visible_cell_table`), so a lamp in a cell the flood hides still lights what is drawn.
  */
 export interface CellFrame {
   mode: CellMode;

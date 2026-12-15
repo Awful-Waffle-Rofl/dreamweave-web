@@ -69,7 +69,6 @@ export const MILESTONE_SHOTS: readonly ShotSpec[] = [
   { id: 'inn-a9b4', scenario: 'inn-a9b4', kind: 'still', headings: [0, 180], watch: 'standard set: the Holtburg inn interior, noon' },
   { id: 'inn-a9b4-night', scenario: 'inn-a9b4-night', kind: 'still', headings: [0], absoluteDay: 1000, watch: 'owner settings at night: the inn interior with the night sky and lights' },
   { id: 'door-hill', scenario: 'door-hill-a9b4', kind: 'still', headings: [0], watch: 'owner bug 2026-12-14 (bugdepth): standing on the Holtburg hill (0xA9B40012) below a house; its door, steps, crates and fence pieces must be hidden by the terrain in front of them, not drawn over it' },
-  { id: 'dungeon-1', scenario: 'dungeon-1', kind: 'still', headings: [0, 90, 180, 270], watch: 'standard set: dungeon-1; the door in cell 0x114 about 15 m straight ahead of the spawn camera (heading 0): fdf0e334 draws it, acgl2 did not at 12-14 (#648)' },
   { id: 'drift-hub', scenario: 'ms-drift-hub', kind: 'still', headings: [0, 90, 180, 270], watch: 'standard set: the Drift hub (cell 0x0133, realm 1), four headings' },
   { id: 'drift-021e', scenario: 'ms-drift-021e', kind: 'still', headings: [0, 180], watch: 'Drift interior cell 0x0007021e (#661): fdf0e334 draws the room geometry; acgl2 captured a dark void and one flame emitter' },
   { id: 'drift-026e', scenario: 'ms-drift-026e', kind: 'still', headings: [0, 180], watch: 'Drift interior cell 0x0007026e (#661): same check (no recorded standing point: the 021e one is used)' },
@@ -86,7 +85,7 @@ export function shotById(id: string): ShotSpec {
   return s;
 }
 
-/** The scenarios the milestone perf A/B times (the standard perf-lab scenes that run without a server-side setup: no prep, no realm, no spawn). */
+/** The scenarios the milestone perf A/B times (the standard perf-lab scenes that run without a server-side setup: no prep, no realm, no spawn). dungeon-1 is PERF ONLY: its pink is a shifting light / haze that cannot be compared frame to frame (owner ruling 2026-12-15), so it has no entry in MILESTONE_SHOTS; its frame times are fine. */
 export const PERF_SCENES: readonly string[] = ['eastham-square', 'eastham-square-night', 'holtburg-town-view', 'inn-a9b4', 'dungeon-1'];
 
 // ---- per-frame statistics ---------------------------------------------------------------------------------------------------------------------
