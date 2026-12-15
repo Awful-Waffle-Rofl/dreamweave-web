@@ -356,7 +356,7 @@ describe('the Frame block carries the switch', () => {
     expect(b.build(true).sway).toBe(false);
   });
 
-  it('OFF = TODAY on the real frame path: a world whose foliage parts carry sway records, drawn with the switch off, issues the same GL calls (a steady-state frame, after the load's one-time upload) and uploads the same Frame block as the same world with no records', () => {
+  it('OFF = TODAY on the real frame path: a world whose foliage parts carry sway records, drawn with the switch off, issues the same GL calls (a steady-state frame, after the one-time upload at load) and uploads the same Frame block as the same world with no records', () => {
     const run = (withRecords: boolean) => {
       const r = rig();
       const slot = r.w.addBlock(blockId(0, 0));

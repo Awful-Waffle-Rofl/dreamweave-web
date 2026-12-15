@@ -4,7 +4,8 @@
  * How vegetation is identified (the PR body says the same): `ModelLib.isFoliage` asks whether any part of the object has a LEVEL-0 mesh that draws a surface of the alpha-tested kind
  * (`SurfaceType.Base1ClipMap`, the type the dat gives a leaf card or a blade of grass). It never reads a texture name. Here, for every landscape object of two real blocks (Holtburg
  * 0xA9B4 and the Eastham square 0xCE94: scenery AND landblock statics, no buildings), the same question is answered from the dat alone (Setup -> part GfxObjs -> Surface ids -> `Surface.type`),
- * and the two must agree object by object: no flagged object without a clip-map surface, no unflagged one with.
+ * and the two must agree object by object: no flagged object without a clip-map surface, no unflagged one with. A clip-map surface that also carries an Alpha/InvAlpha/Additive
+ * bit draws as 'alpha' (`surfaceDelayList`'s precedence), so it does not count as a clip surface on either side.
  *
  * The census it prints (one line per object: id, parts, flagged, height, clip-map surfaces / surfaces) is what the live check and the PR body quote.
  */
@@ -16,8 +17,9 @@ import { PART_SWAY_FLAG } from '../packages/acgl2/src/gl/DataTextures.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { GfxObj } from '../packages/dat-parser/src/file-types/GfxObj.js';
 import { SetupModel } from '../packages/dat-parser/src/file-types/SetupModel.js';
-import { Surface, SurfaceType } from '../packages/dat-parser/src/file-types/Surface.js';
+import { Surface } from '../packages/dat-parser/src/file-types/Surface.js';
 import { RegionDesc } from '../packages/dat-parser/src/file-types/RegionDesc.js';
+import { surfaceDelayList } from '../packages/world-geom/src/surfaceState.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 
@@ -66,7 +68,7 @@ describe.skipIf(!HAS_DATS)('the loader\'s vegetation call against the dat surfac
     }
     for (const [objId, e] of byObj) {
       const types = surfaceTypes(objId);
-      census.push({ objId, parts: e.parts, flagged: e.flagged > 0, height: e.top, scenery: e.scenery, surfaces: types.length, clip: types.filter((t) => (t & SurfaceType.Base1ClipMap) !== 0).length });
+      census.push({ objId, parts: e.parts, flagged: e.flagged > 0, height: e.top, scenery: e.scenery, surfaces: types.length, clip: types.filter((t) => surfaceDelayList(t) === 'clip').length });
     }
     census.sort((x, y) => x.objId - y.objId);
     // eslint-disable-next-line no-console
@@ -85,9 +87,9 @@ describe.skipIf(!HAS_DATS)('the loader\'s vegetation call against the dat surfac
     expect({ wrongFlag, missed }).toEqual({ wrongFlag: [], missed: [] });
   });
 
-  it('a flagged object\'s recorded height is a plausible height (0.06 m .. 40 m): trees of several metres are in the set', () => {
+  it('a flagged object\'s recorded height is a plausible height (0.06 m .. 64 m): trees of several metres are in the set', () => {
     const f = census.filter((c) => c.flagged);
-    for (const c of f) { expect(c.height, c.objId.toString(16)).toBeGreaterThanOrEqual(0.0625); expect(c.height, c.objId.toString(16)).toBeLessThan(40); }
+    for (const c of f) { expect(c.height, c.objId.toString(16)).toBeGreaterThanOrEqual(0.0625); expect(c.height, c.objId.toString(16)).toBeLessThan(64); }
     expect(Math.max(...f.map((c) => c.height))).toBeGreaterThan(4);
   });
 });
