@@ -28,7 +28,7 @@ export type WalkRow = [number, number, number, number, number, number, number, n
  */
 export const RECORD_JS = `(() => {
   const w = window; if (w.__walkRec) w.__walkRec.stop = true;
-  const rec = { rows: [], stop: false, err: null, ring: [], keep: [], post: 0, changes: 0, prev: '' }; w.__walkRec = rec;
+  const rec = { rows: [], taken: 0, stop: false, err: null, ring: [], keep: [], post: 0, changes: 0, prev: '' }; w.__walkRec = rec;
   const ac = w.__ac, sm = ac.sceneManager;
   const canvas = [...document.querySelectorAll('canvas')].sort((a, b) => b.width * b.height - a.width * a.height)[0];
   const camPos = () => {
@@ -47,7 +47,7 @@ export const RECORD_JS = `(() => {
       const key = (iv ? 1 : 0) + ':' + (iv ? iv.viewerCell : 0);
       if (canvas) {
         const cap = { row, p: createImageBitmap(canvas) };
-        if (rec.prev !== '' && key !== rec.prev && rec.changes < 6) { rec.changes++; for (const r of rec.ring) rec.keep.push(r); rec.post = 3; }
+        if (rec.prev !== '' && key !== rec.prev && rec.changes < 6) { rec.changes++; for (const r of rec.ring) rec.keep.push(r); rec.ring = []; rec.post = 3; }
         if (rec.post > 0) { rec.keep.push(cap); rec.post--; } else { rec.ring.push(cap); if (rec.ring.length > 3) { const old = rec.ring.shift(); old.p.then((b) => b.close()).catch(() => {}); } }
       }
       rec.prev = key;
@@ -57,7 +57,7 @@ export const RECORD_JS = `(() => {
   w.requestAnimationFrame(tick);
   return true;
 })()`;
-export const TAKE_JS = `(() => { const r = window.__walkRec; const rows = r ? r.rows : []; if (r) r.rows = []; return { rows, err: r && r.err || null }; })()`;
+export const TAKE_JS = `(() => { const r = window.__walkRec; if (!r) return { rows: [], start: 0, err: null }; const start = r.taken, rows = r.rows.slice(start); r.taken = r.rows.length; return { rows, start, err: r.err || null }; })()`;
 /** Convert the kept frames to JPEG data URLs (async: the bitmaps resolve first) and clear them. */
 export const TAKE_CAPS_JS = `(async () => {
   const r = window.__walkRec; if (!r) return [];
@@ -116,7 +116,7 @@ export async function main(argv: string[]): Promise<number> {
   const flag = (n: string, dflt: string): string => { const i = argv.indexOf(`--${n}`); return i >= 0 && argv[i + 1] ? argv[i + 1]! : dflt; };
   const scenarioName = flag('scenario', 'owner-bug-cottage-doorway'), label = flag('label', 'doorway-walk');
   const runsDir = flag('runs-dir', 'runs-acgl2'), settleMs = Number(flag('settle-ms', '12000'));
-  const reps = Number(flag('reps', '2')), cycles = Number(flag('cycles', '0')), stepMs = Number(flag('step-ms', '900')), pulses = Number(flag('pulses', '0')), inMs = Number(flag('walk-in-ms', '2200')), outMs = Number(flag('walk-out-ms', '2500'));
+  const reps = Number(flag('reps', '3')), cycles = Number(flag('cycles', '0')), stepMs = Number(flag('step-ms', '900')), pulses = Number(flag('pulses', '0')), inMs = Number(flag('walk-in-ms', '2200')), outMs = Number(flag('walk-out-ms', '2500'));
   const inYaw = yawOfCompass(Number(flag('in-heading', '315'))), outYaw = yawOfCompass(Number(flag('out-heading', '135')));
   const deps = defaultDeps(log, { argv });
   const scenario = deps.loadScenario(scenarioName);
@@ -131,7 +131,8 @@ export async function main(argv: string[]): Promise<number> {
       if (!went.arrived) { log(`[doorway-walk] ${gotoFailureText(went)}`); return 3; }
       await page.waitForTimeout(settleMs);
       await page.evaluate(RECORD_JS);
-      const take = async (): Promise<WalkRow[]> => { const g = await page.evaluate(TAKE_JS) as { rows: WalkRow[]; err: string | null }; if (g.err) log(`[doorway-walk] recorder error ${g.err}`); return g.rows; };
+      let lastStart = 0;
+      const take = async (): Promise<WalkRow[]> => { const g = await page.evaluate(TAKE_JS) as { rows: WalkRow[]; start: number; err: string | null }; if (g.err) log(`[doorway-walk] recorder error ${g.err}`); lastStart = g.start; return g.rows; };
       // a closed door blocks the walk: use it, let it swing, then stand at the scenario pose again (the door stays open for a while)
       const openAndReturn = async (): Promise<void> => {
         const o = await page.evaluate(OPEN_DOOR_JS);
@@ -142,8 +143,8 @@ export async function main(argv: string[]): Promise<number> {
         await page.waitForTimeout(1200);
       };
       // phase A: walk in through the open door, turn round and walk back out (the door swings shut after a few seconds, so a blocked exit uses it again and retries); every change of the
-      // indoor flag or the viewer cell keeps the frames around it (cap-<rep>-<row>.jpg)
-      const walks: Array<{ rep: number; rows: WalkRow[]; flashes: ReturnType<typeof findFlashes>; transitions: ReturnType<typeof transitions>; caps: Array<{ row: number; file: string }> }> = [];
+      // indoor flag or the viewer cell keeps the frames around it (cap-<rep>-<absolute row>.jpg; absolute row = rowsStart + index into rows)
+      const walks: Array<{ rep: number; rows: WalkRow[]; rowsStart: number; flashes: ReturnType<typeof findFlashes>; transitions: ReturnType<typeof transitions>; caps: Array<{ row: number; file: string }> }> = [];
       for (let rep = 0; rep < reps; rep++) {
         await teleport(page, scenario.teleport, 6000);
         await openAndReturn();
@@ -166,6 +167,7 @@ export async function main(argv: string[]): Promise<number> {
           await page.waitForTimeout(1800);
         }
         const rows = await take();
+        const rowsStart = lastStart;
         const caps = (await page.evaluate(TAKE_CAPS_JS)) as Array<{ row: number; url?: string; err?: string }>;
         const saved: Array<{ row: number; file: string }> = [];
         for (const k of caps) {
@@ -174,7 +176,7 @@ export async function main(argv: string[]): Promise<number> {
           writeFileSync(join(dir, file), Buffer.from(k.url.slice(k.url.indexOf(',') + 1), 'base64'));
           saved.push({ row: k.row, file });
         }
-        const w = { rep, rows, flashes: findFlashes(rows), transitions: transitions(rows), caps: saved };
+        const w = { rep, rows, rowsStart, flashes: findFlashes(rows), transitions: transitions(rows), caps: saved };
         walks.push(w);
         log(`[doorway-walk] rep ${rep}: ${rows.length} frames, ${w.transitions.length} state changes, flashes ${JSON.stringify(w.flashes)}, captures ${saved.map((x) => x.row).join(',')}`);
         log(`[doorway-walk] rep ${rep} transitions ${JSON.stringify(w.transitions)}`);
