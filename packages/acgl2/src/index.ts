@@ -165,6 +165,12 @@ export interface FrameInput {
    */
   glowGain?: number;
   /**
+   * The weapon glow's gain this frame (the DreamWeave elemental weapon light, `ServerObjects.setGlow`; docs/acgl2-dropped-enhanced.md section 7): the intensity of every glowing object's
+   * light is multiplied by it, in BOTH tables the light reaches - the outdoor glow region (land and mesh) and the dynamic lights of the env cells (the cell program). 0 or omitted: the
+   * feature is off and no weapon light is collected. It is separate from `glowGain` because the viewer's own gain rule differs (a lamp never lights a dungeon, a weapon does).
+   */
+  weaponGlowGain?: number;
+  /**
    * Anisotropic filtering for every texture array: the model and surface textures and both terrain arrays (colour and alpha maps,
    * which three's TextureSamplerPrefs filters the same way as every registered texture). Retail's Texture Filtering = Anisotropic
    * samples at the device's cap. The max anisotropy wanted, clamped to the device's (EXT_texture_filter_anisotropic; 1 or an absent
@@ -359,6 +365,8 @@ export class Acgl2 {
    */
   readonly glow = new GlowIndex();
   private glowWasLive = false;
+  /** The weapon glow lights of this frame (`ServerObjects.collectGlow` with no pool): they go to the glow region through `glow.setWeapons`. Cleared every frame. */
+  private readonly weaponLights = new LightList();
   /** The camera `beginFrame` was last given (f64, copied: the Frame block and the light positions must be relative to the SAME camera). */
   private readonly frameCamera = new Float64Array(3);
   private cameraKnown = false;
@@ -1015,6 +1023,9 @@ export class Acgl2 {
     const os = this.objStatic, od = this.objDynamic;
     os.clear(); od.clear();
     this.serverObjects?.collectLights(this.poolLookup, os, od);
+    // The DreamWeave weapon glow (a wielded element weapon, a missile in flight) lights the cell too: its light joins the dynamic list, ranked from its object's origin like any other.
+    const wg = f.weaponGlowGain ?? 0;
+    if (wg > 0) this.serverObjects?.collectGlow(this.poolLookup, od, wg);
     // The player, not the eye: `Render::insert_light` @ 0054d1b0 ranks a static light by its squared distance to `player_pos`, so in third person the nearest-N follows the
     // player and not the boom. The pose is the viewer light's (the player 2 m up), handed over whether or not the light is on; before one arrives the camera stands in.
     const pp = this.playerPos;
@@ -1109,7 +1120,14 @@ export class Acgl2 {
     const gain = f.glowGain ?? 0;
     const sealed = w.cellFrameActive && w.cellFrameMode === 2;
     const want = gain > 0 && !sealed;
-    if (!w.cellFrameActive && (want || this.glowWasLive)) this.beginLights(); // outdoors nothing else fills the table
+    // The weapon lights: collected only while the host asks (the effect off = no list walk, nothing written), and not for a sealed viewer (no land, no mesh draws there).
+    const wl = this.weaponLights;
+    wl.clear();
+    const wg = f.weaponGlowGain ?? 0;
+    if (wg > 0 && !sealed) this.serverObjects?.collectGlow(null, wl, wg);
+    if (wl.count > 0 || this.glow.weaponCount > 0) this.glow.setWeapons(wl);
+    const wantW = wl.count > 0;
+    if (!w.cellFrameActive && (want || wantW || this.glowWasLive)) this.beginLights(); // outdoors nothing else fills the table
     return this.glow.fill(this.lightTable, this.frameCamera, want ? gain : 0);
   }
 

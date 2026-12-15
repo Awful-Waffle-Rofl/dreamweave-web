@@ -8,6 +8,7 @@ import type { SkyWeatherEmitters, SkyWeatherTarget } from './skyWeather.js';
 import type { WorldParticleAdopter, WorldParticleManager } from './worldParticles.js';
 import type { HorizonAdopter, HorizonRingTarget } from './horizonAdopter.js';
 import type { MarkerAdopter, MarkerTarget } from './markerAdopter.js';
+import type { WeaponGlowAdopter, WeaponGlowTarget } from './weaponGlow.js';
 import type { SkyGradientAdopter, SkyGradientTarget } from './skyGradientAdopter.js';
 import type { SkyCloudAdopter, SkyCloudTarget } from './skyCloudAdopter.js';
 import type { SkyDetailAdopter, SkyDetailTarget } from './skyDetailAdopter.js';
@@ -72,7 +73,7 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   /** Back to the landscape alone (the cell feed went away). */
   clearCellFrame?(): void;
   /** The server-object layer (A3.2; optional: an older core, or one built without a dynamic band, lacks it: no server object is drawn). */
-  readonly serverObjects?: (Acgl2ObjectTarget & { readonly litObjects?: number }) | null;
+  readonly serverObjects?: (Acgl2ObjectTarget & { readonly litObjects?: number; setGlow?: WeaponGlowTarget['setGlow'] }) | null;
   /** H4 (`knobs.objects.dynFeed`): 1 = compose a dynamic part's matrix only when its inputs changed (`DynamicParts.skipUnchanged`), 2 = also pad its filing (`paddedFiling`). Optional: an older core has none. */
   setDynFeed?(level: number): void;
   /** H12 (`knobs.objects.listFix`): reuse a static landscape part's visit while the camera state is unchanged (`World.reuseStatic`). */
@@ -177,6 +178,8 @@ export interface Acgl2InstallDeps {
   horizon?: HorizonAdopter;
   /** The world markers (M6; optional): the quest glyphs, pin and Nav beams with their pools and labels, and Patrol's rings and ribbon are DRAWN by acgl2 after its alpha pass. See markerAdopter.ts. */
   markers?: MarkerAdopter;
+  /** The elemental weapon lights (E7; optional): the wielded items and missiles in flight whose UiEffects name an element carry a light acgl2 casts on the ground and into the cells, while the `lights` effect is on. See weaponGlow.ts. */
+  weaponGlow?: WeaponGlowAdopter;
   /** The sky gradient sphere (M6; optional): drawn by acgl2 under the retail sky objects while it draws those. See skyGradientAdopter.ts. */
   skyGradient?: SkyGradientAdopter;
   /** The cloud detail (M6; optional): the `clouds` Enhanced layer, drawn by acgl2 on the cloud layers of the sky objects. See skyCloudAdopter.ts. */
@@ -405,6 +408,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     deps.worldParticles?.release();
     deps.horizon?.release();
     deps.markers?.release();
+    deps.weaponGlow?.release();
     deps.skyGradient?.release();
     deps.skyClouds?.release();
     deps.skyDetail?.release();
@@ -587,7 +591,14 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
         log('[acgl2] object feed update threw', err);
         try { deps.objects.feed.release(); } catch { /* the feed forgets its books regardless */ }
       }
-    }
+      // The weapon lights ride the objects the feed just posed: the held copies it holds now, the missiles it built. With the `lights` effect off the adopter gives acgl2 nothing.
+      if (deps.weaponGlow) {
+        try { deps.weaponGlow.frame(a.serverObjects?.setGlow ? (a.serverObjects as WeaponGlowTarget) : null, deps.objects.feed, objectFrameNo); } catch (err) {
+          log('[acgl2] weapon glow threw', err);
+          try { deps.weaponGlow.release(); } catch { /* the adopter forgets its books regardless */ }
+        }
+      }
+    } else deps.weaponGlow?.release(); // no object feed this frame: no held copy to light, and the ones it lit are gone
     // The looping statics: stepped before beginFrame by retail's own gate (drawn or not).
     const held = deps.statics === true && feedState === 'attached' ? a.statics : null;
     if (held && (a.updateStaticsFrom || a.updateStatics)) {
