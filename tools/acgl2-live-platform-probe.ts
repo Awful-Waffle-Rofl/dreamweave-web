@@ -4,6 +4,7 @@
  *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-live-platform-probe.ts [--scenario ms-drift-hub] [--label own-platform] [--runs-dir runs-acgl2]
  *
  * Boots the scenario (the hub, cell 0x0133 of landblock 0x0007), reads the interior collision as registered (acDebug.dungeonCylinders: the cylinders nearest the player), then:
+ *  - RUN-ON (the owner's case): runs straight at the platform from the hub arrival as booted, then from the floor 6.5 m south heading north;
  *  - WALK-ON: teleports 2.5 m short of the biggest nearby cylinder (the platform: Setup 0x020018c5's CylSphere, no physics BSP) facing east, walks forward, and reads the feet height every 100 ms;
  *  - WALK-OFF: the same walk carries on over the far rim, where the feet must come back down to the floor;
  *  - ARRIVE-ON: teleports onto the top;
@@ -127,6 +128,37 @@ export async function main(argv: string[]): Promise<number> {
       // WALK-ON / WALK-OFF: from 2.5 m outside the rim, walk east across the platform and on over its far rim, sampling every 100 ms with the
       // horizontal distance from the platform's axis (world), so each feet height is judged on the top or off it.
       const axisDist = (st: Record<string, unknown>): number => { const w = st.world as number[]; return Math.hypot(w[0]! - plat.x, w[2]! - plat.z); };
+      // RUN-ON (the owner's case, 2026-12-15): held run (KeyW, run by default) straight at the platform, sampled every 100 ms by distance
+      // from its axis. (a) from the hub arrival exactly as the scenario booted it (no teleport yet), aimed at the platform's centre;
+      // (b) from the floor 6.5 m south of the centre (a teleport at floor level, not above the platform), heading north. Forward is
+      // (-sin yaw, -cos yaw) in world x / z (CameraController's move), so the yaw toward (dx, dz) is atan2(-dx, -dz).
+      const runOn = async (name: string, yaw: number): Promise<ReturnType<typeof walkVerdict>> => {
+        await page.evaluate(`window.acDebug.setPlayerYaw(${yaw})`);
+        await page.waitForTimeout(300);
+        await page.evaluate('window.acDebug.groundTrace(true)');
+        const start = await state();
+        const running = await page.evaluate('window.__ac.cameraController.isRunning') as boolean;
+        const samples: Array<{ d: number; feet: number }> = [];
+        await page.evaluate(`window.__ac.cameraController.handleKeyDown('KeyW', false, false, true)`);
+        for (let i = 0; i < 30; i++) {
+          await page.waitForTimeout(100);
+          const s = await state();
+          samples.push({ d: +axisDist(s).toFixed(2), feet: +(s.feetY as number).toFixed(3) });
+        }
+        await page.evaluate(`window.__ac.cameraController.handleKeyUp('KeyW', true)`);
+        const trace = await page.evaluate('window.acDebug.groundTrace(false)') as Array<Record<string, unknown>>;
+        const v = walkVerdict(samples, plat.r, plat.y1);
+        out[name] = { start, running, samples, verdict: v, trace };
+        log(`${name} running=${running} (distance from the platform axis | feet y, every 100 ms): ${samples.map((w) => `${w.d}|${w.feet}`).join(' ')}`);
+        log(`${name} verdict ${JSON.stringify(v)}`);
+        if (v.onTop !== 'ok') log(`${name} trace (changes only): ${compactTrace(trace)}`);
+        await shot(name);
+        return v;
+      };
+      const pw0 = st0.world as number[];
+      const runArrival = await runOn('run-on-arrival', Math.atan2(-(plat.x - pw0[0]!), -(plat.z - pw0[2]!)));
+      await teleport(page, tele(cx, cy - 6.5, 0), 8000);
+      const runSouth = await runOn('run-on-south', Math.PI);
       await teleport(page, tele(cx - plat.r - 2.5, cy + GAPY, 0), 8000);
       const s1 = await state();
       log(`walk-on start ${JSON.stringify(s1)}`);
@@ -180,10 +212,10 @@ export async function main(argv: string[]): Promise<number> {
       const verdict = onTop(feet);
       const fallV = onTop(feetFall);
       const arriveV = standVerdict(sA.feetY as number, plat.y1);
-      out.verdict = { drop: verdict, fall: fallV, arrive: arriveV, walk: walkV };
+      out.verdict = { runArrival, runSouth, drop: verdict, fall: fallV, arrive: arriveV, walk: walkV };
       save();
-      const all = verdict === 'ok' && fallV === 'ok' && arriveV === 'ok' && walkV.onTop === 'ok' && walkV.off === 'ok';
-      console.log(`PLATFORM_STAND ${all ? 'ok' : 'BELOW'} drop ${verdict} feetY ${feet.toFixed(2)} fall ${fallV} feetY ${feetFall.toFixed(2)} arrive ${arriveV} cylinderTop ${plat.y1.toFixed(2)} walkOnTop ${walkV.onTop} (min ${walkV.minOnTop}) walkOff ${walkV.off} (end ${walkV.endFeet})`);
+      const all = runArrival.onTop === 'ok' && runSouth.onTop === 'ok' && verdict === 'ok' && fallV === 'ok' && arriveV === 'ok' && walkV.onTop === 'ok' && walkV.off === 'ok';
+      console.log(`PLATFORM_STAND ${all ? 'ok' : 'BELOW'} runOnArrival ${runArrival.onTop} (min ${runArrival.minOnTop}) runOnSouth ${runSouth.onTop} (min ${runSouth.minOnTop}) drop ${verdict} feetY ${feet.toFixed(2)} fall ${fallV} feetY ${feetFall.toFixed(2)} arrive ${arriveV} cylinderTop ${plat.y1.toFixed(2)} walkOnTop ${walkV.onTop} (min ${walkV.minOnTop}) walkOff ${walkV.off} (end ${walkV.endFeet})`);
       return all ? 0 : 4;
     } finally {
       try { await session.close(); } finally { await deps.closeOwnPages(); }
