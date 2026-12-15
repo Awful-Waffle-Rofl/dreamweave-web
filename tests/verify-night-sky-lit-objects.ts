@@ -214,7 +214,7 @@ describe('VISUAL.night-sky-vs-retail: SkyboxRenderer lights its sky objects', ()
   }
 
   it('a one-sided sky part keeps its front-face culling', () => {
-    expect(entry(sunnyAt(0.5), 2).litMaterials[0].material.side).toBe(THREE.FrontSide); // the arc (the base sky box is a record layer, not a mesh)
+    expect(entry(sunnyAt(0.5), 3).litMaterials[0].material.side).toBe(THREE.FrontSide); // the non-disc arc (the base sky box is a record layer, the sun a disc: neither is a mesh)
   });
 
   it('every surface gets the retail-lit sky material, DAT Additive ones included', () => {
@@ -222,7 +222,7 @@ describe('VISUAL.night-sky-vs-retail: SkyboxRenderer lights its sky objects', ()
     // every sky part whatever its surface type; SetSurface @ 0059c4d0 lets
     // the Additive bit pick only the blend (SRCALPHA/ONE) and the fog.
     const sky = sunnyAt(0.994);
-    for (const i of [2, 3]) {
+    for (const i of [3]) {
       const e = entry(sky, i);
       expect(e.litMaterials).toHaveLength(1);
       expect(retailLightingKindOf(e.litMaterials[0].material)).toBe('sky');
