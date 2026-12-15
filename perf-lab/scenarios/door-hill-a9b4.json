@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "name": "door-hill-a9b4",
+  "teleport": "@teleloc 0xA9B40012 [63.76 29.7 89.14] 0.9063 0 0 -0.4226",
+  "heading": 50,
+  "pitch": 0,
+  "cameraDistance": 0,
+  "preset": "high",
+  "tier": {
+    "landscapeDrawDistance": 15,
+    "degradeDistance": 100,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": 1
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.5,
+    "dayGroup": 0,
+    "skyEmitters": "hidden"
+  },
+  "population": {
+    "mode": "live"
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "local",
+    "buildId": "seed",
+    "at": "2026-12-14T00:00:00.000Z"
+  },
+  "notes": "The owner's bug-depth pose (2026-12-14, acgl2 build f7431b1e, High preset): Holtburg landblock 0xA9B4, outdoor cell 0x0012, standing on the hill below a house, rotation [0.907 0 0 -0.421] which faces compass 50. The house door, steps, crates and fence pieces drew over the terrain that should hide them. Pitch and boom are the retail defaults (the owner's real values are not known)."
+}
