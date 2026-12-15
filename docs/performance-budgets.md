@@ -688,6 +688,13 @@ sim submit --class batch --no-page --mem 5 --machine midrange1 --source worktree
 npx tsx tools/gfx-ab.ts --help
 ```
 
+One effect key at one scene (the call builders use), e.g. `lights` at `eastham-square-night`; swap `--effects` and `--scenes`, and repeat the control flags for the key:
+
+```
+sim submit --class batch --no-page --mem 5 --machine midrange1 --budget 40m --source commit:<sha> --repo dreamweave-web --pull runs-acgl2 -- \
+  bash -c 'bash tools/acgl2-live-twin.sh npx tsx tools/gfx-ab.ts --label <name> --scenes eastham-square-night --effects lights --expect-diff lights@eastham-square-night; r=$?; echo F0_EXIT=$r; exit $r'
+```
+
 `tools/acgl2-live-twin.sh` serves the tree and sets `AC_BASE`; the staff account comes from the pool. The scene's own pins are applied by the perf-lab scenario (preset,
 tier rows, day group, frozen clock, sky emitters hidden); the tool then sets the preset (`--preset`, default `high`) with its overrides cleared and switches ONE key per arm
 through `gfx.setEffects` with the full vector (`persist: false`).
@@ -701,7 +708,12 @@ through `gfx.setEffects` with the full vector (`persist: false`).
   half width (Student t). A column "moved" only if that interval excludes 0 AND |change| is at least `--tolerance-ms` (default 0.1).
 - **Pixels.** One frozen frame per arm; the count of pixels over `--pixel-threshold` (of 255) between them, judged against each arm's own repeat floor. A key that draws
   something but costs nothing measurable still reads as a difference here.
-- **Reading.** `DIFFERENCE` when a column moved or the pixels differ, otherwise `no difference`.
+- **Vsync-free.** The chunk never waits for a rAF: it calls the game loop's frame back to back inside one page task (the same method as the removed vsync-free
+  acgl2 A/B), so `total` is the frame's own CPU plus the GPU drain, normally a few ms. A run whose `total` median sits on a display refresh interval (60, 120, 144 Hz ...)
+  in BOTH arms with a tight p95 is `VSYNC-LOCKED`: the present blocked on vblank, `sync` then holds the wait and not GPU work, and the result is printed as
+  `VSYNC-LOCKED, NOT JUDGED`, fails any control it is part of and exits 3. Never quote a locked line.
+- **Reading.** `DIFFERENCE` when a column moved or the pixels differ, otherwise `no difference`. The pixel floor is each arm's own repeat count and the drift of the OFF
+  frame across a switch there and back (frames are taken off, on, off again), so a key that changes nothing does not read as a difference from settling state.
 - **Positive and negative controls.** `--expect-diff key@scene` must read DIFFERENCE (a consumed key: `lights` at night, `shadows`); `--expect-none key@scene` must read no
   difference (a key no host feature consumes yet, e.g. `smoothing` while per-pixel lighting is deferred). A control that reads the wrong way, or was not measured, prints
   `CONTROL FAILED` and exits 3; a run that hit `--budget-min` before judging everything also exits 3. Without controls a "no difference" proves nothing about the harness,

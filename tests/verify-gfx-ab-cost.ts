@@ -9,6 +9,7 @@ import {
   ARM_OFF, ARM_ON, COST_COLUMNS, EFFECT_KEYS, STANDARD_SCENES, armEffects, checkSwitch, columnStat, controlFailures, costExitCode, costLine, formatCostReport, pairedDeltas,
   parseCostArgs, pixelCheck, readsOf, runKeyCost, switchEffectJs, tCritical975, type CostOptions, type CostRecord, type CostResult, type CostRun,
 } from '../tools/lib/gfx-ab-cost.ts';
+import { vsyncLock } from '../tools/lib/gfx-ab-cost.ts';
 import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 
 const W = 8, H = 4;
@@ -105,8 +106,8 @@ describe('gfx-ab cost mode: the run over a fake page', () => {
     const { switches } = await run('lights', {}, 4);
     // 4 reps x 2 arms of chunks, then 2 capture switches (off, on), then the final off. Williams order for two arms: off,on then on,off.
     expect(switches.slice(0, 8)).toEqual([false, true, true, false, false, true, true, false]);
+    expect(switches.slice(8)).toEqual([false, true, false, false]); // the capture frames: off, on, off again; then the final off
     expect(switches.at(-1)).toBe(false);
-    expect(switches.length).toBe(8 + 2 + 1);
   });
 
   it('a switch the page did not honour throws instead of timing the wrong arm (effects ignored, or a classic preset)', async () => {
@@ -155,6 +156,37 @@ describe('gfx-ab cost mode: controls', () => {
     const b = await run('smoothing', {});
     const results = [{ ...a.result, scene: 'eastham-square-night' }, b.result];
     expect(controlFailures(results, o.expectations)).toEqual([]);
+  });
+});
+
+describe('gfx-ab cost mode: vsync guard and capture drift', () => {
+  const arm = (median: number, p95: number) => ({ n: 100, median, p95 });
+  const cols = (offT: ReturnType<typeof arm>, onT: ReturnType<typeof arm>) => {
+    const c = { off: arm(2, 3), on: arm(2, 3), delta: { mean: 0, se: 0, half: 0, reps: 9 }, moved: false };
+    return { cpu: c, sync: c, total: { ...c, off: offT, on: onT } } as unknown as Parameters<typeof vsyncLock>[0];
+  };
+  it('totals pinned to the 60 Hz interval in both arms are VSYNC-LOCKED, and the result is never judged', async () => {
+    expect(vsyncLock(cols(arm(16.67, 17.0), arm(16.7, 17.1)))).toMatch(/vsync-locked/);
+    // end to end: a page whose every frame takes one refresh interval, with a key that changes the picture
+    const p = fakePage('lights', { changesPixels: true });
+    const slow = { ...p.page, evaluate: async (js: string) => { const r = await p.page.evaluate(js) as { total?: number[]; cpu?: number[] }; if (r && r.total && r.cpu && r.cpu.length > 1) r.total = r.total.map(() => 16.7); return r; } };
+    const r = await runKeyCost(slow, 'eastham-square', 'lights', { ...OPTS }, Number.POSITIVE_INFINITY);
+    expect(r.result.reads).toBe('locked');
+    expect(costLine(r.result)).toContain('VSYNC-LOCKED, NOT JUDGED');
+    expect(costExitCode({ results: [r.result], stopped: null }, { expectations: [] })).toBe(3);
+    expect(controlFailures([r.result], [{ key: 'lights', scene: 'eastham-square', reads: 'diff' }])[0]).toContain('VSYNC-LOCKED');
+  });
+  it('a real total (6 ms), one arm on a period, or a wide spread are not locks', () => {
+    expect(vsyncLock(cols(arm(6.1, 7.5), arm(6.1, 7.6)))).toBeNull();
+    expect(vsyncLock(cols(arm(16.67, 17.0), arm(9, 10)))).toBeNull();
+    expect(vsyncLock(cols(arm(16.67, 19.5), arm(16.7, 19.5)))).toBeNull();
+  });
+  it('drift of the OFF state across a switch raises the floor: a key that changes nothing but sees that drift reads no difference', async () => {
+    const buf = (n: number) => { const b = new Uint8Array(W * H * 4).fill(10); for (let i = 0; i < n; i++) b[i * 4] = 100; return Buffer.from(b).toString('base64'); };
+    const f = (n: number) => ({ w: W, h: H, b64: buf(n) });
+    expect(pixelCheck(f(0), f(5), 4).differs).toBe(true);
+    expect(pixelCheck(f(0), f(5), 4, f(5)).differs).toBe(false); // off drifted by 5 px by itself
+    expect(pixelCheck(f(0), f(12), 4, f(5)).differs).toBe(true);
   });
 });
 

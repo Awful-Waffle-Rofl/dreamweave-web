@@ -72,7 +72,7 @@ Options:
   --label <name> --runs-dir <dir>   the report goes to <runs-dir>/<label>/gfx-ab-cost.json (default runs-acgl2)
   --mode ab                 the older same-frame pixel A/B against Classic (its own options, see tools/lib/gfx-ab-lib.ts USAGE)
 Output: one PR-body-ready line per scene and key (CPU, total, sync-proxy: median and p95, off then on, and the paired change) plus a verdict
-        line per key ("DIFFERENCE" or "no difference"). Exit: 0 ok; 1 error; 2 usage; 3 a control failed or the run was not judged.`;
+        line per key ("DIFFERENCE" or "no difference"). Exit: 0 ok; 1 error; 2 usage; 3 a control failed, a result was VSYNC-LOCKED (total on the refresh interval in both arms: not judged) or the run stopped early.`;
 
 export class CostUsageError extends Error {}
 
@@ -258,9 +258,30 @@ export interface CostResult {
   columns: Record<CostColumn, ColumnStat>;
   pixels: PixelCheck;
   /** DIFFERENCE: a column moved or the pixels differ; otherwise "no difference". */
-  reads: 'difference' | 'none';
+  /** `locked`: the totals sit on the display refresh interval (vsyncLock), so the run measured the display and nothing else; it is never judged. */
+  reads: 'difference' | 'none' | 'locked';
   /** Why it reads as it does. */
   why: string;
+}
+
+/** Common display refresh periods (ms): 240, 165, 144, 120, 100, 90, 75, 60, 50, 30 and 20 Hz. */
+export const REFRESH_PERIODS_MS: readonly number[] = [1000 / 240, 1000 / 165, 1000 / 144, 1000 / 120, 10, 1000 / 90, 1000 / 75, 1000 / 60, 20, 1000 / 30, 50];
+/** A total median this close to a refresh period (the larger of 0.6 ms and 4% of the period), with a p95 less than 1 ms above it, in BOTH arms, is a vsync lock. */
+export const VSYNC_NEAR_MS = 0.6;
+
+/**
+ * Whether the measured totals are pinned to the display refresh interval. The chunk runs the game loop's frame synchronously (never waiting for a rAF), so a total
+ * that still reads one refresh interval, tight, in both arms means the present blocked on vsync: the sync column then holds the wait for the next vblank, not GPU work,
+ * and an on/off difference below one interval is invisible. Returns the reason, or null.
+ */
+export function vsyncLock(columns: Record<CostColumn, ColumnStat>): string | null {
+  const near = (arm: ArmStat): number | null => {
+    if (!Number.isFinite(arm.median) || !Number.isFinite(arm.p95) || arm.p95 - arm.median >= 1) return null;
+    return REFRESH_PERIODS_MS.find((p) => Math.abs(arm.median - p) <= Math.max(VSYNC_NEAR_MS, p * 0.04)) ?? null;
+  };
+  const off = near(columns.total.off), on = near(columns.total.on);
+  if (off === null || on === null || off !== on) return null;
+  return `total sits on the ${off.toFixed(1)} ms refresh interval in both arms (off ${columns.total.off.median.toFixed(2)}, on ${columns.total.on.median.toFixed(2)} ms, p95 within 1 ms): the run is vsync-locked and measured the display, not the effect`;
 }
 
 export function readsOf(columns: Record<CostColumn, ColumnStat>, pixels: PixelCheck): { reads: 'difference' | 'none'; why: string } {
@@ -272,10 +293,13 @@ export function readsOf(columns: Record<CostColumn, ColumnStat>, pixels: PixelCh
 }
 
 /** The pixel check of one key: the off frame against the on frame, judged against each arm's own repeat floor. */
-export function pixelCheck(off: { w: number; h: number; b64: string; repeatOver?: number }, on: { w: number; h: number; b64: string; repeatOver?: number }, threshold: number): PixelCheck {
+export function pixelCheck(off: { w: number; h: number; b64: string; repeatOver?: number }, on: { w: number; h: number; b64: string; repeatOver?: number }, threshold: number, offAgain?: { w: number; h: number; b64: string }): PixelCheck {
   if (off.w !== on.w || off.h !== on.h) return { n: null, share: null, threshold, w: off.w, h: off.h, floor: null, differs: false };
   const d = diffThreshold(Buffer.from(off.b64, 'base64'), Buffer.from(on.b64, 'base64'), off.w, off.h, threshold);
-  const floor = Math.max(off.repeatOver ?? 0, on.repeatOver ?? 0);
+  // The floor is each arm's own repeat count AND, when a second off frame was taken after the on frame, how far the OFF state drifted across a switch there and back
+  // (a switch can move state the frozen repeat does not: streaming, a settling pass). A key that changes nothing then cannot read as a difference from that drift.
+  const drift = offAgain && offAgain.w === off.w && offAgain.h === off.h ? diffThreshold(Buffer.from(off.b64, 'base64'), Buffer.from(offAgain.b64, 'base64'), off.w, off.h, threshold).n : 0;
+  const floor = Math.max(off.repeatOver ?? 0, on.repeatOver ?? 0, drift);
   return { n: d.n, share: d.share, threshold, w: off.w, h: off.h, floor, differs: d.n > floor };
 }
 
@@ -306,15 +330,17 @@ export async function runKeyCost(page: BuildPage, scene: string, key: keyof GfxE
   // One frozen frame per arm: the same state, so a key that draws nothing reads zero pixels apart from the determinism floor.
   const frames: Record<string, Awaited<ReturnType<typeof captureFrame>>> = {};
   if (!stopped) {
-    for (const arm of ARMS) { await sw(arm === ARM_ON); frames[arm] = await captureFrame(page, o.warm, { repeatThreshold: o.pixelThreshold }); }
+    for (const arm of [...ARMS, ARM_OFF + '-again']) { await sw(arm === ARM_ON); frames[arm] = await captureFrame(page, o.warm, { repeatThreshold: o.pixelThreshold }); }
   }
   await sw(false); // leave the page with the key off
   const columns = Object.fromEntries(COST_COLUMNS.map((c) => [c, columnStat(records, c, o.toleranceMs)])) as Record<CostColumn, ColumnStat>;
   const pixels: PixelCheck = frames[ARM_OFF] && frames[ARM_ON]
-    ? pixelCheck(frames[ARM_OFF], frames[ARM_ON], o.pixelThreshold)
+    ? pixelCheck(frames[ARM_OFF], frames[ARM_ON], o.pixelThreshold, frames[ARM_OFF + '-again'])
     : { n: null, share: null, threshold: o.pixelThreshold, w: 0, h: 0, floor: null, differs: false };
-  const { reads, why } = readsOf(columns, pixels);
-  return { result: { scene, key, reps: columns.cpu.delta.reps, chunk: o.chunk, columns, pixels, reads, why }, stopped };
+  const read = readsOf(columns, pixels);
+  const lock = vsyncLock(columns);
+  const reads: CostResult['reads'] = lock ? 'locked' : read.reads;
+  return { result: { scene, key, reps: columns.cpu.delta.reps, chunk: o.chunk, columns, pixels, reads, why: lock ?? read.why }, stopped };
 }
 
 // ---- controls and the report --------------------------------------------------------------------------------------------------------
@@ -325,8 +351,8 @@ export function controlFailures(results: readonly CostResult[], expectations: re
   for (const e of expectations) {
     const r = results.find((x) => x.key === e.key && x.scene === e.scene);
     if (!r) { out.push(`control ${e.key}@${e.scene} (${e.reads === 'diff' ? 'must differ' : 'must not differ'}) was not measured`); continue; }
-    if (e.reads === 'diff' && r.reads !== 'difference') out.push(`positive control ${e.key}@${e.scene} read as no difference (${r.why}): the harness cannot see a consumed key here`);
-    if (e.reads === 'none' && r.reads !== 'none') out.push(`negative control ${e.key}@${e.scene} read as a DIFFERENCE (${r.why}): the harness is not quiet enough to trust, or the key is consumed`);
+    if (e.reads === 'diff' && r.reads !== 'difference') out.push(`positive control ${e.key}@${e.scene} read as ${r.reads === 'locked' ? 'VSYNC-LOCKED' : 'no difference'} (${r.why}): the harness cannot see a consumed key here`);
+    if (e.reads === 'none' && r.reads !== 'none') out.push(`negative control ${e.key}@${e.scene} read as ${r.reads === 'locked' ? 'VSYNC-LOCKED' : 'a DIFFERENCE'} (${r.why}): the harness is not quiet enough to trust, or the key is consumed`);
   }
   return out;
 }
@@ -338,7 +364,7 @@ const signed = (v: number): string => (Number.isFinite(v) ? `${v >= 0 ? '+' : ''
 export function costLine(r: CostResult): string {
   const col = (name: string, c: ColumnStat): string => `${name} ${ms(c.off.median)} -> ${ms(c.on.median)} ms (${signed(c.delta.mean)} +/- ${ms(c.delta.half)}; p95 ${ms(c.off.p95)} -> ${ms(c.on.p95)})`;
   const px = r.pixels.n === null ? 'pixels not compared' : `${r.pixels.n} px over ${r.pixels.threshold}/255 (${((r.pixels.share ?? 0) * 100).toFixed(2)}%)`;
-  return `${r.scene} ${r.key} on vs off, ${r.reps} paired reps x ${r.chunk} frames: ${col('CPU', r.columns.cpu)}; ${col('total', r.columns.total)}; ${col('sync (GPU proxy)', r.columns.sync)}; ${px}; reads: ${r.reads === 'difference' ? 'DIFFERENCE' : 'no difference'}`;
+  return `${r.scene} ${r.key} on vs off, ${r.reps} paired reps x ${r.chunk} frames: ${col('CPU', r.columns.cpu)}; ${col('total', r.columns.total)}; ${col('sync (GPU proxy)', r.columns.sync)}; ${px}; reads: ${r.reads === 'difference' ? 'DIFFERENCE' : r.reads === 'locked' ? 'VSYNC-LOCKED, NOT JUDGED' : 'no difference'}`;
 }
 
 export function formatCostReport(run: CostRun, o: Pick<CostOptions, 'label' | 'expectations'>): string {
@@ -348,14 +374,15 @@ export function formatCostReport(run: CostRun, o: Pick<CostOptions, 'label' | 'e
   lines.push('');
   for (const e of o.expectations) {
     const r = run.results.find((x) => x.key === e.key && x.scene === e.scene);
-    lines.push(`control ${e.key}@${e.scene} (expect ${e.reads === 'diff' ? 'difference' : 'no difference'}): ${r ? r.reads === 'difference' ? 'DIFFERENCE' : 'no difference' : 'not measured'}`);
+    lines.push(`control ${e.key}@${e.scene} (expect ${e.reads === 'diff' ? 'difference' : 'no difference'}): ${r ? r.reads === 'difference' ? 'DIFFERENCE' : r.reads === 'locked' ? 'VSYNC-LOCKED' : 'no difference' : 'not measured'}`);
   }
   if (run.stopped) lines.push(`STOPPED: ${run.stopped}`);
+  for (const r of run.results) if (r.reads === 'locked') lines.push(`VSYNC-LOCKED: ${r.scene} ${r.key}: ${r.why}`);
   for (const f of fails) lines.push(`CONTROL FAILED: ${f}`);
   return lines.join('\n');
 }
 
 /** Exit code of a cost run: 3 when a control failed or the run stopped early, else 0. */
 export function costExitCode(run: CostRun, o: Pick<CostOptions, 'expectations'>): number {
-  return run.stopped || controlFailures(run.results, o.expectations).length ? 3 : 0;
+  return run.stopped || run.results.some((r) => r.reads === 'locked') || controlFailures(run.results, o.expectations).length ? 3 : 0;
 }
