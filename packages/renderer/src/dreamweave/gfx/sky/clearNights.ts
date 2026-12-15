@@ -9,7 +9,7 @@
  *   a night keeps its cover across midnight, where the day number steps), so every player sees the same night: about half
  *   the nights clear, 30 percent partly cloudy, 20 percent at the day group's retail density (nightCover).
  * - A day group that carries weather objects (the Rainy groups: rain domes and storm Setups) keeps retail cover, so rain
- *   never falls from a clear sky. SkyboxRenderer tags those pivots and Setup anchors `userData.skyWeather`. A player who
+ *   never falls from a clear sky. SkyboxRenderer flags the sky record `weather` from the day group's weather GfxObjects (flags.isWeather) and from the Setup anchors tagged `userData.skyWeather`. A player who
  *   turned weather off sees none of it drawn, so for them a Rainy night thins like any other. The switch is the signal,
  *   not each weather object's visibility, which follows its own time window and would pop the cover mid-night.
  * - The thinning follows the retail star dome's own opacity (1 - its translucency, the same night window the Veil uses), so
@@ -92,7 +92,7 @@ export function createClearNightsInstaller(onCreated?: (s: ClearNightsState) => 
       const layers = env.skyLayers();
       if (!layers.present || !layers.visible) { lastReason = 'no-sky'; return; }
       if (env.sealedInterior()) { lastReason = 'sealed'; return; }
-      // layers.weather: the day group has a weather object (SkyboxRenderer: a properties & 0x4 pivot or Setup carrier)
+      // layers.weather: the day group has a weather object (SkyboxRenderer: a properties & 0x4 weather GfxObj or Setup carrier)
       if (env.weatherEnabled() && layers.weather) { lastReason = 'weather'; return; }
       const dome = readDome(layers);
       const weight = dome ? dome.opacity : 0;

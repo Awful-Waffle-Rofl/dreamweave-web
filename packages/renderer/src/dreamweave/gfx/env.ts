@@ -43,8 +43,6 @@ export interface GfxWorldEnv {
   liveProjectiles(): Iterable<ServerObject>;
   /** UiEffects of an item the player has equipped, from the player's own equipment list. */
   ownItemUiEffects(guid: number): number | undefined;
-  /** The sky-object group (SkyboxRenderer.skyObjectsGroup; not the discs, see `skyDiscs`) holding the retail star dome, or null before the sky exists. */
-  skyObjects(): THREE.Object3D | null;
   /** The sky layers of the sky in force (`records/skyLayers`, SkyboxRenderer.layers): the cloud layers the cloud detail decides about. Empty (and not present) before the sky exists. */
   skyLayers(): SkyLayersRecord;
   /** The sun and moon discs of the sky in force (`records/skyDisc`, SkyboxRenderer.discs): the source images skydetail bakes and the sun the High sun aim measures. Empty before the sky exists. */
@@ -124,7 +122,6 @@ export const NULL_ENV: GfxWorldEnv = Object.freeze({
   serverObjects: () => [],
   liveProjectiles: () => [],
   ownItemUiEffects: () => undefined,
-  skyObjects: () => null,
   skyLayers: () => NO_LAYERS,
   skyDiscs: () => NO_DISCS,
   timeOfDay: () => 0.5,
@@ -155,7 +152,7 @@ export const NULL_ENV: GfxWorldEnv = Object.freeze({
 /** The main.ts objects the env reads (structural, so tests pass plain objects). Getters for the ones main creates late. */
 export interface GfxWorldEnvSources {
   skybox: { readonly lights: SkyLightsRecord | null; readonly isSealedInterior: boolean;
-    readonly skyObjectsGroup?: THREE.Object3D | null; readonly discs?: SkyDiscRecord; readonly layers?: SkyLayersRecord; readonly currentTimeOfDay?: number; readonly alwaysDaylight?: boolean; readonly cloudTime?: number; readonly currentAbsoluteDay?: number; readonly isWeatherEnabled?: boolean;
+    readonly discs?: SkyDiscRecord; readonly layers?: SkyLayersRecord; readonly currentTimeOfDay?: number; readonly alwaysDaylight?: boolean; readonly cloudTime?: number; readonly currentAbsoluteDay?: number; readonly isWeatherEnabled?: boolean;
     setFogExtension?(ext: FogExtension | null): void; restoreRetailFog?(): void; reapplyFog?(): void;
     readonly environOverrideState?: unknown; readonly environOverrideTransition?: number; readonly dayGroupIndex?: number;
     readonly worldFogActive?: boolean };
@@ -203,7 +200,6 @@ export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
     loadSetupModel: (id) => src.setupModels.loadSetupModel(id),
     serverObjects: () => src.serverObjects()?.getAllObjects().values() ?? [],
     liveProjectiles: () => src.serverObjects()?.liveProjectileObjects?.() ?? [],
-    skyObjects: () => src.skybox.skyObjectsGroup ?? null,
     skyLayers: () => src.skybox.layers ?? NO_LAYERS,
     skyDiscs: () => src.skybox.discs ?? NO_DISCS,
     timeOfDay: () => src.skybox.currentTimeOfDay ?? 0.5,

@@ -96,7 +96,6 @@ function stubModelRenderer() {
 describe('CORE.9.d — base sky box (transparent=-1) drawn as THE sky', () => {
   it('is the record\'s base layer (acgl2 draws it opaque, unlit by blend, never additive), not a three pivot', () => {
     const sky = makeSunnySky();
-    expect(sky.skyPivots).toEqual([]);
     expect(sky.layers.layers.map((l) => [l.index, l.gfxId, l.base, l.dome, l.cloud])).toEqual([[0, 0x010015ee, true, false, false], [1, 0x010015ef, false, true, false]]);
     sky.updateTimeOfDay(0.0);
     expect(sky.layers.layers[0].opacity).toBe(1); // the base never takes a translucency: opaque
