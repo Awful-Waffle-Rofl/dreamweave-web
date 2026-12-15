@@ -24,7 +24,7 @@ import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/fra
 import { HazeColourHost, installHazeColour } from '../packages/renderer/src/dreamweave/acgl2/hazeColourHost.ts';
 import { cameraRecordOf } from './_harness/cameraRecordOf.ts';
 import { PNG } from 'pngjs';
-import { diffShare, directionCheck } from '../tools/acgl2-live-haze.ts';
+import { diffShare, directionCheck, stableMask } from '../tools/acgl2-live-haze.ts';
 import { glslFunction } from './_harness/glslEval.ts';
 import { frame, rig } from './_harness/acgl2WorldRig.ts';
 
@@ -390,9 +390,19 @@ describe('tools/acgl2-live-haze: the direction check', () => {
     return PNG.sync.write(p);
   };
   const off = png(20, 100, [200, 190, 230], [100, 130, 220]);
-  it('ON moves the far band toward the sky colour: passes', () => { expect(directionCheck(png(20, 100, [140, 160, 225], [100, 130, 220]), off).ok).toBe(true); });
+  it('ON moves the far band toward the sky colour: passes', () => { expect(directionCheck(png(20, 100, [140, 160, 225], [100, 130, 220]), off, off).ok).toBe(true); });
   it('ON mixing toward black (an empty cube unit) changed the picture but moved AWAY from the sky: fails', () => { expect(directionCheck(png(20, 100, [80, 76, 92], [100, 130, 220]), off).ok).toBe(false); });
   it('ON identical to OFF: fails (no movement)', () => { expect(directionCheck(off, off).ok).toBe(false); });
+  it('the noise mask drops the pixels that moved between two OFF shots: a moving column is excluded from diffShare, so cloud drift cannot fill the percentage', () => {
+    const moved = PNG.sync.read(off);
+    for (let y = 0; y < moved.height; y++) moved.data.set([255, 255, 255, 255], (y * moved.width + 3) * 4); // column 3 differs
+    const off2 = PNG.sync.write(moved);
+    const m = stableMask(off, off2)!;
+    expect(m.reduce((n, v) => n + v, 0)).toBe(20 * 100 - 100);
+    const on = png(20, 100, [140, 160, 225], [100, 130, 220]);
+    expect(diffShare(on, off, 2, m).pct!).toBeGreaterThan(0);
+    expect(diffShare(on, off2, 2, m).pct).toBe(diffShare(on, off, 2, m).pct); // the moved column is outside both
+  });
   it('diffShare of two equal frames is 0 and of a changed frame is above 0', () => {
     expect(diffShare(off, off).pct).toBe(0);
     expect(diffShare(png(20, 100, [140, 160, 225], [100, 130, 220]), off).pct).toBeGreaterThan(0);
