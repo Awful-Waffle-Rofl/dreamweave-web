@@ -911,12 +911,17 @@ export class Acgl2ObjectFeed {
    * bad second). `setupId` -1 is a fault: the record's own fault count escalates it instead.
    */
   private refuse(rec: ObjRec, character: boolean, setupId: number, notYet = false): void {
-    if (notYet) { rec.missAt = this.arrivals; if (rec.missSince < 0) rec.missSince = this.frame; } else { rec.missAt = -1; rec.missSince = -1; }
+    // A "not yet" run older than MISS_ARRIVAL_WINDOW_FRAMES is a file that is not coming (a fetch that never succeeds): from then on it counts as an ordinary refusal and escalates like one.
+    let counted = !notYet;
+    if (notYet) {
+      if (rec.missSince < 0) rec.missSince = this.frame;
+      if (this.frame - rec.missSince > MISS_ARRIVAL_WINDOW_FRAMES) { rec.missAt = -1; counted = true; } else rec.missAt = this.arrivals;
+    } else { rec.missAt = -1; rec.missSince = -1; }
     let n = 0;
     if (setupId >= 0) {
       n = this.setupRefusals.get(setupId) ?? 0;
       rec.wantSetup = setupId;
-      if (!notYet && this.otherSetupTaken(setupId)) { n++; this.setupRefusals.set(setupId, n); } // a file not resident yet says nothing about the Setup
+      if (counted && this.otherSetupTaken(setupId)) { n++; this.setupRefusals.set(setupId, n); } // a file not resident yet says nothing about the Setup
     } else {
       if (this.frame - rec.lastFaultFrame > FAULT_QUIET_FRAMES) rec.faultN = 0;
       rec.lastFaultFrame = this.frame;
@@ -1167,7 +1172,10 @@ export class Acgl2ObjectFeed {
     if (hr.ok) { hr.failed = false; hr.retryDelay = OBJECT_REFUSED_RETRY_FRAMES; hr.refusals = 0; hr.missAt = -1; hr.missSince = -1; }
     else {
       const notYet = !noDatMissSince(missEpoch);
-      if (notYet) { hr.missAt = this.arrivals; if (hr.missSince < 0) hr.missSince = this.frame; } else { hr.missAt = -1; hr.missSince = -1; hr.refusals++; }
+      if (notYet) {
+        if (hr.missSince < 0) hr.missSince = this.frame;
+        if (this.frame - hr.missSince > MISS_ARRIVAL_WINDOW_FRAMES) { hr.missAt = -1; hr.refusals++; } else hr.missAt = this.arrivals; // past the window: an ordinary refusal (see refuse)
+      } else { hr.missAt = -1; hr.missSince = -1; hr.refusals++; }
       hr.failed = true; hr.retryAt = this.frame + hr.retryDelay; hr.retryDelay = nextRetryDelay(hr.retryDelay, rec.character, hr.refusals);
     }
   }

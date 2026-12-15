@@ -2783,6 +2783,35 @@ describe('a refusal for a streamed file not resident YET is asked again when fil
     for (const xs of at.values()) expect(Math.max(...xs.slice(1).map((x, i) => x - xs[i]))).toBe(CHARACTER_REFUSED_RETRY_MAX);
   });
 
+  it('a file that never arrives: "not yet" refusals stay on the short character wait inside MISS_ARRIVAL_WINDOW_FRAMES, then count as ordinary refusals and escalate to OBJECT_REFUSED_RETRY_MAX (a creature and a creature\'s weapon)', () => {
+    const cr = plain(0x80000fa0, 0x020000b6, ItemType.Creature, 10);
+    const holder = plain(0x80000fa1, 0x020000b7, ItemType.Creature, 50);
+    const item = plain(0x80000fa2, 0x020000b8, ItemType.MeleeWeapon, 0); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
+    (item as { physics: unknown }).physics = { scale: 1 };
+    const copy = new TestNode(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+    hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
+    const r = rig([cr, holder, item]);
+    r.layer.notYetSetups.add(0x020000b6); r.layer.notYetSetups.add(0x020000b8);
+    const at: Record<number, number[]> = { 0x020000b6: [], 0x020000b8: [] };
+    let frame = 0;
+    const create = r.layer.create.bind(r.layer);
+    r.layer.create = (init) => { at[init.setupId]?.push(frame); return create(init); };
+    let n = 0;
+    const END = MISS_ARRIVAL_WINDOW_FRAMES + 3000;
+    for (frame = 1; frame <= END; frame++) {
+      if (frame % 50 === 0) { const g = plain(0x80006000 + n, 0x02000091, ItemType.Creature, 100 + n); r.world.set(g.guid, g); n++; } // the rest of the world keeps creating
+      r.run(1);
+    }
+    for (const id of [0x020000b6, 0x020000b8]) {
+      const xs = at[id];
+      const gaps = xs.slice(1).map((x, i) => [xs[i], x - xs[i]] as const);
+      expect(Math.max(...gaps.filter(([f]) => f < MISS_ARRIVAL_WINDOW_FRAMES).map(([, g]) => g)), `0x${id.toString(16)} inside the window`).toBe(CHARACTER_REFUSED_RETRY_MAX);
+      expect(Math.max(...gaps.map(([, g]) => g)), `0x${id.toString(16)} after the window`).toBe(OBJECT_REFUSED_RETRY_MAX);
+    }
+    expect(r.feed.isDrawn(holder.guid)).toBe(true);
+    dropHeldRecordsOf(holder.record); refreshRecord(holder.mesh);
+  });
+
   it('the feed subscribes to the dat\'s own arrival signal by default, and dispose drops the subscription', () => {
     const r = rig([]);
     const spy = vi.spyOn(r.feed, 'filesArrived');
