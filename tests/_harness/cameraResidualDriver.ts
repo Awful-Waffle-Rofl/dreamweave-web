@@ -185,6 +185,7 @@ export function runControllerSequence(makeController: () => CameraController): C
     250: () => cc.simulateKeyUp('KeyS'),
     260: () => cc.startRotate('left'),
     280: () => cc.stopRotate(),
+    283: () => cc.resetZoom(), // out of the head view: the orbit clamp (updateViewPitch) runs only in third person
     284: () => cc.setMouseLook(true),
     328: () => cc.setMouseLook(false),
   };
