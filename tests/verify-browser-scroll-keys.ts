@@ -6,7 +6,6 @@
  * listener, driven by cancelable events.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import * as THREE from 'three';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import { suppressesBrowserScroll, isKeyboardField, suppressPageContextMenu } from '../packages/renderer/src/input/BrowserDefaults.js';
 
@@ -23,7 +22,7 @@ function keydown(code: string): Event {
 }
 
 function bound(): { cc: CameraController; el: EventTarget } {
-  const cc = new CameraController(new THREE.PerspectiveCamera(75, 1, 0.1, 1000));
+  const cc = new CameraController();
   const el = new EventTarget();
   cc.bind(el as unknown as HTMLElement);
   // Retail map 5: the arrows walk / turn, Space jumps.

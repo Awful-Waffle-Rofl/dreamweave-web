@@ -16,7 +16,6 @@
  * DOM-shaped events on a Node EventTarget.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import * as THREE from 'three';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 
 const g = globalThis as unknown as { document?: unknown };
@@ -31,7 +30,7 @@ function key(type: 'keydown' | 'keyup', code: string): Event {
 }
 
 function bound(): { cc: CameraController; el: EventTarget; altMap: { on: boolean } } {
-  const cc = new CameraController(new THREE.PerspectiveCamera(75, 1, 0.1, 1000));
+  const cc = new CameraController();
   const el = new EventTarget();
   cc.bind(el as unknown as HTMLElement);
   const altMap = { on: false };
@@ -79,7 +78,7 @@ describe('held-key release follows the keydown translation', () => {
 
 describe('pointer-lock edge cases for held mouse-look', () => {
   it('a rejected requestPointerLock promise is swallowed', async () => {
-    const cc = new CameraController(new THREE.PerspectiveCamera(75, 1, 0.1, 1000));
+    const cc = new CameraController();
     const el = new EventTarget() as EventTarget & { requestPointerLock?: () => Promise<void> };
     let rejected = false;
     el.requestPointerLock = () => { const p = Promise.reject(new Error('SecurityError')); p.catch(() => { rejected = true; }); return p; };
@@ -101,7 +100,7 @@ describe('pointer-lock edge cases for held mouse-look', () => {
     const prev = g.document;
     g.document = doc;
     try {
-      const cc = new CameraController(new THREE.PerspectiveCamera(75, 1, 0.1, 1000));
+      const cc = new CameraController();
       const el = new EventTarget() as EventTarget & { requestPointerLock?: () => void };
       el.requestPointerLock = () => { doc.pointerLockElement = el; };
       cc.bind(el as unknown as HTMLElement);

@@ -13,7 +13,6 @@
  * 18/4 cap is for a Run skill of exactly 800, unlike ACE's >= 800.
  */
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
 import { GameActionType, parseMoveToStatePayload } from '@ac/network';
 import { getClientRunRate, getPlayerRunRate, getRunRate } from '@ac/shared';
 import { maybeStopCompletely, stopCompletely, type StopCompletelyDeps } from '../packages/renderer/src/controllers/StopCompletely.js';
@@ -51,7 +50,7 @@ describe('CommandInterpreter::StopCompletely / MaybeStopCompletely', () => {
 describe('casting while running: the held keys stop counting, the wire says Ready once', () => {
   const POS: PlayerPosition = { worldX: 85 + 169 * 192, worldZ: 20.5 + 180 * 192, groundY: 94, playerYaw: 0, landblock: 0, localX: 0, localY: 0, localZ: 0, inDungeon: false, onGround: true };
   function rig() {
-    const cam = new CameraController(new THREE.PerspectiveCamera());
+    const cam = new CameraController();
     const sent: Uint8Array[] = [];
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const sync = new MovementSync({ sendMessage: (b: Uint8Array) => { sent.push(b); } } as any, () => 1);

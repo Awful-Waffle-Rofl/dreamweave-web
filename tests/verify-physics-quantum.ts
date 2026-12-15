@@ -26,7 +26,6 @@ import {
   MIN_QUANTUM, MAX_QUANTUM, HUGE_QUANTUM,
   RUN_ANIM_SPEED as SHARED_RUN_ANIM_SPEED,
 } from '@ac/shared';
-import * as THREE from 'three';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import { RUN_ANIM_SPEED } from '../packages/shared/src/index.js';
 
@@ -109,14 +108,13 @@ describe('physicsQuantumSteps splits a frame delta the way ACE update_object doe
 
 /** Build a real CameraController with forward-run engaged. */
 function runningController(runRate: number): CameraController {
-  const camera = new THREE.PerspectiveCamera(60, 1.6, 0.1, 1000);
-  const cc = new CameraController(camera);
+  const cc = new CameraController();
   cc.runRate = runRate;
   cc.autoRun = true; // forward + running without synthesizing key events
   return cc;
 }
 
-function horizontalDistance(a: THREE.Vector3, b: THREE.Vector3): number {
+function horizontalDistance(a: { x: number; z: number }, b: { x: number; z: number }): number {
   return Math.hypot(a.x - b.x, a.z - b.z);
 }
 

@@ -11,7 +11,6 @@
  * CameraController, CharacterAnimController and GameUI method.
  */
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
 import { escapeAction, ACTION_INTERRUPTED_TEXT, type EscapeActionDeps } from '../packages/renderer/src/controllers/EscapeAction.js';
 import { AttackRequestController, type AttackRequestDeps } from '../packages/renderer/src/controllers/AttackRequest.js';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
@@ -150,7 +149,7 @@ describe('AttackRequestController — RepeatAttackInProgress @ 0056a860 / AbortA
 
 describe('Escape\'s motion side — StopCompletely, jump cancel, is_standing_still', () => {
   it('CameraController.stopCompletely clears the command lists and autorun; held keys move nothing', () => {
-    const cc = new CameraController(new THREE.PerspectiveCamera(60, 1, 0.1, 100));
+    const cc = new CameraController();
     cc.simulateKeyDown('KeyW');
     cc.simulateKeyDown('KeyD');
     cc.autoRun = true;
@@ -177,7 +176,7 @@ describe('Escape\'s motion side — StopCompletely, jump cancel, is_standing_sti
 
   it('cancelJumpCharge ends the charge: the Space release that follows does not jump', () => {
     const cac = anim();
-    const cc = new CameraController(new THREE.PerspectiveCamera(60, 1, 0.1, 100));
+    const cc = new CameraController();
     cc.simulateKeyDown('Space');
     cac.update(0, cc);
     cac.update(0.3, cc);
@@ -192,7 +191,7 @@ describe('Escape\'s motion side — StopCompletely, jump cancel, is_standing_sti
 
   it('isStandingStill: on the ground, no forward / sidestep / turn', () => {
     const cac = anim();
-    const cc = new CameraController(new THREE.PerspectiveCamera(60, 1, 0.1, 100));
+    const cc = new CameraController();
     expect(cac.isStandingStill(cc)).toBe(true);
     cc.simulateKeyDown('KeyA');
     expect(cac.isStandingStill(cc)).toBe(false);

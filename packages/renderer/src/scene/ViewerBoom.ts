@@ -14,9 +14,8 @@
  * the hut's / pedestal's shell clipped the whole boom and the camera sat in
  * the player's head.
  */
-import type * as THREE from 'three';
 import type { TerrainCollision } from '@ac/shared';
-import { dungeonBoomDistance, surfaceBoomDistance } from '@ac/world-geom/cameraBoom.js';
+import { dungeonBoomDistance, surfaceBoomDistance, type BoomVec3 } from '@ac/world-geom/cameraBoom.js';
 import { DungeonCollision } from '../world/DungeonCollision.js';
 import { CAMERA_FAR_LIMIT, CAMERA_MAX_ELEVATION } from './RetailCamera.js';
 
@@ -31,10 +30,10 @@ export interface SurfaceViewerWorld {
  * The clipped boom length from `pivot` (THREE world) along (behindX, behindY
  * up, behindZ) for a sought length `maxDist`, with the player in
  * `playerCellId` (an outdoor cell, or a surface building's env cell).
- * The composition is @ac/world-geom's surfaceBoomDistance (three-free); this is its three.js-facing entry.
+ * The composition is @ac/world-geom's surfaceBoomDistance (three-free); this is its entry for the renderer's vectors (anything with x, y, z).
  */
 export function surfaceViewerDistance(
-  world: SurfaceViewerWorld, playerCellId: number, pivot: THREE.Vector3,
+  world: SurfaceViewerWorld, playerCellId: number, pivot: BoomVec3,
   behindX: number, behindY: number, behindZ: number, maxDist: number,
 ): number {
   return surfaceBoomDistance(world, playerCellId, pivot, behindX, behindY, behindZ, maxDist);
@@ -47,7 +46,7 @@ export function surfaceViewerDistance(
  * (DungeonCollision.viewerSphereContact), whichever is nearer. The composition is @ac/world-geom's dungeonBoomDistance.
  */
 export function dungeonViewerDistance(
-  collision: Pick<DungeonCollision, 'getCameraDistance' | 'viewerSphereContact'>, pivot: THREE.Vector3,
+  collision: Pick<DungeonCollision, 'getCameraDistance' | 'viewerSphereContact'>, pivot: BoomVec3,
   behindX: number, behindY: number, behindZ: number, maxDist: number,
 ): number {
   return dungeonBoomDistance(collision, pivot, behindX, behindY, behindZ, maxDist);
@@ -93,7 +92,7 @@ export function dungeonViewerDistance(
  */
 export function surfaceViewerCell(
   world: Pick<SurfaceViewerWorld, 'seenOutside'> & { collision: Pick<DungeonCollision, 'findCellContaining' | 'viewerReachesLandFrom'> },
-  playerCellId: number, camera: THREE.Vector3, pivot: THREE.Vector3,
+  playerCellId: number, camera: BoomVec3, pivot: BoomVec3,
 ): number {
   if ((playerCellId & 0xffff) < 0x100) {
     const cell = world.collision.findCellContaining(camera.x, camera.z, camera.y);

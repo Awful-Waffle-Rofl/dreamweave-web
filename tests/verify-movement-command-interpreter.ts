@@ -16,14 +16,13 @@
  *    when a build leaves the ready position.
  */
 import { describe, expect, it } from 'vitest';
-import * as THREE from 'three';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import { MovementSync, type MovementState, type PlayerPosition } from '../packages/renderer/src/network/MovementSync.js';
 import { AttackRequestController, type AttackRequestDeps } from '../packages/renderer/src/controllers/AttackRequest.js';
 import { decodeMessage } from '../tools/lib/ac-wire.ts';
 
 function cam() {
-  const c = new CameraController(new THREE.PerspectiveCamera());
+  const c = new CameraController();
   const log = { aborts: 0, takeBacks: 0, finishJumps: 0, dead: false };
   c.onAbortAutomaticAttack = () => { log.aborts++; };
   c.onTakeControlFromServer = () => { log.takeBacks++; };

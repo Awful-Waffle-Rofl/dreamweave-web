@@ -35,7 +35,7 @@ export function slerp<T extends Out>(out: T, a: In, b: In, t: number): T {
   } else {
     const ox = ax * s + x * t, oy = ay * s + y * t, oz = az * s + z * t, ow = aw * s + w * t;
     const l = Math.sqrt(ox * ox + oy * oy + oz * oz + ow * ow);
-    if (l === 0) { out[0] = 0; out[1] = 0; out[2] = 0; out[3] = 1; } else { out[0] = ox / l; out[1] = oy / l; out[2] = oz / l; out[3] = ow / l; }
+    if (l === 0) { out[0] = 0; out[1] = 0; out[2] = 0; out[3] = 1; } else { const il = 1 / l; out[0] = ox * il; out[1] = oy * il; out[2] = oz * il; out[3] = ow * il; } // Quaternion.normalize multiplies by 1 / length (a divide per component differs in the last bit)
   }
   return out;
 }

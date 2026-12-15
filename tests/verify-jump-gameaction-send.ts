@@ -36,7 +36,6 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { buildJumpActionPayload, parseJumpActionPayload, BinaryReader } from '@ac/network';
-import * as THREE from 'three';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import { jumpLaunchVelocity } from '../packages/renderer/src/player/JumpLaunch.js';
 import { RUN_ANIM_SPEED } from '../packages/shared/src/index.js';
@@ -145,7 +144,7 @@ describe('buildJumpActionPayload produces byte-exact JumpPack wire bytes (GAP.87
 // main.ts builds the payload from jumpLaunchVelocity(cameraController, vz).local.
 describe('the Jump payload carries the full local launch velocity (DECOMP.jump-velocity-vertical-only)', () => {
   function controller(keys: string[], runRate = 1.5): CameraController {
-    const cc = new CameraController(new THREE.PerspectiveCamera(60, 1.6, 0.1, 1000));
+    const cc = new CameraController();
     cc.runRate = runRate;
     for (const k of keys) cc.simulateKeyDown(k);
     return cc;

@@ -21,7 +21,7 @@
  *   light first (a brightness level, not a direction); the clouds' forward scatter, the water glint, the High mirror
  *   and the world draw see the disc. Outside an Enhanced frame (Classic, the portal-space renderer) the light is retail.
  */
-import * as THREE from 'three';
+import { Vec3 } from '@ac/world-geom/math/vec3obj.js';
 import type { GfxFrameContext } from '../GfxPipeline.js';
 import type { GfxRuntime } from '../runtime.js';
 import { setSunDir, type SkyLightsRecord } from '@ac/world-geom/records/skyLight.js';
@@ -54,8 +54,8 @@ export function sunAimWeightOf(timeOfDay: number, begin: number, end: number): n
  * shown disc's (unit). Elevation max(disc, min(retail, floor)); azimuth the disc's, or retail's when the disc is
  * straight overhead. Written to `out` (may alias either input). Pure.
  */
-export function aimSunDirection(retail: THREE.Vector3, disc: THREE.Vector3, out: THREE.Vector3, floorDeg = SUN_AIM_FLOOR_DEG): THREE.Vector3 {
-  const elOf = (v: THREE.Vector3): number => Math.asin(Math.max(-1, Math.min(1, v.y)));
+export function aimSunDirection<V extends Vec3>(retail: Vec3, disc: Vec3, out: V, floorDeg = SUN_AIM_FLOOR_DEG): V {
+  const elOf = (v: Vec3): number => Math.asin(Math.max(-1, Math.min(1, v.y)));
   const floor = Math.min(elOf(retail), floorDeg * D2R);
   const el = Math.max(elOf(disc), floor);
   const az = Math.hypot(disc.x, disc.z) > 1e-6 ? Math.atan2(disc.x, disc.z) : Math.atan2(retail.x, retail.z);
@@ -64,13 +64,13 @@ export function aimSunDirection(retail: THREE.Vector3, disc: THREE.Vector3, out:
 }
 
 /** `retail` moved `w` of the way to `aimed` (both unit), renormalized, into `out` (may alias either). Pure. */
-export function blendAim(retail: THREE.Vector3, aimed: THREE.Vector3, w: number, out: THREE.Vector3): THREE.Vector3 {
+export function blendAim<V extends Vec3>(retail: Vec3, aimed: Vec3, w: number, out: V): V {
   if (w >= 1) return out.copy(aimed);
   if (w <= 0) return out.copy(retail);
   return out.lerpVectors(retail, aimed, w).normalize();
 }
 
-const _disc = new THREE.Vector3();
+const _disc = new Vec3();
 const _dir = new Float64Array(3);
 
 /**
@@ -78,7 +78,7 @@ const _dir = new Float64Array(3);
  * it applies with (sunAimWeight; 0 = retail, `aimed` untouched). 0 in a sealed interior, under Always Daylight, with
  * no sun disc (no day group yet, the no-DAT fallback) or with the disc hidden.
  */
-export function sunAimFor(ctx: Pick<GfxFrameContext, 'env'>, retail: THREE.Vector3, aimed: THREE.Vector3): number {
+export function sunAimFor(ctx: Pick<GfxFrameContext, 'env'>, retail: Vec3, aimed: Vec3): number {
   const env = ctx.env;
   if (env.sealedInterior() || env.alwaysDaylight()) return 0;
   const disc = findSkyDisc(env.skyDiscs(), 'sun');
@@ -94,7 +94,7 @@ export function sunAimFor(ctx: Pick<GfxFrameContext, 'env'>, retail: THREE.Vecto
 /** What the aim hook needs from the shadow phase: this frame's decision and direction. */
 export interface SunAimSource {
   /** Runs the frame's gate (idempotent by frame) and returns the aimed direction, or null when the aim is off. */
-  aimed(ctx: GfxFrameContext): THREE.Vector3 | null;
+  aimed(ctx: GfxFrameContext): Vec3 | null;
 }
 
 /**

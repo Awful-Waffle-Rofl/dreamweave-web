@@ -6,3 +6,4 @@ export * as box3 from './box3.js';
 export * as sphere from './sphere.js';
 export type { In, Out } from './types.js';
 export type { EulerOrder } from './quat.js';
+export { Vec3, Quat } from './vec3obj.js';

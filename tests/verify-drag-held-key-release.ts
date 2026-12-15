@@ -15,7 +15,6 @@
  * browser does.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import * as THREE from 'three';
 import { Window } from 'happy-dom';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import { MovementSync, type MovementState, type PlayerPosition } from '../packages/renderer/src/network/MovementSync.js';
@@ -43,7 +42,7 @@ type Sent = { what: 'moveToState'; state: MovementState } | { what: 'pickup' };
 
 /** The client as main.ts wires it: bind() on the page, key events send at once, frames run useTime + update. */
 function client(targets?: { window: EventTarget; document: EventTarget & { visibilityState?: string } }) {
-  const c = new CameraController(new THREE.PerspectiveCamera(75, 1, 0.1, 1000));
+  const c = new CameraController();
   const el = new EventTarget();
   c.bind(el as unknown as HTMLElement);
   // The retail default keymap's movement keys are their own canonical codes.

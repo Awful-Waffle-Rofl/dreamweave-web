@@ -16,7 +16,6 @@
  *  - A macOS touchpad: small pixel deltas, wheelDeltaY = −3 × deltaY.
  */
 import { describe, it, expect, beforeEach, afterEach, afterAll } from 'vitest';
-import * as THREE from 'three';
 import { loadDomWindow, restoreDomGlobals } from './_harness/dom.js';
 import { wheelScrollPixels, wheelNotches, resetWheelLearning, WheelNotchCounter, type WheelLike } from '../packages/renderer/src/ui/wheelScroll.js';
 import { wheelEventToCode } from '../packages/renderer/src/input/MouseControls.js';
@@ -132,7 +131,7 @@ describe('the world wheel in each browser (real CameraController)', () => {
       g[key] = key === 'window' ? domWindow : domWindow[key];
     }
     domWindow.document.body.innerHTML = '';
-    c = new CameraController(new THREE.PerspectiveCamera());
+    c = new CameraController();
     for (let i = 0; i < 20; i++) c.frameRate.push(1 / 60);
     c.bind(domWindow.document.body);
     c.wheelZoomBound = true;

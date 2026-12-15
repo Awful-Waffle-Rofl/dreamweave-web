@@ -6,7 +6,6 @@
  * bubbles body → document → window, each listener seeing it once.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import * as THREE from 'three';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
 import { dispatchKeyPress, keyEventTarget } from '../packages/renderer/src/input/KeybindActionLookup.js';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
@@ -80,7 +79,7 @@ describe('dispatchKeyPress — the press lands where a real key does', () => {
 
   it('the shipped CameraController bound to body (main.ts) toggles autorun and walks on an agent press', () => {
     const doc = domWindow.document;
-    const c = new CameraController(new THREE.PerspectiveCamera());
+    const c = new CameraController();
     const reg = new KeybindRegistry(DEFAULT_KEYBINDS);
     c.keyTranslator = (code) => { const id = reg.resolve(code); return id != null ? MOVEMENT_CANONICAL[id] ?? null : null; };
     c.bind(doc.body);

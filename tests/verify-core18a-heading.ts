@@ -15,7 +15,6 @@
  * computeCompassTokenPositions / blipScreenPosition.
  */
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
 import { parseAutonomousPositionPayload, parseMoveToStatePayload } from '@ac/network';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import {
@@ -40,7 +39,7 @@ function quatForHeading(theta: number): [number, number, number, number] {
 /** Run a real CameraController forward for 0.5 s at `yaw`; return the unit
  *  (east, north) direction the player actually moved (three x = east, z = north). */
 function movedDirection(yaw: number): { east: number; north: number } {
-  const cc = new CameraController(new THREE.PerspectiveCamera());
+  const cc = new CameraController();
   cc.setPosition(0, 1.6, 0);
   cc.playerYaw = yaw;
   cc.autoRun = true;
