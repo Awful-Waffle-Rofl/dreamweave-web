@@ -51,6 +51,7 @@ import { PIPE_MESH_OPAQUE } from '../packages/acgl2/src/index.js';
 import { drawnParts } from './_harness/drawnParts.ts';
 import { allocPerFrame, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
+import { fakeSetup } from './_harness/somFixture.ts';
 
 const KNOBS: Acgl2ObjectKnobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true };
 
@@ -801,10 +802,9 @@ describe('the feed over a record the real writers filled (C1a-2)', () => {
 });
 
 /**
- * The host sites: an object built through the real ServerObjectManager is linked to its record, an appearance change re-files the new parts, and a delete cuts the old root off before
- * the pooled record is handed to the next object. The writers above only see a record the test linked itself; these are the call sites that link it in production.
+ * The host sites: an object built through the real ServerObjectManager is linked to its record, an appearance change keeps them, and a delete hands the record back before it is handed to the next object. (Before C1b-3f-5 the manager linked the record to a mesh root; it builds none now.)
  */
-describe('ServerObjectManager: the record follows the object\'s part nodes (build, appearance change, delete)', () => {
+describe('ServerObjectManager: the record holds the object\'s parts (build, appearance change, delete)', () => {
   const data = (guid: number): never => ({
     guid, name: 'Figure', weenieClassId: 1, itemType: 0, position: null, setupId: 0x02000abc,
     motionTableId: 0, iconId: 0, physicsState: 0, objectDescFlags: 0, radarColor: 0, radarBehavior: 0,
@@ -817,79 +817,46 @@ describe('ServerObjectManager: the record follows the object\'s part nodes (buil
   const desc = (guid: number, seq: number): never => ({
     guid, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [], visualDescSequence: seq,
   }) as never;
-  const group = (n: number): THREE.Group => {
-    const g = new THREE.Group();
-    for (let i = 0; i < n; i++) {
-      const part = new THREE.Group(); part.name = `part_${i}`;
-      part.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshLambertMaterial({ opacity: 1, transparent: false })));
-      g.add(part);
-    }
-    return g;
-  };
   const makeSom = (parts: { n: number }): ServerObjectManager =>
-    new ServerObjectManager({ createSetupMeshWithOverrides: () => (parts.n < 0 ? null : group(parts.n)), loadSetupModel: () => null } as never, { loadPaletteColors: () => null } as never);
-  const partNodes = (root: THREE.Object3D): THREE.Object3D[] => root.children.filter((c) => /^part_\d+$/.test(c.name));
+    new ServerObjectManager({ loadSetupModel: () => (parts.n < 0 ? null : fakeSetup(parts.n)) } as never, { loadPaletteColors: () => null } as never);
 
-  it('a built object has one live slot per part node, a faded part carries its translucency, and an appearance change re-files the NEW mesh\'s parts', () => {
+  it('a built object has one live slot per Setup part, a faded part carries its translucency, and an appearance change keeps the record, its slots and every part\'s state', () => {
     const parts = { n: 3 };
     const som = makeSom(parts);
     const obj = som.createObject(data(0x50000001))!;
     const rec = obj.record!;
     expect(rec).toBeDefined();
-    const first = obj.mesh!;
-    expect(partNodes(first)).toHaveLength(3);
+    expect(rec.geometry).toBe(true);
+    expect(rec.partCount).toBe(3);
     for (let i = 0; i < 3; i++) expect(rec.partLive[i]).toBe(1);
-    setPartTranslucency(first.getObjectByName('part_1')!, 0.5);
+    rec.setPart(1, 500000, false, NaN, NaN); // what the part writers do for a faded part
     expect(rec.translucencyQ[1]).toBe(500000);
-    // The appearance change builds a different mesh with MORE parts: the record's live slots are the new mesh's part nodes, not the old three.
-    parts.n = 5;
+    // An appearance change swaps only a part's GfxObj (CPartArray::SetPart @ 00518580): nothing is rebuilt, the record and every slot's state are the part's, not the look's.
+    let changed = 0;
+    som.onAppearanceChanged = () => { changed++; };
     som.updateAppearance(desc(0x50000001, 1));
-    const next = obj.mesh!;
-    expect(next).not.toBe(first);
+    expect(changed).toBe(1);
     expect(obj.record).toBe(rec);
-    const nodes = partNodes(next);
-    expect(nodes).toHaveLength(5);
-    for (let i = 0; i < 5; i++) expect(rec.partLive[i], `slot ${i}`).toBe(1);
-    // the part's state outlives its node (CPartArray::SetPart swaps only the GfxObj): slot 1 keeps its fade, the new slots start at the defaults
-    for (let i = 0; i < 5; i++) expect(rec.translucencyQ[i], `q ${i}`).toBe(i === 1 ? 500000 : 0);
-    // A fade written on the new mesh reaches the record; one written on the OLD (now unlinked) root does not.
-    setPartTranslucency(next.getObjectByName('part_1')!, 0.25);
-    const q = rec.translucencyQ[1];
-    expect(q).toBe(250000);
-    setPartTranslucency(first.getObjectByName('part_1')!, 0.9);
-    expect(rec.translucencyQ[1]).toBe(q);
-    // And the other way: an appearance change to FEWER parts leaves exactly the new count live.
-    parts.n = 2;
-    som.updateAppearance(desc(0x50000001, 2));
-    expect(partNodes(obj.mesh!)).toHaveLength(2);
-    expect(rec.partLive[0]).toBe(1); expect(rec.partLive[1]).toBe(1);
-    for (let i = 2; i < 5; i++) expect(rec.partLive[i] ?? 0, `slot ${i} after shrinking`).toBe(0);
+    expect(rec.partCount).toBe(3);
+    for (let i = 0; i < 3; i++) expect(rec.partLive[i], `slot ${i}`).toBe(1);
+    for (let i = 0; i < 3; i++) expect(rec.translucencyQ[i], `q ${i}`).toBe(i === 1 ? 500000 : 0);
   });
 
-  it('a deleted object\'s old root writes nothing into the pooled record the next object re-acquires', () => {
+  it('a deleted object hands its record back reset, and the next object that re-acquires it starts from the defaults', () => {
     const parts = { n: 3 };
     const som = makeSom(parts);
     const a = som.createObject(data(0x50000011))!;
     const recA = a.record!;
-    const stale = a.mesh!;
+    recA.setPart(1, 900000, false, NaN, NaN);
     som.deleteObject(0x50000011);
-    const versionAtDelete = recA.version;
     expect(a.record).toBeUndefined();
-    // The record is now in the pool, reset. A script that still holds the old anchor writes through the stale root BEFORE the next object acquires the record: the write must not land in it
-    // (re-linking the record to the next object's root would cut the stale root off too late: the pooled record is not reset again on acquire).
-    setPartTranslucency(stale.getObjectByName('part_1')!, 0.9);
+    // The record is now in the pool, reset.
     for (let i = 0; i < 3; i++) { expect(recA.translucencyQ[i] ?? 0, `pooled slot ${i}`).toBe(0); expect(recA.partLive[i] ?? 0, `pooled live ${i}`).toBe(0); }
-    expect(recA.version).toBe(versionAtDelete); // nothing touched the pooled record
     const b = som.createObject(data(0x50000012))!;
-    expect(b.record).toBe(recA); // the pool handed the same record to the next object: this is what a stale write would corrupt
+    expect(b.record).toBe(recA); // the pool handed the same record to the next object
     for (let i = 0; i < 3; i++) expect(recA.translucencyQ[i], `slot ${i}`).toBe(0);
+    for (let i = 0; i < 3; i++) expect(recA.partLive[i], `live ${i}`).toBe(1); // the new object's own parts file
     expect(recA.liveTranslucency).toSatisfy(Number.isNaN);
-    // After the re-acquire the stale root is still cut off.
-    setPartTranslucency(stale.getObjectByName('part_1')!, 0.8);
-    for (let i = 0; i < 3; i++) expect(recA.translucencyQ[i], `slot ${i} after re-acquire`).toBe(0);
-    // The new object's own parts still file.
-    setPartTranslucency(b.mesh!.getObjectByName('part_1')!, 0.5);
-    expect(recA.translucencyQ[1]).toBeGreaterThan(0);
   });
 
   it('part names are parsed exactly: part_007 files slot 7; part_x, part_ and part_1x file nothing', () => {
@@ -971,22 +938,6 @@ describe('ServerObjectManager: the record follows the object\'s part nodes (buil
     expect(obj.record!.held).toEqual([b]);
     expect(b.epoch).toBe(epochs[1]);
     dropHeldRecordsOf(obj.record!);
-  });
-
-  it('an appearance change whose rebuild gives no mesh (the Setup would not load) and does not throw: the copies\' records go back (released first) and the holder keeps none', () => {
-    const parts = { n: 3 };
-    const som = makeSom(parts);
-    const released: number[] = [];
-    som.onHeldCopyReleased = (c) => released.push(c.heldGuid);
-    const obj = som.createObject(data(0x5000002a))!;
-    fileHeldCopy(obj.record!, 0x8000003d, 3, NaN, undefined);
-    const before = heldRecordPoolSize();
-    parts.n = -1; // buildMesh answers null
-    som.updateAppearance(desc(0x5000002a, 1));
-    expect(obj.mesh).toBeNull();
-    expect(obj.record!.held).toHaveLength(0);
-    expect(released).toEqual([0x8000003d]);
-    expect(heldRecordPoolSize()).toBeGreaterThanOrEqual(before + 1);
   });
 });
 

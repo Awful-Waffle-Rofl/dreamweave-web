@@ -12,6 +12,7 @@ import { SpellEffects } from '../packages/renderer/src/effects/SpellEffects.js';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { setServerTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.js';
 import { recordFromRoot } from './_harness/objectRecordFixture.js';
+import { fakeSetup } from './_harness/somFixture.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
@@ -364,8 +365,7 @@ describe('E1 DECOMP.anim-hooks-filtered — the part hooks target the object\'s 
 
 describe('ServerObjectManager.objectForRecord — the object behind a hook anchor', () => {
   it('resolves an object record, the local player\'s own record and a wielded item\'s held copy record (its own, never the holder\'s)', () => {
-    const scene = new THREE.Scene();
-    const smr = { createSetupMeshWithOverrides: () => new THREE.Group(), loadSetupModel: () => null };
+    const smr = { loadSetupModel: () => fakeSetup(1) };
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const som = new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any);
     const data = (guid: number) => ({

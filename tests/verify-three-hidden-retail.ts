@@ -5,15 +5,15 @@
  *    @ 00518300 no-draws the object's own parts.
  *  - CPhysicsObj::UpdatePositionInternal @ 00512c30 skips CPartArray::Update (the sequence step) while 0x4000 is set.
  *  - CPhysicsPart::Draw @ 0050d7a0 skips a no-draw part, so the select pass cannot find it.
- * Everything here goes through the real ServerObjectManager and real THREE objects: what the runtime receives is the
- * mesh visibility, whether each held copy is drawn (`heldCopyShown`: a held item is a record on its holder, C1b-3d-3) and the AnimatedEntity.update calls. (The pick result of a Hidden or NoDraw object was three's raycast, deleted with it
+ * Everything here goes through the real ServerObjectManager and the real records: what the runtime receives is the
+ * record's `drawn` / `hidden` verdict, whether each held copy is drawn (`heldCopyShown`: a held item is a record on its holder, C1b-3d-3) and the AnimatedEntity.update calls. (The pick result of a Hidden or NoDraw object was three's raycast, deleted with it
  * (P5): acgl2's find answers from the parts it drew, and the object feed's draw verdict for Hidden and NoDraw is pinned in tests/verify-acgl2-object-feed.ts.)
  */
 import { describe, it, expect, vi } from 'vitest';
-import * as THREE from 'three';
 import { PhysicsState } from '@ac/shared';
 import type { CreateObjectData } from '@ac/network';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
+import { fakeSetup } from './_harness/somFixture.js';
 import { fileHeldCopy } from '../packages/renderer/src/models/HeldRecords.js';
 
 const HOLDER = 0x50000001;
@@ -36,24 +36,9 @@ function createData(guid: number, physicsState: number): CreateObjectData {
   } as CreateObjectData;
 }
 
-const BOX = new THREE.BoxGeometry(1, 1, 1);
-const MAT = new THREE.MeshBasicMaterial();
-
-/** A setup-shaped mesh: a root group with one part mesh, `part_0`. */
-function setupMesh(): THREE.Group {
-  const g = new THREE.Group();
-  const p = new THREE.Mesh(BOX, MAT);
-  p.name = 'part_0';
-  g.add(p);
-  return g;
-}
-
 function rig(physicsState = 0) {
-  const som = new ServerObjectManager({} as never, {} as never);
-  (som as unknown as { buildMesh: () => THREE.Group }).buildMesh = setupMesh;
+  const som = new ServerObjectManager({ loadSetupModel: () => fakeSetup(1) } as never, {} as never);
   const holder = som.createObject(createData(HOLDER, physicsState))!;
-  holder.mesh!.position.set(0, 0, 0);
-  holder.mesh!.updateMatrixWorld(true);
   /** File a held item (a copy record on the holder's record, as main.ts attachWieldedToCreature does) and answer the item as the object manager sees it. */
   const hold = (guid: number): { guid: number; wielderId: number } => {
     fileHeldCopy(holder.record!, guid, 1, 0, { setupId: 0x02000002, objScale: 1 });
@@ -62,44 +47,39 @@ function rig(physicsState = 0) {
   return { som, holder, hold };
 }
 
-/** True when every node from `n` up to the scene root is visible: what three would draw. */
-function drawn(n: THREE.Object3D): boolean {
-  for (let o: THREE.Object3D | null = n; o; o = o.parent) if (!o.visible) return false;
-  return true;
-}
-
 describe('a Hidden-only root is drawn', () => {
-  it('the mesh stays visible under Hidden alone; NoDraw (alone or with Hidden) still hides it', () => {
+  it('the record stays drawn under Hidden alone (and `hidden` says it is frozen); NoDraw (alone or with Hidden) still hides it', () => {
     const { som, holder } = rig();
     som.setPhysicsState(HOLDER, PhysicsState.Hidden, 1);
-    expect(holder.mesh!.visible).toBe(true);
+    expect(holder.record!.drawn).toBe(true);
+    expect(holder.record!.hidden).toBe(true);
     som.setPhysicsState(HOLDER, PhysicsState.NoDraw, 2);
-    expect(holder.mesh!.visible).toBe(false);
+    expect(holder.record!.drawn).toBe(false);
     som.setPhysicsState(HOLDER, PhysicsState.Hidden | PhysicsState.NoDraw, 3);
-    expect(holder.mesh!.visible).toBe(false);
+    expect(holder.record!.drawn).toBe(false);
     som.setPhysicsState(HOLDER, PhysicsState.Hidden, 4);
-    expect(holder.mesh!.visible).toBe(true);
+    expect(holder.record!.drawn).toBe(true);
   });
 
   it('is created visible, and a frame pass keeps it so', () => {
     const { som, holder } = rig(PhysicsState.Hidden);
-    expect(holder.mesh!.visible).toBe(true);
+    expect(holder.record!.drawn).toBe(true);
     som.updateInteriorVisibility(() => undefined);
-    expect(holder.mesh!.visible).toBe(true);
+    expect(holder.record!.drawn).toBe(true);
   });
 
   it('is still subject to the cell, out-of-world and lost-cell culls', () => {
     const { som, holder } = rig(PhysicsState.Hidden);
     holder.lostCell = true;
     som.updateInteriorVisibility(() => undefined);
-    expect(holder.mesh!.visible).toBe(false);
+    expect(holder.record!.drawn).toBe(false);
     holder.lostCell = false;
     holder.outOfWorld = true;
     som.updateInteriorVisibility(() => undefined);
-    expect(holder.mesh!.visible).toBe(false);
+    expect(holder.record!.drawn).toBe(false);
     holder.outOfWorld = false;
     som.updateInteriorVisibility(() => undefined);
-    expect(holder.mesh!.visible).toBe(true);
+    expect(holder.record!.drawn).toBe(true);
   });
 });
 
@@ -112,7 +92,8 @@ describe('a Hidden holder no-draws only its direct held copies (set_hidden @ 005
     expect(shown(som, sword)).toBe(true);
 
     som.setPhysicsState(HOLDER, PhysicsState.Hidden, 1);
-    expect(drawn(holder.mesh!.getObjectByName('part_0')!)).toBe(true);
+    expect(holder.record!.drawn).toBe(true);
+    expect(holder.record!.partLive[0]).toBe(1); // the holder's own part_0 stays live and drawn
     expect(shown(som, sword)).toBe(false);
 
     som.setPhysicsState(HOLDER, 0, 2);
@@ -141,7 +122,7 @@ describe('a Hidden holder no-draws only its direct held copies (set_hidden @ 005
     const { som, holder, hold } = rig();
     const sword = hold(SWORD);
     som.setPhysicsState(HOLDER, PhysicsState.NoDraw, 1);
-    expect(holder.mesh!.visible).toBe(false);
+    expect(holder.record!.drawn).toBe(false);
     expect(shown(som, sword)).toBe(false);
   });
 });
@@ -154,7 +135,7 @@ describe('a Hidden object is frozen (UpdatePositionInternal @ 00512c30 skips CPa
       activeMotionTable: null, currentStyleId: 0, animationPlayer: undefined, isDead: false, motionsPending: false,
       isHoldingForAnimation: false, animationMissed: false, getKeyframeTransforms: () => null, removeAllLinkAnimations: () => {},
     };
-    r.som.registerAnimatedEntity(HOLDER, { motionManager: mm, update, group: new THREE.Group() } as never);
+    r.som.registerAnimatedEntity(HOLDER, { motionManager: mm, update, group: {} } as never);
     return { ...r, update };
   }
 
@@ -175,10 +156,10 @@ describe('a Hidden object is frozen (UpdatePositionInternal @ 00512c30 skips CPa
   });
 
   it('a Setup DefaultAnimation loop is frozen too, and resumes when the bit clears', () => {
-    const { som, holder } = rig(0);
+    const { som } = rig(0);
     const update = vi.fn();
     (som as unknown as { defaultAnims: Map<number, unknown> }).defaultAnims.set(HOLDER, {
-      player: { update, getPartTransforms: () => [] }, mesh: holder.mesh, parts: [],
+      player: { update, getPartTransforms: () => [] },
     });
     som.updateAnimations(1 / 30);
     expect(update).toHaveBeenCalledTimes(1);

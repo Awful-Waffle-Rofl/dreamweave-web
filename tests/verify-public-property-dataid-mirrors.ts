@@ -38,7 +38,7 @@ function baseObj(): ServerObject {
   return {
     guid: 1, name: '', weenieClassId: 0, setupId: 0, iconId: 0, itemType: 0,
     physicsState: 0, position: null, worldX: 0, worldY: 0, worldZ: 0,
-    radarColor: 0, radarBehavior: 0, usable: 0, targetType: 0, useRadius: 0.6, stackSize: 0, mesh: null, basePalette: 0,
+    radarColor: 0, radarBehavior: 0, usable: 0, targetType: 0, useRadius: 0.6, stackSize: 0, basePalette: 0,
     subPalettes: [], textureChanges: [], animPartChanges: [], motionTableId: 0,
     soundTableId: 0, objectDescFlags: 0, wielderId: 0, wieldedLocation: 0,
     parentLocation: 0,
