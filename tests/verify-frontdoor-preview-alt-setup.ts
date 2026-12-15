@@ -3,7 +3,7 @@
  *
  * ACE's PlayerFactory.Create sets PropertyDataId.Setup to the sex's setup, then, `if (hairstyle.AlternateSetup > 0)`,
  * to the chosen hair style's AlternateSetup. The client builds the player on that setup and plays its DefaultScript
- * (world/LocalPlayerObject.ts initSetupDefaults). Every Undead hair style has one (male 0x02001A9C for styles 0-25,
+ * (the local player's default script: world/LocalPlayerObject LocalPlayerDefaults). Every Undead hair style has one (male 0x02001A9C for styles 0-25,
  * 0x02001A9D for 26-50; female 0x02001AA0 / 0x02001AA1), each with its own body parts and its own DefaultScript,
  * while the preview built every appearance on the sex's base setup (0x02001A0E / 0x02001A0C) and played that one's
  * script. The select screen's null-look figure goes through the same appearance path.

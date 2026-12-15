@@ -64,7 +64,9 @@ export function makeRecordEmitterFrameSource(rec: ObjectRecord, offset: Vec3Like
       return flagRec().emitterCell >>> 0;
     },
     inLandCell() {
-      return landCellFollowsRecord ? !flagRec().inCell : false;
+      // The player's own record and its held copies (flagRec is the holder) say false: they were a childless anchor node with no land-cell tag; every other record says "not in a cell".
+      const f = flagRec();
+      return landCellFollowsRecord && !f.self ? !f.inCell : false;
     },
   };
 }
