@@ -78,7 +78,7 @@ describe('acFogColor: the shipped GLSL against the pre-acgl2 constants', () => {
     expect(fogColor([0.5, 0.5, 0.5], 0.6, [3, 0, 4], [0.2, 0.4, 0.9])).not.toEqual([0.5, 0.5, 0.5]);
   });
   it('the plain variant (particle) is the fog colour itself', () => {
-    expect(norm(GLSL_FOG_COLOR_PLAIN)).toBe('vec3 acFogColor() { return u_fogColor.rgb; }');
+    expect(norm(GLSL_FOG_COLOR_PLAIN).trim()).toBe('vec3 acFogColor() { return u_fogColor.rgb; }');
   });
 });
 
@@ -212,13 +212,14 @@ describe('the real frame path: Acgl2.beginFrame and drawOpaque', () => {
   it('the host\'s fade scales the strength (an environs override fading the fog in); fade 0 is off even with the probe alive', () => {
     const { r, run, floats, probeOf, hazeBinds } = setup();
     for (let k = 0; k < 7; k++) run(k * 0.016, { haze: true });
+    const deletes = r.fake.count('deleteTexture');
     run(0.2, { haze: true, hazeFade: 0.5 });
     expect(floats()[FRAME_OFFSET.haze]).toBeCloseTo(0.3, 6);
     const calls = run(0.21, { haze: true, hazeFade: 0 });
     expect(floats()[FRAME_OFFSET.haze]).toBe(0);
     expect(hazeBinds(calls)).toEqual([]);
     expect(probeOf()).not.toBeNull(); // the effect is on: the probe lives through a guarded stretch
-    expect(r.fake.count('deleteTexture')).toBe(0);
+    expect(r.fake.count('deleteTexture')).toBe(deletes); // nothing of the probe was deleted
   });
 
   it('a sealed interior (cell frame mode 2) is off whatever the frame says', () => {

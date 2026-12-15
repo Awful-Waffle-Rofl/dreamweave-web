@@ -186,7 +186,7 @@ describe('HorizonAdopter mirrors the horizon record into acgl2', () => {
     expect(fresh.active).toBe(false);
   });
 
-  it('a sector acgl2 refuses leaves the whole ring absent until the record changes; the adopter leaves the ring's haze to acgl2 (it never calls setHaze)', () => {
+  it('a sector acgl2 refuses leaves the whole ring absent until the record changes; the adopter leaves the haze of the ring to acgl2 (it never calls setHaze)', () => {
     const r = shown();
     put(r, 1); put(r, 2);
     const ad = new HorizonAdopter(r);
