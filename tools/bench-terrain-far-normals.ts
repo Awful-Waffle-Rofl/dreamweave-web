@@ -18,7 +18,9 @@ const blocks = Array.from({ length: BLOCKS }, (_, b) => {
   for (let x = 0; x < 9; x++) for (let y = 0; y < 9; y++) heights[x * 9 + y] = Math.round(40 + 30 * Math.sin((x + b) * 0.9) * Math.cos((y + b * 0.37) * 0.7) + 10 * Math.sin((x * y + b) * 0.3));
   return { landblockId: ((0xa9 + (b % 20)) << 24 | (0xb4 + Math.floor(b / 20)) << 16 | 0xffff) >>> 0, heights, terrain: new Array<number>(81).fill(1) };
 });
-const levels: Array<[string, BlockLod]> = [['side 4', farLodBlock('retail', 4, 0)], ['side 2', farLodBlock('retail', 6, 0)], ['side 1', farLodBlock('retail', 9, 9)], ['side 8 (control)', { sideCells: 8, dir: 0 as BlockLod['dir'] }]];
+// The retail far-LOD bands by viewer offset: take the first offset that gives each reduced side count (4, 2, 1).
+const bySide = (side: number): BlockLod => { for (let d = 0; d < 20; d++) { const l = farLodBlock('retail', d, d); if (l.sideCells === side) return l; } throw new Error(`no retail offset gives side ${side}`); };
+const levels: Array<[string, BlockLod]> = [['side 4', bySide(4)], ['side 2', bySide(2)], ['side 1', bySide(1)], ['side 8 (control)', { sideCells: 8, dir: 0 as BlockLod['dir'] }]];
 const pct = (a: number[], p: number): number => { const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(p * s.length))]; };
 
 for (let w = 0; w < 3; w++) for (const b of blocks) for (const [, lod] of levels) { buildTerrainGeometry(b, lod, MERGE, false); buildTerrainGeometry(b, lod, MERGE, true); } // warm up the JIT
