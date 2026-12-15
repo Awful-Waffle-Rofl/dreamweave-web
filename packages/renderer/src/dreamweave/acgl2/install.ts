@@ -16,7 +16,7 @@ import type { SkyVeilAdopter, SkyVeilTarget } from './skyVeilAdopter.js';
 import { FrameInputBuilder, SCROLL_CLOCK_PERIOD_S, type FrameInputSources } from './frameInput.js';
 import type { CameraRecord } from '@ac/world-geom/records/camera.js';
 import { Acgl2FeedHub, type Acgl2WorldFeed } from './feed.js';
-import type { Acgl2CellFeed, Acgl2CellFeedHub, CellFrame, CellFrameSources } from './cellFeed.js';
+import { CELL_MODE_DUNGEON, type Acgl2CellFeed, type Acgl2CellFeedHub, type CellFrame, type CellFrameSources } from './cellFeed.js';
 import { ACGL2_DYNAMIC_PARTS, type Acgl2ObjectDresser, type Acgl2ObjectFeed, type Acgl2ObjectTarget, type ObjectFeedCounts } from './objectFeed.js';
 import { CreatureViewsHost, type Acgl2CreatureViews, type Acgl2ViewportSetLike, type CreatureViewHostDeps } from './creatureViews.js';
 import { SceneViewsHost, type Acgl2SceneViews, type SceneViewportSetLike } from './sceneViews.js';
@@ -649,6 +649,8 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     try {
       const res = drawAcgl2Frame({
         world, background, acgl2: a, sky: skyOn,
+        // The cell frame just built says whether this is a dungeon (mode 2: nothing outdoors draws): its clear is the scene background, not the outdoor fog colour.
+        dungeon: cellState === 'attached' && deps.cells !== undefined && deps.cells.hub.lastFrameTaken && deps.cells.hub.lastFrame.mode === CELL_MODE_DUNGEON,
         input: (srgb, sky) => inputs.build(srgb, sky), now,
         stopAfter: handle.knobs.stopAfter, gpuProbe: handle.knobs.gpuProbe,
         overlay: deps.overlay, onOverlayError: (err) => log('[acgl2] overlay threw', err),

@@ -52,7 +52,7 @@ function cellGroup() {
 }
 
 const SECOND = 0x59500102;
-function rig(withCells: boolean, outdoors: boolean, viewer: { on: boolean } | null = null, second = false) {
+function rig(withCells: boolean, outdoors: boolean, viewer: { on: boolean } | null = null, second = false, fog: { on: boolean; color: Float32Array; near: number; far: number } | null = null) {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera();
   const sky = new THREE.Mesh(); scene.add(sky);
@@ -62,7 +62,10 @@ function rig(withCells: boolean, outdoors: boolean, viewer: { on: boolean } | nu
   const refuse = new Set<number>();
   const faults = { build: false, set: false };
   const renders: string[] = [];
-  const gl = noopGl();
+  const baseGl = noopGl();
+  /** Every `clearColor` the frame issued (the clear colour is the host's raw GL call). */
+  const clearColors: number[][] = [];
+  const gl = new Proxy(baseGl as unknown as Record<string, unknown>, { get: (t, k) => (k === 'clearColor' ? (...c: number[]) => { clearColors.push(c); } : t[k as string]) }) as unknown as WebGL2RenderingContext;
   const hiddenAtRender: THREE.Object3D[] = [];
   const renderer = {
     autoClear: true, info: { autoReset: true, reset() {} },
@@ -87,7 +90,7 @@ function rig(withCells: boolean, outdoors: boolean, viewer: { on: boolean } | nu
   const inst = installAcgl2({
     host, search: '', debugBag: () => ({}), hub: new Acgl2FeedHub(),
     roots: { skyPivots: () => null },
-    sources: { degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
+    sources: { degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1, ...(fog ? { fog: fog as never } : {}) },
     dats: () => FAKE_DATS, outdoors: () => state.outdoors,
     cells: {
       hub: cellHub, sources,
@@ -99,7 +102,7 @@ function rig(withCells: boolean, outdoors: boolean, viewer: { on: boolean } | nu
     if (host.worldDrawHook) host.worldDrawHook(renderer as unknown as WorldCanvas, scene);
   };
   const enable = async (): Promise<boolean> => { inst.setEnabled(true); await new Promise<void>((r) => setTimeout(r, 0)); return inst.handle.enabled; };
-  return { inst, a, frame, enable, renders, hiddenAtRender, cellHub, c, c2, land, state, refuse, faults, host, scene };
+  return { inst, a, frame, enable, renders, hiddenAtRender, cellHub, c, c2, land, state, refuse, faults, host, scene, clearColors };
 }
 
 describe('acgl2 install with the cell feed', () => {
@@ -112,6 +115,15 @@ describe('acgl2 install with the cell feed', () => {
     expect(r.a.frames).toEqual([{ mode: 2, drawn: [0x59500101] }]);
     expect(r.renders).toEqual([]); // three is never asked to render
     expect(r.inst.handle.stats.draws).toBe(7);
+  });
+
+  it('a dungeon frame clears to black, not to the fog colour (the host reads the cell frame\'s mode and tells the frame it is a dungeon)', async () => {
+    const fog = { on: true, color: new Float32Array([0.9, 0.8, 0.7]), near: 0, far: 1000 };
+    const r = rig(true, false, null, false, fog);
+    expect(await r.enable()).toBe(true);
+    r.frame();
+    expect(r.a.frames).toEqual([{ mode: 2, drawn: [0x59500101] }]); // the cell frame was a dungeon's
+    expect(r.clearColors).toEqual([[0, 0, 0, 1]]);
   });
 
   it('the viewer light is read from the host and handed to acgl2 after the cell frame and before the frame begins; off when the host says so; a host without it hands nothing', async () => {
