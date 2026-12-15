@@ -65,8 +65,8 @@ export interface EffectiveState {
 }
 
 /**
- * The copy record as the object feed reads it: a part with no slot (a copy no script has touched) draws at the object's translucency with no luminosity or diffusion; a hidden or
- * undrawn part is translucency 1. Millionths and float32 as the record stores them. `floor` is the item's own translucency (what a record nobody wrote draws at).
+ * The copy record as the object feed reads it: a part with no slot (a copy no script has touched) draws at the object's translucency with no luminosity or diffusion; a hidden
+ * part is translucency 1. Millionths and float32 as the record stores them. `floor` is the item's own translucency (what a record nobody wrote draws at).
  */
 export function effectiveOf(rec: {
   partCount: number; liveTranslucency: number; partLive: ArrayLike<number>; partHidden: ArrayLike<number>;

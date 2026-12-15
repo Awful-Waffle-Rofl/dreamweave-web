@@ -55,7 +55,7 @@
  * Allocation: `setPose` (with and without attached items) allocates nothing once the band's records are at their working size.
  */
 import {
-  PLACEMENT_RESTING, acFrameMatrixInto, eraLightColor, heldItemMatrixInto, lightColourRule, mul4Into, resolveSetupParts,
+  PLACEMENT_RESTING, acFrameMatrixInto, eraLightColor, heldItemMatrixFromInto, lightColourRule, mul4Into, resolveSetupParts,
   type AcFrameVec3, type HeldHoldFrame, type ResolvedSetupPart, type SetupPartsSource,
 } from '@ac/world-geom';
 import type { DynamicParts, PoseFrame } from './DynamicParts.js';
@@ -375,7 +375,7 @@ export class ServerObjects {
     // An undrawn object (`setDrawn`) is composed and put in its cells, its parts are not filed: it is in the world (lights) when it has a cell.
     const ok = o.drawn ? this.dyn.setObjectPose(o.h, e, frames, nc > 0 ? o.lastCells : null, nc) : nc > 0;
     o.posed = ok && o.drawn; o.lightsAt = ok;
-    // The draw / light-only choice is made HERE, not in a helper that calls `poseItem`: a deeper inline chain exhausts V8's inlining budget (`poseItem` and `heldItemMatrixInto` stop inlining and the item's scale boxes).
+    // The draw / light-only choice is made HERE, not in a helper that calls `poseItem`: a deeper inline chain exhausts V8's inlining budget; the item is passed to `heldItemMatrixFromInto` (not its scale as a double), so nothing boxes whichever way the calls compile.
     // `lightsAt` is written by the callers, not in `poseItem`: a bigger poseItem is no longer inlined and its double argument (the item's scale) boxes, 16 B per held item per frame (tests/verify-acgl2-server-objects.ts, the allocation probe).
     if (ok) for (let k = 0; k < o.held.length; k++) { const it = o.held[k]; if (it.drawn && o.posed) this.poseItem(it); else this.lightItem(it); it.lightsAt = true; } // an item is in its holder's cell (set_parent @ 00515a90 -> change_cell)
     return ok;
@@ -392,7 +392,7 @@ export class ServerObjects {
     mul4Into(this.partWorld, holder.entryS, this.partLocal);
     const c = this.chain, ps = part.scale, hs = holder.scale;
     c.x = hs * (ps ? ps.x : 1); c.y = hs * (ps ? ps.y : 1); c.z = hs * (ps ? ps.z : 1);
-    heldItemMatrixInto(it.entryS, this.partWorld, hold.frame, it.scale, c as AcFrameVec3);
+    heldItemMatrixFromInto(it.entryS, this.partWorld, hold.frame, it, c as AcFrameVec3); // the item is passed, not its scale: a double argument boxes whenever this call is not inlined
     it.posed = this.dyn.setObjectPose(it.h, it.entryS, it.restFrames, holder.lastN > 0 ? holder.lastCells : null, holder.lastN);
   }
 
@@ -412,7 +412,7 @@ export class ServerObjects {
     mul4Into(this.partWorld, holder.entryS, this.partLocal);
     const c = this.chain, ps = part.scale, hs = holder.scale;
     c.x = hs * (ps ? ps.x : 1); c.y = hs * (ps ? ps.y : 1); c.z = hs * (ps ? ps.z : 1);
-    heldItemMatrixInto(it.entryS, this.partWorld, hold.frame, it.scale, c as AcFrameVec3);
+    heldItemMatrixFromInto(it.entryS, this.partWorld, hold.frame, it, c as AcFrameVec3); // the item is passed, not its scale: a double argument boxes whenever this call is not inlined
   }
 
   /** An item is drawn when it and its holder are; otherwise it is only composed (its lights). */
