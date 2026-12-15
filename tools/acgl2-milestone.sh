@@ -86,7 +86,7 @@ for _ in $(seq 1 90); do
 done
 if [ "$up" != 1 ]; then echo "vite did not come up on $PORT"; tail -n 20 "$WORK/vite.log"; exit 5; fi
 echo "serving $MODE ($SHA) on port $PORT"
-ACGL2_MILESTONE_SHA="$SHA" AC_BASE="http://localhost:$PORT/" npx tsx tools/acgl2-milestone-shots.ts --driver "$DRIVER" --side "$SIDE" --out "$OUT" "$@" &
+ACGL2_MILESTONE_SHA="$SHA" AC_BASE="http://localhost:$PORT/" npx tsx "${ACGL2_MILESTONE_TOOL:-tools/acgl2-milestone-shots.ts}" --driver "$DRIVER" --side "$SIDE" --out "$OUT" "$@" &
 TP=$!
 wait "$TP"
 rc=$?

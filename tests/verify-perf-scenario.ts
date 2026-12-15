@@ -45,7 +45,7 @@ const REALM_SCENES_FILES = ['crowd-npcs', 'autoplay-fight', 'crowd-exc-n20', 'cr
 /** The two night twins of the High sky scenes (the Veil stands in at night only; the acgl2 sky A/B and frozen twin use them). */
 const SKY_NIGHT = ['eastham-square-night', 'inn-a9b4-night'];
 /** The two owner-reported acgl2 bug spots (2026-12-13): a doorway and an archway seen from outdoors. */
-const OWNER_BUGS = ['owner-bug-cottage-doorway', 'owner-bug-seethrough'];
+const OWNER_BUGS = ['door-hill-a9b4', 'owner-bug-cottage-doorway', 'owner-bug-seethrough'];
 /** The rain twin of the eastham sky scene (Rainy day group inside the storm window, sky emitters shown): the live sky particle check's scenario. */
 const SKY_RAIN = ['eastham-square-rain'];
 /** The seven milestone A/B scenes (tools/acgl2-milestone-shots.ts; docs/acgl2-milestone.md): one per watch-list item that has no scenario of its own. */
