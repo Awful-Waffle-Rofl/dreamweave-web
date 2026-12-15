@@ -342,7 +342,7 @@ function makeSOM(sphereRadius = 0.2): ServerObjectManager {
       : { cylSpheres: [{ origin: v(0, 0, 0), radius: 0.5, height: 1.6 }], spheres: [], radius: 0.5, height: 1.6 }) } as never,
     {} as never,
   );
-  // The DAT part build is not under test — a one-part Setup stands in for the bolt.
+  // The DAT part build is not under test - a one-part Setup stands in for the bolt.
   return som;
 }
 

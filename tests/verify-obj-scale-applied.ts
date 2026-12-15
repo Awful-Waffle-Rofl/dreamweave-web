@@ -34,7 +34,7 @@
  *     present).
  *  2. Drive the real `ServerObjectManager.createObject()` with that
  *     parsed (or hand-built) `CreateObjectData` and assert the returned
- *     the record's `objScale` actually reflects the input — including
+ *     the record's `objScale` actually reflects the input - including
  *     the objScale===1.0 / 0 no-op path
  *     (the record stays at its default scale 1, not merely "some scale").
  *
@@ -146,7 +146,7 @@ describe('FAITHFUL.374 — parseCreateObject captures objScale from the wire', (
   });
 });
 
-describe('FAITHFUL.374 — ServerObjectManager.createObject() applies objScale onto the object record', () => {
+describe('FAITHFUL.374 - ServerObjectManager.createObject() applies objScale onto the object record', () => {
   function baseCreateObjectData(overrides: Partial<CreateObjectData> = {}): CreateObjectData {
     return {
       guid: 0x80007777,

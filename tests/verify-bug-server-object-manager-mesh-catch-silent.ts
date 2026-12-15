@@ -51,7 +51,7 @@ function baseData(overrides: Record<string, unknown> = {}) {
   } as any;
 }
 
-describe('BUG.server-object-manager-mesh-catch-silent — part-resolution failures', () => {
+describe('BUG.server-object-manager-mesh-catch-silent - part-resolution failures', () => {
   let warnSpy: import('vitest').MockInstance;
   beforeEach(() => { warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {}); });
   afterEach(() => { warnSpy.mockRestore(); });
@@ -91,7 +91,7 @@ describe('BUG.server-object-manager-mesh-catch-silent — part-resolution failur
   });
 });
 
-describe('BUG.server-object-manager-mesh-catch-silent — errors outside the part resolution are no longer swallowed', () => {
+describe('BUG.server-object-manager-mesh-catch-silent - errors outside the part resolution are no longer swallowed', () => {
   it('an exception raised after the parts were resolved (the part-array cylinder reading the Setup) propagates instead of vanishing', async () => {
     const boom = new Error('setup corrupted');
     const setup = { parts: [0x01000001], placementFrames: new Map(), defaultScale: [], parentIndex: [], lights: new Map(), spheres: [], cylSpheres: [], get radius(): never { throw boom; }, height: 0 };
