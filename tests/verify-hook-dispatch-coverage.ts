@@ -164,7 +164,7 @@ describe('DECOMP.anim-hooks-filtered — executeHook runs every hook type (CAnim
   it('every type but NoOp / Attack / AnimationDone / ReplaceObject / the dropped UV-scroll pair has an effect entry (no hook left unexecuted)', () => {
     const covered = new Set(Object.keys(effects));
     for (const [name] of names) {
-      if (name === 'NoOp' || name === 'Attack' || name === 'AnimationDone' || name === 'ReplaceObject') continue; // ReplaceObject: its only effect was a node tag nothing read (retired with the node writers)
+      if (name === 'NoOp' || name === 'Attack' || name === 'AnimationDone' || name === 'ReplaceObject' || name === 'Ethereal') continue; // Ethereal: the flag it set on a node was read by nothing (C14z); // ReplaceObject: its only effect was a node tag nothing read (retired with the node writers)
       expect(covered.has(name), name).toBe(true);
     }
   });

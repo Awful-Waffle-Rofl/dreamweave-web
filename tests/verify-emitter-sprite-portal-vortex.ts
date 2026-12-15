@@ -30,7 +30,7 @@
  * emitter params, surface types 0x00010102/0x00010104 both Additive);
  * ACE ParticleEmitterInfo.cs (GfxObjId/HWGfxObjId).
  */
-import { TestNode } from './_harness/testNode.js';
+import { TestNode, looseAnchor } from './_harness/testNode.js';
 import { describe, it, expect, vi, beforeAll } from 'vitest';
 import * as fs from 'fs';
 import { PhysicsScriptPlayer } from '@ac/renderer/effects/PhysicsScriptPlayer.js';
