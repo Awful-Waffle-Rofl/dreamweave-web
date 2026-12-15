@@ -14,6 +14,7 @@ import {
   DEFAULT_REPS, DEFAULT_TOLERANCE_MS, EXIT_PASS, EXIT_UNTRUSTED, EXIT_WORSE, crossoverEstimate, diffRgba, foldExit, formatPerfVerdict, formatPixelGallery, gpuRecords, pairViews, perfExitCode, perfVerdict, pixelVerdict, planRounds, repOrder, type Capture, type ViewShot,
 } from '../tools/lib/acgl2-verify-lib.ts';
 import { redactAll } from '../tools/lib/acgl2-verify-redact.ts';
+import { HIDE_SKY_EMITTERS_JS } from '../tools/lib/gfx-ab-lib.ts';
 import { CONTROL_NUDGE_RAD, HIDE_SKY_PARTICLES_JS, SKY_PARTICLES_HIDDEN_NOTE, measureChunk, pinWorldLook, runPerf, runPixels, skyHideProblem, SKY_PROBES, threeEmittersHidden, type Build, type BuildPage } from '../tools/lib/acgl2-verify-run.ts';
 import { parseVerifyArgs } from '../tools/acgl2-verify-ab.ts';
 
@@ -674,6 +675,25 @@ describe('runPixels: the sky particle layers are hidden under the pinned clock',
     expect(new Script(SKY_PROBES.skyemitters.three).runInNewContext({ window: { __ac: {} } })).toBe(false);
     expect(new Script(SKY_PROBES.skyemitters.three).runInNewContext({ window: { __ac: { physicsScriptPlayer: { skyEmitters: [] } } } })).toBe(false); // no `add`: not the player's emitter set
     expect(new Script(SKY_PROBES.skyemitters.three).runInNewContext({ window: { __ac: { physicsScriptPlayer: { skyEmitters: new Set() } } } })).toBe('{"hidden":0,"hooked":true}');
+    // The pinned reference (fdf0e334): ParticleSystem has no `handle`, its node is `object3D`. A probe that read only `handle` answered hidden 0 there and left the sparks drawn.
+    const refMk = () => ({ object3D: { visible: true } as { visible: boolean } });
+    const refSet = new Set<ReturnType<typeof refMk>>();
+    const r1 = refMk(); refSet.add(r1);
+    const refWin = { __ac: { physicsScriptPlayer: { skyEmitters: refSet } } };
+    expect(JSON.parse(new Script(SKY_PROBES.skyemitters.three).runInNewContext({ window: refWin }) as string)).toEqual({ hidden: 1, hooked: true });
+    expect(r1.object3D.visible).toBe(false);
+    const r2 = refMk(); refSet.add(r2); // born after the hide
+    expect(r2.object3D.visible).toBe(false);
+    // the gfx-ab hide takes both shapes and shows each emitter again
+    for (const [shape, mk2] of [['handle', mk], ['object3D', refMk]] as const) {
+      const set2 = new Set<Record<string, { visible: boolean }>>();
+      const e = mk2() as Record<string, { visible: boolean }>; set2.add(e);
+      const hide = new Script(`${HIDE_SKY_EMITTERS_JS}; hideSkyEmitters`).runInNewContext({ window: { __ac: { physicsScriptPlayer: { skyEmitters: set2 } } } }) as (h: boolean) => () => void;
+      const unhide = hide(true);
+      expect(e[shape].visible, shape).toBe(false);
+      unhide();
+      expect(e[shape].visible, shape).toBe(true);
+    }
     expect(threeEmittersHidden('{"hidden":0,"hooked":true}')).toBe(false); // the first application must find an emitter
     expect(threeEmittersHidden('{"hidden":0,"hooked":true}', false)).toBe(true); // a later one needs the hook only
     expect(threeEmittersHidden('{"hidden":0,"hooked":false}', false)).toBe(false);
