@@ -208,6 +208,8 @@ export class SkyboxRenderer {
    */
   private discFrame: SkyObjectsFrame | null = null;
   private discIndex: number[] = [];
+  /** The layers' evaluator (C4-sk layer 3), over the layer objects of the day group; null without layers. */
+  private layerFrame: SkyObjectsFrame | null = null;
   /** Accumulated time for cloud UV scrolling. */
   private cloudUvTime = 0;
   /** CORE.9 — retail LScape::weather_enabled: gates properties&0x4 sky
@@ -382,6 +384,8 @@ export class SkyboxRenderer {
     const layers: SkyLayer[] = [];
     this.layerRec.fogOverride = this.fogOverrideActive;
     const drawable = new Uint8Array(this.activeDayGroup.skyObjects.length);
+    const layerDrawable = new Uint8Array(this.activeDayGroup.skyObjects.length);
+    this.layerRec.visible = true;
 
     for (let i = 0; i < this.activeDayGroup.skyObjects.length; i++) {
       const skyObj = this.activeDayGroup.skyObjects[i];
@@ -462,10 +466,15 @@ export class SkyboxRenderer {
 
       // C4-sk layer 2: a cloud layer (a scrolling object that is not weather) is acgl2's draw and the record's data, not a three pivot (no mesh, no material, no scroll offset): the cloud
       // detail reads its surfaces from the sky layer record. A model renderer without `skyLayer` (a test's stub) or a GfxObj with no geometry leaves the layer out of the record.
-      if (isCloud && !flags.isWeather) {
+      // C4-sk layer 3: the base sky box and the static overlay (the star dome) are the same: record layers, no pivot, no material. The weather objects and the arcs that are not discs stay
+      // three's until layer 4.
+      if ((isCloud || flags.isBaseSky || flags.isStaticOverlay) && !flags.isWeather) {
         let parts: ReturnType<NonNullable<ModelRenderer['skyLayer']>> = null;
         try { parts = modelRenderer.skyLayer?.(gfxId) ?? null; } catch { parts = null; }
-        if (parts) layers.push({ index: i, gfxId, cloud: true, parts });
+        if (parts) {
+          layers.push({ index: i, gfxId, cloud: isCloud, base: flags.isBaseSky, dome: flags.isStaticOverlay, parts, shown: true, opacity: 1 });
+          layerDrawable[i] = 1;
+        }
         continue;
       }
 
@@ -619,13 +628,9 @@ export class SkyboxRenderer {
       const pivot = new THREE.Group();
       pivot.name = `sky_obj_${i}_0x${gfxId.toString(16).padStart(8, '0')}`;
       pivot.add(mesh);
-      // Enhanced night sky (dreamweave/gfx/sky/dome.ts) finds the star dome by these tags.
-      pivot.userData.skyStaticOverlay = isStaticOverlay;
       pivot.userData.skyGfxId = gfxId;
       // Enhanced clear nights (dreamweave/gfx/sky/clearNights.ts) keeps retail cover on a day group with weather.
       pivot.userData.skyWeather = isWeather;
-      // Enhanced sky detail (dreamweave/gfx/skydetail) finds the base sky box by this tag.
-      pivot.userData.skyBase = isBaseSky;
       mesh.scale.setScalar(SKY_OBJ_SCALE);
 
       // CORE.9.d — before-sky objects draw in DAT index order (retail's
@@ -657,7 +662,8 @@ export class SkyboxRenderer {
     this.discIndex = discs.map((d) => d.index);
     this.discFrame = discs.length > 0 ? new SkyObjectsFrame(this.activeDayGroup.skyObjects, this.activeDayGroup.skyTime, drawable) : null;
     setSkyDiscs(this.discRec, discs);
-    setSkyLayers(this.layerRec, layers, true);
+    this.layerFrame = layers.length > 0 ? new SkyObjectsFrame(this.activeDayGroup.skyObjects, this.activeDayGroup.skyTime, layerDrawable) : null;
+    setSkyLayers(this.layerRec, layers, true, this.skyObjectGroup.children.some((c) => c.userData.skyWeather === true));
 
     console.log(`[Sky] Initialized ${this.skyObjectEntries.length} sky objects`);
   }
@@ -665,6 +671,27 @@ export class SkyboxRenderer {
   /** The sky layers of the sky in force (records/skyLayers.ts): the cloud layers' surfaces and the server fog override flag. */
   get layers(): SkyLayersRecord {
     return this.layerRec;
+  }
+
+  /**
+   * The layers' per-frame state (C4-sk layer 3): the loop the three entries' properties ran for the base sky box, the star dome and the cloud layers, now world-geom's `SkyObjectsFrame` over those
+   * objects alone, at the era's tick cadence (this runs where the entries' properties do: updateSkyObjectProperties). A frame of its own, not the discs': the replace columns are sticky, so a
+   * frame that is updated on another cadence is not the same history.
+   */
+  private updateLayers(): void {
+    const f = this.layerFrame;
+    if (!f) return;
+    const hide = this.hideState;
+    hide.weatherEnabled = this.weatherEnabled;
+    hide.playerOutside = this.playerOutside;
+    hide.fogOverrideActive = this.fogOverrideActive;
+    f.update(this.timeOfDay, hide);
+    const ls = this.layerRec.layers;
+    for (let k = 0; k < ls.length; k++) {
+      const l = ls[k];
+      l.shown = f.visible[l.index] === 1;
+      l.opacity = f.opacity[l.index];
+    }
   }
 
   /** The sun and moon discs of the sky in force (records/skyDisc.ts): the data their readers need, the state the sky evaluated this frame. */
@@ -930,7 +957,7 @@ export class SkyboxRenderer {
     const was = this.sealedInterior;
     this.sealedInterior = sealed;
     this.gradient.on = !sealed;
-    if (this.skyObjectGroup) this.skyObjectGroup.visible = !sealed;
+    if (this.skyObjectGroup) { this.skyObjectGroup.visible = !sealed; this.layerRec.visible = !sealed; }
     if (sealed) {
       // The sealed arm of CellManager::ChangePosition: ambient_color =
       // white · DUNGEON_LIGHT_MINIMUM, for env cells and objects alike (no
@@ -1279,6 +1306,7 @@ export class SkyboxRenderer {
     if (this.skyObjectGroup) {
       const group = this.skyObjectGroup as THREE.Group;
       group.visible = wasVisible;
+      this.layerRec.visible = wasVisible;
       if (parent) parent.add(group);
     }
     // Apply current time-of-day state to the fresh meshes.
@@ -1496,6 +1524,7 @@ export class SkyboxRenderer {
    * Handles arc positioning, SkyObjectReplace opacity/luminosity, and UV scrolling.
    */
   private updateSkyObjectProperties(prev: SkyTimeOfDay, next: SkyTimeOfDay, frac: number): void {
+    this.updateLayers();
     if (this.skyObjectEntries.length === 0) return;
 
     const t = this.timeOfDay;
@@ -1674,6 +1703,7 @@ export class SkyboxRenderer {
     this.skyObjectEntries = [];
     this.discFrame = null;
     this.discIndex = [];
+    this.layerFrame = null;
     setSkyDiscs(this.discRec, []);
     setSkyLayers(this.layerRec, [], false);
     // CORE.9.a — stop active SETUP script playbacks (cancels CallPES loop

@@ -24,6 +24,7 @@ import {
 import {
   createVeilData, prepareStars, splatParams, splatSigma, starFlux, veilMatrixElements, veilStarAdd, veilTone, writeVeilFrame, type VeilStars,
 } from '../packages/renderer/src/dreamweave/gfx/sky/veil.js';
+import { createSkyLayersRecord, setSkyLayers, type SkyLayer } from '@ac/world-geom/records/skyLayers.js';
 import { buildVeilSphere, clearSkyVeilRecord, createSkyVeilRecord, dropSkyVeilData, setSkyVeilData, veilSphere, type SkyVeilRecord } from '@ac/world-geom/records/skyVeil.js';
 import { buildCatalog } from '../packages/renderer/src/dreamweave/gfx/sky/catalog.js';
 import { bakeFaces } from '../packages/renderer/src/dreamweave/gfx/sky/clouds.js';
@@ -51,21 +52,15 @@ function fakeController(chosen: GfxPreset = 'classic'): GfxController {
   };
 }
 
-/** A sky-object group with one tagged star dome (pivot -> mesh, one material) plus an unrelated sibling. */
+/** A sky layer record with the base sky box and one star dome layer (the dome the Veil replaces, unless `gfxId` says otherwise), as SkyboxRenderer writes it. */
 function skyGroup(opts: { visible?: boolean; opacity?: number; fog?: boolean; renderOrder?: number; gfxId?: number } = {}) {
-  const group = new THREE.Group();
-  const base = new THREE.Group();
-  base.userData.skyStaticOverlay = false; base.userData.skyGfxId = 0x010015EE;
-  group.add(base);
-  const pivot = new THREE.Group();
-  pivot.userData.skyStaticOverlay = true;
-  pivot.userData.skyGfxId = opts.gfxId ?? REPLACED_GFX_IDS[0];
-  pivot.renderOrder = opts.renderOrder ?? -49;
-  pivot.visible = opts.visible ?? true;
-  const mat = new THREE.MeshBasicMaterial({ transparent: false, opacity: opts.opacity ?? 0.8, fog: opts.fog ?? false });
-  pivot.add(new THREE.Mesh(new THREE.BoxGeometry(), mat));
-  group.add(pivot);
-  return { group, pivot, mat };
+  const rec = createSkyLayersRecord();
+  const part = { surfaceId: 0x08000005, mapped: true, additive: false };
+  const base: SkyLayer = { index: 0, gfxId: 0x010015EE, cloud: false, base: true, dome: false, parts: [part], shown: true, opacity: 1 };
+  const dome: SkyLayer = { index: (opts.renderOrder ?? -49) + 50, gfxId: opts.gfxId ?? REPLACED_GFX_IDS[0], cloud: false, base: false, dome: true, parts: [part], shown: opts.visible ?? true, opacity: opts.opacity ?? 0.8 };
+  setSkyLayers(rec, [base, dome], true);
+  rec.fogOverride = opts.fog ?? false;
+  return { rec, dome, base };
 }
 
 const TINY = 2;
@@ -99,7 +94,7 @@ function rig(opts: { preset?: GfxPreset; bake?: SkyInstallerDeps['bake']; dome?:
   const sky = skyGroup(opts.dome);
   const env = {
     ...NULL_ENV, sealed: false, tod: 0,
-    skyObjects: () => sky.group,
+    skyLayers: () => sky.rec,
     sealedInterior: () => env.sealed,
     timeOfDay: () => env.tod,
   } as Rig['env'];
@@ -135,11 +130,11 @@ function rig(opts: { preset?: GfxPreset; bake?: SkyInstallerDeps['bake']; dome?:
   return r;
 }
 
-/** Run one Enhanced frame's sky hook; what the record says after `before`, and whether the dome pivot (which three no longer hides) was left alone. */
+/** Run one Enhanced frame's sky hook; what the record says after `before`, and whether the dome layer (which the Veil never writes) was left alone. */
 function frame(r: Rig, over?: Partial<GfxFrameContext>) {
   const ctx = r.ctx(over);
   r.hook().before!(ctx);
-  return { pivot: r.sky.pivot.visible, on: r.record.on };
+  return { dome: r.sky.rec.layers.find((l) => l.dome)?.shown, on: r.record.on };
 }
 
 async function ready(r: Rig): Promise<void> {
@@ -205,7 +200,7 @@ describe('Veil: lifecycle', () => {
       await ready(r);
       expect(r.bakeCalls).toBe(1);
       expect([r.record.faces?.length, r.record.cubeSize, r.record.stars?.count, r.record.dataVersion]).toEqual([6, TINY, 2, 1]);
-      expect(frame(r)).toEqual({ pivot: true, on: true });
+      expect(frame(r)).toEqual({ dome: true, on: true });
       expect(r.host.scene.children).toHaveLength(0); // nothing is added to the three scene
       expect((r.debug.info().sky as { pending: boolean }).pending).toBe(false);
       expect(effectGaps('low', ['sky'], r.debug.info())).toEqual([]); // the draw census reads the REAL report: a ready Veil is `built`
@@ -227,17 +222,17 @@ describe('Veil: lifecycle', () => {
       r.ctrl.setEffects({ sky: false });
       expect(r.host.frameHook).not.toBeNull();
       expect(r.record.faces).toBeNull();
-      expect(frame(r)).toEqual({ pivot: true, on: false });
+      expect(frame(r)).toEqual({ dome: true, on: false });
       expect(r.feature().lastReason).toBe('off');
       r.ctrl.setEffects({ sky: true });
       // the bake is kept: the rebuild is immediate, and the Veil draws in that very frame (gfx-ab captures in one task)
-      expect(frame(r)).toEqual({ pivot: true, on: true });
+      expect(frame(r)).toEqual({ dome: true, on: true });
       expect(r.feature().state).toBe('ready');
       expect(r.bakeCalls).toBe(1);
       r.ctrl.setPreset('classic');
       expect(r.record.on).toBe(false);
       r.ctrl.setPreset('low');
-      expect(frame(r)).toEqual({ pivot: true, on: true });
+      expect(frame(r)).toEqual({ dome: true, on: true });
       expect(r.bakeCalls).toBe(1);
     } finally { r.inst.uninstall(); }
   });
@@ -259,7 +254,7 @@ describe('Veil: lifecycle', () => {
       release({ faces: tinyFaces(), stars: tinyStars() });
       await pending;
       expect(r.feature().state).toBe('ready');
-      expect(frame(r)).toEqual({ pivot: true, on: true });
+      expect(frame(r)).toEqual({ dome: true, on: true });
       expect(calls).toBe(1);
     } finally { r.inst.uninstall(); }
   });
@@ -281,7 +276,7 @@ describe('Veil: lifecycle', () => {
       expect(r.record.faces).toBeNull();
       // the landed bake is still kept for the next build
       r.ctrl.setPreset('low');
-      expect(frame(r)).toEqual({ pivot: true, on: true });
+      expect(frame(r)).toEqual({ dome: true, on: true });
     } finally { r.inst.uninstall(); }
   });
 
@@ -309,7 +304,7 @@ describe('Veil: lifecycle', () => {
         expect(calls).toBe(2); // the failed bake was not kept: a new one started
         await r.feature().building;
         expect(r.feature().state).toBe('ready');
-        expect(frame(r)).toEqual({ pivot: true, on: true });
+        expect(frame(r)).toEqual({ dome: true, on: true });
       } finally { console.error = err; r.inst.uninstall(); }
     });
   }
@@ -323,13 +318,13 @@ describe('Veil: lifecycle', () => {
       frame(r);
       await r.feature().building;
       expect(r.feature().state).toBe('failed');
-      expect(frame(r)).toEqual({ pivot: true, on: false });
+      expect(frame(r)).toEqual({ dome: true, on: false });
       r.ctrl.setEffects({ sky: false });
       r.ctrl.setEffects({ sky: true });
       frame(r);
       await r.feature().building;
       expect([calls, r.feature().state]).toEqual([2, 'ready']);
-      expect(frame(r)).toEqual({ pivot: true, on: true });
+      expect(frame(r)).toEqual({ dome: true, on: true });
     } finally { console.error = err; r.inst.uninstall(); }
   });
 
@@ -341,7 +336,7 @@ describe('Veil: lifecycle', () => {
       frame(r);
       await r.feature().building;
       expect(r.feature().state).toBe('failed');
-      expect(frame(r)).toEqual({ pivot: true, on: false });
+      expect(frame(r)).toEqual({ dome: true, on: false });
       expect((r.debug.info().sky as { error: string }).error).toBe('no worker');
     } finally { console.error = err; r.inst.uninstall(); }
   });
@@ -355,23 +350,23 @@ describe('Veil: the frame hook writes the record and leaves three alone', () => 
     try {
       await ready(r);
       r.env.tod = 0.7;
-      expect(frame(r)).toEqual({ pivot: true, on: true });
+      expect(frame(r)).toEqual({ dome: true, on: true });
       const rec = r.record;
       expect([rec.opacity, rec.pixelRatio]).toEqual([0.6, 2]);
       expect(rec.maxPointSize).toBeGreaterThanOrEqual(1);
       expect(Array.from(rec.rot)).toEqual(Array.from(veilMatrixElements(0.7)));
-      expect(r.sky.pivot.visible).toBe(true); // three's dome is not hidden: acgl2's sky pass skips the dome object while the Veil is active
+      expect(r.sky.dome.shown).toBe(true); // the dome layer is not hidden: acgl2's sky pass skips the dome object while the Veil is active
       expect(r.feature().lastReason).toBe('drawn');
     } finally { r.inst.uninstall(); }
   });
 
   const bails: Array<[string, (r: Rig) => void, boolean, string]> = [
-    ['the dome is hidden (day)', (r) => { r.sky.pivot.visible = false; }, false, 'dome-hidden'],
-    ['the dome is fogged (server fog override)', (r) => { r.sky.mat.fog = true; }, true, 'fogged'],
+    ['the dome is hidden (day)', (r) => { r.sky.dome.shown = false; }, false, 'dome-hidden'],
+    ['the dome is fogged (server fog override)', (r) => { r.sky.rec.fogOverride = true; }, true, 'fogged'],
     ['a sealed interior', (r) => { r.env.sealed = true; }, true, 'sealed'],
-    ['the sky group is hidden', (r) => { r.sky.group.visible = false; }, true, 'sky-hidden'],
-    ['the dome is untagged', (r) => { r.sky.pivot.userData.skyStaticOverlay = undefined; }, true, 'no-dome'],
-    ['another gfx id', (r) => { r.sky.pivot.userData.skyGfxId = 0x01001234; }, true, 'no-dome'],
+    ['the sky group is hidden', (r) => { r.sky.rec.visible = false; }, true, 'sky-hidden'],
+    ['the dome is not the static overlay', (r) => { r.sky.rec.layers = r.sky.rec.layers.map((l) => (l.dome ? { ...l, dome: false } : l)); }, true, 'no-dome'],
+    ['another gfx id', (r) => { r.sky.rec.layers = r.sky.rec.layers.map((l) => (l.dome ? { ...l, gfxId: 0x01001234 } : l)); }, true, 'no-dome'],
     ['the veil debug switch is off', (r) => { r.debug.set('veil', false); }, true, 'switch'],
   ];
   for (const [name, set, visible, reason] of bails) {
@@ -380,45 +375,42 @@ describe('Veil: the frame hook writes the record and leaves three alone', () => 
       try {
         await ready(r);
         set(r);
-        expect(frame(r)).toEqual({ pivot: visible, on: false });
-        expect(r.sky.pivot.visible).toBe(visible);
+        expect(frame(r)).toEqual({ dome: visible, on: false });
+        expect(r.sky.rec.layers.find((l) => l.dome)?.shown).toBe(visible);
         expect(r.feature().lastReason).toBe(reason);
       } finally { r.inst.uninstall(); }
     });
   }
 
-  it('draws nothing (retail draws) until the build is ready, and with no sky group', async () => {
+  it('draws nothing (retail draws) until the build is ready, and with no sky', async () => {
     const r = rig({ preset: 'low' });
     try {
-      expect(frame(r)).toEqual({ pivot: true, on: false });
+      expect(frame(r)).toEqual({ dome: true, on: false });
       expect(r.feature().lastReason).toBe('building');
       await r.feature().building;
-      const keep = r.env.skyObjects;
-      r.env.skyObjects = () => null;
-      expect(frame(r)).toEqual({ pivot: true, on: false });
+      const keep = r.env.skyLayers;
+      r.env.skyLayers = () => createSkyLayersRecord();
+      expect(frame(r)).toEqual({ dome: true, on: false });
       expect(r.feature().lastReason).toBe('no-sky');
-      r.env.skyObjects = keep;
+      r.env.skyLayers = keep;
     } finally { r.inst.uninstall(); }
   });
 
-  it('a day-group rebuild between frames: the new dome pivot is the one read, and no pivot is ever touched', async () => {
+  it('a day-group rebuild between frames: the new dome layer is the one read, and no layer is ever written', async () => {
     const r = rig({ preset: 'low' });
     try {
       await ready(r);
       frame(r);
-      const old = r.sky.pivot;
-      r.sky.group.remove(old);
-      old.visible = true;
-      const fresh = skyGroup({ opacity: 0.3 }).pivot; // a new pivot for the same dome, as SkyboxRenderer builds on a day-group change
-      fresh.removeFromParent();
-      r.sky.group.add(fresh);
-      expect(frame(r)).toEqual({ pivot: true, on: true });
+      const old = r.sky.dome;
+      const fresh = skyGroup({ opacity: 0.3 }); // a new layer for the same dome, as SkyboxRenderer builds on a day-group change
+      setSkyLayers(r.sky.rec, fresh.rec.layers, true);
+      expect(frame(r)).toEqual({ dome: true, on: true });
       expect(r.record.opacity).toBe(0.3);
-      expect([fresh.visible, old.visible]).toEqual([true, true]);
+      expect([fresh.dome.shown, fresh.dome.opacity, old.shown, old.opacity]).toEqual([true, 0.3, true, 0.8]);
     } finally { r.inst.uninstall(); }
   });
 
-  it('a before that throws partway leaves the record off and the pivot as found', async () => {
+  it('a before that throws partway leaves the record off and the dome layer as found', async () => {
     const r = rig({ preset: 'low' });
     try {
       await ready(r);
@@ -427,7 +419,7 @@ describe('Veil: the frame hook writes the record and leaves three alone', () => 
       const ctx = r.ctx({ renderer: { getPixelRatio: () => { throw new Error('lost context'); } } as unknown as WorldCanvas });
       expect(() => r.hook().before!(ctx)).toThrow('lost context');
       expect(r.record.on).toBe(false); // set false first: a frame that threw never leaves the Veil standing in
-      expect(r.sky.pivot.visible).toBe(true);
+      expect(r.sky.dome.shown).toBe(true);
     } finally { r.inst.uninstall(); }
   });
 });
