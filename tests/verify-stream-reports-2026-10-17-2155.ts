@@ -21,7 +21,6 @@
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
 import { ItemType } from '@ac/shared';
 import { AgentApi, type AgentHost } from '../packages/renderer/src/agent/AgentApi.ts';
 import { equipSwapText } from '../packages/renderer/src/agent/gear.ts';
@@ -351,8 +350,6 @@ describe.skipIf(!haveDat)('1. Mountain Keep 0x01D2: our line of fire against ACE
   let without: ServerObjectManager;
   let me = { x: 0, y: 0, z: 0 };
   let dread: { radius: number; height: number };
-  const mesh = new THREE.Group();
-  mesh.scale.setScalar(SCALE);
   /**
    * ACE's verdicts (tools/ace-physics-harness `grid 01D2 02000001 1.25`, ALL=1 STEP=1; caster and target feet as ACE placed
    * them). The pocket (z −6): from beside its west wall into 0x01D201AD the bolt's spawn point can't see back to the eye
@@ -420,7 +417,7 @@ describe.skipIf(!haveDat)('1. Mountain Keep 0x01D2: our line of fire against ACE
   const shoot = (s: ServerObjectManager, c: [number, number, number], t: [number, number, number]) => {
     me = { x: c[0], y: c[1], z: c[2] };
     (s as unknown as { objects: Map<number, ServerObject> }).objects.set(T, {
-      guid: T, name: 'Dread Mu-miyah', itemType: ItemType.Creature, physicsState: 0, mesh, setupId: 0x02000001,
+      guid: T, name: 'Dread Mu-miyah', itemType: ItemType.Creature, physicsState: 0, setupId: 0x02000001,
       worldX: BX + t[0], worldZ: BY + t[1], worldY: t[2], collisionRadius: dread.radius * SCALE, collisionHeight: dread.height * SCALE,
     } as unknown as ServerObject);
     return s.lineOfFire(T)!;

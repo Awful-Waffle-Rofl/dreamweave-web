@@ -28,6 +28,7 @@ import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/
 import { attachHeldChild } from '../packages/renderer/src/dreamweave/frontdoor/preview/heldMesh.js'; // the three held-copy kit, kept for the preview figure: the ORACLE node here
 import { fileHeldCopy } from '../packages/renderer/src/models/HeldRecords.js';
 import { MotionManager } from '../packages/renderer/src/animation/MotionManager.js';
+import { fakeSetup } from './_harness/somFixture.js';
 
 const LB = 0xA9B40017;
 const GUID = 0x50000099;
@@ -134,20 +135,11 @@ function fakeEntity() {
   return { ent, mm, calls };
 }
 
-/** A creature mesh: a root, 2 parts, a surface mesh under each. */
-function creatureMesh(): THREE.Group {
-  const g = new THREE.Group();
-  for (let i = 0; i < 2; i++) {
-    const p = new THREE.Group(); p.name = `part_${i}`;
-    p.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial()));
-    g.add(p);
-  }
-  return g;
-}
+/** A creature Setup: 2 parts (the record's two part slots). */
+function creatureSetup(): Record<string, unknown> { return { ...fakeSetup(2), radius: 0.5, height: 1.8 }; }
 
-function newManager(loadSetupModel: (id: number) => unknown = () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] })): ServerObjectManager {
+function newManager(loadSetupModel: (id: number) => unknown = creatureSetup): ServerObjectManager {
   const som = new ServerObjectManager({ loadSetupModel } as never, {} as never);
-  (som as unknown as { buildMesh: () => THREE.Group }).buildMesh = creatureMesh;
   som.setPlayerGuid(PLAYER);
   som.setTerrainCollision({ getHeightAt: () => 10 } as never);
   return som;
@@ -192,46 +184,38 @@ describe('ServerObjectManager.updateAnimations - the distance freeze', () => {
     expect(far.obj.animLod?.frozen).toBe(true);
   });
 
-  it('a frozen creature holds its part nodes (matrixAutoUpdate off, three skips recomposing them) and a thaw gives them back', () => {
+  it('an appearance change of a frozen creature leaves it frozen (nothing is rebuilt: the record keeps its two live parts), and a thaw gives the steps back', () => {
     const r = rig(); r.st.d = 90; r.run(2);
     expect(r.obj.animLod?.frozen).toBe(true);
-    const parts = r.obj.mesh!.children.filter((c) => c.name.startsWith('part_'));
-    expect(parts.length).toBe(2);
-    expect(parts.every((p) => !p.matrixAutoUpdate), 'held while frozen').toBe(true);
-    expect(r.obj.mesh!.matrixAutoUpdate, 'the root keeps its walk').toBe(true);
-    r.st.d = 10; r.run(1);
-    expect(r.obj.animLod?.frozen).toBe(false);
-    expect(parts.every((p) => p.matrixAutoUpdate), 'back after the thaw').toBe(true);
-  });
-
-  it('an appearance rebuild of a frozen creature holds the new part nodes, and a thaw gives them back', () => {
-    const r = rig(); r.st.d = 90; r.run(2);
-    expect(r.obj.animLod?.frozen).toBe(true);
-    const before = r.obj.mesh!;
+    const rec = r.obj.record!;
+    const changed = vi.fn();
+    r.som.onAppearanceChanged = changed;
     r.som.updateAppearance({ guid: GUID, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [], visualDescSequence: 5 } as never);
-    const after = r.obj.mesh!;
-    expect(after, 'the mesh was rebuilt').not.toBe(before);
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(r.obj.record, 'the same record').toBe(rec);
+    expect(rec.partCount).toBe(2);
+    expect(Array.from(rec.partLive.subarray(0, 2))).toEqual([1, 1]);
     expect(r.obj.animLod?.frozen, 'still frozen').toBe(true);
-    const parts = after.children.filter((c) => c.name.startsWith('part_'));
-    expect(parts.length).toBe(2);
-    expect(parts.every((p) => !p.matrixAutoUpdate), 'the new parts are held').toBe(true);
+    r.calls.length = 0;
+    r.run(2);
+    expect(r.calls.length).toBe(0);
     r.st.d = 10; r.run(1);
     expect(r.obj.animLod?.frozen).toBe(false);
-    expect(parts.every((p) => p.matrixAutoUpdate), 'back after the thaw').toBe(true);
+    expect(r.calls.length).toBe(1);
   });
 
-  it('frozen keeps its position: the body still updates every frame (a standing one with no offset), and the mesh follows it', () => {
+  it('frozen keeps its position: the body still updates every frame (a standing one with no offset), and the record follows it', () => {
     const r = rig(); r.st.d = 120; r.run(1); r.bodyUpdate.mockClear();
     r.run(30);
     expect(r.calls.length).toBe(0);
     expect(r.bodyUpdate).toHaveBeenCalledTimes(30);
     for (const c of r.bodyUpdate.mock.calls) expect(c[1]).toBeNull(); // standing: no root motion
-    // a position the server sends reaches the mesh through the body, exactly as for an animated creature
-    const before = r.obj.mesh!.position.clone();
+    // a position the server sends reaches the record through the body, exactly as for an animated creature
+    const before = r.obj.record!.pos[0];
     r.obj.physics!.pos.x += 3;
     r.bodyUpdate.mockImplementation(() => {});
     (r.som as unknown as { syncBodyToMesh(o: unknown): void }).syncBodyToMesh(r.obj);
-    expect(r.obj.mesh!.position.x).not.toBe(before.x);
+    expect(r.obj.record!.pos[0]).not.toBe(before);
   });
 
   it('exempt: the local player (registered as such) and the player guid never freeze', () => {
@@ -353,10 +337,10 @@ describe('ServerObjectManager.updateAnimations - the distance freeze', () => {
     expect(r.obj.animLod).toBeUndefined();
   });
 
-  it('a rebuilt appearance (a new mesh) changes nothing: the freeze belongs to the object, not to its nodes', () => {
+  it('an appearance change changes nothing: the freeze belongs to the object, not to its parts', () => {
     const r = rig(); r.st.d = 300; r.run(5);
     expect(r.obj.animLod!.frozen).toBe(true);
-    r.obj.mesh = creatureMesh();
+    r.som.updateAppearance({ guid: GUID, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [], visualDescSequence: 9 } as never);
     r.run(2); // still far: still frozen, no step
     expect(r.obj.animLod!.frozen).toBe(true);
     expect(r.calls.length).toBe(0);
@@ -850,7 +834,16 @@ describe('held copy emitters (C1b-3d-2): the record pose, against the old copy t
       loadEmitterInfo: () => SWIRL,
       getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
     } as never);
-    const holderParts = [0, 1].map((i) => r.obj.mesh!.getObjectByName(`part_${i}`)!);
+    // The ORACLE tree, built here (the server object has no scene node any more): a root that follows the object's record and one part node per Setup part, which `draw` poses.
+    const rootNode = new THREE.Group();
+    const holderParts = [0, 1].map((i) => { const g = new THREE.Group(); g.name = `part_${i}`; rootNode.add(g); return g; });
+    syncOracle = () => {
+      const rec = r.obj.record!;
+      rootNode.position.set(rec.pos[0], rec.pos[1], rec.pos[2]);
+      rootNode.quaternion.set(rec.quat[0], rec.quat[1], rec.quat[2], rec.quat[3]);
+      rootNode.scale.setScalar(rec.objScale);
+      rootNode.updateMatrixWorld(true);
+    };
     let frames = FRAME_A;
     const draw = (f: typeof FRAME_A): void => { frames = f; f.forEach((fr, i) => pose(holderParts[i], fr, i === 1 ? { x: 1.5, y: 1.5, z: 1.5 } : undefined)); };
     draw(FRAME_A);
@@ -860,13 +853,15 @@ describe('held copy emitters (C1b-3d-2): the record pose, against the old copy t
     ITEM_FRAMES.forEach((fr, i) => { const g = new THREE.Group(); g.name = `part_${i}`; pose(g, fr, i === 1 ? { x: 1, y: 2, z: 0.5 } : undefined); item.add(g); });
     item.scale.setScalar(1.3);
     pose(item, HOLD);
-    attachHeldChild(r.obj.mesh!, holderParts[1], item, 1, 0x80000099); // only the ORACLE: what the old tree's node says
+    attachHeldChild(rootNode, holderParts[1], item, 1, 0x80000099); // only the ORACLE: what the old tree's node says
     const copyRec = fileHeldCopy(r.obj.record!, 0x80000099, 1, 0, { setupId: ITEM, objScale: 1.3 }); // the copy: a record on the holder (C1b-3d-3)
     return { ...r, player, sources, item, copyRec, holderParts, draw, step: (n = 1) => { r.run(n); } };
   }
 
-  /** What the old tree's node says: matrixWorld decomposed, as makeEmitterFrameSource.getFrame did. */
+  /** What the old tree's node says: matrixWorld decomposed, as makeEmitterFrameSource.getFrame did (the oracle's root first follows the record). */
+  let syncOracle: () => void = () => {};
   function oracle(node: THREE.Object3D): { p: THREE.Vector3; q: THREE.Quaternion } {
+    syncOracle();
     node.updateWorldMatrix(true, false);
     const p = new THREE.Vector3(), qq = new THREE.Quaternion();
     node.matrixWorld.decompose(p, qq, new THREE.Vector3());
@@ -920,17 +915,5 @@ describe('held copy emitters (C1b-3d-2): the record pose, against the old copy t
     expectSource(w.sources[0], oracle(w.item), 'thawed, root emitter');
     expectSource(w.sources[1], oracle(w.item.getObjectByName('part_1')!), 'thawed, part emitter');
     expect(w.sources[0].getFrame(new THREE.Vector3(), new THREE.Quaternion())).toBe(true);
-  });
-
-  it('reads nothing from the copy tree: a copy node moved by hand moves no emitter', () => {
-    const w = world();
-    w.step(2);
-    w.player.play(script(0xffffffff) as never, w.copyRec);
-    const want = oracle(w.item);
-    w.item.position.x += 40; // the old read would follow this
-    w.item.updateWorldMatrix(true, false);
-    w.step(2);
-    expectSource(w.sources[0], want, 'node moved, emitter did not');
-    expect(oracle(w.item).p.distanceTo(want.p)).toBeGreaterThan(10);
   });
 });

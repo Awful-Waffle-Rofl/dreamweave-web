@@ -150,8 +150,9 @@ describe('synthetic door: the boom meets a closed door, not an open leaf out of 
       const door = r.som.getObject(r.guid)!;
       for (let i = 0; i < 60; i++) {
         door.worldZ += 0.02;
-        door.mesh!.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), i * 0.01);
-        door.mesh!.position.set(door.worldX, door.worldY, door.worldZ);
+        const rec = door.record!, half = i * 0.01 / 2; // the door's record pose: a turn about the up axis, and its position
+        rec.quat[0] = 0; rec.quat[1] = Math.sin(half); rec.quat[2] = 0; rec.quat[3] = Math.cos(half);
+        rec.pos[0] = door.worldX; rec.pos[1] = door.worldY; rec.pos[2] = door.worldZ;
         throughDoorway(r, s);
       }
       expect(adds).toHaveBeenCalledTimes(1);

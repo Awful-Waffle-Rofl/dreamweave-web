@@ -1,7 +1,7 @@
 /**
  * The retail 96 m physics-activity gate (dreamweave/perf/activityGate.ts; CPhysicsObj::update_object @ 00515d10): an object more than 96 m
  * from the PLAYER is not stepped: no MoveTo step, no sequence / part pose / hooks, no physics step. A received position still reaches its
- * mesh. Crossing back inside is one ordinary step: nothing catches up.
+ * record. Crossing back inside is one ordinary step: nothing catches up.
  *
  * Three layers, each pinning what the runtime receives:
  *   1. the pure range test and the switch parser;
@@ -12,7 +12,6 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { MotionManager } from '../packages/renderer/src/animation/MotionManager.js';
 import { MotionCommand } from '../packages/renderer/src/animation/MotionCommands.js';
@@ -23,6 +22,7 @@ import { perfSwitchOn } from '../packages/renderer/src/dreamweave/perf/perfSwitc
 import { PhysicsState } from '@ac/shared';
 import type { CreateObjectData } from '@ac/network';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
+import { fakeSetup } from './_harness/somFixture.js';
 
 const LB = 0xA9B40017;
 const GUID = 0x50000099;
@@ -67,9 +67,8 @@ function fakeEntity() {
   return { ent, calls };
 }
 
-function newManager(group: () => THREE.Group = () => new THREE.Group()): ServerObjectManager {
-  const som = new ServerObjectManager({ loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] }) } as never, {} as never);
-  (som as unknown as { buildMesh: () => THREE.Group }).buildMesh = group;
+function newManager(numParts = 1): ServerObjectManager {
+  const som = new ServerObjectManager({ loadSetupModel: () => ({ ...fakeSetup(numParts), radius: 0.5, height: 1.8 }) } as never, {} as never);
   som.setPlayerGuid(PLAYER);
   som.setTerrainCollision({ getHeightAt: () => 10 } as never);
   return som;
@@ -116,14 +115,14 @@ describe('ServerObjectManager.updateAnimations - the 96 m activity gate', () => 
       expect(r.som.inactiveLastFrame).toBe(0);
     }
   });
-  it('at 96.1 m it is not stepped: no anim.update and no body.update over 60 frames, and the mesh does not move', () => {
+  it('at 96.1 m it is not stepped: no anim.update and no body.update over 60 frames, and the record does not move', () => {
     const r = rig(true); r.st.d = 96.1;
-    const at = r.obj.mesh!.position.clone();
+    const at = Float64Array.from(r.obj.record!.pos);
     r.run(60);
     expect(r.calls.length).toBe(0);
     expect(r.bodyUpdate).toHaveBeenCalledTimes(0);
     expect(r.som.inactiveLastFrame).toBe(1);
-    expect(r.obj.mesh!.position.equals(at)).toBe(true);
+    expect(Array.from(r.obj.record!.pos)).toEqual(Array.from(at));
   });
   it('the distance is 3-D: 60 m east and 80 m up is 100 m, inactive; 60 m east and 70 m up is 92 m, active', () => {
     const far = rig(true); far.som.localPlayerPosition = () => ({ x: far.obj.worldX + 60, z: far.obj.worldZ, y: far.obj.worldY + 80, radius: 0.45, height: 1.8 });
@@ -183,7 +182,7 @@ describe('ServerObjectManager.updateAnimations - the 96 m activity gate', () => 
     expect(a.obj.physics!.pos.y).toBeGreaterThan(y0);
     expect(a.obj.physics!.pos.y).toBeCloseTo(b.obj.physics!.pos.y, 9);
   });
-  it('a position received while inactive reaches the mesh at once (a snap, no frames needed), even when it lands inside 96 m', () => {
+  it('a position received while inactive reaches the record at once (a snap, no frames needed), even when it lands inside 96 m', () => {
     const grounded = 0x4;
     const pos = (x: number, seq: number) => ({
       guid: GUID, flags: grounded, landblock: LB, x, y: 100, z: 10, rw: 1, rx: 0, ry: 0, rz: 0,
@@ -193,23 +192,23 @@ describe('ServerObjectManager.updateAnimations - the 96 m activity gate', () => 
     // Far to far.
     const far = rig(true); far.st.d = 150; far.run(5);
     far.som.updatePosition(pos(120, 2));
-    expect(far.obj.mesh!.position.x).toBeCloseTo(base + 120, 4);
+    expect(far.obj.record!.pos[0]).toBeCloseTo(base + 120, 4);
     expect(far.obj.worldX).toBeCloseTo(base + 120, 4);
     expect(far.calls.length).toBe(0);
     // Far (inactive, 150 m) to a spot 40 m from the player: retail MoveOrTeleport reads the cached player_distance (from where the
     // object stands, 150 m), so it snaps. Interpolating would queue a node an inactive body never steps toward.
     const jump = rig(true); jump.st.d = 150; jump.run(5);
-    const x0 = jump.obj.mesh!.position.x;
+    const x0 = jump.obj.record!.pos[0];
     jump.som.updatePosition(pos(190, 2));
     expect(x0).toBeCloseTo(base + 100, 4);
-    expect(jump.obj.mesh!.position.x).toBeCloseTo(base + 190, 4);
-    // Control: without the gate the same update interpolates (the mesh has not jumped).
+    expect(jump.obj.record!.pos[0]).toBeCloseTo(base + 190, 4);
+    // Control: without the gate the same update interpolates (the record has not jumped).
     const ctl = rig(false); ctl.st.d = 150; ctl.run(5);
     ctl.som.updatePosition(pos(190, 2));
-    expect(ctl.obj.mesh!.position.x).toBeCloseTo(base + 100, 4);
+    expect(ctl.obj.record!.pos[0]).toBeCloseTo(base + 100, 4);
     ctl.run(1);
-    expect(ctl.obj.mesh!.position.x).toBeGreaterThan(base + 100); // control: it is sliding toward the node
-    expect(ctl.obj.mesh!.position.x).toBeLessThan(base + 110);
+    expect(ctl.obj.record!.pos[0]).toBeGreaterThan(base + 100); // control: it is sliding toward the node
+    expect(ctl.obj.record!.pos[0]).toBeLessThan(base + 110);
   });
   it('an object that snapped inside the range is active again on the very next frame', () => {
     const r = rig(true); r.st.d = 150; r.run(5);
@@ -251,38 +250,33 @@ describe('a position received with the gate on follows MoveOrTeleport @ 00516330
   it('an active object (50 m) given a spot 5 m from where it stands slides there over frames: interpolate, not snap', () => {
     const r = rig(true); r.st.d = 50; r.run(2);
     r.som.updatePosition(pos(105, 2));
-    expect(r.obj.mesh!.position.x).toBeCloseTo(base + 100, 4); // not placed at once
+    expect(r.obj.record!.pos[0]).toBeCloseTo(base + 100, 4); // not placed at once
     r.run(1);
-    expect(r.obj.mesh!.position.x).toBeGreaterThan(base + 100);
-    expect(r.obj.mesh!.position.x).toBeLessThan(base + 105);
+    expect(r.obj.record!.pos[0]).toBeGreaterThan(base + 100);
+    expect(r.obj.record!.pos[0]).toBeLessThan(base + 105);
   });
   it('a near object (50 m from the player) given a spot 150 m from the player still interpolates: the distance is from where the body stands', () => {
     // x = 0 is 100 m west of the body, so 150 m from the player 50 m east of it; player_distance is the cached 50 m (< 96).
     const r = rig(true); r.st.d = 50; r.run(2);
     r.som.updatePosition(pos(0, 2));
-    expect(r.obj.mesh!.position.x).toBeCloseTo(base + 100, 4); // not snapped to base + 0
+    expect(r.obj.record!.pos[0]).toBeCloseTo(base + 100, 4); // not snapped to base + 0
     r.run(1);
-    expect(r.obj.mesh!.position.x).toBeLessThan(base + 100);
-    expect(r.obj.mesh!.position.x).toBeGreaterThan(base + 0);
+    expect(r.obj.record!.pos[0]).toBeLessThan(base + 100);
+    expect(r.obj.record!.pos[0]).toBeGreaterThan(base + 0);
   });
   it('an inactive object (150 m) given a spot 150 m from the player snaps, as before', () => {
     const r = rig(true); r.st.d = 150; r.run(2);
     r.som.updatePosition(pos(0, 2));
-    expect(r.obj.mesh!.position.x).toBeCloseTo(base + 0, 4);
+    expect(r.obj.record!.pos[0]).toBeCloseTo(base + 0, 4);
   });
 });
 
 describe('an object posed while inactive keeps the pose retail gives it', () => {
   const GUID3 = 0x50000003;
-  const twoParts = () => {
-    const g = new THREE.Group();
-    for (let i = 0; i < 2; i++) { const p = new THREE.Group(); p.name = `part_${i}`; g.add(p); }
-    return g;
-  };
   const frames = [0, 1].map((i) => ({ origin: { x: 0, y: 0, z: 1 + i }, orientation: { w: 1, x: 0, y: 0, z: 0 } }));
   const desc = (seq: number) => ({ guid: GUID3, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [], visualDescSequence: seq } as never);
-  it('an appearance rebuild beyond 96 m poses the new parts from the sequence at once, without stepping it', () => {
-    const smr = { createSetupMeshWithOverrides: twoParts, loadSetupModel: () => null };
+  it('an appearance change beyond 96 m poses the parts from the sequence at once, without stepping it', () => {
+    const smr = { loadSetupModel: () => fakeSetup(2) };
     const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never);
     const obj = som.createObject({
       guid: GUID3, name: 'Far Partner', weenieClassId: 1, itemType: 0x10, position: { landblock: LB, x: 100, y: 100, z: 10, rw: 1, rx: 0, ry: 0, rz: 0 }, setupId: 0x02000001,
@@ -300,9 +294,10 @@ describe('an object posed while inactive keeps the pose retail gives it', () => 
     som.registerAnimatedEntity(GUID3, animated);
     som.activityGate = true;
     playerAt(som, obj, { d: 200 });
-    const old = obj.mesh!;
+    const changed = vi.fn();
+    som.onAppearanceChanged = changed;
     som.updateAppearance(desc(1));
-    expect(obj.mesh).not.toBe(old);
+    expect(changed).toHaveBeenCalledTimes(1); // the look changed (acgl2 re-dresses the model), nothing is rebuilt
     const shown = () => som.partFramesOf(GUID3)!.map((f) => f.origin.z);
     expect(shown()).toEqual([1, 2]);
     expect(steps.n).toBe(0);
@@ -314,14 +309,14 @@ describe('an object posed while inactive keeps the pose retail gives it', () => 
 });
 
 describe('switch off is identical to no gate', () => {
-  /** What an observer sees of the creature after each frame: update count, body, mesh. */
+  /** What an observer sees of the creature after each frame: update count, body, record. */
   const trace = (r: ReturnType<typeof rig>, frames: number, d: number) => {
     r.st.d = d;
     const out: unknown[] = [];
     for (let i = 0; i < frames; i++) {
       r.som.updateAnimations(1 / 60);
       const p = r.obj.physics!;
-      out.push([r.calls.length, r.bodyUpdate.mock.calls.length, p.pos.x, p.pos.y, p.pos.z, p.orient.w, p.orient.z, r.obj.mesh!.position.toArray(), r.obj.mesh!.quaternion.toArray(), r.obj.worldX, r.obj.worldZ]);
+      out.push([r.calls.length, r.bodyUpdate.mock.calls.length, p.pos.x, p.pos.y, p.pos.z, p.orient.w, p.orient.z, Array.from(r.obj.record!.pos), Array.from(r.obj.record!.quat), r.obj.worldX, r.obj.worldZ]);
     }
     return out;
   };
