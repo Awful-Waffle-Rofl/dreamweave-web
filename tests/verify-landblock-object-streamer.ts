@@ -1187,6 +1187,26 @@ describe('DreamWeave perf (retail gap 7) - the far-interior record reaches the d
     expect([lod.cx, lod.cy, lod.cz]).toEqual([ox + 101, oy + 103, 2]);
   });
 
+  it('every gate carries a punch RECORD (the doorway polygon as world triangles, hidden until the rule opens the gate) and a complete punch: what the outdoor doorway cull reads', () => {
+    const h = makeStreamer({ numCells: 6, portals, extra: withLod((id) => (id === BUILDING_ID ? chain : null)) });
+    h.streamer.loadNow(0x20, 0x30);
+    const gate = h.streamer.surfaceCellRecord.blocks.get(BK)!.gates![0];
+    expect(gate.punch).not.toBeNull();
+    expect(gate.punch!.visible).toBe(false);
+    expect(gate.punchComplete).toBe(true);
+    // The building sits at block origin + (100, 100, 0) (landblockInfoBytes), identity orientation; the square's AC corners (0,0,0) (2,0,0) (2,0,2) (0,0,2) fan from the first vertex into
+    // two triangles, each vertex written as three (x, y, z) = AC (x, z, y).
+    const ox = 0x20 * 192 + 100, oy = 0x30 * 192 + 100;
+    expect(Array.from(gate.punch!.tris!)).toEqual([
+      ox, 0, oy, ox + 2, 0, oy, ox + 2, 2, oy,
+      ox, 0, oy, ox + 2, 2, oy, ox, 2, oy,
+    ]);
+    // The surface rule writes the shown flag on that record (the only writer the cull reads).
+    const at = { x: gate.polys[0].center.x + (gate.polys[0].requirePositive ? 1 : -1) * gate.polys[0].plane.nx * 5, y: gate.polys[0].center.y + (gate.polys[0].requirePositive ? 1 : -1) * gate.polys[0].plane.ny * 5, z: gate.polys[0].center.z + (gate.polys[0].requirePositive ? 1 : -1) * gate.polys[0].plane.nz * 5 };
+    applySurfaceCellVisibility(h.streamer.surfaceCellRecord.blocks, -1, new Set(), { viewpoints: [at], frustum: Array.from({ length: 6 }, () => ({ nx: 0, ny: 0, nz: 0, d: 1 })) });
+    expect(gate.punch!.visible).toBe(true);
+  });
+
   it('the rule closes the doorway at the distance the chain gives and the registry shows it: cells hidden past level 0, shown inside it', () => {
     const h = makeStreamer({ numCells: 6, portals, extra: withLod((id) => (id === BUILDING_ID ? chain : null)) });
     h.streamer.loadNow(0x20, 0x30);
