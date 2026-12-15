@@ -5,22 +5,25 @@
  * WebGL2RenderingContext (`window.__ac.sceneManager.renderer.getContext()`) with counting forwarders, records `frames` requestAnimationFrame-bounded
  * frames, then puts every wrapped method back EXACTLY (own-ness and identity), also when the recording throws. It answers a `GlCensusResult`.
  *
- * Every call is counted under the bucket that is current when it happens (three buckets):
- *   - `objects`: inside `renderer.renderBufferDirect` for an object whose ancestor chain reaches a server-object root (tools/lib/ablations.ts
- *                OBJECT_ROOTS_JS, plus the local player's mesh), or for the objbatch BatchedMesh (`userData.objectBatchClass`, name `dw-objbatch`,
- *                which sits in the scene and not under the server object it draws parts of);
- *   - `shadow`:  everything inside `renderer.shadowMap.render` (the caster passes: three's shadow map draws each caster through renderBufferDirect, and a
- *                server object's casters would otherwise be mixed into `objects`), whatever object is drawn.
- *   - `frame`:   everything else (the frame's own state, the sky, terrain, scenery, statics, UI, and the onBeforeRender hooks, which three
- *                runs just BEFORE renderBufferDirect, so a batch's own per-draw uploads there land in `frame`).
- * Methods of the WEBGL_multi_draw family of extension objects (the BatchedMesh's submission goes through them, not through the context) are wrapped
- * with the same records and restored the same way; `extensionsWrapped` names the extensions that were present.
- * Attribution never changes rendering: the only extra wrapper is a forwarder on `renderBufferDirect` that sets the bucket around the real call.
+
+ * Every call is counted under the bucket that is current when it happens (three buckets). acgl2 is the only world renderer and draws server objects from the object records
+ * it is fed, in the SAME draw lists as the landscape and the statics, so a draw call cannot be told by its GL arguments; the census attributes by the draw list instead. It wraps
+ * the executor (`__ac.acgl2.debugInstance().executor.execute`, called per list with a record range) and runs each maximal run of records of one kind as its own `execute` call, so the
+ * bucket is current for exactly that run's calls (its pipeline and texture-array state changes, uniforms and draw calls). A record is an OBJECT record when its part row is in the
+ * dynamic band (`world.dynCap`: rows [0, dynCap) are the server objects, held items and default-animation statics the host poses per frame) and its pipeline is a mesh or cell one
+ * (the land pipeline's "part" is a block index and the punch pipeline's parts are building rows). The three buckets:
+ *   - `objects`: the executor runs for object records outside the shadow pass (the band also holds default-animation statics, which cannot be told from server objects here);
+ *   - `shadow`:  everything inside `Acgl2.drawShadowCasters` (the caster pass), whatever record is drawn;
+ *   - `frame`:   everything else (the frame's own state, the sky, terrain, scenery, statics, particles, UI).
+ * Methods of the WEBGL_multi_draw family of extension objects (a multi-draw run goes through them, not through the context) are wrapped with the same records and restored the same way;
+ * `extensionsWrapped` names the extensions that were present. Attribution never changes what is drawn: the split only issues the same records as consecutive executor calls (the state cache
+ * drops the repeated state; a multi-draw run is cut at a bucket boundary, so a split frame can hold one more multi-draw call than an unsplit one: the census is context, never cost).
  *
  * Counts are context, never cost (docs/perf-lab.md section 1): they explain what a CPU profile's submit time was spent on, nothing more.
  */
 
-import { OBJECT_ROOTS_JS } from './ablations.ts';
+import { PIPE_LAND, PIPE_PUNCH } from '../../packages/acgl2/src/draw/Pipelines.js';
+import { REC_INTS, REC_PART, REC_PIPELINE } from '../../packages/acgl2/src/draw/Executor.js';
 
 /** The two buckets, in output order. */
 export const GL_BUCKETS = ['objects', 'frame', 'shadow'] as const;
@@ -66,16 +69,14 @@ export interface GlCensusResult {
   /** The GL_DRAW_EXTENSIONS the context answered (their methods are counted); empty on a context without them. */
   extensionsWrapped: string[];
   attribution: {
-    /** renderBufferDirect was wrapped (false: every call is in `frame`, and the split says nothing). */
-    renderBufferDirect: boolean;
-    /** Server-object roots seen at the last frame boundary. */
-    rootCount: number;
-    /** shadowMap.render was wrapped (false: no `shadow` bucket). */
-    shadowMap: boolean;
-    /** renderBufferDirect calls per bucket (`objects` includes the objbatch BatchedMesh). */
-    rbdCalls: GlCounts;
-    /** The objbatch BatchedMesh's share of `rbdCalls.objects`. */
-    batchedCalls: number;
+    /** The executor was wrapped (false: no acgl2 instance on the page, every call is in `frame`, and the split says nothing). */
+    executor: boolean;
+    /** The dynamic band's size (`world.dynCap`): a record whose part row is below it, on a mesh or cell pipeline, is an object record. */
+    dynCap: number;
+    /** `drawShadowCasters` was wrapped (false: no `shadow` bucket). */
+    shadow: boolean;
+    /** Executor records per bucket over the recording (`objects` = object records, `frame` = the rest, `shadow` = the caster pass's). */
+    records: GlCounts;
   };
   /** Total calls over all recorded frames, per method and bucket. */
   methods: Record<string, GlCounts>;
@@ -93,6 +94,7 @@ export function glCensusTask(frames: number, opts: { timeoutMs?: number } = {}):
   return `(async () => {
   const GROUPS = ${JSON.stringify(GL_GROUP_SOURCES)}.map((g) => [g[0], new RegExp(g[1])]);
   const GROUP_NAMES = ${JSON.stringify(GL_GROUPS)};
+  const REC = ${REC_INTS}, REC_PIPE = ${REC_PIPELINE}, REC_PART = ${REC_PART}, PIPE_LAND = ${PIPE_LAND}, PIPE_PUNCH = ${PIPE_PUNCH};
   const EXPECTED = ${JSON.stringify(GL_EXPECTED_METHODS)};
   const DRAW_EXTENSIONS = ${JSON.stringify(GL_DRAW_EXTENSIONS)};
   const FRAMES = ${n};
@@ -108,13 +110,12 @@ export function glCensusTask(frames: number, opts: { timeoutMs?: number } = {}):
   // ---- state
   let cur = 1;                       // 0 = objects, 1 = frame, 2 = shadow
   let shadowDepth = 0;
+  const recs = [0, 0, 0];            // executor records per bucket over the recording
   const counts = Object.create(null); // method -> [objects, frame] this frame
   const sums = Object.create(null);   // method -> [objects, frame] over the recording
   const groupOf = (name) => { for (const g of GROUPS) if (g[1].test(name)) return g[0]; return 'other'; };
   const groupOfName = Object.create(null);
   let renderDepth = 0, renderCalls = 0;
-  const rbd = [0, 0, 0]; let batched = 0;
-  let roots = new Set(); let verdicts = new WeakMap();
 
   // ---- install records (restored in the finally below)
   const installed = [];
@@ -151,27 +152,11 @@ export function glCensusTask(frames: number, opts: { timeoutMs?: number } = {}):
   }
   const missing = EXPECTED.filter((k) => typeof gl[k] !== 'function');
 
-  // The ablation catalog's own predicate for server-object meshes (OBJECT_ROOTS_JS, the local player excluded), plus the local player's mesh:
-  // the player's parts are server-object parts too.
-  const objectRoots = (${OBJECT_ROOTS_JS});
-  const rootsNow = () => {
-    const out = new Set();
-    for (const m of objectRoots()) if (m) out.add(m);
-    const som = ac.serverObjectManager;
-    // The local player has no three mesh since C1b-3e-3 and is not in the object map on a real page (this reads nothing there); a server object's node is OBJECT_ROOTS_JS's, which throws for one that has none (C1b-3f-5).
-    if (som && typeof som.getAllObjects === 'function') { const p = som.getAllObjects().get(som.localPlayerGuid); if (p && p.mesh) out.add(p.mesh); }
-    return out;
-  };
-  const isObjectsDraw = (obj) => {
-    if (!obj) return false;
-    const hit = verdicts.get(obj); if (hit !== undefined) return hit;
-    let v = false;
-    const ud = obj.userData;
-    if ((ud && ud.objectBatchClass !== undefined) || obj.name === 'dw-objbatch') v = 'batch';
-    else { for (let p = obj, i = 0; p && i < 64; p = p.parent, i++) if (roots.has(p)) { v = true; break; } }
-    verdicts.set(obj, v);
-    return v;
-  };
+  // The acgl2 instance (the host's debug handle): its executor runs every draw list, and its world says where the dynamic band ends.
+  const h2 = ac.acgl2;
+  const inst = h2 && typeof h2.debugInstance === 'function' ? h2.debugInstance() : null;
+  const exec = inst && inst.executor && typeof inst.executor.execute === 'function' ? inst.executor : null;
+  const dynCap = inst && inst.world && typeof inst.world.dynCap === 'number' ? inst.world.dynCap : 0;
 
   let result = null;
   window.__glCensusActive = true;
@@ -190,20 +175,35 @@ export function glCensusTask(frames: number, opts: { timeoutMs?: number } = {}):
     const extensionsWrapped = [];
     for (const e of extensions) { extensionsWrapped.push(e[0]); for (const name of methodNames(e[1])) wrapMethod(e[1], name); }
     let attributing = false;
-    if (typeof renderer.renderBufferDirect === 'function') {
+    if (exec && dynCap > 0) {
       attributing = true;
-      install(renderer, 'renderBufferDirect', (orig) => function () {
-        const v = isObjectsDraw(arguments[4]);
-        const prev = cur;
-        cur = shadowDepth > 0 ? 2 : (v ? 0 : 1);
-        rbd[cur]++; if (cur === 0 && v === 'batch') batched++;
-        try { return orig.apply(this, arguments); } finally { cur = prev; }
+      install(exec, 'execute', (orig) => function (list, recordCount, ctx, first) {
+        const from = first === undefined ? 0 : first;
+        // Inside the caster pass every record is shadow: run the list as it is.
+        if (shadowDepth > 0) { recs[2] += Math.max(0, recordCount - from); return orig.apply(this, arguments); }
+        const kindOf = (i) => { const o = i * REC; const pl = list[o + REC_PIPE]; return (list[o + REC_PART] < dynCap && pl !== PIPE_LAND && pl !== PIPE_PUNCH) ? 0 : 1; };
+        let last = null; const tot = { records: 0, drawCalls: 0, coalescedRuns: 0, multiRuns: 0, multiFallback: false }; let ran = false;
+        let i = from;
+        while (i < recordCount) {
+          const k = kindOf(i); let j = i + 1;
+          while (j < recordCount && kindOf(j) === k) j++;
+          const prev = cur; cur = k; recs[k] += j - i;
+          try { last = orig.call(this, list, j, ctx, i); ran = true; } finally { cur = prev; }
+          if (last) { tot.records += last.records || 0; tot.drawCalls += last.drawCalls || 0; tot.coalescedRuns += last.coalescedRuns || 0; tot.multiRuns += last.multiRuns || 0; if (last.multiFallback) tot.multiFallback = true; }
+          i = j;
+        }
+        // An empty range runs nothing: let the executor answer it (a run is never repeated).
+        if (!ran) return orig.apply(this, arguments);
+        if (!last) return last;
+        // The summary object is the executor's own reused one: hand the caller the totals of the whole range, as an unsplit call would have.
+        Object.assign(last, tot);
+        return last;
       });
     }
     let shadowWrapped = false;
-    if (renderer.shadowMap && typeof renderer.shadowMap.render === 'function') {
+    if (inst && typeof inst.drawShadowCasters === 'function') {
       shadowWrapped = true;
-      install(renderer.shadowMap, 'render', (orig) => function () {
+      install(inst, 'drawShadowCasters', (orig) => function () {
         const prev = cur; cur = 2; shadowDepth++;
         try { return orig.apply(this, arguments); } finally { shadowDepth--; cur = prev; }
       });
@@ -227,7 +227,6 @@ export function glCensusTask(frames: number, opts: { timeoutMs?: number } = {}):
       }
       series.total.push(total); series.objects.push(objs); series.draws.push(draws); series.drawsObjects.push(drawsObjs); series.drawsShadow.push(drawsSh);
     };
-    roots = rootsNow();
     await new Promise((resolve, reject) => {
       let k = 0, over = false;
       const timer = setTimeout(() => { over = true; reject(new Error('gl census: requestAnimationFrame did not advance (window hidden or throttled?): ' + k + ' of ' + FRAMES + ' frames in ' + TIMEOUT_MS + ' ms')); }, TIMEOUT_MS);
@@ -236,10 +235,9 @@ export function glCensusTask(frames: number, opts: { timeoutMs?: number } = {}):
         if (over) return;
         try {
           // The calls since the previous tick are one frame; the first tick only opens frame 0 (what came before it is not a whole frame).
-          if (k > 0) endFrame(); else { for (const name in counts) delete counts[name]; renderCalls = 0; rbd[0] = rbd[1] = rbd[2] = 0; batched = 0; }
+          if (k > 0) endFrame(); else { for (const name in counts) delete counts[name]; renderCalls = 0; recs[0] = recs[1] = recs[2] = 0; }
           if (k >= FRAMES) { done(); return; }
           k++;
-          roots = rootsNow(); verdicts = new WeakMap();
           raf(tick);
         } catch (e) { clearTimeout(timer); over = true; reject(e); }
       };
@@ -255,7 +253,7 @@ export function glCensusTask(frames: number, opts: { timeoutMs?: number } = {}):
     }
     result = {
       frames: series.total.length, renderCalls, wrapped: wrappedCount, missing, extensionsWrapped,
-      attribution: { renderBufferDirect: attributing, shadowMap: shadowWrapped, rootCount: roots.size, rbdCalls: { objects: rbd[0], frame: rbd[1], shadow: rbd[2] }, batchedCalls: batched },
+      attribution: { executor: attributing, dynCap, shadow: shadowWrapped, records: { objects: recs[0], frame: recs[1], shadow: recs[2] } },
       methods, groups, series,
     };
   } finally {
@@ -278,7 +276,7 @@ export function formatCensus(r: GlCensusResult, topMethods = 25): string[] {
   const lines: string[] = [];
   lines.push(`gl-call-census: ${r.frames} frames, ${r.renderCalls} renderer.render calls, ${r.wrapped} methods wrapped${r.extensionsWrapped.length ? ` (extensions ${r.extensionsWrapped.join(',')})` : ' (no draw extension present)'}${r.missing.length ? `, missing ${r.missing.join(',')}` : ''}`);
   const a = r.attribution;
-  lines.push(`  attribution ${a.renderBufferDirect ? 'on' : 'OFF (renderBufferDirect not wrapped: every call is in frame)'}${a.shadowMap ? '' : ', shadow bucket OFF (shadowMap.render not wrapped)'}; ${a.rootCount} server-object roots; renderBufferDirect calls/frame: objects ${(a.rbdCalls.objects / f).toFixed(1)} (batch ${(a.batchedCalls / f).toFixed(1)}), shadow ${(a.rbdCalls.shadow / f).toFixed(1)}, other ${(a.rbdCalls.frame / f).toFixed(1)}`);
+  lines.push(`  attribution ${a.executor ? 'on' : 'OFF (no acgl2 executor on the page: every call is in frame)'}${a.shadow ? '' : ', shadow bucket OFF (drawShadowCasters not wrapped)'}; dynamic band ${a.dynCap} rows; executor records/frame: objects ${(a.records.objects / f).toFixed(1)}, frame ${(a.records.frame / f).toFixed(1)}, shadow ${(a.records.shadow / f).toFixed(1)}`);
   lines.push(`  calls per frame: total mean ${mean(r.series.total).toFixed(1)}, draws mean ${mean(r.series.draws).toFixed(1)} (objects ${mean(r.series.drawsObjects).toFixed(1)}, shadow ${mean(r.series.drawsShadow).toFixed(1)})`);
   lines.push(`  ${'group'.padEnd(16)}${'objects'.padStart(9)}${'frame'.padStart(9)}${'shadow'.padStart(9)}${'total'.padStart(9)}   (mean calls per frame)`);
   for (const g of Object.keys(r.groups) as GlGroup[]) {

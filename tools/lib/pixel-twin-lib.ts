@@ -33,7 +33,7 @@
  * adaptation), and the comparison is of the final canvas; the ALL2 repeat is what would expose a history that leaks across arms.
  */
 
-import { SERVER_OBJECT_NODE_JS } from './server-object-node.ts';
+import { SERVER_OBJECT_RECORDS_JS } from './server-object-records.ts';
 
 /** Creatures the positive control hides together (the nearest on screen). */
 export const INJ_COUNT = 3;
@@ -151,11 +151,7 @@ export function sampleTwinTask(o: SampleOptions): string {
   ${COMPARE_JS}
   const T = window.__twin, ac = window.__ac, dbg = window.acDebug;
   if (!T || typeof T.loop !== 'function') return { ok: false, why: 'the game loop callback was not found (installTwinTask first)', w: 0, h: 0, arms: {}, cmp: {}, injected: null };
-  ${SERVER_OBJECT_NODE_JS}
-  // C1b-3f-5: a server object has no node. The creature pick and the drift fingerprint below read obj.mesh, and the fingerprint swallows its own errors, so
-  // refuse up front (before anything is installed) rather than let them find zero objects and call the frame clean.
-  try { const som0 = ac.serverObjectManager; if (som0 && som0.getAllObjects) for (const [, so0] of som0.getAllObjects()) nodeOf(so0, 'perf-pixel-twin'); }
-  catch (e) { return { ok: false, why: String(e && e.message || e), w: 0, h: 0, arms: {}, cmp: {}, injected: null }; }
+  ${SERVER_OBJECT_RECORDS_JS}
   const sm = ac.sceneManager, gl = sm.renderer.getContext();
   const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
   T.w = w; T.h = h; T.bufs = {};
@@ -194,13 +190,14 @@ export function sampleTwinTask(o: SampleOptions): string {
           sm.publishCameraPose(pin.p[0], pin.p[1], pin.p[2], { x: pin.q[0], y: pin.q[1], z: pin.q[2], w: pin.q[3] });
         }
       }
-      // The positive control hides its creatures for the draw only: the frame step itself re-derives every root's \`visible\`
-      // (ServerObjectManager.applyVisibility, the cell cull), so a root hidden before the frame is drawn again (the second
-      // live run, 2026-12-08: hiding before the warm frames changed 0 px). Each root's own value is restored after the draw.
-      const saved = hidden.map((m) => m.visible);
-      for (const m of hidden) m.visible = false;
+      // The positive control closes the draw gate of its creatures for the draw only: a server object is its record (C1b-3f-5), acgl2's object feed files it only while \`record.drawn\`
+      // holds, and the frame step itself re-derives every record's \`drawn\` (ServerObjectManager.applyVisibility, the cell cull), so a gate closed before the frame is open again when the
+      // feed runs (the second live run, 2026-12-08, on the three-era \`visible\`: hiding before the warm frames changed 0 px). The feed runs inside this render, so the gate is closed
+      // around the render call and each record's own value is restored after it.
+      const saved = hidden.map((rc) => rc.drawn);
+      for (const rc of hidden) rc.drawn = false;
       let r;
-      try { r = prevRender.apply(this, arguments); } finally { for (let i = 0; i < hidden.length; i++) hidden[i].visible = saved[i]; }
+      try { r = prevRender.apply(this, arguments); } finally { for (let i = 0; i < hidden.length; i++) hidden[i].drawn = saved[i]; }
       renders++;
       if (grab) gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, grab);
       return r;
@@ -215,22 +212,19 @@ export function sampleTwinTask(o: SampleOptions): string {
       const som = ac.serverObjectManager; if (!som || !som.getAllObjects) return null;
       const camRec = sm.cameraRecord;
       const V = camRec.view, P = camRec.projection;
-      const player = null; // C1b-3e-3: the player is not in getAllObjects() and has no mesh: nothing to exclude
       const cands = [];
-      for (const [guid, so] of som.getAllObjects()) {
-        const m = nodeOf(so, 'perf-pixel-twin');
-        if (!m || m === player || !m.visible || !m.parent) continue;
+      for (const so of remoteObjects(som)) {
+        const rc = so.record;
+        if (!rc.drawn) continue;
         if (!((so.itemType | 0) & 0x10)) continue; // ItemType.Creature
-        let vis = true; for (let q = m.parent; q; q = q.parent) if (!q.visible) { vis = false; break; }
-        if (!vis) continue;
-        const e = m.matrixWorld.elements, x = e[12], y = e[13] + 1, z = e[14];
+        const x = rc.pos[0], y = rc.pos[1] + 1, z = rc.pos[2];
         const vx = V[0] * x + V[4] * y + V[8] * z + V[12], vy = V[1] * x + V[5] * y + V[9] * z + V[13], vz = V[2] * x + V[6] * y + V[10] * z + V[14];
         const cx = P[0] * vx + P[4] * vy + P[8] * vz + P[12], cy = P[1] * vx + P[5] * vy + P[9] * vz + P[13], cw = P[3] * vx + P[7] * vy + P[11] * vz + P[15];
         if (!(cw > 0.5)) continue;
         const nx = cx / cw, ny = cy / cw;
         if (Math.abs(nx) > 0.8 || Math.abs(ny) > 0.8) continue;
-        const sc = Math.hypot(e[0], e[1], e[2]);
-        cands.push({ so, guid: guid >>> 0, name: String(so.name || ''), ndc: [+nx.toFixed(3), +ny.toFixed(3)], depth: +cw.toFixed(2), size: sc / cw });
+        const sc = rc.objScale;
+        cands.push({ so, guid: so.guid >>> 0, name: String(so.name || ''), ndc: [+nx.toFixed(3), +ny.toFixed(3)], depth: +cw.toFixed(2), size: sc / cw });
       }
       // The nearest on screen, up to INJ_COUNT of them: one may stand behind a tree or another creature. (Largest-first by root
       // scale over depth was tried: it picked distant Carenzi Tramplers that changed 0 px, live 2026-12-08.)
@@ -243,11 +237,13 @@ export function sampleTwinTask(o: SampleOptions): string {
       const camRec = sm.cameraRecord;
       const o = { cam: Array.from(camRec.world), proj: Array.from(camRec.projection), roots: new Map(), lights: [], fog: '', nodes: 0, sum: 0 };
       const som = ac.serverObjectManager;
+      // A server object is its record (C1b-3f-5): the root is record.pos; the part sum folds in the root's quaternion and scale and the part frames the host wrote (animation step
+      // frames, written only for an object that something rides: partFrameSet), so an animated part that moved between two frames shows in partsMoved only where the host holds frames.
       if (som && som.getAllObjects) for (const [g, so] of som.getAllObjects()) {
-        const m = nodeOf(so, 'perf-pixel-twin'); if (!m) continue;
-        const e = m.matrixWorld.elements; let ps = 0;
-        m.traverse((n) => { const q = n.matrixWorld.elements; ps += q[12] * 1.3 + q[13] * 1.7 + q[14] * 1.9 + q[0] + q[5] * 2 + q[10] * 3; });
-        o.roots.set(g, [e[12], e[13], e[14], ps, String(so.name || '')]);
+        const rc = recOf(so); if (!rc) continue;
+        let ps = rc.objScale * 3 + rc.quat[0] * 1.1 + rc.quat[1] * 1.3 + rc.quat[2] * 1.7 + rc.quat[3] * 1.9;
+        for (let i = 0; i < rc.partCount; i++) if (rc.partFrameSet[i] === 1 && rc.partLive[i] === 1) ps += rc.partPos[i * 3] * 1.3 + rc.partPos[i * 3 + 1] * 1.7 + rc.partPos[i * 3 + 2] * 1.9 + rc.partQuat[i * 4] + rc.partQuat[i * 4 + 1] * 2 + rc.partQuat[i * 4 + 2] * 3 + rc.partQuat[i * 4 + 3] * 4;
+        o.roots.set(g, [rc.pos[0], rc.pos[1], rc.pos[2], ps, String(so.name || '')]);
       }
       const f = window.__ac.skyFog; if (f && f.on) o.fog = [Array.from(f.color).join('/'), f.near, f.far].join(',');
       return o;
@@ -274,7 +270,7 @@ export function sampleTwinTask(o: SampleOptions): string {
       if (name === 'INJ') {
         const cs = pickCreature();
         if (cs && cs.length) {
-          for (const c of cs) hidden.push(c.so.mesh);
+          for (const c of cs) hidden.push(c.so.record);
           out.injected = { guid: cs[0].guid, name: cs.map((c) => c.name).join(' + '), ndc: cs[0].ndc, depth: cs[0].depth, count: cs.length };
         }
       }

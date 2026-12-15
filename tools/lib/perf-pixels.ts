@@ -12,7 +12,7 @@
 import pixelmatch from 'pixelmatch';
 import { PNG } from 'pngjs';
 import { frozenTask, hideParticlesTask, restoreParticlesTask } from './inline-ab.ts';
-import { SERVER_OBJECT_NODE_JS } from './server-object-node.ts';
+import { SERVER_OBJECT_RECORDS_JS } from './server-object-records.ts';
 import type { PerfPage, PerfScenario } from './perf-scenario.ts';
 
 export const PIXEL_THRESHOLD = 0.1;
@@ -37,27 +37,26 @@ export function capturePixelsTask(maskServerObjects: boolean): string {
     let bin = ''; for (let i = 0; i < px.length; i += 0x8000) bin += String.fromCharCode.apply(null, px.subarray(i, i + 0x8000));
     const masks = [];
     if (${maskServerObjects}) {
-      ${SERVER_OBJECT_NODE_JS}
+      ${SERVER_OBJECT_RECORDS_JS}
       const camRec = sm.cameraRecord;
       const V = camRec.view, P = camRec.projection;
       const all = ac.serverObjectManager && ac.serverObjectManager.getAllObjects && ac.serverObjectManager.getAllObjects();
       if (all) for (const [, o] of all) {
-        const m = nodeOf(o, 'perf-ab pixel masks'); if (!m || !m.visible) continue;
-        let cx, cy, cz, r;
-        if (m.geometry && m.geometry.boundingSphere === null && m.geometry.computeBoundingSphere) m.geometry.computeBoundingSphere();
-        const sph = m.geometry && m.geometry.boundingSphere;
-        const e = m.matrixWorld.elements;
-        if (sph) { cx = e[0]*sph.center.x + e[4]*sph.center.y + e[8]*sph.center.z + e[12]; cy = e[1]*sph.center.x + e[5]*sph.center.y + e[9]*sph.center.z + e[13]; cz = e[2]*sph.center.x + e[6]*sph.center.y + e[10]*sph.center.z + e[14];
-          r = sph.radius * Math.max(Math.hypot(e[0], e[1], e[2]), Math.hypot(e[4], e[5], e[6]), Math.hypot(e[8], e[9], e[10])); }
-        else { cx = e[12]; cy = e[13]; cz = e[14]; r = 2; }
+        // A server object is its record (C1b-3f-5): it is drawn while record.drawn holds, at record.pos (the Y-up place a three root had). The old root was a Group with no
+        // geometry, so the mask was always the root's origin with a 2 m sphere (grown by MASK_GROW): the same here.
+        const rec = recOf(o); if (!rec || !rec.drawn) continue;
+        const cx = rec.pos[0], cy = rec.pos[1], cz = rec.pos[2], r = 2;
         const vx = V[0]*cx + V[4]*cy + V[8]*cz + V[12], vy = V[1]*cx + V[5]*cy + V[9]*cz + V[13], vz = V[2]*cx + V[6]*cy + V[10]*cz + V[14];
         if (vz >= -0.1) continue; // behind the camera
         const clipW = -vz;
         const ndcX = (P[0]*vx) / clipW, ndcY = (P[5]*vy) / clipW;
-        const rx = (P[0]*r*${MASK_GROW}) / clipW, ry = (P[5]*r*${MASK_GROW}) / clipW;
+        // |P[0]|, |P[5]|: the game camera's projection is mirrored in x (P[0] < 0, found live 2026-12-15: a signed radius made every rectangle run backwards, so no pixel was masked).
+        const rx = (Math.abs(P[0])*r*${MASK_GROW}) / clipW, ry = (Math.abs(P[5])*r*${MASK_GROW}) / clipW;
         const x0 = Math.floor((ndcX - rx) * 0.5 * w + 0.5 * w), x1 = Math.ceil((ndcX + rx) * 0.5 * w + 0.5 * w);
         const y0 = Math.floor((ndcY - ry) * 0.5 * h + 0.5 * h), y1 = Math.ceil((ndcY + ry) * 0.5 * h + 0.5 * h);
         if (x1 < 0 || y1 < 0 || x0 > w || y0 > h) continue;
+        // A rectangle with no area is a defect of the projection (a sign, a NaN), never a real object: the live run of 2026-12-15 masked 0 px for want of this check.
+        if (!(x1 > x0) || !(y1 > y0)) throw new Error('perf-pixels: the mask rectangle of server object ' + (o.guid >>> 0).toString(16) + ' has no area (' + x0 + ',' + y0 + ',' + x1 + ',' + y1 + '): the projection is not usable');
         masks.push([Math.max(0, x0), Math.max(0, y0), Math.min(w, x1), Math.min(h, y1)]);
       }
     }

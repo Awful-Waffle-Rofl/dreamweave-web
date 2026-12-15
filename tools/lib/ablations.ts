@@ -22,9 +22,10 @@
  * draw cost, so it is not an ablation.
  *
  * What "hidden" means for the matrix walk: the scene's per-frame matrix walk stops at a hidden TOP-LEVEL child (tests/_harness/hiddenSubtreeMatrixSkipOracle.ts (deleted from the game in C13c)).
- * Kinds whose roots are top-level scene children (the pooled scenery, statics and building meshes, the server-object meshes, the terrain pool meshes,
+ * Kinds whose roots are top-level scene children (the pooled scenery, statics and building meshes, the terrain pool meshes,
  * the retail sky) therefore shed their matrix walk AND their draw submission, so their delta is the whole of their cost on those two paths.
- * objects.hidden additionally sheds the game's per-object applyVisibility work and the per-frame consumers that gate on `mesh.visible` (see its describe).
+ * objects.hidden is not a scene root at all since C1b-3f-5: a server object is its record, and the row closes the draw gate acgl2's object feed reads (`record.drawn`), shedding the feed's filing and
+ * posing and acgl2's draw of those parts (see its describe); it measures no three matrix walk.
  * Particles and the Veil are NESTED (or override updateMatrixWorld) and shed only the draw submission: their matrix walk stays in the delta of nothing,
  * i.e. it is NOT measured. None of them sheds the kind's per-frame JS outside the scene (objects.anim and hud.hidden stub those separately).
  *
@@ -32,7 +33,7 @@
  * page.evaluate; there is no game-side code.
  */
 import { hideParticlesTask, restoreParticlesTask, PARTICLE_NAME_SOURCE } from './inline-ab.ts';
-import { SERVER_OBJECT_NODE_JS } from './server-object-node.ts';
+import { SERVER_OBJECT_RECORDS_JS } from './server-object-records.ts';
 
 /** Frames a control observes over. */
 export const CONTROL_FRAMES = 3;
@@ -187,7 +188,7 @@ function hideRootsApply(name: string, rootsJs: string, extra = ''): string {
     let hidden = 0;
     for (const o of (${rootsJs})()) { if (!o) continue; if (!rec.prev.has(o)) rec.prev.set(o, o.visible); if (o.visible) hidden++; o.visible = false; }
     ${extra}
-    return { roots: rec.prev.size, hiddenNow: hidden, touched: [...rec.prev.keys()].map((o) => o.uuid) };
+    return { roots: rec.prev.size, hiddenNow: hidden, touched: [...rec.prev.keys()].map((o) => o.uuid).concat(rec.recIds ? [...rec.recIds] : []) };
   })()`;
 }
 
@@ -252,12 +253,12 @@ function observeCallsJs(targetJs: string, method: string): string {
 }
 
 /** Hide a bucket of scene roots: apply, revert and a draws-per-frame control that must reach 0. */
-function hiddenKind(name: string, describe: string, rootsJs: string, extra: { apply?: string; revert?: string } = {}): Ablation {
+function hiddenKind(name: string, describe: string, rootsJs: string, extra: { apply?: string; revert?: string; control?: AblationControl } = {}): Ablation {
   return {
     name, describe,
     apply: hideRootsApply(name, rootsJs, extra.apply),
     revert: hideRootsRevert(name, extra.revert),
-    control: { quantity: 'draws per frame under the hidden roots', observe: observeDrawsJs(rootsJs), expect: { kind: 'zero' } },
+    control: extra.control ?? { quantity: 'draws per frame under the hidden roots', observe: observeDrawsJs(rootsJs), expect: { kind: 'zero' } },
   };
 }
 
@@ -269,14 +270,29 @@ const SCENE = `(window.__ac.sceneManager.scene || { children: [], userData: {}, 
 /** Top-level scene children whose name starts with a pool prefix (main.ts: 'sceneryinst', 'staticinst', 'bldginst'; SceneryInstancePool names a mesh `${prefix}_${gfxObjId}${suffix}`). */
 const poolRoots = (prefix: string): string => `() => ${SCENE}.children.filter((o) => typeof o.name === 'string' && o.name.startsWith(${JSON.stringify(prefix + '_')}))`;
 
-/** Remote server objects' meshes, the local player's own mesh excluded. A server object has no mesh since C1b-3f-5: with one that has parts this THROWS (SERVER_OBJECT_NODE_JS) instead of answering an empty list. */
-export const OBJECT_ROOTS_JS = `() => {
-  ${SERVER_OBJECT_NODE_JS}
-  const som = window.__ac.serverObjectManager; if (!som) return [];
-  const me = som.localPlayerGuid; const out = [];
-  for (const o of som.getAllObjects().values()) { const m = o && o.guid !== me ? nodeOf(o, 'OBJECT_ROOTS_JS') : null; if (m) out.push(m); }
-  return out;
+/**
+ * Remote server objects as a page expression `() => ServerObject[]`: the objects with parts on their record, the local player excluded. A server object has no mesh since
+ * C1b-3f-5 (acgl2 draws it from its record), so this answers the OBJECTS, not nodes: the rows that hide or count them work on `record.drawn` (see server-object-records.ts).
+ */
+export const REMOTE_OBJECTS_JS = `() => {
+  ${SERVER_OBJECT_RECORDS_JS}
+  return remoteObjects(window.__ac.serverObjectManager);
 }`;
+
+/** The objects.hidden control: remote server objects the acgl2 object feed filed and posed per frame (the feed's own `drewRecord` stamp), which must reach 0 while their `record.drawn` is held false. */
+const OBJECTS_DRAWN_CONTROL: AblationControl = {
+  quantity: 'remote server objects the acgl2 object feed drew per frame (feed.drewRecord)',
+  observe: `(async () => {
+    ${FRAMES_JS}
+    ${SERVER_OBJECT_RECORDS_JS}
+    const som = window.__ac.serverObjectManager; if (!som) throw new Error('observe: __ac.serverObjectManager is missing');
+    const start = f0(); let sum = 0, k = 0;
+    for (let i = 0; i < ${CONTROL_FRAMES}; i++) { await frames(1); sum += remoteDrawn(som); k++; }
+    ran(start);
+    return sum / k;
+  })()`,
+  expect: { kind: 'zero' },
+};
 
 /** The userData key the streamers tag land-cell objects with (DegradeLod.LAND_CELL_KEY; LandblockObjectStreamer.ts:1208 tags the building fallbacks). */
 export const LAND_CELL_KEY = 'acLandCell';
@@ -481,36 +497,36 @@ const particlesHidden: Ablation = {
 };
 
 /**
- * objects.hidden. Writing `mesh.visible = false` once is NOT enough: the frame loop calls `ServerObjectManager.updateInteriorVisibility` every frame
- * (main.ts:22541, the stream phase, before the draw), which runs `applyVisibility` on EVERY object (ServerObjectManager.ts:2665-2677, :2309-2318:
- * `obj.mesh.visible = !hidden && !culled`) and so shows each hidden mesh again before it is drawn. The first live run saw exactly that: 6 of 10 meshes
- * hidden at apply, 24 draws per frame under them in base AND ablated, and every one visible again at revert (records.json, slice 3: restored 0).
- * So apply also replaces `applyVisibility` on the manager instance (an own property over the prototype method, the way the stub ablations patch a handle):
- * for a non-local-player object with a mesh the replacement does NOT call the real method (it would set `visible` true, and HiddenSubtreeMatrixSkip's
- * `visible` setter would then force a subtree matrix update on the stale hidden subtree, HiddenSubtreeMatrixSkip.ts:70-81, moving that walk into the stream
- * phase): it remembers the mesh's previous `visible` the first time it sees it, writes `visible = false` and returns. Every other call goes to the real
- * method. Revert removes the replacement (only while it is still the one installed; otherwise `replacedByGame` refuses the row) and then has the real
- * method re-derive each remembered object's visibility.
+ * objects.hidden. A server object is its ObjectRecord (C1b-3f-5): acgl2's object feed files and poses it only while `record.drawn` is true, so the row closes that draw gate
+ * (`record.drawn = false`) instead of hiding a node. An object in the Hidden-only state is filed frozen whatever `drawn` says (objectFeed.ts, the `rc.hidden` branch of `visible`), so the
+ * gate write also holds `record.hidden` false; revert has the game's own applyVisibility re-derive both. Writing it once is NOT enough: the frame loop calls `ServerObjectManager.updateInteriorVisibility` every frame
+ * (main.ts, the stream phase, before the draw), which runs `applyVisibility` on EVERY object and re-derives `record.drawn` (`!NoDraw && !culled`), so the gate would be open again before the
+ * feed runs. (The first live run of the three-era row saw exactly that with `mesh.visible`: 6 of 10 meshes hidden at apply, 24 draws per frame under them in base AND ablated.)
+ * So apply also replaces `applyVisibility` on the manager instance (an own property over the prototype method, the way the stub ablations patch a handle): for a non-local-player object
+ * with parts the replacement does NOT call the real method (it would open the gate again); it remembers the record's previous `drawn` (with its epoch, so a record handed back to the pool and
+ * reused by another object is never restored) the first time it sees it, writes `drawn = false` and returns. Every other call goes to the real method. Revert removes the replacement
+ * (only while it is still the one installed; otherwise `replacedByGame` refuses the row) and then has the real method re-derive each remembered object's `drawn`.
+ * What the row sheds: the feed's filing and posing of those objects and acgl2's draw of their parts, and every per-frame consumer that gates on `record.drawn` / `drewRecord`. It does NOT
+ * shed the objects' animation, physics or the manager's own per-frame work (objects.anim stubs the animation separately).
  */
-const OBJECTS_HIDDEN_APPLY = `${SERVER_OBJECT_NODE_JS}
+const OBJECTS_HIDDEN_APPLY = `${SERVER_OBJECT_RECORDS_JS}
     const som = ${SOM};
-    if (som) for (const ob of som.getAllObjects().values()) if (nodeOf(ob, 'objects.hidden') && rec.prev.has(ob.mesh)) rec.objs.add(ob);
+    rec.recPrev ||= new Map(); rec.recIds ||= new Set(); rec.objs ||= new Set();
+    const closeGate = (ob) => { const r = recOf(ob); if (!r) return; if (!rec.recPrev.has(r)) rec.recPrev.set(r, { v: r.drawn, epoch: r.epoch }); rec.recIds.add(recId(ob)); rec.objs.add(ob); r.drawn = false; r.hidden = false; };
+    if (som) for (const ob of remoteObjects(som)) closeGate(ob);
     if (som && !rec.stub) {
-      if (typeof som.applyVisibility !== 'function') throw new Error('objects.hidden: serverObjectManager.applyVisibility is missing (renamed?), so the game would show the objects again each frame');
+      if (typeof som.applyVisibility !== 'function') throw new Error('objects.hidden: serverObjectManager.applyVisibility is missing (renamed?), so the game would open the draw gate of the objects again each frame');
       rec.own = Object.prototype.hasOwnProperty.call(som, 'applyVisibility'); rec.fn = som.applyVisibility;
       rec.stub = function (ob) {
-        if (ob && nodeOf(ob, 'objects.hidden') && ob.guid !== this.localPlayerGuid) {
-          if (!rec.prev.has(ob.mesh)) rec.prev.set(ob.mesh, ob.mesh.visible);
-          rec.objs.add(ob); ob.mesh.visible = false;
-          return;
-        }
+        if (ob && ob.guid !== this.localPlayerGuid && recOf(ob)) { closeGate(ob); return; }
         return rec.fn.apply(this, arguments);
       };
       som.applyVisibility = rec.stub;
     }`;
 const OBJECTS_HIDDEN_REVERT = `const som = ${SOM};
     if (som && rec.stub) { if (som.applyVisibility === rec.stub) { if (rec.own) som.applyVisibility = rec.fn; else delete som.applyVisibility; } else replaced = true; }
-    if (som && typeof som.applyVisibility === 'function') for (const ob of rec.objs) { if (!ob.mesh) continue; const was = ob.mesh.visible; som.applyVisibility(ob); if (ob.mesh.visible !== was) owned.push(ob.mesh.uuid); }`;
+    if (rec.recPrev) for (const [r, p] of rec.recPrev) if (r.epoch === p.epoch && r.drawn === false && p.v) r.drawn = true;
+    if (som && typeof som.applyVisibility === 'function') for (const ob of rec.objs) { const r = ob.record; if (!r || r.geometry !== true) continue; const was = r.drawn; som.applyVisibility(ob); if (r.drawn !== was) owned.push('rec:' + (ob.guid >>> 0).toString(16)); }`;
 
 const AC_DEBUG = `window.acDebug`;
 
@@ -1026,7 +1042,7 @@ const particlesFreezeOff = particleLeverOff('particles.freeze.off', 'setParticle
 
 /** Page prelude shared by the unreached rows: `flood`, `low`, `objCell`, `inFrustum` and the helpers that list the unreached objects and emitters. */
 const UNREACHED_PRELUDE = `
-    ${SERVER_OBJECT_NODE_JS}
+    ${SERVER_OBJECT_RECORDS_JS}
     const ac = window.__ac, cam = ac.sceneManager.cameraRecord, som = ac.serverObjectManager;
     const cv = ac.cellVisibility ? ac.cellVisibility() : null;
     if (!cv || !cv.flood) throw new Error('unreached rows: __ac.cellVisibility() answered no flood (not in a dungeon, or its portal data is not loaded)');
@@ -1040,9 +1056,9 @@ const UNREACHED_PRELUDE = `
     const unreachedObjects = (inView) => {
       const out = []; const me = som.localPlayerGuid;
       for (const o of som.getAllObjects().values()) {
-        if (!o || !nodeOf(o, 'objects.unreached') || o.guid === me || o.wielderId || o.outOfWorld) continue;
+        if (!o || !recOf(o) || o.guid === me || o.wielderId || o.outOfWorld) continue;
         const c = objCell(o); if (c < 0x100 || flood.has(c)) continue;
-        const p = o.mesh.position; if (inView && !inFrustum(p.x, p.y + 0.9, p.z, 2.0)) continue;
+        const p = o.record.pos; if (inView && !inFrustum(p[0], p[1] + 0.9, p[2], 2.0)) continue;
         out.push(o);
       }
       return out;
@@ -1058,34 +1074,45 @@ const UNREACHED_PRELUDE = `
       return out;
     };`;
 
-/** hideRootsApply's `extra` for an object subset (objects.hidden's applyVisibility replacement, restricted to the guids in rec.guids). */
+/** hideRootsApply's `extra` for an object subset (objects.hidden's applyVisibility replacement, restricted to the guids in rec.guids): the same record draw gate as objects.hidden. */
 const objectsSubsetApply = (listJs: string): string => `{ ${UNREACHED_PRELUDE}
     rec.guids = new Set((${listJs}).map((o) => o.guid));
+    rec.recPrev ||= new Map(); rec.recIds ||= new Set(); rec.objs ||= new Set();
+    const closeGate = (ob) => { const r = recOf(ob); if (!r) return; if (!rec.recPrev.has(r)) rec.recPrev.set(r, { v: r.drawn, epoch: r.epoch }); rec.recIds.add(recId(ob)); rec.objs.add(ob); r.drawn = false; r.hidden = false; };
     const som2 = ${SOM};
-    if (som2) for (const ob of som2.getAllObjects().values()) if (ob && nodeOf(ob, 'objects.unreached.hidden') && rec.guids.has(ob.guid)) rec.objs.add(ob);
+    if (som2) for (const ob of som2.getAllObjects().values()) if (ob && recOf(ob) && rec.guids.has(ob.guid)) closeGate(ob);
     if (som2 && !rec.stub) {
-      if (typeof som2.applyVisibility !== 'function') throw new Error('applyVisibility is missing (renamed?), so the game would show the objects again each frame');
+      if (typeof som2.applyVisibility !== 'function') throw new Error('applyVisibility is missing (renamed?), so the game would open the draw gate of the objects again each frame');
       rec.own = Object.prototype.hasOwnProperty.call(som2, 'applyVisibility'); rec.fn = som2.applyVisibility;
       rec.stub = function (ob) {
-        if (ob && nodeOf(ob, 'objects.unreached.hidden') && rec.guids.has(ob.guid)) {
-          if (!rec.prev.has(ob.mesh)) rec.prev.set(ob.mesh, ob.mesh.visible);
-          rec.objs.add(ob); ob.mesh.visible = false;
-          return;
-        }
+        if (ob && recOf(ob) && rec.guids.has(ob.guid)) { closeGate(ob); return; }
         return rec.fn.apply(this, arguments);
       };
       som2.applyVisibility = rec.stub;
     } }`;
 
-const UNREACHED_OBJECT_MESHES_IN_VIEW_JS = `() => { ${UNREACHED_PRELUDE}
-    return unreachedObjects(true).map((o) => o.mesh); }`;
+/** The unreached-objects control: of the objects in the set (the flood does not reach their cell and their root sphere is in view), how many the acgl2 object feed drew per frame. */
+const UNREACHED_OBJECTS_DRAWN_CONTROL: AblationControl = {
+  quantity: 'unreached in-view remote server objects the acgl2 object feed drew per frame (feed.drewRecord)',
+  observe: `(async () => {
+    ${FRAMES_JS}
+    ${UNREACHED_PRELUDE}
+    const feed = objectFeed(); const set = unreachedObjects(true);
+    const start = f0(); let sum = 0, k = 0;
+    for (let i = 0; i < ${CONTROL_FRAMES}; i++) { await frames(1); let n = 0; for (const o of set) if (o.record && feed.drewRecord(o.record)) n++; sum += n; k++; }
+    ran(start);
+    return sum / k;
+  })()`,
+  expect: { kind: 'zero' },
+};
+
 const UNREACHED_EMITTER_NODES_JS = `() => { ${UNREACHED_PRELUDE}
     return unreachedEmitters().map((ps) => ps.parent); }`;
 
 const objectsUnreachedHidden: Ablation = hiddenKind('objects.unreached.hidden',
     'hides the remote server objects that stand in an env cell the camera\'s portal flood does not reach AND whose root sphere is inside the camera frustum (the objects behind a wall that the game still draws, because their cell is in the PVS); the game\'s per-frame visibility pass is replaced for those objects only, so the row sheds their draw submission, matrix walk and per-object visibility cost; animation still runs; outside-frustum objects are not in the set (the offscreen-objects rule already hides them for the draw); revert has the game re-derive each object\'s visibility',
-    UNREACHED_OBJECT_MESHES_IN_VIEW_JS,
-    { apply: objectsSubsetApply(`unreachedObjects(true)`), revert: OBJECTS_HIDDEN_REVERT });
+    '() => []',
+    { apply: objectsSubsetApply(`unreachedObjects(true)`), revert: OBJECTS_HIDDEN_REVERT, control: UNREACHED_OBJECTS_DRAWN_CONTROL });
 
 const UNREACHED_ANIM_NAME = 'objects.unreached.anim.off';
 const UNREACHED_ANIM_STUB = `function () {
@@ -1171,8 +1198,8 @@ const particlesUnreachedUpdateOff: Ablation = {
 export const ABLATIONS: readonly Ablation[] = [
   objectsAnim,
   objectsAnimRemote,
-  hiddenKind('objects.hidden', 'hides every server-object mesh except the local player: creatures and NPCs, corpses, projectiles, doors and portals, items on the ground, and the items other players and monsters hold or wield (their copies hang under the holder\'s mesh); the row sheds draw submission, the matrix walk and applyVisibility\'s per-object cost (the game\'s per-frame visibility pass is replaced while applied, not wrapped), and also every per-frame consumer that gates on mesh.visible (nametags and quest markers main.ts:21397 and :21465, picking, weapon lights); animation still runs unless objects.anim is also on; revert restores the real method and has the game re-derive each object\'s visibility (a culled one stays hidden)', OBJECT_ROOTS_JS,
-    { apply: OBJECTS_HIDDEN_APPLY, revert: OBJECTS_HIDDEN_REVERT }),
+  hiddenKind('objects.hidden', 'closes the draw gate of every server object except the local player (record.drawn = false, which acgl2\'s object feed reads: creatures and NPCs, corpses, projectiles, doors and portals, items on the ground, and the items other players and monsters hold or wield, whose copies the feed judges by their holder); the row sheds the feed\'s filing and posing and acgl2\'s draw of those parts, and every per-frame consumer that gates on the record\'s drawn flag; the game\'s per-frame visibility pass is replaced while applied, not wrapped, and animation still runs unless objects.anim is also on; revert restores the real method and has the game re-derive each object\'s drawn flag (a culled one stays hidden)', '() => []',
+    { apply: OBJECTS_HIDDEN_APPLY, revert: OBJECTS_HIDDEN_REVERT, control: OBJECTS_DRAWN_CONTROL }),
   hiddenKind('buildings.hidden', 'hides the pooled building exteriors (bldginst_*) and the streamer\'s building fallback meshes (the ones tagged with the land-cell key); interior EnvCell meshes are not touched', BUILDING_ROOTS_JS),
   hiddenKind('scenery.hidden', 'hides the pooled landscape scenery (sceneryinst_*: trees, rocks, plants); landblock statics (staticinst_*) are not touched', poolRoots('sceneryinst')),
   hiddenKind('statics.hidden', 'hides the pooled landblock statics (staticinst_*: wells, carts, signs); scenery (sceneryinst_*) is not touched', poolRoots('staticinst')),
@@ -1221,6 +1248,9 @@ export function fingerprintTask(): string {
     const idOf = (f) => { if (typeof f !== 'function') return f === null || f === undefined ? 'none' : typeof f; let i = ids.get(f); if (i === undefined) { i = next++; window.__perfFnNext = next; ids.set(f, i); } return 'fn' + i; };
     const own = (o, k) => !!o && Object.prototype.hasOwnProperty.call(o, k);
     const nodes = {}; if (sm.scene) sm.scene.traverse((o) => { nodes[o.uuid] = o.visible ? 1 : 0; });
+    // A server object has no node (C1b-3f-5): the draw gate the object rows close is its record's \`drawn\`, carried under the id the rows name it by (rec:<guid hex>).
+    const som0 = ac.serverObjectManager;
+    if (som0 && typeof som0.getAllObjects === 'function') for (const o of som0.getAllObjects().values()) if (o && o.record && o.record.geometry === true) nodes['rec:' + (o.guid >>> 0).toString(16)] = o.record.drawn ? 1 : 0;
     const c = ac.gameUI && ac.gameUI.container;
     const dbg = window.acDebug;
     const handles = {
