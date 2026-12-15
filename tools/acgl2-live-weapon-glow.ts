@@ -2,6 +2,7 @@
  * acgl2-live-weapon-glow: the live check of the elemental weapon light (E7, docs/acgl2-dropped-enhanced.md section 7).
  *
  *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-live-weapon-glow.ts --scenario eastham-square-night --label wg-night --runs-dir runs-acgl2 [--walk 1] [--wcid 1438 --name "Fire Spear"] [--rounds 8]
+ *   Another effect key instead of `lights` (the E1 bloom check, no timing: `--rounds 0`): `--effect bloom --with grade --shot png --rounds 0`. The `--with` keys are on in both arms, so the effect is the only difference; section A then reports the post chain (`stages`, `sceneKept`, `format`) instead of the light table.
  *
  * One session on one scenario (the account must be an admin: `@ci` creates the weapon). The character wields a fire weapon (default weenie 1438, the Fire Spear, UiEffects Fire), then
  *   A  screenshots with the `lights` effect ON and OFF (`__ac.gfx.setEffects`, never persisted): the weapon glow is the only difference between the two on a still scene (the lamp statics glow in both);
@@ -24,6 +25,20 @@ import { LIGHT_SETS_OFFSET, LIGHT_SET_SIZE } from '../packages/acgl2/src/gl/Ligh
 
 /** Page-side: set the `lights` effect. No backtick in this string. */
 export const SET_LIGHTS_JS = (on: boolean): string => `(() => { const g = window.__ac.gfx; g.setEffects({ lights: ${on} }, { persist: false }); return g.get().effects ? g.get().effects.lights : null; })()`;
+
+/**
+ * Page-side: set one effect key (and keep the `with` keys on), never persisted. The E1 bloom check uses it with `bloom` and `grade` on, so the only difference between the two arms is the bloom stage.
+ * No backtick in this string.
+ */
+export const SET_EFFECT_JS = (key: string, on: boolean, withKeys: readonly string[] = []): string => `(() => { const g = window.__ac.gfx; const e = {}; ${JSON.stringify(withKeys)}.forEach((k) => { e[k] = true; }); e[${JSON.stringify(key)}] = ${on}; g.setEffects(e, { persist: false }); return g.get().effects ? g.get().effects[${JSON.stringify(key)}] : null; })()`;
+
+/** Page-side: the post chain as acgl2 holds it (stages in this frame, scene format, the third target), for the post-chain effects (grade, bloom). No timing. */
+export const POST_STATE_JS = `(() => {
+  const inst = window.__ac.acgl2 && window.__ac.acgl2.debugInstance && window.__ac.acgl2.debugInstance();
+  if (!inst || !inst.post) return { ok: false };
+  const i = inst.post.info();
+  return { ok: true, active: i.active, stages: i.stages, format: i.format, samples: i.samples, width: i.width, height: i.height, depthTexture: i.depthTexture, sceneKept: i.sceneKept, lastPasses: i.lastPasses, bloomFlag: inst.post.bloom, gradeFlag: inst.post.grade };
+})()`;
 
 /** Page-side: the state of the weapon glow as acgl2 holds it. */
 export const GLOW_STATE_JS = `(() => {
@@ -78,6 +93,9 @@ export async function main(argv: string[]): Promise<number> {
   const log = (s: string): void => { console.error(redactAll(s)); };
   const flag = (n: string, dflt: string): string => { const i = argv.indexOf(`--${n}`); return i >= 0 && argv[i + 1] ? argv[i + 1]! : dflt; };
   const scenarioName = flag('scenario', 'eastham-square-night'), label = flag('label', 'weapon-glow'), runsDir = flag('runs-dir', 'runs-acgl2');
+  const effect = flag('effect', 'lights'), withKeys = flag('with', '').split(',').filter((k) => k !== ''), shotType = flag('shot', 'jpg') === 'png' ? 'png' : 'jpeg';
+  if (!/^[A-Za-z]+$/.test(effect) || withKeys.some((k) => !/^[A-Za-z]+$/.test(k))) { log('[weapon-glow] --effect and --with take effect keys (letters only)'); return 2; }
+  const setEffect = (on: boolean): string => (effect === 'lights' && withKeys.length === 0 ? SET_LIGHTS_JS(on) : SET_EFFECT_JS(effect, on, withKeys));
   const wcid = flag('wcid', '1438'), name = flag('name', 'Fire Spear'), rounds = Number(flag('rounds', '8')), walk = flag('walk', '0') === '1', steps = Number(flag('steps', '8')), stepMs = Number(flag('step-ms', '600'));
   if (!/^[A-Za-z0-9._-]+$/.test(label)) { log('[weapon-glow] --label may hold letters, digits, dot, underscore and hyphen only'); return 2; }
   const deps = defaultDeps(log, { argv, attended: false });
@@ -89,8 +107,8 @@ export async function main(argv: string[]): Promise<number> {
     try {
       session = await deps.openSession(scenario);
       const page = session.page;
-      const raw = session.rawPage as { screenshot(o: { type: 'jpeg'; quality: number }): Promise<Buffer> } | undefined;
-      const shot = async (file: string): Promise<void> => { if (raw) writeFileSync(join(dir, file), await raw.screenshot({ type: 'jpeg', quality: 80 })); };
+      const raw = session.rawPage as { screenshot(o: { type: 'jpeg' | 'png'; quality?: number }): Promise<Buffer> } | undefined;
+      const shot = async (file: string): Promise<void> => { if (raw) writeFileSync(join(dir, shotType === 'png' ? file.replace(/\.jpg$/, '.png') : file), await raw.screenshot(shotType === 'png' ? { type: 'png' } : { type: 'jpeg', quality: 80 })); };
       const went = await deps.goto(page, scenario);
       if (!went.arrived || !went.report || !went.report.held) { log(`[weapon-glow] ${scenarioName}: ${gotoFailureText(went)}`); return 3; }
       await page.waitForTimeout(9000);
@@ -111,17 +129,19 @@ export async function main(argv: string[]): Promise<number> {
       const result: Record<string, unknown> = { scenario: scenarioName, weapon: name, how };
 
       // A. the pictures and the table state, on then off
-      await page.evaluate(SET_LIGHTS_JS(true)); await page.waitForTimeout(2500);
-      result.stateOn = await page.evaluate(GLOW_STATE_JS); await shot('on.jpg');
-      await page.evaluate(SET_LIGHTS_JS(false)); await page.waitForTimeout(2500);
-      result.stateOff = await page.evaluate(GLOW_STATE_JS); await shot('off.jpg');
+      const stateJs = effect === 'lights' ? GLOW_STATE_JS : POST_STATE_JS;
+      result.effect = effect; result.with = withKeys;
+      await page.evaluate(setEffect(true)); await page.waitForTimeout(2500);
+      result.stateOn = await page.evaluate(stateJs); await shot('on.jpg');
+      await page.evaluate(setEffect(false)); await page.waitForTimeout(2500);
+      result.stateOff = await page.evaluate(stateJs); await shot('off.jpg');
       log(`[weapon-glow] on ${JSON.stringify(result.stateOn)} off ${JSON.stringify(result.stateOff)}`);
 
       // B. the cost, interleaved
       const cost = { on: { cpu: [] as number[], total: [] as number[] }, off: { cpu: [] as number[], total: [] as number[] } };
       for (let r = 0; r < rounds; r++) {
         for (const arm of (r % 2 === 0 ? ['on', 'off'] : ['off', 'on']) as Array<'on' | 'off'>) {
-          await page.evaluate(SET_LIGHTS_JS(arm === 'on')); await page.waitForTimeout(400);
+          await page.evaluate(setEffect(arm === 'on')); await page.waitForTimeout(400);
           const o = await page.evaluate(COST_ROUND_JS) as { cpu: number[]; total: number[] };
           cost[arm].cpu.push(...o.cpu); cost[arm].total.push(...o.total);
         }
@@ -134,7 +154,7 @@ export async function main(argv: string[]): Promise<number> {
       if (walk) {
         const walks: Record<string, unknown> = {};
         for (const arm of ['on', 'off'] as const) {
-          await page.evaluate(SET_LIGHTS_JS(arm === 'on')); await page.waitForTimeout(1500);
+          await page.evaluate(setEffect(arm === 'on')); await page.waitForTimeout(1500);
           if (!(await page.evaluate(WALK_START_JS))) { log('[weapon-glow] walk hook: no acgl2 instance'); return 3; }
           for (let i = 0; i < steps; i++) await holdKey(page, 'KeyW', stepMs);
           walks[arm] = await page.evaluate(WALK_STOP_JS);
@@ -144,7 +164,7 @@ export async function main(argv: string[]): Promise<number> {
         }
         result.walk = walks;
       }
-      await page.evaluate(SET_LIGHTS_JS(true));
+      await page.evaluate(setEffect(true));
       writeFileSync(join(dir, 'weapon-glow.json'), JSON.stringify(result, null, 1) + '\n');
       return 0;
     } finally {
