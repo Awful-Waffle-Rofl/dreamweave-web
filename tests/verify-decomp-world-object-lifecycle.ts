@@ -25,14 +25,14 @@ import {
 // ─── helpers ───────────────────────────────────────────────────────────────
 
 function makeSOM(opts: { terrainY?: number } = {}): { som: ServerObjectManager; builds: number[]; appearances: number[]; deleted: number[] } {
-  // A two-part Setup: the object's parts are the record's slots (C1b-3f-5). `builds` counts the objects' part builds (a create), `appearances` the in-place appearance updates.
+  // A two-part Setup: the object's parts are the record's slots (C1b-3f-5). `builds` counts the objects' part builds (a create), `appearances` the appearance changes that were applied (a stale OBJDESC_TS is dropped before the callback).
   const { som } = makeSom({ numParts: 2 });
   const builds: number[] = [];
   const appearances: number[] = [];
   const s = som as unknown as Record<string, (...a: unknown[]) => unknown>;
-  const build = s.buildObjectParts, appearance = s.updateAppearance;
+  const build = s.buildObjectParts;
   s.buildObjectParts = function (this: unknown, ...a: unknown[]) { builds.push(1); return build.apply(this, a); };
-  s.updateAppearance = function (this: unknown, ...a: unknown[]) { appearances.push(1); return appearance.apply(this, a); };
+  som.onAppearanceChanged = () => { appearances.push(1); }; // fired when an appearance change was APPLIED (updateAppearance drops a stale one before it)
   if (opts.terrainY !== undefined) {
     const y = opts.terrainY;
     som.setTerrainCollision({ getHeightAt: () => y } as never);

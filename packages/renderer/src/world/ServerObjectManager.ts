@@ -50,7 +50,7 @@ import { hiddenEdgeScript, PHYSICS_STATE_CTOR_DEFAULT } from '../effects/HiddenS
 import type { LightingLevels } from './SelectionLighting.js';
 import type { ObjectLightTint } from '../dreamweave/gfx/lights/spellLightTint.js';
 import { PLACEMENT_RESTING, getPartPlacements } from '../models/SetupModelGroup.js';
-import { setRecordServerTranslucency } from '../models/HeldCopyState.js';
+import { setRecordServerTranslucency, setCopyObjectTranslucency } from '../models/HeldCopyState.js';
 import { elidePartsOn } from '../dreamweave/perf/perfSwitch.js';
 import { setPartFramePublisher } from '../models/PartRecordLink.js';
 import { dropHeldRecordsOf, findHeldCopy, setHeldCopyScale } from '../models/HeldRecords.js';
@@ -2131,6 +2131,10 @@ export class ServerObjectManager {
       // A part change can swap a never-drawn placeholder for a real part (or back): which slots are live follows the EFFECTIVE GfxObj (`?elideparts=`); the slots that stay keep their state.
       const parts = this.livePartIndices(obj.setupId, obj.placement ?? 0, obj.animPartChanges);
       if (parts !== null) obj.record.setLiveParts(parts);
+      // FAITHFUL.375 - DoObjDescChanges re-applies the object's translucency to the (new) parts: the live value goes back to none, and a non-default translucency is written on every part again
+      // (a script's earlier part writes are overwritten by it, as the rebuilt parts were). An object at its own translucency 0 keeps what a script left on its parts.
+      obj.record.liveTranslucency = RECORD_NONE;
+      if ((obj.translucency ?? 0) !== 0) setCopyObjectTranslucency(obj.record, obj.translucency!, { partCount: obj.record.partCount, floor: obj.record.translucencyOriginal, cloaked: this.isCloaked(obj) });
       const animated = this.animatedObjects.get(obj.guid);
       if (animated && obj.guid !== this.localPlayerGuid) animated.poseCurrent();
       if (this.onAppearanceChanged) {

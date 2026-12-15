@@ -19,6 +19,9 @@ import { CELL_LIGHTING_KEY } from '../packages/renderer/src/models/RetailLightin
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { SetupModelRenderer } from '../packages/renderer/src/models/SetupModelRenderer.js';
+import { dropHeldRecordsOf, fileHeldCopy } from '../packages/renderer/src/models/HeldRecords.js';
+import { nametagDegrade } from '../packages/renderer/src/scene/NametagHeight.js';
+import { setElidePartsOverride } from '../packages/renderer/src/dreamweave/perf/perfSwitch.js';
 
 const LAND = 0xA9B40021, ROOM = 0x01D90108;
 
@@ -207,5 +210,76 @@ describe('applyVisibility writes the record\'s drawn state', () => {
     const o = som.createObject(create(0x80000e02))!;
     expect(o.record!.geometry).toBe(false);
     expect(o.record!.drawn).toBe(false);
+  });
+});
+
+describe('?elideparts= reaches a server object\'s record, and the nametag height follows the same switch', () => {
+  function elideRig() {
+    let asked = 0;
+    const { som } = makeSom({ numParts: 3, smr: { livePartIndices: () => { asked++; return [1, 2]; } } });
+    return { som, asked: () => asked };
+  }
+
+  it('switch on: the renderer is asked and the elided slot is not live; switch off (?elideparts=0): the renderer is not asked and every placement part is live', () => {
+    try {
+      setElidePartsOverride(true);
+      const on = elideRig();
+      const a = on.som.createObject(create(0x80000f01))!;
+      expect(on.asked()).toBe(1);
+      expect([a.record!.partLive[0], a.record!.partLive[1], a.record!.partLive[2]]).toEqual([0, 1, 1]);
+      setElidePartsOverride(false);
+      const off = elideRig();
+      const b = off.som.createObject(create(0x80000f02))!;
+      expect(off.asked()).toBe(0);
+      expect([b.record!.partLive[0], b.record!.partLive[1], b.record!.partLive[2]]).toEqual([1, 1, 1]);
+    } finally { setElidePartsOverride(null); }
+  });
+
+  it('nametagDegrade with no switch argument reads perfSwitch.elidePartsOn at each answer (main.ts passes none)', () => {
+    const base = { chainFor: () => null, neverDrawn: (id: number) => id === 7 } as never;
+    try {
+      const d = nametagDegrade(base);
+      setElidePartsOverride(true);
+      expect(d.neverDrawn!(7)).toBe(true);
+      setElidePartsOverride(false);
+      expect(d.neverDrawn!(7)).toBe(false); // elision off: the world draws the placeholder, so the height counts it
+      setElidePartsOverride(true);
+      expect(d.neverDrawn!(7)).toBe(true);
+    } finally { setElidePartsOverride(null); }
+  });
+});
+
+describe('an appearance change never releases the held copies (C1b-3f-5: nothing is rebuilt, so there is no rebuild that can give no parts)', () => {
+  const objdesc = (guid: number, seq: number) => ({ guid, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [{ partIndex: 0, partId: 0x01000999 }], instanceSequence: 0, visualDescSequence: seq } as never);
+
+  for (const [label, live] of [['the Setup no longer resolves (no answer)', null], ['every part is elided (no live part)', [] as number[]]] as const) {
+    it(`${label}: the record, its parts flag and its held copies stay`, () => {
+      setElidePartsOverride(true);
+      try {
+        let answer: number[] | null = [0, 1, 2];
+        const { som } = makeSom({ numParts: 3, smr: { livePartIndices: () => answer } });
+        const holder = som.createObject(create(0x80001001))!;
+        const rec = holder.record!, epoch = rec.epoch;
+        const copy = fileHeldCopy(rec, 0x80001002, 3, 0, { setupId: 0x02000555, objScale: 1 });
+        answer = live;
+        som.updateAppearance(objdesc(holder.guid, 1));
+        expect(holder.record).toBe(rec);
+        expect(rec.epoch).toBe(epoch);
+        expect(rec.geometry).toBe(true);
+        expect(rec.held).toEqual([copy]); // a failed rebuild used to drop these (dropHeldRecordsOf via onMeshReplaced with no new mesh)
+        expect(copy.heldGuid).toBe(0x80001002);
+        dropHeldRecordsOf(rec);
+      } finally { setElidePartsOverride(null); }
+    });
+  }
+
+  it('control: deleting the holder is what releases its copies', () => {
+    const { som } = makeSom({ numParts: 3 });
+    const holder = som.createObject(create(0x80001003))!;
+    const rec = holder.record!;
+    fileHeldCopy(rec, 0x80001004, 3, 0, { setupId: 0x02000555, objScale: 1 });
+    expect(rec.held.length).toBe(1);
+    som.deleteObject(holder.guid);
+    expect(rec.held.length).toBe(0);
   });
 });

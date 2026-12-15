@@ -4,9 +4,9 @@
  * sub-meshes share one shader program (three compiles `side` into the program as DOUBLE_SIDED / FLIP_SIDED).
  *
  * Drives the shipped planner, ModelRenderer.createMesh, a real THREE.WebGLRenderer on the stub GL context
- * (three decides which program each material gets) and the real ServerObjectManager.buildMesh. No dat files.
+ * (three decides which program each material gets). No dat files. (The ServerObjectManager case went with its three build, C1b-3f-5: a server object draws from its record.)
  */
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { buildGfxObjGeometry, type GfxObjGeometry } from '../packages/renderer/src/models/GfxObjMesh.js';
 import { attachReversed, buildReversedVertices, MAX_INDEXED_VERTICES, planOneProgram } from '../packages/renderer/src/dreamweave/perf/oneProgramMesh.js';
@@ -337,34 +337,5 @@ describe('the switch', () => {
     const a = overrideCacheKey(1, undefined, undefined, undefined, true, false);
     expect(overrideCacheKey(1, undefined, undefined, undefined, true, false, true)).not.toBe(a);
     expect(overrideCacheKey(1, undefined, undefined, undefined, true, false, false)).toBe(a);
-  });
-});
-
-describe('ServerObjectManager hands the switch to the object build', () => {
-  afterEach(() => { vi.resetModules(); delete (globalThis as { location?: unknown }).location; });
-
-  async function buildArgs(search: string): Promise<unknown[]> {
-    vi.resetModules();
-    (globalThis as { location?: unknown }).location = { search };
-    const { setEdition } = await import('../packages/renderer/src/dreamweave/edition.js');
-    setEdition({ edition: 'dreamweave', features: { automation: false } });
-    const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
-    let args: unknown[] = [];
-    const smr = { createSetupMeshWithOverrides: (...a: unknown[]) => { args = a; return new THREE.Group(); }, loadSetupModel: () => null };
-    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never);
-    const data = {
-      guid: 0x80007777, name: 'N', weenieClassId: 300, itemType: 0, position: null, setupId: 0x02000abc, motionTableId: 0, iconId: 1,
-      physicsState: 0, objectDescFlags: 0, radarColor: 0, radarBehavior: 0, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [],
-      containerId: 0, wielderId: 0, currentWieldedLocation: 0, parentLocation: 0, validLocations: 0, stackSize: 0, maxStackSize: 0, value: 0, burden: 0,
-      uiEffects: 0, usable: 0, velocityX: 0, velocityY: 0, velocityZ: 0, soundTableId: 0, objScale: 1, translucency: 0, defaultScript: 0,
-      defaultScriptIntensity: 1, iconOverlayId: 0, iconUnderlayId: 0,
-    };
-    som.createObject(data as never);
-    return args;
-  }
-
-  it('passes oneProgram = true by default in DreamWeave and false with ?oneprog=0', async () => {
-    expect((await buildArgs(''))[6]).toBe(true);
-    expect((await buildArgs('?oneprog=0'))[6]).toBe(false);
   });
 });

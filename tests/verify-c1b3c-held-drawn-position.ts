@@ -89,6 +89,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('a held item is placed by its cop
       expect(som.drawnPosition(item, out), 'a held item with a holder and a copy is drawn').toBe(true);
     }
     // the posed-node answer (the old path): the holder's part nodes posed from the frames the animation hands the record, the copy's matrixWorld read from them
+    root.position.fromArray(hr.pos); root.quaternion.fromArray(hr.quat); root.scale.setScalar(hr.objScale); // the oracle holder stands where the record moved to (the run cycle walked it)
     const frames = som.partFramesOf(HOLDER)!;
     applyPartTransforms(collectPartObjects(root as never), frames as never);
     scene.updateMatrixWorld(true);

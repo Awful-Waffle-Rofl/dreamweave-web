@@ -181,7 +181,7 @@ import { wireRemoteCorrection } from './dreamweave/world/remoteCorrection.js';
 import { lightTintSource, wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
 import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
-import { blackFrameOn, drainSliceOn, elidePartsOn } from './dreamweave/perf/perfSwitch.js';
+import { blackFrameOn, drainSliceOn } from './dreamweave/perf/perfSwitch.js';
 import { createBlackFrameControl, type BlackFrameControl, type BlackFrameSceneHost } from './dreamweave/perf/blackFrameInstall.js';
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
 import { animLodOverride, installAnimLodExempt, readAnimLodStats, setAnimLodOverride } from './dreamweave/perf/animLod.js';
@@ -21930,7 +21930,7 @@ async function main() {
   const nametagHeights = new NametagHeights(createFigureBoundsSource({
     loadSetup: (id) => setupModelRenderer.loadSetupModel(id),
     geometryOf: (id) => modelRenderer.getGeometry(id),
-    degrade: nametagDegrade(degradeLod, elidePartsOn), // C1b-3f-2 review: drawnOnly follows the elision switch, as the world mesh does
+    degrade: nametagDegrade(degradeLod), // the default reads the elision switch (perfSwitch.elidePartsOn), pinned by verify-c1b3f5: drawnOnly follows the elision switch, as the world mesh does
   }));
   const nametagMeshHeight = (guid: number, o: RadarServerObject): number => nametagHeights.heightOf(
     guid, o.setupId, o.record?.objScale ?? o.physics?.scale ?? 1, o, () => serverObjectManager?.partFramesOf(guid) ?? null, o.placement ?? PLACEMENT_RESTING,

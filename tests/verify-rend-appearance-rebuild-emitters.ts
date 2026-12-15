@@ -42,7 +42,7 @@ describe('ServerObjectManager.updateAppearance -> onAppearanceChanged', () => {
     expect(rec).toBeDefined();
     expect(rec.liveTranslucency).toBe(0.4);
     expect(rec.translucencyOriginal).toBe(0.4);
-    const epoch = rec.epoch;
+    const epoch = rec.epoch, drawnBefore = rec.drawn; // a position-less object is out of the world: not drawn, before and after
     const calls: unknown[] = [];
     som.onAppearanceChanged = (o) => calls.push(o);
     som.updateAppearance(descEvent(1));
@@ -50,7 +50,7 @@ describe('ServerObjectManager.updateAppearance -> onAppearanceChanged', () => {
     expect(obj.record).toBe(rec);
     expect(rec.epoch).toBe(epoch);
     expect(rec.geometry).toBe(true);
-    expect(rec.drawn).toBe(true);
+    expect(rec.drawn).toBe(drawnBefore);
     expect([rec.partLive[0], rec.partLive[1]]).toEqual([1, 1]);
     expect(rec.liveTranslucency).toBeCloseTo(0.4, 6); // DoObjDescChanges keeps the object's translucency (the record's: no material is written)
     expect(rec.translucencyOriginal).toBeCloseTo(0.4, 6);

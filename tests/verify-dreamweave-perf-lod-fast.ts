@@ -24,7 +24,7 @@ import { SetupModelRenderer } from '../packages/renderer/src/models/SetupModelRe
 import { TextureManager } from '../packages/renderer/src/models/TextureManager.js';
 import { AppearanceManager } from '../packages/renderer/src/models/AppearanceManager.js';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
-import { elidePartsOn, setElidePartsOverride } from '../packages/renderer/src/dreamweave/perf/perfSwitch.js';
+import { elidePartsOn, oneProgOn, setElidePartsOverride } from '../packages/renderer/src/dreamweave/perf/perfSwitch.js';
 import { lodFastOn, setLodFastOverride } from '../packages/renderer/src/dreamweave/perf/lodFast.js';
 import { LOD_FAST_REACH_RESAMPLE } from '../packages/renderer/src/models/DegradeLod.js';
 import { applyPartTransforms, collectPartObjects } from '../packages/renderer/src/animation/PartNodePose.js';
@@ -71,7 +71,7 @@ function create(w: World, c: (typeof CREATURES)[number], guid: number): THREE.Ob
     timestamps: [1, 1, 1, 1, 1, 1, 1, 1, 1],
   } as never);
   expect(o?.record?.geometry, `setup 0x${c.setup.toString(16)} built`).toBe(true);
-  const root = w.smr.createSetupMeshWithOverrides(c.setup, o!.placement ?? 0, undefined, undefined, undefined, false, false, elidePartsOn());
+  const root = w.smr.createSetupMeshWithOverrides(c.setup, o!.placement ?? 0, undefined, undefined, undefined, false, oneProgOn(), elidePartsOn()); // the arguments the object's old build passed (oneProgram, elide)
   expect(root, `setup 0x${c.setup.toString(16)} node tree`).toBeTruthy();
   root!.position.fromArray(o!.record!.pos); root!.quaternion.fromArray(o!.record!.quat); root!.scale.setScalar(o!.record!.objScale);
   w.scene.add(root!);

@@ -296,7 +296,7 @@ describe('C1b-3a-1: the record is acquired at the Setup id and carries the objec
     som.updateAppearance({ guid: B, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [], instanceSequence: 0, visualDescSequence: 1 } as never);
     expect(rec.geometry).toBe(true); // nothing is rebuilt: the parts the object has stay
     expect(rec.partCount).toBe(1);
-    expect(som.partsArrived(B, data)).toBeNull(); // and a Setup with no parts has nothing to arrive
+    expect(som.partsArrived(B, data)).toBe('rebuilt'); // an object that has its parts redoes nothing and answers 'rebuilt' (the owner re-runs its streamed animation)
     ctl.build = true;
     som.deleteObject(B);
     expect(rec.geometry).toBe(false); // the pooled record starts the next object without geometry
