@@ -139,7 +139,15 @@ export async function main(argv: string[]): Promise<number> {
         const start = await state();
         const running = await page.evaluate('window.__ac.cameraController.isRunning') as boolean;
         const samples: Array<{ d: number; feet: number }> = [];
+        // Diagnostics (the south start did not move once, job 20261215150728-339165): the collision state and a collided 0.3 m forward move
+        // before the run, and the controller's forward flag 300 ms into it.
+        const fx = -Math.sin(yaw) * 0.3, fz = -Math.cos(yaw) * 0.3;
+        const sw = start.world as number[];
+        const pre = await page.evaluate(`({ cs: window.acDebug.collisionState(), probe: window.acDebug.probeMove(${fx}, ${fz}, ${sw[0]}, ${start.feetY}, ${sw[2]}) })`);
+        log(`${name} pre-run ${JSON.stringify(pre)}`);
         await page.evaluate(`window.__ac.cameraController.handleKeyDown('KeyW', false, false, true)`);
+        await page.waitForTimeout(300);
+        log(`${name} 300 ms in: ${JSON.stringify(await page.evaluate('({ fwd: window.__ac.cameraController.isMovingForward, running: window.__ac.cameraController.isRunning, cs: window.acDebug.collisionState() })'))}`);
         for (let i = 0; i < 30; i++) {
           await page.waitForTimeout(100);
           const s = await state();
