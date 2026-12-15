@@ -388,6 +388,8 @@ export interface CollisionBodyShape {
   stepUpHeight: number;
   sphereRadius: number;
   sphereHeights: readonly [number, number];
+  /** The head (second) sphere's radius when it differs from `sphereRadius` (retail tests each sphere with its own radius); default `sphereRadius`. */
+  headSphereRadius?: number;
   /** The body's cell (0xXXYYcccc); an env cell starts the cell search there. */
   cell: number;
 }
@@ -702,6 +704,8 @@ export class DungeonCollision {
    * lowerSphereHeight off it (5 mm for every player Setup: radius 0.48, height 0.475). The movement tests
    * (bspTestMovement, obstacleTestMovement) put the body spheres this much higher, where retail's are.
    */
+  /** The head (second) body sphere's radius: obstacleLandings' head test (CCylSphere::collides_with_sphere reads each sphere's own radius). */
+  private bodyHeadSphereRadius = DungeonCollision.BODY_SPHERE_RADIUS;
   private get restFloat(): number { return Math.max(0, this.bodySphereRadius - this.bodySphereHeights[0]); }
   private bodySphereHeights: readonly [number, number] = [
     DungeonCollision.LOWER_SPHERE_HEIGHT,
@@ -793,6 +797,7 @@ export class DungeonCollision {
       this.stepUpHeight = DungeonCollision.STEP_UP_HEIGHT;
       this.bodySphereRadius = DungeonCollision.BODY_SPHERE_RADIUS;
       this.bodySphereHeights = [DungeonCollision.LOWER_SPHERE_HEIGHT, DungeonCollision.UPPER_SPHERE_HEIGHT];
+      this.bodyHeadSphereRadius = DungeonCollision.BODY_SPHERE_RADIUS;
       return;
     }
     this.playerRadius = setup.radius * scaleZ;
@@ -801,6 +806,7 @@ export class DungeonCollision {
     if (setup.spheres.length >= 2) {
       this.bodySphereRadius = setup.spheres[0].radius * scaleZ;
       this.bodySphereHeights = [setup.spheres[0].origin.z * scaleZ, setup.spheres[1].origin.z * scaleZ];
+      this.bodyHeadSphereRadius = setup.spheres[1].radius * scaleZ;
     }
   }
 
@@ -816,7 +822,7 @@ export class DungeonCollision {
   withBody<T>(body: CollisionBodyShape, fn: () => T): T {
     const saved = {
       playerRadius: this.playerRadius, playerHeight: this.playerHeight, stepUpHeight: this.stepUpHeight,
-      bodySphereRadius: this.bodySphereRadius, bodySphereHeights: this.bodySphereHeights,
+      bodySphereRadius: this.bodySphereRadius, bodySphereHeights: this.bodySphereHeights, bodyHeadSphereRadius: this.bodyHeadSphereRadius,
       bodyCell: this.bodyCell, lastShellCell: this.lastShellCell,
       lastStepUp: this.lastStepUp, collisionNormal: this.collisionNormal,
     };
@@ -825,6 +831,7 @@ export class DungeonCollision {
     this.stepUpHeight = body.stepUpHeight;
     this.bodySphereRadius = body.sphereRadius;
     this.bodySphereHeights = body.sphereHeights;
+    this.bodyHeadSphereRadius = body.headSphereRadius ?? body.sphereRadius;
     // Only an env cell starts the search (a land cell's body is found from its position).
     this.bodyCell = (body.cell & 0xffff) >= 0x100 ? body.cell >>> 0 : 0;
     this.lastShellCell = 0;
@@ -839,6 +846,7 @@ export class DungeonCollision {
       this.stepUpHeight = saved.stepUpHeight;
       this.bodySphereRadius = saved.bodySphereRadius;
       this.bodySphereHeights = saved.bodySphereHeights;
+      this.bodyHeadSphereRadius = saved.bodyHeadSphereRadius;
       this.bodyCell = saved.bodyCell;
       this.lastShellCell = saved.lastShellCell;
       this.lastStepUp = saved.lastStepUp;
@@ -2457,19 +2465,32 @@ export class DungeonCollision {
   }
 
   /**
-   * RECON.transition-stepup-stepdown-port.c.b.a — the CylSphere / Sphere
-   * obstacles' part of CTransition::step_down (CheckOtherCells runs every
-   * object, not only the BSPs): the feet sphere lowered to `startZ` (AC Z,
-   * three.js Y) that overlaps an obstacle is set back up onto it.
+   * RECON.transition-stepup-stepdown-port.c.b.a - the CylSphere / Sphere
+   * obstacles' part of CTransition::step_down @ 0050b2a0 (CheckOtherCells runs
+   * every object, not only the BSPs). The check position is lowered by the
+   * step-down amount (`startZ` = the feet sphere's lowered centre, AC Z,
+   * three.js Y). An obstacle the lowered FEET sphere overlaps, or failing that
+   * the lowered HEAD sphere (the second test both step_sphere_down functions
+   * make for a body of 2+ spheres: num_sphere > 1, global_sphere[1]), sets the
+   * feet sphere back up onto it:
    *  - CCylSphere::step_sphere_down @ 0053a9b0 (ACE CylSphere.StepSphereDown):
-   *    horizontal reach radius − EPSILON + r and the vertical span test of
-   *    collides_with_sphere; up by Height + r − disp.Z onto the flat top
-   *    (contact plane +Z);
-   *  - CSphere::step_sphere_down @ 00536d20 (ACE Sphere.StepSphereDown): up
-   *    to sqrt(reach² − dxy²) above the centre (reach = radsum + EPSILON); a
-   *    spot whose normal Z is not above FloorZ sets no contact plane.
-   * Both refuse a lift past 1.1 × the step-down amount (interp < −0.1); such
-   * an obstacle is no landing here. The sphere rests its full radius off the
+   *    horizontal reach radius - EPSILON + r, then the vertical span test of
+   *    CCylSphere::collides_with_sphere @ 0053a880 for each sphere; up by
+   *    Height + r - disp.Z, disp being the FEET sphere's whichever sphere hit,
+   *    onto the flat top (contact plane +Z);
+   *  - CSphere::step_sphere_down @ 00536d20 (ACE Sphere.StepSphereDown): the
+   *    same two tests by distance; up to sqrt(reach^2 - dxy^2) above the
+   *    centre (reach = radsum + EPSILON) less the feet sphere's disp.Z; a spot
+   *    whose normal Z is not above FloorZ sets no contact plane.
+   * Both refuse a lift of 0 or less (interp >= walk_interp) or past 1.1 x the
+   * step-down amount (interp < -0.1). land()'s STEP_SEARCH_SLACK cap (the step
+   * up, not the step down, lifts the body) is tighter than that upper bound,
+   * so for a body here it is land() that turns away a top too far up.
+   * The head test is what lands the human (StepDownHeight 1.5 m) on a low
+   * platform: the Drift hub's 0.39 m CylSphere (own-platform bug, 2026-12-15)
+   * lies above the lowered feet sphere but overlaps the lowered head sphere. A
+   * body of one sphere (withBody: feet = head) tests that sphere twice, which
+   * is retail's single test. The sphere rests its full radius off the
    * obstacle as retail's does (5 mm above where a BSP floor rests it,
    * lowerSphereHeight), so the body standing there no longer overlaps it and
    * its next step is not taken for a collision.
@@ -2482,6 +2503,8 @@ export class DungeonCollision {
     const r = this.bodySphereRadius;
     const lowH = this.lowerSphereHeight;
     const maxLift = 1.1 * stepDownHeight;
+    // The head sphere's centre over the feet sphere's (global_sphere[1] - global_sphere[0]); 0 for a one-sphere body.
+    const headRise = this.bodySphereHeights[1] - lowH;
     const land = (centerZ: number, normal: { x: number; y: number; z: number }): void => {
       const y = centerZ - lowH;
       if (y > fromY + STEP_SEARCH_SLACK) return; // the step up, not the step down, lifts the body
@@ -2499,9 +2522,13 @@ export class DungeonCollision {
       if (dx * dx + dy * dy > radsum * radsum) continue;
       const height = cyl.topY - cyl.bottomY;
       if (!Number.isFinite(height)) continue; // an unbounded column has no top
-      const dz = startZ - cyl.bottomY;
-      if (Math.abs(height / 2 - dz) > r - PHYSICS_EPSILON + height / 2) continue;
-      const lift = height + r - dz;
+      // CCylSphere::collides_with_sphere (|H/2 - disp.Z| <= r - EPSILON + H/2): the feet sphere, then the head sphere.
+      const half = height / 2;
+      const dzFeet = startZ - cyl.bottomY;
+      // Each sphere's span test reads that sphere's own radius (the horizontal radsum and the lift stay the feet sphere's).
+      if (Math.abs(half - dzFeet) > r - PHYSICS_EPSILON + half
+        && Math.abs(half - (dzFeet + headRise)) > this.bodyHeadSphereRadius - PHYSICS_EPSILON + half) continue;
+      const lift = height + r - dzFeet;
       if (lift <= 0 || lift > maxLift) continue;
       land(cyl.topY + r, { x: 0, y: 1, z: 0 });
     }
@@ -2516,7 +2543,8 @@ export class DungeonCollision {
       const dz = startZ - sph.y;
       const dxy2 = dx * dx + dy * dy;
       const radsum = reach - PHYSICS_EPSILON;
-      if (dxy2 + dz * dz > radsum * radsum) continue;
+      // The feet sphere, then the head sphere (CSphere::collides_with_sphere, by distance).
+      if (dxy2 + dz * dz > radsum * radsum && dxy2 + (dz + headRise) * (dz + headRise) > radsum * radsum) continue;
       const up = Math.sqrt(reach * reach - dxy2);
       const lift = up - dz;
       if (lift <= 0 || lift > maxLift) continue;

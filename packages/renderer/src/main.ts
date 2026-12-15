@@ -382,7 +382,7 @@ import { StaticScriptDriver, staticScriptStartBudget } from './world/StaticScrip
 import { StaticAnimationDriver } from './world/StaticAnimationDriver.js';
 import { StaticAnchorRecords } from './world/StaticAnchorRecords.js';
 import { createLandblockSceneryBuilder } from './world/LandblockScenery.js';
-import { losesContact, advanceAirborneFrame, airborneReferenceY, PLAYER_STEP_DOWN_HEIGHT, resolvePlayerStepDownHeight } from './world/fallPhysics.js';
+import { losesContact, resolveArrival, advanceAirborneFrame, airborneReferenceY, PLAYER_STEP_DOWN_HEIGHT, resolvePlayerStepDownHeight } from './world/fallPhysics.js';
 import { ClothingTables } from './models/ClothingTables.js';
 import { AppearanceManager } from './models/AppearanceManager.js';
 import { CharacterModelBuilder } from './models/CharacterModelBuilder.js';
@@ -4230,6 +4230,8 @@ async function main() {
   // floor raycasts start from the player's current elevation — enabling
   // progressive stair climbing instead of always starting from terrain.
   let lastFloorAwareGroundY = 0;
+  /** acDebug.groundTrace (own-platform probe): the floor follow's readings per frame, and the arrivals and corrections, while armed. */
+  let groundTrace: Array<Record<string, number | string | boolean | null>> | null = null;
 
   /**
    * The frame's ground under the body that moved from (fromX, fromZ) to (toX, toZ) this frame, searching from
@@ -6543,6 +6545,7 @@ async function main() {
    */
   function handleTeleportToPosition(landblock: number, x: number, y: number, z: number, rw: number, rx: number, ry: number, rz: number): void {
     lastTeleportArrivalAt = performance.now();
+    groundTrace?.push({ t: Math.round(lastTeleportArrivalAt), ev: 'teleport', z });
     portalCheckPlaced = true; // BUG.portal-walkin-without-moving — an arrival is no walk-in
     portalUseReporter?.positionPlaced(serverFramePoint(landblock, x, y, z)); // BUG.portal-rim-brush-telemetry
     // ASSESS — a teleport supersedes any in-flight smooth correction.
@@ -6741,7 +6744,7 @@ async function main() {
     // when a teleport lands off-walkable, PhysicsObj.cs:4282). Terrain may
     // still be loading here, so just record the arrival height — the
     // animate loop resolves it against real ground data next frame.
-    if (!playerInDungeon) pendingTeleportArrivalZ = z;
+    pendingTeleportArrivalZ = z; // a dungeon arrival over nothing in step-down reach falls too (resolveArrival)
     // FAITHFUL.526 — see isPlayerIndoors() comment at the render loop's
     // isIndoors assignment site (~line 12283). Mirror the same check
     // here on the teleport path so the radar range flips immediately,
@@ -6787,6 +6790,7 @@ async function main() {
       { cellId: landblock, x, y, z },
       { moving, forced },
     );
+    groundTrace?.push({ t: Math.round(performance.now()), ev: `correction-${decision.action}`, z, forced });
     // BUG.portal-walkin-without-moving — a server placement is no walk-in.
     if (decision.action !== 'ignore') {
       portalCheckPlaced = true;
@@ -18191,6 +18195,51 @@ async function main() {
         const cells = (outdoorCollision as unknown as { cells: Map<number, unknown> }).cells;
         return { bspCells: cells?.size ?? 0, cylinders: outdoorCollision.cylinderCount };
       },
+      /** The interior landblock's collision as registered: counts and the `n` cylinders nearest the player (world x/z, radius, bottom/top y), for the own-platform probe. */
+      dungeonCylinders: (n = 8) => {
+        const dc = dungeonCollision as unknown as { cylinders: Map<unknown, { x: number; z: number; radius: number; bottomY: number; topY: number }>; cells: Map<unknown, unknown> } | null;
+        if (!dc) return null;
+        const all = [...dc.cylinders.entries()].map(([k, c]) => ({ key: String(k), x: c.x, z: c.z, r: c.radius, y0: c.bottomY, y1: c.topY, d: Math.hypot(c.x - playerWorldX, c.z - playerWorldZ) }));
+        all.sort((a, b) => a.d - b.d);
+        const b = dungeonCollision as unknown as { stepUpHeight: number; bodySphereRadius: number; bodySphereHeights: number[]; restFloat: number };
+        return { body: { stepUp: b.stepUpHeight, radius: b.bodySphereRadius, heights: b.bodySphereHeights, restFloat: b.restFloat }, cylinders: all.length, cells: dc.cells.size, player: { x: playerWorldX, y: playerFeetY, z: playerWorldZ }, nearest: all.slice(0, n) };
+      },
+      /** The own-platform probe: the interior ground the player's floor follow reads at (x, z) searching from `fromY`: the step-down contact and the body floor. */
+      bodyFloorAt: (x: number, z: number, fromY: number) => {
+        if (!dungeonCollision) return null;
+        return {
+          stepDownHeight: playerStepDownHeight,
+          contact: dungeonCollision.stepDownContact(x, z, fromY, playerStepDownHeight)?.y ?? null,
+          body: dungeonCollision.getBodyFloorHeight(x, z, fromY, playerStepDownHeight),
+          floor: dungeonCollision.getFloorHeight(x, z, fromY),
+          lastFloorAware: lastFloorAwareGroundY, pendingArrival: pendingTeleportArrivalZ,
+        };
+      },
+      /** The own-platform probe: arm (true) or stop (false) the per-frame floor-follow trace; returns what was recorded so far and clears it. */
+      groundTrace: (arm: boolean) => {
+        const taken = groundTrace ?? [];
+        groundTrace = arm ? [] : null;
+        return taken;
+      },
+      /** The own-platform probe: a step up of (dx, 0) from feet (x, y, z), stage by stage (DungeonCollision.bspStepUp's parts). */
+      stepUpTrace: (dx: number, x: number, y: number, z: number) => {
+        const c = dungeonCollision as unknown as {
+          obstacleTestMovement(p: { x: number; y: number; z: number }, dx: number, dz: number): { rise: number; sphere: number } | null;
+          obstacleStepDownLift(gx: number, gy: number, gz: number, path: { walkInterp: number; walkableAllowance: number }): number | null;
+          bodyFitsAt(gx: number, gy: number, baseY: number): boolean;
+          bspStepUp(p: { x: number; y: number; z: number }, dx: number, dz: number): number | null;
+          lowerSphereHeight: number;
+        } | null;
+        if (!c) return null;
+        const pos = { x, y, z };
+        const hit = c.obstacleTestMovement(pos, dx, 0);
+        const footY = y + c.lowerSphereHeight;
+        const lift = c.obstacleStepDownLift(x + dx, z, footY, { walkInterp: 1, walkableAllowance: 0.66 });
+        const baseY = y + (lift ?? 0);
+        const fits = c.bodyFitsAt(x + dx, z, baseY);
+        const after = c.obstacleTestMovement({ x, y: baseY, z }, dx, 0);
+        return { hit, obstacleLift: lift, fits, afterHit: after, bspStepUp: c.bspStepUp(pos, dx, 0) };
+      },
       /** Inspect day/night cycle state (FAITHFUL.207;
        *  BUG.daynight-phase-not-server-synced adds the server clock). */
       timeOfDay: () => ({
@@ -22402,10 +22451,11 @@ async function main() {
       // exists, an arrival height above the terrain becomes a free fall from
       // that height (retail @teleloc-into-air behavior; ACE arms its physics
       // identically for off-walkable teleports).
-      if (pendingTeleportArrivalZ !== null && playerGroundY !== null && !playerInDungeon) {
-        if (losesContact(pendingTeleportArrivalZ, playerGroundY, playerStepDownHeight)) {
+      const arrival = resolveArrival(pendingTeleportArrivalZ, playerGroundY, playerStepDownHeight, !playerInDungeon || !!dungeonCollision?.hasCells);
+      if (arrival === 'fall' || arrival === 'grounded') {
+        if (arrival === 'fall') {
           isPlayerAirborne = true;
-          airborneBaseY = pendingTeleportArrivalZ;
+          airborneBaseY = pendingTeleportArrivalZ as number;
           playerWorldY = 0;
           jumpVelocityY = 0;
           jumpVelocityX = 0;
@@ -22686,6 +22736,9 @@ async function main() {
       // GAP.7 — while airborne the feet are absolute (launch base + offset),
       // NOT terrain-glued: the character visibly falls down cliff faces.
       const characterFeetY = isPlayerAirborne ? airborneBaseY + playerWorldY : groundY + playerWorldY;
+      if (groundTrace && groundTrace.length < 2000) {
+        groundTrace.push({ t: Math.round(now), x: playerWorldX, z: playerWorldZ, fromY: floorFromY, ground: playerGroundY, airborne: isPlayerAirborne, feet: characterFeetY });
+      }
       // MOVE.chunked-motion-judder — the sequence moved the body in whole
       // animation-frame steps (CSequence::update_internal @ 005255d0); draw
       // it, and aim the camera, along each step at the fraction of the step

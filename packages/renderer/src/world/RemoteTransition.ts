@@ -60,6 +60,7 @@ export function remoteBodyShape(
     stepUpHeight: (setup.stepUpHeight ?? 0) * s,
     stepDownHeight: (setup.stepDownHeight ?? 0) * s,
     sphereRadius: spheres[0].radius * s,
+    headSphereRadius: (spheres[1] ?? spheres[0]).radius * s,
     sphereHeights: [h0, h1],
   };
 }

@@ -60,6 +60,22 @@ export function losesContact(
 }
 
 /**
+ * GAP.7 / own-platform bug (2026-12-15) - a teleport arrival at `arrivalZ` once the frame's ground under it is read: 'fall' when the
+ * arrival is more than the step down above that ground (an off-walkable placement: ACE arms a fall for it, PhysicsObj.cs:4282, and the
+ * fall's own floor follow lands on whatever is under it, a CylSphere top included), 'grounded' otherwise, 'wait' while that ground is not
+ * known yet (outdoors no terrain, in a dungeon no cells registered: the ground read is then only the arrival height), null with no
+ * arrival pending. In a dungeon the ground of a body beyond step-down reach of everything is the nearest BSP floor below, which never
+ * holds an obstacle top: the arrival 1.9 m over the Drift hub's 0.39 m platform stood the body on the floor inside it.
+ */
+export function resolveArrival(
+  arrivalZ: number | null, groundY: number | null, stepDownHeight: number, groundKnown: boolean,
+): 'fall' | 'grounded' | 'wait' | null {
+  if (arrivalZ === null) return null;
+  if (groundY === null || !groundKnown) return 'wait';
+  return losesContact(arrivalZ, groundY, stepDownHeight) ? 'fall' : 'grounded';
+}
+
+/**
  * TRUE when an airborne player has reached the ground: the absolute feet
  * height (launch base + integrated offset) is at or below the ground under
  * the current position. On flat ground (baseY === groundY) this reduces to
