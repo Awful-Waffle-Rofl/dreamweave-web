@@ -38,6 +38,7 @@ import { CellLib } from './world/CellLib.js';
 import { CellLoader, type CellLoaderStats, type CellStabs } from './world/CellLoader.js';
 import { CellBakeCache, StaticLightPool, SEALED_CELL_AMBIENT, MAX_STATIC_LIGHTS, type CellBakeResult } from './world/CellBake.js';
 import { CellLightGather, CellLightStore } from './world/CellLights.js';
+import { GlowIndex } from './world/GlowLights.js';
 import { CellIdLookup, LightList, OBJECT_LIGHT_SLOTS, pickObjectLights } from './world/ObjectLights.js';
 import { SKY_OBJ_SCALE, ac1999LightCapsOf, skyAfterPassDrawn, degradeLevelDerived, type FarLodScheme } from '@ac/world-geom';
 import type { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
@@ -69,6 +70,7 @@ export * from './world/Viewports.js';
 export { ViewportOffscreen } from './world/ViewportOffscreen.js';
 export * from './world/PortalTunnel.js';
 export * from './world/ObjectLights.js';
+export * from './world/GlowLights.js';
 export { PART_FADED, PART_UNDRAWN, fadeBitsOf, fadedPipeline, partAlphaOf, emissiveOf } from './world/PartFade.js';
 export * from './world/Pick.js';
 export { ServerObjects, type ServerObjectBand, type ServerObjectInit, type ServerObjectLib, type ServerObjectStats, type ObjDesc } from './world/ServerObjects.js';
@@ -156,6 +158,11 @@ export interface FrameInput {
    * Detail of the EoL region), 0.5 the top-left half (Low). 1 when omitted.
    */
   landscapeTexScale?: number;
+  /**
+   * The glow lights' gain this frame (the lamp / torch light, world/GlowLights.ts): the colour of every picked light is multiplied by it. 0 or omitted: the feature is off and
+   * the frame carries no glow light. The host computes it (full at night, nearly gone at noon, 0 in a sealed interior or when the effect is off).
+   */
+  glowGain?: number;
   /**
    * Anisotropic filtering for every texture array: the model and surface textures and both terrain arrays (colour and alpha maps,
    * which three's TextureSamplerPrefs filters the same way as every registered texture). Retail's Texture Filtering = Anisotropic
@@ -341,6 +348,12 @@ export class Acgl2 {
   /** The building and environment detail images and their tilings (A4.6), set from the region by `attachDats`. Null while the GL core is unhealthy. */
   readonly detail: DetailTextures | null = null;
   readonly lightTable = new LightTable();
+  /**
+   * The glow lights (the DreamWeave outdoor lamp / torch light, world/GlowLights.ts): the landblock statics' Setup lights, fed by the loader, and any light the host `offer`s
+   * for a frame. Picked into the Lights block's glow region by `beginFrame` when the frame's `glowGain` is above 0.
+   */
+  readonly glow = new GlowIndex();
+  private glowWasLive = false;
   /** The camera `beginFrame` was last given (f64, copied: the Frame block and the light positions must be relative to the SAME camera). */
   private readonly frameCamera = new Float64Array(3);
   private cameraKnown = false;
@@ -670,7 +683,7 @@ export class Acgl2 {
       this.world.setTerrainTextures(tt, new CellLayerTexture(this.gl, this.cache), texMerge);
     }
     if (texMerge) this.loadDetail(texMerge.terrainDesc, lib);
-    mutable.loader = new WorldLoader(this.world, lib, dats, this.arena, { animatedStatics: this.initOpts.animatedStatics, staticMinQuantum: this.initOpts.staticMinQuantum });
+    mutable.loader = new WorldLoader(this.world, lib, dats, this.arena, { animatedStatics: this.initOpts.animatedStatics, staticMinQuantum: this.initOpts.staticMinQuantum, glow: this.glow });
     // The cell side reads `getFileData` only; `hasFile` is the DatFileSource contract it never calls.
     mutable.cellLib = new CellLib(lib, { cell: dats.cell as unknown as DatFileSource, portal: dats.portal }, this.world);
     this.cellLib!.bake = this.cellBake;
@@ -1051,6 +1064,20 @@ export class Acgl2 {
     // AFTER the cull. Uploaded here, every set the cull added stayed CPU-only and the shader, reading the uploaded set count, lit those objects with the ambient alone.
   }
 
+  /**
+   * The glow lights of this frame (world/GlowLights.ts): the nearest GLOW_MAX of the landblock statics' lights and the offered ones, into the table's glow region times
+   * `f.glowGain`. Nothing when the gain is 0 or less (the host's off switch, and its sealed-interior rule), or when the viewer is in a sealed interior (cell frame mode 2: only
+   * cell geometry and cell objects draw there, and outdoor lamps never light an interior). A frame with no cell frame has not reset the table, so it is reset here.
+   */
+  private prepareGlow(f: FrameInput): number {
+    const w = this.world!;
+    const gain = f.glowGain ?? 0;
+    const sealed = w.cellFrameActive && w.cellFrameMode === 2;
+    const want = gain > 0 && !sealed;
+    if (!w.cellFrameActive && (want || this.glowWasLive)) this.beginLights(); // outdoors nothing else fills the table
+    return this.glow.fill(this.lightTable, this.frameCamera, want ? gain : 0);
+  }
+
   /** Time the cull and the draw submission into `stats.cullMs` / `stats.submitMs`. Off by default: reading the clock allocates per frame. */
   get profile(): boolean { return this.world?.profile ?? false; }
   set profile(on: boolean) { if (this.world) this.world.profile = on; if (!on) this.submitMs = 0; }
@@ -1112,7 +1139,9 @@ export class Acgl2 {
     this.cameraKnown = true;
     this.prepareCells(f);
     w.cull(f);
-    if (w.cellFrameActive) this.updateLights(); // after the cull: the per-part object sets are added during it (see prepareCells)
+    const glowN = this.prepareGlow(f);
+    if (w.cellFrameActive || glowN > 0 || this.glowWasLive) this.updateLights(); // after the cull: the per-part object sets are added during it (see prepareCells)
+    this.glowWasLive = glowN > 0;
     w.updateUniforms(f);
     this.horizon?.beginFrame(f.view, f.proj);
     this.markers?.beginFrame(f.view);
