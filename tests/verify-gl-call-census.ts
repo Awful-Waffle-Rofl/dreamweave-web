@@ -193,10 +193,10 @@ describe('gl call census: bucket attribution', () => {
   it('a draw that is not under a root is not attributed to objects (the discriminating negative: a root-less world has no objects bucket except the batch)', async () => {
     const w = makeWorld({ noSom: true });
     const r = await w.run(2);
-    expect(r.attribution.rootCount).toBe(1); // the stand-in root only; the server objects' roots are gone
-    // The stand-in object root and the batch mesh (its own tag) are still recognised; the npc's parts are not.
-    expect(r.attribution.rbdCalls).toEqual({ objects: 2 * 2, frame: 4 * 2, shadow: 0 });
-    expect(r.series.drawsObjects).toEqual([2, 2]);
+    expect(r.attribution.rootCount).toBe(0); // no object manager: no roots (the local player has no three mesh since C1b-3e-3, so it is no root either)
+    // Only the batch mesh (its own tag) is recognised; the stand-in object root and the npc's parts are not attributed.
+    expect(r.attribution.rbdCalls).toEqual({ objects: 1 * 2, frame: 4 * 2, shadow: 0 });
+    expect(r.series.drawsObjects).toEqual([1, 1]);
   });
 
   it('everything inside shadowMap.render is `shadow`, whatever object it draws (a server-object caster and terrain alike), and the bucket reverts after it', async () => {
