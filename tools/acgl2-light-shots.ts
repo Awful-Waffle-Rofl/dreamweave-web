@@ -40,8 +40,8 @@ export const POSES: LightPose[] = [
     return { id: `tent2-k${k}`, set: 'tent2', base: 'tent-a1a4', cell: 0xa1a40000 + 1 + 8 * Math.floor(x / 24) + Math.floor(y / 24), x, y, z: 55.7, heading: 160, boom: 0, sweep: [140, 160, 180] };
   }),
   // The rebake cost of the outdoor light pool: the player turned through full circles for 20 s in a town (buildings enter and leave view), frame times and bake counters recorded.
-  { id: 'pan-town', set: 'walk', base: 'town-noon', pan: true },
-  { id: 'pan-tent', set: 'walk', base: 'tent-a1a4', cell: 0xa1a40000 + 1 + 8 * Math.floor(83.365 / 24) + Math.floor(84.962 / 24), x: 83.365, y: 84.962, z: 55.7, heading: 69, boom: 4, pan: true },
+  { id: 'pan-inn', set: 'walk', base: 'town-noon', cell: 0xa9b4001a, x: 90, y: 36, z: 94, heading: 90, boom: 0, pan: true },
+  { id: 'pan-tent', set: 'walk', base: 'tent-a1a4', cell: 0xa1a40000 + 1 + 8 * Math.floor((83.365 + 0.933 * 8) / 24) + Math.floor((84.962 + 0.359 * 8) / 24), x: 83.365 + 0.933 * 8, y: 84.962 + 0.359 * 8, z: 55.7, heading: 248.94, boom: 0, pan: true },
   { id: 'cottage-outside', set: 'door', base: 'owner-bug-cottage-doorway' },
   // Site A: the torch room of dungeon 0x604A (cell 0x121): two torches on opposite walls at x 24.4, y -65.2 and -74.8; the player stands in the corridor between and looks along x.
   { id: 'torchA-east', set: 'dungeon', base: 'dungeon-1', cell: TORCH_ROOM, x: 22, y: -70, z: -40.2, heading: 90, boom: 0 },
