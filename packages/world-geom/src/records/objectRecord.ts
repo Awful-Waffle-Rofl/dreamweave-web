@@ -88,6 +88,9 @@ export class ObjectRecord {
   /** Per Setup part: the texture-scroll velocity (uv units per second) a TextureVelocity / TextureVelocityPart hook set; 0, 0 = none. Sized by `setPartUvVelocity`, not by `partCount`. */
   uvVelU: Float32Array<ArrayBuffer> = new Float32Array(0);
   uvVelV: Float32Array<ArrayBuffer> = new Float32Array(0);
+  /** The velocity a TextureVelocity (whole object) hook last SET: a part slot the arrays do not reach (a part built after the hook) reads it. */
+  uvAllU = 0;
+  uvAllV = 0;
   /** Bumped by `touchParts` and by `setPartCount` when the part set changes. */
   version = 0;
 
@@ -209,13 +212,27 @@ export class ObjectRecord {
     if (i < 0 || !Number.isInteger(i)) throw new RangeError('part index must be a non-negative integer');
     const fu = Math.fround(u), fv = Math.fround(v);
     if (i >= this.uvVelU.length) {
-      if (fu === 0 && fv === 0) return;
-      const cap = Math.max(i + 1, this.uvVelU.length * 2, 8);
-      const vu = new Float32Array(cap); vu.set(this.uvVelU); this.uvVelU = vu;
-      const vv = new Float32Array(cap); vv.set(this.uvVelV); this.uvVelV = vv;
+      if (fu === this.uvAllU && fv === this.uvAllV) return; // the slot already reads this (the whole-object value)
+      const old = this.uvVelU.length, cap = Math.max(i + 1, old * 2, 8);
+      const vu = new Float32Array(cap); vu.set(this.uvVelU); vu.fill(this.uvAllU, old); this.uvVelU = vu;
+      const vv = new Float32Array(cap); vv.set(this.uvVelV); vv.fill(this.uvAllV, old); this.uvVelV = vv;
     }
     if (this.uvVelU[i] === fu && this.uvVelV[i] === fv) return;
     this.uvVelU[i] = fu; this.uvVelV[i] = fv;
+    this.version++;
+  }
+
+  /**
+   * Set EVERY part's texture-scroll velocity (a TextureVelocity hook: `CPartArray::SetTextureVelocityInternal @ 00518cb0` SETS it on each part): the slots written so far and any part
+   * built later. `version` moves only when something changed.
+   */
+  setUvVelocityAll(u: number, v: number): void {
+    const fu = Math.fround(u), fv = Math.fround(v);
+    let changed = fu !== this.uvAllU || fv !== this.uvAllV;
+    for (let i = 0; i < this.uvVelU.length && !changed; i++) if (this.uvVelU[i] !== fu || this.uvVelV[i] !== fv) changed = true;
+    if (!changed) return;
+    this.uvAllU = fu; this.uvAllV = fv;
+    this.uvVelU.fill(fu); this.uvVelV.fill(fv);
     this.version++;
   }
 
@@ -267,7 +284,7 @@ export class ObjectRecord {
     this.resetParts(0, this.partCount);
     this.partCount = 0;
     this.wantPartFrames = 0; this.partFrameStamp = 0; this.partFrameSet.fill(0);
-    this.uvVelU.fill(0); this.uvVelV.fill(0);
+    this.uvVelU.fill(0); this.uvVelV.fill(0); this.uvAllU = 0; this.uvAllV = 0;
     this.version++;
   }
 }

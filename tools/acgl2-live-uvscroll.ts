@@ -6,7 +6,7 @@
  * The reported offset delta is velocity x (clock2 - clock1), mod 1 - what the shader adds to the UVs between the two shots. The two shots a gap apart are compared with a control (two
  * back-to-back shots, no gap) so a moving picture is told from a noisy one.
  *
- *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-live-uvscroll.ts --label uvscroll [--runs-dir runs-acgl2] [--teleport "@teleloc ..."]
+ *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-live-uvscroll.ts --label uvscroll [--runs-dir runs-acgl2] [--teleport "@teleloc ..."] [--pitch -45] [--camera-distance 8]
  *
  * Output: `<runs-dir>/<label>/uvscroll.json` and `shot-1.png`, `shot-2.png`. Exit 0 when scrolled rows exist and the floor region of the two shots a gap apart differs 3x more than two back-to-back shots, 4 when not,
  * 3 when the page did not load or has no acgl2 contract. Never reads `location.search`.
@@ -55,7 +55,9 @@ async function main(argv: string[]): Promise<number> {
   const label = flag('label', 'acgl2-live-uvscroll'), runsDir = flag('runs-dir', DEFAULT_RUNS_DIR), settleMs = Number(flag('settle-ms', '12000')), gapMs = Number(flag('gap-ms', '1000'));
   const teleport = flag('teleport', '@teleloc 0x006E010A [80 -150 -64.5] 1 0 0 0');
   const deps = defaultDeps(log, { argv });
-  const scenario = { ...deps.loadScenario(flag('scenario', 'dungeon-1')), teleport };
+  const base = deps.loadScenario(flag('scenario', 'dungeon-1'));
+  // `--pitch` (degrees, - = looking down) and `--camera-distance` (metres) put the camera above the spot so the floor fills the frame (default: 45 degrees down, 8 m).
+  const scenario = { ...base, teleport, pitch: Number(flag('pitch', '-45')), cameraDistance: Number(flag('camera-distance', '8')) };
   const dir = join(resolve(runsDir), label);
   mkdirSync(dir, { recursive: true });
   return deps.runLive(async () => {
@@ -84,7 +86,7 @@ async function main(argv: string[]): Promise<number> {
       if (!r1 || !r2) { log('[live-uvscroll] the acgl2 part books are unreadable'); return 3; }
       const dt = r1.timeSec !== null && r2.timeSec !== null ? r2.timeSec - r1.timeSec : null;
       const deltas = r1.velocities.map((v) => { const [u, w] = v.vel.split(',').map(Number) as [number, number]; return dt === null ? null : { vel: v.vel, rows: v.rows, du: (((u * dt) % 1) + 1) % 1, dv: (((w * dt) % 1) + 1) % 1 }; });
-      const floor: [number, number, number, number] = [0, 0.6, 0.4, 1]; // the lower left: lava floor, no character, little smoke
+      const floor: [number, number, number, number] = [0, 0.45, 1, 1]; // the lower part of the frame: the floor seen from above
       const diff = ok0 && ok1 && ok2 ? { controlAll: pngDiff(join(dir, 'shot-0.png'), join(dir, 'shot-1.png')), gapAll: pngDiff(join(dir, 'shot-1.png'), join(dir, 'shot-2.png')), controlFloor: pngDiff(join(dir, 'shot-0.png'), join(dir, 'shot-1.png'), floor), gapFloor: pngDiff(join(dir, 'shot-1.png'), join(dir, 'shot-2.png'), floor) } : null;
       const out = { teleport, rows: r1.rows, dynCap: r1.dynCap, rowIndices: r1.idx, velocities: r1.velocities, clock: { t1: r1.timeSec, t2: r2.timeSec, dt, wallMs: r2.now - r1.now }, offsetDelta: deltas, pngDiff: diff, png: ok0 && ok1 && ok2 };
       const ok = r1.rows > 0 && dt !== null && dt > 0 && diff !== null && diff.gapFloor > 3 * Math.max(diff.controlFloor, 0.05);

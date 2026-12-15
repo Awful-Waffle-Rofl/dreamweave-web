@@ -205,7 +205,7 @@ describe('a static\'s DefaultScript velocity reaches its part rows (what the sha
 
 // ------------------------------------------------------------------------------------------------------------------------------ consumer 2: server objects (record -> feed -> layer -> row)
 
-const KNOBS = (): Acgl2ObjectKnobs => ({ off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, dynFeed: 0, listFix: true, feedFx: true });
+export const KNOBS = (): Acgl2ObjectKnobs => ({ off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, dynFeed: 0, listFix: true, feedFx: true });
 const TWO_PART_SETUP = 0x02000901;
 const IDENT = { x: 0, y: 0, z: 0, w: 1 };
 
@@ -218,7 +218,7 @@ function twoPartSetup(): SetupPartsSource {
   } as unknown as SetupPartsSource;
 }
 
-function serverWorld() {
+export function serverWorld() {
   const r = rig();
   r.w.addBlock(blockId(0, 0));
   const mesh = addMesh(r, [PIPE_MESH_OPAQUE], { radius: 0.1 });
@@ -238,7 +238,7 @@ function serverWorld() {
   return { r, so };
 }
 
-function creature(guid: number): { obj: FeedObject; rc: ObjectRecord } {
+export function creature(guid: number): { obj: FeedObject; rc: ObjectRecord } {
   const rc = new ObjectRecord();
   rc.pos[0] = 100; rc.pos[1] = 1; rc.pos[2] = 100;
   rc.drawn = true; rc.geometry = true;
@@ -299,6 +299,21 @@ describe('a server object\'s hook velocity reaches its dynamic rows through the 
     expect([t.velOf(first), t.velOf(first + 1)]).toEqual([[f32(0.05), f32(0.05)], [f32(0.05), f32(0.05)]]);
     t.rc.clearParts(); t.rc.ensurePart(0); t.rc.ensurePart(1); t.run();
     expect([t.velOf(first), t.velOf(first + 1)]).toEqual([[f32(0.05), f32(0.05)], [f32(0.05), f32(0.05)]]);
+  });
+
+  it('a whole-object hook (setUvVelocityAll) scrolls both rows through the feed, a part built after it included, and a steady velocity costs no target call after the first frame', () => {
+    const t = fed();
+    t.run();
+    const { first } = t.rows();
+    t.rc.setUvVelocityAll(0.05, -0.05);
+    t.run();
+    expect([t.velOf(first), t.velOf(first + 1)]).toEqual([[f32(0.05), f32(-0.05)], [f32(0.05), f32(-0.05)]]);
+    const row0 = t.r.a.parts!.uv.shadow.slice(first * 4, first * 4 + 8);
+    for (let k = 0; k < 20; k++) t.run(); // the record does not change: the feed's version cache skips it, and the texels stay as they were
+    expect(Array.from(t.r.a.parts!.uv.shadow.slice(first * 4, first * 4 + 8))).toEqual(Array.from(row0));
+    t.rc.setUvVelocityAll(0, 0);
+    t.run();
+    expect([t.velOf(first), t.velOf(first + 1)]).toEqual([[0, 0], [0, 0]]);
   });
 
   it('the rest of the part state still works beside it: a translucency written to the record lands with the scroll in place', () => {

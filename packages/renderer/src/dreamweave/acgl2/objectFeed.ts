@@ -347,7 +347,7 @@ function partStateOfRecord(rc: ObjectRecord, out: Float64Array): boolean {
   for (let i = 0; i < count; i++) {
     if (rc.partLive[i] === 0) continue;
     if (rc.luminous[i] === rc.luminous[i] || rc.diffuse[i] === rc.diffuse[i]) return true; // a script wrote a value (NaN = none)
-    if (i < rc.uvVelU.length && (rc.uvVelU[i] !== 0 || rc.uvVelV[i] !== 0)) return true; // a TextureVelocity hook scrolls this part: a per-part write
+    if (i < rc.uvVelU.length ? (rc.uvVelU[i] !== 0 || rc.uvVelV[i] !== 0) : (rc.uvAllU !== 0 || rc.uvAllV !== 0)) return true; // a TextureVelocity hook scrolls this part: a per-part write
     const hidden = rc.partHidden[i] !== 0;
     const pt = hidden ? 1000000 : rc.translucencyQ[i];
     if (n === 0) t0 = pt; else if (pt !== t0) return true;
@@ -721,7 +721,7 @@ export class Acgl2ObjectFeed {
       if (sd === sd) dif = sd;
       if (lum !== pm.l[idx]) { pm.l[idx] = lum; t.setLuminosity(h, idx, lum); }
       if (dif !== pm.d[idx]) { pm.d[idx] = dif; t.setDiffuse(h, idx, dif); }
-      const su = idx < rc.uvVelU.length ? rc.uvVelU[idx] : 0, sv = idx < rc.uvVelV.length ? rc.uvVelV[idx] : 0;
+      const su = idx < rc.uvVelU.length ? rc.uvVelU[idx] : rc.uvAllU, sv = idx < rc.uvVelV.length ? rc.uvVelV[idx] : rc.uvAllV;
       if ((su !== pm.u[idx] || sv !== pm.v[idx]) && t.setUvVelocity) { pm.u[idx] = su; pm.v[idx] = sv; t.setUvVelocity(h, idx, su, sv); }
     }
   }
