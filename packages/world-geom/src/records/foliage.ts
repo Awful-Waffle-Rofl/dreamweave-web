@@ -1,7 +1,7 @@
 /**
  * The foliage record: whether acgl2's foliage wind sway (docs/acgl2-dropped-enhanced.md, V5) is on this frame, as three-free data. The host's foliage hook
  * (dreamweave/acgl2/foliageHost.ts) WRITES it once per frame from the `foliage` effect (the Low, Medium and High tiers); acgl2's frame input
- * (dreamweave/acgl2/frameInput.ts) READS it into `FrameInput.sway`, which `FrameUbos` packs into the Frame block (`look.z`).
+ * (dreamweave/acgl2/frameInput.ts) READS it into `FrameInput.sway`, which `FrameUbos` packs into the Frame block (`look.w`).
  *
  * Imports nothing: tools/check-acgl2-boundary.ts and tests/verify-world-geom-records-three-free.ts keep three out of this directory. No allocation after construction.
  */

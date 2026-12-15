@@ -228,7 +228,7 @@ vec2 partUvScroll() {
 
 /**
  * Foliage wind sway (V5, docs/acgl2-dropped-enhanced.md): `partSway()` is the camera-relative offset to add to a vertex's position, (0, 0, 0) unless the host's `foliage` switch is on
- * (Frame.look.z) AND the part carries a sway record (texel-3 x bit 21: `PART_SWAY_FLAG`, set at load for the parts of a scenery object that has an alpha-tested leaf surface, see
+ * (Frame.look.w) AND the part carries a sway record (texel-3 x bit 21: `PART_SWAY_FLAG`, set at load for the parts of a scenery object that has an alpha-tested leaf surface, see
  * ModelLib.isFoliage). The record is two floats in the part's UV texel (`PartMatrices.uv`): z = riseQ + 4096 * heightQ (the part origin's height above the object's base in 1/32 m offset by 64 m,
  * the object's height in 1/16 m), w = a phase in [0, 1). Needs partFetch's `g_part`, `g_partMeta` and `g_partY` (read after `partToCameraRel`).
  *
@@ -256,7 +256,7 @@ export const GLSL_SWAY_CORE = `vec3 swayCore(float h, float height, float phase,
 `;
 export function partSwayFetch(p: ShaderParams, declareSampler: boolean): string {
   return `${declareSampler ? 'uniform sampler2D u_partUv;\n' : ''}${GLSL_SWAY_CORE}vec3 partSway() {
-  if (u_look.z < 0.5) return vec3(0.0);
+  if (u_look.w < 0.5) return vec3(0.0);
   if (((int(g_partMeta.x + 0.5) >> 21) & 1) == 0) return vec3(0.0);
   vec4 s = texelFetch(u_partUv, ivec2(g_part % ${p.partsPerRow * 4}, g_part / ${p.partsPerRow * 4}), 0);
   int zi = int(s.z + 0.5);

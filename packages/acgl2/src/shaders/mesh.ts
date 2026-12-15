@@ -33,7 +33,7 @@ out vec2 v_duv;
 void main() {
   vec3 n;
   vec3 rel = partToCameraRel(a_pos, a_normal, n);
-  rel += partSway(); // V5: foliage wind sway (0 unless Frame.look.z is on and the part carries a sway record); the shadow caster applies the same offset
+  rel += partSway(); // V5: foliage wind sway (0 unless Frame.look.w is on and the part carries a sway record); the shadow caster applies the same offset
   gl_Position = u_viewProj * vec4(rel, 1.0);
   v_fog = vertexFog(length(rel), gl_Position.w);
   v_sh = shadowCoord(rel, n);

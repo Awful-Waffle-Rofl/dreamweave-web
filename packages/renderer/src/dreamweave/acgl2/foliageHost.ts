@@ -1,6 +1,6 @@
 /**
  * The host half of acgl2's foliage wind sway (docs/acgl2-dropped-enhanced.md, V5): WHEN it runs. acgl2 owns the sway (the `partSway` vertex function, the per-part sway record the loader
- * writes for vegetation, Frame.look.z); this file follows the `foliage` effect (the Low, Medium and High tiers; the Graphics panel is unchanged, Classic is `NO_EFFECTS` and never has it)
+ * writes for vegetation, Frame.look.w); this file follows the `foliage` effect (the Low, Medium and High tiers; the Graphics panel is unchanged, Classic is `NO_EFFECTS` and never has it)
  * and writes it, once per frame before the frame input is built, into the foliage record (packages/world-geom/src/records/foliage.ts), which the frame input reads into `FrameInput.sway`.
  *
  * There is no pre-acgl2 counterpart: the `foliage` key shipped the alpha-to-coverage leaf edge (E9), not motion. This is a new look hung on the same key (owner, 2026-12-15).

@@ -5,7 +5,7 @@
  *   2. the per-part record (`PartMatrices.setSway` / `swayOf`): flag and packed values survive a re-pose, a fade write and a release, and never disturb the UV velocity next to them;
  *   3. the LOADER consumer: `World.addObject` writes the record for a landscape object the store calls foliage, from the real entry matrix (rise and height measured in the world), and for nothing else;
  *   4. the SHADER consumers: the mesh program, its gl_DrawID variant and the shadow caster program each call `partSway` once on the camera-relative position (so a shadow cannot detach), nothing else does;
- *   5. the FRAME: `FrameInput.sway` reaches Frame.look.z through the real `Acgl2.beginFrame`, the host's record reaches `FrameInput.sway`, off is the block that was always written, and
+ *   5. the FRAME: `FrameInput.sway` reaches Frame.look.w through the real `Acgl2.beginFrame`, the host's record reaches `FrameInput.sway`, off is the block that was always written, and
  *      a frame with the switch off draws exactly what a world with no sway records draws (the fake GL's call log);
  *   6. the host: the `foliage` effect decides, the install registers the hook.
  * The allocation claim lives in its own file (tests/verify-acgl2-foliage-sway-alloc.ts).
@@ -299,9 +299,9 @@ describe('the shader consumers: who displaces by partSway', () => {
     expect(partSwayFetch(P, false)).not.toContain('uniform sampler2D');
   });
 
-  it('partSway is gated twice and reads the record where the loader wrote it: Frame.look.z, the texel-3 sway bit (21), the UV texel\'s zw', () => {
+  it('partSway is gated twice and reads the record where the loader wrote it: Frame.look.w, the texel-3 sway bit (21), the UV texel\'s zw', () => {
     const t = norm(partSwayFetch(P, false));
-    expect(t).toContain('if (u_look.z < 0.5) return vec3(0.0);');
+    expect(t).toContain('if (u_look.w < 0.5) return vec3(0.0);');
     expect(t).toContain('if (((int(g_partMeta.x + 0.5) >> 21) & 1) == 0) return vec3(0.0);');
     expect(t).toContain('texelFetch(u_partUv, ivec2(g_part % 1024, g_part / 1024), 0)');
     expect(t).toContain('return swayCore(g_partY + rise, height, s.w, u_fogParams.w);'); // the clock is Frame.fogParams.w = FrameInput.timeSec
@@ -320,20 +320,25 @@ describe('the Frame block carries the switch', () => {
     view: new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), proj: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
     sunDir: [0, 1, 0], sunColor: [1, 1, 1], ambient: [0.1, 0.2, 0.3], objectAmbientScale: 1, fog: null, outputSrgb: true, time: 12.5,
   };
-  it('look.z is float 42; on writes 1; omitted and false write the same block as before the feature existed (0); nothing else moves', () => {
-    expect(FRAME_OFFSET.sway).toBe(42);
+  it('look.w is float 43; on writes 1; omitted and false write the same block as before the feature existed (0); nothing else moves', () => {
+    expect(FRAME_OFFSET.sway).toBe(43);
     expect(FRAME_FLOATS).toBe(44);
     const a = new Float32Array(FRAME_FLOATS), b = new Float32Array(FRAME_FLOATS), c = new Float32Array(FRAME_FLOATS);
     packFrame(a, base); packFrame(b, { ...base, sway: false }); packFrame(c, { ...base, sway: true });
     expect([...a]).toEqual([...b]);
-    expect(a[42]).toBe(0);
-    expect(c[42]).toBe(1);
+    expect(a[43]).toBe(0);
+    expect(c[43]).toBe(1);
+    // slot map of the Frame look vec4 (floats 40..43): x hemi (E4), y E5 HDR ceiling, z E14 haze, w V5 sway. Sway writes ONLY float 43: 40..42 are the other features' slots.
+    for (const i of [40, 41, 42]) expect(c[i], `float ${i}`).toBe(a[i]);
+    expect(FRAME_OFFSET.sway).toBeGreaterThan(40 + 2);
+    expect(FRAME_OFFSET.sway).toBe(FRAME_FLOATS - 1);
+    expect(FRAME_OFFSET.hemi).toBe(40); // untouched by sway
     expect([...c].filter((v, i) => v !== a[i]).length).toBe(1);
     expect(c[FRAME_OFFSET.time]).toBe(12.5); // the clock the shader reads rides the same block
   });
 
   const floats = (r: Rig): Float32Array => { const b = r.fake.bufferBytes(r.a.ubos!.frameBuffer)!; return new Float32Array(b.buffer, b.byteOffset, FRAME_BYTES / 4); };
-  it('Acgl2.beginFrame: FrameInput.sway reaches the uploaded block (look.z), and FrameInput.timeSec the clock; omitted is off', () => {
+  it('Acgl2.beginFrame: FrameInput.sway reaches the uploaded block (look.w), and FrameInput.timeSec the clock; omitted is off', () => {
     const r = rig();
     r.a.beginFrame({ ...frame([0, 0, 0]), sway: true, timeSec: 3.25 });
     expect(floats(r)[FRAME_OFFSET.sway]).toBe(1);
@@ -342,7 +347,7 @@ describe('the Frame block carries the switch', () => {
     expect(floats(r)[FRAME_OFFSET.sway]).toBe(0);
   });
 
-  it('the REAL path: the host\'s record -> FrameInputBuilder -> Acgl2.beginFrame -> Frame.look.z (remove any link and this fails)', () => {
+  it('the REAL path: the host\'s record -> FrameInputBuilder -> Acgl2.beginFrame -> Frame.look.w (remove any link and this fails)', () => {
     const record = createFoliageRecord();
     const b = new FrameInputBuilder({ camera: cameraRecordOf(), foliage: record, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1, timeSec: () => 42.5 });
     const r = rig();

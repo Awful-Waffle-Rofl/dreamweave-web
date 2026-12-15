@@ -182,7 +182,7 @@ export interface FrameInput {
   hemi?: boolean;
   /**
    * Foliage wind sway (docs/acgl2-dropped-enhanced.md, V5): the vertices of scenery vegetation (an object with an alpha-tested leaf surface, flagged at load) move with the wind, by an amount that grows
-   * with the height above the object's base and is exactly 0 in its lowest tenth (`partSway`, shaders/common.ts; the shadow caster applies the same offset). The clock is `timeSec`. true: on (Frame.look.z = 1).
+   * with the height above the object's base and is exactly 0 in its lowest tenth (`partSway`, shaders/common.ts; the shadow caster applies the same offset). The clock is `timeSec`. true: on (Frame.look.w = 1).
    * false or omitted: off, and every program draws exactly what it did before. The host sets it from the `foliage` effect.
    */
   sway?: boolean;
