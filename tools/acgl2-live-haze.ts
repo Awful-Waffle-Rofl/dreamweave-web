@@ -65,6 +65,31 @@ export function diffShare(a: Buffer, b: Buffer, tol = PIXEL_TOL): { pct: number 
   return { pct: +(100 * n / (pa.width * pa.height)).toFixed(3), maxD };
 }
 
+/** Fractions of the frame height, far-hill view: the far mountains sit at about 0.36 to 0.46 of the height, the open sky above them at 0.20 to 0.30. */
+export const FAR_BAND = [0.38, 0.44] as const, SKY_BAND = [0.2, 0.3] as const;
+/** OFF-vs-OFF noise: under this percent, and ON-vs-OFF must clear NOISE_MULT times it (and the floor). */
+export const NOISE_MAX_PCT = 1, NOISE_MULT = 5;
+/** The mean RGB of the rows between two fractions of the height, all columns. */
+export function bandMean(buf: Buffer, y0: number, y1: number): [number, number, number] {
+  const p = PNG.sync.read(buf);
+  const r0 = Math.floor(y0 * p.height), r1 = Math.max(r0 + 1, Math.floor(y1 * p.height));
+  const sum = [0, 0, 0];
+  let n = 0;
+  for (let y = r0; y < r1; y++) for (let x = 0; x < p.width; x++) { const i = (y * p.width + x) * 4; sum[0]! += p.data[i]!; sum[1]! += p.data[i + 1]!; sum[2]! += p.data[i + 2]!; n++; }
+  return [sum[0]! / n, sum[1]! / n, sum[2]! / n];
+}
+const dist3 = (a: readonly number[], b: readonly number[]): number => Math.hypot(a[0]! - b[0]!, a[1]! - b[1]!, a[2]! - b[2]!);
+/**
+ * Direction: the far-terrain band of the ON frame must be CLOSER (RGB distance) to the sky band above it than the OFF frame's is, by at least 10 percent of the OFF distance. A tint that
+ * mixed toward black (an empty cube unit) moves the far band AWAY from the sky and fails; "something changed" does not.
+ */
+export function directionCheck(on: Buffer, off: Buffer): { sky: number[]; farOn: number[]; farOff: number[]; distOn: number; distOff: number; ok: boolean } {
+  const sky = bandMean(off, SKY_BAND[0], SKY_BAND[1]), farOn = bandMean(on, FAR_BAND[0], FAR_BAND[1]), farOff = bandMean(off, FAR_BAND[0], FAR_BAND[1]);
+  const distOn = dist3(farOn, sky), distOff = dist3(farOff, sky);
+  const r = (v: number[]): number[] => v.map((x) => +x.toFixed(1));
+  return { sky: r(sky), farOn: r(farOn), farOff: r(farOff), distOn: +distOn.toFixed(1), distOff: +distOff.toFixed(1), ok: distOn <= distOff * 0.9 };
+}
+
 interface Shot { tag: string; tod: number; arm: 'on' | 'off'; state: Record<string, unknown>; retakes: number; swirlSuspect: boolean; ok: boolean }
 
 /** One arm's verdict: ON needs a ready probe and a strength above 0; OFF needs no probe and exactly 0. */
@@ -102,7 +127,7 @@ export async function main(argv: string[]): Promise<number> {
       if (!has) { log('[haze-live] the page has no acgl2 contract or no gfx controller (a player build, or acgl2 did not install)'); return 3; }
       if (view) await page.waitForTimeout(12000); // the far landblocks stream in after the teleport
       const shots: Shot[] = [];
-      const pairs: Array<{ tod: number; pct: number | null; maxD: number; floor: number | null; ok: boolean }> = [];
+      const pairs: Array<Record<string, unknown>> = [];
       const png: Record<string, Buffer> = {};
       let exit = 0;
       for (const tod of tods) {
@@ -126,14 +151,24 @@ export async function main(argv: string[]): Promise<number> {
           if (!ok) exit = 4;
           shots.push({ tag, tod, arm, state, retakes, swirlSuspect: suspect, ok });
           log(`[haze-live] ${tag}: ${JSON.stringify(state)} retakes=${retakes}${suspect ? ' SWIRL-SUSPECT' : ''} ok=${ok}`);
+          if (arm === 'off') { // the noise control: a second OFF shot of the same scene, a few seconds later, with no retake
+            await page.waitForTimeout(3000);
+            const b2 = view ? Buffer.from(String(await page.evaluate(AIMED_SHOT_JS(FAR_HILL.look))).slice(22), 'base64') : await raw.screenshot({ type: 'png' });
+            writeFileSync(join(dir, `${tag}2.png`), b2); png[`${tag}2`] = b2;
+          }
         }
         const t = String(tod).replace('.', '_');
         const d = diffShare(png[`${scenarioName}-tod${t}-on`]!, png[`${scenarioName}-tod${t}-off`]!);
         const floor = floorFor(tod);
-        const pok = d.pct !== null && (floor === null || d.pct >= floor);
+        const ctl = diffShare(png[`${scenarioName}-tod${t}-off`]!, png[`${scenarioName}-tod${t}-off2`]!);
+        const need = floor === null ? null : Math.max(floor, NOISE_MULT * (ctl.pct ?? 0));
+        const noiseOk = floor === null || (ctl.pct !== null && ctl.pct < NOISE_MAX_PCT);
+        const dir = view ? directionCheck(png[`${scenarioName}-tod${t}-on`]!, png[`${scenarioName}-tod${t}-off`]!) : null;
+        const dirOk = dir === null || floor === null || dir.ok;
+        const pok = d.pct !== null && (need === null || d.pct >= need) && noiseOk && dirOk;
         if (!pok) exit = 4;
-        pairs.push({ tod, pct: d.pct, maxD: d.maxD, floor, ok: pok });
-        log(`[haze-live] tod ${tod}: on vs off ${d.pct}% of pixels over ${PIXEL_TOL}/255, max delta ${d.maxD}, floor ${floor === null ? 'none (report only)' : `${floor}%`} ok=${pok}`);
+        pairs.push({ tod, pct: d.pct, maxD: d.maxD, floor, offVsOffPct: ctl.pct, need, direction: dir, ok: pok });
+        log(`[haze-live] tod ${tod}: on vs off ${d.pct}% of pixels over ${PIXEL_TOL}/255, max delta ${d.maxD}, floor ${floor === null ? 'none (report only)' : `${floor}%`}, needs ${need === null ? 'none' : need}; OFF-vs-OFF control ${ctl.pct}% (limit ${NOISE_MAX_PCT}); direction ${dir ? JSON.stringify(dir) : 'n/a (scenario view)'} ok=${pok}`);
       }
       writeFileSync(join(dir, 'haze-live.json'), JSON.stringify({ scenario: scenarioName, view: view ? 'far-hill' : 'scenario', shots, pairs }, null, 1) + '\n');
       console.log(`HAZE_LIVE shots=${shots.length} ok=${shots.filter((s) => s.ok).length} dir=${dir}`);

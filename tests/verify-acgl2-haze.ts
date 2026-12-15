@@ -23,6 +23,8 @@ import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts'
 import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/frameInput.ts';
 import { HazeColourHost, installHazeColour } from '../packages/renderer/src/dreamweave/acgl2/hazeColourHost.ts';
 import { cameraRecordOf } from './_harness/cameraRecordOf.ts';
+import { PNG } from 'pngjs';
+import { diffShare, directionCheck } from '../tools/acgl2-live-haze.ts';
 import { glslFunction } from './_harness/glslEval.ts';
 import { frame, rig } from './_harness/acgl2WorldRig.ts';
 
@@ -86,6 +88,8 @@ describe('consumers: which programs mix the haze colour', () => {
   const hazeFragment = (src: { fragment: string }): void => {
     const f = norm(src.fragment);
     expect(f).toContain('uniform samplerCube u_hazeCube;');
+    expect(f).toContain('precision highp samplerCube;');
+    expect(f.indexOf('precision highp samplerCube;'), 'a precision statement precedes the declaration it governs').toBeLessThan(f.indexOf('uniform samplerCube u_hazeCube;'));
     expect(f).toContain('vec3 acFogColor() {');
     expect(f).toContain('textureLod( u_hazeCube');
     expect(f).toContain('g_hazeRel = v_rel;');
@@ -124,6 +128,29 @@ describe('consumers: which programs mix the haze colour', () => {
     const f = norm(byName(programs, 'mesh').fragment);
     expect(f).toContain('vec3 fogc = acFogColor(); dst = mix( dst, fogc, f ); src = mix( src, fogc, f );');
     expect((f.match(/acFogColor\(\)/g) ?? []).length, 'defined once, called once in retailColor and once in retailColorDetail').toBe(3);
+  });
+});
+
+describe('FRAME_OFFSET: no two members share a float', () => {
+  // Widths in floats (std140: a vec3 member leaves its 4th float to the next member, which is how landTexScale, mipBias and the detail pair sit). A member added without a width here fails
+  // the first test, so a new slot cannot be claimed without being placed on this map (PR 730 hdrCeiling and 733 sway both wanted a slot another PR had taken).
+  const WIDTH: Record<string, number> = {
+    viewProj: 16, sunDir: 3, landTexScale: 1, sunColor: 3, mipBias: 1, ambient: 3, objectAmbientScale: 1, fogColor: 3, fogEnabled: 1, fogNear: 1, fogFar: 1, outputSrgb: 1, time: 1,
+    detailBuilding: 1, detailEnvironment: 1, hemi: 1, haze: 1,
+  };
+  it('every member has a declared width, and no float is claimed twice or past the block', () => {
+    const owner = new Map<number, string>();
+    for (const [name, at] of Object.entries(FRAME_OFFSET)) {
+      expect(WIDTH[name], `FRAME_OFFSET.${name} needs a width in this test`).toBeGreaterThan(0);
+      for (let i = 0; i < WIDTH[name]!; i++) {
+        expect(owner.get(at + i), `float ${at + i} is claimed by ${owner.get(at + i)} and ${name}`).toBeUndefined();
+        expect(at + i).toBeLessThan(FRAME_FLOATS);
+        owner.set(at + i, name);
+      }
+    }
+  });
+  it('the start offsets are all different', () => {
+    expect(new Set(Object.values(FRAME_OFFSET)).size).toBe(Object.keys(FRAME_OFFSET).length);
   });
 });
 
@@ -338,11 +365,37 @@ describe('the probe cube and the state cache: unbind before dispose, name reuse,
     expect(unit9(s.r, s.r.fake.since(from)).some((b) => b.tex === s.probeOf()!.texture), 'the new cube is bound for the world draw').toBe(true);
   });
 
-  it('the land, mesh and cell programs are given unit 9 for u_hazeCube', () => {
+  it('each WORLD program (land, mesh, cell and the multidraw variants that exist) is given unit 9 for u_hazeCube, by its own program handle', () => {
     const s = setup();
     const sets = s.r.fake.log.filter((c) => c.name === 'uniform1i' && (c.args[0] as { name?: string } | null)?.name === 'u_hazeCube');
-    expect(sets.length).toBeGreaterThanOrEqual(3);
+    const handleOf = (n: string): unknown => { try { return (s.r.a.programs as unknown as { get(n: string): { handle: unknown } }).get(n).handle; } catch { return undefined; } };
+    for (const n of ['land', 'mesh', 'cell', 'meshMulti', 'cellMulti']) {
+      const h = handleOf(n);
+      if (h === undefined) { expect(['meshMulti', 'cellMulti'], `${n} must exist`).toContain(n); continue; }
+      const mine = sets.filter((c) => (c.args[0] as { program?: unknown }).program === h);
+      expect(mine.length, `${n} sets u_hazeCube`).toBeGreaterThan(0);
+      for (const c of mine) expect(c.args[1], n).toBe(TEX_UNIT_HAZE);
+    }
     for (const c of sets) expect(c.args[1]).toBe(TEX_UNIT_HAZE);
+  });
+});
+
+describe('tools/acgl2-live-haze: the direction check', () => {
+  const png = (w: number, h: number, far: number[], sky: number[]): Buffer => {
+    const p = new PNG({ width: w, height: h });
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const c = y / h >= 0.36 && y / h < 0.46 ? far : sky;
+      p.data.set([c[0]!, c[1]!, c[2]!, 255], (y * w + x) * 4);
+    }
+    return PNG.sync.write(p);
+  };
+  const off = png(20, 100, [200, 190, 230], [100, 130, 220]);
+  it('ON moves the far band toward the sky colour: passes', () => { expect(directionCheck(png(20, 100, [140, 160, 225], [100, 130, 220]), off).ok).toBe(true); });
+  it('ON mixing toward black (an empty cube unit) changed the picture but moved AWAY from the sky: fails', () => { expect(directionCheck(png(20, 100, [80, 76, 92], [100, 130, 220]), off).ok).toBe(false); });
+  it('ON identical to OFF: fails (no movement)', () => { expect(directionCheck(off, off).ok).toBe(false); });
+  it('diffShare of two equal frames is 0 and of a changed frame is above 0', () => {
+    expect(diffShare(off, off).pct).toBe(0);
+    expect(diffShare(png(20, 100, [140, 160, 225], [100, 130, 220]), off).pct).toBeGreaterThan(0);
   });
 });
 
