@@ -260,8 +260,8 @@ describe('the real frame path', () => {
     const up = calls.filter((c) => c.name === 'bufferSubData' && (c.args[2] as Float32Array).length === CONTACT_SHADOW_MAX * CONTACT_SHADOW_FLOATS);
     expect(up).toHaveLength(1);
     const data = Array.from(up[0].args[2] as Float32Array);
-    expect(data.slice(0, 3)).toEqual([3, 0.04, 4]);
-    expect(data.slice(10, 13)).toEqual([-6, 0.04, 2]);
+    data.slice(0, 3).forEach((v, i) => expect(v).toBeCloseTo([3, 0.04, 4][i], 6)); // staged as f32
+    data.slice(10, 13).forEach((v, i) => expect(v).toBeCloseTo([-6, 0.04, 2][i], 6));
   });
   it('off = today: a frame with no list, a null list and an empty list leave the same GL call log, and none of them draws instanced', () => {
     const none = run({}).calls.map((c) => c.name);
