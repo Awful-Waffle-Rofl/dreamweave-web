@@ -72,7 +72,7 @@ one of those runs the narrowest tool once:
 
 | change | run |
 |---|---|
-| new or changed shader, new GPU pass, gfx effect (needs `--attach <endpoint>` or `AC_ATTACH`) | `tools/gfx-ab.ts --skip-ab --scenes holtburg-noon --presets <touched> --frames 120 --rounds 1` |
+| new or changed shader, new GPU pass, gfx effect (a sim job through `tools/acgl2-live-twin.sh`) | `tools/gfx-ab.ts --effects <touched key> --scenes <scene> --expect-diff/--expect-none <control>` (per-effect on/off cost, see "Per-effect frame cost on acgl2") |
 | per-frame game-code JS | `tools/perf-profile.ts --secs 6 --throttle 4 --yaw 210` |
 | hitches, streaming, loading | `tools/hitch-probe.ts` at the one POI the change touches |
 | memory, caches, disposal | `tools/perf-soak.ts --stops 3` |
@@ -674,47 +674,48 @@ warns, and compares only with runs in the same state (absent = off).
 
 **Elided placeholder parts, 2026-12-05 (`?elideparts=`, default on in DreamWeave, `models/ElidedParts.ts`).** A server object's never-drawn placeholder parts (a human's 17 parts of GfxObj 0x010001EC, a 5 cm fully translucent triangle whose degrade chain is level 0 zero-range, level 1 INVALID) are recorded dormant instead of built: no node in the matrix walk, no `DegradeLod` registration. Since C1b-3c a dormant part is an index and its GfxObj only, never a node: a particle emitter riding one reads the part's frame from the object's record (the animation step writes every part's frame, dormant or not); the three-node path's `PhysicsScriptPlayer.emitterParentNode` falls back to the object for a dormant part (only a held copy or a loose record still takes that path). Holding-location and connection-point parts are never dormant. Pixels unchanged (`tests/verify-perf-elide-parts-dats.ts` compares draw lists across swaps, distances and degrade modes). Census (`tools/draw-census.ts`, town view): `matrixWalk` visits fall (for example high@ldd15/h6 4,096 -> 3,456, classic@ldd5/h0 2,823 -> 2,463) and draws are identical; **these are counts, not CPU**. Measured with `tools/bench-elide-parts.ts` (Node, same process, interleaved A/B and B/A pairs, 3,000 pairs per run, high tier, census town scene, 52 server objects, nodes 2,496 -> 1,754, registered parts 954 -> 528): median of the paired walk + `updateParts` difference over 3 runs in each build order, -237 to -421 us per frame (about -19% to -31% of a 0.97-1.6 ms base); matrix walk alone -181 to -358 us, `updateParts` alone -49 to -93 us. **Bounding boxes:** three's `Box3.setFromObject` and raycast count a part whatever it draws, so the elided mesh differs from the old build there. The examine figure's framing box counts the dormant parts (`figureBoundsAc`, world-geom, from the Setup's parts rather than a clone of the mesh; retail's `CPartArray::GetBoundingBox @ 00518ef0` boxes every part: setup 0x02000d7d would otherwise move 1.3 m; pinned by `tests/verify-examine-figure-bounds.ts`). The UtilityBelt nametag height (`nametagMeshHeight`, off in DreamWeave) and a harness hook now measure drawn parts only, and a cursor over a bare 5 cm placeholder triangle no longer picks the creature. A/A runs of the same tool (arm against itself) read -48 to +5 us for walk + `updateParts`, so the noise floor is about 50 us. Absolute microseconds move about 2x between runs on a shared machine; the paired differences hold. Not a browser measurement.
 
-## Enhanced Graphics A/B and frame cost (`tools/gfx-ab.ts`, 2026-12-01)
+## Per-effect frame cost on acgl2 (`tools/gfx-ab.ts`, F0)
 
-Measures the Enhanced Graphics presets (`classic` / `low` / `medium` / `high`, `packages/renderer/src/dreamweave/gfx/contract.ts`) in
-three scenes: Holtburg at noon, Holtburg at midnight and one dungeon. It needs a build whose `window.__ac.gfx` is the GfxController and an
-admin account (the scenes use `@teleloc`); without the controller it stops with a message saying so.
+`tools/gfx-ab.ts` measures what ONE Enhanced Graphics effect key costs on the acgl2 frame: the key on versus off, every other effect off, at the standard perf-lab scenes
+(`eastham-square`, `eastham-square-night`, `holtburg-town-view`, `inn-a9b4`, `dungeon-1`). The effect keys are the fields of `GfxEffects`
+(`packages/renderer/src/dreamweave/gfx/contract.ts`); `--effects` takes any of them. The logic is `tools/lib/gfx-ab-cost.ts`, pinned by `tests/verify-gfx-ab-cost.ts`.
 
 ```
+# one sim job per scene set; --machine midrange1 is allowed for this perf job, never pin --account
+sim submit --class batch --no-page --mem 5 --machine midrange1 --source worktree:<abs path> --repo dreamweave-web --pull runs-acgl2 -- \
+  bash tools/acgl2-live-twin.sh npx tsx tools/gfx-ab.ts --label f0 --effects lights,shadows \
+    --expect-diff lights@eastham-square-night,shadows@eastham-square --expect-none smoothing@eastham-square
 npx tsx tools/gfx-ab.ts --help
-# every run below needs --attach <endpoint> or AC_ATTACH (a real-GPU browser); without one gfx-ab refuses to start (--own-browser overrides)
-npx tsx tools/gfx-ab.ts --label p0-accept --skip-cost --expect-identical          # Phase 0 acceptance
-npx tsx tools/gfx-ab.ts --label p1-cost --skip-ab --frames 300 [--throttle 4] [--scale 0.5]
 ```
 
-Env as `tools/lib/game-session.ts`: `AC_URL` (full game URL, wins), else `AC_BASE` + `AC_BRIDGE` (+ `AC_ACCOUNT` / `AC_PASSWORD`);
-`CHAR=<name>` creates a character on an empty account; `--attach [endpoint]` / `AC_ATTACH` uses a running Chrome. The browser is the real GPU
-(`--no-gpu` for SwiftShader) and always launched with `--mute-audio`. The report goes to `verification/gfx-ab/<label>.json` and a markdown
-table to stdout. The report's `origin` is the page origin only; `AC_URL` carries a password and is never written.
+`tools/acgl2-live-twin.sh` serves the tree and sets `AC_BASE`; the staff account comes from the pool. The scene's own pins are applied by the perf-lab scenario (preset,
+tier rows, day group, frozen clock, sky emitters hidden); the tool then sets the preset (`--preset`, default `high`) with its overrides cleared and switches ONE key per arm
+through `gfx.setEffects` with the full vector (`persist: false`).
 
-- **Pixel A/B.** Per scene: render and read the framebuffer with Classic, switch (`setPreset(p, { persist: false })`), render and read
-  again, all inside one page task, so nothing else moves between the two reads (the method of `perf-render-ab.ts`). Reports the max channel
-  difference, the mean absolute difference (0-255 units, RGB) and the percentage of pixels whose largest channel differs by more than the
-  tolerance. A `classic (control)` row (Classic against Classic) is the noise floor: if it fails, no preset verdict means anything.
-- **`--expect-identical`.** Phase 0 builds no effect, so every non-classic preset must look like Classic. With the flag the tool exits 3
-  when any preset has more than `100 - --identical-pct` percent (default 0.1) of pixels differing by more than `--identical-max-diff`
-  (default 2/255), or when the control itself fails. Without the flag the verdict is printed but never changes the exit code.
-- **Frame cost.** Per scene and preset, `--frames` frames (default 300) spread over `--rounds` interleaved rounds (default 3, every preset
-  once per round), reported as median / p95: GPU ms (`EXT_disjoint_timer_query_webgl2`; `n/a` when the browser lacks it), CPU ms inside the
-  whole `SceneManager.render()`, so pipeline passes count (summed when a frame renders more than once), and the rAF interval (vsync-bound, so a floor, not a cost: read the
-  first two columns for a regression). GPU time is per frame, summed over the world renders of that frame.
-- **`--throttle <n>`** applies the CDP CPU throttle to the frame-cost phase only (see "The standing 4x CPU-throttled number"); it is reset
-  to 1 on exit and on error.
-- **`--scale <r>`** sets the world drawing buffer to `r` x devicePixelRatio (0.25-1) for the frame-cost phase, a crude weak-GPU proxy
-  (fill-bound cost only; it does nothing for CPU cost). Dynamic resolution is off under automation, so the tool pins with
-  `renderer.setPixelRatio` + `sceneManager.resize`; `acDebug` exposes no scale setter. With `?renderAdapt=1` dynamic resolution would
-  override the pin, so the tool refuses `--scale` there.
+- **Method.** Per scene and key, `--reps` paired chunks (default 24) of `--chunk` frames (default 100) after `--warm` unmeasured frames. The off and on arms alternate in
+  a balanced order (`armOrder`, a Williams design), so drift is spread over both arms. Each chunk runs the game loop's own frame back to back in one synchronous page task
+  (the `chunkTaskJs` of `tools/lib/acgl2-ab-lib.ts`). A switch is never trusted: after every one the tool reads `gfx.get()` back and throws unless the vector in force is
+  exactly the arm's and the preset is not `classic` (a frame-time shed would otherwise time the wrong arm).
+- **Columns.** Per frame: **CPU** (the loop returns), **total** (after `gl.finish` and a 1x1 `readPixels`) and **sync = total - CPU**, a GPU proxy only (there is no timer
+  query on this path; never read it as GPU milliseconds). Each is reported as median and p95 per arm, plus the paired per-rep change of the chunk medians with its 95%
+  half width (Student t). A column "moved" only if that interval excludes 0 AND |change| is at least `--tolerance-ms` (default 0.1).
+- **Pixels.** One frozen frame per arm; the count of pixels over `--pixel-threshold` (of 255) between them, judged against each arm's own repeat floor. A key that draws
+  something but costs nothing measurable still reads as a difference here.
+- **Reading.** `DIFFERENCE` when a column moved or the pixels differ, otherwise `no difference`.
+- **Positive and negative controls.** `--expect-diff key@scene` must read DIFFERENCE (a consumed key: `lights` at night, `shadows`); `--expect-none key@scene` must read no
+  difference (a key no host feature consumes yet, e.g. `smoothing` while per-pixel lighting is deferred). A control that reads the wrong way, or was not measured, prints
+  `CONTROL FAILED` and exits 3; a run that hit `--budget-min` before judging everything also exits 3. Without controls a "no difference" proves nothing about the harness,
+  so run them whenever a result is quoted.
+- **Output.** One PR-body-ready line per scene and key:
+  `<scene> <key> on vs off, N paired reps x M frames: CPU a -> b ms (+d +/- half; p95 x -> y); total ...; sync (GPU proxy) ...; K px over T/255 (S%); reads: DIFFERENCE|no difference`
+  and `<runs-dir>/<label>/gfx-ab-cost.json` (default `runs-acgl2/`). The page is left with the key off.
+- **Sealed interiors.** `shadows` and `lights` may legitimately read `no difference` at `inn-a9b4` and `dungeon-1` (no sun, no outdoor light to switch); that is a finding, not a
+  harness failure, which is why the controls sit at the outdoor scenes.
+- **`--mode ab`** keeps the older same-frame pixel A/B against Classic and its expectation tables (`tools/lib/gfx-ab-expect`: base, clouds, sky, skydetail, shadows, far).
+  The preset-wide frame-cost phase, `--throttle`, `--scale`, `--skip-ab`, `--skip-cost`, the water and mirror reports and the `portal` and `skybright` tables went with the
+  three.js era; never compare a number from the old tool with these.
 
-JSON shape (`schema: 1`; not the `perf-compare.ts` shape, which reads login-hitch / hitch-probe files): `{ tool, schema, label, utc,
-origin, renderer, viewport, devicePixelRatio, options, pinnedPixelRatio, scenes: [{ name, teleport, timeOfDay, control, ab: { <preset>:
-{ maxDiff, meanAbsDiff, pctOver, tol, pixels, pass, reason } }, cost: { <preset>: { frames, gpuTimer, frameMs, renderCpuMs, gpuMs } } }],
-verdict: { expectIdentical, pass, failures } }`, each of the three cost fields being `{ n, median, p95, mean }` or `null`. Pure logic is
-in `tools/lib/gfx-ab-lib.ts`, checked by `npx tsx tools/gfx-ab-lib.selftest.ts`. Like every perf number here, never compare across renderers.
+Like every perf number here, never compare across machines or renderers; quote the machine class with a result.
 
 ## Far building interiors (`?farinterior=`, retail gap 7, 2026-12-10)
 

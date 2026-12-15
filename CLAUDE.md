@@ -279,7 +279,7 @@ with its NULs stripped as well. Rules live in `tools/privacy-scan-lib.mjs`.
   inside one page task [obs live runs, PR #92].
 - `verification/` holds tracked files. Clean up only `verification/gfx-ab/<label>`, never the whole folder
   [obs `git ls-files verification`].
-- Live gfx-ab against a local stack, from a worktree with `node_modules` (WSL with the game server and the
+- Live gfx-ab pixel A/B (`--mode ab`; the default mode is the per-effect cost tool, see `docs/performance-budgets.md` "Per-effect frame cost on acgl2") against a local stack, from a worktree with `node_modules` (WSL with the game server and the
   ws-tcp-bridge running on Windows):
   1. Check the bridge: `timeout 5 bash -c 'echo > /dev/tcp/127.0.0.1/9090'` (TCP only; the game's UDP 9000 is the server's).
   2. Serve this worktree: `VITE_ACJS_EDITION=dreamweave ACJS_VITE_NO_RELOAD=1 node node_modules/.bin/vite --port 3215 --strictPort`
@@ -291,8 +291,8 @@ with its NULs stripped as well. Rules live in `tools/privacy-scan-lib.mjs`.
      `--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2`.
      An attached browser must carry `--mute-audio` itself (`tools/lib/game-session.ts:266`).
   4. `AC_BASE=http://localhost:3215/ AC_BRIDGE=ws://127.0.0.1:9090 AC_DW_FILES_DIR=<dat dir> npx tsx tools/gfx-ab.ts
-     --attach http://127.0.0.1:9345 --expect <table> --png --label <label>`, as a background command (a run takes about
-     10 minutes). A good run logs `in world; renderer ANGLE (...)` naming the real GPU (`tools/gfx-ab.ts:258`); exit 3 means an
+     --mode ab --attach http://127.0.0.1:9345 --expect <table> --png --label <label>`, as a background command (a run takes about
+     10 minutes). A good run logs `in world; renderer ANGLE (...)` naming the real GPU (`tools/gfx-ab.ts`, `in world; renderer`); exit 3 means an
      expect row failed. gfx-ab refuses to start (exit 2, before any browser or account) without `--attach` or `AC_ATTACH`,
      because a self-launched headless Chromium usually renders in software and, without `AC_BROWSER_PROFILE_DIR`, uses a temporary
      profile; `--own-browser` overrides that on purpose. `tools/perf-ablate.ts` reads the renderer itself (`tools/lib/perf-renderer.ts`: UNMASKED_RENDERER_WEBGL

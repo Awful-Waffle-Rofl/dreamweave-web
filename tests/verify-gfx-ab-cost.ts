@@ -1,0 +1,262 @@
+/**
+ * gfx-ab cost mode (tools/lib/gfx-ab-cost.ts): the whole per-effect run over a FAKE page, no browser. The fake plays a build in which one effect key either costs
+ * something and changes the picture (a consumed key) or does nothing (a key no host feature reads yet), so both controls of F0 are exercised: a consumed key must read as a
+ * difference, an unconsumed one as no difference, and the switch the run makes must be the one the page has IN FORCE.
+ */
+import { describe, expect, it } from 'vitest';
+import type { BuildPage } from '../tools/lib/acgl2-verify-run.ts';
+import {
+  ARM_OFF, ARM_ON, COST_COLUMNS, EFFECT_KEYS, STANDARD_SCENES, armEffects, checkSwitch, columnStat, controlFailures, costExitCode, costLine, formatCostReport, pairedDeltas,
+  parseCostArgs, pixelCheck, readsOf, runKeyCost, switchEffectJs, tCritical975, type CostOptions, type CostRecord, type CostResult, type CostRun,
+} from '../tools/lib/gfx-ab-cost.ts';
+import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
+
+const W = 8, H = 4;
+
+function rng(seed: number): () => number {
+  let s = seed >>> 0;
+  return () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; };
+}
+
+interface FakeOpts {
+  /** The key's cost when on: ms added to CPU and to the sync part of total. */
+  dCpu?: number; dSync?: number;
+  /** Whether the on frame differs from the off frame (some pixels). */
+  changesPixels?: boolean;
+  /** The page ignores setEffects (a classic preset or a shed): effects stay all false. */
+  ignoreSwitch?: boolean;
+  /** The page reports the classic preset. */
+  classic?: boolean;
+  noiseSd?: number;
+}
+
+/** A page that answers the four things the cost run asks: the switch, a timed chunk, the acgl2 state read, a capture chunk. It records every switch in order. */
+function fakePage(key: string, f: FakeOpts = {}) {
+  const r = rng(7);
+  let on = false;
+  const switches: boolean[] = [];
+  const noise = (): number => ((r() + r() + r() + r()) - 2) * (f.noiseSd ?? 0.05);
+  const page: BuildPage = {
+    async evaluate(js: string): Promise<unknown> {
+      if (js.includes('setEffects')) {
+        const m = /g\.setEffects\((\{[^}]*\})/.exec(js)!;
+        const vec = JSON.parse(m[1]) as Record<string, boolean>;
+        on = vec[key] === true;
+        switches.push(on);
+        return { ok: true, active: f.classic ? 'classic' : 'high', effects: f.ignoreSwitch ? { ...NO_EFFECTS } : vec };
+      }
+      if (js.includes('acgl2Info')) return { failure: null, built: true, enabled: true };
+      if (js.includes('if (true) {')) { // the capture chunk
+        const b = new Uint8Array(W * H * 4).fill(100);
+        if (on && f.changesPixels) for (let i = 0; i < 12; i++) b[i * 4] = 200;
+        return { ok: true, cpu: [1], total: [2], capture: { w: W, h: H, same: true, repeatOver: 0, b64: Buffer.from(b).toString('base64') } };
+      }
+      const n = Number(/for \(let i = 0; i < (\d+); i\+\+\) one\(true\)/.exec(js)![1]);
+      const cpu: number[] = [], total: number[] = [];
+      for (let i = 0; i < n; i++) {
+        const c = 4 + (on ? f.dCpu ?? 0 : 0) + noise();
+        cpu.push(c); total.push(c + 3 + (on ? f.dSync ?? 0 : 0) + noise());
+      }
+      return { ok: true, cpu, total };
+    },
+    async waitForTimeout() { /* nothing to wait for */ },
+    async close() { /* nothing */ },
+  };
+  return { page, switches };
+}
+
+const OPTS = { reps: 12, chunk: 20, warm: 2, settleMs: 0, pixelThreshold: 4, toleranceMs: 0.1 };
+const run = (key: string, f: FakeOpts, reps = OPTS.reps) => {
+  const p = fakePage(key, f);
+  return runKeyCost(p.page, 'eastham-square', key as keyof typeof NO_EFFECTS, { ...OPTS, reps }, Number.POSITIVE_INFINITY).then((r) => ({ ...r, switches: p.switches }));
+};
+
+describe('gfx-ab cost mode: the run over a fake page', () => {
+  it('a consumed key (costs CPU and sync, changes pixels) reads as a DIFFERENCE with the right sign', async () => {
+    const { result } = await run('lights', { dCpu: 0.6, dSync: 1.2, changesPixels: true });
+    expect(result.reads).toBe('difference');
+    expect(result.columns.cpu.delta.mean).toBeGreaterThan(0.4);
+    expect(result.columns.sync.delta.mean).toBeGreaterThan(0.9);
+    expect(result.columns.cpu.moved && result.columns.sync.moved && result.columns.total.moved).toBe(true);
+    expect(result.pixels.differs).toBe(true);
+    expect(result.pixels.n).toBe(12);
+  });
+
+  it('an unconsumed key (nothing changes) reads as NO difference: every column holds zero and the frames are identical', async () => {
+    const { result } = await run('smoothing', {});
+    expect(result.reads).toBe('none');
+    expect(COST_COLUMNS.some((c) => result.columns[c].moved)).toBe(false);
+    expect(result.pixels).toMatchObject({ n: 0, differs: false });
+  });
+
+  it('a key that only changes pixels (no measurable cost) still reads as a DIFFERENCE', async () => {
+    const { result } = await run('lights', { changesPixels: true });
+    expect(result.reads).toBe('difference');
+    expect(result.why).toContain('pixels differ');
+  });
+
+  it('a key that only costs time (frames identical) reads as a DIFFERENCE from the column', async () => {
+    const { result } = await run('shadows', { dCpu: 0.5, dSync: 0.5 });
+    expect(result.reads).toBe('difference');
+    expect(result.why).toContain('moved');
+  });
+
+  it('the arms alternate in a balanced order (off,on / on,off per rep pair) and the page is left with the key OFF', async () => {
+    const { switches } = await run('lights', {}, 4);
+    // 4 reps x 2 arms of chunks, then 2 capture switches (off, on), then the final off. Williams order for two arms: off,on then on,off.
+    expect(switches.slice(0, 8)).toEqual([false, true, true, false, false, true, true, false]);
+    expect(switches.at(-1)).toBe(false);
+    expect(switches.length).toBe(8 + 2 + 1);
+  });
+
+  it('a switch the page did not honour throws instead of timing the wrong arm (effects ignored, or a classic preset)', async () => {
+    await expect(run('lights', { ignoreSwitch: true })).rejects.toThrow(/effect lights is false in force, wanted true/);
+    await expect(run('lights', { classic: true })).rejects.toThrow(/active preset is classic/);
+  });
+
+  it('stops between chunks when the wall-clock deadline passes, and says where', async () => {
+    const p = fakePage('lights', {});
+    let t = 0;
+    const r = await runKeyCost(p.page, 'eastham-square', 'lights', OPTS, 3, () => t++);
+    expect(r.stopped).toMatch(/wall-clock budget spent at eastham-square lights rep/);
+  });
+});
+
+describe('gfx-ab cost mode: controls', () => {
+  const mk = (key: string, scene: string, reads: CostResult['reads']): CostResult => ({
+    scene, key, reps: 12, chunk: 20, reads, why: 'x', pixels: { n: 0, share: 0, threshold: 4, w: 1, h: 1, floor: 0, differs: false },
+    columns: Object.fromEntries(COST_COLUMNS.map((c) => [c, { off: { n: 1, median: 1, p95: 1 }, on: { n: 1, median: 1, p95: 1 }, delta: { mean: 0, se: 0, half: 0, reps: 12 }, moved: false }])) as CostResult['columns'],
+  });
+  const o = { expectations: [{ key: 'lights', scene: 'eastham-square-night', reads: 'diff' as const }, { key: 'smoothing', scene: 'eastham-square', reads: 'none' as const }], label: 't' };
+
+  it('both controls hold -> no failure, exit 0', () => {
+    const run: CostRun = { results: [mk('lights', 'eastham-square-night', 'difference'), mk('smoothing', 'eastham-square', 'none')], stopped: null };
+    expect(controlFailures(run.results, o.expectations)).toEqual([]);
+    expect(costExitCode(run, o)).toBe(0);
+  });
+
+  it('a positive control that reads none, a negative control that reads a difference, and an unmeasured control each fail (exit 3)', () => {
+    const bad: CostRun = { results: [mk('lights', 'eastham-square-night', 'none'), mk('smoothing', 'eastham-square', 'difference')], stopped: null };
+    expect(controlFailures(bad.results, o.expectations)).toHaveLength(2);
+    expect(costExitCode(bad, o)).toBe(3);
+    expect(controlFailures([], o.expectations)).toHaveLength(2);
+    expect(costExitCode({ results: [mk('lights', 'eastham-square-night', 'difference'), mk('smoothing', 'eastham-square', 'none')], stopped: 'budget' }, o)).toBe(3);
+  });
+
+  it('the report names every control and the failures', () => {
+    const text = formatCostReport({ results: [mk('lights', 'eastham-square-night', 'none')], stopped: null }, o);
+    expect(text).toContain('control lights@eastham-square-night (expect difference): no difference');
+    expect(text).toContain('control smoothing@eastham-square (expect no difference): not measured');
+    expect(text).toContain('CONTROL FAILED: positive control lights@eastham-square-night');
+  });
+
+  it('end to end over the fake: the consumed key passes its positive control and the unconsumed key its negative one', async () => {
+    const a = await run('lights', { dCpu: 0.5, dSync: 1, changesPixels: true });
+    const b = await run('smoothing', {});
+    const results = [{ ...a.result, scene: 'eastham-square-night' }, b.result];
+    expect(controlFailures(results, o.expectations)).toEqual([]);
+  });
+});
+
+describe('gfx-ab cost mode: the PR-body line', () => {
+  it('names the scene, the key, CPU / total / sync (GPU proxy) as off -> on with p95 and the paired change, the pixels and the reading', async () => {
+    const { result } = await run('lights', { dCpu: 0.6, dSync: 1.2, changesPixels: true });
+    const line = costLine({ ...result, scene: 'eastham-square-night' });
+    expect(line).toMatch(/^eastham-square-night lights on vs off, 12 paired reps x 20 frames: CPU \d+\.\d\d -> \d+\.\d\d ms \(\+0\.\d\d \+\/- \d\.\d\d; p95 /);
+    expect(line).toContain('total ');
+    expect(line).toContain('sync (GPU proxy) ');
+    expect(line).toContain('12 px over 4/255');
+    expect(line.endsWith('reads: DIFFERENCE')).toBe(true);
+    expect(/[\u2013\u2014]/.test(line)).toBe(false); // the line is ASCII-only (the regex source holds escapes, written below as char codes)
+  });
+});
+
+describe('gfx-ab cost mode: pure helpers', () => {
+  it('armEffects is the full vector with only the key on (or all off)', () => {
+    const on = armEffects('lights', true);
+    expect(Object.keys(on)).toEqual(Object.keys(NO_EFFECTS));
+    expect(Object.entries(on).filter(([, v]) => v).map(([k]) => k)).toEqual(['lights']);
+    expect(Object.values(armEffects('lights', false)).some(Boolean)).toBe(false);
+  });
+
+  it('the switch expression carries the full vector and persist:false, and checkSwitch accepts exactly that state', () => {
+    const js = switchEffectJs('shadows', true);
+    expect(js).toContain('"shadows":true');
+    expect(js).toContain('persist: false');
+    expect(() => checkSwitch({ ok: true, active: 'high', effects: armEffects('shadows', true) }, 'shadows', true)).not.toThrow();
+    expect(() => checkSwitch({ ok: true, active: 'high', effects: { ...armEffects('shadows', true), lights: true } }, 'shadows', true)).toThrow(/effect lights is true in force/);
+    expect(() => checkSwitch({ ok: false, why: 'no gfx' }, 'shadows', true)).toThrow(/no gfx/);
+  });
+
+  it('tCritical975 matches the standard table and is continuous past 30 df', () => {
+    expect(tCritical975(1)).toBeCloseTo(12.706, 3);
+    expect(tCritical975(11)).toBeCloseTo(2.201, 3);
+    expect(tCritical975(30)).toBeCloseTo(2.042, 3);
+    expect(tCritical975(60)).toBeCloseTo(2.0, 1);
+    expect(Math.abs(tCritical975(31) - tCritical975(30))).toBeLessThan(0.01);
+    expect(Number.isNaN(tCritical975(0))).toBe(true);
+  });
+
+  it('columnStat: paired deltas of chunk medians, a half width from the t interval, tolerance and interval both required', () => {
+    const rec = (rep: number, arm: string, cpu: number): CostRecord => ({ rep, arm, cpu: [cpu, cpu, cpu], total: [cpu + 2, cpu + 2, cpu + 2] });
+    const recs: CostRecord[] = [];
+    for (let i = 0; i < 8; i++) { recs.push(rec(i, ARM_OFF, 4), rec(i, ARM_ON, 4.5 + (i % 2) * 0.02)); }
+    expect(pairedDeltas(recs, 'cpu')).toHaveLength(8);
+    const c = columnStat(recs, 'cpu', 0.1);
+    expect(c.delta.mean).toBeCloseTo(0.51, 6);
+    expect(c.delta.half).toBeGreaterThan(0);
+    expect(c.moved).toBe(true);
+    expect(columnStat(recs, 'cpu', 0.6).moved).toBe(false); // under the tolerance bar
+    expect(columnStat(recs, 'sync', 0.1).delta.mean).toBeCloseTo(0, 9); // sync = total - cpu is unchanged here
+    // a rep with one arm missing contributes no pair
+    expect(pairedDeltas([rec(0, ARM_OFF, 1), rec(0, ARM_ON, 2), rec(1, ARM_OFF, 1)], 'cpu')).toEqual([1]);
+  });
+
+  it('pixelCheck: a count over the threshold above each arm\'s own repeat floor differs; at or under the floor it does not; a size mismatch is not compared', () => {
+    const buf = (v: number, n = 0) => { const b = new Uint8Array(W * H * 4).fill(v); for (let i = 0; i < n; i++) b[i * 4] = v + 50; return Buffer.from(b).toString('base64'); };
+    expect(pixelCheck({ w: W, h: H, b64: buf(10) }, { w: W, h: H, b64: buf(10, 3) }, 4)).toMatchObject({ n: 3, differs: true, floor: 0 });
+    expect(pixelCheck({ w: W, h: H, b64: buf(10), repeatOver: 3 }, { w: W, h: H, b64: buf(10, 3) }, 4).differs).toBe(false);
+    expect(pixelCheck({ w: W, h: H, b64: buf(10) }, { w: W, h: H + 1, b64: buf(10) }, 4)).toMatchObject({ n: null, differs: false });
+  });
+
+  it('readsOf: a moved column or differing pixels is a difference, neither is none', () => {
+    const cols = Object.fromEntries(COST_COLUMNS.map((c) => [c, { off: { n: 1, median: 1, p95: 1 }, on: { n: 1, median: 1, p95: 1 }, delta: { mean: 0, se: 0, half: 0, reps: 9 }, moved: false }])) as CostResult['columns'];
+    const px = { n: 0, share: 0, threshold: 4, w: 1, h: 1, floor: 0, differs: false };
+    expect(readsOf(cols, px).reads).toBe('none');
+    expect(readsOf({ ...cols, cpu: { ...cols.cpu, moved: true } }, px).reads).toBe('difference');
+    expect(readsOf(cols, { ...px, n: 5, differs: true }).reads).toBe('difference');
+  });
+});
+
+describe('gfx-ab cost mode: arguments', () => {
+  it('the defaults: lights and shadows, the five standard scenes, a non-classic preset', () => {
+    const o = parseCostArgs([]);
+    expect(o.keys).toEqual(['lights', 'shadows']);
+    expect(o.scenes).toEqual([...STANDARD_SCENES]);
+    expect(STANDARD_SCENES).toEqual(['eastham-square', 'eastham-square-night', 'holtburg-town-view', 'inn-a9b4', 'dungeon-1']);
+    expect(o.preset).toBe('high');
+    expect(o.reps).toBeGreaterThanOrEqual(6);
+  });
+
+  it('refuses a key that is not an effect, classic as the switching preset, too few reps, and a control outside the run', () => {
+    expect(() => parseCostArgs(['--effects', 'lights,nope'])).toThrow(/unknown effect key 'nope'/);
+    expect(() => parseCostArgs(['--preset', 'classic'])).toThrow(/classic switches every effect off/);
+    expect(() => parseCostArgs(['--reps', '3'])).toThrow(/>= 6/);
+    expect(() => parseCostArgs(['--effects', 'lights', '--expect-diff', 'shadows@eastham-square'])).toThrow(/not in --effects/);
+    expect(() => parseCostArgs(['--scenes', 'dungeon-1', '--expect-diff', 'lights@eastham-square'])).toThrow(/not in --scenes/);
+    expect(() => parseCostArgs(['--expect-diff', 'lights'])).toThrow(/<key>@<scene>/);
+    expect(() => parseCostArgs(['--throttle', '4'])).toThrow(/unknown option/); // the three-era options are gone
+  });
+
+  it('parses controls of both kinds', () => {
+    const o = parseCostArgs(['--effects', 'lights,smoothing', '--scenes', 'eastham-square-night,eastham-square', '--expect-diff', 'lights@eastham-square-night', '--expect-none', 'smoothing@eastham-square', '--label', 'f0']);
+    expect(o.expectations).toEqual([{ key: 'lights', scene: 'eastham-square-night', reads: 'diff' }, { key: 'smoothing', scene: 'eastham-square', reads: 'none' }]);
+    expect(o.label).toBe('f0');
+  });
+
+  it('every effect key a user can name is a key of the Graphics contract (a new key needs no edit here)', () => {
+    expect(EFFECT_KEYS).toEqual(Object.keys(NO_EFFECTS));
+    const o: CostOptions = parseCostArgs(['--effects', EFFECT_KEYS.join(',')]);
+    expect(o.keys).toHaveLength(EFFECT_KEYS.length);
+  });
+});

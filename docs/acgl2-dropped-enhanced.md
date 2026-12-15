@@ -25,7 +25,7 @@ Deleted in C7 (with the three shadow pass): the foliage alpha-to-coverage files 
 | Water: planar mirror (High) | `watermirror` | no | no | yes | 13 |
 | Haze colour tint and sky probe | `haze` (colour half) | yes | yes | yes | 14 |
 
-Cost: no per-effect GPU or CPU number is recorded in this repo. `docs/performance-budgets.md:686-720` documents the tool that would measure them (`tools/gfx-ab.ts`, per-preset GPU and CPU ms) but holds no results for these effects. Every section below therefore says "not measured" unless a design budget exists, and a design budget is a cap the plan set, not a measurement.
+Cost: no per-effect GPU or CPU number is recorded in this repo. "Per-effect frame cost on acgl2" in `docs/performance-budgets.md` documents the tool that measures them (`tools/gfx-ab.ts`, on versus off per effect key, CPU and sync proxy) but holds no results for these effects. Every section below therefore says "not measured" unless a design budget exists, and a design budget is a cap the plan set, not a measurement.
 
 Reinstating, in general: acgl2 has no post-process target of its own. The host owns the scene target and the canvas, and acgl2 draws into whatever target it is handed (`packages/acgl2/README.md`, "Host contract"). So a post effect (bloom, AO, grade) would run as a pass on the host's target after `drawAlpha`, or as a new acgl2 pass that reads the colour and depth the host binds. A shader step goes into acgl2's own programs (`packages/acgl2/src/shaders/`: `land.ts`, `mesh.ts`, `cell.ts`, shared light code in `common.ts`).
 
