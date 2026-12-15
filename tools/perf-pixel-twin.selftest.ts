@@ -35,18 +35,19 @@ const twinCompare = new Function(`${COMPARE_JS}; return twinCompare;`)() as (a: 
 
 // ---- the fake page -------------------------------------------------------------------------------------------------------------
 type Bug = 'none' | 'lod-shifts' | 'drift' | 'control-blind' | 'camera-ease' | 'visibility-reset' | 'pcull-hides' | 'pfreeze-hides';
-interface Creature { guid: number; name: string; itemType: number; mesh: { visible: boolean; parent: { visible: boolean; parent: null }; matrixWorld: { elements: number[] } }; rect: [number, number, number, number] }
+/** A server object as the host holds it (C1b-3f-5): its ObjectRecord, no node. `drawn` is the gate acgl2's object feed reads. */
+interface FakeRec { geometry: boolean; drawn: boolean; pos: Float64Array; quat: Float64Array; objScale: number; partCount: number; partLive: Uint8Array; partFrameSet: Uint8Array; partPos: Float32Array; partQuat: Float32Array }
+interface Creature { guid: number; name: string; itemType: number; record: FakeRec; rect: [number, number, number, number] }
 
 const W = 128, H = 64;
 function fakePage(bug: Bug, opts: { behind?: boolean } = {}) {
-  const root = { visible: true, parent: null };
   const mk = (guid: number, wx: number, rect: [number, number, number, number]): Creature => ({
     guid, name: `c${guid}`, itemType: 0x10, rect,
-    mesh: { visible: true, parent: root, matrixWorld: { elements: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, wx, -1, opts.behind ? 5 : -5, 1] } },
+    record: { geometry: true, drawn: true, pos: Float64Array.of(wx, -2, opts.behind ? 5 : -5), quat: Float64Array.of(0, 0, 0, 1), objScale: 1, partCount: 1, partLive: Uint8Array.of(1), partFrameSet: Uint8Array.of(0), partPos: new Float32Array(3), partQuat: Float32Array.of(0, 0, 0, 1) },
   });
   // Rects in readPixels rows (x0, y0 from the bottom, x1, y1 exclusive). c1 is the nearest on screen: the positive control hides it.
   const creatures = [mk(1, 0.5, [20, 8, 36, 24]), mk(2, -1.5, [60, 40, 80, 56]), mk(3, 1.5, [100, 4, 120, 18])];
-  creatures[0].mesh.matrixWorld.elements[14] = opts.behind ? 4 : -4;
+  creatures[0].record.pos[2] = opts.behind ? 4 : -4;
   const fb = new Uint8Array(W * H * 4);
   const sw: Record<'lod' | 'pcull' | 'pfrz', boolean | null> = { lod: null, pcull: null, pfrz: null };
   const counters = { skipped: 0, evaluated: 0, bounded: 0, frozen: 0 };
@@ -72,7 +73,7 @@ function fakePage(bug: Bug, opts: { behind?: boolean } = {}) {
       if (bug === 'drift') fb[5] = drawn & 255;       // state that moves with every draw: the repeat control must catch it
       fb[9] = Math.floor(sm.camera.position.v[0] * 1e9) & 255; // a camera-dependent pixel: identical only under a still (or pinned) camera
       for (const c of creatures) {
-        if (!c.mesh.visible && bug !== 'control-blind') continue;
+        if (!c.record.drawn && bug !== 'control-blind') continue;
         const shift = bug === 'lod-shifts' && on('lod') && c === creatures[1] ? 1 : 0;
         const [x0, y0, x1, y1] = c.rect;
         const tint = 0;
@@ -93,7 +94,7 @@ function fakePage(bug: Bug, opts: { behind?: boolean } = {}) {
     if (on('pcull')) counters.bounded += 3;   // three emitter meshes given a draw-time sphere
     if (on('pfrz')) counters.frozen += 2;     // two emitters out of view
     if (bug === 'camera-ease') sm.camera.position.v[0] += 1e-9; // the viewer frame still easing at dt 0
-    if (bug === 'visibility-reset') for (const c of creatures) c.mesh.visible = true; // the frame step re-derives every root's visible (applyVisibility)
+    if (bug === 'visibility-reset') for (const c of creatures) c.record.drawn = true; // the frame step re-derives every root's visible (applyVisibility)
     (g.__ac as { sceneManager: { render(): void } }).sceneManager.render();
   }
   const acDebug = {
@@ -149,7 +150,7 @@ const rect = (c: Creature): [number, number, number, number] => [c.rect[0], H - 
   check('honest switches: the particle arms took their switch states and report the capture frame\'s own work', s.arms.PCULL!.pcullOn && !s.arms.PFREEZE!.pcullOn && s.arms.PCULL!.pcullBounded === 3 && s.arms.OFF!.pcullBounded === 0
     && s.arms.PFREEZE!.pfreezeOn && !s.arms.PCULL!.pfreezeOn && s.arms.PFREEZE!.pfreezeFrozen === 2 && s.arms.OFF!.pfreezeFrozen === 0 && s.arms.PFREEZE!.pfreezeEmitters === 5, JSON.stringify(s.arms));
   check('the sample swallowed the loop\'s own re-registrations (still exactly one pending loop callback)', p.raf.length === queued, `${queued} -> ${p.raf.length}`);
-  check('the sample put back the clock, the random stream, the switches and the hidden creature', p.perf.now === realNow && p.M().random === realRandom && p.sw.lod === null && p.sw.pcull === null && p.sw.pfrz === null && p.creatures.every((c) => c.mesh.visible) && p.sm.render === renderBefore && p.g.requestAnimationFrame === p.realRaf);
+  check('the sample put back the clock, the random stream, the switches and the hidden creature', p.perf.now === realNow && p.M().random === realRandom && p.sw.lod === null && p.sw.pcull === null && p.sw.pfrz === null && p.creatures.every((c) => c.record.drawn) && p.sm.render === renderBefore && p.g.requestAnimationFrame === p.realRaf);
   check('judgeRun: identical samples with the control observed exit 0', judgeRun([s, s]).exitCode === 0, judgeRun([s, s]).summary);
   check('formatSampleRow names the verdict', /IDENTICAL$/.test(formatSampleRow(0, 12, s)), formatSampleRow(0, 12, s));
   p.run(UNINSTALL_TWIN_JS);
@@ -220,7 +221,7 @@ const rect = (c: Creature): [number, number, number, number] => [c.rect[0], H - 
   const s = p.run<SampleResult>(task);
   const j = judgeSample(s);
   check('a frame step that re-derives every root\'s visible each frame still lets the positive control hide its creatures (for the draw)',
-    j.verdict === 'identical' && (s.cmp.injVsOff?.n ?? 0) >= INJ_MIN_PIXELS && p.creatures.every((c) => c.mesh.visible), JSON.stringify({ j, inj: s.cmp.injVsOff }));
+    j.verdict === 'identical' && (s.cmp.injVsOff?.n ?? 0) >= INJ_MIN_PIXELS && p.creatures.every((c) => c.record.drawn), JSON.stringify({ j, inj: s.cmp.injVsOff }));
 }
 
 {
@@ -233,8 +234,8 @@ const rect = (c: Creature): [number, number, number, number] => [c.rect[0], H - 
   p.g.__throwInRender = false;
   check('a sample that throws mid-arm reports failure and puts back the clock, the random stream, render, rAF, the hidden creatures and the page\'s own overrides',
     !s.ok && /the draw threw/.test(s.why ?? '') && p.perf.now === realNow && p.M().random === realRandom && p.sm.render === p.renderBefore
-      && p.g.requestAnimationFrame === p.realRaf && p.creatures.every((c) => c.mesh.visible) && p.sw.lod === false && p.sw.pcull === true && p.sw.pfrz === null,
-    JSON.stringify({ ok: s.ok, why: (s.why ?? '').slice(0, 80), sw: p.sw, vis: p.creatures.map((c) => c.mesh.visible) }));
+      && p.g.requestAnimationFrame === p.realRaf && p.creatures.every((c) => c.record.drawn) && p.sw.lod === false && p.sw.pcull === true && p.sw.pfrz === null,
+    JSON.stringify({ ok: s.ok, why: (s.why ?? '').slice(0, 80), sw: p.sw, vis: p.creatures.map((c) => c.record.drawn) }));
 }
 
 {
@@ -262,18 +263,17 @@ const rect = (c: Creature): [number, number, number, number] => [c.rect[0], H - 
 }
 
 {
-  // C1b-3f-5: a server object with parts on its record and no mesh node (every real object now) refuses the sample loudly, before anything is installed,
-  // instead of finding zero creatures and calling the frame clean. A partless object (record.geometry false) is skipped as before.
+  // C1b-3f-5: a server object is only its record. The pick reads `record.drawn` and `record.pos`, so (1) a partless record is skipped, not an error, (2) a creature whose gate the game closed is
+  // not picked (the old `visible` and parent chain), and (3) a creature the pick takes is the nearest drawn one, whose gate the positive control closes for the draw and reopens after.
   const p = installed('none');
-  const realNow = p.perf.now, renderBefore = p.sm.render;
   const objs = (p.g.__ac as { serverObjectManager: { getAllObjects(): Map<number, unknown> } }).serverObjectManager.getAllObjects();
-  objs.set(77, { guid: 77, name: 'nodeless', itemType: 0x10, record: { geometry: false } });
+  objs.set(77, { guid: 77, name: 'partless', itemType: 0x10, record: { geometry: false, drawn: true } });
   const ok = p.run<SampleResult>(task);
-  check('a partless server object without a mesh does not stop the sample', ok.ok === true);
-  objs.set(78, { guid: 78, name: 'record-only', itemType: 0x10, record: { geometry: true } });
-  const s = p.run<SampleResult>(task);
-  check('a server object that draws from its record (no mesh) refuses the sample and names the cause', !s.ok && /ObjectRecord/.test(s.why ?? '') && /perf-pixel-twin/.test(s.why ?? '') && judgeSample(s).verdict === 'untrusted', JSON.stringify({ ok: s.ok, why: s.why }));
-  check('the refusal left the clock and the render as it found them', p.perf.now === realNow && p.sm.render === renderBefore);
+  check('a partless server object is skipped and does not stop the sample', ok.ok === true && ok.injected !== null, JSON.stringify({ ok: ok.ok, why: ok.why }));
+  check('the creature picked is the nearest drawn one (guid 1), and its gate is open again after the sample', ok.injected !== null && ok.injected.guid === 1 && p.creatures.every((c) => c.record.drawn), JSON.stringify(ok.injected));
+  p.creatures[0].record.drawn = false; // the game culled the nearest one
+  const s2 = p.run<SampleResult>(task);
+  check('a creature whose draw gate is closed is not picked', s2.ok === true && s2.injected !== null && s2.injected.guid !== 1 && p.creatures[0].record.drawn === false, JSON.stringify(s2.injected));
 }
 
 {

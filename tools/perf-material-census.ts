@@ -1,25 +1,26 @@
 /**
- * perf-material-census - meshes and distinct materials per visible server object
+ * perf-material-census - parts ("meshes") and distinct surface slots ("materials") per drawn server object
  * (Phase 0 item 6: the go/no-go input for merging creature parts into fewer draws).
  *
+ * C1b-3f-5: a server object is its ObjectRecord and acgl2 draws it, so it has no three meshes or materials to count. The same question is answered from acgl2's books
+ * (tools/lib/server-object-records.ts ACGL2_OBJECT_MODEL_JS): "meshes" = the parts of the object's model record in acgl2's dynamic band, "materials" = the distinct surface
+ * slots those parts bind after the object's own surface remap (an ObjDesc recolour or texture change adds distinct ones). "Visible" = the record's `drawn` gate is open.
+ *
  * Parks the character at the Holtburg POI (@telepoi holtburg), waits for the scene to
- * settle, then for each top-level `server_*` scene child counts its visible meshes
- * (`isMesh`, instanced meshes count once) and its distinct material instances. Two
- * views are reported per heading: "loaded" (every server object whose own visible flag
- * and parent chain are visible) and "inFrustum" (the subset whose bounding sphere
- * intersects the camera frustum, i.e. what the player actually sees from that heading).
+ * settle, then for each drawn server object counts its parts and its distinct surface slots.
+ * Two views are reported per heading: "loaded" (every server object whose record is drawn) and "inFrustum" (the subset whose 2 m sphere at the record's
+ * place, 0.9 m up, intersects the camera frustum, i.e. what the player actually sees from that heading).
  * Headings: 0 (what measure-perf uses) and 210 (what perf-profile uses, the draw-heavy
  * view into town).
  *
- * Counting rules: Object3D.traverseVisible (hidden descendant groups are skipped), InstancedMesh with count 0 skipped,
- * materials with visible === false not counted. Refuses --attach (unmuted) and non-local targets (exit 2; AC_ALLOW_REMOTE=1 overrides).
+ * Counting rules: parts of the model record acgl2 holds for the object, slots after the object's remap; an object acgl2 holds no model for reads 0 parts. Refuses --attach (unmuted) and non-local targets (exit 2; AC_ALLOW_REMOTE=1 overrides).
  * Usage: npx tsx tools/perf-material-census.ts [--gpu] [--tag name]
  * Writes verification/perf/material-census-<utc>[-tag].json. Account: AC_ACCOUNT
  * (default PERF_ACCOUNT, tools/lib/account-lock.ts), needs admin for @telepoi. Local stack only.
  * Exits (tools/lib/game-session.ts header): 75 = the account is held by another tool, 78 = the account is not
  * Developer / Admin (the line names the console command), 73 = the lock directory cannot be created, 64 = bad AC_ACCOUNT_WAIT.
  */
-import { refuseNodeScanJs } from './lib/server-object-node.ts';
+import { ACGL2_OBJECT_MODEL_JS, SERVER_OBJECT_RECORDS_JS } from './lib/server-object-records.ts';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { REPO, adminCommand, enterWorld, gameUrl, launchOnlySessionArgs } from './lib/game-session.ts';
@@ -40,41 +41,31 @@ await adminCommand(page, '@telepoi holtburg');
 for (let i = 0; i < 120 && !done; i++) await page.waitForTimeout(500);
 if (!done) console.warn('[perf-material-census] WARNING: LoginComplete was not seen within 60 s of @telepoi; the census may be of the wrong place (arrived=false in the JSON)');
 await page.waitForTimeout(10000);
-// Plateau: mesh count stable within 1% across 4 polls, 120 s cap.
+// Plateau: the count of server objects with parts stable within 1% across 4 polls, 120 s cap.
 let prev = -1; let stable = 0;
 for (let i = 0; i < 40 && stable < 4; i++) {
-  const n = await page.evaluate(`(() => { let n = 0; window.__ac.sceneManager.scene.traverse((o) => { if (o.isMesh) n++; }); return n; })()`) as number;
+  const n = await page.evaluate(`(() => { ${SERVER_OBJECT_RECORDS_JS} const som = window.__ac.serverObjectManager; return som ? remoteObjects(som).length : 0; })()`) as number;
   stable = prev > 0 && Math.abs(n - prev) / prev <= 0.01 ? stable + 1 : 0; prev = n;
   await page.waitForTimeout(3000);
 }
 await page.mouse.click(780, 250);
 
 const CENSUS = `(() => {
-  const sm = window.__ac.sceneManager; const scene = sm.scene; const camera = sm.camera;
+  ${SERVER_OBJECT_RECORDS_JS}
+  ${ACGL2_OBJECT_MODEL_JS}
+  const sm = window.__ac.sceneManager; const camera = sm.camera; const som = window.__ac.serverObjectManager;
   camera.updateMatrixWorld(true);
   const rows = [];
   const m4 = camera.projectionMatrix.clone().multiply(camera.matrixWorldInverse);
   const e = m4.elements;
   const planes = [[e[3]+e[0],e[7]+e[4],e[11]+e[8],e[15]+e[12]],[e[3]-e[0],e[7]-e[4],e[11]-e[8],e[15]-e[12]],[e[3]+e[1],e[7]+e[5],e[11]+e[9],e[15]+e[13]],[e[3]-e[1],e[7]-e[5],e[11]-e[9],e[15]-e[13]],[e[3]+e[2],e[7]+e[6],e[11]+e[10],e[15]+e[14]],[e[3]-e[2],e[7]-e[6],e[11]-e[10],e[15]-e[14]]];
-  const visibleChain = (o) => { for (let p = o; p; p = p.parent) if (p.visible === false) return false; return true; };
-  const centerOf = (meshes) => { // world-space AABB over mesh bounding spheres
-    let minx=1e9,miny=1e9,minz=1e9,maxx=-1e9,maxy=-1e9,maxz=-1e9, any=false;
-    for (const m of meshes) { const g = m.geometry; if (!g) continue; if (!g.boundingSphere) g.computeBoundingSphere(); const s = g.boundingSphere; if (!s) continue;
-      m.updateWorldMatrix(true, false); const c = s.center.clone().applyMatrix4(m.matrixWorld);
-      const sc = m.matrixWorld.getMaxScaleOnAxis() * s.radius; any = true;
-      minx=Math.min(minx,c.x-sc);miny=Math.min(miny,c.y-sc);minz=Math.min(minz,c.z-sc);maxx=Math.max(maxx,c.x+sc);maxy=Math.max(maxy,c.y+sc);maxz=Math.max(maxz,c.z+sc); }
-    if (!any) return null;
-    return { cx:(minx+maxx)/2, cy:(miny+maxy)/2, cz:(minz+maxz)/2, r: Math.hypot(maxx-minx,maxy-miny,maxz-minz)/2 };
-  };
   const inFrustum = (b) => { if (!b) return false; for (const p of planes) { if (p[0]*b.cx + p[1]*b.cy + p[2]*b.cz + p[3] < -b.r * Math.hypot(p[0],p[1],p[2])) return false; } return true; };
-  ${refuseNodeScanJs('perf-material-census')}
-  for (const top of scene.children) {
-    if (!top.name || !top.name.startsWith('server_')) continue;
-    if (!visibleChain(top)) continue;
-    const meshes = []; top.traverseVisible((o) => { if (o.isMesh && !(o.isInstancedMesh && o.count === 0)) meshes.push(o); });
-    const mats = new Set();
-    for (const m of meshes) for (const mat of (Array.isArray(m.material) ? m.material : [m.material])) if (mat && mat.visible !== false) mats.add(mat);
-    rows.push({ name: top.name.replace(/^server_[0-9a-f]+_/, ''), meshes: meshes.length, materials: mats.size, inFrustum: inFrustum(centerOf(meshes)) });
+  const inst = acgl2Inst(); const feed = objectFeed();
+  for (const o of remoteObjects(som)) {
+    const rc = o.record; if (!rc.drawn) continue;
+    // An object acgl2 holds no model for (not created yet, or declined by the feed) is a row with 0 parts: summarize() counts it in `objects` and not in `objectsWithMeshes`.
+    const m = modelOf(inst, feed, o);
+    rows.push({ name: String(o.name || ''), meshes: m ? m.parts : 0, materials: m ? m.slots.length : 0, inFrustum: inFrustum({ cx: rc.pos[0], cy: rc.pos[1] + 0.9, cz: rc.pos[2], r: 2 }) });
   }
   return rows;
 })()`;

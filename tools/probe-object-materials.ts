@@ -1,13 +1,14 @@
 /**
- * probe-object-materials — why server objects of one kind draw distinct materials
- * (PERF, 2026-11-16, docs/perf-pass-2026-11-15.md). Groups the visible server objects
- * by name and, per group, counts distinct materials / maps / programs across the
- * group's meshes, and how each material differs from the same part's material on the
- * group's first object (which fields of the serialised material differ).
+ * probe-object-materials - why server objects of one kind draw distinct materials
+ * (PERF, 2026-11-16, docs/perf-pass-2026-11-15.md). Groups the drawn server objects
+ * by name and, per group, counts the distinct surface slots / images their parts bind in acgl2, and how each object's slots differ
+ * from the group's first object's (surface id, image, clamp).
+ * C1b-3f-5: a server object is its record and acgl2 draws it, so there is no three material or program to compare. The acgl2 books answer the same question
+ * (tools/lib/server-object-records.ts ACGL2_OBJECT_MODEL_JS): an object's parts bind surface slots, and an ObjDesc recolour or texture change gives it a remap onto other slots.
  * Usage (env): AC_URL; TELE (default: the Holtburg academy hall); NAME=regex (default: all).
  *   npx tsx tools/probe-object-materials.ts
  */
-import { refuseNodeScanJs } from './lib/server-object-node.ts';
+import { ACGL2_OBJECT_MODEL_JS, SERVER_OBJECT_RECORDS_JS } from './lib/server-object-records.ts';
 import { adminCommand, enterWorld } from './lib/game-session.ts';
 
 const TELE = process.env.TELE ?? '@teleloc 0x8602023A [60 -20 0.005] 1 0 0 0';
@@ -15,33 +16,38 @@ const { browser, page } = await enterWorld({ gpu: true, timeoutMs: 420000 });
 if (TELE) await adminCommand(page, TELE);
 await page.waitForTimeout(Number(process.env.SETTLE_MS ?? 30000));
 const r = await page.evaluate(`(() => {
-  const scene = window.__ac.sceneManager.scene; const re = new RegExp(${JSON.stringify(process.env.NAME ?? '.')});
+  ${SERVER_OBJECT_RECORDS_JS}
+  ${ACGL2_OBJECT_MODEL_JS}
+  const re = new RegExp(${JSON.stringify(process.env.NAME ?? '.')});
+  const som = window.__ac.serverObjectManager; const inst = acgl2Inst(); const feed = objectFeed();
   const groups = new Map();
-  ${refuseNodeScanJs('probe-object-materials')}
-  for (const top of scene.children) {
-    if (!top.name || !top.name.startsWith('server_') || !re.test(top.name)) continue;
-    const key = top.name.replace(/^server_[0-9a-f]+_/, '');
-    const meshes = []; top.traverse((o) => { if (o.isMesh && o.visible) meshes.push(o); });
-    let g = groups.get(key); if (!g) { g = []; groups.set(key, g); } g.push(meshes);
+  for (const o of remoteObjects(som)) {
+    const name = String(o.name || ''); if (!o.record.drawn || !re.test(name)) continue;
+    const m = modelOf(inst, feed, o); if (!m) continue;
+    let g = groups.get(name); if (!g) { g = []; groups.set(name, g); } g.push(m);
   }
+  const slotInfo = (s) => { const q = inst.lib.slotSurface(s); return q ? { surfaceId: q.surfaceId, imageId: q.imageId, clamp: q.clamp } : null; };
   const out = [];
-  const diffFields = (a, b) => { const f = []; for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) { if (k === 'uuid' || k === 'id') continue; const x = a[k], y = b[k]; if (x !== y && JSON.stringify(x) !== JSON.stringify(y)) f.push(k + (k === 'userData' ? ':' + Object.keys(x || {}).concat(Object.keys(y || {})).filter((u, i, s) => s.indexOf(u) === i && JSON.stringify((x||{})[u]) !== JSON.stringify((y||{})[u])).join('/') : '')); } return f; };
   for (const [name, objs] of groups) {
     if (objs.length < 2) continue;
-    const mats = new Set(), maps = new Set(); const why = {};
+    const slots = new Set(), images = new Set(); const why = {};
     const first = objs[0];
-    for (const meshes of objs) meshes.forEach((m, i) => {
-      const list = Array.isArray(m.material) ? m.material : [m.material];
-      for (const mat of list) { mats.add(mat); if (mat.map) maps.add(mat.map); }
-      if (meshes !== first && first[i] && !Array.isArray(m.material) && m.material !== first[i].material) {
-        const a = { ...m.material, userData: m.material.userData }, b = { ...first[i].material, userData: first[i].material.userData };
-        delete a._listeners; delete b._listeners;
-        for (const f of diffFields(a, b)) why[f] = (why[f] || 0) + 1;
-        why['sameMap:' + (m.material.map === first[i].material.map)] = (why['sameMap:' + (m.material.map === first[i].material.map)] || 0) + 1;
-        why['sameType:' + (m.material.type === first[i].material.type)] = (why['sameType:' + (m.material.type === first[i].material.type)] || 0) + 1;
+    for (const m of objs) {
+      for (const s of m.slots) { slots.add(s); const q = slotInfo(s); if (q) images.add(q.imageId); }
+      if (m === first) continue;
+      why['remapped:' + m.remapped] = (why['remapped:' + m.remapped] || 0) + 1;
+      // slots are a set per object (no part order): compare the sets the way the three version compared a part's material to the first object's.
+      const only = m.slots.filter((s) => first.slots.indexOf(s) < 0);
+      for (const s of only) {
+        const a = slotInfo(s); const b = first.slots.map(slotInfo).filter(Boolean);
+        why['slotNotOnFirst'] = (why['slotNotOnFirst'] || 0) + 1;
+        if (a && !b.some((x) => x.surfaceId === a.surfaceId)) why['surfaceId'] = (why['surfaceId'] || 0) + 1;
+        if (a && !b.some((x) => x.imageId === a.imageId)) why['imageId'] = (why['imageId'] || 0) + 1;
+        if (a && !b.some((x) => x.clamp === a.clamp)) why['clamp'] = (why['clamp'] || 0) + 1;
       }
-    });
-    out.push({ name, objects: objs.length, meshesEach: objs.map((m) => m.length), materials: mats.size, maps: maps.size, why });
+      why['sameSlots:' + (only.length === 0 && m.slots.length === first.slots.length)] = (why['sameSlots:' + (only.length === 0 && m.slots.length === first.slots.length)] || 0) + 1;
+    }
+    out.push({ name, objects: objs.length, partsEach: objs.map((m) => m.parts), materials: slots.size, maps: images.size, why });
   }
   return out.sort((a, b) => b.materials - a.materials).slice(0, 12);
 })()`);

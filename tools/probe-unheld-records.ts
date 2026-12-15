@@ -1,7 +1,7 @@
 /**
  * probe-unheld-records — PERF.unheld-records-pile-up: does the client keep ServerObject records for
  * objects that are out of the world with no holder (no cell, no wielder) after the server is done
- * with them? Such a record keeps its hidden mesh in the scene and is walked by every per-frame pass
+ * with them? Such a record keeps its hidden mesh in the scene (now: its record, which acgl2 draws only while `drawn` holds) and is walked by every per-frame pass
  * over all objects.
  *
  * On ACE two message orders leave one (read from reference/ACE):
@@ -52,10 +52,11 @@ const TRACE_JS = `(() => { const som = window.__ac.serverObjectManager; if (wind
   } })()`;
 
 const COUNT_JS = `(() => { const ac = window.__ac; const som = ac.serverObjectManager; const scene = ac.sceneManager.scene; const me = ac.charGuid >>> 0;
-  const inScene = (o) => { for (let p = o; p; p = p.parent) if (p === scene) return true; return false; };
+  // C1b-3f-5: a server object has no mesh or scene node; the record is what stays behind, and acgl2 draws it while the record's gate is open (`drawn`) and the object feed files it (`fed`).
+  const feed = ac.acgl2 && typeof ac.acgl2.objectFeed === 'function' ? ac.acgl2.objectFeed() : null;
   const all = [...som.getAllObjects().values()];
   const orphans = all.filter((o) => (o.guid >>> 0) !== me && o.outOfWorld && !o.wielderId && !o.objCellId)
-    .map((o) => ({ guid: (o.guid >>> 0).toString(16), name: o.name, containerId: ((o.containerId || 0) >>> 0).toString(16), hasMesh: !!(o.record && o.record.geometry), meshInScene: !!(o.record && o.record.geometry) && inScene(o.mesh), position: !!o.position }));
+    .map((o) => ({ guid: (o.guid >>> 0).toString(16), name: o.name, containerId: ((o.containerId || 0) >>> 0).toString(16), hasMesh: !!(o.record && o.record.geometry), drawn: !!(o.record && o.record.geometry && o.record.drawn), fed: !!(feed && o.record && o.record.geometry && feed.drewRecord(o.record)), position: !!o.position }));
   return { total: all.length, placed: all.filter((o) => !o.outOfWorld && o.objCellId).length, orphans,
     unheldQueued: som.unheldObjectCount ?? null, released: som.releasedRecordCount ?? null, sceneChildren: scene.children.length }; })()`;
 

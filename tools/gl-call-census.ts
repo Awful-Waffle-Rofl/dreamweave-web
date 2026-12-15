@@ -94,8 +94,8 @@ export interface CensusFile {
 
 export const NOTES = [
   'counts are context, never cost (docs/perf-lab.md): they explain a CPU profile, they do not measure one.',
-  'objects = calls made inside renderer.renderBufferDirect (outside the shadow pass) for an object under a server-object root, the local player, or the objbatch BatchedMesh; shadow = every call inside renderer.shadowMap.render (the caster passes, any object); frame = everything else, including onBeforeRender hooks (three runs them before renderBufferDirect).',
-  'BatchedMesh draws are submitted through the WEBGL_multi_draw extension object: its methods are wrapped too (extensionsWrapped in the result). One multiDraw call submits many sub-draws, so `draws` counts calls, not GPU draws.',
+  'objects = calls made while acgl2\'s executor runs OBJECT records (a part row in the dynamic band on a mesh or cell pipeline: server objects, the items they hold, and default-animation statics, which the band also holds) outside the caster pass; shadow = every call inside Acgl2.drawShadowCasters (any record); frame = everything else (terrain, scenery, statics, sky, particles, UI). Each run of one kind is issued as its own executor call, so a multi-draw run is cut at a bucket boundary.',
+  'multi-draw runs are submitted through the WEBGL_multi_draw extension object: its methods are wrapped too (extensionsWrapped in the result). One multiDraw call submits many sub-draws, so `draws` counts calls, not GPU draws.',
   'a frame is the span between two requestAnimationFrame callbacks of the census, so it holds one game frame only when the game draws once per rAF.',
 ];
 

@@ -301,28 +301,42 @@ describe('the capture: a query around every draw, drawn with its real material',
     expect(formatCensusSummary(a).join('\n')).toMatch(/1 FALSE CULLS/);
   });
 
-  it('server roots carry the visibility three sees when the world render begins, not the one left after it', async () => {
+  /** A server object as the host holds it (C1b-3f-5: its ObjectRecord, no scene node), installed as the page's object manager for the length of `body`. */
+  interface FakeRec { geometry: boolean; drawn: boolean; pos: Float64Array; partCount: number; partLive: Uint8Array; partHidden: Uint8Array }
+  const record = (x: number, z: number, o: { drawn?: boolean; parts?: number; hidden?: number[] } = {}): FakeRec => {
+    const n = o.parts ?? 1; const hidden = new Uint8Array(n); for (const h of o.hidden ?? []) hidden[h] = 1;
+    return { geometry: true, drawn: o.drawn ?? true, pos: Float64Array.of(x, 0, z), partCount: n, partLive: new Uint8Array(n).fill(1), partHidden: hidden };
+  };
+  const withObjects = async <T>(objs: Array<{ guid: number; name: string; objCellId: number; record: FakeRec }>, body: () => Promise<T>): Promise<T> => {
+    const g = globalThis as unknown as { window?: unknown };
+    const before = g.window;
+    g.window = { __ac: { serverObjectManager: { getAllObjects: () => new Map(objs.map((o) => [o.guid, o])) } } };
+    try { return await body(); } finally { if (before === undefined) delete g.window; else g.window = before; }
+  };
+
+  it('server roots (the records, named as the scene roots were) carry the draw gate the game set when the world render begins, not the one left after it', async () => {
     const rig = makeRig();
-    const g = new THREE.Group(); g.name = 'server_80000007_Barkeeper'; g.userData.objCellId = 0xa9b40155;
-    const part = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial()); part.name = 'vis_part'; g.add(part);
-    rig.scene.add(g);
-    // The doorway cull hides a root for the draw and puts it back afterwards: the snapshot after the frame would call it visible.
-    const rec = await run(rig, 2, 500, async () => { g.visible = false; rig.renderer.render(rig.scene, rig.camera); g.visible = true; });
-    const root = rec.serverRoots.find((r) => r.n === g.name)!;
+    const r = record(0, 0);
+    const obj = { guid: 0x80000007, name: 'Barkeeper', objCellId: 0xa9b40155, record: r };
+    // The doorway cull closes a root's gate for the draw and puts it back afterwards: the snapshot after the frame would call it drawn.
+    const rec = await withObjects([obj], () => run(rig, 2, 500, async () => { r.drawn = false; rig.renderer.render(rig.scene, rig.camera); r.drawn = true; }));
+    const root = rec.serverRoots.find((x) => x.n === 'server_80000007_Barkeeper')!;
     expect(root.cv).toBe(false);
     expect(root.c).toBe(0xa9b40155);
     const a = analyzeCensus(rec);
-    const row = a.servers.find((r) => r.root === g.name)!;
+    const row = a.servers.find((x) => x.root === 'server_80000007_Barkeeper')!;
     expect(row.state).toBe('not-submitted');
     expect(row.interior).toBe(true);
     expect(row.chainVisible).toBe(false);
   });
 
-  it('server roots carry where their origin falls in the camera view, and the report says why a root was not submitted', async () => {
+  it('server roots carry where their record falls in the camera view, and the report says why a root was not submitted', async () => {
     const rig = makeRig();
-    const mk = (name: string, z: number): THREE.Group => { const g = new THREE.Group(); g.name = name; g.userData.objCellId = 0xa9b40155; g.position.z = z; rig.scene.add(g); g.updateMatrixWorld(true); return g; };
-    mk('server_80000001_InFront', 0); mk('server_80000002_Behind', 20); // the camera sits at z=5 looking down -z
-    const rec = await run(rig, 1);
+    const objs = [
+      { guid: 0x80000001, name: 'InFront', objCellId: 0xa9b40155, record: record(0, 0) },
+      { guid: 0x80000002, name: 'Behind', objCellId: 0xa9b40155, record: record(0, 20) }, // the camera sits at z=5 looking down -z
+    ];
+    const rec = await withObjects(objs, () => run(rig, 1));
     const front = rec.serverRoots.find((r) => r.n.endsWith('InFront'))!;
     const behind = rec.serverRoots.find((r) => r.n.endsWith('Behind'))!;
     expect(rootInView(front)).toBe(true);
@@ -330,30 +344,31 @@ describe('the capture: a query around every draw, drawn with its real material',
     expect(rootInView(behind)).toBe(false);
     expect(behind.clip![2]).toBeLessThan(0);
     const text = formatCensusSummary(analyzeCensus(rec)).join('\n');
-    expect(text).toMatch(/Behind \| a9b40155 \| no mesh parts under the root/);
-    expect(text).toMatch(/InFront \| a9b40155 \| no mesh parts under the root/);
+    expect(text).toMatch(/Behind \| a9b40155 \| all 1 parts' bounding spheres outside the view frustum/);
+    expect(text).toMatch(/InFront \| a9b40155 \| 1 of 1 parts visible and in the frustum but none submitted to three/);
   });
 
-  it('the not-submitted cause comes from the parts: hidden parts, parts outside the frustum, parts drawable', async () => {
+  it('the not-submitted cause comes from the record: hidden parts, a root outside the frustum, a closed gate, parts drawable by acgl2; an object without parts is not a root', async () => {
     const rig = makeRig();
-    const root = (name: string, x: number, partVisible: boolean): THREE.Group => {
-      const g = new THREE.Group(); g.name = name; g.userData.objCellId = 0xa9b40155; g.position.x = x;
-      const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial()); m.name = 'part_0'; m.visible = partVisible; g.add(m);
-      rig.scene.add(g); g.updateMatrixWorld(true);
-      return g;
-    };
-    root('server_80000001_HiddenParts', 0, false);
-    root('server_80000002_FarSide', 500, true);
-    root('server_80000003_Drawn', 0, true);
-    const rec = await run(rig, 1);
+    const objs = [
+      { guid: 0x80000001, name: 'HiddenParts', objCellId: 0xa9b40155, record: record(0, 0, { hidden: [0] }) },
+      { guid: 0x80000002, name: 'FarSide', objCellId: 0xa9b40155, record: record(500, 0) },
+      { guid: 0x80000003, name: 'Drawn', objCellId: 0xa9b40155, record: record(0, 0, { parts: 2 }) },
+      { guid: 0x80000004, name: 'GateClosed', objCellId: 0xa9b40155, record: record(0, 0, { drawn: false }) },
+      { guid: 0x80000005, name: 'Partless', objCellId: 0xa9b40155, record: { ...record(0, 0), geometry: false } },
+    ];
+    const rec = await withObjects(objs, () => run(rig, 1));
     const by = (n: string) => rec.serverRoots.find((r) => r.n.endsWith(n))!;
     expect(by('HiddenParts').parts).toEqual({ m: 1, vis: 0, fr: 1, ok: 0 });
     expect(by('FarSide').parts).toEqual({ m: 1, vis: 1, fr: 0, ok: 0 });
-    expect(by('Drawn').parts).toEqual({ m: 1, vis: 1, fr: 1, ok: 1 });
+    expect(by('Drawn').parts).toEqual({ m: 2, vis: 2, fr: 2, ok: 2 });
+    expect(by('GateClosed').v).toBe(false);
+    expect(rec.serverRoots.some((r) => r.n.endsWith('Partless'))).toBe(false);
     const text = formatCensusSummary(analyzeCensus(rec)).join('\n');
     expect(text).toMatch(/HiddenParts \| a9b40155 \| all 1 parts hidden/);
     expect(text).toMatch(/FarSide \| a9b40155 \| all 1 parts' bounding spheres outside the view frustum/);
-    expect(text).not.toMatch(/Drawn \| a9b40155 \| (all|no mesh|visible|\d)/); // it was submitted, so it is not in the not-submitted table
+    expect(text).toMatch(/GateClosed \| a9b40155 \| hidden by the game/);
+    expect(text).toMatch(/Drawn \| a9b40155 \| 2 of 2 parts visible and in the frustum but none submitted to three/);
   });
 
   it('a pass that runs on only some frames does not split a draw into two identities', async () => {

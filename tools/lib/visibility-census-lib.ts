@@ -150,11 +150,10 @@ export const CENSUS_CAPTURE_SRC = String.raw`async function censusCapture(render
   const orig = renderer.renderBufferDirect;
   const ownRender = Object.prototype.hasOwnProperty.call(renderer, 'render');
   const origRender = renderer.render;
-  // The server objects the scene holds (top-level server_ and player_ roots, found by a walk that does not descend into them), with their visibility AS THREE WILL SEE IT:
-  // taken when the world's render() starts (the doorway cull and the game's own rules have set visible by then, and some of them put it back after the render).
-  // C1b-3f-5: a server object has no scene node, so the walk below for server_ roots would find none and the census would read clean: refuse while any object has parts on its record.
-  { const som0 = typeof window !== 'undefined' && window.__ac && window.__ac.serverObjectManager;
-    if (som0 && som0.getAllObjects) for (const o0 of som0.getAllObjects().values()) if (o0 && o0.record && o0.record.geometry === true) throw new Error('visibility-census: server objects have no scene node (C1b-3f-5), so the scene walk would see no server_ roots; this tool has not been ported to the record'); }
+  // The server objects the game holds, with their visibility AS THE GAME WILL DRAW THEM: taken when the world's render() starts (the game's own rules have set \`drawn\` by then).
+  // C1b-3f-5: a server object is its ObjectRecord and acgl2 draws it, so it has no scene node and none of its parts is a three draw: the snapshot reads the records, under the
+  // names the three roots had (server_<guid hex>_<name>, player_character for the local player), so a root with \`v\` false is "closed by the game's visibility rules" and an open one
+  // is "drawn by acgl2" (it never reaches the occlusion queries below, which see three draws only).
   let serverRoots = [];
   /** The root's origin in the camera's normalised device coordinates [x, y, w]: w is the view depth (negative or zero: behind the camera). null when the camera has no matrices. */
   const clipOf = (camera, pos) => {
@@ -181,52 +180,27 @@ export const CENSUS_CAPTURE_SRC = String.raw`async function censusCapture(render
     const mk = (a, sign, b) => { const q = [a[0] + sign * b[0], a[1] + sign * b[1], a[2] + sign * b[2], a[3] + sign * b[3]]; const l = Math.hypot(q[0], q[1], q[2]) || 1; return [q[0] / l, q[1] / l, q[2] / l, q[3] / l]; };
     return [mk(r3, 1, r0), mk(r3, -1, r0), mk(r3, 1, r1b), mk(r3, -1, r1b), mk(r3, 1, r2), mk(r3, -1, r2)];
   };
-  /** The mesh parts under a root: how many, how many are visible up to the root's parent, and how many have a bounding sphere inside the frustum (a re-implementation of three's test; approximate for skinned and instanced meshes). */
-  const partsOf = (root, planes) => {
-    let meshes = 0, vis = 0, inFrustum = 0, drawable = 0;
-    const stack = [root];
-    while (stack.length && meshes < 256) {
-      const n = stack.pop();
-      if (n.isMesh) {
-        meshes++;
-        const visible = chainVisible(n);
-        if (visible) vis++;
-        let inside = true;
-        const g = n.geometry;
-        if (planes && g) {
-          if (!g.boundingSphere && typeof g.computeBoundingSphere === 'function') g.computeBoundingSphere();
-          const sph = g.boundingSphere;
-          const e = n.matrixWorld && n.matrixWorld.elements;
-          if (sph && e) {
-            const cx = e[0] * sph.center.x + e[4] * sph.center.y + e[8] * sph.center.z + e[12];
-            const cy = e[1] * sph.center.x + e[5] * sph.center.y + e[9] * sph.center.z + e[13];
-            const cz = e[2] * sph.center.x + e[6] * sph.center.y + e[10] * sph.center.z + e[14];
-            const sc = Math.max(Math.hypot(e[0], e[1], e[2]), Math.hypot(e[4], e[5], e[6]), Math.hypot(e[8], e[9], e[10]));
-            const rad = sph.radius * sc;
-            for (let i = 0; i < 6; i++) if (planes[i][0] * cx + planes[i][1] * cy + planes[i][2] * cz + planes[i][3] < -rad) { inside = false; break; }
-          }
-        }
-        if (inside) inFrustum++;
-        if (inside && visible) drawable++;
-      }
-      for (let i = 0; i < n.children.length; i++) stack.push(n.children[i]);
-    }
-    return { m: meshes, vis: vis, fr: inFrustum, ok: drawable };
+  /** The sphere test of a record's root (2 m around its place) against the frustum planes: true when it is not wholly outside one. */
+  const sphereInside = (planes, p, rad) => { if (!planes) return true; for (let i = 0; i < 6; i++) if (planes[i][0] * p[0] + planes[i][1] * p[1] + planes[i][2] * p[2] + planes[i][3] < -rad) return false; return true; };
+  /** One record as a server root row: parts = the live parts the record holds (\`m\`), those not hidden while its gate is open (\`vis\`), those whose root sphere (2 m) is in the frustum (\`fr\`), and those both (\`ok\`). */
+  const rootRow = (name, rc, cellId, camera, planes) => {
+    const pos = [r1(rc.pos[0]), r1(rc.pos[1]), r1(rc.pos[2])];
+    let live = 0, shown = 0; for (let i = 0; i < rc.partCount; i++) if (rc.partLive[i] === 1) { live++; if (rc.partHidden[i] !== 1) shown++; }
+    const inside = sphereInside(planes, rc.pos, 2);
+    const vis = rc.drawn === true ? shown : 0;
+    return { n: name.slice(0, 80), v: rc.drawn === true, cv: rc.drawn === true, c: cellId, ck: cellId ? 'o' : '', pos: pos, clip: clipOf(camera, pos), parts: { m: live, vis: vis, fr: inside ? live : 0, ok: inside ? vis : 0 } };
   };
   const snapRoots = (camera) => {
     const out = [];
     const planes = planesOf(camera);
-    const stack = [worldScene];
-    while (stack.length) {
-      const n = stack.pop();
-      const nm = typeof n.name === 'string' ? n.name : '';
-      if (nm.indexOf('server_') === 0 || nm.indexOf('player_') === 0) {
-        const cell = cellOf(n);
-        const pos = posOf(n);
-        out.push({ n: nm.slice(0, 80), v: n.visible !== false, cv: chainVisible(n), c: cell[0], ck: cell[1], pos: pos, clip: clipOf(camera, pos), parts: partsOf(n, planes) });
-        continue;
+    const som = typeof window !== 'undefined' && window.__ac && window.__ac.serverObjectManager;
+    if (som && som.getAllObjects) {
+      for (const o of som.getAllObjects().values()) {
+        const rc = o && o.record; if (!rc || rc.geometry !== true) continue;
+        out.push(rootRow('server_' + (o.guid >>> 0).toString(16) + '_' + String(o.name || ''), rc, typeof o.objCellId === 'number' ? o.objCellId >>> 0 : 0, camera, planes));
       }
-      for (let i = 0; i < n.children.length; i++) stack.push(n.children[i]);
+      const self = som.records && som.records.self;
+      if (self && self.partCount > 0) out.push(rootRow('player_character', self, typeof self.cellId === 'number' && self.cellId > 0 ? self.cellId >>> 0 : 0, camera, planes));
     }
     serverRoots = out;
   };
@@ -1035,7 +1009,7 @@ export function formatCensusSummary(a: CensusAnalysis, opts: SummaryOptions = {}
         if (p.vis === 0) return `all ${p.m} parts hidden (part-level visible = false)`;
         if (p.fr === 0) return `all ${p.m} parts' bounding spheres outside the view frustum`;
         if (p.ok === 0) return `${p.vis} of ${p.m} parts visible and ${p.fr} in the frustum, none both`;
-        return `${p.ok} of ${p.m} parts visible and in the frustum but none submitted (origin ${s.inView ? 'in' : 'outside'} view)`;
+        return `${p.ok} of ${p.m} parts visible and in the frustum but none submitted to three (acgl2 draws a server object from its record; origin ${s.inView ? 'in' : 'outside'} view)`;
       }
       return s.inView === false ? 'visible, origin outside the view' : s.inView === true ? 'visible and in view but not submitted' : 'visible, view unknown';
     };

@@ -146,14 +146,21 @@ export const FAKE_COSTS = { animPerAnimated: 0.4, animBase: 0.1, hud: 0.8, matri
 export const FULL_WORLD: WorldSpec = { scenery: 5, statics: 3, buildings: 4, terrain: 6, objects: 8, animated: 8, particles: 3, heldCasters: 3, cellMeshes: 3, floodRooms: 8 };
 
 /** A ServerObject as the manager holds it: `mesh` (ServerObject.mesh) and the cull state applyVisibility reads (here one flag standing for _culledByCell / lostCell / outOfWorld / PhysicsState hide). */
-export interface FakeObject { guid: number; name: string; mesh: THREE.Object3D; hiddenByGame: boolean; /** The env cell the object stands in (ServerObject.objCellId): even guids in the cell the fake flood reaches (0x70133), odd ones in one it does not (0x70140). */ objCellId?: number }
+/**
+ * The record of a server object as the tools read it (C1b-3f-5: a server object has no node). `drawn` is the gate acgl2's object feed reads; the fake world models the feed as
+ * "an object group is drawn while its record's gate is open" (see `tick`), and stamps `drawnFrame` the way the feed does, so `feed.drewRecord(rec)` answers like the real one.
+ */
+export interface FakeRecord { geometry: boolean; drawn: boolean; epoch: number; drawnFrame: number; pos: Float64Array; quat: Float64Array; objScale: number; partCount: number }
+
+/** A ServerObject as the manager holds it: `record` (what the tools read) and `mesh`, the fake's own stand-in for the parts acgl2 draws (never read by a tool), plus the cull state applyVisibility reads (here one flag standing for _culledByCell / lostCell / outOfWorld / PhysicsState hide). */
+export interface FakeObject { guid: number; name: string; record: FakeRecord; mesh: THREE.Object3D; hiddenByGame: boolean; /** The env cell the object stands in (ServerObject.objCellId): even guids in the cell the fake flood reaches (0x70133), odd ones in one it does not (0x70140). */ objCellId?: number }
 
 export interface FakeWorld {
   page: PerfPage & { win: Record<string, any> };
   scene: THREE.Scene;
   clock: () => number;
   som: {
-    getAllObjects(): Map<number, FakeObject>; updateAnimations(dt: number): void; applyVisibility(o: FakeObject): void; updateInteriorVisibility(): void;
+    getAllObjects(): Map<number, FakeObject>; updateAnimations(dt: number): void; applyVisibility(o: FakeObject): void; updateInteriorVisibility(): void; applyVisibilityCalls: number;
     calls: number; animatedObjects: Map<number, { steps: number; update(dt: number): void }>; localPlayerGuid: number;
     remoteTransitionWorld: object | null; transitionStats: { runs: number; blocked: number };
   };
@@ -237,8 +244,10 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     add(g);
   }
   let cullCastersOn = true; // acDebug.setCullCasters (main.ts)
+  // acgl2's object feed as the tools read it (`__ac.acgl2.objectFeed()`): `drewRecord(rec)` is true for a record the feed filed and posed in the frame it last ran (`tick` stamps it).
+  const objectFeed = { drewRecord: (rec: FakeRecord): boolean => rec.drawnFrame === frameNo, handleOf: (_guid: number): number => -1 };
   // The acgl2 contract: the stats are what the LAST frame did, so they stay 0 until a frame ran.
-  const acgl2State = { enabled: true, frameMs: 0, stats: { draws: 0, glCalls: 0, programSwitches: 0, textureBinds: 0, triangles: 0, partsTested: 0, partsDrawn: 0, cullMs: 0, submitMs: 0 } };
+  const acgl2State = { enabled: true, frameMs: 0, objectFeed: () => objectFeed, stats: { draws: 0, glCalls: 0, programSwitches: 0, textureBinds: 0, triangles: 0, partsTested: 0, partsDrawn: 0, cullMs: 0, submitMs: 0 } };
   const acgl2Draws = 12;
   let unreachedEmittersOverride: boolean | null = null;
   // acDebug.setDungeonCellFlood (main.ts, dreamweave/perf/dungeonCellFlood.ts): the DreamWeave page default is on; the fake dungeon has two cell groups the rule hides per render while it is.
@@ -321,13 +330,14 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   const animatedObjects = new Map<number, FakeAnimated>();
   const addObject = (guid: number, name: string, meshName: string, animated: boolean): void => {
     const g = new THREE.Group(); g.name = meshName; g.add(mesh('part_0')); g.add(mesh('part_1')); add(g);
-    objects.set(guid, { guid, name, mesh: g, hiddenByGame: false, objCellId: guid % 2 === 0 ? 0x70133 : 0x70140 });
+    const record: FakeRecord = { geometry: true, drawn: true, epoch: 1, drawnFrame: -1, pos: Float64Array.of(guid % 7, 0, guid % 5), quat: Float64Array.of(0, 0, 0, 1), objScale: 1, partCount: 2 };
+    objects.set(guid, { guid, name, record, mesh: g, hiddenByGame: false, objCellId: guid % 2 === 0 ? 0x70133 : 0x70140 });
     if (animated) animatedObjects.set(guid, new FakeAnimated());
   };
   addObject(ME, 'Perf Bench', 'player_character', true);
   for (let i = 0; i < spec.objects; i++) {
     const guid = 0x80000000 + i; addObject(guid, `Drudge ${i}`, `server_${guid.toString(16)}_Drudge ${i}`, i < spec.animated);
-    if (i < (spec.culled ?? 0)) { const o = objects.get(guid)!; o.hiddenByGame = true; o.mesh.visible = false; }
+    if (i < (spec.culled ?? 0)) { const o = objects.get(guid)!; o.hiddenByGame = true; o.record.drawn = false; o.mesh.visible = false; }
   }
 
   // The shadow-cost-split caster set (WorldSpec.shadowCasters): the parts of every object group (the local player's included: characters cast in the near cascade only) and the pooled meshes.
@@ -368,10 +378,11 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     /** :3627 */
     readonly transitionStats = { runs: 0, blocked: 0 };
     getAllObjects(): typeof objects { return this.objects; }
-    /** :2309 (private): the mesh is drawn unless the game hides or culls the object. */
-    applyVisibility(o: FakeObject): void { if (o.mesh) o.mesh.visible = !o.hiddenByGame; }
+    /** :2300 (private): the record is drawn unless the game hides or culls the object (`rec.drawn = !noDraw && !culled`). */
+    applyVisibility(o: FakeObject): void { if (o.record && o.record.geometry) o.record.drawn = !o.hiddenByGame; }
+    applyVisibilityCalls = 0;
     /** :2665, called once per frame by the loop (main.ts:22541): applyVisibility for EVERY object with a mesh. */
-    updateInteriorVisibility(): void { for (const o of this.objects.values()) { if (!o.mesh) continue; this.applyVisibility(o); } }
+    updateInteriorVisibility(): void { for (const o of this.objects.values()) { if (!o.record || !o.record.geometry) continue; this.applyVisibility(o); } }
     updateProjectiles(_dt: number): void { /* :3649 */ }
     updateAnimations(dt: number): void {
       this.calls++; this.animClock += dt; advance(FAKE_COSTS.animBase);
@@ -636,7 +647,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
       // main.ts __ac.cellVisibility (the probe handle) and __ac.dungeonCollision.findCellContaining, the pair the unreached ablation rows read: a fake dungeon whose flood reaches cell 0x133 only.
       cellVisibility: () => ({ camCell: 0x70133, pvs: [0x133, 0x140], flood: [0x133], graphCells: 2 }),
       dungeonCollision: { findCellContaining: (x: number, _z: number, _y: number, lb: number): number => ((lb & 0xffff0000) | (x < 10 ? 0x133 : 0x140)) >>> 0 },
-      ...(spec.acgl2 ? { acgl2: acgl2State } : {}),
+      acgl2: spec.acgl2 ? acgl2State : { objectFeed: () => objectFeed },
       framePhases, sceneManager, serverObjectManager: som, gameUI, combatOverlay, spellEffects, ...(gfxDebug ? { gfxDebug } : {}),
       landblockObjects: { loadedBuildingMeshes: new Map([[0xa8b4, buildingFallbacks]]) },
       skybox: { skyObjectsGroup },
@@ -684,6 +695,9 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     if (queryLive()) for (const m of queryHidden) m.visible = false;
     if (doorOn()) doorRuns++;   // one cull update per frame
     if (doorEngaged()) for (const m of doorHidden) m.visible = false;
+    // The object feed (acgl2, inside the world draw): an object is filed, posed and drawn only while its record's gate is open. The fake's stand-in for the drawn parts is the object's group,
+    // shown while the gate is open; the stamp is the feed's (`drawnFrame = frame`, read by `feed.drewRecord`).
+    for (const o of objects.values()) { if (o.mesh) o.mesh.visible = o.record.drawn; if (o.record.drawn) o.record.drawnFrame = frameNo; }
     sceneManager.render();
     if (spec.acgl2) { acgl2State.stats.draws = acgl2Draws; acgl2State.stats.glCalls = acgl2Draws * 3; acgl2State.frameMs = 0.8; }
     animLodFrozen = 0;

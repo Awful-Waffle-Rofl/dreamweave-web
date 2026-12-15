@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
-  ABLATIONS, ABLATION_NAMES, OBJECT_ROOTS_JS, CONTROL_FRAMES, ablationAddsWork, ablationBaseParams, ablationByName, diffFingerprints, fingerprintTask, judgeControl, restoreCheck,
+  ABLATIONS, ABLATION_NAMES, REMOTE_OBJECTS_JS, CONTROL_FRAMES, ablationAddsWork, ablationBaseParams, ablationByName, diffFingerprints, fingerprintTask, judgeControl, restoreCheck,
   type Ablation, type SceneFingerprint,
 } from '../tools/lib/ablations.ts';
 import {
@@ -97,22 +97,43 @@ describe('apply then revert', () => {
   it('objects.hidden leaves the local player visible; objects.anim leaves no own property after revert', async () => {
     const w = createFakeWorld(FULL_WORLD);
     await w.page.evaluate(ablationByName('objects.hidden').apply);
-    expect(w.scene.children.find((c) => c.name === 'player_character')!.visible).toBe(true);
-    expect(w.scene.children.filter((c) => c.name.startsWith('server_') && c.visible).length).toBe(0);
+    expect(w.som.getAllObjects().get(w.som.localPlayerGuid)!.record.drawn).toBe(true);
+    expect([...w.som.getAllObjects().values()].filter((o) => o.guid !== w.som.localPlayerGuid && o.record.drawn).length).toBe(0);
     await w.page.evaluate(ablationByName('objects.anim').apply);
     expect(Object.prototype.hasOwnProperty.call(w.som, 'updateAnimations')).toBe(true);
     await w.page.evaluate(ablationByName('objects.anim').revert);
     expect(Object.prototype.hasOwnProperty.call(w.som, 'updateAnimations')).toBe(false);
   });
-  it('C1b-3f-5: a server object that draws from its ObjectRecord (no mesh node) makes the object rows throw instead of hiding nothing', async () => {
+  it('C1b-3f-5: a server object that is only its ObjectRecord (no mesh node) is hidden through the record gate and listed; a partless one is skipped, and revert has the game re-derive the gate', async () => {
     const w = createFakeWorld(FULL_WORLD);
-    const roots = `(${OBJECT_ROOTS_JS})().length`;
-    // control: a partless record-only object is not an error (nothing to hide, nothing hidden by mistake)
-    (w.som.getAllObjects() as Map<number, unknown>).set(0x7fff0001, { guid: 0x7fff0001, record: { geometry: false } });
+    const roots = `(${REMOTE_OBJECTS_JS})().length`;
+    const all = w.som.getAllObjects() as Map<number, unknown>;
+    // control: a partless record-only object is not an error and not an object the rows act on (nothing to hide, nothing hidden by mistake)
+    all.set(0x7fff0001, { guid: 0x7fff0001, record: { geometry: false, drawn: true } });
     expect(await w.page.evaluate(roots)).toBe(FULL_WORLD.objects);
-    (w.som.getAllObjects() as Map<number, unknown>).set(0x7fff0002, { guid: 0x7fff0002, record: { geometry: true } });
-    await expect(w.page.evaluate(roots)).rejects.toThrow(/ObjectRecord.*has not been ported/);
-    await expect(w.page.evaluate(ablationByName('objects.hidden').apply)).rejects.toThrow(/server object 7fff0002 draws from its ObjectRecord/);
+    // a record-only object WITH parts (no mesh, as every real object now): listed, and hidden by closing its gate
+    const rec = { geometry: true, drawn: true, epoch: 1, drawnFrame: -1, pos: Float64Array.of(1, 0, 1), quat: Float64Array.of(0, 0, 0, 1), objScale: 1, partCount: 2 };
+    all.set(0x7fff0002, { guid: 0x7fff0002, hiddenByGame: false, record: rec });
+    expect(await w.page.evaluate(roots)).toBe(FULL_WORLD.objects + 1);
+    const a = ablationByName('objects.hidden');
+    const info = (await w.page.evaluate(a.apply)) as { touched: string[] };
+    expect(rec.drawn).toBe(false);
+    expect(info.touched).toContain('rec:7fff0002');
+    expect(info.touched).not.toContain('rec:7fff0001'); // the partless object is not touched
+    expect((all.get(0x7fff0001) as { record: { drawn: boolean } }).record.drawn).toBe(true);
+    await w.page.evaluate(a.revert);
+    expect(rec.drawn).toBe(true);
+  });
+  it('the objects.hidden control counts what the object feed drew: with the gate closed the record is not drawn by the feed, and the observer reads 0 (not a draw count under a node)', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const a = ablationByName('objects.hidden');
+    expect(await w.page.evaluate(a.control.observe)).toBe(FULL_WORLD.objects);
+    await w.page.evaluate(a.apply);
+    expect(await w.page.evaluate(a.control.observe)).toBe(0);
+    // a page without the acgl2 object feed refuses, naming it, instead of reading 0
+    const bare = createFakeWorld(FULL_WORLD);
+    delete (bare.page.win.__ac as Record<string, unknown>).acgl2;
+    await expect(bare.page.evaluate(a.control.observe)).rejects.toThrow(/objectFeed\(\) is missing/);
   });
   it('interiors.hidden hides the cell groups only while renderer.render runs, and the game keeps its own visible flags', async () => {
     const w = createFakeWorld(FULL_WORLD);
@@ -197,8 +218,9 @@ describe('controls', () => {
     const w = createFakeWorld(FULL_WORLD);
     expect(await w.page.evaluate(ablationByName('scenery.hidden').control.observe)).toBe(w.drawsByPrefix('sceneryinst_', 3));
     expect(await w.page.evaluate(ablationByName('scenery.hidden').control.observe)).toBe(FULL_WORLD.scenery);
-    expect(await w.page.evaluate(ablationByName('objects.hidden').control.observe)).toBe(w.drawsByPrefix('server_', 3));
-    expect(await w.page.evaluate(ablationByName('objects.hidden').control.observe)).toBe(FULL_WORLD.objects * 2); // each server object has two part meshes
+    // objects.hidden: the feed's drawn-record count per frame, against the host-side count of the fake's two part meshes per drawn object
+    expect(await w.page.evaluate(ablationByName('objects.hidden').control.observe)).toBe(FULL_WORLD.objects);
+    expect(w.drawsByPrefix('server_', 3)).toBe(FULL_WORLD.objects * 2);
   });
   it('the call observer counts one real updateAnimations per frame', async () => {
     const w = createFakeWorld(FULL_WORLD);
@@ -1607,14 +1629,14 @@ describe('revert never overwrites what the game did meanwhile (F3)', () => {
     const w = createFakeWorld(FULL_WORLD);
     const x = objectByName(w, 0);
     x.hiddenByGame = true; w.som.applyVisibility(x); // culled when the ablation applies
-    expect(x.mesh.visible).toBe(false);
+    expect(x.record.drawn).toBe(false);
     const a = ablationByName('objects.hidden');
     await w.page.evaluate(a.apply);
     x.hiddenByGame = false; w.som.applyVisibility(x); // the game un-culls it mid-slice (through the wrapper: the ablation still holds it hidden)
-    expect(x.mesh.visible).toBe(false);
+    expect(x.record.drawn).toBe(false);
     const info = (await w.page.evaluate(a.revert)) as { gameOwned: string[] };
-    expect(x.mesh.visible).toBe(true); // the old code restored the saved `false` here
-    expect(info.gameOwned).toContain(x.mesh.uuid);
+    expect(x.record.drawn).toBe(true); // the old code restored the saved `false` here
+    expect(info.gameOwned).toContain('rec:' + (x.guid >>> 0).toString(16));
   });
   it('objects.hidden: an object the game culled mid-slice is not shown by the restore', async () => {
     const w = createFakeWorld(FULL_WORLD);
@@ -1623,9 +1645,9 @@ describe('revert never overwrites what the game did meanwhile (F3)', () => {
     await w.page.evaluate(a.apply);
     y.hiddenByGame = true; w.som.applyVisibility(y); // culled mid-slice (still hidden by the ablation too)
     await w.page.evaluate(a.revert);
-    expect(y.mesh.visible).toBe(false); // restoring the saved `true` would draw a culled object
+    expect(y.record.drawn).toBe(false); // restoring the saved `true` would draw a culled object
     // every other object came back
-    expect([...w.som.getAllObjects().values()].filter((o) => o.guid !== w.som.localPlayerGuid && o !== y).every((o) => o.mesh.visible)).toBe(true);
+    expect([...w.som.getAllObjects().values()].filter((o) => o.guid !== w.som.localPlayerGuid && o !== y).every((o) => o.record.drawn)).toBe(true);
   });
   it('pooled meshes: only a mesh still hidden by the ablation is restored; one the game showed is left', async () => {
     const w = createFakeWorld(FULL_WORLD);
@@ -1992,17 +2014,17 @@ describe('objects.hidden holds against the game\'s per-frame visibility pass (fi
   const LIVE: WorldSpec = { ...FULL_WORLD, objects: 10, animated: 7, culled: 4 };
   const servers = (w: ReturnType<typeof createFakeWorld>): FakeObject[] => [...w.som.getAllObjects().values()].filter((o) => o.guid !== w.som.localPlayerGuid);
 
-  it('the fake world runs the game\'s per-frame pass: a one-time `visible = false` is shown again before the next draw (the old objects.hidden)', () => {
+  it('the fake world runs the game\'s per-frame pass: a one-time `record.drawn = false` is derived again before the next draw (a bare write of the gate)', () => {
     const w = createFakeWorld(LIVE);
     expect(w.drawsByPrefix('server_', 3)).toBe(6 * 2);
-    for (const o of servers(w)) o.mesh.visible = false; // what the old apply did, once
+    for (const o of servers(w)) o.record.drawn = false; // what a one-time write of the draw gate does
     expect(w.drawsByPrefix('server_', 3)).toBe(6 * 2); // 24 before, 24 after in the live run (4 draws per object there)
   });
   it('apply keeps every server mesh hidden through the per-frame pass (0 draws), the local player stays, culled ones stay culled, and revert restores the game\'s state', async () => {
     const w = createFakeWorld(LIVE);
     const a = ablationByName('objects.hidden');
-    const info = (await w.page.evaluate(a.apply)) as { roots: number; hiddenNow: number; touched: string[] };
-    expect(info).toMatchObject({ roots: 10, hiddenNow: 6 }); // the live run's apply answer
+    const info = (await w.page.evaluate(a.apply)) as { touched: string[] };
+    expect(info.touched.filter((t) => t.startsWith('rec:'))).toHaveLength(10); // every server object with parts, the 4 culled ones too (the local player is not touched)
     expect(w.drawsByPrefix('server_', 5)).toBe(0);
     expect(w.drawsByPrefix('player_character', 3)).toBe(2);
     expect(await w.page.evaluate(a.control.observe)).toBe(0);
@@ -2011,21 +2033,21 @@ describe('objects.hidden holds against the game\'s per-frame visibility pass (fi
     expect(rev.replacedByGame).toBe(false);
     expect(hasOwn(w.som, 'applyVisibility')).toBe(false); // an own property that was not there before is gone again
     expect(w.drawsByPrefix('server_', 3)).toBe(6 * 2);
-    expect(servers(w).filter((o) => o.mesh.visible).length).toBe(6);
-    expect(servers(w).filter((o) => o.hiddenByGame).every((o) => !o.mesh.visible)).toBe(true);
+    expect(servers(w).filter((o) => o.record.drawn).length).toBe(6);
+    expect(servers(w).filter((o) => o.hiddenByGame).every((o) => !o.record.drawn)).toBe(true);
   });
   it('an object that spawns while applied is hidden by the wrapper and comes back at revert; the control and the restore check hold', async () => {
     const w = createFakeWorld(LIVE);
     const a = ablationByName('objects.hidden');
     await w.page.evaluate(a.apply);
-    const spawn: FakeObject = { guid: 0x80000099, name: 'Spawn', mesh: new THREE.Group(), hiddenByGame: false };
+    const spawn: FakeObject = { guid: 0x80000099, name: 'Spawn', record: { geometry: true, drawn: true, epoch: 1, drawnFrame: -1, pos: Float64Array.of(2, 0, 2), quat: Float64Array.of(0, 0, 0, 1), objScale: 1, partCount: 2 }, mesh: new THREE.Group(), hiddenByGame: false };
     spawn.mesh.name = 'server_80000099_Spawn'; spawn.mesh.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial()));
     w.scene.add(spawn.mesh); w.som.getAllObjects().set(spawn.guid, spawn);
     w.som.applyVisibility(spawn); // the spawn path calls applyVisibility (ServerObjectManager.ts:1550 and others)
-    expect(spawn.mesh.visible).toBe(false);
+    expect(spawn.record.drawn).toBe(false);
     expect(w.drawsByPrefix('server_', 3)).toBe(0);
     await w.page.evaluate(a.revert);
-    expect(spawn.mesh.visible).toBe(true);
+    expect(spawn.record.drawn).toBe(true);
   });
   it('through the runner and analysis the row is NOT refused and attributes the modelled cost (the live run refused it: ablated quantity reached 24)', async () => {
     const { records, ablations } = await record(LIVE, ['objects.hidden', 'hud.hidden']);
@@ -2034,7 +2056,7 @@ describe('objects.hidden holds against the game\'s per-frame visibility pass (fi
     expect(row.reason).toBeUndefined();
     expect(row.refused).toBe(false);
     expect(Math.max(...row.control.ablated)).toBe(0);
-    expect(Math.min(...row.control.base)).toBe(6 * 2);
+    expect(Math.min(...row.control.base)).toBe(6); // the feed drew 6 remote objects (4 are culled in base)
     expect(row.restore.mismatched).toEqual([]);
     // 12 part draws at 0.03 each, plus the matrix walk of the hidden subtrees: more than the noise floor, a clear improvement
     expect(row.work!.deltaMs).toBeLessThan(-12 * FAKE_COSTS.draw * 0.9);
@@ -2087,7 +2109,7 @@ describe('objects.hidden holds against the game\'s per-frame visibility pass (fi
     const w = createFakeWorld(LIVE);
     const a = ablationByName('objects.hidden');
     await w.page.evaluate(a.apply);
-    const gameFn = function (this: unknown, o: FakeObject): void { o.mesh.visible = true; };
+    const gameFn = function (this: unknown, o: FakeObject): void { o.record.drawn = true; };
     (w.som as unknown as { applyVisibility: unknown }).applyVisibility = gameFn;
     const rev = (await w.page.evaluate(a.revert)) as { replacedByGame: boolean };
     expect(rev.replacedByGame).toBe(true);
@@ -2097,7 +2119,7 @@ describe('objects.hidden holds against the game\'s per-frame visibility pass (fi
     const realEval = world.page.evaluate;
     world.page.evaluate = async (js: string) => {
       const out = await realEval(js);
-      if (js === a.apply) (world.som as unknown as { applyVisibility: unknown }).applyVisibility = function (this: unknown, o: FakeObject): void { o.mesh.visible = !o.hiddenByGame; };
+      if (js === a.apply) (world.som as unknown as { applyVisibility: unknown }).applyVisibility = function (this: unknown, o: FakeObject): void { o.record.drawn = !o.hiddenByGame; };
       return out;
     };
     const records = await runSchedule(world.page, buildSchedule(['objects.hidden'], CYCLES), [a], RUN);
@@ -2111,7 +2133,7 @@ describe('objects.hidden holds against the game\'s per-frame visibility pass (fi
     delete (Object.getPrototypeOf(w.som) as Record<string, unknown>).applyVisibility;
     await expect(runSchedule(w.page, buildSchedule(['objects.hidden'], 3), [ablationByName('objects.hidden')], RUN)).rejects.toThrow(/applyVisibility is missing/);
     expect(Object.keys(w.page.win.__perfAbl ?? {})).toEqual([]);
-    expect(servers(w).filter((o) => !o.hiddenByGame).every((o) => o.mesh.visible)).toBe(true); // the roots the apply hid before it threw are shown again
+    expect(servers(w).filter((o) => !o.hiddenByGame).every((o) => o.record.drawn)).toBe(true); // the gates the apply closed before it threw are open again
   });
 });
 

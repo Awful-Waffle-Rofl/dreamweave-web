@@ -12,7 +12,7 @@
 import pixelmatch from 'pixelmatch';
 import { PNG } from 'pngjs';
 import { frozenTask, hideParticlesTask, restoreParticlesTask } from './inline-ab.ts';
-import { SERVER_OBJECT_NODE_JS } from './server-object-node.ts';
+import { SERVER_OBJECT_RECORDS_JS } from './server-object-records.ts';
 import type { PerfPage, PerfScenario } from './perf-scenario.ts';
 
 export const PIXEL_THRESHOLD = 0.1;
@@ -37,19 +37,15 @@ export function capturePixelsTask(maskServerObjects: boolean): string {
     let bin = ''; for (let i = 0; i < px.length; i += 0x8000) bin += String.fromCharCode.apply(null, px.subarray(i, i + 0x8000));
     const masks = [];
     if (${maskServerObjects}) {
-      ${SERVER_OBJECT_NODE_JS}
+      ${SERVER_OBJECT_RECORDS_JS}
       const cam = sm.camera; cam.updateMatrixWorld();
       const V = cam.matrixWorldInverse.elements, P = cam.projectionMatrix.elements;
       const all = ac.serverObjectManager && ac.serverObjectManager.getAllObjects && ac.serverObjectManager.getAllObjects();
       if (all) for (const [, o] of all) {
-        const m = nodeOf(o, 'perf-ab pixel masks'); if (!m || !m.visible) continue;
-        let cx, cy, cz, r;
-        if (m.geometry && m.geometry.boundingSphere === null && m.geometry.computeBoundingSphere) m.geometry.computeBoundingSphere();
-        const sph = m.geometry && m.geometry.boundingSphere;
-        const e = m.matrixWorld.elements;
-        if (sph) { cx = e[0]*sph.center.x + e[4]*sph.center.y + e[8]*sph.center.z + e[12]; cy = e[1]*sph.center.x + e[5]*sph.center.y + e[9]*sph.center.z + e[13]; cz = e[2]*sph.center.x + e[6]*sph.center.y + e[10]*sph.center.z + e[14];
-          r = sph.radius * Math.max(Math.hypot(e[0], e[1], e[2]), Math.hypot(e[4], e[5], e[6]), Math.hypot(e[8], e[9], e[10])); }
-        else { cx = e[12]; cy = e[13]; cz = e[14]; r = 2; }
+        // A server object is its record (C1b-3f-5): it is drawn while record.drawn holds, at record.pos (the Y-up place a three root had). The old root was a Group with no
+        // geometry, so the mask was always the root's origin with a 2 m sphere (grown by MASK_GROW): the same here.
+        const rec = recOf(o); if (!rec || !rec.drawn) continue;
+        const cx = rec.pos[0], cy = rec.pos[1], cz = rec.pos[2], r = 2;
         const vx = V[0]*cx + V[4]*cy + V[8]*cz + V[12], vy = V[1]*cx + V[5]*cy + V[9]*cz + V[13], vz = V[2]*cx + V[6]*cy + V[10]*cz + V[14];
         if (vz >= -0.1) continue; // behind the camera
         const clipW = -vz;
