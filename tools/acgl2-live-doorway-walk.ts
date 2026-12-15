@@ -5,6 +5,9 @@
  *
  *   bash tools/acgl2-milestone.sh shots-cand -- ...    (ACGL2_MILESTONE_TOOL=tools/acgl2-live-doorway-walk.ts; shots-ref serves the three reference)
  *   --scenario owner-bug-cottage-doorway --label walk --runs-dir runs-acgl2 [--reps 2] [--cycles 0] [--step-ms 900] [--pulses 14] [--walk-in-ms 1800]
+ *   [--lag <m>] [--zoom <m>]   --lag: acDebug.setStepLagOverride (the drawn player a fixed m behind its body, the controlled stand-in for the step
+ *   smoother's lag that put the camera's pivot outside a doorway the body had entered: BUG.doorway-flash; the reference build has no such hook and
+ *   logs it skipped); --zoom: the camera boom the walk asks for (camera-pins cameraZoomToJs; a door or wall still clips it).
  *
  * Phase A walks continuously (key held) for `reps` round trips and records a row per animation frame; phase B walks in pulses of one short key press and takes a screenshot after each
  * (a static look at every step of the doorway). Output `<runs-dir>/<label>/walk.json` (rows, flashes, transitions, shot list) and `shot-<n>.jpg`. Exit 0, 3 the page did not arrive.
@@ -17,8 +20,9 @@ import { defaultDeps } from './perf-ablate.ts';
 import { gotoFailureText } from './lib/perf-scenario.ts';
 import { holdKey, teleport } from './lib/acgl2-live-drive.ts';
 import { yawOfCompass } from './acgl2-milestone-shots.ts';
+import { cameraZoomToJs } from './lib/camera-pins.ts';
 
-export type WalkRow = [number, number, number, number, number, number, number, number, number, number, number, unknown?];
+export type WalkRow = [number, number, number, number, number, number, number, number, number, number, number];
 
 /**
  * The recorder, one row per animation frame. The reference has no cell frame record (mode -1); its indoor view is `sceneManager.indoorView` (non-null while the viewer's cell draws).
@@ -39,11 +43,11 @@ export const RECORD_JS = `(() => {
   const tick = () => {
     if (rec.stop) return;
     try {
-      const c = camPos(), s = w.acDebug.collisionState(), iv = indoor(), pr = w.acDebug.viewerCellProbe ? w.acDebug.viewerCellProbe() : null;
+      const c = camPos(), s = w.acDebug.collisionState(), iv = indoor();
       const inst = ac.acgl2 && ac.acgl2.debugInstance && ac.acgl2.debugInstance(), cf = inst && inst.cellFrameRecord;
       const row = rec.rows.length;
       rec.rows.push([+performance.now().toFixed(1), +c[0].toFixed(3), +c[1].toFixed(3), +c[2].toFixed(3), s.cellId >>> 0, +s.x.toFixed(3), +s.z.toFixed(3),
-        iv ? 1 : 0, iv ? (iv.viewerCell >>> 0) : 0, cf ? cf.mode : -1, cf ? (cf.landscape ? 1 : 0) : -1, pr ? [pr.playerCell, pr.contains, pr.containsHinted, pr.viewer, pr.indoorViewCell, pr.pivot.map((v) => +v.toFixed(3))] : null]);
+        iv ? 1 : 0, iv ? (iv.viewerCell >>> 0) : 0, cf ? cf.mode : -1, cf ? (cf.landscape ? 1 : 0) : -1]);
       const key = (iv ? 1 : 0) + ':' + (iv ? iv.viewerCell : 0);
       if (canvas) {
         const cap = { row, p: createImageBitmap(canvas) };
@@ -118,6 +122,7 @@ export async function main(argv: string[]): Promise<number> {
   const runsDir = flag('runs-dir', 'runs-acgl2'), settleMs = Number(flag('settle-ms', '12000'));
   const reps = Number(flag('reps', '3')), cycles = Number(flag('cycles', '0')), stepMs = Number(flag('step-ms', '900')), pulses = Number(flag('pulses', '0')), inMs = Number(flag('walk-in-ms', '2200')), outMs = Number(flag('walk-out-ms', '2500'));
   const inYaw = yawOfCompass(Number(flag('in-heading', '315'))), outYaw = yawOfCompass(Number(flag('out-heading', '135')));
+  const lag = argv.includes('--lag') ? Number(flag('lag', 'NaN')) : null, zoom = argv.includes('--zoom') ? Number(flag('zoom', 'NaN')) : null;
   const deps = defaultDeps(log, { argv });
   const scenario = deps.loadScenario(scenarioName);
   const dir = join(resolve(runsDir), label);
@@ -130,6 +135,7 @@ export async function main(argv: string[]): Promise<number> {
       const went = await deps.goto(page, scenario);
       if (!went.arrived) { log(`[doorway-walk] ${gotoFailureText(went)}`); return 3; }
       await page.waitForTimeout(settleMs);
+      if (lag !== null) log(`[doorway-walk] step lag override ${JSON.stringify(await page.evaluate(`window.acDebug.setStepLagOverride ? window.acDebug.setStepLagOverride(${lag}) : 'skipped (no hook)'`))}`);
       await page.evaluate(RECORD_JS);
       let lastStart = 0;
       const take = async (): Promise<WalkRow[]> => { const g = await page.evaluate(TAKE_JS) as { rows: WalkRow[]; start: number; err: string | null }; if (g.err) log(`[doorway-walk] recorder error ${g.err}`); lastStart = g.start; return g.rows; };
@@ -152,6 +158,7 @@ export async function main(argv: string[]): Promise<number> {
         // the arrival's portal-space tunnel lingers for seconds after a teleport and would be what the entry frames show: wait it out before recording anything
         await teleport(page, scenario.teleport, 9000);
         await page.evaluate(`window.acDebug.setPlayerYaw(${inYaw})`);
+        if (zoom !== null) log(`[doorway-walk] rep ${rep}: zoom ${JSON.stringify(await page.evaluate(cameraZoomToJs(zoom, undefined, { exact: true })))}`);
         await page.waitForTimeout(800);
         await take();
         await page.evaluate(TAKE_CAPS_JS);

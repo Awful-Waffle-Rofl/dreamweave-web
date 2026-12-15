@@ -261,6 +261,17 @@ describe('the boom from a cell under the ground (surfaceViewerDistance)', () => 
     it('a path that never was in a cell (pivot and camera both far outside) keeps the player\'s cell: retail\'s failed transition', () => {
       expect(surfaceViewerCell(w(), CELL, new THREE.Vector3(40, 2, RY), pivotAt(35))).toBe(CELL);
     });
+    // BUG.doorway-flash - the drawn player (the pivot) trails the body by part of an animation step, so on the frame the
+    // body enters by the doorway the pivot is still just outside the portal, in no cell. update_viewer's AdjustPosition
+    // of the pivot fails and the transition starts in the player's cell: from there the sphere at the pivot reaches
+    // the land cells, and the camera out on the street is outdoors. The walk used to skip every sample until a first
+    // cell (there was none) and answer the player's cell: one frame drawn from inside.
+    it('a pivot just outside the outside portal (in no cell) begins in the player\'s cell: a camera out on the street is outdoors', () => {
+      expect(w().dc.findCellContaining(14.9, RY, 1.5)).toBe(0);
+      for (const x of [14.5, 12, 10]) expect(surfaceViewerCell(w(), CELL, new THREE.Vector3(x, 2, RY), pivotAt(14.9)), `x ${x}`).toBe(0);
+      // ...and a camera that the boom took back into the room is still the room's
+      expect(surfaceViewerCell(w(), CELL, new THREE.Vector3(18, 2, RY), pivotAt(14.9))).toBe(CELL);
+    });
   });
 });
 
@@ -825,4 +836,73 @@ describe('main.ts writes the viewer light through writeViewerLight (the whole pe
     writeViewerLight(rec, P, V, true, false, 0xa9b40021);
     expect(rec.viewerOn).toBe(true);
   });
+});
+
+// BUG.doorway-flash (owner playtest 2026-12-14) - walking into the Eastham cottage (0xCE95, doorway cell 0x105 into room 0x102)
+// drew one frame of the whole interior over the landscape with the shell gone. The live walk (tools/acgl2-live-doorway-walk.ts,
+// jobs 20261215072628-895cdd and 20261215073724-36030f) caught the frame: the body (the physics position, which picks
+// the player's cell) had just crossed into 0x105 while the drawn player, and so the boom's pivot, trailed it by part of an
+// animation step (StepSmoother) outside the portal. The camera trailed 4.1 m or 5.2 m out on the street.
+describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('BUG.doorway-flash - walking into the Eastham cottage (end-of-retail 0xCE95 0x105)', () => {
+  const DOORWAY = 0xce950105;
+  let c: Awaited<ReturnType<typeof cameraWorld>>;
+  beforeAll(async () => { c = await cameraWorld(0xce, 0x95, { portal: DAT_PATHS.portal, cell: DAT_PATHS.cell }); }, 120_000);
+  /** Walk-in heading (compass 315 in THREE x, z: -x, +z) and the live boom's direction from the pivot (back and up). */
+  const IN = new THREE.Vector3(-1, 0, 1).normalize();
+  const BOOM = new THREE.Vector3(2.9, 0.825, -2.9).normalize();
+  const FEET = 21.0, PIVOT_UP = 0.5;
+  const find = (v: THREE.Vector3, hint = 0) => c.dc.findCellContaining(v.x, v.z, v.y, hint) >>> 0;
+
+  interface WalkFrame { body: number; pivotCell: number; playerCell: number; camCell: number; viewer: number }
+  /**
+   * The player's body walks in through the doorway 1 cm a frame from 1 m outside to 1 m inside (physics position, which
+   * picks the cell: DungeonCollision.nextBodyCell as updateSurfaceCellVisibility runs it), drawn `lag` m behind it; the
+   * camera trails the drawn pivot `boom` m along the live boom direction.
+   */
+  function walkIn(lag: number, boom: number): WalkFrame[] {
+    const start = new THREE.Vector3(39642.141, FEET, 28616.959).addScaledVector(IN, -1);
+    const out: WalkFrame[] = [];
+    let cell = 0xce950019;
+    for (let s = 0; s <= 2; s += 0.01) {
+      const body = start.clone().addScaledVector(IN, s);
+      const next = c.dc.nextBodyCell((cell & 0xffff) >= 0x100 ? cell : 0, body.x, body.z, FEET);
+      cell = next !== 0 ? next >>> 0 : 0xce950019;
+      const pivot = body.clone().addScaledVector(IN, -lag).setY(FEET + PIVOT_UP);
+      const cam = pivot.clone().addScaledVector(BOOM, boom);
+      out.push({ body: s, pivotCell: find(pivot, cell), playerCell: cell, camCell: find(cam, cell), viewer: surfaceViewerCell(c.world, cell, cam, pivot) >>> 0 });
+    }
+    return out;
+  }
+
+  it('the live flash frame: body in 0x105, pivot just outside the portal, camera 4.1 m out: drawn outdoors', () => {
+    // walk9b row 28's pivot was in the cell (viewer outdoors); the flash frame's pivot trailed the body out of it.
+    const body = new THREE.Vector3(39642.141, FEET, 28616.959);
+    expect(c.dc.nextBodyCell(0, body.x, body.z, FEET) >>> 0).toBe(DOORWAY);
+    const pivot = body.clone().addScaledVector(IN, -0.1).setY(FEET + PIVOT_UP);
+    expect(find(pivot, DOORWAY)).toBe(0);
+    for (const boom of [4.183, 5.225]) {
+      const cam = pivot.clone().addScaledVector(BOOM, boom);
+      expect(find(cam, DOORWAY), `boom ${boom}`).toBe(0);
+      expect(surfaceViewerCell(c.world, DOORWAY, cam, pivot) & 0xffff, `boom ${boom}`).toBeLessThan(0x100);
+    }
+  });
+
+  for (const boom of [4.183, 5.225]) {
+    it(`frame by frame, boom ${boom} m, the drawn player 0 to 0.15 m behind the body: never drawn from a cell with the camera on the street`, () => {
+      let entered = 0, pivotOut = 0;
+      for (const lag of [0, 0.03, 0.06, 0.1, 0.13, 0.15]) {
+        const frames = walkIn(lag, boom);
+        for (const [i, f] of frames.entries()) {
+          if ((f.playerCell & 0xffff) >= 0x100) entered++;
+          if ((f.playerCell & 0xffff) >= 0x100 && f.pivotCell === 0) pivotOut++;
+          // the camera stays outside every cell on this walk: the frame is drawn outdoors whatever cell the body is in
+          expect(f.camCell, `lag ${lag} frame ${i}`).toBe(0);
+          expect(f.viewer & 0xffff, `lag ${lag} frame ${i} body ${f.body.toFixed(2)} player ${f.playerCell.toString(16)}`).toBeLessThan(0x100);
+        }
+      }
+      // the walk did go in, and the frames that flashed (body in the cell, pivot still out) are among them
+      expect(entered).toBeGreaterThan(300);
+      expect(pivotOut).toBeGreaterThan(10);
+    });
+  }
 });

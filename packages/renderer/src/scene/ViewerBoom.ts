@@ -116,7 +116,13 @@ export function surfaceViewerCell(
     // AC global (x, y, z up) = THREE (x, z, y).
     const c = world.collision.findCellContaining(x, z, y, held || playerCellId);
     if (c !== 0) { held = c; lx = x; ly = y; lz = z; leftTested = false; continue; }
-    if (held === 0) continue; // before the segment's first cell: nothing has been left yet
+    // BUG.doorway-flash - a pivot in no cell begins the path in the player's cell: update_viewer's AdjustPosition of the
+    // pivot failed, so the transition starts from player->cell (SmartBox::update_viewer @ 00453ce0), and the land test
+    // below runs from the pivot itself. The drawn player (and so the pivot) trails the physics position that picked the
+    // cell by part of an animation step; on the frame the body crosses a doorway's portal the pivot is still just
+    // outside it, and the walk used to skip every sample as "before the first cell" and fall through to the player's
+    // cell: one frame drawn from inside with the camera out on the street.
+    if (held === 0) held = playerCellId;
     // A gap after a cell. The transition moves the sphere on in steps and, at each, looks for the land cells over the
     // cell array of the cell it holds (CEnvCell::find_transit_cells): left through an outside portal iff the sphere at
     // the last point in a cell, or at any sample since (the gap can be a metre of wall or niche before the portal), is within a radius of an outside portal plane of
@@ -128,9 +134,9 @@ export function surfaceViewerCell(
     }
     if (world.collision.viewerReachesLandFrom(x, z, y, r, held)) return 0;
   }
-  // The path never left a cell by an outside portal, or never was in one: the cell it last held (retail's failed
-  // transition keeps the player's cell).
-  return held !== 0 ? held : playerCellId;
+  // The path never left a cell by an outside portal: the cell it last held (the player's, for a path that began in
+  // none and never entered one: retail's failed transition keeps the player's cell).
+  return held;
 }
 
 /**
