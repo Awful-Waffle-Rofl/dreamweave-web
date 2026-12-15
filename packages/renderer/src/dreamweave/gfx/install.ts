@@ -10,8 +10,8 @@
  *
  * The effect phases register through one GfxRuntime (runtime.ts), installed once here, and hear the effects in force through one
  * controller subscription fanned out to them (NO_EFFECTS on the way back to Classic and on uninstall). The fan-out also carries
- * `chosenEffects` (onEffects's third argument) and emits when either set changes. Under acgl2 nothing patches a retail program:
- * acgl2 owns its shaders, so the old retail shader scaffold (the registry of GLSL steps spliced into three's lit programs) is gone.
+ * `chosenEffects` (onEffects's third argument) and emits when either set changes. Nothing here patches a retail program: acgl2 owns
+ * its shaders, so the old retail shader scaffold (a registry of GLSL steps spliced into the lit programs) is gone.
  */
 import type { WorldCanvas } from '../../scene/WorldCanvas.js';
 import { GFX_DEBUG_HANDLE, NO_EFFECTS, type GfxController, type GfxState } from './contract.js';
