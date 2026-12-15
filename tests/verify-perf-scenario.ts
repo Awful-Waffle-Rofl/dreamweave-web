@@ -50,8 +50,8 @@ const OWNER_BUGS = ['door-hill-a9b4', 'door-th-0', 'door-th-0-back', 'door-th-in
 const SKY_RAIN = ['eastham-square-rain'];
 /** The seven milestone A/B scenes (tools/acgl2-milestone-shots.ts; docs/acgl2-milestone.md): one per watch-list item that has no scenario of its own. */
 const MILESTONE = ['ms-drift-hub', 'ms-drift-021e', 'ms-drift-026e', 'ms-hand-cast', 'ms-magma-006e', 'ms-pulse-statics', 'ms-sky-particles-night'];
-/** The two Enhanced water level 1 scenes (E11): the Holtburg river bank and the sea coast, the water on/off A/B and its screenshots. */
-const WATER = ['water-river', 'water-coast'];
+/** The Enhanced water scenes: the Holtburg river bank and the sea coast on Low (level 1, E11: the water on/off A/B) and on Medium (level 2, E12: the level 2 on/off A/B), and their screenshots. */
+const WATER = ['water-river', 'water-coast', 'water-river-medium', 'water-coast-medium'];
 const ALL = [...SEEDS, ...SKY_NIGHT, ...WATER, ...SKY_RAIN, ...OWNER_BUGS, ...MILESTONE, ...CROWD_MATRIX, ...DENSITY, ...DENSITY_COMBAT, ...DENSITY_DUP_COMBAT, ...REALM_SCENES_FILES, ...PARTICLE_SWEEP].sort();
 const seed = (): PerfScenario => JSON.parse(readFileSync(join(SCENARIO_DIR, 'holtburg-town-view.json'), 'utf8')) as PerfScenario;
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
