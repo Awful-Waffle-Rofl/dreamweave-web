@@ -47,7 +47,7 @@ import { describe, it, expect } from 'vitest';
 import { fakeSetup } from './_harness/somFixture.js';
 import { parseCreateObject } from '@ac/network';
 import type { CreateObjectData } from '@ac/network';
-import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
+import { scriptAnchor } from './_harness/testNode.js';
 import { linkPartRecord } from '../packages/renderer/src/models/PartRecordLink.js';
 
 

@@ -2,7 +2,7 @@
  * acgl2 host bridge (dreamweave/acgl2/install.ts, switch.ts, feed.ts): the URL switch, the live toggle, the `__ac.acgl2` handle
  * shape, the unhealthy / throwing / indoor / context-lost fallbacks, and the world feed (objects signal, replay, terrain observer).
  */
-import { SRGBColorSpace, TestCamera, TestColor, TestNode } from './_harness/testNode.js';
+import { TestCamera, TestNode } from './_harness/testNode.js';
 import { cameraRecordOf, recordOfCamera } from './_harness/cameraRecordOf.js';
 import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -393,7 +393,8 @@ function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayF
     getDrawingBufferSize: (t: { x: number; y: number }) => { t.x = 100; t.y = 50; return t; }, getContext: () => gl, domElement: new EventTarget(),
   };
   const cameraRecord = recordOfCamera(camera);
-  const host: Acgl2SceneHost = { scene, cameraRecord, renderer: renderer as unknown as WorldCanvas, worldDrawHook: null };
+  const bg = { r: 0, g: 0, b: 0 }; // the world's clear colour (SceneManager.backdrop): display-encoded
+  const host: Acgl2SceneHost = { cameraRecord, renderer: renderer as unknown as WorldCanvas, worldDrawHook: null };
   const a = opts.acgl2 ?? fakeAcgl2();
   const bag: Record<string, unknown> = {};
   const bagRef = { cur: bag };
@@ -422,12 +423,12 @@ function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayF
   });
   /** What SceneManager.drawWorld does with the hook. */
   const frame = () => {
-    if (host.worldDrawHook) host.worldDrawHook(renderer as unknown as WorldCanvas, scene);
+    if (host.worldDrawHook) host.worldDrawHook(renderer as unknown as WorldCanvas, bg);
   };
   const settle = () => new Promise<void>((r) => setTimeout(r, 0));
   /** Turn the switch on and wait for the (lazy) module load; true when it is drawing. */
   const enable = async (): Promise<boolean> => { inst.setEnabled(true); await settle(); return inst.handle.enabled; };
-  return { inst, host, a, bag, bagRef, logs, renders, preKids, frame, settle, enable, loads, state, hub, land, sky, canvas: renderer.domElement, glCalls, renderer };
+  return { bg, inst, host, a, bag, bagRef, logs, renders, preKids, frame, settle, enable, loads, state, hub, land, sky, canvas: renderer.domElement, glCalls, renderer };
 }
 
 describe('acgl2 install / switch', () => {
@@ -804,7 +805,7 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
     r.frame(); r.frame();
     expect(r.renders).toEqual([]);
     // The control: the recorder does see a three render (a direct call), so the empty list above is a measurement, not a dead recorder.
-    (r.host.renderer as unknown as { render(s: unknown, c: unknown): void }).render(r.host.scene, null);
+    (r.host.renderer as unknown as { render(s: unknown, c: unknown): void }).render(null, null);
     expect(r.renders.length).toBeGreaterThan(0);
   });
 
@@ -833,7 +834,7 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
       return r.glCalls.find((c) => c.startsWith('clearColor '))!.slice('clearColor '.length).split(',').map((v) => Math.round(Number(v) * 1000) / 1000);
     };
     expect(clearOf()).toEqual([0, 0, 0, 1]);
-    r.host.scene.background = new TestColor().setRGB(0.1, 0.2, 0.3, SRGBColorSpace);
+    r.bg.r = 0.1; r.bg.g = 0.2; r.bg.b = 0.3;
     expect(clearOf()).toEqual([0.1, 0.2, 0.3, 1]);
     fogOn(0.5, 0.25, 0.75);
     expect(clearOf()).toEqual([0.5, 0.25, 0.75, 1]);
@@ -947,7 +948,6 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
     const seen: Array<MarkerTarget | null> = [];
     const ad = { frame: (t: MarkerTarget | null) => { seen.push(t); return t ? 1 : 0; }, release: () => {} } as unknown as MarkerAdopter;
     const r = rig({ search: '?acgl2=1', skyPresent: true, markers: ad, acgl2: fakeAcgl2({ markers: TARGET }) });
-    r.host.scene.add(obj);
     await r.enable();
     seen.length = 0;
     for (let i = 0; i < 6; i++) r.frame();

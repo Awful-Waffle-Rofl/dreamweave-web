@@ -71,7 +71,7 @@ describe('an anchor record gives the frame the old node read gave', () => {
     let published = 0;
     records.installPublisher(() => { published++; });
     const a = records.make(spec('static_script_3', [10, 20, 30], [0, 0, 0, 1]));
-    const src = makeRecordEmitterFrameSource(undefined, a.rec, { x: 0, y: 0, z: 0 }, 1, false);
+    const src = makeRecordEmitterFrameSource(a.rec, { x: 0, y: 0, z: 0 }, 1, false);
     expect(a.rec.wantPartFrames).toBe(1);
     expect(published).toBe(1); // the animation step's publish ran for this anchor (and only for a record of this store)
     const p = P(), q = Q();
@@ -85,8 +85,8 @@ describe('an anchor record gives the frame the old node read gave', () => {
   it('the cell flags of an anchor never say land cell: it answered false when it was a node with no LAND_CELL_KEY, and a record outdoors would say true', () => {
     const records = new StaticAnchorRecords();
     const a = records.make(spec('static_script_9', [1, 2, 3], [0, 0, 0, 1]));
-    const keep = makeRecordEmitterFrameSource(undefined, a.rec, { x: 0, y: 0, z: 0 }, NO_PART, false);
-    const follow = makeRecordEmitterFrameSource(undefined, a.rec, { x: 0, y: 0, z: 0 }, NO_PART);
+    const keep = makeRecordEmitterFrameSource(a.rec, { x: 0, y: 0, z: 0 }, NO_PART, false);
+    const follow = makeRecordEmitterFrameSource(a.rec, { x: 0, y: 0, z: 0 }, NO_PART);
     expect(a.rec.inCell).toBe(false);
     expect(keep.inLandCell!()).toBe(false);
     expect(follow.inLandCell!()).toBe(true); // what any other node-less owner says: the control, so the override is what makes the first false
@@ -119,7 +119,7 @@ describe('a node-less record (acquirePlain)', () => {
   it('releasePlain hands the record back (the epoch moves, an emitter on it ends); a second release or a foreign record is refused', () => {
     const records = new StaticAnchorRecords();
     const rec = records.acquirePlain(POSE, SETUP);
-    const src = makeRecordEmitterFrameSource(undefined, rec, { x: 0, y: 0, z: 0 }, NO_PART);
+    const src = makeRecordEmitterFrameSource(rec, { x: 0, y: 0, z: 0 }, NO_PART);
     const p = P(), q = Q();
     expect(src.getFrame(p, q)).toBe(true);
     expect(records.releasePlain(rec)).toBe(true);
@@ -142,7 +142,7 @@ describe('release', () => {
     const records = new StaticAnchorRecords();
     const a = records.make(spec('static_script_4', [1, 2, 3], [0, 0, 0, 1]));
     expect(records.size).toBe(1);
-    const root = makeRecordEmitterFrameSource(undefined, a.rec, { x: 0, y: 0, z: 0 }, NO_PART, false);
+    const root = makeRecordEmitterFrameSource(a.rec, { x: 0, y: 0, z: 0 }, NO_PART, false);
     const p = P(), q = Q();
     expect(root.getFrame(p, q)).toBe(true);
     expect(records.release(a)).toBe(true);

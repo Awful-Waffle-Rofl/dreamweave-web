@@ -44,7 +44,7 @@ import { SpellEffects } from '../packages/renderer/src/effects/SpellEffects.js';
 import { AnimationHookType, type AnimationHook } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import { AnimatedEntity } from '../packages/renderer/src/animation/AnimatedEntity.js';
-import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
+import { scriptAnchor } from './_harness/testNode.js';
 
 const PORTAL = resolve(__dirname, '..', 'dat/client_portal.dat');
 const hasDat = fs.existsSync(PORTAL);

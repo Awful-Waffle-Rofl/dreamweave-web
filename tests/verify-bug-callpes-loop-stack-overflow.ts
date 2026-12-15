@@ -31,7 +31,7 @@ import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
 import { ac1999PortalOverlay } from '../packages/dat-parser/src/era1999/Ac1999Overlay.js';
 import { openDat, DAT_PATHS, DAT_SETS_DIR } from './_harness/dat.js';
-import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
+import { scriptAnchor } from './_harness/testNode.js';
 
 type Step = { t: number; hook: object | null };
 const script = (id: number, steps: Step[]): PhysicsScript =>

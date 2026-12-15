@@ -41,7 +41,7 @@ import { TextureManager } from '@ac/renderer/models/TextureManager.js';
 import { AnimationHookType } from '@ac/dat-parser';
 import type { PhysicsScript, ParticleEmitterInfo } from '@ac/dat-parser';
 import { openDat } from './_harness/dat.js';
-import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
+import { scriptAnchor } from './_harness/testNode.js';
 
 const PORTAL_DAT = 'dat/client_portal.dat';
 const hasPortalDat = fs.existsSync(PORTAL_DAT);

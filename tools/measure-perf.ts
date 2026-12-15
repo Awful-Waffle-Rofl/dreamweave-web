@@ -120,7 +120,7 @@ import { FRAME_PHASES } from '../packages/renderer/src/telemetry/MainThreadCost.
 import { MUTE_ARGS, PROBE_CHARGEN_REOPEN_JS, assertStaffAccount, claimAccountOrExit, gameUrl, sessionArgs, importDreamWeaveFilesIfRequested, closeOwnPageWithBrowser, exitAfterClosingOwnPages, reapOrphanPages, startOwnerHeartbeat, warnIfOtherLivePages, chooseReusablePage, clearOwnerTag } from './lib/game-session.js';
 import { PERF_ACCOUNT, PERF_CHARACTER, accountOf } from './lib/account-lock.js';
 import { tagArg } from './lib/perf-measure-lib.js';
-import { DRAW_CENSUS_SRC, SCENE_CENSUS_SRC, type DrawCensus, type SceneCensus } from './lib/scene-census.js';
+import { DRAW_CENSUS_SRC, type DrawCensus, type SceneCensus } from './lib/scene-census.js';
 
 const __dir = dirname(fileURLToPath(import.meta.url));
 const OUT_DIR = join(__dir, '..', 'verification', 'perf');
@@ -400,12 +400,11 @@ async function resetToParkSpot(page: Page): Promise<PerfReset> {
  * across 4 consecutive 2s polls, capped at 120s.
  */
 async function waitForSceneSettle(page: Page): Promise<{ meshes: number; settleMs: number; plateau: boolean }> {
+  // The world has no scene graph (every world object is a record): "how much world is up" is the content size the page reports (shown models and blocks, terrain blocks, server objects).
   const countMeshes = () => page.evaluate(`(() => {
-    const sm = window.__ac && window.__ac.sceneManager;
-    if (!sm || !sm.scene) return -1;
-    let n = 0;
-    sm.scene.traverse((o) => { if (o.isMesh) n++; });
-    return n;
+    const c = window.__ac && window.__ac.contentSize;
+    if (!c) return -1;
+    return (c.shownModels || 0) + (c.shownBlocks || 0) + (c.terrainBlocks || 0) + (c.serverObjects || 0);
   })()`) as Promise<number>;
   const start = Date.now();
   let prev = -1;
@@ -441,15 +440,9 @@ async function playerLocation(page: Page): Promise<PerfLocation | null> {
  * by world-space distance from the camera) and what each bucket draws per
  * frame. tools/lib/scene-census.ts has both halves and the distance fix.
  */
-async function sceneCensus(page: Page): Promise<SceneCensus | null> {
-  return page.evaluate(`(() => {
-    const sm = window.__ac && window.__ac.sceneManager;
-    // The world has no three camera: the census measures distances from the camera RECORD's position. A page with no scene or record is an error, never a quiet null (a missing census must not look like an empty one).
-    if (!sm || !sm.scene) throw new Error('sceneCensus: the page has no sceneManager.scene');
-    if (!sm.cameraRecord || !sm.cameraRecord.pos) throw new Error('sceneCensus: the page has no sceneManager.cameraRecord');
-    const at = sm.scene.position.clone().fromArray(Array.from(sm.cameraRecord.pos));
-    return (${SCENE_CENSUS_SRC})(sm.scene, { position: at, getWorldPosition: (target) => target });
-  })()`) as Promise<SceneCensus | null>;
+/** The three scene census is gone with the scene (the world is records: tools/lib/acgl2-object-census-lib.ts counts what acgl2 draws); null is the honest answer. */
+async function sceneCensus(_page: Page): Promise<SceneCensus | null> {
+  return null;
 }
 
 async function drawCensus(page: Page, frames = 60): Promise<DrawCensus | null> {

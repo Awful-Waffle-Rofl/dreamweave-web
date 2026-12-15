@@ -7,7 +7,7 @@
  * frame, an opaque box in front of a beam and a glyph (the depth test), and a positive control.
  * Writes JSON into <pre id="glsl-check-result">.
  */
-import { Mat4, TestCamera, TestGeometry, TestMaterial, TestNode } from '../../tests/_harness/testNode.js';
+import { Mat4, TestCamera, TestNode } from '../../tests/_harness/testNode.js';
 import { WorldCanvas } from '../../packages/renderer/src/scene/WorldCanvas.js';
 import { Acgl2 } from '../../packages/acgl2/src/index.js';
 import * as Markers from '../../packages/acgl2/src/world/Markers.js';
@@ -25,7 +25,6 @@ import { NavLinesOverlay } from '../../packages/renderer/src/scene/NavLines.js';
 import { NametagOverlay, nametagTextRaster } from '../../packages/renderer/src/scene/Nametags.js';
 import { MarkerRecord } from '../../packages/world-geom/src/records/markers.js';
 import { createSkyLightsRecord, setSunDir } from '../../packages/world-geom/src/records/skyLight.js';
-import { mirrorCameraX } from '../../tests/_harness/mirrorCameraX.js';
 import { CameraRecord } from '../../packages/world-geom/src/records/camera.js';
 import { syncCameraRecord } from './cameraRecordSync.js';
 
@@ -80,7 +79,6 @@ try {
   const scene = new TestNode();
   const lights = createSkyLightsRecord(); setSunDir(lights, 0, 1, 0); lights.sunColor.set([1, 1, 1]); lights.sunIntensity = 1; lights.ambientColor.set([1, 1, 1]); lights.ambientIntensity = 1;
   const camera = new TestCamera(60, W / H, 0.1, 6000);
-  mirrorCameraX(camera);
 
   // The overlays, exactly as main.ts builds them (real canvas factories: this is a browser).
   const record = new MarkerRecord();
@@ -123,7 +121,7 @@ try {
     tags.clear();
     for (const o of occluders) o.visible = false;
   };
-  const occluder = new TestNode(new TestGeometry(3, 8, 0.5), new TestMaterial({ color: 0x336699 }));
+  const occluder = new TestNode();
   const occluders = [occluder];
   scene.add(occluder);
   occluder.visible = false;
@@ -170,20 +168,22 @@ try {
     if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) throw new Error(`occluder link: ${gl.getProgramInfoLog(pr)}`);
     return pr;
   })();
-  const boxGeo = new TestGeometry(3, 8, 0.5);
-  const boxVbo = gl.createBuffer()!; gl.bindBuffer(gl.ARRAY_BUFFER, boxVbo); gl.bufferData(gl.ARRAY_BUFFER, boxGeo.getAttribute('position').array as Float32Array, gl.STATIC_DRAW);
-  const boxIbo = gl.createBuffer()!; gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, boxIbo); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(boxGeo.getIndex()!.array as ArrayLike<number>), gl.STATIC_DRAW);
+  // A 3 x 8 x 0.5 box, centred, as eight corners and twelve triangles.
+  const boxPos = new Float32Array([-1.5, -4, -0.25, 1.5, -4, -0.25, 1.5, 4, -0.25, -1.5, 4, -0.25, -1.5, -4, 0.25, 1.5, -4, 0.25, 1.5, 4, 0.25, -1.5, 4, 0.25]);
+  const boxIdx = new Uint16Array([0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 3, 7, 6, 3, 6, 2, 0, 4, 7, 0, 7, 3, 1, 2, 6, 1, 6, 5]);
+  const boxVbo = gl.createBuffer()!; gl.bindBuffer(gl.ARRAY_BUFFER, boxVbo); gl.bufferData(gl.ARRAY_BUFFER, boxPos, gl.STATIC_DRAW);
+  const boxIbo = gl.createBuffer()!; gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, boxIbo); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, boxIdx, gl.STATIC_DRAW);
   const boxVao = gl.createVertexArray()!; gl.bindVertexArray(boxVao);
   gl.bindBuffer(gl.ARRAY_BUFFER, boxVbo); const aPos = gl.getAttribLocation(boxProg, 'a_pos'); gl.enableVertexAttribArray(aPos); gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, boxIbo); gl.bindVertexArray(null);
   const drawOccluder = (): void => {
-    occluder.updateMatrixWorld(true);
-    const mvp = new Mat4().copy(camera.projectionMatrix).multiply(new Mat4().copy(camera.matrixWorld).invert()).multiply(occluder.matrixWorld);
+    const occluderWorld = new Mat4().makeTranslation(occluder.position.x, occluder.position.y, occluder.position.z);
+    const mvp = new Mat4().copy(camera.projectionMatrix).multiply(new Mat4().copy(camera.matrixWorld).invert()).multiply(occluderWorld);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H);
     gl.disable(gl.CULL_FACE); gl.disable(gl.BLEND); gl.disable(gl.SCISSOR_TEST); gl.disable(gl.STENCIL_TEST);
     gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LESS); gl.depthMask(true); gl.colorMask(true, true, true, true);
     gl.useProgram(boxProg); gl.uniformMatrix4fv(gl.getUniformLocation(boxProg, 'u_mvp'), false, mvp.elements);
-    gl.bindVertexArray(boxVao); gl.drawElements(gl.TRIANGLES, boxGeo.getIndex()!.count, gl.UNSIGNED_SHORT, 0); gl.bindVertexArray(null);
+    gl.bindVertexArray(boxVao); gl.drawElements(gl.TRIANGLES, boxIdx.length, gl.UNSIGNED_SHORT, 0); gl.bindVertexArray(null);
     gl.useProgram(null);
   };
   /** One acgl2-only frame as the host runs it: the clear, then drawAlpha (which ends with the markers). The depth-test occluder box (a raw-GL stand-in for the opaque world) is the only other draw. */

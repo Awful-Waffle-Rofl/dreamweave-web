@@ -23,7 +23,7 @@ import { readAnimationHook, AnimationHookType, type SoundTweakedHookData, type C
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import type { PhysicsScript } from '../packages/dat-parser/src/file-types/PhysicsScript.js';
 import { openDat } from './_harness/dat.js';
-import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
+import { scriptAnchor } from './_harness/testNode.js';
 
 const PORTAL = resolve(__dirname, '..', 'dat/client_portal.dat');
 const hasDat = existsSync(PORTAL);

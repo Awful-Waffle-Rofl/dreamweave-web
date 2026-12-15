@@ -112,8 +112,8 @@ export interface SkySetupScriptEngine {
  * `local` the frame origin inside it.
  */
 export interface SkyObjectFrame {
-  local: Vec3;
-  cell: Vec3;
+  local: { x: number; y: number; z: number; set(x: number, y: number, z: number): unknown };
+  cell: { x: number; y: number; z: number; set(x: number, y: number, z: number): unknown };
 }
 
 const scratchFrame: SkyObjectFrameRaw = { cellX: 0, cellY: 0, cellZ: 0, localX: 0, localY: 0, localZ: 0 };
@@ -549,7 +549,7 @@ export class SkyboxRenderer {
     // diagnosed via uv-debug texture readback, verification/core9d/).
     // Hardware rasterizers clip w=0 exactly, but the epsilon costs nothing
     // visually (~0.4 degrees on a 189-unit box) and keeps every renderer safe.
-    for (const e of this.setupSkyEntries) e.info.position.set(cameraPosition.x + 1.13, cameraPosition.y, cameraPosition.z + 0.61);
+    for (const e of this.setupSkyEntries) { const p = e.info.position; p.x = cameraPosition.x + 1.13; p.y = cameraPosition.y; p.z = cameraPosition.z + 0.61; }
     this.skyViewer.copy(cameraPosition);
     // The Setup anchors sit where GameSky::UpdatePosition puts their physics objects (skyObjectFrame); the DreamWeave edition follows the viewer horizontally so nothing jumps at a
     // landblock line (dreamweave/world/skyFollow.ts). Every other sky object is acgl2's: its placement is world-geom's SkyObjectsFrame.

@@ -6,13 +6,13 @@
  * `verify-acgl2-sky-weather.ts` feed `frame` many different fake targets (vi.fn mocks, other closures), which made the same loop read 16 B/frame (one boxed
  * number per call) in that file and 0.000 B/frame alone (measured on the sim queue). A production host has one target, as here.
  */
-import { TestNode } from './_harness/testNode.js';
+import { skyAnchor } from './_harness/testNode.js';
 import { describe, expect, it } from 'vitest';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import { SkyWeatherEmitters, type SkyWeatherTarget } from '../packages/renderer/src/dreamweave/acgl2/skyWeather.js';
 import { allocPerFrame, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 
-const anchorOf = (props: number): TestNode => { const a = new TestNode(); a.userData.skyProps = props; new TestNode().add(a); return a; };
+const anchorOf = (props: number) => skyAnchor(props);
 
 describe('SkyWeatherEmitters.frame allocates nothing once warm', () => {
   it('3 carriers with 2 handles each, both sky layers stepped every frame: under the probe ceiling, and the probe sees a positive control', () => {

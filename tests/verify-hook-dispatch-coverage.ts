@@ -19,7 +19,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { AnimationHookType } from '@ac/dat-parser';
 import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
-import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
+import { scriptAnchor } from './_harness/testNode.js';
 import { recordFromRoot } from './_harness/objectRecordFixture.js';
 import { fileHeldCopy } from '../packages/renderer/src/models/HeldRecords.js';
 

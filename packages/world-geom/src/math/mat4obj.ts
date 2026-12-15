@@ -6,7 +6,7 @@ import { compose, decompose, identity, invert, lookAt, multiply } from './mat4.j
  * Matrix4 for the handful of methods those use, each over world-geom's mat4 functions (three r186's arithmetic). Add a method here with three's formula when a caller needs one.
  */
 export class Mat4 {
-  readonly elements = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+  readonly elements: number[] = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
   /** Row-major arguments, as three's `set`. */
   set(n11: number, n12: number, n13: number, n14: number, n21: number, n22: number, n23: number, n24: number, n31: number, n32: number, n33: number, n34: number, n41: number, n42: number, n43: number, n44: number): this {
     const te = this.elements;
@@ -17,7 +17,7 @@ export class Mat4 {
     return this;
   }
   identity(): this { identity(this.elements); return this; }
-  copy(m: { readonly elements: ArrayLike<number> }): this { this.elements.set(m.elements as ArrayLike<number>); return this; }
+  copy(m: { readonly elements: ArrayLike<number> }): this { for (let i = 0; i < 16; i++) this.elements[i] = m.elements[i]!; return this; }
   clone(): Mat4 { return new Mat4().copy(this); }
   fromArray(a: In, offset = 0): this { for (let i = 0; i < 16; i++) this.elements[i] = a[offset + i]!; return this; }
   toArray(out: number[] = [], offset = 0): number[] { for (let i = 0; i < 16; i++) out[offset + i] = this.elements[i]!; return out; }

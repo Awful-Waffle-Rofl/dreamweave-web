@@ -19,7 +19,7 @@ import { StaticAnchorRecords } from '@ac/renderer/world/StaticAnchorRecords.js';
 import { AnimationHookType } from '@ac/dat-parser';
 import type { PhysicsScript, ParticleEmitterInfo } from '@ac/dat-parser';
 import { openDat, DAT_PATHS } from './_harness/dat.js';
-import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
+import { scriptAnchor } from './_harness/testNode.js';
 import type { StaticAnchor } from '@ac/renderer/world/StaticAnchorRecords.js';
 
 const EMITTER: Partial<ParticleEmitterInfo> = {

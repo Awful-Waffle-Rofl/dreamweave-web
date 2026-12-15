@@ -20,7 +20,19 @@ export class TestNode {
   readonly scale = new Vec3(1, 1, 1);
   visible = true;
   userData: Record<string, unknown> = {};
-  constructor(..._ignored: unknown[]) { /* a test passes what the three constructor took (geometry, material); there is none */ }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  geometry: any; material: any;
+  readonly rotation = { x: 0, y: 0, z: 0 };
+  readonly matrixWorld = new Mat4();
+  isMesh = true;
+  // A test passes what the three constructor took (geometry, material): kept as plain fields, nothing reads them.
+  constructor(geometry?: unknown, material?: unknown) { this.geometry = geometry; this.material = material; }
+  updateMatrixWorld(_force?: boolean): void { /* no matrices: a node is a name, a tree and a place */ }
+  updateWorldMatrix(_up?: boolean, _down?: boolean): void { /* none */ }
+  removeFromParent(): this { this.parent?.remove(this); return this; }
+  clear(): this { for (const c of [...this.children]) this.remove(c); return this; }
+  clone(): TestNode { const n = new TestNode(this.geometry, this.material); n.name = this.name; n.visible = this.visible; n.position.copy(this.position); n.userData = { ...this.userData }; return n; }
+  getWorldPosition(target: Vec3): Vec3 { return target.copy(this.position); }
   add(...nodes: TestNode[]): this {
     for (const n of nodes) { n.parent?.remove(n); n.parent = this; this.children.push(n); }
     return this;
@@ -46,9 +58,11 @@ export class TestCamera extends TestNode {
   readonly matrixWorld = new Mat4();
   readonly matrixWorldInverse = new Mat4();
   readonly projectionMatrix = new Mat4();
+  readonly projectionMatrixInverse = new Mat4();
   constructor(fov = 50, aspect = 1, near = 0.1, far = 2000) {
     super();
     this.fov = fov; this.aspect = aspect; this.near = near; this.far = far;
+    this.userData['acMirrorX'] = true; // the record's projection already carries the CORE.18 mirror: mirrorCameraX must not apply it twice
   }
   /** Aim at a point (three's lookAt for a camera: the camera looks down its -Z). */
   lookAt(x: number | { x: number; y: number; z: number }, y?: number, z?: number): this {
@@ -66,6 +80,7 @@ export class TestCamera extends TestNode {
     this.matrixWorld.fromArray(r.world);
     this.matrixWorldInverse.fromArray(r.view);
     this.projectionMatrix.fromArray(r.projection);
+    this.projectionMatrixInverse.copy(this.projectionMatrix).invert();
   }
   updateProjectionMatrix(): void { this.updateMatrixWorld(); }
 }
@@ -92,6 +107,8 @@ export class TestGeometry {
 }
 /** An inert material stand-in (same rule as TestGeometry), with the few fields tests set on one. */
 export class TestMaterial {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  [k: string]: any;
   name = '';
   visible = true;
   transparent = false;
@@ -116,6 +133,8 @@ export class TestColor {
   clone(): TestColor { return new TestColor(this.r, this.g, this.b); }
   multiplyScalar(s: number): this { this.r *= s; this.g *= s; this.b *= s; return this; }
   lerp(c: { r: number; g: number; b: number }, t: number): this { this.r += (c.r - this.r) * t; this.g += (c.g - this.g) * t; this.b += (c.b - this.b) * t; return this; }
+  getRGB(out: { r: number; g: number; b: number }): { r: number; g: number; b: number } { out.r = this.r; out.g = this.g; out.b = this.b; return out; }
+  getHexString(): string { return this.getHex().toString(16).padStart(6, '0'); }
   equals(c: { r: number; g: number; b: number }): boolean { return c.r === this.r && c.g === this.g && c.b === this.b; }
 }
 /** A light stand-in: a node with the intensity / colour / distance fields tests read. */
@@ -157,3 +176,10 @@ export class TestRaycaster {
   }
 }
 export const SRGBColorSpace = 'srgb', AdditiveBlending = 2, RGBAFormat = 1023, RepeatWrapping = 1000;
+
+import { createSkyAnchor, skyAnchorInfo } from '../../packages/renderer/src/effects/SkyAnchors.js';
+/** A sky Setup anchor as SkyboxRenderer makes one (C14z: a record with a sky side record), with the carrier's `props`. `leave(anchor)` is the group being rebuilt. */
+export function skyAnchor(props = 0, over: { weather?: boolean } = {}): ObjectRecord {
+  return createSkyAnchor({ props, weather: over.weather ?? (props & 12) !== 0, frame: { local: new Vec3(), cell: new Vec3() }, pass: 'before' as never, position: { x: 0, y: 0, z: 0 }, alive: true });
+}
+export function leaveSky(anchor: ObjectRecord): void { const i = skyAnchorInfo(anchor); if (i) i.alive = false; }

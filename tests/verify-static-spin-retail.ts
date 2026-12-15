@@ -11,7 +11,7 @@ import { Quat, TestNode } from './_harness/testNode.js';
 import { describe, it, expect } from 'vitest';
 import { AnimationHookType, type AnimationHook } from '@ac/dat-parser/file-types/AnimationHook.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
-import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
+import { scriptAnchor } from './_harness/testNode.js';
 
 type V3 = { x: number; y: number; z: number };
 const angleOf = (q: Quat): number => 2 * Math.acos(Math.min(1, Math.abs(q.w)));

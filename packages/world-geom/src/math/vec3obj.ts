@@ -31,6 +31,13 @@ export class Vec3 {
     this.z = vz + qw * tz + qx * ty - qy * tx;
     return this;
   }
+  setY(y: number): this { this.y = y; return this; }
+  divideScalar(s: number): this { return this.multiplyScalar(1 / s); }
+  angleTo(v: { readonly x: number; readonly y: number; readonly z: number }): number {
+    const den = Math.sqrt(this.lengthSq() * (v.x * v.x + v.y * v.y + v.z * v.z));
+    if (den === 0) return Math.PI / 2;
+    return Math.acos(Math.min(1, Math.max(-1, this.dot(v) / den)));
+  }
   setScalar(s: number): this { this.x = s; this.y = s; this.z = s; return this; }
   toArray(out: number[] = [], offset = 0): number[] { out[offset] = this.x; out[offset + 1] = this.y; out[offset + 2] = this.z; return out; }
   equals(v: { readonly x: number; readonly y: number; readonly z: number }): boolean { return v.x === this.x && v.y === this.y && v.z === this.z; }
@@ -102,6 +109,7 @@ export class Quat {
     this.w = qaw * qbw - qax * qbx - qay * qby - qaz * qbz;
     return this;
   }
+  dot(q: { readonly x: number; readonly y: number; readonly z: number; readonly w: number }): number { return this.x * q.x + this.y * q.y + this.z * q.z + this.w * q.w; }
   angleTo(q: { readonly x: number; readonly y: number; readonly z: number; readonly w: number }): number {
     const d = Math.abs(Math.min(1, Math.max(-1, this.x * q.x + this.y * q.y + this.z * q.z + this.w * q.w)));
     return 2 * Math.acos(d);

@@ -19,7 +19,6 @@ import { createSkyLightsRecord, setSunDir, skyFog } from '../../packages/world-g
 import { clearHorizonRing, createHorizonRingRecord, setHorizonSector } from '@ac/world-geom/records/horizonRing.js';
 import { HorizonAdopter } from '../../packages/renderer/src/dreamweave/acgl2/horizonAdopter.js';
 import { buildRingSector, type RingBlockData } from '../../packages/renderer/src/dreamweave/gfx/horizon/ringGeometry.js';
-import { mirrorCameraX } from '../../tests/_harness/mirrorCameraX.js';
 import { CameraRecord } from '../../packages/world-geom/src/records/camera.js';
 import { syncCameraRecord } from './cameraRecordSync.js';
 
@@ -110,7 +109,6 @@ try {
   const lights = createSkyLightsRecord(); setSunDir(lights, 300, 500, 200); lights.sunColor.set([0.8, 0.72, 0.6]); lights.sunIntensity = 1; lights.ambientColor.set([0.3, 0.32, 0.38]); lights.ambientIntensity = 1;
   const fog = skyFog; fog.on = true; fog.color[0] = 0.55; fog.color[1] = 0.62; fog.color[2] = 0.72; fog.near = 1e6; fog.far = 2e6;
   const camera = new TestCamera(60, W / H, 1, 6000);
-  mirrorCameraX(camera);
   // Block (127, 127) is the hole's centre: the camera sits above it, looking east-north-east across the ring.
   camera.position.set(127 * 192 + 96, 400, 127 * 192 + 96);
   camera.lookAt(127 * 192 + 96 + 2000, 150, 127 * 192 + 96 + 700);

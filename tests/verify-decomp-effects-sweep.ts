@@ -15,7 +15,7 @@ import { recordFromRoot } from './_harness/objectRecordFixture.js';
 import { fakeSetup } from './_harness/somFixture.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
-import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
+import { scriptAnchor } from './_harness/testNode.js';
 import { dropHeldRecordsOf, fileHeldCopy } from '../packages/renderer/src/models/HeldRecords.js';
 import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 

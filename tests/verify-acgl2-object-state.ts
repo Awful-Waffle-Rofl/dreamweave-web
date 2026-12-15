@@ -50,7 +50,7 @@ import { addChain, addMesh, blockId, makeRec, matrix, rig as worldRig } from './
 import { PIPE_MESH_OPAQUE } from '../packages/acgl2/src/index.js';
 import { drawnParts } from './_harness/drawnParts.ts';
 import { allocPerFrame, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
-import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
+import { scriptAnchor } from './_harness/testNode.js';
 import { fakeSetup } from './_harness/somFixture.ts';
 
 const KNOBS: Acgl2ObjectKnobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true };

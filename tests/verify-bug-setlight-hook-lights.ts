@@ -25,7 +25,7 @@ import { AnimationHookType } from '../packages/dat-parser/src/file-types/Animati
 import type { LightInfo } from '../packages/dat-parser/src/file-types/SetupModel.js';
 import { openDat } from './_harness/dat.js';
 import { fakeSetup } from './_harness/somFixture.js';
-import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
+import { scriptAnchor } from './_harness/testNode.js';
 
 
 function light(): LightInfo {

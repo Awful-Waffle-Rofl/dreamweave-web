@@ -23,7 +23,7 @@
  * the mesh reference is nulled out.
  */
 import { describe, it, expect } from 'vitest';
-import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
+import { scriptAnchor } from './_harness/testNode.js';
 
 async function makeSOM() {
   const { makeSom } = await import('./_harness/somFixture.js');

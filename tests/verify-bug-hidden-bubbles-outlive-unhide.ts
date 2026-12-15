@@ -22,7 +22,7 @@ import { PendingPlayScripts, playScriptTypeInOrder, type PlayScriptSink } from '
 import { AnimationHookType } from '@ac/dat-parser';
 import type { PhysicsScript, ParticleEmitterInfo, PhysicsScriptTable } from '@ac/dat-parser';
 import { PlayScript } from '@ac/shared';
-import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
+import { scriptAnchor } from './_harness/testNode.js';
 
 function makeScript(id: number, steps: Array<{ t: number; hook: object }>): PhysicsScript {
   return { id, steps: steps.map((s) => ({ startTime: s.t, hook: s.hook as never })) } as never;

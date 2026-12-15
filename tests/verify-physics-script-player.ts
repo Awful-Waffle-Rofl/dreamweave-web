@@ -21,7 +21,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { PhysicsScriptPlayer } from '@ac/renderer/effects/PhysicsScriptPlayer.js';
 import { AnimationHookType } from '@ac/dat-parser';
 import type { PhysicsScript } from '@ac/dat-parser';
-import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
+import { scriptAnchor } from './_harness/testNode.js';
 import { recordFromRoot } from './_harness/objectRecordFixture.js';
 
 /** Build a minimal PhysicsScript instance with synthetic steps for unit testing. */
