@@ -569,6 +569,19 @@ describe('server objects: attach, detach, hide, remove', () => {
     expect(w.so.setPose(holder, entryOf(XFORMS[0]))).toBe(false);
   });
 
+  it('debugModel (the perf tools\' read-only view): a live handle answers the same model record recOf does and its remap, a dead or slot-reused handle answers null, and it writes nothing', () => {
+    const w = world();
+    const h = w.so.create({ setupId: HOLDER_ID });
+    const dm = w.dyn.debugModel(h)!;
+    expect(dm.rec).toBe(w.so.recOf(h));
+    expect(dm.remap).toBeNull(); // no ObjDesc recolour: no remap
+    expect(w.dyn.debugModel(-1)).toBeNull();
+    expect(w.so.remove(h)).toBe(true);
+    expect(w.dyn.debugModel(h)).toBeNull();
+    const again = w.so.create({ setupId: HOLDER_ID });
+    expect(w.dyn.debugModel(h)).toBeNull(); // the slot is reused, the stale handle still refused
+    expect(w.dyn.debugModel(again)!.rec).toBe(w.so.recOf(again));
+  });
   it('removing an attached item detaches it from its holder; a handle kept past remove is refused after its slot is reused', () => {
     const w = world();
     const holder = w.so.create({ setupId: HOLDER_ID }), item = w.so.create({ setupId: ITEM_ID });
