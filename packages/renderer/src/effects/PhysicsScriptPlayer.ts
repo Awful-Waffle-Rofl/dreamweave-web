@@ -119,6 +119,8 @@ export interface PhysicsScriptDeps {
   setScale?: (anchor: ObjectRecord, value: number) => void;
   /** A held item's Setup part count (`SetupModel.parts.length`; 0 when its Setup is not resident): the slots a script's translucency, luminosity and diffusion write on a held copy's record (`models/HeldCopyState`). Absent: a copy keeps only its object translucency. */
   heldPartCount?: (setupId: number) => number;
+  /** The local player's PhysicsState has Cloaked set (C1b-3e-3): its part translucency writes are skipped, as CPhysicsPart::SetTranslucency skips them for a Cloaked owner. */
+  selfCloaked?: () => boolean;
   /** The held copy on `anchor`'s part `partIndex` (a DefaultScriptPart hook's child: the CHILDLIST entry whose holding location names that part), or undefined. C1b-3d-3: a held copy is a record, there is no part node to look under. */
   heldCopyOnPart?: (anchor: ObjectRecord, partIndex: number) => ObjectRecord | undefined;
   /**
@@ -392,24 +394,29 @@ export class PhysicsScriptPlayer {
   }
 
   /**
-   * The scratch `HeldCopyShape` of an anchor whose look is its RECORD alone (no node to write): a held copy (its Setup's part count and the item's own translucency) or a server object
-   * (C1b-3f-5: its parts are the record's slots, its floor the record's `translucencyOriginal`, Cloaked from the object's PhysicsState). Undefined for an anchor with a node (the local
-   * player, a static, a loose anchor), or a held copy filed without its info. Reused: read it at once.
+   * The scratch `HeldCopyShape` of a record whose part state lives on the record, not on part nodes: a held copy (its Setup's part count and the item's own translucency), the local player
+   * (C1b-3e-3: it has no part nodes; its slots are filed on the self record, and the Cloaked bit is the host's), or a server object (C1b-3f-5: its parts are the record's slots, its floor
+   * the record's `translucencyOriginal`, Cloaked from the object's PhysicsState). Undefined for any other anchor (it has nodes: a static, a loose anchor), or a held copy filed without
+   * its info. Reused: read it at once.
    */
   private heldShape(anchor: ObjectRecord): HeldCopyShape | undefined {
     const sh = this.shapeScratch;
-    if (anchor.heldGuid !== 0) {
-      const info = heldCopyInfo(anchor);
-      if (info === undefined) return undefined;
-      sh.partCount = this.deps.heldPartCount?.(info.setupId) ?? 0;
-      sh.floor = info.translucency;
-      sh.cloaked = false;
+    if (anchor.heldGuid === 0) {
+      if (anchor.self) {
+        sh.partCount = anchor.partCount; sh.floor = Number.isFinite(anchor.translucencyOriginal) ? anchor.translucencyOriginal : 0; sh.cloaked = this.deps.selfCloaked?.() ?? false;
+        return sh;
+      }
+      if (!anchor.geometry || this.nodeOf(anchor) !== undefined) return undefined;
+      sh.partCount = anchor.partCount;
+      sh.floor = anchor.translucencyOriginal;
+      sh.cloaked = this.deps.isCloaked?.(anchor) === true;
       return sh;
     }
-    if (!anchor.geometry || this.nodeOf(anchor) !== undefined) return undefined;
-    sh.partCount = anchor.partCount;
-    sh.floor = anchor.translucencyOriginal;
-    sh.cloaked = this.deps.isCloaked?.(anchor) === true;
+    const info = heldCopyInfo(anchor);
+    if (info === undefined) return undefined;
+    sh.partCount = this.deps.heldPartCount?.(info.setupId) ?? 0;
+    sh.floor = info.translucency;
+    sh.cloaked = false;
     return sh;
   }
   /** An anchor with no node whose object is alive: a held copy still on its holder's list, or a server object with parts. Its emitters ride its record. */
@@ -1105,6 +1112,7 @@ export class PhysicsScriptPlayer {
    * any other anchor's is its node's world position, or (no node: a record whose mesh is not built or is gone) the record's own pose.
    */
   private placeOf(anchor: ObjectRecord, node: THREE.Object3D | undefined): THREE.Vector3 | null {
+    if (anchor.self) return new THREE.Vector3(anchor.pos[0], anchor.pos[1], anchor.pos[2]); // the local player's place is its record's (it has no model to ask)
     if (anchor.heldGuid !== 0) {
       requestPartFrames(anchor, anchor);
       // The host could not compose the copy (no holding location, an unknown holder, no Setup yet): its record holds no pose, only the reset (0, 0, 0). A hook that needs a place is skipped, as

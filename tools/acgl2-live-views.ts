@@ -43,8 +43,7 @@ const RECORDS_JS = (max: number): string => `(() => {
     if (!o.record || o.wielderId || (o.itemType & 16) === 0) continue; // creatures and players only
     others.push(Object.assign({ guid, fed: feed && typeof feed.isDrawn === 'function' ? !!feed.isDrawn(guid) : null }, fix(o.record)));
   }
-  const pm = ac.playerModel;
-  return { self: fix(som.records.self), selfModelVisible: pm ? pm.visible : null, others };
+  return { self: fix(som.records.self), selfModelVisible: som.records.self.viewerFadeQ < 1000000, others };
 })()`;
 
 /** Page task: for every object with a mesh and a record, and the local player, compare the record's part slots with the part flags on the three nodes. */
@@ -79,7 +78,12 @@ const PARTS_JS = `(() => {
     if (root) for (const part of root.children) for (const k of part.children) if (/^wielded_/.test(k.name)) bad('held-node-left', guid, -1, 0, k.name);
   };
   for (const [guid, o] of som.getAllObjects()) if (o.record && o.record.geometry && !o.wielderId) { check(guid, null, o.record); heldOf(guid, null, o.record, false); }
-  if (ac.playerModel) { check('self', ac.playerModel, som.records.self); heldOf('self', ac.playerModel, som.records.self, true); }
+  // C1b-3e-3: the player has no node, so its part slots are not compared with one; its held items are records on the self record, counted and checked here (record-only).
+  { const sr = som.records.self; const n = sr.held.length; out.held += n; out.selfHeld += n;
+    for (const r of sr.held) {
+      if (!(r.heldGuid > 0) || !(r.heldLoc >= 0)) bad('held-unfiled', 'self', r.heldLoc, r.heldGuid, null);
+      if (r.held.length !== 0) bad('held-nested', 'self', r.heldLoc, r.held.length, 0);
+    } }
   return out;
 })()`;
 
@@ -92,7 +96,7 @@ const PARTS_JS = `(() => {
 const HELDEMIT_JS = (mode: 'start' | 'read' | 'stop' | 'gear'): string => `(() => {
   const ac = window.__ac, som = ac && ac.serverObjectManager, player = ac && ac.physicsScriptPlayer;
   if (!som || !player) return null;
-  const V = () => new (ac.playerModel.position.constructor)();
+  const V = () => new (ac.selfPos.constructor)();
   const out = [];
   const live = (r) => [...(player.objectSystems.get(r) || [])].filter((s) => !s.isDone && !s.isDisposed);
   const one = (label, root, rec, obj) => {
@@ -142,7 +146,7 @@ const HELDEMIT_JS = (mode: 'start' | 'read' | 'stop' | 'gear'): string => `(() =
     }
   };
   for (const [guid, o] of som.getAllObjects()) if (o.record && o.record.geometry && !o.wielderId) one('obj:' + guid, null, o.record, o);
-  if ('${mode}' !== 'gear' && ac.playerModel) one('self', ac.playerModel, som.records.self, null);
+  // C1b-3e-3: the player has no node (the held-copy emitters of the self are checked by the object-state probe on its record).
   return out;
 })()`;
 

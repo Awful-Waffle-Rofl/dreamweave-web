@@ -16,7 +16,7 @@ import {
 } from '../packages/renderer/src/scene/RetailCamera.js';
 import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { initLocalPlayerObject } from '../packages/renderer/src/world/LocalPlayerObject.js';
-import { applyViewerFade, viewerFadeLevel, withoutViewerFade } from '../packages/renderer/src/scene/ViewerFade.js';
+import { applyViewerFade, viewerFadeLevel } from '../packages/renderer/src/scene/ViewerFade.js';
 import { ACT } from '../packages/renderer/src/input/KeybindDefaults.js';
 
 describe('CORE.18.b.a retail camera translucency curve', () => {
@@ -59,57 +59,40 @@ describe('CORE.18.b.a in-head camera', () => {
 });
 
 describe('CORE.18.b.a applyViewerFade', () => {
-  // The fade is state on the player's record (`viewerFadeQ`); the three root keeps `visible` and the no-draw mark for the scene-graph consumers. The per-mesh material clones this
-  // used to swap in (and their tests: never writing the shared material, restoring it at 0, scaling an already-translucent one) went with three's draw of the world.
-  function playerLike(): { root: THREE.Group; rec: ObjectRecord } {
-    const root = new THREE.Group();
-    root.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial()));
-    return { root, rec: new ObjectRecord() };
-  }
-
-  it('the paperdoll\'s clone of a first-person (hidden) or half-faded player is whole; the live model stays as it was', () => {
-    for (const level of [1, 0.6]) {
-      const { root, rec } = playerLike();
-      applyViewerFade(rec, root, level);
-      const clone = withoutViewerFade(rec, root, () => root.clone(true));
-      expect(clone.visible).toBe(true);
-      expect(clone.userData.acNoDraw).toBeUndefined();
-      // The world view keeps its fade.
-      expect(viewerFadeLevel(rec)).toBe(level);
+  // The fade is state on the player's record (`viewerFadeQ`) and nothing else: the player has no three root to hide (C1b-3e-3). What the earlier per-root `visible` / no-draw mark and the
+  // paperdoll's `withoutViewerFade` clone did are gone with the model (the paperdoll is acgl2's own view of the figure, never the camera's fade).
+  it('writes the level in millionths on the record, and a repeated level changes nothing', () => {
+    for (const level of [1, 0.6, 0.123457, 0]) {
+      const rec = new ObjectRecord();
+      applyViewerFade(rec, level);
       expect(rec.viewerFadeQ).toBe(Math.round(level * 1e6));
-      expect(root.visible).toBe(level < 1);
+      expect(viewerFadeLevel(rec)).toBeCloseTo(level, 6);
     }
-    // Not faded: just the callback.
-    const plain = playerLike();
-    expect(withoutViewerFade(plain.rec, plain.root, () => 7)).toBe(7);
-  });
-
-  it('a model rebuilt while in first person is faded again: initLocalPlayerObject resets the record\'s level, so the next applyViewerFade hides the new root', () => {
     const rec = new ObjectRecord();
-    const first = playerLike().root;
-    initLocalPlayerObject(first, { name: 'me', setupId: 0x02000001, objScale: 1 }, rec);
-    applyViewerFade(rec, first, 1); // first person
-    expect(first.visible).toBe(false);
-    expect(rec.viewerFadeQ).toBe(1000000);
-    const rebuilt = playerLike().root; // a re-sent own CreateObject: a new model, the same record
-    initLocalPlayerObject(rebuilt, { name: 'me', setupId: 0x02000001, objScale: 1 }, rec);
-    expect(rec.viewerFadeQ).toBe(0);
-    expect(rebuilt.visible).toBe(true);
-    applyViewerFade(rec, rebuilt, 1); // the camera is still in the head
-    expect(rebuilt.visible).toBe(false);
-    expect(rec.viewerFadeQ).toBe(1000000);
+    applyViewerFade(rec, 0.5);
+    rec.viewerFadeQ = 12345; // somebody else's write: an unchanged request must not stomp it
+    applyViewerFade(rec, 0.5);
+    expect(rec.viewerFadeQ).toBe(500000);
   });
 
-  it('fully translucent hides the root; the next fade level brings it back', () => {
-    const { root, rec } = playerLike();
-    applyViewerFade(rec, root, 0.5);
-    expect(root.visible).toBe(true);
-    applyViewerFade(rec, root, 1);
-    expect(root.visible).toBe(false);
-    applyViewerFade(rec, root, 0);
-    expect(root.visible).toBe(true);
-    expect(root.userData.acNoDraw).toBeUndefined();
+  it('clamps to 0..1', () => {
+    const rec = new ObjectRecord();
+    applyViewerFade(rec, 2);
+    expect(rec.viewerFadeQ).toBe(1000000);
+    applyViewerFade(rec, -1);
     expect(rec.viewerFadeQ).toBe(0);
+  });
+
+  it('an own object made again while in first person is faded again: initLocalPlayerObject resets the record\'s level, so the next applyViewerFade fades the new object', () => {
+    const rec = new ObjectRecord();
+    const anchor = new THREE.Object3D();
+    initLocalPlayerObject(anchor, { name: 'me', setupId: 0x02000001, objScale: 1 }, rec);
+    applyViewerFade(rec, 1); // first person
+    expect(rec.viewerFadeQ).toBe(1000000);
+    initLocalPlayerObject(anchor, { name: 'me', setupId: 0x02000001, objScale: 1 }, rec); // a re-sent own CreateObject: the same record
+    expect(rec.viewerFadeQ).toBe(0);
+    applyViewerFade(rec, 1); // the camera is still in the head
+    expect(rec.viewerFadeQ).toBe(1000000);
   });
 });
 

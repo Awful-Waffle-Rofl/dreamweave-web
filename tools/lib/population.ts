@@ -29,7 +29,7 @@ export interface Fingerprint {
 export function readPopulationJs(): string {
   return `(() => {
     const ac = window.__ac;
-    const p = ac && ac.playerModel && ac.playerModel.position;
+    const p = ac && ac.selfPos;
     const objects = [];
     const all = ac && ac.serverObjectManager && ac.serverObjectManager.getAllObjects && ac.serverObjectManager.getAllObjects();
     if (all) for (const [guid, o] of all) {

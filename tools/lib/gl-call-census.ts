@@ -158,8 +158,7 @@ export function glCensusTask(frames: number, opts: { timeoutMs?: number } = {}):
     const out = new Set();
     for (const m of objectRoots()) if (m) out.add(m);
     const som = ac.serverObjectManager;
-    if (som && typeof som.getAllObjects === 'function') { /* a server object (the local player's included) has no node to count (C1b-3f-5) */ }
-    if (ac.playerModel) out.add(ac.playerModel);
+    if (som && typeof som.getAllObjects === 'function') { /* a server object (the local player's included) has no node to count (C1b-3f-5, C1b-3e-3) */ }
     return out;
   };
   const isObjectsDraw = (obj) => {

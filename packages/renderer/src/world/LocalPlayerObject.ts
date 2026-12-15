@@ -5,7 +5,7 @@
  *
  * Our client builds the local player's model apart from ServerObjectManager
  * (its own CreateObject returns early there), so everything
- * `onObjectCreated` / `buildObjectParts` does for other objects was missed
+ * `onObjectCreated` / `buildObjectParts` did for other objects was missed
  * for ours. The visible case (Levistras, 2026-10-21): Undead, Umbraen,
  * Penumbraen and Empyrean characters' Setups carry a DefaultScript whose
  * CreateParticle hooks draw the flaming skull, the smoke body and crown, the
@@ -21,11 +21,9 @@
 import type * as THREE from 'three';
 import type { PhysicsScript } from '@ac/dat-parser';
 import { RECORD_NONE, type ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
+import { resolveSetupParts, type SetupPartsSource } from '@ac/world-geom/setupParts.js';
 import { playCreationDefaultScript } from '../effects/PlayScriptResolve.js';
 import { scriptAnchor } from '../effects/ScriptAnchors.js';
-import { SOUND_TABLE_KEY } from '../audio/RetailSound.js';
-import { DegradeLod } from '../models/DegradeLod.js';
-import { refreshRecord } from '../models/ObjectTranslucency.js';
 import { linkPartRecord } from '../models/PartRecordLink.js';
 
 export interface SetupDefaultsDeps {
@@ -57,58 +55,59 @@ export interface LocalPlayerCreate {
 }
 
 /**
- * The local player's freshly built model, made into its CPhysicsObj the way
- * ServerObjectManager.buildObjectParts makes every other object: its name,
- * its own parts never degrade (CPhysicsPart::UpdateViewerDistance skips
- * physobj id == player_iid), the wire sound table (set_description @
- * 00514f40), ObjScale from the PhysicsDesc, and its Setup tag.
+ * The local player's object, made into its CPhysicsObj the way ServerObjectManager.buildObjectParts makes every other object, on its RECORD (C1b-3e-3: there is no model):
+ * its own parts never degrade (CPhysicsPart::UpdateViewerDistance skips physobj id == player_iid) and ObjScale from the PhysicsDesc (set_description @ 00514f40). The
+ * wire sound table and the name live in the host's player state (the sound table is main.ts's `playerSoundTable`).
+ *
+ * `anchor` is the player's SCRIPT ANCHOR, a childless three node: PhysicsScriptPlayer binds an emitter's cell flags, its in-scene latch and a script's omega to a node
+ * (owner: the script player's three-free port). It is linked to the record here, so the script player reaches the record through it and the node through the record.
+ * The record's part slots are NOT filed here: `fileSelfParts` does that once the Setup resolved.
  */
-export function initLocalPlayerObject(model: THREE.Object3D, create: LocalPlayerCreate, record: ObjectRecord): void {
-  model.name = `player_${create.name}`;
-  // The record is what acgl2 reads (never degraded, ObjScale); the three root keeps both for DegradeLod and the part matrices until C1b deletes the mesh.
+export function initLocalPlayerObject(anchor: THREE.Object3D, create: LocalPlayerCreate, record: ObjectRecord): void {
   record.noDegrade = true;
-  // A new model starts unfaded: the record outlives the model it faded (a rebuild in first person), so its level is reset and the next applyViewerFade re-fades the new root.
+  // A new own object starts unfaded: the record outlives the one it faded (a re-sent CreateObject in first person), so its level is reset and the next applyViewerFade re-fades it.
   record.viewerFadeQ = 0;
-  // C1a-2: the model's part state is mirrored into the record from here on (the part writers find it through the link). The parts the build made, and any state they already carry, are filed now.
-  linkPartRecord(model, record);
-  // A new model starts with no part state (the record outlives the model it was filed from).
-  record.clearParts(); record.liveTranslucency = RECORD_NONE; record.translucencyOriginal = 0;
-  refreshRecord(model);
+  linkPartRecord(anchor, record);
   record.objScale = create.objScale && create.objScale > 0 ? create.objScale : 1;
-  model.userData[DegradeLod.NO_DEGRADE_KEY] = true;
-  model.userData[SOUND_TABLE_KEY] = create.soundTableId || 0;
-  if (create.objScale && create.objScale !== 1) model.scale.setScalar(create.objScale);
-  model.userData.setupId = create.setupId;
 }
 
 /**
- * InitDefaults for our own model, once it stands where it is. Other objects
- * play their Setup DefaultScript in onObjectCreated, after buildObjectParts
- * has placed them; our model is placed by the frame loop (its feet height is
- * known only there), and an emitter's initial burst (ParticleEmitter::
- * InitEnd) is born at its parent's frame of that moment. So `built` arms the
- * model and the frame loop's `placed`, right after it positions the model,
- * plays the script once per built model.
+ * The record's part slots for the player's Setup at `placementKey`: one live slot per Setup part (the parts acgl2 builds the figure from, `resolveSetupParts`), every
+ * value at its default. They are what the object feed reads for the player's parts and what a script's translucency / luminosity / diffusion writes land on
+ * (PhysicsScriptPlayer, `models/HeldCopyState`). Refilling resets them, like a rebuilt object. Returns the part count; 0 (nothing filed) for a Setup with no parts.
+ */
+export function fileSelfParts(record: ObjectRecord, setup: SetupPartsSource, placementKey: number): number {
+  record.clearParts();
+  const parts = resolveSetupParts(setup, placementKey);
+  for (let i = 0; i < parts.length; i++) record.ensurePart(parts[i].partIndex);
+  record.liveTranslucency = RECORD_NONE; record.translucencyOriginal = 0; // the record outlives the object it was filed for: its script fade and the object's own floor start fresh (#679's record fields)
+  return record.partCount;
+}
+
+/**
+ * InitDefaults for our own object, once it stands where it is. Other objects play their Setup DefaultScript in onObjectCreated, after buildObjectParts has placed them; ours
+ * is placed by the frame loop (its feet height is known only there), and an emitter's initial burst (ParticleEmitter::InitEnd) is born at its parent's frame of that moment.
+ * So `built` arms it and the frame loop's `placed`, right after it positions the player's record, plays the script once per built object.
  */
 export class LocalPlayerDefaults {
-  private pending: { model: THREE.Object3D; setupId: number } | null = null;
+  private pending: { record: ObjectRecord; setupId: number } | null = null;
 
   constructor(private readonly deps: () => SetupDefaultsDeps) {}
 
-  /** A new own model was built (login, or a re-sent own CreateObject). */
-  built(model: THREE.Object3D, create: LocalPlayerCreate, record: ObjectRecord): void {
-    initLocalPlayerObject(model, create, record);
-    this.pending = { model, setupId: create.setupId };
+  /** A new own object was made (login, or a re-sent own CreateObject). */
+  built(record: ObjectRecord, setupId: number): void {
+    this.pending = { record, setupId };
   }
 
-  /** The frame loop placed `model`: its Setup DefaultScript starts now (once). Returns the DID started. */
-  placed(model: THREE.Object3D | null): number | undefined {
+  /** The frame loop placed the player: its Setup DefaultScript starts now (once). Returns the DID started. */
+  placed(): number | undefined {
     const p = this.pending;
-    if (!p || !model || p.model !== model) return undefined;
+    if (!p) return undefined;
     this.pending = null;
-    return initSetupDefaults(model, p.setupId, this.deps());
+    const deps = this.deps();
+    return playCreationDefaultScript(p.record, deps.setupDefaultScript(p.setupId), deps.loadScript, deps.play);
   }
 
-  /** The session ended before the model was placed. */
+  /** The session ended before the player was placed. */
   reset(): void { this.pending = null; }
 }

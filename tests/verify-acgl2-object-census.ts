@@ -208,8 +208,8 @@ describe('the page task reads the drawn stamp from the object records', () => {
   const run = (objs: Array<[number, Record<string, unknown>]>, selfStamp: number): { objects: Array<{ guid: number; drawn: boolean }>; player: { present: boolean; drawn: boolean } | null } => {
     const win: Record<string, unknown> = {
       __ac: {
-        sceneManager: { scene: { children: [] }, camera: null }, serverObjectManager: { getAllObjects: () => new Map(objs), ownGuids: () => [], records: { self: { drawnFrame: selfStamp } } },
-        playerModel: {}, acgl2: { enabled: true, objectFeed: () => null },
+        sceneManager: { scene: { children: [] }, camera: null }, serverObjectManager: { getAllObjects: () => new Map(objs), ownGuids: () => [], records: { self: { drawnFrame: selfStamp, partCount: 5 } } },
+        acgl2: { enabled: true, objectFeed: () => null },
       },
       __twin: { loop: () => undefined }, requestAnimationFrame: () => 1,
     };

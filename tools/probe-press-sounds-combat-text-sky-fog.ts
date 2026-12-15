@@ -239,7 +239,7 @@ async function main(): Promise<void> {
   // ── 2. no floating combat text ───────────────────────────────────
   await adminCommand(page, '@create 7089');
   await page.waitForTimeout(4000);
-  const drudge = await page.evaluate(`(() => { const me = window.__ac.playerModel.position;
+  const drudge = await page.evaluate(`(() => { const me = window.__ac.selfPos;
     const o = [...window.__ac.serverObjectManager.objects.values()].filter((o) => /drudge/i.test(o.name || ''))
       .sort((a, b) => Math.hypot(a.worldX - me.x, a.worldZ - me.z) - Math.hypot(b.worldX - me.x, b.worldZ - me.z))[0];
     return o ? { guid: o.guid, name: o.name, d: Math.hypot(o.worldX - me.x, o.worldZ - me.z) } : null; })()`) as { guid: number; name: string; d: number } | null;

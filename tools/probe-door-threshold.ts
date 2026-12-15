@@ -52,7 +52,7 @@ function sceneAt(preset: string, x: number, pop: 'live' | 'hidden' = POP): PerfS
 const STATE_JS = `(() => {
   const ac = window.__ac, sm = ac.sceneManager, oc = ac.outdoorCollision, cp = sm.cameraRecord.pos;
   const cx = cp[0], cy = cp[1], cz = cp[2];
-  const pm = ac.playerModel ? ac.playerModel.position : null;
+  const pm = ac.selfPos || null;
   const cell = (x, y, z) => oc.findCellContaining(x, z, y);
   const iv = ac.indoorView;
   let shown = 0, hidden = 0;

@@ -41,8 +41,8 @@ const HOOK = `(() => {
       const d = Math.hypot(o.worldX - p.x, o.worldZ - p.z);
       if (d < best) { best = d; near = o.name + ' 0x' + o.guid.toString(16); }
     }
-    const pm = ac.playerModel;
-    if (pm && Math.hypot(pm.position.x - p.x, pm.position.z - p.z) < 0.01) return 'PLAYER';
+    const pm = ac.selfPos;
+    if (pm && Math.hypot(pm.x - p.x, pm.z - p.z) < 0.01) return 'PLAYER';
     return best < 1.5 ? near : 'other';
   };
   const pp = sp.playPositionalSound.bind(sp);
@@ -114,13 +114,13 @@ async function main(): Promise<void> {
   // 3. Server Sound messages (ACE @playsound → GameMessageSound(guid, sound, volume)):
   //    on the player, on a creature with a table, on a portal with none, on an unknown guid.
   const targets = await page.evaluate(`(() => {
-    const ac = window.__ac, me = ac.playerModel.position;
+    const ac = window.__ac, me = ac.selfPos;
     const all = [...ac.serverObjectManager.getAllObjects().values()].filter(o => (o.record && o.record.geometry) && o.guid !== ac.charGuid);
     const d = (o) => Math.hypot(o.worldX - me.x, o.worldZ - me.z);
     const creature = all.filter(o => o.soundTableId && o.motionTableId).sort((a, b) => d(a) - d(b))[0];
     const portal = all.filter(o => o.setupId === 0x020001b3 && !o.soundTableId).sort((a, b) => d(a) - d(b))[0];
     const h = (o) => o ? { guid: o.guid.toString(16), name: o.name, table: '0x' + (o.soundTableId >>> 0).toString(16), dist: +d(o).toFixed(1) } : null;
-    return { player: ac.charGuid.toString(16), playerTable: '0x' + ((ac.playerModel.userData.soundTableId ?? 0) >>> 0).toString(16), creature: h(creature), portal: h(portal) };
+    return { player: ac.charGuid.toString(16), playerTable: '0x' + ((ac.playerSoundTable ?? 0) >>> 0).toString(16), creature: h(creature), portal: h(portal) };
   })()`) as { player: string; playerTable: string; creature: { guid: string } | null; portal: { guid: string } | null };
   console.log('playsound targets:', JSON.stringify(targets));
   await page.evaluate('window.__osl.pos = []; window.__osl.centre = []');

@@ -28,8 +28,8 @@ export interface HeldCopyShape {
   /** The item's own PhysicsDesc Translucency, 0..1 (the object's `translucencyOriginal`). */
   floor: number;
   /**
-   * The object is Cloaked (PhysicsState 0x100000): CPhysicsPart::SetTranslucency @ 0050e670 leaves its parts as they are (`physobj == NULL || (physobj->state & 0x100000) == 0`), the object's own
-   * value is still remembered. A server object's (C1b-3f-5); a held copy is never Cloaked.
+   * The owner is Cloaked (PhysicsState 0x100000, the local player's or a server object's, read from its `physicsState`; never a held copy): CPhysicsPart::SetTranslucency @ 0050e670
+   * leaves its parts as they are (`physobj == NULL || (physobj->state & 0x100000) == 0`), so a part write is skipped and the object's own value is still recorded. Absent = false.
    */
   cloaked?: boolean;
 }

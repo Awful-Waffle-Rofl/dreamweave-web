@@ -86,7 +86,7 @@ interface World {
 }
 
 /** Per frame: root(part draw), deepPart(grandchild of root), player, terrain, scenery, batch + 2 state calls + 1 framebuffer bind. */
-function makeWorld(opts: { noRbd?: boolean; noSom?: boolean; frameHook?: () => void; rafThrowsAt?: number; noExt?: boolean; shadow?: boolean; playerInMap?: boolean; rafNever?: boolean } = {}): World {
+function makeWorld(opts: { noRbd?: boolean; noSom?: boolean; frameHook?: () => void; rafThrowsAt?: number; noExt?: boolean; shadow?: boolean; rafNever?: boolean } = {}): World {
   const root = node('npc'); const part = node('part', root); const mid = node('mid', root); const deepPart = node('deep', mid);
   const playerRoot = node('me'); const terrain = node('terrain'); const scenery = node('sceneryinst_1'); const batch = node('dw-objbatch', null, { objectBatchClass: 'k1' });
   const gl = new FakeGL();
@@ -99,10 +99,9 @@ function makeWorld(opts: { noRbd?: boolean; noSom?: boolean; frameHook?: () => v
   }
   if (opts.noRbd) delete (renderer as unknown as { renderBufferDirect?: unknown }).renderBufferDirect;
   const objects = new Map<number, { guid: number; mesh: Node3 }>([[1, { guid: 1, mesh: root }]]);
-  if (opts.playerInMap) objects.set(2, { guid: 2, mesh: playerRoot });
+  objects.set(2, { guid: 2, mesh: playerRoot }); // a stand-in object root the census must attribute (the real local player has no three mesh since C1b-3e-3)
   const som = { localPlayerGuid: 2, getAllObjects: () => objects };
-  // The local player's mesh is `window.__ac.playerModel`; it is NOT in getAllObjects() unless playerInMap says so.
-  const win: Record<string, unknown> = { __ac: { sceneManager: { renderer }, ...(opts.playerInMap ? {} : { playerModel: playerRoot }), ...(opts.noSom ? {} : { serverObjectManager: som }) } };
+  const win: Record<string, unknown> = { __ac: { sceneManager: { renderer }, ...(opts.noSom ? {} : { serverObjectManager: som }) } };
   let rafCalls = 0;
   const raf = (cb: () => void): void => { if (opts.rafNever) return; if (opts.rafThrowsAt !== undefined && ++rafCalls === opts.rafThrowsAt) throw new Error('page fell over'); setTimeout(() => { opts.frameHook?.(); if (typeof (renderer as { render?: unknown }).render === 'function') renderer.render(); cb(); }, 0); };
   const src = (frames: number, to?: { timeoutMs?: number }): string => glCensusTask(frames, to);
@@ -194,18 +193,10 @@ describe('gl call census: bucket attribution', () => {
   it('a draw that is not under a root is not attributed to objects (the discriminating negative: a root-less world has no objects bucket except the batch)', async () => {
     const w = makeWorld({ noSom: true });
     const r = await w.run(2);
-    expect(r.attribution.rootCount).toBe(1); // the player model only; the server objects' roots are gone
-    // The player (playerModel) and the batch mesh (its own tag) are still recognised; the npc's parts are not.
-    expect(r.attribution.rbdCalls).toEqual({ objects: 2 * 2, frame: 4 * 2, shadow: 0 });
-    expect(r.series.drawsObjects).toEqual([2, 2]);
-  });
-
-  it('the local player is an objects root through window.__ac.playerModel even when getAllObjects() does not hold it; the map still works as a fallback', async () => {
-    const viaModel = await makeWorld().run(2);
-    expect(viaModel.attribution.rootCount).toBe(2); // the npc and the player model
-    expect(viaModel.series.drawsObjects).toEqual([4, 4]);
-    const viaMap = await makeWorld({ playerInMap: true }).run(2);
-    expect(viaMap.series.drawsObjects).toEqual([4, 4]);
+    expect(r.attribution.rootCount).toBe(0); // no object manager: no roots (the local player has no three mesh since C1b-3e-3, so it is no root either)
+    // Only the batch mesh (its own tag) is recognised; the stand-in object root and the npc's parts are not attributed.
+    expect(r.attribution.rbdCalls).toEqual({ objects: 1 * 2, frame: 5 * 2, shadow: 0 }); // the player stand-in draw moved from the objects bucket to the frame bucket (it is no root)
+    expect(r.series.drawsObjects).toEqual([1, 1]);
   });
 
   it('everything inside shadowMap.render is `shadow`, whatever object it draws (a server-object caster and terrain alike), and the bucket reverts after it', async () => {

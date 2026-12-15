@@ -44,10 +44,9 @@ const selected = (p: Page) => ev<number>(p, '(() => { const t = window.__ac.game
 const mode = (p: Page) => ev<number>(p, 'window.__ac.combatController.mode');
 /** Client-space point of an object's record position (or the player's model); null when off screen. */
 const screenOf = (p: Page, which: number | 'self', lift = which === 'self' ? 1.0 : 0.6) => ev<{ x: number; y: number } | null>(p, `(() => {
-  const ac = window.__ac; const m = ac.playerModel; const so = ${which === 'self' ? 'null' : `ac.serverObjectManager.getObject(${which})`};
-  const rec = so && so.record && so.record.geometry ? so.record : null; // a server object has no node (C1b-3f-5): its record is where it stands
-  if (!m || (${which === 'self' ? 'false' : 'true'} && !rec)) return null; const THREE_V = m.position.constructor;
-  const v = new THREE_V(); if (rec) v.set(rec.pos[0], rec.pos[1], rec.pos[2]); else { m.updateMatrixWorld(true); m.getWorldPosition(v); }
+  const ac = window.__ac; const THREE_V = ac.sceneManager.camera.position.constructor; const v = new THREE_V();
+  if (${which === 'self' ? 'true' : 'false'}) { const sp = ac.selfPos; if (!sp) return null; v.set(sp.x, sp.y, sp.z); } // C1b-3e-3: the player has no node; its record's place
+  else { const so = ac.serverObjectManager.getObject(${which === 'self' ? 0 : which}); const rec = so && so.record && so.record.geometry ? so.record : null; if (!rec) return null; v.set(rec.pos[0], rec.pos[1], rec.pos[2]); } // a server object has no node (C1b-3f-5): its record is where it stands
   // Aim at the chest, not the feet.
   v.y += ${lift};
   v.project(ac.sceneManager.camera);
@@ -169,7 +168,7 @@ async function main(): Promise<void> {
       await A.keyboard.press('Escape');
       await A.waitForTimeout(400);
       const pt = await screenOf(A, 'self');
-      const visible = await ev<boolean>(A, '!!window.__ac.playerModel?.visible');
+      const visible = await ev<boolean>(A, 'window.__ac.serverObjectManager.records.self.viewerFadeQ < 1e6');
       let selAfter = 0; let cursor = ''; let identified = false;
       if (pt && visible) {
         await A.mouse.move(pt.x, pt.y);

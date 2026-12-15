@@ -261,10 +261,10 @@ describe('a fade reaches acgl2 as part translucency', () => {
     const r = rig([a]);
     r.run(1);
     const h = r.feed.handleOf(a.guid);
-    applyViewerFade(a.record, a.mesh, cameraPlayerTranslucency(false, 0.325)); // 0.5 at 0.325 m (golden above)
+    applyViewerFade(a.record, cameraPlayerTranslucency(false, 0.325)); // 0.5 at 0.325 m (golden above)
     r.run(2);
     setObjectTranslucency(a.mesh, 0.5); r.run(2); // three draws the two alphas multiplied: 1 - 0.5 * 0.5
-    applyViewerFade(a.record, a.mesh, 0); r.run(2);
+    applyViewerFade(a.record, 0); r.run(2);
     const v = valuesOf(r.layer, 't', h);
     expect(v.length).toBe(3);
     expect(v[0]).toBeCloseTo(0.5, 12);
@@ -277,11 +277,11 @@ describe('a fade reaches acgl2 as part translucency', () => {
     const r = rig([a]);
     r.run(1);
     const h = r.feed.handleOf(a.guid);
-    applyViewerFade(a.record, a.mesh, cameraPlayerTranslucency(true, 3)); r.run(2); // in the head: 1
-    expect(a.mesh.visible).toBe(false); // the three root's mirror (the scene-graph consumers), not what the feed reads
+    applyViewerFade(a.record, cameraPlayerTranslucency(true, 3)); r.run(2); // in the head: 1
+    expect(a.mesh.visible).toBe(true); // the fade is record state only (C1b-3e-3): it writes no three node
     expect(r.feed.isDrawn(a.guid)).toBe(true);
     expect(valuesOf(r.layer, 't', h).slice(-1)).toEqual([1]);
-    applyViewerFade(a.record, a.mesh, 0); r.run(2);
+    applyViewerFade(a.record, 0); r.run(2);
     expect(r.feed.isDrawn(a.guid)).toBe(true);
     expect(valuesOf(r.layer, 't', h).slice(-1)).toEqual([0]);
   });
@@ -715,15 +715,18 @@ describe('the link\'s boundaries', () => {
     setPartTranslucency(b.children[0], 1);
     expect(rec.partHidden[0]).toBe(1);
   });
-  it('initLocalPlayerObject links the player model to its record, files its parts and starts it unfaded', () => {
+  it('initLocalPlayerObject links the script anchor to the record, starts it unfaded and undegraded, and writes nothing else to the node (the parts are filed by fileSelfParts)', () => {
     const rec = new ObjectRecord(); rec.viewerFadeQ = 1000000;
-    const model = new THREE.Group();
-    const p = new THREE.Group(); p.name = 'part_0'; p.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshLambertMaterial())); model.add(p);
-    initLocalPlayerObject(model, { name: 'me', setupId: 1, objScale: 1 } as never, rec);
-    expect(rec.partLive[0]).toBe(1);
-    setPartTranslucency(p, 0.5);
-    expect(q(rec, 0)).toBe(500000);
+    const anchor = new THREE.Object3D();
+    initLocalPlayerObject(anchor, { name: 'me', setupId: 1, objScale: 2 } as never, rec);
+    expect(linkedRecord(anchor)).toBe(rec);
     expect(rec.viewerFadeQ).toBe(0);
+    expect(rec.noDegrade).toBe(true);
+    expect(rec.objScale).toBe(2);
+    expect(anchor.name).toBe('');
+    expect(anchor.scale.x).toBe(1);
+    expect(anchor.children.length).toBe(0);
+    expect(rec.partCount).toBe(0);
   });
 });
 

@@ -24,11 +24,9 @@ import * as THREE from 'three';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
-import { LocalPlayerDefaults, initLocalPlayerObject, type SetupDefaultsDeps } from '../packages/renderer/src/world/LocalPlayerObject.js';
+import { LocalPlayerDefaults, fileSelfParts, initLocalPlayerObject, type SetupDefaultsDeps } from '../packages/renderer/src/world/LocalPlayerObject.js';
 import { fakeSetup } from './_harness/somFixture.js';
 import { playCreationDefaultScript } from '../packages/renderer/src/effects/PlayScriptResolve.js';
-import { SOUND_TABLE_KEY } from '../packages/renderer/src/audio/RetailSound.js';
-import { DegradeLod } from '../packages/renderer/src/models/DegradeLod.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import { PhysicsScript, SetupModel, CharacterGenerator, type DatDatabase } from '../packages/dat-parser/src/index.js';
 import { openDat, DAT_PATHS } from './_harness/dat.js';
@@ -93,18 +91,20 @@ function rig(load: Loaders) {
    * alone, the objectCreate handler builds the model (built), the frame
    * loop positions it (placed).
    */
-  const buildSelf = (setupId: number, over: Record<string, unknown> = {}): THREE.Group => {
+  const buildSelf = (setupId: number, over: Record<string, unknown> = {}): ObjectRecord => {
     const data = playerCreate(SELF, setupId, over);
     expect(som.createObject(data as never)).toBeNull();
-    const model = smr.createSetupMeshWithOverrides();
-    selfDefaults.built(model, data as never, new ObjectRecord());
-    scene.add(model);
-    model.position.set(10, 0, 10);
-    selfDefaults.placed(model);
-    return model;
+    const rec = new ObjectRecord();
+    const anchor = new THREE.Object3D(); // the script anchor main.ts makes (a childless node linked to the self record)
+    scene.add(anchor);
+    initLocalPlayerObject(anchor, data as never, rec);
+    selfDefaults.built(rec, setupId);
+    rec.pos[0] = 10; rec.pos[2] = 10;
+    selfDefaults.placed();
+    return rec;
   };
   const buildOther = (setupId: number) => som.createObject(playerCreate(OTHER, setupId) as never)!;
-  return { som, player, emittersOf, buildSelf, buildOther, selfDefaults, deps };
+  return { som, scene, player, emittersOf, buildSelf, buildOther, selfDefaults, deps };
 }
 
 /** A heritage-like DefaultScript: endless emitters on the head (part 16) and body. */
@@ -127,31 +127,30 @@ describe('BUG.self-heritage-effects — our own character plays its Setup Defaul
 
   it('self and another player built from the same CreateObject get the same emitters', () => {
     const r = rig(fake);
-    let self: THREE.Group | null = null;
-    const selfEmitters = r.emittersOf(() => { self = r.buildSelf(SCRIPTED); });
+    const selfEmitters = r.emittersOf(() => { r.buildSelf(SCRIPTED); });
     const otherEmitters = r.emittersOf(() => { r.buildOther(SCRIPTED); });
     expect(otherEmitters).toBe(5);
     expect(selfEmitters).toBe(otherEmitters);
-    expect(self!.userData.setupId).toBe(SCRIPTED);
   });
 
   it('our script starts once the frame loop has placed the model, once per built model', () => {
     const r = rig(fake);
-    const model = new THREE.Group();
-    expect(r.emittersOf(() => r.selfDefaults.built(model, playerCreate(SELF, SCRIPTED) as never, new ObjectRecord()))).toBe(0);
-    expect(r.emittersOf(() => r.selfDefaults.placed(null))).toBe(0);
-    expect(r.emittersOf(() => r.selfDefaults.placed(new THREE.Group()))).toBe(0); // not the built model
-    expect(r.emittersOf(() => r.selfDefaults.placed(model))).toBe(5);
-    expect(r.emittersOf(() => r.selfDefaults.placed(model))).toBe(0); // every later frame
-    // A re-sent own CreateObject builds a new model: it plays again.
-    const rebuilt = new THREE.Group();
-    r.selfDefaults.built(rebuilt, playerCreate(SELF, SCRIPTED) as never, new ObjectRecord());
-    expect(r.emittersOf(() => r.selfDefaults.placed(rebuilt))).toBe(5);
-    // A session that ends before the model is placed plays nothing.
-    const dropped = new THREE.Group();
-    r.selfDefaults.built(dropped, playerCreate(SELF, SCRIPTED) as never, new ObjectRecord());
+    const rec = new ObjectRecord();
+    const anchor = new THREE.Object3D();
+    r.scene.add(anchor);
+    initLocalPlayerObject(anchor, playerCreate(SELF, SCRIPTED) as never, rec);
+    expect(r.emittersOf(() => r.selfDefaults.built(rec, SCRIPTED))).toBe(0);
+    expect(r.emittersOf(() => r.selfDefaults.placed())).toBe(5);
+    expect(r.emittersOf(() => r.selfDefaults.placed())).toBe(0); // every later frame
+    // A re-sent own CreateObject makes a new object: it plays again.
+    r.selfDefaults.built(rec, SCRIPTED);
+    expect(r.emittersOf(() => r.selfDefaults.placed())).toBe(5);
+    // A session that ends before the player is placed plays nothing.
+    r.selfDefaults.built(rec, SCRIPTED);
     r.selfDefaults.reset();
-    expect(r.emittersOf(() => r.selfDefaults.placed(dropped))).toBe(0);
+    expect(r.emittersOf(() => r.selfDefaults.placed())).toBe(0);
+    // Nothing built yet: nothing to play.
+    expect(r.emittersOf(() => r.selfDefaults.placed())).toBe(0);
   });
 
   it('a Setup without a DefaultScript (every human, every era) plays nothing on either', () => {
@@ -160,17 +159,13 @@ describe('BUG.self-heritage-effects — our own character plays its Setup Defaul
     expect(r.emittersOf(() => r.buildOther(PLAIN))).toBe(0);
   });
 
-  it('the rest of our object is made as before: name, never degraded, wire sound table, ObjScale', () => {
+  it('the rest of our object is made as before: never degraded, ObjScale (on its record)', () => {
     const r = rig(fake);
     const plain = r.buildSelf(PLAIN);
-    expect(plain.name).toBe('player_Me');
-    expect(plain.userData[DegradeLod.NO_DEGRADE_KEY]).toBe(true);
-    expect(plain.userData[SOUND_TABLE_KEY]).toBe(0x20000001);
-    expect(plain.scale.x).toBe(1);
-    expect(plain.userData.setupId).toBe(PLAIN);
+    expect(plain.noDegrade).toBe(true);
+    expect(plain.objScale).toBe(1);
     const big = r.buildSelf(PLAIN, { objScale: 1.5, soundTableId: 0 });
-    expect(big.scale.toArray()).toEqual([1.5, 1.5, 1.5]);
-    expect(big.userData[SOUND_TABLE_KEY]).toBe(0);
+    expect(big.objScale).toBe(1.5);
   });
 });
 
@@ -243,20 +238,40 @@ describe.skipIf(!existsSync(DM_PORTAL) || !existsSync(AC1999_PORTAL))('BUG.self-
   });
 });
 
-describe('C1b-3e-2 - the self record holds the model\'s parts exactly while a model is built (what the feed, the own-body find and the viewer light read as "the player exists")', () => {
-  const model = (n: number): THREE.Group => {
-    const g = new THREE.Group();
-    for (let i = 0; i < n; i++) { const p = new THREE.Group(); p.name = `part_${i}`; g.add(p); }
-    return g;
-  };
-  it('initLocalPlayerObject files every part on the self record (partCount > 0, the slots live) and clearParts (session end) takes them off', () => {
+describe('C1b-3e-3 - the self record holds the player\'s parts exactly while the own object is made (what the feed, the own find and the viewer light read as "the player exists")', () => {
+  const id = { origin: { x: 0, y: 0, z: 0 }, orientation: { x: 0, y: 0, z: 0, w: 1 } };
+  /** A Setup with `n` parts at the Resting placement (a SetupPartsSource: parts, placement frames and nothing else the resolution reads). */
+  const setup = (n: number) => ({
+    parts: Array.from({ length: n }, (_, i) => 0x01000000 + i), parentIndex: [] as number[], defaultScale: [] as never[],
+    placementFrames: new Map([[0x65, { frames: Array.from({ length: n }, () => id) }]]), holdingLocations: new Map(), connectionPoints: new Map(),
+  });
+  it('fileSelfParts files every Setup part on the self record (partCount > 0, the slots live) and clearParts (session end) takes them off', () => {
     const rec = new ObjectRecord();
-    expect(rec.partCount).toBe(0); // before the build: no player
-    initLocalPlayerObject(model(5), { name: 'Self', setupId: 0x02000001, objScale: 1.25 }, rec);
+    expect(rec.partCount).toBe(0); // before the own object is made: no player
+    expect(fileSelfParts(rec, setup(5) as never, 0x65)).toBe(5);
     expect(rec.partCount).toBe(5);
     for (let i = 0; i < 5; i++) expect(rec.partLive[i]).toBe(1);
-    expect(rec.objScale).toBe(1.25); // the ObjScale readers (step-down height, step sequence) now take from the record
+    initLocalPlayerObject(new THREE.Object3D(), { name: 'Self', setupId: 0x02000001, objScale: 1.25 }, rec);
+    expect(rec.objScale).toBe(1.25); // the ObjScale readers (step-down height, step sequence) take from the record
+    expect(rec.partCount).toBe(5); // making the object does not unfile its parts
     rec.clearParts();
+    expect(rec.partCount).toBe(0);
+  });
+  it('filing again (a re-sent own CreateObject) resets the slots: a script value left on a part does not survive', () => {
+    const rec = new ObjectRecord();
+    fileSelfParts(rec, setup(3) as never, 0x65);
+    rec.setPart(1, 400000, false, 0.5, NaN);
+    rec.liveTranslucency = 0.4; // the object's own fade a script left
+    rec.translucencyOriginal = 0.3; // the floor an earlier object left (#679)
+    expect(fileSelfParts(rec, setup(3) as never, 0x65)).toBe(3);
+    expect(Number.isNaN(rec.liveTranslucency)).toBe(true);
+    expect(rec.translucencyOriginal).toBe(0);
+    expect(rec.translucencyQ[1]).toBe(0);
+    expect(Number.isNaN(rec.luminous[1])).toBe(true);
+  });
+  it('a Setup with no parts files nothing (the player is not built)', () => {
+    const rec = new ObjectRecord();
+    expect(fileSelfParts(rec, setup(0) as never, 0x65)).toBe(0);
     expect(rec.partCount).toBe(0);
   });
 });

@@ -61,8 +61,8 @@ const STATE = `(() => {
   const ac = window.__ac, scene = ac.sceneManager.scene;
   const cs = window.acDebug.collisionState();
   const player = new (scene.position.constructor)();
-  const pm = ac.playerModel || null;
-  if (pm) pm.getWorldPosition(player);
+  const sp = ac.selfPos; // the self record's place (Y-up); the player has no node since C1b-3e-3
+  if (sp) player.set(sp.x, sp.y, sp.z);
   const amb = [], dirs = [], points = [];
   scene.traverseVisible((o) => {
     if (o.isAmbientLight) amb.push({ c: o.color.getHexString(), i: +o.intensity.toFixed(3) });
