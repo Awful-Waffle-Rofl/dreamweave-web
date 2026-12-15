@@ -17,6 +17,8 @@ import { GLSL_SWAY_CORE, SWAY_ROOT_FRACTION, SWAY_TIP_K, SWAY_TIP_MAX, partSwayF
 import { createHash } from 'node:crypto';
 import { programSources, swayMultiProgramSources, swayProgramSources } from '../packages/acgl2/src/shaders/index.js';
 import { ShadowPass } from '../packages/acgl2/src/draw/ShadowPass.js';
+import { makeStandardPipelines } from '../packages/acgl2/src/draw/Pipelines.js';
+import type { ProgramSet } from '../packages/acgl2/src/gl/ProgramSet.js';
 import { PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_SHADOW, type ModelStore, type ObjectRec } from '../packages/acgl2/src/index.js';
 import { PART_BUILDING, PART_SCENERY } from '../packages/acgl2/src/world/PartFlags.js';
 import { createFoliageRecord, foliageRecord } from '../packages/world-geom/src/records/foliage.js';
@@ -493,6 +495,23 @@ describe('the Frame block carries the switch', () => {
     const got = usedPrograms(r, from);
     expect(got.has(handles(r, ['meshSway'])[0]), 'meshSway receives the shadow uniforms').toBe(true);
     expect(got.has(handles(r, ['mesh'])[0]), 'mesh still does').toBe(true);
+  });
+
+  it('the gl_DrawID forms: the standard pipeline table holds meshMultiSway for every mesh pipeline while on and meshMulti while off (the test rig has no multidraw, so the table is built from named stand-in programs)', () => {
+    const r = rig();
+    const names = ['land', 'mesh', 'punch', 'shadow', 'cell', 'meshMulti', 'punchMulti', 'cellMulti', 'meshSway', 'meshMultiSway', 'shadowSway'];
+    const map = new Map(names.map((n) => [n, { name: n, handle: { n } }]));
+    const stub = { programs: map, get: (n: string) => map.get(n)! } as unknown as ProgramSet;
+    const on = makeStandardPipelines(r.fake.gl, stub, true), off = makeStandardPipelines(r.fake.gl, stub, false);
+    const meshPipes = [0, 1, 2, 6, 7, 8, 9]; // PIPE_MESH_OPAQUE, _CLIP, _ALPHA, _ALPHA_ADD, _ADD_ONE, _INVALPHA, _INVALPHA_ADD
+    for (const k of meshPipes) {
+      expect((off[k].programMulti as unknown as { name: string }).name, `off ${k}`).toBe('meshMulti');
+      expect((on[k].programMulti as unknown as { name: string }).name, `on ${k}`).toBe('meshMultiSway');
+      expect((on[k].program as unknown as { name: string }).name, `on ${k}`).toBe('meshSway');
+    }
+    expect((on[PIPE_SHADOW].program as unknown as { name: string }).name).toBe('shadowSway');
+    expect((off[PIPE_SHADOW].program as unknown as { name: string }).name).toBe('shadow');
+    for (const k of [3, 5]) expect((on[k].programMulti as unknown as { name: string }).name, `punch ${k}`).toBe('punchMulti'); // PIPE_PUNCH, PIPE_PUNCH_MARK: never a sway variant
   });
 
   it('Classic never compiles or binds a sway program: only today\'s programs are compiled, and every mesh and caster pipeline holds them', () => {
