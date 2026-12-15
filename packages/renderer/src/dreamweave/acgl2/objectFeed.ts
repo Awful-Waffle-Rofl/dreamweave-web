@@ -523,6 +523,21 @@ export class Acgl2ObjectFeed {
   /** Whether acgl2 holds an acgl2 object for this guid (a test and debug read). */
   handleOf(guid: number): number { const s = this.selfRec; return s !== null && s.selfGuid === guid ? s.h : (this.recs.get(guid)?.h ?? -1); }
 
+  /**
+   * Every held copy the feed has in the layer (a copy on a creature, another player or the local player), as the layer's handle and the HELD ITEM's guid: what the DreamWeave
+   * weapon glow reads to find the wielded items it lights (dreamweave/acgl2/weaponGlow.ts). Walks the books, so it runs on that adopter's scan cadence, not every frame.
+   * A copy that is not attached (handle < 0) is skipped.
+   */
+  forEachHeldCopy(visit: (h: number, itemGuid: number) => void): void {
+    const walk = (rec: ObjRec): void => {
+      const list = rec.held;
+      for (let i = 0; i < list.length; i++) { const hr = list[i]; if (hr.h >= 0) visit(hr.h, hr.guid as number); }
+    };
+    const s = this.selfRec;
+    if (s !== null && s.h >= 0) walk(s);
+    this.recs.forEach(walk);
+  }
+
   /** Whether the object's parts are hidden from three this frame (acgl2 drew it). */
   isDrawn(guid: number): boolean { const s = this.selfRec; return s !== null && s.selfGuid === guid ? s.posed : this.recs.get(guid)?.posed === true; }
 

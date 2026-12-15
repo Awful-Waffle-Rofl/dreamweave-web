@@ -200,6 +200,7 @@ import { SkyWeatherEmitters } from './dreamweave/acgl2/skyWeather.js';
 import { WorldParticleAdopter } from './dreamweave/acgl2/worldParticles.js';
 import { HorizonAdopter } from './dreamweave/acgl2/horizonAdopter.js';
 import { MarkerAdopter } from './dreamweave/acgl2/markerAdopter.js';
+import { WeaponGlowAdopter } from './dreamweave/acgl2/weaponGlow.js';
 import { SkyGradientAdopter } from './dreamweave/acgl2/skyGradientAdopter.js';
 import { SkyCloudAdopter } from './dreamweave/acgl2/skyCloudAdopter.js';
 import { SkyDetailAdopter } from './dreamweave/acgl2/skyDetailAdopter.js';
@@ -23788,6 +23789,12 @@ async function main() {
       horizon: new HorizonAdopter(),
       // M6: acgl2 draws the world markers (quest glyphs, pin and Nav beams, labels, Patrol's rings) after its alpha pass; the overlays write the three-free marker record each drawn frame and the adopter copies it into acgl2's marker pass.
       markers: new MarkerAdopter(markerRecord),
+      // E7: the elemental weapon lights. The adopter finds the wielded items (the feed's held copies) and the missiles in flight whose UiEffects name an element and gives acgl2 a light on each, while the gfx `lights` effect is on (the glow record's weaponGain).
+      weaponGlow: new WeaponGlowAdopter({
+        ownItemUiEffects: (guid) => playerState.equipment.getAll().find((e) => e.id === guid)?.uiEffects,
+        objectOf: (guid) => serverObjectManager?.getObject(guid),
+        liveProjectiles: () => serverObjectManager?.liveProjectileObjects() ?? [],
+      }),
       // M6: acgl2 draws the sky gradient sphere under the retail sky objects while it draws those. Since C4-gd three builds no sphere: the adopter copies the skyGradient record SkyboxRenderer writes (`?acgl2sky=0` only hands the sky back).
       skyGradient: new SkyGradientAdopter(),
       skyClouds: new SkyCloudAdopter(),

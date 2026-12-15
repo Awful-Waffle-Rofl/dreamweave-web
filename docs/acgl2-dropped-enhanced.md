@@ -16,7 +16,7 @@ Deleted in C7 (with the three shadow pass): the foliage alpha-to-coverage files 
 | Hemisphere ambient tint | `hemi` | yes | yes | yes | 4 |
 | HDR light ceiling | (runs with `grade`) | yes | yes | yes | 5 |
 | Lamp and torch lights (REINSTATED for landblock statics, see section 6) | `lights` | no | yes | yes | 6 |
-| Elemental weapon lights | `lights` | no | yes | yes | 7 |
+| Elemental weapon lights (REINSTATED, weapon glow only, see section 7) | `lights` | no | yes | yes | 7 |
 | Per-pixel lighting | `smoothing` | no | no | yes | 8 |
 | Foliage alpha-to-coverage | `foliage` | yes | yes | yes | 9 |
 | Far shading | `farShading` | yes | yes | yes | 10 |
@@ -80,6 +80,16 @@ Reinstating, in general: acgl2 has no post-process target of its own. The host o
 - **To reinstate:** a shader step, plus a light feed. acgl2 already has a light table and per-object light sets (`packages/acgl2/src/gl/Lights.ts`, `MAX_LIGHTS` 256, and `world/ObjectLights.ts`, `world/CellLights.ts`) built for retail's own lights. The outdoor lamps would be extra entries in that table, picked per frame by distance, and the land and mesh programs would have to apply them outdoors (they apply light sets only to cell and object parts today). The host's static light index (`lights/staticLights.ts`) is deleted with it. The streamer still reports every placed static and every unloaded block through `gfxWorldHooks` (`dreamweave/gfx/worldHooks.ts`), whose `impl` is now a no-op: re-attach the feed there.
 
 ## 7. Elemental weapon lights
+
+**REINSTATED under acgl2 (weapon glow only; branch `acgl2-enh-e7`).** A wielded weapon whose UiEffects name an element (Fire, Lightning, Frost, Acid), and a launched missile in flight that has one, carry a light in that element's colour: intensity 1.8, range 8, 0.6 m up the held item's own axis (a missile's is at its origin), the colours of the old `elementLightColor`. The `lights` effect is the switch: Medium and High, the Graphics panel is unchanged. It lives in four places:
+- the host adapter `dreamweave/acgl2/weaponGlow.ts` (`WeaponGlowAdopter`) finds the carriers: the object feed's held copies (`ObjectFeed.forEachHeldCopy`, every 15 frames, the old scan's cadence) and `liveProjectiles` (every frame, so a landed missile goes dark at once), and hands acgl2 `ServerObjects.setGlow(h, def)`. UiEffects order as before: the player's own equipment list, then the server object's mirror, then what CreateObject sent;
+- acgl2 poses the light with its object (`ServerObjects.setGlow` / `collectGlow`, `world/ServerObjects.ts`): a held item's follows the holder's part, so no mesh is walked and nothing is re-posed by the host;
+- BOTH light tables take it, so the light follows the player between indoors and outdoors: the outdoor glow region (`world/GlowLights.ts` `GlowIndex.setWeapons`: ranked with the lamp statics into the same 8 slots, as the old `LightPicker` did, read per fragment by `land` and `mesh`) and the env cells' dynamic lights (`Acgl2.prepareCells`: the weapon joins the dynamic list the cell geometry and the objects in the cell take their sets from, `OBJECT_LIGHT_SLOTS` 8 per set);
+- the gain: `FrameInput.weaponGlowGain`, written from `glowRecord.weaponGain` by `dreamweave/acgl2/glowHost.ts`.
+
+Not reinstated: the player's night light (it waits for an owner description). Deliberate differences from the three.js build: (1) the gain. The old build applied the sky-clock daylight gain to every light it picked, so a torch-bearer indoors at noon barely glowed; the weapon gain is the daylight gain outdoors and the NIGHT gain (0.8) while the viewer is in an env cell (sealed interior or the indoor view of a building), because no sun reaches a cell. (2) Indoors the light is a retail D3D point light (the cell program's per-vertex loop: `colour x max(0, N.L) / d` inside the range), not the old per-pixel wrapped-Lambert squared falloff, which only the outdoor glow region keeps (`GLSL_GLOW_TERM`). (3) The old build kept an off-screen wielder's light on (`perf/offscreenLightKeep.ts`). The acgl2 feed has no off-screen suppression to exempt: a holder it declines for a frame (`rc.drawn` false, a culled cell, Hidden) is unfiled with its lights KEPT at the last pose (`ServerObjects.hide`, retail's rule), and a holder that leaves the world or loses its cell takes the light with it (`hide(h, true)`). So a glowing wielder that is declined while it walks on shows its light at the place it was last posed until it is drawn again. Not checked live. (4) A glow in a sealed interior is not written to the glow region (the land and mesh programs draw nothing there).
+
+The original text of the deleted feature:
 
 - **Looks like:** a wielded weapon with a fire, lightning, frost or acid glow lights up its surroundings in that colour, and a launched missile keeps its glow in flight.
 - **Presets:** Medium, High (`GfxSettings.ts:22`, effect `lights`).
