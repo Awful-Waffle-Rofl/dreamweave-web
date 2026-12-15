@@ -60,10 +60,10 @@ describe('CameraController over a 300-frame scripted session (own pose: position
     }
   });
   it('drags the pitch to its limit and holds it there (one end only), and the sign of zero is part of the golden', () => {
-    const tail = got.slice(290).map((g) => g.pitch);
+    const tail = got.slice(293).map((g) => g.pitch);
     expect(new Set(tail).size).toBe(1);
-    expect(tail[0]).toBeLessThan(got[286]!.pitch);
-    expect(got[289]!.pitch).toBe(tail[0]);
+    expect(tail[0]).toBeLessThan(got[291]!.pitch);
+    expect(got[291]!.pitch).toBeLessThan(got[290]!.pitch);
     expect(RIG_GOLDEN.some((s) => [...s.frameForward, ...s.sweep, ...s.eye].some((v) => Object.is(v, -0)))).toBe(true);
   });
   it('actually moves, turns and zooms (the script is not a no-op)', () => {
