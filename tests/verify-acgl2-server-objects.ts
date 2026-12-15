@@ -725,8 +725,14 @@ describe('server objects: noDegrade (A5.4, CPhysicsPart::UpdateViewerDistance @ 
     const plain = w.so.create({ setupId: HOLDER_ID }), tool = w.so.create({ setupId: ITEM_ID });
     expect(w.so.attach(plain, tool, 1)).toBe(true);
     expect(exempt(tool).every((v) => v === 0)).toBe(true);
-    w.so.remove(sword);
+    // a row freed by an exempt object and reused by the next one starts clean (the first fit hands the same rows back)
+    const gone = w.so.create({ setupId: ITEM_ID, noDegrade: true });
+    const g = { first: 0, count: 0 }; expect(w.dyn.rowsOf(gone, g)).toBe(true);
+    expect(exempt(gone).every((v) => v === 1)).toBe(true);
+    expect(w.so.remove(gone)).toBe(true);
     const reused = w.so.create({ setupId: ITEM_ID });
+    const rr = { first: 0, count: 0 }; expect(w.dyn.rowsOf(reused, rr)).toBe(true);
+    expect(rr.first).toBe(g.first);
     expect(exempt(reused).every((v) => v === 0)).toBe(true);
   });
 
