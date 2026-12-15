@@ -94,22 +94,21 @@ eq('medium: low plus ao, bloom, lights, waterdetail, horizon', on(variantSpec('m
 eq('high: all eighteen', on(variantSpec('high').effects).length, 18);
 eq('fx:ao: preset high, ONLY ao on', [variantSpec('fx:ao').preset, on(variantSpec('fx:ao').effects)], ['high', ['ao']]);
 eq('fx:none: preset high, nothing on', [variantSpec('fx:none').preset, on(variantSpec('fx:none').effects)], ['high', []]);
-eq('fx:raw: fx:none plus forceRawLight; no other variant sets it', [variantSpec('fx:raw').preset, on(variantSpec('fx:raw').effects), variantSpec('fx:raw').debug, ['classic', 'low', 'fx:none', 'fx:lights'].map((c) => variantSpec(c).debug)], ['high', [], { forceRawLight: true }, [{}, {}, {}, {}]]);
-eq('fx:direct: high, every effect off, debug forceDirect only', [variantSpec('fx:direct').preset, on(variantSpec('fx:direct').effects), variantSpec('fx:direct').debug], ['high', [], { forceDirect: true }]);
+eq('fx:raw and fx:direct are gone with the shader scaffold (a variant naming one is refused); no plain variant sets a debug switch', [['fx:raw', 'fx:direct'].map((c) => { try { variantSpec(c); return 'accepted'; } catch { return 'refused'; } }), ['classic', 'low', 'fx:none', 'fx:lights'].map((c) => variantSpec(c).debug)], [['refused', 'refused'], [{}, {}, {}, {}]]);
 eq('fx:pixel is gone (Phase 5 ships per-pixel lighting only: no smoothNormals switch)', (() => { try { variantSpec('fx:pixel'); return 'accepted'; } catch { return 'refused'; } })(), 'refused');
 eq('plain fx:shadows / fx:smoothing set no debug switch', [variantSpec('fx:shadows').debug, variantSpec('fx:smoothing').debug], [{}, {}]);
-eq('every debug switch any variant sets has a default (what a reset restores)', ['fx:raw', 'fx:direct', 'fx:high-shed'].every((c) => Object.keys(variantSpec(c).debug).every((k) => k in DEBUG_DEFAULTS)), true);
-eq('the defaults are the un-touched values (forced switches off; the luminous ceiling and clear nights on)', DEBUG_DEFAULTS, { forceRawLight: false, forceDirect: false, luminousClassicCeiling: true, clearNights: true });
-eq('a +switch modifier keeps the base capture and moves only the named switches', [variantSpec('high+luminousClassicCeiling=0+clearNights=0').preset, on(variantSpec('high+luminousClassicCeiling=0+clearNights=0').effects).length, variantSpec('high+luminousClassicCeiling=0+clearNights=0').debug], ['high', on(variantSpec('high').effects).length, { luminousClassicCeiling: false, clearNights: false }]);
-eq('a modifier stacks on a debug variant', variantSpec('fx:raw+clearNights=1').debug, { forceRawLight: true, clearNights: true });
+eq('every debug switch any variant sets has a default (what a reset restores)', ['high+clearNights=0', 'fx:high-shed'].every((c) => Object.keys(variantSpec(c).debug).every((k) => k in DEBUG_DEFAULTS)), true);
+eq('the defaults are the un-touched values (clear nights on)', DEBUG_DEFAULTS, { clearNights: true });
+eq('a +switch modifier keeps the base capture and moves only the named switches', [variantSpec('high+clearNights=0').preset, on(variantSpec('high+clearNights=0').effects).length, variantSpec('high+clearNights=0').debug], ['high', on(variantSpec('high').effects).length, { clearNights: false }]);
+eq('a modifier stacks on another capture', variantSpec('fx:none+clearNights=1').debug, { clearNights: true });
 throws('a modifier naming an unknown switch', () => variantSpec('high+sparkle=1'));
 throws('a modifier with a value other than 0 or 1', () => variantSpec('high+clearNights=2'));
 eq('the harness switches are empty (a key there is set on EVERY capture, and none is registered any more)', [Object.keys(HARNESS_DEBUG), Object.keys(COST_HARNESS_DEBUG), MIRROR_KEY_EXEMPT.length], [[], [], 0]);
 throws('a boolean switch with a fractional value', () => variantSpec('high+clearNights=0.5'));
 throws('a switch the renderer no longer registers is refused as a modifier', () => variantSpec('medium+waterNightBody=0.3'));
 throws('a modifier on an unknown capture', () => variantSpec('ultra+clearNights=0'));
-eq('parseArgs --cost-variants takes the new variants', parseArgs(['--cost-variants', 'fx:direct,fx:smoothing']).costVariants, ['classic', 'fx:direct', 'fx:smoothing']);
-eq('every variant carries all 18 flags', ['classic', 'low', 'high', 'fx:none', 'fx:smoothing', 'fx:sky', 'fx:clouds', 'fx:skydetail', 'fx:direct', 'fx:foliage', 'fx:water', 'fx:waterdetail', 'fx:watermirror'].map((c) => Object.keys(variantSpec(c).effects).length), [18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18]);
+eq('parseArgs --cost-variants takes the new variants', parseArgs(['--cost-variants', 'fx:none,fx:smoothing']).costVariants, ['classic', 'fx:none', 'fx:smoothing']);
+eq('every variant carries all 18 flags', ['classic', 'low', 'high', 'fx:none', 'fx:smoothing', 'fx:sky', 'fx:clouds', 'fx:skydetail', 'fx:foliage', 'fx:water', 'fx:waterdetail', 'fx:watermirror'].map((c) => Object.keys(variantSpec(c).effects).length), [18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18]);
 eq('the far table judges the ring alone (fx:horizon vs fx:none differs on far-hill, a floor from a live run); dusk and night report the ring alone', EXPECT_TABLES.far[1].rows.filter((r) => r.scene.startsWith('far-hill') && r.b === 'fx:none').map((r) => [r.scene, r.a, r.b, r.expect, r.minPctOver]), [['far-hill', 'fx:horizon', 'fx:none', 'differs', HORIZON_VS_NONE_MIN_PCT], ['far-hill-sunset', 'fx:horizon', 'fx:none', 'any', undefined], ['far-hill-night', 'fx:horizon', 'fx:none', 'any', undefined]]);
 eq('the far table exists: base rows plus the far rows, and adds far-hill, far-hill-sunset and far-hill-night', [EXPECT_TABLES.far?.map((t) => t.id), runScenes('far').filter((x) => x.name.startsWith('far-hill')).map((x) => x.name)], [['base', 'far'], ['far-hill', 'far-hill-sunset', 'far-hill-night']]);
 eq('far-hill: no haze colour or far shading row is left (the effects were dropped), the ring rows are', EXPECT_TABLES.far[1].rows.filter((r) => /haze-probe|farShading/.test(`${r.a ?? ''} ${r.b}`)).length, 0);
@@ -359,12 +358,12 @@ const setDbg = (calls: string[], refuse: string[] = []): Dbg => ({ set: (n: stri
   // A run's page actions in order: the opening Classic (gfx-ab.ts), a capture task's warm, the task's end, a cost warm,
   // the cost phase's closing Classic, then the cleanup's END_OF_RUN_JS.
   p.run(variantJs(variantSpec('classic')));
-  p.run(variantJs(variantSpec('fx:direct')));
+  p.run(variantJs(variantSpec('fx:none+clearNights=0')));
   p.run(`(() => { ${APPLY_VARIANT_JS_FOR_TEST} const gfx = window.__ac.gfx; const defaults = ${JSON.stringify(DEBUG_DEFAULTS)}; ${RESTORE_CLASSIC_JS} })()`);
   p.run(variantJs(variantSpec('classic')));
   p.run(warmVariantJs(variantSpec('high')));
   p.run(variantJs(variantSpec('classic')));
-  eq('the closing Classic resets the switch the last debug variant set', Object.entries(state).filter(([, on]) => on).map(([n]) => n), []);
+  eq('the closing Classic resets the switch the last debug variant set', Object.entries(state).filter(([n, on]) => on !== DEBUG_DEFAULTS[n]).map(([n]) => n), []);
   const left = p.run(END_OF_RUN_JS) as string[];
   eq('END_OF_RUN_JS: every switch the run set is back at its shipped default, none left set', [Object.entries(state).filter(([n, on]) => on !== DEBUG_DEFAULTS[n]).map(([n]) => n), left.length], [[], 0]);
   const runner = readFileSync(new URL('./gfx-ab.ts', import.meta.url), 'utf8');
@@ -378,58 +377,53 @@ const setDbg = (calls: string[], refuse: string[] = []): Dbg => ({ set: (n: stri
 }
 {
   const p = fakePage((c) => setDbg(c)); const calls = p.calls;
-  p.run(variantJs(variantSpec('fx:direct')));
-  p.run(variantJs(variantSpec('fx:raw')));
+  p.run(variantJs(variantSpec('fx:none+clearNights=0')));
+  p.run(variantJs(variantSpec('fx:none')));
   p.run(variantJs(variantSpec('classic')));
   eq('switches go through gfxDebug.set, BEFORE the preset; the next variant first resets what the last one set; a plain variant sets no harness switch', calls,
-    ['set:forceDirect=true', 'preset:high', 'effects', 'set:forceDirect=false', 'set:forceRawLight=true', 'preset:high', 'effects', 'set:forceRawLight=false', 'preset:classic', 'effects']);
+    ['set:clearNights=false', 'preset:high', 'effects', 'set:clearNights=true', 'preset:high', 'effects', 'preset:classic', 'effects']);
   calls.length = 0;
   p.run(`(() => { ${APPLY_VARIANT_JS_FOR_TEST} const gfx = window.__ac.gfx; const defaults = ${JSON.stringify(DEBUG_DEFAULTS)}; ${RESTORE_CLASSIC_JS} })()`);
   eq('the end-of-run reset sets nothing when nothing is left set', calls.filter((c) => c.startsWith('set:')), []);
 }
 {
   const calls: string[] = []; const p = fakePage(setDbg(calls));
-  p.run(variantJs(variantSpec('fx:raw'))); p.run(variantJs(variantSpec('fx:raw')));
-  eq('a repeated variant re-sets its switch', calls.filter((c) => c.includes('forceRawLight')), ['set:forceRawLight=true', 'set:forceRawLight=true']);
+  p.run(variantJs(variantSpec('fx:none+clearNights=0'))); p.run(variantJs(variantSpec('fx:none+clearNights=0')));
+  eq('a repeated variant re-sets its switch', calls.filter((c) => c.includes('clearNights')), ['set:clearNights=false', 'set:clearNights=false']);
 }
 {
-  const calls: string[] = []; const p = fakePage({ forceRawLight: (on: boolean) => calls.push(`raw:${on}`) });
-  p.run(variantJs(variantSpec('fx:raw'))); p.run(variantJs(variantSpec('classic')));
-  eq('without gfxDebug.set the old named functions still serve forceRawLight (main\'s build)', calls, ['raw:true', 'raw:false']);
-}
-{
-  const calls: string[] = []; const p = fakePage({ forceRawLight: () => calls.push('raw') });
-  throwsInPage('without gfxDebug.set a switch with no older function (forceDirect) throws', () => p.run(variantJs(variantSpec('fx:direct'))));
+  const p = fakePage({});
+  throwsInPage('without gfxDebug.set a variant that sets a switch throws', () => p.run(variantJs(variantSpec('fx:none+clearNights=0'))));
   eq('...and nothing was changed before it threw (no silent measurement of the wrong thing)', p.calls, []);
-  throwsInPage('fx:raw with no gfxDebug at all throws', () => fakePage(undefined).run(variantJs(variantSpec('fx:raw'))));
-  const msg = (() => { try { fakePage({}).run(variantJs(variantSpec('fx:direct'))); return ''; } catch (e) { return String((e as Error).message); } })();
-  eq('the error names the missing switch', /forceDirect/.test(msg) && /gfxDebug\.set is missing/.test(msg), true);
-  const q = fakePage(setDbg([], ['forceDirect']));
-  throwsInPage('a gfxDebug.set that refuses the name (returns false) throws', () => q.run(variantJs(variantSpec('fx:direct'))));
+  throwsInPage('a switch variant with no gfxDebug at all throws', () => fakePage(undefined).run(variantJs(variantSpec('fx:none+clearNights=0'))));
+  const msg = (() => { try { fakePage({}).run(variantJs(variantSpec('fx:none+clearNights=0'))); return ''; } catch (e) { return String((e as Error).message); } })();
+  eq('the error names the missing switch', /clearNights/.test(msg) && /gfxDebug\.set is missing/.test(msg), true);
+  const q = fakePage(setDbg([], ['clearNights']));
+  throwsInPage('a gfxDebug.set that refuses the name (returns false) throws', () => q.run(variantJs(variantSpec('fx:none+clearNights=0'))));
   eq('...and the preset was not touched', q.calls, []);
   const u = fakePage({ set: () => undefined });
-  throwsInPage('a gfxDebug.set that answers undefined (not true) counts as a refusal', () => u.run(variantJs(variantSpec('fx:direct'))));
+  throwsInPage('a gfxDebug.set that answers undefined (not true) counts as a refusal', () => u.run(variantJs(variantSpec('fx:none+clearNights=0'))));
   eq('...and the preset was not touched either', u.calls, []);
 }
 {
   // The end of a capture task: a switch that fails to reset must not leave the page on High.
   const restore = (set: (n: string, on: boolean) => unknown) => {
     const calls: string[] = []; const state = { active: 'high' };
-    const win = { __ac: { gfxDebug: { set } }, __gfxabDebug: { forceDirect: true, forceRawLight: true } as Record<string, boolean> };
+    const win = { __ac: { gfxDebug: { set } }, __gfxabDebug: { clearNights: true } as Record<string, boolean> };
     const gfx = { setPreset: (p: string) => { calls.push(`preset:${p}`); state.active = p; }, setEffects: () => { calls.push('effects'); } };
     runInNewContext(`${APPLY_VARIANT_JS_FOR_TEST} const defaults = ${JSON.stringify(DEBUG_DEFAULTS)}; try { throw 1; } catch (_) {} finally { ${RESTORE_CLASSIC_JS} }`, { window: win, gfx });
     return { calls, active: state.active, touched: Object.keys(win.__gfxabDebug) };
   };
   const ok = restore(() => true);
   eq('restore: switches reset, then Classic', [ok.active, ok.touched], ['classic', []]);
-  const bad = restore((n) => { if (n === 'forceDirect') throw new Error('boom'); return true; });
+  const bad = restore((n) => { if (n === 'clearNights') throw new Error('boom'); return true; });
   eq('restore: a throwing switch reset still returns the page to Classic (separate tries)', [bad.active, bad.calls], ['classic', ['preset:classic', 'effects']]);
-  eq('restore: the other switch was still reset after the first failed', bad.touched, ['forceDirect']);
+  eq('restore: the switch that failed to reset stays recorded as touched', bad.touched, ['clearNights']);
 }
 {
   const p = fakePage(setDbg([]));
   throwsInPage('a switch with no known default is refused', () => p.run(variantJs({ ...variantSpec('classic'), debug: { bogusSwitch: true } })));
-  const w = p.run(warmVariantJs(variantSpec('fx:direct'))) as { active: string; warmMs: number };
+  const w = p.run(warmVariantJs(variantSpec('fx:none+clearNights=0'))) as { active: string; warmMs: number };
   eq('warmVariantJs: applies the variant, then ONE render, and answers the active preset and a CPU ms', [w.active, typeof w.warmMs, p.renders(), p.calls.slice(-3)], ['high', 'number', 1, ['preset:high', 'effects', 'render']]);
 }
 {
@@ -473,9 +467,9 @@ const base0 = costSummary([{ frameMs: [16], renderCpuMs: [2], gpuMs: [1.5] }]);
 const mdNone = renderMarkdown(costRep({ low: base0 }));
 eq('markdown: neither column when nothing measured them', [/warm render CPU/.test(mdNone), /shadow info/.test(mdNone), mdNone.split('\n').find((l) => l.startsWith('| scene | preset'))], [false, false, '| scene | preset | frames | GPU | GPU busy | render CPU | frame interval |']);
 const wOnly = costSummary([{ frameMs: [16], renderCpuMs: [2], gpuMs: [1], warmMs: 40 }, { frameMs: [16], renderCpuMs: [2], gpuMs: [1], warmMs: 4 }, { frameMs: [16], renderCpuMs: [2], gpuMs: [1], warmMs: 6 }]);
-const mdWarm = renderMarkdown(costRep({ low: base0, 'fx:direct': wOnly }));
+const mdWarm = renderMarkdown(costRep({ low: base0, 'fx:none': wOnly }));
 const hdr = mdWarm.split('\n').find((l) => l.startsWith('| scene | preset')) ?? '';
-eq('markdown: warm column appears with warmMs; a capture without one shows -; no shadow column without shadowInfo', [/warm render CPU \| warm cold \(round 1\) \|$/.test(hdr) && !/shadow info/.test(hdr), /\| s \| low \|.* \| - \|$/.test(mdWarm.split('\n').find((l) => l.startsWith('| s | low')) ?? ''), /\| s \| fx:direct \|.*\| 6\.00 \/ 16\.67 \/ 40\.00 \| 40\.00 \|$/.test(mdWarm.split('\n').find((l) => l.startsWith('| s | fx:direct')) ?? '')], [true, true, true]);
+eq('markdown: warm column appears with warmMs; a capture without one shows -; no shadow column without shadowInfo', [/warm render CPU \| warm cold \(round 1\) \|$/.test(hdr) && !/shadow info/.test(hdr), /\| s \| low \|.* \| - \|$/.test(mdWarm.split('\n').find((l) => l.startsWith('| s | low')) ?? ''), /\| s \| fx:none \|.*\| 6\.00 \/ 16\.67 \/ 40\.00 \| 40\.00 \|$/.test(mdWarm.split('\n').find((l) => l.startsWith('| s | fx:none')) ?? '')], [true, true, true]);
 const w2 = costSummary([{ frameMs: [16], renderCpuMs: [2], gpuMs: [1], warmMs: 3, shadowInfo: { a: 'x|y' } }]);
 const mdBoth = renderMarkdown(costRep({ 'fx:shadows': w2 }));
 const hdr2 = mdBoth.split('\n').find((l) => l.startsWith('| scene | preset')) ?? '';

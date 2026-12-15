@@ -356,16 +356,14 @@ export function variantSpec(c: GfxCapture | string): VariantSpec {
  * Page-side: set one variant (preset plus the full effect vector, never persisted, plus the debug switches) and fail loudly when it did
  * not take. Shipped into the page as source, so it names nothing from this module (the defaults come in as an argument). A debug switch
  * the page cannot set is an ERROR, never a silent skip: the variant would measure something else. A switch goes through
- * `gfxDebug.set(name, on)`; only when `set` is absent (a build older than the Wave C seam) does it fall back to the old named function
- * of the same name (forceRawLight), and any other name then throws. A `set` that answers false refused the name.
+ * `gfxDebug.set(name, on)`; when `set` is absent the switch throws. A `set` that answers false refused the name.
  * Switches an earlier variant set and this one does not mention go back to their default first.
  */
 export const APPLY_VARIANT_JS = `const setSwitch = (name, on) => {
     const dbg = window.__ac && window.__ac.gfxDebug;
     if (dbg && typeof dbg.set === 'function') {
       if (dbg.set(name, on) !== true) throw new Error('gfxDebug.set refused the debug switch ' + name + ' (it must answer true; this build does not know it)');
-    } else if (dbg && name === 'forceRawLight' && typeof dbg[name] === 'function') dbg[name](on);
-    else throw new Error('the variant needs the debug switch ' + name + ': window.__ac.gfxDebug.set is missing' + (dbg ? '' : ' (no window.__ac.gfxDebug at all)') + ', and ' + name + ' has no older named function');
+    } else throw new Error('the variant needs the debug switch ' + name + ': window.__ac.gfxDebug.set is missing' + (dbg ? '' : ' (no window.__ac.gfxDebug at all)') + '');
 };
 /* Puts every switch a variant set back to its default. Tries them all; rethrows the first failure after the last attempt. */
 const resetDebug = (defaults) => {
