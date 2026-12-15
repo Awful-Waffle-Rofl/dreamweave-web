@@ -283,3 +283,27 @@ describe('an appearance change never releases the held copies (C1b-3f-5: nothing
     expect(rec.held.length).toBe(0);
   });
 });
+
+describe('the placement an object stands in is what its record\'s rest part frames are written from (setPlacementFrame has no node to re-pose any more)', () => {
+  const frame = (x: number) => ({ origin: { x, y: 0, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } });
+  const setupWithPlacements = () => ({
+    ...fakeSetup(2),
+    placementFrames: new Map<number, { frames: unknown[] }>([[0x65, { frames: [frame(1), frame(2)] }], [0, { frames: [frame(10), frame(20)] }]]),
+  });
+
+  it('a Resting object writes the Resting frames; setPlacementFrame(0) makes the next write the Default frames; a change back returns to Resting', () => {
+    const { som } = makeSom({ setup: setupWithPlacements(), numParts: 2 });
+    const o = som.createObject(create(0x80001101))!;
+    const rec = o.record!;
+    rec.wantPartFrames = 1; // an emitter is on it: the record's part frames are written each step
+    const partX = (i: number) => rec.partPos[i * 3]; // AC x lands at the record's x (applyPartTransforms: position (x, z, y))
+    som.updateAnimations(1 / 30);
+    expect([partX(0), partX(1)]).toEqual([1, 2]);
+    som.setPlacementFrame(o, 0);
+    som.updateAnimations(1 / 30);
+    expect([partX(0), partX(1)]).toEqual([10, 20]);
+    som.setPlacementFrame(o, 0x65);
+    som.updateAnimations(1 / 30);
+    expect([partX(0), partX(1)]).toEqual([1, 2]);
+  });
+});

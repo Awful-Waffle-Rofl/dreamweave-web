@@ -30,6 +30,7 @@ import { LOD_FAST_REACH_RESAMPLE } from '../packages/renderer/src/models/Degrade
 import { applyPartTransforms, collectPartObjects } from '../packages/renderer/src/animation/PartNodePose.js';
 import { MotionCommand } from '../packages/renderer/src/animation/MotionCommands.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
+import { PLACEMENT_RESTING } from '@ac/world-geom/SetupModelGroup.js';
 
 const CREATURES = [
   { setup: 0x02000a43, mtable: 150995131, palette: 67113247, scale: 1.1, state: 1032 },
@@ -71,7 +72,7 @@ function create(w: World, c: (typeof CREATURES)[number], guid: number): THREE.Ob
     timestamps: [1, 1, 1, 1, 1, 1, 1, 1, 1],
   } as never);
   expect(o?.record?.geometry, `setup 0x${c.setup.toString(16)} built`).toBe(true);
-  const root = w.smr.createSetupMeshWithOverrides(c.setup, o!.placement ?? 0, undefined, undefined, undefined, false, oneProgOn(), elidePartsOn()); // the arguments the object's old build passed (oneProgram, elide)
+  const root = w.smr.createSetupMeshWithOverrides(c.setup, o!.placement ?? PLACEMENT_RESTING, undefined, undefined, undefined, false, oneProgOn(), elidePartsOn()); // the arguments the object's old build passed (oneProgram, elide)
   expect(root, `setup 0x${c.setup.toString(16)} node tree`).toBeTruthy();
   root!.position.fromArray(o!.record!.pos); root!.quaternion.fromArray(o!.record!.quat); root!.scale.setScalar(o!.record!.objScale);
   w.scene.add(root!);

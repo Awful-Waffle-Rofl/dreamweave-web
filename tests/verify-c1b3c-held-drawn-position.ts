@@ -25,6 +25,7 @@ import { attachHeldChild, buildWieldedItemMesh } from '../packages/renderer/src/
 import { applyPartTransforms, collectPartObjects } from '../packages/renderer/src/animation/PartNodePose.js';
 import { MotionCommand } from '../packages/renderer/src/animation/MotionCommands.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
+import { PLACEMENT_RESTING } from '@ac/world-geom/SetupModelGroup.js';
 
 const HUMAN = { setup: 0x02000001, mtable: 0x09000001, palette: 0, scale: 1, state: 1032 };
 const ITEM = { setup: 0x02000037, mtable: 150994971, palette: 67109307, scale: 1, state: 1032 };
@@ -62,7 +63,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('a held item is placed by its cop
     expect(holder.record?.geometry && item.record?.geometry).toBe(true);
     // The oracle holder: a three node tree (the old kit still builds one for previews) placed where the holder's record stands. The server object has no node of its own.
     const hr = holder.record!;
-    const root = smr.createSetupMeshWithOverrides(HUMAN.setup, holder.placement ?? 0)!;
+    const root = smr.createSetupMeshWithOverrides(HUMAN.setup, holder.placement ?? PLACEMENT_RESTING)!;
     root.position.fromArray(hr.pos); root.quaternion.fromArray(hr.quat); root.scale.setScalar(hr.objScale);
     scene.add(root);
     const loc = smr.loadSetupModel(HUMAN.setup)!.holdingLocations.get(LOC)!;
