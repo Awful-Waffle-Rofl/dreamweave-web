@@ -25,9 +25,9 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import * as THREE from 'three';
-import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
-import { setObjectTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.js';
+import type { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
+import { makeSom } from './_harness/somFixture.js';
+import { setCopyObjectTranslucency } from '../packages/renderer/src/models/HeldCopyState.js';
 import { runStateSequence, GUID, type StepSnap } from './_harness/stateSequence.js';
 
 const REPO = resolve(__dirname, '..');
@@ -72,14 +72,7 @@ describe('the object record holds the part state the three-era writers left (gol
 describe('PublicUpdatePropertyFloat Translucency=76 → ServerObjectManager.setServerTranslucency (FAITHFUL.375)', () => {
   // main.ts routes key 76 here. Behavioral (was a main.ts source-text pin).
   function som(translucency = 0) {
-    const smr = { createSetupMeshWithOverrides: () => {
-      const g = new THREE.Group();
-      const part = new THREE.Group(); part.name = 'part_0';
-      part.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ color: 0xff0000 })));
-      g.add(part);
-      return g;
-    }, loadSetupModel: () => null };
-    const m = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never);
+    const { som: m } = makeSom({ numParts: 1, appearance: 'palette' });
     m.createObject({
       guid: GUID, name: 'Ghost', weenieClassId: 1, itemType: 0x10,
       position: { landblock: 0xA9B40102, x: 10, y: 20, z: 0, rw: 1, rx: 0, ry: 0, rz: 0 },
@@ -92,24 +85,22 @@ describe('PublicUpdatePropertyFloat Translucency=76 → ServerObjectManager.setS
     return m;
   }
   const qOf = (m: ServerObjectManager) => m.getObject(GUID)!.record!.translucencyQ[0];
-  const matOf = (m: ServerObjectManager) => ((m.getObject(GUID)!.mesh!.children[0].children[0] as THREE.Mesh).material as THREE.MeshBasicMaterial);
+  /** A script's whole-object fade, as the player writes it for an anchor with no node. */
+  const scriptFade = (m: ServerObjectManager, t: number): void => { const r = m.getObject(GUID)!.record!; setCopyObjectTranslucency(r, t, { partCount: r.partCount, floor: r.translucencyOriginal, cloaked: false }); };
 
-  it('fades the object\'s record live, and writes no material', () => {
+  it('fades the object\'s record live', () => {
     const m = som();
     m.setServerTranslucency(GUID, 0.4);
     expect(qOf(m)).toBe(400000);
     expect(m.getObject(GUID)!.record!.translucencyOriginal).toBeCloseTo(0.4, 6);
-    expect(matOf(m).opacity).toBe(1);
-    expect(matOf(m).transparent).toBe(false);
   });
 
-  it('translucency 1.0 sets the part\'s no-draw bit (CPhysicsPart::SetTranslucency @ 0050e670) and leaves its value and the mesh as they are', () => {
+  it('translucency 1.0 sets the part\'s no-draw bit (CPhysicsPart::SetTranslucency @ 0050e670) and leaves its value as it is', () => {
     const m = som();
     m.setServerTranslucency(GUID, 0.25);
     m.setServerTranslucency(GUID, 1);
     const rec = m.getObject(GUID)!.record!;
     expect([rec.partHidden[0], qOf(m)]).toEqual([1, 250000]);
-    expect((m.getObject(GUID)!.mesh!.children[0].children[0] as THREE.Mesh).visible).toBe(true);
     m.setServerTranslucency(GUID, 0);
     expect([rec.partHidden[0], qOf(m)]).toEqual([0, 0]);
   });
@@ -122,41 +113,11 @@ describe('PublicUpdatePropertyFloat Translucency=76 → ServerObjectManager.setS
     expect(m.getObject(GUID)!.translucency).toBeCloseTo(0.4, 6);
   });
 
-  it('a fade writes no material: the part\'s material is the SAME object, untouched, after a server value, a script fade, a hide and a restore', () => {
-    const m = som();
-    const mesh = m.getObject(GUID)!.mesh!.children[0].children[0] as THREE.Mesh;
-    const before = mesh.material as THREE.MeshBasicMaterial;
-    const snap = { o: before.opacity, t: before.transparent, d: before.depthWrite, a: before.alphaTest, v: before.visible, b: before.blending, ver: before.version };
-    m.setServerTranslucency(GUID, 0.4);
-    setObjectTranslucency(m.getObject(GUID)!.mesh!, 0.8);
-    setObjectTranslucency(m.getObject(GUID)!.mesh!, 1);
-    setObjectTranslucency(m.getObject(GUID)!.mesh!, 0);
-    m.setServerTranslucency(GUID, 0);
-    expect(mesh.material).toBe(before);
-    expect({ o: before.opacity, t: before.transparent, d: before.depthWrite, a: before.alphaTest, v: before.visible, b: before.blending, ver: before.version }).toEqual(snap);
-    expect(mesh.visible).toBe(true);
-    expect(Object.keys(mesh.userData)).toEqual([]);
-    expect(Object.keys(mesh.parent!.userData)).toEqual([]);
-  });
-
-  it('unhide never shows a base mesh a LOD level hid (the case verify-unhide-keeps-lod-base-hidden pinned): a 1 -> 0 fade leaves the LOD-hidden mesh hidden, since hiding is a part bit on the record and no mesh flag is written or restored', () => {
-    const m = som();
-    const root = m.getObject(GUID)!.mesh!;
-    const part = root.children[0];
-    const lodHidden = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial());
-    lodHidden.visible = false; // DegradeLod swapped this base level out for the level it draws
-    part.add(lodHidden);
-    setObjectTranslucency(root, 1);
-    expect(lodHidden.visible).toBe(false);
-    setObjectTranslucency(root, 0);
-    expect(lodHidden.visible).toBe(false);
-  });
-
   it('a script fade moves the record and not the ServerObject\'s own translucency, which is what the examine portrait passes (main.ts examineFigureOf)', () => {
     const m = som();
     m.setServerTranslucency(GUID, 0.4);
     const obj = m.getObject(GUID)!;
-    setObjectTranslucency(obj.mesh!, 0.9);
+    scriptFade(m, 0.9);
     expect(obj.record!.liveTranslucency).toBeCloseTo(0.9, 6);
     expect(obj.translucency).toBeCloseTo(0.4, 6);
     expect(obj.record!.translucencyOriginal).toBeCloseTo(0.4, 6);

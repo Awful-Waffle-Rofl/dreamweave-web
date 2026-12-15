@@ -109,8 +109,7 @@ function rig(physics: (id: number) => ObjectPhysicsModel | null, s: number, heig
     setup: (id: number) => (id === CREATURE_SETUP
       ? { defaultAnimation: 0, defaultMotionTable: 0, cylSpheres: [{ origin: { x: 0, y: 0, z: 0 }, radius: 0.5, height: 1.8 }], spheres: [], radius: 0.5, height: 1.8 }
       : { defaultAnimation: 0, defaultMotionTable: 0, cylSpheres: [], spheres: [], radius: 0, height: 0 }),
-    meshes: 'create', numParts: 1, appearance: 'palette',
-  });
+    numParts: 1, appearance: 'palette' });
   som.setPlayerGuid(0x50000001);
   const obj = som.createObject(objectData({
     guid: 0x7a000001, name: 'Skyward Platform', weenieClassId: 1007961, itemType: 0x80,

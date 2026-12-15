@@ -2,7 +2,7 @@
  * C1b-3a-1 - a server object's record is acquired when its Setup id is known, not when the interim three mesh is built, and every reader that asks "does this object
  * exist and can it be drawn" asks the record.
  *
- * The pin is a scripted life of three objects through the real ServerObjectManager (a fake three scene, no three import), read by the readers the manager and its telemetry
+ * The pin is a scripted life of three objects through the real ServerObjectManager (a fake Setup with or without parts, no three import), read by the readers the manager and its telemetry
  * expose: the collision and blocker queries (`getBlockersNear`, `getFloorBlockersNear`, `getViewerBlockersNear`), the missiles in flight (`liveProjectileObjects`), the objsend
  * snapshot (`summarizeObjects`), the quest-hint candidates (`hintCandidates`) and the record's own pose answer (`objectWorldPos`).
  *
@@ -21,7 +21,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { ItemType, PhysicsState } from '@ac/shared';
-import { makeSom, fakeGroup, type MadeSom } from './_harness/somFixture.js';
+import { makeSom, fakeSetup, type MadeSom } from './_harness/somFixture.js';
 import type { ServerObject } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { summarizeObjects, type ObjsendObject } from '../packages/renderer/src/telemetry/ObjsendReporter.js';
 import { hintCandidates } from '../packages/renderer/src/dreamweave/quests/questMarkers.js';
@@ -40,15 +40,14 @@ function create(guid: number, over: Record<string, unknown> = {}): never {
   } as never;
 }
 
-/** `build`: the mesh build gives parts (false: nothing, as for zero parts, a dat miss or a throw). `model`: the Setup's physics model resolves (false: a dat miss, the model is null). */
+/** `build`: the Setup has parts (false: none, the zero-part Setup). `model`: the Setup resolves (false: a dat miss, the Setup is null, so no parts either). */
 interface Rig { made: MadeSom; ctl: { build: boolean; model: boolean } }
 
 function rig(): Rig {
   const ctl = { build: true, model: true };
   const made = makeSom({
-    meshes: 'create', numParts: 1, playerGuid: PLAYER,
-    setup: { defaultAnimation: 0, defaultMotionTable: 0, cylSpheres: [], spheres: [], radius: 1.5, height: 3 },
-    smr: { createSetupMeshWithOverrides: () => (ctl.build ? fakeGroup(1) : null) },
+    playerGuid: PLAYER,
+    setup: () => (ctl.model ? { ...fakeSetup(1), parts: ctl.build ? [0x01000001] : [], defaultAnimation: 0, defaultMotionTable: 0, radius: 1.5, height: 3 } : null),
   });
   made.som.objectPhysics = () => (ctl.model ? ({ spheres: [{ origin: { x: 0, y: 0, z: 0.5 }, radius: 0.5 }], cylSpheres: [], parts: [] } as never) : null);
   return { made, ctl };
@@ -64,7 +63,7 @@ function answers(som: MadeSom['som'], at: { x: number; z: number }): Record<stri
   const pos = { x: 0, y: 0, z: 0 };
   return {
     // Raw state (what each reader used to ask and now asks).
-    mesh: { A: has(A, (o) => !!o.mesh), B: has(B, (o) => !!o.mesh), M: has(M, (o) => !!o.mesh), M2: has(M2, (o) => !!o.mesh) },
+    geometry: { A: has(A, (o) => o.record?.geometry === true), B: has(B, (o) => o.record?.geometry === true), M: has(M, (o) => o.record?.geometry === true), M2: has(M2, (o) => o.record?.geometry === true) },
     record: { A: has(A, (o) => o.record !== undefined), B: has(B, (o) => o.record !== undefined), M: has(M, (o) => o.record !== undefined), M2: has(M2, (o) => o.record !== undefined) },
     // The collision queries.
     blockers: ids(som.getBlockersNear(at.x, at.z, 60)),
@@ -102,8 +101,8 @@ function script(): Array<[string, Record<string, unknown>]> {
   snap('created');
 
   // late: B's Setup arrives, the streamed rebuild builds the parts for the object it holds.
-  som.rebuildMesh(B, dataB);
-  som.rebuildMesh(M2, dataM2);
+  som.partsArrived(B, dataB);
+  som.partsArrived(M2, dataM2);
   snap('late');
 
   // objdesc: A's appearance changes and the rebuild works.
@@ -111,14 +110,14 @@ function script(): Array<[string, Record<string, unknown>]> {
   som.updateAppearance(desc(1));
   snap('objdesc');
 
-  // objfail: the next ObjDesc change finds the build giving no mesh.
+  // objfail: the next ObjDesc change finds the Setup giving no parts. Nothing is rebuilt (C1b-3f-5), so A keeps the parts it has (DIVERGE).
   ctl.build = false;
   som.updateAppearance(desc(2));
   ctl.build = true;
   snap('objfail');
 
   // recover: the streamed rebuild lands.
-  som.rebuildMesh(A, create(A));
+  som.partsArrived(A, create(A));
   snap('recover');
 
   // despawn
@@ -134,7 +133,7 @@ function script(): Array<[string, Record<string, unknown>]> {
 /** Generated at 998e8f07 (the base of this change) by `C1B3A1_GOLDEN=1 vitest run tests/verify-acgl2-record-existence.ts`. */
 const GOLDEN: Record<string, Record<string, unknown>> = {
   created: {
-    mesh: { A: true, B: false, M: true, M2: false },
+    geometry: { A: true, B: false, M: true, M2: false },
     record: { A: true, B: false, M: true, M2: false },
     blockers: [A],
     viewerBlockers: [A],
@@ -148,7 +147,7 @@ const GOLDEN: Record<string, Record<string, unknown>> = {
     poseM: true,
   },
   late: {
-    mesh: { A: true, B: true, M: true, M2: true },
+    geometry: { A: true, B: true, M: true, M2: true },
     record: { A: true, B: true, M: true, M2: true },
     blockers: [A, B],
     viewerBlockers: [A, B],
@@ -162,7 +161,7 @@ const GOLDEN: Record<string, Record<string, unknown>> = {
     poseM: true,
   },
   objdesc: {
-    mesh: { A: true, B: true, M: true, M2: true },
+    geometry: { A: true, B: true, M: true, M2: true },
     record: { A: true, B: true, M: true, M2: true },
     blockers: [A, B],
     viewerBlockers: [A, B],
@@ -176,7 +175,7 @@ const GOLDEN: Record<string, Record<string, unknown>> = {
     poseM: true,
   },
   objfail: {
-    mesh: { A: false, B: true, M: true, M2: true },
+    geometry: { A: false, B: true, M: true, M2: true },
     record: { A: true, B: true, M: true, M2: true },
     blockers: [B],
     viewerBlockers: [B],
@@ -190,7 +189,7 @@ const GOLDEN: Record<string, Record<string, unknown>> = {
     poseM: true,
   },
   recover: {
-    mesh: { A: true, B: true, M: true, M2: true },
+    geometry: { A: true, B: true, M: true, M2: true },
     record: { A: true, B: true, M: true, M2: true },
     blockers: [A, B],
     viewerBlockers: [A, B],
@@ -204,7 +203,7 @@ const GOLDEN: Record<string, Record<string, unknown>> = {
     poseM: true,
   },
   despawn: {
-    mesh: { A: false, B: true, M: true, M2: true },
+    geometry: { A: false, B: true, M: true, M2: true },
     record: { A: false, B: true, M: true, M2: true },
     blockers: [B],
     viewerBlockers: [B],
@@ -218,7 +217,7 @@ const GOLDEN: Record<string, Record<string, unknown>> = {
     poseM: true,
   },
   relog: {
-    mesh: { A: false, B: false, M: false, M2: false },
+    geometry: { A: false, B: false, M: false, M2: false },
     record: { A: false, B: false, M: false, M2: false },
     blockers: [],
     viewerBlockers: [],
@@ -235,6 +234,8 @@ const GOLDEN: Record<string, Record<string, unknown>> = {
 
 /** What differs on purpose: an object that has a model and no mesh has a record (and so a pose the record answers), and is otherwise as absent as before. */
 const DIVERGE: Record<string, Record<string, unknown>> = {
+  // C1b-3f-5: an ObjDesc change rebuilds nothing, so a Setup that stops resolving takes no parts from an object that has them: every answer is the one after `objdesc`.
+  objfail: { ...JSON.parse(JSON.stringify(GOLDEN.objdesc)) },
   // B and M2 have a Setup id and their build gave no mesh: each has a record, and B's pose answers (the nametag and combat overlays gate on `drawn` first, which is false).
   created: { record: { A: true, B: true, M: true, M2: true }, poseB: true },
 };
@@ -257,8 +258,10 @@ describe('C1b-3a-1: the record exists when the Setup id is known, and the reader
     });
   }
 
-  it('the only answers that differ are the record\'s own: no collision, missile or objsend answer is in DIVERGE', () => {
-    for (const label of Object.keys(DIVERGE)) expect(Object.keys(DIVERGE[label]).sort(), label).toEqual(['poseB', 'record']);
+  it('the only answers that differ are the record\'s own, and the ObjDesc that no longer rebuilds: no other step diverges', () => {
+    expect(Object.keys(DIVERGE).sort()).toEqual(['created', 'objfail']);
+    expect(Object.keys(DIVERGE.created).sort()).toEqual(['poseB', 'record']);
+    expect(DIVERGE.objfail).toEqual(GOLDEN.objdesc);
   });
 });
 
@@ -270,7 +273,7 @@ describe('C1b-3a-1: the record is acquired at the Setup id and carries the objec
     ctl.build = false;
     const q = { landblock: CELL, x: 100, y: 120, z: 12, rw: 0.5, rx: 0.1, ry: 0.2, rz: 0.3 };
     const o = som.createObject(create(B, { position: q, objScale: 2 }))!;
-    expect(o.mesh).toBeNull();
+    expect(o.record!.geometry).toBe(false);
     const r = o.record!;
     expect(r).toBeDefined();
     expect(r.drawn).toBe(false);
@@ -279,7 +282,7 @@ describe('C1b-3a-1: the record is acquired at the Setup id and carries the objec
     expect(r.objScale).toBe(2);
   });
 
-  it('geometry follows the build: false at acquire, true when parts are built, false again when a rebuild gives none, reset when the record goes back', () => {
+  it('geometry follows the Setup: false at acquire, true when the parts arrive, kept by an ObjDesc change whose Setup no longer resolves, reset when the record goes back', () => {
     const { made: { som }, ctl } = rig();
     ctl.build = false;
     const data = create(B);
@@ -287,15 +290,14 @@ describe('C1b-3a-1: the record is acquired at the Setup id and carries the objec
     const rec = o.record!;
     expect(rec.geometry).toBe(false);
     ctl.build = true;
-    som.rebuildMesh(B, data);
+    som.partsArrived(B, data);
     expect(rec.geometry).toBe(true);
     ctl.build = false;
     som.updateAppearance({ guid: B, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [], instanceSequence: 0, visualDescSequence: 1 } as never);
-    expect(o.mesh).toBeNull();
-    expect(rec.geometry).toBe(false);
+    expect(rec.geometry).toBe(true); // nothing is rebuilt: the parts the object has stay
+    expect(rec.partCount).toBe(1);
+    expect(som.partsArrived(B, data)).toBeNull(); // and a Setup with no parts has nothing to arrive
     ctl.build = true;
-    som.rebuildMesh(B, data);
-    expect(rec.geometry).toBe(true);
     som.deleteObject(B);
     expect(rec.geometry).toBe(false); // the pooled record starts the next object without geometry
   });
@@ -316,7 +318,7 @@ describe('C1b-3a-1: the record is acquired at the Setup id and carries the objec
     expect(som.liveProjectileObjects()).toEqual([]);
     // the same object once its parts are built is in them all
     ctl.build = true;
-    som.rebuildMesh(A, create(A));
+    som.partsArrived(A, create(A));
     expect(ids(som.getBlockersNear(a.x, a.z, 60))).toEqual([A]);
   });
 
@@ -338,7 +340,7 @@ describe('C1b-3a-1: the record is acquired at the Setup id and carries the objec
     expect(som.geometryRecordOf(B)).toBeUndefined(); // a record, no parts: no cylinder to measure to
     expect(som.geometryRecordOf(0x7a9b4fff)).toBeUndefined();
     ctl.build = true;
-    som.rebuildMesh(B, data);
+    som.partsArrived(B, data);
     expect(som.geometryRecordOf(B)).toBe(o.record);
   });
 
@@ -350,7 +352,7 @@ describe('C1b-3a-1: the record is acquired at the Setup id and carries the objec
     som.setObjectScale(B, 2);
     expect(o.record!.objScale).toBe(2);
     ctl.build = true;
-    som.rebuildMesh(B, data);
+    som.partsArrived(B, data);
     expect(o.record!.objScale).toBe(2); // the build takes the object's own (physics) scale, which is the same
     som.setObjectScale(B, 3);
     expect(o.record!.objScale).toBe(3); // and the mesh path still writes it
@@ -365,11 +367,11 @@ describe('C1b-3a-1: the record is acquired at the Setup id and carries the objec
     const pos0 = [o.record!.pos[0], o.record!.pos[1], o.record!.pos[2]];
     som.applyPublicLocationUpdate(B, 0xa9b50019, 110, 125, 12, 1, 0, 0, 0);
     som.updateInteriorVisibility(() => undefined);
-    expect(o.mesh).toBeNull();
+    expect(o.record!.geometry).toBe(false);
     expect(o.record!.cellId).toBe(cell0);
     expect([o.record!.pos[0], o.record!.pos[1], o.record!.pos[2]]).toEqual(pos0); // the update moved the object, not its record
     ctl.build = true;
-    som.rebuildMesh(B, data);
+    som.partsArrived(B, data);
     expect([o.record!.pos[0], o.record!.pos[1], o.record!.pos[2]]).toEqual([o.worldX, o.worldY, o.worldZ]);
     som.updateInteriorVisibility(() => undefined);
     expect(o.record!.cellId).toBe(0xa9b50019 | 0);
@@ -383,7 +385,7 @@ describe('C1b-3a-1: the record is acquired at the Setup id and carries the objec
     const q = o.record!.quat;
     q[0] = 0; q[1] = 0.6; q[2] = 0; q[3] = 0.8; // a heading the record holds
     ctl.build = true;
-    expect(som.rebuildMesh(B, data)).toBe('built');
+    expect(som.partsArrived(B, data)).toBe('built');
     expect([q[0], q[1], q[2], q[3]]).toEqual([0, 0.6, 0, 0.8]);
     // a build that has a position takes the position's heading
     const withPos = create(A, { position: { landblock: CELL, x: 100, y: 120, z: 12, rw: 0.5, rx: 0.1, ry: 0.2, rz: 0.3 } });
@@ -391,20 +393,22 @@ describe('C1b-3a-1: the record is acquired at the Setup id and carries the objec
     expect([a.record!.quat[0], a.record!.quat[1], a.record!.quat[2], a.record!.quat[3]]).toEqual([-0.1, -0.3, -0.2, 0.5]);
   });
 
-  it('the streamed rebuild builds the parts for the record it holds (same instance and epoch), drawn, and the root mirrors the record', () => {
+  it('the streamed arrival builds the parts for the record it holds (same instance and epoch), drawn, at the object\'s own scale', () => {
     const { made: { som }, ctl } = rig();
     ctl.build = false;
     const data = create(B, { objScale: 1.5 });
     const o = som.createObject(data)!;
     const rec = o.record!, epoch = rec.epoch;
     ctl.build = true;
-    expect(som.rebuildMesh(B, data)).toBe('built');
+    expect(som.partsArrived(B, data)).toBe('built');
     expect(o.record).toBe(rec);
     expect(rec.epoch).toBe(epoch);
     expect(rec.drawn).toBe(true);
-    const m = o.mesh as unknown as { position: { x: number; y: number; z: number }; scale: { x: number } };
-    expect([m.position.x, m.position.y, m.position.z]).toEqual([rec.pos[0], rec.pos[1], rec.pos[2]]);
-    expect(m.scale.x).toBe(1.5);
+    expect(rec.geometry).toBe(true);
+    expect(rec.partCount).toBe(1);
+    expect(rec.partLive[0]).toBe(1);
+    expect([rec.pos[0], rec.pos[1], rec.pos[2]]).toEqual([o.worldX, o.worldY, o.worldZ]);
+    expect(rec.objScale).toBe(1.5);
   });
 
   it('a rebuild for a kept record writes the object\'s own scale again (a stale record scale never survives a build)', () => {
@@ -414,9 +418,8 @@ describe('C1b-3a-1: the record is acquired at the Setup id and carries the objec
     const o = som.createObject(data)!;
     o.record!.objScale = 7; // left on the record by something that is not the object's scale (a script ramp)
     ctl.build = true;
-    som.rebuildMesh(B, data);
+    som.partsArrived(B, data);
     expect(o.record!.objScale).toBe(1);
-    expect((o.mesh as unknown as { scale: { x: number } }).scale.x).toBe(1);
   });
 
   it('a record handed back and reused starts from the next object\'s own state, never the last holder\'s scale or rotation', () => {
@@ -432,7 +435,7 @@ describe('C1b-3a-1: the record is acquired at the Setup id and carries the objec
     const { made: { som }, ctl } = rig();
     ctl.build = false;
     const o = som.createObject(create(M2, { physicsState: PhysicsState.Missile, velocityX: 5, velocityY: 0, velocityZ: 0 }))!;
-    expect(o.mesh).toBeNull();
+    expect(o.record!.geometry).toBe(false);
     expect(som.liveProjectileObjects()).toEqual([]);
     const before = o.record!.pos[0];
     som.updateAnimations(1 / 30);
@@ -440,7 +443,7 @@ describe('C1b-3a-1: the record is acquired at the Setup id and carries the objec
     expect(o.record!.pos[0]).toBe(before);
   });
 
-  it('a missile that has no parts is never registered, and one that loses its parts is out of the live list and dropped by the projectile step', () => {
+  it('a missile that has no parts is never registered, and one whose record loses its parts is out of the live list and dropped by the projectile step', () => {
     const { made: { som }, ctl } = rig();
     const flying = (): Set<number> => new Set((som as unknown as { projectiles: Map<number, unknown> }).projectiles.keys());
     ctl.build = false;
@@ -449,10 +452,7 @@ describe('C1b-3a-1: the record is acquired at the Setup id and carries the objec
     ctl.build = true;
     const m = som.createObject(create(M, { physicsState: PhysicsState.Missile, velocityX: 5, velocityY: 0, velocityZ: 0 }))!;
     expect(flying().has(M)).toBe(true);
-    ctl.build = false;
-    som.updateAppearance({ guid: M, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [], instanceSequence: 0, visualDescSequence: 1 } as never);
-    expect(m.mesh).toBeNull();
-    expect(m.record!.geometry).toBe(false);
+    m.record!.geometry = false; // an ObjDesc change no longer takes the parts: the reader is pinned directly (the record's own flag is what the list and the step ask)
     expect(som.liveProjectileObjects()).toEqual([]); // before the step: the list asks the parts, not the body map
     som.updateAnimations(1 / 30);
     expect(flying().has(M)).toBe(false); // the step drops the body of an object with no parts

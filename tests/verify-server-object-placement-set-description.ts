@@ -101,14 +101,11 @@ function client() {
   const posed: number[] = [];
   const { som } = makeSom({
     setup: null,
-    meshes: 'create',
     numParts: 1,
     appearance: 'palette',
     smr: {
       createSetupMeshWithOverrides: (setupId: number, key: number) => { built.push({ setupId, key }); return fakeGroup(1); },
-      posePlacement: (_g: unknown, _s: number, p: number) => { posed.push(p); return true; },
-    },
-  });
+      posePlacement: (_g: unknown, _s: number, p: number) => { posed.push(p); return true; } } });
   return { som, built, posed, lastKey: () => built[built.length - 1]?.key };
 }
 

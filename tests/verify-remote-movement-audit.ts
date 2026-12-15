@@ -83,7 +83,7 @@ function fakeAnimated() {
 }
 
 function rig() {
-  const { som } = makeSom({ smr: { loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] }) }, meshes: 'build', scene: 'noop' });
+  const { som } = makeSom({ smr: { loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] }) }, numParts: 1 });
   som.setPlayerGuid(0x50000001);
   som.setTerrainCollision({ getHeightAt: () => 10 } as never);
   som.localPlayerPosition = () => ({ x: BASE_X + 100, z: BASE_Y + 110, y: 10, radius: 0.45, height: 1.8 });

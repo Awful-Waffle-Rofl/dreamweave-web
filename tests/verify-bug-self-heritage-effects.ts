@@ -24,7 +24,9 @@ import * as THREE from 'three';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
-import { LocalPlayerDefaults, initLocalPlayerObject, initSetupDefaults, type SetupDefaultsDeps } from '../packages/renderer/src/world/LocalPlayerObject.js';
+import { LocalPlayerDefaults, initLocalPlayerObject, type SetupDefaultsDeps } from '../packages/renderer/src/world/LocalPlayerObject.js';
+import { fakeSetup } from './_harness/somFixture.js';
+import { playCreationDefaultScript } from '../packages/renderer/src/effects/PlayScriptResolve.js';
 import { SOUND_TABLE_KEY } from '../packages/renderer/src/audio/RetailSound.js';
 import { DegradeLod } from '../packages/renderer/src/models/DegradeLod.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
@@ -62,7 +64,7 @@ function rig(load: Loaders) {
   const scene = new THREE.Scene();
   const smr = {
     createSetupMeshWithOverrides: () => new THREE.Group(),
-    loadSetupModel: (id: number) => load.setup(id),
+    loadSetupModel: (id: number) => { const su = load.setup(id); return su ? { ...fakeSetup(1), ...su } : su; },
   };
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const som = new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any);
@@ -82,7 +84,7 @@ function rig(load: Loaders) {
     loadScript: (id) => load.script(id),
     play: (script, anchor) => player.play(script, anchor),
   };
-  som.onObjectCreated = (obj) => { if (obj.mesh) initSetupDefaults(obj.mesh, obj.setupId, deps); };
+  som.onObjectCreated = (obj) => { if (obj.record?.geometry) playCreationDefaultScript(obj.record, deps.setupDefaultScript(obj.setupId), deps.loadScript, deps.play); };
   /** Emitters created by building `build`'s object. */
   const emittersOf = (build: () => void): number => { const before = spawned; build(); return spawned - before; };
   const selfDefaults = new LocalPlayerDefaults(() => deps);

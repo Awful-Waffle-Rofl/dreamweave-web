@@ -59,8 +59,12 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('a held item is placed by its cop
     som.setPortalDb(portal);
     const holder = som.createObject(data(HUMAN, HOLDER, 131.68))!;
     const item = som.createObject(data(ITEM, ITEM_GUID, 133))!;
-    expect(holder.mesh && item.mesh).toBeTruthy();
-    const root = holder.mesh!;
+    expect(holder.record?.geometry && item.record?.geometry).toBe(true);
+    // The oracle holder: a three node tree (the old kit still builds one for previews) placed where the holder's record stands. The server object has no node of its own.
+    const hr = holder.record!;
+    const root = smr.createSetupMeshWithOverrides(HUMAN.setup, holder.placement ?? 0)!;
+    root.position.fromArray(hr.pos); root.quaternion.fromArray(hr.quat); root.scale.setScalar(hr.objScale);
+    scene.add(root);
     const loc = smr.loadSetupModel(HUMAN.setup)!.holdingLocations.get(LOC)!;
     const part = root.getObjectByName(`part_${loc.partId}`)!;
     const copy = buildWieldedItemMesh(smr, itemVisualDescOf(item as never)!, undefined, () => null)!;
@@ -72,7 +76,6 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('a held item is placed by its cop
     item.wielderId = HOLDER; item.parentLocation = LOC;
     som.parentEvent(ITEM_GUID, HOLDER, LOC, 5);
     scene.updateMatrixWorld(true);
-    expect(som.drawnRoot(item), 'a held item has no mesh of its own that draws it').toBeNull();
     expect(som.drawnRecord(item)?.heldGuid, 'its copy is the record on the holder').toBe(ITEM_GUID);
 
     // the rest-pose answer: what the holder's unposed part node gives (the pre-fix reader)
@@ -105,10 +108,10 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('a held item is placed by its cop
     const want = copy.localToWorld(new THREE.Vector3(lx, ly, lz));
     expect(dist(P(pt), P(want)), 'drawnPoint equals localToWorld on the posed tree').toBeLessThan(2e-4);
 
-    // a free (not held) object: its own mesh position
+    // a free (not held) object: its own record's position
     const free = { x: 0, y: 0, z: 0 };
     expect(som.drawnPosition(holder, free)).toBe(true);
-    expect(dist(P(free), P(root.position))).toBeLessThan(1e-9);
+    expect(dist(P(free), [hr.pos[0], hr.pos[1], hr.pos[2]])).toBeLessThan(1e-9);
     // a wielded item whose holder is gone is drawn by nothing
     item.wielderId = 0x80009999;
     expect(som.drawnPosition(item, { x: 0, y: 0, z: 0 })).toBe(false);

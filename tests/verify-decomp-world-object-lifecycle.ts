@@ -16,7 +16,7 @@
  */
 import { fileHeldCopy } from '../packages/renderer/src/models/HeldRecords.js';
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
+import { makeSom } from './_harness/somFixture.js';
 import { parseCreateObject, PhysicsTimestamp, type CreateObjectData } from '@ac/network';
 import {
   ServerObjectManager,
@@ -24,25 +24,22 @@ import {
 
 // ─── helpers ───────────────────────────────────────────────────────────────
 
-function makeSOM(opts: { terrainY?: number } = {}): { som: ServerObjectManager; builds: THREE.Group[]; deleted: number[] } {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const som = new ServerObjectManager({} as any, {} as any);
-  const builds: THREE.Group[] = [];
-  // A two-part setup group, like SetupModelRenderer builds (parts are direct children).
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  (som as any).buildMesh = () => {
-    const g = new THREE.Group();
-    for (let i = 0; i < 2; i++) { const p = new THREE.Group(); p.name = `part_${i}`; g.add(p); }
-    builds.push(g);
-    return g;
-  };
+function makeSOM(opts: { terrainY?: number } = {}): { som: ServerObjectManager; builds: number[]; appearances: number[]; deleted: number[] } {
+  // A two-part Setup: the object's parts are the record's slots (C1b-3f-5). `builds` counts the objects' part builds (a create), `appearances` the in-place appearance updates.
+  const { som } = makeSom({ numParts: 2 });
+  const builds: number[] = [];
+  const appearances: number[] = [];
+  const s = som as unknown as Record<string, (...a: unknown[]) => unknown>;
+  const build = s.buildObjectParts, appearance = s.updateAppearance;
+  s.buildObjectParts = function (this: unknown, ...a: unknown[]) { builds.push(1); return build.apply(this, a); };
+  s.updateAppearance = function (this: unknown, ...a: unknown[]) { appearances.push(1); return appearance.apply(this, a); };
   if (opts.terrainY !== undefined) {
     const y = opts.terrainY;
     som.setTerrainCollision({ getHeightAt: () => y } as never);
   }
   const deleted: number[] = [];
   som.onObjectDeleted = (o) => { deleted.push(o.guid); };
-  return { som, builds, deleted };
+  return { som, builds, appearances, deleted };
 }
 
 /** timestamps in PhysicsTimestamp order: position, movement, state, vector, teleport, scm, force, objdesc, instance */
@@ -92,17 +89,17 @@ describe('DECOMP.recreate-teardown — CreateObject for a held guid', () => {
     expect(d!.timestamps![PhysicsTimestamp.ObjDesc]).toBe(107);
   });
 
-  it('the same instance updates the object in place: same record, same mesh, no teardown', () => {
+  it('the same instance updates the object in place: same record, no teardown', () => {
     const { som, builds, deleted } = makeSOM();
     const first = som.createObject(createData(0x7001))!;
-    const mesh = first.mesh;
+    const rec = first.record;
     const again = som.createObject(createData(0x7001, {
       name: 'Renamed Pack', stackSize: 3,
       position: { landblock: LB, x: 104, y: 120, z: 12, rw: 1, rx: 0, ry: 0, rz: 0 },
       timestamps: ts({ Instance: 5, Position: 2 }), // a newer POSITION_TS (an equal one is stale)
     }))!;
     expect(again).toBe(first);
-    expect(again.mesh).toBe(mesh);
+    expect(again.record).toBe(rec);
     expect(builds).toHaveLength(1);
     expect(deleted).toEqual([]);
     expect(again.name).toBe('Renamed Pack');
@@ -112,13 +109,15 @@ describe('DECOMP.recreate-teardown — CreateObject for a held guid', () => {
     expect(q[q.length - 1].p.pos.x).toBeCloseTo(0xA9 * 192 + 104, 5);
   });
 
-  it('an in-place update only rebuilds the appearance when its OBJDESC_TS is newer', () => {
-    const { som, builds } = makeSOM();
+  it('an in-place update only updates the appearance when its OBJDESC_TS is newer', () => {
+    const { som, builds, appearances } = makeSOM();
     som.createObject(createData(0x7002, { timestamps: ts({ Instance: 5, ObjDesc: 3 }) }));
     som.createObject(createData(0x7002, { timestamps: ts({ Instance: 5, ObjDesc: 3 }), basePalette: 0x04000002 }));
     expect(builds).toHaveLength(1);
+    expect(appearances).toHaveLength(0);
     som.createObject(createData(0x7002, { timestamps: ts({ Instance: 5, ObjDesc: 4 }), basePalette: 0x04000002 }));
-    expect(builds).toHaveLength(2);
+    expect(builds).toHaveLength(1); // the parts are never built twice
+    expect(appearances).toHaveLength(1);
     expect(som.getObject(0x7002)!.basePalette).toBe(0x04000002);
   });
 
@@ -159,9 +158,9 @@ describe('DECOMP.pickup-event-ignored — DoPickupEvent: unset_parent + leave_wo
   it('takes the object out of the world (not drawn, no cell) and keeps its record', () => {
     const { som, deleted } = makeSOM();
     const o = som.createObject(createData(0x7101, { timestamps: ts({ Instance: 5, Position: 2 }) }))!;
-    expect(o.mesh!.visible).toBe(true);
+    expect(o.record!.drawn).toBe(true);
     expect(som.pickupEvent(0x7101, 3, 5)).toBe(true);
-    expect(o.mesh!.visible).toBe(false);
+    expect(o.record!.drawn).toBe(false);
     expect(o.outOfWorld).toBe(true);
     expect(o.objCellId).toBe(0);
     expect(som.getObject(0x7101)).toBe(o);
@@ -173,7 +172,7 @@ describe('DECOMP.pickup-event-ignored — DoPickupEvent: unset_parent + leave_wo
     const o = som.createObject(createData(0x7102, { timestamps: ts({ Instance: 5, Position: 7 }) }))!;
     expect(som.pickupEvent(0x7102, 7, 5)).toBe(false); // not newer
     expect(som.pickupEvent(0x7102, 8, 4)).toBe(false); // another instance
-    expect(o.mesh!.visible).toBe(true);
+    expect(o.record!.drawn).toBe(true);
     expect(som.pickupEvent(0x7102, 8, 5)).toBe(true);
     expect(o.positionSequence).toBe(8);
   });
@@ -209,9 +208,9 @@ describe('DECOMP.pickup-event-ignored — DoPickupEvent: unset_parent + leave_wo
       instanceSequence: 5, positionSequence: 3, teleportSequence: 1, forcePositionSequence: 0,
     });
     expect(o.outOfWorld).toBe(false);
-    expect(o.mesh!.visible).toBe(true);
+    expect(o.record!.drawn).toBe(true);
     expect(o.worldX).toBeCloseTo(0xA9 * 192 + 10, 5);
-    expect(o.mesh!.position.x).toBeCloseTo(0xA9 * 192 + 10, 5);
+    expect(o.record!.pos[0]).toBeCloseTo(0xA9 * 192 + 10, 5);
   });
 
   it('a same-instance CreateObject with a position restores it; one without a position picks it up', () => {
@@ -221,14 +220,14 @@ describe('DECOMP.pickup-event-ignored — DoPickupEvent: unset_parent + leave_wo
     expect(o.outOfWorld).toBe(true);
     som.createObject(createData(0x7106, { timestamps: ts({ Instance: 5, Position: 3 }) }));
     expect(o.outOfWorld).toBe(false);
-    expect(o.mesh!.visible).toBe(true);
+    expect(o.record!.drawn).toBe(true);
   });
 
   it('a CreateObject for a held item (parent, no position) enters no cell: no world mesh drawn', () => {
     const { som } = makeSOM();
     const held = som.createObject(createData(0x7108, { position: null, wielderId: 0x5000, parentLocation: 1 }))!;
     expect(held.outOfWorld).toBe(true);
-    expect(held.mesh!.visible).toBe(false);
+    expect(held.record!.drawn).toBe(false);
   });
 
   // BUG.wielded-item-left-behind-on-teleport — ACE's create for an item
@@ -262,10 +261,10 @@ describe('DECOMP.pickup-event-ignored — DoPickupEvent: unset_parent + leave_wo
     const stone = som.createObject(createData(0x710a, { wielderId: 0x5000000b, physicsParentId: 0x5000000b, parentLocation: 1 }))!;
     expect(stone.position).not.toBeNull();
     expect(stone.outOfWorld).toBe(true);
-    expect(stone.mesh!.visible).toBe(false);
+    expect(stone.record!.drawn).toBe(false);
     // the item stays out of the world when the wielder goes (no orphan at its feet)
     som.deleteObject(0x5000000b);
-    expect(som.getObject(0x710a)!.mesh!.visible).toBe(false);
+    expect(som.getObject(0x710a)!.record!.drawn).toBe(false);
   });
 
   it('a parentless CreateObject with no position (cell 0) enters no cell', () => {
@@ -273,7 +272,7 @@ describe('DECOMP.pickup-event-ignored — DoPickupEvent: unset_parent + leave_wo
     expect(som.createObject(createData(0x710b, { position: null }))!.outOfWorld).toBe(true);
     const cell0 = som.createObject(createData(0x710c, { position: { landblock: 0, x: 0, y: 0, z: 0, rw: 1, rx: 0, ry: 0, rz: 0 } }))!;
     expect(cell0.outOfWorld).toBe(true);
-    expect(cell0.mesh!.visible).toBe(false);
+    expect(cell0.record!.drawn).toBe(false);
   });
 
   it('a same-instance CreateObject parents by the PhysicsDesc parent, not the weenie Wielder', () => {
@@ -308,7 +307,7 @@ describe('DECOMP.pickup-event-ignored — DoPickupEvent: unset_parent + leave_wo
     expect(som.parentEvent(0x7107, 0x5001, 1, 4)).toBe(true);
     expect(o.wielderId).toBe(0x5001);
     expect(o.parentLocation).toBe(1);
-    expect(o.mesh!.visible).toBe(false); // drawn as the holder's attachment, not in a cell
+    expect(o.record!.drawn).toBe(false); // drawn as the holder's attachment, not in a cell
     expect(som.parentEvent(0xDEAD, 0x5001, 1, 1)).toBe(true); // untracked (own item): attach proceeds
   });
 });
@@ -320,7 +319,7 @@ describe('DECOMP.invented-terrain-snap — server Z is used as sent', () => {
     const { som } = makeSOM({ terrainY: 10 });
     const o = som.createObject(createData(0x7201))!; // z = 12
     expect(o.worldY).toBe(12);
-    expect(o.mesh!.position.y).toBe(12);
+    expect(o.record!.pos[1]).toBe(12);
   });
 
   it('UpdatePosition: the target is the server Z', () => {
@@ -347,7 +346,7 @@ describe('DECOMP.invented-terrain-snap — server Z is used as sent', () => {
 
 describe('DECOMP.objdesc-drops-held-item — an ObjDesc rebuild keeps held objects', () => {
   it('the held copy keeps its record (instance and epoch) across the rebuild: it is a record on the holder, not a part of the mesh (C1b-3d-3)', () => {
-    const { som, builds } = makeSOM();
+    const { som, appearances } = makeSOM();
     const npc = som.createObject(createData(0x7301, { itemType: 0x10 /* Creature */ }))!;
     const copy = fileHeldCopy(npc.record!, 0x7302, 1, NaN, { setupId: 0x02000002, objScale: 1 });
     const epoch = copy.epoch;
@@ -357,8 +356,8 @@ describe('DECOMP.objdesc-drops-held-item — an ObjDesc rebuild keeps held objec
       animPartChanges: [{ partIndex: 0, partId: 0x01000001 }], instanceSequence: 5, visualDescSequence: 2,
     });
 
-    expect(builds).toHaveLength(2);
-    expect(npc.mesh).toBe(builds[1]);
+    expect(appearances).toHaveLength(1);
+    expect(npc.record!.geometry).toBe(true);
     expect(npc.record!.held).toEqual([copy]); // the list never lost it
     expect(copy.epoch).toBe(epoch);
     expect(copy.heldGuid).toBe(0x7302);

@@ -15,8 +15,7 @@
  *  - CPhysicsObj::SetScaleInternal @ 00511bb0 feeds CPartArray.scale.
  */
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
-import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
+import { makeSom, fakeSetup } from './_harness/somFixture.js';
 import { partArrayCylinder } from '../packages/renderer/src/world/CreatureCollision.js';
 import { MoveToManager, MoveFlag, defaultMovementParams, type MoveToHost } from '../packages/renderer/src/controllers/MoveToManager.js';
 
@@ -24,15 +23,13 @@ const CHEST_SETUP = { radius: 0.8, height: 1.1, cylSpheres: [], spheres: [{ radi
 const DRUDGE_SETUP = { radius: 0.62, height: 1.53, cylSpheres: [], spheres: [{ radius: 0.436 }] };
 
 function som(setups: Record<number, unknown>, opts: { throwOnLoad?: boolean } = {}) {
-  const smr = {
-    createSetupMeshWithOverrides: () => new THREE.Group(),
-    loadSetupModel: (id: number) => {
+  return makeSom({
+    appearance: 'palette',
+    setup: (id: number) => {
       if (opts.throwOnLoad) throw new Error('setup unavailable');
-      return setups[id] ?? null;
+      return setups[id] ? { ...fakeSetup(1), ...(setups[id] as object) } : null;
     },
-  };
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  return new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any);
+  }).som;
 }
 
 const data = (guid: number, over: Record<string, unknown> = {}) => ({
@@ -81,18 +78,19 @@ describe('ServerObjectManager: every part-array object gets the scaled cylinder'
     for (const throwOnLoad of [false, true]) {
       const m = som({}, { throwOnLoad });
       const d = m.createObject(data(0x80000002, { itemType: 0x10 }))!;
-      expect(d.mesh).toBeTruthy();
+      expect(d.record).toBeDefined(); // the object exists; with no Setup it has no parts (nothing to draw), and its cylinder is 0
+      expect(d.record!.geometry).toBe(false);
       expect(d.collisionRadius).toBe(0);
       expect(d.collisionHeight).toBe(0);
       expect(d.blockRadius).toBe(0);
     }
   });
 
-  it('a live ObjScale change rescales the cylinder with the mesh (SetScaleInternal)', () => {
+  it('a live ObjScale change rescales the cylinder with the record's scale (SetScaleInternal)', () => {
     const m = som({ 0x02000001: DRUDGE_SETUP });
     const d = m.createObject(data(0x80000003, { itemType: 0x10 }))!;
     m.setObjectScale(0x80000003, 2);
-    expect(d.mesh!.scale.x).toBe(2);
+    expect(d.record!.objScale).toBe(2);
     expect(d.collisionRadius).toBeCloseTo(1.24, 6);
     expect(d.collisionHeight).toBeCloseTo(3.06, 6);
     expect(d.blockRadius).toBeCloseTo(0.872, 6);

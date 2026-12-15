@@ -449,7 +449,7 @@ function somRig(opts: { playerAt?: { x: number; z: number } } = {}) {
   const w = new WaterMap();
   w.setLandblock(0xa9, 0xb4, new Array(256).fill(1));
   const outdoor = new DungeonCollision();
-  const { som } = makeSom({ smr: { loadSetupModel: () => ({ ...DRUDGE_SETUP, cylSpheres: [] }) }, meshes: 'build', scene: 'noop' });
+  const { som } = makeSom({ smr: { loadSetupModel: () => ({ ...DRUDGE_SETUP, cylSpheres: [] }) }, numParts: 1 });
   som.setPlayerGuid(0x50000001);
   som.setTerrainCollision(t as never);
   const me = opts.playerAt ?? { x: OX + 100, z: OY + 80 };

@@ -301,7 +301,7 @@ describe('a re-sent 0xF745 (1999 has no 0xF7DB UpdateObject)', () => {
     const again = { ...parseCreate(resent[0]), name: 'Renamed' };
     expect(again.timestamps).toEqual(first.timestamps);
 
-    const { som } = makeSom({ scene: 'noop' });
+    const { som } = makeSom({ });
     let builds = 0;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (som as any).buildMesh = () => { builds++; return fakeGroup(); };

@@ -111,13 +111,18 @@ export interface MadeSom {
 export function makeSom(opts: MakeSomOpts = {}): MadeSom {
   const numParts = opts.numParts ?? 0;
   const smr: Record<string, unknown> = {};
+  // `numParts` > 0 gives every Setup the object loads that many parts (what makes an object "have a model"): a Setup the test supplies (or none: null) is topped up with the fake parts it does not carry itself.
+  const withParts = (v: unknown): unknown => (numParts > 0 ? { ...fakeSetup(numParts), ...((v ?? {}) as object) } : v);
+  const wrap = (fn: unknown): unknown => (typeof fn === 'function' ? (...a: unknown[]) => withParts((fn as (...x: unknown[]) => unknown)(...a)) : () => withParts(fn));
   if ('setup' in opts) {
-    const s = opts.setup;
-    smr.loadSetupModel = typeof s === 'function' ? s : () => s;
+    smr.loadSetupModel = wrap(opts.setup);
   } else if (numParts > 0) {
     smr.loadSetupModel = () => fakeSetup(numParts);
   }
-  if (opts.smr) Object.assign(smr, opts.smr);
+  if (opts.smr) {
+    Object.assign(smr, opts.smr);
+    if ('loadSetupModel' in opts.smr) smr.loadSetupModel = wrap(opts.smr.loadSetupModel);
+  }
 
   const ap = opts.appearance ?? 'none';
   const appearance = ap === 'none' ? {} : ap === 'palette' ? { loadPaletteColors: () => null } : ap;

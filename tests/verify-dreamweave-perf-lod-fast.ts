@@ -24,9 +24,10 @@ import { SetupModelRenderer } from '../packages/renderer/src/models/SetupModelRe
 import { TextureManager } from '../packages/renderer/src/models/TextureManager.js';
 import { AppearanceManager } from '../packages/renderer/src/models/AppearanceManager.js';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
-import { setElidePartsOverride } from '../packages/renderer/src/dreamweave/perf/perfSwitch.js';
+import { elidePartsOn, setElidePartsOverride } from '../packages/renderer/src/dreamweave/perf/perfSwitch.js';
 import { lodFastOn, setLodFastOverride } from '../packages/renderer/src/dreamweave/perf/lodFast.js';
 import { LOD_FAST_REACH_RESAMPLE } from '../packages/renderer/src/models/DegradeLod.js';
+import { applyPartTransforms, collectPartObjects } from '../packages/renderer/src/animation/PartNodePose.js';
 import { MotionCommand } from '../packages/renderer/src/animation/MotionCommands.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 
@@ -37,7 +38,7 @@ const CREATURES = [
   { setup: 0x02000037, mtable: 150994971, palette: 67109307, scale: 1.1, state: 1032 },
 ] as const;
 
-interface World { som: ServerObjectManager; scene: THREE.Scene; lod: DegradeLod }
+interface World { som: ServerObjectManager; scene: THREE.Scene; lod: DegradeLod; smr: SetupModelRenderer; roots: Map<number, THREE.Object3D> }
 
 function world(portal: DatDatabase): World {
   const mf = new MaterialFactory(portal, new TextureManager(portal));
@@ -47,10 +48,16 @@ function world(portal: DatDatabase): World {
   const scene = new THREE.Scene();
   const som = new ServerObjectManager(smr, new AppearanceManager(portal));
   som.setPortalDb(portal);
-  return { som, scene, lod };
+  return { som, scene, lod, smr, roots: new Map() };
 }
 
-function create(som: ServerObjectManager, c: (typeof CREATURES)[number], guid: number): THREE.Object3D {
+/**
+ * A server object has no scene node (C1b-3f-5): the object lives in the manager (its record, its animation), and the node tree DegradeLod measures is built apart, the way a static or
+ * the player's model is, from the same Setup, standing where the object's record stands. `pose` writes the animation's frames onto it (what AnimatedEntity.applyPartTransforms did
+ * for the degrade distance before the nodes stopped being posed), so the distances measured are the animated ones.
+ */
+function create(w: World, c: (typeof CREATURES)[number], guid: number): THREE.Object3D {
+  const som = w.som;
   const o = som.createObject({
     guid, name: `creature_${guid}`, pluralName: '', weenieClassId: 1, itemType: 16,
     position: { landblock: 0x15b3002e, x: 131.68, y: 128.4, z: 20.6, rw: 0.86, rx: 0, ry: 0, rz: 0.51 },
@@ -63,8 +70,30 @@ function create(som: ServerObjectManager, c: (typeof CREATURES)[number], guid: n
     initialMotion: { movementType: 0, autonomous: false, motionFlags: 0, styleIndex: 61, forwardCommand: 3, sidestepCommand: 0, turnCommand: 0, forwardSpeed: 1, sidestepSpeed: 1, turnSpeed: 1, actions: [] },
     timestamps: [1, 1, 1, 1, 1, 1, 1, 1, 1],
   } as never);
-  expect(o?.mesh, `setup 0x${c.setup.toString(16)} built`).toBeTruthy();
-  return o!.mesh!;
+  expect(o?.record?.geometry, `setup 0x${c.setup.toString(16)} built`).toBe(true);
+  const root = w.smr.createSetupMeshWithOverrides(c.setup, o!.placement ?? 0, undefined, undefined, undefined, false, false, elidePartsOn());
+  expect(root, `setup 0x${c.setup.toString(16)} node tree`).toBeTruthy();
+  root!.position.fromArray(o!.record!.pos); root!.quaternion.fromArray(o!.record!.quat); root!.scale.setScalar(o!.record!.objScale);
+  w.scene.add(root!);
+  w.roots.set(guid, root!);
+  return root!;
+}
+
+/** The animation step, then the animation's frames onto the node trees. */
+function step(w: World, dt: number): void {
+  w.som.updateAnimations(dt);
+  for (const [guid, root] of w.roots) {
+    const frames = w.som.partFramesOf(guid);
+    if (frames) applyPartTransforms(collectPartObjects(root as never), frames as never);
+  }
+}
+
+/** Delete the object and its node tree. */
+function drop(w: World, guid: number): void {
+  w.som.deleteObject(guid);
+  const root = w.roots.get(guid);
+  if (root) w.scene.remove(root);
+  w.roots.delete(guid);
 }
 
 /** Every node under every root, in traversal order: visible, degrade level, quaternion. */
@@ -100,7 +129,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('lod fast on the real dat', () =>
     const add = (i: number, at: THREE.Vector3): void => {
       const c = CREATURES[i % CREATURES.length];
       const guid = 0x80002000 + i;
-      const a = create(A.som, c, guid), b = create(B.som, c, guid);
+      const a = create(A, c, guid), b = create(B, c, guid);
       for (const r of [a, b]) {
         r.position.copy(at);
         if (i % 3 === 0) r.userData[DegradeLod.LAND_CELL_KEY] = true;
@@ -130,7 +159,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('lod fast on the real dat', () =>
       if (f === 500) both((w) => { w.lod.forceLevel = -1; });
       if (f === 540) both((w) => { w.lod.disabled = true; });
       if (f === 560) both((w) => { w.lod.disabled = false; });
-      if (f === 600) { A.som.deleteObject(guids[7]); B.som.deleteObject(guids[7]); rootsA.splice(7, 1); rootsB.splice(7, 1); guids.splice(7, 1); spots.splice(7, 1); }
+      if (f === 600) { drop(A, guids[7]); drop(B, guids[7]); rootsA.splice(7, 1); rootsB.splice(7, 1); guids.splice(7, 1); spots.splice(7, 1); }
       if (f === 620) for (let k = 20; k < 24; k++) add(k, new THREE.Vector3(30 - k, 0, 60 + k * 9));
       if (f === 650) { rootsA[3].scale.multiplyScalar(2.5); rootsB[3].scale.multiplyScalar(2.5); }
       if (f === 680) for (const r of [rootsA[6], rootsB[6]]) r.userData[DegradeLod.NO_DEGRADE_KEY] = true;
@@ -143,8 +172,8 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('lod fast on the real dat', () =>
       const t = f / FRAMES, out = t < 0.5 ? t * 2 : (1 - t) * 2;
       const r = out * 320;
       viewer.set(Math.sin(f * 0.05) * 6 + r * 0.3, 1.6, r);
-      A.som.updateAnimations(dt);
-      B.som.updateAnimations(dt);
+      step(A, dt);
+      step(B, dt);
       for (let i = 0; i < spots.length; i++) { rootsA[i].position.copy(spots[i]); rootsB[i].position.copy(spots[i]); }
       A.scene.updateMatrixWorld();
       B.scene.updateMatrixWorld();
@@ -181,7 +210,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('lod fast on the real dat', () =>
       const c = CREATURES[i % CREATURES.length], guid = 0x80003000 + i;
       const ang = i * 2.399963, d = 1.5 + i * 0.9;
       const at = new THREE.Vector3(Math.sin(ang) * d, 0, Math.cos(ang) * d);
-      const a = create(A.som, c, guid), b = create(B.som, c, guid);
+      const a = create(A, c, guid), b = create(B, c, guid);
       a.position.copy(at); b.position.copy(at);
       rootsA.push(a); rootsB.push(b); spots.push(at); guids.push(guid);
     }
@@ -205,8 +234,8 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('lod fast on the real dat', () =>
       if (f === 200) all((m) => { m.setForwardMotion(MotionCommand.Ready, 1); m.setStance(MotionCommand.HandCombat); });
       if (f >= 240 && f < 480 && f % 40 === 0) all((m, i) => { m.queueAction([MotionCommand.AttackHigh1, MotionCommand.AttackMed1, MotionCommand.AttackLow1][(i + f / 40) % 3], 1); });
       if (f === 500) all((m) => { m.playDeath(MotionCommand.Dead & 0xffff, 1); });
-      A.som.updateAnimations(dt);
-      B.som.updateAnimations(dt);
+      step(A, dt);
+      step(B, dt);
       for (let i = 0; i < spots.length; i++) { rootsA[i].position.copy(spots[i]); rootsB[i].position.copy(spots[i]); }
       A.scene.updateMatrixWorld();
       B.scene.updateMatrixWorld();
@@ -257,7 +286,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('lod fast on the real dat', () =>
       const c = CREATURES[i % CREATURES.length], guid = 0x80003000 + i;
       const ang = i * 2.399963, d = 1.5 + i * 0.9;
       const at = new THREE.Vector3(Math.sin(ang) * d, 0, Math.cos(ang) * d);
-      const a = create(W.som, c, guid);
+      const a = create(W, c, guid);
       a.position.copy(at);
       roots.push(a); spots.push(at); guids.push(guid);
     }
@@ -272,7 +301,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('lod fast on the real dat', () =>
       if (f === 200) all((m) => { m.setForwardMotion(MotionCommand.Ready, 1); m.setStance(MotionCommand.HandCombat); });
       if (f >= 240 && f < 480 && f % 40 === 0) all((m, i) => { m.queueAction([MotionCommand.AttackHigh1, MotionCommand.AttackMed1, MotionCommand.AttackLow1][(i + f / 40) % 3], 1); });
       if (f === 500) all((m) => { m.playDeath(MotionCommand.Dead & 0xffff, 1); });
-      W.som.updateAnimations(1 / 30);
+      step(W, 1 / 30);
       for (let i = 0; i < spots.length; i++) roots[i].position.copy(spots[i]);
       W.scene.updateMatrixWorld();
       viewer.set(Math.sin(f * 0.01) * 3, 1.6, 8 + Math.sin(f * 0.004) * 5);
