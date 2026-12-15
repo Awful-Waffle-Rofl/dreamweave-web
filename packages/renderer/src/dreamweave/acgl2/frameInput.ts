@@ -4,6 +4,9 @@ import type { CellCamera } from '@ac/world-geom/records/cellVisibility.js';
 import type { CameraRecord } from '@ac/world-geom/records/camera.js';
 import { skyFog as sharedFog, skyLights as sharedLights, type SkyFogRecord, type SkyLightsRecord } from '@ac/world-geom/records/skyLight.js';
 
+/** The wrap period of `FrameInput.timeSec` in seconds: the core's `TEXTURE_SCROLL_PERIOD_S` (a test pins them equal; the renderer imports the core's types only). */
+export const SCROLL_CLOCK_PERIOD_S = 10000;
+
 /** What the frame input reads from the world (the sun, ambient and object ambient scale are the sky lights record's, the fog the sky fog record's). */
 export interface FrameInputSources extends Partial<OptionSources> {
   /** The world camera record (`records/camera`, written by SceneManager.publishCameraPose and applyGameFov). */
@@ -34,6 +37,11 @@ export interface FrameInputSources extends Partial<OptionSources> {
   landscapeTexScale(): number;
   /** The anisotropy three samples world textures at: `TextureSamplerPrefs.effectiveAnisotropy()`, the one rule `applyTo` also applies. */
   anisotropy(): number;
+  /**
+   * The frame clock in seconds (`FrameInput.timeSec`), wrapped at `TEXTURE_SCROLL_PERIOD_S`: what a scrolling texture (a TextureVelocity part, retail `CPhysics::UpdateTexVelocity @ 00509820`)
+   * multiplies its velocity by. Absent: the input carries none (0), and nothing scrolls.
+   */
+  timeSec?(): number;
   /** The sky clock and draw-state switches (A4.5): a reused object, read each frame acgl2 draws the sky objects. Absent: the input carries no sky. */
   sky?(): SkyFrameInput;
 }
@@ -128,6 +136,7 @@ export class FrameInputBuilder {
     this.out.detailTexturing = src.detailTexturing ? src.detailTexturing() : false;
     this.out.landscapeDetailTextures = src.landscapeDetailTextures ? src.landscapeDetailTextures() : true;
     this.out.multiPassAlpha = src.multiPassAlpha ? src.multiPassAlpha() : false;
+    if (src.timeSec) this.out.timeSec = src.timeSec();
     this.out.sky = sky && src.sky ? src.sky() : undefined;
     this.out.outputSrgb = outputSrgb;
     this.out.frameNo = ++this.frameNo;

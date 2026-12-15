@@ -652,17 +652,23 @@ export class World {
    * Add every part of an object (`rec` from ModelLib.objectFor) at `entry` (column-major world matrix). The object origin used by the
    * degrade rule is the entry matrix translation.
    */
-  addObject(slot: number, rec: ObjectRec, entry: ArrayLike<number>, flags = 0, punchOf?: (gfxId: number) => number): number {
+  addObject(slot: number, rec: ObjectRec, entry: ArrayLike<number>, flags = 0, punchOf?: (gfxId: number) => number, uvVel?: Float32Array | null): number {
     let n = 0;
     const m = this.scratchM;
     this.curObj = rec.objId | 0;
     this.curRec = rec;
     for (const p of rec.parts) {
       mul4(m, entry, p.local);
-      if (this.addPart(slot, p.chain, m, entry[12], entry[13], entry[14], flags, punchOf ? punchOf(p.gfxId) : -1) >= 0) { n++; this.store.retainObject?.(rec); }
+      const i = this.addPart(slot, p.chain, m, entry[12], entry[13], entry[14], flags, punchOf ? punchOf(p.gfxId) : -1);
+      if (i >= 0) { n++; this.store.retainObject?.(rec); if (uvVel) this.scrollPart(i, uvVel, p.index); }
     }
     this.curRec = null;
     return n;
+  }
+  /** A static part's texture scroll: the Setup's DefaultScript velocity of its Setup part `index` (`ModelLib.uvVelocityOf`), written to the part's row (`PartMatrices.setUvVelocityFast`). */
+  private scrollPart(i: number, uvVel: Float32Array, index: number): void {
+    const k = index * 2;
+    if (k + 1 < uvVel.length && (uvVel[k] !== 0 || uvVel[k + 1] !== 0)) this.parts.setUvVelocityFast(i, uvVel[k], uvVel[k + 1]);
   }
   private readonly scratchM = new Float64Array(16);
   private curObj = 0;
@@ -855,14 +861,15 @@ export class World {
   }
 
   /** Add every part of an object (`rec` from ModelLib.objectFor) as stab parts of open cell `cellId`; the parts are retained like `addObject`'s. Returns how many were added. */
-  addCellObject(cellId: number, rec: ObjectRec, entry: ArrayLike<number>, flags = PART_CELL, extra: ArrayLike<number> | null = null): number {
+  addCellObject(cellId: number, rec: ObjectRec, entry: ArrayLike<number>, flags = PART_CELL, extra: ArrayLike<number> | null = null, uvVel: Float32Array | null = null): number {
     let n = 0;
     const m = this.scratchM;
     this.curObj = rec.objId | 0;
     this.curRec = rec;
     for (const p of rec.parts) {
       mul4(m, entry, p.local);
-      if (this.addCellPart(cellId, p.chain, m, entry[12], entry[13], entry[14], flags, -1, extra) >= 0) { n++; this.store.retainObject?.(rec); }
+      const i = this.addCellPart(cellId, p.chain, m, entry[12], entry[13], entry[14], flags, -1, extra);
+      if (i >= 0) { n++; this.store.retainObject?.(rec); if (uvVel) this.scrollPart(i, uvVel, p.index); }
     }
     this.curRec = null;
     return n;

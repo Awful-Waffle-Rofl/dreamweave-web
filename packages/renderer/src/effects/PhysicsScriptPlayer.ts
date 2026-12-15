@@ -8,7 +8,7 @@ import {
   type EtherealHookData, type CallPESHookData, type SetOmegaHookData,
   type ReplaceObjectHookData, type SoundTweakedHookData,
   type DestroyParticleHookData, type StopParticleHookData,
-  type LuminousPartHookData, type DiffusePartHookData, type TransparentPartHookData,
+  type LuminousPartHookData, type DiffusePartHookData, type TransparentPartHookData, type TextureVelocityHookData, type TextureVelocityPartHookData,
   type SoundTableHookData,
   type DefaultScriptPartHookData,
 } from '@ac/dat-parser/file-types/AnimationHook.js';
@@ -1340,13 +1340,17 @@ export class PhysicsScriptPlayer {
         break;
       }
       case AnimationHookType.TextureVelocity: {
-        // TextureVelocityHook::Execute @ 00526fb0 -> SetTextureVelocity -> CPartArray::SetTextureVelocityInternal @ 00518cb0 (AddGfxVelocity, advanced by
-        // UpdateTexVelocity @ 00509820). A UV scroll is a texture-matrix write the node path made with a cloned map's offset; acgl2 draws no three material,
-        // so the hook is parsed and dropped until the scroll gets its own unit on the acgl2 path (the TextureVelocity data stays on the hook).
+        // TextureVelocityHook::Execute @ 00526fb0 -> SetTextureVelocity -> CPartArray::SetTextureVelocityInternal @ 00518cb0: AddGfxVelocity SETS the velocity on every part
+        // (never adds; (0, 0) removes it). acgl2 holds the VELOCITY and scrolls in the shader (velocity x the frame clock), so the hook writes it to the record and the object
+        // feed hands it to the draw side. A held copy's record is its own (the same write).
+        const data = hook as TextureVelocityHookData;
+        anchor.setUvVelocityAll(data.uSpeed, data.vSpeed);
         break;
       }
       case AnimationHookType.TextureVelocityPart: {
         // TextureVelocityPartHook::Execute @ 00526f50 -> SetPartTextureVelocity: the same, for one part (see TextureVelocity above).
+        const data = hook as TextureVelocityPartHookData;
+        anchor.setPartUvVelocity(data.partIndex, data.uSpeed, data.vSpeed);
         break;
       }
       // AttackHook::Execute @ 00526b70 (CPhysicsObj::attack — the attack

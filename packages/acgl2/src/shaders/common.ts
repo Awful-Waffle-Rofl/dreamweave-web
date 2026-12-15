@@ -147,10 +147,12 @@ ${p.multiDraw ? `uniform int u_multiPart[${MULTIDRAW_MAX_RUN}];\n` : ''}const in
 // Part texels: row0 (m00 m01 m02 tx), row1, row2, meta = (blockIndex, lightSet, translucency, luminosity); see gl/DataTextures.ts.
 // Translation is relative to the part's block origin. The meta texel of the part last fetched is left in g_partMeta.
 vec4 g_partMeta;
-// A4.7: texel 3 x = blockIndex + 4096 * dq; the part diffuse is 1 - dq / 255 (dq 0 = the material's own diffuse), which multiplies the part's vertex light.
-float partDiffuse() { return 1.0 - float(int(g_partMeta.x + 0.5) >> 12) / 255.0; }
+// A4.7: texel 3 x = blockIndex + 4096 * (dq + 256 * uvFlag); the part diffuse is 1 - dq / 255 (dq 0 = the material's own diffuse), which multiplies the part's vertex light.
+float partDiffuse() { return 1.0 - float((int(g_partMeta.x + 0.5) >> 12) & 255) / 255.0; }
+int g_part;
 vec3 partToCameraRel(vec3 pos, vec3 nrm, out vec3 nrmWorld) {
   int part = ${partExpr};
+  g_part = part;
   ivec2 t = ivec2((part % PARTS_PER_ROW) * 4, part / PARTS_PER_ROW);
   vec4 r0 = texelFetch(u_parts, t, 0);
   vec4 r1 = texelFetch(u_parts, t + ivec2(1, 0), 0);
@@ -166,6 +168,21 @@ vec3 partToCameraRel(vec3 pos, vec3 nrm, out vec3 nrmWorld) {
   vec3 ns = nrm / max(sc2, vec3(1e-12));
   nrmWorld = normalize(vec3(dot(r0.xyz, ns), dot(r1.xyz, ns), dot(r2.xyz, ns)));
   return w + blockOffset(int(meta.x + 0.5) & 4095).xyz;
+}
+`;
+}
+
+/**
+ * Part texture scroll (retail CPhysics::UpdateTexVelocity @ 00509820 advances an offset by velocity * dt and CGfxObj::TexVelocity @ 005341d0 adds it to the part's UVs): `partUvScroll()` is
+ * the part's UV velocity (uv units per second), (0, 0) for a part whose texel-3 x flag (bit 20: x = blockIndex + 4096 * (dq + 256 * uvFlag)) is clear, which never touches the texture.
+ * The program adds `partUvScroll() * u_fogParams.w` (the frame time; the host wraps it at a period every shipped velocity divides, so the sum stays seamless). Needs partFetch's
+ * `g_part` / `g_partMeta` (read after partToCameraRel). Included by the programs that draw surfaces (`mesh`, `cell`); the texture has one texel per part index, partsPerRow * 4 per row.
+ */
+export function partUvFetch(p: ShaderParams): string {
+  return `uniform sampler2D u_partUv;
+vec2 partUvScroll() {
+  if ((int(g_partMeta.x + 0.5) >> 20) == 0) return vec2(0.0);
+  return texelFetch(u_partUv, ivec2(g_part % ${p.partsPerRow * 4}, g_part / ${p.partsPerRow * 4}), 0).xy;
 }
 `;
 }
