@@ -131,7 +131,7 @@ describe('GfxWorldEnv sky members', () => {
     const group = new THREE.Group();
     const skybox = { lights: null, isSealedInterior: false, skyObjectsGroup: group as THREE.Object3D | null, currentTimeOfDay: 0.25 };
     const env = createGfxWorldEnv({
-      skybox, setupModels: { loadSetupModel: () => null }, serverObjects: () => null, playerRoot: () => null, equipment: () => null,
+      skybox, setupModels: { loadSetupModel: () => null }, serverObjects: () => null, equipment: () => null,
     });
     expect(env.skyObjects()).toBe(group);
     expect(env.timeOfDay()).toBe(0.25);
