@@ -75,6 +75,8 @@ export interface PostChainInfo {
   stages: string[];
   /** Whether the scene depth is resolved into a texture. */
   depthTexture: boolean;
+  /** A third colour target is held so a stage can read the scene after another stage ran (a bloom before the grade). */
+  sceneKept: boolean;
   /** Frames drawn through the chain, and fullscreen passes run in the last of them (stages + composite). */
   frames: number;
   lastPasses: number;
@@ -95,6 +97,9 @@ interface Gpu {
   fbA: WebGLFramebuffer; fbB: WebGLFramebuffer;
 }
 
+/** The third colour target (see `wantScene`). */
+interface Extra { tex: WebGLTexture; fb: WebGLFramebuffer; width: number; height: number; format: Format }
+
 const FRAMEBUFFER_COMPLETE = 0x8cd5;
 
 export class PostChain implements PostFrameApi {
@@ -105,6 +110,11 @@ export class PostChain implements PostFrameApi {
    * grade stage (GradeStage.ts) with `enabled: () => post.grade`; a bare `PostChain` has no such stage and ignores the flag.
    */
   grade = false;
+  /**
+   * The bloom (E1) is on this frame: the host copies the `bloom` effect (off in a sealed interior) into it every frame, before `active()`. The `Acgl2` instance registers the built-in
+   * bloom stage (BloomStage.ts) with `enabled: () => post.bloom`; a bare `PostChain` has no such stage and ignores the flag.
+   */
+  bloom = false;
   private readonly stages: PostStage[] = [];
   private readonly seq = new Map<PostStage, number>();
   private nextSeq = 0;
@@ -113,6 +123,11 @@ export class PostChain implements PostFrameApi {
   private enabledN = 0;
   private wantHdr = false;
   private wantDepth = false;
+  /** An enabled stage after the first reads the scene (`needsScene`): the resolved world is kept out of the ping-pong pair, in `extra`. */
+  private wantScene = false;
+  /** The third colour target, made while `wantScene` and freed after `idleFrames` frames without it. */
+  private extra: Extra | null = null;
+  private extraIdle = 0;
   private keepDepth = false;
   private gpu: Gpu | null = null;
   private vao: WebGLVertexArrayObject | null = null;
@@ -135,7 +150,7 @@ export class PostChain implements PostFrameApi {
   constructor(private readonly gl: WebGL2RenderingContext, opts: PostChainOptions = {}) {
     this.log = opts.log ?? ((m) => console.warn(m));
     this.idleFrames = opts.idleFrames ?? POST_IDLE_FRAMES;
-    this.ctx = { gl, width: 0, height: 0, color: null as unknown as WebGLTexture, depth: null, hdr: false, drawFullscreen: () => { gl.drawArrays(gl.TRIANGLES, 0, 3); } };
+    this.ctx = { gl, width: 0, height: 0, color: null as unknown as WebGLTexture, scene: null as unknown as WebGLTexture, output: null, depth: null, hdr: false, drawFullscreen: () => { gl.drawArrays(gl.TRIANGLES, 0, 3); } };
     // The built-in identity stage: on only under the `identity` debug mode (tests, the smoke, the cost measurement).
     this.register(createIdentityStage(() => this.debug === 'identity'));
   }
@@ -167,10 +182,11 @@ export class PostChain implements PostFrameApi {
     let n = 0;
     const prevN = this.enabledN;
     if (this.broken) { for (let i = 0; i < prevN; i++) en[i] = null as unknown as PostStage; this.enabledN = 0; return false; }
-    let hdr = false, depth = false;
+    let hdr = false, depth = false, scene = false;
     for (let i = 0; i < this.stages.length; i++) {
       const s = this.stages[i];
       if (!s.enabled()) continue;
+      if (s.needsScene === true && n > 0) scene = true; // a first stage's input IS the scene
       if (n < en.length) en[n] = s; else en.push(s);
       n++;
       if (s.hdr === true) hdr = true;
@@ -181,6 +197,9 @@ export class PostChain implements PostFrameApi {
     const on = n > 0 || this.debug === 'target' || this.debug === 'identity';
     this.wantHdr = on && hdr;
     this.wantDepth = on && depth;
+    this.wantScene = on && scene;
+    if (this.wantScene) this.extraIdle = 0;
+    else if (this.extra !== null && ++this.extraIdle >= this.idleFrames) this.freeExtra(); // a bloom that flips off at a doorway keeps its third target for the grace
     if (on) { this.idle = 0; return true; }
     if (this.gpu !== null && ++this.idle >= this.idleFrames) this.release();
     return false;
@@ -199,6 +218,7 @@ export class PostChain implements PostFrameApi {
       if (g !== null) this.freeTargets();
       g = this.buildWithFallback(width, height, format, depthTexture);
     }
+    if (this.wantScene) this.ensureExtra(g);
     return g.sceneFb;
   }
 
@@ -222,19 +242,25 @@ export class PostChain implements PostFrameApi {
     const c = this.ctx;
     c.width = w; c.height = h; c.hdr = g.format === 'rgba16f';
     c.depth = this.wantDepth ? g.depthTex : null;
-    let cur = g.texA, curIsA = true, passes = 0;
+    let cur = g.texA, nextIsB = true, passes = 0;
     const en = this.enabledStages, nEn = this.enabledN;
+    // The ping-pong pair is B then A, or B then the extra target while a stage reads the scene (texA, which holds it, is then never written after the resolve).
+    const keep = this.wantScene && this.extra !== null;
+    const ex = this.extra;
+    c.scene = g.texA;
     // A final stage that declared `direct` writes onto the default framebuffer itself and the composite copy is skipped, unless the markers need the scene depth carried onto the canvas.
     const withDepth = this.keepDepth && g.depthTex !== null;
     const direct = nEn > 0 && en[nEn - 1].direct === true && !withDepth;
     for (let i = 0; i < nEn; i++) {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, direct && i === nEn - 1 ? null : curIsA ? g.fbB : g.fbA);
+      const out = direct && i === nEn - 1 ? null : nextIsB ? g.fbB : keep ? ex!.fb : g.fbA;
+      c.output = out;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, out);
       gl.viewport(0, 0, w, h);
       gl.disable(gl.SCISSOR_TEST); gl.disable(gl.BLEND); gl.disable(gl.DEPTH_TEST); gl.colorMask(true, true, true, true); // a stage may leave its own state behind
       c.color = cur;
       en[i].render(c);
-      cur = curIsA ? g.texB : g.texA;
-      curIsA = !curIsA;
+      cur = nextIsB ? g.texB : keep ? ex!.tex : g.texA;
+      nextIsB = !nextIsB;
       passes++;
     }
     // The final composite onto the default framebuffer: an exact copy (texelFetch), with the scene depth written for the markers when asked. Skipped when a direct stage already drew there.
@@ -259,14 +285,14 @@ export class PostChain implements PostFrameApi {
     if (withDepth) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, null); gl.depthFunc(gl.LESS); }
     gl.bindVertexArray(null);
     gl.depthMask(true);
-    c.color = null as unknown as WebGLTexture; c.depth = null;
+    c.color = null as unknown as WebGLTexture; c.scene = null as unknown as WebGLTexture; c.output = null; c.depth = null;
     this.frames++;
     this.lastPasses = passes;
   }
 
   /** The context was lost: every GL object is gone. Forget them (no delete); the next `begin` builds new ones. Stages forget theirs. */
   contextLost(): void {
-    this.gpu = null; this.vao = null; this.copyProgram = null; this.copyDepthProgram = null; this.idle = 0;
+    this.gpu = null; this.extra = null; this.extraIdle = 0; this.vao = null; this.copyProgram = null; this.copyDepthProgram = null; this.idle = 0;
     // A new context may do what the old one refused (a float target, the multisampled set): both verdicts are forgotten with it.
     this.broken = false; this.hdrBroken = false; this.floatOk = null;
     for (const s of this.stages) s.contextLost?.();
@@ -297,7 +323,7 @@ export class PostChain implements PostFrameApi {
     const g = this.gpu;
     return {
       active: this.enabledN > 0 || this.debug !== 'none', format: g ? g.format : null, samples: g ? g.samples : null, width: g ? g.width : 0, height: g ? g.height : 0,
-      stages: this.enabledStages.slice(0, this.enabledN).map((s) => s.id), depthTexture: g ? g.depthTexture : false, frames: this.frames, lastPasses: this.lastPasses,
+      stages: this.enabledStages.slice(0, this.enabledN).map((s) => s.id), depthTexture: g ? g.depthTexture : false, sceneKept: this.extra !== null, frames: this.frames, lastPasses: this.lastPasses,
     };
   }
 
@@ -438,6 +464,40 @@ export class PostChain implements PostFrameApi {
 
   private freeTargets(): void {
     if (this.gpu !== null) { this.free(this.gpu); this.gpu = null; }
+    this.freeExtra();
+  }
+
+  private freeExtra(): void {
+    const x = this.extra;
+    if (x === null) return;
+    this.gl.deleteFramebuffer(x.fb); this.gl.deleteTexture(x.tex);
+    this.extra = null; this.extraIdle = 0;
+  }
+
+  /** Make (or remake after a resize or a format change) the third colour target a scene-reading stage needs. Throws on an incomplete framebuffer, like `build`. */
+  private ensureExtra(g: Gpu): void {
+    const x = this.extra;
+    if (x !== null && x.width === g.width && x.height === g.height && x.format === g.format) return;
+    this.freeExtra();
+    const gl = this.gl;
+    const tex = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, g.format === 'rgba16f' ? gl.RGBA16F : gl.RGBA8, g.width, g.height);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    const fb = gl.createFramebuffer()!;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    if (status !== FRAMEBUFFER_COMPLETE) {
+      gl.deleteFramebuffer(fb); gl.deleteTexture(tex);
+      throw new Error(`acgl2 post: the scene-keeping framebuffer is incomplete (0x${status.toString(16)}, ${g.format}, ${g.width} x ${g.height})`);
+    }
+    this.extra = { tex, fb, width: g.width, height: g.height, format: g.format };
   }
 }
 

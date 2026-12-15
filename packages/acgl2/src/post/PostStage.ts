@@ -15,6 +15,13 @@ export interface PostStageContext {
   readonly height: number;
   /** The picture so far: the resolved world for the first stage, the previous stage's output after it. Sample it with `texelFetch` or a clamped, NEAREST / LINEAR sampler (it is NEAREST). */
   readonly color: WebGLTexture;
+  /**
+   * The resolved world BEFORE any stage ran (the same texture as `color` for the first stage). It is only guaranteed intact for a stage that declares `needsScene`: the chain then
+   * keeps it out of its ping-pong pair for the frame. The grade reads it for its light-source restore (a flame core shows the scene's clipped colour, not the bloomed one).
+   */
+  readonly scene: WebGLTexture;
+  /** The framebuffer this stage writes: one of the chain's own targets, or null (the default framebuffer) for a `direct` last stage. A stage that binds its own targets rebinds this before its last pass. */
+  readonly output: WebGLFramebuffer | null;
   /** The resolved scene depth (DEPTH24_STENCIL8, NEAREST, sampled as `sampler2D` it reads depth in .r), or null unless an enabled stage declared `needsDepth`. */
   readonly depth: WebGLTexture | null;
   /** True when the colour textures are RGBA16F (an enabled stage declared `hdr` and the context can render to float), false for RGBA8. */
@@ -41,6 +48,11 @@ export interface PostStage {
   readonly direct?: boolean;
   /** The stage reads `ctx.depth`: the chain resolves the scene depth into a texture while it is enabled. */
   readonly needsDepth?: boolean;
+  /**
+   * The stage reads `ctx.scene` while another enabled stage runs before it. The chain then keeps the resolved world intact for the frame, in a third texture it allocates while this is
+   * so and frees after `idleFrames` frames without it (the two-texture ping-pong would overwrite the scene on the second stage). Ignored for a stage that runs first: its input IS the scene.
+   */
+  readonly needsScene?: boolean;
   /** Whether the stage runs this frame. Read once per frame, before the world is drawn; keep it allocation-free. */
   enabled(): boolean;
   /** Draw the stage: read `ctx.color`, write the bound framebuffer. */

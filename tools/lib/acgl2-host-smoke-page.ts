@@ -14,7 +14,7 @@
  * (C13b: three drew the plain frames these once compared against, and the render-target scenario, so both are gone with three's draw path.)
  */
 import { WorldCanvas } from '../../packages/renderer/src/scene/WorldCanvas.js';
-import { Acgl2, PostChain, compilePostProgram, createGradeStage, type PostStage } from '../../packages/acgl2/src/index.js';
+import { Acgl2, PostChain, compilePostProgram, createBloomStage, createGradeStage, type PostStage } from '../../packages/acgl2/src/index.js';
 import { drawAcgl2Frame, type Acgl2FrameApi } from '../../packages/renderer/src/dreamweave/acgl2/frame.js';
 import { FrameInputBuilder } from '../../packages/renderer/src/dreamweave/acgl2/frameInput.js';
 import { createSkyLightsRecord, setSunDir, skyFog } from '../../packages/world-geom/src/records/skyLight.js';
@@ -182,7 +182,7 @@ try {
     };
     const quad = (x0: number, y0: number, x1: number, y1: number): number[] => [x0, y0, x1, y0, x0, y1, x0, y1, x1, y0, x1, y1];
     let markersOn = true;
-    let patches: Array<{ x0: number; y0: number; x1: number; y1: number; rgb: number[] }> | null = null;
+    let patches: Array<{ x0: number; y0: number; x1: number; y1: number; rgb: number[]; noDepth?: boolean }> | null = null;
     // the stand-in world: opaque = a red lower-left triangle at depth 0.5 (window); the markers = blue behind it (0.7) on the right half, green in front of it (0.3) along the top
     const drawMarks = (t: { framebuffer: WebGLFramebuffer | null }): void => {
       shape(t.framebuffer, quad(0, -1, 1, 1), 0.4, BLUE, true, false);
@@ -193,7 +193,7 @@ try {
       beginFrame: () => {},
       invalidateGlState: () => {},
       drawOpaque: (t) => {
-        if (patches) for (const p of patches) shape(t.framebuffer, quad(p.x0, p.y0, p.x1, p.y1), 0, p.rgb.map((v) => v * 255) as Rgb, true, true); // E3: flat patches at float values (a float scene target keeps them above 1)
+        if (patches) for (const p of patches) shape(t.framebuffer, quad(p.x0, p.y0, p.x1, p.y1), 0, p.rgb.map((v) => v * 255) as Rgb, true, p.noDepth !== true); // E3: flat patches at float values (a float scene target keeps them above 1)
         else shape(t.framebuffer, [-1, -1, 1, -1, -1, 1], 0, RED, true, true);
         dirty(g2);
       },
@@ -363,6 +363,97 @@ try {
         const ov = readAa();
         results.push(chk('the overlay drawn after the composite is untouched by the grade (a white corner stays 255)', ov, [['the overlay corner (white)', 60, 60, [255, 255, 255]]]));
         patches = null; removeGrade(); markersOn = true;
+      }
+
+      // 7. E1, the bloom stage on a real driver. The reference is a CPU transcription of the OLD three.js pass (UnrealBloomPass.js and LuminosityHighPassShader.js, three 0.186.1, with the
+      //    sky mask and the luminance cap of bloom.ts at 95ea11c5), written here from the source text, not from the new shader: half-resolution high pass, three's merged-bilinear gaussian
+      //    per level (sigma = kernel / 3), 3 * strength * sum(weight * level) added to the picture. A hot patch (luma above the 2.1 sky ceiling) over the 0.75 clear, a patch exactly at the
+      //    sky ceiling's reach that does NOT write depth (sky: must not bloom), and the same patch with depth (an object: must).
+      {
+        const bloom = createBloomStage(() => true);
+        const removeBloom = chain.register(bloom);
+        const L = (v: number[]): number => v[0] * 0.2126 + v[1] * 0.7152 + v[2] * 0.0722;
+        const px = (n: number): number => Math.round((n + 1) * PW / 2);
+        type Patch = { x0: number; y0: number; x1: number; y1: number; rgb: number[]; noDepth?: boolean };
+        const reference = (ps: Patch[]): Float64Array => {
+          // the scene: the 0.75 clear at depth 1, each patch over its pixels (depth 0.5 when it writes depth, else the clear's 1)
+          const img = new Float64Array(PW * PW * 3).fill(0.75), dep = new Float64Array(PW * PW).fill(1);
+          for (const p of ps) for (let y = px(p.y0); y < px(p.y1); y++) for (let x = px(p.x0); x < px(p.x1); x++) { for (let c = 0; c < 3; c++) img[(y * PW + x) * 3 + c] = p.rgb[c]; if (p.noDepth !== true) dep[y * PW + x] = 0.5; }
+          const samp = (src: Float64Array, w: number, h: number, u: number, v: number, c: number): number => {
+            const fx = u * w - 0.5, fy = v * h - 0.5, x0 = Math.floor(fx), y0 = Math.floor(fy), tx = fx - x0, ty = fy - y0;
+            const at = (x: number, y: number): number => src[(Math.min(h - 1, Math.max(0, y)) * w + Math.min(w - 1, Math.max(0, x))) * 3 + c];
+            return (at(x0, y0) * (1 - tx) + at(x0 + 1, y0) * tx) * (1 - ty) + (at(x0, y0 + 1) * (1 - tx) + at(x0 + 1, y0 + 1) * tx) * ty;
+          };
+          const sm = (e0: number, e1: number, x: number): number => { const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
+          // 1. high pass at half resolution (three: bilinear read at the half-res pixel centre = the 2x2 average; mask, cap, then smoothstep(0.92, 0.93, luminance))
+          const hw = PW / 2;
+          const bright = new Float64Array(hw * hw * 3);
+          for (let y = 0; y < hw; y++) for (let x = 0; x < hw; x++) {
+            const t = [0, 1, 2].map((c) => (img[((2 * y) * PW + 2 * x) * 3 + c] + img[((2 * y) * PW + 2 * x + 1) * 3 + c] + img[((2 * y + 1) * PW + 2 * x) * 3 + c] + img[((2 * y + 1) * PW + 2 * x + 1) * 3 + c]) / 4);
+            const d = dep[(2 * y + 1) * PW + 2 * x + 1];
+            const t2 = (!(L(t) > 2.1) && d >= 1) ? [0, 0, 0] : t;
+            const k = Math.min(1, 1.3 / Math.max(L(t2), 0.0001));
+            const t3 = t2.map((v) => v * k);
+            const a = sm(0.92, 0.93, L(t3));
+            for (let c = 0; c < 3; c++) bright[(y * hw + x) * 3 + c] = t3[c] * a;
+          }
+          // 2. three's separable blur per level: kernel sizes 6, 10, 14; taps merged pairwise into bilinear fetches
+          const levels: Array<{ w: number; v: Float64Array }> = [];
+          let src = bright, sw = hw, lw = hw;
+          for (const kernel of [6, 10, 14]) {
+            const sigma = kernel / 3, coef: number[] = [];
+            for (let i = 0; i < kernel; i++) coef.push(0.39894 * Math.exp(-0.5 * i * i / (sigma * sigma)) / sigma);
+            const offs: number[] = [], wts: number[] = [];
+            for (let i = 1; i < kernel; i += 2) { const wa = coef[i], wb = i + 1 < kernel ? coef[i + 1] : 0; offs.push((i * wa + (i + 1) * wb) / (wa + wb)); wts.push(wa + wb); }
+            const pass = (input: Float64Array, iw: number, dx: number, dy: number): Float64Array => {
+              const out = new Float64Array(lw * lw * 3);
+              for (let y = 0; y < lw; y++) for (let x = 0; x < lw; x++) for (let c = 0; c < 3; c++) {
+                const u = (x + 0.5) / lw, v = (y + 0.5) / lw;
+                let sum = samp(input, iw, iw, u, v, c) * coef[0];
+                for (let i = 0; i < offs.length; i++) { const o = offs[i] / lw; sum += (samp(input, iw, iw, u + dx * o, v + dy * o, c) + samp(input, iw, iw, u - dx * o, v - dy * o, c)) * wts[i]; }
+                out[(y * lw + x) * 3 + c] = sum;
+              }
+              return out;
+            };
+            const hz = pass(src, sw, 1, 0), vt = pass(hz, lw, 0, 1);
+            levels.push({ w: lw, v: vt });
+            src = vt; sw = lw; lw = Math.round(lw / 2);
+          }
+          // 3. the composite: scene + 3 * strength * sum(weight * level), levels upsampled bilinearly
+          const wgt = [0.76, 0.68, 0.6];
+          const out = new Float64Array(PW * PW * 3);
+          for (let y = 0; y < PW; y++) for (let x = 0; x < PW; x++) for (let c = 0; c < 3; c++) {
+            let b = 0;
+            for (let i = 0; i < 3; i++) b += wgt[i] * samp(levels[i].v, levels[i].w, levels[i].w, (x + 0.5) / PW, (y + 0.5) / PW, c);
+            out[(y * PW + x) * 3 + c] = img[(y * PW + x) * 3 + c] + 3 * 0.22 * b;
+          }
+          return out;
+        };
+        const refAt = (r: Float64Array, x: number, y: number): Rgb => [0, 1, 2].map((c) => Math.round(Math.min(1, Math.max(0, r[(y * PW + x) * 3 + c])) * 255)) as Rgb;
+        const flame: Patch = { x0: -0.25, y0: -0.25, x1: 0.0, y1: 0.0, rgb: [4.0, 3.0, 2.0] }; // pixels 24..31 x 24..31, luma 3.14: above the sky ceiling, so it is no sky even at depth 1
+        const probes: Array<[string, number, number]> = [['inside the flame', 28, 28], ['1 px outside', 23, 28], ['4 px outside', 20, 28], ['10 px outside', 14, 28], ['diagonal 10 px', 18, 18], ['the far corner', 60, 60]];
+        const run = (ps: Patch[], what: string, extra: Array<[string, number, number]> = []): { got: Uint8Array; ref: Float64Array; layout: Array<[string, number, number, Rgb]> } => {
+          patches = ps.map((p) => ({ ...p })); markersOn = false;
+          frameAa(); const got = readAa(); e2(`${what} frame`);
+          const ref = reference(ps);
+          return { got, ref, layout: [...probes, ...extra].map(([n, x, y]) => [n, x, y, refAt(ref, x, y)] as [string, number, number, Rgb]) };
+        };
+        const a = run([flame], 'bloom');
+        results.push(chk('the bloom stage matches the old UnrealBloomPass on a real driver: a hot patch (4, 3, 2) over the 0.75 clear (CPU reference from three 0.186.1)', a.got, a.layout));
+        const plain = refAt(new Float64Array(PW * PW * 3).fill(0.75), 0, 0);
+        const halo = pxAa(a.got, 20, 28).slice(0, 3);
+        results.push({ name: 'control: the halo 4 px from the flame is brighter than the plain clear (a stage that did nothing would pass the flame-core probe alone)', ok: halo[0] > plain[0] + 8, samples: [], note: `halo ${halo} vs clear ${plain}` });
+        results.push({ name: 'the bloom asked for an RGBA16F target on a context with EXT_color_buffer_float, and made one mip set (bright + 3 x 2 levels)', ok: (hasFloat ? chain.info().format === 'rgba16f' : chain.info().format === 'rgba8') && bloom.info().textures === 7, samples: [], note: JSON.stringify(bloom.info()) });
+        // the sky mask: the same patch at luma 1.5 (under the 2.1 ceiling) with no depth write is sky and feeds nothing, with depth it is an object and blooms
+        const sky: Patch = { x0: -0.25, y0: -0.25, x1: 0.0, y1: 0.0, rgb: [1.5, 1.5, 1.5], noDepth: true };
+        const skyRun = run([sky], 'bloom sky');
+        results.push(chk('sky mask: a luma 1.5 patch at the cleared depth feeds the halo nothing (the picture is the plain scene plus the patch)', skyRun.got, skyRun.layout));
+        const obj = run([{ ...sky, noDepth: false }], 'bloom object');
+        results.push(chk('control: the same patch WITH depth is an object and blooms (CPU reference)', obj.got, obj.layout));
+        const skyHalo = pxAa(skyRun.got, 20, 28)[0], objHalo = pxAa(obj.got, 20, 28)[0];
+        results.push({ name: 'control: the sky patch and the object patch differ at the halo probe by more than the tolerance (the mask is what keeps the sky dark)', ok: objHalo - skyHalo > 8, samples: [], note: `sky ${skyHalo}, object ${objHalo}` });
+        patches = null; removeBloom(); markersOn = true;
+        bloom.release?.();
       }
       // 5. back to nothing enabled: the frame is the canvas frame again, byte for byte
       frameAa(); const again = readAa();

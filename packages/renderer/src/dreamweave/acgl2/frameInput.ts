@@ -6,6 +6,7 @@ import { farShadingRecord as sharedFarShading, type FarShadingRecord } from '@ac
 import { glowRecord as sharedGlow, type GlowRecord } from '@ac/world-geom/records/glow.js';
 import { hemiRecord as sharedHemi, type HemiRecord } from '@ac/world-geom/records/hemi.js';
 import { gradeRecord as sharedGrade, type GradeRecord } from '@ac/world-geom/records/grade.js';
+import type { BloomRecord } from '@ac/world-geom/records/bloom.js';
 import { skyFog as sharedFog, skyLights as sharedLights, type SkyFogRecord, type SkyLightsRecord } from '@ac/world-geom/records/skyLight.js';
 
 /** The wrap period of `FrameInput.timeSec` in seconds: the core's `TEXTURE_SCROLL_PERIOD_S` (a test pins them equal; the renderer imports the core's types only). */
@@ -27,6 +28,8 @@ export interface FrameInputSources extends Partial<OptionSources> {
   hemi?: HemiRecord;
   /** The grade record (`records/grade`): the HDR light ceiling this frame (gradeHost.ts writes it). Absent: the shared one. */
   grade?: GradeRecord;
+  /** The bloom record (`records/bloom`): whether the bloom stage is on this frame (bloomHost.ts writes it). Read by `install.ts` (onto `PostChain.bloom`), not by this builder. Absent: the shared one. */
+  bloom?: BloomRecord;
   /** The degrade controller's degMul in [-1, 1] (0 when there is none). */
   degMul(): number;
   /** Render::object_distance_2dsq as the degrade controller holds it (A5.4; `FrameInput.objectDistance2dSq`). Absent: acgl2 derives it from `degMul`. */

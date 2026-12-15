@@ -35,6 +35,7 @@ import { HorizonRing } from './world/HorizonRing.js';
 import { MarkerPass } from './world/Markers.js';
 import { PostChain } from './post/PostChain.js';
 import { createGradeStage } from './post/GradeStage.js';
+import { createBloomStage } from './post/BloomStage.js';
 import { SkyPass, type SkyFrameInput } from './sky/SkyPass.js';
 import { SkyGradient } from './sky/SkyGradient.js';
 import { SkyProbe, type SkyProbeOptions } from './sky/SkyProbe.js';
@@ -56,6 +57,8 @@ export * from './post/PostStage.js';
 export * from './post/PostChain.js';
 export * from './post/IdentityStage.js';
 export * from './post/GradeStage.js';
+export * from './post/BloomStage.js';
+export { BLOOM_HIGH_FRAGMENT, BLOOM_INPUT_CAP, BLOOM_KERNEL_SIZES, BLOOM_LEVEL_WEIGHTS, BLOOM_RADIUS, BLOOM_SKY_CEILING, BLOOM_STRENGTH, BLOOM_THRESHOLD, bloomBlurFragment, bloomBlurKernel, bloomCompositeFragment, bloomCompositeWeight, bloomLevelCount } from './shaders/bloom.js';
 export { GRADE_EXPOSURE, GRADE_FRAGMENT, GRADE_SATURATION, GRADE_SOURCE_RAMP, HDR_LIGHT_CEILING } from './shaders/grade.js';
 export { compilePostProgram, POST_VERTEX, POST_COPY_FRAGMENT, POST_COPY_DEPTH_FRAGMENT } from './post/shaders.js';
 export * from './gl/Capabilities.js';
@@ -459,6 +462,7 @@ export class Acgl2 {
     const gl = init.gl;
     this.gl = gl;
     this.post = new PostChain(gl);
+    this.post.register(createBloomStage(() => this.post.bloom)); // E1: the built-in bloom, on while the host's `post.bloom` switch is (outdoors, `bloom` effect)
     this.post.register(createGradeStage(() => this.post.grade)); // E3: the built-in colour grade, on while the host's `post.grade` switch is
     this.caps = readCapabilities(gl);
     this.cache = new GlStateCache(gl);

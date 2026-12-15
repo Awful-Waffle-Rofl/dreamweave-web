@@ -58,3 +58,20 @@ void main() {
   o_color = vec4( c, clamp( s.a, 0.0, 1.0 ) );
 }
 `;
+
+/**
+ * The grade for a frame where another stage (the bloom, E1) ran before it. The light-source restore must see the WORLD, not the bloomed picture: the old composite fetched `tScene`
+ * (the scene target before any pass, `GfxPipeline.ts:156`, `SCENE_FETCH`) for `s0` while the stages worked on `tColor` (the last pass's output), so a flame core shows the scene's
+ * clipped colour and only the halo around it is new. Same body as GRADE_FRAGMENT with `s0` read from `u_scene` (unit 1) and the graded colour `c` from `u_color`.
+ */
+export const GRADE_SCENE_FRAGMENT = (() => {
+  const swap = (src: string, from: string, to: string): string => {
+    if (src.split(from).length !== 2) throw new Error(`acgl2 grade: the scene variant expects "${from}" exactly once`);
+    return src.replace(from, () => to);
+  };
+  let v = GRADE_FRAGMENT;
+  v = swap(v, 'uniform sampler2D u_color;', 'uniform sampler2D u_color;\nuniform sampler2D u_scene; // the resolved world before any stage (unit 1)');
+  v = swap(v, 'vec3 s0 = s.rgb;', 'vec3 s0 = texelFetch( u_scene, ivec2( gl_FragCoord.xy ), 0 ).rgb;');
+  v = swap(v, 'vec3 c = s0;', 'vec3 c = s.rgb;');
+  return v;
+})();
