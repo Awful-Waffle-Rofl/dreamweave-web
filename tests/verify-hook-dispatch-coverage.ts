@@ -16,6 +16,7 @@
  */
 import { TestGeometry, TestMaterial, TestNode, TestTexture } from './_harness/testNode.js';
 import { recAnchor } from './_harness/objectRecordFixture.ts';
+import { linkedRoot } from '../packages/renderer/src/models/PartRecordLink.js';
 import { describe, it, expect, vi } from 'vitest';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { AnimationHookType } from '@ac/dat-parser';
@@ -147,6 +148,20 @@ describe('DECOMP.anim-hooks-filtered — executeHook runs every hook type (CAnim
       expect(r.mat.map).toBe(map);
       expect(r.rec.version).toBeGreaterThan(v0);
       expect(r.player.activeCount).toBe(0);
+    }
+  });
+
+  it('a record that also has a linked scene node still takes the material and translucency hooks (the node writers are gone: a node must never swallow a fade)', () => {
+    for (const [type, read] of [
+      [AnimationHookType.Transparent, (r: ReturnType<typeof rig>) => r.rec.liveTranslucency === 0.5],
+      [AnimationHookType.TransparentPart, (r: ReturnType<typeof rig>) => r.rec.translucencyQ[0] === 500000],
+      [AnimationHookType.Luminous, (r: ReturnType<typeof rig>) => r.rec.luminous[0] === 0.5],
+      [AnimationHookType.DiffusePart, (r: ReturnType<typeof rig>) => r.rec.diffuse[0] === 0.5],
+    ] as const) {
+      const r = rig();
+      expect(linkedRoot(r.rec), 'the fixture links the record to its node').toBe(r.anchor);
+      r.player.executeHook(hookOf(type), recAnchor(r.anchor));
+      expect(read(r), AnimationHookType[type]).toBe(true);
     }
   });
 

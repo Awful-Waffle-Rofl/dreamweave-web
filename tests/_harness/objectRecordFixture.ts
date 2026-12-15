@@ -31,13 +31,10 @@ export function recordFromRoot(root: RootLike, cellId = 0, drawn = true): Object
   return r;
 }
 
-const played = new WeakMap<object, ReturnType<typeof scriptAnchor>>();
-
 /**
- * The record a script plays on for a fixture root. A server object has no scene node (C1b-3f-5): the script player writes its part state through the object's own record
- * (`heldShape`), and only for a record that has no node. A fixture root `recordFromRoot` linked to its record is therefore released from it on first use and played as a
- * nodeless record whose `partCount` is the root's `part_N` children; the same record comes back on every later call. A root with no record (a loose anchor) plays on its
- * node anchor as before.
+ * The record a script plays on for a fixture root, with the part count its `part_N` children give. A server object has no scene node (C1b-3f-5): the script player writes its
+ * part state through the object's own record (`heldShape`), and a record that a fixture ALSO links to a node must take those writes too (the node writers are gone, so a node
+ * must never swallow a fade). A root with no record (a loose anchor) plays on its node anchor as before.
  */
 export function recAnchor(root: object): ReturnType<typeof scriptAnchor> {
   if (root instanceof ObjectRecord) return root as ReturnType<typeof scriptAnchor>; // a test that already holds the record (a placed loose anchor) plays on it
@@ -45,7 +42,6 @@ export function recAnchor(root: object): ReturnType<typeof scriptAnchor> {
   if (done !== undefined) return done;
   const rec = linkedRecord(root as never);
   if (rec === undefined) return scriptAnchor(root as never);
-  unlinkPartRecord(root as never);
   let n = 0;
   for (const c of (root as { children?: Array<{ name?: string }> }).children ?? []) {
     const m = /^part_(\d+)$/.exec(c.name ?? '');
@@ -53,6 +49,5 @@ export function recAnchor(root: object): ReturnType<typeof scriptAnchor> {
   }
   if (rec.partCount < n) rec.partCount = n;
   rec.geometry = true; // the fixture hands the object a built root: its build produced parts
-  played.set(root, rec as ReturnType<typeof scriptAnchor>);
   return rec as ReturnType<typeof scriptAnchor>;
 }

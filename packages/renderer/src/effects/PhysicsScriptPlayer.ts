@@ -288,7 +288,7 @@ export class PhysicsScriptPlayer {
   /**
    * The scratch `HeldCopyShape` of a record whose part state lives on the record, not on part nodes: a held copy (its Setup's part count and the item's own translucency), the local player
    * (C1b-3e-3: it has no part nodes; its slots are filed on the self record, and the Cloaked bit is the host's), or a server object (C1b-3f-5: its parts are the record's slots, its floor
-   * the record's `translucencyOriginal`, Cloaked from the object's PhysicsState). Undefined for any other anchor (it has nodes: a static, a loose anchor), or a held copy filed without
+   * the record's `translucencyOriginal`, Cloaked from the object's PhysicsState). Undefined for a record with no geometry (a loose anchor, a sky anchor), or a held copy filed without
    * its info. Reused: read it at once.
    */
   private heldShape(anchor: ObjectRecord): HeldCopyShape | undefined {
@@ -298,7 +298,7 @@ export class PhysicsScriptPlayer {
         sh.partCount = anchor.partCount; sh.floor = Number.isFinite(anchor.translucencyOriginal) ? anchor.translucencyOriginal : 0; sh.cloaked = this.deps.selfCloaked?.() ?? false;
         return sh;
       }
-      if (!anchor.geometry) return undefined;
+      if (!anchor.geometry) return undefined; // a loose anchor (no parts): nothing of its own to fade. A record that also has a linked node still files here: the node writers are gone, so a node must never silently take the fade
       sh.partCount = anchor.partCount;
       sh.floor = anchor.translucencyOriginal;
       sh.cloaked = this.deps.isCloaked?.(anchor) === true;
