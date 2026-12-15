@@ -50,12 +50,9 @@ const ev = <T>(p: Page, js: string): Promise<T> => p.evaluate(js) as Promise<T>;
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const spew = (p: Page) => ev<string[]>(p, 'window.__ac.gameUI.spewBox.items.map((i) => i.text)');
 
-const SKY_STATE_JS = `(() => { const s = window.__ac.skybox;
-  const entries = s.skyObjectEntries || [], setups = s.setupSkyEntries || [];
-  return { outside: s.isPlayerOutside, group: s.dayGroupName,
-    after: entries.filter((e) => (e.skyObj.properties & 1) !== 0).map((e) => e.mesh.visible),
-    before: entries.filter((e) => (e.skyObj.properties & 1) === 0).map((e) => e.mesh.visible),
-    afterSetups: setups.filter((e) => e.anchor.userData.skyPass && e.anchor.userData.skyPass.afterWorld).map((e) => e.anchor.visible) }; })()`;
+// C4-sk layer 4: the after-sky / before-sky weather sheets and the after-world Setups are no longer three meshes whose `visible` this could read;
+// acgl2 draws the sheets from the day group (SkyObjectsFrame). Fail loudly rather than report an empty state as a pass.
+const SKY_STATE_JS = `(() => { throw new Error('probe-sweepb-msgs sky: per-object sky visibility is not observable from the page since C4-sk layer 4 (no sky mesh); pin it with tests/verify-sky-after-pass-player-outside.ts, which drives the frame evaluator'); })()`;
 interface SkyState { outside: boolean; group: string; after: boolean[]; before: boolean[]; afterSetups: boolean[] }
 
 async function main(): Promise<void> {

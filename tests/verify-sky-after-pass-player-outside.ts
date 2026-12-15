@@ -13,6 +13,7 @@
  * rain dome GfxObj (0x1004c44, props 0x5), a before-sky cloud (props 0), an
  * after-sky storm Setup (0x2000ba6, props 0xd) and a before-sky Setup.
  */
+import { SkyObjectsFrame } from '@ac/world-geom/skyFrame.js';
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import { SkyboxRenderer, type SkySetupScriptEngine } from '../packages/renderer/src/effects/SkyboxRenderer.js';
@@ -30,11 +31,16 @@ function skyObject(id: number, properties: number) {
     defaultGFXObjectId: id, defaultPESObjectId: 0, properties,
   };
 }
-/** A pivot-shaped view of a record layer: `visible` is the layer's `shown`. */
-function layerView(sky: SkyboxRenderer, index: number): { readonly visible: boolean } {
-  const layer = sky.layers.layers.find((l) => l.index === index)!;
-  expect(layer).toBeDefined();
-  return { get visible() { return layer.shown; } };
+/** Whether sky object `index` is drawn: world-geom's frame evaluator over the day group (what acgl2 draws with since C4-sk layer 4), fed the sky's own hide state. */
+function drawn(sky: SkyboxRenderer, index: number): { readonly visible: boolean } {
+  const g = (sky as unknown as { activeDayGroup: { skyObjects: never[]; skyTime: never[] } }).activeDayGroup;
+  const f = new SkyObjectsFrame(g.skyObjects, g.skyTime);
+  return {
+    get visible() {
+      f.update(sky.currentTimeOfDay, { weatherEnabled: sky.isWeatherEnabled, playerOutside: sky.isPlayerOutside, fogOverrideActive: sky.isFogOverrideActive });
+      return f.visible[index] === 1;
+    },
+  };
 }
 function rainySky() {
   const sky = new SkyboxRenderer({
@@ -69,10 +75,10 @@ function rainySky() {
   const byName = (prefix: string) => sky.skyObjectsGroup!.children.find((c) => c.name.startsWith(prefix))!;
   return {
     sky, events,
-    rainDome: byName('sky_obj_0_'),
+    rainDome: drawn(sky, 0),
     // record layers, not pivots: `visible` reads the layer's `shown`, which the sky's draw state (the player position, the weather switch) writes
-    cloud: layerView(sky, 1),
-    afterPlain: layerView(sky, 2),
+    cloud: drawn(sky, 1),
+    afterPlain: drawn(sky, 2),
     stormSetup: byName('sky_setup_3_'),
     beforeSetup: byName('sky_setup_4_'),
   };

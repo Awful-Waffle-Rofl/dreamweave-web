@@ -58,7 +58,6 @@ describe('sky layers: the record SkyboxRenderer writes (no three pivot for a clo
     expect(rec.present).toBe(true);
     expect(rec.layers.map((l) => [l.index, l.gfxId, l.cloud, l.parts])).toEqual([[0, 0x01004c35, true, PARTS], [3, 0x01004c36, true, PARTS]]);
     expect(sky.layers).toBe(rec);
-    expect(sky.skyPivots.length).toBe(0); // the stub builds no mesh for the star dome or the weather sheet; the cloud layers never asked createMesh (the real-dat test below pins the pivots that remain)
   });
 
   it('a model renderer with no skyLayer (or a GfxObj with no geometry) leaves the layer out; the sky is still present', () => {
@@ -138,8 +137,6 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('sky layers on the real portal.da
         expect([readCloudLayers(rec).materials, readCloudLayers(rec).unfogged ? 1 : 0]).toEqual([mats, onOff]);
         sky.setEnvironOverride(FOG);
         expect([readCloudLayers(rec).materials, readCloudLayers(rec).unfogged ? 1 : 0]).toEqual([mats, onFog]);
-        // no cloud layer is a three pivot: the pivots left are the base sky, the star dome and the weather sheets
-        for (const p of sky.skyPivots) expect(layers.map((l) => l[1])).not.toContain((p.userData.skyGfxId as number).toString(16));
         sky.dispose();
       }
       expect(clouds).toBeGreaterThan(10); // the control: the real region has cloud layers, so the equality above compared something

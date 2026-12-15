@@ -138,6 +138,38 @@ describe('SkyPass - what each pass draws and in what state', () => {
     expect(p0.params[0][2]).toBe(1);             // the base sky never takes a translucency
   });
 
+  it('the era cadence (fdf0e334 parity): the timeline state (replace columns, the arc window) is evaluated at timelineTimeOfDay, the arc angle at the live timeOfDay every frame; omitted, both are the live phase', () => {
+    const overlay = (g: DayGroup): void => {
+      g.skyObjects.push({ beginTime: 0, endTime: 0, beginAngle: 0, endAngle: 0, texVelocityX: 0, texVelocityY: 0, defaultGFXObjectId: GFX[2], defaultPESObjectId: 0, properties: 0 }); // index 5
+      g.skyTime[0].skyObjReplace.push({ objectIndex: 5, gfxObjId: 0, rotate: 0, transparent: 0, luminosity: 0, maxBright: 0 });
+      g.skyTime[1].skyObjReplace.push({ objectIndex: 5, gfxObjId: 0, rotate: 0, transparent: 80, luminosity: 0, maxBright: 0 });
+    };
+    // the replace column: halfway between the two keyframes at the timeline phase 0.25 (transparent 40), whatever the live phase
+    const t = build(overlay);
+    t.input.timeOfDay = 0.5; t.input.timelineTimeOfDay = 0.25;
+    t.sky.update(t.input, t.cam);
+    expect(observe(t, 0).params[3][2]).toBeCloseTo(0.6, 6);
+    // omitted: the live phase 0.5 is the second keyframe's own value (transparent 80)
+    const u = build(overlay);
+    u.input.timeOfDay = 0.5; u.sky.update(u.input, u.cam);
+    expect(observe(u, 0).params[3][2]).toBeCloseTo(0.2, 6);
+    // the arc window (the sun, 0.25 - 0.75) is the timeline's: before it at the timeline phase 0.2 the sun is hidden although the live phase 0.5 is inside it
+    const w = build();
+    w.input.timeOfDay = 0.5; w.input.timelineTimeOfDay = 0.2;
+    w.sky.update(w.input, w.cam);
+    expect(w.sky.evaluator!.visible[1]).toBe(0);
+    expect(w.sky.evaluator!.rotZ[1]).toBeCloseTo(90 * Math.PI / 180, 9); // the angle is the live phase's: 10 + (170 - 10) * 0.5 = 90 degrees
+    // an object past its window at the live phase holds its last angle until the timeline hides it (the 1999 hold)
+    const h = build();
+    h.input.timeOfDay = 0.5; h.input.timelineTimeOfDay = 0.5; h.sky.update(h.input, h.cam);
+    expect(h.sky.evaluator!.visible[1]).toBe(1);
+    h.input.timeOfDay = 0.8; h.sky.update(h.input, h.cam); // live: past the window; timeline: still at the last tick
+    expect(h.sky.evaluator!.visible[1]).toBe(1);
+    expect(h.sky.evaluator!.rotZ[1]).toBeCloseTo(90 * Math.PI / 180, 9);
+    h.input.timelineTimeOfDay = 0.8; h.sky.update(h.input, h.cam); // the tick arrives
+    expect(h.sky.evaluator!.visible[1]).toBe(0);
+  });
+
   it('fog is off for the sky unless the environs override is active (GameSky::Draw SetFFFogEnable(m_override_enabled)), per draw, as a uniform', () => {
     const t = build();
     t.sky.update(t.input, t.cam);
