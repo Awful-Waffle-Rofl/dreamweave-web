@@ -445,7 +445,7 @@ describe('the tint composition, EVALUATED from the shipped text (not pinned as t
     near(colorWater()([0.4, 0.6, 0.8], [0.5, 0.5, 0.5], [1, 4], REL, 1), tinted.map((c) => c + (0.5 - c) * 0.25));
   });
   it('THE SHIPPED land variant statement drives it: the o_color expression of the landWater fragment, evaluated, tints by the water share and is NOT the plain retailColor', () => {
-    const m = /o_color = vec4\((.*), 1\.0\);/.exec(waterProgramSources({ partsPerRow: 256, surfacesPerRow: 512 })[0].fragment);
+    const m = /o_color = vec4\(([^;]*retailColor[^;]*), 1\.0\);/.exec(waterProgramSources({ partsPerRow: 256, surfacesPerRow: 512 })[0].fragment);
     expect(m, 'the variant writes o_color from one expression').not.toBeNull();
     const probe = glslFunction(`vec3 probe( vec3 texel, vec3 v_light, vec3 glow, vec2 v_fog, vec3 v_rel, float wW ) { return ${m![1]}; }`, {
       names: { false: 0, true: 1 },
@@ -516,7 +516,9 @@ describe('the consumers: the landWater program reads the Water block and the fie
   it('level 0 inside the block leaves a water layer untouched (the E12 seam: the level uniform gates the variant)', () => {
     const f = norm(wet.fragment);
     expect(f).toContain('if ( !dwWaIsWater( type ) || u_waMisc.y < 0.5 ) return terrainTexel( layerPlus1, ab, gx, gy, crop );');
-    expect(f).toContain('if ( weight > 0.0 && u_waMisc.y > 0.5 ) {');
+    expect(f).toContain('if ( weight <= 0.0 ) return c;');
+    expect(f).toContain('if ( level < 0.5 ) return c;');
+    expect(f).toContain('u_waSkyH.w, u_waMisc.y, rel, weight );'); // the block's level and tint switch reach the tint
   });
 });
 
@@ -672,9 +674,10 @@ describe('Acgl2 frame path: FrameInput.water on and off', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
       r.a.beginFrame({ ...frame([0, 0, 0]), water: water() });
+      expect(landProgramOfDraw(r)).toBe(plain); // the bind happens in the draw: it throws there, and the plain pipeline is what is drawn
       expect(warn.mock.calls.filter((c) => String(c[0]).includes('water disabled'))).toHaveLength(1);
+      expect(String(warn.mock.calls.find((c) => String(c[0]).includes('water disabled'))![1])).toContain('bindboom');
     } finally { warn.mockRestore(); }
-    expect(landProgramOfDraw(r)).toBe(plain);
     expect(tableLand(r)).toBe(plain);
     expect(r.a.waterProgramFailure).toContain('bindboom');
     expect(r.a.waterDrawing).toBe(false);
