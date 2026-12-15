@@ -16,7 +16,7 @@ import type { GlStateCache } from '../gl/GlStateCache.js';
 import type { LinkedProgram } from '../gl/ProgramSet.js';
 import type { Executor, ExecPipeline } from '../draw/Executor.js';
 
-/** Instances the buffer holds (a frame with more draws the first CONTACT_SHADOW_MAX the host listed: the host lists nearest first). */
+/** Instances the buffer holds (a frame with more draws the first CONTACT_SHADOW_MAX the host listed: the host lists (the nearest ones, unordered)). */
 export const CONTACT_SHADOW_MAX = 64;
 /** Floats per instance in the host's list: centre xyz, semi-axis a xyz, semi-axis b xyz, opacity. */
 export const CONTACT_SHADOW_FLOATS = 10;

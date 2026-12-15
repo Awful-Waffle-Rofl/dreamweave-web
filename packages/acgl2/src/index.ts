@@ -172,7 +172,7 @@ export interface FrameInput {
    */
   glowGain?: number;
   /**
-   * The contact (blob) shadows of this frame (Enhanced V3, world/ContactShadows.ts): ground ellipses the host lists, nearest first. Absent or a count of 0: the frame draws none, and nothing
+   * The contact (blob) shadows of this frame (Enhanced V3, world/ContactShadows.ts): ground ellipses the host lists (the nearest 64, in no particular order). Absent or a count of 0: the frame draws none, and nothing
    * of the pass touches GL. The data is read inside `beginFrame` and not kept.
    */
   contactShadows?: ContactShadowInput | null;

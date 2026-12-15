@@ -225,17 +225,18 @@ export class ContactShadowHost {
   private groundAt(r: ObjectRecord, env: ContactShadowEnv, x: number, y: number, z: number, indoor: boolean): GroundEntry | null {
     let e = this.ground.get(r.guid);
     if (!e) { e = { x: 0, y: 0, z: 0, ground: 0, gx: 0, gz: 0, indoor, has: false }; this.ground.set(r.guid, e); }
-    if (e.has && e.indoor === indoor && Math.abs(e.x - x) < QUERY_EPS && Math.abs(e.z - z) < QUERY_EPS && Math.abs(e.y - y) < QUERY_EPS_Y) { this.reused++; return e.ground === e.ground ? e : null; }
+    if (e.has && e.indoor === indoor && Math.abs(e.x - x) < QUERY_EPS && Math.abs(e.z - z) < QUERY_EPS && Math.abs(e.y - y) < QUERY_EPS_Y) { this.reused++; return e; }
     this.lookups++;
     const gh = env.groundHeight;
     e.x = x; e.y = y; e.z = z; e.indoor = indoor; e.has = true; e.gx = 0; e.gz = 0;
     if (!indoor) {
       const g0 = gh ? gh(x, z, y, false) : null;
-      if (g0 === null) { e.ground = NaN; return null; } // no terrain here yet (or no source)
+      if (g0 === null) { e.has = false; return null; } // no terrain here yet (or no source): not remembered, so the next frame asks again
       e.ground = g0;
       const gx = gh!(x + SLOPE_STEP, z, y, false), gz = gh!(x, z + SLOPE_STEP, y, false);
       if (gx !== null) e.gx = (gx - g0) / SLOPE_STEP;
       if (gz !== null) e.gz = (gz - g0) / SLOPE_STEP;
+      if (gx === null || gz === null) e.has = false; // a neighbour block is not loaded yet: use the flat quad this frame and look again next frame
       return e;
     }
     // Indoors: the host's floor, else the feet the object stands at (and never above them: a floor "found" over the feet is a ceiling's far side).

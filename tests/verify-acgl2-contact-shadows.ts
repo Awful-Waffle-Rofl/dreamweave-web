@@ -9,16 +9,17 @@ import { ItemType } from '@ac/shared';
 import { NO_EFFECTS, type GfxEffects } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.ts';
 import {
-  ContactShadowHost, contactShadowsOn, fadeFactor, footprintOf, wantsContactShadow, FOOTPRINT_PAD, GROUND_LIFT, QUERY_EPS, type ContactShadowEnv,
+  ContactShadowHost, contactShadowsOn, installContactShadows, fadeFactor, footprintOf, wantsContactShadow, FOOTPRINT_PAD, GROUND_LIFT, QUERY_EPS, type ContactShadowEnv,
 } from '../packages/renderer/src/dreamweave/acgl2/contactShadowHost.ts';
 import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/frameInput.ts';
 import {
   CONTACT_FADE_HEIGHT_FULL, CONTACT_FADE_HEIGHT_GONE, CONTACT_SHADOW_FLOATS as REC_FLOATS, CONTACT_SHADOW_MAX as REC_MAX, CONTACT_SHADOW_OPACITY, CONTACT_SHRINK_AT_GONE,
-  ContactShadowRecord, contactHeightFade,
+  ContactShadowRecord, contactHeightFade, contactShadowRecord,
 } from '../packages/world-geom/src/records/contactShadow.ts';
 import { ObjectRecord } from '../packages/world-geom/src/records/objectRecord.ts';
 import { CONTACT_DEFAULT_CAP_M, CONTACT_SHADOW_FLOATS, CONTACT_SHADOW_MAX, ContactShadowPass } from '../packages/acgl2/src/world/ContactShadows.ts';
 import { programSources } from '../packages/acgl2/src/shaders/index.js';
+import { GFX_FEATURES } from '../packages/renderer/src/dreamweave/gfx/install.ts';
 import { cameraRecordOf } from './_harness/cameraRecordOf.ts';
 import { frame, rig } from './_harness/acgl2WorldRig.ts';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
@@ -120,6 +121,28 @@ describe('the host writes the list', () => {
     const rec = new ContactShadowRecord(); const h = new ContactShadowHost({ record: rec });
     h.write(false, w.env);
     expect(rec.active).toBe(false); expect(rec.count).toBe(0); expect(w.calls.ground).toBe(0);
+  });
+  it('terrain that loads after the first frame: a creature that has not moved gets its blob on the next frame (an unresolved lookup is not remembered)', () => {
+    let loaded = false;
+    const w = world({ terrain: () => (loaded ? 2 : null) }); w.add(3, 2, 4);
+    const rec = new ContactShadowRecord(); const h = new ContactShadowHost({ record: rec });
+    h.write(true, w.env);
+    expect(rec.count).toBe(0);
+    loaded = true;
+    h.write(true, w.env);
+    expect(rec.count).toBe(1);
+    expect(inst(rec, 0)[1]).toBeCloseTo(2 + GROUND_LIFT, 5);
+  });
+  it('a neighbour block that loads late: the quad is flat the first frame and picks up the slope on the next, with no movement', () => {
+    let nbr = false;
+    const w = world({ terrain: (x) => (x > 3.2 && !nbr ? null : 0.5 * x) }); w.add(3, 1.5, 4);
+    const rec = new ContactShadowRecord(); const h = new ContactShadowHost({ record: rec });
+    h.write(true, w.env);
+    expect(rec.count).toBe(1);
+    expect(inst(rec, 0)[4]).toBeCloseTo(0, 6); // ay: flat
+    nbr = true;
+    h.write(true, w.env);
+    expect(inst(rec, 0)[4]).not.toBeCloseTo(0, 3); // ay: tilted by the x slope
   });
   it('a creature standing on flat ground, facing +z: centre at its feet + the lift, axes (hx, 0, 0) and (0, 0, hz), the full opacity', () => {
     const w = world(); w.add(3, 0, 4);
@@ -263,13 +286,23 @@ describe('the real frame path', () => {
     data.slice(0, 3).forEach((v, i) => expect(v).toBeCloseTo([3, 0.04, 4][i], 6)); // staged as f32
     data.slice(10, 13).forEach((v, i) => expect(v).toBeCloseTo([-6, 0.04, 2][i], 6));
   });
-  it('off = today: a frame with no list, a null list and an empty list leave the same GL call log, and none of them draws instanced', () => {
-    const none = run({}).calls.map((c) => c.name);
-    const nul = run({ contactShadows: null }).calls.map((c) => c.name);
-    const empty = run({ contactShadows: { count: 0, data: new Float64Array(0) } }).calls.map((c) => c.name);
-    expect(nul).toEqual(none);
-    expect(empty).toEqual(none);
-    expect(none).not.toContain('drawElementsInstanced');
+  it('off = today: a frame with no list, a null list and an empty list leave exactly the GL call log of a build with no contact-shadow pass at all, and none draws instanced', () => {
+    // The baseline is the pre-V3 path: the same rig with the pass removed, so "the pass does something unconditional when empty" cannot hide inside all three logs at once.
+    const full = (calls: ReturnType<typeof run>['calls']) => calls.map((c) => ({ name: c.name, args: c.args }));
+    const baseline = (() => {
+      const r = rig(); (r.a as { contactShadows: unknown }).contactShadows = null;
+      const from = r.fake.log.length;
+      r.a.beginFrame(frame([0, 0, 0])); r.a.drawOpaque(TARGET); r.a.drawAlpha(TARGET);
+      return full(r.fake.since(from));
+    })();
+    expect(baseline.length).toBeGreaterThan(0);
+    const none = full(run({}).calls);
+    const nul = full(run({ contactShadows: null }).calls);
+    const empty = full(run({ contactShadows: { count: 0, data: new Float64Array(0) } }).calls);
+    expect(none).toEqual(baseline);
+    expect(nul).toEqual(baseline);
+    expect(empty).toEqual(baseline);
+    expect(none.map((c) => c.name)).not.toContain('drawElementsInstanced');
   });
   it('the frame input carries the record only while the host marked it active (the host clears it after the frame)', () => {
     const record = new ContactShadowRecord();
@@ -298,5 +331,29 @@ describe('the real frame path', () => {
     expect(drawn(presetEffects('low'))).toBe(1);
     expect(drawn(presetEffects('high'))).toBe(0);
     expect(drawn(presetEffects('classic'))).toBe(0);
+  });
+});
+
+describe('the installer and the feature list', () => {
+  const hookOf = () => {
+    const hooks: Array<{ id: string; before: (ctx: unknown) => void; after: () => void }> = [];
+    installContactShadows({ pipeline: { addFrameHook: (h: never) => { hooks.push(h); } }, debugInfo: () => {} } as never);
+    return hooks;
+  };
+  it('GFX_FEATURES carries the contact-shadow installer', () => {
+    expect(GFX_FEATURES).toContain(installContactShadows);
+  });
+  it('the installed hook writes the shared record on Medium and Low, clears it after the frame, and writes nothing on High or Classic', () => {
+    const hooks = hookOf();
+    expect(hooks).toHaveLength(1); expect(hooks[0].id).toBe('contactShadows');
+    const w = world(); w.add(3, 0, 4);
+    for (const [preset, on] of [['medium', true], ['low', true], ['high', false], ['classic', false]] as const) {
+      hooks[0].before({ effects: presetEffects(preset), env: w.env });
+      expect(contactShadowRecord.active).toBe(on);
+      expect(contactShadowRecord.count).toBe(on ? 1 : 0);
+      hooks[0].after();
+      expect(contactShadowRecord.active).toBe(false);
+      expect(contactShadowRecord.count).toBe(0);
+    }
   });
 });
