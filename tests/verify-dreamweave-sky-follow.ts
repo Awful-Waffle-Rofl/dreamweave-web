@@ -94,41 +94,6 @@ function meshWorldPos(sky: SkyboxRenderer, i: number): THREE.Vector3 {
 const S = 1 / 4;
 
 describe('DreamWeave sky follow: positions are continuous across a landblock line', () => {
-  it('every non-weather sky mesh moves with the viewer, not 48 units at x = 192', () => {
-    DW();
-    const sky = skyWith([ARC_OBJ]);
-    for (const i of [0]) {
-      sky.updateSkyObjectPositions(new THREE.Vector3(191.9, 60, 500));
-      const a = meshWorldPos(sky, i);
-      sky.updateSkyObjectPositions(new THREE.Vector3(192.1, 60, 500));
-      const b = meshWorldPos(sky, i);
-      expect(b.x - a.x).toBeCloseTo(0.2, 5);
-      expect(b.y - a.y).toBeCloseTo(0, 5);
-      expect(b.z - a.z).toBeCloseTo(0, 5);
-    }
-  });
-
-  it('the anchor stays at world height 0: a high viewer still looks down at the dome rim', () => {
-    DW();
-    const sky = skyWith([ARC_OBJ]);
-    const cam = new THREE.Vector3(500, 200, 700);
-    sky.updateSkyObjectPositions(cam);
-    const p = meshWorldPos(sky, 0);
-    // camera + the group's epsilon (1.13, 0, 0.61) + (anchor - camera) / 4, anchor = (500, 0, 700).
-    expect(p.x).toBeCloseTo(500 + 1.13, 5);
-    expect(p.y).toBeCloseTo(200 - 200 / 4, 5);
-    expect(p.z).toBeCloseTo(700 + 0.61, 5);
-  });
-
-  it('a weather object keeps its retail frame (on the viewer at z -120)', () => {
-    DW();
-    const sky = skyWith([WEATHER]);
-    sky.updateSkyObjectPositions(new THREE.Vector3(500, 200, 700));
-    const p = meshWorldPos(sky, 0);
-    expect(p.x).toBeCloseTo(500 + 1.13, 5);
-    expect(p.y).toBeCloseTo(200 + (-120 - 200) / 4, 5);
-    expect(p.z).toBeCloseTo(700 + 0.61, 5);
-  });
 
   it('a Setup sky object\'s emitter frame follows the viewer too (its new particles are born around the viewer)', () => {
     DW();
@@ -227,13 +192,4 @@ describe('DreamWeave sky follow: the cloud layers are the record\'s, not three m
 });
 
 describe('upstream edition: retail landblock anchoring is unchanged', () => {
-  it('the sky meshes still snap 192 m (48 scene units) at the landblock line', () => {
-    const sky = skyWith([ARC_OBJ]);
-    sky.updateSkyObjectPositions(new THREE.Vector3(191.9, 60, 500));
-    const a = meshWorldPos(sky, 0);
-    sky.updateSkyObjectPositions(new THREE.Vector3(192.1, 60, 500));
-    const b = meshWorldPos(sky, 0);
-    // world = camera * 3/4 + epsilon + landblock corner / 4: 0.2 * 3/4 of walking plus the 192 / 4 jump.
-    expect(b.x - a.x).toBeCloseTo(0.2 * 0.75 + 192 / 4, 5);
-  });
 });

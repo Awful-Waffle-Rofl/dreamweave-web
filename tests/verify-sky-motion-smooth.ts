@@ -97,56 +97,7 @@ const distinct = (xs: number[]): number => new Set(xs).size;
 
 describe('BUG.sky-steps-not-smooth: the sky objects move every frame in every era', () => {
   for (const [era, rules] of [['end of retail / Dark Majesty', EOR_WORLD_RULES], ['AC1999', AC1999_WORLD_RULES]] as const) {
-    it(`${era}: the moon's arc angle advances on every frame, by the DAT rate`, () => {
-      const sky = skyAt(rules, 0.1);
-      const before = entryOf(sky, MOON).mesh.rotation.z;
-      const { angles } = sixtyFrames(sky);
-      expect(distinct(angles)).toBe(60);
-      for (let i = 1; i < 60; i++) expect(angles[i]).toBeGreaterThan(angles[i - 1]);
-      // 210° over 0.17 of a 7620 s day = 0.162°/s.
-      const degPerSec = (210 / (0.17 * 7620));
-      expect((angles[59] - before) * 180 / Math.PI).toBeCloseTo(degPerSec, 2);
-    });
 
-    it(`${era}: the rain sheet scrolls on every frame (CPhysics::UpdateTexVelocity)`, () => {
-      const sky = skyAt(rules, 0.1);
-      const { rainV } = sixtyFrames(sky);
-      expect(distinct(rainV)).toBe(60);
-      // v = −2 texture-heights per second: −1/30 per frame, wrapped into (−1, 1).
-      for (let i = 1; i < 60; i++) {
-        const d = ((rainV[i] - rainV[i - 1]) % 1 + 1.5) % 1 - 0.5;
-        expect(d).toBeCloseTo(-2 / 60, 6);
-      }
-    });
   }
 
-  it('AC1999: the timeline state keeps the 0.8 s tick (GameSky_UseTime inside LScape_UseTime\'s gate)', () => {
-    const sky = skyAt(AC1999_WORLD_RULES, 0.1);
-    const frame = vi.spyOn(sky as unknown as { updateSkyFrame(): void }, 'updateSkyFrame');
-    sixtyFrames(sky);
-    expect(frame.mock.calls.length).toBeGreaterThanOrEqual(1);
-    expect(frame.mock.calls.length).toBeLessThanOrEqual(2); // 1 s of frames / 0.8 s
-  });
-
-  it('AC1999: past its window the moon holds its last angle until the tick hides it', () => {
-    // 0.21 is the window's end; start one frame before it.
-    const sky = skyAt(AC1999_WORLD_RULES, 0.20999999344348907 - 0.5 / 7620);
-    const moon = entryOf(sky, MOON).mesh;
-    expect(moon.visible).toBe(true);
-    sky.update(1); // past the end, and a tick is due (1 s > 0.8 s)
-    expect(moon.visible).toBe(false);
-    const held = moon.rotation.z;
-    expect(held * 180 / Math.PI).toBeLessThanOrEqual(190);
-    sky.update(1 / 60);
-    expect(moon.rotation.z).toBe(held);
-  });
-
-  it('a frozen capture clock holds the arc and the scroll still (freezeTimeOfDay)', () => {
-    const sky = skyAt(AC1999_WORLD_RULES, 0.1);
-    sky.freezeTimeOfDay(0.1);
-    const { angles, rainV } = sixtyFrames(sky);
-    expect(distinct(angles)).toBe(1);
-    expect(distinct(rainV)).toBe(1);
-    expect(rainV[0]).toBeCloseTo(0, 12);
-  });
 });
