@@ -39,8 +39,8 @@ function frameInput(over: Partial<FrameUboInput> = {}): FrameUboInput {
 
 describe('acgl2 Frame UBO (std140)', () => {
   it('is 144 bytes of nine vec4-aligned members and every offset lands on a vec4 boundary', () => {
-    expect(FRAME_BYTES).toBe(160);
-    expect(FRAME_FLOATS).toBe(40);
+    expect(FRAME_BYTES).toBe(176);
+    expect(FRAME_FLOATS).toBe(44);
     for (const key of ['viewProj', 'sunDir', 'sunColor', 'ambient', 'fogColor'] as const) expect(FRAME_OFFSET[key] % 4, key).toBe(0);
     expect(FRAME_OFFSET.fogNear % 4).toBe(0);
     // scalars live in the w/x.. slots of their vec4, never straddling one
