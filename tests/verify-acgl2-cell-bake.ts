@@ -339,6 +339,30 @@ describe('acgl2 CellBakeCache: the rebake trigger is the pooled static count (re
     });
   });
 
+  it('the pool signatures stay within 30 bits (a value above 2^30 is a heap number in a 31-bit-Smi build and is allocated again on every read of the frame path)', () => {
+    const LIMIT = 0x40000000, rnd = seeded(5);
+    const pool = new StaticLightPool();
+    for (let round = 0; round < 40; round++) {
+      pool.clear();
+      expect(pool.sig).toBe(0);
+      for (let i = 0; i < 60; i++) pool.add(rnd() * 1000, rnd() * 50, rnd() * 1000, rnd(), rnd(), rnd(), 1 + rnd(), 2 + rnd() * 10);
+      expect(pool.sig).toBeGreaterThanOrEqual(0);
+      expect(pool.sig).toBeLessThan(LIMIT);
+      for (let i = 0; i < pool.count; i++) { expect(pool.hashes[i]).toBeGreaterThanOrEqual(0); expect(pool.hashes[i]).toBeLessThan(LIMIT); }
+    }
+    // the per-cell reach signature is stored in the entry: a swap that reaches the cell must not leave a value above the limit behind
+    const cache = new CellBakeCache(pool);
+    cache.bake(1, patch());
+    for (let round = 0; round < 40; round++) {
+      pool.clear();
+      for (let i = 0; i < 20; i++) pool.add(rnd() * 3, rnd() * 3, rnd() * 3, rnd(), rnd(), rnd(), 1 + rnd(), 4 + rnd() * 10);
+      cache.update(() => undefined);
+      const e = (cache as unknown as { entries: Map<number, { relSig: number; seenPoolSig: number }> }).entries.get(1)!;
+      expect(e.relSig).toBeGreaterThanOrEqual(0); expect(e.relSig).toBeLessThan(LIMIT);
+      expect(e.seenPoolSig).toBeGreaterThanOrEqual(0); expect(e.seenPoolSig).toBeLessThan(LIMIT);
+    }
+  });
+
   it('a cell baked after the count moved is current and is not rebaked again; release forgets it', () => {
     const pool = new StaticLightPool();
     pool.add(0.5, 1, 0.5, 1, 1, 1, 2, 4);

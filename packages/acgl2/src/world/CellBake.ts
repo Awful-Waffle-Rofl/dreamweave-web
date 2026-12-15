@@ -46,6 +46,11 @@ export const MAX_STATIC_LIGHTS = 127;
  */
 export const SEALED_CELL_AMBIENT: readonly [number, number, number] = Object.freeze([DUNGEON_LIGHT_MINIMUM, DUNGEON_LIGHT_MINIMUM, DUNGEON_LIGHT_MINIMUM] as [number, number, number]);
 
+/**
+ * Signature values are kept to 30 bits: a value above 2^30 is not a small integer (Smi) in V8 builds with 31-bit Smis, so it lives in a heap number, and every store of one
+ * into a field, return through a call that is not inlined or compare against a field allocates 16 bytes. The frame path reads `sig` once per drawn cell per frame.
+ */
+const SIG_MASK = 0x3fffffff;
 const HASH_F32 = new Float32Array(STATIC_LIGHT_STRIDE);
 const HASH_I32 = new Int32Array(HASH_F32.buffer);
 
@@ -56,7 +61,7 @@ const HASH_I32 = new Int32Array(HASH_F32.buffer);
  */
 export class StaticLightPool {
   readonly data = new Float64Array(MAX_STATIC_LIGHTS * STATIC_LIGHT_STRIDE);
-  /** One 32-bit hash per light (its eight numbers), parallel to `data`: `CellBakeCache` sums the ones that reach a cell into that cell's signature. */
+  /** One 30-bit hash per light (its eight numbers), parallel to `data`: `CellBakeCache` sums the ones that reach a cell into that cell's signature. */
   readonly hashes = new Int32Array(MAX_STATIC_LIGHTS);
   /** Order-independent hash of the whole set (the sum of the per-light hashes): changes when ANY light is swapped for another, whatever the count. */
   private sigSum = 0;
@@ -85,9 +90,9 @@ export class StaticLightPool {
     f[0] = x; f[1] = y; f[2] = z; f[3] = r; f[4] = g; f[5] = b; f[6] = intensity; f[7] = falloff;
     let h = 0x811c9dc5 | 0;
     for (let k = 0; k < STATIC_LIGHT_STRIDE; k++) h = Math.imul(h ^ w[k], 0x01000193);
-    h ^= h >>> 15; h = Math.imul(h, 0x85ebca6b); h ^= h >>> 13;
+    h ^= h >>> 15; h = Math.imul(h, 0x85ebca6b); h ^= h >>> 13; h &= SIG_MASK;
     this.hashes[this.n] = h;
-    this.sigSum = (this.sigSum + h) | 0;
+    this.sigSum = (this.sigSum + h) & SIG_MASK;
     return this.n++;
   }
 }
@@ -308,9 +313,9 @@ export class CellBakeCache {
   }
 
   /**
-   * The order-independent signature of the pooled lights whose bake range reaches the cell's bounding sphere. Allocates nothing. It is a PROBABILISTIC test: a 32-bit additive
-   * hash, so a swap whose sum collides with the old one (about 2^-32 per cell per pool change) leaves the cell as it was until the next change, and a light moved by less than
-   * a float32 step is not seen. Neither is visible; `invalidateAll` is the escape hatch, and two 32-bit lanes would make it exact.
+   * The order-independent signature of the pooled lights whose bake range reaches the cell's bounding sphere. Allocates nothing. It is a PROBABILISTIC test: a 30-bit additive
+   * hash, so a swap whose sum collides with the old one (about 2^-30 per cell per pool change) leaves the cell as it was until the next change, and a light moved by less than
+   * a float32 step is not seen. Neither is visible; `invalidateAll` is the escape hatch, and two lanes would make it exact.
    */
   private reachSig(e: Entry): number {
     const pool = this.pool, d = pool.data, n = pool.count, h = pool.hashes;
@@ -319,9 +324,9 @@ export class CellBakeCache {
       const o = i * STATIC_LIGHT_STRIDE;
       const dx = d[o] - e.bx, dy = d[o + 1] - e.by, dz = d[o + 2] - e.bz;
       const reach = d[o + 7] * BAKE_RANGE_FACTOR + e.br;
-      if (dx * dx + dy * dy + dz * dz <= reach * reach) { sum = (sum + h[i]) | 0; k++; }
+      if (dx * dx + dy * dy + dz * dz <= reach * reach) { sum = (sum + h[i]) & SIG_MASK; k++; }
     }
-    return (sum + Math.imul(k, 0x9e3779b1)) | 0;
+    return (sum + Math.imul(k, 0x9e3779b1)) & SIG_MASK;
   }
 
   /**
