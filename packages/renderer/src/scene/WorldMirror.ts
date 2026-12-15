@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import { mat4 } from '@ac/world-geom/math/index.js';
 
 /**
  * CORE.18 — the world is built in three.js space with AC (x, y, z) → three
@@ -27,41 +27,55 @@ import * as THREE from 'three';
  * exactly the same triangles as before.
  */
 
-const MIRROR_X = new THREE.Matrix4().makeScale(-1, 1, 1);
+/** scale(-1, 1, 1), column-major: the clip-space x reflection. */
+const MIRROR_X = new Float64Array([-1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+
+/**
+ * The slice of a three camera this module reads and writes, as a structural type: the module imports no three (C13c residual). It has no production caller (the world camera is the camera
+ * record, whose projection carries the mirror); what still calls it is the tests and tools that build a three camera as a reference, and it goes with them.
+ */
+export interface MirrorableCamera {
+  userData: Record<string, unknown>;
+  updateProjectionMatrix(): void;
+  projectionMatrix: { elements: number[] };
+  projectionMatrixInverse: { copy(m: unknown): { invert(): unknown } };
+}
 
 /** userData key marking a camera whose projection carries the mirror. */
 export const AC_MIRROR_X_KEY = 'acMirrorX';
 
 /** True when `camera` draws through the CORE.18 world mirror. */
-export function isMirroredCamera(camera: THREE.Camera | null | undefined): boolean {
+export function isMirroredCamera(camera: { userData?: Record<string, unknown> } | null | undefined): boolean {
   return !!camera && camera.userData?.[AC_MIRROR_X_KEY] === true;
 }
 
 /**
  * Make `camera` draw the (x,z,y)-built world the right way round: its
  * projection matrix — now and after every updateProjectionMatrix (resize, FOV
- * change) — is premultiplied by a clip-space x reflection. Idempotent.
+ * change) — is premultiplied by a clip-space x reflection (the full 4x4 product
+ * with scale(-1, 1, 1), three's own arithmetic, so even the signs of zeros are
+ * what `Matrix4.premultiply` left). Idempotent.
  */
-export function mirrorCameraX(camera: THREE.PerspectiveCamera): THREE.PerspectiveCamera {
+export function mirrorCameraX<C extends MirrorableCamera>(camera: C): C {
   if (isMirroredCamera(camera)) return camera;
   camera.userData[AC_MIRROR_X_KEY] = true;
-  const base = THREE.PerspectiveCamera.prototype.updateProjectionMatrix;
-  camera.updateProjectionMatrix = function mirroredUpdateProjectionMatrix(this: THREE.PerspectiveCamera) {
+  const base = camera.updateProjectionMatrix;
+  camera.updateProjectionMatrix = function mirroredUpdateProjectionMatrix(this: MirrorableCamera) {
     base.call(this);
-    this.projectionMatrix.premultiply(MIRROR_X);
+    mat4.multiply(this.projectionMatrix.elements, MIRROR_X, this.projectionMatrix.elements);
     this.projectionMatrixInverse.copy(this.projectionMatrix).invert();
   };
   camera.updateProjectionMatrix();
   return camera;
 }
 
-/** The slice of THREE.WebGLRenderer the culling hook wraps. */
+/** The slice of THREE.WebGLRenderer the culling hook wraps (structural: no three import). */
 export interface MirrorCullingRenderer {
-  renderBufferDirect: (
-    camera: THREE.Camera, scene: THREE.Scene | null, geometry: THREE.BufferGeometry,
-    material: THREE.Material, object: THREE.Object3D, group: unknown,
-  ) => void;
-  state: { setMaterial: (material: THREE.Material, frontFaceCW: boolean) => void };
+  renderBufferDirect(
+    camera: { userData?: Record<string, unknown> }, scene: unknown, geometry: unknown,
+    material: unknown, object: unknown, group: unknown,
+  ): void;
+  state: { setMaterial(material: unknown, frontFaceCW: boolean): void };
 }
 
 const CULLING_INSTALLED = Symbol('acMirrorCulling');

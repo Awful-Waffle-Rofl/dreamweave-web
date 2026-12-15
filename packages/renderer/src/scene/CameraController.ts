@@ -1,4 +1,5 @@
-import * as THREE from 'three';
+import { Vec3 } from '@ac/world-geom/math/vec3obj.js';
+import { CameraPose, type CameraPoseLike } from './CameraPose.js';
 import {
   CAMERA_DEFAULT_ADJUSTMENT_SPEED, CAMERA_DEFAULT_STIFFNESS, CAMERA_FAR_LIMIT, CAMERA_MAX_ELEVATION, CAMERA_IN_HEAD_Y,
   CAMERA_MAP_DISTANCE, CAMERA_MIN_CHAR_DIST, CAMERA_ROTATE_RADIANS, CAMERA_STIFF_BELOW_Z, CAMERA_TURN_INCREMENT,
@@ -105,7 +106,8 @@ const MOVEMENT_EVENT_SOURCES_KEPT = 8;
  * via getRunRate() so movement and animation stay in sync.
  */
 export class CameraController {
-  readonly camera: THREE.PerspectiveCamera;
+  /** The controller's own pose (position and the applied yaw / pitch); the world camera is the camera record, published from the rig's commit. */
+  readonly camera: CameraPoseLike;
 
   lookSpeed: number;
   minPitch: number;
@@ -521,9 +523,9 @@ export class CameraController {
   // ASSESS: the move vector is hoisted out of update() (fresh-eyes audit
   // 2026-06-10 §performance); it is fully re-set every update(), so no
   // state aliases across frames.
-  private readonly scratchMove = new THREE.Vector3();
+  private readonly scratchMove = new Vec3();
 
-  constructor(camera: THREE.PerspectiveCamera, config?: CameraControllerConfig) {
+  constructor(camera: CameraPoseLike = new CameraPose(), config?: CameraControllerConfig) {
     this.camera = camera;
     this.lookSpeed = config?.lookSpeed ?? 0.002;
     this.minPitch = config?.minPitch ?? (-Math.PI / 2 + 0.1);
