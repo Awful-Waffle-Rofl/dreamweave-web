@@ -30,6 +30,8 @@ import { PNG } from 'pngjs';
 import { crop2x, densestWindow, differingShare, captureWithRetakes, noiseMask, otherPlayersJs, sameFx, waitForQuietFx, windowDisturbed } from '../tools/lib/foliage-live-lib.ts';
 import { cameraRecordOf } from './_harness/cameraRecordOf.ts';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
+import { drawAcgl2Frame } from '../packages/renderer/src/dreamweave/acgl2/frame.ts';
+import { PostChain } from '../packages/acgl2/src/post/PostChain.ts';
 import { glslFunction } from './_harness/glslEval.ts';
 import { addChain, addMesh, blockId, frame, matrix, rig as worldRig } from './_harness/acgl2WorldRig.ts';
 
@@ -118,7 +120,7 @@ describe('coverage mips: golden alpha chains from the old build, and what the ch
     expect(Math.min(255, Math.round(100 * s))).toBeGreaterThanOrEqual(200);
   });
 
-  it('the old build\'s budget numbers carry over: 4 ms a frame; a 512x512 build is estimated at 2.75 ms, 1024x1024 at 11 ms', () => {
+  it('the old build\'s budget numbers carry over: a 4 ms burst; a 512x512 build is estimated at 2.75 ms, 1024x1024 at 11 ms', () => {
     expect(COVERAGE_BUDGET_MS).toBe(4);
     expect(estimateCoverageMs(512, 512)).toBeCloseTo(2.752512, 6);
     expect(estimateCoverageMs(1024, 1024)).toBeGreaterThan(COVERAGE_BUDGET_MS);
@@ -639,6 +641,95 @@ describe('the real frame path (Acgl2.beginFrame / drawOpaque on the fake GL)', (
 
 // ------------------------------------------------------------------------------------------------------------------------------------------------
 // 6. the host
+
+describe('the post chain path (F1 scene target): the A2C multisample check reads what the chain built, not what GL answers for the bound framebuffer', () => {
+  const A2C = 0x809e;
+
+  /**
+   * One world frame through the REAL `drawAcgl2Frame` with a REAL PostChain (one enabled stage) over the same world as above. `canvas` is what the canvas has (what the chain asks for),
+   * `offscreen` is what GL answers for SAMPLES while the chain's scene target is bound (the fake lets a test make it differ from the chain's own count), `formatSamples` what the
+   * formats support (so the chain can get fewer samples than the canvas, or none).
+   */
+  function postFrame(o: { foliage: boolean; canvas: number; offscreen: number; formatSamples?: number[]; stage?: boolean; bare?: boolean }) {
+    const r = worldRig({});
+    r.fake.setOptions({ canvasSamples: o.canvas, offscreenSamples: o.offscreen, ...(o.formatSamples ? { formatSamples: o.formatSamples } : {}) });
+    const s0 = r.w.addBlock(blockId(0, 0));
+    const chain = addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE, PIPE_MESH_CLIP], { radius: 2 })]);
+    const m = matrix(96, 2, 96);
+    r.w.addPart(s0, chain, m, m[12], m[13], m[14]);
+    const post = new PostChain(r.fake.gl, { log: () => undefined });
+    post.register({ id: 'probe', enabled: () => o.stage !== false, render(c) { c.drawFullscreen(); } });
+    const f = frame([96, 30, -250]);
+    const world = { getDrawingBufferSize: (v: { x: number; y: number }) => { v.x = 64; v.y = 64; return v; }, getContext: () => r.fake.gl };
+    const from = r.fake.log.length;
+    drawAcgl2Frame({
+      world, background: null, acgl2: r.a, sky: false, now: () => 0,
+      post: o.bare ? { active: () => post.active(), begin: (w, h, k) => post.begin(w, h, k), end: () => post.end() } : post,
+      fog: { on: false, color: new Float32Array(3), near: 0, far: 0 } as never,
+      input: () => ({ ...f, foliageA2c: o.foliage }),
+    });
+    const log = r.fake.since(from);
+    return {
+      r, post,
+      passes: log.filter((c) => c.name === 'uniform1i').map((c) => c.args[1]),
+      a2c: log.filter((c) => (c.name === 'enable' || c.name === 'disable') && c.args[0] === A2C).map((c) => c.name),
+      samplesQueries: log.filter((c) => c.name === 'getParameter' && c.args[0] === 0x80a9).length,
+    };
+  }
+
+  it('the chain really is on and multisampled in these frames (the control the other cases rest on)', () => {
+    const o = postFrame({ foliage: false, canvas: 4, offscreen: 4 });
+    expect(o.post.info().active).toBe(true);
+    expect(o.post.info().samples).toBe(4);
+    expect(o.post.sceneSamples()).toBe(4);
+  });
+
+  it('post chain AND foliage on, the scene target 4x multisampled while GL would answer 0 for the bound framebuffer: the clip draw is still pass 3 with A2C on, from DrawTarget.samples, no SAMPLES query', () => {
+    const o = postFrame({ foliage: true, canvas: 4, offscreen: 0 });
+    expect(o.post.info().samples).toBe(4);
+    expect(o.passes).toContain(3);
+    expect(o.a2c).toContain('enable');
+    expect(o.a2c[o.a2c.length - 1]).toBe('disable');
+    expect(o.r.a.foliage.lastSamples).toBe(4);
+    expect(o.r.a.foliage.a2cLists).toBeGreaterThan(0);
+    expect(o.r.a.foliage.noSamples).toBe(0);
+    expect(o.r.a.foliage.probes).toBe(0);
+    expect(o.samplesQueries).toBe(1); // the chain's own canvas probe in begin(), not acgl2's
+  });
+
+  it('the chain gets fewer samples than the canvas (its formats cap at 2): acgl2 is told 2, and A2C still runs', () => {
+    const o = postFrame({ foliage: true, canvas: 4, offscreen: 0, formatSamples: [2] });
+    expect(o.post.info().samples).toBe(2);
+    expect(o.r.a.foliage.lastSamples).toBe(2);
+    expect(o.r.a.foliage.probes).toBe(0);
+    expect(o.passes).toContain(3);
+  });
+
+  it('the chain falls to a single-sample scene target while GL would answer 4: the standard table is used (no A2C into one sample), whatever GL says', () => {
+    const o = postFrame({ foliage: true, canvas: 4, offscreen: 4, formatSamples: [] });
+    expect(o.post.info().samples).toBe(0);
+    expect(o.r.a.foliage.lastSamples).toBe(0);
+    expect(o.r.a.foliage.noSamples).toBe(1);
+    expect(o.r.a.foliage.a2cLists).toBe(0);
+    expect(o.r.a.foliage.probes).toBe(0);
+    expect(o.passes).not.toContain(3);
+    expect(o.a2c).not.toContain('enable');
+  });
+
+  it('no stage enabled: the world draws on the canvas, so acgl2 still asks GL once (the canvas path is unchanged by the chain being there)', () => {
+    const o = postFrame({ foliage: true, canvas: 4, offscreen: 0, stage: false });
+    expect(o.post.info().samples).toBeNull();
+    expect(o.r.a.foliage.probes).toBe(1);
+    expect(o.r.a.foliage.lastSamples).toBe(4);
+    expect(o.passes).toContain(3);
+  });
+
+  it('a chain without sceneSamples (a fake) leaves the question to GL, as before: acgl2 asks for the bound scene framebuffer, once', () => {
+    const o = postFrame({ foliage: true, canvas: 4, offscreen: 2, bare: true });
+    expect(o.r.a.foliage.probes).toBe(1);
+    expect(o.r.a.foliage.lastSamples).toBe(2);
+  });
+});
 
 describe('the host: the record, the frame input and the installer', () => {
   const ctx = (foliage: boolean) => ({ effects: { foliage } }) as never;

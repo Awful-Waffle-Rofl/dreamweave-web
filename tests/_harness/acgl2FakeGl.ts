@@ -75,6 +75,11 @@ export interface FakeGlOptions {
   maxSamples?: number;
   /** SAMPLES answer, the sample count of the bound draw framebuffer (default 0: a single-sampled default framebuffer, `antialias: false`). */
   framebufferSamples?: number;
+  /**
+   * getParameter(SAMPLES) while a NON-default framebuffer is bound for drawing (an offscreen target): this count, whatever the canvas has. Unset: the same answer as for the default
+   * framebuffer (`framebufferSamples ?? canvasSamples`), so every existing test is unchanged. Lets a test make the GL answer for an offscreen target differ from what the host knows about it.
+   */
+  offscreenSamples?: number;
   /** checkFramebufferStatus result is incomplete. */
   incompleteFramebuffer?: boolean;
   /** checkFramebufferStatus answers this when given (a status enum), taking precedence over `incompleteFramebuffer`: lets a test refuse one kind of target. */
@@ -224,6 +229,8 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
   const textures: FakeTexture[] = [];
   const texBound = new Map<number, FakeTexture | null>();
   let activeUnit = REAL.TEXTURE0;
+  /** The framebuffer bound for drawing (null: the default one). */
+  let drawFb: FakeObject | null = null;
   const multi = {
     multiDrawElementsWEBGL: (...args: unknown[]): void => {
       log.push({ name: 'multiDrawElementsWEBGL', args: args.map(snapshot) });
@@ -238,7 +245,7 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
       switch (p) {
         case REAL.MAX_TEXTURE_SIZE: return limits.maxTextureSize;
         case REAL.MAX_SAMPLES: return opts.maxSamples ?? 0;
-        case REAL.SAMPLES: return opts.framebufferSamples ?? opts.canvasSamples ?? 0;
+        case REAL.SAMPLES: return drawFb !== null && opts.offscreenSamples !== undefined ? opts.offscreenSamples : opts.framebufferSamples ?? opts.canvasSamples ?? 0;
         case REAL.MAX_ARRAY_TEXTURE_LAYERS: return limits.maxArrayTextureLayers;
         case REAL.MAX_UNIFORM_BLOCK_SIZE: return limits.maxUniformBlockSize;
         case REAL.MAX_UNIFORM_BUFFER_BINDINGS: return limits.maxUniformBufferBindings;
@@ -292,6 +299,7 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
     createTexture: () => { const t = make('texture') as FakeTexture; t.storage = null; t.uploads = []; t.params = {}; textures.push(t); return t; },
     createShader: () => make('shader'),
     createProgram: () => make('program'),
+    bindFramebuffer: (t, f) => { if (t === REAL.FRAMEBUFFER || t === REAL.DRAW_FRAMEBUFFER) drawFb = (f as FakeObject | null) ?? null; return undefined; },
     createFramebuffer: () => make('framebuffer'),
     createRenderbuffer: () => make('renderbuffer'),
     isContextLost: () => !!opts.contextLost,
