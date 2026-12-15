@@ -34,6 +34,7 @@ import { Particles } from './particles/Particles.js';
 import { HorizonRing } from './world/HorizonRing.js';
 import { MarkerPass } from './world/Markers.js';
 import { PostChain } from './post/PostChain.js';
+import { createGradeStage } from './post/GradeStage.js';
 import { SkyPass, type SkyFrameInput } from './sky/SkyPass.js';
 import { SkyGradient } from './sky/SkyGradient.js';
 import { SkyProbe, type SkyProbeOptions } from './sky/SkyProbe.js';
@@ -54,6 +55,8 @@ import { TEX_UNIT_ALPHA, TEX_UNIT_TERRAIN } from './gl/Units.js';
 export * from './post/PostStage.js';
 export * from './post/PostChain.js';
 export * from './post/IdentityStage.js';
+export * from './post/GradeStage.js';
+export { GRADE_EXPOSURE, GRADE_FRAGMENT, GRADE_SATURATION, GRADE_SOURCE_RAMP, HDR_LIGHT_CEILING } from './shaders/grade.js';
 export { compilePostProgram, POST_VERTEX, POST_COPY_FRAGMENT, POST_COPY_DEPTH_FRAGMENT } from './post/shaders.js';
 export * from './gl/Capabilities.js';
 export * from './gl/GlStateCache.js';
@@ -180,6 +183,12 @@ export interface FrameInput {
    * feature is off and no weapon light is collected. It is separate from `glowGain` because the viewer's own gain rule differs (a lamp never lights a dungeon, a weapon does).
    */
   weaponGlowGain?: number;
+  /**
+   * The HDR light ceiling (docs/acgl2-dropped-enhanced.md section 5): the highest light the `land` and `mesh` programs let a LIT surface reach (`texel * clamp(light, 0, ceiling)`),
+   * 1.0 being retail's clamp. Above 1.0 only while the world draws into a float (RGBA16F) post target, which the HOST guarantees (dreamweave/acgl2/frame.ts lowers it to 1 otherwise) and
+   * only outdoors: a sealed interior (cell frame mode 2) is 1 whatever this says, and the cell program never reads it. Luminous surfaces keep 1.0. 1 (retail) when omitted or below 1.
+   */
+  hdrCeiling?: number;
   /**
    * Anisotropic filtering for every texture array: the model and surface textures and both terrain arrays (colour and alpha maps,
    * which three's TextureSamplerPrefs filters the same way as every registered texture). Retail's Texture Filtering = Anisotropic
@@ -438,6 +447,7 @@ export class Acgl2 {
     const gl = init.gl;
     this.gl = gl;
     this.post = new PostChain(gl);
+    this.post.register(createGradeStage(() => this.post.grade)); // E3: the built-in colour grade, on while the host's `post.grade` switch is
     this.caps = readCapabilities(gl);
     this.cache = new GlStateCache(gl);
     this.executor = new Executor(this.cache, this.caps.multiDraw, init.executor);

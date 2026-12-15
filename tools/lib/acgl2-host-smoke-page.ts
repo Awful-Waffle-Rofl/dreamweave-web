@@ -14,7 +14,7 @@
  * (C13b: three drew the plain frames these once compared against, and the render-target scenario, so both are gone with three's draw path.)
  */
 import { WorldCanvas } from '../../packages/renderer/src/scene/WorldCanvas.js';
-import { Acgl2, PostChain, compilePostProgram, type PostStage } from '../../packages/acgl2/src/index.js';
+import { Acgl2, PostChain, compilePostProgram, createGradeStage, type PostStage } from '../../packages/acgl2/src/index.js';
 import { drawAcgl2Frame, type Acgl2FrameApi } from '../../packages/renderer/src/dreamweave/acgl2/frame.js';
 import { FrameInputBuilder } from '../../packages/renderer/src/dreamweave/acgl2/frameInput.js';
 import { createSkyLightsRecord, setSunDir, skyFog } from '../../packages/world-geom/src/records/skyLight.js';
@@ -182,6 +182,7 @@ try {
     };
     const quad = (x0: number, y0: number, x1: number, y1: number): number[] => [x0, y0, x1, y0, x0, y1, x0, y1, x1, y0, x1, y1];
     let markersOn = true;
+    let patches: Array<{ x0: number; y0: number; x1: number; y1: number; rgb: number[] }> | null = null;
     // the stand-in world: opaque = a red lower-left triangle at depth 0.5 (window); the markers = blue behind it (0.7) on the right half, green in front of it (0.3) along the top
     const drawMarks = (t: { framebuffer: WebGLFramebuffer | null }): void => {
       shape(t.framebuffer, quad(0, -1, 1, 1), 0.4, BLUE, true, false);
@@ -191,7 +192,11 @@ try {
     const standIn: Acgl2FrameApi = {
       beginFrame: () => {},
       invalidateGlState: () => {},
-      drawOpaque: (t) => { shape(t.framebuffer, [-1, -1, 1, -1, -1, 1], 0, RED, true, true); dirty(g2); },
+      drawOpaque: (t) => {
+        if (patches) for (const p of patches) shape(t.framebuffer, quad(p.x0, p.y0, p.x1, p.y1), 0, p.rgb.map((v) => v * 255) as Rgb, true, true); // E3: flat patches at float values (a float scene target keeps them above 1)
+        else shape(t.framebuffer, [-1, -1, 1, -1, -1, 1], 0, RED, true, true);
+        dirty(g2);
+      },
       drawAlpha: (t, defer) => { if (markersOn && defer !== true) drawMarks(t); },
       drawMarkers: (t) => { if (markersOn) drawMarks(t); },
       markersActive: () => markersOn,
@@ -308,6 +313,57 @@ try {
       frameAa(); const ldr = readAa(); e2('ldr frame');
       results.push(chk(`control: without the HDR ask the same two stages clamp between them (scene format ${chain.info().format})`, ldr, [['the fog clear, clamped at 1 then halved', 25, 48, [127, 127, 127]]]));
       up2(); down2(); hdrOn = false; markersOn = true;
+      // 6. E3, the colour grade stage on a real driver: flat patches at float values (RGBA16F keeps the ones above 1) through the BUILT-IN grade stage, compared with a CPU reference
+      //    transcribed from the OLD three.js GLSL (look/grade.ts:17-40 and GfxPipeline.ts:172-200 at 95ea11c5), not from the new shader. Four patches over the 0.75 fog clear.
+      {
+        const grade = createGradeStage(() => true);
+        const removeGrade = chain.register(grade);
+        const old = (s0: number[], px: number, py: number): number[] => {
+          const sm = (e0: number, e1: number, x: number): number => { const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
+          const sh1 = (x: number): number => { const k = 0.75; return x <= k ? x : k + (1 - k) * (1 - Math.exp(-(x - k) / (1 - k))); };
+          const wSrc = sm(1.32, 1.6, Math.max(...s0));
+          let c = s0.map((v) => v * 1.0);
+          c = c.map((v) => Math.min(v, 6e4));
+          const m = Math.max(...c);
+          const hue = m <= 0.75 ? c : c.map((v) => v * (sh1(m) / m));
+          c = hue.map((h, i) => h + (Math.min(c[i], 1) - h) * wSrc);
+          const lum = (v: number[]): number => v[0] * 0.2126 + v[1] * 0.7152 + v[2] * 0.0722;
+          const l0 = lum(c);
+          c = c.map((v) => Math.max(l0 + (v - l0) * 1.15, 0));
+          c = c.map((v) => Math.min(1, Math.max(0, v)));
+          c = c.map((v) => v + (v * v * (3 - 2 * v) - v) * 0.22);
+          const lw = lum(c);
+          const t = sm(0.15, 0.75, lw);
+          const cool = [0.97, 0.99, 1.04], warm = [1.025, 1.01, 0.98];
+          c = c.map((v, i) => v * (cool[i] + (warm[i] - cool[i]) * t));
+          const qx = (px + 0.5) / PW - 0.5, qy = (py + 0.5) / PW - 0.5;
+          c = c.map((v) => v * (1 - 0.22 * (qx * qx + qy * qy)));
+          c = c.map((v) => Math.min(1, Math.max(0, v)));
+          if (wSrc > 0) c = c.map((v, i) => v + (Math.min(s0[i], 1) - v) * wSrc);
+          return c.map((v) => v * 255);
+        };
+        // NDC quads on a 64 px canvas: pixel centres (8, 8), (24, 8), (40, 8), (56, 8) in 8x8-pixel patches along the bottom row
+        const cols = [[0.5, 0.5, 0.5], [1.3, 1.25, 1.1], [2.0, 1.8, 0.5], [0.8, 0.3, 0.2]];
+        patches = cols.map((rgb, i) => ({ x0: -1 + i * 0.5, y0: -1, x1: -0.5 + i * 0.5, y1: -0.75, rgb }));
+        markersOn = false;
+        frameAa(); const g = readAa(); e2('grade frame');
+        const fmtG = chain.info().format;
+        const names = ['a mid grey (0.5, 0.5, 0.5)', 'a sunlit stone highlight (1.3, 1.25, 1.1): the shoulder rolls it off', 'a light source (2.0, 1.8, 0.5): restored to Classic\'s clipped colour', 'a saturated colour (0.8, 0.3, 0.2)'];
+        const layoutG: Array<[string, number, number, Rgb]> = cols.map((rgb, i) => { const x = 4 + i * 16, y = 4; return [names[i], x, y, old(rgb, x, y).map((v) => Math.round(v)) as Rgb]; });
+        results.push(chk(`the grade stage matches the old composite stage on a real driver (scene format ${fmtG})`, g, layoutG));
+        // controls: the grade really changed the picture (the same patches through no stage would be the raw colours), and the light source is exactly the clipped scene colour
+        const rawStone = [1.3, 1.25, 1.1].map((v) => Math.round(Math.min(1, v) * 255));
+        const gotStone = pxAa(g, 20, 4).slice(0, 3);
+        results.push({ name: 'control: the graded highlight differs from the plain clamp by more than the tolerance', ok: Math.max(...gotStone.map((v, i) => Math.abs(v - rawStone[i]))) > 6, samples: [], note: `graded ${gotStone} vs clamped ${rawStone}` });
+        const gotSrc = pxAa(g, 36, 4).slice(0, 3);
+        results.push({ name: 'a light source pixel (2.0, 1.8, 0.5) shows the exact clipped colour (255, 255, 128), vignette and all untouched', ok: Math.abs(gotSrc[0] - 255) <= 1 && Math.abs(gotSrc[1] - 255) <= 1 && Math.abs(gotSrc[2] - 128) <= 3, samples: [], note: `got ${gotSrc}` });
+        results.push({ name: 'the grade asked for an RGBA16F target on a context with EXT_color_buffer_float', ok: hasFloat ? fmtG === 'rgba16f' : fmtG === 'rgba8', samples: [], note: `float ext ${hasFloat}, format ${fmtG}` });
+        // the overlay is not graded (drawn after the composite)
+        frameAa({ overlay: () => { g2.bindFramebuffer(g2.FRAMEBUFFER, null); g2.viewport(0, 0, PW, PW); g2.enable(g2.SCISSOR_TEST); g2.scissor(56, 56, 8, 8); g2.clearColor(1, 1, 1, 1); g2.clear(g2.COLOR_BUFFER_BIT); g2.disable(g2.SCISSOR_TEST); } });
+        const ov = readAa();
+        results.push(chk('the overlay drawn after the composite is untouched by the grade (a white corner stays 255)', ov, [['the overlay corner (white)', 60, 60, [255, 255, 255]]]));
+        patches = null; removeGrade(); markersOn = true;
+      }
       // 5. back to nothing enabled: the frame is the canvas frame again, byte for byte
       frameAa(); const again = readAa();
       results.push({ name: 'with no stage enabled the frame is the canvas frame again, byte for byte', ok: diffPx(direct, again).count === 0, samples: [] });

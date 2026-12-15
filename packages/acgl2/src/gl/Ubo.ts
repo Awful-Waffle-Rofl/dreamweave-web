@@ -2,7 +2,7 @@
  * The Frame uniform block (std140) and the block-offset data texture: pure packers plus the GL objects that hold them (updated once per
  * frame with bufferSubData / texSubImage2D).
  *
- * ---- Frame (binding 0), 160 bytes, floats [index] ---------------------------------------------------------------------
+ * ---- Frame (binding 0), 176 bytes, floats [index] ---------------------------------------------------------------------
  *   mat4  viewProj        [0..15]   column-major; proj * (view ROTATION only). View translation is left out on purpose:
  *                                   every position the shaders see is camera-relative (block offset - camera, see Blocks).
  *   vec4  sunDir          [16..19]  xyz = unit vector from the surface TOWARD the sun, world space (Y up); w = landTexScale (the land program's terrain texture coordinates per
@@ -16,6 +16,8 @@
  *   vec4  fogParams       [32..35]  x = near, y = far (view-space depth), z = outputSrgb (1 = the target stores display-encoded values, i.e. the canvas OR any scene target three.js treats as sRGB, whatever its storage format: the gamma-space result is written as-is; 0 = only a target three.js treats as linear: decoded to linear once), w = time (s)
  *   vec4  detail          [36..39]  x = BUILDING detail tiling, y = ENVIRONMENT detail tiling (the region's detail_tex_tiling), each 0 when that kind is off (the option is off, or
  *                                   the region names no detail image for it): the `mesh` program reads x for building parts, the `cell` program y for env-cell structure; z, w unused
+ *   vec4  look            [40..43]  y = the HDR light ceiling (1 = retail's clamp; the E5 HDR ceiling lifts it, read by the `land` and `mesh` programs only: `retailColorCeil`, `vertexLight`
+ *                                   with `hdr`); x, z, w unused
  * std140 rules applied: mat4 = 4 vec4 columns; every member here is a vec4/mat4, so there is no padding to get wrong.
  *
  * ---- Blocks (texture unit TEX_UNIT_BLOCKS), RGBA32F, BLOCK_TEX_WIDTH x BLOCK_TEX_ROWS texels; texel i = block slot i ---------------
@@ -27,7 +29,7 @@ import type { GlStateCache } from './GlStateCache.js';
 import { BLOCK_TEX_ROWS, BLOCK_TEX_WIDTH, MAX_BLOCKS } from './Capabilities.js';
 import { TEX_UNIT_BLOCKS, UBO_BINDING_FRAME } from './Units.js';
 
-export const FRAME_FLOATS = 40;
+export const FRAME_FLOATS = 44;
 export const FRAME_BYTES = FRAME_FLOATS * 4;
 export const BLOCKS_FLOATS = MAX_BLOCKS * 4;
 export const BLOCKS_BYTES = BLOCKS_FLOATS * 4;
@@ -35,7 +37,7 @@ export const BLOCKS_BYTES = BLOCKS_FLOATS * 4;
 /** Float offsets of every Frame member (std140). */
 export const FRAME_OFFSET = {
   viewProj: 0, sunDir: 16, sunColor: 20, ambient: 24, objectAmbientScale: 27, fogColor: 28, fogEnabled: 31,
-  fogNear: 32, fogFar: 33, outputSrgb: 34, time: 35, landTexScale: 19, mipBias: 23, detailBuilding: 36, detailEnvironment: 37,
+  fogNear: 32, fogFar: 33, outputSrgb: 34, time: 35, landTexScale: 19, mipBias: 23, detailBuilding: 36, detailEnvironment: 37, hdrCeiling: 41,
 } as const;
 
 export interface FrameUboInput {
@@ -57,6 +59,8 @@ export interface FrameUboInput {
   /** Detail tiling for building parts / env-cell structure, 0 = off (Frame.detail.x / .y); 0 when omitted. */
   detailBuilding?: number;
   detailEnvironment?: number;
+  /** The light ceiling the `land` and `mesh` programs clamp a lit surface to (Frame.look.y); 1 (retail's clamp) when omitted. Never below 1. */
+  hdrCeiling?: number;
 }
 
 const ROT_SCRATCH = new Float64Array(16);
@@ -89,6 +93,7 @@ export function packFrame(out: Float32Array, f: FrameUboInput): void {
   out[FRAME_OFFSET.mipBias] = f.mipBias ?? 0;
   out[FRAME_OFFSET.detailBuilding] = f.detailBuilding ?? 0;
   out[FRAME_OFFSET.detailEnvironment] = f.detailEnvironment ?? 0;
+  out[FRAME_OFFSET.hdrCeiling] = f.hdrCeiling !== undefined && f.hdrCeiling > 1 ? f.hdrCeiling : 1;
   out[FRAME_OFFSET.objectAmbientScale] = f.objectAmbientScale;
   if (f.fog) {
     for (let i = 0; i < 3; i++) out[FRAME_OFFSET.fogColor + i] = f.fog.color[i];

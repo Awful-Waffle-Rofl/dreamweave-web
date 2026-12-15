@@ -16,6 +16,7 @@ import { skyDetail, createSkyDetailRecord, pushSkyDetailMoon, clearSkyDetailReco
 import { skyClouds, createSkyCloudsRecord } from '@ac/world-geom/records/skyClouds.js';
 import { skyDiscs, createSkyDiscRecord, setSkyDiscs, skyDiscKind } from '@ac/world-geom/records/skyDisc.js';
 import { skyLayers, createSkyLayersRecord, setSkyLayers, skyLayerPartFogged } from '@ac/world-geom/records/skyLayers.js';
+import { createGradeRecord, gradeRecord, GRADE_HDR_CEILING } from '@ac/world-geom/records/grade.js';
 import { horizonRing, createHorizonRingRecord, setHorizonSector, clearHorizonRing } from '@ac/world-geom/records/horizonRing.js';
 
 describe('world-geom records: three-free', () => {
@@ -32,6 +33,7 @@ describe('world-geom records: three-free', () => {
     expect([ring.sectors.size, ring.triangles, ring.version]).toEqual([1, 1, 1]);
     clearHorizonRing(ring);
     expect([ring.sectors.size, ring.triangles, ring.shown, horizonRing.shown]).toEqual([0, 0, false, false]);
+    expect([createGradeRecord(), gradeRecord.on, GRADE_HDR_CEILING]).toEqual([{ on: false, hdrCeiling: 1 }, false, 1.3]);
     expect(createSkyVeilRecord().faces).toBeNull();
     expect([skyVeil.on, skyVeil.cloudScale, veilSphere().indices.length]).toEqual([false, 1, 27072]);
     expect([createSkyGradientRecord().on, gradientSphere().indices.length]).toEqual([true, 2880]);

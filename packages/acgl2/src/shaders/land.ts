@@ -30,7 +30,7 @@ layout(location = 0) in vec3 a_pos;
 layout(location = 1) in vec3 a_normal;
 layout(location = 2) in vec2 a_uv;
 ${GLSL_BLOCKS}${GLSL_BLOCK_OFFSETS}uniform ivec2 u_draw;
-${GLSL_VERTEX_FOG}${vertexLight('1.0')}${GLSL_SHADOW_VERTEX}out vec2 v_local;
+${GLSL_VERTEX_FOG}${vertexLight('1.0', true)}${GLSL_SHADOW_VERTEX}out vec2 v_local;
 out vec2 v_uv;
 out vec3 v_light;
 out vec3 v_rel;
@@ -107,7 +107,7 @@ void main() {
     ivec2 st = surfaceTexel(v_slot);
     vec4 s0 = texelFetch(u_surfaces, st, 0);
     vec4 texel0 = texture(u_tex, vec3(v_uv, s0.y), u_sunColor.w);
-${reencode(p, 'texel0')}    o_color = vec4(retailColor(texel0.rgb, shadedLight(v_light) + glow, s0.w, v_fog, false), 1.0);
+${reencode(p, 'texel0')}    o_color = vec4(retailColorCeil(texel0.rgb, shadedLight(v_light) + glow, s0.w, v_fog, false, u_look.y), 1.0);
     return;
   }
   float side = float(v_side);
@@ -150,7 +150,7 @@ ${reencode(p, 'texel0')}    o_color = vec4(retailColor(texel0.rgb, shadedLight(v
     }
   }
   vec4 texel = vec4(c, 1.0);
-  o_color = vec4(retailColor(texel.rgb, shadedLight(v_light) + glow, 0.0, v_fog, false), 1.0);
+  o_color = vec4(retailColorCeil(texel.rgb, shadedLight(v_light) + glow, 0.0, v_fog, false, u_look.y), 1.0);
 }
 `;
 }

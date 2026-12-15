@@ -50,6 +50,11 @@ export interface PostFrameApi {
   /** Resolve, run the stages, composite onto the default framebuffer (left bound, the viewport the whole buffer). Call `Acgl2.invalidateGlState()` after. */
   end(): void;
   /**
+   * The scene target the frame is drawing into holds float colour (RGBA16F), so a colour above 1.0 survives to the stages. Valid after `begin()`; false before it and when the chain is not
+   * the target. The host lifts the HDR light ceiling only while this is true. Optional: a chain without it never has an HDR target.
+   */
+  hdrTarget?(): boolean;
+  /**
    * `begin` failed (the driver refused the target): turn the chain off for the rest of the session (until the context is restored) so the frame, and every frame after, draws on the canvas
    * as it did before any stage existed. Optional: a chain without it makes the host fail the frame instead.
    */
@@ -93,6 +98,11 @@ const FRAMEBUFFER_COMPLETE = 0x8cd5;
 export class PostChain implements PostFrameApi {
   /** The diagnostics switch; the host copies a debug knob into it every frame. */
   debug: PostDebugMode = 'none';
+  /**
+   * The colour grade (E3) is on this frame: the host copies the `grade` effect into it every frame, before `active()` (dreamweave/acgl2/install.ts). The `Acgl2` instance registers the built-in
+   * grade stage (GradeStage.ts) with `enabled: () => post.grade`; a bare `PostChain` has no such stage and ignores the flag.
+   */
+  grade = false;
   private readonly stages: PostStage[] = [];
   private readonly seq = new Map<PostStage, number>();
   private nextSeq = 0;
@@ -141,6 +151,9 @@ export class PostChain implements PostFrameApi {
       if (!this.gl.isContextLost()) stage.release?.();
     };
   }
+
+  /** The scene target holds RGBA16F colour right now (set by `begin`, cleared when the targets are freed). */
+  hdrTarget(): boolean { return this.gpu !== null && this.gpu.format === 'rgba16f'; }
 
   /** The registered stage ids in run order (enabled or not). */
   stageIds(): string[] { return this.stages.map((s) => s.id); }

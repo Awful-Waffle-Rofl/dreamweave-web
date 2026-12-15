@@ -69,8 +69,8 @@ describe('the consumers: land and mesh declare the Lights block and add the glow
     const f = norm(byName('land').fragment);
     expect(f).toContain('uniform Lights {');
     expect(f).toContain('if (u_lightCount.z > 0) glow = glowLight(v_rel, normalize(v_nrm));');
-    expect(f).toContain('retailColor(texel0.rgb, shadedLight(v_light) + glow, s0.w, v_fog, false)'); // a block packed without cell layers
-    expect(f).toContain('retailColor(texel.rgb, shadedLight(v_light) + glow, 0.0, v_fog, false)'); // the layered terrain
+    expect(f).toContain('retailColorCeil(texel0.rgb, shadedLight(v_light) + glow, s0.w, v_fog, false, u_look.y)'); // a block packed without cell layers
+    expect(f).toContain('retailColorCeil(texel.rgb, shadedLight(v_light) + glow, 0.0, v_fog, false, u_look.y)'); // the layered terrain
     const v = norm(byName('land').vertex);
     expect(v).toContain('v_rel = rel;');
     expect(v).toContain('v_nrm = a_normal;');

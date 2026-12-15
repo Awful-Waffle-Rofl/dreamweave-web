@@ -1,0 +1,60 @@
+/**
+ * The colour grade fragment (E3): a fullscreen post stage, last in the chain, port of the pre-acgl2 build's composite stage `look/grade.ts` at 95ea11c5
+ * (`gfx/look/grade.ts:17-40`, the `PARS` and `BODY` strings). The maths is carried over line for line: a hue-preserving highlight shoulder, a little saturation, a gentle S-curve,
+ * warm highlights and cool shadows, a vignette.
+ *
+ * Same colour space, so no constant is re-tuned: the old build's scene target held the retail DISPLAY-ENCODED (gamma-space) colour too (RetailLighting wrote it as-is and the
+ * target was tagged sRGB, `common.ts` header), and the composite read it with `texelFetch` and wrote it to the canvas without an encode. acgl2's scene target holds the same values,
+ * and the chain's final composite is the same exact copy.
+ *
+ * The old composite also owned a "light-source restore" (`GfxPipeline.ts:172-200`, `DW_SOURCE_RAMP` [1.32, 1.6] in `uniforms.ts:21`): where the SCENE's brightest channel is above any
+ * lit surface can reach (the HDR ceiling is 1.3), the pixel is a light source (a flame core, a lamp, a swirl) and shows Classic's clipped colour, not the graded one. That is carried
+ * here as `wSrc`, computed from this stage's own input (the picture so far). With an RGBA8 target nothing exceeds 1.0 and `wSrc` is 0.
+ */
+import { GLSL_PRECISION, GLSL_VERSION } from './common.js';
+
+/** `gfx/look/grade.ts:14` (GRADE_EXPOSURE at 95ea11c5). */
+export const GRADE_EXPOSURE = 1.0;
+/** `gfx/look/grade.ts:15` (GRADE_SATURATION at 95ea11c5). */
+export const GRADE_SATURATION = 1.15;
+/** `gfx/uniforms.ts:14` (DW_LIGHT_CEILING_HDR at 95ea11c5): the highest light a lit surface reaches while the HDR ceiling is on. */
+export const HDR_LIGHT_CEILING = 1.3;
+/** `gfx/uniforms.ts:21` (DW_SOURCE_RAMP at 95ea11c5): the light-source restore's smoothstep over the brightest channel. `lo` is above HDR_LIGHT_CEILING, so a lit surface is never restored. */
+export const GRADE_SOURCE_RAMP = [1.32, 1.6] as const;
+
+const f = (v: number): string => (Number.isInteger(v) ? `${v}.0` : `${v}`);
+
+/** The grade fragment: reads `u_color` (unit 0) at its own pixel, writes the graded colour. Alpha is the input's, clamped to 0..1 (the canvas copy keeps it, an RGBA16F alpha can leave 0..1). */
+export const GRADE_FRAGMENT = `${GLSL_VERSION}${GLSL_PRECISION}uniform sampler2D u_color;
+uniform vec2 u_grade; // x = exposure, y = saturation (set once at link)
+out vec4 o_color;
+float shoulder1( float x ) {
+  const float k = 0.75;
+  return x <= k ? x : k + ( 1.0 - k ) * ( 1.0 - exp( - ( x - k ) / ( 1.0 - k ) ) );
+}
+vec3 shoulder( vec3 x, float w ) {
+  x = min( x, vec3( 6.0e4 ) );
+  float m = max( max( x.r, x.g ), x.b );
+  vec3 hue = m <= 0.75 ? x : x * ( shoulder1( m ) / m );
+  return mix( hue, min( x, vec3( 1.0 ) ), w );
+}
+void main() {
+  vec4 s = texelFetch( u_color, ivec2( gl_FragCoord.xy ), 0 );
+  vec3 s0 = s.rgb;
+  float wSrc = smoothstep( ${f(GRADE_SOURCE_RAMP[0])}, ${f(GRADE_SOURCE_RAMP[1])}, max( max( s0.r, s0.g ), s0.b ) );
+  vec3 c = s0;
+  c *= u_grade.x;
+  c = shoulder( c, wSrc );
+  float lum = dot( c, vec3( 0.2126, 0.7152, 0.0722 ) );
+  c = max( mix( vec3( lum ), c, u_grade.y ), 0.0 );
+  c = clamp( c, 0.0, 1.0 );
+  c = mix( c, c * c * ( 3.0 - 2.0 * c ), 0.22 );
+  float lw = dot( c, vec3( 0.2126, 0.7152, 0.0722 ) );
+  c *= mix( vec3( 0.97, 0.99, 1.04 ), vec3( 1.025, 1.01, 0.98 ), smoothstep( 0.15, 0.75, lw ) );
+  vec2 q = gl_FragCoord.xy / vec2( textureSize( u_color, 0 ) ) - 0.5;
+  c *= 1.0 - 0.22 * dot( q, q );
+  c = clamp( c, 0.0, 1.0 );
+  if ( wSrc > 0.0 ) c = mix( c, min( s0, vec3( 1.0 ) ), wSrc );
+  o_color = vec4( c, clamp( s.a, 0.0, 1.0 ) );
+}
+`;

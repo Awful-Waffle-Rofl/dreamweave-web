@@ -12,9 +12,9 @@ Deleted in C7 (with the three shadow pass): the foliage alpha-to-coverage files 
 |---|---|---|---|---|---|
 | Bloom | `bloom` | no | yes | yes | 1 |
 | Ambient occlusion (AO) | `ao` | no | yes | yes | 2 |
-| Colour grade | `grade` | yes | yes | yes | 3 |
+| Colour grade (REINSTATED, see section 3) | `grade` | yes | yes | yes | 3 |
 | Hemisphere ambient tint | `hemi` | yes | yes | yes | 4 |
-| HDR light ceiling | (runs with `grade`) | yes | yes | yes | 5 |
+| HDR light ceiling (REINSTATED, see section 5) | (runs with `grade`) | yes | yes | yes | 5 |
 | Lamp and torch lights (REINSTATED for landblock statics, see section 6) | `lights` | no | yes | yes | 6 |
 | Elemental weapon lights (REINSTATED, weapon glow only, see section 7) | `lights` | no | yes | yes | 7 |
 | Per-pixel lighting | `smoothing` | no | no | yes | 8 |
@@ -27,7 +27,7 @@ Deleted in C7 (with the three shadow pass): the foliage alpha-to-coverage files 
 
 Cost: no per-effect GPU or CPU number is recorded in this repo. `docs/performance-budgets.md:686-720` documents the tool that would measure them (`tools/gfx-ab.ts`, per-preset GPU and CPU ms) but holds no results for these effects. Every section below therefore says "not measured" unless a design budget exists, and a design budget is a cap the plan set, not a measurement.
 
-Reinstating, in general: **the post chain infrastructure is REINSTATED (F1).** acgl2 now owns an offscreen scene target and a stage registry (`packages/acgl2/src/post/`, `acgl2.post`; `packages/acgl2/README.md`, "Post chain (F1)"). While at least one stage is enabled the host frame draws the world into that target (multisampled with the canvas's sample count, RGBA8 or RGBA16F for an HDR stage, depth and stencil), resolves it, runs the stages in order and composites onto the canvas before the world markers and the overlay hook, which are never post-processed. With no stage enabled the frame is the canvas frame it always was. A post effect (bloom, AO, grade) is now a `PostStage` registered on `acgl2.post`; **no effect is wired yet**, the chain carries only its built-in identity stage (tests, the smoke, the cost measurement). What is NOT reinstated by F1: any look. The sections below still say what each effect needs; read "a pass on the host's target" as "a stage on `acgl2.post`". A shader step goes into acgl2's own programs (`packages/acgl2/src/shaders/`: `land.ts`, `mesh.ts`, `cell.ts`, shared light code in `common.ts`).
+Reinstating, in general: **the post chain infrastructure is REINSTATED (F1).** acgl2 now owns an offscreen scene target and a stage registry (`packages/acgl2/src/post/`, `acgl2.post`; `packages/acgl2/README.md`, "Post chain (F1)"). While at least one stage is enabled the host frame draws the world into that target (multisampled with the canvas's sample count, RGBA8 or RGBA16F for an HDR stage, depth and stencil), resolves it, runs the stages in order and composites onto the canvas before the world markers and the overlay hook, which are never post-processed. With no stage enabled the frame is the canvas frame it always was. A post effect (bloom, AO, grade) is now a `PostStage` registered on `acgl2.post`; the colour grade (section 3) is the first effect wired onto it, next to the built-in identity stage (tests, the smoke, the cost measurement). What is NOT reinstated by F1: any look. The sections below still say what each effect needs; read "a pass on the host's target" as "a stage on `acgl2.post`". A shader step goes into acgl2's own programs (`packages/acgl2/src/shaders/`: `land.ts`, `mesh.ts`, `cell.ts`, shared light code in `common.ts`).
 
 ## 1. Bloom
 
@@ -51,7 +51,7 @@ Reinstating, in general: **the post chain infrastructure is REINSTATED (F1).** a
 - **Presets:** Low, Medium, High (`GfxSettings.ts:21-23`).
 - **Code:** [`look/grade.ts:42`](https://github.com/Awful-Waffle-Rofl/dreamweave-web/blob/95ea11c5aaa5347dfd92591319c4242ea5742896/packages/renderer/src/dreamweave/gfx/look/grade.ts#L42) (`createGradeStage`; exposure and saturation at [`:14-15`](https://github.com/Awful-Waffle-Rofl/dreamweave-web/blob/95ea11c5aaa5347dfd92591319c4242ea5742896/packages/renderer/src/dreamweave/gfx/look/grade.ts#L14-L15)), registered at [`look/index.ts:20`](https://github.com/Awful-Waffle-Rofl/dreamweave-web/blob/95ea11c5aaa5347dfd92591319c4242ea5742896/packages/renderer/src/dreamweave/gfx/look/index.ts#L20) as a composite stage.
 - **Cost:** not measured. It makes the scene target HalfFloat while on (`look/grade.ts` header).
-- **To reinstate:** a post pass (fullscreen) on the host target, last in the chain. The host's composite already does the light-source restore after the stages, so the grade has to sit before that step.
+- **REINSTATED under acgl2** (branch `acgl2-enh-e5e3`): a fullscreen `PostStage` (`packages/acgl2/src/post/GradeStage.ts`, fragment in `shaders/grade.ts`), id `grade`, order 1000 (last), asking for an RGBA16F scene target. The maths is the old `PARS` and `BODY` line for line (`look/grade.ts:17-40` at 95ea11c5): exposure 1.0 and saturation 1.15 (`:14-15`), the hue-preserving shoulder (knee 0.75), the S-curve (0.22), warm highlights and cool shadows, the vignette (0.22). No constant was re-tuned: the old scene target already held display-encoded (gamma-space) colour and the composite wrote it without an encode, which is exactly the colour acgl2's target holds. The old composite's light-source restore (`GfxPipeline.ts:172-200`, ramp 1.32 to 1.6 at `uniforms.ts:21`) is inside the same stage, computed from the stage's own input. The host switch is `effects.grade` (Low, Medium, High as before): `gradeHost.ts` writes the `grade` record, `install.ts` copies it onto `acgl2.post.grade` each frame. Off: no stage is enabled, the chain is not used and the frame is the canvas frame. Without `EXT_color_buffer_float` the grade runs on RGBA8 (logged once) and the HDR ceiling stays 1.
 
 ## 4. Hemisphere ambient tint
 
@@ -67,7 +67,7 @@ Reinstating, in general: **the post chain infrastructure is REINSTATED (F1).** a
 - **Presets:** runs while `grade` is on and the viewer is outdoors, so Low, Medium, High.
 - **Code:** [`look/hdr.ts:25`](https://github.com/Awful-Waffle-Rofl/dreamweave-web/blob/95ea11c5aaa5347dfd92591319c4242ea5742896/packages/renderer/src/dreamweave/gfx/look/hdr.ts#L25) (`createHdrStep`), registered at [`look/index.ts:19`](https://github.com/Awful-Waffle-Rofl/dreamweave-web/blob/95ea11c5aaa5347dfd92591319c4242ea5742896/packages/renderer/src/dreamweave/gfx/look/index.ts#L19).
 - **Cost:** not measured; the scene target is HalfFloat while it runs.
-- **To reinstate:** only together with the grade or bloom. A uniform ceiling in acgl2's light clamp plus a HalfFloat host target.
+- **REINSTATED under acgl2** (branch `acgl2-enh-e5e3`), with the grade: `Frame.look.y` (float 41 of the Frame block) is a per-frame ceiling on the light clamp, 1.3 (`gfx/uniforms.ts:14`) while `grade` is on and the viewer is not in a sealed interior, else 1. It reaches the per-vertex clamp of the `land` and `mesh` programs (the old `shaderRegistry.ts:206`) and their fragment colour paths; a luminous surface (emissive above 0.001) keeps 1.0 (`shaderRegistry.ts:284`). The cell program (`World.ambientOverride`), particles and the horizon ring keep 1.0. `frame.ts` lowers the ceiling to 1 unless the chain's scene target is actually RGBA16F, so a context without float render targets draws exactly the retail frame. Bloom (E1) reads the same float target: it runs before the grade, and the grade's light-source restore reads the picture it is given, so a bloom stage must account for that.
 
 ## 6. Lamp and torch lights (outdoor static lights)
 
