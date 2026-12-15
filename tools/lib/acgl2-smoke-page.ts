@@ -548,6 +548,9 @@ function main(): unknown {
     check('control, no punch: the terrain hides the farther interior', draw([...terrain, ...interior]), [{ part: 0, want: G.slice(0, 3) }, { part: 1, want: G.slice(0, 3) }]);
     check('a doorway BEHIND the terrain erases nothing: the interior stays hidden at part 0 where the punch is, and at part 1 (the owner depth bug: before the mark pass part 0 showed the interior through the hill)', draw([...terrain, ...punchOnly, ...interior]), [{ part: 0, want: G.slice(0, 3) }, { part: 1, want: G.slice(0, 3) }]);
     check('the erase alone (no mark pass) erases nothing: the stencil it tests is unset', draw([...terrain, ...rowsOf(PIPE_PUNCH, -1, [[0, 0]]), ...interior]), [{ part: 0, want: G.slice(0, 3) }, { part: 1, want: G.slice(0, 3) }]);
+    // a doorway COPLANAR with the terrain (a sunken building's portal at the pit rim: both at 0.5, the same polygon through two programs): the mark is LEQUAL, so it still stamps and the erase still opens it
+    const coplanar = rowsOf(PIPE_MESH_OPAQUE, bucket4, [[0, 1], [1, 1]]); // terrain stand-ins at the default 0.5, exactly the punch polygon's depth
+    check('a doorway coplanar with the terrain still punches: the interior shows at part 0 and stays hidden at part 1', draw([...coplanar, ...punchOnly, ...interior]), [{ part: 0, want: R.slice(0, 3) }, { part: 1, want: G.slice(0, 3) }]);
     // the doorway in FRONT of the terrain (doorway 0.5, terrain 0.8, interior 0.9 behind the terrain): the erase happens at part 0 only
     const wall = rowsOf(PIPE_MESH_OPAQUE, bucket4, [[0, 1], [1, 1]], meshBatch(tri(0.8)));
     const deepInterior = rowsOf(PIPE_MESH_OPAQUE, bucket4, [[0, 0], [1, 0]], meshBatch(tri(0.9)));

@@ -4,7 +4,7 @@
  *   opaque  no blend, depth test + write                           (u_pass 0)
  *   clip    blend ONE / INV_SRC_ALPHA, alpha test, depth write     (u_pass 1; the clip list, drawn after opaque)
  *   alpha   blend SRC_ALPHA / INV_SRC_ALPHA, depth test, no write  (u_pass 2; the alpha list, drawn last)
- *   punchMark  the doorway polygon at its real depth, depth test LESS (u_pass 1), colour and depth writes off, writes the stencil bit where it passes
+ *   punchMark  the doorway polygon at its real depth, depth test LEQUAL (u_pass 1), colour and depth writes off, writes the stencil bit where it passes
  *   punch   colour writes off, depth ALWAYS + write at the far plane, only where the stencil bit is set (depth-only: erases the terrain's depth inside a doorway the terrain does not hide)
  *   land    like opaque, with the land program
  *   cell    like opaque, with the `cell` program (env-cell geometry; see PIPE_CELL)
@@ -21,7 +21,7 @@ export const PIPE_MESH_ALPHA = 2;
 export const PIPE_PUNCH = 3;
 export const PIPE_LAND = 4;
 /**
- * The punch's MARK pass: the portal polygon at its real depth, depth test LESS against the terrain, a stencil bit written where it passes, nothing else (see shaders/punch.ts).
+ * The punch's MARK pass: the portal polygon at its real depth, depth test LEQUAL against the terrain (fdf0e334's mark kept three's LEQUAL default, so a doorway coplanar with the terrain still marks), a stencil bit written where it passes, nothing else (see shaders/punch.ts).
  * Slot 5 was an opaque LEQUAL mesh pipeline for a surface redrawn at a punch's own depth; the retail punch is at the far plane (ALWAYS), so nothing drew at its depth and nothing emitted it.
  */
 export const PIPE_PUNCH_MARK = 5;
@@ -86,7 +86,7 @@ export function makeStandardPipelines(gl: WebGL2RenderingContext, programs: Prog
   // Retail runs the erase alone (its per-land-cell order lets nearer terrain draw over a doorway behind it); acgl2 draws all terrain first, so the erase is held to the pixels the mark pass set,
   // the way the pre-acgl2 build's two-pass punch was (world/PortalPunch.ts at fdf0e334): a doorway the terrain hides erases nothing. Without a stencil buffer (an offscreen target) the test passes everywhere: the single pass.
   const bit = PORTAL_PUNCH_STENCIL_BIT;
-  out[PIPE_PUNCH_MARK] = { ...base, program: punch, programMulti: punchMulti, pass: 1, colorWrite: false, depthWrite: false, stencil: { func: gl.ALWAYS, ref: bit, funcMask: bit, writeMask: bit, zpass: gl.REPLACE } };
+  out[PIPE_PUNCH_MARK] = { ...base, program: punch, programMulti: punchMulti, pass: 1, colorWrite: false, depthWrite: false, depthFunc: gl.LEQUAL, stencil: { func: gl.ALWAYS, ref: bit, funcMask: bit, writeMask: bit, zpass: gl.REPLACE } };
   out[PIPE_PUNCH] = { ...base, program: punch, programMulti: punchMulti, pass: 0, colorWrite: false, depthFunc: gl.ALWAYS, stencil: { func: gl.EQUAL, ref: bit, funcMask: bit, writeMask: 0xff, zpass: gl.KEEP } };
   out[PIPE_CELL] = { ...base, program: cell, programMulti: cellMulti, pass: 0 };
   out[PIPE_LAND] = { ...base, program: programs.get('land'), pass: 0 };

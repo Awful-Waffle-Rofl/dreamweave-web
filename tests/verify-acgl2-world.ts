@@ -291,6 +291,23 @@ describe('acgl2 world: building punch side gate (retail ConstructView @ 005a59a0
     expect(punchRecords(rig(), [76, 3, 60], turned, SIDES)).toEqual([[-1, 0, 0, 100, 6]]);
   });
 
+  it('every mark sorts after the terrain of EVERY block, not just its own (block A pushes its marks before block B pushes its land; a mark ranked with the land would test against partial terrain)', () => {
+    const r = rig();
+    const a = r.w.addBlock(0x00000000), b = r.w.addBlock(0x01000000);
+    const mesh = addMesh(r, [PIPE_MESH_OPAQUE]);
+    const c = addChain(r, [mesh]);
+    const pun = r.w.addPunchMesh(100, 12, SIDES);
+    r.w.addPart(a, c, matrix(96, 0, 100), 96, 0, 100, 0, pun); // the doorway is in block A only
+    for (const s of [a, b]) (r.w as unknown as { terrain: unknown[] }).terrain[s] = { src: {}, meshes: new Map(), current: { rec: { firstIndex: 6, indexCount: 12 }, side: 8 } };
+    r.w.cull(frame([192, 3, 60]));
+    const kinds = records(r.w.opaqueList, r.w.opaqueCount).map((x) => x[0]);
+    const lands = kinds.flatMap((k, i) => (k === PIPE_LAND ? [i] : []));
+    const marks = kinds.flatMap((k, i) => (k === PIPE_PUNCH_MARK ? [i] : []));
+    expect(lands.length, 'both blocks drew their terrain (the precondition: block B is in view)').toBe(2);
+    expect(marks.length).toBeGreaterThan(0);
+    expect(Math.max(...lands)).toBeLessThan(Math.min(...marks));
+  });
+
   it('every doorway polygon is marked before ANY polygon is erased (the mark tests the whole landscape, a later erase never changes an earlier mark), each pair on one range', () => {
     const r = rig();
     const slot = r.w.addBlock(0x00000000);

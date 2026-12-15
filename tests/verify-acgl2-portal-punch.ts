@@ -52,11 +52,11 @@ describe('portal punch: two passes (owner report 2026-12-14: doors, steps and cr
   // Retail runs the ERASE alone because it draws terrain per land cell, so a nearer cell's terrain draws over a doorway behind it. acgl2 draws all terrain first, so the erase alone also
   // punched doorways the terrain hides, and whatever stood behind them (a door, steps, crates) drew over the hill. The pre-acgl2 build's fix (world/PortalPunch.ts at fdf0e334) is the
   // MARK pass: the doorway polygon at its real depth against the terrain, a stencil bit where it is in front; the ERASE writes the far plane only under that bit.
-  it('the mark pass depth-tests LESS at the polygon\'s real depth, writes no colour and no depth, and stamps the punch stencil bit where it passes', () => {
+  it('the mark pass depth-tests LEQUAL (the default fdf0e334's mark kept) at the polygon\'s real depth, writes no colour and no depth, and stamps the punch stencil bit where it passes', () => {
     const { gl } = createFakeGl();
     const mark = makeStandardPipelines(gl, programs)[PIPE_PUNCH_MARK];
     expect(mark.depthTest).toBe(true);
-    expect(mark.depthFunc).toBe(gl.LESS);
+    expect(mark.depthFunc).toBe(gl.LEQUAL); // a doorway coplanar with the terrain (a sunken building's portal at the pit rim) must still mark: LESS would speckle it
     expect(mark.depthWrite).toBe(false);
     expect(mark.colorWrite).toBe(false);
     expect(mark.pass).toBe(1); // u_pass 1 = the punch program keeps the real depth (shaders/punch.ts)
@@ -110,6 +110,29 @@ describe('portal punch: two passes (owner report 2026-12-14: doors, steps and cr
     expect(stencilCalls(draws[1], draws[2])).toEqual([]);
     const tests = fake.log.filter((c) => c.name === 'enable' || c.name === 'disable').filter((c) => c.args[0] === gl.STENCIL_TEST).map((c) => c.name);
     expect(tests).toEqual(['enable', 'disable']);
+  });
+
+  it('a list that ENDS in the erase leaves the stencil test off and the write mask open (nothing leaks into the overlay hook or the next host pass)', () => {
+    const fake = createFakeGl();
+    const gl = fake.gl;
+    const mk = (name: string) => ({ name, handle: { name } as unknown as WebGLProgram, uDraw: { n: `${name}.u_draw` } as unknown as WebGLUniformLocation, uMultiPart: null as never, uPass: { n: `${name}.u_pass` } as unknown as WebGLUniformLocation });
+    const progs = { get: (n: string) => mk(n), programs: new Map() } as unknown as ProgramSet;
+    const table = makeStandardPipelines(gl, progs);
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, 1 << 16, gl.STATIC_DRAW);
+    gl.bindVertexArray(null);
+    const ctx: ExecContext = { vao, pipelines: table, bucketTexture: () => null };
+    const rows = [[PIPE_LAND, -1, 4, 0, 0, 6], [PIPE_PUNCH_MARK, -1, 4, 0, 0, 6], [PIPE_PUNCH, -1, 4, 0, 0, 6]]; // a landscape frame whose last record is the erase
+    const l = new Int32Array(rows.length * REC_INTS);
+    rows.forEach((r, i) => l.set(r, i * REC_INTS));
+    fake.log.length = 0;
+    new Executor(new GlStateCache(gl), null).execute(l, rows.length, ctx);
+    const toggles = fake.log.filter((c) => (c.name === 'enable' || c.name === 'disable') && c.args[0] === gl.STENCIL_TEST).map((c) => c.name);
+    expect(toggles[toggles.length - 1]).toBe('disable');
+    const masks = fake.log.filter((c) => c.name === 'stencilMask').map((c) => c.args[0]);
+    expect(masks[masks.length - 1]).toBe(0xff);
   });
 });
 
