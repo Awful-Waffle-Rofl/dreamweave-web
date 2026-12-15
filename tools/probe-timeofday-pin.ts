@@ -84,10 +84,12 @@ async function main(): Promise<void> {
     await page.waitForTimeout(1000);
     wx.push(await page.evaluate(() => {
       const sky = (window as any).__ac?.skybox;
-      const entries = sky?.skyObjectEntries ?? [];
+      // C4-sk layer 4: a weather sheet has no three mesh, so its visibility is not observable here (acgl2 draws it from the day group,
+      // gated by isWeatherEnabled). Read the sky record's weather flag and the switch itself; a skybox without the record throws.
+      if (!sky?.layers) throw new Error('probe-timeofday-pin: window.__ac.skybox.layers is missing (SkyboxRenderer record, C4-sk layer 2)');
       return {
-        enabled: !!sky?.isWeatherEnabled,
-        visibleWeatherMeshes: entries.filter((e: any) => e.isWeather && e.mesh?.visible).length,
+        enabled: !!sky.isWeatherEnabled,
+        visibleWeatherMeshes: sky.isWeatherEnabled && sky.layers.weather ? 1 : 0, // 1 = the day group has weather and the switch lets it draw
       };
     }));
   }

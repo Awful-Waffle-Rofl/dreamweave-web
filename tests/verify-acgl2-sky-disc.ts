@@ -70,7 +70,6 @@ describe('sky discs: the record SkyboxRenderer writes (no three pivot, no mesh)'
     const rec = createSkyDiscRecord();
     const sky = buildSky(rec);
     expect(sky.skyObjectsGroup!.children.length).toBe(0);
-    expect(sky.skyPivots.length).toBe(0);
     expect(rec.discs.map((d) => [d.gfxId, d.kind, d.index, d.begin, d.end])).toEqual([[SUN, 'sun', 0, 0.16, 0.94], [MOON_A, 'moon', 1, 0.55, 1], [MOON_B, 'moon', 2, 0, 0.45]]);
     expect(rec.discs.map((d) => [d.cx, d.cy, d.cz])).toEqual([G.targets.sun[0].centre, ...G.targets.moons.map((m) => m.centre)]);
     expect(findSkyDisc(rec, 'sun')!.gfxId).toBe(SUN);
@@ -98,12 +97,56 @@ describe('sky discs: the record SkyboxRenderer writes (no three pivot, no mesh)'
   });
 });
 
+describe('sky discs: the 1999 tick cadence (fdf0e334 parity): the window is the last tick\'s, the angle every frame', () => {
+  function solo() {
+    setEdition({ edition: 'dreamweave', features: { automation: false } });
+    const rec = createSkyDiscRecord();
+    const sky = new SkyboxRenderer(SKY_DESC, { dayLength: 1000 } as never, undefined, rec); // a 1000 s day: 1 s of frame time is 0.001 of the phase; the tick is 30 s
+    sky.skyObjectsOnTick = true;
+    sky.initSkyObjects(stubModels());
+    sky.updateTimeOfDay(0.159); // just before the sun's window (begin 0.16)
+    sky.resetTickTimers();
+    return { sky, sun: rec.discs[0] };
+  }
+
+  it('under skyObjectsOnTick the sun stays hidden between ticks although the live phase is inside its window, takes its angle at once, and shows on the next tick', () => {
+    const { sky, sun } = solo();
+    expect(sun.gfxId).toBe(SUN);
+    sky.update(0.5); // the first frame carries the tick (resetTickTimers), at phase 0.1595: before the window
+    expect(sky.currentTimeOfDay).toBeLessThan(0.16);
+    expect(sun.shown).toBe(false);
+    expect(sun.rotZ).toBe(0); // outside the window the angle is not applied yet
+    sky.update(1); // no tick (1 s of 30): the live phase 0.1605 is inside the window
+    expect(sky.currentTimeOfDay).toBeGreaterThan(0.16);
+    expect(sky.timelineTimeOfDay).toBeLessThan(0.16); // the tick phase did not move
+    expect(sun.shown).toBe(false);                    // the window is the tick's...
+    expect(sun.rotZ).not.toBe(0);                     // ...the angle is the live phase's: -23 + 226 * (0.1605 - 0.16) / 0.78 degrees
+    expect(sun.rotZ).toBeCloseTo((-23 + 226 * (sky.currentTimeOfDay - 0.16) / 0.78) * Math.PI / 180, 6);
+    sky.update(31); // past the next tick
+    expect(sun.shown).toBe(true);
+  });
+
+  it('end of retail (every frame): the same frames show the sun as soon as the live phase enters its window', () => {
+    setEdition({ edition: 'dreamweave', features: { automation: false } });
+    const rec = createSkyDiscRecord();
+    const sky = new SkyboxRenderer(SKY_DESC, { dayLength: 1000 } as never, undefined, rec);
+    sky.initSkyObjects(stubModels());
+    sky.updateTimeOfDay(0.159);
+    sky.resetTickTimers();
+    sky.update(0.5);
+    expect(rec.discs[0].shown).toBe(false);
+    sky.update(1);
+    expect(sky.currentTimeOfDay).toBeGreaterThan(0.16);
+    expect(rec.discs[0].shown).toBe(true);
+  });
+});
+
 describe('sky discs: the env main.ts builds hands the readers the renderer\'s record', () => {
   it('createGfxWorldEnv({ skybox }).skyDiscs() is the SkyboxRenderer\'s own record, not the empty fallback (the source field is optional, so a lost getter would read as "no discs")', () => {
     setEdition({ edition: 'dreamweave', features: { automation: false } });
     const rec = createSkyDiscRecord();
     const sky = buildSky(rec);
-    const env = createGfxWorldEnv({ skybox: sky as never, setupModels: { loadSetupModel: () => null }, serverObjects: () => null, playerRoot: () => null, equipment: () => null });
+    const env = createGfxWorldEnv({ skybox: sky as never, setupModels: { loadSetupModel: () => null }, serverObjects: () => null, equipment: () => null });
     expect(env.skyDiscs()).toBe(sky.discs);
     expect(env.skyDiscs()).toBe(rec);
     expect(env.skyDiscs()).not.toBe(NULL_ENV.skyDiscs());

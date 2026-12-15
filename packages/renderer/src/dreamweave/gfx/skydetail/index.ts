@@ -10,10 +10,10 @@
  *   to acgl2 as a record entry.
  * - Sun (GfxObj 0x01001348, SUN_GFX_ID): the owner-approved "S3 Rebuilt + crisp" sun (sunBake.ts: a radial profile and ray modulation measured from the retail texture, a crisped core
  *   edge, fine streaks) baked and cached exactly like a moon disc. Same additive material, same size (no scale).
- * - Day dome (the base sky box, SkyboxRenderer's `skyBase` pivot tag): cubic B-spline sampling of the same retail textures plus an output dither, which remove the 8-bit banding of the
+ * - Day dome (the base sky box, the sky layer record's base layer, `records/skyLayers`): cubic B-spline sampling of the same retail textures plus an output dither, which remove the 8-bit banding of the
  *   magnified gradients. No colour change. This is `domeOn` in the record (off in a sealed interior); acgl2's sky shader does the sampling.
  *
- * - before: reads the sky group's dome materials (scanned once per sky build, targets.ts) and the moons and sun of the sky disc record, starts a bake for a disc it has not seen, and writes the record: the
+ * - before: reads the sky layer record's dome surfaces (targets.ts) and the moons and sun of the sky disc record, starts a bake for a disc it has not seen, and writes the record: the
  *   finished bakes only (a pending bake draws retail, as before).
  * - Effects without `skydetail` (NO_EFFECTS on the way back to Classic, an override turning it off): the record is cleared, so acgl2 draws the retail objects. The baked bytes stay cached.
  * Classic never attaches the pipeline, so none of this runs there (install.ts).
@@ -156,19 +156,19 @@ export function createSkyDetailInstaller(opts: SkyDetailOptions = {}): GfxFeatur
     const before = (ctx: GfxFrameContext): void => {
       clearSkyDetailRecord(record);
       if (!wanted || !ctx.effects.skydetail) { lastReason = 'off'; return; }
-      const group = ctx.env.skyObjects();
-      const { domes } = skyDetailTargets(group);
+      const layers = ctx.env.skyLayers();
+      const { domes } = skyDetailTargets(layers);
       const discs = ctx.env.skyDiscs().discs;
       let nMoons = 0, nSuns = 0;
       for (let i = 0; i < discs.length; i++) {
         if (discs[i].kind === 'sun') nSuns++;
         else if (MOON_BAKE_PARAMS[discs[i].gfxId]) nMoons++;
       }
-      found.domes = domes.length; found.moons = nMoons; found.suns = nSuns;
-      if (domes.length + nMoons + nSuns === 0) { lastReason = group || discs.length > 0 ? 'no-targets' : 'no-sky'; return; }
+      found.domes = domes; found.moons = nMoons; found.suns = nSuns;
+      if (domes + nMoons + nSuns === 0) { lastReason = layers.present || discs.length > 0 ? 'no-targets' : 'no-sky'; return; }
       const sealed = ctx.env.sealedInterior();
       record.on = true;
-      record.domeOn = !sealed && domes.length > 0;
+      record.domeOn = !sealed && domes > 0;
       record.moonScale = MOON_SCALE;
       for (let i = 0; i < discs.length; i++) {
         const moon = discs[i];

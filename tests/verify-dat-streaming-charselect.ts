@@ -197,7 +197,8 @@ describe.skipIf(!HAVE_DATS)('character select over the streamed char-select set 
     const rd = regionDesc!;
     await closure.ensure(skyObjectRoots(rd.skyInfo));
     const texMerge = rd.terrainInfo.landSurfaces.texMerge!;
-    const modelRenderer = new ModelRenderer(portalDb, new MaterialFactory(portalDb, textureManager));
+    const materialFactory = new MaterialFactory(portalDb, textureManager);
+    const modelRenderer = new ModelRenderer(portalDb, materialFactory);
     const sky = new SkyboxRenderer(rd.skyInfo, rd.gameTime);
     expect(missesOf(() => {
       // The terrain's dat reads (acgl2 plans its terrain from these textures; C3-tr deleted the three.js builders that used to make them): ground, road and alpha maps.
@@ -208,8 +209,22 @@ describe.skipIf(!HAVE_DATS)('character select over the streamed char-select set 
         (sky as unknown as { activeDayGroup: unknown }).activeDayGroup = rd.skyInfo!.dayGroups[g];
         sky.initSkyObjects(modelRenderer);
       }
+      // C4-sk layer 4: SkyboxRenderer builds no mesh for a weather sheet or an arc any more, so initSkyObjects no longer reads them. acgl2's SkyPass reads every GfxObj sky object
+      // of the group (its GfxObj, surfaces and textures) at runtime: read them here the same way, so a pack-set closure that misses one still fails this test (a streamed login would draw a blank rain dome).
+      let gfxRead = 0;
+      for (const g of rd.skyInfo?.dayGroups ?? []) {
+        for (const o of g.skyObjects) {
+          if ((o.defaultGFXObjectId >>> 24) !== 0x01) continue; // a Setup (0x02) is a script carrier
+          const parts = modelRenderer.skyLayer(o.defaultGFXObjectId);
+          if (!parts) continue;
+          gfxRead++;
+          for (const part of parts) materialFactory.getMaterial(part.surfaceId);
+        }
+      }
+      expect(gfxRead).toBeGreaterThan(0); // control: the loop read something
     })).toEqual([]);
-    expect(sky.skyObjectsGroup?.children.length ?? 0).toBeGreaterThan(0);
+    // The sky objects are records now (C4-sk layer 4: no GfxObj sky object has a three mesh): the last day group's layers, with at least one layer or disc built.
+    expect(sky.layers.layers.length + sky.discs.discs.length).toBeGreaterThan(0);
 
     // BUG.login-hold-powerbar-before-hud — the login hold reports before the gameplay UI is up;
     // bringing the HUD up (showGame rebuilds the power bar) shows the count it already has.

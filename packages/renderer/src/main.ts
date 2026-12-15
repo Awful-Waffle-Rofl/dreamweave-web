@@ -2950,6 +2950,7 @@ async function main() {
   worldInit('sky objects', () => {
     skybox.initSkyObjects(modelRenderer);
     if (skybox.skyObjectsGroup) {
+      // the Setup anchors' group (the sky emitters parent to them): the only three sky objects left, C5c
       sceneManager.scene.add(skybox.skyObjectsGroup);
     }
     // Re-apply time of day after sky objects are loaded so their initial
@@ -18209,45 +18210,18 @@ async function main() {
         // Server PortalYearTicks estimate (null = solo mode / not yet synced)
         gameClock: skybox.gameClock,
       }),
-      /** Inspect sky-object state (sun/moons/stars from RegionDesc). */
+      /** Inspect sky-object state (C4-sk layer 4: the sun/moon discs and the layer record; no sky object has a three mesh, acgl2 draws them from the DAT). */
       skyObjects: () => {
-        const entries = (skybox as unknown as { skyObjectEntries: Array<{
-          mesh: THREE.Object3D;
-          skyObj: { defaultGFXObjectId: number; properties: number };
-          isBaseSky: boolean;
-        }> }).skyObjectEntries;
-        if (!entries) return { count: 0 };
-        // Every draw input of each sky object's meshes, for diagnosing one that is
-        // "visible" but draws nothing (BUG.rain-invisible-thunder-audible).
-        const meshes = (root: THREE.Object3D) => {
-          const out: unknown[] = [];
-          root.traverse(o => {
-            if (!(o instanceof THREE.Mesh)) return;
-            let shown = true;
-            for (let p: THREE.Object3D | null = o; p; p = p.parent) shown &&= p.visible;
-            const m = o.material as THREE.MeshLambertMaterial;
-            const s = new THREE.Vector3(); o.getWorldScale(s);
-            const w = new THREE.Vector3(); o.getWorldPosition(w);
-            out.push({
-              shown, renderOrder: o.renderOrder, frustumCulled: o.frustumCulled, layers: o.layers.mask,
-              worldPos: [w.x, w.y, w.z].map(v => +v.toFixed(1)), worldScale: +s.x.toFixed(3),
-              material: m.type, opacity: m.opacity, transparent: m.transparent, visible: m.visible,
-              blending: m.blending, blendDst: m.blendDst, depthTest: m.depthTest, side: m.side,
-              color: m.color?.getHexString(), emissive: m.emissive?.getHexString(),
-              map: m.map ? { w: (m.map.image as { width?: number } | undefined)?.width ?? null, offset: [m.map.offset.x, m.map.offset.y] } : null,
-            });
-          });
-          return out;
-        };
+        const layers = skybox.layers;
+        const discs = skybox.discs;
         return {
-          count: entries.length,
-          objects: entries.map(e => ({
-            gfxId: '0x' + e.skyObj.defaultGFXObjectId.toString(16),
-            visible: e.mesh.visible,
-            isBaseSky: e.isBaseSky,
-            properties: '0x' + e.skyObj.properties.toString(16),
-            meshes: meshes(e.mesh),
+          count: layers.layers.length + discs.discs.length,
+          present: layers.present, visible: layers.visible, weather: layers.weather, fogOverride: layers.fogOverride,
+          layers: layers.layers.map(l => ({
+            gfxId: '0x' + l.gfxId.toString(16), index: l.index, cloud: l.cloud, base: l.base, dome: l.dome, shown: l.shown, opacity: l.opacity,
+            parts: l.parts.map(p => ({ surfaceId: '0x' + p.surfaceId.toString(16), mapped: p.mapped, additive: p.additive })),
           })),
+          discs: discs.discs.map(d => ({ gfxId: '0x' + d.gfxId.toString(16), index: d.index, kind: d.kind, shown: d.shown })),
         };
       },
       /** Force the skybox to a specific time-of-day (0=midnight, 0.5=noon). */
@@ -21816,7 +21790,7 @@ async function main() {
   let nametagsOn = false;
   // World positions: the tags hang in the scene's root, and an object's mesh may sit under an offset parent
   // (a dungeon's group), so its .position is not where it is drawn (no tag showed in the training hall, 2026-10-12).
-  const nametagTmp = new THREE.Vector3();
+  const nametagTmp = { x: 0, y: 0, z: 0 };
   /**
    * THE one place an object's drawn world position is read for the world-space overlays' tags (Nametags; the quest markers' `nametagPos` below goes through it too). It reads the
    * object's record (C1a-1: place and drawn bit). False: the object is not drawn this frame (`requireVisible` false skips that gate: the player's own position stays known with the
@@ -21881,7 +21855,7 @@ async function main() {
   // The clock: one source for both sides. deps.now() stamps a number's birth and a debuff's expiry when an event arrives
   // (outside the frame), and frame() is passed performance.now() too (the frame's `workStart`), never the rAF timestamp.
   if (isDreamWeave()) {
-    const combatTmp = new THREE.Vector3(); // its own scratch: the nametag helpers' nametagTmp is not shared with this host
+    const combatTmp = { x: 0, y: 0, z: 0 }; // its own scratch: the nametag helpers' nametagTmp is not shared with this host
     const combatSelfGuid = (): number => aceCharGuid ?? myPlayerGuid ?? 0;
     // Our own character is no ServerObject (see resolveDefaultScript): its height is its drawn model's. The parts are
     // measured again whenever its look changes or its streamed files land (playerModelRebuilds), for another own object (ownObject.figureSerial) and
@@ -21914,7 +21888,7 @@ async function main() {
             combatSelfHeight = nametagHeights.measure(playerSetupId, objectRecords.self.objScale, playerAppearanceDrawn, serverObjectManager?.partFramesOf(guid) ?? null, playerPlacement, () => heldFiguresOf(objectRecords.self, (id) => setupModelRenderer.loadSetupModel(id)));
           }
           const sp = objectRecords.self.pos;
-          combatTmp.set(sp[0], sp[1], sp[2]); // the record's pose: where the body is drawn
+          combatTmp.x = sp[0]; combatTmp.y = sp[1]; combatTmp.z = sp[2]; // the record's pose: where the body is drawn
           drawnHeight = combatSelfHeight;
           heritage = playerState.heritage;
         } else {
@@ -23722,7 +23696,7 @@ async function main() {
     });
     const env = createGfxWorldEnv({
       skybox, setupModels: setupModelRenderer, serverObjects: () => serverObjectManager,
-      playerRoot: () => null, equipment: () => playerState.equipment, // C1b-3e-3: the player has no node to update for the shadow pass (the contract stays until the gfx env drops it)
+      equipment: () => playerState.equipment,
       indoorView: () => (acgl2IndoorViewRecord.active ? acgl2IndoorViewRecord : null),
       // The shadow gate's question: does the indoor view's landscape backdrop draw this frame (records/cellVisibility.ts backdropVisible, the test the cell feed's `landscape` source applies)? null outdoors.
       indoorBackdrop: createIndoorBackdropSource(acgl2IndoorViewRecord, () => sceneManager.cameraRecord, indoorBackdropCam),
@@ -23798,7 +23772,8 @@ async function main() {
       skyDetail: new SkyDetailAdopter(),
       skyVeil: new SkyVeilAdopter(),
       // The retail sky objects acgl2 draws (the Enhanced sky layers are acgl2's too: a layer it cannot draw is absent).
-      roots: { skyPivots: () => skybox.skyPivots },
+      // the skybox always exists in the game; the gate is for hosts without a sky (the smoke page, tests)
+      roots: { skyPresent: () => true }, // constant in the game (the skybox always exists; parity with the old never-null pivot list): see Acgl2Roots.skyPresent
       // The frame sources (dreamweave/acgl2/optionSources.ts): every graphics row acgl2 reads, answered live each frame from the objects three.js consumes.
       sources: {
         ...acgl2FrameSources({

@@ -158,7 +158,6 @@ export class ShadowHost implements SunAimSource {
     this.fitted = false;
     if (rec.takeover?.() !== true) return;
     if (!this.gate(ctx)) return;
-    ctx.env.playerRoot()?.updateWorldMatrix(true, true);
     const cam = this.cameraOf(ctx);
     if (cam === null) return;
     const cc = cam.cellCamera;

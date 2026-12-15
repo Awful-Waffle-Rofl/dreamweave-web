@@ -15,7 +15,7 @@
  * before acgl2's alpha list, which is where retail has it (`LScape::draw` @ 00506330 ends with `GameSky::Draw(sky, 1)`, `FlushAlphaList` follows); three's own transparent
  * materials, drawn in its main pass, therefore land before the weather sheet where retail's land after it. Placement: with `follow` (the DreamWeave edition, owner ruling 2026-12-02) a non-weather sky object sits under the
  * viewer, a cloud layer counter-scrolls so its clouds stay fixed over the world, and an additive arc quad whose texture border is not black fades at its edge, exactly as
- * three.js draws the DreamWeave sky (dreamweave/world/skyFollow.ts, skyQuadEdge.ts); without it the placement is retail's, (0, 0, 0) of the viewer's landblock
+ * three.js draws the DreamWeave sky (dreamweave/world/skyFollow.ts for the Setup anchors); without it the placement is retail's, (0, 0, 0) of the viewer's landblock
  * (`GameSky::UpdatePosition` @ 00506dd0), which jumps 192 m at a landblock line.
  * A sky surface is never delayed into the alpha list: `D3DPolyRender::DrawMesh` @ 0059d4a0 takes the delay branch only while the sky-draw flag is clear, so retail draws
  * every sky surface immediately, in object order, which is what the pass does.
@@ -42,6 +42,11 @@ export interface SkyFrameInput {
   dayGroup: number;
   /** Day phase 0..1 (SkyboxRenderer.currentTimeOfDay). */
   timeOfDay: number;
+  /**
+   * The day phase the objects' TIMELINE state (keyframe pair, replace columns, the arc window) is evaluated at: the era's cadence (SkyboxRenderer.timelineTimeOfDay, the last 0.8 s tick
+   * under the 1999 era's skyObjectsOnTick). The arc angle and the scroll take the live `timeOfDay` / `cloudUvTime` every frame. Omitted = the live phase.
+   */
+  timelineTimeOfDay?: number;
   weatherEnabled: boolean;
   playerOutside: boolean;
   /** A server environs override is active: fog on for the sky, and the props & 2 cloud banks hidden. */
@@ -182,7 +187,7 @@ export class SkyPass {
     this.follow = f.follow;
     // The doubles go in through the evaluator's typed array, not as call arguments (a boxed heap number per call otherwise: README "Allocation rules").
     const inp = fr.inp;
-    inp[0] = f.timeOfDay; inp[1] = f.cloudUvTime; inp[2] = camera[0]; inp[3] = camera[1]; inp[4] = camera[2];
+    inp[0] = f.timeOfDay; inp[5] = f.timelineTimeOfDay ?? f.timeOfDay; inp[1] = f.cloudUvTime; inp[2] = camera[0]; inp[3] = camera[1]; inp[4] = camera[2];
     fr.updateIn(hide);
     fr.scrollIn(f.follow);
     fr.placeIn(f.follow);
