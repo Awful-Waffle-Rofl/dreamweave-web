@@ -699,7 +699,7 @@ import { openStreamingDats, type StreamScope, type StreamingDats } from './dat/s
 import { type DatStore, FetchPriority, NetworkLink, fileKey, splitFileKey } from './dat/streaming/DatStore.js';
 import { PlayerLookGate, createOwnLookApplier } from './world/PlayerLookGate.js';
 import { datMissEpoch, noDatMissSince, onDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
-import { CellGate, GatedEventQueue, PrefetchStatus, settleBurst } from './dat/streaming/PortalSpaceGate.js';
+import { CellGate, GatedEventQueue, portalDddStatus, settleBurst } from './dat/streaming/PortalSpaceGate.js';
 import { GameplayUiShow } from './session/GameplayUiShow.js';
 import { skyObjectRoots } from './dat/streaming/DatClosure.js';
 import { appearanceRoots, arrivalCellOf, queuedObjectRoots, worldSessionLive } from './dat/streaming/ArrivalEvents.js';
@@ -21239,13 +21239,11 @@ async function main() {
     // The power bar's DDD mode for the whole hold (PrefetchStatus: CellManager's
     // count of what it still waits on, re-checked every 5 s as retail did).
     const gateStores = () => [...new Set([streamingDats, worldStreamingDats])].filter((x): x is StreamingDats => !!x).map((x) => x.store);
-    const dddStatus = new PrefetchStatus({
-      waiting: () => gateStores().reduce((n, st) => n + st.activeLoads, 0),
-      onProgress: (p) => {
-        if (p.blocking) console.log(`[AC:DatStream] RuntimeDDDStatus: blocking for cells ${p.done}/${p.total}`);
-        // RELEASE.streaming-memory-and-progress — retail shows it in the power bar's DDD mode.
-        gameUI.setRuntimeDDDStatus(p.blocking, p.done, p.total);
-      },
+    // Only a store that downloads counts: the player's local folder is read off disk, and "Download: n / m" on a portal would say otherwise.
+    const dddStatus = portalDddStatus(gateStores, (p) => {
+      if (p.blocking) console.log(`[AC:DatStream] RuntimeDDDStatus: blocking for cells ${p.done}/${p.total}`);
+      // RELEASE.streaming-memory-and-progress — retail shows it in the power bar's DDD mode.
+      gameUI.setRuntimeDDDStatus(p.blocking, p.done, p.total);
     });
     // How long the gate keeps holding for objects the server created at the destination meanwhile.
     const QUEUED_OBJECT_PREFETCH_CAP_MS = 3000;

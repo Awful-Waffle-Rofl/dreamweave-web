@@ -7,7 +7,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GameMessageOpcode } from '../packages/network/src/GameMessageOpcode.js';
-import { CellGate, DEFAULT_GATE_MAX_HOLD_MS, DEFAULT_GATE_TIMEOUT_MS, GatedEventQueue, PREFETCH_STATUS_POLL_MS, PrefetchStatus, settleBurst, type GateProgress } from '../packages/renderer/src/dat/streaming/PortalSpaceGate.js';
+import { CellGate, DEFAULT_GATE_MAX_HOLD_MS, DEFAULT_GATE_TIMEOUT_MS, GatedEventQueue, PREFETCH_STATUS_POLL_MS, PrefetchStatus, downloadsInFlight, portalDddStatus, settleBurst, type GateProgress } from '../packages/renderer/src/dat/streaming/PortalSpaceGate.js';
 import { DatClosure } from '../packages/renderer/src/dat/streaming/DatClosure.js';
 import { DatStore, fileKey } from '../packages/renderer/src/dat/streaming/DatStore.js';
 import { appearanceRoots, arrivalCellOf, queuedObjectRoots, worldSessionLive } from '../packages/renderer/src/dat/streaming/ArrivalEvents.js';
@@ -303,6 +303,26 @@ describe('PrefetchStatus — CellManager::PreFetchCells / CheckPrefetchStatus\'s
     missing = 4; s.begin(); // a new hold starts its total afresh
     expect(sent[3]).toEqual({ blocking: true, done: 0, total: 4 });
     s.end();
+  });
+
+  it('counts only stores that download: a local-folder store\'s reads are disk reads, never "Download: n / m" on a portal', () => {
+    const hosted = { activeLoads: 3 }, local = { activeLoads: 7, local: true };
+    expect(downloadsInFlight([hosted, local])).toBe(3);
+    expect(downloadsInFlight([local])).toBe(0);
+    expect(downloadsInFlight([])).toBe(0);
+  });
+
+  it('portalDddStatus (the wiring main.ts uses) sends nothing for a hold that only waits on local reads, and reports a hosted store\'s downloads', () => {
+    const sent: GateProgress[] = [];
+    const local = { activeLoads: 5, local: true as const };
+    const only = portalDddStatus(() => [local], (p) => sent.push(p));
+    only.begin(); only.check(); only.end();
+    expect(sent.filter((p) => p.blocking)).toEqual([]); // never a blocking report, so the power bar never enters DDD mode
+    const hosted = { activeLoads: 2 };
+    const mixed = portalDddStatus(() => [local, hosted], (p) => sent.push(p));
+    mixed.begin();
+    expect(sent.filter((p) => p.blocking)).toEqual([{ blocking: true, done: 0, total: 2 }]); // the local store's 5 reads are not in the count
+    mixed.end();
   });
 
   it('counts a real store\'s in-flight downloads (DatStore.activeLoads) across a gate', async () => {

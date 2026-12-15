@@ -38,7 +38,7 @@ import { CHARGEN_LAYOUTS, hasWorldSplit, inWorldLayoutIds } from './WorldSplit.j
  */
 export type StreamingStore = ClosureStore
   & Pick<DatStore, 'stats' | 'request' | 'scoped' | 'pendingFileLoads' | 'activeLoads' | 'db'>
-  & { readonly pointer: { readonly set: string } };
+  & { readonly pointer: { readonly set: string }; /** The local file store only (its reads are disk reads, not downloads). */ readonly local?: boolean };
 
 export interface StreamingDats {
   store: StreamingStore;
