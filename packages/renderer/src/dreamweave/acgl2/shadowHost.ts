@@ -16,7 +16,7 @@
  * The cascade fit's math is three-free (world-geom). What still reads three here is the INPUT side: the sun light, the sky objects the aim reads and the camera object. Those move with
  * the lights and camera units; this file changes only where they are read.
  */
-import * as THREE from 'three';
+import { Vec3 } from '@ac/world-geom/math/vec3obj.js';
 import { NearCascadeFit, SH_AIM_Y_FADE, SH_STRENGTH_FLOOR, shadowStrength, shadowsActive } from '@ac/world-geom/shadowFit.js';
 import { shadowRecord, type ShadowRecord } from '@ac/world-geom/records/shadow.js';
 import type { GfxFrameContext } from '../gfx/GfxPipeline.js';
@@ -80,15 +80,15 @@ export class ShadowHost implements SunAimSource {
   indoorSkipped = 0;
   private readonly indoorSkipPage: () => boolean;
   private readonly cameraOf: ((ctx: GfxFrameContext) => CameraRecord | null);
-  private readonly sunRaw = new THREE.Vector3();
+  private readonly sunRaw = new Vec3();
   /** The fully aimed direction sunAimFor wrote this frame (blended into sunRaw by its weight). */
-  private readonly aimDir = new THREE.Vector3();
+  private readonly aimDir = new Vec3();
   private aimOn = false;
   private gateFrame = -1;
   private gateOn = false;
   private strength = 0;
   private fitted = false;
-  /** `sunRaw` as the array the world-geom fit reads (a three Vector3 has no indexed elements). */
+  /** `sunRaw` as the array the world-geom fit reads (a Vec3 has no indexed elements). */
   private readonly sunArr = new Float64Array(3);
 
   constructor(opts: ShadowHostOptions = {}) {
@@ -143,7 +143,7 @@ export class ShadowHost implements SunAimSource {
   }
 
   /** This frame's aimed sun direction (unit, toward the sun), or null when the aim is off. Runs the gate first (idempotent by frame). The SunAimHook applies it to the light. */
-  aimed(ctx: GfxFrameContext): THREE.Vector3 | null {
+  aimed(ctx: GfxFrameContext): Vec3 | null {
     this.gate(ctx);
     return this.aimOn ? this.sunRaw : null;
   }

@@ -13,7 +13,6 @@
  * real HUD.updateCompass, and the real token/blip placement functions.
  */
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import { HUD } from '../packages/renderer/src/ui/HUD.js';
 import { radarHeadingRadians, blipScreenPosition } from '../packages/renderer/src/ui/RadarBlips.js';
@@ -32,7 +31,7 @@ function dial(cc: CameraController) {
 
 describe('radar dial follows the character heading, not the camera orbit', () => {
   it('orbiting the camera (cameraYawOffset) leaves tokens and blips unchanged', () => {
-    const cc = new CameraController(new THREE.PerspectiveCamera(90, 1, 0.1, 1000));
+    const cc = new CameraController();
     cc.playerYaw = Math.PI; // facing north
     cc.cameraYawOffset = 0;
     const before = dial(cc);
@@ -45,7 +44,7 @@ describe('radar dial follows the character heading, not the camera orbit', () =>
   });
 
   it('turning the character moves both the tokens and the blips', () => {
-    const cc = new CameraController(new THREE.PerspectiveCamera(90, 1, 0.1, 1000));
+    const cc = new CameraController();
     cc.playerYaw = Math.PI;
     const north = dial(cc);
     cc.playerYaw = Math.PI + Math.PI / 2; // turned 90 degrees

@@ -19,7 +19,6 @@
  * MovementSync, ClientNotices and WorldSelectPress modules.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import * as THREE from 'three';
 import { parseMoveToStatePayload, parseAutonomousPositionPayload, GameActionType } from '@ac/network';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import {
@@ -39,7 +38,7 @@ beforeAll(() => { savedDocument = g.document; g.document = { activeElement: null
 afterAll(() => { g.document = savedDocument; });
 
 function cam(): CameraController {
-  return new CameraController(new THREE.PerspectiveCamera(60, 1.6, 0.1, 1000));
+  return new CameraController();
 }
 
 function keyEvent(type: 'keydown' | 'keyup', code: string, repeat = false): Event {

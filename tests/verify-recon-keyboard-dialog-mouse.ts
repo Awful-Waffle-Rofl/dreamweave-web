@@ -11,7 +11,6 @@
  */
 import { describe, it, expect, beforeEach, afterAll } from 'vitest';
 import { loadDomWindow, restoreDomGlobals } from './_harness/dom.js';
-import * as THREE from 'three';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import {
   baseOfCode, browserButtonToDirectInput, isCapturableMouseCode, isMouseCode, mouseControlToCode,
@@ -121,7 +120,7 @@ describe('CameraController — bound mouse controls over the world (real DOM eve
     domWindow.document.body.appendChild(root);
     canvas = domWindow.document.createElement('canvas');
     root.appendChild(canvas);
-    c = new CameraController(new THREE.PerspectiveCamera());
+    c = new CameraController();
     c.bind(root);
   });
   const fire = (type: string, b: number, mods: Record<string, boolean> = {}) => {

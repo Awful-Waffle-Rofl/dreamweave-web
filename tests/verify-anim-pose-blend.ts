@@ -15,7 +15,7 @@
  */
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
+import { Vec3 } from '../packages/world-geom/src/math/vec3obj.js';
 import type { Animation } from '@ac/dat-parser/file-types/Animation.js';
 import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
@@ -348,13 +348,13 @@ function driveRun(portal: ReturnType<typeof openDat>, hz: number, runRate: numbe
   mm.setDefaultStance(1);
   const anim = new CharacterAnimController(mm);
   anim.runRate = runRate;
-  const cam = new CameraController(new THREE.PerspectiveCamera());
+  const cam = new CameraController();
   cam.runRate = runRate;
   cam.sequenceStep = (dt, st) => localSequenceStep({ motionManager: mm, update: (d, m) => mm.update(d, m) }, dt, st);
   const smoother = new StepSmoother();
   const player = mm.animationPlayer;
   cam.handleKeyDown('KeyW');
-  const sim = new THREE.Vector3();
+  const sim = new Vec3();
   const rows: RunRow[] = [];
   const dt = 1 / hz;
   for (let i = 0; i < Math.round(hz * seconds); i++) {

@@ -111,7 +111,7 @@ function rigOn(mm: MotionManager, style: number, rule: boolean): Rig {
   if (rule) installActionRootMotionRule(mm);
   const anim = new CharacterAnimController(mm);
   anim.setStance(style);
-  const cam = new CameraController(new THREE.PerspectiveCamera());
+  const cam = new CameraController();
   cam.sequenceStep = (dt, st) => localSequenceStep({ motionManager: mm, update: (d, m) => mm.update(d, m) }, dt, st);
   for (let i = 0; i < 120; i++) { cam.update(FRAME); anim.update(FRAME, cam); } // the stance settles; the motion-table state exists
   const start = cam.camera.position.clone();

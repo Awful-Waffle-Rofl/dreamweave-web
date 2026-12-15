@@ -233,7 +233,7 @@ describe('Dungeon 3D window input isolation', () => {
   });
 
   it('a real CameraController bound to body never starts mouse-look or reacts to the window', () => {
-    const cc = new CameraController(new THREE.PerspectiveCamera());
+    const cc = new CameraController();
     cc.bind(domWindow.document.body);
     CameraController.setUseMouseTurning(true);
     const calls: string[] = [];

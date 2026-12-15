@@ -15,7 +15,8 @@
  * CameraController / InteractionSystem code.
  */
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
+import { Vec3 } from '../packages/world-geom/src/math/vec3obj.js';
+import { eulerYXZ, quatAngleTo, type QuatLike } from './_harness/quatMath.js';
 import { CombatMode, ItemType, ObjectDescriptionFlag } from '@ac/shared';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import { RetailCameraRig, type RigInput } from '../packages/renderer/src/scene/RetailCameraRig.js';
@@ -30,7 +31,7 @@ const DEG = Math.PI / 180;
 
 function rigInput(over: Partial<RigInput> = {}): RigInput {
   return {
-    pivot: new THREE.Vector3(0, CAMERA_DEFAULT_PIVOT_Z, 0), facing: 0,
+    pivot: new Vec3(0, CAMERA_DEFAULT_PIVOT_Z, 0), facing: 0,
     back: DEFAULT_VIEWER_BACK, up: DEFAULT_VIEWER_UP, inHead: false, inHeadAhead: 0.18,
     lookPitch: 0, align: false, velocity: { x: 0, y: 0, z: 0 },
     contactNormal: { x: 0, y: 1, z: 0 }, tStiffness: 0.45, rStiffness: 0.45, dt: 1 / 60,
@@ -38,10 +39,10 @@ function rigInput(over: Partial<RigInput> = {}): RigInput {
   };
 }
 
-const eulerOf = (q: THREE.Quaternion) => new THREE.Euler().setFromQuaternion(q, 'YXZ');
+const eulerOf = (q: QuatLike) => eulerYXZ(q);
 
 function controller(): CameraController {
-  const cc = new CameraController(new THREE.PerspectiveCamera());
+  const cc = new CameraController();
   cc.frameRate.push(1 / 60);
   // A clock that advances 1/60 s per read-heavy step (CameraSet's F_EPSILON
   // gates on elapsed Timer::cur_time).
@@ -100,10 +101,12 @@ describe('CORE.18.b.a.a.a.a — the rig in the overhead view', () => {
       expect(e.y).toBeCloseTo(facing, 9);
       // Frame: forward f = level·cos p + up·sin p, frame up u ⟂ f (no roll).
       const c = Math.cos(LOOK_DOWN_PITCH), s = Math.sin(LOOK_DOWN_PITCH);
-      const level = new THREE.Vector3(-Math.sin(facing), 0, -Math.cos(facing));
-      const f = level.clone().multiplyScalar(c).setY(s);
-      const u = level.clone().multiplyScalar(-s).setY(c);
-      const want = new THREE.Vector3(0, CAMERA_DEFAULT_PIVOT_Z, 0).addScaledVector(f, -2).addScaledVector(u, 0.75);
+      const level = new Vec3(-Math.sin(facing), 0, -Math.cos(facing));
+      const f = level.clone().multiplyScalar(c);
+      f.y = s;
+      const u = level.clone().multiplyScalar(-s);
+      u.y = c;
+      const want = new Vec3(0, CAMERA_DEFAULT_PIVOT_Z, 0).addScaledVector(f, -2).addScaledVector(u, 0.75);
       expect(rig.targetPosition.distanceTo(want)).toBeLessThan(1e-9);
       // High above the pivot, a little behind it.
       expect(rig.targetPosition.y - CAMERA_DEFAULT_PIVOT_Z).toBeCloseTo(-2 * s + 0.75 * c, 9);
@@ -115,7 +118,7 @@ describe('CORE.18.b.a.a.a.a — the rig tracking a combat target', () => {
   it('heads the offset frame from the pivot toward the target and looks at the pivot', () => {
     const rig = new RetailCameraRig();
     // Player faces −z (facing 0) but the target stands off to +x, level with the pivot.
-    const target = new THREE.Vector3(10, CAMERA_DEFAULT_PIVOT_Z, 0);
+    const target = new Vec3(10, CAMERA_DEFAULT_PIVOT_Z, 0);
     rig.update(rigInput({ facing: 0, trackTarget: target, align: true, velocity: { x: 0, y: 0, z: -5 } }));
     expect(rig.target).toEqual({ align: false, lookInDirection: false, lookAtPivot: true, lookAtObject: true });
     expect(rig.frameForward.x).toBeCloseTo(1, 9);
@@ -131,19 +134,19 @@ describe('CORE.18.b.a.a.a.a — the rig tracking a combat target', () => {
 
   it('a target above the pivot pitches the offset frame (set_vector_heading)', () => {
     const rig = new RetailCameraRig();
-    const target = new THREE.Vector3(0, CAMERA_DEFAULT_PIVOT_Z + 5, -5); // 45° up, straight ahead
+    const target = new Vec3(0, CAMERA_DEFAULT_PIVOT_Z + 5, -5); // 45° up, straight ahead
     rig.update(rigInput({ facing: 0, trackTarget: target }));
     expect(Math.asin(rig.frameForward.y) / DEG).toBeCloseTo(45, 9);
     // The viewer drops below / behind: pivot − 2.75 f + 0.825 u.
-    const f = new THREE.Vector3(0, Math.SQRT1_2, -Math.SQRT1_2);
-    const u = new THREE.Vector3(0, Math.SQRT1_2, Math.SQRT1_2);
-    const want = new THREE.Vector3(0, CAMERA_DEFAULT_PIVOT_Z, 0).addScaledVector(f, -DEFAULT_VIEWER_BACK).addScaledVector(u, DEFAULT_VIEWER_UP);
+    const f = new Vec3(0, Math.SQRT1_2, -Math.SQRT1_2);
+    const u = new Vec3(0, Math.SQRT1_2, Math.SQRT1_2);
+    const want = new Vec3(0, CAMERA_DEFAULT_PIVOT_Z, 0).addScaledVector(f, -DEFAULT_VIEWER_BACK).addScaledVector(u, DEFAULT_VIEWER_UP);
     expect(rig.targetPosition.distanceTo(want)).toBeLessThan(1e-9);
   });
 
   it('a target on the pivot falls back to the player direction', () => {
     const rig = new RetailCameraRig();
-    rig.update(rigInput({ facing: 0.7, trackTarget: new THREE.Vector3(0, CAMERA_DEFAULT_PIVOT_Z, 0) }));
+    rig.update(rigInput({ facing: 0.7, trackTarget: new Vec3(0, CAMERA_DEFAULT_PIVOT_Z, 0) }));
     expect(Math.atan2(-rig.frameForward.x, -rig.frameForward.z)).toBeCloseTo(0.7, 9);
   });
 
@@ -153,7 +156,7 @@ describe('CORE.18.b.a.a.a.a — the rig tracking a combat target', () => {
     a.update(rigInput({ facing: 0.3, orbit: 0.4 }));
     b.update(rigInput({ facing: 0.3, orbit: 0.4, trackTarget: null, lookingDown: false }));
     expect(a.targetPosition.distanceTo(b.targetPosition)).toBe(0);
-    expect(a.targetQuaternion.angleTo(b.targetQuaternion)).toBe(0);
+    expect(quatAngleTo(a.targetQuaternion, b.targetQuaternion)).toBe(0);
   });
 });
 
