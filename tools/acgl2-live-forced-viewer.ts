@@ -9,7 +9,7 @@
  *   (ACGL2_MILESTONE_TOOL=tools/acgl2-live-forced-viewer.ts; shots-ref --parent <rev with the hook> serves the reference)
  *
  * Per pose (`zoom:walkMs`): a control shot with the hold OFF (the ordinary frame), then the hold ON (`--cell`), at the scenario pose after a walk of `walkMs` toward the door. A pose whose
- * walk takes the player inside is logged with its player cell (a hold there is not the outside-viewer state). Output `<runs-dir>/<label>/forced.json` (the state of every shot) and `shot-<n>-z<zoom>-w<walk>-<off|on>.jpg`. Exit 0, 3 the page did not arrive. Never reads or logs `location.search`.
+ * walk takes the player inside is logged with its player cell (a hold there is not the outside-viewer state). Output `<runs-dir>/<label>/forced.json` (the state of every shot) and `shot-z<zoom>-w<walk>-<off|before|after>.jpg` (`before` = the cell clip switched off on the acgl2 build; the reference build has one `before` and one `after` that are the same frame). Exit 0, 3 the page did not arrive. Never reads or logs `location.search`.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -64,13 +64,18 @@ export async function main(argv: string[]): Promise<number> {
         await page.evaluate(cameraZoomToJs(zoom, undefined, { exact: true }));
         await page.waitForTimeout(800);
         if (walkMs > 0) await holdKey(page, 'KeyW', walkMs);
-        for (const hold of [false, true]) {
+        // acgl2 only: the cell clip off is the build before the fix (`World.cellClipEnabled`), so one run gives before and after at the same pose
+        const setClip = (on: boolean): Promise<unknown> => page.evaluate(`(() => { const i = window.__ac.acgl2 && window.__ac.acgl2.debugInstance && window.__ac.acgl2.debugInstance(); if (!i || !i.world) return 'n/a'; i.world.cellClipEnabled = ${on}; return on; })()`);
+        for (const variant of ['off', 'before', 'after'] as const) {
+          const hold = variant !== 'off';
+          if (variant === 'before') log(`[forced-viewer] cell clip ${JSON.stringify(await setClip(false))}`);
+          if (variant === 'after') log(`[forced-viewer] cell clip ${JSON.stringify(await setClip(true))}`);
           await page.evaluate(`window.acDebug.setViewerCellOverride(${hold ? cell : 'null'})`);
           await page.waitForTimeout(700);
           const state = await page.evaluate(STATE_JS);
-          if (raw) writeFileSync(join(dir, `shot-z${zoom}-w${walkMs}-${hold ? 'on' : 'off'}.jpg`), await raw.screenshot({ type: 'jpeg', quality: 80 }));
+          if (raw) writeFileSync(join(dir, `shot-z${zoom}-w${walkMs}-${variant}.jpg`), await raw.screenshot({ type: 'jpeg', quality: 80 }));
           shots.push({ zoom, walkMs, hold, state });
-          log(`[forced-viewer] zoom ${zoom} walk ${walkMs} hold ${hold ? cell.toString(16) : 'off'}: ${JSON.stringify(state)}`);
+          log(`[forced-viewer] zoom ${zoom} walk ${walkMs} ${variant} hold ${hold ? cell.toString(16) : 'off'}: ${JSON.stringify(state)}`);
         }
         await page.evaluate('window.acDebug.setViewerCellOverride(null)');
       }

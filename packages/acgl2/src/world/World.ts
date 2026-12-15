@@ -1531,6 +1531,8 @@ export class World {
    */
   readonly cellClip: PartClip = { group: new Int32Array(0), stamp: new Int32Array(0), now: 0, rects: new Float64Array(16 * 4), width: 0, height: 0 };
   cellClipOn = false;
+  /** The A/B switch (a live probe flips it): false draws the cells unclipped, as before the clip existed. On by default. */
+  cellClipEnabled = true;
   private cellClipN = 0;
   /** Clip frames so far (a stamp value), and the parts clipped / the groups made in the latest one (tests, the debug report). */
   private cellClipFrames = 0;
@@ -1538,7 +1540,7 @@ export class World {
   get cellClipGroups(): number { return this.cellClipN; }
 
   private prepareCellClip(cameraPos: Float64Array): boolean {
-    const on = this.cellMode === 1 && this.landscapeDraws && this.backdrop.eyeOutsideCells(cameraPos);
+    const on = this.cellClipEnabled && this.cellMode === 1 && this.landscapeDraws && this.backdrop.eyeOutsideCells(cameraPos);
     this.cellClipOn = on;
     if (!on) return false;
     const c = this.cellClip;
