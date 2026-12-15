@@ -399,7 +399,7 @@ try {
           }
           // 2. three's separable blur per level: kernel sizes 6, 10, 14; taps merged pairwise into bilinear fetches
           const levels: Array<{ w: number; v: Float64Array }> = [];
-          let src = bright, sw = hw, lw = hw;
+          let src: Float64Array = bright, sw = hw, lw = hw;
           for (const kernel of [6, 10, 14]) {
             const sigma = kernel / 3, coef: number[] = [];
             for (let i = 0; i < kernel; i++) coef.push(0.39894 * Math.exp(-0.5 * i * i / (sigma * sigma)) / sigma);
