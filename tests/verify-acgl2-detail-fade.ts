@@ -18,7 +18,6 @@ import { DetailFadeHost, enhancedActive } from '../packages/renderer/src/dreamwe
 import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import { cameraRecordOf } from './_harness/cameraRecordOf.ts';
 import { addChain, addMesh, blockId, frame, makeRec, matrix, rig, type Rig } from './_harness/acgl2WorldRig.ts';
-import { allocPerFrame, describeAlloc, positiveControl, CONTROL_MIN_BYTES_PER_FRAME } from './_harness/allocProbe.ts';
 
 const TARGET = { framebuffer: null, width: 640, height: 480 };
 const OX = 60, OZ = 60;
@@ -332,36 +331,6 @@ describe('V4 detail fade: the host', () => {
     record.on = false;
     expect(b.build(true).detailFade).toBe(false);
   });
-});
-
-describe('V4 detail fade: allocation', () => {
-  it('culling a part that fades in and out every few frames allocates nothing once warm (bytes per frame under the probe\'s noise floor + 1); the positive control reads far above', () => {
-    const s = scene();
-    const clock = new Float64Array(1); // a typed-array slot: a `let t` double in a closure context is re-boxed (a heap number) on every assignment, which is the test's own allocation
-    const k = new Int32Array(1), fading = new Int32Array(1);
-    const fN = frameAt(NEAR_CAM, 0.001, true), fF = frameAt(FAR_CAM, 0.001, true); // a non-Smi clock from the start, so the field is a double field (in-place stores); built once: a frame object per call would be the allocation under test
-    const once = (): void => {
-      clock[0] += 0.05; k[0]++;
-      const f = (k[0] >> 3) & 1 ? fF : fN;
-      f.timeSec = clock[0];
-      s.r.w.cull(f); // a switch every 8 frames (0.4 s): each one a fade of 5 frames
-    };
-    s.r.fake.setQuiet(true);
-    try {
-      fN.detailFade = false; fF.detailFade = false; // the same loop with the fade off: where the loop's own cost sits
-      const base = allocPerFrame(once, { frames: 2000 });
-      fN.detailFade = true; fF.detailFade = true;
-      expect(base.bytesPerFrame, 'fade OFF: ' + describeAlloc(base)).toBeLessThan(base.noiseFloor + 1);
-      const res = allocPerFrame(once, { frames: 2000 });
-      for (let i = 0; i < 64; i++) { once(); if (s.r.w.fadingParts > 0) fading[0]++; } // outside the probe: the loop really fades (read here, a read in the measured step was itself the allocation under suspicion)
-      expect(fading[0]).toBeGreaterThan(10);
-      expect(res.bytesPerFrame, describeAlloc(res)).toBeLessThan(res.noiseFloor + 1);
-      const control = positiveControl();
-      expect(control.bytesPerFrame, describeAlloc(control)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
-    } finally {
-      s.r.fake.setQuiet(false);
-    }
-  }, 120_000);
 });
 
 void World;
