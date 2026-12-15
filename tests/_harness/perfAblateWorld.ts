@@ -637,7 +637,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
       cellVisibility: () => ({ camCell: 0x70133, pvs: [0x133, 0x140], flood: [0x133], graphCells: 2 }),
       dungeonCollision: { findCellContaining: (x: number, _z: number, _y: number, lb: number): number => ((lb & 0xffff0000) | (x < 10 ? 0x133 : 0x140)) >>> 0 },
       ...(spec.acgl2 ? { acgl2: acgl2State } : {}),
-      framePhases, sceneManager, serverObjectManager: som, gameUI, get playerModel() { return objects.get(ME)!.mesh; }, combatOverlay, spellEffects, ...(gfxDebug ? { gfxDebug } : {}),
+      framePhases, sceneManager, serverObjectManager: som, gameUI, combatOverlay, spellEffects, ...(gfxDebug ? { gfxDebug } : {}),
       landblockObjects: { loadedBuildingMeshes: new Map([[0xa8b4, buildingFallbacks]]) },
       skybox: { skyObjectsGroup },
       degradeLod: { controller: { degMul: 1 } },
