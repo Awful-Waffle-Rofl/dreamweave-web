@@ -46,6 +46,11 @@ function scene(farMode = 1): Scene {
   return { r, part, near, far, first: (mesh) => r.batches.first[r.meshes[mesh].batchStart] };
 }
 
+/** Through Acgl2: the first frame that asks for the fade compiles its program variants and is drawn without it (so it records no level history); draw one warm-up frame, as a live session's first Enhanced frame is. */
+function warm(r: Rig, fade: boolean): void {
+  r.a.beginFrame(frameAt(NEAR_CAM, -0.05, fade)); r.a.drawOpaque(TARGET); r.a.drawAlpha(TARGET);
+}
+
 const frameAt = (cam: [number, number, number], t: number, fade: boolean | undefined): ReturnType<typeof frame> & { timeSec: number; detailFade?: boolean; degradeDistance: number } => ({ ...frame(cam), degradeDistance: 0, timeSec: t, detailFade: fade });
 
 interface Rec { first: number; slot: number }
@@ -327,6 +332,7 @@ describe('V4 detail fade: what the executor and the GL receive', () => {
   it('the code reaches u_draw: a fade frame sets surface slots with the code in bits 24..30, and the off arm never sets one', () => {
     const slotsSet = (fade: boolean): number[] => {
       const s = scene();
+      warm(s.r, fade);
       s.r.a.beginFrame(frameAt(NEAR_CAM, 0, fade)); s.r.a.drawOpaque(TARGET); s.r.a.drawAlpha(TARGET);
       s.r.a.invalidateGlState(); // forget the executor's last (part, slot): every draw's uniform is in the log
       const from = s.r.fake.log.length;
@@ -341,9 +347,24 @@ describe('V4 detail fade: what the executor and the GL receive', () => {
     // draw calls: the fade frame costs the old level's batches on top of the new level's (3 here instead of 1)
   });
 
+  it('the fade program variants are compiled only when a frame asks for the fade: Classic never links them, and the asking frame itself is drawn plain', () => {
+    const classic = scene();
+    classic.r.a.beginFrame(frameAt(NEAR_CAM, 0, false)); classic.r.a.drawOpaque(TARGET); classic.r.a.drawAlpha(TARGET);
+    classic.r.a.beginFrame(frameAt(FAR_CAM, 0.05, undefined)); classic.r.a.drawOpaque(TARGET); classic.r.a.drawAlpha(TARGET);
+    expect(classic.r.fake.shaderSources().some((x) => x.includes('bayer8'))).toBe(false);
+    const enh = scene();
+    enh.r.a.beginFrame(frameAt(NEAR_CAM, 0, true)); enh.r.a.drawOpaque(TARGET); enh.r.a.drawAlpha(TARGET);
+    expect(enh.r.fake.shaderSources().some((x) => x.includes('bayer8'))).toBe(true);
+    enh.r.a.invalidateGlState();
+    const from = enh.r.fake.log.length;
+    enh.r.a.beginFrame(frameAt(FAR_CAM, 0.05, true)); enh.r.a.drawOpaque(TARGET); enh.r.a.drawAlpha(TARGET);
+    // the frame after the asking frame has no level history (the asking frame was drawn plain), so it is plain too: no coded slot yet
+    expect(enh.r.fake.log.slice(from).filter((c) => c.name === 'uniform2i').every((c) => (c.args[2] as number) >> DETAIL_FADE_SHIFT === 0)).toBe(true);
+  });
   it('draw calls over a walk-in: the fade adds the old level\'s draws for 0.25 s and nothing before or after', () => {
     const counts = (fade: boolean): number[] => {
       const s = scene();
+      warm(s.r, fade);
       const out: number[] = [];
       for (const [cam, t] of [[NEAR_CAM, 0], [FAR_CAM, 0.05], [FAR_CAM, 0.15], [FAR_CAM, 0.25], [FAR_CAM, 0.35], [FAR_CAM, 0.45]] as const) {
         s.r.a.beginFrame(frameAt(cam, t, fade));

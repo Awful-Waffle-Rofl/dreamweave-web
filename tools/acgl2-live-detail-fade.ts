@@ -32,7 +32,7 @@ export const HOOK_JS = `(() => {
   if (!w) return false;
   if (w.__v4) return true;
   const orig = w.cull.bind(w);
-  const S = w.__v4 = { mode: 'on', frames: 0, fadeFrames: 0, maxFading: 0, recSum: 0, recMax: 0, fadeRowsSum: 0, fadeRowsMax: 0, freezeArm: false, frozen: false, tFreeze: 0, hold: 0.1, fadingAtFreeze: 0, rowsAtFreeze: 0 };
+  const S = w.__v4 = { mode: 'on', frames: 0, fadeFrames: 0, maxFading: 0, recSum: 0, recMax: 0, fadeRowsSum: 0, fadeRowsMax: 0, freezeArm: false, frozen: false, tFreeze: 0, hold: 0.1, fadingAtFreeze: 0, rowsAtFreeze: 0, minRad: 0, radAtFreeze: 0 };
   w.cull = function (f) {
     let g = f;
     if (S.mode === 'off') { g = Object.create(f); g.detailFade = false; }
@@ -42,7 +42,12 @@ export const HOOK_JS = `(() => {
     S.frames++; S.recSum += rec; if (rec > S.recMax) S.recMax = rec;
     if (fp > 0) { S.fadeFrames++; S.fadeRowsSum += fr; if (fr > S.fadeRowsMax) S.fadeRowsMax = fr; }
     if (fp > S.maxFading) S.maxFading = fp;
-    if (S.freezeArm && !S.frozen && fp > 0 && typeof f.timeSec === 'number') { S.frozen = true; S.tFreeze = f.timeSec + S.hold; S.fadingAtFreeze = fp; S.rowsAtFreeze = fr; }
+    if (S.freezeArm && !S.frozen && fp > 0 && typeof f.timeSec === 'number') {
+      // the freeze waits for a fading part at least S.minRad m in radius (a building or a tree, not a lily pad): the dither has to be big enough to see
+      let mr = 0;
+      for (let i = 0, n = w.partLimit; i < n; i++) if (w.alive[i] === 1 && w.fadeFrom[i] !== 255 && w.rad[i] > mr) mr = w.rad[i];
+      if (mr >= S.minRad) { S.frozen = true; S.tFreeze = f.timeSec + S.hold; S.fadingAtFreeze = fp; S.rowsAtFreeze = fr; S.radAtFreeze = mr; }
+    }
   };
   return true;
 })()`;
@@ -173,7 +178,7 @@ async function main(argv: string[]): Promise<number> {
 
       // Arm A: walk until a fade is in flight, freeze its clock mid-fade, stop.
       await page.evaluate(RESET_JS);
-      await page.evaluate(SET_JS(`{ mode: 'on', freezeArm: true }`));
+      await page.evaluate(SET_JS(`{ mode: 'on', freezeArm: true, minRad: ${Number(flag('min-rad', '2.5'))} }`));
       const t0 = Date.now();
       await key(true);
       let c = await page.evaluate(READ_JS) as Counters;
