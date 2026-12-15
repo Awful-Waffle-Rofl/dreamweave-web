@@ -206,9 +206,7 @@ describe('Acgl2 steps its sky probes in drawSky pass 0', () => {
       expect(iAttach).toBeLessThan(iClear);
       // the gradient drew into it with CW as the front face (and CCW for the main frame's own gradient draw)
       const ff = calls.filter((c) => c.name === 'frontFace').map((c) => c.args[0]);
-      expect(ff).toContain(gl.CW);
-      expect(ff[0]).toBe(gl.CCW);
-      expect(ff[ff.length - 1]).toBe(gl.CCW); // and the state is put back for whatever draws next
+      expect(ff).toEqual([gl.CW, gl.CCW]); // the cache drops a redundant set: CCW was already current for the frame's own draw; the face sets CW, then puts CCW back for whatever draws next
       expect(calls.filter((c) => c.name === 'drawElements')).toHaveLength(2); // the main frame's gradient, then the face's
       expect(g.drawnTriangles).toBe(1); // the frame's own stat is the frame's: the face did not write it
       // the probe's Frame block holds that face's proj * view; the world's block was not rewritten during drawSky
@@ -250,7 +248,7 @@ describe('Acgl2 steps its sky probes in drawSky pass 0', () => {
     const lastVp = [...calls].reverse().find((c) => c.name === 'viewport')!.args;
     expect([lastVp[2], lastVp[3]]).toEqual([TARGET.width, TARGET.height]);
     const lastBase = [...calls].reverse().find((c) => c.name === 'bindBufferBase')!;
-    expect(lastBase.args[1]).toBe(r.a.ubos!.frameBuffer);
+    expect(lastBase.args[2]).toBe(r.a.ubos!.frameBuffer);
   });
 
   it('with no fog the faces clear to black', () => {
@@ -305,7 +303,9 @@ describe('Acgl2 steps its sky probes in drawSky pass 0', () => {
     const calls = drawFrame(0.2);
     expect(p.texture).not.toBeNull();
     expect(p.texture).not.toBe(tex0);
-    expect(attachments(calls)).toEqual([r.fake.gl.TEXTURE_CUBE_MAP_POSITIVE_X]);
+    expect(attachments(calls)).toEqual([r.fake.gl.TEXTURE_CUBE_MAP_POSITIVE_X, r.fake.gl.TEXTURE_CUBE_MAP_POSITIVE_X]); // the completeness check on the new framebuffer, then face 0
+    expect(calls.filter((c) => c.name === 'checkFramebufferStatus')).toHaveLength(1);
+    expect(p.state.lastFace).toBe(0);
     p.contextLost(); p.contextLost();
     drawFrame(0.3);
     expect(p.state.failed).toBe(false);
@@ -394,7 +394,7 @@ function skyRig(objects: Array<{ gfx: number; properties: number }>) {
   const host = lib as unknown as Record<string, unknown>;
   host.objectFor = (id: number) => recs.get(id) ?? null;
   host.retainObject = () => undefined; host.releaseObject = () => undefined; host.arcEdgeFadeSurfaces = () => [];
-  const key = (begin: number) => ({ begin, dirBright: 1, dirHeading: 0, dirPitch: 0, dirColor: 0, ambBright: 1, ambColor: 0, minWorldFog: 0, maxWorldFog: 0, worldFogColor: 0, worldFog: 0, skyObjReplace: objects.map((_, objectIndex) => ({ objectIndex, gfxObjId: 0, rotate: 0, transparent: -1, luminosity: 100, maxBright: 0 })) });
+  const key = (begin: number) => ({ begin, dirBright: 1, dirHeading: 0, dirPitch: 0, dirColor: 0, ambBright: 1, ambColor: 0, minWorldFog: 0, maxWorldFog: 0, worldFogColor: 0, worldFog: 0, skyObjReplace: [] });
   const group = { chanceOfOccur: 1, dayName: 'Synth', skyObjects: objects.map((o) => ({ beginTime: 0, endTime: 1, beginAngle: 0, endAngle: 0, texVelocityX: 0, texVelocityY: 0, defaultGFXObjectId: o.gfx, defaultPESObjectId: 0, properties: o.properties })), skyTime: [key(0), key(1)] } as unknown as DayGroup;
   const sky = new SkyPass(particleHostOf(a, lib), [group]);
   (a as unknown as { sky: SkyPass }).sky = sky; // the core's own sky is attached by attachDats; this rig has no dats
@@ -436,9 +436,7 @@ describe('a face\'s SkyPass draw', () => {
     r.a.drawSky(TARGET, 0);
     const calls = r.fake.since(from);
     for (const c of calls) { if (c.name === 'frontFace') ff.push(c.args[0]); if (c.name === 'bindBufferBase') binds++; }
-    expect(ff).toContain(r.fake.gl.CW);
-    expect(ff[0]).toBe(r.fake.gl.CCW); // the main frame's own objects draw first, as before
-    expect(ff[ff.length - 1]).toBe(r.fake.gl.CCW);
+    expect(ff).toEqual([r.fake.gl.CW, r.fake.gl.CCW]); // CCW is already current for the frame's own objects (the cache drops the redundant set); the face sets CW and puts CCW back
     expect(binds).toBeGreaterThan(1); // the world's block for the frame's draw, the probe's for the face, the world's again at the end
     expect(JSON.stringify(r.sky.stats)).toBe(mainStats); // the face's two draws are not the frame's
     expect(probe.state.faces).toBe(2);
