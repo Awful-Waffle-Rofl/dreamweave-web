@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "name": "ms-sky-particles-night",
+  "teleport": "@teleloc 0xCE940030 [132 180 20] 1 0 0 0",
+  "heading": 0,
+  "pitch": 35,
+  "cameraDistance": 0,
+  "preset": "high",
+  "tier": {
+    "landscapeDrawDistance": 15,
+    "degradeDistance": 100,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": 1
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.9533,
+    "dayGroup": 15,
+    "skyEmitters": "shown"
+  },
+  "population": {
+    "mode": "live"
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "local",
+    "buildId": "seed",
+    "at": "2026-12-14T00:00:00.000Z"
+  },
+  "notes": "Milestone A/B watch item (sky particle parity): the Eastham night view tilted up into the sky with the sky emitters SHOWN (the other night scenes hide them). tools/acgl2-milestone-shots.ts seeds Math.random on both pages before the emitters spawn; compare the look and density of the particle streaks, not exact positions (they step on real time)."
+}
