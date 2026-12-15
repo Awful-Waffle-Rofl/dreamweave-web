@@ -50,6 +50,16 @@
  *   objects.setDiffuse(h, part | -1, d)        part diffuse 0..1 (A4.7, CMaterial::SetDiffuseSimple); scales the part's sun / light terms (not the ambient), 1 = the material's own
  * `part` is a Setup part index. Held items are separate objects: set theirs by handle. world/PartFade.ts has the retail rules with addresses.
  *
+ * ---- Glow (DreamWeave elemental weapon light) ------------------------------------------------------------------------------
+ *   objects.setGlow(h, def | null)   the object (a held item's copy, a missile in flight) carries ONE DreamWeave glow light: `def` = [x y z (the offset in the object's own
+ *                         render axes, ObjScale applied like the entry matrix), r g b (0..1), intensity, range (metres)], or null to take it away. It is NOT a Setup light (no LightingOn,
+ *                         no Static, no cell needed): it is the pre-acgl2 build's `lights/weaponLights.ts` glow (docs/acgl2-dropped-enhanced.md section 7). Its position follows the
+ *                         object's pose, so a held item's follows the holder's part.
+ *   objects.collectGlow(inPool | null, out, gain)
+ *                         every posed glowing object's light into `out` (a LightList record: x y z r g b intensity falloff, ranked from the object's origin, intensity times `gain`,
+ *                         falloff = range / the hardware range adjust, so the table's range is exactly `range`). `inPool` null: every one (the outdoor glow region reads them);
+ *                         a pool: only those whose cell is in it (the cell program's dynamic lights, `collectLights`' own rule).
+ *
  * ---- Not modelled ----------------------------------------------------------------------------------------------------------
  * CPhysicsObj::SetTranslucencyHierarchical (an item's translucency following its holder's), the host's translucency floor and Cloaked rule, An ObjDescEvent that changes the part set (remove and create again), a held item with animated parts of its own, an item held by an item.
  *
@@ -63,6 +73,7 @@ import type { DynamicParts, PoseFrame } from './DynamicParts.js';
 import { PICK_RAY_FLOATS, PickResult, pickDynamic, type PickModels } from './Pick.js';
 import type { ObjectRec } from './ModelLib.js';
 import { CTOR_PHYSICS_STATE, LIGHT_FLOATS, PHYSICS_LIGHTING_ON, PHYSICS_STATIC, type LightList } from './ObjectLights.js';
+import { HARDWARE_LIGHT_RANGE_ADJUST } from '../gl/Lights.js';
 
 /** What a CreateObject / ObjDescEvent says about an object's look. Structural: `CreateObjectData` and the renderer's `ItemVisualDesc` are assignable. */
 export interface ObjDesc {
@@ -168,6 +179,10 @@ class ServerObj {
   drawn = true;
   /** Index in `ServerObjects.lit` while the object has lights (LightingOn and a Setup with LightInfo), else -1. */
   litIdx = -1;
+  /** The DreamWeave glow light (see the header, "Glow"): [x y z r g b intensity range], or null. Copied into storage the object owns. */
+  glow: Float64Array | null = null;
+  /** Index in `ServerObjects.glowing` while `glow` is set, else -1. */
+  glowIdx = -1;
 }
 
 const NO_OBJ: ServerObj | null = null;
@@ -182,6 +197,8 @@ export class ServerObjects {
   private nAttached = 0;
   /** The objects that carry lights right now (LightingOn and a Setup with LightInfo), swap-removed. */
   private readonly lit: ServerObj[] = [];
+  /** The objects that carry a DreamWeave glow light (`setGlow`), swap-removed. */
+  private readonly glowing: ServerObj[] = [];
   // scratch, so a pose allocates nothing
   private readonly partLocal = new Float64Array(16);
   private readonly partWorld = new Float64Array(16);
@@ -302,6 +319,60 @@ export class ServerObjects {
         dd[q + 3] = defs[d + 3]; dd[q + 4] = defs[d + 4]; dd[q + 5] = defs[d + 5]; dd[q + 6] = defs[d + 6]; dd[q + 7] = defs[d + 7];
         rk[p] = e[12]; rk[p + 1] = e[13]; rk[p + 2] = e[14];
       }
+    }
+  }
+
+  /** How many objects carry a glow light at the moment (tests, the host's diagnostics). */
+  get glowObjects(): number { return this.glowing.length; }
+
+  /**
+   * Give the object a DreamWeave glow light, or take it away (null). `def` is [x y z r g b intensity range] (see the header, "Glow"); it is copied. A def whose range or intensity is
+   * not above 0, or that has a non-finite number, is the same as null. False for a dead handle. Allocation: the object's own 8-float store is made on its first glow.
+   */
+  setGlow(h: number, def: ArrayLike<number> | null): boolean {
+    const o = this.lookup(h);
+    if (o === null) return false;
+    let ok = def !== null && def.length >= 8 && def[6] > 0 && def[7] > 0;
+    if (ok) for (let i = 0; i < 8; i++) if (!Number.isFinite(def![i])) { ok = false; break; }
+    if (!ok) { if (o.glowIdx >= 0) this.dropGlow(o); o.glow = null; return true; }
+    const g = o.glow ?? (o.glow = new Float64Array(8));
+    for (let i = 0; i < 8; i++) g[i] = def![i];
+    if (o.glowIdx < 0) { o.glowIdx = this.glowing.length; this.glowing.push(o); }
+    return true;
+  }
+
+  private dropGlow(o: ServerObj): void {
+    const i = o.glowIdx, last = this.glowing.pop()!;
+    if (last !== o) { this.glowing[i] = last; last.glowIdx = i; }
+    o.glowIdx = -1;
+  }
+
+  /**
+   * Add the glow light of every POSED glowing object to `out` (see the header, "Glow"). An object counts while it is in the world (`lightsAt`: posed by the last `setPose`, kept by `hide`,
+   * cleared by `hide(h, true)`, `detach` and a failed pose) and so does its holder: a held item is where its holder is. `inPool` null takes them all; a pool takes only the ones with a
+   * cell in it, exactly `collectLights`' test (an object outdoors has no cell and is not in any pool). The colour is the def's; the intensity is the def's times `gain`.
+   * Allocation free once `out` has grown.
+   */
+  collectGlow(inPool: { hasAt(ids: ArrayLike<number>, i: number): boolean } | null, out: LightList, gain: number): void {
+    const glowing = this.glowing;
+    for (let n = 0; n < glowing.length; n++) {
+      const o = glowing[n];
+      const src = o.holder !== null ? o.holder : o;
+      if (!o.lightsAt || !src.lightsAt) continue;
+      if (inPool !== null) {
+        const cells = src.lastCells;
+        let inCell = false;
+        if (cells !== null) for (let k = 0; k < src.lastN; k++) if (inPool.hasAt(cells, k)) { inCell = true; break; }
+        if (!inCell) continue;
+      }
+      // The offset goes through the whole entry matrix, ObjScale included: the pre-acgl2 build applied it with the item mesh's world matrix (weaponLights.ts:168), which carried the item's scale.
+      // (A Setup light is the other way round, `collectLights`: retail's LightInfo offset is not scaled.)
+      const g = o.glow!, e = o.entryS;
+      const ox = g[0], oy = g[1], oz = g[2];
+      const i = out.next(), dd = out.data, rk = out.rank, q = i * LIGHT_FLOATS, p = i * 3;
+      dd[q] = e[0] * ox + e[4] * oy + e[8] * oz + e[12]; dd[q + 1] = e[1] * ox + e[5] * oy + e[9] * oz + e[13]; dd[q + 2] = e[2] * ox + e[6] * oy + e[10] * oz + e[14];
+      dd[q + 3] = g[3]; dd[q + 4] = g[4]; dd[q + 5] = g[5]; dd[q + 6] = g[6] * gain; dd[q + 7] = g[7] / HARDWARE_LIGHT_RANGE_ADJUST;
+      rk[p] = e[12]; rk[p + 1] = e[13]; rk[p + 2] = e[14];
     }
   }
 
@@ -534,6 +605,7 @@ export class ServerObjects {
     if (o.holder !== null) this.unlink(o);
     while (o.held.length > 0) this.remove(o.held[o.held.length - 1].h);
     if (o.litIdx >= 0) this.dropLit(o);
+    if (o.glowIdx >= 0) this.dropGlow(o);
     this.dyn.removeObject(o.h);
     this.objs[o.h % this.dyn.cap] = NO_OBJ;
     this.nObjects--;

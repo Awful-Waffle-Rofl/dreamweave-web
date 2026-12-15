@@ -147,6 +147,11 @@ export interface Acgl2Knobs {
   /** GPU bisect (H5): while acgl2 draws sky pass 0, its opaque pass and its alpha pass (NOT sky pass 1, which runs after the three main pass), `discard` turns RASTERIZER_DISCARD on (vertex work only, no fragments) and `scissor` clips to one pixel (setup and clipping, almost no fragments). A measurement arm, never a look. */
   gpuProbe: 'none' | 'discard' | 'scissor';
   /**
+   * The post chain's diagnostics switch (F1): `target` draws the world through the chain's offscreen target with no stage (the resolve and the composite alone), `identity` adds the built-in identity stage
+   * (one more fullscreen copy). A measurement and test arm, never a look; the effects switch the chain on through their own stages. Read every frame.
+   */
+  post: 'none' | 'target' | 'identity';
+  /**
    * The lightweight sun shadow (M6): acgl2 draws its near casters depth-only into the near cascade map and its `land` and `mesh` programs sample it with one hardware-PCF tap. On a frame where
    * it runs, the host fits the near cascade itself and hands the map over. `?acgl2shadow=1` (also `on`, `true`, `yes`) forces it on, `?acgl2shadow=0` (also `off`, `false`, `no`) forces it off,
    * and with no parameter (`null`) it is ON (the host's `shadows` Enhanced effect, the High tier's, decides whether a shadow is fitted and drawn). Read every frame.
@@ -181,7 +186,7 @@ export function zeroStats(): Acgl2HandleStats {
 export const ZERO_STATS: Readonly<Acgl2HandleStats> = Object.freeze(zeroStats());
 
 export function createAcgl2Handle(search = ''): Acgl2Handle {
-  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { stopAfter: 'none', gpuProbe: 'none', shadow: acgl2ShadowFromSearch(search), objects: objectKnobsFromSearch(search) } };
+  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { stopAfter: 'none', gpuProbe: 'none', post: 'none', shadow: acgl2ShadowFromSearch(search), objects: objectKnobsFromSearch(search) } };
 }
 
 /** Copy acgl2's FrameStats into the handle's stats object in place (the page holds a reference to it). */
