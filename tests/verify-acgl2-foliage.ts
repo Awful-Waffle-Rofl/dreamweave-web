@@ -27,7 +27,7 @@ import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/fra
 import { FoliageHost, installFoliage } from '../packages/renderer/src/dreamweave/acgl2/foliageHost.ts';
 import { GFX_FEATURES } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { PNG } from 'pngjs';
-import { crop2x, densestWindow, differingShare, median, noiseMask, otherPlayersJs, p95, sameFx, waitForNoOtherPlayers, waitForQuietFx } from '../tools/lib/foliage-live-lib.ts';
+import { crop2x, densestWindow, differingShare, median, captureWithRetakes, noiseMask, otherPlayersJs, p95, sameFx, waitForQuietFx, windowDisturbed } from '../tools/lib/foliage-live-lib.ts';
 import { cameraRecordOf } from './_harness/cameraRecordOf.ts';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 import { glslFunction } from './_harness/glslEval.ts';
@@ -641,23 +641,30 @@ describe('waitForQuietFx: the login-effect wait is decided by the script player 
   });
 });
 
-describe('waitForNoOtherPlayers: no capture while another player object is in the scene (their login or logout shows as the portal swirl)', () => {
-  const seq = (rs: Array<{ count: number; nearest: number | null } | null>) => { let i = 0; return { evaluate: async () => rs[Math.min(i++, rs.length - 1)] ?? null, waitForTimeout: async () => undefined }; };
-  it('waits through polls that see another player and returns after clearFor clear polls, counting what it saw', async () => {
-    const r = await waitForNoOtherPlayers(seq([{ count: 2, nearest: 3 }, { count: 1, nearest: 5 }, { count: 0, nearest: null }, { count: 1, nearest: 4 }, { count: 0, nearest: null }, { count: 0, nearest: null }, { count: 0, nearest: null }]), 'js', { clearFor: 3, maxMs: 60000 });
-    expect(r.clear).toBe(true);
-    expect(r.sawOthers).toBe(3);
-    expect(r.maxSeen).toBe(2);
-    expect(r.polls).toBe(7); // the clear poll at index 2 did not count: another player came back
+describe('another player\'s login or logout swirl: a disturbed capture window is retaken twice at most, then kept and flagged; nobody waits for an empty scene', () => {
+  const S = (e: number, s: number, d = 0) => ({ emitters: e, scripts: s, detached: d });
+  it('windowDisturbed: a player object appearing or vanishing, or the script player books moving, disturbs the window; a player standing still does not', () => {
+    expect(windowDisturbed([7, 9], [7, 9], S(2, 2), S(2, 2)).disturbed).toBe(false); // two players standing still in view: fine
+    expect(windowDisturbed([7], [7, 9], S(2, 2), S(2, 2))).toMatchObject({ disturbed: true, appeared: 1, vanished: 0 });
+    expect(windowDisturbed([7, 9], [7], S(2, 2), S(2, 2))).toMatchObject({ disturbed: true, appeared: 0, vanished: 1 });
+    expect(windowDisturbed([7], [7], S(2, 2), S(4, 5))).toMatchObject({ disturbed: true, fxMoved: true }); // an active portal effect starting
+    expect(windowDisturbed(null, [7], S(2, 2), S(2, 2))).toMatchObject({ disturbed: false, unknown: true }); // unanswerable: reported as unknown, never as a clean pass
   });
-  it('an unanswerable page is never clear, and a scene that never empties gives up at maxMs', async () => {
-    expect((await waitForNoOtherPlayers(seq([null]), 'js', { clearFor: 2, maxMs: 3000 })).clear).toBe(false);
-    expect((await waitForNoOtherPlayers(seq([{ count: 1, nearest: 2 }]), 'js', { clearFor: 2, maxMs: 3000 })).clear).toBe(false);
+  it('captureWithRetakes: stops at the first clean window, retakes twice at most, keeps the last one and flags it', async () => {
+    const clean = windowDisturbed([1], [1], null, null), dirty = windowDisturbed([1], [1, 2], null, null);
+    let n = 0;
+    const a = await captureWithRetakes(async (k) => { n++; return { value: k, disturbance: k < 3 ? dirty : clean }; });
+    expect(a).toMatchObject({ value: 3, attempts: 3, flagged: false });
+    expect(n).toBe(3);
+    const b = await captureWithRetakes(async (k) => ({ value: k, disturbance: dirty }));
+    expect(b).toMatchObject({ value: 3, attempts: 3, flagged: true }); // 1 take + 2 retakes, still disturbed: kept and flagged
+    const c = await captureWithRetakes(async (k) => ({ value: k, disturbance: clean }));
+    expect(c).toMatchObject({ value: 1, attempts: 1, flagged: false });
   });
-  it('the page task counts player objects other than the own character, by the Player descriptor bit', () => {
+  it('the page task lists player objects other than the own character, by the Player descriptor bit', () => {
     const js = otherPlayersJs(8);
     expect(js).toContain('ownGuids');
-    expect(js).toContain('& 8) === 0');
+    expect(js).toContain('& 8) !== 0');
     expect(js).not.toContain(String.fromCharCode(96, 96));
   });
 });

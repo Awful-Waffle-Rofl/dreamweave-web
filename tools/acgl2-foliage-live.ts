@@ -20,7 +20,7 @@ import type { PerfScenario } from './lib/perf-scenario.ts';
 import { redactAll } from './lib/acgl2-verify-redact.ts';
 import { pinWorldLook } from './lib/acgl2-verify-run.ts';
 import { ObjectDescriptionFlag } from '@ac/shared';
-import { FX_JS, otherPlayersJs, waitForNoOtherPlayers, crop2x, densestWindow, differingShare, median, noiseMask, p95, r2, sameFx, waitForQuietFx, type FxState } from './lib/foliage-live-lib.ts';
+import { FX_JS, captureWithRetakes, otherPlayersJs, windowDisturbed, crop2x, densestWindow, differingShare, median, noiseMask, p95, r2, sameFx, waitForQuietFx, type FxState } from './lib/foliage-live-lib.ts';
 import { acHeadingToYaw } from '../packages/renderer/src/scene/AcHeading.ts';
 
 interface FoliageBooks { a2cLists: number; noSamples: number; probes: number; lastSamples: number; coverageMips: boolean; cutoutLayers: number; coverageQueued: number; coverageBuilt: number; coverageFlipped: number; coverageTooBig: number }
@@ -62,58 +62,55 @@ async function main(argv: string[]): Promise<number> {
     await pinWorldLook({ ...pp, front: async () => undefined, close: async () => undefined }, 2500, { timeOfDay: b.pins.timeOfDay, dayGroup: b.pins.dayGroup });
     if (!(await page.evaluate(`!!(window.acDebug && window.acDebug.acgl2Info && window.__ac && window.__ac.gfx && window.__ac.acgl2)`))) throw new Error('no acgl2 contract on the page');
     const OTHERS_JS = otherPlayersJs(ObjectDescriptionFlag.Player as number);
-    const gate = await waitForNoOtherPlayers(page, OTHERS_JS);
-    report.otherPlayersWait = { ...gate, how: 'acDebug-free page task: the host object map holds no player object but the own character (objectDescFlags Player bit, ownGuids), 3 consecutive 1 s polls; re-checked before and after every heading and the heading is retaken when one appeared' };
-    log(`[foliage] other-players wait: ${JSON.stringify(report.otherPlayersWait)}`);
-    if (!gate.clear) { exit = 3; throw new Error('another player stayed in the scene: the shots would carry their login/logout swirl'); }
+    // The own arrival effect: wait until the script player's books settle (a measurement, not a sleep). Other jobs' characters share this spot, so the books can keep moving: proceed after the cap, flagged.
     const quiet = await waitForQuietFx(page);
-    report.loginFxWait = { ...quiet, how: 'fxState() books (emitters, scripts, detached) identical for 8 consecutive 1 s samples after at least 10 s from the arrival; no masking of the swirl' };
-    log(`[foliage] login-effect wait: ${JSON.stringify(report.loginFxWait)}`);
-    if (!quiet.quiet) { exit = 3; throw new Error('the login effect never went quiet (fxState kept moving): the shots would be particle noise'); }
+    report.loginFxWait = { ...quiet, how: 'fxState() books (emitters, scripts, detached) identical for 8 consecutive 1 s samples after at least 10 s from the arrival; capped at 90 s, then the run goes on and says so' };
+    log(`[foliage] arrival-effect wait: ${JSON.stringify(report.loginFxWait)}`);
+    // Another player's login/logout swirl (shared server): not waited for (two jobs at one spot would wait on each other). Each shot's window is bracketed by the other-player guid set and the script
+    // player's books; a window in which a player object appeared or vanished, or the books moved, is retaken (at most 2 retakes) and the last one kept and flagged when still disturbed. A player standing still is fine.
     const shots = report.shots as Array<Record<string, unknown>>;
+    const flagged: string[] = [];
+    const fs = await import('node:fs');
     for (const h of headings) {
       await page.evaluate(`window.acDebug.setPlayerYaw(${acHeadingToYaw((-h * Math.PI) / 180)})`);
       await page.waitForTimeout(3000);
-      for (let attempt = 1; attempt <= 3; attempt++) {
-      const hgate = await waitForNoOtherPlayers(page, OTHERS_JS, { maxMs: 60000 });
-      if (!hgate.clear) { exit = 3; throw new Error(`h${h}: another player stayed in the scene for 60 s (attempt ${attempt})`); }
-      const fxBefore = await page.evaluate(FX_JS) as FxState | null;
       const png: Record<string, PNG> = {};
       const books: Record<string, { before: FoliageBooks | null; after: FoliageBooks | null; effect: boolean }> = {};
+      const taken: Record<string, { attempts: number; flagged: boolean; unknown: boolean }> = {};
       for (const side of ['off', 'on', 'off2'] as const) {
-        const effect = await page.evaluate(SET_JS(side === 'on')) as boolean; // off2 is a second shot of the OFF side: the noise control
-        await page.waitForTimeout(6000); // the coverage mips are built at 4 ms a frame: give a tree-heavy view time to finish
-        const before = await page.evaluate(BOOKS_JS) as FoliageBooks | null;
-        await page.screenshot({ path: join(out, `h${h}-${side}.png`) });
-        await page.waitForTimeout(500);
-        const after = await page.evaluate(BOOKS_JS) as FoliageBooks | null;
-        books[side] = { before, after, effect };
-        png[side] = PNG.sync.read((await import('node:fs')).readFileSync(join(out, `h${h}-${side}.png`)));
-        log(`[foliage] h${h} ${side}: effect=${String(effect)} books=${JSON.stringify(after)}`);
+        const res = await captureWithRetakes(async (n) => {
+          const playersBefore = await page.evaluate(OTHERS_JS) as number[] | null, fxBefore = await page.evaluate(FX_JS) as FxState | null;
+          const effect = await page.evaluate(SET_JS(side === 'on')) as boolean; // off2 is a second shot of the OFF side: the noise control
+          await page.waitForTimeout(6000); // the coverage mips are built at 4 ms a frame: give a tree-heavy view time to finish
+          const before = await page.evaluate(BOOKS_JS) as FoliageBooks | null;
+          await page.screenshot({ path: join(out, `h${h}-${side}.png`) });
+          await page.waitForTimeout(500);
+          const after = await page.evaluate(BOOKS_JS) as FoliageBooks | null;
+          const playersAfter = await page.evaluate(OTHERS_JS) as number[] | null, fxAfter = await page.evaluate(FX_JS) as FxState | null;
+          const disturbance = windowDisturbed(playersBefore, playersAfter, fxBefore, fxAfter);
+          log(`[foliage] h${h} ${side} try ${n}: effect=${String(effect)} others=${playersAfter === null ? 'n/a' : playersAfter.length} disturbance=${JSON.stringify(disturbance)} books=${JSON.stringify(after)}`);
+          return { value: { before, after, effect }, disturbance };
+        }, 2);
+        books[side] = res.value;
+        taken[side] = { attempts: res.attempts, flagged: res.flagged, unknown: res.unknown };
+        if (res.flagged) flagged.push(`h${h}-${side}`);
+        png[side] = PNG.sync.read(fs.readFileSync(join(out, `h${h}-${side}.png`)));
       }
-      // The control: pixels that moved between the two OFF shots (the idle player, water, wind) are not the effect; read the difference only where the control is still.
+      // The control: pixels that moved between the two OFF shots (the idle player, water, wind) are not the effect; the crop is the window where the control is still.
       const still = noiseMask(png.off!, png.off2!);
       const stillShare = still.reduce((n, v) => n + (v === 0 ? 1 : 0), 0) / still.length;
-      const fxAfter = await page.evaluate(FX_JS) as FxState | null;
-      const fxStill = sameFx(fxBefore, fxAfter);
-      const othersAfter = await page.evaluate(OTHERS_JS) as { count: number; nearest: number | null } | null;
-      if (!fxStill || othersAfter === null || othersAfter.count !== 0) {
-        log(`[foliage] h${h} attempt ${attempt}: dirty (script player books ${JSON.stringify(fxBefore)} -> ${JSON.stringify(fxAfter)}, other players after: ${JSON.stringify(othersAfter)}); ${attempt < 3 ? 'retaking the heading' : 'out of attempts: untrusted'}`);
-        if (attempt < 3) continue;
-        exit = exit || 3;
-      }
       const win = densestWindow(png.off!, png.on!, 160, 120, 8, still);
       writeFileSync(join(out, `h${h}-crop-off.png`), PNG.sync.write(crop2x(png.off!, win.x, win.y, 160, 120)));
       writeFileSync(join(out, `h${h}-crop-on.png`), PNG.sync.write(crop2x(png.on!, win.x, win.y, 160, 120)));
       const share = differingShare(png.off!, png.on!, 8), controlShare = differingShare(png.off!, png.off2!);
       const onRan = books.on!.after !== null && books.off!.after !== null && books.on!.after.a2cLists > books.on!.before!.a2cLists && books.on!.after.lastSamples >= 2;
       const offFrozen = books.off!.after !== null && books.off!.after.a2cLists === books.off!.before!.a2cLists;
-      shots.push({ heading: h, attempt, otherPlayersAfter: othersAfter, fxStill, fxBefore, fxAfter, crop: win, differingSharePct: r2(share * 100), controlOffVsOff2Pct: r2(controlShare * 100), stillSharePct: r2(stillShare * 100), onRan, offFrozen, books });
-      log(`[foliage] h${h}: crop window ${JSON.stringify(win)}, ${(share * 100).toFixed(3)}% of ALL pixels differ on vs off (the crop is the window where the off-vs-off control is still; off vs off2 control: ${(controlShare * 100).toFixed(3)}% of all pixels, ${(stillShare * 100).toFixed(1)}% still), onRan=${String(onRan)} offFrozen=${String(offFrozen)}`);
+      shots.push({ heading: h, taken, crop: win, differingSharePct: r2(share * 100), controlOffVsOff2Pct: r2(controlShare * 100), stillSharePct: r2(stillShare * 100), onRan, offFrozen, books });
+      log(`[foliage] h${h}: crop window ${JSON.stringify(win)}, ${(share * 100).toFixed(3)}% of ALL pixels differ on vs off (the crop is the window where the off-vs-off control is still; off vs off2 control: ${(controlShare * 100).toFixed(3)}% of all pixels, ${(stillShare * 100).toFixed(1)}% still), onRan=${String(onRan)} offFrozen=${String(offFrozen)}, retakes ${JSON.stringify(taken)}`);
       if (!onRan || !offFrozen) exit = 4;
-      break;
-      }
     }
+    report.flaggedShots = flagged;
+    if (flagged.length) log(`[foliage] FLAGGED (still disturbed by another player's login/logout or an effect after 2 retakes, kept): ${flagged.join(', ')}`);
     // the cost: interleaved off/on rounds (the other-players count is read at both ends: a swirl would add particle cost to whichever side it fell on)
     const othersCostBefore = await page.evaluate(OTHERS_JS);
     const side = { off: { cpu: [] as number[], total: [] as number[] }, on: { cpu: [] as number[], total: [] as number[] } };

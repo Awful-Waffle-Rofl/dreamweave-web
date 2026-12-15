@@ -76,37 +76,45 @@ export async function waitForQuietFx(page: { evaluate: (js: string) => Promise<u
 
 
 /**
- * Page task: the player objects the host holds other than the own character (the census's own test: `objectDescFlags` carries the Player bit, `ownGuids()` the own character). Live jobs share
- * one ACE server and every sim character stands at the same spot, so another job's character logging in or out beside this one shows as the purple portal swirl, which differs between any
- * two frames. Returns the count (`nearest` is always null: the host's object coordinates are not the camera's frame, so no distance is claimed; the whole object map is the scope, which is wider than the frustum and therefore stricter). Plain strings only, no backtick.
+ * Page task: the guids of the player objects the host holds other than the own character (the census's own test: `objectDescFlags` carries the Player bit, `ownGuids()` the own character).
+ * Live jobs share one ACE server and every sim character stands at the same spot, so another job's character logging in or out beside this one shows as the purple portal swirl, which
+ * differs between any two frames. The whole object map is the scope (wider than the frustum, so stricter). Null when the page cannot answer. Plain strings only, no backtick.
  */
 export const otherPlayersJs = (playerFlag: number): string => `(() => {
   const ac = window.__ac, som = ac && ac.serverObjectManager;
   if (!som || typeof som.getAllObjects !== 'function') return null;
   const own = new Set(typeof som.ownGuids === 'function' ? Array.from(som.ownGuids()) : []);
-  let n = 0;
-  for (const [guid, o] of som.getAllObjects()) {
-    if (own.has(guid) || (((typeof o.objectDescFlags === 'number' ? o.objectDescFlags : 0) & ${playerFlag}) === 0)) continue;
-    n++;
-  }
-  return { count: n, nearest: null };
+  const g = [];
+  for (const [guid, o] of som.getAllObjects()) { if (!own.has(guid) && (((typeof o.objectDescFlags === 'number' ? o.objectDescFlags : 0) & ${playerFlag}) !== 0)) g.push(guid); }
+  return g.sort((a, b) => a - b);
 })()`;
 
-export interface OtherPlayers { count: number; nearest: number | null }
+/**
+ * Was a capture window disturbed by another player's login or logout? Owner ruling (12-15): do not wait for an empty scene (two jobs at one spot would wait on each other forever); capture
+ * at the normal pace, and retake a shot when, during its window, another player object APPEARED or VANISHED (the guid sets before and after differ) or the script player's books moved
+ * (`fxState`: an active portal effect starts or ends). A player standing still in view is fine. `null` readings cannot show a disturbance, so they are reported as `unknown`, not clean.
+ */
+export function windowDisturbed(before: readonly number[] | null, after: readonly number[] | null, fxBefore: FxState | null, fxAfter: FxState | null): { disturbed: boolean; unknown: boolean; appeared: number; vanished: number; fxMoved: boolean } {
+  if (before === null || after === null) return { disturbed: false, unknown: true, appeared: 0, vanished: 0, fxMoved: false };
+  const b = new Set(before), a = new Set(after);
+  let appeared = 0, vanished = 0;
+  for (const g of a) if (!b.has(g)) appeared++;
+  for (const g of b) if (!a.has(g)) vanished++;
+  const fxMoved = fxBefore !== null && fxAfter !== null && !sameFx(fxBefore, fxAfter);
+  return { disturbed: appeared > 0 || vanished > 0 || fxMoved, unknown: false, appeared, vanished, fxMoved };
+}
 
 /**
- * Wait until no other player object is held, polled once a second; the answer says how long it waited and how many polls saw one. `null` readings (the page cannot answer) never count as clear.
- * Gives up at `maxMs` (clear: false), and the run is then untrusted.
+ * Take one capture with at most `maxRetakes` retakes: `attempt()` runs the window (reads before, captures, reads after) and returns whether it was disturbed. The last attempt is KEPT
+ * when it is still disturbed, and flagged. Returns how many attempts ran and the last one's verdict.
  */
-export async function waitForNoOtherPlayers(page: { evaluate: (js: string) => Promise<unknown>; waitForTimeout: (ms: number) => Promise<void> }, js: string, opts: { maxMs?: number; clearFor?: number } = {}): Promise<{ clear: boolean; waitedMs: number; polls: number; sawOthers: number; maxSeen: number }> {
-  const maxMs = opts.maxMs ?? 120000, clearFor = opts.clearFor ?? 3;
-  let waited = 0, polls = 0, sawOthers = 0, maxSeen = 0, run = 0;
-  while (waited <= maxMs) {
-    const r = await page.evaluate(js) as OtherPlayers | null;
-    polls++;
-    if (r !== null && r.count === 0) run++; else { run = 0; if (r !== null) { sawOthers++; maxSeen = Math.max(maxSeen, r.count); } }
-    if (run >= clearFor) return { clear: true, waitedMs: waited, polls, sawOthers, maxSeen };
-    await page.waitForTimeout(1000); waited += 1000;
+export async function captureWithRetakes<T>(attempt: (n: number) => Promise<{ value: T; disturbance: ReturnType<typeof windowDisturbed> }>, maxRetakes = 2): Promise<{ value: T; attempts: number; flagged: boolean; unknown: boolean; history: Array<ReturnType<typeof windowDisturbed>> }> {
+  const history: Array<ReturnType<typeof windowDisturbed>> = [];
+  let last: { value: T; disturbance: ReturnType<typeof windowDisturbed> } | null = null;
+  for (let n = 1; n <= maxRetakes + 1; n++) {
+    last = await attempt(n);
+    history.push(last.disturbance);
+    if (!last.disturbance.disturbed) break;
   }
-  return { clear: false, waitedMs: waited, polls, sawOthers, maxSeen };
+  return { value: last!.value, attempts: history.length, flagged: last!.disturbance.disturbed, unknown: last!.disturbance.unknown, history };
 }
