@@ -113,7 +113,7 @@ describe.skipIf(!present)('chargen set covers every build of every option (real 
       const added: number[] = [];
       for (const id of bigFilesNeeded(pack.index, roots, new Set([...have, ...resident.keys()]))) { resident.set(id, await fetchBig(pack, id)); added.push(id); bigFetched++; }
       const model = made.buildCharacterModel(builder, made.smr, entry.heritage, entry.gender, a as never);
-      model?.traverse((o) => { (o as { geometry?: { dispose(): void } }).geometry?.dispose?.(); }); // nothing retains the mesh
+      void model; // the read is the point: nothing is built or retained
       builds++;
       for (const m of s.misses) misses.push(`${entry.name} ${name}: 0x${m.toString(16)}`);
       for (const id of added) resident.delete(id); // the next click starts from the first figure

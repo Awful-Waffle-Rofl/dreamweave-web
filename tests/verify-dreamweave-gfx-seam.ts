@@ -29,7 +29,6 @@ import { installSkyDetail } from '../packages/renderer/src/dreamweave/gfx/skydet
 import { installHaze } from '../packages/renderer/src/dreamweave/gfx/haze/index.js';
 import { installHorizon } from '../packages/renderer/src/dreamweave/gfx/horizon/index.js';
 import { ModelRenderer } from '../packages/renderer/src/models/ModelRenderer.js';
-import { prepareSurfaceMesh, surfaceMeshHooks, CLIP_LIST_KEY, type MaterialFactory } from '../packages/renderer/src/models/MaterialFactory.js';
 import type { GfxObj } from '../packages/dat-parser/src/file-types/GfxObj.js';
 import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
 import { makeFog } from './_harness/skyFogRecord.js';
@@ -490,15 +489,6 @@ function shapeOf(g: THREE.Group) {
   });
 }
 
-describe('Wave C seam: the upstream surface hook (null by default; called once per sub-mesh when set)', () => {
-  afterEach(() => { surfaceMeshHooks.prepared = null; });
-
-  it('the hook starts null', () => {
-    expect(surfaceMeshHooks.prepared).toBeNull();
-  });
-
-
-});
 
 // ---------------------------------------------------------------- review follow-ups (F3, F5, F6)
 

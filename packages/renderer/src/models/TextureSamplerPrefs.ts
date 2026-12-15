@@ -47,8 +47,8 @@ import { RETAIL_MIN_TEX_SIZE } from '@ac/world-geom/TextureDecoder.js';
  *   index 0 as optional (qualifier 4) when the list has more than one level,
  *   so a missing highres entry never fails the load. CORE.17.h.g.c.d: the
  *   TextureManager mounts client_highres.dat as a second DatDatabase and
- *   hands every environment texture a lazy level-0 source; the registry
- *   below swaps it in under Very High (0) while the HiFi DAT is mounted and
+ *   hands every environment texture a lazy level-0 source; acgl2's texture
+ *   source (`usesHighResLevel`) takes it under Very High (0) while the HiFi DAT is mounted and
  *   falls back to the portal level otherwise — exactly retail's Very High =
  *   High without the DAT. Landscape textures keep the portal level at every
  *   level: the EoL terrain SurfaceTextures (RegionDesc 0x13000000 TexMerge)
@@ -80,7 +80,7 @@ import { RETAIL_MIN_TEX_SIZE } from '@ac/world-geom/TextureDecoder.js';
  * Low 64). Retail's default Medium therefore draws each terrain texture
  * ONCE per 24 m cell — twice the world-space size of our pre-CORE.17.h.g.c.a
  * output, which tiled it twice at every level ≥ Medium. `landscapeMergedSize`
- * / `landscapeRepeatsPerCell` below + the `landscape` layout registration
+ * / `landscapeRepeatsPerCell` below + the landscape layout
  * reproduce that: terrain images are cropped (never filtered) to min(M, S)
  * and their per-cell UV repeat is M / min(M, S); alpha maps are point-
  * subsampled to M when M is smaller.

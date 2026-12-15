@@ -22,7 +22,7 @@ import {
 } from '@ac/world-geom/pickGeom.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { heapGrowthBytes, leastGrowth } from './_harness/heapGrowth.js';
-import { buildRealScene, buildSyntheticScene, raysFor, type PickScene } from './_harness/worldGeomPickScene.js';
+import { buildSyntheticScene, raysFor, type PickScene } from './_harness/worldGeomPickScene.js';
 import { ownAnswerLine, partsOfScene, pureAnswerLine } from './_harness/worldGeomPickParts.js';
 import { ownFindUnderRay } from '../packages/renderer/src/world/PickOcclusion.js';
 import { REAL_PICK_GOLDEN, SYNTH_PICK_GOLDEN, type PickSceneGolden } from './_harness/worldGeomPickGoldenValues.js';

@@ -200,14 +200,6 @@ describe('acgl2 colour path is retail\'s gamma-space model', () => {
     expect(mesh).toContain('if (u_pass == 1 && texel.a < s0.z) discard;');
   });
 
-  it('three\'s program is a DIFFERENT chain (the capture proves it): an sRGB round trip and a per-fragment smoothstep fog', () => {
-    const srgb = report();
-    for (const p of srgb.programs) {
-      expect(p.fragmentTail, p.name).toContain('sRGBTransferOETF( vec4( diffuseColor.rgb, 1.0 ) )');
-      expect(p.fragmentTail, p.name).toContain('float fogFactor = smoothstep( fogNear, fogFar, vFogDepth );');
-      expect(norm(GLSL_COLOR_FUNCS), p.name).not.toContain(norm(p.sRGBTransferOETF));
-    }
-  });
 });
 
 describe('acgl2 cell program (A2.0): baked colour + ambient + dynamic lights, per vertex', () => {

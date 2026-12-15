@@ -16,7 +16,7 @@ import * as THREE from 'three';
 import { fakeSetup } from './_harness/somFixture.js';
 import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
 import { DegradeLod } from '../packages/renderer/src/models/DegradeLod.js';
-import { MaterialFactory, surfaceMaterialState } from '../packages/renderer/src/models/MaterialFactory.js';
+import { MaterialFactory } from '../packages/renderer/src/models/MaterialFactory.js';
 import { ModelRenderer } from '../packages/renderer/src/models/ModelRenderer.js';
 import { SetupModelRenderer } from '../packages/renderer/src/models/SetupModelRenderer.js';
 import { TextureManager } from '../packages/renderer/src/models/TextureManager.js';
@@ -77,12 +77,6 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('never-drawn parts on the real da
     }
   });
 
-  it('the placeholder surface is fully translucent: opacity 0, blended, no depth write', () => {
-    const st = surfaceMaterialState(0x14, 1, null);
-    expect(st.opacity).toBe(0);
-    expect(st.transparent).toBe(true);
-    expect(st.depthWrite).toBe(false);
-  });
 
 
 

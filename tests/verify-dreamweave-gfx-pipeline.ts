@@ -24,7 +24,7 @@ import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
 import { setRenderAdaptConfig } from '../packages/renderer/src/scene/RenderScale.js';
 import { drawAcgl2Frame } from '../packages/renderer/src/dreamweave/acgl2/frame.js';
 
-afterEach(() => { setRetailShaderExtension(null); setRenderAdaptConfig({ dynamic: false, software: false }); vi.restoreAllMocks(); });
+afterEach(() => { setRenderAdaptConfig({ dynamic: false, software: false }); vi.restoreAllMocks(); });
 
 /** A controller fake that follows the contract's shed/restore stepping. */
 function fakeController(chosen: GfxPreset = 'classic', effects: GfxEffects = { ...NO_EFFECTS }): GfxController & { subs: number } {
