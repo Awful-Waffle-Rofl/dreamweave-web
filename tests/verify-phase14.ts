@@ -310,7 +310,7 @@ describe.skipIf(!hasRequiredDat)('Phase 14 — Dungeon Rendering', () => {
       for (const lbId of dungeons) {
         try {
           const ids = dungeonRenderer.findInteriorCells(lbId);
-          if (ids.length > 0 && ids.every(id => envCellRenderer.createCellAnchors(id) !== null)) {
+          if (ids.length > 0 && ids.every(id => envCellRenderer.createCellAnchors(id, null) !== null)) {
             assembled++;
             if (assembled >= 3) break;
           }

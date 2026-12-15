@@ -1,9 +1,9 @@
 /**
  * C3-cl: an env cell builds no three mesh, material, light or furniture pool; what it keeps for three is the group of the script anchors of its statics
- * (EnvCellRenderer.createCellAnchors), at their exact DAT frames in the world frame, so the script player's emitters ride them (linked to StaticAnchorRecords).
+ * (EnvCellRenderer.createCellAnchors), at their exact DAT frames in the world frame, so the script player's emitters ride them (each is a record of StaticAnchorRecords, C13c).
  *
- *  - Stubbed: which stabs get an anchor (a Setup with a DefaultScript only), where it sits, what is tagged on it, the group's `envCellId`, the null on a cell that
- *    does not load, and that `onAnchor` runs for each anchor made.
+ *  - Stubbed: which stabs get an anchor (a Setup with a DefaultScript only), where it sits, what is tagged on it, the group's `cellId`, the null on a cell that
+ *    does not load, and that `make` runs for each anchor made (and a null `make` makes none).
  *  - On the real dats (needs DAT files): the anchors of every cell of Holtburg's interiors (0xA9B4), the dungeon 0x5950 and 0x01F6 equal the world frames the OLD
  *    three build gave the same cells (tests/_harness/cellAnchorsGolden.json, captured from origin/acgl2 + #637 + #640 + #638 before this change: each tagged node's
  *    matrixWorld through the cell group), and every cell's group is the old group's anchor set, no more and no fewer. The golden cells hold NO animated stab (the golden records
@@ -14,7 +14,7 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { EnvCellRenderer } from '../packages/renderer/src/world/EnvCellRenderer.js';
-import { STATIC_SCRIPT_KEY } from '../packages/renderer/src/world/StaticScriptDriver.js';
+import { StaticAnchorRecords } from '../packages/renderer/src/world/StaticAnchorRecords.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 
 type Quat = { w: number; x: number; y: number; z: number };
@@ -48,44 +48,48 @@ describe('EnvCellRenderer.createCellAnchors (stubbed cell)', () => {
       stab(0x020001ec, -7.5, 0.25, 12),                       // scripted, unturned
     ] };
     const r = rendererWith({ cell, setups: { 0x020001eb: { defaultScript: 0x3300000b }, 0x02000999: { defaultScript: 0 }, 0x020001ec: { defaultScript: 0x33000010 } } });
+    const records = new StaticAnchorRecords();
     const made: number[] = [];
-    const g = r.createCellAnchors(CELL, (a, setup) => { made.push(a.userData.setupId as number); expect(setup.defaultScript).toBeGreaterThan(0); })!;
-    expect(g.userData.envCellId).toBe(CELL);
-    expect(g.name).toBe('envcell_20300101');
-    expect(g.children).toHaveLength(2);
+    const g = r.createCellAnchors(CELL, (spec) => { made.push(spec.setupId); expect(spec.setup!.defaultScript).toBeGreaterThan(0); return records.make(spec); })!;
+    expect(g.cellId).toBe(CELL);
+    expect(g.visible).toBe(true);
+    expect(g.anchors).toHaveLength(2);
     expect(made).toEqual([0x020001eb, 0x020001ec]);
-    const [a, b] = g.children;
+    const [a, b] = g.anchors;
+    expect(a.group).toBe(g);
     // AC (x, y, z) -> three (x, z, y) plus the landblock offset (0x20 * 192, 0x30 * 192); AC quaternion -> (-x, -z, -y, w)
-    expect(a.position.toArray()).toEqual([0x20 * 192 + 3, 5, 0x30 * 192 + 4]);
-    close(a.quaternion.toArray(), [0, -S, 0, S]);
-    expect(a.userData[STATIC_SCRIPT_KEY]).toBe(0x3300000b);
-    expect(a.userData.setupId).toBe(0x020001eb);
-    expect(b.position.toArray()).toEqual([0x20 * 192 - 7.5, 12, 0x30 * 192 + 0.25]);
-    close(b.quaternion.toArray(), [0, 0, 0, 1]);
-    expect(b.userData[STATIC_SCRIPT_KEY]).toBe(0x33000010);
+    expect(Array.from(a.rec.pos)).toEqual([0x20 * 192 + 3, 5, 0x30 * 192 + 4]);
+    close(Array.from(a.rec.quat), [0, -S, 0, S]);
+    expect(a.scriptId).toBe(0x3300000b);
+    expect(a.setupId).toBe(0x020001eb);
+    expect(Array.from(b.rec.pos)).toEqual([0x20 * 192 - 7.5, 12, 0x30 * 192 + 0.25]);
+    close(Array.from(b.rec.quat), [0, 0, 0, 1]);
+    expect(b.scriptId).toBe(0x33000010);
   });
 
   it('a stab whose Setup has BOTH a DefaultScript and a DefaultAnimation keeps its script anchor (C3-an: acgl2 draws the animated pose; the anchor is the emitters\' frame)', () => {
     const cell = { position: { origin: { x: 0, y: 0, z: 0 }, orientation: ID_Q }, staticObjects: [stab(0x020001eb, 3, 4, 5), stab(0x020001ec, 1, 1, 1)] };
     const r = rendererWith({ cell, setups: { 0x020001eb: { defaultScript: 0x3300000b, defaultAnimation: 0x03000123 }, 0x020001ec: { defaultScript: 0, defaultAnimation: 0x03000124 } } });
-    const g = r.createCellAnchors(CELL)!;
-    expect(g.children).toHaveLength(1); // the scripted + animated stab; the animated-only one needs no anchor
-    expect(g.children[0].userData.setupId).toBe(0x020001eb);
-    expect(g.children[0].userData[STATIC_SCRIPT_KEY]).toBe(0x3300000b);
+    const records = new StaticAnchorRecords();
+    const g = r.createCellAnchors(CELL, (spec) => records.make(spec))!;
+    expect(g.anchors).toHaveLength(1); // the scripted + animated stab; the animated-only one needs no anchor
+    expect(g.anchors[0].setupId).toBe(0x020001eb);
+    expect(g.anchors[0].scriptId).toBe(0x3300000b);
+    expect(rendererWith({ cell, setups: { 0x020001eb: { defaultScript: 0x3300000b } } }).createCellAnchors(CELL, null)!.anchors).toHaveLength(0); // no anchor records: none made, the group still built
   });
 
   it('a cell with no scripted stab gives an empty group (the cell still counts as built)', () => {
     const cell = { position: { origin: { x: 0, y: 0, z: 0 }, orientation: ID_Q }, staticObjects: [stab(0x01000123, 2, 2, 2)] };
-    const g = rendererWith({ cell, setups: {} }).createCellAnchors(CELL)!;
+    const g = rendererWith({ cell, setups: {} }).createCellAnchors(CELL, (spec) => new StaticAnchorRecords().make(spec))!;
     expect(g).not.toBeNull();
-    expect(g.children).toHaveLength(0);
-    expect(g.userData.envCellId).toBe(CELL);
+    expect(g.anchors).toHaveLength(0);
+    expect(g.cellId).toBe(CELL);
   });
 
   it('returns null while the cell or its CellStruct does not load, so the caller asks again', () => {
-    expect(rendererWith({ cell: null, setups: {} }).createCellAnchors(CELL)).toBeNull();
+    expect(rendererWith({ cell: null, setups: {} }).createCellAnchors(CELL, null)).toBeNull();
     const cell = { position: { origin: { x: 0, y: 0, z: 0 }, orientation: ID_Q }, staticObjects: [] };
-    expect(rendererWith({ cell, struct: null, setups: {} }).createCellAnchors(CELL)).toBeNull();
+    expect(rendererWith({ cell, struct: null, setups: {} }).createCellAnchors(CELL, null)).toBeNull();
   });
 });
 
@@ -110,18 +114,19 @@ describe.skipIf(!hasDats)('EnvCellRenderer.createCellAnchors - the old three bui
     const mr = new ModelRenderer(portalDb, mf);
     const sr = new SetupModelRenderer(portalDb, mr);
     const ecr = new EnvCellRenderer(portalDb, cellDb, mf, sr, mr);
+    const records = new StaticAnchorRecords();
     const r = (n: number) => Math.round(n * 1e4) / 1e4 + 0;
     for (const lb of [0xa9b40000, 0x59500000, 0x01f60000]) {
       const info = new LandblockInfo(new DatReader(cellDb.getFileData((lb | 0xfffe) >>> 0)!));
       for (let i = 0; i < info.numCells; i++) {
         const id = (lb | (0x100 + i)) >>> 0;
         if (!ecr.loadEnvCell(id)) continue;
-        const g = ecr.createCellAnchors(id);
+        const g = ecr.createCellAnchors(id, (spec) => records.make(spec));
         if (!g) { rows.push(`${id.toString(16)} NOCELL`); continue; }
-        for (const n of g.children) {
-          const q = n.quaternion;
-          rows.push([id.toString(16), (n.userData.setupId as number).toString(16), (n.userData[STATIC_SCRIPT_KEY] as number).toString(16),
-            r(n.position.x), r(n.position.y), r(n.position.z), q.x, q.y, q.z, q.w].join(' '));
+        for (const n of g.anchors) {
+          const q = n.rec.quat, p = n.rec.pos;
+          rows.push([id.toString(16), n.setupId.toString(16), n.scriptId.toString(16),
+            r(p[0]), r(p[1]), r(p[2]), q[0], q[1], q[2], q[3]].join(' '));
         }
       }
     }

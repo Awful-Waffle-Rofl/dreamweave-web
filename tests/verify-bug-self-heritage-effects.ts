@@ -95,9 +95,7 @@ function rig(load: Loaders) {
     const data = playerCreate(SELF, setupId, over);
     expect(som.createObject(data as never)).toBeNull();
     const rec = new ObjectRecord();
-    const anchor = new THREE.Object3D(); // the script anchor main.ts makes (a childless node linked to the self record)
-    scene.add(anchor);
-    initLocalPlayerObject(anchor, data as never, rec);
+    initLocalPlayerObject(data as never, rec); // C13c: the script anchor is the self record
     selfDefaults.built(rec, setupId);
     rec.pos[0] = 10; rec.pos[2] = 10;
     selfDefaults.placed();
@@ -136,9 +134,7 @@ describe('BUG.self-heritage-effects — our own character plays its Setup Defaul
   it('our script starts once the frame loop has placed the model, once per built model', () => {
     const r = rig(fake);
     const rec = new ObjectRecord();
-    const anchor = new THREE.Object3D();
-    r.scene.add(anchor);
-    initLocalPlayerObject(anchor, playerCreate(SELF, SCRIPTED) as never, rec);
+    initLocalPlayerObject(playerCreate(SELF, SCRIPTED) as never, rec);
     expect(r.emittersOf(() => r.selfDefaults.built(rec, SCRIPTED))).toBe(0);
     expect(r.emittersOf(() => r.selfDefaults.placed())).toBe(5);
     expect(r.emittersOf(() => r.selfDefaults.placed())).toBe(0); // every later frame
@@ -251,7 +247,7 @@ describe('C1b-3e-3 - the self record holds the player\'s parts exactly while the
     expect(fileSelfParts(rec, setup(5) as never, 0x65)).toBe(5);
     expect(rec.partCount).toBe(5);
     for (let i = 0; i < 5; i++) expect(rec.partLive[i]).toBe(1);
-    initLocalPlayerObject(new THREE.Object3D(), { name: 'Self', setupId: 0x02000001, objScale: 1.25 }, rec);
+    initLocalPlayerObject({ name: 'Self', setupId: 0x02000001, objScale: 1.25 }, rec);
     expect(rec.objScale).toBe(1.25); // the ObjScale readers (step-down height, step sequence) take from the record
     expect(rec.partCount).toBe(5); // making the object does not unfile its parts
     rec.clearParts();

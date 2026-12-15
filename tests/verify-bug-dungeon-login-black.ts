@@ -243,7 +243,6 @@ describe.skipIf(!haveDat)('BUG.dungeon-login-black — the dungeon 0x5950 (end o
   let ecr: Ecr;
   let dr: import('../packages/renderer/src/world/DungeonRenderer').DungeonRenderer;
   let dc: Dc;
-  let group: THREE.Group;
   let ids: number[];
 
   beforeAll(async () => {
@@ -262,7 +261,7 @@ describe.skipIf(!haveDat)('BUG.dungeon-login-black — the dungeon 0x5950 (end o
     const sr = new SetupModelRenderer(portalDb, mr);
     ecr = new EnvCellRenderer(portalDb, cellDb, mf, sr, mr);
     dr = new DungeonRenderer(cellDb, ecr);
-    group = dr.initStream(GEO)!;
+    expect(dr.initStream(GEO)).toBe(true);
     dc = new DungeonCollision();
     populateDungeonCollision(dc, GEO, {
       findInteriorCells: (l: number) => dr.findInteriorCells(l),
@@ -299,7 +298,6 @@ describe.skipIf(!haveDat)('BUG.dungeon-login-black — the dungeon 0x5950 (end o
       dr.updateStream(localX, localY);
       dr.applyPortalVisibility(found);
       expect(dr.drawnCellCount).toBeGreaterThan(0);
-      group.updateMatrixWorld(true);
       // C3-cl: the cells hold no mesh (acgl2 draws them): the drawn cells' geometry is rebuilt as the old cell mesh was, from the dungeon view record's PVS answer.
       const drawn: THREE.Object3D[] = [];
       for (const [cellId, slot] of dr.record.cells) {

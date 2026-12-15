@@ -886,39 +886,6 @@ export class PhysicsScriptPlayer {
     return this.emittersById.get(anchor) ?? new Map();
   }
 
-  /**
-   * CPhysicsObj::DoObjDescChanges @ 0050fa30: after the parts change, a
-   * non-default object translucency is set on every part again.
-   */
-  private reapplyObjectTranslucency(anchor: THREE.Object3D): void {
-    const t = linkedRecord(anchor)?.liveTranslucency;
-    if (t !== undefined && t === t && t !== DEFAULT_TRANSLUCENCY) setObjectTranslucency(anchor, t);
-  }
-
-  /**
-   * FX.player-transplant-kills-part-emitters — `anchor` stays, but some of
-   * its part nodes were replaced in place (`[old, new]` pairs; the local
-   * player's appearance change, transplantPartChildren). Retail keeps every
-   * CPhysicsPart and swaps only its GfxObj (CPartArray::DoObjDescChanges
-   * @ 00519210 → SetPart @ 00518580 → CPhysicsPart::SetPart @ 0050e700), so
-   * the emitters parented to a part (ParticleEmitter::SetParenting
-   * @ 0051c190) ride the new one, and its script translucency / luminosity / diffusion stay.
-   */
-  transferParts(rec: ObjectRecord, pairs: ReadonlyArray<readonly [THREE.Object3D, THREE.Object3D]>): void {
-    this.fresh(rec);
-    const anchor = this.nodeOf(rec);
-    const systems = this.objectSystems.get(rec);
-    for (const [from, to] of pairs) {
-      if (from === to) continue;
-      if (systems) for (const sys of systems) sys.rebindParent(from, to);
-    }
-    // An emitter whose part was not built yet rode the object itself
-    // (emitterParentNode's fallback): re-resolve every emitter by its hook's
-    // part index, so it moves onto a part_N the new parts brought.
-    if (systems && anchor) for (const sys of systems) sys.rebindParent(anchor, anchor);
-    if (anchor) this.reapplyObjectTranslucency(anchor);
-  }
-
   /** Scripts queued plus timed hooks pending, over every object — for debug/perf inspection. */
   get activeCount(): number {
     let n = 0;

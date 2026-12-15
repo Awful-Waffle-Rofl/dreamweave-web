@@ -63,7 +63,6 @@ describe.skipIf(!hasRequiredDat)('Phase 18 — CHECKPOINT: Renderer Smoke Test',
       const sm = new SceneManager();
       expect(sm.scene).toBeInstanceOf(THREE.Scene);
       expect(sm.camera).toBeInstanceOf(THREE.PerspectiveCamera);
-      expect(sm.objectCount).toBeGreaterThanOrEqual(0);
     });
 
     it('should support CameraController for input processing', () => {

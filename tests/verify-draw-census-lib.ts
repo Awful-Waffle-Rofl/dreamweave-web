@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { createStubRenderer } from './_harness/stubGl.js';
-import { installHiddenSubtreeMatrixSkip } from '../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.js';
+import { installHiddenSubtreeMatrixSkip } from './_harness/hiddenSubtreeMatrixSkipOracle.js';
 import {
   CALIBRATION_EXCLUDE, calibrationPasses, censusRows, checkExitCode, compareCalibrationHeading, compareCensus, createVirtualClock,
   CALIBRATION_STALE_COMMITS, calibrationAgeGitArgs, calibrationAgeWarn, calibrationSince,

@@ -11,9 +11,7 @@
  * (`RecordEmitterFrame`: the part frames the animation step writes cover every Setup part index, built or not), so it
  * needs no node. This module is three-free: nothing here builds or poses a node.
  *
- * Only server-object meshes are built with elision: the own player's in-place transplant (main.ts
- * transplantPartChildren + PhysicsScriptPlayer.transferParts) does not carry dormant records, so that build must
- * keep `elideNeverDrawn` false.
+ * Only server-object meshes are built with elision.
  *
  * The same records mark a transform-only static-script anchor's off-origin parts (`recordAnchorParts`, SetupModelRenderer),
  * which is not gated by `?elideparts=`.

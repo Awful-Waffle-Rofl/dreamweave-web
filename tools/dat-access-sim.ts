@@ -371,7 +371,7 @@ async function main(): Promise<void> {
   const collision = new DungeonCollision();
   const warn = { warn: noop };
   const streamer = new LandblockObjectStreamer({
-    cellDb, addToScene: noop, removeFromScene: noop,
+    cellDb,
     envCells: envCellRenderer, setupModels: setupModelRenderer, models: modelRenderer, degradeLod,
     collision, objectPhysics: () => null,
     buildScenery: createLandblockSceneryBuilder({ cellDb, portalDb, regionDesc: rd!, hasModel: sceneryHasModel, objectPhysics: () => null, collision, warn }),
@@ -441,13 +441,13 @@ async function main(): Promise<void> {
     const set = new Set<number>([DROP]);
     for (const v of ec.visibleCells ?? []) set.add(((DROP & 0xffff0000) | v) >>> 0);
     gateCells = set.size;
-    for (const id of set) envCellRenderer.createCellAnchors(id);
+    for (const id of set) envCellRenderer.createCellAnchors(id, null);
   });
   tryRun('dungeon server objects', () => {
     for (const r of instStmt.all(0x01F6) as Array<{ weenie_Class_Id: number }>) loadWeenie(r.weenie_Class_Id);
   });
   rec.setPhase('dungeon-rest');
-  tryRun('dungeon rest', () => { for (const id of dungeonRenderer.findInteriorCells(0x01F6FFFF)) if (envCellRenderer.createCellAnchors(id)) dungeonCells++; });
+  tryRun('dungeon rest', () => { for (const id of dungeonRenderer.findInteriorCells(0x01F6FFFF)) if (envCellRenderer.createCellAnchors(id, null)) dungeonCells++; });
 
   // ui-all: every layout once
   rec.setPhase('ui-all');

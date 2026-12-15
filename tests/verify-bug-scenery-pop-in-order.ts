@@ -102,7 +102,6 @@ function fakeNetStreamer() {
   const lands = new Map<number, () => void>();
   const deps: LandblockObjectStreamerDeps = {
     cellDb: { getFileData: () => null },
-    addToScene: () => {}, removeFromScene: () => {},
     envCells: { createCellAnchors: () => null, getCellCollisionData: () => null, loadEnvCell: () => null },
     setupModels: { loadSetupModel: () => null },
     models: { loadGfxObj: () => null },

@@ -397,4 +397,14 @@ export class SceneManager {
   private updateCameraMatrices(): void {
     if (this.camera.parent === null && this.camera.matrixWorldAutoUpdate) this.camera.updateMatrixWorld();
   }
+
+  /** Add an object to the scene (the sky stack's group; C4-sk removes the last of it). */
+  add(object: THREE.Object3D): void {
+    this.scene.add(object);
+  }
+
+  /** Remove an object from the scene. */
+  remove(object: THREE.Object3D): void {
+    this.scene.remove(object);
+  }
 }

@@ -717,9 +717,7 @@ describe('the link\'s boundaries', () => {
   });
   it('initLocalPlayerObject links the script anchor to the record, starts it unfaded and undegraded, and writes nothing else to the node (the parts are filed by fileSelfParts)', () => {
     const rec = new ObjectRecord(); rec.viewerFadeQ = 1000000;
-    const anchor = new THREE.Object3D();
-    initLocalPlayerObject(anchor, { name: 'me', setupId: 1, objScale: 2 } as never, rec);
-    expect(linkedRecord(anchor)).toBe(rec);
+    initLocalPlayerObject({ name: 'me', setupId: 1, objScale: 2 } as never, rec);
     expect(rec.viewerFadeQ).toBe(0);
     expect(rec.noDegrade).toBe(true);
     expect(rec.objScale).toBe(2);

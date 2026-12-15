@@ -20,7 +20,6 @@ import { CellLandblock } from '../../../packages/dat-parser/src/file-types/CellL
 import { SceneManager } from '../../../packages/renderer/src/scene/SceneManager.js';
 import type { WorldCanvas } from '../../../packages/renderer/src/scene/WorldCanvas.js';
 import { installMirrorAwareCulling, type MirrorCullingRenderer } from '../../../packages/renderer/src/scene/WorldMirror.js';
-import { freezeStaticTransform } from '../../../packages/renderer/src/utils/freezeStatic.js';
 import { TextureManager } from '../../../packages/renderer/src/models/TextureManager.js';
 import { MaterialFactory } from '../../../packages/renderer/src/models/MaterialFactory.js';
 import { ModelRenderer } from '../../../packages/renderer/src/models/ModelRenderer.js';
@@ -211,8 +210,6 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
   // never draws). Unlimited budget (budgetMs) so a pump settles the ring at once, as landblock-content-census does.
   const landblockObjects = new LandblockObjectStreamer({
     cellDb,
-    addToScene: (o) => { sceneManager.add(o as THREE.Object3D); },
-    removeFromScene: (o) => { sceneManager.scene.remove(o as THREE.Object3D); },
     envCells: envCellRenderer,
     setupModels: setupModelRenderer,
     models: modelRenderer,
