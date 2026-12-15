@@ -68,7 +68,7 @@ describe('the consumers: land and mesh declare the Lights block and add the glow
   it('land: reads glowLight per fragment from the interpolated position and normal, and both colour paths take it', () => {
     const f = norm(byName('land').fragment);
     expect(f).toContain('uniform Lights {');
-    expect(f).toContain('vec3 glow = u_lightCount.z > 0 ? glowLight(v_rel, normalize(v_nrm)) : vec3(0.0);');
+    expect(f).toContain('if (u_lightCount.z > 0) glow = glowLight(v_rel, normalize(v_nrm));');
     expect(f).toContain('retailColor(texel0.rgb, shadedLight(v_light) + glow, s0.w, v_fog, false)'); // a block packed without cell layers
     expect(f).toContain('retailColor(texel.rgb, shadedLight(v_light) + glow, 0.0, v_fog, false)'); // the layered terrain
     const v = norm(byName('land').vertex);
