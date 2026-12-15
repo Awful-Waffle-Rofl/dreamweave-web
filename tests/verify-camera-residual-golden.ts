@@ -12,12 +12,10 @@ vi.mock('three', () => { throw new Error('three must not be loaded by the camera
 import { Vec3 } from '../packages/world-geom/src/math/vec3obj.js';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import { CameraPose } from '../packages/renderer/src/scene/CameraPose.js';
-import { runBoomSequence, runControllerSequence, runRigSequence } from './_harness/cameraResidualDriver.js';
-import { BOOM_GOLDEN, CONTROLLER_GOLDEN, RIG_GOLDEN } from './_harness/cameraResidualGolden.js';
+import { runBoomSequence, runControllerSequence, runRigSequence, runSurfaceBoomSequence } from './_harness/cameraResidualDriver.js';
+import { BOOM_GOLDEN, CONTROLLER_GOLDEN, RIG_GOLDEN, SURFACE_BOOM_GOLDEN } from './_harness/cameraResidualGolden.js';
 
 const vec = (x: number, y: number, z: number): Vec3 => new Vec3(x, y, z);
-/** The goldens went through JSON, which writes -0 as 0: compare with the sign of zero erased (every other bit is compared exactly). */
-const nz = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 
 describe('RetailCameraRig over 240 scripted updates (eye, target, quaternion, boom length)', () => {
   const got = runRigSequence(vec);
@@ -29,7 +27,7 @@ describe('RetailCameraRig over 240 scripted updates (eye, target, quaternion, bo
     for (let i = 0; i < RIG_GOLDEN.length; i++) {
       const want = RIG_GOLDEN[i]!, have = got[i]!;
       for (const k of ['targetPosition', 'targetQuaternion', 'soughtPosition', 'soughtQuaternion', 'frameForward', 'sweep', 'eye', 'flags'] as const) {
-        expect(nz(have[k]), `step ${i} ${k}`).toEqual(want[k]);
+        expect(have[k], `step ${i} ${k}`).toEqual(want[k]);
       }
       expect(have.sweepLength, `step ${i} sweepLength`).toBe(want.sweepLength);
       expect(have.boomLength, `step ${i} boomLength`).toBe(want.boomLength);
@@ -39,7 +37,14 @@ describe('RetailCameraRig over 240 scripted updates (eye, target, quaternion, bo
 
 describe('dungeonViewerDistance over a scripted pivot walk', () => {
   it('matches the base sha exactly', () => {
-    expect(nz(runBoomSequence(vec))).toEqual(BOOM_GOLDEN);
+    expect(runBoomSequence(vec)).toEqual(BOOM_GOLDEN);
+  });
+});
+
+describe('surfaceViewerDistance over a scripted walk (outdoor and indoor cells, land reach, terrain and sphere clips)', () => {
+  it('matches the base sha exactly', () => {
+    expect(runSurfaceBoomSequence(vec)).toEqual(SURFACE_BOOM_GOLDEN);
+    expect(new Set(SURFACE_BOOM_GOLDEN).size).toBeGreaterThan(40);
   });
 });
 
@@ -49,10 +54,18 @@ describe('CameraController over a 300-frame scripted session (own pose: position
     expect(got.length).toBe(CONTROLLER_GOLDEN.length);
     for (let i = 0; i < CONTROLLER_GOLDEN.length; i++) {
       const want = CONTROLLER_GOLDEN[i]!, have = got[i]!;
-      expect(nz(have.position), `frame ${i} position`).toEqual(want.position);
-      expect(nz(have.rotation), `frame ${i} rotation`).toEqual(want.rotation);
-      expect(nz([have.yaw, have.playerYaw, have.pitch, have.distance, ...have.boom]), `frame ${i} state`).toEqual([want.yaw, want.playerYaw, want.pitch, want.distance, ...want.boom]);
+      expect(have.position, `frame ${i} position`).toEqual(want.position);
+      expect(have.rotation, `frame ${i} rotation`).toEqual(want.rotation);
+      expect([have.yaw, have.playerYaw, have.pitch, have.distance, ...have.boom], `frame ${i} state`).toEqual([want.yaw, want.playerYaw, want.pitch, want.distance, ...want.boom]);
     }
+  });
+  it('hits the pitch clamp at both ends (the script drags past the limits) and the sign of zero is part of the golden', () => {
+    const pitches = got.slice(284).map((g) => g.pitch);
+    const max = Math.max(...pitches), min = Math.min(...pitches);
+    expect(pitches.filter((p) => p === max).length).toBeGreaterThan(1);
+    expect(pitches.filter((p) => p === min).length).toBeGreaterThan(1);
+    expect(max).toBeGreaterThan(min);
+    expect(RIG_GOLDEN.some((s) => [...s.frameForward, ...s.sweep, ...s.eye].some((v) => Object.is(v, -0)))).toBe(true);
   });
   it('actually moves, turns and zooms (the script is not a no-op)', () => {
     expect(new Set(got.map((s) => s.position.join())).size).toBeGreaterThan(100);

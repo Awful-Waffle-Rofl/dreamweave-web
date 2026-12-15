@@ -7,7 +7,7 @@
  */
 import type { CameraController } from '../../packages/renderer/src/scene/CameraController.js';
 import { RetailCameraRig } from '../../packages/renderer/src/scene/RetailCameraRig.js';
-import { dungeonViewerDistance } from '../../packages/renderer/src/scene/ViewerBoom.js';
+import { dungeonViewerDistance, surfaceViewerDistance } from '../../packages/renderer/src/scene/ViewerBoom.js';
 
 export interface XYZ { x: number; y: number; z: number }
 export type VecFactory = (x: number, y: number, z: number) => XYZ;
@@ -114,6 +114,36 @@ export function runBoomSequence(vec: VecFactory): number[] {
   return out;
 }
 
+/** surfaceViewerDistance over a scripted walk: outdoor and indoor player cells, a boom that starts indoors and reaches land at a varying step, terrain and sphere clips. */
+export function runSurfaceBoomSequence(vec: VecFactory): number[] {
+  const r = rng(0x5fb);
+  const world = {
+    collision: {
+      getCameraDistance: (p: XYZ, bx: number, bz: number, max: number, by: number, landFrom: number, min: number): number =>
+        Math.max(min, Math.min(max, 2 + Math.abs(Math.sin(p.x * 0.21 + bx) * 3) + Math.abs(by) * 0.4 - landFrom * 0.05)),
+      findCellContaining: (x: number, y: number, z: number, preferred?: number): number => ((Math.floor(x + y + z) & 3) === 0 ? 0 : (preferred ?? 0x01010105)),
+      viewerReachesLand: (x: number, y: number, z: number, radius: number): boolean => (x * 0.7 + z * 0.3 + y + radius) % 5 > 2.4,
+      viewerReachesLandFrom: (): boolean => false,
+      viewerSphereContact: (p: XYZ, dx: number, dy: number, dz: number, ray: number, surface?: { landFrom: number }): number =>
+        (dx + dy + dz + p.y + (surface?.landFrom ?? 0)) % 3 > 1.1 ? ray : ray * 0.85 - Math.abs(p.z) * 1e-3,
+    },
+    terrain: {
+      getCameraDistance: (x: number, y: number, z: number, bx: number, bz: number, max: number, by: number, viewer?: { landFrom: number; beganIndoors: boolean }): number =>
+        Math.min(max, 3 + Math.abs(Math.cos(x * 0.13 + bz) * 5) + Math.abs(by) + (viewer ? viewer.landFrom * 0.1 : 0) + z * 0),
+    },
+    seenOutside: (cell: number): boolean => (cell & 1) === 1,
+  };
+  const cells = [0xa9b40001, 0xa9b40105, 0xa9b40106, 0xa9b4002f, 0x01010104];
+  const out: number[] = [];
+  const pivot = vec(0, 0, 0);
+  for (let i = 0; i < 80; i++) {
+    pivot.x = 90 + i * 0.9; pivot.y = 28 + r() * 2; pivot.z = -150 + i * 0.4;
+    const bx = (r() - 0.5) * 7, by = r() * 2.5, bz = (r() - 0.5) * 7;
+    out.push(surfaceViewerDistance(world as never, cells[i % cells.length]!, pivot as never, bx, by, bz, 1 + r() * 9));
+  }
+  return out;
+}
+
 export interface ControllerStep {
   position: number[];
   rotation: number[];
@@ -155,10 +185,15 @@ export function runControllerSequence(makeController: () => CameraController): C
     250: () => cc.simulateKeyUp('KeyS'),
     260: () => cc.startRotate('left'),
     280: () => cc.stopRotate(),
+    284: () => cc.setMouseLook(true),
+    295: () => cc.setMouseLook(false),
   };
   for (let i = 0; i < 300; i++) {
     script[i]?.();
     if (i >= 100 && i < 130) cc.simulateMouseMove((r() - 0.5) * 40, (r() - 0.5) * 30);
+    // Pitch clamp: a long drag down then a longer one up, past the limits either way (the pitch stops at them).
+    if (i >= 285 && i < 290) cc.simulateMouseMove(0, 600);
+    if (i >= 290 && i < 295) cc.simulateMouseMove(0, -1500);
     const dt = 1 / 60 + (r() - 0.5) * 0.006;
     now += dt;
     cc.frameRate.push(dt);
