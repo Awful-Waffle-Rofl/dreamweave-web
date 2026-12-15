@@ -90,26 +90,24 @@ describe('sky Setup anchors: SkyboxRenderer makes, places and releases them', ()
     const { sky, eng } = built();
     sky.updateSkyObjectPositions({ x: 10, y: 20, z: 30 });
     const s = skyAnchorInfo(eng.started[0])!, d = skyAnchorInfo(eng.started[1])!;
-    for (const i of [s, d]) expect([i.position.x, i.position.y, i.position.z]).toEqual([11.13, 20, 30.61]);
+    for (const i of [s, d]) { expect(i.position.x).toBeCloseTo(11.13, 9); expect(i.position.y).toBe(20); expect(i.position.z).toBeCloseTo(30.61, 9); }
     expect([s.frame.cell.x, s.frame.cell.y, s.frame.cell.z, s.frame.local.x, s.frame.local.y, s.frame.local.z]).toEqual([0, 0, 0, 10, -120, 30]);
     expect([d.frame.local.x, d.frame.local.y, d.frame.local.z]).toEqual([0, 0, 0]);
     sky.updateSkyObjectPositions({ x: 200, y: 20, z: 400 }); // the next landblock: the cell origin moves with the viewer
     expect([s.frame.cell.x, s.frame.cell.z, s.frame.local.x, s.frame.local.z]).toEqual([192, 384, 8, 16]);
   });
 
-  it('a rebuild stops the playing script BEFORE it releases the anchor, then makes new anchors; the old one has no sky data and is not alive', () => {
+  it('a rebuild stops the playing script BEFORE it releases the anchor, then makes new anchors with new sky data; the old sky data is not alive', () => {
     const { sky, eng } = built();
     const old = [...eng.started];
     const infos = old.map((a) => skyAnchorInfo(a)!);
     sky.rebuildSkyObjects(stubModels());
     expect(eng.stopped.map((x) => x.anchor)).toEqual(old);
     expect(eng.stopped.every((x) => x.infoAtStop && x.aliveAtStop === true)).toBe(true); // stopped while still the sky's
-    for (const a of old) expect(skyAnchorInfo(a)).toBeUndefined();
-    expect(infos.map((i) => i.alive)).toEqual([false, false]);
-    sky.updateTimeOfDay(0.1);
+    expect(infos.map((i) => i.alive)).toEqual([false, false]); // the old sky data is dead (the pooled records themselves may be reused by the new anchors)
     const fresh = eng.started.slice(2);
-    expect(fresh.length).toBe(2);
-    for (const a of fresh) { expect(old).not.toContain(a); expect(skyAnchorInfo(a)?.alive).toBe(true); }
+    expect(fresh.length).toBe(2); // the rebuild's own time-of-day pass started the new anchors
+    fresh.forEach((a, k) => { const i = skyAnchorInfo(a)!; expect(i.alive).toBe(true); expect(i).not.toBe(infos[k]); });
   });
 
   it('dispose does the same: stop first, then release', () => {

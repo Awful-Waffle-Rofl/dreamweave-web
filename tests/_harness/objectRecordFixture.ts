@@ -40,6 +40,7 @@ const played = new WeakMap<object, ReturnType<typeof scriptAnchor>>();
  * node anchor as before.
  */
 export function recAnchor(root: object): ReturnType<typeof scriptAnchor> {
+  if (root instanceof ObjectRecord) return root as ReturnType<typeof scriptAnchor>; // a test that already holds the record (a placed loose anchor) plays on it
   const done = played.get(root);
   if (done !== undefined) return done;
   const rec = linkedRecord(root as never);
