@@ -267,7 +267,7 @@ describe.skipIf(!hasDat)('the real Magic-stance cast animations (human motion ta
     const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
     const { resolveEmitterSprite } = await import('../packages/renderer/src/effects/EmitterSprite.js');
     const scene = new THREE.Scene();
-    const som = new ServerObjectManager({} as never, {} as never, scene as never);
+    const som = new ServerObjectManager({} as never, {} as never);
     som.setPortalDb(portalDb as never);
     const group = new THREE.Group();
     for (let i = 0; i < 34; i++) { const p = new THREE.Object3D(); p.name = `part_${i}`; group.add(p); }

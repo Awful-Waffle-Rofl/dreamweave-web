@@ -78,7 +78,7 @@ describe('ServerObjectManager — the server\'s motions on our own character', (
   async function makeSOM() {
     const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const som = new ServerObjectManager({} as any, {} as any, { add: () => {}, remove: () => {} } as any);
+    const som = new ServerObjectManager({} as any, {} as any);
     const queued: number[] = [];
     const forward: unknown[] = [];
     const mm = {
@@ -210,7 +210,7 @@ describe('TurnToObject / TurnToHeading — the cast and attack turn to face', ()
   it('routes a non-autonomous TurnTo for us to the turn runner', async () => {
     const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const som = new ServerObjectManager({} as any, {} as any, { add: () => {}, remove: () => {} } as any);
+    const som = new ServerObjectManager({} as any, {} as any);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     som.registerAnimatedEntity(0x50000001, { motionManager: { queueAction: () => {}, setForwardMotion: () => {}, setStanceFromId: () => {}, isPlayingAction: false, motion: 0 } } as any, true);
     const turns: number[] = [];
@@ -235,7 +235,7 @@ describe('the player\'s stance is the style of the server\'s movement (CPhysics:
   async function makeSOM() {
     const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const som = new ServerObjectManager({} as any, {} as any, { add: () => {}, remove: () => {} } as any);
+    const som = new ServerObjectManager({} as any, {} as any);
     const calls: string[] = [];
     const mm = {
       queueAction: (key: number) => calls.push(`action ${(key >>> 0).toString(16)}`),

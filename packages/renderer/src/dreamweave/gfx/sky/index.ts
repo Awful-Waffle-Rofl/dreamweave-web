@@ -158,14 +158,14 @@ export function createSkyInstaller(partial: Partial<SkyInstallerDeps> = {}, onCr
       if (!wanted || !ctx.effects.sky) { lastReason = 'off'; return; }
       if (!switchOn) { lastReason = 'switch'; return; }
       const env = ctx.env;
-      const group = env.skyObjects();
-      if (!group) { lastReason = 'no-sky'; return; }
+      const layers = env.skyLayers();
+      if (!layers.present) { lastReason = 'no-sky'; return; }
       if (state === 'idle') startBuild();
       if (state === 'failed') { lastReason = 'failed'; return; }
       if (state !== 'ready' || !objects) { lastReason = 'building'; return; }
       if (env.sealedInterior()) { lastReason = 'sealed'; return; }
-      if (!group.visible) { lastReason = 'sky-hidden'; return; }
-      const dome = readDome(group);
+      if (!layers.visible) { lastReason = 'sky-hidden'; return; }
+      const dome = readDome(layers);
       if (!dome) { lastReason = 'no-dome'; return; }
       if (!dome.visible) { lastReason = 'dome-hidden'; return; }
       if (dome.fogged) { lastReason = 'fogged'; return; }

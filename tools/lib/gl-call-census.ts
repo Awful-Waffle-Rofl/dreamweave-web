@@ -158,6 +158,7 @@ export function glCensusTask(frames: number, opts: { timeoutMs?: number } = {}):
     const out = new Set();
     for (const m of objectRoots()) if (m) out.add(m);
     const som = ac.serverObjectManager;
+    // The local player has no three mesh since C1b-3e-3 and is not in the object map on a real page (this reads nothing there); a server object's node is OBJECT_ROOTS_JS's, which throws for one that has none (C1b-3f-5).
     if (som && typeof som.getAllObjects === 'function') { const p = som.getAllObjects().get(som.localPlayerGuid); if (p && p.mesh) out.add(p.mesh); }
     return out;
   };

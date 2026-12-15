@@ -129,7 +129,7 @@ describe('AutonomousPosition wire parse (BUG.autonomous-position-wrong-wire-form
 
 describe('ServerObjectManager.updateAutonomousPosition (BUG.autonomous-position-wrong-wire-format)', () => {
   async function makeSOM() {
-    return makeSom({ setup: null, meshes: 'create', appearance: 'palette', scene: 'noop' }).som;
+    return makeSom({ setup: null, numParts: 1, appearance: 'palette' }).som;
   }
 
   function baseCreateObjectData(overrides: Partial<CreateObjectData> = {}): CreateObjectData {

@@ -60,7 +60,7 @@ function fakeController(chosen: GfxPreset = 'classic'): GfxController {
 
 /** A sky layer as SkyboxRenderer writes it: one textured, non-additive surface unless `parts` says otherwise. */
 function layer(cloud: boolean, index = 0, parts: SkyLayer['parts'] = [{ surfaceId: 0x08000100 + index, mapped: true, additive: false }]): SkyLayer {
-  return { index, gfxId: 0x01004c35 + index, cloud, parts };
+  return { index, gfxId: 0x01004c35 + index, cloud, base: false, dome: false, parts, shown: true, opacity: 1 };
 }
 
 interface Rig {

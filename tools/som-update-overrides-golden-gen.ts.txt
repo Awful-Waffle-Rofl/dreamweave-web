@@ -1,0 +1,86 @@
+/**
+ * PROVENANCE ONLY. Generator of tests/fixtures/som-update-overrides-golden.json (review of #688): per ObjDesc case, an object created with a neutral look, then the REAL
+ * ServerObjectManager.updateAppearance of the pre-change code, capturing what its rebuild handed createSetupMeshWithOverrides. It ran as a vitest file in a `git archive` of the generation
+ * sha named in the fixture (the cases are tools/wg-som-overrides-golden-gen.ts.txt's). It builds three meshes (the old code's), so it is kept as text and never runs against this tree.
+ */
+import { it } from 'vitest';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import * as THREE from 'three';
+import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.ts';
+import { setEdition } from '../packages/renderer/src/dreamweave/edition.ts';
+import { oneProgOn, elidePartsOn, setElidePartsOverride } from '../packages/renderer/src/dreamweave/perf/perfSwitch.ts';
+setEdition({ edition: 'dreamweave', features: { automation: false } });
+setElidePartsOverride(true);
+interface Data { setupId: number; basePalette: number; subPalettes: Array<{ paletteId: number; offset: number; length: number }>; textureChanges: Array<{ partIndex: number; oldTexture: number; newTexture: number }>; animPartChanges: Array<{ partIndex: number; partId: number }>; placement?: number }
+/** The palettes the stub loads: entry i of palette P is `fill + i` (three 64-colour palettes as in the test, and one 256-colour). Palette 0x04000009 is not loadable. */
+const PALETTES = new Map<number, { fill: number; length: number }>([
+  [0x04000001, { fill: 0xff000000, length: 64 }],
+  [0x04000002, { fill: 0xff00ff00, length: 64 }],
+  [0x04000003, { fill: 0xffff0000, length: 64 }],
+  [0x04000010, { fill: 0xff102030, length: 256 }],
+  [0x04000011, { fill: 0xff405060, length: 256 }],
+]);
+const colours = (id: number): number[] | undefined => {
+  const p = PALETTES.get(id);
+  return p ? Array.from({ length: p.length }, (_, i) => p.fill + i) : undefined;
+};
+
+const base = (over: Partial<Data>): Data => ({ setupId: 0x02000001, basePalette: 0x04000001, subPalettes: [], textureChanges: [], animPartChanges: [], ...over });
+
+const CASES: Array<{ label: string; data: Data }> = [
+  { label: 'in-range sub-palettes and texture changes (last change of a part/old pair wins)', data: base({
+    subPalettes: [{ paletteId: 0x04000002, offset: 8, length: 8 }, { paletteId: 0x04000003, offset: 40, length: 4 }],
+    textureChanges: [{ partIndex: 0, oldTexture: 0x05000001, newTexture: 0x05000002 }, { partIndex: 3, oldTexture: 0x05000001, newTexture: 0x05000009 }, { partIndex: 0, oldTexture: 0x05000001, newTexture: 0x05000004 }],
+  }) },
+  { label: 'nothing to change', data: base({}) },
+  { label: 'texture change only', data: base({ textureChanges: [{ partIndex: 1, oldTexture: 1, newTexture: 2 }] }) },
+  { label: 'sub-palettes with no base palette', data: base({ basePalette: 0, subPalettes: [{ paletteId: 0x04000002, offset: 0, length: 4 }] }) },
+  { label: 'sub-palette range past the end of the palette (buildMesh applies the in-bounds part)', data: base({ subPalettes: [{ paletteId: 0x04000002, offset: 60, length: 8 }] }) },
+  { label: 'two overlapping sub-palettes (the later one wins)', data: base({ subPalettes: [{ paletteId: 0x04000002, offset: 10, length: 10 }, { paletteId: 0x04000003, offset: 15, length: 10 }] }) },
+  { label: 'a sub-palette that cannot load is skipped', data: base({ subPalettes: [{ paletteId: 0x04000009, offset: 4, length: 4 }, { paletteId: 0x04000003, offset: 20, length: 2 }] }) },
+  { label: 'base palette cannot load: no palette', data: base({ basePalette: 0x04000009, subPalettes: [{ paletteId: 0x04000002, offset: 0, length: 4 }] }) },
+  { label: '1999 256-colour palette: sub-palette offsets and lengths scaled by 256/2048', data: base({ basePalette: 0x04000010, subPalettes: [{ paletteId: 0x04000011, offset: 80, length: 16 }] }) },
+  { label: 'data.placement set (3): the placement argument follows it', data: base({ placement: 3, subPalettes: [{ paletteId: 0x04000002, offset: 2, length: 2 }] }) },
+  { label: 'part changes and a sub-palette together', data: base({
+    animPartChanges: [{ partIndex: 18, partId: 0x0100004e }, { partIndex: 2, partId: 0x010001ec }],
+    subPalettes: [{ paletteId: 0x04000003, offset: 0, length: 4 }],
+  }) },
+];
+
+
+const plain = (m: Map<number, Map<number, number>> | undefined): Array<[number, Array<[number, number]>]> | null =>
+  m === undefined ? null : [...m.entries()].map(([part, inner]) => [part, [...inner.entries()]]);
+const template = {
+  name: 'Look', weenieClassId: 1, itemType: 0x10,
+  position: { landblock: 0xA9B40102, x: 10, y: 20, z: 0, rw: 1, rx: 0, ry: 0, rz: 0 },
+  motionTableId: 0, iconId: 0, physicsState: 0, objectDescFlags: 0, radarColor: 0, radarBehavior: 0, containerId: 0, wielderId: 0,
+  currentWieldedLocation: 0, parentLocation: 0, validLocations: 0, stackSize: 0, maxStackSize: 0, value: 0, burden: 0, uiEffects: 0, usable: 0, useRadius: 0.6,
+  velocityX: 0, velocityY: 0, velocityZ: 0, soundTableId: 0, objScale: 1, translucency: 0, defaultScript: 0, defaultScriptIntensity: 1, iconOverlayId: 0, iconUnderlayId: 0,
+  cooldownId: 0, cooldownDuration: 0,
+};
+it('generates the update-path golden', () => {
+  if (!oneProgOn() || !elidePartsOn()) throw new Error('switches');
+  const out = CASES.map((c, k) => {
+    const calls: Array<{ setupId: number; placement: number; partChanges: Map<number, number> | undefined; textures: Map<number, Map<number, number>> | undefined; palette: number[] | undefined; elide: unknown }> = [];
+    const smr = {
+      createSetupMeshWithOverrides: (...a: unknown[]) => {
+        const [setupId, placement, partChanges, textures, palette] = a as [number, number, Map<number, number> | undefined, Map<number, Map<number, number>> | undefined, number[] | undefined];
+        calls.push({ setupId, placement, partChanges, textures, palette, elide: a[7] });
+        const g = new THREE.Group();
+        for (let i = 0; i < 3; i++) { const p = new THREE.Group(); p.name = `part_${i}`; p.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial())); g.add(p); }
+        return g;
+      },
+      loadSetupModel: () => null,
+    };
+    const som = new ServerObjectManager(smr as never, { loadPaletteColors: colours } as never, new THREE.Scene());
+    const guid = 0x80001000 + k;
+    // the object as created: neutral look, the case's placement
+    som.createObject({ ...template, guid, setupId: c.data.setupId, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [], ...(c.data.placement !== undefined ? { placement: c.data.placement } : {}) } as never);
+    const created = calls.length;
+    som.updateAppearance({ guid, visualDescSequence: 1, basePalette: c.data.basePalette, subPalettes: c.data.subPalettes, textureChanges: c.data.textureChanges, animPartChanges: c.data.animPartChanges } as never);
+    if (calls.length !== created + 1) throw new Error(c.label + ': update called the build ' + (calls.length - created) + ' times');
+    const g = calls[created];
+    return { label: c.label, data: c.data, setupId: g.setupId, placement: g.placement, partChanges: g.partChanges === undefined ? null : [...g.partChanges.entries()], textures: plain(g.textures), palette: g.palette ?? null, elide: g.elide, createdPlacement: calls[0].placement };
+  });
+  mkdirSync('.gate-cache-out', { recursive: true }); writeFileSync('.gate-cache-out/'+ (process.env.GEN_NAME ?? 'out') + '.json', JSON.stringify(out));
+});

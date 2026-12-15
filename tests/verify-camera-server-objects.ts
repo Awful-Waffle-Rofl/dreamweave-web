@@ -19,6 +19,7 @@
 import { describe, it, expect, beforeAll, vi } from 'vitest';
 import { existsSync } from 'node:fs';
 import * as THREE from 'three';
+import { fakeSetup } from './_harness/somFixture.js';
 import { ItemType, ObjectDescriptionFlag, PhysicsState } from '@ac/shared';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { SetupModel } from '../packages/dat-parser/src/file-types/SetupModel.js';
@@ -150,8 +151,9 @@ describe('synthetic door: the boom meets a closed door, not an open leaf out of 
       const door = r.som.getObject(r.guid)!;
       for (let i = 0; i < 60; i++) {
         door.worldZ += 0.02;
-        door.mesh!.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), i * 0.01);
-        door.mesh!.position.set(door.worldX, door.worldY, door.worldZ);
+        const rec = door.record!, half = i * 0.01 / 2; // the door's record pose: a turn about the up axis, and its position
+        rec.quat[0] = 0; rec.quat[1] = Math.sin(half); rec.quat[2] = 0; rec.quat[3] = Math.cos(half);
+        rec.pos[0] = door.worldX; rec.pos[1] = door.worldY; rec.pos[2] = door.worldZ;
         throughDoorway(r, s);
       }
       expect(adds).toHaveBeenCalledTimes(1);
@@ -278,11 +280,10 @@ describe('cylinder and sphere objects block by their shapes', () => {
 
 describe('getViewerBlockersNear: the retail viewer filter', () => {
   const smr = {
-    createSetupMeshWithOverrides: () => new THREE.Group(),
-    loadSetupModel: () => ({ defaultAnimation: 0, defaultMotionTable: 0, cylSpheres: [], spheres: [{ origin: { x: 0, y: 0, z: 0 }, radius: 0.3 }], radius: 0.5, height: 1 }),
+    loadSetupModel: () => ({ ...fakeSetup(1), defaultAnimation: 0, defaultMotionTable: 0, cylSpheres: [], spheres: [{ origin: { x: 0, y: 0, z: 0 }, radius: 0.3 }], radius: 0.5, height: 1 }),
   };
   const som = () => {
-    const m = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never, new THREE.Scene());
+    const m = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never);
     m.setPlayerGuid(0x50000001);
     return m;
   };
@@ -391,10 +392,9 @@ describe('a part BSP far from its origin is still a candidate', () => {
   const far: ObjectPhysicsModel = { ...base, parts: [{ ...base.parts[0], frame: { origin: { x: 0, y: 4, z: 0 }, orientation: IDQ } }] };
   const rig = () => {
     const smr = {
-      createSetupMeshWithOverrides: () => new THREE.Group(),
-      loadSetupModel: () => ({ defaultAnimation: 0, defaultMotionTable: 0, cylSpheres: [], spheres: [], radius: 0.5, height: 1 }),
+      loadSetupModel: () => ({ ...fakeSetup(1), defaultAnimation: 0, defaultMotionTable: 0, cylSpheres: [], spheres: [], radius: 0.5, height: 1 }),
     };
-    const m = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never, new THREE.Scene());
+    const m = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never);
     m.setPlayerGuid(0x50000001);
     m.objectPhysics = () => far;
     const o = m.createObject(objectData({

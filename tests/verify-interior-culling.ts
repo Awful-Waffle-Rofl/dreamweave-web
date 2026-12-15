@@ -21,7 +21,7 @@ import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 
 function makeSOM(): ServerObjectManager {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  return new ServerObjectManager({} as any, {} as any, { add: () => {}, remove: () => {} } as any);
+  return new ServerObjectManager({} as any, {} as any);
 }
 
 function obj(guid: number, objCellId: number, physicsState = 0): ServerObject {
@@ -29,8 +29,7 @@ function obj(guid: number, objCellId: number, physicsState = 0): ServerObject {
     guid, name: '', weenieClassId: 0, setupId: 0, iconId: 0, itemType: 0,
     physicsState, position: null, worldX: 0, worldY: 0, worldZ: 0,
     radarColor: 0, radarBehavior: 0, usable: 0, targetType: 0, useRadius: 0.6, stackSize: 0,
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    mesh: { visible: true, userData: {} } as any, record: Object.assign(new ObjectRecord(), { geometry: true }), basePalette: 0,
+    record: Object.assign(new ObjectRecord(), { geometry: true }), basePalette: 0,
     subPalettes: [], textureChanges: [], animPartChanges: [], motionTableId: 0,
     soundTableId: 0, objectDescFlags: 0, wielderId: 0, wieldedLocation: 0,
     parentLocation: 0,
@@ -70,7 +69,7 @@ describe('DECOMP.interior-objects-culled — objects draw with their cell', () =
     const renald = obj(1, cellOf(0x0100));
     som.getAllObjects().set(1, renald);
     som.updateInteriorVisibility((c) => objectCellDrawn(c, null, registry));
-    expect(renald.mesh!.visible).toBe(true);
+    expect(renald.record!.drawn).toBe(true);
     expect(renald._culledByCell).toBe(false);
   });
 
@@ -82,12 +81,12 @@ describe('DECOMP.interior-objects-culled — objects draw with their cell', () =
 
     applySurfaceCellVisibility(registry, -1, new Set());
     som.updateInteriorVisibility((c) => objectCellDrawn(c, null, registry));
-    expect(chest.mesh!.visible).toBe(false);
+    expect(chest.record!.drawn).toBe(false);
 
     // Player inside the doorway cell, whose PVS includes the back room.
     applySurfaceCellVisibility(registry, BLOCK, new Set([0x0100, 0x0101]));
     som.updateInteriorVisibility((c) => objectCellDrawn(c, null, registry));
-    expect(chest.mesh!.visible).toBe(true);
+    expect(chest.record!.drawn).toBe(true);
   });
 
   it('land-cell objects are never cell-culled', () => {
@@ -95,7 +94,7 @@ describe('DECOMP.interior-objects-culled — objects draw with their cell', () =
     const drudge = obj(3, 0xA9B4001F);
     som.getAllObjects().set(3, drudge);
     som.updateInteriorVisibility(() => false);
-    expect(drudge.mesh!.visible).toBe(true);
+    expect(drudge.record!.drawn).toBe(true);
   });
 
   it('an env-cell object whose cell no renderer holds stays drawn (nothing to cull by)', () => {
@@ -103,7 +102,7 @@ describe('DECOMP.interior-objects-culled — objects draw with their cell', () =
     const npc = obj(4, 0x12340105);
     som.getAllObjects().set(4, npc);
     som.updateInteriorVisibility((c) => objectCellDrawn(c, null, new Map()));
-    expect(npc.mesh!.visible).toBe(true);
+    expect(npc.record!.drawn).toBe(true);
   });
 
   it('NoDraw hides an object in a drawn cell; a Hidden-only one is drawn (retail: set_hidden no-draws only its children)', () => {
@@ -113,8 +112,8 @@ describe('DECOMP.interior-objects-culled — objects draw with their cell', () =
     som.getAllObjects().set(5, a);
     som.getAllObjects().set(6, b);
     som.updateInteriorVisibility(() => true);
-    expect(a.mesh!.visible).toBe(true);
-    expect(b.mesh!.visible).toBe(false);
+    expect(a.record!.drawn).toBe(true);
+    expect(b.record!.drawn).toBe(false);
   });
 });
 

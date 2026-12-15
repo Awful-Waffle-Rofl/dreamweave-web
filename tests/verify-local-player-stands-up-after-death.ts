@@ -46,7 +46,7 @@ describe.skipIf(!hasDat)('the server stands our own character back up after a de
 
   async function setup(local: boolean) {
     const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
-    const som = new ServerObjectManager({} as never, {} as never, { add: () => {}, remove: () => {} } as never);
+    const som = new ServerObjectManager({} as never, {} as never);
     const group = new THREE.Group();
     const part = new THREE.Object3D(); part.name = 'part_0'; group.add(part);
     const entity = new AnimatedEntity(db as never);

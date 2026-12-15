@@ -253,8 +253,7 @@ describe('bodyTouchesPortal: the shapes the server collides', () => {
       setup: (id: number) => (id === 0x020001b3
         ? { radius: 1.919, height: 2.714, cylSpheres: [], spheres: [{ origin: { x: 0, y: 0, z: 1.42 }, radius: 1.357 }] }
         : null),
-      meshes: 'create', appearance: 'palette',
-    });
+      numParts: 1, appearance: 'palette' });
     const o = m.createObject({
       guid: 0x7a0000aa, name: 'Portal', weenieClassId: 22011, itemType: 0x10000,
       position: { landblock: 0xA9B40017, x: 100, y: 120, z: 12, rw: 1, rx: 0, ry: 0, rz: 0 }, setupId: 0x020001b3, motionTableId: 0, iconId: 0,

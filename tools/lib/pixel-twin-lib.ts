@@ -33,6 +33,8 @@
  * adaptation), and the comparison is of the final canvas; the ALL2 repeat is what would expose a history that leaks across arms.
  */
 
+import { SERVER_OBJECT_NODE_JS } from './server-object-node.ts';
+
 /** Creatures the positive control hides together (the nearest on screen). */
 export const INJ_COUNT = 3;
 /** Pixels the positive control must change to count as observed: well above the 1-LSB sky flicker seen live (about 160 px). */
@@ -149,6 +151,11 @@ export function sampleTwinTask(o: SampleOptions): string {
   ${COMPARE_JS}
   const T = window.__twin, ac = window.__ac, dbg = window.acDebug;
   if (!T || typeof T.loop !== 'function') return { ok: false, why: 'the game loop callback was not found (installTwinTask first)', w: 0, h: 0, arms: {}, cmp: {}, injected: null };
+  ${SERVER_OBJECT_NODE_JS}
+  // C1b-3f-5: a server object has no node. The creature pick and the drift fingerprint below read obj.mesh, and the fingerprint swallows its own errors, so
+  // refuse up front (before anything is installed) rather than let them find zero objects and call the frame clean.
+  try { const som0 = ac.serverObjectManager; if (som0 && som0.getAllObjects) for (const [, so0] of som0.getAllObjects()) nodeOf(so0, 'perf-pixel-twin'); }
+  catch (e) { return { ok: false, why: String(e && e.message || e), w: 0, h: 0, arms: {}, cmp: {}, injected: null }; }
   const sm = ac.sceneManager, gl = sm.renderer.getContext();
   const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
   T.w = w; T.h = h; T.bufs = {};
@@ -211,7 +218,7 @@ export function sampleTwinTask(o: SampleOptions): string {
       const player = null; // C1b-3e-3: the player is not in getAllObjects() and has no mesh: nothing to exclude
       const cands = [];
       for (const [guid, so] of som.getAllObjects()) {
-        const m = so && so.mesh;
+        const m = nodeOf(so, 'perf-pixel-twin');
         if (!m || m === player || !m.visible || !m.parent) continue;
         if (!((so.itemType | 0) & 0x10)) continue; // ItemType.Creature
         let vis = true; for (let q = m.parent; q; q = q.parent) if (!q.visible) { vis = false; break; }
@@ -237,7 +244,7 @@ export function sampleTwinTask(o: SampleOptions): string {
       const o = { cam: Array.from(cam.matrixWorld.elements), proj: Array.from(cam.projectionMatrix.elements), roots: new Map(), lights: [], fog: '', nodes: 0, sum: 0 };
       const som = ac.serverObjectManager;
       if (som && som.getAllObjects) for (const [g, so] of som.getAllObjects()) {
-        const m = so && so.mesh; if (!m) continue;
+        const m = nodeOf(so, 'perf-pixel-twin'); if (!m) continue;
         const e = m.matrixWorld.elements; let ps = 0;
         m.traverse((n) => { const q = n.matrixWorld.elements; ps += q[12] * 1.3 + q[13] * 1.7 + q[14] * 1.9 + q[0] + q[5] * 2 + q[10] * 3; });
         o.roots.set(g, [e[12], e[13], e[14], ps, String(so.name || '')]);

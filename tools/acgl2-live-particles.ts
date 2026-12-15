@@ -66,7 +66,7 @@ export const PARTICLES_JS = `(() => {
         partMaxDelta = Math.max(partMaxDelta, Math.abs(e.x - p.x), Math.abs(e.y - p.y), Math.abs(e.z - p.z));
       }
     };
-    for (const o of som.getAllObjects().values()) check(o.record, o.mesh, o.guid);
+    for (const o of som.getAllObjects().values()) check(o.record, o.record && o.record.geometry ? o.record : null, o.guid);
     const pre = partChecked, preD = partMaxDelta;
     // C1b-3e-3: the player has no node to compare the record's part frames with, so the self is NOT checked here: selfChecked stays 0 and the report says so (selfNodeCheck).
     selfClaim = som.records.self.wantPartFrames ?? 0; selfChecked = partChecked - pre; selfSet = Array.from(som.records.self.partFrameSet || []).filter((v) => v === 1).length;

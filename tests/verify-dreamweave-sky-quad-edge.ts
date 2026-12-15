@@ -63,9 +63,11 @@ function skyWith(map: THREE.Texture, arc: boolean): THREE.MeshLambertMaterial {
     createMesh: () => new THREE.Group().add(new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshLambertMaterial({
       map, blending: THREE.CustomBlending, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneFactor,
     }))),
+    skyLayer: () => [{ surfaceId: 0x08000001, mapped: true, additive: true }],
     getSurface: () => null,
   } as never);
   const entries = (sky as unknown as { skyObjectEntries: Array<{ litMaterials: Array<{ material: THREE.MeshLambertMaterial }> }> }).skyObjectEntries;
+  if (!arc) { expect(entries.length).toBe(0); return null as never; } // a non-arc object is the static overlay: a record layer since C4-sk layer 3, no mesh to fade
   expect(entries.length).toBe(1);
   return entries[0].litMaterials[0].material;
 }
@@ -132,10 +134,11 @@ describe('sky quad edge fade (what the sky material draws)', () => {
     expect(skyWith(src, true).map).toBe(src);
   });
 
-  it('DreamWeave: a non-arc layer is not faded', () => {
+  it('DreamWeave: a non-arc layer is not faded: it has no three mesh at all (a record layer)', () => {
     DW();
     const src = tex(glow(12));
-    expect(skyWith(src, false).map).toBe(src);
+    expect(skyWith(src, false) as unknown).toBeNull();
+    expect((src as THREE.Texture & { image: { data: Uint8Array } }).image.data).toEqual(glow(12)); // the source texture is untouched
   });
 
   it('DreamWeave: disposing the source disposes its faded copy', () => {

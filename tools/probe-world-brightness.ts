@@ -36,7 +36,7 @@ async function main(): Promise<void> {
   await shot(s.page, `${OUT}/1-idle.png`);
   // Examine a creature (3D model preview) — select the nearest NPC, press E.
   await s.page.evaluate(`(() => { const ac = window.__ac; const cs = window.acDebug.collisionState(); let best = null;
-    for (const o of ac.serverObjectManager.objects.values()) { if (!(o.itemType & 0x10) || !o.mesh || !o.mesh.visible || (o.objectDescFlags & 0x8) || o.guid === ac.charGuid) continue;
+    for (const o of ac.serverObjectManager.objects.values()) { if (!(o.itemType & 0x10) || !(o.record && o.record.geometry) || !o.record.drawn || (o.objectDescFlags & 0x8) || o.guid === ac.charGuid) continue;
       const d = Math.hypot(o.worldX - cs.x, o.worldZ - cs.z); if (!best || d < best.d) best = { guid: o.guid, d }; }
     if (best) window.acDebug.select(best.guid); })()`);
   await s.page.keyboard.press('e');

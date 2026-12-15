@@ -12,6 +12,7 @@
 import pixelmatch from 'pixelmatch';
 import { PNG } from 'pngjs';
 import { frozenTask, hideParticlesTask, restoreParticlesTask } from './inline-ab.ts';
+import { SERVER_OBJECT_NODE_JS } from './server-object-node.ts';
 import type { PerfPage, PerfScenario } from './perf-scenario.ts';
 
 export const PIXEL_THRESHOLD = 0.1;
@@ -36,11 +37,12 @@ export function capturePixelsTask(maskServerObjects: boolean): string {
     let bin = ''; for (let i = 0; i < px.length; i += 0x8000) bin += String.fromCharCode.apply(null, px.subarray(i, i + 0x8000));
     const masks = [];
     if (${maskServerObjects}) {
+      ${SERVER_OBJECT_NODE_JS}
       const cam = sm.camera; cam.updateMatrixWorld();
       const V = cam.matrixWorldInverse.elements, P = cam.projectionMatrix.elements;
       const all = ac.serverObjectManager && ac.serverObjectManager.getAllObjects && ac.serverObjectManager.getAllObjects();
       if (all) for (const [, o] of all) {
-        const m = o && o.mesh; if (!m || !m.visible) continue;
+        const m = nodeOf(o, 'perf-ab pixel masks'); if (!m || !m.visible) continue;
         let cx, cy, cz, r;
         if (m.geometry && m.geometry.boundingSphere === null && m.geometry.computeBoundingSphere) m.geometry.computeBoundingSphere();
         const sph = m.geometry && m.geometry.boundingSphere;

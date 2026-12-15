@@ -67,7 +67,7 @@ function posMsg(guid: number, landblock: number, seq: number, instance = 5) {
 
 /** A client: the real object table, blob gate and queue, with main.ts's wiring mirrored. */
 function client() {
-  const { som } = makeSom({ meshes: 'build', scene: 'noop' });
+  const { som } = makeSom({ numParts: 1 });
   const queue = new PendingPlayScripts();
   let now = 0;
   const revived: number[] = [];

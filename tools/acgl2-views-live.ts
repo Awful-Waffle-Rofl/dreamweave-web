@@ -96,7 +96,7 @@ async function world(): Promise<void> {
   await adminCommand(page, '@create 19257');
   await page.waitForTimeout(4000);
   const target = await page.evaluate(`(() => { const cs = window.acDebug.collisionState(); const out = [];
-    for (const o of window.__ac.serverObjectManager.objects.values()) { if (!(o.itemType & 0x10) || !o.mesh || o.guid === window.__ac.charGuid) continue;
+    for (const o of window.__ac.serverObjectManager.objects.values()) { if (!(o.itemType & 0x10) || !(o.record && o.record.geometry) || o.guid === window.__ac.charGuid) continue;
       const at = window.acDebug.screenPosOf(o.guid); if (!at || at.x < 20 || at.x > 1200 || at.y < 60 || at.y > 640) continue;
       out.push({ guid: o.guid, name: o.name, d: Math.hypot(o.worldX - cs.x, o.worldZ - cs.z), at }); }
     out.sort((a, b) => a.d - b.d); return out[0] || null; })()`) as { guid: number; name: string; at: { x: number; y: number } } | null;

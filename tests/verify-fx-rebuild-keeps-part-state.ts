@@ -30,7 +30,6 @@ import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js'
 import { linkPartRecord } from '../packages/renderer/src/models/PartRecordLink.js';
 import { refreshRecord } from '../packages/renderer/src/models/ObjectTranslucency.js';
 import { recordFromRoot } from './_harness/objectRecordFixture.js';
-import { transferAnchorNodes } from './_harness/scriptAnchors.js';
 
 /** An endless emitter: one particle per 1/6 s, 2 s lifespan (0x320002CD's shape). */
 const ENDLESS = {
@@ -84,37 +83,6 @@ function makePlayer(emitterPending?: (id: number) => Promise<void> | null) {
 
 const flush = () => new Promise<void>(r => setTimeout(r, 0));
 const maxX = (sys: ParticleSystem) => Math.max(...[...Array(sys.activeCount)].map((_, i) => sys.positionAt(i).x));
-
-describe('FX.pending-emitter-orphaned-by-rebuild', () => {
-  it('an emitter whose streamed files land after the mesh was rebuilt starts on the new mesh', async () => {
-    const scene = new THREE.Scene();
-    let arrive!: () => void;
-    const { player, systems } = makePlayer(() => new Promise<void>(r => { arrive = r; }));
-    const oldMesh = setupGroup([0], 0); scene.add(oldMesh);
-    player.executeHook(createParticle(0), scriptAnchor(oldMesh));
-    expect(systems).toHaveLength(0); // waiting for its files
-
-    // ServerObjectManager.updateAppearance: the old mesh leaves, the new one is drawn.
-    const newMesh = setupGroup([0], 4); scene.add(newMesh);
-    scene.remove(oldMesh);
-    transferAnchorNodes(player, oldMesh, newMesh);
-    // A second rebuild before the files land: forwarding is followed through.
-    const newest = setupGroup([0], 6); scene.add(newest);
-    scene.remove(newMesh);
-    transferAnchorNodes(player, newMesh, newest);
-
-    arrive();
-    await flush();
-    expect(systems).toHaveLength(1);
-    const sys = systems[0];
-    for (let i = 0; i < 10; i++) sys.update(0.1);
-    expect(sys.isStopped).toBe(false);
-    expect(sys.activeCount).toBeGreaterThan(0);
-    expect(maxX(sys)).toBeCloseTo(6, 3);
-    expect(player.emittersFor(scriptAnchor(newest))).toBeDefined();
-    sys.dispose();
-  });
-});
 
 describe('FX.player-transplant-kills-part-emitters', () => {
   it('an emitter on part_12 keeps emitting at the transplanted part', () => {
@@ -173,41 +141,6 @@ describe('FX.part-script-state-lost-on-rebuild', () => {
   // C1b-3f-3: a part's translucency, no-draw, luminosity and diffusion are its slot in the object's record, not the node's: a rebuild swaps the nodes and the slot stays.
   const partHook = (hookType: AnimationHookType, part: number, end: number) =>
     ({ hookType, direction: 0, part, start: end, end, time: 0 }) as unknown as AnimationHook;
-
-  it('a streamed rebuild (transferAnchor) keeps per-part translucency, luminosity and diffusion', () => {
-    const scene = new THREE.Scene();
-    const { player } = makePlayer();
-    const oldMesh = setupGroup([0, 1, 2]); scene.add(oldMesh);
-    const rec = recordFromRoot(oldMesh);
-    player.executeHook(partHook(AnimationHookType.TransparentPart, 0, 0.5), scriptAnchor(oldMesh));
-    player.executeHook(partHook(AnimationHookType.TransparentPart, 2, 1), scriptAnchor(oldMesh));
-    player.executeHook(partHook(AnimationHookType.LuminousPart, 1, 0.8), scriptAnchor(oldMesh));
-    player.executeHook(partHook(AnimationHookType.DiffusePart, 1, 0.3), scriptAnchor(oldMesh));
-    const newMesh = setupGroup([0, 1, 2]); scene.add(newMesh);
-    scene.remove(oldMesh);
-    linkPartRecord(newMesh, rec); refreshRecord(newMesh); // what the host does for the rebuilt mesh: the same record, the new nodes filed
-    transferAnchorNodes(player, oldMesh, newMesh);
-    expect(rec.translucencyQ[0]).toBe(500000);
-    expect(rec.partHidden[2]).toBe(1);
-    expect(rec.luminous[1]).toBeCloseTo(0.8, 6);
-    expect(rec.diffuse[1]).toBeCloseTo(0.3, 6);
-    // Untouched part stays as authored.
-    expect([rec.translucencyQ[1], rec.partHidden[1], rec.luminous[2], rec.diffuse[2]]).toEqual([0, 0, NaN, NaN]);
-    expect(partMat(newMesh, 0).opacity).toBe(1); // no material was written
-  });
-
-  it('a part hidden before its streamed GfxObj arrived (no meshes yet) stays hidden on the rebuild', () => {
-    const scene = new THREE.Scene();
-    const { player } = makePlayer();
-    const oldMesh = new THREE.Group(); const empty = new THREE.Group(); empty.name = 'part_0'; oldMesh.add(empty); scene.add(oldMesh);
-    const rec = recordFromRoot(oldMesh);
-    player.executeHook(partHook(AnimationHookType.TransparentPart, 0, 1), scriptAnchor(oldMesh));
-    const newMesh = setupGroup([0]); scene.add(newMesh);
-    scene.remove(oldMesh);
-    linkPartRecord(newMesh, rec); refreshRecord(newMesh);
-    transferAnchorNodes(player, oldMesh, newMesh);
-    expect(rec.partHidden[0]).toBe(1);
-  });
 
   it('the player part transplant keeps the script values too', () => {
     const scene = new THREE.Scene();

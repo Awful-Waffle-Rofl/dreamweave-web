@@ -76,7 +76,7 @@ function syntheticDoorTable(): MotionTable {
 /** A door's real AnimatedEntity (its part frames are what the object's record gets), registered with a real ServerObjectManager. */
 async function makeDoor(portalDb: unknown, parts: number, table?: MotionTable, anim?: Animation) {
   const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
-  const som = new ServerObjectManager({} as never, {} as never, { add: () => {}, remove: () => {} } as never);
+  const som = new ServerObjectManager({} as never, {} as never);
   const door = new AnimatedEntity(portalDb as never);
   if (table) {
     door.motionManager.setMotionTable(table);

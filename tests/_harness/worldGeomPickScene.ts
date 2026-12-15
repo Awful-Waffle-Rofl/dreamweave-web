@@ -58,7 +58,7 @@ export interface PickScene {
 
 function makeSOM(): ServerObjectManager {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  return new ServerObjectManager({} as any, {} as any, { add: () => {}, remove: () => {} } as any);
+  return new ServerObjectManager({} as any, {} as any);
 }
 
 function createData(guid: number, extra: Partial<CreateObjectData> = {}): CreateObjectData {
@@ -83,15 +83,12 @@ interface HeldSpec { holder: number; guid: number; known: boolean }
 /** Build the manager for placed models: every model becomes a server object, held copies are attached by the caller. */
 function assemble(name: string, placed: Placed[], self: THREE.Object3D, selfPos: [number, number, number], heldKnown: number[], extraKnown: number[]): PickScene {
   const som = makeSOM();
-  const models = new Map<number, THREE.Object3D>(placed.map((p) => [p.guid, p.model]));
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  (som as any).buildMesh = (d: CreateObjectData) => models.get(d.guid) ?? new THREE.Group();
   for (const p of placed) som.createObject(createData(p.guid, p.uiHidden ? { objectDescFlags: ObjectDescriptionFlag.UiHidden } : {}));
   for (const g of extraKnown) som.createObject(createData(g, { wielderId: 0, parentLocation: 1 } as Partial<CreateObjectData>));
   const objects: PickScene['objects'] = [];
   const min = new THREE.Vector3(Infinity, Infinity, Infinity), max = new THREE.Vector3(-Infinity, -Infinity, -Infinity);
   for (const p of placed) {
-    const root = som.getObject(p.guid)!.mesh!;
+    const root = p.model; // a server object has no scene node any more (C1b-3f-5): the fixture's own three model is the pick subject
     root.position.set(...p.pos);
     root.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), p.yaw);
     if (p.scale3) root.scale.set(...p.scale3); else root.scale.setScalar(p.scale);

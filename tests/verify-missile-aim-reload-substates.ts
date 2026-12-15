@@ -64,7 +64,7 @@ describe.skipIf(!existsSync(PORTAL))('own missile Aim / Reload play as substates
   async function rig(style: number) {
     const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const som = new ServerObjectManager({} as any, {} as any, { add: () => {}, remove: () => {} } as any);
+    const som = new ServerObjectManager({} as any, {} as any);
     const mm = new MotionManager(db);
     expect(mm.loadMotionTable(0x09000001)).toBeTruthy();
     expect(mm.setStanceFromId(style)).toBe(true);
@@ -128,7 +128,7 @@ describe('BUG.own-ammo-pickup-event-ignored — PickupEvent for an untracked gui
   it('applies (true), so the held copy is detached; a tracked stale event still does not', async () => {
     const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const som = new ServerObjectManager({} as any, {} as any, { add: () => {}, remove: () => {} } as any);
+    const som = new ServerObjectManager({} as any, {} as any);
     expect(som.pickupEvent(0x80001462, 7)).toBe(true);
     // Parity with parentEvent, which already answered true for the same guid.
     expect(som.parentEvent(0x80001462, ME, 1, 8)).toBe(true);

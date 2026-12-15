@@ -21,7 +21,6 @@
  * sweeps it runs against.
  */
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
 import { BinaryReader, parseCreateObjectFromReader, type CreateObjectData } from '@ac/network';
 import { PhysicsState, ItemType, makePlane, sphereIntersectsPoly, sphereIntersectsAnyPoly } from '@ac/shared';
 import type { CollisionBSPNode } from '@ac/shared';
@@ -34,6 +33,7 @@ import {
 import { ServerObjectManager, type ServerObject } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
+import { fakeSetup } from './_harness/somFixture.js';
 
 /** The flags ACE sent for Flame Bolt VI, live. */
 const BOLT_STATE = 0x28b48;
@@ -338,13 +338,11 @@ function makeSOM(sphereRadius = 0.2): ServerObjectManager {
     // The bolt (setup 0x02000123) is a sphere; a creature collides by its
     // Setup's CylSpheres (BUG.missile-creature-shape) — one 0.5 x 1.6 here.
     { loadSetupModel: (id: number) => (id === 0x02000123
-      ? { spheres: [{ origin: v(0, 0, 0), radius: sphereRadius }], radius: 0.5, height: 1.8 }
+      ? { ...fakeSetup(1), spheres: [{ origin: v(0, 0, 0), radius: sphereRadius }], radius: 0.5, height: 1.8 }
       : { cylSpheres: [{ origin: v(0, 0, 0), radius: 0.5, height: 1.6 }], spheres: [], radius: 0.5, height: 1.6 }) } as never,
     {} as never,
-    new THREE.Scene(),
   );
-  // The DAT mesh build is not under test — any group stands in for the bolt / drudge.
-  (som as unknown as { buildMesh: () => THREE.Group }).buildMesh = () => new THREE.Group();
+  // The DAT part build is not under test - a one-part Setup stands in for the bolt.
   return som;
 }
 
@@ -360,7 +358,7 @@ function boltData(over: Partial<CreateObjectData> = {}): CreateObjectData {
 
 function creature(som: ServerObjectManager, guid: number, worldX: number, worldY: number, worldZ: number): ServerObject {
   const o = {
-    guid, name: 'Drudge', itemType: ItemType.Creature, physicsState: 0, mesh: new THREE.Group(), record: Object.assign(new ObjectRecord(), { geometry: true }),
+    guid, name: 'Drudge', itemType: ItemType.Creature, physicsState: 0, record: Object.assign(new ObjectRecord(), { geometry: true }),
     worldX, worldY, worldZ, collisionRadius: 0.5, collisionHeight: 1.6, cellId: 0x21,
     lerpT: 1, velX: 0, velY: 0, velZ: 0,
   } as unknown as ServerObject;
@@ -373,11 +371,11 @@ describe('ServerObjectManager — the server missile is what flies', () => {
     const som = makeSOM();
     const obj = som.createObject(boltData())!;
     expect(som.isProjectile(obj.guid)).toBe(true);
-    const x0 = obj.mesh!.position.x, y0 = obj.mesh!.position.y, z0 = obj.mesh!.position.z;
+    const x0 = obj.record!.pos[0], y0 = obj.record!.pos[1], z0 = obj.record!.pos[2];
     for (let i = 0; i < 30; i++) som.updateAnimations(1 / 60);
-    expect(obj.mesh!.position.x).toBeCloseTo(x0, 5);
-    expect(obj.mesh!.position.z - z0).toBeCloseTo(14.98 * 0.5, 3);
-    expect(obj.mesh!.position.y - y0).toBeCloseTo(-0.75 * 0.5, 3); // straight line, no gravity lob
+    expect(obj.record!.pos[0]).toBeCloseTo(x0, 5);
+    expect(obj.record!.pos[2] - z0).toBeCloseTo(14.98 * 0.5, 3);
+    expect(obj.record!.pos[1] - y0).toBeCloseTo(-0.75 * 0.5, 3); // straight line, no gravity lob
   });
 
   it('a target that moves away is not chased: the bolt keeps its line through the empty spot', () => {
@@ -386,8 +384,8 @@ describe('ServerObjectManager — the server missile is what flies', () => {
     const drudge = creature(som, 0x50000001, obj.worldX, obj.worldY - 1, obj.worldZ + 6);
     drudge.worldX += 3; // it stepped aside after the launch
     for (let i = 0; i < 60; i++) som.updateAnimations(1 / 60);
-    expect(obj.worldX).toBeCloseTo(obj.mesh!.position.x, 9);
-    expect(obj.mesh!.position.x).toBeCloseTo(50 + 0xAA * 192, 3); // never bent toward the drudge
+    expect(obj.worldX).toBeCloseTo(obj.record!.pos[0], 9);
+    expect(obj.record!.pos[0]).toBeCloseTo(50 + 0xAA * 192, 3); // never bent toward the drudge
     expect(obj.worldZ).toBeGreaterThan(drudge.worldZ + 5); // flew on past
   });
 
@@ -426,7 +424,7 @@ describe('ServerObjectManager — the server missile is what flies', () => {
     for (let i = 0; i < 30; i++) som.updateAnimations(1 / 60);
     expect(obj.worldY - y0).toBeCloseTo(0.5 * PHYSICS_GRAVITY * 0.25, 2);
     som.setPhysicsState(obj.guid, IMPACT_STATE);
-    expect(obj.mesh!.visible).toBe(false);
+    expect(obj.record!.drawn).toBe(false);
   });
 
   it('VectorUpdate(0) — ACE ProjectileImpact — stops it where it is; DeleteObject removes it', () => {
@@ -434,20 +432,21 @@ describe('ServerObjectManager — the server missile is what flies', () => {
     const obj = som.createObject(boltData())!;
     for (let i = 0; i < 6; i++) som.updateAnimations(1 / 60);
     expect(som.applyVectorUpdate(obj.guid, 0, 0, 0)).toBe(true);
-    const at = obj.mesh!.position.clone();
+    const at = Array.from(obj.record!.pos);
     for (let i = 0; i < 30; i++) som.updateAnimations(1 / 60);
-    expect(obj.mesh!.position.distanceTo(at)).toBeLessThan(1e-9);
+    expect(Math.hypot(...Array.from(obj.record!.pos, (c, i) => c - at[i]))).toBeLessThan(1e-9);
     som.deleteObject(obj.guid);
     expect(som.isProjectile(obj.guid)).toBe(false);
     expect(som.getObject(obj.guid)).toBeUndefined();
   });
 
-  it('the mesh faces along its path (AlignPath) in THREE space', () => {
+  it('the record faces along its path (AlignPath) in THREE space', () => {
     const som = makeSOM();
     const obj = som.createObject(boltData({ velocityX: 10, velocityY: 0, velocityZ: 0 }))!;
     som.updateAnimations(1 / 60);
-    // Mesh-local +Z is AC local +Y (the same axis swap as positions): it must point along world +X.
-    const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(obj.mesh!.quaternion);
-    expect(fwd.x).toBeCloseTo(1, 5);
+    // Local +Z is AC local +Y (the same axis swap as positions): it must point along world +X.
+    const [qx, qy, qz, qw] = Array.from(obj.record!.quat);
+    const fwdX = 2 * (qx * qz + qw * qy); // (0, 0, 1) rotated by the quaternion, x component
+    expect(fwdX).toBeCloseTo(1, 5);
   });
 });

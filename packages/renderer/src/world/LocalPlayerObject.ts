@@ -5,7 +5,7 @@
  *
  * Our client builds the local player's model apart from ServerObjectManager
  * (its own CreateObject returns early there), so everything
- * `onObjectCreated` / `buildObjectMesh` did for other objects was missed
+ * `onObjectCreated` / `buildObjectParts` did for other objects was missed
  * for ours. The visible case (Levistras, 2026-10-21): Undead, Umbraen,
  * Penumbraen and Empyrean characters' Setups carry a DefaultScript whose
  * CreateParticle hooks draw the flaming skull, the smoke body and crown, the
@@ -55,7 +55,7 @@ export interface LocalPlayerCreate {
 }
 
 /**
- * The local player's object, made into its CPhysicsObj the way ServerObjectManager.buildObjectMesh makes every other object, on its RECORD (C1b-3e-3: there is no model):
+ * The local player's object, made into its CPhysicsObj the way ServerObjectManager.buildObjectParts makes every other object, on its RECORD (C1b-3e-3: there is no model):
  * its own parts never degrade (CPhysicsPart::UpdateViewerDistance skips physobj id == player_iid) and ObjScale from the PhysicsDesc (set_description @ 00514f40). The
  * wire sound table and the name live in the host's player state (the sound table is main.ts's `playerSoundTable`).
  *
@@ -85,7 +85,7 @@ export function fileSelfParts(record: ObjectRecord, setup: SetupPartsSource, pla
 }
 
 /**
- * InitDefaults for our own object, once it stands where it is. Other objects play their Setup DefaultScript in onObjectCreated, after buildObjectMesh has placed them; ours
+ * InitDefaults for our own object, once it stands where it is. Other objects play their Setup DefaultScript in onObjectCreated, after buildObjectParts has placed them; ours
  * is placed by the frame loop (its feet height is known only there), and an emitter's initial burst (ParticleEmitter::InitEnd) is born at its parent's frame of that moment.
  * So `built` arms it and the frame loop's `placed`, right after it positions the player's record, plays the script once per built object.
  */

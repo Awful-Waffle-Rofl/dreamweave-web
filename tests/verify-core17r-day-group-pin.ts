@@ -81,6 +81,7 @@ function stubModelRenderer() {
       g.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial()));
       return g;
     },
+    skyLayer: () => [{ surfaceId: 0x08000001, mapped: true, additive: false }], // the cloud layers and the dome are record layers (C4-sk layers 2 and 3), counted below with the pivots
   } as never;
 }
 
@@ -189,20 +190,23 @@ describe('CORE.17.r — pinDayGroup holds the sky\'s day group for deterministic
     expect(b.currentTimeOfDay).toBeCloseTo(0.5, 10);
   });
 
+  /** The built sky objects of the active day group: the three pivots and Setup carriers plus the record layers. */
+  const objectSet = (sky: SkyboxRenderer): number => (sky.skyObjectsGroup?.children.length ?? 0) + sky.layers.layers.length;
+
   it('wired like main.ts, a pin swaps the sky object set to the pinned group\'s DAT objects', () => {
     const sky = new SkyboxRenderer(makeSkyDesc(EOL_LIKE), { dayLength: 10 } as never);
     const mr = stubModelRenderer();
     sky.initSkyObjects(mr);
     sky.onDayGroupChange = () => sky.rebuildSkyObjects(mr);
     sky.pinDayGroup('Rainy');
-    expect(sky.skyObjectsGroup?.children.length).toBe(3);
+    expect(objectSet(sky)).toBe(3);
     sky.pinDayGroup('Sunny');
-    expect(sky.skyObjectsGroup?.children.length).toBe(1);
+    expect(objectSet(sky)).toBe(1);
     sky.pinDayGroup(1);
-    expect(sky.skyObjectsGroup?.children.length).toBe(2);
+    expect(objectSet(sky)).toBe(2);
     // and the day boundary leaves the pinned set alone
     runDays(sky, 5);
-    expect(sky.skyObjectsGroup?.children.length).toBe(2);
+    expect(objectSet(sky)).toBe(2);
     expect(sky.dayGroupIndex).toBe(1);
   });
 });

@@ -30,6 +30,12 @@ function skyObject(id: number, properties: number) {
     defaultGFXObjectId: id, defaultPESObjectId: 0, properties,
   };
 }
+/** A pivot-shaped view of a record layer: `visible` is the layer's `shown`. */
+function layerView(sky: SkyboxRenderer, index: number): { readonly visible: boolean } {
+  const layer = sky.layers.layers.find((l) => l.index === index)!;
+  expect(layer).toBeDefined();
+  return { get visible() { return layer.shown; } };
+}
 function rainySky() {
   const sky = new SkyboxRenderer({
     tickSize: 30, lightTickSize: 30,
@@ -51,6 +57,7 @@ function rainySky() {
       g.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial()));
       return g;
     },
+    skyLayer: () => [{ surfaceId: 0x08000001, mapped: true, additive: false }], // the static objects (the cloud and the after-sky plain one) are record layers since C4-sk layer 3
   } as never);
   const events: string[] = [];
   const engine: SkySetupScriptEngine = {
@@ -63,8 +70,9 @@ function rainySky() {
   return {
     sky, events,
     rainDome: byName('sky_obj_0_'),
-    cloud: byName('sky_obj_1_'),
-    afterPlain: byName('sky_obj_2_'),
+    // record layers, not pivots: `visible` reads the layer's `shown`, which the sky's draw state (the player position, the weather switch) writes
+    cloud: layerView(sky, 1),
+    afterPlain: layerView(sky, 2),
     stormSetup: byName('sky_setup_3_'),
     beforeSetup: byName('sky_setup_4_'),
   };
