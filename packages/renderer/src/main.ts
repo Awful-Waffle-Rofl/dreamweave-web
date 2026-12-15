@@ -18200,6 +18200,17 @@ async function main() {
         const b = dungeonCollision as unknown as { stepUpHeight: number; bodySphereRadius: number; bodySphereHeights: number[]; restFloat: number };
         return { body: { stepUp: b.stepUpHeight, radius: b.bodySphereRadius, heights: b.bodySphereHeights, restFloat: b.restFloat }, cylinders: all.length, cells: dc.cells.size, player: { x: playerWorldX, y: playerFeetY, z: playerWorldZ }, nearest: all.slice(0, n) };
       },
+      /** The own-platform probe: the interior ground the player's floor follow reads at (x, z) searching from `fromY`: the step-down contact and the body floor. */
+      bodyFloorAt: (x: number, z: number, fromY: number) => {
+        if (!dungeonCollision) return null;
+        return {
+          stepDownHeight: playerStepDownHeight,
+          contact: dungeonCollision.stepDownContact(x, z, fromY, playerStepDownHeight)?.y ?? null,
+          body: dungeonCollision.getBodyFloorHeight(x, z, fromY, playerStepDownHeight),
+          floor: dungeonCollision.getFloorHeight(x, z, fromY),
+          lastFloorAware: lastFloorAwareGroundY, pendingArrival: pendingTeleportArrivalZ,
+        };
+      },
       /** The own-platform probe: a step up of (dx, 0) from feet (x, y, z), stage by stage (DungeonCollision.bspStepUp's parts). */
       stepUpTrace: (dx: number, x: number, y: number, z: number) => {
         const c = dungeonCollision as unknown as {

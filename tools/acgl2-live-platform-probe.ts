@@ -70,21 +70,23 @@ export async function main(argv: string[]): Promise<number> {
       const lbHi = ((cell >>> 0) & 0xffff0000) >>> 0;
       const tele = (lx: number, ly: number, lz: number): string => `@teleloc 0x${((lbHi | 0x144) >>> 0).toString(16).padStart(8, '0')} [${lx.toFixed(3)} ${ly.toFixed(3)} ${lz.toFixed(3)}] 0.7071 0 0 -0.7071`;
       // EDGE PROBE: one collided 0.1 m move toward the platform from feet height 0, at gaps from 1.2 m to the edge, as the live walk takes it.
+      // The platform's rim is ringed by topiary pots (cylinders 0.2 m, 0.48 m up): walk in through the gap between two of them, 0.8 m off the axis.
+      const GAPY = 0.8;
       log(`body ${JSON.stringify(info.body)}`);
       const edge: Array<Record<string, unknown>> = [];
       for (let gap = 1.2; gap >= -0.2; gap -= 0.1) {
         const wx = plat.x - plat.r - gap; // world x of the start (plat.x is already world)
-        const r = await page.evaluate(`window.acDebug.probeMove(0.1, 0, ${wx}, 0, ${plat.z})`) as { adjusted: number[]; stepUp: number } | null;
+        const r = await page.evaluate(`window.acDebug.probeMove(0.1, 0, ${wx}, 0, ${plat.z + GAPY})`) as { adjusted: number[]; stepUp: number } | null;
         edge.push({ gap: +gap.toFixed(2), adjusted: r?.adjusted, stepUp: r?.stepUp });
       }
       out.edge = edge;
-      const trace: Array<unknown> = [];
-      for (const gap of [0.62, 0.55, 0.5]) trace.push({ gap, ...(await page.evaluate(`window.acDebug.stepUpTrace(0.1, ${plat.x - plat.r - gap}, 0, ${plat.z})`) as object) });
-      out.stepUpTrace = trace;
-      log(`STEPUP-TRACE ${JSON.stringify(trace)}`);
+      const stepTrace: Array<unknown> = [];
+      for (const gap of [0.62, 0.55, 0.5]) stepTrace.push({ gap, ...(await page.evaluate(`window.acDebug.stepUpTrace(0.1, ${plat.x - plat.r - gap}, 0, ${plat.z + GAPY})`) as object) });
+      out.stepUpTrace = stepTrace;
+      log(`STEPUP-TRACE ${JSON.stringify(stepTrace)}`);
       log(`EDGE (gap from the cylinder edge to the feet centre -> adjusted dx, step-up lift): ${edge.map((e) => `${e.gap}:${(e.adjusted as number[] | undefined)?.[0]?.toFixed(3)}/${(e.stepUp as number | undefined)?.toFixed(3)}`).join(' ')}`);
       // WALK-ON
-      await teleport(page, tele(cx - plat.r - 2.5, cy, 0), 8000);
+      await teleport(page, tele(cx - plat.r - 2.5, cy + GAPY, 0), 8000);
       const s1 = await state();
       log(`walk-on start ${JSON.stringify(s1)}`);
       const trace: string[] = [];
@@ -106,6 +108,8 @@ export async function main(argv: string[]): Promise<number> {
       await page.waitForTimeout(1500);
       const sA = await state();
       out.arriveOn = sA;
+      out.arriveGround = await page.evaluate(`window.acDebug.bodyFloorAt(${plat.x}, ${plat.z}, ${plat.y1}) `);
+      log(`ARRIVE-GROUND (bodyFloorAt the top) ${JSON.stringify(out.arriveGround)}`);
       log(`ARRIVE-ON at the top (${plat.y1.toFixed(2)}): ${JSON.stringify(sA)}`);
       await shot('arrive-on');
       // DROP-ON
