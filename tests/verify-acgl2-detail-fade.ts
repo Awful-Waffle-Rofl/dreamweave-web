@@ -164,6 +164,19 @@ describe('V4 detail fade: the records a degrade switch produces', () => {
     expect(s.r.w.listStats.fadeRows).toBe(0);
   });
 
+  it('the world\'s inlined step equals detailFadeStep over the whole fade (the world writes it out to avoid a boxed double)', () => {
+    for (let e = 0; e < 0.26; e += 0.01) {
+      const s = scene();
+      s.r.w.cull(frameAt(NEAR_CAM, 0, true));
+      s.r.w.cull(frameAt(FAR_CAM, 0.05, true));
+      s.r.w.cull(frameAt(FAR_CAM, 0.05 + e, true));
+      const want = detailFadeStep(0.05 + e - 0.05);
+      const codes = new Set(records(s.r).map((x) => codeOf(x.slot)));
+      if (want < 0) expect(codes).toEqual(new Set([0]));
+      else expect(codes).toEqual(new Set([detailFadeCode(want, false), detailFadeCode(want, true)]));
+    }
+  });
+
   it('control, off: the same frames draw one level with a plain slot at every frame (retail\'s pop), and the list is the same bytes whether the switch is false or omitted', () => {
     const run = (fade: boolean | undefined): number[][] => {
       const s = scene();

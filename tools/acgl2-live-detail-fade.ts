@@ -1,0 +1,188 @@
+/**
+ * acgl2-live-detail-fade: the live "a degrade-level switch cross-fades instead of popping" check for V4 (debug build, Enhanced preset, holtburg-town-view by default).
+ *
+ *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-live-detail-fade.ts --scenario holtburg-town-view --label v4 --runs-dir runs-acgl2 [--heading 135] [--walk-ms 25000]
+ *
+ * One session. The world's `cull` is wrapped in the page (a debug hook on the acgl2 instance, the shipped code is untouched) to count, per real frame, the records the frame draws, the
+ * parts that are cross-fading and the old-level records the fade adds. Arm A (fade ON, the scenario's Enhanced preset): the player walks forward (toward what the heading faces) until a
+ * fade is in flight; the wrapper then HOLDS the fade clock at 0.1 s into the fade (step 12 of 32), so the mid-fade frame is the one the screenshot sees; the player stops. `shot-on.png`.
+ * The same spot with the wrapper's off switch (`detailFade` forced false, the real clock back): `shot-off.png`, the retail pop (the new level alone). Arm B: teleport back, walk the same
+ * time with the fade OFF, and report the same counters: the records a walk costs with and without the fade.
+ *
+ * Pixel-comparison rule (12-15): another player's portal swirl in view between the two shots is a retake (at most 2); the check is the server-object count and the drawn count read
+ * before and after each capture (an object that appeared or vanished in the window). A shot that still differs after 2 retakes is kept and flagged in the report.
+ *
+ * Output: `<runs-dir>/<label>/detail-fade.json`, `shot-on.png`, `shot-off.png`, `crop-on.png` / `crop-off.png` (2x, around the region the two shots differ most, when they differ).
+ * Exit 0 when a fade was caught and the shots differ where the part sits, 4 when no fade was seen in the walk, 3 when the page did not load or has no acgl2 contract.
+ * Never reads `location.search`.
+ */
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { PNG } from 'pngjs';
+import { join, resolve } from 'node:path';
+import { DEFAULT_RUNS_DIR, defaultDeps } from './perf-ablate.ts';
+import { gotoFailureText } from './lib/perf-scenario.ts';
+import { CAPTURE_CONSOLE_JS, CAPTURE_LIT_JS } from './lib/acgl2-live-read.ts';
+import { teleport } from './lib/acgl2-live-drive.ts';
+import { yawOfCompass } from './acgl2-milestone-shots.ts';
+import { redactAll } from './lib/acgl2-verify-redact.ts';
+
+/** Install the cull wrapper once; returns whether the hook is in. No backtick may appear in this string. */
+export const HOOK_JS = `(() => {
+  const h = window.__ac && window.__ac.acgl2, inst = h && typeof h.debugInstance === 'function' ? h.debugInstance() : null, w = inst && inst.world;
+  if (!w) return false;
+  if (w.__v4) return true;
+  const orig = w.cull.bind(w);
+  const S = w.__v4 = { mode: 'on', frames: 0, fadeFrames: 0, maxFading: 0, recSum: 0, recMax: 0, fadeRowsSum: 0, fadeRowsMax: 0, freezeArm: false, frozen: false, tFreeze: 0, hold: 0.1, fadingAtFreeze: 0, rowsAtFreeze: 0 };
+  w.cull = function (f) {
+    let g = f;
+    if (S.mode === 'off') { g = Object.create(f); g.detailFade = false; }
+    else if (S.frozen) { g = Object.create(f); g.timeSec = S.tFreeze; }
+    orig(g);
+    const rec = w.opaqueCount + w.alphaCount, fp = w.fadingParts, fr = w.listStats.fadeRows;
+    S.frames++; S.recSum += rec; if (rec > S.recMax) S.recMax = rec;
+    if (fp > 0) { S.fadeFrames++; S.fadeRowsSum += fr; if (fr > S.fadeRowsMax) S.fadeRowsMax = fr; }
+    if (fp > S.maxFading) S.maxFading = fp;
+    if (S.freezeArm && !S.frozen && fp > 0 && typeof f.timeSec === 'number') { S.frozen = true; S.tFreeze = f.timeSec + S.hold; S.fadingAtFreeze = fp; S.rowsAtFreeze = fr; }
+  };
+  return true;
+})()`;
+
+export const RESET_JS = `(() => { const S = window.__ac.acgl2.debugInstance().world.__v4; S.frames = 0; S.fadeFrames = 0; S.maxFading = 0; S.recSum = 0; S.recMax = 0; S.fadeRowsSum = 0; S.fadeRowsMax = 0; S.freezeArm = false; S.frozen = false; return true; })()`;
+export const READ_JS = `(() => { const S = window.__ac.acgl2.debugInstance().world.__v4; return { ...S }; })()`;
+export const SET_JS = (patch: string): string => `(() => { Object.assign(window.__ac.acgl2.debugInstance().world.__v4, ${patch}); return true; })()`;
+/** How many server objects exist and how many of them are drawn: a swirl check (a player logging in or out changes the first). Plain numbers only. */
+export const SWIRL_JS = `(() => { const all = window.__ac.serverObjectManager.getAllObjects(); let n = 0, d = 0; for (const o of all.values()) { n++; if (o.record && o.record.drawn) d++; } return { n, d }; })()`;
+
+interface Counters { frames: number; fadeFrames: number; maxFading: number; recSum: number; recMax: number; fadeRowsSum: number; fadeRowsMax: number; frozen: boolean; fadingAtFreeze: number; rowsAtFreeze: number; tFreeze: number }
+
+/** The bounding box (px) of the pixels whose summed RGB differs by more than `thr`, a mean absolute difference over the whole frame, and the count. */
+export function diffRegion(a: PNG, b: PNG, thr = 24): { box: [number, number, number, number] | null; changed: number; mean: number } {
+  if (a.width !== b.width || a.height !== b.height) return { box: null, changed: -1, mean: NaN };
+  let x0 = a.width, y0 = a.height, x1 = -1, y1 = -1, changed = 0, sum = 0;
+  for (let y = 0; y < a.height; y++) for (let x = 0; x < a.width; x++) {
+    const o = (y * a.width + x) * 4;
+    const d = Math.abs(a.data[o]! - b.data[o]!) + Math.abs(a.data[o + 1]! - b.data[o + 1]!) + Math.abs(a.data[o + 2]! - b.data[o + 2]!);
+    sum += d;
+    if (d > thr) { changed++; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  }
+  return { box: x1 >= 0 ? [x0, y0, x1, y1] : null, changed, mean: sum / (a.width * a.height * 3) };
+}
+
+/** A 2x nearest-neighbour crop of `box` grown to at most 160 x 160 source pixels around its centre. */
+export function crop2x(src: PNG, box: [number, number, number, number]): PNG {
+  const cx = (box[0] + box[2]) >> 1, cy = (box[1] + box[3]) >> 1, half = 80;
+  const x0 = Math.max(0, Math.min(src.width - 2 * half, cx - half)), y0 = Math.max(0, Math.min(src.height - 2 * half, cy - half));
+  const w = Math.min(2 * half, src.width - x0), h = Math.min(2 * half, src.height - y0);
+  const out = new PNG({ width: w * 2, height: h * 2 });
+  for (let y = 0; y < h * 2; y++) for (let x = 0; x < w * 2; x++) {
+    const s = ((y0 + (y >> 1)) * src.width + x0 + (x >> 1)) * 4, d = (y * w * 2 + x) * 4;
+    out.data[d] = src.data[s]!; out.data[d + 1] = src.data[s + 1]!; out.data[d + 2] = src.data[s + 2]!; out.data[d + 3] = 255;
+  }
+  return out;
+}
+
+async function main(argv: string[]): Promise<number> {
+  const log = (s: string): void => { console.error(redactAll(s)); };
+  const flag = (n: string, dflt: string): string => { const i = argv.indexOf(`--${n}`); return i >= 0 && argv[i + 1] ? argv[i + 1]! : dflt; };
+  const scenarioName = flag('scenario', 'holtburg-town-view'), label = flag('label', 'v4'), runsDir = flag('runs-dir', DEFAULT_RUNS_DIR);
+  const settleMs = Number(flag('settle-ms', '15000')), walkMs = Number(flag('walk-ms', '25000')), heading = Number(flag('heading', 'NaN'));
+  if (!/^[A-Za-z0-9._-]+$/.test(label)) { log('[v4-live] --label may hold letters, digits, dot, underscore and hyphen only'); return 2; }
+  const deps = defaultDeps(log, { argv });
+  const base = deps.loadScenario(scenarioName);
+  const tele = flag('teleport', '');
+  const degrade = flag('degrade-distance', '');
+  const scenario = { ...base, ...(tele !== '' ? { teleport: tele } : {}), ...(degrade !== '' ? { tier: { ...base.tier, degradeDistance: Number(degrade) } } : {}) };
+  const yaw = yawOfCompass(Number.isFinite(heading) ? heading : scenario.heading ?? 0);
+  const dir = join(resolve(runsDir), label);
+  mkdirSync(dir, { recursive: true });
+  return deps.runLive(async () => {
+    const session = await deps.openSession(scenario);
+    const page = session.page;
+    const key = async (down: boolean): Promise<void> => {
+      await page.evaluate(down ? `window.__ac.cameraController.handleKeyDown('KeyW', false, false, true)` : `window.__ac.cameraController.handleKeyUp('KeyW', true)`);
+    };
+    const shot = async (name: string): Promise<{ ok: boolean; swirl: boolean }> => {
+      const before = await page.evaluate(SWIRL_JS) as { n: number; d: number };
+      const cap = await page.evaluate(CAPTURE_LIT_JS(30)) as { url: string | null; lit: number };
+      const after = await page.evaluate(SWIRL_JS) as { n: number; d: number };
+      const ok = typeof cap.url === 'string' && cap.url.startsWith('data:image/png;base64,');
+      if (ok) writeFileSync(join(dir, name), Buffer.from((cap.url as string).slice(22), 'base64'));
+      return { ok, swirl: before.n !== after.n || before.d !== after.d };
+    };
+    try {
+      const went = await deps.goto(page, scenario);
+      if (!went.arrived) { log(`[v4-live] ${gotoFailureText(went)}`); return 3; }
+      await page.waitForTimeout(settleMs);
+      await page.evaluate(CAPTURE_CONSOLE_JS);
+      const has = await page.evaluate(`!!(window.acDebug && window.__ac && window.__ac.acgl2)`);
+      if (!has || !(await page.evaluate(HOOK_JS))) { log('[v4-live] the page has no acgl2 world to hook (a player build, or acgl2 did not install)'); return 3; }
+      await page.evaluate(`window.acDebug.setPlayerYaw(${yaw})`);
+      await page.waitForTimeout(1500);
+
+      // Arm A: walk until a fade is in flight, freeze its clock mid-fade, stop.
+      await page.evaluate(RESET_JS);
+      await page.evaluate(SET_JS(`{ mode: 'on', freezeArm: true }`));
+      const t0 = Date.now();
+      await key(true);
+      let c = await page.evaluate(READ_JS) as Counters;
+      while (!c.frozen && Date.now() - t0 < walkMs) { await page.waitForTimeout(100); c = await page.evaluate(READ_JS) as Counters; }
+      await key(false);
+      const walkedMs = Date.now() - t0;
+      const armA: Counters = c;
+      log(`[v4-live] arm A: ${armA.frames} frames in ${walkedMs} ms, fade frames ${armA.fadeFrames}, max parts fading ${armA.maxFading}, frozen ${armA.frozen}`);
+      if (!armA.frozen) {
+        writeFileSync(join(dir, 'detail-fade.json'), JSON.stringify({ scenario: scenarioName, caught: false, armA }, null, 2) + '\n');
+        log('[v4-live] no fade was seen in the walk');
+        return 4;
+      }
+      await page.waitForTimeout(700); // the player has stopped; the held clock keeps every fade at its step
+      let retakes = 0, swirl = false;
+      for (let k = 0; k <= 2; k++) {
+        const on = await shot('shot-on.png');
+        await page.evaluate(SET_JS(`{ mode: 'off', frozen: false }`));
+        await page.waitForTimeout(400);
+        const off = await shot('shot-off.png');
+        swirl = on.swirl || off.swirl;
+        retakes = k;
+        if (!swirl || k === 2) break;
+        log('[v4-live] another player appeared or vanished in the capture window: retake');
+        await page.evaluate(SET_JS(`{ mode: 'on', frozen: true }`));
+        await page.waitForTimeout(400);
+      }
+      const rowsHeld = await page.evaluate(`(() => { const w = window.__ac.acgl2.debugInstance().world; return { fadingParts: w.fadingParts, fadeRows: w.listStats.fadeRows }; })()`) as { fadingParts: number; fadeRows: number };
+
+      // Arm B: the same walk with the fade off, the counters over the same time.
+      await teleport(page, scenario.teleport, 9000);
+      await page.evaluate(`window.acDebug.setPlayerYaw(${yaw})`);
+      await page.waitForTimeout(1500);
+      await page.evaluate(RESET_JS);
+      await page.evaluate(SET_JS(`{ mode: 'off' }`));
+      await key(true);
+      await page.waitForTimeout(walkedMs);
+      await key(false);
+      const armB = await page.evaluate(READ_JS) as Counters;
+      await page.evaluate(SET_JS(`{ mode: 'on' }`));
+
+      const a = PNG.sync.read(readFileSync(join(dir, 'shot-on.png')));
+      const b = PNG.sync.read(readFileSync(join(dir, 'shot-off.png')));
+      const reg = diffRegion(a, b);
+      if (reg.box) { writeFileSync(join(dir, 'crop-on.png'), PNG.sync.write(crop2x(a, reg.box))); writeFileSync(join(dir, 'crop-off.png'), PNG.sync.write(crop2x(b, reg.box))); }
+      const out = {
+        scenario: scenarioName, caught: true, walkedMs, retakes, swirlInFinalShot: swirl,
+        armA: { ...armA, meanRecords: armA.recSum / Math.max(1, armA.frames) }, armB: { ...armB, meanRecords: armB.recSum / Math.max(1, armB.frames) },
+        fadeHeld: { fadingAtFreeze: armA.fadingAtFreeze, rowsAtFreeze: armA.rowsAtFreeze, nowFadingParts: rowsHeld.fadingParts, nowFadeRows: rowsHeld.fadeRows },
+        diff: reg,
+      };
+      writeFileSync(join(dir, 'detail-fade.json'), JSON.stringify(out, null, 2) + '\n');
+      log(`[v4-live] on ${armA.fadingAtFreeze} parts / ${armA.rowsAtFreeze} old-level records fading at the held frame; shots differ in ${reg.changed} px (mean ${reg.mean.toFixed(3)}), box ${JSON.stringify(reg.box)}; records per frame A ${out.armA.meanRecords.toFixed(1)} (max ${armA.recMax}) vs B ${out.armB.meanRecords.toFixed(1)} (max ${armB.recMax}), fade frames A ${armA.fadeFrames} B ${armB.fadeFrames}`);
+      return reg.changed > 0 ? 0 : 4;
+    } finally {
+      try { await key(false); } catch { /* the page is gone */ }
+      try { await session.close(); } finally { await deps.closeOwnPages(); }
+    }
+  });
+}
+
+if (process.argv[1] && /acgl2-live-detail-fade\.ts$/.test(process.argv[1])) {
+  void main(process.argv.slice(2)).catch((e: unknown) => { console.error(`[v4-live] ${redactAll((e as Error).stack ?? String(e))}`); return 1; }).then((code) => { process.exit(code); });
+}

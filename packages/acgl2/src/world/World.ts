@@ -32,7 +32,7 @@ import { ListFill } from './ListFill.js';
 import { PUNCH_SIDE_STRIDE, placePunchPlanes, punchSideOpen } from './PunchSides.js';
 import { CasterCursor } from './PartCaster.js';
 import { PART_BUILDING, PART_CELL, PART_CELL_MESH, PART_NO_DEGRADE } from './PartFlags.js';
-import { DETAIL_FADE_SEEN_S, detailFadeStep } from './DetailFade.js';
+import { DETAIL_FADE_S, DETAIL_FADE_SEEN_S, DETAIL_FADE_STEPS } from './DetailFade.js';
 import { PART_FADED, PART_UNDRAWN } from './PartFade.js';
 import { LIGHT_SET_OBJECT_BASE } from '../gl/Lights.js';
 import { cellBaseTerrainType, selectDegradeLevel, degradeLevelDerived, MAX_CELL_2D_DEGRADE_DISTANCE, billboardRotationInto, isBillboardMode } from '@ac/world-geom';
@@ -1417,7 +1417,10 @@ export class World {
       if (last === 255 || last === level || !(gap >= 0 && gap <= DETAIL_FADE_SEEN_S)) return -1;
       from = last; this.fadeFrom[i] = from; this.fadeT0[i] = t;
     }
-    const step = detailFadeStep(t - this.fadeT0[i]);
+    // detailFadeStep written out (a call with a double argument that V8 does not inline boxes a heap number per part per frame; a test pins the two to the same step)
+    const e = t - this.fadeT0[i];
+    let step = -1;
+    if (e >= 0 && e < DETAIL_FADE_S) { step = Math.floor((e / DETAIL_FADE_S) * DETAIL_FADE_STEPS); if (step > DETAIL_FADE_STEPS - 1) step = DETAIL_FADE_STEPS - 1; }
     const deg = chain.degrades!;
     const om = from < chain.levelMesh.length ? chain.levelMesh[from] : -1;
     if (step < 0 || om < 0 || om === mi || from >= deg.length || level >= deg.length || isBillboardMode(deg[from].degradeMode) || isBillboardMode(deg[level].degradeMode)) { this.fadeFrom[i] = 255; return -1; }
