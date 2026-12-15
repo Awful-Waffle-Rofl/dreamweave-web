@@ -93,23 +93,28 @@ describe('coverage mips: golden alpha chains from the old build, and what the ch
     for (let l = 1; l < cov.length; l++) expect(cov[l]).not.toBe(box[l]);
   });
 
-  it('the point of it: a thin needle texture (alpha 255 on 1 texel in 4) keeps its share above the 200 reference at level 1, where the box mean (64) would drop to nothing', () => {
+  it('the point of it: blocks whose box alpha (191) falls just under the 200 reference keep their share at level 1, where the plain chain would drop them all', () => {
     const w = 8, h = 8;
     const l0 = new Uint8Array(w * h * 4);
-    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) l0[(y * w + x) * 4 + 3] = x % 2 === 0 && y % 2 === 0 ? 255 : 0; // one opaque texel in each 2x2 block: box alpha 64
+    // one 2x2 block in four has three opaque texels and one clear: level 0 keeps 3/16 of its texels, the block's box alpha is round(765/4) = 191 < 200
+    for (let by = 0; by < 4; by++) for (let bx = 0; bx < 4; bx++) if ((bx + by * 4) % 4 === 0) for (let k = 0; k < 3; k++) l0[((by * 2 + (k >> 1)) * w + bx * 2 + (k & 1)) * 4 + 3] = 255;
     const box = buildMipChain(l0, w, h);
+    const target = alphaCoverage(l0, w * h, 200);
+    expect(target).toBeCloseTo(3 / 16, 9);
     expect(alphaCoverage(box[1], 16, 200)).toBe(0); // the plain chain: the foliage thins to nothing
     const cov = coverageChain(box, w, h, 200);
-    expect(alphaCoverage(cov[1], 16, 200)).toBeCloseTo(alphaCoverage(l0, w * h, 200), 6); // 0.25, level 0's share
+    const got = alphaCoverage(cov[1], 16, 200);
+    expect(got).toBeGreaterThan(0); // the level keeps the blocks (4 of 16 = 0.25: the closest the 16 texels of the level can get to 0.1875)
+    expect(Math.abs(got - target)).toBeLessThanOrEqual(1 / 16 + 1e-9);
   });
 
   it('coverageScale: 1 when the level already matches, 1 when nothing is to be kept, and the scale brings the share to the target', () => {
     const lv = new Uint8Array([0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255]); // 4 texels, all alpha 255
     expect(coverageScale(lv, 4, 200, 1)).toBe(1);
     expect(coverageScale(lv, 4, 200, 0)).toBe(1);
-    const dim = new Uint8Array([0, 0, 0, 100, 0, 0, 0, 100, 0, 0, 0, 0, 0, 0, 0, 0]); // half the texels at 100, target 0.5 at ref 200: scale >= 2
+    const dim = new Uint8Array([0, 0, 0, 100, 0, 0, 0, 100, 0, 0, 0, 0, 0, 0, 0, 0]); // half the texels at 100, target 0.5 at ref 200: the scale must lift 100 to 200 (round(100 * s) >= 200, s >= 1.995)
     const s = coverageScale(dim, 4, 200, 0.5);
-    expect(s).toBeGreaterThanOrEqual(2);
+    expect(s).toBeGreaterThanOrEqual(1.995);
     expect(Math.min(255, Math.round(100 * s))).toBeGreaterThanOrEqual(200);
   });
 
