@@ -460,7 +460,7 @@ describe('the tint composition, EVALUATED from the shipped text (not pinned as t
     near(run(1), want(1));
     near(run(0.5), want(0.5)); // the water share reaches the tint
     near(run(0), lit); // a fragment with no water share is untinted
-    expect((run(1) as number[])[0]).not.toBeCloseTo(lit[0], 3); // and the tint is real: the plain colour is different
+    expect((run(1) as number[])[2]).not.toBeCloseTo(lit[2], 3); // and the tint is real: the plain colour is different
   });
 });
 
