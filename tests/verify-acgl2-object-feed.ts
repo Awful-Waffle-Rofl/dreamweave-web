@@ -44,6 +44,8 @@ import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScr
 import { AnimationHookType } from '@ac/dat-parser';
 import { lightTintSource, wireSpellLightTint } from '../packages/renderer/src/dreamweave/gfx/lights/spellLightTint.js';
 import { elementLightColor, UI_EFFECTS_FIRE } from '../packages/renderer/src/dreamweave/gfx/lights/elementLight.js';
+import { WeaponGlowAdopter, type WeaponGlowMissile, type WeaponGlowTarget } from '../packages/renderer/src/dreamweave/acgl2/weaponGlow.ts';
+import { createGlowRecord } from '@ac/world-geom/records/glow.js';
 import { refreshRecord, setPartTranslucency } from './_harness/nodePartWriters.ts';
 import { setPartMaterialValue } from './_harness/nodePartWriters.ts';
 import { Acgl2CellFeedHub, type CellFrameSources } from '../packages/renderer/src/dreamweave/acgl2/cellFeed.ts';
@@ -688,6 +690,79 @@ describe('held copies', () => {
       // nothing hides the holder's part for three any more, so no part is marked NO_DRAW for the light's carrier (the mark died with the main-pass hide)
       expect(holder.mesh.getObjectByName('part_1')!.userData['acNoDraw'], how).toBeUndefined();
     }
+  });
+});
+
+/** E7: the weapon-glow adopter against the REAL feed: which handle a held copy and a missile have is the feed's, so this is the chain the game runs (feed -> adopter -> acgl2's setGlow). */
+describe('E7: the weapon glow reads the real feed (forEachHeldCopy, handleOf)', () => {
+  const FIRE_DEF = [0, 0.6, 0, 1.0, 0.55, 0.22, 1.8, 8];
+  function glow(r: Rig, over: { missiles?: WeaponGlowMissile[]; effects?: Map<number, number> } = {}) {
+    const calls: Array<[number, number[] | null]> = [];
+    const target: WeaponGlowTarget = { setGlow: (h, def) => { calls.push([h, def ? Array.from(def) : null]); return true; } };
+    const record = createGlowRecord();
+    record.weaponGain = 0.8;
+    const missiles = over.missiles ?? [];
+    const adopter = new WeaponGlowAdopter({ ownItemUiEffects: () => undefined, objectOf: (g) => (over.effects?.has(g) ? { uiEffects: over.effects.get(g) } : undefined), liveProjectiles: () => missiles }, record);
+    return { calls, target, adopter, record, missiles };
+  }
+  function holderWithSword() {
+    const holder = plain(0x80000010, 0x02000010, ItemType.Creature, 50);
+    const item = plain(0x80000011, 0x02000011, ItemType.MeleeWeapon, 0); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
+    (item as { physics: unknown }).physics = { scale: 1 };
+    const copy = new TestNode(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+    hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
+    return { holder, item };
+  }
+
+  it('forEachHeldCopy visits exactly the layer handle and the item guid of each attached copy, and a copy acgl2 refused (handle -1) is not visited', () => {
+    const { holder, item } = holderWithSword();
+    const r = rig([holder, item]);
+    r.run(3);
+    const itemH = [...r.layer.attached.keys()][0]!;
+    const seen: Array<[number, number]> = [];
+    r.feed.forEachHeldCopy((h, g) => { seen.push([h, g]); });
+    expect(seen).toEqual([[itemH, item.guid]]);
+    // refused: the layer takes the copy back out, the holder record keeps the entry with no handle
+    const { holder: h2, item: i2 } = holderWithSword();
+    const q = rig([h2, i2]);
+    q.layer.refuseAttachSetups.add(i2.setupId);
+    q.run(3);
+    const none: Array<[number, number]> = [];
+    q.feed.forEachHeldCopy((h, g) => { none.push([h, g]); });
+    expect(q.layer.attached.size).toBe(0);
+    expect(none).toEqual([]);
+  });
+
+  it('a fire sword in a creature\'s hand reaches setGlow on the copy\'s own handle with the Fire definition; the held copy of a plain sword does not; the next scan after the copy is taken off clears it', () => {
+    const { holder, item } = holderWithSword();
+    const r = rig([holder, item]);
+    r.run(3);
+    const itemH = [...r.layer.attached.keys()][0]!;
+    const g = glow(r, { effects: new Map([[item.guid, UI_EFFECTS_FIRE]]) });
+    g.adopter.frame(g.target, r.feed, 100);
+    expect(g.calls).toEqual([[itemH, FIRE_DEF]]);
+    const plainOne = glow(r);
+    plainOne.adopter.frame(plainOne.target, r.feed, 100);
+    expect(plainOne.calls).toEqual([]);
+    // the holder is removed from the world: the copy goes with it, the next scan takes the light back
+    r.world.delete(holder.guid); r.world.delete(item.guid);
+    r.run(2);
+    g.adopter.frame(g.target, r.feed, 100 + 15);
+    expect(g.calls[g.calls.length - 1]).toEqual([itemH, null]);
+  });
+
+  it('a missile in flight: the host lists it, the feed knows its handle, the glow lands on that handle at the missile\'s own origin (offset 0), and goes when the list drops it', () => {
+    const arrow = plain(0x80000040, 0x02000040, ItemType.MissileWeapon, 60);
+    const r = rig([arrow]);
+    r.run(2);
+    const ah = r.feed.handleOf(arrow.guid);
+    expect(ah).toBeGreaterThan(-1);
+    const g = glow(r, { missiles: [{ guid: arrow.guid, uiEffects: UI_EFFECTS_FIRE }] });
+    g.adopter.frame(g.target, r.feed, 1);
+    expect(g.calls).toEqual([[ah, [0, 0, 0, 1.0, 0.55, 0.22, 1.8, 8]]]);
+    g.missiles.length = 0;
+    g.adopter.frame(g.target, r.feed, 2);
+    expect(g.calls[g.calls.length - 1]).toEqual([ah, null]);
   });
 });
 
@@ -1826,6 +1901,24 @@ describe('the local player (A4.7b)', () => {
     return copy;
   }
   const tWrites = (r: Rig, h: number): number[] => r.layer.matCalls.filter((c) => c[0] === 't' && c[1] === h).map((c) => c[3]);
+
+  it('E7: the local player\'s own held fire sword is visited by forEachHeldCopy (the selfRec walk) and reaches setGlow on the copy\'s handle', () => {
+    const item = plain(0x80000011, 0x02000011, ItemType.MeleeWeapon, 0) as Fed;
+    (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = GUID;
+    const { r, w } = selfRig({ objs: [item] });
+    addCopy(w, item.guid);
+    r.run(3);
+    const itemH = [...r.layer.attached.keys()][0]!;
+    expect(r.layer.attached.size).toBe(1);
+    const seen: Array<[number, number]> = [];
+    r.feed.forEachHeldCopy((h, g) => { seen.push([h, g]); });
+    expect(seen).toEqual([[itemH, item.guid]]);
+    const calls: Array<[number, number[] | null]> = [];
+    const record = createGlowRecord(); record.weaponGain = 0.8;
+    const ad = new WeaponGlowAdopter({ ownItemUiEffects: (g) => (g === item.guid ? UI_EFFECTS_FIRE : undefined), objectOf: () => undefined, liveProjectiles: () => [] }, record);
+    ad.frame({ setGlow: (h, def) => { calls.push([h, def ? Array.from(def) : null]); return true; } }, r.feed, 100);
+    expect(calls).toEqual([[itemH, [0, 0.6, 0, 1.0, 0.55, 0.22, 1.8, 8]]]);
+  });
 
   it('C1b-3e-3 / #680: the session-end teardown (OwnObject.end, the code main.ts runs) takes the own player out of acgl2 with its torch: the feed unfiles it with leaveWorld, so its lights leave the pool', () => {
     const LIT = PhysicsState.LightingOn;
