@@ -291,6 +291,9 @@ export class GlStateCache {
     }
   }
 
+  /** The draw framebuffer the shadow believes is bound; undefined = unknown (after `invalidate`). */
+  get drawFramebuffer(): WebGLFramebuffer | null | undefined { return this.drawFb; }
+
   setScissorTest(on: boolean): void {
     if (this.scissor === on) return;
     this.cap(this.gl.SCISSOR_TEST, on);

@@ -21,9 +21,9 @@ Deleted in C7 (with the three shadow pass): the foliage alpha-to-coverage files 
 | Foliage alpha-to-coverage | `foliage` | yes | yes | yes | 9 |
 | Far shading | `farShading` | yes | yes | yes | 10 |
 | Water: flow and sky tint | `water` | yes | yes | yes | 11 |
-| Water: sky reflection, ripples, glints, foam | `waterdetail` | no | yes | yes | 12 |
+| Water: sky reflection, ripples, glints, foam (sky cube REINSTATED as a probe only, see section 12) | `waterdetail` | no | yes | yes | 12 |
 | Water: planar mirror (High) | `watermirror` | no | no | yes | 13 |
-| Haze colour tint and sky probe | `haze` (colour half) | yes | yes | yes | 14 |
+| Haze colour tint and sky probe (sky probe REINSTATED, no consumer, see section 14) | `haze` (colour half) | yes | yes | yes | 14 |
 
 Cost: no per-effect GPU or CPU number is recorded in this repo. `docs/performance-budgets.md:686-720` documents the tool that would measure them (`tools/gfx-ab.ts`, per-preset GPU and CPU ms) but holds no results for these effects. Every section below therefore says "not measured" unless a design budget exists, and a design budget is a cap the plan set, not a measurement.
 
@@ -54,6 +54,8 @@ Reinstating, in general: **the post chain infrastructure is REINSTATED (F1).** a
 - **To reinstate:** a post pass (fullscreen) on the host target, last in the chain. The host's composite already does the light-source restore after the stages, so the grade has to sit before that step.
 
 ## 4. Hemisphere ambient tint
+
+**REINSTATED under acgl2** (branch `acgl2-enh-e4`): `hemiTint` in `packages/acgl2/src/shaders/common.ts` multiplies the render ambient by a colour picked by the world-up component of the normal (ground 0.80 / 0.68 / 0.55 at `n.y = -1`, sky 1.02 / 1.08 / 1.28 at `n.y = +1`, the same constants and the same `n.y * 0.5 + 0.5` blend as the old step, no gamma re-tune), per vertex, in `vertexLight` (land and mesh; the horizon ring, which the old step never tinted, does not take it) and in the cell program's light sum and delayed object light. The switch is Frame block `look.x` (a new vec4, 160 B to 176 B; `FrameInput.hemi`), written by the host gate `dreamweave/acgl2/hemiHost.ts` (the `hemi` effect, no sealed interior) through the three-free record `packages/world-geom/src/records/hemi.ts`; acgl2 also forces it off when a frame is in cell frame mode 2 (sealed interior). Off, `hemiTint` returns exactly 1 and every program computes what it did before. Not reinstated: the horizon ring and particles (a billboard's normal faces the camera, so a tint by it would swing with the view pitch). The text below is the original deleted feature.
 
 - **Looks like:** surfaces facing up pick up a cool blue-ish ambient and surfaces facing down a warm brown one, instead of retail's single flat ambient colour. Off underground.
 - **Presets:** Low, Medium, High (`GfxSettings.ts:21`, effect `hemi`).
@@ -115,6 +117,8 @@ The original text of the deleted feature:
 
 ## 10. Far shading
 
+**REINSTATED under acgl2** (branch `acgl2-enh-e10`): `buildTerrainGeometry` (`packages/acgl2/src/world/Terrain.ts`) takes a `fullResNormals` option and passes it to world-geom's `buildLandblockLod`, so a reduced block (side 4 / 2 / 1) takes the normals of the full-resolution grid at its vertices (only the normals move; positions, UVs, indices and layer words are unchanged, and a side-8 block is the same either way). The host sets it from the `farShading` effect: `dreamweave/acgl2/farShadingHost.ts` writes the three-free record `packages/world-geom/src/records/farShading.ts`, the frame input carries it as `FrameInput.farShading`, and `World.cull` reads it before it builds any block. The mode is part of the mesh-cache key (`World.lodKey`, bit 30 on a reduced block), so a change re-plans every loaded reduced block through the existing LOD plan (`lodDirty`), builds the other variant under the LOD build budget and switches a component at once (no holes); this is the old build's "rebuild the loaded reduced blocks", and it makes Classic retail-exact at once. The old variant stays cached until the block unloads, so a reduced block can hold both meshes (a few KB each). Cost: `tools/bench-terrain-far-normals.ts`. The text below is the original deleted feature.
+
 - **Looks like:** distant hills keep their slopes and shading instead of flattening, because far (reduced detail) terrain blocks are lit from the full-resolution normals.
 - **Presets:** Low, Medium, High (`GfxSettings.ts:21`, effect `farShading`).
 - **Code:** [`farshading/index.ts:17`](https://github.com/Awful-Waffle-Rofl/dreamweave-web/blob/95ea11c5aaa5347dfd92591319c4242ea5742896/packages/renderer/src/dreamweave/gfx/farshading/index.ts#L17) (installer; it only tells the terrain host to build the reduced blocks with full-resolution normals).
@@ -131,6 +135,8 @@ The original text of the deleted feature:
 
 ## 12. Water: sky reflection, ripples, sun and moon glint, shore foam (level 2)
 
+**The sky cube is reinstated under acgl2 as a probe, with no consumer** (F2, branch `acgl2-enh-f2`): `packages/acgl2/src/sky/SkyProbe.ts`, made with `Acgl2.createSkyProbe(SKY_PROBE_WATER)` (128 px, one refresh cycle every 0.5 s, mip levels generated after the last face, stars scaled to the face, weather objects left out, as the old capture). It renders the core's own sky (gradient, then the pass-0 sky objects and the Veil, as `drawSky` draws them) into a cube from the camera position with a per-face view and projection, ONE FACE PER FRAME (a cycle is six frames, never a six-face frame; a trigger restarts the cycle at face 0, the old six-face "full" refresh is not carried). `probe.texture` is the sampler handle and `probe.state` the refresh state. Not reinstated: the water shader that samples it (the Fresnel reflection), the moon glint, the ripples, foam and depth tint, and any host wiring. The text below is the original deleted feature.
+
 - **Looks like:** water reflects the real sky (clouds, sun, moon, stars) with a Fresnel falloff, shows ripples, sun and moon sparkle, white foam along the bank, and a depth tint that darkens away from the shore.
 - **Presets:** Medium, High (`GfxSettings.ts:22`, effect `waterdetail`).
 - **Code:** sky capture [`water/skyCapture.ts:194`](https://github.com/Awful-Waffle-Rofl/dreamweave-web/blob/95ea11c5aaa5347dfd92591319c4242ea5742896/packages/renderer/src/dreamweave/gfx/water/skyCapture.ts#L194) (`WaterSkyCapture`, a 128 px cube refreshed about every 0.5 s, [`:54-56`](https://github.com/Awful-Waffle-Rofl/dreamweave-web/blob/95ea11c5aaa5347dfd92591319c4242ea5742896/packages/renderer/src/dreamweave/gfx/water/skyCapture.ts#L54-L56)), created at [`water/index.ts:126`](https://github.com/Awful-Waffle-Rofl/dreamweave-web/blob/95ea11c5aaa5347dfd92591319c4242ea5742896/packages/renderer/src/dreamweave/gfx/water/index.ts#L126); moon glint [`water/moonGlint.ts:52`](https://github.com/Awful-Waffle-Rofl/dreamweave-web/blob/95ea11c5aaa5347dfd92591319c4242ea5742896/packages/renderer/src/dreamweave/gfx/water/moonGlint.ts#L52); foam, ripples and depth tint in [`water/patch.ts`](https://github.com/Awful-Waffle-Rofl/dreamweave-web/blob/95ea11c5aaa5347dfd92591319c4242ea5742896/packages/renderer/src/dreamweave/gfx/water/patch.ts).
@@ -146,6 +152,8 @@ The original text of the deleted feature:
 - **To reinstate:** a separate render. It draws terrain and building pools from a reflected camera into its own target, then the water shader samples it. In acgl2 this would be a second `drawOpaque`-style pass with a mirrored view (acgl2 already supports a second viewport, `packages/acgl2/README.md` "Second viewport and the portal tunnel (A4.8)"), plus the shader step from section 12. It is the most expensive item to bring back.
 
 ## 14. Haze colour tint and its sky probe
+
+**The sky probe is reinstated under acgl2, with no consumer** (F2, branch `acgl2-enh-f2`): `packages/acgl2/src/sky/SkyProbe.ts`, made with `Acgl2.createSkyProbe(SKY_PROBE_HAZE)` (16 px, one refresh cycle every 1 s, stars hidden as the old probe, no mip levels). One face per frame (a cycle is six frames, never a six-face frame), driven by `drawSky(t, 0)`; `probe.texture` can be handed to `HorizonRing.setHaze` (which already samples a haze cube by direction). Not reinstated: the haze colour step in the fog mix (`HAZE_K`, the luminance cap) and the host wiring that would feed the probe to it. The text below is the original deleted feature.
 
 - **Looks like:** distant terrain fades toward the colour of the sky just above the horizon (warm at dusk, blue by day) instead of a flat grey fog colour. The tint is capped so it never brightens the fog colour by more than 15 percent. Haze reach (how far out the fog ends) is NOT dropped; only this colour half is.
 - **Presets:** Low, Medium, High (`GfxSettings.ts:21`, effect `haze`).
