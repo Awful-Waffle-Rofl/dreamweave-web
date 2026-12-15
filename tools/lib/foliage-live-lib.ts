@@ -47,3 +47,30 @@ export function noiseMask(a: PNG, a2: PNG, tol = 8, grow = 2): Uint8Array {
   }
   return out;
 }
+
+/** The script player's books: active emitters, active scripts, detached anchors. The login (and teleport) swirl is a PhysicsScript on the player: while it plays these move, and they settle when it ends. */
+export const FX_JS = `(() => { const d = window.acDebug; return d && typeof d.fxState === 'function' ? d.fxState() : null; })()`;
+
+export interface FxState { emitters: number; scripts: number; detached: number }
+export const sameFx = (a: FxState | null, b: FxState | null): boolean => a !== null && b !== null && a.emitters === b.emitters && a.scripts === b.scripts && a.detached === b.detached;
+
+/**
+ * Wait until the login / arrival effect has finished, decided by a measurement: the script player's books (`acDebug.fxState()`: emitters, scripts, detached anchors) sampled once a second
+ * must be IDENTICAL for `stableFor` consecutive samples, after at least `minMs`. (The swirl is a PhysicsScript with emitters on the player: while it plays the counts move, when it ends they
+ * settle. World torches and portals keep a constant count, so a plateau of constant books means no effect is starting or ending.) Gives up at `maxMs` and says so: the run is then untrusted.
+ */
+export async function waitForQuietFx(page: { evaluate: (js: string) => Promise<unknown>; waitForTimeout: (ms: number) => Promise<void> }, opts: { minMs?: number; stableFor?: number; maxMs?: number } = {}): Promise<{ quiet: boolean; waitedMs: number; samples: number; first: FxState | null; last: FxState | null; changes: number }> {
+  const minMs = opts.minMs ?? 10000, stableFor = opts.stableFor ?? 8, maxMs = opts.maxMs ?? 90000;
+  let waited = 0, run = 0, prev: FxState | null = null, first: FxState | null = null, changes = 0, samples = 0;
+  while (waited < maxMs) {
+    const cur = await page.evaluate(FX_JS) as FxState | null;
+    samples++;
+    if (first === null) first = cur;
+    if (sameFx(cur, prev)) run++; else { run = 0; if (prev !== null) changes++; }
+    prev = cur;
+    if (cur !== null && waited >= minMs && run >= stableFor) return { quiet: true, waitedMs: waited, samples, first, last: cur, changes };
+    await page.waitForTimeout(1000); waited += 1000;
+  }
+  return { quiet: false, waitedMs: waited, samples, first, last: prev, changes };
+}
+

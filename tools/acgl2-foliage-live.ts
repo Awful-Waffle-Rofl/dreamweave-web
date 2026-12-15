@@ -19,7 +19,7 @@ import { LIVE_VIEWPORT, ablateGameUrl, defaultDeps } from './perf-ablate.ts';
 import type { PerfScenario } from './lib/perf-scenario.ts';
 import { redactAll } from './lib/acgl2-verify-redact.ts';
 import { pinWorldLook } from './lib/acgl2-verify-run.ts';
-import { crop2x, densestWindow, differingShare, median, noiseMask, p95, r2 } from './lib/foliage-live-lib.ts';
+import { FX_JS, crop2x, densestWindow, differingShare, median, noiseMask, p95, r2, sameFx, waitForQuietFx, type FxState } from './lib/foliage-live-lib.ts';
 import { acHeadingToYaw } from '../packages/renderer/src/scene/AcHeading.ts';
 
 interface FoliageBooks { a2cLists: number; noSamples: number; probes: number; lastSamples: number; coverageMips: boolean; cutoutLayers: number; coverageQueued: number; coverageBuilt: number; coverageFlipped: number; coverageTooBig: number }
@@ -60,11 +60,15 @@ async function main(argv: string[]): Promise<number> {
     if (!went.arrived) throw new Error('the teleport did not arrive');
     await pinWorldLook({ ...pp, front: async () => undefined, close: async () => undefined }, 2500, { timeOfDay: b.pins.timeOfDay, dayGroup: b.pins.dayGroup });
     if (!(await page.evaluate(`!!(window.acDebug && window.acDebug.acgl2Info && window.__ac && window.__ac.gfx && window.__ac.acgl2)`))) throw new Error('no acgl2 contract on the page');
-    await page.waitForTimeout(4000);
+    const quiet = await waitForQuietFx(page);
+    report.loginFxWait = { ...quiet, how: 'fxState() books (emitters, scripts, detached) identical for 8 consecutive 1 s samples after at least 10 s from the arrival; no masking of the swirl' };
+    log(`[foliage] login-effect wait: ${JSON.stringify(report.loginFxWait)}`);
+    if (!quiet.quiet) { exit = 3; throw new Error('the login effect never went quiet (fxState kept moving): the shots would be particle noise'); }
     const shots = report.shots as Array<Record<string, unknown>>;
     for (const h of headings) {
       await page.evaluate(`window.acDebug.setPlayerYaw(${acHeadingToYaw((-h * Math.PI) / 180)})`);
       await page.waitForTimeout(3000);
+      const fxBefore = await page.evaluate(FX_JS) as FxState | null;
       const png: Record<string, PNG> = {};
       const books: Record<string, { before: FoliageBooks | null; after: FoliageBooks | null; effect: boolean }> = {};
       for (const side of ['off', 'on', 'off2'] as const) {
@@ -81,14 +85,17 @@ async function main(argv: string[]): Promise<number> {
       // The control: pixels that moved between the two OFF shots (the idle player, water, wind) are not the effect; read the difference only where the control is still.
       const still = noiseMask(png.off!, png.off2!);
       const stillShare = still.reduce((n, v) => n + (v === 0 ? 1 : 0), 0) / still.length;
+      const fxAfter = await page.evaluate(FX_JS) as FxState | null;
+      const fxStill = sameFx(fxBefore, fxAfter);
+      if (!fxStill) { exit = exit || 3; log(`[foliage] h${h}: the script player's books moved during the shots (${JSON.stringify(fxBefore)} -> ${JSON.stringify(fxAfter)}): untrusted`); }
       const win = densestWindow(png.off!, png.on!, 160, 120, 8, still);
       writeFileSync(join(out, `h${h}-crop-off.png`), PNG.sync.write(crop2x(png.off!, win.x, win.y, 160, 120)));
       writeFileSync(join(out, `h${h}-crop-on.png`), PNG.sync.write(crop2x(png.on!, win.x, win.y, 160, 120)));
-      const share = differingShare(png.off!, png.on!, 8, still), controlShare = differingShare(png.off!, png.off2!);
+      const share = differingShare(png.off!, png.on!, 8), controlShare = differingShare(png.off!, png.off2!);
       const onRan = books.on!.after !== null && books.off!.after !== null && books.on!.after.a2cLists > books.on!.before!.a2cLists && books.on!.after.lastSamples >= 2;
       const offFrozen = books.off!.after !== null && books.off!.after.a2cLists === books.off!.before!.a2cLists;
-      shots.push({ heading: h, crop: win, differingSharePct: r2(share * 100), controlOffVsOff2Pct: r2(controlShare * 100), stillSharePct: r2(stillShare * 100), onRan, offFrozen, books });
-      log(`[foliage] h${h}: crop window ${JSON.stringify(win)}, ${(share * 100).toFixed(3)}% of the still pixels differ on vs off (off vs off2 control: ${(controlShare * 100).toFixed(3)}% of all pixels, ${(stillShare * 100).toFixed(1)}% still), onRan=${String(onRan)} offFrozen=${String(offFrozen)}`);
+      shots.push({ heading: h, fxStill, fxBefore, fxAfter, crop: win, differingSharePct: r2(share * 100), controlOffVsOff2Pct: r2(controlShare * 100), stillSharePct: r2(stillShare * 100), onRan, offFrozen, books });
+      log(`[foliage] h${h}: crop window ${JSON.stringify(win)}, ${(share * 100).toFixed(3)}% of ALL pixels differ on vs off (the crop is the window where the off-vs-off control is still; off vs off2 control: ${(controlShare * 100).toFixed(3)}% of all pixels, ${(stillShare * 100).toFixed(1)}% still), onRan=${String(onRan)} offFrozen=${String(offFrozen)}`);
       if (!onRan || !offFrozen) exit = 4;
     }
     // the cost: interleaved off/on rounds

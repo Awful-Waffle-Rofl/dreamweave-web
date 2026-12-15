@@ -27,7 +27,7 @@ import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/fra
 import { FoliageHost, installFoliage } from '../packages/renderer/src/dreamweave/acgl2/foliageHost.ts';
 import { GFX_FEATURES } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { PNG } from 'pngjs';
-import { crop2x, densestWindow, differingShare, median, noiseMask, p95 } from '../tools/lib/foliage-live-lib.ts';
+import { crop2x, densestWindow, differingShare, median, noiseMask, p95, sameFx, waitForQuietFx } from '../tools/lib/foliage-live-lib.ts';
 import { cameraRecordOf } from './_harness/cameraRecordOf.ts';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 import { glslFunction } from './_harness/glslEval.ts';
@@ -602,5 +602,41 @@ describe('the live check helpers', () => {
     expect(median([5, 1, 3])).toBe(3);
     expect(p95(Array.from({ length: 100 }, (_, i) => i + 1))).toBe(96);
     expect(Number.isNaN(median([]))).toBe(true);
+  });
+});
+
+describe('waitForQuietFx: the login-effect wait is decided by the script player books, not by a fixed sleep', () => {
+  const fake = (seq: Array<{ emitters: number; scripts: number; detached: number } | null>) => {
+    let i = 0, clock = 0;
+    return { clock: () => clock, page: { evaluate: async () => seq[Math.min(i++, seq.length - 1)] ?? null, waitForTimeout: async (ms: number) => { clock += ms; } } };
+  };
+  const S = (e: number, s: number, d = 0) => ({ emitters: e, scripts: s, detached: d });
+  it('sameFx compares all three counts and never matches a missing reading', () => {
+    expect(sameFx(S(1, 2), S(1, 2))).toBe(true);
+    expect(sameFx(S(1, 2), S(1, 3))).toBe(false);
+    expect(sameFx(S(1, 2, 0), S(1, 2, 1))).toBe(false);
+    expect(sameFx(null, null)).toBe(false);
+  });
+  it('waits through a swirl that changes the books, and returns once they have been identical for stableFor samples after minMs', async () => {
+    const swirl = [S(4, 9), S(6, 11), S(6, 11), S(5, 10), S(3, 8), S(3, 8), S(3, 8), S(3, 8), S(3, 8), S(3, 8), S(3, 8), S(3, 8)];
+    const f = fake(swirl);
+    const r = await waitForQuietFx(f.page, { minMs: 0, stableFor: 5, maxMs: 60000 });
+    expect(r.quiet).toBe(true);
+    expect(r.last).toEqual(S(3, 8));
+    expect(r.changes).toBeGreaterThanOrEqual(3); // it saw the books move, so it did not return on the first still samples
+    expect(r.waitedMs).toBeGreaterThanOrEqual(8000);
+  });
+  it('honours the minimum wait even when the books never move', async () => {
+    const r = await waitForQuietFx(fake([S(2, 2)]).page, { minMs: 10000, stableFor: 3, maxMs: 60000 });
+    expect(r.quiet).toBe(true);
+    expect(r.waitedMs).toBeGreaterThanOrEqual(10000);
+  });
+  it('gives up at maxMs and says it was never quiet (the run is then untrusted), and a page with no fxState is never quiet', async () => {
+    let n = 0;
+    const moving = { evaluate: async () => S(n++, 0), waitForTimeout: async () => undefined };
+    const r = await waitForQuietFx(moving, { minMs: 0, stableFor: 3, maxMs: 5000 });
+    expect(r.quiet).toBe(false);
+    const none = await waitForQuietFx(fake([null]).page, { minMs: 0, stableFor: 2, maxMs: 4000 });
+    expect(none.quiet).toBe(false);
   });
 });
