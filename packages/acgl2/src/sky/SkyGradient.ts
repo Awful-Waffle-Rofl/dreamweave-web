@@ -54,6 +54,8 @@ export class SkyGradient {
   private uTop: WebGLUniformLocation | null = null;
   private uBottom: WebGLUniformLocation | null = null;
   private pipeline: ExecPipeline | null = null;
+  /** `pipeline` with CW as the front face, for a sky probe's cube face (the cube convention reverses the winding, `sky/SkyProbe.ts`). */
+  private pipelineCw: ExecPipeline | null = null;
   private drawnTris = 0;
 
   constructor(private readonly d: SkyGradientDeps) {}
@@ -118,6 +120,20 @@ export class SkyGradient {
       return 0;
     }
     this.idle = 0;
+    this.drawnTris = this.emit(cam, false, this.d.bindFrame);
+    return this.drawnTris;
+  }
+
+  /**
+   * The sphere into a sky probe's cube face (`SkyProbe.ts`): the same draw with CW as the front face and the probe's own Frame block bound by `bindFrame`. Draws nothing while inactive (it
+   * does no idle bookkeeping and leaves `drawnTriangles` alone: both belong to the frame's own `draw`). Returns the triangles drawn.
+   */
+  drawProbe(cam: Float64Array, bindFrame: () => void): number {
+    if (!this.active || !this.idx) return 0;
+    return this.emit(cam, true, bindFrame);
+  }
+
+  private emit(cam: Float64Array, cw: boolean, bindFrame: () => void): number {
     const prog = this.d.program();
     if (!prog) return 0;
     const gl = this.d.gl, cache = this.d.cache;
@@ -129,26 +145,26 @@ export class SkyGradient {
       this.uBottom = gl.getUniformLocation(prog.handle, 'u_gradBottom');
       // The sky never reads or writes depth (three's material writes none and nothing is in the depth buffer yet), culls the faces three left out, and blends nothing.
       this.pipeline = { program: prog, blend: null, depthTest: false, depthWrite: false, depthFunc: gl.ALWAYS, cullBack: true, colorWrite: true, pass: 0 };
+      this.pipelineCw = { ...this.pipeline, frontCw: true };
     }
     if (this.dirty || !this.vao) this.upload();
-    this.d.executor.applyPipeline(this.pipeline!);
-    this.d.bindFrame();
+    this.d.executor.applyPipeline(cw ? this.pipelineCw! : this.pipeline!);
+    bindFrame();
     this.rel[0] = this.cx - cam[0]; this.rel[1] = this.cy - cam[1]; this.rel[2] = this.cz - cam[2]; // f64 difference, rounded once
     cache.uniform3fv(this.uRel, this.rel);
     cache.uniform3fv(this.uCentre, this.centre);
     cache.uniform4fv(this.uTop, this.top);
     cache.uniform4fv(this.uBottom, this.bottom);
     cache.bindVertexArray(this.vao);
-    cache.drawElements(gl.TRIANGLES, this.idx.length, gl.UNSIGNED_INT, 0);
-    this.drawnTris = this.idx.length / 3;
-    return this.drawnTris;
+    cache.drawElements(gl.TRIANGLES, this.idx!.length, gl.UNSIGNED_INT, 0);
+    return this.idx!.length / 3;
   }
 
   /** The context was lost and restored: every GPU object is gone; the CPU copy re-uploads on the next `draw`. */
   contextLost(): void {
     this.vao = this.vbo = this.ibo = null;
     this.dirty = this.idx !== null;
-    this.locProgram = null; this.pipeline = null;
+    this.locProgram = null; this.pipeline = null; this.pipelineCw = null;
   }
 
   dispose(): void {

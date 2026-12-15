@@ -35,6 +35,7 @@ import { HorizonRing } from './world/HorizonRing.js';
 import { MarkerPass } from './world/Markers.js';
 import { SkyPass, type SkyFrameInput } from './sky/SkyPass.js';
 import { SkyGradient } from './sky/SkyGradient.js';
+import { SkyProbe, type SkyProbeOptions } from './sky/SkyProbe.js';
 import { CellLib } from './world/CellLib.js';
 import { CellLoader, type CellLoaderStats, type CellStabs } from './world/CellLoader.js';
 import { CellBakeCache, StaticLightPool, SEALED_CELL_AMBIENT, MAX_STATIC_LIGHTS, type CellBakeResult } from './world/CellBake.js';
@@ -88,6 +89,10 @@ export * from './particles/Particles.js';
 export { SkyPass, type SkyFrameInput, type SkyStats } from './sky/SkyPass.js';
 export { SkyGradient, GRADIENT_IDLE_FREE_FRAMES } from './sky/SkyGradient.js';
 export { SkyVeil } from './sky/SkyVeil.js';
+export {
+  SkyProbe, SkyProbeSchedule, SKY_PROBE_HAZE, SKY_PROBE_WATER, SKY_PROBE_TOD_JUMP, SKY_PROBE_MOVE_M, SKY_PROBE_NEAR, SKY_PROBE_FAR, SKY_PROBE_FACE_FORWARD, SKY_PROBE_FACE_UP, skyProbeFaceView, skyProbeProjection,
+  type SkyProbeOptions, type SkyProbeState, type SkyProbeStars,
+} from './sky/SkyProbe.js';
 export { SkyCloudDetail } from './sky/SkyCloudDetail.js';
 export * from './world/Markers.js';
 export { HorizonRing, IDLE_FREE_FRAMES, RING_POLY_OFFSET_FACTOR, RING_POLY_OFFSET_UNITS, type HorizonRingStats } from './world/HorizonRing.js';
@@ -1125,6 +1130,8 @@ export class Acgl2 {
   private skyAfterOn = false;
   private submitMs = 0;
   private lastFrame: FrameInput | null = null;
+  /** The sky probes `createSkyProbe` made, stepped by `drawSky(t, 0)` (empty = nothing runs). */
+  private readonly skyProbes: SkyProbe[] = [];
 
   /** The anisotropy last asked for, so a terrain array made by a later `attachDats` starts at it. */
   private wantAniso = 1;
@@ -1357,7 +1364,32 @@ export class Acgl2 {
     // Pass 1 only while GameSky::Draw @ 00506ff0 draws it (the player outside AND weather enabled), pass 0 with a sky state; the emitters keep running either way.
     const layer = (pass === 0 ? this.skyBeforeOn : this.skyAfterOn) ? this.skyParticles?.[pass] : undefined;
     if (layer) { this.bindTarget(t); drawn += layer.draw(0) + layer.draw(1); }
+    if (pass === 0 && this.skyProbes.length > 0) this.stepSkyProbes(t);
     return drawn;
+  }
+
+  /**
+   * A sky probe (F2, `sky/SkyProbe.ts`): acgl2's own sky rendered into a small cube texture from the camera, one face per frame, on a cadence (`SKY_PROBE_HAZE`, `SKY_PROBE_WATER`). `drawSky(t, 0)` steps it
+   * after its own draws. The caller reads `probe.texture` / `probe.ready` / `probe.state` and `dispose()`s it. Null while the GL core is unhealthy.
+   */
+  createSkyProbe(opts: SkyProbeOptions): SkyProbe | null {
+    if (!this.healthState.ok) return null;
+    const p = new SkyProbe(this, opts);
+    this.skyProbes.push(p);
+    return p;
+  }
+
+  /** Step every sky probe (pass 0 of `drawSky`, after its own draws): one face each at most, then the host's target and the world's Frame block are bound again. */
+  private stepSkyProbes(t: DrawTarget): void {
+    const f = this.lastFrame, w = this.world, ps = this.skyProbes;
+    if (!f || !w) return;
+    let drew = false;
+    for (let i = ps.length - 1; i >= 0; i--) {
+      const p = ps[i];
+      if (p.isDisposed) { ps.splice(i, 1); continue; }
+      if (p.step(f, w.frameUboInput, t.height)) drew = true;
+    }
+    if (drew) { this.bindTarget(t); this.ubos?.bind(); }
   }
 
   /**
@@ -1421,6 +1453,7 @@ export class Acgl2 {
     this.markers?.contextLost();
     this.skyGradient?.contextLost();
     this.sky?.contextLost();
+    for (const p of this.skyProbes) p.contextLost();
     this.world.rebuildUbos(this.ubos!);
     this.world.rebuildArena(this.arena!);
     this.loader?.rebuild(this.arena!);
@@ -1483,6 +1516,8 @@ export class Acgl2 {
     this.offArrival = null;
     this.stopPoll?.();
     this.viewports?.dispose();
+    for (const p of this.skyProbes) p.dispose();
+    this.skyProbes.length = 0;
     this.particles?.dispose();
     this.sky?.dispose();
     this.horizon?.dispose();

@@ -33,7 +33,7 @@ import type { ObjectRec, OverrideBinding } from '../world/ModelLib.js';
 import { OVERRIDE_REFUSED } from '../world/ModelLib.js';
 import type { RgbaImage } from '@ac/world-geom';
 import { TEX_UNIT_ARRAY, TEX_UNIT_SURFACES } from '../gl/Units.js';
-import { SkyVeil } from './SkyVeil.js';
+import { SkyVeil, type SkyVeilHost, type SkyVeilProbeDraw } from './SkyVeil.js';
 import { SkyCloudDetail } from './SkyCloudDetail.js';
 
 /** What the host passes each frame (SkyboxRenderer owns the clock, the day group and the draw-state switches). */
@@ -66,6 +66,16 @@ export interface SkyStats {
   draws: [number, number];
 }
 
+/**
+ * What a sky probe's cube-face draw changes about `SkyPass.draw` (`SkyProbe.ts`): the pipelines take CW as the front face (the cube convention reverses the winding), the Frame block bound is the
+ * probe's own (`host.ubos`, which also serves the Veil), `excludeWeather` leaves the weather objects out, and `starPixelRatio` is the Veil's star splat scale in the face's texels (0 = no stars).
+ * A probe draw never touches the frame's own `stats`.
+ */
+export interface SkyProbeDraw extends SkyVeilProbeDraw {
+  readonly host: SkyVeilHost;
+  readonly excludeWeather: boolean;
+}
+
 const BASE = 0, ALPHA = 1, ADD = 2;
 const ZERO4 = new Float32Array(4);
 const ADDITIVE_BATCH: Record<number, true> = { [PIPE_MESH_ALPHA_ADD]: true, [PIPE_MESH_ADD_ONE]: true, [PIPE_MESH_INVALPHA_ADD]: true };
@@ -90,6 +100,9 @@ export class SkyPass {
   private readonly m = new Float32Array(16);
   private pipes: ExecPipeline[] | null = null;
   private pipesFor: unknown = null;
+  /** `pipes` with CW as the front face (a sky probe's cube faces); built on the first probe draw. */
+  private pipesCw: ExecPipeline[] | null = null;
+  private pipesCwFor: unknown = null;
   private locFor: WebGLProgram | null = null;
   private uModel: WebGLUniformLocation | null = null;
   private uParams: WebGLUniformLocation | null = null;
@@ -284,6 +297,15 @@ export class SkyPass {
     return this.pipes;
   }
 
+  private pipelinesCw(): ExecPipeline[] | null {
+    const pl = this.pipelines();
+    if (!pl) return null;
+    if (this.pipesCw && this.pipesCwFor === pl) return this.pipesCw;
+    this.pipesCw = pl.map((p) => ({ ...p, frontCw: true }));
+    this.pipesCwFor = pl;
+    return this.pipesCw;
+  }
+
   private locate(handle: WebGLProgram): void {
     if (this.locFor === handle) return;
     const gl = this.host.gl;
@@ -301,20 +323,21 @@ export class SkyPass {
   /**
    * Draw one pass: 0 = the before-world objects (index order), 1 = the after-world (weather, props & 1) objects. Call after `Acgl2.beginFrame` (the Frame block
    * holds this frame's view, sun, ambient and fog) with the target bound. Returns the draw calls issued.
+   * `probe` (a sky probe's cube face, pass 0 only): the Frame block is the probe's, the pipelines take CW as the front face, and `stats` is not written (see `SkyProbeDraw`).
    */
-  draw(pass: 0 | 1): number {
+  draw(pass: 0 | 1, probe?: SkyProbeDraw): number {
     const fr = this.frame;
     const h = this.host;
-    this.stats.drawn[pass] = 0; this.stats.draws[pass] = 0;
+    if (!probe) { this.stats.drawn[pass] = 0; this.stats.draws[pass] = 0; }
     if (!fr || !this.hasDraws(pass)) return 0;
-    const pl = this.pipelines();
+    const pl = probe ? this.pipelinesCw() : this.pipelines();
     if (!pl || !h.arena || !h.textures || !h.surfaces || !h.ubos || !h.lib) return 0;
     const gl = h.gl, cache = h.cache, lib = h.lib;
     h.arena.upload(cache);
     h.textures.flush();
     h.surfaces.flush();
     cache.bindTexture2D(TEX_UNIT_SURFACES, h.surfaces.tex.texture);
-    h.ubos.bind();
+    (probe ? probe.host.ubos! : h.ubos).bind();
     cache.bindVertexArray(h.arena.vertexArray);
     const prog = pl[BASE].program;
     this.locate(prog.handle);
@@ -329,6 +352,7 @@ export class SkyPass {
       if (fr.visible[i] !== 1 || fr.flags[i].isForeground !== (pass === 1)) continue;
       const o = this.objs[i];
       if (!o.rec) continue;
+      if (probe && probe.excludeWeather && fr.flags[i].isWeather) continue;
       // Rotation: the renderer's Euler (0, y, z) = Ry * Rz, then the 1/4 sky scale, then the position (and the group's small offset off the eye plane).
       const cy = Math.cos(fr.rotY[i]), sy = Math.sin(fr.rotY[i]), cz = Math.cos(fr.rotZ[i]), sz = Math.sin(fr.rotZ[i]);
       const S = SKY_OBJ_SCALE;
@@ -338,7 +362,7 @@ export class SkyPass {
       m[12] = fr.posX[i] + SKY_GROUP_EPS_X; m[13] = fr.posY[i]; m[14] = fr.posZ[i] + SKY_GROUP_EPS_Z; m[15] = 1;
       // The Veil stands in for the star dome: its sphere and stars are drawn here, at the dome's place in the order, and the dome object draws nothing.
       if (this.veil.active && fr.flags[i].isStaticOverlay && this.veil.domeGfx.indexOf(o.gfx) >= 0) {
-        if (this.veil.draw(h) > 0) {
+        if (this.veil.draw(probe ? probe.host : h, probe) > 0) {
           drawn++; draws++;
           cache.bindVertexArray(h.arena.vertexArray);
           h.executor.applyPipeline(pl[BASE]); curPl = BASE; curBucket = -2; // the Veil left its own program, vertex array and blend: back to the sky program for the next object
@@ -386,7 +410,7 @@ export class SkyPass {
         draws++;
       }
     }
-    this.stats.drawn[pass] = drawn; this.stats.draws[pass] = draws;
+    if (!probe) { this.stats.drawn[pass] = drawn; this.stats.draws[pass] = draws; }
     return draws;
   }
 
@@ -398,6 +422,6 @@ export class SkyPass {
     this.cloud.dispose(this.host.gl);
     this.release();
     this.group = -2;
-    this.pipes = null; this.pipesFor = null; this.locFor = null;
+    this.pipes = null; this.pipesFor = null; this.pipesCw = null; this.pipesCwFor = null; this.locFor = null;
   }
 }
