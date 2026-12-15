@@ -763,8 +763,11 @@ describe('acgl2 cell frame: lighting', () => {
     expect(r.a.stats.cellsDrawn).toBe(250);
     expect(r.a.lightTable.setsInUse).toBeLessThanOrEqual(8); // A3.4: per-PART sets join the per-cell fallback sets (the stabs of cells with a lamp pick a different set from the others); still a handful, not 250. The viewer set, and the few distinct (4 lamps + viewer) sets
     const sh = r.a.parts!.tex.shadow;
-    const last = r.w.cellOwnedParts(ids[249]).find((i) => r.w.flags[i] & PART_CELL_MESH)!;
-    expect(sh[last * 16 + 13]).toBeGreaterThanOrEqual(0);
+    // The geometry takes the dynamic lights that reach its box (owner decision 2026-12-15): the cell the viewer light stands in reads the viewer set, the last cell (about 40 m from
+    // it, the light's range 15 m) reads none. Retail gave every cell the same viewer set; the shader would have lit no vertex of the far cell with it.
+    const meshAt = (n: number): number => r.w.cellOwnedParts(ids[n]).find((i) => r.w.flags[i] & PART_CELL_MESH)!;
+    expect(sh[meshAt(126) * 16 + 13], 'the cell at the viewer light (x 50, y 50) reads a set').toBeGreaterThanOrEqual(0);
+    expect(sh[meshAt(249) * 16 + 13], 'the last cell is out of the light\'s reach: no set').toBe(-1);
   });
 
   it('the lights of an animated stab join the cell\'s pool (the stab itself is filed at its Resting frame in this rig: no static-animation layer)', () => {

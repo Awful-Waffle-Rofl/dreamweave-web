@@ -79,6 +79,8 @@ export interface ModelStore {
   batchCaster?(row: number): number;
 }
 
+/** `cellMeshSetOf` before `setDrawnCellMeshSet` ran for the cell this frame. */
+const CELL_MESH_SET_UNSET = -2;
 export { PART_BUILDING, PART_SCENERY, PART_CELL, PART_CELL_MESH, PART_NO_DEGRADE } from './PartFlags.js';
 
 /** What the world keeps per env cell: its block slot, the parts it OWNS (chained through `nextInBlock`) and every cell list those parts are filed in. */
@@ -995,6 +997,8 @@ export class World {
   private cellDrawN = 0;
   /** The light set (Lights block index, -1 none) each drawn cell's objects use, parallel to `cellDraw`; written by the host of the lights before `cull`. */
   private cellSetOf = new Int32Array(64);
+  /** The k-th drawn cell's own geometry light set, or CELL_MESH_SET_UNSET (use the shared `cellMeshLightSet`). */
+  private cellMeshSetOf = new Int32Array(64);
   /** The frame ambient the cells use instead of the host's (the sealed dungeon's white 0.2); null = the host's. */
   ambientOverride: Float32Array | null = null;
 
@@ -1014,9 +1018,9 @@ export class World {
     if (count > this.cellDraw.length) {
       let n = this.cellDraw.length;
       while (n < count) n *= 2;
-      this.cellDraw = new Int32Array(n); this.cellSetOf = new Int32Array(n);
+      this.cellDraw = new Int32Array(n); this.cellSetOf = new Int32Array(n); this.cellMeshSetOf = new Int32Array(n);
     }
-    for (let k = 0; k < count; k++) { this.cellDraw[k] = ids[k] | 0; this.cellSetOf[k] = -1; }
+    for (let k = 0; k < count; k++) { this.cellDraw[k] = ids[k] | 0; this.cellSetOf[k] = -1; this.cellMeshSetOf[k] = CELL_MESH_SET_UNSET; }
     this.cellDrawN = count; this.cellMeshLightSet = -1;
     this.cellMode = mode; this.cellLandscape = landscape; this.cellFrameOn = true;
   }
@@ -1036,6 +1040,27 @@ export class World {
   /** The k-th drawn cell's id as an int32 (`id | 0`): the allocation-free key of the world's cell tables and the bake cache. */
   drawnCellKey(k: number): number { return this.cellDraw[k]; }
   setDrawnCellLightSet(k: number, set: number): void { this.cellSetOf[k] = set; }
+  /** Give the k-th drawn cell's GEOMETRY its own light set (-1: no light reaches it); a cell never given one draws with `cellMeshLightSet`. */
+  setDrawnCellMeshSet(k: number, set: number): void { this.cellMeshSetOf[k] = set; }
+  /** Forget every drawn cell's own geometry set (each frame's `prepareCells` starts from none: a set is a CONTENT choice of one frame's light list). */
+  clearDrawnCellMeshSets(): void { this.cellMeshSetOf.fill(CELL_MESH_SET_UNSET, 0, this.cellDrawN); }
+  /** The light set the k-th drawn cell's geometry is drawn with: its own when `setDrawnCellMeshSet` gave one this frame, else the shared `cellMeshLightSet`. */
+  drawnCellMeshSet(k: number): number { const s = this.cellMeshSetOf[k]; return s === CELL_MESH_SET_UNSET ? this.cellMeshLightSet : s; }
+  /** Write the world axis-aligned box of the k-th drawn cell's mesh (x0 y0 z0 x1 y1 z1) into `out`; false when the cell is not open or its mesh carries no box. */
+  drawnCellBox(k: number, out: Float64Array): boolean {
+    const e = this.cellEntries.get(this.cellDraw[k] | 0);
+    const b = e?.box;
+    if (!b) return false;
+    let x0 = b[0], y0 = b[1], z0 = b[2], x1 = x0, y1 = y0, z1 = z0;
+    for (let c = 1; c < 8; c++) {
+      const x = b[c * 3], y = b[c * 3 + 1], z = b[c * 3 + 2];
+      if (x < x0) x0 = x; else if (x > x1) x1 = x;
+      if (y < y0) y0 = y; else if (y > y1) y1 = y;
+      if (z < z0) z0 = z; else if (z > z1) z1 = z;
+    }
+    out[0] = x0; out[1] = y0; out[2] = z0; out[3] = x1; out[4] = y1; out[5] = z1;
+    return true;
+  }
   /** Write the world centre of the k-th drawn cell's mesh into `out`; false when the cell is not open. */
   drawnCellCentre(k: number, out: Float64Array): boolean {
     const e = this.cellEntries.get(this.cellDraw[k] | 0);
@@ -1519,13 +1544,13 @@ export class World {
     const st = this.stats, fill = this.fill;
     const punchOn = this.cellMode === 0 && this.cellLandscape;
     const clipOn = this.prepareCellClip(cameraPos);
-    const meshSet = this.cellMeshLightSet;
     const picker = this.objectLights;
     const planned = fill.plannedCells;
     st.envCellsDrawn = this.cellDrawN;
     const dj = punchOn ? this.doorway : null;
     for (let k = 0; k < this.cellDrawN; k++) {
       const objSet = LIGHT_SET_OBJECT_BASE + this.cellSetOf[k];
+      const meshSet = this.drawnCellMeshSet(k); // the cell's mesh part is filed in its own list only, so this is its own cell's set
       // A cell the doorway cull holds to the shown doorways (an outdoor frame): its parts are tested against them below.
       let dwBlock = 0, dwCell = 0, dwBox: Float64Array | null = null, dwHeld = false;
       if (dj !== null) {

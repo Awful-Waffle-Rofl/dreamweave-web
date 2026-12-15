@@ -9,7 +9,7 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 import type { SetupModel } from '../packages/dat-parser/src/file-types/SetupModel.js';
 import { PLACEMENT_RESTING, acFrameMatrix, lightColourRule, resolveSetupParts, type ResolvedSetupPart, type SetupPartsSource } from '../packages/world-geom/src/index.js';
 import { PIPE_MESH_OPAQUE, ServerObjects, type ObjectRec, type ServerObjectLib } from '../packages/acgl2/src/index.js';
-import { CellIdLookup, LightList, PHYSICS_LIGHTING_ON, PHYSICS_STATIC, lightReaches, pickObjectLights } from '../packages/acgl2/src/world/ObjectLights.js';
+import { CellIdLookup, DYNAMIC_LIGHT_BUDGET, LightList, PHYSICS_LIGHTING_ON, PHYSICS_STATIC, lightReaches, pickCellLights, pickObjectLights } from '../packages/acgl2/src/world/ObjectLights.js';
 import { addChain, addMesh, rig } from './_harness/acgl2WorldRig.ts';
 
 describe('retail reach test', () => {
@@ -560,5 +560,45 @@ describe('an undrawn object keeps its lights and they follow it (setDrawn; retai
     expect(L.collect().d.count).toBe(2);
     L.so.hide(holder, true);
     expect(L.collect().d.count).toBe(0);
+  });
+});
+
+describe('pickCellLights (a drawn cell\'s geometry takes the dynamic lights that reach its box)', () => {
+  /** A box of 10 x 4 x 10 m centred on the origin: x -5..5, y -2..2, z -5..5. Dynamic lights are x y z falloff; block index = 300 + j. */
+  const BOX = [-5, -2, -5, 5, 2, 5];
+  const lights = (rows: Array<[number, number, number, number]>): { sel: Float64Array; idx: Int32Array } => {
+    const sel = new Float64Array(rows.length * 4), idx = new Int32Array(rows.length);
+    rows.forEach((r, j) => { sel.set(r, j * 4); idx[j] = 300 + j; });
+    return { sel, idx };
+  };
+  const run = (l: { sel: Float64Array; idx: Int32Array }, box = BOX): number[] => {
+    const out = new Int32Array(16); // room to spare: a cap that let a ninth light through must show
+    const n = pickCellLights(l.sel, l.idx, l.idx.length, box, out);
+    return Array.from(out.subarray(0, n));
+  };
+
+  it('the shader range is 1.5 x falloff, measured to the box: a light 5.9 m off the +x face with falloff 4 (range 6) is taken, 6.1 m is not', () => {
+    expect(run(lights([[5 + 5.9, 0, 0, 4]]))).toEqual([300]);
+    expect(run(lights([[5 + 6.1, 0, 0, 4]]))).toEqual([]);
+  });
+  it('a light inside the box has distance 0 and is taken whatever its range; a corner distance is the 3-D one (3 + 4 + 0 off the +x +y corner is 5)', () => {
+    expect(run(lights([[0, 0, 0, 0.1]]))).toEqual([300]);
+    expect(run(lights([[5 + 3, 2 + 4, 0, 3.4]]))).toEqual([300]); // range 5.1 > 5
+    expect(run(lights([[5 + 3, 2 + 4, 0, 3.3]]))).toEqual([]); // range 4.95 < 5
+  });
+  it('keeps the list order (nearest the player first) and stops at 8: ten reaching lights give the first eight', () => {
+    expect(run(lights(Array.from({ length: 10 }, () => [0, 0, 0, 10] as [number, number, number, number])))).toEqual([300, 301, 302, 303, 304, 305, 306, 307]);
+  });
+  it('a light out of reach does not use a slot, one the Lights block refused (index -1) neither', () => {
+    const l = lights([[100, 0, 0, 4], [0, 0, 0, 4], [1, 0, 0, 4], [2, 0, 0, 4]]);
+    l.idx[1] = -1;
+    expect(run(l)).toEqual([302, 303]);
+  });
+});
+
+describe('the dynamic light budget', () => {
+  it('is above retail\'s largest cap (10, deg_mul +1) and inside what the Lights block can hold beside a 60-light static pool', () => {
+    expect(DYNAMIC_LIGHT_BUDGET).toBeGreaterThan(10);
+    expect(DYNAMIC_LIGHT_BUDGET + 60).toBeLessThan(256); // MAX_LIGHTS
   });
 });
