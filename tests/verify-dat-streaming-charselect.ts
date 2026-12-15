@@ -209,7 +209,8 @@ describe.skipIf(!HAVE_DATS)('character select over the streamed char-select set 
         sky.initSkyObjects(modelRenderer);
       }
     })).toEqual([]);
-    expect(sky.skyObjectsGroup?.children.length ?? 0).toBeGreaterThan(0);
+    // The sky objects are records now (C4-sk layer 4: no GfxObj sky object has a three mesh): the last day group's layers, with at least one object built.
+    expect(sky.layers.layers.length + (sky.skyObjectsGroup?.children.length ?? 0)).toBeGreaterThan(0);
 
     // BUG.login-hold-powerbar-before-hud — the login hold reports before the gameplay UI is up;
     // bringing the HUD up (showGame rebuilds the power bar) shows the count it already has.
