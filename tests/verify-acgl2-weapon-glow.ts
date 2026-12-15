@@ -73,7 +73,7 @@ function scene() {
 }
 const entry = (x: number, y: number, z: number): Float64Array => Float64Array.from([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1]);
 const round = (v: ArrayLike<number>, n = 3): number[] => Array.from(v, (x) => +x.toFixed(n));
-const FIRE = [1.0, 0.55, 0.22]; // old weaponLights.ts:56 (orange)
+const FIRE = [1.0, 0.55, 0.22]; // old weaponLights.ts:58-61 (orange, violet, pale blue, green)
 const DEF = (c: number[], offY = WEAPON_LIGHT_OFFSET_Y): number[] => [0, offY, 0, c[0], c[1], c[2], WEAPON_INTENSITY, WEAPON_RANGE];
 
 /** A held sword: the holder at (10, 0, 0) in CELL (or outdoors when `cell` is null), the sword attached at location 1 carrying `def`. */
@@ -291,21 +291,50 @@ describe('Acgl2.beginFrame: the weapon light reaches both tables', () => {
 });
 
 // ------------------------------------------------------------------------------------------------------------------------------- the host
-describe('the host gain: daylight outdoors, night in a cell, 0 with the effect off', () => {
+describe('the host gain: daylight outdoors, night in a cell, 0 with the effect off, no step at a doorway', () => {
   const ctx = (lights: boolean, sealed: boolean, indoorView: boolean) => ({ effects: { lights }, env: { sealedInterior: () => sealed, indoorView: () => indoorView } }) as never;
   const sky = (sunY: number, level: number) => ({ sunDir: new Float64Array([0, sunY, 0]), sunIntensity: level }) as never;
-  it('outdoors at noon the weapon gain is the daylight one (0.8 x 0.15), at night 0.8; in the indoor view or a sealed interior always the night gain; statics keep their own rule', () => {
+  const clock = () => { const c = { t: 100 }; return { c, now: () => c.t }; };
+  it('outdoors at noon the weapon gain is the daylight one (0.8 x 0.15), at night 0.8; a sealed interior at once the night gain; the statics keep their own rule', () => {
     const record = createGlowRecord();
-    const noon = new GlowHost({ record, lights: sky(1, 1) });
+    const { now } = clock();
+    const noon = new GlowHost({ record, lights: sky(1, 1), now });
     noon.frame(ctx(true, false, false));
     expect([+record.gain.toFixed(9), +record.weaponGain.toFixed(9)]).toEqual([0.12, 0.12]);
-    noon.frame(ctx(true, false, true)); // the inn at noon: no sun reaches a cell
-    expect([+record.gain.toFixed(9), record.weaponGain]).toEqual([0.12, 0.8]);
-    noon.frame(ctx(true, true, false)); // a dungeon: no lamp light, the weapon at the night gain
-    expect([record.gain, record.weaponGain]).toEqual([0, 0.8]);
-    const night = new GlowHost({ record, lights: sky(-1, 0.1) });
+    const night = new GlowHost({ record, lights: sky(-1, 0.1), now });
     night.frame(ctx(true, false, false));
     expect(record.weaponGain).toBe(0.8);
+    const dungeon = new GlowHost({ record, lights: sky(1, 1), now });
+    dungeon.frame(ctx(true, true, false)); // the first frame of the effect is exact: no ramp from 0
+    expect([record.gain, record.weaponGain]).toEqual([0, 0.8]);
+  });
+  it('the doorway at noon: indoorView going true ramps 0.12 to 0.8 over about 0.34 s (2 per second), never a step; leaving ramps back; the lamp statics\' gain is not ramped', () => {
+    const record = createGlowRecord();
+    const { c, now } = clock();
+    const h = new GlowHost({ record, lights: sky(1, 1), now });
+    h.frame(ctx(true, false, false));
+    const seq: number[] = [];
+    for (let i = 0; i < 5; i++) { c.t += 0.1; h.frame(ctx(true, false, true)); seq.push(record.weaponGain); }
+    expect(seq.map((v) => +v.toFixed(6))).toEqual([0.32, 0.52, 0.72, 0.8, 0.8]);
+    expect(+record.gain.toFixed(9), 'the statics\' gain follows the sun, not the door').toBe(0.12);
+    const back: number[] = [];
+    for (let i = 0; i < 5; i++) { c.t += 0.1; h.frame(ctx(true, false, false)); back.push(record.weaponGain); }
+    expect(back.map((v) => +v.toFixed(6))).toEqual([0.6, 0.4, 0.2, 0.12, 0.12]);
+    // no frame moves more than the ramp allows: the largest single step is 2 x dt
+    const all = [0.12, ...seq, ...back];
+    let worst = 0; for (let i = 1; i < all.length; i++) worst = Math.max(worst, Math.abs(all[i]! - all[i - 1]!));
+    expect(worst).toBeLessThanOrEqual(0.2 + 1e-9);
+  });
+  it('0 is exact both ways: the effect off writes 0 at once, and turning it on again starts at the target, not from a ramp', () => {
+    const record = createGlowRecord();
+    const { c, now } = clock();
+    const h = new GlowHost({ record, lights: sky(1, 1), now });
+    h.frame(ctx(true, false, true));
+    expect(record.weaponGain).toBe(0.8);
+    c.t += 0.016; h.frame(ctx(false, false, true));
+    expect(record.weaponGain).toBe(0);
+    c.t += 0.016; h.frame(ctx(true, false, false));
+    expect(+record.weaponGain.toFixed(9)).toBe(0.12);
   });
   it('the Low tier (no `lights` effect) writes 0 in both, and the frame after clears them', () => {
     const record = createGlowRecord();

@@ -365,7 +365,7 @@ export class ServerObjects {
         if (cells !== null) for (let k = 0; k < src.lastN; k++) if (inPool.hasAt(cells, k)) { inCell = true; break; }
         if (!inCell) continue;
       }
-      // The offset goes through the whole entry matrix, ObjScale included: the pre-acgl2 build applied it with the item mesh's world matrix (weaponLights.ts:129), which carried the item's scale.
+      // The offset goes through the whole entry matrix, ObjScale included: the pre-acgl2 build applied it with the item mesh's world matrix (weaponLights.ts:168), which carried the item's scale.
       // (A Setup light is the other way round, `collectLights`: retail's LightInfo offset is not scaled.)
       const g = o.glow!, e = o.entryS;
       const ox = g[0], oy = g[1], oz = g[2];

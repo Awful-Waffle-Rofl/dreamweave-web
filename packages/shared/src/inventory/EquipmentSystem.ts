@@ -43,6 +43,11 @@ export class EquipmentSystem {
     return [...this.equipped.values()];
   }
 
+  /** Visit every equipped item without copying the list (`getAll` copies; a per-frame or per-scan caller uses this). */
+  forEachEquipped(visit: (item: EquippedItem) => void): void {
+    this.equipped.forEach(visit);
+  }
+
   /** Get item in a specific slot. */
   getSlot(slot: EquipMask): EquippedItem | undefined {
     return this.equipped.get(slot);

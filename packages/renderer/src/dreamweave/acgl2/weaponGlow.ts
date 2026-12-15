@@ -8,9 +8,9 @@
  * mesh:
  *  - A wielded item whose UiEffects carry an element glows in that element's colour (`elementLightColor`: Fire, then Lightning, Frost, Acid). The UiEffects come from the player's own
  *    equipment list first (what the item panel shows), then the item's server-object mirror (`uiEffects`, set by updates), then what CreateObject sent (`wireUiEffects`)
- *    (weaponLights.ts:60-62). The held copies are looked at every WEAPON_SCAN_FRAMES frames (weaponLights.ts:40); the light's POSITION is acgl2's, which poses it with the item every frame.
+ *    (weaponLights.ts:73-74, `weaponUiEffects`). The held copies are looked at every WEAPON_SCAN_FRAMES frames (weaponLights.ts:40, used at :159); the light's POSITION is acgl2's, which poses it with the item every frame.
  *  - A launched missile is no longer held: it is a server object of its own, and it keeps the light it had in the hand (owner report 2026-12-04, "Projectile in flight loses its glow").
- *    The host's `liveProjectiles` (tracked projectiles that still have the Missile bit, so a landed one goes dark) is read EVERY frame (weaponLights.ts:107-118: a missile lives well under
+ *    The host's `liveProjectiles` (tracked projectiles that still have the Missile bit, so a landed one goes dark) is read EVERY frame (weaponLights.ts:180-198, `collectMissiles`: a missile lives well under
  *    a second, a scan every 15 frames would light it late), the light at the missile's own origin.
  *
  * The switch: `record.weaponGain` (glowHost.ts writes it: 0 while the `lights` effect is off). At 0 the adapter gives acgl2 nothing and takes back what it gave, so a frame with the effect
@@ -19,12 +19,12 @@
 import { glowRecord, type GlowRecord } from '@ac/world-geom/records/glow.js';
 import { UI_EFFECTS_ACID, UI_EFFECTS_FIRE, UI_EFFECTS_FROST, UI_EFFECTS_LIGHTNING, elementLightColor } from '../gfx/lights/elementLight.js';
 
-/** Weapon light intensity and range (weaponLights.ts:29-31, the spike's PointLight(color, 1.8, 8)). */
+/** Weapon light intensity and range (weaponLights.ts:35-36, the spike's PointLight(color, 1.8, 8)). */
 export const WEAPON_INTENSITY = 1.8;
 export const WEAPON_RANGE = 8;
-/** Where the light sits on a HELD item, in its own space (weaponLights.ts:33-34; a missile's is at its origin). */
+/** Where the light sits on a HELD item, in its own space (weaponLights.ts:38; a missile's is at its origin). */
 export const WEAPON_LIGHT_OFFSET_Y = 0.6;
-/** How often the held items are looked for (frames; weaponLights.ts:36-37). */
+/** How often the held items are looked for (frames; weaponLights.ts:40). */
 export const WEAPON_SCAN_FRAMES = 15;
 /** The UiEffects bits that name an element. */
 const ELEMENT_MASK = UI_EFFECTS_FIRE | UI_EFFECTS_LIGHTNING | UI_EFFECTS_FROST | UI_EFFECTS_ACID;
@@ -43,14 +43,35 @@ export interface WeaponGlowTarget {
   setGlow(h: number, def: ArrayLike<number> | null): boolean;
 }
 
+/** One missile in flight, as `liveProjectiles` lists it. */
+export interface WeaponGlowMissile { readonly guid: number; readonly uiEffects?: number; readonly wireUiEffects?: number }
+
 /** What the host knows about items and missiles (main.ts builds it from the player's equipment and the server object manager). */
 export interface WeaponGlowSources {
+  /** Called once at the start of every held-item scan, before the first `ownItemUiEffects`: the place to snapshot the player's equipment once instead of once per copy. */
+  beginScan?(): void;
   /** UiEffects of an item the player has equipped, from the player's own equipment list. */
   ownItemUiEffects(guid: number): number | undefined;
   /** The server object of a wielded item (its UiEffects as the host mirrored them), or undefined (an item the host holds no object for). */
   objectOf(guid: number): { readonly uiEffects?: number; readonly wireUiEffects?: number } | undefined;
-  /** The missiles in flight (ServerObjectManager.liveProjectileObjects). */
-  liveProjectiles(): Iterable<{ readonly guid: number; readonly uiEffects?: number; readonly wireUiEffects?: number }>;
+  /** The missiles in flight (ServerObjectManager.liveProjectileObjects). An array, so the every-frame read builds no iterator; the host passes `NO_MISSILES` when it has none. */
+  liveProjectiles(): ReadonlyArray<WeaponGlowMissile>;
+}
+
+/** The "no missiles" answer: one shared frozen array, so a host without a server object manager allocates nothing per frame. */
+export const NO_MISSILES: ReadonlyArray<WeaponGlowMissile> = Object.freeze([]);
+
+/**
+ * The player's equipped items' UiEffects, snapshotted once per held-item scan. The scan asks about every held copy in the layer (other players' and creatures' weapons too, which never
+ * match), and `EquipmentSystem.getAll()` COPIES its list, so asking per copy built one array per copy every quarter second. `refresh()` walks the equipment once, without a copy
+ * (`forEachEquipped`), into a Map that keeps its storage; `get` is then one lookup.
+ */
+export class OwnEquipmentEffects {
+  private readonly byGuid = new Map<number, number>();
+  constructor(private readonly forEachEquipped: (visit: (e: { readonly id: number; readonly uiEffects?: number }) => void) => void) {}
+  private readonly collect = (e: { readonly id: number; readonly uiEffects?: number }): void => { if (e.uiEffects !== undefined) this.byGuid.set(e.id, e.uiEffects); };
+  readonly refresh = (): void => { this.byGuid.clear(); this.forEachEquipped(this.collect); };
+  readonly get = (guid: number): number | undefined => this.byGuid.get(guid);
 }
 
 /** The glow one handle carries now. */
@@ -73,10 +94,32 @@ export class WeaponGlowAdopter {
   private lastScan = -Infinity;
   private heldStamp = 0;
   private missileStamp = 0;
+  /** The scan in progress (the bound visitors below read these instead of capturing them, so a scan builds no closure). */
+  private scanTarget: WeaponGlowTarget | null = null;
+  private scanStamp = 0;
   /** Lights given to acgl2 right now (held, missiles): diagnostics (`acDebug.acgl2Info`). */
   get glowing(): { held: number; missiles: number } { return { held: this.held.size, missiles: this.missiles.size }; }
 
   constructor(private readonly sources: WeaponGlowSources, readonly record: GlowRecord = glowRecord) {}
+
+  /** The visitor of `forEachHeldCopy`: one bound function for the adopter's life. */
+  private readonly onHeld = (h: number, guid: number): void => {
+    const target = this.scanTarget!;
+    const eff = this.effectsOf(guid) ?? 0;
+    if ((eff & ELEMENT_MASK) === 0) return;
+    let st = this.held.get(h);
+    if (st === undefined) { st = new GlowState(); st.h = h; this.held.set(h, st); }
+    st.stamp = this.scanStamp;
+    if (st.guid === guid && st.eff === eff) return;
+    if (!WeaponGlowAdopter.fill(st.def, eff, WEAPON_LIGHT_OFFSET_Y)) return;
+    st.guid = guid; st.eff = eff;
+    target.setGlow(h, st.def);
+  };
+  /** Sweeps: a held entry the scan did not see, a missile the host no longer lists, every entry on release. */
+  private readonly sweepHeld = (st: GlowState, h: number): void => { if (st.stamp !== this.scanStamp) { this.scanTarget!.setGlow(st.h, null); this.held.delete(h); } };
+  private readonly sweepMissile = (st: GlowState, guid: number): void => { if (st.stamp !== this.scanStamp) { if (st.h >= 0) this.scanTarget!.setGlow(st.h, null); this.missiles.delete(guid); } };
+  private readonly dropHeld = (st: GlowState): void => { this.scanTarget!.setGlow(st.h, null); };
+  private readonly dropMissile = (st: GlowState): void => { if (st.h >= 0) this.scanTarget!.setGlow(st.h, null); };
 
   /**
    * Once per frame acgl2 draws, after the object feed posed the objects (so a held copy made this frame has its handle). `target` or `feed` null is `release()`.
@@ -100,15 +143,17 @@ export class WeaponGlowAdopter {
   release(): void {
     const t = this.target;
     if (t !== null) {
-      this.held.forEach((st) => { t.setGlow(st.h, null); });
-      this.missiles.forEach((st) => { t.setGlow(st.h, null); });
+      this.scanTarget = t;
+      this.held.forEach(this.dropHeld);
+      this.missiles.forEach(this.dropMissile);
+      this.scanTarget = null;
     }
     this.held.clear(); this.missiles.clear();
     this.lastScan = -Infinity;
     this.target = null;
   }
 
-  /** The UiEffects of a wielded item: the player's own equipment, then the server object's mirror, then what CreateObject sent (weaponLights.ts:60-62). */
+  /** The UiEffects of a wielded item: the player's own equipment, then the server object's mirror, then what CreateObject sent (weaponLights.ts:73-74). */
   private effectsOf(guid: number): number | undefined {
     const own = this.sources.ownItemUiEffects(guid);
     if (own !== undefined) return own;
@@ -124,25 +169,20 @@ export class WeaponGlowAdopter {
   }
 
   private scanHeld(target: WeaponGlowTarget, feed: WeaponGlowFeed): void {
-    const stamp = ++this.heldStamp;
-    feed.forEachHeldCopy((h, guid) => {
-      const eff = this.effectsOf(guid) ?? 0;
-      if ((eff & ELEMENT_MASK) === 0) return;
-      let st = this.held.get(h);
-      if (st === undefined) { st = new GlowState(); st.h = h; this.held.set(h, st); }
-      st.stamp = stamp;
-      if (st.guid === guid && st.eff === eff) return;
-      if (!WeaponGlowAdopter.fill(st.def, eff, WEAPON_LIGHT_OFFSET_Y)) return;
-      st.guid = guid; st.eff = eff;
-      target.setGlow(h, st.def);
-    });
-    this.held.forEach((st, h) => { if (st.stamp !== stamp) { target.setGlow(st.h, null); this.held.delete(h); } });
+    this.sources.beginScan?.();
+    this.scanTarget = target;
+    this.scanStamp = ++this.heldStamp;
+    feed.forEachHeldCopy(this.onHeld);
+    this.held.forEach(this.sweepHeld);
+    this.scanTarget = null;
   }
 
   private scanMissiles(target: WeaponGlowTarget, feed: WeaponGlowFeed): void {
     const stamp = ++this.missileStamp;
     const ms = this.missiles;
-    for (const o of this.sources.liveProjectiles()) {
+    const list = this.sources.liveProjectiles();
+    for (let i = 0; i < list.length; i++) {
+      const o = list[i]!;
       const eff = o.uiEffects ?? o.wireUiEffects ?? 0;
       if ((eff & ELEMENT_MASK) === 0) continue;
       const h = feed.handleOf(o.guid);
@@ -156,6 +196,6 @@ export class WeaponGlowAdopter {
       st.h = h; st.eff = eff;
       target.setGlow(h, st.def);
     }
-    if (ms.size > 0) ms.forEach((st, guid) => { if (st.stamp !== stamp) { if (st.h >= 0) target.setGlow(st.h, null); ms.delete(guid); } });
+    if (ms.size > 0) { this.scanTarget = target; this.scanStamp = stamp; ms.forEach(this.sweepMissile); this.scanTarget = null; }
   }
 }

@@ -18,6 +18,9 @@ import type { WorldParticleAdopter, WorldParticleManager } from '../packages/ren
 import type { HorizonAdopter, HorizonRingTarget } from '../packages/renderer/src/dreamweave/acgl2/horizonAdopter.ts';
 import { MarkerAdopter, type MarkerItemShape, type MarkerTarget } from '../packages/renderer/src/dreamweave/acgl2/markerAdopter.ts';
 import { MarkerRecord } from '@ac/world-geom/records/markers.js';
+import { createGlowRecord } from '@ac/world-geom/records/glow.js';
+import { UI_EFFECTS_FIRE } from '../packages/renderer/src/dreamweave/gfx/lights/elementLight.ts';
+import { WeaponGlowAdopter } from '../packages/renderer/src/dreamweave/acgl2/weaponGlow.ts';
 import { skyFog } from '@ac/world-geom/records/skyLight.js';
 import { NavWaypointOverlay } from '../packages/renderer/src/dreamweave/nav/NavWaypointOverlay.ts';
 import { pinWorld } from '../packages/renderer/src/dreamweave/pins/pinPlacement.ts';
@@ -376,7 +379,7 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
 
 const FAKE_DATS = { cell: { getFileData: () => null }, portal: { getFileData: () => null, hasFile: () => false }, region: {} } as unknown as Acgl2Dats;
 
-function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayFrame) => void; search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; skyPresent?: boolean; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; markers?: MarkerAdopter; skyGradient?: SkyGradientAdopter; skyPresentFn?: () => boolean; skyClouds?: SkyCloudAdopter; skyDetail?: SkyDetailAdopter; skyVeil?: SkyVeilAdopter; objects?: NonNullable<Parameters<typeof installAcgl2>[0]['objects']> } = {}) {
+function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayFrame) => void; search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; skyPresent?: boolean; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; markers?: MarkerAdopter; skyGradient?: SkyGradientAdopter; skyPresentFn?: () => boolean; skyClouds?: SkyCloudAdopter; skyDetail?: SkyDetailAdopter; skyVeil?: SkyVeilAdopter; objects?: NonNullable<Parameters<typeof installAcgl2>[0]['objects']>; weaponGlow?: WeaponGlowAdopter } = {}) {
   const scene = new TestNode();
   const camera = new TestCamera();
   const sky = new TestNode(); scene.add(sky);
@@ -418,6 +421,7 @@ function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayF
     skyVeil: opts.skyVeil,
     overlay: opts.overlay,
     objects: opts.objects,
+    weaponGlow: opts.weaponGlow,
     load: () => { loads.n++; return opts.loadFails ? Promise.reject(new Error('chunk 404')) : Promise.resolve((init) => { loads.inits.push(init as typeof loads.inits[number]); return a; }); },
     log: (m) => { logs.push(m); },
     now: (() => { let t = 0; return () => (t += 0.5); })(),
@@ -1398,5 +1402,53 @@ describe('acgl2 world-ready source (the portal tunnel hold, C0w)', () => {
     const r = rig();
     await r.enable();
     expect(r.inst.worldReady.readiness()).toBeNull();
+  });
+});
+
+describe('E7: the weapon glow adopter is called by the install hook (feed -> adopter -> acgl2 setGlow)', () => {
+  const FIRE_DEF = [0, 0.6, 0, 1.0, 0.55, 0.22, 1.8, 8];
+  /** A feed with one held copy (handle 7, item 99) and no pose work: the hook only asks it for its held copies. */
+  const stubFeed = () => ({ attach() {}, detach() {}, release() {}, update() {}, forEachHeldCopy: (v: (h: number, g: number) => void) => { v(7, 99); }, handleOf: () => -1, counts: {} }) as unknown as NonNullable<Parameters<typeof installAcgl2>[0]['objects']>['feed'];
+  function weaponRig(gain: number) {
+    const calls: Array<[number, number[] | null]> = [];
+    const a = fakeAcgl2();
+    (a as unknown as { serverObjects: unknown }).serverObjects = { litObjects: 0, setGlow: (h: number, def: ArrayLike<number> | null) => { calls.push([h, def ? Array.from(def) : null]); return true; } };
+    const record = createGlowRecord();
+    record.weaponGain = gain;
+    const adopter = new WeaponGlowAdopter({ ownItemUiEffects: (g) => (g === 99 ? UI_EFFECTS_FIRE : undefined), objectOf: () => undefined, liveProjectiles: () => [] }, record);
+    const r = rig({ acgl2: a, objects: { feed: stubFeed() }, weaponGlow: adopter });
+    return { r, calls, record, adopter };
+  }
+
+  it('a drawn frame with the weapon gain on gives the held copy\'s handle the Fire light; the same frame at gain 0 gives acgl2 nothing', async () => {
+    const on = weaponRig(0.8);
+    expect(await on.r.enable()).toBe(true);
+    on.r.frame();
+    expect(on.calls).toEqual([[7, FIRE_DEF]]);
+    const off = weaponRig(0);
+    expect(await off.r.enable()).toBe(true);
+    off.r.frame();
+    expect(off.calls).toEqual([]);
+  });
+
+  it('the gain going to 0 takes the light back on the next frame, and switching acgl2 off or a frame acgl2 cannot draw releases it too', async () => {
+    const g = weaponRig(0.8);
+    await g.r.enable();
+    g.r.frame();
+    g.record.weaponGain = 0;
+    g.r.frame();
+    expect(g.calls).toEqual([[7, FIRE_DEF], [7, null]]);
+    // an undrawable frame (indoors with no cell feed): the adopter is released, and a lit one starts over
+    g.record.weaponGain = 0.8;
+    g.r.frame();
+    expect(g.calls.length).toBe(3);
+    g.r.state.outdoors = false;
+    g.r.frame();
+    expect(g.calls[3]).toEqual([7, null]);
+    g.r.state.outdoors = true;
+    g.r.frame();
+    expect(g.calls[4]).toEqual([7, FIRE_DEF]);
+    g.r.inst.setEnabled(false);
+    expect(g.calls[5]).toEqual([7, null]);
   });
 });
