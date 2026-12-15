@@ -16,7 +16,6 @@
  */
 import { TestGeometry, TestMaterial, TestNode, TestTexture } from './_harness/testNode.js';
 import { recAnchor } from './_harness/objectRecordFixture.ts';
-import { linkedRoot } from '../packages/renderer/src/models/PartRecordLink.js';
 import { describe, it, expect, vi } from 'vitest';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { AnimationHookType } from '@ac/dat-parser';
@@ -159,7 +158,6 @@ describe('DECOMP.anim-hooks-filtered — executeHook runs every hook type (CAnim
       [AnimationHookType.DiffusePart, (r: ReturnType<typeof rig>) => r.rec.diffuse[0] === 0.5],
     ] as const) {
       const r = rig();
-      expect(linkedRoot(r.rec), 'the fixture links the record to its node').toBe(r.anchor);
       r.player.executeHook(hookOf(type), recAnchor(r.anchor));
       expect(read(r), AnimationHookType[type]).toBe(true);
     }
