@@ -1,3 +1,4 @@
+import { Mat4, TestColor, Vec3 } from './testNode.js';
 /**
  * Counts three.js math objects constructed while `fn` runs: a prototype setter on the first field each constructor
  * assigns (`Vector3.x`, `Color.r`, `Matrix4.elements`) counts the first assignment on each new instance. The setters are
@@ -7,14 +8,13 @@
  * proves no Vector3, Color or Matrix4 was made, not that nothing was allocated. Pair it with identity checks on the
  * reused arrays (as the sky capture view's test does).
  */
-import * as THREE from 'three';
 
 export interface MadeCounts { vector3: number; color: number; matrix4: number }
 
 const SLOTS: ReadonlyArray<readonly [object, string, keyof MadeCounts]> = [
-  [THREE.Vector3.prototype, 'x', 'vector3'],
-  [THREE.Color.prototype, 'r', 'color'],
-  [THREE.Matrix4.prototype, 'elements', 'matrix4'],
+  [Vec3.prototype, 'x', 'vector3'],
+  [TestColor.prototype, 'r', 'color'],
+  [Mat4.prototype, 'elements', 'matrix4'],
 ];
 
 export function mathObjectsMadeBy(fn: () => unknown): MadeCounts {

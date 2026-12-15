@@ -8,7 +8,6 @@
  *   - the new composite-palette texture cache dedupes by palette CONTENT
  */
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import { TextureManager, hashPaletteColors } from '@ac/renderer/models/TextureManager.js';
 import { SetupModelRenderer } from '@ac/renderer/models/SetupModelRenderer.js';

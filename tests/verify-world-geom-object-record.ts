@@ -6,7 +6,6 @@ import { describe, it, expect } from 'vitest';
 import { ObjectRecord, ObjectRecordStore, RECORD_NONE, RECORD_Q_ONE } from '@ac/world-geom/records/objectRecord.js';
 import { allocPerFrame, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 import { fileHeldCopy, dropHeldCopy, dropHeldRecordsOf, findHeldCopy, heldCopyInfo, heldRecordPoolSize, setHeldCopyScale } from '../packages/renderer/src/models/HeldRecords.ts';
-import { linkPartRecord, linkedRecord } from '../packages/renderer/src/models/PartRecordLink.ts';
 
 describe('ObjectRecord defaults', () => {
   it('a new record is at the origin, unrotated, scale 1, outdoors, undrawn, with no part state', () => {

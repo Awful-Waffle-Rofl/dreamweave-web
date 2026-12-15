@@ -9,7 +9,6 @@
  * the viewer is within CAMERA_MIN_CHAR_DIST2 (0.45) of the pivot, else 0.
  */
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import {
   CAMERA_IN_HEAD_Y, CAMERA_MIN_CHAR_DIST2, CAMERA_MIN_CHAR_TRANS_DIST, cameraPlayerTranslucency,

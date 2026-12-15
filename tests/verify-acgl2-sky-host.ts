@@ -2,16 +2,16 @@
  * acgl2 sky (A4.5), the sky input of the host frame (dreamweave/acgl2/skySource.ts): the clock fields the FrameInput carries and the host's follow switch.
  * Where the sky passes sit in the frame (pass 0 after the clear, pass 1 after the opaque world, before the alpha list) is pinned by verify-acgl2-host-install.ts.
  */
+import { TestCamera, TestNode } from './_harness/testNode.js';
 import { cameraRecordOf, recordOfCamera } from './_harness/cameraRecordOf.js';
-import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/frameInput.ts';
 import { skyFrameSource } from '../packages/renderer/src/dreamweave/acgl2/skySource.ts';
 
 describe('acgl2 sky input', () => {
   it('the FrameInput carries the sky state when the sky is given, and none otherwise', () => {
-    const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera();
+    const scene = new TestNode();
+    const camera = new TestCamera();
     const clock = { currentTimeOfDay: 0.4, dayGroupIndex: 3, isWeatherEnabled: true, isPlayerOutside: true, isFogOverrideActive: false, cloudTime: 9 };
     const builder = new FrameInputBuilder({
       camera: recordOfCamera(camera), degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1,
@@ -30,8 +30,8 @@ describe('acgl2 sky input', () => {
   });
 
   it('the Environs fog override reaches the FrameInput: isFogOverrideActive true gives sky.fogOverrideActive true, and it follows the clock live (the sky particle layers read it)', () => {
-    const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera();
+    const scene = new TestNode();
+    const camera = new TestCamera();
     const clock = { currentTimeOfDay: 0.4, dayGroupIndex: 3, isWeatherEnabled: true, isPlayerOutside: true, isFogOverrideActive: true, cloudTime: 9 };
     const builder = new FrameInputBuilder({
       camera: recordOfCamera(camera), degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1,

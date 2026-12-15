@@ -16,9 +16,9 @@
  * The chain 0x01000827 (Holtburg, 8 portals): L0 [18/24/48] has portal nodes, L1 [24/48/64] and L2 [192/390/390]
  * have none, L3 is the null level; 0x0100228b (Arwic): L1 holds 3 portal nodes.
  */
+import { Vec3 } from './_harness/testNode.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { LandblockInfo } from '../packages/dat-parser/src/file-types/LandblockInfo.js';
 import { applySurfaceCellVisibility, buildBuildingGates, interiorLodShown, type BuildingGate, type SurfaceCellBlock, type SurfaceView } from '../packages/renderer/src/world/buildingCells.js';
@@ -227,7 +227,7 @@ describe('far building interior: a Setup building built from synthetic parts', (
       { gfxObjId: INVALID_DID, degradeMode: 1, minDist: 192, idealDist: 390, maxDist: 390 },
     ] as never,
     levelIds: [P0, P0L1, INVALID_DID],
-    sortCenter: new THREE.Vector3(0, 5, 0),
+    sortCenter: new Vec3(0, 5, 0),
   });
   /** Part 0 at (3, -2, 1) in the building's frame; part 1 (the doorway part in the second case) at (-10, 0, 0). */
   const setup = {

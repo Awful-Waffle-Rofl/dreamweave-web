@@ -16,7 +16,6 @@
  * Before/after numbers for PERF.3/PERF.5 are in docs/performance-budgets.md.
  */
 import { readFileSync } from 'node:fs';
-import * as THREE from 'three';
 import { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { RegionDesc } from '../packages/dat-parser/src/file-types/RegionDesc.js';

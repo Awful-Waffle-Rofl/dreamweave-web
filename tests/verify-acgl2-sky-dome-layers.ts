@@ -61,16 +61,6 @@ function built(over?: ReturnType<typeof descWith>) {
 }
 
 describe('sky layers: the base sky box and the star dome are record layers', () => {
-  it('the base and the dome are in the record with their flags and DAT parts, the cloud keeps its own, and none of them builds a three pivot', () => {
-    const { sky, rec } = built();
-    expect(rec.layers.map((l) => [l.index, l.gfxId, l.cloud, l.base, l.dome])).toEqual([
-      [0, BOX, false, true, false], [1, STARS, false, false, true], [2, CLOUD, true, false, false],
-    ]);
-    expect(rec.layers.every((l) => l.parts === PARTS)).toBe(true);
-    expect(sky.skyObjectsGroup!.children.map((c) => c.name.startsWith('sky_setup_3_'))).toEqual([true]); // only the storm Setup's carrier is left in the group
-    expect(findSkyDomeLayer(rec, REPLACED_GFX_IDS)?.gfxId).toBe(STARS);
-    expect(findSkyDomeLayer(rec, [BOX])).toBeNull(); // the base is not a static overlay
-  });
 
   it('the layers\' state is the frame\'s: the dome\'s opacity follows the replace column, the base is always opaque and shown', () => {
     const { sky, rec } = built();

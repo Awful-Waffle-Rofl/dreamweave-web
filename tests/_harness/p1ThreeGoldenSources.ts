@@ -5,7 +5,7 @@
  * does not grow), and it is deleted with the held-copy tree (3d-3), when the goldens can no longer be regenerated. Its nametag-height
  * half went in C1b-3f-2 (the height is figureBoundsAc now; tests/verify-nametag-drawn-height.ts pins it against the frozen goldens).
  */
-import * as THREE from 'three';
+import { Mat4, Quat, TestNode, Vec3 } from './testNode.js';
 import type { DatDatabase } from '../../packages/dat-parser/src/DatDatabase.js';
 import { ModelRenderer } from '../../packages/renderer/src/models/ModelRenderer.js';
 import { SetupModelRenderer } from '../../packages/renderer/src/models/SetupModelRenderer.js';
@@ -19,23 +19,23 @@ import { HOLDER_PARTS, ITEM_PARTS, SYNTH_HOLD_PART, scaleHolder, type PartSpec, 
 // ------------------------------------------------------------------ held copies (was tests/verify-world-geom-held-item.ts)
 
 /** The root's world matrix, from three's compose. */
-export const rootMatrixOf = (x: RootXform): number[] => Array.from(new THREE.Matrix4().compose(new THREE.Vector3(...x.pos), new THREE.Quaternion(...x.quat), new THREE.Vector3(...x.scale)).elements);
+export const rootMatrixOf = (x: RootXform): number[] => Array.from(new Mat4().compose(new Vec3(...x.pos), new Quat(...x.quat), new Vec3(...x.scale)).elements);
 
-function applyRoot(g: THREE.Object3D, x: RootXform): void {
+function applyRoot(g: TestNode, x: RootXform): void {
   g.position.set(...x.pos);
   g.quaternion.set(...x.quat);
   g.scale.set(...x.scale);
 }
 
 /** SetupModelRenderer's poseSetupPart and part scale swap (both private there), for hand-built nodes. */
-function poseNode(node: THREE.Object3D, frame: HeldPartFrame, scale?: AcFrameVec3 | null): void {
+function poseNode(node: TestNode, frame: HeldPartFrame, scale?: AcFrameVec3 | null): void {
   const o = frame.origin, q = frame.orientation;
   node.position.set(o.x, o.z, o.y);
   node.quaternion.set(-q.x, -q.z, -q.y, q.w);
   if (scale) node.scale.set(scale.x, scale.z, scale.y);
 }
 
-interface HeldRig { root: THREE.Object3D; holdPart: number; item: THREE.Object3D; itemParts: Array<{ partIndex: number }> }
+interface HeldRig { root: TestNode; holdPart: number; item: TestNode; itemParts: Array<{ partIndex: number }> }
 
 /** One case's three world matrices: the holder part node's, the held item root's, and each item part's (in itemParts order). */
 export interface HeldMeasure { partW: number[]; held: number[]; parts: number[][] }
@@ -51,18 +51,18 @@ function measure(rig: HeldRig): HeldMeasure {
 
 /** The hand-built holder and held copy, attached as main.ts attachWieldedToPlayer / attachWieldedToCreature do. */
 export function measureSynthetic(c: SynthCase): HeldMeasure {
-  const root = new THREE.Group();
+  const root = new TestNode();
   applyRoot(root, c.rx);
   HOLDER_PARTS.map((p, i): PartSpec => (i === SYNTH_HOLD_PART ? { ...p, scale: c.partScale } : p)).forEach((p, i) => {
-    const g = new THREE.Group();
+    const g = new TestNode();
     g.name = `part_${i}`;
     poseNode(g, p.frame, p.scale);
     root.add(g);
   });
-  const item = new THREE.Group();
+  const item = new TestNode();
   if (c.objScale !== 1) item.scale.setScalar(c.objScale);
   for (const p of ITEM_PARTS) {
-    const g = new THREE.Group();
+    const g = new TestNode();
     g.name = `part_${p.partIndex}`;
     poseNode(g, p.frame, p.scale);
     item.add(g);
@@ -78,18 +78,18 @@ export function measureSynthetic(c: SynthCase): HeldMeasure {
  * hangs under the holder's part (attachHeldChild + cancelHolderScale). Used by tools/c1b3d3-ramp-golden-gen.ts, run at the commit that still had the node ramp (998e8f07).
  */
 export function measureRamp(rx: RootXform, partScale: AcFrameVec3 | null, hold: HeldHoldFrame, value: number): HeldMeasure {
-  const root = new THREE.Group();
+  const root = new TestNode();
   applyRoot(root, rx);
   HOLDER_PARTS.map((p, i): PartSpec => (i === SYNTH_HOLD_PART ? { ...p, scale: partScale } : p)).forEach((p, i) => {
-    const g = new THREE.Group();
+    const g = new TestNode();
     g.name = `part_${i}`;
     poseNode(g, p.frame, p.scale);
     root.add(g);
   });
   // the wield step: the item at its own scale 1 at the holding frame, hung on the holder's part
-  const item = new THREE.Group();
+  const item = new TestNode();
   for (const p of ITEM_PARTS) {
-    const g = new THREE.Group();
+    const g = new TestNode();
     g.name = `part_${p.partIndex}`;
     poseNode(g, p.frame, p.scale);
     item.add(g);
@@ -107,19 +107,19 @@ export function measureRamp(rx: RootXform, partScale: AcFrameVec3 | null, hold: 
  * `atlatlScale`, the dart at `dartScale`, both at the holder's hold frame. Used by tools/c1b3d3-dart-golden-gen.ts (the preview's kept copy kit, whose pose code is the deleted tree's).
  */
 export function measureDartOnAtlatl(rx: RootXform, partScale: AcFrameVec3 | null, hold: HeldHoldFrame, atlatlScale: number, dartScale: number): HeldMeasure {
-  const root = new THREE.Group();
+  const root = new TestNode();
   applyRoot(root, rx);
   HOLDER_PARTS.map((p, i): PartSpec => (i === SYNTH_HOLD_PART ? { ...p, scale: partScale } : p)).forEach((p, i) => {
-    const g = new THREE.Group();
+    const g = new TestNode();
     g.name = `part_${i}`;
     poseNode(g, p.frame, p.scale);
     root.add(g);
   });
-  const make = (objScale: number): THREE.Group => {
-    const item = new THREE.Group();
+  const make = (objScale: number): TestNode => {
+    const item = new TestNode();
     if (objScale !== 1) item.scale.setScalar(objScale);
     for (const p of ITEM_PARTS) {
-      const g = new THREE.Group();
+      const g = new TestNode();
       g.name = `part_${p.partIndex}`;
       poseNode(g, p.frame, p.scale);
       item.add(g);
@@ -137,6 +137,6 @@ export function measureDartOnAtlatl(rx: RootXform, partScale: AcFrameVec3 | null
 
 /** A real-Setup renderer over a portal dat, as the old test built it (a stub ModelRenderer: parts are empty groups). */
 export function heldRenderer(portal: DatDatabase): SetupModelRenderer {
-  return new SetupModelRenderer(portal, { createMesh: () => new THREE.Group() } as unknown as ModelRenderer);
+  return new SetupModelRenderer(portal, { createMesh: () => new TestNode() } as unknown as ModelRenderer);
 }
 

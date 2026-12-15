@@ -16,9 +16,9 @@
  * animation) -> getViewerBlockersNear -> ViewerObjectSweep.clip, the camera
  * step's own path, on the synthetic door (CI) and on the real DAT door.
  */
+import { Vec3 } from './_harness/testNode.js';
 import { describe, it, expect, beforeAll, vi } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
 import { fakeSetup } from './_harness/somFixture.js';
 import { ItemType, ObjectDescriptionFlag, PhysicsState } from '@ac/shared';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
@@ -42,7 +42,7 @@ const BOOM = 6;
 
 /** One camera-step call for a boom along (bx, bz) in the AC ground plane, from the door-relative AC point `from`, at pivot height `up` above the floor. */
 function clip(rig: DoorRig, sweep: ReturnType<typeof createViewerObjectSweep>, from: { x: number; y: number }, dir: { x: number; y: number }, up = 1.5, base = BOOM): number {
-  const pivot = new THREE.Vector3(rig.ox + from.x, rig.floor + up, rig.oy + from.y);
+  const pivot = new Vec3(rig.ox + from.x, rig.floor + up, rig.oy + from.y);
   // THREE (x, y up, z) = AC (x, z up, y)
   return sweep.clip(rig.som, pivot, dir.x, 0, dir.y, BOOM, base);
 }
@@ -121,7 +121,7 @@ describe('synthetic door: the boom meets a closed door, not an open leaf out of 
     const r = mk(OFF);
     const s = createViewerObjectSweep(r.physics);
     // 3 m to the slab face; a 2.6 m boom leaves the viewer sphere 0.1 m short of it.
-    const pivot = new THREE.Vector3(r.ox - 3, r.floor + 1.5, r.oy + 1);
+    const pivot = new Vec3(r.ox - 3, r.floor + 1.5, r.oy + 1);
     expect(s.clip(r.som, pivot, 1, 0, 0, 2.6, 2.6)).toBe(2.6);
   });
 
@@ -209,7 +209,7 @@ describe('cylinder and sphere objects block by their shapes', () => {
     guid: 0x100 + setupId, worldX: 100 + dx, worldY: 10, worldZ: 50, collisionRadius: 1, setupId, quat: IDQ, scale: 1, physicsState: state,
   });
   const source = (...bs: CreatureBlocker[]): ViewerBlockerSource => ({ getViewerBlockersNear: (_x, _z, _r, out = []) => { out.length = 0; out.push(...bs); return out; } });
-  const pivot = new THREE.Vector3(97, 11, 50);
+  const pivot = new Vec3(97, 11, 50);
 
   it('a CylSphere object clips at its side', () => {
     const s = createViewerObjectSweep(physics);
@@ -223,8 +223,8 @@ describe('cylinder and sphere objects block by their shapes', () => {
 
   it('a CylSphere object passes a boom above it and one off to the side', () => {
     const s = createViewerObjectSweep(physics);
-    expect(s.clip(source(blocker(1)), new THREE.Vector3(97, 13, 50), 1, 0, 0, BOOM, BOOM)).toBe(BOOM);
-    expect(s.clip(source(blocker(1)), new THREE.Vector3(97, 11, 52), 1, 0, 0, BOOM, BOOM)).toBe(BOOM);
+    expect(s.clip(source(blocker(1)), new Vec3(97, 13, 50), 1, 0, 0, BOOM, BOOM)).toBe(BOOM);
+    expect(s.clip(source(blocker(1)), new Vec3(97, 11, 52), 1, 0, 0, BOOM, BOOM)).toBe(BOOM);
   });
 
   it('a blocker beyond the boom\'s end (maxDist + the viewer radius) does not clip', () => {
@@ -240,18 +240,18 @@ describe('cylinder and sphere objects block by their shapes', () => {
     const s = createViewerObjectSweep(physics);
     // 3 m out the rising boom is 3 m higher than the cylinder's 2 m top
     expect(s.clip(source(blocker(1)), pivot, 1, 1, 0, BOOM, BOOM)).toBe(BOOM);
-    expect(s.clip(source(blocker(1)), new THREE.Vector3(97, 13, 50), 1, -0.5, 0, BOOM, BOOM)).toBeLessThan(BOOM);
+    expect(s.clip(source(blocker(1)), new Vec3(97, 13, 50), 1, -0.5, 0, BOOM, BOOM)).toBeLessThan(BOOM);
   });
 
   it('a pivot already inside a shape keeps the boom (getCameraDistance\'s cylinder rule), whatever the shape', () => {
     const s = createViewerObjectSweep(physics);
     // Cylinder at x = 100, radius 0.5: the viewer sphere overlaps it within 0.8 m of its axis.
-    expect(s.clip(source(blocker(1)), new THREE.Vector3(99.3, 11, 50), 1, 0, 0, BOOM, BOOM)).toBe(BOOM);
+    expect(s.clip(source(blocker(1)), new Vec3(99.3, 11, 50), 1, 0, 0, BOOM, BOOM)).toBe(BOOM);
     // 0.9 m from the axis is clear of the 0.8 m overlap: a real contact 0.1 m on (no 0.5 m floor).
-    expect(s.clip(source(blocker(1)), new THREE.Vector3(99.1, 11, 50), 1, 0, 0, BOOM, BOOM)).toBeCloseTo(0.1, 1);
+    expect(s.clip(source(blocker(1)), new Vec3(99.1, 11, 50), 1, 0, 0, BOOM, BOOM)).toBeCloseTo(0.1, 1);
     // A sphere at the pivot itself (a projectile spawned on the player), and one just behind it.
-    expect(s.clip(source(blocker(2)), new THREE.Vector3(100, 11, 50), 1, 0, 0, BOOM, BOOM)).toBe(BOOM);
-    expect(s.clip(source(blocker(2)), new THREE.Vector3(100.5, 11, 50), -1, 0, 0, BOOM, BOOM)).toBe(BOOM);
+    expect(s.clip(source(blocker(2)), new Vec3(100, 11, 50), 1, 0, 0, BOOM, BOOM)).toBe(BOOM);
+    expect(s.clip(source(blocker(2)), new Vec3(100.5, 11, 50), -1, 0, 0, BOOM, BOOM)).toBe(BOOM);
   });
 
   it('a missile flying every frame constructs no collision: one shared scratch holds each shape for its sweep only', () => {
@@ -351,7 +351,7 @@ describe('getViewerBlockersNear: the retail viewer filter', () => {
 
 describe('boomDistanceWithObjects: what main.ts runs after the landblock clip', () => {
   const door = () => makeDoor({ portal: synPortal(), setupId: SYN_SETUP, motionTableId: SYN_TABLE, physics: synPhysics, numParts: 1, initial: OFF, state: DOOR_STATE });
-  const pivotAt = (r: DoorRig) => new THREE.Vector3(r.ox - 3, r.floor + 1.5, r.oy + 1);
+  const pivotAt = (r: DoorRig) => new Vec3(r.ox - 3, r.floor + 1.5, r.oy + 1);
 
   it('clips the landblock distance by the door', () => {
     const r = door();
@@ -363,8 +363,8 @@ describe('boomDistanceWithObjects: what main.ts runs after the landblock clip', 
 
   it('no manager (not in the world yet): the landblock distance, unchanged', () => {
     const s = createViewerObjectSweep(() => null);
-    expect(boomDistanceWithObjects(s, null, new THREE.Vector3(), 1, 0, 0, BOOM, 4.2)).toBe(4.2);
-    expect(boomDistanceWithObjects(s, undefined, new THREE.Vector3(), 1, 0, 0, BOOM, 4.2)).toBe(4.2);
+    expect(boomDistanceWithObjects(s, null, new Vec3(), 1, 0, 0, BOOM, 4.2)).toBe(4.2);
+    expect(boomDistanceWithObjects(s, undefined, new Vec3(), 1, 0, 0, BOOM, 4.2)).toBe(4.2);
   });
 
   it('first person / a zero boom: unchanged, and the manager is not asked', () => {
@@ -379,7 +379,7 @@ describe('boomDistanceWithObjects: what main.ts runs after the landblock clip', 
   it('no blockers near: unchanged', () => {
     const r = door();
     const s = createViewerObjectSweep(r.physics);
-    expect(boomDistanceWithObjects(s, r.som, new THREE.Vector3(r.ox - 300, r.floor + 1.5, r.oy + 300), 1, 0, 0, BOOM, 5.5)).toBe(5.5);
+    expect(boomDistanceWithObjects(s, r.som, new Vec3(r.ox - 300, r.floor + 1.5, r.oy + 300), 1, 0, 0, BOOM, 5.5)).toBe(5.5);
   });
 });
 
@@ -407,7 +407,7 @@ describe('a part BSP far from its origin is still a candidate', () => {
   it('is returned for a boom passing 5 m from the origin, and clips it', () => {
     const { m, o } = rig();
     expect(o.collisionRadius).toBeLessThan(1);
-    const pivot = new THREE.Vector3(o.worldX - 3, o.worldY + 1.5, o.worldZ + 5);
+    const pivot = new Vec3(o.worldX - 3, o.worldY + 1.5, o.worldZ + 5);
     const s = createViewerObjectSweep(() => far);
     expect(m.getViewerBlockersNear(pivot.x, pivot.z, 12, [], pivot.x + 6, pivot.z)).toHaveLength(1);
     expect(s.clip(m, pivot, 1, 0, 0, BOOM, BOOM)).toBeCloseTo(3 - 0.1 - R, 1);

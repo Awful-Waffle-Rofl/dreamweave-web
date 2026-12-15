@@ -14,18 +14,16 @@
  * about 1650 rays, including BackSide meshes, mirrored and skewed roots, degenerate triangles and geometry with a computed boundingBox. Real scene (needs the dats): 43 portal.dat Setups with held items, about 1600 rays.
  */
 import { describe, expect, it } from 'vitest';
-import { existsSync } from 'node:fs';
-import * as THREE from 'three';
 import {
   computePickSphere, nearestPartHit, occluderNearer, pickParts, rayPartDistance, rayPartFirstHitBuf, selfWinsPick,
   PICK_BACK_SIDE, PICK_DOUBLE_SIDE, PICK_FRONT_SIDE, type PickPart, type PickRay,
 } from '@ac/world-geom/pickGeom.js';
-import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { heapGrowthBytes, leastGrowth } from './_harness/heapGrowth.js';
 import { buildSyntheticScene, raysFor, type PickScene } from './_harness/worldGeomPickScene.js';
 import { ownAnswerLine, partsOfScene, pureAnswerLine } from './_harness/worldGeomPickParts.js';
 import { ownFindUnderRay } from '../packages/renderer/src/world/PickOcclusion.js';
 import { REAL_PICK_GOLDEN, SYNTH_PICK_GOLDEN, type PickSceneGolden } from './_harness/worldGeomPickGoldenValues.js';
+import { PICK_SPHERE_GOLDEN } from './_harness/worldGeomPickSphereGolden.js';
 
 function checkScene(scene: PickScene, golden: PickSceneGolden): void {
   const rays = raysFor(scene);
@@ -103,22 +101,15 @@ describe('@ac/world-geom pick - synthetic scene vs the pinned pre-extraction ans
     for (const [k, l] of Object.entries(SYNTH_PICK_GOLDEN.answers)) if (k.startsWith('h ')) expect(l, k).toMatch(/ self:none alone:none occ:00$/);
   });
 
-  it('computePickSphere is three\'s computeBoundingSphere, bit for bit, on every mesh', () => {
-    let n = 0;
-    for (const p of partsOfScene(scene).objects) {
-      const g = p.mesh.geometry;
-      g.boundingSphere = null;
-      g.computeBoundingSphere();
+  it('computePickSphere is three\'s computeBoundingSphere, bit for bit, on every mesh (the recorded three 0.186.1 spheres)', () => {
+    const parts = partsOfScene(scene).objects;
+    expect(parts.length).toBe(PICK_SPHERE_GOLDEN.length);
+    parts.forEach((p, n) => {
       const s = computePickSphere(p.positions);
-      expect([s.x, s.y, s.z, s.r].map(String)).toEqual([g.boundingSphere!.center.x, g.boundingSphere!.center.y, g.boundingSphere!.center.z, g.boundingSphere!.radius].map(String));
-      n++;
-    }
-    expect(n).toBeGreaterThan(40);
+      expect([s.x, s.y, s.z, s.r].map(String).join(' '), `mesh ${n}`).toBe(PICK_SPHERE_GOLDEN[n]);
+    });
+    expect(parts.length).toBeGreaterThan(40);
   });
-});
-
-describe.skipIf(!existsSync(DAT_PATHS.portal))('@ac/world-geom pick - real Setups crowd vs the pinned pre-extraction answers', () => {
-
 });
 
 // ---------------------------------------------------------------- hand-built cases with literal answers
@@ -229,15 +220,9 @@ describe('@ac/world-geom pickGeom - literal cases', () => {
   });
 });
 
-// Kept so an unused-import check does not drop THREE: the harness needs three to build the scenes, and a plain Raycaster is the control below.
-describe('control: three\'s own raycast of a hand-built quad gives the same distance', () => {
+// This was a control against three's own Raycaster; three is gone, so the answer it pinned is the hand-derived one: a quad at z = 2 seen from z = 10 is 8 away.
+describe('control: a hand-built quad has the hand-derived distance', () => {
   it('quad at z = 2 from z = 10', () => {
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 2, 1, -1, 2, 1, 1, 2, -1, 1, 2]), 3));
-    g.setIndex([0, 1, 2, 0, 2, 3]);
-    const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
-    m.updateMatrixWorld(true);
-    const rc = new THREE.Raycaster(new THREE.Vector3(0, 0, 10), new THREE.Vector3(0, 0, -1));
-    expect(rc.intersectObject(m)[0].distance).toBe(rayPartDistance(ray(0, 0, 10, 0, 0, -1), quadPart(1, 2, PICK_DOUBLE_SIDE)));
+    expect(rayPartDistance(ray(0, 0, 10, 0, 0, -1), quadPart(1, 2, PICK_DOUBLE_SIDE))).toBe(8);
   });
 });

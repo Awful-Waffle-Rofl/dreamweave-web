@@ -16,9 +16,9 @@
  *   ACE DatManager.ITERATION_HIRES = 497; ACViewer TextureCache resolves a
  *   0x06 id from portal.dat first, then HighResDat.
  */
+import { RGBAFormat, TestTexture } from './_harness/testNode.js';
 import { describe, it, expect, beforeAll, afterEach } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
-import * as THREE from 'three';
 import { HIFI_DAT_ID, VERY_HIGH_ENVIRONMENT_TEXTURE_DETAIL, retainedSurfaceTextureLevels, TextureSamplerPrefs, textureSamplerPrefs } from '../packages/renderer/src/models/TextureSamplerPrefs.js';
 import { type RgbaImage } from '@ac/world-geom/TextureDecoder.js';
 import { TextureManager } from '../packages/renderer/src/models/TextureManager.js';
@@ -102,14 +102,14 @@ function rgba(width: number, height: number, fill = 0x80): RgbaImage {
   return { data: new Uint8Array(width * height * 4).fill(fill), width, height };
 }
 
-function dataTexture(img: RgbaImage): THREE.DataTexture {
-  const tex = new THREE.DataTexture(img.data, img.width, img.height, THREE.RGBAFormat);
+function dataTexture(img: RgbaImage): TestTexture {
+  const tex = new TestTexture(img.data, img.width, img.height, RGBAFormat);
   tex.needsUpdate = true;
   return tex;
 }
 
-const dims = (tex: THREE.Texture) => [(tex.image as RgbaImage).width, (tex.image as RgbaImage).height];
-const px0 = (tex: THREE.Texture) => (tex.image as unknown as RgbaImage).data[0];
+const dims = (tex: TestTexture) => [(tex.image as RgbaImage).width, (tex.image as RgbaImage).height];
+const px0 = (tex: TestTexture) => (tex.image as unknown as RgbaImage).data[0];
 
 describe('CORE.17.h.g.c.d — RenderTexture::DropUnwantedLevels + the HiFi DAT id', () => {
   it('HiFi_String_As_Int is the little-endian "HiFi" and Very High is choice 0', () => {

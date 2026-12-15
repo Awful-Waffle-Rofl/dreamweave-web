@@ -21,10 +21,10 @@
  * (the portals reached and their rectangles); C3-z deleted three's scissored per-rectangle draw
  * (renderIndoorView) and the tests that drove it: acgl2 draws the cells under these rectangles.
  */
+import { Mat4, TestCamera, Vec3 } from './_harness/testNode.js';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import * as THREE from 'three';
 import {
   cellPortalGraph as cellPortalGraphAt, FULL_VIEW, portalClipRect as portalClipRectAt,
   type CellPortalData, type CellPortalView as WgCellPortalView, type ClipRect, type PortalGraph as WgPortalGraph,
@@ -34,22 +34,22 @@ import { mirrorCameraX } from './_harness/mirrorCameraX.js';
 import { floodFromCamera as floodIndoorView } from './_harness/indoorFlood.js';
 
 /** The graph and its portals with three vectors for the polygon vertices, as this file's fixtures build them. */
-type CellPortalView = WgCellPortalView<THREE.Vector3>;
-type PortalGraph = WgPortalGraph<THREE.Vector3>;
-const threeVertex = (x: number, y: number, z: number): THREE.Vector3 => new THREE.Vector3(x, y, z);
+type CellPortalView = WgCellPortalView<Vec3>;
+type PortalGraph = WgPortalGraph<Vec3>;
+const threeVertex = (x: number, y: number, z: number): Vec3 => new Vec3(x, y, z);
 const cellPortalGraph = (ids: Iterable<number>, data: (id: number) => CellPortalData | null) => cellPortalGraphAt(ids, data, threeVertex);
-const portalClipRect = (verts: readonly THREE.Vector3[], viewProj: THREE.Matrix4, parent: ClipRect, out: ClipRect): boolean => portalClipRectAt(verts, viewProj.elements, parent, out);
+const portalClipRect = (verts: readonly Vec3[], viewProj: Mat4, parent: ClipRect, out: ClipRect): boolean => portalClipRectAt(verts, viewProj.elements, parent, out);
 
 const REPO = resolve(__dirname, '..');
 
 afterEach(() => { vi.restoreAllMocks(); });
 
 /** The game's camera: 90° vertical at 2:1, mirrored as SceneManager mirrors it. */
-const gameCamera = (aspect = 2) => mirrorCameraX(new THREE.PerspectiveCamera(90, aspect, 0.1, 4000));
+const gameCamera = (aspect = 2) => mirrorCameraX(new TestCamera(90, aspect, 0.1, 4000));
 
 /** A square portal 2 m wide in the plane z = `z` (three world), seen through only by a viewer on its `viewer` side. */
 function squarePortal(other: number, z: number, x = 0, viewer: 'viewer+z' | 'viewer-z' = 'viewer+z'): CellPortalView {
-  const verts = [new THREE.Vector3(x - 1, -1, z), new THREE.Vector3(x + 1, -1, z), new THREE.Vector3(x + 1, 1, z), new THREE.Vector3(x - 1, 1, z)];
+  const verts = [new Vec3(x - 1, -1, z), new Vec3(x + 1, -1, z), new Vec3(x + 1, 1, z), new Vec3(x - 1, 1, z)];
   // AC (x, y, z) = three (x, z, y): the plane is AC y = z, normal +y.
   return { other, plane: { nx: 0, ny: 1, nz: 0, d: -z }, requirePositive: viewer === 'viewer+z', verts };
 }
@@ -57,7 +57,7 @@ function squarePortal(other: number, z: number, x = 0, viewer: 'viewer+z' | 'vie
 describe('floodIndoorView — PView::ConstructView as screen rectangles (synthetic cells)', () => {
   // Camera at the origin looking down -z. Cell 1 (the viewer's) has a portal ahead (z -4) to 2, one
   // behind (z +4) to 3, and an outside portal; 2 leads on to 4 (z -8) and back to 1; 5 is not in the PVS.
-  const cam = () => { const c = new THREE.PerspectiveCamera(60, 1, 0.1, 1000); c.updateMatrixWorld(); return c; };
+  const cam = () => { const c = new TestCamera(60, 1, 0.1, 1000); c.updateMatrixWorld(); return c; };
   const graph = (): Map<number, CellPortalView[]> => new Map([
     [1, [squarePortal(2, -4), squarePortal(3, 4, 0, 'viewer-z'), { ...squarePortal(0xffff, -4, 5), other: 0xffff }, squarePortal(5, -4, -3)]],
     [2, [squarePortal(4, -8), squarePortal(1, -4, 0, 'viewer-z')]],
@@ -96,13 +96,13 @@ describe('floodIndoorView — PView::ConstructView as screen rectangles (synthet
 
   it('portalClipRect cuts a polygon at the eye, not at the near plane: a doorway the camera stands in opens the whole view', () => {
     const c = cam();
-    const vp = new THREE.Matrix4().multiplyMatrices(c.projectionMatrix, c.matrixWorldInverse);
+    const vp = new Mat4().multiplyMatrices(c.projectionMatrix, c.matrixWorldInverse);
     const out: ClipRect = { x0: 0, y0: 0, x1: 0, y1: 0 };
     // 5 cm ahead (nearer than the 0.1 m near plane), 2 m square: covers the screen.
     expect(portalClipRect(squarePortal(2, -0.05).verts, vp, FULL_VIEW, out)).toBe(true);
     expect(out).toEqual(FULL_VIEW);
     // Straddling the eye (half behind it): still the forward half's rectangle.
-    const straddle = [new THREE.Vector3(-1, -1, 1), new THREE.Vector3(-1, -1, -3), new THREE.Vector3(-1, 1, -3), new THREE.Vector3(-1, 1, 1)];
+    const straddle = [new Vec3(-1, -1, 1), new Vec3(-1, -1, -3), new Vec3(-1, 1, -3), new Vec3(-1, 1, 1)];
     expect(portalClipRect(straddle, vp, FULL_VIEW, out)).toBe(true);
     expect(out.x0).toBe(-1);
     expect(out.x1).toBeLessThan(0);
@@ -147,7 +147,7 @@ async function loadCellWorld(portal: string, cell: string, ac1999: boolean, view
   return { pvs, graph, collision };
 }
 
-const centre = (p: CellPortalView) => p.verts.reduce((a, v) => a.add(v), new THREE.Vector3()).multiplyScalar(1 / p.verts.length);
+const centre = (p: CellPortalView) => p.verts.reduce((a, v) => a.add(v), new Vec3()).multiplyScalar(1 / p.verts.length);
 
 interface EraCase {
   era: string; portal: string; cell: string; ac1999: boolean;
@@ -197,7 +197,7 @@ for (const e of ERAS) {
       const a = centre(inward), b = centre(out);
       const eye = a.clone().add(b).multiplyScalar(0.5);
       const outward = b.clone().sub(a).setY(0).normalize();
-      const dir = outward.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), (yaw * Math.PI) / 180);
+      const dir = outward.clone().applyAxisAngle(new Vec3(0, 1, 0), (yaw * Math.PI) / 180);
       dir.y = Math.tan((pitch * Math.PI) / 180);
       const cam = gameCamera();
       cam.position.copy(eye);
@@ -266,8 +266,8 @@ describe.skipIf(!(existsSync(resolve(REPO, BUNKER.portal)) && existsSync(resolve
     let w: CellWorld;
     beforeAll(async () => { w = await loadCellWorld(BUNKER.portal, BUNKER.cell, false, BUNKER.hut); }, 120_000);
     // AC block-local -> three world (0xA9B4: x 169*192, y 180*192).
-    const at = (x: number, y: number, z: number) => new THREE.Vector3(0xa9 * 192 + x, z, 0xb4 * 192 + y);
-    const look = (from: THREE.Vector3, to: THREE.Vector3) => {
+    const at = (x: number, y: number, z: number) => new Vec3(0xa9 * 192 + x, z, 0xb4 * 192 + y);
+    const look = (from: Vec3, to: Vec3) => {
       const cam = gameCamera();
       cam.position.copy(from);
       cam.lookAt(to);

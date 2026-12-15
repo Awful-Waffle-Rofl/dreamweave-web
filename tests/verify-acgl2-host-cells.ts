@@ -12,12 +12,12 @@
  *
  * The last block walks the real dungeon 0x5950 through the real cell flood (dats; skipped without them).
  */
+import { TestCamera } from './_harness/testNode.js';
 import { cameraRecordOf, recordOfCamera } from './_harness/cameraRecordOf.js';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
 import * as v8 from 'node:v8';
 import * as vm from 'node:vm';
-import * as THREE from 'three';
 import {
   Acgl2CellFeedHub, CELL_MODE_DUNGEON, CELL_MODE_INDOOR_VIEW, CELL_MODE_OUTDOORS, CELL_REFUSED_RETRY_FRAMES, CELL_RETRIES_PER_FRAME,
   type Acgl2CellFeed, type CellFrame, type CellFrameSources, type IndoorViewLike, type SurfaceBlockLike,
@@ -579,7 +579,7 @@ describe('Acgl2CellFeedHub: the frame equals what three draws (census)', () => {
     };
     const graph = cellPortalGraph([0x101, 0x102, 0x103], cellData)!;
     expect(graph).toBeTruthy();
-    const cam = new THREE.PerspectiveCamera(65, 16 / 9, 0.1, 500);
+    const cam = new TestCamera(65, 16 / 9, 0.1, 500);
     cam.position.set(5, 1, 0);
     cam.lookAt(50, 1, 0);
     cam.updateMatrixWorld();
@@ -794,7 +794,7 @@ describe.skipIf(!haveDat)('Acgl2CellFeedHub on the real dungeon 0x5950', () => {
       w.setGroups([...pvs].map((c) => ((id & 0xffff0000) | c) >>> 0));
       w.player = id;
       for (const yaw of [0, Math.PI / 2, Math.PI, 3 * Math.PI / 2]) {
-        const cam = new THREE.PerspectiveCamera(65, 16 / 9, 0.1, 500);
+        const cam = new TestCamera(65, 16 / 9, 0.1, 500);
         cam.position.set(ax, az, ay);
         cam.lookAt(ax + Math.cos(yaw) * 20, az, ay + Math.sin(yaw) * 20);
         cam.updateMatrixWorld();

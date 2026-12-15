@@ -382,7 +382,6 @@ async function captureScenes(page: Page): Promise<Array<Scene & { file: string }
       }
       if (hideParticles) {
         await page.evaluate(() => {
-          (window as any).__ac?.sceneManager?.scene?.traverse((o: any) => { if (o.userData?.acRegressionHidden) { o.visible = true; delete o.userData.acRegressionHidden; } });
           (window as any).__ac?.spellEffects?.forEachSystem((_s: unknown, o: any) => { if (o.userData?.acRegressionHidden) { o.visible = true; delete o.userData.acRegressionHidden; } });
         });
       }

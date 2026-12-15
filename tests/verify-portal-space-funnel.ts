@@ -20,7 +20,6 @@
  */
 import { describe, it, expect, beforeAll } from 'vitest';
 import fs from 'fs';
-import * as THREE from 'three';
 import { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import { TextureManager } from '@ac/renderer/models/TextureManager.js';
 import { MaterialFactory } from '@ac/renderer/models/MaterialFactory.js';

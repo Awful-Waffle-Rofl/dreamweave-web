@@ -25,7 +25,8 @@ export const INTERIOR_STATE_JS = `(() => {
   const r = som && som.records ? som.records.self : null;
   const self = r ? { cellId: r.cellId, cellHex: hex(r.cellId), drawn: !!r.drawn, hidden: !!r.hidden, viewerFadeQ: r.viewerFadeQ, pos: [r.pos[0], r.pos[1], r.pos[2]], partCount: r.partCount, drawnFrame: r.drawnFrame } : null;
   let coll = null; try { const c = d.collisionState(); coll = { cell: hex(c.cellId), inDungeon: c.inDungeon === undefined ? null : !!c.inDungeon, cells: c.cells, frame: c.serverFrame ? { x: c.serverFrame.x, y: c.serverFrame.y, z: c.serverFrame.z } : null }; } catch (e) { coll = String(e); }
-  const cam = ac && ac.sceneManager && ac.sceneManager.camera ? { x: ac.sceneManager.camera.position.x, y: ac.sceneManager.camera.position.y, z: ac.sceneManager.camera.position.z } : null;
+  const camRec = ac && ac.sceneManager ? ac.sceneManager.cameraRecord : null; // C14z: the camera is the record (there is no three camera)
+  const cam = camRec && camRec.pos ? { x: camRec.pos[0], y: camRec.pos[1], z: camRec.pos[2] } : null;
   const sealed = !!(ac && ac.skybox && ac.skybox.isSealedInterior);
   // acgl2's own books for the cells: whether it holds the player's cell and its neighbours, and the last cell frame it was handed (mode 2 = dungeon).
   const inst = ac && ac.acgl2 && typeof ac.acgl2.debugInstance === 'function' ? ac.acgl2.debugInstance() : null;

@@ -111,7 +111,7 @@ describe('a held copy\'s emitter reads its cell flag from its holder\'s record a
     const holder = new ObjectRecord();
     holder.inCell = true;
     const copy = fileHeldCopy(holder, 0x80000001, RIGHT_HAND, 0, { setupId: ITEM_SETUP, objScale: 1 });
-    const src = makeRecordEmitterFrameSource(undefined, copy, { x: 0, y: 0, z: 0 }, NO_PART);
+    const src = makeRecordEmitterFrameSource(copy, { x: 0, y: 0, z: 0 }, NO_PART);
     expect(src.inCell?.()).toBe(true);
     holder.inCell = false;
     expect(src.inCell?.()).toBe(false);

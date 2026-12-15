@@ -1,4 +1,4 @@
-import type * as THREE from 'three';
+import { TestNode } from './testNode.js';
 import { buildAppearanceOverrides } from '@ac/world-geom/appearance.js';
 import { setServerTranslucency } from './nodePartWriters.ts';
 import { heldItemPlacement, type ItemVisualDesc } from '../../packages/renderer/src/models/WieldedItemVisual.js';
@@ -18,7 +18,7 @@ export interface WieldedMeshBuilder {
     partChanges?: Map<number, number>,
     perPartTextureOverrides?: Map<number, Map<number, number>>,
     paletteColors?: number[],
-  ): THREE.Group | null;
+  ): TestNode | null;
 }
 
 /**
@@ -30,7 +30,7 @@ export function buildWieldedItemMesh(
   visual: ItemVisualDesc,
   placement: number | undefined,
   loadPaletteColors: (paletteId: number) => number[] | null | undefined,
-): THREE.Group | null {
+): TestNode | null {
   placement = heldItemPlacement(placement, visual);
   const ov = buildAppearanceOverrides(visual, loadPaletteColors);
   const mesh = builder.createSetupMeshWithOverrides(
@@ -47,9 +47,9 @@ export function buildWieldedItemMesh(
  * `root`. The holder's chain scale is divided back out of the copy (cancelHolderScale). Returns the copies removed.
  */
 export function attachHeldChild(
-  root: THREE.Object3D, part: THREE.Object3D, itemMesh: THREE.Object3D, parentLocation: number, wieldedGuid: number,
-): THREE.Object3D[] {
-  const prior: THREE.Object3D[] = [];
+  root: TestNode, part: TestNode, itemMesh: TestNode, parentLocation: number, wieldedGuid: number,
+): TestNode[] {
+  const prior: TestNode[] = [];
   root.traverse((o) => {
     if (o !== itemMesh && o.name?.startsWith('wielded_') && o.userData?.wieldedGuid === wieldedGuid) prior.push(o);
   });
@@ -65,9 +65,9 @@ export function attachHeldChild(
  * CPhysicsObj::UpdateChild @ 00512d50 places a child at Frame::combine(holder part frame, holding frame): frames carry no scale, so neither the holding offset nor the child is
  * scaled by its holder; the child keeps its own scale. The copy hangs under the scaled part node, so the chain's scale is divided back out of the copy's local offset and scale.
  */
-export function cancelHolderScale(root: THREE.Object3D, part: THREE.Object3D, itemMesh: THREE.Object3D): void {
+export function cancelHolderScale(root: TestNode, part: TestNode, itemMesh: TestNode): void {
   let sx = 1, sy = 1, sz = 1;
-  for (let n: THREE.Object3D | null = part; n; n = n.parent) {
+  for (let n: TestNode | null = part; n; n = n.parent) {
     sx *= n.scale.x; sy *= n.scale.y; sz *= n.scale.z;
     if (n === root) break;
   }
@@ -77,17 +77,17 @@ export function cancelHolderScale(root: THREE.Object3D, part: THREE.Object3D, it
 }
 
 /** The guid of the held item whose copy `hit` belongs to, below `root` (innermost first), or 0 when `hit` is the holder's own part. */
-export function heldCopyGuidAt(hit: THREE.Object3D | null | undefined, root: THREE.Object3D): number {
+export function heldCopyGuidAt(hit: TestNode | null | undefined, root: TestNode): number {
   for (let n = hit; n && n !== root; n = n.parent) {
     const guid = n.userData?.wieldedGuid;
-    if (guid && n.name?.startsWith('wielded_')) return guid;
+    if (guid && n.name?.startsWith('wielded_')) return guid as number;
   }
   return 0;
 }
 
 /** The held copies (`wielded_*` meshes) anywhere under `root`, optionally of one item. */
-export function heldCopiesUnder(root: THREE.Object3D, wieldedGuid?: number): THREE.Object3D[] {
-  const out: THREE.Object3D[] = [];
+export function heldCopiesUnder(root: TestNode, wieldedGuid?: number): TestNode[] {
+  const out: TestNode[] = [];
   root.traverse((o) => {
     if (o === root || !o.name?.startsWith('wielded_') || !o.userData?.wieldedGuid) return;
     if (wieldedGuid === undefined || o.userData.wieldedGuid === wieldedGuid) out.push(o);
@@ -99,7 +99,7 @@ export function heldCopiesUnder(root: THREE.Object3D, wieldedGuid?: number): THR
  * The holder's scale changed by `ratio` (new / old ObjScale): its held copies keep their own size and holding offset (cancelHolderScale), so the outermost copies are rescaled by
  * 1 / ratio; nested ones ride on them.
  */
-export function rescaleHeldCopiesForHolder(root: THREE.Object3D, ratio: number): void {
+export function rescaleHeldCopiesForHolder(root: TestNode, ratio: number): void {
   if (!(ratio > 0) || ratio === 1) return;
   for (const o of heldCopiesUnder(root)) {
     if (heldCopyGuidAt(o.parent, root)) continue;

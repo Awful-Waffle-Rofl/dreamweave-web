@@ -3,7 +3,6 @@
  * retail star dome's state from the sky layer record, and the two new GfxWorldEnv members.
  */
 import { describe, expect, it } from 'vitest';
-import * as THREE from 'three';
 import { ANCHOR_AXIS, celestialAngle, celestialMatrix, refToThree, rotateRef } from '../packages/renderer/src/dreamweave/gfx/sky/rotation.js';
 import { createSkyLayersRecord, setSkyLayers, type SkyLayer, type SkyLayersRecord } from '@ac/world-geom/records/skyLayers.js';
 import { readDome } from '../packages/renderer/src/dreamweave/gfx/sky/dome.js';
