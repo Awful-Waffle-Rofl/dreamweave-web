@@ -3,7 +3,7 @@
  * (x, y), a fake renderer that draws into it, the REAL SceneManager, and a fake page environment with listener counters and a
  * hand-run microtask. No browser, no three.js GL.
  */
-import * as THREE from 'three';
+import { TestCamera, TestNode } from './testNode.js';
 import { SceneManager } from '../../packages/renderer/src/scene/SceneManager.js';
 import type { WorldCanvas } from '../../packages/renderer/src/scene/WorldCanvas.js';
 import { noteAcgl2Frame } from '../../packages/renderer/src/dreamweave/acgl2/frameCount.js';
@@ -132,7 +132,7 @@ export interface Rig {
   canvas: RigCanvas & ReturnType<typeof fakeTarget>;
   win: ReturnType<typeof fakeTarget> & { innerWidth: number; innerHeight: number };
   doc: ReturnType<typeof fakeTarget> & { visibilityState: string; body: { children: unknown[] } | null };
-  renderer: Omit<BlackFrameRenderer, 'stats'> & { stats: { textures: number }; renders: number; throwOnRender: boolean; pixelRatioCalls: number; render(s: THREE.Object3D, c: THREE.Camera): void; };
+  renderer: Omit<BlackFrameRenderer, 'stats'> & { stats: { textures: number }; renders: number; throwOnRender: boolean; pixelRatioCalls: number; render(s: TestNode, c: TestCamera): void; };
   page: BlackFramePage & { covering: boolean; worldHidden: boolean; revealPending: boolean; busy: boolean; indoor: boolean; state: number; epoch: number };
   control: BlackFrameControl;
   warns: string[];
@@ -163,7 +163,7 @@ export function makeRig(opts: { width?: number; height?: number; now?: () => num
     getContext: () => gl,
     stats: { textures: 0 },
     // acgl2's world draw (the worldDrawHook below): the install counts one frame per call, with its draw and triangle counts
-    render(_s: THREE.Object3D, _c: THREE.Camera) {
+    render(_s: TestNode, _c: TestCamera) {
       if (renderer.throwOnRender) throw new Error('shader exploded');
       renderer.renders++;
       noteAcgl2Frame(120, 50000);
@@ -172,7 +172,7 @@ export function makeRig(opts: { width?: number; height?: number; now?: () => num
   } as unknown as Rig['renderer'];
   const sm = new SceneManager();
   sm.renderer = renderer as unknown as WorldCanvas;
-  sm.worldDrawHook = (rr, s) => { (rr as unknown as Rig['renderer']).render(s, undefined as unknown as THREE.Camera); }; // stands in for acgl2's hook: the only world draw
+  sm.worldDrawHook = (rr, s) => { (rr as unknown as Rig['renderer']).render(s as never, undefined as unknown as TestCamera); }; // stands in for acgl2's hook: the only world draw
   const win = Object.assign(fakeTarget(), { innerWidth: canvas.width, innerHeight: canvas.height });
   const doc = Object.assign(fakeTarget(), { visibilityState: 'visible', body: { children: [] as unknown[] } as { children: unknown[] } | null });
   const page = { covering: false, worldHidden: false, revealPending: false, busy: false, indoor: false, state: 0, epoch: 0 } as unknown as Rig['page'];

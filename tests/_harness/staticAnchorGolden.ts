@@ -1,5 +1,5 @@
 // C3-sc goldens, computed by a scratch script (outside tests/, not committed) from the OLD three read:
-// a script anchor (an Object3D at a pose, a uniform scale) with `part_N` children placed from the Setup's rest placement (SetupModelRenderer.recordAnchorParts), read as
+// a script anchor (an Object3D at a pose, a uniform scale) with `part_N` children placed from the Setup's rest placement (the old SetupModelRenderer.recordAnchorParts), read as
 // `node.updateWorldMatrix(true, false); node.matrixWorld.decompose(pos, quat, scale)` (the emitter's old frame), at three roots; and a building shell's footprint as the old
 // pooled exterior gave it: each part geometry's bounding box (`computeBoundingBox`) through its world matrix (`Box3.applyMatrix4`), the parts joined.
 export const ANCHOR_REST = [{"origin": {"x": 0, "y": 0, "z": 0}, "orientation": {"x": 0, "y": 0, "z": 0, "w": 1}}, {"origin": {"x": 0.2, "y": 0.05, "z": 1.77}, "orientation": {"x": 0, "y": 0, "z": 0, "w": 1}}, {"origin": {"x": -0.3, "y": 0.1, "z": 0.9}, "orientation": {"x": 0, "y": 0, "z": 0.24253562503633297, "w": 0.9701425001453319}}, {"origin": {"x": 1.1, "y": -0.4, "z": 0.25}, "orientation": {"x": 0.1, "y": 0.2, "z": 0.3, "w": 0.9273618495495703}}] as const;

@@ -6,8 +6,8 @@
  * on the REAL SceneManager, including the mechanism the recon found: dynamic resolution resizes the canvas AFTER the frame's
  * draw in the same task, which discards the frame (the "resize after draw" end-to-end case below).
  */
+import { TestCamera, TestNode } from './_harness/testNode.js';
 import { describe, it, expect, vi } from 'vitest';
-import * as THREE from 'three';
 import {
   BLACK_FRAME_CONFIG, BlackFrameWatcher, FF, SKIP, newFrameFacts, flagNames, type BlackFrameConfig,
 } from '../packages/renderer/src/dreamweave/perf/blackFrameWatcher.js';
@@ -727,7 +727,7 @@ describe('review fixes (PR #340): the read-back is collected at the START of the
     const rig = makeRig();
     rig.control.enable();
     const realRender = rig.renderer.render;
-    rig.renderer.render = ((s: THREE.Object3D, c: THREE.Camera) => { rig.gl.calls.push('DRAW'); realRender(s, c); }) as typeof realRender;
+    rig.renderer.render = ((s: TestNode, c: TestCamera) => { rig.gl.calls.push('DRAW'); realRender(s, c); }) as typeof realRender;
     for (let i = 0; i < 8; i++) rig.frame();
     rig.gl.calls.length = 0;
     rig.gl.waitArgs.length = 0;

@@ -11,15 +11,13 @@
  * The 1999 viewer light: SmartBox_SetBrightness @ 0x40df93 stores b·4.5 + b·4.5, and
  * SmartBox_set_viewer @ 0x40e2ad copies it into the light's intensity and falloff.
  *
- * Drives the shipped RetailLighting (JS mirrors + the real three.js Lambert shader patch +
- * applyRetailLighting's program key), EraWorldRules and ViewerLight.
+ * Drives the world-geom JS mirrors (lightingMath), EraWorldRules and ViewerLight. The three.js Lambert shader patch
+ * and its program key were retired with RetailLighting (no consumer: acgl2 has no 0x583330 point-light branch).
  */
-import { afterEach, describe, expect, it } from 'vitest';
-import * as THREE from 'three';
+import { describe, expect, it } from 'vitest';
 import { eraClientRules } from '../packages/renderer/src/era/EraFeatures.js';
 import { eraProfile } from '../packages/renderer/src/era/EraProfiles.js';
 import { sliderBrightness, landscapeMinAmbient } from '../packages/renderer/src/era/EraWorldRules.js';
-import { applyRetailLighting, patchLambertVertex, pointLightCacheKey, pointLightRule, POINT_1999_DEFINE } from '../packages/renderer/src/models/RetailLighting.js';
 import { ac1999PointLight, retailStaticPointLight, retailHardwarePointLight, retailLightRange, AC1999_POINT_WRAP_BIAS, AC1999_POINT_WRAP_SCALE } from '@ac/world-geom/lightingMath.js';
 import {
   setViewerLightLevel, viewerLightLevel, VIEWER_LIGHT_FALLOFF, VIEWER_LIGHT_INTENSITY,
@@ -39,7 +37,6 @@ const O: V3 = [0, 0, 0];
 const UP: V3 = [0, 0, 1];
 const WHITE: V3 = [1, 1, 1];
 
-afterEach(() => { pointLightRule.value = 'd3d'; });
 
 describe('the era rules', () => {
   it('1999 lights every point light in software (0x583330) with a brightness-driven viewer light; end of retail and Dark Majesty keep D3D', () => {
@@ -99,46 +96,6 @@ describe('0x583330 — the 1999 point light, against hand-computed values', () =
   });
 });
 
-describe('the shader patch follows the rule', () => {
-  const vsrc = THREE.ShaderLib.lambert.vertexShader;
-
-  it('software1999 compiles the 0x583330 branch in for every kind with point lights; d3d leaves the shader as it was', () => {
-    for (const kind of ['envcell', 'cellobject', 'object'] as const) {
-      const v99 = patchLambertVertex(vsrc, kind, 'software1999');
-      const eol = patchLambertVertex(vsrc, kind, 'd3d');
-      expect(v99).toContain(`#define ${POINT_1999_DEFINE}\n`);
-      expect(eol).not.toContain(`#define ${POINT_1999_DEFINE}`);
-      // the same text otherwise: the branch is preprocessor-selected
-      expect(v99.replace(`#define ${POINT_1999_DEFINE}\n`, '')).toBe(eol);
-      // the default is the boot-time rule
-      expect(patchLambertVertex(vsrc, kind)).toBe(eol);
-    }
-    const v = patchLambertVertex(vsrc, 'envcell', 'software1999');
-    const branch = v.slice(v.indexOf(`#ifdef ${POINT_1999_DEFINE}`), v.indexOf('#else', v.indexOf(`#ifdef ${POINT_1999_DEFINE}`)));
-    expect(branch).toContain('if ( d >= light.distance / 1.5 ) return vec3( 0.0 );');
-    expect(branch).toContain('float f99 = ( 0.5 * d + dot( n, lv ) ) * 0.6666667;');
-    expect(branch).toContain('return light.color * ( d * d <= 1.0 ? f99 / d : f99 / ( d * d * d ) );');
-    // end of retail's calc_point_light and hardware term sit in the #else
-    const rest = v.slice(v.indexOf('#else', v.indexOf(`#ifdef ${POINT_1999_DEFINE}`)));
-    expect(rest).toContain('if ( light.decay < 0.0 ) {');
-    expect(rest).toContain('return light.color * saturate( dot( n, lv ) / d ) / d;');
-  });
-
-  it('the program key carries the rule (end of retail\'s keys unchanged)', () => {
-    expect(pointLightCacheKey('d3d')).toBe('');
-    expect(pointLightCacheKey('software1999')).toBe('|acPoint:software1999');
-    const eolMat = applyRetailLighting(new THREE.MeshLambertMaterial(), 'envcell');
-    pointLightRule.value = 'software1999';
-    const m99 = applyRetailLighting(new THREE.MeshLambertMaterial(), 'envcell');
-    expect(eolMat.customProgramCacheKey()).not.toContain('acPoint');
-    expect(m99.customProgramCacheKey()).toBe(`${eolMat.customProgramCacheKey()}|acPoint:software1999`);
-    // the compile step injects the define the material was made under
-    const shader = { vertexShader: vsrc, fragmentShader: THREE.ShaderLib.lambert.fragmentShader, uniforms: {} } as unknown as THREE.WebGLProgramParametersWithUniforms;
-    pointLightRule.value = 'd3d';
-    m99.onBeforeCompile(shader, {} as THREE.WebGLRenderer);
-    expect(shader.vertexShader).toContain(`#define ${POINT_1999_DEFINE}`);
-  });
-});
 
 describe('the viewer light', () => {
   it('end of retail: the fixed 2.25 / 10 whatever the slider', () => {

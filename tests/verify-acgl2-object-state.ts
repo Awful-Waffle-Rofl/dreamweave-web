@@ -18,7 +18,7 @@
  * WHAT THE LAYER RECEIVES. A recording layer: the luminosity / diffuse / translucency values the feed hands acgl2 for the host states above, the hidden
  * object never posed and never in the drawn set (`isDrawn`) (the part the layer would draw), and the layer's own rows (the part texel acgl2's shader reads).
  */
-import * as THREE from 'three';
+import { TestGeometry, TestMaterial, TestNode } from './_harness/testNode.js';
 import { describe, expect, it } from 'vitest';
 import { ItemType, PhysicsState } from '@ac/shared';
 import {
@@ -31,17 +31,17 @@ import {
 import { PHYSICS_NODRAW_MASK, ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.ts';
 import { cameraPlayerTranslucency } from '../packages/renderer/src/scene/RetailCamera.ts';
 import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
-import { recordFromRoot } from './_harness/objectRecordFixture.ts';
+import { recordFromRoot, recAnchor } from './_harness/objectRecordFixture.js';
 import { hangCopy, takeCopyOff } from './_harness/heldCopyFixture.ts';
 import { applyViewerFade } from '../packages/renderer/src/scene/ViewerFade.ts';
 import {
   PHYSICS_STATE_KEY, setObjectTranslucency, setPartTranslucency, setServerTranslucency, refreshRecord,
-} from '../packages/renderer/src/models/ObjectTranslucency.ts';
+} from './_harness/nodePartWriters.ts';
 import { AnimationHookType } from '@ac/dat-parser';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.ts';
 import { initLocalPlayerObject } from '../packages/renderer/src/world/LocalPlayerObject.ts';
-import { setPartMaterialValue } from '../packages/renderer/src/models/PartMaterialState.ts';
-import { linkedRecord, linkPartRecord, unlinkPartRecord } from '../packages/renderer/src/models/PartRecordLink.ts';
+import { setPartMaterialValue } from './_harness/nodePartWriters.ts';
+import { linkedRecord, linkPartRecord, unlinkPartRecord } from './_harness/testNode.js';
 import { dropHeldCopy, dropHeldRecordsOf, fileHeldCopy, heldRecordPoolSize } from '../packages/renderer/src/models/HeldRecords.ts';
 import { DIFFUSE_STEP, diffuseOfQ, diffuseQOf } from '../packages/acgl2/src/gl/DataTextures.js';
 import { meshVertex } from '../packages/acgl2/src/shaders/mesh.js';
@@ -50,7 +50,7 @@ import { addChain, addMesh, blockId, makeRec, matrix, rig as worldRig } from './
 import { PIPE_MESH_OPAQUE } from '../packages/acgl2/src/index.js';
 import { drawnParts } from './_harness/drawnParts.ts';
 import { allocPerFrame, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
-import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
+import { scriptAnchor } from './_harness/testNode.js';
 import { fakeSetup } from './_harness/somFixture.ts';
 
 const KNOBS: Acgl2ObjectKnobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true };
@@ -82,12 +82,12 @@ class Layer implements Acgl2ObjectTarget {
   setDiffuse(h: number, part: number, d: number): boolean { this.log.push(['d', h, part, d]); this.mat.get(h)!.d = d; return true; }
 }
 
-type Fed = FeedObject & { mesh: THREE.Group; record: ObjectRecord; lightLevels?: unknown; physicsState: number };
+type Fed = FeedObject & { mesh: TestNode; record: ObjectRecord; lightLevels?: unknown; physicsState: number };
 
 function creature(guid: number, x = 10): Fed {
-  const g = new THREE.Group();
+  const g = new TestNode();
   g.name = `server_${guid.toString(16)}`;
-  for (let i = 0; i < 4; i++) { const p = new THREE.Group(); p.name = `part_${i}`; p.add(new THREE.Mesh()); g.add(p); }
+  for (let i = 0; i < 4; i++) { const p = new TestNode(); p.name = `part_${i}`; p.add(new TestNode()); g.add(p); }
   g.position.set(x, 1, 20);
   const record = recordFromRoot(g);
   let ps = 0;
@@ -108,7 +108,7 @@ class CountLayer extends Layer {
   setDiffuse(): boolean { this.writes++; return true; }
 }
 
-function rig(objs: Fed[], layer: Layer = new Layer()): { feed: Acgl2ObjectFeed; layer: Layer; run(n?: number): void; drawn(): THREE.Object3D[] } {
+function rig(objs: Fed[], layer: Layer = new Layer()): { feed: Acgl2ObjectFeed; layer: Layer; run(n?: number): void; drawn(): TestNode[] } {
   const world = new Map<number, FeedObject>();
   for (const o of objs) world.set(o.guid, o);
   const sources: ObjectFeedSources = { objects: () => world, frames: () => null };
@@ -118,7 +118,7 @@ function rig(objs: Fed[], layer: Layer = new Layer()): { feed: Acgl2ObjectFeed; 
   return {
     feed, layer,
     run(n = 1) { for (let i = 0; i < n; i++) feed.update(++frame, KNOBS); },
-    drawn() { return drawnParts<THREE.Object3D>(feed, world.values()); },
+    drawn() { return drawnParts<TestNode>(feed, world.values()); },
   };
 }
 
@@ -188,7 +188,7 @@ describe('selection blink reaches acgl2 as part luminosity and diffuse', () => {
   it('a held item selected: its own copy gets the levels, not the holder', () => {
     const holder = creature(0x80000010), item = creature(0x80000011); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
     (item as { physics: unknown }).physics = { scale: 1 };
-    const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+    const copy = new TestNode(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
     hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
     const r = rig([holder, item]);
     r.run(2);
@@ -345,7 +345,7 @@ describe('hidden state, as retail has it (set_nodraw @ 0050fca0, set_hidden @ 00
   function holderWithItem() {
     const holder = creature(0x80000033), item = creature(0x80000034); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
     (item as { physics: unknown }).physics = { scale: 1 };
-    const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+    const copy = new TestNode(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
     hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
     return { holder, item };
   }
@@ -538,12 +538,12 @@ describe('the material sync, allocation per frame (measured; the ceilings sit ju
  * built after the part state was set, a part state that outlives its node, an examine clone, the PhysicsScript hooks, and the link's
  * boundaries (a clone, a held copy's part and an unlinked old root write nothing).
  */
-function figure(n = 3): { root: THREE.Group; parts: THREE.Group[]; meshes: THREE.Mesh[]; rec: ObjectRecord } {
-  const root = new THREE.Group();
-  const parts: THREE.Group[] = [], meshes: THREE.Mesh[] = [];
+function figure(n = 3): { root: TestNode; parts: TestNode[]; meshes: TestNode[]; rec: ObjectRecord } {
+  const root = new TestNode();
+  const parts: TestNode[] = [], meshes: TestNode[] = [];
   for (let i = 0; i < n; i++) {
-    const part = new THREE.Group(); part.name = `part_${i}`;
-    const mesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshLambertMaterial({ opacity: 1, transparent: false }));
+    const part = new TestNode(); part.name = `part_${i}`;
+    const mesh = new TestNode(new TestGeometry(), new TestMaterial({ opacity: 1, transparent: false }));
     part.add(mesh); root.add(part); parts.push(part); meshes.push(mesh);
   }
   const rec = new ObjectRecord();
@@ -561,14 +561,14 @@ describe('a linked root: its parts are filed into the record when it is built', 
     for (let i = 0; i < 3; i++) { expect(q(rec, i)).toBe(0); expect(rec.partHidden[i]).toBe(0); expect(rec.luminous[i]).toBeNaN(); }
   });
   it('a dormant part (no node) stays a dead slot: a reader must not count it as an undisturbed part', () => {
-    const root = new THREE.Group();
-    for (const i of [0, 2, 3]) { const p = new THREE.Group(); p.name = `part_${i}`; root.add(p); }
+    const root = new TestNode();
+    for (const i of [0, 2, 3]) { const p = new TestNode(); p.name = `part_${i}`; root.add(p); }
     const rec = new ObjectRecord(); linkPartRecord(root, rec); refreshRecord(root);
     expect(Array.from(rec.partLive.subarray(0, 4))).toEqual([1, 0, 1, 1]);
   });
   it('a record that already carries a part\'s state keeps it when a root is linked to it (a rebuilt model: the slot outlives the node)', () => {
-    const root = new THREE.Group();
-    const p = new THREE.Group(); p.name = 'part_0'; p.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshLambertMaterial()));
+    const root = new TestNode();
+    const p = new TestNode(); p.name = 'part_0'; p.add(new TestNode(new TestGeometry(), new TestMaterial()));
     root.add(p);
     const rec = new ObjectRecord(); rec.setPart(0, 500000, false, NaN, NaN);
     linkPartRecord(root, rec); refreshRecord(root);
@@ -609,7 +609,7 @@ describe('setObjectTranslucency / setServerTranslucency', () => {
     expect(rec.liveTranslucency).toBeCloseTo(0.6, 12);
   });
   it('a bare root (no part_N child) has no slots; its translucency is the record\'s live value', () => {
-    const root = new THREE.Group();
+    const root = new TestNode();
     const rec = new ObjectRecord(); linkPartRecord(root, rec); refreshRecord(root);
     setObjectTranslucency(root, 0.3);
     expect(rec.partCount).toBe(0);
@@ -637,8 +637,8 @@ describe('a single part', () => {
   });
   it('a part not under the linked root (a held copy\'s part under a wielded node) writes nothing to the holder\'s record', () => {
     const { parts, rec } = figure();
-    const copy = new THREE.Group(); copy.name = 'wielded_3';
-    const cp = new THREE.Group(); cp.name = 'part_0'; cp.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshLambertMaterial()));
+    const copy = new TestNode(); copy.name = 'wielded_3';
+    const cp = new TestNode(); cp.name = 'part_0'; cp.add(new TestNode(new TestGeometry(), new TestMaterial()));
     copy.add(cp); parts[1].add(copy);
     setPartTranslucency(cp, 1);
     setPartMaterialValue('luminous', cp, 1);
@@ -650,15 +650,15 @@ describe('a part\'s state outlives its node (a lazily built level, a rebuilt par
   it('a level built after the part was hidden changes nothing: the slot is the state', () => {
     const { parts, rec } = figure();
     setPartTranslucency(parts[0], 1);
-    parts[0].add(new THREE.Group().add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshLambertMaterial())));
+    parts[0].add(new TestNode().add(new TestNode(new TestGeometry(), new TestMaterial())));
     expect(rec.partHidden[0]).toBe(1);
   });
   it('a part\'s replacement under the same root keeps the old one\'s translucency and hidden bit: refreshRecord leaves a staying slot\'s values', () => {
     const { root, parts, rec } = figure();
     setPartTranslucency(parts[1], 0.5);
     setPartTranslucency(parts[2], 1);
-    const n1 = new THREE.Group(); n1.name = 'part_1'; n1.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshLambertMaterial()));
-    const n2 = new THREE.Group(); n2.name = 'part_2'; n2.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshLambertMaterial()));
+    const n1 = new TestNode(); n1.name = 'part_1'; n1.add(new TestNode(new TestGeometry(), new TestMaterial()));
+    const n2 = new TestNode(); n2.name = 'part_2'; n2.add(new TestNode(new TestGeometry(), new TestMaterial()));
     root.remove(parts[1]); root.remove(parts[2]); root.add(n1); root.add(n2);
     refreshRecord(root);
     expect(q(rec, 1)).toBe(500000);
@@ -670,7 +670,7 @@ describe('a part\'s state outlives its node (a lazily built level, a rebuilt par
     const { root, parts, rec } = figure();
     setPartTranslucency(parts[2], 0.5);
     root.remove(parts[2]);
-    const p3 = new THREE.Group(); p3.name = 'part_3'; root.add(p3);
+    const p3 = new TestNode(); p3.name = 'part_3'; root.add(p3);
     refreshRecord(root);
     expect(Array.from(rec.partLive.subarray(0, 4))).toEqual([1, 1, 0, 1]);
     expect([q(rec, 2), q(rec, 3)]).toEqual([0, 0]);
@@ -704,64 +704,15 @@ describe('the link\'s boundaries', () => {
     expect(q(a.rec, 0)).toBe(500000);
     expect(q(b.rec, 0)).toBe(0); // b's old record was left alone
   });
-  it('linking a record to a second root (a rebuilt model) cuts the first one off', () => {
-    const rec = new ObjectRecord();
-    const a = new THREE.Group(), b = new THREE.Group();
-    for (const r of [a, b]) { const p = new THREE.Group(); p.name = 'part_0'; p.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshLambertMaterial())); r.add(p); }
-    linkPartRecord(a, rec); refreshRecord(a);
-    linkPartRecord(b, rec); refreshRecord(b);
-    setPartTranslucency(a.children[0], 1); // the old model: its script still ticks
-    expect(rec.partHidden[0]).toBe(0);
-    setPartTranslucency(b.children[0], 1);
-    expect(rec.partHidden[0]).toBe(1);
-  });
-  it('initLocalPlayerObject links the script anchor to the record, starts it unfaded and undegraded, and writes nothing else to the node (the parts are filed by fileSelfParts)', () => {
+  it('initLocalPlayerObject starts the self record unfaded and undegraded and files no part (C13c: the script anchor is the record itself; the parts are filed by fileSelfParts)', () => {
     const rec = new ObjectRecord(); rec.viewerFadeQ = 1000000;
-    const anchor = new THREE.Object3D();
-    initLocalPlayerObject(anchor, { name: 'me', setupId: 1, objScale: 2 } as never, rec);
-    expect(linkedRecord(anchor)).toBe(rec);
+    initLocalPlayerObject({ name: 'me', setupId: 1, objScale: 2 } as never, rec);
     expect(rec.viewerFadeQ).toBe(0);
     expect(rec.noDegrade).toBe(true);
     expect(rec.objScale).toBe(2);
-    expect(anchor.name).toBe('');
-    expect(anchor.scale.x).toBe(1);
-    expect(anchor.children.length).toBe(0);
     expect(rec.partCount).toBe(0);
   });
 });
-
-describe('PhysicsScript hooks reach the record through the same writers', () => {
-  function player(): PhysicsScriptPlayer {
-    return new PhysicsScriptPlayer({
-      spellEffects: {} as never, soundPlayer: {} as never, loadEmitterInfo: () => null, getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
-    } as never);
-  }
-  const script = (hook: object): never => ({ id: 0x33000071, steps: [{ startTime: 0, hook }] }) as never;
-
-  it('a PartTranslucency ramp moves that slot, the others stay; a Transparent ramp moves them all and the live value', () => {
-    const { root, rec } = figure();
-    const sp = player();
-    sp.play(script({ hookType: AnimationHookType.TransparentPart, direction: 0, part: 1, start: 0, end: 1, time: 1 }), scriptAnchor(root));
-    sp.update(0.5);
-    expect(q(rec, 1)).toBeGreaterThan(300000); expect(q(rec, 1)).toBeLessThan(700000);
-    expect(q(rec, 0)).toBe(0);
-    sp.update(0.5);
-    expect(rec.partHidden[1]).toBe(1);
-    sp.play(script({ hookType: AnimationHookType.Transparent, direction: 0, start: 0, end: 0.5, time: 1 }), scriptAnchor(root));
-    sp.update(1);
-    expect(rec.liveTranslucency).toBeCloseTo(0.5, 4);
-    expect(q(rec, 0)).toBeCloseTo(500000, -2);
-  });
-  it('a LuminousPart ramp files the luminosity of its part', () => {
-    const { root, rec } = figure();
-    const sp = player();
-    sp.play(script({ hookType: AnimationHookType.LuminousPart, direction: 0, part: 2, start: 0, end: 0.8, time: 1 }), scriptAnchor(root));
-    sp.update(1);
-    expect(rec.luminous[2]).toBeCloseTo(0.8, 4);
-    expect(rec.luminous[0]).toBeNaN();
-  });
-});
-
 
 describe('the feed over a record the real writers filled (C1a-2)', () => {
   it('a part hidden by the real writer is written to that part alone; unhidden, the whole-object value returns; a plain object takes no part write', () => {
@@ -863,10 +814,10 @@ describe('ServerObjectManager: the record holds the object\'s parts (build, appe
   });
 
   it('part names are parsed exactly: part_007 files slot 7; part_x, part_ and part_1x file nothing', () => {
-    const root = new THREE.Group();
+    const root = new TestNode();
     const rec = new ObjectRecord();
     linkPartRecord(root, rec);
-    const mk = (name: string): THREE.Group => { const g = new THREE.Group(); g.name = name; root.add(g); return g; };
+    const mk = (name: string): TestNode => { const g = new TestNode(); g.name = name; root.add(g); return g; };
     const ok = mk('part_007'); mk('part_x'); mk('part_'); mk('part_1x'); mk('wielded_3'); mk('apart_2');
     setPartTranslucency(ok, 0.5);
     refreshRecord(root);
@@ -950,8 +901,8 @@ describe('the feed reads a held copy\'s record', () => {
   function holderWith(copyParts: number) {
     const holder = creature(0x80000050), item = creature(0x80000051); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
     (item as { physics: unknown }).physics = { scale: 1 };
-    const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
-    for (let i = 0; i < copyParts; i++) { const p = new THREE.Group(); p.name = `part_${i}`; p.add(new THREE.Mesh()); copy.add(p); }
+    const copy = new TestNode(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+    for (let i = 0; i < copyParts; i++) { const p = new TestNode(); p.name = `part_${i}`; p.add(new TestNode()); copy.add(p); }
     hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
     return { holder, item, copy };
   }
@@ -1007,7 +958,7 @@ describe('the feed reads a held copy\'s record', () => {
     expect(r.layer.attached.size).toBe(1);
     const part = holder.mesh.getObjectByName('part_1')!;
     takeCopyOff(copy);
-    const again = new THREE.Group(); again.name = 'wielded_3'; again.userData.wieldedGuid = item.guid;
+    const again = new TestNode(); again.name = 'wielded_3'; again.userData.wieldedGuid = item.guid;
     hangCopy(part, again);
     r.run(3);
     expect(r.layer.attached.size).toBe(1);

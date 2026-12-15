@@ -5,13 +5,14 @@ import { GfxObjDegradeInfo, type GfxObjLOD } from '@ac/dat-parser/file-types/Gfx
 import { Surface, SurfaceType } from '@ac/dat-parser/file-types/Surface.js';
 import type { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
 import type { TextureManager } from '../models/TextureManager.js';
-import { alphaTestRefFor, surfaceDrawState } from '../models/MaterialFactory.js';
+import { alphaTestRef, surfaceDrawState } from '@ac/world-geom/surfaceState.js';
+import { isPalettedImage } from '@ac/world-geom/TextureDecoder.js';
 import type { ParticleSpriteOptions } from './ParticleSystem.js';
 import { buildParticleSubmeshes, type ParticleGfx, type ParticleSurface } from './ParticleGfx.js';
 import { datMissEpoch, noDatMissSince } from '@ac/dat-parser/streaming/DatMiss.js';
 
-/** A texture source: TextureManager.getTexture's shape (keeps tests DAT/GL-light). */
-type TextureSource = Pick<TextureManager, 'getTexture'>;
+/** A texture source: TextureManager.getRGBA's shape (keeps tests DAT-light). */
+type TextureSource = Pick<TextureManager, 'getRGBA'>;
 
 /**
  * resolveEmitterSprite — load what a ParticleEmitterInfo's particles draw,
@@ -69,7 +70,7 @@ function resolveSurface(db: Pick<DatDatabase, 'getFileData'>, textureManager: Te
   const isClipMap = (surface.type & SurfaceType.Base1ClipMap) !== 0;
   const hasTexture = (surface.type & SurfaceType.Base1Image) !== 0 || isClipMap;
   const map = hasTexture && surface.origTextureId
-    ? textureManager.getTexture(surface.origTextureId, surface.origPaletteId || undefined, isClipMap)
+    ? textureManager.getRGBA(surface.origTextureId, surface.origPaletteId || undefined, isClipMap)
     : null;
   const translucent = (surface.type & SurfaceType.Translucent) !== 0 && surface.translucency > 0;
   return {
@@ -82,7 +83,7 @@ function resolveSurface(db: Pick<DatDatabase, 'getFileData'>, textureManager: Te
     color: (surface.colorValue >>> 0) & 0xffffff,
     opacity: translucent ? 1 - surface.translucency : 1,
     // SetSurface @ 0059c4d0's ref (100 palettized / 200 otherwise) when it alpha-tests.
-    alphaTest: surfaceDrawState(surface.type).alphaTest && map ? alphaTestRefFor(map) : 0,
+    alphaTest: surfaceDrawState(surface.type).alphaTest && map ? alphaTestRef(isPalettedImage(map)) / 255 : 0,
     type: surface.type,
     luminosity: surface.luminosity,
   };

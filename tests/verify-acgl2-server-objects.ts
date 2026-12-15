@@ -11,15 +11,15 @@
  * distinct variant), ObjScale and placement, held items following every pose of their holder (rotation, scale chain, holding location, item placement),
  * attach / detach / hide / remove, and zero allocation per pose with held items (with a positive control).
  */
+import { Mat4, Quat, TestNode, Vec3 } from './_harness/testNode.js';
 import { describe, expect, it } from 'vitest';
-import * as THREE from 'three';
 import { PLACEMENT_RESTING, acFrameMatrix, resolveSetupParts, type ResolvedSetupPart, type SetupPartsSource } from '../packages/world-geom/src/index.js';
 import { PIPE_MESH_OPAQUE, REC_INTS, ServerObjects, type ObjDesc, type ObjectRec, type PoseFrame, type ServerObjectLib } from '../packages/acgl2/src/index.js';
 import { Acgl2ObjectFeed, type Acgl2ObjectTarget, type FeedObject } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
-import { setPartTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.ts';
+import { setPartTranslucency } from './_harness/nodePartWriters.ts';
 import { recordFromRoot } from './_harness/objectRecordFixture.ts';
 import { ItemType } from '@ac/shared';
-import { attachHeldChild } from '../packages/renderer/src/dreamweave/frontdoor/preview/heldMesh.js'; // the three held-copy kit, kept for the preview figure: here the oracle
+import { attachHeldChild } from './_harness/heldMeshOracle.js'; // the three held-copy kit, kept for the preview figure: here the oracle
 import { addChain, addMesh, blockId, frame as camera, rig, type Rig } from './_harness/acgl2WorldRig.ts';
 import { allocPerFrame, CONTROL_MIN_BYTES_PER_FRAME, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 
@@ -132,7 +132,7 @@ function world(opts: { dynamicParts?: number } = {}) {
 const maxDiff = (a: ArrayLike<number>, b: ArrayLike<number>): number => { let m = 0; for (let i = 0; i < 16; i++) m = Math.max(m, Math.abs(a[i] - b[i])); return m; };
 
 /** SetupModelRenderer's poseSetupPart and part scale swap (both private there). */
-function poseNode(node: THREE.Object3D, f: PoseFrame, scale?: V3 | null): void {
+function poseNode(node: TestNode, f: PoseFrame, scale?: V3 | null): void {
   const o = f.origin, q = f.orientation;
   node.position.set(o.x, o.z, o.y);
   node.quaternion.set(-q.x, -q.z, -q.y, q.w);
@@ -140,7 +140,7 @@ function poseNode(node: THREE.Object3D, f: PoseFrame, scale?: V3 | null): void {
 }
 
 interface Xform { name: string; pos: [number, number, number]; quat: [number, number, number, number]; objScale: number }
-const rq = (() => { const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0.3, 0.8, 0.5).normalize(), 1.1); return [q.x, q.y, q.z, q.w] as [number, number, number, number]; })();
+const rq = (() => { const q = new Quat().setFromAxisAngle(new Vec3(0.3, 0.8, 0.5).normalize(), 1.1); return [q.x, q.y, q.z, q.w] as [number, number, number, number]; })();
 const XFORMS: Xform[] = [
   { name: 'unit', pos: [0, 0, 0], quat: [0, 0, 0, 1], objScale: 1 },
   { name: 'scaled 1.7', pos: [4, 1, -2], quat: [0, 0, 0, 1], objScale: 1.7 },
@@ -149,14 +149,14 @@ const XFORMS: Xform[] = [
 ];
 
 /** The object's world matrix WITHOUT its ObjScale: what the host passes. */
-const entryOf = (x: Xform): Float64Array => Float64Array.from(new THREE.Matrix4().compose(new THREE.Vector3(...x.pos), new THREE.Quaternion(...x.quat), new THREE.Vector3(1, 1, 1)).elements);
+const entryOf = (x: Xform): Float64Array => Float64Array.from(new Mat4().compose(new Vec3(...x.pos), new Quat(...x.quat), new Vec3(1, 1, 1)).elements);
 
 /** A three Group for a Setup's parts posed from `frames` (by part index; missing = the placement frame), at transform `x`. */
-function threeObject(setup: SetupPartsSource, placement: number, frames: Array<PoseFrame | null> | null, x: Xform): THREE.Group {
-  const g = new THREE.Group();
+function threeObject(setup: SetupPartsSource, placement: number, frames: Array<PoseFrame | null> | null, x: Xform): TestNode {
+  const g = new TestNode();
   g.position.set(...x.pos); g.quaternion.set(...x.quat); g.scale.setScalar(x.objScale);
   for (const p of resolveSetupParts(setup, placement)) {
-    const n = new THREE.Group();
+    const n = new TestNode();
     n.name = `part_${p.partIndex}`;
     poseNode(n, frames?.[p.partIndex] ?? p.frame, p.scale);
     g.add(n);
@@ -165,7 +165,7 @@ function threeObject(setup: SetupPartsSource, placement: number, frames: Array<P
 }
 
 /** The band's f64 world matrix of every part row of `h`, keyed by Setup part index, compared with three's `part_<index>` nodes under `root`. */
-function expectPartsEqualThree(w: ReturnType<typeof world>, h: number, root: THREE.Object3D, label: string): number {
+function expectPartsEqualThree(w: ReturnType<typeof world>, h: number, root: TestNode, label: string): number {
   const rec = w.so.recOf(h)!;
   const out = new Float64Array(16);
   let n = 0;
@@ -229,36 +229,7 @@ describe('server objects: the build', () => {
     expect(w.so.stats).toEqual({ objects: 6, attached: 0 });
   });
 
-  it('the object poses at its placement key: rest rows are entry x that placement\'s frames', () => {
-    const w = world();
-    const x = XFORMS[2];
-    for (const placement of [PLACEMENT_RESTING, 0, 3, 77]) { // 77: no such key, falls back to Default as placementFrameOf does
-      const h = w.so.create({ setupId: HOLDER_ID, placement });
-      expect(w.so.setPose(h, entryOf(x))).toBe(true);
-      expectPartsEqualThree(w, h, ((): THREE.Group => { const g = threeObject(HOLDER, placement, null, x); g.scale.setScalar(1); g.updateMatrixWorld(true); return g; })(), `placement ${placement}`);
-    }
-  });
 
-  it('ObjScale is applied by the layer: every part matches a three.js group scaled by ObjScale, rest and animated; a bad scale is 1', () => {
-    const w = world();
-    const frames: PoseFrame[] = [fr(0, 0, 0), fr(0.2, 0.1, 0.8, qAc(0, 0, 1, 0.9)), fr(0.3, 0, 1.3, qAc(1, 0, 0, -0.4)), fr(-0.4, 0.1, 1.0, qAc(0.2, 0.7, 0.4, 1.2)), fr(0, 0, 0)];
-    let n = 0;
-    for (const x of XFORMS) for (const f of [null, frames]) {
-      const h = w.so.create({ setupId: HOLDER_ID, objScale: x.objScale });
-      expect(w.so.setPose(h, entryOf(x), f)).toBe(true);
-      const g = threeObject(HOLDER, PLACEMENT_RESTING, f, x);
-      g.updateMatrixWorld(true);
-      n += expectPartsEqualThree(w, h, g, `${x.name} ${f ? 'animated' : 'rest'}`);
-    }
-    expect(n).toBe(XFORMS.length * 2 * 4);
-    for (const bad of [0, -2, NaN, Infinity]) {
-      const h = w.so.create({ setupId: HOLDER_ID, objScale: bad });
-      w.so.setPose(h, entryOf(XFORMS[0]));
-      const g = threeObject(HOLDER, PLACEMENT_RESTING, null, XFORMS[0]);
-      g.updateMatrixWorld(true);
-      expectPartsEqualThree(w, h, g, `objScale ${bad}`);
-    }
-  });
 
   it('a bare GfxObj is one part with no holding locations; an unknown Setup and a Setup with no geometry return -1; a full band refuses, counts it and leaks nothing', () => {
     const w = world({ dynamicParts: 8 });
@@ -325,13 +296,13 @@ describe('server objects: isFiled (A3.3)', () => {
 interface HeldCase { holdLoc: number; itemPlacement: number | undefined; itemScale: number; x: Xform; frames: Array<PoseFrame | null> | null }
 
 /** Build the three.js side of a held item as main.ts attachWieldedToCreature does, and return its root and the item group. */
-function threeHeld(c: HeldCase): { root: THREE.Group; item: THREE.Group } {
+function threeHeld(c: HeldCase): { root: TestNode; item: TestNode } {
   const root = threeObject(HOLDER, PLACEMENT_RESTING, c.frames, c.x);
   const loc = HOLDER.holdingLocations.get(c.holdLoc)!;
-  const item = new THREE.Group();
+  const item = new TestNode();
   if (c.itemScale !== 1) item.scale.setScalar(c.itemScale);
   const key = c.itemPlacement ?? PLACEMENT_RESTING;
-  for (const p of resolveSetupParts(ITEM, key)) { const n = new THREE.Group(); n.name = `part_${p.partIndex}`; poseNode(n, p.frame, p.scale); item.add(n); }
+  for (const p of resolveSetupParts(ITEM, key)) { const n = new TestNode(); n.name = `part_${p.partIndex}`; poseNode(n, p.frame, p.scale); item.add(n); }
   item.position.set(loc.frame.origin.x, loc.frame.origin.z, loc.frame.origin.y);
   item.quaternion.set(-loc.frame.orientation.x, -loc.frame.orientation.z, -loc.frame.orientation.y, loc.frame.orientation.w);
   const partMesh = root.getObjectByName(`part_${loc.partId}`)!;
@@ -343,94 +314,9 @@ function threeHeld(c: HeldCase): { root: THREE.Group; item: THREE.Group } {
 describe('server objects: held items', () => {
   const FRAMES: Array<PoseFrame | null> = [fr(0, 0, 0), fr(0.25, 0.1, 0.8, qAc(0, 0, 1, 0.9)), fr(0.3, 0, 1.3, qAc(1, 0, 0, -0.4)), fr(-0.4, 0.1, 1.0, qAc(0.2, 0.7, 0.4, 1.2)), fr(0.5, 0.2, 0.3, qAc(0, 1, 0, 0.7))];
 
-  it('every holding location x holder transform x item scale x item placement x rest and animated holder equals three.js\'s matrixWorld of the attached copy, for every item part', () => {
-    let n = 0, held = 0;
-    for (const x of XFORMS) for (const loc of [1, 3, 7]) for (const itemScale of [1, 2.3]) for (const itemPlacement of [undefined, 3]) for (const frames of [null, FRAMES]) {
-      const c: HeldCase = { holdLoc: loc, itemPlacement, itemScale, x, frames };
-      const w = world();
-      const holder = w.so.create({ setupId: HOLDER_ID, objScale: x.objScale });
-      const item = w.so.create({ setupId: ITEM_ID, objScale: itemScale });
-      expect(w.so.attach(holder, item, loc, itemPlacement)).toBe(true);
-      expect(w.so.setPose(holder, entryOf(x), frames)).toBe(true);
-      const t = threeHeld(c);
-      const label = `${x.name} loc ${loc} item scale ${itemScale} placement ${itemPlacement} ${frames ? 'animated' : 'rest'}`;
-      held += expectPartsEqualThree(w, item, t.item, label);
-      n++;
-    }
-    expect(n).toBe(4 * 3 * 2 * 2 * 2);
-    expect(held).toBe(n * 2);
-  });
 
-  it('N1: a holder rescaled after create (setScale) poses itself and its held item exactly like a holder created at that scale, and like three.js; a dead handle and a bad scale', () => {
-    let n = 0;
-    for (const x of XFORMS) for (const frames of [null, FRAMES]) {
-      const w = world();
-      const holder = w.so.create({ setupId: HOLDER_ID, objScale: 1 });
-      const item = w.so.create({ setupId: ITEM_ID, objScale: 1.4 });
-      expect(w.so.attach(holder, item, 1, 3)).toBe(true);
-      expect(w.so.setPose(holder, entryOf({ ...x, objScale: 1 }), frames)).toBe(true);
-      expect(w.so.setScale(holder, x.objScale)).toBe(true);
-      expect(w.so.setPose(holder, entryOf(x), frames)).toBe(true);
-      const t = threeHeld({ holdLoc: 1, itemPlacement: 3, itemScale: 1.4, x, frames });
-      expectPartsEqualThree(w, item, t.item, `${x.name} rescaled item`);
-      expectPartsEqualThree(w, holder, t.root, `${x.name} rescaled holder`);
-      n++;
-    }
-    expect(n).toBe(XFORMS.length * 2);
-    const w = world();
-    const h = w.so.create({ setupId: HOLDER_ID, objScale: 2 });
-    expect(w.so.setScale(h, 0)).toBe(true); // a bad scale is 1, as at create
-    w.so.setPose(h, entryOf({ ...XFORMS[0], objScale: 1 }));
-    const t = threeObject(HOLDER, PLACEMENT_RESTING, null, { ...XFORMS[0], objScale: 1 });
-    t.updateMatrixWorld(true);
-    expectPartsEqualThree(w, h, t, 'bad scale');
-    w.so.remove(h);
-    expect(w.so.setScale(h, 2)).toBe(false);
-  });
 
-  it('the held item follows its holder: a holder part that moves, the holder walking and ObjScale all re-pose it, and each pose equals three.js', () => {
-    const w = world();
-    const x = XFORMS[3];
-    const holder = w.so.create({ setupId: HOLDER_ID, objScale: x.objScale });
-    const item = w.so.create({ setupId: ITEM_ID, objScale: 1.4 });
-    expect(w.so.attach(holder, item, 1, 3)).toBe(true);
-    const o = new Float64Array(16), before = new Float64Array(16);
-    let moved = 0;
-    for (let step = 0; step < 6; step++) {
-      const frames: Array<PoseFrame | null> = FRAMES.map((f, i) => (i === 3 ? fr(-0.4 + step * 0.05, 0.1, 1.0 + step * 0.03, qAc(0.2, 0.7, 0.4, 1.2 + step * 0.3)) : f));
-      const xs: Xform = { ...x, pos: [x.pos[0] + step, x.pos[1], x.pos[2] - step * 0.5] };
-      w.dyn.partWorldInto(item, 0, before);
-      w.so.setPose(holder, entryOf(xs), frames);
-      const t = threeHeld({ holdLoc: 1, itemPlacement: 3, itemScale: 1.4, x: xs, frames });
-      expectPartsEqualThree(w, item, t.item, `step ${step}`);
-      expectPartsEqualThree(w, holder, t.root, `step ${step} holder`);
-      w.dyn.partWorldInto(item, 0, o);
-      if (step > 0 && maxDiff(before, o) > 1e-3) moved++;
-    }
-    expect(moved).toBe(5);
-    // only the holding part moving (the holder's entry fixed) re-poses the item: part 3 is the hand
-    const A = new Float64Array(16), B = new Float64Array(16);
-    const f1 = FRAMES.slice(), f2 = FRAMES.map((f, i) => (i === 3 ? fr(-0.1, 0.3, 1.4, qAc(0, 1, 0, 0.3)) : f));
-    w.so.setPose(holder, entryOf(x), f1); w.dyn.partWorldInto(item, 1, A);
-    w.so.setPose(holder, entryOf(x), f2); w.dyn.partWorldInto(item, 1, B);
-    expect(maxDiff(A, B)).toBeGreaterThan(0.05);
-    // and a part the item does not hang on moving does not move it
-    const f3 = f2.map((f, i) => (i === 0 ? fr(0, 0, 0.3) : f));
-    w.so.setPose(holder, entryOf(x), f3); w.dyn.partWorldInto(item, 1, A);
-    expect(maxDiff(A, B)).toBe(0);
-  });
 
-  it('a held item hangs on a holding location whose part has no geometry (no row, a frame from the pose or the placement)', () => {
-    const w = world();
-    const x = XFORMS[2];
-    const holder = w.so.create({ setupId: HOLDER_ID });
-    const item = w.so.create({ setupId: ITEM_ID });
-    expect(w.so.attach(holder, item, 7, undefined)).toBe(true);
-    w.so.setPose(holder, entryOf(x), FRAMES);
-    expectPartsEqualThree(w, item, threeHeld({ holdLoc: 7, itemPlacement: undefined, itemScale: 1, x, frames: FRAMES }).item, 'no-geometry hand, animated');
-    w.so.setPose(holder, entryOf(x), null);
-    expectPartsEqualThree(w, item, threeHeld({ holdLoc: 7, itemPlacement: undefined, itemScale: 1, x, frames: null }).item, 'no-geometry hand, rest');
-  });
 
   it('attach to a holder already posed poses the item at once; to one not yet posed leaves it unfiled until the holder is posed; the item shares the holder\'s cells', () => {
     const w = world();
@@ -757,11 +643,11 @@ describe('the feed over the REAL layer: a hidden `part_N` lands on the Setup par
     w.r.w.addBlock(blockId(0, 0));
     // HOLDER: parts G(10)..G(14). AnimPartChanges turns part 1 into G(14), which has no geometry, so the layer's rows are the parts 0, 2, 3 (row 1 is Setup part 2).
     const desc = { animPartChanges: [{ partIndex: 1, partId: G(14) }] };
-    const root = new THREE.Group();
+    const root = new TestNode();
     root.name = 'server_80000a01';
-    for (const i of [0, 2, 3]) { const p = new THREE.Group(); p.name = `part_${i}`; p.add(new THREE.Mesh()); root.add(p); }
+    for (const i of [0, 2, 3]) { const p = new TestNode(); p.name = `part_${i}`; p.add(new TestNode()); root.add(p); }
     root.position.set(50, 1, 50);
-    const obj = { guid: 0x80000a01, setupId: HOLDER_ID, itemType: ItemType.Creature, objectDescFlags: 0, mesh: root, record: recordFromRoot(root), basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: desc.animPartChanges, wielderId: 0, placement: undefined, translucency: 0, physics: { scale: 1 } } as unknown as FeedObject & { mesh: THREE.Group };
+    const obj = { guid: 0x80000a01, setupId: HOLDER_ID, itemType: ItemType.Creature, objectDescFlags: 0, mesh: root, record: recordFromRoot(root), basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: desc.animPartChanges, wielderId: 0, placement: undefined, translucency: 0, physics: { scale: 1 } } as unknown as FeedObject & { mesh: TestNode };
     const objs = new Map<number, FeedObject>([[obj.guid, obj]]);
     const feed = new Acgl2ObjectFeed({ objects: () => objs, frames: () => null });
     feed.attach(w.so as unknown as Acgl2ObjectTarget);

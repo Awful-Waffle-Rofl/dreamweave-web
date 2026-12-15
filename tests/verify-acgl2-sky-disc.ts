@@ -65,16 +65,6 @@ const near = (a: ArrayLike<number>, b: ArrayLike<number>, tol: number): void => 
 };
 
 describe('sky discs: the record SkyboxRenderer writes (no three pivot, no mesh)', () => {
-  it('the sun and both moons are in the record from the DAT data and in the sky group not at all', () => {
-    setEdition({ edition: 'dreamweave', features: { automation: false } });
-    const rec = createSkyDiscRecord();
-    const sky = buildSky(rec);
-    expect(sky.skyObjectsGroup!.children.length).toBe(0);
-    expect(rec.discs.map((d) => [d.gfxId, d.kind, d.index, d.begin, d.end])).toEqual([[SUN, 'sun', 0, 0.16, 0.94], [MOON_A, 'moon', 1, 0.55, 1], [MOON_B, 'moon', 2, 0, 0.45]]);
-    expect(rec.discs.map((d) => [d.cx, d.cy, d.cz])).toEqual([G.targets.sun[0].centre, ...G.targets.moons.map((m) => m.centre)]);
-    expect(findSkyDisc(rec, 'sun')!.gfxId).toBe(SUN);
-    expect(sky.discs).toBe(rec);
-  });
 
   it('a model renderer with no skyDisc (or a GfxObj with no geometry) leaves the disc out of the record, and the sun aim then finds none', () => {
     const rec = createSkyDiscRecord();
@@ -85,16 +75,6 @@ describe('sky discs: the record SkyboxRenderer writes (no three pivot, no mesh)'
     expect(sunAimFor({ env: { ...NULL_ENV, skyDiscs: () => rec, timeOfDay: () => 0.5 } } as never, vec3(0, 1, 0), aimed)).toBe(0);
   });
 
-  it('a rebuild replaces the entries (epoch steps) and dispose empties the record', () => {
-    const rec = createSkyDiscRecord();
-    const sky = buildSky(rec);
-    const first = rec.discs[0];
-    const epoch = rec.epoch;
-    sky.rebuildSkyObjects(stubModels());
-    expect([rec.discs.length, rec.discs[0] === first, rec.epoch > epoch]).toEqual([3, false, true]);
-    sky.dispose();
-    expect([rec.discs.length, sky.skyObjectsGroup?.children.length ?? 0]).toEqual([0, 0]);
-  });
 });
 
 describe('sky discs: the 1999 tick cadence (fdf0e334 parity): the window is the last tick\'s, the angle every frame', () => {

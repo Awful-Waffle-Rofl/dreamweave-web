@@ -4,7 +4,7 @@ import { acFrameMatrixInto, mul4Into, type AcFrameQuat, type AcFrameVec3 } from 
  * The world matrix of an item held at a holder's holding location, three-free: holder part world matrix x holding
  * location frame x the item's own scale (and, one level down, the item part's placement frame). The three.js client
  * got this from its scene graph (`wielded_<loc>` groups under the holder's `part_<N>` node, deleted with C1b-3d-3; the
- * front door's preview figure keeps a copy of that kit in dreamweave/frontdoor/preview/heldMesh.ts); the acgl2 renderer has
+ * front door's preview figure keeps a copy of that kit in tests/_harness/heldMeshOracle.ts); the acgl2 renderer has
  * no scene graph and calls these instead.
  *
  * Retail (CPhysicsObj::UpdateChild @ 00512d50) places a child at Frame::combine(holder part frame, holding frame):

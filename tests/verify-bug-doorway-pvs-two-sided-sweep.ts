@@ -1,5 +1,5 @@
 /**
- * BUG.doorway-pvs-over-terrain — the two-sided standing sweep.
+ * BUG.doorway-pvs-over-terrain - the two-sided standing sweep.
  *
  * For camera poses inside every SeenOutside surface cell of real buildings
  * (the indoor view runs only there: main.ts updateIndoorView), each screen
@@ -28,20 +28,25 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import * as THREE from 'three';
+import { Vec3 } from '@ac/world-geom/math/vec3obj.js';
+import { PoseNode, PlainMesh, forEachWorldTriangle, intersectMeshes } from './_harness/plainScene.js';
 import { cellPortalGraph as cellPortalGraphAt, type CellPortalData, type CellPortalView as WgCellPortalView, type PortalGraph as WgPortalGraph } from '@ac/world-geom/portalFlood.js';
 import { floodFromCamera as floodIndoorView } from './_harness/indoorFlood.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import { mirrorCameraX } from './_harness/mirrorCameraX.js';
+import { TestCamera } from './_harness/testNode.js';
+import { rayThroughNdcInto } from '@ac/world-geom/cameraMatrices.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { EnvCellFlags } from '../packages/dat-parser/src/file-types/EnvCell.js';
 import { LandblockInfo } from '../packages/dat-parser/src/file-types/LandblockInfo.js';
 import { cellGeometryGroup } from './_harness/worldGeomBoomScene.js';
 
 /** The graph and its portals with three vectors for the polygon vertices, as this file's ray tests use them. */
-type CellPortalView = WgCellPortalView<THREE.Vector3>;
-type PortalGraph = WgPortalGraph<THREE.Vector3>;
-const cellPortalGraph = (ids: Iterable<number>, data: (id: number) => CellPortalData | null) => cellPortalGraphAt(ids, data, (x, y, z) => new THREE.Vector3(x, y, z));
+/** THREE.Ray: an origin and a unit direction. */
+interface Ray3 { origin: Vec3; direction: Vec3 }
+type CellPortalView = WgCellPortalView<Vec3>;
+type PortalGraph = WgPortalGraph<Vec3>;
+const cellPortalGraph = (ids: Iterable<number>, data: (id: number) => CellPortalData | null) => cellPortalGraphAt(ids, data, (x, y, z) => new Vec3(x, y, z));
 
 const REPO = resolve(__dirname, '..');
 const FULL = process.env.ACJS_SWEEP_FULL === '1';
@@ -56,7 +61,7 @@ interface Block {
   pvs: Map<number, Set<number>>;
   seenOutside: Set<number>;
   collision: DungeonCollision;
-  meshes: Map<number, THREE.Object3D>;
+  meshes: Map<number, PoseNode>;
 }
 
 async function loadBlock(portal: string, cell: string, ac1999: boolean, block: number, only?: (idx: number) => boolean): Promise<Block> {
@@ -97,10 +102,10 @@ async function loadBlock(portal: string, cell: string, ac1999: boolean, block: n
 }
 
 /** The ray parameter where `ray` crosses a portal polygon, or null (three world coordinates). */
-function crossPortal(ray: THREE.Ray, p: CellPortalView, tMin: number): number | null {
+function crossPortal(ray: Ray3, p: CellPortalView, tMin: number): number | null {
   const v = p.verts;
   if (v.length < 3) return null;
-  const n = new THREE.Vector3();
+  const n = new Vec3();
   for (let i = 0; i < v.length; i++) {
     const a = v[i], b = v[(i + 1) % v.length];
     n.x += (a.y - b.y) * (a.z + b.z);
@@ -112,7 +117,7 @@ function crossPortal(ray: THREE.Ray, p: CellPortalView, tMin: number): number | 
   if (Math.abs(denom) < 1e-9) return null;
   const t = n.dot(v[0].clone().sub(ray.origin)) / denom;
   if (t < tMin - 1e-6) return null;
-  const hit = ray.at(t, new THREE.Vector3());
+  const hit = new Vec3().copy(ray.direction).multiplyScalar(t).add(ray.origin);
   // Point in polygon, projected on the plane's dominant axis.
   const ax = Math.abs(n.x), ay = Math.abs(n.y), az = Math.abs(n.z);
   const [u, w] = ax >= ay && ax >= az ? ['y', 'z'] as const : ay >= az ? ['x', 'z'] as const : ['x', 'y'] as const;
@@ -125,7 +130,7 @@ function crossPortal(ray: THREE.Ray, p: CellPortalView, tMin: number): number | 
 }
 
 /** Retail's cells at one pixel: those whose portal chain from the viewer's cell the pixel's ray crosses. */
-function retailCells(ray: THREE.Ray, viewer: number, graph: PortalGraph, eyeAc: THREE.Vector3): Set<number> {
+function retailCells(ray: Ray3, viewer: number, graph: PortalGraph, eyeAc: Vec3): Set<number> {
   const out = new Set<number>([viewer]);
   const walk = (cell: number, t: number, path: Set<number>) => {
     for (const p of graph.get(cell) ?? []) {
@@ -163,25 +168,29 @@ function sweepCell(b: Block, viewer: number, counts: Counts, opts: { step: numbe
   const pvs = b.pvs.get(viewer)!;
   const graph: PortalGraph = new Map([...pvs].filter((c) => b.graph.has(c)).map((c) => [c, b.graph.get(c)!]));
   const mesh = b.meshes.get(viewer)!;
-  const box = new THREE.Box3().setFromObject(mesh);
-  const pvsMeshes = [...pvs].map((c) => b.meshes.get(c)).filter((m): m is THREE.Object3D => !!m);
-  const cellOf = (o: THREE.Object3D | null): number => {
-    for (; o; o = o.parent) if (o.userData.envCellId !== undefined) return o.userData.envCellId & 0xffff;
+  // Box3.setFromObject: the AABB of every mesh under the viewer cell's group, in the world (exact vertices).
+  const box = { min: new Vec3(Infinity, Infinity, Infinity), max: new Vec3(-Infinity, -Infinity, -Infinity) };
+  mesh.traverse((n) => {
+    if (!(n instanceof PlainMesh)) return;
+    forEachWorldTriangle(n, (a, b, c) => { for (const v of [a, b, c]) { box.min.set(Math.min(box.min.x, v.x), Math.min(box.min.y, v.y), Math.min(box.min.z, v.z)); box.max.set(Math.max(box.max.x, v.x), Math.max(box.max.y, v.y), Math.max(box.max.z, v.z)); } });
+  });
+  const pvsMeshes = [...pvs].map((c) => b.meshes.get(c)).filter((m): m is PoseNode => !!m);
+  const cellOf = (o: PoseNode | null): number => {
+    for (; o; o = o.parent as PoseNode | null) if (o.userData.envCellId !== undefined) return (o.userData.envCellId as number) & 0xffff;
     return -1;
   };
-  const rc = new THREE.Raycaster();
-  rc.near = 0.1;
+  const ray: Ray3 = { origin: new Vec3(), direction: new Vec3() };
   const viewerId = (b.prefix | viewer) >>> 0;
   for (let x = box.min.x + opts.step / 2; x < box.max.x; x += opts.step) {
     for (let z = box.min.z + opts.step / 2; z < box.max.z; z += opts.step) {
       for (const h of [1.2, 1.8]) {
-        const eye = new THREE.Vector3(x, box.min.y + h, z);
+        const eye = new Vec3(x, box.min.y + h, z);
         if (b.collision.findCellContaining(eye.x, eye.z, eye.y, viewerId) !== viewerId) continue;
-        const eyeAc = new THREE.Vector3(eye.x, eye.z, eye.y);
+        const eyeAc = new Vec3(eye.x, eye.z, eye.y);
         for (let k = 0; k < opts.yaws; k++) {
           const yaw = (k / opts.yaws) * Math.PI * 2;
           for (const pitch of opts.pitches) {
-            const cam = mirrorCameraX(new THREE.PerspectiveCamera(90, 2, 0.1, 4000));
+            const cam = mirrorCameraX(new TestCamera(90, 2, 0.1, 4000));
             cam.position.copy(eye);
             const pr = (pitch * Math.PI) / 180;
             cam.lookAt(eye.x + Math.cos(yaw) * Math.cos(pr), eye.y + Math.sin(pr), eye.z + Math.sin(yaw) * Math.cos(pr));
@@ -193,12 +202,12 @@ function sweepCell(b: Block, viewer: number, counts: Counts, opts: { step: numbe
             const oldExtras: number[] = [];
             for (let i = 0; i < opts.grid; i++) for (let j = 0; j < opts.grid; j++) {
               const sx = -0.97 + (1.94 * i) / (opts.grid - 1), sy = -0.97 + (1.94 * j) / (opts.grid - 1);
-              rc.setFromCamera(new THREE.Vector2(sx, sy), cam);
-              const truth = retailCells(rc.ray, viewer, graph, eyeAc);
+              rayThroughNdcInto(ray, cam.record, sx, sy);
+              const truth = retailCells(ray, viewer, graph, eyeAc);
               // The scissor pads each rectangle by a pixel (renderIndoorView clipGroup): a sample on its edge is inside.
               const oursAt = (c: number) => { const r = ours.get(c); return !!r && sx >= r.x0 - EDGE && sx <= r.x1 + EDGE && sy >= r.y0 - EDGE && sy <= r.y1 + EDGE; };
-              const hits = rc.intersectObjects(pvsMeshes, true);
-              const first = (pred: (c: number) => boolean) => { for (const hit of hits) { const c = cellOf(hit.object); if (c >= 0 && pred(c)) return c; } return -1; };
+              const hits = intersectMeshes(pvsMeshes, ray.origin, ray.direction, 0.1);
+              const first = (pred: (c: number) => boolean) => { for (const hit of hits) { const c = cellOf(hit.mesh); if (c >= 0 && pred(c)) return c; } return -1; };
               const retailShows = first((c) => truth.has(c));
               const oursShows = first(oursAt);
               const oldShows = first(() => true);
@@ -248,7 +257,7 @@ const CASES: SweepCase[] = [
 
 for (const c of CASES) {
   const have = existsSync(resolve(REPO, c.portal)) && existsSync(resolve(REPO, c.cell));
-  describe.skipIf(!have)(`BUG.doorway-pvs-over-terrain two-sided sweep — ${c.name}`, () => {
+  describe.skipIf(!have)(`BUG.doorway-pvs-over-terrain two-sided sweep - ${c.name}`, () => {
     let b: Block;
     beforeAll(async () => { b = await loadBlock(c.portal, c.cell, c.ac1999, c.block, c.only); }, 300_000);
 

@@ -405,7 +405,27 @@ eq('compareRuns: a state-4 contentSize row missing from one run of a side is not
   const partial = compareRuns([costRun(100), costRun(101)], [loginHitchMeasures({ ...lh(99, 200), warmTimelineSummary: ws }), baseRun(100)], 0.1, ['cost', 'base']);
   eq('cost/base: base has the warm-start rows in one of two runs -> not comparable (a run failed to measure them)', [partial.comparable, /content\.warmStart\.drawables measured in 2\/2 vs 1\/2 runs/.test(partial.reason ?? '')], [false, true]);
   const noSize = compareRuns([loginHitchMeasures({ tool: 'tools/perf-login-hitch.ts', worstLoafMs: 1, warmTimelineSummary: ws })], [loginHitchMeasures({ tool: 'tools/perf-login-hitch.ts', worstLoafMs: 2 })], 0.1, ['cost', 'base']);
-  eq('cost/base: both sides missing contentSize -> not comparable', [noSize.comparable, /^content differs, not comparable \(contentSize serverObjects@state4, sceneObjects@state4, landblockModelsPlaced@state4/.test(noSize.reason ?? '')], [false, true]);
+  eq('cost/base: both sides missing contentSize -> not comparable', [noSize.comparable, /^content differs, not comparable \(contentSize serverObjects@state4, landblockModelsPlaced@state4/.test(noSize.reason ?? '')], [false, true]);
+}
+// C14z: the acgl2 build has no scene graph, so its contentSize has no sceneObjects. The milestone A/B compares the three-era baseline (which has it) with the acgl2 tip.
+{
+  const three = { 'content.serverObjects@state4': 5, 'content.sceneObjects@state4': 50, 'content.landblockModelsPlaced@state4': 600 };
+  const acgl2 = { 'content.serverObjects@state4': 5, 'content.landblockModelsPlaced@state4': 600 };
+  const acgl2Null = { ...acgl2, 'content.sceneObjects@state4': null };
+  const c1 = compareRuns([three, three], [acgl2, acgl2], 0.1, ['three', 'acgl2']);
+  eq('compareRuns C14z: a three baseline (with sceneObjects) vs an acgl2 candidate (no key) is comparable, the row listed as excluded', [c1.comparable, c1.excluded], [true, ['content.sceneObjects@state4: not measured by acgl2 (excluded from the content gate)']]);
+  eq('compareRuns C14z: the same with the key present and null (what a reader of an absent field yields), and with the sides swapped', [compareRuns([three], [acgl2Null], 0.1, ['three', 'acgl2']).comparable, compareRuns([acgl2], [three], 0.1, ['acgl2', 'three']).excluded], [true, ['content.sceneObjects@state4: not measured by acgl2 (excluded from the content gate)']]);
+  const diff = compareRuns([three], [{ ...acgl2, 'content.serverObjects@state4': 40 }], 0.1, ['three', 'acgl2']);
+  eq('compareRuns C14z: what both builds measure still gates: serverObjects 5 vs 40 is not comparable', [diff.comparable, /serverObjects@state4 ranges 5\.\.40/.test(diff.reason ?? '')], [false, true]);
+  const lackLb = compareRuns([three], [{ 'content.serverObjects@state4': 5 }], 0.1, ['three', 'acgl2']);
+  eq('compareRuns C14z: landblockModelsPlaced stays required (an acgl2 run without it is not comparable)', [lackLb.comparable, /landblockModelsPlaced@state4/.test(lackLb.reason ?? ''), /sceneObjects@state4 not measured/.test(lackLb.reason ?? '')], [false, true, false]);
+  eq('compareRuns C14z: two builds that both measure sceneObjects (three vs three) still gate on it', compareRuns([three], [{ ...three, 'content.sceneObjects@state4': 5000 }]).comparable, false);
+  eq('compareRuns C14z: a side that measures sceneObjects in only some runs is not comparable (a run failed to measure it)', compareRuns([three, { ...three, 'content.sceneObjects@state4': null }], [acgl2, acgl2]).comparable, false);
+  const arr3 = { 'content.shownBlocks@state5': 9, 'content.shownModels@state5': 300, 'content.serverObjects@settled': 120, 'content.sceneObjects@settled': 3100, 'content.landblockModelsPlaced@settled': 700 };
+  const { 'content.sceneObjects@settled': _drop, ...arrAcgl2 } = arr3;
+  const ca = compareRuns([arr3], [arrAcgl2], 0.1, ['three', 'acgl2'], 'arrival');
+  eq('compareRuns C14z: the arrival gate: shown and settled rows match, sceneObjects@settled only on the three side -> comparable, excluded', [ca.comparable, ca.excluded], [true, ['content.sceneObjects@settled: not measured by acgl2 (excluded from the content gate)']]);
+  eq('compareRuns C14z: the arrival gate still requires the shown rows', compareRuns([arr3], [{ ...arrAcgl2, 'content.shownModels@state5': null }], 0.1, ['three', 'acgl2'], 'arrival').comparable, false);
 }
 eq('compareRuns F5d: outcomes (textures / geometries / programs at state 0) differing 50% do not gate', compareRuns([loginHitchMeasures(lh(100, 300, { textures: 2000 }))], [loginHitchMeasures(lh(100, 300, { textures: 1000 }))]).comparable, true);
 eq('compareRuns F5d: but sceneObjects is content and does gate', compareRuns([loginHitchMeasures(lh(100, 300, { scene: 4000 }))], [loginHitchMeasures(lh(100, 300, { scene: 3000 }))]).comparable, false);
@@ -413,7 +433,7 @@ eq('compareRuns: no content measured -> not comparable', [compareRuns([{ worst: 
 const hp = (at0: Record<string, number> | null, after: Record<string, number>) => ({ arrive: [{ stop: 'holtburg', stateDurationsMs: { '4': 1800 }, contentSize: { atState4: { size: { serverObjects: 7, sceneObjects: 90, landblockModelsPlaced: 4 } }, atState0: at0 ? { size: at0 } : null, after }, warmTimelineSummary: sum }, { stop: 'holtburg', stateDurationsMs: { '4': 900 }, contentSize: { atState4: { size: { serverObjects: 6, sceneObjects: 80, landblockModelsPlaced: 4 } }, atState0: null, after: { serverObjects: 60 } }, warmTimelineSummary: null }] });
 const hm = hitchArriveMeasures(hp({ serverObjects: 70, sceneObjects: 900 }, { serverObjects: 75 }));
 eq('hitchArriveMeasures: per stop (repeat stops numbered), the content source in the key', [hm['content.holtburg.serverObjects@state0'], hm['holtburg.state4Ms'], hm['holtburg.warm.coveredMs'], hm['holtburg.warm.covered.queueVariants'], hm['content.holtburg#2.serverObjects@after'], hm['holtburg#2.warm.coveredMs'], 'content.holtburg.serverObjects@after' in hm], [70, 1800, 478, 6, 60, null, false]);
-eq('compareRuns G1 (reviewer case 2): a hitch stop ending @state0 9000 on one side and @after 2000 on the other refuses (never paired, never excluded)', ((c) => [c.comparable, c.excluded, /content\.holtburg\.serverObjects@state0 measured in 1\/1 vs 0\/1 runs/.test(c.reason ?? ''), /content\.holtburg\.serverObjects@after measured in 0\/1 vs 1\/1 runs/.test(c.reason ?? '')])(compareRuns([hitchArriveMeasures(hp({ serverObjects: 9000, sceneObjects: 900, landblockModelsPlaced: 5 }, { serverObjects: 9000 }))], [hitchArriveMeasures(hp(null, { serverObjects: 2000, sceneObjects: 900, landblockModelsPlaced: 5 }))])), [false, [], true, true]);
+eq('compareRuns G1 (reviewer case 2): a hitch stop ending @state0 9000 on one side and @after 2000 on the other refuses (never paired, never excluded)', ((c) => [c.comparable, c.excluded.filter((e) => !/sceneObjects@/.test(e)), /content\.holtburg\.serverObjects@state0 measured in 1\/1 vs 0\/1 runs/.test(c.reason ?? ''), /content\.holtburg\.serverObjects@after measured in 0\/1 vs 1\/1 runs/.test(c.reason ?? '')])(compareRuns([hitchArriveMeasures(hp({ serverObjects: 9000, sceneObjects: 900, landblockModelsPlaced: 5 }, { serverObjects: 9000 }))], [hitchArriveMeasures(hp(null, { serverObjects: 2000, sceneObjects: 900, landblockModelsPlaced: 5 }))])), [false, [], true, true]);
 eq('compareRuns: the same hitch stop source on both sides compares normally', compareRuns([hitchArriveMeasures(hp({ serverObjects: 70, sceneObjects: 900, landblockModelsPlaced: 5 }, { serverObjects: 70 }))], [hitchArriveMeasures(hp({ serverObjects: 71, sceneObjects: 905, landblockModelsPlaced: 5 }, { serverObjects: 71 }))]).comparable, true);
 eq('hitchArriveMeasures: the state-4 contentSize per stop', [hm['content.holtburg.landblockModelsPlaced@state4'], hm['content.holtburg#2.sceneObjects@state4']], [4, 80]);
 eq('resultMeasures: kind by file shape', [resultMeasures(lh(1, 1))?.kind, resultMeasures(hp(null, {}))?.kind, resultMeasures({ summaries: [] })], ['login-hitch', 'hitch', null]);
@@ -692,6 +712,25 @@ eq('INVALID_RUN_EXIT is distinct from the usage error (2) and a crash (1)', [INV
     eq('perf-compare --gate nope -> exit 2, one line', [badGate.status, badGate.stderr.trim().split('\n').length], [2, 1]);
     const gateFirst = cli('--gate', 'arrival', `cost=${d}/login-hitch-a?.json`, `base=${d}/login-hitch-b?.json`);
     eq('perf-compare: --gate may come first; its value is not taken for a file', gateFirst.status, 0);
+  } finally { rmSync(d, { recursive: true, force: true }); }
+}
+// C14z: the milestone shape end to end, through the perf-compare CLI: a three-era login-hitch file (contentSize carries sceneObjects and sceneChildren) against an acgl2 one (it does not).
+{
+  const d = mkdtempSync(join(tmpdir(), 'perf-compare-c14z-selftest-'));
+  try {
+    const sz = (o: Record<string, number | null>) => ({ size: o });
+    const threeSize = (s4: number) => ({ shownBlocks: 9, shownModels: 300, sceneChildren: 40, sceneObjects: 3000, serverObjects: s4, landblockModelsPlaced: 600, collisionKeys: 100, terrainMeshes: 9, textures: 500, geometries: 400, programs: 60 });
+    const acgl2Size = (s4: number) => ({ shownBlocks: 9, shownModels: 300, serverObjects: s4, landblockModelsPlaced: 600, collisionKeys: 100, terrainBlocks: 9, textures: null, geometries: null, programs: null });
+    const file = (n: string, size: (s4: number) => Record<string, number | null>, s4: number) => writeFileSync(join(d, `login-hitch-${n}.json`), JSON.stringify({ tool: 'tools/perf-login-hitch.ts', stateSequence: [], worstLoafMs: 100, contentSize: { atState4: sz(size(s4)), atState0: sz(size(s4 + 80)), atState5: sz(size(s4)), settled: sz(size(s4 + 90)) } }));
+    file('three1', threeSize, 5); file('three2', threeSize, 6); file('acgl21', acgl2Size, 5); file('acgl22', acgl2Size, 6); file('acgl2bad', acgl2Size, 60);
+    const cli = (...a: string[]) => spawnSync(process.execPath, [...process.execArgv, 'tools/perf-compare.ts', ...a], { encoding: 'utf8' });
+    const def = cli(`three=${d}/login-hitch-three?.json`, `acgl2=${d}/login-hitch-acgl2?.json`);
+    console.log('--- perf-compare dry run: three-era login-hitch files vs acgl2 ones (exit ' + def.status + ')\n' + def.stdout.split('\n').filter((l) => /comparable|excluded|sceneObjects|arrival|gate/i.test(l)).slice(0, 8).join('\n'));
+    eq('perf-compare C14z: a three-era file vs an acgl2 file (no sceneObjects) is comparable, exit 0, the row listed as excluded', [def.status, /sceneObjects@state4: not measured by acgl2/.test(def.stdout), /not comparable/.test(def.stdout)], [0, true, false]);
+    const arr = cli(`three=${d}/login-hitch-three?.json`, `acgl2=${d}/login-hitch-acgl2?.json`, '--gate', 'arrival');
+    eq('perf-compare C14z --gate arrival: comparable too', arr.status, 0);
+    const bad = cli(`three=${d}/login-hitch-three1.json`, `acgl2=${d}/login-hitch-acgl2bad.json`);
+    eq('perf-compare C14z: honest still: serverObjects 5 vs 60 -> exit 3', [bad.status, /serverObjects@state4/.test(bad.stdout)], [3, true]);
   } finally { rmSync(d, { recursive: true, force: true }); }
 }
 {

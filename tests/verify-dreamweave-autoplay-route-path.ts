@@ -11,7 +11,6 @@
  * - On the cell DAT (skipped without dats): the real hive tour's legs follow doorways.
  */
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import * as THREE from 'three';
 import { existsSync } from 'node:fs';
 import { cellStandPoint, findRouteViaOutside, loadCellGraph, type CellDoor, type CellGraph, type FloorPoly, type Vec3 } from '../packages/renderer/src/agent/cellPath.ts';
 import type { RoutePoint } from '../packages/renderer/src/dreamweave/autoplay/controller.ts';

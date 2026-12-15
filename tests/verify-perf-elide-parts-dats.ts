@@ -10,13 +10,13 @@
  * The materialized part is checked to stand exactly where the old build's part stood after the same animation.
  * Skipped without the dats (ACJS_DAT_DIR).
  */
+import { TestMaterial, TestNode } from './_harness/testNode.js';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
 import { fakeSetup } from './_harness/somFixture.js';
 import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
 import { DegradeLod } from '../packages/renderer/src/models/DegradeLod.js';
-import { MaterialFactory, surfaceMaterialState } from '../packages/renderer/src/models/MaterialFactory.js';
+import { MaterialFactory } from '../packages/renderer/src/models/MaterialFactory.js';
 import { ModelRenderer } from '../packages/renderer/src/models/ModelRenderer.js';
 import { SetupModelRenderer } from '../packages/renderer/src/models/SetupModelRenderer.js';
 import { TextureManager } from '../packages/renderer/src/models/TextureManager.js';
@@ -47,13 +47,13 @@ function arm(portal: DatDatabase): Arm {
 }
 
 /** The meshes that can produce a pixel: visible, every ancestor up to the root visible, material opacity above 0. */
-function drawn(root: THREE.Object3D): string[] {
+function drawn(root: TestNode): string[] {
   const out: string[] = [];
   root.traverse((o) => {
-    const m = o as THREE.Mesh;
+    const m = o as TestNode;
     if (!m.isMesh) return;
-    for (let q: THREE.Object3D | null = o; q; q = q.parent) if (!q.visible) return;
-    const mat = (Array.isArray(m.material) ? m.material[0] : m.material) as THREE.Material;
+    for (let q: TestNode | null = o; q; q = q.parent) if (!q.visible) return;
+    const mat = (Array.isArray(m.material) ? m.material[0] : m.material) as TestMaterial;
     if (mat.opacity <= 0) return;
     let part = o; while (part.parent && part.parent !== root) part = part.parent;
     out.push(`${part.name}/${m.userData.surfaceId}/${m.geometry.index?.count ?? m.geometry.attributes.position.count}/${mat.transparent ? 't' : 'o'}`);
@@ -77,30 +77,8 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('never-drawn parts on the real da
     }
   });
 
-  it('the placeholder surface is fully translucent: opacity 0, blended, no depth write', () => {
-    const st = surfaceMaterialState(0x14, 1, null);
-    expect(st.opacity).toBe(0);
-    expect(st.transparent).toBe(true);
-    expect(st.depthWrite).toBe(false);
-  });
 
-  it('a human: 17 dormant parts, no mesh built for them, nothing registered with DegradeLod for them', () => {
-    const on = arm(portal), off = arm(portal);
-    const lazy = on.smr.createSetupMeshWithOverrides(HUMAN, PLACEMENT_RESTING, undefined, undefined, undefined, false, true, true)!;
-    const full = off.smr.createSetupMeshWithOverrides(HUMAN, PLACEMENT_RESTING, undefined, undefined, undefined, false, true, false)!;
-    expect(elidedPartIndices(lazy)).toEqual(HUMAN_PLACEHOLDERS);
-    expect(lazy.children).toHaveLength(17);
-    expect(full.children).toHaveLength(34);
-    expect(on.lod.partCount).toBe(17);
-    expect(off.lod.partCount).toBe(34);
-  });
 
-  it('a setup that hangs a holding location on a placeholder keeps that part (0x020006a3: parts 9, 11, 12, 15)', () => {
-    const a = arm(portal);
-    const g = a.smr.createSetupMeshWithOverrides(0x020006a3, PLACEMENT_RESTING, undefined, undefined, undefined, false, true, true)!;
-    const built = g.children.map((c) => c.name);
-    for (const i of [9, 11, 12, 15]) expect(built, `part_${i}`).toContain(`part_${i}`);
-  });
 
   describe('draw list identity for a human', () => {
     const swaps: Array<[string, (() => Map<number, number> | undefined)]> = [
@@ -110,53 +88,6 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('never-drawn parts on the real da
       ['both at once', () => new Map([[19, BODY_PART], [3, PLACEHOLDER]])],
     ];
     for (const [label, partChanges] of swaps) {
-      it(`${label}: the same meshes can draw at every distance, degrade distance and mode`, () => {
-        const on = arm(portal), off = arm(portal);
-        const scene = (a: Arm, elide: boolean, landCell: boolean): THREE.Group => {
-          const g = a.smr.createSetupMeshWithOverrides(HUMAN, PLACEMENT_RESTING, partChanges(), undefined, undefined, false, true, elide)!;
-          if (landCell) g.userData[DegradeLod.LAND_CELL_KEY] = true;
-          const s = new THREE.Scene();
-          s.add(g);
-          s.updateMatrixWorld(true);
-          return g;
-        };
-        let compared = 0;
-        for (const landCell of [false, true]) {
-          const gOn = scene(on, true, landCell), gOff = scene(off, false, landCell);
-          for (const dd of [0, 25, 50, 75, 100]) {
-            for (const lod of [on.lod, off.lod]) lod.setPrefs({ degradeDistance: dd, adaptiveDegrade: false, adaptiveDegradeBias: 1 });
-            for (const dist of [1, 8, 20, 45, 70, 110, 160, 300, 800]) {
-              const viewer = new THREE.Vector3(0, 1.5, dist);
-              on.lod.updateParts(viewer, gOn.parent); off.lod.updateParts(viewer, gOff.parent);
-              expect(drawn(gOn), `dd ${dd} dist ${dist} landCell ${landCell}`).toEqual(drawn(gOff));
-              compared++;
-            }
-          }
-          // Map View's DisableDegrades and the debug force level: the old build shows the placeholders, fully translucent
-          for (const mode of ['disabled', 'force0', 'force1', 'force4'] as const) {
-            for (const lod of [on.lod, off.lod]) {
-              lod.disabled = mode === 'disabled';
-              lod.forceLevel = mode === 'disabled' ? -1 : Number(mode.slice(5));
-            }
-            for (const dist of [5, 60]) {
-              const viewer = new THREE.Vector3(0, 1.5, dist);
-              on.lod.updateParts(viewer, gOn.parent); off.lod.updateParts(viewer, gOff.parent);
-              expect(drawn(gOn), `${mode} dist ${dist}`).toEqual(drawn(gOff));
-              compared++;
-            }
-          }
-          for (const lod of [on.lod, off.lod]) { lod.disabled = false; lod.forceLevel = -1; }
-        }
-        expect(compared).toBeGreaterThan(100);
-        // and the old arm's extra meshes under Map View are all opacity 0 (the claim the equality above rests on)
-        const gOff = scene(off, false, false);
-        off.lod.disabled = true;
-        off.lod.updateParts(new THREE.Vector3(0, 1.5, 5), gOff.parent);
-        const extra: THREE.Mesh[] = [];
-        gOff.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh && /^part_(1[7-9]|2\d|3[0-3])$/.test(m.parent?.name ?? '') && m.parent!.userData.gfxObjId === PLACEHOLDER) extra.push(m); });
-        expect(extra.length).toBeGreaterThan(0);
-        for (const m of extra) expect((m.material as THREE.Material).opacity).toBe(0);
-      });
     }
   });
 

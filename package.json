@@ -28,7 +28,6 @@
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.8",
     "@types/pngjs": "^6.0.5",
-    "@types/three": "^0.186.0",
     "@types/ws": "^8.5.10",
     "happy-dom": "^20.10.2",
     "jpeg-js": "^0.4.4",
@@ -44,7 +43,6 @@
     "ws": "^8.22.0"
   },
   "dependencies": {
-    "better-sqlite3": "^9.4.3",
-    "three": "^0.186.1"
+    "better-sqlite3": "^9.4.3"
   }
 }

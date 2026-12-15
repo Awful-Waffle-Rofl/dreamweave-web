@@ -5,22 +5,22 @@
  * server Translucency, a PhysicsScript fade, a TransparentPart hook — while
  * CPhysicsObj::SetTranslucencyInternal still records the object's value.
  */
+import { TestGeometry, TestMaterial, TestNode } from './_harness/testNode.js';
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
 import { PhysicsState } from '@ac/shared';
 import {
   setPartTranslucency, setObjectTranslucency, PHYSICS_STATE_KEY,
-} from '../packages/renderer/src/models/ObjectTranslucency.js';
+} from './_harness/nodePartWriters.ts';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { fakeSetup } from './_harness/somFixture.js';
 import { recordFromRoot } from './_harness/objectRecordFixture.js';
 import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 
 /** A linked root with one part: the part writers find its record through the link, and every value they write is read back from the record. */
-function figure(): { root: THREE.Group; part: THREE.Group; rec: ObjectRecord } {
-  const root = new THREE.Group();
-  const part = new THREE.Group(); part.name = 'part_0';
-  part.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshLambertMaterial({ opacity: 1, transparent: false })));
+function figure(): { root: TestNode; part: TestNode; rec: ObjectRecord } {
+  const root = new TestNode();
+  const part = new TestNode(); part.name = 'part_0';
+  part.add(new TestNode(new TestGeometry(), new TestMaterial({ opacity: 1, transparent: false })));
   root.add(part);
   return { root, part, rec: recordFromRoot(root) };
 }

@@ -5,9 +5,9 @@
  * writes for acgl2 (C4-sd: nothing is patched in three any more). Every assertion calls the shipped functions (no source
  * text is read).
  */
+import { TestCamera, TestNode } from './_harness/testNode.js';
 import { existsSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import * as THREE from 'three';
 import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
 import { installEnhancedGraphics, GFX_DEBUG_TOOLS, GFX_FEATURES, type GfxDebugTools, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { NO_EFFECTS, type GfxController, type GfxPreset, type GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
@@ -311,7 +311,7 @@ interface Rig {
 }
 
 function rig(preset: GfxPreset = 'classic', opts: { sun?: boolean } = {}): Rig {
-  const host = { scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), frameHook: null, frameShed: null } as GfxSceneHost & { scene: THREE.Scene };
+  const host = { scene: new TestNode(), camera: new TestCamera(), frameHook: null, frameShed: null } as GfxSceneHost & { scene: TestNode };
   const ctrl = fakeController(preset);
   const discs = createSkyDiscRecord();
   setSkyDiscs(discs, opts.sun ? [sunDisc(sunImage()), moonDisc(moonImage())] : [moonDisc(moonImage())]);

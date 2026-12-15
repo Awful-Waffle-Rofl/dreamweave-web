@@ -11,19 +11,22 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import * as THREE from 'three';
+import { Vec3 } from '@ac/world-geom/math/vec3obj.js';
+import { PoseNode, PlainMesh, forEachWorldTriangle, intersectMeshes } from './_harness/plainScene.js';
 import { outsidePortalPolygons as outsidePortalPolygonsAt, type OutsidePortalCellData } from '@ac/world-geom/portalFlood.js';
 import { IndoorViewRecord, backdropVisible, nearPlaneInsideCell, outsideViewVisible } from '@ac/world-geom/records/cellVisibility.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import { mirrorCameraX } from './_harness/mirrorCameraX.js';
+import { TestCamera } from './_harness/testNode.js';
+import { rayThroughNdcInto } from '@ac/world-geom/cameraMatrices.js';
 import { cellGeometryGroup } from './_harness/worldGeomBoomScene.js';
 import { cellArraysOf } from './_harness/indoorFlood.js';
 
-type PortalPolygon = readonly THREE.Vector3[];
+type PortalPolygon = readonly Vec3[];
 /** The outside portals as polygons of three vectors (the region and ray tests below use Vector3 methods on the vertices). */
-const outsidePortalPolygons = (ids: Iterable<number>, data: (id: number) => OutsidePortalCellData | null) => outsidePortalPolygonsAt(ids, data, (x, y, z) => new THREE.Vector3(x, y, z));
+const outsidePortalPolygons = (ids: Iterable<number>, data: (id: number) => OutsidePortalCellData | null) => outsidePortalPolygonsAt(ids, data, (x, y, z) => new Vec3(x, y, z));
 
-describe('PERF.indoor-two-pass-cost — outsidePortalPolygons places a cell\'s portal like createCellMesh places the cell', () => {
+describe('PERF.indoor-two-pass-cost - outsidePortalPolygons places a cell\'s portal like createCellMesh places the cell', () => {
   it('cell-local vertices through the Frame and the landblock offset, AC (x, y, z) -> three (x, z, y)', () => {
     // A doorway 2 m east of a cell turned 90° about AC z (as Yaraq's shop cells are).
     const s = Math.SQRT1_2;
@@ -56,8 +59,8 @@ describe('PERF.indoor-two-pass-cost — outsidePortalPolygons places a cell\'s p
 const REPO = resolve(__dirname, '..');
 
 /** The game's world camera: 90° vertical FOV (SceneManager), retail znear 0.1, mirrored (WorldMirror). */
-function gameCamera(aspect = 2): THREE.PerspectiveCamera {
-  return mirrorCameraX(new THREE.PerspectiveCamera(90, aspect, 0.1, 4000));
+function gameCamera(aspect = 2): TestCamera {
+  return mirrorCameraX(new TestCamera(90, aspect, 0.1, 4000));
 }
 
 interface CellWorld {
@@ -66,7 +69,7 @@ interface CellWorld {
   pvs: Set<number>;
   collision: DungeonCollision;
   /** The PVS cells' meshes as EnvCellRenderer builds them (what the cell pass draws). */
-  meshes: THREE.Group;
+  meshes: PoseNode;
 }
 
 async function loadCellWorld(portal: string, cell: string, ac1999: boolean, viewerCell: number, withMeshes = false): Promise<CellWorld> {
@@ -90,7 +93,7 @@ async function loadCellWorld(portal: string, cell: string, ac1999: boolean, view
   const ids = [...pvs].map((c) => ((viewerCell & 0xffff0000) | c) >>> 0);
   const polys = outsidePortalPolygons(ids, (id) => env.getCellCollisionData(id))!;
   const collision = new DungeonCollision();
-  const meshes = new THREE.Group();
+  const meshes = new PoseNode();
   for (const id of ids) {
     const d = env.getCellCollisionData(id)!;
     collision.addCell(id, d.cellStruct, d.position, d.outsidePortalPolygonIds, d.neighborCellIds);
@@ -111,7 +114,7 @@ const blockOrigin = (cellId: number) => ({ x: ((cellId >>> 24) & 0xff) * 192, y:
 /** AC block-local (x, y, z up) -> three world. */
 const threeAt = (cellId: number, b: readonly [number, number, number]) => {
   const o = blockOrigin(cellId);
-  return new THREE.Vector3(o.x + b[0], b[2], o.y + b[1]);
+  return new Vec3(o.x + b[0], b[2], o.y + b[1]);
 };
 
 interface EraCase {
@@ -144,7 +147,7 @@ const ERAS: EraCase[] = [
 
 for (const e of ERAS) {
   const have = existsSync(resolve(REPO, e.portal)) && existsSync(resolve(REPO, e.cell));
-  describe.skipIf(!have)(`PERF.indoor-two-pass-cost — ${e.era}`, () => {
+  describe.skipIf(!have)(`PERF.indoor-two-pass-cost - ${e.era}`, () => {
     let w: CellWorld;
     beforeAll(async () => { w = await loadCellWorld(e.portal, e.cell, e.ac1999, e.cellId); }, 120_000);
 
@@ -196,12 +199,12 @@ for (const e of ERAS) {
  */
 const NUYA = { portal: 'dat/client_portal.dat', cell: 'dat/client_cell_1.dat', viewer: 0x7d640113 };
 describe.skipIf(!(existsSync(resolve(REPO, NUYA.portal)) && existsSync(resolve(REPO, NUYA.cell))))(
-  'PERF.indoor-two-pass-cost — Yaraq, Nuya\'s shop (0x7D64 0x10E-0x11B): a camera against a wall still gets the backdrop',
+  'PERF.indoor-two-pass-cost - Yaraq, Nuya\'s shop (0x7D64 0x10E-0x11B): a camera against a wall still gets the backdrop',
   () => {
     let w: CellWorld;
     beforeAll(async () => { w = await loadCellWorld(NUYA.portal, NUYA.cell, false, NUYA.viewer, true); }, 120_000);
 
-    const pose = (cell: number, eye: THREE.Vector3, yawDeg: number) => {
+    const pose = (cell: number, eye: Vec3, yawDeg: number) => {
       const cam = gameCamera();
       cam.position.copy(eye);
       const a = (yawDeg * Math.PI) / 180;
@@ -209,21 +212,22 @@ describe.skipIf(!(existsSync(resolve(REPO, NUYA.portal)) && existsSync(resolve(R
       cam.updateMatrixWorld();
       return { cam, ctx: cellCtx(w, cell) };
     };
-    const ray = new THREE.Raycaster();
-    const ndc = new THREE.Vector3();
+    const ray = { origin: new Vec3(), direction: new Vec3() };
+    const ndc = new Vec3();
     /** Screen points (7 x 7) whose ray from the near plane meets none of the drawn cells: the landscape pass's pixels. */
-    const pastTheCells = (cam: THREE.Camera): number => {
+    const pastTheCells = (cam: TestCamera): number => {
       let n = 0;
       for (let i = -3; i <= 3; i++) for (let j = -3; j <= 3; j++) {
         const sx = (i / 3) * 0.95, sy = (j / 3) * 0.95;
-        ray.setFromCamera(new THREE.Vector2(sx, sy), cam);
-        ray.ray.origin.copy(ndc.set(sx, sy, -1).unproject(cam));
-        if (ray.intersectObject(w.meshes, true).length === 0) n++;
+        rayThroughNdcInto(ray, cam.record, sx, sy);
+        // Vector3.unproject: the projection inverse, then the camera's world matrix.
+        ray.origin.copy(ndc.set(sx, sy, -1).applyMatrix4(cam.projectionMatrixInverse).applyMatrix4(cam.matrixWorld));
+        if (intersectMeshes([w.meshes], ray.origin, ray.direction).length === 0) n++;
       }
       return n;
     };
 
-    it('the reported view: against the hall\'s west wall, turned 135°, no outside portal is in view yet the wall is cut — the backdrop draws', () => {
+    it('the reported view: against the hall\'s west wall, turned 135°, no outside portal is in view yet the wall is cut - the backdrop draws', () => {
       const eye = threeAt(NUYA.viewer, [74.3, 130.8, 13.7]);
       const { cam, ctx } = pose(NUYA.viewer, eye, 135);
       expect(w.collision.findCellContaining(eye.x, eye.z, eye.y, NUYA.viewer)).toBe(NUYA.viewer);
@@ -237,11 +241,14 @@ describe.skipIf(!(existsSync(resolve(REPO, NUYA.portal)) && existsSync(resolve(R
       let poses = 0, skipped = 0, missed = 0, oldMissed = 0;
       const misses: string[] = [];
       for (const cell of [0x7d640113, 0x7d640114]) {
-        const box = new THREE.Box3();
-        for (const m of w.meshes.children) if (m.userData.envCellId === cell) box.setFromObject(m);
+        const box = { min: new Vec3(Infinity, Infinity, Infinity), max: new Vec3(-Infinity, -Infinity, -Infinity) };
+        for (const m of w.meshes.children) if (m.userData.envCellId === cell) m.traverse((n) => {
+          if (!(n instanceof PlainMesh)) return;
+          forEachWorldTriangle(n, (a, b, c) => { for (const v of [a, b, c]) { box.min.set(Math.min(box.min.x, v.x), Math.min(box.min.y, v.y), Math.min(box.min.z, v.z)); box.max.set(Math.max(box.max.x, v.x), Math.max(box.max.y, v.y), Math.max(box.max.z, v.z)); } });
+        });
         for (let x = box.min.x + 0.15; x < box.max.x; x += 0.6) for (let z = box.min.z + 0.15; z < box.max.z; z += 0.6) {
           for (const h of [1.0, 1.8]) {
-            const eye = new THREE.Vector3(x, box.min.y + h, z);
+            const eye = new Vec3(x, box.min.y + h, z);
             if (w.collision.findCellContaining(eye.x, eye.z, eye.y, cell) !== cell) continue;
             for (let yaw = 0; yaw < 360; yaw += 45) {
               const { cam, ctx } = pose(cell, eye, yaw);

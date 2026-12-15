@@ -8,8 +8,9 @@
  *     starts its scripts once per window); stop / destroy reach acgl2;
  *  4. the script player: a sink-taken emitter builds nothing in three, StopParticle and DestroyParticle address it, and a sink that takes none (acgl2 builds nothing) leaves three's own emitter.
  */
+import { TestNode, leaveSky, skyAnchor } from './_harness/testNode.js';
+import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { describe, expect, it, vi } from 'vitest';
-import * as THREE from 'three';
 import { programSources } from '../packages/acgl2/src/shaders/index.js';
 import { Particles, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_OPAQUE, particleHostOf, type ModelLib } from '../packages/acgl2/src/index.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
@@ -17,7 +18,6 @@ import { AnimationHookType } from '../packages/dat-parser/src/file-types/Animati
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { SkyWeatherEmitters, type SkyWeatherTarget } from '../packages/renderer/src/dreamweave/acgl2/skyWeather.js';
 import { addChain, addMesh, makeRec, matrix, rig, type Rig } from './_harness/acgl2WorldRig.ts';
-import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
 
 const HW = 0x01000777;
 
@@ -257,7 +257,7 @@ describe('SkyWeatherEmitters: the carrier frame and the sink', () => {
     };
     return { t: t as unknown as SkyWeatherTarget & typeof t, started, live };
   }
-  const anchorOf = (props: number): THREE.Object3D => { const a = new THREE.Object3D(); a.userData.skyProps = props; new THREE.Group().add(a); return a; };
+  const anchorOf = (props: number) => skyAnchor(props);
 
   it('an emitter made before acgl2 draws the sky waits, and starts the first frame it does (never fed, sky not drawn, after a release)', () => {
     const w = new SkyWeatherEmitters();
@@ -317,7 +317,7 @@ describe('SkyWeatherEmitters: the carrier frame and the sink', () => {
     a.particles = t.p;
     a.skyParticles = [t.p.createSkyLayer(0.25, 64), t.p.createSkyLayer(0.25, 64)];
     const w = new SkyWeatherEmitters();
-    const anchor = new THREE.Object3D(); anchor.userData.skyProps = 0; new THREE.Group().add(anchor);
+    const anchor = skyAnchor(0);
     expect(w.sink(anchor, info(), { x: 0, y: 0, z: 0 })).not.toBeNull(); // the window opened at login, before acgl2's first frame
     const lay = (): void => { // the layers' books are written when a frame lays them out
       t.r.a.beginFrame({
@@ -386,7 +386,7 @@ describe('SkyWeatherEmitters: the carrier frame and the sink', () => {
     for (const a of [a0, a1, a2]) w.sink(a, info(), { x: 0, y: 0, z: 0 });
     expect(w.carrierCount).toBe(3);
     live.clear(); // every emitter finished
-    a0.removeFromParent();
+    leaveSky(a0);
     w.frame(t, [100, 0, 0], 16, true); // the finished handles are pruned
     w.frame(t, [150, 20, 410], 32, true); // then the unparented, handle-less carrier goes; a2 is swapped into its slot
     expect(w.carrierCount).toBe(2);
@@ -398,6 +398,23 @@ describe('SkyWeatherEmitters: the carrier frame and the sink', () => {
     expect(at(1)).toEqual([160, -120, 420]);
     expect(at(2)).toEqual([160, 30, 420]);
     expect(w.sink(a1, info(), { x: 0, y: 0, z: 0 })).not.toBeNull();
+  });
+
+  it('an emitter queued while acgl2 drew no sky is not started once its anchor left the sky (no sky data: no carrier to ride)', () => {
+    const w = new SkyWeatherEmitters();
+    const { t, started } = target();
+    w.frame(t, [0, 0, 0], 0, false); // acgl2 is not drawing the sky
+    const a = anchorOf(0x5);
+    const h = w.sink(a, info(), { x: 0, y: 0, z: 0 });
+    expect(started.length).toBe(0); // queued, not started
+    leaveSky(a);
+    w.frame(t, [0, 0, 0], 16, true);
+    expect(started.length).toBe(0); // the control below starts one for a live anchor under the same conditions
+    expect(w.carrierCount).toBe(0);
+    expect(h).not.toBeNull();
+    const live = anchorOf(0x5);
+    w.sink(live, info(), { x: 0, y: 0, z: 0 });
+    expect(started.length).toBe(1);
   });
 
   it('the handle: stop reaches acgl2, isDone follows the emitter, release destroys it', () => {
@@ -422,8 +439,8 @@ describe('SkyWeatherEmitters: the carrier frame and the sink', () => {
 describe('PhysicsScriptPlayer: a sky carrier\'s emitter through the sink', () => {
   function script(steps: Array<{ t: number; hook: object }>) { return { id: 0x330007db, steps: steps.map((s) => ({ startTime: s.t, hook: s.hook as never })) } as never; }
   const create = { hookType: AnimationHookType.CreateParticle, direction: 0, emitterInfoId: 0x32000455, partIndex: 0, offset: { origin: { x: 0, y: 0, z: 250 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }, emitterId: 7 };
-  function mk(sink: (a: THREE.Object3D, i: ParticleEmitterInfo, o: { x: number; y: number; z: number }) => unknown) {
-    const spawn = vi.fn(() => ({ isDone: false, isDisposed: false, handle: (() => { const o = new THREE.Object3D(); new THREE.Group().add(o); return o; })(), stop: vi.fn(), setSkyPass: vi.fn(), setFogEnabled: vi.fn(), rebindParent: vi.fn() }) as never);
+  function mk(sink: (a: ObjectRecord, i: ParticleEmitterInfo, o: { x: number; y: number; z: number }) => unknown) {
+    const spawn = vi.fn(() => ({ isDone: false, isDisposed: false, handle: (() => { const o = new TestNode(); new TestNode().add(o); return o; })(), stop: vi.fn(), setSkyPass: vi.fn(), setFogEnabled: vi.fn(), rebindParent: vi.fn() }) as never);
     const remove = vi.fn();
     const player = new PhysicsScriptPlayer({
       spellEffects: { spawnParticleEffect: spawn, removeParticleSystem: remove } as never,
@@ -432,31 +449,28 @@ describe('PhysicsScriptPlayer: a sky carrier\'s emitter through the sink', () =>
       getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
       skyEmitterSink: sink as never,
     } as never);
-    const anchor = new THREE.Object3D();
-    new THREE.Group().add(anchor);
-    anchor.userData.skyTracked = true;
-    anchor.userData.skyFrame = { local: new THREE.Vector3(), cell: new THREE.Vector3() };
+    const anchor = skyAnchor(0);
     return { player, anchor, spawn, remove };
   }
 
   it('a taken emitter builds nothing in three; StopParticle stops it and DestroyParticle releases it through its own hook, not SpellEffects', () => {
-    const taken = { isDone: false, isDisposed: false, handle: new THREE.Object3D(), stop: vi.fn(), rebindParent: vi.fn(), releaseAcgl2: vi.fn() };
+    const taken = { isDone: false, isDisposed: false, handle: new TestNode(), stop: vi.fn(), rebindParent: vi.fn(), releaseAcgl2: vi.fn() };
     const sink = vi.fn(() => taken);
     const { player, anchor, spawn, remove } = mk(sink);
-    player.play(script([{ t: 0, hook: create }, { t: 0.01, hook: { hookType: AnimationHookType.StopParticle, direction: 0, emitterId: 7 } }]), scriptAnchor(anchor));
+    player.play(script([{ t: 0, hook: create }, { t: 0.01, hook: { hookType: AnimationHookType.StopParticle, direction: 0, emitterId: 7 } }]), anchor);
     expect(sink).toHaveBeenCalledTimes(1);
     expect((sink.mock.calls[0] as unknown as unknown[])[2]).toEqual({ x: 0, y: 0, z: 250 }); // the hook's offset, AC axes
     expect(spawn).not.toHaveBeenCalled();
     player.update(0.1);
     expect(taken.stop).toHaveBeenCalledTimes(1);
-    player.stopForAnchor(scriptAnchor(anchor));
+    player.stopForAnchor(anchor);
     expect(taken.releaseAcgl2).toHaveBeenCalled(); // (the player releases an emitter from both of its tables: the real handle is idempotent, see the handle test)
     expect(remove).not.toHaveBeenCalled();
   });
 
   it('a declining sink leaves three\'s own sky emitter (the pass, the fog switch and the registry as before)', () => {
     const { player, anchor, spawn } = mk(() => null);
-    player.play(script([{ t: 0, hook: create }]), scriptAnchor(anchor));
+    player.play(script([{ t: 0, hook: create }]), anchor);
     expect(spawn).toHaveBeenCalledTimes(1);
     expect(player.skyEmitters.size).toBe(1);
   });

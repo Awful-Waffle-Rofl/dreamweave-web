@@ -92,7 +92,7 @@ export interface FeedDesc {
 /** What the feed calls on acgl2 (`Acgl2.serverObjects` satisfies it; tests give a recording fake). */
 export interface Acgl2ObjectTarget {
   /** `physicsState`: the host's PhysicsState (LightingOn / Static decide the Setup lights acgl2 builds, #482; a layer without it ignores the field). */
-  /** `noDegrade` (A5.4): the object's parts never degrade (the local player's own model, `DegradeLod.NO_DEGRADE_KEY`: CPhysicsPart::UpdateViewerDistance @ 0050e030). */
+  /** `noDegrade` (A5.4): the object's parts never degrade (the local player's own model: CPhysicsPart::UpdateViewerDistance @ 0050e030). */
   create(init: { setupId: number; objScale?: number; placement?: number; desc?: FeedDesc | null; physicsState: number; noDegrade?: boolean; lightTint?: readonly [number, number, number] | null }): number;
   setPose(h: number, entry: ArrayLike<number>, frames?: ArrayLike<FeedFrame | null | undefined> | null, cells?: ArrayLike<number> | null, nCells?: number): boolean;
   attach(holder: number, item: number, location: number, placement?: number): boolean;

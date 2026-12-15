@@ -3,7 +3,7 @@
  * `Math.sin` or Quaternion setter is in the measured window). The numbers are printed (`ALLOC ...`) so a regression is visible; the assertions are loose
  * ceilings per object per frame and a positive control. Variants: outdoor, animation frames, indoor (cell ids above 2^31, every object's record carrying its int32 `cellId`) and held copies (8 of 80 holders carry one: the per-frame re-evaluation of each copy).
  */
-import * as THREE from 'three';
+import { TestNode, TestRaycaster, Vec3 } from './_harness/testNode.js';
 import { describe, expect, it } from 'vitest';
 import { ItemType, PhysicsState } from '@ac/shared';
 import { Acgl2ObjectFeed, type Acgl2ObjectTarget, type FeedFrame, type FeedObject } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
@@ -57,13 +57,13 @@ function build(variant: 'outdoor' | 'cells' | 'frames' | 'held' | 'kept', low = 
   const world = new Map<number, FeedObject>();
   const records: ObjectRecord[] = [];
   for (let i = 0; i < N; i++) {
-    const g = new THREE.Group();
-    for (let p = 0; p < PARTS; p++) { const part = new THREE.Group(); part.name = `part_${p}`; g.add(part); }
+    const g = new TestNode();
+    for (let p = 0; p < PARTS; p++) { const part = new TestNode(); part.name = `part_${p}`; g.add(part); }
     // Every object has a record, as the host makes one with the mesh: its cell is an int32 (an env cell for the indoor variant, `low`: the same id below 2^31), a land cell
     // (isEnvCell false, so cell 0) for the rest. The record holds the int32 itself, so the feed's one load site never meets an id above 2^31 as a heap number.
     const record = recordFromRoot(g, variant === 'cells' || variant === 'kept' ? ((low ? 0x29b40100 : 0xa9b40100) + i) : (0xa9b40000 + i));
     if (variant === 'held' && i % 10 === 0) { // 8 holders, each with one held copy under part_1: the per-frame re-check of the copy (item lookup, eligibility, lights, recolouring)
-      const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = (low ? 0x10000000 : 0x90000000) + i;
+      const copy = new TestNode(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = (low ? 0x10000000 : 0x90000000) + i;
       hangCopy(g.children[1], copy);
     }
     records.push(record);
@@ -89,7 +89,7 @@ function build(variant: 'outdoor' | 'cells' | 'frames' | 'held' | 'kept', low = 
   feed.attach(target);
   // The driver: positions from a precomputed table, indexed by frame (no arithmetic that makes a number in the window).
   const xs = new Float64Array(64); for (let i = 0; i < xs.length; i++) xs[i] = 5 + i * 0.1;
-  const sink: THREE.Object3D[] = [];
+  const sink: TestNode[] = [];
   let t = 0;
   for (let i = 0; i < 6; i++) feed.update(++t, K);
   return {
@@ -149,9 +149,9 @@ describe('server-object feed: bytes per update, isolated', () => {
  */
 describe('the local player: bytes per update (allocPerFrame)', () => {
   function arm(allocatingSource: boolean, fade: number, indoor: boolean) {
-    const model = new THREE.Group();
-    for (let p = 0; p < PARTS; p++) { const part = new THREE.Group(); part.name = `part_${p}`; model.add(part); }
-    const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = 0x80000011;
+    const model = new TestNode();
+    for (let p = 0; p < PARTS; p++) { const part = new TestNode(); part.name = `part_${p}`; model.add(part); }
+    const copy = new TestNode(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = 0x80000011;
     const fr = (z: number): FeedFrame[] => [0, 1, 2, 3, 4, 5].map((k) => ({ origin: { x: k, y: 0, z }, orientation: { x: 0, y: 0, z: 0, w: 1 } }));
     const arrays = [fr(0), fr(0.1)];
     const visual = { setupId: 0x02000011, objScale: 1, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [] };
@@ -171,7 +171,7 @@ describe('the local player: bytes per update (allocPerFrame)', () => {
     const feed = new Acgl2ObjectFeed({ objects: () => noWorld, frames: () => null, cellHeld: () => true, cellVersion: () => 1, player: read }, () => {});
     feed.attach(new NullTarget());
     const xs = new Float64Array(64); for (let i = 0; i < xs.length; i++) xs[i] = 5 + i * 0.1;
-    const sink: THREE.Object3D[] = [];
+    const sink: TestNode[] = [];
     const step = (): void => { n++; record.pos[0] = xs[n & 63]; feed.update(n, K); };
     for (let i = 0; i < 6; i++) step();
     sink.length = 0; drawnParts(feed, [], sink, { guid: 0x50000001, mesh: model });
@@ -211,7 +211,7 @@ describe('host pick path (A5.3): what a hover allocates on the acgl2 side', () =
     expect(seen.size).toBe(n);
     for (let i = 0; i < N; i += 10) expect(seen.has(0x90000000 + i)).toBe(true);
     const objects: Acgl2PickObjects = { getAllObjects: () => r.world as unknown as ReadonlyMap<number, ServerObject> };
-    const rc = new THREE.Raycaster(new THREE.Vector3(0, 1, -5), new THREE.Vector3(0, 0, 1));
+    const rc = new TestRaycaster(new Vec3(0, 1, -5), new Vec3(0, 0, 1));
     let found = 0;
     const pickOnce = (): void => { if (acgl2FindUnderRay(r.feed, objects, rc, true) !== null) found++; };
     const PICKS = 20_000;
@@ -266,8 +266,8 @@ describe('part state on the record: bytes per update (allocPerFrame)', () => {
     const world = new Map<number, FeedObject>();
     const records: ObjectRecord[] = [];
     for (let i = 0; i < M; i++) {
-      const g = new THREE.Group();
-      for (let p = 0; p < PARTS; p++) { const part = new THREE.Group(); part.name = `part_${p}`; g.add(part); }
+      const g = new TestNode();
+      for (let p = 0; p < PARTS; p++) { const part = new TestNode(); part.name = `part_${p}`; g.add(part); }
       const record = recordFromRoot(g, 0xa9b40000 + i);
       record.setPart(1, 500_000, false, NaN, NaN); // half translucent
       record.setPart(2, 250_000, false, NaN, NaN); // a quarter translucent
@@ -283,7 +283,7 @@ describe('part state on the record: bytes per update (allocPerFrame)', () => {
     feed.attach(target);
     const xs = new Float64Array(64); for (let i = 0; i < xs.length; i++) xs[i] = 5 + i * 0.1;
     const qs = new Int32Array(64); for (let i = 0; i < qs.length; i++) qs[i] = 100_000 + i * 10_000; // 0.1 to 0.73
-    const sink: THREE.Object3D[] = [];
+    const sink: TestNode[] = [];
     let t = 0;
     for (let i = 0; i < 6; i++) feed.update(++t, K);
     const step = (): void => {

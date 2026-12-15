@@ -2,8 +2,8 @@
  * Enhanced Graphics cloud detail (effect `clouds`, dreamweave/gfx/clouds): the noise bytes, the erosion's fixed points (the shader's formula over acgl2's constants), and the feature's
  * lifecycle: it writes the three-free `skyClouds` record each frame and never touches a material. Every assertion calls the shipped functions (no source text is read).
  */
+import { TestCamera, TestNode, Vec3 } from './_harness/testNode.js';
 import { describe, expect, it, vi } from 'vitest';
-import * as THREE from 'three';
 import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
 import { createSkyLightsRecord, setSunDir } from '../packages/world-geom/src/records/skyLight.js';
 import { installEnhancedGraphics, GFX_DEBUG_TOOLS, GFX_FEATURES, type GfxDebugTools, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
@@ -68,7 +68,7 @@ interface Rig {
   inst: ReturnType<typeof installEnhancedGraphics>;
   layers: SkyLayersRecord;
   env: GfxWorldEnv & { sealed: boolean; cloudT: number };
-  camera: THREE.Camera;
+  camera: TestCamera;
   debug: GfxDebugTools;
   record: SkyCloudsRecord;
   feature: () => CloudsFeature;
@@ -76,7 +76,7 @@ interface Rig {
 }
 
 function rig(preset: GfxPreset = 'classic', opts: { fog?: boolean } = {}): Rig {
-  const host = { scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), frameHook: null, frameShed: null } as GfxSceneHost & { scene: THREE.Scene; camera: THREE.Camera };
+  const host = { scene: new TestNode(), camera: new TestCamera(), frameHook: null, frameShed: null } as GfxSceneHost & { scene: TestNode; camera: TestCamera };
   const ctrl = fakeController(preset);
   const layers = createSkyLayersRecord();
   setSkyLayers(layers, [layer(false, 0), layer(true, 1)], true);
@@ -292,13 +292,13 @@ describe('clouds: the skyClouds record', () => {
     const r = rig('low');
     r.frame();
     const sun = r.env.sun()!;
-    const world = new THREE.Vector3(sun.sunDir[0], sun.sunDir[1], sun.sunDir[2]);
+    const world = new Vec3(sun.sunDir[0], sun.sunDir[1], sun.sunDir[2]);
     expect(r.record.strength).toBe(1);
-    expect(new THREE.Vector3().fromArray(Array.from(r.record.sunDir)).distanceTo(world)).toBeLessThan(1e-9);
+    expect(new Vec3().fromArray(Array.from(r.record.sunDir)).distanceTo(world)).toBeLessThan(1e-9);
     r.camera.position.set(40, 7, -90);
     r.camera.rotation.set(0.4, 2.1, 0.2);
     r.frame();
-    expect(new THREE.Vector3().fromArray(Array.from(r.record.sunDir)).distanceTo(world)).toBeLessThan(1e-9);
+    expect(new Vec3().fromArray(Array.from(r.record.sunDir)).distanceTo(world)).toBeLessThan(1e-9);
     setSunDir(sun, 0, -50, 200);
     r.frame();
     expect(r.record.strength).toBe(0);

@@ -8,7 +8,7 @@
  *
  * It MUST be run at a commit that still has the copy tree (the generation sha is printed into the file); the committed values were run at 998e8f07 through a local commit that added this
  * tool and `measureDartOnAtlatl`. The one line that differs in this tree is the `attachHeldChild` import of tests/_harness/p1ThreeGoldenSources.ts (models/WieldedItemVisual.js at the base,
- * dreamweave/frontdoor/preview/heldMesh.js here, whose `cancelHolderScale` is byte-identical).
+ * tests/_harness/heldMeshOracle.ts here, whose `cancelHolderScale` is byte-identical).
  *
  *   npx tsx tools/c1b3d3-dart-golden-gen.ts --sha=<generation sha> [--out=<file>]
  */

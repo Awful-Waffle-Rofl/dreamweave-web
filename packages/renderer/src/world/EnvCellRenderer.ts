@@ -1,4 +1,3 @@
-import * as THREE from 'three';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { PortalFileType } from '@ac/dat-parser/DatFileType.js';
@@ -6,11 +5,10 @@ import { EnvCell } from '@ac/dat-parser/file-types/EnvCell.js';
 import { Environment, type CellStruct } from '@ac/dat-parser/file-types/Environment.js';
 import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
 import type { MaterialFactory } from '../models/MaterialFactory.js';
-import { recordAnchorParts, type SetupModelRenderer } from '../models/SetupModelRenderer.js';
-import type { SetupModel } from '@ac/dat-parser/file-types/SetupModel.js';
+import type { SetupModelRenderer } from '../models/SetupModelRenderer.js';
+import type { AnchorGroup, StaticAnchor, StaticAnchorSpec } from './StaticAnchorRecords.js';
 import { surfaceIsTextured, type ModelRenderer } from '../models/ModelRenderer.js';
 import { landblockX, landblockY } from '@ac/shared';
-import { tagStaticScriptAnchor } from './StaticScriptDriver.js';
 import { cellStaticSpill, type Box, type SpillSources } from './cellStaticSpill.js';
 import { placementFrameOf } from '../models/SetupModelGroup.js';
 import { CollisionPartBuilder, type CellCollisionParts } from './CollisionPartBuilder.js';
@@ -214,38 +212,32 @@ export class EnvCellRenderer {
   }
 
   /**
-   * The script anchors of one cell's statics, in the world frame: a transform-only node per stab whose Setup has a DefaultScript (a torch flame, a brazier), at the
-   * stab's exact DAT frame (what ACE's EnvCell add_obj_to_cell and the collision parts use), tagged for the StaticScriptDriver. The group carries `envCellId`
-   * (what `unreachedCells.envCellOf` reads) and holds no geometry; it is empty for a cell with no scripted stab. Null when the cell's data does not load, so the
+   * The script anchors of one cell's statics, in the world frame: a record per stab whose Setup has a DefaultScript (a torch flame, a brazier), at the
+   * stab's exact DAT frame (what ACE's EnvCell add_obj_to_cell and the collision parts use), made by `make` (the host's StaticAnchorRecords). The group carries the `cellId`
+   * and holds no geometry; it is empty for a cell with no scripted stab. Null when the cell's data does not load, so the
    * caller asks again. Everything the old per-cell three build made besides these is acgl2's, drawn from the dats: the cell's meshes, the stabs' parts and their
    * lights. A stab whose Setup has a DefaultAnimation keeps only its script anchor here: acgl2's cell loader files and loops the animated stab itself
    * (C3-an, `StaticAnimations.tryAddCell`), so the anchor is a script anchor only and is not animated.
    */
-  createCellAnchors(cellId: number, onAnchor?: (anchor: THREE.Object3D, setup: SetupModel) => void): THREE.Group | null {
+  createCellAnchors(cellId: number, make: ((spec: StaticAnchorSpec) => StaticAnchor) | null): AnchorGroup | null {
     const envCell = this.loadEnvCell(cellId);
     if (!envCell) return null;
     if (!this.getCellStruct(envCell)) return null;
-    const group = new THREE.Group();
-    group.name = `envcell_${cellId.toString(16).padStart(8, '0')}`;
-    group.userData.envCellId = cellId >>> 0;
-    group.matrixAutoUpdate = false;
+    const group: AnchorGroup = { visible: true, cellId: cellId >>> 0, anchors: [] };
     const worldOffsetX = landblockX(cellId) * 192;
     const worldOffsetZ = landblockY(cellId) * 192;
     for (const stab of envCell.staticObjects) {
       if (((stab.id >> 24) & 0xff) !== PortalFileType.Setup || !this.setupModelRenderer) continue;
       const setup = this.setupModelRenderer.loadSetupModel(stab.id);
-      if (!setup?.defaultScript) continue;
+      if (!setup?.defaultScript || make === null) continue;
       const o = stab.frame.origin, q = stab.frame.orientation;
-      const anchor = new THREE.Object3D();
-      anchor.name = `static_script_${(stab.id >>> 0).toString(16)}`;
       // AC Z-up -> Y-up (swap Y and Z), at the stab's exact DAT frame plus the landblock offset.
-      anchor.position.set(worldOffsetX + o.x, o.z, worldOffsetZ + o.y);
-      anchor.quaternion.set(-q.x, -q.z, -q.y, q.w);
-      tagStaticScriptAnchor(anchor, stab.id, setup.defaultScript);
-      // The script's part-attached emitters ride the part's placement, not the object origin.
-      recordAnchorParts(anchor, setup);
-      group.add(anchor);
-      onAnchor?.(anchor, setup);
+      const anchor = make({
+        name: `static_script_${(stab.id >>> 0).toString(16)}`, setupId: stab.id, scriptId: setup.defaultScript, setup,
+        pose: [worldOffsetX + o.x, o.z, worldOffsetZ + o.y, -q.x, -q.z, -q.y, q.w, 1],
+      });
+      anchor.group = group;
+      group.anchors.push(anchor);
     }
     return group;
   }

@@ -15,7 +15,6 @@ import { PhysicsState } from '@ac/shared';
 import { makeSom, fakeSetup } from './_harness/somFixture.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { makeRecordEmitterFrameSource, NO_PART } from '../packages/renderer/src/effects/RecordEmitterFrame.js';
-import { CELL_LIGHTING_KEY } from '../packages/renderer/src/models/RetailLighting.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { SetupModelRenderer } from '../packages/renderer/src/models/SetupModelRenderer.js';
@@ -92,8 +91,8 @@ describe('the cell an object\'s emitters sort by is its record\'s, and reaches t
     const outside = som.createObject(create(0x80000b01))!;
     const inside = som.createObject(create(0x80000b02, { position: { landblock: ROOM, x: 10, y: 20, z: 0, rw: 1, rx: 0, ry: 0, rz: 0 } }))!;
     som.updateInteriorVisibility(() => true);
-    const out = makeRecordEmitterFrameSource(undefined, outside.record!, { x: 0, y: 0, z: 0 }, NO_PART);
-    const inn = makeRecordEmitterFrameSource(undefined, inside.record!, { x: 0, y: 0, z: 0 }, NO_PART);
+    const out = makeRecordEmitterFrameSource(outside.record!, { x: 0, y: 0, z: 0 }, NO_PART);
+    const inn = makeRecordEmitterFrameSource(inside.record!, { x: 0, y: 0, z: 0 }, NO_PART);
     expect([out.inCell!(), out.inLandCell!()]).toEqual([false, true]);
     expect(out.ownerCell!()).toBe(LAND);
     expect([inn.inCell!(), inn.inLandCell!()]).toEqual([true, false]);
@@ -104,17 +103,9 @@ describe('the cell an object\'s emitters sort by is its record\'s, and reaches t
     const { som } = makeSom({ numParts: 1 });
     const m = som.createObject(create(0x80000b03, { physicsState: PhysicsState.Missile, velocityX: 5 }))!;
     som.updateInteriorVisibility(() => true);
-    expect(makeRecordEmitterFrameSource(undefined, m.record!, { x: 0, y: 0, z: 0 }, NO_PART).ownerCell!()).toBe(0);
+    expect(makeRecordEmitterFrameSource(m.record!, { x: 0, y: 0, z: 0 }, NO_PART).ownerCell!()).toBe(0);
   });
 
-  it('an owner that has a node (the player\'s model, a static) still reads its node\'s flags, not the record\'s', () => {
-    const rec = new ObjectRecord();
-    rec.inCell = false; rec.emitterCell = 0;
-    const node = { userData: { [CELL_LIGHTING_KEY]: true, emitterCellId: ROOM }, parent: null };
-    const src = makeRecordEmitterFrameSource(node, rec, { x: 0, y: 0, z: 0 }, NO_PART);
-    expect(src.inCell!()).toBe(true);
-    expect(src.ownerCell!()).toBe(ROOM);
-  });
 });
 
 describe('what runs on a node-less server object', () => {

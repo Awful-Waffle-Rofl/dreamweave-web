@@ -23,9 +23,9 @@
  * 6. `use target="Health Potion"` was refused between a Health Draught and a Potion of Healing: two different items
  *    (refusal kept). Stacks of one item, by name or by weenie, are one choice.
  */
+import { TestNode } from './_harness/testNode.js';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
 import { ItemType } from '@ac/shared';
 import { AgentApi, type AgentHostObject } from '../packages/renderer/src/agent/AgentApi.ts';
 import { formatObservation } from '../packages/renderer/src/agent/format.ts';
@@ -251,7 +251,7 @@ describe('dungeon statics that are only a CylSphere (item 2)', () => {
     let som: ServerObjectManager;
     let me = { x: 0, y: 0, z: 0 };
     let tus: { radius: number; height: number };
-    const mesh = new THREE.Group();
+    const mesh = new TestNode();
     mesh.scale.setScalar(0.9); // Tusker Liberator (wcid 22519): Setup 0x02000964, scale 0.9
     /**
      * ACE's verdicts (tools/ace-physics-harness `pairs 5B47 02000964 0.9`, caster and target feet as ACE placed them):

@@ -36,11 +36,11 @@
  * gate / punch (buildBuildingGates + gateOpen on the building's real
  * drawing-BSP portal polygons, resolveBuildingGatePolys), and the indoor flood.
  */
+import { TestCamera, Vec3 } from './_harness/testNode.js';
 import { recordOfCamera } from './_harness/cameraRecordOf.js';
 import { cameraGateView } from '../packages/renderer/src/scene/cameraGateView.js';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { EnvCellFlags } from '../packages/dat-parser/src/file-types/EnvCell.js';
 import { LandblockInfo } from '../packages/dat-parser/src/file-types/LandblockInfo.js';
@@ -54,8 +54,8 @@ import { mirrorCameraX } from './_harness/mirrorCameraX.js';
 import { dataPath } from './_harness/dat.js';
 
 /** The portals with three vectors for the polygon vertices, as this file's centre / side tests use them. */
-type CellPortalView = WgCellPortalView<THREE.Vector3>;
-const cellPortalGraph = (ids: Iterable<number>, data: (id: number) => CellPortalData | null) => cellPortalGraphAt(ids, data, (x, y, z) => new THREE.Vector3(x, y, z));
+type CellPortalView = WgCellPortalView<Vec3>;
+const cellPortalGraph = (ids: Iterable<number>, data: (id: number) => CellPortalData | null) => cellPortalGraphAt(ids, data, (x, y, z) => new Vec3(x, y, z));
 
 interface World {
   block: number;
@@ -107,17 +107,17 @@ async function loadWorld(portal: string, cell: string, ac1999: boolean, block: n
   return w;
 }
 
-const centre = (p: CellPortalView) => p.verts.reduce((a, v) => a.add(v), new THREE.Vector3()).multiplyScalar(1 / p.verts.length);
+const centre = (p: CellPortalView) => p.verts.reduce((a, v) => a.add(v), new Vec3()).multiplyScalar(1 / p.verts.length);
 
 /** The gate's view: main.ts's (cameraGateView, the camera alone), or the old one with the player added. */
-function gateView(cam: THREE.PerspectiveCamera, player?: THREE.Vector3): SurfaceView {
+function gateView(cam: TestCamera, player?: Vec3): SurfaceView {
   const v = cameraGateView(recordOfCamera(cam), { viewpoints: [], frustum: [] });
   if (player) v.viewpoints.push({ x: player.x, y: player.z, z: player.y });
   return v;
 }
 
 /** The camera is on the closed side of every polygon of the gate (retail's ConstructView refuses it). */
-function closedSide(gate: BuildingGate, eye: THREE.Vector3): boolean {
+function closedSide(gate: BuildingGate, eye: Vec3): boolean {
   return gate.polys.every((p) => {
     const d = p.plane.nx * eye.x + p.plane.ny * eye.z + p.plane.nz * eye.y + p.plane.d;
     return p.requirePositive ? d < -0.0002 : d > 0.0002;
@@ -158,9 +158,9 @@ function walkOut(w: World, doorway: number, boom: number): Frame[] {
 const gateOf = (w: World, cell: number) => w.gates.flat().find((g) => g.cells.includes(cell) && g.polys.length > 0)!;
 
 /** One frame's shipped decisions for a player at `feet` and a camera at `camPos` looking at `target`. */
-function frame(w: World, gate: BuildingGate, feet: THREE.Vector3, camPos: THREE.Vector3, target: THREE.Vector3): Frame {
+function frame(w: World, gate: BuildingGate, feet: Vec3, camPos: Vec3, target: Vec3): Frame {
   const land = ((w.block << 16) | 0x0001) >>> 0;
-  const cam = mirrorCameraX(new THREE.PerspectiveCamera(90, 2, 0.1, 4000));
+  const cam = mirrorCameraX(new TestCamera(90, 2, 0.1, 4000));
   cam.position.copy(camPos);
   cam.lookAt(target);
   cam.updateMatrixWorld();
@@ -197,7 +197,7 @@ function orbit(w: World, cell: number): Frame[] {
     for (const r of [0.8, 1.5, 2.5]) {
       for (const up of [-0.4, 0, 0.5]) {
         const a = (yaw * Math.PI) / 180;
-        const camPos = head.clone().add(new THREE.Vector3(Math.cos(a) * r, up, Math.sin(a) * r));
+        const camPos = head.clone().add(new Vec3(Math.cos(a) * r, up, Math.sin(a) * r));
         frames.push(frame(w, gate, feet, camPos, head));
       }
     }

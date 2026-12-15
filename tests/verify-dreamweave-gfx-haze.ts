@@ -3,7 +3,6 @@
  * loaded terrain actually reaches, the scaled fog start, the camera far plane, the eased fog end and the shared far state.
  */
 import { beforeEach, describe, expect, it } from 'vitest';
-import * as THREE from 'three';
 import { CameraRecord } from '@ac/world-geom/records/camera.js';
 import { SkyboxRenderer, type EnvironOverride } from '../packages/renderer/src/effects/SkyboxRenderer.js';
 import { FogEase, HAZE_FOG_TARGET_M, HAZE_REFERENCE_FAR_M, MARGIN_M, effectiveFogEnd, farPlaneFor, farState, scaledFogNear, scaledTarget } from '../packages/renderer/src/dreamweave/gfx/haze/fogReach.js';
@@ -126,7 +125,6 @@ function hzMakeSky() {
   const sky = new SkyboxRenderer(desc, { dayLength: 1e9, zeroTimeOfYear: 0, zeroYear: 10, daysPerYear: 360 } as never);
   const fog = makeFog(0x000000, 1, 2);
   sky.setFog(fog);
-  sky.setSceneBackground(new THREE.Color(0, 0, 0));
   return { sky, fog };
 }
 
