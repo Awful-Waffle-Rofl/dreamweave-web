@@ -21,6 +21,7 @@ import { SHADOWS_TABLE } from '../tools/lib/gfx-ab-expect/shadows.ts';
 import { SKY_TABLE } from '../tools/lib/gfx-ab-expect/sky.ts';
 import { GfxDebugRegistry } from '../packages/renderer/src/dreamweave/gfx/runtime.js';
 import { installShadows, installSunAim } from '../packages/renderer/src/dreamweave/acgl2/shadowHost.js';
+import { installGlow } from '../packages/renderer/src/dreamweave/acgl2/glowHost.js';
 import { installSky } from '../packages/renderer/src/dreamweave/gfx/sky/index.js';
 import { installClearNights } from '../packages/renderer/src/dreamweave/gfx/sky/clearNights.js';
 import { installClouds } from '../packages/renderer/src/dreamweave/gfx/clouds/index.js';
@@ -173,8 +174,8 @@ function host(): GfxSceneHost {
 }
 
 describe('Wave B seam: install, the runtime and onEffects', () => {
-  it('the default features are shadows, the sun aim, cloud detail, sky detail, the Veil, clear nights, the horizon ring and far haze, each called once with the runtime', () => {
-    expect(GFX_FEATURES).toHaveLength(8);
+  it('the default features are shadows, the sun aim, the lamp glow gain, cloud detail, sky detail, the Veil, clear nights, the horizon ring and far haze, each called once with the runtime', () => {
+    expect(GFX_FEATURES).toHaveLength(9);
     const features = [vi.fn(), vi.fn(), vi.fn()];
     const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController(), features });
     for (const f of features) { expect(f).toHaveBeenCalledTimes(1); expect(f).toHaveBeenCalledWith(inst.runtime); }
@@ -438,8 +439,8 @@ describe('Wave C seam: debug tools and runtime switches', () => {
     expect(d.switchNames).toEqual(['a']);
   });
 
-  it('GFX_FEATURES is shadows, the sun aim, cloud detail, sky detail, the Veil, clear nights, the horizon ring and far haze (the dropped Enhanced effects are gone)', () => {
-    expect(GFX_FEATURES).toEqual([installShadows, installSunAim, installClouds, installSkyDetail, installSky, installClearNights, installHorizon, installHaze]);
+  it('GFX_FEATURES is shadows, the sun aim, the lamp glow gain, cloud detail, sky detail, the Veil, clear nights, the horizon ring and far haze (the dropped Enhanced effects are gone)', () => {
+    expect(GFX_FEATURES).toEqual([installShadows, installSunAim, installGlow, installClouds, installSkyDetail, installSky, installClearNights, installHorizon, installHaze]);
     const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController('high'), features: [installShadows] });
     try {
       expect(inst.pipeline.frameHookIds).toEqual(['shadows']); // the shadows feature is a frame hook only: acgl2 samples the map itself, no three shader step

@@ -19,6 +19,7 @@ import { NULL_ENV, type GfxWorldEnv } from './env.js';
 import { GfxPipeline } from './GfxPipeline.js';
 import { GfxDebugRegistry, GfxEffectsFanout, type GfxFeatureInstaller, type GfxRuntime } from './runtime.js';
 import { installShadows, installSunAim } from '../acgl2/shadowHost.js';
+import { installGlow } from '../acgl2/glowHost.js';
 import { installSky } from './sky/index.js';
 import { installClearNights } from './sky/clearNights.js';
 import { installClouds } from './clouds/index.js';
@@ -71,9 +72,9 @@ export interface GfxDebugTools {
 }
 
 /**
- * The effect phases, in install order: shadows and their High sun aim, cloud detail, sky detail, the Veil night sky, clear
+ * The effect phases, in install order: shadows and their High sun aim, the lamp / torch glow gain, cloud detail, sky detail, the Veil night sky, clear
  * nights (after the Veil: both read the star dome), the horizon ring, then far haze (reach only). The non-retail Enhanced
- * effects acgl2 drops (post, look, lights, smooth, foliage, far shading, water, the haze tint) are gone; see
+ * effects acgl2 drops (post, look, the weapon lights, smooth, foliage, far shading, water, the haze tint) are gone; see
  * docs/acgl2-dropped-enhanced.md. The horizon ring comes right before far haze: haze's `before` reads farState.ringOuterM and
  * farState.ringDrawnM, so the ring publishes this frame's values first and haze never runs a frame behind them. Install order
  * alone does not keep the fog off a dropped ring: haze's ease takes 1 s. What does is ringDrawnM: when a teleport drops the
@@ -82,7 +83,7 @@ export interface GfxDebugTools {
  * farState.fogGoalM and fogGoalRingM decide when a shed ring may hide (horizon/index.ts), which is why its shed check also
  * requires fogGoalRingM to be null (on the first shed frame it still holds last frame's ring).
  */
-export const GFX_FEATURES: readonly GfxFeatureInstaller[] = [installShadows, installSunAim, installClouds, installSkyDetail, installSky, installClearNights, installHorizon, installHaze];
+export const GFX_FEATURES: readonly GfxFeatureInstaller[] = [installShadows, installSunAim, installGlow, installClouds, installSkyDetail, installSky, installClearNights, installHorizon, installHaze];
 
 export function installEnhancedGraphics(deps: GfxInstallDeps): GfxInstallation {
   const { sceneManager: host, controller } = deps;

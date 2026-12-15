@@ -24,7 +24,7 @@
  */
 
 import { BLOCK_TEX_WIDTH } from '../gl/Capabilities.js';
-import { LIGHT_SET_OBJECT_BASE, MAX_LIGHTS, MAX_LIGHT_SETS } from '../gl/Lights.js';
+import { GLOW_MAX, LIGHT_SET_OBJECT_BASE, MAX_LIGHTS, MAX_LIGHT_SETS } from '../gl/Lights.js';
 import { PART_DETAIL_BUILDING } from '../gl/DataTextures.js';
 
 export const GLSL_VERSION = '#version 300 es\n';
@@ -59,7 +59,35 @@ layout(std140) uniform Lights {
   ivec4 u_lightCount;
   Light u_lights[${MAX_LIGHTS}];
   ivec4 u_lightSets[${MAX_LIGHT_SETS * 2}];
+  Light u_glow[${GLOW_MAX}];
 };
+`;
+
+/**
+ * The glow term (the DreamWeave outdoor lamp / torch light; gl/Lights.ts, "Glow lights"), per FRAGMENT, read by `land` and `mesh`: for each live glow light,
+ * `col * wrapped Lambert * (1 - d / range)^2` inside the range, nothing outside (a hard cutoff). The wrapped Lambert is `clamp((N.L + 0.35) / 1.35, 0, 1)`: a
+ * surface facing away from the light still takes a little, which is what lets a torch pool read on flat ground. `rel` is the fragment's position minus the camera
+ * and `n` the unit surface normal, both in render axes, the space the block's light positions are in. The sum is added to the vertex light before retail's clamp.
+ * `glowTerm` is one light on its own (no loop), so a test can evaluate the shipped text numerically.
+ */
+export const GLSL_GLOW_TERM = `vec3 glowTerm(vec4 lp, vec3 lc, vec3 rel, vec3 n) {
+  vec3 lv = lp.xyz - rel;
+  float d = length(lv);
+  if (d >= lp.w) return vec3(0.0);
+  float w = 1.0 - d / lp.w;
+  float nl = clamp((dot(n, lv / max(d, 0.0001)) + 0.35) / 1.35, 0.0, 1.0);
+  return lc * (nl * w * w);
+}
+`;
+export const GLSL_GLOW = `${GLSL_GLOW_TERM}vec3 glowLight(vec3 rel, vec3 n) {
+  vec3 sum = vec3(0.0);
+  int cnt = u_lightCount.z;
+  for (int i = 0; i < ${GLOW_MAX}; i++) {
+    if (i >= cnt) break;
+    sum += glowTerm(u_glow[i].pos, u_glow[i].col.rgb, rel, n);
+  }
+  return sum;
+}
 `;
 
 /** Vertex-stage block-offset fetch: xyz = block origin minus camera, w = the block's terrain cells per side. */
