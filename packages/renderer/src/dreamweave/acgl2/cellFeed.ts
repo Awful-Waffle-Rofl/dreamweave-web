@@ -336,13 +336,16 @@ export class Acgl2CellFeedHub {
     block.meshes.forEach(this.collectSurfaceCell);
   };
   private readonly collectSurfaceCell = (m: { visible: boolean }, idx: number): void => {
-    if (!m.visible) return;
     const id = (this.curPrefix | idx) >>> 0;
-    this.frame.drawn.add(id);
-    // A cell that draws is in the light pool whoever looks: retail's static light list is every VISIBLE cell's `state & 1` lights (CObjCell::add_static_to_global_lights @ 0052b350,
-    // fed from visible_cell_table), and a building cell seen through a doorway from outdoors is a visible cell. Pooling only the indoor viewer's cells baked the interior with NO
-    // static light from outside and with them from inside, so the room and the doorway relit as the camera crossed the threshold.
+    // Every streamed building cell is in the light pool, drawn or not, whoever looks: retail walks `visible_cell_table` (the stab cells of every streamed landblock,
+    // CEnvCell::flush_cells @ 0052def0 -> CObjCell::add_static_to_global_lights @ 0052b350) and ranks the lights by the PLAYER's position (Render::insert_light @ 0054d1b0),
+    // so the pool and the burnt colours do not change with where the camera looks or stands. An env cell seen from outdoors is drawn through the building's portal
+    // (PView::DrawPortal @ 005a5ab0 -> DrawCells @ 005a4840) and burns the same static list (RenderDeviceD3D::DrawEnvCell @ 0059f170 has no sun-only gate). Pooling only the indoor
+    // viewer's cells baked the interior with NO static light from outside and with them from inside, so the room and the doorway relit as the camera crossed the threshold;
+    // pooling only the cells that draw instead made the pooled COUNT, which keys every rebake, step as buildings entered and left view.
     this.frame.pool.add(id);
+    if (!m.visible) return;
+    this.frame.drawn.add(id);
     if (this.curBlockStab!.has(idx)) this.frame.openGate.add(id);
   };
   private readonly addIndoorPool = (idx: number): void => { this.frame.pool.add((this.curPrefix | idx) >>> 0); };

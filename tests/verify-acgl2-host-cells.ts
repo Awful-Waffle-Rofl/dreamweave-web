@@ -618,17 +618,17 @@ describe('Acgl2CellFeedHub: the frame equals what three draws (census)', () => {
     src.indoorClip = () => null;
     hub.update(src, CAMERA, 3);
     expect(fake.last.rects).toEqual([]);
-    // The pool is the drawn cells plus the indoor viewer's cells (BUG.light-threshold): the doorway cell 0x100 draws but is not in the view's PVS, and its lamps count.
+    // The pool is every streamed surface cell (BUG.light-threshold): 0x100 draws but is not in the view's PVS, and its lamps count.
     expect([...fake.last.pool].sort((x, y) => x - y)).toEqual([0x100, 0x101, 0x102, 0x103].map((i) => full(BLOCK_A, i)));
     expect(fake.last.drawn).toEqual(threeVisible(w));
     // No portal data: the helper answers null and leaves `out` alone.
     expect(floodIndoorClips({ portalGraph: null, viewerCell: 0x101 }, cellArraysOf(cam), own)).toBeNull();
-    // A frame with no indoor view drops the rects and the indoor viewer's pool; the landscape flag follows the host. The cells that still draw stay in the pool (they are visible cells:
-    // see the 'light pool' describe below), so the pool is exactly the drawn set, not empty.
+    // A frame with no indoor view drops the rects; the landscape flag follows the host. The pool does not follow the viewer: every streamed surface cell stays in it (see the
+    // 'light pool' describe below), here the same cells as the indoor frame.
     w.indoor = null; w.landscape = false;
     hub.update(w.sources(), CAMERA, 4);
     expect([fake.last.mode, fake.last.landscape, fake.last.rects]).toEqual([CELL_MODE_OUTDOORS, false, []]);
-    expect([...fake.last.pool].sort((x, y) => x - y)).toEqual([...fake.last.drawn].sort((x, y) => x - y));
+    expect([...fake.last.pool].sort((x, y) => x - y)).toEqual([0x100, 0x101, 0x102, 0x103].map((i) => full(BLOCK_A, i)));
   });
 
   it('rect values are copied into the frame (the host flood rewrites its own rects in place the next frame)', () => {
@@ -829,7 +829,7 @@ describe.skipIf(!haveDat)('Acgl2CellFeedHub on the real dungeon 0x5950', () => {
 });
 
 describe('Acgl2CellFeedHub: the light pool does not depend on where the viewer stands (BUG.light-threshold)', () => {
-  /** A block with a building of three cells (0x100 is the doorway cell, in the block's stab set) and one cell of another building that does not draw. */
+  /** A block with a building of three cells (0x100 is the doorway cell, in the block's stab set; all three draw) and one cell of another building that does not draw. */
   function building(): World {
     const w = new World();
     w.block(BLOCK_A, [0x100], [0x100, 0x101, 0x102, 0x200]);
@@ -839,8 +839,9 @@ describe('Acgl2CellFeedHub: the light pool does not depend on where the viewer s
   }
   const ids = (a: readonly number[]): number[] => [...a].sort((x, y) => x - y);
   const interior = [0x100, 0x101, 0x102].map((i) => full(BLOCK_A, i));
+  const streamed = [...interior, full(BLOCK_A, 0x200)];
 
-  it('viewer OUTDOORS with the building seen through its doorway: the drawn interior cells are in the pool (their lamps light them), the cell that does not draw is not', () => {
+  it('viewer OUTDOORS: the pool is every streamed building cell (retail visible_cell_table), drawn or not; only the cells that draw are drawn', () => {
     const w = building();
     w.landscape = true;
     const fake = new FakeAcgl2();
@@ -849,10 +850,10 @@ describe('Acgl2CellFeedHub: the light pool does not depend on where the viewer s
     hub.update(w.sources(), CAMERA, 1);
     expect(fake.last.mode).toBe(CELL_MODE_OUTDOORS);
     expect(ids(fake.last.drawn)).toEqual(interior);
-    expect(ids(fake.last.pool)).toEqual(interior);
+    expect(ids(fake.last.pool)).toEqual(streamed);
   });
 
-  it('the same interior is pooled with the same cells outdoors and from the indoor view: stepping across the threshold does not change which cells\' lamps count', () => {
+  it('the pool is the same cells outdoors and from the indoor view: stepping across the threshold does not change which cells\' lamps count', () => {
     const w = building();
     const fake = new FakeAcgl2();
     const hub = new Acgl2CellFeedHub();
@@ -865,24 +866,37 @@ describe('Acgl2CellFeedHub: the light pool does not depend on where the viewer s
     expect(ids(fake.last.pool)).toEqual(outdoors);
   });
 
-  it('a cell that is in the indoor PVS but not drawn still counts indoors (the viewer rule is kept), and a drawn cell outside the PVS counts too', () => {
+  it('a building turning in and out of view does not change the pool (the pooled count keys every rebake, so it must not step with the camera)', () => {
     const w = building();
-    w.indoor = { blockKey: BLOCK_A, cells: new Set([0x100, 0x200]) };
     const fake = new FakeAcgl2();
     const hub = new Acgl2CellFeedHub();
     hub.attach(fake);
     hub.update(w.sources(), CAMERA, 1);
-    expect(ids(fake.last.pool)).toEqual([...interior, full(BLOCK_A, 0x200)]);
+    const before = ids(fake.last.pool);
+    for (const c of [0x100, 0x101, 0x102]) w.registry.get(BLOCK_A)!.meshes.get(c)!.visible = false;
+    hub.update(w.sources(), CAMERA, 2);
+    expect(fake.last.drawn).toEqual([]);
+    expect(ids(fake.last.pool)).toEqual(before);
   });
 
-  it('a cell that stops drawing leaves the pool the next frame (no stale ids from the last frame)', () => {
+  it('the indoor viewer rule is kept: a PVS cell that is not among the surface meshes still counts', () => {
+    const w = building();
+    w.indoor = { blockKey: BLOCK_A, cells: new Set([0x100, 0x300]) };
+    const fake = new FakeAcgl2();
+    const hub = new Acgl2CellFeedHub();
+    hub.attach(fake);
+    hub.update(w.sources(), CAMERA, 1);
+    expect(ids(fake.last.pool)).toEqual([...streamed, full(BLOCK_A, 0x300)]);
+  });
+
+  it('a block that unloads leaves the pool the next frame (no stale ids from the last frame)', () => {
     const w = building();
     const fake = new FakeAcgl2();
     const hub = new Acgl2CellFeedHub();
     hub.attach(fake);
     hub.update(w.sources(), CAMERA, 1);
-    w.registry.get(BLOCK_A)!.meshes.get(0x102)!.visible = false;
+    w.registry.delete(BLOCK_A);
     hub.update(w.sources(), CAMERA, 2);
-    expect(ids(fake.last.pool)).toEqual(interior.slice(0, 2));
+    expect(ids(fake.last.pool)).toEqual([]);
   });
 });

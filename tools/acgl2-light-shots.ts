@@ -19,7 +19,7 @@ import { redactAll } from './lib/acgl2-verify-redact.ts';
 import { pinWorldLook } from './lib/acgl2-verify-run.ts';
 import { acHeadingToYaw } from '../packages/renderer/src/scene/AcHeading.ts';
 
-export interface LightPose { id: string; set: 'door' | 'door2' | 'tent' | 'tent2' | 'dungeon'; base: string; cell?: number; x?: number; y?: number; z?: number; heading?: number; boom?: number; sweep?: number[] }
+export interface LightPose { id: string; set: 'door' | 'door2' | 'tent' | 'tent2' | 'dungeon' | 'walk'; base: string; cell?: number; x?: number; y?: number; z?: number; heading?: number; boom?: number; sweep?: number[]; pan?: boolean }
 
 const INN = 0xa9b40163;
 const TORCH_ROOM = 0x604a0121;
@@ -39,6 +39,9 @@ export const POSES: LightPose[] = [
     const x = 83.365 - 0.342 * k, y = 84.962 + 0.94 * k;
     return { id: `tent2-k${k}`, set: 'tent2', base: 'tent-a1a4', cell: 0xa1a40000 + 1 + 8 * Math.floor(x / 24) + Math.floor(y / 24), x, y, z: 55.7, heading: 160, boom: 0, sweep: [140, 160, 180] };
   }),
+  // The rebake cost of the outdoor light pool: the player turned through full circles for 20 s in a town (buildings enter and leave view), frame times and bake counters recorded.
+  { id: 'pan-town', set: 'walk', base: 'town-noon', pan: true },
+  { id: 'pan-tent', set: 'walk', base: 'tent-a1a4', cell: 0xa1a40000 + 1 + 8 * Math.floor(83.365 / 24) + Math.floor(84.962 / 24), x: 83.365, y: 84.962, z: 55.7, heading: 69, boom: 4, pan: true },
   { id: 'cottage-outside', set: 'door', base: 'owner-bug-cottage-doorway' },
   // Site A: the torch room of dungeon 0x604A (cell 0x121): two torches on opposite walls at x 24.4, y -65.2 and -74.8; the player stands in the corridor between and looks along x.
   { id: 'torchA-east', set: 'dungeon', base: 'dungeon-1', cell: TORCH_ROOM, x: 22, y: -70, z: -40.2, heading: 90, boom: 0 },
@@ -56,6 +59,16 @@ const TIERS: Record<string, PerfScenario['tier']> = {
 };
 
 /** A page string: the lighting state of the frame just drawn (the acgl2 books when present, the camera of either build). */
+/** A page string: turn the player a full circle every ~9 s for `ms`, record every frame's interval and the cell-frame books (pool, static lights, cumulative bakes and rebakes) at both ends. */
+const PAN_JS = (ms: number): string => `(async () => {
+  const info = () => { try { const i = window.acDebug.acgl2Info(); return i && i.cellFrame ? i.cellFrame : null; } catch (e) { return null; } };
+  const dts = [], lights = new Set(); let steps = 0, last = null, lightsLast = -1;
+  const a = info(); let yaw = 0; const t0 = performance.now(); let prev = t0;
+  await new Promise((res) => { const f = () => { const now = performance.now(); dts.push(now - prev); prev = now; yaw += 0.012; window.acDebug.setPlayerYaw(yaw); const c = info(); if (c) { if (c.staticLights !== lightsLast) { steps++; lightsLast = c.staticLights; } lights.add(c.staticLights); } if (now - t0 < ${ms}) requestAnimationFrame(f); else res(); }; requestAnimationFrame(f); });
+  const b = info();
+  return { dts, before: a, after: b, countSteps: steps, distinctCounts: [...lights].sort((x, y) => x - y) };
+})()`;
+
 const STATE_JS = `(() => {
   const out = {};
   try { const ac = window.__ac, sm = ac.sceneManager; const cp = sm.cameraRecord ? sm.cameraRecord.pos : (sm.camera ? [sm.camera.position.x, sm.camera.position.y, sm.camera.position.z] : null); out.cam = cp ? [cp[0], cp[1], cp[2]].map((v) => Math.round(v * 100) / 100) : null; } catch (e) { out.camErr = String(e); }
@@ -116,7 +129,16 @@ async function main(): Promise<number> {
             rows.push({ tag: name, preset, pose: pose.id, state: st });
             log(`[light] ${args.driver} ${name}: ${JSON.stringify(st)}`);
           };
-          if (pose.sweep) {
+          if (pose.pan) {
+            const r = await page.evaluate(PAN_JS(20000)) as { dts: number[]; before: Record<string, number> | null; after: Record<string, number> | null; countSteps: number; distinctCounts: number[] };
+            const d = r.dts.slice(5).sort((x, y) => x - y);
+            const q = (p: number): number => Math.round(d[Math.min(d.length - 1, Math.floor(d.length * p))]! * 100) / 100;
+            const secs = r.dts.reduce((s, v) => s + v, 0) / 1000;
+            const rebakes = r.after && r.before ? r.after.rebakes - r.before.rebakes : null;
+            const sum = { tag, frames: r.dts.length, p50: q(0.5), p95: q(0.95), p99: q(0.99), max: q(1), rebakes, rebakesPerSec: rebakes === null ? null : Math.round((rebakes / secs) * 100) / 100, bakes: r.after && r.before ? r.after.bakes - r.before.bakes : null, countSteps: r.countSteps, distinctCounts: r.distinctCounts, pool: r.after ? r.after.pool : null, drawn: r.after ? r.after.drawn : null };
+            rows.push({ tag, preset, pose: pose.id, pan: sum });
+            log(`[light] ${args.driver} PAN ${JSON.stringify(sum)}`);
+          } else if (pose.sweep) {
             // One teleport, then the player turned through the headings (the camera follows): an outdoor view of a building from every side.
             for (const h of pose.sweep) { await page.evaluate(`window.acDebug.setPlayerYaw(${acHeadingToYaw((-h * Math.PI) / 180)})`); await page.waitForTimeout(2500); await shot(`${tag}-h${String(h).padStart(3, '0')}`); }
           } else await shot(tag);
