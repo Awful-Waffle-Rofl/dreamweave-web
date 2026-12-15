@@ -5,8 +5,6 @@ import { bindWorldCamera, feedThreeCamera, feedThreeLens } from './WorldCameraBr
 import { worldCameraLens } from '@ac/world-geom/cameraMatrices.js';
 import { renderPixelRatio, renderAdaptConfig, contextAntialias, minRenderPixelRatio } from './RenderScale.js';
 import { DynamicResolution } from './DynamicResolution.js';
-import { installHiddenSubtreeMatrixSkip } from './HiddenSubtreeMatrixSkip.js';
-import type { MatrixInvariant } from './MatrixInvariant.js';
 import { sampleCanvasLuma, type LumaScratch } from './CanvasLuma.js';
 import type { LumaSample } from '../telemetry/WorldReporter.js';
 import { skyFog as sharedFog, setFogColorHex, type SkyFogRecord } from '@ac/world-geom/records/skyLight.js';
@@ -32,7 +30,11 @@ export interface SceneManagerConfig {
  * SceneManager - sets up and manages the scene graph, the world camera and the world canvas.
  *
  * The scene and camera are always available (they work without WebGL). The world canvas (`renderer`, a three-free WorldCanvas that owns the WebGL2 context acgl2
- * draws on) is created only when a canvas is provided (browser context). The scene is a plain graph the object records hang on; three draws nothing from it.
+ * draws on) is created only when a canvas is provided (browser context).
+ *
+ * C13c: the scene holds NOTHING of the world any more (no object, static, dungeon or player node; no per-frame matrix walk). What is left in it is the sky stack's, until the sky's owner
+ * (C4-sk, #689) removes it: the sky objects group (`skybox.skyObjectsGroup`, the carriers the script player's sky emitters ride) and the `background` colour the clear reads. Nothing
+ * draws from it; `worldDrawHook` hands it to acgl2's host for that colour.
  */
 export class SceneManager {
   readonly scene: THREE.Scene;
@@ -107,9 +109,6 @@ export class SceneManager {
     const far = config?.far ?? RETAIL_ZFAR;
 
     this.scene = new THREE.Scene();
-    // PERF.hidden-subtree-matrix-skip — the per-frame matrix walk stops at
-    // hidden top-level objects (HiddenSubtreeMatrixSkip.ts).
-    installHiddenSubtreeMatrixSkip(this.scene);
     this.gameFovDeg = fov;
     this.baseNear = near;
     this.camera = new THREE.PerspectiveCamera(fov, 1, near, far);
@@ -337,20 +336,16 @@ export class SceneManager {
     for (const w of waiting) w(jpeg);
   }
 
-  /** Debug-only (off = null): `?matrixInvariant` / `acDebug.matrixInvariant(true)`. */
-  matrixInvariant: MatrixInvariant | null = null;
-
   /** DreamWeave hook (dreamweave/gfx/install.ts): wraps the world draw, whichever path it takes. Null = the plain draw. */
   frameHook: ((world: WorldCanvas, draw: () => void) => void) | null = null;
   /**
    * DreamWeave acgl2 (dreamweave/acgl2/install.ts): draws the world frame; installed at boot, so it is null only before the install runs or after it is disposed (then
-   * nothing is drawn). A frame acgl2 cannot draw is a clear. The scene is what the hook reads its background colour from; the walk before it keeps
-   * the scene's world matrices current for the object feeds (what three's `render()` did for the page).
+   * nothing is drawn). A frame acgl2 cannot draw is a clear. The scene is what the hook reads its background colour from.
    */
   worldDrawHook: ((world: WorldCanvas, scene: THREE.Scene) => void) | null = null;
   private readonly drawWorld = (): void => {
     if (this.worldDrawHook && this.renderer) {
-      this.updateWorldMatrices();
+      this.updateCameraMatrices();
       this.worldDrawHook(this.renderer, this.scene);
     }
   };
@@ -371,9 +366,6 @@ export class SceneManager {
     if (this.frameHook && this.renderer) this.frameHook(this.renderer, this.drawWorld);
     else this.drawWorld();
     if (this.renderer) this.framePresented = true;
-    // PERF.integrated-gpu-cpu-bound — debug-only: every drawn node's world
-    // matrix against a from-scratch stock recomputation (MatrixInvariant.ts).
-    if (this.matrixInvariant) this.matrixInvariant.check(this.scene);
     if (this.pendingCaptures.length) this.flushCaptures();
     if (this.pendingLuma) this.flushLuma();
   }
@@ -394,43 +386,25 @@ export class SceneManager {
 
   /**
    * A frame with the world hidden (retail SmartBox::hidden — the portal-space
-   * tunnel covers it): no draw, but the world matrices stay current for code
+   * tunnel covers it): no draw, but the camera's matrices stay current for code
    * that reads them meanwhile.
    */
   skipDraw(): void {
-    this.updateWorldMatrices();
+    this.updateCameraMatrices();
   }
 
-  /** The scene's world matrices, then the camera's (every drawn and every skipped frame: what the object feeds and the position readers read). */
-  private updateWorldMatrices(): void {
-    if (this.scene.matrixWorldAutoUpdate) this.scene.updateMatrixWorld();
+  /** The camera's world matrix (every drawn and every skipped frame: what the picks' raycaster reads). */
+  private updateCameraMatrices(): void {
     if (this.camera.parent === null && this.camera.matrixWorldAutoUpdate) this.camera.updateMatrixWorld();
   }
 
-  /**
-   * Add an object to the scene.
-   */
+  /** Add an object to the scene (the sky stack's group; C4-sk removes the last of it). */
   add(object: THREE.Object3D): void {
     this.scene.add(object);
   }
 
-  /**
-   * Remove an object from the scene.
-   */
+  /** Remove an object from the scene. */
   remove(object: THREE.Object3D): void {
     this.scene.remove(object);
-  }
-
-  /**
-   * Get the number of objects in the scene (excluding lights/camera).
-   */
-  get objectCount(): number {
-    let count = 0;
-    this.scene.traverse((child) => {
-      if (child instanceof THREE.Mesh || child instanceof THREE.Group) {
-        count++;
-      }
-    });
-    return count;
   }
 }

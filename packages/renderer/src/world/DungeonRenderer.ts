@@ -1,13 +1,12 @@
 import { COLLISION_CELL, collisionGroupKey, type CollisionPartRecord } from '@ac/world-geom/records/collisionParts.js';
 import { DungeonViewRecord } from '@ac/world-geom/records/cellVisibility.js';
-import * as THREE from 'three';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { LandblockInfo } from '@ac/dat-parser/file-types/LandblockInfo.js';
 import { EnvCell } from '@ac/dat-parser/file-types/EnvCell.js';
 import type { EnvCellRenderer } from './EnvCellRenderer.js';
 import { landblockX, landblockY } from '@ac/shared';
-import type { StaticAnchorRecords } from './StaticAnchorRecords.js';
+import type { AnchorGroup, StaticAnchorRecords } from './StaticAnchorRecords.js';
 import { datMissEpoch, noDatMissSince, onDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
 
 /** Cell origin in AC coords (before Y/Z swap), cached for proximity checks. */
@@ -40,14 +39,14 @@ export class DungeonRenderer {
    */
   private cellInfoById = new Map<number, CellInfo>();
   /** Which cells are currently streamed, with each one's group of static script anchors (empty for a cell with none). */
-  private loadedCellMeshes = new Map<number, THREE.Group>();
+  private loadedCellMeshes = new Map<number, AnchorGroup>();
   /**
    * The streamed cells as records (C2-dg): one slot per streamed cell, its `visible` the player's-PVS answer (applyPortalVisibility). The cell feed and the objects' cell test
    * read it. WRITER: this class only (slots follow `loadedCellMeshes` exactly).
    */
   readonly record = new DungeonViewRecord();
-  /** The parent group for the active streamed dungeon: it holds the cells' script-anchor groups only. */
-  private streamGroup: THREE.Group | null = null;
+  /** A dungeon stream is active (`initStream` found cells; `clear` ends it). */
+  private streaming = false;
   /** Landblock world offset for proximity checks (AC coords). */
   private streamOffsetX = 0;
   private streamOffsetY = 0;
@@ -72,9 +71,9 @@ export class DungeonRenderer {
    * Setup DefaultScript when the cell joins the stream and stop when it is
    * disposed (main.ts StaticScriptDriver).
    */
-  staticScripts: { attach(root: THREE.Object3D): void; detach(root: THREE.Object3D): void } | null = null;
-  /** C3-sc / C3-cl: the records the streamed statics' emitters ride (world/StaticAnchorRecords). Each anchor is linked as its cell streams in and unlinked when it leaves. Absent (tests): anchors keep their node. */
-  anchorRecords: Pick<StaticAnchorRecords, 'link' | 'unlink'> | null = null;
+  staticScripts: { attach(root: AnchorGroup): void; detach(root: AnchorGroup): void } | null = null;
+  /** C3-sc / C3-cl: the records the streamed statics' emitters ride (world/StaticAnchorRecords). Each anchor is made as its cell streams in and released when it leaves. Absent (tests): no anchors are made. */
+  anchorRecords: Pick<StaticAnchorRecords, 'make' | 'release'> | null = null;
 
   constructor(cellDb: DatDatabase, envCellRenderer: EnvCellRenderer) {
     this.cellDb = cellDb;
@@ -142,11 +141,11 @@ export class DungeonRenderer {
 
   /**
    * Initialize streaming for a dungeon. Pre-scans all cell origins
-   * and returns a Group that will be populated by updateStream().
+   * and returns whether a stream is now active (the dungeon has cells); updateStream() then fills it.
    */
-  initStream(landblockId: number): THREE.Group | null {
+  initStream(landblockId: number): boolean {
     const cellIds = this.findInteriorCells(landblockId);
-    if (cellIds.length === 0) return null;
+    if (cellIds.length === 0) return false;
 
     this.streamOffsetX = landblockX(landblockId) * 192;
     this.streamOffsetY = landblockY(landblockId) * 192;
@@ -158,10 +157,8 @@ export class DungeonRenderer {
     this.incompleteCells.clear();
     this.scanCells(cellIds);
 
-    this.streamGroup = new THREE.Group();
-    this.streamGroup.name = `dungeon_stream_${(landblockId >>> 16).toString(16).padStart(4, '0')}`;
-    // ASSESS: dispose cells left over from a previous dungeon — clear() alone
-    // leaked their geometry + cloned materials on every dungeon switch.
+    this.streaming = true;
+    // ASSESS: release the cells left over from a previous dungeon (their anchors' scripts stop and their records go back).
     for (const mesh of this.loadedCellMeshes.values()) {
       this.disposeCellMesh(mesh);
     }
@@ -169,7 +166,7 @@ export class DungeonRenderer {
     this.record.cells.clear();
 
     console.log(`[AC] Dungeon stream init: ${this.cellInfos.length} cells indexed for landblock 0x${(landblockId >>> 16).toString(16)}`);
-    return this.streamGroup;
+    return true;
   }
 
   /**
@@ -179,7 +176,7 @@ export class DungeonRenderer {
    * @param playerLocalY Player Y in AC landblock-local coords (north)
    */
   updateStream(playerLocalX: number, playerLocalY: number): void {
-    if (!this.streamGroup) return;
+    if (!this.streaming) return;
     if (this.unscannedCellIds.length > 0) {
       const pending = this.unscannedCellIds;
       this.unscannedCellIds = [];
@@ -197,9 +194,8 @@ export class DungeonRenderer {
       const dist2 = dx * dx + dy * dy;
       if (dist2 <= loadR2) {
         const epoch = datMissEpoch();
-        const mesh = this.envCellRenderer.createCellAnchors(info.cellId, (anchor, setup) => this.anchorRecords?.link(anchor, setup));
+        const mesh = this.envCellRenderer.createCellAnchors(info.cellId, this.anchorRecords ? (spec) => this.anchorRecords!.make(spec) : null);
         if (mesh) {
-          this.streamGroup.add(mesh);
           this.loadedCellMeshes.set(info.cellId, mesh);
           this.record.cells.set(info.cellId, { visible: true });
           this.fileCollision(info.cellId);
@@ -217,7 +213,6 @@ export class DungeonRenderer {
       const dy = info.y - playerLocalY;
       const dist2 = dx * dx + dy * dy;
       if (dist2 > unloadR2) {
-        this.streamGroup.remove(mesh);
         this.disposeCellMesh(mesh);
         this.loadedCellMeshes.delete(cellId);
         this.record.cells.delete(cellId);
@@ -230,9 +225,17 @@ export class DungeonRenderer {
   /**
    * A streamed cell leaves: its anchors' scripts stop and their records go back. (The cell holds no geometry or material: acgl2 owns what is drawn.)
    */
-  private disposeCellMesh(root: THREE.Object3D): void {
+  private disposeCellMesh(root: AnchorGroup): void {
     this.staticScripts?.detach(root);
-    if (this.anchorRecords) for (const anchor of root.children) this.anchorRecords.unlink(anchor);
+    if (this.anchorRecords) for (const anchor of root.anchors) this.anchorRecords.release(anchor);
+  }
+
+  /**
+   * The dungeon is left (the player went outdoors or teleported): every streamed cell's anchors stop their scripts. Their records go back at the next `initStream` or `clear`, as
+   * the cells themselves stay indexed until then.
+   */
+  detachScripts(): void {
+    for (const group of this.loadedCellMeshes.values()) this.staticScripts?.detach(group);
   }
 
   /** Parse each cell's origin; a cell whose EnvCell is not resident yet waits for the next update. */
@@ -261,7 +264,6 @@ export class DungeonRenderer {
       for (const id of this.incompleteCells) {
         const mesh = this.loadedCellMeshes.get(id);
         if (!mesh) continue;
-        this.streamGroup?.remove(mesh);
         this.disposeCellMesh(mesh);
         this.loadedCellMeshes.delete(id);
         this.record.cells.delete(id);
@@ -290,7 +292,7 @@ export class DungeonRenderer {
    * an unloadable EnvCell shows every streamed cell.
    */
   applyPortalVisibility(currentCellId: number): void {
-    if (!this.streamGroup) return;
+    if (!this.streaming) return;
     let pvs: Set<number> | null = null;
     if (currentCellId) {
       const env = this.envCellRenderer.loadEnvCell(currentCellId);
@@ -367,6 +369,6 @@ export class DungeonRenderer {
     }
     this.loadedCellMeshes.clear();
     this.record.cells.clear();
-    this.streamGroup = null;
+    this.streaming = false;
   }
 }

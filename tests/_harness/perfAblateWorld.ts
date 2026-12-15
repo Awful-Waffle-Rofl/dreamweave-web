@@ -30,7 +30,7 @@
  */
 import { runInNewContext } from 'node:vm';
 import * as THREE from 'three';
-import { installHiddenSubtreeMatrixSkip } from '../../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.ts';
+import { installHiddenSubtreeMatrixSkip } from './hiddenSubtreeMatrixSkipOracle.ts';
 /** The deleted door tracker's hysteresis (it lived in dreamweave/world/doorwayDoors.ts); the fake's inert door rows still count to it. */
 const DOOR_CLOSE_AFTER_FRAMES = 2;
 import { FramePhaseTimer, PHASE } from '../../packages/renderer/src/telemetry/MainThreadCost.ts';

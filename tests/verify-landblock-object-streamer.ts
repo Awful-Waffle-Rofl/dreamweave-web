@@ -30,16 +30,16 @@
  * end state equals loadNow's.
  */
 import { describe, it, expect, vi } from 'vitest';
-import * as THREE from 'three';
 import { LandblockObjectStreamer, ringContentReadings, type LandblockObjectStreamerDeps } from '../packages/renderer/src/world/LandblockObjectStreamer.js';
+import type { AnchorHolder } from '../packages/renderer/src/world/LandblockObjectStreamer.js';
 import type { LoadPolicy } from '../packages/renderer/src/world/LandblockLoadScheduler.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import type { ObjectPhysicsModel } from '../packages/renderer/src/world/ObjectCollision.js';
 import type { CellStruct } from '@ac/dat-parser/file-types/Environment.js';
 import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
 import type { SetupModel } from '@ac/dat-parser/file-types/SetupModel.js';
-import { STATIC_SCRIPT_KEY, StaticScriptDriver } from '../packages/renderer/src/world/StaticScriptDriver.js';
-import { StaticAnchorRecords } from '../packages/renderer/src/world/StaticAnchorRecords.js';
+import { StaticScriptDriver } from '../packages/renderer/src/world/StaticScriptDriver.js';
+import { StaticAnchor, StaticAnchorRecords, type AnchorGroup } from '../packages/renderer/src/world/StaticAnchorRecords.js';
 import { objectUnloadRadius, landblockDetailReduction, RETAIL_FULL_DETAIL_RADIUS, objectRingRadius } from '../packages/renderer/src/world/LandscapeDrawDistance.js';
 import { applySurfaceCellVisibility, collectWalkableCells } from '../packages/renderer/src/world/buildingCells.js';
 import { DAT_ARRIVAL_COALESCE_MS, noteDatMiss, noteDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
@@ -120,8 +120,12 @@ function collisionPart(envCellId: number) {
   };
 }
 
+/** The script anchors (not the cell groups) among what was attached. */
+const scripted = (list: readonly AnchorHolder[]): StaticAnchor[] => list.filter((o): o is StaticAnchor => o instanceof StaticAnchor);
+
 function makeStreamer(opts: HarnessOpts = {}) {
-  const scene = new Set<THREE.Object3D>();
+  /** What the block holds attached to the static script driver now: C13c has no scene, an anchor or an anchor group is `attach`ed and `detach`ed. */
+  const scene = new Set<AnchorHolder>();
   const collision = new DungeonCollision();
   // Cell BSPs: record the registrations instead of building real BSPs.
   const cellKeys = new Set<number>();
@@ -134,31 +138,16 @@ function makeStreamer(opts: HarnessOpts = {}) {
   // C3-sc: the real record store the streamer links its script anchors into.
   const anchors = new StaticAnchorRecords();
   const cellMeshCalls: number[] = [];
-  const cellGroups = new Map<number, THREE.Object3D>(); // the anchor group each built cell handed the streamer (latest per cell)
+  const cellGroups = new Map<number, AnchorGroup & { name: string }>(); // the anchor group each built cell handed the streamer (latest per cell)
   const sceneryCalls: number[] = [];
   const numCells = opts.numCells ?? 1;
-  const attached: THREE.Object3D[] = [];
-  const detached: THREE.Object3D[] = [];
+  const attached: AnchorHolder[] = [];
+  const detached: AnchorHolder[] = [];
   // C3-z: the animation hosts the streamer registers (StaticAnimationDriver.add / remove), in order.
   const animCalls: Array<{ op: 'add'; id: number; spec: Parameters<NonNullable<LandblockObjectStreamerDeps['animations']>['add']>[0] } | { op: 'remove'; id: number }> = [];
   let nextAnim = 1;
   const deps: LandblockObjectStreamerDeps = {
     cellDb: { getFileData: (id) => ((id & 0xffff) === 0xfffe ? landblockInfoBytes(id, numCells, opts.portals, opts.stabIds) : null) },
-    addToScene: (o) => { scene.add(o as THREE.Object3D); },
-    removeFromScene: (o) => { scene.delete(o as THREE.Object3D); },
-    // C3-z: what main.ts's `scriptAnchors.create` builds: a transform-only node at the pose, tagged for the static script driver.
-    scriptAnchors: {
-      create: (spec) => {
-        const a = new THREE.Object3D();
-        a.name = spec.name;
-        a.position.set(spec.pose[0], spec.pose[1], spec.pose[2]);
-        a.quaternion.set(spec.pose[3], spec.pose[4], spec.pose[5], spec.pose[6]);
-        if (spec.pose[7] !== 1) a.scale.setScalar(spec.pose[7]);
-        a.userData[STATIC_SCRIPT_KEY] = spec.scriptId;
-        a.userData.setupId = spec.setupId;
-        return a;
-      },
-    },
     animations: {
       add: (spec) => { const id = nextAnim++; animCalls.push({ op: 'add', id, spec }); return id; },
       remove: (id) => { animCalls.push({ op: 'remove', id }); },
@@ -166,9 +155,9 @@ function makeStreamer(opts: HarnessOpts = {}) {
     objectsShown: (k, on) => { shownLog.push(`${k.toString(16)} ${on}`); if (on) shown.add(k); else shown.delete(k); },
     anchorRecords: anchors,
     envCells: {
-      createCellAnchors: (cellId, onAnchor) => {
-        cellMeshCalls.push(cellId); const g = new THREE.Group(); g.name = `envcell_${cellId.toString(16)}`; g.userData.envCellId = cellId; cellGroups.set(cellId, g);
-        if (opts.cellAnchors) { const a = new THREE.Object3D(); a.name = 'static_script_cell'; a.userData[STATIC_SCRIPT_KEY] = 0x3300000b; g.add(a); onAnchor?.(a, { parts: [], placementFrames: new Map(), defaultScale: [], parentIndex: [] } as never); }
+      createCellAnchors: (cellId, make) => {
+        cellMeshCalls.push(cellId); const g = Object.assign({ visible: true, cellId, anchors: [] as StaticAnchor[] }, { name: `envcell_${cellId.toString(16)}` }); cellGroups.set(cellId, g);
+        if (opts.cellAnchors && make) { const a = make({ name: 'static_script_cell', setupId: 0x020001eb, scriptId: 0x3300000b, setup: { parts: [], placementFrames: new Map(), defaultScale: [], parentIndex: [] } as never, pose: [0, 0, 0, 0, 0, 0, 1, 1] }); a.group = g; g.anchors.push(a); }
         return g;
       },
       getCellCollisionData: () => ({ cellStruct: {} as CellStruct, position: {} as Frame }),
@@ -181,7 +170,7 @@ function makeStreamer(opts: HarnessOpts = {}) {
       loadSetupModel: (id) => (opts.defaultScripts?.[id] || opts.defaultAnims?.[id]
         ? ({ defaultScript: opts.defaultScripts?.[id] ?? 0, defaultAnimation: opts.defaultAnims?.[id] ?? 0, parts: [0x01000001], placementFrames: new Map([[0x65, { frames: [{ origin: { x: 0, y: 0, z: opts.partRise?.[id] ?? 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }] }]]), defaultScale: [], parentIndex: [] } as unknown as SetupModel) : null),
     },
-    staticScripts: { attach: (o) => { attached.push(o as THREE.Object3D); }, detach: (o) => { detached.push(o as THREE.Object3D); } },
+    staticScripts: { attach: (o) => { attached.push(o); scene.add(o); }, detach: (o) => { detached.push(o); scene.delete(o); } },
     // A pivot-centred model (vertices from −1 to +1 in height): it must still
     // be placed at its exact frame (VISUAL.holtburg-roof-plank).
     models: {
@@ -467,9 +456,9 @@ describe('PERF.3 — lazy interior cells', () => {
     expect(h.streamer.surfaceCellRecord.blocks.has(BK)).toBe(false);
     expect(h.streamer.ensureSurfaceCells(BK, [0x102])).toBe(1);
     // Hidden block: its cells draw nothing.
-    expect([...h.scene].filter((o) => o.name.startsWith('envcell_20300') && o.visible)).toHaveLength(0);
+    expect([...h.scene].filter((o) => (o as { name: string }).name.startsWith('envcell_20300') && o.visible)).toHaveLength(0);
     h.streamer.unloadDistant(0x30, 0x30);
-    expect([...h.scene].filter((o) => o.name.startsWith('envcell_20300'))).toHaveLength(0);
+    expect([...h.scene].filter((o) => (o as { name: string }).name.startsWith('envcell_20300'))).toHaveLength(0);
     expect([...h.cellKeys].filter((k) => (k >>> 16) === 0x2030)).toHaveLength(0);
   });
 
@@ -528,16 +517,16 @@ describe('VISUAL.dat-static-default-scripts — landblock statics carry their Se
       defaultScripts: { [POOLED_TORCH]: 0x3300000b, [FALLBACK_LAMP]: 0x330006f8 },
     });
     h.streamer.loadNow(0x20, 0x30);
-    const tagged = h.attached.filter(o => o.userData[STATIC_SCRIPT_KEY]);
-    expect(tagged.map(o => o.userData[STATIC_SCRIPT_KEY])).toEqual([0x3300000b, 0x330006f8]);
+    const tagged = scripted(h.attached);
+    expect(tagged.map(o => o.scriptId)).toEqual([0x3300000b, 0x330006f8]);
     const [torch, lamp] = tagged;
-    expect(torch.userData.setupId).toBe(POOLED_TORCH);
+    expect(torch.setupId).toBe(POOLED_TORCH);
     // AC (20, 30, 5) in block (0x20, 0x30) → three (x, y=z, z=y)
-    expect(torch.position.toArray()).toEqual([0x20 * 192 + 20, 5, 0x30 * 192 + 30]);
-    expect(lamp.userData.setupId).toBe(FALLBACK_LAMP);
+    expect(Array.from(torch.rec.pos)).toEqual([0x20 * 192 + 20, 5, 0x30 * 192 + 30]);
+    expect(lamp.setupId).toBe(FALLBACK_LAMP);
     // The second keeps its 90° yaw (AC quat w=z=√½ → three (-x,-z,-y,w)).
-    expect(lamp.quaternion.y).toBeCloseTo(-Math.SQRT1_2, 5);
-    // Both are in the scene, owned by the block.
+    expect(lamp.rec.quat[1]).toBeCloseTo(-Math.SQRT1_2, 5);
+    // Both are held (attached to the script driver), owned by the block.
     expect(h.scene.has(torch)).toBe(true);
     expect(h.scene.has(lamp)).toBe(true);
   });
@@ -545,9 +534,9 @@ describe('VISUAL.dat-static-default-scripts — landblock statics carry their Se
   it('BUG.chandelier-flames-detached: a batched static whose part rests above its origin hands its emitter that part, not the bare anchor', () => {
     const h = makeStreamer({ stabIds: [POOLED_TORCH], defaultScripts: { [POOLED_TORCH]: 0x3300000b }, partRise: { [POOLED_TORCH]: 1.77 } });
     h.streamer.loadNow(0x20, 0x30);
-    const [anchor] = h.attached.filter(o => o.userData[STATIC_SCRIPT_KEY]);
+    const [anchor] = scripted(h.attached);
     // C3-sc: what an emitter on part 0 rides is the anchor's RECORD part frame (the anchor composed with the Setup's rest placement), not a node.
-    const rec = h.anchors.recordOf(anchor)!;
+    const rec = anchor.rec;
     expect(rec).toBeDefined();
     const pos = { x: 0, y: 0, z: 0 }, quat = { x: 0, y: 0, z: 0, w: 1 };
     expect(rec.partWorldFrameInto(0, pos, quat)).toBe(true);
@@ -561,8 +550,8 @@ describe('VISUAL.dat-static-default-scripts — landblock statics carry their Se
     const BK = (0x20 << 8) | 0x30;
     const stabAnchors = h.anchors.size;
     expect(stabAnchors).toBe(2); // one per stab cell
-    expect(h.cellGroups.get(0x20300100)!.children).toHaveLength(1);
-    expect(h.anchors.recordOf(h.cellGroups.get(0x20300100)!.children[0])).toBeDefined();
+    expect(h.cellGroups.get(0x20300100)!.anchors).toHaveLength(1);
+    expect(h.anchors.anchorOf(h.cellGroups.get(0x20300100)!.anchors[0].rec)).toBeDefined();
     expect(h.streamer.ensureSurfaceCells(BK, [0x102])).toBe(1);
     expect(h.anchors.size).toBe(stabAnchors + 1); // the demand cell's anchor is linked too
     expect(h.streamer.retireSurfaceCells(-1)).toBe(1);
@@ -573,8 +562,8 @@ describe('VISUAL.dat-static-default-scripts — landblock statics carry their Se
   });
 
   it('C3-cl: a cell\'s torch emitter follows the cell\'s slot - shown when the surface rule shows a demand cell, hidden when it hides it', () => {
-    const vis = new Map<THREE.Object3D, boolean>();
-    const driver = new StaticScriptDriver({ play: vi.fn(), stop: vi.fn(), setParticlesVisible: (a, v) => { vis.set(a as THREE.Object3D, v); } });
+    const vis = new Map<StaticAnchor, boolean>();
+    const driver = new StaticScriptDriver({ play: vi.fn(), stop: vi.fn(), setParticlesVisible: (a, v) => { vis.set(a, v); } });
     const portals: PortalSpec[] = [{ flags: 0, otherCellId: 0x100, stabs: [0x100, 0x101] }];
     const h = makeStreamer({
       loadRadius: 8, numCells: 6, portals, cellPortals: { 0x100: [0x101], 0x101: [0x100, 0x102, 0xffff], 0x102: [0x101] }, cellAnchors: true,
@@ -584,9 +573,7 @@ describe('VISUAL.dat-static-default-scripts — landblock statics carry their Se
     const BK = (0x20 << 8) | 0x30;
     expect(h.streamer.ensureSurfaceCells(BK, [0x102])).toBe(1);
     const group = h.cellGroups.get(0x20300102)!;
-    const torch = group.children[0];
-    const scene = new THREE.Scene();
-    scene.add(group);
+    const torch = group.anchors[0];
     driver.sync();
     expect(vis.get(torch)).toBe(false); // a demand cell starts undrawn: its emitter is hidden with it
     const slot = h.streamer.surfaceCellRecord.blocks.get(BK)!.meshes.get(0x102)!;
@@ -604,9 +591,9 @@ describe('VISUAL.dat-static-default-scripts — landblock statics carry their Se
   it('statics without a DefaultScript get no anchor; unloading the block detaches every tree it attached', () => {
     const h = makeStreamer({ stabIds: [POOLED_TORCH, FALLBACK_LAMP], defaultScripts: { [FALLBACK_LAMP]: 0x330006f8 } });
     h.streamer.loadNow(0x20, 0x30);
-    expect(h.attached.filter(o => o.userData[STATIC_SCRIPT_KEY])).toHaveLength(1);
+    expect(scripted(h.attached)).toHaveLength(1);
     expect(h.anchors.size).toBe(1);
-    expect([...h.scene].filter(o => o.name.startsWith('static_script_'))).toHaveLength(1); // the one anchor; the script-less static has no node at all
+    expect([...h.scene].filter(o => (o as StaticAnchor).name?.startsWith('static_script_'))).toHaveLength(1); // the one anchor; the script-less static has no anchor at all
     expect(h.scene.size).toBe(1);
     const keep = objectUnloadRadius(RETAIL_FULL_DETAIL_RADIUS);
     h.streamer.unloadDistant(0x20 + keep + 1, 0x30);
@@ -624,11 +611,11 @@ describe('SOUND.scenery-default-scripts — landscape scenery plays its Setup De
   it('scenery with a DefaultScript gains a script anchor at its frame (C3-sc: its record, no mesh)', () => {
     const h = makeStreamer({ scenery: true, sceneryIds: [FLAME, BROOK, 0x01000077], defaultScripts: { [FLAME]: 0x330001aa, [BROOK]: 0x330004c1 } });
     h.streamer.loadNow(0x20, 0x30);
-    const anchors = h.attached.filter(o => o.name.startsWith('scenery_script_'));
-    expect(anchors.map(o => o.userData[STATIC_SCRIPT_KEY])).toEqual([0x330001aa, 0x330004c1]);
-    expect(anchors[0].userData.setupId).toBe(FLAME);
+    const anchors = scripted(h.attached).filter(o => o.name.startsWith('scenery_script_'));
+    expect(anchors.map(o => o.scriptId)).toEqual([0x330001aa, 0x330004c1]);
+    expect(anchors[0].setupId).toBe(FLAME);
     // The anchor sits at the entry's placement (bx·192+10+i, 3, by·192+10).
-    expect(anchors[1].position.toArray()).toEqual([0x20 * 192 + 11, 3, 0x30 * 192 + 10]);
+    expect(Array.from(anchors[1].rec.pos)).toEqual([0x20 * 192 + 11, 3, 0x30 * 192 + 10]);
     expect(h.scene.has(anchors[0])).toBe(true);
     // No DefaultAnimation: only the two scripted ones have anything to host (an anchor and a record each), the plain GfxObj has nothing.
     expect(h.anchors.size).toBe(2);
@@ -638,24 +625,24 @@ describe('SOUND.scenery-default-scripts — landscape scenery plays its Setup De
   it('BUG.chandelier-flames-detached: an instanced scenery anchor rides its part placement too', () => {
     const h = makeStreamer({ scenery: true, sceneryIds: [FLAME, 0x01000077], defaultScripts: { [FLAME]: 0x330001aa }, partRise: { [FLAME]: 0.8 } });
     h.streamer.loadNow(0x20, 0x30);
-    const [anchor] = h.attached.filter(o => o.name.startsWith('scenery_script_'));
-    const rec = h.anchors.recordOf(anchor)!;
+    const [anchor] = scripted(h.attached).filter(o => o.name.startsWith('scenery_script_'));
+    const rec = anchor.rec;
     const pos = { x: 0, y: 0, z: 0 }, quat = { x: 0, y: 0, z: 0, w: 1 };
     expect(rec.partWorldFrameInto(0, pos, quat)).toBe(true);
     // A scaled placement scales its parts' frames with it, as the per-object mesh's group does.
     expect(rec.objScale).toBeCloseTo(1.25, 6);
-    expect(pos.y).toBeCloseTo(anchor.position.y + 0.8 * anchor.scale.y, 5);
+    expect(pos.y).toBeCloseTo(anchor.rec.pos[1] + 0.8 * anchor.rec.objScale, 5);
   });
 
   it('animated scenery with a DefaultScript gets the same scenery_script anchor and a host riding its record; scenery without a script gets no anchor; unload detaches', () => {
     const h = makeStreamer({ scenery: true, sceneryIds: [WINDMILL, 0x01000077], defaultAnims: { [WINDMILL]: 0x03000aaa }, defaultScripts: { [WINDMILL]: 0x33000bbb } });
     h.streamer.loadNow(0x20, 0x30);
-    const tagged = h.attached.filter(o => o.userData[STATIC_SCRIPT_KEY]);
+    const tagged = scripted(h.attached);
     expect(tagged).toHaveLength(1);
-    expect(tagged[0].userData[STATIC_SCRIPT_KEY]).toBe(0x33000bbb);
+    expect(tagged[0].scriptId).toBe(0x33000bbb);
     expect(tagged[0].name.startsWith('scenery_script_')).toBe(true);
     const add = h.animCalls.find((c) => c.op === 'add') as { spec: { anchor: unknown } };
-    expect(add.spec.anchor).toBe(h.anchors.recordOf(tagged[0]));
+    expect(add.spec.anchor).toBe(tagged[0].rec);
     const keep = objectUnloadRadius(RETAIL_FULL_DETAIL_RADIUS);
     h.streamer.unloadDistant(0x20 + keep + 1, 0x30);
     expect(new Set(h.detached)).toEqual(new Set(h.attached));
@@ -667,8 +654,8 @@ describe('VISUAL.holtburg-roof-plank — statics sit at their exact DAT frame (n
   it('a script anchor\'s record pose is the frame origin, height = AC z', () => {
     const h = makeStreamer({ stabIds: [POOLED_STATIC, 0x02000100], defaultScripts: { 0x02000100: 0x33000001 } });
     h.streamer.loadNow(0x20, 0x30);
-    const [anchor] = h.attached.filter(o => o.userData[STATIC_SCRIPT_KEY]);
-    const rec = h.anchors.recordOf(anchor)!;
+    const [anchor] = scripted(h.attached);
+    const rec = anchor.rec;
     expect(Array.from(rec.pos)).toEqual([0x20 * 192 + 60, 5, 0x30 * 192 + 70].map(v => expect.closeTo(v, 5)));
   });
 });
@@ -798,10 +785,10 @@ describe('SWEEP1006B (C3-z) - DAT statics with a Setup DefaultAnimation register
   it('the host of a static that also has a DefaultScript carries the script anchor\'s record', () => {
     const h = makeStreamer({ stabIds: [ANIM_STATIC], defaultAnims: { [ANIM_STATIC]: 0x0300091d }, defaultScripts: { [ANIM_STATIC]: 0x33000bbb } });
     h.streamer.loadNow(0x20, 0x30);
-    const [anchor] = h.attached.filter((o) => o.userData[STATIC_SCRIPT_KEY]);
+    const [anchor] = scripted(h.attached);
     expect(anchor).toBeDefined();
     const add = h.animCalls.find((c) => c.op === 'add') as { spec: { anchor: unknown } };
-    expect(add.spec.anchor).toBe(h.anchors.recordOf(anchor));
+    expect(add.spec.anchor).toBe(anchor.rec);
     expect(add.spec.anchor).toBeDefined();
   });
 
@@ -868,7 +855,7 @@ describe('DreamWeave collision-first: loadCollisionNow + the visual job', () => 
       extra: {
         setupModels: { loadSetupModel: () => null },
         envCells: {
-          createCellAnchors: (cellId) => { h.cellMeshCalls.push(cellId); const g = new THREE.Group(); g.name = `envcell_${cellId.toString(16)}`; h.cellGroups.set(cellId, g); return g; },
+          createCellAnchors: (cellId) => { h.cellMeshCalls.push(cellId); const g = Object.assign({ visible: true, cellId, anchors: [] as StaticAnchor[] }, { name: `envcell_${cellId.toString(16)}` }); h.cellGroups.set(cellId, g); return g; },
           getCellCollisionData: () => ({ cellStruct: {} as CellStruct, position: {} as Frame }),
           loadEnvCell: (cellId) => ({
             staticObjects: (cellId & 0xffff) === 0x101 ? [{ id: 0x01000055, frame: { origin: { x: 1, y: 2, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } } }] as never : [],
@@ -891,7 +878,7 @@ describe('DreamWeave collision-first: loadCollisionNow + the visual job', () => 
 
   /** Everything the block put in the scene, order-free: name, visibility, position. */
   const sceneShape = (h: ReturnType<typeof makeStreamer>) =>
-    [...h.scene].map((o) => `${o.name}|${o.visible}|${o.position.toArray().join(',')}`).sort();
+    [...h.scene].map((o) => `${(o as { name: string }).name}|${o.visible}|${o instanceof StaticAnchor ? Array.from(o.rec.pos).join(',') : ''}`).sort();
 
   /** origin/main's path: loadNow on the same block, inside the ring. */
   function viaLoadNow() {
@@ -1000,7 +987,7 @@ describe('DreamWeave collision-first: loadCollisionNow + the visual job', () => 
       expect([...cellsOf(h, BK)!.keys()]).toEqual([...cellsOf(want, BK)!.keys()]);
       expect(h.cellMeshCalls).toEqual(want.cellMeshCalls);
       expect(h.streamer.blockCollisionKeys(BK)).toEqual(GOLDEN_KEYS);
-      expect(new Set(h.streamer.loadedBuildingMeshes.get(BK))).toEqual(new Set([...h.scene].filter((o) => want.streamer.loadedBuildingMeshes.get(BK)!.some((w) => w.name === o.name))));
+      expect(new Set(h.streamer.loadedBuildingMeshes.get(BK))).toEqual(new Set([...h.scene].filter((o) => want.streamer.loadedBuildingMeshes.get(BK)!.some((w) => (w as { name: string }).name === (o as { name: string }).name))));
       expect(h.streamer.loadedBuildingMeshes.get(BK)!.length).toBe(want.streamer.loadedBuildingMeshes.get(BK)!.length);
       expect(h.dirty).toBeGreaterThan(dirty0); // the camera ray's parts learn the cells
       // The demand rule works again once shown.
@@ -1035,7 +1022,7 @@ describe('DreamWeave collision-first: loadCollisionNow + the visual job', () => 
     const warns: string[] = [];
     const h = cfHarness({
       warn: { warn: (d) => { warns.push(d); } },
-      staticScripts: { attach: (o) => { if (o.name === 'envcell_20300100') throw new Error('attach failed'); }, detach: () => {} },
+      staticScripts: { attach: (o) => { if ((o as { name?: string }).name === 'envcell_20300100') throw new Error('attach failed'); }, detach: () => {} },
     });
     h.streamer.streamAround(0x20, 0x30);
     h.streamer.loadCollisionNow(0x20, 0x30);
@@ -1163,7 +1150,7 @@ describe('DreamWeave perf (retail gap 7) - the far-interior record reaches the d
   const chain = {
     infoId: 0x11000001, levelIds: [L0, L1, 0],
     degrades: [{ gfxObjId: L0, degradeMode: 1, minDist: 18, idealDist: 24, maxDist: 48 }, { gfxObjId: L1, degradeMode: 1, minDist: 24, idealDist: 48, maxDist: 64 }, { gfxObjId: 0, degradeMode: 1, minDist: 192, idealDist: 390, maxDist: 390 }],
-    sortCenter: new THREE.Vector3(1, 2, 3), // three part-local (x, y up, z)
+    sortCenter: { x: 1, y: 2, z: 3 }, // three part-local (x, y up, z)
   };
   const portals: PortalSpec[] = [{ flags: 0, otherCellId: 0x100, stabs: [0x100, 0x101] }];
   const withLod = (chainFor: (id: number) => unknown) => ({

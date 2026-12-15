@@ -5,7 +5,7 @@
  */
 import * as THREE from 'three';
 import { occluderNearer, nearestPartHit, pickParts, selfWinsPick, type PickPart, type PickRay } from '@ac/world-geom/pickGeom.js';
-import { heldCopyGuidAt } from '../../packages/renderer/src/dreamweave/frontdoor/preview/heldMesh.js';
+import { heldCopyGuidAt } from './heldMeshOracle.js';
 import { canon } from './worldGeomGolden.js';
 import { raycasterOf, type PickScene, type RayCase } from './worldGeomPickScene.js';
 

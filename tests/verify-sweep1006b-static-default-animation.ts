@@ -111,21 +111,19 @@ describe('StaticAnimationDriver (records)', () => {
 
   describe('an emitter that starts on a part (the publisher)', () => {
     afterEach(() => { setStaticPartFramePublisher(null); setPoseBlend(true); });
-    const ANCHOR = () => ({ position: { x: 10, y: 20, z: 30 }, quaternion: { x: 0, y: 0, z: 0, w: 1 }, scale: { x: 1 } });
 
     it('reads the part frames the static stands at NOW on its first read, not the rest frames or a frame late (it starts after this frame\'s step, claiming frames nobody wrote yet)', () => {
       setPoseBlend(false);
       const records = new StaticAnchorRecords();
       const driver = new StaticAnimationDriver({ loadAnimation: () => fakeAnim(4, null) });
       records.installPublisher((r) => driver.publish(r));
-      const anchor = ANCHOR();
-      const rec = records.link(anchor, null);
+      const rec = records.make({ name: 'static_script_t', setupId: 1, scriptId: 2, setup: null, pose: [10, 20, 30, 0, 0, 0, 1, 1] }).rec;
       driver.add({ animId: 0x03000001, anchor: rec, pose: POSE, setup: null });
       driver.update(1 / 30 + 1e-6); // frame 1
       driver.update(1 / 30); // frame 2: nothing wanted the part frames, so none were written
       expect(rec.partFrameStamp).toBe(0);
       // an emitter born AFTER the driver's step (a script step with a start time, run by the script player) claims the frames and reads at once
-      const src = makeRecordEmitterFrameSource(anchor, rec, { x: 0, y: 0, z: 0 }, 0);
+      const src = makeRecordEmitterFrameSource(undefined, rec, { x: 0, y: 0, z: 0 }, 0, false);
       expect(rec.wantPartFrames).toBe(1);
       const p = { x: 0, y: 0, z: 0 }, q = { x: 0, y: 0, z: 0, w: 1 };
       expect(src.getFrame(p, q)).toBe(true);
@@ -157,14 +155,14 @@ describe('StaticAnimationDriver (records)', () => {
     expect(onHook).not.toHaveBeenCalled();
   });
 
-  it('the record going back to its store (the anchor unlinked) ends the loop without a remove', () => {
+  it('the record going back to its store (the anchor released) ends the loop without a remove', () => {
     const onHook = vi.fn();
     const records = new StaticAnchorRecords();
-    const anchor = { position: { x: 1, y: 2, z: 3 }, quaternion: { x: 0, y: 0, z: 0, w: 1 }, scale: { x: 1 } };
-    const rec = records.link(anchor, null);
+    const anchor = records.make({ name: 'static_script_t', setupId: 1, scriptId: 2, setup: null, pose: [1, 2, 3, 0, 0, 0, 1, 1] });
+    const rec = anchor.rec;
     const driver = new StaticAnimationDriver({ loadAnimation: () => fakeAnim(4), onHook });
     driver.add({ animId: 0x03000001, anchor: rec, pose: POSE, setup: null });
-    records.unlink(anchor);
+    records.release(anchor);
     driver.update(2 / 30 + 1e-6);
     expect(onHook).not.toHaveBeenCalled();
     expect(driver.count).toBe(0);

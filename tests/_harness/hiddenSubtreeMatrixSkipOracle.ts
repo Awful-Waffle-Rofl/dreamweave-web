@@ -1,3 +1,5 @@
+// C13c: the game's scene no longer holds the world (and its per-frame matrix walk is gone), so this module left the renderer. It is kept HERE only as the model of the
+// three scene the perf-lab's fake world (tests/_harness/perfAblateWorld.ts) and the draw-census library tests charge their costs against; it dies with them (C14z / T2).
 import * as THREE from 'three';
 
 /**

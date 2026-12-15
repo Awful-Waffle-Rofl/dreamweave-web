@@ -25,7 +25,7 @@ import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScr
 import { ParticleSystem, type ParticleFrameSource } from '../packages/renderer/src/effects/ParticleSystem.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
-import { attachHeldChild } from '../packages/renderer/src/dreamweave/frontdoor/preview/heldMesh.js'; // the three held-copy kit, kept for the preview figure: the ORACLE node here
+import { attachHeldChild } from './_harness/heldMeshOracle.js'; // the three held-copy kit, kept for the preview figure: the ORACLE node here
 import { fileHeldCopy } from '../packages/renderer/src/models/HeldRecords.js';
 import { MotionManager } from '../packages/renderer/src/animation/MotionManager.js';
 import { fakeSetup } from './_harness/somFixture.js';

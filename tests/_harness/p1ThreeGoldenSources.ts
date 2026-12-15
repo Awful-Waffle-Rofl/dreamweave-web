@@ -10,7 +10,7 @@ import type { DatDatabase } from '../../packages/dat-parser/src/DatDatabase.js';
 import { ModelRenderer } from '../../packages/renderer/src/models/ModelRenderer.js';
 import { SetupModelRenderer } from '../../packages/renderer/src/models/SetupModelRenderer.js';
 import { itemVisualDescOf } from '../../packages/renderer/src/models/WieldedItemVisual.js';
-import { attachHeldChild, buildWieldedItemMesh } from '../../packages/renderer/src/dreamweave/frontdoor/preview/heldMesh.js'; // the three held-copy kit now lives with its one user, the front-door preview (C1b-3d-3)
+import { attachHeldChild, buildWieldedItemMesh } from './heldMeshOracle.js'; // the three held-copy kit now lives with its one user, the front-door preview (C1b-3d-3)
 import { getPartPlacements } from '@ac/world-geom/SetupModelGroup.js';
 import type { AcFrameVec3 } from '@ac/world-geom/acFrame.js';
 import type { HeldHoldFrame, HeldPartFrame } from '@ac/world-geom/heldItem.js';

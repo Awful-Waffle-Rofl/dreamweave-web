@@ -11,12 +11,7 @@
  * (`RecordEmitterFrame`: the part frames the animation step writes cover every Setup part index, built or not), so it
  * needs no node. This module is three-free: nothing here builds or poses a node.
  *
- * Only server-object meshes are built with elision: the own player's in-place transplant (main.ts
- * transplantPartChildren + PhysicsScriptPlayer.transferParts) does not carry dormant records, so that build must
- * keep `elideNeverDrawn` false.
- *
- * The same records mark a transform-only static-script anchor's off-origin parts (`recordAnchorParts`, SetupModelRenderer),
- * which is not gated by `?elideparts=`.
+ * Only server-object meshes are built with elision.
  *
  * The records live in a module WeakMap keyed by the root, never on `userData`: three's `Object3D.clone` serializes
  * userData through JSON, which would turn a Map into `{}`. A clone simply has no dormant parts.

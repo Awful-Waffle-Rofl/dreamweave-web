@@ -259,7 +259,7 @@ describe.skipIf(!HAVE_DATS)('DatClosure over the real EoL DATs', () => {
     const r = await renderers();
     const { DungeonRenderer } = await import('../packages/renderer/src/world/DungeonRenderer.js');
     const dungeon = new DungeonRenderer(r.cellDb, r.envCellRenderer);
-    const { result, scope } = store.scoped(() => dungeon.findInteriorCells(((DUNGEON << 16) | 0xffff) >>> 0).filter((id) => r.envCellRenderer.createCellAnchors(id) !== null));
+    const { result, scope } = store.scoped(() => dungeon.findInteriorCells(((DUNGEON << 16) | 0xffff) >>> 0).filter((id) => r.envCellRenderer.createCellAnchors(id, null) !== null));
     expect([...scope.keys].map((k) => k.toString(16))).toEqual([]);
     expect(result.length).toBeGreaterThan(100);
 

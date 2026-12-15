@@ -25,7 +25,7 @@ import { CELL_LIGHTING_KEY } from '../models/RetailLighting.js';
 import { setPartMaterialValue } from '../models/PartMaterialState.js';
 import { linkedRecord, linkedRoot, requestPartFrames } from '../models/PartRecordLink.js';
 import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
-import { type AnchorNode, releaseScriptAnchor, scriptAnchor, scriptAnchorIfAny, scriptAnchorNode } from './ScriptAnchors.js';
+import { type AnchorNode, isStaticAnchor, releaseScriptAnchor, scriptAnchor, scriptAnchorIfAny, scriptAnchorNode } from './ScriptAnchors.js';
 import { makeRecordEmitterFrameSource } from './RecordEmitterFrame.js';
 import { heldCopyInfo, holderRecordOf } from '../models/HeldRecords.js';
 import { setCopyObjectTranslucency, setCopyPartMaterial, setCopyPartTranslucency, type HeldCopyShape } from '../models/HeldCopyState.js';
@@ -324,6 +324,8 @@ export class PhysicsScriptPlayer {
    * call removeOmega(anchor) to stop spinning.
    */
   private omegaAnchors: Set<ObjectRecord> = new Set();
+  /** The spin (axis x radians/s, AC axes) each of `omegaAnchors` runs: a SetOmega hook's axis. */
+  private omegaAxes: Map<ObjectRecord, { x: number; y: number; z: number }> = new Map();
   /**
    * The object's ParticleManager: every emitter it owns (endless ones never
    * finish on their own). ~CPhysicsObj deletes them all, so stopForAnchor()
@@ -419,9 +421,13 @@ export class PhysicsScriptPlayer {
     sh.cloaked = false;
     return sh;
   }
-  /** An anchor with no node whose object is alive: a held copy still on its holder's list, or a server object with parts. Its emitters ride its record. */
+  /**
+   * An anchor with no node whose object is alive: a held copy still on its holder's list, a server object with parts, the local player (its self record), or a DAT static's script
+   * anchor (C13c: a record of world/StaticAnchorRecords). Its emitters ride its record.
+   */
   private isRecordAnchor(anchor: ObjectRecord): boolean {
     if (this.nodeOf(anchor) !== undefined) return false;
+    if (anchor.self || isStaticAnchor(anchor)) return true;
     return anchor.heldGuid !== 0 ? holderRecordOf(anchor) !== undefined : anchor.geometry;
   }
   private readonly shapeScratch: HeldCopyShape = { partCount: 0, floor: 0, cloaked: false };
@@ -600,7 +606,11 @@ export class PhysicsScriptPlayer {
   /** CPhysicsObj::process_fp_hook @ 005135c0. */
   private processFpHook(anchor: ObjectRecord, h: FPHook, value: number): void {
     switch (h.kind) {
-      case 'scale': this.nodeOf(anchor)?.scale.setScalar(value); this.deps.setScale?.(anchor, value); break;
+      case 'scale':
+        this.nodeOf(anchor)?.scale.setScalar(value);
+        if (isStaticAnchor(anchor)) anchor.objScale = value; // a static's anchor IS its record: the scale lands where the emitters and the script's next ramp read it (C13c)
+        this.deps.setScale?.(anchor, value);
+        break;
       case 'translucency': {
         // A held copy has no node (C1b-3d-3): its translucency is written on its own record, which the feed reads (models/HeldCopyState).
         const shape = this.heldShape(anchor);
@@ -659,19 +669,29 @@ export class PhysicsScriptPlayer {
       const tmpVec = new THREE.Vector3();
       for (const rec of this.omegaAnchors) {
         if (this.suspendedAnchors.has(rec)) continue;
-        const anchor = this.nodeOf(rec);
-        if (!anchor) { this.omegaAnchors.delete(rec); continue; }
-        const omega = anchor.userData.omega as { x: number; y: number; z: number } | undefined;
+        const omega = this.omegaAxes.get(rec);
         if (!omega) { this.omegaAnchors.delete(rec); continue; }
         // Axis-angle rotation: angle = |omega| * dt, axis = omega normalized.
         const len = Math.sqrt(omega.x * omega.x + omega.y * omega.y + omega.z * omega.z);
-        if (len === 0) { this.omegaAnchors.delete(rec); continue; }
+        if (len === 0) { this.omegaAnchors.delete(rec); this.omegaAxes.delete(rec); continue; }
         // A mover: CPhysicsObj::UpdatePhysicsInternal @ 00510700 grotates by omega * dt, skipped on a step over HUGE_QUANTUM.
         if (dt > HUGE_QUANTUM) continue;
         // AC Z-up → THREE Y-up: swap Y and Z.
-        tmpVec.set(omega.x / len, omega.z / len, omega.y / len);
-        tmpQuat.setFromAxisAngle(tmpVec, len * dt);
-        anchor.quaternion.multiplyQuaternions(tmpQuat, anchor.quaternion);
+        const node = this.nodeOf(rec);
+        if (node) {
+          tmpVec.set(omega.x / len, omega.z / len, omega.y / len);
+          tmpQuat.setFromAxisAngle(tmpVec, len * dt);
+          node.quaternion.multiplyQuaternions(tmpQuat, node.quaternion);
+        } else if (isStaticAnchor(rec)) {
+          // C13c: a static's anchor is its record: the spin turns the record's own quaternion (the same product the node took: the step's rotation times the current one).
+          const half = len * dt / 2, sn = Math.sin(half) / len;
+          const ax = omega.x * sn, ay = omega.z * sn, az = omega.y * sn, aw = Math.cos(half);
+          const q = rec.quat, bx = q[0], by = q[1], bz = q[2], bw = q[3];
+          q[0] = aw * bx + ax * bw + ay * bz - az * by;
+          q[1] = aw * by + ay * bw + az * bx - ax * bz;
+          q[2] = aw * bz + az * bw + ax * by - ay * bx;
+          q[3] = aw * bw - ax * bx - ay * by - az * bz;
+        }
       }
     }
 
@@ -795,6 +815,7 @@ export class PhysicsScriptPlayer {
     // ~CPhysicsObj: its script manager and hook list (pending CallPES included) go.
     this.states.delete(anchor);
     this.omegaAnchors.delete(anchor);
+    this.omegaAxes.delete(anchor);
     const systems = this.objectSystems.get(anchor);
     if (systems) {
       for (const system of systems) this.releaseEmitter(system);
@@ -865,39 +886,6 @@ export class PhysicsScriptPlayer {
     return this.emittersById.get(anchor) ?? new Map();
   }
 
-  /**
-   * CPhysicsObj::DoObjDescChanges @ 0050fa30: after the parts change, a
-   * non-default object translucency is set on every part again.
-   */
-  private reapplyObjectTranslucency(anchor: THREE.Object3D): void {
-    const t = linkedRecord(anchor)?.liveTranslucency;
-    if (t !== undefined && t === t && t !== DEFAULT_TRANSLUCENCY) setObjectTranslucency(anchor, t);
-  }
-
-  /**
-   * FX.player-transplant-kills-part-emitters — `anchor` stays, but some of
-   * its part nodes were replaced in place (`[old, new]` pairs; the local
-   * player's appearance change, transplantPartChildren). Retail keeps every
-   * CPhysicsPart and swaps only its GfxObj (CPartArray::DoObjDescChanges
-   * @ 00519210 → SetPart @ 00518580 → CPhysicsPart::SetPart @ 0050e700), so
-   * the emitters parented to a part (ParticleEmitter::SetParenting
-   * @ 0051c190) ride the new one, and its script translucency / luminosity / diffusion stay.
-   */
-  transferParts(rec: ObjectRecord, pairs: ReadonlyArray<readonly [THREE.Object3D, THREE.Object3D]>): void {
-    this.fresh(rec);
-    const anchor = this.nodeOf(rec);
-    const systems = this.objectSystems.get(rec);
-    for (const [from, to] of pairs) {
-      if (from === to) continue;
-      if (systems) for (const sys of systems) sys.rebindParent(from, to);
-    }
-    // An emitter whose part was not built yet rode the object itself
-    // (emitterParentNode's fallback): re-resolve every emitter by its hook's
-    // part index, so it moves onto a part_N the new parts brought.
-    if (systems && anchor) for (const sys of systems) sys.rebindParent(anchor, anchor);
-    if (anchor) this.reapplyObjectTranslucency(anchor);
-  }
-
   /** Scripts queued plus timed hooks pending, over every object — for debug/perf inspection. */
   get activeCount(): number {
     let n = 0;
@@ -923,7 +911,7 @@ export class PhysicsScriptPlayer {
       if (this.suspendedAnchors.has(anchor)) continue;
       if (anchor.heldGuid !== 0) { if (holderRecordOf(anchor) === undefined) n++; continue; } // a held copy has no node (C1b-3d-3): it is attached while it is on its holder's list
       const node = this.nodeOf(anchor);
-      if (node === undefined) { if (!anchor.geometry) n++; continue; } // a server object has no node (C1b-3f-5): it is attached while its record has parts
+      if (node === undefined) { if (!anchor.geometry && !anchor.self && !isStaticAnchor(anchor)) n++; continue; } // a server object has no node (C1b-3f-5): it is attached while its record has parts; a static's anchor while it is held (C13c: released = unmarked); the player's self record is the host's to end (OwnObject.end stops it)
       if (!inScene(node)) n++;
     }
     return n;
@@ -1063,7 +1051,7 @@ export class PhysicsScriptPlayer {
       const v = new THREE.Vector3(rawOff.x, rawOff.z, rawOff.y);
       const start = new THREE.Vector3();
       if (rec !== undefined) {
-        frameSource = makeRecordEmitterFrameSource(node, rec, rawOff, data.partIndex);
+        frameSource = makeRecordEmitterFrameSource(node, rec, rawOff, data.partIndex, !(anchor.self || isStaticAnchor(anchor)));
         const q = new THREE.Quaternion();
         frameSource.getFrame(start, q);
         v.applyQuaternion(q);
@@ -1313,11 +1301,13 @@ export class PhysicsScriptPlayer {
         // SetOmegaHook::Execute @ 00526f30 → set_omega: the object's spin
         // (axis × radians/s), applied each update(); a zero axis stops it.
         const data = hook as SetOmegaHookData;
-        if (!node) break;
-        node.userData.omega = data.axis;
+        if (!node && !isStaticAnchor(anchor)) break; // a record with no node of its own (a server object, a held copy, the player) does not spin here
+        if (node) node.userData.omega = data.axis;
         if (data.axis.x !== 0 || data.axis.y !== 0 || data.axis.z !== 0) {
+          this.omegaAxes.set(anchor, data.axis);
           this.omegaAnchors.add(anchor);
         } else {
+          this.omegaAxes.delete(anchor);
           this.omegaAnchors.delete(anchor);
         }
         break;
