@@ -10,7 +10,7 @@
  *   - which of a Setup's parts are live on the record follows the renderer's answer (`?elideparts=`), an ObjDesc part change re-lives the slots and the others keep their state;
  *   - the record's `drawn` is what the flood cull, the NoDraw / Hidden state and `applyVisibility` write.
  */
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PhysicsState } from '@ac/shared';
 import { makeSom, fakeSetup } from './_harness/somFixture.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
@@ -249,6 +249,63 @@ describe('?elideparts= reaches a server object\'s record, and the nametag height
   });
 });
 
+describe('a Setup whose every part is elided under ?elideparts= is still an object with a model (review of #688, F1)', () => {
+  it('creation: geometry, drawn and the creation hook hold with no live part (the node build made the group and recorded the parts dormant)', () => {
+    setElidePartsOverride(true);
+    try {
+      const { som } = makeSom({ numParts: 3, smr: { livePartIndices: () => [] } });
+      let created = 0;
+      som.onObjectCreated = () => { created++; };
+      const o = som.createObject(create(0x80001a01))!;
+      const rec = o.record!;
+      expect([rec.geometry, rec.drawn, created]).toEqual([true, true, 1]);
+      expect([rec.partLive[0] ?? 0, rec.partLive[1] ?? 0, rec.partLive[2] ?? 0]).toEqual([0, 0, 0]);
+      expect(som.geometryRecordOf(o.guid)).toBe(rec); // collision, targeting and reach ask this
+    } finally { setElidePartsOverride(null); }
+  });
+
+  it('control: a Setup that is not resident (null) is still a partless object', () => {
+    setElidePartsOverride(true);
+    try {
+      const { som } = makeSom({ numParts: 3, smr: { livePartIndices: () => null } });
+      const rec = som.createObject(create(0x80001a02))!.record!;
+      expect([rec.geometry, rec.drawn]).toEqual([false, false]);
+    } finally { setElidePartsOverride(null); }
+  });
+
+  it('switch off: a Setup that has parts but no placement part still has its model', () => {
+    setElidePartsOverride(false);
+    try {
+      const { som } = makeSom({ numParts: 3, smr: { livePartIndices: () => [0] } });
+      const rec = som.createObject(create(0x80001a03))!.record!;
+      expect(rec.geometry).toBe(true);
+    } finally { setElidePartsOverride(null); }
+  });
+});
+
+describe('the elision switch\'s page default reaches the object build (review of #688, F4)', () => {
+  const NOW = (globalThis as { location?: unknown }).location;
+  afterEach(() => { vi.resetModules(); if (NOW === undefined) delete (globalThis as { location?: unknown }).location; else (globalThis as { location?: unknown }).location = NOW; });
+
+  /** A fresh module graph on a page with `search`, in the DreamWeave edition, no override: what the renderer is asked when an object is created. */
+  async function askedOnPage(search: string): Promise<boolean[]> {
+    vi.resetModules();
+    (globalThis as { location?: unknown }).location = { search };
+    const { setEdition } = await import('../packages/renderer/src/dreamweave/edition.js');
+    setEdition({ edition: 'dreamweave', features: { automation: false } });
+    const { makeSom: freshMakeSom } = await import('./_harness/somFixture.js');
+    const asked: boolean[] = [];
+    const { som } = freshMakeSom({ numParts: 3, smr: { livePartIndices: (_s: number, _p: number, _c: unknown, elide: boolean) => { asked.push(elide); return [0, 1]; } } });
+    som.createObject(create(0x80001b01));
+    return asked;
+  }
+
+  it('on by default in DreamWeave (the renderer is asked, elide true) and off with ?elideparts=0 (it is not asked)', async () => {
+    expect(await askedOnPage('')).toEqual([true]);
+    expect(await askedOnPage('?elideparts=0')).toEqual([]);
+  });
+});
+
 describe('an appearance change never releases the held copies (C1b-3f-5: nothing is rebuilt, so there is no rebuild that can give no parts)', () => {
   const objdesc = (guid: number, seq: number) => ({ guid, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [{ partIndex: 0, partId: 0x01000999 }], instanceSequence: 0, visualDescSequence: seq } as never);
 
@@ -268,6 +325,8 @@ describe('an appearance change never releases the held copies (C1b-3f-5: nothing
         expect(rec.geometry).toBe(true);
         expect(rec.held).toEqual([copy]); // a failed rebuild used to drop these (dropHeldRecordsOf via onMeshReplaced with no new mesh)
         expect(copy.heldGuid).toBe(0x80001002);
+        // `[]` is "resident, every part elided": the slots are cleared (nothing live), not left live from before; null is "no answer": the slots stay
+        expect([rec.partLive[0], rec.partLive[1], rec.partLive[2]]).toEqual(live === null ? [1, 1, 1] : [0, 0, 0]);
         dropHeldRecordsOf(rec);
       } finally { setElidePartsOverride(null); }
     });

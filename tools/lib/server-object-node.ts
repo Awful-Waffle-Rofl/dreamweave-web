@@ -14,3 +14,12 @@ export const SERVER_OBJECT_NODE_JS = `const nodeOf = (o, who) => {
     }
     return o ? (o.mesh || null) : null;
   };`;
+
+/**
+ * Page-source guard for a tool that SCANS THE SCENE for `server_<guid>_<name>` roots (the name three-era server objects carried): it throws when the world holds any server object
+ * that has parts on its record, because those objects have no scene node and a scan would read zero roots and report a clean world. `who` names the tool in the message.
+ */
+export function refuseNodeScanJs(who: string): string {
+  return `{ const som0 = window.__ac && window.__ac.serverObjectManager;
+    if (som0 && som0.getAllObjects) for (const o0 of som0.getAllObjects().values()) if (o0 && o0.record && o0.record.geometry === true) throw new Error(${JSON.stringify(who)} + ': server objects have no scene node (C1b-3f-5), so a scan of the scene for server_ roots would see none; this tool has not been ported to the record'); }`;
+}

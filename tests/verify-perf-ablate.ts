@@ -112,7 +112,7 @@ describe('apply then revert', () => {
     expect(await w.page.evaluate(roots)).toBe(FULL_WORLD.objects);
     (w.som.getAllObjects() as Map<number, unknown>).set(0x7fff0002, { guid: 0x7fff0002, record: { geometry: true } });
     await expect(w.page.evaluate(roots)).rejects.toThrow(/ObjectRecord.*has not been ported/);
-    await expect(w.page.evaluate(ablationByName('objects.hidden').apply)).rejects.toThrow(/objects\.hidden: server object 7fff0002/);
+    await expect(w.page.evaluate(ablationByName('objects.hidden').apply)).rejects.toThrow(/server object 7fff0002 draws from its ObjectRecord/);
   });
   it('interiors.hidden hides the cell groups only while renderer.render runs, and the game keeps its own visible flags', async () => {
     const w = createFakeWorld(FULL_WORLD);

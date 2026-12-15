@@ -1607,7 +1607,7 @@ export class ServerObjectManager {
   }
 
   /**
-   * The Setup's part indices at the object's placement, or null when the Setup is not resident or has no parts. Three-free: what the object has is its Setup's parts, and acgl2
+   * The Setup's part indices at the object's placement (`[]` when every part is elided under `?elideparts=`), or null when the Setup is not resident or has no parts. Three-free: what the object has is its Setup's parts, and acgl2
    * draws each one when its GfxObj is resident (a part it cannot draw is absent that frame). An ObjDesc's part changes swap a part's GfxObj, never the part indices.
    */
   private livePartIndices(setupId: number, placement: number, animPartChanges: CreateObjectData['animPartChanges']): number[] | null {
@@ -1620,11 +1620,12 @@ export class ServerObjectManager {
       const partChanges = new Map<number, number>();
       for (const ap of animPartChanges) partChanges.set(ap.partIndex, ap.partId);
       const idx = smr.livePartIndices.call(this.setupModelRenderer, setupId, placement, partChanges, true);
-      return idx !== null && idx.length > 0 ? idx : null;
+      // `[]` is a resident Setup whose every part is elided: the object still has a model (the node build made its group and the record is `geometry`, collidable, targetable, creation hooks run), it just has nothing live. Only a Setup that is not resident (or has no parts) answers null.
+      return idx;
     }
     const out: number[] = [];
     for (const p of getPartPlacements(setup, placement)) out.push(p.partIndex);
-    return out.length > 0 ? out : null;
+    return out;
   }
 
   /**
@@ -2094,7 +2095,7 @@ export class ServerObjectManager {
     }
   }
 
-  /** CPhysicsObj::SetPlacementFrame: re-pose a built object's parts (rebuilds keep obj.placement). */
+  /** CPhysicsObj::SetPlacementFrame: the object's placement frame, which the part frames the animation writes fall back to (the record's rest pose); nothing is posed here. */
   setPlacementFrame(obj: ServerObject, placement: number): void {
     if ((obj.placement ?? PLACEMENT_RESTING) === placement) return;
     obj.placement = placement;
@@ -2129,12 +2130,13 @@ export class ServerObjectManager {
     // compares them), re-dresses the model, and the held copies on the record are untouched. An animated remote object shows its current pose under the new look.
     if (obj.setupId && obj.record?.geometry) {
       // A part change can swap a never-drawn placeholder for a real part (or back): which slots are live follows the EFFECTIVE GfxObj (`?elideparts=`); the slots that stay keep their state.
-      const parts = this.livePartIndices(obj.setupId, obj.placement ?? 0, obj.animPartChanges);
+      const parts = this.livePartIndices(obj.setupId, obj.placement ?? PLACEMENT_RESTING, obj.animPartChanges);
       if (parts !== null) obj.record.setLiveParts(parts);
-      // FAITHFUL.375 - DoObjDescChanges re-applies the object's translucency to the (new) parts: the live value goes back to none, and a non-default translucency is written on every part again
-      // (a script's earlier part writes are overwritten by it, as the rebuilt parts were). An object at its own translucency 0 keeps what a script left on its parts.
+      // FAITHFUL.375 - what the rebuild did: it read the LIVE translucency the old parts carried (a script's fade in flight, `liveTranslucency`; NaN = none) and wrote that on every new
+      // part (`if (oldTranslucency !== 0) setObjectTranslucency(mesh, oldTranslucency)`), clearing the part hides with the new parts. None (NaN) or 0 writes nothing, and the record's live value goes back to none.
+      const live = obj.record.liveTranslucency;
       obj.record.liveTranslucency = RECORD_NONE;
-      if ((obj.translucency ?? 0) !== 0) setCopyObjectTranslucency(obj.record, obj.translucency!, { partCount: obj.record.partCount, floor: obj.record.translucencyOriginal, cloaked: this.isCloaked(obj) });
+      if (live === live && live !== 0) setCopyObjectTranslucency(obj.record, live, { partCount: obj.record.partCount, floor: obj.record.translucencyOriginal, cloaked: this.isCloaked(obj) }); // clamps to the floor and files the live value, as setObjectTranslucency did
       const animated = this.animatedObjects.get(obj.guid);
       if (animated && obj.guid !== this.localPlayerGuid) animated.poseCurrent();
       if (this.onAppearanceChanged) {

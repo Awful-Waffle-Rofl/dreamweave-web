@@ -8,6 +8,7 @@
  * `undrawn` is what acgl2's feed reads (objectFeed.ts: a part whose draw-state bit is set). The old record's `undrawnKids` bit was never written by a server object (the golden was generated with it always 0), so it is not read here.
  */
 import { makeSom as makeFixtureSom } from './somFixture.ts';
+import { runFadeSequence } from './fadeSequence.ts';
 import { ServerObjectManager } from '../../packages/renderer/src/world/ServerObjectManager.ts';
 import { LIGHT_HIGH, LIGHT_LOW } from '../../packages/renderer/src/world/SelectionLighting.ts';
 import { setCopyObjectTranslucency, setCopyPartTranslucency, setCopyPartMaterial, type HeldCopyShape } from '../../packages/renderer/src/models/HeldCopyState.ts';
@@ -29,11 +30,11 @@ export interface StepSnap {
 const NODRAW = 0x20, HIDDEN = 0x4000, CLOAKED = 0x100000;
 
 /** A Setup with four parts (no scene node: the object's parts are its record's slots, C1b-3f-5). */
-function makeSom(): ServerObjectManager {
+export function makeSom(): ServerObjectManager {
   return makeFixtureSom({ numParts: PARTS, appearance: 'palette' }).som;
 }
 
-const createData = (translucency: number): never => ({
+export const createData = (translucency: number): never => ({
   guid: GUID, name: 'Seq', weenieClassId: 1, itemType: 0x10,
   position: { landblock: 0xA9B40102, x: 10, y: 20, z: 0, rw: 1, rx: 0, ry: 0, rz: 0 },
   setupId: 0x02000123, motionTableId: 0, iconId: 0, physicsState: 0, objectDescFlags: 0, radarColor: 0, radarBehavior: 0,
@@ -43,7 +44,7 @@ const createData = (translucency: number): never => ({
   translucency, defaultScript: 0, defaultScriptIntensity: 1, iconOverlayId: 0, iconUnderlayId: 0, cooldownId: 0, cooldownDuration: 0,
 } as never);
 
-function snap(som: ServerObjectManager, step: string): StepSnap {
+export function snap(som: ServerObjectManager, step: string): StepSnap {
   const obj = som.getObject(GUID)!;
   const rc = obj.record!;
   const parts: PartSnap[] = [];
@@ -135,4 +136,21 @@ export function runStateSequence(): StepSnap[] {
   setPartTranslucency(1, 1); setPartTranslucency(2, 0.6); setPartMaterialValue('luminous', 3, 0.9); setPartMaterialValue('diffuse', 0, 0.4); mark('part state before rebuild 2');
   rebuild(); mark('rebuild 2 (object 0)');
   return out;
+}
+
+/** The new-code env of tests/_harness/fadeSequence.ts: a script's writes go through the record writers the player uses for a node-less anchor. */
+export function runFadeStateSequence(): StepSnap[] {
+  const som = makeSom();
+  som.createObject(createData(0));
+  const obj = (): NonNullable<ReturnType<ServerObjectManager['getObject']>> => som.getObject(GUID)!;
+  const shape = (): HeldCopyShape => ({ partCount: obj().record!.partCount, floor: obj().record!.translucencyOriginal, cloaked: som.isCloaked(obj()) });
+  let seq = 5;
+  return runFadeSequence<StepSnap>({
+    setServerTranslucency: (t) => som.setServerTranslucency(GUID, t),
+    setObjectTranslucency: (t) => { setCopyObjectTranslucency(obj().record!, t, shape()); },
+    setPartTranslucency: (i, t) => { setCopyPartTranslucency(obj().record!, i, t, shape()); },
+    setPartMaterial: (kind, i, v) => { setCopyPartMaterial(obj().record!, kind, v, i, shape()); },
+    rebuild: () => { som.updateAppearance({ guid: GUID, visualDescSequence: seq++, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [] } as never); },
+    snap: (step) => snap(som, step),
+  });
 }

@@ -26,7 +26,7 @@ const A = await enterWorld({ url: urlFor('testacjs2'), gpu: GPU });
 const a = A.page;
 await teleportAndSettle(a, '@telepoi Holtburg');
 const me = () => a.evaluate('JSON.stringify(window.acDebug.collisionState())').then((s) => JSON.parse(s as string));
-const objs = () => a.evaluate("JSON.stringify(window.acDebug.listServerObjects().map(o => { const so = window.__ac.serverObjectManager.getObject(o.guid); return { guid: o.guid, name: o.name, x: so?.worldX, z: so?.worldZ, yaw: so?.mesh ? so.mesh.rotation.y : null }; }))").then((s) => JSON.parse(s as string));
+const objs = () => a.evaluate("JSON.stringify(window.acDebug.listServerObjects().map(o => { const so = window.__ac.serverObjectManager.getObject(o.guid); return { guid: o.guid, name: o.name, x: so?.worldX, z: so?.worldZ, yaw: (() => { if (so && !so.mesh && so.record && so.record.geometry === true) throw new Error('probe-decomp-movement: server objects have no scene node (C1b-3f-5): the yaw read from obj.mesh is gone, read the record'); return so?.mesh ? so.mesh.rotation.y : null; })() }; }))").then((s) => JSON.parse(s as string));
 const dist = (p: any, o: any) => Math.hypot(p.x - o.x, p.z - o.z);
 const out: Record<string, unknown> = {};
 
