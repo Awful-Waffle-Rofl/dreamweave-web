@@ -341,9 +341,10 @@ vec3 retailColorDetail(vec3 texel, vec3 light, float emissive, vec2 vfog, bool a
   vec3 l = clamp( light + vec3(emissive), 0.0, 1.0 );
   vec3 dst = texel * l;
   vec3 src = clamp( d.rgb * l, 0.0, 1.0 );
+  // the fog colour is computed once per fragment: dst and src fog toward the same colour
   float f = vfog.x / vfog.y;
   if (!additive && f > 0.0) {
-    vec3 fogc = acFogColor(); // once per fragment: dst and src fog toward the same colour
+    vec3 fogc = acFogColor();
     dst = mix( dst, fogc, f );
     src = mix( src, fogc, f );
   }

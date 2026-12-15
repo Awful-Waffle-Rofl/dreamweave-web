@@ -12,7 +12,7 @@
 import { describe, expect, it } from 'vitest';
 import { FRAME_BYTES, FRAME_FLOATS, FRAME_OFFSET, packFrame } from '../packages/acgl2/src/gl/Ubo.js';
 import { TEX_UNIT_HAZE } from '../packages/acgl2/src/gl/Units.js';
-import { GLSL_COLOR_PATH, GLSL_FOG_COLOR_HAZE, GLSL_FOG_COLOR_PLAIN, HAZE_DIR_Y, HAZE_LUMA_CAP } from '../packages/acgl2/src/shaders/common.js';
+import { GLSL_FOG_COLOR_HAZE, GLSL_FOG_COLOR_PLAIN, HAZE_DIR_Y, HAZE_LUMA_CAP } from '../packages/acgl2/src/shaders/common.js';
 import { multiProgramSources, programSources } from '../packages/acgl2/src/shaders/index.js';
 import { Acgl2, SkyProbe, type SkyFrameInput } from '../packages/acgl2/src/index.js';
 import { createHazeRecord, hazeRecord } from '../packages/world-geom/src/records/haze.js';
@@ -111,11 +111,11 @@ describe('consumers: which programs mix the haze colour', () => {
     expect(norm(byName(programs, 'horizon').fragment)).not.toContain('acFogColor');
   });
   it('retailColor and retailColorDetail take the fog colour from acFogColor() (a revert to u_fogColor.rgb would leave the haze unreachable)', () => {
-    const path = norm(GLSL_COLOR_PATH);
+    const path = norm(byName(programs, 'mesh').fragment);
     const d = path.indexOf('vec3 retailColorDetail(');
     expect(path.indexOf('vec3 retailColor(')).toBeGreaterThanOrEqual(0);
     expect(d).toBeGreaterThan(0);
-    for (const body of [path.slice(path.indexOf('vec3 retailColor('), d), path.slice(d)]) {
+    for (const body of [path.slice(path.indexOf('vec3 retailColor('), d), path.slice(d, path.indexOf('void main()', d))]) {
       expect(body).toContain('acFogColor()');
       expect(body).not.toContain('u_fogColor');
     }
@@ -330,12 +330,12 @@ describe('the probe cube and the state cache: unbind before dispose, name reuse,
     expect(s.floats()[FRAME_OFFSET.haze], 'not ready after the loss: the plain fog colour').toBe(0);
     expect(unit9(s.r, calls).filter((b) => b.tex !== null), 'no stale cube is bound').toEqual([]);
     expect(s.probeOf()!.ready).toBe(false);
-    let last: Call[] = calls;
-    for (let k = 1; k < 10; k++) last = wholeFrame(s, 0.2 + k * 0.016, { haze: true });
+    const from = s.r.fake.log.length;
+    for (let k = 1; k < 10; k++) wholeFrame(s, 0.2 + k * 0.016, { haze: true });
     expect(s.probeOf()!.ready).toBe(true);
     expect(s.probeOf()!.texture).not.toBe(before);
     expect(s.floats()[FRAME_OFFSET.haze]).toBeCloseTo(0.6, 6);
-    expect(unit9(s.r, last).some((b) => b.tex === s.probeOf()!.texture), 'the new cube is bound for the world draw').toBe(true);
+    expect(unit9(s.r, s.r.fake.since(from)).some((b) => b.tex === s.probeOf()!.texture), 'the new cube is bound for the world draw').toBe(true);
   });
 
   it('the land, mesh and cell programs are given unit 9 for u_hazeCube', () => {

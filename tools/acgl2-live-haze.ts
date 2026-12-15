@@ -37,7 +37,7 @@ export const HAZE_STATE_JS = `(() => {
 })()`;
 
 /** The reviewer's far-hill vantage (tools/lib/gfx-ab-expect/far.ts FAR_HILL_*: a hilltop looking east over a long valley, where the fog reaches). `--view far-hill` teleports there and aims the camera like gfx-ab does. */
-export const FAR_HILL = { teleport: '@teleloc 0xAAB10027 [96 144 126] 1 0 0 0', heading: 80, look: { az: 80, alt: -2, hfov: 90 } } as const;
+export const FAR_HILL = { teleport: '@teleloc 0xAAB10027 [96 144 126] 1 0 0 0', heading: 0, look: { az: 80, alt: -2, hfov: 90 } } as const;
 /** The day group the dusk shot pins (far.ts DAY_GROUP_SUNSET: Clear turns pink and violet over the hills near 0.78; Sunny stays blue). Other times keep the scenario's own. */
 export const DUSK_TOD = 0.78, DUSK_DAY_GROUP = 'Clear';
 /** Pixel-diff floor, on vs off: the share of pixels whose largest channel delta exceeds PIXEL_TOL / 255. The old build measured 8 to 11 percent at far-hill noon and 9 percent at sunset (tools/lib/gfx-ab-expect/far.ts); the floor is a third of the low end. Night is report only. */
