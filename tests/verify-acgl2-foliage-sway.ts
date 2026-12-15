@@ -464,6 +464,13 @@ describe('the Frame block carries the switch', () => {
 
   const handles = (r: Rig, names: string[]): Array<unknown> => names.map((n) => r.a.programs!.programs.get(n)?.handle);
   const usedPrograms = (r: Rig, from: number): Set<unknown> => new Set(r.fake.since(from).filter((c) => c.name === 'useProgram').map((c) => c.args[0]));
+  /** The programs a draw call actually ran with (the program current at each draw*), not merely every program touched (the shadow pass sets uniforms on all the receiver programs). */
+  const drawnWith = (r: Rig, from: number): Set<unknown> => {
+    const out = new Set<unknown>();
+    let cur: unknown = null;
+    for (const c of r.fake.since(from)) { if (c.name === 'useProgram') cur = c.args[0]; else if (/^draw/.test(c.name)) out.add(cur); }
+    return out;
+  };
 
   it('the caster pass sets u_lightVP on the program it draws with: the sway variant while the switch is on (a variant without the light matrix would draw every crown\'s shadow from the wrong place)', () => {
     const r = rig();
@@ -507,7 +514,7 @@ describe('the Frame block carries the switch', () => {
     const nSrc = r.fake.shaderSources().length;
     const fromFirst = r.fake.log.length;
     draw(true);
-    const usedFirst = usedPrograms(r, fromFirst);
+    const usedFirst = drawnWith(r, fromFirst);
     expect(p.swayActive).toBe(true);
     expect(p.swayPending).toBe(0);
     expect(r.fake.shaderSources().length).toBe(nSrc + 4); // meshSway and shadowSway: a vertex and a fragment shader each
@@ -524,12 +531,12 @@ describe('the Frame block carries the switch', () => {
     const plOff = r.a.standardPipelines()!;
     expect(plOff[PIPE_MESH_OPAQUE].program.handle).toBe(mesh);
     expect(plOff[PIPE_SHADOW].program.handle).toBe(shadow);
-    const usedOff = usedPrograms(r, from);
+    const usedOff = drawnWith(r, from);
     expect(usedOff.has(mesh)).toBe(true);
     expect(usedOff.has(meshS)).toBe(false);
     from = r.fake.log.length;
     draw(true);
-    const usedOn = usedPrograms(r, from);
+    const usedOn = drawnWith(r, from);
     expect(usedOn.has(meshS)).toBe(true);
     expect(usedOn.has(mesh)).toBe(false);
     expect(r.fake.shaderSources().length).toBe(nSrc + 4); // on again: the variants already exist
