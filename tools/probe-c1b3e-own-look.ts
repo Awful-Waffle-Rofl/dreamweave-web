@@ -21,10 +21,12 @@
  * Screenshots go to <outdir>. Never reads or logs location.search.
  */
 import { join } from 'node:path';
+import { PNG } from 'pngjs';
 import { adminCommand, enterWorld, sessionArgs, shot, telepoi } from './lib/game-session.js';
 
 const out = process.argv[2] ?? 'runs-acgl2/c1b3e-own-look';
-const { browser, page } = await enterWorld({ settleMs: 8000, viewport: { width: 1280, height: 720 }, ...sessionArgs() }); // sessionArgs: the browser a sim live grant attaches (AC_ATTACH), like every live tool
+const STREAMED = process.env.C1B3E_STREAMED === '1'; // a streamed-DATs run (`--param datSet=<manifest url>` on a fresh profile): the first frames after login are sampled for a white placeholder figure
+const { browser, page } = await enterWorld({ settleMs: STREAMED ? 0 : 8000, viewport: { width: 1280, height: 720 }, ...sessionArgs() }); // sessionArgs: the browser a sim live grant attaches (AC_ATTACH), like every live tool
 const ev = <T = unknown>(js: string): Promise<T> => page.evaluate(js) as Promise<T>;
 let rc = 0;
 const verdict = (stage: string, ok: boolean, reading: unknown): void => {
@@ -44,6 +46,28 @@ const drawnNow = async (): Promise<{ drawn: boolean; a: number; b: number }> => 
 const logs: string[] = [];
 const wireLogs: string[] = [];
 page.on('console', (m) => { const t = m.text(); if (/Own appearance updated/i.test(t)) logs.push(t.slice(0, 140)); if (/\[AC\] (unwield|equip)/i.test(t)) wireLogs.push(t.slice(0, 120)); });
+
+// STREAMED (C1b-3e-3 review: no white placeholder figure on a streamed start): sample the first frames after login. A sample is `white` when the figure is filed and drawn and the
+// centre of the screen is mostly near-white (untextured parts). Report-only against base parity: the verdict is the count and the first drawn sample, read next to the base's run.
+if (STREAMED) {
+  const samples: Array<{ t: number; parts: number; drawn: boolean; white: number }> = [];
+  const t0 = Date.now();
+  let lastStamp = -1;
+  while (Date.now() - t0 < 20_000) {
+    const r = await read();
+    const clip = await page.screenshot({ clip: { x: 520, y: 160, width: 240, height: 400 }, timeout: 5000 }).catch(() => null);
+    let white = 0;
+    if (clip) { const png = PNG.sync.read(clip); let n = 0; for (let i = 0; i < png.data.length; i += 4) if (png.data[i] > 235 && png.data[i + 1] > 235 && png.data[i + 2] > 235) n++; white = n / (png.data.length / 4); }
+    samples.push({ t: Date.now() - t0, parts: r.parts, drawn: r.stamp !== lastStamp && r.stamp >= 0, white: Math.round(white * 1000) / 1000 });
+    lastStamp = r.stamp;
+    if (samples.length === 6) await shot(page, join(out, 'streamed-early.png'));
+  }
+  const filed = samples.filter((x) => x.parts > 0);
+  const whiteSamples = filed.filter((x) => x.drawn && x.white > 0.35);
+  verdict('STREAMED', filed.length > 0 && whiteSamples.length === 0, { samples: samples.length, firstFiledMs: filed[0]?.t ?? null, whiteSamples: whiteSamples.length, maxWhite: Math.max(0, ...filed.map((x) => x.white)), datSet: 'datSet' });
+  await shot(page, join(out, 'streamed-settled.png'));
+  await page.waitForTimeout(3000);
+}
 
 // LOGIN
 const l0 = await read();
