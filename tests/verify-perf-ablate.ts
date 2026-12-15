@@ -124,6 +124,34 @@ describe('apply then revert', () => {
     await w.page.evaluate(a.revert);
     expect(rec.drawn).toBe(true);
   });
+  it('F3: an object in the Hidden-only state (the feed files it whatever drawn says) is hidden too, because apply holds record.hidden false, and revert has the game re-derive it', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const x = [...w.som.getAllObjects().values()].find((o) => o.guid !== w.som.localPlayerGuid)!;
+    x.record.hidden = true; // the game's applyVisibility would set this for a Hidden-state object
+    const a = ablationByName('objects.hidden');
+    w.tick();
+    expect(await w.page.evaluate(a.control.observe)).toBe(FULL_WORLD.objects); // drawn through the hidden branch
+    await w.page.evaluate(a.apply);
+    expect(x.record.hidden).toBe(false);
+    expect(await w.page.evaluate(a.control.observe)).toBe(0); // with only `drawn` closed the Hidden-state one still drew
+    await w.page.evaluate(a.revert);
+  });
+  it('F6: a record recycled mid-slice (its epoch bumped, its old owner released) is not reopened by revert', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const x = [...w.som.getAllObjects().values()].find((o) => o.guid !== w.som.localPlayerGuid)!;
+    const r = x.record;
+    const a = ablationByName('objects.hidden');
+    await w.page.evaluate(a.apply);
+    r.epoch++; // the pool handed this record to another object: its gate belongs to that object now
+    (x as unknown as { record: unknown }).record = null; // and the old owner no longer re-derives it
+    await w.page.evaluate(a.revert);
+    expect(r.drawn).toBe(false); // restoring the saved `true` would open the new owner's record
+  });
+  it('F4a: an object record whose geometry field is not a boolean (a renamed or missing field) makes the object rows throw instead of passing vacuously', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    (w.som.getAllObjects() as Map<number, unknown>).set(0x7fff0003, { guid: 0x7fff0003, record: { drawn: true } });
+    await expect(w.page.evaluate(ablationByName('objects.hidden').apply)).rejects.toThrow(/geometry is not a boolean/);
+  });
   it('the objects.hidden control counts what the object feed drew: with the gate closed the record is not drawn by the feed, and the observer reads 0 (not a draw count under a node)', async () => {
     const w = createFakeWorld(FULL_WORLD);
     const a = ablationByName('objects.hidden');

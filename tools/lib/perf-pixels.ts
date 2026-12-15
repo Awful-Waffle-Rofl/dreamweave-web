@@ -55,6 +55,8 @@ export function capturePixelsTask(maskServerObjects: boolean): string {
         const x0 = Math.floor((ndcX - rx) * 0.5 * w + 0.5 * w), x1 = Math.ceil((ndcX + rx) * 0.5 * w + 0.5 * w);
         const y0 = Math.floor((ndcY - ry) * 0.5 * h + 0.5 * h), y1 = Math.ceil((ndcY + ry) * 0.5 * h + 0.5 * h);
         if (x1 < 0 || y1 < 0 || x0 > w || y0 > h) continue;
+        // A rectangle with no area is a defect of the projection (a sign, a NaN), never a real object: the live run of 2026-12-15 masked 0 px for want of this check.
+        if (!(x1 > x0) || !(y1 > y0)) throw new Error('perf-pixels: the mask rectangle of server object ' + (o.guid >>> 0).toString(16) + ' has no area (' + x0 + ',' + y0 + ',' + x1 + ',' + y1 + '): the projection is not usable');
         masks.push([Math.max(0, x0), Math.max(0, y0), Math.min(w, x1), Math.min(h, y1)]);
       }
     }

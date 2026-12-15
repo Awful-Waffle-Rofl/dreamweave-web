@@ -369,10 +369,16 @@ export class DynamicParts {
     return x < 0 ? null : this.objRec[x];
   }
 
-  /** Read-only debug view for the perf tools (tools/lib/server-object-records.ts): a live object's model record and its surface remap; null for a dead handle. Allocates, so never call it per frame. */
-  debugModel(h: number): { readonly rec: ObjectRec; readonly remap: SurfaceRemap | null } | null {
+  /**
+   * Debug read for the perf tools (tools/lib/server-object-records.ts): a COPY of a live object's part chains and surface-remap pairs, so a page expression cannot write the library's shared,
+   * ref-counted `ObjectRec` or the live `SurfaceRemap` through it. Null for a dead handle. Allocates: never call it per frame.
+   */
+  debugModel(h: number): { readonly parts: ReadonlyArray<{ readonly index: number; readonly chain: number }>; readonly remap: { readonly from: number[]; readonly toSlot: number[]; readonly part: number[] } | null } | null {
     const x = this.slotOfHandle(h);
-    return x < 0 || this.objRec[x] === null ? null : { rec: this.objRec[x]!, remap: this.objRemap[x] };
+    const rec = x < 0 ? null : this.objRec[x];
+    if (!rec) return null;
+    const rm = this.objRemap[x];
+    return { parts: rec.parts.map((p) => ({ index: p.index, chain: p.chain })), remap: rm ? { from: Array.from(rm.from), toSlot: Array.from(rm.toSlot), part: Array.from(rm.part) } : null };
   }
 
   /** The position of band row `i` in its object's parts (`ObjectRec.parts`), what a per-part `SurfaceRemap` pair names. Allocates nothing. */

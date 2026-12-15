@@ -183,24 +183,27 @@ export const CENSUS_CAPTURE_SRC = String.raw`async function censusCapture(render
   /** The sphere test of a record's root (2 m around its place) against the frustum planes: true when it is not wholly outside one. */
   const sphereInside = (planes, p, rad) => { if (!planes) return true; for (let i = 0; i < 6; i++) if (planes[i][0] * p[0] + planes[i][1] * p[1] + planes[i][2] * p[2] + planes[i][3] < -rad) return false; return true; };
   /** One record as a server root row: parts = the live parts the record holds (m), those not hidden while its gate is open (vis), those whose root sphere (2 m) is in the frustum (fr), and those both (ok). */
-  const rootRow = (name, rc, cellId, camera, planes) => {
+  const rootRow = (name, rc, cellId, camera, planes, feed) => {
     const pos = [r1(rc.pos[0]), r1(rc.pos[1]), r1(rc.pos[2])];
     let live = 0, shown = 0; for (let i = 0; i < rc.partCount; i++) if (rc.partLive[i] === 1) { live++; if (rc.partHidden[i] !== 1) shown++; }
     const inside = sphereInside(planes, rc.pos, 2);
     const vis = rc.drawn === true ? shown : 0;
-    return { n: name.slice(0, 80), v: rc.drawn === true, cv: rc.drawn === true, c: cellId, ck: cellId ? 'o' : '', pos: pos, clip: clipOf(camera, pos), parts: { m: live, vis: vis, fr: inside ? live : 0, ok: inside ? vis : 0 } };
+    const d = feed && typeof feed.drewRecord === 'function' ? feed.drewRecord(rc) === true : null;
+    return { n: name.slice(0, 80), d: d, v: rc.drawn === true, cv: rc.drawn === true, c: cellId, ck: cellId ? 'o' : '', pos: pos, clip: clipOf(camera, pos), parts: { m: live, vis: vis, fr: inside ? live : 0, ok: inside ? vis : 0 } };
   };
   const snapRoots = (camera) => {
     const out = [];
     const planes = planesOf(camera);
     const som = typeof window !== 'undefined' && window.__ac && window.__ac.serverObjectManager;
+    const h2 = typeof window !== 'undefined' && window.__ac && window.__ac.acgl2;
+    const feed = h2 && typeof h2.objectFeed === 'function' ? h2.objectFeed() : null;
     if (som && som.getAllObjects) {
       for (const o of som.getAllObjects().values()) {
         const rc = o && o.record; if (!rc || rc.geometry !== true) continue;
-        out.push(rootRow('server_' + (o.guid >>> 0).toString(16) + '_' + String(o.name || ''), rc, typeof o.objCellId === 'number' ? o.objCellId >>> 0 : 0, camera, planes));
+        out.push(rootRow('server_' + (o.guid >>> 0).toString(16) + '_' + String(o.name || ''), rc, typeof o.objCellId === 'number' ? o.objCellId >>> 0 : 0, camera, planes, feed));
       }
       const self = som.records && som.records.self;
-      if (self && self.partCount > 0) out.push(rootRow('player_character', self, typeof self.cellId === 'number' && self.cellId > 0 ? self.cellId >>> 0 : 0, camera, planes));
+      if (self && self.partCount > 0) out.push(rootRow('player_character', self, typeof self.cellId === 'number' && self.cellId > 0 ? self.cellId >>> 0 : 0, camera, planes, feed));
     }
     serverRoots = out;
   };
@@ -362,7 +365,10 @@ export interface CensusMaterial {
 export interface CensusPass { frame: number; pass: number; kind: PassKind; renderNo: number; w: number; h: number }
 
 export interface CensusServerRoot {
-  n: string; v: boolean; cv: boolean; c: number; ck: string; pos: [number, number, number];
+  n: string;
+  /** acgl2's object feed drew this record in its last frame (null: no feed on the page). Server objects are not three draws, so this is the only draw evidence they have. */
+  d?: boolean | null;
+  v: boolean; cv: boolean; c: number; ck: string; pos: [number, number, number];
   /** The root's origin in the camera's normalised device coordinates [x, y, view depth] when the world's render began; x and y are 0 when the point is behind the camera (depth <= 0); absent in older records. */
   clip?: [number, number, number] | null;
   /** The mesh parts under the root when the render began: m meshes, vis visible up the chain, fr with a bounding sphere inside the frustum (approximate), ok both. */
@@ -569,7 +575,7 @@ export interface ServerRootRow {
   inView: boolean | null;
   partInfo: { m: number; vis: number; fr: number; ok: number } | null;
   /** submitted-with-samples | submitted-zero | not-submitted. */
-  state: 'sampled' | 'zero' | 'not-submitted';
+  state: 'sampled' | 'zero' | 'not-submitted' | 'acgl2-drawn';
 }
 
 /** One subsystem's line of the removal set. */
@@ -868,7 +874,7 @@ export function analyzeCensus(rec: CensusRecord): CensusAnalysis {
     servers.push({
       root: r.n, name: p?.name ?? r.n, cell, interior: isInteriorCell(cell), chainVisible: r.cv, inView: rootInView(r), partInfo: r.parts ?? null,
       parts: e?.parts ?? 0, sampledParts: e?.sampled ?? 0, zeroAlwaysParts: e?.zeroAlways ?? 0,
-      state: !e ? 'not-submitted' : e.sampled > 0 ? 'sampled' : 'zero',
+      state: !e ? (r.d === true ? 'acgl2-drawn' : 'not-submitted') : e.sampled > 0 ? 'sampled' : 'zero',
     });
   }
   // A server root drawn but absent from the snapshot (it despawned in between).
@@ -990,8 +996,8 @@ export function formatCensusSummary(a: CensusAnalysis, opts: SummaryOptions = {}
   const sv = a.servers;
   const inside = sv.filter((s) => s.interior);
   const count = (xs: ServerRootRow[], st: ServerRootRow['state']): number => xs.filter((s) => s.state === st).length;
-  out.push(`${sv.length} server roots in the scene: ${count(sv, 'sampled')} with samples, ${count(sv, 'zero')} submitted with zero samples in every part, ${count(sv, 'not-submitted')} not submitted (hidden by the game before the draw, or frustum-culled).`);
-  out.push(`In interior cells: ${inside.length} roots: ${count(inside, 'sampled')} with samples, ${count(inside, 'zero')} submitted with zero samples, ${count(inside, 'not-submitted')} not submitted.`, '');
+  out.push(`${sv.length} server roots: ${count(sv, 'acgl2-drawn')} drawn by acgl2 (a server object is not a three draw, so it has no occlusion samples: this census cannot say whether those pixels are seen), ${count(sv, 'sampled')} with samples, ${count(sv, 'zero')} submitted with zero samples in every part, ${count(sv, 'not-submitted')} not drawn (closed draw gate, or not fed by acgl2).`);
+  out.push(`In interior cells: ${inside.length} roots: ${count(inside, 'acgl2-drawn')} drawn by acgl2, ${count(inside, 'sampled')} with samples, ${count(inside, 'zero')} submitted with zero samples, ${count(inside, 'not-submitted')} not drawn.`, '');
   const zs = sv.filter((s) => s.state === 'zero');
   if (zs.length > 0) {
     out.push('Submitted with zero samples:', '', '| name | cell | interior | parts | zero in every frame |', '|---|---|---|---:|---:|');
@@ -1009,7 +1015,7 @@ export function formatCensusSummary(a: CensusAnalysis, opts: SummaryOptions = {}
         if (p.vis === 0) return `all ${p.m} parts hidden (part-level visible = false)`;
         if (p.fr === 0) return `all ${p.m} parts' bounding spheres outside the view frustum`;
         if (p.ok === 0) return `${p.vis} of ${p.m} parts visible and ${p.fr} in the frustum, none both`;
-        return `${p.ok} of ${p.m} parts visible and in the frustum but none submitted to three (acgl2 draws a server object from its record; origin ${s.inView ? 'in' : 'outside'} view)`;
+        return `${p.ok} of ${p.m} parts visible and in the frustum but acgl2 did not draw it (origin ${s.inView ? 'in' : 'outside'} view)`;
       }
       return s.inView === false ? 'visible, origin outside the view' : s.inView === true ? 'visible and in view but not submitted' : 'visible, view unknown';
     };

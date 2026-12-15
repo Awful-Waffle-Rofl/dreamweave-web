@@ -14,7 +14,7 @@ import { PIPE_LAND, PIPE_PUNCH } from '../packages/acgl2/src/draw/Pipelines.ts';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DEFAULT_FRAMES, DEFAULT_OUT_DIR, EXIT_REFUSED, EXIT_USAGE, main, parseArgs, runCensus, type CensusDeps } from '../tools/gl-call-census.ts';
+import { DEFAULT_FRAMES, DEFAULT_OUT_DIR, EXIT_NO_ATTRIBUTION, EXIT_REFUSED, EXIT_USAGE, main, parseArgs, runCensus, type CensusDeps } from '../tools/gl-call-census.ts';
 import type { PerfScenario } from '../tools/lib/perf-scenario.ts';
 
 type Call = { name: string; thisIsGl: boolean; args: unknown[] };
@@ -464,6 +464,19 @@ describe('gl call census: runCensus exit codes, file and cleanup order', () => {
       expect(file).toMatchObject({ kind: 'gl-census', scenario: 'town-40fps', params: ['objbatch=0'], frames: 4 });
       expect(file.result.frames).toBe(3);
       expect(out.file?.result.extensionsWrapped).toEqual(['WEBGL_multi_draw']);
+      expect(f.order).toEqual(['close', 'closeOwnPages']);
+    } finally { rmSync(f.dir, { recursive: true, force: true }); }
+  });
+
+  it('a page with no acgl2 executor writes its file but exits 4 (every call lands in frame, so the objects bucket says nothing: not a usable census)', async () => {
+    const noExec = await makeWorld({ noAcgl2: true }).run(3);
+    expect(noExec.attribution.executor).toBe(false);
+    const f = await fixture({ evaluate: async (js: string) => (js.includes('UNMASKED') ? RENDERER : noExec) });
+    try {
+      const out = await runCensus(opts(f.dir), f.deps);
+      expect(out.exitCode).toBe(EXIT_NO_ATTRIBUTION);
+      expect(readdirSync(f.dir)).toHaveLength(1); // the file stays on disk for inspection
+      expect(f.logs.join('\n')).toMatch(/no acgl2 executor on the page/);
       expect(f.order).toEqual(['close', 'closeOwnPages']);
     } finally { rmSync(f.dir, { recursive: true, force: true }); }
   });

@@ -80,3 +80,6 @@ const file = resolve(REPO, `verification/perf/material-census-${new Date().toISO
 writeFileSync(file, JSON.stringify(result, null, 1) + '\n');
 console.log('wrote', file);
 await browser.close();
+// A census in which no heading found a drawn object with parts read nothing (a renamed record field, or a feed with no model for any object): fail, do not write zeros as a result.
+const anyParts = Object.entries(result).some(([k, v]) => k.startsWith('yaw') && ((v as { loaded: { objectsWithMeshes: number } }).loaded.objectsWithMeshes > 0));
+if (!anyParts) { console.error('perf-material-census: no heading found a drawn server object with parts in the acgl2 model library: the census measured nothing'); process.exit(4); }

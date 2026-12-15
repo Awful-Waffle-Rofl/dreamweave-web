@@ -13,7 +13,7 @@
  *   `objectFeed()`        the acgl2 object feed, THROWING when the page has none (a page without acgl2 draws no server object, so there is nothing to measure);
  *   `remoteDrawn(som)`    how many remote objects with parts the feed filed and posed in its last frame.
  */
-export const SERVER_OBJECT_RECORDS_JS = `const recOf = (o) => (o && o.record && o.record.geometry === true ? o.record : null);
+export const SERVER_OBJECT_RECORDS_JS = `const recOf = (o) => { if (!o || !o.record) return null; const g = o.record.geometry; if (typeof g !== 'boolean') throw new Error('server object ' + ((o.guid >>> 0).toString(16)) + ' has a record whose geometry is not a boolean: the ObjectRecord shape changed, so a read of the objects would be empty and every tool would pass vacuously'); return g === true ? o.record : null; };
   const recId = (o) => 'rec:' + (o.guid >>> 0).toString(16);
   const remoteObjects = (som) => { const out = []; if (!som || typeof som.getAllObjects !== 'function') return out; const me = som.localPlayerGuid; for (const o of som.getAllObjects().values()) if (o && o.guid !== me && recOf(o)) out.push(o); return out; };
   const objectFeed = () => { const h = window.__ac && window.__ac.acgl2; const f = h && typeof h.objectFeed === 'function' ? h.objectFeed() : null; if (!f || typeof f.drewRecord !== 'function') throw new Error('__ac.acgl2.objectFeed() is missing: this page has no acgl2 object feed, so no server object is drawn and there is nothing to measure'); return f; };
@@ -29,10 +29,10 @@ export const SERVER_OBJECT_RECORDS_JS = `const recOf = (o) => (o && o.record && 
 export const ACGL2_OBJECT_MODEL_JS = `const acgl2Inst = () => { const h = window.__ac && window.__ac.acgl2; const i = h && typeof h.debugInstance === 'function' ? h.debugInstance() : null; if (!i || !i.lib || !i.world || !i.world.dyn) throw new Error('__ac.acgl2.debugInstance() has no model library or dynamic band: this page draws no server object through acgl2'); return i; };
   const modelOf = (inst, feed, o) => {
     const h = feed.handleOf(o.guid); if (typeof h !== 'number' || h < 0) return null;
-    const dm = inst.world.dyn.debugModel(h); if (!dm) return null; const rec = dm.rec, rm = dm.remap;
+    const dm = inst.world.dyn.debugModel(h); if (!dm) return null; const rm = dm.remap;
     const slots = new Set();
-    rec.parts.forEach((p, k) => { for (const s of inst.lib.chainSlots(p.chain)) { let t = s; if (rm) for (let j = 0; j < rm.from.length; j++) if (rm.from[j] === s && (rm.part[j] < 0 || rm.part[j] === k)) { t = rm.toSlot[j]; if (rm.part[j] >= 0) break; } slots.add(t); } });
-    return { parts: rec.parts.length, slots: [...slots], remapped: !!rm };
+    dm.parts.forEach((p, k) => { for (const s of inst.lib.chainSlots(p.chain)) { let t = s; if (rm) for (let j = 0; j < rm.from.length; j++) if (rm.from[j] === s && (rm.part[j] < 0 || rm.part[j] === k)) { t = rm.toSlot[j]; if (rm.part[j] >= 0) break; } slots.add(t); } });
+    return { parts: dm.parts.length, slots: [...slots], remapped: !!rm };
   };`;
 
 /** The perf-material-census page expression: one row per drawn remote object ({name, meshes = parts, materials = distinct surface slots, inFrustum}); a shared string so the live probe runs the very text the tool does. */
@@ -56,3 +56,9 @@ export const MATERIAL_CENSUS_JS = `
   }
   return rows;
 })()`;
+
+/**
+ * The heading (rotation about Y, radians, full range -pi..pi) of a Y-up render-frame quaternion [x, y, z, w], as a page expression (a function). An asin of one matrix term folds every heading
+ * past 90 degrees (120 reads as 60, 180 as 0), which hid exactly the turns probe-decomp-movement looks for.
+ */
+export const YAW_OF_QUAT_JS = '((q) => Math.atan2(2 * (q[3] * q[1] + q[0] * q[2]), 1 - 2 * (q[1] * q[1] + q[2] * q[2])))';

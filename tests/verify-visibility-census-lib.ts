@@ -307,10 +307,10 @@ describe('the capture: a query around every draw, drawn with its real material',
     const n = o.parts ?? 1; const hidden = new Uint8Array(n); for (const h of o.hidden ?? []) hidden[h] = 1;
     return { geometry: true, drawn: o.drawn ?? true, pos: Float64Array.of(x, 0, z), partCount: n, partLive: new Uint8Array(n).fill(1), partHidden: hidden };
   };
-  const withObjects = async <T>(objs: Array<{ guid: number; name: string; objCellId: number; record: FakeRec }>, body: () => Promise<T>): Promise<T> => {
+  const withObjects = async <T>(objs: Array<{ guid: number; name: string; objCellId: number; record: FakeRec }>, body: () => Promise<T>, fed?: (r: FakeRec) => boolean): Promise<T> => {
     const g = globalThis as unknown as { window?: unknown };
     const before = g.window;
-    g.window = { __ac: { serverObjectManager: { getAllObjects: () => new Map(objs.map((o) => [o.guid, o])) } } };
+    g.window = { __ac: { serverObjectManager: { getAllObjects: () => new Map(objs.map((o) => [o.guid, o])) }, ...(fed ? { acgl2: { objectFeed: () => ({ drewRecord: fed }) } } : {}) } };
     try { return await body(); } finally { if (before === undefined) delete g.window; else g.window = before; }
   };
 
@@ -345,7 +345,28 @@ describe('the capture: a query around every draw, drawn with its real material',
     expect(behind.clip![2]).toBeLessThan(0);
     const text = formatCensusSummary(analyzeCensus(rec)).join('\n');
     expect(text).toMatch(/Behind \| a9b40155 \| all 1 parts' bounding spheres outside the view frustum/);
-    expect(text).toMatch(/InFront \| a9b40155 \| 1 of 1 parts visible and in the frustum but none submitted to three/);
+    expect(text).toMatch(/InFront \| a9b40155 \| 1 of 1 parts visible and in the frustum but acgl2 did not draw it/);
+  });
+
+  it('a record acgl2\'s feed drew is reported as drawn by acgl2, not as "hidden by the game before the draw"; one the feed did not draw stays not-submitted', async () => {
+    const rig = makeRig();
+    const drawn = record(0, 0), notFed = record(0, 0), closed = record(0, 0, { drawn: false });
+    const objs = [
+      { guid: 0x80000001, name: 'FedByAcgl2', objCellId: 0xa9b40155, record: drawn },
+      { guid: 0x80000002, name: 'NotFed', objCellId: 0xa9b40155, record: notFed },
+      { guid: 0x80000003, name: 'GateShut', objCellId: 0xa9b40155, record: closed },
+    ];
+    const rec = await withObjects(objs, () => run(rig, 1), (r) => r === drawn);
+    const a = analyzeCensus(rec);
+    const st = (n: string) => a.servers.find((r) => r.name === n)!.state;
+    expect(st('FedByAcgl2')).toBe('acgl2-drawn');
+    expect(st('NotFed')).toBe('not-submitted');
+    expect(st('GateShut')).toBe('not-submitted');
+    const text = formatCensusSummary(a).join('\n');
+    expect(text).toMatch(/1 drawn by acgl2/);
+    expect(text).not.toMatch(/hidden by the game before the draw/);
+    expect(text).not.toMatch(/FedByAcgl2 \|/); // a drawn object is not in the not-submitted table
+    expect(text).toMatch(/NotFed \| a9b40155 \| .*acgl2 did not draw it/);
   });
 
   it('the not-submitted cause comes from the record: hidden parts, a root outside the frustum, a closed gate, parts drawable by acgl2; an object without parts is not a root', async () => {
@@ -368,7 +389,7 @@ describe('the capture: a query around every draw, drawn with its real material',
     expect(text).toMatch(/HiddenParts \| a9b40155 \| all 1 parts hidden/);
     expect(text).toMatch(/FarSide \| a9b40155 \| all 1 parts' bounding spheres outside the view frustum/);
     expect(text).toMatch(/GateClosed \| a9b40155 \| hidden by the game/);
-    expect(text).toMatch(/Drawn \| a9b40155 \| 2 of 2 parts visible and in the frustum but none submitted to three/);
+    expect(text).toMatch(/Drawn \| a9b40155 \| 2 of 2 parts visible and in the frustum but acgl2 did not draw it/);
   });
 
   it('a pass that runs on only some frames does not split a draw into two identities', async () => {

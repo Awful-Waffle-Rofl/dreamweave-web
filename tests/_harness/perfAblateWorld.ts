@@ -150,7 +150,7 @@ export const FULL_WORLD: WorldSpec = { scenery: 5, statics: 3, buildings: 4, ter
  * The record of a server object as the tools read it (C1b-3f-5: a server object has no node). `drawn` is the gate acgl2's object feed reads; the fake world models the feed as
  * "an object group is drawn while its record's gate is open" (see `tick`), and stamps `drawnFrame` the way the feed does, so `feed.drewRecord(rec)` answers like the real one.
  */
-export interface FakeRecord { geometry: boolean; drawn: boolean; epoch: number; drawnFrame: number; pos: Float64Array; quat: Float64Array; objScale: number; partCount: number }
+export interface FakeRecord { geometry: boolean; drawn: boolean; /** The Hidden-only state: the real feed files such an object frozen whatever `drawn` says (objectFeed.ts, the `rc.hidden` branch). */ hidden?: boolean; epoch: number; drawnFrame: number; pos: Float64Array; quat: Float64Array; objScale: number; partCount: number }
 
 /** A ServerObject as the manager holds it: `record` (what the tools read) and `mesh`, the fake's own stand-in for the parts acgl2 draws (never read by a tool), plus the cull state applyVisibility reads (here one flag standing for _culledByCell / lostCell / outOfWorld / PhysicsState hide). */
 export interface FakeObject { guid: number; name: string; record: FakeRecord; mesh: THREE.Object3D; hiddenByGame: boolean; /** The env cell the object stands in (ServerObject.objCellId): even guids in the cell the fake flood reaches (0x70133), odd ones in one it does not (0x70140). */ objCellId?: number }
@@ -700,7 +700,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     if (doorEngaged()) for (const m of doorHidden) m.visible = false;
     // The object feed (acgl2, inside the world draw): an object is filed, posed and drawn only while its record's gate is open. The fake's stand-in for the drawn parts is the object's group,
     // shown while the gate is open; the stamp is the feed's (`drawnFrame = frame`, read by `feed.drewRecord`).
-    for (const o of objects.values()) { if (!o.record) continue; if (o.mesh) o.mesh.visible = o.record.drawn; if (o.record.drawn) o.record.drawnFrame = frameNo; }
+    for (const o of objects.values()) { if (!o.record) continue; if (o.mesh) o.mesh.visible = o.record.drawn || o.record.hidden === true; if (o.record.drawn || o.record.hidden === true) o.record.drawnFrame = frameNo; }
     sceneManager.render();
     if (spec.acgl2) { acgl2State.stats.draws = acgl2Draws; acgl2State.stats.glCalls = acgl2Draws * 3; acgl2State.frameMs = 0.8; }
     animLodFrozen = 0;

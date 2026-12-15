@@ -52,4 +52,7 @@ describe('perf-pixels server-object mask', () => {
     const c = capture(-0.9, [rec(0, 0, -20, { drawn: false }), rec(0, 0, -20, { geometry: false }), rec(0, 0, 20), rec(500, 0, -20), rec(0, 0, -20)]);
     expect(c.masks).toHaveLength(1);
   });
+  it('F4e: a projection that gives a rectangle no area (a NaN term) throws instead of masking nothing and reporting success', () => {
+    expect(() => capture(Number.NaN, [rec(0, 0, -20)])).toThrow(/has no area/);
+  });
 });

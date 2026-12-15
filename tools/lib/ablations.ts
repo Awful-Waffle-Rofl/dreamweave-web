@@ -497,7 +497,8 @@ const particlesHidden: Ablation = {
 
 /**
  * objects.hidden. A server object is its ObjectRecord (C1b-3f-5): acgl2's object feed files and poses it only while `record.drawn` is true, so the row closes that draw gate
- * (`record.drawn = false`) instead of hiding a node. Writing it once is NOT enough: the frame loop calls `ServerObjectManager.updateInteriorVisibility` every frame
+ * (`record.drawn = false`) instead of hiding a node. An object in the Hidden-only state is filed frozen whatever `drawn` says (objectFeed.ts, the `rc.hidden` branch of `visible`), so the
+ * gate write also holds `record.hidden` false; revert has the game's own applyVisibility re-derive both. Writing it once is NOT enough: the frame loop calls `ServerObjectManager.updateInteriorVisibility` every frame
  * (main.ts, the stream phase, before the draw), which runs `applyVisibility` on EVERY object and re-derives `record.drawn` (`!NoDraw && !culled`), so the gate would be open again before the
  * feed runs. (The first live run of the three-era row saw exactly that with `mesh.visible`: 6 of 10 meshes hidden at apply, 24 draws per frame under them in base AND ablated.)
  * So apply also replaces `applyVisibility` on the manager instance (an own property over the prototype method, the way the stub ablations patch a handle): for a non-local-player object
@@ -510,7 +511,7 @@ const particlesHidden: Ablation = {
 const OBJECTS_HIDDEN_APPLY = `${SERVER_OBJECT_RECORDS_JS}
     const som = ${SOM};
     rec.recPrev ||= new Map(); rec.recIds ||= new Set(); rec.objs ||= new Set();
-    const closeGate = (ob) => { const r = recOf(ob); if (!r) return; if (!rec.recPrev.has(r)) rec.recPrev.set(r, { v: r.drawn, epoch: r.epoch }); rec.recIds.add(recId(ob)); rec.objs.add(ob); r.drawn = false; };
+    const closeGate = (ob) => { const r = recOf(ob); if (!r) return; if (!rec.recPrev.has(r)) rec.recPrev.set(r, { v: r.drawn, epoch: r.epoch }); rec.recIds.add(recId(ob)); rec.objs.add(ob); r.drawn = false; r.hidden = false; };
     if (som) for (const ob of remoteObjects(som)) closeGate(ob);
     if (som && !rec.stub) {
       if (typeof som.applyVisibility !== 'function') throw new Error('objects.hidden: serverObjectManager.applyVisibility is missing (renamed?), so the game would open the draw gate of the objects again each frame');
@@ -1077,7 +1078,7 @@ const UNREACHED_PRELUDE = `
 const objectsSubsetApply = (listJs: string): string => `{ ${UNREACHED_PRELUDE}
     rec.guids = new Set((${listJs}).map((o) => o.guid));
     rec.recPrev ||= new Map(); rec.recIds ||= new Set(); rec.objs ||= new Set();
-    const closeGate = (ob) => { const r = recOf(ob); if (!r) return; if (!rec.recPrev.has(r)) rec.recPrev.set(r, { v: r.drawn, epoch: r.epoch }); rec.recIds.add(recId(ob)); rec.objs.add(ob); r.drawn = false; };
+    const closeGate = (ob) => { const r = recOf(ob); if (!r) return; if (!rec.recPrev.has(r)) rec.recPrev.set(r, { v: r.drawn, epoch: r.epoch }); rec.recIds.add(recId(ob)); rec.objs.add(ob); r.drawn = false; r.hidden = false; };
     const som2 = ${SOM};
     if (som2) for (const ob of som2.getAllObjects().values()) if (ob && recOf(ob) && rec.guids.has(ob.guid)) closeGate(ob);
     if (som2 && !rec.stub) {

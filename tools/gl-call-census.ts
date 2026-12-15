@@ -31,6 +31,8 @@ export const DEFAULT_OUT_DIR = join(homedir(), 'perf-lab', 'probes');
 export const DEFAULT_FRAMES = 120;
 export const EXIT_USAGE = 64;
 export const EXIT_REFUSED = 3;
+/** The page had no acgl2 executor, so every call landed in `frame` and the objects bucket says nothing: the file is written, the run is not a success. */
+export const EXIT_NO_ATTRIBUTION = 4;
 
 export interface CensusOptions { scenario: string; frames: number; outDir: string; json: boolean; attended: boolean; params: string[]; /** `--browser` / AC_BROWSER (parseArgs always sets it; absent in a hand-built object means edge). */ browser?: BrowserName }
 
@@ -177,6 +179,7 @@ export async function runCensus(opts: CensusOptions, deps: CensusDeps): Promise<
       writeFileSync(path, JSON.stringify(file, null, 2) + '\n');
       deps.log(`[gl-census] wrote ${path}`);
       out = { file, path };
+      if (!result.attribution.executor) { deps.log(`[gl-census] ${scenario.name}: no acgl2 executor on the page, so no call was attributed to objects (every call is in frame): not a usable census`); return EXIT_NO_ATTRIBUTION; }
       return 0;
     } catch (e) {
       // The lab Firefox did not answer or its session is held (closed already), or the timer check refused the page: the perf-lab code the session error carries.

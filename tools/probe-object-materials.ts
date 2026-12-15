@@ -20,10 +20,12 @@ const r = await page.evaluate(`(() => {
   ${ACGL2_OBJECT_MODEL_JS}
   const re = new RegExp(${JSON.stringify(process.env.NAME ?? '.')});
   const som = window.__ac.serverObjectManager; const inst = acgl2Inst(); const feed = objectFeed();
-  const groups = new Map();
+  const groups = new Map(); let drawn = 0, modelled = 0;
   for (const o of remoteObjects(som)) {
     const name = String(o.name || ''); if (!o.record.drawn || !re.test(name)) continue;
+    drawn++;
     const m = modelOf(inst, feed, o); if (!m) continue;
+    modelled++;
     let g = groups.get(name); if (!g) { g = []; groups.set(name, g); } g.push(m);
   }
   const slotInfo = (s) => { const q = inst.lib.slotSurface(s); return q ? { surfaceId: q.surfaceId, imageId: q.imageId, clamp: q.clamp } : null; };
@@ -49,7 +51,9 @@ const r = await page.evaluate(`(() => {
     }
     out.push({ name, objects: objs.length, partsEach: objs.map((m) => m.parts), materials: slots.size, maps: images.size, why });
   }
-  return out.sort((a, b) => b.materials - a.materials).slice(0, 12);
-})()`);
+  return { drawn, modelled, skipped: drawn - modelled, groups: out.sort((a, b) => b.materials - a.materials).slice(0, 12) };
+})()`) as { drawn: number; modelled: number; skipped: number; groups: unknown[] };
 console.log(JSON.stringify(r, null, 1));
 await browser.close();
+// A read that modelled nothing is not a clean result: say so and fail (a renamed field or a feed that holds no model would otherwise print an empty list and exit 0).
+if (r.drawn === 0 || r.modelled === 0) { console.error(`probe-object-materials: ${r.drawn} drawn remote objects matched, ${r.modelled} had a model in acgl2 (${r.skipped} skipped): nothing was measured`); process.exit(4); }

@@ -14,7 +14,7 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { PLACEMENT_RESTING, acFrameMatrix, resolveSetupParts, type ResolvedSetupPart, type SetupPartsSource } from '../packages/world-geom/src/index.js';
-import { PIPE_MESH_OPAQUE, REC_INTS, ServerObjects, type ObjDesc, type ObjectRec, type PoseFrame, type ServerObjectLib } from '../packages/acgl2/src/index.js';
+import { PIPE_MESH_OPAQUE, REC_INTS, ServerObjects, SurfaceRemap, type ObjDesc, type ObjectRec, type PoseFrame, type ServerObjectLib } from '../packages/acgl2/src/index.js';
 import { Acgl2ObjectFeed, type Acgl2ObjectTarget, type FeedObject } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
 import { setPartTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.ts';
 import { recordFromRoot } from './_harness/objectRecordFixture.ts';
@@ -569,18 +569,32 @@ describe('server objects: attach, detach, hide, remove', () => {
     expect(w.so.setPose(holder, entryOf(XFORMS[0]))).toBe(false);
   });
 
-  it('debugModel (the perf tools\' read-only view): a live handle answers the same model record recOf does and its remap, a dead or slot-reused handle answers null, and it writes nothing', () => {
+  it('debugModel (the perf tools\' view): a live handle answers a COPY of the part chains and of the remap pairs, a dead or slot-reused handle null, and a call changes nothing', () => {
     const w = world();
     const h = w.so.create({ setupId: HOLDER_ID });
+    const rec = w.so.recOf(h)!;
     const dm = w.dyn.debugModel(h)!;
-    expect(dm.rec).toBe(w.so.recOf(h));
-    expect(dm.remap).toBeNull(); // no ObjDesc recolour: no remap
+    expect(dm.parts).toEqual(rec.parts.map((p) => ({ index: p.index, chain: p.chain })));
+    expect(dm.parts).not.toBe(rec.parts);
+    expect(dm.remap).toBeNull(); // no recolour: no remap
+    // the remap branch: the pairs come back as they were given (global pair first, then the part-scoped one), as plain copies of the live arrays
+    const remap = new SurfaceRemap([{ from: 11, toSlot: 42, toBucket: 7 }, { from: 12, toSlot: 43, toBucket: 8, part: 2 }]);
+    expect(w.dyn.setRemap(h, remap)).toBe(true);
+    const withRemap = w.dyn.debugModel(h)!;
+    expect(withRemap.remap).toEqual({ from: [11, 12], toSlot: [42, 43], part: [-1, 2] });
+    expect(withRemap.remap!.from).not.toBe(remap.from);
+    withRemap.remap!.toSlot[0] = 999; (withRemap.parts as Array<{ chain: number }>)[0].chain = -5; // writing the copy never reaches the live books
+    expect(Array.from(remap.toSlot)).toEqual([42, 43]);
+    expect(w.so.recOf(h)!.parts[0].chain).toBe(rec.parts[0].chain);
+    expect(w.dyn.debugModel(h)!.remap!.toSlot).toEqual([42, 43]);
+    expect(w.dyn.setRemap(h, null)).toBe(true);
+    expect(w.dyn.debugModel(h)!.remap).toBeNull();
     expect(w.dyn.debugModel(-1)).toBeNull();
     expect(w.so.remove(h)).toBe(true);
     expect(w.dyn.debugModel(h)).toBeNull();
     const again = w.so.create({ setupId: HOLDER_ID });
     expect(w.dyn.debugModel(h)).toBeNull(); // the slot is reused, the stale handle still refused
-    expect(w.dyn.debugModel(again)!.rec).toBe(w.so.recOf(again));
+    expect(w.dyn.debugModel(again)!.parts.length).toBe(w.so.recOf(again)!.parts.length);
   });
   it('removing an attached item detaches it from its holder; a handle kept past remove is refused after its slot is reused', () => {
     const w = world();
