@@ -10,7 +10,6 @@
  * pacer (SendPacer, in ClientConnection and Connection1999).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import * as THREE from 'three';
 import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import { MovementSync, type MovementState, type PlayerPosition } from '../packages/renderer/src/network/MovementSync.js';
@@ -31,7 +30,7 @@ function wiredPage(opts: { peek?: boolean } = {}) {
   let seq = 0;
   const conn = { sendMessage: (b: Uint8Array) => { sent.push(b); } };
   const sync = new MovementSync(conn as never, () => ++seq, opts.peek === false ? undefined : () => seq);
-  const cam = new CameraController(new THREE.PerspectiveCamera());
+  const cam = new CameraController();
   let clock = 1000;
   const now = () => clock;
   cam.onMovementEvent = () => sync.sendMovementEventNow(stateOf(cam), POS, now());

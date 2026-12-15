@@ -15,7 +15,8 @@
  * RetailCameraRig / SceneManager / KeybindRegistry code.
  */
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
+import { Vec3 } from '../packages/world-geom/src/math/vec3obj.js';
+import { eulerYXZ } from './_harness/quatMath.js';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import { RetailCameraRig, type RigInput } from '../packages/renderer/src/scene/RetailCameraRig.js';
 import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
@@ -33,7 +34,7 @@ const DEG = Math.PI / 180;
 
 /** A controller on a fake clock at 60 fps. */
 function controller(): { cc: CameraController; advance: (s: number) => void } {
-  const cc = new CameraController(new THREE.PerspectiveCamera());
+  const cc = new CameraController();
   for (let i = 0; i < 20; i++) cc.frameRate.push(1 / 60); // SceneTool::m_FramesPerSecond = 60
   let now = 100;
   cc.clock = () => now;
@@ -115,7 +116,7 @@ describe('CORE.18.b.a.a.a.a.a — Rotate Camera Left / Right', () => {
     expect(cc.cameraYawOffset).toBeLessThan(0);
     const rig = new RetailCameraRig();
     const input: RigInput = {
-      pivot: new THREE.Vector3(0, CAMERA_DEFAULT_PIVOT_Z, 0), facing: 0, orbit: 0.5,
+      pivot: new Vec3(0, CAMERA_DEFAULT_PIVOT_Z, 0), facing: 0, orbit: 0.5,
       back: DEFAULT_VIEWER_BACK, up: DEFAULT_VIEWER_UP, inHead: false, inHeadAhead: 0.18,
       lookPitch: 0, align: false, velocity: { x: 0, y: 0, z: 0 },
       contactNormal: { x: 0, y: 1, z: 0 }, tStiffness: 1, rStiffness: 1, dt: 1 / 60,
@@ -330,7 +331,7 @@ describe('CORE.18.b.a.a.a.a.a — Map View (SetMapMode)', () => {
   it('the rig puts the Map View viewer ~434 m above and 120 m behind the pivot, looking 74.5° down', () => {
     const rig = new RetailCameraRig();
     rig.update({
-      pivot: new THREE.Vector3(0, CAMERA_DEFAULT_PIVOT_Z, 0), facing: 0, lookingDown: true,
+      pivot: new Vec3(0, CAMERA_DEFAULT_PIVOT_Z, 0), facing: 0, lookingDown: true,
       back: CAMERA_MAP_DISTANCE, up: 0.75, inHead: false, inHeadAhead: 0.18, lookPitch: 0, align: false,
       velocity: { x: 0, y: 0, z: 0 }, contactNormal: { x: 0, y: 1, z: 0 }, tStiffness: 1, rStiffness: 1, dt: 1 / 60,
     });
@@ -341,7 +342,7 @@ describe('CORE.18.b.a.a.a.a.a — Map View (SetMapMode)', () => {
     expect(p.y - CAMERA_DEFAULT_PIVOT_Z).toBeGreaterThan(430);
     expect(p.z).toBeCloseTo(450 * f.h + 0.75 * f.v, 6); // behind the player (facing −z)
     expect(p.z).toBeGreaterThan(110);
-    const e = new THREE.Euler().setFromQuaternion(rig.targetQuaternion, 'YXZ');
+    const e = eulerYXZ(rig.targetQuaternion);
     expect(e.x).toBeCloseTo(LOOK_DOWN_PITCH, 6);
   });
 });

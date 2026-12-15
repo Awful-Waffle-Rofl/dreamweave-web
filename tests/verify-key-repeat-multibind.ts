@@ -13,7 +13,6 @@
  * 00431e00, ActionState::RemoveKeyPress @ 00431420). W + ArrowUp, Left + Right Shift, a key and a mouse button.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import * as THREE from 'three';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import { KeybindRegistry } from '../packages/renderer/src/input/KeybindRegistry.js';
 import { DEFAULT_KEYBINDS, MOVEMENT_CANONICAL } from '../packages/renderer/src/input/KeybindDefaults.js';
@@ -26,7 +25,7 @@ afterAll(() => { g.document = savedDocument; });
 
 function cam(defaults: Record<number, string[]> | Readonly<Record<number, readonly string[]>> = DEFAULT_KEYBINDS): CameraController {
   const reg = new KeybindRegistry(defaults as never);
-  const c = new CameraController(new THREE.PerspectiveCamera());
+  const c = new CameraController();
   c.keyTranslator = (code) => { const id = reg.resolve(code); return id != null ? MOVEMENT_CANONICAL[id] ?? null : null; };
   return c;
 }
@@ -171,7 +170,7 @@ describe('F2: two keys on one action release it only on the last key up', () => 
   });
 
   it('two shifts through a translator that folds both to ShiftLeft', () => {
-    const c = new CameraController(new THREE.PerspectiveCamera());
+    const c = new CameraController();
     c.keyTranslator = (code) => (code === 'ShiftLeft' || code === 'ShiftRight' ? 'ShiftLeft' : code);
     const rest = c.isRunning;
     c.handleKeyDown('ShiftLeft');

@@ -15,6 +15,8 @@
  * character's hat ≈ y 345, boots ≈ y 870).
  */
 import { describe, it, expect } from 'vitest';
+import { Vec3 } from '../packages/world-geom/src/math/vec3obj.js';
+import { eulerYXZ } from './_harness/quatMath.js';
 import * as THREE from 'three';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import { RetailCameraRig } from '../packages/renderer/src/scene/RetailCameraRig.js';
@@ -51,8 +53,8 @@ function composedCamera(c: CameraController, sm: SceneManager): THREE.Perspectiv
   return cam;
 }
 
-function screenY(cam: THREE.PerspectiveCamera, p: THREE.Vector3, h: number): number {
-  const v = p.clone().project(cam);
+function screenY(cam: THREE.PerspectiveCamera, p: Vec3, h: number): number {
+  const v = new THREE.Vector3(p.x, p.y, p.z).project(cam);
   return (1 - v.y) / 2 * h;
 }
 
@@ -74,17 +76,17 @@ describe('CORE.18.b — retail camera constants and targeting', () => {
   });
 
   it('the default view looks 16.7° down at the pivot', () => {
-    const c = new CameraController(new THREE.PerspectiveCamera());
+    const c = new CameraController();
     settle(c);
     expect(c.viewPitch).toBeCloseTo(-Math.atan(0.3), 4);
     expect(c.viewPitch * 180 / Math.PI).toBeCloseTo(-16.7, 1);
   });
 
   it('lowering the viewer into the level band turns the view level (the target at once, the view eased at r_stiffness)', () => {
-    const c = new CameraController(new THREE.PerspectiveCamera());
+    const c = new CameraController();
     settle(c);
     const rig = new RetailCameraRig();
-    const pivot = new THREE.Vector3(0, CAMERA_DEFAULT_PIVOT_Z, 0);
+    const pivot = new Vec3(0, CAMERA_DEFAULT_PIVOT_Z, 0);
     const step = () => {
       const boom = c.thirdPersonBoom();
       rig.update({
@@ -93,7 +95,7 @@ describe('CORE.18.b — retail camera constants and targeting', () => {
         contactNormal: null, tStiffness: c.tStiffness, rStiffness: c.rStiffness, dt: 1 / 60,
       });
       rig.commit(rig.soughtPosition);
-      return new THREE.Euler().setFromQuaternion(rig.soughtQuaternion, 'YXZ').x;
+      return eulerYXZ(rig.soughtQuaternion).x;
     };
     expect(step()).toBeCloseTo(-DEFAULT_VIEWER_ELEVATION, 4);
     // Mouse up raises the look (pitch +) = lowers the viewer around the pivot.
@@ -108,7 +110,7 @@ describe('CORE.18.b — retail camera constants and targeting', () => {
   });
 
   it('the boom never passes under the pivot plane inside CAMERA_MIN_CHAR_GROUNDDIST', () => {
-    const c = at60(new CameraController(new THREE.PerspectiveCamera()));
+    const c = at60(new CameraController());
     let t = 100; c.clock = () => (t += 1 / 60);
     // Retail mouse-look (held middle button): mouse DOWN is CameraSet::Lower
     // (MouseLookHandler y > 0) — the viewer sinks, the view tilts up. Each
@@ -155,9 +157,9 @@ describe('CORE.18.b — retail world projection', () => {
     settle(c);
     const cam = composedCamera(c, sm);
     // The player faces yaw 0 → forward is (−sin 0, 0, −cos 0) = −z.
-    const horizon = screenY(cam, new THREE.Vector3(0, CAMERA_DEFAULT_PIVOT_Z + DEFAULT_VIEWER_UP, -1e5), 900);
-    const boots = screenY(cam, new THREE.Vector3(0, 0, 0), 900);
-    const hat = screenY(cam, new THREE.Vector3(0, 1.9, 0), 900);
+    const horizon = screenY(cam, new Vec3(0, CAMERA_DEFAULT_PIVOT_Z + DEFAULT_VIEWER_UP, -1e5), 900);
+    const boots = screenY(cam, new Vec3(0, 0, 0), 900);
+    const hat = screenY(cam, new Vec3(0, 1.9, 0), 900);
     // Retail: horizon ≈ 200, hat ≈ 345, boots ≈ 870 (the old 5 m / 90°-vertical
     // camera put the horizon at 450 and the character at 450–615).
     expect(horizon).toBeGreaterThan(160);
@@ -186,7 +188,7 @@ describe('CORE.18.b — the rising boom collides along its own direction', () =>
   it('cylinders: the horizontal entry distance is converted to boom length', () => {
     const c = new DungeonCollision();
     c.addCylinderObstacle(1, 0, 3, 1); // centre 3 m behind, radius 1 (+0.25 pad)
-    const pivot = new THREE.Vector3(0, 1.5, 0);
+    const pivot = new Vec3(0, 1.5, 0);
     const flat = c.getCameraDistance(pivot, 0, 3, 5);
     const rising = c.getCameraDistance(pivot, 0, 3, 5, 3); // 45° boom
     // Entry at 1.75 m of ground track; the 45° boom reaches it at 1.75·√2.
