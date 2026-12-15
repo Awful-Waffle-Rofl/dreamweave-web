@@ -7,7 +7,7 @@
  * dynamic list). Stage B: walk forward in steps; at every step stand still and record the light selection acgl2 made that frame: the pool cells, the pooled static lights
  * (and the farthest one's distance), the lights server objects add (static / dynamic), the dynamic list kept (distances) against its cap, and the cell bake counters.
  * Stage C: `--reps` teleports back to the start and forward again: the number of baked cells whose own lights are in the pool at the end of each entry (walls dark when 0).
- * Output `<runs-dir>/<label>/light-walk.json` (counts and distances only: no account, URL or guid) and `entry-<k>.jpg`, a screenshot of the live client after each entry: it can show the character name, chat and HUD text, so it stays in the gitignored runs dir and is never attached to a public PR or comment. Exit 0, 3 the page or acgl2 did not come up.
+ * Output `<runs-dir>/<label>/light-walk.json` (counts and distances only: no account, URL or guid) and `entry-<k>.jpg` (after each entry) and `step-<i>.jpg` (at each walk step, `--shots 0` off), screenshots of the live client: it can show the character name, chat and HUD text, so it stays in the gitignored runs dir and is never attached to a public PR or comment. Exit 0, 3 the page or acgl2 did not come up.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -18,6 +18,7 @@ import { gotoFailureText } from './lib/perf-scenario.ts';
 import { holdKey, teleport } from './lib/acgl2-live-drive.ts';
 import { yawOfCompass } from './acgl2-milestone-shots.ts';
 import { redactAll } from './lib/acgl2-verify-redact.ts';
+import { LIGHTS_OFFSET, LIGHT_BYTES, LIGHT_SETS_OFFSET, LIGHT_SET_SIZE } from '../packages/acgl2/src/gl/Lights.js';
 
 /** What the page reports for one standing point. No backtick may appear in this string. */
 export const LIGHT_SAMPLE_JS = `(() => {
@@ -29,8 +30,36 @@ export const LIGHT_SAMPLE_JS = `(() => {
   const pp = inst.playerPos, pool = inst.staticLights;
   let far = 0; for (let i = 0; i < pool.count; i++) { const o = i * 8; const d = Math.hypot(pool.data[o] - pp[0], pool.data[o + 1] - pp[1], pool.data[o + 2] - pp[2]); if (d > far) far = d; }
   const dyn = []; for (let j = 0; j < inst.dynN; j++) dyn.push(+Math.hypot(inst.dynSel[j * 4] - pp[0], inst.dynSel[j * 4 + 1] - pp[1], inst.dynSel[j * 4 + 2] - pp[2]).toFixed(1));
-  const od = inst.objDynamic, odD = []; for (let i = 0; i < od.count; i++) odD.push(+Math.hypot(od.data[i * 8] - pp[0], od.data[i * 8 + 1] - pp[1], od.data[i * 8 + 2] - pp[2]).toFixed(1));
-  odD.sort((a, b) => a - b);
+  const od = inst.objDynamic, odP = []; for (let i = 0; i < od.count; i++) odP.push([+Math.hypot(od.data[i * 8] - pp[0], od.data[i * 8 + 1] - pp[1], od.data[i * 8 + 2] - pp[2]).toFixed(1), +od.data[i * 8 + 7].toFixed(1)]);
+  odP.sort((a, b) => a[0] - b[0]);
+  const odD = odP.map((q) => q[0]), odF = odP.map((q) => q[1]);
+  // Reach audit, the same reading on both builds: for every drawn env cell, the dynamic object lights whose range (falloff x 1.5, the shader's cutoff) touches the cell's world box
+  // (reach pairs), and how many of those are in the light set the cell's GEOMETRY draws with (delivered pairs). A light is matched by position (the block holds it relative to the camera).
+  const w = inst.world, LT = inst.lightTable, I32 = new Int32Array(LT.bytes.buffer), F32 = new Float32Array(LT.bytes.buffer), cam = LT.camera;
+  let reachPairs = 0, deliveredPairs = 0, setLenSum = 0, auditCells = 0, noBox = 0;
+  for (let k = 0; k < inst.cellsDrawnN; k++) {
+    const e = w.cellEntries.get(w.drawnCellKey(k));
+    if (!e || !e.box) { noBox++; continue; }
+    let x0 = 1e30, y0 = 1e30, z0 = 1e30, x1 = -1e30, y1 = -1e30, z1 = -1e30;
+    for (let c = 0; c < 8; c++) { const bx = e.box[c * 3], by = e.box[c * 3 + 1], bz = e.box[c * 3 + 2]; if (bx < x0) x0 = bx; if (bx > x1) x1 = bx; if (by < y0) y0 = by; if (by > y1) y1 = by; if (bz < z0) z0 = bz; if (bz > z1) z1 = bz; }
+    const set = w.drawnCellMeshSet ? w.drawnCellMeshSet(k) : w.cellMeshLightSet;
+    const have = [];
+    if (set >= 0) for (let q = 0; q < ${LIGHT_SET_SIZE}; q++) {
+      const li = I32[(${LIGHT_SETS_OFFSET} >> 2) + set * ${LIGHT_SET_SIZE} + q];
+      if (li < 0) break;
+      const o = (${LIGHTS_OFFSET} + li * ${LIGHT_BYTES}) >> 2;
+      if (F32[o + 7] > 0.5) continue;
+      have.push([F32[o] + cam[0], F32[o + 1] + cam[1], F32[o + 2] + cam[2]]);
+    }
+    setLenSum += have.length; auditCells++;
+    for (let i = 0; i < od.count; i++) {
+      const lx = od.data[i * 8], ly = od.data[i * 8 + 1], lz = od.data[i * 8 + 2];
+      const dx = lx < x0 ? x0 - lx : lx > x1 ? lx - x1 : 0, dy = ly < y0 ? y0 - ly : ly > y1 ? ly - y1 : 0, dz = lz < z0 ? z0 - lz : lz > z1 ? lz - z1 : 0;
+      if (Math.hypot(dx, dy, dz) >= od.data[i * 8 + 7] * 1.5) continue;
+      reachPairs++;
+      if (have.some((h) => Math.hypot(h[0] - lx, h[1] - ly, h[2] - lz) < 0.05)) deliveredPairs++;
+    }
+  }
   const os = inst.objStatic, osD = []; for (let i = 0; i < os.count; i++) osD.push(+Math.hypot(os.data[i * 8] - pp[0], os.data[i * 8 + 1] - pp[1], os.data[i * 8 + 2] - pp[2]).toFixed(1));
   osD.sort((a, b) => a - b);
   // Baked walls: cells whose colours are all black while a pooled light stands within 6 m of the cell's frame origin (the same reading on both builds; a lit room has a light that close).
@@ -44,7 +73,8 @@ export const LIGHT_SAMPLE_JS = `(() => {
   }
   const bs = inst.cellBake.stats;
   return { ok: true, cell: s.cellId >>> 0, x: +s.x.toFixed(1), z: +s.z.toFixed(1), poolCells: inst.poolN, poolStatic: pool.count, poolFarthest: +far.toFixed(1), maxStatic: inst.maxStatic, maxDynamic: inst.maxDynamic,
-    objStatic: os.count, objDynamic: od.count, dynKept: inst.dynN, dynKeptDist: dyn, objDynamicDist: odD.slice(0, 40), objStaticDist: osD.slice(0, 40), drawnCells: inst.cellsDrawnN,
+    objStatic: os.count, objDynamic: od.count, dynKept: inst.dynN, dynKeptDist: dyn, objDynamicDist: odD.slice(0, 40), objDynamicFalloff: odF.slice(0, 40),
+    reach: { auditCells, noBox, reachPairs, deliveredPairs, avgCellSetLen: auditCells ? +(setLenSum / auditCells).toFixed(2) : 0, droppedLights: LT.droppedLights, droppedSets: LT.droppedSets, lights: LT.lightCount, sets: LT.setsInUse }, objStaticDist: osD.slice(0, 40), drawnCells: inst.cellsDrawnN,
     bake: { cells: bs.cells, bakes: bs.bakes, rebakes: bs.rebakes }, nearLight, darkNearLight, litObjects: inst.serverObjects ? inst.serverObjects.litObjects : -1 };
 })()`;
 
@@ -94,6 +124,7 @@ export async function main(argv: string[]): Promise<number> {
         if (!r.ok) { log('[light-walk] acgl2 instance missing'); return 3; }
         walk.push({ step: i, ...r });
         log(`[light-walk] step ${i} ${JSON.stringify(r)}`);
+        if (raw && flag('shots', '1') === '1') { mkdirSync(join(resolve(runsDir), label), { recursive: true }); writeFileSync(join(resolve(runsDir), label, `step-${i}.jpg`), await raw.screenshot({ type: 'jpeg', quality: 70 })); }
         if (i < steps) await holdKey(page, 'KeyW', stepMs);
       }
       const entries: unknown[] = [];
