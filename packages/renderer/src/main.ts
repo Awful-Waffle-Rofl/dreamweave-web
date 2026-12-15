@@ -112,7 +112,7 @@ import { MotionManager } from './animation/MotionManager.js';
 import { AnimatedEntity } from './animation/AnimatedEntity.js';
 import { setPoseBlend, poseBlendEnabled } from './animation/AnimationPlayer.js';
 import { setAnimQuantum, animQuantumEnabled, setAnimQuantumAll, animQuantumAll, setAnimQuantumBlend, animQuantumBlend } from './animation/AnimatedEntity.js';
-import { StepSmoother, updateLocalStepLag, localStepSequenceDriven } from './animation/StepSmoother.js';
+import { StepSmoother, updateLocalStepLag, localStepSequenceDriven, forcedStepLag } from './animation/StepSmoother.js';
 import { FrameClock } from './scene/FrameClock.js';
 import { CharacterAnimController, createLocalPlayerAnimController, jumpChargeSeconds } from './animation/CharacterAnimController.js';
 import { MotionCommand, MotionStance, isSubstateCommand } from './animation/MotionCommands.js';
@@ -3872,6 +3872,10 @@ async function main() {
   // between its sequence's whole-frame steps (animation/StepSmoother.ts);
   // playerWorldX / Z and the feet height stay the simulated position.
   const playerStepSmoother = new StepSmoother();
+  /** BUG.doorway-flash - acDebug.setStepLagOverride: a fixed draw lag (m) along the body's last move in place of the smoother's, null = off. */
+  let stepLagOverride: number | null = null;
+  const forcedLag = { x: 0, y: 0, z: 0, yaw: 0 };
+  const lastBodyMove = { x: 0, z: 0 };
   let playerDrawX = 0;
   let playerDrawZ = 0;
   /** AGENT — the camera boom's shortest / longest length since the agent trace last read it (camera debugging). */
@@ -17956,6 +17960,16 @@ async function main() {
         }
         return { distance: -1, id: -1, toChest: 2.5, heldGuid, rays, ownGuidsSeen: [...seen] };
       },
+      /**
+       * BUG.doorway-flash - draw the local player a fixed `metres` behind its body along its last move (null = the step smoother's own lag, up to one
+       * step): the doorway walk recorder's controlled stand-in for the lag that put the camera's pivot outside a doorway the body had entered.
+       */
+      setStepLagOverride: (metres: number | null) => {
+        // at most 1 m (the smoother's own lag is at most one step); the move direction is re-learnt from the next move
+        stepLagOverride = metres === null || !Number.isFinite(metres) ? null : Math.min(Math.abs(metres), 1);
+        lastBodyMove.x = 0; lastBodyMove.z = 0;
+        return stepLagOverride;
+      },
       collisionState: () => ({
         /** False while ACE still holds us Hidden in a login / teleport (no LoginComplete sent yet). */
         loginComplete: !loginCompleteOutstanding,
@@ -22668,7 +22682,7 @@ async function main() {
       // it, and aim the camera, along each step at the fraction of the step
       // interval that has passed, so every drawn frame moves it evenly.
       const seqPlayer = playerAnimated?.motionManager.animationPlayer;
-      const drawLag = updateLocalStepLag(playerStepSmoother, {
+      const smoothedLag = updateLocalStepLag(playerStepSmoother, {
         steps: seqPlayer?.takeSteps() ?? 0,
         phase: seqPlayer?.stepPhase ?? null,
         epoch: seqPlayer?.nodeEpoch,
@@ -22680,6 +22694,12 @@ async function main() {
         after: { x: playerWorldX, y: characterFeetY, z: playerWorldZ },
         dt: physDt,
       });
+      let drawLag = smoothedLag;
+      if (stepLagOverride !== null) { // debug only (acDebug.setStepLagOverride): no per-frame cost while it is off
+        const bodyMoveX = playerWorldX - (prePhysicsPlayerX + frameCoastX), bodyMoveZ = playerWorldZ - (prePhysicsPlayerZ + frameCoastZ);
+        if (Math.hypot(bodyMoveX, bodyMoveZ) > 1e-6) { lastBodyMove.x = bodyMoveX; lastBodyMove.z = bodyMoveZ; }
+        drawLag = forcedStepLag(forcedLag, lastBodyMove, stepLagOverride);
+      }
       playerDrawX = playerWorldX - drawLag.x;
       playerDrawZ = playerWorldZ - drawLag.z;
       const drawFeetY = characterFeetY - drawLag.y;
