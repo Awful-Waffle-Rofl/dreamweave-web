@@ -73,6 +73,7 @@ export * from './world/PortalTunnel.js';
 export * from './world/ObjectLights.js';
 export * from './world/GlowLights.js';
 export { PART_FADED, PART_UNDRAWN, fadeBitsOf, fadedPipeline, partAlphaOf, emissiveOf } from './world/PartFade.js';
+export { DETAIL_FADE_S, DETAIL_FADE_STEPS, DETAIL_FADE_SHIFT, DETAIL_FADE_SLOT_MASK, detailFadeStep, detailFadeCode, detailFadeKeeps, bayer8 } from './world/DetailFade.js';
 export * from './world/Pick.js';
 export { ServerObjects, type ServerObjectBand, type ServerObjectInit, type ServerObjectLib, type ServerObjectStats, type ObjDesc } from './world/ServerObjects.js';
 export { TEXTURE_SCROLL_PERIOD_S, scriptScrollVelocities, scrollOffset } from './world/ScriptScroll.js';
@@ -164,6 +165,11 @@ export interface FrameInput {
    * the frame carries no glow light. The host computes it (full at night, nearly gone at noon, 0 in a sealed interior or when the effect is off).
    */
   glowGain?: number;
+  /**
+   * V4, the detail-level dither fade (world/DetailFade.ts): true cross-fades a part's switch between degrade levels over 0.25 s (both levels draw during the fade, one pixel
+   * of each by an ordered dither) instead of retail's one-frame pop. The host sets it while Enhanced is active; false or omitted is retail's pop, byte for byte. Needs `timeSec`.
+   */
+  detailFade?: boolean;
   /**
    * Anisotropic filtering for every texture array: the model and surface textures and both terrain arrays (colour and alpha maps,
    * which three's TextureSamplerPrefs filters the same way as every registered texture). Retail's Texture Filtering = Anisotropic
