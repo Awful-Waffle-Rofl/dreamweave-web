@@ -11,6 +11,7 @@
  * The page access is injected (BuildPage), so tests/verify-gfx-ab-cost.ts drives the whole run over fake pages. Pure helpers here are
  * checked there too. No browser, no I/O.
  */
+import { ObjectDescriptionFlag } from '@ac/shared';
 import { NO_EFFECTS, type GfxEffects, type GfxPreset } from '../../packages/renderer/src/dreamweave/gfx/contract.ts';
 import { armOrder } from './acgl2-ab-lib.ts';
 import { diffThreshold } from './acgl2-reference-lib.ts';
@@ -262,6 +263,8 @@ export interface CostResult {
   reads: 'difference' | 'none' | 'locked';
   /** Why it reads as it does. */
   why: string;
+  /** How many times the three frames were thrown away and retaken because another player appeared in view while they were taken. */
+  heldBack: number;
 }
 
 /** Common display refresh periods (ms): 240, 165, 144, 120, 100, 90, 75, 60, 50, 30 and 20 Hz. */
@@ -305,26 +308,36 @@ export function pixelCheck(off: { w: number; h: number; b64: string; repeatOver?
 
 // ---- settling: the login effect, and one clock for every capture ------------------------------------------------------------------------
 
-/** Page expression: the live emitter, script and detached-holder counts (`acDebug.fxState`, the relog-leak probe's reading), or null when the page has no such tool. */
-export const FX_STATE_JS = `(() => { const d = window.acDebug; if (!d || typeof d.fxState !== 'function') return null; const s = d.fxState(); return s ? { emitters: s.emitters, scripts: s.scripts, detached: s.detached } : null; })()`;
+/**
+ * Page expression: how many OTHER player characters the client holds (`serverObjectManager`'s objects with the Player description flag; the local player is routed away
+ * from that map, so every hit is someone else). Another character logging out beside the camera plays its own swirl: that, not our login effect, was the pixel noise that made
+ * an unconsumed key read as a difference (owner, 2026-12-15). null when the page has no object manager.
+ */
+export const OTHER_PLAYERS_JS = `(() => { const som = window.__ac && window.__ac.serverObjectManager; if (!som || typeof som.getAllObjects !== 'function') return null; let n = 0; for (const o of som.getAllObjects().values()) if (((o.objectDescFlags | 0) & ${ObjectDescriptionFlag.Player}) !== 0) n++; return n; })()`;
 
-export interface FxReading { emitters: number; scripts: number; detached: number }
+/** Page expression: the live emitter, script and detached-holder counts (`acDebug.fxState`, the relog-leak probe's reading) and the other-player count, or null when the page has no fxState. */
+export const FX_STATE_JS = `(() => { const d = window.acDebug; if (!d || typeof d.fxState !== 'function') return null; const s = d.fxState(); if (!s) return null; const others = ${OTHER_PLAYERS_JS}; return { emitters: s.emitters, scripts: s.scripts, detached: s.detached, others }; })()`;
+
+export interface FxReading { emitters: number; scripts: number; detached: number; others: number | null }
 
 /** Polls in a row that must read the same counts before the page counts as settled, the earliest settle and the give-up time. */
 export const FX_STABLE_POLLS = 5;
 export const FX_POLL_MS = 1000;
 export const FX_MIN_MS = 6000;
-export const FX_MAX_MS = 60_000;
+export const FX_MAX_MS = 90_000;
+/** Capture attempts of one key when another player appears while its frames are taken. */
+export const CAPTURE_ATTEMPTS = 4;
 
 /**
  * Whether the effects on the page have finished: the last `need` readings are all the same counts. The login (or logout) effect around the player is a particle system
  * and a script that END; a scene's own torches and fires are emitters that do not, so "no emitters at all" would never come in a dungeon. A count that has stopped moving
- * for `need` polls is the signal that works for both: the player's swirl has ended and what is left is the scene's standing effects (which `settledNote` names).
+ * for `need` polls is the signal that works for both: the player's swirl has ended and what is left is the scene's standing effects. Settled ALSO needs no other player in
+ * the client's object feed for those polls (and an unreadable count never counts as none).
  */
 export function fxSettled(readings: readonly FxReading[], need: number = FX_STABLE_POLLS): boolean {
   if (readings.length < need) return false;
   const tail = readings.slice(-need);
-  return tail.every((r) => r.emitters === tail[0].emitters && r.scripts === tail[0].scripts && r.detached === tail[0].detached);
+  return tail.every((r) => r.others === 0) && tail.every((r) => r.emitters === tail[0].emitters && r.scripts === tail[0].scripts && r.detached === tail[0].detached);
 }
 
 /**
@@ -339,8 +352,20 @@ export async function waitFxSettled(page: BuildPage, now: () => number = Date.no
     if (r === null) return { settled: false, waitedMs: now() - t0, final: null, why: 'the page has no acDebug.fxState, so the login effect cannot be waited out' };
     readings.push(r);
     const waited = now() - t0;
-    if (waited >= FX_MIN_MS && fxSettled(readings)) return { settled: true, waitedMs: waited, final: r, why: `emitters ${r.emitters}, scripts ${r.scripts}, detached ${r.detached} unchanged for ${FX_STABLE_POLLS} polls` };
-    if (waited >= FX_MAX_MS) return { settled: false, waitedMs: waited, final: r, why: `the effect counts were still changing after ${FX_MAX_MS / 1000} s (emitters ${r.emitters}, scripts ${r.scripts}, detached ${r.detached})` };
+    if (waited >= FX_MIN_MS && fxSettled(readings)) return { settled: true, waitedMs: waited, final: r, why: `emitters ${r.emitters}, scripts ${r.scripts}, detached ${r.detached} unchanged and no other player in view for ${FX_STABLE_POLLS} polls` };
+    if (waited >= FX_MAX_MS) return { settled: false, waitedMs: waited, final: r, why: `the effect counts were still changing, or another player stayed in view, after ${FX_MAX_MS / 1000} s (emitters ${r.emitters}, scripts ${r.scripts}, detached ${r.detached}, other players ${r.others})` };
+    await page.waitForTimeout(FX_POLL_MS);
+  }
+}
+
+/** Waits until the other-player count reads 0 (polling a second apart, up to FX_MAX_MS); throws if the page cannot count them or someone stays. */
+export async function waitNoOtherPlayers(page: BuildPage, now: () => number = Date.now): Promise<void> {
+  const t0 = now();
+  for (;;) {
+    const n = await page.evaluate(OTHER_PLAYERS_JS) as number | null;
+    if (n === null) throw new Error('the page has no serverObjectManager, so other players in view cannot be counted');
+    if (n === 0) return;
+    if (now() - t0 >= FX_MAX_MS) throw new Error(`${n} other player(s) stayed in view for ${FX_MAX_MS / 1000} s`);
     await page.waitForTimeout(FX_POLL_MS);
   }
 }
@@ -359,6 +384,7 @@ export interface CostRun { results: CostResult[]; stopped: string | null }
 export async function runKeyCost(page: BuildPage, scene: string, key: keyof GfxEffects, o: Pick<CostOptions, 'reps' | 'chunk' | 'warm' | 'settleMs' | 'pixelThreshold' | 'toleranceMs'>, deadline: number, now: () => number = Date.now, log: (s: string) => void = () => undefined): Promise<{ result: CostResult; stopped: string | null }> {
   const records: CostRecord[] = [];
   let stopped: string | null = null;
+  let heldBack = 0;
   const sw = async (on: boolean): Promise<void> => {
     checkSwitch(await page.evaluate(switchEffectJs(key, on)), key, on);
     await page.waitForTimeout(o.settleMs);
@@ -375,10 +401,20 @@ export async function runKeyCost(page: BuildPage, scene: string, key: keyof GfxE
   // One frozen frame per arm: the same state, so a key that draws nothing reads zero pixels apart from the determinism floor.
   const frames: Record<string, Awaited<ReturnType<typeof captureFrame>>> = {};
   if (!stopped) {
-    // One pinned clock for the three frames: without it each capture froze time at its own start, and anything time-driven (torch flicker, sway, a sky term) differed
-    // between the arms for that reason alone.
-    const clk = await page.evaluate(CLOCK_JS) as { clockMs: number; dateMs: number };
-    for (const arm of [...ARMS, ARM_OFF + '-again']) { await sw(arm === ARM_ON); frames[arm] = await captureFrame(page, o.warm, { repeatThreshold: o.pixelThreshold, clockMs: clk.clockMs, dateMs: clk.dateMs }); }
+    // Another character beside the camera (a logout swirl, a walking body) is in every frame it is in and in no other: wait until none is in view, take the three frames, and
+    // look again; if one appeared while they were taken the frames are thrown away and retaken (`heldBack` counts those, and the report prints it).
+    for (;;) {
+      await waitNoOtherPlayers(page, now);
+      // One pinned clock for the three frames: without it each capture froze time at its own start, and anything time-driven (torch flicker, sway, a sky term) differed
+      // between the arms for that reason alone.
+      const clk = await page.evaluate(CLOCK_JS) as { clockMs: number; dateMs: number };
+      for (const arm of [...ARMS, ARM_OFF + '-again']) { await sw(arm === ARM_ON); frames[arm] = await captureFrame(page, o.warm, { repeatThreshold: o.pixelThreshold, clockMs: clk.clockMs, dateMs: clk.dateMs }); }
+      const after = await page.evaluate(OTHER_PLAYERS_JS) as number | null;
+      if (after === null || after === 0) break;
+      heldBack++;
+      log(`[gfx-ab] ${scene} ${key}: another player appeared while the frames were taken; retaking them (${heldBack}/${CAPTURE_ATTEMPTS - 1})`);
+      if (heldBack >= CAPTURE_ATTEMPTS) throw new Error(`${scene} ${key}: another player was in view during every one of ${CAPTURE_ATTEMPTS} capture attempts`);
+    }
   }
   await sw(false); // leave the page with the key off
   const columns = Object.fromEntries(COST_COLUMNS.map((c) => [c, columnStat(records, c, o.toleranceMs)])) as Record<CostColumn, ColumnStat>;
@@ -388,7 +424,7 @@ export async function runKeyCost(page: BuildPage, scene: string, key: keyof GfxE
   const read = readsOf(columns, pixels);
   const lock = vsyncLock(columns);
   const reads: CostResult['reads'] = lock ? 'locked' : read.reads;
-  return { result: { scene, key, reps: columns.cpu.delta.reps, chunk: o.chunk, columns, pixels, reads, why: lock ?? read.why }, stopped };
+  return { result: { scene, key, reps: columns.cpu.delta.reps, chunk: o.chunk, columns, pixels, reads, why: lock ?? read.why, heldBack }, stopped };
 }
 
 // ---- controls and the report --------------------------------------------------------------------------------------------------------
@@ -412,7 +448,7 @@ const signed = (v: number): string => (Number.isFinite(v) ? `${v >= 0 ? '+' : ''
 export function costLine(r: CostResult): string {
   const col = (name: string, c: ColumnStat): string => `${name} ${ms(c.off.median)} -> ${ms(c.on.median)} ms (${signed(c.delta.mean)} +/- ${ms(c.delta.half)}; p95 ${ms(c.off.p95)} -> ${ms(c.on.p95)})`;
   const px = r.pixels.n === null ? 'pixels not compared' : `${r.pixels.n} px over ${r.pixels.threshold}/255 (${((r.pixels.share ?? 0) * 100).toFixed(2)}%)`;
-  return `${r.scene} ${r.key} on vs off, ${r.reps} paired reps x ${r.chunk} frames: ${col('CPU', r.columns.cpu)}; ${col('total', r.columns.total)}; ${col('sync (GPU proxy)', r.columns.sync)}; ${px}; reads: ${r.reads === 'difference' ? 'DIFFERENCE' : r.reads === 'locked' ? 'VSYNC-LOCKED, NOT JUDGED' : 'no difference'}`;
+  return `${r.scene} ${r.key} on vs off, ${r.reps} paired reps x ${r.chunk} frames: ${col('CPU', r.columns.cpu)}; ${col('total', r.columns.total)}; ${col('sync (GPU proxy)', r.columns.sync)}; ${px}${r.heldBack > 0 ? `; ${r.heldBack} capture set(s) retaken (another player in view)` : ''}; reads: ${r.reads === 'difference' ? 'DIFFERENCE' : r.reads === 'locked' ? 'VSYNC-LOCKED, NOT JUDGED' : 'no difference'}`;
 }
 
 export function formatCostReport(run: CostRun, o: Pick<CostOptions, 'label' | 'expectations'>): string {
@@ -424,6 +460,7 @@ export function formatCostReport(run: CostRun, o: Pick<CostOptions, 'label' | 'e
     const r = run.results.find((x) => x.key === e.key && x.scene === e.scene);
     lines.push(`control ${e.key}@${e.scene} (expect ${e.reads === 'diff' ? 'difference' : 'no difference'}): ${r ? r.reads === 'difference' ? 'DIFFERENCE' : r.reads === 'locked' ? 'VSYNC-LOCKED' : 'no difference' : 'not measured'}`);
   }
+  lines.push(`capture sets held back by another player in view: ${run.results.reduce((n, r) => n + r.heldBack, 0)} (of ${run.results.length} key results)`);
   if (run.stopped) lines.push(`STOPPED: ${run.stopped}`);
   for (const r of run.results) if (r.reads === 'locked') lines.push(`VSYNC-LOCKED: ${r.scene} ${r.key}: ${r.why}`);
   for (const f of fails) lines.push(`CONTROL FAILED: ${f}`);

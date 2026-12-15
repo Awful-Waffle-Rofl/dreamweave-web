@@ -29,6 +29,8 @@ interface FakeOpts {
   /** The page reports the classic preset. */
   classic?: boolean;
   noiseSd?: number;
+  /** The other-player counts the page answers, one per ask (default 0 for every ask). */
+  others?: number[];
 }
 
 /** A page that answers the four things the cost run asks: the switch, a timed chunk, the acgl2 state read, a capture chunk. It records every switch in order. */
@@ -47,6 +49,7 @@ function fakePage(key: string, f: FakeOpts = {}) {
         switches.push(on);
         return { ok: true, active: f.classic ? 'classic' : 'high', effects: f.ignoreSwitch ? { ...NO_EFFECTS } : vec };
       }
+      if (js.includes('getAllObjects')) return f.others && f.others.length ? f.others.shift()! : 0;
       if (js.includes('clockMs: performance.now()')) return { clockMs: 1234.5, dateMs: 99 };
       if (js.includes('acgl2Info')) return { failure: null, built: true, enabled: true };
       if (js.includes('if (true) {')) { // the capture chunk
@@ -128,7 +131,7 @@ describe('gfx-ab cost mode: the run over a fake page', () => {
 
 describe('gfx-ab cost mode: controls', () => {
   const mk = (key: string, scene: string, reads: CostResult['reads']): CostResult => ({
-    scene, key, reps: 12, chunk: 20, reads, why: 'x', pixels: { n: 0, share: 0, threshold: 4, w: 1, h: 1, floor: 0, differs: false },
+    scene, key, reps: 12, chunk: 20, reads, why: 'x', heldBack: 0, pixels: { n: 0, share: 0, threshold: 4, w: 1, h: 1, floor: 0, differs: false },
     columns: Object.fromEntries(COST_COLUMNS.map((c) => [c, { off: { n: 1, median: 1, p95: 1 }, on: { n: 1, median: 1, p95: 1 }, delta: { mean: 0, se: 0, half: 0, reps: 12 }, moved: false }])) as CostResult['columns'],
   });
   const o = { expectations: [{ key: 'lights', scene: 'eastham-square-night', reads: 'diff' as const }, { key: 'smoothing', scene: 'eastham-square', reads: 'none' as const }], label: 't' };
@@ -163,12 +166,14 @@ describe('gfx-ab cost mode: controls', () => {
 });
 
 describe('gfx-ab cost mode: the login effect and the shared clock', () => {
-  const r = (e: number, s = 0, d = 0) => ({ emitters: e, scripts: s, detached: d });
+  const r = (e: number, s = 0, d = 0, others: number | null = 0) => ({ emitters: e, scripts: s, detached: d, others });
   it('fxSettled needs the last 5 readings equal: a decaying swirl is not settled, standing torches that stopped moving are', () => {
     expect(fxSettled([r(9), r(7), r(5), r(3), r(2), r(2)])).toBe(false);
     expect(fxSettled([r(4), r(4), r(4), r(4)])).toBe(false); // fewer than 5 readings
     expect(fxSettled([r(9), r(3), r(2), r(2), r(2), r(2), r(2)])).toBe(true); // 2 standing emitters (a dungeon's torches), nothing changing
     expect(fxSettled([r(2), r(2), r(2), r(2), r(2, 1)])).toBe(false); // a script started
+    expect(fxSettled([r(2), r(2), r(2), r(2), r(2, 0, 0, 1)])).toBe(false); // another player is in view (a logout swirl beside us)
+    expect(fxSettled([r(2, 0, 0, null), r(2, 0, 0, null), r(2, 0, 0, null), r(2, 0, 0, null), r(2, 0, 0, null)])).toBe(false); // an unreadable count is not none
   });
   it('waitFxSettled waits out the effect (not before the minimum), returns the final counts, and gives up with a reason at the ceiling', async () => {
     let t = 0; const seq = [r(8), r(6), r(4), r(3), r(3), r(3), r(3), r(3), r(3), r(3)]; let i = 0;
@@ -183,6 +188,16 @@ describe('gfx-ab cost mode: the login effect and the shared clock', () => {
     expect(bad.why).toContain('still changing');
     const none = { evaluate: async () => null, waitForTimeout: async () => undefined, close: async () => undefined } as unknown as BuildPage;
     expect((await waitFxSettled(none, () => 0)).why).toContain('no acDebug.fxState');
+  });
+  it('another player appearing while the frames are taken throws that set away and retakes it: the retake is counted, and all frames of the kept set share one clock', async () => {
+    const { result, clocks } = await run('lights', { changesPixels: true, others: [0, 2, 0, 0] });
+    expect(result.heldBack).toBe(1);
+    expect(clocks).toHaveLength(6); // two sets of three frames (off, on, off again)
+    expect(costLine(result)).toContain('1 capture set(s) retaken');
+    expect(formatCostReport({ results: [result], stopped: null }, { label: 't', expectations: [] })).toContain('held back by another player in view: 1');
+  });
+  it('a player who never leaves fails the key instead of measuring a frame with them in it', async () => {
+    await expect(run('lights', { others: [0, 1, 0, 1, 0, 1, 0, 1] })).rejects.toThrow(/every one of 4 capture attempts/);
   });
   it('every capture of a key freezes time at the SAME instant (one clock reading handed to all three frames)', async () => {
     const { clocks } = await run('lights', {});
