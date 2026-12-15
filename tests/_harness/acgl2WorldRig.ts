@@ -7,7 +7,7 @@ import {
   Acgl2, BatchTable, PIPE_MESH_CLIP, RECOMMENDED_DYNAMIC_PARTS, PIPE_MESH_OPAQUE,
   type Acgl2Init, type ChainRec, type FrameInput, type MeshArena, type ModelStore, type ObjectRec, type World,
 } from '../../packages/acgl2/src/index.js';
-import { createFakeGl } from './acgl2FakeGl.ts';
+import { createFakeGl, type FakeGlOptions } from './acgl2FakeGl.ts';
 
 export interface Rig {
   a: Acgl2;
@@ -21,8 +21,8 @@ export interface Rig {
   refs: { retained: number; released: number };
 }
 
-export function rig(init: Omit<Acgl2Init, 'gl'> = {}): Rig {
-  const fake = createFakeGl();
+export function rig(init: Omit<Acgl2Init, 'gl'> = {}, fakeOpts: FakeGlOptions = {}): Rig {
+  const fake = createFakeGl(fakeOpts);
   const a = new Acgl2({ gl: fake.gl, dynamicParts: RECOMMENDED_DYNAMIC_PARTS, ...init });
   expect(a.finishPrograms()).toBeNull();
   const batches = new BatchTable();

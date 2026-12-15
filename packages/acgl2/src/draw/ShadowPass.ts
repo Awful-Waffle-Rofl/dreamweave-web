@@ -35,7 +35,7 @@ export interface ShadowReceiverInput {
 export interface ShadowStats { casters: number; inBox: number; records: number; clipRecords: number; recordsGrown: number }
 
 /** The programs that sample the shadow map (the land and mesh fragment shaders; `mesh` is also built in a multi-draw variant, which keeps its own name). */
-const RECEIVER_PROGRAMS: readonly string[] = ['land', 'mesh', 'meshMulti'];
+const RECEIVER_PROGRAMS: readonly string[] = ['land', 'mesh', 'meshMulti', 'meshFade', 'meshMultiFade']; // V4's fade variants of `mesh` receive too: a fading part keeps its shadow (`cellFade` has no shadow include)
 
 const IDENTITY = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
 
@@ -60,6 +60,8 @@ export class ShadowPass {
   private lightLocFor: WebGLProgram | null = null;
   private on = false;
   private applied = -1;
+  /** V4: the lazily compiled fade variants (Acgl2.fadeProgramsReady) live in their own set; the receiver state must reach them too. */
+  private fadePrograms: ProgramSet | null = null;
   private tex: WebGLTexture | null = null;
   private readonly offA = new Float32Array(4);
 
@@ -172,6 +174,8 @@ export class ShadowPass {
   enterWorld(): void { this.enter(this.on); }
   /** Before a draw that must not be shadowed (a viewport, a caller's own list): the receiver off. */
   enterOff(): void { this.enter(false); }
+  /** The fade variants were (re)built: take them as receivers at the next enter. */
+  setFadePrograms(p: ProgramSet | null): void { this.fadePrograms = p; this.applied = -1; }
 
   private enter(on: boolean): void {
     this.bindUnit(on ? this.tex : null);
@@ -181,7 +185,7 @@ export class ShadowPass {
     const gl = this.gl, a = this.recvA;
     const off = this.offA; // u_shA.x 0: the shaders return the light untouched, the rest is never read
     for (let k = 0; k < RECEIVER_PROGRAMS.length; k++) {
-      const p = this.programs.programs.get(RECEIVER_PROGRAMS[k]);
+      const p = this.programs.programs.get(RECEIVER_PROGRAMS[k]) ?? this.fadePrograms?.programs.get(RECEIVER_PROGRAMS[k]);
       if (!p) continue;
       const l = this.locsOf(p);
       this.cache.useProgram(p.handle);

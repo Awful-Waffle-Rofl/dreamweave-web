@@ -451,6 +451,14 @@ export class Acgl2 {
   /** V4: the fade variants of the mesh / cell programs (plain pair, gl_DrawID pair) are compiled the first time a frame asks for the fade, so Classic never links them. */
   private fadeSingleBuilt = false;
   private fadeMultiBuilt = false;
+  /** V4: the fade variants live in their own ProgramSet, so linking them never touches the standard programs, pipelines or the shadow pass. Null until a frame asks for the fade. */
+  private fadeSet: ProgramSet | null = null;
+  /** The fade variants were compiled and their links are being waited for (`fadeProgramsReady` resolves them at a frame boundary once they are done). */
+  private fadePending = false;
+  /** The fade variants are linked and in the pipeline table. */
+  private fadeResolved = false;
+  /** A fade variant failed to compile or link: the fade is off for this context (the renderer is not), the reason is here and was logged once. */
+  fadeFailure: string | null = null;
 
   private readonly initOpts: Acgl2Init;
 
@@ -600,9 +608,10 @@ export class Acgl2 {
     const fail = this.programs.finish();
     this.programsDone = true;
     if (fail) { this.programFailure = fail; this.healthState = { ok: false, reason: fail }; return fail; }
-    this.pipelines = makeStandardPipelines(this.gl, this.programs);
+    this.pipelines = makeStandardPipelines(this.gl, this.programs, this.fadeResolved ? this.fadeSet : null);
     this.shadowPass?.dispose();
     this.shadowPass = new ShadowPass(this.gl, this.cache, this.programs);
+    if (this.fadeResolved) this.shadowPass.setFadePrograms(this.fadeSet);
     return null;
   }
 
@@ -627,7 +636,8 @@ export class Acgl2 {
    * be allocated): the host then must not set a receiver, because the map holds nothing of this frame.
    */
   drawShadowCasters(size: number, map: ArrayLike<number>): number {
-    const w = this.world, sp = this.shadowPass, pl = this.standardPipelines();
+    const pl = this.standardPipelines(); // first: it may finish the programs, which replaces the shadow pass
+    const w = this.world, sp = this.shadowPass;
     if (!this.healthState.ok || !w || !sp || !pl || !this.arena || !this.textures || !this.parts || !this.surfaces || !this.ubos || !this.frameBegun) return -1;
     if (!sp.ensureMap(size)) return -1;
     const n = sp.build(w, map, this.frameCamera);
@@ -682,24 +692,36 @@ export class Acgl2 {
   }
 
   /**
-   * V4: true when the fade program variants exist and are linked into the pipeline table. The first call that finds them missing starts their compile (the plain pair, and the
-   * gl_DrawID pair when multidraw is on) and returns false; once the links are done (`programsReady()`) it resolves them here, so it never blocks on a link.
+   * V4: true when the fade program variants are linked and in the pipeline table. They are a ProgramSet of their own: the first call that finds them missing starts the compile (the
+   * plain pair, and the gl_DrawID pair when multidraw is on) and returns false; later calls wait for the links (KHR_parallel_shader_compile when the context has it, else the link is
+   * read at the next call, a frame boundary) and then rebuild the pipeline table. Nothing here goes through `finishPrograms`, so the standard programs, `programsDone` and the
+   * `ShadowPass` are never touched and no draw blocks on these links. A failed link turns the fade off for good (`fadeFailure`, logged once); the renderer stays healthy.
    */
   private fadeProgramsReady(): boolean {
-    if (!this.programs) return false;
+    if (!this.programs || this.fadeFailure !== null || !this.healthState.ok) return false;
     const multi = this.wantsMulti(this.executor.options);
     const needSingle = !this.fadeSingleBuilt, needMulti = multi && !this.fadeMultiBuilt;
     if (needSingle || needMulti) {
-      this.programs.compile(fadeProgramSources(this.shaderParams, needSingle, needMulti));
+      const src = fadeProgramSources(this.shaderParams, needSingle, needMulti);
+      if (this.fadeSet === null) this.fadeSet = new ProgramSet(this.gl, this.caps, src); else this.fadeSet.compile(src);
       this.fadeSingleBuilt = true; this.fadeMultiBuilt = this.fadeMultiBuilt || multi;
-      this.programsDone = false; this.pipelines = null;
+      this.fadePending = true; this.fadeResolved = false;
       return false;
     }
-    if (!this.programsDone) {
-      if (!this.programs.ready()) return false;
-      this.finishPrograms();
+    if (this.fadePending) {
+      if (!this.fadeSet!.ready()) return false;
+      this.fadePending = false;
+      const fail = this.fadeSet!.finish();
+      if (fail) {
+        this.fadeFailure = fail; this.fadeSet!.dispose(); this.fadeSet = null;
+        console.warn(`[acgl2] the detail-fade programs failed to link; the fade is off (${fail})`);
+        return false;
+      }
+      this.fadeResolved = true;
+      this.shadowPass?.setFadePrograms(this.fadeSet);
+      if (this.programsDone && this.pipelines !== null) this.pipelines = makeStandardPipelines(this.gl, this.programs, this.fadeSet);
     }
-    return this.healthState.ok && this.pipelines !== null;
+    return this.fadeResolved && this.programsDone && this.pipelines !== null;
   }
 
   /** The standard pipeline table (finishes the programs first); null when unhealthy. */
@@ -1260,9 +1282,11 @@ export class Acgl2 {
     this.prepareCells(f);
     // V4: a frame asks for the detail fade only once its program variants are linked (the first such frame compiles them and is drawn without the fade); a coded record never meets a plain program.
     const fadeWanted = f.detailFade === true;
-    if (fadeWanted && !this.fadeProgramsReady()) f.detailFade = false;
-    w.cull(f);
-    if (fadeWanted) f.detailFade = true;
+    const fadeReady = fadeWanted && this.fadeProgramsReady();
+    // Not ready: the cull still records every part's level history (track only), so the first frame that can fade already has it.
+    w.fadeTrackOnly = fadeWanted && !fadeReady;
+    if (w.fadeTrackOnly) f.detailFade = false;
+    try { w.cull(f); } finally { w.fadeTrackOnly = false; if (fadeWanted) f.detailFade = true; }
     const glowN = this.prepareGlow(f);
     if (w.cellFrameActive || glowN > 0 || this.glowWasLive) this.updateLights(); // after the cull: the per-part object sets are added during it (see prepareCells)
     this.glowWasLive = glowN > 0;
@@ -1544,7 +1568,7 @@ export class Acgl2 {
     this.programsDone = false; this.pipelines = null; this.programFailure = null;
     mutable.programs = new ProgramSet(gl, this.caps, programSources({ ...this.shaderParams, multiDraw: this.wantsMulti(this.executor.options) }));
     this.multiBuilt = this.wantsMulti(this.executor.options);
-    this.fadeSingleBuilt = false; this.fadeMultiBuilt = false; // the new program set has no fade variants: the next fade frame builds them again
+    this.fadeSet = null; this.fadeSingleBuilt = false; this.fadeMultiBuilt = false; this.fadePending = false; this.fadeResolved = false; this.fadeFailure = null; // the new context has no fade variants: the next fade frame builds them again
     mutable.arena = new MeshArena(gl, init.arena);
     mutable.ubos = new FrameUbos(gl, this.cache);
     mutable.lights = new LightUbo(gl, this.cache);

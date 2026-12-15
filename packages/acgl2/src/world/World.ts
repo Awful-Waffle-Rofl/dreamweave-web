@@ -319,6 +319,8 @@ export class World {
   private lastSeen: Float64Array = new Float64Array(0);
   /** This frame: the fade is on (`FrameInput.detailFade` with a clock). */
   private fadeOn = false;
+  /** V4: the host's fade variants are not linked yet, so parts only record their level history (the next frames can then fade a switch at once) and nothing fades. Set by Acgl2.beginFrame before `cull`. */
+  fadeTrackOnly = false;
   /** Parts cross-fading this frame (both levels draw), reset by `cull` (tests, the cost report). */
   fadingParts = 0;
   /** Parts whose visit `reuseStatic` skipped, cumulative (tests, diagnostics). */
@@ -1335,7 +1337,7 @@ export class World {
     if (dyn !== null) dyn.beginFrame();
     const dd = f.degradeDistance === undefined ? DEFAULT_DEGRADE_DISTANCE : f.degradeDistance;
     const fill = this.fill;
-    this.fadeOn = f.detailFade === true && f.timeSec !== undefined; this.fadingParts = 0;
+    this.fadeOn = (f.detailFade === true || this.fadeTrackOnly) && f.timeSec !== undefined; this.fadingParts = 0;
     fill.begin();
     const cells = this.cellFrameOn && this.cellDrawN > 0;
     if (cells) fill.beginIndoor(this.cellDrawN);
@@ -1428,6 +1430,7 @@ export class World {
     const t = this.fv[FV_TIME];
     const last = this.lastLvl[i], seen = this.lastSeen[i];
     this.lastLvl[i] = level; this.lastSeen[i] = t;
+    if (this.fadeTrackOnly) { this.fadeFrom[i] = 255; return -1; } // history only: no fade yet
     let from = this.fadeFrom[i];
     const gap = t - seen;
     if (from !== 255 && (last !== level || !(gap >= 0 && gap <= DETAIL_FADE_SEEN_S))) from = 255; // the level moved again, or the part was out of view: the running fade ends

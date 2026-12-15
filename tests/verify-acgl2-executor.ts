@@ -410,6 +410,11 @@ describe('acgl2 Executor: the V4 detail-fade programs', () => {
     r2.exec.execute(list([[0, 0, 1, 0, 0, 30], [0, 0, 2, 1, 30, 60]]), 2, r2.ctx);
     expect(used(r2)).toEqual(['mesh']);
   });
+  it('a coded record whose pipeline has no fade program is not drawn by the plain program', () => {
+    const r = rig();
+    r.exec.execute(list([[0, 0, 1, 0, 0, 30], [0, 0, 2, 0 | FADE, 0, 30], [0, 0, 3, 1, 30, 60]]), 3, r.ctx);
+    expect(r.fake.log.filter((c) => c.name === 'drawElements').length).toBe(2); // the coded record is skipped
+  });
   it('multidraw: coded records take the gl_DrawID fade program and never share a run with plain ones', () => {
     const r = fadeRig(true);
     r.exec.execute(list([[0, 0, 1, 0, 0, 30], [0, 0, 2, 0, 0, 30], [0, 0, 3, 0 | FADE, 0, 30], [0, 0, 4, 0 | FADE, 0, 30]]), 4, r.ctx);

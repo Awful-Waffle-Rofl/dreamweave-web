@@ -67,6 +67,8 @@ export interface FakeGlOptions {
   failCompileContaining?: string;
   /** Every program link fails. */
   failLink?: boolean;
+  /** A program whose attached shader sources contain this text fails to link (the other programs link). */
+  failLinkContaining?: string;
   /** COMPLETION_STATUS_KHR answer (default true). */
   completion?: () => boolean;
   /** Bytes readPixels writes (default [255, 255, 255, 255]). */
@@ -116,6 +118,8 @@ export interface FakeGl {
   textures: FakeTexture[];
   /** Every shader source handed to shaderSource, in order. */
   shaderSources(): string[];
+  /** How many times LINK_STATUS was read (a blocking link resolution). */
+  linkStatusReads(): number;
   /** Object lists, created/deleted. */
   created(kind: string): FakeObject[];
   deleted(kind: string): FakeObject[];
@@ -219,6 +223,8 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
   };
   const firstKind = new Map<FakeObject, 'element' | 'other'>();
   const shaderSrc = new Map<FakeObject, string>();
+  let linkChecks = 0;
+  const linkFailsFor = (prog: FakeObject): boolean => !!opts.failLinkContaining && (programShaders.get(prog) ?? []).some((sh) => (shaderSrc.get(sh) ?? '').includes(opts.failLinkContaining!));
   const textures: FakeTexture[] = [];
   const texBound = new Map<number, FakeTexture | null>();
   let activeUnit = REAL.TEXTURE0;
@@ -368,12 +374,12 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
       const src = shaderSrc.get(s as FakeObject) ?? '';
       return opts.failCompileContaining && src.includes(opts.failCompileContaining) ? `ERROR: ${opts.failCompileContaining}` : '';
     },
-    getProgramParameter: (_p, pname) => {
+    getProgramParameter: (p, pname) => {
       if (pname === REAL.COMPLETION_STATUS_KHR) return opts.completion ? opts.completion() : true;
-      if (pname === REAL.LINK_STATUS) return !opts.failLink;
+      if (pname === REAL.LINK_STATUS) { linkChecks++; return !opts.failLink && !linkFailsFor(p as FakeObject); }
       return true;
     },
-    getProgramInfoLog: () => (opts.failLink ? 'link failed (fake)' : ''),
+    getProgramInfoLog: (p) => (opts.failLink || linkFailsFor(p as FakeObject) ? 'link failed (fake)' : ''),
     getUniformBlockIndex: (_p, name) => (name === 'Frame' ? 0 : name === 'Blocks' ? 1 : name === 'Check' ? 0 : name === 'Lights' ? 2 : REAL.INVALID_INDEX),
     getUniformLocation: (p, name) => (uniformLive(p as FakeObject, name as string) ? { kind: 'uniformLocation', program: p, name } : null),
     checkFramebufferStatus: () => (opts.framebufferStatus ? opts.framebufferStatus() : opts.incompleteFramebuffer ? 0 : REAL.FRAMEBUFFER_COMPLETE),
@@ -433,6 +439,7 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
     bufferBytes: (b) => buffers.get(b as FakeObject),
     textures,
     shaderSources: () => [...shaderSrc.values()],
+    linkStatusReads: () => linkChecks,
     created: (kind) => createdObjs.get(kind) ?? [],
     deleted: (kind) => deletedObjs.get(kind) ?? [],
     setOptions: (o) => { opts = { ...opts, ...o }; },

@@ -67,7 +67,7 @@ export const CELL_PIPELINE_OF: Int32Array = (() => {
   return m;
 })();
 
-export function makeStandardPipelines(gl: WebGL2RenderingContext, programs: ProgramSet): ExecPipeline[] {
+export function makeStandardPipelines(gl: WebGL2RenderingContext, programs: ProgramSet, fadePrograms: ProgramSet | null = null): ExecPipeline[] {
   const mesh = programs.get('mesh');
   const meshMulti = programs.programs.get('meshMulti');
   const punch = programs.get('punch');
@@ -75,9 +75,9 @@ export function makeStandardPipelines(gl: WebGL2RenderingContext, programs: Prog
   const shadow = programs.get('shadow');
   const cell = programs.get('cell');
   const cellMulti = programs.programs.get('cellMulti');
-  // V4's fade variants (absent until the first fade frame asks for them, see Acgl2.beginFrame): the Executor binds them for records with a fade code.
-  const meshFade = programs.programs.get('meshFade'), meshMultiFade = programs.programs.get('meshMultiFade');
-  const cellFade = programs.programs.get('cellFade'), cellMultiFade = programs.programs.get('cellMultiFade');
+  // V4's fade variants (their own program set, absent until the first fade frame asks for them and they link, see Acgl2.fadeProgramsReady): the Executor binds them for records with a fade code.
+  const meshFade = fadePrograms?.programs.get('meshFade'), meshMultiFade = fadePrograms?.programs.get('meshMultiFade');
+  const cellFade = fadePrograms?.programs.get('cellFade'), cellMultiFade = fadePrograms?.programs.get('cellMultiFade');
   // Retail's Z compare is DEPTHTEST_LESS ("zfuncVal" in SetSurface @ 0059c4d0 is .data 0x820e1c = 2 = LESS, never written;
   // MaterialFactory.surfaceMaterialState reads it the same way). The punch is the one ALWAYS pass (below).
   const base = { depthTest: true, depthWrite: true, depthFunc: gl.LESS, cullBack: true, colorWrite: true, blend: null } as const;

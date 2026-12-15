@@ -4,8 +4,8 @@
  *
  * ---- How it reaches the shader ------------------------------------------------------------------------------------------------
  * A fading part draws BOTH level meshes for the fade's frames, and nothing draws twice outside them. Each record of such a part carries a fade code in the high bits of its
- * surface slot (`REC_SURFACE`, `slot | code << DETAIL_FADE_SHIFT`; real slots are below 2^24): the `mesh` and `cell` programs mask the slot and read the code from `v_slot`, so no
- * new varying, uniform, texture or program variant exists. The code is
+ * surface slot (`REC_SURFACE`, `slot | code << DETAIL_FADE_SHIFT`; real slots are below 2^24): only the fade program variants of `mesh` and `cell` (`ShaderParams.fade`, shaders/index.ts `fadeProgramSources`; the Executor binds them for a coded record) mask the slot and read the
+ * code from `v_slot`, so no new varying, uniform or texture exists, and every other record runs today's program. The code is
  *   bit 0 (1)   the record is part of a fade,
  *   bit 1 (2)   it is the OLD level's record (clear: the NEW level's),
  *   bits 2..6   the fade step 0..31 (`DETAIL_FADE_STEPS` of them, one per 1/32 of the fade).

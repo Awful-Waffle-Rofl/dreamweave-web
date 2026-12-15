@@ -46,11 +46,6 @@ function scene(farMode = 1): Scene {
   return { r, part, near, far, first: (mesh) => r.batches.first[r.meshes[mesh].batchStart] };
 }
 
-/** Through Acgl2: the first frame that asks for the fade compiles its program variants and is drawn without it (so it records no level history); draw one warm-up frame, as a live session's first Enhanced frame is. */
-function warm(r: Rig, fade: boolean): void {
-  r.a.beginFrame(frameAt(NEAR_CAM, -0.05, fade)); r.a.drawOpaque(TARGET); r.a.drawAlpha(TARGET);
-}
-
 const frameAt = (cam: [number, number, number], t: number, fade: boolean | undefined): ReturnType<typeof frame> & { timeSec: number; detailFade?: boolean; degradeDistance: number } => ({ ...frame(cam), degradeDistance: 0, timeSec: t, detailFade: fade });
 
 interface Rec { first: number; slot: number }
@@ -332,7 +327,6 @@ describe('V4 detail fade: what the executor and the GL receive', () => {
   it('the code reaches u_draw: a fade frame sets surface slots with the code in bits 24..30, and the off arm never sets one', () => {
     const slotsSet = (fade: boolean): number[] => {
       const s = scene();
-      warm(s.r, fade);
       s.r.a.beginFrame(frameAt(NEAR_CAM, 0, fade)); s.r.a.drawOpaque(TARGET); s.r.a.drawAlpha(TARGET);
       s.r.a.invalidateGlState(); // forget the executor's last (part, slot): every draw's uniform is in the log
       const from = s.r.fake.log.length;
@@ -347,24 +341,96 @@ describe('V4 detail fade: what the executor and the GL receive', () => {
     // draw calls: the fade frame costs the old level's batches on top of the new level's (3 here instead of 1)
   });
 
-  it('the fade program variants are compiled only when a frame asks for the fade: Classic never links them, and the asking frame itself is drawn plain', () => {
+  it('the fade program variants are compiled only when a frame asks for the fade: Classic never links them, and the asking frame is drawn plain', () => {
     const classic = scene();
     classic.r.a.beginFrame(frameAt(NEAR_CAM, 0, false)); classic.r.a.drawOpaque(TARGET); classic.r.a.drawAlpha(TARGET);
     classic.r.a.beginFrame(frameAt(FAR_CAM, 0.05, undefined)); classic.r.a.drawOpaque(TARGET); classic.r.a.drawAlpha(TARGET);
     expect(classic.r.fake.shaderSources().some((x) => x.includes('bayer8'))).toBe(false);
     const enh = scene();
+    const from = enh.r.fake.log.length;
     enh.r.a.beginFrame(frameAt(NEAR_CAM, 0, true)); enh.r.a.drawOpaque(TARGET); enh.r.a.drawAlpha(TARGET);
     expect(enh.r.fake.shaderSources().some((x) => x.includes('bayer8'))).toBe(true);
-    enh.r.a.invalidateGlState();
-    const from = enh.r.fake.log.length;
-    enh.r.a.beginFrame(frameAt(FAR_CAM, 0.05, true)); enh.r.a.drawOpaque(TARGET); enh.r.a.drawAlpha(TARGET);
-    // the frame after the asking frame has no level history (the asking frame was drawn plain), so it is plain too: no coded slot yet
     expect(enh.r.fake.log.slice(from).filter((c) => c.name === 'uniform2i').every((c) => (c.args[2] as number) >> DETAIL_FADE_SHIFT === 0)).toBe(true);
+  });
+  it('the asking frame records level history (track only): a switch in the very next frame already fades, and the asking frame itself carries no code', () => {
+    const s = scene();
+    s.r.a.beginFrame(frameAt(NEAR_CAM, 0, true)); s.r.a.drawOpaque(TARGET); s.r.a.drawAlpha(TARGET); // asking frame, level 0
+    expect(s.r.a.world!.fadingParts).toBe(0);
+    s.r.a.invalidateGlState();
+    const from = s.r.fake.log.length;
+    s.r.a.beginFrame(frameAt(FAR_CAM, 0.05, true)); s.r.a.drawOpaque(TARGET); s.r.a.drawAlpha(TARGET); // level 1: fades
+    expect(s.r.a.world!.fadingParts).toBe(1);
+    expect(s.r.fake.log.slice(from).filter((c) => c.name === 'uniform2i').some((c) => (c.args[2] as number) >> DETAIL_FADE_SHIFT !== 0)).toBe(true);
+  });
+  it('linking the fade variants never goes through the standard programs: the shadow pass object is the same before and after the asking frame, and the asking frame reads no link status', () => {
+    const s = scene();
+    s.r.a.beginFrame(frameAt(NEAR_CAM, -0.1, false)); s.r.a.drawOpaque(TARGET); s.r.a.drawAlpha(TARGET);
+    const before = (s.r.a as unknown as { shadowPass: unknown }).shadowPass;
+    expect(before).not.toBeNull();
+    const reads = s.r.fake.linkStatusReads();
+    s.r.a.beginFrame(frameAt(NEAR_CAM, 0, true)); // the asking frame: compiles
+    expect(s.r.fake.linkStatusReads()).toBe(reads); // no link resolved in the asking frame (the variants link in the background)
+    expect(s.r.a.drawShadowCasters(1024, new Float64Array([0.01, 0, 0, 0, 0, 0.01, 0, 0, 0, 0, 0.01, 0, 0, 0, 0, 1]))).toBeGreaterThanOrEqual(0);
+    s.r.a.drawOpaque(TARGET); s.r.a.drawAlpha(TARGET);
+    expect((s.r.a as unknown as { shadowPass: unknown }).shadowPass).toBe(before);
+    s.r.a.beginFrame(frameAt(NEAR_CAM, 0.05, true)); // the links resolve at this frame boundary, still without replacing the pass
+    expect((s.r.a as unknown as { shadowPass: unknown }).shadowPass).toBe(before);
+  });
+  it('with KHR_parallel_shader_compile the variants are not resolved until the driver says the links are complete (no frame waits on them)', () => {
+    let done = false;
+    const r = rig({ dynamicParts: 16 }, { extensions: ['KHR_parallel_shader_compile'], completion: () => done });
+    expect(r.a.programsReady()).toBe(true); // the standard set resolved in rig()
+    const slot = r.w.addBlock(blockId(0, 0));
+    const near = addMesh(r, [PIPE_MESH_OPAQUE], { radius: 0.5 }), far = addMesh(r, [PIPE_MESH_OPAQUE], { radius: 0.5, slotBase: 5 });
+    const chain = addChain(r, [near, far], [lod(1, 1, 0, 6, 6), lod(2, 1, 6, 1e9, 1e9)]);
+    r.w.addPart(slot, chain, matrix(OX, 0, OZ), OX, 0, OZ, 0);
+    const reads0 = r.fake.linkStatusReads();
+    done = false;
+    for (const [cam, t] of [[NEAR_CAM, 0], [NEAR_CAM, 0.05], [NEAR_CAM, 0.10]] as const) { r.a.beginFrame(frameAt(cam, t, true)); r.a.drawOpaque(TARGET); r.a.drawAlpha(TARGET); expect(r.a.world!.fadingParts).toBe(0); }
+    expect(r.fake.linkStatusReads()).toBe(reads0); // still pending: nothing was read
+    done = true;
+    r.a.beginFrame(frameAt(FAR_CAM, 0.15, true)); r.a.drawOpaque(TARGET); r.a.drawAlpha(TARGET);
+    expect(r.a.world!.fadingParts).toBe(1); // resolved at the frame boundary; the level history was kept the whole time, so a switch now fades
+  });
+  it('a fade variant that fails to link turns off only the fade: the renderer stays healthy, the failure is recorded once, and no coded record is ever filed', () => {
+    const r = rig({ dynamicParts: 16 }, { failLinkContaining: 'bayer8' });
+    const warn = console.warn; const warned: string[] = [];
+    console.warn = (m: unknown): void => { warned.push(String(m)); };
+    try {
+      const slot = r.w.addBlock(blockId(0, 0));
+      const near = addMesh(r, [PIPE_MESH_OPAQUE], { radius: 0.5 }), far = addMesh(r, [PIPE_MESH_OPAQUE], { radius: 0.5, slotBase: 5 });
+      const chain = addChain(r, [near, far], [lod(1, 1, 0, 6, 6), lod(2, 1, 6, 1e9, 1e9)]);
+      r.w.addPart(slot, chain, matrix(OX, 0, OZ), OX, 0, OZ, 0);
+      r.a.invalidateGlState();
+      const from = r.fake.log.length;
+      for (const [cam, t] of [[NEAR_CAM, 0], [FAR_CAM, 0.05], [FAR_CAM, 0.10], [FAR_CAM, 0.15]] as const) {
+        r.a.beginFrame(frameAt(cam, t, true)); r.a.drawOpaque(TARGET); r.a.drawAlpha(TARGET);
+        expect(r.a.world!.fadingParts).toBe(0);
+      }
+      expect(r.a.health.ok).toBe(true);
+      expect(r.a.fadeFailure).toMatch(/failed to link/);
+      expect(warned.length).toBe(1);
+      expect(r.fake.log.slice(from).filter((c) => c.name === 'uniform2i').every((c) => (c.args[2] as number) >> DETAIL_FADE_SHIFT === 0)).toBe(true);
+      expect(r.fake.log.slice(from).filter((c) => c.name === 'drawElements').length).toBeGreaterThan(0);
+    } finally { console.warn = warn; }
+  });
+  it('a fading part keeps its shadow: the fade mesh programs receive the sun-shadow uniforms like the plain mesh program', () => {
+    const s = scene();
+    s.r.a.beginFrame(frameAt(NEAR_CAM, -0.1, true)); s.r.a.drawOpaque(TARGET); s.r.a.drawAlpha(TARGET); // asking frame
+    s.r.a.beginFrame(frameAt(NEAR_CAM, 0, true)); s.r.a.drawOpaque(TARGET); s.r.a.drawAlpha(TARGET); // links resolved
+    const sp = (s.r.a as unknown as { shadowPass: { locsOf: (p: { name: string }) => unknown } }).shadowPass;
+    const seen: string[] = []; const orig = sp.locsOf.bind(sp);
+    sp.locsOf = (p) => { seen.push(p.name); return orig(p); };
+    s.r.a.beginFrame(frameAt(FAR_CAM, 0.05, true));
+    s.r.a.setShadowReceiver({ map: new Float64Array([0.01, 0, 0, 0, 0, 0.01, 0, 0, 0, 0, 0.01, 0, 0, 0, 0, 1]), sun: [0, 1, 0], strength: 1, offset: 0, bias: 0 });
+    s.r.a.drawOpaque(TARGET); s.r.a.drawAlpha(TARGET);
+    expect(s.r.a.world!.fadingParts).toBe(1);
+    expect(seen).toContain('meshFade');
+    expect(seen).not.toContain('cellFade');
   });
   it('draw calls over a walk-in: the fade adds the old level\'s draws for 0.25 s and nothing before or after', () => {
     const counts = (fade: boolean): number[] => {
       const s = scene();
-      warm(s.r, fade);
       const out: number[] = [];
       for (const [cam, t] of [[NEAR_CAM, 0], [FAR_CAM, 0.05], [FAR_CAM, 0.15], [FAR_CAM, 0.25], [FAR_CAM, 0.35], [FAR_CAM, 0.45]] as const) {
         s.r.a.beginFrame(frameAt(cam, t, fade));

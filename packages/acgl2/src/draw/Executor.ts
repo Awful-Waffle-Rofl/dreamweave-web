@@ -230,12 +230,13 @@ export class Executor {
       const pl = ctx.pipelines[plIndex];
       const slot = list[o + REC_SURFACE];
       // A record with a fade code (V4, bits 24 and up of the slot) takes the pipeline's fade program; every other record runs the plain program, so a frame with no fade is today's draw exactly.
-      // The world only files coded records once the fade programs are linked (Acgl2.beginFrame), so the fallback to the plain program is never a coded draw.
+      // The world only files coded records once the fade programs are linked (Acgl2.beginFrame), so the skip below is unreachable by construction.
       const fade = (slot >>> DETAIL_FADE_SHIFT) !== 0;
       const multiProg = fade ? pl.programMultiFade : pl.programMulti;
       const multiHere = haveMulti && multiProg != null;
       if (wantMulti && !multiHere) sum.multiFallback = true;
-      const prog = multiHere ? multiProg! : (fade ? pl.programFade ?? pl.program : pl.program);
+      if (fade && !multiHere && pl.programFade == null) { i++; continue; } // a coded record with no fade program is never drawn by a plain program (it would read a surface texel at a wrong slot); the world only files coded records once the variants are linked
+      const prog = multiHere ? multiProg! : (fade ? pl.programFade! : pl.program);
       if (pl !== curPl || prog !== curProg) { this.apply(pl, prog); curPl = pl; curProg = prog; }
       const bucket = list[o + REC_BUCKET];
       if (bucket !== curBucket) {
