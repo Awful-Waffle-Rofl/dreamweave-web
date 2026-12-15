@@ -15,6 +15,8 @@ const W = 64, H = 32;
 const fogOff = { on: false, color: new Float32Array(3), near: 0, far: 0 };
 
 interface Rig {
+  /** The drawing-buffer size the fake world reports (default W x H); set it to 0 to model a hidden canvas. */
+  size: { w: number; h: number };
   fake: FakeGl; chain: PostChain; stage: PostStage & { on: boolean; throws: boolean }; logs: string[];
   /** The ordered log: GL calls as `name`, acgl2 calls as `acgl2.name`. */
   names(): string[];
@@ -43,12 +45,13 @@ function rig(o: RigOptions = {}): Rig {
     acgl2.drawMarkers = (t) => { push('drawMarkers', t.framebuffer, t.width, t.height); if (o.throwIn === 'drawMarkers') throw new Error('boom markers'); };
     acgl2.markersActive = () => o.markers !== 'inactive' && o.markers !== false;
   }
-  const world = { getDrawingBufferSize: (v: { x: number; y: number }) => { v.x = W; v.y = H; return v; }, getContext: () => fake.gl };
+  const size = { w: W, h: H };
+  const world = { getDrawingBufferSize: (v: { x: number; y: number }) => { v.x = size.w; v.y = size.h; return v; }, getContext: () => fake.gl };
   const draw = (extra: Partial<Acgl2FrameDeps> = {}) => drawAcgl2Frame({
     world, background: null, acgl2, sky: o.sky !== false, input: () => ({ frame: 1 }) as never, now: () => 0, fog: fogOff as never, post: chain,
     overlay: (f) => push('overlay', f.target.framebuffer, f.target.width, f.target.height), ...extra,
   });
-  return { fake, chain, stage, logs, names: () => fake.log.map((c) => c.name), acgl2Calls: () => fake.log.filter((c) => c.name.startsWith('acgl2.')), draw };
+  return { size, fake, chain, stage, logs, names: () => fake.log.map((c) => c.name), acgl2Calls: () => fake.log.filter((c) => c.name.startsWith('acgl2.')), draw };
 }
 
 /** The sequence of acgl2 calls and the frame's own GL clear, with the GL noise taken out: what the host frame does. */
@@ -258,6 +261,30 @@ describe('failures with the chain on: the CANVAS is what is cleared', () => {
     expect(r.fake.created('framebuffer').length).toBe(made);
     expect(r.logs).toHaveLength(1);
     expect(r.fake.log.filter((x) => x.name === 'bindFramebuffer' && x.args[0] === 0x8d40).pop()!.args[1]).toBeNull();
+  });
+
+  it('a drawing buffer with no pixels (a hidden canvas) is drawn on the canvas for that frame without turning the chain off: the next frame with a size is a chain frame', () => {
+    const r = rig();
+    r.stage.on = true;
+    r.size.w = 0; r.size.h = 0;
+    let res: ReturnType<typeof drawAcgl2Frame> | null = null;
+    expect(() => { res = r.draw(); }).not.toThrow();
+    expect(res).not.toBeNull();
+    expect(r.logs).toHaveLength(0); // not a driver refusal: nothing is logged
+    expect(r.fake.created('framebuffer')).toHaveLength(0); // no target was attempted
+    const c = r.acgl2Calls();
+    expect(c.find((x) => x.name === 'acgl2.drawAlpha')!.args).toEqual([null, 1]); // the canvas frame: one argument, framebuffer null
+    expect(r.names()).not.toContain('acgl2.drawMarkers');
+    expect(r.names()).toContain('acgl2.overlay');
+    // the canvas gets its size back: the chain is on, a target is built, the world draws into it
+    r.size.w = W; r.size.h = H;
+    const from = r.fake.log.length;
+    r.draw();
+    expect(r.logs).toHaveLength(0);
+    expect(r.chain.active()).toBe(true);
+    expect(r.fake.created('framebuffer').length).toBeGreaterThan(0);
+    expect(r.fake.log.slice(from).some((x) => x.name === 'drawArrays')).toBe(true); // the composite ran
+    expect(r.chain.info().active).toBe(true);
   });
 
   it('a chain that cannot disable itself still fails the frame as phase post when begin throws (the canvas cleared): the old contract for a fake without `disable`', () => {

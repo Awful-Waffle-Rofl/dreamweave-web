@@ -180,6 +180,9 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
     }
     phase = 'clear';
     if (acgl2) input = d.input(true, sky);
+    // A drawing buffer with no pixels (a hidden or not-yet-laid-out canvas, size 0) is a transient condition, not a driver refusal: draw this frame on the canvas and leave the chain alone, so it
+    // is back on the moment the canvas has a size (`begin` would throw on it, and the failure path below latches the chain off until a context restore).
+    if (post !== null && !(width >= 1 && height >= 1)) post = null;
     if (post !== null) {
       phase = 'post';
       deferMarkers = acgl2 !== null && typeof acgl2.drawMarkers === 'function';

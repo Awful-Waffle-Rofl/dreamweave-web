@@ -544,6 +544,8 @@ describe('PostChain: the reused enabled-stage list', () => {
     a.on = b.on = c.on = false;
     expect(r.chain.active()).toBe(false);
     expect(r.chain.info().stages).toEqual([]);
+    // a disabled stage is not kept alive in a slot past the count
+    expect((r.chain as unknown as { enabledStages: unknown[] }).enabledStages.every((x) => x === null || x === undefined)).toBe(true);
   });
 });
 

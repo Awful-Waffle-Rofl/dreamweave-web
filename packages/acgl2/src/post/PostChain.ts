@@ -148,7 +148,8 @@ export class PostChain implements PostFrameApi {
   active(): boolean {
     const en = this.enabledStages;
     let n = 0;
-    if (this.broken) { this.enabledN = 0; return false; }
+    const prevN = this.enabledN;
+    if (this.broken) { for (let i = 0; i < prevN; i++) en[i] = null as unknown as PostStage; this.enabledN = 0; return false; }
     let hdr = false, depth = false;
     for (let i = 0; i < this.stages.length; i++) {
       const s = this.stages[i];
@@ -158,6 +159,7 @@ export class PostChain implements PostFrameApi {
       if (s.hdr === true) hdr = true;
       if (s.needsDepth === true) depth = true;
     }
+    for (let i = n; i < prevN; i++) en[i] = null as unknown as PostStage; // do not keep a disabled or removed stage alive in a slot past the count
     this.enabledN = n;
     const on = n > 0 || this.debug === 'target' || this.debug === 'identity';
     this.wantHdr = on && hdr;
