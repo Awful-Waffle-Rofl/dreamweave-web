@@ -22,6 +22,7 @@ import { createSkyVeilRecord, setSkyVeilData, veilSphere } from '@ac/world-geom/
 import type { DayGroup } from '../packages/dat-parser/src/file-types/RegionDesc.js';
 import type { DatFileSource } from '../packages/dat-parser/src/RangedDat.js';
 import { createFakeGl, type FakeCall } from './_harness/acgl2FakeGl.ts';
+import { allocPerFrame, CONTROL_MIN_BYTES_PER_FRAME, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 import { frame, rig } from './_harness/acgl2WorldRig.ts';
 
 // ------------------------------------------------------------------------------------------------------------- the cube convention
@@ -489,5 +490,26 @@ describe('a face\'s SkyPass draw', () => {
     const want = 2 * (16 / 2) / ((48 / 2) * (1 / Math.tan(Math.PI / 6)));
     expect(scaled.pix[1][0]).toBeCloseTo(want, 5);
     expect(scaled.pix[1][1]).toBe(64);
+  });
+});
+
+describe('a probe face allocates nothing per frame once the objects exist', () => {
+  it('stepping a water-sized probe with a face every step (periodS 0): under the probe ceiling, with a positive control', () => {
+    const { r, drawFrame } = setup();
+    const p = r.a.createSkyProbe({ size: 32, periodS: 0, mipmaps: true, stars: 'scaled', excludeWeather: true })!;
+    for (let k = 0; k < 8; k++) drawFrame(k * 0.016);
+    expect(p.ready).toBe(true);
+    const step = (r.a as unknown as { stepSkyProbes(t: typeof TARGET): void }).stepSkyProbes.bind(r.a);
+    r.fake.setQuiet(true);
+    const faces0 = p.state.faces;
+    for (let i = 0; i < 12; i++) step(TARGET);
+    expect(p.state.faces).toBe(faces0 + 12); // a face every step: the probe really ran
+    const got = allocPerFrame(() => step(TARGET), { frames: 2000, warmup: 20000 });
+    console.log(`SkyProbe step: ${describeAlloc(got)}`);
+    expect(got.bytesPerFrame, describeAlloc(got)).toBeGreaterThan(-1);
+    expect(got.bytesPerFrame, describeAlloc(got)).toBeLessThan(8);
+    const ctl = positiveControl();
+    expect(ctl.bytesPerFrame, describeAlloc(ctl)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
+    r.fake.setQuiet(false);
   });
 });
