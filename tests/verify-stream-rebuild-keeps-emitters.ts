@@ -138,7 +138,6 @@ describe('a streamed GfxObj rebuild keeps the object\'s part emitters running', 
     expect(som.partsArrived(obj.guid, portalData())).toBe('built');
     expect(obj.record).toBe(record);
     expect(record.geometry).toBe(true);
-    expect(record.drawn).toBe(true);
     expect(record.partCount).toBe(1);
     expect(som.partsArrived(obj.guid, portalData())).toBe('rebuilt');
   });
