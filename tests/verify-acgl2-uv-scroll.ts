@@ -321,7 +321,7 @@ describe('a server object\'s hook velocity reaches its dynamic rows through the 
     t.run();
     const { first } = t.rows();
     t.rc.setPartUvVelocity(1, 0.03, 0.03);
-    t.rc.setPart(1, 500000, false, false, NaN, NaN);
+    t.rc.setPart(1, 500000, false, NaN, NaN);
     t.run();
     expect(t.r.a.parts!.tex.shadow[(first + 1) * 16 + 14]).toBe(0.5);
     expect(t.velOf(first + 1)).toEqual([f32(0.03), f32(0.03)]);
