@@ -349,6 +349,10 @@ describe('V4 detail fade: allocation', () => {
     };
     s.r.fake.setQuiet(true);
     try {
+      fN.detailFade = false; fF.detailFade = false; // the same loop with the fade off: where the loop's own cost sits
+      const base = allocPerFrame(once, { frames: 2000 });
+      fN.detailFade = true; fF.detailFade = true;
+      expect(base.bytesPerFrame, 'fade OFF: ' + describeAlloc(base)).toBeLessThan(base.noiseFloor + 1);
       const res = allocPerFrame(once, { frames: 2000 });
       expect(fading[0]).toBeGreaterThan(1000); // the loop really fades
       expect(res.bytesPerFrame, describeAlloc(res)).toBeLessThan(res.noiseFloor + 1);
