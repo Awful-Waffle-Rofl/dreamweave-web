@@ -39,7 +39,7 @@ import { describe, it, expect, beforeAll, vi } from 'vitest';
 import fs from 'node:fs';
 import { resolve } from 'node:path';
 import { ParticleSystem } from '../packages/renderer/src/effects/ParticleSystem.js';
-import { PhysicsScriptPlayer, makeEmitterFrameSource } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
+import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { SpellEffects } from '../packages/renderer/src/effects/SpellEffects.js';
 import { AnimationHookType, type AnimationHook } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';

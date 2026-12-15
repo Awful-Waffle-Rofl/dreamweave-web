@@ -18,7 +18,7 @@ import { Quat, TestGeometry, TestMaterial, TestNode, Vec3 } from './_harness/tes
 import { describe, it, expect } from 'vitest';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { fileHeldCopy } from '../packages/renderer/src/models/HeldRecords.js';
-import { PhysicsScriptPlayer, makeEmitterFrameSource } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
+import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { ParticleSystem, type ParticleFrameSource } from '../packages/renderer/src/effects/ParticleSystem.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';

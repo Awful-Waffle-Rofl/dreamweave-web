@@ -133,7 +133,7 @@ export class TestColor {
   clone(): TestColor { return new TestColor(this.r, this.g, this.b); }
   multiplyScalar(s: number): this { this.r *= s; this.g *= s; this.b *= s; return this; }
   lerp(c: { r: number; g: number; b: number }, t: number): this { this.r += (c.r - this.r) * t; this.g += (c.g - this.g) * t; this.b += (c.b - this.b) * t; return this; }
-  getRGB(out: { r: number; g: number; b: number }): { r: number; g: number; b: number } { out.r = this.r; out.g = this.g; out.b = this.b; return out; }
+  getRGB(out: { r: number; g: number; b: number }, _space?: string): { r: number; g: number; b: number } { out.r = this.r; out.g = this.g; out.b = this.b; return out; }
   getHexString(): string { return this.getHex().toString(16).padStart(6, '0'); }
   equals(c: { r: number; g: number; b: number }): boolean { return c.r === this.r && c.g === this.g && c.b === this.b; }
 }

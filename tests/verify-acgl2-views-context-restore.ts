@@ -30,7 +30,7 @@ async function rig(opts: { restoreThrows?: boolean } = {}) {
   const scene = new TestNode();
   const camera = new TestCamera();
   const host: Acgl2SceneHost = {
-    scene, cameraRecord: recordOfCamera(camera), worldDrawHook: null,
+    cameraRecord: recordOfCamera(camera), worldDrawHook: null,
     renderer: {
       autoClear: true, info: { autoReset: true, reset() {} }, render() {},
       getDrawingBufferSize: (t: { x: number; y: number }) => { t.x = 100; t.y = 50; return t; }, getContext: () => gl, domElement: canvas,
