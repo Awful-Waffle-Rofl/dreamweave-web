@@ -21,7 +21,7 @@ import { CAMERA_FAR_LIMIT, CAMERA_MAX_ELEVATION } from './RetailCamera.js';
 
 /** What the sweep reads: the surface collision world (shells, cells, land objects), the terrain, each cell's SeenOutside flag. */
 export interface SurfaceViewerWorld {
-  collision: Pick<DungeonCollision, 'getCameraDistance' | 'findCellContaining' | 'viewerReachesLand' | 'viewerReachesLandFrom' | 'viewerSphereContact'>;
+  collision: Pick<DungeonCollision, 'getCameraDistance' | 'findCellContaining' | 'viewerReachesLand' | 'viewerReachesLandFrom' | 'viewerSphereContact' | 'knowsOutsidePortals'>;
   terrain: Pick<TerrainCollision, 'getCameraDistance'>;
   seenOutside(cellId: number): boolean;
 }
@@ -91,7 +91,7 @@ export function dungeonViewerDistance(
  * feet), the camera the clipped viewer position.
  */
 export function surfaceViewerCell(
-  world: Pick<SurfaceViewerWorld, 'seenOutside'> & { collision: Pick<DungeonCollision, 'findCellContaining' | 'viewerReachesLandFrom'> },
+  world: Pick<SurfaceViewerWorld, 'seenOutside'> & { collision: Pick<DungeonCollision, 'findCellContaining' | 'viewerReachesLandFrom' | 'knowsOutsidePortals'> },
   playerCellId: number, camera: BoomVec3, pivot: BoomVec3,
 ): number {
   if ((playerCellId & 0xffff) < 0x100) {
@@ -122,7 +122,15 @@ export function surfaceViewerCell(
     // cell by part of an animation step; on the frame the body crosses a doorway's portal the pivot is still just
     // outside it, and the walk used to skip every sample as "before the first cell" and fall through to the player's
     // cell: one frame drawn from inside with the camera out on the street.
-    if (held === 0) held = playerCellId;
+    // The reach is the land test's: the pivot within a viewer radius (0.3 m) of the player cell array's outside portal
+    // area. The smoother's lag is at most one step (about 0.13 m at a run), so the pivot is that close on the crossing
+    // frame; a pivot trailing farther (0.4 m and up) is not reached and keeps the player's cell, as before this fix
+    // (pinned by BUG.doorway-flash's lag-bound test). A player cell whose portals the collision does not know (not
+    // registered, or registered without them) would answer "reached" for anything: it keeps the old walk.
+    if (held === 0) {
+      if (!world.collision.knowsOutsidePortals(playerCellId)) continue;
+      held = playerCellId;
+    }
     // A gap after a cell. The transition moves the sphere on in steps and, at each, looks for the land cells over the
     // cell array of the cell it holds (CEnvCell::find_transit_cells): left through an outside portal iff the sphere at
     // the last point in a cell, or at any sample since (the gap can be a metre of wall or niche before the portal), is within a radius of an outside portal plane of
@@ -136,7 +144,7 @@ export function surfaceViewerCell(
   }
   // The path never left a cell by an outside portal: the cell it last held (the player's, for a path that began in
   // none and never entered one: retail's failed transition keeps the player's cell).
-  return held;
+  return held !== 0 ? held : playerCellId;
 }
 
 /**

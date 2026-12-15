@@ -267,6 +267,19 @@ describe('the boom from a cell under the ground (surfaceViewerDistance)', () => 
     // of the pivot fails and the transition starts in the player's cell: from there the sphere at the pivot reaches
     // the land cells, and the camera out on the street is outdoors. The walk used to skip every sample until a first
     // cell (there was none) and answer the player's cell: one frame drawn from inside.
+    it('DungeonCollision.knowsOutsidePortals: a cell registered with its portals (or sealed, none) yes; without them, or unknown, no', () => {
+      expect(w().dc.knowsOutsidePortals(CELL)).toBe(true);
+      expect(surfaceWorld(-10, { sealed: true }).dc.knowsOutsidePortals(CELL)).toBe(true);
+      const bare = new DungeonCollision();
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      bare.addCell(CELL, room(), { origin: { x: RX, y: RY, z: 0 }, orientation: IDQ } as any);
+      expect(bare.knowsOutsidePortals(CELL)).toBe(false);
+      expect(bare.knowsOutsidePortals(0x00000101)).toBe(false);
+      // a pivot just outside such a cell keeps the player's cell (viewerReachesLandFrom would answer true for it)
+      expect(bare.viewerReachesLandFrom(14.9, RY, 1.5, R, CELL)).toBe(true);
+      const world = { collision: bare, seenOutside: () => true };
+      expect(surfaceViewerCell(world, CELL, new Vec3(12, 2, RY), pivotAt(14.9))).toBe(CELL);
+    });
     it('a pivot just outside the outside portal (in no cell) begins in the player\'s cell: a camera out on the street is outdoors', () => {
       expect(w().dc.findCellContaining(14.9, RY, 1.5)).toBe(0);
       for (const x of [14.5, 12, 10]) expect(surfaceViewerCell(w(), CELL, new Vec3(x, 2, RY), pivotAt(14.9)), `x ${x}`).toBe(0);
@@ -304,7 +317,7 @@ describe('viewerLightOn (SmartBox::set_viewer @ 00452c40 registers the light in 
 describe('surfaceViewerCell: the walk past gaps, and the paths it does not make', () => {
   const A = 0xa9b40151, B = 0xa9b40152, PLAYER = 0xa9b40153;
   /** Cells by THREE x: A [0, 3], B [3.5, 6]; a seam gap between them and nothing past 6. */
-  function fake(reaches: (cell: number, x: number) => boolean) {
+  function fake(reaches: (cell: number, x: number) => boolean, knowsPortals = true) {
     const looked: number[] = [];
     const reached: { cell: number; x: number }[] = [];
     const world = {
@@ -312,6 +325,7 @@ describe('surfaceViewerCell: the walk past gaps, and the paths it does not make'
       collision: {
         findCellContaining: (acX: number) => { looked.push(acX); return acX >= 0 && acX <= 3 ? A : acX >= 3.5 && acX <= 6 ? B : 0; },
         viewerReachesLandFrom: (x: number, _y: number, _z: number, _r: number, cell: number) => { reached.push({ cell, x }); return reaches(cell, x); },
+        knowsOutsidePortals: () => knowsPortals,
       },
     };
     return { world, looked, reached };
@@ -348,6 +362,28 @@ describe('surfaceViewerCell: the walk past gaps, and the paths it does not make'
       expect(f.looked.length).toBe(1); // the camera's own lookup only
       expect(f.reached.length).toBe(0);
     }
+  });
+
+  // BUG.doorway-flash corner cases (review of #707): the pivot in no cell begins the walk in the player's cell.
+  it('a pivot in no cell near the player cell\'s outside portal is outdoors at once, though the path enters cells after it', () => {
+    const f = fake((cell, x) => cell === PLAYER && x < 0);
+    expect(surfaceViewerCell(f.world, PLAYER, v(7), v(-0.5))).toBe(0);
+    expect(f.reached[0]).toEqual({ cell: PLAYER, x: -0.5 }); // asked from the pivot, of the player's cell
+    // (the old walk skipped to A and walked on: B here, as it still is when the pivot is not by the portal)
+    const g = fake(() => false);
+    expect(surfaceViewerCell(g.world, PLAYER, v(7), v(-0.5))).toBe(B);
+    expect(g.reached[0]).toEqual({ cell: PLAYER, x: -0.5 });
+  });
+
+  it('a player cell whose portals the collision does not know keeps the old walk (no land test from it)', () => {
+    // viewerReachesLandFrom answers true for a cell registered without portals: from it every pivot would be "outdoors".
+    const f = fake(() => true, false);
+    expect(surfaceViewerCell(f.world, PLAYER, v(-2), v(-0.5))).toBe(PLAYER);
+    expect(f.reached.length).toBe(0);
+    // ...and a path into a known cell still decides from that cell, as before
+    const g = fake((cell) => cell === A, false);
+    expect(surfaceViewerCell(g.world, PLAYER, v(7), v(-0.5))).toBe(0);
+    expect(g.reached.every((r) => r.cell === A)).toBe(true);
   });
 
   it('the path cap is the real longest boom: the far zoom limit at the steepest elevation, plus a metre', () => {
@@ -891,7 +927,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('B
   for (const boom of [4.183, 5.225]) {
     it(`frame by frame, boom ${boom} m, the drawn player 0 to 0.15 m behind the body: never drawn from a cell with the camera on the street`, () => {
       let entered = 0, pivotOut = 0;
-      for (const lag of [0, 0.03, 0.06, 0.1, 0.13, 0.15]) {
+      for (const lag of [0, 0.03, 0.06, 0.1, 0.13, 0.15, 0.2, 0.25, 0.28]) {
         const frames = walkIn(lag, boom);
         for (const [i, f] of frames.entries()) {
           if ((f.playerCell & 0xffff) >= 0x100) entered++;
@@ -906,4 +942,17 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('B
       expect(pivotOut).toBeGreaterThan(10);
     });
   }
+  // The bound (review of #707): the walk reaches the land cells from the pivot only within a viewer radius (0.3 m) of the
+  // doorway's portal area. The step smoother's lag is at most one step (about 0.13 m at a run), well inside it; a drawn player
+  // trailing 0.4 m or more would still flash for a frame (the pre-fix behaviour), and this pins where that starts.
+  it('the bound: a drawn player 0.4 m or more behind the body is past a viewer radius of the portal, and keeps the player\'s cell on the crossing frames', () => {
+    for (const boom of [4.183, 5.225]) {
+      for (const lag of [0.4, 0.5]) {
+        const bad = walkIn(lag, boom).filter((f) => f.camCell === 0 && (f.viewer & 0xffff) >= 0x100);
+        expect(bad.length, `boom ${boom} lag ${lag}`).toBeGreaterThan(0);
+        // only the crossing frames: the body in the building, the pivot still out in no cell
+        for (const f of bad) { expect(f.playerCell & 0xffff).toBeGreaterThanOrEqual(0x100); expect(f.pivotCell).toBe(0); }
+      }
+    }
+  });
 });

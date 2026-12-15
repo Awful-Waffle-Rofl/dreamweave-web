@@ -17965,7 +17965,9 @@ async function main() {
        * step): the doorway walk recorder's controlled stand-in for the lag that put the camera's pivot outside a doorway the body had entered.
        */
       setStepLagOverride: (metres: number | null) => {
-        stepLagOverride = metres === null || !Number.isFinite(metres) ? null : metres;
+        // at most 1 m (the smoother's own lag is at most one step); the move direction is re-learnt from the next move
+        stepLagOverride = metres === null || !Number.isFinite(metres) ? null : Math.min(Math.abs(metres), 1);
+        lastBodyMove.x = 0; lastBodyMove.z = 0;
         return stepLagOverride;
       },
       collisionState: () => ({
@@ -22679,9 +22681,12 @@ async function main() {
         after: { x: playerWorldX, y: characterFeetY, z: playerWorldZ },
         dt: physDt,
       });
-      const bodyMoveX = playerWorldX - (prePhysicsPlayerX + frameCoastX), bodyMoveZ = playerWorldZ - (prePhysicsPlayerZ + frameCoastZ);
-      if (Math.hypot(bodyMoveX, bodyMoveZ) > 1e-6) { lastBodyMove.x = bodyMoveX; lastBodyMove.z = bodyMoveZ; }
-      const drawLag = stepLagOverride === null ? smoothedLag : forcedStepLag(forcedLag, lastBodyMove, stepLagOverride);
+      let drawLag = smoothedLag;
+      if (stepLagOverride !== null) { // debug only (acDebug.setStepLagOverride): no per-frame cost while it is off
+        const bodyMoveX = playerWorldX - (prePhysicsPlayerX + frameCoastX), bodyMoveZ = playerWorldZ - (prePhysicsPlayerZ + frameCoastZ);
+        if (Math.hypot(bodyMoveX, bodyMoveZ) > 1e-6) { lastBodyMove.x = bodyMoveX; lastBodyMove.z = bodyMoveZ; }
+        drawLag = forcedStepLag(forcedLag, lastBodyMove, stepLagOverride);
+      }
       playerDrawX = playerWorldX - drawLag.x;
       playerDrawZ = playerWorldZ - drawLag.z;
       const drawFeetY = characterFeetY - drawLag.y;
