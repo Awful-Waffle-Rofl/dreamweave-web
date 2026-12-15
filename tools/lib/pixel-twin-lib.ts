@@ -181,17 +181,17 @@ export function sampleTwinTask(o: SampleOptions): string {
     // keeps the camera moving by about 1e-11..1e-9 per frame even at dt 0 (the second live run, 2026-12-08: camera matrix deltas of
     // that size between consecutive dt-0 frames, with 1-LSB sky flicker and no other state change). camPinDelta reports the
     // largest such correction the pin made.
-    const cam0 = sm.camera;
+    const rec0 = sm.cameraRecord;
     let pin = null;
     sm.render = function () {
-      const c = sm.camera;
-      if (c === cam0 && c.position && c.quaternion) {
-        if (!pin) pin = { p: c.position.toArray(), q: c.quaternion.toArray(), s: c.scale.toArray() };
+      const c = sm.cameraRecord;
+      if (c === rec0 && c.pos && c.quat) {
+        if (!pin) pin = { p: Array.from(c.pos), q: Array.from(c.quat) };
         else {
-          const p = c.position.toArray(), q = c.quaternion.toArray();
+          const p = Array.from(c.pos), q = Array.from(c.quat);
           for (let i = 0; i < 3; i++) out.camPinDelta = Math.max(out.camPinDelta, Math.abs(p[i] - pin.p[i]));
           for (let i = 0; i < 4; i++) out.camPinDelta = Math.max(out.camPinDelta, Math.abs(q[i] - pin.q[i]));
-          c.position.fromArray(pin.p); c.quaternion.fromArray(pin.q); c.scale.fromArray(pin.s); c.updateMatrixWorld(true);
+          sm.publishCameraPose(pin.p[0], pin.p[1], pin.p[2], { x: pin.q[0], y: pin.q[1], z: pin.q[2], w: pin.q[3] });
         }
       }
       // The positive control hides its creatures for the draw only: the frame step itself re-derives every root's \`visible\`
@@ -213,8 +213,8 @@ export function sampleTwinTask(o: SampleOptions): string {
     };
     const pickCreature = () => {
       const som = ac.serverObjectManager; if (!som || !som.getAllObjects) return null;
-      const cam = sm.camera; cam.updateMatrixWorld();
-      const V = cam.matrixWorldInverse.elements, P = cam.projectionMatrix.elements;
+      const camRec = sm.cameraRecord;
+      const V = camRec.view, P = camRec.projection;
       const player = null; // C1b-3e-3: the player is not in getAllObjects() and has no mesh: nothing to exclude
       const cands = [];
       for (const [guid, so] of som.getAllObjects()) {
@@ -240,8 +240,8 @@ export function sampleTwinTask(o: SampleOptions): string {
     // A diagnosis only: a page it cannot read (a missing scene or matrix) gives no drift record, never a failed sample.
     const fingerprint = () => { try { return fingerprintOf(); } catch (e) { return null; } };
     const fingerprintOf = () => {
-      const cam = sm.camera; cam.updateMatrixWorld();
-      const o = { cam: Array.from(cam.matrixWorld.elements), proj: Array.from(cam.projectionMatrix.elements), roots: new Map(), lights: [], fog: '', nodes: 0, sum: 0 };
+      const camRec = sm.cameraRecord;
+      const o = { cam: Array.from(camRec.world), proj: Array.from(camRec.projection), roots: new Map(), lights: [], fog: '', nodes: 0, sum: 0 };
       const som = ac.serverObjectManager;
       if (som && som.getAllObjects) for (const [g, so] of som.getAllObjects()) {
         const m = nodeOf(so, 'perf-pixel-twin'); if (!m) continue;

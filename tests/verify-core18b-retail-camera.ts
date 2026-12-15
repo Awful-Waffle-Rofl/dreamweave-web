@@ -17,7 +17,8 @@
 import { describe, it, expect } from 'vitest';
 import { Vec3 } from '../packages/world-geom/src/math/vec3obj.js';
 import { eulerYXZ } from './_harness/quatMath.js';
-import * as THREE from 'three';
+import { quat } from '@ac/world-geom/math/index.js';
+import { worldToNdcInto } from '@ac/world-geom/cameraMatrices.js';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import { RetailCameraRig } from '../packages/renderer/src/scene/RetailCameraRig.js';
 import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
@@ -43,18 +44,16 @@ function settle(c: CameraController, frames = 300): void {
  * Compose the frame the way main.ts does: feet at the origin, facing yaw 0,
  * the camera on the boom from the pivot, rotated by the controller.
  */
-function composedCamera(c: CameraController, sm: SceneManager): THREE.PerspectiveCamera {
-  const cam = sm.camera;
+function composedCamera(c: CameraController, sm: SceneManager): SceneManager {
   const boom = c.thirdPersonBoom();
   const yaw = c.yaw;
-  cam.position.set(Math.sin(yaw) * boom.back, CAMERA_DEFAULT_PIVOT_Z + boom.up, Math.cos(yaw) * boom.back);
-  cam.rotation.set(c.viewPitch, yaw, 0, 'YXZ');
-  cam.updateMatrixWorld(true);
-  return cam;
+  const q = quat.setFromEuler(new Float64Array(4), c.viewPitch, yaw, 0, 'YXZ');
+  sm.publishCameraPose(Math.sin(yaw) * boom.back, CAMERA_DEFAULT_PIVOT_Z + boom.up, Math.cos(yaw) * boom.back, { x: q[0], y: q[1], z: q[2], w: q[3] });
+  return sm;
 }
 
-function screenY(cam: THREE.PerspectiveCamera, p: Vec3, h: number): number {
-  const v = new THREE.Vector3(p.x, p.y, p.z).project(cam);
+function screenY(sm: SceneManager, p: Vec3, h: number): number {
+  const v = worldToNdcInto({ x: 0, y: 0, z: 0 }, sm.cameraRecord, p.x, p.y, p.z);
   return (1 - v.y) / 2 * h;
 }
 
@@ -139,21 +138,21 @@ describe('CORE.18.b — retail world projection', () => {
   it('SceneManager applies it on resize and on a Field of View change', () => {
     const sm = new SceneManager();
     sm.resize(1600, 900);
-    expect(sm.camera.fov).toBeCloseTo(53.64, 2);
+    expect(sm.cameraRecord.fovDeg).toBeCloseTo(53.64, 2);
     expect(sm.gameFov).toBe(90);
     sm.setGameFov(120);
-    expect(sm.camera.fov).toBeCloseTo(71.52, 2);
+    expect(sm.cameraRecord.fovDeg).toBeCloseTo(71.52, 2);
     sm.resize(1024, 768);
-    expect(sm.camera.fov).toBeCloseTo(retailVerticalFovDeg(120, 1024 / 768)!, 6);
-    const before = sm.camera.fov;
+    expect(sm.cameraRecord.fovDeg).toBeCloseTo(retailVerticalFovDeg(120, 1024 / 768)!, 6);
+    const before = sm.cameraRecord.fovDeg;
     sm.resize(400, 900); // aspect 0.44 → out of range → rejected
-    expect(sm.camera.fov).toBe(before);
+    expect(sm.cameraRecord.fovDeg).toBe(before);
   });
 
   it('the composed default frame matches the retail 1600x900 capture', () => {
     const sm = new SceneManager();
     sm.resize(1600, 900);
-    const c = new CameraController(sm.camera);
+    const c = new CameraController();
     settle(c);
     const cam = composedCamera(c, sm);
     // The player faces yaw 0 → forward is (−sin 0, 0, −cos 0) = −z.
@@ -198,16 +197,16 @@ describe('CORE.18.b — the rising boom collides along its own direction', () =>
 });
 
 /**
- * C13a - the world camera record is what SceneManager builds from the game settings and the published pose, and the three camera is FED from it. Expected values are the OLD
+ * C13a - the world camera record is what SceneManager builds from the game settings and the published pose. Expected values are the OLD
  * code's (tests/_harness/cameraRecordGolden.ts: three's camera as SceneManager built it with mirrorCameraX / applyGameFov, matrices by three's own updateMatrixWorld).
  */
-describe('the camera record (C13a): SceneManager writes it, the three camera is fed from it', () => {
+describe('the camera record (C13a): SceneManager writes it', () => {
   const near = (got: ArrayLike<number>, want: ArrayLike<number>, what: string): void => {
     expect(got.length).toBe(want.length);
     for (let i = 0; i < want.length; i++) expect(Math.abs(got[i] - want[i]) <= 1e-9 * Math.max(1, Math.abs(want[i])), `${what}[${i}]: ${got[i]} vs ${want[i]}`).toBe(true);
   };
   for (const g of CAMERA_GOLDEN) {
-    it(`${g.label}: the record's lens and matrices, and the fed three camera's, are the old camera's`, () => {
+    it(`${g.label}: the record's lens and matrices are the old camera's`, () => {
       const sm = new SceneManager();
       if (g.game.fov !== 90) sm.setGameFov(g.game.fov);
       sm.resize(g.game.size[0], g.game.size[1]);
@@ -218,48 +217,26 @@ describe('the camera record (C13a): SceneManager writes it, the three camera is 
       near(rec.view, g.matrixWorldInverse, 'record view');
       near(rec.projection, g.projectionMatrix, 'record projection');
       near(rec.frustum, g.frustum.flat(), 'record frustum');
-      // The three camera: lens fields, projection and (after its own matrix update) the view are the record's, which are the old camera's.
-      const cam = sm.camera;
-      expect([cam.fov, cam.aspect, cam.near, cam.far]).toEqual([rec.fovDeg, rec.aspect, rec.near, rec.far]);
-      near(cam.projectionMatrix.elements, g.projectionMatrix, 'three projection');
-      near(cam.projectionMatrixInverse.elements, g.projectionMatrixInverse, 'three projection inverse');
-      expect([cam.position.x, cam.position.y, cam.position.z]).toEqual(g.pos);
-      // NO updateMatrixWorld here: the matrices on the three camera are the ones publishCameraPose fed (what the three consumers read in production).
-      near(cam.matrixWorldInverse.elements, g.matrixWorldInverse, 'three view');
-      near(cam.matrixWorld.elements, rec.world, 'three world');
+      expect([rec.pos[0], rec.pos[1], rec.pos[2]]).toEqual(g.pos);
+      near(rec.projectionInverse, g.projectionMatrixInverse, 'record projection inverse');
     });
   }
 
-  it('the pose feed alone keeps the three camera\'s matrices current: publish pose A then B and read matrixWorld / matrixWorldInverse with no updateMatrixWorld (a camera the feed leaves stale fails here)', () => {
-    const sm = new SceneManager();
-    sm.resize(1600, 900);
-    const [a, b] = [CAMERA_GOLDEN[0], CAMERA_GOLDEN[2]];
-    for (const g of [a, b]) {
-      sm.publishCameraPose(g.pos[0], g.pos[1], g.pos[2], { x: g.quat[0], y: g.quat[1], z: g.quat[2], w: g.quat[3] });
-      near(sm.camera.matrixWorld.elements, sm.cameraRecord.world, `${g.label} matrixWorld`);
-      near(sm.camera.matrixWorldInverse.elements, sm.cameraRecord.view, `${g.label} matrixWorldInverse`);
-      expect(sm.camera.matrixWorld.elements.some((v) => v !== 0)).toBe(true);
-    }
-    expect(a.matrixWorldInverse).not.toEqual(b.matrixWorldInverse); // the two poses differ, so a feed that did nothing cannot pass twice
-  });
-
-  it('a lens change reaches the record: the viewport aspect and the portal zoom\'s near plane (and the three camera follows it)', () => {
+  it('a lens change reaches the record: the viewport aspect and the portal zoom\'s near plane ', () => {
     const sm = new SceneManager();
     sm.resize(1600, 900);
     sm.resize(1000, 900);
     expect(sm.cameraRecord.aspect).toBeCloseTo(1000 / 900, 12);
-    expect(sm.camera.aspect).toBe(sm.cameraRecord.aspect);
     // The projection carries the new aspect: x scale * aspect = y scale (the mirror only flips the x sign), and the vertical scale followed the retail field of view.
     const pr = sm.cameraRecord.projection;
     expect(Math.abs(pr[0]) * sm.cameraRecord.aspect).toBeCloseTo(Math.abs(pr[5]), 12);
     sm.setViewDistanceRatio(1000);
     expect(sm.cameraRecord.near).toBeLessThan(0.001);
-    expect(sm.camera.near).toBe(sm.cameraRecord.near);
     sm.setViewDistanceRatio(null);
     expect(sm.cameraRecord.near).toBe(0.1);
   });
 
-  it('haze\'s far-plane write (the record\'s setLens then update) survives a later lens write and reaches the fed three camera on the next pose publish', () => {
+  it('haze\'s far-plane write (the record\'s setLens then update) survives a later lens write ', () => {
     const sm = new SceneManager();
     sm.resize(1600, 900);
     const rec = sm.cameraRecord;
@@ -269,6 +246,5 @@ describe('the camera record (C13a): SceneManager writes it, the three camera is 
     expect(rec.projection[10]).toBeCloseTo(-(6000 + 0.1) / (6000 - 0.1), 12);
     sm.resize(1280, 720); // a later lens write keeps the far plane
     expect(rec.far).toBe(6000);
-    expect(sm.camera.far).toBe(6000);
   });
 });

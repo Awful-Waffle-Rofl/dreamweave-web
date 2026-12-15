@@ -127,9 +127,9 @@ const HEADING_JS = (frames: number): string => `(async () => {
     if (left > 0) buckets[k] = left;
   }
   const playerDraws = Math.round(Object.values(mine).reduce((a, b) => a + b, 0) / ${frames} * 10) / 10;
-  sm.camera.updateMatrixWorld();
+  const camRec = sm.cameraRecord;
   return { draws: Math.round((dc.drawsPerFrame - playerDraws) * 10) / 10, playerDraws, buckets,
-    matrixWorld: Array.from(sm.camera.matrixWorld.elements), projectionMatrix: Array.from(sm.camera.projectionMatrix.elements) };
+    matrixWorld: Array.from(camRec.world), projectionMatrix: Array.from(camRec.projection) };
 })()`;
 
 /** Every server object's CreateObject at its last server position, and which ones do not survive JSON. */

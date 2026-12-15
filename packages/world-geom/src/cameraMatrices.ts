@@ -1,7 +1,7 @@
 /**
  * The world camera as plain matrices, three-free: the lens (field of view and near plane from the Config preference, the
  * viewport and the portal zoom), the projection with the CORE.18 mirror, and the view matrix from a pose. The three.js client
- * gets these from its PerspectiveCamera (scene/SceneManager.ts applyGameFov, scene/WorldMirror.ts mirrorCameraX, the camera's
+ * got these from its PerspectiveCamera (scene/SceneManager.ts applyGameFov, the retired scene/WorldMirror.ts mirrorCameraX, the camera's
  * matrixWorldInverse); the acgl2 renderer has no camera object and calls these instead.
  *
  * Every function repeats three r186's arithmetic operation for operation (PerspectiveCamera.updateProjectionMatrix, then the
@@ -9,7 +9,7 @@
  * of zero included. All matrices are column-major, written into any indexable (Float64Array, Float32Array, number[]).
  *
  * Axes follow the renderer: three space (Y up), the camera looks down its local -Z. The mirror negates clip-space x so
- * Dereth is not drawn as its east-west mirror image (WorldMirror.ts explains why it is a projection matter).
+ * Dereth is not drawn as its east-west mirror image (the retired scene/WorldMirror.ts explained why it is a projection matter).
  */
 
 /**
@@ -199,7 +199,7 @@ export function cameraViewMatrixInto<T extends { [i: number]: number }>(out: T, 
 /**
  * `out` = the perspective projection three's PerspectiveCamera builds (zoom 1, no view offset or film offset, WebGL depth range)
  * for a vertical `fovDeg`, `aspect` (width / height), `near` and `far`; with `mirrorX` (the default: the world camera) it is
- * premultiplied by scale(-1, 1, 1), the CORE.18 mirror, exactly as WorldMirror.mirrorCameraX does.
+ * premultiplied by scale(-1, 1, 1), the CORE.18 mirror, exactly as the retired WorldMirror.mirrorCameraX did.
  */
 export function cameraProjectionInto<T extends { [i: number]: number }>(out: T, fovDeg: number, aspect: number, near: number, far: number, mirrorX = true): T {
   const DEG2RAD = Math.PI / 180;
@@ -266,6 +266,33 @@ export function worldToViewInto<T extends PointOut>(out: T, cam: CameraMatrices,
 export function worldToNdcInto<T extends PointOut>(out: T, cam: CameraMatrices, x: number, y: number, z: number): T {
   applyMatrix4Point(out, cam.view, x, y, z);
   return applyMatrix4Point(out, cam.projection, out.x, out.y, out.z);
+}
+
+/** The two world-camera matrices an NDC unprojection reads: `world` (three's `matrixWorld`) and `projectionInverse` (`projectionMatrixInverse`), column-major. A `CameraRecord` is one. */
+export interface CameraUnprojection {
+  readonly world: ArrayLike<number>;
+  readonly projectionInverse: ArrayLike<number>;
+}
+
+/** A ray's two points, written in place (`PickRay`'s `origin` and `direction`). */
+export interface RayOut { origin: PointOut; direction: PointOut }
+
+/**
+ * `out` = the world ray through a point of the view in normalised device coordinates, as `THREE.Raycaster.setFromCamera(ndc, perspectiveCamera)` makes it (three r186), operation for
+ * operation: the origin is the camera's position (translation of `world`), the direction the unit vector from there to the NDC point (x, y, 0.5) unprojected
+ * (`projectionInverse`, then `world`, each with the perspective divide). The CORE.18 mirror is in the projection, so a point on the screen's right is east of a camera facing north.
+ * Returns `out`; allocates nothing.
+ */
+export function rayThroughNdcInto<T extends RayOut>(out: T, cam: CameraUnprojection, ndcX: number, ndcY: number): T {
+  const w = cam.world, o = out.origin, d = out.direction;
+  o.x = w[12]; o.y = w[13]; o.z = w[14];
+  applyMatrix4Point(d, cam.projectionInverse, ndcX, ndcY, 0.5);
+  applyMatrix4Point(d, w, d.x, d.y, d.z);
+  d.x -= o.x; d.y -= o.y; d.z -= o.z;
+  // Vector3.normalize: divideScalar(length || 1), i.e. multiplyScalar(1 / length).
+  const inv = 1 / (Math.sqrt(d.x * d.x + d.y * d.y + d.z * d.z) || 1);
+  d.x *= inv; d.y *= inv; d.z *= inv;
+  return out;
 }
 
 /** The six frustum planes' float count: right, left, bottom, top, far, near (three's `Frustum.planes` order), each as normal x, y, z then the constant. */

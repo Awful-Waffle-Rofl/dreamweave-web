@@ -197,7 +197,7 @@ import { IndoorViewRecord, floodIndoorClips, backdropVisible as recordBackdropVi
 import { Acgl2ObjectFeed } from './dreamweave/acgl2/objectFeed.js';
 import { SelfFeedSource } from './dreamweave/acgl2/selfSource.js';
 import { createSelectionApplier, createSelfSourceDeps } from './dreamweave/acgl2/selfGlue.js';
-import { acgl2FindUnderRay } from './dreamweave/acgl2/pick.js';
+import { acgl2FindUnderRay, aimPickCaster, aimPickCasterAlong, aimPickCasterAt, createPickCaster } from './dreamweave/acgl2/pick.js';
 import { skyFrameSource } from './dreamweave/acgl2/skySource.js';
 import { SkyWeatherEmitters } from './dreamweave/acgl2/skyWeather.js';
 import { WorldParticleAdopter } from './dreamweave/acgl2/worldParticles.js';
@@ -4609,8 +4609,8 @@ async function main() {
    * default" (ACE comment, line 198).
    */
   let lastAttackerGuid: number | null = null;
-  const raycaster = new THREE.Raycaster();
-  const mouseNdc = new THREE.Vector2();
+  /** The one pick ray every mouse find reads (dreamweave/acgl2/pick.ts): aimed through the camera record by `aimPickCaster`. */
+  const pickCaster = createPickCaster();
 
   /**
    * GAP.21 — if a use-with-target source is armed, this selection is the
@@ -4702,7 +4702,7 @@ async function main() {
   };
   function findUnderRay(): import('./world/ServerObjectManager.js').ServerObject | OwnFind | null {
     // acgl2 answers for the objects it draws (dreamweave/acgl2/pick.ts); what it did not draw is absent.
-    const pick = serverObjectManager ? acgl2FindUnderRay(acgl2PickFeed, serverObjectManager, raycaster, acgl2DrewFrame(), ownPickHit) : null;
+    const pick = serverObjectManager ? acgl2FindUnderRay(acgl2PickFeed, serverObjectManager, pickCaster, acgl2DrewFrame(), ownPickHit) : null;
     const self = ownFindOf(pick?.distance);
     if (self) {
       const held = heldItemById(self.id);
@@ -4999,10 +4999,7 @@ async function main() {
     releaseChatFocus(document);
 
     const rect = sceneManager.renderer!.domElement.getBoundingClientRect();
-    mouseNdc.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
-    mouseNdc.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
-
-    raycaster.setFromCamera(mouseNdc, sceneManager.camera);
+    aimPickCaster(pickCaster, sceneManager.cameraRecord, event.clientX, event.clientY, rect);
 
     // GAP.84 — an armed Examine/Use target mode consumes the next click on
     // a world object (retail ExecuteTargetModeForItem, decompiled
@@ -5147,9 +5144,7 @@ async function main() {
     if (!gameStarted || !sceneManager.renderer || !serverObjectManager) return;
 
     const rect = sceneManager.renderer!.domElement.getBoundingClientRect();
-    mouseNdc.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
-    mouseNdc.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
-    raycaster.setFromCamera(mouseNdc, sceneManager.camera);
+    aimPickCaster(pickCaster, sceneManager.cameraRecord, event.clientX, event.clientY, rect);
 
     const found = findUnderRay();
     // SWEEP1006B.player-input.player-own-body-can-t — a double-click on our
@@ -5240,9 +5235,7 @@ async function main() {
     if (!gameStarted || !sceneManager.renderer) return;
 
     const rect = canvasViewport;
-    mouseNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
-    mouseNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
-    raycaster.setFromCamera(mouseNdc, sceneManager.camera);
+    aimPickCaster(pickCaster, sceneManager.cameraRecord, clientX, clientY, rect);
 
     if (serverObjectManager) {
       // VISUAL.stray-chest-name-label — our own character is in the find
@@ -5310,9 +5303,7 @@ async function main() {
     rightButtonIsMouseLook: () => CameraController.rightButtonHoldsMouseLook(),
     pick: (event) => {
       const rect = sceneManager.renderer!.domElement.getBoundingClientRect();
-      mouseNdc.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
-      mouseNdc.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
-      raycaster.setFromCamera(mouseNdc, sceneManager.camera);
+      aimPickCaster(pickCaster, sceneManager.cameraRecord, event.clientX, event.clientY, rect);
       // SWEEP1006B.player-input.player-own-body-can-t — our own body is a find.
       const found = findUnderRay();
       return found && 'ownGuid' in found ? { guid: found.ownGuid, self: true as const } : found;
@@ -7513,11 +7504,9 @@ async function main() {
   function findWorldObjectAt(clientX: number, clientY: number): PlaceIn3DTarget | null {
     if (!sceneManager.renderer) return null;
     const rect = sceneManager.renderer.domElement.getBoundingClientRect();
-    mouseNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
-    mouseNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
-    raycaster.setFromCamera(mouseNdc, sceneManager.camera);
+    aimPickCaster(pickCaster, sceneManager.cameraRecord, clientX, clientY, rect);
     // acgl2 answers for the objects it draws (dreamweave/acgl2/pick.ts); what it did not draw is absent.
-    const pick = serverObjectManager ? acgl2FindUnderRay(acgl2PickFeed, serverObjectManager, raycaster, acgl2DrewFrame(), ownPickHit) : null;
+    const pick = serverObjectManager ? acgl2FindUnderRay(acgl2PickFeed, serverObjectManager, pickCaster, acgl2DrewFrame(), ownPickHit) : null;
     const hit = pick?.obj ?? null;
     if (aceCharGuid) {
       const self = ownFindOf(pick?.distance);
@@ -17310,7 +17299,7 @@ async function main() {
        * BUG.weenie-targettype-discarded — live-verification hooks. Select a
        * server object through the REAL click path (selectTarget →
        * consumePendingUseWithTarget compatibility gate), exactly what a
-       * world click does after the raycaster resolves the hit.
+       * world click does after the pick resolves the hit.
        */
       selectServerObject: (guid: number): boolean => {
         const obj = serverObjectManager?.getObject(guid);
@@ -17677,6 +17666,10 @@ async function main() {
       /** The combat mode the HUD shows now ('peace' | 'melee' | 'missile' | 'magic'): the read-back of `combatMode(mode)`. */
       combatModeNow: () => gameUI.hudState.combatMode === CombatMode.Magic ? 'magic' : gameUI.hudState.combatMode === CombatMode.Melee ? 'melee' : gameUI.hudState.combatMode === CombatMode.Missile ? 'missile' : 'peace',
       getTarget: () => currentTargetGuid,
+      /** The guid the last hover find (the per-frame sr_MouseOver find: `hoverWorldAt`) named, 0 for none: what the pick live check reads after a mouse move. */
+      hoverFound: () => lastHoverFoundGuid,
+      /** The guid the mouse find names at a client point (0 for none), without a mouse event: the pick live check scans a door's screen box for the points that are unambiguously the door. */
+      findAt: (x: number, y: number): number => findWorldObjectAt(x, y)?.id ?? 0,
       getObjects: () => {
         // guid is intentionally returned as a number — feeding it back into
         // acDebug.attack/equip/etc. previously broke silently when the helper
@@ -17973,13 +17966,14 @@ async function main() {
       ownBodyPickProbe: (aimHeld = false) => {
         // The own-body find as the mouse find makes it (acgl2's layer pick, then the retail own-body rule).
         if (!selfFindable() || !acgl2PickFeed || !aceCharGuid) return null;
-        const chest = new THREE.Vector3(playerWorldX, playerFeetY + 1.0, playerWorldZ);
-        const cam = new THREE.Vector3().fromArray(sceneManager.cameraRecord.pos);
+        const chestX = playerWorldX, chestY = playerFeetY + 1.0, chestZ = playerWorldZ;
+        const cp = sceneManager.cameraRecord.pos;
+        const caster = createPickCaster();
         if (!aimHeld) {
-          const rc = new THREE.Raycaster(cam.clone(), chest.clone().sub(cam).normalize());
-          acgl2FindUnderRay(acgl2PickFeed, serverObjectManager!, rc, acgl2DrewFrame(), ownPickHit);
+          const toChest = aimPickCasterAt(caster, cp[0], cp[1], cp[2], chestX, chestY, chestZ);
+          acgl2FindUnderRay(acgl2PickFeed, serverObjectManager!, caster, acgl2DrewFrame(), ownPickHit);
           const hit = ownFindOf(undefined);
-          return hit ? { distance: hit.distance, id: hit.id, toChest: cam.distanceTo(chest), heldGuid: 0 } : null;
+          return hit ? { distance: hit.distance, id: hit.id, toChest, heldGuid: 0 } : null;
         }
         // The held copy's world position is not on its record (it hangs on the holder's part chain in the layer), so the item is found by SCANNING: parallel rays in a 1.2 m square
         // around the chest, from the four horizontal sides, at 4 cm. The first ray whose own find is the held item's guid is the answer; what the scan saw otherwise is reported.
@@ -17988,14 +17982,12 @@ async function main() {
         const seen = new Set<number>();
         let rays = 0;
         for (let side = 0; side < 4; side++) {
-          const out = new THREE.Vector3(side === 0 ? 1 : side === 1 ? -1 : 0, 0, side === 2 ? 1 : side === 3 ? -1 : 0);
-          const across = new THREE.Vector3(-out.z, 0, out.x);
+          const outX = side === 0 ? 1 : side === 1 ? -1 : 0, outZ = side === 2 ? 1 : side === 3 ? -1 : 0;
+          const acrossX = -outZ, acrossZ = outX;
           for (let i = -15; i <= 15; i++) for (let j = -15; j <= 15; j++) {
             rays++;
-            const o = chest.clone().addScaledVector(out, 2.5).addScaledVector(across, i * 0.04);
-            o.y += j * 0.04;
-            const rc = new THREE.Raycaster(o, out.clone().negate());
-            acgl2FindUnderRay(acgl2PickFeed, serverObjectManager!, rc, acgl2DrewFrame(), ownPickHit);
+            aimPickCasterAlong(caster, chestX + outX * 2.5 + acrossX * (i * 0.04), chestY + j * 0.04, chestZ + outZ * 2.5 + acrossZ * (i * 0.04), -outX, 0, -outZ);
+            acgl2FindUnderRay(acgl2PickFeed, serverObjectManager!, caster, acgl2DrewFrame(), ownPickHit);
             if (ownPickHit.guid !== 0) seen.add(ownPickHit.guid);
             const hit = ownFindOf(undefined);
             if (hit && hit.id === heldGuid) return { distance: hit.distance, id: hit.id, toChest: 2.5, heldGuid, rays };

@@ -33,10 +33,10 @@ describe.skipIf(!hasCellDat)('Phase 11: Three.js Scene + Camera + Textured Terra
 
   // ───────── SceneManager ─────────
   describe('SceneManager', () => {
-    it('creates Scene and PerspectiveCamera', () => {
+    it('creates the Scene and the world camera record', () => {
       const sm = new SceneManager();
       expect(sm.scene).toBeInstanceOf(THREE.Scene);
-      expect(sm.camera).toBeInstanceOf(THREE.PerspectiveCamera);
+      expect(sm.cameraRecord.mirrored).toBe(true);
     });
 
     it('scene has no light of its own', () => {
@@ -59,7 +59,7 @@ describe.skipIf(!hasCellDat)('Phase 11: Three.js Scene + Camera + Textured Terra
 
     it('camera has default position above ground', () => {
       const sm = new SceneManager();
-      expect(sm.camera.position.y).toBeGreaterThan(0);
+      expect(sm.cameraRecord.pos[1]).toBeGreaterThan(0);
     });
 
     it('renderer is null before initRenderer', () => {
@@ -82,7 +82,7 @@ describe.skipIf(!hasCellDat)('Phase 11: Three.js Scene + Camera + Textured Terra
     it('resize updates camera aspect ratio', () => {
       const sm = new SceneManager();
       sm.resize(1920, 1080);
-      expect(sm.camera.aspect).toBeCloseTo(1920 / 1080, 2);
+      expect(sm.cameraRecord.aspect).toBeCloseTo(1920 / 1080, 2);
     });
 
     it('fog is set when configured', () => {

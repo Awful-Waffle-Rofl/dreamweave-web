@@ -19,7 +19,6 @@ import { RegionDesc } from '../../../packages/dat-parser/src/file-types/RegionDe
 import { CellLandblock } from '../../../packages/dat-parser/src/file-types/CellLandblock.js';
 import { SceneManager } from '../../../packages/renderer/src/scene/SceneManager.js';
 import type { WorldCanvas } from '../../../packages/renderer/src/scene/WorldCanvas.js';
-import { installMirrorAwareCulling, type MirrorCullingRenderer } from '../../../packages/renderer/src/scene/WorldMirror.js';
 import { TextureManager } from '../../../packages/renderer/src/models/TextureManager.js';
 import { MaterialFactory } from '../../../packages/renderer/src/models/MaterialFactory.js';
 import { ModelRenderer } from '../../../packages/renderer/src/models/ModelRenderer.js';
@@ -144,7 +143,6 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
   // renderer is assigned instead and given what initRenderer gives it (SceneManager.ts:172-179).
   const sceneManager = new SceneManager({ clearColor: 0x87ceeb, fogColor: 0x87ceeb, fogNear: 300, fogFar: 1800 });
   const { renderer, stub } = createStubRenderer(CENSUS_VIEWPORT.width, CENSUS_VIEWPORT.height, { extensions: CENSUS_GL_EXTENSIONS });
-  installMirrorAwareCulling(renderer as unknown as MirrorCullingRenderer);
   renderer.setClearColor(sceneManager.clearColor);
   // The census draws with a real THREE.WebGLRenderer on the stub GL (it counts three's draws); SceneManager only sizes it here, so the slice it touches is all it needs.
   sceneManager.renderer = renderer as unknown as WorldCanvas;

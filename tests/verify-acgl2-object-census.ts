@@ -197,7 +197,7 @@ describe('the page task', () => {
     const js = objectCensusJs({ itemTypeCreature: 16, descFlagPlayer: 8 }, 30);
     expect(js.includes('`')).toBe(false);
     expect(() => new Script(js)).not.toThrow();
-    expect(js).toContain('serverObjectManager'); expect(js).toContain('matrixWorldInverse'); expect(js).toContain('o.objCellId'); // the cell comes from the host record first
+    expect(js).toContain('serverObjectManager'); expect(js).toContain('sm.cameraRecord'); expect(js).toContain('o.objCellId'); // the cell comes from the host record first
     expect(js).toContain('acDebug.dungeonCellDrawn'); expect(js).toContain('cellDrawn: dungeonDrawn(o)'); // the dungeon cell answer (surfaceCellDrawn is undefined for a dungeon cell)
     expect(js).not.toContain('renderBufferDirect'); // no three draw hook: the reference is the host's records
   });
@@ -208,7 +208,7 @@ describe('the page task reads the drawn stamp from the object records', () => {
   const run = (objs: Array<[number, Record<string, unknown>]>, selfStamp: number): { objects: Array<{ guid: number; drawn: boolean }>; player: { present: boolean; drawn: boolean } | null } => {
     const win: Record<string, unknown> = {
       __ac: {
-        sceneManager: { scene: { children: [] }, camera: null }, serverObjectManager: { getAllObjects: () => new Map(objs), ownGuids: () => [], records: { self: { drawnFrame: selfStamp, partCount: 5 } } },
+        sceneManager: { scene: { children: [] }, cameraRecord: null }, serverObjectManager: { getAllObjects: () => new Map(objs), ownGuids: () => [], records: { self: { drawnFrame: selfStamp, partCount: 5 } } },
         acgl2: { enabled: true, objectFeed: () => null },
       },
       __twin: { loop: () => undefined }, requestAnimationFrame: () => 1,
