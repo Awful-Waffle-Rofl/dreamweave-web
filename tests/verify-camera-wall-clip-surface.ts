@@ -393,28 +393,23 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('H
     loadCollisionParts(dc, [...buildingParts, ...partsOfRoots(objs, 'meshes')]);
     terrain = base.terrain as TerrainCollision;
     w = { collision: dc, terrain, seenOutside: (id) => ((env.loadEnvCell(id)?.flags ?? 0) & 1) !== 0 };
-    // The buildings' shell triangles in world space (the independent measure of the eye's distance to a wall).
-    for (const o of objs) {
-      if ((o.userData as { cellGeometry?: unknown }).cellGeometry) continue;
-      o.updateMatrixWorld(true);
-      o.traverse((m) => {
-        const mesh = m as THREE.Mesh;
-        if (!mesh.isMesh) return;
-        const pos = mesh.geometry.getAttribute('position');
-        const idx = mesh.geometry.getIndex();
-        const count = idx ? idx.count : pos.count;
-        const at = (i: number) => new THREE.Vector3().fromBufferAttribute(pos, idx ? idx.getX(i) : i).applyMatrix4(mesh.matrixWorld);
-        for (let i = 0; i + 2 < count; i += 3) {
-          const t = { a: at(i), b: at(i + 1), c: at(i + 2) };
-          tris.push(t);
-          const minX = Math.min(t.a.x, t.b.x, t.c.x), maxX = Math.max(t.a.x, t.b.x, t.c.x);
-          const minZ = Math.min(t.a.z, t.b.z, t.c.z), maxZ = Math.max(t.a.z, t.b.z, t.c.z);
-          for (let gx = Math.floor(minX) - 1; gx <= Math.floor(maxX) + 1; gx++) for (let gz = Math.floor(minZ) - 1; gz <= Math.floor(maxZ) + 1; gz++) {
-            const k = key(gx, gz);
-            const l = grid.get(k); if (l) l.push(t); else grid.set(k, [t]);
-          }
+    // The building shells (collision parts, no three mesh since the material retirement) in world space, the same independent measure.
+    for (const part of buildingParts) {
+      const m4 = new THREE.Matrix4().fromArray(Array.from(part.world as ArrayLike<number>));
+      const pos = part.positions as ArrayLike<number>;
+      const idx = part.indices as ArrayLike<number> | undefined;
+      const count = idx ? idx.length : pos.length / 3;
+      const at = (i: number) => { const v = idx ? idx[i] : i; return new THREE.Vector3(pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]).applyMatrix4(m4); };
+      for (let i = 0; i + 2 < count; i += 3) {
+        const t = { a: at(i), b: at(i + 1), c: at(i + 2) };
+        tris.push(t);
+        const minX = Math.min(t.a.x, t.b.x, t.c.x), maxX = Math.max(t.a.x, t.b.x, t.c.x);
+        const minZ = Math.min(t.a.z, t.b.z, t.c.z), maxZ = Math.max(t.a.z, t.b.z, t.c.z);
+        for (let gx = Math.floor(minX) - 1; gx <= Math.floor(maxX) + 1; gx++) for (let gz = Math.floor(minZ) - 1; gz <= Math.floor(maxZ) + 1; gz++) {
+          const k = key(gx, gz);
+          const l = grid.get(k); if (l) l.push(t); else grid.set(k, [t]);
         }
-      });
+      }
     }
   }, 180_000);
 
@@ -465,8 +460,10 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('H
       return surfaceViewerDistance(w, 0xa9b40001, pivot, b.x, b.y, b.z, b.len);
     });
     const meanMs = st.meanMs, p99Ms = st.p99Ms;
-    // Golden: sha1 of every distance (9 dp) taken from the sweep before its allocations were trimmed (head 2de4f3e7).
-    expect(st.checksum).toBe('d87ed2ce6c98b53d213ffe2cc8728851100cafef');
+    // Golden: sha1 of every distance (9 dp). Re-pinned when the three building mesh was retired: the building shells are now the collision parts the production streamer builds
+    // (CollisionPartBuilder.buildingParts), not a three mesh read back, so the part list differs from the one the earlier golden (2de4f3e7, d87ed2ce...) was taken over. The behaviour
+    // assertions below (ray defect > 500, swept < ray / 10 against the independent shell triangles) are unchanged.
+    expect(st.checksum).toBe('4a67b44db462ae9156962e3b335784d463b8811a');
     const stats = `samples ${samples}  eyes within ${eyeNear} of a shell triangle: ray ${ray}, swept ${fixed}; per clip mean ${meanMs.toFixed(3)} ms, p99 ${p99Ms.toFixed(3)} ms`;
     process.stderr.write(`[camera-wall-clip-surface] ${stats}\n`);
     expect(samples, stats).toBeGreaterThan(100_000);
