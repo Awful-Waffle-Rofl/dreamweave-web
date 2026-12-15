@@ -248,7 +248,8 @@ describe('acgl2 cell program (A2.0): baked colour + ambient + dynamic lights, pe
   it('the block declares exactly the sizes gl/Lights.ts packs, and fits the 16384 bytes a uniform block is guaranteed', () => {
     expect(GLSL_LIGHTS_BLOCK).toContain(`Light u_lights[${MAX_LIGHTS}];`);
     expect(GLSL_LIGHTS_BLOCK).toContain(`ivec4 u_lightSets[${MAX_LIGHT_SETS * 2}];`);
-    expect(LIGHTS_BYTES).toBe(16 + MAX_LIGHTS * 32 + MAX_LIGHT_SETS * 2 * 16);
+    expect(GLSL_LIGHTS_BLOCK).toContain('Light u_glow[8];');
+    expect(LIGHTS_BYTES).toBe(16 + MAX_LIGHTS * 32 + MAX_LIGHT_SETS * 2 * 16 + 8 * 32); // + the 8 glow lights
     expect(LIGHTS_BYTES).toBeLessThanOrEqual(16384);
   });
 
