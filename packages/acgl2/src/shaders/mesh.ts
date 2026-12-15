@@ -67,7 +67,6 @@ in vec2 v_duv;
 out vec4 o_color;
 ${GLSL_COLOR_FUNCS}${encodeFunc(p)}${GLSL_COLOR_PATH}${GLSL_PART_FADE}${GLSL_DETAIL_FRAGMENT}void main() {
   vec3 lit = shadedLight(v_light);
-  if (u_lightCount.z > 0) lit += glowLight(v_rel, normalize(v_nrm)); // the glow term (lamp / torch light, gl/Lights.ts "Glow lights"), per fragment, before retail's clamp
   vec2 dduvx = dFdx( v_duv ), dduvy = dFdy( v_duv );
   ivec2 st = surfaceTexel(v_slot);
   vec4 s0 = texelFetch(u_surfaces, st, 0);
@@ -75,6 +74,7 @@ ${GLSL_COLOR_FUNCS}${encodeFunc(p)}${GLSL_COLOR_PATH}${GLSL_PART_FADE}${GLSL_DET
   vec4 texel = texture(u_tex, vec3(v_uv, s0.y), u_sunColor.w);
 ${reencode(p, 'texel')}  float alpha = u_pass == 0 ? 1.0 : texel.a * (1.0 - s1.x) * partAlpha(v_part.x);
   if (u_pass == 1 && texel.a < s0.z) discard;
+  if (u_lightCount.z > 0) lit += glowLight(v_rel, normalize(v_nrm)); // the glow term (lamp / torch light, gl/Lights.ts "Glow lights"), per fragment, before retail's clamp (after the discard: a clipped fragment pays nothing)
   bool additive = mod(s1.w, 2.0) >= 1.0;
   float emissive = partEmissive(s0.w, v_part.y);
   vec3 rgb;

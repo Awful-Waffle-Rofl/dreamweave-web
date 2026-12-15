@@ -100,7 +100,8 @@ float overlayOpacity(uint layerPlus1, int rot, vec2 ab, vec2 dpx, vec2 dpy) {
 }
 void main() {
   // The glow term (lamp / torch light, gl/Lights.ts "Glow lights"): per fragment, added to the vertex light before retail's clamp. Zero lights: the loop is not entered.
-  vec3 glow = u_lightCount.z > 0 ? glowLight(v_rel, normalize(v_nrm)) : vec3(0.0);
+  vec3 glow = vec3(0.0);
+  if (u_lightCount.z > 0) glow = glowLight(v_rel, normalize(v_nrm));
   if (v_side == 0) {
     // A block packed without cell layers (block-offset w = 0): the base texture of the surface record in u_draw.y, plain uv.
     ivec2 st = surfaceTexel(v_slot);

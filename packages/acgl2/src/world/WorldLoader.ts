@@ -352,6 +352,7 @@ export class WorldLoader {
       return true;
     };
     const glowOut: number[] = [];
+    const glowSeen = new Set<string>(); // the pre-acgl2 dedupe: a stab listed twice (same Setup, same place to the centimetre) lights once and takes one pick slot
     if (li) {
       for (const stab of li.objects) {
         if (!stab.id) continue;
@@ -362,6 +363,9 @@ export class WorldLoader {
           // The static's frame (render axes, block origin added) applied to each light's offset: its world position.
           const sm = acFrameMatrix(stab.frame.origin, stab.frame.orientation, null);
           sm[12] += ox; sm[14] += oz;
+          const key = `${stab.id >>> 0}:${Math.round(sm[12] * 100)},${Math.round(sm[13] * 100)},${Math.round(sm[14] * 100)}`;
+          if (glowSeen.has(key)) continue;
+          glowSeen.add(key);
           for (let k = 0; k + GLOW_FLOATS <= gl.length; k += GLOW_FLOATS) {
             const lx = gl[k], ly = gl[k + 1], lz = gl[k + 2];
             glowOut.push(sm[0] * lx + sm[4] * ly + sm[8] * lz + sm[12], sm[1] * lx + sm[5] * ly + sm[9] * lz + sm[13], sm[2] * lx + sm[6] * ly + sm[10] * lz + sm[14], gl[k + 3], gl[k + 4], gl[k + 5], gl[k + 6]);

@@ -237,13 +237,6 @@ describe('GlowIndex: the nearest lamps, times the frame gain', () => {
     expect(ix.count).toBe(0);
     expect(ix.blockCount).toBe(0);
   });
-  it('an offered dynamic light (a lit weapon) competes with the statics for this frame only', () => {
-    const ix = new GlowIndex();
-    ix.setBlock(1, rec(lamp(50, 0, 0, 5)));
-    ix.offer(2, 0, 0, 1, 0.55, 0.22, 8);
-    expect(pickOf(ix, [0, 0, 0]).map((p) => p.pos[0])).toEqual([2, 50]);
-    expect(pickOf(ix, [0, 0, 0]).map((p) => p.pos[0])).toEqual([50]); // forgotten by the fill that consumed it
-  });
   it('the recentre rule: a lone light outside a real sorting sphere moves back over its centre, at its own height; two lights or a zero sphere keep their offsets', () => {
     const out = new Float64Array(2);
     recentreLight(-2, -2, { origin: { x: 0, y: 0 }, radius: 1 }, 1, out); // the Holtburg lamp post 0x020005D8 shape
@@ -278,6 +271,16 @@ describe('Acgl2.beginFrame: the frame\'s gain decides whether the block carries 
     expect(after).toBeGreaterThan(uploads);
     r.a.beginFrame(f);
     expect(r.a.lights!.uploads).toBe(after); // nothing live, nothing to put back: no upload at all
+  });
+  it('the cell frame decides: a sealed interior (cell frame mode 2) carries no glow whatever the gain; mode 0 (a cell open to the landscape) and mode 1 (landscape and cells) do', () => {
+    for (const [mode, want] of [[2, 0], [0, 1], [1, 1]] as const) {
+      const r = rig();
+      r.a.glow.setBlock(1, rec(lamp(5, 1, 5)));
+      r.a.world!.setCellDraw(mode, mode !== 2, [], 0);
+      r.a.beginFrame({ ...frame([0, 0, 0]), glowGain: 1 });
+      expect(r.a.lightTable.glowCount, `glow lights in cell mode ${mode}`).toBe(want);
+      expect(sunk(r), `head z in cell mode ${mode}`).toBe(want);
+    }
   });
   it('the glow lights are the camera-relative copy of the world ones', () => {
     const r = rig();

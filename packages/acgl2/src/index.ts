@@ -349,7 +349,7 @@ export class Acgl2 {
   readonly detail: DetailTextures | null = null;
   readonly lightTable = new LightTable();
   /**
-   * The glow lights (the DreamWeave outdoor lamp / torch light, world/GlowLights.ts): the landblock statics' Setup lights, fed by the loader, and any light the host `offer`s
+   * The glow lights (the DreamWeave outdoor lamp / torch light, world/GlowLights.ts): the landblock statics' Setup lights, fed by the loader
    * for a frame. Picked into the Lights block's glow region by `beginFrame` when the frame's `glowGain` is above 0.
    */
   readonly glow = new GlowIndex();
@@ -1065,7 +1065,7 @@ export class Acgl2 {
   }
 
   /**
-   * The glow lights of this frame (world/GlowLights.ts): the nearest GLOW_MAX of the landblock statics' lights and the offered ones, into the table's glow region times
+   * The glow lights of this frame (world/GlowLights.ts): the nearest GLOW_MAX of the landblock statics' lights, into the table's glow region times
    * `f.glowGain`. Nothing when the gain is 0 or less (the host's off switch, and its sealed-interior rule), or when the viewer is in a sealed interior (cell frame mode 2: only
    * cell geometry and cell objects draw there, and outdoor lamps never light an interior). A frame with no cell frame has not reset the table, so it is reset here.
    */
