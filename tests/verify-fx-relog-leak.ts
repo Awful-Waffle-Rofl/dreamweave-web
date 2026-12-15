@@ -34,8 +34,8 @@ import { unlinkPartRecord } from '../packages/renderer/src/models/PartRecordLink
 import { OwnObject } from '../packages/renderer/src/world/OwnObject.js';
 import { dropHeldCopy, dropHeldRecordsOf, fileHeldCopy, findHeldCopy } from '../packages/renderer/src/models/HeldRecords.js';
 import { StaticAnimationDriver } from '../packages/renderer/src/world/StaticAnimationDriver.js';
-import { StaticAnchorRecords } from '../packages/renderer/src/world/StaticAnchorRecords.js';
-import { StaticScriptDriver, tagStaticScriptAnchor } from '../packages/renderer/src/world/StaticScriptDriver.js';
+import { StaticAnchor, StaticAnchorRecords } from '../packages/renderer/src/world/StaticAnchorRecords.js';
+import { StaticScriptDriver } from '../packages/renderer/src/world/StaticScriptDriver.js';
 import { WorldReporter, type FirstMinuteEvent, type WorldEvent } from '../packages/renderer/src/telemetry/WorldReporter.js';
 import { FRAME_PHASES } from '../packages/renderer/src/telemetry/MainThreadCost.js';
 import { sanitizeClientWorld } from '../services/ws-tcp-bridge/src/clientWorld.js';
@@ -141,8 +141,8 @@ describe('FX.relog-leak 1 — the local player model is destroyed with its held 
     expect(psp.fxState().scripts).toBeGreaterThan(0);
   });
 
-  it('the teardown drops the held copies (scripts stopped while the record is theirs), then stops the player\'s anchor and takes it out of the scene', () => {
-    const { psp, effects, scene, model: player, holder, copy } = playerWithWand();
+  it('the teardown drops the held copies (scripts stopped while the record is theirs), then stops the player\'s anchor (its self record: no node is left to remove)', () => {
+    const { psp, effects, scene, holder, copy } = playerWithWand();
     const other = model('npc', 1);
     scene.add(other.root);
     psp.play(GLOW, scriptAnchor(other.root)); // a live object beside us keeps its effects
@@ -152,12 +152,11 @@ describe('FX.relog-leak 1 — the local player model is destroyed with its held 
     dropHeldRecordsOf(holder, release);
     // main.ts's session-end teardown of the own object, the module's own `end` (what main.ts calls): the held copies go first (above), then its scripts and emitters stop through the anchor, the node leaves the scene, the link to the self record goes.
     const own = new OwnObject();
-    own.ensureAnchor(() => player);
+    own.begin();
     let defaultsReset = 0;
-    own.end({ stopForNode: (n) => psp.stopForNode(n), record: holder, releaseHeld: release, resetDefaults: () => { defaultsReset++; } });
+    own.end({ stopForAnchor: (r) => psp.stopForAnchor(r), record: holder, releaseHeld: release, resetDefaults: () => { defaultsReset++; } });
     expect(defaultsReset).toBe(1);
-    expect(own.anchor).toBeNull();
-    expect(player.parent).toBeNull();
+    expect(own.present).toBe(false);
     expect(stopped).toEqual([{ rec: copy, held: 0x80001234 }]); // stopped while it was still the copy's, once
     expect(psp.queuedScripts(copy)).toHaveLength(0);
     expect(psp.queuedScripts(holder)).toHaveLength(0);
@@ -259,14 +258,6 @@ describe('FX.relog-leak 3 - an animated-only DAT static is stopped when its bloc
     }));
     return { id: 0x03000001, flags: 0, numParts: 1, numFrames: 4, posFrames: [], partFrames } as unknown as Animation;
   }
-  function staticObj(): THREE.Group {
-    const g = new THREE.Group();
-    const p = new THREE.Group();
-    p.name = 'part_0';
-    p.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ map: new THREE.Texture() })));
-    g.add(p);
-    return g;
-  }
   const SOUND = { hookType: AnimationHookType.SoundTweaked, direction: 0, soundId: 1, priority: 1, probability: 1, volume: 1 };
   const SPIN = { hookType: AnimationHookType.SetOmega, direction: 0, axis: { x: 0, y: 0, z: 1 } };
   const POSE = [1, 2, 3, 0, 0, 0, 1, 1];
@@ -281,10 +272,10 @@ describe('FX.relog-leak 3 - an animated-only DAT static is stopped when its bloc
       acquirePlain: (pose, setup) => records.acquirePlain(pose, setup),
       releasePlain: (rec) => { records.releasePlain(rec); },
     });
-    const stop = vi.fn((a: unknown) => r.player.stopForAnchor(scriptAnchor(a as THREE.Object3D)));
+    const stop = vi.fn((a: StaticAnchor) => r.player.stopForAnchor(a.rec));
     const scripts = new StaticScriptDriver({
-      play: (_id, a) => r.player.play(GLOW, scriptAnchor(a as THREE.Object3D)), stop,
-      setParticlesVisible: (a, v) => r.player.setAnchorParticlesVisible(scriptAnchor(a as THREE.Object3D), v),
+      play: (_id, a) => r.player.play(GLOW, a.rec), stop,
+      setParticlesVisible: (a, v) => r.player.setAnchorParticlesVisible(a.rec, v),
     });
     return { ...r, anims, scripts, stop, records, hooks };
   }
@@ -304,31 +295,32 @@ describe('FX.relog-leak 3 - an animated-only DAT static is stopped when its bloc
     expect(hooks.map((x) => x[0])).toEqual(Array(5).fill(AnimationHookType.SoundTweaked)); // the sound each time; no spin
   });
 
+  const anchorAt = (records: StaticAnchorRecords, scriptId: number): StaticAnchor =>
+    records.make({ name: 'static_script_t', setupId: 0x02000001, scriptId, setup: null, pose: POSE });
+
   it('a static that both animates and runs a DefaultScript is stopped once; one still loaded keeps looping', () => {
-    const { scene, effects, anims, scripts, stop } = drivers(hookedAnim([SOUND]));
-    const both = staticObj();
-    tagStaticScriptAnchor(both, 0x02000001, GLOW_ID);
-    const live = staticObj();
-    scene.add(both, live);
+    const { effects, anims, scripts, stop, records } = drivers(hookedAnim([SOUND]));
+    const both = anchorAt(records, GLOW_ID);
+    const live = anchorAt(records, 0);
     scripts.attach(both);
-    const hBoth = anims.add({ animId: 0x03000001, anchor: scriptAnchor(both), pose: POSE, setup: null });
-    anims.add({ animId: 0x03000001, anchor: scriptAnchor(live), pose: POSE, setup: null });
+    const hBoth = anims.add({ animId: 0x03000001, anchor: both.rec, pose: POSE, setup: null });
+    anims.add({ animId: 0x03000001, anchor: live.rec, pose: POSE, setup: null });
     scripts.sync();
     anims.update(1 / 30);
     expect(effects.activeCount).toBe(1);
     scripts.detach(both);
     anims.remove(hBoth);
-    scene.remove(both);
+    records.release(both);
     expect(stop.mock.calls.filter((c) => c[0] === both)).toHaveLength(1);
     expect(stop.mock.calls.filter((c) => c[0] === live)).toHaveLength(0);
     expect(effects.activeCount).toBe(0);
-    expect(anims.isAnimating(scriptAnchor(both))).toBe(false);
-    expect(anims.isAnimating(scriptAnchor(live))).toBe(true); // the static still loaded is untouched
+    expect(anims.isAnimating(both.rec)).toBe(false);
+    expect(anims.isAnimating(live.rec)).toBe(true); // the static still loaded is untouched
   });
 
-  it('a tree with no scripted statics stops nothing', () => {
-    const { scripts, stop } = drivers(hookedAnim([SPIN]));
-    scripts.detach(staticObj());
+  it('an anchor that was never attached stops nothing', () => {
+    const { scripts, stop, records } = drivers(hookedAnim([SPIN]));
+    scripts.detach(anchorAt(records, 0));
     expect(stop).not.toHaveBeenCalled();
   });
 });

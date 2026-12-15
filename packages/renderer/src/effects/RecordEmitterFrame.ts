@@ -1,6 +1,5 @@
 import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { DegradeLod } from '../models/DegradeLod.js';
-import { CELL_LIGHTING_KEY } from '../models/RetailLighting.js';
 import { linkedRoot, requestPartFrames } from '../models/PartRecordLink.js';
 import { holderRecordOf } from '../models/HeldRecords.js';
 import type { ParticleFrameSource } from './ParticleSystem.js';
@@ -18,8 +17,9 @@ import type { ParticleFrameSource } from './ParticleSystem.js';
  * A held copy (`heldGuid` set) is a record nobody writes from a three node: its pose comes from `world/HeldCopyPose`, composed by the host for a copy with `wantPartFrames` (a root
  * emitter takes the claim too) and at once when an emitter starts (`requestPartFrames`). A copy the host could not compose (`partFrameStamp` still 0) has no frame: getFrame false.
  *
- * The cell flags are `inCell`, `ownerCell` and `inLandCell`. A SERVER object has no three node any more (C1b-3f-5): they are its record's (`inCell`, `emitterCell`; a land cell is not an
- * env cell). The local player's model, a static's anchor and a loose anchor still have a node, and carry them in its userData (CELL_LIGHTING_KEY, `emitterCellId`, DegradeLod.LAND_CELL_KEY).
+ * The cell flags are `inCell`, `ownerCell` and `inLandCell`. A node-less owner has them on its record (`inCell`, `emitterCell`; a land cell is not an env cell). A DAT static's script anchor and the
+ * local player's self record (C13c: both are records now) answer `inLandCell` false whatever their `inCell` says, as their nodes did (no LAND_CELL_KEY was ever set on them): `landCellFollowsRecord` false.
+ * A loose anchor with a node (the sky's) still carries them in its userData (CELL_LIGHTING_KEY, `emitterCellId`).
  */
 export const NO_PART = 0xFFFFFFFF;
 
@@ -29,7 +29,7 @@ interface FlagNode { readonly userData: Record<string, unknown>; readonly parent
 export interface Vec3Like { x: number; y: number; z: number }
 export interface QuatLike { x: number; y: number; z: number; w: number }
 
-export function makeRecordEmitterFrameSource(root: object | undefined, rec: ObjectRecord, offset: Vec3Like, partIndex: number): ParticleFrameSource {
+export function makeRecordEmitterFrameSource(root: object | undefined, rec: ObjectRecord, offset: Vec3Like, partIndex: number, landCellFollowsRecord = true): ParticleFrameSource {
   let owner = root as FlagNode | undefined;
   const epoch = rec.epoch;
   const part = (partIndex >>> 0) === NO_PART ? -1 : partIndex;
@@ -71,11 +71,7 @@ export function makeRecordEmitterFrameSource(root: object | undefined, rec: Obje
     inCell() {
       const node = flagNode();
       if (node === null) return flagRec().inCell;
-      for (let n: FlagNode | null = node; n; n = n.parent) {
-        const v = n.userData[CELL_LIGHTING_KEY];
-        if (v !== undefined) return v === true;
-      }
-      return false;
+      return false; // a node owner: nothing sets a cell flag on a node any more (the cell-lighting node key went with the mesh builders)
     },
     ownerCell() {
       const node = flagNode();
@@ -88,7 +84,9 @@ export function makeRecordEmitterFrameSource(root: object | undefined, rec: Obje
     },
     inLandCell() {
       const node = flagNode();
-      if (node === null) return !flagRec().inCell;
+      // The flag record's own answer is the old node's: a static or the player (a childless anchor node with no LAND_CELL_KEY) said false. The player's HELD copies read the player's flags
+      // (flagRec is the holder), so they say false too; every other record (a server object, its copies) says "not in a cell".
+      if (node === null) { const f = flagRec(); return landCellFollowsRecord && !f.self ? !f.inCell : false; }
       for (let n: FlagNode | null = node; n; n = n.parent) {
         const v = n.userData[DegradeLod.LAND_CELL_KEY];
         if (v !== undefined) return v === true;

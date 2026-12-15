@@ -59,7 +59,7 @@ interface Sample {
   t: number; stop: string; phase: string;
   heapMB: number; heapTotalMB: number; busy: number; nodes: number; listeners: number;
   geometries: number; textures: number; programs: number; calls: number; triangles: number;
-  serverObjects: number; sceneChildren: number; scripts: number; fps: number; procRssMB: number | null;
+  serverObjects: number; skySceneChildren: number; scripts: number; fps: number; procRssMB: number | null;
   canvasCreated: number; domCanvases: number; webglLost: number; canvas2dLost: number;
   frames: FrameStats;
   /** What else used the machine at this sample (hostContention). */
@@ -127,7 +127,7 @@ async function sample(stop: string, phase: string): Promise<void> {
   lastTask = task; lastWall = wall;
   const s = JSON.parse(await page.evaluate(`(() => { const a = window.__ac; const r = a.sceneManager.renderer; const f = window.__soakFrames.splice(0); const avg = f.length ? f.reduce((x, y) => x + y, 0) / f.length : 0;
     return JSON.stringify({ geometries: r.info.memory.geometries, textures: r.info.memory.textures, programs: (r.info.programs || []).length, calls: r.info.render.calls, triangles: r.info.render.triangles,
-      serverObjects: a.serverObjectManager.getAllObjects().size, sceneChildren: a.sceneManager.scene.children.length, scripts: a.physicsScriptPlayer ? a.physicsScriptPlayer.activeCount : -1, fps: avg ? 1000 / avg : 0,
+      serverObjects: a.serverObjectManager.getAllObjects().size, skySceneChildren: a.sceneManager.scene.children.length, scripts: a.physicsScriptPlayer ? a.physicsScriptPlayer.activeCount : -1, fps: avg ? 1000 / avg : 0,
       canvasCreated: window.__soakCanvases || 0, domCanvases: [...document.querySelectorAll('canvas')].filter((c) => !c.closest('#hud-chat')).length, frameMs: f }); })()`) as string);
   const health = await healthSignals(page);
   const bf = BLACKFRAME ? await page.evaluate('(() => { const c = window.__ac && window.__ac.blackFrame; const s = c && c.on ? c.stats() : null; return s ? s.incidents : -1; })()') as number : undefined;
@@ -222,7 +222,7 @@ const blackFrames: BlackFrameExport | null = BLACKFRAME
   : null;
 writeFileSync(file, JSON.stringify({ renderer, stops: STOPS, visited, minutes: MINUTES, session: SESSION, ...(ATTACHED ? { attached: true } : {}), ...(BLACKFRAME ? { blackFrames } : {}), samples }, null, 1) + '\n');
 const first = samples[0], last = samples[samples.length - 1];
-const keys: Array<keyof Sample> = ['heapMB', ...(ATTACHED ? [] : ['procRssMB' as const]), 'geometries', 'textures', 'programs', 'serverObjects', 'sceneChildren', 'scripts', 'nodes', 'listeners', 'domCanvases', 'canvasCreated', 'webglLost', 'canvas2dLost'];
+const keys: Array<keyof Sample> = ['heapMB', ...(ATTACHED ? [] : ['procRssMB' as const]), 'geometries', 'textures', 'programs', 'serverObjects', 'skySceneChildren', 'scripts', 'nodes', 'listeners', 'domCanvases', 'canvasCreated', 'webglLost', 'canvas2dLost'];
 console.log(`renderer: ${renderer}   stops: ${STOPS}   samples: ${samples.length}`);
 console.log('metric'.padEnd(14) + 'start'.padStart(9) + 'max'.padStart(9) + 'end(gc)'.padStart(9) + '  per-stop idle values');
 for (const k of keys) {

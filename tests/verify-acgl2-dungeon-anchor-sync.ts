@@ -1,7 +1,7 @@
 /**
  * C3-an fold-in: a dungeon cell's script-anchor group follows the cell's PVS slot.
  *
- * Since C3-cl a streamed dungeon cell holds no mesh: what it keeps for three is the group of the script anchors of its statics (EnvCellRenderer.createCellAnchors), whose
+ * Since C3-cl a streamed dungeon cell holds no mesh (C13c: and no three group either): what it keeps is the group of the script anchors of its statics (EnvCellRenderer.createCellAnchors), whose
  * `visible` the static script driver reads (`effectivelyVisible`) to show or hide the emitters riding them (torch flames, brazier fire). The surface rule's slots are synced
  * onto those groups by `LandblockObjectStreamer.syncCellAnchorVisibility`; the dungeon's slots are written by `DungeonRenderer.applyPortalVisibility`, which left the groups at
  * the `visible = true` they were born with, so the torches of every cell the player's PVS leaves out stayed drawn. Now `applyPortalVisibility` writes each group from its slot.
@@ -13,6 +13,7 @@
 import { describe, expect, it } from 'vitest';
 import { DungeonRenderer } from '../packages/renderer/src/world/DungeonRenderer.js';
 import { EnvCellRenderer } from '../packages/renderer/src/world/EnvCellRenderer.js';
+import { StaticAnchorRecords } from '../packages/renderer/src/world/StaticAnchorRecords.js';
 
 const BLOCK = 0x86020000;
 const CELL = (i: number): number => (BLOCK | i) >>> 0;
@@ -26,7 +27,7 @@ const CELLS = new Map<number, { x: number; visible: number[] }>([
   [CELL(0x103), { x: 40, visible: [0x102] }],
 ]);
 
-function dungeon(): { d: DungeonRenderer; groups: () => Map<number, { visible: boolean; children: ArrayLike<unknown> }> } {
+function dungeon(): { d: DungeonRenderer; groups: () => Map<number, { visible: boolean; anchors: ArrayLike<unknown> }> } {
   const setupModelRenderer = { loadSetupModel: (id: number) => (id === TORCH_SETUP ? { parts: [], placementFrames: new Map(), defaultScale: [], parentIndex: [], defaultAnimation: 0, defaultScript: 0x3300000b } : null) };
   const env = new EnvCellRenderer({} as never, {} as never, {} as never, setupModelRenderer as never);
   env.loadEnvCell = ((id: number) => {
@@ -36,16 +37,17 @@ function dungeon(): { d: DungeonRenderer; groups: () => Map<number, { visible: b
   env.getCellStruct = (() => ({})) as never;
   const cellDb = { getFileData: () => null, hasFile: (id: number) => CELLS.has(id >>> 0) };
   const d = new DungeonRenderer(cellDb as never, env);
-  expect(d.initStream(BLOCK | 0xffff)).not.toBeNull();
+  d.anchorRecords = new StaticAnchorRecords();
+  expect(d.initStream(BLOCK | 0xffff)).toBe(true);
   d.updateStream(20, 0); // every cell is within the load radius of x = 20
   expect(d.streamCellCount).toBe(3);
-  return { d, groups: () => (d as unknown as { loadedCellMeshes: Map<number, { visible: boolean; children: ArrayLike<unknown> }> }).loadedCellMeshes };
+  return { d, groups: () => (d as unknown as { loadedCellMeshes: Map<number, { visible: boolean; anchors: ArrayLike<unknown> }> }).loadedCellMeshes };
 }
 
 describe('DungeonRenderer.applyPortalVisibility: the cells\' script-anchor groups follow their PVS slots', () => {
   it('a cell the player\'s PVS leaves out has its anchor group hidden (so its torch emitters hide), a cell in it keeps it shown', () => {
     const { d, groups } = dungeon();
-    for (const g of groups().values()) { expect(g.visible, 'born visible').toBe(true); expect(g.children).toHaveLength(1); }
+    for (const g of groups().values()) { expect(g.visible, 'born visible').toBe(true); expect(g.anchors).toHaveLength(1); }
     d.applyPortalVisibility(CELL(0x101)); // A sees B, not C
     const g = groups();
     expect(g.get(CELL(0x101))!.visible).toBe(true);

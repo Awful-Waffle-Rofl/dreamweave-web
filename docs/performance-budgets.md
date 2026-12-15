@@ -528,6 +528,8 @@ and terrain (~257 at every heading), not far furniture or punches.
 
 ### Shipped from it (2026-10-31): hidden-subtree matrix skip + base terrain pool
 
+> **Retired (C13c, acgl2 cutover):** the world scene walk this section optimised no longer exists. Every world object is a record, so `scene/HiddenSubtreeMatrixSkip.ts`, `utils/freezeStatic.ts`, `scene/MatrixInvariant.ts` and the `acDebug.matrixInvariant` / `?matrixInvariant` live check are deleted; `SceneManager` updates only the camera's matrices. A copy of the skip survives as `tests/_harness/hiddenSubtreeMatrixSkipOracle.ts` for the perf-lab's fake world. The text below is kept as the measurement record of the 2026-10-31 era.
+
 - **PERF.hidden-subtree-matrix-skip** (`scene/HiddenSubtreeMatrixSkip.ts`): the
   world scene's `updateMatrixWorld` stops at hidden top-level children. Their own
   matrices stay current; the subtree is refreshed the moment the child is shown
@@ -587,7 +589,7 @@ Shipped, one commit each, each output-identical by test:
 | DegradeLod `partScaleZ` (no per-part decompose) | 1 decompose + 1 Quaternion.setFromRotationMatrix per registered part per frame → 0 |
 | `world/RaycastBroadPhase` (three's sphere early-out first) | camera-boom / fallback casts: 582-mesh town, 3,000 rays: 1,746,000 → 4,068 objects flipped and cast |
 
-Live check: `acDebug.matrixInvariant(true)` (or `?matrixInvariant`) compares
+Live check (retired in C13c with the scene walk; the era's record): `acDebug.matrixInvariant(true)` (or `?matrixInvariant`) compared
 every drawn node's world matrix with a stock recomputation after each render.
 
 Measured and rejected:

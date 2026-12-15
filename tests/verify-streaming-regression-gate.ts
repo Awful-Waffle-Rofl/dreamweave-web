@@ -72,18 +72,18 @@ describe('TextureManager across a streamed palette miss', () => {
   it('a paletted texture decoded without its palette is not cached; after arrival it decodes with the palette', () => {
     const files = new Map<number, Uint8Array>([[0x05000010, surfaceTextureBytes()], [0x06000010, p8TextureBytes()], [0x04000010, paletteBytes()]]);
     const withheld = new Set([0x04000010]);
-    const tm = new TextureManager(streamedPortal(files, withheld), 64, 64, null);
+    const tm = new TextureManager(streamedPortal(files, withheld), 64, null);
     const before = tm.getDirectRGBA(0x06000010)!;
-    const firstTex = tm.getTexture(0x05000010);
+    const firstTex = tm.getRGBA(0x05000010);
     expect(before.data[0]).not.toBe(0xff); // the palette-less fallback (index as grey)
     withheld.clear(); // the palette lands
     const after = tm.getDirectRGBA(0x06000010)!;
     expect([after.data[0], after.data[1], after.data[2]]).toEqual([0xff, 0, 0]);
     expect([after.data[4], after.data[5], after.data[6]]).toEqual([0, 0xff, 0]);
-    const secondTex = tm.getTexture(0x05000010) as THREE.DataTexture;
+    const secondTex = tm.getRGBA(0x05000010)!;
     expect(secondTex).not.toBe(firstTex);
-    expect((secondTex.image.data as Uint8Array)[0]).toBe(0xff);
-    expect(tm.getTexture(0x05000010)).toBe(secondTex); // the real one is cached
+    expect(secondTex.data[0]).toBe(0xff);
+    expect(tm.getRGBA(0x05000010)).toBe(secondTex); // the real one is cached
   });
 });
 

@@ -239,7 +239,7 @@ async function main(): Promise<void> {
   rec.setPhase('init');
   const dp = await import('@ac/dat-parser');
   const { TextureManager } = await import('../packages/renderer/src/models/TextureManager.js');
-  const textureManager = new TextureManager(portalDb, 2048, 4096, null);
+  const textureManager = new TextureManager(portalDb, 4096, null);
   let regionDesc: RegionDesc | null = null;
   tryRun('init tables', () => {
     dp.setMasterPropertyTypes(dp.parseMasterProperty(portalDb.getReader(0x39000001)));
@@ -353,7 +353,7 @@ async function main(): Promise<void> {
   rec.setPhase('portal-space');
   tryRun('portal space', () => {
     portalDb.getFileData(0x25000010);
-    setupModelRenderer.createSetupMesh(0x02000306);
+    setupModelRenderer.loadSetupModel(0x02000306);
     portalDb.getFileData(0x030005AC);
   });
 
@@ -371,7 +371,7 @@ async function main(): Promise<void> {
   const collision = new DungeonCollision();
   const warn = { warn: noop };
   const streamer = new LandblockObjectStreamer({
-    cellDb, addToScene: noop, removeFromScene: noop,
+    cellDb,
     envCells: envCellRenderer, setupModels: setupModelRenderer, models: modelRenderer, degradeLod,
     collision, objectPhysics: () => null,
     buildScenery: createLandblockSceneryBuilder({ cellDb, portalDb, regionDesc: rd!, hasModel: sceneryHasModel, objectPhysics: () => null, collision, warn }),
@@ -390,7 +390,7 @@ async function main(): Promise<void> {
     for (const r of didStmt.all(wcid) as Array<{ type: number; value: number }>) dids.set(r.type, r.value >>> 0);
     tryRun(`weenie ${wcid}`, () => {
       const setup = dids.get(1); // PropertyDataId.Setup
-      if (setup) setupModelRenderer.createSetupMesh(setup);
+      if (setup) setupModelRenderer.loadSetupModel(setup);
       const mt = dids.get(2); // MotionTable
       if (mt) { const mm = new MotionManager(portalDb); const t = mm.loadMotionTable(mt); if (t) { mm.setMotionTable(t); mm.setDefaultStance(); mm.update(0.1); } }
       const st = dids.get(3); if (st) portalDb.getFileData(st); // SoundTable (waves load on play)
@@ -441,13 +441,13 @@ async function main(): Promise<void> {
     const set = new Set<number>([DROP]);
     for (const v of ec.visibleCells ?? []) set.add(((DROP & 0xffff0000) | v) >>> 0);
     gateCells = set.size;
-    for (const id of set) envCellRenderer.createCellAnchors(id);
+    for (const id of set) envCellRenderer.createCellAnchors(id, null);
   });
   tryRun('dungeon server objects', () => {
     for (const r of instStmt.all(0x01F6) as Array<{ weenie_Class_Id: number }>) loadWeenie(r.weenie_Class_Id);
   });
   rec.setPhase('dungeon-rest');
-  tryRun('dungeon rest', () => { for (const id of dungeonRenderer.findInteriorCells(0x01F6FFFF)) if (envCellRenderer.createCellAnchors(id)) dungeonCells++; });
+  tryRun('dungeon rest', () => { for (const id of dungeonRenderer.findInteriorCells(0x01F6FFFF)) if (envCellRenderer.createCellAnchors(id, null)) dungeonCells++; });
 
   // ui-all: every layout once
   rec.setPhase('ui-all');

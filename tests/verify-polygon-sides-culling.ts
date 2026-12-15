@@ -20,7 +20,6 @@ import { ModelRenderer } from '../packages/renderer/src/models/ModelRenderer.js'
 import { MaterialFactory } from '@ac/renderer/models/MaterialFactory.js';
 import { Surface } from '@ac/dat-parser/file-types/Surface.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
-import { applyRetailLighting } from '../packages/renderer/src/models/RetailLighting.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { loadCollisionMeshes } from './_harness/worldGeomBoomScene.js';
 
@@ -56,22 +55,7 @@ describe('per-polygon sidedness', () => {
     expect(g.doubleSided).toEqual([false, false, true, true, false, false, false, false]);
   });
 
-  it('ModelRenderer: single-sided triangles get a FrontSide material, SidesType 1 ones a DoubleSide one', () => {
-    const mr = new ModelRenderer({ getFileData: () => null } as never, factory());
-    mr.loadGfxObj = () => quadGfxObj([0, 1]);
-    const group = mr.createMesh(0x01000001)!;
-    const sides = group.children.map((m) => ((m as THREE.Mesh).material as THREE.Material).side).sort();
-    expect(sides).toEqual([THREE.FrontSide, THREE.DoubleSide].sort());
-    const front = group.children.find((m) => ((m as THREE.Mesh).material as THREE.Material).side === THREE.FrontSide) as THREE.Mesh;
-    expect(front.geometry.index!.count).toBe(6);
-  });
 
-  it('the front-side variant is cached apart from the double-sided one', () => {
-    const f = factory();
-    expect(f.getMaterial(0x080011de, undefined, undefined, undefined, true).side).toBe(THREE.FrontSide);
-    expect(f.getMaterial(0x080011de).side).toBe(THREE.DoubleSide);
-    expect(f.getMaterial(0x080011de, undefined, undefined, undefined, true)).not.toBe(f.getMaterial(0x080011de));
-  });
 
   it('outdoor collision rays still hit both faces without writing DoubleSide into the shared materials', () => {
     const mat = new THREE.MeshBasicMaterial({ side: THREE.FrontSide });
@@ -89,14 +73,4 @@ describe('per-polygon sidedness', () => {
 
 const hasDats = existsSync(DAT_PATHS.portal);
 describe.skipIf(!hasDats)('the lifestone crystal (GfxObj 0x01000CFA)', () => {
-  it('is all single-sided, so it draws with the back-face-culled translucent material', () => {
-    const portal = openDat(DAT_PATHS.portal);
-    const mr = new ModelRenderer(portal as never, factory());
-    const group = mr.createMesh(0x01000cfa)!;
-    expect(group.children).toHaveLength(1);
-    const m = (group.children[0] as THREE.Mesh).material as THREE.Material;
-    expect(m.side).toBe(THREE.FrontSide);
-    expect(m.transparent).toBe(true);
-    expect(m.opacity).toBeCloseTo(0.75);
-  });
 });

@@ -11,7 +11,7 @@ const RAF = `new Promise(r => { let n = 0; const t0 = performance.now(); const f
 const LAT = `new Promise(r => { const t0 = performance.now(); setTimeout(() => r(Math.round(performance.now() - t0)), 0); })`;
 // Wrap the live renderer's render() so draws are counted over a 2 s window.
 const DRAWS = `new Promise(r => { const rd = window.__ac.sceneManager.renderer; if (!('__n' in rd)) { const o = rd.render.bind(rd); rd.__n = 0; rd.render = (...a) => { rd.__n++; return o(...a); }; }
-  const n0 = rd.__n; setTimeout(() => r({ draws2s: rd.__n - n0, canvas: rd.domElement.style.visibility, sceneChildren: window.__ac.sceneManager.scene.children.length }), 2000); })`;
+  const n0 = rd.__n; setTimeout(() => r({ draws2s: rd.__n - n0, canvas: rd.domElement.style.visibility, skySceneChildren: window.__ac.sceneManager.scene.children.length }), 2000); })`;
 
 async function sample(page: import('playwright').Page, tag: string): Promise<void> {
   const raf = await page.evaluate(RAF);

@@ -47,7 +47,7 @@ function hostRig(opts: { ac1999LightPool?: boolean } = {}): HostRig {
   const a = new Acgl2({ gl: fake.gl });
   expect(a.finishPrograms()).toBeNull();
   // Own instances, never the module singletons: nothing leaks to or from another test class.
-  const prefs = new TextureSamplerPrefs({ value: 0 });
+  const prefs = new TextureSamplerPrefs();
   prefs.setMaxAnisotropy(16);
   const degrade = new DegradeLod(null);
   const detail = new DetailTexturing();
@@ -234,20 +234,9 @@ describe('Texture Filtering row reaches acgl2 (mip filter, Sharp bias, anisotrop
     expect(r.a.textures!.anisotropy).toBe(16);
   });
 
-  it('effectiveAnisotropy() (allocation-free now) equals what each registered three texture is given, for every mode, boost and cap', () => {
-    for (const mode of [0, 1, 2, 3]) for (const boost of [false, true]) for (const cap of [1, 4, 16]) {
-      const p = new TextureSamplerPrefs({ value: 0 });
-      p.setMaxAnisotropy(cap); p.setAnisotropyBoost(boost); p.set({ textureFiltering: mode });
-      const tex = new THREE.DataTexture(new Uint8Array(4 * 16 * 16), 16, 16);
-      p.register(tex, 'environment');
-      expect(p.effectiveAnisotropy(), `mode ${mode} boost ${boost} cap ${cap}`).toBe(tex.anisotropy);
-      const nearest = tex.minFilter === THREE.LinearMipmapNearestFilter;
-      expect(p.effectiveMipFilter(), `mode ${mode}`).toBe(nearest ? 'nearest' : 'linear');
-    }
-  });
 
   it('the 1999 era rule (bilinear, no mips) is the "none" mip filter and bias 0, whatever Texture Filtering holds', () => {
-    const p = new TextureSamplerPrefs({ value: 0 });
+    const p = new TextureSamplerPrefs();
     p.set({ textureFiltering: 2 });
     p.setSamplingRule('bilinearNoMips');
     expect(p.effectiveMipFilter()).toBe('none');

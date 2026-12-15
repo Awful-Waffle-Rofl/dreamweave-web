@@ -12,8 +12,6 @@ import type { SetupPartsSource } from '@ac/world-geom';
 import { AnimationHookType } from '@ac/dat-parser';
 import { HeldCopyPoses, type HeldBase, type HeldPoseHost } from '../packages/renderer/src/world/HeldCopyPose.js';
 import { dropHeldRecordsOf, fileHeldCopy } from '../packages/renderer/src/models/HeldRecords.js';
-import { linkPartRecord, unlinkPartRecord } from '../packages/renderer/src/models/PartRecordLink.js';
-import { CELL_LIGHTING_KEY } from '../packages/renderer/src/models/RetailLighting.js';
 import { makeRecordEmitterFrameSource, NO_PART } from '../packages/renderer/src/effects/RecordEmitterFrame.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 
@@ -108,24 +106,17 @@ describe('a DefaultScriptPart hook plays the default script of the copy on that 
   });
 });
 
-describe('a held copy\'s emitter reads its cell flags from its holder\'s node as it is now', () => {
-  const node = (inCell: boolean) => ({ userData: { [CELL_LIGHTING_KEY]: inCell }, parent: null as null });
-
-  it('the copy has no node: the flag is the holder\'s, and follows the holder\'s mesh when it is rebuilt (a new root linked to the same record)', () => {
+describe('a held copy\'s emitter reads its cell flag from its holder\'s record as it is now', () => {
+  it('the copy has no node: the flag is the holder record\'s, and follows it as the holder moves in and out of a cell', () => {
     const holder = new ObjectRecord();
-    const first = node(true);
-    linkPartRecord(first, holder);
+    holder.inCell = true;
     const copy = fileHeldCopy(holder, 0x80000001, RIGHT_HAND, 0, { setupId: ITEM_SETUP, objScale: 1 });
-    const src = makeRecordEmitterFrameSource(first, copy, { x: 0, y: 0, z: 0 }, NO_PART);
+    const src = makeRecordEmitterFrameSource(undefined, copy, { x: 0, y: 0, z: 0 }, NO_PART);
     expect(src.inCell?.()).toBe(true);
-    // The holder's mesh is rebuilt: another root takes the record over, and the old one is never updated again.
-    unlinkPartRecord(first);
-    const second = node(false);
-    linkPartRecord(second, holder);
+    holder.inCell = false;
     expect(src.inCell?.()).toBe(false);
-    // The holder leaves with no node at all: no flag (the same answer a loose record gives).
-    unlinkPartRecord(second);
-    expect(src.inCell?.()).toBe(false);
+    holder.inCell = true;
+    expect(src.inCell?.()).toBe(true);
     src.release?.();
     dropHeldRecordsOf(holder);
   });

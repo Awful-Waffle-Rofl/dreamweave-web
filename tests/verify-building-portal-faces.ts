@@ -48,12 +48,6 @@ function stubRenderer(): ModelRenderer {
 const surfacesOf = (g: THREE.Group | null): number[] => (g?.children ?? []).map(c => c.userData.surfaceId as number).sort();
 
 describe('the building pass skips untextured surfaces; ordinary objects keep them', () => {
-  it('buildingPass drops the solid-colour subset', () => {
-    expect(surfacesOf(stubRenderer().createMesh(0x01000001, undefined, undefined, true))).toEqual([0x08000001]);
-  });
-  it('an ordinary object draws both', () => {
-    expect(surfacesOf(stubRenderer().createMesh(0x01000001))).toEqual([0x08000001, 0x080006fd]);
-  });
   it('the textured test is DrawMesh\'s (type & 6)', () => {
     const s = new Surface();
     for (const [type, textured] of [[0x1, false], [0x11, false], [0x2, true], [0x4, true], [0x10114, true]] as const) {
@@ -74,22 +68,8 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('E
     cells = new EnvCellRenderer(portal, openDat(DAT_PATHS.cell), factory);
   });
 
-  it('the pyramid 0x010014C3 draws no blue doorway (or other untextured face) as a building; its walls still draw', () => {
-    const g = models.createMesh(0x010014c3, undefined, undefined, true);
-    const ids = surfacesOf(g);
-    expect(ids).not.toContain(0x080006fd); // portal 1 — solid 0xFF0000FF
-    expect(ids).not.toContain(0x080006b0); // portal 0 — the translucent roof opening
-    expect(ids).toContain(0x08000233); // the 64 stone-wall polygons
-  });
 
-  it('building 0x01002286 draws none of its black 0x080000DF seam faces', () => {
-    expect(surfacesOf(models.createMesh(0x01002286, undefined, undefined, true))).not.toContain(0x080000df);
-    expect(surfacesOf(models.createMesh(0x01002286))).toContain(0x080000df);
-  });
 
-  it('an ordinary object keeps an untextured surface (0x01000EE1\'s red eye triangles)', () => {
-    expect(surfacesOf(models.createMesh(0x01000ee1))).toEqual([0x080006f9]);
-  });
 
   it('the 0xB2AA cells (only untextured pink 0x08000B79 / 0x08000B7A faces) draw no structure; a dungeon cell still does', () => {
     const structural = (cellId: number): number => {

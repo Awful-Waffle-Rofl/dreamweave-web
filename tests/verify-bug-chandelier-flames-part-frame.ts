@@ -16,16 +16,20 @@ import * as THREE from 'three';
 import { existsSync } from 'node:fs';
 import { PhysicsScriptPlayer } from '@ac/renderer/effects/PhysicsScriptPlayer.js';
 import { StaticAnchorRecords } from '@ac/renderer/world/StaticAnchorRecords.js';
-import { STATIC_SCRIPT_KEY } from '@ac/renderer/world/StaticScriptDriver.js';
 import { AnimationHookType } from '@ac/dat-parser';
 import type { PhysicsScript, ParticleEmitterInfo } from '@ac/dat-parser';
 import { openDat, DAT_PATHS } from './_harness/dat.js';
 import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
+import type { StaticAnchor } from '@ac/renderer/world/StaticAnchorRecords.js';
 
 const EMITTER: Partial<ParticleEmitterInfo> = {
   id: 0x32000020, emitterType: 1, particleType: 9, gfxObjId: 0, hwGfxObjId: 0x0100162D,
   birthrate: 0.1, maxParticles: 8, initialParticles: 4, totalParticles: 0, totalSeconds: 0, lifespan: 1, lifespanRand: 0,
 };
+
+/** A static script anchor of `setup` at a pose (pos, three-frame quaternion), the way the streamer makes one (C13c: the anchor is a record). */
+const anchorAt = (setup: unknown, pos: number[], quat: number[] = [0, 0, 0, 1], records = new StaticAnchorRecords()): StaticAnchor =>
+  records.make({ name: 'static_script_t', setupId: 0x02000b50, scriptId: 0x33000001, setup: setup as never, pose: [pos[0], pos[1], pos[2], quat[0], quat[1], quat[2], quat[3], 1] });
 
 interface Spawn { start: { x: number; y: number; z: number }; world: THREE.Vector3 }
 
@@ -73,12 +77,8 @@ const setup = {
 describe('BUG.chandelier-flames-detached: a part-attached emitter on a transform-only anchor rides the part placement', () => {
   it('the spawn point and the followed frame sit at part placement + hook offset, not at the anchor origin', () => {
     const { player, spawns } = rig();
-    const scene = new THREE.Scene();
-    const anchor = new THREE.Object3D();
-    anchor.position.set(10, 20, 30);
-    scene.add(anchor);
-    new StaticAnchorRecords().link(anchor, setup);
-    player.playInternal(scriptOf([createOn(0, 0.72, 0.03, -1.33)]), scriptAnchor(anchor));
+    const anchor = anchorAt(setup, [10, 20, 30]);
+    player.playInternal(scriptOf([createOn(0, 0.72, 0.03, -1.33)]), anchor.rec);
     expect(spawns).toHaveLength(1);
     // AC (0.72, 0.03, 1.77 - 1.33) -> three (x, z, y) on an anchor at (10, 20, 30).
     expect(spawns[0].world.toArray()).toEqual([10.72, 20 + 1.77 - 1.33, 30.03].map(v => expect.closeTo(v, 5)));
@@ -88,25 +88,18 @@ describe('BUG.chandelier-flames-detached: a part-attached emitter on a transform
 
   it('a part at the origin and a whole-object hook keep the anchor frame', () => {
     const { player, spawns } = rig();
-    const scene = new THREE.Scene();
-    const anchor = new THREE.Object3D();
-    anchor.position.set(1, 2, 3);
-    scene.add(anchor);
-    const rec = new StaticAnchorRecords().link(anchor, setup);
+    const anchor = anchorAt(setup, [1, 2, 3]);
+    const rec = anchor.rec;
     expect(rec.partPos[1]).toBeCloseTo(1.77, 9); // part 0 rests 1.77 m up (AC z is three y)
     expect(rec.partPos[4]).toBe(0); // part 1 sits at the origin
-    player.playInternal(scriptOf([createOn(1, 0, 0, 0.5), createOn(0xffffffff, 0, 0, 0.5)]), scriptAnchor(anchor));
+    player.playInternal(scriptOf([createOn(1, 0, 0, 0.5), createOn(0xffffffff, 0, 0, 0.5)]), anchor.rec);
     expect(spawns.map(s => s.world.y)).toEqual([expect.closeTo(2.5, 5), expect.closeTo(2.5, 5)]);
   });
 
   it('an anchor that is turned follows its part: the offset rotates with the object', () => {
     const { player, spawns } = rig();
-    const scene = new THREE.Scene();
-    const anchor = new THREE.Object3D();
-    anchor.rotation.y = Math.PI / 2; // a quarter turn about up
-    scene.add(anchor);
-    new StaticAnchorRecords().link(anchor, setup);
-    player.playInternal(scriptOf([createOn(0, 1, 0, -1.33)]), scriptAnchor(anchor));
+    const anchor = anchorAt(setup, [0, 0, 0], [0, Math.sin(Math.PI / 4), 0, Math.cos(Math.PI / 4)]); // a quarter turn about up
+    player.playInternal(scriptOf([createOn(0, 1, 0, -1.33)]), anchor.rec);
     // AC x (three x) 1 m turned a quarter about Y lands on three -z; height unchanged by the turn.
     expect(spawns[0].world.x).toBeCloseTo(0, 5);
     expect(spawns[0].world.z).toBeCloseTo(-1, 5);
@@ -124,13 +117,9 @@ describe('BUG.chandelier-flames-detached: a part-attached emitter on a transform
       ] }]]),
     } as never;
     const { player, spawns } = rig();
-    const scene = new THREE.Scene();
-    const anchor = new THREE.Object3D();
-    anchor.position.set(10, 20, 30);
-    anchor.rotation.y = 0.5; // the object itself is turned too
-    scene.add(anchor);
-    const rec = new StaticAnchorRecords().link(anchor, turned);
-    player.playInternal(scriptOf([createOn(0, 1, 0, 0), createOn(1, 0, 0, 1)]), scriptAnchor(anchor));
+    const anchor = anchorAt(turned, [10, 20, 30], [0, Math.sin(0.25), 0, Math.cos(0.25)]); // the object itself is turned too (0.5 rad about up)
+    const rec = anchor.rec;
+    player.playInternal(scriptOf([createOn(0, 1, 0, 0), createOn(1, 0, 0, 1)]), rec);
     // Hook 0: AC offset (1,0,0) turned 90 about z is AC (0,1,0); plus the part's (0.5,0,1) -> AC (0.5, 1, 1) -> three (0.5, 1, 1).
     // Hook 1: part 1 at AC (0,2,0) + offset (0,0,1) -> AC (0, 2, 1) -> three (0, 1, 2). Scale never moves an emitter.
     const toWorld = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z).applyAxisAngle(new THREE.Vector3(0, 1, 0), 0.5).add(new THREE.Vector3(10, 20, 30));
@@ -150,7 +139,7 @@ const CHANDELIER = 0x02000b50;
 const CHANDELIER_SCRIPT = 0x33000bb5;
 
 describe.skipIf(!datPresent)('BUG.chandelier-flames-detached: the real Viamont chandelier through EnvCellRenderer (needs DAT files)', () => {
-  const found: { anchors: THREE.Object3D[]; stabZ: number; spawns: Spawn[]; offsets: { x: number; y: number; z: number }[]; stabOrigin: { x: number; y: number } } = {
+  const found: { anchors: StaticAnchor[]; stabZ: number; spawns: Spawn[]; offsets: { x: number; y: number; z: number }[]; stabOrigin: { x: number; y: number } } = {
     anchors: [], stabZ: 0, spawns: [], offsets: [], stabOrigin: { x: 0, y: 0 },
   };
 
@@ -171,17 +160,13 @@ describe.skipIf(!datPresent)('BUG.chandelier-flames-detached: the real Viamont c
     const stab = ecr.loadEnvCell(CELL_ID)!.staticObjects.find(s => s.id === CHANDELIER)!;
     found.stabZ = stab.frame.origin.z;
     found.stabOrigin = { x: stab.frame.origin.x, y: stab.frame.origin.y };
-    const group = ecr.createCellAnchors(CELL_ID)!;
-    const scene = new THREE.Scene();
-    scene.add(group);
-    scene.updateMatrixWorld(true);
-    group.traverse(o => { if (o.userData[STATIC_SCRIPT_KEY] === CHANDELIER_SCRIPT && o.userData.setupId === CHANDELIER) found.anchors.push(o); });
+    const records = new StaticAnchorRecords();
+    const group = ecr.createCellAnchors(CELL_ID, (spec) => records.make(spec))!;
+    for (const o of group.anchors) if (o.scriptId === CHANDELIER_SCRIPT && o.setupId === CHANDELIER) found.anchors.push(o);
     const script = PS.read(new DatReader(portalDb.getFileData(CHANDELIER_SCRIPT)!));
     found.offsets = script.steps.map(s => (s.hook as unknown as { offset: { origin: { x: number; y: number; z: number } } }).offset.origin);
     const { player, spawns } = rig();
-    const records = new StaticAnchorRecords();
-    const setupOf = setupRenderer.loadSetupModel(CHANDELIER)!;
-    for (const a of found.anchors) { records.link(a, setupOf); player.playInternal(script, scriptAnchor(a)); }
+    for (const a of found.anchors) player.playInternal(script, a.rec);
     found.spawns = spawns;
   }, 120_000);
 
@@ -200,99 +185,5 @@ describe.skipIf(!datPresent)('BUG.chandelier-flames-detached: the real Viamont c
       expect(found.spawns[i].world.z).toBeCloseTo(((CELL_ID >>> 16) & 0xff) * 192 + found.stabOrigin.y + off.y, 3);
       expect(found.spawns[i].start.y).toBeCloseTo(found.spawns[i].world.y, 3);
     }
-  });
-});
-
-describe.skipIf(!datPresent)('BUG.chandelier-flames-detached: the anchor path matches the per-object mesh on the real dat (needs DAT files)', () => {
-  type Dat = {
-    setups: { id: number; setup: import('@ac/dat-parser').SetupModel }[];
-    renderer: import('../packages/renderer/src/models/SetupModelRenderer.js').SetupModelRenderer;
-    script(id: number): PhysicsScript;
-  };
-  let dat: Dat;
-
-  beforeAll(async () => {
-    const { SetupModelRenderer } = await import('../packages/renderer/src/models/SetupModelRenderer.js');
-    const { ModelRenderer } = await import('../packages/renderer/src/models/ModelRenderer.js');
-    const { MaterialFactory } = await import('../packages/renderer/src/models/MaterialFactory.js');
-    const { TextureManager } = await import('../packages/renderer/src/models/TextureManager.js');
-    const { PhysicsScript: PS } = await import('@ac/dat-parser');
-    const { SetupModel } = await import('@ac/dat-parser/file-types/SetupModel.js');
-    const { DatReader } = await import('@ac/dat-parser/DatReader.js');
-    const portalDb = openDat(DAT_PATHS.portal);
-    const renderer = new SetupModelRenderer(portalDb, new ModelRenderer(portalDb, new MaterialFactory(portalDb, new TextureManager(portalDb))));
-    const setups: Dat['setups'] = [];
-    for (const id of portalDb.listFileIds(0x02)) {
-      const setup = renderer.loadSetupModel(id);
-      // The anchor path exists only for a scripted Setup with no DefaultAnimation (those build per object).
-      if (setup && setup.defaultScript && !setup.defaultAnimation && setup.parts.length > 0) setups.push({ id, setup });
-    }
-    dat = { setups, renderer, script: (id) => PS.read(new DatReader(portalDb.getFileData(id)!)) };
-  }, 120_000);
-
-  const near = (a: ArrayLike<number>, b: ArrayLike<number>) => { for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > 1e-5) return false; return true; };
-
-  it('every part frame an emitter would ride (the anchor record) has the position and quaternion createSetupMesh gives part_N (sample: 300 scripted Setups plus every scaled one)', () => {
-    const scaled = dat.setups.filter(s => s.setup.defaultScale.some(v => v.x !== 1 || v.y !== 1 || v.z !== 1));
-    const sample = [...new Set([...dat.setups.slice(0, 300), ...scaled])];
-    expect(scaled.length).toBeGreaterThan(10); // the scale path is in the sample, not just identity parts
-    let compared = 0, rotated = 0;
-    const bad: string[] = [];
-    const records = new StaticAnchorRecords();
-    for (const { id, setup } of sample) {
-      const mesh = dat.renderer.createSetupMesh(id);
-      const rec = records.link(new THREE.Object3D(), setup);
-      for (let n = 0; n < setup.parts.length; n++) {
-        const real = mesh?.children.find(c => c.name === `part_${n}`);
-        if (!real) continue; // a part with no drawable mesh has nothing to compare against
-        if (n >= rec.partFrameSet.length || rec.partFrameSet[n] === 0) {
-          // Not recorded: the part rests at the object origin, so the anchor itself is the right frame.
-          if (!near(real.position.toArray(), [0, 0, 0]) || !near(real.quaternion.toArray(), [0, 0, 0, 1])) bad.push(`${id.toString(16)} part ${n} unrecorded but placed`);
-          continue;
-        }
-        compared++;
-        if (Math.abs(real.quaternion.w - 1) > 1e-6) rotated++;
-        if (!near(rec.partPos.subarray(n * 3, n * 3 + 3), real.position.toArray()) || !near(rec.partQuat.subarray(n * 4, n * 4 + 4), real.quaternion.toArray())) bad.push(`${id.toString(16)} part ${n}`);
-      }
-    }
-    expect(bad).toEqual([]);
-    expect(compared).toBeGreaterThan(200);
-    expect(rotated).toBeGreaterThan(50); // rotated parts are the common case, and they are in the sample
-  }, 120_000);
-
-  // Wall torches and braziers: the classic ones (0x020001e5, 0x020001eb, 0x0200026d, 0x02000624) rest at the object origin, so
-  // the fix leaves them exactly where they were. Others carry the flame on a part that rests off the origin, so the flame
-  // MOVES with the fix to that part (0x020001b3 1.41 m up, 0x02000081 1.77 m up, the candelabra 0x02000b8d, lamp 0x02000372),
-  // which is where a per-object (server-object) copy of the same Setup draws it: retail's ParticleEmitter::UpdateParticles
-  // @ 0051d180 (acclient-decompiled.c:270062) follows `parent->part_array->parts[part_index]->pos` for a part-attached emitter.
-  const UNCHANGED = [0x020001e5, 0x020001eb, 0x0200026d, 0x02000624];
-  const MOVED = [0x020001b3, 0x02000081, 0x02000b8d, 0x02000372, 0x02000b50];
-
-  it.each([...UNCHANGED, ...MOVED].map(id => [id.toString(16), id] as const))('Setup 0x%s: the emitter world positions through a batched anchor equal those through a per-object mesh', (_hex, id) => {
-    const setup = dat.renderer.loadSetupModel(id)!;
-    const script = dat.script(setup.defaultScript);
-    const place = (o: THREE.Object3D) => { o.position.set(7, 3, -4); o.rotation.set(0.1, 0.9, 0); o.scale.set(1, 1, 1); };
-    const run = (make: () => THREE.Object3D, linked = false) => {
-      const { player, spawns } = rig();
-      const scene = new THREE.Scene();
-      const o = make();
-      place(o);
-      scene.add(o);
-      if (linked) new StaticAnchorRecords().link(o, setup);
-      player.playInternal(script, scriptAnchor(o));
-      return spawns;
-    };
-    const perObject = run(() => dat.renderer.createSetupMesh(id)!);
-    const batched = run(() => new THREE.Object3D(), true);
-    const bare = run(() => new THREE.Object3D()); // what the anchor path drew before the fix
-    expect(batched.length).toBe(perObject.length);
-    expect(batched.length).toBeGreaterThan(0);
-    for (let i = 0; i < batched.length; i++) {
-      expect(batched[i].world.distanceTo(perObject[i].world)).toBeLessThan(1e-4);
-      expect(batched[i].start.y).toBeCloseTo(perObject[i].start.y, 4);
-    }
-    const moved = Math.max(...batched.map((b, i) => b.world.distanceTo(bare[i].world)));
-    if (UNCHANGED.includes(id)) expect(moved).toBeLessThan(1e-4); // the classic torch/brazier does not move
-    else expect(moved).toBeGreaterThan(0.2); // the flame rides its part: the move the fix makes
   });
 });

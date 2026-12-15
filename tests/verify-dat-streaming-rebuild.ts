@@ -69,27 +69,7 @@ describe('DatMiss epoch', () => {
 });
 
 describe('MaterialFactory across a streamed-DAT miss', () => {
-  it('a material built while its texture was not resident is not cached; the rebuild after arrival is textured and cached', () => {
-    const files = new Map<number, Uint8Array>([[0x08000001, surfaceBytes()], [0x05000001, surfaceTextureBytes()], [0x06000001, textureBytes()]]);
-    const withheld = new Set([0x06000001]);
-    const portal = streamedPortal(files, withheld);
-    const mf = new MaterialFactory(portal, new TextureManager(portal, 64, 64, null));
-    const first = mf.getMaterial(0x08000001) as THREE.MeshLambertMaterial;
-    expect(first.map ?? null).toBeNull();
-    // Arrival.
-    withheld.clear();
-    const second = mf.getMaterial(0x08000001) as THREE.MeshLambertMaterial;
-    expect(second).not.toBe(first);
-    expect(second.map).toBeTruthy();
-    expect(mf.getMaterial(0x08000001)).toBe(second); // now cached
-  });
 
-  it('with whole DATs (no miss) the first material is cached as before', () => {
-    const files = new Map<number, Uint8Array>([[0x08000001, surfaceBytes()], [0x05000001, surfaceTextureBytes()], [0x06000001, textureBytes()]]);
-    const portal = streamedPortal(files, new Set());
-    const mf = new MaterialFactory(portal, new TextureManager(portal, 64, 64, null));
-    expect(mf.getMaterial(0x08000001)).toBe(mf.getMaterial(0x08000001));
-  });
 });
 
 describe('ServerObjectManager.partsArrived', () => {

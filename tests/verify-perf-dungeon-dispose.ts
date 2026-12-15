@@ -1,15 +1,15 @@
 /**
  * DungeonRenderer streamed-cell lifecycle (C3-cl: the cell holds no geometry or material any more, acgl2 draws it). Pins what a streamed cell
- * still owns: the group of its statics' script anchors. Each anchor is linked to a StaticAnchorRecords record as the cell streams in, and
- * when the cell unloads (a distant cell, a new dungeon, clear()) its scripts are detached and its records handed back.
+ * still owns: the group of its statics' script anchors. Each anchor is a StaticAnchorRecords record made as the cell streams in (C13c: no three group),
+ * and when the cell unloads (a distant cell, a new dungeon, clear()) its scripts are detached and its records handed back.
  *
  * Drives the real DungeonRenderer with a stub EnvCellRenderer.
  */
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import { DungeonRenderer } from '@ac/renderer/world/DungeonRenderer.js';
 import type { EnvCellRenderer } from '@ac/renderer/world/EnvCellRenderer.js';
+import type { AnchorGroup, StaticAnchor, StaticAnchorSpec } from '@ac/renderer/world/StaticAnchorRecords.js';
 
 interface CellSpec {
   cellId: number;
@@ -17,12 +17,12 @@ interface CellSpec {
   y: number;
 }
 
-/** Build a DungeonRenderer over stub cells; each cell has one script anchor, and every link / unlink / detach is recorded. */
+/** Build a DungeonRenderer over stub cells; each cell has one script anchor, and every make / release / detach is recorded. */
 function makeStreamedDungeon(cells: CellSpec[]) {
-  const linked = new Set<THREE.Object3D>();
-  const unlinked: THREE.Object3D[] = [];
-  const detached: THREE.Object3D[] = [];
-  const groups = new Map<number, THREE.Group>();
+  const made = new Set<StaticAnchor>();
+  const released: StaticAnchor[] = [];
+  const detached: AnchorGroup[] = [];
+  const groups = new Map<number, AnchorGroup>();
 
   const stubEnvCellRenderer = {
     loadEnvCell(cellId: number) {
@@ -33,11 +33,11 @@ function makeStreamedDungeon(cells: CellSpec[]) {
         cellPortals: [],
       };
     },
-    createCellAnchors(cellId: number, onAnchor?: (a: THREE.Object3D, setup: never) => void): THREE.Group {
-      const group = new THREE.Group();
-      const anchor = new THREE.Object3D();
-      group.add(anchor);
-      onAnchor?.(anchor, {} as never);
+    createCellAnchors(cellId: number, make: ((spec: StaticAnchorSpec) => StaticAnchor) | null): AnchorGroup {
+      const group: AnchorGroup = { visible: true, cellId, anchors: [] };
+      const anchor = make!({ name: 'a', setupId: 1, scriptId: 2, setup: null, pose: [0, 0, 0, 0, 0, 0, 1, 1] });
+      anchor.group = group;
+      group.anchors.push(anchor);
       groups.set(cellId, group);
       return group;
     },
@@ -50,43 +50,41 @@ function makeStreamedDungeon(cells: CellSpec[]) {
 
   const dr = new DungeonRenderer(stubCellDb, stubEnvCellRenderer);
   dr.anchorRecords = {
-    link: (a: THREE.Object3D) => { linked.add(a); return undefined as never; },
-    unlink: (a: object) => { unlinked.push(a as THREE.Object3D); return true; },
+    make: (spec: StaticAnchorSpec) => { const a = { name: spec.name, rec: {}, live: true, visible: true, group: null } as unknown as StaticAnchor; made.add(a); return a; },
+    release: (a: StaticAnchor) => { released.push(a); return true; },
   };
-  dr.staticScripts = { attach: () => {}, detach: (root: THREE.Object3D) => { detached.push(root); } };
+  dr.staticScripts = { attach: () => {}, detach: (root: AnchorGroup) => { detached.push(root); } };
   // findInteriorCells normally walks LandblockInfo from cell.dat - pin the
   // cell list directly so initStream/updateStream run their real logic.
   dr.findInteriorCells = () => cells.map(c => c.cellId);
 
-  return { dr, linked, unlinked, detached, groups };
+  return { dr, made, released, detached, groups };
 }
 
 describe('DungeonRenderer streamed-cell lifecycle', () => {
-  it('a cell\'s anchors are linked as it streams in; unloading a distant cell detaches its scripts and unlinks its anchors', () => {
-    const { dr, linked, unlinked, detached, groups } = makeStreamedDungeon([
+  it('a cell\'s anchors are made as it streams in; unloading a distant cell detaches its scripts and releases its anchors', () => {
+    const { dr, made, released, detached, groups } = makeStreamedDungeon([
       { cellId: 0x01010100, x: 0, y: 0 },
       { cellId: 0x01010101, x: 500, y: 0 },
     ]);
-    const group = dr.initStream(0x0101FFFF);
-    expect(group).not.toBeNull();
+    expect(dr.initStream(0x0101FFFF)).toBe(true);
 
     // Player at origin: only cell 1 is in LOAD_RADIUS (80)
     dr.updateStream(0, 0);
     expect(dr.streamCellCount).toBe(1);
-    expect(linked.size).toBe(1);
-    expect(group!.children).toContain(groups.get(0x01010100));
+    expect(made.size).toBe(1);
+    expect(groups.has(0x01010100)).toBe(true);
 
     // Player moves to the far cell: cell 1 is beyond UNLOAD_RADIUS (120) and unloads, cell 2 loads
     dr.updateStream(500, 0);
     expect(dr.streamCellCount).toBe(1);
     expect(detached).toEqual([groups.get(0x01010100)]);
-    expect(unlinked).toEqual(groups.get(0x01010100)!.children);
-    expect(group!.children).not.toContain(groups.get(0x01010100));
-    expect(linked.size).toBe(2);
+    expect(released).toEqual(groups.get(0x01010100)!.anchors);
+    expect(made.size).toBe(2);
   });
 
   it('initStream over a previous dungeon releases its leftover loaded cells', () => {
-    const { dr, unlinked, detached, groups } = makeStreamedDungeon([{ cellId: 0x01010100, x: 0, y: 0 }]);
+    const { dr, released, detached, groups } = makeStreamedDungeon([{ cellId: 0x01010100, x: 0, y: 0 }]);
     dr.initStream(0x0101FFFF);
     dr.updateStream(0, 0);
     expect(dr.streamCellCount).toBe(1);
@@ -95,21 +93,21 @@ describe('DungeonRenderer streamed-cell lifecycle', () => {
     dr.initStream(0x0101FFFF);
     expect(dr.streamCellCount).toBe(0);
     expect(detached).toEqual([groups.get(0x01010100)]);
-    expect(unlinked).toHaveLength(1);
+    expect(released).toHaveLength(1);
   });
 
   it('clear() releases loaded streamed cells', () => {
-    const { dr, unlinked, detached } = makeStreamedDungeon([{ cellId: 0x01010100, x: 0, y: 0 }]);
+    const { dr, released, detached } = makeStreamedDungeon([{ cellId: 0x01010100, x: 0, y: 0 }]);
     dr.initStream(0x0101FFFF);
     dr.updateStream(0, 0);
     dr.clear();
     expect(dr.streamCellCount).toBe(0);
     expect(detached).toHaveLength(1);
-    expect(unlinked).toHaveLength(1);
+    expect(released).toHaveLength(1);
   });
 
   it('nearby cells stay loaded and released-free across updates', () => {
-    const { dr, unlinked, detached } = makeStreamedDungeon([
+    const { dr, released, detached } = makeStreamedDungeon([
       { cellId: 0x01010100, x: 0, y: 0 },
       { cellId: 0x01010101, x: 30, y: 0 },
     ]);
@@ -120,7 +118,7 @@ describe('DungeonRenderer streamed-cell lifecycle', () => {
     dr.updateStream(0, 0);
     expect(dr.streamCellCount).toBe(2);
     expect(detached).toHaveLength(0);
-    expect(unlinked).toHaveLength(0);
+    expect(released).toHaveLength(0);
   });
 
   // PERF.dungeon-stream-lookup — the unload pass finds each loaded cell's

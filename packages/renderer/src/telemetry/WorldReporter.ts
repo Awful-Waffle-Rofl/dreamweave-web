@@ -236,6 +236,7 @@ export interface FirstMinuteEvent {
   programsAfterCoverNewContent?: number | null;
   programsAfterCoverExisting?: number | null;
   /** Object3Ds under the world scene, counted at the event; live server objects at the event. */
+  /** Nodes in the world scene. Since C13c that scene holds only the sky stack (a handful), so this is NOT a world-size count: use serverObjects / landblock counts. The wire name is kept (bridge and perf-measure contract). */
   sceneObjects?: number | null;
   serverObjects?: number | null;
   /**

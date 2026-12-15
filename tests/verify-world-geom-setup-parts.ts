@@ -42,9 +42,6 @@ describe('@ac/world-geom resolveSetupParts - hand-built Setups vs the pre-extrac
 
   for (const c of cases) {
     for (const v of c.variants) {
-      it(`${c.name} / ${v.name}: the renderer builds exactly what the old build built`, () => {
-        expect(G.linesViaRenderer(null, c.id, c.setup, new G.FakeLod(), v)).toEqual(SYNTH_SETUP_GOLDEN[c.name][v.name]);
-      });
       it(`${c.name} / ${v.name}: the pure function resolves exactly what the old build built`, () => {
         expect(pureLines(c.setup as unknown as SetupPartsSource, new G.FakeLod(), v)).toEqual(SYNTH_SETUP_GOLDEN[c.name][v.name].slice(0, -1));
       });
@@ -113,14 +110,6 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('@ac/world-geom resolveSetupParts
     expect(entries.filter(([, e]) => e.clothing.length > 0).length).toBeGreaterThanOrEqual(8);   // the player races carry real ObjDescs
   });
 
-  it('the renderer builds exactly what the old build built, for every Setup and variant', () => {
-    for (const hexId of Object.keys(REAL_SETUP_GOLDEN)) {
-      for (const v of variantsOf(hexId)) {
-        const lines = G.linesViaRenderer(portal, parseInt(hexId, 16), null, lod, v);
-        expect({ digest: G.digestLines(lines), summary: G.summaryOf(lines) }, `${hexId} ${v.name}`).toEqual(REAL_SETUP_GOLDEN[hexId].variants[v.name]);
-      }
-    }
-  });
 
   it('the pure function resolves exactly what the old build built, for every Setup and variant', () => {
     for (const hexId of Object.keys(REAL_SETUP_GOLDEN)) {

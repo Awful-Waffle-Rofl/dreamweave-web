@@ -14,6 +14,8 @@
  * and AnimationDone (CPartArray::AnimationDone — the motion system's own) and
  * NoOp draw and play nothing here.
  */
+import { recAnchor } from './_harness/objectRecordFixture.ts';
+import { linkedRoot } from '../packages/renderer/src/models/PartRecordLink.js';
 import { describe, it, expect, vi } from 'vitest';
 import * as THREE from 'three';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
@@ -62,7 +64,7 @@ function rig() {
   anchor.add(part);
   // C1b-3f-3: the part state a hook writes is the object's record's, so the object has one (linked here; the anchor is that record).
   const rec = recordFromRoot(anchor);
-  anchorRec = scriptAnchor(anchor);
+  anchorRec = recAnchor(anchor);
   const held = fileHeldCopy(anchorRec, 0x80001234, 1, NaN, undefined);
   heldRec = held;
   return {
@@ -111,7 +113,6 @@ describe('DECOMP.anim-hooks-filtered — executeHook runs every hook type (CAnim
     Transparent: (r) => r.rec.translucencyQ[0] === 500000 && r.rec.liveTranslucency === 0.5,
     TransparentPart: (r) => r.rec.translucencyQ[0] === 500000,
     Ethereal: (r) => r.anchor.userData.ethereal === true,
-    ReplaceObject: (r) => r.part.userData.replacePartId === 0x01000999,
     DefaultScript: (r) => r.resolveDefaultScript.mock.calls[0]?.[0] === scriptAnchor(r.anchor),
     DefaultScriptPart: (r) => r.resolveDefaultScript.mock.calls[0]?.[0] === r.held,
     CallPES: (r) => r.loadScript.mock.calls[0]?.[0] === 0x33000077,
@@ -124,14 +125,14 @@ describe('DECOMP.anim-hooks-filtered — executeHook runs every hook type (CAnim
 
   for (const [name, type] of Object.entries(AnimationHookType)) {
     if (typeof type !== 'number') continue;
-    if (name === 'NoOp' || name === 'Attack' || name === 'AnimationDone') continue;
+    if (name === 'NoOp' || name === 'Attack' || name === 'AnimationDone' || name === 'ReplaceObject') continue; // ReplaceObject: its only effect was a node tag nothing read (retired with the node writers)
     it(`${name} executes on the object`, () => {
       const r = rig();
       // Destroy / Stop address an emitter the object already owns under the hook's id.
       if (name === 'DestroyParticle' || name === 'StopParticle') {
         r.player.executeHook(hookOf(AnimationHookType.CreateParticle), scriptAnchor(r.anchor));
       }
-      r.player.executeHook(hookOf(type), scriptAnchor(r.anchor));
+      r.player.executeHook(hookOf(type), recAnchor(r.anchor)); // the anchor's record is LINKED to its node here: the material hooks must still reach the record
       expect(effects[name]?.(r)).toBe(true);
     });
   }
@@ -150,6 +151,20 @@ describe('DECOMP.anim-hooks-filtered — executeHook runs every hook type (CAnim
     }
   });
 
+  it('a record that also has a linked scene node still takes the material and translucency hooks (the node writers are gone: a node must never swallow a fade)', () => {
+    for (const [type, read] of [
+      [AnimationHookType.Transparent, (r: ReturnType<typeof rig>) => r.rec.liveTranslucency === 0.5],
+      [AnimationHookType.TransparentPart, (r: ReturnType<typeof rig>) => r.rec.translucencyQ[0] === 500000],
+      [AnimationHookType.Luminous, (r: ReturnType<typeof rig>) => r.rec.luminous[0] === 0.5],
+      [AnimationHookType.DiffusePart, (r: ReturnType<typeof rig>) => r.rec.diffuse[0] === 0.5],
+    ] as const) {
+      const r = rig();
+      expect(linkedRoot(r.rec), 'the fixture links the record to its node').toBe(r.anchor);
+      r.player.executeHook(hookOf(type), recAnchor(r.anchor));
+      expect(read(r), AnimationHookType[type]).toBe(true);
+    }
+  });
+
   it('NoOp, Attack and AnimationDone draw and play nothing', () => {
     for (const type of [AnimationHookType.NoOp, AnimationHookType.Attack, AnimationHookType.AnimationDone]) {
       const r = rig();
@@ -161,10 +176,10 @@ describe('DECOMP.anim-hooks-filtered — executeHook runs every hook type (CAnim
     }
   });
 
-  it('every type but NoOp / Attack / AnimationDone / the dropped UV-scroll pair has an effect entry (no hook left unexecuted)', () => {
+  it('every type but NoOp / Attack / AnimationDone / ReplaceObject / the dropped UV-scroll pair has an effect entry (no hook left unexecuted)', () => {
     const covered = new Set(Object.keys(effects));
     for (const [name] of names) {
-      if (name === 'NoOp' || name === 'Attack' || name === 'AnimationDone') continue;
+      if (name === 'NoOp' || name === 'Attack' || name === 'AnimationDone' || name === 'ReplaceObject') continue; // ReplaceObject: its only effect was a node tag nothing read (retired with the node writers)
       expect(covered.has(name), name).toBe(true);
     }
   });
