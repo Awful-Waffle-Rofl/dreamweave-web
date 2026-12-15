@@ -249,7 +249,6 @@ describe('gfx-ab cost mode: the login effect and the shared clock', () => {
     expect(captureTasks[0].match(/camState\.read\(sm\)/g)).toHaveLength(1); // the pin is read once, at the task's first render
   });
 });
-});
 
 describe('gfx-ab cost mode: vsync guard (measured refresh period) and capture noise floor', () => {
   const arm = (median: number, p95: number) => ({ n: 100, median, p95 });
