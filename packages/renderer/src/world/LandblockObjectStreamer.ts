@@ -33,10 +33,9 @@
  * reads them (DungeonCollision.setPhysicsMeshes is a no-op — the cell BSPs
  * carry collision).
  *
- * C3-z: this module imports no three DIRECTLY, and no longer builds the doorway punch mesh (it took `createPortalPunch` from PortalPunch.ts, deleted with that call; `retailPortalPunchDrawn` now comes straight from the pure
- * @ac/world-geom/portalPunch.js). Whether every OTHER import reaches no three transitively is not claimed here: the three-import ratchet counts direct importers only. acgl2 draws every static, building and scenery piece and the doorway punch from the dats; what the streamer still places in the host's scene are the
- * transform-only SCRIPT ANCHORS (a torch, a chimney, a snow pine: the key the script player's emitters ride), made by the host (`deps.scriptAnchors`) and handled here as
- * opaque `SceneNode`s. A static's animation hooks run on records (`deps.animations`, world/StaticAnimationDriver), not on a mesh.
+ * C13c: this module imports no three, and places nothing in a scene. acgl2 draws every static, building and scenery piece and the doorway punch from the dats; what the streamer still keeps
+ * are the SCRIPT ANCHORS (a torch, a chimney, a snow pine: the key the script player's emitters ride), records made by `deps.anchorRecords` (world/StaticAnchorRecords) and shown or hidden
+ * here as `AnchorHolder`s. A static's animation hooks run on records (`deps.animations`, world/StaticAnimationDriver), not on a mesh.
  */
 import { COLLISION_BUILDING, COLLISION_CELL, COLLISION_STATIC, collisionGroupKey, type CollisionPart } from '@ac/world-geom/records/collisionParts.js';
 import type { CellCollisionParts } from './CollisionPartBuilder.js';
@@ -63,28 +62,12 @@ import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { retailPortalPunchDrawn } from '@ac/world-geom/portalPunch.js';
 import { resolveBuildingInteriorLod } from '../dreamweave/world/farBuildingInterior.js';
 import { datMissEpoch, noDatMissSince, onDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
-import type { AnchorNode, StaticAnchorRecords } from './StaticAnchorRecords.js';
+import type { AnchorGroup, StaticAnchor, StaticAnchorRecords, StaticAnchorSpec } from './StaticAnchorRecords.js';
 import type { StaticAnimationDriver } from './StaticAnimationDriver.js';
-import type { ScriptNode } from './StaticScriptDriver.js';
 import type { SceneryEntry } from './LandblockScenery.js';
 
-/** What the streamer reads and writes of a node the host keeps in its scene (a script anchor, a cell's anchor group, a portal punch): three's `Object3D` satisfies it. */
-export interface SceneNode extends ScriptNode {
-  readonly name: string;
-  readonly children: ArrayLike<unknown>;
-}
-
-/** A script anchor: a transform-only node at a static's frame (its pose is what the record copies). */
-export interface ScriptAnchor extends SceneNode, AnchorNode {}
-
-/** What the host needs to make one script anchor: `pose` = [px, py, pz, qx, qy, qz, qw, scale] in the scene (Y-up, block offset included). */
-export interface ScriptAnchorSpec {
-  name: string;
-  setupId: number;
-  scriptId: number;
-  setup: SetupModel;
-  pose: ArrayLike<number>;
-}
+/** What the streamer shows, hides and releases: one static script anchor, or an env cell's group of them. */
+export type AnchorHolder = StaticAnchor | AnchorGroup;
 
 /** An axis-aligned box (three's `Box3` shape: `min` / `max`). */
 export interface ShellBox { min: { x: number; y: number; z: number }; max: { x: number; y: number; z: number } }
@@ -118,17 +101,11 @@ export interface BlockScenery {
 /** The world services the streamer drives (all owned by main.ts). */
 export interface LandblockObjectStreamerDeps {
   cellDb: { getFileData(fileId: number): ArrayBuffer | null };
-  /** sceneManager.add - every node the streamer places goes through it. */
-  addToScene(obj: SceneNode): void;
-  /** Take a node out of the scene and dispose what it owns (a portal punch's geometry and material). */
-  removeFromScene(obj: SceneNode): void;
   /**
-   * C3-sc: the records the static and scenery script anchors ride (world/StaticAnchorRecords). Every anchor this streamer places is linked on placement and
-   * unlinked in `dropObject`, so an unload, a rebuild and a teleport free them. Absent (test fakes): anchors keep their node.
+   * C13c: the records the static and scenery script anchors are (world/StaticAnchorRecords). Every anchor this streamer places is made on placement and
+   * released in `dropObject`, so an unload, a rebuild and a teleport free them. Absent (test fakes): no anchors.
    */
-  anchorRecords?: Pick<StaticAnchorRecords, 'link' | 'unlink' | 'recordOf'>;
-  /** C3-z: makes the transform-only script anchor of a static or scenery piece (a node tagged for the static script driver). Absent: no anchors. */
-  scriptAnchors?: { create(spec: ScriptAnchorSpec): ScriptAnchor };
+  anchorRecords?: Pick<StaticAnchorRecords, 'make' | 'release'>;
   /**
    * C3-z: a static with a DefaultAnimation runs its animation's hooks on a record (world/StaticAnimationDriver); `add` returns the handle `remove` takes. Absent (test fakes):
    * nothing runs.
@@ -137,8 +114,8 @@ export interface LandblockObjectStreamerDeps {
   /** A block's objects were shown or hidden (the object ring): told to acgl2's world feed (dreamweave/acgl2/feed.ts), which loads the objects from the dats itself. */
   objectsShown?(blockKey: number, shown: boolean): void;
   envCells: {
-    /** The group of a cell's static script anchors (EnvCellRenderer.createCellAnchors); null while the cell's data does not load. `onAnchor` runs for each anchor made. */
-    createCellAnchors(cellId: number, onAnchor?: (anchor: ScriptAnchor, setup: SetupModel) => void): SceneNode | null;
+    /** The group of a cell's static script anchors (EnvCellRenderer.createCellAnchors), each made by `make`; null while the cell's data does not load. */
+    createCellAnchors(cellId: number, make: ((spec: StaticAnchorSpec) => StaticAnchor) | null): AnchorGroup | null;
     getCellCollisionData(cellId: number): { cellStruct: CellStruct; position: Frame; outsidePortalPolygonIds?: readonly number[]; neighborCellIds?: readonly number[] } | null;
     loadEnvCell(cellId: number): Pick<EnvCell, 'staticObjects' | 'cellPortals'> | null;
   };
@@ -161,11 +138,11 @@ export interface LandblockObjectStreamerDeps {
    */
   buildScenery?(blockX: number, blockY: number): BlockScenery | null;
   /**
-   * VISUAL.dat-static-default-scripts — every tree this streamer adds to the
-   * scene goes through attach() (its tagged statics start their Setup
-   * DefaultScript) and through detach() before it is removed.
+   * VISUAL.dat-static-default-scripts — every anchor (or cell group) this streamer makes
+   * goes through attach() (its statics start their Setup DefaultScript) and through
+   * detach() before it is released.
    */
-  staticScripts?: { attach(root: SceneNode): void; detach(root: SceneNode): void };
+  staticScripts?: { attach(root: AnchorHolder): void; detach(root: AnchorHolder): void };
   /** Streaming failures — counted, rate-limited, never chat. */
   warn: { warn(detail: string, err?: unknown): void };
   /**
@@ -213,18 +190,18 @@ interface ObjectBlock {
   /** Within the object ring (drawn); false = built but hidden (prefetch / hysteresis). */
   shown: boolean;
   /** Per-object statics / building fallbacks + the interior cells' script-anchor groups. */
-  objects: SceneNode[];
+  objects: AnchorHolder[];
   /** Objects THIS streamer hid (ring or sealed interior); restored when both allow. */
-  suppressed: Set<SceneNode>;
+  suppressed: Set<AnchorHolder>;
   /** Building fallbacks — the camera/collision raycast list (loadedBuildingMeshes). */
-  raycastMeshes: SceneNode[];
+  raycastMeshes: AnchorHolder[];
   collisionKeys: CollisionKey[];
   /** Interior cells as records (cellVisibility.ts): one slot per built cell, the drawn flag the surface rule writes and the acgl2 cell feed reads, + stab set + doorway gates (null: no cells). */
   cellRecord: SurfaceBlockRecord | null;
   /** The script-anchor group of each built cell (by cell index): what `objects` holds for a cell, kept to retire it by index. */
-  cellAnchors: Map<number, SceneNode>;
+  cellAnchors: Map<number, AnchorGroup>;
   /** The cells that carry script anchors: (slot, group) pairs, so the group's `visible` can follow the slot's without a lookup per frame (`syncCellAnchorVisibility`). */
-  anchorLinks: Array<{ slot: SurfaceCellSlot; group: SceneNode }>;
+  anchorLinks: Array<{ slot: SurfaceCellSlot; group: AnchorGroup }>;
   /** Slots THIS streamer hid (ring or sealed interior), as `suppressed` does for meshes. */
   suppressedSlots: Set<SurfaceCellSlot>;
   /**
@@ -422,7 +399,7 @@ export class LandblockObjectStreamer {
   // never force-shows meshes that were already invisible by design.
   private _landscapeVisible = true;
   /** blockKey → building/cell meshes for the camera raycast list. */
-  readonly loadedBuildingMeshes = new Map<number, SceneNode[]>();
+  readonly loadedBuildingMeshes = new Map<number, AnchorHolder[]>();
   readonly buildingShells: BuildingShell[] = [];
   /** The SHOWN blocks' interior cells as records: what the surface rule writes and the cell feed reads (blockKey → the block's cells). */
   readonly surfaceCellRecord = new SurfaceCellRecord();
@@ -893,37 +870,34 @@ export class LandblockObjectStreamer {
    */
   private buildCellMesh(block: ObjectBlock, idx: number): boolean {
     const cellId = ((((block.bx & 0xff) << 24) | ((block.by & 0xff) << 16)) | idx) >>> 0;
-    let anchors: SceneNode | null = null;
-    try { anchors = this.deps.envCells.createCellAnchors(cellId, (anchor, setup) => this.deps.anchorRecords?.link(anchor, setup)); } catch (err) {
+    let anchors: AnchorGroup | null = null;
+    const records = this.deps.anchorRecords;
+    try { anchors = this.deps.envCells.createCellAnchors(cellId, records ? (spec) => records.make(spec) : null); } catch (err) {
       this.deps.warn.warn(`EnvCell 0x${cellId.toString(16)} failed to build`, err);
     }
     if (!anchors) return false;
     const inStabSet = block.cellRecord!.stabSet.has(idx);
     anchors.visible = inStabSet;
-    this.deps.addToScene(anchors);
     this.deps.staticScripts?.attach(anchors);
     block.objects.push(anchors);
     block.cellAnchors.set(idx, anchors);
     const slot: SurfaceCellSlot = { visible: inStabSet };
     block.cellRecord!.meshes.set(idx, slot);
-    if (anchors.children.length > 0) block.anchorLinks.push({ slot, group: anchors });
+    if (anchors.anchors.length > 0) block.anchorLinks.push({ slot, group: anchors });
     this.setCellCollision(block, cellId, idx);
     this._cellMeshesBuilt++;
     return true;
   }
 
   /**
-   * Make one script anchor (VISUAL.dat-static-default-scripts: a transform-only node at the static's frame, tagged for the static script driver), add it to the scene, link its
-   * record and hand it to the script driver. Null without a host factory (test fakes).
+   * Make one script anchor (VISUAL.dat-static-default-scripts: a record at the static's frame, carrying the DefaultScript id for the static script driver) and hand it to the script
+   * driver, which starts it on the next sync. Null without anchor records (test fakes).
    */
-  private placeScriptAnchor(block: ObjectBlock, spec: ScriptAnchorSpec): ScriptAnchor | null {
+  private placeScriptAnchor(block: ObjectBlock, spec: StaticAnchorSpec): StaticAnchor | null {
     const d = this.deps;
-    if (!d.scriptAnchors) return null;
-    const anchor = d.scriptAnchors.create(spec);
-    d.addToScene(anchor);
+    if (!d.anchorRecords) return null;
+    const anchor = d.anchorRecords.make(spec);
     block.objects.push(anchor);
-    // C3-sc: the anchor's emitters ride its record (world/StaticAnchorRecords), linked before the script can start (attach queues it for the next sync).
-    d.anchorRecords?.link(anchor, spec.setup);
     d.staticScripts?.attach(anchor);
     return anchor;
   }
@@ -942,19 +916,15 @@ export class LandblockObjectStreamer {
     let anchorRecord: ObjectRecord | null = null;
     if (scriptId) {
       const anchor = this.placeScriptAnchor(block, { name: `${anchorName}_${(objId >>> 0).toString(16)}`, setupId: objId, scriptId, setup, pose });
-      anchorRecord = anchor ? d.anchorRecords?.recordOf(anchor) ?? null : null;
+      anchorRecord = anchor ? anchor.rec : null;
     }
     if (animId && d.animations) block.animationHosts.push(d.animations.add({ animId, anchor: anchorRecord, pose, setup }));
   }
 
-  /** Remove one node a block owns (a script anchor, a cell's anchor group, a portal punch). */
-  private dropObject(block: ObjectBlock, obj: SceneNode): void {
+  /** Remove one anchor (or cell group) a block owns: its scripts stop and its records go back. */
+  private dropObject(block: ObjectBlock, obj: AnchorHolder): void {
     this.deps.staticScripts?.detach(obj);
-    this.deps.anchorRecords?.unlink(obj);
-    // A cell's anchor group: its children are the linked anchors.
-    if (obj.userData.envCellId !== undefined) for (let i = 0; i < obj.children.length; i++) this.deps.anchorRecords?.unlink(obj.children[i] as object);
-    // REND.shared-cached-material-disposed-faded - the host removes the node and disposes only what it owns (a portal punch's geometry and material).
-    this.deps.removeFromScene(obj);
+    if ('anchors' in obj) { for (let i = 0; i < obj.anchors.length; i++) this.deps.anchorRecords?.release(obj.anchors[i]); } else this.deps.anchorRecords?.release(obj);
     block.suppressed.delete(obj);
     const oi = block.objects.indexOf(obj);
     if (oi >= 0) block.objects.splice(oi, 1);

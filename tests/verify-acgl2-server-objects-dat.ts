@@ -23,7 +23,7 @@ import { SetupModelRenderer } from '../packages/renderer/src/models/SetupModelRe
 import type { ModelRenderer } from '../packages/renderer/src/models/ModelRenderer.js';
 import { buildAppearanceOverrides } from '../packages/world-geom/src/appearance.js';
 import { heldItemPlacement, itemVisualDescOf, serverObjectPlacement } from '../packages/renderer/src/models/WieldedItemVisual.js';
-import { attachHeldChild, buildWieldedItemMesh } from '../packages/renderer/src/dreamweave/frontdoor/preview/heldMesh.js'; // the three held-copy kit, kept for the preview figure: here the oracle
+import { attachHeldChild, buildWieldedItemMesh } from './_harness/heldMeshOracle.js'; // the three held-copy kit, kept for the preview figure: here the oracle
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 

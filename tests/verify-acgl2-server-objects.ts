@@ -19,7 +19,7 @@ import { Acgl2ObjectFeed, type Acgl2ObjectTarget, type FeedObject } from '../pac
 import { setPartTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.ts';
 import { recordFromRoot } from './_harness/objectRecordFixture.ts';
 import { ItemType } from '@ac/shared';
-import { attachHeldChild } from '../packages/renderer/src/dreamweave/frontdoor/preview/heldMesh.js'; // the three held-copy kit, kept for the preview figure: here the oracle
+import { attachHeldChild } from './_harness/heldMeshOracle.js'; // the three held-copy kit, kept for the preview figure: here the oracle
 import { addChain, addMesh, blockId, frame as camera, rig, type Rig } from './_harness/acgl2WorldRig.ts';
 import { allocPerFrame, CONTROL_MIN_BYTES_PER_FRAME, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 

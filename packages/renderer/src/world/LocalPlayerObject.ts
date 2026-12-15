@@ -18,32 +18,16 @@
  * object, the player included; CPhysicsObj::set_description @ 00514f40
  * copies ObjScale and the sound table for every object.
  */
-import type * as THREE from 'three';
 import type { PhysicsScript } from '@ac/dat-parser';
 import { RECORD_NONE, type ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { resolveSetupParts, type SetupPartsSource } from '@ac/world-geom/setupParts.js';
 import { playCreationDefaultScript } from '../effects/PlayScriptResolve.js';
-import { scriptAnchor } from '../effects/ScriptAnchors.js';
-import { linkPartRecord } from '../models/PartRecordLink.js';
 
 export interface SetupDefaultsDeps {
   /** The Setup's DefaultScript DID (0 / undefined = none). */
   setupDefaultScript(setupId: number): number | undefined;
   loadScript(scriptId: number): PhysicsScript | null;
   play(script: PhysicsScript, anchor: ObjectRecord): void;
-}
-
-/**
- * CPhysicsObj::InitDefaults @ 005139d0 on `anchor`: tag it with its Setup
- * (DefaultScript[Part] hooks and the sound-table fallback resolve through
- * `userData.setupId`) and play the Setup's DefaultScript. The one path every
- * object takes — server objects, held copies and our own character.
- * Returns the script DID it started, or undefined.
- */
-export function initSetupDefaults(anchor: THREE.Object3D, setupId: number, deps: SetupDefaultsDeps): number | undefined {
-  anchor.userData.setupId = setupId;
-  // The script plays on the anchor's record (C1b-3b): a server object's own, a held copy's own, our character's self record.
-  return playCreationDefaultScript(scriptAnchor(anchor), deps.setupDefaultScript(setupId), deps.loadScript, deps.play);
 }
 
 /** What our own CreateObject says about the object (CreateObjectData's fields). */
@@ -59,15 +43,12 @@ export interface LocalPlayerCreate {
  * its own parts never degrade (CPhysicsPart::UpdateViewerDistance skips physobj id == player_iid) and ObjScale from the PhysicsDesc (set_description @ 00514f40). The
  * wire sound table and the name live in the host's player state (the sound table is main.ts's `playerSoundTable`).
  *
- * `anchor` is the player's SCRIPT ANCHOR, a childless three node: PhysicsScriptPlayer binds an emitter's cell flags, its in-scene latch and a script's omega to a node
- * (owner: the script player's three-free port). It is linked to the record here, so the script player reaches the record through it and the node through the record.
- * The record's part slots are NOT filed here: `fileSelfParts` does that once the Setup resolved.
+ * C13c: the player's script anchor IS the self record (it had a childless three node; the node is gone). The record's part slots are NOT filed here: `fileSelfParts` does that once the Setup resolved.
  */
-export function initLocalPlayerObject(anchor: THREE.Object3D, create: LocalPlayerCreate, record: ObjectRecord): void {
+export function initLocalPlayerObject(create: LocalPlayerCreate, record: ObjectRecord): void {
   record.noDegrade = true;
   // A new own object starts unfaded: the record outlives the one it faded (a re-sent CreateObject in first person), so its level is reset and the next applyViewerFade re-fades it.
   record.viewerFadeQ = 0;
-  linkPartRecord(anchor, record);
   record.objScale = create.objScale && create.objScale > 0 ? create.objScale : 1;
 }
 
