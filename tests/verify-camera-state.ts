@@ -22,7 +22,7 @@ const camState = (): CamState => runInNewContext(`${CAMERA_STATE_JS}; camState`)
 const M = (seed: number): number[] => Array.from({ length: 16 }, (_, i) => seed + i);
 
 /** A record-shaped scene manager: the acgl2 build. publishCameraPose rewrites pos and quat, as the real one does. */
-function recordSm(): { sm: Record<string, unknown>; rec: { pos: Float64Array; quat: Float64Array }; published: number[][] } {
+function recordSm(): { sm: Record<string, unknown>; rec: { pos: Float64Array; quat: Float64Array; view: Float64Array; projection: Float64Array; world: Float64Array }; published: number[][] } {
   const rec = { pos: new Float64Array([1, 2, 3]), quat: new Float64Array([0, 0, 0, 1]), view: new Float64Array(M(100)), projection: new Float64Array(M(200)), world: new Float64Array(M(300)) };
   const published: number[][] = [];
   const sm = {
