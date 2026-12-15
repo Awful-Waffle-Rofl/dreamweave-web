@@ -96,7 +96,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('never-drawn parts on the real da
     const anim = new Animation(new DatReader(portal.getFileData(FROST_BOLT_ANIM)!));
     const last = anim.numParts - 1;
     // the Setup has every part of the loop's animation; the last one is the dormant (placeholder) part: it is a part slot like any other now (a server object has no node tree, C1b-3f-5)
-    const total = anim.numParts + 1; // the animation's parts plus one live part after them (the loop has no frame for it)
+    const total = anim.numParts + 1; // the animation's parts plus one real part after them (the loop has no frame for it)
     const setup = { ...fakeSetup(total), defaultAnimation: FROST_BOLT_ANIM, defaultMotionTable: 0, lights: undefined };
     // the renderer's side of `?elideparts=`: it answers every part but the last (the placeholder), so the SOM files the last slot not-live while the animation still writes its frame
     const live = Array.from({ length: total }, (_, i) => i).filter((i) => i !== last);
@@ -114,7 +114,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('never-drawn parts on the real da
       iconOverlayId: 0, iconUnderlayId: 0, cooldownId: 0, cooldownDuration: 0, timestamps: [1, 1, 1, 1, 1, 1, 1, 1, 5],
     } as never)!;
     expect(o.record!.partLive[last] ?? 0, 'the placeholder part is elided: not live on the record').toBe(0);
-    expect(o.record!.partLive[total - 1], 'a stubbed-elision part is live').toBe(1);
+    expect(o.record!.partLive[total - 1], 'a real part is live').toBe(1);
     som.updateAnimations(10 / 30);
     const frame = (n: number) => anim.partFrames[n].frames[last];
     // an elided part's pose is the loop's frame for that part index, and the record's slot for it holds that frame (the writer fills every Setup part, live or not; AC (x, y, z) is the record's (x, z, y))
@@ -139,7 +139,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('never-drawn parts on the real da
     const anim = new Animation(new DatReader(portal.getFileData(FROST_BOLT_ANIM)!));
     const last = anim.numParts - 1;
     // the Setup has every part of the loop's animation; the last one is the dormant (placeholder) part: it is a part slot like any other now (a server object has no node tree, C1b-3f-5)
-    const total = anim.numParts + 1; // the animation's parts plus one live part after them (the loop has no frame for it)
+    const total = anim.numParts + 1; // the animation's parts plus one real part after them (the loop has no frame for it)
     const setup = { ...fakeSetup(total), defaultAnimation: FROST_BOLT_ANIM, defaultMotionTable: 0, lights: undefined };
     // the renderer's side of `?elideparts=`: it answers every part but the last (the placeholder), so the SOM files the last slot not-live while the animation still writes its frame
     const live = Array.from({ length: total }, (_, i) => i).filter((i) => i !== last);
@@ -161,7 +161,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('never-drawn parts on the real da
     (som as unknown as { tryInitAnimation: (x: unknown) => void }).tryInitAnimation(o);
     expect(som.getAnimated(0x7402)).toBeUndefined();
     expect(o.record!.partLive[last] ?? 0, 'the placeholder part is elided: not live on the record').toBe(0);
-    expect(o.record!.partLive[total - 1], 'a stubbed-elision part is live').toBe(1);
+    expect(o.record!.partLive[total - 1], 'a real part is live').toBe(1);
     som.updateAnimations(10 / 30);
     const frame = (n: number) => anim.partFrames[n].frames[last];
     // an elided part's pose is the loop's frame for that part index, and the record's slot for it holds that frame (the writer fills every Setup part, live or not; AC (x, y, z) is the record's (x, z, y))

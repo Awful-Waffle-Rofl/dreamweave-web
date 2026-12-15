@@ -35,7 +35,7 @@ function makePage(n = 6, withFeed = true) {
     for (const o of objects.values()) if (o.record && (o.record.drawn || o.record.hidden)) o.record.drawnFrame = frame; // the feed's rule: drawn, or the Hidden-state branch
   };
   const ctx = vm.createContext({ window: win, requestAnimationFrame: (cb: () => void) => { setTimeout(() => { tick(); cb(); }, 0); return 0; }, Math, Promise, Object, Map, Set, Error, console, setTimeout });
-  const evaluate = (js: string): Promise<unknown> => Promise.resolve(vm.runInContext(js, ctx));
+  const evaluate = async (js: string): Promise<unknown> => vm.runInContext(js, ctx);
   const remote = (): Obj[] => [...objects.values()].filter((o) => o.guid !== ME);
   return { evaluate, objects, som, remote, tick, win };
 }
