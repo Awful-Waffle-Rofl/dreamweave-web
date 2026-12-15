@@ -13,6 +13,7 @@ import { makePlane, findWalkable, FLOOR_WALKABLE_Z } from '@ac/shared';
 import type { PhysicsPolygon, CollisionBSPNode, CollisionSphere } from '@ac/shared';
 import { DungeonCollision, terrainStepUpLift } from '@ac/renderer/world/DungeonCollision.js';
 import { outdoorGroundY } from '@ac/renderer/world/outdoorGround.js';
+import { remoteBodyShape } from '@ac/renderer/world/RemoteTransition.js';
 
 type V = [number, number, number];
 
@@ -324,26 +325,24 @@ describe('obstacle step up = CTransition::step_up (CylSphere / Sphere)', () => {
 });
 
 /**
- * RECON.transition-stepup-stepdown-port.c.b.a — the step down's contact
- * includes the CylSphere / Sphere obstacles (CheckOtherCells): the body that
- * stepped up onto a stump's top or a boulder's walkable crown stands there
- * (CCylSphere::step_sphere_down @ 0053a9b0, CSphere::step_sphere_down
- * @ 00536d20) instead of settling back to the ground inside the obstacle.
- */
-/**
  * The Drift hub's central platform (own-platform bug, 2026-12-15): Setup 0x020018c5's one CylSphere, radius 4.39, 0.39 m tall, no physics BSP, in an
- * interior cell whose floor is level 0. The human's StepDownHeight is 1.5 m (Setup 0x02000001), so the feet sphere's lowered step-down position
- * (feet + lowerSphereHeight - 1.5) lies BELOW the cylinder's vertical span: the old test at that position found no landing, and a body that had
- * stepped up onto the platform was put back on the floor inside it every frame.
+ * interior cell whose floor is level 0. The human's StepDownHeight is 1.5 m (Setup 0x02000001), so the feet sphere at the lowered step-down position
+ * (CTransition::step_down @ 0050b2a0: feet + lowerSphereHeight - 1.5) lies BELOW the cylinder's vertical span. Retail lands the body on it through
+ * the second test of CCylSphere::step_sphere_down @ 0053a9b0: the lowered HEAD sphere (global_sphere[1]) still overlaps the cylinder
+ * (CCylSphere::collides_with_sphere @ 0053a880), and the lift is taken from the feet sphere. CSphere::step_sphere_down @ 00536d20 makes the same
+ * second test. Remote creatures run the same step down with their own shape (DungeonCollision.withBody, RemoteTransition).
  */
-describe('a low platform cylinder is a contact for the human step-down height (1.5 m)', () => {
+describe('a low platform cylinder is a contact for the human step-down height (1.5 m): the lowered head sphere test', () => {
   const HUMAN_DOWN = 1.5;
+  const UPPER = DungeonCollision.UPPER_SPHERE_HEIGHT;
   const TOP = 0.39 + R - FEET;
   const platform = (): DungeonCollision => {
     const dc = new DungeonCollision();
     dc.addCylinderObstacle('platform', 10, 10, 4.39, 0, 0.39);
     return dc;
   };
+  /** The same body with one sphere (feet = head, as withBody gives a one-sphere Setup): retail's single test. */
+  const ONE_SPHERE = { radius: 0.48, height: 1.8, stepUpHeight: H, sphereRadius: R, sphereHeights: [FEET, FEET] as const, cell: 0 };
 
   it('the body standing on the platform top keeps it as its ground (stepDownContact and getBodyFloorHeight)', () => {
     const dc = platform();
@@ -357,13 +356,73 @@ describe('a low platform cylinder is a contact for the human step-down height (1
     expect(ground).toBeCloseTo(TOP, 6);
   });
 
+  it('it is the head sphere that lands it: a one-sphere body standing there (its lowered feet sphere below the top) finds no contact', () => {
+    const dc = platform();
+    // The lowered feet sphere misses the cylinder's span; the lowered head sphere overlaps it.
+    expect(Math.abs(0.39 / 2 - (TOP + FEET - HUMAN_DOWN))).toBeGreaterThan(R + 0.39 / 2);
+    expect(Math.abs(0.39 / 2 - (TOP + UPPER - HUMAN_DOWN))).toBeLessThan(R + 0.39 / 2);
+    expect(dc.withBody(ONE_SPHERE, () => dc.stepDownContact(10, 10, TOP, HUMAN_DOWN))).toBeNull();
+  });
+
+  it('a body 1 m over the top steps down onto it by the feet sphere (the lowered head sphere is above the top)', () => {
+    const dc = platform();
+    expect(TOP + 1 + UPPER - HUMAN_DOWN - (0.39 + R)).toBeGreaterThan(0);
+    expect(dc.stepDownContact(10, 10, TOP + 1, HUMAN_DOWN)?.y).toBeCloseTo(TOP, 6);
+    expect(dc.withBody(ONE_SPHERE, () => dc.stepDownContact(10, 10, TOP + 1, HUMAN_DOWN))?.y).toBeCloseTo(TOP, 6);
+  });
+
   it('a body far above the platform is not caught by it, and one on the floor beside it is not lifted (the step up does that)', () => {
     const dc = platform();
     expect(dc.stepDownContact(10, 10, TOP + 3, HUMAN_DOWN)).toBeNull();
     expect(dc.stepDownContact(10, 10, 0, HUMAN_DOWN)).toBeNull();
   });
+
+  it('walking off the rim: past radius + r the top is no contact, just inside it still is', () => {
+    const dc = platform();
+    expect(dc.stepDownContact(10 + 4.39 + 0.6, 10, TOP, HUMAN_DOWN)).toBeNull();
+    expect(dc.stepDownContact(10 + 4.39 + 0.4, 10, TOP, HUMAN_DOWN)?.y).toBeCloseTo(TOP, 6);
+  });
+
+  it('a tall pillar is no floor from its foot, only from its top; a thin slab floating 2 m up is none from the floor', () => {
+    const dc = new DungeonCollision();
+    dc.addCylinderObstacle('pillar', 30, 10, 0.5, 0, 3);
+    dc.addCylinderObstacle('slab', 50, 10, 1, 2, 2.1);
+    expect(dc.stepDownContact(30, 10, 0, HUMAN_DOWN)).toBeNull();
+    expect(dc.stepDownContact(30, 10, 2.9, HUMAN_DOWN)).toBeNull();
+    expect(dc.stepDownContact(30, 10, 3 + R - FEET, HUMAN_DOWN)?.y).toBeCloseTo(3 + R - FEET, 6);
+    expect(dc.stepDownContact(50, 10, 0, HUMAN_DOWN)).toBeNull();
+  });
+
+  it('a low sphere obstacle (a 0.2 m knob whose crown is 0.5 m up) is landed on by the same head sphere test', () => {
+    const dc = new DungeonCollision();
+    dc.addSphereObstacle('knob', 10, 0.3, 10, 0.2);
+    const rest = 0.3 + 0.2 + R - FEET; // the feet sphere resting on the crown
+    expect(Math.abs(rest + FEET - HUMAN_DOWN - 0.3)).toBeGreaterThan(0.2 + R); // the lowered feet sphere misses it
+    expect(dc.stepDownContact(10, 10, rest, HUMAN_DOWN)?.y).toBeCloseTo(rest, 6);
+    expect(dc.withBody(ONE_SPHERE, () => dc.stepDownContact(10, 10, rest, HUMAN_DOWN))).toBeNull();
+  });
+
+  it('a remote creature (the drudge, StepDownHeight 1.4) on an outdoor stump keeps its top through the shared step down', () => {
+    const drudge = remoteBodyShape({
+      radius: 0.6165971159934998, height: 1.5295000076293945, stepUpHeight: 0.6218000054359436, stepDownHeight: 1.399999976158142,
+      spheres: [{ origin: { z: 0.4325000047683716 }, radius: 0.4359999895095825 }, { origin: { z: 1.090000033378601 }, radius: 0.4359999895095825 }],
+    })!;
+    const dc = new DungeonCollision();
+    dc.addCylinderObstacle('sc:1:0', 10, 10, 0.5, 0, 0.3); // a landblock scenery cylinder (outdoor)
+    const onTop = 0.3 + drudge.sphereRadius - drudge.sphereHeights[0];
+    expect(dc.withBody({ ...drudge, cell: 0 }, () => dc.getBodyFloorHeight(10, 10, onTop, drudge.stepDownHeight))).toBeCloseTo(onTop, 6);
+    const oneSphere = { ...drudge, sphereHeights: [drudge.sphereHeights[0], drudge.sphereHeights[0]] as const, cell: 0 };
+    expect(dc.withBody(oneSphere, () => dc.stepDownContact(10, 10, onTop, drudge.stepDownHeight))).toBeNull();
+  });
 });
 
+/**
+ * RECON.transition-stepup-stepdown-port.c.b.a — the step down's contact
+ * includes the CylSphere / Sphere obstacles (CheckOtherCells): the body that
+ * stepped up onto a stump's top or a boulder's walkable crown stands there
+ * (CCylSphere::step_sphere_down @ 0053a9b0, CSphere::step_sphere_down
+ * @ 00536d20) instead of settling back to the ground inside the obstacle.
+ */
 describe('obstacle tops are step-down contacts (CylSphere / Sphere step_sphere_down)', () => {
   const DOWN = 0.4;
   const terrain = { terrainHeight: () => 0 };

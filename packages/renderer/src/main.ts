@@ -4230,6 +4230,8 @@ async function main() {
   // floor raycasts start from the player's current elevation — enabling
   // progressive stair climbing instead of always starting from terrain.
   let lastFloorAwareGroundY = 0;
+  /** acDebug.groundTrace (own-platform probe): the floor follow's readings per frame, and the arrivals and corrections, while armed. */
+  let groundTrace: Array<Record<string, number | string | boolean | null>> | null = null;
 
   /**
    * The frame's ground under the body that moved from (fromX, fromZ) to (toX, toZ) this frame, searching from
@@ -6543,6 +6545,7 @@ async function main() {
    */
   function handleTeleportToPosition(landblock: number, x: number, y: number, z: number, rw: number, rx: number, ry: number, rz: number): void {
     lastTeleportArrivalAt = performance.now();
+    groundTrace?.push({ t: Math.round(lastTeleportArrivalAt), ev: 'teleport', z });
     portalCheckPlaced = true; // BUG.portal-walkin-without-moving — an arrival is no walk-in
     portalUseReporter?.positionPlaced(serverFramePoint(landblock, x, y, z)); // BUG.portal-rim-brush-telemetry
     // ASSESS — a teleport supersedes any in-flight smooth correction.
@@ -6787,6 +6790,7 @@ async function main() {
       { cellId: landblock, x, y, z },
       { moving, forced },
     );
+    groundTrace?.push({ t: Math.round(performance.now()), ev: `correction-${decision.action}`, z, forced });
     // BUG.portal-walkin-without-moving — a server placement is no walk-in.
     if (decision.action !== 'ignore') {
       portalCheckPlaced = true;
@@ -18211,6 +18215,12 @@ async function main() {
           lastFloorAware: lastFloorAwareGroundY, pendingArrival: pendingTeleportArrivalZ,
         };
       },
+      /** The own-platform probe: arm (true) or stop (false) the per-frame floor-follow trace; returns what was recorded so far and clears it. */
+      groundTrace: (arm: boolean) => {
+        const taken = groundTrace ?? [];
+        groundTrace = arm ? [] : null;
+        return taken;
+      },
       /** The own-platform probe: a step up of (dx, 0) from feet (x, y, z), stage by stage (DungeonCollision.bspStepUp's parts). */
       stepUpTrace: (dx: number, x: number, y: number, z: number) => {
         const c = dungeonCollision as unknown as {
@@ -22725,6 +22735,9 @@ async function main() {
       // GAP.7 — while airborne the feet are absolute (launch base + offset),
       // NOT terrain-glued: the character visibly falls down cliff faces.
       const characterFeetY = isPlayerAirborne ? airborneBaseY + playerWorldY : groundY + playerWorldY;
+      if (groundTrace && groundTrace.length < 2000) {
+        groundTrace.push({ t: Math.round(now), x: playerWorldX, z: playerWorldZ, fromY: floorFromY, ground: playerGroundY, airborne: isPlayerAirborne, feet: characterFeetY });
+      }
       // MOVE.chunked-motion-judder — the sequence moved the body in whole
       // animation-frame steps (CSequence::update_internal @ 005255d0); draw
       // it, and aim the camera, along each step at the fraction of the step

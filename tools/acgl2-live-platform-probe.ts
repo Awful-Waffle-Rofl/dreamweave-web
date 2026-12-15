@@ -4,9 +4,13 @@
  *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-live-platform-probe.ts [--scenario ms-drift-hub] [--label own-platform] [--runs-dir runs-acgl2]
  *
  * Boots the scenario (the hub, cell 0x0133 of landblock 0x0007), reads the interior collision as registered (acDebug.dungeonCylinders: the cylinders nearest the player), then:
- *  - WALK-ON: teleports 2.5 m short of the biggest nearby cylinder (the platform: Setup 0x020018c5's CylSphere, no physics BSP) facing east, walks forward, and reads the feet height every 400 ms;
- *  - DROP-ON: teleports to the cylinder's centre `--drop` m above its top (default 1.5) and reads the feet height as the player settles.
- * Verdict line PLATFORM_STAND: ok when the settled feet height is within 0.15 m of the cylinder's top (`topY`), BELOW when it is under it, NO_CYLINDER when none was registered.
+ *  - WALK-ON: teleports 2.5 m short of the biggest nearby cylinder (the platform: Setup 0x020018c5's CylSphere, no physics BSP) facing east, walks forward, and reads the feet height every 100 ms;
+ *  - WALK-OFF: the same walk carries on over the far rim, where the feet must come back down to the floor;
+ *  - ARRIVE-ON: teleports onto the top;
+ *  - DROP-ON: teleports to the cylinder's centre `--drop` m above its top (default 1.5, within the human's step down) and then 3 m above it
+ *    (beyond it: a fall), reading the feet height as the player settles and the floor follow's per-frame trace (acDebug.groundTrace).
+ * Verdict line PLATFORM_STAND: ok when every settle stands within 0.15 m of the cylinder's top (`topY`), the walk stood on the top inside its
+ * rim and came back down past it; BELOW otherwise; NO_CYLINDER when none was registered.
  * Frames: <runs-dir>/<label>/*.png, readings: platform-probe.json. Never reads `location.search`. Exit 0 ok, 4 BELOW / NO_CYLINDER, 3 the page cannot be driven.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -22,6 +26,41 @@ interface CylInfo { body: { stepUp: number; radius: number; heights: number[]; r
 export function standVerdict(feetY: number, topY: number | null, tolerance = 0.15): 'ok' | 'BELOW' | 'NO_CYLINDER' {
   if (topY === null || !Number.isFinite(topY)) return 'NO_CYLINDER';
   return feetY >= topY - tolerance ? 'ok' : 'BELOW';
+}
+
+/**
+ * The walk's verdicts from its samples (horizontal distance from the platform axis, feet height): `onTop` ok when every sample well inside
+ * the rim (0.5 m in) stands within `tolerance` of the top (NO_SAMPLE when none was taken there); `off` ok when the walk then left the top
+ * (a sample past the rim plus the body radius, 0.6 m) and its last such sample is back on the floor (within `tolerance` of 0).
+ */
+export function walkVerdict(walk: ReadonlyArray<{ d: number; feet: number }>, radius: number, topY: number, tolerance = 0.15): {
+  onTop: 'ok' | 'BELOW' | 'NO_SAMPLE'; minOnTop: number | null; off: 'ok' | 'STAYED_UP' | 'NO_SAMPLE'; endFeet: number | null;
+} {
+  const inside = walk.filter((w) => w.d < radius - 0.5);
+  const minOnTop = inside.length ? Math.min(...inside.map((w) => w.feet)) : null;
+  const lastInside = walk.reduce((last, w, i) => (w.d < radius - 0.5 ? i : last), -1);
+  const outside = lastInside < 0 ? [] : walk.slice(lastInside + 1).filter((w) => w.d > radius + 0.6);
+  const endFeet = outside.length ? outside[outside.length - 1]!.feet : null;
+  return {
+    onTop: minOnTop === null ? 'NO_SAMPLE' : minOnTop >= topY - tolerance ? 'ok' : 'BELOW',
+    minOnTop,
+    off: endFeet === null ? 'NO_SAMPLE' : Math.abs(endFeet) <= tolerance ? 'ok' : 'STAYED_UP',
+    endFeet,
+  };
+}
+
+/** acDebug.groundTrace's frames as one line: the events, and each frame whose readings differ from the frame before (2 dp). */
+export function compactTrace(trace: ReadonlyArray<Record<string, unknown>>): string {
+  const n = (v: unknown): string => (typeof v === 'number' ? v.toFixed(2) : String(v));
+  const parts: string[] = [];
+  let prev = '';
+  for (const f of trace) {
+    if (f.ev !== undefined) { parts.push(`[${String(f.ev)} z ${n(f.z)}]`); prev = ''; continue; }
+    const key = `from ${n(f.fromY)} ground ${n(f.ground)} air ${f.airborne ? 1 : 0} feet ${n(f.feet)}`;
+    if (key !== prev) parts.push(key);
+    prev = key;
+  }
+  return parts.join(' ; ');
 }
 
 export async function main(argv: string[]): Promise<number> {
@@ -85,24 +124,27 @@ export async function main(argv: string[]): Promise<number> {
       out.stepUpTrace = stepTrace;
       log(`STEPUP-TRACE ${JSON.stringify(stepTrace)}`);
       log(`EDGE (gap from the cylinder edge to the feet centre -> adjusted dx, step-up lift): ${edge.map((e) => `${e.gap}:${(e.adjusted as number[] | undefined)?.[0]?.toFixed(3)}/${(e.stepUp as number | undefined)?.toFixed(3)}`).join(' ')}`);
-      // WALK-ON
+      // WALK-ON / WALK-OFF: from 2.5 m outside the rim, walk east across the platform and on over its far rim, sampling every 100 ms with the
+      // horizontal distance from the platform's axis (world), so each feet height is judged on the top or off it.
+      const axisDist = (st: Record<string, unknown>): number => { const w = st.world as number[]; return Math.hypot(w[0]! - plat.x, w[2]! - plat.z); };
       await teleport(page, tele(cx - plat.r - 2.5, cy + GAPY, 0), 8000);
       const s1 = await state();
       log(`walk-on start ${JSON.stringify(s1)}`);
-      const trace: string[] = [];
+      const walk: Array<{ d: number; feet: number }> = [];
       await page.evaluate(`window.__ac.cameraController.handleKeyDown('KeyW', false, false, true)`);
-      for (let i = 0; i < 12; i++) {
-        await page.waitForTimeout(400);
+      for (let i = 0; i < 40; i++) {
+        await page.waitForTimeout(100);
         const s = await state();
-        trace.push(`${(s.local as number[] | null)?.map((v) => v.toFixed(2)).join(',')}|feet ${(s.feetY as number).toFixed(2)}`);
+        walk.push({ d: +axisDist(s).toFixed(2), feet: +(s.feetY as number).toFixed(3) });
       }
       await page.evaluate(`window.__ac.cameraController.handleKeyUp('KeyW', true)`);
       await page.waitForTimeout(800);
       const s2 = await state();
-      out.walkOn = { start: s1, trace, end: s2 };
-      log(`WALK-ON trace (local x,y,z | feet y, every 400 ms): ${trace.join(' ; ')}`);
+      out.walkOn = { start: s1, walk, end: s2 };
+      log(`WALK-ON (distance from the platform axis | feet y, every 100 ms): ${walk.map((w) => `${w.d}|${w.feet}`).join(' ')}`);
       log(`walk-on end ${JSON.stringify(s2)}`);
       await shot('walk-on-end');
+      const walkV = walkVerdict(walk, plat.r, plat.y1);
       // ARRIVE-ON: a teleport that puts the server's feet on the platform top (the owner's arrival).
       await teleport(page, tele(cx, cy, Math.max(0, plat.y1)), 8000);
       await page.waitForTimeout(1500);
@@ -112,19 +154,30 @@ export async function main(argv: string[]): Promise<number> {
       log(`ARRIVE-GROUND (bodyFloorAt the top) ${JSON.stringify(out.arriveGround)}`);
       log(`ARRIVE-ON at the top (${plat.y1.toFixed(2)}): ${JSON.stringify(sA)}`);
       await shot('arrive-on');
-      // DROP-ON
-      await teleport(page, tele(cx, cy, Math.max(0, plat.y1) + drop), 8000);
-      await page.waitForTimeout(1500);
-      const s3 = await state();
-      out.dropOn = s3;
-      log(`drop-on settled ${JSON.stringify(s3)}`);
-      await shot('drop-on');
-      const feet = s3.feetY as number;
+      // DROP-ON: arrivals over the top, within the step down (`--drop`, default 1.5) and beyond it (3 m: a fall), each with the floor follow's
+      // per-frame trace (acDebug.groundTrace: search height, ground, airborne, feet; the teleport and any server correction).
+      const dropOn = async (height: number, name: string): Promise<number> => {
+        await page.evaluate('window.acDebug.groundTrace(true)');
+        await teleport(page, tele(cx, cy, Math.max(0, plat.y1) + height), 8000);
+        await page.waitForTimeout(1500);
+        const st = await state();
+        const trace = await page.evaluate('window.acDebug.groundTrace(false)') as Array<Record<string, unknown>>;
+        out[name] = { settled: st, trace };
+        log(`${name} (+${height} m) settled ${JSON.stringify(st)}`);
+        log(`${name} trace (changes only): ${compactTrace(trace)}`);
+        await shot(name);
+        return st.feetY as number;
+      };
+      const feet = await dropOn(drop, 'drop-on');
+      const feetFall = await dropOn(3, 'drop-fall');
       const verdict = standVerdict(feet, plat.y1);
-      out.verdict = verdict;
+      const fallV = standVerdict(feetFall, plat.y1);
+      const arriveV = standVerdict(sA.feetY as number, plat.y1);
+      out.verdict = { drop: verdict, fall: fallV, arrive: arriveV, walk: walkV };
       save();
-      console.log(`PLATFORM_STAND ${verdict} feetY ${feet.toFixed(2)} cylinderTop ${plat.y1.toFixed(2)} walkOnEndFeet ${(s2.feetY as number).toFixed(2)}`);
-      return verdict === 'ok' ? 0 : 4;
+      const all = verdict === 'ok' && fallV === 'ok' && arriveV === 'ok' && walkV.onTop === 'ok' && walkV.off === 'ok';
+      console.log(`PLATFORM_STAND ${all ? 'ok' : 'BELOW'} drop ${verdict} feetY ${feet.toFixed(2)} fall ${fallV} feetY ${feetFall.toFixed(2)} arrive ${arriveV} cylinderTop ${plat.y1.toFixed(2)} walkOnTop ${walkV.onTop} (min ${walkV.minOnTop}) walkOff ${walkV.off} (end ${walkV.endFeet})`);
+      return all ? 0 : 4;
     } finally {
       try { await session.close(); } finally { await deps.closeOwnPages(); }
     }
