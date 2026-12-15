@@ -113,7 +113,7 @@ export class ContactShadowPass {
       gl.vertexAttribDivisor(loc, 1);
     }
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.ibo);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array([0, 1, 2, 2, 1, 3]), gl.STATIC_DRAW);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array([0, 1, 2, 2, 1, 3]), gl.STATIC_DRAW);
     cache.note(14);
   }
 
@@ -142,7 +142,7 @@ export class ContactShadowPass {
     gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.staged, 0, this.n * CONTACT_SHADOW_FLOATS);
     cache.note(2);
-    cache.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0, this.n);
+    cache.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_INT, 0, this.n);
     this.draws = 1;
     return 1;
   }

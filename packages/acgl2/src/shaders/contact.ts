@@ -27,7 +27,7 @@ void main() {
 }
 
 export function contactFragment(): string {
-  return `${GLSL_VERSION}${GLSL_PRECISION}in vec2 v_uv;
+  return `${GLSL_VERSION}${GLSL_PRECISION}${GLSL_BLOCKS}in vec2 v_uv;
 in float v_alpha;
 out vec4 o_color;
 void main() {

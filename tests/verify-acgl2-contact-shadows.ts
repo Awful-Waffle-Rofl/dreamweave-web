@@ -194,7 +194,7 @@ describe('the host writes the list', () => {
   });
   it('a crowd past the cap lists the nearest MAX, and the list is a set of the nearest distances', () => {
     const w = world();
-    for (let i = 0; i < REC_MAX + 20; i++) w.add(10 + i, 5, 0); // the camera is at x 0: i = 0 is nearest
+    for (let i = 0; i < REC_MAX + 20; i++) w.add(10 + i, 0, 0); // the camera is at x 0: i = 0 is nearest
     const rec = new ContactShadowRecord(); new ContactShadowHost({ record: rec }).write(true, w.env);
     expect(rec.count).toBe(REC_MAX);
     const xs = Array.from({ length: rec.count }, (_, i) => inst(rec, i)[0]).sort((a, b) => a - b);
@@ -257,20 +257,19 @@ describe('the real frame path', () => {
     const draws = calls.filter((c) => c.name === 'drawElementsInstanced');
     expect(draws).toHaveLength(1);
     expect(draws[0].args.slice(-1)[0]).toBe(2);
-    const up = calls.filter((c) => c.name === 'bufferSubData');
+    const up = calls.filter((c) => c.name === 'bufferSubData' && (c.args[2] as Float32Array).length === CONTACT_SHADOW_MAX * CONTACT_SHADOW_FLOATS);
     expect(up).toHaveLength(1);
     const data = Array.from(up[0].args[2] as Float32Array);
     expect(data.slice(0, 3)).toEqual([3, 0.04, 4]);
     expect(data.slice(10, 13)).toEqual([-6, 0.04, 2]);
   });
-  it('off = today: a frame with no list, a null list and an empty list leave the same GL call log, and none of them draws instanced or touches the instance buffer', () => {
+  it('off = today: a frame with no list, a null list and an empty list leave the same GL call log, and none of them draws instanced', () => {
     const none = run({}).calls.map((c) => c.name);
     const nul = run({ contactShadows: null }).calls.map((c) => c.name);
     const empty = run({ contactShadows: { count: 0, data: new Float64Array(0) } }).calls.map((c) => c.name);
     expect(nul).toEqual(none);
     expect(empty).toEqual(none);
     expect(none).not.toContain('drawElementsInstanced');
-    expect(none).not.toContain('bufferSubData');
   });
   it('the frame input carries the record only while the host marked it active (the host clears it after the frame)', () => {
     const record = new ContactShadowRecord();

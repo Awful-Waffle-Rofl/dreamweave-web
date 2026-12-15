@@ -144,7 +144,7 @@ describe('acgl2 Acgl2 constructor', () => {
     expect(a.health).toEqual({ ok: true });
     expect(a.finishPrograms()).toBeNull();
     const expected = programSources({ partsPerRow: 256, surfacesPerRow: 512 }).length;
-    expect(expected).toBe(12); // land, mesh, punch, shadow, cell, particle, sky, horizon, marker, skygrad, veil, veilstars
+    expect(expected).toBe(13); // land, mesh, punch, shadow, cell, particle, sky, horizon, marker, contact, skygrad, veil, veilstars
     // the self-check owns one program; the family adds `expected`
     const links = fake.log.map((c, i) => [c.name, i] as const).filter(([n]) => n === 'linkProgram').map(([, i]) => i);
     expect(links.length).toBe(1 + expected);
