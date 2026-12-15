@@ -581,7 +581,7 @@ describe('the live check helpers', () => {
   it('noiseMask ignores pixels that moved between two shots of the same side, so the window and the share are read where the control is still', () => {
     const off = img(64, 48, () => [10, 10, 10]);
     const off2 = img(64, 48, (x, y) => (x < 16 && y < 16 ? [250, 250, 250] : [10, 10, 10])); // the moving corner (an idle player)
-    const on = img(64, 48, (x, y) => (x < 16 && y < 16 ? [0, 0, 0] : x >= 40 && x < 52 && y >= 30 && y < 40 ? [120, 10, 10] : [10, 10, 10]));
+    const on = img(64, 48, (x, y) => (x < 16 && y < 16 ? [255, 255, 255] : x >= 40 && x < 52 && y >= 30 && y < 40 ? [120, 10, 10] : [10, 10, 10]));
     const still = noiseMask(off, off2, 8, 0);
     expect(still[0]).toBe(1); expect(still[47 * 64 + 63]).toBe(0);
     expect(densestWindow(off, on, 16, 16, 4).x).toBeLessThan(16); // unmasked, the moving corner wins
