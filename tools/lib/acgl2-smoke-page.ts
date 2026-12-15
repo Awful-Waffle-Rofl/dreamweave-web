@@ -15,11 +15,12 @@
  *   - growth on a real driver: arena vertex/index buffers, a texture-array bucket and both data textures grown past their start
  */
 import {
-  Acgl2, BatchTable, Particles, SkyPass, particleHostOf, PIPE_CELL, PIPE_CELL_CLIP, PIPE_LAND, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_PUNCH, PIPE_PUNCH_MARK, PIPE_SHADOW, runSelfCheck,
+  Acgl2, BatchTable, Particles, SkyPass, particleHostOf, skyProbeProjection, SKY_PROBE_FAR, SKY_PROBE_NEAR, PIPE_CELL, PIPE_CELL_CLIP, PIPE_LAND, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_PUNCH, PIPE_PUNCH_MARK, PIPE_SHADOW, runSelfCheck,
   packVertexColor, Viewport, creatureEntryInto, type ExecOptions, type ModelLib, type ObjectRec, type SurfaceRecord, type ViewportHost,
 } from '../../packages/acgl2/src/index.js';
 import type { ParticleEmitterInfo } from '../../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import { ParticleEmitterSim } from '../../packages/world-geom/src/index.js';
+import { gradientSphere } from '../../packages/world-geom/src/records/skyGradient.js';
 import { retailDetailColor, type V4 } from '../../packages/acgl2/src/shaders/detailMirror.js';
 import { cellDelayedObjectLight, cellShade, cellVertexLight, type MirrorLight, type Rgb } from '../../packages/acgl2/src/shaders/cellLightMirror.js';
 import { CellBakeCache, StaticLightPool } from '../../packages/acgl2/src/world/CellBake.js';
@@ -1496,6 +1497,136 @@ function main(): unknown {
       results.push({ name: 'sky: an additive arc quad draws its whole square without the edge fade', samples: [], ok: plainFull > 200, note: `${plainFull} px` });
       results.push({ name: 'sky: with the edge fade only the inner window is at full colour (the corners and the rim are black)', samples: [], ok: fadedFull > 20 && fadedFull < plainFull * 0.7, note: `plain ${plainFull} px, faded ${fadedFull} px` });
       results.push({ name: 'sky: ... the fade is a ramp (some pixels sit between black and full), and the lit area shrinks', samples: [], ok: countIn(faded, (r, g, b) => lit(r, g, b) && !full(r, g, b)) > 5 && countIn(faded, lit) < countIn(plain, lit), note: `faded lit ${countIn(faded, lit)} vs ${countIn(plain, lit)}` });
+    }
+
+    // ---- sky probe (F2): real pixels of a cube face against the sky drawn the normal way in the same direction. The core's own sky (a directional gradient, so no two directions
+    //      look alike, plus the red sky object) is drawn by the host's frame path (`beginFrame`, `drawSky(t, 0)`) with the host's mirrored view looking along a direction d; a page-local
+    //      viewer then samples the probe's cube with the world direction of every pixel of that view, which is how a consumer (haze, water) reads it. The two images must agree.
+    //      Controls: a viewer that mirrors the direction must NOT agree (so the comparison can fail), and one drawn frame steps exactly one face (never six).
+    {
+      const PS = 64; // the probe's face size = the viewport: one cube texel per viewer pixel at the axis views
+      (sa as unknown as { sky: SkyPass }).sky = sky;
+      sa.world!.store = slib as never;
+      const g = sa.skyGradient!;
+      const sph = gradientSphere();
+      g.setGeometry(sph.positions, sph.indices);
+      g.active = true;
+      // centre = camera = the origin; offset 300 makes the colour depend on every axis and on its sign (h = normalize(v + 300).y), so a flipped or swapped face shows
+      g.setState(0, 0, 0, 1.0, 0.25, 0.05, 300, 0.05, 0.25, 1.0, 1);
+      const probe = sa.createSkyProbe({ size: PS, periodS: 100000 });
+      if (!probe) results.push({ name: 'sky probe: created', samples: [], ok: false, note: 'createSkyProbe returned null' });
+      else {
+        const skyIn = { dayGroup: 0, timeOfDay: 0.1, weatherEnabled: true, playerOutside: true, fogOverrideActive: false, cloudUvTime: 0, follow: true };
+        const target = { framebuffer: null, width: W, height: H };
+        const proj = new Float32Array(16);
+        proj.set(skyProbeProjection(SKY_PROBE_NEAR, SKY_PROBE_FAR, new Float64Array(16)));
+        let frameNo = 0;
+        /** The host's mirrored view for looking along `f` with the world up: the cube face convention's rows (s, u, -f) with the eye x reflected (the AC mirror). Column-major. */
+        const hostView = (f: number[], up: number[]): Float64Array => {
+          const n = Math.hypot(f[0], f[1], f[2]); const fx = f[0] / n, fy = f[1] / n, fz = f[2] / n;
+          let sx = fy * up[2] - fz * up[1], sy = fz * up[0] - fx * up[2], sz = fx * up[1] - fy * up[0];
+          const sn = Math.hypot(sx, sy, sz); sx /= sn; sy /= sn; sz /= sn;
+          const ux = sy * fz - sz * fy, uy = sz * fx - sx * fz, uz = sx * fy - sy * fx;
+          const v = new Float64Array(16);
+          v[0] = -sx; v[4] = -sy; v[8] = -sz;   // row 0: the mirrored right
+          v[1] = ux; v[5] = uy; v[9] = uz;      // row 1: up
+          v[2] = -fx; v[6] = -fy; v[10] = -fz;  // row 2: -forward
+          v[15] = 1;
+          return v;
+        };
+        const mainFrame = (view: Float64Array): Uint8Array => {
+          sctx.bindFramebuffer(sctx.FRAMEBUFFER, null);
+          sctx.viewport(0, 0, W, H);
+          sctx.clearColor(0, 0, 0, 1); sctx.clearDepth(1); sctx.depthMask(true);
+          sctx.clear(sctx.COLOR_BUFFER_BIT | sctx.DEPTH_BUFFER_BIT | sctx.STENCIL_BUFFER_BIT);
+          sa.invalidateGlState();
+          sa.beginFrame({
+            view, proj, cameraPos: new Float64Array([0, 0, 0]),
+            env: { sunDir: new Float32Array([0, 1, 0]), sunColor: new Float32Array([0, 0, 0]), ambient: new Float32Array([1, 1, 1]), objectAmbientScale: 1, fog: null },
+            degMul: 0, outputSrgb: true, frameNo: ++frameNo, sky: skyIn,
+          } as never);
+          sa.drawSky(target, 0);
+          se.err('sky probe: main frame');
+          const buf = new Uint8Array(W * H * 4);
+          sctx.bindFramebuffer(sctx.FRAMEBUFFER, null);
+          sctx.readPixels(0, 0, W, H, sctx.RGBA, sctx.UNSIGNED_BYTE, buf);
+          return buf;
+        };
+        // the viewer: a full-screen triangle; each pixel's world direction under `view` (eye = R d, so d = sum of eye_i * row_i) samples the cube
+        const vs = `#version 300 es\nout vec2 v_ndc;\nvoid main(){ vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); v_ndc = p * 2.0 - 1.0; gl_Position = vec4(v_ndc, 0.0, 1.0); }`;
+        const fs = `#version 300 es\nprecision highp float;\nin vec2 v_ndc;\nuniform samplerCube u_cube;\nuniform vec3 u_r0;\nuniform vec3 u_r1;\nuniform vec3 u_r2;\nuniform float u_mirror;\nout vec4 o;\nvoid main(){ vec3 d = v_ndc.x * u_r0 + v_ndc.y * u_r1 - u_r2; d.x *= u_mirror; o = vec4(texture(u_cube, d).rgb, 1.0); }`;
+        const mk = (t: number, src: string): WebGLShader => { const sh = sctx.createShader(t)!; sctx.shaderSource(sh, src); sctx.compileShader(sh); return sh; };
+        const vprog = sctx.createProgram()!;
+        sctx.attachShader(vprog, mk(sctx.VERTEX_SHADER, vs)); sctx.attachShader(vprog, mk(sctx.FRAGMENT_SHADER, fs)); sctx.linkProgram(vprog);
+        const linked = sctx.getProgramParameter(vprog, sctx.LINK_STATUS) === true;
+        const vvao = sctx.createVertexArray()!;
+        const viewer = (view: Float64Array, mirror: number): Uint8Array => {
+          sctx.bindFramebuffer(sctx.FRAMEBUFFER, null);
+          sctx.viewport(0, 0, W, H);
+          sctx.disable(sctx.DEPTH_TEST); sctx.disable(sctx.CULL_FACE); sctx.disable(sctx.BLEND); sctx.disable(sctx.SCISSOR_TEST);
+          sctx.colorMask(true, true, true, true);
+          sctx.clearColor(0, 0, 0, 1); sctx.clear(sctx.COLOR_BUFFER_BIT);
+          sctx.useProgram(vprog);
+          sctx.activeTexture(sctx.TEXTURE0);
+          sctx.bindTexture(sctx.TEXTURE_CUBE_MAP, probe.texture);
+          sctx.uniform1i(sctx.getUniformLocation(vprog, 'u_cube'), 0);
+          sctx.uniform3f(sctx.getUniformLocation(vprog, 'u_r0'), view[0], view[4], view[8]);
+          sctx.uniform3f(sctx.getUniformLocation(vprog, 'u_r1'), view[1], view[5], view[9]);
+          sctx.uniform3f(sctx.getUniformLocation(vprog, 'u_r2'), view[2], view[6], view[10]);
+          sctx.uniform1f(sctx.getUniformLocation(vprog, 'u_mirror'), mirror);
+          sctx.bindVertexArray(vvao);
+          sctx.drawArrays(sctx.TRIANGLES, 0, 3);
+          se.err('sky probe: viewer');
+          sctx.bindVertexArray(null);
+          const buf = new Uint8Array(W * H * 4);
+          sctx.readPixels(0, 0, W, H, sctx.RGBA, sctx.UNSIGNED_BYTE, buf);
+          return buf;
+        };
+        const diff = (x: Uint8Array, y: Uint8Array): { mean: number; within: number } => {
+          let sum = 0, ok = 0;
+          for (let i = 0; i < W * H; i++) { let d = 0; for (let c = 0; c < 3; c++) d = Math.max(d, Math.abs(x[i * 4 + c] - y[i * 4 + c])); sum += d; if (d <= 12) ok++; }
+          return { mean: sum / (W * H), within: ok / (W * H) };
+        };
+        const spread = (x: Uint8Array): number => { let lo = 255, hi = 0; for (let i = 0; i < W * H; i++) { const v = x[i * 4] + x[i * 4 + 1] + x[i * 4 + 2]; if (v < lo) lo = v; if (v > hi) hi = v; } return (hi - lo) / 3; };
+        const reds = (x: Uint8Array): number => { let n = 0; for (let i = 0; i < W * H; i++) if (near([x[i * 4], x[i * 4 + 1], x[i * 4 + 2]], sred3)) n++; return n; };
+
+        // fill the cube: six frames, one face each (the view the frames look along does not matter: a face is drawn from the camera position, not the main view)
+        const v0 = hostView([0, 0, -1], [0, 1, 0]);
+        const faceCount: number[] = [];
+        for (let k = 0; k < 6; k++) { mainFrame(v0); faceCount.push(probe.state.faces); }
+        results.push({ name: 'sky probe: one face per frame - six frames fill the cube, never more than one face a frame', samples: [], ok: faceCount.join() === '1,2,3,4,5,6' && probe.ready, note: `faces after each frame ${faceCount.join(',')}, ready ${probe.ready}` });
+        mainFrame(v0);
+        results.push({ name: 'sky probe: a seventh frame inside the period draws no face', samples: [], ok: probe.state.faces === 6, note: `faces ${probe.state.faces}` });
+        results.push({ name: 'sky probe: the viewer program links', samples: [], ok: linked });
+
+        const AX: Array<[string, number[], number[]]> = [
+          ['+X', [1, 0, 0], [0, 1, 0]], ['-X', [-1, 0, 0], [0, 1, 0]], ['+Y', [0, 1, 0], [0, 0, -1]], ['-Y', [0, -1, 0], [0, 0, 1]], ['+Z', [0, 0, 1], [0, 1, 0]], ['-Z', [0, 0, -1], [0, 1, 0]],
+          ['oblique yaw 30 pitch 20', [Math.sin(0.52) * Math.cos(0.35), Math.sin(0.35), -Math.cos(0.52) * Math.cos(0.35)], [0, 1, 0]],
+          ['oblique yaw -125 pitch -40', [Math.sin(-2.18) * Math.cos(-0.7), Math.sin(-0.7), -Math.cos(-2.18) * Math.cos(-0.7)], [0, 1, 0]],
+        ];
+        let redSeen = 0, minSpread = 1e9;
+        for (const [name, f, up] of AX) {
+          const view = hostView(f, up);
+          const facesBefore = probe.state.faces;
+          const main = mainFrame(view);
+          const idle = probe.state.faces === facesBefore;
+          const cube = viewer(view, 1);
+          const wrong = viewer(view, -1);
+          const d = diff(main, cube), dw = diff(main, wrong);
+          redSeen += reds(main);
+          minSpread = Math.min(minSpread, spread(main));
+          const axis = !name.startsWith('oblique');
+          // axis views: one texel per pixel at the texel centres (a few levels of rounding); oblique: a resampled cube, so a looser mean and a share of pixels within 12 levels
+          const okAgree = axis ? d.mean <= 3 && d.within >= 0.99 : d.mean <= 8 && d.within >= 0.9;
+          results.push({ name: `sky probe: looking ${name}, the cube sampled by direction matches the sky drawn the normal way (gradient + sky object)`, samples: [], ok: okAgree && idle, note: `mean |d| ${d.mean.toFixed(2)}, within 12: ${(d.within * 100).toFixed(1)}%, idle ${idle}` });
+          results.push({ name: `sky probe: control - looking ${name}, a viewer that mirrors the direction disagrees (the comparison can fail)`, samples: [], ok: dw.mean > d.mean * 4 + 4, note: `mirrored mean |d| ${dw.mean.toFixed(2)} vs ${d.mean.toFixed(2)}` });
+        }
+        results.push({ name: 'sky probe: the images compared are not flat (the gradient varies across every view)', samples: [], ok: minSpread > 20, note: `smallest per-view colour spread ${minSpread.toFixed(1)}` });
+        results.push({ name: 'sky probe: the red sky object is in the compared images (the SkyPass draws in a face, not only the gradient)', samples: [], ok: redSeen > 50, note: `${redSeen} red px across the views` });
+        se.err('sky probe scenario');
+        sctx.deleteProgram(vprog); sctx.deleteVertexArray(vvao);
+        probe.dispose();
+      }
     }
     se.err('sky scenario');
     sky.dispose();

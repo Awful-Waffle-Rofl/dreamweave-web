@@ -51,7 +51,7 @@ export const GLSL_CELL_AMBIENT = `vec3 cellAmbient() {
  * (`RenderDeviceD3D::DrawEnvCell @ 0059f170` sets `curr_detail_surface`, which DrawMesh's delay test requires to be null), so it keeps `cellLight`.
  */
 export const GLSL_CELL_DELAYED_LIGHT = `vec3 cellDelayedObjectLight(vec3 n, float dif) {
-  return clamp(cellAmbient() + u_sunColor.rgb * clamp(dot(n, u_sunDir.xyz), 0.0, 1.0) * dif, 0.0, 1.0);
+  return clamp(cellAmbient() * hemiTint(n) + u_sunColor.rgb * clamp(dot(n, u_sunDir.xyz), 0.0, 1.0) * dif, 0.0, 1.0);
 }
 `;
 
@@ -60,7 +60,7 @@ export const GLSL_CELL_LIGHT = `${GLSL_CELL_AMBIENT}${GLSL_CELL_DELAYED_LIGHT}ve
   // objects light through the hardware path, which does not skip statics (config_hardware_light @ 0059ad30). Cell geometry and objects take the same ambient (cellAmbient).
   bool obj = set >= ${LIGHT_SET_OBJECT_BASE - 1};
   if (obj) set -= ${LIGHT_SET_OBJECT_BASE};
-  vec3 sum = (obj ? vec3(0.0) : baked) + cellAmbient();
+  vec3 sum = (obj ? vec3(0.0) : baked) + cellAmbient() * hemiTint(n);
   if (set >= 0 && set < u_lightCount.y) {
     for (int k = 0; k < ${LIGHT_SET_SIZE}; k++) {
       int idx = u_lightSets[set * 2 + (k >> 2)][k & 3];
