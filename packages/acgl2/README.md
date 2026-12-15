@@ -805,7 +805,7 @@ ran in between). The executor and the upload paths also set the state they depen
 UNPACK_* pixel-store values), so a host that draws other things on the same context cannot flip the world inside out or fail an upload; framebuffer, viewport,
 scissor box and bound buffers are the host's.
 
-A host that draws into a framebuffer other than the canvas hands `drawOpaque` / `drawAlpha` the framebuffer and size it has bound.
+A host that draws into a framebuffer other than the canvas hands `drawOpaque` / `drawAlpha` the framebuffer and size it has bound (the host frame does, while a post stage is enabled: see "Post chain (F1)").
 The stencil buffer is the host's too: acgl2 draws with the target's own depth/stencil attachment, and the host's autoClear / clear is
 what empties it.
 
@@ -824,6 +824,27 @@ camera). A host camera WITHOUT the mirror is not a case acgl2 supports; the drea
 **Output encoding.** `FrameInput.outputSrgb` is true when the target stores display-encoded values: the canvas, and the dreamweave-web
 Enhanced scene target in both its 8-bit and its HalfFloat form (it is sRGB-tagged and XR-flagged so three encodes into it); false only
 for an ordinary linear target.
+
+## Post chain (F1)
+
+`src/post/` (`PostChain`, `PostStage`, the identity stage) is the offscreen scene target and the ordered fullscreen stages the Enhanced effects that work on the finished picture
+(grade, bloom, later ones) run on. The host owns the frame and decides when it is used (`dreamweave/acgl2/frame.ts`); the instance owns the chain (`acgl2.post`).
+
+- **Off is today's frame.** `post.active()` is true only while a registered stage is enabled (or a debug mode is on). With none the host draws on the canvas (framebuffer null) as it always
+  did: no extra pass, no program bound, no GL call, nothing allocated. The chain frees its targets after `POST_IDLE_FRAMES` frames with no stage enabled.
+- **On:** `begin(w, h, keepDepth)` returns the scene framebuffer the host clears and draws sky, opaque and alpha into: multisampled colour with the canvas's OWN sample count (`gl.SAMPLES` read with
+  the default framebuffer bound, capped by what the formats support) so alpha-to-coverage keeps working; RGBA8, or RGBA16F while an enabled stage declared `hdr` and the context has
+  `EXT_color_buffer_float` (else RGBA8, logged once); a DEPTH24_STENCIL8 renderbuffer (the stencil is the building portal punch's). `end()` resolves it into textures (the depth too when a stage
+  declared `needsDepth` or the markers keep it), runs the enabled stages in order (each reads the picture so far and writes the other of two ping-pong textures), and composites onto the default
+  framebuffer with an exact `texelFetch` copy. The host calls `invalidateGlState()` after `end()`: the chain issues raw GL.
+- **Nothing the host draws after the composite is post-processed.** The overlay hook runs after it. The world markers (the quest glyphs, pins, nav beams and labels) are acgl2's own pass: the frame
+  calls `drawAlpha(t, true)` (markers deferred) and `drawMarkers(canvasTarget)` after the composite; with `keepDepth` the composite also writes the scene depth into the canvas's depth buffer
+  (`gl_FragDepth`), so a marker is still hidden by the world it stands behind. Known difference (measured in the host GL smoke on an antialiased canvas): the scene depth is RESOLVED (one value per pixel), so a marker meets the world's silhouette edge with per-pixel instead of per-sample depth: the fringe pixels where a marker crosses an edge of the world can differ from the canvas frame. With no marker, the chain's frame is byte-identical to the canvas frame, MSAA edges included.
+- **A stage** (`PostStage`): `id`, optional `order` (ascending, ties keep registration order), `hdr`, `needsDepth`, `enabled()` (read once per frame), `render(ctx)` (read `ctx.color`, write the bound
+  framebuffer, `ctx.drawFullscreen()`), `contextLost()`, `release()`. `compilePostProgram(gl, fragment)` links the shared fullscreen-triangle vertex shader with a fragment. Register with
+  `acgl2.post.register(stage)` (returns the remover). The chain registers one built-in `identity` stage, enabled only by `post.debug === 'identity'` (tests, the smoke, the cost measurement);
+  `debug === 'target'` runs the chain with no stage (the fixed cost every stage pays).
+- **Context loss:** `restoreContext()` forgets the chain's GL objects (`post.contextLost()`); the next enabled frame builds new ones. A resize frees and rebuilds at the new size.
 
 ## Rules the code follows because a real driver enforces them
 

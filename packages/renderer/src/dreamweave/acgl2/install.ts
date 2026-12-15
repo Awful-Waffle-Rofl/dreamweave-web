@@ -1,5 +1,5 @@
 import type { WorldCanvas } from '../../scene/WorldCanvas.js';
-import type { Acgl2Dats, Acgl2Health, Acgl2Init, FrameStats, WorldReadiness } from '@ac/acgl2';
+import type { Acgl2Dats, Acgl2Health, Acgl2Init, FrameStats, PostDebugMode, PostFrameApi, WorldReadiness } from '@ac/acgl2';
 import type { WorldReadySource } from './worldReady.js';
 import { shadowRecord } from '@ac/world-geom/records/shadow.js';
 import { noteAcgl2Frame } from './frameCount.js';
@@ -34,6 +34,8 @@ export const SHADOW_IDLE_FRAMES = 300;
 /** The part of `Acgl2` the host uses (the real class satisfies it; tests give a fake). */
 export interface Acgl2Instance extends Acgl2FrameApi {
   readonly health: Acgl2Health;
+  /** F1: the post chain the world frame goes through while a stage is enabled (`debug` is the diagnostics switch the host copies from `knobs.post` every frame). Optional: a fake has none and the frame is the canvas draw. */
+  readonly post?: PostFrameApi & { debug: PostDebugMode };
   programsReady(): boolean;
   finishPrograms(): string | null;
   /** What is left that would land on the first frame, and the upload drain that needs no draw (C0w; optional: an older core lacks them and the tunnel is not held for acgl2). */
@@ -656,8 +658,9 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       try { const cp = host.cameraRecord.pos; camArr[0] = cp[0]; camArr[1] = cp[1]; camArr[2] = cp[2]; deps.skyWeather.frame(a as unknown as SkyWeatherTarget, camArr, now(), skyOn); } catch (err) { log('[acgl2] sky weather threw', err); }
     }
     try {
+      if (a.post) a.post.debug = handle.knobs.post;
       const res = drawAcgl2Frame({
-        world, background, acgl2: a, sky: skyOn,
+        world, background, acgl2: a, sky: skyOn, post: a.post ?? null,
         dungeon: inDungeon(),
         input: (srgb, sky) => inputs.build(srgb, sky), now,
         stopAfter: handle.knobs.stopAfter, gpuProbe: handle.knobs.gpuProbe,

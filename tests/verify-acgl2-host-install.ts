@@ -306,7 +306,7 @@ describe('__ac.acgl2 handle', () => {
     const h = createAcgl2Handle();
     expect(Object.keys(h).sort()).toEqual(['enabled', 'frameMs', 'knobs', 'stats']);
     // every knob off = the normal frame; `objects` is the server-object feed's (A3.3, objectKnobsFromSearch): feed on, no kind skipped, the appearance layer on (recolour true is its default)
-    expect(h.knobs).toEqual({ stopAfter: 'none', gpuProbe: 'none', shadow: null, objects: { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, dynFeed: 0, listFix: true, feedFx: true } });
+    expect(h.knobs).toEqual({ stopAfter: 'none', gpuProbe: 'none', post: 'none', shadow: null, objects: { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, dynFeed: 0, listFix: true, feedFx: true } });
     expect(Object.keys(h.stats).sort()).toEqual([...ACGL2_STAT_KEYS].sort());
     expect([...ACGL2_STAT_KEYS].sort()).toEqual(['blocksCapacity', 'blocksEvicted', 'blocksLoaded', 'blocksRefused', 'cullMs', 'draws', 'glCalls', 'partsDrawn', 'partsTested', 'programSwitches', 'submitMs', 'textureBinds', 'triangles']);
     // The nine names the perf tools read are unchanged.
@@ -341,7 +341,7 @@ function fakeViewport(calls: string[]): Acgl2ViewportLike {
   };
 }
 
-function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throwIn?: 'drawOpaque' | 'drawAlpha' | 'invalidateGlState' | null; attachThrows?: boolean; restoreThrows?: boolean; refuse?: number[]; viewports?: boolean; particles?: WorldParticleManager; horizon?: HorizonRingTarget; markers?: MarkerTarget; ready?: { r: { programsReady: boolean; uploadDebt: number; waitingBlocks: number }; settleThrows?: boolean }; lights?: { lit: number; stat: number; dyn: number; kept: number }; cell?: { mode: number; drawn: number; pool: number; lights: number; bakes: number; rebakes: number } } = {}) {
+function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throwIn?: 'drawOpaque' | 'drawAlpha' | 'invalidateGlState' | null; attachThrows?: boolean; restoreThrows?: boolean; refuse?: number[]; viewports?: boolean; particles?: WorldParticleManager; horizon?: HorizonRingTarget; markers?: MarkerTarget; post?: { debug: 'none' | 'target' | 'identity'; on: boolean }; ready?: { r: { programsReady: boolean; uploadDebt: number; waitingBlocks: number }; settleThrows?: boolean }; lights?: { lit: number; stat: number; dyn: number; kept: number }; cell?: { mode: number; drawn: number; pool: number; lights: number; bakes: number; rebakes: number } } = {}) {
   const calls: string[] = [];
   const feedCalls: string[] = [];
   const a: Acgl2Instance & { calls: string[]; feedCalls: string[]; seenSky: unknown[] } = {
@@ -369,6 +369,7 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
     ...(opts.particles ? { particles: opts.particles } : {}),
     ...(opts.horizon ? { horizon: opts.horizon } : {}),
     ...(opts.markers ? { markers: opts.markers } : {}),
+    ...(opts.post ? { post: { get debug() { return opts.post!.debug; }, set debug(v) { opts.post!.debug = v; }, active: () => { calls.push(`post.active ${opts.post!.debug}`); return opts.post!.on; }, begin: () => { calls.push('post.begin'); return null as never; }, end: () => { calls.push('post.end'); } } } : {}),
     ...(opts.viewports ? { viewports: { create: () => { calls.push('viewport create'); return fakeViewport(calls); } } } : {}),
   };
   return a;
@@ -923,6 +924,26 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
     const enables = (gl: string[]) => gl.filter((c) => c.startsWith('enable ')).length; // the rig's GL has no constants, so the probe's enable is recorded by call, not by value
     expect(enables((await run('none', 'none')).gl)).toBe(0);
     expect(enables((await run('none', 'discard')).gl)).toBe(2); // the sky/opaque group and the alpha pass
+  });
+
+  it('the post knob reaches the instance\'s chain every frame, and a chain with a stage on brings the frame through begin and end (the host frame is the caller)', async () => {
+    const post = { debug: 'none' as 'none' | 'target' | 'identity', on: false };
+    const r = rig({ search: '?acgl2=1&acgl2threeoff=1', skyPresent: true, acgl2: fakeAcgl2({ post }) });
+    await r.enable();
+    const run = (): string[] => { r.a.calls.length = 0; r.frame(); return r.a.calls.filter((c) => c !== 'invalidate' && !c.startsWith('focus ')); };
+    // knob 'none', no stage: the chain is asked and says no; the frame is the canvas frame
+    expect(run()).toEqual(['post.active none', 'gl:clear', 'begin', 'sky0', 'opaque', 'sky1', 'alpha']);
+    r.inst.handle.knobs.post = 'identity';
+    post.on = true;
+    const on = run();
+    expect(post.debug).toBe('identity'); // the host wrote the knob into the chain before asking it
+    expect(on[0]).toBe('post.active identity');
+    expect(on).toContain('post.begin');
+    expect(on.indexOf('post.end')).toBeGreaterThan(on.indexOf('alpha'));
+    r.inst.handle.knobs.post = 'none';
+    post.on = false;
+    run();
+    expect(post.debug).toBe('none'); // back off: the next frame says so
   });
 
   it('a threeOff frame bumps the frame counter the black-frame watcher reads, drawn or cleared (a switched-off frame is cleared)', async () => {

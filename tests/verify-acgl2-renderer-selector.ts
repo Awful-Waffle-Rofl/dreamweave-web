@@ -30,7 +30,7 @@ describe('the streaming check', () => {
 describe('the handle default', () => {
   it('createAcgl2Handle has no switch back to three: its knobs are the diagnostics set, whatever its search says', () => {
     for (const search of ['', '?renderer=three', '?acgl2threeoff=0', '?acgl2threeoff=off', '?acgl2threeoff=FALSE&acgl2=0']) {
-      expect(Object.keys(createAcgl2Handle(search).knobs).sort()).toEqual(['gpuProbe', 'objects', 'shadow', 'stopAfter']);
+      expect(Object.keys(createAcgl2Handle(search).knobs).sort()).toEqual(['gpuProbe', 'objects', 'post', 'shadow', 'stopAfter']);
     }
   });
 });
