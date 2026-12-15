@@ -267,11 +267,13 @@ export class ModelLib {
   /**
    * Take a reference on an image's layer (decoding it only when this library holds no layer for it yet). `REFUSED` = decoded but the arrays are
    * full (never cached, sets `pressure`); null = the image cannot be decoded at all.
+   * `alphaTested`: a clip-list surface alpha-tests this image, so the layer is a cut-out (the `foliage` effect's coverage mips, `TextureArrays.acquire`'s `cutoutRef`): the reference is
+   * retail's, 100 for a paletted image and 200 otherwise (world-geom `alphaTestRef`), the same byte the surface record carries (`recordFor`).
    */
-  private acquire(id: string, decode: () => RgbaImage | null, clamp: boolean, shrink = false, scanCutouts = false): Acquired {
+  private acquire(id: string, decode: () => RgbaImage | null, clamp: boolean, shrink = false, scanCutouts = false, alphaTested = false): Acquired {
     const have = this.images.get(id);
     if (have) {
-      const h = this.textures.acquire(id, have.key, NO_BYTES);
+      const h = this.textures.acquire(id, have.key, NO_BYTES, alphaTested ? alphaTestRef(have.paletted) : 0);
       if (!h) return REFUSED;
       // Cut-out texels (shadow casters, `PartCaster.ts`) are scanned only for a Translucent-only surface, from a decode kept nowhere: an image first decoded for another surface is decoded once more.
       if (scanCutouts && have.cutouts === undefined) { const img = decode(); have.cutouts = img ? hasCutoutTexels(img.data, img.width, img.height) : true; }
@@ -280,16 +282,17 @@ export class ModelLib {
     const img = decode();
     if (!img) return null;
     const key = { width: img.width, height: img.height, wrap: (clamp ? 'clamp' : 'repeat') as 'clamp' | 'repeat' };
-    const h = this.textures.acquire(id, key, img.data);
+    const pal = isPalettedImage(img);
+    const h = this.textures.acquire(id, key, img.data, alphaTested ? alphaTestRef(pal) : 0);
     if (!h) {
-      const s = shrink ? this.acquireShrunk(id, img, clamp, scanCutouts) : REFUSED;
+      const s = shrink ? this.acquireShrunk(id, img, clamp, scanCutouts, alphaTested) : REFUSED;
       // Pressure is set by any refusal that reaches here, including the inner one at a shrink step: a refusal at ~1 sets it even when ~2 then succeeds, which is real pressure.
       // Only a shrink whose FIRST step found room leaves it alone, so that case does not make the next load evict idle objects.
       if (s === REFUSED) this.pressure = true;
       else this.reclaim = true; // ... but the grace list is still the room it upgrades into
       return s;
     }
-    const paletted = isPalettedImage(img);
+    const paletted = pal;
     const cutouts = scanCutouts ? hasCutoutTexels(img.data, img.width, img.height) : undefined;
     this.images.set(id, { key, paletted, cutouts });
     return { h, paletted, cutouts: cutouts ?? true };
@@ -299,14 +302,14 @@ export class ModelLib {
    * The full-size image found no bucket (the byte budget is spent, or its size's bucket is at its layer limit): take a layer for a half-size copy, then a quarter,
    * up to SHRINK_STEPS_MAX. The copy is held under `<id>~<n>`, shared by every surface that shrinks the same image the same amount. REFUSED when no size fits.
    */
-  private acquireShrunk(id: string, img: RgbaImage, clamp: boolean, scanCutouts: boolean): Acquired {
+  private acquireShrunk(id: string, img: RgbaImage, clamp: boolean, scanCutouts: boolean, alphaTested: boolean): Acquired {
     const paletted = isPalettedImage(img);
     let w = img.width, h = img.height;
     for (let n = 1; n <= SHRINK_STEPS_MAX; n++) {
       if (w <= 1 && h <= 1) break;
       w = Math.max(1, w >> 1); h = Math.max(1, h >> 1);
       const sid = `${id}~${n}`;
-      const r = this.acquire(sid, () => { const small = downsampleRGBA(img, n); return paletted ? markPalettedImage(small) : small; }, clamp, false, scanCutouts);
+      const r = this.acquire(sid, () => { const small = downsampleRGBA(img, n); return paletted ? markPalettedImage(small) : small; }, clamp, false, scanCutouts, alphaTested);
       if (r && r !== REFUSED) return { h: r.h, paletted: r.paletted, cutouts: r.cutouts, id: sid };
     }
     return REFUSED;
@@ -371,7 +374,7 @@ export class ModelLib {
       if (hasTexture && s.origTextureId) {
         const id = `t:${s.origTextureId}:${s.origPaletteId}:${isClip ? 1 : 0}:${clamp ? 1 : 0}`;
         const seen = datMissEpoch();
-        const r = this.acquire(id, this.whole(() => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }), clamp, true, isTranslucentOnlyType(s.type));
+        const r = this.acquire(id, this.whole(() => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }), clamp, true, isTranslucentOnlyType(s.type), surfaceDrawState(s.type).alphaTest);
         if (r === REFUSED) degraded = true; // decoded, but the arrays are full even for a shrunk copy: retried once a layer is freed
         else if (r) { layer = r.h; imageId = r.id ?? id; baseImageId = id; paletted = r.paletted; cutouts = r.cutouts; degraded = r.id !== undefined; } // a shrunk copy is retried at full size too
         else if (!noDatMissSince(seen)) { degraded = true; awaitSince = this.startWaiting(); baseImageId = id; } // not decodable YET (streaming): the flat colour until the file arrives (`retryOnArrival`); a file the dat lacks falls to the colour for good
@@ -481,7 +484,7 @@ export class ModelLib {
       // A binding drawing a flat colour may now take a shrunk copy; one already on a shrunk copy only moves when the full image fits (a shrunk-for-shrunk swap would churn layers).
       const flat = b.imageId.startsWith('c:');
       const seen = datMissEpoch();
-      const r = this.acquire(id, this.whole(() => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }), clamp, flat, isTranslucentOnlyType(s.type));
+      const r = this.acquire(id, this.whole(() => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }), clamp, flat, isTranslucentOnlyType(s.type), surfaceDrawState(s.type).alphaTest);
       if (r === REFUSED) continue; // still full: tried again after the next layer is freed
       if (!r) {
         if (!noDatMissSince(seen)) { if (!waiting) b.awaitSince = this.startWaiting(); continue; } // (its texture or palette) still on its way: tried at the next arrival
@@ -619,8 +622,9 @@ export class ModelLib {
     const scan = isTranslucentOnlyType(s.type);
     const seen = datMissEpoch();
     const whole = this.whole(decode);
-    let r = this.acquire(imageId, whole, clamp, scan);
-    if (r === REFUSED && this.flushGrace() > 0) r = this.acquire(imageId, whole, clamp, scan);
+    const alphaTested = surfaceDrawState(s.type).alphaTest;
+    let r = this.acquire(imageId, whole, clamp, scan, false, alphaTested);
+    if (r === REFUSED && this.flushGrace() > 0) r = this.acquire(imageId, whole, clamp, scan, false, alphaTested);
     if (r === REFUSED) return OVERRIDE_REFUSED;
     if (!r && !noDatMissSince(seen)) {
       // The texture (or its palette) is not here YET (streaming): refused like a full array, so the object keeps what it draws and the caller retries once a file arrived

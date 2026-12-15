@@ -2,6 +2,7 @@ import type { FrameInput, SkyFrameInput } from '@ac/acgl2';
 import type { OptionSources } from './optionSources.js';
 import type { CellCamera } from '@ac/world-geom/records/cellVisibility.js';
 import type { CameraRecord } from '@ac/world-geom/records/camera.js';
+import { foliageRecord as sharedFoliage, type FoliageRecord } from '@ac/world-geom/records/foliage.js';
 import { glowRecord as sharedGlow, type GlowRecord } from '@ac/world-geom/records/glow.js';
 import { skyFog as sharedFog, skyLights as sharedLights, type SkyFogRecord, type SkyLightsRecord } from '@ac/world-geom/records/skyLight.js';
 
@@ -18,6 +19,8 @@ export interface FrameInputSources extends Partial<OptionSources> {
   lights?: SkyLightsRecord;
   /** The glow record (`records/glow`): this frame's lamp / torch glow gain (glowHost.ts writes it). Absent: the shared one. */
   glow?: GlowRecord;
+  /** The foliage record (`records/foliage`): whether the `foliage` effect is on this frame (foliageHost.ts writes it). Absent: the shared one. */
+  foliage?: FoliageRecord;
   /** The degrade controller's degMul in [-1, 1] (0 when there is none). */
   degMul(): number;
   /** Render::object_distance_2dsq as the degrade controller holds it (A5.4; `FrameInput.objectDistance2dSq`). Absent: acgl2 derives it from `degMul`. */
@@ -81,6 +84,7 @@ export class FrameInputBuilder {
   private readonly fogRec: SkyFogRecord;
   private readonly lightsRec: SkyLightsRecord;
   private readonly glowRec: GlowRecord;
+  private readonly foliageRec: FoliageRecord;
   private readonly cam: CellCamera;
   private readonly out: FrameInput;
   private frameNo = 0;
@@ -91,6 +95,7 @@ export class FrameInputBuilder {
     this.fogRec = src.fog ?? sharedFog;
     this.lightsRec = src.lights ?? sharedLights;
     this.glowRec = src.glow ?? sharedGlow;
+    this.foliageRec = src.foliage ?? sharedFoliage;
     this.out = {
       view: this.view, proj: this.proj, cameraPos: this.cameraPos,
       env: {
@@ -132,6 +137,7 @@ export class FrameInputBuilder {
     this.out.ac1999LightCaps = this.src.ac1999LightCaps ? this.src.ac1999LightCaps() : undefined;
     this.out.landscapeTexScale = this.src.landscapeTexScale();
     this.out.glowGain = this.glowRec.gain;
+    this.out.foliageA2c = this.foliageRec.on;
     this.out.anisotropy = this.src.anisotropy();
     // The retail graphics option rows beyond the four above (optionSources.ts owns what each means); a source the host did not give is the field's default.
     const src = this.src;

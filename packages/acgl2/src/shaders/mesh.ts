@@ -6,13 +6,16 @@
  *   1 clip    - `if (alpha < surface.alphaRef) discard` (the reference comes from the surface record, 100/255 or 200/255 like
  *               SetSurface's s_256AlphaTestRef / s_ddsAlphaTestRef; a uniform-driven branch, not a compile-time define)
  *   2 alpha   - alpha = textureAlpha * (1 - surface translucency) * (1 - part translucency), no test
+ *   3 clip + alpha-to-coverage (the `foliage` effect; draw/Pipelines.ts `makeA2cPipelines`, only into a multisampled target) - pass 1's test with a SHARPENED alpha: the centred coverage
+ *               ramp (common.ts GLSL_A2C_COVERAGE) is the fragment alpha, `discard` where it is 0, and the pipeline's blend is ONE / ZERO (old foliage/a2c.ts header: under alpha-to-coverage
+ *               the same alpha picks the samples AND weights the blend, so retail's ONE / INV_SRC_ALPHA would add the background twice at an edge)
  * Part translucency and luminosity (A4.0) come from the part row's texel 3 (z, w); see world/PartFade.ts for the retail rules. A faded part is never in
  * pass 0 or 1: the list fill moves its subsets to the alpha pipeline.
  * Fog is skipped for additive surfaces (flags bit 0), as SetFFFogAlphaDisabled does.
  */
 import { GLSL_SHADOW_FRAGMENT, GLSL_SHADOW_VERTEX } from './shadow.js';
 import {
-  GLSL_BLOCKS, GLSL_DETAIL_FRAGMENT, GLSL_DETAIL_TILING_MESH, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_GLOW, GLSL_LIGHTS_BLOCK, GLSL_PART_FADE, GLSL_PRECISION, encodeFunc, reencode, GLSL_VERTEX_FOG, GLSL_VERSION, multiDrawHeader, partFetch, partUvFetch, surfaceFetch, vertexLight,
+  GLSL_BLOCKS, GLSL_DETAIL_FRAGMENT, GLSL_DETAIL_TILING_MESH, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_GLOW, GLSL_LIGHTS_BLOCK, GLSL_A2C_COVERAGE, GLSL_PART_FADE, GLSL_PRECISION, encodeFunc, reencode, GLSL_VERTEX_FOG, GLSL_VERSION, multiDrawHeader, partFetch, partUvFetch, surfaceFetch, vertexLight,
   type ShaderParams,
 } from './common.js';
 
@@ -65,7 +68,7 @@ flat in vec2 v_part;
 flat in float v_dt;
 in vec2 v_duv;
 out vec4 o_color;
-${GLSL_COLOR_FUNCS}${encodeFunc(p)}${GLSL_COLOR_PATH}${GLSL_PART_FADE}${GLSL_DETAIL_FRAGMENT}void main() {
+${GLSL_COLOR_FUNCS}${encodeFunc(p)}${GLSL_COLOR_PATH}${GLSL_PART_FADE}${GLSL_A2C_COVERAGE}${GLSL_DETAIL_FRAGMENT}void main() {
   vec3 lit = shadedLight(v_light);
   vec2 dduvx = dFdx( v_duv ), dduvy = dFdy( v_duv );
   ivec2 st = surfaceTexel(v_slot);
@@ -74,6 +77,7 @@ ${GLSL_COLOR_FUNCS}${encodeFunc(p)}${GLSL_COLOR_PATH}${GLSL_PART_FADE}${GLSL_DET
   vec4 texel = texture(u_tex, vec3(v_uv, s0.y), u_sunColor.w);
 ${reencode(p, 'texel')}  float alpha = u_pass == 0 ? 1.0 : texel.a * (1.0 - s1.x) * partAlpha(v_part.x);
   if (u_pass == 1 && texel.a < s0.z) discard;
+  if (u_pass == 3) { float cov = a2cCoverage(texel.a, s0.z); if (cov == 0.0) discard; alpha = cov * (1.0 - s1.x) * partAlpha(v_part.x); } // the foliage A2C clip: the sharpened alpha picks the covered samples (shaders/common.ts GLSL_A2C_COVERAGE)
   if (u_lightCount.z > 0) lit += glowLight(v_rel, normalize(v_nrm)); // the glow term (lamp / torch light, gl/Lights.ts "Glow lights"), per fragment, before retail's clamp (after the discard: a clipped fragment pays nothing)
   bool additive = mod(s1.w, 2.0) >= 1.0;
   float emissive = partEmissive(s0.w, v_part.y);

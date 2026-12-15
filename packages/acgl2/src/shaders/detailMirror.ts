@@ -9,7 +9,7 @@
  *   dst = texel * l, fogged toward the fog colour by `fog`
  *   src = clamp(d.rgb * l), fogged the same way
  *   out = clamp(src * dst + dst * (1 - d.a))        (SRCBLEND DESTCOLOR, DESTBLEND INVSRCALPHA)
- * `pass` 1 (alpha-tested subsets): the detail draw keeps the base draw's alpha test (GREATEREQUAL `alphaRef`) with the DETAIL alpha as the tested value,
+ * `pass` 1 and 3 (alpha-tested subsets; 3 is the A2C clip variant): the detail draw keeps the base draw's alpha test (GREATEREQUAL `alphaRef`) with the DETAIL alpha as the tested value,
  * so a pixel whose detail alpha is below the reference keeps `dst` (no detail). The alpha pass (2) is never detailed (the caller does not call this).
  */
 export type V3 = readonly [number, number, number];
@@ -21,7 +21,7 @@ export function retailDetailColor(
   texel: V3, light: V3, emissive: number, fog: number, fogColor: V3, d: V4, alphaRef: number, pass: number,
 ): [number, number, number] {
   const out: [number, number, number] = [0, 0, 0];
-  const passes = pass !== 1 || d[3] >= alphaRef;
+  const passes = (pass !== 1 && pass !== 3) || d[3] >= alphaRef; // 3 = the foliage A2C clip variant (shaders/common.ts PASS_CLIP_A2C): the same alpha-tested subset
   for (let c = 0; c < 3; c++) {
     const l = clamp01(light[c] + emissive);
     let dst = texel[c] * l;

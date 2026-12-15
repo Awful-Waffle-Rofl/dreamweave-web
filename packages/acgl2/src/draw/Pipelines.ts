@@ -14,6 +14,7 @@
 import { PORTAL_PUNCH_STENCIL_BIT } from '@ac/world-geom';
 import type { ProgramSet } from '../gl/ProgramSet.js';
 import type { ExecPipeline } from './Executor.js';
+import { PASS_CLIP_A2C } from '../shaders/common.js';
 
 export const PIPE_MESH_OPAQUE = 0;
 export const PIPE_MESH_CLIP = 1;
@@ -108,4 +109,23 @@ export function alphaPipelineFor(src: number, dst: number): number {
   if (src === 5) return dst === 2 ? PIPE_MESH_ALPHA_ADD : PIPE_MESH_ALPHA;
   if (src === 2) return PIPE_MESH_ADD_ONE;
   return dst === 2 ? PIPE_MESH_INVALPHA_ADD : PIPE_MESH_INVALPHA;
+}
+
+/**
+ * The `foliage` effect's table (old foliage/a2c.ts at 95ea11c5): the standard table with the two CLIP pipelines (mesh and cell, `PIPE_MESH_CLIP` and `PIPE_CELL_CLIP`) swapped for their
+ * alpha-to-coverage variants, every other entry the same object. The variant is the same program with `u_pass` 3 (so no extra program is compiled or bound; the `gl_DrawID` variant of the
+ * program has the same branch), SAMPLE_ALPHA_TO_COVERAGE on, and the blend of a2c.ts's `blendDst = ZeroFactor`: ONE / ZERO for the colour. Retail's ONE / INV_SRC_ALPHA would add the
+ * background twice at an edge (the covered samples keep `dst * (1 - a)`, the uncovered keep all of `dst`); inside the leaf the sharpened alpha is 1 and INV_SRC_ALPHA is 0 already, so ZERO
+ * changes only the edge.
+ * Deviation: the ALPHA channel keeps the destination's (ZERO / ONE). The old build's blend had no separate alpha factors, so its ZERO applied to alpha too and an edge sample was written with
+ * the sharpened alpha (< 1); retail's own ONE / INV_SRC_ALPHA leaves the target's alpha at a + (1 - a) * 1 = 1. The world canvas is `alpha: true, premultipliedAlpha: true`, so a
+ * partial alpha written there is a (hypothesised, not measured) fringe against the page behind it; keeping the destination's alpha costs nothing and leaves the canvas as retail's blend does.
+ * Only for a multisampled target (`Acgl2.worldPipelines`): into one sample GL ignores alpha-to-coverage and the soft edge would blend as a half-transparent fringe.
+ */
+export function makeA2cPipelines(gl: WebGL2RenderingContext, std: readonly ExecPipeline[]): ExecPipeline[] {
+  const out = std.slice();
+  for (const p of [PIPE_MESH_CLIP, PIPE_CELL_CLIP]) {
+    out[p] = { ...std[p], pass: PASS_CLIP_A2C, alphaToCoverage: true, blend: { src: gl.ONE, dst: gl.ZERO, srcA: gl.ZERO, dstA: gl.ONE } };
+  }
+  return out;
 }
