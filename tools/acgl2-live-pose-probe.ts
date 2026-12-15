@@ -12,6 +12,8 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { defaultDeps } from './perf-ablate.ts';
 import { gotoFailureText } from './lib/perf-scenario.ts';
+import { teleport } from './lib/acgl2-live-drive.ts';
+import { yawOfCompass } from './acgl2-milestone-shots.ts';
 
 const INSTANCE = `(window.__ac.acgl2 && window.__ac.acgl2.debugInstance && window.__ac.acgl2.debugInstance())`;
 /** Page snippets by experiment name. Each answers true when it applied. */
@@ -30,6 +32,7 @@ export async function main(argv: string[]): Promise<number> {
   const flag = (n: string, dflt: string): string => { const i = argv.indexOf(`--${n}`); return i >= 0 && argv[i + 1] ? argv[i + 1]! : dflt; };
   const scenarioName = flag('scenario', 'door-hill-a9b4'), label = flag('label', 'pose-probe');
   const runsDir = flag('runs-dir', 'runs-acgl2'), settleMs = Number(flag('settle-ms', '12000'));
+  const also = flag('also', '').split(',').map((x) => x.trim()).filter(Boolean); // more scenarios shot from the same session (same camera distance and pitch as the first)
   const exps = flag('exp', 'base').split(',').map((s) => s.trim()).filter(Boolean);
   for (const e of exps) if (!(e in EXPERIMENTS)) { log(`[pose-probe] unknown experiment ${e} (${Object.keys(EXPERIMENTS).join(', ')})`); return 2; }
   const deps = defaultDeps(log, { argv });
@@ -53,6 +56,16 @@ export async function main(argv: string[]): Promise<number> {
         else log('[pose-probe] no raw page: no screenshot');
         report.push({ exp: e, applied, cellFrame });
         log(`[pose-probe] ${e}: applied=${String(applied)} cellFrame=${JSON.stringify(cellFrame)}`);
+      }
+      for (const name of also) {
+        const sc = deps.loadScenario(name);
+        await teleport(page, sc.teleport, 6000);
+        await page.evaluate(`window.acDebug.setPlayerYaw(${yawOfCompass(sc.heading)})`);
+        await page.waitForTimeout(3500);
+        const cellFrame = await page.evaluate(`(() => { const a = window.__ac && window.__ac.acgl2 && window.__ac.acgl2.debugInstance && window.__ac.acgl2.debugInstance(); const r = a && a.cellFrameRecord; const iv = ('indoorView' in window.__ac && window.__ac.indoorView !== undefined) ? window.__ac.indoorView : (window.__ac.sceneManager.indoorView || null); const s = window.acDebug.collisionState(); return { mode: r ? r.mode : -1, landscape: r ? r.landscape : null, indoor: !!iv, viewer: iv ? iv.viewerCell : 0, playerCell: s.cellId }; })()`);
+        if (raw) writeFileSync(join(dir, `${name}.png`), await raw.screenshot({ type: 'png' }));
+        report.push({ exp: name, applied: 'scenario', cellFrame });
+        log(`[pose-probe] ${name}: ${JSON.stringify(cellFrame)}`);
       }
       writeFileSync(join(dir, 'probe.json'), JSON.stringify({ scenario: scenarioName, report }, null, 2) + '\n');
       return 0;

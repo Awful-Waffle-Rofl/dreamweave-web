@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "name": "door-th-in15",
+  "teleport": "@teleloc 0xCE950102 [89.14 9.96 21.0] -0.9239 0 0 -0.3827",
+  "heading": 315,
+  "pitch": 0,
+  "cameraDistance": 0,
+  "preset": "high",
+  "tier": {
+    "landscapeDrawDistance": 15,
+    "degradeDistance": 100,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": 1
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.5,
+    "dayGroup": 0,
+    "skyEmitters": "hidden"
+  },
+  "population": {
+    "mode": "live"
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "local",
+    "buildId": "seed",
+    "at": "2026-12-13T00:00:00.000Z"
+  },
+  "notes": "The Eastham cottage doorway (landblock 0xCE95, centre local [90.2 8.9 21.3], the owner doorway-flash report 2026-12-14): 1.5 m inside the doorway (cell 0x0102), first person, facing in. A static stand-in for the one or two frames the live walk reads with the camera cell switched to the doorway cell while the camera is still at the threshold."
+}
