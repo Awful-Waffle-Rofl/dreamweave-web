@@ -119,6 +119,8 @@ export class PostChain implements PostFrameApi {
   private idle = 0;
   private frames = 0;
   private lastPasses = 0;
+  /** Whether the context can render to float (`EXT_color_buffer_float`), asked once per context; null = not asked yet. */
+  private floatOk: boolean | null = null;
   private hdrBroken = false;
   /** The scene target could not be made (`disable`): `active()` is false until the context is restored. */
   private broken = false;
@@ -220,8 +222,11 @@ export class PostChain implements PostFrameApi {
     c.depth = this.wantDepth ? g.depthTex : null;
     let cur = g.texA, curIsA = true, passes = 0;
     const en = this.enabledStages, nEn = this.enabledN;
+    // A final stage that declared `direct` writes onto the default framebuffer itself and the composite copy is skipped, unless the markers need the scene depth carried onto the canvas.
+    const withDepth = this.keepDepth && g.depthTex !== null;
+    const direct = nEn > 0 && en[nEn - 1].direct === true && !withDepth;
     for (let i = 0; i < nEn; i++) {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, curIsA ? g.fbB : g.fbA);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, direct && i === nEn - 1 ? null : curIsA ? g.fbB : g.fbA);
       gl.viewport(0, 0, w, h);
       gl.disable(gl.SCISSOR_TEST); gl.disable(gl.BLEND); gl.disable(gl.DEPTH_TEST); gl.colorMask(true, true, true, true); // a stage may leave its own state behind
       c.color = cur;
@@ -230,8 +235,8 @@ export class PostChain implements PostFrameApi {
       curIsA = !curIsA;
       passes++;
     }
-    // The final composite onto the default framebuffer: an exact copy (texelFetch), with the scene depth written for the markers when asked.
-    const withDepth = this.keepDepth && g.depthTex !== null;
+    // The final composite onto the default framebuffer: an exact copy (texelFetch), with the scene depth written for the markers when asked. Skipped when a direct stage already drew there.
+    if (!direct) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, w, h);
     gl.disable(gl.SCISSOR_TEST); gl.disable(gl.BLEND); gl.colorMask(true, true, true, true);
@@ -246,6 +251,7 @@ export class PostChain implements PostFrameApi {
     }
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     passes++;
+    }
     // Leave nothing of ours bound (the host re-binds what it needs after `invalidateGlState`).
     gl.bindTexture(gl.TEXTURE_2D, null);
     if (withDepth) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, null); gl.depthFunc(gl.LESS); }
@@ -260,7 +266,7 @@ export class PostChain implements PostFrameApi {
   contextLost(): void {
     this.gpu = null; this.vao = null; this.copyProgram = null; this.copyDepthProgram = null; this.idle = 0;
     // A new context may do what the old one refused (a float target, the multisampled set): both verdicts are forgotten with it.
-    this.broken = false; this.hdrBroken = false;
+    this.broken = false; this.hdrBroken = false; this.floatOk = null;
     for (const s of this.stages) s.contextLost?.();
   }
 
@@ -307,7 +313,9 @@ export class PostChain implements PostFrameApi {
 
   private chooseFormat(): Format {
     if (!this.wantHdr) return 'rgba8';
-    if (!this.hdrBroken && this.gl.getExtension('EXT_color_buffer_float')) return 'rgba16f';
+    // Asked of the context once (a real context answers the same every time); `contextLost` forgets the answer with the context.
+    if (this.floatOk === null) this.floatOk = this.gl.getExtension('EXT_color_buffer_float') !== null;
+    if (!this.hdrBroken && this.floatOk) return 'rgba16f';
     if (!this.warnedHdr) { this.warnedHdr = true; this.log('[acgl2] a post stage asked for HDR colour and the context cannot render to float (EXT_color_buffer_float): the scene target is RGBA8'); }
     return 'rgba8';
   }

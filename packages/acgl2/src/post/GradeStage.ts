@@ -22,6 +22,7 @@ export function createGradeStage(enabled: () => boolean): PostStage {
     id: GRADE_STAGE_ID,
     order: GRADE_STAGE_ORDER,
     hdr: true,
+    direct: true, // the grade clamps its output to 0..1: it is the last stage and draws onto the canvas itself (PostStage.direct)
     enabled,
     render(c: PostStageContext): void {
       const gl = c.gl;

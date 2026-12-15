@@ -15,7 +15,7 @@ import { GLSL_COLOR_PATH, GLSL_DETAIL_FRAGMENT, vertexLight } from '../packages/
 import { GRADE_EXPOSURE, GRADE_FRAGMENT, GRADE_SATURATION, GRADE_SOURCE_RAMP, HDR_LIGHT_CEILING } from '../packages/acgl2/src/shaders/grade.js';
 import { programSources } from '../packages/acgl2/src/shaders/index.js';
 import { GRADE_STAGE_ID, GRADE_STAGE_ORDER, createGradeStage } from '../packages/acgl2/src/post/GradeStage.js';
-import { Acgl2 } from '../packages/acgl2/src/index.js';
+import { Acgl2, PostChain, type PostStage } from '../packages/acgl2/src/index.js';
 import { GRADE_HDR_CEILING, createGradeRecord, gradeRecord } from '../packages/world-geom/src/records/grade.js';
 import { GFX_DEBUG_TOOLS, GFX_FEATURES, installEnhancedGraphics, type GfxDebugTools, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { NO_EFFECTS, type GfxController, type GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
@@ -212,12 +212,12 @@ describe('the grade stage on the instance\'s real post chain', () => {
       for (let i = 0; i < 5; i++) frameOnce();
       expect(fake.count('getUniformLocation')).toBe(lookups);
       expect(fake.count('uniform2f')).toBe(1);
-      expect(a.post.info().lastPasses).toBe(2); // the grade pass and the composite
+      expect(a.post.info().lastPasses).toBe(1); // the grade pass alone: it is a `direct` stage, so it draws onto the canvas and the composite copy is skipped
       expect(fake.count('getUniformLocation')).toBeGreaterThan(0);
     } finally { done(); }
   });
   it('a frame through the grade allocates nothing per frame once warm; the probe sees an allocation when one is added', () => {
-    const { fake, a, done } = make([]); // RGBA8: with the float target the fake in quiet mode (the probe) rebuilt the target every frame and threw (cause not chased; the stage has no format-dependent per-frame path)
+    const { fake, a, done } = make(); // the float path players get: the float answer is cached per context, so the fake's quiet mode (which answers no getExtension) cannot flip the format
     try {
       a.post.grade = true;
       const cycle = (): void => { a.post.active(); a.post.begin(64, 32, false); a.post.end(); };
@@ -234,6 +234,48 @@ describe('the grade stage on the instance\'s real post chain', () => {
       } finally { fake.setQuiet(false); }
     } finally { done(); }
   }, 60_000);
+  it('float support is asked of the context once, not every frame; a context loss asks again', () => {
+    const { fake, a, done } = make();
+    try {
+      a.post.grade = true;
+      const cycle = (): void => { a.post.active(); a.post.begin(64, 32, false); a.post.end(); };
+      cycle();
+      const asked = fake.count('getExtension');
+      for (let i = 0; i < 10; i++) cycle();
+      expect(fake.count('getExtension')).toBe(asked);
+      a.post.contextLost();
+      cycle();
+      expect(fake.count('getExtension')).toBe(asked + 1);
+    } finally { done(); }
+  });
+  it('a direct final stage draws onto the default framebuffer and the composite copy is skipped; with the markers\' depth wanted (keepDepth) the copy runs', () => {
+    for (const [keep, passes] of [[false, 1], [true, 2]] as const) {
+      const { fake, a, done } = make();
+      try {
+        a.post.grade = true;
+        a.post.active(); a.post.begin(64, 32, keep); a.post.end();
+        expect(a.post.info().lastPasses, `keepDepth ${keep}`).toBe(passes);
+        // the draw into the canvas (framebuffer null) with the fullscreen triangle happens from the stage itself when direct
+        const draws = fake.log.map((c, i) => [c.name, i] as const).filter(([n]) => n === 'drawArrays').map(([, i]) => i);
+        const lastBindBefore = (i: number) => { for (let k = i; k >= 0; k--) { const c = fake.log[k]; if (c.name === 'bindFramebuffer' && c.args[0] === fake.gl.FRAMEBUFFER) return c.args[1]; } return undefined; };
+        expect(draws.length, `keepDepth ${keep}`).toBe(passes);
+        if (!keep) expect(lastBindBefore(draws[0])).toBeNull();
+        else expect(lastBindBefore(draws[0])).not.toBeNull(); // the stage goes to the ping-pong target, the copy then goes to the canvas
+        expect(lastBindBefore(draws[draws.length - 1])).toBeNull(); // whatever the path, the last pass lands on the canvas
+      } finally { done(); }
+    }
+  });
+  it('`direct` only counts for the LAST enabled stage: a direct stage with another after it draws into the ping-pong target, and the last stage here (not direct) is followed by the copy', () => {
+    const fake = createFakeGl({ canvasSamples: 4, extensions: ['EXT_color_buffer_float'] });
+    const chain = new PostChain(fake.gl, { log: () => {} });
+    const mk = (id: string, order: number, direct: boolean): PostStage => ({ id, order, direct, enabled: () => true, render: (c) => { c.drawFullscreen(); } });
+    chain.register(mk('first', 1, true)); chain.register(mk('second', 2, false));
+    chain.active(); chain.begin(64, 32, false); chain.end();
+    expect(chain.info().lastPasses).toBe(3); // two stages and the copy
+    const fbAt = (n: number): unknown => { const idx = fake.log.map((c, i) => [c.name, i] as const).filter(([k]) => k === 'drawArrays').map(([, i]) => i)[n]; for (let k = idx; k >= 0; k--) { const c = fake.log[k]; if (c.name === 'bindFramebuffer' && c.args[0] === fake.gl.FRAMEBUFFER) return c.args[1]; } return undefined; };
+    expect(fbAt(0)).not.toBeNull();
+    expect(fbAt(2)).toBeNull();
+  });
   it('a context loss forgets the program and the next frame rebuilds it; the stage object itself survives', () => {
     const { fake, a, done } = make();
     try {
