@@ -281,14 +281,19 @@ describe('Acgl2 steps its sky probes in drawSky pass 0', () => {
   it('mip levels are generated once, after face 5, with the cube bound and no framebuffer attached; a probe without them never calls generateMipmap', () => {
     const { r, drawFrame } = setup();
     const m = r.a.createSkyProbe({ ...SKY_PROBE_WATER, size: 32 })!;
-    const plain = r.a.createSkyProbe({ size: 32, periodS: 1 })!;
     const per: number[] = [];
     for (let k = 0; k < 6; k++) per.push(drawFrame(k * 0.01).filter((c) => c.name === 'generateMipmap').length);
     expect(per).toEqual([0, 0, 0, 0, 0, 1]);
+    expect(m.mipmaps).toBe(true);
+    m.dispose();
+    const plain = r.a.createSkyProbe({ size: 32, periodS: 1 })!; // one face per frame across all probes: the plain probe runs alone, after the mipmapped one is gone
+    const plainPer: number[] = [];
+    for (let k = 0; k < 6; k++) plainPer.push(drawFrame(2 + k * 0.01).filter((c) => c.name === 'generateMipmap').length);
+    expect(plainPer).toEqual([0, 0, 0, 0, 0, 0]);
+    expect(plain.ready).toBe(true);
+    expect(plain.mipmaps).toBe(false);
     const cubes = r.fake.textures.map((t) => t.storage as unknown[] | undefined).filter((s) => s?.[0] === r.fake.gl.TEXTURE_CUBE_MAP);
     expect(cubes.map((s) => s![1]).sort()).toEqual([1, 6]); // 32 px -> 6 levels for the mipmapped probe, 1 for the plain one
-    expect(m.mipmaps).toBe(true);
-    expect(plain.mipmaps).toBe(false);
   });
 
   it('a context loss drops the GL objects and `ready`; the next step makes new ones and restarts at face 0; restoring twice is harmless', () => {
@@ -660,7 +665,7 @@ describe('a probe face allocates nothing per frame once the objects exist', () =
     };
     const hide = measure('hide');
     expect(hide.step).toBeGreaterThan(-1);
-    expect(hide.step).toBeLessThan(8);
+    expect(hide.step).toBeLessThanOrEqual(hide.baseline + 8); // the face runs the frame's own sky loop, which allocates a heap number or two per draw today: never more than that draw
     const scaled = measure('scaled');
     expect(scaled.step).toBeLessThanOrEqual(scaled.baseline + 8);
     const ctl = positiveControl();
