@@ -135,21 +135,34 @@ export async function main(argv: string[]): Promise<number> {
       const take = async (): Promise<WalkRow[]> => { const g = await page.evaluate(TAKE_JS) as { rows: WalkRow[]; start: number; err: string | null }; if (g.err) log(`[doorway-walk] recorder error ${g.err}`); lastStart = g.start; return g.rows; };
       // a closed door blocks the walk: use it, let it swing, then stand at the scenario pose again (the door stays open for a while)
       const openAndReturn = async (): Promise<void> => {
+        // the arrival's portal-space tunnel lingers for a few seconds after a teleport and would be what the entry frames show: wait it out, THEN use the door (the player walks to it and opens
+        // it) and let it swing; the walk in starts from the doorstep with the camera still trailing outside
+        await page.evaluate(`window.acDebug.setPlayerYaw(${inYaw})`);
+        await page.waitForTimeout(9000);
         const o = await page.evaluate(OPEN_DOOR_JS);
         log(`[doorway-walk] open door: ${JSON.stringify(o)}`);
         await page.waitForTimeout(3500);
-        await teleport(page, scenario.teleport, 3500);
         await page.evaluate(`window.acDebug.setPlayerYaw(${inYaw})`);
-        await page.waitForTimeout(1200);
+        await page.waitForTimeout(800);
       };
       // phase A: walk in through the open door, turn round and walk back out (the door swings shut after a few seconds, so a blocked exit uses it again and retries); every change of the
       // indoor flag or the viewer cell keeps the frames around it (cap-<rep>-<absolute row>.jpg; absolute row = rowsStart + index into rows)
       const walks: Array<{ rep: number; rows: WalkRow[]; rowsStart: number; flashes: ReturnType<typeof findFlashes>; transitions: ReturnType<typeof transitions>; caps: Array<{ row: number; file: string }> }> = [];
       for (let rep = 0; rep < reps; rep++) {
-        await teleport(page, scenario.teleport, 6000);
-        await openAndReturn();
+        // the arrival's portal-space tunnel lingers for seconds after a teleport and would be what the entry frames show: wait it out before recording anything
+        await teleport(page, scenario.teleport, 9000);
+        await page.evaluate(`window.acDebug.setPlayerYaw(${inYaw})`);
+        await page.waitForTimeout(800);
         await take();
         await page.evaluate(TAKE_CAPS_JS);
+        await holdKey(page, 'KeyW', 1000); // approach: if the door is shut the player is stopped at it (a door a previous rep left open lets the player straight in)
+        const c0 = await page.evaluate('window.acDebug.collisionState().cellId >>> 0') as number;
+        if ((c0 & 0xffff) < 0x100) {
+          log(`[doorway-walk] rep ${rep}: stopped outside (cell ${c0.toString(16)}): using the door`);
+          log(`[doorway-walk] open door: ${JSON.stringify(await page.evaluate(OPEN_DOOR_JS))}`);
+          await page.waitForTimeout(3000);
+          await page.evaluate(`window.acDebug.setPlayerYaw(${inYaw})`);
+        }
         await holdKey(page, 'KeyW', inMs);
         for (let c = 0; c < cycles; c++) {
           await page.evaluate(`window.acDebug.setPlayerYaw(${outYaw})`);
