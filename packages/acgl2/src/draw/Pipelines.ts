@@ -87,7 +87,7 @@ export function makeStandardPipelines(gl: WebGL2RenderingContext, programs: Prog
   // the way the pre-acgl2 build's two-pass punch was (world/PortalPunch.ts at fdf0e334): a doorway the terrain hides erases nothing. Without a stencil buffer (an offscreen target) the test passes everywhere: the single pass.
   const bit = PORTAL_PUNCH_STENCIL_BIT;
   out[PIPE_PUNCH_MARK] = { ...base, program: punch, programMulti: punchMulti, pass: 1, colorWrite: false, depthWrite: false, stencil: { func: gl.ALWAYS, ref: bit, funcMask: bit, writeMask: bit, zpass: gl.REPLACE } };
-  out[PIPE_PUNCH] = { ...base, program: punch, programMulti: punchMulti, pass: 0, colorWrite: false, depthFunc: gl.ALWAYS, stencil: { func: gl.EQUAL, ref: bit, funcMask: bit, writeMask: 0, zpass: gl.KEEP } };
+  out[PIPE_PUNCH] = { ...base, program: punch, programMulti: punchMulti, pass: 0, colorWrite: false, depthFunc: gl.ALWAYS, stencil: { func: gl.EQUAL, ref: bit, funcMask: bit, writeMask: 0xff, zpass: gl.KEEP } };
   out[PIPE_CELL] = { ...base, program: cell, programMulti: cellMulti, pass: 0 };
   out[PIPE_LAND] = { ...base, program: programs.get('land'), pass: 0 };
   out[PIPE_SHADOW] = { ...base, program: shadow, pass: 0, colorWrite: false, cullBack: false };

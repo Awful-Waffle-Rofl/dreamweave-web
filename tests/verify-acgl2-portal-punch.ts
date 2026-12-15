@@ -63,10 +63,10 @@ describe('portal punch: two passes (owner report 2026-12-14: doors, steps and cr
     expect(mark.stencil).toEqual({ func: gl.ALWAYS, ref: PORTAL_PUNCH_STENCIL_BIT, funcMask: PORTAL_PUNCH_STENCIL_BIT, writeMask: PORTAL_PUNCH_STENCIL_BIT, zpass: gl.REPLACE });
   });
 
-  it('the erase pass is held to the marked pixels (stencil EQUAL the punch bit, no stencil write) and is still the retail ALWAYS + depth write at the far plane', () => {
+  it('the erase pass is held to the marked pixels (stencil EQUAL the punch bit, every op KEEP so it writes nothing, the write mask left fully open) and is still the retail ALWAYS + depth write at the far plane', () => {
     const { gl } = createFakeGl();
     const erase = makeStandardPipelines(gl, programs)[PIPE_PUNCH];
-    expect(erase.stencil).toEqual({ func: gl.EQUAL, ref: PORTAL_PUNCH_STENCIL_BIT, funcMask: PORTAL_PUNCH_STENCIL_BIT, writeMask: 0, zpass: gl.KEEP });
+    expect(erase.stencil).toEqual({ func: gl.EQUAL, ref: PORTAL_PUNCH_STENCIL_BIT, funcMask: PORTAL_PUNCH_STENCIL_BIT, writeMask: 0xff, zpass: gl.KEEP });
     expect(erase.depthFunc).toBe(gl.ALWAYS);
     expect(erase.depthWrite).toBe(true);
     expect(erase.pass).toBe(0);
@@ -104,8 +104,8 @@ describe('portal punch: two passes (owner report 2026-12-14: doors, steps and cr
     const stencilCalls = (from: number, to: number) => fake.log.slice(from, to).filter((c) => c.name === 'stencilFunc' || c.name === 'stencilOp' || c.name === 'stencilMask').map((c) => [c.name, ...c.args]);
     // before the first draw (the mark): func ALWAYS ref bit mask bit, op KEEP KEEP REPLACE, write mask bit
     expect(stencilCalls(0, draws[0])).toEqual([['stencilFunc', gl.ALWAYS, PORTAL_PUNCH_STENCIL_BIT, PORTAL_PUNCH_STENCIL_BIT], ['stencilOp', gl.KEEP, gl.KEEP, gl.REPLACE], ['stencilMask', PORTAL_PUNCH_STENCIL_BIT]]);
-    // between the mark and the erase: func EQUAL, op KEEP KEEP KEEP, no write
-    expect(stencilCalls(draws[0], draws[1])).toEqual([['stencilFunc', gl.EQUAL, PORTAL_PUNCH_STENCIL_BIT, PORTAL_PUNCH_STENCIL_BIT], ['stencilOp', gl.KEEP, gl.KEEP, gl.KEEP], ['stencilMask', 0]]);
+    // between the mark and the erase: func EQUAL, op KEEP KEEP KEEP, the mask fully open (gl.clear honours the stencil write mask, so a mask left at 0 would keep the stamped bit into the next frame: the GL smoke caught exactly that)
+    expect(stencilCalls(draws[0], draws[1])).toEqual([['stencilFunc', gl.EQUAL, PORTAL_PUNCH_STENCIL_BIT, PORTAL_PUNCH_STENCIL_BIT], ['stencilOp', gl.KEEP, gl.KEEP, gl.KEEP], ['stencilMask', 0xff]]);
     // the ordinary mesh pipeline after them sets no stencil func (the test is switched off, so the stencil buffer is never touched by the objects)
     expect(stencilCalls(draws[1], draws[2])).toEqual([]);
     const tests = fake.log.filter((c) => c.name === 'enable' || c.name === 'disable').filter((c) => c.args[0] === gl.STENCIL_TEST).map((c) => c.name);
