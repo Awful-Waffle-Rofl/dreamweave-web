@@ -735,7 +735,7 @@ behind the doorway plane: the 2026-12-13 owner reports of building interiors mis
 (`World.addPunchMesh` `sides`; retail's `PView::ConstructView @ 005a59a0` returns before `DrawPortalPolyInternal` for a viewer on the wrong side), so a
 back-facing portal, or a ridge between the camera and a doorway seen from behind, does not erase the terrain's depth. Retail erases with the single pass because it draws terrain
 per land cell (a nearer cell's terrain draws over a doorway behind it); acgl2 draws ALL terrain first, so the erase is preceded by a MARK pass (`PIPE_PUNCH_MARK`, the pre-acgl2
-build's `portalPunchMarkMaterial`): the doorway polygon at its real depth, LESS against the terrain, no colour or depth write, a stencil bit (`PORTAL_PUNCH_STENCIL_BIT`) set where it
+build's `portalPunchMarkMaterial`): the doorway polygon at its real depth, LEQUAL against the terrain (fdf0e334's default: a portal coplanar with the terrain still marks), no colour or depth write, a stencil bit (`PORTAL_PUNCH_STENCIL_BIT`) set where it
 passes. The erase tests that bit (EQUAL), so a doorway the terrain hides is marked nowhere and erases nothing (2026-12-14 owner report: a house's door, steps and crates
 drew over the hill in front of them). The planner sorts every mark after all the terrain and ahead of every erase. A target without a stencil buffer passes the test everywhere (the single
 pass). Every vertex shader declares

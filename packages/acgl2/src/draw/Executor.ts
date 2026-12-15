@@ -60,7 +60,7 @@ export interface ExecPipeline {
   polygonOffset?: { factor: number; units: number };
   /**
    * The stencil state of a pipeline that uses the stencil buffer (the portal punch's mark and erase passes): test `func` against `ref` under `funcMask`, `zpass` the op when the depth test
-   * passes (stencil fail and depth fail keep), `writeMask` the bits a write may change (a pipeline that writes nothing still leaves it open: gl.clear honours the stencil write mask, so a mask left at 0 would stop the next frame's stencil clear). Absent: the stencil test is off. A target with no stencil buffer treats the test as passed (GL).
+   * passes (stencil fail and depth fail keep), `writeMask` the bits a write may change (a pipeline that writes nothing leaves it open, so a host that clears stencil without resetting the mask still clears; the production frame clear resets it itself). Absent: the stencil test is off. A target with no stencil buffer treats the test as passed (GL).
    */
   stencil?: { func: number; ref: number; funcMask: number; writeMask: number; zpass: number };
 }
@@ -228,6 +228,11 @@ export class Executor {
       else c.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_INT, first * 4);
       sum.drawCalls++;
       i += run;
+    }
+    // A list that ends in a stencil pipeline (the punch erase) must not hand its test, func and mask to whatever draws next (the overlay hook, a host pass).
+    if (curPl !== null && curPl.stencil) {
+      c.setStencilTest(false);
+      if (curPl.stencil.writeMask !== 0xff) gl.stencilMask(0xff);
     }
     return sum;
   }
