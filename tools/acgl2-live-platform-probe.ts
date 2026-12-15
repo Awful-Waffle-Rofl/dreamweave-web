@@ -78,6 +78,10 @@ export async function main(argv: string[]): Promise<number> {
         edge.push({ gap: +gap.toFixed(2), adjusted: r?.adjusted, stepUp: r?.stepUp });
       }
       out.edge = edge;
+      const trace: Array<unknown> = [];
+      for (const gap of [0.62, 0.55, 0.5]) trace.push({ gap, ...(await page.evaluate(`window.acDebug.stepUpTrace(0.1, ${plat.x - plat.r - gap}, 0, ${plat.z})`) as object) });
+      out.stepUpTrace = trace;
+      log(`STEPUP-TRACE ${JSON.stringify(trace)}`);
       log(`EDGE (gap from the cylinder edge to the feet centre -> adjusted dx, step-up lift): ${edge.map((e) => `${e.gap}:${(e.adjusted as number[] | undefined)?.[0]?.toFixed(3)}/${(e.stepUp as number | undefined)?.toFixed(3)}`).join(' ')}`);
       // WALK-ON
       await teleport(page, tele(cx - plat.r - 2.5, cy, 0), 8000);

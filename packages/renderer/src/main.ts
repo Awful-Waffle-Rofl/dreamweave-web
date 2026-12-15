@@ -18200,6 +18200,25 @@ async function main() {
         const b = dungeonCollision as unknown as { stepUpHeight: number; bodySphereRadius: number; bodySphereHeights: number[]; restFloat: number };
         return { body: { stepUp: b.stepUpHeight, radius: b.bodySphereRadius, heights: b.bodySphereHeights, restFloat: b.restFloat }, cylinders: all.length, cells: dc.cells.size, player: { x: playerWorldX, y: playerFeetY, z: playerWorldZ }, nearest: all.slice(0, n) };
       },
+      /** The own-platform probe: a step up of (dx, 0) from feet (x, y, z), stage by stage (DungeonCollision.bspStepUp's parts). */
+      stepUpTrace: (dx: number, x: number, y: number, z: number) => {
+        const c = dungeonCollision as unknown as {
+          obstacleTestMovement(p: { x: number; y: number; z: number }, dx: number, dz: number): { rise: number; sphere: number } | null;
+          obstacleStepDownLift(gx: number, gy: number, gz: number, path: { walkInterp: number; walkableAllowance: number }): number | null;
+          bodyFitsAt(gx: number, gy: number, baseY: number): boolean;
+          bspStepUp(p: { x: number; y: number; z: number }, dx: number, dz: number): number | null;
+          lowerSphereHeight: number;
+        } | null;
+        if (!c) return null;
+        const pos = { x, y, z };
+        const hit = c.obstacleTestMovement(pos, dx, 0);
+        const footY = y + c.lowerSphereHeight;
+        const lift = c.obstacleStepDownLift(x + dx, z, footY, { walkInterp: 1, walkableAllowance: 0.66 });
+        const baseY = y + (lift ?? 0);
+        const fits = c.bodyFitsAt(x + dx, z, baseY);
+        const after = c.obstacleTestMovement({ x, y: baseY, z }, dx, 0);
+        return { hit, obstacleLift: lift, fits, afterHit: after, bspStepUp: c.bspStepUp(pos, dx, 0) };
+      },
       /** Inspect day/night cycle state (FAITHFUL.207;
        *  BUG.daynight-phase-not-server-synced adds the server clock). */
       timeOfDay: () => ({
