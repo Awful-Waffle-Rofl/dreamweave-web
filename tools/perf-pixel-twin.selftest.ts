@@ -262,6 +262,21 @@ const rect = (c: Creature): [number, number, number, number] => [c.rect[0], H - 
 }
 
 {
+  // C1b-3f-5: a server object with parts on its record and no mesh node (every real object now) refuses the sample loudly, before anything is installed,
+  // instead of finding zero creatures and calling the frame clean. A partless object (record.geometry false) is skipped as before.
+  const p = installed('none');
+  const realNow = p.perf.now, renderBefore = p.sm.render;
+  const objs = (p.g.__ac as { serverObjectManager: { getAllObjects(): Map<number, unknown> } }).serverObjectManager.getAllObjects();
+  objs.set(77, { guid: 77, name: 'nodeless', itemType: 0x10, record: { geometry: false } });
+  const ok = p.run<SampleResult>(task);
+  check('a partless server object without a mesh does not stop the sample', ok.ok === true);
+  objs.set(78, { guid: 78, name: 'record-only', itemType: 0x10, record: { geometry: true } });
+  const s = p.run<SampleResult>(task);
+  check('a server object that draws from its record (no mesh) refuses the sample and names the cause', !s.ok && /ObjectRecord/.test(s.why ?? '') && /perf-pixel-twin/.test(s.why ?? '') && judgeSample(s).verdict === 'untrusted', JSON.stringify({ ok: s.ok, why: s.why }));
+  check('the refusal left the clock and the render as it found them', p.perf.now === realNow && p.sm.render === renderBefore);
+}
+
+{
   const p = fakePage('none');
   const s = p.run<SampleResult>(task);
   check('a sample without the install refuses (no loop handle)', !s.ok && /installTwinTask first/.test(s.why ?? '') && judgeSample(s).verdict === 'untrusted');
