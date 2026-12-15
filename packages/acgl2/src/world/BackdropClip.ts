@@ -82,14 +82,17 @@ export class BackdropClip {
   /** A cell opened: its world matrix (copied) and its cell-local hole and see-through boxes (kept, never modified). Replaces an earlier entry of the id. */
   setCell(cellId: number, world: ArrayLike<number>, holes: Float32Array | null, seeThrough: Float32Array | null): void {
     const id = cellId >>> 0;
-    if (!holes && !seeThrough) { this.cells.delete(id); return; }
+    // A cell with no box is still HELD: the clip reasons about a cell only when acgl2 holds it (`isDrawn`), so a cell acgl2 refused or has not built is never skipped as "drawn there".
     let e = this.cells.get(id);
     if (!e) { e = { world: new Float64Array(16), holes: null, seeThrough: null }; this.cells.set(id, e); }
     for (let i = 0; i < 16; i++) e.world[i] = world[i];
     e.holes = holes; e.seeThrough = seeThrough;
   }
   dropCell(cellId: number): void { this.cells.delete(cellId >>> 0); }
+  /** Cells held (loaded by acgl2), with or without boxes. */
   get cellCount(): number { return this.cells.size; }
+  /** The boxes and world matrix registered for a FULL cell id, or null when acgl2 does not hold the cell (tests, diagnostics). */
+  cellBoxes(cellId: number): CellOpeningBoxes | null { return this.cells.get(cellId >>> 0) ?? null; }
 
   // ---- the frame -----------------------------------------------------------------------------------------------------------------------------------------
   private input: BackdropIndoorInput | null = null;
@@ -106,6 +109,11 @@ export class BackdropClip {
   private drawnLow = new Int32Array(64);
   private drawnLowN = 0;
   private modeIndoor = false;
+  // One frame's indoor data, taken with the flood and the drawn set in `setFrame`: the host mutates its record in place, and a frame whose build threw leaves the last good copies.
+  private snapViewer = 0;
+  private snapGraph: PortalGraph | null = null;
+  private snapOutside: BackdropIndoorInput['outsidePortals'] = null;
+  private snapCellAt: BackdropIndoorInput['cellAt'] = undefined;
 
   /** This frame's cell frame (called by `Acgl2.setCellFrame`, before `cull`): the flood's rectangles and drawn ids are COPIED, the host reuses its sets. */
   setFrame(frame: BackdropFrameInput): void {
@@ -114,6 +122,7 @@ export class BackdropClip {
     this.input = this.modeIndoor ? iv : null;
     if (!this.modeIndoor) return;
     this.prefix = ((iv!.blockKey & 0xffff) << 16) >>> 0;
+    this.snapViewer = (iv!.viewerCell ?? 0) & 0xffff; this.snapGraph = iv!.portalGraph ?? null; this.snapOutside = iv!.outsidePortals ?? null; this.snapCellAt = iv!.cellAt;
     const nr = frame.rects.count;
     if (nr > this.floodCells.length) { let n = this.floodCells.length; while (n < nr) n *= 2; this.floodCells = new Int32Array(n); this.floodLow = new Int32Array(n); this.floodRects = new Float64Array(n * 4); }
     let k = 0;
@@ -160,7 +169,7 @@ export class BackdropClip {
 
   private readonly inputFor: { -readonly [K in keyof OpeningInput]: OpeningInput[K] };
   private readonly isFlooded = (cell: number): boolean => this.floodLookup.has((this.prefix | cell) | 0);
-  private readonly isDrawn = (cell: number): boolean => this.drawnLookup.has((this.prefix | cell) | 0);
+  private readonly isDrawn = (cell: number): boolean => this.drawnLookup.has((this.prefix | cell) | 0) && this.cells.has((this.prefix | cell) >>> 0);
   private readonly boxesOf = (cell: number): CellOpeningBoxes | null => this.cells.get((this.prefix | cell) >>> 0) ?? null;
 
   constructor() {
@@ -182,17 +191,18 @@ export class BackdropClip {
     const st = this.stats;
     st.frames++;
     st.partsTested = 0; st.partsCulled = 0; st.blocksTested = 0; st.blocksCulled = 0;
-    const graph = iv.portalGraph, cellAt = iv.cellAt;
-    if (!graph || !iv.outsidePortals || !cellAt) { st.unbounded = 'no portal data'; return false; }
+    const graph = this.snapGraph, cellAt = this.snapCellAt;
+    if (!graph || !this.snapOutside || !cellAt) { st.unbounded = 'no portal data'; return false; }
     // The frame's own arrays, read by reference (the check copies nothing).
     const cam: CellCamera = this.cam;
     this.cam.view = view; this.cam.proj = proj; this.cam.cameraPos = cameraPos;
     if (!nearPlaneInsideCell(cam, cellAt)) { st.unbounded = 'near plane leaves the eye cell'; return false; }
+    if (this.floodN === 0) { st.unbounded = 'no flood'; return false; }
     writeFrameViewProj(view, proj, this.viewProj);
     // AC coordinates of the eye: three (X, Y, Z) = AC (x, z, y).
     this.eye.x = cameraPos[0]; this.eye.y = cameraPos[2]; this.eye.z = cameraPos[1];
     const inp = this.inputFor;
-    inp.graph = graph; inp.viewerCell = (iv.viewerCell ?? 0) & 0xffff; inp.floodN = this.floodN; inp.floodCells = this.floodCells; inp.floodRects = this.floodRects; inp.backPortals = this.backPortals; inp.drawnN = this.drawnLowN; inp.drawnCells = this.drawnLow;
+    inp.graph = graph; inp.viewerCell = this.snapViewer; inp.floodN = this.floodN; inp.floodCells = this.floodCells; inp.floodRects = this.floodRects; inp.backPortals = this.backPortals; inp.drawnN = this.drawnLowN; inp.drawnCells = this.drawnLow;
     if (!openingsFor(this.inputFor, this.list)) { st.unbounded = 'openings not bounded'; return false; }
     const n = this.list.count;
     if (n === 0 && !this.skipEmpty) { st.unbounded = 'no openings (skip-empty off)'; return false; }

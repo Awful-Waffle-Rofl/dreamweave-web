@@ -35,7 +35,7 @@ function graphOf(): PortalGraph {
 interface Rig { clip: BackdropClip; rec: IndoorViewRecord; clips: Map<number, ClipRect>; flooded: boolean }
 
 /** The acgl2 side of one pose: the record, the flood, the cell frame the host would hand over, the cells' boxes; `prepare` not yet run. */
-function rigFor(pose: ScenePose, patch: (r: IndoorViewRecord) => void = () => {}): Rig & { cam: ReturnType<typeof sceneCamera> } {
+function rigFor(pose: ScenePose, patch: (r: IndoorViewRecord) => void = () => {}, held: number[] = [0x100, 0x101, 0x102]): Rig & { cam: ReturnType<typeof sceneCamera> } {
   const cam = sceneCamera(pose);
   const rec = new IndoorViewRecord();
   const viewer = cellAt(pose.ex, pose.ey, pose.ez) & 0xffff;
@@ -49,7 +49,7 @@ function rigFor(pose: ScenePose, patch: (r: IndoorViewRecord) => void = () => {}
   for (const c of [0x100, 0x101, 0x102]) drawn.add(c);
   const clip = new BackdropClip();
   clip.setFrame({ mode: 1, drawn, rects, indoor: rec });
-  for (const c of [0x100, 0x101, 0x102]) clip.setCell(c, IDENTITY, HOLES[c] ? Float32Array.from(HOLES[c]) : null, SEE_THROUGH[c] ? Float32Array.from(SEE_THROUGH[c]) : null);
+  for (const c of held) clip.setCell(c, IDENTITY, HOLES[c] ? Float32Array.from(HOLES[c]) : null, SEE_THROUGH[c] ? Float32Array.from(SEE_THROUGH[c]) : null);
   return { clip, rec, clips, flooded, cam };
 }
 
@@ -102,6 +102,40 @@ describe('golden: fdf0e334 openings and backdrop clip, replayed through the acgl
       }
     });
   }
+});
+
+describe('the frame the clip reasons about', () => {
+  it('F2: a flooded cell the host lists as drawn but acgl2 does not hold is not skipped as "drawn there": its portal stays an opening', () => {
+    const A = poseByName.get('A-yaw0')!; // the flood reaches the neighbour room
+    const all = rigFor(A); all.clip.prepare(all.cam.view, all.cam.proj, all.cam.cameraPos, cx, cy, cz, rad);
+    const none = rigFor(A, undefined, [0x100]); // 0x101 and 0x102 are in the frame's drawn set but were never loaded
+    none.clip.prepare(none.cam.view, none.cam.proj, none.cam.cameraPos, cx, cy, cz, rad);
+    expect(all.clip.active).toBe(true);
+    expect(none.clip.stats.openingsRaw).toBeGreaterThan(all.clip.stats.openingsRaw);
+    // A viewer cell acgl2 does not hold at all cannot be bounded.
+    const gone = rigFor(A, undefined, [0x101, 0x102]);
+    expect(gone.clip.prepare(gone.cam.view, gone.cam.proj, gone.cam.cameraPos, cx, cy, cz, rad)).toBe(false);
+    expect(gone.clip.stats.unbounded).toBe('openings not bounded');
+  });
+
+  it('F3: the clip reads the indoor data the frame was set with, not the host record mutated since', () => {
+    const A = poseByName.get('A-yaw0')!;
+    const ref = prepared(A, true);
+    const r = rigFor(A);
+    r.rec.set(0, new Set([0x100]), 0x102, new Map(), [], () => 0); // the host rewrites its record in place after setFrame (a build that threw)
+    r.clip.prepare(r.cam.view, r.cam.proj, r.cam.cameraPos, cx, cy, cz, rad);
+    expect(r.clip.active).toBe(true);
+    expect(r.clip.stats.openings).toBe(ref.clip.stats.openings);
+    for (let i = 0; i < meshes.length; i++) expect(r.clip.partOut(i)).toBe(ref.clip.partOut(i));
+  });
+
+  it('F3: a frame whose flood arrived empty is not bounded (draw whole)', () => {
+    const A = poseByName.get('A-yaw0')!;
+    const r = rigFor(A);
+    r.clip.setFrame({ mode: 1, drawn: { ids: new Uint32Array([0x100]), count: 1 }, rects: { ids: new Uint32Array(0), vals: new Float64Array(0), count: 0 }, indoor: r.rec });
+    expect(r.clip.prepare(r.cam.view, r.cam.proj, r.cam.cameraPos, cx, cy, cz, rad)).toBe(false);
+    expect(r.clip.stats.unbounded).toBe('no flood');
+  });
 });
 
 describe('the rule\'s edges', () => {
@@ -326,5 +360,25 @@ describe('World.cull lists what the clip lets through', () => {
     expect(on.wide).toBe(1);
     expect(on.culled).toBe(1);        // the wide walk asked the clip about the part and it said out
     expect(on.drawn).toBe(0);         // ...and never visited it
+  });
+
+  it('F4: clip on, off, on on ONE world with the static-part reuse on and a fixed camera: the listing follows the switch every frame', () => {
+    const pose = poseByName.get('A-yaw0')!;
+    const { r, parts } = worldFor();
+    r.w.reuseStatic = true;
+    cellFrameFor(r, pose);
+    const listedNow = (): number[] => { cullPose(r, pose); return [r.w.opaqueCount, r.w.stats.partsDrawn]; };
+    r.a.setBackdropClip(false);
+    const whole = listedNow();
+    r.a.setBackdropClip(true);
+    const clipped = listedNow();
+    r.a.setBackdropClip(false);
+    const again = listedNow();
+    r.a.setBackdropClip(true);
+    const clippedAgain = listedNow();
+    expect(clipped[1]).toBeLessThan(whole[1]);
+    expect(again).toEqual(whole);
+    expect(clippedAgain).toEqual(clipped);
+    expect(parts.length).toBeGreaterThan(0);
   });
 });
