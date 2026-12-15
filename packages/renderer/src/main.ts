@@ -23679,6 +23679,8 @@ async function main() {
     /** C1b-3e-3: the player's place (the self record's pose, Y-up) and sound table: the live probes' reads of the old `playerModel`. A fresh object per read (a debug getter, not a frame path). */
     get selfPos() { const p = objectRecords.self.pos; return { x: p[0], y: p[1], z: p[2] }; },
     get playerSoundTable() { return playerSoundTable; },
+    /** How many times the own look was re-dressed or its files landed (the probes' read of an own appearance change; the old part-version proxy moved with the part transplant). */
+    get ownLookRebuilds() { return playerModelRebuilds; },
     /** Own character GUID (ACE mode) — lets live probes self-appraise for
      *  last-appraised admin commands (@modifyattr etc.). */
     get charGuid() { return aceCharGuid; },

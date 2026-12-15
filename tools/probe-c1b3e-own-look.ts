@@ -5,7 +5,7 @@
  *
  * One login, then a verdict line per stage (`C1B3E_<STAGE>=ok|FAIL <reading>`; the last line is C1B3E_RC=<0|1>):
  *   LOGIN    the own character is drawn by acgl2: the self record holds parts and its drawn stamp advances frame over frame.
- *   LOOK     an own appearance change (unwield, then re-equip a worn item; each one is an ObjDescEvent) re-dresses the figure: the record's part version moves, the figure stays drawn, no
+ *   LOOK     an own appearance change (unwield, then re-equip a worn item; each one is an ObjDescEvent) re-dresses the figure: the own-look rebuild counter (__ac.ownLookRebuilds) moves, the figure stays drawn, no
  *            "[AC] Own appearance updated" is lost.
  *   PICK     the own-body find (the same acgl2FindUnderRay + ownFindUnderRay the right-click uses) finds the player from the camera at the chest.
  *   HELD     the own find aimed at the item in the hand (from outside the body) answers with the item's guid (the held copy is in acgl2's layer).
@@ -34,8 +34,8 @@ const verdict = (stage: string, ok: boolean, reading: unknown): void => {
 /** A stage that could not run its check (the precondition is missing): printed as SKIP, visibly not ok, and the run's exit code is non-zero. */
 const skipped = (stage: string, why: string, reading: unknown): void => { rc = 1; console.log(`C1B3E_${stage}=SKIP ${why} ${JSON.stringify(reading)}`); };
 const SELF = `window.__ac.serverObjectManager.records.self`;
-const read = (): Promise<{ parts: number; version: number; stamp: number; faded: number; pos: number[]; held: number[] }> => ev(`(() => { const r = ${SELF};
-  return { parts: r.partCount, version: r.version, stamp: r.drawnFrame, faded: r.viewerFadeQ, pos: [r.pos[0], r.pos[1], r.pos[2]], held: r.held.map((h) => h.heldGuid) }; })()`);
+const read = (): Promise<{ parts: number; version: number; stamp: number; faded: number; pos: number[]; held: number[]; rebuilds: number }> => ev(`(() => { const r = ${SELF};
+  return { parts: r.partCount, version: r.version, stamp: r.drawnFrame, faded: r.viewerFadeQ, pos: [r.pos[0], r.pos[1], r.pos[2]], held: r.held.map((h) => h.heldGuid), rebuilds: window.__ac.ownLookRebuilds }; })()`);
 /** Drawn = the stamp the feed writes advances over a second (the same stamp the object census reads). */
 const drawnNow = async (): Promise<{ drawn: boolean; a: number; b: number }> => {
   const a = (await read()).stamp; await page.waitForTimeout(1000); const b = (await read()).stamp;
@@ -74,8 +74,8 @@ if (item) {
   const after = await drawnNow();
   await shot(page, join(out, 'look-equipped.png'));
   const a = await read();
-  verdict('LOOK', mid.drawn && after.drawn && a.version !== before.version && a.parts === before.parts && logs.length >= 1,
-    { item: item.name, wire: wireLogs, versionMoved: a.version !== before.version, parts: [before.parts, a.parts], drawn: [mid.drawn, after.drawn], updatedLogs: logs.length });
+  verdict('LOOK', mid.drawn && after.drawn && a.rebuilds > before.rebuilds && a.parts === before.parts && logs.length >= 1,
+    { item: item.name, wire: wireLogs, rebuilds: [before.rebuilds, a.rebuilds], parts: [before.parts, a.parts], drawn: [mid.drawn, after.drawn], updatedLogs: logs.length });
 } else {
   verdict('LOOK', false, { reason: 'nothing worn to change', worn: worn.length });
 }
@@ -160,7 +160,7 @@ await page.waitForTimeout(1500);
 const fp = await read();
 const fpDrawn = await drawnNow();
 await shot(page, join(out, 'first-person.png'));
-await ev(`window.__ac.cameraController.zoomBy(-1)`); // the wheel steps out of the head (CameraSet::Farther)
+await ev(`window.__ac.cameraController.zoomBy(1)`); // the wheel steps out of the head (CameraSet::Farther; positive = out)
 await page.waitForTimeout(1500);
 const fpOut = await read();
 verdict('FIRSTPERSON', fp.faded === 1000000 && fp.parts > 0 && fpDrawn.drawn && fpOut.faded < 1000000, { faded: [fp.faded, fpOut.faded], parts: fp.parts, stamp: [fpDrawn.a, fpDrawn.b] });
