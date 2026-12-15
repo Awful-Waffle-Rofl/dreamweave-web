@@ -380,7 +380,7 @@ describe('a low platform cylinder is a contact for the human step-down height (1
 
   it('an arrival beyond step-down reach over the top falls (resolveArrival on the frame ground), and the fall lands on the top', () => {
     const dc = platform();
-    const arrivalZ = 1.9; // the server's z for a teleport 1.5 m over the top (live job 20261215143604-f60d8c)
+    const arrivalZ = 1.9; // the server's z for a teleport 1.5 m over the top (a live probe run)
     expect(dc.stepDownContact(10, 10, arrivalZ, HUMAN_DOWN)).toBeNull(); // nothing in step-down reach: the frame ground is the floor below
     const groundWithFloor = 0; // the cell floor the dungeon floor follow reads under it
     expect(resolveArrival(arrivalZ, groundWithFloor, HUMAN_DOWN, true)).toBe('fall');

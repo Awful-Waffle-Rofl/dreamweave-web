@@ -143,6 +143,7 @@ describe('the mover\'s shape (CTransition::init_sphere from its Setup × scale)'
       radius: DRUDGE_SETUP.radius, height: DRUDGE_SETUP.height, stepUpHeight: DRUDGE_SETUP.stepUpHeight,
       stepDownHeight: DRUDGE_SETUP.stepDownHeight, sphereRadius: DRUDGE_SETUP.spheres[0].radius,
       sphereHeights: [DRUDGE_SETUP.spheres[0].origin.z, DRUDGE_SETUP.spheres[1].origin.z],
+      headSphereRadius: DRUDGE_SETUP.spheres[1].radius,
     });
     const big = remoteBodyShape(DRUDGE_SETUP, 2)!;
     expect(big.sphereRadius).toBeCloseTo(DRUDGE_SETUP.spheres[0].radius * 2, 9);

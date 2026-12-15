@@ -388,6 +388,8 @@ export interface CollisionBodyShape {
   stepUpHeight: number;
   sphereRadius: number;
   sphereHeights: readonly [number, number];
+  /** The head (second) sphere's radius when it differs from `sphereRadius` (retail tests each sphere with its own radius); default `sphereRadius`. */
+  headSphereRadius?: number;
   /** The body's cell (0xXXYYcccc); an env cell starts the cell search there. */
   cell: number;
 }
@@ -702,6 +704,8 @@ export class DungeonCollision {
    * lowerSphereHeight off it (5 mm for every player Setup: radius 0.48, height 0.475). The movement tests
    * (bspTestMovement, obstacleTestMovement) put the body spheres this much higher, where retail's are.
    */
+  /** The head (second) body sphere's radius: obstacleLandings' head test (CCylSphere::collides_with_sphere reads each sphere's own radius). */
+  private bodyHeadSphereRadius = DungeonCollision.BODY_SPHERE_RADIUS;
   private get restFloat(): number { return Math.max(0, this.bodySphereRadius - this.bodySphereHeights[0]); }
   private bodySphereHeights: readonly [number, number] = [
     DungeonCollision.LOWER_SPHERE_HEIGHT,
@@ -793,6 +797,7 @@ export class DungeonCollision {
       this.stepUpHeight = DungeonCollision.STEP_UP_HEIGHT;
       this.bodySphereRadius = DungeonCollision.BODY_SPHERE_RADIUS;
       this.bodySphereHeights = [DungeonCollision.LOWER_SPHERE_HEIGHT, DungeonCollision.UPPER_SPHERE_HEIGHT];
+      this.bodyHeadSphereRadius = DungeonCollision.BODY_SPHERE_RADIUS;
       return;
     }
     this.playerRadius = setup.radius * scaleZ;
@@ -801,6 +806,7 @@ export class DungeonCollision {
     if (setup.spheres.length >= 2) {
       this.bodySphereRadius = setup.spheres[0].radius * scaleZ;
       this.bodySphereHeights = [setup.spheres[0].origin.z * scaleZ, setup.spheres[1].origin.z * scaleZ];
+      this.bodyHeadSphereRadius = setup.spheres[1].radius * scaleZ;
     }
   }
 
@@ -816,7 +822,7 @@ export class DungeonCollision {
   withBody<T>(body: CollisionBodyShape, fn: () => T): T {
     const saved = {
       playerRadius: this.playerRadius, playerHeight: this.playerHeight, stepUpHeight: this.stepUpHeight,
-      bodySphereRadius: this.bodySphereRadius, bodySphereHeights: this.bodySphereHeights,
+      bodySphereRadius: this.bodySphereRadius, bodySphereHeights: this.bodySphereHeights, bodyHeadSphereRadius: this.bodyHeadSphereRadius,
       bodyCell: this.bodyCell, lastShellCell: this.lastShellCell,
       lastStepUp: this.lastStepUp, collisionNormal: this.collisionNormal,
     };
@@ -825,6 +831,7 @@ export class DungeonCollision {
     this.stepUpHeight = body.stepUpHeight;
     this.bodySphereRadius = body.sphereRadius;
     this.bodySphereHeights = body.sphereHeights;
+    this.bodyHeadSphereRadius = body.headSphereRadius ?? body.sphereRadius;
     // Only an env cell starts the search (a land cell's body is found from its position).
     this.bodyCell = (body.cell & 0xffff) >= 0x100 ? body.cell >>> 0 : 0;
     this.lastShellCell = 0;
@@ -839,6 +846,7 @@ export class DungeonCollision {
       this.stepUpHeight = saved.stepUpHeight;
       this.bodySphereRadius = saved.bodySphereRadius;
       this.bodySphereHeights = saved.bodySphereHeights;
+      this.bodyHeadSphereRadius = saved.bodyHeadSphereRadius;
       this.bodyCell = saved.bodyCell;
       this.lastShellCell = saved.lastShellCell;
       this.lastStepUp = saved.lastStepUp;
@@ -2516,9 +2524,10 @@ export class DungeonCollision {
       if (!Number.isFinite(height)) continue; // an unbounded column has no top
       // CCylSphere::collides_with_sphere (|H/2 - disp.Z| <= r - EPSILON + H/2): the feet sphere, then the head sphere.
       const half = height / 2;
-      const spanReach = r - PHYSICS_EPSILON + half;
       const dzFeet = startZ - cyl.bottomY;
-      if (Math.abs(half - dzFeet) > spanReach && Math.abs(half - (dzFeet + headRise)) > spanReach) continue;
+      // Each sphere's span test reads that sphere's own radius (the horizontal radsum and the lift stay the feet sphere's).
+      if (Math.abs(half - dzFeet) > r - PHYSICS_EPSILON + half
+        && Math.abs(half - (dzFeet + headRise)) > this.bodyHeadSphereRadius - PHYSICS_EPSILON + half) continue;
       const lift = height + r - dzFeet;
       if (lift <= 0 || lift > maxLift) continue;
       land(cyl.topY + r, { x: 0, y: 1, z: 0 });
