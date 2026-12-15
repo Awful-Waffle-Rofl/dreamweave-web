@@ -3,10 +3,10 @@
  * meshes the first time the level is drawn. Retail's levels share the part's
  * surface array and CMaterial (CPhysicsPart::SetGfxObjArray @ 0050e2e0), so
  * a level drawn later must already carry the object's light set (the cell
- * pass's `cellobject` variant, setCellLighting), the part's translucency /
+ * pass's `cellobject` variant, setCellLighting). The part's translucency /
  * no-draw (setObjectTranslucency) and a script's luminosity / diffuse
- * (PhysicsScriptPlayer → setPartMaterialValue). Before the fix the lazily
- * built level came up landscape-lit, opaque and un-glowing.
+ * (setPartMaterialValue) are the object record's since C1b-3f-3, so a level
+ * has nothing of them to inherit.
  */
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
@@ -16,6 +16,7 @@ import { retailLightingKindOf } from '@ac/world-geom/lightingMath.js';
 import { setObjectTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.js';
 import { setPartMaterialValue } from '../packages/renderer/src/models/PartMaterialState.js';
 import { markSharedMaterial } from '../packages/renderer/src/models/MaterialOwnership.js';
+import { recordFromRoot } from './_harness/objectRecordFixture.js';
 
 const GFX = 0x01003769;
 const L1 = 0x0100376e;
@@ -69,29 +70,18 @@ describe('a lazily built degrade level inherits the part state', () => {
     expect(retailLightingKindOf(levelOneMaterial(lod, scene, part))).toBe('cellobject');
   });
 
-  it('the part translucency (blended, no depth write)', () => {
+  it('the part translucency, no-draw and script values are the record\'s: the level carries none of them on its material (C1b-3f-3)', () => {
     const { lod, scene, obj, part } = setup();
+    const rec = recordFromRoot(obj);
     setObjectTranslucency(obj, 0.6);
-    const m = levelOneMaterial(lod, scene, part);
-    expect(m.opacity).toBeCloseTo(0.4, 6);
-    expect(m.transparent).toBe(true);
-    expect(m.depthWrite).toBe(false);
-  });
-
-  it('a part at translucency 1 stays undrawn', () => {
-    const { lod, scene, obj, part } = setup();
-    setObjectTranslucency(obj, 1);
-    levelOneMaterial(lod, scene, part);
-    expect((part.getObjectByName('lod_1')!.children[0] as THREE.Mesh).visible).toBe(false);
-  });
-
-  it('a script luminosity and diffuse', () => {
-    const { lod, scene, part } = setup();
     setPartMaterialValue('luminous', part, 0.75);
     setPartMaterialValue('diffuse', part, 0.5);
+    expect([rec.translucencyQ[0], rec.luminous[0], rec.diffuse[0]]).toEqual([600000, 0.75, 0.5]);
     const m = levelOneMaterial(lod, scene, part);
-    expect(m.emissive.r).toBeCloseTo(0.75, 6);
-    expect(m.color.r).toBeCloseTo(0.5, 6);
+    expect([m.opacity, m.transparent, m.depthWrite, m.emissive.r, m.color.r]).toEqual([1, false, true, 0, 1]);
+    setObjectTranslucency(obj, 1);
+    expect(rec.partHidden[0]).toBe(1);
+    expect((part.getObjectByName('lod_1')!.children[0] as THREE.Mesh).visible).toBe(true); // DegradeLod's own level switch is the only writer of a level mesh's flag
   });
 
   it('an untouched part builds its level as authored (and never writes the shared material)', () => {

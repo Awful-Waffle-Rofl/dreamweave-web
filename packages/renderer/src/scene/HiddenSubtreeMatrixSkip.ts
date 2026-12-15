@@ -24,9 +24,9 @@ import * as THREE from 'three';
  *
  * Kept exactly as three does it:
  *   - top-level nodes whose class overrides updateMatrixWorld run their
- *     override every frame, hidden or not: today that is the scene-level
- *     ObjectLightCarrier (effects/ObjectLights.ts), which re-syncs its own
- *     visibility there (no particle class overrides it);
+ *     override every frame, hidden or not: today none does (the scene-level
+ *     ObjectLightCarrier that was the one is gone: an object's Setup lights are
+ *     acgl2's, C1b-3f-4; no particle class overrides it);
  *   - hidden nodes BELOW a visible top-level object (degrade-level holders
  *     inside a drawn NPC) are walked as before, so picking, which ray-casts
  *     a visible object's whole subtree, never meets a stale matrix;

@@ -22,7 +22,7 @@ import {
 } from './RemoteMotion.js';
 import { identityFrame, type SeqV3 } from '../animation/SequenceFrame.js';
 import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
-import { ObjectRecordStore, type ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
+import { ObjectRecordStore, RECORD_NONE, type ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { DegradeLod } from '../models/DegradeLod.js';
 import { buildAppearanceOverrides, subPaletteScale } from '@ac/world-geom/appearance.js';
 import { createObjectAnimFrame, serverObjectPlacement } from '../models/WieldedItemVisual.js';
@@ -50,13 +50,13 @@ import type { TerrainCollision } from '@ac/shared';
 import { showableOnRadar } from '../ui/RadarBlips.js';
 import { PhysicsState, ItemType, MovementType, ObjectDescriptionFlag, isInteriorCellIndex, landblockX, landblockY, PropertyInt, HUGE_QUANTUM, type PlayScript, missileArc, missileArcPoint, DEFAULT_PROJECTILE_RADIUS, boltLaunch } from '@ac/shared';
 import { hiddenEdgeScript, PHYSICS_STATE_CTOR_DEFAULT } from '../effects/HiddenStateScripts.js';
-import { setObjectLighting, restoreObjectLighting, type LightingCopies, type LightingLevels } from './SelectionLighting.js';
+import type { LightingLevels } from './SelectionLighting.js';
 import { setCellLighting } from '../models/RetailLighting.js';
-import { syncObjectLights, releaseObjectLightsIn, setObjectNoDraw, objectLightCarrierOf, type ObjectLightTint } from '../effects/ObjectLights.js';
+import type { ObjectLightTint } from '../dreamweave/gfx/lights/spellLightTint.js';
 import { SOUND_TABLE_KEY } from '../audio/RetailSound.js';
 import { disposeObjectTree } from '../models/MaterialOwnership.js';
 import { PLACEMENT_RESTING, getPartPlacements } from '../models/SetupModelGroup.js';
-import { setServerTranslucency, setObjectTranslucency, refreshRecord, TRANSLUCENCY_KEY, TRANSLUCENCY_ORIGINAL_KEY, PHYSICS_STATE_KEY } from '../models/ObjectTranslucency.js';
+import { setServerTranslucency, setObjectTranslucency, refreshRecord, PHYSICS_STATE_KEY } from '../models/ObjectTranslucency.js';
 import { linkPartRecord, setPartFramePublisher, setRootFramePublisher, unlinkPartRecord } from '../models/PartRecordLink.js';
 import { dropHeldRecordsOf, findHeldCopy, setHeldCopyScale } from '../models/HeldRecords.js';
 import { writePartFrames } from './PartFrameWriter.js';
@@ -202,6 +202,8 @@ export interface AnimLodRecord {
 
 export interface ServerObject {
   guid: number;
+  /** The object's Setup has at least one LightInfo (noted at create and on a mesh rebuild; the feed reads it with PhysicsState LightingOn to keep a lit object that is not drawn in its cell, `keepLit`). */
+  setupHasLights?: boolean;
   name: string;
   /** CORE.10.e — WeenieHeaderFlag.PluralName from the wire (''/undefined =
    *  not sent). Stack labels (toolbar strip, tooltips) of >=2 use this per
@@ -322,7 +324,7 @@ export interface ServerObject {
    * (CPhysicsObj::translucencyOriginal: the CreateObject PhysicsDesc value,
    * then PublicUpdatePropertyFloat Translucency). Kept on the record so parts
    * built later (a streamed Setup that was not resident) take the current
-   * value; the live fade on top of it is the mesh's (TRANSLUCENCY_KEY).
+   * value; the live fade on top of it is the record's (liveTranslucency).
    */
   translucency?: number;
   /**
@@ -385,14 +387,9 @@ export interface ServerObject {
   /** CPhysicsObj::sliding_normal between its transitions. */
   transitionSlide?: SlideState;
   /**
-   * CORE.17.k.b.b.a.g.b — the part materials `CPhysicsPart::CopyMaterial`
-   * replaced while a selection-lighting override is on (see
-   * SelectionLighting.ts); undefined = the object draws its own materials.
-   */
-  lightingCopies?: LightingCopies;
-  /**
-   * The levels `setLighting` last applied (SelectionLighting's LIGHT_HIGH / LIGHT_LOW constants themselves, compared by reference), undefined = none:
-   * what acgl2's object feed reads (acgl2 draws the object with these as the part luminosity and diffuse). Set and cleared with `lightingCopies`.
+   * CORE.17.k.b.b.a.g.b - the levels `setLighting` last applied (SelectionLighting's LIGHT_HIGH / LIGHT_LOW constants themselves, compared by reference), undefined = none:
+   * the selection override `CPhysicsObj::SetLighting` puts on the object. It is the whole state: acgl2's object feed reads it and draws the object with these as the part
+   * luminosity and diffuse (no material is copied or written, C1b-3f-3).
    */
   lightLevels?: LightingLevels;
   /**
@@ -690,22 +687,6 @@ function acPositionToWorld(pos: ACPosition): { x: number; y: number; z: number }
     y: pos.z, // AC Z → Three.js Y (height)
     z: lbY * 192 + pos.y, // AC Y → Three.js Z
   };
-}
-
-/**
- * FAITHFUL.375 / DECOMP.transparent-tween-clobbers — the server's
- * Translucency (0 = opaque, 1 = invisible) on an object: it becomes the
- * object's translucencyOriginal floor and its current translucency, applied
- * part by part the retail way (models/ObjectTranslucency: CPhysicsObj::
- * SetTranslucencyInternal @ 0050f960 → CPhysicsPart::SetTranslucency, the
- * material alpha over each surface's own; 1.0 = the parts are not drawn).
- * The current value is remembered on the root (TRANSLUCENCY_KEY) so an
- * appearance rebuild re-applies it (CPhysicsObj::DoObjDescChanges @ 0050fa30).
- */
-export { TRANSLUCENCY_KEY, TRANSLUCENCY_ORIGINAL_KEY };
-
-export function applyTranslucency(root: THREE.Object3D, translucency: number): void {
-  setServerTranslucency(root, translucency);
 }
 
 /**
@@ -1251,7 +1232,7 @@ export class ServerObjectManager {
     const obj = this.objects.get(guid);
     if (!obj || !Number.isFinite(value) || value < 0 || value > 1) return;
     obj.translucency = value;
-    if (obj.mesh) applyTranslucency(obj.mesh, value);
+    if (obj.mesh) setServerTranslucency(obj.mesh, value); // FAITHFUL.375 / DECOMP.transparent-tween-clobbers: the floor and the live value, then every part, in the record (models/ObjectTranslucency)
   }
 
   /** True if this object is playing its death animation or is a corpse — the local
@@ -1631,7 +1612,11 @@ export class ServerObjectManager {
    * A failed appearance rebuild leaves the object without a mesh but keeps its record (a streamed rebuild builds the parts again for the record it holds). The object feed gates on
    * the record, so the record says "not drawn" until a rebuilt mesh files it again (`buildObjectMesh` sets `drawn`, `applyVisibility` the rest): a Hidden record is drawn frozen, so `hidden` goes too.
    */
-  private markMeshless(rec: ObjectRecord): void { rec.drawn = false; rec.hidden = false; rec.geometry = false; }
+  private markMeshless(rec: ObjectRecord): void {
+    rec.drawn = false; rec.hidden = false; rec.geometry = false;
+    // The parts are gone, and their state with them (a build starts from the server's value again: buildObjectMesh applies the PhysicsDesc Translucency).
+    rec.clearParts(); rec.liveTranslucency = RECORD_NONE; rec.translucencyOriginal = 0;
+  }
 
   /**
    * The record of `guid` when its build produced drawable parts (`geometry`), else undefined: what "this object has a mesh" asked of the manager's callers before the record
@@ -1697,9 +1682,8 @@ export class ServerObjectManager {
         // CPhysicsPart::SetTranslucency @ 0050e670 reads the owner's state (Cloaked).
         obj.mesh.userData[PHYSICS_STATE_KEY] = obj.physicsState;
 
-        // BUG.server-object-setup-lights — CPartArray::InitLights: the
-        // Setup's LightInfos, present while PhysicsState LightingOn is set.
-        this.syncLights(obj);
+        // BUG.server-object-setup-lights: the Setup's LightInfos are built by acgl2 from the object (the feed passes the PhysicsState), the host only notes whether it has any.
+        this.noteSetupLights(obj);
 
         // FAITHFUL.375 — Apply Translucency from the PhysicsDesc.
         // Pre-fix every mesh rendered fully opaque even when the
@@ -1707,7 +1691,7 @@ export class ServerObjectManager {
         // lifestone, dispelled summons). Each material's opacity =
         // 1 - translucency.
         if (data.translucency > 0) {
-          applyTranslucency(obj.mesh, data.translucency);
+          setServerTranslucency(obj.mesh, data.translucency);
         }
 
         // BUG.physicsstate-nodraw-ignored — an object can arrive with
@@ -2176,12 +2160,12 @@ export class ServerObjectManager {
     if (obj.setupId && obj.mesh) {
       const oldMesh = obj.mesh;
       const oldScale = obj.record!.objScale || 1.0;
-      const oldTranslucency = (oldMesh.userData[TRANSLUCENCY_KEY] as number | undefined) ?? 0;
+      const oldLive = obj.record!.liveTranslucency;
+      const oldTranslucency = oldLive === oldLive ? oldLive : 0;
       // DECOMP.objdesc-drops-held-item - held objects are the CPhysicsObj's CHILDLIST, not its parts: DoObjDescChanges swaps parts and leaves the children
       // (CPhysicsObj::UpdateChild @ 00512d50). They are records on this object's record (models/HeldRecords), which a rebuild does not touch: nothing is lifted or put back.
-      const oldTranslucencyOriginal = (oldMesh.userData[TRANSLUCENCY_ORIGINAL_KEY] as number | undefined) ?? 0;
       this.scene.remove(oldMesh);
-      this.disposeMesh(obj); // the lighting copies die with the old parts
+      this.disposeMesh(obj); // the old parts and their materials go
       unlinkPartRecord(oldMesh); // the new mesh takes the record below
 
       try {
@@ -2236,7 +2220,7 @@ export class ServerObjectManager {
         obj.mesh = this.buildMesh(createData);
         this.syncCellLighting(obj);
         if (obj.mesh) {
-          if (obj.record !== undefined) { linkPartRecord(obj.mesh, obj.record); this.linkFramePublisher(obj, obj.record); refreshRecord(obj.mesh); } // the old parts' state went with them; the new parts are filed, translucency is re-applied below. The held copies' records are linked to their own roots and listed on this record (C1b-3d-1): a rebuild leaves them, so a copy keeps its record instance and epoch and its scripts live on
+          if (obj.record !== undefined) { linkPartRecord(obj.mesh, obj.record); this.linkFramePublisher(obj, obj.record); obj.record.liveTranslucency = RECORD_NONE; refreshRecord(obj.mesh); } // the new parts are filed; a part's state is the record's and stays across the swap (retail swaps only the GfxObj, CPartArray::SetPart @ 00518580), so is the server's floor; DoObjDescChanges re-applies the object's translucency below. The held copies' records are linked to their own roots and listed on this record (C1b-3d-1): a rebuild leaves them, so a copy keeps its record instance and epoch and its scripts live on
           // FAITHFUL.374 — the object's place and scale survive the rebuild (buildMesh
           // does not read objScale; it was dropped here before): they live in the record.
           this.mirrorRoot(obj);
@@ -2246,16 +2230,14 @@ export class ServerObjectManager {
           obj.mesh.userData[SOUND_TABLE_KEY] = obj.soundTableId || 0;
           obj.mesh.userData[PHYSICS_STATE_KEY] = obj.physicsState;
           obj.mesh.userData.setupId = obj.setupId;
-          // BUG.server-object-setup-lights — the physics object keeps its
-          // LIGHTLIST across an ObjDesc change; the new parts carry it.
-          this.syncLights(obj);
+          // The Setup does not change with an ObjDesc, but a rebuilt mesh re-notes it (cheap, once per rebuild).
+          this.noteSetupLights(obj);
           // BUG.physicsstate-nodraw-ignored — a rebuilt mesh defaults
           // visible; re-apply the current hide bits + cell culling so an
           // appearance update can't reveal a Hidden/NoDraw object.
           this.applyVisibility(obj);
           // FAITHFUL.375 — the object's current translucency survives the
           // rebuild (retail DoObjDescChanges re-applies it to the new parts).
-          obj.mesh.userData[TRANSLUCENCY_ORIGINAL_KEY] = oldTranslucencyOriginal;
           if (oldTranslucency !== 0) setObjectTranslucency(obj.mesh, oldTranslucency);
           this.scene.add(obj.mesh);
           // BUG.remote-player-anim-lost-on-objdesc - keep animating: the AnimatedEntity owns no node, so the rebuild leaves it
@@ -2414,15 +2396,10 @@ export class ServerObjectManager {
    * REND.shared-cached-material-disposed-faded — free an object's mesh with
    * the material-ownership rule: geometry + the object's own material copies
    * go, the MaterialFactory-cached (shared) materials stay for every other
-   * object drawing the same surface. Active selection-lighting copies are
-   * handed back first so the part's owned originals are the ones freed.
+   * object drawing the same surface.
    */
   private disposeMesh(obj: ServerObject): void {
     if (!obj.mesh) return;
-    // BUG.server-object-setup-lights — CPartArray::DestroyLights with the object.
-    releaseObjectLightsIn(obj.mesh);
-    if (obj.lightingCopies) restoreObjectLighting(obj.lightingCopies);
-    obj.lightingCopies = undefined;
     obj.lightLevels = undefined;
     disposeObjectTree(obj.mesh);
   }
@@ -2461,9 +2438,8 @@ export class ServerObjectManager {
     if (obj.mesh) {
       this.applyVisibility(obj);
     }
-    // BUG.server-object-setup-lights — CPhysicsObj::set_state @ 00514dd0:
-    // a LightingOn (0x800) edge builds / destroys the Setup lights.
-    this.syncLights(obj);
+    // BUG.server-object-setup-lights - CPhysicsObj::set_state @ 00514dd0: a LightingOn (0x800) edge builds / destroys the Setup lights. acgl2's feed reads obj.physicsState every frame
+    // and calls setPhysicsState on a change, drawn or not, so the state stored above is all the host owes.
     // …and a Hidden (0x4000) edge runs set_hidden's Hidden / UnHide script.
     if (hiddenScript !== null) {
       this.onHiddenStateScript?.(guid, hiddenScript);
@@ -2506,20 +2482,17 @@ export class ServerObjectManager {
     // shown, or touch other nodes. So updateParts may leave a hidden object's parts at their last level:
     // UpdateObjCell @ 005a0690 updates only the cells DrawBlock @ 005a17c0 draws.
     if (obj.mesh.userData[DegradeLod.DRAW_GATE_KEY] !== true) obj.mesh.userData[DegradeLod.DRAW_GATE_KEY] = true;
-    setObjectNoDraw(obj.mesh, noDraw && !culled);
   }
 
   /**
-   * BUG.server-object-setup-lights — the object's Setup lights exist exactly
-   * while its PhysicsState has LightingOn (CPartArray::InitLights /
-   * DestroyLights, see effects/ObjectLights). Idempotent.
+   * Whether the object's Setup has any LightInfo (a lit lamp, torch or projectile): the object feed reads it with PhysicsState LightingOn to keep a lit object that no cull
+   * draws in its cell (`keepLit`). The lights themselves live in acgl2 (ServerObjects.collectLights), built from the object's state.
    */
-  private syncLights(obj: ServerObject): void {
-    if (!obj.mesh || !obj.setupId) return;
+  private noteSetupLights(obj: ServerObject): void {
+    if (!obj.setupId) { obj.setupHasLights = false; return; }
     let lights;
     try { lights = this.setupModelRenderer.loadSetupModel(obj.setupId)?.lights; } catch { lights = undefined; }
-    const tintOf = this.objectLightTint;
-    syncObjectLights(obj.mesh, lights, obj.physicsState, undefined, tintOf ? () => tintOf(obj) : null);
+    obj.setupHasLights = !!lights && lights.size > 0;
   }
 
   /**
@@ -2561,7 +2534,6 @@ export class ServerObjectManager {
         ? (missile.state | PhysicsState.LightingOn) >>> 0
         : (missile.state & ~PhysicsState.LightingOn) >>> 0;
     }
-    this.syncLights(obj);
     return true;
   }
 
@@ -2884,6 +2856,7 @@ export class ServerObjectManager {
       // The cell its particle emitters are judged by (dreamweave/perf/unreachedEmitters.ts). A missile's cell is its launch cell for the whole flight (syncMissileMesh moves the mesh
       // and never re-finds the cell), so judging its emitter by it would hide a bolt flying through a drawn room, or show a monster's bolt never: a projectile's emitters are not judged.
       obj.mesh.userData.emitterCellId = this.projectiles.has(obj.guid) ? 0 : objCellId;
+      // A lit object in a culled cell is culled like any other: nothing draws it, and the object feed still keeps its lights (`keepLit`: retail leaves them in the cell).
       obj._culledByCell = isInteriorCellIndex(objCellId & 0xffff) && objCellId !== 0
         && cellDrawn(objCellId) === false;
       // Combine with the physicsState draw bits (NoDraw hides the parts, Hidden the held items).
@@ -2898,9 +2871,9 @@ export class ServerObjectManager {
    * whose statics spill into those; null = the flood has no answer, nothing is judged) and the player's cell (`playerCellForFlood`; its own cell is never judged).
    *
    * The verdict is the object's record (`drawn` false) and `_culledByCell`, as the PVS rule's: `root.visible` is NOT written (the next updateInteriorVisibility recomputes both, so it
-   * holds for one frame). Exemptions kept from the three era: a root not parented to the scene (a held item hangs under its holder), a root already hidden, and a root holding a light
-   * (a LightingOn object's carrier: its light stays in the pool, and a light is not behind a wall for the cells it reaches). Not kept: the measurement-budget holds, which only
-   * spread work over frames.
+   * holds for one frame). Exemptions kept from the three era: a root not parented to the scene (a held item hangs under its holder) and a root already hidden. Not kept: the
+   * measurement-budget holds, which only spread work over frames, and the light exemption: an object with Setup lights is culled like any other (nothing draws it) and the object
+   * feed keeps its lights in the cell undrawn (`keepLit`; retail `leave_cell` is the only thing that takes them out).
    */
   applyFloodCull(drawnCells: ReadonlySet<number> | null, playerCell: number): void {
     if (drawnCells === null) return;
@@ -2910,7 +2883,6 @@ export class ServerObjectManager {
       if (!mesh || rec === undefined || obj._culledByCell === true || !mesh.visible || mesh.parent !== this.scene) continue;
       const cell = objectFloodCell(((mesh.userData.objCellId as number | undefined) ?? 0) & 0xffff, playerCell) & 0xffff;
       if (cell < 0x100 || drawnCells.has(cell)) continue;
-      if (objectLightCarrierOf(mesh) !== undefined) continue;
       obj._culledByCell = true;
       rec.drawn = false;
     }
@@ -4232,23 +4204,17 @@ export class ServerObjectManager {
 
   /**
    * CORE.17.k.b.b.a.g.b — `CPhysicsObj::SetLighting(luminosity, diffuse) @
-   * 00511a80` → `CPartArray::SetLightingInternal`: every part's material is
-   * copied once and given the levels. Returns false for an unknown / meshless
-   * object (retail: `CObjectMaint::GetObjectA` null → nothing).
+   * 00511a80` → `CPartArray::SetLightingInternal`: the object's parts take the
+   * levels as their luminosity and diffuse. The levels are the object's
+   * `lightLevels`, which acgl2's object feed draws it with; no material is
+   * copied or written. Returns false for an unknown / undrawn object
+   * (retail: `CObjectMaint::GetObjectA` null → nothing).
    */
   setLighting(guid: number, levels: LightingLevels): boolean {
     const obj = this.objects.get(guid);
     if (!obj) return false;
-    // A held item has no node to write (the feed reads `lightLevels` for its copy, objectFeed.syncCopy); it is lit when its copy exists.
-    if (obj.wielderId) {
-      if (this.heldCopyOf(obj) === undefined) return false;
-      obj.lightLevels = levels;
-      return true;
-    }
-    const drawn = this.drawnRoot(obj);
-    if (!drawn) return false;
-    const copies = obj.lightingCopies ?? (obj.lightingCopies = new Map());
-    setObjectLighting(drawn, levels, copies);
+    // A held item has no node to write (the feed reads `lightLevels` for its copy, objectFeed.syncCopy); it is lit when its copy exists. No material is copied for anyone.
+    if (obj.wielderId) { if (this.heldCopyOf(obj) === undefined) return false; } else if (!this.drawnRoot(obj)) return false;
     obj.lightLevels = levels;
     return true;
   }
@@ -4347,15 +4313,9 @@ export class ServerObjectManager {
   /** `CPhysicsObj::RestoreLighting @ 00511ab0` — the parts draw their own materials again. */
   restoreLighting(guid: number): boolean {
     const obj = this.objects.get(guid);
-    // Only levels (no node was lit): a held item's, which `setLighting` wrote for the feed; cleared whether or not it is still held (it may have been unwielded between the two calls).
-    if (obj && obj.lightLevels !== undefined && !obj.lightingCopies) { obj.lightLevels = undefined; return true; }
-    if (!obj?.lightingCopies) return false;
-    restoreObjectLighting(obj.lightingCopies);
-    obj.lightingCopies = undefined;
+    // Only levels (the feed reads them; nothing was copied): cleared whether or not a held item is still held (it may have been unwielded between the two calls).
+    if (!obj || obj.lightLevels === undefined) return false;
     obj.lightLevels = undefined;
-    // The restored originals are landscape-pass materials; put the object
-    // back in the pass its cell decides (CORE.17.q.b).
-    this.syncCellLighting(obj, true);
     return true;
   }
 
