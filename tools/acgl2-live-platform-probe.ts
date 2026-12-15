@@ -7,7 +7,7 @@
  *  - WALK-ON: teleports 2.5 m short of the biggest nearby cylinder (the platform: Setup 0x020018c5's CylSphere, no physics BSP) facing east, walks forward, and reads the feet height every 100 ms;
  *  - WALK-OFF: the same walk carries on over the far rim, where the feet must come back down to the floor;
  *  - ARRIVE-ON: teleports onto the top;
- *  - DROP-ON: teleports to the cylinder's centre `--drop` m above its top (default 1.5, within the human's step down) and then 3 m above it
+ *  - DROP-ON: teleports to the cylinder's centre `--drop` m above its top (default 1.5, within the human's step down) and then 2 m above it
  *    (beyond it: a fall), reading the feet height as the player settles and the floor follow's per-frame trace (acDebug.groundTrace).
  * Verdict line PLATFORM_STAND: ok when every settle stands within 0.15 m of the cylinder's top (`topY`), the walk stood on the top inside its
  * rim and came back down past it; BELOW otherwise; NO_CYLINDER when none was registered.
@@ -169,9 +169,11 @@ export async function main(argv: string[]): Promise<number> {
         return st.feetY as number;
       };
       const feet = await dropOn(drop, 'drop-on');
-      const feetFall = await dropOn(3, 'drop-fall');
-      const verdict = standVerdict(feet, plat.y1);
-      const fallV = standVerdict(feetFall, plat.y1);
+      const feetFall = await dropOn(2, 'drop-fall'); // beyond the step down, under the 3.18 m surface over the fountain
+      // A drop settles ON the top: within the tolerance either side (a higher surface caught it otherwise).
+      const onTop = (f: number): 'ok' | 'BELOW' | 'ABOVE' => (Math.abs(f - plat.y1) <= 0.15 ? 'ok' : f < plat.y1 ? 'BELOW' : 'ABOVE');
+      const verdict = onTop(feet);
+      const fallV = onTop(feetFall);
       const arriveV = standVerdict(sA.feetY as number, plat.y1);
       out.verdict = { drop: verdict, fall: fallV, arrive: arriveV, walk: walkV };
       save();

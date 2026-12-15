@@ -14,6 +14,7 @@ import type { PhysicsPolygon, CollisionBSPNode, CollisionSphere } from '@ac/shar
 import { DungeonCollision, terrainStepUpLift } from '@ac/renderer/world/DungeonCollision.js';
 import { outdoorGroundY } from '@ac/renderer/world/outdoorGround.js';
 import { remoteBodyShape } from '@ac/renderer/world/RemoteTransition.js';
+import { resolveArrival } from '@ac/renderer/world/fallPhysics.js';
 
 type V = [number, number, number];
 
@@ -375,6 +376,19 @@ describe('a low platform cylinder is a contact for the human step-down height (1
     const dc = platform();
     expect(dc.stepDownContact(10, 10, TOP + 3, HUMAN_DOWN)).toBeNull();
     expect(dc.stepDownContact(10, 10, 0, HUMAN_DOWN)).toBeNull();
+  });
+
+  it('an arrival beyond step-down reach over the top falls (resolveArrival on the frame ground), and the fall lands on the top', () => {
+    const dc = platform();
+    const arrivalZ = 1.9; // the server's z for a teleport 1.5 m over the top (live job 20261215143604-f60d8c)
+    expect(dc.stepDownContact(10, 10, arrivalZ, HUMAN_DOWN)).toBeNull(); // nothing in step-down reach: the frame ground is the floor below
+    const groundWithFloor = 0; // the cell floor the dungeon floor follow reads under it
+    expect(resolveArrival(arrivalZ, groundWithFloor, HUMAN_DOWN, true)).toBe('fall');
+    expect(resolveArrival(arrivalZ, groundWithFloor, HUMAN_DOWN, false)).toBe('wait');
+    expect(resolveArrival(TOP, groundWithFloor, HUMAN_DOWN, true)).toBe('grounded');
+    expect(resolveArrival(null, groundWithFloor, HUMAN_DOWN, true)).toBeNull();
+    // The fall's floor follow searches from the falling feet: once within reach the top is the ground it lands on.
+    expect(dc.getBodyFloorHeight(10, 10, 1.85, HUMAN_DOWN)).toBeCloseTo(TOP, 6);
   });
 
   it('walking off the rim: past radius + r the top is no contact, just inside it still is', () => {

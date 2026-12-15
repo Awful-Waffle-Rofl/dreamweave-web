@@ -382,7 +382,7 @@ import { StaticScriptDriver, staticScriptStartBudget } from './world/StaticScrip
 import { StaticAnimationDriver } from './world/StaticAnimationDriver.js';
 import { StaticAnchorRecords } from './world/StaticAnchorRecords.js';
 import { createLandblockSceneryBuilder } from './world/LandblockScenery.js';
-import { losesContact, advanceAirborneFrame, airborneReferenceY, PLAYER_STEP_DOWN_HEIGHT, resolvePlayerStepDownHeight } from './world/fallPhysics.js';
+import { losesContact, resolveArrival, advanceAirborneFrame, airborneReferenceY, PLAYER_STEP_DOWN_HEIGHT, resolvePlayerStepDownHeight } from './world/fallPhysics.js';
 import { ClothingTables } from './models/ClothingTables.js';
 import { AppearanceManager } from './models/AppearanceManager.js';
 import { CharacterModelBuilder } from './models/CharacterModelBuilder.js';
@@ -6744,7 +6744,7 @@ async function main() {
     // when a teleport lands off-walkable, PhysicsObj.cs:4282). Terrain may
     // still be loading here, so just record the arrival height — the
     // animate loop resolves it against real ground data next frame.
-    if (!playerInDungeon) pendingTeleportArrivalZ = z;
+    pendingTeleportArrivalZ = z; // a dungeon arrival over nothing in step-down reach falls too (resolveArrival)
     // FAITHFUL.526 — see isPlayerIndoors() comment at the render loop's
     // isIndoors assignment site (~line 12283). Mirror the same check
     // here on the teleport path so the radar range flips immediately,
@@ -22451,10 +22451,11 @@ async function main() {
       // exists, an arrival height above the terrain becomes a free fall from
       // that height (retail @teleloc-into-air behavior; ACE arms its physics
       // identically for off-walkable teleports).
-      if (pendingTeleportArrivalZ !== null && playerGroundY !== null && !playerInDungeon) {
-        if (losesContact(pendingTeleportArrivalZ, playerGroundY, playerStepDownHeight)) {
+      const arrival = resolveArrival(pendingTeleportArrivalZ, playerGroundY, playerStepDownHeight, !playerInDungeon || !!dungeonCollision?.hasCells);
+      if (arrival === 'fall' || arrival === 'grounded') {
+        if (arrival === 'fall') {
           isPlayerAirborne = true;
-          airborneBaseY = pendingTeleportArrivalZ;
+          airborneBaseY = pendingTeleportArrivalZ as number;
           playerWorldY = 0;
           jumpVelocityY = 0;
           jumpVelocityX = 0;
