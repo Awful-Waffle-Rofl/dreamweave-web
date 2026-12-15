@@ -58,10 +58,10 @@ function fakePage(bug: Bug, opts: { behind?: boolean } = {}) {
   let clock = 1000;
   const g: Record<string, unknown> = {};
   const perf = { now: () => (clock += 0.25) };
-  const vec = (...v: number[]) => ({ v, toArray(): number[] { return [...this.v]; }, fromArray(a: number[]): void { this.v = [...a]; } });
   const sm = {
     renderer: { getContext: () => gl },
-    camera: { position: vec(3, 0, 0), quaternion: vec(0, 0, 0, 1), scale: vec(1, 1, 1), updateMatrixWorld: () => undefined, matrixWorldInverse: { elements: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] }, projectionMatrix: { elements: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, -1, 0, 0, -0.1, 0] } },
+    cameraRecord: { pos: new Float64Array([3, 0, 0]), quat: new Float64Array([0, 0, 0, 1]), view: new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), world: new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), projection: new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, -1, 0, 0, -0.1, 0]) },
+    publishCameraPose(x: number, y: number, z: number, q: { x: number; y: number; z: number; w: number }): void { this.cameraRecord.pos.set([x, y, z]); this.cameraRecord.quat.set([q.x, q.y, q.z, q.w]); },
     render(): void {
       if (g.__throwInRender) throw new Error('the draw threw');
       drawn++;
@@ -71,7 +71,7 @@ function fakePage(bug: Bug, opts: { behind?: boolean } = {}) {
       fb[Math.floor(R * W * H) * 4] = 200;           // a particle: identical only under a replayed random stream
       fb[1] = Math.floor(t) & 255;                   // a time uniform: identical only under a stopped clock
       if (bug === 'drift') fb[5] = drawn & 255;       // state that moves with every draw: the repeat control must catch it
-      fb[9] = Math.floor(sm.camera.position.v[0] * 1e9) & 255; // a camera-dependent pixel: identical only under a still (or pinned) camera
+      fb[9] = Math.floor(sm.cameraRecord.pos[0] * 1e9) & 255; // a camera-dependent pixel: identical only under a still (or pinned) camera
       for (const c of creatures) {
         if (!c.record.drawn && bug !== 'control-blind') continue;
         const shift = bug === 'lod-shifts' && on('lod') && c === creatures[1] ? 1 : 0;
@@ -93,7 +93,7 @@ function fakePage(bug: Bug, opts: { behind?: boolean } = {}) {
     if (on('lod')) counters.skipped += 2; else counters.evaluated += 2;
     if (on('pcull')) counters.bounded += 3;   // three emitter meshes given a draw-time sphere
     if (on('pfrz')) counters.frozen += 2;     // two emitters out of view
-    if (bug === 'camera-ease') sm.camera.position.v[0] += 1e-9; // the viewer frame still easing at dt 0
+    if (bug === 'camera-ease') sm.cameraRecord.pos[0] += 1e-9; // the viewer frame still easing at dt 0
     if (bug === 'visibility-reset') for (const c of creatures) c.record.drawn = true; // the frame step re-derives every root's visible (applyVisibility)
     (g.__ac as { sceneManager: { render(): void } }).sceneManager.render();
   }

@@ -125,8 +125,7 @@ export type Acgl2Factory = (init: Acgl2Init) => Acgl2Instance;
 /** The slice of SceneManager the host drives. */
 export interface Acgl2SceneHost {
   readonly scene: THREE.Scene;
-  readonly camera: THREE.Camera;
-  /** The world camera record (SceneManager.cameraRecord): the camera acgl2 reads. `camera` above is the three camera the scene graph still carries. */
+  /** The world camera record (SceneManager.cameraRecord): the camera acgl2 reads. There is no three camera. */
   readonly cameraRecord: CameraRecord;
   /** The world canvas and its GL context (SceneManager.renderer; three-free): acgl2 draws on it. */
   readonly renderer: WorldCanvas | null;
@@ -324,6 +323,8 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
 
   // The frame clock a scrolling texture (a TextureVelocity part) runs on, wrapped so it keeps float32 precision; a host source of its own wins.
   const inputs = new FrameInputBuilder({ timeSec: () => (now() / 1000) % SCROLL_CLOCK_PERIOD_S, ...deps.sources, camera: host.cameraRecord });
+  /** The host says the player is in a dungeon: the predicate the cell feed takes its mode 2 from (`CellFrameSources.dungeon.active`). Read from the host, not from the last cell frame, so a frame whose cell frame was not taken, or that acgl2 cannot draw, clears the same way (the scene background: nothing outdoors draws in a dungeon). */
+  const inDungeon = (): boolean => deps.cells !== undefined && deps.cells.sources.dungeon.active();
   let factory: Acgl2Factory | null = null;
   let loading = false;
   let instance: Acgl2Instance | null = null;
@@ -549,7 +550,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       releaseAdopters(); // acgl2 draws nothing this frame: its copies go, and the next drawn frame adopts again
       // Nothing acgl2 can draw this frame (not built, a lost context, a view without a feed): a clear.
       try {
-        drawAcgl2Frame({ world, background, acgl2: null, sky: false, input: (srgb, sky) => inputs.build(srgb, sky), now, fog: deps.sources.fog });
+        drawAcgl2Frame({ world, background, acgl2: null, sky: false, dungeon: inDungeon(), input: (srgb, sky) => inputs.build(srgb, sky), now, fog: deps.sources.fog });
         noteAcgl2Frame();
       } catch (err) {
         // A lost device ignores GL calls and is restored (or fails) on its own event; any other throw from the clear is the install failing, once.
@@ -653,6 +654,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     try {
       const res = drawAcgl2Frame({
         world, background, acgl2: a, sky: skyOn,
+        dungeon: inDungeon(),
         input: (srgb, sky) => inputs.build(srgb, sky), now,
         stopAfter: handle.knobs.stopAfter, gpuProbe: handle.knobs.gpuProbe,
         overlay: deps.overlay, onOverlayError: (err) => log('[acgl2] overlay threw', err),

@@ -179,7 +179,7 @@ export async function runCensus(opts: CensusOptions, deps: CensusDeps): Promise<
       writeFileSync(path, JSON.stringify(file, null, 2) + '\n');
       deps.log(`[gl-census] wrote ${path}`);
       out = { file, path };
-      if (!result.attribution.executor) { deps.log(`[gl-census] ${scenario.name}: no acgl2 executor on the page, so no call was attributed to objects (every call is in frame): not a usable census`); return EXIT_NO_ATTRIBUTION; }
+      if (!result.attribution?.executor) { deps.log(`[gl-census] ${scenario.name}: no acgl2 executor on the page, so no call was attributed to objects (every call is in frame): not a usable census`); return EXIT_NO_ATTRIBUTION; }
       return 0;
     } catch (e) {
       // The lab Firefox did not answer or its session is held (closed already), or the timer check refused the page: the perf-lab code the session error carries.

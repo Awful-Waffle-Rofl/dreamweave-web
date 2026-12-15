@@ -17,13 +17,12 @@ export interface CapturedPose { heading: number; yaw: number; view: Float64Array
 
 /** Read the world camera (call after placeCamera, which updates its world matrix). */
 export function capturePose(world: CensusWorld, heading: number, yaw: number): CapturedPose {
-  const cam = world.sceneManager.camera;
-  cam.updateMatrixWorld(true);
+  const rec = world.sceneManager.cameraRecord;
   return {
     heading, yaw,
-    view: Float64Array.from(cam.matrixWorldInverse.elements),
-    proj: Float32Array.from(cam.projectionMatrix.elements),
-    pos: Float64Array.from([cam.position.x, cam.position.y, cam.position.z]),
+    view: Float64Array.from(rec.view),
+    proj: Float32Array.from(rec.projection),
+    pos: Float64Array.from(rec.pos),
   };
 }
 

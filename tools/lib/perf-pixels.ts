@@ -38,8 +38,8 @@ export function capturePixelsTask(maskServerObjects: boolean): string {
     const masks = [];
     if (${maskServerObjects}) {
       ${SERVER_OBJECT_RECORDS_JS}
-      const cam = sm.camera; cam.updateMatrixWorld();
-      const V = cam.matrixWorldInverse.elements, P = cam.projectionMatrix.elements;
+      const camRec = sm.cameraRecord;
+      const V = camRec.view, P = camRec.projection;
       const all = ac.serverObjectManager && ac.serverObjectManager.getAllObjects && ac.serverObjectManager.getAllObjects();
       if (all) for (const [, o] of all) {
         // A server object is its record (C1b-3f-5): it is drawn while record.drawn holds, at record.pos (the Y-up place a three root had). The old root was a Group with no

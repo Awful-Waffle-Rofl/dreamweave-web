@@ -152,17 +152,15 @@ describe('SceneManager.skipDraw — a hidden-world frame keeps world matrices cu
   it('updates the scene graph\'s world matrices (what render() would) and needs no renderer', async () => {
     const { SceneManager } = await import('../packages/renderer/src/scene/SceneManager.js');
     const sm = Object.create(SceneManager.prototype) as InstanceType<typeof SceneManager>;
-    Object.assign(sm, { scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), renderer: null });
+    Object.assign(sm, { scene: new THREE.Scene(), renderer: null });
     const parent = new THREE.Group();
     parent.position.set(10, 0, 0);
     const child = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());
     child.position.set(0, 5, 0);
     parent.add(child);
     sm.scene.add(parent);
-    sm.camera.position.set(1, 2, 3);
     sm.skipDraw();
     expect(new THREE.Vector3().setFromMatrixPosition(child.matrixWorld).toArray()).toEqual([10, 5, 0]);
-    expect(new THREE.Vector3().setFromMatrixPosition(sm.camera.matrixWorld).toArray()).toEqual([1, 2, 3]);
   });
 });
 

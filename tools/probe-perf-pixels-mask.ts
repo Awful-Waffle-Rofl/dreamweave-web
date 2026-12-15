@@ -56,8 +56,8 @@ async function main(): Promise<number> {
       const degenerate = Mraw.masks.filter((m) => !m.every(Number.isFinite) || !(m[2] > m[0]) || !(m[3] > m[1])).length;
       // The first few objects through the same projection the mask uses, so a rectangle that is wrong (world vs screen, NDC vs pixels) shows its inputs.
       const diag = await page.evaluate(`(() => {
-        const ac = window.__ac, sm = ac.sceneManager, cam = sm.camera; cam.updateMatrixWorld();
-        const V = cam.matrixWorldInverse.elements, P = cam.projectionMatrix.elements, gl = sm.renderer.getContext();
+        const ac = window.__ac, sm = ac.sceneManager, camRec = sm.cameraRecord;
+        const V = camRec.view, P = camRec.projection, gl = sm.renderer.getContext();
         const out = { w: gl.drawingBufferWidth, h: gl.drawingBufferHeight, P0: P[0], P5: P[5], rows: [] };
         let n = 0;
         for (const [, o] of ac.serverObjectManager.getAllObjects()) {

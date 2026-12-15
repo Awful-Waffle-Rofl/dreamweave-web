@@ -40,11 +40,10 @@ export const MATERIAL_CENSUS_JS = `
 (() => {
   ${SERVER_OBJECT_RECORDS_JS}
   ${ACGL2_OBJECT_MODEL_JS}
-  const sm = window.__ac.sceneManager; const camera = sm.camera; const som = window.__ac.serverObjectManager;
-  camera.updateMatrixWorld(true);
+  const sm = window.__ac.sceneManager; const camRec = sm.cameraRecord; const som = window.__ac.serverObjectManager;
+  if (!camRec || !camRec.viewProj) throw new Error('sceneManager.cameraRecord.viewProj is missing: the world camera is the camera record, not a three camera');
   const rows = [];
-  const m4 = camera.projectionMatrix.clone().multiply(camera.matrixWorldInverse);
-  const e = m4.elements;
+  const e = camRec.viewProj;
   const planes = [[e[3]+e[0],e[7]+e[4],e[11]+e[8],e[15]+e[12]],[e[3]-e[0],e[7]-e[4],e[11]-e[8],e[15]-e[12]],[e[3]+e[1],e[7]+e[5],e[11]+e[9],e[15]+e[13]],[e[3]-e[1],e[7]-e[5],e[11]-e[9],e[15]-e[13]],[e[3]+e[2],e[7]+e[6],e[11]+e[10],e[15]+e[14]],[e[3]-e[2],e[7]-e[6],e[11]-e[10],e[15]-e[14]]];
   const inFrustum = (b) => { if (!b) return false; for (const p of planes) { if (p[0]*b.cx + p[1]*b.cy + p[2]*b.cz + p[3] < -b.r * Math.hypot(p[0],p[1],p[2])) return false; } return true; };
   const inst = acgl2Inst(); const feed = objectFeed();

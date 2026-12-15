@@ -30,6 +30,7 @@
  */
 import { runInNewContext } from 'node:vm';
 import * as THREE from 'three';
+import { CameraRecord } from '@ac/world-geom/records/camera.js';
 import { installHiddenSubtreeMatrixSkip } from '../../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.ts';
 /** The deleted door tracker's hysteresis (it lived in dreamweave/world/doorwayDoors.ts); the fake's inert door rows still count to it. */
 const DOOR_CLOSE_AFTER_FRAMES = 2;
@@ -169,7 +170,7 @@ export interface FakeWorld {
   fight: { overlay: { frame(nowMs: number): void; calls: number; active: boolean }; spellEffects: { update(dt: number): void; calls: number; activeParticleSystems: Array<{ system: { update(dt: number): void; updates: number }; parent: unknown }> }; disposed(): number };
   /** Deliver one long-animation-frame (and a longtask of the same length) to every observer a page task has registered (needs spec.fight.observers). */
   longFrame(ms: number): void;
-  sceneManager: { scene: THREE.Scene; renderer: any; frameHook: ((r: unknown, draw: () => void) => void) | null };
+  sceneManager: { scene: THREE.Scene; cameraRecord: CameraRecord; renderer: any; frameHook: ((r: unknown, draw: () => void) => void) | null };
   renderer: any;
   tick(): void;
   /** Mean drawn meshes per frame by scene-node name prefix, over the next `frames` frames (host-side, independent of the page tasks). */
@@ -222,6 +223,11 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   for (const c of scene.children) chargeForcedWalk(c);
   scene.addEventListener('childadded', (e) => chargeForcedWalk((e as unknown as { child: THREE.Object3D }).child));
   const camera = new THREE.PerspectiveCamera();
+  // The world camera's record (the host's camera; there is no three camera on the real SceneManager): the origin, looking down -z, three's default lens.
+  const cameraRecord = new CameraRecord();
+  cameraRecord.setPose(0, 0, 0, 0, 0, 0, 1);
+  cameraRecord.setLens(50, 1, 0.1, 2000);
+  cameraRecord.update();
   const add = (o: THREE.Object3D): void => { scene.add(o); };
 
   for (let i = 0; i < spec.scenery; i++) add(mesh(`sceneryinst_${hex8(0x1000 + i)}`, true));
@@ -526,7 +532,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   const renderer = new FakeRenderer();
 
   class FakeSceneManager {
-    scene = scene; camera = camera; renderer = renderer;
+    scene = scene; camera = camera; cameraRecord = cameraRecord; renderer = renderer;
     // DreamWeave's gfx install sets a frameHook that wraps the world draw (dreamweave/gfx/install.ts); classic leaves it null.
     frameHook: ((r: unknown, draw: () => void) => void) | null = spec.classic ? null : (_r, draw) => {
       advance(FAKE_COSTS.gfxHook);

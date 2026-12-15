@@ -513,7 +513,7 @@ describe('gl-call-census in the Firefox lane', () => {
   const RENDERER = { gpu: 'ANGLE (fake hardware)', canvas: { width: 10, height: 10 }, dpr: 1, pixelRatio: 1 };
   const tmp: string[] = [];
   afterAll(() => { for (const d of tmp) rmSync(d, { recursive: true, force: true }); });
-  const census = { frames: 1, perFrame: {}, extensionsWrapped: [] } as never;
+  const census = { frames: 1, perFrame: {}, extensionsWrapped: [], attribution: { executor: true, dynCap: 4096, shadow: false, records: { objects: 0, frame: 0, shadow: 0 } } } as never;
   function fixture(over: Partial<CensusDeps> = {}, scenario: PerfScenario = { name: 'town-40fps', pins: {}, measure: { throttle: 1 } } as unknown as PerfScenario) {
     const dir = mkdtempSync(join(tmpdir(), 'glcensus-ff-'));
     tmp.push(dir);

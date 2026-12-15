@@ -17,8 +17,8 @@ function capture(p0: number, objs: Rec[]): RawCapture {
   const P = new Array<number>(16).fill(0); P[0] = p0; P[5] = 1.8; P[10] = -1; P[11] = -1;
   const V = new Array<number>(16).fill(0); V[0] = V[5] = V[10] = V[15] = 1;
   const gl = { drawingBufferWidth: W, drawingBufferHeight: H, RGBA: 0x1908, UNSIGNED_BYTE: 0x1401, readPixels: (_x: number, _y: number, _w: number, _h: number, _f: number, _t: number, out: Uint8Array) => { out.fill(7); } };
-  const camera = { updateMatrixWorld: () => undefined, matrixWorldInverse: { elements: V }, projectionMatrix: { elements: P } };
-  const sm = { camera, render: () => undefined, renderer: { getContext: () => gl } };
+  const camera = { view: Float64Array.from(V), projection: Float64Array.from(P) };
+  const sm = { cameraRecord: camera, render: () => undefined, renderer: { getContext: () => gl } };
   const all = new Map(objs.map((r, i) => [i + 1, { guid: i + 1, record: r }]));
   const win = { performance: { now: () => 1 }, __ac: { sceneManager: sm, serverObjectManager: { getAllObjects: () => all } } };
   return vm.runInNewContext(capturePixelsTask(true), { window: win, btoa: (s: string) => Buffer.from(s, 'binary').toString('base64'), Date, Math, Uint8Array, String, Object }) as RawCapture;
