@@ -345,7 +345,6 @@ describe('V4 detail fade: allocation', () => {
       const f = (k[0] >> 3) & 1 ? fF : fN;
       f.timeSec = clock[0];
       s.r.w.cull(f); // a switch every 8 frames (0.4 s): each one a fade of 5 frames
-      if (s.r.w.fadingParts > 0) fading[0]++;
     };
     s.r.fake.setQuiet(true);
     try {
@@ -354,7 +353,8 @@ describe('V4 detail fade: allocation', () => {
       fN.detailFade = true; fF.detailFade = true;
       expect(base.bytesPerFrame, 'fade OFF: ' + describeAlloc(base)).toBeLessThan(base.noiseFloor + 1);
       const res = allocPerFrame(once, { frames: 2000 });
-      expect(fading[0]).toBeGreaterThan(1000); // the loop really fades
+      for (let i = 0; i < 64; i++) { once(); if (s.r.w.fadingParts > 0) fading[0]++; } // outside the probe: the loop really fades (read here, a read in the measured step was itself the allocation under suspicion)
+      expect(fading[0]).toBeGreaterThan(10);
       expect(res.bytesPerFrame, describeAlloc(res)).toBeLessThan(res.noiseFloor + 1);
       const control = positiveControl();
       expect(control.bytesPerFrame, describeAlloc(control)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
