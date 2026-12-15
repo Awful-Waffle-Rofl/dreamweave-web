@@ -5,7 +5,7 @@
  * The judged scene, `holtburg-noon-clouds`, is Holtburg at noon (gfx-ab pins the Sunny day group) looking up into the
  * cloud layers, where most of the frame is sky. The change itself is deliberately subtle (coverage and colour stay
  * retail), so the rows against Classic are report-only. The detail is acgl2's now (the `skyClouds` record), so the
- * three-patch probe row (`fx:clouds-probe`) is gone with the patch; a sealed dungeon has no sky. Cost is the frame-cost phase: `--cost-variants low,fx:clouds` (Classic is always measured too).
+ * three-patch probe row (`fx:clouds-probe`) is gone with the patch; a sealed dungeon has no sky. Cost is the per-effect cost mode: `--effects clouds` (tools/lib/gfx-ab-cost.ts).
  */
 import type { SceneDef } from '../gfx-ab-lib.ts';
 import type { GfxExpectTable } from './types.ts';
