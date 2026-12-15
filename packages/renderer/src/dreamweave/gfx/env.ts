@@ -29,14 +29,6 @@ export interface GfxTerrainBlock {
   readonly geometry: { readonly positions: Float32Array };
 }
 
-/** The retail fallback sky gradient's colours as SkyboxRenderer stores them (the fog colour, and the dimmed zenith). */
-export interface GfxSkyColors {
-  /** SkyboxRenderer.horizonColor: the fog colour. */
-  readonly horizon: THREE.Color;
-  /** SkyboxRenderer.skyColor: the fog colour times (0.35 + sun brightness * 0.5). */
-  readonly zenith: THREE.Color;
-}
-
 export interface GfxWorldEnv {
   /** The sky lights record (`records/skyLight`: the sun direction, colour and level, SkyboxRenderer's light tick writes it), or null when there is none. */
   sun(): SkyLightsRecord | null;
@@ -48,8 +40,6 @@ export interface GfxWorldEnv {
   serverObjects(): Iterable<ServerObject>;
   /** The missiles in flight (ServerObjectManager.liveProjectileObjects: tracked projectiles that still have the Missile bit), or none. */
   liveProjectiles(): Iterable<ServerObject>;
-  /** The local player's model root, or null before it exists. */
-  playerRoot(): THREE.Object3D | null;
   /** UiEffects of an item the player has equipped, from the player's own equipment list. */
   ownItemUiEffects(guid: number): number | undefined;
   /** The sky-object group (SkyboxRenderer.skyObjectsGroup; not the discs, see `skyDiscs`) holding the retail star dome, or null before the sky exists. */
@@ -75,8 +65,6 @@ export interface GfxWorldEnv {
    * camera, so call it after the camera's matrices are current; it is not free (a portal frustum test, nine cell lookups), so ask once per frame.
    */
   outdoorSurfacesInView(): boolean;
-  /** The fallback sky gradient's colours, or null before the sky exists. */
-  skyColors(): GfxSkyColors | null;
   /** Every loaded landblock's terrain by file id (TerrainManager.getLoadedMeshes), or none before the world loads. */
   terrainBlocks(): ReadonlyMap<number, GfxTerrainBlock>;
   /** The streamed terrain radius R in landblocks (TerrainManager.getLoadRadius; the grid is (2R+1)^2 blocks), 0 before the world loads. */
@@ -131,7 +119,6 @@ export const NULL_ENV: GfxWorldEnv = Object.freeze({
   loadSetupModel: () => null,
   serverObjects: () => [],
   liveProjectiles: () => [],
-  playerRoot: () => null,
   ownItemUiEffects: () => undefined,
   skyObjects: () => null,
   skyDiscs: () => NO_DISCS,
@@ -143,7 +130,6 @@ export const NULL_ENV: GfxWorldEnv = Object.freeze({
   indoorView: () => false,
   outdoorSurfacesInView: () => true,
   ambient: () => null,
-  skyColors: () => null,
   terrainBlocks: () => EMPTY_BLOCKS,
   terrainLoadRadius: () => 0,
   camera: () => null,
@@ -165,13 +151,11 @@ export const NULL_ENV: GfxWorldEnv = Object.freeze({
 export interface GfxWorldEnvSources {
   skybox: { readonly lights: SkyLightsRecord | null; readonly isSealedInterior: boolean;
     readonly skyObjectsGroup?: THREE.Object3D | null; readonly discs?: SkyDiscRecord; readonly currentTimeOfDay?: number; readonly alwaysDaylight?: boolean; readonly cloudTime?: number; readonly currentAbsoluteDay?: number; readonly isWeatherEnabled?: boolean;
-    readonly horizonColor?: THREE.Color; readonly skyColor?: THREE.Color;
     setFogExtension?(ext: FogExtension | null): void; restoreRetailFog?(): void; reapplyFog?(): void;
     readonly environOverrideState?: unknown; readonly environOverrideTransition?: number; readonly dayGroupIndex?: number;
     readonly worldFogActive?: boolean };
   setupModels: { loadSetupModel(id: number): SetupModel | null };
   serverObjects: () => { getAllObjects(): Map<number, ServerObject>; liveProjectileObjects?(): Iterable<ServerObject> } | null | undefined;
-  playerRoot: () => THREE.Object3D | null | undefined;
   equipment: () => { getAll(): ReadonlyArray<{ id: number; uiEffects?: number }> } | null | undefined;
   /** The indoor-view record (IndoorViewRecord): non-null while the indoor view is in force. Absent: never indoors. */
   indoorView?: () => unknown;
@@ -214,7 +198,6 @@ export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
     loadSetupModel: (id) => src.setupModels.loadSetupModel(id),
     serverObjects: () => src.serverObjects()?.getAllObjects().values() ?? [],
     liveProjectiles: () => src.serverObjects()?.liveProjectileObjects?.() ?? [],
-    playerRoot: () => src.playerRoot() ?? null,
     skyObjects: () => src.skybox.skyObjectsGroup ?? null,
     skyDiscs: () => src.skybox.discs ?? NO_DISCS,
     timeOfDay: () => src.skybox.currentTimeOfDay ?? 0.5,
@@ -236,8 +219,6 @@ export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
     ownItemUiEffects: (guid) => src.equipment()?.getAll().find((e) => e.id === guid)?.uiEffects,
     indoorView: () => src.indoorView?.() != null,
     outdoorSurfacesInView: () => src.indoorBackdrop?.() !== false,
-    skyColors: () => (src.skybox.horizonColor && src.skybox.skyColor
-      ? { horizon: src.skybox.horizonColor, zenith: src.skybox.skyColor } : null),
     terrainBlocks: () => src.terrain?.()?.getLoadedMeshes() ?? EMPTY_BLOCKS,
     terrainLoadRadius: () => src.terrain?.()?.getLoadRadius() ?? 0,
     landHeights: () => src.landHeights?.() ?? null,

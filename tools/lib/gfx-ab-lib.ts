@@ -136,9 +136,9 @@ Options:
   --presets <a,b,...>       subset of classic,low,medium,high for the frame-cost phase and the informational / identical rows
                             (classic is always included; default all)
   --scenes <a,b,...>        subset of the scenes (default all): ${SCENES.map((s) => s.name).join(',')} plus any the --expect table adds
-  --cost-variants <a,b,...> captures the frame-cost phase measures instead of --presets: presets, fx:<effect>, fx:none, fx:raw, fx:direct,
+  --cost-variants <a,b,...> captures the frame-cost phase measures instead of --presets: presets, fx:<effect>, fx:none,
                             fx:high-shed; any may add +<switch>=0|1
-                            (a debug switch, e.g. high+luminousClassicCeiling=0)
+                            (a debug switch, e.g. high+clearNights=0)
                             (classic always included), e.g. classic,low,fx:grade,fx:aniso to bisect a preset's cost
   --throttle <n>            CDP CPU throttle rate for the frame-cost phase (e.g. 4)
   --scale <r>               pin the render pixel ratio to <r> x devicePixelRatio (0.25-1) for the frame-cost phase
@@ -298,8 +298,7 @@ export interface VariantSpec {
  * A numeric default marks a numeric debug value (`+<name>=<number>`); none is left since the water night look was dropped.
  */
 export const DEBUG_DEFAULTS: Readonly<Record<string, boolean | number>> = Object.freeze({
-  forceRawLight: false, forceDirect: false,
-  luminousClassicCeiling: true, clearNights: true,
+  clearNights: true,
 });
 
 /**
@@ -318,18 +317,15 @@ const EFFECT_NAMES = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;
  * 'classic' and 'classic@end': Classic, every effect off. A preset ('low' | 'medium' | 'high'): the preset and exactly its effects.
  * 'fx:<effect>': the 'high' preset with only that effect on; 'fx:none': 'high' with every effect off; and the debug variants, each on
  * 'high':
- *   fx:raw             no effects, debug forceRawLight (the scaffold's raw-light branch; it must still equal Classic)
- *   fx:direct          no effects, debug forceDirect (the direct-light share compiled and on, no step contributing; must equal Classic)
-
  *   fx:high-shed       High chosen, then one shed: active Medium (its effects), chosen High (its programs compiled); no debug switch.
  *                      Its row against `medium` proves a shed High frame equals Medium
- * Any of these may carry `+<switch>=0|1` modifiers (a DEBUG_DEFAULTS key each): `high+luminousClassicCeiling=0`; a numeric DEBUG_DEFAULTS key
+ * Any of these may carry `+<switch>=0|1` modifiers (a DEBUG_DEFAULTS key each): `high+clearNights=0`; a numeric DEBUG_DEFAULTS key
  * takes a number instead (none is left today).
  * Throws on anything else.
  */
 export function variantSpec(c: GfxCapture | string): VariantSpec {
   // '<capture>+<switch>=<0|1>[+...]': the capture with debug switches moved (each must be a DEBUG_DEFAULTS key).
-  // e.g. 'high+luminousClassicCeiling=0+clearNights=0' is High with the luminous ceiling and clear nights switched off.
+  // e.g. 'high+clearNights=0' is High with clear nights switched off.
   if (typeof c === 'string' && c.includes('+')) {
     const [base, ...mods] = c.split('+');
     const spec = variantSpec(base);
@@ -347,16 +343,13 @@ export function variantSpec(c: GfxCapture | string): VariantSpec {
   if (c === 'classic' || c === 'classic@end') return { preset: 'classic', effects: none(), debug: {} };
   if (c === 'low' || c === 'medium' || c === 'high') return { preset: c, effects: { ...presetEffects(c) }, debug: {} };
   if (c === 'fx:none') return { preset: 'high', effects: none(), debug: {} };
-  if (c === 'fx:raw') return { preset: 'high', effects: none(), debug: { forceRawLight: true } };
-  if (c === 'fx:direct') return { preset: 'high', effects: none(), debug: { forceDirect: true } };
-
   if (c === 'fx:high-shed') return { preset: 'medium', effects: { ...presetEffects('medium') }, debug: {}, chosen: 'high', chosenEffects: { ...presetEffects('high') } };
   if (typeof c === 'string' && c.startsWith('fx:')) {
     const e = c.slice(3) as keyof GfxEffects;
     if (!EFFECT_NAMES.includes(e)) throw new Error(`unknown capture '${c}' (effects: ${EFFECT_NAMES.join(', ')})`);
     return { preset: 'high', effects: { ...NO_EFFECTS, [e]: true }, debug: {} };
   }
-  throw new Error(`unknown capture '${String(c)}' (a preset, fx:<effect>, fx:none, fx:raw, fx:direct, fx:high-shed or classic@end)`);
+  throw new Error(`unknown capture '${String(c)}' (a preset, fx:<effect>, fx:none, fx:high-shed or classic@end)`);
 }
 
 /**

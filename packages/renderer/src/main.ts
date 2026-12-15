@@ -21847,7 +21847,7 @@ async function main() {
   let nametagsOn = false;
   // World positions: the tags hang in the scene's root, and an object's mesh may sit under an offset parent
   // (a dungeon's group), so its .position is not where it is drawn (no tag showed in the training hall, 2026-10-12).
-  const nametagTmp = new THREE.Vector3();
+  const nametagTmp = { x: 0, y: 0, z: 0 };
   /**
    * THE one place an object's drawn world position is read for the world-space overlays' tags (Nametags; the quest markers' `nametagPos` below goes through it too). It reads the
    * object's record (C1a-1: place and drawn bit). False: the object is not drawn this frame (`requireVisible` false skips that gate: the player's own position stays known with the
@@ -21912,7 +21912,7 @@ async function main() {
   // The clock: one source for both sides. deps.now() stamps a number's birth and a debuff's expiry when an event arrives
   // (outside the frame), and frame() is passed performance.now() too (the frame's `workStart`), never the rAF timestamp.
   if (isDreamWeave()) {
-    const combatTmp = new THREE.Vector3(); // its own scratch: the nametag helpers' nametagTmp is not shared with this host
+    const combatTmp = { x: 0, y: 0, z: 0 }; // its own scratch: the nametag helpers' nametagTmp is not shared with this host
     const combatSelfGuid = (): number => aceCharGuid ?? myPlayerGuid ?? 0;
     // Our own character is no ServerObject (see resolveDefaultScript): its height is its drawn model's. The parts are
     // measured again whenever its look changes or its streamed files land (playerModelRebuilds), for another own object (ownObject.figureSerial) and
@@ -21945,7 +21945,7 @@ async function main() {
             combatSelfHeight = nametagHeights.measure(playerSetupId, objectRecords.self.objScale, playerAppearanceDrawn, serverObjectManager?.partFramesOf(guid) ?? null, playerPlacement, () => heldFiguresOf(objectRecords.self, (id) => setupModelRenderer.loadSetupModel(id)));
           }
           const sp = objectRecords.self.pos;
-          combatTmp.set(sp[0], sp[1], sp[2]); // the record's pose: where the body is drawn
+          combatTmp.x = sp[0]; combatTmp.y = sp[1]; combatTmp.z = sp[2]; // the record's pose: where the body is drawn
           drawnHeight = combatSelfHeight;
           heritage = playerState.heritage;
         } else {
@@ -23754,7 +23754,7 @@ async function main() {
     });
     const env = createGfxWorldEnv({
       skybox, setupModels: setupModelRenderer, serverObjects: () => serverObjectManager,
-      playerRoot: () => null, equipment: () => playerState.equipment, // C1b-3e-3: the player has no node to update for the shadow pass (the contract stays until the gfx env drops it)
+      equipment: () => playerState.equipment,
       indoorView: () => (acgl2IndoorViewRecord.active ? acgl2IndoorViewRecord : null),
       // The shadow gate's question: does the indoor view's landscape backdrop draw this frame (records/cellVisibility.ts backdropVisible, the test the cell feed's `landscape` source applies)? null outdoors.
       indoorBackdrop: createIndoorBackdropSource(acgl2IndoorViewRecord, () => sceneManager.cameraRecord, indoorBackdropCam),
