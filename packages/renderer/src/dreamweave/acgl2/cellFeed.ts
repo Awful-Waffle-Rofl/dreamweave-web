@@ -1,5 +1,6 @@
 import { onDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
 import { CellIdSet, CellRects, type CellCamera, type CellViewRect } from '@ac/world-geom/records/cellVisibility.js';
+import type { PortalGraph, Vec3Like } from '@ac/world-geom';
 
 /**
  * The host's env-cell feed for acgl2 (M2, Option C): the HOST decides what is visible and how a cell looks from the same objects three
@@ -49,6 +50,8 @@ export interface CellFrame {
   readonly rects: CellRects;
   readonly openGate: CellIdSet;
   readonly pool: CellIdSet;
+  /** The indoor view's record while `mode` is 1, else null: acgl2's landscape backdrop clip bounds its openings from it (`BackdropClip.ts`). Reused, never copied. */
+  indoor?: IndoorViewLike | null;
 }
 
 /** The slice of `landblockObjects.surfaceCellRecord.blocks` the feed reads (SurfaceBlockRecord). */
@@ -61,6 +64,11 @@ export interface SurfaceBlockLike {
 export interface IndoorViewLike {
   readonly blockKey: number;
   readonly cells: ReadonlySet<number>;
+  /** The backdrop clip's inputs (an `IndoorViewRecord` has them all): the camera's cell index, the portals of the viewer's cells, their outside portals and the cell-at lookup. A source without them leaves the landscape whole. */
+  readonly viewerCell?: number;
+  readonly portalGraph?: PortalGraph | null;
+  readonly outsidePortals?: readonly (readonly Vec3Like[])[] | null;
+  readonly cellAt?: (acX: number, acY: number, acZ: number) => number;
 }
 
 /** The slice of the dungeon view record + DungeonCellFlood the feed reads. */
@@ -140,7 +148,7 @@ export class Acgl2CellFeedHub {
 
   private readonly frame: CellFrame = {
     mode: CELL_MODE_OUTDOORS, frameNo: 0, landscape: true,
-    drawn: new CellIdSet(), rects: new CellRects(), openGate: new CellIdSet(), pool: new CellIdSet(),
+    drawn: new CellIdSet(), rects: new CellRects(), openGate: new CellIdSet(), pool: new CellIdSet(), indoor: null,
   };
   // Per-update scratch read by the visitors (members, so the visitors exist once).
   private curPrefix = 0;
@@ -294,6 +302,7 @@ export class Acgl2CellFeedHub {
     if (sources.dungeon.active()) {
       f.mode = CELL_MODE_DUNGEON;
       f.landscape = false;
+      f.indoor = null;
       const drawn = sources.dungeon.drawnCells(camera);
       this.curDrawn = drawn;
       // The rule draws the streamed cells whose index is in the set; when none of them is (the black-frame guard) it stands down
@@ -309,6 +318,7 @@ export class Acgl2CellFeedHub {
     const iv = sources.indoorView();
     f.mode = iv ? CELL_MODE_INDOOR_VIEW : CELL_MODE_OUTDOORS;
     f.landscape = sources.landscape(camera);
+    f.indoor = iv; // the backdrop clip's record (null outdoors)
     sources.surface().forEach(this.collectSurfaceBlock);
     if (iv) {
       this.curPrefix = ((iv.blockKey & 0xffff) << 16) >>> 0;

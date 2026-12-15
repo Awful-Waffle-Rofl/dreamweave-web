@@ -96,6 +96,10 @@ export interface CellRec {
   punchPolygons: number;
   /** The full surface id of each batch ordinal. */
   surfaceIds: readonly number[];
+  /** Cell-local boxes (min then max, 6 numbers each, render axes) of the untextured non-portal polygons: they draw nothing, so the landscape shows through them (the indoor backdrop clip's openings). Null: none. */
+  holeBoxes: Float32Array | null;
+  /** Cell-local boxes of the batches whose surface blends or alpha-tests (the delayed `clip` / `alpha` lists): the landscape shows through them. Null: none. */
+  seeThroughBoxes: Float32Array | null;
 }
 
 /** Environments (the structure shared by many cells) kept for the next cell; the oldest go past this. */
@@ -210,12 +214,14 @@ export class CellLib {
     }
 
     const punch = this.buildPunch(cellStruct, source);
+    // Taken after the mesh: its surface bindings exist (and are held by the mesh) by now.
+    const seeThroughBoxes = chain >= 0 ? this.seeThroughOf(data) : null;
     const rec: CellRec = {
       cellId: id, refs: 1, chain, mesh,
       matrix: acFrameMatrix(source.position.origin, source.position.orientation, null),
       batches: data.batches.length, triangles: idx.length / 3, doubleSidedTriangles,
       punchFirst: 0, punchCount: 0, punchId: -1, punchPolygons: punch ? punch.polygons : 0,
-      surfaceIds,
+      surfaceIds, holeBoxes: data.holeBoxes, seeThroughBoxes,
     };
     if (punch) {
       const r = this.arena.add(punch.geom, () => ({ slot: 0, list: 'opaque' }));
@@ -225,6 +231,23 @@ export class CellLib {
     }
     this.cells.set(id, rec);
     return rec;
+  }
+
+  /** The boxes of the batches whose surface is not drawn opaque (a delayed list: alpha-tested or blended), cell-local; null when none. */
+  private seeThroughOf(data: { positions: Float32Array; batches: ReadonlyArray<{ surfaceId: number; clampUV: boolean; indices: number[] }> }): Float32Array | null {
+    const out: number[] = [];
+    for (const b of data.batches) {
+      if (this.lib.surfaceBinding(b.surfaceId, b.clampUV).list === 'opaque') continue;
+      let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+      for (const v of b.indices) {
+        const x = data.positions[v * 3], y = data.positions[v * 3 + 1], z = data.positions[v * 3 + 2];
+        if (x < x0) x0 = x; if (x > x1) x1 = x;
+        if (y < y0) y0 = y; if (y > y1) y1 = y;
+        if (z < z0) z0 = z; if (z > z1) z1 = z;
+      }
+      if (x0 <= x1) out.push(x0, y0, z0, x1, y1, z1);
+    }
+    return out.length > 0 ? Float32Array.from(out) : null;
   }
 
   /** Give back one placement; the last one frees the cell's mesh, surface references and punch range. */

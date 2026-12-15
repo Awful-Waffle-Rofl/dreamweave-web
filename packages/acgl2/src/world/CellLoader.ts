@@ -159,6 +159,8 @@ export class CellLoader {
       const part = this.world.addCellPart(id, rec.chain, m, m[12], m[13], m[14], PART_CELL | PART_CELL_MESH, rec.punchId);
       if (part >= 0) { entry.parts++; entry.punchId = rec.punchId; }
     }
+    // The indoor view's backdrop clip reads the cell's hole and see-through boxes with its world matrix (BackdropClip.ts); given back with the cell.
+    this.world.backdrop.setCell(id, m, rec.holeBoxes, rec.seeThroughBoxes);
 
     // Its stabs. A stab whose model (Setup, GfxObj, a mesh Surface) is still on its way (streaming) must not be dropped for the cell's lifetime: the cell is undone after the loop and
     // refused, and the host's retry (`CELL_REFUSED_RETRY_FRAMES`) builds it again when the file is here. A model the dat does not hold at all moves no counter and stays a final noModel.
@@ -213,6 +215,7 @@ export class CellLoader {
       // Undo exactly what this call did (as `unloadCell` does for a held cell) and count nothing: the retry counts the stabs once.
       this.statics?.removeCell(id);
       this.world.removeCell(id);
+      this.world.backdrop.dropCell(id);
       this.cells.release(rec);
       Object.assign(stats, before); // every counter this attempt moved (stabs, skips, spills, punchOnlyDropped, spillUnknown): the retry counts them once. A refused attempt is not counted as `noData` either.
       this.dropBlockCaches(id);
@@ -232,6 +235,7 @@ export class CellLoader {
     this.lightStore?.delete(id);
     this.statics?.removeCell(id);
     this.world.removeCell(id);
+    this.world.backdrop.dropCell(id);
     this.cells.release(c.rec);
     this.loaded.delete(id);
     this.stats.cells = this.loaded.size;

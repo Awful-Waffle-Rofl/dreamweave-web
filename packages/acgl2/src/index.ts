@@ -21,6 +21,7 @@ import { makeStandardPipelines } from './draw/Pipelines.js';
 import { ShadowPass, type ShadowReceiverInput } from './draw/ShadowPass.js';
 import { PICK_NO_ROOM, World, type ModelStore, type ObjectLightPicker } from './world/World.js';
 import { StaticAnimations } from './world/StaticAnimations.js';
+import type { BackdropIndoorInput } from './world/BackdropClip.js';
 import { WorldLoader, type LoaderSources } from './world/WorldLoader.js';
 import type { WorldReadiness } from './world/Readiness.js';
 import { BatchTable, ModelLib } from './world/ModelLib.js';
@@ -240,6 +241,8 @@ export interface CellFrameInput {
   readonly rects: CellRectsInput;
   readonly openGate: CellIdListInput;
   readonly pool: CellIdListInput;
+  /** The indoor view's record (mode 1 only): what the landscape backdrop clip bounds its openings from (`BackdropClip.ts`). Absent or null: the landscape draws whole. */
+  readonly indoor?: BackdropIndoorInput | null;
 }
 
 /** What `setCellFrame` last recorded (scalars only: no per-frame allocation). */
@@ -810,6 +813,8 @@ export class Acgl2 {
 
   /** H12 (the host default is ON, `?acgl2listfix=0` turns it off): reuse a static landscape part's visit result while the camera state is unchanged (`World.reuseStatic`). Output-identical either way. */
   setListFix(on: boolean): void { const w = this.world; if (w) w.reuseStatic = on; }
+  /** The indoor view's landscape backdrop clip (`World.backdrop`, parity with fdf0e334): on by default; false draws the landscape whole in an indoor view (the A/B twin, and what a probe flips live). */
+  setBackdropClip(on: boolean): void { const w = this.world; if (w) w.backdrop.enabled = on; }
   /** M6 (the host default is ON, `?acgl2feedfx=0` turns it off): a dynamic part larger than `MAX_DYNAMIC_RADIUS` is drawn from the wide list instead of being refused (`DynamicParts.widePartsOn`). */
   setWideParts(on: boolean): void { const d = this.world?.dyn; if (d) d.widePartsOn = on; }
 
@@ -890,6 +895,7 @@ export class Acgl2 {
     const w = this.world;
     if (!w) return;
     w.setCellDraw(frame.mode, frame.landscape, frame.drawn.ids, frame.drawn.count);
+    w.backdrop.setFrame(frame);
     const n = frame.pool.count;
     if (n > this.poolIds.length) { let c = this.poolIds.length; while (c < n) c *= 2; this.poolIds = new Int32Array(c); }
     for (let i = 0; i < n; i++) this.poolIds[i] = frame.pool.ids[i] | 0;
@@ -898,7 +904,7 @@ export class Acgl2 {
   }
 
   /** The host's feed went away: draw the landscape alone again. */
-  clearCellFrame(): void { this.world?.clearCellDraw(); this.poolN = 0; this.poolLookup.reset(this.poolIds, 0); this.viewerLightOn = false; }
+  clearCellFrame(): void { this.world?.clearCellDraw(); this.world?.backdrop.clearFrame(); this.poolN = 0; this.poolLookup.reset(this.poolIds, 0); this.viewerLightOn = false; }
 
   /**
    * The viewer light for this frame (call before `beginFrame`, with the cell frame): retail adds one white DYNAMIC point light to the player's cell every
