@@ -138,6 +138,7 @@ export class FrameInputBuilder {
     this.out.landscapeTexScale = this.src.landscapeTexScale();
     this.out.glowGain = this.glowRec.gain;
     this.out.foliageA2c = this.foliageRec.on;
+    this.out.weaponGlowGain = this.glowRec.weaponGain;
     this.out.anisotropy = this.src.anisotropy();
     // The retail graphics option rows beyond the four above (optionSources.ts owns what each means); a source the host did not give is the field's default.
     const src = this.src;

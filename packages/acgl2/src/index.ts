@@ -33,6 +33,7 @@ import { PortalTunnel } from './world/PortalTunnel.js';
 import { Particles } from './particles/Particles.js';
 import { HorizonRing } from './world/HorizonRing.js';
 import { MarkerPass } from './world/Markers.js';
+import { PostChain } from './post/PostChain.js';
 import { SkyPass, type SkyFrameInput } from './sky/SkyPass.js';
 import { SkyGradient } from './sky/SkyGradient.js';
 import { CellLib } from './world/CellLib.js';
@@ -49,6 +50,10 @@ import { MISS_POLL_MS, structuralMisses } from './world/MissGate.js';
 import { CellLayerTexture, TerrainTextures } from './world/Terrain.js';
 import { TEX_UNIT_ALPHA, TEX_UNIT_TERRAIN } from './gl/Units.js';
 
+export * from './post/PostStage.js';
+export * from './post/PostChain.js';
+export * from './post/IdentityStage.js';
+export { compilePostProgram, POST_VERTEX, POST_COPY_FRAGMENT, POST_COPY_DEPTH_FRAGMENT } from './post/shaders.js';
 export * from './gl/Capabilities.js';
 export * from './gl/GlStateCache.js';
 export * from './gl/MeshArena.js';
@@ -170,6 +175,11 @@ export interface FrameInput {
    * the frame is exactly what it was before the effect existed (the standard pipeline table, the box mip chains, no extra GL call).
    */
   foliageA2c?: boolean;
+   * The weapon glow's gain this frame (the DreamWeave elemental weapon light, `ServerObjects.setGlow`; docs/acgl2-dropped-enhanced.md section 7): the intensity of every glowing object's
+   * light is multiplied by it, in BOTH tables the light reaches - the outdoor glow region (land and mesh) and the dynamic lights of the env cells (the cell program). 0 or omitted: the
+   * feature is off and no weapon light is collected. It is separate from `glowGain` because the viewer's own gain rule differs (a lamp never lights a dungeon, a weapon does).
+   */
+  weaponGlowGain?: number;
   /**
    * Anisotropic filtering for every texture array: the model and surface textures and both terrain arrays (colour and alpha maps,
    * which three's TextureSamplerPrefs filters the same way as every registered texture). Retail's Texture Filtering = Anisotropic
@@ -370,6 +380,8 @@ export class Acgl2 {
    */
   readonly glow = new GlowIndex();
   private glowWasLive = false;
+  /** The weapon glow lights of this frame (`ServerObjects.collectGlow` with no pool): they go to the glow region through `glow.setWeapons`. Cleared every frame. */
+  private readonly weaponLights = new LightList();
   /** The camera `beginFrame` was last given (f64, copied: the Frame block and the light positions must be relative to the SAME camera). */
   private readonly frameCamera = new Float64Array(3);
   private cameraKnown = false;
@@ -402,6 +414,11 @@ export class Acgl2 {
   readonly horizon: HorizonRing | null = null;
   /** The world markers (M6): the host's quest glyphs, pin and nav beams, patrol rings and labels, handed over as data and drawn at the end of `drawAlpha` while `markers.active`. Null until the programs are built. */
   readonly markers: MarkerPass | null = null;
+  /**
+   * The post chain (F1): the host's frame draws into its offscreen scene target while a registered stage is enabled, and finishes with a composite onto the default framebuffer (post/PostChain.ts).
+   * Always present; it allocates nothing and issues no GL call until a stage is enabled. Register stages with `post.register`.
+   */
+  readonly post: PostChain;
   /** The sky gradient sphere (M6): DreamWeave's layer under the sky objects, handed over by the host and drawn first by `drawSky(t, 0)` while `skyGradient.active`. Null until the programs are built. */
   readonly skyGradient: SkyGradient | null = null;
   /** The sky's weather-carrier particle layers (A4.5b), [before the world, after it]: started with `startSkyParticle`, laid out in `beginFrame`, drawn by `drawSky`. Null until `attachDats`. */
@@ -428,6 +445,7 @@ export class Acgl2 {
     this.initOpts = init;
     const gl = init.gl;
     this.gl = gl;
+    this.post = new PostChain(gl);
     this.caps = readCapabilities(gl);
     this.cache = new GlStateCache(gl);
     this.executor = new Executor(this.cache, this.caps.multiDraw, init.executor);
@@ -1035,6 +1053,9 @@ export class Acgl2 {
     const os = this.objStatic, od = this.objDynamic;
     os.clear(); od.clear();
     this.serverObjects?.collectLights(this.poolLookup, os, od);
+    // The DreamWeave weapon glow (a wielded element weapon, a missile in flight) lights the cell too: its light joins the dynamic list, ranked from its object's origin like any other.
+    const wg = f.weaponGlowGain ?? 0;
+    if (wg > 0) this.serverObjects?.collectGlow(this.poolLookup, od, wg);
     // The player, not the eye: `Render::insert_light` @ 0054d1b0 ranks a static light by its squared distance to `player_pos`, so in third person the nearest-N follows the
     // player and not the boom. The pose is the viewer light's (the player 2 m up), handed over whether or not the light is on; before one arrives the camera stands in.
     const pp = this.playerPos;
@@ -1129,7 +1150,14 @@ export class Acgl2 {
     const gain = f.glowGain ?? 0;
     const sealed = w.cellFrameActive && w.cellFrameMode === 2;
     const want = gain > 0 && !sealed;
-    if (!w.cellFrameActive && (want || this.glowWasLive)) this.beginLights(); // outdoors nothing else fills the table
+    // The weapon lights: collected only while the host asks (the effect off = no list walk, nothing written), and not for a sealed viewer (no land, no mesh draws there).
+    const wl = this.weaponLights;
+    wl.clear();
+    const wg = f.weaponGlowGain ?? 0;
+    if (wg > 0 && !sealed) this.serverObjects?.collectGlow(null, wl, wg);
+    if (wl.count > 0 || this.glow.weaponCount > 0) this.glow.setWeapons(wl);
+    const wantW = wl.count > 0;
+    if (!w.cellFrameActive && (want || wantW || this.glowWasLive)) this.beginLights(); // outdoors nothing else fills the table
     return this.glow.fill(this.lightTable, this.frameCamera, want ? gain : 0);
   }
 
@@ -1449,13 +1477,27 @@ export class Acgl2 {
   }
 
   /** The alpha list, back to front. Call after everything opaque (including the host's own passes). */
-  drawAlpha(t: DrawTarget): void {
+  drawAlpha(t: DrawTarget, deferMarkers = false): void {
     const w = this.world;
     if (!w) throw new Error(NOT_READY);
     // The particle alpha records go INTO the world's list by distance (executeWithParticles); with none, the plain list.
     this.runWorldList(w.alphaList, w.alphaCount, t, -1, this.particles !== null && this.particles.recordCount(1) > 0, this.landAlphaDrawn ? this.alphaFrom : 0);
-    this.markers?.draw(this.frameCamera); // M6: the host's world markers, after the alpha list (the target is still bound); draws nothing unless the host set `active`
+    if (!deferMarkers) this.markers?.draw(this.frameCamera); // M6: the host's world markers, after the alpha list (the target is still bound); draws nothing unless the host set `active`
   }
+
+  /**
+   * The world markers, on their own (F1): the host calls this INSTEAD of the marker draw inside `drawAlpha(t, true)` when the world went through the post chain, after the chain's composite,
+   * on the default framebuffer, so a marker is never post-processed. It must run every frame the markers were deferred (the pass frees its retired GPU objects in `draw`).
+   */
+  drawMarkers(t: DrawTarget): void {
+    const m = this.markers;
+    if (!m) return;
+    if (m.active) this.bindTarget(t);
+    m.draw(this.frameCamera);
+  }
+
+  /** Whether the marker pass will draw this frame (the host asks before it decides to keep the scene depth for the post composite). */
+  markersActive(): boolean { return this.markers?.active === true; }
 
   /**
    * `webglcontextrestored`: every GL object is gone. Rebuild what is GPU-side from the CPU-side records: recompile the programs, new
@@ -1483,6 +1525,7 @@ export class Acgl2 {
     this.particles?.contextLost();
     this.horizon?.contextLost();
     this.markers?.contextLost();
+    this.post.contextLost();
     this.skyGradient?.contextLost();
     this.sky?.contextLost();
     this.world.rebuildUbos(this.ubos!);
@@ -1551,6 +1594,7 @@ export class Acgl2 {
     this.sky?.dispose();
     this.horizon?.dispose();
     this.markers?.dispose();
+    this.post.dispose();
     this.skyGradient?.dispose();
     this.arena?.dispose();
     this.textures?.dispose();
