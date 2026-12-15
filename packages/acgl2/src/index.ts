@@ -14,10 +14,11 @@ import { LightTable, LightUbo, MAX_LIGHT_SETS } from './gl/Lights.js';
 import { ProgramSet } from './gl/ProgramSet.js';
 import { TEX_UNIT_CELLS, TEX_UNIT_PART_UV, TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from './gl/Units.js';
 import { DetailTextures } from './gl/DetailTextures.js';
-import { multiProgramSources, programSources, type ShaderParams } from './shaders/index.js';
+import { multiProgramSources, programSources, waterProgramSources, type ShaderParams } from './shaders/index.js';
+import { WaterSystem, type WaterFrameInput, type WaterStats } from './water/WaterSystem.js';
 import { ParticleSplitter } from './draw/ParticleSplit.js';
 import { Executor, clipBox, type ExecContext, type ExecOptions, type ExecPipeline, type ExecSummary, type PartClip } from './draw/Executor.js';
-import { makeStandardPipelines } from './draw/Pipelines.js';
+import { PIPE_LAND, makeStandardPipelines } from './draw/Pipelines.js';
 import { ShadowPass, type ShadowReceiverInput } from './draw/ShadowPass.js';
 import { PICK_NO_ROOM, World, type ModelStore, type ObjectLightPicker } from './world/World.js';
 import { StaticAnimations } from './world/StaticAnimations.js';
@@ -86,6 +87,7 @@ export { CellLoader, DEFAULT_STAB_POLICY, type CellData, type CellReader, type C
 export { Frustum } from './world/Frustum.js';
 export * from './particles/Particles.js';
 export { SkyPass, type SkyFrameInput, type SkyStats } from './sky/SkyPass.js';
+export { type WaterFrameInput, type WaterStats } from './water/WaterSystem.js';
 export { SkyGradient, GRADIENT_IDLE_FREE_FRAMES } from './sky/SkyGradient.js';
 export { SkyVeil } from './sky/SkyVeil.js';
 export { SkyCloudDetail } from './sky/SkyCloudDetail.js';
@@ -223,6 +225,11 @@ export interface FrameInput {
    * omitted = no sky state is evaluated (a host that keeps three.js drawing the sky passes none).
    */
   sky?: SkyFrameInput;
+  /**
+   * Enhanced water (E11, `water/`): level 1 (Low) drifts the water terrain's textures, flows running water along the way it runs and tints the lit water toward the sky by view angle.
+   * Omitted or `level` 0 = off: the frame is exactly what it is without the feature (the plain `land` program, no field, no extra upload or bind).
+   */
+  water?: WaterFrameInput;
 }
 
 /**
@@ -402,6 +409,15 @@ export class Acgl2 {
   private shaderParams: ShaderParams = { partsPerRow: 0, surfacesPerRow: 0 };
   private filterSpace: FilterSpace = 'gamma';
   private multiBuilt = false;
+
+  // ---- Enhanced water (E11): created when a frame first asks for it, released when a frame stops asking.
+  private waterSys: WaterSystem | null = null;
+  /** The `landWater` program's own ProgramSet (a link failure there costs the water, not the world). */
+  private waterProgs: ProgramSet | null = null;
+  private waterProgState: 'none' | 'compiling' | 'ready' | 'failed' = 'none';
+  private waterFailure: string | null = null;
+  /** The plain land pipeline while `runWorldList` has the water one swapped into the table (restored after the list). */
+  private waterSwapped: ExecPipeline | null = null;
 
   private readonly initOpts: Acgl2Init;
 
@@ -1172,6 +1188,7 @@ export class Acgl2 {
     if (det) w.setDetailTilings(f.detailTexturing ? det.tiling('building') : 0, f.detailTexturing ? det.tiling('environment') : 0);
     this.frameCamera[0] = f.cameraPos[0]; this.frameCamera[1] = f.cameraPos[1]; this.frameCamera[2] = f.cameraPos[2];
     this.cameraKnown = true;
+    this.waterFrame(f);
     this.prepareCells(f);
     w.cull(f);
     const glowN = this.prepareGlow(f);
@@ -1190,6 +1207,56 @@ export class Acgl2 {
     this.landAlphaDrawn = false;
     this.lastFrame = f;
     this.frameBegun = true;
+  }
+
+  /**
+   * Enhanced water, per frame: follow `f.water`. Off (omitted, level 0, or the program failed to link): release everything. On: make the field and the program on the first frame, drain
+   * the field within its budget, upload what it wrote and write the Water block. Until the water program has linked the frame draws the plain `land` program (no stall on a link).
+   */
+  private waterFrame(f: FrameInput): void {
+    const wf = f.water, w = this.world;
+    if (!wf || !(wf.level > 0) || this.waterProgState === 'failed' || !w || !this.programs) { if (this.waterSys) this.waterRelease(); return; }
+    if (!this.waterSys) {
+      const sys = new WaterSystem(this.gl, this.cache);
+      w.forEachTerrainSource((id, t) => sys.addBlock(id, t));
+      w.waterFeed = sys;
+      this.waterSys = sys;
+    }
+    this.waterSys.beginFrame(wf, f.cameraPos[0], f.cameraPos[2]);
+    if (this.waterProgState === 'none') {
+      this.waterProgs = new ProgramSet(this.gl, this.caps, waterProgramSources(this.shaderParams));
+      this.waterProgState = 'compiling';
+    } else if (this.waterProgState === 'compiling' && this.waterProgs && this.waterProgs.ready()) {
+      const fail = this.waterProgs.finish();
+      if (fail) { this.waterFailure = fail; this.waterProgState = 'failed'; this.waterProgs.dispose(); this.waterProgs = null; this.waterRelease(); } else this.waterProgState = 'ready';
+    }
+  }
+
+  private waterRelease(): void {
+    if (this.world) this.world.waterFeed = null;
+    this.waterSys?.dispose();
+    this.waterSys = null;
+  }
+
+  /** Whether the `landWater` program draws the terrain this frame (the field exists and the program linked). */
+  get waterDrawing(): boolean { return this.waterSys !== null && this.waterProgState === 'ready'; }
+  /** The water field's counters, or null while no frame asks for water. */
+  get waterStats(): Readonly<WaterStats> | null { return this.waterSys?.stats ?? null; }
+  /** Why the water program was refused (a link failure), or null. */
+  get waterProgramFailure(): string | null { return this.waterFailure; }
+  /** The water system (tests, tools), or null while no frame asks for water. */
+  get waterSystem(): WaterSystem | null { return this.waterSys; }
+
+  /** Swap the water land pipeline into the table for one world list (when the water draws), and put the plain one back after. */
+  private waterSwapIn(pl: readonly ExecPipeline[]): void {
+    if (!this.waterDrawing || !this.waterProgs) return;
+    const table = pl as ExecPipeline[];
+    this.waterSwapped = table[PIPE_LAND];
+    table[PIPE_LAND] = { ...this.waterSwapped, program: this.waterProgs.get('landWater') };
+    this.waterSys!.bind();
+  }
+  private waterSwapOut(pl: readonly ExecPipeline[]): void {
+    if (this.waterSwapped) { (pl as ExecPipeline[])[PIPE_LAND] = this.waterSwapped; this.waterSwapped = null; }
   }
 
   /** Start this frame's light table: `lightTable.reset` with the camera `beginFrame` was given (call it after `beginFrame`). Then `addLight` / `addSet`, then `updateLights()`. */
@@ -1266,6 +1333,7 @@ export class Acgl2 {
     this.executor.partClip = cc;
     const ps0 = this.particles;
     if (ps0 !== null) ps0.envClip = cc === null ? null : this.envParticleClip(w, cc);
+    this.waterSwapIn(pl);
     try {
     if (mixParticles) this.executeWithParticles(list, from, count, ctx, w, this.landAlphaDrawn ? 0 : -1);
     else if (splitAt < 0) this.executor.execute(list, count, ctx, from);
@@ -1291,7 +1359,7 @@ export class Acgl2 {
       this.executor.execute(list, count, ctx, splitAt);
       if (backdrop) ps!.drawRecords(0, 0, ps!.recordCount(0), 0);
     }
-    } finally { this.executor.partClip = null; if (this.particles !== null) this.particles.envClip = null; if (cc !== null) this.cache.setScissorTest(false); this.shadowPass?.leave(); }
+    } finally { this.executor.partClip = null; if (this.particles !== null) this.particles.envClip = null; if (cc !== null) this.cache.setScissorTest(false); this.shadowPass?.leave(); this.waterSwapOut(pl); }
     if (prof) this.submitMs += (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
   }
 
@@ -1404,6 +1472,7 @@ export class Acgl2 {
     const gl = this.gl;
     const mutable = this as { -readonly [K in 'programs' | 'arena' | 'ubos' | 'lights']: Acgl2[K] };
     this.programsDone = false; this.pipelines = null; this.programFailure = null;
+    this.waterProgs = null; this.waterProgState = 'none'; this.waterSwapped = null; this.waterSys?.contextLost(); // the water programs are recompiled by the next frame that asks for water
     mutable.programs = new ProgramSet(gl, this.caps, programSources({ ...this.shaderParams, multiDraw: this.wantsMulti(this.executor.options) }));
     this.multiBuilt = this.wantsMulti(this.executor.options);
     mutable.arena = new MeshArena(gl, init.arena);

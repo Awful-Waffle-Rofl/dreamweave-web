@@ -1,0 +1,623 @@
+/**
+ * acgl2 Enhanced water, level 1 (E11, docs/acgl2-dropped-enhanced.md section 11): the field the CPU builds, the drain that bounds it, the GLSL terms, the land variant that consumes them and the
+ * host that switches it. Ported from the pre-acgl2 build's tests/verify-dreamweave-gfx-water-field.ts (95ea11c5); the field goldens are the same worked cases, now fed terrain BYTES
+ * (the 81 words a BlockSource holds) instead of a three terrain block. Each link of the path is pinned where it can break:
+ *   1. the field: chamfer shore, flow toward the nearest still water, toroidal addressing, owner hand-over, dirty rows;
+ *   2. the drain (WaterSystem): the 1 ms budget on an injected clock, at least one unit per call, nothing at steady state, texture upload of the written rows only, radius reallocation;
+ *   3. the GLSL helper terms numerically against hand-worked golden values;
+ *   4. the CONSUMERS: the `landWater` program samples the field through the Water block and tints before the fog; the plain `land` program is byte-for-byte what it was;
+ *   5. the real frame path: `Acgl2.beginFrame` / `drawOpaque` with `FrameInput.water` (the pipeline swap, the Water block bytes, the field fed by `World.setBlockTerrain`) and with it absent (off = no
+ *      program, no texture, no upload, the plain land program in the table);
+ *   6. the host: the level rule, the clock wrap and the frame input carrying the record.
+ */
+import { describe, expect, it } from 'vitest';
+import { cellBaseTerrainType } from '../packages/world-geom/src/TexMergeCodes.js';
+import { Acgl2, PIPE_LAND, type FrameInput } from '../packages/acgl2/src/index.js';
+import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.js';
+import { TEX_UNIT_WATER, UBO_BINDING_WATER } from '../packages/acgl2/src/gl/Units.js';
+import { programSources, waterProgramSources } from '../packages/acgl2/src/shaders/index.js';
+import { GLSL_WATER_FRAGMENT, GLSL_WA_DRIFT, GLSL_WA_SCHLICK, GLSL_WA_SKY_MIX, GLSL_WA_TINT_K } from '../packages/acgl2/src/shaders/water.js';
+import {
+  FIELD_DRAIN_BUDGET_MS, FIELD_SHORE_CAP_M, FIELD_SPACING_M, FIELD_STILL, WATER_BLOCK_BYTES, WATER_BLOCK_OFFSET, WATER_TIME_PERIOD_S, camVertex, encodeShore, fieldSize, fieldTexelIndex,
+  fieldUv, isWaterType, waterClock,
+} from '../packages/acgl2/src/water/contract.js';
+import { WaterField, idOf } from '../packages/acgl2/src/water/WaterField.js';
+import { WaterSystem } from '../packages/acgl2/src/water/WaterSystem.js';
+import { createWaterRecord, waterLevelOf } from '../packages/world-geom/src/records/water.js';
+import { createSkyGradientRecord } from '../packages/world-geom/src/records/skyGradient.js';
+import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/frameInput.ts';
+import { WATER_CLOCK_PERIOD_S, WaterHost } from '../packages/renderer/src/dreamweave/acgl2/waterHost.ts';
+import { cameraRecordOf } from './_harness/cameraRecordOf.ts';
+import { createFakeGl } from './_harness/acgl2FakeGl.ts';
+import { glslFunction } from './_harness/glslEval.ts';
+import { frame, rig } from './_harness/acgl2WorldRig.ts';
+
+const LAND = 0x01, RUN = 0x10, LAKE = 0x11;
+type TypeAt = (vx: number, vz: number) => number;
+
+/** One landblock's 81 terrain bytes (type in bits 2-6, vertex (col, row) at col * 9 + row) cut from a world vertex type function. */
+function terrainOf(bx: number, by: number, typeAt: TypeAt): number[] {
+  const t: number[] = new Array(81);
+  for (let c = 0; c <= 8; c++) for (let r = 0; r <= 8; r++) t[c * 9 + r] = typeAt(bx * 8 + c, by * 8 + r) << 2;
+  return t;
+}
+/** The base type the field must read for world cell (vx, vz): the rule the planner and LandblockMesh use. */
+const cellTypeAt = (typeAt: TypeAt, vx: number, vz: number): number => cellBaseTerrainType(typeAt(vx, vz), typeAt(vx + 1, vz), typeAt(vx + 1, vz + 1), typeAt(vx, vz + 1));
+
+function world(bxs: [number, number], bys: [number, number], typeAt: TypeAt): Map<number, number[]> {
+  const m = new Map<number, number[]>();
+  for (let bx = bxs[0]; bx <= bxs[1]; bx++) for (let by = bys[0]; by <= bys[1]; by++) m.set(idOf(bx, by), terrainOf(bx, by, typeAt));
+  return m;
+}
+function load(field: WaterField, blocks: Map<number, number[]>): void {
+  for (const [id, b] of blocks) field.addBlock(id, b);
+  field.settle();
+}
+/** Octile distance (metres) from (vx, vz) to the nearest LOADED land vertex, by brute force. */
+function bruteShore(typeAt: TypeAt, vx: number, vz: number, x0: number, x1: number, z0: number, z1: number): number {
+  let best = Infinity;
+  for (let x = x0; x <= x1; x++) for (let z = z0; z <= z1; z++) {
+    if (isWaterType(typeAt(x, z))) continue;
+    const dx = Math.abs(x - vx), dz = Math.abs(z - vz);
+    best = Math.min(best, (Math.max(dx, dz) + (Math.SQRT2 - 1) * Math.min(dx, dz)) * FIELD_SPACING_M);
+  }
+  return best;
+}
+
+const N = fieldSize(3); // 72: a 7x7 block grid plus a margin block each side
+// 5x3 blocks: bx 9..13 (vx 72..111), by 10..12 (vz 80..103; the 9th row of by 12 is vz 104)
+const BX: [number, number] = [9, 13], BY: [number, number] = [10, 12];
+const X0 = 72, X1 = 112, Z0 = 80, Z1 = 104;
+
+describe('field: shore distance (G)', () => {
+  it('matches the brute-force octile chamfer on a synthetic lake, including the 96 m cap', () => {
+    const lake: TypeAt = (x, z) => (x >= 86 && x <= 106 && z >= 84 && z <= 100 ? LAKE : LAND);
+    const field = new WaterField(N);
+    load(field, world(BX, BY, lake));
+    let sawCap = false, sawShort = false;
+    for (let x = X0; x <= X1; x++) for (let z = Z0; z <= Z1; z++) {
+      if (!isWaterType(lake(x, z))) { expect(field.shoreByte(x, z)).toBe(0); expect(field.waterByte(x, z)).toBe(0); continue; }
+      const want = encodeShore(bruteShore(lake, x, z, X0, X1, Z0, Z1));
+      expect(field.shoreByte(x, z), `vertex ${x},${z}`).toBe(want);
+      expect(field.waterByte(x, z)).toBe(255);
+      if (want === 255) sawCap = true;
+      if (want > 0 && want < 255) sawShort = true;
+    }
+    expect(sawCap).toBe(true);
+    expect(sawShort).toBe(true);
+    expect(field.shoreByte(96, 92)).toBe(255);
+    expect(encodeShore(FIELD_SHORE_CAP_M * 2)).toBe(255);
+  });
+  it('a 1-vertex-wide river is 24 m from the shore everywhere', () => {
+    const river: TypeAt = (x, z) => (z === 90 && x >= 76 && x <= 108 ? RUN : LAND);
+    const field = new WaterField(N);
+    load(field, world(BX, BY, river));
+    for (let x = 76; x <= 108; x++) expect(field.shoreByte(x, 90), `x=${x}`).toBe(encodeShore(24));
+  });
+  it('loading a neighbour recomputes the border of the blocks already loaded (queued work, not inline)', () => {
+    const a = idOf(10, 10), b = idOf(11, 10);
+    const pre = new WaterField(N);
+    load(pre, new Map([[a, terrainOf(10, 10, () => LAKE)]]));
+    expect(pre.shoreByte(86, 84)).toBe(255);
+    pre.addBlock(b, terrainOf(11, 10, (x) => (x < 87 ? LAKE : LAND)));
+    expect(pre.idle).toBe(false);
+    pre.settle();
+    expect(pre.shoreByte(86, 84)).toBe(encodeShore(48)); // the seam vertex 88 is the new block's col 0 (land)
+  });
+  it('removing a block restores the shared vertices of its loaded neighbour and clears its own cells', () => {
+    const t: TypeAt = (x) => (x < 90 ? LAKE : LAND);
+    const field = new WaterField(N);
+    load(field, world([10, 11], [10, 10], t));
+    field.removeBlock(idOf(11, 10));
+    field.settle();
+    expect(field.waterByte(88, 84)).toBe(255); // a's own col 8
+    expect(field.waterByte(92, 84)).toBe(0); // b's interior is gone
+    expect(field.cellByte(90, 84)).toBe(0);
+  });
+});
+
+describe('field: cells', () => {
+  it('the cell grid is 255 exactly where the base type (cellBaseTerrainType of the four corners) is water', () => {
+    const t: TypeAt = (x, z) => (x >= 82 && x <= 90 && z >= 84 && z <= 86 ? LAKE : LAND);
+    const field = new WaterField(N);
+    load(field, world(BX, BY, t));
+    let water = 0;
+    for (let x = X0; x < X1; x++) for (let z = Z0; z < Z1; z++) {
+      const want = isWaterType(cellTypeAt(t, x, z)) ? 255 : 0;
+      if (want) water++;
+      expect(field.cellByte(x, z), `cell ${x},${z}`).toBe(want);
+    }
+    expect(water).toBeGreaterThan(8);
+  });
+  it('a block with no terrain words (a short array) is land: no water, no throw', () => {
+    const field = new WaterField(N);
+    field.addBlock(idOf(10, 10), []);
+    field.settle();
+    expect(field.waterByte(84, 84)).toBe(0);
+    expect(field.cellByte(84, 84)).toBe(0);
+  });
+});
+
+describe('field: flow toward the nearest still water', () => {
+  const lakeL: TypeAt = (x, z) => (x >= 74 && x <= 84 && z >= 86 && z <= 94 ? LAKE : LAND);
+  const lakeR: TypeAt = (x, z) => (x >= 100 && x <= 110 && z >= 86 && z <= 94 ? LAKE : LAND);
+  const riverRow = (x0: number, x1: number): TypeAt => (x, z) => (z === 90 && x >= x0 && x <= x1 ? RUN : LAND);
+  const merge = (...fs: TypeAt[]): TypeAt => (x, z) => { for (const f of fs) { const t = f(x, z); if (t !== LAND) return t; } return LAND; };
+
+  it('on an L-shaped river joining a lake every running vertex points along the river toward the lake', () => {
+    const l: TypeAt = (x, z) => ((z === 90 && x >= 85 && x <= 99) || (x === 85 && z >= 90 && z <= 100) ? RUN : LAND);
+    const field = new WaterField(N);
+    load(field, world(BX, BY, merge(lakeR, l)));
+    for (let x = 85; x <= 99; x++) {
+      const f = field.flowAt(x, 90);
+      expect(f.speed, `x=${x}`).toBeGreaterThan(0.9);
+      expect(f.x, `x=${x}`).toBeGreaterThan(0.99);
+      expect(Math.abs(f.z)).toBeLessThan(0.03);
+    }
+    for (let z = 91; z <= 100; z++) {
+      const f = field.flowAt(85, z);
+      expect(f.speed, `z=${z}`).toBeGreaterThan(0.9);
+      expect(f.z, `z=${z}`).toBeLessThan(-0.5);
+      expect(f.x).toBeGreaterThanOrEqual(0);
+    }
+    expect(field.flowAt(85, 100).z).toBeLessThan(-0.99);
+    expect(field.flowBytes(105, 90)).toEqual([FIELD_STILL, FIELD_STILL]);
+    expect(field.flowBytes(90, 95)).toEqual([FIELD_STILL, FIELD_STILL]);
+  });
+  it('with the lake not loaded the river is still (speed 0); loading the lake starts it, unloading stills it again', () => {
+    const w = world(BX, BY, merge(lakeR, riverRow(85, 99)));
+    const field = new WaterField(N);
+    for (const [id, b] of w) if (((id >>> 24) & 0xff) <= 11) field.addBlock(id, b);
+    field.settle();
+    for (let x = 85; x <= 95; x++) { expect(field.waterByte(x, 90)).toBe(255); expect(field.flowAt(x, 90).speed, `x=${x}`).toBe(0); }
+    for (const [id, b] of w) field.addBlock(id, b);
+    field.settle();
+    expect(field.flowAt(90, 90).x).toBeGreaterThan(0.99);
+    for (const [id] of w) if (((id >>> 24) & 0xff) >= 12) field.removeBlock(id);
+    field.settle();
+    expect(field.flowAt(90, 90).speed).toBe(0);
+  });
+  it('a river between two lakes splits at its middle, and the nearer of two lakes wins', () => {
+    const field = new WaterField(N);
+    load(field, world(BX, BY, merge(lakeL, lakeR, riverRow(85, 99))));
+    for (let x = 85; x <= 91; x++) expect(field.flowAt(x, 90).x, `x=${x}`).toBeLessThan(-0.99);
+    expect(field.flowAt(92, 90).speed).toBe(0);
+    for (let x = 93; x <= 99; x++) expect(field.flowAt(x, 90).x, `x=${x}`).toBeGreaterThan(0.99);
+    const far: TypeAt = (x, z) => (x >= 74 && x <= 80 && z >= 86 && z <= 94 ? LAKE : LAND);
+    const f2 = new WaterField(N);
+    load(f2, world(BX, BY, merge(far, lakeR, riverRow(81, 99))));
+    for (let x = 81; x <= 89; x++) expect(f2.flowAt(x, 90).x, `x=${x}`).toBeLessThan(-0.99);
+    for (let x = 91; x <= 99; x++) expect(f2.flowAt(x, 90).x, `x=${x}`).toBeGreaterThan(0.99);
+  });
+  it('flow is bounded work: relaxing the region takes many small steps, never one large one', () => {
+    const field = new WaterField(N);
+    for (const [id, b] of world(BX, BY, merge(lakeL, lakeR, riverRow(85, 99)))) field.addBlock(id, b);
+    expect(field.settle()).toBeGreaterThan(10);
+    expect(field.idle).toBe(true);
+  });
+});
+
+describe('field: toroidal addressing and dirty rows', () => {
+  it('a block lands at (vertex mod N) and a camera one full period away yields the same transform', () => {
+    const n = fieldSize(1); // 40
+    const t: TypeAt = (x, z) => (x >= 1600 && x < 1608 && z >= 800 && z < 808 ? LAKE : LAND);
+    const field = new WaterField(n);
+    field.addBlock(idOf(200, 100), terrainOf(200, 100, t));
+    field.settle();
+    expect(fieldTexelIndex(1600, 800, n)).toBe(0);
+    expect(field.waterByte(1600, 800)).toBe(255);
+    expect(field.waterByte(1599, 800)).toBe(0);
+    const cam: [number, number] = [1603.5 * FIELD_SPACING_M, 803.5 * FIELD_SPACING_M];
+    const [cx, cz] = camVertex(cam[0], cam[1], n);
+    const [sx, sz] = camVertex(cam[0] + n * FIELD_SPACING_M * 7, cam[1] - n * FIELD_SPACING_M * 3, n);
+    expect(sx).toBeCloseTo(cx, 6); expect(sz).toBeCloseTo(cz, 6);
+    const uv = fieldUv([cx, cz, 1 / n, 0.5], 0, 0);
+    expect(Math.floor(uv[0] * n)).toBe(1603 % n);
+    expect(Math.floor(uv[1] * n)).toBe(803 % n);
+    expect(field.cellByte(1603, 803)).toBe(255);
+  });
+  it('takeDirtyRows reports every row once on a fresh field, then only the rows a later write touched, as runs', () => {
+    const field = new WaterField(N);
+    const out: number[] = [];
+    expect(field.takeDirtyRows(out)).toBe(1);
+    expect(out).toEqual([0, N]);
+    expect(field.dirty).toBe(false);
+    expect(field.takeDirtyRows(out)).toBe(0);
+    load(field, new Map([[idOf(10, 10), terrainOf(10, 10, () => LAKE)]])); // block (10, 10): vertex rows 80..88, plus the shore job's rows
+    const runs = field.takeDirtyRows(out);
+    expect(runs).toBeGreaterThanOrEqual(1);
+    let rows = 0, covers80 = false;
+    for (let i = 0; i < out.length; i += 2) { rows += out[i + 1]; if (out[i] <= 80 && out[i] + out[i + 1] > 88) covers80 = true; }
+    expect(covers80).toBe(true);
+    expect(rows).toBeLessThan(N); // not the whole texture
+    expect(field.dirty).toBe(false);
+  });
+});
+
+describe('WaterSystem: the budgeted drain and the texture upload', () => {
+  const mkSystem = (clock: () => number, budgetMs = FIELD_DRAIN_BUDGET_MS) => {
+    const fake = createFakeGl();
+    const cache = new GlStateCache(fake.gl);
+    const sys = new WaterSystem(fake.gl, cache, clock, budgetMs);
+    return { fake, sys };
+  };
+  const input = (over: Partial<Parameters<WaterSystem['beginFrame']>[0]> = {}): Parameters<WaterSystem['beginFrame']>[0] => ({ level: 1, time: 5, loadRadius: 5, skyH: [0.7, 0.8, 0.9], skyZ: [0.1, 0.2, 0.9], ...over });
+
+  it('FIELD_DRAIN_BUDGET_MS is the old 1 ms', () => { expect(FIELD_DRAIN_BUDGET_MS).toBe(1); });
+  it('spends at most the budget on the injected clock, then continues next frame', () => {
+    let t = 0;
+    const { sys } = mkSystem(() => { const v = t; t += 0.5; return v; });
+    for (let i = 0; i < 10; i++) sys.addBlock(idOf(10 + i, 10), terrainOf(10 + i, 10, () => LAND));
+    sys.beginFrame(input(), 0, 0);
+    expect(sys.stats.unitsLastFrame).toBe(2); // t0 = 0; unit -> 0.5 (< 1); unit -> 1.0 (>= 1): stop
+    expect(sys.idle).toBe(false);
+    let guard = 0;
+    while (!sys.idle && guard++ < 400) sys.beginFrame(input(), 0, 0);
+    expect(sys.idle).toBe(true);
+  });
+  it('always does at least one unit when the clock jumps past the budget', () => {
+    let t = 0;
+    const { sys } = mkSystem(() => (t += 100));
+    for (let i = 0; i < 5; i++) sys.addBlock(idOf(10 + i, 10), terrainOf(10 + i, 10, () => LAND));
+    sys.beginFrame(input(), 0, 0);
+    expect(sys.stats.unitsLastFrame).toBe(1);
+  });
+  it('0 units and 0 ms at steady state, and the field texture is not uploaded again', () => {
+    const { fake, sys } = mkSystem(() => 0, 1e9);
+    for (let i = 0; i < 6; i++) sys.addBlock(idOf(10 + i, 10), terrainOf(10 + i, 10, () => LAKE));
+    sys.beginFrame(input(), 0, 0);
+    expect(sys.idle).toBe(true);
+    expect(sys.stats.unitsLastFrame).toBeGreaterThanOrEqual(6);
+    const subs = fake.count('texSubImage2D');
+    const ms = sys.stats.drainMsTotal, units = sys.stats.unitsTotal;
+    sys.beginFrame(input(), 100, 100);
+    expect(sys.stats.unitsLastFrame).toBe(0);
+    expect(sys.stats.drainMsLastFrame).toBe(0);
+    expect(sys.stats.rowsUploadedLastFrame).toBe(0);
+    expect(sys.stats.drainMsTotal).toBe(ms); expect(sys.stats.unitsTotal).toBe(units);
+    expect(fake.count('texSubImage2D')).toBe(subs);
+  });
+  it('the first frame creates the texture and uploads all of it; a later drain uploads only the rows it wrote', () => {
+    const { fake, sys } = mkSystem(() => 0, 1e9);
+    sys.beginFrame(input(), 0, 0);
+    expect(sys.stats.rowsUploadedLastFrame).toBe(sys.size);
+    expect(sys.texture).not.toBeNull();
+    sys.addBlock(idOf(10, 10), terrainOf(10, 10, () => LAKE));
+    const before = fake.count('texSubImage2D');
+    sys.beginFrame(input(), 0, 0);
+    expect(sys.stats.rowsUploadedLastFrame).toBeGreaterThan(0);
+    expect(sys.stats.rowsUploadedLastFrame).toBeLessThan(sys.size);
+    expect(fake.count('texSubImage2D') - before).toBe(sys.stats.uploadCallsLastFrame);
+  });
+  it('a different streamed radius reallocates, re-ingests every known block and re-uploads; the same radius does not', () => {
+    const { sys } = mkSystem(() => 0, 1e9);
+    sys.addBlock(idOf(10, 10), terrainOf(10, 10, () => LAKE));
+    sys.beginFrame(input({ loadRadius: 5 }), 0, 0);
+    const n5 = sys.size;
+    expect(n5).toBe(fieldSize(5));
+    expect(sys.field.waterByte(84, 84)).toBe(255);
+    sys.beginFrame(input({ loadRadius: 5 }), 0, 0);
+    expect(sys.stats.reallocations).toBe(0);
+    sys.beginFrame(input({ loadRadius: 7 }), 0, 0);
+    expect(sys.stats.reallocations).toBe(1);
+    expect(sys.size).toBe(fieldSize(7));
+    expect(sys.field.waterByte(84, 84)).toBe(255); // re-ingested from the known set
+    expect(sys.stats.rowsUploadedLastFrame).toBe(sys.size);
+  });
+  it('a removed block leaves the field; removing one never added is ignored', () => {
+    const { sys } = mkSystem(() => 0, 1e9);
+    sys.addBlock(idOf(10, 10), terrainOf(10, 10, () => LAKE));
+    sys.beginFrame(input(), 0, 0);
+    expect(sys.field.waterByte(84, 84)).toBe(255);
+    sys.removeBlock(idOf(10, 10));
+    sys.removeBlock(idOf(99, 99));
+    sys.beginFrame(input(), 0, 0);
+    expect(sys.field.waterByte(84, 84)).toBe(0);
+  });
+  it('the Water block carries the frame: field transform, clock, level, camera noise phase and both sky colours', () => {
+    const { fake, sys } = mkSystem(() => 0, 1e9);
+    const cx = 5000.3, cz = -777.7;
+    sys.beginFrame(input({ time: 321.5, level: 1 }), cx, cz);
+    // the UBO is the last COPY_WRITE buffer the system wrote
+    const bufs = fake.created('buffer');
+    const ubo = fake.bufferBytes(bufs[bufs.length - 1])!;
+    const f = new Float32Array(ubo.buffer, ubo.byteOffset, WATER_BLOCK_BYTES / 4);
+    const [vx, vz] = camVertex(cx, cz, sys.size);
+    const o = WATER_BLOCK_OFFSET;
+    expect(f[o.xf]).toBeCloseTo(vx, 3); expect(f[o.xf + 1]).toBeCloseTo(vz, 3);
+    expect(f[o.xf + 2]).toBeCloseTo(1 / sys.size, 6); expect(f[o.xf + 3]).toBe(0.5);
+    expect(f[o.time]).toBe(321.5); expect(f[o.level]).toBe(1);
+    expect(f[o.noiseX]).toBeCloseTo(((cx % 384) + 384) % 384, 2);
+    expect(f[o.noiseZ]).toBeCloseTo(((cz % 384) + 384) % 384, 2);
+    expect([...f.subarray(o.skyH, o.skyH + 3)].map((v) => +v.toFixed(5))).toEqual([0.7, 0.8, 0.9]);
+    expect([...f.subarray(o.skyZ, o.skyZ + 3)].map((v) => +v.toFixed(5))).toEqual([0.1, 0.2, 0.9]);
+  });
+  it('the build cost per block is small (informational: logged, bounded loosely)', () => {
+    const lake: TypeAt = (x, z) => ((x >> 3) % 2 === 0 && (z >> 3) % 2 === 0 ? LAKE : LAND);
+    const w = world([0, 24], [0, 24], lake);
+    const field = new WaterField(fieldSize(13));
+    const t0 = performance.now();
+    for (const [id, b] of w) field.addBlock(id, b);
+    const t1 = performance.now();
+    const steps = field.settle();
+    const t2 = performance.now();
+    console.log(`water field cost: ${((t1 - t0) / w.size).toFixed(3)} ms/block ingest (${w.size} blocks), ${(t2 - t1).toFixed(1)} ms for ${steps} queued steps`);
+    expect((t1 - t0) / w.size).toBeLessThan(5);
+  });
+});
+
+describe('GLSL terms: the shipped text against hand-worked golden values', () => {
+  const pow = (a: number | readonly number[], b: number | readonly number[]): number => (a as number) ** (b as number);
+  const fract = (a: number | readonly number[]): number => (a as number) - Math.floor(a as number);
+  const schlickFn = glslFunction(GLSL_WA_SCHLICK, { fns: { pow } });
+  const tint = glslFunction(GLSL_WA_TINT_K, { fns: { dwWaSchlick: (c) => schlickFn(c) } });
+  const sky = glslFunction(GLSL_WA_SKY_MIX);
+  const drift = glslFunction(GLSL_WA_DRIFT, { fns: { fract } });
+
+  it('Schlick: F0 = 0.02 looking straight down, 1 at grazing, 0.02 + 0.98 * 0.5^5 at 0.5', () => {
+    expect(schlickFn(1)).toBeCloseTo(0.02, 9);
+    expect(schlickFn(0)).toBeCloseTo(1, 9);
+    expect(schlickFn(0.5)).toBeCloseTo(0.02 + 0.98 * 0.03125, 9);
+    expect(schlickFn(-0.5)).toBeCloseTo(1, 9); // below the horizon clamps
+  });
+  it('the sky tint weight is 0.2 x Schlick: 0.004 straight down, 0.2 at grazing, 0.010125 at V.y = 0.5', () => {
+    expect(tint(1)).toBeCloseTo(0.004, 9);
+    expect(tint(0)).toBeCloseTo(0.2, 9);
+    expect(tint(0.5)).toBeCloseTo(0.2 * (0.02 + 0.98 * 0.03125), 9);
+  });
+  it('the reflected sky is the horizon colour at y = 0, the zenith colour from y = 0.6 up, the middle at 0.3', () => {
+    const h = [0.8, 0.6, 0.4], z = [0.2, 0.2, 0.8];
+    expect(sky(h, z, 0)).toEqual(h);
+    const top = sky(h, z, 0.6) as number[];
+    for (let i = 0; i < 3; i++) expect(top[i]).toBeCloseTo(z[i], 9);
+    const mid = sky(h, z, 0.3) as number[];
+    for (let i = 0; i < 3; i++) expect(mid[i]).toBeCloseTo((h[i] + z[i]) / 2, 9); // smoothstep(0, 0.6, 0.3) = 0.5
+    const above = sky(h, z, 5) as number[];
+    for (let i = 0; i < 3; i++) expect(above[i]).toBeCloseTo(z[i], 9);
+  });
+  it('drift wraps over the texture repeat (1 / crop), never over 1: no pop at the seam for any crop', () => {
+    expect(drift(50, 0.006, 1)).toBeCloseTo(0.3, 9); // fract(0.3)
+    expect(drift(100, 0.006, 0.5)).toBeCloseTo(0.1, 9); // crop 2: 0.5 * fract(1.2)
+    // continuity: a step before the wrap and a step after land a whole period apart in texture space (the texture repeats every `period`)
+    const period = 0.5, rate = 0.004;
+    const before = drift(period / rate - 1e-6, rate, period) as number, after = drift(period / rate + 1e-6, rate, period) as number;
+    expect(before).toBeGreaterThan(period - 1e-4);
+    expect(after).toBeLessThan(1e-4);
+  });
+  it('the water clock wraps so every scroll rate lands on a whole period at the wrap', () => {
+    expect(waterClock(0)).toBe(0);
+    expect(waterClock(WATER_TIME_PERIOD_S + 7)).toBeCloseTo(7, 6);
+    expect(waterClock(-1)).toBeCloseTo(WATER_TIME_PERIOD_S - 1, 6);
+    expect(WATER_CLOCK_PERIOD_S).toBe(WATER_TIME_PERIOD_S);
+    for (const rate of [0.006, 0.004, 0.35 /* flow */, 0.15, 0.11 /* warp scroll, in lattice cells of 24 */]) expect((rate * WATER_TIME_PERIOD_S) % 1, `rate ${rate}`).toBeCloseTo(0, 6);
+  });
+});
+
+describe('the consumers: the landWater program reads the Water block and the field, the plain land program does not', () => {
+  const p = { partsPerRow: 256, surfacesPerRow: 512 };
+  const norm = (s: string): string => s.replace(/\s+/g, ' ');
+  const plain = programSources(p).find((q) => q.name === 'land')!;
+  const wet = waterProgramSources(p)[0];
+
+  it('waterProgramSources makes exactly one program, landWater, with the land vertex shader unchanged', () => {
+    expect(waterProgramSources(p).map((q) => q.name)).toEqual(['landWater']);
+    expect(wet.vertex).toBe(plain.vertex);
+  });
+  it('the plain land program has no water text at all, and programSources never lists landWater (a frame without water has the programs it always had)', () => {
+    expect(plain.fragment).not.toMatch(/u_wa|Water|dwWa|waLayer/);
+    expect(programSources(p).map((q) => q.name)).not.toContain('landWater');
+    expect(programSources({ ...p, multiDraw: true }).map((q) => q.name)).not.toContain('landWater');
+  });
+  it('the water variant is the plain land fragment plus the water pieces: removing them restores the plain text', () => {
+    // Every water-only line removed from the variant must give back exactly the plain program.
+    const stripped = wet.fragment
+      .replace(GLSL_WATER_FRAGMENT, '')
+      .replace(/ {2}uint baseType = h & 31u;\n[\s\S]*?float wW = [^\n]*\n/, '')
+      .replace('waLayer(baseL, baseType, ab, gx, gy, crop)', 'terrainTexel(baseL, ab, gx, gy, crop)')
+      .replace('waLayer(bTex[i], (bTypes >> uint(5 * i)) & 31u, ab, gx, gy, crop)', 'terrainTexel(bTex[i], ab, gx, gy, crop)')
+      .replace(/ {4}wW = mix\(wW, [^\n]*\n/, '')
+      .replace(/ {6}wW = 0\.0;\n/, '')
+      .replace(/ {8}wW = mix\(wW, 0\.0, a\);\n/, '')
+      .replace('retailColorWater(texel.rgb, shadedLight(v_light) + glow, v_fog, v_rel, wW)', 'retailColor(texel.rgb, shadedLight(v_light) + glow, 0.0, v_fog, false)');
+    expect(stripped).toBe(plain.fragment);
+  });
+  it('the variant declares the Water block and the field sampler, samples the field per fragment and tints BEFORE the fog mix', () => {
+    const f = norm(wet.fragment);
+    expect(f).toContain('layout(std140) uniform Water {');
+    expect(f).toContain('uniform sampler2D u_waField;');
+    expect(f).toContain('textureLod( u_waField,');
+    // the layers: base, blend overlays; road layers stay plain
+    expect(f).toContain('c = baseL > 0u ? waLayer(baseL, baseType, ab, gx, gy, crop) : vec3(0.5);');
+    expect(f).toContain('c = mix(c, waLayer(bTex[i], (bTypes >> uint(5 * i)) & 31u, ab, gx, gy, crop), a);');
+    expect(f).toContain('c = terrainTexel(roadL, ab, gx, gy, crop);');
+    // the colour: tint then fog then output encode, in that order
+    const rc = f.slice(f.indexOf('vec3 retailColorWater('));
+    expect(rc.indexOf('dwWaSkyMix(')).toBeGreaterThan(0);
+    expect(rc.indexOf('dwWaSkyMix(')).toBeLessThan(rc.indexOf('mix( c, u_fogColor.rgb'));
+    expect(rc.indexOf('mix( c, u_fogColor.rgb')).toBeLessThan(rc.indexOf('acSRGBToLinear'));
+    expect(f).toContain('o_color = vec4(retailColorWater(texel.rgb, shadedLight(v_light) + glow, v_fog, v_rel, wW), 1.0);');
+  });
+  it('only terrain types 0x10-0x14 are water (the shipped bounds) and only 0x10 flows', () => {
+    const f = norm(wet.fragment);
+    expect(f).toContain('bool dwWaIsWater( uint t ) { return t >= 16u && t <= 20u; }');
+    expect(f).toContain('if ( type == 16u ) {');
+  });
+  it('level 0 inside the block leaves a water layer untouched (the E12 seam: the level uniform gates the variant)', () => {
+    const f = norm(wet.fragment);
+    expect(f).toContain('if ( !dwWaIsWater( type ) || u_waMisc.y < 0.5 ) return terrainTexel( layerPlus1, ab, gx, gy, crop );');
+    expect(f).toContain('if ( weight > 0.0 && u_waMisc.y > 0.5 ) {');
+  });
+});
+
+describe('Acgl2 frame path: FrameInput.water on and off', () => {
+  const target = { framebuffer: null, width: 640, height: 480 };
+  const water = (over: Partial<NonNullable<FrameInput['water']>> = {}): NonNullable<FrameInput['water']> => ({ level: 1, time: 3, loadRadius: 5, skyH: [0.7, 0.8, 0.9], skyZ: [0.1, 0.2, 0.9], ...over });
+  /** Run drawOpaque and report the land program the executor was handed. */
+  function landProgramOfDraw(r: ReturnType<typeof rig>): unknown {
+    let seen: unknown = 'none';
+    const exec = r.a.executor.execute.bind(r.a.executor);
+    r.a.executor.execute = ((list: Int32Array, count: number, ctx: { pipelines: readonly { program: unknown }[] }, ...rest: unknown[]) => {
+      seen = ctx.pipelines[PIPE_LAND].program;
+      return (exec as (...a: unknown[]) => unknown)(list, count, ctx, ...rest);
+    }) as typeof r.a.executor.execute;
+    r.a.drawOpaque(target);
+    r.a.executor.execute = exec as typeof r.a.executor.execute;
+    return seen;
+  }
+  const tableLand = (r: ReturnType<typeof rig>): unknown => r.a.standardPipelines()![PIPE_LAND].program;
+
+  it('OFF: a frame without water compiles no water program, creates no texture or buffer for it, draws the plain land program and uploads nothing extra', () => {
+    const r = rig();
+    const linksBefore = r.fake.count('linkProgram');
+    r.a.beginFrame(frame([0, 0, 0]));
+    const plainLand = tableLand(r);
+    expect(landProgramOfDraw(r)).toBe(plainLand);
+    r.a.beginFrame({ ...frame([0, 0, 0]), water: water({ level: 0 }) }); // level 0 = off, same as omitted
+    expect(landProgramOfDraw(r)).toBe(plainLand);
+    expect(r.a.waterSystem).toBeNull();
+    expect(r.a.waterDrawing).toBe(false);
+    expect(r.a.waterStats).toBeNull();
+    expect(r.fake.count('linkProgram')).toBe(linksBefore);
+    expect(r.fake.shaderSources().some((s) => s.includes('u_waField'))).toBe(false);
+    expect(r.fake.textures.some((t) => t.uploads.some((u) => u.w === fieldSize(25)))).toBe(false);
+    expect(r.w.waterFeed).toBeNull();
+  });
+  it('OFF is the same GL call stream as before the feature: the Water block and the field are never bound on a frame without water', () => {
+    const r = rig();
+    r.a.beginFrame(frame([0, 0, 0]));
+    r.a.drawOpaque(target);
+    r.fake.log.length = 0;
+    r.a.invalidateGlState();
+    r.a.beginFrame(frame([0, 0, 0]));
+    r.a.drawOpaque(target);
+    const names = r.fake.names();
+    const bindsOfWater = r.fake.log.filter((c) => c.name === 'bindBufferBase' && c.args[0] === r.fake.gl.UNIFORM_BUFFER && c.args[1] === UBO_BINDING_WATER);
+    expect(bindsOfWater).toEqual([]);
+    expect(names).not.toContain('texStorage2D');
+  });
+  it('ON: the first frame builds the field and starts compiling the water program; the frame after links it and draws the land through landWater', () => {
+    const r = rig();
+    r.a.beginFrame({ ...frame([0, 0, 0]), water: water() });
+    expect(r.a.waterSystem).not.toBeNull();
+    expect(r.w.waterFeed).not.toBeNull();
+    expect(r.a.waterDrawing).toBe(false); // still compiling: this frame draws the plain land
+    const plainLand = tableLand(r);
+    expect(landProgramOfDraw(r)).toBe(plainLand);
+    r.a.beginFrame({ ...frame([0, 0, 0]), water: water() });
+    expect(r.a.waterDrawing).toBe(true);
+    const drawn = landProgramOfDraw(r);
+    expect(drawn).not.toBe(plainLand);
+    expect(tableLand(r)).toBe(plainLand); // the table is put back after the list
+    expect(r.fake.shaderSources().filter((s) => s.includes('u_waField')).length).toBeGreaterThan(0);
+    // the field texture sits on its unit and the Water block on its binding during the draw
+    const w = r.a.waterSystem!;
+    expect(w.texture).not.toBeNull();
+    expect(TEX_UNIT_WATER).toBe(15);
+  });
+  it('ON: a terrain block attached or dropped through World reaches the field (the feed), including blocks attached BEFORE the first water frame', () => {
+    const r = rig();
+    const early = r.w.addBlock(idOf(10, 10));
+    r.w.setBlockTerrain(early, { landblockId: idOf(10, 10), heights: new Array(81).fill(0), terrain: terrainOf(10, 10, () => LAKE) });
+    r.a.beginFrame({ ...frame([0, 0, 0]), water: water() });
+    const sys = r.a.waterSystem!;
+    sys.drainAll();
+    expect(sys.field.waterByte(84, 84)).toBe(255); // fed from forEachTerrainSource
+    const late = r.w.addBlock(idOf(11, 10));
+    r.w.setBlockTerrain(late, { landblockId: idOf(11, 10), heights: new Array(81).fill(0), terrain: terrainOf(11, 10, () => LAKE) });
+    sys.drainAll();
+    expect(sys.field.waterByte(92, 84)).toBe(255); // fed by waterFeed
+    r.w.dropTerrain(late);
+    sys.drainAll();
+    expect(sys.field.waterByte(92, 84)).toBe(0);
+  });
+  it('ON then OFF: the next frame without water releases the field and the feed, and the plain land program is drawn again', () => {
+    const r = rig();
+    r.a.beginFrame({ ...frame([0, 0, 0]), water: water() });
+    r.a.beginFrame({ ...frame([0, 0, 0]), water: water() });
+    expect(r.a.waterDrawing).toBe(true);
+    r.a.beginFrame(frame([0, 0, 0]));
+    expect(r.a.waterSystem).toBeNull();
+    expect(r.w.waterFeed).toBeNull();
+    expect(landProgramOfDraw(r)).toBe(tableLand(r));
+  });
+  it('a link failure of the water program costs the water, not the world: acgl2 stays healthy and draws the plain land', () => {
+    const r = rig();
+    r.a.beginFrame({ ...frame([0, 0, 0]), water: water() });
+    r.fake.setOptions({ failLink: true });
+    r.a.beginFrame({ ...frame([0, 0, 0]), water: water() });
+    expect(r.a.waterProgramFailure).not.toBeNull();
+    expect(r.a.waterDrawing).toBe(false);
+    expect(r.a.health.ok).toBe(true);
+    expect(landProgramOfDraw(r)).toBe(tableLand(r));
+    r.a.beginFrame({ ...frame([0, 0, 0]), water: water() }); // stays off: no retry storm
+    expect(r.a.waterSystem).toBeNull();
+  });
+  it('the draw time of a streaming frame is bounded: a cold fill of hundreds of blocks drains in budget-sized slices over frames', () => {
+    const r = rig();
+    for (let i = 0; i < 60; i++) { const s = r.w.addBlock(idOf(10 + (i % 10), 10 + Math.floor(i / 10))); r.w.setBlockTerrain(s, { landblockId: idOf(10 + (i % 10), 10 + Math.floor(i / 10)), heights: new Array(81).fill(0), terrain: terrainOf(10, 10, () => LAND) }); }
+    r.a.beginFrame({ ...frame([0, 0, 0]), water: water() });
+    const sys = r.a.waterSystem!;
+    expect(sys.stats.unitsLastFrame).toBeGreaterThan(0);
+    expect(sys.stats.drainMsLastFrame).toBeLessThan(50); // the budget is 1 ms; a loose bound on a loaded test machine
+    let frames = 1;
+    while (!sys.idle && frames++ < 5000) r.a.beginFrame({ ...frame([0, 0, 0]), water: water() });
+    expect(sys.idle).toBe(true);
+  });
+});
+
+describe('the host: the level rule, the clock, the record and the frame input', () => {
+  it('waterLevelOf is the old rule: mirror 3, detail 2, base 1, else 0', () => {
+    expect(waterLevelOf({})).toBe(0);
+    expect(waterLevelOf({ water: true })).toBe(1);
+    expect(waterLevelOf({ water: true, waterdetail: true })).toBe(2);
+    expect(waterLevelOf({ water: true, waterdetail: true, watermirror: true })).toBe(3);
+    expect(waterLevelOf({ watermirror: true })).toBe(3);
+  });
+  const ctx = (effects: Record<string, boolean>, t = 40, radius = 25) => ({ effects, env: { cloudTime: () => t, terrainLoadRadius: () => radius } }) as never;
+  it('WaterHost writes level, wrapped clock, radius and the sky gradient colours when the water effect is on, only level 0 when off, and clears it after the frame', () => {
+    const record = createWaterRecord();
+    const gradient = createSkyGradientRecord();
+    gradient.bottom.set([0.8, 0.7, 0.6]); gradient.top.set([0.1, 0.2, 0.5]);
+    const h = new WaterHost({ record, gradient });
+    h.frame(ctx({ water: true }, WATER_CLOCK_PERIOD_S + 12.5, 17));
+    expect(record.level).toBe(1);
+    expect(record.time).toBeCloseTo(12.5, 6);
+    expect(record.loadRadius).toBe(17);
+    expect([...record.skyH]).toEqual([0.8, 0.7, 0.6]);
+    expect([...record.skyZ]).toEqual([0.1, 0.2, 0.5]);
+    h.endFrame();
+    expect(record.level).toBe(0);
+    h.frame(ctx({ water: false }));
+    expect(record.level).toBe(0);
+    expect(h.level).toBe(0);
+  });
+  it('the frame input carries the record as FrameInput.water only while the level is above 0, with its numbers', () => {
+    const record = createWaterRecord();
+    const b = new FrameInputBuilder({ camera: cameraRecordOf(), water: record, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 });
+    expect(b.build(true).water).toBeUndefined();
+    record.level = 1; record.time = 9; record.loadRadius = 11; record.skyH.set([0.5, 0.6, 0.7]); record.skyZ.set([0.2, 0.3, 0.4]);
+    const w = b.build(true).water!;
+    expect(w.level).toBe(1); expect(w.time).toBe(9); expect(w.loadRadius).toBe(11);
+    expect([...w.skyH]).toEqual([0.5, 0.6, 0.7]); expect([...w.skyZ]).toEqual([0.2, 0.3, 0.4]);
+    record.level = 0;
+    expect(b.build(true).water).toBeUndefined();
+  });
+  it('the record the host writes is what the system reads: a built input drives WaterSystem.beginFrame to the same Water block', () => {
+    const record = createWaterRecord();
+    record.level = 1; record.time = 77; record.loadRadius = 3; record.skyH.set([0.25, 0.5, 0.75]); record.skyZ.set([0.5, 0.5, 0.5]);
+    const b = new FrameInputBuilder({ camera: cameraRecordOf(), water: record, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 });
+    const fake = createFakeGl();
+    const sys = new WaterSystem(fake.gl, new GlStateCache(fake.gl), () => 0, 1e9);
+    sys.beginFrame(b.build(true).water!, 0, 0);
+    expect(sys.size).toBe(fieldSize(3));
+    const bufs = fake.created('buffer');
+    const ubo = fake.bufferBytes(bufs[bufs.length - 1])!;
+    const f = new Float32Array(ubo.buffer, ubo.byteOffset, WATER_BLOCK_BYTES / 4);
+    expect(f[WATER_BLOCK_OFFSET.time]).toBe(77);
+    expect(f[WATER_BLOCK_OFFSET.skyH + 1]).toBeCloseTo(0.5, 6);
+    expect(f[WATER_BLOCK_OFFSET.skyH + 2]).toBeCloseTo(0.75, 6);
+  });
+});
+
+// Keep `Acgl2` imported for the type-level pin that FrameInput.water is optional (a frame input built without it still compiles and is the off case).
+void (null as unknown as Acgl2);

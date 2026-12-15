@@ -3,6 +3,7 @@ import type { OptionSources } from './optionSources.js';
 import type { CellCamera } from '@ac/world-geom/records/cellVisibility.js';
 import type { CameraRecord } from '@ac/world-geom/records/camera.js';
 import { glowRecord as sharedGlow, type GlowRecord } from '@ac/world-geom/records/glow.js';
+import { waterRecord as sharedWater, type WaterRecord } from '@ac/world-geom/records/water.js';
 import { skyFog as sharedFog, skyLights as sharedLights, type SkyFogRecord, type SkyLightsRecord } from '@ac/world-geom/records/skyLight.js';
 
 /** The wrap period of `FrameInput.timeSec` in seconds: the core's `TEXTURE_SCROLL_PERIOD_S` (a test pins them equal; the renderer imports the core's types only). */
@@ -18,6 +19,8 @@ export interface FrameInputSources extends Partial<OptionSources> {
   lights?: SkyLightsRecord;
   /** The glow record (`records/glow`): this frame's lamp / torch glow gain (glowHost.ts writes it). Absent: the shared one. */
   glow?: GlowRecord;
+  /** The water record (`records/water`): this frame's Enhanced water level, clock and sky colours (waterHost.ts writes it). Absent: the shared one. */
+  water?: WaterRecord;
   /** The degrade controller's degMul in [-1, 1] (0 when there is none). */
   degMul(): number;
   /** Render::object_distance_2dsq as the degrade controller holds it (A5.4; `FrameInput.objectDistance2dSq`). Absent: acgl2 derives it from `degMul`. */
@@ -81,6 +84,9 @@ export class FrameInputBuilder {
   private readonly fogRec: SkyFogRecord;
   private readonly lightsRec: SkyLightsRecord;
   private readonly glowRec: GlowRecord;
+  private readonly waterRec: WaterRecord;
+  /** The `FrameInput.water` object, reused each frame (the input carries it only while the level is above 0). */
+  private readonly waterIn = { level: 0, time: 0, loadRadius: 0, skyH: new Float64Array(3), skyZ: new Float64Array(3) };
   private readonly cam: CellCamera;
   private readonly out: FrameInput;
   private frameNo = 0;
@@ -91,6 +97,7 @@ export class FrameInputBuilder {
     this.fogRec = src.fog ?? sharedFog;
     this.lightsRec = src.lights ?? sharedLights;
     this.glowRec = src.glow ?? sharedGlow;
+    this.waterRec = src.water ?? sharedWater;
     this.out = {
       view: this.view, proj: this.proj, cameraPos: this.cameraPos,
       env: {
@@ -132,6 +139,13 @@ export class FrameInputBuilder {
     this.out.ac1999LightCaps = this.src.ac1999LightCaps ? this.src.ac1999LightCaps() : undefined;
     this.out.landscapeTexScale = this.src.landscapeTexScale();
     this.out.glowGain = this.glowRec.gain;
+    const wr = this.waterRec;
+    if (wr.level > 0) {
+      const w = this.waterIn;
+      w.level = wr.level; w.time = wr.time; w.loadRadius = wr.loadRadius;
+      for (let i = 0; i < 3; i++) { w.skyH[i] = wr.skyH[i]; w.skyZ[i] = wr.skyZ[i]; }
+      this.out.water = w;
+    } else this.out.water = undefined;
     this.out.anisotropy = this.src.anisotropy();
     // The retail graphics option rows beyond the four above (optionSources.ts owns what each means); a source the host did not give is the field's default.
     const src = this.src;

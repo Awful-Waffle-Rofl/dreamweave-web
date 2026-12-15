@@ -152,6 +152,8 @@ export interface ShaderParams {
   surfacesPerRow: number;
   /** Compile the gl_DrawID variant (needs WEBGL_multi_draw). */
   multiDraw?: boolean;
+  /** Compile the `landWater` variant of the `land` program (Enhanced water level 1, shaders/water.ts). Absent or false: the program text is exactly the plain `land` program's. */
+  water?: boolean;
   /** The colour arrays are SRGB8_ALPHA8 (TextureArraysOptions.filterSpace 'linear'): every colour sample is encoded back to gamma space. A measurement mode, off by default. */
   linearTex?: boolean;
 }

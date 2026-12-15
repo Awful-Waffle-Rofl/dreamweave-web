@@ -14,7 +14,7 @@ import { skyVeilFragment, skyVeilStarsFragment, skyVeilStarsVertex, skyVeilVerte
 export type { ShaderParams } from './common.js';
 export { MULTIDRAW_MAX_RUN } from './common.js';
 
-export type ProgramName = 'land' | 'mesh' | 'punch' | 'shadow' | 'cell' | 'particle' | 'sky' | 'horizon' | 'marker' | 'skygrad' | 'veil' | 'veilstars' | 'meshMulti' | 'punchMulti' | 'cellMulti';
+export type ProgramName = 'land' | 'mesh' | 'punch' | 'shadow' | 'cell' | 'particle' | 'sky' | 'horizon' | 'marker' | 'skygrad' | 'veil' | 'veilstars' | 'meshMulti' | 'punchMulti' | 'cellMulti' | 'landWater';
 
 export interface ProgramSource {
   name: ProgramName;
@@ -51,4 +51,13 @@ export function multiProgramSources(p: ShaderParams): ProgramSource[] {
     { name: 'punchMulti', vertex: punchVertex(m), fragment: punchFragment() },
     { name: 'cellMulti', vertex: cellVertex(m), fragment: cellFragment(m) },
   ];
+}
+
+/**
+ * The `landWater` program (Enhanced water level 1): `land` with the water variant's fragment shader. Compiled in a ProgramSet of its own, when a frame first asks for water, so a link
+ * failure costs the water and not the world; never part of `programSources`, so a frame without water has the programs it always had.
+ */
+export function waterProgramSources(p: ShaderParams): ProgramSource[] {
+  const w: ShaderParams = { ...p, multiDraw: false, water: true };
+  return [{ name: 'landWater', vertex: landVertex(w), fragment: landFragment(w) }];
 }
