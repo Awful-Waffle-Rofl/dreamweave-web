@@ -35,8 +35,7 @@ import { recordFromRoot } from './_harness/objectRecordFixture.ts';
 import { hangCopy, takeCopyOff } from './_harness/heldCopyFixture.ts';
 import { applyViewerFade } from '../packages/renderer/src/scene/ViewerFade.ts';
 import {
-  PHYSICS_STATE_KEY, PART_TRANSLUCENCY_KEY, PART_TRANSLUCENCY_Q_KEY, PART_UNDRAWN_KEY, TRANSLUCENCY_KEY, morphTranslucencyToOriginal, setObjectTranslucency, setPartTranslucency,
-  setServerTranslucency, inheritPartTranslucency, carryPartTranslucency, drawAllParts, refreshRecord,
+  PHYSICS_STATE_KEY, setObjectTranslucency, setPartTranslucency, setServerTranslucency, refreshRecord,
 } from '../packages/renderer/src/models/ObjectTranslucency.ts';
 import { AnimationHookType } from '@ac/dat-parser';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.ts';
@@ -207,20 +206,18 @@ describe('selection blink reaches acgl2 as part luminosity and diffuse', () => {
 // ---------------------------------------------------------------------------------------------------------------- fade
 
 describe('a fade reaches acgl2 as part translucency', () => {
-  it('the one writer keeps an integer mirror of each part\'s translucency (millionths, a Smi) beside the double, and the examine-clone reset deletes both', () => {
+  it('the one writer keeps each part\'s translucency as an integer (millionths, a Smi) in the record, and nothing else', () => {
     const a = creature(0x80000019);
     setObjectTranslucency(a.mesh, 0.4);
     const parts = a.mesh.children.filter((c) => c.name.startsWith('part_'));
     expect(parts.length).toBeGreaterThan(1);
-    for (const p of parts) {
-      expect(p.userData[PART_TRANSLUCENCY_KEY]).toBe(0.4);
-      expect(p.userData[PART_TRANSLUCENCY_Q_KEY]).toBe(400000);
-      expect(Number.isInteger(p.userData[PART_TRANSLUCENCY_Q_KEY])).toBe(true);
+    for (let i = 0; i < parts.length; i++) {
+      expect(a.record.translucencyQ[i]).toBe(400000);
+      expect(Number.isInteger(a.record.translucencyQ[i])).toBe(true);
+      expect(Object.keys(parts[i].userData)).toEqual([]); // C1b-3f-3: no node carries the state
     }
     setObjectTranslucency(a.mesh, 0.123456789);
-    expect(parts[0].userData[PART_TRANSLUCENCY_Q_KEY]).toBe(123457);
-    morphTranslucencyToOriginal(a.mesh);
-    for (const p of parts) { expect(p.userData[PART_TRANSLUCENCY_KEY]).toBeUndefined(); expect(p.userData[PART_TRANSLUCENCY_Q_KEY]).toBeUndefined(); }
+    expect(a.record.translucencyQ[0]).toBe(123457);
   });
 
   it('a whole-object fade written by three\'s own setObjectTranslucency: the layer gets the value, then 1 (every part undrawn), then 0', () => {
@@ -480,12 +477,12 @@ describe('the material sync, allocation per frame (measured; the ceilings sit ju
     for (let k = 0; k < 90; k++) qVals.push(k * 10000); // millionths: what ObjectTranslucency writes into the record
     const rec = objs[1].record, nParts = objs[1].mesh.children.length;
     objs[0].lightLevels = LIGHT_HIGH;
-    if (fade) for (let p = 0; p < nParts; p++) rec.setPart(p, 400000, false, false, NaN, NaN);
+    if (fade) for (let p = 0; p < nParts; p++) rec.setPart(p, 400000, false, NaN, NaN);
     let n = 0;
     const step = (): void => {
       n++;
       if (blink) objs[0].lightLevels = levels[n & 1];
-      if (move) { const q = qVals[n % 90]; for (let p = 0; p < nParts; p++) rec.setPart(p, q, false, false, NaN, NaN); }
+      if (move) { const q = qVals[n % 90]; for (let p = 0; p < nParts; p++) rec.setPart(p, q, false, NaN, NaN); }
       r.feed.update(n, KNOBS);
     };
     r.run(3);
@@ -537,7 +534,7 @@ describe('the material sync, allocation per frame (measured; the ceilings sit ju
  * C1a-2: the part writers (models/ObjectTranslucency, models/PartMaterialState, effects/PhysicsScriptPlayer) file an object's part state into its `ObjectRecord`, the thing the
  * acgl2 object feed reads. The writers find the record through the root they are linked to (models/PartRecordLink); every case runs the REAL writer against a linked root and reads the
  * record, and the last ones run the feed over the result. Pinned by writer: a whole-object translucency, a single part, a Cloaked object, a script's luminosity / diffusion, a mesh
- * built after the part state was set, a rebuilt part carrying the old one's state, drawAllParts and the examine reset on a LINKED root, the PhysicsScript hooks, and the link's
+ * built after the part state was set, a part state that outlives its node, an examine clone, the PhysicsScript hooks, and the link's
  * boundaries (a clone, a held copy's part and an unlinked old root write nothing).
  */
 function figure(n = 3): { root: THREE.Group; parts: THREE.Group[]; meshes: THREE.Mesh[]; rec: ObjectRecord } {
@@ -568,12 +565,12 @@ describe('a linked root: its parts are filed into the record when it is built', 
     const rec = new ObjectRecord(); linkPartRecord(root, rec); refreshRecord(root);
     expect(Array.from(rec.partLive.subarray(0, 4))).toEqual([1, 0, 1, 1]);
   });
-  it('state a part already carries when the root is linked is filed too (a player model faded before its record exists)', () => {
+  it('a record that already carries a part\'s state keeps it when a root is linked to it (a rebuilt model: the slot outlives the node)', () => {
     const root = new THREE.Group();
     const p = new THREE.Group(); p.name = 'part_0'; p.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshLambertMaterial()));
     root.add(p);
-    setPartTranslucency(p, 0.5);
-    const rec = new ObjectRecord(); linkPartRecord(root, rec); refreshRecord(root);
+    const rec = new ObjectRecord(); rec.setPart(0, 500000, false, NaN, NaN);
+    linkPartRecord(root, rec); refreshRecord(root);
     expect(q(rec, 0)).toBe(500000);
   });
 });
@@ -585,13 +582,13 @@ describe('setObjectTranslucency / setServerTranslucency', () => {
     for (let i = 0; i < 3; i++) expect(q(rec, i)).toBe(123457);
     expect(rec.liveTranslucency).toBeCloseTo(0.123456789, 12);
   });
-  it('1 hides every part (partHidden, and an undrawn mesh under it), 0 brings them back', () => {
+  it('1 hides every part (partHidden), 0 brings them back', () => {
     const { root, rec, meshes } = figure();
     setObjectTranslucency(root, 1);
-    for (let i = 0; i < 3; i++) { expect(rec.partHidden[i]).toBe(1); expect(rec.undrawnKids[i]).toBe(1); }
-    expect(meshes[0].visible).toBe(false); // the three mirror still hides its mesh
+    for (let i = 0; i < 3; i++) expect(rec.partHidden[i]).toBe(1);
+    expect(meshes[0].visible).toBe(true); // C1b-3f-3: no mesh is marked
     setObjectTranslucency(root, 0);
-    for (let i = 0; i < 3; i++) { expect(rec.partHidden[i]).toBe(0); expect(rec.undrawnKids[i]).toBe(0); expect(q(rec, i)).toBe(0); }
+    for (let i = 0; i < 3; i++) { expect(rec.partHidden[i]).toBe(0); expect(q(rec, i)).toBe(0); }
     expect(rec.liveTranslucency).toBe(0);
   });
   it('the server value is the floor: a later fade below it is clamped up, in the record as on the root', () => {
@@ -601,7 +598,7 @@ describe('setObjectTranslucency / setServerTranslucency', () => {
     setObjectTranslucency(root, 0.1);
     expect(q(rec, 1)).toBe(400000);
     expect(rec.liveTranslucency).toBeCloseTo(0.4, 12);
-    expect(root.userData[TRANSLUCENCY_KEY]).toBeCloseTo(0.4, 12);
+    expect(rec.translucencyOriginal).toBeCloseTo(0.4, 12);
   });
   it('a Cloaked object: its parts are not written (as three leaves them), the object value is', () => {
     const { root, rec } = figure();
@@ -620,22 +617,15 @@ describe('setObjectTranslucency / setServerTranslucency', () => {
 });
 
 describe('a single part', () => {
-  it('fade between 0 and 1 writes that slot alone; 1 hides it (no mesh of its own marked when it has none); back to 0 restores', () => {
-    const { parts, rec, meshes } = figure();
+  it('fade between 0 and 1 writes that slot alone; 1 hides it and keeps its value; back to 0 restores', () => {
+    const { parts, rec } = figure();
     setPartTranslucency(parts[1], 0.5);
     expect([q(rec, 0), q(rec, 1), q(rec, 2)]).toEqual([0, 500000, 0]);
     setPartTranslucency(parts[1], 1);
     expect([rec.partHidden[0], rec.partHidden[1], rec.partHidden[2]]).toEqual([0, 1, 0]);
-    expect(rec.undrawnKids[1]).toBe(1); expect(meshes[1].userData[PART_UNDRAWN_KEY]).toBe(true);
+    expect(q(rec, 1)).toBe(500000);
     setPartTranslucency(parts[1], 0);
-    expect([rec.partHidden[1], rec.undrawnKids[1], q(rec, 1)]).toEqual([0, 0, 0]);
-  });
-  it('a mesh already undrawn by someone else is not marked, so the slot is hidden but its kids are not undrawn', () => {
-    const { parts, rec, meshes } = figure();
-    meshes[0].visible = false; // e.g. a degrade level swapped out
-    setPartTranslucency(parts[0], 1);
-    expect(rec.partHidden[0]).toBe(1);
-    expect(rec.undrawnKids[0]).toBe(0);
+    expect([rec.partHidden[1], q(rec, 1)]).toEqual([0, 0]);
   });
   it('a script\'s luminosity and diffusion are filed per part, each alone', () => {
     const { parts, rec } = figure();
@@ -655,54 +645,50 @@ describe('a single part', () => {
   });
 });
 
-describe('a mesh built after the part state was set, and a rebuilt part', () => {
-  it('inheritPartTranslucency: a lazily built level of a hidden part is undrawn and the slot says so', () => {
+describe('a part\'s state outlives its node (a lazily built level, a rebuilt part: CPartArray::SetPart swaps only the GfxObj)', () => {
+  it('a level built after the part was hidden changes nothing: the slot is the state', () => {
     const { parts, rec } = figure();
     setPartTranslucency(parts[0], 1);
-    const built = new THREE.Group(); built.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshLambertMaterial()));
-    parts[0].add(built);
-    inheritPartTranslucency(parts[0], built, []);
+    parts[0].add(new THREE.Group().add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshLambertMaterial())));
     expect(rec.partHidden[0]).toBe(1);
   });
-  it('carryPartTranslucency: the part\'s replacement under the same root takes the old one\'s translucency and hidden bit, and the slot follows', () => {
+  it('a part\'s replacement under the same root keeps the old one\'s translucency and hidden bit: refreshRecord leaves a staying slot\'s values', () => {
     const { root, parts, rec } = figure();
     setPartTranslucency(parts[1], 0.5);
     setPartTranslucency(parts[2], 1);
     const n1 = new THREE.Group(); n1.name = 'part_1'; n1.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshLambertMaterial()));
     const n2 = new THREE.Group(); n2.name = 'part_2'; n2.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshLambertMaterial()));
     root.remove(parts[1]); root.remove(parts[2]); root.add(n1); root.add(n2);
-    carryPartTranslucency(parts[1], n1); carryPartTranslucency(parts[2], n2);
+    refreshRecord(root);
     expect(q(rec, 1)).toBe(500000);
     expect(rec.partHidden[2]).toBe(1);
+    setPartTranslucency(n1, 0);
+    expect(q(rec, 1)).toBe(0);
   });
-});
-
-describe('drawAllParts and the examine reset on a linked root keep the record in step', () => {
-  it('drawAllParts clears every part\'s hidden state in the record', () => {
-    const { root, rec } = figure();
-    setObjectTranslucency(root, 1);
-    drawAllParts(root);
-    for (let i = 0; i < 3; i++) { expect(rec.partHidden[i]).toBe(0); expect(rec.undrawnKids[i]).toBe(0); }
-  });
-  it('morphTranslucencyToOriginal drops the parts\' state and applies the floor', () => {
+  it('a part that is gone loses its slot\'s state; one that is new starts at the defaults', () => {
     const { root, parts, rec } = figure();
-    setServerTranslucency(root, 0.2);
-    setPartTranslucency(parts[1], 0.8);
-    morphTranslucencyToOriginal(root);
-    expect([q(rec, 0), q(rec, 1), q(rec, 2)]).toEqual([200000, 200000, 200000]);
+    setPartTranslucency(parts[2], 0.5);
+    root.remove(parts[2]);
+    const p3 = new THREE.Group(); p3.name = 'part_3'; root.add(p3);
+    refreshRecord(root);
+    expect(Array.from(rec.partLive.subarray(0, 4))).toEqual([1, 1, 0, 1]);
+    expect([q(rec, 2), q(rec, 3)]).toEqual([0, 0]);
   });
 });
 
-describe('the link\'s boundaries', () => {
+describe('an unlinked root (an examine clone) is not written, and the record\'s own state is the object\'s', () => {
   it('a clone of a linked root has no record: writing it writes nothing, and the original is untouched', () => {
     const { root, rec } = figure();
     const clone = root.clone(true);
     setObjectTranslucency(clone, 1);
-    drawAllParts(clone);
-    morphTranslucencyToOriginal(clone);
+    setServerTranslucency(clone, 0.5);
     for (let i = 0; i < 3; i++) { expect(q(rec, i)).toBe(0); expect(rec.partHidden[i]).toBe(0); }
     expect(rec.liveTranslucency).toBeNaN();
+    expect(rec.translucencyOriginal).toBe(0);
   });
+});
+
+describe('the link\'s boundaries', () => {
   it('an unlinked root (the old mesh of a rebuild, a deleted object) writes nothing, so a pooled record the next object owns stays its own', () => {
     const a = figure(), b = figure();
     unlinkPartRecord(a.root);
@@ -799,11 +785,11 @@ describe('the feed over a record the real writers filled (C1a-2)', () => {
     expect(l.find((e) => e[2] === 1)![3]).toBeCloseTo(0.6, 6);
     expect(l.filter((e) => e[2] !== 1 && e[3] !== -1)).toEqual([]);
   });
-  it('the feed reads the record only: part flags and a live translucency scribbled on the three nodes with the record untouched change nothing', () => {
+  it('the feed reads the record only: the retired part keys scribbled on the three nodes change nothing', () => {
     const a = creature(0x80000b04);
     const r = rig([a]); r.run(2);
     for (const p of a.mesh.children) { p.userData.acPartHidden = true; p.userData.acPartTranslucencyQ = 900000; p.userData.acScriptPartMaterial = { luminous: 1 }; }
-    a.mesh.userData[TRANSLUCENCY_KEY] = 0.9;
+    a.mesh.userData.acTranslucency = 0.9;
     r.run(2);
     expect(r.layer.log).toEqual([]);
   });
@@ -846,7 +832,6 @@ describe('ServerObjectManager: the record follows the object\'s part nodes (buil
   const makeSom = (parts: { n: number }): ServerObjectManager =>
     new ServerObjectManager({ createSetupMeshWithOverrides: () => (parts.n < 0 ? null : group(parts.n)), loadSetupModel: () => null } as never, { loadPaletteColors: () => null } as never, new THREE.Scene());
   const partNodes = (root: THREE.Object3D): THREE.Object3D[] => root.children.filter((c) => /^part_\d+$/.test(c.name));
-  const qOfNode = (n: THREE.Object3D): number => (typeof n.userData[PART_TRANSLUCENCY_Q_KEY] === 'number' ? n.userData[PART_TRANSLUCENCY_Q_KEY] : 0);
 
   it('a built object has one live slot per part node, a faded part carries its translucency, and an appearance change re-files the NEW mesh\'s parts', () => {
     const parts = { n: 3 };
@@ -858,8 +843,7 @@ describe('ServerObjectManager: the record follows the object\'s part nodes (buil
     expect(partNodes(first)).toHaveLength(3);
     for (let i = 0; i < 3; i++) expect(rec.partLive[i]).toBe(1);
     setPartTranslucency(first.getObjectByName('part_1')!, 0.5);
-    expect(rec.translucencyQ[1]).toBe(qOfNode(first.getObjectByName('part_1')!));
-    expect(rec.translucencyQ[1]).toBeGreaterThan(0);
+    expect(rec.translucencyQ[1]).toBe(500000);
     // The appearance change builds a different mesh with MORE parts: the record's live slots are the new mesh's part nodes, not the old three.
     parts.n = 5;
     som.updateAppearance(desc(0x50000001, 1));
@@ -869,12 +853,12 @@ describe('ServerObjectManager: the record follows the object\'s part nodes (buil
     const nodes = partNodes(next);
     expect(nodes).toHaveLength(5);
     for (let i = 0; i < 5; i++) expect(rec.partLive[i], `slot ${i}`).toBe(1);
-    for (let i = 0; i < 5; i++) expect(rec.translucencyQ[i], `q ${i}`).toBe(qOfNode(nodes[i]));
+    // the part's state outlives its node (CPartArray::SetPart swaps only the GfxObj): slot 1 keeps its fade, the new slots start at the defaults
+    for (let i = 0; i < 5; i++) expect(rec.translucencyQ[i], `q ${i}`).toBe(i === 1 ? 500000 : 0);
     // A fade written on the new mesh reaches the record; one written on the OLD (now unlinked) root does not.
     setPartTranslucency(next.getObjectByName('part_1')!, 0.25);
     const q = rec.translucencyQ[1];
-    expect(q).toBe(qOfNode(next.getObjectByName('part_1')!));
-    expect(q).toBeGreaterThan(0);
+    expect(q).toBe(250000);
     setPartTranslucency(first.getObjectByName('part_1')!, 0.9);
     expect(rec.translucencyQ[1]).toBe(q);
     // And the other way: an appearance change to FEWER parts leaves exactly the new count live.
@@ -897,7 +881,6 @@ describe('ServerObjectManager: the record follows the object\'s part nodes (buil
     // The record is now in the pool, reset. A script that still holds the old anchor writes through the stale root BEFORE the next object acquires the record: the write must not land in it
     // (re-linking the record to the next object's root would cut the stale root off too late: the pooled record is not reset again on acquire).
     setPartTranslucency(stale.getObjectByName('part_1')!, 0.9);
-    drawAllParts(stale);
     for (let i = 0; i < 3; i++) { expect(recA.translucencyQ[i] ?? 0, `pooled slot ${i}`).toBe(0); expect(recA.partLive[i] ?? 0, `pooled live ${i}`).toBe(0); }
     expect(recA.version).toBe(versionAtDelete); // nothing touched the pooled record
     const b = som.createObject(data(0x50000012))!;
@@ -1047,7 +1030,7 @@ describe('the feed reads a held copy\'s record', () => {
     r.run(3);
     const ch = attachedHandle(r);
     expect(r.layer.log.filter((e) => e[0] === 't' && e[1] === ch).pop()).toEqual(['t', ch, -1, 0.5]);
-    copy.userData[TRANSLUCENCY_KEY] = 0.25; refreshRecord(copy);
+    setObjectTranslucency(copy, 0.25);
     r.run(3);
     expect(r.layer.log.filter((e) => e[0] === 't' && e[1] === ch).pop()).toEqual(['t', ch, -1, 0.25]);
   });

@@ -266,9 +266,9 @@ describe('part state on the record: bytes per update (allocPerFrame)', () => {
       const g = new THREE.Group();
       for (let p = 0; p < PARTS; p++) { const part = new THREE.Group(); part.name = `part_${p}`; g.add(part); }
       const record = recordFromRoot(g, 0xa9b40000 + i);
-      record.setPart(1, 500_000, false, false, NaN, NaN); // half translucent
-      record.setPart(2, 250_000, false, false, NaN, NaN); // a quarter translucent
-      record.setPart(3, 0, false, false, 0.6, NaN); // script luminosity
+      record.setPart(1, 500_000, false, NaN, NaN); // half translucent
+      record.setPart(2, 250_000, false, NaN, NaN); // a quarter translucent
+      record.setPart(3, 0, false, 0.6, NaN); // script luminosity
       records.push(record);
       world.set(0x80000200 + i, {
         guid: 0x80000200 + i, setupId: 0x02000001 + (i % 7), itemType: ItemType.Creature, objectDescFlags: 0, mesh: g, record, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [],
@@ -285,7 +285,7 @@ describe('part state on the record: bytes per update (allocPerFrame)', () => {
     for (let i = 0; i < 6; i++) feed.update(++t, K);
     const step = (): void => {
       const x = xs[t & 63], q = qs[t & 63];
-      for (let i = 0; i < M; i++) { records[i].pos[0] = x; if (fading) records[i].setPart(1, q, false, false, NaN, NaN); }
+      for (let i = 0; i < M; i++) { records[i].pos[0] = x; if (fading) records[i].setPart(1, q, false, NaN, NaN); }
       feed.update(++t, K);
     };
     sink.length = 0; drawnParts(feed, world.values(), sink);

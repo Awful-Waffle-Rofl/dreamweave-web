@@ -41,11 +41,10 @@ import type { ServerObject } from '../packages/renderer/src/world/ServerObjectMa
 import { copyRecord, hangCopy, takeCopyOff } from './_harness/heldCopyFixture.ts';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.ts';
 import { AnimationHookType } from '@ac/dat-parser';
-import { PART_HIDDEN_KEY, PART_TRANSLUCENCY_Q_KEY, PART_UNDRAWN_KEY, recordPart, refreshRecord } from '../packages/renderer/src/models/ObjectTranslucency.ts';
-import { PART_SCRIPT_MATERIAL_KEY } from '../packages/renderer/src/models/PartMaterialState.ts';
+import { refreshRecord, setPartTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.ts';
+import { setPartMaterialValue } from '../packages/renderer/src/models/PartMaterialState.ts';
 import { Acgl2CellFeedHub, type CellFrameSources } from '../packages/renderer/src/dreamweave/acgl2/cellFeed.ts';
 import type { LightInfo } from '@ac/dat-parser/file-types/SetupModel.js';
-import { TRANSLUCENCY_KEY } from '../packages/renderer/src/models/ObjectTranslucency.ts';
 import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { recordFromRoot } from './_harness/objectRecordFixture.ts';
 import { noopGl } from './_harness/acgl2NoopGl.ts';
@@ -894,22 +893,19 @@ function effective(layer: FakeLayer, kind: 't' | 'l' | 'd', h: number, init: num
   return out;
 }
 
-/** A part flag written by hand on `node` (a part, or one of its meshes) is filed into the object's record the way the writers in ObjectTranslucency / PartMaterialState end. */
-function filed(node: THREE.Object3D): void { recordPart(node.name.startsWith('part_') ? node : node.parent!); }
-
 describe('M6: a creature in any per-part state is DRAWN by acgl2 (per-part writes), never declined', () => {
-  const keys: Array<[string, (o: Fed) => THREE.Object3D, string, unknown, (layer: FakeLayer, h: number) => void]> = [
-    ['PART_HIDDEN (a part with no draw, on the part node)', (o) => o.mesh.getObjectByName('part_2')!, PART_HIDDEN_KEY, true,
+  // Each state is written by the real writer (ObjectTranslucency / PartMaterialState: the record's part slot); `set` applies it to an object and `clear` takes it off again.
+  const keys: Array<[string, (o: Fed) => void, (o: Fed) => void, (layer: FakeLayer, h: number) => void]> = [
+    ['part hidden (a part with no draw)', (o) => setPartTranslucency(o.mesh.getObjectByName('part_2')!, 1), (o) => setPartTranslucency(o.mesh.getObjectByName('part_2')!, 0),
       (layer, h) => expect(effective(layer, 't', h, 0)).toEqual([0, 0, 1, 0, 0, 0])],
-    ['PART_UNDRAWN (on one of the part\'s meshes)', (o) => o.mesh.getObjectByName('part_3')!.children[0]!, PART_UNDRAWN_KEY, true,
-      (layer, h) => expect(effective(layer, 't', h, 0)).toEqual([0, 0, 0, 1, 0, 0])],
-    ['PART_SCRIPT_MATERIAL (script luminosity / diffusion on a part)', (o) => o.mesh.getObjectByName('part_1')!, PART_SCRIPT_MATERIAL_KEY, { luminous: 1, diffuse: 0.5 },
+    ['script material (luminosity / diffusion on a part)', (o) => { const p = o.mesh.getObjectByName('part_1')!; setPartMaterialValue('luminous', p, 1); setPartMaterialValue('diffuse', p, 0.5); },
+      (o) => o.record.setPart(1, 0, false, NaN, NaN),
       (layer, h) => { expect(effective(layer, 'l', h, -1)).toEqual([-1, 1, -1, -1, -1, -1]); expect(effective(layer, 'd', h, 1)).toEqual([1, 0.5, 1, 1, 1, 1]); }],
   ];
-  for (const [name, node, key, value, pins] of keys) {
+  for (const [name, set, clear, pins] of keys) {
     it(`${name}: created and drawn with the part written; the flag cleared, the whole-object values come back; set later, it stays drawn`, () => {
       const a = plain(0x80000070, 0x02000001, ItemType.Creature, 10), b = plain(0x80000071, 0x02000002, ItemType.Creature, 20);
-      node(a).userData[key] = value; filed(node(a));
+      set(a);
       const r = rig([a, b]);
       r.feed.traceWhy(true);
       r.run(3);
@@ -926,12 +922,12 @@ describe('M6: a creature in any per-part state is DRAWN by acgl2 (per-part write
       const n = r.layer.matCalls.length; r.run(3);
       expect(r.layer.matCalls.length).toBe(n);
       const creates = r.layer.creates;
-      delete node(a).userData[key]; filed(node(a)); // a writer of the flags files the part into the record the feed reads (ObjectTranslucency / PartMaterialState do)
+      clear(a);
       r.run(2);
       expect(effective(r.layer, 't', ha, 0)).toEqual(Array(PARTS).fill(0));
       expect(effective(r.layer, 'l', ha, -1)).toEqual(Array(PARTS).fill(-1));
       expect(effective(r.layer, 'd', ha, 1)).toEqual(Array(PARTS).fill(1));
-      node(b).userData[key] = value; filed(node(b));
+      set(b);
       r.run(2);
       pins(r.layer, hb);
       expect(r.layer.creates).toBe(creates); // never rebuilt, never unfiled
@@ -942,7 +938,7 @@ describe('M6: a creature in any per-part state is DRAWN by acgl2 (per-part write
 
   it('parts at different translucencies (a PartTranslucency hook) are each written with their own value; the root\'s viewer fade combines with every one', () => {
     const a = plain(0x80000072, 0x02000001, ItemType.Creature, 10);
-    const set = (i: number, q: number): void => { const p = a.mesh.getObjectByName(`part_${i}`)!; p.userData[PART_TRANSLUCENCY_Q_KEY] = q; recordPart(p); };
+    const set = (i: number, q: number): void => { setPartTranslucency(a.mesh.getObjectByName(`part_${i}`)!, q / 1e6); };
     set(1, 250000); set(4, 500000);
     const r = rig([a]);
     r.run(2);
@@ -957,7 +953,7 @@ describe('M6: a creature in any per-part state is DRAWN by acgl2 (per-part write
 
   it('a script value on a part wins over the selection highlight on that part, the highlight reaches the others, and it restores', () => {
     const a = plain(0x80000073, 0x02000001, ItemType.Creature, 10);
-    a.mesh.getObjectByName('part_1')!.userData[PART_SCRIPT_MATERIAL_KEY] = { luminous: 0.7 }; recordPart(a.mesh.getObjectByName('part_1')!);
+    setPartMaterialValue('luminous', a.mesh.getObjectByName('part_1')!, 0.7);
     const r = rig([a]);
     r.run(2);
     const h = r.feed.handleOf(a.guid);
@@ -975,7 +971,7 @@ describe('M6: a creature in any per-part state is DRAWN by acgl2 (per-part write
     const tr = plain(0x80000041, 0x02000005, ItemType.Creature, 20), tf = plain(0x80000042, 0x02000006, ItemType.Creature, 30), op = plain(0x80000043, 0x02000007, ItemType.Creature, 40);
     for (const o of [tr, tf, op]) { o.mesh.clear(); refreshRecord(o.mesh); } // a root with no parts: the record has no slots
     (tr as { translucency: number }).translucency = 0.5;
-    tf.mesh.userData[TRANSLUCENCY_KEY] = 0.3; tf.record.liveTranslucency = 0.3; // setObjectTranslucency writes both
+    tf.record.liveTranslucency = 0.3; // setObjectTranslucency writes it
     const r = rig([tr, tf, op]);
     r.feed.traceWhy(true);
     r.run(2);
@@ -986,8 +982,8 @@ describe('M6: a creature in any per-part state is DRAWN by acgl2 (per-part write
     expect(r.layer.matCalls.filter((c) => c[1] === r.feed.handleOf(tf.guid))).toEqual([['t', r.feed.handleOf(tf.guid), -1, 0.3]]);
     expect(r.layer.matCalls.filter((c) => c[1] === r.feed.handleOf(op.guid))).toEqual([]);
     (tr as { translucency: number }).translucency = 0;
-    tr.mesh.userData[TRANSLUCENCY_KEY] = 0; tr.record.liveTranslucency = 0;
-    tf.mesh.userData[TRANSLUCENCY_KEY] = 0; tf.record.liveTranslucency = 0;
+    tr.record.liveTranslucency = 0;
+    tf.record.liveTranslucency = 0;
     r.run(2);
     expect(r.layer.live.size).toBe(3);
     expect(effective(r.layer, 't', r.feed.handleOf(tr.guid), 0)[0]).toBe(0);
@@ -1000,8 +996,8 @@ describe('M6: a creature in any per-part state is DRAWN by acgl2 (per-part write
     (item as { physics: unknown }).physics = { scale: 1 };
     const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
     for (let i = 0; i < 2; i++) { const p = new THREE.Group(); p.name = `part_${i}`; p.add(new THREE.Mesh()); copy.add(p); }
-    copy.getObjectByName('part_1')!.userData[PART_HIDDEN_KEY] = true;
     hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
+    setPartTranslucency(copy.getObjectByName('part_1')!, 1);
     const r = rig([holder, item]);
     r.run(3);
     expect(r.feed.isDrawn(holder.guid)).toBe(true);

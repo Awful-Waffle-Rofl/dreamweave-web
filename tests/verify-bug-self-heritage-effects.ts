@@ -260,8 +260,10 @@ describe('C1b-3e-3 - the self record holds the player\'s parts exactly while the
     fileSelfParts(rec, setup(3) as never, 0x65);
     rec.setPart(1, 400000, false, false, 0.5, NaN);
     rec.liveTranslucency = 0.4; // the object's own fade a script left
+    rec.translucencyOriginal = 0.3; // the floor an earlier object left (#679)
     expect(fileSelfParts(rec, setup(3) as never, 0x65)).toBe(3);
     expect(Number.isNaN(rec.liveTranslucency)).toBe(true);
+    expect(rec.translucencyOriginal).toBe(0);
     expect(rec.translucencyQ[1]).toBe(0);
     expect(Number.isNaN(rec.luminous[1])).toBe(true);
   });

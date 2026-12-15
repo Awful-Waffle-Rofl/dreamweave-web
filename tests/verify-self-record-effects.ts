@@ -66,6 +66,15 @@ describe('a script on the self record writes the record\'s part slots (the feed 
     expect(self.partHidden[0]).toBe(0);
   });
 
+  it('the object\'s own floor is the record\'s translucencyOriginal: a fade below it is clamped up to it (CPhysicsObj::SetTranslucencyInternal @ 0050f960)', () => {
+    const { self, player } = rig();
+    self.translucencyOriginal = 0.4;
+    player.play(scriptOf([{ startTime: 0, hook: { type: 'Transparent', start: 0.1, end: 0.1, time: 0 } }]), self);
+    player.update(0.01);
+    expect(self.liveTranslucency).toBeCloseTo(0.4, 6);
+    for (let p = 0; p < PARTS; p++) expect(self.translucencyQ[p]).toBe(400000);
+  });
+
   it('a glow and a dimming land on their part; a part with no value stays at none', () => {
     const { self, player } = rig();
     player.play(scriptOf([

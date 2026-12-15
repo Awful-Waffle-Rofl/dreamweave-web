@@ -20,7 +20,7 @@
  */
 import type * as THREE from 'three';
 import type { PhysicsScript } from '@ac/dat-parser';
-import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
+import { RECORD_NONE, type ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { resolveSetupParts, type SetupPartsSource } from '@ac/world-geom/setupParts.js';
 import { playCreationDefaultScript } from '../effects/PlayScriptResolve.js';
 import { scriptAnchor } from '../effects/ScriptAnchors.js';
@@ -80,7 +80,7 @@ export function fileSelfParts(record: ObjectRecord, setup: SetupPartsSource, pla
   record.clearParts();
   const parts = resolveSetupParts(setup, placementKey);
   for (let i = 0; i < parts.length; i++) record.ensurePart(parts[i].partIndex);
-  record.liveTranslucency = NaN;
+  record.liveTranslucency = RECORD_NONE; record.translucencyOriginal = 0; // the record outlives the object it was filed for: its script fade and the object's own floor start fresh (#679's record fields)
   return record.partCount;
 }
 

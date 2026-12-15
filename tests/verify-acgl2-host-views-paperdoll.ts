@@ -466,6 +466,12 @@ describe('the paperdoll figure source (UIHost.paperdollFigure)', () => {
     expect(state.appearanceCalls).toBe(1);
   });
 
+  it('a Hidden (translucency 1) or faded local player at login is still the figure the doll shows: the source carries no translucency field, so the view draws no setTranslucency call', () => {
+    const { get } = source();
+    const fig = get()!;
+    expect(Object.keys(fig).sort()).toEqual(['appearance', 'desc', 'objScale', 'setupId']);
+  });
+
   it('a model rebuilt in place under the same look (streamed files landed) gets its appearance made again', () => {
     const { state, get } = source();
     const first = get()!.appearance;

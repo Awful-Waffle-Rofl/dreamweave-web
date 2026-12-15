@@ -15,7 +15,6 @@ import { describe, it, expect, afterEach } from 'vitest';
 import * as THREE from 'three';
 import { MaterialFactory, overrideCacheKey } from '../packages/renderer/src/models/MaterialFactory.js';
 import { disposeObjectTree, isSharedMaterial } from '../packages/renderer/src/models/MaterialOwnership.js';
-import { setObjectTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.js';
 import { Surface } from '@ac/dat-parser/file-types/Surface.js';
 
 const SURFACE = 0x08000123;
@@ -97,19 +96,6 @@ describe('PERF.override-material-share — identical objects share their overrid
   it('outside an object build every call is a fresh material (degrade levels, previews)', () => {
     const mf = factory();
     expect(mf.getMaterial(SURFACE, undefined, undefined, palette(1))).not.toBe(mf.getMaterial(SURFACE, undefined, undefined, palette(1)));
-  });
-
-  it('a fade on one object never touches its identical twin', () => {
-    const mf = factory();
-    const a = build(mf, [[undefined, palette(3)]]);
-    const b = build(mf, [[undefined, palette(3)]]);
-    const shared = mats(a)[0];
-    setObjectTranslucency(a.root, 0.6);
-    expect(mats(a)[0].opacity).toBeCloseTo(0.4, 6);
-    expect(shared.opacity).toBe(1);
-    expect(mats(b)[0]).toBe(shared);
-    setObjectTranslucency(a.root, 0);
-    expect(mats(a)[0]).toBe(shared); // PERF.restored-copy-release
   });
 
   it('tearing an object down leaves the set for its twin; the sweep frees it once nothing draws it', () => {

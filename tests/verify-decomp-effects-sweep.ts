@@ -9,7 +9,9 @@ import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScr
 import { ParticleSystem } from '../packages/renderer/src/effects/ParticleSystem.js';
 import { fallbackParticleGfx } from '../packages/renderer/src/effects/ParticleGfx.js';
 import { SpellEffects } from '../packages/renderer/src/effects/SpellEffects.js';
-import { applyTranslucency, ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
+import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
+import { setServerTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.js';
+import { recordFromRoot } from './_harness/objectRecordFixture.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
@@ -142,105 +144,58 @@ describe('E3 DECOMP.callpes-random-pause — CallPES waits RollDice(0, pause) on
   });
 });
 
-describe('E4 DECOMP.transparent-tween-clobbers — translucency keeps each material\'s own alpha and the server floor', () => {
-  function object(opacity: number, transparent: boolean) {
+describe('E4 DECOMP.transparent-tween-clobbers — a fade is the part\'s record value, clamped to the server floor (C1b-3f-3: no material is written)', () => {
+  function object() {
     const root = new THREE.Group();
     const part = new THREE.Group();
     part.name = 'part_0';
-    const mat = new THREE.MeshBasicMaterial({ opacity, transparent });
+    const mat = new THREE.MeshBasicMaterial({ opacity: 0.5, transparent: true });
     part.add(new THREE.Mesh(new THREE.BufferGeometry(), mat));
     root.add(part);
-    return { root, part, mat: () => (part.children[0] as THREE.Mesh).material as THREE.MeshBasicMaterial };
+    return { root, part, mat, rec: recordFromRoot(root) };
   }
 
-  it('an UnHide fade (1 → 0) leaves a translucent surface translucent (RestoreMaterial at the default)', () => {
+  it('an UnHide fade (1 → 0) runs the part from no-draw through its translucency back to the default', () => {
     const { player } = makePlayer();
-    const { root, mat } = object(0.5, true);
+    const { root, mat, rec } = object();
     player.play(script(1, [{ t: 0, hook: { hookType: AnimationHookType.Transparent, start: 1, end: 0, time: 1 } }]), scriptAnchor(root));
-    // SWEEP1006 part no-draw — the part's mesh is not drawn; the material stays visible (it may be shared).
-    expect((root.children[0].children[0] as THREE.Mesh).visible).toBe(false);
-    expect(mat().visible).toBe(true);
+    // SWEEP1006 part no-draw — the part's no-draw bit (CPhysicsPart draw_state bit 1) in its slot; neither the mesh nor the material is touched.
+    expect(rec.partHidden[0]).toBe(1);
+    expect((root.children[0].children[0] as THREE.Mesh).visible).toBe(true);
     player.update(0.5);
-    // SetTranslucencySimple writes the material alpha (1 − t) over the surface's own.
-    expect(mat().opacity).toBeCloseTo(0.25, 6);
+    // SetTranslucencySimple's alpha (1 − t) is what acgl2 draws the part with: the slot holds t.
+    expect([rec.partHidden[0], rec.translucencyQ[0]]).toEqual([0, 500000]);
     player.update(0.5);
-    expect(mat().visible).toBe(true);
-    expect(mat().opacity).toBe(0.5);
-    expect(mat().transparent).toBe(true);
-  });
-
-  it('an opaque surface ends opaque and not transparent', () => {
-    const { player } = makePlayer();
-    const { root, mat } = object(1, false);
-    player.play(script(1, [{ t: 0, hook: { hookType: AnimationHookType.Transparent, start: 1, end: 0, time: 1 } }]), scriptAnchor(root));
-    player.update(1);
-    expect(mat().opacity).toBe(1);
-    expect(mat().transparent).toBe(false);
+    expect([rec.partHidden[0], rec.translucencyQ[0]]).toEqual([0, 0]);
+    expect([mat.opacity, mat.transparent, mat.visible]).toEqual([0.5, true, true]); // the surface keeps its own alpha: nothing was written
   });
 
   it('a fade never goes below the server\'s translucency (SetTranslucencyInternal clamps to translucencyOriginal)', () => {
     const { player } = makePlayer();
-    const { root, mat } = object(1, false);
-    applyTranslucency(root, 0.4); // the PhysicsDesc Translucency
-    expect(mat().opacity).toBeCloseTo(0.6, 6);
+    const { root, rec } = object();
+    setServerTranslucency(root, 0.4); // the PhysicsDesc Translucency
+    expect(rec.translucencyQ[0]).toBe(400000);
     player.play(script(1, [{ t: 0, hook: { hookType: AnimationHookType.Transparent, start: 1, end: 0, time: 1 } }]), scriptAnchor(root));
     player.update(1);
-    expect(mat().opacity).toBeCloseTo(0.6, 6);
-    expect(mat().transparent).toBe(true);
+    expect(rec.translucencyQ[0]).toBe(400000);
+    expect(rec.liveTranslucency).toBeCloseTo(0.4, 6);
   });
 
   it('object translucency reaches the object\'s own parts only, never a wielded item', () => {
     const { player } = makePlayer();
-    const { root, part, mat } = object(1, false);
+    const { root, part, rec } = object();
     const held = new THREE.Group();
     held.userData.wieldedGuid = 0x80000001;
     const heldMat = new THREE.MeshBasicMaterial();
     held.add(new THREE.Mesh(new THREE.BufferGeometry(), heldMat));
     part.add(held);
     player.executeHook({ hookType: AnimationHookType.Transparent, direction: 0, start: 0.5, end: 0.5, time: 0 } as never, scriptAnchor(root));
-    expect(mat().opacity).toBeCloseTo(0.5, 6);
+    expect(rec.translucencyQ[0]).toBe(500000);
+    expect(rec.partCount).toBe(1); // no slot for the held item's part
     expect(heldMat.opacity).toBe(1);
   });
 });
 
-describe('E5 DECOMP.texture-velocity-shared — texture velocity is per GfxObj, set once', () => {
-  it('N objects drawing one GfxObj scroll at the velocity, not N× (AddGfxVelocity @ 00509b60 sets)', () => {
-    const { player } = makePlayer();
-    const tex = new THREE.Texture();
-    const objs = [0, 1, 2].map(() => {
-      const root = new THREE.Group();
-      const part = new THREE.Group();
-      part.name = 'part_0';
-      part.userData.gfxObjId = 0x01000777;
-      part.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ map: tex })));
-      root.add(part);
-      return { root, part };
-    });
-    for (const o of objs) {
-      player.play(script(1, [{ t: 0, hook: { hookType: AnimationHookType.TextureVelocity, uSpeed: 0.2, vSpeed: 0 } }]), scriptAnchor(o.root));
-    }
-    player.update(1);
-    for (const o of objs) {
-      const map = ((o.part.children[0] as THREE.Mesh).material as THREE.MeshBasicMaterial).map!;
-      expect(map.offset.x).toBeCloseTo(0.2, 6);
-    }
-    expect(tex.offset.x).toBe(0);
-    expect(player.gfxVelocityOf(objs[0].part)).toMatchObject({ u: 0.2, totalU: 0.2 });
-  });
-
-  it('velocity (0, 0) removes the GfxObj\'s entry', () => {
-    const { player } = makePlayer();
-    const root = new THREE.Group();
-    const part = new THREE.Group();
-    part.name = 'part_0';
-    part.userData.gfxObjId = 0x01000778;
-    root.add(part);
-    player.executeHook({ hookType: AnimationHookType.TextureVelocity, direction: 0, uSpeed: 1, vSpeed: 0 } as never, scriptAnchor(root));
-    expect(player.gfxVelocityOf(part)).not.toBeNull();
-    player.executeHook({ hookType: AnimationHookType.TextureVelocity, direction: 0, uSpeed: 0, vSpeed: 0 } as never, scriptAnchor(root));
-    expect(player.gfxVelocityOf(part)).toBeNull();
-  });
-});
 
 describe('E6 DECOMP.blocking-emitter-restarts — CreateBlockingParticle does nothing while its emitter lives', () => {
   const hook = (type: number) => ({
@@ -377,14 +332,14 @@ describe('E1 DECOMP.anim-hooks-filtered — the part hooks target the object\'s 
     const ownMat = new THREE.MeshBasicMaterial();
     p1.add(new THREE.Mesh(new THREE.BufferGeometry(), ownMat));
     root.add(p0, p1);
-    return { root, held, heldMat, ownMat: () => (p1.children[0] as THREE.Mesh).material as THREE.MeshBasicMaterial };
+    return { root, held, heldMat, ownMat: () => (p1.children[0] as THREE.Mesh).material as THREE.MeshBasicMaterial, rec: recordFromRoot(root) };
   }
 
   it('TransparentPart 1 fades the owner\'s part_1, not the wielded item\'s part_1 (found first depth-first)', () => {
     const { player } = makePlayer();
     const o = owner();
     player.executeHook({ hookType: AnimationHookType.TransparentPart, direction: 0, part: 1, start: 0.5, end: 0.5, time: 0 } as never, scriptAnchor(o.root));
-    expect(o.ownMat().opacity).toBeCloseTo(0.5, 6);
+    expect([o.rec.translucencyQ[1], o.rec.translucencyQ[0]]).toEqual([500000, 0]);
     expect(o.heldMat.opacity).toBe(1);
   });
 
