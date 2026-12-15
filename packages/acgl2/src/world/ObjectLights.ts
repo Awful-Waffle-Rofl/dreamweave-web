@@ -46,9 +46,9 @@ export function lightReaches(lx: number, ly: number, lz: number, falloff: number
 
 /**
  * How many dynamic lights the list keeps (nearest the player first) in a ToD / EoR-rule frame: retail's `max_dynamic_lights` is 5..10, which is the floor. Raised for the
- * Drift network halls (a portal per few metres); 32 of the Lights block's 256 slots, and a part or a cell still draws with at most OBJECT_LIGHT_SLOTS of them.
+ * Drift network halls (a portal per few metres); 48 of the Lights block's 256 slots, and a part or a cell still draws with at most OBJECT_LIGHT_SLOTS of them.
  */
-export const DYNAMIC_LIGHT_BUDGET = 32;
+export const DYNAMIC_LIGHT_BUDGET = 48;
 
 /**
  * The lights a drawn env cell's GEOMETRY takes: the first `OBJECT_LIGHT_SLOTS` of the dynamic list (`dyn`: x y z falloff per light, `dynIdx` their block indices, nearest the

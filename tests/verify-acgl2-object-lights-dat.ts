@@ -380,15 +380,15 @@ describe.skipIf(!HAS_DATS)('acgl2 object lights: golden over the Holtburg buildi
       } finally { for (const h of hs) so.remove(h); }
     });
 
-    it('the dynamic list keeps DYNAMIC_LIGHT_BUDGET lights (owner decision 2026-12-15): 9 bearers and the viewer light are all kept, and of 40 bearers the viewer light and the 31 nearest', () => {
+    it('the dynamic list keeps DYNAMIC_LIGHT_BUDGET lights (owner decision 2026-12-15): 9 bearers and the viewer light are all kept, and of 60 bearers the viewer light and the 47 nearest', () => {
       const so = a.serverObjects!;
       const nine = bearersFrame(9, true);
       try {
         expect(a.objectLightStats.dynamicLights, 'retail kept 7 of these 10').toBe(10);
       } finally { for (const h of nine.hs) so.remove(h); }
-      const { owners, hs, cam } = bearersFrame(40, true);
+      const { owners, hs, cam } = bearersFrame(60, true);
       try {
-        expect(a.objectLightStats.objectDynamic, 'all 40 offered').toBe(40);
+        expect(a.objectLightStats.objectDynamic, 'all 60 offered').toBe(60);
         expect(a.objectLightStats.dynamicLights, 'kept').toBe(DYNAMIC_LIGHT_BUDGET);
         const { dyn } = lightsOfSet(a.world!.cellMeshLightSet, cam);
         expect(dyn.length, 'the shared set holds the first 8 of the list').toBe(8);

@@ -192,8 +192,8 @@ describe('a hall of dynamic lights (the Drift network): the list budget and the 
     });
   });
 
-  it('the budget is DYNAMIC_LIGHT_BUDGET: 40 lights offered, the nearest 32 kept', () => {
-    const { r } = hall(40);
+  it('the budget is DYNAMIC_LIGHT_BUDGET: 60 lights offered, the nearest 48 kept', () => {
+    const { r } = hall(60);
     r.a.beginFrame(frame(CAM));
     expect(r.a.objectLightStats.dynamicLights).toBe(DYNAMIC_LIGHT_BUDGET);
   });
