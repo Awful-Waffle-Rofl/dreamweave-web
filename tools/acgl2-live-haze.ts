@@ -22,6 +22,7 @@ import { pinWorldLook } from './lib/acgl2-verify-run.ts';
 import { redactAll } from './lib/acgl2-verify-redact.ts';
 import { PNG } from 'pngjs';
 import { AIM_CAMERA_JS } from './lib/gfx-ab-lib.ts';
+import { HAZE_DIR_Y } from '../packages/acgl2/src/shaders/common.ts';
 
 export const SET_HAZE_JS = (on: boolean): string => `(() => { const g = window.__ac.gfx; g.setEffects({ haze: ${on} }, { persist: false }); return g.get().effects ? g.get().effects.haze : null; })()`;
 
@@ -44,12 +45,57 @@ export const DUSK_TOD = 0.78, DUSK_DAY_GROUP = 'Clear';
 export const PIXEL_TOL = 2, FLOOR_PCT = 3;
 export const floorFor = (tod: number): number | null => (tod >= 0.3 && tod <= 0.85 ? FLOOR_PCT : null);
 
-/** Aims the world camera, renders once and reads the canvas back in the SAME task (no preserveDrawingBuffer needed, the game loop cannot move the camera in between), then restores the view. */
-export const AIMED_SHOT_JS = (look: { az: number; alt: number; hfov: number }): string => `(() => {
+/**
+ * Aims the world camera, renders once and reads the canvas back in the SAME task (no preserveDrawingBuffer needed, the game loop cannot move the camera in between), then restores the view.
+ * With the haze probe alive and ready it ALSO reads the probe cube's six faces back and computes, for every pixel column of the far band's middle row, the cube texel the shader samples there: the
+ * frame's own view rotation turns the pixel into a world ray, the ray is flattened to (x, 0.05, z) and normalised exactly as `acFogColor` does, and the cube is read with the GL face table and a
+ * bilinear blend within the face (seams between faces are not blended). That per-column colour is the REFERENCE the ON frame's far band is held against: the sky colour the tint actually mixes toward.
+ * Answers { url, ref } where ref is an array of [r, g, b] (0..255) per canvas column, or null (no probe, or off).
+ */
+export const AIMED_SHOT_JS = (look: { az: number; alt: number; hfov: number }, bandMid: number, dirY: number): string => `(() => {
   ${AIM_CAMERA_JS}
   const sm = window.__ac.sceneManager, gl = sm.renderer.getContext();
   const unaim = aimCamera(sm.camera, ${JSON.stringify(look)}, gl.drawingBufferWidth, gl.drawingBufferHeight, sm);
-  try { sm.render(); return sm.renderer.domElement.toDataURL('image/png'); } finally { unaim(); }
+  try {
+    sm.render();
+    const url = sm.renderer.domElement.toDataURL('image/png');
+    let ref = null;
+    try {
+      const inst = window.__ac.acgl2.debugInstance(), p = inst.hazeProbe, u = inst.world.frameUboInput, g = inst.gl;
+      if (p && p.ready && p.texture && u && u.view && u.proj) {
+        const S = 16, faces = [], prevD = g.getParameter(g.DRAW_FRAMEBUFFER_BINDING), prevR = g.getParameter(g.READ_FRAMEBUFFER_BINDING);
+        const fb = g.createFramebuffer();
+        g.bindFramebuffer(g.READ_FRAMEBUFFER, fb);
+        for (let f = 0; f < 6; f++) {
+          g.framebufferTexture2D(g.READ_FRAMEBUFFER, g.COLOR_ATTACHMENT0, g.TEXTURE_CUBE_MAP_POSITIVE_X + f, p.texture, 0);
+          if (g.checkFramebufferStatus(g.READ_FRAMEBUFFER) !== g.FRAMEBUFFER_COMPLETE) throw new Error('cube face framebuffer incomplete');
+          const buf = new Uint8Array(S * S * 4); g.readPixels(0, 0, S, S, g.RGBA, g.UNSIGNED_BYTE, buf); faces.push(buf);
+        }
+        g.bindFramebuffer(g.READ_FRAMEBUFFER, prevR); g.bindFramebuffer(g.DRAW_FRAMEBUFFER, prevD); g.deleteFramebuffer(fb);
+        const texel = (f, x, y) => { x = Math.max(0, Math.min(S - 1, x)); y = Math.max(0, Math.min(S - 1, y)); const i = (y * S + x) * 4; return [faces[f][i], faces[f][i + 1], faces[f][i + 2]]; };
+        const sample = (rx, ry, rz) => {
+          const ax = Math.abs(rx), ay = Math.abs(ry), az = Math.abs(rz);
+          let f, sc, tc, ma;
+          if (ax >= ay && ax >= az) { if (rx > 0) { f = 0; sc = -rz; tc = -ry; ma = ax; } else { f = 1; sc = rz; tc = -ry; ma = ax; } }
+          else if (ay >= az) { if (ry > 0) { f = 2; sc = rx; tc = rz; ma = ay; } else { f = 3; sc = rx; tc = -rz; ma = ay; } }
+          else { if (rz > 0) { f = 4; sc = rx; tc = -ry; ma = az; } else { f = 5; sc = -rx; tc = -ry; ma = az; } }
+          const fx = (sc / ma + 1) / 2 * S - 0.5, fy = (tc / ma + 1) / 2 * S - 0.5, x0 = Math.floor(fx), y0 = Math.floor(fy), ax1 = fx - x0, ay1 = fy - y0;
+          const a = texel(f, x0, y0), b = texel(f, x0 + 1, y0), c = texel(f, x0, y0 + 1), d = texel(f, x0 + 1, y0 + 1);
+          return [0, 1, 2].map((k) => (a[k] * (1 - ax1) + b[k] * ax1) * (1 - ay1) + (c[k] * (1 - ax1) + d[k] * ax1) * ay1);
+        };
+        const m = u.view, tx = 1 / u.proj[0], ty = 1 / u.proj[5], W = gl.drawingBufferWidth, ndcy = 1 - 2 * ${bandMid};
+        ref = [];
+        for (let x = 0; x < W; x++) {
+          const cx = ((x + 0.5) / W * 2 - 1) * tx, cy = ndcy * ty, cz = -1;
+          // view = camera <- camera-relative world (column-major): world = transpose(rotation) * camera ray
+          const wx = m[0] * cx + m[1] * cy + m[2] * cz, wy = m[4] * cx + m[5] * cy + m[6] * cz, wz = m[8] * cx + m[9] * cy + m[10] * cz;
+          const l = Math.hypot(wx, wy, wz), nx = wx / l, nz = wz / l, dl = Math.hypot(nx, ${dirY}, nz);
+          ref.push(sample(nx / dl, ${dirY} / dl, nz / dl));
+        }
+      }
+    } catch (e) { ref = { error: String(e) }; }
+    return { url, ref };
+  } finally { unaim(); }
 })()`;
 
 /** Share (percent) of pixels whose largest RGB channel delta exceeds `tol`, and the largest delta seen. Different sizes: share null. */
@@ -98,17 +144,36 @@ export function bandMean(buf: Buffer, y0: number, y1: number, mask: Uint8Array |
 const dist3 = (a: readonly number[], b: readonly number[]): number => Math.hypot(a[0]! - b[0]!, a[1]! - b[1]!, a[2]! - b[2]!);
 const luma = (v: readonly number[]): number => 0.2126 * v[0]! + 0.7152 * v[1]! + 0.0722 * v[2]!;
 /**
- * Direction: the far-terrain band of the ON frame must be CLOSER IN LUMINANCE to the sky just above the horizon than the OFF frame's is (by at least 5 percent of the OFF distance), over the pixels that
- * held still between two OFF shots. A tint that mixed toward black (an empty cube unit) moves the far band AWAY from the sky's brightness and fails; "something changed" does not. Luminance and
- * not RGB distance because the cube is sampled 3 degrees above the horizon, whose hue differs from the band above the peaks (live, dusk: the ON band moved to the right brightness but a bluer-than-probe
- * hue, so the RGB distance grew while the luminance distance fell from 22 to 6). Both distances are reported.
+ * Direction: held against the cube texel the shader actually samples. `ref` is, per pixel column, that texel (read back from the probe cube in the same task as the ON shot, see AIMED_SHOT_JS);
+ * the reference colour is its mean over the far-band pixels that held still between two OFF shots. The ON far band must be CLOSER (RGB distance) to it than the OFF far band is, by at least 5
+ * percent of the OFF distance. A tint that mixed toward black (an empty cube unit), or toward the wrong direction's texel, does not move the far band toward this colour and fails; "something
+ * changed" does not. The luminance distances and the colour of the sky band above the peaks are reported (columns, not the check): the band above the peaks is 5 to 8 degrees up where the cube is
+ * sampled 3 degrees up, and a 16 px face blends the sky with the ground below the horizon, so it is not what the shader reads.
  */
-export function directionCheck(on: Buffer, off: Buffer, off2: Buffer | null = null): { sky: number[]; farOn: number[]; farOff: number[]; distOn: number; distOff: number; lumaDistOn: number; lumaDistOff: number; ok: boolean } {
+export function directionCheck(on: Buffer, off: Buffer, off2: Buffer | null = null, ref: number[][] | null = null): {
+  ref: number[] | null; skyBand: number[]; farOn: number[]; farOff: number[]; distOn: number | null; distOff: number | null; lumaDistOn: number | null; lumaDistOff: number | null; ok: boolean | null;
+} {
   const mask = off2 ? stableMask(off, off2) : null;
-  const sky = bandMean(off, SKY_BAND[0], SKY_BAND[1], mask), farOn = bandMean(on, FAR_BAND[0], FAR_BAND[1], mask), farOff = bandMean(off, FAR_BAND[0], FAR_BAND[1], mask);
-  const lOn = Math.abs(luma(farOn) - luma(sky)), lOff = Math.abs(luma(farOff) - luma(sky));
-  const r = (v: number[]): number[] => v.map((x) => +x.toFixed(1));
-  return { sky: r(sky), farOn: r(farOn), farOff: r(farOff), distOn: +dist3(farOn, sky).toFixed(1), distOff: +dist3(farOff, sky).toFixed(1), lumaDistOn: +lOn.toFixed(1), lumaDistOff: +lOff.toFixed(1), ok: lOn <= lOff * 0.95 };
+  const pOn = PNG.sync.read(on);
+  const farOn = bandMean(on, FAR_BAND[0], FAR_BAND[1], mask), farOff = bandMean(off, FAR_BAND[0], FAR_BAND[1], mask), skyBand = bandMean(off, SKY_BAND[0], SKY_BAND[1], mask);
+  const r = (v: readonly number[]): number[] => v.map((x) => +x.toFixed(1));
+  let refMean: number[] | null = null;
+  if (ref && ref.length === pOn.width) {
+    const r0 = Math.floor(FAR_BAND[0] * pOn.height), r1 = Math.max(r0 + 1, Math.floor(FAR_BAND[1] * pOn.height));
+    const sum = [0, 0, 0];
+    let n = 0;
+    for (let y = r0; y < r1; y++) for (let x = 0; x < pOn.width; x++) {
+      if (mask && !mask[y * pOn.width + x]) continue;
+      const c = ref[x]!; sum[0]! += c[0]!; sum[1]! += c[1]!; sum[2]! += c[2]!; n++;
+    }
+    if (n > 0) refMean = [sum[0]! / n, sum[1]! / n, sum[2]! / n];
+  }
+  if (!refMean) return { ref: null, skyBand: r(skyBand), farOn: r(farOn), farOff: r(farOff), distOn: null, distOff: null, lumaDistOn: null, lumaDistOff: null, ok: null };
+  const dOn = dist3(farOn, refMean), dOff = dist3(farOff, refMean);
+  return {
+    ref: r(refMean), skyBand: r(skyBand), farOn: r(farOn), farOff: r(farOff), distOn: +dOn.toFixed(1), distOff: +dOff.toFixed(1),
+    lumaDistOn: +Math.abs(luma(farOn) - luma(refMean)).toFixed(1), lumaDistOff: +Math.abs(luma(farOff) - luma(refMean)).toFixed(1), ok: dOn <= dOff * 0.95,
+  };
 }
 
 interface Shot { tag: string; tod: number; arm: 'on' | 'off'; state: Record<string, unknown>; retakes: number; swirlSuspect: boolean; ok: boolean }
@@ -150,6 +215,14 @@ export async function main(argv: string[]): Promise<number> {
       const shots: Shot[] = [];
       const pairs: Array<Record<string, unknown>> = [];
       const png: Record<string, Buffer> = {};
+      const refs: Record<string, number[][] | null> = {};
+      /** One shot: the aimed in-task render (far-hill view, with the cube reference when the probe is ready) or a Playwright screenshot. */
+      const take = async (): Promise<{ buf: Buffer; ref: number[][] | null; refError: string | null }> => {
+        if (!view) return { buf: await raw.screenshot({ type: 'png' }), ref: null, refError: null };
+        const r = await page.evaluate(AIMED_SHOT_JS(FAR_HILL.look, (FAR_BAND[0] + FAR_BAND[1]) / 2, HAZE_DIR_Y)) as { url: string; ref: number[][] | { error: string } | null };
+        const bad = r.ref !== null && !Array.isArray(r.ref);
+        return { buf: Buffer.from(r.url.slice(22), 'base64'), ref: Array.isArray(r.ref) ? r.ref : null, refError: bad ? (r.ref as { error: string }).error : null };
+      };
       let exit = 0;
       for (const tod of tods) {
         await pinWorldLook({ evaluate: (js: string) => page.evaluate(js), waitForTimeout: (ms: number) => page.waitForTimeout(ms), front: async () => undefined, close: async () => undefined } as never, 2500, { timeOfDay: tod, dayGroup: tod === DUSK_TOD ? DUSK_DAY_GROUP : scenario.pins.dayGroup });
@@ -160,8 +233,9 @@ export async function main(argv: string[]): Promise<number> {
           let retakes = 0, suspect = false, state: Record<string, unknown> = {};
           for (;;) {
             const before = await page.evaluate(HAZE_STATE_JS) as Record<string, unknown>;
-            const buf = view ? Buffer.from(String(await page.evaluate(AIMED_SHOT_JS(FAR_HILL.look))).slice(22), 'base64') : await raw.screenshot({ type: 'png' });
-            writeFileSync(join(dir, `${tag}.png`), buf); png[tag] = buf;
+            const shot = await take(), buf = shot.buf;
+            if (shot.refError) log(`[haze-live] cube readback failed: ${shot.refError}`);
+            writeFileSync(join(dir, `${tag}.png`), buf); png[tag] = buf; refs[tag] = shot.ref;
             state = await page.evaluate(HAZE_STATE_JS) as Record<string, unknown>;
             suspect = before.tracked !== state.tracked;
             if (!suspect || retakes >= 2) break;
@@ -174,7 +248,7 @@ export async function main(argv: string[]): Promise<number> {
           log(`[haze-live] ${tag}: ${JSON.stringify(state)} retakes=${retakes}${suspect ? ' SWIRL-SUSPECT' : ''} ok=${ok}`);
           if (arm === 'off') { // the noise control: a second OFF shot of the same scene, a few seconds later, with no retake
             await page.waitForTimeout(3000);
-            const b2 = view ? Buffer.from(String(await page.evaluate(AIMED_SHOT_JS(FAR_HILL.look))).slice(22), 'base64') : await raw.screenshot({ type: 'png' });
+            const b2 = (await take()).buf;
             writeFileSync(join(dir, `${tag}2.png`), b2); png[`${tag}2`] = b2;
           }
         }
@@ -188,8 +262,8 @@ export async function main(argv: string[]): Promise<number> {
         const floor = floorFor(tod);
         const need = floor;
         const noiseOk = floor === null || (unstablePct !== null && unstablePct < NOISE_MAX_UNSTABLE_PCT);
-        const dirc = view ? directionCheck(onB, offB, off2B) : null;
-        const dirOk = dirc === null || floor === null || dirc.ok;
+        const dirc = view ? directionCheck(onB, offB, off2B, refs[`${scenarioName}-tod${t}-on`] ?? null) : null;
+        const dirOk = dirc === null || floor === null || dirc.ok === true; // a missing cube readback (ok null) fails the gate: the reference is required
         const pok = d.pct !== null && (need === null || d.pct >= need) && noiseOk && dirOk;
         if (!pok) exit = 4;
         const ctl = { pct: unstablePct };

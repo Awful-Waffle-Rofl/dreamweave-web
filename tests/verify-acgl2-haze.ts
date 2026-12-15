@@ -390,9 +390,11 @@ describe('tools/acgl2-live-haze: the direction check', () => {
     return PNG.sync.write(p);
   };
   const off = png(20, 100, [200, 190, 230], [100, 130, 220]);
-  it('ON moves the far band toward the sky colour: passes', () => { expect(directionCheck(png(20, 100, [140, 160, 225], [100, 130, 220]), off, off).ok).toBe(true); });
-  it('ON mixing toward black (an empty cube unit) changed the picture but moved AWAY from the sky: fails', () => { expect(directionCheck(png(20, 100, [20, 20, 20], [100, 130, 220]), off).ok).toBe(false); });
-  it('ON identical to OFF: fails (no movement)', () => { expect(directionCheck(off, off).ok).toBe(false); });
+  const REF = Array.from({ length: 20 }, () => [150, 165, 226]); // the cube texel per column: a bluer, lower colour than the sky band above the peaks
+  it('without the cube reference there is no verdict (null), never a pass', () => { expect(directionCheck(off, off, off, null).ok).toBeNull(); });
+  it('ON moves the far band toward the sky colour: passes', () => { expect(directionCheck(png(20, 100, [140, 160, 225], [100, 130, 220]), off, off, REF).ok).toBe(true); });
+  it('ON mixing toward black (an empty cube unit) changed the picture but moved AWAY from the sky: fails', () => { expect(directionCheck(png(20, 100, [20, 20, 20], [100, 130, 220]), off, off, REF).ok).toBe(false); });
+  it('ON identical to OFF: fails (no movement)', () => { expect(directionCheck(off, off, off, REF).ok).toBe(false); });
   it('the noise mask drops the pixels that moved between two OFF shots: a moving column is excluded from diffShare, so cloud drift cannot fill the percentage', () => {
     const moved = PNG.sync.read(off);
     for (let y = 0; y < moved.height; y++) moved.data.set([255, 255, 255, 255], (y * moved.width + 3) * 4); // column 3 differs
