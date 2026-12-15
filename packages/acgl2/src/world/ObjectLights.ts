@@ -17,9 +17,16 @@
  *    directional or spot light always passes (acgl2 supports point lights only, `LightTable.addLight`).
  *  - The cell's own geometry takes every dynamic light (`Render::minimize_envcell_lighting @ 0054c170`, no test) and burns the static ones into its vertex colours.
  *
+ * Deliberate departure from retail (owner decision 2026-12-15, the Drift network halls): retail keeps only the nearest 7 dynamic lights and lights EVERY cell's geometry with those
+ * same few, so a portal hall lit by a dozen portal lights shows only the nearest ones lit and lights up portal by portal as the player runs. Here the dynamic list keeps
+ * `DYNAMIC_LIGHT_BUDGET` lights (retail's cap stays the floor), and each drawn cell's GEOMETRY takes its own set: the first 8 of that list whose range reaches the cell's
+ * world box (`pickCellLights`). The shader's per-vertex loop stays at LIGHT_SET_SIZE entries and the Lights block stays the same size; see `Acgl2.dynBudget`.
+ *
  * What is NOT the retail rule here (documented, each a known difference): the static pool is ranked by each light's own position (`CellLightGather`), retail ranks by
  * the owner's frame; the sphere of a part is the one of its level-0 GfxObj, retail's is the drawn degrade level's; a part's radius takes its largest axis scale.
  */
+
+import { HARDWARE_LIGHT_RANGE_ADJUST } from '../gl/Lights.js';
 
 /** PhysicsState bits the lights read (`CPartArray::InitLights` / `CPhysicsObj::set_state`). */
 export const PHYSICS_STATIC = 0x1;
@@ -35,6 +42,31 @@ export const OBJECT_LIGHT_SLOTS = 8;
 export function lightReaches(lx: number, ly: number, lz: number, falloff: number, cx: number, cy: number, cz: number, r: number): boolean {
   const dx = lx - cx, dy = ly - cy, dz = lz - cz, f = falloff + r;
   return !(LIGHT_REACH_EPSILON <= dx * dx + dy * dy + dz * dz - f * f);
+}
+
+/**
+ * How many dynamic lights the list keeps (nearest the player first) in a ToD / EoR-rule frame: retail's `max_dynamic_lights` is 5..10, which is the floor. Raised for the
+ * Drift network halls (a portal per few metres); 32 of the Lights block's 256 slots, and a part or a cell still draws with at most OBJECT_LIGHT_SLOTS of them.
+ */
+export const DYNAMIC_LIGHT_BUDGET = 32;
+
+/**
+ * The lights a drawn env cell's GEOMETRY takes: the first `OBJECT_LIGHT_SLOTS` of the dynamic list (`dyn`: x y z falloff per light, `dynIdx` their block indices, nearest the
+ * player first) whose range reaches the cell's world box `box` = [x0, y0, z0, x1, y1, z1]. The range is the shader's cutoff (`HARDWARE_LIGHT_RANGE_ADJUST` x falloff, a vertex at
+ * or past it takes nothing), and every vertex of the cell lies inside its box, so a light left out here would have lit no vertex: the choice changes no pixel, it only frees
+ * the slots. Writes the block indices into `out`, returns how many. A light with a negative block index (the table refused it) is skipped.
+ */
+export function pickCellLights(dyn: ArrayLike<number>, dynIdx: ArrayLike<number>, nDyn: number, box: ArrayLike<number>, out: Int32Array): number {
+  const x0 = box[0], y0 = box[1], z0 = box[2], x1 = box[3], y1 = box[4], z1 = box[5];
+  let np = 0;
+  for (let j = 0; j < nDyn && np < OBJECT_LIGHT_SLOTS; j++) {
+    const li = dynIdx[j];
+    if (li < 0) continue;
+    const lx = dyn[j * 4], ly = dyn[j * 4 + 1], lz = dyn[j * 4 + 2], range = dyn[j * 4 + 3] * HARDWARE_LIGHT_RANGE_ADJUST;
+    const dx = lx < x0 ? x0 - lx : lx > x1 ? lx - x1 : 0, dy = ly < y0 ? y0 - ly : ly > y1 ? ly - y1 : 0, dz = lz < z0 ? z0 - lz : lz > z1 ? lz - z1 : 0;
+    if (dx * dx + dy * dy + dz * dz < range * range) out[np++] = li;
+  }
+  return np;
 }
 
 /** Floats per light record: x y z (world, render axes), r g b (0..1), intensity, falloff. Same order as `StaticLightPool.add`. */

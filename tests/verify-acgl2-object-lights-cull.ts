@@ -6,7 +6,7 @@
  * lights are real (the viewer light is the one dynamic light, Acgl2's own picker reads it), and the assertion decodes the Lights block the way the shader will.
  */
 import { describe, expect, it } from 'vitest';
-import { PART_CELL_MESH, PIPE_MESH_OPAQUE, REC_INTS, REC_PART, type CellFrameInput } from '../packages/acgl2/src/index.js';
+import { DYNAMIC_LIGHT_BUDGET, PART_CELL_MESH, PIPE_MESH_OPAQUE, REC_INTS, REC_PART, type CellFrameInput } from '../packages/acgl2/src/index.js';
 import { LIGHTS_OFFSET, LIGHT_BYTES, LIGHT_SETS_OFFSET, LIGHT_SET_BYTES, LIGHT_SET_OBJECT_BASE, LIGHT_SET_SIZE } from '../packages/acgl2/src/gl/Lights.js';
 import { PIPE_OF, addChain, addMesh, frame, listRig, matrix, type ListRig } from './_harness/acgl2ListRig.ts';
 
@@ -152,5 +152,78 @@ describe('per-part object lights through the cell cull', () => {
     expect(gpu.ch - LIGHT_SET_OBJECT_BASE, 'the stab set index is inside the uploaded set count').toBeLessThan(gpu.setCount);
     expect(gpu.lights.length, 'the uploaded block holds the stab set').toBe(1);
     expect(Math.hypot(gpu.lights[0][0] - FAR[0], gpu.lights[0][1] - FAR[1], gpu.lights[0][2] - FAR[2])).toBeLessThan(0.01);
+  });
+});
+
+describe('a hall of dynamic lights (the Drift network): the list budget and the per-cell geometry sets', () => {
+  const SPACING = 12, FALLOFF = 4; // range 6 m: a cell box 5 m either side of its light sees its own light and not the neighbour's (7 m off the box edge)
+  const LX = OX + 12;
+  const zOf = (i: number): number => OZ + 5 + SPACING * i;
+  type OdList = { add(x: number, y: number, z: number, cr: number, cg: number, cb: number, i: number, f: number, rx: number, ry: number, rz: number): void };
+  /** A hall of `n` cells in a line along +z, a light of the server objects at each cell's centre; the mesh gets a 10 x 4 x 10 m box unless `noBoxFrom` says otherwise. */
+  function hall(n: number, lit: number = n, noBoxFrom = n): { r: ListRig; meshes: number[] } {
+    const r = listRig();
+    const slot = r.w.ensureCellBlock(BLOCK);
+    const cells: number[] = [], meshes: number[] = [];
+    for (let i = 0; i < n; i++) {
+      const cell = (BLOCK | 0x100 | (i + 1)) >>> 0;
+      expect(r.w.openCell(cell, slot)).toBe(true);
+      const m = addMesh(r, [o], { radius: 6 });
+      if (i < noBoxFrom) Object.assign(r.meshes[m] as unknown as Record<string, number>, { bx0: -5, bx1: 5, by0: -2, by1: 2, bz0: -5, bz1: 5 });
+      meshes.push(r.w.addCellPart(cell, addChain(r, [m]), matrix(LX, 2, zOf(i)), LX, 2, zOf(i), PART_CELL_MESH));
+      cells.push(cell);
+    }
+    (r.a as unknown as { serverObjects: unknown }).serverObjects = {
+      collectLights: (_pool: unknown, _os: unknown, od: OdList) => { for (let i = 0; i < lit; i++) od.add(LX, 2, zOf(i), 1, 0.5, 0.25, 1, FALLOFF, LX, 2, zOf(i)); },
+    };
+    r.a.setCellFrame(cellFrameOf(cells, false));
+    return { r, meshes };
+  }
+  const near = (p: [number, number, number], x: number, y: number, z: number): boolean => Math.hypot(p[0] - x, p[1] - y, p[2] - z) < 0.01;
+
+  it('keeps 12 dynamic lights in a hall (retail kept the nearest 7) and every cell\'s geometry is lit by the light inside it, the far ones included', () => {
+    const { r, meshes } = hall(12);
+    r.a.beginFrame(frame(CAM));
+    expect(r.a.objectLightStats.dynamicLights, 'retail\'s cap at deg_mul 0 is 7').toBe(12);
+    meshes.forEach((row, i) => {
+      const c = channelOf(r, row);
+      expect(c.lights.length, `cell ${i}: only its own light reaches its box`).toBe(1);
+      expect(near(c.lights[0], LX, 2, zOf(i)), `cell ${i}: the light is the one at its centre`).toBe(true);
+    });
+  });
+
+  it('the budget is DYNAMIC_LIGHT_BUDGET: 40 lights offered, the nearest 32 kept', () => {
+    const { r } = hall(40);
+    r.a.beginFrame(frame(CAM));
+    expect(r.a.objectLightStats.dynamicLights).toBe(DYNAMIC_LIGHT_BUDGET);
+  });
+
+  it('under the 1999 light rule the list keeps retail\'s own cap (7 at deg_mul 0), and the cell geometry is still given its own set', () => {
+    const { r, meshes } = hall(12);
+    r.a.beginFrame({ ...frame(CAM), ac1999LightCaps: true });
+    expect(r.a.objectLightStats.dynamicLights).toBe(7);
+    expect(channelOf(r, meshes[0]).lights.length).toBe(1);
+    expect(channelOf(r, meshes[11]).lights.length, 'cell 11\'s light was not among the 7 nearest').toBe(0);
+  });
+
+  it('a cell no light reaches draws its geometry with no set (-1); a cell whose mesh has no box keeps the shared set (the nearest eight)', () => {
+    const { r, meshes } = hall(3, 2, 2); // cells 0, 1 boxed and lit; cell 2 has no box and no light of its own
+    r.a.beginFrame(frame(CAM));
+    expect(channelOf(r, meshes[0]).lights.length).toBe(1);
+    const shared = channelOf(r, meshes[2]);
+    expect(shared.lights.length, 'the shared set holds both lights').toBe(2);
+    const bare = hall(2, 1); // cell 1 is boxed, and its light (index 1) is not offered
+    bare.r.a.beginFrame(frame(CAM));
+    expect(channelOf(bare.r, bare.meshes[1]).ch, 'no light reaches cell 1: the no-set channel').toBe(-1);
+  });
+
+  it('the Lights block holds the same sets the CPU table does (the cull adds the cell sets before the upload)', () => {
+    const { r, meshes } = hall(12);
+    r.a.beginFrame(frame(CAM));
+    for (const i of [0, 7, 11]) {
+      const g = uploadedChannelOf(r, meshes[i]);
+      expect(g.lights.length, `cell ${i}`).toBe(1);
+      expect(near(g.lights[0], LX, 2, zOf(i)), `cell ${i}`).toBe(true);
+    }
   });
 });

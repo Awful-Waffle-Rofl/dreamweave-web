@@ -40,7 +40,7 @@ import { CellLoader, type CellLoaderStats, type CellStabs } from './world/CellLo
 import { CellBakeCache, StaticLightPool, SEALED_CELL_AMBIENT, MAX_STATIC_LIGHTS, type CellBakeResult } from './world/CellBake.js';
 import { CellLightGather, CellLightStore } from './world/CellLights.js';
 import { GlowIndex } from './world/GlowLights.js';
-import { CellIdLookup, LightList, OBJECT_LIGHT_SLOTS, pickObjectLights } from './world/ObjectLights.js';
+import { CellIdLookup, DYNAMIC_LIGHT_BUDGET, LightList, OBJECT_LIGHT_SLOTS, pickCellLights, pickObjectLights } from './world/ObjectLights.js';
 import { SKY_OBJ_SCALE, ac1999LightCapsOf, skyAfterPassDrawn, degradeLevelDerived, type DoorwayJudge, type FarLodScheme } from '@ac/world-geom';
 import type { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
 import type { DatFileSource } from '@ac/dat-parser/RangedDat.js';
@@ -772,16 +772,23 @@ export class Acgl2 {
   private readonly objStatic = new LightList();
   private readonly objDynamic = new LightList();
   /** The dynamic lights kept this frame (retail `max_dynamic_lights`, nearest the player first): world x, y, z, falloff, and each one's index in the Lights block. */
-  private readonly dynSel = new Float64Array(16 * 4);
-  private readonly dynRank = new Float64Array(16);
-  private readonly dynIdx = new Int32Array(16);
-  private readonly dynSrcArr: Array<ArrayLike<number> | null> = new Array(16).fill(null);
-  private readonly dynBase = new Int32Array(16);
+  private readonly dynSel = new Float64Array(DYNAMIC_LIGHT_BUDGET * 4);
+  private readonly dynRank = new Float64Array(DYNAMIC_LIGHT_BUDGET);
+  private readonly dynIdx = new Int32Array(DYNAMIC_LIGHT_BUDGET);
+  private readonly dynSrcArr: Array<ArrayLike<number> | null> = new Array(DYNAMIC_LIGHT_BUDGET).fill(null);
+  private readonly dynBase = new Int32Array(DYNAMIC_LIGHT_BUDGET);
   private dynN = 0;
+  /** Retail's `max_dynamic_lights` (5..10 from deg_mul, the 1999 rule's when asked): what the cell fallback set and the era pins read. */
   private maxDynamic = 7;
+  /**
+   * How many dynamic lights the list keeps: `DYNAMIC_LIGHT_BUDGET` (above retail's `maxDynamic`, the owner's Drift-halls decision, see world/ObjectLights.ts) in a ToD / EoR-rule frame,
+   * retail's own cap under the 1999 light rule (an era mode that stays retail's).
+   */
+  private dynBudget = DYNAMIC_LIGHT_BUDGET;
+  private readonly cellBox = new Float64Array(6);
   private readonly partPick = new Int32Array(OBJECT_LIGHT_SLOTS);
   /** Counters of the per-part pick (reset every `prepareCells`): parts picked for, sets that had no room (the part keeps its cell's set). */
-  readonly objectLightStats = { parts: 0, noRoom: 0, dynamicLights: 0, objectStatic: 0, objectDynamic: 0 };
+  readonly objectLightStats = { parts: 0, noRoom: 0, dynamicLights: 0, objectStatic: 0, objectDynamic: 0, cellMeshSets: 0, cellMeshNoRoom: 0 };
   private readonly picker: ObjectLightPicker = { pick: (part) => this.pickPartSet(part) };
   private readonly partSphere = new Float64Array(4);
   private readonly viewerRank = new Float64Array(3);
@@ -954,11 +961,11 @@ export class Acgl2 {
   }
 
   /**
-   * Offer one dynamic light to the list: kept (nearest `maxDynamic`, by squared distance from the player (`playerPos`, not the eye) to its owner's origin `rank[rb ..]`, a later light after
+   * Offer one dynamic light to the list: kept (nearest `dynBudget`, by squared distance from the player (`playerPos`, not the eye) to its owner's origin `rank[rb ..]`, a later light after
    * an equal one) or dropped. `src[base .. base + 8)` is the light's record (x y z r g b intensity falloff). Arrays and offsets only: a call with doubles allocates.
    */
   private keepDynamic(src: ArrayLike<number>, base: number, rank: ArrayLike<number>, rb: number): void {
-    const cap = this.maxDynamic, cam = this.playerPos;
+    const cap = this.dynBudget, cam = this.playerPos;
     const rx = rank[rb] - cam[0], ry = rank[rb + 1] - cam[1], rz = rank[rb + 2] - cam[2];
     const d2 = rx * rx + ry * ry + rz * rz;
     let n = this.dynN;
@@ -1002,7 +1009,7 @@ export class Acgl2 {
     w.ambientOverride = w.cellFrameMode === 2 ? this.sealedAmbient : null;
     const capMul = f.controllerDegMul ?? f.degMul; // Render::deg_mul (SetDegradeLevelInternal @ 0054c3c0), not the bias slider
     const capEra = f.ac1999LightCaps === true;
-    if (capMul !== this.lastDegMul || capEra !== this.lastCapEra) { const dl = capEra ? ac1999LightCapsOf(capMul) : degradeLevelDerived(capMul); this.lastDegMul = capMul; this.lastCapEra = capEra; this.maxStatic = dl.maxStaticLights; this.maxDynamic = Math.min(dl.maxDynamicLights, this.dynIdx.length); }
+    if (capMul !== this.lastDegMul || capEra !== this.lastCapEra) { const dl = capEra ? ac1999LightCapsOf(capMul) : degradeLevelDerived(capMul); this.lastDegMul = capMul; this.lastCapEra = capEra; this.maxStatic = dl.maxStaticLights; this.maxDynamic = Math.min(dl.maxDynamicLights, this.dynIdx.length); this.dynBudget = capEra ? this.maxDynamic : Math.max(this.maxDynamic, DYNAMIC_LIGHT_BUDGET); }
     const pool = this.staticLights;
     // The lights of server objects standing in the pool cells: STATIC ones join the pooled lights (and so the bake), the rest compete for the dynamic list.
     const os = this.objStatic, od = this.objDynamic;
@@ -1014,7 +1021,7 @@ export class Acgl2 {
     if (this.viewerPoseSet) { const v = this.viewerLight; pp[0] = v[0]; pp[1] = v[1] - 2; pp[2] = v[2]; } else { pp[0] = this.frameCamera[0]; pp[1] = this.frameCamera[1]; pp[2] = this.frameCamera[2]; }
     this.cellLightGather.gather(this.poolIds, this.poolN, pp, this.maxStatic, pool, os);
     const ost = this.objectLightStats;
-    ost.parts = 0; ost.noRoom = 0; ost.objectStatic = os.count; ost.objectDynamic = od.count;
+    ost.parts = 0; ost.noRoom = 0; ost.cellMeshSets = 0; ost.cellMeshNoRoom = 0; ost.objectStatic = os.count; ost.objectDynamic = od.count;
     // Every DRAWN cell whose bake is at another pooled count is rebaked now, before anything draws, unthrottled (retail burns a mesh's static light as it draws it, D3DPolyRender::
     // SetStaticLightingVertexColors: a building of 100+ cells must not light up 8 a frame, and a cell loaded this frame, which `bake` lit against the last frame's pool, must not
     // draw stale). The cells that are loaded but not drawn (a dungeon holds 600+) are left to the throttled update, or to their first draw.
@@ -1051,11 +1058,23 @@ export class Acgl2 {
       const pk = this.partPick; let m = 0;
       for (let j = 0; j < nDyn && m < OBJECT_LIGHT_SLOTS; j++) if (this.dynIdx[j] >= 0) pk[m++] = this.dynIdx[j];
       if (m > 0) w.cellMeshLightSet = this.setFor(pk, m);
+      // Each drawn cell's geometry takes the dynamic lights that reach ITS box, not the shared nearest few (a hall of portals lights every cell by its own portals). A cell with no
+      // box, or a full set table, keeps the shared set.
+      const bx = this.cellBox;
+      for (let k = 0; k < nd; k++) {
+        if (!w.drawnCellBox(k, bx)) continue;
+        const m2 = pickCellLights(this.dynSel, this.dynIdx, nDyn, bx, pk);
+        let cs = -1;
+        if (m2 > 0) { cs = this.setFor(pk, m2); if (cs < 0) { ost.cellMeshNoRoom++; continue; } }
+        w.setDrawnCellMeshSet(k, cs);
+        ost.cellMeshSets++;
+      }
     }
     // The fallback set of the objects of a drawn cell (used only when the per-part set table is full): the dynamic lights and the nearest pooled static lights to the cell centre.
     w.objectLights = this.picker;
     if (nl > 0 || nDyn > 0) {
-      const cap = Math.max(0, OBJECT_LIGHT_SLOTS - nDyn);
+      const nFb = Math.min(nDyn, this.maxDynamic); // retail's own dynamic cap: the fallback set is what retail's per-cell rule would have chosen
+      const cap = Math.max(0, OBJECT_LIGHT_SLOTS - nFb);
       const pick = this.pickIdx, pd = this.pickD, c = this.centre;
       for (let k = 0; k < nd; k++) {
         if (!w.drawnCellCentre(k, c)) continue;
@@ -1071,7 +1090,7 @@ export class Acgl2 {
           while (j > 0 && pd[j - 1] > dist) { pd[j] = pd[j - 1]; pick[j] = pick[j - 1]; j--; }
           pd[j] = dist; pick[j] = li;
         }
-        for (let j = 0; j < nDyn && np < OBJECT_LIGHT_SLOTS; j++) if (this.dynIdx[j] >= 0) pick[np++] = this.dynIdx[j];
+        for (let j = 0; j < nFb && np < OBJECT_LIGHT_SLOTS; j++) if (this.dynIdx[j] >= 0) pick[np++] = this.dynIdx[j];
         w.setDrawnCellLightSet(k, np > 0 ? this.setFor(pick, np) : -1);
       }
     }
