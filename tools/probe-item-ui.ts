@@ -42,7 +42,7 @@ async function main(): Promise<void> {
   await shot(s.page, `${OUT}/4-e-key.png`);
   // Right-click an NPC in the world: select + examine (sr_Examine).
   const npc = await s.page.evaluate(`(() => { const cs = window.acDebug.collisionState(); let best = null;
-    for (const o of window.__ac.serverObjectManager.objects.values()) { if (!(o.itemType & 0x10) || !o.mesh || !o.mesh.visible || o.guid === window.__ac.charGuid) continue;
+    for (const o of window.__ac.serverObjectManager.objects.values()) { if (!(o.itemType & 0x10) || !(o.record && o.record.geometry) || !o.record.drawn || o.guid === window.__ac.charGuid) continue;
       const d = Math.hypot(o.worldX - cs.x, o.worldZ - cs.z); const at = window.acDebug.screenPosOf(o.guid);
       if (at && at.x > 20 && at.x < 1200 && at.y > 60 && at.y < 640 && (!best || d < best.d)) best = { guid: o.guid, name: o.name, d, at }; }
     return best; })()`) as { guid: number; name: string; at: { x: number; y: number } } | null;

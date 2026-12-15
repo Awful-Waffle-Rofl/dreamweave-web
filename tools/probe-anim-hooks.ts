@@ -56,7 +56,7 @@ const HOOK = `(async () => {
       r.frames++;
       let hidden = false;
       // C1b-3f-3: the part's state is its slot in the object's record (no material or node carries it)
-      const slot = /^part_(\d+)$/.exec(part.name); let rc = null; for (const [, o] of window.__ac.serverObjectManager.getAllObjects()) if (o.mesh === a) rc = o.record;
+      const slot = /^part_(\d+)$/.exec(part.name); let rc = null; for (const [, o] of window.__ac.serverObjectManager.getAllObjects()) /* a server object has no node (C1b-3f-5): no record is matched to this node */
       if (rc && slot && +slot[1] < rc.partCount) { hidden = rc.partHidden[+slot[1]] !== 0; r.minOpacity = Math.min(r.minOpacity, +(1 - rc.translucencyQ[+slot[1]] / 1e6).toFixed(3)); r.maxTranslucency = Math.max(r.maxTranslucency, rc.translucencyQ[+slot[1]] / 1e6); }
       if (hidden) r.hiddenFrames++;
     }

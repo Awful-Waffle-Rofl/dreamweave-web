@@ -37,6 +37,7 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import { existsSync, readFileSync } from 'fs';
 import * as THREE from 'three';
 import { SkyboxRenderer, type SkySetupScriptEngine } from '../packages/renderer/src/effects/SkyboxRenderer.js';
+import { SkyObjectsFrame } from '@ac/world-geom/skyFrame.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 
 /** Retail Handle_Admin__Environs RedFog (DECOMP.environs-*). */
@@ -189,25 +190,31 @@ describe('CORE.9.a: SETUP sky object timeline windows', () => {
 });
 
 describe('CORE.9.a: fog-override hide bit (props&0x2)', () => {
+  // A scrolling before-sky cloud bank with the fog-hide bit, like the Sunny groups' 0x1004c36 (props=0x2, texVel != 0). Since C4-sk layer 2 it is a record layer
+  // (no three pivot): the override reaches the record (fogOverride) and SkyObjectsFrame hides the object, which is what acgl2's sky pass draws.
+  const BANK = skyObject({ defaultGFXObjectId: 0x01004c36, properties: 0x2, texVelocityX: -0.013, texVelocityY: 0.013 });
   function cloudBankSky() {
-    // A scrolling before-sky cloud bank with the fog-hide bit, like the
-    // Sunny groups' 0x1004c36 (props=0x2, texVel != 0).
-    const sky = new SkyboxRenderer(makeSkyDesc([
-      skyObject({ defaultGFXObjectId: 0x01004c36, properties: 0x2, texVelocityX: -0.013, texVelocityY: 0.013 }),
-    ]));
-    sky.initSkyObjects(stubModelRenderer());
+    const desc = makeSkyDesc([BANK]) as unknown as { dayGroups: Array<{ skyObjects: never[]; skyTime: never[] }> };
+    const sky = new SkyboxRenderer(makeSkyDesc([BANK]));
+    sky.initSkyObjects({ ...(stubModelRenderer() as object), skyLayer: () => [{ surfaceId: 0x08000001, mapped: true, additive: false }] } as never);
     sky.updateTimeOfDay(0.3);
-    const pivot = sky.skyObjectsGroup!.children[0] as THREE.Group;
-    return { sky, pivot };
+    const frame = new SkyObjectsFrame(desc.dayGroups[0].skyObjects, desc.dayGroups[0].skyTime);
+    const visible = (fogOverrideActive: boolean) => { frame.update(0.3, { weatherEnabled: true, playerOutside: true, fogOverrideActive }); return frame.visible[0] === 1; };
+    return { sky, visible };
   }
 
   it('hides the cloud bank while the EnvironChange fog override is active', () => {
-    const { sky, pivot } = cloudBankSky();
-    expect(pivot.visible).toBe(true);
+    const { sky, visible } = cloudBankSky();
+    expect(sky.skyObjectsGroup!.children).toHaveLength(0);
+    expect(sky.layers.layers.map((l) => l.gfxId)).toEqual([0x01004c36]);
+    expect(sky.layers.fogOverride).toBe(false);
+    expect(visible(false)).toBe(true);
     sky.setEnvironOverride(RED_FOG);
-    expect(pivot.visible).toBe(false);
+    expect(sky.layers.fogOverride).toBe(true);
+    expect(visible(true)).toBe(false);
     sky.setEnvironOverride(null);
-    expect(pivot.visible).toBe(true);
+    expect(sky.layers.fogOverride).toBe(false);
+    expect(visible(false)).toBe(true);
   });
 
   it('does not hide objects without the 0x2 bit', () => {

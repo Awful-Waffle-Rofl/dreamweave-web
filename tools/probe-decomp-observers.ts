@@ -30,12 +30,12 @@ const onB = (js: string) => b.evaluate(`(() => { const som = window.__ac.serverO
 await adminCommand(a, '@create 273');
 await a.waitForTimeout(4000);
 const coinB = await b.evaluate(`(window.acDebug.listServerObjects().filter(o => /pyreal/i.test(o.name)).pop() || {}).guid || 0`) as number;
-const coinVisibleBefore = coinB ? await onB(`const o = som.getObject(${coinB}); return !!(o && o.mesh && o.mesh.visible && o.mesh.parent);`) : false;
+const coinVisibleBefore = coinB ? await onB(`const o = som.getObject(${coinB}); return !!(o && o.record && o.record.geometry && o.record.drawn && (o.record && o.record.geometry));`) : false;
 if (coinB) {
   await a.evaluate(`window.acDebug.putInPack(${coinB}, ${aGuidOnB})`);
   await a.waitForTimeout(5000);
 }
-const coinVisibleAfter = coinB ? await onB(`const o = som.getObject(${coinB}); return !!(o && o.mesh && o.mesh.visible && o.mesh.parent && !o.outOfWorld);`) : null;
+const coinVisibleAfter = coinB ? await onB(`const o = som.getObject(${coinB}); return !!(o && o.record && o.record.geometry && o.record.drawn && (o.record && o.record.geometry) && !o.outOfWorld);`) : null;
 results.W2 = `coin 0x${(coinB >>> 0).toString(16)} visible on B before=${coinVisibleBefore} after pickup=${coinVisibleAfter}`;
 
 // W8 — held item survives A's appearance rebuild

@@ -107,7 +107,7 @@ export function shotTask(onJs: string, offJs: string, warm: number): string {
       const som = ac.serverObjectManager; const cam = sm.camera; cam.updateMatrixWorld();
       const V = cam.matrixWorldInverse.elements, P = cam.projectionMatrix.elements; const player = null; const c = []; // C1b-3e-3: the player has no mesh
       if (som && som.getAllObjects) for (const [, so] of som.getAllObjects()) {
-        const m = so && so.mesh; if (!m || m === player || !m.visible || !m.parent) continue;
+        continue; // a server object has no node to hide (C1b-3f-5): only the cell is injected
         let vis = true; for (let q = m.parent; q; q = q.parent) if (!q.visible) { vis = false; break; }
         if (!vis) continue;
         const e = m.matrixWorld.elements, x = e[12], y = e[13] + 1, z = e[14];

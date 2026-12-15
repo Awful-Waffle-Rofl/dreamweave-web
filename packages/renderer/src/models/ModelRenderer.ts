@@ -226,6 +226,27 @@ export class ModelRenderer {
     return { centre, surfaceId: 0, image: null };
   }
 
+  /**
+   * A sky layer's GfxObj as plain data, no three object built (C4-sk layer 2): the DAT surfaces it draws with in order of first use, each with whether it asks for a texture and whether
+   * it blends additively (what the retail material of its sub-mesh has: a map, and `srcAdditive`). A surface that does not read is `mapped: false, additive: false` (a plain material).
+   * Null when the GfxObj has no geometry (`createMesh` builds nothing for it either).
+   */
+  skyLayer(gfxObjId: number): { surfaceId: number; mapped: boolean; additive: boolean }[] | null {
+    const gfxObj = this.loadGfxObj(gfxObjId);
+    const geom = this.getGeometry(gfxObjId);
+    if (!gfxObj || !geom || geom.indices.length === 0) return null;
+    const out: { surfaceId: number; mapped: boolean; additive: boolean }[] = [];
+    const seen = new Set<number>();
+    for (let tri = 0; tri < geom.surfaceIndices.length; tri++) {
+      const surfaceId = gfxObj.surfaces[geom.surfaceIndices[tri]] ?? 0;
+      if (seen.has(surfaceId)) continue;
+      seen.add(surfaceId);
+      const p = this.materialFactory.surfaceLayerPart(surfaceId);
+      out.push({ surfaceId, mapped: p?.mapped ?? false, additive: p?.additive ?? false });
+    }
+    return out;
+  }
+
   /** The parsed DAT Surface (0x08) for an id, or null. */
   getSurface(surfaceId: number): Surface | null {
     return this.materialFactory.getSurface(surfaceId);

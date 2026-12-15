@@ -22,7 +22,7 @@
  */
 import { describe, it, expect, beforeAll } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
+import { fakeSetup } from './_harness/somFixture.js';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { RemotePhysicsObject, newerStamp, MAX_INTERPOLATED_VELOCITY } from '../packages/renderer/src/world/RemotePhysics.js';
 import { resolveMotion, sequencePhysicsFor, adjustMotion, HoldKey, readyMotion } from '../packages/renderer/src/world/RemoteMotion.js';
@@ -101,9 +101,7 @@ function data(guid: number, over: Partial<CreateObjectData> = {}): CreateObjectD
 
 function rig(opts: { terrainZ?: number; player?: { x: number; y: number } } = {}) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const som = new ServerObjectManager({ loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] }) } as any, {} as any, { add: () => {}, remove: () => {} } as any);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  (som as any).buildMesh = () => new THREE.Group();
+  const som = new ServerObjectManager({ loadSetupModel: () => ({ ...fakeSetup(1), radius: 0.5, height: 1.8 }) } as any, {} as any);
   som.setPlayerGuid(ME);
   const tz = opts.terrainZ ?? 10;
   som.setTerrainCollision({ getHeightAt: () => tz } as never);
@@ -187,8 +185,9 @@ describe('DECOMP.remote-motion-no-displacement — objects move by their motion'
     som.handleMovementEvent({ guid: obj.guid, movementData: interpreted(MotionCommand.Ready, 1, MotionCommand.TurnRight, 1) } as never);
     frames(som, 1);
     expect(obj.physics!.heading).toBeCloseTo(1.5 * 180 / Math.PI, 0); // ≈ 86° to the right
-    const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(obj.mesh!.quaternion);
-    expect(fwd.x).toBeGreaterThan(0.9); // the mesh faces ~east (AC heading 86°)
+    const [qx, qy, qz, qw] = Array.from(obj.record!.quat);
+    const fwdX = 2 * (qx * qz + qw * qy); // (0, 0, 1) rotated by the record's quaternion, x component
+    expect(fwdX).toBeGreaterThan(0.9); // the object faces ~east (AC heading 86°)
   });
   it('a peer running forward moves by its run cycle every frame, not only on position updates', () => {
     const { som } = rig();
@@ -197,7 +196,7 @@ describe('DECOMP.remote-motion-no-displacement — objects move by their motion'
     const z0 = obj.worldZ;
     frames(som, 0.5);
     expect(obj.worldZ - z0).toBeCloseTo(4 * 2.5 * 0.5, 1); // north = +Three z
-    expect(obj.mesh!.position.z).toBeCloseTo(obj.worldZ, 6);
+    expect(obj.record!.pos[2]).toBeCloseTo(obj.worldZ, 6);
   });
   it('in the air (not on a walkable surface) the motion\'s translation is dropped', () => {
     const { som } = rig();

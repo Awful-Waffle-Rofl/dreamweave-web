@@ -92,11 +92,10 @@ describe('toolbarUseButtonDisabled — LAB_004bf795', () => {
 describe('ServerObjectManager keeps the Use button desc inputs', () => {
   async function makeSOM() {
     const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
-    const scene = { add: () => {}, remove: () => {} };
-    const setupModelRenderer = { createSetupMeshWithOverrides: () => null, loadSetupModel: () => null };
+    const setupModelRenderer = { loadSetupModel: () => null };
     const appearanceManager = { loadPaletteColors: () => null };
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    return new ServerObjectManager(setupModelRenderer as any, appearanceManager as any, scene as any);
+    return new ServerObjectManager(setupModelRenderer as any, appearanceManager as any);
   }
   function data(overrides: Record<string, unknown> = {}) {
     return {

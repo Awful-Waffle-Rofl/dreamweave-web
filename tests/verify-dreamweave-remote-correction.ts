@@ -142,7 +142,7 @@ function rig(player: () => { x: number; y: number }): ServerObjectManager {
   t.setLandblock(0xa9, 0xb4, { heights: new Array(81).fill(GROUND), blockX: 0xa9, blockY: 0xb4 });
   const w = new WaterMap();
   w.setLandblock(0xa9, 0xb4, new Array(256).fill(1));
-  const { som } = makeSom({ smr: { loadSetupModel: () => ({ ...DRUDGE_SETUP, cylSpheres: [] }) }, meshes: 'build', scene: 'noop' });
+  const { som } = makeSom({ smr: { loadSetupModel: () => ({ ...DRUDGE_SETUP, cylSpheres: [] }) }, numParts: 1 });
   som.setPlayerGuid(ME);
   som.setTerrainCollision(t as never);
   som.localPlayerPosition = () => {

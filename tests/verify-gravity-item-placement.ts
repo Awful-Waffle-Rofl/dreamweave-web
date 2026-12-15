@@ -29,7 +29,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import * as THREE from 'three';
 import { parseCreateObject } from '@ac/network';
 import { PhysicsState } from '@ac/shared';
 import {
@@ -226,7 +225,7 @@ describe('objectLandingZ — which collision world answers for a cell, and where
 });
 
 // ── The real thing: CreateObject bytes → ServerObjectManager → the real
-//    Academy cell's collision (desk included) → the drawn mesh. ──
+//    Academy cell's collision (desk included) → the drawn record. ──
 
 function u32(n: number): number[] { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, n >>> 0, true); return Array.from(b); }
 function u16(n: number): number[] { const b = new Uint8Array(2); new DataView(b.buffer).setUint16(0, n & 0xffff, true); return Array.from(b); }
@@ -303,9 +302,9 @@ async function buildAcademyWorld(portalPath: string, cellPath: string, landblock
 
 async function placeAndSettle(world: AcademyWorld, bytes: Uint8Array) {
   const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
-  const smr = { createSetupMeshWithOverrides: () => new THREE.Group(), loadSetupModel: world.loadSetup };
+  const smr = { loadSetupModel: world.loadSetup };
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const som = new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any, { add: () => {}, remove: () => {} } as any);
+  const som = new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any);
   // main.ts's wiring: the dungeon world answers for the Academy's interior cells.
   som.setPortalDb(world.portalDb);
   som.setObjectLandingQuery((cell, x, y, z, spheres) => objectLandingZ(
@@ -313,8 +312,8 @@ async function placeAndSettle(world: AcademyWorld, bytes: Uint8Array) {
   const data = parseCreateObject(bytes);
   expect(data).not.toBeNull();
   const obj = som.createObject(data!)!;
-  expect(obj.mesh).not.toBeNull();
-  const created = obj.mesh!.position.y;
+  expect(obj.record?.geometry).toBe(true);
+  const created = obj.record!.pos[1];
   for (let i = 0; i < 90; i++) som.updateAnimations(1 / 60);
   return { obj, created };
 }
@@ -337,10 +336,10 @@ describe.skipIf(!existsSync(CLASSIC_CELL))('Dark Majesty (Seedsow / GDLE): the A
       setupId: 0x02000155, state: 0x414, wcid: 13236, name: 'Application Form', itemType: 0x2000,
     }));
     expect(created).toBeCloseTo(1.5, 5);
-    expect(obj.mesh!.position.y).toBeCloseTo(FORM_REST, 3);
+    expect(obj.record!.pos[1]).toBeCloseTo(FORM_REST, 3);
     expect(obj.worldY).toBeCloseTo(FORM_REST, 3);
-    expect(obj.mesh!.position.x).toBeCloseTo(3 * 192 - 2.261, 3);
-    expect(obj.mesh!.position.z).toBeCloseTo(0x63 * 192 - 30.103, 3);
+    expect(obj.record!.pos[0]).toBeCloseTo(3 * 192 - 2.261, 3);
+    expect(obj.record!.pos[2]).toBeCloseTo(0x63 * 192 - 30.103, 3);
   });
 
   it('the house storage chest (IsStorage: master map → 9687) and a corpse are forced into the cell and never fall', async () => {
@@ -350,12 +349,12 @@ describe.skipIf(!existsSync(CLASSIC_CELL))('Dark Majesty (Seedsow / GDLE): the A
       guid: 0x70363098, cell: 0x0363012f, x: -2.261, y: -30.103, z: 1.5,
       setupId: 0x02000a97, state: 0x418, wcid: 9687, name: 'Storage', itemType: 0x200,
     }));
-    expect(storage.obj.mesh!.position.y).toBeCloseTo(1.5, 5);
+    expect(storage.obj.record!.pos[1]).toBeCloseTo(1.5, 5);
     const corpse = await placeAndSettle(world, createObjectBytes({
       guid: 0x70363097, cell: 0x0363012f, x: -2.261, y: -30.103, z: 1.5,
       setupId: 0x02000155, state: 0x414, wcid: 13236, name: 'Corpse', itemType: 0x200, descFlags: 0x2000,
     }));
-    expect(corpse.obj.mesh!.position.y).toBeCloseTo(1.5, 5);
+    expect(corpse.obj.record!.pos[1]).toBeCloseTo(1.5, 5);
   });
 
   it('the Greeter-room floor items GDLE places at z 0.005 stay at the server frame', async () => {
@@ -363,7 +362,7 @@ describe.skipIf(!existsSync(CLASSIC_CELL))('Dark Majesty (Seedsow / GDLE): the A
       guid: 0x70363099, cell: 0x0363012f, x: 0, y: -32, z: 0.005,
       setupId: 0x02000155, state: 0x414, wcid: 13236, name: 'Application Form', itemType: 0x2000,
     }));
-    expect(obj.mesh!.position.y).toBeCloseTo(0.005, 5);
+    expect(obj.record!.pos[1]).toBeCloseTo(0.005, 5);
   });
 });
 
@@ -376,6 +375,6 @@ describe.skipIf(!existsSync(resolve(__dirname, '..', 'dat/client_cell_1.dat')))(
       guid: 0x772020a9, cell: 0x720201ad, x: 7.739, y: -30.103, z: 1.5,
       setupId: 0x020000eb, state: 0x414, wcid: 5090, name: 'Bruised Apple', itemType: 0x20,
     }));
-    expect(obj.mesh!.position.y).toBeCloseTo(0.944, 3);
+    expect(obj.record!.pos[1]).toBeCloseTo(0.944, 3);
   });
 });

@@ -72,7 +72,7 @@ function updatePosition1999(guid: number, o: { instance: number; position: numbe
 
 /** The main.ts wiring of the pieces under test (create / position / delete / stack size). */
 function client() {
-  const { som } = makeSom({ meshes: 'build', scene: 'noop' });
+  const { som } = makeSom({ numParts: 1 });
   const records = new NonWorldObjectRecords();
   const deleted: number[] = [];
   som.onObjectDeleted = (o) => { deleted.push(o.guid); };

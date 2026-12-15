@@ -30,9 +30,9 @@ function cylinders(page: Page): Promise<CylRow[]> {
     const ac = window.__ac; const som = ac.serverObjectManager; const smr = ac.setupModelRenderer;
     const rows = [];
     for (const o of som.objects.values()) {
-      if (!o.mesh || !o.setupId || o.wielderId || o.containerId || som.projectiles?.has?.(o.guid)) continue;
+      if (!(o.record && o.record.geometry) || !o.setupId || o.wielderId || o.containerId || som.projectiles?.has?.(o.guid)) continue;
       const t = som.targetInfo(o.guid); if (!t) continue;
-      const s = smr.loadSetupModel(o.setupId); const k = o.mesh.scale.x || 1;
+      const s = smr.loadSetupModel(o.setupId); const k = o.record.objScale || 1;
       rows.push({ name: o.name, guid: o.guid.toString(16), creature: (o.itemType & 0x10) !== 0, setup: o.setupId.toString(16), scale: k,
         radius: t.radius, height: t.height, expR: (s ? s.radius : 0) * k, expH: (s ? s.height : 0) * k });
     }
@@ -70,7 +70,7 @@ async function main(): Promise<void> {
         else {
           const after = await page.evaluate(`(() => {
             const som = window.__ac.serverObjectManager; const g = 0x${pick.guid};
-            const before = som.getObject(g).mesh.scale.x;
+            const before = som.getObject(g).record.objScale;
             som.setObjectScale(g, before * 1.5); const t = som.targetInfo(g);
             som.setObjectScale(g, before); const back = som.targetInfo(g);
             return { radius: t.radius, height: t.height, backRadius: back.radius };

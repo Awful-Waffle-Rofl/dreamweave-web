@@ -53,8 +53,8 @@ export function skyWrapUnit(x: number): number {
 
 /**
  * Least-squares fit of u and v against x / z over `positions` (xyz triples, dome-local, Y up) and `uvs` (uv pairs); null without usable data or when the position
- * matrix is singular. The same normal equations as skyFollow.ts `fitPlanarUv` (three's Matrix3 inverse), solved here by Cramer's rule; the residual is computed alike.
- * Returns the fit only when its residual is within SKY_PLANAR_UV_TOLERANCE (skyFollow.ts `planarUvOf`).
+ * matrix is singular. The same normal equations as the deleted skyFollow `fitPlanarUv` (three's Matrix3 inverse), solved here by Cramer's rule; the residual is computed alike.
+ * Returns the fit only when its residual is within SKY_PLANAR_UV_TOLERANCE (the deleted skyFollow `planarUvOf`).
  */
 export function fitSkyPlanarUv(positions: ArrayLike<number>, uvs: ArrayLike<number>): SkyPlanarUv | null {
   const n = Math.floor(positions.length / 3);
@@ -306,7 +306,7 @@ export class SkyObjectsFrame {
 
   /**
    * The texture scroll of every layer that has a velocity, at `cloudUvTime` seconds. With `follow` (the DreamWeave edition) a cloud layer (not weather) with a planar
-   * UV fit also takes the parallax that keeps its clouds fixed over the world: offset = wrap(scroll + J * R^T * viewer) (skyFollow.ts `applyCloudParallax`; R = the pivot
+   * UV fit also takes the parallax that keeps its clouds fixed over the world: offset = wrap(scroll + J * R^T * viewer) (the three code this replaced, skyFollow `applyCloudParallax`, deleted in C4-sk layer 2; its values are the goldens in tests/_harness/skyCloudLayersGolden.ts; R = the pivot
    * rotation, the viewer in `inp[2..4]`, which `place` / the host set), so call it after `update` and with the viewer written.
    */
   scroll(cloudUvTime: number, follow = false): void {

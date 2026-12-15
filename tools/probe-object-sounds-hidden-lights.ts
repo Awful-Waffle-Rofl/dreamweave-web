@@ -115,7 +115,7 @@ async function main(): Promise<void> {
   //    on the player, on a creature with a table, on a portal with none, on an unknown guid.
   const targets = await page.evaluate(`(() => {
     const ac = window.__ac, me = ac.selfPos;
-    const all = [...ac.serverObjectManager.getAllObjects().values()].filter(o => o.mesh && o.guid !== ac.charGuid);
+    const all = [...ac.serverObjectManager.getAllObjects().values()].filter(o => (o.record && o.record.geometry) && o.guid !== ac.charGuid);
     const d = (o) => Math.hypot(o.worldX - me.x, o.worldZ - me.z);
     const creature = all.filter(o => o.soundTableId && o.motionTableId).sort((a, b) => d(a) - d(b))[0];
     const portal = all.filter(o => o.setupId === 0x020001b3 && !o.soundTableId).sort((a, b) => d(a) - d(b))[0];
@@ -152,10 +152,10 @@ async function main(): Promise<void> {
     scene.traverseVisible((o) => { if (o.isPointLight) { visiblePoint++; if (o.name.startsWith('object-light')) objectLightsRendered++; } });
     const torch = [...ac.serverObjectManager.getAllObjects().values()].filter(o => o.setupId === 0x020009a3).pop();
     if (!torch) return { visiblePoint, objectLightsRendered, torch: null };
-    const carrier = scene.children.find(c => c.name === 'object-light-carrier' && c.owner === torch.mesh);
+    const carrier = scene.children.find(c => c.name === 'object-light-carrier' && c.owner === torch.record);
     const r = ac.sceneManager.renderer;
     return { visiblePoint, objectLightsRendered, programs: r && r.info.programs ? r.info.programs.length : -1,
-      torch: { guid: torch.guid, phys: '0x' + (torch.physicsState >>> 0).toString(16), meshVisible: torch.mesh.visible,
+      torch: { guid: torch.guid, phys: '0x' + (torch.physicsState >>> 0).toString(16), meshVisible: !!(torch.record && torch.record.drawn),
         carrierVisible: carrier ? carrier.visible : null, lights: carrier ? carrier.children.map(l => ({ lit: l.visible })) : [] } };
   })()`;
   // The pool enables the light once the torch's cell pass is known — wait for it.

@@ -23,7 +23,6 @@ import { AnimationHookType } from '@ac/dat-parser';
 import type { PhysicsScript, ParticleEmitterInfo, PhysicsScriptTable } from '@ac/dat-parser';
 import { PlayScript } from '@ac/shared';
 import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
-import { transferAnchorNodes } from './_harness/scriptAnchors.js';
 
 function makeScript(id: number, steps: Array<{ t: number; hook: object }>): PhysicsScript {
   return { id, steps: steps.map((s) => ({ startTime: s.t, hook: s.hook as never })) } as never;
@@ -195,22 +194,6 @@ describe('a StopParticle / DestroyParticle reaches an emitter still waiting for 
     land(); await landed(arrival);
     expect(systems).toHaveLength(1);
     expect(systems[0].isStopped).toBe(false);
-  });
-
-  it('the object rebuilt while waiting (transferAnchor): the stop follows it to the new mesh', async () => {
-    let land!: () => void;
-    const arrival = new Promise<void>((r) => { land = r; });
-    const { player, anchor, systems, scene } = rig(() => arrival);
-    player.playInternal(HIDDEN, scriptAnchor(anchor));
-    const rebuilt = new Object3D();
-    scene.add(rebuilt);
-    scene.remove(anchor);
-    transferAnchorNodes(player, anchor, rebuilt);
-    player.playInternal(UNHIDE, scriptAnchor(rebuilt));
-    land(); await landed(arrival);
-    expect(systems).toHaveLength(1);
-    expect(systems[0].isStopped).toBe(true);
-    expect([...player.emittersFor(scriptAnchor(rebuilt)).keys()]).toEqual([ID]);
   });
 
   it('the object deleted while waiting (stopForAnchor): no emitter', async () => {

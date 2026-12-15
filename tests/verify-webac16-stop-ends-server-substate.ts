@@ -64,7 +64,7 @@ for (const [era, path] of ERAS) {
 
     async function rig() {
       const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
-      const som = new ServerObjectManager({} as never, {} as never, { add: () => {}, remove: () => {} } as never);
+      const som = new ServerObjectManager({} as never, {} as never);
       const mm = new MotionManager(db);
       expect(mm.loadMotionTable(0x09000001)).toBeTruthy();
       mm.setStanceFromId(BOW);

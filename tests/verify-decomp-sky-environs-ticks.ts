@@ -257,7 +257,7 @@ describe('S5 DECOMP.camera-far-plane — Render::zfar 4000', () => {
       tickSize: 0.8, lightTickSize: 15,
       dayGroups: [{ chanceOfOccur: 5, dayName: 'Sunny', skyTime: [NIGHT, NOON, NIGHT_END], skyObjects: [{
         beginTime: 0, endTime: 0, beginAngle: 0, endAngle: 0, texVelocityX: 0.01, texVelocityY: 0,
-        defaultGFXObjectId: 0x01004c42, defaultPESObjectId: 0, properties: 0,
+        defaultGFXObjectId: 0x01004c42, defaultPESObjectId: 0, properties: 4, // the real rain dome is a weather object (a scrolling non-weather object is a record layer, no mesh)
       }] }],
     } as never;
     const s2 = new SkyboxRenderer(desc, null);

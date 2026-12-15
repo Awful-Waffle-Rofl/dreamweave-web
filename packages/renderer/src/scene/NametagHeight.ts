@@ -20,6 +20,7 @@ import type { SetupPartsSource } from '@ac/world-geom/setupParts.js';
 import { PLACEMENT_RESTING } from '@ac/world-geom/SetupModelGroup.js';
 import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { heldCopyInfo } from '../models/HeldRecords.js';
+import { elidePartsOn } from '../dreamweave/perf/perfSwitch.js';
 import type { FigureBoundsSource } from '../ui/ExamineFigureBounds.js';
 import type { CreatureFigure } from '../dreamweave/acgl2/creatureViews.js';
 
@@ -32,7 +33,7 @@ type Frames = ArrayLike<FigureFrame | null | undefined> | null | undefined;
  * The degrade system as the nametag height reads it: `neverDrawn` answers false when part elision is off (`elidePartsOn`: the world mesh then builds the placeholder parts, so they
  * count, as `drawnOnly` follows what the mesh built). `chainFor` is the system's own.
  */
-export function nametagDegrade(base: FigureDegrade, elideOn: () => boolean): FigureDegrade {
+export function nametagDegrade(base: FigureDegrade, elideOn: () => boolean = elidePartsOn): FigureDegrade {
   return { chainFor: (id) => base.chainFor(id), neverDrawn: (id) => elideOn() && base.neverDrawn?.(id) === true };
 }
 

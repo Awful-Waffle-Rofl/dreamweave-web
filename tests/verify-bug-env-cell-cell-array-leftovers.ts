@@ -281,14 +281,14 @@ describe('a remote body\'s cell follows the interpolation, not the newest positi
 
   it('the indoor view sorts the object by that cell (ServerObjectManager.updateInteriorVisibility)', () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const som = new ServerObjectManager({} as any, {} as any, { add: () => {}, remove: () => {} } as any);
+    const som = new ServerObjectManager({} as any, {} as any);
     const physics = new RemotePhysicsObject({ position: { cell: ROOM_CELL, pos: { x: BASE_X + 50, y: BASE_Y + 14, z: 70 }, orient: IDQ }, state: 0 });
     const outCell = landCellAt(BASE_X + 50, BASE_Y + 6);
     physics.receivePosition({ cell: outCell, pos: { x: BASE_X + 50, y: BASE_Y + 6, z: 70 }, orient: IDQ, contact: true }, 10);
     physics.update(1 / 30, null, env, 0);
-    const o = { guid: 7, objCellId: outCell, cellId: outCell & 0xffff, physicsState: 0, mesh: { visible: true, userData: {} }, record: Object.assign(new ObjectRecord(), { geometry: true }), physics } as unknown as ServerObject;
+    const o = { guid: 7, objCellId: outCell, cellId: outCell & 0xffff, physicsState: 0, record: Object.assign(new ObjectRecord(), { geometry: true }), physics } as unknown as ServerObject;
     som.getAllObjects().set(7, o);
     som.updateInteriorVisibility(() => true);
-    expect(o.mesh!.userData.objCellId).toBe(ROOM_CELL);
+    expect(o.record!.emitterCell).toBe(ROOM_CELL); // the cell the object's emitters sort by (RecordEmitterFrame reads it)
   });
 });

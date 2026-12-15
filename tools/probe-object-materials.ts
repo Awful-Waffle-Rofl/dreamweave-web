@@ -7,6 +7,7 @@
  * Usage (env): AC_URL; TELE (default: the Holtburg academy hall); NAME=regex (default: all).
  *   npx tsx tools/probe-object-materials.ts
  */
+import { refuseNodeScanJs } from './lib/server-object-node.ts';
 import { adminCommand, enterWorld } from './lib/game-session.ts';
 
 const TELE = process.env.TELE ?? '@teleloc 0x8602023A [60 -20 0.005] 1 0 0 0';
@@ -16,6 +17,7 @@ await page.waitForTimeout(Number(process.env.SETTLE_MS ?? 30000));
 const r = await page.evaluate(`(() => {
   const scene = window.__ac.sceneManager.scene; const re = new RegExp(${JSON.stringify(process.env.NAME ?? '.')});
   const groups = new Map();
+  ${refuseNodeScanJs('probe-object-materials')}
   for (const top of scene.children) {
     if (!top.name || !top.name.startsWith('server_') || !re.test(top.name)) continue;
     const key = top.name.replace(/^server_[0-9a-f]+_/, '');

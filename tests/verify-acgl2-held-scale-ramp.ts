@@ -57,7 +57,7 @@ function rig(rx: RootXform, partScale: PartSpec['scale'], hold: PartSpec['frame'
   const host: HeldPoseHost = { baseOf: (h) => (h === holder ? base : null), setupOf: (id) => setups.get(id) ?? null };
   const copy = fileHeldCopy(holder, 0x80000001, LOC, 0, { setupId: ITEM_SETUP, objScale: 1 });
   copy.wantPartFrames = 1;
-  const som = new ServerObjectManager({} as never, {} as never, { add: () => undefined, remove: () => undefined } as never);
+  const som = new ServerObjectManager({} as never, {} as never);
   const player = new PhysicsScriptPlayer({
     spellEffects: {} as never, soundPlayer: {} as never, loadEmitterInfo: () => null, getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
     setScale: (anchor, value) => som.recordScriptScale(anchor, value),

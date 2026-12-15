@@ -19,6 +19,7 @@
  * Exits (tools/lib/game-session.ts header): 75 = the account is held by another tool, 78 = the account is not
  * Developer / Admin (the line names the console command), 73 = the lock directory cannot be created, 64 = bad AC_ACCOUNT_WAIT.
  */
+import { refuseNodeScanJs } from './lib/server-object-node.ts';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { REPO, adminCommand, enterWorld, gameUrl, launchOnlySessionArgs } from './lib/game-session.ts';
@@ -66,6 +67,7 @@ const CENSUS = `(() => {
     return { cx:(minx+maxx)/2, cy:(miny+maxy)/2, cz:(minz+maxz)/2, r: Math.hypot(maxx-minx,maxy-miny,maxz-minz)/2 };
   };
   const inFrustum = (b) => { if (!b) return false; for (const p of planes) { if (p[0]*b.cx + p[1]*b.cy + p[2]*b.cz + p[3] < -b.r * Math.hypot(p[0],p[1],p[2])) return false; } return true; };
+  ${refuseNodeScanJs('perf-material-census')}
   for (const top of scene.children) {
     if (!top.name || !top.name.startsWith('server_')) continue;
     if (!visibleChain(top)) continue;

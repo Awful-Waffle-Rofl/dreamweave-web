@@ -1,16 +1,15 @@
 /**
  * BUG.remote-player-anim-lost-on-objdesc — "other players aren't animated at
  * all: TestPartner casts and moves but just slides around". An ObjDescEvent
- * (a wield, a clothing change — players get them constantly) rebuilds a
+ * (a wield, a clothing change - players get them constantly) rebuilt a
  * remote object's mesh into a NEW Group; the AnimatedEntity kept posing the
- * discarded group, so the visible character stood in its rest pose while its
+ * discarded group (now nothing is rebuilt: the record and its part slots survive), so the visible character stood in its rest pose while its
  * position moved. Retail DoObjDescChanges @ 0050fa30 swaps only the parts —
  * the motion state carries on. Drives the real ServerObjectManager +
  * AnimatedEntity.
  */
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
-import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
+import { makeSom } from './_harness/somFixture.js';
 import { AnimatedEntity } from '../packages/renderer/src/animation/AnimatedEntity.js';
 
 const GUID = 0x50000003;
@@ -26,18 +25,11 @@ function baseData() {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
   } as any;
 }
-const twoParts = () => {
-  const g = new THREE.Group();
-  for (let i = 0; i < 2; i++) { const p = new THREE.Group(); p.name = `part_${i}`; g.add(p); }
-  return g;
-};
-/** A posed frame: part i lifted to y = 1 + i (AC z → three y). */
+/** A posed frame: part i lifted to y = 1 + i (AC z, the Setup frame). */
 const frames = [0, 1].map((i) => ({ origin: { x: 0, y: 0, z: 1 + i }, orientation: { w: 1, x: 0, y: 0, z: 0 } }));
 
 function setup() {
-  const smr = { createSetupMeshWithOverrides: twoParts, loadSetupModel: () => null };
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const som = new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any, new THREE.Scene());
+  const { som } = makeSom({ numParts: 2, appearance: 'palette' });
   const obj = som.createObject(baseData())!;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const animated = new AnimatedEntity({} as any);
@@ -51,9 +43,16 @@ const desc = (seq: number) => ({ guid: GUID, basePalette: 0, subPalettes: [], te
 describe('BUG.remote-player-anim-lost-on-objdesc', () => {
   it('after an appearance rebuild the animation keeps driving the object: the part frames its record is written from are the sequence\'s', () => {
     const { som, obj, animated } = setup();
-    const old = obj.mesh!;
+    const rec = obj.record!;
+    expect(rec.partCount).toBe(2);
+    let changed = 0;
+    som.onAppearanceChanged = () => { changed++; };
     som.updateAppearance(desc(1));
-    expect(obj.mesh).not.toBe(old);
+    // Nothing is rebuilt (C1b-3f-5): the record, its two live part slots and the animation survive the new look.
+    expect(changed).toBe(1);
+    expect(obj.record).toBe(rec);
+    expect(rec.geometry).toBe(true);
+    expect(rec.partCount).toBe(2);
     expect(som.getAnimated(GUID)).toBe(animated);
     som.updateAnimations(0.016);
     expect(som.partFramesOf(GUID)!.map((f) => f.origin.z)).toEqual([1, 2]);

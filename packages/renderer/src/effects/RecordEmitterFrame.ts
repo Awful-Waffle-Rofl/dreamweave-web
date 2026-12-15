@@ -18,8 +18,8 @@ import type { ParticleFrameSource } from './ParticleSystem.js';
  * A held copy (`heldGuid` set) is a record nobody writes from a three node: its pose comes from `world/HeldCopyPose`, composed by the host for a copy with `wantPartFrames` (a root
  * emitter takes the claim too) and at once when an emitter starts (`requestPartFrames`). A copy the host could not compose (`partFrameStamp` still 0) has no frame: getFrame false.
  *
- * Still read off the owner's three root, because they are flags and not the frame: `inCell` (CELL_LIGHTING_KEY), `ownerCell` (`emitterCellId`) and `inLandCell`
- * (DegradeLod.LAND_CELL_KEY). Their records are C2-ob's (cells) and C1b's.
+ * The cell flags are `inCell`, `ownerCell` and `inLandCell`. A SERVER object has no three node any more (C1b-3f-5): they are its record's (`inCell`, `emitterCell`; a land cell is not an
+ * env cell). The local player's model, a static's anchor and a loose anchor still have a node, and carry them in its userData (CELL_LIGHTING_KEY, `emitterCellId`, DegradeLod.LAND_CELL_KEY).
  */
 export const NO_PART = 0xFFFFFFFF;
 
@@ -29,20 +29,21 @@ interface FlagNode { readonly userData: Record<string, unknown>; readonly parent
 export interface Vec3Like { x: number; y: number; z: number }
 export interface QuatLike { x: number; y: number; z: number; w: number }
 
-export function makeRecordEmitterFrameSource(root: object, rec: ObjectRecord, offset: Vec3Like, partIndex: number): ParticleFrameSource {
-  let owner = root as FlagNode;
+export function makeRecordEmitterFrameSource(root: object | undefined, rec: ObjectRecord, offset: Vec3Like, partIndex: number): ParticleFrameSource {
+  let owner = root as FlagNode | undefined;
   const epoch = rec.epoch;
   const part = (partIndex >>> 0) === NO_PART ? -1 : partIndex;
   // A held copy has no pose of its own to read: the host composes it (`world/HeldCopyPose`) for a copy somebody wants, and that is a root emitter's pose as much as a part's.
   const held = rec.heldGuid !== 0;
   const wants = part >= 0 || held;
   // A held copy has no node of its own: its cell flags are its HOLDER's, read from the holder's node as it is NOW (a rebuild of the holder's mesh moves the root).
-  const holderNode = (): FlagNode | null => { const h = holderRecordOf(rec); return h === undefined ? null : ((linkedRoot(h) as FlagNode | undefined) ?? null); };
-  const flagOwner = (): FlagNode | null => (held ? holderNode() : owner);
+  const flagRec = (): ObjectRecord => (held ? holderRecordOf(rec) ?? rec : rec);
+  // The node the flags are read off, or null when the owner has none (a server object: its record carries them).
+  const flagNode = (): FlagNode | null => { const r = flagRec(); return r === rec && owner !== undefined ? owner : ((linkedRoot(r) as FlagNode | undefined) ?? null); };
   let released = false;
   if (wants) {
     rec.wantPartFrames++;
-    requestPartFrames(owner, rec); // the part's frame (a copy's pose) for THIS frame: the animation step has already run
+    requestPartFrames(owner ?? rec, rec); // the part's frame (a copy's pose) for THIS frame: the animation step has already run
   }
   return {
     kind: 'record',
@@ -68,21 +69,27 @@ export function makeRecordEmitterFrameSource(root: object, rec: ObjectRecord, of
       if (wants && rec.epoch === epoch && rec.wantPartFrames > 0) rec.wantPartFrames--;
     },
     inCell() {
-      for (let n: FlagNode | null = flagOwner(); n; n = n.parent) {
+      const node = flagNode();
+      if (node === null) return flagRec().inCell;
+      for (let n: FlagNode | null = node; n; n = n.parent) {
         const v = n.userData[CELL_LIGHTING_KEY];
         if (v !== undefined) return v === true;
       }
       return false;
     },
     ownerCell() {
-      for (let n: FlagNode | null = flagOwner(); n; n = n.parent) {
+      const node = flagNode();
+      if (node === null) return flagRec().emitterCell >>> 0;
+      for (let n: FlagNode | null = node; n; n = n.parent) {
         const v = n.userData.emitterCellId;
         if (typeof v === 'number') return v >>> 0;
       }
       return 0;
     },
     inLandCell() {
-      for (let n: FlagNode | null = flagOwner(); n; n = n.parent) {
+      const node = flagNode();
+      if (node === null) return !flagRec().inCell;
+      for (let n: FlagNode | null = node; n; n = n.parent) {
         const v = n.userData[DegradeLod.LAND_CELL_KEY];
         if (v !== undefined) return v === true;
       }

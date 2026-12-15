@@ -23,6 +23,8 @@
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import { createSkyGradientRecord, type SkyGradientRecord } from '@ac/world-geom/records/skyGradient.js';
+import { SkyObjectsFrame } from '@ac/world-geom/skyFrame.js';
+import { readDome } from '../packages/renderer/src/dreamweave/gfx/sky/dome.js';
 import { SkyboxRenderer } from '../packages/renderer/src/effects/SkyboxRenderer.js';
 
 /** Replace-table row (SkyObjectReplace). */
@@ -53,24 +55,29 @@ function skyObject(over: Partial<Record<string, number>> = {}) {
  * tr=-1, lum 11 night / 100 day, rot=270) + star dome (idx 1, tr 0
  * night / 100 day, lum=0). Night at t=0, day at t=0.5.
  */
+const SUNNY = {
+  chanceOfOccur: 5, dayName: 'Sunny',
+  skyObjects: [
+    skyObject({ defaultGFXObjectId: 0x010015ee }),
+    skyObject({ defaultGFXObjectId: 0x010015ef }),
+  ],
+  skyTime: [
+    timeEntry(0, [rep(0, -1, 11, 270), rep(1, 0, 0)]),
+    timeEntry(0.5, [rep(0, -1, 100, 270), rep(1, 100, 0)]),
+  ],
+};
 function makeSunnySky(gradient?: SkyGradientRecord): SkyboxRenderer {
-  const desc = {
-    tickSize: 30, lightTickSize: 30,
-    dayGroups: [{
-      chanceOfOccur: 5, dayName: 'Sunny',
-      skyObjects: [
-        skyObject({ defaultGFXObjectId: 0x010015ee }),
-        skyObject({ defaultGFXObjectId: 0x010015ef }),
-      ],
-      skyTime: [
-        timeEntry(0, [rep(0, -1, 11, 270), rep(1, 0, 0)]),
-        timeEntry(0.5, [rep(0, -1, 100, 270), rep(1, 100, 0)]),
-      ],
-    }],
-  } as never;
+  const desc = { tickSize: 30, lightTickSize: 30, dayGroups: [SUNNY] } as never;
   const sky = new SkyboxRenderer(desc, { dayLength: 10 } as never, gradient);
   sky.initSkyObjects(stubModelRenderer());
   return sky;
+}
+
+/** The frame evaluator over a day group (world-geom's SkyObjectsFrame: the retail replace columns, emissive and static rotation acgl2 draws with) at day phase `t`. */
+function frameAt(group: { skyObjects: unknown[]; skyTime: unknown[] }, t: number): SkyObjectsFrame {
+  const f = new SkyObjectsFrame(group.skyObjects as never, group.skyTime as never);
+  f.update(t, { weatherEnabled: true, playerOutside: true, fogOverrideActive: false });
+  return f;
 }
 
 /** Minimal ModelRenderer stub: every GfxObj id resolves to one textured mesh. */
@@ -81,124 +88,79 @@ function stubModelRenderer() {
       g.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial()));
       return g;
     },
+    // the base sky box and the star dome are record layers (C4-sk layer 3), not meshes: the surfaces they would draw
+    skyLayer: () => [{ surfaceId: 0x08000001, mapped: true, additive: false }],
   } as never;
 }
 
-function pivots(sky: SkyboxRenderer): THREE.Group[] {
-  return (sky.skyObjectsGroup?.children ?? []) as THREE.Group[];
-}
-
-function pivotMaterial(pivot: THREE.Group): THREE.MeshBasicMaterial {
-  let mat: THREE.MeshBasicMaterial | null = null;
-  pivot.traverse((c) => {
-    if (c instanceof THREE.Mesh && !mat) mat = c.material as THREE.MeshBasicMaterial;
-  });
-  if (!mat) throw new Error('pivot has no mesh material');
-  return mat;
-}
-
 describe('CORE.9.d — base sky box (transparent=-1) drawn as THE sky', () => {
-  it('renders opaque with normal blending, never additive', () => {
+  it('is the record\'s base layer (acgl2 draws it opaque, unlit by blend, never additive), not a three pivot', () => {
     const sky = makeSunnySky();
-    const mat = pivotMaterial(pivots(sky)[0]);
-    expect(mat.transparent).toBe(false);
-    expect(mat.blending).toBe(THREE.NormalBlending);
-    // behind the world: no depth interaction, drawn first
-    expect(mat.depthTest).toBe(false);
-    expect(mat.depthWrite).toBe(false);
+    expect(sky.skyPivots).toEqual([]);
+    expect(sky.layers.layers.map((l) => [l.index, l.gfxId, l.base, l.dome, l.cloud])).toEqual([[0, 0x010015ee, true, false, false], [1, 0x010015ef, false, true, false]]);
+    sky.updateTimeOfDay(0.0);
+    expect(sky.layers.layers[0].opacity).toBe(1); // the base never takes a translucency: opaque
   });
 
   it('brightness = luminosity/100 (NOT inverted): dark at night, full by day', () => {
-    const sky = makeSunnySky();
-    const mat = pivotMaterial(pivots(sky)[0]) as unknown as THREE.MeshLambertMaterial;
-
-    // VISUAL.night-sky-vs-retail — the luminosity is the D3D material
-    // Emissive (GameSky::UseTime → CMaterial::SetLuminositySimple), summed
-    // with the world ambient + sun in gamma space by the retail-lit 'sky'
-    // kind (RetailLighting), not a colour multiplier; the texel stays white.
-    sky.updateTimeOfDay(0.0); // night: DAT lum=11
-    expect(mat.emissive.r).toBeCloseTo(0.11, 2);
+    // VISUAL.night-sky-vs-retail - the luminosity is the D3D material Emissive (GameSky::UseTime -> CMaterial::SetLuminositySimple), summed with the world ambient + sun by acgl2's lit
+    // sky shader, not a colour multiplier; the evaluator acgl2 draws with (the frame) carries it.
+    const night = frameAt(SUNNY, 0.0); // night: DAT lum=11
+    expect(night.emissiveOf(0, 0)).toBeCloseTo(0.11, 2);
     // the old inverted model would have given 1-0.11=0.89 here
-    expect(mat.emissive.r).toBeLessThan(0.2);
-    expect(mat.color.r).toBe(1);
-    expect(pivots(sky)[0].visible).toBe(true);
-
-    sky.updateTimeOfDay(0.5); // day: DAT lum=100
-    expect(mat.emissive.r).toBeCloseTo(1.0, 2);
-    expect(pivots(sky)[0].visible).toBe(true);
+    expect(night.emissiveOf(0, 0)).toBeLessThan(0.2);
+    const day = frameAt(SUNNY, 0.5); // day: DAT lum=100
+    expect(day.emissiveOf(0, 0)).toBeCloseTo(1.0, 2);
   });
 
   it('stays visible at every hour (transparent=-1 = always visible)', () => {
     const sky = makeSunnySky();
     for (const t of [0.0, 0.05, 0.18, 0.25, 0.5, 0.75, 0.9, 0.99]) {
       sky.updateTimeOfDay(t);
-      expect(pivots(sky)[0].visible).toBe(true);
+      expect(sky.layers.layers[0].shown).toBe(true);
     }
   });
 
   it('applies the DAT static rotation (rotate=270 about the vertical axis)', () => {
-    const sky = makeSunnySky();
-    sky.updateTimeOfDay(0.0);
-    expect(pivots(sky)[0].rotation.y).toBeCloseTo(270 * Math.PI / 180, 5);
+    expect(frameAt(SUNNY, 0.0).rotY[0]).toBeCloseTo(270 * Math.PI / 180, 5);
   });
 
   it('rotate is the PREVIOUS keyframe\'s heading, never interpolated (SkyDesc::GetSky @ 00501ec0)', () => {
-    const desc = {
-      tickSize: 30, lightTickSize: 30,
-      dayGroups: [{
-        chanceOfOccur: 5, dayName: 'Turning',
-        skyObjects: [skyObject({ defaultGFXObjectId: 0x010015ee })],
-        skyTime: [
-          timeEntry(0, [rep(0, -1, 50, 90)]),
-          timeEntry(0.5, [rep(0, -1, 50, 270)]),
-        ],
-      }],
-    } as never;
-    const sky = new SkyboxRenderer(desc, { dayLength: 10 } as never);
-    sky.initSkyObjects(stubModelRenderer());
-    sky.updateTimeOfDay(0.25); // halfway between the keyframes: a lerp would give 180
-    expect(pivots(sky)[0].rotation.y).toBeCloseTo(90 * Math.PI / 180, 5);
-    sky.updateTimeOfDay(0.75);
-    expect(pivots(sky)[0].rotation.y).toBeCloseTo(270 * Math.PI / 180, 5);
+    const turning = {
+      chanceOfOccur: 5, dayName: 'Turning',
+      skyObjects: [skyObject({ defaultGFXObjectId: 0x010015ee })],
+      skyTime: [
+        timeEntry(0, [rep(0, -1, 50, 90)]),
+        timeEntry(0.5, [rep(0, -1, 50, 270)]),
+      ],
+    };
+    expect(frameAt(turning, 0.25).rotY[0]).toBeCloseTo(90 * Math.PI / 180, 5); // halfway between the keyframes: a lerp would give 180
+    expect(frameAt(turning, 0.75).rotY[0]).toBeCloseTo(270 * Math.PI / 180, 5);
   });
 });
 
 describe('CORE.9.d — star dome overlay (previously never rendered)', () => {
-  it('is created (not skipped as a static dome)', () => {
+  it('is created (not skipped as a static dome): the record\'s dome layer', () => {
     const sky = makeSunnySky();
-    expect(pivots(sky).length).toBe(2);
-    expect(pivots(sky)[1].name.startsWith('sky_obj_1_')).toBe(true);
+    expect(sky.layers.layers.length).toBe(2);
+    expect(sky.layers.layers[1]).toMatchObject({ index: 1, gfxId: 0x010015ef, dome: true, base: false });
   });
 
   it('opacity from the transparent column: opaque at night, invisible by day', () => {
     const sky = makeSunnySky();
-    const mat = pivotMaterial(pivots(sky)[1]);
-
-    sky.updateTimeOfDay(0.0); // night: tr=0 → opaque stars
-    expect(mat.opacity).toBeCloseTo(1.0, 2);
-    expect(pivots(sky)[1].visible).toBe(true);
-
-    sky.updateTimeOfDay(0.5); // day: tr=100 → invisible
-    expect(mat.opacity).toBeCloseTo(0.0, 2);
-    expect(pivots(sky)[1].visible).toBe(false);
+    const dome = sky.layers.layers[1];
+    sky.updateTimeOfDay(0.0); // night: tr=0 -> opaque stars
+    expect(dome.opacity).toBeCloseTo(1.0, 2);
+    expect(dome.shown).toBe(true);
+    sky.updateTimeOfDay(0.5); // day: tr=100 -> invisible
+    expect(dome.opacity).toBeCloseTo(0.0, 2);
+    expect(dome.shown).toBe(false);
   });
 
   it('lum=0 draws the texture as-is (no emissive scaling to black)', () => {
-    const sky = makeSunnySky();
-    const mat = pivotMaterial(pivots(sky)[1]);
-    sky.updateTimeOfDay(0.0);
-    // the cloud formula (opacity * max(0.1, lum)) would give 0.1 here —
-    // near-black stars. VISUAL.night-sky-vs-retail: the texel stays white and
-    // retail LIGHTS it (Emissive 0 + the world ambient + the sun), which is
-    // what dims the night stars to the ambient's purple.
-    expect(mat.color.r).toBeCloseTo(1.0, 2);
-    expect((mat as unknown as THREE.MeshLambertMaterial).emissive.r).toBe(0);
-  });
-
-  it('alpha-composites over the base sky (not additive)', () => {
-    const sky = makeSunnySky();
-    const mat = pivotMaterial(pivots(sky)[1]);
-    expect(mat.blendDst).toBe(THREE.OneMinusSrcAlphaFactor);
+    // the cloud formula (opacity * max(0.1, lum)) would give 0.1 here - near-black stars. VISUAL.night-sky-vs-retail: the texel stays white and retail LIGHTS it (Emissive 0 + the
+    // world ambient + the sun), which is what dims the night stars to the ambient's purple. emissiveOf is the Surface's own (0 here) when no luminosity was set.
+    expect(frameAt(SUNNY, 0.0).emissiveOf(1, 0)).toBe(0);
   });
 });
 
@@ -252,8 +214,7 @@ describe('CORE.9.d — eye-plane epsilon offset (SwiftShader w=0 degeneracy)', (
 describe('CORE.9.d — before-sky draw order (retail before_sky_cell)', () => {
   it('draws in DAT index order behind the world', () => {
     const sky = makeSunnySky();
-    const [box, stars] = pivots(sky);
-    expect(box.renderOrder).toBeLessThan(stars.renderOrder);
-    expect(stars.renderOrder).toBeLessThan(0);
+    const [box, stars] = sky.layers.layers;
+    expect(box.index).toBeLessThan(stars.index); // DAT index order: the draw order is -50 + index
   });
 });
