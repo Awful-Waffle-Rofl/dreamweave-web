@@ -70,7 +70,7 @@ async function main(): Promise<void> {
         else {
           const after = await page.evaluate(`(() => {
             const som = window.__ac.serverObjectManager; const g = 0x${pick.guid};
-            const before = som.getObject(g).mesh.scale.x;
+            const before = som.getObject(g).record.objScale;
             som.setObjectScale(g, before * 1.5); const t = som.targetInfo(g);
             som.setObjectScale(g, before); const back = som.targetInfo(g);
             return { radius: t.radius, height: t.height, backRadius: back.radius };

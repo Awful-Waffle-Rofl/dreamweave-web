@@ -42,11 +42,12 @@ const ev = <T>(p: Page, js: string): Promise<T> => p.evaluate(js) as Promise<T>;
 const findDynamic = (p: Page, wcid: number) => ev<number>(p, `(() => { let g = 0; for (const [k, o] of window.__ac.serverObjectManager.getAllObjects()) if (o.weenieClassId === ${wcid} && (k >>> 0) >= 0x80000000 && !window.__ac.serverObjectManager.isDying(k)) g = k; return g; })()`);
 const selected = (p: Page) => ev<number>(p, '(() => { const t = window.__ac.gameUI.hudState.target; return t ? t.id >>> 0 : 0; })()');
 const mode = (p: Page) => ev<number>(p, 'window.__ac.combatController.mode');
-/** Client-space point of an object's (or the player's) mesh centre; null when off screen. */
+/** Client-space point of an object's record position (or the player's model); null when off screen. */
 const screenOf = (p: Page, which: number | 'self', lift = which === 'self' ? 1.0 : 0.6) => ev<{ x: number; y: number } | null>(p, `(() => {
-  const ac = window.__ac; const m = ${which === 'self' ? 'ac.playerModel' : `ac.serverObjectManager.getObject(${which})?.mesh`};
-  if (!m) return null; const THREE_V = m.position.constructor;
-  m.updateMatrixWorld(true); const v = new THREE_V(); m.getWorldPosition(v);
+  const ac = window.__ac; const m = ac.playerModel; const so = ${which === 'self' ? 'null' : `ac.serverObjectManager.getObject(${which})`};
+  const rec = so && so.record && so.record.geometry ? so.record : null; // a server object has no node (C1b-3f-5): its record is where it stands
+  if (!m || (${which === 'self' ? 'false' : 'true'} && !rec)) return null; const THREE_V = m.position.constructor;
+  const v = new THREE_V(); if (rec) v.set(rec.pos[0], rec.pos[1], rec.pos[2]); else { m.updateMatrixWorld(true); m.getWorldPosition(v); }
   // Aim at the chest, not the feet.
   v.y += ${lift};
   v.project(ac.sceneManager.camera);
