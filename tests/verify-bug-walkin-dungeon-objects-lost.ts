@@ -22,14 +22,14 @@
  */
 import { beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
 import { isCellLoaded, viewerLoadCell, type ViewerLoadPoint } from '../packages/renderer/src/world/ObjectMaint.js';
-import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
+import type { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { EnvCell, EnvCellFlags } from '../packages/dat-parser/src/file-types/EnvCell.js';
 import { LandblockInfo } from '../packages/dat-parser/src/file-types/LandblockInfo.js';
 import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
+import { makeSom } from './_harness/somFixture.js';
 
 const LB = 0x40D8;
 const BOSS_CELL = 0x40D8014E;
@@ -51,9 +51,7 @@ function createData(guid: number, landblock: number) {
 }
 
 function som(): ServerObjectManager {
-  const smr = { createSetupMeshWithOverrides: () => new THREE.Group(), loadSetupModel: () => ({ lights: new Map(), cylSpheres: [], spheres: [] }) };
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  return new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any);
+  return makeSom({ numParts: 1, appearance: 'palette' }).som;
 }
 
 describe('viewerLoadCell — the viewer\'s own cell, however the player reached it', () => {
@@ -161,13 +159,13 @@ describe.skipIf(!existsSync(DAT_PATHS.cell))('webac#15 — the Sword of Bellenes
     expect(v.sealed).toBe(true);
     s.updateObjectMaint((id) => isCellLoaded(id, v), 0, v.viewerCellId);
     expect(thief.lostCell).toBeFalsy();
-    expect(thief.mesh!.visible).toBe(true);
+    expect(thief.record!.drawn).toBe(true);
     // An @objsend resend while standing there stays drawn.
     s.deleteObject(thief.guid);
     const resent = s.createObject(createData(0x80001234, BOSS_CELL) as never)!;
     s.updateObjectMaint((id) => isCellLoaded(id, v), 1, v.viewerCellId);
     expect(resent.lostCell).toBeFalsy();
-    expect(resent.mesh!.visible).toBe(true);
+    expect(resent.record!.drawn).toBe(true);
     // A room that does not see it (the stairs, SeenOutside): it leaves visibility, as in retail.
     v = load(0x40D80277);
     s.updateObjectMaint((id) => isCellLoaded(id, v), 2);

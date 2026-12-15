@@ -184,11 +184,9 @@ describe('GAP.88 — ServerObjectManager.isDying tracks the Dead motion wire eve
   // the falling creature blocks and stops missiles until its DeleteObject.
   it('a creature playing Dead keeps its collision (still a blocker); isDying only gates targeting', async () => {
     const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
-    const THREE = await import('three');
+    const { fakeSetup } = await import('./_harness/somFixture.js');
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const som = new ServerObjectManager({} as any, {} as any);
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (som as any).buildMesh = () => { const g = new THREE.Group(); const p = new THREE.Group(); p.name = 'part_0'; g.add(p); return g; };
+    const som = new ServerObjectManager({ loadSetupModel: () => fakeSetup(1) } as any, {} as any);
     const guid = 0x60000043;
     const obj = som.createObject({
       guid, name: 'Drudge', weenieClassId: 1, itemType: 0x10 /* Creature */,

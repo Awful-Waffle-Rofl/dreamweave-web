@@ -24,6 +24,7 @@ import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScr
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
 import { recordFromRoot } from './_harness/objectRecordFixture.js';
+import { fakeSetup } from './_harness/somFixture.js';
 
 const SURFACE = 0x08000123;
 
@@ -165,7 +166,7 @@ describe('clone-on-first-mutate', () => {
   });
 });
 
-describe('ServerObjectManager — deleting a dying creature with shared materials', () => {
+describe('ServerObjectManager - deleting a dying creature', () => {
   const baseData = (guid: number) => ({
     guid, name: 'Drudge', weenieClassId: 1, itemType: 0, position: null, setupId: 0x02000001,
     motionTableId: 0, iconId: 0, physicsState: 0, objectDescFlags: 0, radarColor: 0, radarBehavior: 0,
@@ -177,41 +178,31 @@ describe('ServerObjectManager — deleting a dying creature with shared material
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
   } as any);
 
-  function somSharing(shared: THREE.Material) {
-    const setupModelRenderer = {
-      createSetupMeshWithOverrides: () => new THREE.Group().add(meshWith(shared)),
-      loadSetupModel: () => null,
-    };
+  function somOfParts() {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    return new ServerObjectManager(setupModelRenderer as any, { loadPaletteColors: () => null } as any);
+    return new ServerObjectManager({ loadSetupModel: () => fakeSetup(1) } as any, { loadPaletteColors: () => null } as any);
   }
 
-  it('BUG.double-corpse — deleting a dying creature removes it at once (no linger beside the corpse object) and leaves the shared material alone', () => {
-    const mf = factory();
-    const shared = mf.getMaterial(SURFACE);
-    const spy = disposeSpy(shared);
-    const som = somSharing(shared);
-    const scene = (som as any).scene as THREE.Scene;
+  it('BUG.double-corpse - deleting a dying creature removes it at once (no linger beside the corpse object) and its record goes back to the pool, the survivor\'s stays', () => {
+    const som = somOfParts();
     const dying = som.createObject(baseData(1))!;
     const survivor = som.createObject(baseData(2))!;
+    expect(dying.record?.geometry).toBe(true);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (som as any).dyingObjects.add(1);
     expect(som.isDying(1)).toBe(true);
     som.deleteObject(1); // ACE Creature_Death.cs: CreateCorpse + Destroy in one action
     expect(som.getObject(1)).toBeUndefined();
     expect(som.isDying(1)).toBe(false);
-    expect(scene.children).not.toContain(dying.mesh ?? undefined);
+    expect(som.records.get(1)).toBeUndefined();
     som.updateAnimations(5.0); // nothing left to fade back in or remove later
     expect(som.getObject(1)).toBeUndefined();
-    expect(spy.count).toBe(0);
-    expect(shared.opacity).toBe(1);
-    expect((survivor.mesh!.children[0] as THREE.Mesh).material).toBe(shared);
-    expect(mf.getMaterial(SURFACE)).toBe(shared);
+    expect(survivor.record?.geometry).toBe(true);
+    expect(som.records.get(2)).toBe(survivor.record);
   });
 
   it('BUG.invented-portal-burst-and-spell-effects — the invented hit flash is gone (no per-hit material write at all)', () => {
-    const mf = factory();
-    const som = somSharing(mf.getMaterial(SURFACE));
+    const som = somOfParts();
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     expect((som as any).flashHitIndicator).toBeUndefined();
     // eslint-disable-next-line @typescript-eslint/no-explicit-any

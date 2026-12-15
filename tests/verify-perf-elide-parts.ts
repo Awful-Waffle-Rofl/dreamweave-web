@@ -9,11 +9,11 @@
  *    that no mesh is built and nothing registers with DegradeLod for them, and that the matrix walk and updateParts visit fewer;
  *  - the consumers: objectParts on an all-dormant object, Object3D.clone, and the node path's emitter parent (a dormant part has no node: the object);
  *    an emitter on a dormant part of a server object or a static reads its record's part frames (verify-c1b3c-part-pose-golden.ts);
- *  - the switch: ServerObjectManager hands `elideNeverDrawn` true by default and false with ?elideparts=0.
+ *  - the switch: `elidePartsOn` (the world mesh's and the nametag degrade's gate); the override wins over the page.
  * The real-Setup draw-list identity (a human NPC at many distances and across an appearance swap) is in
  * verify-perf-elide-parts-dats.ts.
  */
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { DegradeLod, type DegradeChain } from '../packages/renderer/src/models/DegradeLod.js';
 import { chainNeverDraws, DegradeMode, selectDegradeLevel } from '@ac/world-geom/degrade.js';
@@ -213,34 +213,7 @@ describe('dormant parts: what still reads them', () => {
   });
 });
 
-describe('ServerObjectManager hands the switch to the object build', () => {
-  afterEach(() => { vi.resetModules(); delete (globalThis as { location?: unknown }).location; });
-
-  async function buildArgs(search: string): Promise<unknown[]> {
-    vi.resetModules();
-    (globalThis as { location?: unknown }).location = { search };
-    const { setEdition } = await import('../packages/renderer/src/dreamweave/edition.js');
-    setEdition({ edition: 'dreamweave', features: { automation: false } });
-    const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
-    let args: unknown[] = [];
-    const smr = { createSetupMeshWithOverrides: (...a: unknown[]) => { args = a; return new THREE.Group(); }, loadSetupModel: () => null };
-    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never);
-    const data = {
-      guid: 0x80007777, name: 'N', weenieClassId: 300, itemType: 0, position: null, setupId: 0x02000abc, motionTableId: 0, iconId: 1,
-      physicsState: 0, objectDescFlags: 0, radarColor: 0, radarBehavior: 0, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [],
-      containerId: 0, wielderId: 0, currentWieldedLocation: 0, parentLocation: 0, validLocations: 0, stackSize: 0, maxStackSize: 0, value: 0, burden: 0,
-      uiEffects: 0, usable: 0, velocityX: 0, velocityY: 0, velocityZ: 0, soundTableId: 0, objScale: 1, translucency: 0, defaultScript: 0,
-      defaultScriptIntensity: 1, iconOverlayId: 0, iconUnderlayId: 0,
-    };
-    som.createObject(data as never);
-    return args;
-  }
-
-  it('passes elideNeverDrawn = true by default in DreamWeave and false with ?elideparts=0', async () => {
-    expect((await buildArgs(''))[7]).toBe(true);
-    expect((await buildArgs('?elideparts=0'))[7]).toBe(false);
-  });
-
+describe('the elide switch', () => {
   it('the override (the draw census states the DreamWeave default) wins over the page', async () => {
     const { elidePartsOn, setElidePartsOverride: force } = await import('../packages/renderer/src/dreamweave/perf/perfSwitch.js');
     force(false);

@@ -56,7 +56,7 @@ export interface SceneParts {
 export function partsOfScene(scene: PickScene, layers = new THREE.Raycaster().layers): SceneParts {
   const objects: TestPart[] = [];
   for (const o of scene.objects) {
-    const root = scene.som.getObject(o.guid)!.mesh!;
+    const root = o.root; // the fixture's own model (a server object has no scene node any more)
     for (const m of meshesOf(root, layers)) {
       const held = heldCopyGuidAt(m, root);
       const id = (held && scene.som.getObject(held) ? held : 0) || o.guid;

@@ -18,6 +18,7 @@ import { SpellEffects } from '../packages/renderer/src/effects/SpellEffects.js';
 import { ParticleSystem, type ParticleView } from '../packages/renderer/src/effects/ParticleSystem.js';
 import { fallbackParticleGfx } from '../packages/renderer/src/effects/ParticleGfx.js';
 import { makeEmitterFrameSource } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
+import { makeRecordEmitterFrameSource, NO_PART } from '../packages/renderer/src/effects/RecordEmitterFrame.js';
 import { UnreachedFlood } from '../packages/renderer/src/dreamweave/perf/unreachedCells.js';
 import { cellDrawnWithFlood } from '../packages/renderer/src/dreamweave/perf/dungeonCellFlood.js';
 import {
@@ -267,27 +268,25 @@ describe('the draw census with a camera inside a cell (case a)', () => {
 
 describe('a projectile\'s emitter (a bolt in flight)', () => {
   const GUID = 0x50000001;
-  /** A real ServerObjectManager holding one object with a mesh in unreached room C, optionally a missile; its emitter rides the mesh. */
+  /** A real ServerObjectManager holding one object with a record in unreached room C, optionally a missile; its emitter rides the record (a server object has no scene node, C1b-3f-5). */
   function somWith(missile: boolean) {
     const w = world(new THREE.Vector3(5, 1, 0));
     const som = new ServerObjectManager({} as never, {} as never);
-    const mesh = new THREE.Group();
-    mesh.position.set(25, 1, 0);
-    w.scene.add(mesh);
-    mesh.updateMatrixWorld(true);
-    (som as unknown as { objects: Map<number, unknown> }).objects.set(GUID, { guid: GUID, mesh, record: Object.assign(new ObjectRecord(), { geometry: true }), objCellId: C, physicsState: 0, cellId: C });
+    const record = Object.assign(new ObjectRecord(), { geometry: true });
+    record.pos[0] = 25; record.pos[1] = 1; record.pos[2] = 0;
+    (som as unknown as { objects: Map<number, unknown> }).objects.set(GUID, { guid: GUID, record, objCellId: C, physicsState: 0, cellId: C });
     if (missile) (som as unknown as { projectiles: Map<number, unknown> }).projectiles.set(GUID, {});
-    w.effects.spawnParticleEffect(emitterInfo(), mesh.position, 0xffffff, sprite(), { frameSource: makeEmitterFrameSource(mesh, { x: 0, y: 0, z: 0 }) });
+    w.effects.spawnParticleEffect(emitterInfo(), { x: 25, y: 1, z: 0 }, 0xffffff, sprite(), { frameSource: makeRecordEmitterFrameSource(undefined, record, { x: 0, y: 0, z: 0 }, NO_PART) });
     som.updateInteriorVisibility(() => undefined);
-    return { ...w, som, mesh };
+    return { ...w, som, record };
   }
 
   it('ServerObjectManager stamps a missile with cell 0 for its emitters and leaves the object\'s own cell alone', () => {
     const m = somWith(true);
-    expect(m.mesh.userData.emitterCellId).toBe(0);
-    expect(m.mesh.userData.objCellId).toBe(C);
+    expect(m.record.emitterCell).toBe(0);
+    expect(m.record.cellId).toBe(C);
     const o = somWith(false);
-    expect(o.mesh.userData.emitterCellId).toBe(C);
+    expect(o.record.emitterCell).toBe(C);
   });
 
   it('the bolt\'s emitter is drawn although its launch cell is unreached; a non-missile emitter in the same cell is hidden', () => {

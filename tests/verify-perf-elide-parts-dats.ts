@@ -13,6 +13,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
 import * as THREE from 'three';
+import { fakeSetup } from './_harness/somFixture.js';
 import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
 import { DegradeLod } from '../packages/renderer/src/models/DegradeLod.js';
 import { MaterialFactory, surfaceMaterialState } from '../packages/renderer/src/models/MaterialFactory.js';
@@ -24,7 +25,6 @@ import { elidedPartIndices } from '../packages/renderer/src/models/ElidedParts.j
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { Animation } from '../packages/dat-parser/src/file-types/Animation.js';
-import { elidePart } from '../packages/renderer/src/models/ElidedParts.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 
 const HUMAN = 0x02000001;
@@ -160,15 +160,10 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('never-drawn parts on the real da
   it('a server object on the Setup DefaultAnimation loop: a dormant part\'s pose is the loop\'s current frame and keeps following it', () => {
     const FROST_BOLT_ANIM = 0x03000623;
     const anim = new Animation(new DatReader(portal.getFileData(FROST_BOLT_ANIM)!));
-    const setup = { defaultAnimation: FROST_BOLT_ANIM, defaultMotionTable: 0, lights: undefined };
-    const som = new ServerObjectManager({ loadSetupModel: () => setup } as never, {} as never);
     const last = anim.numParts - 1;
-    (som as unknown as { buildMesh: () => THREE.Group }).buildMesh = () => {
-      const g = new THREE.Group();
-      for (let i = 0; i < last; i++) { const p = new THREE.Group(); p.name = `part_${i}`; g.add(p); }
-      elidePart(g, last, { gfxObjId: PLACEHOLDER });
-      return g;
-    };
+    // the Setup has every part of the loop's animation; the last one is the dormant (placeholder) part: it is a part slot like any other now (a server object has no node tree, C1b-3f-5)
+    const setup = { ...fakeSetup(anim.numParts), defaultAnimation: FROST_BOLT_ANIM, defaultMotionTable: 0, lights: undefined };
+    const som = new ServerObjectManager({ loadSetupModel: () => setup } as never, {} as never);
     som.setPortalDb(portal);
     const o = som.createObject({
       guid: 0x7401, name: 'Bolt', weenieClassId: 1, itemType: 0x80,
@@ -182,7 +177,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('never-drawn parts on the real da
     } as never)!;
     som.updateAnimations(10 / 30);
     const frame = (n: number) => anim.partFrames[n].frames[last];
-    // a dormant part has no node: its pose is the loop's frame for that part index, which is what the object's record is written from
+    // a dormant part's pose is the loop's frame for that part index, which is what the object's record is written from
     const dormant = () => som.partFramesOf(o.guid)![last];
     expect(dormant().origin.x).toBeCloseTo(frame(10).origin.x, 5);
     expect(dormant().origin.z).toBeCloseTo(frame(10).origin.z, 5);
@@ -194,15 +189,10 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('never-drawn parts on the real da
   it('a failed motion-table start does not leave a dead sequence in place of the DefaultAnimation loop\'s frames', () => {
     const FROST_BOLT_ANIM = 0x03000623;
     const anim = new Animation(new DatReader(portal.getFileData(FROST_BOLT_ANIM)!));
-    const setup = { defaultAnimation: FROST_BOLT_ANIM, defaultMotionTable: 0, lights: undefined };
-    const som = new ServerObjectManager({ loadSetupModel: () => setup } as never, {} as never);
     const last = anim.numParts - 1;
-    (som as unknown as { buildMesh: () => THREE.Group }).buildMesh = () => {
-      const g = new THREE.Group();
-      for (let i = 0; i < last; i++) { const p = new THREE.Group(); p.name = `part_${i}`; g.add(p); }
-      elidePart(g, last, { gfxObjId: PLACEHOLDER });
-      return g;
-    };
+    // the Setup has every part of the loop's animation; the last one is the dormant (placeholder) part: it is a part slot like any other now (a server object has no node tree, C1b-3f-5)
+    const setup = { ...fakeSetup(anim.numParts), defaultAnimation: FROST_BOLT_ANIM, defaultMotionTable: 0, lights: undefined };
+    const som = new ServerObjectManager({ loadSetupModel: () => setup } as never, {} as never);
     som.setPortalDb(portal);
     const o = som.createObject({
       guid: 0x7402, name: 'Bolt', weenieClassId: 1, itemType: 0x80,
@@ -220,7 +210,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('never-drawn parts on the real da
     expect(som.getAnimated(0x7402)).toBeUndefined();
     som.updateAnimations(10 / 30);
     const frame = (n: number) => anim.partFrames[n].frames[last];
-    // a dormant part has no node: its pose is the loop's frame for that part index, which is what the object's record is written from
+    // a dormant part's pose is the loop's frame for that part index, which is what the object's record is written from
     const dormant = () => som.partFramesOf(o.guid)![last];
     expect(dormant().origin.x).toBeCloseTo(frame(10).origin.x, 5);
     expect(dormant().origin.z).toBeCloseTo(frame(10).origin.z, 5);

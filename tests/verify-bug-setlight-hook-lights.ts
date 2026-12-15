@@ -12,12 +12,10 @@
  */
 import { describe, it, expect, afterEach, beforeAll } from 'vitest';
 import * as fs from 'fs';
-import * as THREE from 'three';
 import { PhysicsState } from '@ac/shared';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { carriesLights } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
-import { setCellLighting } from '../packages/renderer/src/models/RetailLighting.js';
 import { resolvePlayScript } from '../packages/renderer/src/effects/PlayScriptResolve.js';
 import { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
@@ -25,6 +23,7 @@ import { PhysicsScript, PhysicsScriptTable } from '../packages/dat-parser/src/fi
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import type { LightInfo } from '../packages/dat-parser/src/file-types/SetupModel.js';
 import { openDat } from './_harness/dat.js';
+import { fakeSetup } from './_harness/somFixture.js';
 import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
 
 
@@ -36,12 +35,8 @@ function light(): LightInfo {
 }
 
 function rig(physicsState: number) {
-  const scene = new THREE.Scene();
-  const mat = new THREE.MeshStandardMaterial({ emissive: 0xff8000 });
-  mat.emissiveIntensity = 0.5;
   const smr = {
-    createSetupMeshWithOverrides: () => { const g = new THREE.Group(); g.add(new THREE.Mesh(new THREE.BufferGeometry(), mat)); return g; },
-    loadSetupModel: () => ({ lights: new Map([[0, light()]]) }),
+    loadSetupModel: () => ({ ...fakeSetup(1), lights: new Map([[0, light()]]) }),
   };
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const som = new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any);
@@ -56,7 +51,6 @@ function rig(physicsState: number) {
     defaultScriptIntensity: 1, iconOverlayId: 0, iconUnderlayId: 0,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
   } as any)!;
-  setCellLighting(obj.mesh!, true);
   const player = new PhysicsScriptPlayer({
     spellEffects: { spawnParticleEffect: () => undefined, removeParticleSystem: () => {} } as never,
     soundPlayer: { playPositionalSound: async () => {} } as never,
@@ -66,7 +60,7 @@ function rig(physicsState: number) {
     setLights: (anchor, on) => { const o = som.objectForRecord(anchor); if (o) som.setLights(o.guid, on); },
     setNoDraw: (anchor, on) => { const o = som.objectForRecord(anchor); return o ? som.setNoDraw(o.guid, on) : false; },
   });
-  return { scene, som, obj, player, mat };
+  return { som, obj, player };
 }
 
 const hookScript = (on: number) => ({
@@ -74,34 +68,33 @@ const hookScript = (on: number) => ({
 }) as unknown as PhysicsScript;
 
 describe('SetLight hook → CPhysicsObj::set_lights on the server object', () => {
-  it('lights off: LightingOn cleared, the Setup lights destroyed; the material is untouched', () => {
-    const { obj, player, mat } = rig(PhysicsState.LightingOn | PhysicsState.Missile);
+  it('lights off: LightingOn cleared, the Setup lights destroyed', () => {
+    const { obj, player } = rig(PhysicsState.LightingOn | PhysicsState.Missile);
     expect(carriesLights(obj, obj.physicsState)).toBe(true);
-    player.play(hookScript(0), scriptAnchor(obj.mesh!));
+    player.play(hookScript(0), obj.record!);
     expect(obj.physicsState & PhysicsState.LightingOn).toBe(0);
     expect(obj.physicsState & PhysicsState.Missile).toBe(PhysicsState.Missile);
     expect(carriesLights(obj, obj.physicsState)).toBe(false); // acgl2's feed reads this state and takes the lights down on the edge (verify-acgl2-object-lights)
-    expect(mat.emissiveIntensity).toBe(0.5);
   });
 
   it('lights on: LightingOn set and the lights built (InitLights)', () => {
     const { obj, player } = rig(0);
     expect(carriesLights(obj, obj.physicsState)).toBe(false);
-    player.play(hookScript(1), scriptAnchor(obj.mesh!));
+    player.play(hookScript(1), obj.record!);
     expect(obj.physicsState & PhysicsState.LightingOn).toBe(PhysicsState.LightingOn);
     expect(carriesLights(obj, obj.physicsState)).toBe(true);
   });
 
   it('a later server SetState still decides (the hook is a local state change)', () => {
     const { som, obj, player } = rig(PhysicsState.LightingOn);
-    player.play(hookScript(0), scriptAnchor(obj.mesh!));
+    player.play(hookScript(0), obj.record!);
     som.setPhysicsState(obj.guid, PhysicsState.LightingOn);
     expect(carriesLights(obj, obj.physicsState)).toBe(true);
   });
 
   it('an anchor that is not a server object is left alone', () => {
     const { som } = rig(PhysicsState.LightingOn);
-    expect(som.objectForRecord(scriptAnchor(new THREE.Group()))).toBeUndefined();
+    expect(som.objectForRecord(scriptAnchor({}))).toBeUndefined();
     expect(som.setLights(0x12345678, false)).toBe(false);
   });
 });
@@ -129,8 +122,8 @@ describe.skipIf(!fs.existsSync(PORTAL_DAT))('DAT: ProjectileCollision → 0x3300
     const script = PhysicsScript.read(new DatReader(portal.getFileData(0x33000109)!));
     const { obj, player } = rig(PhysicsState.LightingOn | PhysicsState.Missile);
     expect(carriesLights(obj, obj.physicsState)).toBe(true);
-    player.play(script, scriptAnchor(obj.mesh!));
-    expect(obj.mesh!.visible).toBe(false);
+    player.play(script, obj.record!);
+    expect(obj.record!.drawn).toBe(false);
     expect(carriesLights(obj, obj.physicsState)).toBe(false);
   });
 });
@@ -145,26 +138,26 @@ const noDrawScript = (on: number) => ({
 describe('NoDraw hook → CPhysicsObj::set_nodraw on the server object', () => {
   it('sets the NoDraw state bit, so the next per-frame visibility pass keeps the object hidden', () => {
     const { som, obj, player } = rig(PhysicsState.Missile);
-    player.play(noDrawScript(1), scriptAnchor(obj.mesh!));
+    player.play(noDrawScript(1), obj.record!);
     expect(obj.physicsState & PhysicsState.NoDraw).toBe(PhysicsState.NoDraw);
-    expect(obj.mesh!.visible).toBe(false);
+    expect(obj.record!.drawn).toBe(false);
     som.updateInteriorVisibility(() => true); // main.ts runs this every frame (the rig's env cell 0x0108 is drawn, so only the state decides)
-    expect(obj.mesh!.visible).toBe(false);
+    expect(obj.record!.drawn).toBe(false);
   });
 
   it('NoDraw off clears the bit and the object draws again', () => {
     const { som, obj, player } = rig(PhysicsState.NoDraw);
     som.updateInteriorVisibility(() => true);
-    expect(obj.mesh!.visible).toBe(false);
-    player.play(noDrawScript(0), scriptAnchor(obj.mesh!));
+    expect(obj.record!.drawn).toBe(false);
+    player.play(noDrawScript(0), obj.record!);
     expect(obj.physicsState & PhysicsState.NoDraw).toBe(0);
     som.updateInteriorVisibility(() => true);
-    expect(obj.mesh!.visible).toBe(true);
+    expect(obj.record!.drawn).toBe(true);
   });
 
   it('an anchor that is not a server object is hidden directly', () => {
     const { player } = rig(0);
-    const g = new THREE.Group();
+    const g = { visible: true, userData: {} };
     player.play(noDrawScript(1), scriptAnchor(g));
     expect(g.visible).toBe(false);
   });

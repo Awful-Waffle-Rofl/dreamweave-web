@@ -16,12 +16,12 @@
  */
 import { beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
 import { PhysicsState } from '@ac/shared';
 import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
 import { MotionManager } from '../packages/renderer/src/animation/MotionManager.js';
 import { MotionCommand, MotionStance } from '../packages/renderer/src/animation/MotionCommands.js';
-import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
+import type { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
+import { makeSom } from './_harness/somFixture.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 
 const RECALLER = 0x500000d9;
@@ -41,12 +41,7 @@ function data(guid: number, physicsState: number) {
 }
 
 function som(): ServerObjectManager {
-  const setupModelRenderer = {
-    createSetupMeshWithOverrides: () => new THREE.Group().add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial())),
-    loadSetupModel: () => null,
-  };
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  return new ServerObjectManager(setupModelRenderer as any, { loadPaletteColors: () => null } as any);
+  return makeSom({ numParts: 1, appearance: 'palette' }).som;
 }
 
 describe('a Hidden edge drops the link animations (set_hidden → RemoveLinkAnimations)', () => {
