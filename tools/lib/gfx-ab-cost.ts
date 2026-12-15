@@ -136,7 +136,7 @@ export function parseCostArgs(argv: readonly string[], nowIso: string = new Date
     }
   }
   for (const e of o.expectations) {
-    if (!o.keys.includes(e.key)) throw new CostUsageError(`control ${e.key}@${e.scene}: '${e.key}' is not in --effects (${o.keys.join(',')})`);
+    if (!(o.keys as string[]).includes(e.key)) throw new CostUsageError(`control ${e.key}@${e.scene}: '${e.key}' is not in --effects (${o.keys.join(',')})`);
     if (!o.scenes.includes(e.scene)) throw new CostUsageError(`control ${e.key}@${e.scene}: '${e.scene}' is not in --scenes (${o.scenes.join(',')})`);
   }
   return o;
