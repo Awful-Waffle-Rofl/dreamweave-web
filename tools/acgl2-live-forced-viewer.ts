@@ -5,11 +5,11 @@
  * is out on the street. Without a hold it lasts one frame at the threshold; `acDebug.setViewerCellOverride` keeps it, so the frame can be looked at. Works on BOTH builds (the acgl2
  * build and the pre-acgl2 three reference with the same hook, a scratch commit), so one run gives the pair of images.
  *
- *   bash tools/acgl2-milestone.sh shots-cand -- --label forced --runs-dir runs-acgl2 [--cell 0xce950105] [--zooms 4.1,5.2] [--walk-ms 1000]
+ *   bash tools/acgl2-milestone.sh shots-cand -- --label forced --runs-dir runs-acgl2 [--cell 0xce950105] [--poses 5.2:1000,4.1:400,5.2:0]
  *   (ACGL2_MILESTONE_TOOL=tools/acgl2-live-forced-viewer.ts; shots-ref --parent <rev with the hook> serves the reference)
  *
- * Per zoom: a control shot with the hold OFF (the ordinary outdoor frame), then the hold ON (`--cell`), at the scenario pose after a `--walk-ms` walk toward the door. Output
- * `<runs-dir>/<label>/forced.json` (the state of every shot) and `shot-<zoom>-<off|on>.jpg`. Exit 0, 3 the page did not arrive. Never reads or logs `location.search`.
+ * Per pose (`zoom:walkMs`): a control shot with the hold OFF (the ordinary frame), then the hold ON (`--cell`), at the scenario pose after a walk of `walkMs` toward the door. A pose whose
+ * walk takes the player inside is logged with its player cell (a hold there is not the outside-viewer state). Output `<runs-dir>/<label>/forced.json` (the state of every shot) and `shot-<n>-z<zoom>-w<walk>-<off|on>.jpg`. Exit 0, 3 the page did not arrive. Never reads or logs `location.search`.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -35,8 +35,8 @@ export async function main(argv: string[]): Promise<number> {
   const flag = (n: string, dflt: string): string => { const i = argv.indexOf(`--${n}`); return i >= 0 && argv[i + 1] ? argv[i + 1]! : dflt; };
   const scenarioName = flag('scenario', 'owner-bug-cottage-doorway'), label = flag('label', 'forced-viewer');
   const runsDir = flag('runs-dir', 'runs-acgl2'), settleMs = Number(flag('settle-ms', '12000'));
-  const cell = Number(flag('cell', '0xce950105')) >>> 0, walkMs = Number(flag('walk-ms', '1000'));
-  const zooms = flag('zooms', '4.1,5.2').split(',').map(Number);
+  const cell = Number(flag('cell', '0xce950105')) >>> 0;
+  const poses = flag('poses', '5.2:1000,4.1:400,5.2:0').split(',').map((x) => { const [z, w] = x.split(':'); return { zoom: Number(z), walkMs: Number(w) }; });
   const inYaw = yawOfCompass(Number(flag('in-heading', '315')));
   const deps = defaultDeps(log, { argv });
   const scenario = deps.loadScenario(scenarioName);
@@ -53,8 +53,8 @@ export async function main(argv: string[]): Promise<number> {
       const hook = await page.evaluate('typeof window.acDebug.setViewerCellOverride');
       log(`[forced-viewer] setViewerCellOverride is ${String(hook)}`);
       if (hook !== 'function') return 4;
-      const shots: Array<{ zoom: number; hold: boolean; state: unknown }> = [];
-      for (const zoom of zooms) {
+      const shots: Array<{ zoom: number; walkMs: number; hold: boolean; state: unknown }> = [];
+      for (const { zoom, walkMs } of poses) {
         // the arrival's portal-space tunnel lingers after a teleport: wait it out, open the door, stand at the pose again, walk toward the door
         await teleport(page, scenario.teleport, 9000);
         await page.evaluate(`window.acDebug.setPlayerYaw(${inYaw})`);
@@ -63,14 +63,14 @@ export async function main(argv: string[]): Promise<number> {
         await page.evaluate(`window.acDebug.setPlayerYaw(${inYaw})`);
         await page.evaluate(cameraZoomToJs(zoom, undefined, { exact: true }));
         await page.waitForTimeout(800);
-        await holdKey(page, 'KeyW', walkMs);
+        if (walkMs > 0) await holdKey(page, 'KeyW', walkMs);
         for (const hold of [false, true]) {
           await page.evaluate(`window.acDebug.setViewerCellOverride(${hold ? cell : 'null'})`);
           await page.waitForTimeout(700);
           const state = await page.evaluate(STATE_JS);
-          if (raw) writeFileSync(join(dir, `shot-z${zoom}-${hold ? 'on' : 'off'}.jpg`), await raw.screenshot({ type: 'jpeg', quality: 80 }));
-          shots.push({ zoom, hold, state });
-          log(`[forced-viewer] zoom ${zoom} hold ${hold ? cell.toString(16) : 'off'}: ${JSON.stringify(state)}`);
+          if (raw) writeFileSync(join(dir, `shot-z${zoom}-w${walkMs}-${hold ? 'on' : 'off'}.jpg`), await raw.screenshot({ type: 'jpeg', quality: 80 }));
+          shots.push({ zoom, walkMs, hold, state });
+          log(`[forced-viewer] zoom ${zoom} walk ${walkMs} hold ${hold ? cell.toString(16) : 'off'}: ${JSON.stringify(state)}`);
         }
         await page.evaluate('window.acDebug.setViewerCellOverride(null)');
       }

@@ -26,7 +26,7 @@ import type { GlStateCache } from '../gl/GlStateCache.js';
 import type { PartMatrices } from '../gl/DataTextures.js';
 import type { FrameUbos, FrameUboInput } from '../gl/Ubo.js';
 import type { MeshArena, MeshRec } from '../gl/MeshArena.js';
-import { REC_INTS } from '../draw/Executor.js';
+import { REC_INTS, type PartClip } from '../draw/Executor.js';
 import { PIPE_LAND, PIPE_PUNCH, PIPE_PUNCH_MARK } from '../draw/Pipelines.js';
 import { ListFill } from './ListFill.js';
 import { PUNCH_SIDE_STRIDE, placePunchPlanes, punchSideOpen } from './PunchSides.js';
@@ -1258,7 +1258,8 @@ export class World {
     if (this.landscapeDraws) this.cullLandscape(stampNow, bd);
     if (this.landscapeDraws && this.wideN > 0) this.cullWide(stampNow, camX, camZ, bd);
     else { this.wideDrawn = 0; this.wideNoCell = 0; }
-    if (cells) this.cullCells(stampNow);
+    this.cellClipOn = false; // set by cullCells when this frame's cells draw clipped
+    if (cells) this.cullCells(stampNow, f.cameraPos);
     fill.cam[0] = camX; fill.cam[1] = camZ;
     fill.finish(this.store.batches, this.landscapeDraws, this.cellMode === 1);
     if (dyn !== null) dyn.endFrame(); // after BOTH walks: a bit a walk set is published here
@@ -1479,15 +1480,17 @@ export class World {
    * drawn unclipped. A stab part is flagged as an object of its cell's light set. The outside-portal punch is drawn only outdoors with the landscape (the indoor view's
    * landscape was drawn before the depth clear, a dungeon has none).
    */
-  private cullCells(stampNow: number): void {
+  private cullCells(stampNow: number, cameraPos: Float64Array): void {
     const st = this.stats, fill = this.fill;
     const punchOn = this.cellMode === 0 && this.cellLandscape;
+    const clipOn = this.prepareCellClip(cameraPos);
     const meshSet = this.cellMeshLightSet;
     const picker = this.objectLights;
     const planned = fill.plannedCells;
     st.envCellsDrawn = this.cellDrawN;
     for (let k = 0; k < this.cellDrawN; k++) {
       const objSet = LIGHT_SET_OBJECT_BASE + this.cellSetOf[k];
+      const clipGroup = clipOn ? this.cellClipGroupOf(k) : -1;
       for (let n = this.cellListHead(this.cellDraw[k]); n >= 0; n = this.nodeNext[n]) {
         const i = this.nodePart[n];
         let vis: boolean;
@@ -1511,9 +1514,73 @@ export class World {
           }
         }
         if (!vis || k >= planned) continue;
+        if (clipOn) this.noteCellClip(i, clipGroup);
         if (isMesh) fill.setIndoorStructure(k, i); else fill.addToIndoorCell(k, i);
       }
     }
+  }
+
+  // ---- the indoor view's cell clip (BUG.outside-viewer-wall) --------------------------------------------------------------------------------------------------
+  /**
+   * The cell clip of this frame, read by the executor (`Acgl2.runWorldList`): `cellClipOn` says whether it applies. It applies in an indoor view WITH the landscape while the eye lies in no
+   * interior cell (the viewer cell is a doorway cell the camera has not entered: the frame the doorway walk shows for a moment, or a boom pulled out through a window). Retail draws each
+   * cell only inside the views the portal flood gave it (`PView::DrawCells @ 005a4840`: `CEnvCell::setup_view` per view, then the cell's draw), and fdf0e334 scissors each flooded cell to its
+   * rectangle and draws the rest with the landscape (`renderIndoorView`, groups). Without it the whole building draws over the landscape after the depth clear and the exterior wall
+   * is gone. A part of a flooded cell is clipped to that cell's rectangle; one of a cell the flood did not reach is clipped to nothing (fdf0e334 draws such a cell with the landscape,
+   * depth-tested: behind the wall, the same pixels). The viewer's own cell has the full view and is not clipped. With the eye in a cell nothing changes.
+   */
+  readonly cellClip: PartClip = { group: new Int32Array(0), stamp: new Int32Array(0), now: 0, rects: new Float64Array(16 * 4), width: 0, height: 0 };
+  cellClipOn = false;
+  private cellClipN = 0;
+  /** Clip frames so far (a stamp value), and the parts clipped / the groups made in the latest one (tests, the debug report). */
+  private cellClipFrames = 0;
+  cellClipParts = 0;
+  get cellClipGroups(): number { return this.cellClipN; }
+
+  private prepareCellClip(cameraPos: Float64Array): boolean {
+    const on = this.cellMode === 1 && this.landscapeDraws && this.backdrop.eyeOutsideCells(cameraPos);
+    this.cellClipOn = on;
+    if (!on) return false;
+    const c = this.cellClip;
+    c.now = ++this.cellClipFrames;
+    this.cellClipParts = 0;
+    // group 0 is the EMPTY rectangle (a cell the flood did not reach)
+    c.rects[0] = 1; c.rects[1] = 1; c.rects[2] = -1; c.rects[3] = -1;
+    this.cellClipN = 1;
+    return true;
+  }
+
+  /** The clip group of the k-th drawn cell: -1 (unclipped) for a full-view rectangle, 0 for a cell the flood did not reach, else the group of its rectangle (equal rectangles share one). */
+  private cellClipGroupOf(k: number): number {
+    const bd = this.backdrop, c = this.cellClip;
+    const j = bd.floodIndexOf(this.cellDraw[k]);
+    if (j < 0) return 0;
+    const at = this.cellClipN * 4;
+    if (at + 4 > c.rects.length) { const r = new Float64Array(c.rects.length * 2); r.set(c.rects); c.rects = r; }
+    bd.floodRect(j, c.rects, at);
+    const x0 = c.rects[at], y0 = c.rects[at + 1], x1 = c.rects[at + 2], y1 = c.rects[at + 3];
+    if (x0 <= -1 && y0 <= -1 && x1 >= 1 && y1 >= 1) return -1;
+    for (let g = 1; g < this.cellClipN; g++) {
+      const o = g * 4;
+      if (c.rects[o] === x0 && c.rects[o + 1] === y0 && c.rects[o + 2] === x1 && c.rects[o + 3] === y1) return g;
+    }
+    return this.cellClipN++;
+  }
+
+  /** Part `i` of a drawn cell is clipped to group `g`. A part held by several drawn cells keeps the least clipped answer: unclipped, else a real rectangle, else nothing. */
+  private noteCellClip(i: number, g: number): void {
+    const c = this.cellClip;
+    if (i >= c.stamp.length) {
+      let n = Math.max(64, c.stamp.length);
+      while (n <= i) n *= 2;
+      const st = new Int32Array(n), gr = new Int32Array(n);
+      st.set(c.stamp); gr.set(c.group);
+      c.stamp = st; c.group = gr;
+    }
+    if (c.stamp[i] !== c.now) { c.stamp[i] = c.now; c.group[i] = g; this.cellClipParts++; return; }
+    const have = c.group[i];
+    if (have === g || have === -1) return;
+    if (g === -1 || have === 0) c.group[i] = g;
   }
 
   /**

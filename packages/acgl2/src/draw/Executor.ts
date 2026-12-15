@@ -65,6 +65,20 @@ export interface ExecPipeline {
   stencil?: { func: number; ref: number; funcMask: number; writeMask: number; zpass: number };
 }
 
+/**
+ * The indoor view's cell clip (BUG.outside-viewer-wall): a part whose `stamp[part] === now` draws inside scissor group `group[part]`, a part without a stamp draws unclipped. Group `rects` are
+ * NDC (x0, y0, x1, y1, four doubles each); a rectangle with `x1 < x0` is EMPTY (the part draws nothing). `width` x `height` is the target the NDC maps to. Set by the host of the executor
+ * (`Acgl2.runWorldList`) for the frame's lists; `null` (the default) leaves the executor exactly as it was.
+ */
+export interface PartClip {
+  group: Int32Array;
+  stamp: Int32Array;
+  now: number;
+  rects: Float64Array;
+  width: number;
+  height: number;
+}
+
 export interface ExecContext {
   vao: WebGLVertexArrayObject | null;
   pipelines: readonly ExecPipeline[];
@@ -89,12 +103,17 @@ export interface ExecSummary {
 
 interface ProgramLast { part: number; slot: number; pass: number }
 
+/** The clip group of a part this frame: its group when stamped for this frame, else -1 (unclipped). */
+function groupOf(c: PartClip, part: number): number { return part < c.stamp.length && c.stamp[part] === c.now ? c.group[part] : -1; }
+
 export class Executor {
   private opts: ExecOptions = { coalesce: false, multidraw: false };
   private readonly last = new Map<LinkedProgram, ProgramLast>();
   private readonly multiParts = new Int32Array(MULTIDRAW_MAX_RUN);
   private readonly multiCounts = new Int32Array(MULTIDRAW_MAX_RUN);
   private readonly multiOffsets = new Int32Array(MULTIDRAW_MAX_RUN);
+  /** The cell clip of this frame's lists (see `PartClip`), or null: no scissor is ever touched then. */
+  partClip: PartClip | null = null;
   /** The summary `execute` returns: one object reused by every call (valid until the next `execute`), so a frame allocates nothing. */
   private readonly sum: ExecSummary = { records: 0, drawCalls: 0, coalescedRuns: 0, multiRuns: 0, multiFallback: false };
 
@@ -153,6 +172,18 @@ export class Executor {
     }
   }
 
+  /** Scissor state for clip group `g` (-1: off). The box is the rectangle grown by a pixel each side, so it bounds the portal and never cuts it. */
+  private applyClip(clip: PartClip, g: number): void {
+    const c = this.cache;
+    if (g < 0) { c.setScissorTest(false); return; }
+    const o = g * 4, r = clip.rects, w = clip.width, h = clip.height;
+    if (r[o + 2] < r[o]) { c.scissorBox(0, 0, 0, 0); c.setScissorTest(true); return; }
+    const x0 = Math.max(0, Math.floor(((r[o] + 1) / 2) * w) - 1), y0 = Math.max(0, Math.floor(((r[o + 1] + 1) / 2) * h) - 1);
+    const x1 = Math.min(w, Math.ceil(((r[o + 2] + 1) / 2) * w) + 1), y1 = Math.min(h, Math.ceil(((r[o + 3] + 1) / 2) * h) + 1);
+    c.scissorBox(x0, y0, Math.max(0, x1 - x0), Math.max(0, y1 - y0));
+    c.setScissorTest(true);
+  }
+
   /**
    * Run a sorted record list: records `[first, recordCount)`. The returned summary is reused: read it before the next `execute` call.
    * `first` (default 0) lets one list be run in two segments (the indoor view's landscape, a depth clear, then the cells).
@@ -171,6 +202,8 @@ export class Executor {
     let curPl: ExecPipeline | null = null;
     let curProg: LinkedProgram | null = null;
     let curBucket = -2;
+    const clip = this.partClip;
+    let curGroup = -2; // -2: the scissor state is not known yet (the first record sets it); -1 off; >= 0 a clip group
     let i = first;
     while (i < recordCount) {
       const o = i * REC_INTS;
@@ -187,6 +220,8 @@ export class Executor {
       }
       const slot = list[o + REC_SURFACE];
       const last = this.lastOf(prog);
+      const grp = clip === null ? -1 : groupOf(clip, list[o + REC_PART]);
+      if (clip !== null && grp !== curGroup) { this.applyClip(clip, grp); curGroup = grp; }
 
       if (multiHere) {
         // Run: same pipeline, bucket and surface slot.
@@ -194,6 +229,7 @@ export class Executor {
         while (j < recordCount && j - i < MULTIDRAW_MAX_RUN) {
           const q = j * REC_INTS;
           if (list[q + REC_PIPELINE] !== plIndex || list[q + REC_BUCKET] !== bucket || list[q + REC_SURFACE] !== slot) break;
+          if (clip !== null && groupOf(clip, list[q + REC_PART]) !== grp) break;
           j++;
         }
         const n = j - i;
@@ -220,6 +256,7 @@ export class Executor {
           const q = (i + run) * REC_INTS;
           if (list[q + REC_PIPELINE] !== plIndex || list[q + REC_BUCKET] !== bucket || list[q + REC_SURFACE] !== slot
             || list[q + REC_FIRST_INDEX] !== first || list[q + REC_COUNT] !== count || list[q + REC_PART] !== part + run) break;
+          if (clip !== null && groupOf(clip, part + run) !== grp) break;
           run++;
         }
       }
@@ -229,6 +266,7 @@ export class Executor {
       sum.drawCalls++;
       i += run;
     }
+    if (curGroup >= 0) c.setScissorTest(false); // the clip never leaks into the next draw (particles, the host's passes)
     // A list that ends in a stencil pipeline (the punch erase) must not hand its test, func and mask to whatever draws next (the overlay hook, a host pass).
     if (curPl !== null && curPl.stencil) {
       c.setStencilTest(false);

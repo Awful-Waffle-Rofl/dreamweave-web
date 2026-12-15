@@ -1216,6 +1216,10 @@ export class Acgl2 {
     const ctx = this.execCtx;
     ctx.vao = this.arena.vertexArray; ctx.pipelines = pl;
     this.shadowPass?.enterWorld();
+    // The indoor view's cell clip (World.cellClip): a camera outside the viewer's cells draws each cell inside its flood rectangle. Parts the cull did not stamp draw unclipped.
+    const cc = w.cellClipOn ? w.cellClip : null;
+    if (cc !== null) { cc.width = t.width; cc.height = t.height; }
+    this.executor.partClip = cc;
     try {
     if (mixParticles) this.executeWithParticles(list, from, count, ctx, w, this.landAlphaDrawn ? 0 : -1);
     else if (splitAt < 0) this.executor.execute(list, count, ctx, from);
@@ -1241,7 +1245,7 @@ export class Acgl2 {
       this.executor.execute(list, count, ctx, splitAt);
       if (backdrop) ps!.drawRecords(0, 0, ps!.recordCount(0), 0);
     }
-    } finally { this.shadowPass?.leave(); }
+    } finally { this.executor.partClip = null; this.shadowPass?.leave(); }
     if (prof) this.submitMs += (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
   }
 

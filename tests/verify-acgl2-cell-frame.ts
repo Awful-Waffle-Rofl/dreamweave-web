@@ -906,3 +906,64 @@ describe('acgl2 census counters: env cells and their statics (WorldStats.envCell
     expect(r.w.stats.envStaticsDrawn).toBe(0);
   });
 });
+
+describe('BUG.outside-viewer-wall: the indoor view with the eye outside the viewer cells scissors each cell to its flood rectangle', () => {
+  const BLOCK_KEY = (BX << 8) | BY;
+  /** A mode-1 cell frame: A is the viewer's cell (full view), B was reached through a doorway (a small rectangle), C was not reached by the flood. `eyeIn`: the cell the eye is in (0 = none). */
+  function indoorFrame(eyeIn: number, landscape = true): CellFrameInput {
+    const rects = { ids: new Uint32Array([CELL_A, CELL_B]), vals: new Float64Array([-1, -1, 1, 1, -0.5, -0.25, 0.5, 0.25]), count: 2 };
+    return {
+      ...cellFrame(1, landscape, [CELL_A, CELL_B, CELL_C]), rects,
+      indoor: { blockKey: BLOCK_KEY, viewerCell: 0x101, portalGraph: null, outsidePortals: null, cellAt: () => eyeIn },
+    };
+  }
+  /** What the world's cell draws got: for each part drawn (by its u_draw upload), the scissor state at that moment (null = test off). */
+  function scissorsPerPart(r: Rig): Map<number, number[] | null> {
+    const from = r.fake.log.length;
+    r.a.drawOpaque(TARGET);
+    const out = new Map<number, number[] | null>();
+    let on = false, box: number[] = [];
+    const SCISSOR = r.fake.gl.SCISSOR_TEST;
+    for (const c of r.fake.since(from)) {
+      if (c.name === 'enable' && c.args[0] === SCISSOR) on = true;
+      else if (c.name === 'disable' && c.args[0] === SCISSOR) on = false;
+      else if (c.name === 'scissor') box = c.args as number[];
+      else if (c.name === 'uniform2i') out.set(c.args[1] as number, on ? [...box] : null);
+    }
+    return out;
+  }
+  function setup(eyeIn: number, landscape = true): Rig {
+    const r = rig();
+    r.cl.loadCell(CELL_A); r.cl.loadCell(CELL_B); r.cl.loadCell(CELL_C);
+    addOutdoorPart(r);
+    r.a.setCellFrame(indoorFrame(eyeIn, landscape));
+    r.a.beginFrame(frameInput(CAM));
+    return r;
+  }
+
+  it('eye in no cell: the viewer cell draws unclipped, a flooded cell inside its rectangle (a pixel margin), a cell the flood did not reach inside nothing', () => {
+    const r = setup(0);
+    expect(r.w.cellClipOn).toBe(true);
+    const got = scissorsPerPart(r);
+    const meshOf = (cell: number): number => r.w.cellOwnedParts(cell).find((i) => r.w.flags[i] & PART_CELL_MESH)!;
+    // 640 x 480, NDC (-0.5, -0.25, 0.5, 0.25): x 159 .. 481, y 179 .. 301
+    expect(got.get(meshOf(CELL_A))).toBeNull();
+    expect(got.get(meshOf(CELL_B))).toEqual([159, 179, 322, 122]);
+    expect(got.get(meshOf(CELL_C))).toEqual([0, 0, 0, 0]);
+    expect(r.fake.gl.isEnabled(r.fake.gl.SCISSOR_TEST)).toBe(false); // the clip never leaks into the next pass
+  });
+
+  it('eye inside a cell, the landscape off, or an outdoor frame: no clip, no scissor call at all', () => {
+    for (const r of [setup(CELL_A), setup(0, false)]) {
+      expect(r.w.cellClipOn).toBe(false);
+      const from = r.fake.log.length;
+      r.a.drawOpaque(TARGET);
+      expect(r.fake.since(from).some((c) => c.name === 'scissor')).toBe(false);
+    }
+    const r = rig();
+    r.cl.loadCell(CELL_A);
+    r.a.setCellFrame(cellFrame(1, true, [CELL_A])); // a host frame with no indoor record: nothing is known about the eye
+    r.a.beginFrame(frameInput(CAM));
+    expect(r.w.cellClipOn).toBe(false);
+  });
+});
