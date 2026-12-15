@@ -4,7 +4,7 @@
  * frame input reads into `FrameInput.hemi`.
  *
  * On when the `hemi` effect is in force (the Low, Medium and High tiers, the Graphics panel is unchanged) and the viewer is not in a sealed interior (a dungeon has no sky). This is
- * the pre-acgl2 build's `hemiActive` (look/hemi.ts:25 at 95ea11c5); it replaces that build's three shader step, deleted with the three world draw.
+ * the pre-acgl2 build's `hemiActive` (look/hemi.ts:20 at 95ea11c5); it replaces that build's three shader step, deleted with the three world draw.
  */
 import { hemiRecord, type HemiRecord } from '@ac/world-geom/records/hemi.js';
 import type { GfxFrameContext } from '../gfx/GfxPipeline.js';

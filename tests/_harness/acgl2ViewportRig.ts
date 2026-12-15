@@ -5,6 +5,7 @@
 import { PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, Viewport, buildPickGeometry, type ModelLib, type ObjectRec, type ViewportHost, type ViewportInit } from '../../packages/acgl2/src/index.js';
 import { addChain, addMesh, makeRec, rig, type Rig } from './acgl2WorldRig.ts';
 import type { FakeCall } from './acgl2FakeGl.ts';
+import { FRAME_FLOATS } from '../../packages/acgl2/src/gl/Ubo.js';
 
 export const OPAQUE_GFX = 0x01000001;
 export const ALPHA_GFX = 0x01000002;
@@ -56,11 +57,11 @@ export function viewportRig(): ViewportRig {
 /** The calls logged from `from`, by name. */
 export const callsOf = (log: readonly FakeCall[], name: string): FakeCall[] => log.filter((c) => c.name === name);
 
-/** The Frame block (40 floats) the last uniform upload of `log` carried: the `bufferSubData` whose data is 160 bytes. */
+/** The Frame block (FRAME_FLOATS floats) the last uniform upload of `log` carried: the `bufferSubData` whose data is FRAME_BYTES long. */
 export function lastFrameBlock(log: readonly FakeCall[]): Float32Array | null {
   for (let i = log.length - 1; i >= 0; i--) {
     const c = log[i];
-    if (c.name === 'bufferSubData' && c.args[2] instanceof Float32Array && (c.args[2] as Float32Array).length === 40) return c.args[2] as Float32Array;
+    if (c.name === 'bufferSubData' && c.args[2] instanceof Float32Array && (c.args[2] as Float32Array).length === FRAME_FLOATS) return c.args[2] as Float32Array;
   }
   return null;
 }

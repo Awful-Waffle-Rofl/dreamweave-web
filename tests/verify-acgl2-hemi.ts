@@ -3,7 +3,7 @@
  * Each link of the path is pinned, so a link that goes missing fails here and not only in a screenshot:
  *   1. the GLSL `hemiTint` numerically against GOLDEN values worked by hand from the pre-acgl2 build's constants (look/hemi.ts:16-17 at 95ea11c5), and exactly 1 when off;
  *   2. OFF = TODAY: `vertexLightD` with the switch off equals the pre-hemi formula (golden, hand-written here), bit for bit;
- *   3. the CONSUMERS: land, mesh, horizon and the cell program call it on the ambient term (particles do not);
+ *   3. the CONSUMERS: land, mesh and the cell program call it on the ambient term (the horizon ring and particles do not);
  *   4. the Frame block carries the switch (Frame.look.x), and the real frame path (`Acgl2.beginFrame`) writes it, off for a sealed interior;
  *   5. the host's rule (effect on, not sealed) and that the frame input carries the record.
  */
@@ -12,9 +12,13 @@ import { FRAME_BYTES, FRAME_FLOATS, FRAME_OFFSET, packFrame } from '../packages/
 import { GLSL_BLOCKS, vertexLight } from '../packages/acgl2/src/shaders/common.js';
 import { GLSL_CELL_DELAYED_LIGHT, GLSL_CELL_LIGHT } from '../packages/acgl2/src/shaders/cell.js';
 import { programSources } from '../packages/acgl2/src/shaders/index.js';
-import { createHemiRecord } from '../packages/world-geom/src/records/hemi.js';
+import { createHemiRecord, hemiRecord } from '../packages/world-geom/src/records/hemi.js';
+import { GFX_DEBUG_TOOLS, GFX_FEATURES, installEnhancedGraphics, type GfxDebugTools, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
+import { NO_EFFECTS, type GfxController, type GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
+import { NULL_ENV } from '../packages/renderer/src/dreamweave/gfx/env.js';
+import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
 import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/frameInput.ts';
-import { HemiHost } from '../packages/renderer/src/dreamweave/acgl2/hemiHost.ts';
+import { HemiHost, installHemi } from '../packages/renderer/src/dreamweave/acgl2/hemiHost.ts';
 import { cameraRecordOf } from './_harness/cameraRecordOf.ts';
 import { glslFunction } from './_harness/glslEval.ts';
 import { frame, rig } from './_harness/acgl2WorldRig.ts';
@@ -73,10 +77,9 @@ describe('off = today: the vertex light with the switch off is the pre-hemi form
 });
 
 describe('consumers: which programs call hemiTint', () => {
-  it('land, mesh and horizon light their ambient through it; particles do not', () => {
-    for (const name of ['land', 'mesh', 'horizon']) expect(norm(byName(name).vertex), name).toContain('u_ambient.rgb * ');
-    for (const name of ['land', 'mesh', 'horizon']) expect(norm(byName(name).vertex), name).toMatch(/u_ambient\.rgb \* [^;]* \* hemiTint\(n\) \+ u_sunColor/);
-    expect(norm(byName('particle').vertex)).not.toMatch(/hemiTint\(n\) \+ u_sunColor/);
+  it('land and mesh light their ambient through it; the horizon ring and particles do not (the old step never tinted them)', () => {
+    for (const name of ['land', 'mesh']) expect(norm(byName(name).vertex), name).toMatch(/u_ambient\.rgb \* [^;]* \* hemiTint\(n\) \+ u_sunColor/);
+    for (const name of ['horizon', 'particle']) expect(norm(byName(name).vertex), name).not.toMatch(/hemiTint\(n\) \+ u_sunColor/);
   });
   it('the cell program tints the ambient of its light sum and of an object\'s delayed light', () => {
     expect(norm(GLSL_CELL_LIGHT)).toContain('vec3 sum = (obj ? vec3(0.0) : baked) + cellAmbient() * hemiTint(n);');
@@ -136,5 +139,34 @@ describe('the host: the switch rule and the frame input', () => {
     const b = new FrameInputBuilder({ camera: cameraRecordOf(), hemi: record, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 });
     record.on = true; expect(b.build(true).hemi).toBe(true);
     record.on = false; expect(b.build(true).hemi).toBe(false);
+  });
+});
+
+describe('the real install: installEnhancedGraphics with the shipped features', () => {
+  /** Install on a stub controller, run ONE frame through the scene host's frame hook (the pipeline), and read the record inside the draw and after it. */
+  const frameWith = (hemi: boolean, sealed: boolean): { during: boolean; input: boolean | undefined; after: boolean; info: unknown } => {
+    const host = { frameHook: null, frameShed: null } as GfxSceneHost;
+    const effects = { ...NO_EFFECTS, hemi };
+    const state: GfxState = { chosen: 'low', active: 'low', effects, chosenEffects: effects };
+    const controller: GfxController = { get: () => state, subscribe: () => () => {}, setPreset: () => {}, setEffects: () => {}, shed: () => false, restore: () => false };
+    const bag: Record<string, unknown> = {};
+    const inst = installEnhancedGraphics({ sceneManager: host, controller, env: { ...NULL_ENV, sealedInterior: () => sealed }, features: [installHemi], debugBag: bag });
+    try {
+      const builder = new FrameInputBuilder({ camera: cameraRecordOf(), degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 }); // the SHARED records
+      let during = false, input: boolean | undefined;
+      expect(host.frameHook, 'a non-classic state attaches the frame hook').not.toBeNull();
+      host.frameHook!({} as WorldCanvas, () => { during = hemiRecord.on; input = builder.build(true).hemi; });
+      return { during, input, after: hemiRecord.on, info: (bag[GFX_DEBUG_TOOLS] as GfxDebugTools).info().hemi };
+    } finally { inst.uninstall(); hemiRecord.on = false; }
+  };
+  it('GFX_FEATURES contains installHemi (identity, not just the length)', () => { expect(GFX_FEATURES).toContain(installHemi); });
+  it('effects.hemi on, outdoors: the record is on during the draw, FrameInput.hemi carries it, and the frame clears it', () => {
+    expect(frameWith(true, false)).toEqual({ during: true, input: true, after: false, info: { on: false } });
+  });
+  it('effects.hemi off, or a sealed interior: off during the draw', () => {
+    expect(frameWith(false, false).during).toBe(false);
+    expect(frameWith(false, false).input).toBe(false);
+    expect(frameWith(true, true).during).toBe(false);
+    expect(frameWith(true, true).input).toBe(false);
   });
 });
