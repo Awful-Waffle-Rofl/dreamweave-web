@@ -108,7 +108,7 @@ describe('the gfx-ab harness names only gfxDebug switches that are registered', 
   const LIVE_EFFECTS = ['shadows', 'lights', 'sky', 'clouds', 'skydetail', 'haze', 'horizon'];
 
   it('every expectation-table row names captures that resolve, and fx:<effect> captures name a live effect', () => {
-    expect(GFX_FEATURES.length).toBe(9);
+    expect(GFX_FEATURES.length).toBe(10); // V4 added installDetailFade (the detail-fade switch hook)
     const bad: string[] = [];
     let rows = 0;
     const seen = new Set<unknown>();

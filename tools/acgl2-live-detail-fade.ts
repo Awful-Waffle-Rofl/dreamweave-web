@@ -119,6 +119,26 @@ async function main(argv: string[]): Promise<number> {
       await page.evaluate(`window.acDebug.setPlayerYaw(${yaw})`);
       await page.waitForTimeout(1500);
 
+      // Stats: the same timed walk with the fade ON and then OFF (the counters of a full walk-in, not of the few frames before a freeze).
+      const statMs = Number(flag('stat-ms', '6000'));
+      const walkStats = async (mode: 'on' | 'off'): Promise<Counters> => {
+        await teleport(page, scenario.teleport, 9000);
+        await page.evaluate(`window.acDebug.setPlayerYaw(${yaw})`);
+        await page.waitForTimeout(1500);
+        await page.evaluate(RESET_JS);
+        await page.evaluate(SET_JS(`{ mode: '${mode}' }`));
+        await key(true);
+        await page.waitForTimeout(statMs);
+        await key(false);
+        return await page.evaluate(READ_JS) as Counters;
+      };
+      const statOn = await walkStats('on');
+      const statOff = await walkStats('off');
+      log(`[v4-live] stat walk ${statMs} ms: ON ${statOn.frames} frames, fade frames ${statOn.fadeFrames}, max fading ${statOn.maxFading}, records mean ${(statOn.recSum / Math.max(1, statOn.frames)).toFixed(1)}; OFF ${statOff.frames} frames, records mean ${(statOff.recSum / Math.max(1, statOff.frames)).toFixed(1)}`);
+      await teleport(page, scenario.teleport, 9000);
+      await page.evaluate(`window.acDebug.setPlayerYaw(${yaw})`);
+      await page.waitForTimeout(1500);
+
       // Arm A: walk until a fade is in flight, freeze its clock mid-fade, stop.
       await page.evaluate(RESET_JS);
       await page.evaluate(SET_JS(`{ mode: 'on', freezeArm: true }`));
@@ -135,7 +155,7 @@ async function main(argv: string[]): Promise<number> {
         log('[v4-live] no fade was seen in the walk');
         return 4;
       }
-      await page.waitForTimeout(700); // the player has stopped; the held clock keeps every fade at its step
+      await page.waitForTimeout(2500); // the player has stopped and the camera has come to rest; the held clock keeps every fade at its step
       let retakes = 0, swirl = false;
       for (let k = 0; k <= 2; k++) {
         const on = await shot('shot-on.png');
@@ -151,30 +171,18 @@ async function main(argv: string[]): Promise<number> {
       }
       const rowsHeld = await page.evaluate(`(() => { const w = window.__ac.acgl2.debugInstance().world; return { fadingParts: w.fadingParts, fadeRows: w.listStats.fadeRows }; })()`) as { fadingParts: number; fadeRows: number };
 
-      // Arm B: the same walk with the fade off, the counters over the same time.
-      await teleport(page, scenario.teleport, 9000);
-      await page.evaluate(`window.acDebug.setPlayerYaw(${yaw})`);
-      await page.waitForTimeout(1500);
-      await page.evaluate(RESET_JS);
-      await page.evaluate(SET_JS(`{ mode: 'off' }`));
-      await key(true);
-      await page.waitForTimeout(walkedMs);
-      await key(false);
-      const armB = await page.evaluate(READ_JS) as Counters;
-      await page.evaluate(SET_JS(`{ mode: 'on' }`));
-
       const a = PNG.sync.read(readFileSync(join(dir, 'shot-on.png')));
       const b = PNG.sync.read(readFileSync(join(dir, 'shot-off.png')));
       const reg = diffRegion(a, b);
       if (reg.box) { writeFileSync(join(dir, 'crop-on.png'), PNG.sync.write(crop2x(a, reg.box))); writeFileSync(join(dir, 'crop-off.png'), PNG.sync.write(crop2x(b, reg.box))); }
       const out = {
         scenario: scenarioName, caught: true, walkedMs, retakes, swirlInFinalShot: swirl,
-        armA: { ...armA, meanRecords: armA.recSum / Math.max(1, armA.frames) }, armB: { ...armB, meanRecords: armB.recSum / Math.max(1, armB.frames) },
+        statWalkMs: statMs, statOn: { ...statOn, meanRecords: statOn.recSum / Math.max(1, statOn.frames) }, statOff: { ...statOff, meanRecords: statOff.recSum / Math.max(1, statOff.frames) }, armA,
         fadeHeld: { fadingAtFreeze: armA.fadingAtFreeze, rowsAtFreeze: armA.rowsAtFreeze, nowFadingParts: rowsHeld.fadingParts, nowFadeRows: rowsHeld.fadeRows },
         diff: reg,
       };
       writeFileSync(join(dir, 'detail-fade.json'), JSON.stringify(out, null, 2) + '\n');
-      log(`[v4-live] on ${armA.fadingAtFreeze} parts / ${armA.rowsAtFreeze} old-level records fading at the held frame; shots differ in ${reg.changed} px (mean ${reg.mean.toFixed(3)}), box ${JSON.stringify(reg.box)}; records per frame A ${out.armA.meanRecords.toFixed(1)} (max ${armA.recMax}) vs B ${out.armB.meanRecords.toFixed(1)} (max ${armB.recMax}), fade frames A ${armA.fadeFrames} B ${armB.fadeFrames}`);
+      log(`[v4-live] on ${armA.fadingAtFreeze} parts / ${armA.rowsAtFreeze} old-level records fading at the held frame; shots differ in ${reg.changed} px (mean ${reg.mean.toFixed(3)}), box ${JSON.stringify(reg.box)}`);
       return reg.changed > 0 ? 0 : 4;
     } finally {
       try { await key(false); } catch { /* the page is gone */ }

@@ -337,12 +337,13 @@ describe('V4 detail fade: the host', () => {
 describe('V4 detail fade: allocation', () => {
   it('culling a part that fades in and out every few frames allocates nothing once warm; the probe sees a deliberate allocation', () => {
     const s = scene();
-    let t = 0, k = 0;
+    const clock = new Float64Array(1); // a typed-array slot: a `let t` double in a closure context is re-boxed (a heap number) on every assignment, which is the test's own allocation
+    let k = 0;
     const fN = frameAt(NEAR_CAM, 0, true), fF = frameAt(FAR_CAM, 0, true); // built once: a frame object per call would be the allocation under test
     const once = (): void => {
-      t += 0.05; k++;
+      clock[0] += 0.05; k++;
       const f = (k >> 3) & 1 ? fF : fN;
-      f.timeSec = t;
+      f.timeSec = clock[0];
       s.r.w.cull(f); // a switch every 8 frames (0.4 s): each one a fade of 5 frames
     };
     for (let i = 0; i < 4000; i++) once();
