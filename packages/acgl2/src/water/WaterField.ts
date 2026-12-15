@@ -375,7 +375,6 @@ export class WaterField {
   private emitSlice(): void {
     const n = this.n, dist = this.dist as Float32Array, cls = this.cls, total = n * n;
     const end = Math.min(total, this.emitCursor + FLOW_EMIT_PER_STEP);
-    for (let r = (this.emitCursor / n) | 0, re = ((end - 1) / n) | 0; r <= re; r++) this.dirtyRows[r] = 1;
     for (let i = this.emitCursor; i < end; i++) {
       if (cls[i] !== CLS_RUNNING) continue;
       const o = i * 4;
@@ -389,9 +388,10 @@ export class WaterField {
         }
       }
       const len = Math.hypot(sx, sz);
-      if (len < 1e-6) { this.vertex[o + 2] = FIELD_STILL; this.vertex[o + 3] = FIELD_STILL; continue; }
-      const [bx, bz] = encodeFlow(sx / len, sz / len, 1);
-      this.vertex[o + 2] = bx; this.vertex[o + 3] = bz;
+      let bx = FIELD_STILL, bz = FIELD_STILL;
+      if (len >= 1e-6) [bx, bz] = encodeFlow(sx / len, sz / len, 1);
+      // Only a texel whose bytes change flags its row: a pass over a region whose flow did not move uploads nothing.
+      if (this.vertex[o + 2] !== bx || this.vertex[o + 3] !== bz) { this.vertex[o + 2] = bx; this.vertex[o + 3] = bz; this.dirtyRows[(i / n) | 0] = 1; }
     }
     this.emitCursor = end;
     if (end >= total) this.flowState = 0;

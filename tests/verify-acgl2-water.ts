@@ -29,7 +29,7 @@ import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/fra
 import { WATER_CLOCK_PERIOD_S, WaterHost } from '../packages/renderer/src/dreamweave/acgl2/waterHost.ts';
 import { cameraRecordOf } from './_harness/cameraRecordOf.ts';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
-import { glslFunction } from './_harness/glslEval.ts';
+import { glslFunction, type GVal } from './_harness/glslEval.ts';
 import { frame, rig } from './_harness/acgl2WorldRig.ts';
 
 const LAND = 0x01, RUN = 0x10, LAKE = 0x11;
@@ -211,9 +211,10 @@ describe('field: toroidal addressing and dirty rows', () => {
     const [cx, cz] = camVertex(cam[0], cam[1], n);
     const [sx, sz] = camVertex(cam[0] + n * FIELD_SPACING_M * 7, cam[1] - n * FIELD_SPACING_M * 3, n);
     expect(sx).toBeCloseTo(cx, 6); expect(sz).toBeCloseTo(cz, 6);
+    // the camera sits half way between vertices 1603 and 1604: the linear sample's vertex coordinate (uv * n - the texel centre offset) is 3.5 on both axes, after the wrap
     const uv = fieldUv([cx, cz, 1 / n, 0.5], 0, 0);
-    expect(Math.floor(uv[0] * n)).toBe(1603 % n);
-    expect(Math.floor(uv[1] * n)).toBe(803 % n);
+    expect(uv[0] * n - 0.5).toBeCloseTo(1603.5 % n, 6);
+    expect(uv[1] * n - 0.5).toBeCloseTo(803.5 % n, 6);
     expect(field.cellByte(1603, 803)).toBe(255);
   });
   it('takeDirtyRows reports every row once on a fresh field, then only the rows a later write touched, as runs', () => {
@@ -223,11 +224,11 @@ describe('field: toroidal addressing and dirty rows', () => {
     expect(out).toEqual([0, N]);
     expect(field.dirty).toBe(false);
     expect(field.takeDirtyRows(out)).toBe(0);
-    load(field, new Map([[idOf(10, 10), terrainOf(10, 10, () => LAKE)]])); // block (10, 10): vertex rows 80..88, plus the shore job's rows
+    load(field, new Map([[idOf(10, 10), terrainOf(10, 10, () => LAKE)]])); // block (10, 10): vertex rows 80..88, which wrap to 8..16 on the 72-wide torus
     const runs = field.takeDirtyRows(out);
     expect(runs).toBeGreaterThanOrEqual(1);
     let rows = 0, covers80 = false;
-    for (let i = 0; i < out.length; i += 2) { rows += out[i + 1]; if (out[i] <= 80 && out[i] + out[i + 1] > 88) covers80 = true; }
+    for (let i = 0; i < out.length; i += 2) { rows += out[i + 1]; if (out[i] <= 80 % N && out[i] + out[i + 1] > 88 % N) covers80 = true; }
     expect(covers80).toBe(true);
     expect(rows).toBeLessThan(N); // not the whole texture
     expect(field.dirty).toBe(false);
@@ -296,10 +297,11 @@ describe('WaterSystem: the budgeted drain and the texture upload', () => {
     const n5 = sys.size;
     expect(n5).toBe(fieldSize(5));
     expect(sys.field.waterByte(84, 84)).toBe(255);
+    const first = sys.stats.reallocations; // the system starts at the default radius, so the first frame's radius already reallocated once
     sys.beginFrame(input({ loadRadius: 5 }), 0, 0);
-    expect(sys.stats.reallocations).toBe(0);
+    expect(sys.stats.reallocations).toBe(first);
     sys.beginFrame(input({ loadRadius: 7 }), 0, 0);
-    expect(sys.stats.reallocations).toBe(1);
+    expect(sys.stats.reallocations).toBe(first + 1);
     expect(sys.size).toBe(fieldSize(7));
     expect(sys.field.waterByte(84, 84)).toBe(255); // re-ingested from the known set
     expect(sys.stats.rowsUploadedLastFrame).toBe(sys.size);
@@ -347,8 +349,8 @@ describe('WaterSystem: the budgeted drain and the texture upload', () => {
 });
 
 describe('GLSL terms: the shipped text against hand-worked golden values', () => {
-  const pow = (a: number | readonly number[], b: number | readonly number[]): number => (a as number) ** (b as number);
-  const fract = (a: number | readonly number[]): number => (a as number) - Math.floor(a as number);
+  const pow = (a: GVal, b: GVal): GVal => (a as number) ** (b as number);
+  const fract = (a: GVal): GVal => (a as number) - Math.floor(a as number);
   const schlickFn = glslFunction(GLSL_WA_SCHLICK, { fns: { pow } });
   const tint = glslFunction(GLSL_WA_TINT_K, { fns: { dwWaSchlick: (c) => schlickFn(c) } });
   const sky = glslFunction(GLSL_WA_SKY_MIX);
@@ -526,7 +528,7 @@ describe('Acgl2 frame path: FrameInput.water on and off', () => {
     r.w.setBlockTerrain(late, { landblockId: idOf(11, 10), heights: new Array(81).fill(0), terrain: terrainOf(11, 10, () => LAKE) });
     sys.drainAll();
     expect(sys.field.waterByte(92, 84)).toBe(255); // fed by waterFeed
-    r.w.dropTerrain(late);
+    r.w.removeBlock(idOf(11, 10));
     sys.drainAll();
     expect(sys.field.waterByte(92, 84)).toBe(0);
   });
@@ -598,7 +600,7 @@ describe('the host: the level rule, the clock, the record and the frame input', 
     record.level = 1; record.time = 9; record.loadRadius = 11; record.skyH.set([0.5, 0.6, 0.7]); record.skyZ.set([0.2, 0.3, 0.4]);
     const w = b.build(true).water!;
     expect(w.level).toBe(1); expect(w.time).toBe(9); expect(w.loadRadius).toBe(11);
-    expect([...w.skyH]).toEqual([0.5, 0.6, 0.7]); expect([...w.skyZ]).toEqual([0.2, 0.3, 0.4]);
+    expect(Array.from(w.skyH)).toEqual([0.5, 0.6, 0.7]); expect(Array.from(w.skyZ)).toEqual([0.2, 0.3, 0.4]);
     record.level = 0;
     expect(b.build(true).water).toBeUndefined();
   });
