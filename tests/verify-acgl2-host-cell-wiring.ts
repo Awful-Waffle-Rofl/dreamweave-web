@@ -142,11 +142,7 @@ describe('acgl2 install with the cell feed', () => {
     none.frame();
     expect(none.a.calls).toEqual([]); // nothing of acgl2's ran
     expect(none.clearColors).toEqual([[0, 0, 0, 1]]);
-    // control: outdoors the same instance keeps the fog colour.
-    const out = rig(false, true, null, false, fog);
-    expect(await out.enable()).toBe(true);
-    out.frame();
-    expect(out.clearColors.some((c) => c[0] !== 0 || c[1] !== 0 || c[2] !== 0)).toBe(true);
+    // (The control that the same frame clears to the fog colour without the flag is in verify-acgl2-frame-clear.ts.)
   });
 
   it('the viewer light is read from the host and handed to acgl2 after the cell frame and before the frame begins; off when the host says so; a host without it hands nothing', async () => {
