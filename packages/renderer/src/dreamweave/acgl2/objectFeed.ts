@@ -3,7 +3,7 @@ import type { ServerObject } from '../../world/ServerObjectManager.js';
 import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import type { LightingLevels } from '../../world/SelectionLighting.js';
 import type { Acgl2ObjectKnobs } from './switch.js';
-import { datMissEpoch, noDatMissSince } from '@ac/dat-parser/streaming/DatMiss.js';
+import { datMissEpoch, noDatMissSince, onDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
 
 /**
  * The host's server-object feed for acgl2 (M3, A3.3): creatures, NPCs, players, items on the ground and the items they hold are POSED into acgl2's
@@ -69,11 +69,14 @@ export const RETRY_STORM_AFTER = 8;
 /** A refusal counts toward RETRY_STORM_AFTER only when some create succeeded within this many frames: a full band refuses everything alike, and says nothing about one Setup. */
 export const STORM_EVIDENCE_FRAMES = 120;
 /**
- * A create refused because a streamed file it read is not resident YET (the dat's miss epoch moved during the create) is asked again on the first frame after the next
- * arrival signal (`sources.onFilesArrived`), whatever its backoff says, for this many frames after its first such refusal (about MISS_GIVE_UP_MS of acgl2's loaders at 60 fps).
- * Past it the backoff alone asks again, so a file that never arrives cannot cost a create per arrival for the rest of the session.
+ * A create (or a held copy's attach) refused because a streamed file it read is not resident YET (the dat's miss epoch moved during the call) is asked again on the first frame after
+ * the next arrival signal (`sources.onFilesArrived`), whatever its backoff says, for this many FEED FRAMES after its first such refusal. Frames, not time: 120 s at 60 fps, 240 s at
+ * 30 fps, far longer in a background tab whose frames are throttled (MISS_GIVE_UP_MS of acgl2's loaders is wall time). The window only bounds extra work: past it the backoff alone
+ * asks again, so a file that never arrives cannot cost a create per arrival for the rest of the session.
  */
 export const MISS_ARRIVAL_WINDOW_FRAMES = 7200;
+/** At most this many arrival-driven retries per frame (a cold crowd after one arrival signal); the rest are asked on the following frames. */
+export const ARRIVAL_RETRIES_PER_FRAME = 16;
 /** A record's fault counter starts again after this many frames without a fault. */
 export const FAULT_QUIET_FRAMES = 600;
 /** At most this many recoloured objects are dressed per frame (each decodes its palette-indexed textures on first sight); the rest stay on three until a later frame. */
@@ -175,9 +178,10 @@ export interface ObjectFeedSources {
   lightTintOf?(obj: FeedObject): readonly [number, number, number] | null;
   /**
    * The streamed dat's arrival signal (`onDatMissResolved`: files some read missed are resident now, batched), subscribed once by the constructor. A create refused for a file
-   * that was not resident yet is asked again on the next frame after it (see MISS_ARRIVAL_WINDOW_FRAMES), not at the end of its backoff. Absent: the backoff alone asks again.
+   * that was not resident yet is asked again on the next frame after it (see MISS_ARRIVAL_WINDOW_FRAMES), not at the end of its backoff. Returns the unsubscribe, which `dispose`
+   * calls. Absent: the streamed dat's own `onDatMissResolved` (so every feed is wired; a whole-file dat never fires it).
    */
-  onFilesArrived?(listener: () => void): unknown;
+  onFilesArrived?(listener: () => void): (() => void) | void;
 }
 
 /** The local player as the host gives it to the feed (see ObjectFeedSources.player). */
@@ -275,8 +279,11 @@ class HeldRec extends PartCache {
   failed = false;
   retryAt = 0;
   retryDelay = OBJECT_REFUSED_RETRY_FRAMES;
-  /** Consecutive refusals of this copy's attach (a permanently refused one stops being asked quickly after RETRY_STORM_AFTER). */
+  /** Consecutive refusals of this copy's attach (a permanently refused one stops being asked quickly after RETRY_STORM_AFTER). A "not yet" refusal does not count. */
   refusals = 0;
+  /** As ObjRec's: the arrival count at the last "not yet" refusal of the attach (-1: none), and the frame of the first of the consecutive ones. */
+  missAt = -1;
+  missSince = -1;
   /** The copy is attached PARTLY dressed (the appearance layer refused some surfaces for want of texture room); it is dressed again at `redressAt`, on a doubling wait, until complete. */
   partial = false;
   redressAt = 0;
@@ -409,6 +416,9 @@ export class Acgl2ObjectFeed {
   private gen = 0;
   /** Arrival signals seen (`filesArrived`): a record refused for a missing file at an older count is asked again. */
   private arrivals = 0;
+  private unsubArrivals: (() => void) | null = null;
+  /** Arrival-driven retries this frame (capped at ARRIVAL_RETRIES_PER_FRAME). */
+  private arrivalRetriesNow = 0;
   private knobs: Acgl2ObjectKnobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true };
   private dresser: Acgl2ObjectDresser | null = null;
   /** How many records were drawn this frame (posed and filed). */
@@ -444,7 +454,16 @@ export class Acgl2ObjectFeed {
   private copiesRefusedNow = 0;
 
   constructor(private readonly sources: ObjectFeedSources, private readonly onError: (where: string, err: unknown) => void = () => {}) {
-    sources.onFilesArrived?.(() => this.filesArrived());
+    const sub = sources.onFilesArrived ?? onDatMissResolved;
+    const un = sub(() => this.filesArrived());
+    this.unsubArrivals = typeof un === 'function' ? un : null;
+  }
+
+  /** Drop the arrival subscription (the feed is gone for good). The feed still works, on its backoff alone. */
+  dispose(): void {
+    const un = this.unsubArrivals;
+    this.unsubArrivals = null;
+    if (un) un();
   }
 
   /**
@@ -547,7 +566,7 @@ export class Acgl2ObjectFeed {
    */
   update(frameNo: number, knobs: Acgl2ObjectKnobs): void {
     this.drawnN = 0;
-    this.dressesNow = 0; this.refusedNow = 0; this.copiesNow = 0; this.copiesRefusedNow = 0; this.declinedNow.fill(0);
+    this.dressesNow = 0; this.arrivalRetriesNow = 0; this.refusedNow = 0; this.copiesNow = 0; this.copiesRefusedNow = 0; this.declinedNow.fill(0);
     this.frame = frameNo;
     this.knobs = knobs;
     if (!this.target) return;
@@ -897,7 +916,7 @@ export class Acgl2ObjectFeed {
     if (setupId >= 0) {
       n = this.setupRefusals.get(setupId) ?? 0;
       rec.wantSetup = setupId;
-      if (this.otherSetupTaken(setupId)) { n++; this.setupRefusals.set(setupId, n); }
+      if (!notYet && this.otherSetupTaken(setupId)) { n++; this.setupRefusals.set(setupId, n); } // a file not resident yet says nothing about the Setup
     } else {
       if (this.frame - rec.lastFaultFrame > FAULT_QUIET_FRAMES) rec.faultN = 0;
       rec.lastFaultFrame = this.frame;
@@ -910,12 +929,17 @@ export class Acgl2ObjectFeed {
     rec.retryDelay = nextRetryDelay(rec.retryDelay, character, n);
   }
 
-  /** An arrival signal came after the record's "not yet" refusal: asked again this visit, from the short wait, while within MISS_ARRIVAL_WINDOW_FRAMES of the first one. */
-  private arrived(rec: ObjRec): void {
-    rec.missAt = -1;
-    if (this.frame - rec.missSince > MISS_ARRIVAL_WINDOW_FRAMES) return;
-    rec.retryAt = this.frame;
-    rec.retryDelay = OBJECT_REFUSED_RETRY_FRAMES;
+  /**
+   * An arrival signal came after the record's (or held copy's) "not yet" refusal: asked again this visit, from the short wait, while within MISS_ARRIVAL_WINDOW_FRAMES of the first one.
+   * Over ARRIVAL_RETRIES_PER_FRAME this frame, the mark is kept and the next frame asks.
+   */
+  private arrived(w: { missAt: number; missSince: number; retryAt: number; retryDelay: number }): void {
+    if (this.frame - w.missSince > MISS_ARRIVAL_WINDOW_FRAMES) { w.missAt = -1; return; }
+    if (this.arrivalRetriesNow >= ARRIVAL_RETRIES_PER_FRAME) return;
+    this.arrivalRetriesNow++;
+    w.missAt = -1;
+    w.retryAt = this.frame;
+    w.retryDelay = OBJECT_REFUSED_RETRY_FRAMES;
   }
 
   /** Whether a create of a Setup OTHER than `setupId` was taken within STORM_EVIDENCE_FRAMES (the Setup's own creates say nothing: 5 of 20 players taken and the band full is not evidence against the other 15). */
@@ -1059,6 +1083,7 @@ export class Acgl2ObjectFeed {
     const eligible = this.heldEligible(item, hr);
     if (eligible && hr.ok && (hr.dressedSub !== item!.subPalettes || hr.dressedTex !== item!.textureChanges) && (recoloured(item!) || hr.dressedRecoloured)) { if (hr.h >= 0) this.removeFrom(t, hr.h); hr.h = -1; hr.ok = false; hr.wasEligible = false; }
     // A first attempt and a retry whose backoff has run out are both an attach this frame, and both count against the dress cap.
+    if (hr.failed && hr.missAt >= 0 && hr.missAt !== this.arrivals) this.arrived(hr);
     const due = eligible && (!hr.wasEligible || (hr.failed && this.frame >= hr.retryAt));
     if (due && this.dressesNow >= this.dressCap() && recoloured(item!)) { this.copiesRefusedNow++; return false; } // dressed on a later frame
     if (due) this.attachCopy(t, rec, hr, item!);
@@ -1123,6 +1148,7 @@ export class Acgl2ObjectFeed {
     const place = placement === placement ? placement : undefined; // NaN: none
     let h = -1;
     this.creates++;
+    const missEpoch = datMissEpoch();
     try {
       h = t.create({ setupId: item.setupId, objScale: item.physics?.scale ?? 1, placement: place, desc: item, physicsState: stateOf(item) });
       if (h >= 0) {
@@ -1138,8 +1164,12 @@ export class Acgl2ObjectFeed {
       }
     } catch (err) { this.faults++; this.onError('attach', err); }
     if (!hr.ok && h >= 0) { this.removeFrom(t, h); hr.h = -1; }
-    if (hr.ok) { hr.failed = false; hr.retryDelay = OBJECT_REFUSED_RETRY_FRAMES; hr.refusals = 0; }
-    else { hr.failed = true; hr.retryAt = this.frame + hr.retryDelay; hr.refusals++; hr.retryDelay = nextRetryDelay(hr.retryDelay, rec.character, hr.refusals); }
+    if (hr.ok) { hr.failed = false; hr.retryDelay = OBJECT_REFUSED_RETRY_FRAMES; hr.refusals = 0; hr.missAt = -1; hr.missSince = -1; }
+    else {
+      const notYet = !noDatMissSince(missEpoch);
+      if (notYet) { hr.missAt = this.arrivals; if (hr.missSince < 0) hr.missSince = this.frame; } else { hr.missAt = -1; hr.missSince = -1; hr.refusals++; }
+      hr.failed = true; hr.retryAt = this.frame + hr.retryDelay; hr.retryDelay = nextRetryDelay(hr.retryDelay, rec.character, hr.refusals);
+    }
   }
 
   // ---- pose inputs ---------------------------------------------------------------------------------------------------------------
