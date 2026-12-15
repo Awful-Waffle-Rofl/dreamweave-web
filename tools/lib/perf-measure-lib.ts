@@ -1369,8 +1369,9 @@ export function compareRuns(a: RunMeasures[], b: RunMeasures[], contentTolerance
       const hi = all.length ? Math.max(...all.map(Math.abs)) : 0;
       row.spread = all.length === 0 ? null : hi === 0 ? 0 : (Math.max(...all) - Math.min(...all)) / hi;
       if (all.length > 0 && EXCLUDABLE_CONTENT.test(k)) {
-        if (av.length === 0) row.excludedBy = names[0];
-        else if (bv.length === 0) row.excludedBy = names[1];
+        // Excluded only when the OTHER side measured it in every run: a row one side lacks and the other has in only some runs is a run that failed to measure it.
+        if (av.length === 0 && bv.length === b.length) row.excludedBy = names[0];
+        else if (bv.length === 0 && av.length === a.length) row.excludedBy = names[1];
       }
     }
     return row;
