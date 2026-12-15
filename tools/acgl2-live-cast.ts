@@ -19,7 +19,7 @@ import { ensureHeld } from './lib/views-setup.ts';
 /** Page task: hook the console for the PlayScript and cast lines (plain strings only). */
 export const CAST_CONSOLE_JS = `(() => {
   const m = window.__castProbeMsgs = [];
-  for (const k of ['log', 'warn', 'error']) { const o = console[k].bind(console); console[k] = (...a) => { try { const t = a.map(String).join(' '); if (/PScript|Cast|cast|acgl2|particle/i.test(t)) m.push(k + ' ' + t.slice(0, 300)); } catch (e) {} o(...a); }; }
+  for (const k of ['log', 'warn', 'error']) { const o = console[k].bind(console); console[k] = (...a) => { try { const t = a.map(String).join(' '); if (m.length < 400 && /^\\[AC\\]|acgl2|particle/i.test(t) && !/Draw|Terrain|stream|Chunk|Block|dat /i.test(t)) m.push(k + ' ' + t.slice(0, 300)); } catch (e) {} o(...a); }; }
 })()`;
 
 /** Page task: one sample of the cast books. */
@@ -115,8 +115,8 @@ export async function main(argv: string[]): Promise<number> {
       const url = best?.url;
       const hasPng = typeof url === 'string' && url.startsWith('data:image/png;base64,');
       if (hasPng) writeFileSync(join(dir, 'cast.png'), Buffer.from((url as string).slice(22), 'base64'));
-      writeFileSync(join(dir, 'cast.json'), JSON.stringify({ scenario: scenarioName, spell, answer: String(answer), ...v, samples, console: msgs.slice(0, 80) }, null, 2) + '\n');
-      for (const m of msgs.slice(0, 40)) log(`[live-cast] console: ${m}`);
+      writeFileSync(join(dir, 'cast.json'), JSON.stringify({ scenario: scenarioName, spell, answer: String(answer), ...v, samples, console: msgs.slice(0, 400) }, null, 2) + '\n');
+      for (const m of msgs.slice(0, 120)) log(`[live-cast] console: ${m}`);
       log(`[live-cast] ${scenarioName}: spell ${spell}, peak simulated ${v.peakSimulated}, peak adopted by acgl2 ${v.peakAdopted}, peak instances drawn ${v.peakInstances} (before the cast ${v.baseInstances}; adopted before ${v.baseAdopted}), ${v.ok ? 'OK' : 'NOTHING DRAWN BY THE CAST'}`);
       return v.ok ? 0 : 4;
     } finally {
