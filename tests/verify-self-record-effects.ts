@@ -14,6 +14,7 @@ import { ObjectRecord, ObjectRecordStore } from '@ac/world-geom/records/objectRe
 import { AnimationHookType } from '@ac/dat-parser';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { fileSelfParts } from '../packages/renderer/src/world/LocalPlayerObject.js';
+import { linkPartRecord } from '../packages/renderer/src/models/PartRecordLink.js';
 
 const PARTS = 5;
 const id = { origin: { x: 0, y: 0, z: 0 }, orientation: { x: 0, y: 0, z: 0, w: 1 } };
@@ -106,8 +107,11 @@ describe('a script on the self record writes the record\'s part slots (the feed 
 });
 
 describe('the self record is where a hook of the player takes place', () => {
-  it('a Sound hook plays at the record\'s pose, with no node to ask', () => {
+  it('a Sound hook plays at the record\'s pose, not at the script anchor node\'s (the node is never posed: it is only the emitters\' flag carrier)', () => {
     const { self, player, sounds } = rig();
+    // The script anchor main.ts links to the record: a node nobody poses (here it claims to stand far away, so a read of it shows).
+    const stale = { getWorldPosition: (v: { set(x: number, y: number, z: number): unknown }) => { v.set(100, 100, 100); return v; } };
+    linkPartRecord(stale, self);
     self.pos[0] = 3; self.pos[1] = 4; self.pos[2] = 5;
     player.play(scriptOf([{ startTime: 0, hook: { type: 'Sound', soundId: 0x0a000001 } }]), self);
     player.update(0.01);
