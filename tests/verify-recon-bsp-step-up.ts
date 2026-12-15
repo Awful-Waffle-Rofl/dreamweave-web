@@ -330,6 +330,40 @@ describe('obstacle step up = CTransition::step_up (CylSphere / Sphere)', () => {
  * (CCylSphere::step_sphere_down @ 0053a9b0, CSphere::step_sphere_down
  * @ 00536d20) instead of settling back to the ground inside the obstacle.
  */
+/**
+ * The Drift hub's central platform (own-platform bug, 2026-12-15): Setup 0x020018c5's one CylSphere, radius 4.39, 0.39 m tall, no physics BSP, in an
+ * interior cell whose floor is level 0. The human's StepDownHeight is 1.5 m (Setup 0x02000001), so the feet sphere's lowered step-down position
+ * (feet + lowerSphereHeight - 1.5) lies BELOW the cylinder's vertical span: the old test at that position found no landing, and a body that had
+ * stepped up onto the platform was put back on the floor inside it every frame.
+ */
+describe('a low platform cylinder is a contact for the human step-down height (1.5 m)', () => {
+  const HUMAN_DOWN = 1.5;
+  const TOP = 0.39 + R - FEET;
+  const platform = (): DungeonCollision => {
+    const dc = new DungeonCollision();
+    dc.addCylinderObstacle('platform', 10, 10, 4.39, 0, 0.39);
+    return dc;
+  };
+
+  it('the body standing on the platform top keeps it as its ground (stepDownContact and getBodyFloorHeight)', () => {
+    const dc = platform();
+    expect(dc.stepDownContact(10, 10, TOP, HUMAN_DOWN)?.y).toBeCloseTo(TOP, 6);
+    expect(dc.getBodyFloorHeight(10, 10, TOP, HUMAN_DOWN)).toBeCloseTo(TOP, 6);
+  });
+
+  it('the ground follow over a level floor picks the platform top, not the floor under it', () => {
+    const dc = platform();
+    const ground = outdoorGroundY({ terrainHeight: () => 0, floorHeight: (x, z, y) => dc.getBodyFloorHeight(x, z, y, HUMAN_DOWN) }, 10, 10, TOP);
+    expect(ground).toBeCloseTo(TOP, 6);
+  });
+
+  it('a body far above the platform is not caught by it, and one on the floor beside it is not lifted (the step up does that)', () => {
+    const dc = platform();
+    expect(dc.stepDownContact(10, 10, TOP + 3, HUMAN_DOWN)).toBeNull();
+    expect(dc.stepDownContact(10, 10, 0, HUMAN_DOWN)).toBeNull();
+  });
+});
+
 describe('obstacle tops are step-down contacts (CylSphere / Sphere step_sphere_down)', () => {
   const DOWN = 0.4;
   const terrain = { terrainHeight: () => 0 };
