@@ -146,6 +146,7 @@ export class FrameInputBuilder {
       for (let i = 0; i < 3; i++) { w.skyH[i] = wr.skyH[i]; w.skyZ[i] = wr.skyZ[i]; }
       this.out.water = w;
     } else this.out.water = undefined;
+    this.out.weaponGlowGain = this.glowRec.weaponGain;
     this.out.anisotropy = this.src.anisotropy();
     // The retail graphics option rows beyond the four above (optionSources.ts owns what each means); a source the host did not give is the field's default.
     const src = this.src;
