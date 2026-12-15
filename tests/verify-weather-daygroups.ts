@@ -72,6 +72,8 @@ function stubModelRenderer(matParams: ConstructorParameters<typeof THREE.MeshSta
       g.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial(matParams)));
       return g;
     },
+    // a cloud layer (a scrolling, non-weather object) is a record layer since C4-sk layer 2: the surfaces it would have drawn
+    skyLayer: () => [{ surfaceId: 0x08000001, mapped: true, additive: false }],
   } as never;
 }
 
@@ -157,13 +159,14 @@ describe('CORE.9 — weather sky objects (properties bits per decomp GameSky)', 
 
   it('keeps every sky object, static domes included (CORE.9.d)', () => {
     const sky = makeRainySky();
-    // rain domes + cloud + static dome all created, in DAT index order
-    expect(pivots(sky).length).toBe(4);
+    // rain domes + static dome are three pivots, in DAT index order; the cloud layer (object 2) is a record layer, not a mesh (C4-sk layer 2)
+    expect(pivots(sky).length).toBe(3);
     const names = pivots(sky).map(p => p.name);
     expect(names.some(n => n.startsWith('sky_obj_0_'))).toBe(true);
     expect(names.some(n => n.startsWith('sky_obj_1_'))).toBe(true);
-    expect(names.some(n => n.startsWith('sky_obj_2_'))).toBe(true);
+    expect(names.some(n => n.startsWith('sky_obj_2_'))).toBe(false);
     expect(names.some(n => n.startsWith('sky_obj_3_'))).toBe(true);
+    expect(sky.layers.layers.map(l => [l.index, l.gfxId, l.cloud])).toEqual([[2, 0x01004c35, true]]);
   });
 
   it('a weather object with no texture velocity is still kept (properties&0x4 alone)', () => {
@@ -218,12 +221,13 @@ describe('CORE.9 — weather sky objects (properties bits per decomp GameSky)', 
     const mat = pivotMaterial(pivots(sky)[0]);
     expect(mat.blendDst).toBe(THREE.OneFactor);
 
-    // and a plain (non-additive) cloud keeps alpha compositing
+    // and a plain (non-additive) cloud is a record layer whose part is not additive (acgl2 blends it alpha)
     const sky2 = new SkyboxRenderer(
       makeSkyDesc(['Cloudy'], [skyObject({ texVelocityX: 0.013, texVelocityY: 0.013 })]),
       { dayLength: 10 } as never);
     sky2.initSkyObjects(stubModelRenderer());
-    expect(pivotMaterial(pivots(sky2)[0]).blendDst).toBe(THREE.OneMinusSrcAlphaFactor);
+    expect(pivots(sky2)).toHaveLength(0);
+    expect(sky2.layers.layers[0].parts.map(p => p.additive)).toEqual([false]);
   });
 
   it('scrolling layers clone a shared texture so per-object UV offsets do not alias', () => {
@@ -248,7 +252,7 @@ describe('CORE.9 — weather sky objects (properties bits per decomp GameSky)', 
 
   it('after-sky objects (properties&0x1) draw over the world; before-sky behind it', () => {
     const sky = makeRainySky();
-    const [back, front, cloud] = pivots(sky);
+    const [back, front, dome] = pivots(sky);
     // front rain dome: retail after_sky_cell pass — transparent pass, late order
     expect(front.renderOrder).toBeGreaterThan(0);
     expect(pivotMaterial(front).transparent).toBe(true);
@@ -257,9 +261,9 @@ describe('CORE.9 — weather sky objects (properties bits per decomp GameSky)', 
     // (CORE.9.d: -50 + index, always negative)
     expect(back.renderOrder).toBe(-50);
     expect(pivotMaterial(back).transparent).toBe(false);
-    expect(cloud.renderOrder).toBe(-48);
-    expect(cloud.renderOrder).toBeGreaterThan(back.renderOrder);
-    expect(cloud.renderOrder).toBeLessThan(0);
+    expect(dome.renderOrder).toBe(-47);
+    expect(dome.renderOrder).toBeGreaterThan(back.renderOrder);
+    expect(dome.renderOrder).toBeLessThan(0);
   });
 });
 

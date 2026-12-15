@@ -122,7 +122,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('sky layers on the real portal.da
     const portal = openDat(DAT_PATHS.portal);
     const region = new RegionDesc(new DatReader(portal.getFileData(0x13000000)!));
     const mr = new ModelRenderer(portal, new MaterialFactory(portal, new TextureManager(portal)));
-    expect(region.skyInfo.dayGroups.length).toBe(G.groups.length);
+    expect(region.skyInfo!.dayGroups.length).toBe(G.groups.length);
     const log = console.log; console.log = () => {};
     try {
       let clouds = 0;

@@ -246,10 +246,10 @@ describe('clear nights: what the hook reads is wired', () => {
       getSurface: () => null,
     } as never);
     const kids = sky.skyObjectsGroup!.children;
-    expect(kids.map((p) => p.name.slice(0, 9))).toEqual(['sky_obj_0', 'sky_obj_1', 'sky_setup', 'sky_setup']);
-    expect(kids.map((p) => p.userData.skyWeather)).toEqual([false, true, true, false]);
+    expect(kids.map((p) => p.name.slice(0, 9))).toEqual(['sky_obj_1', 'sky_setup', 'sky_setup']); // the cloud layer (object 0) is a record layer, no pivot, since C4-sk layer 2
+    expect(kids.map((p) => p.userData.skyWeather)).toEqual([true, true, false]);
     // a Rainy group whose only weather is a storm Setup still counts as weather
-    const stormOnly = new THREE.Group().add(kids[2].clone());
+    const stormOnly = new THREE.Group().add(kids[1].clone());
     const { hook, frame, state, record } = installed(presetEffects('low'));
     const f = skyGroup(1, 0.8);
     f.group.add(stormOnly.children[0]);
