@@ -334,7 +334,7 @@ describe('FAITHFUL.374 — a live DefaultScale (key=39) update: ServerObjectMana
   });
 
   it('rescales the part-array radius/height (CPhysicsObj::SetScaleInternal @ 00511bb0)', async () => {
-    const som = await makeSOM({ radius: 0.5, height: 2, cylSpheres: [], spheres: [] });
+    const som = await makeSOM({ ...fakeSetup(1), radius: 0.5, height: 2, cylSpheres: [], spheres: [] });
     const obj = som.createObject(create(0x80008103))!;
     expect(obj.collisionRadius).toBeCloseTo(0.5);
     som.setObjectScale(0x80008103, 3);
