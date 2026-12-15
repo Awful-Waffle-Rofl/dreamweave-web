@@ -13,7 +13,7 @@ import {
 } from '../packages/world-geom/src/doorwayCull.js';
 import { cellFloodViewInto, type CellCamera } from '../packages/world-geom/src/records/cellVisibility.js';
 import { DOORWAY_CULL_GOLDEN } from './_harness/doorwayCullGoldenValues.js';
-import { DOOR_TRIS, ITEMS, LB, POSES, ROOMS, boxCorners, cellDataOf, eyeOf, scopeOf, viewProjOf } from './_harness/doorwayCullScenarios.js';
+import { DOOR_TRIS, ITEMS, LB, POSES, ROOMS, boxCorners, cellDataOf, eyeOf, projOf, scopeOf, viewOf, viewProjOf } from './_harness/doorwayCullScenarios.js';
 
 const VARIANTS: { name: string; flood: boolean; planes: boolean; data: boolean }[] = [
   { name: 'flood+planes', flood: true, planes: true, data: true },
@@ -133,12 +133,36 @@ describe('makeGatePunch: the punch record the gates carry', () => {
     expect(makeGatePunch([[{ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }]])).toBeNull();
   });
 
-  it('cellFloodViewInto writes proj * view and the eye in AC coordinates', () => {
-    const cam: CellCamera = { view: new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), proj: new Float32Array([2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), cameraPos: new Float64Array([5, 6, 7]) } as CellCamera;
-    const out = { e: new Float64Array(16), eye: { x: 0, y: 0, z: 0 } };
-    cellFloodViewInto(cam, out);
-    expect(out.eye).toEqual({ x: 5, y: 7, z: 6 });
-    expect(out.e[0]).toBe(2); expect(out.e[5]).toBe(3);
+  it('a sphere straddling the doorway threshold (centred on the doorway plane, reaching 1.5 m to each side) is kept by every scope, in every variant, from every pose; one the same size far to the side of the doorway is hidden', () => {
+    const b = new Float64Array(4);
+    for (const pose of POSES) for (const v of VARIANTS) {
+      const cull = new DoorwayCull();
+      cull.floodOn = v.flood; cull.planes = v.planes;
+      expect(cull.update(gateBlock(), { e: viewProjOf(pose), eye: eyeOf(pose) }, v.data ? cellDataOf : () => null, 1)).toBe(true);
+      for (const scope of [false, true, 'gate'] as const) {
+        b[0] = 0; b[1] = 0; b[2] = -10; b[3] = 1.5; // the doorway plane is z = -10 (DOOR_TRIS); the doorway spans x -1..1, y -2..2
+        expect(cull.cullSphere(LB, ROOMS[0], scope, b), `${pose.name} ${v.name} scope ${String(scope)}: threshold sphere`).toBe(false);
+        b[0] = 14; b[1] = 0; b[2] = -10; b[3] = 1.5; // the same sphere 14 m to the side: no doorway rectangle reaches it
+        expect(cull.cullSphere(LB, ROOMS[0], scope, b), `${pose.name} ${v.name} scope ${String(scope)}: sphere off to the side`).toBe(pose.name === 'doorstep' && v.flood ? false : true);
+      }
+    }
+  });
+
+  it('cellFloodViewInto writes proj * view (not view * proj) and the eye in AC coordinates: an asymmetric view and projection, the four poses, through a CellCamera', () => {
+    for (const pose of POSES) {
+      const cam = { view: viewOf(pose), proj: Float32Array.from(projOf()), cameraPos: Float64Array.from(pose.pos) } as CellCamera;
+      const out = { e: new Float64Array(16), eye: { x: 0, y: 0, z: 0 } };
+      cellFloodViewInto(cam, out);
+      expect(out.eye).toEqual(eyeOf(pose));
+      // the cull's own reference product (harness): the f32 projection holds -1 and (fa+n)/(n-fa) only to f32, so the compare is to 1e-5 of the matrix scale
+      const ref = viewProjOf(pose);
+      for (let i = 0; i < 16; i++) expect(out.e[i], `${pose.name} e[${i}]`).toBeCloseTo(ref[i]!, 4);
+      // the swapped product (view * proj) is a different matrix for a posed camera: this test would fail if writeViewProj multiplied in that order
+      const v = viewOf(pose), p = projOf(), swapped = new Float64Array(16);
+      for (let col = 0; col < 4; col++) for (let row = 0; row < 4; row++) { let t = 0; for (let k = 0; k < 4; k++) t += v[k * 4 + row]! * p[col * 4 + k]!; swapped[col * 4 + row] = t; }
+      let apart = 0; for (let i = 0; i < 16; i++) apart = Math.max(apart, Math.abs(swapped[i]! - ref[i]!));
+      if (pose.name !== 'origin') expect(apart, pose.name).toBeGreaterThan(0.05); // at the origin the view is the identity and the two orders agree
+    }
   });
 });
 

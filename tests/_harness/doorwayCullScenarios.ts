@@ -25,19 +25,26 @@ export const POSES: readonly Pose[] = [
   { name: 'doorstep', pos: [0.3, 0.5, -9.6], yaw: 0 },
 ];
 
-/** `proj * view` (column-major, three's elements) of a pose: the matrix the cull reads. */
-export function viewProjOf(p: Pose): Float64Array {
+/** The pose's view matrix (column-major, three's elements): world = T(pos) * Ry(yaw); view = Ry(-yaw) * T(-pos). Not symmetric once the pose has a yaw or a position. */
+export function viewOf(p: Pose): Float64Array {
   const c = Math.cos(p.yaw), s = Math.sin(p.yaw);
-  // world = T(pos) * Ry(yaw); view = Ry(-yaw) * T(-pos), column-major.
   const [px, py, pz] = p.pos;
-  const view = [
+  return Float64Array.from([
     c, 0, s, 0,
     0, 1, 0, 0,
     -s, 0, c, 0,
     -(c * px - s * pz), -py, -(s * px + c * pz), 1,
-  ];
+  ]);
+}
+/** The projection every pose uses (column-major, a perspective one: the -1 in row 4 and the translation in column 3 make it asymmetric). */
+export function projOf(): Float64Array {
   const f = 1, n = 0.1, fa = 1000;
-  const proj = [f, 0, 0, 0, 0, f, 0, 0, 0, 0, (fa + n) / (n - fa), -1, 0, 0, (2 * fa * n) / (n - fa), 0];
+  return Float64Array.from([f, 0, 0, 0, 0, f, 0, 0, 0, 0, (fa + n) / (n - fa), -1, 0, 0, (2 * fa * n) / (n - fa), 0]);
+}
+
+/** `proj * view` (column-major, three's elements) of a pose: the matrix the cull reads. */
+export function viewProjOf(p: Pose): Float64Array {
+  const view = viewOf(p), proj = projOf();
   const out = new Float64Array(16);
   for (let col = 0; col < 4; col++) for (let row = 0; row < 4; row++) {
     let v = 0;

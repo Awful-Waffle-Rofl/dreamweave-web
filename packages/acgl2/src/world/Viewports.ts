@@ -328,6 +328,8 @@ class ViewportBand implements ServerObjectBand {
   }
   /** `DynamicParts.setObjectNoDegrade` (A5.4). A viewport draws every object at level 0 (degrades_disabled), so the flag changes nothing here; it is kept so one `ServerObjects` API serves both bands. */
   setObjectNoDegrade(h: number, on: boolean): boolean { return this.isLive(h) && this.dyn.setObjectNoDegrade(h, on); }
+  /** `DynamicParts.setObjectDoorwayExempt`: a viewport has no outdoor cull, so it only records the flag. */
+  setObjectDoorwayExempt(h: number, on: boolean): boolean { return this.isLive(h) && this.dyn.setObjectDoorwayExempt(h, on); }
   /** `DynamicParts.setObjectCharacter` (M6 S1): a viewport's objects cast no shadow, so there is nothing to mark; true for a live handle, like the call it stands in for. */
   setObjectCharacter(h: number, _on: boolean): boolean { return this.isLive(h); }
   /** A viewport's rows never scroll (no shipped use: a paper doll or a preview has no script): accepted and dropped, so a `ServerObjects` over this band can be fed the same records as the world's. */

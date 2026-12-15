@@ -18,6 +18,8 @@ import type { CellStruct } from '../packages/dat-parser/src/file-types/Environme
 import type { DatFileSource } from '../packages/dat-parser/src/RangedDat.js';
 import { LIGHTS_OFFSET, LIGHT_BYTES, LIGHT_SETS_OFFSET, LIGHT_SET_BYTES, LIGHT_SET_SIZE } from '../packages/acgl2/src/gl/Lights.js';
 import { GLSL_CELL_AMBIENT } from '../packages/acgl2/src/shaders/cell.js';
+import { cellFloodViewInto, type CellCamera } from '../packages/world-geom/src/records/cellVisibility.js';
+import { DoorwayCull, sphereNdcRect, type NdcRect } from '../packages/world-geom/src/doorwayCull.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 import { glslFunction } from './_harness/glslEval.ts';
 
@@ -1048,5 +1050,63 @@ describe('acgl2 outdoor doorway cull: World.cullCells asks the frame\'s judge pe
     r.a.beginFrame(frameInput(CAM));
     expect(drawnParts(r, CELL_A)).toEqual([stab]);
     expect(r.w.stats.doorwayTested).toBe(all.length - 1);
+  });
+
+  it('a part marked doorExempt (what the local player holds: a held item is its own object and carries no PART_NO_DEGRADE) is never judged or skipped; without the mark the same part is culled', () => {
+    for (const exempt of [true, false]) {
+      const r = rig();
+      r.cl.loadCell(CELL_A);
+      const all = r.w.cellOwnedParts(CELL_A);
+      const stab = all.find((i) => !(r.w.flags[i] & PART_CELL_MESH))!;
+      expect(r.w.flags[stab] & PART_NO_DEGRADE).toBe(0);
+      if (exempt) r.w.doorExempt[stab] = 1;
+      const j = judge([CELL_A], () => true);
+      r.a.setCellFrame(frame(0, true, [CELL_A], j));
+      r.a.beginFrame(frameInput(CAM));
+      expect(drawnParts(r, CELL_A), `exempt ${exempt}`).toEqual(exempt ? [stab] : []);
+      expect(r.w.stats.doorwayTested).toBe(exempt ? all.length - 1 : all.length);
+    }
+  });
+
+  it('INTEGRATION: the real DoorwayCull judge through World.cullCells: a stab in the doorway\'s screen rectangle draws, a far one is skipped, the structure keeps; the gate\'s cell is held and a cell without a gate is not asked', () => {
+    const cells = new Map<number, CellData>([
+      [CELL_A, cellData({ x: 10, y: 10, z: 0 }, 0x0102, [{ id: 0x02000002, frame: frameAt(11, 11, 1) }, { id: 0x02000002, frame: frameAt(30, 11, 1) }])],
+      [CELL_B, cellData({ x: 14, y: 10, z: 0 }, 0x0101, [{ id: 0x02000002, frame: frameAt(30, 12, 1) }])],
+    ]);
+    const r = rig(cells);
+    r.cl.loadCell(CELL_A); r.cl.loadCell(CELL_B);
+    const fi = frameInput(CAM);
+    const own = r.w.cellOwnedParts(CELL_A);
+    const mesh = own.find((i) => r.w.flags[i] & PART_CELL_MESH)!;
+    const [near, far] = own.filter((i) => i !== mesh).sort((p, q) => r.w.cx[p] - r.w.cx[q]);
+    // The doorway: a quad facing the camera around the near stab's sphere, in world (three) coordinates, as makeGatePunch would store it (two triangles).
+    const cx = r.w.cx[near], cy = r.w.cy[near], cz = r.w.cz[near], h = 1.2;
+    const quad = [cx - h, cy - h, cz, cx + h, cy - h, cz, cx + h, cy + h, cz, cx - h, cy - h, cz, cx + h, cy + h, cz, cx - h, cy + h, cz];
+    const cull = new DoorwayCull();
+    const cam = { view: fi.view, proj: fi.proj, cameraPos: fi.cameraPos } as CellCamera;
+    const view = { e: new Float64Array(16), eye: { x: 0, y: 0, z: 0 } };
+    cellFloodViewInto(cam, view);
+    expect(cull.update(new Map([[0xa9b4, { gates: [{ cells: [0x0101], punch: { visible: true, tris: Float64Array.from(quad) }, punchComplete: true }] }]]), view, () => null, 1)).toBe(true);
+    // Preconditions, from the projection itself: the near stab's sphere reaches the doorway's rectangle, the far one is nowhere near it.
+    const rn: NdcRect = { x0: 0, y0: 0, x1: 0, y1: 0 }, rf: NdcRect = { x0: 0, y0: 0, x1: 0, y1: 0 };
+    expect(sphereNdcRect(view.e, cx, cy, cz, r.w.rad[near], rn)).toBe(true);
+    expect(sphereNdcRect(view.e, r.w.cx[far], r.w.cy[far], r.w.cz[far], r.w.rad[far], rf)).toBe(true);
+    expect(rf.x0).toBeGreaterThan(rn.x1 + 0.1);
+    expect(cull.cellClipped(0xa9b4, 0x0101)).toBe(true);
+    expect(cull.cellClipped(0xa9b4, 0x0102)).toBe(false);
+
+    r.a.setCellFrame({ ...cellFrame(0, true, [CELL_A, CELL_B]), doorway: cull });
+    r.a.beginFrame(fi);
+    const drawn = drawnParts(r, CELL_A);
+    expect(drawn).toContain(near);
+    expect(drawn).toContain(mesh);
+    expect(drawn).not.toContain(far);
+    expect(r.w.stats.doorwayCulled).toBe(1);
+    expect(r.w.stats.doorwayTested).toBe(own.length); // A's three parts only: B is not held, so none of its parts was asked
+    expect(drawnParts(r, CELL_B).length).toBe(partsOf(r, CELL_B).size);
+    // The same frame with the cull stood down (no judge) draws the far stab: the skip is the judge's.
+    r.a.setCellFrame(cellFrame(0, true, [CELL_A, CELL_B]));
+    r.a.beginFrame(fi);
+    expect(drawnParts(r, CELL_A)).toContain(far);
   });
 });

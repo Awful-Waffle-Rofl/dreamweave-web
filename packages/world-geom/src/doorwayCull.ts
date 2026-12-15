@@ -3,8 +3,10 @@
  *
  * A port of the rectangle and planes stages of the pre-acgl2 client's doorway cull (fdf0e334 dreamweave/world/doorwayRectCull.ts, its #278 flood and #312 planes
  * stage). The idea is retail's: an outdoor viewer sees a building's cells only through the doorway polygons (PView::DrawPortal @ 005a5ab0 -> ConstructView
- * @ 005a59a0 -> DrawCells @ 005a4840), where the portal pass has erased the landscape's depth. A cell part outside every doorway's screen region therefore
- * writes no pixel, and its draw is pure cost. This file holds the pure decision; acgl2's `World.cullCells` asks it per part, the host's cell feed builds it
+ * @ 005a59a0 -> DrawCells @ 005a4840), where the portal pass has erased the landscape's depth. A cell part outside every doorway's screen region is therefore
+ * not drawn. At fdf0e334 that cut was a pure saving, because a stencil test on the punch bit clipped those parts anyway; acgl2 has no such stencil on cells, so here the
+ * cull IS the clip (retail's DrawPortal parity): a part it skips would otherwise have drawn wherever the exterior shell does not occlude it (an open-sided structure, a cell
+ * floor poking through terrain), and the pixel proof is the same-frame A/B (tools/acgl2-doorway-twin.ts), not an argument. This file holds the pure decision; acgl2's `World.cullCells` asks it per part, the host's cell feed builds it
  * once per frame from the gate records (records/cellVisibility.ts, buildingGates.ts).
  *
  * Per frame (`update`), from the gates whose punch is shown (`punch.visible`, written by applySurfaceCellVisibility):

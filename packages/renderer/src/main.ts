@@ -182,7 +182,7 @@ import { wireRemoteCorrection } from './dreamweave/world/remoteCorrection.js';
 import { lightTintSource, wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
 import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
-import { blackFrameOn, drainSliceOn, doorwayCullOn, doorwayPlanesOn } from './dreamweave/perf/perfSwitch.js';
+import { blackFrameOn, drainSliceOn, doorwayCullOn, doorwayCullOverrideValue, doorwayPlanesOn, doorwayPlanesOverrideValue, setDoorwayCullOverride, setDoorwayPlanesOverride } from './dreamweave/perf/perfSwitch.js';
 import { createBlackFrameControl, type BlackFrameControl, type BlackFrameSceneHost } from './dreamweave/perf/blackFrameInstall.js';
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
 import { animLodOverride, installAnimLodExempt, readAnimLodStats, setAnimLodOverride } from './dreamweave/perf/animLod.js';
@@ -18191,6 +18191,19 @@ async function main() {
         const { frozenView, frozenDistance, updates } = particleCullStats;
         particleCullStats.frozenView = 0; particleCullStats.frozenDistance = 0; particleCullStats.updates = 0;
         return { on: particleViewFreezeOn(), override: particleViewFreezeOverride(), frozenView, frozenDistance, updates, emitters: spellEffects.activeCount };
+      },
+      /**
+       * The outdoor doorway cull (world-geom doorwayCull.ts; `?doorwaycull=0` is the page switch). true / false force it, null hands it back to the page switch, no argument
+       * reports only. The same-frame A/B (tools/acgl2-doorway-twin.ts) flips it between captures of one still frame.
+       */
+      setDoorwayCull: (on?: boolean | null) => {
+        if (on !== undefined) setDoorwayCullOverride(on === null ? null : !!on);
+        return { on: doorwayCullOn(), override: doorwayCullOverrideValue() };
+      },
+      /** The planes stage of that cull (`?doorwayplanes=0`); the same contract as `setDoorwayCull`. */
+      setDoorwayPlanes: (on?: boolean | null) => {
+        if (on !== undefined) setDoorwayPlanesOverride(on === null ? null : !!on);
+        return { on: doorwayPlanesOn(), override: doorwayPlanesOverrideValue() };
       },
       /** CORE.14.b.1 — deterministic camera yaw for perf/visual captures. */
       setPlayerYaw: (yaw: number) => {

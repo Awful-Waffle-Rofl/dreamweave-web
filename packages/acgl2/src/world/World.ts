@@ -202,6 +202,8 @@ export class World {
   /** The owning object's id (Setup or GfxObj) per part, for diagnostics. */
   objOf!: Int32Array;
   flags!: Uint8Array; alive!: Uint8Array;
+  /** Per part row: 1 = the outdoor doorway cull never judges it (the local player and what it holds; `DynamicParts.setObjectDoorwayExempt`). Cleared when a row is added. */
+  doorExempt!: Uint8Array;
   /**
    * M6 S1: per part row, the shadow-caster bits (`PartCaster.ts`: CASTER_NEAR / CASTER_FAR / CASTER_CLIP), set when the row is made (and for a dynamic
    * row when its object is marked a character). Read by the `casters` query, which the sun shadow pass (`ShadowPass.build`) walks; with the shadow off nothing reads them.
@@ -504,7 +506,7 @@ export class World {
     this.rad = f32(this.rad); this.invScale = f32(this.invScale);
     this.chainOf = i32(this.chainOf); this.blockOf = i32(this.blockOf); this.stamp = i32(this.stamp);
     this.nextInBlock = i32(this.nextInBlock); this.punchOf = i32(this.punchOf); this.objOf = i32(this.objOf);
-    this.flags = u8(this.flags); this.alive = u8(this.alive); this.casterFlags = u8(this.casterFlags);
+    this.flags = u8(this.flags); this.alive = u8(this.alive); this.casterFlags = u8(this.casterFlags); this.doorExempt = u8(this.doorExempt);
     { const g = new Uint32Array(cap); if (this.partGen) g.set(this.partGen); this.partGen = g; }
     { const g = new Int32Array(cap); g.set(this.reuseGen); this.reuseGen = g; }
     this.cap = cap;
@@ -994,8 +996,9 @@ export class World {
   ambientOverride: Float32Array | null = null;
 
   /**
-   * The outdoor doorway cull of this frame (the host's cell feed, `Acgl2.setCellFrame`): the cells it holds to the shown doorways skip the draw of a part that cannot reach a pixel
-   * through them (retail draws a building's cells for an outdoor viewer only through the doorway polygons, PView::DrawPortal @ 005a5ab0). Null: nothing is skipped. Read only on an
+   * The outdoor doorway cull of this frame (the host's cell feed, `Acgl2.setCellFrame`): the cells it holds to the shown doorways skip the draw of a part outside every shown doorway
+   * (retail draws a building's cells for an outdoor viewer only through the doorway polygons, PView::DrawPortal @ 005a5ab0). acgl2 has no stencil clip on cells, so this skip IS the clip, not a
+   * no-op saving as it was at fdf0e334. Null: nothing is skipped. Read only on an
    * outdoor cell frame (mode 0 with the landscape); `clearCellDraw` drops it.
    */
   private doorway: DoorwayJudge | null = null;
@@ -1491,7 +1494,7 @@ export class World {
   /**
    * The drawn env cells' parts (M2, A2.5): each drawn cell's list is walked and a part is tested once (a stab spilling into two drawn cells is found twice), then
    * it is a candidate of every drawn cell that holds it (the planner draws it once). The cell's own mesh part is its STRUCTURE; stabs are its parts. Cell parts are
-   * drawn unclipped. A stab part is flagged as an object of its cell's light set. The outside-portal punch is drawn only outdoors with the landscape (the indoor view's
+   * drawn unclipped (outdoors, the doorway judge above may still skip a part of a held cell). A stab part is flagged as an object of its cell's light set. The outside-portal punch is drawn only outdoors with the landscape (the indoor view's
    * landscape was drawn before the depth clear, a dungeon has none).
    */
   private cullCells(stampNow: number): void {
@@ -1544,12 +1547,12 @@ export class World {
   /**
    * Whether the doorway cull proves part `i`, filed in drawn cell (`block`, `cell`) that it holds, reaches no pixel (fdf0e334's rule: world-geom doorwayCull.ts). The cell's structure
    * is judged by its 8 world box corners (the sphere when its mesh has no box) against its own room; a stab by its sphere against its room and the rooms sharing a cell portal; a server
-   * object's part by its sphere against every room of the gates that reach the cell. The local player's parts (`PART_NO_DEGRADE`) are never skipped. The part's list entry for THIS
+   * object's part by its sphere against every room of the gates that reach the cell. The local player's parts (`PART_NO_DEGRADE`) and the parts of what it holds (`doorExempt`: a held item is its own object, so it does not carry the player's flag; fdf0e334 exempted the player's whole tree) are never skipped. The part's list entry for THIS
    * cell is skipped, not the part: one filed in a second drawn cell is still a candidate of that one. A skipped part keeps its shadow (the caster pass walks the rows, not these lists).
    */
   private doorwayHides(dj: DoorwayJudge, i: number, isMesh: boolean, block: number, cell: number, box: Float64Array | null): boolean {
     const fl = this.flags[i];
-    if ((fl & PART_NO_DEGRADE) !== 0) return false;
+    if ((fl & PART_NO_DEGRADE) !== 0 || this.doorExempt[i] !== 0) return false;
     this.stats.doorwayTested++;
     if (isMesh && box !== null) return dj.cullBox(block, cell, box);
     const b = this.dwSphere;
