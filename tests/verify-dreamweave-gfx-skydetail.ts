@@ -331,14 +331,14 @@ function rig(preset: GfxPreset = 'classic', opts: { sun?: boolean } = {}): Rig {
     },
   });
   const bag: Record<string, unknown> = {};
-  const inst = installEnhancedGraphics({ sceneManager: host, controller: ctrl, setShaderExtension: () => {}, env, features: [capture], debugBag: bag });
+  const inst = installEnhancedGraphics({ sceneManager: host, controller: ctrl, env, features: [capture], debugBag: bag });
   const renderer = { capabilities: { getMaxAnisotropy: () => 16 } } as unknown as WorldCanvas;
   return {
     ctrl, inst, rec, discs, dome, other, env, record,
     debug: bag[GFX_DEBUG_TOOLS] as GfxDebugTools,
     feature: () => feature!,
     frame: () => {
-      const ctx: GfxFrameContext = { renderer, scene: host.scene, camera: host.camera, effects: ctrl.get().effects, env, frame: 1 };
+      const ctx: GfxFrameContext = { renderer, effects: ctrl.get().effects, env, frame: 1 };
       hook!.before!(ctx);
     },
   };
@@ -361,7 +361,7 @@ describe('skydetail: wiring', () => {
     expect(GFX_FEATURES).toContain(installSkyDetail);
     const r = rig('low');
     try {
-      expect(r.inst.pipeline.frameHookIds).toEqual(['scaffold', SKYDETAIL_HOOK_ID]);
+      expect(r.inst.pipeline.frameHookIds).toEqual([SKYDETAIL_HOOK_ID]);
       expect(Object.keys(r.debug.info())).toContain(SKYDETAIL_DEBUG_INFO);
       expect(r.debug.set('skydetailProbe', true)).toBe(false);
     } finally { r.inst.uninstall(); }

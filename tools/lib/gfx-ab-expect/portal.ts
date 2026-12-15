@@ -4,10 +4,6 @@
  * blended layers pile up furthest above 1 in the HalfFloat scene target. Every row is informational ('any'): the
  * tool reports whole-frame numbers; the portal- and flame-region numbers come from the PNGs (`--png`).
  *
- * Each `+luminousClassicCeiling=0` capture is the same preset with the luminous ceiling switched off (a debug switch), so one run
- * compares Classic, the fixed look and the look before the fix in the same frame. (The bloom input cap, the fix's other half,
- * went with bloom under acgl2.)
- *
  *   npx tsx tools/gfx-ab.ts --expect portal --scenes portal-orange-noon,bonfire-night --png --skip-cost
  */
 import type { GfxCapture, GfxExpectTable } from './types.ts';
@@ -22,7 +18,7 @@ const PORTAL_YELLOW = '@teleloc 0x1FC2002D [134.7 101.9 82.5] -0.9998 0 0 -0.021
 // 7 m south of a bonfire weenie at 0x0B70 [87.2 108.1 90.0], facing north.
 const BONFIRE = '@teleloc 0x0B70001D [87.2 101.1 90.5] 1 0 0 0';
 
-const CAPTURES: readonly GfxCapture[] = ['low', 'medium', 'high', 'high+luminousClassicCeiling=0'];
+const CAPTURES: readonly GfxCapture[] = ['low', 'medium', 'high'];
 
 export const PORTAL_TABLE: GfxExpectTable = {
   id: 'portal',

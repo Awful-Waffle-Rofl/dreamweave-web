@@ -12,7 +12,7 @@
  */
 import { GLSL_SHADOW_FRAGMENT, GLSL_SHADOW_VERTEX } from './shadow.js';
 import {
-  GLSL_BLOCKS, GLSL_DETAIL_FRAGMENT, GLSL_DETAIL_TILING_MESH, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_PART_FADE, GLSL_PRECISION, encodeFunc, reencode, GLSL_VERTEX_FOG, GLSL_VERSION, multiDrawHeader, partFetch, partUvFetch, surfaceFetch, vertexLight,
+  GLSL_BLOCKS, GLSL_DETAIL_FRAGMENT, GLSL_DETAIL_TILING_MESH, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_GLOW, GLSL_LIGHTS_BLOCK, GLSL_PART_FADE, GLSL_PRECISION, encodeFunc, reencode, GLSL_VERTEX_FOG, GLSL_VERSION, multiDrawHeader, partFetch, partUvFetch, surfaceFetch, vertexLight,
   type ShaderParams,
 } from './common.js';
 
@@ -23,6 +23,8 @@ layout(location = 1) in vec3 a_normal;
 layout(location = 2) in vec2 a_uv;
 ${GLSL_BLOCKS}${partFetch(p)}${partUvFetch(p)}${surfaceFetch(p)}${GLSL_VERTEX_FOG}${vertexLight('u_ambient.w')}${GLSL_SHADOW_VERTEX}${GLSL_DETAIL_TILING_MESH}out vec2 v_uv;
 out vec3 v_light;
+out vec3 v_rel;
+out vec3 v_nrm;
 out vec2 v_fog;
 flat out int v_slot;
 flat out vec2 v_part;
@@ -35,6 +37,8 @@ void main() {
   v_fog = vertexFog(length(rel), gl_Position.w);
   v_sh = shadowCoord(rel, n);
   v_sunShare = sunShareD(n, partDiffuse());
+  v_rel = rel;
+  v_nrm = n;
   v_light = vertexLightD(n, partDiffuse()); // A4.7: the part material's diffuse scales the sun term only, not the ambient (see vertexLightD)
   vec4 s1 = texelFetch(u_surfaces, surfaceTexel(u_draw.y) + ivec2(1, 0), 0);
   v_uv = a_uv + (s1.yz + partUvScroll()) * u_fogParams.w; // surface scroll plus the part's (a TextureVelocity hook's velocity), both uv/s x time; the detail UV below is the raw surface UV
@@ -49,10 +53,12 @@ void main() {
 
 export function meshFragment(p: ShaderParams): string {
   return `${GLSL_VERSION}${GLSL_PRECISION}precision highp sampler2DArray;
-${GLSL_BLOCKS}${surfaceFetch(p)}${GLSL_SHADOW_FRAGMENT}uniform sampler2DArray u_tex;
+${GLSL_BLOCKS}${GLSL_LIGHTS_BLOCK}${GLSL_GLOW}${surfaceFetch(p)}${GLSL_SHADOW_FRAGMENT}uniform sampler2DArray u_tex;
 uniform int u_pass;
 in vec2 v_uv;
 in vec3 v_light;
+in vec3 v_rel;
+in vec3 v_nrm;
 in vec2 v_fog;
 flat in int v_slot;
 flat in vec2 v_part;
@@ -68,6 +74,7 @@ ${GLSL_COLOR_FUNCS}${encodeFunc(p)}${GLSL_COLOR_PATH}${GLSL_PART_FADE}${GLSL_DET
   vec4 texel = texture(u_tex, vec3(v_uv, s0.y), u_sunColor.w);
 ${reencode(p, 'texel')}  float alpha = u_pass == 0 ? 1.0 : texel.a * (1.0 - s1.x) * partAlpha(v_part.x);
   if (u_pass == 1 && texel.a < s0.z) discard;
+  if (u_lightCount.z > 0) lit += glowLight(v_rel, normalize(v_nrm)); // the glow term (lamp / torch light, gl/Lights.ts "Glow lights"), per fragment, before retail's clamp (after the discard: a clipped fragment pays nothing)
   bool additive = mod(s1.w, 2.0) >= 1.0;
   float emissive = partEmissive(s0.w, v_part.y);
   vec3 rgb;
