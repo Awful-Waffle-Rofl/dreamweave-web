@@ -1,5 +1,5 @@
 import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
-import { linkPartRecord } from './testNode.js';
+import { linkPartRecord, linkedRecord, scriptAnchor } from './testNode.js';
 import { refreshRecord } from './nodePartWriters.ts';
 
 /** The slice of a scene root `recordFromRoot` reads. */
@@ -29,4 +29,12 @@ export function recordFromRoot(root: RootLike, cellId = 0, drawn = true): Object
   r.geometry = true; // the fixture hands the object a built root: its build produced parts
   if (Array.isArray(root.children)) { linkPartRecord(root, r); refreshRecord(root as never); }
   return r;
+}
+
+/**
+ * The record a script plays on for a fixture root. A server object has no scene node (C1b-3f-5), so the script player writes its part state through the object's own record
+ * (`heldShape`); a fixture root that `recordFromRoot` filed is played through that record. A root with no record (a loose anchor) plays on its node anchor as before.
+ */
+export function recAnchor(root: object): ReturnType<typeof scriptAnchor> {
+  return (linkedRecord(root as never) as ReturnType<typeof scriptAnchor> | undefined) ?? scriptAnchor(root as never);
 }

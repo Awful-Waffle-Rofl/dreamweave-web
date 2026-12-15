@@ -67,7 +67,7 @@ async function makeBuilder(db: DatDatabase) {
   const { CharacterModelBuilder } = await import('../packages/renderer/src/models/CharacterModelBuilder.js');
   const tm = new TextureManager(db); const mf = new MaterialFactory(db, tm); const mr = new ModelRenderer(db, mf);
   const smr = new SetupModelRenderer(db, mr); const cr = new ClothingTables(db); const am = new AppearanceManager(db);
-  return { builder: new CharacterModelBuilder(db, smr, cr, am), tm, smr, buildCharacterModel };
+  return { builder: new CharacterModelBuilder(db, smr, cr, am), tm, smr, buildCharacterModel, reader: { models: mr, materials: mf, textures: tm } };
 }
 
 describe.skipIf(!present)('chargen set covers every build of every option (real portal.dat)', () => {
@@ -112,7 +112,7 @@ describe.skipIf(!present)('chargen set covers every build of every option (real 
       const roots = chargenAppearanceIds(sex, a as never, src);
       const added: number[] = [];
       for (const id of bigFilesNeeded(pack.index, roots, new Set([...have, ...resident.keys()]))) { resident.set(id, await fetchBig(pack, id)); added.push(id); bigFetched++; }
-      const model = made.buildCharacterModel(builder, made.smr, entry.heritage, entry.gender, a as never);
+      const model = made.buildCharacterModel(builder, made.smr, entry.heritage, entry.gender, a as never, 0, made.reader);
       void model; // the read is the point: nothing is built or retained
       builds++;
       for (const m of s.misses) misses.push(`${entry.name} ${name}: 0x${m.toString(16)}`);

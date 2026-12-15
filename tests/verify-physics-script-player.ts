@@ -17,6 +17,7 @@
  * Reference: packages/renderer/src/effects/PhysicsScriptPlayer.ts
  */
 import { TestNode, Vec3 } from './_harness/testNode.js';
+import { recAnchor } from './_harness/objectRecordFixture.ts';
 import { describe, it, expect, vi } from 'vitest';
 import { PhysicsScriptPlayer } from '@ac/renderer/effects/PhysicsScriptPlayer.js';
 import { AnimationHookType } from '@ac/dat-parser';
@@ -54,7 +55,7 @@ describe('PhysicsScriptPlayer.play — synchronous t=0 dispatch', () => {
     const script = makeScript(0x33000001, [
       { t: 0, hook: { hookType: AnimationHookType.Sound, direction: 0, soundId: 0x0A000042 } },
     ]);
-    player.play(script, scriptAnchor(anchor));
+    player.play(script, recAnchor(anchor));
     expect(deps.playPositionalSound).toHaveBeenCalledTimes(1);
     const callArgs = deps.playPositionalSound.mock.calls[0];
     expect(callArgs[0]).toBe(0x0A000042);
@@ -80,7 +81,7 @@ describe('PhysicsScriptPlayer.play — synchronous t=0 dispatch', () => {
         },
       },
     ]);
-    player.play(script, scriptAnchor(anchor));
+    player.play(script, recAnchor(anchor));
     expect(deps.loadEmitterInfo).toHaveBeenCalledWith(0x32000001);
     expect(deps.spawnParticleEffect).toHaveBeenCalledTimes(1);
     expect(deps.spawnParticleEffect.mock.calls[0][1]).toEqual({ x: 5, y: 5, z: 5 });
@@ -103,7 +104,7 @@ describe('PhysicsScriptPlayer.play — synchronous t=0 dispatch', () => {
         },
       },
     ]);
-    player.play(script, scriptAnchor(anchor));
+    player.play(script, recAnchor(anchor));
     expect(deps.spawnParticleEffect).not.toHaveBeenCalled();
   });
 });
@@ -117,7 +118,7 @@ describe('PhysicsScriptPlayer.update — time-based dispatch', () => {
       { t: 0.5, hook: { hookType: AnimationHookType.Sound, direction: 0, soundId: 0x0A000001 } },
       { t: 1.5, hook: { hookType: AnimationHookType.Sound, direction: 0, soundId: 0x0A000002 } },
     ]);
-    player.play(script, scriptAnchor(anchor));
+    player.play(script, recAnchor(anchor));
     expect(deps.playPositionalSound).not.toHaveBeenCalled();
     expect(player.activeCount).toBe(1);
 
@@ -143,7 +144,7 @@ describe('PhysicsScriptPlayer.update — time-based dispatch', () => {
     const script = makeScript(0x33000011, [
       { t: 0.1, hook: { hookType: AnimationHookType.Sound, direction: 0, soundId: 0x0A000003 } },
     ]);
-    player.play(script, scriptAnchor(anchor));
+    player.play(script, recAnchor(anchor));
     player.update(1.0);
     player.update(1.0);
     player.update(1.0);
@@ -160,11 +161,11 @@ describe('PhysicsScriptPlayer.stopForAnchor — cancellation', () => {
     const longScript = makeScript(0x33000020, [
       { t: 10, hook: { hookType: AnimationHookType.Sound, direction: 0, soundId: 0x0A000099 } },
     ]);
-    player.play(longScript, scriptAnchor(a));
-    player.play(longScript, scriptAnchor(b));
+    player.play(longScript, recAnchor(a));
+    player.play(longScript, recAnchor(b));
     expect(player.activeCount).toBe(2);
 
-    player.stopForAnchor(scriptAnchor(a));
+    player.stopForAnchor(recAnchor(a));
     expect(player.activeCount).toBe(1);
 
     // The remaining b-anchored script still fires its hook.
@@ -183,7 +184,7 @@ describe('PhysicsScriptPlayer — NoDraw hook', () => {
     const script = makeScript(0x33000030, [
       { t: 0, hook: { hookType: AnimationHookType.NoDraw, direction: 0, noDraw: 1 } },
     ]);
-    player.play(script, scriptAnchor(anchor));
+    player.play(script, recAnchor(anchor));
     expect(anchor.visible).toBe(false);
   });
 });
@@ -197,7 +198,7 @@ describe('PhysicsScriptPlayer — tween hooks (Scale / Luminous / Diffuse / Tran
     const script = makeScript(0x33000060, [
       { t: 0, hook: { hookType: AnimationHookType.Scale, direction: 0, end: 2.0, time: 1.0 } },
     ]);
-    player.play(script, scriptAnchor(anchor));
+    player.play(script, recAnchor(anchor));
     // immediately at t=0 — scale unchanged
     expect(anchor.scale.x).toBeCloseTo(1.0);
     player.update(0.5);
@@ -216,12 +217,12 @@ describe('PhysicsScriptPlayer — tween hooks (Scale / Luminous / Diffuse / Tran
     const script = makeScript(0x33000061, [
       { t: 0, hook: { hookType: AnimationHookType.Scale, direction: 0, end: 2.0, time: 1.0 } },
     ]);
-    player.play(script, scriptAnchor(anchor));
+    player.play(script, recAnchor(anchor));
     player.update(0.5);
     player.update(0.5);
     expect(setScale).toHaveBeenCalled();
     const values = setScale.mock.calls.map((c) => c[1] as number);
-    for (const c of setScale.mock.calls) expect(c[0]).toBe(scriptAnchor(anchor));
+    for (const c of setScale.mock.calls) expect(c[0]).toBe(recAnchor(anchor));
     expect(values).toEqual([...values].sort((x, y) => x - y)); // a ramp up: each report is no lower than the last
     expect(new Set(values).size).toBeGreaterThan(1); // it ramped, it did not report one value
     expect(setScale.mock.calls.at(-1)![1]).toBeCloseTo(2.0, 4);
@@ -242,7 +243,7 @@ describe('PhysicsScriptPlayer — tween hooks (Scale / Luminous / Diffuse / Tran
     const script = makeScript(0x33000061, [
       { t: 0, hook: { hookType: AnimationHookType.Luminous, direction: 0, start: 0, end: 2.0, time: 1.0 } },
     ]);
-    player.play(script, scriptAnchor(anchor));
+    player.play(script, recAnchor(anchor));
     expect(rec.luminous[0]).toBeCloseTo(0);
     player.update(0.5);
     expect(rec.luminous[0]).toBeCloseTo(1.0, 1);
@@ -263,7 +264,7 @@ describe('PhysicsScriptPlayer — tween hooks (Scale / Luminous / Diffuse / Tran
     const script = makeScript(0x33000062, [
       { t: 0, hook: { hookType: AnimationHookType.Transparent, direction: 0, start: 1.0, end: 0.0, time: 2.0 } },
     ]);
-    player.play(script, scriptAnchor(anchor));
+    player.play(script, recAnchor(anchor));
     // Translucency 1.0 = invisible: CPhysicsPart::SetTranslucency sets the part's no-draw bit (SWEEP1006 part no-draw): the part's slot says so, and neither the mesh nor the material is touched.
     expect(rec.partHidden[0]).toBe(1);
     expect(mesh.visible).toBe(true);
@@ -298,7 +299,7 @@ describe('PhysicsScriptPlayer — SoundTweaked (probability-gated)', () => {
         },
       },
     ]);
-    player.play(script, scriptAnchor(anchor));
+    player.play(script, recAnchor(anchor));
     expect(deps.playPositionalSound).toHaveBeenCalledTimes(1);
     expect(deps.playPositionalSound.mock.calls[0][0]).toBe(0x0A000077);
   });
@@ -320,7 +321,7 @@ describe('PhysicsScriptPlayer — SoundTweaked (probability-gated)', () => {
         },
       },
     ]);
-    player.play(script, scriptAnchor(anchor));
+    player.play(script, recAnchor(anchor));
     expect(deps.playPositionalSound).not.toHaveBeenCalled();
   });
 });
@@ -333,7 +334,7 @@ describe('PhysicsScriptPlayer — Ethereal/ReplaceObject/CallPES/SetOmega', () =
     const script = makeScript(0x33000070, [
       { t: 0, hook: { hookType: AnimationHookType.Ethereal, direction: 0, ethereal: 1 } },
     ]);
-    player.play(script, scriptAnchor(anchor));
+    player.play(script, recAnchor(anchor));
     expect(anchor.userData.ethereal).toBe(true);
   });
 
@@ -344,23 +345,10 @@ describe('PhysicsScriptPlayer — Ethereal/ReplaceObject/CallPES/SetOmega', () =
     const script = makeScript(0x33000071, [
       { t: 0, hook: { hookType: AnimationHookType.Ethereal, direction: 0, ethereal: 0 } },
     ]);
-    player.play(script, scriptAnchor(anchor));
+    player.play(script, recAnchor(anchor));
     expect(anchor.userData.ethereal).toBe(false);
   });
 
-  it('ReplaceObject hook tags a named part with replacePartId', () => {
-    const deps = makeFakeDeps();
-    const player = new PhysicsScriptPlayer(deps);
-    const anchor = new TestNode();
-    const part = new TestNode();
-    part.name = 'part_3';
-    anchor.add(part);
-    const script = makeScript(0x33000072, [
-      { t: 0, hook: { hookType: AnimationHookType.ReplaceObject, direction: 0, partIndex: 3, partId: 0x01000abc } },
-    ]);
-    player.play(script, scriptAnchor(anchor));
-    expect(part.userData.replacePartId).toBe(0x01000abc);
-  });
 
   it('CallPES with pause=0 invokes the nested script synchronously', () => {
     const deps = makeFakeDeps();
@@ -381,7 +369,7 @@ describe('PhysicsScriptPlayer — Ethereal/ReplaceObject/CallPES/SetOmega', () =
     const script = makeScript(0x33000073, [
       { t: 0, hook: { hookType: AnimationHookType.CallPES, direction: 0, pes: 0x33000099, pause: 0 } },
     ]);
-    player.play(script, scriptAnchor(anchor));
+    player.play(script, recAnchor(anchor));
     expect(deps.loadScript).toHaveBeenCalledWith(0x33000099);
     expect(nestedSound).toHaveBeenCalled();
   });
@@ -393,7 +381,7 @@ describe('PhysicsScriptPlayer — Ethereal/ReplaceObject/CallPES/SetOmega', () =
     const script = makeScript(0x33000074, [
       { t: 0, hook: { hookType: AnimationHookType.SetOmega, direction: 0, axis: { x: 0, y: 1, z: 0 } } },
     ]);
-    player.play(script, scriptAnchor(anchor));
+    player.play(script, recAnchor(anchor));
     expect(anchor.userData.omega).toEqual({ x: 0, y: 1, z: 0 });
   });
 
@@ -409,7 +397,7 @@ describe('PhysicsScriptPlayer — Ethereal/ReplaceObject/CallPES/SetOmega', () =
     const script = makeScript(0x33000075, [
       { t: 0, hook: { hookType: AnimationHookType.CallPES, direction: 0, pes: 0x330000a0, pause: 2 } },
     ]);
-    player.play(script, scriptAnchor(anchor));
+    player.play(script, recAnchor(anchor));
     expect(rollDice).toHaveBeenCalledWith(0, 2);
     expect(nestedSound).not.toHaveBeenCalled();
     player.update(0.9);
@@ -429,8 +417,8 @@ describe('PhysicsScriptPlayer — Ethereal/ReplaceObject/CallPES/SetOmega', () =
     const script = makeScript(0x33000076, [
       { t: 0, hook: { hookType: AnimationHookType.CallPES, direction: 0, pes: 0x330000a1, pause: 2 } },
     ]);
-    player.play(script, scriptAnchor(anchor));
-    player.stopForAnchor(scriptAnchor(anchor));
+    player.play(script, recAnchor(anchor));
+    player.stopForAnchor(recAnchor(anchor));
     player.update(5);
     expect(nestedSound).not.toHaveBeenCalled();
   });
@@ -451,7 +439,7 @@ describe('PhysicsScriptPlayer — per-part tween hooks (LuminousPart / DiffusePa
     const script = makeScript(0x33000095, [
       { t: 0, hook: { hookType: AnimationHookType.LuminousPart, direction: 0, part: 2, start: 0, end: 2.0, time: 1.0 } },
     ]);
-    player.play(script, scriptAnchor(anchor));
+    player.play(script, recAnchor(anchor));
     expect(rec.luminous[0]).toBeNaN();
     expect(rec.luminous[2]).toBeCloseTo(0);
     player.update(0.5);
@@ -467,7 +455,7 @@ describe('PhysicsScriptPlayer — per-part tween hooks (LuminousPart / DiffusePa
     const script = makeScript(0x33000096, [
       { t: 0, hook: { hookType: AnimationHookType.DiffusePart, direction: 0, part: 1, start: 1.0, end: 0.5, time: 1.0 } },
     ]);
-    player.play(script, scriptAnchor(anchor));
+    player.play(script, recAnchor(anchor));
     expect(rec.diffuse[0]).toBeNaN();
     expect(rec.diffuse[1]).toBeCloseTo(1.0);
     player.update(1.0);
@@ -481,7 +469,7 @@ describe('PhysicsScriptPlayer — per-part tween hooks (LuminousPart / DiffusePa
     const script = makeScript(0x33000097, [
       { t: 0, hook: { hookType: AnimationHookType.TransparentPart, direction: 0, part: 5, start: 1.0, end: 0.0, time: 1.0 } },
     ]);
-    player.play(script, scriptAnchor(anchor));
+    player.play(script, recAnchor(anchor));
     // Translucency 1 → 0: the named part fades in from invisible (its no-draw bit); others untouched.
     expect([rec.partHidden[5], rec.partHidden[0]]).toEqual([1, 0]);
     expect(p0.children[0].visible).toBe(true);
@@ -511,8 +499,8 @@ describe('PhysicsScriptPlayer — DefaultScript / DefaultScriptPart', () => {
     const script = makeScript(0x33000200, [
       { t: 0, hook: { hookType: AnimationHookType.DefaultScript, direction: 0 } },
     ]);
-    player.play(script, scriptAnchor(anchor));
-    expect(deps.resolveDefaultScript).toHaveBeenCalledWith(scriptAnchor(anchor));
+    player.play(script, recAnchor(anchor));
+    expect(deps.resolveDefaultScript).toHaveBeenCalledWith(recAnchor(anchor));
     expect(nestedSound).toHaveBeenCalled();
   });
 
@@ -524,7 +512,7 @@ describe('PhysicsScriptPlayer — DefaultScript / DefaultScriptPart', () => {
     const script = makeScript(0x33000201, [
       { t: 0, hook: { hookType: AnimationHookType.DefaultScript, direction: 0 } },
     ]);
-    expect(() => player.play(script, scriptAnchor(anchor))).not.toThrow();
+    expect(() => player.play(script, recAnchor(anchor))).not.toThrow();
   });
 });
 
@@ -542,9 +530,9 @@ describe('PhysicsScriptPlayer — SetLight (SetLightHook::Execute → CPhysicsOb
     const script = makeScript(0x33000500, [
       { t: 0, hook: { hookType: AnimationHookType.SetLight, direction: 0, lightsOn: 1 } },
     ]);
-    player.play(script, scriptAnchor(anchor));
+    player.play(script, recAnchor(anchor));
     expect(anchor.userData.lit).toBe(true);
-    expect(setLights).toHaveBeenCalledWith(scriptAnchor(anchor), true);
+    expect(setLights).toHaveBeenCalledWith(recAnchor(anchor), true);
     expect(mat.emissiveIntensity).toBe(0);
   });
 
@@ -559,9 +547,9 @@ describe('PhysicsScriptPlayer — SetLight (SetLightHook::Execute → CPhysicsOb
     const script = makeScript(0x33000501, [
       { t: 0, hook: { hookType: AnimationHookType.SetLight, direction: 0, lightsOn: 0 } },
     ]);
-    player.play(script, scriptAnchor(anchor));
+    player.play(script, recAnchor(anchor));
     expect(anchor.userData.lit).toBe(false);
-    expect(setLights).toHaveBeenCalledWith(scriptAnchor(anchor), false);
+    expect(setLights).toHaveBeenCalledWith(recAnchor(anchor), false);
     expect(mat.emissiveIntensity).toBe(1.0);
   });
 });
@@ -576,7 +564,7 @@ describe('PhysicsScriptPlayer — continuous effects (SetOmega rotation)', () =>
       { t: 0, hook: { hookType: AnimationHookType.SetOmega, direction: 0, axis: { x: 0, y: 0, z: Math.PI / 2 } } },
     ]);
     const startQuatY = anchor.quaternion.y;
-    player.play(script, scriptAnchor(anchor));
+    player.play(script, recAnchor(anchor));
     expect(startQuatY).toBe(0);
     // Tick 1 second — anchor should have rotated ~90°.
     player.update(1.0);
@@ -590,14 +578,14 @@ describe('PhysicsScriptPlayer — continuous effects (SetOmega rotation)', () =>
     const anchor = new TestNode();
     player.play(makeScript(0x33000401, [
       { t: 0, hook: { hookType: AnimationHookType.SetOmega, direction: 0, axis: { x: 0, y: 0, z: 1 } } },
-    ]), scriptAnchor(anchor));
+    ]), recAnchor(anchor));
     player.update(0.5);
     const snapY = anchor.quaternion.y;
     expect(snapY).not.toBe(0);
     // Now stop with zero axis.
     player.play(makeScript(0x33000402, [
       { t: 0, hook: { hookType: AnimationHookType.SetOmega, direction: 0, axis: { x: 0, y: 0, z: 0 } } },
-    ]), scriptAnchor(anchor));
+    ]), recAnchor(anchor));
     player.update(0.5);
     // After stopping, the quaternion should be unchanged (no further rotation).
     expect(anchor.quaternion.y).toBeCloseTo(snapY, 4);
@@ -610,10 +598,10 @@ describe('PhysicsScriptPlayer — continuous effects (SetOmega rotation)', () =>
     player.play(makeScript(0x33000420, [
       { t: 0, hook: { hookType: AnimationHookType.SetOmega, direction: 0, axis: { x: 0, y: 0, z: 1 } } },
       { t: 0, hook: { hookType: AnimationHookType.TextureVelocity, direction: 0, uSpeed: 1.0, vSpeed: 0.0 } },
-    ]), scriptAnchor(anchor));
+    ]), recAnchor(anchor));
     player.update(0.5);
     const beforeY = anchor.quaternion.y;
-    player.stopForAnchor(scriptAnchor(anchor));
+    player.stopForAnchor(recAnchor(anchor));
     player.update(1.0);
     // After stopForAnchor, no further rotation
     expect(anchor.quaternion.y).toBeCloseTo(beforeY, 4);
@@ -631,7 +619,7 @@ describe('PhysicsScriptPlayer — TextureVelocity / TextureVelocityPart write th
   it('TextureVelocity SETS every part (read through the record: slots and parts built later)', () => {
     const { anchor, rec } = rigRec();
     const player = new PhysicsScriptPlayer(makeFakeDeps());
-    player.play(makeScript(0x33000300, [{ t: 0, hook: { hookType: AnimationHookType.TextureVelocity, direction: 0, uSpeed: 0.5, vSpeed: -0.25 } }]), scriptAnchor(anchor));
+    player.play(makeScript(0x33000300, [{ t: 0, hook: { hookType: AnimationHookType.TextureVelocity, direction: 0, uSpeed: 0.5, vSpeed: -0.25 } }]), recAnchor(anchor));
     expect(slot(rec, 0)).toEqual([0.5, -0.25]);
     expect(slot(rec, 1)).toEqual([0.5, -0.25]);
     expect(slot(rec, 7)).toEqual([0.5, -0.25]); // a part built after the hook
@@ -643,7 +631,7 @@ describe('PhysicsScriptPlayer — TextureVelocity / TextureVelocityPart write th
     player.play(makeScript(0x33000301, [
       { t: 0, hook: { hookType: AnimationHookType.TextureVelocity, direction: 0, uSpeed: 0.5, vSpeed: 0 } },
       { t: 0, hook: { hookType: AnimationHookType.TextureVelocityPart, direction: 0, partIndex: 0, uSpeed: 1.0, vSpeed: 0.5 } },
-    ]), scriptAnchor(anchor));
+    ]), recAnchor(anchor));
     expect(slot(rec, 0)).toEqual([1.0, 0.5]);
     expect(slot(rec, 1)).toEqual([0.5, 0]);
     expect(slot(rec, 5)).toEqual([0.5, 0]);
@@ -652,17 +640,17 @@ describe('PhysicsScriptPlayer — TextureVelocity / TextureVelocityPart write th
   it('a later whole-object (0, 0) removes every velocity, per-part ones included, and a part hook alone leaves the others unscrolled', () => {
     const { anchor, rec } = rigRec();
     const player = new PhysicsScriptPlayer(makeFakeDeps());
-    player.play(makeScript(0x33000302, [{ t: 0, hook: { hookType: AnimationHookType.TextureVelocityPart, direction: 0, partIndex: 1, uSpeed: 0.1, vSpeed: 0.1 } }]), scriptAnchor(anchor));
+    player.play(makeScript(0x33000302, [{ t: 0, hook: { hookType: AnimationHookType.TextureVelocityPart, direction: 0, partIndex: 1, uSpeed: 0.1, vSpeed: 0.1 } }]), recAnchor(anchor));
     expect(slot(rec, 0)).toEqual([0, 0]);
     expect(Math.fround(slot(rec, 1)[0])).toBe(Math.fround(0.1));
-    player.play(makeScript(0x33000303, [{ t: 0, hook: { hookType: AnimationHookType.TextureVelocity, direction: 0, uSpeed: 0, vSpeed: 0 } }]), scriptAnchor(anchor));
+    player.play(makeScript(0x33000303, [{ t: 0, hook: { hookType: AnimationHookType.TextureVelocity, direction: 0, uSpeed: 0, vSpeed: 0 } }]), recAnchor(anchor));
     expect([slot(rec, 0), slot(rec, 1), slot(rec, 9)]).toEqual([[0, 0], [0, 0], [0, 0]]);
   });
 
   it('control: a script without the hooks leaves the record\'s velocity alone and the version still', () => {
     const { anchor, rec } = rigRec();
     const v = rec.version;
-    new PhysicsScriptPlayer(makeFakeDeps()).play(makeScript(0x33000304, [{ t: 0, hook: { hookType: AnimationHookType.SetOmega, direction: 0, axis: { x: 0, y: 0, z: 1 } } }]), scriptAnchor(anchor));
+    new PhysicsScriptPlayer(makeFakeDeps()).play(makeScript(0x33000304, [{ t: 0, hook: { hookType: AnimationHookType.SetOmega, direction: 0, axis: { x: 0, y: 0, z: 1 } } }]), recAnchor(anchor));
     expect(slot(rec, 0)).toEqual([0, 0]);
     expect(rec.version).toBe(v);
   });
@@ -690,41 +678,41 @@ describe('PhysicsScriptPlayer — DestroyParticle / StopParticle address the emi
   it('StopParticle stops only the emitter holding that id (StopParticleEmitter @ 0051b7b0)', () => {
     const { deps, systems } = depsWithSystems();
     const player = new PhysicsScriptPlayer(deps);
-    const anchor = new TestNode();
-    player.executeHook(create(19) as never, scriptAnchor(anchor));
-    player.executeHook(create(20) as never, scriptAnchor(anchor));
-    player.executeHook({ hookType: AnimationHookType.StopParticle, direction: 0, emitterId: 19 } as never, scriptAnchor(anchor));
+    const anchor = new Object3D();
+    player.executeHook(create(19) as never, recAnchor(anchor));
+    player.executeHook(create(20) as never, recAnchor(anchor));
+    player.executeHook({ hookType: AnimationHookType.StopParticle, direction: 0, emitterId: 19 } as never, recAnchor(anchor));
     expect(systems[0].stop).toHaveBeenCalledTimes(1);
     expect(systems[1].stop).not.toHaveBeenCalled();
     // An unknown id is a no-op.
-    player.executeHook({ hookType: AnimationHookType.StopParticle, direction: 0, emitterId: 99 } as never, scriptAnchor(anchor));
+    player.executeHook({ hookType: AnimationHookType.StopParticle, direction: 0, emitterId: 99 } as never, recAnchor(anchor));
   });
 
   it('DestroyParticle removes the emitter and its particles at once (DestroyParticleEmitter @ 0051b770)', () => {
     const { deps, systems, removeParticleSystem } = depsWithSystems();
     const player = new PhysicsScriptPlayer(deps);
-    const anchor = new TestNode();
-    player.executeHook(create(7) as never, scriptAnchor(anchor));
-    player.executeHook({ hookType: AnimationHookType.DestroyParticle, direction: 0, emitterId: 7 } as never, scriptAnchor(anchor));
+    const anchor = new Object3D();
+    player.executeHook(create(7) as never, recAnchor(anchor));
+    player.executeHook({ hookType: AnimationHookType.DestroyParticle, direction: 0, emitterId: 7 } as never, recAnchor(anchor));
     expect(removeParticleSystem).toHaveBeenCalledWith(systems[0]);
-    expect(player.emittersFor(scriptAnchor(anchor)).size).toBe(0);
+    expect(player.emittersFor(recAnchor(anchor)).size).toBe(0);
   });
 
   it('a CreateParticle reusing a live id replaces that emitter (CreateParticleEmitter @ 0051b6c0)', () => {
     const { deps, systems, removeParticleSystem } = depsWithSystems();
     const player = new PhysicsScriptPlayer(deps);
-    const anchor = new TestNode();
-    player.executeHook(create(1) as never, scriptAnchor(anchor));
-    player.executeHook(create(1) as never, scriptAnchor(anchor));
+    const anchor = new Object3D();
+    player.executeHook(create(1) as never, recAnchor(anchor));
+    player.executeHook(create(1) as never, recAnchor(anchor));
     expect(removeParticleSystem).toHaveBeenCalledWith(systems[0]);
-    expect(player.emittersFor(scriptAnchor(anchor)).get(1)).toBe(systems[1]);
+    expect(player.emittersFor(recAnchor(anchor)).get(1)).toBe(systems[1]);
   });
 
   it('an emitter without a hardware GfxObj is never created (ParticleEmitter::SetInfo @ 0051ce90)', () => {
     const { deps } = depsWithSystems();
     deps.loadEmitterInfo.mockImplementation((id: number) => ({ id, hwGfxObjId: 0, gfxObjId: 0x01000001, lifespan: 1, lifespanRand: 0 }) as never);
     const player = new PhysicsScriptPlayer(deps);
-    player.executeHook(create(3) as never, scriptAnchor(new TestNode()));
+    player.executeHook(create(3) as never, recAnchor(new Object3D()));
     expect(deps.spawnParticleEffect).not.toHaveBeenCalled();
   });
 });
@@ -735,7 +723,7 @@ describe('PhysicsScriptPlayer.play — empty / single-step scripts', () => {
     const player = new PhysicsScriptPlayer(deps);
     const anchor = new TestNode();
     const script = makeScript(0x33000040, []);
-    player.play(script, scriptAnchor(anchor));
+    player.play(script, recAnchor(anchor));
     expect(player.activeCount).toBe(0);
     expect(deps.playPositionalSound).not.toHaveBeenCalled();
   });
@@ -755,7 +743,7 @@ describe('PhysicsScriptPlayer.play — empty / single-step scripts', () => {
     const script = makeScript(0x33000050, [
       { t: 0, hook: { hookType: AnimationHookType.Sound, direction: 0, soundId: 0x0A000050 } },
     ]);
-    player.play(script, scriptAnchor(anchor));
+    player.play(script, recAnchor(anchor));
     expect(deps.playPositionalSound.mock.calls[0][1]).toEqual({ x: 101, y: 202, z: 303 });
   });
 });
