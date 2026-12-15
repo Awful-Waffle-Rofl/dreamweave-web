@@ -36,10 +36,10 @@ function built() {
 describe('the sky layer record: readers and writer allocate nothing per frame', () => {
   it('readCloudLayers, readDome and skyDetailTargets over a built record', () => {
     const { rec } = built();
-    let sink = 0;
-    const step = (): void => { sink += readCloudLayers(rec).materials + (readDome(rec)?.opacity ?? 0) + skyDetailTargets(rec).domes; };
+    const sink = new Float64Array(1); // a typed-array cell: a closure `let` accumulator would box a HeapNumber per frame and read as 16 B
+    const step = (): void => { sink[0] += readCloudLayers(rec).materials + (readDome(rec)?.opacity ?? 0) + skyDetailTargets(rec).domes; };
     for (let i = 0; i < 8; i++) step();
-    expect(sink).toBeGreaterThan(0); // the control: the readers found layers, so the step read something
+    expect(sink[0]).toBeGreaterThan(0); // the control: the readers found layers, so the step read something
     const got = allocPerFrame(step, { frames: 2000, warmup: 20000 });
     console.log(`sky layer readers: ${describeAlloc(got)}`);
     expect(got.bytesPerFrame, describeAlloc(got)).toBeGreaterThan(-1);
