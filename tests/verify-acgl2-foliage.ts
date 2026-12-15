@@ -26,6 +26,8 @@ import { createFoliageRecord } from '../packages/world-geom/src/records/foliage.
 import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/frameInput.ts';
 import { FoliageHost, installFoliage } from '../packages/renderer/src/dreamweave/acgl2/foliageHost.ts';
 import { GFX_FEATURES } from '../packages/renderer/src/dreamweave/gfx/install.js';
+import { PNG } from 'pngjs';
+import { crop2x, densestWindow, differingShare, median, p95 } from '../tools/lib/foliage-live-lib.ts';
 import { cameraRecordOf } from './_harness/cameraRecordOf.ts';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 import { glslFunction } from './_harness/glslEval.ts';
@@ -551,3 +553,36 @@ describe('the host: the record, the frame input and the installer', () => {
   });
 });
 
+
+// ------------------------------------------------------------------------------------------------------------------------------------------------
+// 7. the live tool's pure parts (tools/lib/foliage-live-lib.ts): the verdict of the screenshot check rests on them
+
+describe('the live check helpers', () => {
+  const img = (w: number, h: number, fill: (x: number, y: number) => [number, number, number]): PNG => {
+    const p = new PNG({ width: w, height: h });
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const c = fill(x, y); const o = (y * w + x) * 4; p.data[o] = c[0]; p.data[o + 1] = c[1]; p.data[o + 2] = c[2]; p.data[o + 3] = 255; }
+    return p;
+  };
+  it('densestWindow finds the window where the two images differ most, and differingShare counts the pixels over the tolerance', () => {
+    const a = img(64, 48, () => [10, 10, 10]);
+    const b = img(64, 48, (x, y) => (x >= 40 && x < 52 && y >= 24 && y < 36 ? [200, 10, 10] : [10, 10, 10]));
+    const w = densestWindow(a, b, 16, 16, 4);
+    expect(w.x).toBeGreaterThan(24); expect(w.x).toBeLessThanOrEqual(40);
+    expect(w.y).toBeGreaterThan(8); expect(w.y).toBeLessThanOrEqual(24);
+    expect(differingShare(a, b)).toBeCloseTo((12 * 12) / (64 * 48), 9);
+    expect(differingShare(a, a)).toBe(0);
+    expect(() => densestWindow(a, img(8, 8, () => [0, 0, 0]), 4, 4)).toThrow();
+  });
+  it('crop2x doubles every pixel with no smoothing', () => {
+    const src = img(4, 4, (x, y) => [x * 10, y * 10, 0]);
+    const c = crop2x(src, 1, 1, 2, 2);
+    expect([c.width, c.height]).toEqual([4, 4]);
+    const px = (x: number, y: number): number[] => { const o = (y * 4 + x) * 4; return [c.data[o], c.data[o + 1]]; };
+    expect(px(0, 0)).toEqual([10, 10]); expect(px(1, 1)).toEqual([10, 10]); expect(px(2, 0)).toEqual([20, 10]); expect(px(3, 3)).toEqual([20, 20]);
+  });
+  it('median and p95 of a sample', () => {
+    expect(median([5, 1, 3])).toBe(3);
+    expect(p95(Array.from({ length: 100 }, (_, i) => i + 1))).toBe(96);
+    expect(Number.isNaN(median([]))).toBe(true);
+  });
+});
