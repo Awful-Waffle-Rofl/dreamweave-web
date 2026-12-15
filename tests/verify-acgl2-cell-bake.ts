@@ -262,20 +262,34 @@ describe('acgl2 CellBakeCache: the rebake trigger is the pooled static count (re
     void b;
   });
 
-  it('a pool refilled with a different light but the SAME count does not rebake (retail compares the count only); invalidateAll forces it', () => {
+  it('a pool refilled with a different light at the SAME count rebakes the cell that light reaches (retail compares the count only; here the content decides, owner playtest 2026-12-15), and leaves alone a cell it cannot reach; invalidateAll forces all', () => {
     const pool = new StaticLightPool();
     pool.add(0.5, 1, 0.5, 1, 1, 1, 2, 4);
+    pool.add(300, 1, 300, 1, 1, 1, 2, 4); // reaches neither cell below
     const cache = new CellBakeCache(pool);
     const r = cache.bake(1, patch());
-    const before = Array.from(r.colors);
+    // a second cell 500 m away: nothing in this pool reaches it, before or after
+    const far = cache.bake(2, { ...patch(), origin: [500, 0, 0] });
+    const before = Array.from(r.colors), farBefore = Array.from(far.colors);
     pool.clear();
-    pool.add(0.5, 1, 0.5, 1, 0, 0, 2, 4); // red now
-    expect(cache.update(() => undefined)).toBe(0);
-    expect(Array.from(r.colors)).toEqual(before);
-    cache.invalidateAll();
+    pool.add(0.5, 1, 0.5, 1, 0, 0, 2, 4); // red now, same place; same count
+    pool.add(300, 1, 300, 1, 1, 1, 2, 4);
+    expect(cache.isStale(1)).toBe(true);
+    expect(cache.isStale(2)).toBe(false);
     expect(cache.update(() => undefined)).toBe(1);
     expect(Array.from(r.colors)).not.toEqual(before);
     expect(unpackRgb(r.colors[0])[1]).toBe(0);
+    expect(Array.from(far.colors)).toEqual(farBefore);
+    // the far light swapped for another far one at the same count: neither cell can see the difference, so nothing is rebaked
+    const rebakes = cache.stats.rebakes;
+    pool.clear();
+    pool.add(0.5, 1, 0.5, 1, 0, 0, 2, 4);
+    pool.add(310, 1, 290, 0, 1, 0, 3, 4);
+    expect(cache.update(() => undefined)).toBe(0);
+    expect(cache.stats.rebakes).toBe(rebakes);
+    expect(cache.isStale(1)).toBe(false);
+    cache.invalidateAll();
+    expect(cache.update(() => undefined)).toBe(2);
   });
 
   it('a cell baked after the count moved is current and is not rebaked again; release forgets it', () => {
