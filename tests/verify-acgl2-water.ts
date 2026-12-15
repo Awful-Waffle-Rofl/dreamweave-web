@@ -10,13 +10,13 @@
  *      program, no texture, no upload, the plain land program in the table);
  *   6. the host: the level rule, the clock wrap and the frame input carrying the record.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { cellBaseTerrainType } from '../packages/world-geom/src/TexMergeCodes.js';
 import { Acgl2, PIPE_LAND, type FrameInput } from '../packages/acgl2/src/index.js';
 import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.js';
 import { TEX_UNIT_WATER, UBO_BINDING_WATER } from '../packages/acgl2/src/gl/Units.js';
 import { programSources, waterProgramSources } from '../packages/acgl2/src/shaders/index.js';
-import { GLSL_WATER_FRAGMENT, GLSL_WA_DRIFT, GLSL_WA_SCHLICK, GLSL_WA_SKY_MIX, GLSL_WA_TINT_K } from '../packages/acgl2/src/shaders/water.js';
+import { GLSL_WATER_FRAGMENT, GLSL_WA_DRIFT, GLSL_WA_FLOW_SCALE, GLSL_WA_WARP, GLSL_WA_SCHLICK, GLSL_WA_SKY_MIX, GLSL_WA_TINT_K } from '../packages/acgl2/src/shaders/water.js';
 import {
   FIELD_DRAIN_BUDGET_MS, FIELD_SHORE_CAP_M, FIELD_SPACING_M, FIELD_STILL, WATER_BLOCK_BYTES, WATER_BLOCK_OFFSET, WATER_TIME_PERIOD_S, camVertex, encodeShore, fieldSize, fieldTexelIndex,
   fieldUv, isWaterType, waterClock,
@@ -25,6 +25,7 @@ import { WaterField, idOf } from '../packages/acgl2/src/water/WaterField.js';
 import { WaterSystem } from '../packages/acgl2/src/water/WaterSystem.js';
 import { createWaterRecord, waterLevelOf } from '../packages/world-geom/src/records/water.js';
 import { createSkyGradientRecord } from '../packages/world-geom/src/records/skyGradient.js';
+import { createSkyFogRecord } from '../packages/world-geom/src/records/skyLight.js';
 import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/frameInput.ts';
 import { WATER_CLOCK_PERIOD_S, WaterHost } from '../packages/renderer/src/dreamweave/acgl2/waterHost.ts';
 import { cameraRecordOf } from './_harness/cameraRecordOf.ts';
@@ -355,6 +356,8 @@ describe('GLSL terms: the shipped text against hand-worked golden values', () =>
   const tint = glslFunction(GLSL_WA_TINT_K, { fns: { dwWaSchlick: (c) => schlickFn(c) } });
   const sky = glslFunction(GLSL_WA_SKY_MIX);
   const drift = glslFunction(GLSL_WA_DRIFT, { fns: { fract } });
+  const warp = glslFunction(GLSL_WA_WARP);
+  const flowScale = glslFunction(GLSL_WA_FLOW_SCALE);
 
   it('Schlick: F0 = 0.02 looking straight down, 1 at grazing, 0.02 + 0.98 * 0.5^5 at 0.5', () => {
     expect(schlickFn(1)).toBeCloseTo(0.02, 9);
@@ -377,14 +380,30 @@ describe('GLSL terms: the shipped text against hand-worked golden values', () =>
     const above = sky(h, z, 5) as number[];
     for (let i = 0; i < 3; i++) expect(above[i]).toBeCloseTo(z[i], 9);
   });
+  // The old formulas (95ea11c5 water/patch.ts:258, :261-266), in terrain texture repeats: drift = fract(t * rate), warp = (n - 0.5) * 0.03, flow = flowTiles / flowRate per phase unit.
+  // acgl2's land program multiplies the cell fraction by `crop` to reach texture space, so crop * (what the shader adds to the cell fraction) must equal the old value.
+  const oldDrift = (t: number, rate: number): number => t * rate - Math.floor(t * rate);
+  it('drift in texture space equals the OLD patch.ts formula fract(t * rate) at crop 0.5, 1 and 2 (not crop times it)', () => {
+    for (const crop of [0.5, 1, 2, 0.25]) {
+      for (const [t, rate] of [[50, 0.006], [100, 0.006], [777.7, 0.004], [11999, 0.004], [3, 0.35]] as const) {
+        expect(crop * (drift(t, rate, 1 / crop) as number), `crop ${crop} t ${t} rate ${rate}`).toBeCloseTo(oldDrift(t, rate), 9);
+      }
+    }
+    expect(drift(50, 0.006, 1)).toBeCloseTo(0.3, 9);
+    expect(drift(100, 0.006, 0.5)).toBeCloseTo(0.5 * 0.6, 9); // crop 2: period 0.5 * fract(0.6)
+  });
   it('drift wraps over the texture repeat (1 / crop), never over 1: no pop at the seam for any crop', () => {
-    expect(drift(50, 0.006, 1)).toBeCloseTo(0.3, 9); // fract(0.3)
-    expect(drift(100, 0.006, 0.5)).toBeCloseTo(0.1, 9); // crop 2: 0.5 * fract(1.2)
-    // continuity: a step before the wrap and a step after land a whole period apart in texture space (the texture repeats every `period`)
+    // continuity: a step before the wrap and a step after land a whole period apart in cell fractions (the texture repeats every `period`)
     const period = 0.5, rate = 0.004;
-    const before = drift(period / rate - 1e-6, rate, period) as number, after = drift(period / rate + 1e-6, rate, period) as number;
-    expect(before).toBeGreaterThan(period - 1e-4);
-    expect(after).toBeLessThan(1e-4);
+    const before = drift(1 / rate - 1e-6, rate, period) as number, after = drift(1 / rate + 1e-6, rate, period) as number;
+    expect(before).toBeGreaterThan(period - 1e-3);
+    expect(after).toBeLessThan(1e-3);
+  });
+  it('warp and flow offsets in texture space equal the OLD amplitudes (0.03 repeats, flowTiles / flowRate repeats) at every crop', () => {
+    for (const crop of [0.5, 1, 2]) {
+      for (const n of [0, 0.25, 0.5, 1]) expect(crop * (warp(n, 1 / crop) as number), `warp n ${n} crop ${crop}`).toBeCloseTo((n - 0.5) * 0.03, 12);
+      expect(crop * (flowScale(1 / crop) as number), `flow crop ${crop}`).toBeCloseTo(0.12 / 0.35, 12);
+    }
   });
   it('the water clock wraps so every scroll rate lands on a whole period at the wrap', () => {
     expect(waterClock(0)).toBe(0);
@@ -392,6 +411,56 @@ describe('GLSL terms: the shipped text against hand-worked golden values', () =>
     expect(waterClock(-1)).toBeCloseTo(WATER_TIME_PERIOD_S - 1, 6);
     expect(WATER_CLOCK_PERIOD_S).toBe(WATER_TIME_PERIOD_S);
     for (const rate of [0.006, 0.004, 0.35 /* flow */, 0.15, 0.11 /* warp scroll, in lattice cells of 24 */]) expect((rate * WATER_TIME_PERIOD_S) % 1, `rate ${rate}`).toBeCloseTo(0, 6);
+  });
+});
+
+describe('the tint composition, EVALUATED from the shipped text (not pinned as text)', () => {
+  const pow = (a: GVal, b: GVal): GVal => (a as number) ** (b as number);
+  const schlickFn = glslFunction(GLSL_WA_SCHLICK, { fns: { pow } });
+  const tintK = glslFunction(GLSL_WA_TINT_K, { fns: { dwWaSchlick: (c) => schlickFn(c) } });
+  const skyMix = glslFunction(GLSL_WA_SKY_MIX);
+  /** The text of one top-level GLSL function of the water fragment. */
+  const fnText = (name: string): string => { const i = GLSL_WATER_FRAGMENT.indexOf(`vec3 ${name}(`); return GLSL_WATER_FRAGMENT.slice(i, GLSL_WATER_FRAGMENT.indexOf('\n}\n', i) + 3); };
+  const tintFn = glslFunction(fnText('dwWaTint'), { fns: { dwWaSkyMix: (h, z, y) => skyMix(h, z, y), dwWaTintK: (vy) => tintK(vy) } });
+  const H = [0.8, 0.6, 0.4], Z = [0.2, 0.2, 0.8];
+  const names = { u_waSkyH: [...H, 1], u_waSkyZ: [...Z, 0], u_waMisc: [0, 1, 0, 0], u_fogColor: [0.5, 0.5, 0.5, 1], u_fogParams: [0, 0, 1, 0], false: 0, true: 1 };
+  const colorWater = (n: Record<string, GVal> = {}) => glslFunction(fnText('retailColorWater'), { names: { ...names, ...n }, fns: { dwWaTint: (...a) => tintFn(...a), acSRGBToLinear: (c) => c } });
+  // the old formula by hand: tint weight 0.2 * schlick(V.y) (patch.ts:300), V.y = -rel.y / |rel|, the sky colour the gradient at the reflected height (patch.ts:249-250)
+  const vy = 10 / Math.hypot(0, 10, 10), k = 0.2 * (0.02 + 0.98 * (1 - vy) ** 5);
+  const lit = [0.4 * 0.5, 0.6 * 0.5, 0.8 * 0.5];
+  const want = (weight: number): number[] => lit.map((c, i) => c + (Z[i] - c) * k * weight); // vy 0.707 > 0.6: the zenith colour
+  const near = (got: GVal, w: number[]): void => { for (let i = 0; i < 3; i++) expect((got as number[])[i], `channel ${i}`).toBeCloseTo(w[i], 9); };
+  const REL = [0, -10, 10], VFOG = [0, 1];
+
+  it('retailColorWater: lit colour mixed toward the sky by 0.2 * schlick(V.y) * water share, before the fog', () => {
+    for (const w of [0, 0.5, 1]) near(colorWater()([0.4, 0.6, 0.8], [0.5, 0.5, 0.5], VFOG, REL, w), want(w));
+  });
+  it('retailColorWater: no tint when the level is 0 or the sky colours are not real yet (u_waSkyH.w 0); the fog still applies', () => {
+    near(colorWater({ u_waMisc: [0, 0, 0, 0] })([0.4, 0.6, 0.8], [0.5, 0.5, 0.5], VFOG, REL, 1), lit);
+    near(colorWater({ u_waSkyH: [...H, 0] })([0.4, 0.6, 0.8], [0.5, 0.5, 0.5], VFOG, REL, 1), lit);
+    near(colorWater({ u_waSkyH: [...H, 0] })([0.4, 0.6, 0.8], [0.5, 0.5, 0.5], [1, 2], REL, 1), lit.map((c) => c + (0.5 - c) * 0.5)); // fog 50%: mix(c, fog, 0.5)
+  });
+  it('retailColorWater: the fog mixes AFTER the tint (tint of the lit colour, then fog toward the fog colour)', () => {
+    const tinted = want(1);
+    near(colorWater()([0.4, 0.6, 0.8], [0.5, 0.5, 0.5], [1, 4], REL, 1), tinted.map((c) => c + (0.5 - c) * 0.25));
+  });
+  it('THE SHIPPED land variant statement drives it: the o_color expression of the landWater fragment, evaluated, tints by the water share and is NOT the plain retailColor', () => {
+    const m = /o_color = vec4\((.*), 1\.0\);/.exec(waterProgramSources({ partsPerRow: 256, surfacesPerRow: 512 })[0].fragment);
+    expect(m, 'the variant writes o_color from one expression').not.toBeNull();
+    const probe = glslFunction(`vec3 probe( vec3 texel, vec3 v_light, vec3 glow, vec2 v_fog, vec3 v_rel, float wW ) { return ${m![1]}; }`, {
+      names: { false: 0, true: 1 },
+      fns: {
+        shadedLight: (c) => c,
+        retailColorWater: (...a) => colorWater()(...a),
+        // the plain program's colour, for what the variant must NOT fall back to: clamp(light) * texel, no tint, fog at 0
+        retailColor: (texel, light) => (texel as number[]).map((c, i) => c * Math.min(1, Math.max(0, (light as number[])[i]))),
+      },
+    });
+    const run = (wW: number): GVal => probe([0.4, 0.6, 0.8], [0.5, 0.5, 0.5], [0, 0, 0], VFOG, REL, wW);
+    near(run(1), want(1));
+    near(run(0.5), want(0.5)); // the water share reaches the tint
+    near(run(0), lit); // a fragment with no water share is untinted
+    expect((run(1) as number[])[0]).not.toBeCloseTo(lit[0], 3); // and the tint is real: the plain colour is different
   });
 });
 
@@ -434,8 +503,8 @@ describe('the consumers: the landWater program reads the Water block and the fie
     expect(f).toContain('c = terrainTexel(roadL, ab, gx, gy, crop);');
     // the colour: tint then fog then output encode, in that order
     const rc = f.slice(f.indexOf('vec3 retailColorWater('));
-    expect(rc.indexOf('dwWaSkyMix(')).toBeGreaterThan(0);
-    expect(rc.indexOf('dwWaSkyMix(')).toBeLessThan(rc.indexOf('mix( c, u_fogColor.rgb'));
+    expect(rc.indexOf('dwWaTint(')).toBeGreaterThan(0);
+    expect(rc.indexOf('dwWaTint(')).toBeLessThan(rc.indexOf('mix( c, u_fogColor.rgb'));
     expect(rc.indexOf('mix( c, u_fogColor.rgb')).toBeLessThan(rc.indexOf('acSRGBToLinear'));
     expect(f).toContain('o_color = vec4(retailColorWater(texel.rgb, shadedLight(v_light) + glow, v_fog, v_rel, wW), 1.0);');
   });
@@ -484,18 +553,33 @@ describe('Acgl2 frame path: FrameInput.water on and off', () => {
     expect(r.fake.textures.some((t) => t.uploads.some((u) => u.w === fieldSize(25)))).toBe(false);
     expect(r.w.waterFeed).toBeNull();
   });
-  it('OFF is the same GL call stream as before the feature: the Water block and the field are never bound on a frame without water', () => {
-    const r = rig();
-    r.a.beginFrame(frame([0, 0, 0]));
-    r.a.drawOpaque(target);
-    r.fake.log.length = 0;
-    r.a.invalidateGlState();
-    r.a.beginFrame(frame([0, 0, 0]));
-    r.a.drawOpaque(target);
-    const names = r.fake.names();
-    const bindsOfWater = r.fake.log.filter((c) => c.name === 'bindBufferBase' && c.args[0] === r.fake.gl.UNIFORM_BUFFER && c.args[1] === UBO_BINDING_WATER);
-    expect(bindsOfWater).toEqual([]);
-    expect(names).not.toContain('texStorage2D');
+  it('OFF is the same GL call stream whether the water input is absent, level 0, or was on earlier: no unit-15 activity, no field upload, no Water block bind, no extra program', () => {
+    /** One steady OFF frame's whole call stream (names and numeric arguments; objects by type), after one warm-up frame. */
+    const stream = (mk: (r: ReturnType<typeof rig>) => void): string[] => {
+      const r = rig();
+      mk(r);
+      r.a.beginFrame(frame([0, 0, 0])); r.a.drawOpaque(target); // warm-up OFF frame
+      r.fake.log.length = 0;
+      r.a.invalidateGlState();
+      r.a.beginFrame(frame([0, 0, 0]));
+      r.a.drawOpaque(target);
+      const gl = r.fake.gl;
+      const unit15 = gl.TEXTURE0 + TEX_UNIT_WATER;
+      const lines = r.fake.log.map((c) => `${c.name}(${c.args.map((x) => (typeof x === 'number' ? String(x) : typeof x)).join(',')})`);
+      // the water-specific traffic is absent from the stream
+      expect(r.fake.log.filter((c) => c.name === 'activeTexture' && c.args[0] === unit15)).toEqual([]);
+      expect(r.fake.log.filter((c) => c.name === 'bindBufferBase' && c.args[0] === gl.UNIFORM_BUFFER && c.args[1] === UBO_BINDING_WATER)).toEqual([]);
+      expect(r.fake.log.filter((c) => c.name === 'texSubImage2D' && c.args[3] === fieldSize(25))).toEqual([]);
+      expect(r.fake.names()).not.toContain('texStorage2D');
+      expect(r.fake.names()).not.toContain('linkProgram');
+      return lines;
+    };
+    const absent = stream(() => undefined);
+    const level0 = stream((r) => { r.a.beginFrame({ ...frame([0, 0, 0]), water: { ...water(), level: 0 } }); r.a.drawOpaque(target); });
+    const wasOn = stream((r) => { r.a.beginFrame({ ...frame([0, 0, 0]), water: water() }); r.a.beginFrame({ ...frame([0, 0, 0]), water: water() }); r.a.drawOpaque(target); });
+    expect(absent.length).toBeGreaterThan(5);
+    expect(level0).toEqual(absent);
+    expect(wasOn).toEqual(absent); // an ON to OFF cycle leaves nothing behind in the next frame's stream
   });
   it('ON: the first frame builds the field and starts compiling the water program; the frame after links it and draws the land through landWater', () => {
     const r = rig();
@@ -559,8 +643,17 @@ describe('Acgl2 frame path: FrameInput.water on and off', () => {
     const gl = r.fake.gl as unknown as { texStorage2D: (...a: unknown[]) => void };
     const real = gl.texStorage2D;
     gl.texStorage2D = () => { throw new Error('boom'); };
-    expect(() => r.a.beginFrame({ ...frame([0, 0, 0]), water: water() })).not.toThrow();
-    gl.texStorage2D = real;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const made = r.fake.count('createTexture'), freed = r.fake.count('deleteTexture');
+    try {
+      expect(() => r.a.beginFrame({ ...frame([0, 0, 0]), water: water() })).not.toThrow();
+      r.a.beginFrame({ ...frame([0, 0, 0]), water: water() });
+      expect(warn.mock.calls.filter((c) => String(c[0]).includes('water disabled'))).toHaveLength(1); // once, with the reason
+      expect(String(warn.mock.calls.find((c) => String(c[0]).includes('water disabled'))![1])).toContain('boom');
+    } finally { warn.mockRestore(); gl.texStorage2D = real; }
+    // the texture made for the field is freed when its first upload throws (no leak), and unit 15 no longer names it
+    expect(r.fake.count('createTexture') - made).toBeGreaterThan(0);
+    expect(r.fake.count('deleteTexture') - freed).toBe(r.fake.count('createTexture') - made);
     expect(r.a.waterProgramFailure).toContain('boom');
     expect(r.a.waterSystem).toBeNull();
     expect(r.w.waterFeed).toBeNull();
@@ -576,7 +669,11 @@ describe('Acgl2 frame path: FrameInput.water on and off', () => {
     expect(r.a.waterDrawing).toBe(true);
     const plain = tableLand(r);
     r.a.waterSystem!.bind = () => { throw new Error('bindboom'); };
-    r.a.beginFrame({ ...frame([0, 0, 0]), water: water() });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      r.a.beginFrame({ ...frame([0, 0, 0]), water: water() });
+      expect(warn.mock.calls.filter((c) => String(c[0]).includes('water disabled'))).toHaveLength(1);
+    } finally { warn.mockRestore(); }
     expect(landProgramOfDraw(r)).toBe(plain);
     expect(tableLand(r)).toBe(plain);
     expect(r.a.waterProgramFailure).toContain('bindboom');
@@ -647,6 +744,35 @@ describe('the host: the level rule, the clock, the record and the frame input', 
     expect(f[WATER_BLOCK_OFFSET.time]).toBe(77);
     expect(f[WATER_BLOCK_OFFSET.skyH + 1]).toBeCloseTo(0.5, 6);
     expect(f[WATER_BLOCK_OFFSET.skyH + 2]).toBeCloseTo(0.75, 6);
+    expect(f[WATER_BLOCK_OFFSET.skyH + 3]).toBe(0); // skyOk was never set: the tint is off
+    record.skyOk = true;
+    sys.beginFrame(b.build(true).water!, 0, 0);
+    expect(new Float32Array(fake.bufferBytes(bufs[bufs.length - 1])!.buffer, fake.bufferBytes(bufs[bufs.length - 1])!.byteOffset, WATER_BLOCK_BYTES / 4)[WATER_BLOCK_OFFSET.skyH + 3]).toBe(1);
+  });
+  it('the sky tint waits for the first fog tick: skyOk is false for a record never written and for the constructor constants, true once the horizon IS the fog colour', () => {
+    const record = createWaterRecord(), gradient = createSkyGradientRecord(), fog = createSkyFogRecord();
+    const h = new WaterHost({ record, gradient, fog });
+    h.frame(ctx({ water: true }));
+    expect(record.skyOk).toBe(false); // zeros: the record was never written
+    gradient.bottom.set([0.05, 0.13, 0.25]); gradient.top.set([0.02, 0.04, 0.08]); // the renderer's linear-encoded constants, before the first tick
+    fog.color.set([0.27, 0.4, 0.53]);
+    h.frame(ctx({ water: true }));
+    expect(record.skyOk).toBe(false);
+    gradient.bottom.set([0.27, 0.4, 0.53]); gradient.top.set([0.1, 0.14, 0.18]); // after a tick: horizon = fog colour
+    h.frame(ctx({ water: true }));
+    expect(record.skyOk).toBe(true);
+    expect(h.skyOk).toBe(true);
+    fog.color.set([0, 0, 0]); gradient.bottom.set([0, 0, 0]); // a pure black fog (equal but black): skip the tint
+    h.frame(ctx({ water: true }));
+    expect(record.skyOk).toBe(false);
+  });
+  it('the frame input carries skyOk', () => {
+    const record = createWaterRecord();
+    record.level = 1;
+    const b = new FrameInputBuilder({ camera: cameraRecordOf(), water: record, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 });
+    expect(b.build(true).water!.skyOk).toBe(false);
+    record.skyOk = true;
+    expect(b.build(true).water!.skyOk).toBe(true);
   });
 });
 

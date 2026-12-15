@@ -456,6 +456,7 @@ export class Acgl2 {
   private waterProgs: ProgramSet | null = null;
   private waterProgState: 'none' | 'compiling' | 'ready' | 'failed' = 'none';
   private waterFailure: string | null = null;
+  private waterWarned = false;
   /** The plain land pipeline while `runWorldList` has the water one swapped into the table (restored after the list). */
   private waterSwapped: ExecPipeline | null = null;
 
@@ -1293,6 +1294,7 @@ export class Acgl2 {
   private waterFail(why: string): void {
     this.waterFailure = why;
     this.waterProgState = 'failed';
+    if (!this.waterWarned) { this.waterWarned = true; console.warn('[acgl2] water disabled:', why); } // once: the water stays off for the life of the instance (a context restore clears it)
     try { this.waterProgs?.dispose(); } catch { /* the water is gone either way */ }
     this.waterProgs = null;
     try { this.waterRelease(); } catch { this.waterSys = null; if (this.world) this.world.waterFeed = null; }
@@ -1587,7 +1589,7 @@ export class Acgl2 {
     const gl = this.gl;
     const mutable = this as { -readonly [K in 'programs' | 'arena' | 'ubos' | 'lights']: Acgl2[K] };
     this.programsDone = false; this.pipelines = null; this.programFailure = null;
-    this.waterProgs = null; this.waterProgState = 'none'; this.waterSwapped = null; this.waterSys?.contextLost(); // the water programs are recompiled by the next frame that asks for water
+    this.waterProgs = null; this.waterProgState = 'none'; this.waterFailure = null; this.waterSwapped = null; this.waterSys?.contextLost(); // the water programs are recompiled by the next frame that asks for water
     mutable.programs = new ProgramSet(gl, this.caps, programSources({ ...this.shaderParams, multiDraw: this.wantsMulti(this.executor.options) }));
     this.multiBuilt = this.wantsMulti(this.executor.options);
     mutable.arena = new MeshArena(gl, init.arena);

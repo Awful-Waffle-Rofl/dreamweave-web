@@ -92,7 +92,7 @@ export class FrameInputBuilder {
   private readonly glowRec: GlowRecord;
   private readonly waterRec: WaterRecord;
   /** The `FrameInput.water` object, reused each frame (the input carries it only while the level is above 0). */
-  private readonly waterIn = { level: 0, time: 0, loadRadius: 0, skyH: new Float64Array(3), skyZ: new Float64Array(3) };
+  private readonly waterIn = { level: 0, time: 0, loadRadius: 0, skyH: new Float64Array(3), skyZ: new Float64Array(3), skyOk: false };
   private readonly farShadingRec: FarShadingRecord;
   private readonly hemiRec: HemiRecord;
   private readonly cam: CellCamera;
@@ -152,7 +152,7 @@ export class FrameInputBuilder {
     const wr = this.waterRec;
     if (wr.level > 0) {
       const w = this.waterIn;
-      w.level = wr.level; w.time = wr.time; w.loadRadius = wr.loadRadius;
+      w.level = wr.level; w.time = wr.time; w.loadRadius = wr.loadRadius; w.skyOk = wr.skyOk;
       for (let i = 0; i < 3; i++) { w.skyH[i] = wr.skyH[i]; w.skyZ[i] = wr.skyZ[i]; }
       this.out.water = w;
     } else this.out.water = undefined;

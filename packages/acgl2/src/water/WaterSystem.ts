@@ -27,6 +27,8 @@ export interface WaterFrameInput {
   /** The horizon and zenith sky colours, display values (rgb): the sky gradient record's `bottom` and `top`. */
   skyH: ArrayLike<number>;
   skyZ: ArrayLike<number>;
+  /** The sky colours are real display values. False: no sky tint this frame (the drift and flow still run). Omitted: true. */
+  skyOk?: boolean;
 }
 
 type Op = { readonly kind: 'add'; readonly id: number; readonly terrain: ArrayLike<number> } | { readonly kind: 'remove'; readonly id: number };
@@ -158,6 +160,7 @@ export class WaterSystem {
     d[o.noiseX] = ((cameraX % WATER_NOISE_PERIOD_M) + WATER_NOISE_PERIOD_M) % WATER_NOISE_PERIOD_M;
     d[o.noiseZ] = ((cameraZ % WATER_NOISE_PERIOD_M) + WATER_NOISE_PERIOD_M) % WATER_NOISE_PERIOD_M;
     for (let i = 0; i < 3; i++) { d[o.skyH + i] = w.skyH[i] ?? 0; d[o.skyZ + i] = w.skyZ[i] ?? 0; }
+    d[o.skyH + 3] = w.skyOk === false ? 0 : 1; // the tint's on/off (the shader multiplies the tint weight by it)
     const gl = this.gl;
     gl.bindBuffer(gl.COPY_WRITE_BUFFER, this.ubo);
     gl.bufferSubData(gl.COPY_WRITE_BUFFER, 0, d);
@@ -170,6 +173,7 @@ export class WaterSystem {
     if (this.lost || !this.tex) {
       cache.unpackDefaults();
       const t = gl.createTexture();
+      this.tex = t; // owned from here: a throw below leaves it for dispose() to delete (a lost context's old texture is gone, not freed)
       cache.bindTexture2D(TEX_UNIT_WATER, t);
       gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, n, n);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
@@ -178,7 +182,7 @@ export class WaterSystem {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, n, n, gl.RGBA, gl.UNSIGNED_BYTE, this.fieldInst.vertex);
       cache.note(7);
-      this.tex = t; this.lost = false;
+      this.lost = false;
       this.fieldInst.takeDirtyRows(this.runs);
       this.stats.rowsUploadedLastFrame = n; this.stats.uploadCallsLastFrame = 1;
       return;
@@ -203,7 +207,7 @@ export class WaterSystem {
   }
 
   dispose(): void {
-    if (this.tex) this.gl.deleteTexture(this.tex);
+    if (this.tex) { this.gl.deleteTexture(this.tex); this.cache.bindTexture2D(TEX_UNIT_WATER, null); } // the shadow of unit 15 must not keep naming the deleted texture
     this.gl.deleteBuffer(this.ubo);
     this.tex = null;
   }

@@ -41,12 +41,23 @@ export const GLSL_WA_SKY_MIX = `vec3 dwWaSkyMix( vec3 h, vec3 z, float y ) {
 }`;
 
 /**
- * A scrolling offset that wraps WITHOUT a pop: `rate` cells per second, wrapped over `period` cells. The old shader wrapped drift with fract(t * rate) in cell-UV units; here the
- * texture repeats every `period` = 1 / crop cells (the land program's texture coordinate is cell fraction times crop), so the wrap must be that long or the texture jumps. Used with
- * the water clock (contract.ts waterClock), at which every shipped rate completes a whole number of periods for crop in {0.125 .. 2}.
+ * A scrolling offset that wraps WITHOUT a pop, in CELL-FRACTION units. The old shader (patch.ts:258) added `fract(t * rate)` to `vMapUv`, which already carries the terrain texture's repeat
+ * (TerrainRenderer.ts:254-257, :498), so `rate` is in texture REPEATS per second. acgl2's land program multiplies the cell fraction by `crop` to get the texture coordinate
+ * (`terrainTexel`), so a texture-space offset of `fract(t * rate)` is `period * fract(t * rate)` cell fractions with `period` = 1 / crop. The wrap is then one whole texture repeat
+ * whatever `crop` is, and at the water clock's period (contract.ts waterClock) every shipped rate completes a whole number of repeats, so the clock wrap is seamless too.
  */
 export const GLSL_WA_DRIFT = `float dwWaDrift( float t, float rate, float period ) {
-  return period * fract( t * rate / period );
+  return period * fract( t * rate );
+}`;
+
+/** The noise warp of the sample point, in cell fractions: the old (n - 0.5) * 0.03 texture repeats (patch.ts:258) times 1 / crop. `n` is the noise value 0..1. */
+export const GLSL_WA_WARP = `float dwWaWarp( float n, float period ) {
+  return ( n - 0.5 ) * ${f(WATER_LOOK.warp)} * period;
+}`;
+
+/** The flow offset per phase unit at full axis magnitude, in cell fractions: the old flowTiles / flowRate texture repeats (patch.ts:261-266) times 1 / crop. */
+export const GLSL_WA_FLOW_SCALE = `float dwWaFlowScale( float period ) {
+  return ${f(WATER_LOOK.flowTiles / WATER_LOOK.flowRate)} * period;
 }`;
 
 /** The shared GLSL: noise, field sample, the per-fragment water state and the layer sampler. Needs the land fragment's `terrainTexel`, the Water block and `u_fogColor`/`u_fogParams`. */
@@ -54,6 +65,8 @@ export const GLSL_WATER_FRAGMENT = `${GLSL_WATER_BLOCK}${GLSL_WA_SCHLICK}
 ${GLSL_WA_TINT_K}
 ${GLSL_WA_SKY_MIX}
 ${GLSL_WA_DRIFT}
+${GLSL_WA_WARP}
+${GLSL_WA_FLOW_SCALE}
 #define DW_WA_PERIOD ${f(WATER_NOISE_PERIOD_M)}
 #define DW_WA_SPACING ${f(FIELD_SPACING_M)}
 // Water terrain types 0x10-0x14 (water/contract.ts isWaterType); 0x10 is running.
@@ -82,24 +95,24 @@ vec2 dwWaFlowAxis( vec3 rel ) {
   return ( fld.ba - 0.5 ) * 2.0;
 }
 // Per-fragment water state, filled once by dwWaPrepare (only when a layer of the fragment is water).
-vec2 g_waDrift;   // drift + warp, in cell-UV units (u east, v = minus north), the old 'base - uv'
+vec2 g_waDrift;   // drift + warp, in cell-fraction units (texture repeats times 1 / crop; u east, v = minus north), the old 'base - uv'
 float g_waW;      // the warp noise value of the fragment's flow phase offset
 vec2 g_waAxis;    // the flow axis
 void dwWaPrepare( vec3 rel, float crop ) {
   vec2 np = ( rel.xz + u_waMisc.zw ) / DW_WA_PERIOD;
   vec3 wn = dwWaNoised( np * ${f(WATER_LOOK.warpLattice)} + mod( vec2( u_waMisc.x * ${f(WATER_LOOK.warpScroll[0])}, u_waMisc.x * ${f(WATER_LOOK.warpScroll[1])} ), ${f(WATER_LOOK.warpLattice)} ), ${f(WATER_LOOK.warpLattice)} );
   float period = 1.0 / max( crop, 0.0001 );
-  g_waDrift = vec2( dwWaDrift( u_waMisc.x, ${f(WATER_LOOK.drift[0])}, period ), dwWaDrift( u_waMisc.x, ${f(WATER_LOOK.drift[1])}, period ) ) + ( wn.x - 0.5 ) * ${f(WATER_LOOK.warp)};
+  g_waDrift = vec2( dwWaDrift( u_waMisc.x, ${f(WATER_LOOK.drift[0])}, period ), dwWaDrift( u_waMisc.x, ${f(WATER_LOOK.drift[1])}, period ) ) + dwWaWarp( wn.x, period );
   g_waW = wn.x;
   g_waAxis = dwWaFlowAxis( rel );
 }
 // A terrain layer's colour, water or not. Water drifts (and, running, flows) by moving the sample point; the alpha maps and the layer composite are untouched.
-// The offset is in cell-UV units: u is east, v is minus north (the land program's texture coordinate is (ab.x, 1 - ab.y)), so it enters as (u, -v) on the cell fractions.
+// The offset is in cell-fraction units (the old texture-repeat offsets times period = 1 / crop): u is east, v is minus north (the land program's texture coordinate is (ab.x, 1 - ab.y)), so it enters as (u, -v) on the cell fractions.
 vec3 waLayer( uint layerPlus1, uint type, vec2 ab, vec2 gx, vec2 gy, float crop ) {
   if ( !dwWaIsWater( type ) || u_waMisc.y < 0.5 ) return terrainTexel( layerPlus1, ab, gx, gy, crop );
   vec2 uvOff = g_waDrift;
   if ( type == ${RUNNING_WATER_TYPE}u ) {
-    vec2 dir = vec2( g_waAxis.x, - g_waAxis.y ) * ${f(WATER_LOOK.flowTiles / WATER_LOOK.flowRate)};
+    vec2 dir = vec2( g_waAxis.x, - g_waAxis.y ) * dwWaFlowScale( 1.0 / max( crop, 0.0001 ) );
     float ph0 = fract( u_waMisc.x * ${f(WATER_LOOK.flowRate)} + g_waW * 0.5 );
     float ph1 = fract( ph0 + 0.5 );
     vec3 s0 = terrainTexel( layerPlus1, ab + vec2( uvOff.x - dir.x * ph0, - ( uvOff.y - dir.y * ph0 ) ), gx, gy, crop );
@@ -108,15 +121,18 @@ vec3 waLayer( uint layerPlus1, uint type, vec2 ab, vec2 gx, vec2 gy, float crop 
   }
   return terrainTexel( layerPlus1, ab + vec2( uvOff.x, - uvOff.y ), gx, gy, crop );
 }
+// The sky tint of a lit colour: mix toward the reflected sky by 0.2 * schlick(V.y), times the share of the fragment that is water and the tint switch (u_waSkyH.w: 0 until the sky
+// colours are real). Pure (its inputs are arguments) so a test can evaluate the shipped text. patch.ts:300-303.
+vec3 dwWaTint( vec3 c, vec3 h, vec3 z, float skyOn, float level, vec3 rel, float weight ) {
+  if ( weight <= 0.0 ) return c;
+  if ( level < 0.5 ) return c;
+  float vy = ( 0.0 - rel.y ) / max( length( rel ), 0.0001 );
+  return mix( c, dwWaSkyMix( h, z, vy ), dwWaTintK( vy ) * weight * skyOn );
+}
 // retailColor with the sky tint between the light and the fog (the old patch ran after the lit colour and before three's fog chunk). weight = the share of the fragment that is water.
 vec3 retailColorWater( vec3 texel, vec3 light, vec2 vfog, vec3 rel, float weight ) {
-  vec3 c = texel * clamp( light, 0.0, 1.0 );
-  if ( weight > 0.0 && u_waMisc.y > 0.5 ) {
-    float dist = length( rel );
-    float vy = - rel.y / max( dist, 0.0001 );
-    c = mix( c, dwWaSkyMix( u_waSkyH.rgb, u_waSkyZ.rgb, vy ), dwWaTintK( vy ) * weight );
-  }
-  c = mix( c, u_fogColor.rgb, vfog.x / vfog.y );
-  return u_fogParams.z > 0.5 ? c : acSRGBToLinear( c );
+  vec3 c = dwWaTint( texel * clamp( light, 0.0, 1.0 ), u_waSkyH.rgb, u_waSkyZ.rgb, u_waSkyH.w, u_waMisc.y, rel, weight );
+  vec3 fogged = mix( c, u_fogColor.rgb, vfog.x / vfog.y );
+  return u_fogParams.z > 0.5 ? fogged : acSRGBToLinear( fogged );
 }
 `;

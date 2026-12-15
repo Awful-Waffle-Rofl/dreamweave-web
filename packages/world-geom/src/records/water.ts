@@ -16,10 +16,12 @@ export interface WaterRecord {
   readonly skyH: Float64Array;
   /** The sky zenith colour (rgb), the sky gradient record's `top`. */
   readonly skyZ: Float64Array;
+  /** The two sky colours are the gradient's real ones (the sky has ticked its fog at least once and the gradient is the fog colour's). False: acgl2 draws the drift and flow but no sky tint. */
+  skyOk: boolean;
 }
 
 export function createWaterRecord(): WaterRecord {
-  return { level: 0, time: 0, loadRadius: 0, skyH: new Float64Array(3), skyZ: new Float64Array(3) };
+  return { level: 0, time: 0, loadRadius: 0, skyH: new Float64Array(3), skyZ: new Float64Array(3), skyOk: false };
 }
 
 /** The shared record the water hook writes and acgl2's frame input reads. */

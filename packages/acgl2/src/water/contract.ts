@@ -88,19 +88,19 @@ export function encodeFlow(dirX: number, dirZ: number, speed: number): [number, 
 }
 
 /**
- * The Low look values, in the units the old patch used: `drift` and `flowTiles` are cell-UV units per second (one terrain cell = 1; the old vMapUv was 0..1 per cell),
- * `warp` the noise warp in the same units. 95ea11c5 water/patch.ts:83-101 (WATER_LOOK; the ripple, mirror and foam entries are level 2 and 3).
+ * The Low look values, in the units the old patch used: `drift` and `flowTiles` are terrain TEXTURE REPEATS per second and `warp` the noise warp in repeats (the old vMapUv already
+ * carries the texture repeat: patch.ts:79-81, TerrainRenderer.ts:254-257, :498). The shader converts them to cell fractions by multiplying by 1 / crop (shaders/water.ts). 95ea11c5 water/patch.ts:83-101 (WATER_LOOK; the ripple, mirror and foam entries are level 2 and 3).
  */
 export const WATER_LOOK = Object.freeze({
-  /** Still-water drift, cells per second (x, y). patch.ts:85. */
+  /** Still-water drift, texture repeats per second (x, y). patch.ts:85. */
   drift: Object.freeze([0.006, 0.004] as const),
-  /** Noise warp of the map sample, cells at full noise. patch.ts:87. */
+  /** Noise warp of the map sample, texture repeats at full noise. patch.ts:87. */
   warp: 0.03,
   /** Warp noise lattice (cells per WATER_NOISE_PERIOD_M: 16 m cells). patch.ts:89. */
   warpLattice: 24,
   /** Warp noise scroll, lattice cells per second (x, y): the `dwWaTime * 0.15, dwWaTime * 0.11` of patch.ts:257. */
   warpScroll: Object.freeze([0.15, 0.11] as const),
-  /** Running water: flow speed at full axis magnitude, cells per second. patch.ts:91. */
+  /** Running water: flow speed at full axis magnitude, texture repeats per second. patch.ts:91. */
   flowTiles: 0.12,
   /** Running water: flow-map cycles per second (each phase shows one cycle). patch.ts:93. */
   flowRate: 0.35,
@@ -114,7 +114,7 @@ export const WATER_SKY_BLEND_Y = 0.6;
 
 /**
  * The water clock: the host's cloud time wrapped at WATER_TIME_PERIOD_S. 12000 s is the least period at which every term the old shader advanced with time returns to the same
- * phase: the drift (0.006 and 0.004 cells per s: 72 and 48 cells), the flow cycle (0.35 per s: 4200 cycles) and the warp noise scroll (0.15 and 0.11 lattice cells per s against the
+ * phase: the drift (0.006 and 0.004 repeats per s: 72 and 48 repeats), the flow cycle (0.35 per s: 4200 cycles) and the warp noise scroll (0.15 and 0.11 lattice cells per s against the
  * 24-cell lattice: 75 and 55 lattice periods). The old code passed the unwrapped cloud time and let float precision decide; this one wraps it, so a long session keeps its precision.
  */
 export function waterClock(seconds: number): number {
@@ -130,7 +130,7 @@ export const WATER_BLOCK_BYTES = WATER_BLOCK_FLOATS * 4;
  * Float offsets of every member of the `Water` block.
  *   xf    [0..3]   (camVertex.x, camVertex.y, 1 / N, FIELD_VERTEX_TEXEL_OFFSET): `fieldUv`'s transform.
  *   misc  [4..7]   (time on the water clock, ACTIVE level (the seam E12 reads: 1 Low, 2 Medium, 3 High), camera x mod WATER_NOISE_PERIOD_M, camera z mod WATER_NOISE_PERIOD_M)
- *   skyH  [8..11]  rgb = the horizon sky colour (display values: the sky gradient record's `bottom`)
+ *   skyH  [8..11]  rgb = the horizon sky colour (display values: the sky gradient record's `bottom`); w = 1 tint on, 0 tint off (the sky colours are not real yet)
  *   skyZ  [12..15] rgb = the zenith sky colour (the record's `top`)
  */
 export const WATER_BLOCK_OFFSET = { xf: 0, time: 4, level: 5, noiseX: 6, noiseZ: 7, skyH: 8, skyZ: 12 } as const;
