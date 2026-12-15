@@ -12,7 +12,7 @@ import { PartMatrices, SurfaceRecords } from './gl/DataTextures.js';
 import { FrameUbos } from './gl/Ubo.js';
 import { LightTable, LightUbo, MAX_LIGHT_SETS } from './gl/Lights.js';
 import { ProgramSet } from './gl/ProgramSet.js';
-import { TEX_UNIT_CELLS, TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from './gl/Units.js';
+import { TEX_UNIT_CELLS, TEX_UNIT_PART_UV, TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from './gl/Units.js';
 import { DetailTextures } from './gl/DetailTextures.js';
 import { multiProgramSources, programSources, type ShaderParams } from './shaders/index.js';
 import { ParticleSplitter } from './draw/ParticleSplit.js';
@@ -72,6 +72,7 @@ export * from './world/ObjectLights.js';
 export { PART_FADED, PART_UNDRAWN, fadeBitsOf, fadedPipeline, partAlphaOf, emissiveOf } from './world/PartFade.js';
 export * from './world/Pick.js';
 export { ServerObjects, type ServerObjectBand, type ServerObjectInit, type ServerObjectLib, type ServerObjectStats, type ObjDesc } from './world/ServerObjects.js';
+export { TEXTURE_SCROLL_PERIOD_S, scriptScrollVelocities, scrollOffset } from './world/ScriptScroll.js';
 export { StaticAnimations, MIN_QUANTUM, STATIC_EPSILON, animationNeedsHost, type StaticAnimationStats } from './world/StaticAnimations.js';
 export { WorldLoader, type LoaderSources, type LoadedBlockInfo } from './world/WorldLoader.js';
 export { isWorldReady, type WorldReadiness } from './world/Readiness.js';
@@ -498,7 +499,7 @@ export class Acgl2 {
   readiness(): WorldReadiness {
     return {
       programsReady: this.programsReady(),
-      uploadDebt: (this.arena?.pendingUploads ?? 0) + (this.textures?.pendingLayers ?? 0) + (this.parts?.tex.pendingRows ?? 0) + (this.surfaces?.tex.pendingRows ?? 0)
+      uploadDebt: (this.arena?.pendingUploads ?? 0) + (this.textures?.pendingLayers ?? 0) + (this.parts?.tex.pendingRows ?? 0) + (this.parts?.uv.pendingRows ?? 0) + (this.surfaces?.tex.pendingRows ?? 0)
         + (this.world?.cellTex && this.terrainArrays ? this.terrainArrays.terr.pendingLayers + this.terrainArrays.alpha.pendingLayers + this.world.cellTex.pendingRows : 0),
       waitingBlocks: this.loader?.waitingBlocks ?? 0,
     };
@@ -577,6 +578,7 @@ export class Acgl2 {
     this.parts.flush();
     this.surfaces.flush();
     this.cache.bindTexture2D(TEX_UNIT_PARTS, this.parts.tex.texture);
+    this.cache.bindTexture2D(TEX_UNIT_PART_UV, this.parts.uv.texture);
     this.cache.bindTexture2D(TEX_UNIT_SURFACES, this.surfaces.tex.texture);
     this.ubos.bind();
     sp.applyLight();
@@ -632,6 +634,7 @@ export class Acgl2 {
     this.surfaces.flush();
     this.detail?.flush();
     this.cache.bindTexture2D(TEX_UNIT_PARTS, this.parts.tex.texture);
+    this.cache.bindTexture2D(TEX_UNIT_PART_UV, this.parts.uv.texture);
     this.cache.bindTexture2D(TEX_UNIT_SURFACES, this.surfaces.tex.texture);
     this.ubos.bind();
     this.lights?.bind();
@@ -1171,6 +1174,7 @@ export class Acgl2 {
       this.cache.bindTexture2D(TEX_UNIT_CELLS, w.cellTex.texture);
     }
     this.cache.bindTexture2D(TEX_UNIT_PARTS, this.parts.tex.texture);
+    this.cache.bindTexture2D(TEX_UNIT_PART_UV, this.parts.uv.texture);
     this.cache.bindTexture2D(TEX_UNIT_SURFACES, this.surfaces.tex.texture);
     this.ubos.bind();
     this.lights?.bind();
@@ -1323,6 +1327,7 @@ export class Acgl2 {
     this.lights!.update(this.lightTable); // the CPU table survives the loss: put the last frame's lights back (an empty table uploads count 0)
     this.textures.contextLost();
     this.parts.tex.contextLost();
+    this.parts.uv.contextLost();
     this.surfaces.tex.contextLost();
     this.terrainArrays?.terr.contextLost(); this.terrainArrays?.alpha.contextLost();
     this.detail?.contextLost();

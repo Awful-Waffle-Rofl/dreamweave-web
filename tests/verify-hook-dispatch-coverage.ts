@@ -85,8 +85,6 @@ function hookOf(type: number): never {
   } as never;
 }
 
-/** Hook types executeHook parses and does not act on (a UV scroll has no acgl2 path yet). */
-const DROPPED = new Set(['TextureVelocity', 'TextureVelocityPart']);
 
 describe('DECOMP.anim-hooks-filtered — executeHook runs every hook type (CAnimHook::Execute)', () => {
   const names = Object.entries(AnimationHookType)
@@ -120,11 +118,13 @@ describe('DECOMP.anim-hooks-filtered — executeHook runs every hook type (CAnim
     SetOmega: (r) => { r.player.update(0.5); return Math.abs(r.anchor.quaternion.y) > 0.1; },
     DestroyParticle: (r) => r.removed.length === 1,
     StopParticle: (r) => r.stopped.length === 1,
+    TextureVelocity: (r) => r.rec.uvAllU === 0.5 && r.rec.uvAllV === 0,
+    TextureVelocityPart: (r) => r.rec.uvVelU[0] === 0.5 && r.rec.uvVelV[0] === 0,
   };
 
   for (const [name, type] of Object.entries(AnimationHookType)) {
     if (typeof type !== 'number') continue;
-    if (name === 'NoOp' || name === 'Attack' || name === 'AnimationDone' || DROPPED.has(name)) continue;
+    if (name === 'NoOp' || name === 'Attack' || name === 'AnimationDone') continue;
     it(`${name} executes on the object`, () => {
       const r = rig();
       // Destroy / Stop address an emitter the object already owns under the hook's id.
@@ -136,15 +136,16 @@ describe('DECOMP.anim-hooks-filtered — executeHook runs every hook type (CAnim
     });
   }
 
-  it('TextureVelocity and TextureVelocityPart are parsed and dropped: the UV scroll was a three texture offset, and the part state, the material and the map are left as they were', () => {
+  it('TextureVelocity and TextureVelocityPart write the record\'s velocity (acgl2 scrolls in the shader); the three material and map are left as they were and no emitter or script is started', () => {
     for (const type of [AnimationHookType.TextureVelocity, AnimationHookType.TextureVelocityPart]) {
       const r = rig();
       const map = r.mat.map!, off = [map.offset.x, map.offset.y];
+      const v0 = r.rec.version;
       r.player.executeHook(hookOf(type), scriptAnchor(r.anchor));
       r.player.update(1);
       expect(r.mat.map).toBe(map);
       expect([map.offset.x, map.offset.y]).toEqual(off);
-      expect(r.rec.version).toBe(rig().rec.version);
+      expect(r.rec.version).toBeGreaterThan(v0);
       expect(r.player.activeCount).toBe(0);
     }
   });
@@ -163,7 +164,7 @@ describe('DECOMP.anim-hooks-filtered — executeHook runs every hook type (CAnim
   it('every type but NoOp / Attack / AnimationDone / the dropped UV-scroll pair has an effect entry (no hook left unexecuted)', () => {
     const covered = new Set(Object.keys(effects));
     for (const [name] of names) {
-      if (name === 'NoOp' || name === 'Attack' || name === 'AnimationDone' || DROPPED.has(name)) continue;
+      if (name === 'NoOp' || name === 'Attack' || name === 'AnimationDone') continue;
       expect(covered.has(name), name).toBe(true);
     }
   });

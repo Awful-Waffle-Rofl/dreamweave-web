@@ -306,11 +306,11 @@ export class WorldLoader {
         if (animId !== 0) {
           // A4.3: held (a dynamic-band object that loops its animation), else (C3-z: no three to leave it to) filed at its Resting frame as a static part, never both.
           if (this.statics.tryAdd(slot, objId, animId, rec, m)) info.parts += rec.parts.length;
-          else info.parts += world.addObject(slot, rec, m, flags, undefined);
+          else info.parts += world.addObject(slot, rec, m, flags, undefined, this.lib.uvVelocityOf(objId));
           return true;
         }
       }
-      info.parts += world.addObject(slot, rec, m, flags, punch ? (gfx) => this.punchFor(gfx, portalFlags) : undefined);
+      info.parts += world.addObject(slot, rec, m, flags, punch ? (gfx) => this.punchFor(gfx, portalFlags) : undefined, this.lib.uvVelocityOf(objId)); // a static's DefaultScript texture scroll (ScriptScroll.ts)
       return true;
     };
     if (li) {
@@ -349,8 +349,8 @@ export class WorldLoader {
       const animId = this.statics ? this.defaultAnimOf(p.objId) : 0;
       if (animId !== 0) {
         if (this.statics!.tryAdd(slot, p.objId, animId, rec, entry)) info.parts += rec.parts.length;
-        else info.parts += world.addObject(slot, rec, entry, PART_SCENERY); // C3-z: refused (a restyling hook, a full band, no animation): drawn at its Resting frame
-      } else info.parts += world.addObject(slot, rec, entry, PART_SCENERY);
+        else info.parts += world.addObject(slot, rec, entry, PART_SCENERY, undefined, this.lib.uvVelocityOf(p.objId)); // C3-z: refused (a restyling hook, a full band, no animation): drawn at its Resting frame
+      } else info.parts += world.addObject(slot, rec, entry, PART_SCENERY, undefined, this.lib.uvVelocityOf(p.objId));
       info.scenery++;
     }
   }

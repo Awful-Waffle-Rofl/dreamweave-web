@@ -620,23 +620,51 @@ describe('PhysicsScriptPlayer — continuous effects (SetOmega rotation)', () =>
   });
 });
 
-describe('PhysicsScriptPlayer — TextureVelocity / TextureVelocityPart', () => {
-  it('both hooks run in a script without a throw and leave the parts as they were (the UV scroll has no acgl2 path yet; the hooks stay parsed)', () => {
-    const deps = makeFakeDeps();
-    const player = new PhysicsScriptPlayer(deps);
+describe('PhysicsScriptPlayer — TextureVelocity / TextureVelocityPart write the record (acgl2 scrolls in the shader; the feed hands the velocity to the draw side)', () => {
+  const rigRec = () => {
     const anchor = new Object3D();
-    const part = new Object3D();
-    part.name = 'part_0';
-    anchor.add(part);
-    const before = JSON.stringify(part.userData);
-    const script = makeScript(0x33000300, [
-      { t: 0, hook: { hookType: AnimationHookType.TextureVelocity, direction: 0, uSpeed: 0.5, vSpeed: 0.0 } },
+    for (let i = 0; i < 2; i++) { const part = new Object3D(); part.name = `part_${i}`; anchor.add(part); }
+    return { anchor, rec: recordFromRoot(anchor) };
+  };
+  const slot = (rec: { uvVelU: Float32Array; uvVelV: Float32Array; uvAllU: number; uvAllV: number }, i: number): [number, number] => (i < rec.uvVelU.length ? [rec.uvVelU[i], rec.uvVelV[i]] : [rec.uvAllU, rec.uvAllV]);
+
+  it('TextureVelocity SETS every part (read through the record: slots and parts built later)', () => {
+    const { anchor, rec } = rigRec();
+    const player = new PhysicsScriptPlayer(makeFakeDeps());
+    player.play(makeScript(0x33000300, [{ t: 0, hook: { hookType: AnimationHookType.TextureVelocity, direction: 0, uSpeed: 0.5, vSpeed: -0.25 } }]), scriptAnchor(anchor));
+    expect(slot(rec, 0)).toEqual([0.5, -0.25]);
+    expect(slot(rec, 1)).toEqual([0.5, -0.25]);
+    expect(slot(rec, 7)).toEqual([0.5, -0.25]); // a part built after the hook
+  });
+
+  it('TextureVelocityPart sets one part only and, after a whole-object hook, replaces that part\'s value (SET, never add)', () => {
+    const { anchor, rec } = rigRec();
+    const player = new PhysicsScriptPlayer(makeFakeDeps());
+    player.play(makeScript(0x33000301, [
+      { t: 0, hook: { hookType: AnimationHookType.TextureVelocity, direction: 0, uSpeed: 0.5, vSpeed: 0 } },
       { t: 0, hook: { hookType: AnimationHookType.TextureVelocityPart, direction: 0, partIndex: 0, uSpeed: 1.0, vSpeed: 0.5 } },
-    ]);
-    player.play(script, scriptAnchor(anchor));
-    player.update(1);
-    expect(JSON.stringify(part.userData)).toBe(before);
-    expect(player.detachedAnchorCount()).toBe(0);
+    ]), scriptAnchor(anchor));
+    expect(slot(rec, 0)).toEqual([1.0, 0.5]);
+    expect(slot(rec, 1)).toEqual([0.5, 0]);
+    expect(slot(rec, 5)).toEqual([0.5, 0]);
+  });
+
+  it('a later whole-object (0, 0) removes every velocity, per-part ones included, and a part hook alone leaves the others unscrolled', () => {
+    const { anchor, rec } = rigRec();
+    const player = new PhysicsScriptPlayer(makeFakeDeps());
+    player.play(makeScript(0x33000302, [{ t: 0, hook: { hookType: AnimationHookType.TextureVelocityPart, direction: 0, partIndex: 1, uSpeed: 0.1, vSpeed: 0.1 } }]), scriptAnchor(anchor));
+    expect(slot(rec, 0)).toEqual([0, 0]);
+    expect(Math.fround(slot(rec, 1)[0])).toBe(Math.fround(0.1));
+    player.play(makeScript(0x33000303, [{ t: 0, hook: { hookType: AnimationHookType.TextureVelocity, direction: 0, uSpeed: 0, vSpeed: 0 } }]), scriptAnchor(anchor));
+    expect([slot(rec, 0), slot(rec, 1), slot(rec, 9)]).toEqual([[0, 0], [0, 0], [0, 0]]);
+  });
+
+  it('control: a script without the hooks leaves the record\'s velocity alone and the version still', () => {
+    const { anchor, rec } = rigRec();
+    const v = rec.version;
+    new PhysicsScriptPlayer(makeFakeDeps()).play(makeScript(0x33000304, [{ t: 0, hook: { hookType: AnimationHookType.SetOmega, direction: 0, axis: { x: 0, y: 0, z: 1 } } }]), scriptAnchor(anchor));
+    expect(slot(rec, 0)).toEqual([0, 0]);
+    expect(rec.version).toBe(v);
   });
 });
 

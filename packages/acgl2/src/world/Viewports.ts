@@ -52,7 +52,7 @@ import type { TextureArrays } from '../gl/TextureArrays.js';
 import type { DetailTextures } from '../gl/DetailTextures.js';
 import type { LightUbo } from '../gl/Lights.js';
 import { FrameUbos, type FrameUboInput } from '../gl/Ubo.js';
-import { TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from '../gl/Units.js';
+import { TEX_UNIT_PART_UV, TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from '../gl/Units.js';
 import { REC_INTS, type ExecContext, type ExecPipeline, type Executor } from '../draw/Executor.js';
 import { PIPE_MESH_CLIP, PIPE_MESH_OPAQUE } from '../draw/Pipelines.js';
 import { PART_FADED, PART_UNDRAWN, fadedPipeline } from './PartFade.js';
@@ -330,6 +330,9 @@ class ViewportBand implements ServerObjectBand {
   setObjectNoDegrade(h: number, on: boolean): boolean { return this.isLive(h) && this.dyn.setObjectNoDegrade(h, on); }
   /** `DynamicParts.setObjectCharacter` (M6 S1): a viewport's objects cast no shadow, so there is nothing to mark; true for a live handle, like the call it stands in for. */
   setObjectCharacter(h: number, _on: boolean): boolean { return this.isLive(h); }
+  /** A viewport's rows never scroll (no shipped use: a paper doll or a preview has no script): accepted and dropped, so a `ServerObjects` over this band can be fed the same records as the world's. */
+  setPartUvVelocity(h: number, _part: number, _u: number, _v: number): boolean { return this.isLive(h); }
+
   /**
    * Part diffuse (A4.7), as `DynamicParts.setPartDiffuse`. Retail's paper doll uses it: `gmPaperDollUI::ApplyPartSelectionLighting @ 004a3ca0` calls
    * `CPhysicsObj::SetPartLighting` (or `SetLighting` for the whole doll) on its `m_pInventoryObject` with a luminosity and a diffuse, the same
@@ -689,6 +692,7 @@ export class Viewport {
     const f = this.lastFrame, o = this.origins;
     this.ubos.update(this.frameIn, o, 1, f.cameraPos);
     cache.bindTexture2D(TEX_UNIT_PARTS, h.parts.tex.texture);
+    cache.bindTexture2D(TEX_UNIT_PART_UV, h.parts.uv.texture); // read behind the part's scroll flag; a viewport row is never flagged today, but the sampler must not read another pass's texture
     cache.bindTexture2D(TEX_UNIT_SURFACES, h.surfaces.tex.texture);
     this.ubos.bind();
     h.lights?.bind();

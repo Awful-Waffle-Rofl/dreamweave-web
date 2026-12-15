@@ -163,6 +163,30 @@ function main(): unknown {
   const R = colours[0][1], G = colours[1][1], B = colours[2][1];
   const rows3 = rowsOf(PIPE_MESH_OPAQUE, bucket4, [[0, 0], [1, 1], [2, 2]]);
 
+  // 0. texture scroll (A4.8): a part whose scroll flag is set samples its surface at uv + velocity * Frame time. The ramp texture's red grows with u and its green with v (8 texels,
+  //    red = 256 u, green = 256 v between texel centres), the triangle's uv at part 1's centre pixel is about (0.5, 0.25), so velocity (+0.25, +0.125) at time 1 must read red +64, green +32:
+  //    a flipped sign, a u/v swap or a lost time factor each reads something else, and the same time with the flag clear reads the base.
+  {
+    const ramp = new Uint8Array(8 * 8 * 4);
+    for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) ramp.set([x * 32 + 16, y * 32 + 16, 0, 255], (y * 8 + x) * 4);
+    const rampLayer = a.textures!.acquire('ramp', { width: 8, height: 8 }, ramp)!;
+    surf(20, rampLayer);
+    const rampRows = rowsOf(PIPE_MESH_OPAQUE, rampLayer.bucket, [[1, 20]]);
+    const [rx, ry] = centre(1);
+    const sampleAt = (t: number): number[] => { frame({ time: t }); return px(draw(rampRows), rx, ry); };
+    const base = sampleAt(0);
+    results.push({ name: 'scroll: base - no velocity, the ramp reads near (128, 64) at part 1\'s centre pixel (uv about (0.5, 0.25))', samples: [{ name: 'px', x: rx, y: ry, got: base, want: [128, 64, 0], ok: Math.abs(base[0] - 128) <= 24 && Math.abs(base[1] - 64) <= 24 && base[2] === 0 }], ok: Math.abs(base[0] - 128) <= 24 && Math.abs(base[1] - 64) <= 24 && base[2] === 0 });
+    a.parts!.setUvVelocityFast(1, 0.25, 0.125);
+    const moved = sampleAt(1);
+    checkAt('scroll: velocity (+0.25, +0.125) at time 1 moves the sample +u and +v (red +64, green +32)', draw(rampRows), rx, ry, [base[0] + 64, base[1] + 32, 0], `base ${base}, moved ${moved}`);
+    const half = sampleAt(0.5);
+    results.push({ name: 'scroll: time 0.5 moves it half as far (red +32, green +16)', samples: [{ name: 'px', x: rx, y: ry, got: half, want: [base[0] + 32, base[1] + 16, 0], ok: near(half, [base[0] + 32, base[1] + 16, 0]) }], ok: near(half, [base[0] + 32, base[1] + 16, 0]) });
+    a.parts!.setUvVelocityFast(1, 0, 0);
+    const cleared = sampleAt(1);
+    results.push({ name: 'scroll: control - velocity cleared, the same time reads the base again', samples: [{ name: 'px', x: rx, y: ry, got: cleared, want: base, ok: near(cleared, base) }], ok: near(cleared, base) });
+    frame();
+  }
+
   // 1. opaque, full ambient, three parts with three surfaces: addressing of parts, surface records, layers; with FLIP_Y and
   //    PREMULTIPLY set on the context when the first upload ran (a flipped part texture would put every part at the wrong row)
   frame();

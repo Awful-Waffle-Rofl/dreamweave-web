@@ -314,7 +314,7 @@ describe('acgl2 data textures', () => {
     const tex = r.fake.textures.find((t) => t.storage)!;
     expect(tex.storage![2]).toBe(r.fake.gl.RGBA32F);
     expect(tex.storage![3]).toBe(1024);
-    expect(r.fake.count('texSubImage2D', from)).toBe(1);
+    expect(r.fake.count('texSubImage2D', from)).toBe(2); // the part matrices and the per-part scroll velocities
     const again = r.fake.log.length;
     r.parts.flush();
     expect(r.fake.count('texSubImage2D', again)).toBe(0);
@@ -345,9 +345,9 @@ describe('acgl2 data textures', () => {
     r.parts.set(256 * 40, ID, [1, 2, 3], 5); // row 40: needs 64 rows
     expect(r.parts.tex.rowCount).toBe(64);
     r.parts.flush();
-    expect(r.fake.created('texture').length).toBe(2);
+    expect(r.fake.created('texture').length).toBe(3); // the part matrices twice, the scroll velocities once (row 40 needs 10 of their rows: no grow)
     expect(r.fake.deleted('texture').length).toBe(1);
-    const t = r.fake.textures[1];
+    const t = r.fake.textures.filter((x) => x.storage && x.storage[4] === 64)[0];
     expect(t.storage![4]).toBe(64);
     // contents survived the grow: part 0's block index (texel 3, x of texel) is still 4 in the shadow that was uploaded
     expect(r.parts.tex.shadow[12]).toBe(4);

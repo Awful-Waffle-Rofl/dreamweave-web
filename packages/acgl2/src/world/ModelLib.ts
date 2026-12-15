@@ -19,6 +19,8 @@
 import { GfxObj } from '@ac/dat-parser/file-types/GfxObj.js';
 import { GfxObjDegradeInfo, type GfxObjLOD } from '@ac/dat-parser/file-types/GfxObjDegradeInfo.js';
 import { SetupModel } from '@ac/dat-parser/file-types/SetupModel.js';
+import { PhysicsScript } from '@ac/dat-parser/file-types/PhysicsScript.js';
+import { scriptScrollVelocities } from './ScriptScroll.js';
 import { Surface, SurfaceType } from '@ac/dat-parser/file-types/Surface.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { PortalFileType } from '@ac/dat-parser/DatFileType.js';
@@ -1090,6 +1092,29 @@ export class ModelLib {
 
   setupOf(objId: number): SetupModel | null {
     try { const d = readStruct(this.src.portal, objId); return d ? new SetupModel(new DatReader(d)) : null; } catch { return null; }
+  }
+
+  private readonly scrollOfSetup = new Map<number, Float32Array | null>();
+
+  /**
+   * The texture-scroll velocities (u, v per uv unit per second, by Setup part index) the Setup's DefaultScript gives its parts (`ScriptScroll.ts`), or null for a Setup that
+   * has no such script. Read once per Setup; a script or Setup still on its way (streaming) answers null and is NOT remembered, so the next placement reads it again.
+   */
+  uvVelocityOf(objId: number): Float32Array | null {
+    if (((objId >>> 24) & 0xff) !== PortalFileType.Setup) return null;
+    const have = this.scrollOfSetup.get(objId);
+    if (have !== undefined) return have;
+    const missed = structuralMisses();
+    let v: Float32Array | null = null;
+    try {
+      const setup = this.setupOf(objId);
+      if (setup && setup.defaultScript) {
+        const d = readStruct(this.src.portal, setup.defaultScript);
+        v = d ? scriptScrollVelocities(PhysicsScript.read(new DatReader(d)), setup.parts.length) : null;
+      }
+    } catch { v = null; }
+    if (structuralMisses() === missed) this.scrollOfSetup.set(objId, v);
+    return v;
   }
 }
 
