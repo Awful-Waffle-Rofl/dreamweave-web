@@ -297,6 +297,7 @@ describe('the placement an object stands in is what its record\'s rest part fram
     const rec = o.record!;
     rec.wantPartFrames = 1; // an emitter is on it: the record's part frames are written each step
     const partX = (i: number) => rec.partPos[i * 3]; // AC x lands at the record's x (applyPartTransforms: position (x, z, y))
+    som.setPlacementFrame(o, 0x65); // a create without an AnimationFrame is built at Default (0); the server's frame is Resting
     som.updateAnimations(1 / 30);
     expect([partX(0), partX(1)]).toEqual([1, 2]);
     som.setPlacementFrame(o, 0);
