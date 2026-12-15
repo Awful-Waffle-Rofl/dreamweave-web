@@ -1,6 +1,9 @@
 /**
- * Golden-value generator for ServerObjectManager.buildMesh's palette and texture overrides (acgl2 cutover prep P1b; the consumer is 3f-5, which
- * deletes buildMesh, and the rewrite of tests/verify-acgl2-appearance-of.ts).
+ * PROVENANCE ONLY (C1b-3f-5 deleted buildMesh): this tool no longer runs. It generated tests/fixtures/som-buildmesh-overrides-golden.json at the sha the fixture
+ * names, where ServerObjectManager.buildMesh still existed; the consumer is tests/verify-acgl2-appearance-of.ts. To regenerate, check out that sha. Kept so the
+ * fixture's origin can be read and reproduced.
+ *
+ * Golden-value generator for ServerObjectManager.buildMesh's palette and texture overrides (acgl2 cutover prep P1b).
  *
  * Calls the REAL ServerObjectManager.prototype.buildMesh with a stub `this` (a palette loader over synthetic palettes and a setup renderer that
  * captures what createSetupMeshWithOverrides receives), the way tests/verify-acgl2-appearance-of.ts does, for its cases (:54-84) plus the

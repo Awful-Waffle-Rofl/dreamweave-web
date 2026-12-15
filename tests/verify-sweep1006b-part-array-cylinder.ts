@@ -86,7 +86,7 @@ describe('ServerObjectManager: every part-array object gets the scaled cylinder'
     }
   });
 
-  it('a live ObjScale change rescales the cylinder with the record's scale (SetScaleInternal)', () => {
+  it('a live ObjScale change rescales the cylinder with the record scale (SetScaleInternal)', () => {
     const m = som({ 0x02000001: DRUDGE_SETUP });
     const d = m.createObject(data(0x80000003, { itemType: 0x10 }))!;
     m.setObjectScale(0x80000003, 2);
