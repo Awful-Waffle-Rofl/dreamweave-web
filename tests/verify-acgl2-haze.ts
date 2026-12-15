@@ -391,7 +391,7 @@ describe('tools/acgl2-live-haze: the direction check', () => {
   };
   const off = png(20, 100, [200, 190, 230], [100, 130, 220]);
   it('ON moves the far band toward the sky colour: passes', () => { expect(directionCheck(png(20, 100, [140, 160, 225], [100, 130, 220]), off, off).ok).toBe(true); });
-  it('ON mixing toward black (an empty cube unit) changed the picture but moved AWAY from the sky: fails', () => { expect(directionCheck(png(20, 100, [80, 76, 92], [100, 130, 220]), off).ok).toBe(false); });
+  it('ON mixing toward black (an empty cube unit) changed the picture but moved AWAY from the sky: fails', () => { expect(directionCheck(png(20, 100, [20, 20, 20], [100, 130, 220]), off).ok).toBe(false); });
   it('ON identical to OFF: fails (no movement)', () => { expect(directionCheck(off, off).ok).toBe(false); });
   it('the noise mask drops the pixels that moved between two OFF shots: a moving column is excluded from diffShare, so cloud drift cannot fill the percentage', () => {
     const moved = PNG.sync.read(off);

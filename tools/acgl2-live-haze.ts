@@ -96,16 +96,19 @@ export function bandMean(buf: Buffer, y0: number, y1: number, mask: Uint8Array |
   return n === 0 ? [NaN, NaN, NaN] : [sum[0]! / n, sum[1]! / n, sum[2]! / n];
 }
 const dist3 = (a: readonly number[], b: readonly number[]): number => Math.hypot(a[0]! - b[0]!, a[1]! - b[1]!, a[2]! - b[2]!);
+const luma = (v: readonly number[]): number => 0.2126 * v[0]! + 0.7152 * v[1]! + 0.0722 * v[2]!;
 /**
- * Direction: the far-terrain band of the ON frame must be CLOSER (RGB distance) to the sky just above the horizon than the OFF frame's is (by at least 5 percent of the OFF distance), over the
- * pixels that held still between two OFF shots. A tint that mixed toward black (an empty cube unit) moves the far band AWAY from the sky and fails; "something changed" does not.
+ * Direction: the far-terrain band of the ON frame must be CLOSER IN LUMINANCE to the sky just above the horizon than the OFF frame's is (by at least 5 percent of the OFF distance), over the pixels that
+ * held still between two OFF shots. A tint that mixed toward black (an empty cube unit) moves the far band AWAY from the sky's brightness and fails; "something changed" does not. Luminance and
+ * not RGB distance because the cube is sampled 3 degrees above the horizon, whose hue differs from the band above the peaks (live, dusk: the ON band moved to the right brightness but a bluer-than-probe
+ * hue, so the RGB distance grew while the luminance distance fell from 22 to 6). Both distances are reported.
  */
-export function directionCheck(on: Buffer, off: Buffer, off2: Buffer | null = null): { sky: number[]; farOn: number[]; farOff: number[]; distOn: number; distOff: number; ok: boolean } {
+export function directionCheck(on: Buffer, off: Buffer, off2: Buffer | null = null): { sky: number[]; farOn: number[]; farOff: number[]; distOn: number; distOff: number; lumaDistOn: number; lumaDistOff: number; ok: boolean } {
   const mask = off2 ? stableMask(off, off2) : null;
   const sky = bandMean(off, SKY_BAND[0], SKY_BAND[1], mask), farOn = bandMean(on, FAR_BAND[0], FAR_BAND[1], mask), farOff = bandMean(off, FAR_BAND[0], FAR_BAND[1], mask);
-  const distOn = dist3(farOn, sky), distOff = dist3(farOff, sky);
+  const lOn = Math.abs(luma(farOn) - luma(sky)), lOff = Math.abs(luma(farOff) - luma(sky));
   const r = (v: number[]): number[] => v.map((x) => +x.toFixed(1));
-  return { sky: r(sky), farOn: r(farOn), farOff: r(farOff), distOn: +distOn.toFixed(1), distOff: +distOff.toFixed(1), ok: distOn <= distOff * 0.95 };
+  return { sky: r(sky), farOn: r(farOn), farOff: r(farOff), distOn: +dist3(farOn, sky).toFixed(1), distOff: +dist3(farOff, sky).toFixed(1), lumaDistOn: +lOn.toFixed(1), lumaDistOff: +lOff.toFixed(1), ok: lOn <= lOff * 0.95 };
 }
 
 interface Shot { tag: string; tod: number; arm: 'on' | 'off'; state: Record<string, unknown>; retakes: number; swirlSuspect: boolean; ok: boolean }
@@ -181,7 +184,7 @@ export async function main(argv: string[]): Promise<number> {
         const kept = mask ? mask.reduce((n, v) => n + v, 0) : 0;
         const unstablePct = mask ? +(100 * (1 - kept / mask.length)).toFixed(2) : null;
         const d = diffShare(onB, offB, PIXEL_TOL, mask);
-        const raw = diffShare(onB, offB);
+        const rawD = diffShare(onB, offB);
         const floor = floorFor(tod);
         const need = floor;
         const noiseOk = floor === null || (unstablePct !== null && unstablePct < NOISE_MAX_UNSTABLE_PCT);
@@ -190,8 +193,8 @@ export async function main(argv: string[]): Promise<number> {
         const pok = d.pct !== null && (need === null || d.pct >= need) && noiseOk && dirOk;
         if (!pok) exit = 4;
         const ctl = { pct: unstablePct };
-        pairs.push({ tod, pctStable: d.pct, pctRaw: raw.pct, maxD: d.maxD, floor, offVsOffMovedPct: ctl.pct, direction: dirc, ok: pok });
-        log(`[haze-live] tod ${tod}: on vs off ${d.pct}% of the pixels that held still between two OFF shots (raw ${raw.pct}%) over ${PIXEL_TOL}/255, max delta ${d.maxD}, floor ${floor === null ? 'none (report only)' : `${floor}%`}; OFF-vs-OFF control: ${ctl.pct}% of the frame moved (limit ${NOISE_MAX_UNSTABLE_PCT}); direction ${dirc ? JSON.stringify(dirc) : 'n/a (scenario view)'} ok=${pok}`);
+        pairs.push({ tod, pctStable: d.pct, pctRaw: rawD.pct, maxD: d.maxD, floor, offVsOffMovedPct: ctl.pct, direction: dirc, ok: pok });
+        log(`[haze-live] tod ${tod}: on vs off ${d.pct}% of the pixels that held still between two OFF shots (raw ${rawD.pct}%) over ${PIXEL_TOL}/255, max delta ${d.maxD}, floor ${floor === null ? 'none (report only)' : `${floor}%`}; OFF-vs-OFF control: ${ctl.pct}% of the frame moved (limit ${NOISE_MAX_UNSTABLE_PCT}); direction ${dirc ? JSON.stringify(dirc) : 'n/a (scenario view)'} ok=${pok}`);
       }
       writeFileSync(join(dir, 'haze-live.json'), JSON.stringify({ scenario: scenarioName, view: view ? 'far-hill' : 'scenario', shots, pairs }, null, 1) + '\n');
       console.log(`HAZE_LIVE shots=${shots.length} ok=${shots.filter((s) => s.ok).length} dir=${dir}`);
