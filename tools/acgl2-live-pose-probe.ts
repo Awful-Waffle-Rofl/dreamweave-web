@@ -19,6 +19,8 @@ export const EXPERIMENTS: Readonly<Record<string, string>> = {
   base: 'true',
   // the portal punch tests depth like every other draw (LESS) instead of ALWAYS: the doorway no longer erases the terrain's depth where the terrain is nearer
   punchless: `(() => { const i = ${INSTANCE}; if (!i || !i.pipelines) return false; i.pipelines[3].depthFunc = 0x201; return true; })()`,
+  // the pre-fix punch: the erase without its stencil test, so it erases the whole doorway polygon whether or not the terrain hides it (the single retail pass, the owner's depth bug)
+  oldpunch: `(() => { const i = ${INSTANCE}; if (!i || !i.pipelines) return false; i.pipelines[3].stencil = undefined; return true; })()`,
   // the punch writes nothing (colour off already): the doorway never erases depth
   punchoff: `(() => { const i = ${INSTANCE}; if (!i || !i.pipelines) return false; i.pipelines[3].depthWrite = false; i.pipelines[3].depthFunc = 0x200; return true; })()`,
 };
