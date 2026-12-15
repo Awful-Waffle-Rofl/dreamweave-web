@@ -2474,7 +2474,7 @@ async function main() {
     programKinds: (coverLift) => programKinds.drain(coverLift),
     // C13b: `programsCreated` is the world canvas's own link count (acgl2's programs; three created none). No `rendererState`: its geometries have no GL-level equivalent (the report carries null).
     programsCreated: () => sceneManager.renderer?.stats.programsCreated ?? null,
-    sceneObjects: () => 0, // no scene graph (C14z)
+    sceneObjects: () => null, // no scene graph (C14z): not measured, never a real-looking zero
   });
 
   // ── Rebindable keyboard system (VISUAL.127) ────────────────────────────

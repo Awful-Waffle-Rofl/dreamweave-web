@@ -27,7 +27,7 @@ export const FRAME_PHASES = [
   'ub',       // UtilityBelt's tick
   'mag',      // Mag-Tools' tick
   'physics',  // building-collision refresh, input, movement, MoveTo, range checks, ground, jump / fall
-  'sweep',    // ResourceSweep: unused pooled meshes / materials / textures released
+  'sweep',    // retired (C14z: ResourceSweep is gone; the phase stays in the list so the recorded phase order is unchanged and always reads 0)
   'anim',     // object maintenance, creature animation, building shells
   'sync',     // movement sync to the server
   'camera',   // the camera rig and its collision sweeps

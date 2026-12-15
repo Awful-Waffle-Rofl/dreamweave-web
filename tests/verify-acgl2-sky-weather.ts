@@ -400,6 +400,23 @@ describe('SkyWeatherEmitters: the carrier frame and the sink', () => {
     expect(w.sink(a1, info(), { x: 0, y: 0, z: 0 })).not.toBeNull();
   });
 
+  it('an emitter queued while acgl2 drew no sky is not started once its anchor left the sky (no sky data: no carrier to ride)', () => {
+    const w = new SkyWeatherEmitters();
+    const { t, started } = target();
+    w.frame(t, [0, 0, 0], 0, false); // acgl2 is not drawing the sky
+    const a = anchorOf(0x5);
+    const h = w.sink(a, info(), { x: 0, y: 0, z: 0 });
+    expect(started.length).toBe(0); // queued, not started
+    leaveSky(a);
+    w.frame(t, [0, 0, 0], 16, true);
+    expect(started.length).toBe(0); // the control below starts one for a live anchor under the same conditions
+    expect(w.carrierCount).toBe(0);
+    expect(h).not.toBeNull();
+    const live = anchorOf(0x5);
+    w.sink(live, info(), { x: 0, y: 0, z: 0 });
+    expect(started.length).toBe(1);
+  });
+
   it('the handle: stop reaches acgl2, isDone follows the emitter, release destroys it', () => {
     const w = new SkyWeatherEmitters();
     const { t, live } = target();

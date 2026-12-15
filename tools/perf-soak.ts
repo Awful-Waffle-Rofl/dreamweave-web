@@ -203,13 +203,12 @@ for (let cycle = 0; cycle === 0 || (MINUTES > 0 && Date.now() - started < MINUTE
   }
 }
 // Return to the first stop so the end is compared like for like (each town
-// legitimately holds different content), let the resource sweep run, then
-// force a GC so only retained memory remains.
+// legitimately holds different content), then force a GC so only retained
+// memory remains (C14z: there is no resource sweep any more).
 await settleTeleport(page, '@telepoi ' + ROUTE[0]);
 // Objects that left with the old cells are kept 25 s (CObjectMaint's destruction
 // timer, ServerObjectManager.updateObjectMaint) — wait them out.
 await page.waitForTimeout(28000);
-await page.evaluate('window.__ac.sweepUnusedResources && window.__ac.sweepUnusedResources()');
 await cdp.send('HeapProfiler.collectGarbage').catch(() => {});
 await page.waitForTimeout(2000); await sample('end', 'after-gc');
 

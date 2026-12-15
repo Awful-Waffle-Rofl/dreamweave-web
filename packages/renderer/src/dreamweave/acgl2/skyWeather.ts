@@ -82,7 +82,9 @@ export class SkyWeatherEmitters {
   /** Start `sh` in acgl2 on its carrier; false when acgl2 built none (no hardware GfxObj). Needs `canStart()`. */
   private start(sh: SkyHandle): boolean {
     const t = this.target!;
-    const props = (skyAnchorInfo(sh.anchor)?.props ?? 0) >>> 0;
+    const anchorInfo = skyAnchorInfo(sh.anchor);
+    if (anchorInfo === undefined) { sh.ended = true; return false; } // the anchor was released (its day group was rebuilt) while this emitter waited: it has no carrier to ride
+    const props = anchorInfo.props >>> 0;
     let c = this.byAnchor.get(sh.anchor);
     if (!c) { c = { anchor: sh.anchor, matrix: new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), props, handles: [] }; this.byAnchor.set(sh.anchor, c); this.list.push(c); }
     const h = t.startSkyParticle!((props & 1) !== 0, sh.info, c.matrix, sh.offset);

@@ -15,7 +15,7 @@ import { createSkyAnchor, releaseSkyAnchor, type SkyAnchorInfo } from './SkyAnch
 import { followViewerFrame } from '../dreamweave/world/skyFollow.js';
 import {
   retailDayGroupIndex, absoluteDayFromClock, aceEmuTicksNow, skyArgbToRgb, skyLightTick, skyFogTick, skySunDirection,
-  skyDirBrightnessAt, skyReplaceAt, applySkyReplace, skyObjectFlags, skyAfterPassDrawn,
+  skyDirBrightnessAt, skyReplaceAt, applySkyReplace, skyObjectFlags,
   stepOverrideTransition, skyTickSchedule, skySetupWindowOpen, skyObjectFrameRaw, ENVIRON_OVERRIDE_TRANSITION_STEP,
   RETAIL_INITIAL_SUNLIGHT, RETAIL_INITIAL_SUNLIGHT_BRIGHTNESS, RETAIL_DEFAULT_DEVICE_FOG, ACE_EMU_EPOCH_MS,
   type EnvironOverride, type SkyFogExtension, type SkyMaterialState, type SkyObjectFrameRaw, type SkyTickSchedule, type SkyTickDue,
@@ -151,7 +151,7 @@ export class SkyboxRenderer {
   /** The lights record the light tick writes (the shared one the frame reads unless `setLights` links another). */
   private lightsRec: SkyLightsRecord = sharedLights;
   /** The clear colour while the fog is off (and the backdrop where no geometry draws): raw display-encoded bytes, the fog colour outdoors, black in a sealed interior. The host reads it. */
-  readonly backdrop = new SkyRgb(0, 0, 0);
+  readonly backdrop = new SkyRgb(0x87 / 255, 0xce / 255, 0xeb / 255); // sky blue until a publish: a region with no DAT sky and no written fog record clears to it, as the scene's constructor colour did
   /** The fog record the fog tick writes (the shared one the frame reads unless `setFog` links another). */
   private fogRec: SkyFogRecord = sharedFog;
   private timeOfDay = 0.5;
@@ -913,11 +913,6 @@ export class SkyboxRenderer {
     return this.playerOutside;
   }
 
-  /** GameSky::Draw(sky, 1) runs: player outside AND weather enabled. */
-  private afterSkyPassDrawn(): boolean {
-    return skyAfterPassDrawn(this.playerOutside, this.weatherEnabled);
-  }
-
   /**
    * CORE.9.a — wire the SETUP sky object playback engine (PhysicsScriptPlayer
    * in main.ts). Slots whose windows are already open start immediately.
@@ -1032,9 +1027,8 @@ export class SkyboxRenderer {
       const shouldRun = inWindow
         && (this.weatherEnabled || !e.isWeather)
         && this.setupScriptEngine !== null;
-      // After-sky Setups (props&0x1) keep running but are not drawn while
-      // the after-sky pass is skipped (setPlayerOutside); hiding the anchor
-      // hides the emitters parented to it.
+      // After-sky Setups (props&0x1) keep running while the after-sky pass is skipped
+      // (setPlayerOutside); acgl2 gates that pass itself (skyAfterPassDrawn), so nothing is hidden here.
       if (shouldRun && !e.active) {
         e.active = true;
         this.setupScriptEngine!.start(e.anchor, e.setupId);

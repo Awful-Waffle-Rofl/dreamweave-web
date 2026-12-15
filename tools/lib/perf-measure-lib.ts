@@ -1272,7 +1272,7 @@ export type CompareGate = 'default' | 'arrival';
 /** The content rows the arrival gate looks at: what is shown at state 5's first frame, and every row of the settled sample. */
 export const ARRIVAL_GATE_ROW = /^content\.(?:.+\.)?(?:(?:shownBlocks|shownModels)@state5|[A-Za-z]+@settled)$/;
 /** The arrival rows that must be measured on both sides in every run (else not comparable). */
-const ARRIVAL_REQUIRED = ['shownBlocks@state5', 'shownModels@state5', 'serverObjects@settled', 'sceneObjects@settled', 'landblockModelsPlaced@settled'] as const;
+const ARRIVAL_REQUIRED = ['shownBlocks@state5', 'shownModels@state5', 'serverObjects@settled', 'landblockModelsPlaced@settled'] as const;
 const requiredArrivalOf = (k: string): string | null => {
   const m = /^content\.(?:.+\.)?([A-Za-z]+@(?:state5|settled))$/.exec(k);
   return m && (ARRIVAL_REQUIRED as readonly string[]).includes(m[1]) ? m[1] : null;
@@ -1294,8 +1294,13 @@ export function worstVisibleExcludingReads(rows: Array<{ dur: number; shows: { b
   return worst;
 }
 
-/** Content rows a build can lack by design (the warm-start scene comes from the warm-up timeline, absent on a build without it). */
-export const EXCLUDABLE_CONTENT = /^content\.(?:.+\.)?warmStart\./;
+/**
+ * Content rows a build can lack by design: the warm-start scene (it comes from the warm-up timeline, absent on a build without it) and `sceneObjects`, the count of three scene nodes
+ * (C14z: acgl2 has no scene graph, so the acgl2 build cannot report it; the milestone A/B compares the three-era baseline, which does, with the acgl2 tip). A row of these that
+ * one whole side never measures is excluded from the gate and listed in `excluded`; a side that measures it in only SOME runs is still not comparable, and two builds that both
+ * measure `sceneObjects` (a three-vs-three compare) still gate on it. What gates a three-vs-acgl2 compare is what both builds measure: serverObjects, landblockModelsPlaced and the shown rows.
+ */
+export const EXCLUDABLE_CONTENT = /^content\.(?:.+\.)?(?:warmStart\.|sceneObjects@)/;
 /**
  * The server-message drain AFTER startGame, over long frames (tools/hitch-causes.ts, perf-login-hitch files). Frames are walked in start
  * order: in the frame that holds startGame, onSessionEvent minus startGame (startGame is nested in it); in every LATER frame, the whole
@@ -1319,10 +1324,10 @@ export const CONTENT_ABS_FLOOR = 5;
 export const BLOCK_COUNT_ABS_FLOOR = 1;
 export const absFloorOf = (measure: string): number => (/shownBlocks@(?:state5|settled)$/.test(measure) ? BLOCK_COUNT_ABS_FLOOR : CONTENT_ABS_FLOOR);
 
-/** The content-size rows the gate always needs, on both sides in every run: these three at state 4 (login-hitch, or per hitch stop). */
-export const REQUIRED_CONTENT = ['serverObjects', 'sceneObjects', 'landblockModelsPlaced'] as const;
+/** The content-size rows the gate always needs, on both sides in every run: these two at state 4 (sceneObjects is excludable, see EXCLUDABLE_CONTENT) (login-hitch, or per hitch stop). */
+export const REQUIRED_CONTENT = ['serverObjects', 'landblockModelsPlaced'] as const;
 const requiredContentOf = (k: string): string | null => {
-  const m = /^content\.(?:.+\.)?(serverObjects|sceneObjects|landblockModelsPlaced)@state4$/.exec(k);
+  const m = /^content\.(?:.+\.)?(serverObjects|landblockModelsPlaced)@state4$/.exec(k);
   return m ? m[1] : null;
 };
 
@@ -1336,7 +1341,7 @@ const requiredContentOf = (k: string): string | null => {
  *  - otherwise: not comparable when its largest and smallest value over all runs of both sides differ by more than
  *    `contentTolerance` of the largest AND by at least CONTENT_ABS_FLOOR (5) objects.
  * Zero runs on either side is not comparable.
- * The state-4 contentSize rows (serverObjects, sceneObjects, landblockModelsPlaced) are never excluded: each must be measured on
+ * The state-4 contentSize rows (serverObjects, landblockModelsPlaced) are never excluded: each must be measured on
  * both sides in every run, or the comparison is not comparable. Unequal run counts are a warning.
  */
 export function compareRuns(a: RunMeasures[], b: RunMeasures[], contentTolerance = 0.10, names: [string, string] = ['A', 'B'], gate: CompareGate = 'default'): CompareResult {

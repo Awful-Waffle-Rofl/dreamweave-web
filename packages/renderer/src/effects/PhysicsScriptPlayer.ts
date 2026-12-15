@@ -4,7 +4,7 @@ import {
   type SetLightHookData, type NoDrawHookData,
   type ScaleHookData, type LuminousHookData, type DiffuseHookData,
   type TransparentHookData,
-  type EtherealHookData, type CallPESHookData, type SetOmegaHookData,
+  type CallPESHookData, type SetOmegaHookData,
   type ReplaceObjectHookData, type SoundTweakedHookData,
   type DestroyParticleHookData, type StopParticleHookData,
   type LuminousPartHookData, type DiffusePartHookData, type TransparentPartHookData, type TextureVelocityHookData, type TextureVelocityPartHookData,
@@ -1081,10 +1081,7 @@ export class PhysicsScriptPlayer {
         break;
       }
       case AnimationHookType.Ethereal: {
-        // EtherealHook::Execute @ 00526bc0 → CPhysicsObj::set_ethereal: the
-        // flag rides on userData for collision queries against this anchor.
-        // A held copy has no node and nothing reads the flag of a copy (models/HeldCopyState: not ported).
-        const data = hook as EtherealHookData;
+        // EtherealHook::Execute @ 00526bc0 -> CPhysicsObj::set_ethereal: no consumer reads the flag here (it only ever rode on a node's userData), so the hook does nothing.
         break;
       }
       case AnimationHookType.DefaultScript: {
