@@ -29,7 +29,6 @@ import { recordFromRoot } from './_harness/objectRecordFixture.js';
 /** A built object's record at a world place: what the player's emitters ride (a loose record with no geometry is an object that is gone). */
 function placed(x = 0, y = 0, z = 0) {
   const r = looseAnchor();
-  r.geometry = true;
   r.pos[0] = x; r.pos[1] = y; r.pos[2] = z;
   return r;
 }

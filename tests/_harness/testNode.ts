@@ -88,7 +88,11 @@ export class TestCamera extends TestNode {
 const looseStore = new ObjectRecordStore();
 let nextLoose = 1;
 /** A script anchor for a test: a fresh `ObjectRecord`. */
-export function looseAnchor(): ObjectRecord { return looseStore.acquire(nextLoose++); }
+export function looseAnchor(): ObjectRecord {
+  const r = looseStore.acquire(nextLoose++);
+  r.geometry = true; // a built object: the script player's emitters ride only a record whose model is built (isRecordAnchor)
+  return r;
+}
 
 const anchors = new WeakMap<object, ObjectRecord>();
 /** The script anchor of a test's stand-in node: one record per node (made on first ask). */
