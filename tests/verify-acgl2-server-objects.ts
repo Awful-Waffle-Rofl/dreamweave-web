@@ -16,7 +16,7 @@ import * as THREE from 'three';
 import { PLACEMENT_RESTING, acFrameMatrix, resolveSetupParts, type ResolvedSetupPart, type SetupPartsSource } from '../packages/world-geom/src/index.js';
 import { PIPE_MESH_OPAQUE, REC_INTS, ServerObjects, type ObjDesc, type ObjectRec, type PoseFrame, type ServerObjectLib } from '../packages/acgl2/src/index.js';
 import { Acgl2ObjectFeed, type Acgl2ObjectTarget, type FeedObject } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
-import { PART_HIDDEN_KEY, recordPart } from '../packages/renderer/src/models/ObjectTranslucency.ts';
+import { setPartTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.ts';
 import { recordFromRoot } from './_harness/objectRecordFixture.ts';
 import { ItemType } from '@ac/shared';
 import { attachHeldChild } from '../packages/renderer/src/dreamweave/frontdoor/preview/heldMesh.js'; // the three held-copy kit, kept for the preview figure: here the oracle
@@ -587,7 +587,7 @@ describe('server objects: attach, detach, hide, remove', () => {
 // ------------------------------------------------------------------------------------------------------------------- allocation
 
 describe('server objects: no allocation per pose', () => {
-  it('posing 20 holders with held items (rest and animated, indoors and out) then cull and draw allocates nothing once warm; the probe sees an allocation when one is added', () => {
+  for (const undrawn of [false, true]) it(`posing 20 holders with held items (rest and animated, indoors and out${undrawn ? ', NOT DRAWN: composed and put in their cells for their lights only, `lightItem` for the items' : ''}) then cull and draw allocates nothing once warm; the probe sees an allocation when one is added`, () => {
     const w = world();
     [0, 1, 2].forEach((bx) => w.r.w.addBlock(blockId(bx, 0)));
     const hs: number[] = [];
@@ -596,6 +596,7 @@ describe('server objects: no allocation per pose', () => {
       const it = w.so.create({ setupId: ITEM_ID, objScale: 1.1 });
       expect(w.so.attach(h, it, k % 2 ? 1 : 3, k % 4 === 0 ? 3 : undefined)).toBe(true);
       hs.push(h);
+      if (undrawn) expect(w.so.setDrawn(h, false)).toBe(true);
     }
     type MutFrame = { origin: { x: number; y: number; z: number }; orientation: { x: number; y: number; z: number; w: number } };
     const frames: MutFrame[] = [0, 1, 2, 3, 4].map((k) => ({ origin: { x: k * 0.1, y: 0, z: 0.5 }, orientation: { x: 0, y: 0, z: 0, w: 1 } }));
@@ -634,7 +635,8 @@ describe('server objects: no allocation per pose', () => {
       void keep;
       expect(control.bytesPerFrame, describeAlloc(control)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME); // one Float64Array per frame on top of the pose loop
       // every item really was posed in that loop (an idle loop's zero is not evidence)
-      expect(w.dyn.stats.posed).toBe(20 * (4 + 2)); // every holder part and item part moved in that loop
+      // every holder part and item part moved in that loop; an undrawn holder files nothing (its pose is the lights' only), which is the same fact the other way round
+      expect(w.dyn.stats.posed).toBe(undrawn ? 0 : 20 * (4 + 2));
     } finally {
       w.r.fake.setQuiet(false);
     }
@@ -769,15 +771,14 @@ describe('the feed over the REAL layer: a hidden `part_N` lands on the Setup par
     const h = feed.handleOf(obj.guid);
     expect(h).toBeGreaterThanOrEqual(0);
     expect(w.so.recOf(h)!.parts.map((p) => p.index)).toEqual([0, 2, 3]); // the premise: row 1 is Setup part 2
-    root.getObjectByName('part_3')!.userData[PART_HIDDEN_KEY] = true; recordPart(root.getObjectByName('part_3')!);
+    setPartTranslucency(root.getObjectByName('part_3')!, 1);
     feed.update(++f, knobs); feed.update(++f, knobs);
     expect(w.dyn.partTranslucencyOf(h, 3)).toBe(1);
     expect(w.dyn.partTranslucencyOf(h, 2)).toBe(0);
     expect(w.dyn.partTranslucencyOf(h, 0)).toBe(0);
     // and the same on part 2, which is row 1: it must not land on part 3's row
-    root.getObjectByName('part_3')!.userData[PART_HIDDEN_KEY] = false;
-    root.getObjectByName('part_2')!.userData[PART_HIDDEN_KEY] = true;
-    recordPart(root.getObjectByName('part_3')!); recordPart(root.getObjectByName('part_2')!);
+    setPartTranslucency(root.getObjectByName('part_3')!, 0);
+    setPartTranslucency(root.getObjectByName('part_2')!, 1);
     feed.update(++f, knobs); feed.update(++f, knobs);
     expect(w.dyn.partTranslucencyOf(h, 2)).toBe(1);
     expect(w.dyn.partTranslucencyOf(h, 3)).toBe(0);

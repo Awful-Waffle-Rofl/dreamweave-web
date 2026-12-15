@@ -21,6 +21,7 @@ import { SetupModelRenderer } from '../packages/renderer/src/models/SetupModelRe
 import { elidePart, elidedPartIndices, elidedPartOf, hasElidedParts } from '../packages/renderer/src/models/ElidedParts.js';
 import { objectParts, setObjectTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.js';
 import { emitterParentNode } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
+import { recordFromRoot } from './_harness/objectRecordFixture.js';
 
 const PH = 0x010001ec;        // the human placeholder
 const REAL = 0x01000010;      // an ordinary part
@@ -186,8 +187,11 @@ describe('dormant parts: what still reads them', () => {
     root.add(held);
     elidePart(root, 2, { gfxObjId: PH });
     expect(objectParts(root)).toEqual([]);
+    const rec = recordFromRoot(root);
     setObjectTranslucency(root, 1);
     expect(held.visible).toBe(true);
+    expect(rec.partCount).toBe(0); // no part slot was written for the held item
+    expect(rec.liveTranslucency).toBe(1);
     // with no dormant part either, a bare mesh still is its own part
     expect(objectParts(held)).toEqual([held]);
   });

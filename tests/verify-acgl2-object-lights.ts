@@ -7,7 +7,7 @@
  */
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import type { SetupModel } from '../packages/dat-parser/src/file-types/SetupModel.js';
-import { PLACEMENT_RESTING, acFrameMatrix, resolveSetupParts, type ResolvedSetupPart, type SetupPartsSource } from '../packages/world-geom/src/index.js';
+import { PLACEMENT_RESTING, acFrameMatrix, lightColourRule, resolveSetupParts, type ResolvedSetupPart, type SetupPartsSource } from '../packages/world-geom/src/index.js';
 import { PIPE_MESH_OPAQUE, ServerObjects, type ObjectRec, type ServerObjectLib } from '../packages/acgl2/src/index.js';
 import { CellIdLookup, LightList, PHYSICS_LIGHTING_ON, PHYSICS_STATIC, lightReaches, pickObjectLights } from '../packages/acgl2/src/world/ObjectLights.js';
 import { addChain, addMesh, rig } from './_harness/acgl2WorldRig.ts';
@@ -204,21 +204,97 @@ describe('the lights of a server object (collectLights)', () => {
     expect(collect().d.count).toBe(0);
   });
 
-  // Retail CPhysicsObj::set_hidden keeps an object's Setup lights; the feed's unfile/hide takes them out (above). Tracked in slice C1b-3f-4.
-  it.todo('hidden object keeps its lights (retail set_hidden)');
-  it('hide takes the lights out until the next pose; remove takes them out for good; an unposed object has none', () => {
+  // C1b-3f-4. Retail `CPhysicsObj::set_hidden @ 00514c60` and `set_nodraw @ 0050fca0` flip the state bit and the parts' no-draw (and `CObjCell::hide_object @ 0052be30` tells
+  // the voyeurs): nothing there touches the LIGHTLIST, which `CPartArray::AddLightsToCell @ 00517ea0` filed in the object's cell. Only `CPhysicsObj::leave_cell @ 00510f50`
+  // (-> `CPartArray::RemoveLightsFromCell @ 00517ef0`) takes them out of it.
+  it('a hidden object keeps its lights where its last pose put them (retail set_hidden / set_nodraw); the pool still decides by the object\'s cells', () => {
+    const { so, pool, collect } = lights();
+    const h = so.create({ setupId: LAMP_ID, physicsState: PHYSICS_LIGHTING_ON });
+    so.setPose(h, entry(100, 5, 200), null, CELL, 1);
+    expect(so.hide(h)).toBe(true);
+    expect(so.isFiled(h)).toBe(false); // not drawn ...
+    const { d } = collect();
+    expect(d.count).toBe(2); // ... still lit
+    expect(Array.from(d.data.subarray(0, 3))).toEqual([101, 8, 202]); // at the pose it was hidden at
+    expect(Array.from(d.rank.subarray(0, 3))).toEqual([100, 5, 200]);
+    pool.ids.clear(); // its cell leaves the visible set: no light, as for a drawn object
+    expect(collect().d.count).toBe(0);
+    pool.ids.add(0xa9b40151);
+    expect(collect().d.count).toBe(2);
+    so.setPose(h, entry(1, 0, 0), null, CELL, 1); // drawn again: the same two lights, at the new pose
+    expect(collect().d.count).toBe(2);
+    expect(collect().d.data[0]).toBe(2);
+  });
+  it('hide(h, true) is leave_cell: the object is in no cell, its lights are in none, and only the next pose puts them back', () => {
+    const { so, collect } = lights();
+    const h = so.create({ setupId: LAMP_ID, physicsState: PHYSICS_LIGHTING_ON });
+    so.setPose(h, entry(0, 0, 0), null, CELL, 1);
+    so.hide(h, true);
+    expect(collect().d.count).toBe(0);
+    expect(so.litObjects).toBe(1); // the lights are still the object's (LightingOn), just in no cell
+    so.setPose(h, entry(0, 0, 0), null, CELL, 1);
+    expect(collect().d.count).toBe(2);
+  });
+  it('created and never posed there are no lights; hide keeps them; remove takes them out for good', () => {
     const { so, collect } = lights();
     const h = so.create({ setupId: LAMP_ID, physicsState: PHYSICS_LIGHTING_ON });
     expect(collect().d.count).toBe(0); // created, not posed
     so.setPose(h, entry(0, 0, 0), null, CELL, 1);
     expect(collect().d.count).toBe(2);
     so.hide(h);
-    expect(collect().d.count).toBe(0);
-    expect(so.litObjects).toBe(1); // still the object's lights, just not in the world
-    so.setPose(h, entry(1, 0, 0), null, CELL, 1);
     expect(collect().d.count).toBe(2);
     so.remove(h);
     expect([so.litObjects, collect().d.count]).toEqual([0, 0]);
+  });
+  it('LightingOn cleared on a hidden object destroys its lights (set_state), set again rebuilds them in the cell it was hidden in', () => {
+    const { so, collect } = lights();
+    const h = so.create({ setupId: LAMP_ID, physicsState: PHYSICS_LIGHTING_ON });
+    so.setPose(h, entry(0, 0, 0), null, CELL, 1);
+    so.hide(h);
+    so.setPhysicsState(h, 0);
+    expect(collect().d.count).toBe(0);
+    so.setPhysicsState(h, PHYSICS_LIGHTING_ON);
+    expect(collect().d.count).toBe(2);
+  });
+  it('a torch held by a hidden holder still lights, in the holder\'s cells (its child\'s lights stay, SetNoDrawInternal only no-draws the parts); detach takes the item\'s lights out', () => {
+    const { so, collect } = lights();
+    const holder = so.create({ setupId: HOLDER_ID, physicsState: 0 });
+    const torch = so.create({ setupId: LAMP_ID, physicsState: PHYSICS_LIGHTING_ON });
+    so.setPose(holder, entry(10, 0, 0), null, CELL, 1);
+    expect(so.attach(holder, torch, 1)).toBe(true);
+    expect(collect().d.count).toBe(2);
+    so.hide(holder);
+    expect(collect().d.count).toBe(2); // holder not drawn, torch still in the holder's cell
+    so.hide(holder, true);
+    expect(collect().d.count).toBe(0); // the holder left the world: so did the torch
+    so.setPose(holder, entry(10, 0, 0), null, CELL, 1);
+    expect(collect().d.count).toBe(2);
+    so.detach(torch);
+    expect(collect().d.count).toBe(0);
+  });
+
+  it('a spell tint replaces a WHITE Setup light\'s colour and leaves a coloured one (rgb rule); 1999\'s intensity-only rule keeps every light white, tint or not', () => {
+    const { so, collect } = lights();
+    const tint = [0.9, 0.3, 0.1] as const;
+    const h = so.create({ setupId: LAMP_ID, physicsState: PHYSICS_LIGHTING_ON, lightTint: tint });
+    const plain = so.create({ setupId: LAMP_ID, physicsState: PHYSICS_LIGHTING_ON });
+    so.setPose(h, entry(0, 0, 0), null, CELL, 1); so.setPose(plain, entry(500, 0, 0), null, CELL, 1);
+    const d = collect().d;
+    // order: tinted object (red light, white light), then the untinted one
+    expect(Array.from(d.data.subarray(3, 6))).toEqual([1, 0, 0]);      // the red DAT light is not white: its own colour
+    expect(Array.from(d.data.subarray(11, 14))).toEqual([0.9, 0.3, 0.1]); // the white one takes the tint
+    expect(Array.from(d.data.subarray(19, 22))).toEqual([1, 0, 0]);
+    expect(Array.from(d.data.subarray(27, 30))).toEqual([1, 1, 1]);    // no tint: white stays white
+    const rule = lightColourRule.value;
+    try {
+      lightColourRule.value = 'intensityOnly';
+      const t = so.create({ setupId: LAMP_ID, physicsState: PHYSICS_LIGHTING_ON, lightTint: tint });
+      so.setPose(t, entry(900, 0, 0), null, CELL, 1);
+      const e = collect().d;
+      const last = e.count - 2;
+      expect(Array.from(e.data.subarray(last * 8 + 3, last * 8 + 6))).toEqual([1, 1, 1]); // the red light is white under 1999
+      expect(Array.from(e.data.subarray((last + 1) * 8 + 3, (last + 1) * 8 + 6))).toEqual([1, 1, 1]); // and the tint is not read
+    } finally { lightColourRule.value = rule; }
   });
 
   it('the lights follow the pose: a moved object moves its lights, with no allocation once the lists have grown', () => {
@@ -269,11 +345,13 @@ describe('a held lamp (the torch in a hand)', () => {
     const d = collect().d;
     expect([d.data[0], d.data[1], d.data[2]].map((v) => +v.toFixed(9))).toEqual([22.1, 5, 7]);
   });
-  it('holder hide takes the light out, the next pose brings it back; detach takes it out for good; removing the holder removes the item and its light', () => {
+  it('holder hide keeps the light (the holder\'s cells), leaving the world takes it out and the next pose brings it back; detach takes it out for good; removing the holder removes the item and its light', () => {
     const { so, collect, holder, item } = held(1, 1);
     so.attach(holder, item, 1);
     expect(collect().d.count).toBe(2);
     so.hide(holder);
+    expect(collect().d.count).toBe(2);
+    so.hide(holder, true);
     expect(collect().d.count).toBe(0);
     so.setPose(holder, entry(10, 0, 0), null, CELL, 1);
     expect(collect().d.count).toBe(2);
@@ -363,5 +441,124 @@ describe('CellIdLookup: grow only', () => {
     expect((set as unknown as { keys: Int32Array }).keys).not.toBe(small);
     for (let i = 0; i < 600; i++) expect(set.has(0xa9b40100 + i)).toBe(true);
     expect(set.has(0xa9b40100 + 600)).toBe(false);
+  });
+});
+
+describe('an undrawn object keeps its lights and they follow it (setDrawn; retail NoDraw and a hidden parent\'s children, set_nodraw @ 0050fca0, set_parent @ 00515a90)', () => {
+  const LIT = PHYSICS_LIGHTING_ON;
+  const at = (d: LightList, i = 0): number[] => [d.data[i * 8], d.data[i * 8 + 1], d.data[i * 8 + 2]].map((v) => +v.toFixed(9));
+
+  it('an object set undrawn before its first pose is composed into its cell and lights, its parts are filed nowhere; setDrawn(true) and the next pose draws it', () => {
+    const { so, collect } = lights();
+    const h = so.create({ setupId: LAMP_ID, physicsState: LIT });
+    expect(so.setDrawn(h, false)).toBe(true);
+    expect(so.setPose(h, entry(10, 0, 0), null, CELL, 1)).toBe(true);
+    expect(so.isFiled(h)).toBe(false);
+    expect(collect().d.count).toBe(2);
+    expect(at(collect().d)).toEqual([11, 3, 2]);
+    expect(so.setPose(h, entry(20, 0, 5), null, CELL, 1)).toBe(true);
+    expect(at(collect().d)).toEqual([21, 3, 7]); // the lights followed the new pose, the parts were never filed
+    expect(so.isFiled(h)).toBe(false);
+    expect(so.setDrawn(h, true)).toBe(true);
+    so.setPose(h, entry(20, 0, 5), null, CELL, 1);
+    expect(so.isFiled(h)).toBe(true);
+    expect(collect().d.count).toBe(2);
+  });
+
+  it('turning an object that is drawn undrawn unfiles its parts at once and keeps its lights where its last pose put them', () => {
+    const { so, collect } = lights();
+    const h = so.create({ setupId: LAMP_ID, physicsState: LIT });
+    so.setPose(h, entry(10, 0, 0), null, CELL, 1);
+    expect(so.isFiled(h)).toBe(true);
+    so.setDrawn(h, false);
+    expect(so.isFiled(h)).toBe(false);
+    expect(collect().d.count).toBe(2);
+    expect(so.setDrawn(999999, false)).toBe(false);
+  });
+
+  it('with no cell an undrawn object is in no cell: no lights, and setPose says so', () => {
+    const { so, collect } = lights();
+    const h = so.create({ setupId: LAMP_ID, physicsState: LIT });
+    so.setDrawn(h, false);
+    expect(so.setPose(h, entry(10, 0, 0), null, null, 0)).toBe(false);
+    expect(collect().d.count).toBe(0);
+  });
+
+  it('leaving the world takes an undrawn object\'s lights out (hide(h, true) is leave_cell), and a pool that lacks its cell lights nothing', () => {
+    const { so, collect, pool } = lights();
+    const h = so.create({ setupId: LAMP_ID, physicsState: LIT });
+    so.setDrawn(h, false);
+    so.setPose(h, entry(10, 0, 0), null, CELL, 1);
+    pool.ids.clear();
+    expect(collect().d.count).toBe(0);
+    pool.ids.add(0xa9b40151);
+    expect(collect().d.count).toBe(2);
+    so.hide(h, true);
+    expect(collect().d.count).toBe(0);
+  });
+
+  it('an item that is undrawn under a DRAWN holder still lights, at the held position and following the holder; its parts are filed nowhere while the holder is', () => {
+    const L = lights();
+    const holder = L.so.create({ setupId: HOLDER_ID });
+    const item = L.so.create({ setupId: LAMP_ID, physicsState: LIT });
+    L.so.setPose(holder, entry(10, 0, 0), null, CELL, 1);
+    expect(L.so.attach(holder, item, 1)).toBe(true);
+    expect(L.so.isFiled(item)).toBe(true);
+    expect(L.so.setDrawn(item, false)).toBe(true);
+    expect(L.so.isFiled(item)).toBe(false);
+    expect(L.so.isFiled(holder)).toBe(true);
+    expect(L.collect().d.count).toBe(2);
+    // holder (10, 0, 0) + part (0.5, 1, 0) in render axes + hold (0.1, 0, 0) + offset AC (1, 2, 3) = (11.6, 4, 2) (the held-lamp test above has the same sum at holder x2: 12.1, 5, 2)
+    expect(at(L.collect().d)).toEqual([11.6, 4, 2]);
+    L.so.setPose(holder, entry(20, 0, 5), null, CELL, 1);
+    expect(at(L.collect().d)).toEqual([21.6, 4, 7]);
+    expect(L.so.isFiled(item)).toBe(false);
+    expect(L.so.setDrawn(item, true)).toBe(true);
+    L.so.setPose(holder, entry(20, 0, 5), null, CELL, 1);
+    expect(L.so.isFiled(item)).toBe(true);
+  });
+
+  it('an item under an undrawn holder lights too (the holder is in its cell) and is drawn only once the holder is', () => {
+    const L = lights();
+    const holder = L.so.create({ setupId: HOLDER_ID });
+    const item = L.so.create({ setupId: LAMP_ID, physicsState: LIT });
+    L.so.setDrawn(holder, false);
+    L.so.setPose(holder, entry(10, 0, 0), null, CELL, 1);
+    expect(L.so.attach(holder, item, 1)).toBe(true);
+    expect([L.so.isFiled(holder), L.so.isFiled(item)]).toEqual([false, false]);
+    expect(L.collect().d.count).toBe(2);
+    expect(at(L.collect().d)).toEqual([11.6, 4, 2]);
+    L.so.setDrawn(holder, true);
+    L.so.setPose(holder, entry(10, 0, 0), null, CELL, 1);
+    expect([L.so.isFiled(holder), L.so.isFiled(item)]).toEqual([true, true]);
+  });
+
+  it('F5: attaching to a Hidden holder (hide(h), lights kept) gives the item its holder\'s world state: it lights, at the held position, and is not drawn; a holder that LEFT the world gives it none', () => {
+    const L = lights();
+    const holder = L.so.create({ setupId: HOLDER_ID });
+    const item = L.so.create({ setupId: LAMP_ID, physicsState: LIT });
+    L.so.setPose(holder, entry(10, 0, 0), null, CELL, 1);
+    L.so.hide(holder);
+    expect(L.so.attach(holder, item, 1)).toBe(true);
+    expect(L.so.isFiled(item)).toBe(false);
+    expect(L.collect().d.count).toBe(2);
+    expect(at(L.collect().d)).toEqual([11.6, 4, 2]);
+    L.so.hide(holder, true);
+    const item2 = L.so.create({ setupId: LAMP_ID, physicsState: LIT });
+    expect(L.so.attach(holder, item2, 1)).toBe(true);
+    expect(L.collect().d.count).toBe(0);
+  });
+
+  it('a Hidden holder (hide(h)) keeps an undrawn item\'s lights, and the holder\'s leaving the world takes them', () => {
+    const L = lights();
+    const holder = L.so.create({ setupId: HOLDER_ID });
+    const item = L.so.create({ setupId: LAMP_ID, physicsState: LIT });
+    L.so.setPose(holder, entry(10, 0, 0), null, CELL, 1);
+    L.so.attach(holder, item, 1);
+    L.so.setDrawn(item, false);
+    L.so.hide(holder);
+    expect(L.collect().d.count).toBe(2);
+    L.so.hide(holder, true);
+    expect(L.collect().d.count).toBe(0);
   });
 });

@@ -7,10 +7,8 @@ import { describe, it, expect, afterEach } from 'vitest';
 import * as THREE from 'three';
 import { applyRetailLighting, cellObjectBaseOf, cellObjectVariantOf, isCellDelayedVariant, setCellLighting, setRetailShaderExtension } from '../packages/renderer/src/models/RetailLighting.js';
 import { retailLightingKindOf } from '@ac/world-geom/lightingMath.js';
-import { markSharedMaterial, ownMeshMaterials } from '../packages/renderer/src/models/MaterialOwnership.js';
-import { copyLitMaterial } from '../packages/renderer/src/world/SelectionLighting.js';
+import { markSharedMaterial } from '../packages/renderer/src/models/MaterialOwnership.js';
 import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
-import { setPartTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.js';
 import { createRetailShaderRegistry, type RetailShaderStep } from '../packages/renderer/src/dreamweave/gfx/shaderRegistry.js';
 import { STEP_ORDER } from '../packages/renderer/src/dreamweave/gfx/uniforms.js';
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
@@ -99,18 +97,6 @@ describe('cell-delayed variant: a delayed-list object inside a cell never receiv
     expect(receives(mesh.material as THREE.Material)).toBe(true);
   });
 
-  it('P7: the selection copy of an in-cell variant keeps the variant program (no sun shadow on a selected object in a building)', () => {
-    highRegistry();
-    const base = transparent();
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), base);
-    const root = new THREE.Group(); root.add(mesh);
-    setCellLighting(root, true);
-    const variant = mesh.material as THREE.Material;
-    expect(receives(copyLitMaterial(variant))).toBe(false);
-    // control: the base material's own selection copy still receives
-    expect(receives(copyLitMaterial(base))).toBe(true);
-  });
-
   it('a step opts out only by its own flag: a step without skipsCellDelayed is still compiled into the variant', () => {
     const reg = createRetailShaderRegistry();
     const keep = { id: 'keepme', order: 1, kinds: ['object'] as const, compile: 'always' as const, uniforms: { dwKeepMe: { value: 1 } }, fragmentPars: 'uniform float dwKeepMe;\n' };
@@ -124,177 +110,6 @@ describe('cell-delayed variant: a delayed-list object inside a cell never receiv
 });
 
 // ---------------------------------------------------------------- re-review R1: per-object material state follows a delayed-list part across the cell swap
-
-describe('re-review R1: a fade or flash written to a delayed-list part survives entering and leaving a cell', () => {
-  const sharedTransparent = (): THREE.MeshLambertMaterial => { const m = applyRetailLighting(new THREE.MeshLambertMaterial({ transparent: true, opacity: 1 }), 'object'); markSharedMaterial(m); return m; };
-  const sharedClip = (): THREE.MeshLambertMaterial => {
-    const m = applyRetailLighting(new THREE.MeshLambertMaterial({ transparent: false, alphaTest: 0.5, map: new THREE.DataTexture(new Uint8Array(4), 1, 1) }), 'object');
-    m.userData.acClipList = true; markSharedMaterial(m);
-    return m;
-  };
-  const partOf = (m: THREE.Material): { root: THREE.Group; mesh: THREE.Mesh } => {
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), m);
-    const root = new THREE.Group(); root.add(mesh);
-    return { root, mesh };
-  };
-  const matOf = (mesh: THREE.Mesh): THREE.MeshLambertMaterial => mesh.material as THREE.MeshLambertMaterial;
-
-  it('P1: enter a cell, fade the part\'s own material, leave: the fade is still there', () => {
-    const { root, mesh } = partOf(sharedTransparent());
-    setCellLighting(root, true);
-    ownMeshMaterials(mesh); // what ObjectTranslucency.applyFadeToMeshes does first: the part's own copy
-    const inCell = matOf(mesh);
-    expect(isCellDelayedVariant(inCell)).toBe(true);
-    inCell.opacity = 0.3;
-    setCellLighting(root, false);
-    expect(isCellDelayedVariant(matOf(mesh))).toBe(false);
-    expect(matOf(mesh).opacity).toBeCloseTo(0.3, 6);
-    expect(matOf(mesh).transparent).toBe(true);
-  });
-
-  it('P1 (clip-map): a fade that drops the alpha test and goes transparent crosses the swap, and the target is marked for a program lookup', () => {
-    const { root, mesh } = partOf(sharedClip());
-    setCellLighting(root, true);
-    ownMeshMaterials(mesh);
-    const inCell = matOf(mesh);
-    inCell.alphaTest = 0; inCell.opacity = 0.4; inCell.transparent = true; inCell.depthWrite = false; inCell.emissive.setScalar(0.5); inCell.emissiveIntensity = 2;
-    const target = cellObjectBaseOf(inCell) as THREE.MeshLambertMaterial;
-    const versionBefore = target.version;
-    setCellLighting(root, false);
-    const out = matOf(mesh);
-    expect(out).toBe(target);
-    // transparent and alphaTest shape the program key: the target is marked for a fresh program lookup
-    expect(out.version).toBeGreaterThan(versionBefore);
-    expect([out.alphaTest, out.opacity, out.transparent, out.emissiveIntensity, out.depthWrite]).toEqual([0, 0.4, true, 2, false]);
-    expect(out.emissive.r).toBeCloseTo(0.5, 6);
-    // the other direction: a hit flash written outside lands on the variant on entry
-    out.emissive.setScalar(0.9);
-    setCellLighting(root, true);
-    expect(matOf(mesh).emissive.r).toBeCloseTo(0.9, 6);
-  });
-
-  // A real part under a root, as the fade's own entry points see it (the mesh sits under a node named part_0).
-  const realPart = (m: THREE.Material): { root: THREE.Group; part: THREE.Group; mesh: THREE.Mesh } => {
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), m);
-    const part = new THREE.Group(); part.name = 'part_0'; part.add(mesh);
-    const root = new THREE.Group(); root.add(part);
-    return { root, part, mesh };
-  };
-
-  it('P4: a part that leaves a cell mid-fade restores to its authored look when the fade ends (the restore record crosses the swap)', () => {
-    const { root, part, mesh } = realPart(sharedTransparent());
-    setCellLighting(root, true);
-    setPartTranslucency(part, 0.7); // the fade starts inside the cell: opacity 0.3, the record is written on the in-cell material
-    expect(matOf(mesh).opacity).toBeCloseTo(0.3, 6);
-    setCellLighting(root, false);
-    expect(matOf(mesh).opacity).toBeCloseTo(0.3, 6);
-    expect(matOf(mesh).userData.acAuthoredAlpha).toBeDefined();
-    setPartTranslucency(part, 0); // the fade ends outside
-    expect(matOf(mesh).opacity).toBeCloseTo(1, 6);
-    expect(matOf(mesh).transparent).toBe(true);
-  });
-
-  it('P4 (reverse): a fade started outside, after the in-cell variant already exists, still restores inside the cell', () => {
-    const { root, part, mesh } = realPart(sharedTransparent());
-    setCellLighting(root, true);
-    setCellLighting(root, false); // the cached variant now exists
-    setPartTranslucency(part, 0.7); // faded outside: the record is on the part's own base only
-    setCellLighting(root, true);
-    expect(matOf(mesh).opacity).toBeCloseTo(0.3, 6);
-    expect(matOf(mesh).userData.acAuthoredAlpha).toBeDefined();
-    setPartTranslucency(part, 0);
-    expect(matOf(mesh).opacity).toBeCloseTo(1, 6);
-  });
-
-  it('P4: the record is copied across the swap, never shared between the two materials', () => {
-    const { root, part, mesh } = realPart(sharedTransparent());
-    setCellLighting(root, true);
-    setPartTranslucency(part, 0.5); // owns the part's materials first: the in-cell material is read after it
-    const inCell = matOf(mesh);
-    expect(isCellDelayedVariant(inCell)).toBe(true);
-    expect(inCell.userData.acAuthoredAlpha).toBeDefined();
-    setCellLighting(root, false);
-    const out = matOf(mesh);
-    expect(out).not.toBe(inCell);
-    expect(out.userData.acAuthoredAlpha).toEqual(inCell.userData.acAuthoredAlpha);
-    expect(out.userData.acAuthoredAlpha).not.toBe(inCell.userData.acAuthoredAlpha);
-  });
-
-  it('a fade that only turns transparent on (alphaTest unchanged) still marks the target for a program lookup', () => {
-    // three bumps `version` itself when alphaTest crosses zero, so only a transparent-only change pins the explicit mark
-    const { root, mesh } = partOf(sharedClip());
-    setCellLighting(root, true);
-    ownMeshMaterials(mesh);
-    const inCell = matOf(mesh);
-    inCell.transparent = true;
-    const target = cellObjectBaseOf(inCell) as THREE.MeshLambertMaterial;
-    expect(target.transparent).toBe(false);
-    const before = target.version;
-    setCellLighting(root, false);
-    expect(matOf(mesh)).toBe(target);
-    expect(target.transparent).toBe(true);
-    expect(target.alphaTest).toBe(0.5);
-    expect(target.version).toBeGreaterThan(before);
-  });
-
-  it('P4: a stale restore record on the target is dropped when the source has none', () => {
-    const { root, mesh } = partOf(sharedTransparent());
-    setCellLighting(root, true);
-    ownMeshMaterials(mesh);
-    const variant = matOf(mesh);
-    setCellLighting(root, false);
-    const own = matOf(mesh);
-    expect(own).not.toBe(variant);
-    expect(own.userData.acAuthoredAlpha).toBeUndefined();
-    variant.userData.acAuthoredAlpha = { opacity: 0.1, transparent: true, depthWrite: false, alphaTest: 0, blending: THREE.NormalBlending };
-    setCellLighting(root, true); // from = the own material (no record) -> to = the cached variant (stale record)
-    expect(matOf(mesh)).toBe(variant);
-    expect(variant.userData.acAuthoredAlpha).toBeUndefined();
-  });
-
-  it('P2: the cached variant of an owned base is refreshed on every entry, not reused stale', () => {
-    const { root, mesh } = partOf(sharedTransparent());
-    ownMeshMaterials(mesh); // faded outside first
-    const own = matOf(mesh);
-    own.opacity = 0.6;
-    setCellLighting(root, true);
-    const variant = matOf(mesh);
-    expect(isCellDelayedVariant(variant)).toBe(true);
-    expect(variant.opacity).toBeCloseTo(0.6, 6);
-    setCellLighting(root, false);
-    expect(mesh.material).toBe(own);
-    own.opacity = 0.2;
-    setCellLighting(root, true);
-    expect(mesh.material).toBe(variant); // the cached variant
-    expect(variant.opacity).toBeCloseTo(0.2, 6);
-  });
-
-  it('a shared material is never written by the sync: a stale shared variant does not overwrite the shared base on leaving', () => {
-    const base = sharedTransparent();
-    base.opacity = 0.9;
-    const { root, mesh } = partOf(base);
-    setCellLighting(root, true);
-    const variant = matOf(mesh);
-    variant.opacity = 0.1; // simulate a stale or foreign write on the shared variant
-    setCellLighting(root, false);
-    expect(mesh.material).toBe(base);
-    expect(base.opacity).toBeCloseTo(0.9, 6);
-  });
-
-  it('a mesh with an array of materials syncs each slot', () => {
-    const a = sharedTransparent(), b = sharedTransparent();
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), [a, b]);
-    const root = new THREE.Group(); root.add(mesh);
-    setCellLighting(root, true);
-    ownMeshMaterials(mesh);
-    const slots = mesh.material as THREE.MeshLambertMaterial[];
-    slots[0].opacity = 0.25; slots[1].opacity = 0.75;
-    setCellLighting(root, false);
-    expect((mesh.material as THREE.MeshLambertMaterial[]).map((m) => m.opacity)).toEqual([0.25, 0.75]);
-  });
-});
-
-// ---------------------------------------------------------------- re-review R2: the variant gets its own program only while a compiled step would skip it
 
 describe('re-review R2: the in-cell variant shares the base program unless a compiled step skips it', () => {
   const base = (): THREE.MeshLambertMaterial => { const m = applyRetailLighting(new THREE.MeshLambertMaterial({ transparent: true }), 'object'); markSharedMaterial(m); return m; };

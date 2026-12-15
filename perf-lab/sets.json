@@ -161,6 +161,15 @@
     ],
     "dungeon-east": [
       "dungeon-1-east"
+    ],
+    "milestone": [
+      "ms-drift-021e",
+      "ms-drift-026e",
+      "ms-drift-hub",
+      "ms-hand-cast",
+      "ms-magma-006e",
+      "ms-pulse-statics",
+      "ms-sky-particles-night"
     ]
   }
 }

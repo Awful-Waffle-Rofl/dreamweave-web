@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "name": "ms-pulse-statics",
+  "teleport": "@teleloc 0x316a001d [91.9 113.2 299] 0.9304 0 0 -0.3665",
+  "heading": 43,
+  "pitch": 0,
+  "cameraDistance": 0,
+  "preset": "high",
+  "tier": {
+    "landscapeDrawDistance": 15,
+    "degradeDistance": 100,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": 1
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.5,
+    "dayGroup": 0,
+    "skyEmitters": "hidden"
+  },
+  "population": {
+    "mode": "live"
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "local",
+    "buildId": "seed",
+    "at": "2026-12-14T00:00:00.000Z"
+  },
+  "notes": "Milestone A/B watch item (TransparentPart pulse): a landblock static of Setup 0x020011c3 whose animation fades part 0 in and out (loop about 8 s), the spot tools/acgl2-live-pulse.ts uses, facing north-east (compass 43) at the spot the server put the character when asked for [104 126 299] (0x316a0026): that request was moved to 0x316a001d [91.9 113.2], 21 m away, so the arrival check refused it; the static is about 18 m ahead. A strip of live frames shows the pulse."
+}

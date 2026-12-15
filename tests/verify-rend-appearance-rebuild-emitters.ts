@@ -9,7 +9,7 @@
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import * as THREE from 'three';
-import { ServerObjectManager, TRANSLUCENCY_KEY } from '../packages/renderer/src/world/ServerObjectManager.js';
+import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
@@ -63,7 +63,8 @@ describe('ServerObjectManager.updateAppearance → onMeshReplaced', () => {
     const old = obj.mesh!;
     const recBefore = obj.record;
     expect(recBefore).toBeDefined();
-    expect(old.userData[TRANSLUCENCY_KEY]).toBe(0.4);
+    expect(recBefore!.liveTranslucency).toBe(0.4);
+    expect(recBefore!.translucencyOriginal).toBe(0.4);
     const calls: [THREE.Object3D | null, THREE.Object3D][] = [];
     som.onMeshReplaced = (o, prev) => calls.push([o.mesh, prev]);
     som.updateAppearance(descEvent(1));
@@ -74,8 +75,8 @@ describe('ServerObjectManager.updateAppearance → onMeshReplaced', () => {
     // C1b-3b: the object's script anchor is its record, and a rebuild keeps it: the new mesh is linked to the same record.
     expect(obj.record).toBe(recBefore);
     expect(scriptAnchor(obj.mesh!)).toBe(recBefore);
-    const mat = (obj.mesh!.children[0] as THREE.Mesh).material as THREE.Material;
-    expect(mat.opacity).toBeCloseTo(0.6, 6);
+    expect(recBefore!.liveTranslucency).toBeCloseTo(0.4, 6); // DoObjDescChanges re-applies the object's translucency (the record's: no material is written)
+    expect(recBefore!.translucencyOriginal).toBeCloseTo(0.4, 6);
   });
 
   it('a failed rebuild leaves no mesh, warns on the console with guid + setup id, and still notifies the owner', () => {
@@ -120,15 +121,14 @@ describe('PhysicsScriptPlayer.transferAnchor', () => {
     const oldMesh = new THREE.Group();
     const part = new THREE.Group(); part.name = 'part_1'; part.userData.gfxObjId = 0x01000555; oldMesh.add(part);
     const newMesh = new THREE.Group(); newMesh.position.set(50, 0, 0); newMesh.updateMatrixWorld(true);
-    const newPart = new THREE.Group(); newPart.name = 'part_1'; newPart.userData.gfxObjId = 0x01000555; newMesh.add(newPart);
+    const newPart = new THREE.Group(); newPart.name = 'part_1'; newMesh.add(newPart);
     oldMesh.userData.setupId = 0x02000abc;
-    // A script with a pending step at 2 s, spin, UV scroll on a part, an
+    // A script with a pending step at 2 s, spin, an
     // endless emitter, and a CallPES waiting 1 s.
     player.play({
       id: 0x33000100,
       steps: [
         { startTime: 0, hook: { hookType: AnimationHookType.SetOmega, direction: 0, axis: { x: 0, y: 0, z: 1 } } },
-        { startTime: 0, hook: { hookType: AnimationHookType.TextureVelocityPart, direction: 0, partIndex: 1, uSpeed: 1, vSpeed: 0 } },
         { startTime: 0, hook: { hookType: AnimationHookType.CreateParticle, direction: 0, emitterInfoId: 0x32000001, partIndex: 0xFFFFFFFF, offset: { origin: { x: 0, y: 0, z: 0 } }, emitterId: 3 } },
         { startTime: 0, hook: { hookType: AnimationHookType.CallPES, direction: 0, pes: 0x33000001, pause: 1 } },
         { startTime: 2, hook: { hookType: AnimationHookType.Sound, direction: 0, soundId: 0x0a000001 } },
@@ -143,7 +143,6 @@ describe('PhysicsScriptPlayer.transferAnchor', () => {
     expect(player.queuedScripts(scriptAnchor(newMesh))).toHaveLength(1);
     expect(player.queuedScripts(scriptAnchor(oldMesh))).toHaveLength(0);
     expect(player.emittersFor(scriptAnchor(newMesh)).get(3)).toBe(system);
-    expect(player.gfxVelocityOf(newPart)).toMatchObject({ u: 1 });
     player.update(1.0);
     // The CallPES fired at 1 s and queued its script behind the running one
     // (ScriptManager FIFO); the spin carried over.
