@@ -139,7 +139,6 @@ describe('F2: SceneManager.render runs the world draw hook once per frame', () =
       domElement: { style: { visibility: 'visible' } }, autoClear: true, render: () => {}, clearDepth: () => {}, info: { programs: null },
     };
     sm.worldDrawHook = () => { passes++; };
-    sm.camera.updateMatrixWorld(true);
     for (const n of [1, 2, 3]) {
       passes = 0;
       sm.render();
@@ -156,7 +155,6 @@ describe('F2: SceneManager.render runs the world draw hook once per frame', () =
       domElement: { style: { visibility: 'visible' } }, autoClear: true, render: () => { renders++; }, clearDepth: () => {}, info: { programs: null },
     };
     sm.scene.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial()));
-    sm.camera.updateMatrixWorld(true);
     expect(sm.worldDrawHook).toBeNull();
     sm.render();
     expect(renders).toBe(0);

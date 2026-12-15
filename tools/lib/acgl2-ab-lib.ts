@@ -88,7 +88,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
   const reseed = () => { seed = seedBase; };
   const seeded = () => { seed = (seed + 0x6d2b79f5) | 0; let t = seed; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
   const hadOwnRender = Object.prototype.hasOwnProperty.call(sm, 'render'), prevRender = sm.render;
-  const cam0 = sm.camera; let pin = null;
+  const rec0 = sm.cameraRecord; let pin = null;
   const sync1 = new Uint8Array(4);
   const out = { ok: true, arm: ${JSON.stringify(arm)}, cpu: [], total: [] };
   const pbWas = typeof dbg.setPoseBlend === 'function' ? dbg.setPoseBlend() : null;
@@ -99,10 +99,10 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
   Math.random = seeded;
   try {
     sm.render = function () {
-      const c = sm.camera;
-      if (c === cam0 && c.position && c.quaternion) {
-        if (!pin) pin = { p: c.position.toArray(), q: c.quaternion.toArray(), s: c.scale.toArray() };
-        else { c.position.fromArray(pin.p); c.quaternion.fromArray(pin.q); c.scale.fromArray(pin.s); c.updateMatrixWorld(true); }
+      const c = sm.cameraRecord;
+      if (c === rec0 && c.pos && c.quat) {
+        if (!pin) pin = { p: Array.from(c.pos), q: Array.from(c.quat) };
+        else sm.publishCameraPose(pin.p[0], pin.p[1], pin.p[2], { x: pin.q[0], y: pin.q[1], z: pin.q[2], w: pin.q[3] });
       }
       return prevRender.apply(this, arguments);
     };

@@ -444,8 +444,11 @@ async function playerLocation(page: Page): Promise<PerfLocation | null> {
 async function sceneCensus(page: Page): Promise<SceneCensus | null> {
   return page.evaluate(`(() => {
     const sm = window.__ac && window.__ac.sceneManager;
-    if (!sm || !sm.scene || !sm.camera) return null;
-    return (${SCENE_CENSUS_SRC})(sm.scene, sm.camera);
+    // The world has no three camera: the census measures distances from the camera RECORD's position. A page with no scene or record is an error, never a quiet null (a missing census must not look like an empty one).
+    if (!sm || !sm.scene) throw new Error('sceneCensus: the page has no sceneManager.scene');
+    if (!sm.cameraRecord || !sm.cameraRecord.pos) throw new Error('sceneCensus: the page has no sceneManager.cameraRecord');
+    const at = sm.scene.position.clone().fromArray(Array.from(sm.cameraRecord.pos));
+    return (${SCENE_CENSUS_SRC})(sm.scene, { position: at, getWorldPosition: (target) => target });
   })()`) as Promise<SceneCensus | null>;
 }
 

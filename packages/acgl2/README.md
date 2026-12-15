@@ -781,7 +781,7 @@ after a translucent blend, which a per-fragment fold cannot reproduce (known dif
 ## Winding contract (mirrored view, CCW front)
 
 - The host's frame carries the CORE.18 mirror in `view` (`diag(-1,1,1,1) * V`) and a plain perspective `proj`. Seen on screen that is the same
-  mirrored image three.js draws, and three.js flips ITS front face to CW for the mirrored camera (`scene/WorldMirror.ts`
+  mirrored image three.js draws, and three.js flips ITS front face to CW for the mirrored camera (the retired `scene/WorldMirror.ts`
   `installMirrorAwareCulling`). acgl2 keeps `frontFace(CCW)` and `cullFace(BACK)` in every pipeline (`Executor.ts`, `Pipelines.ts`), so every
   index order it uploads must be the OPPOSITE of the one world-geom's `buildGfxObjGeometry` produces (world-geom's order is right for an
   unmirrored right-handed view).

@@ -50,7 +50,7 @@ import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollisio
 import { surfaceViewerCell } from '../packages/renderer/src/scene/ViewerBoom.js';
 import { cellPortalGraph as cellPortalGraphAt, type CellPortalData, type CellPortalView as WgCellPortalView } from '@ac/world-geom/portalFlood.js';
 import { floodFromCamera as floodIndoorView } from './_harness/indoorFlood.js';
-import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.js';
+import { mirrorCameraX } from './_harness/mirrorCameraX.js';
 import { dataPath } from './_harness/dat.js';
 
 /** The portals with three vectors for the polygon vertices, as this file's centre / side tests use them. */

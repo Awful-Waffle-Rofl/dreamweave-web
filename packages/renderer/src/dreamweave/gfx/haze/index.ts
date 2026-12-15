@@ -17,7 +17,6 @@
 import type { CameraRecord } from '@ac/world-geom/records/camera.js';
 import { NO_EFFECTS, type GfxEffects } from '../contract.js';
 import type { GfxFrameContext } from '../GfxPipeline.js';
-import { feedThreeLens } from '../../../scene/WorldCameraBridge.js';
 import { sameEffects, type GfxFeatureInstaller } from '../runtime.js';
 import { FogEase, HAZE_FOG_TARGET_M, effectiveFogEnd, farPlaneFor, farState, scaledFogNear, scaledTarget } from './fogReach.js';
 
@@ -87,10 +86,6 @@ export function createHazeInstaller(now: () => number = () => performance.now() 
       if (rec.far === far) return;
       rec.setLens(rec.fovDeg, rec.aspect, rec.near, far);
       rec.update();
-      // The three camera is fed from the record once per frame (publishCameraPose), which already ran: feed the lens again now so a reader of `camera.far` / the projection
-      // later in THIS frame (the pin beam and nav waypoint overlays, the indoor view's helpers) sees the plane haze just wrote, not last frame's.
-      const cam = rt.env().camera();
-      if (cam) feedThreeLens(cam, rec);
     };
 
     /**
