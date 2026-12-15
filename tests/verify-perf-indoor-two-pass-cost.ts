@@ -15,7 +15,7 @@ import * as THREE from 'three';
 import { outsidePortalPolygons as outsidePortalPolygonsAt, type OutsidePortalCellData } from '@ac/world-geom/portalFlood.js';
 import { IndoorViewRecord, backdropVisible, nearPlaneInsideCell, outsideViewVisible } from '@ac/world-geom/records/cellVisibility.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
-import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.js';
+import { mirrorCameraX } from './_harness/mirrorCameraX.js';
 import { cellGeometryGroup } from './_harness/worldGeomBoomScene.js';
 import { cellArraysOf } from './_harness/indoorFlood.js';
 

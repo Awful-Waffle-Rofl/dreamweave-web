@@ -25,6 +25,7 @@ import { SetupModelRenderer } from '../../packages/renderer/src/models/SetupMode
 import { TextureManager } from '../../packages/renderer/src/models/TextureManager.js';
 import { itemVisualDescOf } from '../../packages/renderer/src/models/WieldedItemVisual.js';
 import { attachHeldChild, buildWieldedItemMesh } from './heldMeshOracle.js'; // the three held-copy kit now lives with its one user, the front-door preview (C1b-3d-3)
+import { rayThroughNdcInto } from '@ac/world-geom/cameraMatrices.js';
 import { SceneManager } from '../../packages/renderer/src/scene/SceneManager.js';
 import { ServerObjectManager } from '../../packages/renderer/src/world/ServerObjectManager.js';
 
@@ -263,15 +264,17 @@ export interface RayCase { name: string; origin: [number, number, number]; direc
 function cameraRays(label: string, eye: THREE.Vector3, target: THREE.Vector3, cols: number, rows: number, w: number, h: number): RayCase[] {
   const sm = new SceneManager();
   sm.resize(w, h);
-  sm.camera.position.copy(eye);
-  sm.camera.lookAt(target);
-  sm.camera.updateMatrixWorld(true);
+  // The pose is looked at with a plain three camera object (lookAt is three's), published to the world camera record, and the rays are the record's (rayThroughNdcInto).
+  const aim = new THREE.PerspectiveCamera();
+  aim.position.copy(eye);
+  aim.lookAt(target);
+  aim.updateMatrixWorld(true);
+  sm.publishCameraPose(eye.x, eye.y, eye.z, aim.quaternion);
   const out: RayCase[] = [];
-  const rc = new THREE.Raycaster();
+  const ray = { origin: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 0, z: 0 } };
   for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
-    const ndc = new THREE.Vector2(((c + 0.5) / cols) * 2 - 1, 1 - ((r + 0.5) / rows) * 2);
-    rc.setFromCamera(ndc, sm.camera);
-    out.push({ name: `${label} ${c},${r}`, origin: rc.ray.origin.toArray() as [number, number, number], direction: rc.ray.direction.toArray() as [number, number, number], near: rc.near, far: rc.far });
+    rayThroughNdcInto(ray, sm.cameraRecord, ((c + 0.5) / cols) * 2 - 1, 1 - ((r + 0.5) / rows) * 2);
+    out.push({ name: `${label} ${c},${r}`, origin: [ray.origin.x, ray.origin.y, ray.origin.z], direction: [ray.direction.x, ray.direction.y, ray.direction.z], near: 0, far: Infinity });
   }
   return out;
 }

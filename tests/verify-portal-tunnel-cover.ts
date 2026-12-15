@@ -148,14 +148,19 @@ describe('PERF.4 GameUI.portalSpaceCovering tracks the opaque portal-space overl
   });
 });
 
-describe('SceneManager.skipDraw — a hidden-world frame keeps the camera matrix current without drawing', () => {
-  it('updates the camera\'s world matrix (C13c: the scene holds no world node to walk) and needs no renderer', async () => {
+describe('SceneManager.skipDraw — a hidden-world frame keeps world matrices current without drawing', () => {
+  it('updates the scene graph\'s world matrices (what render() would) and needs no renderer', async () => {
     const { SceneManager } = await import('../packages/renderer/src/scene/SceneManager.js');
     const sm = Object.create(SceneManager.prototype) as InstanceType<typeof SceneManager>;
-    Object.assign(sm, { scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), renderer: null });
-    sm.camera.position.set(1, 2, 3);
+    Object.assign(sm, { scene: new THREE.Scene(), renderer: null });
+    const parent = new THREE.Group();
+    parent.position.set(10, 0, 0);
+    const child = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());
+    child.position.set(0, 5, 0);
+    parent.add(child);
+    sm.scene.add(parent);
     sm.skipDraw();
-    expect(new THREE.Vector3().setFromMatrixPosition(sm.camera.matrixWorld).toArray()).toEqual([1, 2, 3]);
+    expect(new THREE.Vector3().setFromMatrixPosition(child.matrixWorld).toArray()).toEqual([10, 5, 0]);
   });
 });
 

@@ -13,8 +13,7 @@ import type { CellCamera } from './cellVisibility.js';
  *
  * READERS: every one reads this record, never a three camera: acgl2's frame input and cell camera (dreamweave/acgl2/frameInput.ts), the sun-shadow fit (shadowHost.ts), the outdoor
  * gates and floods (main.ts `updateSurfaceCellVisibility`, the indoor view record), the particle in-view frustum, the target indicator, the quest and combat overlays' projection and the
- * viewer's position. A three camera still exists for what reads one (the raycasters, the camera tracker, the indoor view's three helpers and the gfx pipeline's hooks): it is FED from this record
- * (scene/WorldCameraBridge.ts `feedThreeCamera`: pose, lens fields and the two matrices), never the other way round.
+ * viewer's position. There is no three camera: the mouse pick unprojects through the record (`rayThroughNdcInto`, dreamweave/acgl2/pick.ts `aimPickCaster`).
  *
  * The matrices come in two conventions, both kept current by `update()`:
  *   - three's: `world` (matrixWorld), `view` (matrixWorldInverse), `projection` (projectionMatrix WITH the CORE.18 mirror, a clip-x reflection so Dereth is not its own east-west

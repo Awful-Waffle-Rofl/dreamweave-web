@@ -30,7 +30,7 @@ import {
   type CellPortalData, type CellPortalView as WgCellPortalView, type ClipRect, type PortalGraph as WgPortalGraph,
 } from '@ac/world-geom/portalFlood.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
-import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.js';
+import { mirrorCameraX } from './_harness/mirrorCameraX.js';
 import { floodFromCamera as floodIndoorView } from './_harness/indoorFlood.js';
 
 /** The graph and its portals with three vectors for the polygon vertices, as this file's fixtures build them. */

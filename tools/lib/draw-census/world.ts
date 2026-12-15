@@ -144,7 +144,6 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
   // renderer is assigned instead and given what initRenderer gives it (SceneManager.ts:172-179).
   const sceneManager = new SceneManager({ clearColor: 0x87ceeb, fogColor: 0x87ceeb, fogNear: 300, fogFar: 1800 });
   const { renderer, stub } = createStubRenderer(CENSUS_VIEWPORT.width, CENSUS_VIEWPORT.height, { extensions: CENSUS_GL_EXTENSIONS });
-  installMirrorAwareCulling(renderer as unknown as MirrorCullingRenderer);
   renderer.setClearColor(sceneManager.clearColor);
   // The census draws with a real THREE.WebGLRenderer on the stub GL (it counts three's draws); SceneManager only sizes it here, so the slice it touches is all it needs.
   sceneManager.renderer = renderer as unknown as WorldCanvas;

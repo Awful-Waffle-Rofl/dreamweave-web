@@ -74,7 +74,7 @@ function rig(withCells: boolean, outdoors: boolean, viewer: { on: boolean } | nu
     },
     getDrawingBufferSize: (t: { x: number; y: number }) => { t.x = 100; t.y = 50; return t; }, getContext: () => gl, domElement: new EventTarget(),
   };
-  const host: Acgl2SceneHost = { scene, camera, cameraRecord: recordOfCamera(camera), renderer: renderer as unknown as WorldCanvas, worldDrawHook: null };
+  const host: Acgl2SceneHost = { scene, cameraRecord: recordOfCamera(camera), renderer: renderer as unknown as WorldCanvas, worldDrawHook: null };
   const a = fakeAcgl2(withCells, viewer !== null, refuse, faults);
   const cellHub = new Acgl2CellFeedHub();
   const cellsMap = new Map<number, { visible: boolean }>([[0x59500101, { visible: true }]]);

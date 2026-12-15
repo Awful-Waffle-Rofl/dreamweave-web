@@ -49,8 +49,8 @@ export async function holdKey(page: PerfPage, code: string, ms: number): Promise
 
 /** The camera as it stands: its horizontal distance from the player against the requested boom. */
 export async function readBoom(page: PerfPage): Promise<BoomReading> {
-  return await page.evaluate(`(() => { const cc = window.__ac.cameraController, cam = window.__ac.sceneManager.camera, cs = window.acDebug.collisionState();
-    return { boom: +Math.hypot(cam.position.x - cs.x, cam.position.z - cs.z).toFixed(3), requested: +cc.cameraDistance.toFixed(3), yaw: +cc.playerYaw.toFixed(3) }; })()`) as BoomReading;
+  return await page.evaluate(`(() => { const cc = window.__ac.cameraController, cam = window.__ac.sceneManager.cameraRecord, cs = window.acDebug.collisionState();
+    return { boom: +Math.hypot(cam.pos[0] - cs.x, cam.pos[2] - cs.z).toFixed(3), requested: +cc.cameraDistance.toFixed(3), yaw: +cc.playerYaw.toFixed(3) }; })()`) as BoomReading;
 }
 
 /** Hook the game loop for frame capture (the pixel twin's hook); false when the page cannot capture. */

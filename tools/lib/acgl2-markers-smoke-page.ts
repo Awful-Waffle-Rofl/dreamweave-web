@@ -25,7 +25,7 @@ import { NavLinesOverlay } from '../../packages/renderer/src/scene/NavLines.js';
 import { NametagOverlay, nametagTextRaster } from '../../packages/renderer/src/scene/Nametags.js';
 import { MarkerRecord } from '../../packages/world-geom/src/records/markers.js';
 import { createSkyLightsRecord, setSunDir } from '../../packages/world-geom/src/records/skyLight.js';
-import { mirrorCameraX } from '../../packages/renderer/src/scene/WorldMirror.js';
+import { mirrorCameraX } from '../../tests/_harness/mirrorCameraX.js';
 import { CameraRecord } from '../../packages/world-geom/src/records/camera.js';
 import { syncCameraRecord } from './cameraRecordSync.js';
 

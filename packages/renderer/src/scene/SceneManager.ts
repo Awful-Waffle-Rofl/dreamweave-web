@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import { WorldCanvas } from './WorldCanvas.js';
 import { CameraRecord } from '@ac/world-geom/records/camera.js';
-import { bindWorldCamera, feedThreeCamera, feedThreeLens } from './WorldCameraBridge.js';
 import { worldCameraLens } from '@ac/world-geom/cameraMatrices.js';
 import { renderPixelRatio, renderAdaptConfig, contextAntialias, minRenderPixelRatio } from './RenderScale.js';
 import { DynamicResolution } from './DynamicResolution.js';
@@ -29,7 +28,7 @@ export interface SceneManagerConfig {
 /**
  * SceneManager - sets up and manages the scene graph, the world camera and the world canvas.
  *
- * The scene and camera are always available (they work without WebGL). The world canvas (`renderer`, a three-free WorldCanvas that owns the WebGL2 context acgl2
+ * The scene and the camera record are always available (they work without WebGL). The world canvas (`renderer`, a three-free WorldCanvas that owns the WebGL2 context acgl2
  * draws on) is created only when a canvas is provided (browser context).
  *
  * C13c: the scene holds NOTHING of the world any more (no object, static, dungeon or player node; no per-frame matrix walk). What is left in it is the sky stack's, until the sky's owner
@@ -40,10 +39,9 @@ export class SceneManager {
   readonly scene: THREE.Scene;
   /**
    * The world camera (C13a): pose, lens and every matrix, three-free. Written here (`publishCameraPose`, `applyGameFov`); every reader reads it
-   * (see records/camera.ts for the list). `camera` below is the three camera that still exists for what three still draws: it is fed from this record.
+   * (see records/camera.ts for the list). There is no three camera: the mouse pick unprojects through this record (dreamweave/acgl2/pick.ts `aimPickCaster`).
    */
   readonly cameraRecord = new CameraRecord();
-  readonly camera: THREE.PerspectiveCamera;
   /** The world canvas and its GL context (three-free, scene/WorldCanvas.ts); null until `initRenderer`. */
   renderer: WorldCanvas | null = null;
   readonly clearColor: number;
@@ -111,15 +109,14 @@ export class SceneManager {
     this.scene = new THREE.Scene();
     this.gameFovDeg = fov;
     this.baseNear = near;
-    this.camera = new THREE.PerspectiveCamera(fov, 1, near, far);
     // CORE.18 — the world is built with AC (x,y,z) → three (x,z,y), a
-    // reflection; the world camera carries the one compensating mirror.
-    // The record is the camera (records/camera.ts); this three camera is fed from it, and carries the mirror's flag for the front-face culling.
+    // reflection; the world camera carries the one compensating mirror (the record's projection).
     this.clearColor = config?.clearColor ?? 0x87ceeb; // sky blue
 
-    // Default camera position: slightly above ground, looking forward
-    this.camera.position.set(0, 10, 0);
-    bindWorldCamera(this.camera, this.cameraRecord);
+    // Default camera position: slightly above ground, looking forward (identity orientation); the lens is the constructor's, at aspect 1.
+    this.cameraRecord.setPose(0, 10, 0, 0, 0, 0, 1);
+    this.cameraRecord.setLens(fov, 1, near, far);
+    this.cameraRecord.update();
 
     // Background handled by SkyboxRenderer's sky sphere.
     // Set clear color as fallback (visible if sky sphere doesn't cover viewport).
@@ -226,21 +223,19 @@ export class SceneManager {
     // The lens maths is three-free (@ac/world-geom cameraMatrices.ts worldCameraLens); null keeps the previous projection.
     const lens = worldCameraLens(this.gameFovDeg, this.aspect, this.baseNear, this.viewDistanceRatio);
     const rec = this.cameraRecord;
-    // The far plane is kept (haze moves it, through the bridge); the aspect always follows the viewport.
+    // The far plane is kept (haze moves it, through the record); the aspect always follows the viewport.
     rec.setLens(lens !== null ? lens.fovDeg : rec.fovDeg, this.aspect, lens !== null ? lens.near : rec.near, rec.far);
     rec.update();
-    feedThreeLens(this.camera, rec);
   }
 
   /**
    * C13a - the main camera update's writer: publish the frame's final viewer pose (position and unit quaternion, the rig's clipped viewer) to the camera record, derive its
-   * matrices, and feed the three camera from it. Every reader of the camera reads the record, so this is called once per frame after the viewer is final and before any reader runs.
+   * matrices. Every reader of the camera reads the record, so this is called once per frame after the viewer is final and before any reader runs.
    */
   publishCameraPose(x: number, y: number, z: number, q: { readonly x: number; readonly y: number; readonly z: number; readonly w: number }): void {
     const rec = this.cameraRecord;
     rec.setPose(x, y, z, q.x, q.y, q.z, q.w);
     rec.update();
-    feedThreeCamera(this.camera, rec);
   }
 
   /** The un-zoomed near plane (constructor config or RETAIL_ZNEAR). */
@@ -345,7 +340,7 @@ export class SceneManager {
   worldDrawHook: ((world: WorldCanvas, scene: THREE.Scene) => void) | null = null;
   private readonly drawWorld = (): void => {
     if (this.worldDrawHook && this.renderer) {
-      this.updateCameraMatrices();
+      this.updateWorldMatrices();
       this.worldDrawHook(this.renderer, this.scene);
     }
   };
@@ -386,16 +381,16 @@ export class SceneManager {
 
   /**
    * A frame with the world hidden (retail SmartBox::hidden — the portal-space
-   * tunnel covers it): no draw, but the camera's matrices stay current for code
+   * tunnel covers it): no draw, but the scene's world matrices (the sky stack's nodes) stay current for code
    * that reads them meanwhile.
    */
   skipDraw(): void {
-    this.updateCameraMatrices();
+    this.updateWorldMatrices();
   }
 
-  /** The camera's world matrix (every drawn and every skipped frame: what the picks' raycaster reads). */
-  private updateCameraMatrices(): void {
-    if (this.camera.parent === null && this.camera.matrixWorldAutoUpdate) this.camera.updateMatrixWorld();
+  /** The scene's world matrices (every drawn and every skipped frame: what the object feeds and the position readers read). The camera's are the record's, current since the frame's pose publish. */
+  private updateWorldMatrices(): void {
+    if (this.scene.matrixWorldAutoUpdate) this.scene.updateMatrixWorld();
   }
 
   /** Add an object to the scene (the sky stack's group; C4-sk removes the last of it). */
