@@ -253,10 +253,11 @@ describe('the grade stage on the instance\'s real post chain', () => {
       const { fake, a, done } = make();
       try {
         a.post.grade = true;
+        const from = fake.log.length; // the instance's own construction may draw too: count the frame's draws only
         a.post.active(); a.post.begin(64, 32, keep); a.post.end();
         expect(a.post.info().lastPasses, `keepDepth ${keep}`).toBe(passes);
         // the draw into the canvas (framebuffer null) with the fullscreen triangle happens from the stage itself when direct
-        const draws = fake.log.map((c, i) => [c.name, i] as const).filter(([n]) => n === 'drawArrays').map(([, i]) => i);
+        const draws = fake.log.map((c, i) => [c.name, i] as const).filter(([n, i]) => n === 'drawArrays' && i >= from).map(([, i]) => i);
         const lastBindBefore = (i: number) => { for (let k = i; k >= 0; k--) { const c = fake.log[k]; if (c.name === 'bindFramebuffer' && c.args[0] === fake.gl.FRAMEBUFFER) return c.args[1]; } return undefined; };
         expect(draws.length, `keepDepth ${keep}`).toBe(passes);
         if (!keep) expect(lastBindBefore(draws[0])).toBeNull();
