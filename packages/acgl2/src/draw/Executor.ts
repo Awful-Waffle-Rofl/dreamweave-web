@@ -65,7 +65,7 @@ export interface ExecPipeline {
   stencil?: { func: number; ref: number; funcMask: number; writeMask: number; zpass: number };
   /**
    * SAMPLE_ALPHA_TO_COVERAGE for this pipeline (the `foliage` effect's clip variant: the fragment alpha picks which MSAA samples a cut-out covers). Absent or false: off, set explicitly every
-   * time `apply` runs. Only meaningful into a multisampled target: with one sample GL ignores it and the shader's soft edge would blend as a half-transparent fringe, so the host of the
+   * time `apply` runs. Only meaningful into a multisampled target: with one sample GL ignores it and the shader's ramp becomes a hard edge dilated by about half a pixel (the ONE / ZERO blend ignores the output alpha and the discard is only at coverage 0), so the host of the
    * table (`Acgl2.worldPipelines`) hands such a pipeline out only for a target that has samples. `execute` turns it off again when a list ends on such a pipeline.
    */
   alphaToCoverage?: boolean;

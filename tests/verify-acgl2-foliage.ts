@@ -12,9 +12,9 @@
  */
 import { describe, expect, it } from 'vitest';
 import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.js';
-import { COVERAGE_BUDGET_MS, alphaCoverage, coverageChain, coverageScale, estimateCoverageMs } from '../packages/acgl2/src/gl/CoverageMips.js';
+import { COVERAGE_BUDGET_MS, COVERAGE_DUTY, alphaCoverage, coverageChain, coverageCredit, coverageScale, estimateCoverageMs } from '../packages/acgl2/src/gl/CoverageMips.js';
 import { TextureArrays, buildMipChain } from '../packages/acgl2/src/gl/TextureArrays.js';
-import { ModelLib } from '../packages/acgl2/src/world/ModelLib.js';
+import { ModelLib, isClipCutout } from '../packages/acgl2/src/world/ModelLib.js';
 import { SurfaceType } from '../packages/dat-parser/src/file-types/Surface.js';
 import { markPalettedImage } from '../packages/world-geom/src/TextureDecoder.js';
 import { Executor, REC_INTS, type ExecContext, type ExecPipeline } from '../packages/acgl2/src/draw/Executor.js';
@@ -27,7 +27,7 @@ import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/fra
 import { FoliageHost, installFoliage } from '../packages/renderer/src/dreamweave/acgl2/foliageHost.ts';
 import { GFX_FEATURES } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { PNG } from 'pngjs';
-import { crop2x, densestWindow, differingShare, median, captureWithRetakes, noiseMask, otherPlayersJs, p95, sameFx, waitForQuietFx, windowDisturbed } from '../tools/lib/foliage-live-lib.ts';
+import { crop2x, densestWindow, differingShare, captureWithRetakes, noiseMask, otherPlayersJs, sameFx, waitForQuietFx, windowDisturbed } from '../tools/lib/foliage-live-lib.ts';
 import { cameraRecordOf } from './_harness/cameraRecordOf.ts';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 import { glslFunction } from './_harness/glslEval.ts';
@@ -123,6 +123,25 @@ describe('coverage mips: golden alpha chains from the old build, and what the ch
     expect(estimateCoverageMs(512, 512)).toBeCloseTo(2.752512, 6);
     expect(estimateCoverageMs(1024, 1024)).toBeGreaterThan(COVERAGE_BUDGET_MS);
   });
+
+  it('the build credit is the old window as a token bucket: 25% of the frame time, never more than one 4 ms burst, a bad dt counts as one 16 ms window', () => {
+    expect(COVERAGE_DUTY).toBe(0.25);
+    expect(coverageCredit(0, 16)).toBeCloseTo(4, 12);
+    expect(coverageCredit(0, 6.9)).toBeCloseTo(1.725, 12); // 144 fps
+    expect(coverageCredit(1.5, 3.3)).toBeCloseTo(2.325, 12); // 300 fps
+    expect(coverageCredit(3.9, 16)).toBe(4); // capped at one burst
+    for (const bad of [0, -5, NaN, Infinity]) expect(coverageCredit(0, bad)).toBeCloseTo(4, 12);
+  });
+
+  it('coverageChain(top): levels past the coarsest one the sampler reads are the box levels themselves; the levels up to it equal the full chain\'s', () => {
+    const box = buildMipChain(seeded(777, 64, 64), 64, 64);
+    expect(box.length).toBe(7);
+    const full = coverageChain(box, 64, 64, 200);
+    const capped = coverageChain(box, 64, 64, 200, 3); // retail's 4 levels from the top: 0..3
+    for (let l = 0; l <= 3; l++) expect(Array.from(capped[l]), `level ${l}`).toEqual(Array.from(full[l]));
+    for (let l = 4; l < 7; l++) expect(capped[l], `level ${l}`).toBe(box[l]); // shared, never copied or scaled
+    expect(full[5]).not.toBe(box[5]);
+  });
 });
 
 // ------------------------------------------------------------------------------------------------------------------------------------------------
@@ -217,6 +236,52 @@ describe('TextureArrays: the coverage work queue', () => {
     expect(r.arrays.coverageQueued).toBe(0);
   });
 
+  it('the budget follows the frame time (25% duty): at 300 fps a 512x512 build still happens, about every 11 ms, and 144 fps builds it sooner; nothing starves', () => {
+    const big = new Uint8Array(512 * 512 * 4); for (let i = 3; i < big.length; i += 8) big[i] = 255;
+    const run = (dt: number) => {
+      const r = arraysRig();
+      r.arrays.acquire('a', { width: 512, height: 512 }, big, 200);
+      r.arrays.acquire('b', { width: 512, height: 512 }, big, 200);
+      r.arrays.setCoverageMips(true);
+      const at: Array<string | null> = [];
+      for (let i = 0; i < 4; i++) { r.arrays.stepCoverage(dt); at.push(r.arrays.chainOf('b')); }
+      return at;
+    };
+    expect(run(3.3)).toEqual(['box', 'box', 'coverage', 'coverage']); // 4 - 2.75 + 2 * 0.825 = 2.9 >= 2.75 on the third frame
+    expect(run(6.9)).toEqual(['box', 'coverage', 'coverage', 'coverage']);
+    expect(run(16)).toEqual(['box', 'coverage', 'coverage', 'coverage']);
+  });
+
+  it('over many frames the estimated build work never exceeds 4 ms plus 25% of the elapsed frame time', () => {
+    const r = arraysRig();
+    const big = new Uint8Array(512 * 512 * 4); for (let i = 3; i < big.length; i += 8) big[i] = 255;
+    for (let k = 0; k < 12; k++) r.arrays.acquire(`l${k}`, { width: 512, height: 512 }, big, 200);
+    r.arrays.setCoverageMips(true);
+    const dt = 3.3, frames = 30;
+    for (let i = 0; i < frames; i++) r.arrays.stepCoverage(dt);
+    const built = r.arrays.coverageStats.built, spent = built * estimateCoverageMs(512, 512);
+    expect(spent).toBeLessThanOrEqual(COVERAGE_BUDGET_MS + COVERAGE_DUTY * frames * dt + 1e-9);
+    expect(built).toBeGreaterThanOrEqual(9); // not starved either
+  });
+
+  it('only the levels the sampler reads are scaled: retail\'s 4-level cap builds 4, the whole chain (cap 0) all of them, and lifting the cap later rebuilds the rest', () => {
+    const r = arraysRig();
+    r.arrays.setMaxMipLevels(4); // what Acgl2 sets (RETAIL_MAX_MIP_LEVELS)
+    r.arrays.acquire('leaf', { width: 64, height: 64 }, seeded(777, 64, 64), 200);
+    const box = r.arrays.levelsOf('leaf')!;
+    r.arrays.setCoverageMips(true); r.arrays.stepCoverage();
+    const capped = r.arrays.levelsOf('leaf')!;
+    expect(capped[3]).not.toBe(box[3]);
+    expect(capped[4]).toBe(box[4]); expect(capped[6]).toBe(box[6]); // never read: not copied
+    expect(r.arrays.coverageQueued).toBe(0);
+    r.arrays.setMaxMipLevels(0); // V1's full chain
+    expect(r.arrays.coverageQueued).toBe(1);
+    r.arrays.stepCoverage();
+    const whole = r.arrays.levelsOf('leaf')!;
+    expect(whole[5]).not.toBe(box[5]);
+    expect(Array.from(whole[2])).toEqual(Array.from(capped[2])); // the levels both built are the same
+  });
+
   it('a layer acquired while on is queued, and a layer released while queued is dropped from the queue without a build', () => {
     const r = arraysRig();
     r.arrays.setCoverageMips(true);
@@ -291,6 +356,28 @@ describe('ModelLib marks the cut-outs: only an alpha-tested surface\'s image tak
     expect(r.arrays.levelsOf('t:83886081:0:1:0')!.map(alphaOf)).toEqual(coverageChain(box, 16, 16, 200).map(alphaOf));
     expect(r.arrays.levelsOf('t:83886082:0:1:0')!.map(alphaOf)).toEqual(coverageChain(box, 16, 16, 100).map(alphaOf));
     expect(r.arrays.levelsOf('t:83886081:0:1:0')!.map(alphaOf)).not.toEqual(r.arrays.levelsOf('t:83886082:0:1:0')!.map(alphaOf)); // the two references differ
+  });
+
+  it('the cut-out mark follows the list the surface DRAWS in (surfaceDelayList) and its alpha test (surfaceDrawState): a ClipMap with Alpha, InvAlpha, Additive or Translucent never takes a coverage chain', () => {
+    // From the rules in world-geom surfaceState.ts: Alpha / InvAlpha / Additive send a ClipMap to the ALPHA list (blended, never tested); a ClipMap with Translucent draws in the CLIP list with the test switched off (reference 0).
+    const cases: Array<{ name: string; type: number; marked: boolean }> = [
+      { name: 'ClipMap', type: T.Base1ClipMap, marked: true },
+      { name: 'ClipMap + Alpha', type: T.Base1ClipMap | T.Alpha, marked: false },
+      { name: 'ClipMap + InvAlpha', type: T.Base1ClipMap | T.InvAlpha, marked: false },
+      { name: 'ClipMap + Additive', type: T.Base1ClipMap | T.Additive, marked: false },
+      { name: 'ClipMap + Translucent', type: T.Base1ClipMap | T.Translucent, marked: false },
+      { name: 'Image', type: T.Base1Image, marked: false },
+      { name: 'Image + Translucent', type: T.Base1Image | T.Translucent, marked: false },
+    ];
+    cases.forEach((c, i) => {
+      expect(isClipCutout(c.type), c.name).toBe(c.marked);
+      const r = libRig([{ id: 0x08000100, type: c.type, tex: 0x05000100 + i, paletted: false }]);
+      r.lib.surfaceBinding(0x08000100, false);
+      expect(r.arrays.cutoutLayers, c.name).toBe(c.marked ? 1 : 0);
+      r.arrays.setCoverageMips(true); r.arrays.stepCoverage();
+      const id = `t:${0x05000100 + i}:0:${(c.type & T.Base1ClipMap) !== 0 ? 1 : 0}:0`;
+      expect(r.arrays.chainOf(id), c.name).toBe(c.marked ? 'coverage' : 'box');
+    });
   });
 });
 
@@ -393,9 +480,9 @@ describe('the shaders', () => {
     for (const p of all) {
       const f = norm(p.fragment);
       expect(f, p.name).toContain('if (u_pass == 1 && texel.a < s0.z) discard;');
-      expect(f, p.name).toContain('if (u_pass == 3) { float cov = a2cCoverage(texel.a, s0.z); if (cov == 0.0) discard; alpha = cov * (1.0 - s1.x) * partAlpha(v_part.x); }');
+      expect(f, p.name).toContain('if (u_pass == 3 && s0.z > 0.0) { float cov = a2cCoverage(texel.a, s0.z); if (cov == 0.0) discard; alpha = cov * (1.0 - s1.x) * partAlpha(v_part.x); }');
       expect(f, p.name).toContain('float a2cCoverage( float a, float ref ) { return a2cRamp( a, ref, fwidth( a ) ); }');
-      expect(f.indexOf('if (u_pass == 3)'), p.name).toBeGreaterThan(f.indexOf('float alpha = u_pass == 0'));
+      expect(f.indexOf('if (u_pass == 3 && s0.z > 0.0)'), p.name).toBeGreaterThan(f.indexOf('float alpha = u_pass == 0'));
     }
   });
 
@@ -504,6 +591,41 @@ describe('the real frame path (Acgl2.beginFrame / drawOpaque on the fake GL)', (
     expect(single.passes).not.toContain(3);
   });
 
+  it('beginFrame drives the texture half: a cut-out layer takes its coverage chain when the effect is in force and the box chain back when it is not (nothing calls stepCoverage by hand)', () => {
+    const r = worldRig({});
+    const tex = r.a.textures!;
+    tex.acquire('leaf', { width: 16, height: 16 }, seeded(12345, 16, 16), 200);
+    const f = frame([96, 30, -250]);
+    expect(tex.chainOf('leaf')).toBe('box');
+    r.a.beginFrame({ ...f, foliageA2c: false });
+    expect(tex.chainOf('leaf')).toBe('box'); // off: untouched
+    expect(tex.coverageStats.built).toBe(0);
+    r.a.beginFrame({ ...f, foliageA2c: true });
+    expect(tex.coverageMips).toBe(true);
+    expect(tex.chainOf('leaf')).toBe('coverage');
+    expect(tex.coverageStats.built).toBeGreaterThanOrEqual(1);
+    r.a.beginFrame({ ...f, foliageA2c: false });
+    expect(tex.coverageMips).toBe(false);
+    expect(tex.chainOf('leaf')).toBe('box');
+  });
+
+  it('beginFrame hands the frame time to the build credit: timeSec steps of 3.3 ms build one 512x512 layer in the first frame and the second only on the third frame; a held or omitted clock counts as 16 ms', () => {
+    const big = new Uint8Array(512 * 512 * 4); for (let i = 3; i < big.length; i += 8) big[i] = 255;
+    const run = (stamp: (i: number) => number | undefined) => {
+      const r = worldRig({});
+      const tex = r.a.textures!;
+      tex.acquire('a', { width: 512, height: 512 }, big, 200);
+      tex.acquire('b', { width: 512, height: 512 }, big, 200);
+      const f = frame([96, 30, -250]);
+      const at: Array<string | null> = [];
+      for (let i = 0; i < 4; i++) { const t = stamp(i); r.a.beginFrame({ ...f, foliageA2c: true, ...(t === undefined ? {} : { timeSec: t }) }); at.push(tex.chainOf('b')); }
+      return at;
+    };
+    expect(run((i) => 10 + i * 0.0033)).toEqual(['box', 'box', 'coverage', 'coverage']);
+    expect(run(() => 10)).toEqual(['box', 'coverage', 'coverage', 'coverage']); // a held clock: one old window per frame
+    expect(run(() => undefined)).toEqual(['box', 'coverage', 'coverage', 'coverage']);
+  });
+
   it('the same A2C table is reused frame to frame, and rebuilt when the standard table is (a multidraw switch rebuilds it)', () => {
     const r = worldRig({});
     r.fake.setOptions({ framebufferSamples: 4 });
@@ -597,11 +719,6 @@ describe('the live check helpers', () => {
     expect([c.width, c.height]).toEqual([4, 4]);
     const px = (x: number, y: number): number[] => { const o = (y * 4 + x) * 4; return [c.data[o], c.data[o + 1]]; };
     expect(px(0, 0)).toEqual([10, 10]); expect(px(1, 1)).toEqual([10, 10]); expect(px(2, 0)).toEqual([20, 10]); expect(px(3, 3)).toEqual([20, 20]);
-  });
-  it('median and p95 of a sample', () => {
-    expect(median([5, 1, 3])).toBe(3);
-    expect(p95(Array.from({ length: 100 }, (_, i) => i + 1))).toBe(96);
-    expect(Number.isNaN(median([]))).toBe(true);
   });
 });
 

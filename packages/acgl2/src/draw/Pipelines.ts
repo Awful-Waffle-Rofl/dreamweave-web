@@ -120,7 +120,7 @@ export function alphaPipelineFor(src: number, dst: number): number {
  * Deviation: the ALPHA channel keeps the destination's (ZERO / ONE). The old build's blend had no separate alpha factors, so its ZERO applied to alpha too and an edge sample was written with
  * the sharpened alpha (< 1); retail's own ONE / INV_SRC_ALPHA leaves the target's alpha at a + (1 - a) * 1 = 1. The world canvas is `alpha: true, premultipliedAlpha: true`, so a
  * partial alpha written there is a (hypothesised, not measured) fringe against the page behind it; keeping the destination's alpha costs nothing and leaves the canvas as retail's blend does.
- * Only for a multisampled target (`Acgl2.worldPipelines`): into one sample GL ignores alpha-to-coverage and the soft edge would blend as a half-transparent fringe.
+ * Only for a multisampled target (`Acgl2.worldPipelines`): into one sample GL ignores alpha-to-coverage, the ONE / ZERO blend ignores the output alpha and the cut-out would draw as a hard edge dilated by about half a pixel (the discard is only at coverage 0).
  */
 export function makeA2cPipelines(gl: WebGL2RenderingContext, std: readonly ExecPipeline[]): ExecPipeline[] {
   const out = std.slice();

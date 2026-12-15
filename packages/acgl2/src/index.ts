@@ -1174,6 +1174,19 @@ export class Acgl2 {
     this.terrainArrays?.alpha.setMipFilter(mode);
   }
 
+  /** `timeSec` of the previous frame that had one, for `coverageFrameMs`. */
+  private lastTimeSec = -1;
+  /**
+   * The frame's time in ms for the coverage-build credit: the step of `FrameInput.timeSec` since the last frame that gave one. `timeSec` is wrapped by the host and may be omitted or held
+   * (a frozen clock), so a step that is not in (0, 250] ms yields NaN and the credit counts one old 16 ms window (`coverageCredit`).
+   */
+  private coverageFrameMs(timeSec: number | undefined): number {
+    if (timeSec === undefined || !Number.isFinite(timeSec)) return NaN;
+    const dt = (timeSec - this.lastTimeSec) * 1000;
+    this.lastTimeSec = timeSec;
+    return dt > 0 && dt <= 250 ? dt : NaN;
+  }
+
   /** Cull, pick levels and fill the lists, then upload the uniforms. CPU work plus the uniform upload. */
   beginFrame(f: FrameInput): void {
     const w = this.world;
@@ -1186,7 +1199,7 @@ export class Acgl2 {
     this.setMipFilter(f.mipFilter ?? 'linear');
     this.textures?.setBaseShift(f.environmentTextureShift ?? 0);
     this.foliageWanted = f.foliageA2c === true;
-    if (this.textures) { this.textures.setCoverageMips(this.foliageWanted); this.textures.stepCoverage(); } // both a compare and an empty-queue return while the effect is off
+    if (this.textures) { this.textures.setCoverageMips(this.foliageWanted); this.textures.stepCoverage(this.coverageFrameMs(f.timeSec)); } // the credit sum and an empty-queue return while the effect is off
     const o = this.options;
     o.landscapeDetailTextures = f.landscapeDetailTextures ?? true; o.multiPassAlpha = f.multiPassAlpha ?? false;
     // The detail option: tiling 0 turns a kind off in the Frame block (a kind with no detail image is 0 whatever the option says).
@@ -1247,7 +1260,7 @@ export class Acgl2 {
 
   /**
    * The pipeline table a world list draws with. The `foliage` effect (`FrameInput.foliageA2c`) swaps the clip pipelines for their alpha-to-coverage variants (`makeA2cPipelines`), but only
-   * when `t` is multisampled; into a single-sampled target the standard table is used (the hard alpha test), so nothing draws a half-transparent fringe. Only called with the effect on.
+   * when `t` is multisampled; into a single-sampled target the standard table is used (the hard alpha test), so nothing draws the half-pixel-dilated hard edge the ramp gives into one sample. Only called with the effect on.
    */
   private worldPipelines(std: readonly ExecPipeline[], t: DrawTarget): readonly ExecPipeline[] {
     const n = this.targetSamples(t);

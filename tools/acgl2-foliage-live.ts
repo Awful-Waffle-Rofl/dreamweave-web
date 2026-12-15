@@ -1,16 +1,16 @@
 /**
- * acgl2-foliage-live: the live check of the `foliage` effect (alpha-to-coverage on the clip pass, coverage-preserving alpha mips): ONE login, ONE build, the same pose, the effect on and off.
+ * acgl2-foliage-live: the live CHECK of the `foliage` effect (alpha-to-coverage on the clip pass, coverage-preserving alpha mips): ONE login, ONE build, the same pose, the effect on and off.
+ * It is a screenshot check, not a measurement harness: the cost of the effect comes from tools/acgl2-verify-ab.sh (a scratch commit that flips only the default), or F0's gfx-ab.
  *
  *   sim submit --class batch --no-page --budget 40m --source commit:<sha> --repo dreamweave-web --label e9-foliage --pull runs-acgl2 -- \
  *     bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-foliage-live.ts --scenario holtburg-town-view --out runs-acgl2/foliage
  *
- * Per heading (default 135, the scenario's own, and 315) it takes a full-frame PNG with the effect OFF and one with it ON, then a 2x crop (nearest-neighbour) of the same window of both: the
- * 160x120 window whose on-vs-off pixels differ most, so the crop is where the difference is, not where the author looked. It records `acDebug.acgl2Info().foliage` before and after each shot:
- * ON must show `a2cLists` rising and `lastSamples` >= 2 (the target is multisampled), OFF must show it frozen. Then the cost: `--reps` interleaved rounds (off, on, off, on ...) of `--secs`
- * seconds of the page's own frames, reading each frame's acgl2 CPU (`stats.cullMs + stats.submitMs`) and the rAF interval (total); sync = total - CPU, a GPU PROXY (what the frame waits
- * for beyond the CPU work), not a GPU time. Medians and p95s per side, and the paired difference.
+ * Per heading (default 315, 135, 45, 225) it takes a full-frame PNG with the effect OFF, one ON and a second OFF (the control), then a 2x crop (nearest-neighbour) of the same window of the first two:
+ * the 160x120 window where the off-vs-off control is still and the on-vs-off pixels differ most. It records `acDebug.acgl2Info().foliage` around each shot: ON must show `a2cLists` rising and
+ * `lastSamples` >= 2 (the target is multisampled), OFF must show it frozen. Other jobs' characters share the server: a shot whose window saw another player object appear or vanish, or the
+ * script player's books move, is retaken (at most 2 retakes) and the last one kept and flagged. Never reads or logs `location.search`.
  *
- * Exit: 0 every step done, 4 the ON shots did not show the effect running (the check itself failed), 3 the page did not load or has no acgl2, 2 usage. Never reads or logs `location.search`.
+ * Exit: 0 every step done, 4 the ON shots did not show the effect running (the check itself failed), 3 the page did not load or has no acgl2, 2 usage.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -20,26 +20,18 @@ import type { PerfScenario } from './lib/perf-scenario.ts';
 import { redactAll } from './lib/acgl2-verify-redact.ts';
 import { pinWorldLook } from './lib/acgl2-verify-run.ts';
 import { ObjectDescriptionFlag } from '@ac/shared';
-import { FX_JS, captureWithRetakes, otherPlayersJs, windowDisturbed, crop2x, densestWindow, differingShare, median, noiseMask, p95, r2, sameFx, waitForQuietFx, type FxState } from './lib/foliage-live-lib.ts';
+import { FX_JS, captureWithRetakes, otherPlayersJs, windowDisturbed, crop2x, densestWindow, differingShare, noiseMask, r2, sameFx, waitForQuietFx, type FxState } from './lib/foliage-live-lib.ts';
 import { acHeadingToYaw } from '../packages/renderer/src/scene/AcHeading.ts';
 
 interface FoliageBooks { a2cLists: number; noSamples: number; probes: number; lastSamples: number; coverageMips: boolean; cutoutLayers: number; coverageQueued: number; coverageBuilt: number; coverageFlipped: number; coverageTooBig: number }
 
 const SET_JS = (on: boolean): string => `(() => { window.__ac.gfx.setEffects({ foliage: ${on} }, { persist: false }); return window.__ac.gfx.get().effects.foliage; })()`;
 const BOOKS_JS = `(() => { const i = window.acDebug.acgl2Info(); return i && i.foliage ? i.foliage : null; })()`;
-/** One round of frames: per frame the rAF interval and acgl2's cull + submit ms (the page keeps drawing on its own; this only reads). */
-const SAMPLE_JS = (ms: number): string => `(async () => {
-  const dts = [], cpu = []; let prev = performance.now(); const t0 = prev;
-  await new Promise((res) => { const f = () => { const now = performance.now(); dts.push(now - prev); prev = now; const s = window.__ac.acgl2.stats; cpu.push(s ? s.cullMs + s.submitMs : 0); if (now - t0 < ${ms}) requestAnimationFrame(f); else res(null); }; requestAnimationFrame(f); });
-  return { dts: dts.slice(3), cpu: cpu.slice(3) };
-})()`;
-
 async function main(argv: string[]): Promise<number> {
   const flag = (n: string, d: string): string => { const i = argv.indexOf(`--${n}`); return i >= 0 && argv[i + 1] !== undefined && !argv[i + 1]!.startsWith('--') ? argv[i + 1]! : d; };
   const log = (s: string): void => { console.error(redactAll(s)); };
   const scenarioName = flag('scenario', 'holtburg-town-view'), out = resolve(flag('out', 'runs-acgl2/foliage'));
   const headings = flag('headings', '315,135,45,225').split(',').map(Number).filter(Number.isFinite);
-  const reps = Number(flag('reps', '8')), secs = Number(flag('secs', '4'));
   const base = process.env.AC_BASE;
   if (!base) { log('[foliage] AC_BASE is not set: run this through tools/acgl2-live-twin.sh'); return 2; }
   if (!process.env.AC_ACCOUNT) { log('[foliage] AC_ACCOUNT is not set (the sim job gives it)'); return 2; }
@@ -111,24 +103,6 @@ async function main(argv: string[]): Promise<number> {
     }
     report.flaggedShots = flagged;
     if (flagged.length) log(`[foliage] FLAGGED (still disturbed by another player's login/logout or an effect after 2 retakes, kept): ${flagged.join(', ')}`);
-    // the cost: interleaved off/on rounds (the other-players count is read at both ends: a swirl would add particle cost to whichever side it fell on)
-    const othersCostBefore = await page.evaluate(OTHERS_JS);
-    const side = { off: { cpu: [] as number[], total: [] as number[] }, on: { cpu: [] as number[], total: [] as number[] } };
-    for (let r = 0; r < reps; r++) {
-      for (const s of (r % 2 === 0 ? ['off', 'on'] : ['on', 'off']) as Array<'off' | 'on'>) {
-        await page.evaluate(SET_JS(s === 'on'));
-        await page.waitForTimeout(1500);
-        const got = await page.evaluate(SAMPLE_JS(secs * 1000)) as { dts: number[]; cpu: number[] };
-        side[s].cpu.push(...got.cpu); side[s].total.push(...got.dts);
-      }
-    }
-    const sum = (s: 'off' | 'on') => {
-      const cpu = side[s].cpu, total = side[s].total, sync = total.map((t, i) => t - (cpu[i] ?? 0));
-      return { frames: total.length, cpuMedian: r2(median(cpu)), cpuP95: r2(p95(cpu)), totalMedian: r2(median(total)), totalP95: r2(p95(total)), syncProxyMedian: r2(median(sync)), syncProxyP95: r2(p95(sync)) };
-    };
-    report.costOtherPlayers = { before: othersCostBefore, after: await page.evaluate(OTHERS_JS) };
-    report.cost = { reps, secs, off: sum('off'), on: sum('on'), note: 'CPU = acgl2 cull + submit ms per frame; total = rAF interval (vsync-bound: a floor); sync proxy = total - CPU, a GPU proxy, not a GPU time' };
-    log(`[foliage] COST ${JSON.stringify(report.cost)}`);
     await page.evaluate(SET_JS(true));
     writeFileSync(join(out, 'foliage.json'), JSON.stringify(report, null, 1));
   };

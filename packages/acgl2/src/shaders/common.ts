@@ -120,7 +120,7 @@ export const GLSL_PART_FADE = GLSL_PART_EMISSIVE + GLSL_PART_ALPHA;
 
 /**
  * The `foliage` effect's clip variant (u_pass 3, `PASS_CLIP_A2C`): the coverage a cut-out edge texel gets under alpha-to-coverage, the old build's CENTRED ramp
- * (foliage/ramp.ts:36 `CENTERED_A2C_RAMP` at 95ea11c5): `clamp((a - ref) / max(fwidth(a), 1e-4) + 0.5, 0, 1)`, half coverage at the reference, so the antialiased edge sits where the
+ * (foliage/ramp.ts:31 `CENTERED_A2C_RAMP` at 95ea11c5): `clamp((a - ref) / max(fwidth(a), 1e-4) + 0.5, 0, 1)`, half coverage at the reference, so the antialiased edge sits where the
  * hard alpha test puts it (three's own ramp starts AT the reference and eats half a pixel of every edge). The caller discards where it is 0 and writes it as the fragment alpha, which GL
  * turns into the sample mask. The derivative is taken under a branch on the uniform `u_pass`, so it is never divergent.
  */

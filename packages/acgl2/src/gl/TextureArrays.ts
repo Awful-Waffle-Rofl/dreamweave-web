@@ -23,7 +23,7 @@ import type { GlStateCache } from './GlStateCache.js';
 import type { Limits } from './Capabilities.js';
 import { TEX_UNIT_ARRAY } from './Units.js';
 import { RETAIL_MIN_TEX_SIZE } from '@ac/world-geom';
-import { COVERAGE_BUDGET_MS, coverageChain, estimateCoverageMs } from './CoverageMips.js';
+import { COVERAGE_BUDGET_MS, coverageChain, coverageCredit, estimateCoverageMs } from './CoverageMips.js';
 
 export type ArrayFormat = 'rgba8';
 export type WrapMode = 'repeat' | 'clamp';
@@ -121,6 +121,8 @@ interface LayerRec {
   cutoutRef: number;
   /** The coverage chain (level 0 shared with `levels`), once built. Kept while the effect is off, so switching it on again costs an upload and no rebuild. */
   cov: Uint8Array[] | null;
+  /** The coarsest level `cov` has scaled (levels past it are the box levels: the sampler's chain cap never reads them). */
+  covTop: number;
   /** The chain the GPU copy of this layer holds (or will hold after its pending upload): the coverage chain when true. */
   covApplied: boolean;
   /** In the coverage queue (`coverageQueue`): its chain differs from what the effect wants. */
@@ -237,6 +239,8 @@ export class TextureArrays {
   private covOn = false;
   /** Cut-out layers whose chain is not the one wanted, oldest first (stepped by `stepCoverage`). */
   private readonly coverageQueue: LayerRec[] = [];
+  /** Build credit in estimated ms (see `coverageCredit`): starts as one full burst, like the old window. */
+  private covCredit = COVERAGE_BUDGET_MS;
   /** Every live cut-out layer (so a switch can queue them all). */
   private readonly cutouts = new Set<LayerRec>();
   /** Counters of the coverage work (a debug report). */
@@ -279,7 +283,12 @@ export class TextureArrays {
    * minimum size (`bucketBaseLevel`). The chain is already stored, averaged in gamma space as retail's `D3DXFilterTexture` does, so no
    * upload happens and the change is live. Applied at the next `flush`; an integer >= 0 (anything else is 0).
    */
-  setBaseShift(shift: number): void { this.wantShift = Number.isFinite(shift) && shift > 0 ? Math.floor(shift) : 0; }
+  setBaseShift(shift: number): void {
+    const v = Number.isFinite(shift) && shift > 0 ? Math.floor(shift) : 0;
+    if (v === this.wantShift) return;
+    this.wantShift = v;
+    this.requeueCoverageTops();
+  }
   get baseShift(): number { return this.wantShift; }
 
   /**
@@ -287,7 +296,12 @@ export class TextureArrays {
    * kept from reading coarser levels than retail has (TEXTURE_MAX_LEVEL = top level + n - 1), where a distant surface would otherwise go on to 1 px. 0 (the
    * default) keeps the whole stored chain. Applied at the next `flush`; an integer >= 0 (anything else is 0).
    */
-  setMaxMipLevels(n: number): void { this.wantMaxLevels = Number.isFinite(n) && n > 0 ? Math.floor(n) : 0; }
+  setMaxMipLevels(n: number): void {
+    const v = Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+    if (v === this.wantMaxLevels) return;
+    this.wantMaxLevels = v;
+    this.requeueCoverageTops();
+  }
   get maxMipLevels(): number { return this.wantMaxLevels; }
 
   /** The max level a bucket's texture is set to now (tests). */
@@ -380,7 +394,7 @@ export class TextureArrays {
       }
       layer = b.next++;
     }
-    const rec: LayerRec = { id: imageId, bucket: b.index, layer, refs: 1, levels: chain, cutoutRef: 0, cov: null, covApplied: false, covQueued: false, dirtyFrom: 0 };
+    const rec: LayerRec = { id: imageId, bucket: b.index, layer, refs: 1, levels: chain, cutoutRef: 0, cov: null, covTop: 0, covApplied: false, covQueued: false, dirtyFrom: 0 };
     b.live.set(layer, rec);
     this.byId.set(imageId, rec);
     if (!b.fullUpload) b.pending.push(layer);
@@ -569,30 +583,53 @@ export class TextureArrays {
     return rec ? (rec.covApplied && rec.cov ? rec.cov : rec.levels) : null;
   }
 
+  /** The coarsest level the sampler reads for a bucket now (retail's chain cap counted from the top level the base shift picks; the last level when the cap is off). */
+  private coverageTop(b: Bucket): number {
+    return bucketMaxLevel(b.mipLevels, bucketBaseLevel(b.width, b.height, this.wantShift, b.mipLevels), this.wantMaxLevels);
+  }
+
+  /** The chain cap or the base shift changed: a built coverage chain that stops short of what the sampler can now read is rebuilt (only while the effect is on; off, `stepCoverage` finds it stale when it comes on). */
+  private requeueCoverageTops(): void {
+    if (!this.covOn) return;
+    for (const rec of this.cutouts) {
+      const b = this.buckets[rec.bucket];
+      if (rec.cov && b && rec.covTop < this.coverageTop(b)) this.queueCoverage(rec);
+    }
+  }
+
   /**
-   * Switch up to COVERAGE_BUDGET_MS (estimated, from the level-0 size: no clock, so a run does not depend on machine speed) of cut-out layers to the chain the effect wants, and queue their
-   * upload (levels 1 and up: level 0 is the same image either way). Call once per frame, before the frame's `flush`. A layer whose estimate alone exceeds the budget (1024 x 1024 and up)
-   * keeps the box chain for good; the first layer of a step always runs when the queue is not empty and fits, a later one only when it fits what is left.
+   * Switch cut-out layers to the chain the effect wants within the build credit (estimated ms from the level-0 size: no clock, so a run does not depend on machine speed), and queue their
+   * upload (levels 1 and up: level 0 is the same image either way). Call once per frame, before the frame's `flush`, with the frame's time in ms: the credit grows by COVERAGE_DUTY (the old
+   * build's 4 ms in a 16 ms window, a 25% duty cycle) of it and holds at most one COVERAGE_BUDGET_MS burst (`coverageCredit`); a layer is taken while its estimate fits what is left, so at
+   * 300 fps a 512x512 build still happens, about every 11 ms, instead of every frame. A layer whose estimate alone exceeds a burst (1024 x 1024 and up) keeps the box chain for good.
+   * Only the levels the sampler can read are scaled (`coverageChain`'s `top`): with retail's 4-level cap that is 4, not the whole chain.
    */
-  stepCoverage(): void {
+  stepCoverage(dtMs = 16): void {
+    this.covCredit = coverageCredit(this.covCredit, dtMs);
     const q = this.coverageQueue;
     if (q.length === 0) return;
-    let spent = 0;
     let taken = 0;
     for (let i = 0; i < q.length; i++) {
       const rec = q[i];
       const b = this.buckets[rec.bucket];
       if (!b || b.live.get(rec.layer) !== rec) { rec.covQueued = false; taken++; continue; } // released since
       const want = this.covOn;
-      if (rec.covApplied === want) { rec.covQueued = false; taken++; continue; }
+      const top = this.coverageTop(b);
+      const stale = want && rec.cov !== null && rec.covTop < top; // built when the sampler read fewer levels
+      if (rec.covApplied === want && !stale) { rec.covQueued = false; taken++; continue; }
       const est = estimateCoverageMs(b.width, b.height);
-      if (want && !rec.cov) {
+      if (want && (!rec.cov || stale)) {
         if (est > COVERAGE_BUDGET_MS) { rec.covQueued = false; this.coverageStats.tooBig++; taken++; continue; }
-        if (spent + est > COVERAGE_BUDGET_MS) { this.coverageStats.deferred++; break; }
-        rec.cov = coverageChain(rec.levels, b.width, b.height, rec.cutoutRef);
-        spent += est;
+        if (est > this.covCredit) { this.coverageStats.deferred++; break; }
+        rec.cov = coverageChain(rec.levels, b.width, b.height, rec.cutoutRef, top);
+        rec.covTop = top;
+        this.covCredit -= est;
         this.coverageStats.built++;
-      } else if (spent > 0 && spent + est * 0.25 > COVERAGE_BUDGET_MS) { this.coverageStats.deferred++; break; } else spent += est * 0.25; // a flip of an already-built chain is an upload, about a quarter of a build
+      } else {
+        const flip = est * 0.25; // a flip of an already-built chain is an upload, about a quarter of a build
+        if (flip > this.covCredit) { this.coverageStats.deferred++; break; }
+        this.covCredit -= flip;
+      }
       rec.covApplied = want;
       rec.covQueued = false;
       this.coverageStats.flipped++;

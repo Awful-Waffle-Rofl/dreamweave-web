@@ -1,8 +1,6 @@
 /** Pure helpers of tools/acgl2-foliage-live.ts (the live check of the `foliage` effect), apart so a test can run them without a browser. */
 import { PNG } from 'pngjs';
 
-export function median(v: readonly number[]): number { const s = [...v].sort((a, b) => a - b); return s.length ? s[Math.floor(s.length / 2)]! : NaN; }
-export function p95(v: readonly number[]): number { const s = [...v].sort((a, b) => a - b); return s.length ? s[Math.min(s.length - 1, Math.floor(s.length * 0.95))]! : NaN; }
 export const r2 = (x: number): number => Math.round(x * 100) / 100;
 
 /** The top-left corner of the `w` x `h` window (stepped by `step`) with the largest summed absolute colour difference between two same-size images. */

@@ -196,6 +196,15 @@ export const OVERRIDE_GRACE_LIMIT = 64;
 
 /** Idle object records kept for reuse before the oldest are evicted (a block crossing reuses most of them). */
 export const IDLE_OBJECT_LIMIT = 256;
+/**
+ * A surface whose image is a cut-out for the `foliage` effect: it DRAWS in the clip list AND tests alpha. Both come from the same two functions the draw uses (`surfaceDelayList` picks the
+ * list, `surfaceDrawState().alphaTest` the reference), so a ClipMap combined with Alpha, InvAlpha or Additive (drawn blended in the alpha list, never tested) and a ClipMap combined with
+ * Translucent only (drawn in the clip list with reference 0) are not marked: their image never takes the alpha-scaled coverage chain.
+ */
+export function isClipCutout(type: number): boolean {
+  return surfaceDelayList(type) === 'clip' && surfaceDrawState(type).alphaTest;
+}
+
 const NO_BYTES = new Uint8Array(0);
 /** A refused override's first-miss time is forgotten after this long (nothing asked for it: its object is gone); a fresh miss then starts a new window. */
 const MISS_FIRST_KEEP_MS = 3_600_000;
@@ -374,7 +383,7 @@ export class ModelLib {
       if (hasTexture && s.origTextureId) {
         const id = `t:${s.origTextureId}:${s.origPaletteId}:${isClip ? 1 : 0}:${clamp ? 1 : 0}`;
         const seen = datMissEpoch();
-        const r = this.acquire(id, this.whole(() => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }), clamp, true, isTranslucentOnlyType(s.type), surfaceDrawState(s.type).alphaTest);
+        const r = this.acquire(id, this.whole(() => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }), clamp, true, isTranslucentOnlyType(s.type), isClipCutout(s.type));
         if (r === REFUSED) degraded = true; // decoded, but the arrays are full even for a shrunk copy: retried once a layer is freed
         else if (r) { layer = r.h; imageId = r.id ?? id; baseImageId = id; paletted = r.paletted; cutouts = r.cutouts; degraded = r.id !== undefined; } // a shrunk copy is retried at full size too
         else if (!noDatMissSince(seen)) { degraded = true; awaitSince = this.startWaiting(); baseImageId = id; } // not decodable YET (streaming): the flat colour until the file arrives (`retryOnArrival`); a file the dat lacks falls to the colour for good
@@ -484,7 +493,7 @@ export class ModelLib {
       // A binding drawing a flat colour may now take a shrunk copy; one already on a shrunk copy only moves when the full image fits (a shrunk-for-shrunk swap would churn layers).
       const flat = b.imageId.startsWith('c:');
       const seen = datMissEpoch();
-      const r = this.acquire(id, this.whole(() => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }), clamp, flat, isTranslucentOnlyType(s.type), surfaceDrawState(s.type).alphaTest);
+      const r = this.acquire(id, this.whole(() => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }), clamp, flat, isTranslucentOnlyType(s.type), isClipCutout(s.type));
       if (r === REFUSED) continue; // still full: tried again after the next layer is freed
       if (!r) {
         if (!noDatMissSince(seen)) { if (!waiting) b.awaitSince = this.startWaiting(); continue; } // (its texture or palette) still on its way: tried at the next arrival
@@ -622,7 +631,7 @@ export class ModelLib {
     const scan = isTranslucentOnlyType(s.type);
     const seen = datMissEpoch();
     const whole = this.whole(decode);
-    const alphaTested = surfaceDrawState(s.type).alphaTest;
+    const alphaTested = isClipCutout(s.type);
     let r = this.acquire(imageId, whole, clamp, scan, false, alphaTested);
     if (r === REFUSED && this.flushGrace() > 0) r = this.acquire(imageId, whole, clamp, scan, false, alphaTested);
     if (r === REFUSED) return OVERRIDE_REFUSED;
