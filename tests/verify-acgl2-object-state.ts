@@ -715,15 +715,12 @@ describe('the link\'s boundaries', () => {
     setPartTranslucency(b.children[0], 1);
     expect(rec.partHidden[0]).toBe(1);
   });
-  it('initLocalPlayerObject links the script anchor to the record, starts it unfaded and undegraded, and writes nothing else to the node (the parts are filed by fileSelfParts)', () => {
+  it('initLocalPlayerObject starts the self record unfaded and undegraded and files no part (C13c: the script anchor is the record itself; the parts are filed by fileSelfParts)', () => {
     const rec = new ObjectRecord(); rec.viewerFadeQ = 1000000;
     initLocalPlayerObject({ name: 'me', setupId: 1, objScale: 2 } as never, rec);
     expect(rec.viewerFadeQ).toBe(0);
     expect(rec.noDegrade).toBe(true);
     expect(rec.objScale).toBe(2);
-    expect(anchor.name).toBe('');
-    expect(anchor.scale.x).toBe(1);
-    expect(anchor.children.length).toBe(0);
     expect(rec.partCount).toBe(0);
   });
 });

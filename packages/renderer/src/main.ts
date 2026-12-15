@@ -10504,9 +10504,7 @@ async function main() {
         const obj = serverObjectManager?.objectForRecord(anchor);
         if (obj) return serverObjectManager!.setNoDraw(obj.guid, on);
         // C13c: a DAT static's anchor hides its emitters through the same flag the streamer's ring hides it with (what the node's `visible` was).
-        const sa = staticAnchorRecords.anchorOf(anchor);
-        if (sa) { sa.visible = !on; return true; }
-        return false;
+        return staticAnchorRecords.setNoDraw(anchor, on);
       },
       // DECOMP.anim-hooks-filtered — DefaultScript[Part] hooks →
       // CPhysicsObj::play_default_script @ 005132b0: the anchor's server

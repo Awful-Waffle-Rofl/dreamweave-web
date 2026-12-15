@@ -88,6 +88,17 @@ export class StaticAnchorRecords {
   /** The Setup `rec`'s anchor was made for (what its sound table falls back to), or undefined. */
   setupIdOf(rec: ObjectRecord): number | undefined { return this.byRecord.get(rec)?.setupId; }
 
+  /**
+   * A NoDraw hook on a static anchor's record (`PhysicsScriptPlayer`'s `setNoDraw` dep): the anchor hides, so the static script driver hides its emitters (what the node's `visible`
+   * was). False when `rec` is no anchor of this store.
+   */
+  setNoDraw(rec: ObjectRecord, on: boolean): boolean {
+    const anchor = this.byRecord.get(rec);
+    if (anchor === undefined) return false;
+    anchor.visible = !on;
+    return true;
+  }
+
   /** A new anchor at `spec.pose` with its Setup's rest part frames. */
   make(spec: StaticAnchorSpec): StaticAnchor {
     const guid = this.nextGuid++;

@@ -50,7 +50,7 @@ describe('EnvCellRenderer.createCellAnchors (stubbed cell)', () => {
     const r = rendererWith({ cell, setups: { 0x020001eb: { defaultScript: 0x3300000b }, 0x02000999: { defaultScript: 0 }, 0x020001ec: { defaultScript: 0x33000010 } } });
     const records = new StaticAnchorRecords();
     const made: number[] = [];
-    const g = r.createCellAnchors(CELL, (spec) => { made.push(spec.setupId); expect(spec.setup!.defaultScript).toBeGreaterThan(0); return records.make(spec); })!;
+    const g = r.createCellAnchors(CELL, (spec) => { made.push(spec.setupId); expect((spec.setup as unknown as { defaultScript: number }).defaultScript).toBeGreaterThan(0); return records.make(spec); })!;
     expect(g.cellId).toBe(CELL);
     expect(g.visible).toBe(true);
     expect(g.anchors).toHaveLength(2);

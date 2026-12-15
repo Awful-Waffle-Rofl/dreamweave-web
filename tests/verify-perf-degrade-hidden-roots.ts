@@ -1,5 +1,6 @@
 /**
- * PERF.degrade-visible-cells (2026-12-05) - DegradeLod.updateParts skips the parts of server objects that are not
+ * C13c: the draw gate (DRAW_GATE_KEY, which skipped the parts under a hidden gated root) is gone: no object has a scene root to carry it (C1b-3f-5). What is left here is the
+ * per-part control and the shared object-level distances, plus the record's drawn flag (below). Originally (PERF.degrade-visible-cells, 2026-12-05) updateParts skipped the parts of server objects that are not
  * drawn this frame, and works out the object-level distances once per object instead of once per part.
  *
  * Retail: RenderDeviceD3D::UpdateObjCell @ 005a0690 runs only for the cells DrawBlock @ 005a17c0 draws, so an
@@ -35,7 +36,6 @@ const PARTS_PER_OBJECT = 3;
 const VIEWER_A = new THREE.Vector3(10, 2, -20);
 const VIEWER_B = new THREE.Vector3(-140, 4, 90);
 /** The objects that go hidden between the two updates. */
-const isHiddenAtB = (i: number): boolean => i % 4 === 1;
 
 interface Scene { scene: THREE.Scene; lod: DegradeLod; roots: THREE.Group[]; parts: THREE.Object3D[][]; }
 
@@ -91,7 +91,7 @@ const GOLDEN_B: number[] = [3,3,3,2,2,2,3,3,3,3,3,3,3,3,3,3,3,3,1,1,1,3,3,3,3,3,
 
 const flat = <T,>(per: T[][]): T[] => per.flat();
 
-describe('DegradeLod.updateParts - hidden roots are skipped, visible output identical', () => {
+describe('DegradeLod.updateParts - every part is evaluated, the per-object distances are shared', () => {
   afterEach(() => vi.restoreAllMocks());
 
   it('control: with every root visible it evaluates every part and picks the origin/main levels', () => {
@@ -100,61 +100,12 @@ describe('DegradeLod.updateParts - hidden roots are skipped, visible output iden
     s.lod.updateParts(VIEWER_A, s.scene);
     expect(levelsOf(s)).toEqual(GOLDEN_A);
     expect(levelFor).toHaveBeenCalledTimes(OBJECTS * PARTS_PER_OBJECT);
-    expect(s.lod.lastUpdate).toEqual({ evaluated: OBJECTS * PARTS_PER_OBJECT, skippedHidden: 0, objects: OBJECTS, fastSkipped: 0, groupsEvaluated: 0, paramChanges: 0 }); // the per-part path (lodfast off here): the grouped path's counters stay 0
+    expect(s.lod.lastUpdate).toEqual({ evaluated: OBJECTS * PARTS_PER_OBJECT, objects: OBJECTS, fastSkipped: 0, groupsEvaluated: 0, paramChanges: 0 }); // the per-part path (lodfast off here): the grouped path's counters stay 0
     s.lod.updateParts(VIEWER_B, s.scene);
     expect(levelsOf(s)).toEqual(GOLDEN_B);
     // the goldens exercise every level and differ, so the comparison means something
     expect(new Set(GOLDEN_A)).toEqual(new Set([0, 1, 2, 3]));
     expect(GOLDEN_A).not.toEqual(GOLDEN_B);
-  });
-
-  it('hidden gated roots: no level work for their parts, they keep the stale level, visible parts match origin/main', () => {
-    const s = buildScene();
-    s.lod.updateParts(VIEWER_A, s.scene);
-    s.roots.forEach((root, i) => {
-      root.userData[DegradeLod.DRAW_GATE_KEY] = true;
-      if (isHiddenAtB(i)) root.visible = false;
-    });
-    const hiddenRoots = s.roots.filter((_, i) => isHiddenAtB(i)).length;
-    const levelFor = vi.spyOn(s.lod, 'levelFor');
-    s.lod.updateParts(VIEWER_B, s.scene);
-
-    const visibleParts = (OBJECTS - hiddenRoots) * PARTS_PER_OBJECT;
-    expect(hiddenRoots).toBeGreaterThan(10);
-    expect(levelFor).toHaveBeenCalledTimes(visibleParts);
-    expect(s.lod.lastUpdate).toEqual({ evaluated: visibleParts, skippedHidden: hiddenRoots * PARTS_PER_OBJECT, objects: OBJECTS - hiddenRoots, fastSkipped: 0, groupsEvaluated: 0, paramChanges: 0 }); // the per-part path (lodfast off here): the grouped path's counters stay 0
-    const got = levelsOf(s);
-    const rootOf = flat(s.parts.map((ps, i) => ps.map(() => i)));
-    got.forEach((level, k) => {
-      expect(level, `part ${k} of object ${rootOf[k]}`).toBe(isHiddenAtB(rootOf[k]) ? GOLDEN_A[k] : GOLDEN_B[k]);
-    });
-    // some hidden parts would have moved, so "stale" is observable
-    expect(rootOf.some((r, k) => isHiddenAtB(r) && GOLDEN_A[k] !== GOLDEN_B[k])).toBe(true);
-  });
-
-  it('a hidden root that is not gated is still evaluated (only roots with a pre-updateParts visibility pass qualify)', () => {
-    const s = buildScene();
-    s.roots.forEach((root, i) => { if (isHiddenAtB(i)) root.visible = false; });
-    s.lod.updateParts(VIEWER_B, s.scene);
-    expect(s.lod.lastUpdate.skippedHidden).toBe(0);
-    expect(levelsOf(s).length).toBe(GOLDEN_B.length);
-    // levels from a fresh scene at viewer B alone: nothing was skipped, so every part took origin/main's level
-    const fresh = buildScene();
-    fresh.lod.updateParts(VIEWER_B, fresh.scene);
-    expect(levelsOf(s)).toEqual(levelsOf(fresh));
-    expect(levelsOf(fresh)).toEqual(GOLDEN_B);
-  });
-
-  it('the player\'s own parts (NO_DEGRADE) stay at level 0 even under a gated hidden root', () => {
-    const s = buildScene();
-    s.lod.updateParts(VIEWER_A, s.scene);
-    const root = s.roots[2];
-    expect(s.parts[2].some(p => p.userData.acDegrade.level !== 0)).toBe(true);
-    root.userData[DegradeLod.DRAW_GATE_KEY] = true;
-    root.userData[DegradeLod.NO_DEGRADE_KEY] = true;
-    root.visible = false;
-    s.lod.updateParts(VIEWER_B, s.scene);
-    expect(s.parts[2].map(p => p.userData.acDegrade.level)).toEqual([0, 0, 0]);
   });
 
   it('object-level distances are worked out once per object, not once per part', () => {
