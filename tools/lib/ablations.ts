@@ -291,11 +291,18 @@ export const BUILDING_ROOTS_JS = `() => {
 }`;
 
 /**
- * There is no three sky object to hide since C4-sk layer 4: every GfxObj sky object is a record layer or a SkyPass draw of acgl2's, and `skyObjectsGroup` holds only the Setup anchors (empty
- * carriers). Hiding it would measure nothing and read as "the sky is free", so the row fails loudly instead. Cost the sky through acgl2's own sky pass (`?acgl2sky=0`, knobs.sky) instead.
+ * The three sky objects (SkyboxRenderer.skyObjectsGroup). Since C4-sk layer 4 the group holds only the Setup anchors (empty carriers); every GfxObj sky object is a record layer or a SkyPass
+ * draw of acgl2's. Hiding a group with no mesh would measure nothing and read as "the sky is free", so a group with no mesh under it fails the row loudly. Cost the sky through acgl2's own sky
+ * pass (`?acgl2sky=0`, knobs.sky) instead.
  */
 export const SKY_ROOTS_JS = `() => {
-  throw new Error('sky.hidden: no three sky objects since C4-sk layer 4 (skyObjectsGroup holds only the Setup anchors); the sky is drawn by acgl2 - use the acgl2sky knob to cost it');
+  const sb = window.__ac.skybox; const out = [];
+  if (sb && sb.skyObjectsGroup) {
+    let meshes = 0; sb.skyObjectsGroup.traverse((o) => { if (o.isMesh) meshes++; });
+    if (meshes === 0) throw new Error('sky.hidden: skyObjectsGroup holds no mesh (only the Setup anchors since C4-sk layer 4); the sky is drawn by acgl2 - use the acgl2sky knob to cost it');
+    out.push(sb.skyObjectsGroup);
+  }
+  return out;
 }`;
 
 /**
@@ -1166,7 +1173,7 @@ export const ABLATIONS: readonly Ablation[] = [
   hiddenKind('scenery.hidden', 'hides the pooled landscape scenery (sceneryinst_*: trees, rocks, plants); landblock statics (staticinst_*) are not touched', poolRoots('sceneryinst')),
   hiddenKind('statics.hidden', 'hides the pooled landblock statics (staticinst_*: wells, carts, signs); scenery (sceneryinst_*) is not touched', poolRoots('staticinst')),
   particlesHidden,
-  hiddenKind('sky.hidden', 'UNAVAILABLE since C4-sk layer 4: no three sky object is left to hide, so the row throws (see SKY_ROOTS_JS); the sky is acgl2\'s', SKY_ROOTS_JS),
+  hiddenKind('sky.hidden', 'hides the three sky objects (skyObjectsGroup); since C4-sk layer 4 that group has no mesh, so on a current build the row throws (see SKY_ROOTS_JS): the sky is acgl2\'s', SKY_ROOTS_JS),
   hudHidden,
   renderNull,
   interiorsHidden,
