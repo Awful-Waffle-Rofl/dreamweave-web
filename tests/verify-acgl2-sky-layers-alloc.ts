@@ -53,7 +53,7 @@ describe('the sky layer record: readers and writer allocate nothing per frame', 
   probe('readDome', (rec, sink) => () => { const d = readDome(rec); if (d) sink[0] += d.opacity; });
   probe('skyDetailTargets', (rec, sink) => () => { sink[0] += skyDetailTargets(rec).domes; });
 
-  it('SkyboxRenderer\'s disc writer (updateDiscs: the frame that writes shown, turn and place of the sun and moons, with the live and the timeline phase) over a built sky', () => {
+  it('SkyboxRenderer\'s disc writer (updateDiscs: the frame that writes shown, turn and place of the sun and moons, with the live and the timeline phase, both through the evaluator\'s typed array) over a built sky', () => {
     setEdition({ edition: 'dreamweave', features: { automation: false } });
     const rec = createSkyDiscRecord();
     const desc = { tickSize: 30, lightTickSize: 30, dayGroups: [{ chanceOfOccur: 5, dayName: 'T', skyObjects: [obj(0x01001348, { beginTime: 0.16, endTime: 0.94, beginAngle: -23, endAngle: 203 })], skyTime: [row(0.2, 0), row(0.6, 0)] }] } as never;

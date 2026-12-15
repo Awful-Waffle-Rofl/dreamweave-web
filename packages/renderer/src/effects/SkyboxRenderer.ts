@@ -507,7 +507,7 @@ export class SkyboxRenderer {
     hide.fogOverrideActive = this.fogOverrideActive;
     // The two phases go in through the evaluator's typed array, not as call arguments (a boxed heap number per double argument otherwise: acgl2 README "Allocation rules").
     f.inp[0] = this.timeOfDay;
-    f.inp[5] = this.timelineTimeOfDay;
+    f.inp[5] = this.skyObjectsOnTick ? this.tickTimeOfDay : this.timeOfDay; // timelineTimeOfDay, inline: a getter returning a double is a heap number per call
     f.updateIn(hide);
     const ds = this.discRec.discs;
     for (let k = 0; k < ds.length; k++) {
