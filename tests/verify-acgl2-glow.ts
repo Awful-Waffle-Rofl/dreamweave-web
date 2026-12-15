@@ -302,7 +302,7 @@ describe('the host: the gain rule and the frame input', () => {
     // y = 0.225 is the middle of the smoothstep (0.5), at level 1: day 0.5
     expect(glowGain(0.225, 1)).toBeCloseTo(0.8 * (1 - 0.85 * 0.5), 9);
   });
-  const ctx = (lights: boolean, sealed: boolean) => ({ effects: { lights }, env: { sealedInterior: () => sealed } }) as never;
+  const ctx = (lights: boolean, sealed: boolean) => ({ effects: { lights }, env: { sealedInterior: () => sealed, indoorView: () => false } }) as never;
   const sky = (sunY: number, level: number) => ({ sunDir: new Float64Array([0, sunY, 0]), sunIntensity: level }) as never;
   it('GlowHost writes the daylight gain when the lights effect is on and the viewer is outdoors, 0 otherwise, and clears it after the frame', () => {
     const record = createGlowRecord();

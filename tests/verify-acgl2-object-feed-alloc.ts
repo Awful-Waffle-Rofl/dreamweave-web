@@ -15,7 +15,7 @@ import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { recordFromRoot } from './_harness/objectRecordFixture.ts';
 import { hangCopy } from './_harness/heldCopyFixture.ts';
 import { controlGrowth, youngGrowth } from './_harness/youngGrowth.ts';
-import { allocPerFrame, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
+import { allocPerFrame, CONTROL_MIN_BYTES_PER_FRAME, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 import { SelfFeedSource } from '../packages/renderer/src/dreamweave/acgl2/selfSource.ts';
 import { applyViewerFade } from '../packages/renderer/src/scene/ViewerFade.ts';
 import { LIGHT_HIGH } from '../packages/renderer/src/world/SelectionLighting.ts';
@@ -336,5 +336,24 @@ describe('server-object feed: the kept-lit path, bytes per update', () => {
     const control = worst(() => { r.step(); keep = new Array<number>(128).fill(1.5); }); // the probe's positive control: one array per frame on top of the kept path
     void keep;
     expect(control).toBeGreaterThan(800_000);
+  });
+});
+
+/** E7: the weapon-glow scan walks the feed's held copies every 15 frames (`forEachHeldCopy`): with a bound visitor it builds no closure, no iterator, no array. */
+describe('E7: forEachHeldCopy allocates nothing per walk', () => {
+  it('8 holders with a held copy each, a bound visitor: under the probe ceiling, with a positive control', () => {
+    const r = build('held');
+    expect(r.drawn()).toBe(N * PARTS); // the control that the copies are attached: held copies exist to be visited
+    let sum = 0;
+    const visit = (h: number, g: number): void => { sum = (sum + h + (g & 7)) | 0; };
+    const step = (): void => { r.feed.forEachHeldCopy(visit); };
+    step();
+    expect(sum, 'the walk visited copies').not.toBe(0);
+    const got = allocPerFrame(step, { frames: 2000, warmup: 20000 });
+    console.log(`forEachHeldCopy: ${describeAlloc(got)}`);
+    expect(got.bytesPerFrame, describeAlloc(got)).toBeGreaterThan(-1);
+    expect(got.bytesPerFrame, describeAlloc(got)).toBeLessThan(8);
+    const ctl = positiveControl();
+    expect(ctl.bytesPerFrame, describeAlloc(ctl)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
   });
 });

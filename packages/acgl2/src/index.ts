@@ -33,8 +33,10 @@ import { PortalTunnel } from './world/PortalTunnel.js';
 import { Particles } from './particles/Particles.js';
 import { HorizonRing } from './world/HorizonRing.js';
 import { MarkerPass } from './world/Markers.js';
+import { PostChain } from './post/PostChain.js';
 import { SkyPass, type SkyFrameInput } from './sky/SkyPass.js';
 import { SkyGradient } from './sky/SkyGradient.js';
+import { SkyProbe, type SkyProbeOptions } from './sky/SkyProbe.js';
 import { CellLib } from './world/CellLib.js';
 import { CellLoader, type CellLoaderStats, type CellStabs } from './world/CellLoader.js';
 import { CellBakeCache, StaticLightPool, SEALED_CELL_AMBIENT, MAX_STATIC_LIGHTS, type CellBakeResult } from './world/CellBake.js';
@@ -49,6 +51,10 @@ import { MISS_POLL_MS, structuralMisses } from './world/MissGate.js';
 import { CellLayerTexture, TerrainTextures } from './world/Terrain.js';
 import { TEX_UNIT_ALPHA, TEX_UNIT_TERRAIN } from './gl/Units.js';
 
+export * from './post/PostStage.js';
+export * from './post/PostChain.js';
+export * from './post/IdentityStage.js';
+export { compilePostProgram, POST_VERTEX, POST_COPY_FRAGMENT, POST_COPY_DEPTH_FRAGMENT } from './post/shaders.js';
 export * from './gl/Capabilities.js';
 export * from './gl/GlStateCache.js';
 export * from './gl/MeshArena.js';
@@ -88,6 +94,10 @@ export * from './particles/Particles.js';
 export { SkyPass, type SkyFrameInput, type SkyStats } from './sky/SkyPass.js';
 export { SkyGradient, GRADIENT_IDLE_FREE_FRAMES } from './sky/SkyGradient.js';
 export { SkyVeil } from './sky/SkyVeil.js';
+export {
+  SkyProbe, SkyProbeSchedule, SKY_PROBE_HAZE, SKY_PROBE_WATER, SKY_PROBE_TOD_JUMP, SKY_PROBE_MOVE_M, SKY_PROBE_NEAR, SKY_PROBE_FAR, SKY_PROBE_FACE_FORWARD, SKY_PROBE_FACE_UP, skyProbeFaceView, skyProbeProjection,
+  type SkyProbeOptions, type SkyProbeState, type SkyProbeStars,
+} from './sky/SkyProbe.js';
 export { SkyCloudDetail } from './sky/SkyCloudDetail.js';
 export * from './world/Markers.js';
 export { HorizonRing, IDLE_FREE_FRAMES, RING_POLY_OFFSET_FACTOR, RING_POLY_OFFSET_UNITS, type HorizonRingStats } from './world/HorizonRing.js';
@@ -165,6 +175,18 @@ export interface FrameInput {
    */
   glowGain?: number;
   /**
+   * The hemisphere ambient tint (docs/acgl2-dropped-enhanced.md section 4): the render ambient is tinted by the world-up component of each surface normal, cool sky colour above, warm
+   * ground colour below (`hemiTint`, shaders/common.ts), on the landscape, objects and the env cells (not the horizon ring, which the old step never tinted). true: on (Frame.look.x = 1). false or omitted: off, and every program computes
+   * exactly what it did before. A sealed interior (cell frame mode 2) is off whatever this says. The host sets it from the `hemi` effect.
+   */
+  hemi?: boolean;
+  /**
+   * The weapon glow's gain this frame (the DreamWeave elemental weapon light, `ServerObjects.setGlow`; docs/acgl2-dropped-enhanced.md section 7): the intensity of every glowing object's
+   * light is multiplied by it, in BOTH tables the light reaches - the outdoor glow region (land and mesh) and the dynamic lights of the env cells (the cell program). 0 or omitted: the
+   * feature is off and no weapon light is collected. It is separate from `glowGain` because the viewer's own gain rule differs (a lamp never lights a dungeon, a weapon does).
+   */
+  weaponGlowGain?: number;
+  /**
    * Anisotropic filtering for every texture array: the model and surface textures and both terrain arrays (colour and alpha maps,
    * which three's TextureSamplerPrefs filters the same way as every registered texture). Retail's Texture Filtering = Anisotropic
    * samples at the device's cap. The max anisotropy wanted, clamped to the device's (EXT_texture_filter_anisotropic; 1 or an absent
@@ -195,6 +217,12 @@ export interface FrameInput {
    */
   farLodScheme?: FarLodScheme;
   /**
+   * Far shading (docs/acgl2-dropped-enhanced.md section 10): reduced terrain blocks (side 4 / 2 / 1) are built with the normals of the FULL-resolution grid at their vertices instead of the
+   * coarse grid's, so distant hills keep their slopes. true: a reduced block takes them. false or omitted: the retail coarse normals. The mode is part of the mesh-cache key, so a change re-plans every
+   * loaded reduced block (the other variant is built under the LOD build budget and the block switches at once; the old variant stays cached until the block unloads). The host sets it from the `farShading` effect.
+   */
+  farShading?: boolean;
+  /**
    * PENDING: the AC1999 Landscape Detail Textures box. Retail's landscape detail pass is off in the ToD / EoL client and acgl2 draws none, so it is only carried
    * into `Acgl2.options`. true when omitted.
    */
@@ -223,6 +251,11 @@ export interface FrameInput {
    * omitted = no sky state is evaluated (a host that keeps three.js drawing the sky passes none).
    */
   sky?: SkyFrameInput;
+  /**
+   * The colour the host cleared this frame to (fog colour while the fog is on outdoors, else the scene background, else black; display-encoded rgb), for a sky probe's faces to clear to the
+   * same colour where no sky draw covers them. Read during the frame only (the host may reuse the array). Absent: a probe clears to the fog colour, else black.
+   */
+  skyProbeClear?: ArrayLike<number>;
 }
 
 /**
@@ -359,6 +392,8 @@ export class Acgl2 {
    */
   readonly glow = new GlowIndex();
   private glowWasLive = false;
+  /** The weapon glow lights of this frame (`ServerObjects.collectGlow` with no pool): they go to the glow region through `glow.setWeapons`. Cleared every frame. */
+  private readonly weaponLights = new LightList();
   /** The camera `beginFrame` was last given (f64, copied: the Frame block and the light positions must be relative to the SAME camera). */
   private readonly frameCamera = new Float64Array(3);
   private cameraKnown = false;
@@ -391,6 +426,11 @@ export class Acgl2 {
   readonly horizon: HorizonRing | null = null;
   /** The world markers (M6): the host's quest glyphs, pin and nav beams, patrol rings and labels, handed over as data and drawn at the end of `drawAlpha` while `markers.active`. Null until the programs are built. */
   readonly markers: MarkerPass | null = null;
+  /**
+   * The post chain (F1): the host's frame draws into its offscreen scene target while a registered stage is enabled, and finishes with a composite onto the default framebuffer (post/PostChain.ts).
+   * Always present; it allocates nothing and issues no GL call until a stage is enabled. Register stages with `post.register`.
+   */
+  readonly post: PostChain;
   /** The sky gradient sphere (M6): DreamWeave's layer under the sky objects, handed over by the host and drawn first by `drawSky(t, 0)` while `skyGradient.active`. Null until the programs are built. */
   readonly skyGradient: SkyGradient | null = null;
   /** The sky's weather-carrier particle layers (A4.5b), [before the world, after it]: started with `startSkyParticle`, laid out in `beginFrame`, drawn by `drawSky`. Null until `attachDats`. */
@@ -409,6 +449,7 @@ export class Acgl2 {
     this.initOpts = init;
     const gl = init.gl;
     this.gl = gl;
+    this.post = new PostChain(gl);
     this.caps = readCapabilities(gl);
     this.cache = new GlStateCache(gl);
     this.executor = new Executor(this.cache, this.caps.multiDraw, init.executor);
@@ -1015,6 +1056,9 @@ export class Acgl2 {
     const os = this.objStatic, od = this.objDynamic;
     os.clear(); od.clear();
     this.serverObjects?.collectLights(this.poolLookup, os, od);
+    // The DreamWeave weapon glow (a wielded element weapon, a missile in flight) lights the cell too: its light joins the dynamic list, ranked from its object's origin like any other.
+    const wg = f.weaponGlowGain ?? 0;
+    if (wg > 0) this.serverObjects?.collectGlow(this.poolLookup, od, wg);
     // The player, not the eye: `Render::insert_light` @ 0054d1b0 ranks a static light by its squared distance to `player_pos`, so in third person the nearest-N follows the
     // player and not the boom. The pose is the viewer light's (the player 2 m up), handed over whether or not the light is on; before one arrives the camera stands in.
     const pp = this.playerPos;
@@ -1109,7 +1153,14 @@ export class Acgl2 {
     const gain = f.glowGain ?? 0;
     const sealed = w.cellFrameActive && w.cellFrameMode === 2;
     const want = gain > 0 && !sealed;
-    if (!w.cellFrameActive && (want || this.glowWasLive)) this.beginLights(); // outdoors nothing else fills the table
+    // The weapon lights: collected only while the host asks (the effect off = no list walk, nothing written), and not for a sealed viewer (no land, no mesh draws there).
+    const wl = this.weaponLights;
+    wl.clear();
+    const wg = f.weaponGlowGain ?? 0;
+    if (wg > 0 && !sealed) this.serverObjects?.collectGlow(null, wl, wg);
+    if (wl.count > 0 || this.glow.weaponCount > 0) this.glow.setWeapons(wl);
+    const wantW = wl.count > 0;
+    if (!w.cellFrameActive && (want || wantW || this.glowWasLive)) this.beginLights(); // outdoors nothing else fills the table
     return this.glow.fill(this.lightTable, this.frameCamera, want ? gain : 0);
   }
 
@@ -1125,6 +1176,10 @@ export class Acgl2 {
   private skyAfterOn = false;
   private submitMs = 0;
   private lastFrame: FrameInput | null = null;
+  /** The sky probes `createSkyProbe` made, stepped by `drawSky(t, 0)` (empty = nothing runs). */
+  private readonly skyProbes: SkyProbe[] = [];
+  /** Where the next `stepSkyProbes` starts looking for a probe with a face due (round robin: with two probes at periodS 0 neither starves). */
+  private skyProbeNext = 0;
 
   /** The anisotropy last asked for, so a terrain array made by a later `attachDats` starts at it. */
   private wantAniso = 1;
@@ -1357,7 +1412,42 @@ export class Acgl2 {
     // Pass 1 only while GameSky::Draw @ 00506ff0 draws it (the player outside AND weather enabled), pass 0 with a sky state; the emitters keep running either way.
     const layer = (pass === 0 ? this.skyBeforeOn : this.skyAfterOn) ? this.skyParticles?.[pass] : undefined;
     if (layer) { this.bindTarget(t); drawn += layer.draw(0) + layer.draw(1); }
+    if (pass === 0 && this.skyProbes.length > 0) this.stepSkyProbes(t);
     return drawn;
+  }
+
+  /**
+   * A sky probe (F2, `sky/SkyProbe.ts`): acgl2's own sky rendered into a small cube texture from the camera, one face per frame, on a cadence (`SKY_PROBE_HAZE`, `SKY_PROBE_WATER`). `drawSky(t, 0)` steps it
+   * after its own draws. The caller reads `probe.texture` / `probe.ready` / `probe.state` and `dispose()`s it. Null while the GL core is unhealthy.
+   */
+  createSkyProbe(opts: SkyProbeOptions): SkyProbe | null {
+    if (!this.healthState.ok) return null;
+    const p = new SkyProbe(this, opts);
+    this.skyProbes.push(p);
+    return p;
+  }
+
+  /** A disposed probe leaves the list at once (`SkyProbe.dispose` calls this). */
+  releaseSkyProbe(p: SkyProbe): void {
+    const i = this.skyProbes.indexOf(p);
+    if (i >= 0) this.skyProbes.splice(i, 1);
+  }
+
+  /**
+   * Step the sky probes (pass 0 of `drawSky`, after its own draws): ONE face per frame across all of them, however many probes exist (a haze probe and a water probe never double the
+   * frame's cost). The probes take turns, starting after the one that drew last; a probe with no face due costs one schedule check. Then the host's target and the world's Frame block are bound again.
+   */
+  private stepSkyProbes(t: DrawTarget): void {
+    const f = this.lastFrame, w = this.world, ps = this.skyProbes;
+    if (!f || !w) return;
+    const n = ps.length;
+    let drew = false;
+    for (let k = 0, i = this.skyProbeNext % (n || 1); k < n && !drew; k++, i = i + 1 >= n ? 0 : i + 1) {
+      const p = ps[i];
+      if (p.isDisposed) continue;
+      if (p.step(f, w.frameUboInput, t.height)) { drew = true; this.skyProbeNext = i + 1; }
+    }
+    if (drew) { this.bindTarget(t); this.ubos?.bind(); }
   }
 
   /**
@@ -1385,13 +1475,27 @@ export class Acgl2 {
   }
 
   /** The alpha list, back to front. Call after everything opaque (including the host's own passes). */
-  drawAlpha(t: DrawTarget): void {
+  drawAlpha(t: DrawTarget, deferMarkers = false): void {
     const w = this.world;
     if (!w) throw new Error(NOT_READY);
     // The particle alpha records go INTO the world's list by distance (executeWithParticles); with none, the plain list.
     this.runWorldList(w.alphaList, w.alphaCount, t, -1, this.particles !== null && this.particles.recordCount(1) > 0, this.landAlphaDrawn ? this.alphaFrom : 0);
-    this.markers?.draw(this.frameCamera); // M6: the host's world markers, after the alpha list (the target is still bound); draws nothing unless the host set `active`
+    if (!deferMarkers) this.markers?.draw(this.frameCamera); // M6: the host's world markers, after the alpha list (the target is still bound); draws nothing unless the host set `active`
   }
+
+  /**
+   * The world markers, on their own (F1): the host calls this INSTEAD of the marker draw inside `drawAlpha(t, true)` when the world went through the post chain, after the chain's composite,
+   * on the default framebuffer, so a marker is never post-processed. It must run every frame the markers were deferred (the pass frees its retired GPU objects in `draw`).
+   */
+  drawMarkers(t: DrawTarget): void {
+    const m = this.markers;
+    if (!m) return;
+    if (m.active) this.bindTarget(t);
+    m.draw(this.frameCamera);
+  }
+
+  /** Whether the marker pass will draw this frame (the host asks before it decides to keep the scene depth for the post composite). */
+  markersActive(): boolean { return this.markers?.active === true; }
 
   /**
    * `webglcontextrestored`: every GL object is gone. Rebuild what is GPU-side from the CPU-side records: recompile the programs, new
@@ -1419,8 +1523,10 @@ export class Acgl2 {
     this.particles?.contextLost();
     this.horizon?.contextLost();
     this.markers?.contextLost();
+    this.post.contextLost();
     this.skyGradient?.contextLost();
     this.sky?.contextLost();
+    for (const p of this.skyProbes) p.contextLost();
     this.world.rebuildUbos(this.ubos!);
     this.world.rebuildArena(this.arena!);
     this.loader?.rebuild(this.arena!);
@@ -1483,10 +1589,13 @@ export class Acgl2 {
     this.offArrival = null;
     this.stopPoll?.();
     this.viewports?.dispose();
+    for (const p of this.skyProbes) p.dispose();
+    this.skyProbes.length = 0;
     this.particles?.dispose();
     this.sky?.dispose();
     this.horizon?.dispose();
     this.markers?.dispose();
+    this.post.dispose();
     this.skyGradient?.dispose();
     this.arena?.dispose();
     this.textures?.dispose();
