@@ -26,7 +26,6 @@ import {
 } from '../packages/renderer/src/models/TextureSamplerPrefs.js';
 import { eraLightColor, lightColourRule } from '@ac/world-geom/lightingMath.js';
 import { SkyboxRenderer } from '../packages/renderer/src/effects/SkyboxRenderer.js';
-import { initObjectLights } from '../packages/renderer/src/effects/ObjectLights.js';
 import type { LightInfo } from '../packages/dat-parser/src/file-types/SetupModel.js';
 
 const R1999 = eraClientRules(eraProfile('ac1999-retail'));
@@ -181,18 +180,5 @@ describe('light colour: white at its own level on 1999, the DAT colour elsewhere
     }
   });
 
-  it('object lights: a torch is white at its intensity on 1999, its colour elsewhere', () => {
-    lightColourRule.value = R1999.world.lightColour;
-    const [w] = initObjectLights(new THREE.Group(), [light()], false, null);
-    expect(w.color.toArray()).toEqual([1, 1, 1]);
-    expect(w.intensity).toBe(3);
-    for (const r of [EOR, DM]) {
-      lightColourRule.value = r.world.lightColour;
-      const [c] = initObjectLights(new THREE.Group(), [light()], true, null);
-      expect(c.color.r).toBeCloseTo(0xc8 / 255, 6);
-      expect(c.color.g).toBeCloseTo(0x96 / 255, 6);
-      expect(c.color.b).toBeCloseTo(0x64 / 255, 6);
-      expect(c.intensity).toBe(3);
-    }
-  });
+  // Object lights (a torch white at its intensity on 1999, its colour elsewhere): acgl2 builds them now, pinned in tests/verify-acgl2-object-lights.ts.
 });

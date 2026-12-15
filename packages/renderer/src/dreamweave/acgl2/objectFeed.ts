@@ -29,7 +29,7 @@ import type { Acgl2ObjectKnobs } from './switch.js';
  *   with no `part_N` child that carries its own translucency are all drawn by acgl2, written through its per-part `setTranslucency` / `setLuminosity` /
  *   `setDiffuse` (`syncPartsOf`, retail `CPhysicsPart::SetTranslucency @ 0050e670`, `SetLuminosity @ 0050e5f0`, `SetLighting @ 0050e400`), so a creature mid
  *   fade, mid script or cloaked never goes missing under a frame that has no three fallback. A held copy that carries a light, a translucent item or per-part
- *   state is attached the same way (the light's carrier stays lit under the hidden part: the part is marked NO_DRAW, ObjectLights.ts).
+ *   state is attached the same way (its Setup lights are acgl2's and stay while the part is hidden).
  *   - every kind the knobs turned off.
  *
  * WHAT ACGL2 DRAWS WITH ITS OWN MATERIAL STATE (A4.7, retail-matched; the rules and addresses are in tests/verify-acgl2-object-state.ts):
@@ -52,7 +52,7 @@ import type { Acgl2ObjectKnobs } from './switch.js';
  *
  * Allocation: measured in isolation by tests/verify-acgl2-object-feed-alloc.ts (80 objects, outdoor, indoor, animated, held copies: 0.04 to 0.09 B per
  * object per frame, pinned under 8 B), not proven zero. The maps are walked with member callbacks, the pose matrix and cell id are scratch buffers, the cell
- * lookup is cached per object (`cellVersion`), `objectLightsOf` returns a shared empty array, and the drawn list is written by index.
+ * lookup is cached per object (`cellVersion`), and the drawn list is written by index.
  */
 
 /** Part rows to reserve in acgl2's dynamic band when the host feeds objects: `RECOMMENDED_DYNAMIC_PARTS` of @ac/acgl2 (a test pins them equal; this package cannot import it at runtime). */
@@ -93,11 +93,20 @@ export interface FeedDesc {
 export interface Acgl2ObjectTarget {
   /** `physicsState`: the host's PhysicsState (LightingOn / Static decide the Setup lights acgl2 builds, #482; a layer without it ignores the field). */
   /** `noDegrade` (A5.4): the object's parts never degrade (the local player's own model, `DegradeLod.NO_DEGRADE_KEY`: CPhysicsPart::UpdateViewerDistance @ 0050e030). */
-  create(init: { setupId: number; objScale?: number; placement?: number; desc?: FeedDesc | null; physicsState: number; noDegrade?: boolean }): number;
+  create(init: { setupId: number; objScale?: number; placement?: number; desc?: FeedDesc | null; physicsState: number; noDegrade?: boolean; lightTint?: readonly [number, number, number] | null }): number;
   setPose(h: number, entry: ArrayLike<number>, frames?: ArrayLike<FeedFrame | null | undefined> | null, cells?: ArrayLike<number> | null, nCells?: number): boolean;
   attach(holder: number, item: number, location: number, placement?: number): boolean;
   detach(item: number): boolean;
-  hide(h: number): boolean;
+  /**
+   * Unfile the object. Its Setup lights STAY (retail `set_hidden @ 00514c60` / `set_nodraw @ 0050fca0` leave the LIGHTLIST in its cell) unless `leaveWorld` is true: the
+   * object is in no cell (`leave_cell @ 00510f50` -> `RemoveLightsFromCell @ 00517ef0`), or acgl2 does not hold it. A target without the argument leaves the lights as it always did.
+   */
+  hide(h: number, leaveWorld?: boolean): boolean;
+  /**
+   * Draw the object's parts when it is posed (true, the default) or leave them undrawn (false): an undrawn object is still posed into its cells, so its Setup lights follow it
+   * (retail NoDraw and the children of a Hidden parent: no-draw bits, the object stays in its cell). An attached item has its own flag.
+   */
+  setDrawn?(h: number, drawn: boolean): boolean;
   remove(h: number): boolean;
   /** Whether the object is filed in any cell list now (see `DynamicParts.isFiled`). */
   isFiled(h: number): boolean;
@@ -128,7 +137,7 @@ export interface Acgl2PickRay {
 /** The slice of the host's `ServerObject` the feed reads. */
 export type FeedObject = Pick<ServerObject,
   'guid' | 'setupId' | 'itemType' | 'objectDescFlags' | 'basePalette' | 'subPalettes' | 'textureChanges' | 'animPartChanges' |
-  'wielderId' | 'placement' | 'translucency' | 'lostCell' | 'outOfWorld' | '_culledByCell' | 'lightLevels' | 'physics' | 'physicsState' | 'record'>;
+  'wielderId' | 'placement' | 'translucency' | 'lostCell' | 'outOfWorld' | '_culledByCell' | 'lightLevels' | 'physics' | 'physicsState' | 'record'> & { readonly setupHasLights?: boolean };
 
 /** What the feed gives `appearance.set`: the converted ObjDesc (renderer `buildAppearanceOverrides`, minus the part changes, which `create` takes). */
 export interface FeedAppearance { perPartTextureOverrides?: Map<number, Map<number, number>>; paletteColors?: number[] }
@@ -153,6 +162,8 @@ export interface ObjectFeedSources {
   appearanceOf?(obj: FeedObject): FeedAppearance | null;
   /** The local player (A4.7b), or null (no character, logged out). Called once per frame; the answer is ONE object the host rewrites in place (nothing is allocated per call). Absent: three draws the player. */
   player?(): FeedPlayer | null;
+  /** The colour a white Setup light of this object takes (DreamWeave's spell projectile glow), or null for the dat's. Called once per create. Absent: the dat colours. */
+  lightTintOf?(obj: FeedObject): readonly [number, number, number] | null;
 }
 
 /** The local player as the host gives it to the feed (see ObjectFeedSources.player). */
@@ -230,6 +241,8 @@ class PartCache {
 
 class HeldRec extends PartCache {
   h = -1;
+  /** The copy is attached but not drawn (`setDrawn(h, false)`): its holder is Hidden or not drawn and the copy carries Setup lights, which stay (set_hidden gives a child NoDraw only). */
+  undrawn = false;
   readonly mat = new MatState();
   seen = true;
   ok = false;
@@ -284,6 +297,10 @@ class ObjRec extends PartCache {
   animPartChanges: unknown = null;
   /** Posed and filed on the last update: three's part nodes are hidden this frame. */
   posed = false;
+  /** The layer's object is undrawn (`setDrawn(h, false)`) and posed into its cell for its Setup lights only: NoDraw / Hidden / cell-culled and lit (retail keeps its lights in the cell). */
+  undrawn = false;
+  /** The layer still holds this object's Setup lights in a cell while it is not drawn (it was unfiled with its lights kept, or kept undrawn): a `leaveWorld` unfile takes them out even when `posed` is already false. */
+  lightsKept = false;
   /** The env cell id last asked about, the hub version it was asked at and the answer. */
   cellId = 0;
   cellVer = -1;
@@ -317,6 +334,9 @@ const STALE_LIT: LightingLevels = { luminosity: NaN, diffuse: NaN } as LightingL
 
 /** The host's PhysicsState as an int32 (0 when the object has none). */
 function stateOf(o: Pick<FeedObject, 'physicsState'>): number { const p = o.physicsState; return typeof p === 'number' ? p | 0 : 0; }
+
+/** The object has Setup lights that burn: its Setup has LightInfos (the host noted it) and PhysicsState has LightingOn (`CPartArray::InitLights @ 00518c00`, `set_state @ 00514dd0`). */
+export function carriesLights(o: Pick<FeedObject, 'setupHasLights'>, ps: number): boolean { return o.setupHasLights === true && (ps & PhysicsState.LightingOn) !== 0; }
 
 /** The scale the layer would use for an ObjScale (it takes a non-finite or non-positive one as 1). */
 function scaleOf(s: number): number { return s > 0 && s < Infinity ? s : 1; }
@@ -575,7 +595,19 @@ export class Acgl2ObjectFeed {
     if (!take || !live) {
       // Not drawn by acgl2 this frame: whatever it holds is unfiled (three draws it, or nobody should).
       this.decline(!take ? this.wantWhy : FeedWhy.NotLive, guid);
-      if (rec) { rec.gen = this.gen; this.unfile(rec); }
+      // A NoDraw / Hidden / culled object that burns Setup lights (or holds a copy that does) is still IN its cell in retail (`set_nodraw @ 0050fca0`, `set_hidden @ 00514c60`: no-draw bits only):
+      // it is built if it never was drawn, kept undrawn and posed every frame so its lights follow it. One that is in no cell, or that nothing lights, is unfiled as before.
+      if (take && !self && this.keepLit(t, obj, guid, kind, rc, rec, ps0)) return;
+      if (rec) {
+        rec.gen = this.gen;
+        // The state still reaches the layer while the object is not drawn: a LightingOn edge on a NoDraw lamp changes its lights (`set_state @ 00514dd0`), drawn or not.
+        if (rec.h >= 0 && ps0 !== rec.physicsState) { rec.physicsState = ps0; try { t.setPhysicsState(rec.h, ps0); } catch (err) { this.faults++; this.onError('state', err); } }
+        // An unlit NoDraw / Hidden / culled-by-cell object (taken, in the world) has no lights to take out; one that lost its cell, left the world or is not taken is in no cell.
+        // A LIT one got here because keepLit declined it (outdoors, a cell acgl2 does not hold, no cell): it is not in a cell acgl2 lights, so its lights go too (R1: a lamp that was drawn and
+        // then turned NoDraw there would otherwise keep its light at the old pose), and so do the lights of one kept undrawn that no longer qualifies.
+        if (rec.undrawn && rec.h >= 0 && !carriesLights(obj, ps0)) this.teardown(rec); // the lamp went out while kept: nothing left to light, its layer object goes (its handle with it)
+        else this.unfile(rec, !take || !!obj.lostCell || !!obj.outOfWorld || rec.undrawn || carriesLights(obj, ps0));
+      }
       return;
     }
     if (!rec) {
@@ -592,6 +624,8 @@ export class Acgl2ObjectFeed {
       else { rec.redressAt = this.frame + rec.redressDelay; rec.redressDelay = nextRetryDelay(rec.redressDelay, true, ++rec.redressFails); }
     }
     if (rec.kind !== kind) this.recharacter(t, rec, kind); // the same layer object, a new kind: the caster rule follows
+    // It was kept undrawn for its lights (NoDraw, Hidden, culled): drawn again. `lightsKept` stays until the pose below, so a decline before it still takes the lights out.
+    if (rec.undrawn) { rec.undrawn = false; t.setDrawn?.(rec.h, true); }
     // The held copies first. An ITEM is drawn only when every copy on it is (hiding a part hides the copy under it); a character is always drawn:
     // a copy acgl2 does not take (no desc for the item, a refused attach) is left out, never the creature or player holding it.
     const complete = this.syncCopies(t, rec, obj, rc);
@@ -615,10 +649,61 @@ export class Acgl2ObjectFeed {
     const ok = t.setPose(rec.h, this.entry, self ? this.player!.frames : this.sources.frames(guid), nCells > 0 ? this.cellBuf : null, nCells);
     if (!ok || !t.isFiled(rec.h)) { this.decline(FeedWhy.NotFiled, guid); this.unfile(rec); return; }
     this.syncMaterial(t, rec.h, rec.mat, obj.lightLevels, rc.viewerFadeQ, this.partScratch, mixed, rc);
-    rec.posed = true;
+    rec.posed = true; rec.lightsKept = false;
     rc.drawnFrame = this.frame;
     this.drawnN++;
     if (this.whyByGuid !== null) this.whyByGuid.set(guid, FeedWhy.Drawn);
+  }
+
+  /**
+   * An object that is not drawn this frame but is in a cell and carries Setup lights (its own, or a held copy's) stays in acgl2 UNDRAWN and is posed each frame, so its lights follow
+   * it (retail: NoDraw, Hidden and a culled cell are state bits and a no-draw on the parts; only `leave_cell @ 00510f50` takes the lights out of the cell). The object is built here
+   * when it was never drawn (NoDraw or Hidden from its first sighting). True when this object is dealt with, false to unfile it as an object with nothing to light.
+   * Outdoors (no env cell) nothing is lit, so the object is not kept.
+   */
+  private keepLit(t: Acgl2ObjectTarget, obj: FeedObject, guid: number, kind: ObjectKind, rc: ObjectRecord, rec0: ObjRec | undefined, ps0: number): boolean {
+    if (!t.setDrawn) return false;
+    if (obj.lostCell || obj.outOfWorld) return false;
+    if (!carriesLights(obj, ps0) && !this.heldLit(rc)) return false;
+    const cell = this.cellOf(rc);
+    if (cell === 0 || cell === -1) return false; // an env cell id is above 2^31, so a negative int32 is a cell; 0 is outdoors and -1 an unknown one
+    if (this.sources.cellHeld) {
+      const ver = this.sources.cellVersion ? this.sources.cellVersion() : -1;
+      const r = rec0;
+      if (r && r.h >= 0 && r.cellId === cell && r.cellVer === ver && ver >= 0) { if (!r.cellOk) return false; }
+      else if (!this.sources.cellHeld(cell >>> 0)) return false;
+    }
+    let rec = rec0;
+    if (!rec) { rec = new ObjRec(); rec.gen = this.gen; this.recs.set(guid, rec); }
+    rec.gen = this.gen;
+    if (rec.h < 0) {
+      if (this.frame < rec.retryAt) { this.refusedNow++; return true; }
+      if (this.dressesNow >= this.dressCap() && recoloured(obj) && kind === 'item') { this.refusedNow++; return true; }
+      if (!this.build(t, rec, obj, kind, rc)) { this.refusedNow++; return true; }
+    }
+    if (rec.kind !== kind) this.recharacter(t, rec, kind);
+    if (ps0 !== rec.physicsState) { rec.physicsState = ps0; try { t.setPhysicsState(rec.h, ps0); } catch (err) { this.faults++; this.onError('state', err); } }
+    const sc = scaleOf(rc.objScale);
+    if (sc !== rec.scale) { if (!t.setScale(rec.h, sc)) { this.unfile(rec); return true; } rec.scale = sc; }
+    if (!rec.undrawn) { rec.undrawn = true; t.setDrawn(rec.h, false); rec.posed = false; }
+    this.syncCopies(t, rec, obj, rc, true);
+    this.cellBuf[0] = cell;
+    this.writeEntry(rc);
+    if (!t.setPose(rec.h, this.entry, this.sources.frames(guid), this.cellBuf, 1)) { this.unfile(rec); return true; }
+    rec.lightsKept = true;
+    return true;
+  }
+
+  /** Whether any held copy of the holder carries Setup lights (a lit torch in the hand of an object that is not drawn). */
+  private heldLit(rc: ObjectRecord): boolean {
+    const list = rc.held;
+    for (let i = 0; i < list.length; i++) {
+      const g = list[i].heldGuid;
+      if (g === 0) continue;
+      const item = this.sources.objects().get(g as number);
+      if (item && carriesLights(item, stateOf(item))) return true;
+    }
+    return false;
   }
 
   private readonly dropStale = (rec: ObjRec, guid: number): void => {
@@ -735,7 +820,7 @@ export class Acgl2ObjectFeed {
     let h = -1;
     this.creates++;
     try {
-      h = t.create({ setupId: obj.setupId, objScale: rc.objScale, placement: obj.placement, desc: obj, physicsState: stateOf(obj), noDegrade: rc.noDegrade });
+      h = t.create({ setupId: obj.setupId, objScale: rc.objScale, placement: obj.placement, desc: obj, physicsState: stateOf(obj), noDegrade: rc.noDegrade, lightTint: this.sources.lightTintOf ? this.sources.lightTintOf(obj) : null });
     } catch (err) { this.faults++; this.onError('create', err); }
     const character = rec.self || kind !== 'item';
     if (h < 0) { this.refuse(rec, character, obj.setupId); return false; }
@@ -838,7 +923,7 @@ export class Acgl2ObjectFeed {
     if (t && rec.h >= 0) this.removeFrom(t, rec.h);
     // The layer frees the held copies with their holder (ServerObjects.remove): their handles go too.
     for (let i = 0; i < rec.held.length; i++) if (rec.held[i].h >= 0) this.guidOfHandle.delete(rec.held[i].h);
-    rec.h = -1; rec.posed = false; rec.held.length = 0;
+    rec.h = -1; rec.posed = false; rec.undrawn = false; rec.lightsKept = false; rec.held.length = 0;
   }
 
   private removeFrom(t: Acgl2ObjectTarget, h: number): void {
@@ -853,12 +938,17 @@ export class Acgl2ObjectFeed {
     this.refuse(rec, rec.self || rec.kind !== 'item', -1);
   }
 
-  /** Unfile the object (it draws nothing until its next pose) and let three keep its parts. */
-  private unfile(rec: ObjRec): void {
-    if (!rec.posed) return;
+  /**
+   * Unfile the object (it draws nothing until its next pose). Its Setup lights stay where its last pose put them unless `leaveWorld`: the retail NoDraw / Hidden bits and a cell the
+   * flood or the host culled leave the LIGHTLIST in its cell (`set_hidden @ 00514c60`, `set_nodraw @ 0050fca0`), while an object that left the world, lost its cell or that acgl2 cannot
+   * hold is in no cell (`leave_cell @ 00510f50`).
+   */
+  private unfile(rec: ObjRec, leaveWorld = true): void {
+    if (!rec.posed && !(leaveWorld && rec.lightsKept)) return;
     rec.posed = false;
+    rec.lightsKept = !leaveWorld;
     const t = this.target;
-    if (t && rec.h >= 0) { try { t.hide(rec.h); } catch (err) { this.faults++; this.onError('hide', err); this.fault(rec); } }
+    if (t && rec.h >= 0) { try { t.hide(rec.h, leaveWorld); } catch (err) { this.faults++; this.onError('hide', err); this.fault(rec); } }
   }
 
   private forgetAll(): void {
@@ -879,8 +969,8 @@ export class Acgl2ObjectFeed {
    * draws it WITHOUT the copy, which has no node to hang on any more (C1b-3d-3). An item holder with a held copy is not reachable in the shipped data: only creatures wield
    * (`kind !== 'item'`); the only non-Creature weenies with a wield create-list are three arrow weenies (ace_world_prod: 3 of 3139 holders), never a wielder on the wire.
    */
-  private syncCopies(t: Acgl2ObjectTarget, rec: ObjRec, holder: FeedObject, rc: ObjectRecord): boolean {
-    const hiddenHolder = (stateOf(holder) & PhysicsState.Hidden) !== 0;
+  private syncCopies(t: Acgl2ObjectTarget, rec: ObjRec, holder: FeedObject, rc: ObjectRecord, holderUndrawn = false): boolean {
+    const hiddenHolder = holderUndrawn || (stateOf(holder) & PhysicsState.Hidden) !== 0;
     const held = rec.held;
     for (let i = 0; i < held.length; i++) held[i].seen = false;
     let complete = true;
@@ -906,8 +996,12 @@ export class Acgl2ObjectFeed {
       hr = new HeldRec(crc, crc.epoch, crc.heldGuid); held.push(hr);
     }
     hr.seen = true;
-    // `set_hidden @ 00514c60` gives the holder's children NoDraw: the copy leaves acgl2 (and stays under the holder's hidden-for-three part), the holder stays drawn.
-    if (hiddenHolder) { if (hr.h >= 0) this.removeFrom(t, hr.h); hr.h = -1; hr.ok = false; hr.wasEligible = false; return true; }
+    // `set_hidden @ 00514c60` gives the holder's children NoDraw: the copy is not drawn, the holder stays drawn. A copy that burns Setup lights stays ATTACHED and undrawn (retail
+    // `set_parent @ 00515a90`: a child of a hidden parent is NoDraw only, it stays in the parent's cell with its lights, `enter_cell @ 00510ed0`); any other copy leaves acgl2.
+    if (hiddenHolder) {
+      const it = rec.self ? undefined : this.sources.objects().get(hr.guid as number);
+      if (!it || !carriesLights(it, stateOf(it)) || !t.setDrawn) { if (hr.h >= 0) this.removeFrom(t, hr.h); hr.h = -1; hr.ok = false; hr.wasEligible = false; hr.undrawn = false; return true; }
+    }
     // Re-evaluated every frame: the selection, a fade, a light added to the copy and the knobs can all change after the attach.
     const item = rec.self ? this.player!.heldItem(hr.guid as number) : this.sources.objects().get(hr.guid as number);
     const eligible = this.heldEligible(item, hr);
@@ -928,6 +1022,7 @@ export class Acgl2ObjectFeed {
       // heldEligible left this frame's walk of the copy in heldScratch. The player's copies fade with the player (the viewer fade is on its root).
       this.syncMaterial(t, hr.h, hr.mat, item.lightLevels, rec.self ? this.player!.record.viewerFadeQ : 0, this.heldScratch, this.heldMixed, hr.rc);
     }
+    if (hr.ok && hr.undrawn !== hiddenHolder) { hr.undrawn = hiddenHolder; t.setDrawn?.(hr.h, !hiddenHolder); }
     if (hr.ok) { this.copiesNow++; return true; }
     this.copiesRefusedNow++;
     return false;
@@ -979,7 +1074,7 @@ export class Acgl2ObjectFeed {
     try {
       h = t.create({ setupId: item.setupId, objScale: item.physics?.scale ?? 1, placement: place, desc: item, physicsState: stateOf(item) });
       if (h >= 0) {
-        hr.h = h;
+        hr.h = h; hr.undrawn = false;
         this.guidOfHandle.set(h, hr.guid as number);
         hr.mat.lit = null; hr.mat.t = 0; hr.mat.qp = -1; hr.mat.qv = -1; hr.mat.pm = null;
         const dressed = this.dress(t, h, item);

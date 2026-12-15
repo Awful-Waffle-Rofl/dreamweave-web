@@ -178,7 +178,7 @@ import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
 import { skyFog, skyLights } from '@ac/world-geom/records/skyLight.js';
 import { wireActionRootMotion } from './dreamweave/world/actionRootMotion.js';
 import { wireRemoteCorrection } from './dreamweave/world/remoteCorrection.js';
-import { wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
+import { lightTintSource, wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
 import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
 import { blackFrameOn, drainSliceOn, elidePartsOn } from './dreamweave/perf/perfSwitch.js';
@@ -21764,7 +21764,6 @@ async function main() {
   // discriminator between a movement-speed defect and a frame-pacing one.
   const frameStats = { frames: 0, rawDtTotal: 0, physDtTotal: 0, lastRawDt: 0, lastPhysDt: 0, droppedFrames: 0 };
 
-  // BUG.server-object-setup-lights — physics objects' Setup lights (ObjectLights) hang off their objects as disabled three point lights: no pool runs over them (DatLightBudget was deleted in C4-lt), acgl2 builds and pools its own lights from the cell and object records.
   const lodViewerPos = new THREE.Vector3();
   // BUG.ac1999-point-light-falloff — the 1999 pool (EraWorldRules.lightPool): acgl2 takes 0x43ffd0's caps (`FrameInput.ac1999LightCaps`).
   const ac1999LightPool = eraRules.world.lightPool === 'ac1999';
@@ -23879,6 +23878,7 @@ async function main() {
           cellHeld: (id) => acgl2CellHub.holds(id),
           cellVersion: () => acgl2CellHub.version,
           appearanceOf: (obj) => serverObjectManager?.appearanceOf(obj) ?? null,
+          lightTintOf: lightTintSource(() => serverObjectManager),
           player: selfSource.read,
         }, (where, err) => console.warn(`[acgl2] object feed ${where} failed`, err))),
       },

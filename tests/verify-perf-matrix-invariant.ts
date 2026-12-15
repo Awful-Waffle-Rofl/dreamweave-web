@@ -26,7 +26,7 @@ function rng(seed: number): () => number {
   return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 0x100000000; };
 }
 
-/** Like ObjectLightCarrier: world copied from an owner elsewhere in the scene. */
+/** Like the deleted ObjectLightCarrier: world copied from an owner elsewhere in the scene. */
 class Carrier extends THREE.Object3D {
   constructor(readonly owner: THREE.Object3D) { super(); this.matrixAutoUpdate = false; }
   override updateMatrixWorld(): void {

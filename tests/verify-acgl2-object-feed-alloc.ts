@@ -5,7 +5,7 @@
  */
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
-import { ItemType } from '@ac/shared';
+import { ItemType, PhysicsState } from '@ac/shared';
 import { Acgl2ObjectFeed, type Acgl2ObjectTarget, type FeedFrame, type FeedObject } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
 import type { Acgl2ObjectKnobs } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { acgl2FindUnderRay, type Acgl2PickObjects } from '../packages/renderer/src/dreamweave/acgl2/pick.ts';
@@ -35,6 +35,7 @@ class NullTarget implements Acgl2ObjectTarget {
   isFiled(): boolean { return true; }
   setScale(): boolean { return true; }
   setPhysicsState(): boolean { return true; }
+  setDrawn(): boolean { return true; }
   setTranslucency(): boolean { return true; }
   setLuminosity(): boolean { return true; }
   setDiffuse(): boolean { return true; }
@@ -52,7 +53,7 @@ class PickTarget extends NullTarget {
   }
 }
 
-function build(variant: 'outdoor' | 'cells' | 'frames' | 'held', low = false, target: Acgl2ObjectTarget = new NullTarget()): { step(): void; read(): number; drawn(): number; feed: Acgl2ObjectFeed; world: Map<number, FeedObject> } {
+function build(variant: 'outdoor' | 'cells' | 'frames' | 'held' | 'kept', low = false, target: Acgl2ObjectTarget = new NullTarget()): { step(): void; read(): number; drawn(): number; feed: Acgl2ObjectFeed; world: Map<number, FeedObject> } {
   const world = new Map<number, FeedObject>();
   const records: ObjectRecord[] = [];
   for (let i = 0; i < N; i++) {
@@ -60,7 +61,7 @@ function build(variant: 'outdoor' | 'cells' | 'frames' | 'held', low = false, ta
     for (let p = 0; p < PARTS; p++) { const part = new THREE.Group(); part.name = `part_${p}`; g.add(part); }
     // Every object has a record, as the host makes one with the mesh: its cell is an int32 (an env cell for the indoor variant, `low`: the same id below 2^31), a land cell
     // (isEnvCell false, so cell 0) for the rest. The record holds the int32 itself, so the feed's one load site never meets an id above 2^31 as a heap number.
-    const record = recordFromRoot(g, variant === 'cells' ? ((low ? 0x29b40100 : 0xa9b40100) + i) : (0xa9b40000 + i));
+    const record = recordFromRoot(g, variant === 'cells' || variant === 'kept' ? ((low ? 0x29b40100 : 0xa9b40100) + i) : (0xa9b40000 + i));
     if (variant === 'held' && i % 10 === 0) { // 8 holders, each with one held copy under part_1: the per-frame re-check of the copy (item lookup, eligibility, lights, recolouring)
       const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = (low ? 0x10000000 : 0x90000000) + i;
       hangCopy(g.children[1], copy);
@@ -69,6 +70,8 @@ function build(variant: 'outdoor' | 'cells' | 'frames' | 'held', low = false, ta
     world.set(0x80000100 + i, {
       guid: 0x80000100 + i, setupId: 0x02000001 + (i % 7), itemType: ItemType.Creature, objectDescFlags: 0, mesh: g, record, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [],
       wielderId: 0, placement: undefined, translucency: 0, physics: undefined,
+      // 'kept': a lamp that is NoDraw and lit in an env cell acgl2 holds: the feed builds it once and poses it undrawn every frame (keepLit), filing no part
+      physicsState: variant === 'kept' ? PhysicsState.NoDraw | PhysicsState.LightingOn : 0, setupHasLights: variant === 'kept', // one shape for every variant: a second shape makes the feed's reads polymorphic
     } as unknown as FeedObject);
   }
   if (variant === 'held') {
@@ -315,5 +318,23 @@ describe('part state on the record: bytes per update (allocPerFrame)', () => {
     expect(res.bytesPerFrame / M, describeAlloc(res)).toBeLessThan(8);
     const control = positiveControl({ frames: 400, windows: 8, warmup: 2000 });
     expect(control.bytesPerFrame, describeAlloc(control)).toBeGreaterThan(100);
+  });
+});
+
+// Last in the file on purpose: a describe that runs a lit NoDraw object through the feed before 'part state on the record' makes that probe's fade write box (640 B/frame), the feed's reads having seen a second shape of object first.
+describe('server-object feed: the kept-lit path, bytes per update', () => {
+  it('the kept-lit path (lit NoDraw lamps in held env cells: keepLit builds each once, then poses it undrawn every frame) allocates nothing once warm, and really runs: every lamp is created, none is drawn', () => {
+    const r = build('kept');
+    expect(r.drawn()).toBe(0); // nothing is drawn: the parts stay with three
+    const a = worst(() => r.step());
+    const kept = (r.feed as unknown as { recs: Map<number, { undrawn: boolean; lightsKept: boolean; posed: boolean }> }).recs;
+    let n = 0; for (const rec of kept.values()) if (rec.undrawn && rec.lightsKept) n++;
+    expect(n, 'every record is kept undrawn for its lights (an idle loop proves nothing)').toBe(N);
+    console.log(`ALLOC kept ${a} (${(a / (N * FRAMES)).toFixed(2)} B/object/frame)`);
+    expect(a / (N * FRAMES)).toBeLessThan(8);
+    let keep: number[] | null = null;
+    const control = worst(() => { r.step(); keep = new Array<number>(128).fill(1.5); }); // the probe's positive control: one array per frame on top of the kept path
+    void keep;
+    expect(control).toBeGreaterThan(800_000);
   });
 });
