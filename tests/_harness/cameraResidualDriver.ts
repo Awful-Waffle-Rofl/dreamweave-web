@@ -155,7 +155,7 @@ export interface ControllerStep {
 }
 
 /**
- * The CameraController over a scripted session on a fake clock: walking and strafing keys, mouse-look, zoom, the head, look-down, held rotate, a teleport (setPosition), 300 frames at
+ * The CameraController over a scripted session on a fake clock: walking and strafing keys, mouse-look, zoom, the head, look-down, held rotate, a teleport (setPosition), 330 frames at
  * varying dt. `makeController` builds it (base: over a three PerspectiveCamera; now: over its own pose).
  */
 export function runControllerSequence(makeController: () => CameraController): ControllerStep[] {
@@ -186,14 +186,16 @@ export function runControllerSequence(makeController: () => CameraController): C
     260: () => cc.startRotate('left'),
     280: () => cc.stopRotate(),
     284: () => cc.setMouseLook(true),
-    295: () => cc.setMouseLook(false),
+    328: () => cc.setMouseLook(false),
   };
-  for (let i = 0; i < 300; i++) {
+  for (let i = 0; i < 330; i++) {
     script[i]?.();
     if (i >= 100 && i < 130) cc.simulateMouseMove((r() - 0.5) * 40, (r() - 0.5) * 30);
-    // Pitch clamp: a long drag down then a longer one up, past the limits either way (the pitch stops at them).
+    // Pitch clamp: drags past the limit at both ends (the pitch stops at the upper elevation limit, then at the lower one).
     if (i >= 285 && i < 290) cc.simulateMouseMove(0, 600);
-    if (i >= 290 && i < 295) cc.simulateMouseMove(0, -1500);
+    if (i >= 290 && i < 300) cc.simulateMouseMove(0, -1500); // up to the upper elevation limit and held there
+    if (i === 300) cc.simulateMouseMove(1, 0); // a non-zero call with y = 0 resets the vertical extent (the dead band starts over)
+    if (i >= 301 && i < 326) cc.simulateMouseMove(0, 1500); // then back down through the whole range to the lower limit (the ground-distance floor) and held there
     const dt = 1 / 60 + (r() - 0.5) * 0.006;
     now += dt;
     cc.frameRate.push(dt);

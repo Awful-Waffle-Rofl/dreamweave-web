@@ -48,7 +48,7 @@ describe('surfaceViewerDistance over a scripted walk (outdoor and indoor cells, 
   });
 });
 
-describe('CameraController over a 300-frame scripted session (own pose: position, applied yaw / pitch, zoom)', () => {
+describe('CameraController over a 330-frame scripted session (own pose: position, applied yaw / pitch, zoom)', () => {
   const got = runControllerSequence(() => new CameraController());
   it('every frame matches the base sha exactly', () => {
     expect(got.length).toBe(CONTROLLER_GOLDEN.length);
@@ -59,11 +59,12 @@ describe('CameraController over a 300-frame scripted session (own pose: position
       expect([have.yaw, have.playerYaw, have.pitch, have.distance, ...have.boom], `frame ${i} state`).toEqual([want.yaw, want.playerYaw, want.pitch, want.distance, ...want.boom]);
     }
   });
-  it('drags the pitch to its limit and holds it there (one end only), and the sign of zero is part of the golden', () => {
-    const tail = got.slice(293).map((g) => g.pitch);
-    expect(new Set(tail).size).toBe(1);
-    expect(tail[0]).toBeLessThan(got[291]!.pitch);
-    expect(got[291]!.pitch).toBeLessThan(got[290]!.pitch);
+  it('drags the pitch to its limit at BOTH ends and holds it there, and the sign of zero is part of the golden', () => {
+    const pitches = got.slice(284).map((g) => g.pitch);
+    const hi = Math.max(...pitches), lo = Math.min(...pitches);
+    expect(hi).toBeGreaterThan(lo);
+    expect(pitches.filter((p) => p === hi).length).toBeGreaterThanOrEqual(3);
+    expect(pitches.filter((p) => p === lo).length).toBeGreaterThanOrEqual(3);
     expect(RIG_GOLDEN.some((s) => [...s.frameForward, ...s.sweep, ...s.eye].some((v) => Object.is(v, -0)))).toBe(true);
   });
   it('actually moves, turns and zooms (the script is not a no-op)', () => {
