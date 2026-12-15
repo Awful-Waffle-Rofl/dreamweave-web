@@ -103,7 +103,7 @@ describe('sky discs: the env main.ts builds hands the readers the renderer\'s re
     setEdition({ edition: 'dreamweave', features: { automation: false } });
     const rec = createSkyDiscRecord();
     const sky = buildSky(rec);
-    const env = createGfxWorldEnv({ skybox: sky as never, setupModels: { loadSetupModel: () => null }, serverObjects: () => null, playerRoot: () => null, equipment: () => null });
+    const env = createGfxWorldEnv({ skybox: sky as never, setupModels: { loadSetupModel: () => null }, serverObjects: () => null, equipment: () => null });
     expect(env.skyDiscs()).toBe(sky.discs);
     expect(env.skyDiscs()).toBe(rec);
     expect(env.skyDiscs()).not.toBe(NULL_ENV.skyDiscs());

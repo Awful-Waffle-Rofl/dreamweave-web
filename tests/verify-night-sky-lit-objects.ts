@@ -29,6 +29,7 @@ import {
   SkyboxRenderer, skyReplaceAt, applySkyReplace, type SkyMaterialState,
 } from '../packages/renderer/src/effects/SkyboxRenderer.js';
 import { applyRetailLighting, setSkyDiffuse, skyDiffuseOf, patchLambertVertex, SKY_DEFINE, SKY_DIFFUSE_UNIFORM } from '../packages/renderer/src/models/RetailLighting.js';
+import { SkyObjectsFrame } from '@ac/world-geom/skyFrame.js';
 import { retailLightingKindOf } from '@ac/world-geom/lightingMath.js';
 
 type Replace = { objectIndex: number; gfxObjId: number; rotate: number; transparent: number; luminosity: number; maxBright: number };
@@ -106,6 +107,8 @@ function stubModelRenderer() {
       g.add(mesh);
       return g;
     },
+    // the base sky box, the star dome and the cloud layer are record layers (C4-sk layers 2 and 3), not meshes: the surfaces they would draw
+    skyLayer: (gfxId: number) => (SURFACES[gfxId] ? [{ surfaceId: gfxId, mapped: true, additive: SURFACES[gfxId].additive }] : null),
     getSurface: (surfaceId: number) => {
       const s = SURFACES[surfaceId];
       return s ? { luminosity: s.luminosity } : null;
@@ -211,7 +214,7 @@ describe('VISUAL.night-sky-vs-retail: SkyboxRenderer lights its sky objects', ()
   }
 
   it('a one-sided sky part keeps its front-face culling', () => {
-    expect(entry(sunnyAt(0.5), 0).litMaterials[0].material.side).toBe(THREE.FrontSide);
+    expect(entry(sunnyAt(0.5), 3).litMaterials[0].material.side).toBe(THREE.FrontSide); // the non-disc arc (the base sky box is a record layer, the sun a disc: neither is a mesh)
   });
 
   it('every surface gets the retail-lit sky material, DAT Additive ones included', () => {
@@ -219,7 +222,7 @@ describe('VISUAL.night-sky-vs-retail: SkyboxRenderer lights its sky objects', ()
     // every sky part whatever its surface type; SetSurface @ 0059c4d0 lets
     // the Additive bit pick only the blend (SRCALPHA/ONE) and the fog.
     const sky = sunnyAt(0.994);
-    for (const i of [0, 1, 3, 4]) {
+    for (const i of [3]) {
       const e = entry(sky, i);
       expect(e.litMaterials).toHaveLength(1);
       expect(retailLightingKindOf(e.litMaterials[0].material)).toBe('sky');
@@ -232,41 +235,52 @@ describe('VISUAL.night-sky-vs-retail: SkyboxRenderer lights its sky objects', ()
     expect(glow.emissive.r).toBe(1);
   });
 
+  /** The frame evaluator over the Sunny group (what acgl2 lights the record layers with) at day phase `t`. */
+  function sunnyFrame(t: number): SkyObjectsFrame {
+    const desc = sunnySkyDesc() as unknown as { dayGroups: Array<{ skyObjects: never[]; skyTime: never[] }> };
+    const f = new SkyObjectsFrame(desc.dayGroups[0].skyObjects, desc.dayGroups[0].skyTime);
+    f.update(t, { weatherEnabled: true, playerOutside: true, fogOverrideActive: false });
+    return f;
+  }
+
   it('phase 0.994: stars keep Emissive 0 (lit only by the ambient), opaque', () => {
-    const stars = entry(sunnyAt(0.994), 1);
-    const m = stars.litMaterials[0].material;
-    expect(m.emissive.r).toBe(0);
-    expect(skyDiffuseOf(m)).toBe(1);
-    expect(m.opacity).toBe(1);
-    expect(stars.mesh.visible).toBe(true);
+    expect(entry(sunnyAt(0.994), 1)).toBeUndefined(); // the star dome is a record layer
+    const f = sunnyFrame(0.994);
+    expect(f.emissiveOf(1, 0)).toBe(0);
+    expect(f.diffuse[1]).toBe(1);
+    expect(f.opacity[1]).toBe(1);
+    const stars = sunnyAt(0.994).layers.layers.find((l) => l.index === 1)!;
+    expect([stars.opacity, stars.shown]).toEqual([1, true]);
   });
 
-  it('phase 0.994: the cloud layer takes Emissive = Diffuse = 0.15 and the lerped translucency', () => {
-    const clouds = entry(sunnyAt(0.994), 4);
-    const m = clouds.litMaterials[0].material;
-    expect(m.emissive.r).toBeCloseTo(0.15, 5);
-    expect(skyDiffuseOf(m)).toBeCloseTo(0.15, 5);
+  it('phase 0.994: the cloud layer takes Emissive = Diffuse = 0.15 and the lerped translucency (the frame evaluator\'s, the layer has no three mesh since C4-sk layer 2)', () => {
+    expect(entry(sunnyAt(0.994), 4)).toBeUndefined();
+    const desc = sunnySkyDesc() as unknown as { dayGroups: Array<{ skyObjects: never[]; skyTime: never[] }> };
+    const f = new SkyObjectsFrame(desc.dayGroups[0].skyObjects, desc.dayGroups[0].skyTime);
+    f.update(0.994, { weatherEnabled: true, playerOutside: true, fogOverrideActive: false });
+    expect(f.emissiveOf(4, 0)).toBeCloseTo(0.15, 5);
+    expect(f.diffuse[4]).toBeCloseTo(0.15, 5);
     // (0.994 - 0.96) / (0.999 - 0.96) of the way from 0 to 100.
     const frac = (0.994 - 0.96) / (0.999 - 0.96);
-    expect(m.opacity).toBeCloseTo(1 - frac, 2);
+    expect(f.opacity[4]).toBeCloseTo(1 - frac, 2);
   });
 
   it('phase 0.994: the sky box is opaque with Emissive 0.11; at noon 1.0', () => {
-    const box = entry(sunnyAt(0.994), 0);
-    const m = box.litMaterials[0].material;
-    expect(m.emissive.r).toBeCloseTo(0.11, 5);
-    expect(m.transparent).toBe(false);
-    expect(m.opacity).toBe(1);
-    expect(box.mesh.visible).toBe(true);
-    const noon = entry(sunnyAt(0.5), 0).litMaterials[0].material;
-    expect(noon.emissive.r).toBeCloseTo(1.0, 5);
+    expect(entry(sunnyAt(0.994), 0)).toBeUndefined(); // the sky box is a record layer
+    const f = sunnyFrame(0.994);
+    expect(f.emissiveOf(0, 1)).toBeCloseTo(0.11, 5);
+    expect(f.opacity[0]).toBe(1);
+    const box = sunnyAt(0.994).layers.layers.find((l) => l.index === 0)!;
+    expect([box.base, box.opacity, box.shown]).toEqual([true, 1, true]);
+    expect(sunnyFrame(0.5).emissiveOf(0, 1)).toBeCloseTo(1.0, 5);
   });
 
   it('translucency 1.0 stops the object drawing (CPhysicsPart::SetTranslucency)', () => {
     // Noon: the star dome's transparent column is 100.
-    const stars = entry(sunnyAt(0.5), 1);
-    expect(stars.state.translucency).toBe(1);
-    expect(stars.mesh.visible).toBe(false);
+    const f = sunnyFrame(0.5);
+    expect(f.opacity[1]).toBe(0); // translucency 1
+    expect(f.visible[1]).toBe(0);
+    expect(sunnyAt(0.5).layers.layers.find((l) => l.index === 1)!.shown).toBe(false);
   });
 });
 

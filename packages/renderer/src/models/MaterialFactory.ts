@@ -555,6 +555,16 @@ export class MaterialFactory {
   }
 
   /**
+   * What a sky layer reader asks of a Surface (three-free, nothing is cached or uploaded): whether the surface asks for a texture (`surfaceTextureSource` finds one: the retail
+   * material has a map) and whether it blends additively (`surfaceBlendsAdditive`). Null for an unreadable Surface. The sky layer record reads it (ModelRenderer.skyLayer).
+   */
+  surfaceLayerPart(surfaceId: number): { mapped: boolean; additive: boolean } | null {
+    const surface = this.getSurface(surfaceId);
+    if (!surface) return null;
+    return { mapped: surfaceTextureSource(surface, undefined, undefined, undefined) !== null, additive: surfaceBlendsAdditive(surface.type) };
+  }
+
+  /**
    * Load and parse a Surface from portal.dat.
    */
   private loadSurface(surfaceId: number): Surface | null {
