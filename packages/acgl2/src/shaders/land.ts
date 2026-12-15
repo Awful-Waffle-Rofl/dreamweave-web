@@ -21,7 +21,7 @@
 import { CELL_BLOCKS_PER_ROW, CELL_BLOCKS_PER_ROW_LOG2, CELL_TEXELS_PER_BLOCK } from '../gl/Capabilities.js';
 import { GLSL_SHADOW_FRAGMENT, GLSL_SHADOW_VERTEX } from './shadow.js';
 import {
-  GLSL_BLOCKS, GLSL_BLOCK_OFFSETS, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, encodeFunc, reencode, texelSample, GLSL_PRECISION, GLSL_VERTEX_FOG, GLSL_VERSION, surfaceFetch, vertexLight, type ShaderParams,
+  GLSL_BLOCKS, GLSL_BLOCK_OFFSETS, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_GLOW, GLSL_LIGHTS_BLOCK, encodeFunc, reencode, texelSample, GLSL_PRECISION, GLSL_VERTEX_FOG, GLSL_VERSION, surfaceFetch, vertexLight, type ShaderParams,
 } from './common.js';
 
 export function landVertex(_p: ShaderParams): string {
@@ -33,6 +33,8 @@ ${GLSL_BLOCKS}${GLSL_BLOCK_OFFSETS}uniform ivec2 u_draw;
 ${GLSL_VERTEX_FOG}${vertexLight('1.0')}${GLSL_SHADOW_VERTEX}out vec2 v_local;
 out vec2 v_uv;
 out vec3 v_light;
+out vec3 v_rel;
+out vec3 v_nrm;
 out vec2 v_fog;
 flat out int v_block;
 flat out int v_side;
@@ -47,6 +49,8 @@ void main() {
   v_sh = shadowCoord(rel, normalize(a_normal));
   v_sunShare = sunShareD(normalize(a_normal), 1.0);
   v_light = vertexLight(normalize(a_normal));
+  v_rel = rel;
+  v_nrm = a_normal;
   v_local = a_pos.xz;
   v_uv = a_uv;
   v_block = blk;
@@ -58,13 +62,15 @@ void main() {
 
 export function landFragment(p: ShaderParams): string {
   return `${GLSL_VERSION}${GLSL_PRECISION}precision highp usampler2D;
-${GLSL_BLOCKS}${surfaceFetch(p)}${GLSL_SHADOW_FRAGMENT}uniform sampler2DArray u_tex;
+${GLSL_BLOCKS}${GLSL_LIGHTS_BLOCK}${GLSL_GLOW}${surfaceFetch(p)}${GLSL_SHADOW_FRAGMENT}uniform sampler2DArray u_tex;
 uniform sampler2DArray u_terr;
 uniform sampler2DArray u_alpha;
 uniform usampler2D u_cells;
 in vec2 v_local;
 in vec2 v_uv;
 in vec3 v_light;
+in vec3 v_rel;
+in vec3 v_nrm;
 in vec2 v_fog;
 flat in int v_block;
 flat in int v_side;
@@ -93,12 +99,15 @@ float overlayOpacity(uint layerPlus1, int rot, vec2 ab, vec2 dpx, vec2 dpy) {
   return 1.0 - textureGrad(u_alpha, vec3(uv, float(layerPlus1) - 1.0), gx * lodScale(), gy * lodScale()).a; // the alpha map's sampler stage takes the bias too (retail sets all 16)
 }
 void main() {
+  // The glow term (lamp / torch light, gl/Lights.ts "Glow lights"): per fragment, added to the vertex light before retail's clamp. Zero lights: the loop is not entered.
+  vec3 glow = vec3(0.0);
+  if (u_lightCount.z > 0) glow = glowLight(v_rel, normalize(v_nrm));
   if (v_side == 0) {
     // A block packed without cell layers (block-offset w = 0): the base texture of the surface record in u_draw.y, plain uv.
     ivec2 st = surfaceTexel(v_slot);
     vec4 s0 = texelFetch(u_surfaces, st, 0);
     vec4 texel0 = texture(u_tex, vec3(v_uv, s0.y), u_sunColor.w);
-${reencode(p, 'texel0')}    o_color = vec4(retailColor(texel0.rgb, shadedLight(v_light), s0.w, v_fog, false), 1.0);
+${reencode(p, 'texel0')}    o_color = vec4(retailColor(texel0.rgb, shadedLight(v_light) + glow, s0.w, v_fog, false), 1.0);
     return;
   }
   float side = float(v_side);
@@ -141,7 +150,7 @@ ${reencode(p, 'texel0')}    o_color = vec4(retailColor(texel0.rgb, shadedLight(v
     }
   }
   vec4 texel = vec4(c, 1.0);
-  o_color = vec4(retailColor(texel.rgb, shadedLight(v_light), 0.0, v_fog, false), 1.0);
+  o_color = vec4(retailColor(texel.rgb, shadedLight(v_light) + glow, 0.0, v_fog, false), 1.0);
 }
 `;
 }

@@ -566,6 +566,34 @@ function main(): unknown {
     a.setExecutorOptions({ coalesce: false });
   }
 
+  // 10a. the glow lights (the lamp / torch light, gl/Lights.ts "Glow lights"): the `land` and `mesh` fragment programs add, per fragment, col * ((N.L + 0.35) / 1.35) * (1 - d / range)^2 to the vertex
+  //      light (ambient 0.25 here) before retail's colour path. One lamp 1 m above the surface point of part 0 (range 10, colour 0.2): the expected pixel is worked by hand below, the same
+  //      for the terrain triangle (land) and the object triangle (mesh), at part 0 (the lamp straight above: d 1, N.L 1) and part 2 (1.2 m to the side: d 1.562, N.L 0.640). With no lamp (head z 0) the
+  //      frame is the plain ambient one: the term costs nothing and changes nothing.
+  {
+    const glowWant = (c: number[], lampDx: number): number[] => {
+      const dx = lampDx, dz = 1, d = Math.hypot(dx, dz), range = 10, w = 1 - d / range, nl = Math.min(1, Math.max(0, (dz / d + 0.35) / 1.35));
+      return mul(c, 0.25 + 0.2 * nl * w * w);
+    };
+    const lamp = (on: boolean): void => {
+      a.lightTable.reset(CAM);
+      if (on) a.lightTable.addGlow(ORIGIN + partX[0], -0.1, 1.5, 0.2, 0.2, 0.2, 10);
+      a.lights!.update(a.lightTable);
+    };
+    const landBatch2 = batch; // the same triangle at z 0.5
+    const landRows2 = [[PIPE_LAND, bucket4, 1, 0, landBatch2.firstIndex, landBatch2.count], [PIPE_LAND, bucket4, 2, 1, landBatch2.firstIndex, landBatch2.count]];
+    e.frame({ ambient: [0.25, 0.25, 0.25], objectAmbientScale: 2 }, [ORIGIN, 0, 0, ORIGIN - 0.6, 0, 0, ORIGIN + 0.6, 0, 0], CAM);
+    lamp(true);
+    check('glow, land: a lamp 1 m above part 0 lights it by (N.L + 0.35) / 1.35 * (1 - d / range)^2, and part 2 (1.2 m aside) less', draw(landRows2), [{ part: 0, want: glowWant(R, 0) }, { part: 2, want: glowWant(G, 1.2) }]);
+    lamp(false);
+    check('glow, land: no glow lights (head z 0): the plain ambient frame', draw(landRows2), [{ part: 0, want: mul(R, 0.25) }, { part: 2, want: mul(G, 0.25) }]);
+    frame({ ambient: [0.25, 0.25, 0.25] });
+    lamp(true);
+    check('glow, mesh: the same lamp lights the object triangles the same way', draw(rows3), [{ part: 0, want: glowWant(R, 0) }, { part: 2, want: glowWant(B, 1.2) }]);
+    lamp(false);
+    check('glow, mesh: no glow lights (head z 0): the plain ambient frame', draw(rows3), [{ part: 0, want: mul(R, 0.25) }, { part: 2, want: mul(B, 0.25) }]);
+  }
+
   // 10b. the `cell` program (A2.0): baked vertex colour + ambient + the part's dynamic lights, per vertex, Gouraud-interpolated, then * texel.
   //      The Lights block is filled to its LIMITS here (all 256 lights, a set at the last index 191, a set whose live entries sit in lanes 4-7 of
   //      its second ivec4 and refer to light indices 254 and 255), so a wrong `set * 2 + (k >> 2)` / `k & 3` index or stride fails on a real driver.

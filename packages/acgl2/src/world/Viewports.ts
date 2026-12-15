@@ -695,7 +695,7 @@ export class Viewport {
     cache.bindTexture2D(TEX_UNIT_PART_UV, h.parts.uv.texture); // read behind the part's scroll flag; a viewport row is never flagged today, but the sampler must not read another pass's texture
     cache.bindTexture2D(TEX_UNIT_SURFACES, h.surfaces.tex.texture);
     this.ubos.bind();
-    h.lights?.bind();
+    h.lights?.bindEmpty(); // the viewport has its own camera and lights: the world's block (camera-relative, glow lamps included) is not its
     this.clearTarget(rx, ry, rw, rh, image);
     const ctx = this.execCtx;
     ctx.vao = h.vao; ctx.pipelines = pl;
