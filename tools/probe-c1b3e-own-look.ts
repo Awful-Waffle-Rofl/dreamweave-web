@@ -66,6 +66,18 @@ if (STREAMED) {
   const whiteSamples = filed.filter((x) => x.drawn && x.white > 0.35);
   verdict('STREAMED', filed.length > 0 && whiteSamples.length === 0, { samples: samples.length, firstFiledMs: filed[0]?.t ?? null, whiteSamples: whiteSamples.length, maxWhite: Math.max(0, ...filed.map((x) => x.white)), datSet: 'datSet' });
   await shot(page, join(out, 'streamed-settled.png'));
+  // POSITIVE CONTROL: the same sampler must flag a white figure. A white block is laid over the sampled clip (the pipeline is the real one: screenshot, decode, count near-white pixels); every control sample has to read white.
+  await page.evaluate(`(() => { const d = document.createElement('div'); d.id = 'c1b3e3-white-control'; d.style.cssText = 'position:fixed;left:520px;top:160px;width:240px;height:400px;background:#fff;z-index:2147483647;pointer-events:none'; document.body.appendChild(d); })()`);
+  const control: number[] = [];
+  for (let i = 0; i < 5; i++) {
+    const clip = await page.screenshot({ clip: { x: 520, y: 160, width: 240, height: 400 }, timeout: 5000 }).catch(() => null);
+    if (!clip) { control.push(-1); continue; }
+    const png = PNG.sync.read(clip); let n = 0; for (let k = 0; k < png.data.length; k += 4) if (png.data[k] > 235 && png.data[k + 1] > 235 && png.data[k + 2] > 235) n++;
+    control.push(Math.round(n / (png.data.length / 4) * 1000) / 1000);
+    await page.waitForTimeout(100);
+  }
+  await page.evaluate(`document.getElementById('c1b3e3-white-control')?.remove()`);
+  verdict('STREAMED_CONTROL', control.length === 5 && control.every((x) => x > 0.35), { whiteReadings: control, threshold: 0.35 });
   await page.waitForTimeout(3000);
 }
 

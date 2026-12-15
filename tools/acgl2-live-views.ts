@@ -78,7 +78,12 @@ const PARTS_JS = `(() => {
     for (const part of root.children) for (const k of part.children) if (/^wielded_/.test(k.name)) bad('held-node-left', guid, -1, 0, k.name);
   };
   for (const [guid, o] of som.getAllObjects()) if (o.mesh && o.record && !o.wielderId) { check(guid, o.mesh, o.record); heldOf(guid, o.mesh, o.record, false); }
-  out.push({ kind: 'self-node-check', guid: 'self', note: 'unavailable: the player has no node since C1b-3e-3 (the record is the only state; this tool compares records with nodes)' });
+  // C1b-3e-3: the player has no node, so its part slots are not compared with one; its held items are records on the self record, counted and checked here (record-only).
+  { const sr = som.records.self; const n = sr.held.length; out.held += n; out.selfHeld += n;
+    for (const r of sr.held) {
+      if (!(r.heldGuid > 0) || !(r.heldLoc >= 0)) bad('held-unfiled', 'self', r.heldLoc, r.heldGuid, null);
+      if (r.held.length !== 0) bad('held-nested', 'self', r.heldLoc, r.held.length, 0);
+    } }
   return out;
 })()`;
 

@@ -28,6 +28,7 @@ import {
 import { HELD_REFRESH_FRAMES, SelfFeedSource, type SelfHeldVisual } from '../packages/renderer/src/dreamweave/acgl2/selfSource.ts';
 import { LIGHT_HIGH, LIGHT_LOW } from '../packages/renderer/src/world/SelectionLighting.ts';
 import { applyViewerFade } from '../packages/renderer/src/scene/ViewerFade.ts';
+import { OwnObject } from '../packages/renderer/src/world/OwnObject.ts';
 import { cameraPlayerTranslucency } from '../packages/renderer/src/scene/RetailCamera.ts';
 import { objectKnobsFromSearch, type Acgl2ObjectKnobs } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
@@ -1735,14 +1736,14 @@ describe('the local player (A4.7b)', () => {
   }
   const FR = (z: number): FeedFrame[] => [{ origin: { x: 0, y: 0, z }, orientation: { x: 0, y: 0, z: 0, w: 1 } }];
 
-  function selfRig(opts: { dress?: boolean; objs?: FeedObject[] } = {}) {
+  function selfRig(opts: { dress?: boolean; objs?: FeedObject[]; builtFromRecord?: boolean } = {}) {
     const model = rootOf('player_model', 100, 1, 200);
     // The host's own record of the player (main.ts writes its pose, scale and fade; LocalPlayerObject its noDegrade): the model's place, never degraded.
     const record = recordFromRoot(model);
     record.noDegrade = true;
     const w: SelfWorld = { model, guid: GUID, record, app: { ...NO_APP }, placement: undefined, ps: 0, frames: FR(0), cell: 0, visuals: new Map() };
     const src = new SelfFeedSource(record, {
-      guid: () => w.guid, built: () => w.model !== null, setupId: () => PLAYER_SETUP, appearance: () => w.app, placement: () => w.placement, physicsState: () => w.ps,
+      guid: () => w.guid, built: () => (opts.builtFromRecord ? record.partCount > 0 : w.model !== null), setupId: () => PLAYER_SETUP, appearance: () => w.app, placement: () => w.placement, physicsState: () => w.ps,
       frames: () => w.frames, cell: () => w.cell, heldVisual: (g) => w.visuals.get(g),
     });
     const r = rig(opts.objs ?? [], undefined, { player: src.read, dress: opts.dress, playerModel: () => w.model });
@@ -1756,6 +1757,27 @@ describe('the local player (A4.7b)', () => {
     return copy;
   }
   const tWrites = (r: Rig, h: number): number[] => r.layer.matCalls.filter((c) => c[0] === 't' && c[1] === h).map((c) => c[3]);
+
+  it('C1b-3e-3 / #680: the session-end teardown (OwnObject.end, the code main.ts runs) takes the own player out of acgl2 with its torch: the feed unfiles it with leaveWorld, so its lights leave the pool', () => {
+    const LIT = PhysicsState.LightingOn;
+    const item = plain(0x80000011, 0x02000011, ItemType.MeleeWeapon, 0) as Fed & { physicsState: number; setupHasLights: boolean };
+    (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = GUID;
+    item.physicsState = LIT; item.setupHasLights = true;
+    const { r, w } = selfRig({ objs: [item], builtFromRecord: true }); // built = the self record holds parts, as selfBuilt() reads it in main.ts
+    addCopy(w, item.guid);
+    r.run(3);
+    const h = r.feed.handleOf(GUID);
+    expect(w.record.partCount).toBeGreaterThan(0);
+    expect(r.layer.attached.size).toBe(1); // control: the lit torch is in acgl2 with the player
+    const own = new OwnObject();
+    own.ensureAnchor(() => ({ name: '', parent: null }) as never);
+    own.end({ stopForNode: () => {}, record: w.record, releaseHeld: () => {}, resetDefaults: () => {} });
+    expect(w.record.partCount).toBe(0);
+    r.run(3);
+    expect(r.feed.isDrawn(GUID)).toBe(false);
+    expect(r.layer.attached.size).toBe(0); // the torch's copy (and so its lights) went with the player
+    expect(r.layer.hideCalls.some((c) => c[0] === h && c[1] === true) || r.layer.removes.includes(h)).toBe(true); // out of the world, not kept undrawn for its lights
+  });
 
   it('C1b-3e-3 / #680: the local player at a FULL viewer fade (first person) stays filed and posed, and the lit torch in its hand keeps its copy in acgl2 (its lights stay in the pool); it is not unfiled the way a hidden object is', () => {
     const LIT = PhysicsState.LightingOn;
