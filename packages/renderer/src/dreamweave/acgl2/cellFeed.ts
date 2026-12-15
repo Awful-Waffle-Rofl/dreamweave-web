@@ -339,6 +339,10 @@ export class Acgl2CellFeedHub {
     if (!m.visible) return;
     const id = (this.curPrefix | idx) >>> 0;
     this.frame.drawn.add(id);
+    // A cell that draws is in the light pool whoever looks: retail's static light list is every VISIBLE cell's `state & 1` lights (CObjCell::add_static_to_global_lights @ 0052b350,
+    // fed from visible_cell_table), and a building cell seen through a doorway from outdoors is a visible cell. Pooling only the indoor viewer's cells baked the interior with NO
+    // static light from outside and with them from inside, so the room and the doorway relit as the camera crossed the threshold.
+    this.frame.pool.add(id);
     if (this.curBlockStab!.has(idx)) this.frame.openGate.add(id);
   };
   private readonly addIndoorPool = (idx: number): void => { this.frame.pool.add((this.curPrefix | idx) >>> 0); };
