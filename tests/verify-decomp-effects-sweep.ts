@@ -3,7 +3,6 @@
  * E1–E10) — behavioral tests against the real PhysicsScriptPlayer,
  * ParticleSystem, SpellEffects, ObjectTranslucency and ServerObjectManager.
  */
-import { recAnchor } from './_harness/objectRecordFixture.ts';
 import { describe, it, expect, vi } from 'vitest';
 import * as THREE from 'three';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
@@ -12,7 +11,7 @@ import { fallbackParticleGfx } from '../packages/renderer/src/effects/ParticleGf
 import { SpellEffects } from '../packages/renderer/src/effects/SpellEffects.js';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { setServerTranslucency } from './_harness/nodePartWriters.ts';
-import { recordFromRoot } from './_harness/objectRecordFixture.js';
+import { recordFromRoot, recAnchor } from './_harness/objectRecordFixture.js';
 import { fakeSetup } from './_harness/somFixture.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
@@ -61,27 +60,27 @@ describe('E2 DECOMP.scripts-not-queued — ScriptManager plays an object\'s scri
   it('a second script starts when the first one\'s length has run (AddScriptInternal @ 0051b310)', () => {
     const { player, sounds } = makePlayer();
     const obj = new THREE.Object3D();
-    player.play(script(1, [{ t: 0, hook: sound(1) }, { t: 2, hook: sound(2) }]), recAnchor(obj));
-    player.play(script(2, [{ t: 0, hook: sound(3) }, { t: 0.5, hook: sound(4) }]), recAnchor(obj));
+    player.play(script(1, [{ t: 0, hook: sound(1) }, { t: 2, hook: sound(2) }]), scriptAnchor(obj));
+    player.play(script(2, [{ t: 0, hook: sound(3) }, { t: 0.5, hook: sound(4) }]), scriptAnchor(obj));
     // Only the first script's t=0 hook has fired; the second waits.
     expect(sounds).toEqual([1]);
-    expect(player.queuedScripts(recAnchor(obj))).toHaveLength(2);
+    expect(player.queuedScripts(scriptAnchor(obj))).toHaveLength(2);
     player.update(1.9);
     expect(sounds).toEqual([1]);
     player.update(0.1); // t = 2: the first ends, the second starts
     expect(sounds).toEqual([1, 2, 3]);
     player.update(0.5);
     expect(sounds).toEqual([1, 2, 3, 4]);
-    expect(player.queuedScripts(recAnchor(obj))).toHaveLength(0);
+    expect(player.queuedScripts(scriptAnchor(obj))).toHaveLength(0);
   });
 
   it('a third script queues after the second (start = prev.start + prev.length), not after "now"', () => {
     const { player, sounds } = makePlayer();
     const obj = new THREE.Object3D();
-    player.play(script(1, [{ t: 1, hook: sound(1) }]), recAnchor(obj));
+    player.play(script(1, [{ t: 1, hook: sound(1) }]), scriptAnchor(obj));
     player.update(0.5);
-    player.play(script(2, [{ t: 1, hook: sound(2) }]), recAnchor(obj)); // starts at 1
-    player.play(script(3, [{ t: 1, hook: sound(3) }]), recAnchor(obj)); // starts at 2
+    player.play(script(2, [{ t: 1, hook: sound(2) }]), scriptAnchor(obj)); // starts at 1
+    player.play(script(3, [{ t: 1, hook: sound(3) }]), scriptAnchor(obj)); // starts at 2
     player.update(0.5); // t = 1
     expect(sounds).toEqual([1]);
     player.update(1.0); // t = 2
@@ -94,8 +93,8 @@ describe('E2 DECOMP.scripts-not-queued — ScriptManager plays an object\'s scri
     const { player, sounds } = makePlayer();
     const a = new THREE.Object3D();
     const b = new THREE.Object3D();
-    player.play(script(1, [{ t: 1, hook: sound(1) }]), recAnchor(a));
-    player.play(script(2, [{ t: 1, hook: sound(2) }]), recAnchor(b));
+    player.play(script(1, [{ t: 1, hook: sound(1) }]), scriptAnchor(a));
+    player.play(script(2, [{ t: 1, hook: sound(2) }]), scriptAnchor(b));
     player.update(1);
     expect(sounds.sort()).toEqual([1, 2]);
   });
@@ -103,9 +102,9 @@ describe('E2 DECOMP.scripts-not-queued — ScriptManager plays an object\'s scri
   it('an idle object starts a new script now', () => {
     const { player, sounds } = makePlayer();
     const obj = new THREE.Object3D();
-    player.play(script(1, [{ t: 0.5, hook: sound(1) }]), recAnchor(obj));
+    player.play(script(1, [{ t: 0.5, hook: sound(1) }]), scriptAnchor(obj));
     player.update(10);
-    player.play(script(2, [{ t: 0, hook: sound(2) }]), recAnchor(obj));
+    player.play(script(2, [{ t: 0, hook: sound(2) }]), scriptAnchor(obj));
     expect(sounds).toEqual([1, 2]);
   });
 });
@@ -118,7 +117,7 @@ describe('E3 DECOMP.callpes-random-pause — CallPES waits RollDice(0, pause) on
       const rollDice = vi.fn(() => 0.25);
       const { player, sounds } = makePlayer({ loadScript: () => nested, rollDice });
       const obj = new THREE.Object3D();
-      player.play(script(1, [{ t: 0, hook: { hookType: AnimationHookType.CallPES, pes: 9, pause: 2.7 } }]), recAnchor(obj));
+      player.play(script(1, [{ t: 0, hook: { hookType: AnimationHookType.CallPES, pes: 9, pause: 2.7 } }]), scriptAnchor(obj));
       expect(rollDice).toHaveBeenCalledWith(0, 2.7);
       vi.advanceTimersByTime(10_000); // wall-clock time does nothing
       expect(sounds).toEqual([]);
@@ -133,12 +132,12 @@ describe('E3 DECOMP.callpes-random-pause — CallPES waits RollDice(0, pause) on
     const nested = script(9, [{ t: 0, hook: sound(9) }]);
     const { player, sounds } = makePlayer({ loadScript: () => nested, rollDice: (_a: number, m: number) => m });
     const obj = new THREE.Object3D();
-    player.play(script(1, [{ t: 0, hook: { hookType: AnimationHookType.CallPES, pes: 9, pause: 1 } }]), recAnchor(obj));
+    player.play(script(1, [{ t: 0, hook: { hookType: AnimationHookType.CallPES, pes: 9, pause: 1 } }]), scriptAnchor(obj));
     player.update(0.5);
-    player.setAnchorSuspended(recAnchor(obj), true);
+    player.setAnchorSuspended(scriptAnchor(obj), true);
     player.update(5);
     expect(sounds).toEqual([]);
-    player.setAnchorSuspended(recAnchor(obj), false);
+    player.setAnchorSuspended(scriptAnchor(obj), false);
     player.update(0.4);
     expect(sounds).toEqual([]);
     player.update(0.1);
@@ -177,7 +176,7 @@ describe('E4 DECOMP.transparent-tween-clobbers — a fade is the part\'s record 
     const { root, rec } = object();
     setServerTranslucency(root, 0.4); // the PhysicsDesc Translucency
     expect(rec.translucencyQ[0]).toBe(400000);
-    player.play(script(1, [{ t: 0, hook: { hookType: AnimationHookType.Transparent, start: 1, end: 0, time: 1 } }]), recAnchor(root));
+    player.play(script(1, [{ t: 0, hook: { hookType: AnimationHookType.Transparent, start: 1, end: 0, time: 1 } }]), scriptAnchor(root));
     player.update(1);
     expect(rec.translucencyQ[0]).toBe(400000);
     expect(rec.liveTranslucency).toBeCloseTo(0.4, 6);
@@ -207,21 +206,21 @@ describe('E6 DECOMP.blocking-emitter-restarts — CreateBlockingParticle does no
   it('a live emitter holding the id blocks it; a done one does not (CreateBlockingParticleEmitter @ 0051b8a0)', () => {
     const { player, spawned } = makePlayer();
     const obj = new THREE.Object3D();
-    player.executeHook(hook(AnimationHookType.CreateBlockingParticle), recAnchor(obj));
+    player.executeHook(hook(AnimationHookType.CreateBlockingParticle), scriptAnchor(obj));
     expect(spawned).toHaveLength(1);
-    player.executeHook(hook(AnimationHookType.CreateBlockingParticle), recAnchor(obj));
+    player.executeHook(hook(AnimationHookType.CreateBlockingParticle), scriptAnchor(obj));
     expect(spawned).toHaveLength(1);
     expect(spawned[0].isDisposed).toBe(false); // not restarted
     spawned[0].isDone = true;
-    player.executeHook(hook(AnimationHookType.CreateBlockingParticle), recAnchor(obj));
+    player.executeHook(hook(AnimationHookType.CreateBlockingParticle), scriptAnchor(obj));
     expect(spawned).toHaveLength(2);
   });
 
   it('a plain CreateParticle still replaces the emitter holding its id', () => {
     const { player, spawned } = makePlayer();
     const obj = new THREE.Object3D();
-    player.executeHook(hook(AnimationHookType.CreateParticle), recAnchor(obj));
-    player.executeHook(hook(AnimationHookType.CreateParticle), recAnchor(obj));
+    player.executeHook(hook(AnimationHookType.CreateParticle), scriptAnchor(obj));
+    player.executeHook(hook(AnimationHookType.CreateParticle), scriptAnchor(obj));
     expect(spawned).toHaveLength(2);
     expect(spawned[0].isDisposed).toBe(true);
   });
@@ -231,22 +230,22 @@ describe('E7 DECOMP.scripts-replayed-on-reentry — play_script drops scripts on
   it('a script played while suspended never plays, not even on re-entry', () => {
     const { player, sounds } = makePlayer();
     const obj = new THREE.Object3D();
-    player.setAnchorSuspended(recAnchor(obj), true);
-    player.play(script(1, [{ t: 0, hook: sound(1) }]), recAnchor(obj));
-    player.setAnchorSuspended(recAnchor(obj), false);
+    player.setAnchorSuspended(scriptAnchor(obj), true);
+    player.play(script(1, [{ t: 0, hook: sound(1) }]), scriptAnchor(obj));
+    player.setAnchorSuspended(scriptAnchor(obj), false);
     player.update(1);
     expect(sounds).toEqual([]);
-    expect(player.queuedScripts(recAnchor(obj))).toHaveLength(0);
+    expect(player.queuedScripts(scriptAnchor(obj))).toHaveLength(0);
   });
 
   it('a script already running stays frozen while suspended and carries on after', () => {
     const { player, sounds } = makePlayer();
     const obj = new THREE.Object3D();
-    player.play(script(1, [{ t: 1, hook: sound(1) }]), recAnchor(obj));
-    player.setAnchorSuspended(recAnchor(obj), true);
+    player.play(script(1, [{ t: 1, hook: sound(1) }]), scriptAnchor(obj));
+    player.setAnchorSuspended(scriptAnchor(obj), true);
     player.update(5);
     expect(sounds).toEqual([]);
-    player.setAnchorSuspended(recAnchor(obj), false);
+    player.setAnchorSuspended(scriptAnchor(obj), false);
     player.update(1);
     expect(sounds).toEqual([1]);
   });
@@ -349,18 +348,18 @@ describe('E1 DECOMP.anim-hooks-filtered — the part hooks target the object\'s 
     const ownScript = script(0x33000001, [{ t: 0, hook: sound(1) }]);
     const childScript = script(0x33000002, [{ t: 0, hook: sound(2) }]);
     // The held child is a record on the owner's record (C1b-3d-3); the host names the one held on a part from the owner's Setup (tests/verify-acgl2-held-script-hooks.ts).
-    const child = fileHeldCopy(recAnchor(o.root), 0x80000002, 1, NaN, undefined);
+    const child = fileHeldCopy(scriptAnchor(o.root), 0x80000002, 1, NaN, undefined);
     child.partFrameStamp = 1; // the host has composed its pose (this test runs no host): a hook that needs a place is skipped on a copy with none
-    const resolveDefaultScript = vi.fn((a: ObjectRecord) => (a === recAnchor(o.root) ? ownScript : a === child ? childScript : null));
-    const { player, sounds } = makePlayer({ resolveDefaultScript, heldCopyOnPart: (a: ObjectRecord, i: number) => (a === recAnchor(o.root) && i === 0 ? child : undefined) });
-    player.executeHook({ hookType: AnimationHookType.DefaultScript, direction: 0 } as never, recAnchor(o.root));
-    player.executeHook({ hookType: AnimationHookType.DefaultScriptPart, direction: 0, partIndex: 0 } as never, recAnchor(o.root));
+    const resolveDefaultScript = vi.fn((a: ObjectRecord) => (a === scriptAnchor(o.root) ? ownScript : a === child ? childScript : null));
+    const { player, sounds } = makePlayer({ resolveDefaultScript, heldCopyOnPart: (a: ObjectRecord, i: number) => (a === scriptAnchor(o.root) && i === 0 ? child : undefined) });
+    player.executeHook({ hookType: AnimationHookType.DefaultScript, direction: 0 } as never, scriptAnchor(o.root));
+    player.executeHook({ hookType: AnimationHookType.DefaultScriptPart, direction: 0, partIndex: 0 } as never, scriptAnchor(o.root));
     expect(sounds).toEqual([1, 2]);
     expect(player.queuedScripts(child)).toHaveLength(0);
     // A part with nothing held plays nothing.
-    player.executeHook({ hookType: AnimationHookType.DefaultScriptPart, direction: 0, partIndex: 1 } as never, recAnchor(o.root));
+    player.executeHook({ hookType: AnimationHookType.DefaultScriptPart, direction: 0, partIndex: 1 } as never, scriptAnchor(o.root));
     expect(resolveDefaultScript).toHaveBeenCalledTimes(2);
-    dropHeldRecordsOf(recAnchor(o.root));
+    dropHeldRecordsOf(scriptAnchor(o.root));
   });
 });
 

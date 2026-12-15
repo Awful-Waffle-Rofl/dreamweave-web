@@ -31,7 +31,7 @@ import {
 import { PHYSICS_NODRAW_MASK, ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.ts';
 import { cameraPlayerTranslucency } from '../packages/renderer/src/scene/RetailCamera.ts';
 import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
-import { recordFromRoot, recAnchor } from './_harness/objectRecordFixture.ts';
+import { recordFromRoot, recAnchor } from './_harness/objectRecordFixture.js';
 import { hangCopy, takeCopyOff } from './_harness/heldCopyFixture.ts';
 import { applyViewerFade } from '../packages/renderer/src/scene/ViewerFade.ts';
 import {
