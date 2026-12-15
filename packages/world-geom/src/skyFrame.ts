@@ -153,6 +153,8 @@ export class SkyObjectsFrame {
   private readonly planar: ReadonlyArray<SkyPlanarUv | null>;
   /** `repIdx[k * count + i]`: the index in keyframe k's skyObjReplace of the first row for object i, -1 = none. */
   private readonly repIdx: Int32Array;
+  /** The timeline phase of the current `updateIn` (a typed cell: a double passed to `slot` would box). */
+  private readonly tl = new Float64Array(1);
   private readonly fr: SkyObjectFrameRaw = { cellX: 0, cellY: 0, cellZ: 0, localX: 0, localY: 0, localZ: 0 };
   // The keyframe pair of the last `update` (read back by tests).
   private prevIdx = 0;
@@ -162,7 +164,7 @@ export class SkyObjectsFrame {
    * The per-frame doubles (day phase, cloud time, viewer x/y/z) as a typed array: a double passed as an ARGUMENT to a call V8 does not inline is boxed (a heap number per
    * call), so the per-frame path (`updateFrame`) reads them from here, where `SkyPass` writes them. `inp[5]` is the day phase the TIMELINE state is evaluated at (the era's cadence: the last 0.8 s tick in 1999, the live phase otherwise); `inp[0]` is the live phase the arc angle takes every frame. `update` / `scroll` / `place` are the same code for tests and tools.
    */
-  readonly inp = new Float64Array(6);
+  readonly inp = new Float64Array(6).fill(-1, 5); // inp[5] = -1: unset (the timeline phase follows inp[0])
 
   /** `drawable[i]` = 0 marks an object with no mesh (a GfxObj the renderer found no geometry for): it never draws. Omitted = all draw. */
   constructor(objects: readonly SkyObject[], skyTime: readonly SkyTimeOfDay[], drawable?: ArrayLike<number>, planar?: ReadonlyArray<SkyPlanarUv | null>) {
@@ -202,7 +204,7 @@ export class SkyObjectsFrame {
 
   /** The keyframe pair of the last `update` and its interpolation factor (skyState.findTimeSlot, without the result object). */
   private slot(): void {
-    const t = this.inp[5];
+    const t = this.tl[0];
     const st = this.skyTime;
     let prevIdx = 0;
     for (let i = 1; i < st.length; i++) {
@@ -228,10 +230,15 @@ export class SkyObjectsFrame {
     this.updateIn(hide);
   }
 
-  /** `update` at the day phases in `inp[0]` (live: the arc angle) and `inp[5]` (the timeline: keyframe pair, replace columns, the arc window). */
+  /**
+   * `update` at the day phases in `inp[0]` (live: the arc angle) and `inp[5]` (the timeline: keyframe pair, replace columns, the arc window). `inp[5]` applies to ONE call: it is consumed
+   * here and reset to -1 (unset), and unset means the timeline is evaluated at the live phase `inp[0]`, so a caller that writes only `inp[0]` gets the live-phase result and never a stale phase.
+   */
   updateIn(hide: SkyHideInput): void {
     const t = this.inp[0];
-    const tt = this.inp[5];
+    const tt = this.inp[5] >= 0 ? this.inp[5] : t;
+    this.tl[0] = tt;
+    this.inp[5] = -1;
     const n = this.count;
     if (n === 0 || this.skyTime.length === 0) return;
     this.slot();

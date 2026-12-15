@@ -435,7 +435,7 @@ smooth-follow sky three.js draws (`dreamweave/world/skyFollow.ts`), and acgl2 ma
   planar UV fit of its mesh (`fitSkyPlanarUv`, the same least squares as three's `fitPlanarUv`, deleted with the three cloud layers in C4-sk layer 2; a mesh whose UVs are not planar to 1e-3 gets none) and R the pivot rotation
   (`SkyObjectsFrame.scroll(t, follow)`);
 - moon halo: an additive arc quad whose texture's outer ring is brighter than 2 (only Moon B's halo, surface 0x080000d7, texture 0x06003899) fades to black over the outer 30% of its
-  inscribed radius (`u_skyUv.w`, the window of `skyQuadEdge.ts`, applied to the interpolated UV in the fragment stage where three fades the texture's texels first; `ModelLib.arcEdgeFadeSurfaces` decides
+  inscribed radius (`u_skyUv.w`, the window `skyEdgeWindow` in world-geom's `skyFrame.ts`, ported from the deleted three `skyQuadEdge.ts`, applied to the interpolated UV in the fragment stage where three fades the texture's texels first; `ModelLib.arcEdgeFadeSurfaces` decides
   per SURFACE from the decoded border, as three does per surface map, so Moon B's disc surface is never faded and its halo surface is: the flag is set per batch). Without `follow` (the retail edition) none of the three applies: retail has no halo pass either: the surface is type 0x10102 (Additive | Alpha |
   Base1Image, read from the portal dat), drawn SRC_ALPHA / ONE (`SetSurface @ 0059c4d0`), over an R8G8B8 texture with no alpha to fade its edge, a border of at most 12 per channel
   [obs: the reviewer's read of the dat; the deleted `skyQuadEdge.ts` quoted 13].

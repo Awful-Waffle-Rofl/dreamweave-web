@@ -109,6 +109,20 @@ describe('SkyObjectsFrame (synthetic)', () => {
     begin, dirBright: 1, dirHeading: 0, dirPitch: 0, dirColor: 0, ambBright: 1, ambColor: 0, minWorldFog: 0, maxWorldFog: 0, worldFogColor: 0, worldFog: 0, skyObjReplace: [],
   });
 
+  it('inp[5] (the timeline phase) is unset by default and applies to ONE updateIn: a caller that writes only inp[0] gets the live-phase result, and never a stale phase', () => {
+    const hide: SkyHideInput = { weatherEnabled: true, playerOutside: true, fogOverrideActive: false };
+    const sun = obj({ beginAngle: 10, endAngle: 170, beginTime: 0.25, endTime: 0.75 });
+    const f = new SkyObjectsFrame([sun], [key(0), key(0.5)]);
+    expect(f.inp[5]).toBe(-1);
+    f.inp[0] = 0.5; f.updateIn(hide);                 // only the live phase written: the window is at 0.5 too
+    expect(f.visible[0]).toBe(1);
+    f.update(0.5, hide, 0.2);                         // an explicit timeline phase before the window: hidden
+    expect(f.visible[0]).toBe(0);
+    expect(f.inp[5]).toBe(-1);                        // consumed
+    f.inp[0] = 0.5; f.updateIn(hide);                 // the next call must not reuse 0.2
+    expect(f.visible[0]).toBe(1);
+  });
+
   it('places at 1/4 scale about the viewer, retail frame and follow frame', () => {
     const f = new SkyObjectsFrame([obj({}), obj({ properties: 0x4 })], [key(0), key(0.5)]);
     f.place(500, 20, 300, false);

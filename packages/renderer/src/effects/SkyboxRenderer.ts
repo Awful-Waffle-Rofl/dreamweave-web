@@ -505,7 +505,10 @@ export class SkyboxRenderer {
     hide.weatherEnabled = this.weatherEnabled;
     hide.playerOutside = this.playerOutside;
     hide.fogOverrideActive = this.fogOverrideActive;
-    f.update(this.timeOfDay, hide, this.timelineTimeOfDay);
+    // The two phases go in through the evaluator's typed array, not as call arguments (a boxed heap number per double argument otherwise: acgl2 README "Allocation rules").
+    f.inp[0] = this.timeOfDay;
+    f.inp[5] = this.timelineTimeOfDay;
+    f.updateIn(hide);
     const ds = this.discRec.discs;
     for (let k = 0; k < ds.length; k++) {
       const i = this.discIndex[k];
