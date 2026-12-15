@@ -18191,6 +18191,14 @@ async function main() {
         const cells = (outdoorCollision as unknown as { cells: Map<number, unknown> }).cells;
         return { bspCells: cells?.size ?? 0, cylinders: outdoorCollision.cylinderCount };
       },
+      /** The interior landblock's collision as registered: counts and the `n` cylinders nearest the player (world x/z, radius, bottom/top y), for the own-platform probe. */
+      dungeonCylinders: (n = 8) => {
+        const dc = dungeonCollision as unknown as { cylinders: Map<unknown, { x: number; z: number; radius: number; bottomY: number; topY: number }>; cells: Map<unknown, unknown> } | null;
+        if (!dc) return null;
+        const all = [...dc.cylinders.entries()].map(([k, c]) => ({ key: String(k), x: c.x, z: c.z, r: c.radius, y0: c.bottomY, y1: c.topY, d: Math.hypot(c.x - playerWorldX, c.z - playerWorldZ) }));
+        all.sort((a, b) => a.d - b.d);
+        return { cylinders: all.length, cells: dc.cells.size, player: { x: playerWorldX, y: playerFeetY, z: playerWorldZ }, nearest: all.slice(0, n) };
+      },
       /** Inspect day/night cycle state (FAITHFUL.207;
        *  BUG.daynight-phase-not-server-synced adds the server clock). */
       timeOfDay: () => ({
