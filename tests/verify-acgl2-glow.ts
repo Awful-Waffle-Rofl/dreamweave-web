@@ -24,6 +24,8 @@ import { cameraRecordOf } from './_harness/cameraRecordOf.ts';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 import { glslFunction } from './_harness/glslEval.ts';
 import { frame, rig } from './_harness/acgl2WorldRig.ts';
+import { OPAQUE_GFX, viewportRig } from './_harness/acgl2ViewportRig.ts';
+import { UBO_BINDING_LIGHTS } from '../packages/acgl2/src/gl/Units.js';
 
 const programs = programSources({ partsPerRow: 256, surfacesPerRow: 512 });
 const byName = (n: string) => programs.find((p) => p.name === n)!;
@@ -136,6 +138,47 @@ describe('the block\'s glow region', () => {
     expect(subs.map((c) => [c.args[1], c.args[3], c.args[4]])).toContainEqual([GLOW_OFFSET, GLOW_OFFSET, 2 * LIGHT_BYTES]);
     const bytes = fake.bufferBytes(ubo.buffer)!;
     expect(new Int32Array(bytes.buffer, bytes.byteOffset, 4)[2]).toBe(2);
+  });
+});
+
+describe('a second viewport has its own camera and lights: it never reads the world\'s glow lamps', () => {
+  it('LightUbo.bindEmpty binds an all-zero block at the Lights point, and bind() puts the real one back', () => {
+    const fake = createFakeGl();
+    const ubo = new LightUbo(fake.gl, new GlStateCache(fake.gl));
+    const t = new LightTable();
+    t.reset([0, 0, 0]);
+    t.addGlow(1, 2, 3, 1, 1, 1, 6);
+    ubo.update(t);
+    const bound = (from: number): unknown => fake.since(from).filter((c) => c.name === 'bindBufferBase' && c.args[1] === UBO_BINDING_LIGHTS).map((c) => c.args[2]).pop();
+    let from = fake.log.length;
+    ubo.bindEmpty();
+    const empty = bound(from);
+    expect(empty).toBeDefined();
+    expect(empty).not.toBe(ubo.buffer);
+    const bytes = fake.bufferBytes(empty)!;
+    expect(bytes.length).toBe(LIGHTS_BYTES);
+    expect(bytes.every((b) => b === 0)).toBe(true);
+    from = fake.log.length;
+    ubo.bind();
+    expect(bound(from)).toBe(ubo.buffer);
+  });
+  it('a viewport render binds the empty block at the Lights point, after the world frame had glow lights in the real one', () => {
+    const v = viewportRig();
+    const a = v.r.a;
+    a.glow.setBlock(1, rec(lamp(1, 1, 1)));
+    a.beginFrame({ ...frame([0, 0, 0]), glowGain: 1 });
+    expect(a.lightTable.glowCount).toBe(1);
+    const vp = v.make({ rect: { x: 0, y: 0, width: 64, height: 64 }, clearColor: [0, 0, 0, 1], cullNone: true });
+    vp.setCamera([0.24, -2.7, 0.88], 0);
+    vp.setLight([0.3, -1.9, 0.65], 2);
+    const h = vp.objects.create({ setupId: OPAQUE_GFX });
+    expect(h).toBeGreaterThanOrEqual(0);
+    const from = v.r.fake.log.length;
+    vp.render({ framebuffer: null, width: 64, height: 64 }, 0);
+    const last = v.r.fake.since(from).filter((c) => c.name === 'bindBufferBase' && c.args[1] === UBO_BINDING_LIGHTS).map((c) => c.args[2]).pop();
+    expect(last, 'the buffer the viewport draws with at the Lights point').toBeDefined();
+    expect(last).not.toBe(a.lights!.buffer);
+    expect(v.r.fake.bufferBytes(last)!.every((b) => b === 0)).toBe(true);
   });
 });
 

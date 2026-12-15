@@ -222,5 +222,22 @@ export class LightUbo {
 
   bind(): void { this.cache.bindBufferBase(UBO_BINDING_LIGHTS, this.buffer); }
 
-  dispose(): void { this.gl.deleteBuffer(this.buffer); }
+  private empty: WebGLBuffer | null = null;
+  /**
+   * Bind a block that is all zeros (no lights, no sets, no glow): for a pass that draws with its OWN camera and lights (a second viewport, `world/Viewports.ts`). The main
+   * frame's block holds positions relative to the main camera, so a viewport that read it would be lit by the world's lamps at the wrong place. The next `bind()` (the main
+   * frame's draws bind it first) puts the real one back.
+   */
+  bindEmpty(): void {
+    if (this.empty === null) {
+      const gl = this.gl;
+      this.empty = gl.createBuffer()!;
+      gl.bindBuffer(gl.COPY_WRITE_BUFFER, this.empty);
+      gl.bufferData(gl.COPY_WRITE_BUFFER, LIGHTS_BYTES, gl.STATIC_DRAW);
+      this.cache.note(2);
+    }
+    this.cache.bindBufferBase(UBO_BINDING_LIGHTS, this.empty);
+  }
+
+  dispose(): void { this.gl.deleteBuffer(this.buffer); if (this.empty !== null) { this.gl.deleteBuffer(this.empty); this.empty = null; } }
 }

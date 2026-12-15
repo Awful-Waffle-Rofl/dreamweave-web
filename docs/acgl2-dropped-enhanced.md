@@ -15,7 +15,7 @@ Deleted in C7 (with the three shadow pass): the foliage alpha-to-coverage files 
 | Colour grade | `grade` | yes | yes | yes | 3 |
 | Hemisphere ambient tint | `hemi` | yes | yes | yes | 4 |
 | HDR light ceiling | (runs with `grade`) | yes | yes | yes | 5 |
-| Lamp and torch lights | `lights` | no | yes | yes | 6 |
+| Lamp and torch lights (REINSTATED for landblock statics, see section 6) | `lights` | no | yes | yes | 6 |
 | Elemental weapon lights | `lights` | no | yes | yes | 7 |
 | Per-pixel lighting | `smoothing` | no | no | yes | 8 |
 | Foliage alpha-to-coverage | `foliage` | yes | yes | yes | 9 |
@@ -70,6 +70,8 @@ Reinstating, in general: acgl2 has no post-process target of its own. The host o
 - **To reinstate:** only together with the grade or bloom. A uniform ceiling in acgl2's light clamp plus a HalfFloat host target.
 
 ## 6. Lamp and torch lights (outdoor static lights)
+
+**Reinstated under acgl2 for landblock statics** (night torch-pool parity, branch `acgl2-torchpool`): the loader reports each landblock static's Setup lights to `Acgl2.glow` (`packages/acgl2/src/world/GlowLights.ts`), the frame picks the nearest 8 into the Lights block's own glow region (`gl/Lights.ts`), and the `land` and `mesh` programs add them per fragment (`glowLight`, `shaders/common.ts`). The host gate is `dreamweave/acgl2/glowHost.ts` (the `lights` effect, no sealed interior, the daylight gain). Not reinstated: the elemental weapon glow (section 7), and the glow on cell geometry and cell objects (an outdoor lamp never lit an interior). The text below is the original deleted feature.
 
 - **Looks like:** lamps, torches and other lights placed in the world cast a warm pool of light on the ground and walls outdoors. Retail never lit the outdoors with these. The nearest few are used (the cap is `DW_L_MAX` = 8, `lights/lightSet.ts:25`).
 - **Presets:** Medium, High (`GfxSettings.ts:22`, effect `lights`).
