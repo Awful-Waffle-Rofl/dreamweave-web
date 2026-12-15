@@ -45,14 +45,15 @@ export const RECORD_JS = `(() => {
 })()`;
 export const TAKE_JS = `(() => { const r = window.__walkRec; const rows = r ? r.rows : []; if (r) r.rows = []; return { rows, err: r && r.err || null }; })()`;
 
-/** Use the nearest door within 12 m through the agent API (`__acAgent.look` / `.use`, on both builds): a closed door stops the walk at the threshold. Answers what it saw, for the log. */
+/** Use the nearest door within 12 m (`acDebug.getObjects` and `acDebug.useObject`, on both builds): a closed door stops the walk at the threshold. Answers what it saw, for the log. */
 export const OPEN_DOOR_JS = `(() => {
-  const a = window.__acAgent;
-  if (!a || !a.look || !a.use) return { err: 'no agent api' };
-  const near = a.look({ radius: 12, max: 100 }).nearby.map((o) => ({ guid: o.guid, name: o.name, kind: o.kind, dist: +o.dist.toFixed(1) }));
-  const doors = near.filter((o) => /door/i.test(o.name || '')).sort((x, y) => x.dist - y.dist);
+  const d = window.acDebug;
+  if (!d || !d.getObjects || !d.useObject) return { err: 'no acDebug.getObjects / useObject' };
+  const cs = d.collisionState();
+  const near = d.getObjects().filter((o) => o.pos).map((o) => ({ guid: o.guid, name: o.name, dist: +Math.hypot(o.pos.x - cs.x, o.pos.z - cs.z).toFixed(1) })).filter((o) => o.dist <= 12).sort((x, y) => x.dist - y.dist);
+  const doors = near.filter((o) => /door/i.test(o.name || ''));
   if (doors.length === 0) return { err: 'no door within 12 m', near: near.slice(0, 8) };
-  a.use(doors[0].guid);
+  d.useObject(doors[0].guid);
   return { used: doors[0], doors: doors.length };
 })()`;
 
