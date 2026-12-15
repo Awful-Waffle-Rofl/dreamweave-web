@@ -15,7 +15,7 @@ const W = 64, H = 32;
 const fogOff = { on: false, color: new Float32Array(3), near: 0, far: 0 };
 
 interface Rig {
-  fake: FakeGl; chain: PostChain; stage: PostStage & { on: boolean };
+  fake: FakeGl; chain: PostChain; stage: PostStage & { on: boolean; throws: boolean }; logs: string[];
   /** The ordered log: GL calls as `name`, acgl2 calls as `acgl2.name`. */
   names(): string[];
   /** Every acgl2 call with its arguments. */
@@ -28,8 +28,9 @@ interface RigOptions { markers?: boolean | 'inactive' | 'absent'; throwIn?: 'dra
 function rig(o: RigOptions = {}): Rig {
   const fake = createFakeGl({ canvasSamples: 4 });
   const push = (name: string, ...args: unknown[]): void => { fake.log.push({ name: `acgl2.${name}`, args }); };
-  const chain = new PostChain(fake.gl, { log: () => undefined });
-  const stage: PostStage & { on: boolean } = { id: 'probe', on: false, enabled() { return stage.on; }, render(c) { c.drawFullscreen(); } };
+  const logs: string[] = [];
+  const chain = new PostChain(fake.gl, { log: (m) => { logs.push(m); } });
+  const stage: PostStage & { on: boolean; throws: boolean } = { id: 'probe', on: false, throws: false, enabled() { if (stage.throws) throw new Error('enabled broke'); return stage.on; }, render(c) { c.drawFullscreen(); } };
   chain.register(stage);
   const acgl2: Acgl2FrameApi = {
     invalidateGlState: () => push('invalidate'),
@@ -47,7 +48,7 @@ function rig(o: RigOptions = {}): Rig {
     world, background: null, acgl2, sky: o.sky !== false, input: () => ({ frame: 1 }) as never, now: () => 0, fog: fogOff as never, post: chain,
     overlay: (f) => push('overlay', f.target.framebuffer, f.target.width, f.target.height), ...extra,
   });
-  return { fake, chain, stage, names: () => fake.log.map((c) => c.name), acgl2Calls: () => fake.log.filter((c) => c.name.startsWith('acgl2.')), draw };
+  return { fake, chain, stage, logs, names: () => fake.log.map((c) => c.name), acgl2Calls: () => fake.log.filter((c) => c.name.startsWith('acgl2.')), draw };
 }
 
 /** The sequence of acgl2 calls and the frame's own GL clear, with the GL noise taken out: what the host frame does. */
@@ -219,16 +220,53 @@ describe('failures with the chain on: the CANVAS is what is cleared', () => {
     expect(r.names()).not.toContain('drawArrays');
   });
 
-  it('a throw while making the scene target is Acgl2FrameError(post), before any acgl2 call, and the canvas is cleared', () => {
+  it('a stage whose enabled() throws is Acgl2FrameError(post), before any acgl2 call, and the canvas is cleared last', () => {
     const r = rig();
-    r.stage.on = true;
-    r.fake.setOptions({ incompleteFramebuffer: true });
+    r.stage.throws = true;
     let err: unknown = null;
     try { r.draw(); } catch (e) { err = e; }
     expect(err).toBeInstanceOf(Acgl2FrameError);
     expect((err as Acgl2FrameError).phase).toBe('post');
+    expect(((err as Acgl2FrameError).cause as Error).message).toBe('enabled broke');
     expect(r.names().filter((n) => n.startsWith('acgl2.'))).toEqual([]);
     expect(r.names()).toContain('clear');
+    expect(lastBound(r)).toBeNull();
+  });
+
+  it('a driver that refuses the scene target does not fail acgl2: that frame draws on the canvas, the chain turns itself off (one log line), and the next frames are the canvas frame', () => {
+    const r = rig();
+    r.stage.on = true;
+    r.fake.setOptions({ incompleteFramebuffer: true });
+    let res: ReturnType<typeof drawAcgl2Frame> | null = null;
+    expect(() => { res = r.draw(); }).not.toThrow();
+    expect(res).toEqual({ frameMs: 0 });
+    // the frame is the canvas frame: every pass on framebuffer null, one-argument drawAlpha, markers inside it, the overlay after
+    const c = r.acgl2Calls();
+    for (const n of ['acgl2.drawSky', 'acgl2.drawOpaque']) for (const x of c.filter((y) => y.name === n)) expect(x.args[x.args.length - 1]).toBeNull();
+    expect(c.find((x) => x.name === 'acgl2.drawAlpha')!.args).toEqual([null, 1]);
+    expect(r.names()).not.toContain('acgl2.drawMarkers');
+    expect(r.names()).toContain('acgl2.overlay');
+    expect(r.names()).not.toContain('drawArrays');
+    expect(r.logs).toHaveLength(1);
+    expect(r.logs[0]).toMatch(/incomplete/);
+    expect(r.fake.deleted('framebuffer').length).toBe(r.fake.created('framebuffer').length);
+    // later frames: the chain is off, the golden canvas frame, nothing built
+    const made = r.fake.created('framebuffer').length;
+    r.fake.setOptions({ incompleteFramebuffer: false });
+    r.draw(); r.draw();
+    expect(r.chain.active()).toBe(false);
+    expect(r.fake.created('framebuffer').length).toBe(made);
+    expect(r.logs).toHaveLength(1);
+    expect(r.fake.log.filter((x) => x.name === 'bindFramebuffer' && x.args[0] === 0x8d40).pop()!.args[1]).toBeNull();
+  });
+
+  it('a chain that cannot disable itself still fails the frame as phase post when begin throws (the canvas cleared): the old contract for a fake without `disable`', () => {
+    const r = rig();
+    const post = { active: () => true, begin: () => { throw new Error('no target'); }, end: () => undefined };
+    let err: unknown = null;
+    try { r.draw({ post }); } catch (e) { err = e; }
+    expect((err as Acgl2FrameError).phase).toBe('post');
+    expect(r.names().filter((n) => n.startsWith('acgl2.'))).toEqual([]);
     expect(lastBound(r)).toBeNull();
   });
 

@@ -844,7 +844,9 @@ for an ordinary linear target.
   framebuffer, `ctx.drawFullscreen()`), `contextLost()`, `release()`. `compilePostProgram(gl, fragment)` links the shared fullscreen-triangle vertex shader with a fragment. Register with
   `acgl2.post.register(stage)` (returns the remover). The chain registers one built-in `identity` stage, enabled only by `post.debug === 'identity'` (tests, the smoke, the cost measurement);
   `debug === 'target'` runs the chain with no stage (the fixed cost every stage pays).
-- **Context loss:** `restoreContext()` forgets the chain's GL objects (`post.contextLost()`); the next enabled frame builds new ones. A resize frees and rebuilds at the new size.
+- **Context loss:** `restoreContext()` forgets the chain's GL objects (`post.contextLost()`, which also forgets a refusal: the float target and the scene target are tried again on the new context); the next enabled frame builds new ones. A resize frees and rebuilds at the new size. The depth texture is sticky: a target set that once needed it (a stage with `needsDepth`, or the markers keeping it) keeps it until it is freed, so the marker pass flipping between "has items" and "none" does not rebuild the set.
+- **A target the driver refuses** (an incomplete framebuffer): `begin` throws, the host calls `post.disable(err)` (logged once), and that frame and every one after draws on the canvas as if no stage existed, until the context is restored. `post.release()` (acgl2 switched off) and a stage's remover free the GL objects at once.
+- **Allocation:** `active`, `begin`, `end` and the stage context allocate nothing once warm (uniform locations are looked up once, at link time); `tests/verify-acgl2-post-chain.ts` pins it with the allocation probe.
 
 ## Rules the code follows because a real driver enforces them
 

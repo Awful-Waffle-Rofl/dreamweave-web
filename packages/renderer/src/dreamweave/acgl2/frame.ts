@@ -93,12 +93,14 @@ export interface Acgl2FrameDeps {
   dungeon?: boolean;
   /**
    * The post chain (F1). Absent, or with no stage enabled (`post.active()` false): the world draws on the canvas (framebuffer null) exactly as it always did, not one extra GL call.
-   * Active: the world draws into the chain's offscreen scene target, and the chain composites onto the canvas BEFORE the overlay hook (and the deferred world markers), so those are never post-processed.
+   * Active: the world draws into the chain's offscreen scene target (if the chain cannot make it, `post.disable` turns it off and the frame draws on the canvas; a chain without `disable` fails the frame as phase 'post'), and the chain composites onto the canvas BEFORE the overlay hook (and the deferred world markers), so those are never post-processed.
    */
   post?: PostFrameApi | null;
 }
 
 const CLEAR_RGB = new Float32Array(3);
+/** The post chain's scene target as the passes see it (one reused object; written once a frame). */
+const SCENE: DrawTarget = { framebuffer: null, width: 0, height: 0 };
 
 /** The sRGB transfer of a linear component (three's `LinearToSRGB`, what `Color.getRGB(.., SRGBColorSpace)` applies per channel). */
 export function linearToSrgb(c: number): number {
@@ -162,20 +164,35 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
   const target: DrawTarget = { framebuffer, width, height };
   const stopAt = d.stopAfter ?? 'none';
   const sky = d.sky && acgl2 !== null && typeof acgl2.drawSky === 'function';
-  // F1: the frame goes through the post chain only while a stage is enabled; the canvas target, `target`, is then the chain's final destination and `scene` is what the world draws into.
-  const post = acgl2 !== null && d.post != null && d.post.active() ? d.post : null;
-  const scene: DrawTarget = post === null ? target : { framebuffer: null, width, height };
-  const deferMarkers = post !== null && acgl2 !== null && typeof acgl2.drawMarkers === 'function';
+  // F1: the frame goes through the post chain only while a stage is enabled (decided inside the try, as phase 'post'); the canvas target, `target`, is then the chain's final destination and
+  // `scene` is what the world draws into (the one reused object: the canvas target itself when no chain runs).
+  let post: PostFrameApi | null = null;
+  let scene: DrawTarget = target;
+  let deferMarkers = false;
   let input: FrameInput | null = null;
   let phase: Acgl2Phase | null = null;
   let frameMs = 0;
   let finished = false;
   try {
+    if (acgl2 !== null && d.post != null) {
+      phase = 'post';
+      if (d.post.active()) post = d.post;
+    }
     phase = 'clear';
     if (acgl2) input = d.input(true, sky);
     if (post !== null) {
       phase = 'post';
-      scene.framebuffer = post.begin(width, height, deferMarkers && acgl2!.markersActive?.() === true);
+      deferMarkers = acgl2 !== null && typeof acgl2.drawMarkers === 'function';
+      SCENE.framebuffer = null; SCENE.width = width; SCENE.height = height;
+      try {
+        SCENE.framebuffer = post.begin(width, height, deferMarkers && acgl2!.markersActive?.() === true);
+        scene = SCENE;
+      } catch (err) {
+        // The driver refused the scene target. Nothing has been drawn: the chain turns itself off and this frame (and every one after) draws on the canvas as it did before any stage existed.
+        if (typeof post.disable !== 'function') throw err;
+        post.disable(err);
+        post = null; deferMarkers = false;
+      }
       phase = 'clear';
     }
     clearTarget(world.getContext(), scene.framebuffer, width, height, clearColour(d.fog ?? sharedFog, d.background, CLEAR_RGB, d.dungeon === true));

@@ -4,7 +4,10 @@
  * Three-free and host-free: a stage sees the GL context and the textures, nothing else.
  */
 
-/** What a stage's `render` is handed. One object, reused every frame (nothing here allocates per frame). */
+/**
+ * What a stage's `render` is handed. One object, reused every frame: neither the chain nor this object allocates per frame (pinned by tests/verify-acgl2-post-chain.ts). A stage keeps that promise by
+ * looking its uniform locations up ONCE when its program links and setting constant uniforms then (`gl.getUniformLocation` returns a new object on every call).
+ */
 export interface PostStageContext {
   readonly gl: WebGL2RenderingContext;
   /** The drawing buffer's size in pixels; the output framebuffer is exactly this size and the viewport is already set to it. */

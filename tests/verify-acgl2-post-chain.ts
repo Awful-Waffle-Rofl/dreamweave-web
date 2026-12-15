@@ -8,6 +8,8 @@ import { createFakeGl, type FakeCall, type FakeGl, type FakeTexture } from './_h
 import { PostChain, POST_IDLE_FRAMES } from '../packages/acgl2/src/post/PostChain.ts';
 import type { PostStage, PostStageContext } from '../packages/acgl2/src/post/PostStage.ts';
 import { POST_COPY_DEPTH_FRAGMENT, POST_COPY_FRAGMENT } from '../packages/acgl2/src/post/shaders.ts';
+import { createIdentityStage } from '../packages/acgl2/src/post/IdentityStage.ts';
+import { allocPerFrame, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 
 const RGBA8 = 0x8058, RGBA16F = 0x881a, DEPTH24_STENCIL8 = 0x88f0;
 
@@ -448,5 +450,136 @@ describe('PostChain: resize, context loss, idle release', () => {
   it('end() before begin() throws rather than drawing into nothing', () => {
     const r = rig();
     expect(() => r.chain.end()).toThrow(/before begin/);
+  });
+});
+
+describe('PostChain: the depth texture is sticky (marker flips do not rebuild the target set)', () => {
+  it('begin(false), then (true), (false), (true): the set is built once, the depth texture is added once and kept, nothing is deleted', () => {
+    const r = rig();
+    r.chain.debug = 'target';
+    frame(r, 64, 32, false);
+    const fbs = r.fake.created('framebuffer').length, texs = r.fake.created('texture').length;
+    expect(r.chain.info().depthTexture).toBe(false);
+    frame(r, 64, 32, true); // the first marker: one rebuild, with the depth texture
+    const fbs2 = r.fake.created('framebuffer').length, deleted2 = r.fake.deleted('framebuffer').length;
+    expect(deleted2).toBe(fbs);
+    expect(r.chain.info().depthTexture).toBe(true);
+    for (const keep of [false, true, false, true, true, false]) frame(r, 64, 32, keep);
+    expect(r.fake.created('framebuffer').length).toBe(fbs2);
+    expect(r.fake.deleted('framebuffer').length).toBe(deleted2);
+    expect(r.fake.created('texture').length).toBe(texs + 3);
+    expect(r.chain.info().depthTexture).toBe(true);
+  });
+
+  it('the composite still writes depth only on the frames that keep it, and a resize or the idle release drops the sticky texture', () => {
+    const r = rig({ idleFrames: 2 });
+    r.chain.debug = 'target';
+    frame(r, 64, 32, true);
+    frame(r, 64, 32, false);
+    expect(r.fake.log.filter((c) => c.name === 'drawArrays')).toHaveLength(2);
+    // the second composite was the plain copy: its last depthMask before the draw is off
+    const lastDraw = r.fake.log.map((c) => c.name).lastIndexOf('drawArrays');
+    expect(r.fake.log.slice(0, lastDraw).filter((c) => c.name === 'depthMask').pop()!.args[0]).toBe(false);
+    frame(r, 128, 64, false); // a new size is a new set: no depth texture until something asks
+    expect(r.chain.info().depthTexture).toBe(false);
+    frame(r, 128, 64, true);
+    expect(r.chain.info().depthTexture).toBe(true);
+    r.chain.debug = 'none';
+    r.chain.active(); r.chain.active(); // the idle release frees the set
+    r.chain.debug = 'target';
+    frame(r, 128, 64, false);
+    expect(r.chain.info().depthTexture).toBe(false);
+  });
+});
+
+describe('PostChain: nothing is looked up or allocated per frame', () => {
+  it('after one warm frame getUniformLocation is never called again: the composite (colour and depth variants) and the identity stage set their samplers once, at link time', () => {
+    for (const keep of [false, true]) {
+      const r = rig();
+      r.chain.debug = 'identity';
+      frame(r, 64, 32, keep);
+      const before = r.fake.count('getUniformLocation');
+      expect(before).toBeGreaterThan(0); // control: the lookups do happen, once
+      for (let i = 0; i < 10; i++) frame(r, 64, 32, keep);
+      expect(r.fake.count('getUniformLocation'), `keepDepth ${keep}`).toBe(before);
+      expect(r.fake.count('uniform1i')).toBe(before); // and the samplers are set once, not per frame
+    }
+  });
+
+  it('the whole cycle (active, begin, the stages, end) allocates nothing once warm; the probe sees an allocation when one is added', () => {
+    const r = rig();
+    const noopStage: PostStage = { id: 'alloc-probe', enabled: () => true, render: (c) => { c.drawFullscreen(); } };
+    r.chain.register(noopStage);
+    r.chain.debug = 'identity';
+    const cycle = (): void => { r.chain.active(); r.chain.begin(64, 32, true); r.chain.end(); };
+    for (let i = 0; i < 4; i++) cycle(); // real fake-GL frames: the targets, the programs and the first binds happen here
+    r.fake.setQuiet(true);
+    try {
+      const res = allocPerFrame(cycle);
+      expect(res.bytesPerFrame, describeAlloc(res)).toBeGreaterThan(-1);
+      expect(res.bytesPerFrame, describeAlloc(res)).toBeLessThan(8);
+      let keep: Float64Array | null = null;
+      const withAlloc = allocPerFrame(() => { cycle(); keep = new Float64Array(4); });
+      void keep;
+      expect(withAlloc.bytesPerFrame, describeAlloc(withAlloc)).toBeGreaterThan(res.bytesPerFrame + 50);
+      expect(positiveControl().bytesPerFrame).toBeGreaterThan(res.bytesPerFrame);
+    } finally { r.fake.setQuiet(false); }
+  }, 60_000);
+});
+
+describe('PostChain: stage removal, disabling, HDR verdicts', () => {
+  it('the remover releases the stage\'s own GL objects (programs created == deleted after remove + dispose), and does nothing on a lost context', () => {
+    const r = rig();
+    const id = createIdentityStage(() => true);
+    const off = r.chain.register({ ...id, id: 'second-identity' });
+    frame(r);
+    expect(r.fake.created('program').length).toBe(2); // the chain's composite and this stage's program (the built-in identity stage is off: never compiled)
+    off();
+    expect(r.fake.deleted('program').length).toBe(1); // the removed stage's program, at once
+    r.chain.dispose();
+    expect(r.fake.deleted('program').length).toBe(r.fake.created('program').length);
+
+    const lost = rig();
+    const s = stage(lost.fake, 'g');
+    const offLost = lost.chain.register(s);
+    lost.fake.setOptions({ contextLost: true });
+    offLost();
+    expect(s.released).toBe(0);
+    expect(lost.chain.stageIds()).toEqual(['identity']);
+  });
+
+  it('disable(): active() is false from then on, the targets are freed, one log line; a context restore clears it', () => {
+    const r = rig();
+    r.chain.debug = 'target';
+    frame(r);
+    r.chain.disable(new Error('boom'));
+    r.chain.disable(new Error('again'));
+    expect(r.logs).toHaveLength(1);
+    expect(r.logs[0]).toMatch(/boom/);
+    for (let i = 0; i < 5; i++) expect(r.chain.active()).toBe(false);
+    expect(r.fake.deleted('framebuffer').length).toBe(r.fake.created('framebuffer').length);
+    r.chain.contextLost();
+    expect(r.chain.active()).toBe(true);
+  });
+
+  it('an RGBA16F refusal on a LOST context does not give up float for the session; on a live context it does; a restore forgets that too', () => {
+    const lost = rig({ floatExt: true, floatRefused: true });
+    lost.chain.register(stage(lost.fake, 'bloom', { hdr: true }));
+    lost.fake.setOptions({ contextLost: true });
+    frame(lost);
+    expect(lost.chain.info().format).toBe('rgba8'); // this frame fell back
+    lost.fake.setOptions({ contextLost: false, framebufferStatus: undefined });
+    frame(lost, 96, 48); // the context works again: float is tried again
+    expect(lost.chain.info().format).toBe('rgba16f');
+
+    const live = rig({ floatExt: true, floatRefused: true });
+    live.chain.register(stage(live.fake, 'bloom', { hdr: true }));
+    frame(live);
+    live.fake.setOptions({ framebufferStatus: undefined });
+    frame(live, 96, 48);
+    expect(live.chain.info().format).toBe('rgba8'); // a refusal on a live context sticks
+    live.chain.contextLost();
+    frame(live, 96, 48);
+    expect(live.chain.info().format).toBe('rgba16f'); // the new context gets its own try
   });
 });

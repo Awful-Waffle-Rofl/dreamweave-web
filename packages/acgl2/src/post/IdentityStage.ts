@@ -10,20 +10,22 @@ export const IDENTITY_STAGE_ID = 'identity';
 export function createIdentityStage(enabled: () => boolean): PostStage {
   let owner: WebGL2RenderingContext | null = null;
   let program: WebGLProgram | null = null;
-  let loc: WebGLUniformLocation | null = null;
   return {
     id: IDENTITY_STAGE_ID,
     order: 0,
     enabled,
     render(c: PostStageContext): void {
       const gl = c.gl;
-      if (program === null) { owner = gl; program = compilePostProgram(gl, POST_COPY_FRAGMENT); loc = gl.getUniformLocation(program, 'u_color'); }
+      if (program === null) {
+        owner = gl; program = compilePostProgram(gl, POST_COPY_FRAGMENT);
+        gl.useProgram(program);
+        gl.uniform1i(gl.getUniformLocation(program, 'u_color'), 0); // once: the program keeps it (nothing is looked up per frame)
+      }
       gl.useProgram(program);
       gl.bindTexture(gl.TEXTURE_2D, c.color);
-      gl.uniform1i(loc, 0);
       c.drawFullscreen();
     },
-    contextLost(): void { program = null; loc = null; },
-    release(): void { if (program !== null) owner?.deleteProgram(program); program = null; loc = null; },
+    contextLost(): void { program = null; },
+    release(): void { if (program !== null) owner?.deleteProgram(program); program = null; },
   };
 }

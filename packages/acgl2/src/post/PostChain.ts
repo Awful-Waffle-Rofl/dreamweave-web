@@ -49,6 +49,11 @@ export interface PostFrameApi {
   begin(width: number, height: number, keepDepth: boolean): WebGLFramebuffer;
   /** Resolve, run the stages, composite onto the default framebuffer (left bound, the viewport the whole buffer). Call `Acgl2.invalidateGlState()` after. */
   end(): void;
+  /**
+   * `begin` failed (the driver refused the target): turn the chain off for the rest of the session (until the context is restored) so the frame, and every frame after, draws on the canvas
+   * as it did before any stage existed. Optional: a chain without it makes the host fail the frame instead.
+   */
+  disable?(reason: unknown): void;
 }
 
 export interface PostChainInfo {
@@ -103,6 +108,8 @@ export class PostChain implements PostFrameApi {
   private frames = 0;
   private lastPasses = 0;
   private hdrBroken = false;
+  /** The scene target could not be made (`disable`): `active()` is false until the context is restored. */
+  private broken = false;
   private warnedHdr = false;
   private warnedSamples = false;
   private readonly log: (msg: string) => void;
@@ -125,8 +132,11 @@ export class PostChain implements PostFrameApi {
     this.stages.sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || this.seq.get(a)! - this.seq.get(b)!);
     return () => {
       const i = this.stages.indexOf(stage);
-      if (i >= 0) this.stages.splice(i, 1);
+      if (i < 0) return;
+      this.stages.splice(i, 1);
       this.seq.delete(stage);
+      // The stage's own GL objects go with it (release() and dispose() no longer reach it). A lost context has none left to delete.
+      if (!this.gl.isContextLost()) stage.release?.();
     };
   }
 
@@ -136,6 +146,7 @@ export class PostChain implements PostFrameApi {
   active(): boolean {
     const en = this.enabledStages;
     en.length = 0;
+    if (this.broken) return false;
     let hdr = false, depth = false;
     for (let i = 0; i < this.stages.length; i++) {
       const s = this.stages[i];
@@ -156,8 +167,11 @@ export class PostChain implements PostFrameApi {
     if (!(width >= 1 && height >= 1)) throw new Error(`acgl2 post: the drawing buffer is ${width} x ${height}`);
     this.keepDepth = keepDepth;
     const format = this.chooseFormat();
-    const depthTexture = this.wantDepth || keepDepth;
     let g = this.gpu;
+    // Sticky: a target set that has had a depth texture keeps it until it is freed (resize, format change, the idle release), so the marker pass flipping between "has items" and "none"
+    // does not tear down and rebuild the whole set. `end()` still copies the depth to the canvas only while `keepDepth`.
+    const sameSet = g !== null && g.width === width && g.height === height && g.format === format;
+    const depthTexture = this.wantDepth || keepDepth || (sameSet && g!.depthTexture);
     if (g === null || g.width !== width || g.height !== height || g.format !== format || g.depthTexture !== depthTexture) {
       if (g !== null) this.freeTargets();
       g = this.buildWithFallback(width, height, format, depthTexture);
@@ -202,14 +216,11 @@ export class PostChain implements PostFrameApi {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, w, h);
     gl.disable(gl.SCISSOR_TEST); gl.disable(gl.BLEND); gl.colorMask(true, true, true, true);
-    const prog = withDepth ? (this.copyDepthProgram ??= compilePostProgram(gl, POST_COPY_DEPTH_FRAGMENT)) : (this.copyProgram ??= compilePostProgram(gl, POST_COPY_FRAGMENT));
-    gl.useProgram(prog);
+    gl.useProgram(withDepth ? (this.copyDepthProgram ??= this.compileComposite(POST_COPY_DEPTH_FRAGMENT, true)) : (this.copyProgram ??= this.compileComposite(POST_COPY_FRAGMENT, false)));
     gl.bindTexture(gl.TEXTURE_2D, cur);
-    gl.uniform1i(gl.getUniformLocation(prog, 'u_color'), 0);
     if (withDepth) {
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, g.depthTex);
-      gl.uniform1i(gl.getUniformLocation(prog, 'u_depth'), 1);
       gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.ALWAYS); gl.depthMask(true); // a depth write needs the test enabled; ALWAYS makes it a plain store
     } else {
       gl.disable(gl.DEPTH_TEST);
@@ -229,6 +240,8 @@ export class PostChain implements PostFrameApi {
   /** The context was lost: every GL object is gone. Forget them (no delete); the next `begin` builds new ones. Stages forget theirs. */
   contextLost(): void {
     this.gpu = null; this.vao = null; this.copyProgram = null; this.copyDepthProgram = null; this.idle = 0;
+    // A new context may do what the old one refused (a float target, the multisampled set): both verdicts are forgotten with it.
+    this.broken = false; this.hdrBroken = false;
     for (const s of this.stages) s.contextLost?.();
   }
 
@@ -243,6 +256,14 @@ export class PostChain implements PostFrameApi {
     this.idle = 0;
   }
 
+  /** `begin` failed: free what was made, say so once, and stay off until the context is restored (`active()` is false, so the host draws on the canvas). */
+  disable(reason: unknown): void {
+    if (this.broken) return;
+    this.broken = true;
+    this.log(`[acgl2] the post scene target could not be made (${reason instanceof Error ? reason.message : String(reason)}): the world draws on the canvas without post stages`);
+    try { this.release(); } catch { /* a lost context ignores the deletes */ }
+  }
+
   dispose(): void { this.release(); this.stages.length = 0; this.seq.clear(); this.enabledStages.length = 0; }
 
   info(): PostChainInfo {
@@ -251,6 +272,16 @@ export class PostChain implements PostFrameApi {
       active: this.enabledStages.length > 0 || this.debug !== 'none', format: g ? g.format : null, samples: g ? g.samples : null, width: g ? g.width : 0, height: g ? g.height : 0,
       stages: this.enabledStages.map((s) => s.id), depthTexture: g ? g.depthTexture : false, frames: this.frames, lastPasses: this.lastPasses,
     };
+  }
+
+  /** Compile a composite program and set its samplers once (the program keeps them): `u_color` is unit 0, `u_depth` unit 1. */
+  private compileComposite(fragment: string, withDepth: boolean): WebGLProgram {
+    const gl = this.gl;
+    const prog = compilePostProgram(gl, fragment);
+    gl.useProgram(prog);
+    gl.uniform1i(gl.getUniformLocation(prog, 'u_color'), 0);
+    if (withDepth) gl.uniform1i(gl.getUniformLocation(prog, 'u_depth'), 1);
+    return prog;
   }
 
   // ---- targets ------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -269,7 +300,8 @@ export class PostChain implements PostFrameApi {
       if (format !== 'rgba16f') throw err;
       // The float target was refused by the driver (an incomplete framebuffer): RGBA8, and not again.
       this.freeTargets();
-      this.hdrBroken = true;
+      // A refusal on a LOST context says nothing about the driver: do not give up float for the session over it.
+      if (!this.gl.isContextLost()) this.hdrBroken = true;
       this.warnedHdr = true;
       this.log(`[acgl2] the RGBA16F scene target is not usable (${err instanceof Error ? err.message : String(err)}): the scene target is RGBA8`);
       return this.gpu = this.build(width, height, 'rgba8', depthTexture);
