@@ -741,7 +741,7 @@ per-fragment smoothstep): `shaders/common.ts` says why acgl2 differs (the captur
 
 Haze colour tint (E14, `haze` effect; docs/acgl2-dropped-enhanced.md section 14): with `FrameInput.haze` true, the fragment stage of `land`, `mesh` and `cell` (and the gl_DrawID variants) mixes toward
 `acFogColor()` instead of `Frame.fogColor`: the colour of the sky along the view ray at the horizon band, from a 16 px sky probe (`createSkyProbe(SKY_PROBE_HAZE)`, owned by `Acgl2.beginFrame` while the flag is true),
-`mix(fog, sky, HAZE_K 0.6 * hazeFade)`, never above 1.15 x the fog colour's luminance. The strength is `Frame.look.y`; 0 (off, the probe not yet drawn, or a sealed interior) returns `Frame.fogColor` exactly and samples nothing.
+`mix(fog, sky, HAZE_K 0.6 * hazeFade)`, never above 1.15 x the fog colour's luminance. The strength is `Frame.look.z` (float 42; look.y is the HDR ceiling of E5); 0 (off, the probe not yet drawn, or a sealed interior) returns `Frame.fogColor` exactly and samples nothing.
 The cube is bound on `TEX_UNIT_HAZE` for the world draws only while the strength is above 0. Particles and the sky keep the plain fog colour.
 
 Depth: retail's Z compare is LESS (`zfuncVal`, SetSurface `0059c4d0`), so the standard pipelines use LESS. The portal punch is the exception

@@ -7,23 +7,21 @@
  * Portal swirls (live jobs share one server, another character logging in at this spot draws a purple swirl that differs between frames): after each capture, when the page's tracked
  * object count changed during the capture window the shot is retaken, at most 2 times; a shot that still changed is kept and flagged (`swirlSuspect`). It never waits for the scene to empty.
  *
- *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-live-haze.ts --scenario holtburg-town-view --tods 0.5,0.75 --label e14-haze --runs-dir runs-acgl2
+ *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-live-haze.ts --scenario holtburg-town-view --tods 0.5,0.78,0.02 --view far-hill --label e14-haze-far --runs-dir runs-acgl2
  *
- * `--cost 1` adds the cost of the tint: after the pictures, `--rounds` interleaved on/off rounds (alternating which arm goes first) of 120 frames of `sceneManager.render()` each (the first 10 dropped), CPU and
- * CPU + `gl.finish()` per frame; the sync column is total - CPU, a GPU PROXY. Frames are rendered back to back in one page task, so the numbers are not vsync-locked (a total near 16.7 ms on both arms would be).
+ * The cost of the tint is NOT measured here: a page-task loop of `sceneManager.render()` with gl.finish() is a stopgap (it never refreshed the probe and finish() hid GPU time). Cost waits for F0's gfx-ab or a paired tools/acgl2-verify-ab.sh job.
  *
- * Output: `<runs-dir>/<label>/<scenario>-tod<tod>-{on,off}.png`, `haze-live.json` (with `cost` when asked). Exit 0 when every shot was taken and every ON shot had a ready probe with a strength above 0 while every OFF shot had no
+ * Output: `<runs-dir>/<label>/<scenario>-tod<tod>-{on,off}.png`, `haze-live.json` . Each time of day also gets the on-vs-off pixel diff (floor 3 percent over 2/255 from 0.3 to 0.85, night report only; exit 4 below it, so a tint that never reached the picture fails). Exit 0 when every shot was taken and every ON shot had a ready probe with a strength above 0 while every OFF shot had no
  * probe and strength 0; 4 when not; 3 when the page did not load or has no acgl2 contract. Never reads or logs `location.search`.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { DEFAULT_RUNS_DIR, defaultDeps } from './perf-ablate.ts';
-import { gotoFailureText } from './lib/perf-scenario.ts';
+import { gotoFailureText, validateScenario, type PerfScenario } from './lib/perf-scenario.ts';
 import { pinWorldLook } from './lib/acgl2-verify-run.ts';
 import { redactAll } from './lib/acgl2-verify-redact.ts';
-import { prebuildAcgl2 } from './perf-pixel-twin.ts';
-import { FINISH_INSTALL_JS, INSTALL_TWIN_JS, UNINSTALL_TWIN_JS } from './lib/pixel-twin-lib.ts';
-import { COST_ROUND_JS } from './acgl2-live-weapon-glow.ts';
+import { PNG } from 'pngjs';
+import { AIM_CAMERA_JS } from './lib/gfx-ab-lib.ts';
 
 export const SET_HAZE_JS = (on: boolean): string => `(() => { const g = window.__ac.gfx; g.setEffects({ haze: ${on} }, { persist: false }); return g.get().effects ? g.get().effects.haze : null; })()`;
 
@@ -38,8 +36,34 @@ export const HAZE_STATE_JS = `(() => {
   } catch (e) { return { error: String(e) }; }
 })()`;
 
-const median = (xs: number[]): number => { const s = [...xs].sort((a, b) => a - b); return s.length === 0 ? NaN : s[(s.length - 1) >> 1]!; };
-const p95 = (xs: number[]): number => { const s = [...xs].sort((a, b) => a - b); return s.length === 0 ? NaN : s[Math.min(s.length - 1, Math.ceil(s.length * 0.95) - 1)]!; };
+/** The reviewer's far-hill vantage (tools/lib/gfx-ab-expect/far.ts FAR_HILL_*: a hilltop looking east over a long valley, where the fog reaches). `--view far-hill` teleports there and aims the camera like gfx-ab does. */
+export const FAR_HILL = { teleport: '@teleloc 0xAAB10027 [96 144 126] 1 0 0 0', heading: 80, look: { az: 80, alt: -2, hfov: 90 } } as const;
+/** The day group the dusk shot pins (far.ts DAY_GROUP_SUNSET: Clear turns pink and violet over the hills near 0.78; Sunny stays blue). Other times keep the scenario's own. */
+export const DUSK_TOD = 0.78, DUSK_DAY_GROUP = 'Clear';
+/** Pixel-diff floor, on vs off: the share of pixels whose largest channel delta exceeds PIXEL_TOL / 255. The old build measured 8 to 11 percent at far-hill noon and 9 percent at sunset (tools/lib/gfx-ab-expect/far.ts); the floor is a third of the low end. Night is report only. */
+export const PIXEL_TOL = 2, FLOOR_PCT = 3;
+export const floorFor = (tod: number): number | null => (tod >= 0.3 && tod <= 0.85 ? FLOOR_PCT : null);
+
+/** Aims the world camera, renders once and reads the canvas back in the SAME task (no preserveDrawingBuffer needed, the game loop cannot move the camera in between), then restores the view. */
+export const AIMED_SHOT_JS = (look: { az: number; alt: number; hfov: number }): string => `(() => {
+  ${AIM_CAMERA_JS}
+  const sm = window.__ac.sceneManager, gl = sm.renderer.getContext();
+  const unaim = aimCamera(sm.camera, ${JSON.stringify(look)}, gl.drawingBufferWidth, gl.drawingBufferHeight, sm);
+  try { sm.render(); return sm.renderer.domElement.toDataURL('image/png'); } finally { unaim(); }
+})()`;
+
+/** Share (percent) of pixels whose largest RGB channel delta exceeds `tol`, and the largest delta seen. Different sizes: share null. */
+export function diffShare(a: Buffer, b: Buffer, tol = PIXEL_TOL): { pct: number | null; maxD: number } {
+  const pa = PNG.sync.read(a), pb = PNG.sync.read(b);
+  if (pa.width !== pb.width || pa.height !== pb.height) return { pct: null, maxD: 0 };
+  let n = 0, maxD = 0;
+  for (let i = 0; i < pa.data.length; i += 4) {
+    const d = Math.max(Math.abs(pa.data[i]! - pb.data[i]!), Math.abs(pa.data[i + 1]! - pb.data[i + 1]!), Math.abs(pa.data[i + 2]! - pb.data[i + 2]!));
+    if (d > maxD) maxD = d;
+    if (d > tol) n++;
+  }
+  return { pct: +(100 * n / (pa.width * pa.height)).toFixed(3), maxD };
+}
 
 interface Shot { tag: string; tod: number; arm: 'on' | 'off'; state: Record<string, unknown>; retakes: number; swirlSuspect: boolean; ok: boolean }
 
@@ -53,10 +77,16 @@ export async function main(argv: string[]): Promise<number> {
   const log = (s: string): void => { console.error(redactAll(s)); };
   const flag = (n: string, dflt: string): string => { const i = argv.indexOf(`--${n}`); return i >= 0 && argv[i + 1] ? argv[i + 1]! : dflt; };
   const scenarioName = flag('scenario', 'holtburg-town-view'), label = flag('label', 'e14-haze'), runsDir = flag('runs-dir', DEFAULT_RUNS_DIR);
-  const tods = flag('tods', '0.5,0.75').split(',').map(Number), cost = flag('cost', '0') === '1', rounds = Number(flag('rounds', '10'));
+  const tods = flag('tods', '0.5,0.75').split(',').map(Number);
   if (!/^[A-Za-z0-9._-]+$/.test(label) || tods.some((t) => !(t >= 0 && t <= 1))) { log('[haze-live] --label is letters, digits, dot, underscore, hyphen; --tods are numbers in 0..1'); return 2; }
+  const view = flag('view', '') === 'far-hill';
   const deps = defaultDeps(log, { argv });
-  const scenario = deps.loadScenario(scenarioName);
+  let scenario: PerfScenario = deps.loadScenario(scenarioName);
+  if (view) {
+    scenario = { ...scenario, teleport: FAR_HILL.teleport, heading: FAR_HILL.heading };
+    const bad = validateScenario(scenario);
+    if (bad.length > 0) { log(`[haze-live] the far-hill teleport is not a valid scenario: ${bad.join('; ')}`); return 2; }
+  }
   const dir = join(resolve(runsDir), label);
   mkdirSync(dir, { recursive: true });
   return deps.runLive(async () => {
@@ -70,10 +100,13 @@ export async function main(argv: string[]): Promise<number> {
       await page.waitForTimeout(8000);
       const has = await page.evaluate(`!!(window.acDebug && window.__ac && window.__ac.acgl2 && window.__ac.gfx && window.__ac.acgl2.debugInstance)`);
       if (!has) { log('[haze-live] the page has no acgl2 contract or no gfx controller (a player build, or acgl2 did not install)'); return 3; }
+      if (view) await page.waitForTimeout(12000); // the far landblocks stream in after the teleport
       const shots: Shot[] = [];
+      const pairs: Array<{ tod: number; pct: number | null; maxD: number; floor: number | null; ok: boolean }> = [];
+      const png: Record<string, Buffer> = {};
       let exit = 0;
       for (const tod of tods) {
-        await pinWorldLook({ evaluate: (js: string) => page.evaluate(js), waitForTimeout: (ms: number) => page.waitForTimeout(ms), front: async () => undefined, close: async () => undefined } as never, 2500, { timeOfDay: tod, dayGroup: scenario.pins.dayGroup });
+        await pinWorldLook({ evaluate: (js: string) => page.evaluate(js), waitForTimeout: (ms: number) => page.waitForTimeout(ms), front: async () => undefined, close: async () => undefined } as never, 2500, { timeOfDay: tod, dayGroup: tod === DUSK_TOD ? DUSK_DAY_GROUP : scenario.pins.dayGroup });
         for (const arm of ['on', 'off'] as const) {
           await page.evaluate(SET_HAZE_JS(arm === 'on'));
           await page.waitForTimeout(arm === 'on' ? 9000 : 3000); // on: the probe needs its six faces (one per frame) before the strength is above 0
@@ -81,7 +114,8 @@ export async function main(argv: string[]): Promise<number> {
           let retakes = 0, suspect = false, state: Record<string, unknown> = {};
           for (;;) {
             const before = await page.evaluate(HAZE_STATE_JS) as Record<string, unknown>;
-            writeFileSync(join(dir, `${tag}.png`), await raw.screenshot({ type: 'png' }));
+            const buf = view ? Buffer.from(String(await page.evaluate(AIMED_SHOT_JS(FAR_HILL.look))).slice(22), 'base64') : await raw.screenshot({ type: 'png' });
+            writeFileSync(join(dir, `${tag}.png`), buf); png[tag] = buf;
             state = await page.evaluate(HAZE_STATE_JS) as Record<string, unknown>;
             suspect = before.tracked !== state.tracked;
             if (!suspect || retakes >= 2) break;
@@ -93,42 +127,19 @@ export async function main(argv: string[]): Promise<number> {
           shots.push({ tag, tod, arm, state, retakes, swirlSuspect: suspect, ok });
           log(`[haze-live] ${tag}: ${JSON.stringify(state)} retakes=${retakes}${suspect ? ' SWIRL-SUSPECT' : ''} ok=${ok}`);
         }
+        const t = String(tod).replace('.', '_');
+        const d = diffShare(png[`${scenarioName}-tod${t}-on`]!, png[`${scenarioName}-tod${t}-off`]!);
+        const floor = floorFor(tod);
+        const pok = d.pct !== null && (floor === null || d.pct >= floor);
+        if (!pok) exit = 4;
+        pairs.push({ tod, pct: d.pct, maxD: d.maxD, floor, ok: pok });
+        log(`[haze-live] tod ${tod}: on vs off ${d.pct}% of pixels over ${PIXEL_TOL}/255, max delta ${d.maxD}, floor ${floor === null ? 'none (report only)' : `${floor}%`} ok=${pok}`);
       }
-      await page.evaluate(SET_HAZE_JS(true));
-      let costRes: unknown = null;
-      if (cost) {
-        await page.evaluate(SET_HAZE_JS(true));
-        // The cost rounds call sceneManager.render() directly: the game loop is handed over the way the weapon-glow tool does it (twin install), and acgl2 is built first.
-        await page.waitForTimeout(1000);
-        const inst = await page.evaluate(INSTALL_TWIN_JS) as { ok: boolean; why?: string };
-        if (!inst.ok) { log(`[haze-live] ${inst.why}`); return 3; }
-        await page.waitForTimeout(1500);
-        const fin = await page.evaluate(FINISH_INSTALL_JS) as { found: boolean };
-        if (!fin.found) { log('[haze-live] game loop not found'); return 3; }
-        if ((await prebuildAcgl2(page, log)) !== 'built') { log('[haze-live] acgl2 not built'); return 3; }
-        await pinWorldLook({ evaluate: (js: string) => page.evaluate(js), waitForTimeout: (ms: number) => page.waitForTimeout(ms), front: async () => undefined, close: async () => undefined } as never, 2500, { timeOfDay: scenario.pins.timeOfDay, dayGroup: scenario.pins.dayGroup });
-        await page.evaluate(SET_HAZE_JS(true)); await page.waitForTimeout(9000); // the probe's six faces
-        const arms = { on: { cpu: [] as number[], total: [] as number[] }, off: { cpu: [] as number[], total: [] as number[] } };
-        const strengthOn: unknown[] = [];
-        for (let r = 0; r < rounds; r++) {
-          for (const arm of (r % 2 === 0 ? ['on', 'off'] : ['off', 'on']) as Array<'on' | 'off'>) {
-            await page.evaluate(SET_HAZE_JS(arm === 'on')); await page.waitForTimeout(arm === 'on' ? 1500 : 400);
-            if (arm === 'on' && r === 0) strengthOn.push(await page.evaluate(HAZE_STATE_JS));
-            const o = await page.evaluate(COST_ROUND_JS) as { cpu: number[]; total: number[] };
-            arms[arm].cpu.push(...o.cpu); arms[arm].total.push(...o.total);
-          }
-        }
-        const row = (a: { cpu: number[]; total: number[] }) => ({ n: a.cpu.length, cpuMedian: +median(a.cpu).toFixed(3), cpuP95: +p95(a.cpu).toFixed(3), totalMedian: +median(a.total).toFixed(3), totalP95: +p95(a.total).toFixed(3), syncMedian: +median(a.total.map((t, i) => t - a.cpu[i]!)).toFixed(3), syncP95: +p95(a.total.map((t, i) => t - a.cpu[i]!)).toFixed(3) });
-        costRes = { scenario: scenarioName, on: row(arms.on), off: row(arms.off), onState: strengthOn[0] ?? null, note: 'cpu = sceneManager.render(); total = render + gl.finish(); sync = total - cpu, a GPU PROXY; interleaved rounds, 110 measured frames per round per arm' };
-        log(`[haze-live] cost ${JSON.stringify(costRes)}`);
-      }
-      writeFileSync(join(dir, 'haze-live.json'), JSON.stringify({ scenario: scenarioName, shots, cost: costRes }, null, 1) + '\n');
+      writeFileSync(join(dir, 'haze-live.json'), JSON.stringify({ scenario: scenarioName, view: view ? 'far-hill' : 'scenario', shots, pairs }, null, 1) + '\n');
       console.log(`HAZE_LIVE shots=${shots.length} ok=${shots.filter((s) => s.ok).length} dir=${dir}`);
       return exit;
     } finally {
-      try { if (cost) await session.page.evaluate(UNINSTALL_TWIN_JS).catch(() => undefined); } finally {
       try { await session.close(); } finally { await deps.closeOwnPages(); }
-      }
     }
   });
 }

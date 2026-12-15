@@ -16,11 +16,11 @@
  *
  * Positions are world coordinates; `u_ringRel` is minus the camera position (the host's f64 position rounded once to f32: the ring is kilometres away).
  */
-import { GLSL_BLOCKS, GLSL_COLOR_FUNCS, GLSL_PRECISION, GLSL_VERSION, vertexLight } from './common.js';
+import { GLSL_BLOCKS, GLSL_COLOR_FUNCS, GLSL_PRECISION, GLSL_VERSION, HAZE_DIR_Y, HAZE_LUMA_CAP, vertexLight } from './common.js';
 
 /** Rec. 709 luma weights and the cap: the same constants as the deleted `dreamweave/gfx/haze/shader.ts` (HAZE_LUMA_W, HAZE_LUMA_CAP). */
-export const HORIZON_HAZE_DIR_Y = 0.05;
-export const HORIZON_HAZE_LUMA_CAP = 1.15;
+export const HORIZON_HAZE_DIR_Y = HAZE_DIR_Y;
+export const HORIZON_HAZE_LUMA_CAP = HAZE_LUMA_CAP;
 
 export function horizonVertex(): string {
   return `${GLSL_VERSION}${GLSL_PRECISION}invariant gl_Position;

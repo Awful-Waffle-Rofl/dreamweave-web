@@ -4,7 +4,7 @@
  *   1. the GLSL `acFogColor` numerically against GOLDEN values worked by hand from the pre-acgl2 build's constants (haze/shader.ts at 95ea11c5: HAZE_K 0.6 :41, HAZE_DIR_Y 0.05, HAZE_LUMA_CAP 1.15 :51),
  *      and exactly `u_fogColor.rgb` with the strength 0 (OFF = TODAY);
  *   2. the CONSUMERS: land, mesh, cell and the gl_DrawID variants of mesh and cell read the cube through the fog mix; the particle program does not;
- *   3. the Frame block carries the strength (Frame.look.y, float 41);
+ *   3. the Frame block carries the strength (Frame.look.z, float 42; look.y is E5's HDR ceiling);
  *   4. the real frame path (`Acgl2.beginFrame` / `drawOpaque`): with `haze` off no probe exists, no cube is bound and the block holds 0; on, the probe lives, the strength reaches the block, the cube
  *      is bound on the haze unit for the world draw, and the horizon ring gets the same cube and strength; off again disposes the probe and unbinds;
  *   5. the host's rule and that the frame input carries the record.
@@ -12,7 +12,7 @@
 import { describe, expect, it } from 'vitest';
 import { FRAME_BYTES, FRAME_FLOATS, FRAME_OFFSET, packFrame } from '../packages/acgl2/src/gl/Ubo.js';
 import { TEX_UNIT_HAZE } from '../packages/acgl2/src/gl/Units.js';
-import { GLSL_FOG_COLOR_HAZE, GLSL_FOG_COLOR_PLAIN, HAZE_DIR_Y, HAZE_LUMA_CAP } from '../packages/acgl2/src/shaders/common.js';
+import { GLSL_COLOR_PATH, GLSL_FOG_COLOR_HAZE, GLSL_FOG_COLOR_PLAIN, HAZE_DIR_Y, HAZE_LUMA_CAP } from '../packages/acgl2/src/shaders/common.js';
 import { multiProgramSources, programSources } from '../packages/acgl2/src/shaders/index.js';
 import { Acgl2, SkyProbe, type SkyFrameInput } from '../packages/acgl2/src/index.js';
 import { createHazeRecord, hazeRecord } from '../packages/world-geom/src/records/haze.js';
@@ -36,7 +36,7 @@ const close = (got: number[], want: number[]): void => { for (let i = 0; i < 3; 
 function fogColor(fog: number[], k: number, rel: number[], sky: number[], asked: number[][] = []): number[] {
   const norm3 = (v: readonly number[]): number[] => { const l = Math.hypot(v[0], v[1], v[2]); return [v[0] / l, v[1] / l, v[2] / l]; };
   const f = glslFunction(GLSL_FOG_COLOR_HAZE.slice(GLSL_FOG_COLOR_HAZE.indexOf('vec3 acFogColor()')), {
-    names: { u_fogColor: [...fog, 1], u_look: [0, k, 0, 0], g_hazeRel: rel, u_hazeCube: 0 },
+    names: { u_fogColor: [...fog, 1], u_look: [0, 1, k, 0], g_hazeRel: rel, u_hazeCube: 0 },
     fns: { normalize: (v) => norm3(v as number[]), textureLod: (_c, d) => { asked.push(d as number[]); return sky; } },
   });
   return f() as number[];
@@ -110,9 +110,20 @@ describe('consumers: which programs mix the haze colour', () => {
     expect(p).toContain('vec3 acFogColor() { return u_fogColor.rgb; }');
     expect(norm(byName(programs, 'horizon').fragment)).not.toContain('acFogColor');
   });
+  it('retailColor and retailColorDetail take the fog colour from acFogColor() (a revert to u_fogColor.rgb would leave the haze unreachable)', () => {
+    const path = norm(GLSL_COLOR_PATH);
+    const d = path.indexOf('vec3 retailColorDetail(');
+    expect(path.indexOf('vec3 retailColor(')).toBeGreaterThanOrEqual(0);
+    expect(d).toBeGreaterThan(0);
+    for (const body of [path.slice(path.indexOf('vec3 retailColor('), d), path.slice(d)]) {
+      expect(body).toContain('acFogColor()');
+      expect(body).not.toContain('u_fogColor');
+    }
+  });
   it('the detail fragment mixes both its dst and src toward the same haze fog colour', () => {
     const f = norm(byName(programs, 'mesh').fragment);
-    expect(f).toContain('dst = mix( dst, acFogColor(), f ); src = mix( src, acFogColor(), f );');
+    expect(f).toContain('vec3 fogc = acFogColor(); dst = mix( dst, fogc, f ); src = mix( src, fogc, f );');
+    expect((f.match(/acFogColor\(\)/g) ?? []).length, 'defined once, called once in retailColor and once in retailColorDetail').toBe(3);
   });
 });
 
@@ -121,14 +132,20 @@ describe('the Frame block carries the strength', () => {
     view: new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), proj: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
     sunDir: [0, 1, 0], sunColor: [1, 1, 1], ambient: [0.1, 0.2, 0.3], objectAmbientScale: 1, fog: null, outputSrgb: true, time: 0,
   };
-  it('look.y is float 41; a strength writes it; omitted writes the same block as before the feature existed (0), and nothing else moves', () => {
-    expect(FRAME_OFFSET.haze).toBe(41);
+  it('look.z is float 42; a strength writes it; omitted writes the same block as before the feature existed (0), and nothing else moves', () => {
+    expect(FRAME_OFFSET.haze).toBe(42);
     const a = new Float32Array(FRAME_FLOATS), b = new Float32Array(FRAME_FLOATS), c = new Float32Array(FRAME_FLOATS);
     packFrame(a, base); packFrame(b, { ...base, haze: 0 }); packFrame(c, { ...base, haze: 0.6 });
     expect([...a]).toEqual([...b]);
-    expect(a[41]).toBe(0);
-    expect(c[41]).toBeCloseTo(0.6, 6);
+    expect(a[42]).toBe(0);
+    expect(c[42]).toBeCloseTo(0.6, 6);
     expect([...c].filter((v, i) => v !== a[i]).length).toBe(1);
+  });
+  it('the slot map of the look vec4: hemi 40, 41 left for E5\'s HDR ceiling (PR 730, 1 when off), haze 42, 43 free; a haze strength never touches float 41 or 40', () => {
+    expect([FRAME_OFFSET.hemi, FRAME_OFFSET.haze]).toEqual([40, 42]);
+    const a = new Float32Array(FRAME_FLOATS), c = new Float32Array(FRAME_FLOATS);
+    packFrame(a, base); packFrame(c, { ...base, haze: 0.6 });
+    expect([c[40], c[41], c[43]]).toEqual([a[40], a[41], a[43]]);
   });
 });
 
@@ -246,6 +263,86 @@ describe('the real frame path: Acgl2.beginFrame and drawOpaque', () => {
     const n = ringCalls.length;
     run(0.52, { haze: false });
     expect(ringCalls).toHaveLength(n);
+  });
+});
+
+describe('the probe cube and the state cache: unbind before dispose, name reuse, context loss', () => {
+  type Call = { name: string; args: unknown[] };
+  /** Every cube bind on the haze unit in these calls, in order (null = an unbind), with the index of the call. */
+  const unit9 = (r: ReturnType<typeof setup>['r'], calls: Call[]): Array<{ at: number; tex: unknown }> => {
+    const gl = r.fake.gl;
+    let unit = -1;
+    const out: Array<{ at: number; tex: unknown }> = [];
+    calls.forEach((c, at) => {
+      if (c.name === 'activeTexture') unit = (c.args[0] as number) - gl.TEXTURE0;
+      else if (c.name === 'bindTexture' && c.args[0] === gl.TEXTURE_CUBE_MAP && unit === TEX_UNIT_HAZE) out.push({ at, tex: c.args[1] });
+    });
+    return out;
+  };
+  const wholeFrame = (s: ReturnType<typeof setup>, t: number, extra: Record<string, unknown>): Call[] => {
+    const from = s.r.fake.log.length;
+    s.run(t, extra);
+    return s.r.fake.since(from);
+  };
+
+  it('the off frame binds null on the haze unit BEFORE the first deleteTexture of the probe (a deleted cube must not stay unit 9\'s cached binding)', () => {
+    const s = setup();
+    for (let k = 0; k < 8; k++) s.run(k * 0.016, { haze: true });
+    const calls = wholeFrame(s, 0.5, { haze: false });
+    const firstDelete = calls.findIndex((c) => c.name === 'deleteTexture');
+    expect(firstDelete, 'the off frame deletes the probe cube').toBeGreaterThanOrEqual(0);
+    const unbinds = unit9(s.r, calls).filter((b) => b.tex === null && b.at < firstDelete);
+    expect(unbinds.length, 'a real bindTexture(TEXTURE_CUBE_MAP, null) on unit 9 before the delete').toBeGreaterThan(0);
+  });
+
+  it('on, off, on with the GL texture name REUSED (the fake hands the freed object back): the new cube is really bound on unit 9, not skipped as already bound', () => {
+    const s = setup();
+    for (let k = 0; k < 8; k++) s.run(k * 0.016, { haze: true });
+    const first = s.probeOf()!.texture as { storage: unknown; uploads: unknown[]; params: Record<string, unknown> };
+    expect(first).not.toBeNull();
+    s.run(0.5, { haze: false });
+    expect(s.probeOf()).toBeNull();
+    // a driver may give a deleted name to the next createTexture: do the same here, as a fresh (empty) object
+    const gl = s.r.fake.gl as unknown as { createTexture: () => unknown };
+    const real = gl.createTexture;
+    let reused = false;
+    gl.createTexture = () => { if (reused) return real(); reused = true; first.storage = null; first.uploads = []; first.params = {}; return first; };
+    try {
+      const from = s.r.fake.log.length;
+      for (let k = 0; k < 8; k++) wholeFrame(s, 1 + k * 0.016, { haze: true });
+      expect(reused, 'the new probe took the freed texture').toBe(true);
+      expect(s.probeOf()!.texture).toBe(first);
+      expect(s.floats()[FRAME_OFFSET.haze]).toBeCloseTo(0.6, 6);
+      // the bind that matters happened in the frame the strength came back (the cube had to reach unit 9 once, the cache must not have swallowed it)
+      const binds = unit9(s.r, s.r.fake.since(from)).filter((b) => b.tex === first);
+      expect(binds.length, 'bindTexture of the reused cube on unit 9').toBeGreaterThan(0);
+    } finally { delete (gl as { createTexture?: unknown }).createTexture; }
+  });
+
+  it('a context loss with the tint on: the next frame writes 0 and binds no cube; six frames later the strength is back on a NEW probe texture', () => {
+    const s = setup();
+    for (let k = 0; k < 8; k++) s.run(k * 0.016, { haze: true });
+    expect(s.floats()[FRAME_OFFSET.haze]).toBeCloseTo(0.6, 6);
+    const before = s.probeOf()!.texture;
+    s.r.a.restoreContext();
+    s.r.a.finishPrograms();
+    const calls = wholeFrame(s, 0.2, { haze: true });
+    expect(s.floats()[FRAME_OFFSET.haze], 'not ready after the loss: the plain fog colour').toBe(0);
+    expect(unit9(s.r, calls).filter((b) => b.tex !== null), 'no stale cube is bound').toEqual([]);
+    expect(s.probeOf()!.ready).toBe(false);
+    let last: Call[] = calls;
+    for (let k = 1; k < 10; k++) last = wholeFrame(s, 0.2 + k * 0.016, { haze: true });
+    expect(s.probeOf()!.ready).toBe(true);
+    expect(s.probeOf()!.texture).not.toBe(before);
+    expect(s.floats()[FRAME_OFFSET.haze]).toBeCloseTo(0.6, 6);
+    expect(unit9(s.r, last).some((b) => b.tex === s.probeOf()!.texture), 'the new cube is bound for the world draw').toBe(true);
+  });
+
+  it('the land, mesh and cell programs are given unit 9 for u_hazeCube', () => {
+    const s = setup();
+    const sets = s.r.fake.log.filter((c) => c.name === 'uniform1i' && (c.args[0] as { name?: string } | null)?.name === 'u_hazeCube');
+    expect(sets.length).toBeGreaterThanOrEqual(3);
+    for (const c of sets) expect(c.args[1]).toBe(TEX_UNIT_HAZE);
   });
 });
 

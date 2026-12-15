@@ -145,7 +145,7 @@ describe('acgl2 colour path is retail\'s gamma-space model', () => {
     const path = norm(GLSL_COLOR_PATH);
     const order = [
       'vec3 c = texel * clamp( light + vec3(emissive), 0.0, 1.0 );',
-      'if (!additive) c = mix( c, acFogColor(), vfog.x / vfog.y );', // acFogColor() is u_fogColor.rgb with the haze tint off (tests/verify-acgl2-haze.ts)
+      'if (!additive && f > 0.0) c = mix( c, acFogColor(), f );', // acFogColor() is u_fogColor.rgb with the haze tint off (tests/verify-acgl2-haze.ts)
       'return u_fogParams.z > 0.5 ? c : acSRGBToLinear( c );',
     ];
     let at = -1;

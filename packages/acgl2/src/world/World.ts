@@ -1826,7 +1826,7 @@ export class World {
     u.hemi = f.hemi === true && !this.ambientOverride; // a sealed interior (ambientOverride, cell frame mode 2) has no sky to tint the ambient: off whatever the host says
     this.ubos.update(u, this.blockOrigins, this.blockCount, f.cameraPos, this.blockSide);
   }
-  /** The haze colour tint's strength for the next `updateUniforms` (Frame.look.y; `Acgl2.beginFrame` sets it): 0 = off. */
+  /** The haze colour tint's strength for the next `updateUniforms` (Frame.look.z; `Acgl2.beginFrame` sets it): 0 = off. */
   hazeStrength = 0;
   /** The Frame block's input as `updateUniforms` last wrote it (read-only; the sky probe copies the light, fog and clock out of it, `sky/SkyProbe.ts`). */
   get frameUboInput(): Readonly<FrameUboInput> { return this.uboIn; }
