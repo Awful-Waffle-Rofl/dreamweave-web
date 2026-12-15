@@ -12,10 +12,10 @@ import { describe, expect, it } from 'vitest';
 import { PNG } from 'pngjs';
 import { loadScenario, needsLocalOnly } from '../tools/lib/perf-scenario.ts';
 import {
-  CAST_JS, HAND_SPELL, MILESTONE_SHOTS, PERF_SCENES, REGRESSION_FLAG, SKY_SEED, esc, frameStats, galleryHtml, mulberry32, pairFiles, percentile, perfRows, perfTable, seededRandomJs, shotById,
+  CAST_JS, HAND_CASTER, HAND_SPELL, MILESTONE_SHOTS, PERF_SCENES, REGRESSION_FLAG, SKY_SEED, esc, frameStats, galleryHtml, mulberry32, pairFiles, percentile, perfRows, perfTable, seededRandomJs, shotById,
   type PerfChunk, type ShotManifest,
 } from '../tools/lib/acgl2-milestone-lib.ts';
-import { parseShotsArgs, scriptsFor, yawOfCompass } from '../tools/acgl2-milestone-shots.ts';
+import { parseShotsArgs, prepareCaster, scriptsFor, yawOfCompass } from '../tools/acgl2-milestone-shots.ts';
 import { diffImages } from '../tools/acgl2-milestone-gallery.ts';
 import { threeNoSkyEmitters } from '../tools/lib/acgl2-verify-run.ts';
 import { rowsOfFile } from '../tools/acgl2-milestone-perf.ts';
@@ -84,6 +84,38 @@ describe('the shot manifest', () => {
     expect(scriptsFor(shotById('nametag-height').action, 'three')).toEqual([]);
     expect(scriptsFor(shotById('nametag-height').action, 'acgl2')).toHaveLength(1);
     expect(scriptsFor(shotById('hand-cast').action, 'three')).toEqual(scriptsFor(shotById('hand-cast').action, 'acgl2'));
+  });
+
+  it('the cast sets up what the server and the client need before it casts: components off, then the cast (a cast of a character out of components is refused with no effect)', () => {
+    const js = CAST_JS(1161);
+    expect(js).toContain("c('@requirecomps off')");
+    expect(js.indexOf('@requirecomps off')).toBeLessThan(js.indexOf('f(1161, null)'));
+    expect(js.indexOf('@requirecomps off')).toBeGreaterThan(js.indexOf('@addspell 1161'));
+  });
+
+  it('the hand shot holds a caster, and prepareCaster puts it in the hand before the action (it is a SETUP failure, not a blank shot, when it cannot)', async () => {
+    expect(shotById('hand-cast').caster).toEqual(HAND_CASTER);
+    expect(HAND_CASTER).toEqual({ wcid: '2472', name: 'Wand' });
+    const calls: string[] = [];
+    const page = {
+      async evaluate(js: string): Promise<unknown> {
+        calls.push(js.includes('wieldByName') ? 'wield' : js.includes('unwield') ? 'unwield' : 'read');
+        if (js.includes('wieldByName')) return true;
+        return { inventory: [], worn: [{ name: 'Wand', slot: 0x01000000 }] };
+      },
+      async waitForTimeout(): Promise<void> { /* instant */ },
+    };
+    const notes: string[] = [];
+    expect(await prepareCaster(page, shotById('hand-cast'), notes)).toBeNull();
+    expect(notes).toEqual(['caster: "Wand" held (already-held)']);
+    // A shot with no caster is left alone.
+    calls.length = 0;
+    expect(await prepareCaster(page, shotById('eastham-noon'), [])).toBeNull();
+    expect(calls).toEqual([]);
+    // A page with no player state fails loudly with a SETUP message.
+    const dead = { async evaluate(): Promise<unknown> { return null; }, async waitForTimeout(): Promise<void> { /* instant */ } };
+    const why = await prepareCaster(dead, { ...shotById('hand-cast') }, []);
+    expect(why).toMatch(/^SETUP: /);
   });
 });
 

@@ -84,3 +84,18 @@ export async function ensureHeld(page: SetupPage, wcid: string, name: string, op
   }
   throw new SetupError(`SETUP: "${name}" is in the inventory but did not reach the main hand after 2 wields (wieldByName returned ${JSON.stringify(wieldCalls)}); ${describeState(s, wcid)}`);
 }
+
+/** Pure: the slots of the worn main-hand items that are not `name`. A caster goes in the Held slot, and magic mode is refused while a melee, missile or two-handed weapon is the ready weapon. */
+export const otherMainHandSlots = (s: SetupState | null, name: string): number[] => (s ? s.worn.filter((w) => (w.slot & MAIN_HAND_BITS) !== 0 && !eq(w.name, name)).map((w) => w.slot) : []);
+
+/**
+ * Make the caster `name` (weenie `wcid`) the only main-hand item: unwield whatever else is there (the previous session's Lugian Hammer on a shared test account), then `ensureHeld`.
+ * Without it the client refuses the combat-mode change a cast needs and sends no cast.
+ */
+export async function ensureCaster(page: SetupPage, wcid: string, name: string, opts: { settleMs?: number; waitMs?: number } = {}): Promise<EnsureHeldResult> {
+  const first = await until(page, opts.settleMs ?? 5000, (x) => x !== null && (isHeld(x, name) || !!carriedCopy(x, name) || x.worn.length > 0));
+  const others = otherMainHandSlots(first, name);
+  for (const slot of others) await page.evaluate(`window.acDebug.unwield(${slot})`);
+  if (others.length > 0) await until(page, opts.waitMs ?? 10000, (x) => otherMainHandSlots(x, name).length === 0);
+  return ensureHeld(page, wcid, name, opts);
+}
