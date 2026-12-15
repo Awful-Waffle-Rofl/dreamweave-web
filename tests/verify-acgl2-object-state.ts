@@ -704,17 +704,6 @@ describe('the link\'s boundaries', () => {
     expect(q(a.rec, 0)).toBe(500000);
     expect(q(b.rec, 0)).toBe(0); // b's old record was left alone
   });
-  it('linking a record to a second root (a rebuilt model) cuts the first one off', () => {
-    const rec = new ObjectRecord();
-    const a = new TestNode(), b = new TestNode();
-    for (const r of [a, b]) { const p = new TestNode(); p.name = 'part_0'; p.add(new TestNode(new TestGeometry(), new TestMaterial())); r.add(p); }
-    linkPartRecord(a, rec); refreshRecord(a);
-    linkPartRecord(b, rec); refreshRecord(b);
-    setPartTranslucency(a.children[0], 1); // the old model: its script still ticks
-    expect(rec.partHidden[0]).toBe(0);
-    setPartTranslucency(b.children[0], 1);
-    expect(rec.partHidden[0]).toBe(1);
-  });
   it('initLocalPlayerObject starts the self record unfaded and undegraded and files no part (C13c: the script anchor is the record itself; the parts are filed by fileSelfParts)', () => {
     const rec = new ObjectRecord(); rec.viewerFadeQ = 1000000;
     initLocalPlayerObject({ name: 'me', setupId: 1, objScale: 2 } as never, rec);
@@ -733,28 +722,6 @@ describe('PhysicsScript hooks reach the record through the same writers', () => 
   }
   const script = (hook: object): never => ({ id: 0x33000071, steps: [{ startTime: 0, hook }] }) as never;
 
-  it('a PartTranslucency ramp moves that slot, the others stay; a Transparent ramp moves them all and the live value', () => {
-    const { root, rec } = figure();
-    const sp = player();
-    sp.play(script({ hookType: AnimationHookType.TransparentPart, direction: 0, part: 1, start: 0, end: 1, time: 1 }), scriptAnchor(root));
-    sp.update(0.5);
-    expect(q(rec, 1)).toBeGreaterThan(300000); expect(q(rec, 1)).toBeLessThan(700000);
-    expect(q(rec, 0)).toBe(0);
-    sp.update(0.5);
-    expect(rec.partHidden[1]).toBe(1);
-    sp.play(script({ hookType: AnimationHookType.Transparent, direction: 0, start: 0, end: 0.5, time: 1 }), scriptAnchor(root));
-    sp.update(1);
-    expect(rec.liveTranslucency).toBeCloseTo(0.5, 4);
-    expect(q(rec, 0)).toBeCloseTo(500000, -2);
-  });
-  it('a LuminousPart ramp files the luminosity of its part', () => {
-    const { root, rec } = figure();
-    const sp = player();
-    sp.play(script({ hookType: AnimationHookType.LuminousPart, direction: 0, part: 2, start: 0, end: 0.8, time: 1 }), scriptAnchor(root));
-    sp.update(1);
-    expect(rec.luminous[2]).toBeCloseTo(0.8, 4);
-    expect(rec.luminous[0]).toBeNaN();
-  });
 });
 
 

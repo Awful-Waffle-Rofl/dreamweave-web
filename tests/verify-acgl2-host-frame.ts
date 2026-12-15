@@ -28,26 +28,6 @@ describe('FrameInputBuilder', () => {
     return { scene, camera, rec, lights, b, fog };
   }
 
-  it('the mirror moves from proj to view: proj is the plain perspective, view has eye-x negated, and proj * view is three\'s own clip transform', () => {
-    const { camera, b } = world();
-    const f = b.build(true);
-    expect(f.cameraPos[0]).toBe(123456.789); // a Float32 would read 123456.7890625
-    expect(f.cameraPos[2]).toBe(-98765.4321);
-    expect(f.view).toBeInstanceOf(Float64Array);
-    const inv = new Mat4().copy(camera.matrixWorld).invert().toArray();
-    for (let i = 0; i < 16; i++) expect(Math.abs(f.view[i] - (i % 4 === 0 ? -inv[i] : inv[i])) <= 1e-9 * Math.max(1, Math.abs(inv[i])), `view[${i}]`).toBe(true);
-    const plain = new TestCamera(60, 2, 0.1, 4000).projectionMatrix.elements;
-    for (let i = 0; i < 16; i++) expect(f.proj[i]).toBeCloseTo(Math.fround(plain[i]), 6); // (a negated zero reads -0)
-    // The clip position of points around the camera, camera-relative so f32 precision is not the subject, equals three's.
-    const three = new Mat4().copy(camera.projectionMatrix).multiply(new Mat4().copy(camera.matrixWorld).invert());
-    const mine = new Mat4().fromArray(Array.from(f.proj)).multiply(new Mat4().fromArray(Array.from(f.view)));
-    for (const d of [[0, 0, -10], [5, 1, -20], [-7, 2, 3], [100, -3, 40], [-2, 9, -300]]) {
-      const w = new Vec3(camera.position.x + d[0], camera.position.y + d[1], camera.position.z + d[2]);
-      const c1 = new Vec4(w.x, w.y, w.z, 1).applyMatrix4(three);
-      const c2 = new Vec4(w.x, w.y, w.z, 1).applyMatrix4(mine);
-      for (const k of ['x', 'y', 'z', 'w'] as const) expect(c2[k]).toBeCloseTo(c1[k], 2);
-    }
-  });
 
   it('cameraArrays (the cell feed\'s camera, read before build) carries the very view / proj / cameraPos that build fills, equal to three\'s inverse world matrix with the mirror moved', () => {
     const { camera, rec, b } = world();

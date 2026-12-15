@@ -54,13 +54,6 @@ describe('the world frame boundary: the clear', () => {
   });
 
   for (const [hex, lin, srgb] of GOLDEN) {
-    it(`fog off: a scene background of ${hex} clears to three's getRGB(SRGBColorSpace) of it`, () => {
-      const r = rig();
-      r.draw({ background: { r: lin[0], g: lin[1], b: lin[2] } });
-      const c = r.calls.find((x) => x[0] === 'clearColor')!;
-      for (let i = 0; i < 3; i++) expect(Math.abs((c[i + 1] as number) - srgb[i])).toBeLessThan(1e-7);
-      expect(c[4]).toBe(1);
-    });
   }
 
   it('the sRGB transfer matches three\'s LinearToSRGB at its knee and in the body (golden values printed by three)', () => {

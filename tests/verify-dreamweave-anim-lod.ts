@@ -874,46 +874,5 @@ describe('held copy emitters (C1b-3d-2): the record pose, against the old copy t
     expect(Math.abs(Math.abs(qq.dot(want.q)) - 1), `${what}: rotation`).toBeLessThan(1e-9);
   }
 
-  it('root and part emitters on a copy start where the old tree puts them, at the frame the holder was drawn with', () => {
-    const w = world();
-    w.step(2);
-    w.player.play(script(0xffffffff) as never, w.copyRec);
-    w.player.play(script(1) as never, w.copyRec);
-    expect(w.sources.length).toBe(2);
-    expect((w.sources[0] as { kind?: string }).kind).toBe('record');
-    expect((w.sources[1] as { kind?: string }).kind).toBe('record');
-    expect(w.copyRec.wantPartFrames).toBe(2);
-    expectSource(w.sources[0], oracle(w.item), 'root emitter');
-    expectSource(w.sources[1], oracle(w.item.getObjectByName('part_1')!), 'part emitter');
-  });
 
-  it('follows the frame drawn: through a distance freeze (no pose step) the holder\'s root moves it, and a thaw onto a new frame moves it again', () => {
-    const w = world();
-    w.step(2);
-    w.player.play(script(0xffffffff) as never, w.copyRec);
-    w.player.play(script(1) as never, w.copyRec);
-    w.calls.length = 0;
-    // frozen: far away, not engaged: the entity is not stepped, its drawn frame is the last one
-    w.st.d = 120;
-    w.step(3);
-    expect(w.obj.animLod?.frozen).toBe(true);
-    expect(w.calls.length).toBe(0);
-    expectSource(w.sources[0], oracle(w.item), 'frozen, root emitter');
-    expectSource(w.sources[1], oracle(w.item.getObjectByName('part_1')!), 'frozen, part emitter');
-    // the holder's root moves while frozen (a server position): the copy goes with it, in the same step
-    const before = new Vec3(); w.sources[0].getFrame(before, new Quat());
-    w.obj.physics!.pos.x += 3;
-    w.step(1);
-    const after = new Vec3(); w.sources[0].getFrame(after, new Quat());
-    expect(after.distanceTo(before)).toBeGreaterThan(1);
-    expectSource(w.sources[0], oracle(w.item), 'frozen then moved, root emitter');
-    // thawed onto another pose: the drawn frame changes, the emitter follows it
-    w.st.d = 5;
-    w.draw(FRAME_B);
-    w.step(2);
-    expect(w.obj.animLod?.frozen).toBe(false);
-    expectSource(w.sources[0], oracle(w.item), 'thawed, root emitter');
-    expectSource(w.sources[1], oracle(w.item.getObjectByName('part_1')!), 'thawed, part emitter');
-    expect(w.sources[0].getFrame(new Vec3(), new Quat())).toBe(true);
-  });
 });

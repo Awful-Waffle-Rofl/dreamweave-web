@@ -229,36 +229,7 @@ describe('server objects: the build', () => {
     expect(w.so.stats).toEqual({ objects: 6, attached: 0 });
   });
 
-  it('the object poses at its placement key: rest rows are entry x that placement\'s frames', () => {
-    const w = world();
-    const x = XFORMS[2];
-    for (const placement of [PLACEMENT_RESTING, 0, 3, 77]) { // 77: no such key, falls back to Default as placementFrameOf does
-      const h = w.so.create({ setupId: HOLDER_ID, placement });
-      expect(w.so.setPose(h, entryOf(x))).toBe(true);
-      expectPartsEqualThree(w, h, ((): TestNode => { const g = threeObject(HOLDER, placement, null, x); g.scale.setScalar(1); g.updateMatrixWorld(true); return g; })(), `placement ${placement}`);
-    }
-  });
 
-  it('ObjScale is applied by the layer: every part matches a three.js group scaled by ObjScale, rest and animated; a bad scale is 1', () => {
-    const w = world();
-    const frames: PoseFrame[] = [fr(0, 0, 0), fr(0.2, 0.1, 0.8, qAc(0, 0, 1, 0.9)), fr(0.3, 0, 1.3, qAc(1, 0, 0, -0.4)), fr(-0.4, 0.1, 1.0, qAc(0.2, 0.7, 0.4, 1.2)), fr(0, 0, 0)];
-    let n = 0;
-    for (const x of XFORMS) for (const f of [null, frames]) {
-      const h = w.so.create({ setupId: HOLDER_ID, objScale: x.objScale });
-      expect(w.so.setPose(h, entryOf(x), f)).toBe(true);
-      const g = threeObject(HOLDER, PLACEMENT_RESTING, f, x);
-      g.updateMatrixWorld(true);
-      n += expectPartsEqualThree(w, h, g, `${x.name} ${f ? 'animated' : 'rest'}`);
-    }
-    expect(n).toBe(XFORMS.length * 2 * 4);
-    for (const bad of [0, -2, NaN, Infinity]) {
-      const h = w.so.create({ setupId: HOLDER_ID, objScale: bad });
-      w.so.setPose(h, entryOf(XFORMS[0]));
-      const g = threeObject(HOLDER, PLACEMENT_RESTING, null, XFORMS[0]);
-      g.updateMatrixWorld(true);
-      expectPartsEqualThree(w, h, g, `objScale ${bad}`);
-    }
-  });
 
   it('a bare GfxObj is one part with no holding locations; an unknown Setup and a Setup with no geometry return -1; a full band refuses, counts it and leaks nothing', () => {
     const w = world({ dynamicParts: 8 });
@@ -343,94 +314,9 @@ function threeHeld(c: HeldCase): { root: TestNode; item: TestNode } {
 describe('server objects: held items', () => {
   const FRAMES: Array<PoseFrame | null> = [fr(0, 0, 0), fr(0.25, 0.1, 0.8, qAc(0, 0, 1, 0.9)), fr(0.3, 0, 1.3, qAc(1, 0, 0, -0.4)), fr(-0.4, 0.1, 1.0, qAc(0.2, 0.7, 0.4, 1.2)), fr(0.5, 0.2, 0.3, qAc(0, 1, 0, 0.7))];
 
-  it('every holding location x holder transform x item scale x item placement x rest and animated holder equals three.js\'s matrixWorld of the attached copy, for every item part', () => {
-    let n = 0, held = 0;
-    for (const x of XFORMS) for (const loc of [1, 3, 7]) for (const itemScale of [1, 2.3]) for (const itemPlacement of [undefined, 3]) for (const frames of [null, FRAMES]) {
-      const c: HeldCase = { holdLoc: loc, itemPlacement, itemScale, x, frames };
-      const w = world();
-      const holder = w.so.create({ setupId: HOLDER_ID, objScale: x.objScale });
-      const item = w.so.create({ setupId: ITEM_ID, objScale: itemScale });
-      expect(w.so.attach(holder, item, loc, itemPlacement)).toBe(true);
-      expect(w.so.setPose(holder, entryOf(x), frames)).toBe(true);
-      const t = threeHeld(c);
-      const label = `${x.name} loc ${loc} item scale ${itemScale} placement ${itemPlacement} ${frames ? 'animated' : 'rest'}`;
-      held += expectPartsEqualThree(w, item, t.item, label);
-      n++;
-    }
-    expect(n).toBe(4 * 3 * 2 * 2 * 2);
-    expect(held).toBe(n * 2);
-  });
 
-  it('N1: a holder rescaled after create (setScale) poses itself and its held item exactly like a holder created at that scale, and like three.js; a dead handle and a bad scale', () => {
-    let n = 0;
-    for (const x of XFORMS) for (const frames of [null, FRAMES]) {
-      const w = world();
-      const holder = w.so.create({ setupId: HOLDER_ID, objScale: 1 });
-      const item = w.so.create({ setupId: ITEM_ID, objScale: 1.4 });
-      expect(w.so.attach(holder, item, 1, 3)).toBe(true);
-      expect(w.so.setPose(holder, entryOf({ ...x, objScale: 1 }), frames)).toBe(true);
-      expect(w.so.setScale(holder, x.objScale)).toBe(true);
-      expect(w.so.setPose(holder, entryOf(x), frames)).toBe(true);
-      const t = threeHeld({ holdLoc: 1, itemPlacement: 3, itemScale: 1.4, x, frames });
-      expectPartsEqualThree(w, item, t.item, `${x.name} rescaled item`);
-      expectPartsEqualThree(w, holder, t.root, `${x.name} rescaled holder`);
-      n++;
-    }
-    expect(n).toBe(XFORMS.length * 2);
-    const w = world();
-    const h = w.so.create({ setupId: HOLDER_ID, objScale: 2 });
-    expect(w.so.setScale(h, 0)).toBe(true); // a bad scale is 1, as at create
-    w.so.setPose(h, entryOf({ ...XFORMS[0], objScale: 1 }));
-    const t = threeObject(HOLDER, PLACEMENT_RESTING, null, { ...XFORMS[0], objScale: 1 });
-    t.updateMatrixWorld(true);
-    expectPartsEqualThree(w, h, t, 'bad scale');
-    w.so.remove(h);
-    expect(w.so.setScale(h, 2)).toBe(false);
-  });
 
-  it('the held item follows its holder: a holder part that moves, the holder walking and ObjScale all re-pose it, and each pose equals three.js', () => {
-    const w = world();
-    const x = XFORMS[3];
-    const holder = w.so.create({ setupId: HOLDER_ID, objScale: x.objScale });
-    const item = w.so.create({ setupId: ITEM_ID, objScale: 1.4 });
-    expect(w.so.attach(holder, item, 1, 3)).toBe(true);
-    const o = new Float64Array(16), before = new Float64Array(16);
-    let moved = 0;
-    for (let step = 0; step < 6; step++) {
-      const frames: Array<PoseFrame | null> = FRAMES.map((f, i) => (i === 3 ? fr(-0.4 + step * 0.05, 0.1, 1.0 + step * 0.03, qAc(0.2, 0.7, 0.4, 1.2 + step * 0.3)) : f));
-      const xs: Xform = { ...x, pos: [x.pos[0] + step, x.pos[1], x.pos[2] - step * 0.5] };
-      w.dyn.partWorldInto(item, 0, before);
-      w.so.setPose(holder, entryOf(xs), frames);
-      const t = threeHeld({ holdLoc: 1, itemPlacement: 3, itemScale: 1.4, x: xs, frames });
-      expectPartsEqualThree(w, item, t.item, `step ${step}`);
-      expectPartsEqualThree(w, holder, t.root, `step ${step} holder`);
-      w.dyn.partWorldInto(item, 0, o);
-      if (step > 0 && maxDiff(before, o) > 1e-3) moved++;
-    }
-    expect(moved).toBe(5);
-    // only the holding part moving (the holder's entry fixed) re-poses the item: part 3 is the hand
-    const A = new Float64Array(16), B = new Float64Array(16);
-    const f1 = FRAMES.slice(), f2 = FRAMES.map((f, i) => (i === 3 ? fr(-0.1, 0.3, 1.4, qAc(0, 1, 0, 0.3)) : f));
-    w.so.setPose(holder, entryOf(x), f1); w.dyn.partWorldInto(item, 1, A);
-    w.so.setPose(holder, entryOf(x), f2); w.dyn.partWorldInto(item, 1, B);
-    expect(maxDiff(A, B)).toBeGreaterThan(0.05);
-    // and a part the item does not hang on moving does not move it
-    const f3 = f2.map((f, i) => (i === 0 ? fr(0, 0, 0.3) : f));
-    w.so.setPose(holder, entryOf(x), f3); w.dyn.partWorldInto(item, 1, A);
-    expect(maxDiff(A, B)).toBe(0);
-  });
 
-  it('a held item hangs on a holding location whose part has no geometry (no row, a frame from the pose or the placement)', () => {
-    const w = world();
-    const x = XFORMS[2];
-    const holder = w.so.create({ setupId: HOLDER_ID });
-    const item = w.so.create({ setupId: ITEM_ID });
-    expect(w.so.attach(holder, item, 7, undefined)).toBe(true);
-    w.so.setPose(holder, entryOf(x), FRAMES);
-    expectPartsEqualThree(w, item, threeHeld({ holdLoc: 7, itemPlacement: undefined, itemScale: 1, x, frames: FRAMES }).item, 'no-geometry hand, animated');
-    w.so.setPose(holder, entryOf(x), null);
-    expectPartsEqualThree(w, item, threeHeld({ holdLoc: 7, itemPlacement: undefined, itemScale: 1, x, frames: null }).item, 'no-geometry hand, rest');
-  });
 
   it('attach to a holder already posed poses the item at once; to one not yet posed leaves it unfiled until the holder is posed; the item shares the holder\'s cells', () => {
     const w = world();

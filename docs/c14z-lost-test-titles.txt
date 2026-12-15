@@ -32,6 +32,16 @@ DELETED tests/verify-acgl2-billboard.ts (25 titles)
   - a billboard part is culled on a sphere around its origin that holds every orientation of its offset mesh
   - acgl2 billboard parts: per-frame allocation
   - the billboard pass allocates nothing per frame once warm, and the probe sees an allocation when one is added
+PORTED tests/verify-acgl2-frame-clear.ts: dropped 1
+  - fog off: a scene background of ${hex} clears to three's getRGB(SRGBColorSpace) of it
+PORTED tests/verify-acgl2-host-frame.ts: dropped 1
+  - the mirror moves from proj to view: proj is the plain perspective, view has eye-x negated, and proj * view is three\'s own clip transform
+PORTED tests/verify-acgl2-host-install.ts: dropped 1
+  - the frame is clear, begin, sky pass 0, opaque, sky pass 1, alpha, with ZERO three render calls and no plain() hand-back
+PORTED tests/verify-acgl2-object-state.ts: dropped 3
+  - linking a record to a second root (a rebuilt model) cuts the first one off
+  - a PartTranslucency ramp moves that slot, the others stay; a Transparent ramp moves them all and the live value
+  - a LuminousPart ramp files the luminosity of its part
 DELETED tests/verify-acgl2-pick.ts (15 titles)
   - acgl2 pick: the nearest drawn part under a ray
   - nearest wins, and its distance is three.js\'s own for the same quad; a ray beside every quad finds nothing
@@ -51,6 +61,13 @@ DELETED tests/verify-acgl2-pick.ts (15 titles)
 PORTED tests/verify-acgl2-record-emitter-frame.ts: dropped 2
   - rebind (a rebuilt mesh) keeps the frame: the record does not change
   - the flag reads (cell, land cell) still come from the owner root
+PORTED tests/verify-acgl2-server-objects.ts: dropped 6
+  - the object poses at its placement key: rest rows are entry x that placement\'s frames
+  - ObjScale is applied by the layer: every part matches a three.js group scaled by ObjScale, rest and animated; a bad scale is 1
+  - every holding location x holder transform x item scale x item placement x rest and animated holder equals three.js\'s matrixWorld of the attached copy
+  - N1: a holder rescaled after create (setScale) poses itself and its held item exactly like a holder created at that scale, and like three.js; a dead ha
+  - the held item follows its holder: a holder part that moves, the holder walking and ObjScale all re-pose it, and each pose equals three.js
+  - a held item hangs on a holding location whose part has no geometry (no row, a frame from the pose or the placement)
 PORTED tests/verify-acgl2-sky-disc.ts: dropped 2
   - the sun and both moons are in the record from the DAT data and in the sky group not at all
   - a rebuild replaces the entries (epoch steps) and dispose empties the record
@@ -291,7 +308,7 @@ DELETED tests/verify-draw-census-lib.ts (48 titles)
   - a fall passes and is reported
   - a renamed bucket is a fall of the old name and a rise of the new one, and fails
   - a different row set or setup is a mismatch and fails
-  - a matrix-walk rise fails too
+  - a matrix-walk change is not compared (C13c: the world scene holds only the sky, so the number says nothing about the world)
   - a change in one pass key alone (same total, same buckets) is a rise and a fall, and fails
   - only ${field} differing is a setup mismatch and fails, with no leaf diffs
   - calibration
@@ -318,6 +335,9 @@ DELETED tests/verify-draw-census-lib.ts (48 titles)
   - counts commits after the record that touch the census/renderer paths, though the record\'s commit is not on HEAD
   - prefers calibratedAt over recordedAt, normalises to ISO, and is null without a readable time
   - warns past the stale threshold, when the count fails, and when the record has no time; silent otherwise
+PORTED tests/verify-dreamweave-anim-lod.ts: dropped 2
+  - root and part emitters on a copy start where the old tree puts them, at the frame the holder was drawn with
+  - follows the frame drawn: through a distance freeze (no pose step) the holder\'s root moves it, and a thaw onto a new frame moves it again
 PORTED tests/verify-dreamweave-gfx-haze.ts: dropped 1
   - F5 (#677 review): the far plane haze writes to the record reaches the fed three camera in the SAME frame, and the drop back to retail does too
 DELETED tests/verify-dreamweave-gfx-pipeline.ts (13 titles)
@@ -586,6 +606,8 @@ PORTED tests/verify-gfx-ab-aim-camera.ts: dropped 3
   - AIM_CAMERA_JS against a real SceneManager (the lens lives in the camera record)
   - the aimed hfov reaches the record, and the three camera the publish fed from it
   - the restore puts the saved GAME fov back in the record and on the fed camera, with the pose and the other lens fields untouched
+PORTED tests/verify-hook-dispatch-coverage.ts: dropped 1
+  - every type but NoOp / Attack / AnimationDone / ReplaceObject / the dropped UV-scroll pair has an effect entry (no hook left unexecuted)
 DELETED tests/verify-inline-ab-freeze.ts (23 titles)
   - pixelAB freeze
   - without it, a render that reads the clock or Math.random moves between A and the repeat

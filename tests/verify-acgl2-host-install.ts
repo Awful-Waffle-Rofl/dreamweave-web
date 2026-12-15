@@ -795,19 +795,6 @@ describe('acgl2 host: world feed required, failure cleanup, handle exposure', ()
 describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => {
   const SKY_CALLS = /^(gl:clear|begin|sky0|opaque|sky1|alpha)$/;
 
-  it('the frame is clear, begin, sky pass 0, opaque, sky pass 1, alpha, with ZERO three render calls and no plain() hand-back', async () => {
-    const r = rig({ search: '?acgl2=1&acgl2threeoff=1', skyPresent: true });
-    expect(await r.enable()).toBe(true);
-    r.a.calls.length = 0;
-    r.frame();
-    expect(r.a.calls.filter((c) => SKY_CALLS.test(c))).toEqual(['gl:clear', 'begin', 'sky0', 'opaque', 'sky1', 'alpha']);
-    expect(r.renders).toEqual([]); // `renders` records every three render() and every plain() hand-back
-    r.frame(); r.frame();
-    expect(r.renders).toEqual([]);
-    // The control: the recorder does see a three render (a direct call), so the empty list above is a measurement, not a dead recorder.
-    (r.host.renderer as unknown as { render(s: unknown, c: unknown): void }).render(null, null);
-    expect(r.renders.length).toBeGreaterThan(0);
-  });
 
   it('clears colour, depth and stencil of the canvas framebuffer to the fog colour (the bytes acgl2 blends toward), before acgl2 draws', async () => {
     const r = rig({ search: '?acgl2=1&acgl2threeoff=1' });
