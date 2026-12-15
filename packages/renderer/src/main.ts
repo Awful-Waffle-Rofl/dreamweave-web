@@ -3465,7 +3465,7 @@ async function main() {
   /**
    * C1b-3e-3: the local player has no three model. What acgl2 draws, picks, lights and fades is the self RECORD (`objectRecords.self`: pose, scale, fade, part slots, held copies).
    * What remains of the old model is this SCRIPT ANCHOR, a childless three node linked to the self record (`initLocalPlayerObject`): PhysicsScriptPlayer binds an emitter's cell
-   * flags (`setCellLighting`), its in-scene latch and a script's omega to a node. Owner of its removal: the script player's three-free port (C5c). null before the player is made.
+   * flags (`setCellLighting`), its in-scene latch and a script's omega to a node. Owner of its removal: C13c-a, on the node-less record anchors the script player takes (C1b-3f-5). null before the player is made.
    */
   let playerAnchor: THREE.Object3D | null = null;
   /** The own figure's serial: bumped for each own object made (login, a re-sent own CreateObject); 0 before, and after the session ends. The paperdoll tells another figure (a relog) by it. */
