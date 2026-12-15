@@ -15,7 +15,7 @@
  * before acgl2's alpha list, which is where retail has it (`LScape::draw` @ 00506330 ends with `GameSky::Draw(sky, 1)`, `FlushAlphaList` follows); three's own transparent
  * materials, drawn in its main pass, therefore land before the weather sheet where retail's land after it. Placement: with `follow` (the DreamWeave edition, owner ruling 2026-12-02) a non-weather sky object sits under the
  * viewer, a cloud layer counter-scrolls so its clouds stay fixed over the world, and an additive arc quad whose texture border is not black fades at its edge, exactly as
- * three.js draws the DreamWeave sky (dreamweave/world/skyFollow.ts for the Setup anchors; skyQuadEdge.ts is deleted); without it the placement is retail's, (0, 0, 0) of the viewer's landblock
+ * three.js draws the DreamWeave sky (dreamweave/world/skyFollow.ts for the Setup anchors); without it the placement is retail's, (0, 0, 0) of the viewer's landblock
  * (`GameSky::UpdatePosition` @ 00506dd0), which jumps 192 m at a landblock line.
  * A sky surface is never delayed into the alpha list: `D3DPolyRender::DrawMesh` @ 0059d4a0 takes the delay branch only while the sky-draw flag is clear, so retail draws
  * every sky surface immediately, in object order, which is what the pass does.

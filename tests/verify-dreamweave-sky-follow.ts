@@ -82,14 +82,6 @@ const STAR_DOME: ObjDef = { gfx: 0x010015ef, velX: 0, velY: 0, properties: 0 };
 const ARC_OBJ: ObjDef = { gfx: 0x01001f70, velX: 0, velY: 0, properties: 0, arc: true };
 const WEATHER: ObjDef = { gfx: 0x01004c42, velX: 0, velY: -2, properties: 0x4 };
 
-type Entry = { mesh: THREE.Object3D; litMaterials: Array<{ material: THREE.MeshLambertMaterial }> };
-const entries = (sky: SkyboxRenderer): Entry[] => (sky as unknown as { skyObjectEntries: Entry[] }).skyObjectEntries;
-
-function meshWorldPos(sky: SkyboxRenderer, i: number): THREE.Vector3 {
-  sky.skyObjectsGroup!.updateMatrixWorld(true);
-  return entries(sky)[i].mesh.getWorldPosition(new THREE.Vector3());
-}
-
 /** The sky set is drawn at 1/4 about the camera (SkyboxRenderer SKY_OBJ_SCALE). */
 const S = 1 / 4;
 

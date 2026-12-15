@@ -69,7 +69,7 @@ describe.skipIf(!existsSync(PORTAL))('the cloud dome surface 0x08000023 (DAT)', 
     expect(rain.blending).toBe(THREE.AdditiveBlending);
   });
 
-  it('SkyboxRenderer draws the Cloudy cloud dome lit and alpha-composited', () => {
+  it('SkyboxRenderer records the Cloudy cloud dome as a cloud layer whose one surface is the alpha-blended map (the draw is acgl2\'s, pinned in verify-acgl2-sky-pass)', () => {
     const cloudy = {
       tickSize: 30, lightTickSize: 30,
       dayGroups: [{
@@ -88,31 +88,17 @@ describe.skipIf(!existsSync(PORTAL))('the cloud dome surface 0x08000023 (DAT)', 
       }],
     } as never;
     const sky = new SkyboxRenderer(cloudy);
-    // The real GfxObj through the real MaterialFactory.
+    // The real surface through the real MaterialFactory: the layer's part is the one the renderer's skyLayer would report.
     const modelRenderer = {
-      createMesh: () => {
-        const g = new THREE.Group();
-        const m = new THREE.Mesh(new THREE.BufferGeometry(), factory.getMaterial(0x08000023));
-        m.userData.surfaceId = 0x08000023;
-        g.add(m);
-        return g;
-      },
-      getSurface: (id: number) => factory.getSurface(id),
+      skyLayer: () => [{ surfaceId: 0x08000023, ...factory.surfaceLayerPart(0x08000023)! }],
     } as never;
     sky.initSkyObjects(modelRenderer);
     sky.updateTimeOfDay(0.02);
-    const entries = (sky as unknown as {
-      skyObjectEntries: Array<{ litMaterials: Array<{ material: THREE.MeshLambertMaterial }> }>;
-    }).skyObjectEntries;
-    expect(entries).toHaveLength(1);
-    expect(entries[0].litMaterials).toHaveLength(1);
-    const lit = entries[0].litMaterials[0].material;
-    expect(lit.blending).toBe(THREE.CustomBlending);
-    expect(lit.blendSrc).toBe(THREE.SrcAlphaFactor);
-    expect(lit.blendDst).toBe(THREE.OneMinusSrcAlphaFactor);
-    // Emissive = the replace luminosity (15 → 0.15), opaque at transparent 0.
-    expect(lit.emissive.r).toBeCloseTo(0.15, 5);
-    expect(lit.opacity).toBeCloseTo(1, 5);
+    expect(sky.skyObjectsGroup!.children).toHaveLength(0);
+    expect(sky.layers.layers).toHaveLength(1);
+    expect(sky.layers.layers[0].cloud).toBe(true);
+    // The dome's surface 0x08000023 is Additive|Alpha|Translucent|ClipMap: the translucent clip map loses the additive blend (D3DPolyRender::SetSurface), so the layer's part is mapped and NOT additive (the fog gate reads it).
+    expect(sky.layers.layers[0].parts).toEqual([{ surfaceId: 0x08000023, mapped: true, additive: false }]);
   });
 });
 
