@@ -185,12 +185,12 @@ function makeSOM(): ServerObjectManager {
   return new ServerObjectManager({} as any, {} as any);
 }
 
-function serverObject(guid: number, mesh: THREE.Group, objCellId: number): ServerObject {
+function serverObject(guid: number, objCellId: number): ServerObject {
   return {
     guid, name: '', weenieClassId: 0, setupId: 0, iconId: 0, itemType: 0,
     physicsState: 0, position: null, worldX: 0, worldY: 0, worldZ: 0,
     radarColor: 0, radarBehavior: 0, usable: 0, targetType: 0, useRadius: 0.6, stackSize: 0,
-    mesh, record: Object.assign(new ObjectRecord(), { geometry: true }), basePalette: 0,
+    record: Object.assign(new ObjectRecord(), { geometry: true, drawn: true }), basePalette: 0,
     subPalettes: [], textureChanges: [], animPartChanges: [], motionTableId: 0,
     soundTableId: 0, objectDescFlags: 0, wielderId: 0, wieldedLocation: 0,
     parentLocation: 0,
@@ -200,53 +200,30 @@ function serverObject(guid: number, mesh: THREE.Group, objCellId: number): Serve
   } as unknown as ServerObject;
 }
 
-describe('hidden -> visible through the real ServerObjectManager visibility pass', () => {
-  it('the object pass marks the mesh, and an object whose cell is drawn again is evaluated before it draws', () => {
-    const s = buildScene();
+// The server object has no scene root any more (C1b-3f-5): the visibility pass writes the object's record (`drawn`), which acgl2's degrade pick and object feed read. The three DegradeLod
+// pass above keeps its own gate for roots that still carry one; nothing in the server-object path sets it.
+describe('hidden -> visible through the real ServerObjectManager visibility pass (the record)', () => {
+  it('the object pass marks the record, and an object whose cell is drawn again is drawn again', () => {
     const som = makeSOM();
-    // objects 1..3 (indoor, per-object distance) sit in an env cell: objCellId 0x01010101 is culled while the cell is not drawn
+    // indoor objects: objCellId 0xA9B40101 is culled while the cell is not drawn
     const CELL = 0xA9B40101;
-    const picked = [1, 2, 4];
-    picked.forEach((i, n) => som.getAllObjects().set(500 + n, serverObject(500 + n, s.roots[i], CELL)));
-    s.lod.updateParts(VIEWER_A, s.scene);
-    const atA = picked.map(i => s.parts[i].map(p => p.userData.acDegrade.level as number));
+    const picked = [500, 501, 502];
+    for (const g of picked) som.getAllObjects().set(g, serverObject(g, CELL));
+    const rec = (g: number) => som.getObject(g)!.record!;
 
-    // frame 1: the cell is not drawn -> the visibility pass hides the objects, the degrade pass leaves them alone
     som.updateInteriorVisibility(() => false);
-    for (const i of picked) {
-      expect(s.roots[i].visible).toBe(false);
-      expect(s.roots[i].userData[DegradeLod.DRAW_GATE_KEY]).toBe(true);
-    }
-    s.lod.updateParts(VIEWER_B, s.scene);
-    expect(s.lod.lastUpdate.skippedHidden).toBe(picked.length * PARTS_PER_OBJECT);
-    expect(picked.map(i => s.parts[i].map(p => p.userData.acDegrade.level))).toEqual(atA);
+    for (const g of picked) { expect(rec(g).drawn).toBe(false); expect(som.getObject(g)!._culledByCell).toBe(true); }
 
-    // frame 2: the cell is drawn. The visibility pass runs first, the degrade pass next, the draw last
-    // (main.ts frame step), so by the time anything draws the parts hold their fresh level.
     som.updateInteriorVisibility(() => true);
-    for (const i of picked) expect(s.roots[i].visible).toBe(true);
-    s.lod.updateParts(VIEWER_B, s.scene);
-    expect(s.lod.lastUpdate.skippedHidden).toBe(0);
-    picked.forEach((i, n) => {
-      expect(s.parts[i].map(p => p.userData.acDegrade.level), `object ${i}`).toEqual(GOLDEN_B.slice(i * 3, i * 3 + 3));
-      void n;
-    });
-    // and the fresh level differs from the stale one for at least one of them, so the test can tell
-    expect(picked.some((i, n) => atA[n].join() !== GOLDEN_B.slice(i * 3, i * 3 + 3).join())).toBe(true);
+    for (const g of picked) { expect(rec(g).drawn).toBe(true); expect(som.getObject(g)!._culledByCell).toBe(false); }
   });
 
-  it('a NoDraw physics state also gates: set_state hides the mesh and the next updateParts skips it', () => {
-    const s = buildScene();
+  it('a NoDraw physics state also hides: set_state clears the record\'s drawn and clearing it draws again', () => {
     const som = makeSOM();
-    som.getAllObjects().set(900, serverObject(900, s.roots[3], 0));
-    s.lod.updateParts(VIEWER_A, s.scene);
-    som.setPhysicsState(900, 0x20); // PhysicsState.NoDraw (a Hidden-only root is drawn)
-    expect(s.roots[3].visible).toBe(false);
-    s.lod.updateParts(VIEWER_B, s.scene);
-    expect(s.lod.lastUpdate.skippedHidden).toBe(PARTS_PER_OBJECT);
+    som.getAllObjects().set(900, serverObject(900, 0));
+    som.setPhysicsState(900, 0x20); // PhysicsState.NoDraw (a Hidden-only object is drawn)
+    expect(som.getObject(900)!.record!.drawn).toBe(false);
     som.setPhysicsState(900, 0);
-    expect(s.roots[3].visible).toBe(true);
-    s.lod.updateParts(VIEWER_B, s.scene);
-    expect(s.parts[3].map(p => p.userData.acDegrade.level)).toEqual(GOLDEN_B.slice(9, 12));
+    expect(som.getObject(900)!.record!.drawn).toBe(true);
   });
 });

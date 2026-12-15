@@ -12,6 +12,7 @@ import {
   setPartTranslucency, setObjectTranslucency, PHYSICS_STATE_KEY,
 } from '../packages/renderer/src/models/ObjectTranslucency.js';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
+import { fakeSetup } from './_harness/somFixture.js';
 import { recordFromRoot } from './_harness/objectRecordFixture.js';
 import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 
@@ -62,10 +63,9 @@ describe('Cloaked objects keep their parts as they are (CPhysicsPart::SetTranslu
   });
 });
 
-describe('ServerObjectManager keeps the root\'s PhysicsState current', () => {
+describe('ServerObjectManager keeps the object\'s PhysicsState current (the Cloaked guard reads it at each write)', () => {
   function makeObject(physicsState: number, translucency: number) {
-    const scene = new THREE.Scene();
-    const smr = { createSetupMeshWithOverrides: () => figure().root, loadSetupModel: () => ({ lights: new Map() }) };
+    const smr = { loadSetupModel: () => ({ ...fakeSetup(1), lights: new Map() }) };
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const som = new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any);
     const obj = som.createObject({
@@ -83,18 +83,18 @@ describe('ServerObjectManager keeps the root\'s PhysicsState current', () => {
   }
   it('created Cloaked with a server Translucency: the parts draw as authored', () => {
     const { obj, rec } = makeObject(PhysicsState.Cloaked, 0.5);
-    expect(obj.mesh!.userData[PHYSICS_STATE_KEY]).toBe(PhysicsState.Cloaked);
+    expect(obj.physicsState).toBe(PhysicsState.Cloaked);
     expect(q(rec)).toBe(0);
     expect(rec.translucencyOriginal).toBe(0.5); // the object's own value is recorded all the same
   });
   it('a SetState to Cloaked stops a later fade; clearing it lets the next fade through', () => {
     const { som, obj, rec } = makeObject(0, 0);
     som.setPhysicsState(obj.guid, PhysicsState.Cloaked);
-    expect(obj.mesh!.userData[PHYSICS_STATE_KEY]).toBe(PhysicsState.Cloaked);
-    setObjectTranslucency(obj.mesh!, 0.75);
+    expect(obj.physicsState).toBe(PhysicsState.Cloaked);
+    som.setServerTranslucency(obj.guid, 0.75);
     expect(q(rec)).toBe(0);
     som.setPhysicsState(obj.guid, 0);
-    setObjectTranslucency(obj.mesh!, 0.75);
+    som.setServerTranslucency(obj.guid, 0.75);
     expect(q(rec)).toBe(750000);
   });
 });

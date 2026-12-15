@@ -5,8 +5,8 @@
  * (offscreenObjects.decide through the root's `visible`), though the PVS-only dungeon draw keeps its cell. Since C1a-1 the object feed reads the object's record (`drawn`) and
  * `_culledByCell`, never `visible`, so the cull moved to those: `ServerObjectManager.applyFloodCull`, run once per frame after the camera is final.
  *
- * What is pinned is what the consumer receives: the record the feed reads, and the feed's own verdict (filed in acgl2's layer or not) for plain-object roots, no three.
- * The exemptions the three era kept are pinned too: the player's own cell, a root already hidden, a root not parented to the scene (a held item). An object that carries Setup lights is NOT exempt
+ * What is pinned is what the consumer receives: the record the feed reads, and the feed's own verdict (filed in acgl2's layer or not) for plain-object objects, no three.
+ * The exemptions the three era kept are pinned too: the player's own cell, an object already not drawn, a held item (it hangs on its holder). An object that carries Setup lights is NOT exempt
  * (C1b-3f-4): it is culled like any other, and the object feed keeps its lights in the cell undrawn (`keepLit`), pinned below.
  */
 import { describe, expect, it } from 'vitest';
@@ -38,8 +38,6 @@ describe('ServerObjectManager.applyFloodCull: what the record holds after the fr
     r.som.applyFloodCull(new Set([A]), 0);
     expect(drawn(r.inA, r.inB, r.inC, r.outdoors, r.noCell)).toEqual([true, false, false, true, true]);
     expect([r.inA, r.inB, r.inC, r.outdoors].map((o) => o._culledByCell === true)).toEqual([false, true, true, false]);
-    // `visible` is not the verdict: it stays true (the next updateInteriorVisibility recomputes the record, so the cull holds for one frame).
-    expect([r.inA, r.inB].map((o) => o.mesh!.visible)).toEqual([true, true]);
   });
 
   it('no flood answer (null) judges nothing: every object stays drawn', () => {
@@ -78,12 +76,12 @@ describe('ServerObjectManager.applyFloodCull: what the record holds after the fr
     expect(drawn(r.inA, r.inB, r.inC)).toEqual([true, false, false]);
   });
 
-  it('a root that is already hidden, or hangs under something other than the scene (a held item), is left alone', () => {
+  it('an object that is already not drawn, or is held by a wielder (a held item hangs on its holder), is left alone', () => {
     const r = rig();
-    r.inB.mesh!.visible = false;
-    (r.inC.mesh as unknown as { parent: unknown }).parent = {};
+    r.inB.record!.drawn = false;
+    r.inC.wielderId = 0x50000001;
     r.som.applyFloodCull(new Set([A]), 0);
-    expect(drawn(r.inB, r.inC)).toEqual([true, true]);
+    expect(drawn(r.inB, r.inC)).toEqual([false, true]); // B stays as it was (not drawn, and not marked culled: it was not the cull's doing); C is untouched
     expect([r.inB, r.inC].map((o) => o._culledByCell === true)).toEqual([false, false]);
   });
 
@@ -132,8 +130,6 @@ describe('the object feed files exactly the objects the cull leaves drawn', () =
     for (const o of [inA, inB, outdoors]) {
       (o as { setupId: number }).setupId = 0x02000001;
       (o as { itemType: number }).itemType = ItemType.Creature;
-      (o.mesh as unknown as { name: string; children: unknown[]; position: unknown; quaternion: unknown; scale: unknown }).name = `server_${o.guid.toString(16)}`;
-      (o.mesh as unknown as { children: unknown[] }).children = [];
     }
     const sources: ObjectFeedSources = { objects: () => som.getAllObjects() as unknown as ReadonlyMap<number, FeedObject>, frames: () => null };
     const feed = new Acgl2ObjectFeed(sources);
@@ -166,8 +162,6 @@ describe('a lit object in a culled cell: not drawn, still lit (the feed\'s keepL
     for (const o of [lamp, plain]) {
       (o as { setupId: number }).setupId = 0x02000001;
       (o as { itemType: number }).itemType = ItemType.Misc;
-      (o.mesh as unknown as { name: string; children: unknown[] }).name = `server_${o.guid.toString(16)}`;
-      (o.mesh as unknown as { children: unknown[] }).children = [];
     }
     (lamp as { physicsState: number }).physicsState = PhysicsState.LightingOn | PhysicsState.Static;
     (lamp as { setupHasLights?: boolean }).setupHasLights = true;

@@ -8,7 +8,7 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import fs from 'node:fs';
 import { resolve } from 'node:path';
-import * as THREE from 'three';
+import { fakeSetup } from './_harness/somFixture.js';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { Animation } from '../packages/dat-parser/src/file-types/Animation.js';
@@ -44,14 +44,8 @@ describe.skipIf(!hasDat)('Setup DefaultAnimation loops on an object with no moti
   });
 
   function makeSOM(defaultAnimation: number, defaultMotionTable = 0) {
-    const setup = { defaultAnimation, defaultMotionTable, lights: undefined };
+    const setup = { ...fakeSetup(anim.numParts), defaultAnimation, defaultMotionTable, lights: undefined };
     const som = new ServerObjectManager({ loadSetupModel: () => setup } as never, {} as never);
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (som as any).buildMesh = () => {
-      const g = new THREE.Group();
-      for (let i = 0; i < anim.numParts; i++) { const p = new THREE.Group(); p.name = `part_${i}`; g.add(p); }
-      return g;
-    };
     som.setPortalDb(db);
     return som;
   }
@@ -63,9 +57,10 @@ describe.skipIf(!hasDat)('Setup DefaultAnimation loops on an object with no moti
     som.updateAnimations(10 / 30);
     expect(som.defaultAnimationFrame(0x7301)).toBeCloseTo(10, 5);
     const f = anim.partFrames[10].frames[0];
-    const p0 = o.mesh!.children[0];
-    expect(p0.position.x).toBeCloseTo(f.origin.x, 5);
-    expect(p0.position.y).toBeCloseTo(f.origin.z, 5);
+    expect(o.record!.geometry).toBe(true);
+    const p0 = som.partFramesOf(0x7301)![0]; // the pose the object feed draws part 0 from (AC axes; the part node's Y-up position was this frame's z)
+    expect(p0.origin.x).toBeCloseTo(f.origin.x, 5);
+    expect(p0.origin.z).toBeCloseTo(f.origin.z, 5);
     // past the last frame it wraps
     som.updateAnimations((anim.numFrames - 10 + 2) / 30);
     expect(som.defaultAnimationFrame(0x7301)!).toBeLessThan(5);

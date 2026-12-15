@@ -19,6 +19,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { existsSync } from 'node:fs';
 import * as THREE from 'three';
+import { fakeSetup } from './_harness/somFixture.js';
 import type { Animation } from '../packages/dat-parser/src/file-types/Animation.js';
 import type { MotionTable, MotionData } from '../packages/dat-parser/src/file-types/MotionTable.js';
 import { MotionManager } from '../packages/renderer/src/animation/MotionManager.js';
@@ -278,12 +279,7 @@ describe('wiring: the hook points main.ts uses reach the sequences', () => {
     } as never;
   }
   function objectManager(): ServerObjectManager {
-    const twoParts = () => {
-      const g = new THREE.Group();
-      for (let i = 0; i < 2; i++) { const p = new THREE.Group(); p.name = `part_${i}`; g.add(p); }
-      return g;
-    };
-    const smr = { createSetupMeshWithOverrides: twoParts, loadSetupModel: () => null };
+    const smr = { loadSetupModel: () => fakeSetup(2) }; // a Setup with two parts: the object is built (parts on its record), so the manager starts its sequence
     const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never);
     som.setPortalDb({ getFileData: () => null, masterMapId: 0 } as never);
     vi.spyOn(AnimatedEntity.prototype, 'initFromMotionTable').mockReturnValue(true);
