@@ -78,9 +78,6 @@ PORTED tests/verify-acgl2-sky-disc.ts: dropped 2
 PORTED tests/verify-acgl2-sky-dome-layers.ts: dropped 1
   - the base and the dome are in the record with their flags and DAT parts, the cloud keeps its own, and none of them builds a three pivot
 
-DELETED tests/verify-bug-chargen-preview-blank.ts: 1 tests
-  - the new WebGLState initGLContext makes is patched too, so mirrored draws keep their front faces
-
 DELETED tests/verify-bug-doorway-pvs-two-sided-sweep.ts: 1 tests
   - (a) nothing retail shows is missing; (b) what retail would not draw stays within the rectangle bound
 
@@ -241,21 +238,6 @@ DELETED tests/verify-collision-parts-fallback.ts: 3 tests
   - positive controls: the queries meet walls (the move is deflected or stopped), floors, and miss them
   - with no parts loaded the fallbacks pass the move through and find no floor
 
-PORTED tests/verify-core18-world-mirror.ts: dropped 7
-  - the same scene through an un-mirrored three camera is the east-west mirror image (the defect)
-  - the mirror survives resize / FOV changes (SceneManager.resize and the game FOV, which feed the three camera from the record)
-  - mirrorCameraX is idempotent (a second call does not un-mirror)
-  - picking follows the mirror: a Raycaster through the projected screen point hits the east object
-  - a GfxObj polygon whose outward normal faces the camera is front-facing under the mirrored camera + inverted front face
-  - draws through an un-mirrored camera (UI previews, portal space) keep three\'s own front face
-  - a replaced renderer state (context restore) is patched; a throwing draw leaves the next draw its own face
-
-PORTED tests/verify-core18b-retail-camera.ts: dropped 4
-  - ${g.label}: the record's lens and matrices, and the fed three camera's, are the old camera's
-  - the pose feed alone keeps the three camera\'s matrices current: publish pose A then B and read matrixWorld / matrixWorldInverse with no updateMatrixWorld (a camera the feed leaves stale fails here)
-  - a lens change reaches the record: the viewport aspect and the portal zoom\'s near plane (and the three camera follows it)
-  - haze\'s far-plane write (the record\'s setLens then update) survives a later lens write and reaches the fed three camera on the next pose publish
-
 DELETED tests/verify-core9b-sky-tracked-emitters.ts: 9 tests
   - initSkyObjects marks every Setup slot anchor userData.skyTracked
   - skyTracked anchor: a world-frame system on the sky object frame (local + landblock)
@@ -325,8 +307,9 @@ PORTED tests/verify-dreamweave-anim-lod.ts: dropped 2
   - root and part emitters on a copy start where the old tree puts them, at the frame the holder was drawn with
   - follows the frame drawn: through a distance freeze (no pose step) the holder\'s root moves it, and a thaw onto a new frame moves it again
 
-PORTED tests/verify-dreamweave-gfx-haze.ts: dropped 1
-  - F5 (#677 review): the far plane haze writes to the record reaches the fed three camera in the SAME frame, and the drop back to retail does too
+DELETED tests/verify-dreamweave-cell-delayed-variant.ts: 2 tests
+  - two real render() calls run the hook once each (the indoor view is no longer drawn through three: the render counter and the memo hand-off to renderIndoorView are gone)
+  - with no world draw hook (before the acgl2 install, after its dispose) a frame draws nothing: three\'s render is never called, with or without a frame hook, and the hook draws once it is set
 
 DELETED tests/verify-dreamweave-gfx-pipeline.ts: 9 tests
   - classic: no frame hook, no targets; the frame draws straight to the canvas
@@ -351,10 +334,10 @@ DELETED tests/verify-dreamweave-gfx-seam.ts: 30 tests
   - a throwing listener does not stop the others or the detach
   - with no phase installed (features: []) the pipeline has no frame hook, and a High frame just runs the world draw
   - NULL_ENV is empty
-  - NULL_ENV defaults for the far-haze accessors: no camera, draw distance 8, no fog host, fog on, not map view
+  - NULL_ENV defaults for the far-haze accessors: draw distance 8, no fog host, fog on, not map view
   - NULL_ENV and an env without the horizon sources have no land heights and no terrain centre
   - createGfxWorldEnv passes the land heights through and reads the terrain centre live
-  - createGfxWorldEnv reads the camera, draw distance, fog host, fog and map-view state live
+  - createGfxWorldEnv reads the draw distance, fog host, fog and map-view state live
   - loadedDrawDistance: Infinity (no lag) in NULL_ENV and without a source; otherwise the source, read live
   - worldFogActive: NULL_ENV and a sky without the field say true; otherwise the sky\'s value, read live
   - fogHost passes restoreRetailFog through when the sky has it, and omits it when it does not
@@ -399,7 +382,7 @@ DELETED tests/verify-dreamweave-gfx-shadows.ts: 29 tests
   - indoorShadowSkip is on only for the switch AND no landscape, and does not ask the env while the switch is off
   - createIndoorBackdropSource: the record\'s own backdrop test on this frame\'s camera arrays; null with no indoor view or no camera; a doorway ahead draws, one behind does not, no portal data always does
   - createGfxWorldEnv.outdoorSurfacesInView is false only for a frame whose indoor view draws no backdrop; NULL_ENV and an env with no source are always true
-  - turning the camera from the doorway to the wall turns the fit off in the same frame, the pose driven through the record and the production feed (feedThreeCamera): no stale view
+  - turning the camera from the doorway to the wall turns the fit off in the same frame, the pose driven through the record: no stale view
   - noon differs, midnight and dungeon identical, the tree line differs at noon; wavec carries them
 
 DELETED tests/verify-dreamweave-perf-dungeon-cell-flood.ts: 47 tests
@@ -553,10 +536,6 @@ DELETED tests/verify-fx-relog-leak.ts: 14 tests
   - inverse: a live parent out of range still freezes (retail), and a gone parent in range plays its particles out
   - fxEmitters / fxScripts / fxDetached ride the event and pass the bridge sanitizer; absent sources read null
   - a real PhysicsScriptPlayer reports its live counts
-
-PORTED tests/verify-gfx-ab-aim-camera.ts: dropped 2
-  - the aimed hfov reaches the record, and the three camera the publish fed from it
-  - the restore puts the saved GAME fov back in the record and on the fed camera, with the pose and the other lens fields untouched
 
 DELETED tests/verify-inline-ab-freeze.ts: 15 tests
   - without it, a render that reads the clock or Math.random moves between A and the repeat
@@ -1098,7 +1077,7 @@ PORTED tests/verify-perf-trace.ts: dropped 1
   - every name is a method of a three.js class in the installed three (or a renderer closure seen in the real trace)
 
 DELETED tests/verify-phase11.ts: 21 tests
-  - creates Scene and PerspectiveCamera
+  - creates the Scene and the world camera record
   - scene has no light of its own
   - camera has default position above ground
   - renderer is null before initRenderer
@@ -1249,7 +1228,7 @@ DELETED tests/verify-polygon-sides-culling.ts: 2 tests
 DELETED tests/verify-portal-tunnel-cover.ts: 6 tests
   - true while the tunnel covers the world: from the first teleport tick until teardown
   - worldHiddenByPortalSpace is retail SmartBox::hidden: from the tunnel showing until its fade-out, which draws again under the cover
-  - updates the camera\'s world matrix (C13c: the scene holds no world node to walk) and needs no renderer
+  - updates the scene graph\'s world matrices (what render() would) and needs no renderer
   - keeps long frames and frames that created programs, with the programs (shader name + key hash) and the cover state
   - show + end back to back (startGame\'s own tunnel): covered and the world hidden before the teleport loop has run once
   - a logoff\'s world fade-out still shows the world until the tunnel fades in
@@ -1274,8 +1253,8 @@ DELETED tests/verify-rend-per-frame-allocations.ts: 17 tests
   - the allocation probe can see an allocation (positive control: one small array per frame reads above the OFF bound)
 
 DELETED tests/verify-scene-hidden-canvas-no-draw.ts: 6 tests
-  - skips the draw while the canvas is hidden, but keeps the camera matrices current
-  - a drawn frame updates the camera matrix BEFORE the world hook runs, and a frame with no hook updates nothing (C13b: the walk moved out of the acgl2 frame function; C13c: the scene walk is gone)
+  - skips the draw while the canvas is hidden, but keeps world matrices current
+  - a drawn frame walks the scene and the camera matrices BEFORE the world hook runs, and a frame with no hook walks nothing (C13b: the walk moved out of the acgl2 frame function)
   - draws every frame once the canvas is revealed (in world)
   - a canvas with no inline visibility (default) draws
   - enter world → draws; logout teardown → no draw behind char select; re-enter → draws
@@ -1668,4 +1647,4 @@ DELETED tests/verify-world-geom-setup-parts.ts: 8 tests
   - the pure function resolves exactly what the old build built, for every Setup and variant
   - positive controls: elision, the anchored exemption, ObjDesc swaps and per-part textures all occur in the pinned set
 
-TOTAL: 1433 titles in deleted files, 56 dropped from kept files
+TOTAL: 1434 titles in deleted files, 42 dropped from kept files

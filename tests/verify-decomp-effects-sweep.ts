@@ -4,7 +4,6 @@
  * ParticleSystem, SpellEffects, ObjectTranslucency and ServerObjectManager.
  */
 import { TestGeometry, TestMaterial, TestNode, Vec3 } from './_harness/testNode.js';
-import { recAnchor } from './_harness/objectRecordFixture.ts';
 import { describe, it, expect, vi } from 'vitest';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { ParticleSystem } from '../packages/renderer/src/effects/ParticleSystem.js';
