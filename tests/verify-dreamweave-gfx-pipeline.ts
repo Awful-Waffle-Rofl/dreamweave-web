@@ -1,6 +1,6 @@
 /**
- * DreamWeave Enhanced Graphics, Phase 0 plumbing (dreamweave/gfx/GfxPipeline.ts, install.ts and the
- * RetailLighting shader-extension hook). Drives the pipeline with a fake renderer (no WebGL here):
+ * DreamWeave Enhanced Graphics, Phase 0 plumbing (dreamweave/gfx/GfxPipeline.ts, install.ts and, for the
+ * tracking tests, RetailLighting's shader-extension hook). Drives the pipeline with a fake renderer (no WebGL here):
  * Classic attaches nothing, classic -> low -> classic attaches then frees everything, target
  * target always matches the drawing buffer (the previous one kept as a spare), the composite is an exact
  * texel copy, retail materials are tracked only when DreamWeave turns tracking on, the renderer's state survives a throwing pass, and renderer.info keeps
@@ -90,13 +90,13 @@ function fakeRenderer(): FakeRenderer {
 
 const asRenderer = (r: FakeRenderer) => r as unknown as WorldCanvas;
 
-function host(): GfxSceneHost & { scene: THREE.Scene } {
-  return { scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), frameHook: null, frameShed: null };
+function host(): GfxSceneHost {
+  return { frameHook: null, frameShed: null };
 }
 
 /** SceneManager.render()'s shape: the hook wraps the draw closure, or the draw runs alone. */
 function frame(h: GfxSceneHost, r: FakeRenderer): void {
-  const draw = () => r.render(h.scene, h.camera);
+  const draw = () => r.render(new THREE.Scene(), new THREE.PerspectiveCamera());
   if (h.frameHook) h.frameHook(asRenderer(r), draw);
   else draw();
 }
@@ -114,14 +114,12 @@ describe('Enhanced Graphics P0: Classic attaches nothing', () => {
     expect(retailExtensionTrackedCount()).toBe(1);
   });
 
-  it('classic: no frame hook, no shader extension, no targets; the frame draws straight to the canvas', () => {
+  it('classic: no frame hook, no targets; the frame draws straight to the canvas', () => {
     const h = host();
-    const ext = vi.fn();
     const ctrl = fakeController('classic');
     const bag: Record<string, unknown> = {};
-    const inst = installEnhancedGraphics({ sceneManager: h, controller: ctrl, setShaderExtension: ext, debugBag: bag });
+    const inst = installEnhancedGraphics({ sceneManager: h, controller: ctrl, debugBag: bag });
     expect(h.frameHook).toBeNull();
-    expect(ext).not.toHaveBeenCalled();
     const r = fakeRenderer();
     frame(h, r);
     expect(r.log).toEqual(['world:canvas']);
@@ -160,22 +158,19 @@ describe('Enhanced Graphics P0: Classic attaches nothing', () => {
 });
 
 describe('Enhanced Graphics P0: classic -> low -> classic installs, then removes and frees everything', () => {
-  it('attaches on low (the frame hook and the shader extension), detaches on classic; the hooks run around the world draw and nothing is rendered by the pipeline', () => {
+  it('attaches on low (the frame hook), detaches on classic; the hooks run around the world draw and nothing is rendered by the pipeline', () => {
     const h = host();
-    const ext = vi.fn();
     const ctrl = fakeController('classic');
-    const inst = installEnhancedGraphics({ sceneManager: h, controller: ctrl, setShaderExtension: ext });
+    const inst = installEnhancedGraphics({ sceneManager: h, controller: ctrl });
     ctrl.setPreset('low', { persist: false });
     expect(inst.attached).toBe(true);
     expect(h.frameHook).not.toBeNull();
-    expect(ext).toHaveBeenLastCalledWith(expect.any(Function), expect.any(String));
     const r = fakeRenderer();
     frame(h, r); // takes effect on the very next frame
     expect(r.log).toEqual(['world:canvas']); // the test's own draw callback: the pipeline added nothing around it
 
     ctrl.setPreset('classic', { persist: false });
     expect(h.frameHook).toBeNull();
-    expect(ext).toHaveBeenLastCalledWith(null);
     r.log.length = 0;
     frame(h, r);
     expect(r.log).toEqual(['world:canvas']);
@@ -184,7 +179,7 @@ describe('Enhanced Graphics P0: classic -> low -> classic installs, then removes
   it('a shed to classic detaches the same way; uninstall stops following the controller', () => {
     const h = host();
     const ctrl = fakeController('low');
-    const inst = installEnhancedGraphics({ sceneManager: h, controller: ctrl, setShaderExtension: () => {} });
+    const inst = installEnhancedGraphics({ sceneManager: h, controller: ctrl });
     expect(inst.attached).toBe(true);
     expect(h.frameShed!.shed()).toBe(true);
     expect(inst.attached).toBe(false);
@@ -231,7 +226,7 @@ describe('acgl2 threeOff (M6 step 5): the Enhanced frame hook renders nothing', 
   function lowHost() {
     const h = host();
     const ctrl = fakeController('classic');
-    const inst = installEnhancedGraphics({ sceneManager: h, controller: ctrl, setShaderExtension: vi.fn(), features: [] });
+    const inst = installEnhancedGraphics({ sceneManager: h, controller: ctrl, features: [] });
     ctrl.setPreset('low', { persist: false });
     return { h, ctrl, inst };
   }
@@ -273,7 +268,7 @@ describe('acgl2 threeOff (M6 step 5): the Enhanced frame hook renders nothing', 
     }, (f) => { veil = f; });
     const features = GFX_FEATURES.map((f) => (f === installSky ? skyInstaller : f));
     expect(features).toContain(skyInstaller);
-    const inst = installEnhancedGraphics({ sceneManager: h, controller: ctrl, setShaderExtension: vi.fn(), features, env: { ...NULL_ENV, skyLayers: () => dome } });
+    const inst = installEnhancedGraphics({ sceneManager: h, controller: ctrl, features, env: { ...NULL_ENV, skyLayers: () => dome } });
     ctrl.setPreset('high', { persist: false });
     const leaks: string[] = [];
     const boom = (name: string) => () => { leaks.push(name); throw new Error(`three ${name} leaked into a threeOff frame`); };
@@ -296,10 +291,10 @@ describe('acgl2 threeOff (M6 step 5): the Enhanced frame hook renders nothing', 
     expect(leaks).toEqual([]);
   });
 
-  it('the real feature set registers the scaffold, shadows, sun aim, horizon and haze hooks', () => {
+  it('the real feature set registers the shadows, sun aim, horizon and haze hooks', () => {
     const h = host();
-    const inst = installEnhancedGraphics({ sceneManager: h, controller: fakeController('classic'), setShaderExtension: vi.fn() });
-    expect(inst.pipeline.frameHookIds).toEqual(expect.arrayContaining(['scaffold', 'shadows', 'sunAim', 'horizon', 'haze']));
+    const inst = installEnhancedGraphics({ sceneManager: h, controller: fakeController('classic') });
+    expect(inst.pipeline.frameHookIds).toEqual(expect.arrayContaining(['shadows', 'sunAim', 'horizon', 'haze']));
   });
 
 });

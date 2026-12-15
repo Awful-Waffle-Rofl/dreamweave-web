@@ -136,9 +136,9 @@ Options:
   --presets <a,b,...>       subset of classic,low,medium,high for the frame-cost phase and the informational / identical rows
                             (classic is always included; default all)
   --scenes <a,b,...>        subset of the scenes (default all): ${SCENES.map((s) => s.name).join(',')} plus any the --expect table adds
-  --cost-variants <a,b,...> captures the frame-cost phase measures instead of --presets: presets, fx:<effect>, fx:none, fx:raw, fx:direct,
+  --cost-variants <a,b,...> captures the frame-cost phase measures instead of --presets: presets, fx:<effect>, fx:none,
                             fx:high-shed; any may add +<switch>=0|1
-                            (a debug switch, e.g. high+luminousClassicCeiling=0)
+                            (a debug switch, e.g. high+clearNights=0)
                             (classic always included), e.g. classic,low,fx:grade,fx:aniso to bisect a preset's cost
   --throttle <n>            CDP CPU throttle rate for the frame-cost phase (e.g. 4)
   --scale <r>               pin the render pixel ratio to <r> x devicePixelRatio (0.25-1) for the frame-cost phase
@@ -298,8 +298,7 @@ export interface VariantSpec {
  * A numeric default marks a numeric debug value (`+<name>=<number>`); none is left since the water night look was dropped.
  */
 export const DEBUG_DEFAULTS: Readonly<Record<string, boolean | number>> = Object.freeze({
-  forceRawLight: false, forceDirect: false,
-  luminousClassicCeiling: true, clearNights: true,
+  clearNights: true,
 });
 
 /**
@@ -318,18 +317,15 @@ const EFFECT_NAMES = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;
  * 'classic' and 'classic@end': Classic, every effect off. A preset ('low' | 'medium' | 'high'): the preset and exactly its effects.
  * 'fx:<effect>': the 'high' preset with only that effect on; 'fx:none': 'high' with every effect off; and the debug variants, each on
  * 'high':
- *   fx:raw             no effects, debug forceRawLight (the scaffold's raw-light branch; it must still equal Classic)
- *   fx:direct          no effects, debug forceDirect (the direct-light share compiled and on, no step contributing; must equal Classic)
-
  *   fx:high-shed       High chosen, then one shed: active Medium (its effects), chosen High (its programs compiled); no debug switch.
  *                      Its row against `medium` proves a shed High frame equals Medium
- * Any of these may carry `+<switch>=0|1` modifiers (a DEBUG_DEFAULTS key each): `high+luminousClassicCeiling=0`; a numeric DEBUG_DEFAULTS key
+ * Any of these may carry `+<switch>=0|1` modifiers (a DEBUG_DEFAULTS key each): `high+clearNights=0`; a numeric DEBUG_DEFAULTS key
  * takes a number instead (none is left today).
  * Throws on anything else.
  */
 export function variantSpec(c: GfxCapture | string): VariantSpec {
   // '<capture>+<switch>=<0|1>[+...]': the capture with debug switches moved (each must be a DEBUG_DEFAULTS key).
-  // e.g. 'high+luminousClassicCeiling=0+clearNights=0' is High with the luminous ceiling and clear nights switched off.
+  // e.g. 'high+clearNights=0' is High with clear nights switched off.
   if (typeof c === 'string' && c.includes('+')) {
     const [base, ...mods] = c.split('+');
     const spec = variantSpec(base);
@@ -347,32 +343,27 @@ export function variantSpec(c: GfxCapture | string): VariantSpec {
   if (c === 'classic' || c === 'classic@end') return { preset: 'classic', effects: none(), debug: {} };
   if (c === 'low' || c === 'medium' || c === 'high') return { preset: c, effects: { ...presetEffects(c) }, debug: {} };
   if (c === 'fx:none') return { preset: 'high', effects: none(), debug: {} };
-  if (c === 'fx:raw') return { preset: 'high', effects: none(), debug: { forceRawLight: true } };
-  if (c === 'fx:direct') return { preset: 'high', effects: none(), debug: { forceDirect: true } };
-
   if (c === 'fx:high-shed') return { preset: 'medium', effects: { ...presetEffects('medium') }, debug: {}, chosen: 'high', chosenEffects: { ...presetEffects('high') } };
   if (typeof c === 'string' && c.startsWith('fx:')) {
     const e = c.slice(3) as keyof GfxEffects;
     if (!EFFECT_NAMES.includes(e)) throw new Error(`unknown capture '${c}' (effects: ${EFFECT_NAMES.join(', ')})`);
     return { preset: 'high', effects: { ...NO_EFFECTS, [e]: true }, debug: {} };
   }
-  throw new Error(`unknown capture '${String(c)}' (a preset, fx:<effect>, fx:none, fx:raw, fx:direct, fx:high-shed or classic@end)`);
+  throw new Error(`unknown capture '${String(c)}' (a preset, fx:<effect>, fx:none, fx:high-shed or classic@end)`);
 }
 
 /**
  * Page-side: set one variant (preset plus the full effect vector, never persisted, plus the debug switches) and fail loudly when it did
  * not take. Shipped into the page as source, so it names nothing from this module (the defaults come in as an argument). A debug switch
  * the page cannot set is an ERROR, never a silent skip: the variant would measure something else. A switch goes through
- * `gfxDebug.set(name, on)`; only when `set` is absent (a build older than the Wave C seam) does it fall back to the old named function
- * of the same name (forceRawLight), and any other name then throws. A `set` that answers false refused the name.
+ * `gfxDebug.set(name, on)`; when `set` is absent the switch throws. A `set` that answers false refused the name.
  * Switches an earlier variant set and this one does not mention go back to their default first.
  */
 export const APPLY_VARIANT_JS = `const setSwitch = (name, on) => {
     const dbg = window.__ac && window.__ac.gfxDebug;
     if (dbg && typeof dbg.set === 'function') {
       if (dbg.set(name, on) !== true) throw new Error('gfxDebug.set refused the debug switch ' + name + ' (it must answer true; this build does not know it)');
-    } else if (dbg && name === 'forceRawLight' && typeof dbg[name] === 'function') dbg[name](on);
-    else throw new Error('the variant needs the debug switch ' + name + ': window.__ac.gfxDebug.set is missing' + (dbg ? '' : ' (no window.__ac.gfxDebug at all)') + ', and ' + name + ' has no older named function');
+    } else throw new Error('the variant needs the debug switch ' + name + ': window.__ac.gfxDebug.set is missing' + (dbg ? '' : ' (no window.__ac.gfxDebug at all)') + '');
 };
 /* Puts every switch a variant set back to its default. Tries them all; rethrows the first failure after the last attempt. */
 const resetDebug = (defaults) => {

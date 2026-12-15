@@ -76,7 +76,7 @@ interface Rig {
 }
 
 function rig(preset: GfxPreset = 'classic', opts: { fog?: boolean } = {}): Rig {
-  const host = { scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), frameHook: null, frameShed: null } as GfxSceneHost & { scene: THREE.Scene };
+  const host = { scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), frameHook: null, frameShed: null } as GfxSceneHost & { scene: THREE.Scene; camera: THREE.Camera };
   const ctrl = fakeController(preset);
   const layers = createSkyLayersRecord();
   setSkyLayers(layers, [layer(false, 0), layer(true, 1)], true);
@@ -95,14 +95,14 @@ function rig(preset: GfxPreset = 'classic', opts: { fog?: boolean } = {}): Rig {
     },
   });
   const bag: Record<string, unknown> = {};
-  const inst = installEnhancedGraphics({ sceneManager: host, controller: ctrl, setShaderExtension: () => {}, env, features: [capture], debugBag: bag });
+  const inst = installEnhancedGraphics({ sceneManager: host, controller: ctrl, env, features: [capture], debugBag: bag });
   const renderer = { capabilities: { getMaxAnisotropy: () => 16 } } as unknown as WorldCanvas;
   return {
     ctrl, inst, layers, env, camera: host.camera, record,
     debug: bag[GFX_DEBUG_TOOLS] as GfxDebugTools,
     feature: () => feature!,
     frame: () => {
-      const ctx: GfxFrameContext = { renderer, scene: host.scene, camera: host.camera, effects: ctrl.get().effects, env, frame: 1 };
+      const ctx: GfxFrameContext = { renderer, effects: ctrl.get().effects, env, frame: 1 };
       hook!.before!(ctx);
     },
   };
@@ -183,7 +183,7 @@ describe('clouds: wiring', () => {
     expect(GFX_FEATURES).toContain(installClouds);
     const r = rig('low');
     try {
-      expect(r.inst.pipeline.frameHookIds).toEqual(['scaffold', CLOUDS_HOOK_ID]);
+      expect(r.inst.pipeline.frameHookIds).toEqual([CLOUDS_HOOK_ID]);
       expect(Object.keys(r.debug.info())).toContain(CLOUDS_DEBUG_INFO);
       expect(r.debug.set('cloudsProbe', true)).toBe(false);
     } finally { r.inst.uninstall(); }

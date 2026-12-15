@@ -4,24 +4,21 @@
  * acgl2 draws the world straight to the canvas (dreamweave/acgl2/install.ts), so the pipeline owns no GPU target, pass or composite:
  * `renderFrame` runs every registered frame hook's `before`, then the world draw (SceneManager hands over its own closure; acgl2's
  * world draw hook is what that closure reaches), then every `after` in reverse, in a finally. What the hooks feed is data acgl2 reads
- * from the scene (the sky layers' uniforms, the horizon ring's build, the haze fog reach, the sun aim, the sun-shadow cascade fit).
+ * from the world env (the sky layers' uniforms, the horizon ring's build, the haze fog reach, the sun aim, the sun-shadow cascade fit).
  * Nothing here may call `renderer.render`.
  *
- * Frame hooks: `before` runs first in every frame (the shader scaffold's uniforms, then the phases' per-frame state), `after` runs in
+ * Frame hooks: `before` runs first in every frame (the phases' per-frame state), `after` runs in
  * the frame's finally, latest-registered first. A `before` that throws is logged once per hook id, the remaining hooks are skipped
  * this frame, and the frame still draws.
  */
-import type * as THREE from 'three';
 import type { WorldCanvas } from '../../scene/WorldCanvas.js';
 import type { GfxEffects, GfxState } from './contract.js';
 import { NULL_ENV, type GfxWorldEnv } from './env.js';
 
 /** What a frame hook gets: the frame about to be drawn (or just drawn, in `after`). */
 export interface GfxFrameContext {
-  /** The world canvas (its context, pixel ratio and drawing buffer; three-free). */
+  /** The world canvas (its context, pixel ratio and drawing buffer). */
   readonly renderer: WorldCanvas;
-  readonly scene: THREE.Scene;
-  readonly camera: THREE.Camera;
   readonly effects: Readonly<GfxEffects>;
   readonly env: GfxWorldEnv;
   /** Counts frames from 1 (this pipeline's own counter). */
@@ -38,8 +35,6 @@ export interface GfxFrameHook {
 }
 
 export interface GfxPipelineOptions {
-  scene: () => THREE.Scene;
-  camera: () => THREE.Camera;
   state: () => GfxState;
   /** The world env passed to hooks (default NULL_ENV). */
   env?: () => GfxWorldEnv;
@@ -48,14 +43,10 @@ export interface GfxPipelineOptions {
 export class GfxPipeline {
   private readonly hooks: GfxFrameHook[] = [];
   private frameNo = 0;
-  private readonly getScene: () => THREE.Scene;
-  private readonly getCamera: () => THREE.Camera;
   private readonly getState: () => GfxState;
   private readonly getEnv: () => GfxWorldEnv;
 
   constructor(opts: GfxPipelineOptions) {
-    this.getScene = opts.scene;
-    this.getCamera = opts.camera;
     this.getState = opts.state;
     this.getEnv = opts.env ?? (() => NULL_ENV);
   }
@@ -86,7 +77,7 @@ export class GfxPipeline {
    */
   renderFrame(renderer: WorldCanvas, draw: () => void): void {
     const frameCtx: GfxFrameContext = {
-      renderer, scene: this.getScene(), camera: this.getCamera(), effects: this.getState().effects, env: this.getEnv(), frame: ++this.frameNo,
+      renderer, effects: this.getState().effects, env: this.getEnv(), frame: ++this.frameNo,
     };
     const hooks = this.hooks.slice();
     let entered = 0;
