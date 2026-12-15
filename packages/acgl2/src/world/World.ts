@@ -1811,6 +1811,8 @@ export class World {
     u.detailBuilding = this.detailBuilding; u.detailEnvironment = this.detailEnvironment;
     this.ubos.update(u, this.blockOrigins, this.blockCount, f.cameraPos, this.blockSide);
   }
+  /** The Frame block's input as `updateUniforms` last wrote it (read-only; the sky probe copies the light, fog and clock out of it, `sky/SkyProbe.ts`). */
+  get frameUboInput(): Readonly<FrameUboInput> { return this.uboIn; }
   /** The detail tilings the Frame block carries (0 = off): set by `setDetailTilings`, read by `updateUniforms`. */
   detailBuilding = 0;
   detailEnvironment = 0;

@@ -165,6 +165,18 @@ export class FrameUbos {
     this.bind();
   }
 
+  /**
+   * Pack and upload the Frame block alone (one bufferSubData) and bind it; the block-offset texture is left as it is. For a pass whose shaders read no block origin (the sky probe's
+   * faces, `sky/SkyProbe.ts`): it owns a one-row `FrameUbos`, so the world's Frame block is never rewritten for a face.
+   */
+  updateFrameBlock(frame: FrameUboInput): void {
+    packFrame(this.frameData, frame);
+    this.gl.bindBuffer(this.gl.COPY_WRITE_BUFFER, this.frameBuffer);
+    this.gl.bufferSubData(this.gl.COPY_WRITE_BUFFER, 0, this.frameData);
+    this.cache.note(2);
+    this.bind();
+  }
+
   bind(): void {
     this.cache.bindBufferBase(UBO_BINDING_FRAME, this.frameBuffer);
     this.cache.bindTexture2D(TEX_UNIT_BLOCKS, this.blocksTexture);
