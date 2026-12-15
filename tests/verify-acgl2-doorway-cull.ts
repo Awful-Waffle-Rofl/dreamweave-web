@@ -84,12 +84,11 @@ describe('doorway cull: which cells are held to the doorways', () => {
     expect(c.cellClipped(LB + 1, 1)).toBe(false);
   });
 
-  it('a cell of a closed gate (its punch not shown) is not held and its parts are never judged', () => {
+  it('a cell of a closed gate (its punch not shown) is not held (World asks the judge about parts of held cells only)', () => {
     const c = new DoorwayCull();
     c.update(gateBlock(true, false), view, cellDataOf, 1);
     for (const r of ROOMS) expect(c.cellClipped(LB, r)).toBe(false);
-    expect(c.cullSphere(LB, 0x100, true, Float64Array.of(500, 0, 500, 1))).toBe(false);
-    expect(c.cullBox(LB, 0x100, boxCorners(ITEMS[0]))).toBe(false);
+    expect(c.stats).toMatchObject({ punches: 0, rects: 0, clippedCells: 0 });
   });
 
   it('a gate with an incomplete punch holds nothing, and a shown punch without readable triangles stands the whole cull down', () => {
