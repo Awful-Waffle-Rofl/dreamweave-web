@@ -9,7 +9,7 @@
  * ObjDesc change takes the new references before it drops the old, removal through the band alone gives everything back, a full texture array degrades to
  * the model's own surface and recovers, and the frame path allocates nothing with a per-part remap in place.
  */
-import * as THREE from 'three';
+import { TestNode } from './_harness/testNode.js';
 import { describe, expect, it } from 'vitest';
 import { Acgl2ObjectFeed, type Acgl2ObjectTarget, type FeedObject } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.js';
 import { ItemType } from '@ac/shared';
@@ -529,8 +529,8 @@ describe('appearance: the A3.3 object feed driving the real AppearanceLib', () =
     return feed;
   }
   function obj(guid: number, setupId: number): FeedObject {
-    const mesh = new THREE.Group();
-    const part = new THREE.Group(); part.name = 'part_0'; part.add(new THREE.Mesh()); mesh.add(part);
+    const mesh = new TestNode();
+    const part = new TestNode(); part.name = 'part_0'; part.add(new TestNode()); mesh.add(part);
     mesh.position.set(60, 0, 40);
     return {
       guid, setupId, record: recordFromRoot(mesh), itemType: ItemType.Creature, objectDescFlags: 0, mesh, basePalette: 0x04000001, subPalettes: [{ paletteId: 0x04000002, offset: 0, length: 4 }],

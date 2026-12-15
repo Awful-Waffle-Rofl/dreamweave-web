@@ -94,7 +94,7 @@ describe('the emitter frame is the frame acgl2 draws', () => {
     it(`animating part, root ${c.root.pos[0]}, time ${c.t}: the emitter's position and rotation are the drawn part's`, () => {
       const rec = recordFor(c);
       writePartFrames(rec, c.frames, GOLDEN_REST, 3);
-      const src = makeRecordEmitterFrameSource({ userData: {}, parent: null }, rec, { x: 0, y: 0, z: 0 }, 1);
+      const src = makeRecordEmitterFrameSource(rec, { x: 0, y: 0, z: 0 }, 1);
       const p = P(), q = Q();
       expect(src.getFrame(p, q)).toBe(true);
       const d = drawn(rec, c.frames[1] ?? GOLDEN_REST[1], GOLDEN_SETUP_SCALE[1]);
@@ -107,7 +107,7 @@ describe('the emitter frame is the frame acgl2 draws', () => {
     const c = GOLDEN_CASES[1];
     const rec = recordFor(c);
     writePartFrames(rec, c.frames, GOLDEN_REST, 3);
-    const src = makeRecordEmitterFrameSource({ userData: {}, parent: null }, rec, { x: 0, y: 0, z: 0 }, 1);
+    const src = makeRecordEmitterFrameSource(rec, { x: 0, y: 0, z: 0 }, 1);
     rec.pos[0] += 5; // the host moves the root after the animation step
     const p = P(), q = Q();
     src.getFrame(p, q);
@@ -117,12 +117,11 @@ describe('the emitter frame is the frame acgl2 draws', () => {
 });
 
 describe('the record frame source', () => {
-  const ROOT = (): { userData: Record<string, unknown>; parent: null } => ({ userData: {}, parent: null });
 
   it('a root emitter (part NO_PART) rides the record pose and claims no part frames', () => {
     const rec = new ObjectRecord();
     rec.pos.set([1, 2, 3]); rec.quat.set([0, 0.6, 0, 0.8]);
-    const src = makeRecordEmitterFrameSource(ROOT(), rec, { x: 0.1, y: 0.2, z: 0.3 }, NO_PART);
+    const src = makeRecordEmitterFrameSource(rec, { x: 0.1, y: 0.2, z: 0.3 }, NO_PART);
     const p = P(), q = Q();
     expect(src.getFrame(p, q)).toBe(true);
     expect([p.x, p.y, p.z, q.x, q.y, q.z, q.w]).toEqual([1, 2, 3, 0, 0.6, 0, 0.8]);
@@ -134,8 +133,8 @@ describe('the record frame source', () => {
     const asked: ObjectRecord[] = [];
     setPartFramePublisher((_root, r) => { asked.push(r); });
     const rec = new ObjectRecord();
-    const a = makeRecordEmitterFrameSource(ROOT(), rec, { x: 0, y: 0, z: 0 }, 2);
-    const b = makeRecordEmitterFrameSource(ROOT(), rec, { x: 0, y: 0, z: 0 }, 2);
+    const a = makeRecordEmitterFrameSource(rec, { x: 0, y: 0, z: 0 }, 2);
+    const b = makeRecordEmitterFrameSource(rec, { x: 0, y: 0, z: 0 }, 2);
     expect(rec.wantPartFrames).toBe(2);
     expect(asked).toEqual([rec, rec]);
     a.release!(); a.release!();
@@ -147,7 +146,7 @@ describe('the record frame source', () => {
   it('a part whose frame was never written falls back to the root frame (the first frame of a new emitter)', () => {
     const rec = new ObjectRecord();
     rec.pos.set([4, 5, 6]);
-    const src = makeRecordEmitterFrameSource(ROOT(), rec, { x: 0, y: 0, z: 0 }, 5);
+    const src = makeRecordEmitterFrameSource(rec, { x: 0, y: 0, z: 0 }, 5);
     const p = P(), q = Q();
     expect(src.getFrame(p, q)).toBe(true);
     expect([p.x, p.y, p.z]).toEqual([4, 5, 6]);
@@ -157,7 +156,7 @@ describe('the record frame source', () => {
     const store = new ObjectRecordStore();
     const rec = store.acquire(0x50000001);
     rec.pos.set([9, 9, 9]);
-    const src = makeRecordEmitterFrameSource(ROOT(), rec, { x: 0, y: 0, z: 0 }, 1);
+    const src = makeRecordEmitterFrameSource(rec, { x: 0, y: 0, z: 0 }, 1);
     rec.wantPartFrames = 1;
     expect(src.getFrame(P(), Q())).toBe(true);
     store.remove(0x50000001);
@@ -170,30 +169,13 @@ describe('the record frame source', () => {
     expect(next.wantPartFrames).toBe(1); // the stale claim is not taken from the new owner
   });
 
-  it('rebind (a rebuilt mesh) keeps the frame: the record does not change', () => {
-    const rec = new ObjectRecord();
-    rec.pos.set([7, 8, 9]);
-    const a = ROOT(), b = ROOT();
-    const src = makeRecordEmitterFrameSource(a, rec, { x: 0, y: 0, z: 0 }, NO_PART);
-    src.rebind!(a, b);
-    const p = P();
-    expect(src.getFrame(p, Q())).toBe(true);
-    expect(p.x).toBe(7);
-  });
 
-  it('the flag reads (cell, land cell) still come from the owner root', () => {
-    const rec = new ObjectRecord();
-    const root = { userData: { emitterCellId: 0xa9b40105 } as Record<string, unknown>, parent: null };
-    const src = makeRecordEmitterFrameSource(root, rec, { x: 0, y: 0, z: 0 }, NO_PART);
-    expect(src.ownerCell!()).toBe(0xa9b40105);
-    expect(src.inCell!()).toBe(false);
-  });
 
   it('the per-frame read allocates nothing: the part-frame write and getFrame, through the allocation probe (with its positive control)', () => {
     const c = GOLDEN_CASES[0];
     const rec = recordFor(c);
     writePartFrames(rec, c.frames, GOLDEN_REST, 1);
-    const src = makeRecordEmitterFrameSource(ROOT(), rec, { x: 0, y: 0, z: 0 }, 1);
+    const src = makeRecordEmitterFrameSource(rec, { x: 0, y: 0, z: 0 }, 1);
     const p = P(), q = Q();
     let n = 0;
     const step = (): void => { writePartFrames(rec, c.frames, GOLDEN_REST, ++n); src.getFrame(p, q); };

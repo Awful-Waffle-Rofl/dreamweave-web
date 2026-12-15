@@ -56,12 +56,12 @@ export interface Acgl2OverlayFrame {
   readonly input: FrameInput;
 }
 
-/** A background colour as the scene holds it (a `THREE.Color` satisfies it): LINEAR components, the working space. */
+/** The clear colour while the fog is off: raw display-encoded components (0..1), as the sky's backdrop holds them. */
 export interface FrameBackground { readonly r: number; readonly g: number; readonly b: number }
 
 export interface Acgl2FrameDeps {
   world: FrameWorld;
-  /** The scene background colour (the clear colour while the fog is off), or null when it is not a colour: black. */
+  /** The backdrop colour (the clear colour while the fog is off), or null when it is not a colour: black. */
   background: FrameBackground | null;
   /** Null when acgl2 cannot draw this frame (not built, a lost context, a view it has no feed for): the frame is the clear alone. */
   acgl2: Acgl2FrameApi | null;
@@ -81,6 +81,11 @@ export interface Acgl2FrameDeps {
   shadow?: () => void;
   /** The sky fog record the clear colour reads. Absent: the shared one. */
   fog?: SkyFogRecord;
+  /**
+   * This frame is a dungeon (the cell feed's mode 2): no landscape draws and no outdoor sky, so the frame starts from the scene background (black in a sealed interior), not the outdoor fog
+   * colour. The fog still blends the cells and objects it covers; it just is not the colour of the void where nothing is drawn. Absent: false.
+   */
+  dungeon?: boolean;
 }
 
 const CLEAR_RGB = new Float32Array(3);
@@ -90,14 +95,14 @@ export function linearToSrgb(c: number): number {
   return c < 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 0.41666) - 0.055;
 }
 
-/** The colour the world frame starts from: the fog record's colour while the fog is on, which acgl2's shaders blend toward (raw display-encoded bytes, the way FrameInputBuilder hands it over), else the scene background, else black. */
-function clearColour(fog: SkyFogRecord, bg: FrameBackground | null, out: Float32Array): Float32Array {
-  if (fog.on) {
+/** The colour the world frame starts from: the fog record's colour while the fog is on and the frame is not a dungeon, which acgl2's shaders blend toward (raw display-encoded bytes, the way FrameInputBuilder hands it over), else the scene background, else black. */
+function clearColour(fog: SkyFogRecord, bg: FrameBackground | null, out: Float32Array, dungeon = false): Float32Array {
+  if (fog.on && !dungeon) {
     out[0] = fog.color[0]; out[1] = fog.color[1]; out[2] = fog.color[2];
     return out;
   }
   if (bg) {
-    out[0] = linearToSrgb(bg.r); out[1] = linearToSrgb(bg.g); out[2] = linearToSrgb(bg.b);
+    out[0] = bg.r; out[1] = bg.g; out[2] = bg.b;
     return out;
   }
   out[0] = out[1] = out[2] = 0;
@@ -151,7 +156,7 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
   try {
     phase = 'clear';
     if (acgl2) input = d.input(true, sky);
-    clearTarget(world.getContext(), framebuffer, width, height, clearColour(d.fog ?? sharedFog, d.background, CLEAR_RGB));
+    clearTarget(world.getContext(), framebuffer, width, height, clearColour(d.fog ?? sharedFog, d.background, CLEAR_RGB, d.dungeon === true));
     phase = null;
     if (!acgl2 || !input) { finished = true; return { frameMs }; }
     acgl2.invalidateGlState();
@@ -184,7 +189,7 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
   } finally {
     // A frame that died part-way is a cleared frame, not half a world (best effort: a lost context ignores GL calls; the original error is the one to surface).
     if (!finished) {
-      try { clearTarget(world.getContext(), framebuffer, width, height, clearColour(d.fog ?? sharedFog, d.background, CLEAR_RGB)); } catch { /* nothing more to do */ }
+      try { clearTarget(world.getContext(), framebuffer, width, height, clearColour(d.fog ?? sharedFog, d.background, CLEAR_RGB, d.dungeon === true)); } catch { /* nothing more to do */ }
     }
   }
   return { frameMs };

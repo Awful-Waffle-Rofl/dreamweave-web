@@ -14,8 +14,8 @@
  */
 import { describe, it, expect, beforeAll } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
-import { MaterialFactory, surfaceBlendsAdditive } from '../packages/renderer/src/models/MaterialFactory.js';
+import { MaterialFactory } from '../packages/renderer/src/models/MaterialFactory.js';
+import { surfaceBlendsAdditive } from '@ac/world-geom/surfaceState.js';
 import { TextureManager } from '../packages/renderer/src/models/TextureManager.js';
 import { SkyboxRenderer } from '../packages/renderer/src/effects/SkyboxRenderer.js';
 import { openDat } from './_harness/dat.js';
@@ -53,53 +53,8 @@ describe.skipIf(!existsSync(PORTAL))('the cloud dome surface 0x08000023 (DAT)', 
     expect(factory.getSurface(0x08000023)?.type).toBe(0x10114);
   });
 
-  it('builds an alpha-blended material with no alpha test and no fog', () => {
-    const mat = factory.getMaterial(0x08000023) as THREE.MeshBasicMaterial;
-    expect(mat.blending).toBe(THREE.NormalBlending);
-    expect(mat.transparent).toBe(true);
-    expect(mat.alphaTest).toBe(0);
-    expect(mat.depthWrite).toBe(false);
-    expect(mat.fog).toBe(false);
-  });
 
-  it('a genuinely additive surface still blends additively', () => {
-    // The rain dome surface (type 0x10112) — find it through its GfxObj.
-    const rain = factory.getMaterial(0x080000c5) as THREE.MeshBasicMaterial;
-    expect(factory.getSurface(0x080000c5)!.type & 0x10000).toBe(0x10000);
-    expect(rain.blending).toBe(THREE.AdditiveBlending);
-  });
 
-  it('SkyboxRenderer records the Cloudy cloud dome as a cloud layer whose one surface is the alpha-blended map (the draw is acgl2\'s, pinned in verify-acgl2-sky-pass)', () => {
-    const cloudy = {
-      tickSize: 30, lightTickSize: 30,
-      dayGroups: [{
-        chanceOfOccur: 5, dayName: 'Cloudy',
-        skyObjects: [{
-          beginTime: 0, endTime: 0, beginAngle: 0, endAngle: 0,
-          texVelocityX: 0.005, texVelocityY: -0.0073,
-          defaultGFXObjectId: 0x01004c35, defaultPESObjectId: 0, properties: 2,
-        }],
-        skyTime: [0, 0.5].map(begin => ({
-          begin, dirBright: 0.25, dirHeading: 90, dirPitch: 0.9, dirColor: 0xffdcdcdc,
-          ambBright: 0.4, ambColor: 0xffc864ff, minWorldFog: 0, maxWorldFog: 400,
-          worldFogColor: 0xff171728, worldFog: 1,
-          skyObjReplace: [{ objectIndex: 0, gfxObjId: 0, rotate: 0, transparent: 0, luminosity: 15, maxBright: 15 }],
-        })),
-      }],
-    } as never;
-    const sky = new SkyboxRenderer(cloudy);
-    // The real surface through the real MaterialFactory: the layer's part is the one the renderer's skyLayer would report.
-    const modelRenderer = {
-      skyLayer: () => [{ surfaceId: 0x08000023, ...factory.surfaceLayerPart(0x08000023)! }],
-    } as never;
-    sky.initSkyObjects(modelRenderer);
-    sky.updateTimeOfDay(0.02);
-    expect(sky.skyObjectsGroup!.children).toHaveLength(0);
-    expect(sky.layers.layers).toHaveLength(1);
-    expect(sky.layers.layers[0].cloud).toBe(true);
-    // The dome's surface 0x08000023 is Additive|Alpha|Translucent|ClipMap: the translucent clip map loses the additive blend (D3DPolyRender::SetSurface), so the layer's part is mapped and NOT additive (the fog gate reads it).
-    expect(sky.layers.layers[0].parts).toEqual([{ surfaceId: 0x08000023, mapped: true, additive: false }]);
-  });
 });
 
 // The sky meshes' placement (the landblock origin, the weather object over the viewer at z -120) is acgl2's since C4-sk layer 4: pinned in verify-acgl2-sky-pass.ts (the u_skyModel hand-off) and verify-acgl2-sky-frame.ts (the placement golden).

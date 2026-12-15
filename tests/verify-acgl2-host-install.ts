@@ -2,8 +2,8 @@
  * acgl2 host bridge (dreamweave/acgl2/install.ts, switch.ts, feed.ts): the URL switch, the live toggle, the `__ac.acgl2` handle
  * shape, the unhealthy / throwing / indoor / context-lost fallbacks, and the world feed (objects signal, replay, terrain observer).
  */
+import { TestCamera, TestNode } from './_harness/testNode.js';
 import { cameraRecordOf, recordOfCamera } from './_harness/cameraRecordOf.js';
-import * as THREE from 'three';
 import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Acgl2Dats, Acgl2Health, FrameStats } from '../packages/acgl2/src/index.ts';
@@ -376,10 +376,10 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
 const FAKE_DATS = { cell: { getFileData: () => null }, portal: { getFileData: () => null, hasFile: () => false }, region: {} } as unknown as Acgl2Dats;
 
 function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayFrame) => void; search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; skyPresent?: boolean; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; markers?: MarkerAdopter; skyGradient?: SkyGradientAdopter; skyPresentFn?: () => boolean; skyClouds?: SkyCloudAdopter; skyDetail?: SkyDetailAdopter; skyVeil?: SkyVeilAdopter; objects?: NonNullable<Parameters<typeof installAcgl2>[0]['objects']> } = {}) {
-  const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera();
-  const sky = new THREE.Mesh(); scene.add(sky);
-  const land = new THREE.Mesh(); scene.add(land);
+  const scene = new TestNode();
+  const camera = new TestCamera();
+  const sky = new TestNode(); scene.add(sky);
+  const land = new TestNode(); scene.add(land);
   const renders: string[] = [];
   /** The child count of every private (sky pre-pass) scene the renderer was asked to render: 0 = a bare clear. */
   const preKids: number[] = [];
@@ -389,11 +389,12 @@ function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayF
   const gl = new Proxy(glBase, { get: (t, k) => (typeof k === 'string' && k in t ? t[k] : (...args: unknown[]) => { glCalls.push(`${String(k)} ${args.join(',')}`); if (k === 'clear') a.calls.push('gl:clear'); }) });
   const renderer = {
     autoClear: true, info: { autoReset: true, reset() {} },
-    render(s: THREE.Object3D) { renders.push(s === scene ? scene.children.filter((c) => (c as THREE.Mesh).isMesh && c.visible).length + ' meshes' : 'empty'); if (s !== scene) preKids.push(s.children.length); },
+    render(s: TestNode) { renders.push(s === scene ? scene.children.filter((c) => (c as TestNode).isMesh && c.visible).length + ' meshes' : 'empty'); if (s !== scene) preKids.push(s.children.length); },
     getDrawingBufferSize: (t: { x: number; y: number }) => { t.x = 100; t.y = 50; return t; }, getContext: () => gl, domElement: new EventTarget(),
   };
   const cameraRecord = recordOfCamera(camera);
-  const host: Acgl2SceneHost = { scene, cameraRecord, renderer: renderer as unknown as WorldCanvas, worldDrawHook: null };
+  const bg = { r: 0, g: 0, b: 0 }; // the world's clear colour (SceneManager.backdrop): display-encoded
+  const host: Acgl2SceneHost = { cameraRecord, renderer: renderer as unknown as WorldCanvas, worldDrawHook: null };
   const a = opts.acgl2 ?? fakeAcgl2();
   const bag: Record<string, unknown> = {};
   const bagRef = { cur: bag };
@@ -422,12 +423,12 @@ function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayF
   });
   /** What SceneManager.drawWorld does with the hook. */
   const frame = () => {
-    if (host.worldDrawHook) host.worldDrawHook(renderer as unknown as WorldCanvas, scene);
+    if (host.worldDrawHook) host.worldDrawHook(renderer as unknown as WorldCanvas, bg);
   };
   const settle = () => new Promise<void>((r) => setTimeout(r, 0));
   /** Turn the switch on and wait for the (lazy) module load; true when it is drawing. */
   const enable = async (): Promise<boolean> => { inst.setEnabled(true); await settle(); return inst.handle.enabled; };
-  return { inst, host, a, bag, bagRef, logs, renders, preKids, frame, settle, enable, loads, state, hub, land, sky, canvas: renderer.domElement, glCalls, renderer };
+  return { bg, inst, host, a, bag, bagRef, logs, renders, preKids, frame, settle, enable, loads, state, hub, land, sky, canvas: renderer.domElement, glCalls, renderer };
 }
 
 describe('acgl2 install / switch', () => {
@@ -794,19 +795,6 @@ describe('acgl2 host: world feed required, failure cleanup, handle exposure', ()
 describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => {
   const SKY_CALLS = /^(gl:clear|begin|sky0|opaque|sky1|alpha)$/;
 
-  it('the frame is clear, begin, sky pass 0, opaque, sky pass 1, alpha, with ZERO three render calls and no plain() hand-back', async () => {
-    const r = rig({ search: '?acgl2=1&acgl2threeoff=1', skyPresent: true });
-    expect(await r.enable()).toBe(true);
-    r.a.calls.length = 0;
-    r.frame();
-    expect(r.a.calls.filter((c) => SKY_CALLS.test(c))).toEqual(['gl:clear', 'begin', 'sky0', 'opaque', 'sky1', 'alpha']);
-    expect(r.renders).toEqual([]); // `renders` records every three render() and every plain() hand-back
-    r.frame(); r.frame();
-    expect(r.renders).toEqual([]);
-    // The control: the recorder does see a three render (a direct call), so the empty list above is a measurement, not a dead recorder.
-    (r.host.renderer as unknown as { render(s: unknown, c: unknown): void }).render(r.host.scene, null);
-    expect(r.renders.length).toBeGreaterThan(0);
-  });
 
   it('clears colour, depth and stencil of the canvas framebuffer to the fog colour (the bytes acgl2 blends toward), before acgl2 draws', async () => {
     const r = rig({ search: '?acgl2=1&acgl2threeoff=1' });
@@ -833,7 +821,7 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
       return r.glCalls.find((c) => c.startsWith('clearColor '))!.slice('clearColor '.length).split(',').map((v) => Math.round(Number(v) * 1000) / 1000);
     };
     expect(clearOf()).toEqual([0, 0, 0, 1]);
-    r.host.scene.background = new THREE.Color().setRGB(0.1, 0.2, 0.3, THREE.SRGBColorSpace);
+    r.bg.r = 0.1; r.bg.g = 0.2; r.bg.b = 0.3;
     expect(clearOf()).toEqual([0.1, 0.2, 0.3, 1]);
     fogOn(0.5, 0.25, 0.75);
     expect(clearOf()).toEqual([0.5, 0.25, 0.75, 1]);
@@ -943,11 +931,10 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
 
   it('the world markers are acgl2\'s on every drawn frame, with nothing kept between frames (three draws nothing)', async () => {
     const TARGET = {} as MarkerTarget;
-    const obj = new THREE.Mesh();
+    const obj = new TestNode();
     const seen: Array<MarkerTarget | null> = [];
     const ad = { frame: (t: MarkerTarget | null) => { seen.push(t); return t ? 1 : 0; }, release: () => {} } as unknown as MarkerAdopter;
     const r = rig({ search: '?acgl2=1', skyPresent: true, markers: ad, acgl2: fakeAcgl2({ markers: TARGET }) });
-    r.host.scene.add(obj);
     await r.enable();
     seen.length = 0;
     for (let i = 0; i < 6; i++) r.frame();

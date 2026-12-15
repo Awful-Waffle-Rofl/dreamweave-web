@@ -4,7 +4,8 @@
  * (this tree). Outdoors only: the census spot must be outside every interior cell, and settle()
  * refuses a pose whose camera lands in one (the two-pass indoor view, main.ts:3023-3038, is not mirrored).
  */
-import * as THREE from 'three';
+import { Quat, Vec3 } from '@ac/world-geom/math/vec3obj.js';
+import { Mat4 } from '@ac/world-geom/math/mat4obj.js';
 import { TerrainManager } from '../../../packages/renderer/src/terrain/TerrainManager.js';
 import { TerrainCollision } from '../../../packages/shared/src/physics/TerrainCollision.js';
 import { RetailCameraRig } from '../../../packages/renderer/src/scene/RetailCameraRig.js';
@@ -77,7 +78,7 @@ export function streamSettled(world: CensusWorld, x: number, z: number, yaw: num
 
 
 const rig = new RetailCameraRig();
-const rigPivot = new THREE.Vector3();
+const rigPivot = new Vec3();
 const ZERO_V = { x: 0, y: 0, z: 0 };
 
 /**
@@ -89,8 +90,8 @@ const ZERO_V = { x: 0, y: 0, z: 0 };
 export function placeCamera(world: CensusWorld, pose: CensusPose, feetY: number): void {
   const sm = world.sceneManager;
   if (pose.kind === 'recorded') {
-    const m = new THREE.Matrix4().fromArray(pose.matrixWorld);
-    const p = new THREE.Vector3(), q = new THREE.Quaternion(), sc = new THREE.Vector3();
+    const m = new Mat4().fromArray(pose.matrixWorld);
+    const p = new Vec3(), q = new Quat(), sc = new Vec3();
     m.decompose(p, q, sc);
     // A recorded pose carries its own projection matrix: the world camera record's lens is read back from it (fov, aspect, near, far), and it derives the matrices.
     const e = pose.projectionMatrix;
@@ -114,7 +115,7 @@ const surfaceView: SurfaceView = {
   frustum: Array.from({ length: 6 }, () => ({ nx: 0, ny: 0, nz: 0, d: 0 })),
 };
 const emptyPvs = new Set<number>();
-const viewerPos = new THREE.Vector3();
+const viewerPos = new Vec3();
 /** main.ts appliedSurfaceCellGeneration, per world. */
 const applied = new WeakMap<CensusWorld, number>();
 /**
@@ -158,5 +159,4 @@ export function frameStep(world: CensusWorld, st: FrameState, dt = 1 / 60): void
 
   // main.ts:22486-22498 - degrade levels from the camera position.
   world.degradeLod.tick(dt);
-  world.degradeLod.updateParts(viewerPos, world.sceneManager.scene);
 }

@@ -7,3 +7,4 @@ export * as sphere from './sphere.js';
 export type { In, Out } from './types.js';
 export type { EulerOrder } from './quat.js';
 export { Vec3, Quat } from './vec3obj.js';
+export { Mat4 } from './mat4obj.js';

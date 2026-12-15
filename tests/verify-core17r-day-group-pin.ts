@@ -27,9 +27,9 @@
  * the real renderer is driven through day boundaries with a real listener
  * wired like main.ts.
  */
+import { TestGeometry, TestMaterial, TestNode } from './_harness/testNode.js';
 import { describe, it, expect, beforeAll } from 'vitest';
 import { skyCloudScroll } from '@ac/world-geom/skyFrame.js';
-import * as THREE from 'three';
 import {
   SkyboxRenderer, retailDayGroupIndex, absoluteDayFromClock, aceEmuTicksNow, ACE_EMU_EPOCH_MS,
 } from '../packages/renderer/src/effects/SkyboxRenderer.js';
@@ -77,8 +77,8 @@ const EOL_LIKE: Group[] = [
 function stubModelRenderer() {
   return {
     createMesh: () => {
-      const g = new THREE.Group();
-      g.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial()));
+      const g = new TestNode();
+      g.add(new TestNode(new TestGeometry(), new TestMaterial()));
       return g;
     },
     skyLayer: () => [{ surfaceId: 0x08000001, mapped: true, additive: false }], // the cloud layers and the dome are record layers (C4-sk layers 2 and 3), counted below with the pivots

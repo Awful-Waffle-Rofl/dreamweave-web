@@ -9,7 +9,7 @@
  * Rows: content (what was in the world: the comparability gate), outcome (textures / geometries / programs alive at state 0, which
  * the warm-up produced: shown, never gated), cost. For each it prints both sides' medians and every value.
  * The gate looks at every run. Only the warm-start scene rows (content.*warmStart.*, which a build without the warm-up timeline
- * cannot produce) may be absent from EVERY run of one side: they are then excluded and printed as `not measured by <side> (excluded
+ * cannot produce) and the sceneObjects rows (a count of three scene nodes: the acgl2 build has no scene graph, C14z) may be absent from EVERY run of one side: they are then excluded and printed as `not measured by <side> (excluded
  * from the content gate)`. Otherwise "content differs, not comparable" is printed, and no cost difference below is real, when: any
  * other content row is missing from any run (a state-0 sample that never fired; a hitch stop whose end sample is `@state0` on one
  * side and `@after` on the other); a content row's largest and smallest value over ALL runs of both sides differ by more than 10%

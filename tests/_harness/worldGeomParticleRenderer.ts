@@ -3,7 +3,7 @@
  * the real ParticleSystem (three.js side, fallback sprite) with Math.random replaced by the case's seeded stream.
  * Shared by the generator (tools/wg-particle-golden-gen.ts) and the test (tests/verify-world-geom-particle-kinematics.ts).
  */
-import * as THREE from 'three';
+import { Quat, Vec3 } from './testNode.js';
 import { ParticleSystem, type ParticleFrameSource } from '../../packages/renderer/src/effects/ParticleSystem.js';
 import { fallbackParticleGfx } from '../../packages/renderer/src/effects/ParticleGfx.js';
 import type { ParticleEmitterInfo } from '../../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
@@ -41,8 +41,8 @@ export function runRenderer(emitterName: string, info: EmitterInfo, sc: Scenario
     const sys = new ParticleSystem(info as ParticleEmitterInfo, 0xffffff, { gfx }, frame);
     const view = sc.name.endsWith('far');
     const d = new Digest();
-    const p = new THREE.Vector3();
-    const q = new THREE.Quaternion();
+    const p = new Vec3();
+    const q = new Quat();
     const readout = {
       get activeCount() { return sys.activeCount; },
       get totalEmitted() { return sys.totalEmittedCount; },
@@ -58,7 +58,7 @@ export function runRenderer(emitterName: string, info: EmitterInfo, sc: Scenario
     d.step(readout);
     for (step = 1; step <= sc.steps; step++) {
       const far = sc.far(step);
-      if (view) { const v = viewerFor(far, sc.framed); sys.setView({ viewer: new THREE.Vector3(v.x, v.y, v.z) }); }
+      if (view) { const v = viewerFor(far, sc.framed); sys.setView({ viewer: new Vec3(v.x, v.y, v.z) }); }
       sys.update(sc.dt);
       if (view && sys.isDegradedOut !== far) throw new Error(`${emitterName}/${sc.name} step ${step}: degraded-out ${sys.isDegradedOut}, scheduled ${far}`);
       d.step(readout);

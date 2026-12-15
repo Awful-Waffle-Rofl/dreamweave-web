@@ -24,7 +24,6 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { Vec3 } from '../packages/world-geom/src/math/vec3obj.js';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import * as THREE from 'three';
 import { fakeSetup } from './_harness/somFixture.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { MotionManager } from '../packages/renderer/src/animation/MotionManager.js';
@@ -35,7 +34,7 @@ import { CameraController } from '../packages/renderer/src/scene/CameraControlle
 import { RetailCameraRig } from '../packages/renderer/src/scene/RetailCameraRig.js';
 import { FrameClock } from '../packages/renderer/src/scene/FrameClock.js';
 import { localSequenceStep } from '../packages/renderer/src/player/LocalSequenceStep.js';
-import { StepSmoother, updateLocalStepLag, FADE_SECONDS } from '../packages/renderer/src/animation/StepSmoother.js';
+import { StepSmoother, updateLocalStepLag, FADE_SECONDS, forcedStepLag } from '../packages/renderer/src/animation/StepSmoother.js';
 import { RemotePhysicsObject } from '../packages/renderer/src/world/RemotePhysics.js';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { PhysicsState } from '@ac/shared';
@@ -445,5 +444,21 @@ describe('MOVE.chunked-motion-judder — a remote body on its own velocity (MIN_
     p.play(anim as any, 0, 9, 0, 1, true);
     expect(p.nodeEpoch).toBe(e + 1);
     expect(p.stepPhase).toBeNull(); // framerate 0 moves by elapsed time
+  });
+});
+
+describe('forcedStepLag (BUG.doorway-flash: acDebug.setStepLagOverride)', () => {
+  it('a fixed lag along the last horizontal move, written into the given vector', () => {
+    const out = { x: 9, y: 9, z: 9, yaw: 9 };
+    const r = forcedStepLag(out, { x: 3, z: -4 }, 0.15);
+    expect(r).toBe(out);
+    expect(r.x).toBeCloseTo(0.09, 12);
+    expect(r.z).toBeCloseTo(-0.12, 12);
+    expect(r.y).toBe(0);
+    expect(r.yaw).toBe(0);
+    expect(Math.hypot(r.x, r.z)).toBeCloseTo(0.15, 12);
+  });
+  it('no move yet: no lag', () => {
+    expect(forcedStepLag({ x: 1, y: 1, z: 1, yaw: 1 }, { x: 0, z: 0 }, 0.15)).toEqual({ x: 0, y: 0, z: 0, yaw: 0 });
   });
 });

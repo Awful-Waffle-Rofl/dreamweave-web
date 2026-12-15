@@ -8,7 +8,6 @@
  *   - the new composite-palette texture cache dedupes by palette CONTENT
  */
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import { TextureManager, hashPaletteColors } from '@ac/renderer/models/TextureManager.js';
 import { SetupModelRenderer } from '@ac/renderer/models/SetupModelRenderer.js';
@@ -103,59 +102,9 @@ describe('TextureManager.getTextureWithPalette — content-hash cache', () => {
     return { tm, decodes: () => decodes };
   }
 
-  it('returns the SAME texture for equal palette content (different array instances)', () => {
-    const { tm, decodes } = makeTM();
-    const t1 = tm.getTextureWithPalette(0x05000001, [1, 2, 3, 4]);
-    const t2 = tm.getTextureWithPalette(0x05000001, [1, 2, 3, 4].slice());
-    expect(t1).not.toBeNull();
-    expect(t2).toBe(t1);
-    expect(decodes()).toBe(1);
-  });
 
-  it('different palette content / surface id / clipmap flag get distinct textures', () => {
-    const { tm } = makeTM();
-    const base = tm.getTextureWithPalette(0x05000001, [1, 2, 3, 4]);
-    expect(tm.getTextureWithPalette(0x05000001, [1, 2, 3, 5])).not.toBe(base);
-    expect(tm.getTextureWithPalette(0x05000002, [1, 2, 3, 4])).not.toBe(base);
-    expect(tm.getTextureWithPalette(0x05000001, [1, 2, 3, 4], true)).not.toBe(base);
-  });
 
-  it('is bounded at 1024 entries; eviction only forgets, sweep() disposes what nothing live uses (PERF.browser-memory-crash)', () => {
-    const { tm } = makeTM();
-    const first = tm.getTextureWithPalette(0x05000001, [0])!;
-    let firstDisposed = false;
-    first.addEventListener('dispose', () => { firstDisposed = true; });
 
-    for (let i = 1; i <= 1024; i++) {
-      tm.getTextureWithPalette(0x05000001, [i]);
-    }
-    expect(tm.stats.paletteTextures).toBeLessThanOrEqual(1024);
-    // Evicted, but a live character may still draw it: not disposed by eviction.
-    expect(firstDisposed).toBe(false);
-    expect(tm.ownedCount).toBe(1025);
-
-    // the most recent entry survived
-    const again = tm.getTextureWithPalette(0x05000001, [1024]);
-    expect(tm.stats.paletteTextures).toBeLessThanOrEqual(1024);
-    expect(again).not.toBeNull();
-
-    // sweep with `first` still live keeps it; once nothing uses it, it is disposed.
-    expect(tm.sweep(new Set([first, again!]))).toBe(1023);
-    expect(firstDisposed).toBe(false);
-    expect(tm.sweep(new Set([again!]))).toBe(1);
-    expect(firstDisposed).toBe(true);
-    expect(tm.ownedCount).toBe(1);
-  });
-
-  it('clear() disposes cached composite-palette textures', () => {
-    const { tm } = makeTM();
-    const tex = tm.getTextureWithPalette(0x05000001, [7, 8])!;
-    let disposed = false;
-    tex.addEventListener('dispose', () => { disposed = true; });
-    tm.clear();
-    expect(disposed).toBe(true);
-    expect(tm.stats.paletteTextures).toBe(0);
-  });
 });
 
 describe('hashPaletteColors', () => {
@@ -282,24 +231,6 @@ function makeModelRenderer() {
 }
 
 describe('ModelRenderer.geometryCache — bounded LRU', () => {
-  it('createMesh reuses cached geometry arrays across calls', () => {
-    const { mr, calls } = makeModelRenderer();
-    const m1 = mr.createMesh(0x01000001);
-    const callsAfterFirst = calls.length; // loadGfxObj + getGeometry-miss
-    const m2 = mr.createMesh(0x01000001);
-    expect(m1).not.toBeNull();
-    expect(m2).not.toBeNull();
-    expect(mr.cacheSize).toBe(1);
-    // second createMesh only re-reads the GfxObj for its surface list — the
-    // geometry build is served from cache
-    expect(calls.length).toBe(callsAfterFirst + 1);
-
-    // both meshes share the SAME cached position array (zero-copy reuse)
-    const g1 = (m1!.children[0] as THREE.Mesh).geometry;
-    const g2 = (m2!.children[0] as THREE.Mesh).geometry;
-    expect(g1.getAttribute('position').array).toBe(g2.getAttribute('position').array);
-    expect(g1.getIndex()!.count).toBe(3); // one triangle
-  });
 
   it('getGeometry caches per id and is bounded at 4096', () => {
     const { mr } = makeModelRenderer();

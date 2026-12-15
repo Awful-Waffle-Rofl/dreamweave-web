@@ -13,15 +13,15 @@
  * Drives the real PhysicsScriptPlayer + SpellEffects + ParticleSystem and
  * SkyboxRenderer.
  */
+import { TestNode } from './_harness/testNode.js';
 import { describe, it, expect, vi } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
-import * as THREE from 'three';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { SpellEffects } from '../packages/renderer/src/effects/SpellEffects.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import type { PhysicsScript, ParticleEmitterInfo } from '@ac/dat-parser';
 import { openDat } from './_harness/dat.js';
-import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
+import { looseAnchor, skyAnchor } from './_harness/testNode.js';
 
 function emitterInfo(id: number): ParticleEmitterInfo {
   return {
@@ -46,7 +46,7 @@ const script = (emitterInfoId: number): PhysicsScript => ({
 }) as never;
 
 function setup() {
-  const scene = new THREE.Scene();
+  const scene = new TestNode();
   const effects = new SpellEffects();
   const player = new PhysicsScriptPlayer({
     spellEffects: effects,
@@ -54,28 +54,25 @@ function setup() {
     loadEmitterInfo: (id: number) => emitterInfo(id) as never,
     getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
   } as never);
-  const sky = new THREE.Group();
-  sky.userData.skyTracked = true;
-  scene.add(sky);
-  const ground = new THREE.Group();
-  scene.add(ground);
+  const sky = skyAnchor(0); // a sky Setup anchor (C14z: a record with sky data)
+  const ground = looseAnchor(); // a world object's record
   return { scene, effects, player, sky, ground };
 }
 
 describe('sky emitters the script player builds itself (the sink declined)', () => {
   it('a sky-cell emitter is in skyEmitters; a world emitter is not', () => {
     const { player, sky, ground } = setup();
-    player.play(script(0x32000455), scriptAnchor(sky));
+    player.play(script(0x32000455), sky);
     expect(player.skyEmitters.size).toBe(1);
-    player.play(script(0x32000457), scriptAnchor(ground));
+    player.play(script(0x32000457), ground);
     expect(player.skyEmitters.size).toBe(1);
   });
 
   it('a stopped sky emitter leaves the set', () => {
     const { player, sky } = setup();
-    player.play(script(0x32000455), scriptAnchor(sky));
+    player.play(script(0x32000455), sky);
     expect(player.skyEmitters.size).toBe(1);
-    player.stopForAnchor(scriptAnchor(sky));
+    player.stopForAnchor(sky);
     expect(player.skyEmitters.size).toBe(0);
   });
 });

@@ -16,7 +16,6 @@
  * Before/after numbers for PERF.3/PERF.5 are in docs/performance-budgets.md.
  */
 import { readFileSync } from 'node:fs';
-import * as THREE from 'three';
 import { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { RegionDesc } from '../packages/dat-parser/src/file-types/RegionDesc.js';
@@ -62,9 +61,8 @@ export function makeCensusStreamer(dats: ReturnType<typeof openDats>, radius: nu
   const warn = { warn: () => {} };
   const deps: LandblockObjectStreamerDeps = {
     cellDb,
-    addToScene: () => {}, removeFromScene: () => {},
     envCells: {
-      createCellAnchors: () => new THREE.Group(),
+      createCellAnchors: () => ({ visible: true, cellId: 0, anchors: [] }),
       getCellCollisionData: (id) => env.getCellCollisionData(id),
       loadEnvCell: (id) => env.loadEnvCell(id),
     },

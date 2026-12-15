@@ -42,13 +42,12 @@
  * ServerObjectManager.setObjectScale, tested behaviorally below (it also
  * rescales the part-array radius/height, SWEEP1006B).
  */
+import { TestNode } from './_harness/testNode.js';
 import { describe, it, expect } from 'vitest';
 import { fakeSetup } from './_harness/somFixture.js';
-import * as THREE from 'three';
 import { parseCreateObject } from '@ac/network';
 import type { CreateObjectData } from '@ac/network';
-import { scriptAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
-import { linkPartRecord } from '../packages/renderer/src/models/PartRecordLink.js';
+import { looseAnchor } from './_harness/testNode.js';
 
 
 /* ================================================================ */
@@ -270,9 +269,7 @@ describe('FAITHFUL.374 — a live DefaultScale (key=39) update: ServerObjectMana
   });
 
   // A ScaleHook ramp (PhysicsScriptPlayer 'scale') writes the root; the host maps it to the record (main.ts `setScale` -> recordScriptScale), the one acgl2 draws and setObjectScale compares with.
-  async function scaleRampPlayer(som: Awaited<ReturnType<typeof makeSOM>>, selfRoot: THREE.Object3D | null) {
-    // The local player's model is linked to the store's self record (initLocalPlayerObject), which is what scriptAnchor(model) then answers.
-    if (selfRoot) linkPartRecord(selfRoot, som.records.self);
+  async function scaleRampPlayer(som: Awaited<ReturnType<typeof makeSOM>>, _unused: null) {
     const { PhysicsScriptPlayer } = await import('../packages/renderer/src/effects/PhysicsScriptPlayer.js');
     const { AnimationHookType } = await import('@ac/dat-parser');
     const player = new PhysicsScriptPlayer({
@@ -297,13 +294,11 @@ describe('FAITHFUL.374 — a live DefaultScale (key=39) update: ServerObjectMana
 
   it('a script scale ramp on the local player\'s model reaches the player\'s record (it has no server object); an unknown anchor writes nothing', async () => {
     const som = await makeSOM();
-    const model = new THREE.Group();
-    const { player, script } = await scaleRampPlayer(som, model);
-    player.play(script, scriptAnchor(model));
+    const { player, script } = await scaleRampPlayer(som, null);
+    player.play(script, som.records.self); // the local player's anchor IS the store's self record
     player.update(1);
     expect(som.records.self.objScale).toBeCloseTo(3, 4);
-    const stray = new THREE.Group();
-    player.play(script, scriptAnchor(stray));
+    player.play(script, looseAnchor()); // a record the manager does not know
     player.update(1);
     expect(som.records.self.objScale).toBeCloseTo(3, 4);
     expect(som.records.size).toBe(0);

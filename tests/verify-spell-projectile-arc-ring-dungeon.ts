@@ -24,7 +24,6 @@
  * Live numbers below are the probe's (THREE world: x, y = height, z).
  */
 import { describe, it, expect, beforeAll } from 'vitest';
-import * as THREE from 'three';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { BinaryReader, parseCreateObjectFromReader, type CreateObjectData } from '@ac/network';

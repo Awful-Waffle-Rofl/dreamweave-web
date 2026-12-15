@@ -1,36 +1,32 @@
 /**
  * C3-sc: a DAT static's or scenery's script anchor rides an ObjectRecord (world/StaticAnchorRecords), not a three node.
  *
+ * C13c: the anchor is the record and nothing else: there is no node to link, copy from or sync (`link`/`unlink`/`sync`/`recordOf` are gone).
  * - The frame an emitter on the anchor reads (root, then each part) is the one the OLD three read gave (`ANCHOR_CASES`: `matrixWorld.decompose` of a `part_N` node under a
- *   rotated, scaled anchor, from a scratch script outside tests/), from the Setup's rest placement at `link`. (C3-z: the animated part frames are written by the
+ *   rotated, scaled anchor, from a scratch script outside tests/), from the Setup's rest placement at `make`. (C3-z: the animated part frames are written by the
  *   StaticAnimationDriver, tests/verify-static-animation-driver.ts; no `part_N` node is read.)
  * - A node-less record (`acquirePlain`: a static that only animates) carries the pose and the rest frames and is handed back by `releasePlain`.
- * - Release: `unlink` ends an emitter riding the record (the epoch moves) and gives the record back; `clear` frees every record; the store is private, so the server objects'
+ * - Release: `release` ends an emitter riding the record (the epoch moves), clears the static mark and gives the record back; `clear` frees every record; the store is private, so the server objects'
  *   feed never sees an anchor.
- * - The per-frame `sync` allocates nothing (allocation probe with its positive control).
  * - `shellBoundsOf`, the building footprint now taken from the collision parts, equals the old pooled exterior's box (`SHELL_GOLDEN`).
  * This file imports no three.
  */
+import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { afterEach, describe, expect, it } from 'vitest';
-import { StaticAnchorRecords, type AnchorNode, type AnchorSetup } from '../packages/renderer/src/world/StaticAnchorRecords.js';
+import { StaticAnchorRecords, type AnchorSetup, type StaticAnchorSpec } from '../packages/renderer/src/world/StaticAnchorRecords.js';
+import { isStaticAnchor } from '../packages/renderer/src/effects/ScriptAnchors.js';
 import { NO_PART, makeRecordEmitterFrameSource } from '../packages/renderer/src/effects/RecordEmitterFrame.js';
-import { linkedRecord, setStaticPartFramePublisher } from '../packages/renderer/src/models/PartRecordLink.js';
+import { setStaticPartFramePublisher } from '../packages/renderer/src/models/PartRecordLink.js';
 import { shellBoundsOf } from '../packages/renderer/src/world/LandblockObjectStreamer.js';
-import { allocPerFrame, CONTROL_MIN_BYTES_PER_FRAME, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 import { ANCHOR_CASES, ANCHOR_REST, ANCHOR_SETUP_SCALE, SHELL_GOLDEN } from './_harness/staticAnchorGolden.js';
 
 const EPS = 1e-9;
 afterEach(() => setStaticPartFramePublisher(null));
 
-interface MutableNode extends AnchorNode {
-  position: { x: number; y: number; z: number };
-  quaternion: { x: number; y: number; z: number; w: number };
-  scale: { x: number };
-  name: string;
-}
-const node = (name: string, pos: number[], quat: number[], scale = 1): MutableNode => ({
-  name, position: { x: pos[0], y: pos[1], z: pos[2] }, quaternion: { x: quat[0], y: quat[1], z: quat[2], w: quat[3] }, scale: { x: scale },
-});
+const spec = (name: string, pos: number[], quat: number[], scale = 1, setup: AnchorSetup | null = SETUP_REF.current): StaticAnchorSpec =>
+  ({ name, setupId: 0x02000001, scriptId: 0x33000001, setup, pose: [pos[0], pos[1], pos[2], quat[0], quat[1], quat[2], quat[3], scale] });
+/** Holds SETUP for `spec`'s default (SETUP is declared below). */
+const SETUP_REF: { current: AnchorSetup | null } = { current: null };
 /** A Setup whose Resting placement is ANCHOR_REST (the one the goldens were computed from). */
 const SETUP = {
   parts: [0x01000001, 0x01000002, 0x01000003, 0x01000004],
@@ -38,6 +34,7 @@ const SETUP = {
   defaultScale: ANCHOR_SETUP_SCALE.map((s) => ({ ...s })),
   parentIndex: [],
 } as unknown as AnchorSetup;
+SETUP_REF.current = SETUP;
 
 const P = () => ({ x: 0, y: 0, z: 0 });
 const Q = () => ({ x: 0, y: 0, z: 0, w: 1 });
@@ -46,10 +43,8 @@ function expectSameRotation(a: { x: number; y: number; z: number; w: number }, b
   const dot = a.x * b[0] + a.y * b[1] + a.z * b[2] + a.w * b[3];
   expect(Math.abs(Math.abs(dot) - 1), what).toBeLessThan(EPS);
 }
-function anchorFor(c: (typeof ANCHOR_CASES)[number]): MutableNode {
-  return node('static_script_1', c.root.pos, c.root.quat, c.root.scale);
-}
-function expectGolden(rec: NonNullable<ReturnType<StaticAnchorRecords['recordOf']>>, c: (typeof ANCHOR_CASES)[number], what: string, unwritten = -1): void {
+const specFor = (c: (typeof ANCHOR_CASES)[number]): StaticAnchorSpec => spec('static_script_1', c.root.pos, c.root.quat, c.root.scale);
+function expectGolden(rec: ObjectRecord, c: (typeof ANCHOR_CASES)[number], what: string, unwritten = -1): void {
   for (let i = 0; i < c.parts.length; i++) {
     const p = P(), q = Q();
     // an unwritten slot answers the root's own frame (false): part 0 has an identity rest frame, so the node path had no node for it either
@@ -61,47 +56,42 @@ function expectGolden(rec: NonNullable<ReturnType<StaticAnchorRecords['recordOf'
 
 describe('an anchor record gives the frame the old node read gave', () => {
   for (const c of ANCHOR_CASES) {
-    it(`link: rest frames from the Setup, root ${c.root.pos[0]} scale ${c.root.scale}`, () => {
+    it(`make: rest frames from the Setup, root ${c.root.pos[0]} scale ${c.root.scale}`, () => {
       const records = new StaticAnchorRecords();
-      const a = anchorFor(c);
-      const rec = records.link(a, SETUP);
-      expect(linkedRecord(a)).toBe(rec);
-      expect(records.recordOf(a)).toBe(rec);
-      expectGolden(rec, c, 'link');
+      const a = records.make(specFor(c));
+      expect(records.anchorOf(a.rec)).toBe(a);
+      expect(isStaticAnchor(a.rec)).toBe(true);
+      expect(a.rec.objScale).toBe(c.root.scale);
+      expectGolden(a.rec, c, 'make');
     });
   }
 
-  it('a root that moves after link (a looping static\'s spin, a ScaleHook) reaches the record at the next sync, and the part frames follow the new root', () => {
+  it('an emitter that starts on a part reads the part\'s rest frame at once, through the publisher', () => {
     const records = new StaticAnchorRecords();
-    const c = ANCHOR_CASES[1];
-    const a = anchorFor(c);
-    const rec = records.link(a, SETUP);
-    a.position.x += 4; a.scale.x = 2; a.quaternion.x = 0; a.quaternion.y = 0; a.quaternion.z = 0; a.quaternion.w = 1;
-    expect(rec.pos[0]).toBe(c.root.pos[0]); // not before the sync
-    records.sync();
-    expect(rec.pos[0]).toBe(c.root.pos[0] + 4);
-    expect(rec.objScale).toBe(2);
-    const p = P(), q = Q();
-    rec.partWorldFrameInto(1, p, q);
-    // identity root rotation, scale 2: the part's local (x, z, y) offset, scaled
-    near(p.x, c.root.pos[0] + 4 + 2 * ANCHOR_REST[1].origin.x, 'part 1 x');
-    near(p.y, c.root.pos[1] + 2 * ANCHOR_REST[1].origin.z, 'part 1 y');
-  });
-
-  it('an emitter that starts on a part reads the part\'s rest frame at once, through the publisher (the root pose current)', () => {
-    const records = new StaticAnchorRecords();
-    records.installPublisher();
-    const a = node('static_script_3', [10, 20, 30], [0, 0, 0, 1]);
-    const rec = records.link(a, SETUP);
-    a.position.x = 15; // moved since the last sync: the publisher brings the root current
-    const src = makeRecordEmitterFrameSource(a, rec, { x: 0, y: 0, z: 0 }, 1);
-    expect(rec.wantPartFrames).toBe(1);
+    let published = 0;
+    records.installPublisher(() => { published++; });
+    const a = records.make(spec('static_script_3', [10, 20, 30], [0, 0, 0, 1]));
+    const src = makeRecordEmitterFrameSource(a.rec, { x: 0, y: 0, z: 0 }, 1, false);
+    expect(a.rec.wantPartFrames).toBe(1);
+    expect(published).toBe(1); // the animation step's publish ran for this anchor (and only for a record of this store)
     const p = P(), q = Q();
     expect(src.getFrame(p, q)).toBe(true);
-    near(p.x, 15 + ANCHOR_REST[1].origin.x, 'x');
+    near(p.x, 10 + ANCHOR_REST[1].origin.x, 'x');
     near(p.y, 20 + ANCHOR_REST[1].origin.z, 'y');
     src.release!();
-    expect(rec.wantPartFrames).toBe(0);
+    expect(a.rec.wantPartFrames).toBe(0);
+  });
+
+  it('the cell flags of an anchor never say land cell: it answered false when it was a node with no LAND_CELL_KEY, and a record outdoors would say true', () => {
+    const records = new StaticAnchorRecords();
+    const a = records.make(spec('static_script_9', [1, 2, 3], [0, 0, 0, 1]));
+    const keep = makeRecordEmitterFrameSource(a.rec, { x: 0, y: 0, z: 0 }, NO_PART, false);
+    const follow = makeRecordEmitterFrameSource(a.rec, { x: 0, y: 0, z: 0 }, NO_PART);
+    expect(a.rec.inCell).toBe(false);
+    expect(keep.inLandCell!()).toBe(false);
+    expect(follow.inLandCell!()).toBe(true); // what any other node-less owner says: the control, so the override is what makes the first false
+    expect(keep.ownerCell!()).toBe(0);
+    expect(keep.inCell!()).toBe(false);
   });
 });
 
@@ -129,7 +119,7 @@ describe('a node-less record (acquirePlain)', () => {
   it('releasePlain hands the record back (the epoch moves, an emitter on it ends); a second release or a foreign record is refused', () => {
     const records = new StaticAnchorRecords();
     const rec = records.acquirePlain(POSE, SETUP);
-    const src = makeRecordEmitterFrameSource(node('x', [0, 0, 0], [0, 0, 0, 1]), rec, { x: 0, y: 0, z: 0 }, NO_PART);
+    const src = makeRecordEmitterFrameSource(rec, { x: 0, y: 0, z: 0 }, NO_PART);
     const p = P(), q = Q();
     expect(src.getFrame(p, q)).toBe(true);
     expect(records.releasePlain(rec)).toBe(true);
@@ -148,69 +138,54 @@ describe('a node-less record (acquirePlain)', () => {
 });
 
 describe('release', () => {
-  it('unlink ends an emitter riding the record, unlinks the anchor and hands the record back; linking twice gives one record', () => {
+  it('release ends an emitter riding the record, clears the static mark and hands the record back; a second release is refused', () => {
     const records = new StaticAnchorRecords();
-    const a = node('static_script_4', [1, 2, 3], [0, 0, 0, 1]);
-    const rec = records.link(a, SETUP);
-    expect(records.link(a, SETUP)).toBe(rec);
+    const a = records.make(spec('static_script_4', [1, 2, 3], [0, 0, 0, 1]));
     expect(records.size).toBe(1);
-    const root = makeRecordEmitterFrameSource(a, rec, { x: 0, y: 0, z: 0 }, NO_PART);
+    const root = makeRecordEmitterFrameSource(a.rec, { x: 0, y: 0, z: 0 }, NO_PART, false);
     const p = P(), q = Q();
     expect(root.getFrame(p, q)).toBe(true);
-    expect(records.unlink(a)).toBe(true);
+    expect(records.release(a)).toBe(true);
+    expect(a.live).toBe(false);
     expect(root.getFrame(p, q)).toBe(false); // the epoch moved: the emitter ends instead of riding a recycled record
-    expect(linkedRecord(a)).toBeUndefined();
-    expect(records.recordOf(a)).toBeUndefined();
+    expect(isStaticAnchor(a.rec)).toBe(false);
+    expect(records.anchorOf(a.rec)).toBeUndefined();
     expect(records.size).toBe(0);
     expect(records.store.size).toBe(0);
-    expect(records.unlink(a)).toBe(false);
+    expect(records.release(a)).toBe(false);
   });
 
-  it('a recycled record is not written by the anchor that left it', () => {
+  it('a recycled record carries no static mark into its next life', () => {
     const records = new StaticAnchorRecords();
-    const a = node('static_script_5', [1, 2, 3], [0, 0, 0, 1]);
-    records.link(a, null);
-    records.unlink(a);
-    const b = node('static_script_6', [7, 8, 9], [0, 0, 0, 1]);
-    const recB = records.link(b, null);
-    a.position.x = 555;
-    records.sync();
-    expect(recB.pos[0]).toBe(7);
+    const a = records.make(spec('static_script_5', [1, 2, 3], [0, 0, 0, 1], 1, null));
+    const rec = a.rec;
+    records.release(a);
+    const b = records.make(spec('static_script_6', [7, 8, 9], [0, 0, 0, 1], 1, null));
+    expect(b.rec).toBe(rec); // the pool hands the same instance back
+    expect(b.rec.pos[0]).toBe(7);
+    records.release(b);
+    expect(isStaticAnchor(rec)).toBe(false);
   });
 
-  it('unlinking one of several keeps the others linked and synced', () => {
+  it('releasing one of several keeps the others held and findable', () => {
     const records = new StaticAnchorRecords();
-    const ns = [1, 2, 3].map((i) => node(`static_script_${i}`, [i, 0, 0], [0, 0, 0, 1]));
-    const recs = ns.map((n) => records.link(n, null));
-    records.unlink(ns[0]);
-    ns[1].position.x = 20; ns[2].position.x = 30;
-    records.sync();
-    expect(recs[1].pos[0]).toBe(20);
-    expect(recs[2].pos[0]).toBe(30);
+    const as = [1, 2, 3].map((i) => records.make(spec(`static_script_${i}`, [i, 0, 0], [0, 0, 0, 1], 1, null)));
+    records.release(as[0]);
     expect(records.size).toBe(2);
+    expect(records.anchorOf(as[1].rec)).toBe(as[1]);
+    expect(records.anchorOf(as[2].rec)).toBe(as[2]);
+    records.release(as[1]); // the swap-remove kept the indices current: the last one is still releasable by index
+    expect(records.release(as[2])).toBe(true);
+    expect(records.size).toBe(0);
   });
 
-  it('clear frees every record and unlinks every anchor', () => {
+  it('clear frees every record and clears every mark', () => {
     const records = new StaticAnchorRecords();
-    const ns = [1, 2, 3].map((i) => node(`static_script_${i}`, [i, 0, 0], [0, 0, 0, 1]));
-    ns.forEach((n) => records.link(n, SETUP));
+    const as = [1, 2, 3].map((i) => records.make(spec(`static_script_${i}`, [i, 0, 0], [0, 0, 0, 1])));
     records.clear();
     expect(records.size).toBe(0);
     expect(records.store.size).toBe(0);
-    for (const n of ns) expect(linkedRecord(n)).toBeUndefined();
-  });
-});
-
-describe('the per-frame sync', () => {
-  it('allocates nothing, with a part emitter claiming frames on some anchors (allocation probe with its positive control)', () => {
-    const records = new StaticAnchorRecords();
-    for (let i = 0; i < 40; i++) {
-      const a = node(`static_script_${i}`, [i, 0, 0], [0, 0, 0, 1]);
-      records.link(a, SETUP).wantPartFrames = i % 2;
-    }
-    const r = allocPerFrame(() => records.sync(), {});
-    expect(r.bytesPerFrame, describeAlloc(r)).toBeLessThanOrEqual(r.noiseFloor + 0.5);
-    expect(positiveControl().bytesPerFrame).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
+    for (const a of as) { expect(isStaticAnchor(a.rec)).toBe(false); expect(a.live).toBe(false); }
   });
 });
 

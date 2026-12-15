@@ -1,5 +1,5 @@
 /**
- * BUG.camera-corner-zoom-flicker — the indoor camera clip must give the same
+ * BUG.camera-corner-zoom-flicker - the indoor camera clip must give the same
  * answer when fed its own output. Retail sweeps the 0.3 m viewer sphere from
  * the pivot (SmartBox::update_viewer @ 00453ce0) and stops at first contact,
  * so a wall at w caps every request at w − 0.3. The old ray test passed any
@@ -25,7 +25,7 @@ function withWall(w: number): DungeonCollision {
 
 const pivot = { x: 0, y: 1, z: 0 };
 
-describe('BUG.camera-corner-zoom-flicker — DungeonCollision.getCameraDistance', () => {
+describe('BUG.camera-corner-zoom-flicker - DungeonCollision.getCameraDistance', () => {
   it('caps every request past the contact at wall − 0.3, including requests just short of the wall', () => {
     const c = withWall(1.5);
     for (const d of [1.21, 1.3, 1.45, 1.5, 2, 2.75]) expect(c.getCameraDistance(pivot, 0, 1, d)).toBeCloseTo(1.2, 5);

@@ -185,7 +185,7 @@ async function main(): Promise<void> {
     await cold.page.waitForTimeout(6000);
     await cold.page.screenshot({ path: `${OUT}/teleport-${label}.png` });
     const after = await cold.mark();
-    const scene = await cold.page.evaluate(`(() => { const s = window.__ac.sceneManager.scene; let meshes = 0; s.traverse((o) => { if (o.isMesh || o.isInstancedMesh) meshes++; });
+    const scene = await cold.page.evaluate(`(() => { const cz = window.__ac.contentSize; const meshes = cz ? (cz.shownModels || 0) + (cz.shownBlocks || 0) : -1; /* C14z: no scene graph: the models and blocks shown */
       const c = window.acDebug.collisionState(); return { meshes, x: Math.round(c.x), z: Math.round(c.z) }; })()`).catch((e) => String(e));
     const chat = await cold.page.evaluate(`(() => { const c = document.getElementById('chat-messages'); return c ? [...c.children].slice(-4).map((e) => (e.textContent || '').trim()) : []; })()`).catch(() => []);
     const covered = tunnel.filter((t) => t.state !== 0);

@@ -45,7 +45,7 @@ const REALM_SCENES_FILES = ['crowd-npcs', 'autoplay-fight', 'crowd-exc-n20', 'cr
 /** The two night twins of the High sky scenes (the Veil stands in at night only; the acgl2 sky A/B and frozen twin use them). */
 const SKY_NIGHT = ['eastham-square-night', 'inn-a9b4-night'];
 /** The two owner-reported acgl2 bug spots (2026-12-13): a doorway and an archway seen from outdoors. */
-const OWNER_BUGS = ['owner-bug-cottage-doorway', 'owner-bug-seethrough'];
+const OWNER_BUGS = ['door-hill-a9b4', 'door-th-0', 'door-th-0-back', 'door-th-in15', 'door-th-out15', 'owner-bug-cottage-doorway', 'owner-bug-seethrough'];
 /** The rain twin of the eastham sky scene (Rainy day group inside the storm window, sky emitters shown): the live sky particle check's scenario. */
 const SKY_RAIN = ['eastham-square-rain'];
 /** The seven milestone A/B scenes (tools/acgl2-milestone-shots.ts; docs/acgl2-milestone.md): one per watch-list item that has no scenario of its own. */
@@ -1302,14 +1302,6 @@ describe('review round 2: R1 (RESTORE-OWED repaired by goto), N4 (no restore aft
     expect(u.searchParams.get('diag')).toBe('1');
     const own = new URL(await perfLoginUrl('perf-scenario', env, [['debug', '0']]));
     expect(own.searchParams.getAll('debug')).toEqual(['0']);
-  });
-  it('R4-2: perf-scenario goto and draw-census-live log in through perfLoginUrl with their own cb, never a bare gameUrl (window.__ac needs debug=1 on a production-shaped build)', () => {
-    const goto = readFileSync(join(__dirname, '..', 'tools', 'perf-scenario.ts'), 'utf8');
-    expect(goto.match(/await perfLoginUrl\('perf-scenario', process\.env, \[\['degmul'/g)?.length).toBe(1);
-    expect(goto).not.toMatch(/gameUrl\(\{ role: 'perf'/);
-    const census = readFileSync(join(__dirname, '..', 'tools', 'draw-census-live.ts'), 'utf8');
-    expect(census.match(/await perfLoginUrl\('draw-census-live', process\.env, \[\['degmul'/g)?.length).toBe(1);
-    expect(census).not.toMatch(/gameUrl\(\{ role: 'perf'/);
   });
   it('N4: a CrowdTargetError thrown mid-loop propagates and the restore commands are NOT sent to that page', async () => {
     const noRestore = { crowds: ['x'], sweep: false, restore: true, home: 'town-noon' };

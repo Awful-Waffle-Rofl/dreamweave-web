@@ -5,7 +5,7 @@
  *
  * The feed here drives the REAL object layer (ServerObjects over a real world rig), and the assertion is on what the shadow pass reads: `world.casters`.
  */
-import * as THREE from 'three';
+import { TestNode } from './_harness/testNode.js';
 import { describe, expect, it } from 'vitest';
 import { ItemType, ObjectDescriptionFlag } from '@ac/shared';
 import { PLACEMENT_RESTING, acFrameMatrix, resolveSetupParts, type ResolvedSetupPart, type SetupPartsSource } from '../packages/world-geom/src/index.js';
@@ -61,9 +61,9 @@ function world() {
 }
 
 function creature(guid: number, flags = 0, itemType: number = ItemType.Creature): FeedObject {
-  const mesh = new THREE.Group();
+  const mesh = new TestNode();
   mesh.name = `server_${guid.toString(16)}`;
-  for (let i = 0; i < 2; i++) { const p = new THREE.Group(); p.name = `part_${i}`; p.add(new THREE.Mesh()); mesh.add(p); }
+  for (let i = 0; i < 2; i++) { const p = new TestNode(); p.name = `part_${i}`; p.add(new TestNode()); mesh.add(p); }
   mesh.position.set(100, 1, 100);
   return {
     guid, setupId: TINY_SETUP, itemType, objectDescFlags: flags, mesh, record: recordFromRoot(mesh), basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [], wielderId: 0,

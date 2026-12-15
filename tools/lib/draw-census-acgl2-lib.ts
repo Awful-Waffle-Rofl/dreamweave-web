@@ -14,7 +14,7 @@ export const ACGL2_CENSUS_SCHEMA = 1;
 
 /** Names for the standard pipeline table (packages/acgl2/src/draw/Pipelines.ts PIPE_* indices). */
 export const ACGL2_KIND_NAMES: readonly string[] = [
-  'mesh_opaque', 'mesh_clip', 'mesh_alpha', 'punch', 'land', 'mesh_opaque_lequal',
+  'mesh_opaque', 'mesh_clip', 'mesh_alpha', 'punch', 'land', 'punch_mark',
   'mesh_alpha_add', 'mesh_add_one', 'mesh_invalpha', 'mesh_invalpha_add',
 ];
 

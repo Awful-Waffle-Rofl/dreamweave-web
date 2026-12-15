@@ -111,8 +111,8 @@ export function installFrameRecorderTask(opts: FrameRecorderOptions = {}): strin
     const ac = window.__ac; const fp = ac && ac.framePhases; const sm = ac && ac.sceneManager;
     if (!fp) throw new Error('perf-frame-recorder: window.__ac.framePhases is missing (no diagnostics build?)');
     if (!fp.enabled) throw new Error('perf-frame-recorder: FramePhaseTimer is disabled, so every phase would record 0 ms; load the page with ?diag=1');
-    if (!sm || !sm.scene || !sm.renderer) throw new Error('perf-frame-recorder: window.__ac.sceneManager has no scene / renderer yet');
-    const scene = sm.scene; const renderer = sm.renderer;
+    if (!sm || !sm.renderer) throw new Error('perf-frame-recorder: window.__ac.sceneManager has no renderer yet');
+    const scene = sm.scene || null; const renderer = sm.renderer; // C14z: the world has no scene graph, so render.matrix (scene.updateMatrixWorld time) stays 0 on a build without one
     const PHASES = ${JSON.stringify([...FRAME_PHASES])};
     const ROUTINE_KEYS = ${JSON.stringify([...ROUTINE_COST_KEYS])};
     const AP_KEYS = ${JSON.stringify([...AP_COST_KEYS])};
@@ -166,7 +166,7 @@ export function installFrameRecorderTask(opts: FrameRecorderOptions = {}): strin
     const unwind = () => { for (let i = rec.saved.length - 1; i >= 0; i--) { const s = rec.saved[i]; if (s.own) s.obj[s.key] = s.fn; else delete s.obj[s.key]; } rec.saved.length = 0; };
     try {
     const wrap = (obj, key, make) => { const e = { obj, key, own: own(obj, key), fn: obj[key] }; obj[key] = make(obj[key]); rec.saved.push(e); };
-    wrap(scene, 'updateMatrixWorld', (orig) => function () {
+    if (scene) wrap(scene, 'updateMatrixWorld', (orig) => function () {
       if (rec.depth === 0) return orig.apply(this, arguments);
       const t = performance.now(); const r = orig.apply(this, arguments); rec.matrix += performance.now() - t; return r;
     });

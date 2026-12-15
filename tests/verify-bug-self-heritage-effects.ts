@@ -15,15 +15,15 @@
  * ServerObjectManager (createObject returns null for our guid), and that
  * path never played the Setup DefaultScript that onObjectCreated plays for
  * other objects. Both paths now go through world/LocalPlayerObject's
- * initSetupDefaults; these tests build our character and another player
+ * LocalPlayerDefaults (world/LocalPlayerObject; the old initSetupDefaults is deleted in C13c); these tests build our character and another player
  * from the same CreateObject data and require the same emitters on both.
  */
+import { TestNode } from './_harness/testNode.js';
 import { describe, it, expect, beforeAll } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
-import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
+import { ObjectRecord, ObjectRecordStore } from '@ac/world-geom/records/objectRecord.js';
 import { LocalPlayerDefaults, fileSelfParts, initLocalPlayerObject, type SetupDefaultsDeps } from '../packages/renderer/src/world/LocalPlayerObject.js';
 import { fakeSetup } from './_harness/somFixture.js';
 import { playCreationDefaultScript } from '../packages/renderer/src/effects/PlayScriptResolve.js';
@@ -59,9 +59,9 @@ interface Loaders {
  * the emitters each anchor's scripts create.
  */
 function rig(load: Loaders) {
-  const scene = new THREE.Scene();
+  const scene = new TestNode();
   const smr = {
-    createSetupMeshWithOverrides: () => new THREE.Group(),
+    createSetupMeshWithOverrides: () => new TestNode(),
     loadSetupModel: (id: number) => { const su = load.setup(id); return su ? { ...fakeSetup(1), ...su } : su; },
   };
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -70,7 +70,7 @@ function rig(load: Loaders) {
   let spawned = 0;
   const player = new PhysicsScriptPlayer({
     spellEffects: {
-      spawnParticleEffect: () => { spawned++; return { handle: new THREE.Object3D(), stop() {}, isDone: false, isDisposed: false }; },
+      spawnParticleEffect: () => { spawned++; return { handle: new TestNode(), stop() {}, isDone: false, isDisposed: false }; },
       removeParticleSystem: () => {},
     } as never,
     soundPlayer: { playPositionalSound: async () => {} } as never,
@@ -94,10 +94,8 @@ function rig(load: Loaders) {
   const buildSelf = (setupId: number, over: Record<string, unknown> = {}): ObjectRecord => {
     const data = playerCreate(SELF, setupId, over);
     expect(som.createObject(data as never)).toBeNull();
-    const rec = new ObjectRecord();
-    const anchor = new THREE.Object3D(); // the script anchor main.ts makes (a childless node linked to the self record)
-    scene.add(anchor);
-    initLocalPlayerObject(anchor, data as never, rec);
+    const rec = new ObjectRecordStore().self;
+    initLocalPlayerObject(data as never, rec); // C13c: the script anchor is the self record
     selfDefaults.built(rec, setupId);
     rec.pos[0] = 10; rec.pos[2] = 10;
     selfDefaults.placed();
@@ -135,10 +133,8 @@ describe('BUG.self-heritage-effects — our own character plays its Setup Defaul
 
   it('our script starts once the frame loop has placed the model, once per built model', () => {
     const r = rig(fake);
-    const rec = new ObjectRecord();
-    const anchor = new THREE.Object3D();
-    r.scene.add(anchor);
-    initLocalPlayerObject(anchor, playerCreate(SELF, SCRIPTED) as never, rec);
+    const rec = new ObjectRecordStore().self;
+    initLocalPlayerObject(playerCreate(SELF, SCRIPTED) as never, rec);
     expect(r.emittersOf(() => r.selfDefaults.built(rec, SCRIPTED))).toBe(0);
     expect(r.emittersOf(() => r.selfDefaults.placed())).toBe(5);
     expect(r.emittersOf(() => r.selfDefaults.placed())).toBe(0); // every later frame
@@ -251,7 +247,7 @@ describe('C1b-3e-3 - the self record holds the player\'s parts exactly while the
     expect(fileSelfParts(rec, setup(5) as never, 0x65)).toBe(5);
     expect(rec.partCount).toBe(5);
     for (let i = 0; i < 5; i++) expect(rec.partLive[i]).toBe(1);
-    initLocalPlayerObject(new THREE.Object3D(), { name: 'Self', setupId: 0x02000001, objScale: 1.25 }, rec);
+    initLocalPlayerObject({ name: 'Self', setupId: 0x02000001, objScale: 1.25 }, rec);
     expect(rec.objScale).toBe(1.25); // the ObjScale readers (step-down height, step sequence) take from the record
     expect(rec.partCount).toBe(5); // making the object does not unfile its parts
     rec.clearParts();

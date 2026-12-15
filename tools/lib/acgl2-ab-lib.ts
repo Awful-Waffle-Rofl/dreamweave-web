@@ -11,6 +11,7 @@
  * acgl2 is the only renderer, so there is one arm: `acgl2-threeoff`, the frame as the page runs it (three draws nothing). The earlier
  * three-vs-acgl2 arms, their knobs and the A/B tool were removed with the hybrid frame (C0).
  */
+import { CAMERA_STATE_JS } from './camera-state.ts';
 
 /** The one arm: acgl2 draws the whole world frame and three renders nothing (the page's default; the arm sets no switch). */
 export const ACGL2_ARM = 'acgl2-threeoff';
@@ -88,7 +89,8 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
   const reseed = () => { seed = seedBase; };
   const seeded = () => { seed = (seed + 0x6d2b79f5) | 0; let t = seed; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
   const hadOwnRender = Object.prototype.hasOwnProperty.call(sm, 'render'), prevRender = sm.render;
-  const rec0 = sm.cameraRecord; let pin = null;
+  ${CAMERA_STATE_JS}
+  const cam0 = camState.id(sm); let pin = null;
   const sync1 = new Uint8Array(4);
   const out = { ok: true, arm: ${JSON.stringify(arm)}, cpu: [], total: [] };
   const pbWas = typeof dbg.setPoseBlend === 'function' ? dbg.setPoseBlend() : null;
@@ -99,10 +101,11 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
   Math.random = seeded;
   try {
     sm.render = function () {
-      const c = sm.cameraRecord;
-      if (c === rec0 && c.pos && c.quat) {
-        if (!pin) pin = { p: Array.from(c.pos), q: Array.from(c.quat) };
-        else sm.publishCameraPose(pin.p[0], pin.p[1], pin.p[2], { x: pin.q[0], y: pin.q[1], z: pin.q[2], w: pin.q[3] });
+      // The camera is the record on an acgl2 build and the three camera on the pinned fdf0e334 reference: camState reads and restores either (tools/lib/camera-state.ts).
+      const c = camState.id(sm);
+      if (c && c === cam0) {
+        if (!pin) pin = camState.read(sm);
+        else camState.apply(sm, pin);
       }
       return prevRender.apply(this, arguments);
     };

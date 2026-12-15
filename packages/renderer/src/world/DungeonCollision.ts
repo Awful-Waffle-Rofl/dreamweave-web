@@ -1189,6 +1189,11 @@ export class DungeonCollision {
     }
     return false;
   }
+  /**
+   * BUG.doorway-flash - env cell `cellId` is registered with its outside portals, so viewerReachesLandFrom answers for it
+   * from them (an unregistered cell, or one registered without its portals, answers true for everything).
+   */
+  knowsOutsidePortals(cellId: number): boolean { return !!this.envCells.get(cellId >>> 0)?.outsidePlanes; }
   private readonly landArray: number[] = [];
   private readonly reachPoint = { x: 0, y: 0, z: 0 };
 

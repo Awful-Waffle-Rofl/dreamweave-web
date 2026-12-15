@@ -1,57 +1,19 @@
-import * as THREE from 'three';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { SetupModel } from '@ac/dat-parser/file-types/SetupModel.js';
 import { Animation } from '@ac/dat-parser/file-types/Animation.js';
 import type { ModelRenderer } from './ModelRenderer.js';
-import { OBJECT_BUILD_SIG_KEY } from './MaterialFactory.js';
-import { disposeOwnedMaterials } from './MaterialOwnership.js';
 import { type DegradeLod } from './DegradeLod.js';
-import { INVALID_DID } from '@ac/world-geom/degrade.js';
-import { getPartPlacements, PLACEMENT_RESTING } from './SetupModelGroup.js';
-import { resolveSetupParts, type ResolvedSetupPart } from '@ac/world-geom/setupParts.js';
+import { resolveSetupParts } from '@ac/world-geom/setupParts.js';
 import { LruMap } from '../utils/LruMap.js';
 import { wavePrefetch } from '../audio/WavePrefetch.js';
-import { elidePart } from './ElidedParts.js';
 
 /**
- * SetupModelRenderer — assembles multi-part SetupModel into Three.js Group.
- * Loads SetupModel from portal.dat, creates child GfxObj meshes per part,
- * positions them using placement frames and parent hierarchy.
+ * SetupModelRenderer - a SetupModel's plain data from portal.dat (the parsed Setup, its Animations, the live part indices of an object's record). No three object is
+ * built: acgl2 draws every Setup from the DAT itself.
  */
-/** A placement frame on a part mesh (AC Z-up to Three.js Y-up: swap Y and Z). */
-function poseSetupPart(part: THREE.Object3D, frame: { origin: { x: number; y: number; z: number }; orientation: { w: number; x: number; y: number; z: number } }): void {
-  part.position.set(frame.origin.x, frame.origin.z, frame.origin.y);
-  part.quaternion.set(-frame.orientation.x, -frame.orientation.z, -frame.orientation.y, frame.orientation.w);
-}
-
-/**
- * A transform-only anchor (a batched static's DefaultScript, EnvCellRenderer / LandblockObjectStreamer) has no
- * `part_N` nodes, so an emitter whose CreateParticle hook names a part
- * once fell back to the anchor's own frame and lost the part's placement (the emitter now rides the anchor's record, whose part frames
- * `StaticAnchorRecords` writes from the Setup's rest frames): a Setup whose part rests above the object
- * origin drew its flames that far low (the Viamont Staging Area chandeliers, Setup 0x02000b50: part 0 rests 1.77 m
- * up, its six candle hooks sit 1.33 m below the part). Retail's ParticleEmitter::SetParenting @ 0051c190 rides the
- * CPhysicsPart, which sits at the placement frame.
- *
- * Mark every part whose Resting placement is off the object origin as a dormant part on the anchor (ElidedParts: its index and GfxObj, no pose, no node). The pose an
- * emitter rides is the anchor RECORD's (StaticAnchorRecords writes the rest frames), so this mark only tells readers of the anchor which parts the Setup places away from the
- * origin; a part at the origin (every one-part pine) is not marked. Returns how many parts were marked.
- */
-export function recordAnchorParts(anchor: THREE.Object3D, setup: Pick<SetupModel, 'parts' | 'placementFrames' | 'defaultScale' | 'parentIndex'>): number {
-  let recorded = 0;
-  for (const placement of getPartPlacements(setup)) {
-    const o = placement.frame.origin, q = placement.frame.orientation;
-    if (o.x === 0 && o.y === 0 && o.z === 0 && q.x === 0 && q.y === 0 && q.z === 0 && q.w === 1) continue;
-    elidePart(anchor, placement.partIndex, { gfxObjId: placement.gfxObjId });
-    recorded++;
-  }
-  return recorded;
-}
-
 export class SetupModelRenderer {
   private portalDb: DatDatabase;
-  private modelRenderer: ModelRenderer;
   // ASSESS: bounded leak backstop (fresh-eyes audit 2026-06-10). Parsed
   // SetupModels are small plain objects (a few KB); 2048 exceeds the distinct
   // creature/object models a long session touches, and a miss just re-parses
@@ -63,12 +25,9 @@ export class SetupModelRenderer {
    *  every setup built here register with it (CPhysicsPart::SetPart →
    *  LoadGfxObjArray). Null = every part draws its level 0 only. */
   private degradeLod: DegradeLod | null = null;
-  /** PERF.lod-material-share - each built object's DegradeLod-registered parts: the GfxObj and the level mesh builder (buildDegradeLevel). */
-  private readonly lodParts = new WeakMap<THREE.Group, Map<number, { gfxObjId: number; create: (levelId: number) => THREE.Object3D | null }>>();
-
-  constructor(portalDb: DatDatabase, modelRenderer: ModelRenderer) {
+  /** `_modelRenderer` is unread since the mesh builders went; the parameter stays while C13c is open so its 77 construction sites do not churn (drop it in the C14z sweep). */
+  constructor(portalDb: DatDatabase, _modelRenderer?: ModelRenderer) {
     this.portalDb = portalDb;
-    this.modelRenderer = modelRenderer;
   }
 
   /** Wire the degrade system (main.ts) — parts built afterwards get LOD chains. */
@@ -104,50 +63,6 @@ export class SetupModelRenderer {
   }
 
   /**
-   * Create a Three.js Group from a SetupModel ID.
-   * Each part is a child GfxObj mesh positioned using placement frames.
-   * Parts are assembled into a parent-child hierarchy if parentIndex exists.
-   */
-  createSetupMesh(setupId: number, placementKey: number = PLACEMENT_RESTING, buildingPass = false): THREE.Group | null {
-    return this.createSetupMeshWithOverrides(setupId, placementKey, undefined, undefined, undefined, buildingPass);
-  }
-
-  /**
-   * Create a setup mesh with ObjDesc-style overrides for character rendering.
-   * partChanges: maps part index → replacement GfxObj ID
-   * perPartTextureOverrides: maps part index → (old SurfaceTexture ID → new SurfaceTexture ID)
-   *   In AC, each TextureMapChange has a partIndex — texture swaps only apply to that specific part.
-   * paletteColors: composite palette for palette-indexed textures (applied globally to all parts)
-   */
-  createSetupMeshWithOverrides(
-    setupId: number,
-    placementKey: number = PLACEMENT_RESTING,
-    partChanges?: Map<number, number>,
-    perPartTextureOverrides?: Map<number, Map<number, number>>,
-    paletteColors?: number[],
-    /** A LandBlockInfo building's parts (ModelRenderer.createMesh `buildingPass`). */
-    buildingPass = false,
-    /** DreamWeave perf (ModelRenderer.createMesh `oneProgram`): a server object's opaque double-sided parts draw FrontSide. */
-    oneProgram = false,
-    /** DreamWeave perf (ElidedParts, `?elideparts=`): a server object's never-drawn placeholder parts stay out of the scene graph. */
-    elideNeverDrawn = false,
-  ): THREE.Group | null {
-    // PERF.override-material-share — one object build: an object identical to
-    // an earlier one (same override materials in the same order) draws that
-    // object's materials, part for part (MaterialFactory.endObjectBuild).
-    const factory = (this.modelRenderer as Partial<ModelRenderer>).factory;
-    if ((!perPartTextureOverrides && !paletteColors) || !factory) return this.buildSetupMesh(setupId, placementKey, partChanges, perPartTextureOverrides, paletteColors, buildingPass, oneProgram, elideNeverDrawn);
-    factory.beginObjectBuild();
-    let group: THREE.Group | null = null;
-    try {
-      group = this.buildSetupMesh(setupId, placementKey, partChanges, perPartTextureOverrides, paletteColors, buildingPass, oneProgram, elideNeverDrawn);
-    } finally {
-      factory.endObjectBuild(group);
-    }
-    return group;
-  }
-
-  /**
    * The part indices a server object keeps live on its record (C1b-3f-5: no node is built, so this is what "built" means). Every placement part of the Setup at `placementKey`; with
    * `elideNeverDrawn` (`?elideparts=`) the parts that can never draw (DegradeLod.neverDrawn on the EFFECTIVE GfxObj, never an anchored part) are left out, as the node build left them
    * dormant. Three-free.
@@ -158,158 +73,6 @@ export class SetupModelRenderer {
     const out: number[] = [];
     for (const p of resolveSetupParts(setup, placementKey, { partChanges }, this.degradeLod, elideNeverDrawn)) if (!p.elided) out.push(p.partIndex);
     return out;
-  }
-
-  private buildSetupMesh(
-    setupId: number,
-    placementKey: number,
-    partChanges: Map<number, number> | undefined,
-    perPartTextureOverrides: Map<number, Map<number, number>> | undefined,
-    paletteColors: number[] | undefined,
-    buildingPass: boolean,
-    oneProgram: boolean,
-    elideNeverDrawn: boolean,
-  ): THREE.Group | null {
-    const setup = this.loadSetupModel(setupId);
-    if (!setup || setup.parts.length === 0) return null;
-
-    // Which GfxObj, texture changes, frame and scale each part has, and which parts are elided: @ac/world-geom's resolveSetupParts
-    // (shared with the acgl2 renderer). A part the setup hangs something on is never dormant (anchoredPartIndices).
-    const parts: ResolvedSetupPart[] = resolveSetupParts(setup, placementKey, { partChanges, perPartTextureOverrides }, this.degradeLod, elideNeverDrawn);
-
-    const group = new THREE.Group();
-    group.name = `setup_${setupId.toString(16).padStart(8, '0')}`;
-
-    // Create a Three.js Object3D for each part
-    const partObjects: (THREE.Object3D | null)[] = [];
-
-    for (const placement of parts) {
-      const gfxObjId = placement.gfxObjId;
-
-      // ElidedParts: a part that can never draw (DegradeLod.neverDrawn) is recorded, not built. No mesh, no
-      // DegradeLod registration, no node for the matrix walk; an emitter that rides it reads the object's record. The effective GfxObj decides: a placeholder an ObjDesc swaps for a real part is built.
-      if (placement.elided) {
-        elidePart(group, placement.partIndex, { gfxObjId });
-        partObjects.push(null);
-        continue;
-      }
-
-      // The texture overrides for THIS specific part only (per ACE/ACViewer behavior)
-      const partTexOverrides = placement.texOverrides;
-
-      const partMesh = this.modelRenderer.createMesh(gfxObjId, partTexOverrides, paletteColors, buildingPass, oneProgram);
-
-      if (!partMesh) {
-        partObjects.push(null);
-        continue;
-      }
-
-      partMesh.name = `part_${placement.partIndex}`;
-      // The part's GfxObj — CPhysics::AddGfxVelocity keys texture scroll by it
-      // (PhysicsScriptPlayer, DECOMP.texture-velocity-shared).
-      partMesh.userData.gfxObjId = gfxObjId;
-
-      // CORE.17.h.g.c.c — CPhysicsPart::LoadGfxObjArray: a part GfxObj with
-      // a DIDDegrade draws one of its chain's GfxObjs by viewer distance;
-      // the level meshes are built lazily with this part's overrides/palette
-      // (the level GfxObjs list the identical surfaces as level 0).
-      if (this.degradeLod) {
-        const create = (levelId: number): THREE.Object3D | null =>
-          this.modelRenderer.createMesh(levelId, partTexOverrides, paletteColors, buildingPass, oneProgram);
-        let parts = this.lodParts.get(group);
-        if (!parts) { parts = new Map(); this.lodParts.set(group, parts); }
-        parts.set(placement.partIndex, { gfxObjId, create });
-        this.degradeLod.attachPart(partMesh, gfxObjId,
-          (levelId, level) => this.buildDegradeLevel(group, placement.partIndex, level, levelId, create));
-      }
-
-      poseSetupPart(partMesh, placement.frame);
-
-      // Apply scale if present (swap Y↔Z)
-      if (placement.scale) {
-        partMesh.scale.set(placement.scale.x, placement.scale.z, placement.scale.y);
-      }
-
-      partObjects.push(partMesh);
-    }
-
-    // Add all parts directly to root group with absolute positions.
-    // Placement frame positions are in model-local (absolute) space,
-    // NOT relative to parent. Parent indices define animation hierarchy
-    // (for bone-based animation), not spatial nesting.
-    for (let i = 0; i < partObjects.length; i++) {
-      const obj = partObjects[i];
-      if (!obj) continue;
-      group.add(obj);
-    }
-
-    return group;
-  }
-
-  /**
-   * PERF.lod-material-share - a degrade level is built lazily, long after its object's build scope closed, so its
-   * override materials used to be one fresh copy per level per object (MaterialFactory.getMaterial outside a scope).
-   * An object whose build recorded a signature (OBJECT_BUILD_SIG_KEY, set once its build ends) builds the level
-   * inside a scope tagged with that signature, the part and the level: identical objects then draw the same level
-   * materials, part for part. The part index in the tag keeps two parts of one object on distinct materials (an
-   * object's parts must not share one: three.js sorts opaque draws by material id first, so a shared material
-   * reorders coplanar layers). An object with no signature (no overrides, or a build that met a DAT miss) builds
-   * as before.
-   *
-   * Draw order: that same id sort means the ids of one object's level materials should ascend with the part index,
-   * which is the order the level sets get when an object crosses all its parts in one pass. Parts cross at
-   * different distances, so the first object of a family to reach level L could otherwise create part 1's set
-   * before part 0's and hand every twin that order. So the ids follow part index for a family's first reach of a
-   * level: the sets of ALL the family's parts at L are created in ascending part index (the other parts' meshes are
-   * built only for their materials and dropped; each part builds its own mesh when it gets there, from the set).
-   * That is all it promises: a set later swept (a warmed set no mesh uses goes with the periodic sweep) or missed
-   * during the warm (a streamed DAT not resident yet) is rebuilt above the survivors, as on main, where each
-   * object's order depended on its own crossing order too.
-   */
-  private buildDegradeLevel(group: THREE.Group, partIndex: number, level: number, levelId: number, create: (levelId: number) => THREE.Object3D | null): THREE.Object3D | null {
-    const factory = (this.modelRenderer as Partial<ModelRenderer>).factory;
-    const sig = group.userData[OBJECT_BUILD_SIG_KEY];
-    if (!factory || typeof sig !== 'string') return create(levelId);
-    const tagOf = (index: number, id: number): string => `${sig}\n#lod:${index}:${level}:${id.toString(16)}`;
-    const scoped = (tag: string, make: () => THREE.Object3D | null): THREE.Object3D | null => {
-      factory.beginObjectBuild(tag);
-      let built: THREE.Object3D | null = null;
-      try {
-        built = make();
-      } finally {
-        factory.endObjectBuild(built);
-      }
-      return built;
-    };
-    const mine = tagOf(partIndex, levelId);
-    const parts = this.lodParts.get(group);
-    if (!this.degradeLod || !parts || factory.hasTaggedSet(mine)) return scoped(mine, () => create(levelId));
-    // First reach of this level by the family: every part's set, in ascending part index, this part's real build in its place.
-    let built: THREE.Object3D | null = null;
-    for (const index of [...parts.keys()].sort((x, y) => x - y)) {
-      if (index === partIndex) { built = scoped(mine, () => create(levelId)); continue; }
-      const rec = parts.get(index)!;
-      const id = this.degradeLod.chainFor(rec.gfxObjId)?.levelIds[level];
-      if (id === undefined || id === INVALID_DID || factory.hasTaggedSet(tagOf(index, id))) continue;
-      const warm = scoped(tagOf(index, id), () => rec.create(id));
-      if (warm) warm.traverse(o => { if ((o as THREE.Mesh).isMesh) disposeOwnedMaterials((o as THREE.Mesh).material); });
-    }
-    return built;
-  }
-
-  /**
-   * CPhysicsObj::SetPlacementFrame on a built setup mesh: every part moves to
-   * the placement's frame (a missing placement falls back to Default, as
-   * getPartPlacements does). Parts are found by their `part_<index>` names.
-   */
-  posePlacement(group: THREE.Object3D, setupId: number, placementKey: number): boolean {
-    const setup = this.loadSetupModel(setupId);
-    if (!setup) return false;
-    for (const placement of getPartPlacements(setup, placementKey)) {
-      const part = group.getObjectByName(`part_${placement.partIndex}`);
-      if (part && part.parent === group) poseSetupPart(part, placement.frame);
-    }
-    return true;
   }
 
   /**
