@@ -13,9 +13,6 @@
  *
  * Only server-object meshes are built with elision.
  *
- * The same records mark a transform-only static-script anchor's off-origin parts (`recordAnchorParts`, SetupModelRenderer),
- * which is not gated by `?elideparts=`.
- *
  * The records live in a module WeakMap keyed by the root, never on `userData`: three's `Object3D.clone` serializes
  * userData through JSON, which would turn a Map into `{}`. A clone simply has no dormant parts.
  */

@@ -21,7 +21,7 @@
  * `updateBuildingShells` (main.ts) is a one-line forwarder to `landblockObjects.updateBuildingShells`, which is a bounding-box loop and not a
  * draw cost, so it is not an ablation.
  *
- * What "hidden" means for the matrix walk: the scene's per-frame matrix walk stops at a hidden TOP-LEVEL child (scene/HiddenSubtreeMatrixSkip.ts).
+ * What "hidden" means for the matrix walk: the scene's per-frame matrix walk stops at a hidden TOP-LEVEL child (tests/_harness/hiddenSubtreeMatrixSkipOracle.ts (deleted from the game in C13c)).
  * Kinds whose roots are top-level scene children (the pooled scenery, statics and building meshes, the server-object meshes, the terrain pool meshes,
  * the retail sky) therefore shed their matrix walk AND their draw submission, so their delta is the whole of their cost on those two paths.
  * objects.hidden additionally sheds the game's per-object applyVisibility work and the per-frame consumers that gate on `mesh.visible` (see its describe).

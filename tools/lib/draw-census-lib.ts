@@ -63,7 +63,7 @@ export { HEADING_BINS };
 
 /**
  * Nodes the per-frame matrix walk visits, with the hidden-subtree skip's semantics
- * (scene/HiddenSubtreeMatrixSkip.ts): the scene, every node of a visible top-level child's subtree (or of one
+ * (tests/_harness/hiddenSubtreeMatrixSkipOracle.ts (deleted from the game in C13c)): the scene, every node of a visible top-level child's subtree (or of one
  * whose class overrides updateMatrixWorld), and only the child itself for a hidden one. `recomposes` counts
  * the visited nodes that re-compose their local matrix (matrixAutoUpdate on).
  */
