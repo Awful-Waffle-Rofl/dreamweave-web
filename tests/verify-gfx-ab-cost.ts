@@ -7,12 +7,14 @@ import { describe, expect, it } from 'vitest';
 import type { BuildPage } from '../tools/lib/acgl2-verify-run.ts';
 import {
   ARM_OFF, ARM_ON, COST_COLUMNS, EFFECT_KEYS, STANDARD_SCENES, armEffects, checkSwitch, columnStat, controlFailures, costExitCode, costLine, formatCostReport, pairedDeltas,
-  parseCostArgs, pixelCheck, fxSettled, waitFxSettled, snapChanged, readsOf, runKeyCost, switchEffectJs, tCritical975, type CostOptions, type CostRecord, type CostResult, type CostRun,
+  parseCostArgs, pixelCheck, fxSettled, waitFxSettled, snapChanged, readsOf, runKeyCost, switchEffectJs, tCritical975, refreshPeriodOf, measureRefreshPeriod, DEFAULT_REPS, CAPTURE_PLAN,
+  type CostOptions, type CostRecord, type CostResult, type CostRun,
 } from '../tools/lib/gfx-ab-cost.ts';
 import { vsyncLock } from '../tools/lib/gfx-ab-cost.ts';
 import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 
 const W = 8, H = 4;
+const LIVE_STEP = String(1000 / 60);
 
 function rng(seed: number): () => number {
   let s = seed >>> 0;
@@ -29,6 +31,12 @@ interface FakeOpts {
   /** The page reports the classic preset. */
   classic?: boolean;
   noiseSd?: number;
+  /** Random pixels (a count) that differ in EVERY capture frame regardless of the key: the drift between frames that the noise floor must absorb. */
+  driftPx?: number; driftSeed?: number; frameW?: number; frameH?: number;
+  /** After this many timed chunks the page reports an all-off vector in force (a shed): the read after the chunk must catch it. */
+  flipAtChunk?: number;
+  /** Ms added to the first ON chunk (a lazy build landing in rep 0). */
+  firstOnOutlier?: number;
   /** The SNAP_JS answers, one per ask (default: nobody else, steady counts). */
   snaps?: Array<{ others: number[] | null; fx: { emitters: number; scripts: number; detached: number } | null }>;
 }
@@ -38,44 +46,58 @@ function fakePage(key: string, f: FakeOpts = {}) {
   const r = rng(7);
   let on = false;
   const switches: boolean[] = [];
-  const clocks: string[] = [];
+  const captureTasks: string[] = [];
+  const chunkSources: string[] = [];
+  let lastVec: Record<string, boolean> = { ...NO_EFFECTS };
+  let chunks = 0, firstOnSeen = false;
+  const dr = rng(f.driftSeed ?? 3);
+  const fw = f.frameW ?? W, fh = f.frameH ?? H;
   const noise = (): number => ((r() + r() + r() + r()) - 2) * (f.noiseSd ?? 0.05);
   const page: BuildPage = {
     async evaluate(js: string): Promise<unknown> {
+      if (js.includes('const seqList = [')) { // the one-task capture: a frame per vector, in order
+        captureTasks.push(js);
+        const vecs = JSON.parse(/const seqList = (\[.*\]);/.exec(js)![1]) as Array<Record<string, boolean>>;
+        return { ok: true, cpu: [1], total: [2], seq: vecs.map((v) => {
+          const b = new Uint8Array(fw * fh * 4).fill(100);
+          if (v[key] === true && f.changesPixels) for (let i = 0; i < 12; i++) b[i * 4] = 200;
+          for (let i = 0; i < (f.driftPx ?? 0); i++) b[Math.floor(dr() * fw * fh) * 4 + 1] = 160;
+          const eff = f.ignoreSwitch ? { ...NO_EFFECTS } : v;
+          return { w: fw, h: fh, effects: eff, effectsAfter: eff, b64: Buffer.from(b).toString('base64') };
+        }) };
+      }
+      if (js.includes('readEffects')) return { ok: true, active: 'high', effects: f.flipAtChunk !== undefined && chunks >= f.flipAtChunk ? { ...NO_EFFECTS } : lastVec };
       if (js.includes('setEffects')) {
         const m = /g\.setEffects\((\{[^}]*\})/.exec(js)!;
         const vec = JSON.parse(m[1]) as Record<string, boolean>;
+        lastVec = vec;
         on = vec[key] === true;
         switches.push(on);
         return { ok: true, active: f.classic ? 'classic' : 'high', effects: f.ignoreSwitch ? { ...NO_EFFECTS } : vec };
       }
       if (js.includes('getAllObjects')) return f.snaps && f.snaps.length ? f.snaps.shift()! : { others: [], fx: { emitters: 2, scripts: 0, detached: 0 } };
-      if (js.includes('clockMs: performance.now()')) return { clockMs: 1234.5, dateMs: 99 };
       if (js.includes('acgl2Info')) return { failure: null, built: true, enabled: true };
-      if (js.includes('if (true) {')) { // the capture chunk
-        clocks.push(/const t0 = (\S+) \?\?/.exec(js)![1]);
-        const b = new Uint8Array(W * H * 4).fill(100);
-        if (on && f.changesPixels) for (let i = 0; i < 12; i++) b[i * 4] = 200;
-        return { ok: true, cpu: [1], total: [2], capture: { w: W, h: H, same: true, repeatOver: 0, b64: Buffer.from(b).toString('base64') } };
-      }
+      chunkSources.push(js);
+      chunks++;
       const n = Number(/for \(let i = 0; i < (\d+); i\+\+\) one\(true\)/.exec(js)![1]);
       const cpu: number[] = [], total: number[] = [];
       for (let i = 0; i < n; i++) {
         const c = 6 + (on ? f.dCpu ?? 0 : 0) + noise(); // total about 12.3 ms: between the 90 and 75 Hz periods, so the vsync guard stays quiet
         cpu.push(c); total.push(c + 6.3 + (on ? f.dSync ?? 0 : 0) + noise());
       }
+      if (on && !firstOnSeen) { firstOnSeen = true; if (f.firstOnOutlier) for (let i = 0; i < n; i++) { cpu[i] += f.firstOnOutlier; total[i] += f.firstOnOutlier; } }
       return { ok: true, cpu, total };
     },
     async waitForTimeout() { /* nothing to wait for */ },
     async close() { /* nothing */ },
   };
-  return { page, switches, clocks };
+  return { page, switches, captureTasks, chunkSources };
 }
 
-const OPTS = { reps: 12, chunk: 20, warm: 2, settleMs: 0, pixelThreshold: 4, toleranceMs: 0.1 };
-const run = (key: string, f: FakeOpts, reps = OPTS.reps) => {
+const OPTS = { reps: 12, chunk: 20, warm: 2, settleMs: 0, pixelThreshold: 4, toleranceMs: 0.1, refreshMs: 16.67 };
+const run = (key: string, f: FakeOpts, reps = OPTS.reps, extra: Partial<Parameters<typeof runKeyCost>[3]> = {}) => {
   const p = fakePage(key, f);
-  return runKeyCost(p.page, 'eastham-square', key as keyof typeof NO_EFFECTS, { ...OPTS, reps }, Number.POSITIVE_INFINITY).then((r) => ({ ...r, switches: p.switches, clocks: p.clocks }));
+  return runKeyCost(p.page, 'eastham-square', key as keyof typeof NO_EFFECTS, { ...OPTS, reps, ...extra }, Number.POSITIVE_INFINITY).then((r) => ({ ...r, switches: p.switches, captureTasks: p.captureTasks, chunkSources: p.chunkSources }));
 };
 
 describe('gfx-ab cost mode: the run over a fake page', () => {
@@ -110,9 +132,9 @@ describe('gfx-ab cost mode: the run over a fake page', () => {
 
   it('the arms alternate in a balanced order (off,on / on,off per rep pair) and the page is left with the key OFF', async () => {
     const { switches } = await run('lights', {}, 4);
-    // 4 reps x 2 arms of chunks, then 2 capture switches (off, on), then the final off. Williams order for two arms: off,on then on,off.
-    expect(switches.slice(0, 8)).toEqual([false, true, true, false, false, true, true, false]);
-    expect(switches.slice(8)).toEqual([false, true, false, false]); // the capture frames: off, on, off again; then the final off
+    // A warm rep (rep 0, never recorded) then 4 recorded reps, 2 arms each. Williams order for two arms: off,on then on,off, alternating by rep.
+    expect(switches.slice(0, 10)).toEqual([false, true, true, false, false, true, true, false, false, true]);
+    expect(switches.slice(10)).toEqual([false, false]); // the switch to off before the capture task (the frames themselves switch inside the page task), then the final off
     expect(switches.at(-1)).toBe(false);
   });
 
@@ -131,8 +153,8 @@ describe('gfx-ab cost mode: the run over a fake page', () => {
 
 describe('gfx-ab cost mode: controls', () => {
   const mk = (key: string, scene: string, reads: CostResult['reads']): CostResult => ({
-    scene, key, reps: 12, chunk: 20, reads, why: 'x', retakes: 0, flagged: false, pixels: { n: 0, share: 0, threshold: 4, w: 1, h: 1, floor: 0, differs: false },
-    columns: Object.fromEntries(COST_COLUMNS.map((c) => [c, { off: { n: 1, median: 1, p95: 1 }, on: { n: 1, median: 1, p95: 1 }, delta: { mean: 0, se: 0, half: 0, reps: 12 }, moved: false }])) as CostResult['columns'],
+    scene, key, reps: 12, chunk: 20, reads, why: 'x', retakes: 0, flagged: false, refreshMs: 16.67, time: 'frozen', toleranceMs: 0.1, pixels: { n: 0, share: 0, threshold: 4, w: 1, h: 1, floor: 0, limit: 0, samples: 5, differs: false },
+    columns: Object.fromEntries(COST_COLUMNS.map((c) => [c, { off: { n: 1, median: 1, p95: 1 }, on: { n: 1, median: 1, p95: 1 }, delta: { mean: 0, se: 0, half: 0, reps: 12 }, moved: false, resolved: true, neededReps: 0 }])) as CostResult['columns'],
   });
   const o = { expectations: [{ key: 'lights', scene: 'eastham-square-night', reads: 'diff' as const }, { key: 'smoothing', scene: 'eastham-square', reads: 'none' as const }], label: 't' };
 
@@ -198,40 +220,69 @@ describe('gfx-ab cost mode: the login effect and the shared clock', () => {
   });
   it('a swirl that starts inside the capture window makes the set be retaken once; the retake is counted and the kept set is not flagged', async () => {
     // asks: before, after (changed), before, after (steady)
-    const { result, clocks } = await run('lights', { changesPixels: true, snaps: [S([]), S([9]), S([9]), S([9])] });
+    const { result, captureTasks } = await run('lights', { changesPixels: true, snaps: [S([]), S([9]), S([9]), S([9])] });
     expect(result.retakes).toBe(1);
     expect(result.flagged).toBe(false);
-    expect(clocks).toHaveLength(6); // two sets of three frames (off, on, off again)
+    expect(captureTasks).toHaveLength(2); // two capture tasks, each holding every frame
     expect(costLine(result)).toContain('1 retake(s)');
     expect(formatCostReport({ results: [result], stopped: null }, { label: 't', expectations: [] })).toContain('retakes fired for another character\'s login/logout effect: 1');
   });
   it('a player standing still in view is fine: no retake, and nothing waits for the scene to be empty', async () => {
-    const { result, clocks } = await run('lights', { snaps: [S([7]), S([7])] });
+    const { result, captureTasks } = await run('lights', { snaps: [S([7]), S([7])] });
     expect(result.retakes).toBe(0);
-    expect(clocks).toHaveLength(3);
+    expect(captureTasks).toHaveLength(1);
   });
   it('after 2 retakes the shot is kept and flagged, never failed', async () => {
-    const { result, clocks } = await run('lights', { snaps: [S([]), S([1]), S([1]), S([2]), S([2]), S([3])] });
+    const { result, captureTasks } = await run('lights', { snaps: [S([]), S([1]), S([1]), S([2]), S([2]), S([3])] });
     expect(result.retakes).toBe(2);
     expect(result.flagged).toBe(true);
-    expect(clocks).toHaveLength(9);
+    expect(captureTasks).toHaveLength(3);
     expect(costLine(result)).toContain('FLAGGED');
   });
-  it('every capture of a key freezes time at the SAME instant (one clock reading handed to all three frames)', async () => {
-    const { clocks } = await run('lights', {});
-    expect(clocks).toEqual(['1234.5', '1234.5', '1234.5']);
+  it('F2: every frame of a key (off, on, then four more off) is taken inside ONE page task, the vectors in plan order, with the camera, clock and seed pinned once for the task', async () => {
+    const { captureTasks } = await run('lights', {});
+    expect(captureTasks).toHaveLength(1);
+    const vecs = JSON.parse(/const seqList = (\[.*\]);/.exec(captureTasks[0])![1]) as Array<Record<string, boolean>>;
+    expect(vecs.map((v) => v.lights)).toEqual([...CAPTURE_PLAN]);
+    expect(CAPTURE_PLAN.filter((x) => !x).length).toBeGreaterThanOrEqual(4); // at least 4 off samples behind the floor
+    expect(vecs.every((v) => Object.keys(v).length === EFFECT_KEYS.length)).toBe(true);
+    expect(captureTasks[0].match(/camState\.read\(sm\)/g)).toHaveLength(1); // the pin is read once, at the task's first render
   });
 });
+});
 
-describe('gfx-ab cost mode: vsync guard and capture drift', () => {
+describe('gfx-ab cost mode: vsync guard (measured refresh period) and capture noise floor', () => {
   const arm = (median: number, p95: number) => ({ n: 100, median, p95 });
   const cols = (offT: ReturnType<typeof arm>, onT: ReturnType<typeof arm>) => {
-    const c = { off: arm(2, 3), on: arm(2, 3), delta: { mean: 0, se: 0, half: 0, reps: 9 }, moved: false };
+    const c = { off: arm(2, 3), on: arm(2, 3), delta: { mean: 0, se: 0, half: 0, reps: 9 }, moved: false, resolved: true, neededReps: 0 };
     return { cpu: c, sync: c, total: { ...c, off: offT, on: onT } } as unknown as Parameters<typeof vsyncLock>[0];
   };
-  it('totals pinned to the 60 Hz interval in both arms are VSYNC-LOCKED, and the result is never judged', async () => {
-    expect(vsyncLock(cols(arm(16.67, 17.0), arm(16.7, 17.1)))).toMatch(/vsync-locked/);
-    // end to end: a page whose every frame takes one refresh interval, with a key that changes the picture
+  it('F3: both arms on the measured period are locked, even with a wide p95 spread (the old table rule missed that)', () => {
+    expect(vsyncLock(cols(arm(16.7, 17.5), arm(16.7, 17.5)), 16.67)).toMatch(/vsync-locked/);
+    expect(vsyncLock(cols(arm(16.66, 17.46), arm(16.7, 17.5)), 16.67)).toMatch(/1 x the measured 16.67 ms/);
+    expect(vsyncLock(cols(arm(33.3, 34.1), arm(33.4, 34.2)), 16.67)).toMatch(/2 x/); // a lock at twice the period
+  });
+  it('F3: a genuine 6.9 ms scene is not a lock when the page refreshes every 16.67 ms, nor when the arms differ (6.7 vs 7.0 at P 6.94)', () => {
+    expect(vsyncLock(cols(arm(6.9, 7.0), arm(6.9, 7.0)), 16.67)).toBeNull();
+    expect(vsyncLock(cols(arm(6.7, 6.8), arm(7.0, 7.1)), 6.94)).toBeNull();
+    expect(vsyncLock(cols(arm(16.67, 17.0), arm(9, 10)), 16.67)).toBeNull(); // one arm only
+  });
+  it('F3: with no measured period nothing is guessed: no lock, and the line says refresh unknown', async () => {
+    expect(vsyncLock(cols(arm(16.67, 17.0), arm(16.7, 17.1)), null)).toBeNull();
+    const { result } = await run('lights', { changesPixels: true }, 12, { refreshMs: null });
+    expect(result.refreshMs).toBeNull();
+    expect(costLine(result)).toContain('refresh unknown');
+    expect(costLine(result)).not.toContain('VSYNC-LOCKED');
+  });
+  it('refreshPeriodOf is the median of the rAF deltas, null with too few or an unbelievable period; measureRefreshPeriod never throws', async () => {
+    expect(refreshPeriodOf(Array.from({ length: 120 }, (_, i) => (i % 5 === 0 ? 17.4 : 16.67)))).toBeCloseTo(16.67, 2);
+    expect(refreshPeriodOf(Array.from({ length: 30 }, () => 16.7))).toBeNull();
+    expect(refreshPeriodOf(Array.from({ length: 100 }, () => 400))).toBeNull();
+    expect(refreshPeriodOf('x')).toBeNull();
+    const bad = { evaluate: async () => { throw new Error('no page'); }, waitForTimeout: async () => undefined, close: async () => undefined } as unknown as BuildPage;
+    expect(await measureRefreshPeriod(bad)).toBeNull();
+  });
+  it('totals pinned to the measured period in both arms read VSYNC-LOCKED end to end, and the result is never judged', async () => {
     const p = fakePage('lights', { changesPixels: true });
     const slow = { ...p.page, evaluate: async (js: string) => { const r = await p.page.evaluate(js) as { total?: number[]; cpu?: number[] }; if (r && r.total && r.cpu && r.cpu.length > 1) r.total = r.total.map(() => 16.7); return r; } };
     const r = await runKeyCost(slow, 'eastham-square', 'lights', { ...OPTS }, Number.POSITIVE_INFINITY);
@@ -240,17 +291,31 @@ describe('gfx-ab cost mode: vsync guard and capture drift', () => {
     expect(costExitCode({ results: [r.result], stopped: null }, { expectations: [] })).toBe(3);
     expect(controlFailures([r.result], [{ key: 'lights', scene: 'eastham-square', reads: 'diff' }])[0]).toContain('VSYNC-LOCKED');
   });
-  it('a real total (6 ms), one arm on a period, or a wide spread are not locks', () => {
-    expect(vsyncLock(cols(arm(6.1, 7.5), arm(6.1, 7.6)))).toBeNull();
-    expect(vsyncLock(cols(arm(16.67, 17.0), arm(9, 10)))).toBeNull();
-    expect(vsyncLock(cols(arm(16.67, 19.5), arm(16.7, 19.5)))).toBeNull();
+  const frame = (n: number, v = 10) => { const b = new Uint8Array(100 * 100 * 4).fill(v); for (let i = 0; i < n; i++) b[i * 4] = v + 80; return { w: 100, h: 100, b64: Buffer.from(b).toString('base64') }; };
+  it('F2: the floor is the largest off-vs-off count over at least 4 samples, printed; a difference must beat 1.5 x floor + 0.1% of the pixels', () => {
+    const offs = [frame(0), frame(120), frame(40), frame(0), frame(80)];
+    const c = pixelCheck(offs, frame(150), 4);
+    expect(c.samples).toBe(5);
+    expect(c.floor).toBe(120); // frame(0) vs frame(120): the largest pair
+    expect(c.limit).toBeCloseTo(1.5 * 120 + 10, 6); // 0.1% of 10000 px
+    expect(c.differs).toBe(false); // 150 beats the single-sample floor of 120 (the old rule said DIFFERENCE) but not the limit 190
+    expect(pixelCheck(offs, frame(900), 4).differs).toBe(true);
+    expect(pixelCheck([frame(0), frame(0)], frame(5), 4).differs).toBe(false); // 5 px < 0.1% of the pixels (10)
+    expect(pixelCheck([frame(0), frame(0)], frame(40), 4)).toMatchObject({ n: 40, floor: 0, differs: true });
+    expect(pixelCheck([frame(0)], { w: 100, h: 101, b64: '' }, 4)).toMatchObject({ n: null, differs: false });
   });
-  it('drift of the OFF state across a switch raises the floor: a key that changes nothing but sees that drift reads no difference', async () => {
-    const buf = (n: number) => { const b = new Uint8Array(W * H * 4).fill(10); for (let i = 0; i < n; i++) b[i * 4] = 100; return Buffer.from(b).toString('base64'); };
-    const f = (n: number) => ({ w: W, h: H, b64: buf(n) });
-    expect(pixelCheck(f(0), f(5), 4).differs).toBe(true);
-    expect(pixelCheck(f(0), f(5), 4, f(5)).differs).toBe(false); // off drifted by 5 px by itself
-    expect(pixelCheck(f(0), f(12), 4, f(5)).differs).toBe(true);
+  it('F2: pure drift (3% of the pixels moved in every frame, no key effect) never reads DIFFERENCE over 100 seeds, where the old single-sample rule read it about half the time', async () => {
+    let hits = 0, oldHits = 0;
+    for (let seed = 1; seed <= 100; seed++) {
+      const { result } = await run('smoothing', { driftPx: 300, driftSeed: seed, frameW: 100, frameH: 100 }, 6);
+      if (result.pixels.differs) hits++;
+      // the old rule on the same kind of frames: one off-vs-off-again sample as the floor, differs = n > floor
+      const noisy = (k: number) => { const b = new Uint8Array(100 * 100 * 4).fill(10); const r2 = rng(seed * 7919 + k); for (let i = 0; i < 300; i++) b[Math.floor(r2() * 10000) * 4 + 1] = 90; return { w: 100, h: 100, b64: Buffer.from(b).toString('base64') }; };
+      const off = noisy(1), onF = noisy(2), again = noisy(3);
+      if ((pixelCheck([off], onF, 4).n ?? 0) > (pixelCheck([off], again, 4).n ?? 0)) oldHits++;
+    }
+    expect(hits).toBe(0);
+    expect(oldHits).toBeGreaterThan(25); // the single-sample rule misfires on a large share of seeds
   });
 });
 
@@ -258,7 +323,7 @@ describe('gfx-ab cost mode: the PR-body line', () => {
   it('names the scene, the key, CPU / total / sync (GPU proxy) as off -> on with p95 and the paired change, the pixels and the reading', async () => {
     const { result } = await run('lights', { dCpu: 0.6, dSync: 1.2, changesPixels: true });
     const line = costLine({ ...result, scene: 'eastham-square-night' });
-    expect(line).toMatch(/^eastham-square-night lights on vs off, 12 paired reps x 20 frames: CPU \d+\.\d\d -> \d+\.\d\d ms \(\+0\.\d\d \+\/- \d\.\d\d; p95 /);
+    expect(line).toMatch(/^eastham-square-night lights on vs off, 12 paired reps x 20 frames, time=frozen, bar 0\.10 ms, refresh 16\.67 ms: CPU \d+\.\d\d -> \d+\.\d\d ms \(\+0\.\d\d \+\/- \d\.\d\d; p95 /);
     expect(line).toContain('total ');
     expect(line).toContain('sync (GPU proxy) ');
     expect(line).toContain('12 px over 4/255');
@@ -308,19 +373,66 @@ describe('gfx-ab cost mode: pure helpers', () => {
     expect(pairedDeltas([rec(0, ARM_OFF, 1), rec(0, ARM_ON, 2), rec(1, ARM_OFF, 1)], 'cpu')).toEqual([1]);
   });
 
-  it('pixelCheck: a count over the threshold above each arm\'s own repeat floor differs; at or under the floor it does not; a size mismatch is not compared', () => {
-    const buf = (v: number, n = 0) => { const b = new Uint8Array(W * H * 4).fill(v); for (let i = 0; i < n; i++) b[i * 4] = v + 50; return Buffer.from(b).toString('base64'); };
-    expect(pixelCheck({ w: W, h: H, b64: buf(10) }, { w: W, h: H, b64: buf(10, 3) }, 4)).toMatchObject({ n: 3, differs: true, floor: 0 });
-    expect(pixelCheck({ w: W, h: H, b64: buf(10), repeatOver: 3 }, { w: W, h: H, b64: buf(10, 3) }, 4).differs).toBe(false);
-    expect(pixelCheck({ w: W, h: H, b64: buf(10) }, { w: W, h: H + 1, b64: buf(10) }, 4)).toMatchObject({ n: null, differs: false });
-  });
-
   it('readsOf: a moved column or differing pixels is a difference, neither is none', () => {
-    const cols = Object.fromEntries(COST_COLUMNS.map((c) => [c, { off: { n: 1, median: 1, p95: 1 }, on: { n: 1, median: 1, p95: 1 }, delta: { mean: 0, se: 0, half: 0, reps: 9 }, moved: false }])) as CostResult['columns'];
-    const px = { n: 0, share: 0, threshold: 4, w: 1, h: 1, floor: 0, differs: false };
+    const cols = Object.fromEntries(COST_COLUMNS.map((c) => [c, { off: { n: 1, median: 1, p95: 1 }, on: { n: 1, median: 1, p95: 1 }, delta: { mean: 0, se: 0, half: 0, reps: 9 }, moved: false, resolved: true, neededReps: 0 }])) as CostResult['columns'];
+    const px = { n: 0, share: 0, threshold: 4, w: 1, h: 1, floor: 0, limit: 0, samples: 5, differs: false };
     expect(readsOf(cols, px).reads).toBe('none');
     expect(readsOf({ ...cols, cpu: { ...cols.cpu, moved: true } }, px).reads).toBe('difference');
     expect(readsOf(cols, { ...px, n: 5, differs: true }).reads).toBe('difference');
+  });
+});
+
+describe('gfx-ab cost mode: F1 inconclusive, F4 time mode, F6 warm rep and the check after each chunk', () => {
+  it('F1: noise SD 1.0 with a real +0.3 ms CPU cost on 12 reps reads INCONCLUSIVE, never "no difference", and says what it would take', async () => {
+    const { result } = await run('shadows', { noiseSd: 3.5, dCpu: 0.3 }, 12);
+    expect(result.columns.cpu.delta.half).toBeGreaterThan(0.1);
+    expect(result.columns.cpu.resolved).toBe(false);
+    expect(result.reads).toBe('inconclusive');
+    expect(result.why).toMatch(/half width \d\.\d\d ms \(about \d+ reps to reach it\) .* wider than the 0\.10 ms bar/);
+    expect(costLine(result)).toContain('INCONCLUSIVE (');
+    expect(costLine(result)).not.toContain('reads: no difference');
+  });
+  it('F1: a negative control that is INCONCLUSIVE fails the run (exit 3); a positive control that is inconclusive fails too', async () => {
+    const { result } = await run('smoothing', { noiseSd: 3.5 }, 12);
+    expect(result.reads).toBe('inconclusive');
+    const fails = controlFailures([result], [{ key: 'smoothing', scene: 'eastham-square', reads: 'none' }]);
+    expect(fails[0]).toMatch(/negative control smoothing@eastham-square read as INCONCLUSIVE/);
+    expect(fails[0]).toContain('raise --reps');
+    expect(costExitCode({ results: [result], stopped: null }, { expectations: [{ key: 'smoothing', scene: 'eastham-square', reads: 'none' }] })).toBe(3);
+    expect(controlFailures([result], [{ key: 'smoothing', scene: 'eastham-square', reads: 'diff' }])[0]).toContain('INCONCLUSIVE');
+    expect(formatCostReport({ results: [result], stopped: null }, { label: 't', expectations: [] })).toContain('INCONCLUSIVE: eastham-square smoothing');
+  });
+  it('F1: a quiet unconsumed key resolves the bar and still reads "no difference"; pixels that differ read DIFFERENCE even when the columns are noisy', async () => {
+    expect((await run('smoothing', {})).result.reads).toBe('none');
+    expect((await run('lights', { noiseSd: 3.5, changesPixels: true })).result.reads).toBe('difference');
+  });
+  it('F1: the default reps resolve 0.1 ms at a per-rep SD of about 0.39 ms (60 reps)', () => {
+    expect(DEFAULT_REPS).toBe(60);
+    expect(parseCostArgs([]).reps).toBe(60);
+    expect((tCritical975(59) * 0.39) / Math.sqrt(60)).toBeLessThan(0.103);
+  });
+  it('F4: --time live reaches the chunk source (adv = 16.67) and frozen does not; the line prints time=', async () => {
+    const live = await run('lights', {}, 6, { liveTime: true });
+    expect(live.chunkSources.length).toBeGreaterThan(0);
+    expect(live.chunkSources.every((c) => c.includes(`const adv = ${LIVE_STEP};`))).toBe(true);
+    expect(live.result.time).toBe('live');
+    expect(costLine(live.result)).toContain('time=live');
+    const frozen = await run('lights', {}, 6);
+    expect(frozen.chunkSources.every((c) => c.includes('const adv = 0;'))).toBe(true);
+    expect(costLine(frozen.result)).toContain('time=frozen');
+    expect(parseCostArgs([]).liveTime).toBe(false);
+    expect(parseCostArgs(['--time', 'live']).liveTime).toBe(true);
+    expect(() => parseCostArgs(['--time', 'later'])).toThrow(/frozen or live/);
+  });
+  it('F6: a page that reports a different vector in force after a chunk makes the run throw, naming the key and the chunk', async () => {
+    await expect(run('lights', { flipAtChunk: 2 })).rejects.toThrow(/effects changed during the lights=true chunk/);
+  });
+  it('F6: a 50 ms outlier in the first ON chunk (the warm rep) leaves the delta unchanged', async () => {
+    const clean = await run('lights', { dCpu: 0.4 }, 12);
+    const spiked = await run('lights', { dCpu: 0.4, firstOnOutlier: 50 }, 12);
+    expect(spiked.result.columns.cpu.delta.mean).toBe(clean.result.columns.cpu.delta.mean);
+    expect(spiked.result.columns.total.delta.mean).toBe(clean.result.columns.total.delta.mean);
+    expect(spiked.result.reps).toBe(12); // the warm rep is on top of the asked reps
   });
 });
 

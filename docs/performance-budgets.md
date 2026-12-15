@@ -682,7 +682,7 @@ warns, and compares only with runs in the same state (absent = off).
 
 ```
 # PERF A/B STANDARD (one page, one account, so exclusive works; --scene 0:0x<landblock> per scene, from `tools/perf-scenario.ts scene <name>`: eastham-square 0xCE94, holtburg-town-view 0xA8B5, inn-a9b4 0xA9B4, dungeon-1 0x8602): an on/off run is paired inside ONE job and submitted --class exclusive on --machine alt (or midrange1 or main), so no neighbour job shares the GPU; never pin --account
-sim submit --class exclusive --machine alt --scene 0:0xCE94 --no-page --mem 5 --source worktree:<abs path> --repo dreamweave-web --pull runs-acgl2 -- \
+sim submit --class exclusive --machine alt --scene 0:0xCE94 --no-page --mem 5 --budget 70m --source worktree:<abs path> --repo dreamweave-web --pull runs-acgl2 -- \
   bash tools/acgl2-live-twin.sh npx tsx tools/gfx-ab.ts --label f0 --effects lights,shadows \
     --expect-diff lights@eastham-square-night,shadows@eastham-square --expect-none smoothing@eastham-square
 npx tsx tools/gfx-ab.ts --help
@@ -699,41 +699,54 @@ sim submit --class exclusive --machine alt --scene 0:0xCE94 --no-page --mem 5 --
 tier rows, day group, frozen clock, sky emitters hidden); the tool then sets the preset (`--preset`, default `high`) with its overrides cleared and switches ONE key per arm
 through `gfx.setEffects` with the full vector (`persist: false`).
 
-- **Method.** Per scene and key, `--reps` paired chunks (default 24) of `--chunk` frames (default 100) after `--warm` unmeasured frames. The off and on arms alternate in
+- **Method.** Per scene and key, one warm rep (two chunks, thrown away: first-use builds land there) and then `--reps` paired chunks (default 60, about 4-5 minutes per key) of `--chunk` frames (default 100) after `--warm` unmeasured frames. The off and on arms alternate in
   a balanced order (`armOrder`, a Williams design), so drift is spread over both arms. Each chunk runs the game loop's own frame back to back in one synchronous page task
   (the `chunkTaskJs` of `tools/lib/acgl2-ab-lib.ts`). A switch is never trusted: after every one the tool reads `gfx.get()` back and throws unless the vector in force is
-  exactly the arm's and the preset is not `classic` (a frame-time shed would otherwise time the wrong arm).
+  exactly the arm's and the preset is not `classic` (a frame-time shed would otherwise time the wrong arm), and reads it again right after the chunk (a shed DURING the chunk throws).
+- **Time mode (`--time frozen|live`, default `frozen`).** Frozen runs the loop at dt = 0, as `tools/acgl2-verify-ab.ts` does: the frame repeats exactly, but dt-driven work (particle
+  stepping, `StaticAnimations`, anything gated on dt > 0) is NOT in the cost. A change whose cost is dt-driven must also quote a `--time live` run (a synthetic 60 fps clock steps
+  it). Every line prints `time=frozen|live`. `total` is serialized CPU + GPU (the `gl.finish` + `readPixels` after every frame stop the two overlapping), so it is a cost
+  budget number, NOT the frame time a player sees.
 - **Columns.** Per frame: **CPU** (the loop returns), **total** (after `gl.finish` and a 1x1 `readPixels`) and **sync = total - CPU**, a GPU proxy only (there is no timer
   query on this path; never read it as GPU milliseconds). Each is reported as median and p95 per arm, plus the paired per-rep change of the chunk medians with its 95%
   half width (Student t). A column "moved" only if that interval excludes 0 AND |change| is at least `--tolerance-ms` (default 0.1).
-- **Pixels.** One frozen frame per arm; the count of pixels over `--pixel-threshold` (of 255) between them, judged against each arm's own repeat floor. A key that draws
+- **INCONCLUSIVE is not "no difference".** When no column moved but the CPU or total half width is wider than the tolerance, the run could not have seen a change that size, so
+  it reads `INCONCLUSIVE (cpu half width ... ms (about N reps to reach it) ...)`. A negative control that is inconclusive FAILS (exit 3): raise `--reps`, or accept that the scene
+  is too noisy for the 0.1 ms bar. The default 60 reps resolve 0.1 ms when the per-rep delta SD is under about 0.39 ms; a noisy scene (eastham-square total, SD about 1.2 ms in the
+  first run) needs about 2000 reps and will read inconclusive at the default.
+- **Pixels.** Every frame of a key is taken in ONE page task (clock, `Math.random` and the camera pinned once for the task; the effect vector switched synchronously between grabs):
+  off, on, then four more off. The per-scene noise floor is the LARGEST pixel count over `--pixel-threshold` (of 255) between any two of the five off frames, and the key reads a
+  difference only when its on frame beats 1.5 x floor + 0.1% of the pixels against even its nearest off frame. The floor and the limit are printed on every line. A key that draws
   something but costs nothing measurable still reads as a difference here.
 - **Settled before it captures, retaken when someone else's swirl is in the shot.** The scene runs on a shared server, so another character (another sim job) can log in or
   out beside the camera: its swirl is in the frames it is in and in no other, and it made an unconsumed key read as a difference. After the scene is entered the tool waits
   until `acDebug.fxState()` (live emitters, scripts, detached holders) has read the same for 5 polls a second apart and at least 6 s have passed (up to 60 s; a miss is logged,
-  not fatal), which also lets our own login effect end. It never waits for the scene to be empty (two jobs at one spot would wait on each other). Each key's three frames
-  (off, on, off again) are bracketed by a snapshot of the other player objects the client holds and of those counts; if a player object appeared or vanished or the counts
+  not fatal), which also lets our own login effect end. It never waits for the scene to be empty (two jobs at one spot would wait on each other). Each key's capture task
+  is bracketed by a snapshot of the other player objects the client holds and of those counts; if a player object appeared or vanished or the counts
   moved inside the window, the set is retaken, at most 2 times, and if it still changed the shot is kept and flagged (`FLAGGED` on the line). A player standing still is
-  fine. The report ends with `retakes fired for another character's login/logout effect: N (flagged results: M of K)`. All three frames freeze the clock at ONE reading
-  taken before them, so time-driven flicker and sway agree between arms.
+  fine. The report ends with `retakes fired for another character's login/logout effect: N (flagged results: M of K)`.
 - **Vsync-free.** The chunk never waits for a rAF: it calls the game loop's frame back to back inside one page task (the same method as the removed vsync-free
-  acgl2 A/B), so `total` is the frame's own CPU plus the GPU drain, normally a few ms. A run whose `total` median sits on a display refresh interval (60, 120, 144 Hz ...)
-  in BOTH arms with a p95 within 0.5 ms of the median is `VSYNC-LOCKED`: the present blocked on vblank, `sync` then holds the wait and not GPU work, and the result is printed as
-  `VSYNC-LOCKED, NOT JUDGED`, fails any control it is part of and exits 3. Never quote a locked line.
-- **Reading.** `DIFFERENCE` when a column moved or the pixels differ, otherwise `no difference`. The pixel floor is each arm's own repeat count and the drift of the OFF
-  frame across a switch there and back (frames are taken off, on, off again), so a key that changes nothing does not read as a difference from settling state.
+  acgl2 A/B), so `total` is the frame's own CPU plus the GPU drain, normally a few ms. The page's refresh period P is MEASURED once per scene (median of about 120 rAF deltas, before
+  the twin is installed) and printed on every line (`refresh 16.67 ms`, or `refresh unknown` when it could not be measured: then no lock check runs and nothing is guessed from a
+  table). A run is `VSYNC-LOCKED` only when BOTH arms' total medians sit within 0.15 ms of the same k x P (k = 1..3) AND within 0.15 ms of each other: the present blocked on vblank,
+  `sync` then holds the wait and not GPU work, and the result is printed as `VSYNC-LOCKED, NOT JUDGED`, fails any control it is part of and exits 3. Never quote a locked line.
+- **Reading.** `DIFFERENCE` when a column moved or the pixels differ; `INCONCLUSIVE` when nothing moved but the bar is not resolved; `no difference` only when cpu and total resolve the bar
+  and nothing moved. The pixel floor is measured in the same task as the on frame (see Pixels).
 - **Positive and negative controls.** `--expect-diff key@scene` must read DIFFERENCE (a consumed key: `lights` at night, `shadows`); `--expect-none key@scene` must read no
   difference (a key no host feature consumes yet, e.g. `smoothing` while per-pixel lighting is deferred). A control that reads the wrong way, or was not measured, prints
   `CONTROL FAILED` and exits 3; a run that hit `--budget-min` before judging everything also exits 3. Without controls a "no difference" proves nothing about the harness,
   so run them whenever a result is quoted.
 - **Output.** One PR-body-ready line per scene and key:
-  `<scene> <key> on vs off, N paired reps x M frames: CPU a -> b ms (+d +/- half; p95 x -> y); total ...; sync (GPU proxy) ...; K px over T/255 (S%); reads: DIFFERENCE|no difference`
+  `<scene> <key> on vs off, N paired reps x M frames, time=frozen, bar 0.10 ms, refresh 16.67 ms: CPU a -> b ms (+d +/- half; p95 x -> y); total ...; sync (GPU proxy) ...; K px over T/255 (S%; noise floor F from 5 off frames, limit L); reads: DIFFERENCE|no difference|INCONCLUSIVE (...)`
   and `<runs-dir>/<label>/gfx-ab-cost.json` (default `runs-acgl2/`). The page is left with the key off.
 - **Sealed interiors.** `shadows` and `lights` may legitimately read `no difference` at `inn-a9b4` and `dungeon-1` (no sun, no outdoor light to switch); that is a finding, not a
   harness failure, which is why the controls sit at the outdoor scenes.
 - **`--mode ab`** keeps the older same-frame pixel A/B against Classic and its expectation tables (`tools/lib/gfx-ab-expect`: base, clouds, sky, skydetail, shadows, far).
   The preset-wide frame-cost phase, `--throttle`, `--scale`, `--skip-ab`, `--skip-cost`, the water and mirror reports and the `portal` and `skybright` tables went with the
   three.js era; never compare a number from the old tool with these.
+- **Parent versus candidate is a different tool.** `tools/gfx-ab.ts` toggles one key inside ONE build; a change with no switch-off path has nothing to toggle. Judge it with
+  `tools/acgl2-verify-ab.sh --parent <sha> -- --mode perf ...` (two builds, two accounts, `docs/acgl2-verify.md`), which answers "not worse within tolerance", not a per-effect cost.
+  Two separate runs of `gfx-ab` on the parent and the candidate are two independent logins and are never compared.
 
 Like every perf number here, never compare across machines or renderers; quote the machine class with a result.
 

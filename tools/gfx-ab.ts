@@ -32,7 +32,7 @@ import { gotoFailureText, needsLocalOnly, type PerfScenario } from './lib/perf-s
 import { redactAll } from './lib/acgl2-verify-redact.ts';
 import { driverReadiness } from './lib/acgl2-reference-lib.ts';
 import { HIDE_SKY_PARTICLES_JS, type BuildPage } from './lib/acgl2-verify-run.ts';
-import { COST_USAGE, CostUsageError, costExitCode, formatCostReport, parseCostArgs, waitFxSettled, preparePresetJs, runKeyCost, type CostResult, type CostRun } from './lib/gfx-ab-cost.ts';
+import { COST_USAGE, CostUsageError, costExitCode, formatCostReport, parseCostArgs, waitFxSettled, preparePresetJs, runKeyCost, measureRefreshPeriod, type CostResult, type CostRun } from './lib/gfx-ab-cost.ts';
 
 // tsx's keepNames wraps named functions in __name(); page code built from function source needs the shim.
 (globalThis as unknown as { __name: (f: unknown) => unknown }).__name = (f) => f;
@@ -247,7 +247,7 @@ async function mainCost(argv: string[]): Promise<number> {
   const dir = join(o.runsDir, o.label);
   mkdirSync(dir, { recursive: true });
 
-  const openScene = async (scenario: PerfScenario): Promise<BuildPage> => {
+  const openScene = async (scenario: PerfScenario): Promise<{ bp: BuildPage; refreshMs: number | null }> => {
     const env: NodeJS.ProcessEnv = { ...process.env };
     delete env.AC_URL;
     const url = await ablateGameUrl(scenario.pins, env, argv);
@@ -255,11 +255,16 @@ async function mainCost(argv: string[]): Promise<number> {
     const { browser, page } = await enterWorld({ url, role: 'perf', cb: 'gfx-ab', needsStaff: true, timing: true, viewport: LIVE_VIEWPORT, ...sessionArgs() });
     closeOwnPageWithBrowser(browser, page);
     const pp = { evaluate: (js: string) => page.evaluate(js), waitForTimeout: (ms: number) => page.waitForTimeout(ms) };
+    let refreshMs: number | null = null;
     const bp: BuildPage = { ...pp, front: async () => { await page.bringToFront().catch(() => undefined); }, close: async () => { await page.evaluate(UNINSTALL_TWIN_JS).catch(() => undefined); await browser.close().catch(() => undefined); } };
     try {
       const went = await deps.goto(pp, scenario);
       if (!went.arrived || !went.report || !went.report.held) throw new Error(`${scenario.name}: ${gotoFailureText(went)}`);
       await page.waitForTimeout(8000);
+      // The display refresh period, measured once per scene BEFORE the twin is installed (the twin swaps requestAnimationFrame during a chunk): the vsync guard compares totals with it.
+      await page.bringToFront().catch(() => undefined);
+      refreshMs = await measureRefreshPeriod(bp);
+      logR(`[gfx-ab] ${scenario.name}: ${refreshMs === null ? 'refresh unknown (too few animation frames arrived): the vsync lock check cannot run' : `measured refresh period ${refreshMs.toFixed(2)} ms`}`);
       const inst = await page.evaluate(INSTALL_TWIN_JS) as { ok: boolean; why?: string };
       if (!inst.ok) throw new Error(`${scenario.name}: ${inst.why}`);
       await page.waitForTimeout(1500);
@@ -273,7 +278,7 @@ async function mainCost(argv: string[]): Promise<number> {
       const prep = await page.evaluate(preparePresetJs(o.preset)) as { ok: boolean; why?: string };
       if (!prep.ok) throw new Error(`${scenario.name}: ${prep.why}`);
     } catch (e) { await bp.close(); throw e; }
-    return bp;
+    return { bp, refreshMs };
   };
 
   return deps.runLive(async () => {
@@ -282,11 +287,11 @@ async function mainCost(argv: string[]): Promise<number> {
       for (const sc of scenarios) {
         if (run.stopped) break;
         logR(`[gfx-ab] scene ${sc.name}`);
-        const page = await openScene(sc);
+        const { bp: page, refreshMs } = await openScene(sc);
         try {
           for (const key of o.keys) {
             if (run.stopped) break;
-            const r = await runKeyCost(page, sc.name, key, o, deadline, Date.now, logR);
+            const r = await runKeyCost(page, sc.name, key, { ...o, refreshMs }, deadline, Date.now, logR);
             run.results.push(r.result);
             run.stopped = r.stopped;
             logR(`[gfx-ab] ${sc.name} ${key}: ${r.result.reads}`);
