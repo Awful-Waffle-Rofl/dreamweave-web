@@ -29,6 +29,7 @@ import {
   SkyboxRenderer, skyReplaceAt, applySkyReplace, type SkyMaterialState,
 } from '../packages/renderer/src/effects/SkyboxRenderer.js';
 import { applyRetailLighting, setSkyDiffuse, skyDiffuseOf, patchLambertVertex, SKY_DEFINE, SKY_DIFFUSE_UNIFORM } from '../packages/renderer/src/models/RetailLighting.js';
+import { SkyObjectsFrame } from '@ac/world-geom/skyFrame.js';
 import { retailLightingKindOf } from '@ac/world-geom/lightingMath.js';
 
 type Replace = { objectIndex: number; gfxObjId: number; rotate: number; transparent: number; luminosity: number; maxBright: number };
@@ -219,7 +220,7 @@ describe('VISUAL.night-sky-vs-retail: SkyboxRenderer lights its sky objects', ()
     // every sky part whatever its surface type; SetSurface @ 0059c4d0 lets
     // the Additive bit pick only the blend (SRCALPHA/ONE) and the fog.
     const sky = sunnyAt(0.994);
-    for (const i of [0, 1, 3, 4]) {
+    for (const i of [0, 1, 3]) {
       const e = entry(sky, i);
       expect(e.litMaterials).toHaveLength(1);
       expect(retailLightingKindOf(e.litMaterials[0].material)).toBe('sky');
@@ -241,14 +242,16 @@ describe('VISUAL.night-sky-vs-retail: SkyboxRenderer lights its sky objects', ()
     expect(stars.mesh.visible).toBe(true);
   });
 
-  it('phase 0.994: the cloud layer takes Emissive = Diffuse = 0.15 and the lerped translucency', () => {
-    const clouds = entry(sunnyAt(0.994), 4);
-    const m = clouds.litMaterials[0].material;
-    expect(m.emissive.r).toBeCloseTo(0.15, 5);
-    expect(skyDiffuseOf(m)).toBeCloseTo(0.15, 5);
+  it('phase 0.994: the cloud layer takes Emissive = Diffuse = 0.15 and the lerped translucency (the frame evaluator\'s, the layer has no three mesh since C4-sk layer 2)', () => {
+    expect(entry(sunnyAt(0.994), 4)).toBeUndefined();
+    const desc = sunnySkyDesc() as unknown as { dayGroups: Array<{ skyObjects: never[]; skyTime: never[] }> };
+    const f = new SkyObjectsFrame(desc.dayGroups[0].skyObjects, desc.dayGroups[0].skyTime);
+    f.update(0.994, { weatherEnabled: true, playerOutside: true, fogOverrideActive: false });
+    expect(f.emissiveOf(4, 0)).toBeCloseTo(0.15, 5);
+    expect(f.diffuse[4]).toBeCloseTo(0.15, 5);
     // (0.994 - 0.96) / (0.999 - 0.96) of the way from 0 to 100.
     const frac = (0.994 - 0.96) / (0.999 - 0.96);
-    expect(m.opacity).toBeCloseTo(1 - frac, 2);
+    expect(f.opacity[4]).toBeCloseTo(1 - frac, 2);
   });
 
   it('phase 0.994: the sky box is opaque with Emissive 0.11; at noon 1.0', () => {
