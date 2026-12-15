@@ -117,6 +117,8 @@ export interface FrameInputLike {
   farLodScheme?: FarLodScheme;
   /** Far shading (see FrameInput.farShading); off when omitted. */
   farShading?: boolean;
+  /** The hemisphere ambient tint is on this frame (see FrameInput.hemi); off when omitted. */
+  hemi?: boolean;
 }
 
 export interface WorldStats {
@@ -1820,6 +1822,7 @@ export class World {
     u.view = f.view; u.proj = f.proj; u.sunDir = f.env.sunDir; u.sunColor = f.env.sunColor; u.ambient = this.ambientOverride ?? f.env.ambient;
     u.objectAmbientScale = this.ambientOverride ? 1 : f.env.objectAmbientScale; u.fog = f.env.fog; u.outputSrgb = f.outputSrgb; u.time = f.timeSec ?? 0; u.landTexScale = f.landscapeTexScale ?? 1; u.mipBias = f.mipBias ?? 0;
     u.detailBuilding = this.detailBuilding; u.detailEnvironment = this.detailEnvironment;
+    u.hemi = f.hemi === true && !this.ambientOverride; // a sealed interior (ambientOverride, cell frame mode 2) has no sky to tint the ambient: off whatever the host says
     this.ubos.update(u, this.blockOrigins, this.blockCount, f.cameraPos, this.blockSide);
   }
   /** The detail tilings the Frame block carries (0 = off): set by `setDetailTilings`, read by `updateUniforms`. */

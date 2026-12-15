@@ -28,7 +28,7 @@ layout(location = 0) in vec3 a_pos;
 layout(location = 1) in vec3 a_normal;
 layout(location = 2) in vec3 a_color;
 ${GLSL_BLOCKS}uniform vec3 u_ringRel;
-${vertexLight('1.0')}out vec3 v_light;
+${vertexLight('1.0', false)}out vec3 v_light;
 out vec3 v_color;
 out vec3 v_rel;
 void main() {
