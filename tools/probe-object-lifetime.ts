@@ -51,7 +51,7 @@ const STATS = `(() => {
     portals: all.filter(o => o.setupId === 0x020001b3).length,
     scripts: window.acDebug.activeScripts(),
     carriers: scene.children.filter(c => c.name === 'object-light-carrier').length,
-    sceneChildren: scene.children.length,
+    skySceneChildren: scene.children.length,
     geometries: r.info.memory.geometries, textures: r.info.memory.textures,
     programs: r.info.programs ? r.info.programs.length : -1, pointVisible,
   };

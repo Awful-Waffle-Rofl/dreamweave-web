@@ -312,8 +312,6 @@ const _op = new THREE.Vector3();
 const ANC_IN_SCENE = 1;
 const ANC_EXCLUDED = 2;
 const ANC_LAND_CELL = 4;
-/** An ancestor carrying DegradeLod.DRAW_GATE_KEY is hidden: nothing draws these parts this frame. */
-const ANC_GATED_HIDDEN = 8;
 
 /**
  * PERF.integrated-gpu-cpu-bound — the `scale.y` Matrix4.decompose would give
@@ -385,19 +383,6 @@ export class DegradeLod {
    *  viewer distance (RenderDeviceD3D::UpdateObjCell). Unset = an env-cell
    *  object, always the per-object distance. */
   static readonly LAND_CELL_KEY = 'acLandCell';
-  /**
-   * Marks an object whose `visible` is decided ONLY by a pass that runs before updateParts in the frame
-   * (ServerObjectManager.applyVisibility: the NoDraw bit, a culled cell, a lost cell; a Hidden-only object is drawn, so it is updated). updateParts leaves
-   * the parts under such a root alone while it is hidden. An object the retail client does not draw is not
-   * updated: RenderDeviceD3D::UpdateObjCell @ 005a0690 runs only for the cells RenderDeviceD3D::DrawBlock
-   * @ 005a17c0 draws, so a hidden object keeps its last degrade level and costs no viewer-distance work, and
-   * it is brought up to date the frame its cell is drawn again, before it draws.
-   *
-   * Only the marked roots qualify, because a root whose visibility can flip AFTER updateParts (updateIndoorView
-   * shows the surface cell meshes that carry a cell's static objects, once updateParts has run) would draw its
-   * stale level for one frame.
-   */
-  static readonly DRAW_GATE_KEY = 'acDrawGate';
 
   readonly controller = new DegMulController();
   private _prefs: DegradePrefs = { ...RETAIL_DEGRADE_PREFS };
@@ -608,7 +593,7 @@ export class DegradeLod {
    * evaluated, parts left alone under a hidden root, and objects whose shared distances were worked out
    * (once per object, however many parts it has).
    */
-  readonly lastUpdate = { evaluated: 0, skippedHidden: 0, objects: 0, fastSkipped: 0, groupsEvaluated: 0, paramChanges: 0 };
+  readonly lastUpdate = { evaluated: 0, objects: 0, fastSkipped: 0, groupsEvaluated: 0, paramChanges: 0 };
 
   /** updateParts' per-call object-level distances (object -> index into objectRecs). */
   private readonly objectIndex = new Map<THREE.Object3D, number>();
@@ -640,7 +625,7 @@ export class DegradeLod {
     memo.clear();
     this.objectIndex.clear();
     const stats = this.lastUpdate;
-    stats.evaluated = 0; stats.skippedHidden = 0; stats.objects = 0; stats.fastSkipped = 0; stats.groupsEvaluated = 0;
+    stats.evaluated = 0; stats.objects = 0; stats.fastSkipped = 0; stats.groupsEvaluated = 0;
     if (this.retryUnresolved) {
       this.retryUnresolved = false;
       this.partsVersion++;
@@ -668,8 +653,6 @@ export class DegradeLod {
       // is re-added gets rebuilt through SetupModelRenderer and re-registers.
       // (A parentless part is its own root, never a Scene.)
       if ((bits & ANC_IN_SCENE) === 0) { this.parts.delete(entry); this.unresolved.delete(entry); this.partsVersion++; continue; }
-      // An object the retail client does not draw is not updated (see DRAW_GATE_KEY): the part keeps its level.
-      if ((bits & ANC_GATED_HIDDEN) !== 0 && (bits & ANC_EXCLUDED) === 0) { stats.skippedHidden++; continue; }
       this.evaluateEntry(entry, bits, viewerPos, null);
     }
   }
@@ -681,7 +664,6 @@ export class DegradeLod {
     let bits = 0;
     let root: THREE.Object3D = parent;
     while (true) {
-      if (!root.visible && root.userData[DegradeLod.DRAW_GATE_KEY]) bits |= ANC_GATED_HIDDEN;
       if (root.userData[DegradeLod.NO_DEGRADE_KEY]) bits |= ANC_EXCLUDED;
       if (root.userData[DegradeLod.LAND_CELL_KEY]) bits |= ANC_LAND_CELL;
       if (!root.parent) break;
@@ -784,7 +766,6 @@ export class DegradeLod {
           if (!this.parts.has(entry)) continue;
           const b = entry.part.parent ? this.ancestorBits(entry.part.parent, worldScene) : 0;
           if ((b & ANC_IN_SCENE) === 0) { this.parts.delete(entry); this.unresolved.delete(entry); continue; }
-          if ((b & ANC_GATED_HIDDEN) !== 0 && (b & ANC_EXCLUDED) === 0) { stats.skippedHidden++; continue; }
           this.evaluateEntry(entry, b, viewerPos, null);
         }
         continue;
@@ -796,7 +777,6 @@ export class DegradeLod {
         this.partsVersion++;
         continue;
       }
-      if ((bits & ANC_GATED_HIDDEN) !== 0 && (bits & ANC_EXCLUDED) === 0) { stats.skippedHidden += entries.length; g.valid = false; continue; }
       // Parts of different objects under one parent (fallback statics and buildings under a landblock group) can never share
       // a range: they take the per-part path with no range bookkeeping.
       if (!g.solo) { for (let i = 0; i < entries.length; i++) this.evaluateEntry(entries[i], bits, viewerPos, null); continue; }

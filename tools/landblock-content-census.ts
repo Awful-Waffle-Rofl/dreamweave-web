@@ -62,9 +62,8 @@ export function makeCensusStreamer(dats: ReturnType<typeof openDats>, radius: nu
   const warn = { warn: () => {} };
   const deps: LandblockObjectStreamerDeps = {
     cellDb,
-    addToScene: () => {}, removeFromScene: () => {},
     envCells: {
-      createCellAnchors: () => new THREE.Group(),
+      createCellAnchors: () => ({ visible: true, cellId: 0, anchors: [] }),
       getCellCollisionData: (id) => env.getCellCollisionData(id),
       loadEnvCell: (id) => env.loadEnvCell(id),
     },

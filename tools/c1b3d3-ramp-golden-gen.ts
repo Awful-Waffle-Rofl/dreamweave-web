@@ -9,7 +9,7 @@
  *
  * It MUST be run at a commit that still has the node ramp path (the generation sha is printed into the file). The three rig is `measureRamp` of
  * tests/_harness/p1ThreeGoldenSources.ts; at the base (998e8f07) its `attachHeldChild` import is from models/WieldedItemVisual.js (after C1b-3d-3 the kit lives in
- * dreamweave/frontdoor/preview/heldMesh.js), which is the one line that differs between the run that wrote the committed golden and this tree.
+ * tests/_harness/heldMeshOracle.ts), which is the one line that differs between the run that wrote the committed golden and this tree.
  *
  *   npx tsx tools/c1b3d3-ramp-golden-gen.ts --sha=<generation sha> [--out=<file>]
  */

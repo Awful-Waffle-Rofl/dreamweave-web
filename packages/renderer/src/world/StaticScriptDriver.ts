@@ -11,11 +11,10 @@
  * from that call. The server never sends these objects, so the client must
  * start the script itself when the object is built.
  *
- * The renderers tag one anchor per such static (the per-object mesh, or a
- * transform-only anchor at the instanced object's frame) with
- * tagStaticScriptAnchor. The owners of the object trees (the landblock
- * streamer, the dungeon streamer) hand each tree to attach() when it enters
- * the scene and to detach() before it is disposed.
+ * The streamers make one anchor per such static (`StaticAnchorRecords.make`: a record at
+ * the static's frame, carrying the Setup's DefaultScript id). The owners of the anchors (the landblock
+ * streamer, the dungeon streamer) hand each anchor, or a cell's group of them, to attach() when it
+ * enters the world and to detach() before it is released.
  *
  * Particles follow the anchor's effective visibility each frame (sync()):
  * a static in a cell that is not drawn (portal/PVS gated) or on a block
@@ -23,30 +22,10 @@
  * only draws the objects of the cells it draws (CObjCell::draw_visible).
  */
 
-/**
- * C3-z: what the driver reads of an anchor node (this module imports no three; an `Object3D` satisfies it): its tags, whether it and every ancestor is visible and the chain
- * reaches a scene, and a walk of a tree for the tagged anchors under it.
- */
-export interface ScriptNode {
-  visible: boolean;
-  readonly userData: Record<string, unknown>;
-  readonly parent: ScriptNode | null;
-  /** True on a three `Scene` only. */
-  readonly isScene?: boolean;
-  traverse(visit: (node: ScriptNode) => void): void;
-  /** A three `Object3D`'s world matrix, which the nearest-first start order reads (what `getWorldPosition` reads: refresh the chain, then the translation). */
-  updateWorldMatrix?(updateParents: boolean, updateChildren: boolean): void;
-  readonly matrixWorld?: { readonly elements: ArrayLike<number> };
-}
+import { StaticAnchor, type AnchorGroup } from './StaticAnchorRecords.js';
 
-/** userData key: the DefaultScript id (0x33…) to play on this anchor. */
-export const STATIC_SCRIPT_KEY = 'staticDefaultScript';
-
-/** Mark an anchor as a DAT static whose Setup DefaultScript plays while it is in the scene. */
-export function tagStaticScriptAnchor(anchor: Pick<ScriptNode, 'userData'>, setupId: number, scriptId: number): void {
-  anchor.userData.setupId = setupId;
-  anchor.userData[STATIC_SCRIPT_KEY] = scriptId;
-}
+/** What the driver starts, stops and hides: a static script anchor (C13c: a record, no node). */
+export type ScriptNode = StaticAnchor;
 
 export interface StaticScriptDriverDeps {
   /** Start the script on the anchor (PhysicsScriptPlayer.play). */
@@ -102,21 +81,15 @@ export function staticScriptStartBudget(covered: boolean, playerX: number, playe
 
 const _pos = { x: 0, y: 0, z: 0 };
 
-/** The node's world position (Object3D.getWorldPosition: refresh the chain, read the matrix translation); the origin for a node with no matrix. */
-function worldPositionOf(node: ScriptNode, out: { x: number; y: number; z: number }): void {
-  node.updateWorldMatrix?.(true, false);
-  const e = node.matrixWorld?.elements;
-  if (e) { out.x = e[12]; out.y = e[13]; out.z = e[14]; } else { out.x = 0; out.y = 0; out.z = 0; }
+/** The anchor's world position (its record's pose); the nearest-first start order reads it. */
+function worldPositionOf(anchor: ScriptNode, out: { x: number; y: number; z: number }): void {
+  const p = anchor.rec.pos;
+  out.x = p[0]; out.y = p[1]; out.z = p[2];
 }
 
-/** Whether a node and every ancestor are visible, and the chain reaches a scene. */
-function effectivelyVisible(node: ScriptNode): boolean {
-  let n: ScriptNode = node;
-  for (;;) {
-    if (!n.visible) return false;
-    if (!n.parent) return n.isScene === true;
-    n = n.parent;
-  }
+/** Whether an anchor shows: it is live (not released), and neither it nor its cell group is hidden. */
+function effectivelyVisible(anchor: ScriptNode): boolean {
+  return anchor.live && anchor.visible && (anchor.group === null || anchor.group.visible);
 }
 
 export class StaticScriptDriver {
@@ -155,13 +128,16 @@ export class StaticScriptDriver {
    * A tree entered the scene: its tagged statics start their DefaultScript
    * on the next sync() (the frame loop, not the time-budgeted load step).
    */
-  attach(root: ScriptNode): void {
-    root.traverse(node => {
-      if (node.userData[STATIC_SCRIPT_KEY] && !this.running.has(node) && !this.pending.has(node)) {
-        this.pending.add(node);
-        this.pendingVersion++;
-      }
-    });
+  attach(root: ScriptNode | AnchorGroup): void {
+    if (root instanceof StaticAnchor) { this.attachOne(root); return; }
+    for (let i = 0; i < root.anchors.length; i++) this.attachOne(root.anchors[i]);
+  }
+
+  private attachOne(node: ScriptNode): void {
+    if (node.scriptId && !this.running.has(node) && !this.pending.has(node)) {
+      this.pending.add(node);
+      this.pendingVersion++;
+    }
   }
 
   /**
@@ -169,15 +145,17 @@ export class StaticScriptDriver {
    * (FX.relog-leak: a static that only animates has no anchor here any more; the streamer
    * hands its animation host's record back, which ends whatever its hooks started.)
    */
-  detach(root: ScriptNode): void {
-    if (this.running.size > 0 || this.pending.size > 0 || this.waiting.size > 0) {
-      root.traverse(node => {
-        if (this.pending.delete(node)) this.pendingVersion++;
-        this.waiting.delete(node);
-        this.arrived.delete(node);
-        if (this.running.delete(node)) this.deps.stop(node);
-      });
-    }
+  detach(root: ScriptNode | AnchorGroup): void {
+    if (this.running.size === 0 && this.pending.size === 0 && this.waiting.size === 0) return;
+    if (root instanceof StaticAnchor) { this.detachOne(root); return; }
+    for (let i = 0; i < root.anchors.length; i++) this.detachOne(root.anchors[i]);
+  }
+
+  private detachOne(node: ScriptNode): void {
+    if (this.pending.delete(node)) this.pendingVersion++;
+    this.waiting.delete(node);
+    this.arrived.delete(node);
+    if (this.running.delete(node)) this.deps.stop(node);
   }
 
   /**
@@ -224,7 +202,7 @@ export class StaticScriptDriver {
         if (ordered && !this.pending.has(anchor)) continue; // detached since the order was taken
         if (budget && started >= budget.minStarts && now() - t0 >= budget.budgetMs) break;
         this.pending.delete(anchor);
-        const scriptId = anchor.userData[STATIC_SCRIPT_KEY] as number;
+        const scriptId = anchor.scriptId;
         const wait = this.arrived.delete(anchor) ? null : this.deps.scriptPending?.(scriptId) ?? null;
         if (wait) {
           // Started once the files land (next sync), unless it left the

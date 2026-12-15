@@ -8,8 +8,11 @@ import { linkedRecord, linkedRoot } from '../models/PartRecordLink.js';
  * Which record an object has:
  *  - a server object: its own (`ServerObject.record`); the local player: the store's `self` record; a DAT static or scenery anchor: the record `StaticAnchorRecords` links it to;
  *  - a held copy: the COPY's own record (`HeldRecords`; it has no node, C1b-3d-3), never its holder's;
- *  - anything else that still has only a three node (a sky object, the front door's preview figure, a probe): a LOOSE record from the private store below. It is linked to nothing,
+ *  - anything else that still has only a three node (a sky object): a LOOSE record from the private store below. It is linked to nothing,
  *    so nobody writes its pose and its emitters follow the node (`scriptAnchorNode`).
+ *
+ * C13c: a DAT static's or scenery's script anchor and the local player's anchor have no node any more. A static anchor is a record of `world/StaticAnchorRecords` (marked below, so the
+ * script player rides its record: its pose is the record's, its spin and scale are written to it); the player's is the store's `self` record.
  *
  * `scriptAnchor(node)` answers all of them from a node, for the callers that still hold one; a caller that has the record uses it. This module imports no three.
  */
@@ -23,6 +26,14 @@ const nodeOfLoose = new WeakMap<ObjectRecord, Node>();
 let nextLooseGuid = 1;
 
 /** The record `node` is scripted through: the one it is linked to, else its loose record (made on first ask). */
+const staticAnchors = new WeakSet<ObjectRecord>();
+
+/** `rec` is a DAT static's or scenery's script anchor (world/StaticAnchorRecords): the script player writes its scale and spin on the record and rides it with no node. */
+export function markStaticAnchor(rec: ObjectRecord): void { staticAnchors.add(rec); }
+/** `rec` is handed back to its store: it is no static anchor any more (a pooled record is reused by another object). */
+export function unmarkStaticAnchor(rec: ObjectRecord): void { staticAnchors.delete(rec); }
+export function isStaticAnchor(rec: ObjectRecord): boolean { return staticAnchors.has(rec); }
+
 export function scriptAnchor(node: Node): ObjectRecord {
   if (node instanceof ObjectRecord) throw new Error('scriptAnchor takes a three node, not a record: a record is already the anchor');
   const linked = linkedRecord(node);

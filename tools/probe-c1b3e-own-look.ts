@@ -12,12 +12,12 @@
  *   CAST     every weapon is unwielded, the wand is wielded, the combat mode is READ BACK and must be magic (else SKIP/FAIL, never ok), then Flame Bolt I is cast at a spawned drudge:
  *            ok only with a cast on the wire, no refusal text on screen and the figure drawn. The hand glow is read by eye from cast-during.png.
  *   PORTAL   after a teleport (@telepoi) the figure is drawn again at the new place: the self record's pos followed.
- *   (C1b-3e-3, the player has no three model: its script anchor is a childless node and everything else is the self record)
+ *   (C1b-3e-3, the player has no three model; C13c: its script anchor is the self record itself, no node)
  *   EMITTER  an endless emitter on part 12 of the self record (a PhysicsScript CreateParticle hook, played on the record) is live, and is STILL the same live emitter after the LOOK stage's appearance changes
  *            (the old part transplant moved emitters onto the new part nodes; there are no nodes to move now).
  *   SCRIPT   a PartTranslucency hook on the self record lands in its part slot (the feed's input), and a Cloaked-free player takes it.
  *   FIRSTPERSON  the camera in the head fades the player fully (the record's viewerFadeQ is 1e6), the figure stays filed (its drawn stamp still advances), and leaving the head clears the fade.
- *   DUNGEON  a teleport into a dungeon cell: the figure is drawn there, and the script anchor's cell-lighting flag (the emitters' draw pass) is set; back outside it is clear.
+ *   DUNGEON  a teleport into a dungeon cell: the figure is drawn there, and the self record's inCell flag (the script anchor's cell-lighting flag, the emitters' draw pass) is set; back outside it is clear.
  * Screenshots go to <outdir>. Never reads or logs location.search.
  */
 import { join } from 'node:path';
@@ -202,7 +202,7 @@ const fpOut = await read();
 verdict('FIRSTPERSON', fp.faded === 1000000 && fp.parts > 0 && fpDrawn.drawn && fpOut.faded < 1000000, { faded: [fp.faded, fpOut.faded], parts: fp.parts, stamp: [fpDrawn.a, fpDrawn.b] });
 
 // DUNGEON: a teleport into an env cell; the anchor's cell-lighting flag (emitters' draw pass) follows
-const FLAG = `(async () => { const a = await import('/src/effects/ScriptAnchors.ts'); const k = (await import('/src/models/RetailLighting.ts')).CELL_LIGHTING_KEY; const n = a.scriptAnchorNode(${SELF}); return n ? n.userData[k] : 'no-node'; })()`;
+const FLAG = `${SELF}.inCell`; // C13c: the script anchor IS the self record (no node), so its cell-lighting flag is the record's inCell
 const outside = await ev<unknown>(FLAG);
 await adminCommand(page, '@teleloc 0x86020115 [190 -240 -11.5] 1 0 0 0', 'chat');
 await page.waitForTimeout(20_000);

@@ -21,7 +21,7 @@ import { AppearanceManager } from '../packages/renderer/src/models/AppearanceMan
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { itemVisualDescOf } from '../packages/renderer/src/models/WieldedItemVisual.js';
 import { fileHeldCopy } from '../packages/renderer/src/models/HeldRecords.js';
-import { attachHeldChild, buildWieldedItemMesh } from '../packages/renderer/src/dreamweave/frontdoor/preview/heldMesh.js'; // the old three copy tree, kept for the front-door preview: here ONLY the oracle
+import { attachHeldChild, buildWieldedItemMesh } from './_harness/heldMeshOracle.js'; // the old three copy tree, kept for the front-door preview: here ONLY the oracle
 import { applyPartTransforms, collectPartObjects } from '../packages/renderer/src/animation/PartNodePose.js';
 import { MotionCommand } from '../packages/renderer/src/animation/MotionCommands.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';

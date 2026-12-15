@@ -198,9 +198,8 @@ export function makeProbeStreamer(d: ReturnType<typeof openProbeDats>) {
   });
   const deps: LandblockObjectStreamerDeps = {
     cellDb: d.cellDb,
-    addToScene: () => {}, removeFromScene: () => {},
     envCells: {
-      createCellAnchors: () => new THREE.Group(),
+      createCellAnchors: () => ({ visible: true, cellId: 0, anchors: [] }),
       getCellCollisionData: (id) => d.env.getCellCollisionData(id),
       loadEnvCell: (id) => d.env.loadEnvCell(id),
     },
