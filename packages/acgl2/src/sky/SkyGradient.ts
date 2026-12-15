@@ -120,7 +120,7 @@ export class SkyGradient {
       return 0;
     }
     this.idle = 0;
-    this.drawnTris = this.emit(cam, false, this.d.bindFrame);
+    this.drawnTris = this.emit(cam, false, this.bindMain);
     return this.drawnTris;
   }
 
@@ -132,6 +132,9 @@ export class SkyGradient {
     if (!this.active || !this.idx) return 0;
     return this.emit(cam, true, bindFrame);
   }
+
+  /** The deps' `bindFrame`, called as a method of the deps (a deps object may use `this`); one closure for the life of the gradient, so a draw allocates nothing. */
+  private readonly bindMain = (): void => { this.d.bindFrame(); };
 
   private emit(cam: Float64Array, cw: boolean, bindFrame: () => void): number {
     const prog = this.d.program();

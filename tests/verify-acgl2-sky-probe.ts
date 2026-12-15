@@ -12,18 +12,15 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-  Acgl2, ModelLib, RECOMMENDED_DYNAMIC_PARTS, SKY_PROBE_FACE_FORWARD, SKY_PROBE_FAR, SKY_PROBE_HAZE, SKY_PROBE_MOVE_M, SKY_PROBE_NEAR, SKY_PROBE_TOD_JUMP, SKY_PROBE_WATER, SkyPass, SkyProbe, SkyProbeSchedule,
-  particleHostOf, skyProbeFaceView, skyProbeProjection, type SkyFrameInput,
+  Acgl2, SKY_PROBE_FACE_FORWARD, SKY_PROBE_FAR, SKY_PROBE_HAZE, SKY_PROBE_MOVE_M, SKY_PROBE_NEAR, SKY_PROBE_TOD_JUMP, SKY_PROBE_WATER, SkyPass, SkyProbe, SkyProbeSchedule,
+  skyProbeFaceView, skyProbeProjection, type SkyFrameInput,
 } from '../packages/acgl2/src/index.js';
 import { FRAME_OFFSET, viewRotProj } from '../packages/acgl2/src/gl/Ubo.js';
 import { SCHED_PERIOD, SCHED_T, SCHED_TOD, SCHED_X, SCHED_Y, SCHED_Z, type SkyProbeOwner } from '../packages/acgl2/src/sky/SkyProbe.js';
-import * as K from '../packages/renderer/src/dreamweave/gfx/sky/constants.js';
-import { createSkyVeilRecord, setSkyVeilData, veilSphere } from '@ac/world-geom/records/skyVeil.js';
-import type { DayGroup } from '../packages/dat-parser/src/file-types/RegionDesc.js';
-import type { DatFileSource } from '../packages/dat-parser/src/RangedDat.js';
-import { createFakeGl, type FakeCall } from './_harness/acgl2FakeGl.ts';
+import type { FakeCall } from './_harness/acgl2FakeGl.ts';
 import { allocPerFrame, CONTROL_MIN_BYTES_PER_FRAME, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 import { frame, rig } from './_harness/acgl2WorldRig.ts';
+import { DOME, offPathScript, skyRig, withVeil } from './_harness/acgl2SkySynth.ts';
 
 // ------------------------------------------------------------------------------------------------------------- the cube convention
 /** GLES 3.0 table 3.19: the face a direction samples and its (sc, tc, ma). The expected values here are the spec's, not read from the code under test. */
@@ -137,11 +134,13 @@ function setup(over: Partial<SkyFrameInput> = {}, fog: { color: number[]; near: 
   g.setState(5, 50, 5, 0.5, 0.6, 0.9, 10, 0.2, 0.3, 0.4, 2.5);
   const input: SkyFrameInput = { ...SKY_IN, ...over };
   /** One frame: beginFrame then drawSky pass 0 (what the host's frame does); returns the GL calls drawSky made. */
-  const drawFrame = (t = 0, cam: [number, number, number] = [5, 50, 5], patch?: Partial<SkyFrameInput>): FakeCall[] => {
+  const drawFrame = (t = 0, cam: [number, number, number] = [5, 50, 5], patch?: Partial<SkyFrameInput>, opts: { clear?: number[]; pre?: () => void } = {}): FakeCall[] => {
     const f = frame(cam);
     f.sky = { ...input, ...patch, cloudUvTime: t };
+    if (opts.clear) f.skyProbeClear = new Float32Array(opts.clear);
     if (fog) f.env = { ...f.env, fog: { color: new Float32Array(fog.color), near: fog.near, far: fog.far } };
     r.a.beginFrame(f);
+    opts.pre?.(); // raw GL the host does between beginFrame and drawSky (the gpuProbe arms)
     const from = r.fake.log.length;
     r.a.drawSky(TARGET, 0);
     return r.fake.since(from);
@@ -364,6 +363,117 @@ describe('Acgl2 steps its sky probes in drawSky pass 0', () => {
     expect(p.cpuMs[0]).toBe(2.5); // stopped: the last reading stays
   });
 
+  it('the host\'s scissor test is back on after a face, its box untouched; without one a face turns nothing on (gpuProbe scissor arm)', () => {
+    const { r, drawFrame } = setup();
+    r.a.createSkyProbe({ size: 8, periodS: 100 });
+    const gl = r.fake.gl;
+    const calls = drawFrame(0, [5, 50, 5], undefined, { pre: () => { r.a.invalidateGlState(); gl.enable(gl.SCISSOR_TEST); gl.scissor(0, 0, 1, 1); } });
+    expect(attachments(calls)).toHaveLength(1);
+    const sc = calls.filter((c) => (c.name === 'enable' || c.name === 'disable') && c.args[0] === gl.SCISSOR_TEST).map((c) => c.name);
+    expect(sc).toEqual(['disable', 'enable']); // off for the face's clear and draws, then the host's back
+    expect(calls.findIndex((c) => c.name === 'disable' && c.args[0] === gl.SCISSOR_TEST)).toBeLessThan(calls.findIndex((c) => c.name === 'clear'));
+    expect(calls.filter((c) => c.name === 'scissor')).toHaveLength(0);
+    expect(gl.isEnabled(gl.SCISSOR_TEST)).toBe(true);
+    // control: no host scissor, nothing is turned on by the face
+    const { r: r2, drawFrame: draw2 } = setup();
+    r2.a.createSkyProbe({ size: 8, periodS: 100 });
+    const c2 = draw2(0);
+    expect(c2.filter((c) => c.name === 'enable' && c.args[0] === r2.fake.gl.SCISSOR_TEST)).toHaveLength(0);
+    expect(r2.fake.gl.isEnabled(r2.fake.gl.SCISSOR_TEST)).toBe(false);
+  });
+
+  it('with RASTERIZER_DISCARD on (gpuProbe discard arm) no face is taken, the schedule is not spent, and the next frame without it draws face 0', () => {
+    const { r, drawFrame } = setup();
+    const p = r.a.createSkyProbe({ size: 8, periodS: 100 })!;
+    const gl = r.fake.gl, RD = 0x8c89;
+    const calls = drawFrame(0, [5, 50, 5], undefined, { pre: () => { r.a.invalidateGlState(); gl.enable(RD); } });
+    expect(attachments(calls)).toHaveLength(0);
+    expect(calls.filter((c) => c.name === 'clear')).toHaveLength(0);
+    expect(p.state.faces).toBe(0);
+    expect(p.state.restarts).toBe(0);
+    expect(p.ready).toBe(false);
+    gl.disable(RD);
+    expect(attachments(drawFrame(0.01))).toEqual([gl.TEXTURE_CUBE_MAP_POSITIVE_X]);
+  });
+
+  it('a face clears to the colour the host cleared its frame to (`skyProbeClear`: the scene background with the fog off), else the fog colour, else black', () => {
+    const { r, drawFrame } = setup();
+    r.a.createSkyProbe({ size: 8, periodS: 100 });
+    expect(drawFrame(0, [5, 50, 5], undefined, { clear: [0.1, 0.2, 0.3] }).find((c) => c.name === 'clearColor')!.args.slice(0, 4)).toEqual([expect.closeTo(0.1, 6), expect.closeTo(0.2, 6), expect.closeTo(0.3, 6), 1]);
+    // the host's colour wins over the frame's fog (the host already applied its own fog rule)
+    const f = setup({}, { color: [0.25, 0.5, 0.75], near: 10, far: 200 });
+    f.r.a.createSkyProbe({ size: 8, periodS: 100 });
+    expect(f.drawFrame(0, [5, 50, 5], undefined, { clear: [0.4, 0.4, 0.4] }).find((c) => c.name === 'clearColor')!.args.slice(0, 3)).toEqual([expect.closeTo(0.4, 6), expect.closeTo(0.4, 6), expect.closeTo(0.4, 6)]);
+  });
+
+  it('making the cube puts the draw framebuffer back (a consumer may create a probe between its own draws)', () => {
+    const { r } = setup();
+    const gl = r.fake.gl;
+    const fb = gl.createFramebuffer()!;
+    r.a.cache.bindDrawFramebuffer(fb);
+    const from = r.fake.log.length;
+    r.a.createSkyProbe({ size: 8, periodS: 1 });
+    const binds = r.fake.since(from).filter((c) => c.name === 'bindFramebuffer' && c.args[0] === gl.DRAW_FRAMEBUFFER);
+    expect(binds.length).toBeGreaterThan(0);
+    expect(binds[binds.length - 1].args[1]).toBe(fb);
+    expect(r.a.cache.drawFramebuffer).toBe(fb);
+  });
+
+  it('a make that fails inside a step still hands the host its target back (a scene target is a non-null framebuffer)', () => {
+    const { r, drawFrame } = setup();
+    const gl = r.fake.gl;
+    const p = r.a.createSkyProbe({ size: 8, periodS: 100 })!;
+    drawFrame(0);
+    p.contextLost();
+    r.fake.setOptions({ incompleteFramebuffer: true });
+    const scene = gl.createFramebuffer()!;
+    const f = frame([5, 50, 5]); f.sky = { ...SKY_IN, cloudUvTime: 0.2 };
+    r.a.beginFrame(f);
+    const from = r.fake.log.length;
+    r.a.drawSky({ framebuffer: scene, width: 64, height: 48 }, 0);
+    const calls = r.fake.since(from);
+    expect(p.state.failed).toBe(true);
+    const lastFb = [...calls].reverse().find((c) => c.name === 'bindFramebuffer' && c.args[0] === gl.DRAW_FRAMEBUFFER || c.name === 'bindFramebuffer' && c.args[0] === gl.FRAMEBUFFER)!;
+    expect(lastFb.args[1]).toBe(scene);
+  });
+
+  it('ONE face per frame across all probes: two probes take turns, neither starves, and a frame never carries two faces', () => {
+    const { r, drawFrame } = setup();
+    const a = r.a.createSkyProbe({ size: 8, periodS: 0 })!, b = r.a.createSkyProbe({ size: 8, periodS: 0 })!;
+    for (let k = 0; k < 20; k++) expect(attachments(drawFrame(k * 0.016)), `frame ${k}`).toHaveLength(1);
+    expect(a.state.faces + b.state.faces).toBe(20);
+    expect(Math.abs(a.state.faces - b.state.faces)).toBeLessThanOrEqual(1);
+    expect(a.ready && b.ready).toBe(true);
+    // with a long period both still finish their first cycle, one face a frame in all: 12 frames
+    const t = setup();
+    const c = t.r.a.createSkyProbe({ size: 8, periodS: 100 })!, d = t.r.a.createSkyProbe({ size: 8, periodS: 100 })!;
+    for (let k = 0; k < 12; k++) expect(attachments(t.drawFrame(k * 0.016))).toHaveLength(1);
+    expect([c.state.faces, d.state.faces]).toEqual([6, 6]);
+  });
+
+  it('a disposed probe leaves the core\'s list at once', () => {
+    const { r } = setup();
+    const list = (): unknown[] => (r.a as unknown as { skyProbes: unknown[] }).skyProbes;
+    const a = r.a.createSkyProbe({ size: 8, periodS: 1 })!, b = r.a.createSkyProbe({ size: 8, periodS: 1 })!;
+    expect(list()).toHaveLength(2);
+    a.dispose();
+    expect(list()).toEqual([b]);
+    b.dispose();
+    expect(list()).toHaveLength(0);
+  });
+
+  it('SkyGradient calls its deps\' bindFrame as a method of the deps (a deps object may use `this`)', () => {
+    const { r, g, drawFrame } = setup();
+    const gg = g as unknown as { d: { program(): unknown; bindFrame(): void } };
+    const orig = gg.d;
+    const deps = { gl: (orig as never as { gl: unknown }).gl, cache: (orig as never as { cache: unknown }).cache, executor: (orig as never as { executor: unknown }).executor, program: () => orig.program(), calls: 0,
+      bindFrame(this: { calls: number }): void { this.calls++; orig.bindFrame(); } };
+    gg.d = deps as never;
+    drawFrame(0);
+    expect(deps.calls).toBe(1);
+    void r;
+  });
+
   it('refuses a bad size or period', () => {
     const { r } = setup();
     expect(() => new SkyProbe(r.a as unknown as SkyProbeOwner, { size: 0, periodS: 1 })).toThrow();
@@ -377,60 +487,58 @@ describe('Acgl2 steps its sky probes in drawSky pass 0', () => {
   });
 });
 
+
+// ------------------------------------------------------------------------------------------------------------- off = today, against the parent's call stream
+/**
+ * Golden values printed by the SAME script (`offPathScript`, tests/_harness/acgl2SkySynth.ts) run on origin/acgl2 as it stood before the sky probe (3337c721), through the real
+ * `beginFrame` / `drawSky(t, 0)` / `drawSky(t, 1)` path with NO probe: per configuration, the run-length GL call tokens of two steady frames and the `drawSky` return values. A no-behaviour-change
+ * refactor of `SkyGradient.draw`, `SkyPass.draw` and `SkyVeil.draw` is proven only by values taken from the old code, never by comparing the new code with itself.
+ */
+const PARENT_GOLDEN: Record<string, { frames: string[]; drawn: number[] }> = {
+  "gradient+veil": {
+    frames: [
+      "useProgram,disable,uniform3fv*2,uniform4fv*2,bindVertexArray,drawElements(3),bindVertexArray,useProgram*2,enable,uniformMatrix3fv,uniform1f,bindVertexArray,drawElements(27072),useProgram,blendFuncSeparate,disable,uniformMatrix3fv,uniform1f,uniform2fv,bindVertexArray,drawArrays(5),bindVertexArray,useProgram,disable,enable,uniformMatrix4fv,uniform4f*2,uniform1f,enable,blendFuncSeparate,uniform2i,drawElements(6),uniformMatrix4fv,uniform4f*2,uniform1f,uniform2i,drawElements(6),uniformMatrix4fv,uniform4f*2,uniform1f,uniform2i,drawElements(6)",
+      "useProgram,disable,uniform3fv*2,uniform4fv*2,bindVertexArray,drawElements(3),bindVertexArray,useProgram*2,enable,uniformMatrix3fv,uniform1f,bindVertexArray,drawElements(27072),useProgram,blendFuncSeparate,disable,uniformMatrix3fv,uniform1f,uniform2fv,bindVertexArray,drawArrays(5),bindVertexArray,useProgram,disable,enable,uniformMatrix4fv,uniform4f*2,uniform1f,enable,blendFuncSeparate,uniform2i,drawElements(6),uniformMatrix4fv,uniform4f*2,uniform1f,uniform2i,drawElements(6),uniformMatrix4fv,uniform4f*2,uniform1f,uniform2i,drawElements(6)",
+    ],
+    drawn: [5, 0, 5, 0],
+  },
+  "gradient only": {
+    frames: [
+      "useProgram,disable,uniform3fv*2,uniform4fv*2,bindVertexArray,drawElements(3),bindVertexArray,useProgram,uniformMatrix4fv,uniform4f*2,uniform1f,enable,uniform2i,drawElements(6),uniformMatrix4fv,uniform4f*2,uniform1f,uniform2i,drawElements(6),uniformMatrix4fv,uniform4f*2,uniform1f,uniform2i,drawElements(6),uniformMatrix4fv,uniform4f*2,uniform1f,uniform2i,drawElements(6)",
+      "useProgram,disable,uniform3fv*2,uniform4fv*2,bindVertexArray,drawElements(3),bindVertexArray,useProgram,uniformMatrix4fv,uniform4f*2,uniform1f,enable,uniform2i,drawElements(6),uniformMatrix4fv,uniform4f*2,uniform1f,uniform2i,drawElements(6),uniformMatrix4fv,uniform4f*2,uniform1f,uniform2i,drawElements(6),uniformMatrix4fv,uniform4f*2,uniform1f,uniform2i,drawElements(6)",
+    ],
+    drawn: [5, 0, 5, 0],
+  },
+  "veil, gradient inactive": {
+    frames: [
+      "disable,useProgram,enable,uniformMatrix3fv,uniform1f,bindVertexArray,drawElements(27072),useProgram,blendFuncSeparate,disable,uniformMatrix3fv,uniform1f,uniform2fv,bindVertexArray,drawArrays(5),bindVertexArray,useProgram,disable,enable,uniformMatrix4fv,uniform4f*2,uniform1f,enable,blendFuncSeparate,uniform2i,drawElements(6),uniformMatrix4fv,uniform4f*2,uniform1f,uniform2i,drawElements(6),uniformMatrix4fv,uniform4f*2,uniform1f,uniform2i,drawElements(6)",
+      "disable,useProgram,enable,uniformMatrix3fv,uniform1f,bindVertexArray,drawElements(27072),useProgram,blendFuncSeparate,disable,uniformMatrix3fv,uniform1f,uniform2fv,bindVertexArray,drawArrays(5),bindVertexArray,useProgram,disable,enable,uniformMatrix4fv,uniform4f*2,uniform1f,enable,blendFuncSeparate,uniform2i,drawElements(6),uniformMatrix4fv,uniform4f*2,uniform1f,uniform2i,drawElements(6),uniformMatrix4fv,uniform4f*2,uniform1f,uniform2i,drawElements(6)",
+    ],
+    drawn: [4, 0, 4, 0],
+  },
+  "gradient+veil, fog override": {
+    frames: [
+      "useProgram,disable,uniform3fv*2,uniform4fv*2,bindVertexArray,drawElements(3),bindVertexArray,useProgram*2,enable,uniformMatrix3fv,uniform1f,bindVertexArray,drawElements(27072),useProgram,blendFuncSeparate,disable,uniformMatrix3fv,uniform1f,uniform2fv,bindVertexArray,drawArrays(5),bindVertexArray,useProgram,disable,enable,uniformMatrix4fv,uniform4f*2,uniform1f,enable,blendFuncSeparate,uniform2i,drawElements(6),uniformMatrix4fv,uniform4f*2,uniform1f,uniform2i,drawElements(6),uniformMatrix4fv,uniform4f*2,uniform1f,uniform2i,drawElements(6)",
+      "useProgram,disable,uniform3fv*2,uniform4fv*2,bindVertexArray,drawElements(3),bindVertexArray,useProgram*2,enable,uniformMatrix3fv,uniform1f,bindVertexArray,drawElements(27072),useProgram,blendFuncSeparate,disable,uniformMatrix3fv,uniform1f,uniform2fv,bindVertexArray,drawArrays(5),bindVertexArray,useProgram,disable,enable,uniformMatrix4fv,uniform4f*2,uniform1f,enable,blendFuncSeparate,uniform2i,drawElements(6),uniformMatrix4fv,uniform4f*2,uniform1f,uniform2i,drawElements(6),uniformMatrix4fv,uniform4f*2,uniform1f,uniform2i,drawElements(6)",
+    ],
+    drawn: [5, 0, 5, 0],
+  },
+};
+
+describe('off = today: with no probe the sky path issues exactly the parent\'s GL calls', () => {
+  it('objects, the Veil with stars, an inactive gradient and the fog override: the call tokens and draw counts equal the golden values from origin/acgl2 before the probe', () => {
+    const got = offPathScript();
+    expect(Object.keys(got)).toEqual(Object.keys(PARENT_GOLDEN));
+    for (const name of Object.keys(PARENT_GOLDEN)) {
+      expect(got[name].drawn, `${name}: drawSky return values`).toEqual(PARENT_GOLDEN[name].drawn);
+      expect(got[name].frames.length, `${name}: frames`).toBe(PARENT_GOLDEN[name].frames.length);
+      for (let k = 0; k < got[name].frames.length; k++) expect(got[name].frames[k], `${name}: frame ${k + 1}`).toBe(PARENT_GOLDEN[name].frames[k]);
+    }
+  });
+});
+
 // ------------------------------------------------------------------------------------------------------------- what a face's SkyPass / Veil draw does
-const S_DOME = 0x08000001;
-const TEX_DOME = 0x06000001;
-const DOME = K.REPLACED_GFX_IDS[0];
 const CAM = new Float64Array([0, 0, 0]);
-
-function surfaceBytes(type: number, tex: number): Uint8Array {
-  const d = new DataView(new ArrayBuffer(24));
-  d.setUint32(0, type, true); d.setUint32(4, tex, true); d.setUint32(8, 0, true);
-  d.setFloat32(12, 0, true); d.setFloat32(16, 0, true); d.setFloat32(20, 1, true);
-  return new Uint8Array(d.buffer);
-}
-
-/** An Acgl2 whose `sky` is a SkyPass over a day group of `objects` (each: gfx and the DAT properties word), every one a quad. */
-function skyRig(objects: Array<{ gfx: number; properties: number }>) {
-  const fake = createFakeGl();
-  const a = new Acgl2({ gl: fake.gl, dynamicParts: RECOMMENDED_DYNAMIC_PARTS });
-  expect(a.finishPrograms()).toBeNull();
-  const files = new Map<number, Uint8Array>([[S_DOME, surfaceBytes(0x2, TEX_DOME)]]);
-  const portal: DatFileSource = { getFileData: (id: number) => (files.get(id)?.buffer as ArrayBuffer | undefined) ?? null, hasFile: (id: number) => files.has(id) };
-  const lib = new ModelLib({ portal }, a.arena!, a.textures!, a.surfaces!);
-  a.world!.store = lib;
-  (lib.decoder as unknown as Record<string, unknown>).getRGBA = () => ({ data: new Uint8Array(4 * 4 * 4).fill(9), width: 4, height: 4 });
-  const quadMesh = [-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0];
-  const recs = new Map<number, unknown>();
-  for (const o of objects) {
-    const mesh = lib.addCellObject({
-      positions: new Float32Array(quadMesh), normals: new Float32Array(12).map((_, i) => (i % 3 === 2 ? 1 : 0)), uvs: new Float32Array(8),
-      indices: new Uint16Array([0, 1, 2, 0, 2, 3]), surfaceIndices: [0, 0],
-    }, [S_DOME]);
-    recs.set(o.gfx, { objId: o.gfx, parts: [{ gfxId: o.gfx, chain: mesh.chain, local: new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), index: 0, scale: null }], key: 0, refs: 0 });
-  }
-  const host = lib as unknown as Record<string, unknown>;
-  host.objectFor = (id: number) => recs.get(id) ?? null;
-  host.retainObject = () => undefined; host.releaseObject = () => undefined; host.arcEdgeFadeSurfaces = () => [];
-  const key = (begin: number) => ({ begin, dirBright: 1, dirHeading: 0, dirPitch: 0, dirColor: 0, ambBright: 1, ambColor: 0, minWorldFog: 0, maxWorldFog: 0, worldFogColor: 0, worldFog: 0, skyObjReplace: [] });
-  const group = { chanceOfOccur: 1, dayName: 'Synth', skyObjects: objects.map((o) => ({ beginTime: 0, endTime: 1, beginAngle: 0, endAngle: 0, texVelocityX: 0, texVelocityY: 0, defaultGFXObjectId: o.gfx, defaultPESObjectId: 0, properties: o.properties })), skyTime: [key(0), key(1)] } as unknown as DayGroup;
-  const sky = new SkyPass(particleHostOf(a, lib), [group]);
-  (a as unknown as { sky: SkyPass }).sky = sky; // the core's own sky is attached by attachDats; this rig has no dats
-  return { a, fake, sky };
-}
-
-function withVeil(sky: SkyPass): void {
-  const size = 2, n = 5;
-  const dir = new Float32Array(n * 3), color = new Float32Array(n * 3).fill(0.5), sigma = new Float32Array(n).fill(1), halo = new Float32Array(n);
-  for (let i = 0; i < n; i++) dir[i * 3 + 2] = 1;
-  const rec = createSkyVeilRecord();
-  expect(setSkyVeilData(rec, [0, 1, 2, 3, 4, 5].map((f) => new Uint8Array(size * size * 4).fill(10 + f)), size, { count: n, dir, color, sigma, halo })).toBe(true);
-  const sp = veilSphere(), st = rec.stars!;
-  sky.veil.setCube(rec.faces!, rec.cubeSize); sky.veil.setSphere(sp.positions, sp.indices); sky.veil.setStars(st.dir, st.color, st.sigma, st.halo, st.count);
-  sky.veil.domeGfx.push(DOME);
-  sky.veil.setState(new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]), 0.75, 2, 64);
-  sky.veil.active = true;
-}
 
 describe('a face\'s SkyPass draw', () => {
   const FRAME_IN: SkyFrameInput = { dayGroup: 0, timeOfDay: 0.5, weatherEnabled: true, playerOutside: true, fogOverrideActive: false, cloudUvTime: 0, follow: false };
@@ -528,5 +636,34 @@ describe('a probe face allocates nothing per frame once the objects exist', () =
     const ctl = positiveControl();
     expect(ctl.bytesPerFrame, describeAlloc(ctl)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
     r.fake.setQuiet(false);
+  });
+
+  it('through a SkyPass with the Veil: a face with the stars hidden allocates nothing; with the stars drawn it costs no more than the frame\'s own sky draw does (the same star draw), with a positive control', () => {
+    const measure = (stars: 'hide' | 'scaled'): { step: number; baseline: number } => {
+      const r = skyRig([{ gfx: DOME, properties: 0 }, { gfx: 0x01000a00, properties: 0 }, { gfx: 0x01000a01, properties: 0 }]);
+      withVeil(r.sky);
+      const p = r.a.createSkyProbe({ size: 32, periodS: 0, mipmaps: true, stars, excludeWeather: true })!;
+      const f = frame([0, 0, 0]); f.sky = { ...SKY_IN, cloudUvTime: 0 };
+      r.a.beginFrame(f);
+      for (let k = 0; k < 8; k++) r.a.drawSky(TARGET, 0);
+      expect(p.ready).toBe(true);
+      const step = (r.a as unknown as { stepSkyProbes(t: typeof TARGET): void }).stepSkyProbes.bind(r.a);
+      r.fake.setQuiet(true);
+      const faces0 = p.state.faces;
+      for (let i = 0; i < 12; i++) step(TARGET);
+      expect(p.state.faces).toBe(faces0 + 12);
+      const got = allocPerFrame(() => step(TARGET), { frames: 2000, warmup: 20000 });
+      const base = allocPerFrame(() => { r.sky.draw(0); }, { frames: 2000, warmup: 20000 }); // the frame's own pass-0 sky draw: no probe involved
+      console.log(`SkyProbe step (SkyPass + Veil, stars ${stars}): ${describeAlloc(got)}; frame sky draw: ${describeAlloc(base)}`);
+      r.fake.setQuiet(false);
+      return { step: got.bytesPerFrame, baseline: base.bytesPerFrame };
+    };
+    const hide = measure('hide');
+    expect(hide.step).toBeGreaterThan(-1);
+    expect(hide.step).toBeLessThan(8);
+    const scaled = measure('scaled');
+    expect(scaled.step).toBeLessThanOrEqual(scaled.baseline + 8);
+    const ctl = positiveControl();
+    expect(ctl.bytesPerFrame, describeAlloc(ctl)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
   });
 });

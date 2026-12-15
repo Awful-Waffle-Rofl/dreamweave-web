@@ -228,6 +228,11 @@ export interface FrameInput {
    * omitted = no sky state is evaluated (a host that keeps three.js drawing the sky passes none).
    */
   sky?: SkyFrameInput;
+  /**
+   * The colour the host cleared this frame to (fog colour while the fog is on outdoors, else the scene background, else black; display-encoded rgb), for a sky probe's faces to clear to the
+   * same colour where no sky draw covers them. Read during the frame only (the host may reuse the array). Absent: a probe clears to the fog colour, else black.
+   */
+  skyProbeClear?: ArrayLike<number>;
 }
 
 /**
@@ -1132,6 +1137,8 @@ export class Acgl2 {
   private lastFrame: FrameInput | null = null;
   /** The sky probes `createSkyProbe` made, stepped by `drawSky(t, 0)` (empty = nothing runs). */
   private readonly skyProbes: SkyProbe[] = [];
+  /** Where the next `stepSkyProbes` starts looking for a probe with a face due (round robin: with two probes at periodS 0 neither starves). */
+  private skyProbeNext = 0;
 
   /** The anisotropy last asked for, so a terrain array made by a later `attachDats` starts at it. */
   private wantAniso = 1;
@@ -1379,15 +1386,25 @@ export class Acgl2 {
     return p;
   }
 
-  /** Step every sky probe (pass 0 of `drawSky`, after its own draws): one face each at most, then the host's target and the world's Frame block are bound again. */
+  /** A disposed probe leaves the list at once (`SkyProbe.dispose` calls this). */
+  releaseSkyProbe(p: SkyProbe): void {
+    const i = this.skyProbes.indexOf(p);
+    if (i >= 0) this.skyProbes.splice(i, 1);
+  }
+
+  /**
+   * Step the sky probes (pass 0 of `drawSky`, after its own draws): ONE face per frame across all of them, however many probes exist (a haze probe and a water probe never double the
+   * frame's cost). The probes take turns, starting after the one that drew last; a probe with no face due costs one schedule check. Then the host's target and the world's Frame block are bound again.
+   */
   private stepSkyProbes(t: DrawTarget): void {
     const f = this.lastFrame, w = this.world, ps = this.skyProbes;
     if (!f || !w) return;
+    const n = ps.length;
     let drew = false;
-    for (let i = ps.length - 1; i >= 0; i--) {
+    for (let k = 0, i = this.skyProbeNext % (n || 1); k < n && !drew; k++, i = i + 1 >= n ? 0 : i + 1) {
       const p = ps[i];
-      if (p.isDisposed) { ps.splice(i, 1); continue; }
-      if (p.step(f, w.frameUboInput, t.height)) drew = true;
+      if (p.isDisposed) continue;
+      if (p.step(f, w.frameUboInput, t.height)) { drew = true; this.skyProbeNext = i + 1; }
     }
     if (drew) { this.bindTarget(t); this.ubos?.bind(); }
   }

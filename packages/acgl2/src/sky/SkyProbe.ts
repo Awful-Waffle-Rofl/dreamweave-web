@@ -22,17 +22,20 @@
  * ---- The Frame block ------------------------------------------------------------------------------------------------------------
  * A face needs its own view and projection, and the sky shaders read both from the Frame block. The probe owns a second one-row `FrameUbos` (the way a scene viewport does) and writes the face's
  * `proj * viewRotation` into it with the frame's sun, ambient, fog and clock copied from the world's last Frame input (`World.frameUboInput`); `outputSrgb` is always true (the cube holds
- * display-encoded bytes). The world's own Frame block is never rewritten, and is bound again when the face is done. Near and far are the old `CubeCamera(0.1, 1e6)`: the sky never reads depth, so they only clip.
+ * display-encoded bytes). A face clears to `FrameInput.skyProbeClear` (the colour the host cleared its own frame to: fog, else the scene background, else black), or the fog colour / black when the host does not say.
+ * Alpha: sky objects blend with alpha factors that follow their colour factors, so the cube's alpha is not guaranteed 1: read `.rgb`. The world's own Frame block is never rewritten, and is bound again when the face is done. Near and far are the old `CubeCamera(0.1, 1e6)`: the sky never reads depth, so they only clip.
  *
  * ---- Cadence --------------------------------------------------------------------------------------------------------------------
  * `SkyProbeSchedule` is the old `WaterSkySchedule` with its six-face "full" step removed (a refresh must never land as a six-face spike): a cycle of six faces, ONE per frame, starts when the
  * sky's cloud clock (`SkyFrameInput.cloudUvTime`, so a frozen time of day pins it) has advanced `periodS` since the last cycle started. A cycle RESTARTS from face 0 at once on the first step, a day-group
  * or sky-signature change, a time-of-day step over 0.01, the clock running backwards, a camera move over 100 m in one frame (a teleport; the old `WATER_SKY_TOD_JUMP`, `WATER_SKY_MOVE_M`), or `invalidate()`.
+ * A frozen cloud clock (the debug time-of-day freeze holds it) never advances `periodS`, so a probe with a period above zero draws its first cycle and then never refreshes; a zero period draws a face every frame.
  * The cube keeps its old faces while a restarted cycle refills it (as the old capture kept the old cube bound), so `ready` stays true once all six faces have been drawn once.
  *
  * ---- Driving it -----------------------------------------------------------------------------------------------------------------
  * `Acgl2.createSkyProbe(opts)` makes one; `Acgl2.drawSky(t, 0)` steps every probe at its end (after its own pass-0 draws, with a `FrameInput.sky`, on a frame the sky draws), then rebinds the host's target
- * and the world's Frame block. No probe, no step: nothing is allocated, bound or drawn. The first step after a context restore rebuilds the GL objects (`ready` is false until all six faces are drawn again).
+ * and the world's Frame block. ONE face per frame across ALL probes (they take turns), so a haze probe and a water probe together cost what one does. A face puts back what it changed: the host's scissor test
+ * (box untouched) and, through the state cache, the draw framebuffer; it takes no face while RASTERIZER_DISCARD is on (the host's gpuProbe arms). No probe, no step: nothing is allocated, bound or drawn. The first step after a context restore rebuilds the GL objects (`ready` is false until all six faces are drawn again).
  *
  * Allocation: a frame allocates nothing once the objects exist (the doubles go through typed arrays, README "Allocation rules").
  */
@@ -44,6 +47,9 @@ import { TEX_UNIT_SKY_VEIL } from '../gl/Units.js';
 import type { SkyGradient } from './SkyGradient.js';
 import type { SkyFrameInput, SkyPass, SkyProbeDraw } from './SkyPass.js';
 import type { SkyVeilHost } from './SkyVeil.js';
+
+/** WebGL2 RASTERIZER_DISCARD (absent from the WebGL1 context type). The host's gpuProbe 'discard' arm sets it: a face would draw nothing. */
+const RASTERIZER_DISCARD = 0x8c89;
 
 /** How the Veil's star points draw in a face: not at all, scaled to the face's texels, or at a fixed splat pixel ratio. */
 export type SkyProbeStars = 'hide' | 'scaled' | { readonly pixelRatio: number };
@@ -154,6 +160,8 @@ export interface SkyProbeOwner {
   readonly programs: ProgramSet | null;
   readonly sky: SkyPass | null;
   readonly skyGradient: SkyGradient | null;
+  /** Called by `SkyProbe.dispose` so the owner drops the probe at once (it would otherwise find out on its next sky frame). */
+  releaseSkyProbe?(p: SkyProbe): void;
 }
 
 /** What the probe reads of the frame (`FrameInput` satisfies it). */
@@ -161,6 +169,8 @@ export interface SkyProbeFrame {
   readonly cameraPos: Float64Array;
   readonly proj: ArrayLike<number>;
   readonly sky?: SkyFrameInput;
+  /** The colour the host cleared its own frame to (fog colour, else the scene background, else black; display-encoded rgb). Absent: the fog colour, else black. */
+  readonly skyProbeClear?: ArrayLike<number>;
 }
 
 /** `SkyProbe.state`: scalars only. */
@@ -248,6 +258,7 @@ export class SkyProbe {
     const tex = gl.createTexture();
     const fbo = gl.createFramebuffer();
     if (!tex || !fbo) { this.state.failed = true; return; }
+    const prevFb = cache.drawFramebuffer;
     cache.unpackDefaults();
     cache.bindTextureCube(TEX_UNIT_SKY_VEIL, tex);
     gl.texStorage2D(gl.TEXTURE_CUBE_MAP, levels, gl.RGBA8, this.size, this.size);
@@ -258,7 +269,7 @@ export class SkyProbe {
     cache.bindDrawFramebuffer(fbo);
     gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_CUBE_MAP_POSITIVE_X, tex, 0);
     const status = gl.checkFramebufferStatus(gl.DRAW_FRAMEBUFFER);
-    cache.bindDrawFramebuffer(null);
+    cache.bindDrawFramebuffer(prevFb === undefined ? null : prevFb); // what was bound goes back (a consumer may create a probe mid-draw); unknown: null, which the shadow then says
     cache.bindTextureCube(TEX_UNIT_SKY_VEIL, null);
     cache.note(10);
     if (status !== gl.FRAMEBUFFER_COMPLETE) { gl.deleteTexture(tex); gl.deleteFramebuffer(fbo); this.state.failed = true; return; }
@@ -275,6 +286,10 @@ export class SkyProbe {
     if (this.disposed || this.state.failed) return false;
     const owner = this.owner, sky = f.sky, pass = owner.sky;
     if (!sky || !owner.programs) return false;
+    const gl = owner.gl, cache = owner.cache;
+    // The host's gpuProbe arms (measurement only): RASTERIZER_DISCARD would drop the face's clear and draws while the schedule marked it drawn, so no face is taken while it is on; and
+    // the scissor test, which the face turns off, is put back afterwards with its box untouched.
+    if (gl.isEnabled(RASTERIZER_DISCARD)) return false;
     this.steps++;
     const cam = f.cameraPos, sin = this.schedule.in;
     sin[SCHED_T] = sky.cloudUvTime; sin[SCHED_TOD] = sky.timeOfDay; sin[SCHED_X] = cam[0]; sin[SCHED_Y] = cam[1]; sin[SCHED_Z] = cam[2];
@@ -284,23 +299,23 @@ export class SkyProbe {
     const st = this.state;
     st.restarts = this.schedule.restarts; st.nextFace = this.schedule.nextFace; st.cycling = st.nextFace >= 0;
     if (face < 0) return false;
-    if (!this.made) { this.make(); if (!this.made) return false; }
+    if (!this.made) { this.make(); if (!this.made) return true; } // true even on a failed make: it touched the draw framebuffer, so the caller binds its target again
     const clock = this.clock, tm = this.tm;
     if (clock) tm[0] = clock();
-    const gl = owner.gl, cache = owner.cache;
     // The face's Frame block: its own view and projection, the frame's light, fog and clock.
     const u = this.ubo, v = this.view, fv = FACE_VIEWS[face];
     for (let k = 0; k < 16; k++) v[k] = fv[k];
     u.sunDir = main.sunDir; u.sunColor = main.sunColor; u.ambient = main.ambient; u.objectAmbientScale = main.objectAmbientScale; u.fog = main.fog;
     u.time = main.time; u.mipBias = main.mipBias; u.landTexScale = main.landTexScale;
     this.ubos!.updateFrameBlock(u);
-    // The target: this face, whole, unscissored, colour writes on, cleared to the fog colour (black without fog), as the host clears its own frame.
+    // The target: this face, whole, unscissored, colour writes on, cleared to the colour the host cleared its own frame to (`skyProbeClear`: fog, else the scene background, else black), or the fog colour / black when the host did not say.
     cache.bindDrawFramebuffer(this.fbo);
     gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_CUBE_MAP_POSITIVE_X + face, this.tex, 0);
     cache.viewport(0, 0, this.size, this.size);
+    const scissored = gl.isEnabled(gl.SCISSOR_TEST);
     cache.setScissorTest(false);
     cache.colorMask(true, true, true, true);
-    const fog = main.fog, c = fog ? fog.color : this.black;
+    const fog = main.fog, hc = f.skyProbeClear, c = hc ?? (fog ? fog.color : this.black);
     gl.clearColor(c[0], c[1], c[2], 1);
     gl.clear(gl.COLOR_BUFFER_BIT);
     cache.note(4);
@@ -320,6 +335,7 @@ export class SkyProbe {
       st.cycles++;
       if (this.mipmaps) { cache.bindDrawFramebuffer(null); cache.bindTextureCube(TEX_UNIT_SKY_VEIL, this.tex); gl.generateMipmap(gl.TEXTURE_CUBE_MAP); cache.bindTextureCube(TEX_UNIT_SKY_VEIL, null); cache.note(3); }
     }
+    if (scissored) cache.setScissorTest(true); // the host's scissor (its box was never touched) goes back
     cache.frontFace(gl.CCW); // the faces drew with CW as the front face: leave the state as every other acgl2 draw expects it
     if (clock) { const m = this.cpuMs; tm[1] = clock() - tm[0]; m[0] = tm[1]; if (tm[1] > m[1]) m[1] = tm[1]; }
     return true;
@@ -337,6 +353,7 @@ export class SkyProbe {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.owner.releaseSkyProbe?.(this);
     const gl = this.owner.gl;
     if (this.tex) gl.deleteTexture(this.tex);
     if (this.fbo) gl.deleteFramebuffer(this.fbo);
