@@ -348,3 +348,45 @@ describe('acgl2 Executor: the cell clip (partClip, BUG.outside-viewer-wall)', ()
     }
   });
 });
+
+describe('acgl2 Executor: the clip rectangle math (clipBox through partClip)', () => {
+  /** One record whose part sits in group 1 = `rect` (NDC x0, y0, x1, y1) on a `w` x `h` target: the scissor box it drew under (null = none). */
+  function boxFor(rect: number[], w: number, h: number): number[] | null {
+    const r = rig();
+    const group = new Int32Array(4), stamp = new Int32Array(4);
+    stamp[1] = 1; group[1] = 1;
+    r.exec.partClip = { group, stamp, now: 1, rects: new Float64Array([1, 1, -1, -1, ...rect]), width: w, height: h };
+    r.exec.execute(list([[0, 0, 1, 0, 0, 3]]), 1, r.ctx);
+    const calls = r.fake.log.filter((c) => c.name === 'scissor');
+    return calls.length === 0 ? null : (calls[calls.length - 1].args as number[]);
+  }
+
+  it('an off-centre rectangle on a non-square target: bottom-left origin, X and Y not mirrored, a pixel of margin each side', () => {
+    // (0.25, -0.75, 0.75, -0.25) on 800 x 600: x 0.625 -> 500, 0.875 -> 700; y 0.125 -> 75, 0.375 -> 225
+    expect(boxFor([0.25, -0.75, 0.75, -0.25], 800, 600)).toEqual([499, 74, 202, 152]);
+    // wide and short target: width and height are not swapped
+    expect(boxFor([-0.5, -0.25, 0.5, 0.25], 1000, 200)).toEqual([249, 74, 502, 52]);
+  });
+
+  it('a rectangle past an edge is clamped to the target on every side', () => {
+    expect(boxFor([-1.5, -2, 0.5, 0.25], 640, 480)).toEqual([0, 0, 481, 301]);   // low side
+    expect(boxFor([0.5, 0.25, 1.5, 2], 640, 480)).toEqual([479, 299, 161, 181]); // high side
+  });
+
+  it('a rectangle wholly off the target is a box of no width; a zero-size one keeps its margin; an inverted one (either axis) is the empty box', () => {
+    expect(boxFor([2, 2, 3, 3], 640, 480)).toEqual([959, 719, 0, 0]);
+    expect(boxFor([0, 0, 0, 0], 640, 480)).toEqual([319, 239, 2, 2]);
+    expect(boxFor([0.5, -0.5, -0.5, 0.5], 640, 480)).toEqual([0, 0, 0, 0]);  // x1 < x0
+    expect(boxFor([-0.5, 0.5, 0.5, -0.5], 640, 480)).toEqual([0, 0, 0, 0]);  // y1 < y0
+  });
+
+  it('a draw that throws midway still turns the scissor test off (the clip never leaks into the host\'s next pass)', () => {
+    const r = rig();
+    const c = { group: new Int32Array(4), stamp: new Int32Array(4), now: 1, rects: new Float64Array([1, 1, -1, -1, -0.5, -0.25, 0.5, 0.25]), width: 640, height: 480 };
+    c.stamp[1] = 1; c.group[1] = 1;
+    r.exec.partClip = c;
+    const ctx = { ...r.ctx, bucketTexture: (b: number) => { if (b === 1) throw new Error('boom'); return r.ctx.bucketTexture(b); } };
+    expect(() => r.exec.execute(list([[0, 0, 1, 0, 0, 3], [0, 1, 1, 0, 3, 3]]), 2, ctx)).toThrow('boom');
+    expect(r.fake.gl.isEnabled(r.fake.gl.SCISSOR_TEST)).toBe(false);
+  });
+});

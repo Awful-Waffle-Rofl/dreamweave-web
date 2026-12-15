@@ -1082,6 +1082,9 @@ export class Particles {
   drawRecords(pass: 0 | 1, from: number, to: number, land = -1): number {
     const h = this.host;
     const gl = h.gl, cache = h.cache;
+    const envClip = this.envClip;
+    let scOn = false;
+    try {
     const pl = this.pipelines();
     if (!pl) return 0;
     cache.bindVertexArray(this.vao);
@@ -1096,6 +1099,13 @@ export class Particles {
         const p = this.recPipe[q];
         if (pass === 0 && p !== only) continue;
         if (land >= 0 && this.recLand[q] !== land) continue;
+        if (envClip !== null) { // the indoor view's cell clip: an env-cell emitter draws inside the clip box only (the land ones are the backdrop's, unclipped)
+          const want = this.recLand[q] === 0;
+          if (want !== scOn) {
+            if (want) { cache.scissorBox(envClip[0], envClip[1], envClip[2], envClip[3]); cache.setScissorTest(true); } else cache.setScissorTest(false);
+            scOn = want;
+          }
+        }
         const exec = pl[p];
         if (p !== curPl) {
           h.executor.applyPipeline(exec); curPl = p; curSlot = -1;
@@ -1112,7 +1122,13 @@ export class Particles {
       }
     }
     return drawn;
+    } finally { if (scOn) cache.setScissorTest(false); }
   }
+  /**
+   * The pixel box (x, y, w, h) the env-cell emitters' records draw in this frame, or null (unclipped). Set by `Acgl2.runWorldList` from the world's cell clip (BUG.outside-viewer-wall): the union of the
+   * flooded cells' rectangles, so a fire in a room behind the exterior wall draws only where the doorway shows the room.
+   */
+  envClip: Int32Array | null = null;
 
   /** Draw this frame's records of one pass: 0 = opaque + clip (after the world's opaque list), 1 = the alpha list (after the world's). Needs the world's uniforms bound (call after `drawOpaque` / `drawAlpha`). */
   draw(pass: 0 | 1): number {

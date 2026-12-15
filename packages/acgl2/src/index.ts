@@ -16,7 +16,7 @@ import { TEX_UNIT_CELLS, TEX_UNIT_PART_UV, TEX_UNIT_PARTS, TEX_UNIT_SURFACES } f
 import { DetailTextures } from './gl/DetailTextures.js';
 import { multiProgramSources, programSources, type ShaderParams } from './shaders/index.js';
 import { ParticleSplitter } from './draw/ParticleSplit.js';
-import { Executor, type ExecContext, type ExecOptions, type ExecPipeline, type ExecSummary } from './draw/Executor.js';
+import { Executor, clipBox, type ExecContext, type ExecOptions, type ExecPipeline, type ExecSummary, type PartClip } from './draw/Executor.js';
 import { makeStandardPipelines } from './draw/Pipelines.js';
 import { ShadowPass, type ShadowReceiverInput } from './draw/ShadowPass.js';
 import { PICK_NO_ROOM, World, type ModelStore, type ObjectLightPicker } from './world/World.js';
@@ -1185,6 +1185,21 @@ export class Acgl2 {
     this.cache.viewport(0, 0, t.width, t.height);
   }
 
+  private readonly envBox = new Int32Array(4);
+  private readonly envRect = new Float64Array(4);
+  /** The box env-cell particles draw in under the world's cell clip: the bounding rectangle of the flooded cells' clip rectangles (none: nothing). */
+  private envParticleClip(w: World, cc: PartClip): Int32Array {
+    const r = cc.rects, n = w.cellClipGroups, e = this.envRect;
+    e[0] = 1; e[1] = 1; e[2] = -1; e[3] = -1; // empty until a rectangle joins
+    for (let g = 1; g < n; g++) {
+      const o = g * 4;
+      if (e[2] < e[0]) { e[0] = r[o]; e[1] = r[o + 1]; e[2] = r[o + 2]; e[3] = r[o + 3]; continue; }
+      e[0] = Math.min(e[0], r[o]); e[1] = Math.min(e[1], r[o + 1]); e[2] = Math.max(e[2], r[o + 2]); e[3] = Math.max(e[3], r[o + 3]);
+    }
+    clipBox(e, 0, cc.width, cc.height, this.envBox);
+    return this.envBox;
+  }
+
   /** `splitAt` >= 0: run records [0, splitAt), clear the depth buffer (retail's `Clear(4)` between the indoor view's landscape and its cells), then [splitAt, count). */
   private runWorldList(list: Int32Array, count: number, t: DrawTarget, splitAt = -1, mixParticles = false, from = 0): void {
     const w = this.world;
@@ -1220,6 +1235,8 @@ export class Acgl2 {
     const cc = w.cellClipOn ? w.cellClip : null;
     if (cc !== null) { cc.width = t.width; cc.height = t.height; }
     this.executor.partClip = cc;
+    const ps0 = this.particles;
+    if (ps0 !== null) ps0.envClip = cc === null ? null : this.envParticleClip(w, cc);
     try {
     if (mixParticles) this.executeWithParticles(list, from, count, ctx, w, this.landAlphaDrawn ? 0 : -1);
     else if (splitAt < 0) this.executor.execute(list, count, ctx, from);
@@ -1245,7 +1262,7 @@ export class Acgl2 {
       this.executor.execute(list, count, ctx, splitAt);
       if (backdrop) ps!.drawRecords(0, 0, ps!.recordCount(0), 0);
     }
-    } finally { this.executor.partClip = null; this.shadowPass?.leave(); }
+    } finally { this.executor.partClip = null; if (this.particles !== null) this.particles.envClip = null; if (cc !== null) this.cache.setScissorTest(false); this.shadowPass?.leave(); }
     if (prof) this.submitMs += (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
   }
 

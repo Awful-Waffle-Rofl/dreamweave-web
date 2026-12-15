@@ -1554,22 +1554,32 @@ export class World {
 
   /** The clip group of the k-th drawn cell: -1 (unclipped) for a full-view rectangle, 0 for a cell the flood did not reach, else the group of its rectangle (equal rectangles share one). */
   private cellClipGroupOf(k: number): number {
-    const bd = this.backdrop, c = this.cellClip;
-    const j = bd.floodIndexOf(this.cellDraw[k]);
+    const j = this.backdrop.floodIndexOf(this.cellDraw[k]);
     if (j < 0) return 0;
-    const at = this.cellClipN * 4;
-    if (at + 4 > c.rects.length) { const r = new Float64Array(c.rects.length * 2); r.set(c.rects); c.rects = r; }
-    bd.floodRect(j, c.rects, at);
-    const x0 = c.rects[at], y0 = c.rects[at + 1], x1 = c.rects[at + 2], y1 = c.rects[at + 3];
+    const t = this.clipTmp;
+    this.backdrop.floodRect(j, t, 0);
+    return this.internClipRect(t[0], t[1], t[2], t[3]);
+  }
+  private readonly clipTmp = new Float64Array(4);
+
+  /** The group of the NDC rectangle (x0, y0, x1, y1): -1 when it covers the whole view, else an existing group with equal numbers, else a new one. */
+  private internClipRect(x0: number, y0: number, x1: number, y1: number): number {
     if (x0 <= -1 && y0 <= -1 && x1 >= 1 && y1 >= 1) return -1;
+    const c = this.cellClip;
     for (let g = 1; g < this.cellClipN; g++) {
       const o = g * 4;
       if (c.rects[o] === x0 && c.rects[o + 1] === y0 && c.rects[o + 2] === x1 && c.rects[o + 3] === y1) return g;
     }
+    const at = this.cellClipN * 4;
+    if (at + 4 > c.rects.length) { const r = new Float64Array(c.rects.length * 2); r.set(c.rects); c.rects = r; }
+    c.rects[at] = x0; c.rects[at + 1] = y0; c.rects[at + 2] = x1; c.rects[at + 3] = y1;
     return this.cellClipN++;
   }
 
-  /** Part `i` of a drawn cell is clipped to group `g`. A part held by several drawn cells keeps the least clipped answer: unclipped, else a real rectangle, else nothing. */
+  /**
+   * Part `i` of a drawn cell is clipped to group `g`. A part held by several drawn cells (a stab spilling into two of them is walked once per cell) is clipped to the UNION of their
+   * rectangles, whatever the walk order: unclipped if any cell has it unclipped, nothing only if every cell does, else the bounding rectangle of the real ones.
+   */
   private noteCellClip(i: number, g: number): void {
     const c = this.cellClip;
     if (i >= c.stamp.length) {
@@ -1582,7 +1592,11 @@ export class World {
     if (c.stamp[i] !== c.now) { c.stamp[i] = c.now; c.group[i] = g; this.cellClipParts++; return; }
     const have = c.group[i];
     if (have === g || have === -1) return;
-    if (g === -1 || have === 0) c.group[i] = g;
+    if (g === -1 || have === 0) { c.group[i] = g; return; }
+    if (g === 0) return;
+    const r = c.rects, a = have * 4, b = g * 4; // two different real rectangles: their bounding rectangle (interning may move `rects`, so read both first)
+    const x0 = Math.min(r[a], r[b]), y0 = Math.min(r[a + 1], r[b + 1]), x1 = Math.max(r[a + 2], r[b + 2]), y1 = Math.max(r[a + 3], r[b + 3]);
+    c.group[i] = this.internClipRect(x0, y0, x1, y1);
   }
 
   /**

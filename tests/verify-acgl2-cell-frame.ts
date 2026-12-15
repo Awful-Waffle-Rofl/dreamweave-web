@@ -910,10 +910,10 @@ describe('acgl2 census counters: env cells and their statics (WorldStats.envCell
 describe('BUG.outside-viewer-wall: the indoor view with the eye outside the viewer cells scissors each cell to its flood rectangle', () => {
   const BLOCK_KEY = (BX << 8) | BY;
   /** A mode-1 cell frame: A is the viewer's cell (full view), B was reached through a doorway (a small rectangle), C was not reached by the flood. `eyeIn`: the cell the eye is in (0 = none). */
-  function indoorFrame(eyeIn: number, landscape = true): CellFrameInput {
-    const rects = { ids: new Uint32Array([CELL_A, CELL_B]), vals: new Float64Array([-1, -1, 1, 1, -0.5, -0.25, 0.5, 0.25]), count: 2 };
+  function indoorFrame(eyeIn: number, landscape = true, order = [CELL_A, CELL_B, CELL_C], rectVals = [-1, -1, 1, 1, -0.5, -0.25, 0.5, 0.25]): CellFrameInput {
+    const rects = { ids: new Uint32Array([CELL_A, CELL_B]), vals: new Float64Array(rectVals), count: 2 };
     return {
-      ...cellFrame(1, landscape, [CELL_A, CELL_B, CELL_C]), rects,
+      ...cellFrame(1, landscape, order), rects,
       indoor: { blockKey: BLOCK_KEY, viewerCell: 0x101, portalGraph: null, outsidePortals: null, cellAt: () => eyeIn },
     };
   }
@@ -932,11 +932,11 @@ describe('BUG.outside-viewer-wall: the indoor view with the eye outside the view
     }
     return out;
   }
-  function setup(eyeIn: number, landscape = true): Rig {
+  function setup(eyeIn: number, landscape = true, order = [CELL_A, CELL_B, CELL_C], rectVals?: number[]): Rig {
     const r = rig();
     r.cl.loadCell(CELL_A); r.cl.loadCell(CELL_B); r.cl.loadCell(CELL_C);
     addOutdoorPart(r);
-    r.a.setCellFrame(indoorFrame(eyeIn, landscape));
+    r.a.setCellFrame(indoorFrame(eyeIn, landscape, order, rectVals));
     r.a.beginFrame(frameInput(CAM));
     return r;
   }
@@ -965,5 +965,83 @@ describe('BUG.outside-viewer-wall: the indoor view with the eye outside the view
     r.a.setCellFrame(cellFrame(1, true, [CELL_A])); // a host frame with no indoor record: nothing is known about the eye
     r.a.beginFrame(frameInput(CAM));
     expect(r.w.cellClipOn).toBe(false);
+  });
+});
+
+describe('BUG.outside-viewer-wall: parts held by two cells, and env-cell particles', () => {
+  const BLOCK_KEY = (BX << 8) | BY;
+  const frameWith = (order: number[], rectVals: number[], ids: number[]): CellFrameInput => ({
+    ...cellFrame(1, true, order),
+    rects: { ids: new Uint32Array(ids), vals: new Float64Array(rectVals), count: ids.length },
+    indoor: { blockKey: BLOCK_KEY, viewerCell: 0x101, portalGraph: null, outsidePortals: null, cellAt: () => 0 },
+  });
+  const scissorOfPart = (r: Rig, part: number): number[] | null => {
+    const from = r.fake.log.length;
+    r.a.drawOpaque(TARGET);
+    let on = false, box: number[] = [], got: number[] | null | undefined;
+    for (const c of r.fake.since(from)) {
+      if (c.name === 'enable' && c.args[0] === r.fake.gl.SCISSOR_TEST) on = true;
+      else if (c.name === 'disable' && c.args[0] === r.fake.gl.SCISSOR_TEST) on = false;
+      else if (c.name === 'scissor') box = c.args as number[];
+      else if (c.name === 'uniform2i' && c.args[1] === part) got = on ? [...box] : null;
+    }
+    expect(got).not.toBeUndefined();
+    return got!;
+  };
+
+  it('F1: a stab held by two flooded cells with different rectangles is clipped to their UNION, whichever cell is walked first', () => {
+    // a stab OWNED by A and spilled into B (World.addCellPart's `extra`): A reaches it through the left half of the doorway, B through the right half
+    const rv = [-0.5, -0.25, 0, 0.25, 0, -0.25, 0.5, 0.25];
+    const boxes: Array<number[] | null> = [];
+    for (const order of [[CELL_A, CELL_B, CELL_C], [CELL_B, CELL_A, CELL_C]]) {
+      const r = rig();
+      r.cl.loadCell(CELL_A); r.cl.loadCell(CELL_B); r.cl.loadCell(CELL_C);
+      addOutdoorPart(r);
+      const rec = r.lib.objectFor(0x02000002, false)!;
+      const m = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, OX + 14, 1, OZ + 12, 1]);
+      const spilled = r.w.addCellPart(CELL_A, rec.parts[0].chain, m, OX + 14, 1, OZ + 12, PART_CELL, -1, [CELL_B]);
+      expect(spilled).toBeGreaterThanOrEqual(0);
+      let inB = false;
+      for (let n = r.w.cellListHead(CELL_B); n >= 0; n = r.w.nodeNextAt(n)) if (r.w.nodePartAt(n) === spilled) inB = true;
+      expect(inB).toBe(true); // it really is in both lists
+      r.a.setCellFrame(frameWith(order, rv, [CELL_A, CELL_B]));
+      r.a.beginFrame(frameInput(CAM));
+      boxes.push(scissorOfPart(r, spilled));
+    }
+    // the union of the two halves is the whole (-0.5 .. 0.5, -0.25 .. 0.25) rectangle: 640 x 480 -> x 159 .. 481, y 179 .. 301
+    expect(boxes[0]).toEqual([159, 179, 322, 122]);
+    expect(boxes[1]).toEqual(boxes[0]);
+  });
+
+  it('F3: env-cell particles draw inside the union of the flooded cells\' clip rectangles, land-cell ones unclipped; nothing is left scissored', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A); r.cl.loadCell(CELL_B); r.cl.loadCell(CELL_C);
+    addOutdoorPart(r);
+    const info = {
+      emitterType: 1, particleType: 1, birthrate: 100, maxParticles: 2, initialParticles: 2, totalParticles: 0, totalSeconds: 0, lifespan: 100, lifespanRand: 0,
+      offsetDir: { x: 0, y: 0, z: 0 }, minOffset: 0, maxOffset: 0, a: { x: 0, y: 0, z: 0 }, minA: 0, maxA: 0, b: { x: 0, y: 0, z: 0 }, minB: 0, maxB: 0, c: { x: 0, y: 0, z: 0 }, minC: 0, maxC: 0,
+      startScale: 1, finalScale: 1, scaleRand: 0, startTrans: 0, finalTrans: 0, transRand: 0, isParentLocal: 0, hwGfxObjId: 0x02000002, gfxObjId: 0,
+    } as unknown as ParticleEmitterInfo;
+    const p = new Particles(particleHostOf(r.a as never, r.lib), { getFileData: () => null });
+    (r.a as unknown as { particles: Particles | null }).particles = p;
+    const at = (x: number, z: number): Float64Array => new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, 2, z, 1]);
+    const zero = { x: 0, y: 0, z: 0 };
+    expect(p.start(info, { matrix: at(OX + 12, OZ - 12) }, -1, zero, { inLandCell: true })).toBeGreaterThan(0);
+    expect(p.start(info, { matrix: at(OX + 13, OZ - 12) }, -1, zero, { inLandCell: false })).toBeGreaterThan(0);
+    r.a.setCellFrame(frameWith([CELL_A, CELL_B, CELL_C], [-0.5, -0.25, 0, 0.25, 0, -0.25, 0.5, 0.25], [CELL_A, CELL_B]));
+    r.a.invalidateGlState();
+    r.a.beginFrame(frameInput(CAM));
+    const from = r.fake.log.length;
+    r.a.drawOpaque(TARGET);
+    let on = false, box: number[] = [];
+    const draws: Array<number[] | null> = []; // the scissor state of each instanced (particle) draw, in order: land emitter first (before the depth clear), env emitter after the cells
+    for (const c of r.fake.since(from)) {
+      if (c.name === 'enable' && c.args[0] === r.fake.gl.SCISSOR_TEST) on = true;
+      else if (c.name === 'disable' && c.args[0] === r.fake.gl.SCISSOR_TEST) on = false;
+      else if (c.name === 'scissor') box = c.args as number[];
+      else if (c.name === 'drawElementsInstanced') draws.push(on ? [...box] : null);
+    }
+    expect(draws).toEqual([null, [159, 179, 322, 122]]);
+    expect(r.fake.gl.isEnabled(r.fake.gl.SCISSOR_TEST)).toBe(false);
   });
 });

@@ -27,7 +27,11 @@ export const STATE_JS = `(() => {
   const iv = ('indoorView' in ac && ac.indoorView !== undefined) ? ac.indoorView : (sm.indoorView || null);
   const inst = ac.acgl2 && ac.acgl2.debugInstance && ac.acgl2.debugInstance(), cf = inst && inst.cellFrameRecord;
   const s = w.acDebug.collisionState();
-  return { cam: [+c[0].toFixed(3), +c[1].toFixed(3), +c[2].toFixed(3)], playerCell: s.cellId >>> 0, indoor: iv ? 1 : 0, viewerCell: iv ? (iv.viewerCell >>> 0) : 0, mode: cf ? cf.mode : -1, landscape: cf ? (cf.landscape ? 1 : 0) : -1 };
+  // acgl2: the env-cell (land 0) and land particle records of the latest frame (opaque + alpha lists), to know whether a room behind the wall has emitters at all
+  let env = -1, land = -1;
+  const ps = inst && inst.particles;
+  if (ps && ps.recLand) { env = 0; land = 0; for (const [idx, n] of [[ps.opaqueIdx, ps.opaqueN], [ps.alphaIdx, ps.alphaN]]) for (let i = 0; i < n; i++) { if (ps.recLand[idx[i]] === 0) env++; else land++; } }
+  return { envParticles: env, landParticles: land, cam: [+c[0].toFixed(3), +c[1].toFixed(3), +c[2].toFixed(3)], playerCell: s.cellId >>> 0, indoor: iv ? 1 : 0, viewerCell: iv ? (iv.viewerCell >>> 0) : 0, mode: cf ? cf.mode : -1, landscape: cf ? (cf.landscape ? 1 : 0) : -1 };
 })()`;
 
 export async function main(argv: string[]): Promise<number> {

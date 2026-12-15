@@ -103,6 +103,17 @@ export interface ExecSummary {
 
 interface ProgramLast { part: number; slot: number; pass: number }
 
+/**
+ * The pixel box (x, y, width, height; GL origin bottom left) of the NDC rectangle at `r[o .. o + 4)` on a `w` x `h` target, written to `out`: grown by a pixel each side (it bounds the portal and
+ * never cuts it) and clamped to the target. An INVERTED rectangle (`x1 < x0` or `y1 < y0`) is the EMPTY one: (0, 0, 0, 0). A rectangle wholly off the target comes out with width or height 0.
+ */
+export function clipBox(r: ArrayLike<number>, o: number, w: number, h: number, out: Int32Array): void {
+  if (r[o + 2] < r[o] || r[o + 3] < r[o + 1]) { out[0] = 0; out[1] = 0; out[2] = 0; out[3] = 0; return; }
+  const x0 = Math.max(0, Math.floor(((r[o] + 1) / 2) * w) - 1), y0 = Math.max(0, Math.floor(((r[o + 1] + 1) / 2) * h) - 1);
+  const x1 = Math.min(w, Math.ceil(((r[o + 2] + 1) / 2) * w) + 1), y1 = Math.min(h, Math.ceil(((r[o + 3] + 1) / 2) * h) + 1);
+  out[0] = x0; out[1] = y0; out[2] = Math.max(0, x1 - x0); out[3] = Math.max(0, y1 - y0);
+}
+
 /** The clip group of a part this frame: its group when stamped for this frame, else -1 (unclipped). */
 function groupOf(c: PartClip, part: number): number { return part < c.stamp.length && c.stamp[part] === c.now ? c.group[part] : -1; }
 
@@ -176,13 +187,11 @@ export class Executor {
   private applyClip(clip: PartClip, g: number): void {
     const c = this.cache;
     if (g < 0) { c.setScissorTest(false); return; }
-    const o = g * 4, r = clip.rects, w = clip.width, h = clip.height;
-    if (r[o + 2] < r[o]) { c.scissorBox(0, 0, 0, 0); c.setScissorTest(true); return; }
-    const x0 = Math.max(0, Math.floor(((r[o] + 1) / 2) * w) - 1), y0 = Math.max(0, Math.floor(((r[o + 1] + 1) / 2) * h) - 1);
-    const x1 = Math.min(w, Math.ceil(((r[o + 2] + 1) / 2) * w) + 1), y1 = Math.min(h, Math.ceil(((r[o + 3] + 1) / 2) * h) + 1);
-    c.scissorBox(x0, y0, Math.max(0, x1 - x0), Math.max(0, y1 - y0));
+    clipBox(clip.rects, g * 4, clip.width, clip.height, this.box);
+    c.scissorBox(this.box[0], this.box[1], this.box[2], this.box[3]);
     c.setScissorTest(true);
   }
+  private readonly box = new Int32Array(4);
 
   /**
    * Run a sorted record list: records `[first, recordCount)`. The returned summary is reused: read it before the next `execute` call.
@@ -205,6 +214,7 @@ export class Executor {
     const clip = this.partClip;
     let curGroup = -2; // -2: the scissor state is not known yet (the first record sets it); -1 off; >= 0 a clip group
     let i = first;
+    try {
     while (i < recordCount) {
       const o = i * REC_INTS;
       const plIndex = list[o + REC_PIPELINE];
@@ -266,7 +276,9 @@ export class Executor {
       sum.drawCalls++;
       i += run;
     }
-    if (curGroup >= 0) c.setScissorTest(false); // the clip never leaks into the next draw (particles, the host's passes)
+    } finally {
+      if (curGroup >= 0) c.setScissorTest(false); // the clip never leaks into the next draw (particles, the host's passes), a throw included
+    }
     // A list that ends in a stencil pipeline (the punch erase) must not hand its test, func and mask to whatever draws next (the overlay hook, a host pass).
     if (curPl !== null && curPl.stencil) {
       c.setStencilTest(false);
