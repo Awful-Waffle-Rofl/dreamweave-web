@@ -7,12 +7,12 @@
  * tools/lib/pixel-twin-lib.ts: performance.now and Date.now stopped, one seeded Math.random stream replayed before every frame, the loop called with frameTime 0 so
  * no animation, physics or camera easing advances, the camera pinned) with the doorway cull in a different state per ARM, and reads the canvas back after each arm:
  *   OFF  (acDebug.setDoorwayCull(false)), ON (true), OFF2, ON2 (the repeats), NOPLANES (cull on, the planes stage off).
- * Every arm sees the same world, so ON vs OFF is the cull and nothing else; OFF vs OFF2 and ON vs ON2 are the noise floor (a non-zero one means the frame was not still, and
- * the heading is untrusted). Nothing is masked: the local player is exempt from the cull, so a difference on it would itself be a finding.
+ * Every arm sees the same world, so ON vs OFF is the cull and nothing else; OFF vs OFF2 and ON vs ON2 are the noise floor (over `--floor-px`, default 64, the frame was not still
+ * and the heading is untrusted; a few foliage-dither pixels are normal). ON vs OFF beyond the floor by more than `--floor-px` is a DIFFERS. Nothing is masked: the local player is exempt from the cull, so a difference on it would itself be a finding.
  *
  * Writes <runs-dir>/<label>/doorway-twin.json (per heading: differing pixels, max channel delta and box for each comparison, and the draws each arm submitted). Saves a diff PNG
  * (the OFF frame dimmed, every differing pixel red) and the two frames for every heading whose ON vs OFF differs or whose noise floor does not read zero (all headings with --save-all).
- * Exit: 0 every heading trusted and ON identical to OFF; 4 a trusted heading differs (a false cull to trace); 3 untrusted or the loop not found.
+ * Exit: 0 every heading trusted and ON within the floor of OFF; 4 a trusted heading differs (a false cull to trace); 3 untrusted or the loop not found.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -138,14 +138,23 @@ export function diffPngTask(a: DwArm, b: DwArm): string {
 const dataUrlBytes = (u: string): Buffer => Buffer.from(u.replace(/^data:image\/png;base64,/, ''), 'base64');
 
 export interface HeadingVerdict { trusted: boolean; differs: boolean; why: string[] }
-/** A heading is trusted when both noise floors read zero and the cull arm really changed the work (more or fewer draws is not required: a heading with no held cell has none to cut). */
-export function judgeHeading(s: DwSample): HeadingVerdict {
+/** Pixels of the same-state repeat (OFF vs OFF2, ON vs ON2) the frame may differ by and still count as still: the live runs show a few foliage-dither pixels (up to 13) even with every clock held. */
+export const DEFAULT_FLOOR_PX = 64;
+/**
+ * A heading is trusted when each world draw happened once and both same-state repeats differ by at most `floorPx` pixels. It DIFFERS when ON vs OFF (either pair) exceeds the larger repeat
+ * by more than `floorPx`: a false cull removes a part's pixels (hundreds at least), where the foliage dither moves single pixels. The counts are always in the report, so a reader can apply a stricter bar.
+ */
+export function judgeHeading(s: DwSample, floorPx = DEFAULT_FLOOR_PX): HeadingVerdict {
   const why: string[] = [];
   if (!s.ok) return { trusted: false, differs: false, why: [`the task failed: ${s.why ?? '?'}`] };
   for (const a of ARMS) if (s.renders[a] !== 1) why.push(`arm ${a} rendered the world ${s.renders[a]} times (1 expected)`);
-  for (const f of ['offFloor', 'onFloor'] as const) if (!s.cmp[f] || s.cmp[f]!.n !== 0) why.push(`${f}: ${s.cmp[f]?.n ?? '?'} px differ (the frame was not still)`);
+  for (const f of ['offFloor', 'onFloor'] as const) {
+    const n = s.cmp[f]?.n;
+    if (n === undefined || n > floorPx) why.push(`${f}: ${n ?? '?'} px differ (over ${floorPx}: the frame was not still)`);
+  }
   const trusted = why.length === 0;
-  const differs = (s.cmp.onVsOff?.n ?? 0) > 0 || (s.cmp.on2VsOff2?.n ?? 0) > 0;
+  const floor = Math.max(s.cmp.offFloor?.n ?? 0, s.cmp.onFloor?.n ?? 0);
+  const differs = Math.max(s.cmp.onVsOff?.n ?? 0, s.cmp.on2VsOff2?.n ?? 0) > floor + floorPx;
   return { trusted, differs, why };
 }
 
@@ -154,7 +163,7 @@ export async function main(argv: string[]): Promise<number> {
   const flag = (n: string, dflt: string): string => { const i = argv.indexOf(`--${n}`); return i >= 0 && argv[i + 1] ? argv[i + 1]! : dflt; };
   const scenarioName = flag('scenario', 'eastham-square'), label = flag('label', 'doorway-twin');
   const runsDir = flag('runs-dir', DEFAULT_RUNS_DIR), settleMs = Number(flag('settle-ms', '2500')), warm = Number(flag('warm', '3'));
-  const saveAll = argv.includes('--save-all');
+  const saveAll = argv.includes('--save-all'), floorPx = Number(flag('floor-px', String(DEFAULT_FLOOR_PX)));
   const deps = defaultDeps(log, { argv });
   const scenario = deps.loadScenario(scenarioName);
   const dir = join(resolve(runsDir), label);
@@ -187,7 +196,7 @@ export async function main(argv: string[]): Promise<number> {
         await page.evaluate(`window.acDebug.setPlayerYaw(${yaw})`);
         await page.waitForTimeout(settleMs);
         const sample = await page.evaluate(sampleDoorwayTask(warm)) as DwSample;
-        const verdict = judgeHeading(sample);
+        const verdict = judgeHeading(sample, floorPx);
         rows.push({ heading: k, yaw, sample, verdict });
         const c = (n: DwComparison): string => (sample.cmp[n] ? String(sample.cmp[n]!.n) : '-');
         log(`[doorway-twin] h${k}: draws off ${sample.draws.OFF} on ${sample.draws.ON} noplanes ${sample.draws.NOPLANES} | px on-off ${c('onVsOff')} on2-off2 ${c('on2VsOff2')} floor off ${c('offFloor')} on ${c('onFloor')} planes-on ${c('planesVsOn')} | ${verdict.trusted ? (verdict.differs ? 'DIFFERS' : 'identical') : 'UNTRUSTED ' + verdict.why.join('; ')}`);

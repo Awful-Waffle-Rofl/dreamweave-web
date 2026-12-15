@@ -35,12 +35,16 @@ describe('the doorway twin: heading verdicts and page tasks', () => {
     expect(judgeHeading(sample())).toEqual({ trusted: true, differs: false, why: [] });
   });
 
-  it('ON vs OFF differing pixels make a trusted heading DIFFER (either pair), and the noise floors make it untrusted, never a pass', () => {
-    expect(judgeHeading(sample({ cmp: { onVsOff: 12 } }))).toMatchObject({ trusted: true, differs: true });
-    expect(judgeHeading(sample({ cmp: { on2VsOff2: 3 } }))).toMatchObject({ trusted: true, differs: true });
-    const noisy = judgeHeading(sample({ cmp: { offFloor: 5 } }));
+  it('a few dither pixels are within the floor; ON vs OFF beyond the floor by more than the tolerance DIFFERS (either pair); a floor over the tolerance is untrusted, never a pass', () => {
+    expect(judgeHeading(sample({ cmp: { onVsOff: 26, offFloor: 5, on2VsOff2: 21 } }))).toEqual({ trusted: true, differs: false, why: [] });
+    expect(judgeHeading(sample({ cmp: { onVsOff: 600, offFloor: 5 } }))).toMatchObject({ trusted: true, differs: true });
+    expect(judgeHeading(sample({ cmp: { on2VsOff2: 600 } }))).toMatchObject({ trusted: true, differs: true });
+    expect(judgeHeading(sample({ cmp: { onVsOff: 100, onFloor: 40 } }))).toMatchObject({ trusted: true, differs: false }); // 100 <= 40 + 64
+    expect(judgeHeading(sample({ cmp: { onVsOff: 105, onFloor: 40 } }))).toMatchObject({ trusted: true, differs: true });
+    expect(judgeHeading(sample({ cmp: { onVsOff: 1 } }), 0)).toMatchObject({ differs: true }); // a stricter bar: any pixel
+    const noisy = judgeHeading(sample({ cmp: { offFloor: 65 } }));
     expect(noisy.trusted).toBe(false); expect(noisy.why.join(' ')).toContain('offFloor');
-    expect(judgeHeading(sample({ cmp: { onFloor: 1 } })).trusted).toBe(false);
+    expect(judgeHeading(sample({ cmp: { onFloor: 65 } })).trusted).toBe(false);
     expect(judgeHeading(sample({ renders: 2 })).trusted).toBe(false);
     expect(judgeHeading({ ...sample(), ok: false, why: 'boom' })).toMatchObject({ trusted: false });
   });
