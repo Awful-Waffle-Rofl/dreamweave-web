@@ -2499,10 +2499,14 @@ export class DungeonCollision {
       if (dx * dx + dy * dy > radsum * radsum) continue;
       const height = cyl.topY - cyl.bottomY;
       if (!Number.isFinite(height)) continue; // an unbounded column has no top
-      const dz = startZ - cyl.bottomY;
-      if (Math.abs(height / 2 - dz) > r - PHYSICS_EPSILON + height / 2) continue;
-      const lift = height + r - dz;
-      if (lift <= 0 || lift > maxLift) continue;
+      // The feet sphere's sweep from where the body stands (startZ + stepDownHeight) down to the lowered position meets the cylinder's vertical span
+      // (CollidesWithSphere's |H/2 - dz| <= r - EPS + H/2) anywhere along it. It used to be tested at the lowered position alone, which for the
+      // human's 1.5 m step-down lies below a low platform (the Drift hub's 0.39 m cylinder): no landing, so a body that had stepped up onto it
+      // was put back on the floor inside it every frame (own-platform bug, 2026-12-15).
+      const reach = r - PHYSICS_EPSILON;
+      if (startZ > cyl.topY + reach || startZ + stepDownHeight < cyl.bottomY - reach) continue;
+      const lift = cyl.topY + r - (startZ + stepDownHeight);
+      if (lift > 1e-9 && lift > maxLift) continue;
       land(cyl.topY + r, { x: 0, y: 1, z: 0 });
     }
     const sphs = this.spatialIndex
