@@ -3,7 +3,8 @@
  * Fakes only: no browser, no server. The seeded Math.random page script is run for real inside node:vm.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
@@ -143,6 +144,25 @@ describe('per-frame statistics', () => {
     const t = perfTable(rows);
     expect(t.split('\n')).toHaveLength(5);
     expect(t).toContain('| eastham-square | cpu | 100/100 | 10.00 | 12.00 | +20.0% | 10.00 | 12.00 | +20.0% | WORSE >10% |');
+  });
+
+  it('the perf table CLI ignores content rows: a verify-perf.json whose reference side carries sceneObjects and whose candidate (acgl2, no scene graph) does not still gives the table and exit 0', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'acgl2-ms-perf-'));
+    try {
+      const file = {
+        scenario: 'dungeon-1', parent: 'fdf0e334', candidate: 'abc', drivers: { parent: 'three', candidate: 'acgl2' },
+        chunks: [chunk('parent', 3, 8), chunk('candidate', 1.4, 3.6)],
+        // the shapes a perf run may carry besides frame times: a three-only scene-node count on one side, an acgl2-only draw counter on the other
+        content: { parent: { sceneObjects: 4200, serverObjects: 30 }, candidate: { serverObjects: 30 } },
+        drawStats: { candidate: { calls: 120 } },
+      };
+      writeFileSync(join(dir, 'verify-perf.json'), JSON.stringify(file));
+      const out = execFileSync('npx', ['tsx', join(ROOT, 'tools/acgl2-milestone-perf.ts'), dir, '--out', join(dir, 'table.md')], { encoding: 'utf8' });
+      expect(out).toContain('| dungeon-1 | cpu | 100/100 | 3.00 | 1.40 | -53.3% |');
+      expect(out).toContain('reference fdf0e334 (three) vs candidate abc (acgl2)');
+      expect(out).not.toMatch(/sceneObjects/);
+      expect(readFileSync(join(dir, 'table.md'), 'utf8')).toContain('No scene worse than the reference');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
 
