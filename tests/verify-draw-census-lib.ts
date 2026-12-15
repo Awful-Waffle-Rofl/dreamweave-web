@@ -268,10 +268,10 @@ describe('ratchet', () => {
     expect(checkExitCode(c)).toBe(3);
   });
 
-  it('a matrix-walk rise fails too', () => {
+  it('a matrix-walk change is not compared (C13c: the world scene holds only the sky, so the number says nothing about the world)', () => {
     const c = compareCensus(base, result([{ id: 'classic@ldd8', walk: 11, headings: [{ draws: 10, buckets: { 'staticinst_#': 6, terrainpool: 4 } }] }]));
-    expect(c.rises.map((d) => d.path)).toEqual(['classic@ldd8/h0/matrixWalk/visits']);
-    expect(checkExitCode(c)).toBe(3);
+    expect(c.rises).toEqual([]);
+    expect(checkExitCode(c)).toBe(0);
   });
 
   it('a change in one pass key alone (same total, same buckets) is a rise and a fall, and fails', () => {

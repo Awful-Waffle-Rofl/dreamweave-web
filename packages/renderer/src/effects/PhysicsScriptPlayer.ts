@@ -201,6 +201,9 @@ export function makeEmitterFrameSource(node: THREE.Object3D, offset: { x: number
   };
 }
 const EMITTER_POS_SCRATCH = new THREE.Vector3();
+/** The omega block of update() (a node spin): scratch shared by every frame, so a level of spinning statics allocates nothing per frame. */
+const OMEGA_QUAT_SCRATCH = new THREE.Quaternion();
+const OMEGA_VEC_SCRATCH = new THREE.Vector3();
 const EMITTER_QUAT_SCRATCH = new THREE.Quaternion();
 const EMITTER_SCALE_SCRATCH = new THREE.Vector3();
 
@@ -633,8 +636,8 @@ export class PhysicsScriptPlayer {
     // UpdateScripts and FPHook::Execute read absolute time, so overdue
     // script hooks still run on return (UpdateTexVelocity takes the raw delta).
     if (this.omegaAnchors.size > 0) {
-      const tmpQuat = new THREE.Quaternion();
-      const tmpVec = new THREE.Vector3();
+      const tmpQuat = OMEGA_QUAT_SCRATCH;
+      const tmpVec = OMEGA_VEC_SCRATCH;
       for (const rec of this.omegaAnchors) {
         if (this.suspendedAnchors.has(rec)) continue;
         const omega = this.omegaAxes.get(rec);

@@ -57,11 +57,11 @@ const COUNT_JS = `(() => { const ac = window.__ac; const som = ac.serverObjectMa
   const orphans = all.filter((o) => (o.guid >>> 0) !== me && o.outOfWorld && !o.wielderId && !o.objCellId)
     .map((o) => ({ guid: (o.guid >>> 0).toString(16), name: o.name, containerId: ((o.containerId || 0) >>> 0).toString(16), hasMesh: !!(o.record && o.record.geometry), meshInScene: !!(o.record && o.record.geometry) && inScene(o.mesh), position: !!o.position }));
   return { total: all.length, placed: all.filter((o) => !o.outOfWorld && o.objCellId).length, orphans,
-    unheldQueued: som.unheldObjectCount ?? null, released: som.releasedRecordCount ?? null, sceneChildren: scene.children.length }; })()`;
+    unheldQueued: som.unheldObjectCount ?? null, released: som.releasedRecordCount ?? null, skySceneChildren: scene.children.length }; })()`;
 
-type Count = { total: number; placed: number; orphans: Array<Record<string, unknown>>; unheldQueued: number | null; released: number | null; sceneChildren: number };
+type Count = { total: number; placed: number; orphans: Array<Record<string, unknown>>; unheldQueued: number | null; released: number | null; skySceneChildren: number };
 const count = async (p: Page): Promise<Count> => p.evaluate(COUNT_JS) as Promise<Count>;
-const brief = (c: Count) => `total ${c.total}, placed ${c.placed}, orphans ${c.orphans.length}, scene ${c.sceneChildren}${c.unheldQueued !== null ? `, unheldQueued ${c.unheldQueued}, released ${c.released}` : ''}`;
+const brief = (c: Count) => `total ${c.total}, placed ${c.placed}, orphans ${c.orphans.length}, scene ${c.skySceneChildren}${c.unheldQueued !== null ? `, unheldQueued ${c.unheldQueued}, released ${c.released}` : ''}`;
 
 async function wieldTreasure(): Promise<Record<string, unknown>> {
   const s = await enterWorld({ settleMs: 3000, ...sessionArgs() });

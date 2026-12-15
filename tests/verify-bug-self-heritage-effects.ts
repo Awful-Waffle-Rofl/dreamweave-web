@@ -15,7 +15,7 @@
  * ServerObjectManager (createObject returns null for our guid), and that
  * path never played the Setup DefaultScript that onObjectCreated plays for
  * other objects. Both paths now go through world/LocalPlayerObject's
- * initSetupDefaults; these tests build our character and another player
+ * LocalPlayerDefaults (world/LocalPlayerObject; the old initSetupDefaults is deleted in C13c); these tests build our character and another player
  * from the same CreateObject data and require the same emitters on both.
  */
 import { describe, it, expect, beforeAll } from 'vitest';

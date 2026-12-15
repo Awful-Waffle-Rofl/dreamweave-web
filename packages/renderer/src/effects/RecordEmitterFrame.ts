@@ -84,7 +84,9 @@ export function makeRecordEmitterFrameSource(root: object | undefined, rec: Obje
     },
     inLandCell() {
       const node = flagNode();
-      if (node === null) return landCellFollowsRecord ? !flagRec().inCell : false;
+      // The flag record's own answer is the old node's: a static or the player (a childless anchor node with no LAND_CELL_KEY) said false. The player's HELD copies read the player's flags
+      // (flagRec is the holder), so they say false too; every other record (a server object, its copies) says "not in a cell".
+      if (node === null) { const f = flagRec(); return landCellFollowsRecord && !f.self ? !f.inCell : false; }
       for (let n: FlagNode | null = node; n; n = n.parent) {
         const v = n.userData[DegradeLod.LAND_CELL_KEY];
         if (v !== undefined) return v === true;
