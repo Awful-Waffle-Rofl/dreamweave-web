@@ -65,7 +65,7 @@ JOBS=()
 SHOTS_JOB=""; PERF_JOB=""; REF_JOB=""
 ACC=(); [ -n "$ACCOUNT" ] && ACC=(--account "$ACCOUNT")
 if [[ "$WHAT" == *shots* ]]; then
-  CMD="timeout -k 30 5400 bash tools/acgl2-milestone.sh shots-cand; r=\$?; echo SHOTS_EXIT=\$r; exit \$r"
+  CMD="export ACGL2_MILESTONE_SHA=$CAND; timeout -k 30 5400 bash tools/acgl2-milestone.sh shots-cand; r=\$?; echo SHOTS_EXIT=\$r; exit \$r"
   if [ "$DRY" = 1 ]; then say "DRY: sim submit --class batch --no-page --mem 5 --budget 95m ${ACC[*]} --source commit:$S --repo dreamweave-web --label milestone-shots --pull runs-acgl2 -- bash -c '$CMD'"
   else SHOTS_JOB=$(submit --class batch --no-page --mem 5 --budget 95m "${ACC[@]}" --source "commit:$S" --repo dreamweave-web --label milestone-shots --pull runs-acgl2 -- bash -c "$CMD"); say "shots job $SHOTS_JOB"; fi
 fi
