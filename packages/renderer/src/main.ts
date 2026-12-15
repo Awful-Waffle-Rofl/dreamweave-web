@@ -3135,6 +3135,8 @@ async function main() {
   // (world-geom portalFlood.ts / records/cellVisibility.ts; BUG.doorway-pvs-over-terrain). The camera reaches a cell only through the
   // player's, so the scan runs only while the player is in one.
   let indoorViewCellId = 0;
+  /** BUG.outside-viewer-wall - acDebug.setViewerCellOverride: a full cell id the indoor view draws from whatever cell the camera is in (the doorway flash's state, held), 0 = off. */
+  let viewerCellOverride = 0;
   // The cell lookup both indoor-view records use: one closure for the session (it reads indoorViewCellId when called), not one per frame.
   const indoorViewCellAt = (x: number, y: number, z: number): number => outdoorCollision.findCellContaining(x, y, z, indoorViewCellId);
   /** A cell read for the viewer's PVS missed a streamed file: read again at the next frame after it arrives (cellResidency.readRetryingOnArrival). */
@@ -3157,6 +3159,7 @@ async function main() {
       camCell = surfaceViewerCell(surfaceViewerWorld, currentSurfaceCellId, surfaceCamPos, surfaceViewerPivot);
       if ((camCell & 0xffff) < 0x100) camCell = 0;
     }
+    if (viewerCellOverride !== 0 && !playerInDungeon) camCell = viewerCellOverride; // debug only (acDebug.setViewerCellOverride)
     if (camCell !== indoorViewCellId || indoorViewReread) {
       indoorViewReread = false;
       indoorViewCellId = camCell;
@@ -17959,6 +17962,14 @@ async function main() {
           }
         }
         return { distance: -1, id: -1, toChest: 2.5, heldGuid, rays, ownGuidsSeen: [...seen] };
+      },
+      /**
+       * BUG.outside-viewer-wall - draw the indoor view from this full cell id (null = the viewer-cell rule's own answer), with the camera wherever it is: holds the state
+       * the doorway flash showed for a frame (the viewer cell is an interior cell, the camera is outside it) so a screenshot can look at it.
+       */
+      setViewerCellOverride: (cellId: number | null) => {
+        viewerCellOverride = cellId === null || !Number.isFinite(cellId) ? 0 : cellId >>> 0;
+        return viewerCellOverride;
       },
       /**
        * BUG.doorway-flash - draw the local player a fixed `metres` behind its body along its last move (null = the step smoother's own lag, up to one
