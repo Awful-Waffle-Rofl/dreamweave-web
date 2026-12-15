@@ -22,10 +22,8 @@ async function main(): Promise<void> {
     await page.evaluate('window.acDebug.freezeTimeOfDay(0.5)');
     await page.waitForTimeout(3000);
     await shot(page, `${OUT}/back-noon.png`);
-    const info = await page.evaluate(`(() => { const m = window.__ac.playerModel; const out = [];
-      m && m.traverse((o) => { const mats = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
-        for (const x of mats) if (x.map && x.map.image) out.push({ part: o.parent && o.parent.name, w: x.map.image.width, h: x.map.image.height, name: x.map.name || '' }); });
-      return out.slice(0, 40); })()`);
+    // C1b-3e-3: the player has no three model, so there are no material/texture sizes to list; the own figure's filed state and look re-dress count are what the host can report.
+    const info = await page.evaluate(`(() => { const r = window.__ac.serverObjectManager.records.self; return { parts: r.partCount, live: Array.from(r.partLive).slice(0, r.partCount).filter((v) => v === 1).length, rebuilds: window.__ac.ownLookRebuilds }; })()`);
     console.log(JSON.stringify(info));
   } finally {
     await s.browser.close();

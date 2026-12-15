@@ -208,7 +208,7 @@ export function sampleTwinTask(o: SampleOptions): string {
       const som = ac.serverObjectManager; if (!som || !som.getAllObjects) return null;
       const cam = sm.camera; cam.updateMatrixWorld();
       const V = cam.matrixWorldInverse.elements, P = cam.projectionMatrix.elements;
-      const player = ac.playerModel || null;
+      const player = null; // C1b-3e-3: the player is not in getAllObjects() and has no mesh: nothing to exclude
       const cands = [];
       for (const [guid, so] of som.getAllObjects()) {
         const m = so && so.mesh;

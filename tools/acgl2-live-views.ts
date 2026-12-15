@@ -78,7 +78,7 @@ const PARTS_JS = `(() => {
     for (const part of root.children) for (const k of part.children) if (/^wielded_/.test(k.name)) bad('held-node-left', guid, -1, 0, k.name);
   };
   for (const [guid, o] of som.getAllObjects()) if (o.mesh && o.record && !o.wielderId) { check(guid, o.mesh, o.record); heldOf(guid, o.mesh, o.record, false); }
-  if (ac.playerModel) { check('self', ac.playerModel, som.records.self); heldOf('self', ac.playerModel, som.records.self, true); }
+  out.push({ kind: 'self-node-check', guid: 'self', note: 'unavailable: the player has no node since C1b-3e-3 (the record is the only state; this tool compares records with nodes)' });
   return out;
 })()`;
 
@@ -141,7 +141,7 @@ const HELDEMIT_JS = (mode: 'start' | 'read' | 'stop' | 'gear'): string => `(() =
     }
   };
   for (const [guid, o] of som.getAllObjects()) if (o.mesh && o.record && !o.wielderId) one('obj:' + guid, o.mesh, o.record, o);
-  if ('${mode}' !== 'gear' && ac.playerModel) one('self', ac.playerModel, som.records.self, null);
+  // C1b-3e-3: the player has no node (the held-copy emitters of the self are checked by the object-state probe on its record).
   return out;
 })()`;
 

@@ -108,7 +108,7 @@ async function park(page: Page): Promise<boolean> {
  * subtracted, then the camera of the last frame. Runs entirely in the page.
  */
 const HEADING_JS = (frames: number): string => `(async () => {
-  const sm = window.__ac.sceneManager, r = sm.renderer, player = window.__ac.playerModel;
+  const sm = window.__ac.sceneManager, r = sm.renderer, player = null; /* C1b-3e-3: the player is acgl2's, not three nodes: this three hook counts none of its draws (playerDraws stays 0) */
   const censusCategory = ${CENSUS_CATEGORY_SRC};
   const mine = {}; let counting = false;
   const own = Object.prototype.hasOwnProperty.call(r, 'renderBufferDirect');

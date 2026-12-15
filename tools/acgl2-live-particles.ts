@@ -68,11 +68,11 @@ export const PARTICLES_JS = `(() => {
     };
     for (const o of som.getAllObjects().values()) check(o.record, o.mesh, o.guid);
     const pre = partChecked, preD = partMaxDelta;
-    if (ac.playerModel) check(som.records.self, ac.playerModel, som.localPlayerGuid); // C1b-3e-3: the player has no node to compare with (self stays 0 checked)
+    // C1b-3e-3: the player has no node to compare the record's part frames with, so the self is NOT checked here: `selfChecked` stays 0 and the report says so (selfNodeCheck).
     selfClaim = som.records.self.wantPartFrames ?? 0; selfChecked = partChecked - pre; selfSet = Array.from(som.records.self.partFrameSet || []).filter((v) => v === 1).length;
     selfMaxDelta = selfChecked > 0 ? partMaxDelta : 0; void preD;
   }
-  return { selfClaim, selfChecked, selfSet, selfMaxDelta, recordEmitters, nodeEmitters, claimedObjects, partChecked, partMissing, partMaxDelta, enabled: h ? !!h.enabled : null, healthOk: window.acDebug && typeof window.acDebug.acgl2Info === 'function' ? !!(window.acDebug.acgl2Info() || {}).healthOk : null, world, sky, threeSimulated, threeMeshes, threeInstanced };
+  return { selfNodeCheck: 'unavailable: the player has no node since C1b-3e-3', selfClaim, selfChecked, selfSet, selfMaxDelta, recordEmitters, nodeEmitters, claimedObjects, partChecked, partMissing, partMaxDelta, enabled: h ? !!h.enabled : null, healthOk: window.acDebug && typeof window.acDebug.acgl2Info === 'function' ? !!(window.acDebug.acgl2Info() || {}).healthOk : null, world, sky, threeSimulated, threeMeshes, threeInstanced };
 })()`;
 
 interface Reading {

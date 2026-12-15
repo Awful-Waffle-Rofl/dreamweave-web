@@ -29,10 +29,8 @@ async function click(page: Page, selector: string, label: string): Promise<void>
   await page.waitForTimeout(800);
 }
 
-/** The player model's material/texture identities: applyPlayerAppearance (own ObjDescEvent) rebuilds them. */
-const modelSignature = (page: Page): Promise<string> => page.evaluate(`(() => { const m = window.__ac.playerModel; if (!m) return '';
-  const ids = []; m.traverse((o) => { const mats = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
-    for (const x of mats) ids.push(x.uuid + ':' + (x.map ? x.map.uuid : '-')); }); return ids.join('|'); })()`) as Promise<string>;
+/** The own look's re-dress count: applyPlayerAppearance (own ObjDescEvent) moves it. */
+const modelSignature = (page: Page): Promise<string> => page.evaluate(`(() => { const n = window.__ac.ownLookRebuilds; return typeof n === 'number' ? 'rebuilds:' + n : ''; })()`) as Promise<string>; // C1b-3e-3: the own look re-dressed = the host's rebuild counter moved (no model materials to compare)
 
 const panelOpen = (page: Page): Promise<boolean> =>
   page.evaluate(`(() => { const r = document.querySelector('${el(ROOT)}'); return !!r && r.getBoundingClientRect().width > 0; })()`) as Promise<boolean>;

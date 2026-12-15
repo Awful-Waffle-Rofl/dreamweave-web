@@ -105,7 +105,7 @@ export function shotTask(onJs: string, offJs: string, warm: number): string {
     // The positive control's victims: the nearest drawn server-object roots on screen, else the viewer's own cell group (a top-level child named envcell_*).
     const pick = () => {
       const som = ac.serverObjectManager; const cam = sm.camera; cam.updateMatrixWorld();
-      const V = cam.matrixWorldInverse.elements, P = cam.projectionMatrix.elements; const player = ac.playerModel || null; const c = [];
+      const V = cam.matrixWorldInverse.elements, P = cam.projectionMatrix.elements; const player = null; const c = []; // C1b-3e-3: the player has no mesh
       if (som && som.getAllObjects) for (const [, so] of som.getAllObjects()) {
         const m = so && so.mesh; if (!m || m === player || !m.visible || !m.parent) continue;
         let vis = true; for (let q = m.parent; q; q = q.parent) if (!q.visible) { vis = false; break; }

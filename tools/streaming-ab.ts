@@ -212,7 +212,8 @@ async function capture(page: Page, mode: Mode, name: string, surface: keyof type
     if (!el) return null; const r = el.getBoundingClientRect(); if (r.width < 4 || r.height < 4) return null;
     return { x: Math.max(0, Math.floor(r.left)), y: Math.max(0, Math.floor(r.top)), w: Math.ceil(r.width), h: Math.ceil(r.height) }; })()`)) as Box | null;
   const icons = surface === 'world' ? null : (await page.evaluate(`(() => { const ui = window.__ac.gameUI; return window.__abHelpers.urlsUnder(${root}); })()`)) as Multiset | null;
-  const model = (await page.evaluate('window.__abHelpers.modelSig(window.__ac.playerModel)')) as Multiset | null;
+  // C1b-3e-3: the player has no three model to take a texture multiset from; what both runs must agree on is the own figure's FILED state (its record's part count), so the multiset is that.
+  const model = (await page.evaluate(`(() => { const r = window.__ac.serverObjectManager.records.self; return { ['self-parts']: r.partCount }; })()`)) as Multiset | null;
   const objects = surface === 'world' ? ((await page.evaluate('window.__abHelpers.objectSigs()')) as Record<string, string>) : {};
   const c = await streamCounters(page);
   const phys = (await page.evaluate(`(() => { const c = window.acDebug.collisionState(); return { hidden: (c.physicsState & 0x4000) !== 0, loginComplete: c.loginComplete !== false }; })()`)) as { hidden: boolean; loginComplete: boolean };

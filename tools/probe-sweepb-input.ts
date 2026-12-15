@@ -44,9 +44,9 @@ const selected = (p: Page) => ev<number>(p, '(() => { const t = window.__ac.game
 const mode = (p: Page) => ev<number>(p, 'window.__ac.combatController.mode');
 /** Client-space point of an object's (or the player's) mesh centre; null when off screen. */
 const screenOf = (p: Page, which: number | 'self', lift = which === 'self' ? 1.0 : 0.6) => ev<{ x: number; y: number } | null>(p, `(() => {
-  const ac = window.__ac; const m = ${which === 'self' ? 'ac.playerModel' : `ac.serverObjectManager.getObject(${which})?.mesh`};
-  if (!m) return null; const THREE_V = m.position.constructor;
-  m.updateMatrixWorld(true); const v = new THREE_V(); m.getWorldPosition(v);
+  const ac = window.__ac; const THREE_V = ac.sceneManager.camera.position.constructor; const v = new THREE_V();
+  if (${which === 'self' ? 'true' : 'false'}) { const sp = ac.selfPos; if (!sp) return null; v.set(sp.x, sp.y, sp.z); } // C1b-3e-3: the player has no node; its record's place
+  else { const m = ac.serverObjectManager.getObject(${which === 'self' ? 0 : which})?.mesh; if (!m) return null; m.updateMatrixWorld(true); m.getWorldPosition(v); }
   // Aim at the chest, not the feet.
   v.y += ${lift};
   v.project(ac.sceneManager.camera);
