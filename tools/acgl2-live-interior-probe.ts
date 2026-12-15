@@ -32,8 +32,15 @@ export const INTERIOR_STATE_JS = `(() => {
   // The host's dungeon record: true/false = the cell is streamed (and the flood's answer), undefined = no dungeon stream or the cell is not in it.
   const dungeon = {};
   if (typeof d.dungeonCellDrawn === 'function') for (const id of [0x7021e, 0x7026e, 0x70279, 0x70178, 0x70216]) dungeon[hex(id)] = d.dungeonCellDrawn(id);
+  // What DungeonRenderer.updateStream needs for each cell: the EnvCell, its Environment and CellStruct (a null = it never joins the stream), and whether the record holds it.
+  const stream = { recordCells: ac && ac.dungeonRenderer ? ac.dungeonRenderer.record.cells.size : null, streamCellCount: ac && ac.dungeonRenderer ? ac.dungeonRenderer.streamCellCount : null, cells: {} };
+  if (ac && ac.envCellRenderer && ac.dungeonRenderer) for (const id of [0x7021e, 0x7026e, 0x70279, 0x70178, 0x70216, 0x7017e, 0x7021d, 0x7021f]) {
+    let cell = null, env = null, struct = null, err = null;
+    try { cell = ac.envCellRenderer.loadEnvCell(id); env = cell ? ac.envCellRenderer.loadEnvironment(cell.environmentId) : null; struct = cell && env ? ac.envCellRenderer.getCellStruct(cell) : null; } catch (e) { err = String(e).slice(0, 160); }
+    stream.cells[hex(id)] = { inRecord: ac.dungeonRenderer.record.cells.has(id), cell: !!cell, env: cell ? hex(cell.environmentId) + ':' + !!env : null, structIdx: cell ? cell.cellStructure : null, struct: !!struct, err };
+  }
   const cellFrame = inst && inst.cellFrameRecord ? { ...inst.cellFrameRecord } : null;
-  return { self, coll, cam, sealed, held, dungeon, cellFrame };
+  return { self, coll, cam, sealed, held, dungeon, stream, cellFrame };
 })()`;
 
 /** Distinct byte values (over R, G, B, A together) and distinct RGB triples of a PNG, to tell "one flat colour" from a frame with something in it. */
