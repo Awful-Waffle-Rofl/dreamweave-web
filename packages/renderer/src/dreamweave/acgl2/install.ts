@@ -56,6 +56,11 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   readonly textures?: { summary(): Acgl2TextureSummary } | null;
   /** Debug report only (optional): the env-cell loader's counters (`animatedHeld` / `animatedRest` = the animated cell stabs it holds / files at rest, C3-an) and the default-animation statics layer's (`held` = landscape and cell statics looping, `stepped` = steps taken; read from `statics.stats`). */
   readonly cellStats?: Readonly<Acgl2CellStats>;
+  /** Debug report only (optional): the last cell frame's scalars (`pool` = the cells whose DAT lights counted) and the pooled static light count (`staticLights.count`) the cells were baked against. */
+  readonly cellFrameRecord?: Readonly<{ mode: number; drawn: number; pool: number }>;
+  readonly staticLights?: { readonly count: number };
+  /** Debug report only (optional): the cumulative cell bakes and rebakes (the cost a pool-count change causes). */
+  readonly cellBake?: { readonly stats: Readonly<{ bakes: number; rebakes: number }> };
   /** Debug report only (optional): the object lights of the last frame (`objectStatic` / `objectDynamic` = the lights of objects in the pool cells; `dynamicLights` = the kept dynamic list). */
   readonly objectLightStats?: Readonly<{ dynamicLights: number; objectStatic: number; objectDynamic: number }>;
   /** `webglcontextrestored`: rebuild the GPU side from the CPU records; `finishPrograms()` after. */
@@ -268,6 +273,8 @@ export interface Acgl2Info {
   markers?: { meshes: number; textures: number; items: number; draws: number; skipped: number; queued: number } | null;
   /** The env cells' counters and the looping statics' (C3-an census), null while not built or without the report. */
   cells?: Acgl2CellStats | null;
+  /** The last cell frame: its mode (0 outdoors, 1 indoor view, 2 dungeon), how many cells drew, how many were in the light pool, and the static lights pooled (the bake's input). Null while not built. */
+  cellFrame?: { mode: number; drawn: number; pool: number; staticLights: number; bakes: number; rebakes: number } | null;
   statics?: Acgl2StaticStats | null;
   /** The Setup lights of server objects (C1b-3f-4 census): objects that carry lights now, and the lights they put in the pool last frame. Null before acgl2 is built. */
   lights?: { litObjects: number; objectStatic: number; objectDynamic: number; dynamicLights: number } | null;
@@ -756,6 +763,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       sceneViews: sceneViews.report(),
       markers: markerReading(),
       cells: instance?.cellStats ? { ...instance.cellStats } : null,
+      cellFrame: instance?.cellFrameRecord ? { mode: instance.cellFrameRecord.mode, drawn: instance.cellFrameRecord.drawn, pool: instance.cellFrameRecord.pool, staticLights: instance.staticLights?.count ?? 0, bakes: instance.cellBake?.stats.bakes ?? 0, rebakes: instance.cellBake?.stats.rebakes ?? 0 } : null,
       statics: instance?.statics?.stats ? { ...instance.statics.stats } : null,
       lights: instance?.objectLightStats ? { litObjects: instance.serverObjects?.litObjects ?? 0, ...instance.objectLightStats } : null,
     }),

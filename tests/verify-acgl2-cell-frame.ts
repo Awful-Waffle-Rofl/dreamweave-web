@@ -662,6 +662,42 @@ describe('acgl2 cell frame: lighting', () => {
     expect(r.a.staticLights.count).toBe(0);
   });
 
+  it('OUTDOORS (mode 0) the pool still lights: a building cell in the pool bakes its lamp in, an empty pool bakes none (BUG.light-threshold: the outdoor pool used to be empty)', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A);
+    r.a.setCellFrame(cellFrame(0, true, [CELL_A], []));
+    r.a.beginFrame(frameInput(CAM));
+    expect(r.a.cellFrameRecord!.mode).toBe(0);
+    expect(r.a.staticLights.count, 'no pool: no static light').toBe(0);
+    r.a.setCellFrame(cellFrame(0, true, [CELL_A], [CELL_A]));
+    r.a.beginFrame(frameInput(CAM, 2));
+    expect(r.a.staticLights.count, 'the drawn building cell in the pool: its lamp').toBe(1);
+    expect(Array.from(r.a.staticLights.data.subarray(0, 8))).toEqual([OX + 12, 2, OZ + 12, 1, 1, 1, 1, 10]);
+  });
+
+  it('the nearest-N static lights are ranked from the PLAYER, not the camera (Render::insert_light ranks by player_pos): a third-person boom puts the eye nearer the other lamp', () => {
+    const cells = dungeon();
+    cells.set(CELL_B, cellData({ x: 14, y: 10, z: 0 }, 0x0101, [{ id: LAMP_ID, frame: frameAt(16, 12, 1) }]));
+    const r = rig(cells);
+    r.cl.loadCell(CELL_A); r.cl.loadCell(CELL_B);
+    const lampA = OX + 12, lampB = OX + 16; // render x of the two lamps (both at y 2, z OZ + 12)
+    const eye: [number, number, number] = [lampA - 1, 2, OZ + 12];   // the boom: the eye is next to lamp A
+    r.a.setCellFrame(cellFrame(0, true, [CELL_A, CELL_B], [CELL_A, CELL_B]));
+    r.a.beginFrame(frameInput(eye, 1));                              // the first frame sets the cap from degMul; then the cap is cut to one lamp
+    expect(r.a.staticLights.count).toBe(2);
+    (r.a as unknown as { maxStatic: number }).maxStatic = 1;
+    const kept = (frameNo: number): number => { r.a.beginFrame(frameInput(eye, frameNo)); expect(r.a.staticLights.count).toBe(1); return r.a.staticLights.data[0]; };
+    // No player pose yet: the eye stands in for the player, so the lamp next to the eye wins.
+    expect(kept(2)).toBe(lampA);
+    // The player stands by lamp B (the viewer light's pose is the player 2 m up, handed over even when the light is OFF, as outdoors): the same eye, the other lamp.
+    r.a.setViewerLight(false, lampB + 1, 2 + 2, OZ + 12, 1, 1, 1, 2.25, 10);
+    expect(kept(3)).toBe(lampB);
+    // Clearing the cell frame forgets the pose.
+    r.a.clearCellFrame();
+    r.a.setCellFrame(cellFrame(0, true, [CELL_A, CELL_B], [CELL_A, CELL_B]));
+    expect(kept(4)).toBe(lampA);
+  });
+
   it('the viewer light (retail SmartBox::viewer_light) is one DYNAMIC light: the drawn cells\' geometry reads a set of it alone, every stab set carries it; off, the geometry keeps no set', () => {
     const r = rig();
     r.cl.loadCell(CELL_A); r.cl.loadCell(CELL_B);

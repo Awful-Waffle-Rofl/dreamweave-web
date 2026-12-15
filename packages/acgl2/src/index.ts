@@ -762,6 +762,8 @@ export class Acgl2 {
   /** The viewer light (retail `SmartBox::viewer_light`, a dynamic point light riding the player): x, y, z (world), r, g, b, intensity, falloff. */
   private readonly viewerLight = new Float64Array(8);
   private viewerLightOn = false;
+  /** The host has handed over the player's pose (the viewer light's position, written whether or not the light is on) since the last clear. */
+  private viewerPoseSet = false;
   private readonly viewerPick = new Int32Array(1);
   // ---- object lights (A3.4)
   /** The cells of the host's pool as a lookup: a server object's lights count only while its env cell is in it. */
@@ -907,7 +909,7 @@ export class Acgl2 {
   }
 
   /** The host's feed went away: draw the landscape alone again. */
-  clearCellFrame(): void { this.world?.clearCellDraw(); this.world?.backdrop.clearFrame(); this.poolN = 0; this.poolLookup.reset(this.poolIds, 0); this.viewerLightOn = false; }
+  clearCellFrame(): void { this.world?.clearCellDraw(); this.world?.backdrop.clearFrame(); this.poolN = 0; this.poolLookup.reset(this.poolIds, 0); this.viewerLightOn = false; this.viewerPoseSet = false; }
 
   /**
    * The viewer light for this frame (call before `beginFrame`, with the cell frame): retail adds one white DYNAMIC point light to the player's cell every
@@ -917,6 +919,7 @@ export class Acgl2 {
    */
   setViewerLight(on: boolean, x: number, y: number, z: number, r: number, g: number, b: number, intensity: number, falloff: number): void {
     this.viewerLightOn = on;
+    this.viewerPoseSet = true;
     const v = this.viewerLight;
     v[0] = x; v[1] = y; v[2] = z; v[3] = r; v[4] = g; v[5] = b; v[6] = intensity; v[7] = falloff;
   }
@@ -1005,7 +1008,11 @@ export class Acgl2 {
     const os = this.objStatic, od = this.objDynamic;
     os.clear(); od.clear();
     this.serverObjects?.collectLights(this.poolLookup, os, od);
-    this.cellLightGather.gather(this.poolIds, this.poolN, f.cameraPos, this.maxStatic, pool, os);
+    // The player, not the eye: `Render::insert_light` @ 0054d1b0 ranks a static light by its squared distance to `player_pos`, so in third person the nearest-N follows the
+    // player and not the boom. The pose is the viewer light's (the player 2 m up), handed over whether or not the light is on; before one arrives the camera stands in.
+    const pp = this.playerPos;
+    if (this.viewerPoseSet) { const v = this.viewerLight; pp[0] = v[0]; pp[1] = v[1] - 2; pp[2] = v[2]; } else { pp[0] = this.frameCamera[0]; pp[1] = this.frameCamera[1]; pp[2] = this.frameCamera[2]; }
+    this.cellLightGather.gather(this.poolIds, this.poolN, pp, this.maxStatic, pool, os);
     const ost = this.objectLightStats;
     ost.parts = 0; ost.noRoom = 0; ost.objectStatic = os.count; ost.objectDynamic = od.count;
     // Every DRAWN cell whose bake is at another pooled count is rebaked now, before anything draws, unthrottled (retail burns a mesh's static light as it draws it, D3DPolyRender::
@@ -1025,13 +1032,12 @@ export class Acgl2 {
     // The dynamic list (retail `world_lights.sorted_dynamic_lights`): the viewer light and the dynamic lights of objects in the pool cells, nearest the player first
     // (`Render::insert_light` ranks by the owner's origin; the viewer's is the player, 2 m below the light), the nearest `max_dynamic_lights` kept.
     this.dynN = 0;
-    const pp = this.playerPos, vr = this.viewerRank;
+    const vr = this.viewerRank;
     if (this.viewerLightOn) {
       const v = this.viewerLight;
       vr[0] = v[0]; vr[1] = v[1] - 2; vr[2] = v[2]; // the player stands 2 m below the viewer light
-      pp[0] = vr[0]; pp[1] = vr[1]; pp[2] = vr[2];
       this.keepDynamic(v, 0, vr, 0);
-    } else { pp[0] = this.frameCamera[0]; pp[1] = this.frameCamera[1]; pp[2] = this.frameCamera[2]; }
+    }
     for (let i = 0; i < od.count; i++) this.keepDynamic(od.data, i * 8, od.rank, i * 3);
     const nDyn = this.dynN;
     this.objectLightStats.dynamicLights = nDyn;
