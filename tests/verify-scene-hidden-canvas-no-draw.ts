@@ -22,37 +22,32 @@ function fakeRenderer(visibility: string) {
 }
 
 describe('BUG.hidden-canvas-gpu-backlog — no world draw into a hidden canvas', () => {
-  it('skips the draw while the canvas is hidden, but keeps world matrices current', () => {
+  it('skips the draw while the canvas is hidden, but keeps the camera matrices current', () => {
     const sm = new SceneManager();
     const { r, calls } = fakeRenderer('hidden');
     sm.renderer = r as unknown as WorldCanvas;
     sm.worldDrawHook = (rr) => { (rr as unknown as { render(): void }).render(); }; // stands in for acgl2's hook: the only world draw
-    const obj = new THREE.Object3D();
-    sm.add(obj);
-    obj.position.set(3, 4, 5);
+    sm.camera.position.set(3, 4, 5);
     for (let i = 0; i < 10; i++) sm.render();
     expect(calls.length).toBe(0);
-    // skipDraw's contract: matrices three.js would update in render() stay current.
-    expect(new THREE.Vector3().setFromMatrixPosition(obj.matrixWorld).toArray()).toEqual([3, 4, 5]);
+    // skipDraw's contract (C13c: the camera's only; the scene holds no world node to walk): the camera's world matrix stays current.
+    expect(new THREE.Vector3().setFromMatrixPosition(sm.camera.matrixWorld).toArray()).toEqual([3, 4, 5]);
   });
 
-  it('a drawn frame walks the scene and the camera matrices BEFORE the world hook runs, and a frame with no hook walks nothing (C13b: the walk moved out of the acgl2 frame function)', () => {
+  it('a drawn frame updates the camera matrix BEFORE the world hook runs, and a frame with no hook updates nothing (C13b: the walk moved out of the acgl2 frame function; C13c: the scene walk is gone)', () => {
     const sm = new SceneManager();
     const { r } = fakeRenderer('visible');
     sm.renderer = r as unknown as WorldCanvas;
-    const obj = new THREE.Object3D();
-    sm.add(obj);
-    obj.position.set(3, 4, 5);
     sm.camera.position.set(7, 8, 9);
     sm.render(); // no hook installed: nothing runs
-    expect(obj.matrixWorld.elements[12]).toBe(0);
-    const seen: number[][] = [];
-    sm.worldDrawHook = () => { seen.push([obj.matrixWorld.elements[12], sm.camera.matrixWorld.elements[12]]); };
+    expect(sm.camera.matrixWorld.elements[12]).toBe(0);
+    const seen: number[] = [];
+    sm.worldDrawHook = () => { seen.push(sm.camera.matrixWorld.elements[12]); };
     sm.render();
-    expect(seen).toEqual([[3, 7]]);
-    obj.position.set(6, 4, 5);
+    expect(seen).toEqual([7]);
+    sm.camera.position.set(6, 8, 9);
     sm.render();
-    expect(seen[1][0]).toBe(6);
+    expect(seen[1]).toBe(6);
   });
 
   it('draws every frame once the canvas is revealed (in world)', () => {

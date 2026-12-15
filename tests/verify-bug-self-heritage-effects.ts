@@ -23,7 +23,7 @@ import { existsSync } from 'node:fs';
 import * as THREE from 'three';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
-import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
+import { ObjectRecord, ObjectRecordStore } from '@ac/world-geom/records/objectRecord.js';
 import { LocalPlayerDefaults, fileSelfParts, initLocalPlayerObject, type SetupDefaultsDeps } from '../packages/renderer/src/world/LocalPlayerObject.js';
 import { fakeSetup } from './_harness/somFixture.js';
 import { playCreationDefaultScript } from '../packages/renderer/src/effects/PlayScriptResolve.js';
@@ -94,7 +94,7 @@ function rig(load: Loaders) {
   const buildSelf = (setupId: number, over: Record<string, unknown> = {}): ObjectRecord => {
     const data = playerCreate(SELF, setupId, over);
     expect(som.createObject(data as never)).toBeNull();
-    const rec = new ObjectRecord();
+    const rec = new ObjectRecordStore().self;
     initLocalPlayerObject(data as never, rec); // C13c: the script anchor is the self record
     selfDefaults.built(rec, setupId);
     rec.pos[0] = 10; rec.pos[2] = 10;
@@ -133,7 +133,7 @@ describe('BUG.self-heritage-effects — our own character plays its Setup Defaul
 
   it('our script starts once the frame loop has placed the model, once per built model', () => {
     const r = rig(fake);
-    const rec = new ObjectRecord();
+    const rec = new ObjectRecordStore().self;
     initLocalPlayerObject(playerCreate(SELF, SCRIPTED) as never, rec);
     expect(r.emittersOf(() => r.selfDefaults.built(rec, SCRIPTED))).toBe(0);
     expect(r.emittersOf(() => r.selfDefaults.placed())).toBe(5);

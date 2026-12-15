@@ -1302,6 +1302,7 @@ export class PhysicsScriptPlayer {
         // (axis × radians/s), applied each update(); a zero axis stops it.
         const data = hook as SetOmegaHookData;
         if (!node && !isStaticAnchor(anchor)) break; // a record with no node of its own (a server object, a held copy, the player) does not spin here
+        if (node) node.userData.omega = data.axis;
         if (data.axis.x !== 0 || data.axis.y !== 0 || data.axis.z !== 0) {
           this.omegaAxes.set(anchor, data.axis);
           this.omegaAnchors.add(anchor);
