@@ -1,5 +1,5 @@
 import type { WorldCanvas } from '../../scene/WorldCanvas.js';
-import type { Acgl2Dats, Acgl2Health, Acgl2Init, FrameStats, WorldReadiness } from '@ac/acgl2';
+import type { Acgl2Dats, Acgl2Health, Acgl2Init, FrameStats, PostDebugMode, PostFrameApi, WorldReadiness } from '@ac/acgl2';
 import type { WorldReadySource } from './worldReady.js';
 import { shadowRecord } from '@ac/world-geom/records/shadow.js';
 import { noteAcgl2Frame } from './frameCount.js';
@@ -8,6 +8,7 @@ import type { SkyWeatherEmitters, SkyWeatherTarget } from './skyWeather.js';
 import type { WorldParticleAdopter, WorldParticleManager } from './worldParticles.js';
 import type { HorizonAdopter, HorizonRingTarget } from './horizonAdopter.js';
 import type { MarkerAdopter, MarkerTarget } from './markerAdopter.js';
+import type { WeaponGlowAdopter, WeaponGlowTarget } from './weaponGlow.js';
 import type { SkyGradientAdopter, SkyGradientTarget } from './skyGradientAdopter.js';
 import type { SkyCloudAdopter, SkyCloudTarget } from './skyCloudAdopter.js';
 import type { SkyDetailAdopter, SkyDetailTarget } from './skyDetailAdopter.js';
@@ -34,6 +35,8 @@ export const SHADOW_IDLE_FRAMES = 300;
 /** The part of `Acgl2` the host uses (the real class satisfies it; tests give a fake). */
 export interface Acgl2Instance extends Acgl2FrameApi {
   readonly health: Acgl2Health;
+  /** F1: the post chain the world frame goes through while a stage is enabled (`debug` is the diagnostics switch the host copies from `knobs.post` every frame). Optional: a fake has none and the frame is the canvas draw. */
+  readonly post?: PostFrameApi & { debug: PostDebugMode; /** Free the chain's targets and programs (the registry stays): called when acgl2 is switched off, because the idle release only runs while frames are drawn. */ release?(): void };
   programsReady(): boolean;
   finishPrograms(): string | null;
   /** What is left that would land on the first frame, and the upload drain that needs no draw (C0w; optional: an older core lacks them and the tunnel is not held for acgl2). */
@@ -72,7 +75,7 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   /** Back to the landscape alone (the cell feed went away). */
   clearCellFrame?(): void;
   /** The server-object layer (A3.2; optional: an older core, or one built without a dynamic band, lacks it: no server object is drawn). */
-  readonly serverObjects?: (Acgl2ObjectTarget & { readonly litObjects?: number }) | null;
+  readonly serverObjects?: (Acgl2ObjectTarget & { readonly litObjects?: number; setGlow?: WeaponGlowTarget['setGlow'] }) | null;
   /** H4 (`knobs.objects.dynFeed`): 1 = compose a dynamic part's matrix only when its inputs changed (`DynamicParts.skipUnchanged`), 2 = also pad its filing (`paddedFiling`). Optional: an older core has none. */
   setDynFeed?(level: number): void;
   /** H12 (`knobs.objects.listFix`): reuse a static landscape part's visit while the camera state is unchanged (`World.reuseStatic`). */
@@ -177,6 +180,8 @@ export interface Acgl2InstallDeps {
   horizon?: HorizonAdopter;
   /** The world markers (M6; optional): the quest glyphs, pin and Nav beams with their pools and labels, and Patrol's rings and ribbon are DRAWN by acgl2 after its alpha pass. See markerAdopter.ts. */
   markers?: MarkerAdopter;
+  /** The elemental weapon lights (E7; optional): the wielded items and missiles in flight whose UiEffects name an element carry a light acgl2 casts on the ground and into the cells, while the `lights` effect is on. See weaponGlow.ts. */
+  weaponGlow?: WeaponGlowAdopter;
   /** The sky gradient sphere (M6; optional): drawn by acgl2 under the retail sky objects while it draws those. See skyGradientAdopter.ts. */
   skyGradient?: SkyGradientAdopter;
   /** The cloud detail (M6; optional): the `clouds` Enhanced layer, drawn by acgl2 on the cloud layers of the sky objects. See skyCloudAdopter.ts. */
@@ -405,6 +410,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     deps.worldParticles?.release();
     deps.horizon?.release();
     deps.markers?.release();
+    deps.weaponGlow?.release();
     deps.skyGradient?.release();
     deps.skyClouds?.release();
     deps.skyDetail?.release();
@@ -587,7 +593,14 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
         log('[acgl2] object feed update threw', err);
         try { deps.objects.feed.release(); } catch { /* the feed forgets its books regardless */ }
       }
-    }
+      // The weapon lights ride the objects the feed just posed: the held copies it holds now, the missiles it built. With the `lights` effect off the adopter gives acgl2 nothing.
+      if (deps.weaponGlow) {
+        try { deps.weaponGlow.frame(a.serverObjects?.setGlow ? (a.serverObjects as WeaponGlowTarget) : null, deps.objects.feed, objectFrameNo); } catch (err) {
+          log('[acgl2] weapon glow threw', err);
+          try { deps.weaponGlow.release(); } catch { /* the adopter forgets its books regardless */ }
+        }
+      }
+    } else deps.weaponGlow?.release(); // no object feed this frame: no held copy to light, and the ones it lit are gone
     // The looping statics: stepped before beginFrame by retail's own gate (drawn or not).
     const held = deps.statics === true && feedState === 'attached' ? a.statics : null;
     if (held && (a.updateStaticsFrom || a.updateStatics)) {
@@ -656,8 +669,9 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       try { const cp = host.cameraRecord.pos; camArr[0] = cp[0]; camArr[1] = cp[1]; camArr[2] = cp[2]; deps.skyWeather.frame(a as unknown as SkyWeatherTarget, camArr, now(), skyOn); } catch (err) { log('[acgl2] sky weather threw', err); }
     }
     try {
+      if (a.post) a.post.debug = handle.knobs.post;
       const res = drawAcgl2Frame({
-        world, background, acgl2: a, sky: skyOn,
+        world, background, acgl2: a, sky: skyOn, post: a.post ?? null,
         dungeon: inDungeon(),
         input: (srgb, sky) => inputs.build(srgb, sky), now,
         stopAfter: handle.knobs.stopAfter, gpuProbe: handle.knobs.gpuProbe,
@@ -689,6 +703,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       sceneViews.closeAll(true);
       tunnel.release(); // the instance goes with the switch: so does its tunnel viewport (the next draw builds a new one)
       views.closeAll(true); // the views' figures take band rows the world feed shares: give them back (the next open builds them again)
+      try { instance?.post?.release?.(); } catch (err) { log('[acgl2] post chain release threw', err); } // no frames, no idle release: the scene targets (about 100 MB at 1080p) go back now
       try { instance?.clearCellFrame?.(); } catch (err) { log('[acgl2] clearCellFrame threw', err); } // frames stop: its last cell frame must not outlive them
       try { deps.objects?.feed.release(); } catch (err) { log('[acgl2] object feed release threw', err); } // frames stop: its objects are taken back out (the next enable builds them again)
       return false;
