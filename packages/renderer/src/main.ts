@@ -369,7 +369,7 @@ import { arrivalMode, confirmSurfaceArrival } from './world/arrivalMode.js';
 import { runRetryingOnArrival } from './dat/streaming/RetryOnArrival.js';
 import { resolveObjectPhysics, createServerObjectMissileSweep, type ObjectPhysicsModel } from './world/ObjectCollision.js';
 import { physicsDescDefaultScriptId, playCreationDefaultScript, playScriptTypeInOrder, playScriptDid, PendingPlayScripts, type PlayScriptSink } from './effects/PlayScriptResolve.js';
-import { LocalPlayerDefaults, fileSelfParts, initLocalPlayerObject, initSetupDefaults, type SetupDefaultsDeps } from './world/LocalPlayerObject.js';
+import { LocalPlayerDefaults, fileSelfParts, initLocalPlayerObject, type SetupDefaultsDeps } from './world/LocalPlayerObject.js';
 import { examineHeldItem, resolveExamineHeader } from './ui/examineHeader.js';
 import { chooseExaminePage, examineTitle, examineInscription, type ExaminationView } from './ui/examine/ExaminationWindow.js';
 import { buildItemAppraisalText, type ItemAppraisalContext } from './ui/examine/ItemAppraisalText.js';
