@@ -52,7 +52,8 @@ import { colLen, mul4 } from './Math4.js';
 import { buildTerrainGeometry, remapLayers, CellLayerTexture, TerrainTextures, type BlockSource } from './Terrain.js';
 import type { BatchTable, ChainRec, MeshEntry, ObjectRec } from './ModelLib.js';
 import type { LayerTexMerge } from '@ac/world-geom';
-import { DynamicParts, type SurfaceRemap } from './DynamicParts.js';
+import { DynamicParts, PART_DYNAMIC, type SurfaceRemap } from './DynamicParts.js';
+import type { DoorwayJudge } from '@ac/world-geom';
 
 export const CELL_SIZE = 24;
 export const BLOCK_SIZE = 192;
@@ -62,7 +63,7 @@ const OBJECT_HEIGHT_PAD = 128;
 /** What the world needs from a model library (ModelLib, or a hand-built one in tests). */
 export interface ModelStore {
   readonly batches: BatchTable;
-  readonly meshes: ReadonlyArray<Pick<MeshEntry, 'batchStart' | 'batchEnd' | 'ordered' | 'cx' | 'cy' | 'cz' | 'radius' | 'triangles'> & Partial<Pick<MeshEntry, 'lx' | 'ly' | 'lz' | 'lradius'>>>;
+  readonly meshes: ReadonlyArray<Pick<MeshEntry, 'batchStart' | 'batchEnd' | 'ordered' | 'cx' | 'cy' | 'cz' | 'radius' | 'triangles'> & Partial<Pick<MeshEntry, 'lx' | 'ly' | 'lz' | 'lradius' | 'bx0' | 'by0' | 'bz0' | 'bx1' | 'by1' | 'bz1'>>>;
   readonly chains: ReadonlyArray<ChainRec>;
   /** Context restore: re-add every mesh to the fresh arena and rewrite the batch rows' ranges in place. */
   rebuildArena?(arena: MeshArena): void;
@@ -80,7 +81,7 @@ export interface ModelStore {
 export { PART_BUILDING, PART_SCENERY, PART_CELL, PART_CELL_MESH, PART_NO_DEGRADE } from './PartFlags.js';
 
 /** What the world keeps per env cell: its block slot, the parts it OWNS (chained through `nextInBlock`) and every cell list those parts are filed in. */
-interface CellEntry { slot: number; head: number; lists: number[]; /** The cell mesh part's bounding-sphere centre (world), for choosing the lights of the cell's objects. */ cx: number; cy: number; cz: number }
+interface CellEntry { slot: number; head: number; lists: number[]; /** The cell mesh part's bounding-sphere centre (world), for choosing the lights of the cell's objects. */ cx: number; cy: number; cz: number; /** The cell mesh part's 8 world bounding-box corners (x, y, z each), null until the part is added or when its mesh has no box: the doorway cull judges the structure by them. */ box: Float64Array | null }
 
 export interface WorldOptions {
   /** Part rows reserved for the dynamic band (rows 0..n-1 of the part-matrix texture; static parts start at n). 0 = no dynamic parts (the default here). */
@@ -127,6 +128,12 @@ export interface WorldStats {
   skyGradientDrawn: number;
   envCellsDrawn: number;
   envStaticsDrawn: number;
+  /**
+   * The outdoor doorway cull (`setDoorway`): parts of cells it holds to the shown doorways that it was asked about, and those whose draw it skipped (a part filed in two
+   * cells counts once per cell list). Reset in `cull`; both 0 while no doorway judge is set (an indoor view, a dungeon, the cull off).
+   */
+  doorwayTested: number;
+  doorwayCulled: number;
   /** Caster records `drawShadowCasters` drew into the sun-shadow map this frame (0 on a frame that drew none: the shadow is off, or nothing is in the light box). */
   shadowCasters: number;
 }
@@ -355,7 +362,7 @@ export class World {
   private profiling = false;
   get profile(): boolean { return this.profiling; }
   set profile(on: boolean) { this.profiling = on; if (!on) this.stats.cullMs = 0; }
-  readonly stats: WorldStats = { partsTested: 0, partsDrawn: 0, cullMs: 0, blocksDrawn: 0, cellsWalked: 0, records: 0, alphaRecords: 0, shadowCasters: 0, waterCellsDrawn: 0, skyGradientDrawn: 0, envCellsDrawn: 0, envStaticsDrawn: 0 };
+  readonly stats: WorldStats = { partsTested: 0, partsDrawn: 0, cullMs: 0, blocksDrawn: 0, cellsWalked: 0, records: 0, alphaRecords: 0, shadowCasters: 0, waterCellsDrawn: 0, skyGradientDrawn: 0, envCellsDrawn: 0, envStaticsDrawn: 0, doorwayTested: 0, doorwayCulled: 0 };
   /** Number of times a list or pool had to grow during a frame (0 in steady state). */
   growEvents = 0;
 
@@ -837,7 +844,7 @@ export class World {
   openCell(cellId: number, slot: number): boolean {
     const id = cellId | 0;
     if (this.cellEntries.has(id) || slot < 0 || this.blockKey[slot] < 0) return false;
-    this.cellEntries.set(id, { slot, head: -1, lists: [], cx: 0, cy: 0, cz: 0 });
+    this.cellEntries.set(id, { slot, head: -1, lists: [], cx: 0, cy: 0, cz: 0, box: null });
     this.cellPins[slot]++;
     return true;
   }
@@ -854,10 +861,25 @@ export class World {
     if (i < 0) return -1;
     this.nextInBlock[i] = e.head;
     e.head = i;
-    if (flags & PART_CELL_MESH) { e.cx = this.cx[i]; e.cy = this.cy[i]; e.cz = this.cz[i]; }
+    if (flags & PART_CELL_MESH) { e.cx = this.cx[i]; e.cy = this.cy[i]; e.cz = this.cz[i]; e.box = this.worldBox(chain, m); }
     this.fileInCell(i, id, e);
     if (extra) for (let k = 0; k < extra.length; k++) { const o = extra[k] | 0; if (o !== id) this.fileInCell(i, o, e); }
     return i;
+  }
+
+  /** The 8 world corners of chain `chain`'s level-0 mesh box through the part matrix `m` (x, y, z each), or null when the mesh carries no box (a test's store). */
+  private worldBox(chain: number, m: ArrayLike<number>): Float64Array | null {
+    const c = this.store.chains[chain];
+    const mesh = c ? this.store.meshes[c.levelMesh[0]] : undefined;
+    if (!mesh || mesh.bx0 === undefined || mesh.bx1 === undefined || mesh.by0 === undefined || mesh.by1 === undefined || mesh.bz0 === undefined || mesh.bz1 === undefined) return null;
+    const out = new Float64Array(24);
+    for (let k = 0; k < 8; k++) {
+      const x = k & 1 ? mesh.bx1 : mesh.bx0, y = k & 2 ? mesh.by1 : mesh.by0, z = k & 4 ? mesh.bz1 : mesh.bz0;
+      out[k * 3] = m[0] * x + m[4] * y + m[8] * z + m[12];
+      out[k * 3 + 1] = m[1] * x + m[5] * y + m[9] * z + m[13];
+      out[k * 3 + 2] = m[2] * x + m[6] * y + m[10] * z + m[14];
+    }
+    return out;
   }
 
   /** Add every part of an object (`rec` from ModelLib.objectFor) as stab parts of open cell `cellId`; the parts are retained like `addObject`'s. Returns how many were added. */
@@ -971,6 +993,16 @@ export class World {
   /** The frame ambient the cells use instead of the host's (the sealed dungeon's white 0.2); null = the host's. */
   ambientOverride: Float32Array | null = null;
 
+  /**
+   * The outdoor doorway cull of this frame (the host's cell feed, `Acgl2.setCellFrame`): the cells it holds to the shown doorways skip the draw of a part that cannot reach a pixel
+   * through them (retail draws a building's cells for an outdoor viewer only through the doorway polygons, PView::DrawPortal @ 005a5ab0). Null: nothing is skipped. Read only on an
+   * outdoor cell frame (mode 0 with the landscape); `clearCellDraw` drops it.
+   */
+  private doorway: DoorwayJudge | null = null;
+  private readonly dwSphere = new Float64Array(4);
+  setDoorway(j: DoorwayJudge | null): void { this.doorway = j; }
+  get doorwayJudge(): DoorwayJudge | null { return this.doorway; }
+
   /** Take this frame's drawn cells. `mode` 0 outdoors, 1 indoor view, 2 dungeon; the landscape draws unless `landscape` is false or the mode is 2. */
   setCellDraw(mode: number, landscape: boolean, ids: ArrayLike<number>, count: number): void {
     if (count > this.cellDraw.length) {
@@ -987,7 +1019,7 @@ export class World {
   cellMeshLightSet = -1;
 
   /** Forget the cell frame: the world draws the landscape alone again (the host detached its feed). */
-  clearCellDraw(): void { this.cellFrameOn = false; this.cellDrawN = 0; this.cellMode = 0; this.cellLandscape = true; }
+  clearCellDraw(): void { this.cellFrameOn = false; this.cellDrawN = 0; this.cellMode = 0; this.cellLandscape = true; this.doorway = null; }
 
   get cellFrameActive(): boolean { return this.cellFrameOn; }
   get cellFrameMode(): number { return this.cellMode; }
@@ -1216,7 +1248,7 @@ export class World {
     const t0 = this.profiling ? now() : 0; // performance.now() boxes a heap number per call: timing is opt-in so the frame stays allocation-free
     const st = this.stats;
     st.partsTested = 0; st.partsDrawn = 0; st.blocksDrawn = 0; st.cellsWalked = 0; st.shadowCasters = 0;
-    st.waterCellsDrawn = 0; st.skyGradientDrawn = 0; st.envCellsDrawn = 0; st.envStaticsDrawn = 0;
+    st.waterCellsDrawn = 0; st.skyGradientDrawn = 0; st.envCellsDrawn = 0; st.envStaticsDrawn = 0; st.doorwayTested = 0; st.doorwayCulled = 0;
     if (++this.frameStamp > STAMP_LIMIT) { this.stamp.fill(-1); this.frameStamp = 1; } // wrap-safe: stamps live in an Int32Array
     const stampNow = this.frameStamp;
     this.frustum.setFromViewProj(f.view, f.proj);
@@ -1469,8 +1501,17 @@ export class World {
     const picker = this.objectLights;
     const planned = fill.plannedCells;
     st.envCellsDrawn = this.cellDrawN;
+    const dj = punchOn ? this.doorway : null;
     for (let k = 0; k < this.cellDrawN; k++) {
       const objSet = LIGHT_SET_OBJECT_BASE + this.cellSetOf[k];
+      // A cell the doorway cull holds to the shown doorways (an outdoor frame): its parts are tested against them below.
+      let dwBlock = 0, dwCell = 0, dwBox: Float64Array | null = null, dwHeld = false;
+      if (dj !== null) {
+        const id = this.cellDraw[k];
+        dwBlock = (id >>> 16) & 0xffff; dwCell = id & 0xffff;
+        dwHeld = dj.cellClipped(dwBlock, dwCell);
+        if (dwHeld) dwBox = this.cellEntries.get(id)?.box ?? null;
+      }
       for (let n = this.cellListHead(this.cellDraw[k]); n >= 0; n = this.nodeNext[n]) {
         const i = this.nodePart[n];
         let vis: boolean;
@@ -1494,9 +1535,26 @@ export class World {
           }
         }
         if (!vis || k >= planned) continue;
+        if (dwHeld && this.doorwayHides(dj!, i, isMesh, dwBlock, dwCell, dwBox)) { st.doorwayCulled++; continue; }
         if (isMesh) fill.setIndoorStructure(k, i); else fill.addToIndoorCell(k, i);
       }
     }
+  }
+
+  /**
+   * Whether the doorway cull proves part `i`, filed in drawn cell (`block`, `cell`) that it holds, reaches no pixel (fdf0e334's rule: world-geom doorwayCull.ts). The cell's structure
+   * is judged by its 8 world box corners (the sphere when its mesh has no box) against its own room; a stab by its sphere against its room and the rooms sharing a cell portal; a server
+   * object's part by its sphere against every room of the gates that reach the cell. The local player's parts (`PART_NO_DEGRADE`) are never skipped. The part's list entry for THIS
+   * cell is skipped, not the part: one filed in a second drawn cell is still a candidate of that one. A skipped part keeps its shadow (the caster pass walks the rows, not these lists).
+   */
+  private doorwayHides(dj: DoorwayJudge, i: number, isMesh: boolean, block: number, cell: number, box: Float64Array | null): boolean {
+    const fl = this.flags[i];
+    if ((fl & PART_NO_DEGRADE) !== 0) return false;
+    this.stats.doorwayTested++;
+    if (isMesh && box !== null) return dj.cullBox(block, cell, box);
+    const b = this.dwSphere;
+    b[0] = this.cx[i]; b[1] = this.cy[i]; b[2] = this.cz[i]; b[3] = this.rad[i];
+    return dj.cullSphere(block, cell, isMesh ? false : (fl & PART_DYNAMIC) !== 0 ? 'gate' : true, b);
   }
 
   /**

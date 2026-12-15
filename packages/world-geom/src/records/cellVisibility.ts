@@ -143,6 +143,15 @@ const floodEye = { x: 0, y: 0, z: 0 };
 const floodView: FloodView = { e: floodViewProj, eye: floodEye };
 
 /**
+ * The camera arrays as a flood view, written into the caller's `out` (no allocation): `out.e` (16 numbers) gets `proj * view`, `out.eye` the camera in AC coordinates
+ * (three (X, Y, Z) = AC (x, z, y)). The outdoor doorway cull (doorwayCull.ts) reads it the same way the indoor flood does.
+ */
+export function cellFloodViewInto(cam: CellCamera, out: { e: Float64Array; eye: { x: number; y: number; z: number } }): void {
+  writeViewProj(cam, out.e);
+  out.eye.x = cam.cameraPos[0]; out.eye.y = cam.cameraPos[2]; out.eye.z = cam.cameraPos[1];
+}
+
+/**
  * The portal flood of the indoor view from the camera arrays, into `out` (keyed by cell index, low 16 bits): PView::ConstructView as screen rectangles
  * (portalFlood.floodIndoorView). Null when the record has no portal data or its viewer cell is not in the graph, leaving `out` untouched.
  * The clip transform is `proj * view` in f64 (the arrays carry the mirror in `view`, so the product is the one three draws with); the eye is `cameraPos`

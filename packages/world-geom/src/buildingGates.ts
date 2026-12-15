@@ -127,7 +127,7 @@ export interface BuildingGate {
    * (world/PortalPunch.ts) retail draws whenever ConstructView draws this
    * portal: shown exactly while the gate is open.
    */
-  punch?: { visible: boolean } | null;
+  punch?: { visible: boolean; tris?: Float64Array | null } | null;
   /**
    * BUG.cell-floor-terrain-fight - the punch covers every doorway polygon of
    * this portal, so its stab cells can be held to the punched pixels

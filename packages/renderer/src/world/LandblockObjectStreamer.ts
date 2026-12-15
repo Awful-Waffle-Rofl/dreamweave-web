@@ -61,6 +61,7 @@ import { placementFrameOf } from '@ac/world-geom/SetupModelGroup.js';
 import type { DegradeLod } from '../models/DegradeLod.js';
 import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { retailPortalPunchDrawn } from '@ac/world-geom/portalPunch.js';
+import { makeGatePunch } from '@ac/world-geom/doorwayCull.js';
 import { resolveBuildingInteriorLod } from '../dreamweave/world/farBuildingInterior.js';
 import { datMissEpoch, noDatMissSince, onDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
 import type { AnchorNode, StaticAnchorRecords } from './StaticAnchorRecords.js';
@@ -1141,8 +1142,9 @@ export class LandblockObjectStreamer {
         const interiorLod = farDeps && !resolved.allIncomplete
           ? resolveBuildingInteriorLod(building, worldOffsetX, worldOffsetZ, farDeps)
           : null;
-        // The doorway punch is no longer a mesh made here (acgl2 draws it from the dats): the gates carry no punch object.
-        const doorGates = buildingDoorGates(building, resolved, info.numCells, () => null);
+        // The doorway punch is no longer a mesh made here (acgl2 draws it from the dats): the gates carry a punch RECORD instead - its world triangles, shown while the gate is open -
+        // which the outdoor doorway cull (world-geom doorwayCull.ts) reads, and which makes `punchComplete` true for a gate whose every polygon resolved.
+        const doorGates = buildingDoorGates(building, resolved, info.numCells, (_portalIndex, polys) => makeGatePunch(polys));
         if (interiorLod) for (const gate of doorGates) gate.interiorLod = interiorLod;
         else if (farDeps && !resolved.allIncomplete && !noDatMissSince(missEpoch) && doorGates.length > 0) {
           // A file missed while the record was read (streamed DATs): try again when files land, instead of leaving the doorways unlimited for the block's life.

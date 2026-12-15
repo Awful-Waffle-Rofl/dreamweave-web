@@ -101,3 +101,10 @@ export const elidePartsOn: () => boolean = () => elidePartsOverride ?? elidePart
  */
 export const BLACK_FRAME_DREAMWEAVE_DEFAULT = false;
 export const blackFrameOn: () => boolean = pagePerfSwitch('blackframe', BLACK_FRAME_DREAMWEAVE_DEFAULT);
+
+/** The outdoor doorway cull (world-geom doorwayCull.ts; fdf0e334 parity): on in DreamWeave; `?doorwaycull=0` stands it down. */
+export const DOORWAY_CULL_DREAMWEAVE_DEFAULT = true;
+export const doorwayCullOn: () => boolean = pagePerfSwitch('doorwaycull', DOORWAY_CULL_DREAMWEAVE_DEFAULT);
+/** The planes stage of that cull (fdf0e334 `?doorwayplanes=`): on in DreamWeave; `?doorwayplanes=0` leaves the rectangle stages alone. */
+export const DOORWAY_PLANES_DREAMWEAVE_DEFAULT = true;
+export const doorwayPlanesOn: () => boolean = pagePerfSwitch('doorwayplanes', DOORWAY_PLANES_DREAMWEAVE_DEFAULT);

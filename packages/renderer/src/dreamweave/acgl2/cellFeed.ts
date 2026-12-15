@@ -1,5 +1,7 @@
 import { onDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
-import { CellIdSet, CellRects, type CellCamera, type CellViewRect } from '@ac/world-geom/records/cellVisibility.js';
+import { CellIdSet, CellRects, cellFloodViewInto, type CellCamera, type CellViewRect } from '@ac/world-geom/records/cellVisibility.js';
+import { DoorwayCull, type DoorwayGate, type DoorwayJudge } from '@ac/world-geom/doorwayCull.js';
+import type { CellPortalData } from '@ac/world-geom/portalFlood.js';
 
 /**
  * The host's env-cell feed for acgl2 (M2, Option C): the HOST decides what is visible and how a cell looks from the same objects three
@@ -33,8 +35,12 @@ export type CellMode = typeof CELL_MODE_OUTDOORS | typeof CELL_MODE_INDOOR_VIEW 
  *
  * - `drawn`: the cells that draw this frame (surface cell record slots with `visible`; dungeon cells the flood rule draws, else the PVS slots). The census
  *   contract: acgl2 draws exactly these.
- * - `rects`: the cells clipped to a portal-flood rectangle (indoor view only: the cells the flood from the camera's cell reaches). A drawn cell with
- *   no rect draws unclipped, depth-tested with the landscape, as three does.
+ * - `rects`: the cells clipped to a portal-flood rectangle. Indoor view: the cells the flood from the camera's cell reaches (an uncovered drawn cell draws
+ *   unclipped, depth-tested with the landscape, as three does). Outdoors: the building cells held to their doorways, each with the bounding rectangle of the
+ *   rooms the outdoor doorway flood (doorwayFlood.ts) reaches for it; the exact per-room rectangles and the planes are in `doorway`.
+ * - `doorway`: outdoors only (null in an indoor view and a dungeon, with the landscape off, or with the cull switched off or failed): the frame's doorway cull. acgl2 asks it,
+ *   per part of a drawn cell it holds (`cellClipped`), whether the part can reach a pixel through the shown doorways, and skips the draw of one that cannot.
+ *   Valid until the next `update`.
  * - `openGate`: drawn surface cells that belong to their block's building-portal stab set (visible through an open doorway gate).
  * - `landscape`: whether the landscape draws this frame (false in a dungeon and in a sealed or portal-less indoor view).
  * - `pool`: the cells whose DAT lights count this frame. Indoor view: the viewer's cell and its PVS. Dungeon: every streamed cell unless the source says
@@ -49,12 +55,28 @@ export interface CellFrame {
   readonly rects: CellRects;
   readonly openGate: CellIdSet;
   readonly pool: CellIdSet;
+  /** Optional so a hand-built frame (a test's) needs none: absent = no doorway cull. */
+  doorway?: DoorwayJudge | null;
 }
 
 /** The slice of `landblockObjects.surfaceCellRecord.blocks` the feed reads (SurfaceBlockRecord). */
 export interface SurfaceBlockLike {
   readonly meshes: ReadonlyMap<number, { visible: boolean }>;
   readonly stabSet: ReadonlySet<number>;
+  /** The block's doorway gates (punch shown while open, its triangles, whether it is complete, its stab cells): the outdoor doorway cull reads them. */
+  readonly gates?: readonly DoorwayGate[];
+}
+
+/** What the outdoor doorway cull needs from the host (CellFrameSources.doorway). */
+export interface DoorwayCullSource {
+  /** The master switch (`?doorwaycull=`): false stands the cull down for the frame. */
+  enabled(): boolean;
+  /** The planes stage (`?doorwayplanes=`). */
+  planes(): boolean;
+  /** A cell's portal data (EnvCellRenderer.getCellCollisionData); null while it is not loaded (its block then falls back to the union of the doorways). */
+  readonly cellData: (cellId: number) => CellPortalData | null;
+  /** The surface-cell generation (the flood's graph cache records it). */
+  generation(): number;
 }
 
 /** The slice of the indoor-view record the feed reads. The flood's rectangles are NOT on it: they come from `CellFrameSources.indoorClip`. */
@@ -88,6 +110,8 @@ export interface CellFrameSources {
   dungeon: DungeonFeedSource;
   /** Whether the landscape draws this frame while the camera is outdoors or in an indoor view (a dungeon never has it). */
   landscape(camera: CellCamera): boolean;
+  /** The outdoor doorway cull (optional: absent, outdoor cells draw as the gate rule leaves them). */
+  doorway?: DoorwayCullSource;
 }
 
 /** Frames before a cell acgl2 refused (or whose load threw) is asked again for the first time; counted per cell from its own last attempt. */
@@ -140,8 +164,11 @@ export class Acgl2CellFeedHub {
 
   private readonly frame: CellFrame = {
     mode: CELL_MODE_OUTDOORS, frameNo: 0, landscape: true,
-    drawn: new CellIdSet(), rects: new CellRects(), openGate: new CellIdSet(), pool: new CellIdSet(),
+    drawn: new CellIdSet(), rects: new CellRects(), openGate: new CellIdSet(), pool: new CellIdSet(), doorway: null,
   };
+  private readonly doorwayCull = new DoorwayCull();
+  private readonly doorView = { e: new Float64Array(16), eye: { x: 0, y: 0, z: 0 } };
+  private readonly roomRect = { x0: 0, y0: 0, x1: 0, y1: 0 };
   // Per-update scratch read by the visitors (members, so the visitors exist once).
   private curPrefix = 0;
   private curGen = 0;
@@ -290,6 +317,7 @@ export class Acgl2CellFeedHub {
     f.rects.reset();
     f.openGate.reset();
     f.pool.reset();
+    f.doorway = null;
 
     if (sources.dungeon.active()) {
       f.mode = CELL_MODE_DUNGEON;
@@ -314,6 +342,30 @@ export class Acgl2CellFeedHub {
       this.curPrefix = ((iv.blockKey & 0xffff) << 16) >>> 0;
       iv.cells.forEach(this.addIndoorPool);
       sources.indoorClip(camera)?.forEach(this.addViewRect);
+    } else if (sources.doorway && f.landscape) this.buildDoorway(sources, sources.doorway, camera);
+  }
+
+  /**
+   * The outdoor doorway cull for this frame (world-geom doorwayCull.ts): run it on the gate records and the camera arrays, hand it to acgl2 as `doorway`, and publish
+   * the rooms' rectangles of the cells it holds as `rects`. A throw is reported and costs only the cull: the frame draws every cell the gate rule left, as without it.
+   */
+  private buildDoorway(sources: CellFrameSources, src: DoorwayCullSource, camera: CellCamera): void {
+    const f = this.frame;
+    try {
+      if (!src.enabled()) return;
+      const cull = this.doorwayCull;
+      cull.planes = src.planes();
+      cellFloodViewInto(camera, this.doorView);
+      if (!cull.update(sources.surface(), this.doorView, src.cellData, src.generation())) return;
+      f.doorway = cull;
+      const ids = f.drawn.ids, rr = this.roomRect;
+      for (let k = 0, n = f.drawn.count; k < n; k++) {
+        const id = ids[k], block = id >>> 16, cell = id & 0xffff;
+        if (cull.cellClipped(block, cell) && cull.roomBounds(block, cell, rr)) f.rects.set(id, rr.x0, rr.y0, rr.x1, rr.y1);
+      }
+    } catch (err) {
+      f.doorway = null;
+      this.onError('doorway', err);
     }
   }
 

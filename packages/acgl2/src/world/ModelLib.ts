@@ -89,6 +89,8 @@ export interface MeshEntry {
   recolorable: boolean;
   /** Local bounding sphere (AC axes swapped to Y up): AABB centre and the farthest vertex. */
   cx: number; cy: number; cz: number; radius: number;
+  /** The local axis-aligned bounding box the sphere above was made from (an env cell's structure part is judged by its 8 world corners: the outdoor doorway cull). */
+  bx0: number; by0: number; bz0: number; bx1: number; by1: number; bz1: number;
   /**
    * Retail's DRAWING sphere (`CGfxObj::drawing_sphere`, the root sphere of the drawing BSP) in the same axes: the sphere `Render::viewconeCheck` @ 0054c250 hands to
    * `Render::minimize_object_lighting` @ 0054d480. A mesh with no drawing BSP (an env cell, a GfxObj without one) uses its bounding sphere.
@@ -800,7 +802,7 @@ export class ModelLib {
     for (let i = 0; i < p.length; i += 3) r2 = Math.max(r2, (p[i] - cx) ** 2 + (p[i + 1] - cy) ** 2 + (p[i + 2] - cz) ** 2);
     const entry: MeshEntry = {
       index: this.freeMeshIdx.pop() ?? this.meshes.length, gfxId, building, geom, resolve, rec: null as unknown as MeshRec, batchStart: 0, batchEnd: 0,
-      ordered, cell, recolorable, cx, cy, cz, radius: Math.sqrt(r2),
+      ordered, cell, recolorable, cx, cy, cz, radius: Math.sqrt(r2), bx0: minX, by0: minY, bz0: minZ, bx1: maxX, by1: maxY, bz1: maxZ,
       lx: drawSphere ? drawSphere.x : cx, ly: drawSphere ? drawSphere.y : cy, lz: drawSphere ? drawSphere.z : cz, lradius: drawSphere ? drawSphere.r : Math.sqrt(r2), triangles: geom.indices.length / 3, key, refs: 0, slots: [], dead: false,
     };
     this.placeInArena(entry, true);

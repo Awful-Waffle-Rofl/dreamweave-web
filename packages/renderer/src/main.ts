@@ -182,7 +182,7 @@ import { wireRemoteCorrection } from './dreamweave/world/remoteCorrection.js';
 import { lightTintSource, wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
 import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
-import { blackFrameOn, drainSliceOn } from './dreamweave/perf/perfSwitch.js';
+import { blackFrameOn, drainSliceOn, doorwayCullOn, doorwayPlanesOn } from './dreamweave/perf/perfSwitch.js';
 import { createBlackFrameControl, type BlackFrameControl, type BlackFrameSceneHost } from './dreamweave/perf/blackFrameInstall.js';
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
 import { animLodOverride, installAnimLodExempt, readAnimLodStats, setAnimLodOverride } from './dreamweave/perf/animLod.js';
@@ -23830,6 +23830,13 @@ async function main() {
             active: () => playerInDungeon && !!activeDungeonGroup,
             cells: () => dungeonRenderer.record.cells,
             drawnCells: (cam) => dungeonCellFlood.drawnCells(cam),
+          },
+          // The outdoor doorway cull (fdf0e334 parity, world-geom doorwayCull.ts): the building cells' parts the shown doorways cannot show are not drawn.
+          doorway: {
+            enabled: doorwayCullOn,
+            planes: doorwayPlanesOn,
+            cellData: (id) => envCellRenderer.getCellCollisionData(id),
+            generation: () => landblockObjects.surfaceCellGeneration,
           },
           // An indoor view draws the landscape only while its backdrop test says so (retail: an outside portal in view); outdoors, as three does.
           landscape: (cam) => (acgl2IndoorViewRecord.active ? recordBackdropVisible(acgl2IndoorViewRecord, cam) : landblockObjects.landscapeVisible),
