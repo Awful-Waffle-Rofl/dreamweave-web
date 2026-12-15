@@ -1822,9 +1822,12 @@ export class World {
     u.view = f.view; u.proj = f.proj; u.sunDir = f.env.sunDir; u.sunColor = f.env.sunColor; u.ambient = this.ambientOverride ?? f.env.ambient;
     u.objectAmbientScale = this.ambientOverride ? 1 : f.env.objectAmbientScale; u.fog = f.env.fog; u.outputSrgb = f.outputSrgb; u.time = f.timeSec ?? 0; u.landTexScale = f.landscapeTexScale ?? 1; u.mipBias = f.mipBias ?? 0;
     u.detailBuilding = this.detailBuilding; u.detailEnvironment = this.detailEnvironment;
+    u.haze = this.ambientOverride ? 0 : this.hazeStrength; // no sky behind a sealed interior's fog: off whatever the host says
     u.hemi = f.hemi === true && !this.ambientOverride; // a sealed interior (ambientOverride, cell frame mode 2) has no sky to tint the ambient: off whatever the host says
     this.ubos.update(u, this.blockOrigins, this.blockCount, f.cameraPos, this.blockSide);
   }
+  /** The haze colour tint's strength for the next `updateUniforms` (Frame.look.y; `Acgl2.beginFrame` sets it): 0 = off. */
+  hazeStrength = 0;
   /** The Frame block's input as `updateUniforms` last wrote it (read-only; the sky probe copies the light, fog and clock out of it, `sky/SkyProbe.ts`). */
   get frameUboInput(): Readonly<FrameUboInput> { return this.uboIn; }
   /** The detail tilings the Frame block carries (0 = off): set by `setDetailTilings`, read by `updateUniforms`. */

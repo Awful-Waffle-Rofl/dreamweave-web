@@ -1,0 +1,310 @@
+/**
+ * acgl2 haze colour tint (DreamWeave Enhanced `haze`, docs/acgl2-dropped-enhanced.md section 14): the fog colour of the landscape, objects, env cells and the horizon ring moves toward the
+ * colour of the sky along the view ray, through F2's 16 px sky probe. Each link of the path is pinned, so a link that goes missing fails here and not only in a screenshot:
+ *   1. the GLSL `acFogColor` numerically against GOLDEN values worked by hand from the pre-acgl2 build's constants (haze/shader.ts at 95ea11c5: HAZE_K 0.6 :41, HAZE_DIR_Y 0.05, HAZE_LUMA_CAP 1.15 :51),
+ *      and exactly `u_fogColor.rgb` with the strength 0 (OFF = TODAY);
+ *   2. the CONSUMERS: land, mesh, cell and the gl_DrawID variants of mesh and cell read the cube through the fog mix; the particle program does not;
+ *   3. the Frame block carries the strength (Frame.look.y, float 41);
+ *   4. the real frame path (`Acgl2.beginFrame` / `drawOpaque`): with `haze` off no probe exists, no cube is bound and the block holds 0; on, the probe lives, the strength reaches the block, the cube
+ *      is bound on the haze unit for the world draw, and the horizon ring gets the same cube and strength; off again disposes the probe and unbinds;
+ *   5. the host's rule and that the frame input carries the record.
+ */
+import { describe, expect, it } from 'vitest';
+import { FRAME_BYTES, FRAME_FLOATS, FRAME_OFFSET, packFrame } from '../packages/acgl2/src/gl/Ubo.js';
+import { TEX_UNIT_HAZE } from '../packages/acgl2/src/gl/Units.js';
+import { GLSL_FOG_COLOR_HAZE, GLSL_FOG_COLOR_PLAIN, HAZE_DIR_Y, HAZE_LUMA_CAP } from '../packages/acgl2/src/shaders/common.js';
+import { multiProgramSources, programSources } from '../packages/acgl2/src/shaders/index.js';
+import { Acgl2, SkyProbe, type SkyFrameInput } from '../packages/acgl2/src/index.js';
+import { createHazeRecord, hazeRecord } from '../packages/world-geom/src/records/haze.js';
+import { GFX_DEBUG_TOOLS, GFX_FEATURES, installEnhancedGraphics, type GfxDebugTools, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
+import { NO_EFFECTS, type GfxController, type GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
+import { NULL_ENV } from '../packages/renderer/src/dreamweave/gfx/env.js';
+import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
+import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/frameInput.ts';
+import { HazeColourHost, installHazeColour } from '../packages/renderer/src/dreamweave/acgl2/hazeColourHost.ts';
+import { cameraRecordOf } from './_harness/cameraRecordOf.ts';
+import { glslFunction } from './_harness/glslEval.ts';
+import { frame, rig } from './_harness/acgl2WorldRig.ts';
+
+const programs = programSources({ partsPerRow: 256, surfacesPerRow: 512 });
+const multi = multiProgramSources({ partsPerRow: 256, surfacesPerRow: 512, multiDraw: true } as never);
+const byName = (list: Array<{ name: string }>, n: string) => list.find((p) => p.name === n) as unknown as { name: string; vertex: string; fragment: string };
+const norm = (s: string): string => s.replace(/\s+/g, ' ');
+const close = (got: number[], want: number[]): void => { for (let i = 0; i < 3; i++) expect(got[i]).toBeCloseTo(want[i], 6); };
+
+/** The shipped `acFogColor` evaluated with the given fog colour, strength and view ray; `sky` is what the cube returns, `asked` records the direction it was sampled with. */
+function fogColor(fog: number[], k: number, rel: number[], sky: number[], asked: number[][] = []): number[] {
+  const norm3 = (v: readonly number[]): number[] => { const l = Math.hypot(v[0], v[1], v[2]); return [v[0] / l, v[1] / l, v[2] / l]; };
+  const f = glslFunction(GLSL_FOG_COLOR_HAZE.slice(GLSL_FOG_COLOR_HAZE.indexOf('vec3 acFogColor()')), {
+    names: { u_fogColor: [...fog, 1], u_look: [0, k, 0, 0], g_hazeRel: rel, u_hazeCube: 0 },
+    fns: { normalize: (v) => norm3(v as number[]), textureLod: (_c, d) => { asked.push(d as number[]); return sky; } },
+  });
+  return f() as number[];
+}
+
+describe('acFogColor: the shipped GLSL against the pre-acgl2 constants', () => {
+  it('pins the constants it carries over (haze/shader.ts HAZE_DIR_Y, HAZE_LUMA_CAP at 95ea11c5)', () => {
+    expect([HAZE_DIR_Y, HAZE_LUMA_CAP, Acgl2.HAZE_K]).toEqual([0.05, 1.15, 0.6]);
+  });
+  it('on, under the luminance cap: mix(fog, sky, 0.6) = fog + (sky - fog) * 0.6 (hand-worked: fog 0.5 grey, sky (0.2, 0.4, 0.9) -> (0.32, 0.44, 0.74), luma 0.436 under the cap 0.575)', () => {
+    close(fogColor([0.5, 0.5, 0.5], 0.6, [3, 0, 4], [0.2, 0.4, 0.9]), [0.32, 0.44, 0.74]);
+  });
+  it('on, over the cap: scaled down to 1.15 x the fog colour\'s luminance (fog 0.2 grey, sky white -> 0.68 grey, luma 0.68 > cap 0.23 -> 0.23 grey; fog 0.5 grey, sky white -> 0.575 grey)', () => {
+    close(fogColor([0.2, 0.2, 0.2], 0.6, [1, 0, 0], [1, 1, 1]), [0.23, 0.23, 0.23]);
+    close(fogColor([0.5, 0.5, 0.5], 0.6, [1, 0, 0], [1, 1, 1]), [0.575, 0.575, 0.575]);
+  });
+  it('the cap keeps the hue: a bluish result over the cap is scaled uniformly (fog (0.2, 0.2, 0.2), sky (0.2, 0.2, 1) -> mix (0.2, 0.2, 0.68), luma 0.2 * 0.9278 + 0.68 * 0.0722 = 0.2347 > 0.23)', () => {
+    const luma = 0.2 * 0.2126 + 0.2 * 0.7152 + 0.68 * 0.0722;
+    const s = 0.23 / luma;
+    close(fogColor([0.2, 0.2, 0.2], 0.6, [1, 0, 0], [0.2, 0.2, 1]), [0.2 * s, 0.2 * s, 0.68 * s]);
+  });
+  it('the cube is sampled along the view ray flattened to the horizon band: (w.x, 0.05, w.z) normalised, w the normalised ray', () => {
+    const asked: number[][] = [];
+    fogColor([0.5, 0.5, 0.5], 0.6, [3, 100, 4], [0.5, 0.5, 0.5], asked);
+    const w = [3, 100, 4].map((v) => v / Math.hypot(3, 100, 4));
+    const want = [w[0], 0.05, w[2]].map((v) => v / Math.hypot(w[0], 0.05, w[2]));
+    expect(asked).toHaveLength(1);
+    close(asked[0], want);
+    expect(asked[0][1]).toBeGreaterThan(0); // a ray straight down would otherwise sample the ground face
+  });
+  it('OFF = TODAY: strength 0 returns u_fogColor.rgb to the last bit and never samples the cube', () => {
+    for (const fog of [[0.5, 0.5, 0.5], [0.13, 0.77, 0.31], [0, 0, 0]]) {
+      const asked: number[][] = [];
+      expect(fogColor(fog, 0, [3, 0, 4], [1, 0, 1], asked)).toEqual(fog);
+      expect(asked).toHaveLength(0);
+    }
+  });
+  it('control: on, a sky that differs from the fog changes the colour (a tint that never reached the mix would pass the off test above)', () => {
+    expect(fogColor([0.5, 0.5, 0.5], 0.6, [3, 0, 4], [0.2, 0.4, 0.9])).not.toEqual([0.5, 0.5, 0.5]);
+  });
+  it('the plain variant (particle) is the fog colour itself', () => {
+    expect(norm(GLSL_FOG_COLOR_PLAIN)).toBe('vec3 acFogColor() { return u_fogColor.rgb; }');
+  });
+});
+
+describe('consumers: which programs mix the haze colour', () => {
+  const hazeFragment = (src: { fragment: string }): void => {
+    const f = norm(src.fragment);
+    expect(f).toContain('uniform samplerCube u_hazeCube;');
+    expect(f).toContain('vec3 acFogColor() {');
+    expect(f).toContain('textureLod( u_hazeCube');
+    expect(f).toContain('g_hazeRel = v_rel;');
+    expect(f.indexOf('g_hazeRel = v_rel;'), 'the ray is set at the top of main, before any colour call').toBeLessThan(f.indexOf('retailColor(', f.indexOf('void main()')));
+  };
+  it.each(['land', 'mesh', 'cell'])('%s reads the cube through the fog mix', (name) => { hazeFragment(byName(programs, name)); });
+  it.each(['meshMulti', 'cellMulti'])('the gl_DrawID variant %s carries the same change', (name) => {
+    const v = byName(multi, name);
+    hazeFragment(v);
+    expect(v.vertex).toContain('gl_DrawID'); // it IS the multidraw variant
+    // the vertex stage hands the same ray
+    expect(norm(v.vertex)).toContain('v_rel = rel;');
+  });
+  it('the cell program carries the view ray as a varying (it had none): declared in both stages', () => {
+    const c = byName(programs, 'cell');
+    expect(norm(c.vertex)).toContain('out vec3 v_rel;');
+    expect(norm(c.fragment)).toContain('in vec3 v_rel;');
+  });
+  it('the particle program, the horizon ring (its own haze) and the sky programs do not take the land/mesh/cell step', () => {
+    const p = norm(byName(programs, 'particle').fragment);
+    expect(p).not.toContain('u_hazeCube');
+    expect(p).toContain('vec3 acFogColor() { return u_fogColor.rgb; }');
+    expect(norm(byName(programs, 'horizon').fragment)).not.toContain('acFogColor');
+  });
+  it('the detail fragment mixes both its dst and src toward the same haze fog colour', () => {
+    const f = norm(byName(programs, 'mesh').fragment);
+    expect(f).toContain('dst = mix( dst, acFogColor(), f ); src = mix( src, acFogColor(), f );');
+  });
+});
+
+describe('the Frame block carries the strength', () => {
+  const base = {
+    view: new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), proj: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+    sunDir: [0, 1, 0], sunColor: [1, 1, 1], ambient: [0.1, 0.2, 0.3], objectAmbientScale: 1, fog: null, outputSrgb: true, time: 0,
+  };
+  it('look.y is float 41; a strength writes it; omitted writes the same block as before the feature existed (0), and nothing else moves', () => {
+    expect(FRAME_OFFSET.haze).toBe(41);
+    const a = new Float32Array(FRAME_FLOATS), b = new Float32Array(FRAME_FLOATS), c = new Float32Array(FRAME_FLOATS);
+    packFrame(a, base); packFrame(b, { ...base, haze: 0 }); packFrame(c, { ...base, haze: 0.6 });
+    expect([...a]).toEqual([...b]);
+    expect(a[41]).toBe(0);
+    expect(c[41]).toBeCloseTo(0.6, 6);
+    expect([...c].filter((v, i) => v !== a[i]).length).toBe(1);
+  });
+});
+
+// ------------------------------------------------------------------------------------------------------------- the real frame path
+const TARGET = { framebuffer: null, width: 64, height: 48 };
+const SKY_IN: SkyFrameInput = { dayGroup: 0, timeOfDay: 0.5, weatherEnabled: true, playerOutside: true, fogOverrideActive: false, cloudUvTime: 0, follow: false };
+const quad = { p: [-1, -1, 1, 1, -1, 1, 0, 1, 1], i: [0, 1, 2] };
+
+function setup() {
+  const r = rig();
+  const g = r.a.skyGradient!;
+  g.setGeometry(quad.p, quad.i);
+  g.active = true;
+  g.setState(5, 50, 5, 0.5, 0.6, 0.9, 10, 0.2, 0.3, 0.4, 2.5);
+  const ring = r.a.horizon!;
+  const ringCalls: unknown[][] = [];
+  const realSetHaze = ring.setHaze.bind(ring);
+  ring.setHaze = (cube, k, probe) => { ringCalls.push([cube, k, probe]); realSetHaze(cube, k, probe); };
+  const floats = (): Float32Array => { const b = r.fake.bufferBytes(r.a.ubos!.frameBuffer)!; return new Float32Array(b.buffer, b.byteOffset, FRAME_BYTES / 4); };
+  const probeOf = (): SkyProbe | null => (r.a as unknown as { hazeProbe: SkyProbe | null }).hazeProbe;
+  /** One whole frame as the host drives it: beginFrame, the sky (steps the probe), then the world's opaque draw. Returns the GL calls of the opaque draw. */
+  const run = (t: number, extra: Record<string, unknown> = {}) => {
+    const f = { ...frame([5, 50, 5]), ...extra } as ReturnType<typeof frame>;
+    f.sky = { ...SKY_IN, cloudUvTime: t };
+    r.a.beginFrame(f);
+    r.a.drawSky(TARGET, 0);
+    const from = r.fake.log.length;
+    r.a.drawOpaque(TARGET);
+    return r.fake.since(from);
+  };
+  /** The cube textures bound on the haze unit in these calls. */
+  const hazeBinds = (calls: Array<{ name: string; args: unknown[] }>): unknown[] => {
+    const gl = r.fake.gl;
+    let unit = -1;
+    const out: unknown[] = [];
+    for (const c of calls) {
+      if (c.name === 'activeTexture') unit = (c.args[0] as number) - gl.TEXTURE0;
+      else if (c.name === 'bindTexture' && c.args[0] === gl.TEXTURE_CUBE_MAP && unit === TEX_UNIT_HAZE && c.args[1] !== null) out.push(c.args[1]);
+    }
+    return out;
+  };
+  return { r, run, floats, probeOf, ringCalls, hazeBinds };
+}
+
+describe('the real frame path: Acgl2.beginFrame and drawOpaque', () => {
+  it('haze off (omitted or false): no probe, no cube bound for the world, the block holds 0, the ring is never told, no probe GL object is made', () => {
+    for (const haze of [undefined, false]) {
+      const { r, run, floats, probeOf, ringCalls, hazeBinds } = setup();
+      const from = r.fake.log.length;
+      for (let k = 0; k < 8; k++) {
+        const calls = run(k * 0.016, haze === undefined ? {} : { haze });
+        expect(hazeBinds(calls), `frame ${k}`).toEqual([]);
+        expect(floats()[FRAME_OFFSET.haze], `frame ${k}`).toBe(0);
+      }
+      expect(probeOf()).toBeNull();
+      expect(ringCalls).toEqual([]);
+      expect(r.fake.count('framebufferTexture2D', from)).toBe(0); // no face was ever attached
+      expect(r.fake.count('createFramebuffer', from)).toBe(0);
+    }
+  });
+
+  it('haze on: the probe is made on the first frame, the tint is 0 until all six faces are drawn, then HAZE_K reaches the block, the world draw binds the cube on the haze unit and the ring gets the same cube and strength', () => {
+    const { r, run, floats, probeOf, ringCalls, hazeBinds } = setup();
+    const strengths: number[] = [];
+    for (let k = 0; k < 6; k++) {
+      const calls = run(k * 0.016, { haze: true });
+      strengths.push(floats()[FRAME_OFFSET.haze]);
+      expect(hazeBinds(calls), `frame ${k} (probe not ready)`).toEqual([]);
+    }
+    const p = probeOf()!;
+    expect(p).toBeInstanceOf(SkyProbe);
+    expect([p.size, p.periodS]).toEqual([16, 1]); // SKY_PROBE_HAZE
+    expect(p.ready).toBe(true);
+    expect(strengths).toEqual([0, 0, 0, 0, 0, 0]); // the block is written at the START of a frame: the sixth face lands after it
+    const calls = run(0.1, { haze: true });
+    expect(floats()[FRAME_OFFSET.haze]).toBeCloseTo(0.6, 6);
+    expect(hazeBinds(calls)).toContain(p.texture);
+    expect(ringCalls.at(-1)).toEqual([p.texture, expect.closeTo(0.6, 6), false]);
+  });
+
+  it('the host\'s fade scales the strength (an environs override fading the fog in); fade 0 is off even with the probe alive', () => {
+    const { r, run, floats, probeOf, hazeBinds } = setup();
+    for (let k = 0; k < 7; k++) run(k * 0.016, { haze: true });
+    run(0.2, { haze: true, hazeFade: 0.5 });
+    expect(floats()[FRAME_OFFSET.haze]).toBeCloseTo(0.3, 6);
+    const calls = run(0.21, { haze: true, hazeFade: 0 });
+    expect(floats()[FRAME_OFFSET.haze]).toBe(0);
+    expect(hazeBinds(calls)).toEqual([]);
+    expect(probeOf()).not.toBeNull(); // the effect is on: the probe lives through a guarded stretch
+    expect(r.fake.count('deleteTexture')).toBe(0);
+  });
+
+  it('a sealed interior (cell frame mode 2) is off whatever the frame says', () => {
+    const { r, run, floats } = setup();
+    for (let k = 0; k < 7; k++) run(k * 0.016, { haze: true });
+    r.a.world!.setCellDraw(2, false, [], 0);
+    run(0.3, { haze: true });
+    expect(floats()[FRAME_OFFSET.haze]).toBe(0);
+  });
+
+  it('haze switched off again: the probe is disposed (its texture deleted), the cube unbound from the haze unit, the ring told to stop, and the block is 0', () => {
+    const { r, run, floats, probeOf, ringCalls, hazeBinds } = setup();
+    for (let k = 0; k < 8; k++) run(k * 0.016, { haze: true });
+    const tex = probeOf()!.texture;
+    expect(tex).not.toBeNull();
+    const deletes = r.fake.count('deleteTexture');
+    const calls = run(0.5, { haze: false });
+    expect(probeOf()).toBeNull();
+    expect(r.fake.count('deleteTexture')).toBeGreaterThan(deletes);
+    expect(floats()[FRAME_OFFSET.haze]).toBe(0);
+    expect(hazeBinds(calls)).toEqual([]);
+    expect(ringCalls.at(-1)).toEqual([null, 0, false]);
+    // and a later frame with the effect off does not touch the ring again
+    const n = ringCalls.length;
+    run(0.52, { haze: false });
+    expect(ringCalls).toHaveLength(n);
+  });
+});
+
+describe('the host: the rule and the frame input', () => {
+  const env = (o: Partial<Record<'mapView' | 'fog' | 'sealed' | 'worldFog' | 'override' | 'transition', unknown>> = {}) => ({
+    mapView: () => o.mapView ?? false, distanceFogEnabled: () => o.fog ?? true, sealedInterior: () => o.sealed ?? false, worldFogActive: () => o.worldFog ?? true,
+    fogOverrideActive: () => o.override ?? false, fogOverrideTransition: () => o.transition ?? 0,
+  });
+  const ctx = (haze: boolean, e: ReturnType<typeof env>) => ({ effects: { haze }, env: e }) as never;
+  it('on with the effect; the fade is 1 outdoors, 0 under each guard (map view, no distance fog, a sealed interior, no world fog); the effect off is off; the frame clears it', () => {
+    const record = createHazeRecord();
+    const h = new HazeColourHost({ record });
+    h.frame(ctx(true, env())); expect([record.on, record.fade]).toEqual([true, 1]);
+    for (const o of [{ mapView: true }, { fog: false }, { sealed: true }, { worldFog: false }]) {
+      h.frame(ctx(true, env(o))); expect([record.on, record.fade], JSON.stringify(o)).toEqual([true, 0]); // the probe lives, the tint is off
+    }
+    h.frame(ctx(false, env())); expect([record.on, record.fade]).toEqual([false, 0]);
+    h.frame(ctx(true, env())); h.endFrame(); expect([record.on, record.fade]).toEqual([false, 0]);
+  });
+  it('an environs override fades it with the override\'s own blend: 1 - transition, exactly 0 from transition 1 up', () => {
+    const record = createHazeRecord();
+    const h = new HazeColourHost({ record });
+    h.frame(ctx(true, env({ override: true, transition: 0.25 }))); expect(record.fade).toBeCloseTo(0.75, 9);
+    h.frame(ctx(true, env({ override: true, transition: 1 }))); expect(record.fade).toBe(0);
+    h.frame(ctx(true, env({ override: true, transition: 2 }))); expect(record.fade).toBe(0);
+  });
+  it('the frame input carries the record as FrameInput.haze and FrameInput.hazeFade', () => {
+    const record = createHazeRecord();
+    const b = new FrameInputBuilder({ camera: cameraRecordOf(), haze: record, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 });
+    record.on = true; record.fade = 0.4;
+    let f = b.build(true); expect([f.haze, f.hazeFade]).toEqual([true, 0.4]);
+    record.on = false; record.fade = 0;
+    f = b.build(true); expect([f.haze, f.hazeFade]).toEqual([false, 0]);
+  });
+});
+
+describe('the real install: installEnhancedGraphics with the shipped features', () => {
+  /** Install on a stub controller, run ONE frame through the scene host's frame hook, and read the record inside the draw, in the frame input and after it. */
+  const frameWith = (haze: boolean, sealed: boolean): { during: [boolean, number]; input: [boolean | undefined, number | undefined]; after: [boolean, number]; info: unknown } => {
+    const host = { frameHook: null, frameShed: null } as GfxSceneHost;
+    const effects = { ...NO_EFFECTS, haze };
+    const state: GfxState = { chosen: 'low', active: 'low', effects, chosenEffects: effects };
+    const controller: GfxController = { get: () => state, subscribe: () => () => {}, setPreset: () => {}, setEffects: () => {}, shed: () => false, restore: () => false };
+    const bag: Record<string, unknown> = {};
+    const inst = installEnhancedGraphics({ sceneManager: host, controller, env: { ...NULL_ENV, sealedInterior: () => sealed }, features: [installHazeColour], debugBag: bag });
+    try {
+      const builder = new FrameInputBuilder({ camera: cameraRecordOf(), degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 }); // the SHARED records
+      let during: [boolean, number] = [false, -1], input: [boolean | undefined, number | undefined] = [undefined, undefined];
+      expect(host.frameHook, 'a non-classic state attaches the frame hook').not.toBeNull();
+      host.frameHook!({} as WorldCanvas, () => { during = [hazeRecord.on, hazeRecord.fade]; const f = builder.build(true); input = [f.haze, f.hazeFade]; });
+      return { during, input, after: [hazeRecord.on, hazeRecord.fade], info: (bag[GFX_DEBUG_TOOLS] as GfxDebugTools).info().hazeColour };
+    } finally { inst.uninstall(); hazeRecord.on = false; hazeRecord.fade = 0; }
+  };
+  it('GFX_FEATURES contains installHazeColour (identity, not just the length)', () => { expect(GFX_FEATURES).toContain(installHazeColour); });
+  it('effects.haze on, outdoors: the record is on with fade 1 during the draw, FrameInput carries it, and the frame clears it', () => {
+    expect(frameWith(true, false)).toEqual({ during: [true, 1], input: [true, 1], after: [false, 0], info: { on: false, fade: 0 } });
+  });
+  it('effects.haze off: off during the draw; a sealed interior keeps the effect on (the probe lives) with a 0 fade', () => {
+    expect(frameWith(false, false).during).toEqual([false, 0]);
+    expect(frameWith(false, false).input).toEqual([false, 0]);
+    expect(frameWith(true, true).during).toEqual([true, 0]);
+  });
+});

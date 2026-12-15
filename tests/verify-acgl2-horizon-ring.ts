@@ -186,7 +186,7 @@ describe('HorizonAdopter mirrors the horizon record into acgl2', () => {
     expect(fresh.active).toBe(false);
   });
 
-  it('a sector acgl2 refuses leaves the whole ring absent until the record changes; the fog haze is the plain fog colour', () => {
+  it('a sector acgl2 refuses leaves the whole ring absent until the record changes; the adopter leaves the ring's haze to acgl2 (it never calls setHaze)', () => {
     const r = shown();
     put(r, 1); put(r, 2);
     const ad = new HorizonAdopter(r);
@@ -198,7 +198,7 @@ describe('HorizonAdopter mirrors the horizon record into acgl2', () => {
     put(r, 2, 3);
     ad.frame(t);
     expect(t.active).toBe(true);
-    expect(t.haze.at(-1)).toEqual([null, 0, false]);
+    expect(t.haze).toEqual([]); // acgl2's beginFrame owns the ring's haze (tests/verify-acgl2-haze.ts)
   });
 
   it('after a hand-back the same target resuming copies nothing again; a different target gets every sector', () => {
