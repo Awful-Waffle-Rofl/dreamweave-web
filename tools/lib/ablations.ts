@@ -290,11 +290,12 @@ export const BUILDING_ROOTS_JS = `() => {
   return out;
 }`;
 
-/** The retail sky objects (SkyboxRenderer.skyObjectsGroup). The gradient and the Veil belong to acgl2 now (the skyGradient and skyVeil records): they have no three object to hide. */
+/**
+ * There is no three sky object to hide since C4-sk layer 4: every GfxObj sky object is a record layer or a SkyPass draw of acgl2's, and `skyObjectsGroup` holds only the Setup anchors (empty
+ * carriers). Hiding it would measure nothing and read as "the sky is free", so the row fails loudly instead. Cost the sky through acgl2's own sky pass (`?acgl2sky=0`, knobs.sky) instead.
+ */
 export const SKY_ROOTS_JS = `() => {
-  const sb = window.__ac.skybox; const out = [];
-  if (sb && sb.skyObjectsGroup) out.push(sb.skyObjectsGroup);
-  return out;
+  throw new Error('sky.hidden: no three sky objects since C4-sk layer 4 (skyObjectsGroup holds only the Setup anchors); the sky is drawn by acgl2 - use the acgl2sky knob to cost it');
 }`;
 
 /**
@@ -1165,7 +1166,7 @@ export const ABLATIONS: readonly Ablation[] = [
   hiddenKind('scenery.hidden', 'hides the pooled landscape scenery (sceneryinst_*: trees, rocks, plants); landblock statics (staticinst_*) are not touched', poolRoots('sceneryinst')),
   hiddenKind('statics.hidden', 'hides the pooled landblock statics (staticinst_*: wells, carts, signs); scenery (sceneryinst_*) is not touched', poolRoots('staticinst')),
   particlesHidden,
-  hiddenKind('sky.hidden', 'hides the retail sky box and its sky objects (top-level: matrix walk and submit shed) (the Veil belongs to acgl2 now and is not hidden); the scene background colour and fog still apply', SKY_ROOTS_JS),
+  hiddenKind('sky.hidden', 'UNAVAILABLE since C4-sk layer 4: no three sky object is left to hide, so the row throws (see SKY_ROOTS_JS); the sky is acgl2\'s', SKY_ROOTS_JS),
   hudHidden,
   renderNull,
   interiorsHidden,

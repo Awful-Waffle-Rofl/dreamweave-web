@@ -185,6 +185,23 @@ describe('sky layers: the cadence of the layer-writing path (review F2: per fram
     expect(dome.opacity).toBeLessThan(o1);
   });
 
+  it('timelineTimeOfDay (fdf0e334 parity, what acgl2 evaluates the sky objects\' timeline at): the phase of the last tick under skyObjectsOnTick, the live phase otherwise', () => {
+    const live = solo(false);
+    live.sky.update(0.5);
+    expect(live.sky.timelineTimeOfDay).toBe(live.sky.currentTimeOfDay);
+    live.sky.update(0.5);
+    expect(live.sky.timelineTimeOfDay).toBe(live.sky.currentTimeOfDay);
+    const tick = solo(true);
+    tick.sky.update(0.5);
+    const held = tick.sky.timelineTimeOfDay;
+    tick.sky.update(0.5);
+    expect(tick.sky.currentTimeOfDay).toBeGreaterThan(held); // the day moved...
+    expect(tick.sky.timelineTimeOfDay).toBe(held);           // ...the timeline phase did not
+    tick.sky.update(31);                                     // past the 30 s tick
+    expect(tick.sky.timelineTimeOfDay).toBeGreaterThan(held);
+    expect(tick.sky.timelineTimeOfDay).toBeLessThanOrEqual(tick.sky.currentTimeOfDay);
+  });
+
   it('a state switch changes the layer at once in either era (setEnvironOverride hides a before-sky cloud bank, props & 2)', () => {
     for (const onTick of [false, true]) {
       const { sky, cloud } = solo(onTick);

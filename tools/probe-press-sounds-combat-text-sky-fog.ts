@@ -219,7 +219,7 @@ async function main(): Promise<void> {
   // Sky emitters are acgl2's (C5a): three builds none, so the fog state read is each sky particle layer's `partFogMode` (1 = unfogged, 2 = the override's depth rule).
   const skyFog = `(() => { const g = window.__ac.acgl2 && typeof window.__ac.acgl2.debugInstance === 'function' ? window.__ac.acgl2.debugInstance() : null;
     const out = g && g.skyParticles ? g.skyParticles.map((l, i) => ({ layer: i, partFogMode: l.partFogMode, emitters: l.stats.emitters })) : [];
-    const sm = { fogged: 0, unfogged: 0 }; const sg = window.__ac.skybox && window.__ac.skybox.skyObjectsGroup; if (sg) sg.traverse((o) => { if (o.isMesh) { if (o.material.fog) sm.fogged++; else sm.unfogged++; } });
+    const sm = { fogged: 0, unfogged: 0 }; const sl = window.__ac.skybox && window.__ac.skybox.layers; if (!sl) throw new Error('window.__ac.skybox.layers is missing (the sky layer record, C4-sk layer 2)'); for (const l of sl.layers) for (const p of l.parts) { if (sl.fogOverride && !p.additive) sm.fogged++; else sm.unfogged++; } /* C4-sk layer 4: no sky mesh; the record's parts (skyLayerPartFogged: fogOverride and not additive) */
     return { sceneFog: !!window.__ac.skyFog.on, envFog: window.__ac.sceneManager.hasEnvironFog, skyObjectMeshes: sm, emitters: out }; })()`;
   const fogBefore = await page.evaluate(skyFog);
   await page.screenshot({ path: `${OUT}/sky-before.jpg` });

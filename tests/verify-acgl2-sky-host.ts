@@ -17,8 +17,16 @@ describe('acgl2 sky input', () => {
       camera: recordOfCamera(camera), degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1,
       sky: skyFrameSource(clock, () => true),
     });
-    expect(builder.build(true, true).sky).toEqual({ dayGroup: 3, timeOfDay: 0.4, weatherEnabled: true, playerOutside: true, fogOverrideActive: false, cloudUvTime: 9, follow: true });
+    expect(builder.build(true, true).sky).toEqual({ dayGroup: 3, timeOfDay: 0.4, timelineTimeOfDay: 0.4, weatherEnabled: true, playerOutside: true, fogOverrideActive: false, cloudUvTime: 9, follow: true });
     expect(builder.build(true, false).sky).toBeUndefined();
+  });
+
+  it('the sky input carries the phase the objects\' timeline is at (the 1999 tick cadence), and falls back to the live phase for a clock that has none', () => {
+    const clock = { currentTimeOfDay: 0.4, timelineTimeOfDay: 0.3, dayGroupIndex: 0, isWeatherEnabled: true, isPlayerOutside: true, isFogOverrideActive: false, cloudTime: 1 };
+    const src = skyFrameSource(clock, () => false);
+    expect([src().timeOfDay, src().timelineTimeOfDay]).toEqual([0.4, 0.3]);
+    const plain = { currentTimeOfDay: 0.4, dayGroupIndex: 0, isWeatherEnabled: true, isPlayerOutside: true, isFogOverrideActive: false, cloudTime: 1 };
+    expect(skyFrameSource(plain, () => false)().timelineTimeOfDay).toBe(0.4);
   });
 
   it('the Environs fog override reaches the FrameInput: isFogOverrideActive true gives sky.fogOverrideActive true, and it follows the clock live (the sky particle layers read it)', () => {

@@ -135,7 +135,12 @@ export interface Acgl2SceneHost {
 
 /** What main.ts supplies of the world's roots: whether there is a sky for acgl2 to draw. */
 export interface Acgl2Roots {
-  /** Whether the host has a sky: the retail sky objects acgl2 draws from the DAT (no three pivots since C4-sk layer 4). Called every frame. */
+  /**
+   * Whether the host builds a sky at all. It is a constant `true` in the game (main.ts: the skybox always exists, and the old `skyPivots()` list it replaces was never null either, so
+   * this is parity, not a new gate); false only for hosts that never build a sky (the tests and the smoke pages). It does NOT say whether the loaded region has sky data or whether the
+   * sky has loaded: before the first day group SkyPass draws nothing and the records start empty. Its one consumer is `skyOn` in the frame (the sky passes, the gradient and layer adopters,
+   * `skyWeather`). Called every frame.
+   */
   skyPresent(): boolean;
 }
 

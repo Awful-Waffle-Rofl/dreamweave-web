@@ -160,9 +160,9 @@ export class SkyObjectsFrame {
   private frac = 0;
   /**
    * The per-frame doubles (day phase, cloud time, viewer x/y/z) as a typed array: a double passed as an ARGUMENT to a call V8 does not inline is boxed (a heap number per
-   * call), so the per-frame path (`updateFrame`) reads them from here, where `SkyPass` writes them. `update` / `scroll` / `place` are the same code for tests and tools.
+   * call), so the per-frame path (`updateFrame`) reads them from here, where `SkyPass` writes them. `inp[5]` is the day phase the TIMELINE state is evaluated at (the era's cadence: the last 0.8 s tick in 1999, the live phase otherwise); `inp[0]` is the live phase the arc angle takes every frame. `update` / `scroll` / `place` are the same code for tests and tools.
    */
-  readonly inp = new Float64Array(5);
+  readonly inp = new Float64Array(6);
 
   /** `drawable[i]` = 0 marks an object with no mesh (a GfxObj the renderer found no geometry for): it never draws. Omitted = all draw. */
   constructor(objects: readonly SkyObject[], skyTime: readonly SkyTimeOfDay[], drawable?: ArrayLike<number>, planar?: ReadonlyArray<SkyPlanarUv | null>) {
@@ -202,7 +202,7 @@ export class SkyObjectsFrame {
 
   /** The keyframe pair of the last `update` and its interpolation factor (skyState.findTimeSlot, without the result object). */
   private slot(): void {
-    const t = this.inp[0];
+    const t = this.inp[5];
     const st = this.skyTime;
     let prevIdx = 0;
     for (let i = 1; i < st.length; i++) {
@@ -222,14 +222,16 @@ export class SkyObjectsFrame {
    * The timeline and motion half of a frame at day phase `t` (0..1): SkyboxRenderer.updateSkyObjectProperties then updateSkyMotion's rotation. An object
    * hidden by the draw state keeps its sticky values and rotation (the renderer `continue`s before touching them). `hide` is read, never stored.
    */
-  update(t: number, hide: SkyHideInput): void {
+  update(t: number, hide: SkyHideInput, timelineT: number = t): void {
     this.inp[0] = t;
+    this.inp[5] = timelineT;
     this.updateIn(hide);
   }
 
-  /** `update` at the day phase in `inp[0]`. */
+  /** `update` at the day phases in `inp[0]` (live: the arc angle) and `inp[5]` (the timeline: keyframe pair, replace columns, the arc window). */
   updateIn(hide: SkyHideInput): void {
     const t = this.inp[0];
+    const tt = this.inp[5];
     const n = this.count;
     if (n === 0 || this.skyTime.length === 0) return;
     this.slot();
@@ -269,11 +271,11 @@ export class SkyObjectsFrame {
       this.opacity[i] = fl.isBaseSky ? 1 : 1 - translucency;
       const visible = this.drawable[i] === 1 && (fl.isBaseSky || translucency < 1);
       if (skyObjectHasArc(skyObj)) {
+        // The window (show / hide) is the timeline's, at the era's cadence; the angle is the live phase's, every frame, and an object past its window holds its last angle (retail).
         const angle = skyObjectArcAngle(skyObj, t);
-        if (Number.isNaN(angle)) { this.visible[i] = 0; continue; }
+        if (Number.isNaN(skyObjectArcAngle(skyObj, tt))) { this.visible[i] = 0; if (!Number.isNaN(angle)) { this.rotY[i] = 0; this.rotZ[i] = angle * Math.PI / 180; } continue; }
         this.visible[i] = visible ? 1 : 0;
-        this.rotY[i] = 0;
-        this.rotZ[i] = angle * Math.PI / 180;
+        if (!Number.isNaN(angle)) { this.rotY[i] = 0; this.rotZ[i] = angle * Math.PI / 180; }
         continue;
       }
       this.visible[i] = visible ? 1 : 0;

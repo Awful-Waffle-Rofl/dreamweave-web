@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { SkyDesc, SkyTimeOfDay, DayGroup, GameTime, SkyObject } from '@ac/dat-parser/file-types/RegionDesc.js';
+import type { SkyDesc, DayGroup, GameTime, SkyObject } from '@ac/dat-parser/file-types/RegionDesc.js';
 import { PortalFileType } from '@ac/dat-parser/DatFileType.js';
 import type { ModelRenderer } from '../models/ModelRenderer.js';
 import { DUNGEON_AMBIENT_COLOR, DUNGEON_LIGHT_MINIMUM, LSCAPE_LIGHT_MINIMUM, setRetailLightLevels, lightColourRule,
@@ -8,15 +8,15 @@ import { skyGradient as sharedGradient, type SkyGradientRecord } from '@ac/world
 import { skyFog as sharedFog, skyLights as sharedLights, setSunDir, resetSkyLightsToStart, type SkyFogRecord, type SkyLightsRecord } from '@ac/world-geom/records/skyLight.js';
 import { skyDiscs as sharedDiscs, skyDiscKind, setSkyDiscs, type SkyDisc, type SkyDiscRecord } from '@ac/world-geom/records/skyDisc.js';
 import { skyLayers as sharedLayers, setSkyLayers, type SkyLayer, type SkyLayersRecord } from '@ac/world-geom/records/skyLayers.js';
-import { SkyObjectsFrame, skyCloudScroll } from '@ac/world-geom/skyFrame.js';
+import { SkyObjectsFrame } from '@ac/world-geom/skyFrame.js';
 import { isDreamWeave } from '../dreamweave/edition.js';
 import { followViewerFrame } from '../dreamweave/world/skyFollow.js';
 import {
-  retailDayGroupIndex, absoluteDayFromClock, aceEmuTicksNow, findTimeSlot, skyArgbToRgb, skyLightTick, skyFogTick, skySunDirection,
-  skyDirBrightnessAt, skyReplaceAt, applySkyReplace, skyObjectFlags, skyObjectHiddenByState, skyAfterPassDrawn,
-  skyObjectHasArc, skyObjectArcAngle, skyObjectStaticRotate, skyObjectDrawState, stepOverrideTransition, skyTickSchedule, skySetupWindowOpen, skyObjectFrameRaw, ENVIRON_OVERRIDE_TRANSITION_STEP,
+  retailDayGroupIndex, absoluteDayFromClock, aceEmuTicksNow, skyArgbToRgb, skyLightTick, skyFogTick, skySunDirection,
+  skyDirBrightnessAt, skyReplaceAt, applySkyReplace, skyObjectFlags, skyAfterPassDrawn,
+  stepOverrideTransition, skyTickSchedule, skySetupWindowOpen, skyObjectFrameRaw, ENVIRON_OVERRIDE_TRANSITION_STEP,
   RETAIL_INITIAL_SUNLIGHT, RETAIL_INITIAL_SUNLIGHT_BRIGHTNESS, RETAIL_DEFAULT_DEVICE_FOG, ACE_EMU_EPOCH_MS,
-  type EnvironOverride, type SkyFogExtension, type SkyMaterialState, type SkyObjectFrameRaw, type SkyTickSchedule, type SkyTickDue, type SkyObjectDrawState,
+  type EnvironOverride, type SkyFogExtension, type SkyMaterialState, type SkyObjectFrameRaw, type SkyTickSchedule, type SkyTickDue,
 } from '@ac/world-geom/skyState.js';
 
 /**
@@ -131,6 +131,8 @@ export class SkyboxRenderer {
   /** The fog record the fog tick writes (the shared one the frame reads unless `setFog` links another). */
   private fogRec: SkyFogRecord = sharedFog;
   private timeOfDay = 0.5;
+  /** The phase of the last sky tick (skyObjectsOnTick): what the sky objects' timeline state was last evaluated at. */
+  private tickTimeOfDay = 0.5;
   /** The gradient's colours (linear, three's working space): the light tick writes them, `publishGradient` copies them into the record acgl2 draws from. */
   private readonly gradTop = new THREE.Color(0x87ceeb);
   private readonly gradBottom = new THREE.Color(0x446688);
@@ -210,7 +212,7 @@ export class SkyboxRenderer {
   private tickClock = 0;
   private readonly sched: SkyTickSchedule = { nextTick: 0, nextLightTick: 0 };
   private readonly tickDue: SkyTickDue = { tick: false, light: false };
-  /** Scratch for skyObjectHiddenByState / skyObjectDrawState: no per-frame allocation. */
+  /** Scratch for the SkyObjectsFrame hide input (weather, outside, fog override): no per-frame allocation. */
   private readonly hideState = { weatherEnabled: true, playerOutside: true, fogOverrideActive: false };
   /** The sun brightness the last light tick applied (fallback sky gradient). */
   private litDirBright = 0;
@@ -478,6 +480,15 @@ export class SkyboxRenderer {
     }
   }
 
+  /**
+   * The day phase the sky objects' timeline state (keyframe pair, replace columns, the arc window) is evaluated at, at the era's cadence (fdf0e334 parity): 1999
+   * (`skyObjectsOnTick`) runs GameSky_UseTime inside LScape_UseTime's 0.8 s gate, so it is the phase of the last tick; end of retail evaluates it every frame. The arc ANGLE and
+   * the texture scroll are per frame in every era (BUG.sky-steps-not-smooth). The acgl2 sky input and the disc and layer frames read it.
+   */
+  get timelineTimeOfDay(): number {
+    return this.skyObjectsOnTick ? this.tickTimeOfDay : this.timeOfDay;
+  }
+
   /** The sun and moon discs of the sky in force (records/skyDisc.ts): the data their readers need, the state the sky evaluated this frame. */
   get discs(): SkyDiscRecord {
     return this.discRec;
@@ -485,7 +496,7 @@ export class SkyboxRenderer {
 
   /**
    * The discs' per-frame state: world-geom's `SkyObjectsFrame` (the loop the three entries' properties and arc motion ran, now over the discs alone) at the current day phase, copied into
-   * the record. Every frame, with the arc motion (the era's tick cadence for the properties applies to the three entries only; acgl2 draws the discs every frame).
+   * the record. The arc angle is every frame; the timeline (window, replace columns) is `timelineTimeOfDay`'s, the era's cadence.
    */
   private updateDiscs(): void {
     const f = this.discFrame;
@@ -494,7 +505,7 @@ export class SkyboxRenderer {
     hide.weatherEnabled = this.weatherEnabled;
     hide.playerOutside = this.playerOutside;
     hide.fogOverrideActive = this.fogOverrideActive;
-    f.update(this.timeOfDay, hide);
+    f.update(this.timeOfDay, hide, this.timelineTimeOfDay);
     const ds = this.discRec.discs;
     for (let k = 0; k < ds.length; k++) {
       const i = this.discIndex[k];
@@ -1259,6 +1270,7 @@ export class SkyboxRenderer {
 
   /** GameSky::UseTime — per-frame sky object state at present_time_of_day. */
   private updateSkyFrame(): void {
+    this.tickTimeOfDay = this.timeOfDay;
     this.updateLayers();
   }
 

@@ -23917,7 +23917,7 @@ async function main() {
       skyVeil: new SkyVeilAdopter(),
       // The retail sky objects acgl2 draws (the Enhanced sky layers are acgl2's too: a layer it cannot draw is absent).
       // the skybox always exists in the game; the gate is for hosts without a sky (the smoke page, tests)
-      roots: { skyPresent: () => true },
+      roots: { skyPresent: () => true }, // constant in the game (the skybox always exists; parity with the old never-null pivot list): see Acgl2Roots.skyPresent
       // The frame sources (dreamweave/acgl2/optionSources.ts): every graphics row acgl2 reads, answered live each frame from the objects three.js consumes.
       sources: {
         ...acgl2FrameSources({
