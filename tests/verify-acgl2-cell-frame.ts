@@ -11,7 +11,7 @@ import {
   Acgl2, BLOCK_SIZE, CELL_PIPELINE_OF, CellLib, CellLoader, CellLightGather, CellLightStore, LIGHT_SET_OBJECT_BASE, ModelLib, PART_CELL_MESH, PIPELINE_COUNT,
   PIPE_CELL, PIPE_CELL_ADD_ONE, PIPE_CELL_ALPHA, PIPE_CELL_ALPHA_ADD, PIPE_CELL_CLIP, PIPE_CELL_INVALPHA, PIPE_CELL_INVALPHA_ADD, PIPE_MESH_ADD_ONE, PIPE_MESH_ALPHA,
   PIPE_MESH_ALPHA_ADD, PIPE_MESH_CLIP, PIPE_MESH_INVALPHA, PIPE_MESH_INVALPHA_ADD, PIPE_MESH_OPAQUE, PIPE_PUNCH, PIPE_LAND, REC_INTS, REC_PIPELINE, REC_PART, StaticLightPool,
-  PART_CELL, Particles, WorldLoader, particleHostOf, type CellData, type CellFrameInput, type DrawTarget, type FrameInput, type ObjectRec,
+  PART_CELL, PART_NO_DEGRADE, Particles, WorldLoader, particleHostOf, type CellData, type CellFrameInput, type DrawTarget, type FrameInput, type ObjectRec,
 } from '../packages/acgl2/src/index.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import type { CellStruct } from '../packages/dat-parser/src/file-types/Environment.js';
@@ -904,5 +904,112 @@ describe('acgl2 census counters: env cells and their statics (WorldStats.envCell
     r.a.beginFrame(frameInput(CAM));
     expect(r.w.stats.envCellsDrawn).toBe(0);
     expect(r.w.stats.envStaticsDrawn).toBe(0);
+  });
+});
+
+describe('acgl2 outdoor doorway cull: World.cullCells asks the frame\'s judge per part of a held cell (the consumer of CellFrameInput.doorway)', () => {
+  type Call = { fn: 'clipped' | 'sphere' | 'box'; block: number; cell: number; scope?: unknown; b: number[] };
+  /** A judge that holds `held` cells, hides what `hide(call)` says, and records every question. */
+  function judge(held: number[], hide: (c: Call) => boolean) {
+    const calls: Call[] = [];
+    return {
+      calls,
+      cellClipped(block: number, cell: number): boolean { calls.push({ fn: 'clipped', block, cell, b: [] }); return held.includes(((block << 16) | cell) >>> 0); },
+      cullSphere(block: number, cell: number, scope: unknown, b: ArrayLike<number>): boolean { const c: Call = { fn: 'sphere', block, cell, scope, b: Array.from(b) }; calls.push(c); return hide(c); },
+      cullBox(block: number, cell: number, corners: ArrayLike<number>): boolean { const c: Call = { fn: 'box', block, cell, b: Array.from(corners) }; calls.push(c); return hide(c); },
+    };
+  }
+  const drawnParts = (r: Rig, cellId: number): number[] => {
+    const own = partsOf(r, cellId);
+    return opaqueRecords(r).filter((x) => own.has(x.part) && CELL_PIPES.has(x.pipeline)).map((x) => x.part);
+  };
+  const frame = (mode: number, landscape: boolean, drawn: number[], j: ReturnType<typeof judge> | null): CellFrameInput => ({ ...cellFrame(mode, landscape, drawn), doorway: j });
+
+  it('outdoors, a held cell\'s parts are asked about by (block, cell) and scope: the structure by its box, a stab by its sphere with the furniture scope; a hide skips the part, a keep draws it', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A);
+    const all = r.w.cellOwnedParts(CELL_A);
+    const mesh = all.find((i) => r.w.flags[i] & PART_CELL_MESH)!;
+    const stabs = all.filter((i) => i !== mesh);
+    expect(stabs.length).toBeGreaterThan(0);
+
+    const keep = judge([CELL_A], () => false);
+    r.a.setCellFrame(frame(0, true, [CELL_A], keep));
+    r.a.beginFrame(frameInput(CAM));
+    expect(drawnParts(r, CELL_A).sort()).toEqual(all.slice().sort());
+    const asked = keep.calls.filter((c) => c.fn !== 'clipped');
+    expect(asked.length).toBe(all.length);
+    for (const c of asked) { expect(c.block).toBe(0xa9b4); expect(c.cell).toBe(0x0101); }
+    expect(asked.filter((c) => c.fn === 'box').length + asked.filter((c) => c.fn === 'sphere' && c.scope === false).length).toBe(1); // the structure: its own room only
+    for (const c of asked.filter((c) => c.fn === 'sphere' && c.scope !== false)) { expect(c.scope).toBe(true); expect(c.b.length).toBe(4); expect(c.b[3]).toBeGreaterThan(0); }
+    expect(r.w.stats.doorwayTested).toBe(all.length);
+    expect(r.w.stats.doorwayCulled).toBe(0);
+
+    const hideStabs = judge([CELL_A], (c) => c.fn === 'sphere' && c.scope === true);
+    r.a.setCellFrame(frame(0, true, [CELL_A], hideStabs));
+    r.a.beginFrame(frameInput(CAM));
+    expect(drawnParts(r, CELL_A)).toEqual([mesh]);
+    expect(r.w.stats.doorwayCulled).toBe(stabs.length);
+
+    const hideAll = judge([CELL_A], () => true);
+    r.a.setCellFrame(frame(0, true, [CELL_A], hideAll));
+    r.a.beginFrame(frameInput(CAM));
+    expect(drawnParts(r, CELL_A)).toEqual([]);
+    expect(opaqueRecords(r).some((x) => x.pipeline === PIPE_PUNCH)).toBe(true); // the doorway's own punch still draws: only the parts behind it are skipped
+    expect(r.w.stats.doorwayCulled).toBe(all.length);
+  });
+
+  it('a cell the judge does not hold draws whole and none of its parts are asked about; only the held one is judged', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A); r.cl.loadCell(CELL_B);
+    const j = judge([CELL_A], () => true);
+    r.a.setCellFrame(frame(0, true, [CELL_A, CELL_B], j));
+    r.a.beginFrame(frameInput(CAM));
+    expect(drawnParts(r, CELL_A)).toEqual([]);
+    expect(drawnParts(r, CELL_B).length).toBe(partsOf(r, CELL_B).size);
+    expect(j.calls.filter((c) => c.fn !== 'clipped').every((c) => c.cell === 0x0101)).toBe(true);
+    expect(j.calls.filter((c) => c.fn === 'clipped').map((c) => c.cell).sort()).toEqual([0x0101, 0x0102]);
+  });
+
+  it('only an outdoor frame with the landscape consults the judge: an indoor view, a dungeon and a landscape-less frame draw every part and never ask', () => {
+    for (const [mode, landscape] of [[1, true], [2, false], [0, false]] as const) {
+      const r = rig();
+      r.cl.loadCell(CELL_A);
+      const j = judge([CELL_A], () => true);
+      r.a.setCellFrame(frame(mode, landscape, [CELL_A], j));
+      r.a.beginFrame(frameInput(CAM));
+      expect(j.calls.length, `mode ${mode} landscape ${landscape}`).toBe(0);
+      expect(drawnParts(r, CELL_A).length).toBe(partsOf(r, CELL_A).size);
+      expect(r.w.stats.doorwayTested).toBe(0);
+    }
+    // A frame that drops the judge, or the host detaching its feed, stops the asking at once.
+    const r = rig();
+    r.cl.loadCell(CELL_A);
+    const j = judge([CELL_A], () => true);
+    r.a.setCellFrame(frame(0, true, [CELL_A], j));
+    r.a.beginFrame(frameInput(CAM));
+    const n = j.calls.length;
+    expect(n).toBeGreaterThan(0);
+    r.a.setCellFrame(frame(0, true, [CELL_A], null));
+    r.a.beginFrame(frameInput(CAM));
+    expect(j.calls.length).toBe(n);
+    expect(drawnParts(r, CELL_A).length).toBe(partsOf(r, CELL_A).size);
+    r.a.setCellFrame(frame(0, true, [CELL_A], j));
+    r.a.clearCellFrame();
+    r.a.beginFrame(frameInput(CAM));
+    expect(j.calls.length).toBe(n);
+  });
+
+  it('the local player\'s own parts (PART_NO_DEGRADE) are never judged or skipped', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A);
+    const all = r.w.cellOwnedParts(CELL_A);
+    const stab = all.find((i) => !(r.w.flags[i] & PART_CELL_MESH))!;
+    r.w.flags[stab] |= PART_NO_DEGRADE;
+    const j = judge([CELL_A], () => true);
+    r.a.setCellFrame(frame(0, true, [CELL_A], j));
+    r.a.beginFrame(frameInput(CAM));
+    expect(drawnParts(r, CELL_A)).toEqual([stab]);
+    expect(r.w.stats.doorwayTested).toBe(all.length - 1);
   });
 });

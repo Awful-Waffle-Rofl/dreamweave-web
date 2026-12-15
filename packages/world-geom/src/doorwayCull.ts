@@ -198,6 +198,8 @@ export class DoorwayCull implements DoorwayJudge {
   margin = DOORWAY_CULL_MARGIN_NDC;
   /** The planes stage (stage 2). Off: stage 1 only. */
   planes = true;
+  /** The outdoor flood (each doorway walked through its own rooms). Off: every part is tested against the union of the shown punches alone. */
+  floodOn = true;
   /** The outdoor flood's state (cached portal graphs and the latest rooms). */
   readonly flood = new DoorwayFlood();
   readonly stats: DoorwayCullStats = { punches: 0, rects: 0, clippedCells: 0, floodGates: 0, floodFallbackGates: 0, floodRooms: 0, planesOpenings: 0 };
@@ -282,7 +284,7 @@ export class DoorwayCull implements DoorwayJudge {
         if (!set) { set = new Set(); this.clipped.set(blockKey, set); }
         for (const c of clippable) if (!unclippable.has(c)) { set.add(c); st.clippedCells++; }
       }
-      if (inputs.length > 0) {
+      if (this.floodOn && inputs.length > 0) {
         const graph = this.flood.graphFor(blockKey, gates, generation, cellData);
         const res = this.flood.run(blockKey, inputs, graph, floodView);
         st.floodGates += res.gates; st.floodFallbackGates += res.fallbackGates; st.floodRooms += res.reached;

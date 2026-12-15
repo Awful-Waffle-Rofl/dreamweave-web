@@ -867,10 +867,10 @@ export class World {
     return i;
   }
 
-  /** The 8 world corners of chain `chain`'s level-0 mesh box through the part matrix `m` (x, y, z each), or null when the mesh carries no box (a test's store). */
+  /** The 8 world corners of the box of chain `chain`'s bounds mesh (the mesh whose sphere bounds the part) through the part matrix `m` (x, y, z each), or null when the mesh carries no box (a test's store). */
   private worldBox(chain: number, m: ArrayLike<number>): Float64Array | null {
     const c = this.store.chains[chain];
-    const mesh = c ? this.store.meshes[c.levelMesh[0]] : undefined;
+    const mesh = c && c.boundsMesh >= 0 ? this.store.meshes[c.boundsMesh] : undefined;
     if (!mesh || mesh.bx0 === undefined || mesh.bx1 === undefined || mesh.by0 === undefined || mesh.by1 === undefined || mesh.bz0 === undefined || mesh.bz1 === undefined) return null;
     const out = new Float64Array(24);
     for (let k = 0; k < 8; k++) {
