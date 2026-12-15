@@ -544,7 +544,7 @@ describe('perf/indoor-shadow-skip: an indoor frame with no landscape fits no sha
     /** The env's `indoorBackdrop` source as main.ts wires it (createIndoorBackdropSource over sceneManager.cameraRecord and a CellCameraArrays): the indoor record's backdrop test on the WORLD CAMERA RECORD's arrays, null outdoors. `world` is the record the scene manager publishes (default: the one of the three camera's current pose). */
     const sourceEnv = (rec: IndoorViewRecord | null, camera: THREE.PerspectiveCamera, world: () => CameraRecord = () => recordOfCamera(camera)): GfxWorldEnv => ({
       ...env(), ...createGfxWorldEnv({
-        skybox: { lights: sun(0.8), isSealedInterior: false }, setupModels: { loadSetupModel: () => null }, serverObjects: () => null, playerRoot: () => null, equipment: () => null,
+        skybox: { lights: sun(0.8), isSealedInterior: false }, setupModels: { loadSetupModel: () => null }, serverObjects: () => null, equipment: () => null,
         sceneManager: { camera, isFogSystemDisabled: false },
         indoorView: () => (rec ? rec : null),
         indoorBackdrop: createIndoorBackdropSource(rec ?? new IndoorViewRecord(), world, new CellCameraArrays()),
@@ -574,7 +574,7 @@ describe('perf/indoor-shadow-skip: an indoor frame with no landscape fits no sha
       expect(sourceEnv(view(), c).outdoorSurfacesInView()).toBe(true);
       expect(sourceEnv(null, c).outdoorSurfacesInView()).toBe(true); // outdoors
       expect(NULL_ENV.outdoorSurfacesInView()).toBe(true);
-      const bare = createGfxWorldEnv({ skybox: { lights: null, isSealedInterior: false }, setupModels: { loadSetupModel: () => null }, serverObjects: () => null, playerRoot: () => null, equipment: () => null });
+      const bare = createGfxWorldEnv({ skybox: { lights: null, isSealedInterior: false }, setupModels: { loadSetupModel: () => null }, serverObjects: () => null, equipment: () => null });
       expect(bare.outdoorSurfacesInView()).toBe(true);
     });
 
