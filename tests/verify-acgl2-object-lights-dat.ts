@@ -14,7 +14,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
-import { Acgl2, RECOMMENDED_DYNAMIC_PARTS, PART_CELL_MESH, REC_INTS, REC_PART, REC_PIPELINE, PIPE_CELL, PIPE_CELL_CLIP, type Acgl2Dats, type CellFrameInput, type FrameInput } from '../packages/acgl2/src/index.js';
+import { Acgl2, DYNAMIC_LIGHT_BUDGET, RECOMMENDED_DYNAMIC_PARTS, PART_CELL_MESH, REC_INTS, REC_PART, REC_PIPELINE, PIPE_CELL, PIPE_CELL_CLIP, type Acgl2Dats, type CellFrameInput, type FrameInput } from '../packages/acgl2/src/index.js';
 import { LIGHTS_OFFSET, LIGHT_BYTES, LIGHT_SETS_OFFSET, LIGHT_SET_BYTES, LIGHT_SET_OBJECT_BASE, LIGHT_SET_SIZE } from '../packages/acgl2/src/gl/Lights.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { EnvCell } from '../packages/dat-parser/src/file-types/EnvCell.js';
@@ -294,13 +294,23 @@ describe.skipIf(!HAS_DATS)('acgl2 object lights: golden over the Holtburg buildi
           checked++;
         }
         expect(checked, `${o.name}: parts compared`).toBeGreaterThan(3);
-        // The cell's own geometry (Render::minimize_envcell_lighting @ 0054c170): every dynamic light, no test, and no static light in its set (those are baked).
+        // The cell's own geometry (retail Render::minimize_envcell_lighting @ 0054c170 takes every dynamic light with no test; here the ones that reach its box), and no static light in its set (those are baked).
         const meshRow = a.world!.cellOwnedParts(o.cell).find((i) => (a.world!.flags[i] & PART_CELL_MESH) !== 0)!;
-        const wantDyn = o.torch ? [golden.viewer, golden.torch.light] : [golden.viewer];
+        // Owner decision 2026-12-15 (Drift halls): the geometry takes the dynamic lights that REACH its box (range 1.5 x falloff, the shader's cutoff), not every one; the test
+        // measures that from the cell's own box and the light table of the golden, not from the code under test's pick.
+        const dynAll = o.torch ? [golden.viewer, golden.torch.light] : [golden.viewer];
+        const kCell = (() => { for (let k = 0; k < a.world!.drawnCellCount; k++) if (a.world!.drawnCellKey(k) === (o.cell | 0)) return k; return -1; })();
+        const bx = new Float64Array(6);
+        const hasBox = kCell >= 0 && a.world!.drawnCellBox(kCell, bx);
+        const reachesBox = (l: RefLight): boolean => {
+          const d = [0, 1, 2].map((ax) => (l.pos[ax] < bx[ax] ? bx[ax] - l.pos[ax] : l.pos[ax] > bx[ax + 3] ? l.pos[ax] - bx[ax + 3] : 0));
+          return Math.hypot(d[0], d[1], d[2]) < l.falloff * 1.5;
+        };
+        const wantDyn = hasBox ? dynAll.filter(reachesBox) : dynAll;
         const cellSet = setLights(meshRow, cam);
         if (drawnRows.has(meshRow)) { // a cell whose geometry is outside this look-at's view is not walked, so it keeps no set this frame
         expect(cellSet.stat.length, `${o.name}: the cell geometry's set holds no static light`).toBe(0);
-        expect(cellSet.dyn.length, `${o.name}: the cell geometry takes every dynamic light`).toBe(wantDyn.length);
+        expect(cellSet.dyn.length, `${o.name}: the cell geometry takes the dynamic lights that reach its box`).toBe(wantDyn.length);
         for (const w of wantDyn) expect(cellSet.dyn.some((p) => near(p, w)), `${o.name}: cell geometry light at ${w.pos}`).toBe(true);
         cellMeshChecked++;
         }
@@ -311,16 +321,16 @@ describe.skipIf(!HAS_DATS)('acgl2 object lights: golden over the Holtburg buildi
     });
 
     /** `n` torch-bearers (one dynamic light each) in the torch's cell, 4 m apart along x, created (so offered) nearest the player first; the first frame of a cell frame over the golden pool. */
-    function bearersFrame(n: number, viewerOn: boolean): { owners: V3[]; hs: number[]; cam: V3 } {
+    function bearersFrame(n: number, viewerOn: boolean, retailCap = false): { owners: V3[]; hs: number[]; cam: V3 } {
       const cam: V3 = [golden.player[0], golden.player[1], golden.player[2]];
       const spots: V3[] = [];
       for (let k = 0; k < n; k++) spots.push([golden.torch.pos[0] + 4 * k, golden.torch.pos[1], golden.torch.pos[2]]);
       spots.sort((p, q) => Math.hypot(p[0] - cam[0], p[1] - cam[1], p[2] - cam[2]) - Math.hypot(q[0] - cam[0], q[1] - cam[1], q[2] - cam[2])); // nearest the player offered first
-      return bearersAt(spots, cam, cam, viewerOn);
+      return bearersAt(spots, cam, cam, viewerOn, retailCap);
     }
 
     /** Torch-bearers at `spots` (offered in that order), the camera at `eye`, ranking from the player when the viewer light is on (its anchor, 2 m below it). */
-    function bearersAt(spots: V3[], eye: V3, lookFrom: V3, viewerOn: boolean): { owners: V3[]; hs: number[]; cam: V3 } {
+    function bearersAt(spots: V3[], eye: V3, lookFrom: V3, viewerOn: boolean, retailCap = false): { owners: V3[]; hs: number[]; cam: V3 } {
       const so = a.serverObjects!;
       const owners: V3[] = [], hs: number[] = [];
       for (const pos of spots) {
@@ -332,11 +342,12 @@ describe.skipIf(!HAS_DATS)('acgl2 object lights: golden over the Holtburg buildi
       void lookFrom;
       a.setCellFrame(cellFrame(1, false, [golden.torch.cell], golden.cells));
       a.setViewerLight(viewerOn, golden.viewer.pos[0], golden.viewer.pos[1], golden.viewer.pos[2], 1, 1, 1, 2.25, 10);
-      a.beginFrame(lookAtFrame(eye, [golden.torch.pos[0], golden.torch.pos[1] + 1, golden.torch.pos[2]]));
+      // `retailCap`: the 1999 light rule keeps retail's own dynamic cap (7 at deg_mul 0); the default rule keeps DYNAMIC_LIGHT_BUDGET.
+      a.beginFrame({ ...lookAtFrame(eye, [golden.torch.pos[0], golden.torch.pos[1] + 1, golden.torch.pos[2]]), ...(retailCap ? { ac1999LightCaps: true } : {}) });
       return { owners, hs, cam: eye };
     }
 
-    it('the cell geometry takes EVERY dynamic light with no reach test (Render::minimize_envcell_lighting @ 0054c170): the viewer light and two bearers\' lights, no static light', () => {
+    it('the SHARED cell-geometry set (the fallback for a cell with no box) takes every dynamic light with no reach test, as retail\'s Render::minimize_envcell_lighting @ 0054c170 does: the viewer light and two bearers\' lights, no static light', () => {
       const so = a.serverObjects!;
       const { owners, hs, cam } = bearersFrame(2, true);
       try {
@@ -352,9 +363,9 @@ describe.skipIf(!HAS_DATS)('acgl2 object lights: golden over the Holtburg buildi
       } finally { for (const h of hs) so.remove(h); }
     });
 
-    it('the dynamic list keeps the NEAREST max_dynamic_lights (7 at deg_mul 0, Render::insert_light @ 0054d1b0): the viewer light and the 6 nearest of 9 bearers created nearest-first', () => {
+    it('under the 1999 light rule the dynamic list keeps the NEAREST max_dynamic_lights (7 at deg_mul 0, Render::insert_light @ 0054d1b0): the viewer light and the 6 nearest of 9 bearers created nearest-first', () => {
       const so = a.serverObjects!;
-      const { owners, hs, cam } = bearersFrame(9, true);
+      const { owners, hs, cam } = bearersFrame(9, true, true);
       try {
         expect(a.objectLightStats.objectDynamic, 'all 9 offered').toBe(9);
         expect(a.objectLightStats.dynamicLights, 'kept').toBe(7);
@@ -369,6 +380,23 @@ describe.skipIf(!HAS_DATS)('acgl2 object lights: golden over the Holtburg buildi
       } finally { for (const h of hs) so.remove(h); }
     });
 
+    it('the dynamic list keeps DYNAMIC_LIGHT_BUDGET lights (owner decision 2026-12-15): 9 bearers and the viewer light are all kept, and of 40 bearers the viewer light and the 31 nearest', () => {
+      const so = a.serverObjects!;
+      const nine = bearersFrame(9, true);
+      try {
+        expect(a.objectLightStats.dynamicLights, 'retail kept 7 of these 10').toBe(10);
+      } finally { for (const h of nine.hs) so.remove(h); }
+      const { owners, hs, cam } = bearersFrame(40, true);
+      try {
+        expect(a.objectLightStats.objectDynamic, 'all 40 offered').toBe(40);
+        expect(a.objectLightStats.dynamicLights, 'kept').toBe(DYNAMIC_LIGHT_BUDGET);
+        const { dyn } = lightsOfSet(a.world!.cellMeshLightSet, cam);
+        expect(dyn.length, 'the shared set holds the first 8 of the list').toBe(8);
+        expect(dyn.some((p) => near(p, golden.viewer)), 'the viewer light is nearest the player').toBe(true);
+        void owners;
+      } finally { for (const h of hs) so.remove(h); }
+    });
+
     it('the dynamic list is ranked from the PLAYER (Render::insert_light @ 0054d1b0 uses player_pos), not the eye: with the camera 12 m behind and 9 bearers, the kept ones are the nearest the player', () => {
       const so = a.serverObjects!;
       const P: V3 = [golden.viewer.pos[0], golden.viewer.pos[1] - 2, golden.viewer.pos[2]];
@@ -376,7 +404,7 @@ describe.skipIf(!HAS_DATS)('acgl2 object lights: golden over the Holtburg buildi
       const spots: V3[] = [];
       for (let k = 0; k < 3; k++) spots.push([P[0] + 3 + k, P[1], P[2]]);   // player 3..5, eye 15..17
       for (let k = 0; k < 6; k++) spots.push([P[0] - 6 - k, P[1], P[2]]);   // player 6..11, eye 6..1
-      const { owners, hs } = bearersAt(spots, eye, eye, true);
+      const { owners, hs } = bearersAt(spots, eye, eye, true, true); // the 1999 rule: retail's cap of 7 (the ranking rule is the same under the budget)
       try {
         expect(a.objectLightStats.dynamicLights).toBe(7);
         const { dyn } = lightsOfSet(a.world!.cellMeshLightSet, eye);

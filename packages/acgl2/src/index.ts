@@ -1053,6 +1053,7 @@ export class Acgl2 {
     }
     this.setHash.fill(0);
     w.cellMeshLightSet = -1; // the set tables restart every beginFrame
+    w.clearDrawnCellMeshSets();
     // The cell's own geometry takes every dynamic light with no reach test (`Render::minimize_envcell_lighting @ 0054c170`; the hardware has 8 slots).
     if (nDyn > 0) {
       const pk = this.partPick; let m = 0;

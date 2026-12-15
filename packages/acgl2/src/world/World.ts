@@ -1042,6 +1042,8 @@ export class World {
   setDrawnCellLightSet(k: number, set: number): void { this.cellSetOf[k] = set; }
   /** Give the k-th drawn cell's GEOMETRY its own light set (-1: no light reaches it); a cell never given one draws with `cellMeshLightSet`. */
   setDrawnCellMeshSet(k: number, set: number): void { this.cellMeshSetOf[k] = set; }
+  /** Forget every drawn cell's own geometry set (each frame's `prepareCells` starts from none: a set is a CONTENT choice of one frame's light list). */
+  clearDrawnCellMeshSets(): void { this.cellMeshSetOf.fill(CELL_MESH_SET_UNSET, 0, this.cellDrawN); }
   /** The light set the k-th drawn cell's geometry is drawn with: its own when `setDrawnCellMeshSet` gave one this frame, else the shared `cellMeshLightSet`. */
   drawnCellMeshSet(k: number): number { const s = this.cellMeshSetOf[k]; return s === CELL_MESH_SET_UNSET ? this.cellMeshLightSet : s; }
   /** Write the world axis-aligned box of the k-th drawn cell's mesh (x0 y0 z0 x1 y1 z1) into `out`; false when the cell is not open or its mesh carries no box. */
