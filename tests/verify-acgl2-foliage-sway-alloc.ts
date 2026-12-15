@@ -49,6 +49,7 @@ describe('foliage sway: nothing per frame', () => {
     let t = 0;
     const input = { ...f, sway: false, timeSec: 0 };
     const step = (): void => { t = (t + 0.016) % 10000; input.timeSec = t; r.a.beginFrame(input); r.a.drawOpaque(target); r.a.drawAlpha(target); };
+    input.sway = true; step(); input.sway = false; // the first frame with the switch on compiles and links the variants and writes the records: real GL answers the quiet fake cannot give
     r.fake.setQuiet(true);
     try {
       for (let i = 0; i < 8; i++) step();

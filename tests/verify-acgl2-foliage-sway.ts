@@ -254,16 +254,15 @@ describe('World.addObject writes the sway record for landscape foliage, from the
   it('DEFERRED: until the switch first turns on the records are kept aside (no flag, no UV texel written, the texture never grown); activateSway writes them all, and later objects write at once', () => {
     const { r, slot, chain } = scene(() => true, false);
     const p = r.a.parts!;
-    const none = rig();
+    const none = scene(() => false, false); // the same objects in a world whose store knows no foliage
     expect(p.swayActive).toBe(false);
-    r.w.addObject(slot, makeRec(1, [chain]), matrix(10, 0, 10), PART_SCENERY);
-    r.w.addObject(slot, makeRec(2, [chain]), matrix(30, 0, 10), PART_SCENERY);
+    for (const w of [{ r, slot, chain }, none]) { w.r.w.addObject(w.slot, makeRec(1, [w.chain]), matrix(10, 0, 10), PART_SCENERY); w.r.w.addObject(w.slot, makeRec(2, [w.chain]), matrix(30, 0, 10), PART_SCENERY); }
     expect(rows(r).length).toBe(0);
     expect(p.swayPending).toBeGreaterThan(0);
     // nothing reached the UV texture: same rows, same dirty state, no upload, as a world that never heard of sway
-    expect(p.uv.rowCount).toBe(none.a.parts!.uv.rowCount);
-    p.flush();
-    expect(p.uv.uploadCalls).toBe(none.a.parts!.uv.uploadCalls);
+    expect(p.uv.rowCount).toBe(none.r.a.parts!.uv.rowCount);
+    p.flush(); none.r.a.parts!.flush();
+    expect(p.uv.uploadCalls).toBe(none.r.a.parts!.uv.uploadCalls);
     const held = p.swayPending;
     p.activateSway();
     expect(p.swayActive).toBe(true);
@@ -300,6 +299,7 @@ describe('World.addObject writes the sway record for landscape foliage, from the
     const r = rig();
     const slot = r.w.addBlock(blockId(0, 0));
     const chain = addChain(r, [addMesh(r, [PIPE_MESH_CLIP], { radius: 3 })]);
+    r.a.parts!.activateSway();
     (r.w.store as { isFoliage?: unknown }).isFoliage = () => true;
     r.w.addObject(slot, makeRec(1, [chain]), matrix(10, 2, 10), PART_SCENERY);
     const i = rows(r)[0];
@@ -505,7 +505,9 @@ describe('the Frame block carries the switch', () => {
     const target = { framebuffer: null, width: 640, height: 480 } as never;
     const draw = (sway: boolean): void => { r.a.beginFrame({ ...frame([20, 5, 30]), timeSec: 7.5, sway }); r.a.drawOpaque(target); r.a.drawAlpha(target); };
     const nSrc = r.fake.shaderSources().length;
+    const fromFirst = r.fake.log.length;
     draw(true);
+    const usedFirst = usedPrograms(r, fromFirst);
     expect(p.swayActive).toBe(true);
     expect(p.swayPending).toBe(0);
     expect(r.fake.shaderSources().length).toBe(nSrc + 4); // meshSway and shadowSway: a vertex and a fragment shader each
@@ -514,21 +516,22 @@ describe('the Frame block carries the switch', () => {
     expect(meshS).toBeDefined();
     for (const k of [PIPE_MESH_OPAQUE, PIPE_MESH_CLIP]) expect(pl[k].program.handle).toBe(meshS);
     expect(pl[PIPE_SHADOW].program.handle).toBe(shadowS);
+    expect(usedFirst.has(meshS)).toBe(true);
+    expect(usedFirst.has(mesh)).toBe(false);
+    // the draws in the frame that switches (a program change is always a useProgram, whatever the cache kept from the frame before)
     let from = r.fake.log.length;
-    draw(true);
-    const used = usedPrograms(r, from);
-    expect(used.has(meshS)).toBe(true);
-    expect(used.has(mesh)).toBe(false);
     draw(false);
     const plOff = r.a.standardPipelines()!;
     expect(plOff[PIPE_MESH_OPAQUE].program.handle).toBe(mesh);
     expect(plOff[PIPE_SHADOW].program.handle).toBe(shadow);
-    from = r.fake.log.length;
-    draw(false);
     const usedOff = usedPrograms(r, from);
     expect(usedOff.has(mesh)).toBe(true);
     expect(usedOff.has(meshS)).toBe(false);
+    from = r.fake.log.length;
     draw(true);
+    const usedOn = usedPrograms(r, from);
+    expect(usedOn.has(meshS)).toBe(true);
+    expect(usedOn.has(mesh)).toBe(false);
     expect(r.fake.shaderSources().length).toBe(nSrc + 4); // on again: the variants already exist
     expect(r.a.standardPipelines()![PIPE_MESH_OPAQUE].program.handle).toBe(meshS);
   });
