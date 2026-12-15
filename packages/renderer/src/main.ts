@@ -17696,6 +17696,8 @@ async function main() {
       /** The combat mode the HUD shows now ('peace' | 'melee' | 'missile' | 'magic'): the read-back of `combatMode(mode)`. */
       combatModeNow: () => gameUI.hudState.combatMode === CombatMode.Magic ? 'magic' : gameUI.hudState.combatMode === CombatMode.Melee ? 'melee' : gameUI.hudState.combatMode === CombatMode.Missile ? 'missile' : 'peace',
       getTarget: () => currentTargetGuid,
+      /** The guid the last hover find (the per-frame sr_MouseOver find: `hoverWorldAt`) named, 0 for none: what the pick live check reads after a mouse move. */
+      hoverFound: () => lastHoverFoundGuid,
       getObjects: () => {
         // guid is intentionally returned as a number — feeding it back into
         // acDebug.attack/equip/etc. previously broke silently when the helper

@@ -542,7 +542,7 @@ describe('perf/indoor-shadow-skip: an indoor frame with no landscape fits no sha
     const sourceEnv = (rec: IndoorViewRecord | null, camera: THREE.PerspectiveCamera, world: () => CameraRecord = () => recordOfCamera(camera)): GfxWorldEnv => ({
       ...env(), ...createGfxWorldEnv({
         skybox: { lights: sun(0.8), isSealedInterior: false }, setupModels: { loadSetupModel: () => null }, serverObjects: () => null, equipment: () => null,
-        sceneManager: { camera, isFogSystemDisabled: false },
+        sceneManager: { isFogSystemDisabled: false },
         indoorView: () => (rec ? rec : null),
         indoorBackdrop: createIndoorBackdropSource(rec ?? new IndoorViewRecord(), world, new CellCameraArrays()),
       }),

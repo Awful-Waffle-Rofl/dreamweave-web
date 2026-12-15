@@ -1,6 +1,9 @@
 /**
- * The acgl2 pick live check (P5): in the real client, click-select an NPC (a creature) and a world object (a non-creature), and report what got selected. acgl2 is the only
- * pick (three's object raycast is deleted), so a click that selects the intended object proves the host's find (`acgl2FindUnderRay`) answers from acgl2's drawn parts.
+ * The acgl2 pick live check (P5, extended by the picking unit): in the real client, click-select an NPC (a creature) and a world object (a non-creature), and report what got selected.
+ * acgl2 is the only pick (three's object raycast is deleted) and the mouse ray is unprojected through the camera record (there is no three camera), so a click that selects the intended
+ * object proves the host's find (`acgl2FindUnderRay`) answers from acgl2's drawn parts along the record's ray. The same run then checks, against the same intended guids:
+ * the hover find (`acDebug.hoverFound`, after a real mouse move onto the object), a double-click on a door / portal / gate object when one is on screen (the use gesture selects the found
+ * object before it sends the use, so `getTarget` is the expected guid), and the own-body line of sight (`acDebug.ownBodyPickProbe`: the ray from the camera to the player's chest).
  *
  *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-pick-live.ts --scenario eastham-square [--tries 8]
  *
@@ -41,6 +44,7 @@ const candidatesJs = (creature: number, player: number): string => `(() => {
   return out;
 })()`;
 
+const DOORISH = /door|portal|gate|archway|entrance/i;
 const hex = (g: number | null): string => (g === null || g === 0 ? 'none' : (g >>> 0).toString(16));
 
 async function main(): Promise<number> {
@@ -87,11 +91,52 @@ async function main(): Promise<number> {
           if (match) { results[kind].passed = c; break; }
         }
       }
+      // Hover: a real mouse move onto an object that a click already selected; the per-frame find names it.
+      const hoverOf = async (c: Cand): Promise<number> => {
+        const at = await page.evaluate(`window.acDebug.screenPosOf(${c.guid})`) as { x: number; y: number } | null;
+        if (!at) return -1;
+        await raw.mouse.move(at.x - 40, at.y - 40); // off the object first: a move onto it is a change of the found object
+        await page.waitForTimeout(300);
+        await raw.mouse.move(at.x, at.y);
+        await page.waitForTimeout(700);
+        return (await page.evaluate('window.acDebug.hoverFound()')) as number;
+      };
+      let hoverOk = true;
+      for (const kind of ['NPC', 'OBJECT'] as const) {
+        const c = results[kind].passed;
+        if (!c) continue;
+        const got = await hoverOf(c);
+        const ok = got === c.guid;
+        hoverOk = hoverOk && ok;
+        console.log(`PICK_HOVER ${kind} ${ok ? 'PASS' : 'FAIL'}: intended ${hex(c.guid)} "${c.name}" hover find ${hex(got < 0 ? null : got)}`);
+      }
+      // Line of sight: the ray from the camera to the player's chest, through the camera record, finds the own body (id 0) no farther than the chest.
+      const los = (await page.evaluate('window.acDebug.ownBodyPickProbe()')) as { distance: number; id: number; toChest: number } | null;
+      const losOk = !!los && los.id === 0 && los.distance > 0 && los.distance <= los.toChest + 0.5;
+      console.log(`PICK_LOS ${losOk ? 'PASS' : 'FAIL'}: ${los ? `own body at ${los.distance.toFixed(2)} m, chest at ${los.toChest.toFixed(2)} m, id ${los.id}` : 'no own-body find (model not drawn, or the ray missed it)'}`);
+      // Use: double-click a door / portal when one is on screen (target selection happens before the use is sent).
+      const doorish = objs.filter((c) => DOORISH.test(c.name));
+      let useOk = true, useTried = 0;
+      for (const c of doorish.slice(0, 3)) {
+        const at = await page.evaluate(`window.acDebug.screenPosOf(${c.guid})`) as { x: number; y: number } | null;
+        if (!at) continue;
+        await raw.mouse.move(at.x, at.y);
+        await page.waitForTimeout(300);
+        await raw.mouse.dblclick(at.x, at.y);
+        await page.waitForTimeout(800);
+        const sel = (await page.evaluate('window.acDebug.getTarget()')) as number | null;
+        useTried++;
+        console.log(`PICK_USE click ${useTried}: intended ${hex(c.guid)} "${c.name}" -> selected ${hex(sel)} ${sel === c.guid ? 'MATCH' : 'other'}`);
+        if (sel === c.guid) { useOk = true; break; }
+        useOk = false;
+      }
+      console.log(`PICK_USE ${useTried === 0 ? 'SKIPPED: no door, portal or gate object on screen' : useOk ? 'PASS' : 'FAIL'}`);
       const npcOk = results.NPC.passed !== null, objOk = results.OBJECT.passed !== null;
       console.log(`PICK_NPC ${npcOk ? 'PASS' : 'FAIL'}: ${npcOk ? `selected ${hex(results.NPC.passed!.guid)} "${results.NPC.passed!.name}"` : 'no creature selected its own guid'} after ${results.NPC.clicks} click(s)`);
       console.log(`PICK_OBJECT ${objOk ? 'PASS' : 'FAIL'}: ${objOk ? `selected ${hex(results.OBJECT.passed!.guid)} "${results.OBJECT.passed!.name}"` : 'no object selected its own guid'} after ${results.OBJECT.clicks} click(s)`);
-      console.log(`PICK_VERDICT ${npcOk && objOk ? 'PASS' : 'FAIL'}`);
-      return npcOk && objOk ? 0 : 4;
+      const all = npcOk && objOk && hoverOk && useOk && losOk;
+      console.log(`PICK_VERDICT ${all ? 'PASS' : 'FAIL'}`);
+      return all ? 0 : 4;
     } finally {
       try { await session?.close(); } finally { await deps.closeOwnPages(); }
     }

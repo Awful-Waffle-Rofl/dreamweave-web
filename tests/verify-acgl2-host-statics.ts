@@ -39,7 +39,7 @@ function rig(opts: { statics?: boolean; updateThrows?: boolean } = {}) {
     render(sc: THREE.Object3D) { if (sc === scene) for (const o of watch) if (!o.visible) hiddenAtRender.push(o); },
     getDrawingBufferSize: (t: { x: number; y: number }) => { t.x = 100; t.y = 50; return t; }, getContext: () => gl, domElement: new EventTarget(),
   };
-  const host: Acgl2SceneHost = { scene, camera, cameraRecord: recordOfCamera(camera), renderer: renderer as unknown as WorldCanvas, worldDrawHook: null };
+  const host: Acgl2SceneHost = { scene, cameraRecord: recordOfCamera(camera), renderer: renderer as unknown as WorldCanvas, worldDrawHook: null };
   const calls: string[] = [];
   const held = { version: 1, holds: (id: number) => id === 0x02000001 };
   const a = {

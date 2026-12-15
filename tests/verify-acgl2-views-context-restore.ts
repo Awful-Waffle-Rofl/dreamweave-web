@@ -30,7 +30,7 @@ async function rig(opts: { restoreThrows?: boolean } = {}) {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera();
   const host: Acgl2SceneHost = {
-    scene, camera, cameraRecord: recordOfCamera(camera), worldDrawHook: null,
+    scene, cameraRecord: recordOfCamera(camera), worldDrawHook: null,
     renderer: {
       autoClear: true, info: { autoReset: true, reset() {} }, render() {},
       getDrawingBufferSize: (t: { x: number; y: number }) => { t.x = 100; t.y = 50; return t; }, getContext: () => gl, domElement: canvas,
