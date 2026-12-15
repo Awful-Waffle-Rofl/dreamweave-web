@@ -47,7 +47,7 @@ function domeGeometry(): THREE.BufferGeometry {
   return g;
 }
 
-interface ObjDef { gfx: number; velX: number; velY: number; properties: number }
+interface ObjDef { gfx: number; velX: number; velY: number; properties: number; arc?: boolean }
 
 function skyWith(objs: ObjDef[], layers = createSkyLayersRecord()): SkyboxRenderer {
   const sky = new SkyboxRenderer({
@@ -55,7 +55,7 @@ function skyWith(objs: ObjDef[], layers = createSkyLayersRecord()): SkyboxRender
     dayGroups: [{
       chanceOfOccur: 5, dayName: 'Test',
       skyObjects: objs.map((o) => ({
-        beginTime: 0, endTime: 0, beginAngle: 0, endAngle: 0, texVelocityX: o.velX, texVelocityY: o.velY,
+        beginTime: 0, endTime: o.arc ? 0.3 : 0, beginAngle: 0, endAngle: o.arc ? 180 : 0, texVelocityX: o.velX, texVelocityY: o.velY,
         defaultGFXObjectId: o.gfx, defaultPESObjectId: 0, properties: o.properties,
       })),
       skyTime: [0, 0.5].map((begin) => ({
@@ -78,6 +78,8 @@ function skyWith(objs: ObjDef[], layers = createSkyLayersRecord()): SkyboxRender
 
 const CLOUD: ObjDef = { gfx: 0x01004c35, velX: 0.005, velY: -0.0073, properties: 2 };
 const STAR_DOME: ObjDef = { gfx: 0x010015ef, velX: 0, velY: 0, properties: 0 };
+/** A non-weather arc object that is not a disc (the sun and the moons have no three mesh since C4-sk layer 1): the one kind of non-weather object that is still a three pivot, which the follow positions. */
+const ARC_OBJ: ObjDef = { gfx: 0x01001f70, velX: 0, velY: 0, properties: 0, arc: true };
 const WEATHER: ObjDef = { gfx: 0x01004c42, velX: 0, velY: -2, properties: 0x4 };
 
 type Entry = { mesh: THREE.Object3D; litMaterials: Array<{ material: THREE.MeshLambertMaterial }> };
@@ -94,7 +96,7 @@ const S = 1 / 4;
 describe('DreamWeave sky follow: positions are continuous across a landblock line', () => {
   it('every non-weather sky mesh moves with the viewer, not 48 units at x = 192', () => {
     DW();
-    const sky = skyWith([STAR_DOME]);
+    const sky = skyWith([ARC_OBJ]);
     for (const i of [0]) {
       sky.updateSkyObjectPositions(new THREE.Vector3(191.9, 60, 500));
       const a = meshWorldPos(sky, i);
@@ -108,7 +110,7 @@ describe('DreamWeave sky follow: positions are continuous across a landblock lin
 
   it('the anchor stays at world height 0: a high viewer still looks down at the dome rim', () => {
     DW();
-    const sky = skyWith([STAR_DOME]);
+    const sky = skyWith([ARC_OBJ]);
     const cam = new THREE.Vector3(500, 200, 700);
     sky.updateSkyObjectPositions(cam);
     const p = meshWorldPos(sky, 0);
@@ -168,15 +170,16 @@ describe('DreamWeave sky follow: positions are continuous across a landblock lin
 });
 
 describe('DreamWeave sky follow: the cloud layers are the record\'s, not three meshes (C4-sk layer 2)', () => {
-  it('a cloud layer builds no three pivot or material: it is in the sky layer record (flagged cloud, with its surfaces) and the star dome still is a pivot', () => {
+  it('a cloud layer or the star dome builds no three pivot or material: they are in the sky layer record (flagged cloud / dome, with their surfaces)', () => {
     DW();
     const rec = createSkyLayersRecord();
     const sky = skyWith([CLOUD, STAR_DOME], rec);
     expect(rec.present).toBe(true);
-    expect(rec.layers.map((l) => [l.index, l.gfxId, l.cloud, l.parts.map((p) => [p.surfaceId, p.mapped, p.additive])])).toEqual([[0, CLOUD.gfx, true, [[0x08000001, true, false]]]]);
-    expect(sky.skyPivots.length).toBe(1);
-    expect(sky.skyPivots[0].userData.skyGfxId).toBe(STAR_DOME.gfx);
-    expect(sky.skyObjectsGroup!.children.length).toBe(1);
+    expect(rec.layers.map((l) => [l.index, l.gfxId, l.cloud, l.dome, l.parts.map((p) => [p.surfaceId, p.mapped, p.additive])])).toEqual([
+      [0, CLOUD.gfx, true, false, [[0x08000001, true, false]]], [1, STAR_DOME.gfx, false, true, [[0x08000001, true, false]]],
+    ]);
+    expect(sky.skyPivots.length).toBe(0);
+    expect(sky.skyObjectsGroup!.children.length).toBe(0);
   });
 
   it('the dome UVs fit a planar projection of 1/5000 per metre (the derived mapping, fitted by world-geom\'s fit)', () => {
@@ -210,18 +213,23 @@ describe('DreamWeave sky follow: the cloud layers are the record\'s, not three m
     for (const c of [f.uvX[0], f.uvY[0]]) { expect(c).toBeGreaterThanOrEqual(0); expect(c).toBeLessThan(1); }
   });
 
-  it('the star dome gets no parallax (it is at infinity)', () => {
-    DW();
-    const sky = skyWith([STAR_DOME]);
-    sky.updateSkyObjectPositions(new THREE.Vector3(32532, 94, 34461));
-    const o = entries(sky)[0].litMaterials[0].material.map!.offset;
-    expect([o.x, o.y]).toEqual([0, 0]);
+  it('the star dome gets no parallax (it is at infinity): the evaluator gives a non-scrolling object no offset even with a planar fit', () => {
+    const fit = fitSkyPlanarUv(Float32Array.from(DOME_VERTS.flatMap(([x, y, z]) => [x, z, y])), Float32Array.from(DOME_VERTS.flatMap(([, , , u, v]) => [u, v])))!;
+    const f = new SkyObjectsFrame(
+      [{ beginTime: 0, endTime: 0, beginAngle: 0, endAngle: 0, texVelocityX: 0, texVelocityY: 0, defaultGFXObjectId: STAR_DOME.gfx, defaultPESObjectId: 0, properties: 0 }],
+      [{ begin: 0, dirBright: 0, dirHeading: 0, dirPitch: 0, dirColor: 0, ambBright: 0, ambColor: 0, minWorldFog: 0, maxWorldFog: 0, worldFogColor: 0, worldFog: 0, skyObjReplace: [] }],
+      undefined, [fit],
+    );
+    f.update(0.5, { weatherEnabled: true, playerOutside: true, fogOverrideActive: false });
+    f.place(32532, 94, 34461, true);
+    f.scroll(10, true);
+    expect([f.uvX[0], f.uvY[0]]).toEqual([0, 0]);
   });
 });
 
 describe('upstream edition: retail landblock anchoring is unchanged', () => {
   it('the sky meshes still snap 192 m (48 scene units) at the landblock line', () => {
-    const sky = skyWith([STAR_DOME]);
+    const sky = skyWith([ARC_OBJ]);
     sky.updateSkyObjectPositions(new THREE.Vector3(191.9, 60, 500));
     const a = meshWorldPos(sky, 0);
     sky.updateSkyObjectPositions(new THREE.Vector3(192.1, 60, 500));
