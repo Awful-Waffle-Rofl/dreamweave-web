@@ -90,7 +90,8 @@ ec.staticObjects.forEach((s, i) => {
     }
   });
   if (any) withBsp++;
-  console.log(`static[${i}] ${hex(s.id)} at landblock-local (${f(so.x)},${f(so.y)},${f(so.z)}) parts=${parts.length} cyl=${setup?.cylSpheres.length ?? '-'} ${any ? `world bbox x[${f(x0)},${f(x1)}] y[${f(y0)},${f(y1)}] z[${f(z0)},${f(z1)}]` : 'NO physics BSP part'} ${bits.slice(0, 4).join(' ')}`);
+  const cyls = (setup?.cylSpheres ?? []).map((c) => `cyl(o=${f(c.origin.x)},${f(c.origin.y)},${f(c.origin.z)} r=${f(c.radius)} h=${f(c.height)})`).join(' ');
+  console.log(`static[${i}] ${hex(s.id)} at landblock-local (${f(so.x)},${f(so.y)},${f(so.z)}) parts=${parts.length} cyl=${setup?.cylSpheres.length ?? '-'} ${any ? `world bbox x[${f(x0)},${f(x1)}] y[${f(y0)},${f(y1)}] z[${f(z0)},${f(z1)}]` : 'NO physics BSP part'} ${cyls} ${bits.slice(0, 4).join(' ')}`);
 });
 console.log(`DUMP_CELL_STATICS cell=${hex(cellId)} statics=${ec.staticObjects.length} withPhysicsBsp=${withBsp}`);
 
