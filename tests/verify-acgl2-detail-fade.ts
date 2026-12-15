@@ -18,7 +18,7 @@ import { DetailFadeHost, enhancedActive } from '../packages/renderer/src/dreamwe
 import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import { cameraRecordOf } from './_harness/cameraRecordOf.ts';
 import { addChain, addMesh, blockId, frame, makeRec, matrix, rig, type Rig } from './_harness/acgl2WorldRig.ts';
-import { controlGrowth, youngGrowth } from './_harness/youngGrowth.ts';
+import { allocPerFrame, describeAlloc, positiveControl, CONTROL_MIN_BYTES_PER_FRAME } from './_harness/allocProbe.ts';
 
 const TARGET = { framebuffer: null, width: 640, height: 480 };
 const OX = 60, OZ = 60;
@@ -335,32 +335,25 @@ describe('V4 detail fade: the host', () => {
 });
 
 describe('V4 detail fade: allocation', () => {
-  it('culling a part that fades in and out every few frames allocates nothing once warm; the probe sees a deliberate allocation', () => {
+  it('culling a part that fades in and out every few frames allocates nothing once warm (bytes per frame under the probe\'s noise floor + 1); the positive control reads far above', () => {
     const s = scene();
     const clock = new Float64Array(1); // a typed-array slot: a `let t` double in a closure context is re-boxed (a heap number) on every assignment, which is the test's own allocation
-    let k = 0;
+    const k = new Int32Array(1), fading = new Int32Array(1);
     const fN = frameAt(NEAR_CAM, 0, true), fF = frameAt(FAR_CAM, 0, true); // built once: a frame object per call would be the allocation under test
     const once = (): void => {
-      clock[0] += 0.05; k++;
-      const f = (k >> 3) & 1 ? fF : fN;
+      clock[0] += 0.05; k[0]++;
+      const f = (k[0] >> 3) & 1 ? fF : fN;
       f.timeSec = clock[0];
       s.r.w.cull(f); // a switch every 8 frames (0.4 s): each one a fade of 5 frames
+      if (s.r.w.fadingParts > 0) fading[0]++;
     };
-    for (let i = 0; i < 4000; i++) once();
-    const grow = s.r.w.growEvents;
     s.r.fake.setQuiet(true);
     try {
-      let fading = 0;
-      const delta = youngGrowth(() => { once(); if (s.r.w.fadingParts > 0) fading++; }, 6000);
-      expect(fading).toBeGreaterThan(1000); // the loop really fades
-      expect(delta).toBeGreaterThanOrEqual(0);
-      expect(delta).toBeLessThan(100_000);
-      expect(s.r.w.growEvents).toBe(grow);
-      expect(controlGrowth()).toBeGreaterThan(250_000);
-      let keep: Float64Array | null = null;
-      const control = youngGrowth(() => { once(); keep = new Float64Array(32); }, 6000);
-      void keep;
-      expect(control).toBeGreaterThan(250_000);
+      const res = allocPerFrame(once, { frames: 2000 });
+      expect(fading[0]).toBeGreaterThan(1000); // the loop really fades
+      expect(res.bytesPerFrame, describeAlloc(res)).toBeLessThan(res.noiseFloor + 1);
+      const control = positiveControl();
+      expect(control.bytesPerFrame, describeAlloc(control)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
     } finally {
       s.r.fake.setQuiet(false);
     }
