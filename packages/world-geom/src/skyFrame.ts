@@ -90,12 +90,12 @@ export function fitSkyPlanarUv(positions: ArrayLike<number>, uvs: ArrayLike<numb
   return { ux: cu[0], uz: cu[1], u0: cu[2], vx: cv[0], vz: cv[1], v0: cv[2], maxResidual };
 }
 
-/** A border channel at or under this byte counts as black (dreamweave/world/skyQuadEdge.ts EDGE_BLACK_MAX). */
+/** A border channel at or under this byte counts as black (the three skyQuadEdge.ts EDGE_BLACK_MAX, deleted in C4-sk layer 4). */
 export const SKY_EDGE_BLACK_MAX = 2;
 /** Fraction of the inscribed radius where the additive-quad edge fade starts (EDGE_FADE_INNER). */
 export const SKY_EDGE_FADE_INNER = 0.7;
 
-/** The brightest colour channel among the outermost texel ring's texels with alpha > 0 (skyQuadEdge.ts `borderMaxVisible`). */
+/** The brightest colour channel among the outermost texel ring's texels with alpha > 0 (the deleted skyQuadEdge.ts `borderMaxVisible`). */
 export function skyBorderMaxVisible(img: { data: ArrayLike<number>; width: number; height: number }): number {
   const { data, width: w, height: h } = img;
   let max = 0;
@@ -110,7 +110,7 @@ export function skyBorderMaxVisible(img: { data: ArrayLike<number>; width: numbe
   return max;
 }
 
-/** The radial window at texel (x, y) of a w x h image: 1 inside SKY_EDGE_FADE_INNER of the inscribed radius, smoothstepping to 0 at the circle (skyQuadEdge.ts `edgeWindow`). */
+/** The radial window at texel (x, y) of a w x h image: 1 inside SKY_EDGE_FADE_INNER of the inscribed radius, smoothstepping to 0 at the circle (the deleted skyQuadEdge.ts `edgeWindow`). */
 export function skyEdgeWindow(x: number, y: number, w: number, h: number): number {
   const half = Math.min(w, h) / 2;
   const r = Math.sqrt((x + 0.5 - w / 2) * (x + 0.5 - w / 2) + (y + 0.5 - h / 2) * (y + 0.5 - h / 2)) / half;
@@ -164,7 +164,7 @@ export class SkyObjectsFrame {
    */
   readonly inp = new Float64Array(5);
 
-  /** `drawable[i]` = 0 marks an object with no mesh (the renderer's `litMaterials.length === 0`): it never draws. Omitted = all draw. */
+  /** `drawable[i]` = 0 marks an object with no mesh (a GfxObj the renderer found no geometry for): it never draws. Omitted = all draw. */
   constructor(objects: readonly SkyObject[], skyTime: readonly SkyTimeOfDay[], drawable?: ArrayLike<number>, planar?: ReadonlyArray<SkyPlanarUv | null>) {
     const n = objects.length;
     this.planar = planar ?? [];

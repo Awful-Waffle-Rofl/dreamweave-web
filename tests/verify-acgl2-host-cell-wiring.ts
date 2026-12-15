@@ -86,7 +86,7 @@ function rig(withCells: boolean, outdoors: boolean, viewer: { on: boolean } | nu
   const state = { outdoors };
   const inst = installAcgl2({
     host, search: '', debugBag: () => ({}), hub: new Acgl2FeedHub(),
-    roots: { skyPivots: () => null },
+    roots: { skyPresent: () => false },
     sources: { degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
     dats: () => FAKE_DATS, outdoors: () => state.outdoors,
     cells: {

@@ -39,7 +39,7 @@ async function rig(opts: { restoreThrows?: boolean } = {}) {
   const seen: Array<'view' | 'refused'> = [];
   const inst = installAcgl2({
     host, search: '?acgl2=1', debugBag: () => ({}), hub: new Acgl2FeedHub(),
-    roots: { skyPivots: () => null },
+    roots: { skyPresent: () => false },
     sources: { degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
     dats: () => FAKE_DATS, outdoors: () => true,
     load: () => Promise.resolve(() => a), log: () => undefined, now: () => 0,

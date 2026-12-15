@@ -178,7 +178,6 @@ describe('DreamWeave sky follow: the cloud layers are the record\'s, not three m
     expect(rec.layers.map((l) => [l.index, l.gfxId, l.cloud, l.dome, l.parts.map((p) => [p.surfaceId, p.mapped, p.additive])])).toEqual([
       [0, CLOUD.gfx, true, false, [[0x08000001, true, false]]], [1, STAR_DOME.gfx, false, true, [[0x08000001, true, false]]],
     ]);
-    expect(sky.skyPivots.length).toBe(0);
     expect(sky.skyObjectsGroup!.children.length).toBe(0);
   });
 

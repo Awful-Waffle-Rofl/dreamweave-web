@@ -131,10 +131,10 @@ export interface Acgl2SceneHost {
   worldDrawHook: ((world: WorldCanvas, scene: THREE.Scene) => void) | null;
 }
 
-/** What main.ts supplies of the world's roots: the sky objects' pivots (the retail sky objects acgl2 draws). */
+/** What main.ts supplies of the world's roots: whether there is a sky for acgl2 to draw. */
 export interface Acgl2Roots {
-  /** The pivots of the retail sky objects (SkyboxRenderer's entries), or null when there are none to draw. Called every frame. */
-  skyPivots(): readonly THREE.Object3D[] | null;
+  /** Whether the host has a sky: the retail sky objects acgl2 draws from the DAT (no three pivots since C4-sk layer 4). Called every frame. */
+  skyPresent(): boolean;
 }
 
 export interface Acgl2InstallDeps {
@@ -604,8 +604,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       }
     }
     // The sky objects are acgl2's. A layer acgl2 cannot draw (the instance lacks its detail, or the adopter refuses what it cannot mirror) is absent; the sky objects stay.
-    const skyPivotsNow = deps.roots.skyPivots();
-    const skyOn = skyPivotsNow !== null;
+    const skyOn = deps.roots.skyPresent();
     const cloudTarget = deps.skyClouds !== undefined && skyOn && a.sky?.cloud != null ? a.sky.cloud : null;
     if (deps.skyClouds && (cloudsAdopted || cloudTarget !== null)) {
       try { cloudsAdopted = deps.skyClouds.frame(cloudTarget) === 'taken'; } catch (err) {

@@ -67,7 +67,6 @@ describe('sky layers: the base sky box and the star dome are record layers', () 
       [0, BOX, false, true, false], [1, STARS, false, false, true], [2, CLOUD, true, false, false],
     ]);
     expect(rec.layers.every((l) => l.parts === PARTS)).toBe(true);
-    expect(sky.skyPivots).toEqual([]); // no pivot for any layer
     expect(sky.skyObjectsGroup!.children.map((c) => c.name.startsWith('sky_setup_3_'))).toEqual([true]); // only the storm Setup's carrier is left in the group
     expect(findSkyDomeLayer(rec, REPLACED_GFX_IDS)?.gfxId).toBe(STARS);
     expect(findSkyDomeLayer(rec, [BOX])).toBeNull(); // the base is not a static overlay

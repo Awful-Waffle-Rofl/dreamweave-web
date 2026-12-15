@@ -70,7 +70,6 @@ describe('sky discs: the record SkyboxRenderer writes (no three pivot, no mesh)'
     const rec = createSkyDiscRecord();
     const sky = buildSky(rec);
     expect(sky.skyObjectsGroup!.children.length).toBe(0);
-    expect(sky.skyPivots.length).toBe(0);
     expect(rec.discs.map((d) => [d.gfxId, d.kind, d.index, d.begin, d.end])).toEqual([[SUN, 'sun', 0, 0.16, 0.94], [MOON_A, 'moon', 1, 0.55, 1], [MOON_B, 'moon', 2, 0, 0.45]]);
     expect(rec.discs.map((d) => [d.cx, d.cy, d.cz])).toEqual([G.targets.sun[0].centre, ...G.targets.moons.map((m) => m.centre)]);
     expect(findSkyDisc(rec, 'sun')!.gfxId).toBe(SUN);

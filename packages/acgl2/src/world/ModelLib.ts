@@ -327,7 +327,7 @@ export class ModelLib {
 
   /**
    * The surfaces of a GfxObj whose texture has an outermost texel ring that is not black (above SKY_EDGE_BLACK_MAX): an additive sky arc quad with such a border draws as
-   * a visible square, so the DreamWeave edition fades THAT surface to black at the edge (dreamweave/world/skyQuadEdge.ts decides per surface map, as this does; only Moon B's
+   * a visible square, so the DreamWeave edition fades THAT surface to black at the edge (the deleted three skyQuadEdge.ts decided per surface map, as this does; only Moon B's
    * halo surface qualifies in the shipped region, its disc surface in the same GfxObj does not). Decodes the object's textures (cached by the decoder); a surface with no
    * texture, or one that fails to decode, does not count. Called once per sky rebuild, never per frame.
    */
