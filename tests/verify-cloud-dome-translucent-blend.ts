@@ -126,8 +126,9 @@ describe('VISUAL.night-sky-clouds-vs-retail: sky meshes sit at the viewer landbl
       dayGroups: [{
         chanceOfOccur: 5, dayName: 'Test',
         skyObjects: [{
-          beginTime: 0, endTime: 0, beginAngle: 0, endAngle: 0, texVelocityX: 0, texVelocityY: 0,
-          defaultGFXObjectId: 0x010015ef, defaultPESObjectId: 0, properties,
+          // a non-weather arc object that is not a disc (the sun and the moons have no three mesh since C4-sk layer 1): the star dome is a record layer since layer 3
+          beginTime: 0, endTime: 0.3, beginAngle: 0, endAngle: 180, texVelocityX: 0, texVelocityY: 0,
+          defaultGFXObjectId: 0x01001f70, defaultPESObjectId: 0, properties,
         }],
         skyTime: [0, 0.5].map(begin => ({
           begin, dirBright: 0.25, dirHeading: 90, dirPitch: 0.9, dirColor: 0xffdcdcdc,

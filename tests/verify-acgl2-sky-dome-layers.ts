@@ -32,7 +32,7 @@ const obj = (gfx: number, over: Record<string, number> = {}) => ({
   beginTime: 0, endTime: 0, beginAngle: 0, endAngle: 0, texVelocityX: 0, texVelocityY: 0, defaultGFXObjectId: gfx, defaultPESObjectId: 0, properties: 0, ...over,
 });
 const BOX = 0x010015ee, STARS = 0x010015ef, CLOUD = 0x01004c35, STORM = 0x02000ba6;
-/** A day group in the shape of the real Sunny one: the base sky box (replace transparent -1), the star dome (replace transparent 0 at 0.2, 100 at 0.4), a cloud layer and a storm Setup (weather). */
+/** A day group in the shape of the real Sunny one: the base sky box (replace transparent -1), the star dome (replace transparent 0 at 0.2, 100 at 0.4 and 0.6), a cloud layer and a storm Setup (weather). */
 function descWith(objects = [obj(BOX), obj(STARS), obj(CLOUD, { texVelocityX: 0.013, texVelocityY: -0.013 }), obj(STORM, { properties: 0x4, beginTime: 0.03, endTime: 0.19 })]) {
   const row = (begin: number, transparent: number) => ({
     begin, dirBright: 0.25, dirHeading: 90, dirPitch: 0.9, dirColor: 0xffdcdcdc, ambBright: 0.4, ambColor: 0xffc864ff,
@@ -42,7 +42,7 @@ function descWith(objects = [obj(BOX), obj(STARS), obj(CLOUD, { texVelocityX: 0.
       { objectIndex: 1, gfxObjId: 0, rotate: 0, transparent, luminosity: 15, maxBright: 15 },
     ],
   });
-  return { tickSize: 30, lightTickSize: 30, dayGroups: [{ chanceOfOccur: 5, dayName: 'Test', skyObjects: objects, skyTime: [row(0.2, 0), row(0.4, 100)] }] } as never;
+  return { tickSize: 30, lightTickSize: 30, dayGroups: [{ chanceOfOccur: 5, dayName: 'Test', skyObjects: objects, skyTime: [row(0.2, 0), row(0.4, 100), row(0.6, 100)] }] } as never;
 }
 const PARTS = [{ surfaceId: 0x08000aa1, mapped: true, additive: false }, { surfaceId: 0x08000aa2, mapped: false, additive: true }];
 /** A ModelRenderer stand-in: `skyLayer` answers PARTS for every GfxObj. */
@@ -67,7 +67,8 @@ describe('sky layers: the base sky box and the star dome are record layers', () 
       [0, BOX, false, true, false], [1, STARS, false, false, true], [2, CLOUD, true, false, false],
     ]);
     expect(rec.layers.every((l) => l.parts === PARTS)).toBe(true);
-    expect(sky.skyPivots.map((p) => p.name.slice(0, 15))).toEqual(['sky_setup_3_0x02']); // no pivot for any layer: only the storm Setup's carrier is left in the group
+    expect(sky.skyPivots).toEqual([]); // no pivot for any layer
+    expect(sky.skyObjectsGroup!.children.map((c) => c.name.startsWith('sky_setup_3_'))).toEqual([true]); // only the storm Setup's carrier is left in the group
     expect(findSkyDomeLayer(rec, REPLACED_GFX_IDS)?.gfxId).toBe(STARS);
     expect(findSkyDomeLayer(rec, [BOX])).toBeNull(); // the base is not a static overlay
   });
@@ -81,7 +82,7 @@ describe('sky layers: the base sky box and the star dome are record layers', () 
     sky.updateTimeOfDay(0.3);
     expect([base.shown, base.opacity, dome.shown]).toEqual([true, 1, true]);
     expect(dome.opacity).toBeCloseTo(0.5, 6); // halfway from translucency 0 to 1: the column interpolates
-    sky.updateTimeOfDay(0.4);
+    sky.updateTimeOfDay(0.5);
     expect([base.shown, base.opacity, dome.shown, dome.opacity]).toEqual([true, 1, false, 0]); // translucency 1 stops the dome drawing; the base never takes one
     sky.updateTimeOfDay(0.2);
     expect([dome.shown, dome.opacity]).toEqual([true, 1]);

@@ -134,7 +134,7 @@ function rig(opts: { preset?: GfxPreset; bake?: SkyInstallerDeps['bake']; dome?:
 function frame(r: Rig, over?: Partial<GfxFrameContext>) {
   const ctx = r.ctx(over);
   r.hook().before!(ctx);
-  return { dome: r.sky.rec.layers.find((l) => l.dome)?.shown, on: r.record.on };
+  return { dome: r.sky.dome.shown, on: r.record.on };
 }
 
 async function ready(r: Rig): Promise<void> {
@@ -376,7 +376,7 @@ describe('Veil: the frame hook writes the record and leaves three alone', () => 
         await ready(r);
         set(r);
         expect(frame(r)).toEqual({ dome: visible, on: false });
-        expect(r.sky.rec.layers.find((l) => l.dome)?.shown).toBe(visible);
+        expect(r.sky.dome.shown).toBe(visible);
         expect(r.feature().lastReason).toBe(reason);
       } finally { r.inst.uninstall(); }
     });
