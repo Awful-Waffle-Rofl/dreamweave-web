@@ -603,7 +603,7 @@ describe('Wave B seam: install, the runtime and onEffects', () => {
 describe('Wave B seam: the world env', () => {
   it('NULL_ENV is empty', () => {
     expect([NULL_ENV.sun(), NULL_ENV.sealedInterior(), NULL_ENV.loadSetupModel(1), [...NULL_ENV.serverObjects()], NULL_ENV.ownItemUiEffects(1)])
-      .toEqual([null, false, null, [], null, undefined]);
+      .toEqual([null, false, null, [], undefined]);
   });
 
   it('NULL_ENV defaults for the far-haze accessors: no camera, draw distance 8, no fog host, fog on, not map view', () => {
