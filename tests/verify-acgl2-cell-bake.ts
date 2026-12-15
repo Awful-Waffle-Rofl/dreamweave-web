@@ -262,20 +262,105 @@ describe('acgl2 CellBakeCache: the rebake trigger is the pooled static count (re
     void b;
   });
 
-  it('a pool refilled with a different light but the SAME count does not rebake (retail compares the count only); invalidateAll forces it', () => {
+  it('a pool refilled with a different light at the SAME count rebakes the cell that light reaches (retail compares the count only; here the content decides, owner playtest 2026-12-15), and leaves alone a cell it cannot reach; invalidateAll forces all', () => {
     const pool = new StaticLightPool();
     pool.add(0.5, 1, 0.5, 1, 1, 1, 2, 4);
+    pool.add(300, 1, 300, 1, 1, 1, 2, 4); // reaches neither cell below
     const cache = new CellBakeCache(pool);
     const r = cache.bake(1, patch());
-    const before = Array.from(r.colors);
+    // a second cell 500 m away: nothing in this pool reaches it, before or after
+    const far = cache.bake(2, { ...patch(), origin: [500, 0, 0] });
+    const before = Array.from(r.colors), farBefore = Array.from(far.colors);
     pool.clear();
-    pool.add(0.5, 1, 0.5, 1, 0, 0, 2, 4); // red now
-    expect(cache.update(() => undefined)).toBe(0);
-    expect(Array.from(r.colors)).toEqual(before);
-    cache.invalidateAll();
+    pool.add(0.5, 1, 0.5, 1, 0, 0, 2, 4); // red now, same place; same count
+    pool.add(300, 1, 300, 1, 1, 1, 2, 4);
+    expect(cache.isStale(1)).toBe(true);
+    expect(cache.isStale(2)).toBe(false);
     expect(cache.update(() => undefined)).toBe(1);
     expect(Array.from(r.colors)).not.toEqual(before);
     expect(unpackRgb(r.colors[0])[1]).toBe(0);
+    expect(Array.from(far.colors)).toEqual(farBefore);
+    // the far light swapped for another far one at the same count: neither cell can see the difference, so nothing is rebaked
+    const rebakes = cache.stats.rebakes;
+    pool.clear();
+    pool.add(0.5, 1, 0.5, 1, 0, 0, 2, 4);
+    pool.add(310, 1, 290, 0, 1, 0, 3, 4);
+    expect(cache.update(() => undefined)).toBe(0);
+    expect(cache.stats.rebakes).toBe(rebakes);
+    expect(cache.isStale(1)).toBe(false);
+    cache.invalidateAll();
+    expect(cache.update(() => undefined)).toBe(2);
+  });
+
+  describe('the reach test is the bake\'s own range, taken from the cell\'s bounding sphere (a too-small sphere leaves a lit wall dark: the dangerous direction)', () => {
+    /** A wide strip: local x 0..16, so the bounding sphere is centred 8 m from either end with radius 8.0003 (the strip is 1 m deep). */
+    function strip(): CellBakeSource {
+      return { positions: new Float32Array([0, 0, 0, 16, 0, 0, 0, 0, 1, 16, 0, 1]), normals: new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0]) };
+    }
+    const FALLOFF = 4; // bake range = falloff * 1.3 = 5.2 m
+    /** A cache with one baked cell and a one-lamp pool of a lamp that reaches nothing; `swap` then puts `lamp` in the pool at the same count. */
+    function rig(src: CellBakeSource): { cache: CellBakeCache; pool: StaticLightPool; res: CellBakeResult; swap: (x: number, y: number, z: number) => void } {
+      const pool = new StaticLightPool();
+      pool.add(900, 1, 900, 1, 1, 1, 2, FALLOFF);
+      const cache = new CellBakeCache(pool);
+      const res = cache.bake(1, src);
+      return { cache, pool, res, swap: (x, y, z) => { pool.clear(); pool.add(x, y, z, 1, 1, 1, 2, FALLOFF); } };
+    }
+
+    it('a lamp farther than falloff*1.3 from the CENTRE but within it of a far wall vertex rebakes the cell, and the rebake really lights that wall', () => {
+      const r = rig(strip());
+      const before = Array.from(r.res.colors);
+      r.swap(-4.5, 1, 0); // 4.61 m from vertex (0,0,0): in range. 12.54 m from the centre (8,0,0): beyond falloff*1.3 (5.2) and beyond falloff*1.3 + 8 only if the radius is lost
+      expect(r.cache.isStale(1)).toBe(true);
+      expect(r.cache.update(() => undefined)).toBe(1);
+      expect(Array.from(r.res.colors)).not.toEqual(before);
+      expect(r.res.colors[0] >>> 0).not.toBe(0xff000000);
+    });
+
+    it('a lamp beyond falloff*1.3 + the radius of the cell cannot reach any vertex and leaves the cell alone', () => {
+      const r = rig(strip());
+      const before = Array.from(r.res.colors);
+      r.swap(-6, 1, 0); // 6.08 m from the nearest vertex (range 5.2), 14.04 m from the centre (5.2 + 8.0003 = 13.2)
+      expect(r.cache.isStale(1)).toBe(false);
+      expect(r.cache.update(() => undefined)).toBe(0);
+      expect(Array.from(r.res.colors)).toEqual(before);
+    });
+
+    it('a rotated, placed cell: the sphere centre follows the frame (origin + rotate(orientation, local centre)), not the unrotated position', () => {
+      const s = Math.SQRT1_2; // 90 degrees about the render Y axis: local +x maps to world -z
+      const r = rig({ ...strip(), origin: [100, 0, 100], orientation: [0, s, 0, s] });
+      const before = Array.from(r.res.colors);
+      // World vertices: (100,0,100) and (100,0,84). The lamp is 3.5 m from the second and 21 m from the UNROTATED centre (108,0,100): only a rotated centre (100,0,92) reaches it.
+      r.swap(100, 1, 80.5);
+      expect(r.cache.isStale(1)).toBe(true);
+      expect(r.cache.update(() => undefined)).toBe(1);
+      expect(Array.from(r.res.colors)).not.toEqual(before);
+      expect(r.res.colors[1] >>> 0).not.toBe(0xff000000); // local vertex (16,0,0): the one the lamp lights
+    });
+  });
+
+  it('the pool signatures stay within 30 bits (a value above 2^30 is a heap number in a 31-bit-Smi build and is allocated again on every read of the frame path)', () => {
+    const LIMIT = 0x40000000, rnd = seeded(5);
+    const pool = new StaticLightPool();
+    for (let round = 0; round < 40; round++) {
+      pool.clear();
+      expect(pool.sig).toBe(0);
+      for (let i = 0; i < 60; i++) pool.add(rnd() * 1000, rnd() * 50, rnd() * 1000, rnd(), rnd(), rnd(), 1 + rnd(), 2 + rnd() * 10);
+      expect(pool.sig).toBeGreaterThanOrEqual(0);
+      expect(pool.sig).toBeLessThan(LIMIT);
+      for (let i = 0; i < pool.count; i++) { expect(pool.hashes[i]).toBeGreaterThanOrEqual(0); expect(pool.hashes[i]).toBeLessThan(LIMIT); }
+    }
+    // the per-cell reach signature is stored in the entry: a swap that reaches the cell must not leave a value above the limit behind
+    const cache = new CellBakeCache(pool);
+    cache.bake(1, patch());
+    for (let round = 0; round < 40; round++) {
+      pool.clear();
+      for (let i = 0; i < 20; i++) pool.add(rnd() * 3, rnd() * 3, rnd() * 3, rnd(), rnd(), rnd(), 1 + rnd(), 4 + rnd() * 10);
+      cache.update(() => undefined);
+      const e = (cache as unknown as { entries: Map<number, { relSig: number; seenPoolSig: number }> }).entries.get(1)!;
+      expect(e.relSig).toBeGreaterThanOrEqual(0); expect(e.relSig).toBeLessThan(LIMIT);
+      expect(e.seenPoolSig).toBeGreaterThanOrEqual(0); expect(e.seenPoolSig).toBeLessThan(LIMIT);
+    }
   });
 
   it('a cell baked after the count moved is current and is not rebaked again; release forgets it', () => {
