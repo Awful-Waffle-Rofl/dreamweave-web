@@ -23,11 +23,11 @@
  *   y   light set index into `Lights.u_lightSets`, -1 = none
  *   z   part translucency 0..1, multiplies the alpha of the alpha pass by (1 - z) on top of the surface's own translucency
  *   w   part luminosity: used when the surface record's own luminosity is 0 (a luminous surface wins, as in retail's RenderMeshSubset @ 0059ca10); < 0 = none
- * Per-draw input is `ivec2 u_draw` = (part index, surface slot) and `u_pass` is 0 opaque / 1 clip / 2 alpha, exactly as `mesh`. Cell meshes are drawn
+ * Per-draw input is `ivec2 u_draw` = (part index, surface slot) and `u_pass` is 0 opaque / 1 clip / 2 alpha / 3 clip with alpha-to-coverage (the `foliage` effect), exactly as `mesh`. Cell meshes are drawn
  * UNCLIPPED (retail's draw: no portal clip plane in this program or in PIPE_CELL).
  */
 import {
-  GLSL_BLOCKS, GLSL_DETAIL_FRAGMENT, GLSL_DETAIL_TILING_CELL, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_FOG_COLOR_HAZE, GLSL_LIGHTS_BLOCK, GLSL_DETAIL_FADE, GLSL_DRAW_SLOT, GLSL_PART_FADE, GLSL_PRECISION, GLSL_VERTEX_FOG, GLSL_VERSION, encodeFunc, multiDrawHeader, reencode, partFetch, partUvFetch, surfaceFetch,
+  GLSL_A2C_COVERAGE, GLSL_BLOCKS, GLSL_DETAIL_FRAGMENT, GLSL_DETAIL_TILING_CELL, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_FOG_COLOR_HAZE, GLSL_LIGHTS_BLOCK, GLSL_DETAIL_FADE, GLSL_DRAW_SLOT, GLSL_PART_FADE, GLSL_PRECISION, GLSL_VERTEX_FOG, GLSL_VERSION, encodeFunc, multiDrawHeader, reencode, partFetch, partUvFetch, surfaceFetch,
   type ShaderParams,
 } from './common.js';
 import { LIGHT_SET_OBJECT_BASE, LIGHT_SET_SIZE } from '../gl/Lights.js';
@@ -125,7 +125,7 @@ flat in vec2 v_part;
 flat in float v_dt;
 in vec2 v_duv;
 out vec4 o_color;
-${GLSL_COLOR_FUNCS}${encodeFunc(p)}${GLSL_FOG_COLOR_HAZE}${GLSL_COLOR_PATH}${GLSL_PART_FADE}${p.fade ? GLSL_DETAIL_FADE : ''}${GLSL_DETAIL_FRAGMENT}void main() {
+${GLSL_COLOR_FUNCS}${encodeFunc(p)}${GLSL_FOG_COLOR_HAZE}${GLSL_COLOR_PATH}${GLSL_PART_FADE}${GLSL_A2C_COVERAGE}${p.fade ? GLSL_DETAIL_FADE : ''}${GLSL_DETAIL_FRAGMENT}void main() {
   g_hazeRel = v_rel;
   vec2 dduvx = dFdx( v_duv ), dduvy = dFdy( v_duv );
   ivec2 st = surfaceTexel(v_slot${p.fade ? ' & 16777215' : ''});
@@ -134,6 +134,7 @@ ${GLSL_COLOR_FUNCS}${encodeFunc(p)}${GLSL_FOG_COLOR_HAZE}${GLSL_COLOR_PATH}${GLS
   vec4 texel = texture(u_tex, vec3(v_uv, s0.y), u_sunColor.w);
 ${reencode(p, 'texel')}  float alpha = u_pass == 0 ? 1.0 : texel.a * (1.0 - s1.x) * partAlpha(v_part.x);
   if (u_pass == 1 && texel.a < s0.z) discard;
+  if (u_pass == 3 && s0.z > 0.0) { float cov = a2cCoverage(texel.a, s0.z); if (cov == 0.0) discard; alpha = cov * (1.0 - s1.x) * partAlpha(v_part.x); } // the foliage A2C clip (a zero reference, a clip-list surface that tests nothing, keeps the pass-1 result): the sharpened alpha picks the covered samples (shaders/common.ts GLSL_A2C_COVERAGE)
 ${p.fade ? '  if (detailFadeDiscard(v_slot)) discard; // V4 fade variant only: after the texture sample, so the implicit derivatives are taken first\n' : ''}  bool additive = mod(s1.w, 2.0) >= 1.0;
   float emissive = partEmissive(s0.w, v_part.y); // A4.0: the surface's own luminosity wins when above 0 (RenderMeshSubset @ 0059ca10), else the part's
   vec3 rgb;

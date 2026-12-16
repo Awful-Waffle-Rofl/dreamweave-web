@@ -1,12 +1,13 @@
 /**
- * The foliage record: whether acgl2's foliage wind sway (docs/acgl2-dropped-enhanced.md, V5) is on this frame, as three-free data. The host's foliage hook
- * (dreamweave/acgl2/foliageHost.ts) WRITES it once per frame from the `foliage` effect (the Low, Medium and High tiers); acgl2's frame input
- * (dreamweave/acgl2/frameInput.ts) READS it into `FrameInput.sway`, which `Acgl2.beginFrame` turns into a program choice (the sway variants), never into a uniform.
+ * The foliage record: whether the `foliage` Enhanced effect is in force this frame, as three-free data. One switch, two consumers: the wind sway (V5, `FrameInput.sway`, a program choice) and the antialiased cut-out edge
+ * (E9, `FrameInput.foliageA2c`: alpha-to-coverage clip pipelines and coverage-preserving alpha mips). The host's foliage hook
+ * (dreamweave/acgl2/foliageHost.ts) WRITES it once per frame from `GfxFrameContext.effects.foliage` (the Low, Medium and High tiers); acgl2's frame input
+ * (dreamweave/acgl2/frameInput.ts) READS it into both fields.
  *
  * Imports nothing: tools/check-acgl2-boundary.ts and tests/verify-world-geom-records-three-free.ts keep three out of this directory. No allocation after construction.
  */
 export interface FoliageRecord {
-  /** True while the `foliage` effect is in force. */
+  /** True while the `foliage` effect is in force (the Low, Medium and High tiers; not Classic, not an override that turns it off). */
   on: boolean;
 }
 

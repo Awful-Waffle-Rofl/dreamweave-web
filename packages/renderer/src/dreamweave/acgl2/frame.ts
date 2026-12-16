@@ -186,9 +186,12 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
     if (post !== null) {
       phase = 'post';
       deferMarkers = acgl2 !== null && typeof acgl2.drawMarkers === 'function';
-      SCENE.framebuffer = null; SCENE.width = width; SCENE.height = height;
+      SCENE.framebuffer = null; SCENE.width = width; SCENE.height = height; SCENE.samples = undefined;
       try {
         SCENE.framebuffer = post.begin(width, height, deferMarkers && acgl2!.markersActive?.() === true);
+        // The chain knows how many samples it built (fewer than the canvas when its formats cap them); acgl2's foliage alpha-to-coverage reads it from the target instead of asking GL.
+        const samples = post.sceneSamples?.();
+        if (typeof samples === 'number') SCENE.samples = samples;
         scene = SCENE;
       } catch (err) {
         // The driver refused the scene target. Nothing has been drawn: the chain turns itself off and this frame (and every one after) draws on the canvas as it did before any stage existed.

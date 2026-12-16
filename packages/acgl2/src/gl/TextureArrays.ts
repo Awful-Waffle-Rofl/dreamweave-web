@@ -23,6 +23,7 @@ import type { GlStateCache } from './GlStateCache.js';
 import type { Limits } from './Capabilities.js';
 import { TEX_UNIT_ARRAY } from './Units.js';
 import { RETAIL_MIN_TEX_SIZE } from '@ac/world-geom';
+import { COVERAGE_BUDGET_MS, coverageChain, coverageCredit, estimateCoverageMs } from './CoverageMips.js';
 
 export type ArrayFormat = 'rgba8';
 export type WrapMode = 'repeat' | 'clamp';
@@ -111,7 +112,23 @@ interface LayerRec {
   bucket: number;
   layer: number;
   refs: number;
+  /** The plain box chain (level 0 first). */
   levels: Uint8Array[];
+  /**
+   * The alpha-test reference byte of a cut-out texture (retail's 100 or 200), 0 for a texture no alpha test reads. A cut-out layer can take a coverage-preserving chain
+   * (`setCoverageMips`); others never do.
+   */
+  cutoutRef: number;
+  /** The coverage chain (level 0 shared with `levels`), once built. Kept while the effect is off, so switching it on again costs an upload and no rebuild. */
+  cov: Uint8Array[] | null;
+  /** The coarsest level `cov` has scaled (levels past it are the box levels: the sampler's chain cap never reads them). */
+  covTop: number;
+  /** The chain the GPU copy of this layer holds (or will hold after its pending upload): the coverage chain when true. */
+  covApplied: boolean;
+  /** In the coverage queue (`coverageQueue`): its chain differs from what the effect wants. */
+  covQueued: boolean;
+  /** The first mip level the next upload of this layer writes (0 = the whole chain; a coverage flip changes levels 1 and up only). Reset to the level count after an upload. */
+  dirtyFrom: number;
 }
 
 interface Bucket {
@@ -218,6 +235,16 @@ export class TextureArrays {
   private wantShift = 0;
   /** How many mip levels from the top level the sampler may use (retail's chain length, RETAIL_MAX_MIP_LEVELS); 0 = the whole stored chain. */
   private wantMaxLevels = 0;
+  /** The `foliage` effect's texture half is on: cut-out layers draw from their coverage chain (see `setCoverageMips`). */
+  private covOn = false;
+  /** Cut-out layers whose chain is not the one wanted, oldest first (stepped by `stepCoverage`). */
+  private readonly coverageQueue: LayerRec[] = [];
+  /** Build credit in estimated ms (see `coverageCredit`): starts as one full burst, like the old window. */
+  private covCredit = COVERAGE_BUDGET_MS;
+  /** Every live cut-out layer (so a switch can queue them all). */
+  private readonly cutouts = new Set<LayerRec>();
+  /** Counters of the coverage work (a debug report). */
+  readonly coverageStats = { built: 0, flipped: 0, deferred: 0, tooBig: 0 };
 
   constructor(private readonly gl: WebGL2RenderingContext, private readonly cache: GlStateCache, private readonly limits: Limits, opts: TextureArraysOptions = {}) {
     this.maxGroupBytes = opts.maxGroupBytes ?? MAX_GROUP_BYTES;
@@ -256,7 +283,12 @@ export class TextureArrays {
    * minimum size (`bucketBaseLevel`). The chain is already stored, averaged in gamma space as retail's `D3DXFilterTexture` does, so no
    * upload happens and the change is live. Applied at the next `flush`; an integer >= 0 (anything else is 0).
    */
-  setBaseShift(shift: number): void { this.wantShift = Number.isFinite(shift) && shift > 0 ? Math.floor(shift) : 0; }
+  setBaseShift(shift: number): void {
+    const v = Number.isFinite(shift) && shift > 0 ? Math.floor(shift) : 0;
+    if (v === this.wantShift) return;
+    this.wantShift = v;
+    this.requeueCoverageTops();
+  }
   get baseShift(): number { return this.wantShift; }
 
   /**
@@ -264,7 +296,12 @@ export class TextureArrays {
    * kept from reading coarser levels than retail has (TEXTURE_MAX_LEVEL = top level + n - 1), where a distant surface would otherwise go on to 1 px. 0 (the
    * default) keeps the whole stored chain. Applied at the next `flush`; an integer >= 0 (anything else is 0).
    */
-  setMaxMipLevels(n: number): void { this.wantMaxLevels = Number.isFinite(n) && n > 0 ? Math.floor(n) : 0; }
+  setMaxMipLevels(n: number): void {
+    const v = Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+    if (v === this.wantMaxLevels) return;
+    this.wantMaxLevels = v;
+    this.requeueCoverageTops();
+  }
   get maxMipLevels(): number { return this.wantMaxLevels; }
 
   /** The max level a bucket's texture is set to now (tests). */
@@ -317,8 +354,10 @@ export class TextureArrays {
   /**
    * Take (or share, by `imageId`) a layer for an image. `levels` is level 0 alone or the full chain. Null when the bucket is
    * refused or full. A repeated `imageId` returns the same layer and bumps its count (the key must match).
+   * `cutoutRef` (0..255, default 0): the alpha-test reference byte a clip surface tests this image with; non-zero marks the layer a cut-out, which takes a coverage-preserving mip chain while
+   * `setCoverageMips(true)` is in force. A repeated acquire may add the mark, never remove it.
    */
-  acquire(imageId: string | number, key: ArrayKey, levels: Uint8Array | Uint8Array[]): LayerHandle | null {
+  acquire(imageId: string | number, key: ArrayKey, levels: Uint8Array | Uint8Array[], cutoutRef = 0): LayerHandle | null {
     const known = this.byId.get(imageId);
     if (known) {
       const b = this.buckets[known.bucket];
@@ -326,6 +365,7 @@ export class TextureArrays {
         throw new Error(`TextureArrays.acquire: image ${String(imageId)} re-acquired with another size, format or wrap`);
       }
       known.refs++;
+      if (cutoutRef > 0 && known.cutoutRef === 0) this.markCutout(known, cutoutRef);
       return { bucket: known.bucket, layer: known.layer };
     }
     const b = this.bucketFor(key);
@@ -354,10 +394,11 @@ export class TextureArrays {
       }
       layer = b.next++;
     }
-    const rec: LayerRec = { id: imageId, bucket: b.index, layer, refs: 1, levels: chain };
+    const rec: LayerRec = { id: imageId, bucket: b.index, layer, refs: 1, levels: chain, cutoutRef: 0, cov: null, covTop: 0, covApplied: false, covQueued: false, dirtyFrom: 0 };
     b.live.set(layer, rec);
     this.byId.set(imageId, rec);
     if (!b.fullUpload) b.pending.push(layer);
+    if (cutoutRef > 0) this.markCutout(rec, cutoutRef);
     return { bucket: b.index, layer };
   }
 
@@ -368,6 +409,7 @@ export class TextureArrays {
     if (--rec.refs > 0) return;
     const b = this.buckets[rec.bucket];
     b.live.delete(rec.layer);
+    this.cutouts.delete(rec);
     b.free.push(rec.layer);
     b.pending = b.pending.filter((l) => l !== rec.layer);
     this.byId.delete(imageId);
@@ -419,7 +461,7 @@ export class TextureArrays {
         this.applySampler(b);
         b.texture = tex;
         b.glCapacity = b.capacity;
-        for (const rec of b.live.values()) this.uploadLayer(b, rec);
+        for (const rec of b.live.values()) this.uploadLayer(b, rec, true);
         b.pending.length = 0;
         b.fullUpload = false;
         if (old) { gl.deleteTexture(old); this.cache.note(); }
@@ -479,13 +521,123 @@ export class TextureArrays {
     }
   }
 
-  private uploadLayer(b: Bucket, rec: LayerRec): void {
+  /**
+   * Write a layer's levels from `dirtyFrom` (0: the whole chain), from the chain it holds now (the coverage chain while `covApplied`, else the box chain). `whole` forces level 0 too (a
+   * new GL texture holds nothing).
+   */
+  private uploadLayer(b: Bucket, rec: LayerRec, whole = false): void {
     const gl = this.gl;
-    for (let l = 0; l < rec.levels.length; l++) {
+    const chain = rec.covApplied && rec.cov ? rec.cov : rec.levels;
+    const from = whole ? 0 : rec.dirtyFrom;
+    for (let l = from; l < chain.length; l++) {
       const [w, h] = mipSize(b.width, b.height, l);
-      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, l, 0, 0, rec.layer, w, h, 1, gl.RGBA, gl.UNSIGNED_BYTE, rec.levels[l]);
+      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, l, 0, 0, rec.layer, w, h, 1, gl.RGBA, gl.UNSIGNED_BYTE, chain[l]);
     }
-    this.cache.note(rec.levels.length);
+    rec.dirtyFrom = chain.length;
+    this.cache.note(Math.max(0, chain.length - from));
+  }
+
+  // ------------------------------------------------------------------------------------------------------ coverage mips
+
+  private markCutout(rec: LayerRec, ref: number): void {
+    rec.cutoutRef = ref;
+    this.cutouts.add(rec);
+    if (this.covOn) this.queueCoverage(rec);
+  }
+
+  private queueCoverage(rec: LayerRec): void {
+    if (rec.covQueued) return;
+    rec.covQueued = true;
+    this.coverageQueue.push(rec);
+  }
+
+  /**
+   * The `foliage` effect's texture half (old foliage/mipCoverage.ts): while on, every cut-out layer (an image a clip surface alpha-tests, `acquire`'s `cutoutRef`) draws from a mip chain
+   * whose alpha keeps level 0's share of texels above the reference, instead of the box chain. Off, they go back to the box chain, which is kept as it was. The switch only QUEUES work:
+   * `stepCoverage` (once per frame) builds and uploads a budgeted share of it, so a preset change never lands as one hitch and the layers still waiting keep the chain they have.
+   * Cheap to call every frame (a compare).
+   */
+  setCoverageMips(on: boolean): void {
+    if (on === this.covOn) return;
+    this.covOn = on;
+    for (const rec of this.cutouts) if (rec.covApplied !== on) this.queueCoverage(rec);
+  }
+
+  get coverageMips(): boolean { return this.covOn; }
+
+  /** Cut-out layers waiting for a chain switch. */
+  get coverageQueued(): number { return this.coverageQueue.length; }
+
+  /** The number of live layers marked as cut-outs (tests, the debug report). */
+  get cutoutLayers(): number { return this.cutouts.size; }
+
+  /** The chain a layer's GPU copy will hold: 'coverage' or 'box' (tests). */
+  chainOf(imageId: string | number): 'coverage' | 'box' | null {
+    const rec = this.byId.get(imageId);
+    return rec ? (rec.covApplied && rec.cov ? 'coverage' : 'box') : null;
+  }
+
+  /** The CPU copy of a layer's current chain, level 0 first (tests). */
+  levelsOf(imageId: string | number): readonly Uint8Array[] | null {
+    const rec = this.byId.get(imageId);
+    return rec ? (rec.covApplied && rec.cov ? rec.cov : rec.levels) : null;
+  }
+
+  /** The coarsest level the sampler reads for a bucket now (retail's chain cap counted from the top level the base shift picks; the last level when the cap is off). */
+  private coverageTop(b: Bucket): number {
+    return bucketMaxLevel(b.mipLevels, bucketBaseLevel(b.width, b.height, this.wantShift, b.mipLevels), this.wantMaxLevels);
+  }
+
+  /** The chain cap or the base shift changed: a built coverage chain that stops short of what the sampler can now read is rebuilt (only while the effect is on; off, `stepCoverage` finds it stale when it comes on). */
+  private requeueCoverageTops(): void {
+    if (!this.covOn) return;
+    for (const rec of this.cutouts) {
+      const b = this.buckets[rec.bucket];
+      if (rec.cov && b && rec.covTop < this.coverageTop(b)) this.queueCoverage(rec);
+    }
+  }
+
+  /**
+   * Switch cut-out layers to the chain the effect wants within the build credit (estimated ms from the level-0 size: no clock, so a run does not depend on machine speed), and queue their
+   * upload (levels 1 and up: level 0 is the same image either way). Call once per frame, before the frame's `flush`, with the frame's time in ms: the credit grows by COVERAGE_DUTY (the old
+   * build's 4 ms in a 16 ms window, a 25% duty cycle) of it and holds at most one COVERAGE_BUDGET_MS burst (`coverageCredit`); a layer is taken while its estimate fits what is left, so at
+   * 300 fps a 512x512 build still happens, about every 11 ms, instead of every frame. A layer whose estimate alone exceeds a burst (1024 x 1024 and up) keeps the box chain for good.
+   * Only the levels the sampler can read are scaled (`coverageChain`'s `top`): with retail's 4-level cap that is 4, not the whole chain.
+   */
+  stepCoverage(dtMs = 16): void {
+    this.covCredit = coverageCredit(this.covCredit, dtMs);
+    const q = this.coverageQueue;
+    if (q.length === 0) return;
+    let taken = 0;
+    for (let i = 0; i < q.length; i++) {
+      const rec = q[i];
+      const b = this.buckets[rec.bucket];
+      if (!b || b.live.get(rec.layer) !== rec) { rec.covQueued = false; taken++; continue; } // released since
+      const want = this.covOn;
+      const top = this.coverageTop(b);
+      const stale = want && rec.cov !== null && rec.covTop < top; // built when the sampler read fewer levels
+      if (rec.covApplied === want && !stale) { rec.covQueued = false; taken++; continue; }
+      const est = estimateCoverageMs(b.width, b.height);
+      if (want && (!rec.cov || stale)) {
+        if (est > COVERAGE_BUDGET_MS) { rec.covQueued = false; this.coverageStats.tooBig++; taken++; continue; }
+        if (est > this.covCredit) { this.coverageStats.deferred++; break; }
+        rec.cov = coverageChain(rec.levels, b.width, b.height, rec.cutoutRef, top);
+        rec.covTop = top;
+        this.covCredit -= est;
+        this.coverageStats.built++;
+      } else {
+        const flip = est * 0.25; // a flip of an already-built chain is an upload, about a quarter of a build
+        if (flip > this.covCredit) { this.coverageStats.deferred++; break; }
+        this.covCredit -= flip;
+      }
+      rec.covApplied = want;
+      rec.covQueued = false;
+      this.coverageStats.flipped++;
+      rec.dirtyFrom = Math.min(rec.dirtyFrom, 1);
+      if (!b.fullUpload && !b.pending.includes(rec.layer)) b.pending.push(rec.layer);
+      taken++;
+    }
+    if (taken > 0) q.splice(0, taken);
   }
 
   /**

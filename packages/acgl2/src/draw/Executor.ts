@@ -72,6 +72,12 @@ export interface ExecPipeline {
    * passes (stencil fail and depth fail keep), `writeMask` the bits a write may change (a pipeline that writes nothing leaves it open, so a host that clears stencil without resetting the mask still clears; the production frame clear resets it itself). Absent: the stencil test is off. A target with no stencil buffer treats the test as passed (GL).
    */
   stencil?: { func: number; ref: number; funcMask: number; writeMask: number; zpass: number };
+  /**
+   * SAMPLE_ALPHA_TO_COVERAGE for this pipeline (the `foliage` effect's clip variant: the fragment alpha picks which MSAA samples a cut-out covers). Absent or false: off, set explicitly every
+   * time `apply` runs. Only meaningful into a multisampled target: with one sample GL ignores it and the shader's ramp becomes a hard edge dilated by about half a pixel (the ONE / ZERO blend ignores the output alpha and the discard is only at coverage 0), so the host of the
+   * table (`Acgl2.worldPipelines`) hands such a pipeline out only for a target that has samples. `execute` turns it off again when a list ends on such a pipeline.
+   */
+  alphaToCoverage?: boolean;
 }
 
 /**
@@ -173,7 +179,7 @@ export class Executor {
     c.depthMask(pl.depthWrite);
     // State three.js leaves behind and the cache does not otherwise own: winding, alpha-to-coverage, stencil test.
     c.frontFace(pl.frontCw === true ? gl.CW : gl.CCW);
-    c.setAlphaToCoverage(false);
+    c.setAlphaToCoverage(pl.alphaToCoverage === true);
     const st = pl.stencil;
     if (st) {
       c.setStencilTest(true);
@@ -293,6 +299,8 @@ export class Executor {
     } finally {
       if (curGroup >= 0) c.setScissorTest(false); // the clip never leaks into the next draw (particles, the host's passes), a throw included
     }
+    // Alpha-to-coverage is a state of the draw, not of the pipeline switch: a list that ends in an A2C pipeline hands the next thing that draws (particles, the sky, a host pass) none.
+    if (curPl !== null && curPl.alphaToCoverage === true) c.setAlphaToCoverage(false);
     // A list that ends in a stencil pipeline (the punch erase) must not hand its test, func and mask to whatever draws next (the overlay hook, a host pass).
     if (curPl !== null && curPl.stencil) {
       c.setStencilTest(false);

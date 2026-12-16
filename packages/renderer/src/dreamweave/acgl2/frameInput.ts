@@ -2,9 +2,9 @@ import type { FrameInput, SkyFrameInput } from '@ac/acgl2';
 import type { OptionSources } from './optionSources.js';
 import type { CellCamera } from '@ac/world-geom/records/cellVisibility.js';
 import type { CameraRecord } from '@ac/world-geom/records/camera.js';
+import { foliageRecord as sharedFoliage, type FoliageRecord } from '@ac/world-geom/records/foliage.js';
 import { farShadingRecord as sharedFarShading, type FarShadingRecord } from '@ac/world-geom/records/farShading.js';
 import { glowRecord as sharedGlow, type GlowRecord } from '@ac/world-geom/records/glow.js';
-import { foliageRecord as sharedFoliage, type FoliageRecord } from '@ac/world-geom/records/foliage.js';
 import { detailFadeRecord as sharedDetailFade, type DetailFadeRecord } from '@ac/world-geom/records/detailFade.js';
 import { hemiRecord as sharedHemi, type HemiRecord } from '@ac/world-geom/records/hemi.js';
 import { hazeRecord as sharedHaze, type HazeRecord } from '@ac/world-geom/records/haze.js';
@@ -25,12 +25,12 @@ export interface FrameInputSources extends Partial<OptionSources> {
   glow?: GlowRecord;
   /** The detail-fade record (`records/detailFade`): whether this frame cross-fades degrade-level switches (detailFadeHost.ts writes it). Absent: the shared one. */
   detailFade?: DetailFadeRecord;
+  /** The foliage record (`records/foliage`): whether the `foliage` effect is on this frame (foliageHost.ts writes it). Absent: the shared one. */
+  foliage?: FoliageRecord;
   /** The far-shading record (`records/farShading`): whether reduced terrain blocks take the full-resolution normals (farShadingHost.ts writes it). Absent: the shared one. */
   farShading?: FarShadingRecord;
   /** The hemisphere record (`records/hemi`): whether the ambient tint is on this frame (hemiHost.ts writes it). Absent: the shared one. */
   hemi?: HemiRecord;
-  /** The foliage record (`records/foliage`): whether the wind sway is on this frame (foliageHost.ts writes it). Absent: the shared one. */
-  foliage?: FoliageRecord;
   /** The haze record (`records/haze`): whether the haze colour tint is wanted this frame and how much of it applies (hazeColourHost.ts writes it). Absent: the shared one. */
   haze?: HazeRecord;
   /** The degrade controller's degMul in [-1, 1] (0 when there is none). */
@@ -97,9 +97,9 @@ export class FrameInputBuilder {
   private readonly lightsRec: SkyLightsRecord;
   private readonly glowRec: GlowRecord;
   private readonly detailFadeRec: DetailFadeRecord;
+  private readonly foliageRec: FoliageRecord;
   private readonly farShadingRec: FarShadingRecord;
   private readonly hemiRec: HemiRecord;
-  private readonly foliageRec: FoliageRecord;
   private readonly hazeRec: HazeRecord;
   private readonly cam: CellCamera;
   private readonly out: FrameInput;
@@ -112,9 +112,9 @@ export class FrameInputBuilder {
     this.lightsRec = src.lights ?? sharedLights;
     this.glowRec = src.glow ?? sharedGlow;
     this.detailFadeRec = src.detailFade ?? sharedDetailFade;
+    this.foliageRec = src.foliage ?? sharedFoliage;
     this.farShadingRec = src.farShading ?? sharedFarShading;
     this.hemiRec = src.hemi ?? sharedHemi;
-    this.foliageRec = src.foliage ?? sharedFoliage;
     this.hazeRec = src.haze ?? sharedHaze;
     this.out = {
       view: this.view, proj: this.proj, cameraPos: this.cameraPos,
@@ -158,6 +158,7 @@ export class FrameInputBuilder {
     this.out.landscapeTexScale = this.src.landscapeTexScale();
     this.out.glowGain = this.glowRec.gain;
     this.out.detailFade = this.detailFadeRec.on;
+    this.out.foliageA2c = this.foliageRec.on;
     this.out.hemi = this.hemiRec.on;
     this.out.sway = this.foliageRec.on;
     this.out.haze = this.hazeRec.on;

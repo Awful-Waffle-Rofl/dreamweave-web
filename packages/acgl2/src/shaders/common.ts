@@ -145,6 +145,22 @@ bool detailFadeDiscard( int slotCode ) {
 export const GLSL_DRAW_SLOT = `int drawSlot() { return u_draw.y & 16777215; }
 `;
 
+/**
+ * The `foliage` effect's clip variant (u_pass 3, `PASS_CLIP_A2C`): the coverage a cut-out edge texel gets under alpha-to-coverage, the old build's CENTRED ramp
+ * (foliage/ramp.ts:31 `CENTERED_A2C_RAMP` at 95ea11c5): `clamp((a - ref) / max(fwidth(a), 1e-4) + 0.5, 0, 1)`, half coverage at the reference, so the antialiased edge sits where the
+ * hard alpha test puts it (three's own ramp starts AT the reference and eats half a pixel of every edge). The caller discards where it is 0 and writes it as the fragment alpha, which GL
+ * turns into the sample mask. The derivative is taken under a branch on the uniform `u_pass`, so it is never divergent.
+ */
+export const GLSL_A2C_COVERAGE = `float a2cRamp( float a, float ref, float w ) {
+  return clamp( ( a - ref ) / max( w, 1e-4 ) + 0.5, 0.0, 1.0 );
+}
+float a2cCoverage( float a, float ref ) {
+  return a2cRamp( a, ref, fwidth( a ) );
+}
+`;
+/** u_pass of the A2C clip pipelines (draw/Pipelines.ts `makeA2cPipelines`): the clip pass (1) with the coverage ramp. */
+export const PASS_CLIP_A2C = 3;
+
 /** The sample of a colour array: gamma-space bytes as retail reads them. With `linearTex` the sampler has decoded them, so they are encoded again (three.js's sRGBTransferOETF). */
 export function texelSample(p: ShaderParams, rgb: string): string {
   return p.linearTex ? `acLinearToSRGB( ${rgb} )` : rgb;
@@ -416,7 +432,7 @@ vec3 retailColorDetail(vec3 texel, vec3 light, float emissive, vec2 vfog, bool a
     dst = mix( dst, fogc, f );
     src = mix( src, fogc, f );
   }
-  vec3 c = ( pass != 1 || d.a >= alphaRef ) ? clamp( src * dst + dst * ( 1.0 - d.a ), 0.0, 1.0 ) : dst;
+  vec3 c = ( ( pass != 1 && pass != 3 ) || d.a >= alphaRef ) ? clamp( src * dst + dst * ( 1.0 - d.a ), 0.0, 1.0 ) : dst;
   return u_fogParams.z > 0.5 ? c : acSRGBToLinear( c );
 }
 `;

@@ -75,6 +75,13 @@ export interface FakeGlOptions {
   readPixelsBytes?: number[];
   /** MAX_SAMPLES answer (default 0: a context with no multisampling, so offscreen targets are single-sample). */
   maxSamples?: number;
+  /** SAMPLES answer, the sample count of the bound draw framebuffer (default 0: a single-sampled default framebuffer, `antialias: false`). */
+  framebufferSamples?: number;
+  /**
+   * getParameter(SAMPLES) while a NON-default framebuffer is bound for drawing (an offscreen target): this count, whatever the canvas has. Unset: the same answer as for the default
+   * framebuffer (`framebufferSamples ?? canvasSamples`), so every existing test is unchanged. Lets a test make the GL answer for an offscreen target differ from what the host knows about it.
+   */
+  offscreenSamples?: number;
   /** checkFramebufferStatus result is incomplete. */
   incompleteFramebuffer?: boolean;
   /** checkFramebufferStatus answers this when given (a status enum), taking precedence over `incompleteFramebuffer`: lets a test refuse one kind of target. */
@@ -134,12 +141,12 @@ const REAL: Record<string, number> = {
   UNSIGNED_BYTE: 0x1401, UNSIGNED_INT: 0x1405, FLOAT: 0x1406, RGBA: 0x1908, TEXTURE_2D: 0x0de1, TEXTURE_2D_ARRAY: 0x8c1a, TEXTURE0: 0x84c0,
   ARRAY_BUFFER: 0x8892, ELEMENT_ARRAY_BUFFER: 0x8893, UNIFORM_BUFFER: 0x8a11, COPY_READ_BUFFER: 0x8f36, COPY_WRITE_BUFFER: 0x8f37,
   STATIC_DRAW: 0x88e4, DYNAMIC_DRAW: 0x88e8,
-  MAX_SAMPLES: 0x8d57, MAX_TEXTURE_SIZE: 0x0d33, MAX_ARRAY_TEXTURE_LAYERS: 0x88ff, MAX_UNIFORM_BLOCK_SIZE: 0x8a30, MAX_UNIFORM_BUFFER_BINDINGS: 0x8a2f,
+  MAX_SAMPLES: 0x8d57, SAMPLES: 0x80a9, SAMPLE_ALPHA_TO_COVERAGE: 0x809e, MAX_TEXTURE_SIZE: 0x0d33, MAX_ARRAY_TEXTURE_LAYERS: 0x88ff, MAX_UNIFORM_BLOCK_SIZE: 0x8a30, MAX_UNIFORM_BUFFER_BINDINGS: 0x8a2f,
   MAX_VERTEX_TEXTURE_IMAGE_UNITS: 0x8b4c, MAX_TEXTURE_IMAGE_UNITS: 0x8872, UNIFORM_BUFFER_OFFSET_ALIGNMENT: 0x8a34,
   VERTEX_SHADER: 0x8b31, FRAGMENT_SHADER: 0x8b30, COMPILE_STATUS: 0x8b81, LINK_STATUS: 0x8b82, CURRENT_PROGRAM: 0x8b8d,
   FRAMEBUFFER_COMPLETE: 0x8cd5, INVALID_INDEX: 0xffffffff, VIEWPORT: 0x0ba2, ACTIVE_TEXTURE: 0x84e0, VERTEX_ARRAY_BINDING: 0x85b5,
   DRAW_FRAMEBUFFER_BINDING: 0x8ca6, READ_FRAMEBUFFER_BINDING: 0x8caa, TEXTURE_BINDING_2D: 0x8069,
-  SAMPLES: 0x80a9, FRAMEBUFFER: 0x8d40, READ_FRAMEBUFFER: 0x8ca8, DRAW_FRAMEBUFFER: 0x8ca9, RENDERBUFFER: 0x8d41, COLOR_ATTACHMENT0: 0x8ce0, DEPTH_STENCIL_ATTACHMENT: 0x821a,
+  FRAMEBUFFER: 0x8d40, READ_FRAMEBUFFER: 0x8ca8, DRAW_FRAMEBUFFER: 0x8ca9, RENDERBUFFER: 0x8d41, COLOR_ATTACHMENT0: 0x8ce0, DEPTH_STENCIL_ATTACHMENT: 0x821a,
   RGBA8: 0x8058, RGBA16F: 0x881a, DEPTH24_STENCIL8: 0x88f0, COLOR_BUFFER_BIT: 0x4000, DEPTH_BUFFER_BIT: 0x100, NEAREST: 0x2600, ALWAYS: 0x0207, LESS: 0x0201,
   COMPLETION_STATUS_KHR: 0x91b1, NONE: 0, BROWSER_DEFAULT_WEBGL: 0x9244, CW: 0x0900, CCW: 0x0901,
   COLOR_WRITEMASK: 0x0c23, UNIFORM_BUFFER_BINDING: 0x8a28, UNIFORM_BUFFER_START: 0x8a29, UNIFORM_BUFFER_SIZE: 0x8a2a, COPY_WRITE_BUFFER_BINDING: 0x8f37,
@@ -228,6 +235,8 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
   const textures: FakeTexture[] = [];
   const texBound = new Map<number, FakeTexture | null>();
   let activeUnit = REAL.TEXTURE0;
+  /** The framebuffer bound for drawing (null: the default one). */
+  let drawFb: FakeObject | null = null;
   const multi = {
     multiDrawElementsWEBGL: (...args: unknown[]): void => {
       log.push({ name: 'multiDrawElementsWEBGL', args: args.map(snapshot) });
@@ -242,7 +251,7 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
       switch (p) {
         case REAL.MAX_TEXTURE_SIZE: return limits.maxTextureSize;
         case REAL.MAX_SAMPLES: return opts.maxSamples ?? 0;
-        case REAL.SAMPLES: return opts.canvasSamples ?? 0;
+        case REAL.SAMPLES: return drawFb !== null && opts.offscreenSamples !== undefined ? opts.offscreenSamples : opts.framebufferSamples ?? opts.canvasSamples ?? 0;
         case REAL.MAX_ARRAY_TEXTURE_LAYERS: return limits.maxArrayTextureLayers;
         case REAL.MAX_UNIFORM_BLOCK_SIZE: return limits.maxUniformBlockSize;
         case REAL.MAX_UNIFORM_BUFFER_BINDINGS: return limits.maxUniformBufferBindings;
@@ -296,6 +305,7 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
     createTexture: () => { const t = make('texture') as FakeTexture; t.storage = null; t.uploads = []; t.params = {}; textures.push(t); return t; },
     createShader: () => make('shader'),
     createProgram: () => make('program'),
+    bindFramebuffer: (t, f) => { if (t === REAL.FRAMEBUFFER || t === REAL.DRAW_FRAMEBUFFER) drawFb = (f as FakeObject | null) ?? null; return undefined; },
     createFramebuffer: () => make('framebuffer'),
     createRenderbuffer: () => make('renderbuffer'),
     isContextLost: () => !!opts.contextLost,

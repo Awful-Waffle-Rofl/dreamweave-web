@@ -18,7 +18,7 @@ Deleted in C7 (with the three shadow pass): the foliage alpha-to-coverage files 
 | Lamp and torch lights (REINSTATED for landblock statics, see section 6) | `lights` | no | yes | yes | 6 |
 | Elemental weapon lights (REINSTATED, weapon glow only, see section 7) | `lights` | no | yes | yes | 7 |
 | Per-pixel lighting | `smoothing` | no | no | yes | 8 |
-| Foliage alpha-to-coverage | `foliage` | yes | yes | yes | 9 |
+| Foliage alpha-to-coverage (REINSTATED, see section 9) | `foliage` | yes | yes | yes | 9 |
 | Far shading | `farShading` | yes | yes | yes | 10 |
 | Water: flow and sky tint | `water` | yes | yes | yes | 11 |
 | Water: sky reflection, ripples, glints, foam (sky cube REINSTATED as a probe only, see section 12) | `waterdetail` | no | yes | yes | 12 |
@@ -108,6 +108,15 @@ The original text of the deleted feature:
 - **To reinstate:** a shader step that moves part of acgl2's `vertexLight` (`shaders/common.ts:182`) into the fragment stage for land, mesh and cell programs, with the normal passed as a varying. This is the largest change of the group: it alters retail's per-vertex lighting model that acgl2 reproduces on purpose, so it would need to be switchable per frame.
 
 ## 9. Foliage alpha-to-coverage
+
+**REINSTATED under acgl2** (branch `acgl2-enh-e9`): the effect is on exactly when `GfxFrameContext.effects.foliage` is (Low, Medium, High; the Graphics panel is unchanged). The host hook `dreamweave/acgl2/foliageHost.ts` writes the three-free record `packages/world-geom/src/records/foliage.ts`, which `dreamweave/acgl2/frameInput.ts` hands to acgl2 as `FrameInput.foliageA2c`. Two parts, both in acgl2:
+
+- **The edge.** `makeA2cPipelines` (`packages/acgl2/src/draw/Pipelines.ts`) swaps the mesh and cell CLIP pipelines for an alpha-to-coverage variant: the same program with `u_pass` 3 (`shaders/mesh.ts`, `shaders/cell.ts`, and their `gl_DrawID` variants: no extra program), `SAMPLE_ALPHA_TO_COVERAGE` on (`ExecPipeline.alphaToCoverage`), the old build's CENTRED coverage ramp as the fragment alpha (`GLSL_A2C_COVERAGE`, old `foliage/ramp.ts`), and the old blend change (ONE / ZERO for the colour, old `foliage/a2c.ts`). It is used only when the target the world lists draw into is multisampled: `DrawTarget.samples` when the host gives it, else GL's `SAMPLES` for the bound framebuffer, asked once per (framebuffer, size). Into one sample the standard table is used and the hard alpha test stays.
+- **The mips.** `packages/acgl2/src/gl/CoverageMips.ts` (old `foliage/mipCoverage.ts`) and `TextureArrays.setCoverageMips`: a cut-out layer (an image an alpha-tested surface uses, marked by `ModelLib` with retail's reference, 100 paletted or 200) draws from a chain whose alpha keeps level 0's share of texels above the reference. Built from a credit of 25% of the frame time (the old 4 ms in a 16 ms window), spent in bursts of at most 4 ms of estimated work, and uploaded as levels 1 and up; off puts the box chain back.
+
+Not reinstated: the old debug switches (`foliageAA`, `foliageAABlend`, `foliageAACentered`, `foliageAAMips`, `foliageMipsSync`) and the gfx-ab expectation rows that used them; the three.js material sync and the shadow-caster alpha-test patch (acgl2's shadow pass alpha-tests with the surface record's own reference). Deliberate differences from the old build: the RGB of a coverage level is the plain gamma-space box chain (acgl2 filters in gamma space like retail; the old build averaged in linear light), the blend keeps the target's alpha (ZERO / ONE on the alpha channel), and the cell clip pipeline gets the variant too (the old build covered every clip-list material).
+
+The text below is the original deleted feature.
 
 - **Looks like:** the edges of tree and bush leaves, fences and grilles are antialiased instead of jagged and shimmering.
 - **Presets:** Low, Medium, High (`GfxSettings.ts:21`, effect `foliage`).

@@ -17,7 +17,7 @@ import { DetailTextures } from './gl/DetailTextures.js';
 import { fadeProgramSources, multiProgramSources, programSources, swayProgramSources, type ShaderParams } from './shaders/index.js';
 import { ParticleSplitter } from './draw/ParticleSplit.js';
 import { Executor, clipBox, type ExecContext, type ExecOptions, type ExecPipeline, type ExecSummary, type PartClip } from './draw/Executor.js';
-import { makeStandardPipelines, type PipelineOptions } from './draw/Pipelines.js';
+import { makeA2cPipelines, makeStandardPipelines, type PipelineOptions } from './draw/Pipelines.js';
 import { ShadowPass, type ShadowReceiverInput } from './draw/ShadowPass.js';
 import { PICK_NO_ROOM, World, type ModelStore, type ObjectLightPicker } from './world/World.js';
 import { StaticAnimations } from './world/StaticAnimations.js';
@@ -180,6 +180,11 @@ export interface FrameInput {
    * of each by an ordered dither) instead of retail's one-frame pop. The host sets it while Enhanced is active; false or omitted is retail's pop, byte for byte. Needs `timeSec`.
    */
   detailFade?: boolean;
+   * The `foliage` effect is on: alpha-tested (clip) surfaces draw with alpha-to-coverage and a sharpened alpha INTO A MULTISAMPLED TARGET (the host's canvas or offscreen target;
+   * `DrawTarget.samples`, else what GL says the bound framebuffer has), and cut-out textures take coverage-preserving alpha mips (gl/CoverageMips.ts). False or omitted: neither,
+   * the frame is exactly what it was before the effect existed (the standard pipeline table, the box mip chains, no extra GL call).
+   */
+  foliageA2c?: boolean;
   /**
    * The hemisphere ambient tint (docs/acgl2-dropped-enhanced.md section 4): the render ambient is tinted by the world-up component of each surface normal, cool sky colour above, warm
    * ground colour below (`hemiTint`, shaders/common.ts), on the landscape, objects and the env cells (not the horizon ring, which the old step never tinted). true: on (Frame.look.x = 1). false or omitted: off, and every program computes
@@ -306,6 +311,11 @@ export interface DrawTarget {
   framebuffer: WebGLFramebuffer | null;
   width: number;
   height: number;
+  /**
+   * The sample count of `framebuffer` when the host knows it (an offscreen target it built). Omitted: acgl2 asks GL (`SAMPLES` of the bound draw framebuffer) once per
+   * (framebuffer, size) and remembers it; only the `foliage` effect needs it (alpha-to-coverage does nothing into a single-sampled target).
+   */
+  samples?: number;
 }
 
 export interface PlacedObject {
@@ -456,6 +466,14 @@ export class Acgl2 {
   readonly skyParticles: readonly [Particles, Particles] | null = null;
   private healthState: Acgl2Health = { ok: true };
   private pipelines: ExecPipeline[] | null = null;
+  /** The `foliage` effect's table (the standard one with the clip pipelines swapped, `makeA2cPipelines`), built on first use and rebuilt with the standard table. */
+  private a2cTable: { base: readonly ExecPipeline[]; table: ExecPipeline[] } | null = null;
+  /** The `foliage` effect this frame (`FrameInput.foliageA2c`). */
+  private foliageWanted = false;
+  /** The `SAMPLES` of the last framebuffer asked about (see `targetSamples`). */
+  private sampleProbe: { fb: WebGLFramebuffer | null; w: number; h: number; n: number } | null = null;
+  /** Foliage report: frames whose world lists drew the A2C table, frames the effect was on but the target had no samples, GL `SAMPLES` queries made. */
+  readonly foliage = { a2cLists: 0, noSamples: 0, probes: 0, lastSamples: -1 };
   private programsDone = false;
   private programFailure: string | null = null;
   private shaderParams: ShaderParams = { partsPerRow: 0, surfacesPerRow: 0 };
@@ -719,6 +737,7 @@ export class Acgl2 {
       this.programs.compile(multiProgramSources(this.shaderParams));
       this.programsDone = false;
       this.pipelines = null;
+      this.a2cTable = null;
     }
   }
 
@@ -1374,6 +1393,19 @@ export class Acgl2 {
     this.shadowPass?.setSwayPrograms(key !== 0 ? this.swaySet : null);
   }
 
+  /** `timeSec` of the previous frame that had one, for `coverageFrameMs`. */
+  private lastTimeSec = -1;
+  /**
+   * The frame's time in ms for the coverage-build credit: the step of `FrameInput.timeSec` since the last frame that gave one. `timeSec` is wrapped by the host and may be omitted or held
+   * (a frozen clock), so a step that is not in (0, 250] ms yields NaN and the credit counts one old 16 ms window (`coverageCredit`).
+   */
+  private coverageFrameMs(timeSec: number | undefined): number {
+    if (timeSec === undefined || !Number.isFinite(timeSec)) return NaN;
+    const dt = (timeSec - this.lastTimeSec) * 1000;
+    this.lastTimeSec = timeSec;
+    return dt > 0 && dt <= 250 ? dt : NaN;
+  }
+
   /** Cull, pick levels and fill the lists, then upload the uniforms. CPU work plus the uniform upload. */
   beginFrame(f: FrameInput): void {
     const w = this.world;
@@ -1387,6 +1419,8 @@ export class Acgl2 {
     this.setAnisotropy(f.anisotropy ?? 1);
     this.setMipFilter(f.mipFilter ?? 'linear');
     this.textures?.setBaseShift(f.environmentTextureShift ?? 0);
+    this.foliageWanted = f.foliageA2c === true;
+    if (this.textures) { this.textures.setCoverageMips(this.foliageWanted); this.textures.stepCoverage(this.coverageFrameMs(f.timeSec)); } // the credit sum and an empty-queue return while the effect is off
     const o = this.options;
     o.landscapeDetailTextures = f.landscapeDetailTextures ?? true; o.multiPassAlpha = f.multiPassAlpha ?? false;
     // The detail option: tiling 0 turns a kind off in the Frame block (a kind with no detail image is 0 whatever the option says).
@@ -1467,6 +1501,34 @@ export class Acgl2 {
     this.lights.update(this.lightTable);
   }
 
+  /**
+   * The sample count of the target the world lists draw into (call with `t` already bound): the host's `t.samples`, else GL's `SAMPLES` for the bound draw framebuffer, asked once per
+   * (framebuffer, size). The default framebuffer of an `antialias: true` canvas answers its MSAA count; a context that got no MSAA (software GL) answers 0.
+   */
+  private targetSamples(t: DrawTarget): number {
+    if (t.samples !== undefined) return t.samples;
+    const p = this.sampleProbe;
+    if (p !== null && p.fb === t.framebuffer && p.w === t.width && p.h === t.height) return p.n;
+    const n = Number(this.gl.getParameter(this.gl.SAMPLES)) || 0;
+    this.foliage.probes++;
+    this.sampleProbe = { fb: t.framebuffer, w: t.width, h: t.height, n };
+    return n;
+  }
+
+  /**
+   * The pipeline table a world list draws with. The `foliage` effect (`FrameInput.foliageA2c`) swaps the clip pipelines for their alpha-to-coverage variants (`makeA2cPipelines`), but only
+   * when `t` is multisampled; into a single-sampled target the standard table is used (the hard alpha test), so nothing draws the half-pixel-dilated hard edge the ramp gives into one sample. Only called with the effect on.
+   */
+  private worldPipelines(std: readonly ExecPipeline[], t: DrawTarget): readonly ExecPipeline[] {
+    const n = this.targetSamples(t);
+    this.foliage.lastSamples = n;
+    if (n < 2) { this.foliage.noSamples++; return std; }
+    let c = this.a2cTable;
+    if (c === null || c.base !== std) { c = { base: std, table: makeA2cPipelines(this.gl, std) }; this.a2cTable = c; }
+    this.foliage.a2cLists++;
+    return c.table;
+  }
+
   private bindTarget(t: DrawTarget): void {
     this.cache.bindDrawFramebuffer(t.framebuffer);
     this.cache.viewport(0, 0, t.width, t.height);
@@ -1497,6 +1559,7 @@ export class Acgl2 {
     const prof = w.profile;
     const t0 = prof ? (typeof performance !== 'undefined' ? performance.now() : Date.now()) : 0;
     this.bindTarget(t);
+    const plWorld = this.foliageWanted ? this.worldPipelines(pl, t) : pl;
     this.arena.upload(this.cache);
     this.textures.flush();
     this.parts.flush();
@@ -1517,7 +1580,7 @@ export class Acgl2 {
     this.ubos.bind();
     this.lights?.bind();
     const ctx = this.execCtx;
-    ctx.vao = this.arena.vertexArray; ctx.pipelines = pl;
+    ctx.vao = this.arena.vertexArray; ctx.pipelines = plWorld;
     this.shadowPass?.enterWorld();
     // The indoor view's cell clip (World.cellClip): a camera outside the viewer's cells draws each cell inside its flood rectangle. Parts the cull did not stamp draw unclipped.
     const cc = w.cellClipOn ? w.cellClip : null;
@@ -1711,7 +1774,7 @@ export class Acgl2 {
     if (!this.world || !this.textures || !this.parts || !this.surfaces) throw new Error(`acgl2: unusable (${this.healthState.reason ?? 'unhealthy'})`);
     const gl = this.gl;
     const mutable = this as { -readonly [K in 'programs' | 'arena' | 'ubos' | 'lights']: Acgl2[K] };
-    this.programsDone = false; this.pipelines = null; this.programFailure = null;
+    this.programsDone = false; this.pipelines = null; this.a2cTable = null; this.sampleProbe = null; this.programFailure = null;
     mutable.programs = new ProgramSet(gl, this.caps, programSources({ ...this.shaderParams, multiDraw: this.wantsMulti(this.executor.options) }));
     this.multiBuilt = this.wantsMulti(this.executor.options);
     this.fadeSet = null; this.fadeSingleBuilt = false; this.fadeMultiBuilt = false; this.fadePending = false; this.fadeResolved = false; this.fadeFailure = null; // the new context has no fade variants: the next fade frame builds them again

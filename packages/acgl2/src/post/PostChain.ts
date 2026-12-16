@@ -54,6 +54,11 @@ export interface PostFrameApi {
    * as it did before any stage existed. Optional: a chain without it makes the host fail the frame instead.
    */
   disable?(reason: unknown): void;
+  /**
+   * The multisample count of the scene target `begin` just returned (0 = single sample), or null when there is none. The host hands it to acgl2 as `DrawTarget.samples`, so a pass that needs a
+   * multisampled target (the foliage alpha-to-coverage) is told what the chain really built, which can be fewer samples than the canvas has, instead of asking GL. Optional: a fake without it leaves the question to GL.
+   */
+  sceneSamples?(): number | null;
 }
 
 export interface PostChainInfo {
@@ -269,6 +274,8 @@ export class PostChain implements PostFrameApi {
     this.log(`[acgl2] the post scene target could not be made (${reason instanceof Error ? reason.message : String(reason)}): the world draws on the canvas without post stages`);
     try { this.release(); } catch { /* a lost context ignores the deletes */ }
   }
+
+  sceneSamples(): number | null { return this.gpu !== null ? this.gpu.samples : null; }
 
   dispose(): void { this.release(); this.stages.length = 0; this.seq.clear(); this.enabledStages.length = 0; this.enabledN = 0; }
 

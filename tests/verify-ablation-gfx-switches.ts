@@ -101,7 +101,7 @@ describe('the gfx-ab harness names only gfxDebug switches that are registered', 
   });
 
   /**
-   * The effect flags a shipped feature still implements: shadows, lights (the acgl2 lamp / torch glow), farShading (the full-resolution far terrain normals), hemi (the ambient tint), foliage (the wind sway), sky, clouds, skydetail, haze and horizon (GFX_FEATURES: shadows,
+   * The effect flags a shipped feature still implements: shadows, lights (the acgl2 lamp / torch glow), farShading (the full-resolution far terrain normals), hemi (the ambient tint), foliage (the wind sway and the alpha-to-coverage leaf edge), sky, clouds, skydetail, haze and horizon (GFX_FEATURES: shadows,
    * sunAim, glow, farShading, hemi, foliage, clouds, skydetail, sky, clearNights, horizon, haze). The other GfxEffects keys are panel keys with no installer (docs/acgl2-dropped-enhanced.md).
    * The length pin forces a look here when a feature is added or removed.
    */
