@@ -228,7 +228,7 @@ describe('the Water block: level 1 writes the E11 block, level 2 grows and fills
     expect(at(o.moon1)).toEqual([0.6, 0.6, 0]); expect(f[o.moon1 + 3]).toBeCloseTo(0.1, 6);
     expect(f[5]).toBe(2); // the active level
   });
-  it('the ripple, foam and pulse phases come from the UNWRAPPED clock, each reduced to its own period (independent oracle: the old shader's rates and lattices, written out)', () => {
+  it('the ripple, foam and pulse phases come from the UNWRAPPED clock, each reduced to its own period (independent oracle: the old shader rates and lattices, written out)', () => {
     const { fake, sys } = mk();
     const o = WATER_BLOCK2_OFFSET;
     const rate = [0.9, 0.55, -0.7, 1.1, 0.35, 0.9], period = [384, 384, 768, 768, 192, 2 * Math.PI];
