@@ -2,18 +2,15 @@
  * gfx-ab expectation tables, combined. `base` is the rows every scene gets (the seam and the capture itself);
  * `waveb` is the base rows alone (its look, post and lights phases went with their effects); `wavec` is
  * the base rows plus shadows and the Veil night sky; `sky` is
- * the base rows plus the Veil's; `clouds` is the base rows plus cloud detail's; `skydetail` is the base rows plus sky detail's (moons and day dome); `portal` is the base rows plus the presets against Classic at four outdoor
- * portals and a bonfire (informational); `skybright` is the base rows plus the daytime sky's brightness per preset; `far` is the base rows plus far haze's. `--expect identical`
+ * the base rows plus the Veil's; `clouds` is the base rows plus cloud detail's; `skydetail` is the base rows plus sky detail's (moons and day dome); `far` is the base rows plus far haze's. `--expect identical`
  * (every preset equals Classic) is built in tools/lib/gfx-ab-lib.ts, not here.
  */
 import type { SceneDef } from '../gfx-ab-lib.ts';
 import { BASE_TABLE } from './base.ts';
 import { CLOUDS_TABLE } from './clouds.ts';
-import { PORTAL_TABLE } from './portal.ts';
 import { SHADOWS_TABLE } from './shadows.ts';
 import { FAR_TABLE } from './far.ts';
 import { SKY_TABLE } from './sky.ts';
-import { SKYBRIGHT_TABLE } from './skybright.ts';
 import { SKYDETAIL_TABLE } from './skydetail.ts';
 import type { GfxExpectRow, GfxExpectTable } from './types.ts';
 
@@ -26,8 +23,6 @@ export const EXPECT_TABLES = {
   sky: [BASE_TABLE, SKY_TABLE],
   clouds: [BASE_TABLE, CLOUDS_TABLE],
   skydetail: [BASE_TABLE, SKYDETAIL_TABLE],
-  portal: [BASE_TABLE, PORTAL_TABLE],
-  skybright: [BASE_TABLE, SKYBRIGHT_TABLE],
   far: [BASE_TABLE, FAR_TABLE],
 } as const satisfies Record<string, readonly GfxExpectTable[]>;
 
