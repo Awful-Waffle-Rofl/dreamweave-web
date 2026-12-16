@@ -1576,10 +1576,11 @@ export class Acgl2 {
     if (!this.healthState.ok || !w || !this.ubos) throw new Error(NOT_READY);
     // V5: a frame asks for the sway only once its program variants are linked (the first such frame compiles them and is drawn without it).
     this.gradeApply(f.gradeInline === true && this.gradeFailure === null);
+    this.applySway(f.sway === true && this.swayProgramsReady(f.detailFade === true && this.fadeFailure === null));
+    // Counted AFTER the sway step: a late set's twin that fails to link inside it turns the grade off (`gradeFail` rebinds the plain programs), and that frame draws plain.
     if (!this.gradeUsing) this.gradeStats.plain++;
     else if (f.gradeWidth !== undefined && f.gradeHeight !== undefined && f.gradeWidth >= 1 && f.gradeHeight >= 1) this.gradeStats.graded++;
     else this.gradeStats.twinsNoSize++;
-    this.applySway(f.sway === true && this.swayProgramsReady(f.detailFade === true && this.fadeFailure === null));
     this.cache.resetFrame();
     this.shadowPass?.beginFrame();
     this.parts?.tex.resetFrameStats();

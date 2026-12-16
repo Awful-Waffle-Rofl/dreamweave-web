@@ -1,6 +1,6 @@
 import type { DrawTarget, FrameInput, PostFrameApi } from '@ac/acgl2';
 import { skyFog as sharedFog, type SkyFogRecord } from '@ac/world-geom/records/skyLight.js';
-import { gradeDrawn, gradeFrames, type GradeFrameMode } from './gradeState.js';
+import { gradeDrawn, gradeDrawnSeen, gradeFrames, type GradeFrameMode } from './gradeState.js';
 
 /** The acgl2 calls one frame makes (the `Acgl2` class satisfies this; tests pass a recording fake). */
 export interface Acgl2FrameApi {
@@ -241,7 +241,7 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
     let t = d.now();
     phase = 'beginFrame';
     acgl2.beginFrame(input);
-    if (acgl2.gradeStats !== undefined) { const g = acgl2.gradeStats; gradeDrawn.graded = g.graded; gradeDrawn.twinsNoSize = g.twinsNoSize; gradeDrawn.plain = g.plain; } // what beginFrame bound and packed, not what this file meant
+    if (acgl2.gradeStats !== undefined) { const g = acgl2.gradeStats; gradeDrawn.graded = g.graded; gradeDrawn.twinsNoSize = g.twinsNoSize; gradeDrawn.plain = g.plain; gradeDrawnSeen.on = true; } // what beginFrame bound and packed, not what this file meant
     d.shadow?.();
     const probeOn = probeBegin(world, d.gpuProbe);
     try {

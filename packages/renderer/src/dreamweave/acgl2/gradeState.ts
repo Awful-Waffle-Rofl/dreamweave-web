@@ -17,3 +17,6 @@ export const gradeFrames: Record<GradeFrameMode, number> = { none: 0, inline: 0,
  * a picture size was packed (the frame drew graded), `twinsNoSize` = twins bound with no size (drawn ungraded, which a viewport does and a frame never should), `plain` = the plain programs.
  */
 export const gradeDrawn = { graded: 0, twinsNoSize: 0, plain: 0 };
+
+/** Set by the first copy into `gradeDrawn`: a host whose acgl2 reports no `gradeStats` never copies, so its `gradeDrawn` report stays absent (null) instead of reading as zeros. */
+export const gradeDrawnSeen = { on: false };
