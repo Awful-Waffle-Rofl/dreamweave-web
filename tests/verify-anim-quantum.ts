@@ -1,14 +1,15 @@
 /**
- * 30 Hz limb posing (H8, default on): another object's parts are recomposed at most once per 1/30 s (retail CPhysics::UseTime @ 00509950 runs update_object
+ * 30 Hz limb posing (H8, opt in; each test turns it on explicitly, the module default is pinned in verify-anim-every-frame-default.ts): another object's parts are recomposed at most once per 1/30 s (retail CPhysics::UseTime @ 00509950 runs update_object
  * only after MIN_QUANTUM has accumulated), and between ticks the part nodes AND the frames the acgl2 feed reads (`posedFrames`) keep the last
  * pose. Driven through AnimatedEntity with a stubbed MotionManager, so no dat is needed.
  */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
 import { AnimatedEntity, POSE_MIN_QUANTUM, animQuantumEnabled, setAnimQuantum, animQuantumAll, setAnimQuantumAll, animQuantumBlend, setAnimQuantumBlend } from '../packages/renderer/src/animation/AnimatedEntity.js';
 
-afterEach(() => { setAnimQuantum(true); setAnimQuantumAll(false); setAnimQuantumBlend(false); });
+beforeEach(() => { setAnimQuantum(true); });
+afterEach(() => { setAnimQuantum(false); setAnimQuantumAll(false); setAnimQuantumBlend(false); });
 
 function frame(x: number): Frame {
   return { origin: { x, y: 0, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } };
@@ -31,7 +32,7 @@ function rig() {
 }
 
 describe('animquantum: pose recompose quantum', () => {
-  it('defaults to on (the quantum), off (the own-character test knob, the blend) and reports its state', () => {
+  it('reports its state: on (turned on by beforeEach), the own-character test knob and the blend off by default', () => {
     expect(animQuantumEnabled()).toBe(true);
     expect(animQuantumAll()).toBe(false);
     expect(animQuantumBlend()).toBe(false);

@@ -8900,14 +8900,14 @@ async function main() {
   const urlParams = new URLSearchParams(window.location.search);
   // ?noPoseBlend: start with the keyframe pose blend off (acDebug.setPoseBlend is the live A/B).
   if (urlParams.has('noPoseBlend')) setPoseBlend(false);
-  // 30 Hz limb posing (H8, default on): every object but our own character (and what it wields) is recomposed at most once per 1/30 s, like retail's
-  // update_object. ?animquantum=0 turns it off for everyone; ?animquantum=all also quantises our own character (a test knob);
-  // ?animquantum=blend keeps the keyframe blend inside the 30 Hz pose (acDebug.setAnimQuantum / setAnimQuantumAll / setAnimQuantumBlend are the live A/B).
+  // 30 Hz limb posing (H8, default OFF: every object poses every frame): ?animquantum=1 turns it on, so every object but our own character (and what it wields)
+  // is recomposed at most once per 1/30 s, like retail's update_object. ?animquantum=all turns it on and also quantises our own character (a test knob);
+  // ?animquantum=blend turns it on and keeps the keyframe blend inside the 30 Hz pose (acDebug.setAnimQuantum / setAnimQuantumAll / setAnimQuantumBlend are the live A/B).
   {
     const aq = urlParams.get('animquantum');
-    if (aq === '0') setAnimQuantum(false);
-    else if (aq === 'all') setAnimQuantumAll(true);
-    else if (aq === 'blend') setAnimQuantumBlend(true);
+    if (aq === '1') setAnimQuantum(true);
+    else if (aq === 'all') { setAnimQuantum(true); setAnimQuantumAll(true); }
+    else if (aq === 'blend') { setAnimQuantum(true); setAnimQuantumBlend(true); }
   }
   const bridgeUrl = runtimeConfig.bridgeUrl;
   // RELEASE.launcher-screen + .remove-test-defaults — the launcher (world
@@ -18084,7 +18084,7 @@ async function main() {
       },
       /** Animation A/B: blend the pose between keyframes so a planted foot stays planted under the smoothed body (default on; `?noPoseBlend` starts it off). No argument reports the state. */
       setPoseBlend: (on?: boolean) => (on === undefined ? poseBlendEnabled() : setPoseBlend(on)),
-      /** Animation A/B (H8): pose every object but our own character (and what it wields) at most once per 1/30 s (default on; `?animquantum=0` starts it off). No argument reports the state. */
+      /** Animation A/B (H8): pose every object but our own character (and what it wields) at most once per 1/30 s (default off: every object poses every frame; `?animquantum=1` starts it on). No argument reports the state. */
       setAnimQuantum: (on?: boolean) => (on === undefined ? animQuantumEnabled() : setAnimQuantum(on)),
       /** Test knob: our own character and what it wields are quantised too (`?animquantum=all`). No argument reports the state. */
       setAnimQuantumAll: (on?: boolean) => (on === undefined ? animQuantumAll() : setAnimQuantumAll(on)),

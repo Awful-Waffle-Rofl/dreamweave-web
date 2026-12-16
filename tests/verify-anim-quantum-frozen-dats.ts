@@ -4,12 +4,13 @@
  * creature) and with it off (the own character / `?animquantum=0`), and its part nodes must be identical. This is the check that a frozen-time frame is
  * unchanged by the knob; the A/B tool's pixel hash cannot make it, because the game state moves between chunks even with the clock pinned.
  */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
 import { AnimatedEntity, setAnimQuantum } from '../packages/renderer/src/animation/AnimatedEntity.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 
-afterEach(() => { setAnimQuantum(true); });
+beforeEach(() => { setAnimQuantum(true); });
+afterEach(() => { setAnimQuantum(false); });
 
 const hasDat = existsSync(DAT_PATHS.portal);
 describe.skipIf(!hasDat)('frozen clock: the knob changes no pose', () => {

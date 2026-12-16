@@ -4,7 +4,7 @@ import { MotionManager } from './MotionManager.js';
 import type { SequenceMotion } from './SequenceFrame.js';
 
 /**
- * 30 Hz limb posing (H8, default on since H14): another object's part pose is recomposed at most once per MIN_QUANTUM (1/30 s), the way retail's
+ * 30 Hz limb posing (H8; OFF by default since the acgl2 frame-time headroom, opt in with `?animquantum=1`): when on, another object's part pose is recomposed at most once per MIN_QUANTUM (1/30 s), the way retail's
  * `CPhysics::UseTime @ 00509950` only runs `update_object @ 00515d10` once that much time has accumulated, and its parts read
  * `CSequence::get_curr_animframe @ 00524970` (the whole keyframe, floor of the frame number, no blend) from there. Between ticks `posedFrames()` keeps the last pose, so the acgl2 feed sees no change. The sequence itself still steps every frame (root motion, hooks and
  * the body's step smoothing are untouched); only the recompose is quantised.
@@ -13,11 +13,11 @@ import type { SequenceMotion } from './SequenceFrame.js';
  * character and on what that character wields (ServerObjectManager hands every OTHER object to the 30 Hz path). The own character keeps the smooth pose:
  * it is the one object the player watches, and its body is the one drawn with the step smoother.
  *
- * Knobs: `?animquantum=0` (`setAnimQuantum(false)`) turns the quantum off for everyone; `?animquantum=all` (`setAnimQuantumAll(true)`) quantises the
- * exempt entities too (a test knob). `setAnimQuantumBlend(true)` keeps the keyframe blend inside the 30 Hz pose (default off: whole keyframes, as retail).
+ * Default: the quantum is off, so every entity poses every frame with the keyframe blend, as the own character does. Knobs: `?animquantum=1` (`setAnimQuantum(true)`) turns the quantum on; `?animquantum=all` (`setAnimQuantumAll(true)`) turns it on and quantises the
+ * exempt entities too (a test knob). `?animquantum=blend` (`setAnimQuantumBlend(true)`) turns it on and keeps the keyframe blend inside the 30 Hz pose (default off: whole keyframes, as retail).
  */
 export const POSE_MIN_QUANTUM = 1 / 30;
-let poseQuantumOn = true;
+let poseQuantumOn = false;
 let quantumAll = false;
 let quantumBlend = false;
 /** Bumped by every change of a knob: an entity's held pose from before it is stale (the nodes were posed by the other path since). */

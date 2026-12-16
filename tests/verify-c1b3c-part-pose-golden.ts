@@ -15,7 +15,7 @@
  *
  * Needs the client dats (skipped without them; tools/sim-vitest.sh finds them on the sim machine).
  */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { AnimatedEntity, setAnimQuantum, setAnimQuantumAll, setAnimQuantumBlend } from '../packages/renderer/src/animation/AnimatedEntity.js';
 import { MotionCommand } from '../packages/renderer/src/animation/MotionCommands.js';
@@ -32,7 +32,8 @@ const GOLDEN = JSON.parse(readFileSync(new URL('./fixtures/c1b3c-part-pose-golde
 const DT = 1 / 60;
 const FRAMES = 60;
 
-afterEach(() => { setAnimQuantum(true); setAnimQuantumAll(false); setAnimQuantumBlend(false); });
+beforeEach(() => { setAnimQuantum(true); });
+afterEach(() => { setAnimQuantum(false); setAnimQuantumAll(false); setAnimQuantumBlend(false); });
 
 /** The pose of part `i` as three's local position and quaternion, from the frame the record is written from (AC (x, y, z) -> (x, z, y); (x, y, z, w) -> (-x, -z, -y, w)). */
 function nodePoseOf(frame: { origin: { x: number; y: number; z: number }; orientation: { x: number; y: number; z: number; w: number } }): number[] {
