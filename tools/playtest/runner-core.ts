@@ -5,8 +5,10 @@
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { drawOneFrame } from '../lib/draw-one-frame.ts';
 import type { ReplyStatus, ShardControl, ShardResult } from './shard-control.ts';
 import { describeResult, SenderUnavailable, ShardTimeout } from './shard-control.ts';
+import type { FightScene } from './fight.ts';
 
 /** NOTHING_VERIFIED (4): a run selected guides and none held (every one was skipped); run-guides only. */
 export const EXIT = { PASS: 0, STEP_FAILED: 1, SETUP: 2, WRONG_BUILD: 3, NOTHING_VERIFIED: 4, PREFLIGHT_SKIP: 10 } as const;
@@ -29,8 +31,33 @@ export interface AgentPort {
   give(item: string, target: string): Promise<{ ok: boolean; text: string }>;
   /** Attack a creature (the ac_attack tool: runs up, swings until it dies, you stop, or the timeout). */
   attack(target: string): Promise<{ ok: boolean; text: string }>;
+  /**
+   * Follow the route a preceding `/test navto` set up (the ac_travel tool, agent TEST build only), for at most `timeoutMs`. `reason` is the follower's typed failure
+   * reason (`stuck`, `timeout`, `noroute`, ...) and `elapsedMs` the trip's time, when the tool reported them.
+   */
+  travel(timeoutMs: number): Promise<{ ok: boolean; text: string; reason?: string | null; elapsedMs?: number }>;
+  /** Pick up the ground item called `item` (the ac_pick_up tool: it walks the last metres and waits for the server's answer). */
+  pickUp(item: string): Promise<{ ok: boolean; text: string }>;
   /** Sleep until chat arrives (or the timeout); informational, never a pass condition. */
   waitChat(seconds: number): Promise<{ ok: boolean; text: string }>;
+  /**
+   * Auto Fight through the HUD's own entry (the ac_autoplay tool, agent TEST build only), never a click. Returns once the run is going (or refused);
+   * both modules off stops it. `questTarget` (creature names or weenie class ids) is ANDed with the engage filter for the run and cleared when it stops.
+   * `stopReason` is the controller's last stop (`died`, `no-weapon`, `thread`, `teleport`, `takeover`, `fault`, `player`), `targetDied` how many fought
+   * quest targets died since the run was started (a start while one is going keeps the count). Strict playtest: step 5 owns this shape.
+   */
+  autoplay(opts: { attack: boolean; nav: boolean; questTarget?: Array<string | number> }): Promise<{ ok: boolean; stopReason?: string; targetDied?: number; message?: string }>;
+  /** Open the corpse or chest `container` (a guid) and take the items whose names match the regex `match` (the ac_loot tool); `taken` is the guids that reached the pack. */
+  loot(container: number, match: string): Promise<{ ok: boolean; taken?: number[]; message?: string }>;
+  /**
+   * What is around the character right now (the page's observe: nearby corpses, the selected target, whether the character is dead), or null when the page
+   * answered nothing usable. Strict fight-and-loot watches it for a new corpse of the creature, for an engagement, and for death.
+   */
+  scene(): Promise<FightScene | null>;
+  /** Wield or wear an item from the pack by name (the ac_equip tool); `slot` is the paperdoll slot (`ammo`, ...). The strict kit weapon is equipped this way after setup. */
+  equip(item: string, slot?: string): Promise<{ ok: boolean; text: string }>;
+  /** The character sheet text (the ac_character tool): its Trained and Specialized skill lines choose the strict kit. */
+  characterSheet(): Promise<string>;
 }
 
 /** Everything a runner (the Phase 0 gate, a playbook executor) needs from the outside world. */
@@ -126,7 +153,7 @@ export function makeReachNpc(p: Pick<RunnerPorts, 'agent' | 'sleep'>, npcName: s
 export const utcStamp = (): string => new Date().toISOString().replace(/[:.]/g, '-');
 
 /** The slice of a Playwright page the failure dump uses. */
-export interface ScreenshotPage { screenshot(o: { path: string }): Promise<unknown> }
+export interface ScreenshotPage { screenshot(o: { path: string }): Promise<unknown>; url?(): string; evaluate?(fn: string): Promise<unknown> }
 
 /** A `RunnerPorts.dumpFailure` that writes failure.txt, chat-tail.txt and screenshot.png under `runDir`. */
 export function makeDumpFailure(page: ScreenshotPage, runDir: string): RunnerPorts['dumpFailure'] {
@@ -134,6 +161,8 @@ export function makeDumpFailure(page: ScreenshotPage, runDir: string): RunnerPor
     mkdirSync(runDir, { recursive: true });
     writeFileSync(join(runDir, 'failure.txt'), `step: ${step}\n${detail}\n`);
     writeFileSync(join(runDir, 'chat-tail.txt'), tail.join('\n') + '\n');
+    // A norender page never draws its world canvas by itself: ask for one frame first (a no-op on any other page).
+    if (page.url && page.evaluate) await drawOneFrame(page as { url(): string; evaluate(fn: string): Promise<unknown> });
     await page.screenshot({ path: join(runDir, 'screenshot.png') }).catch(() => undefined);
     return runDir;
   };

@@ -8,11 +8,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  chainSetup, checkServer, defaultGuideTimeoutMs, diffStamps, ifMissingAssertArgs, mergeDiffs, parseStampList, runBatch, runChain, runPlan,
+  chainSetup, checkServer, defaultGuideTimeoutMs, diffStamps, ifMissingAssertArgs, mergeDiffs, navtoOf, parseStampList, runBatch, runChain, runPlan, TRAVEL_BUDGET_CAP_S, TRAVEL_BUDGET_S,
   type BatchOptions, type ChainSpec, type ExecPorts,
 } from '../tools/playtest/executor.ts';
 import type { Action, Plan, PlannedStep } from '../tools/playtest/planner.ts';
-import { buildReport, renderSummary, writeReport, type GuideRecord } from '../tools/playtest/report.ts';
+import { buildReport, computeTotals, renderSummary, writeReport, type GuideRecord } from '../tools/playtest/report.ts';
 import { ShardTimeout, type ReplyStatus, type ShardResult } from '../tools/playtest/shard-control.ts';
 
 const SHA = '0123456789abcdef';
@@ -37,6 +37,8 @@ class World {
   pingDead = false;
   override?: Override;
   chat: string[] = ['chat line'];
+  /** Ground items by wcid: what `locate item` answers (kind) and whether the item is lying in a loaded landblock now. `regen item` makes a generator or linked item live. */
+  ground = new Map<string, { kind: 'live' | 'generator' | 'linked' | 'plain'; live: boolean; name?: string; nostamp?: boolean }>();
 
   call = async (verb: string, args: readonly (string | number)[] = []): Promise<ShardResult> => {
     const line = [verb, ...args].join(' ');
@@ -68,6 +70,18 @@ class World {
         return res('reset-inv', 'OK');
       case 'track': this.tracked = a[0]; return res('track', 'OK', null, { guide: a[0] });
       case 'goto': return res(`goto-${a[0]}`, 'OK');
+      case 'navto': return res('navto', 'OK', null, { cell: '1', steps: '3' });
+      case 'locate': {
+        const g = this.ground.get(a[1]);
+        if (!g) return res('locate-item', 'ERR', 'noplacement');
+        return res('locate-item', 'OK', null, { kind: g.live ? 'live' : g.kind, n: '1', i: '0', ...(g.nostamp ? { nostamp: '1' } : {}), name: g.name ?? `Item ${a[1]}` });
+      }
+      case 'regen': {
+        const g = this.ground.get(a[1]);
+        if (!g || (g.kind !== 'generator' && g.kind !== 'linked')) return res('regen-item', 'ERR', 'nogenerator');
+        g.live = true;
+        return res('regen-item', 'OK', null, { spawned: '1', present: '1' });
+      }
       case 'stamp': this.stamps.set(a[2], Number(a[3] ?? 1)); return res('stamp-set', 'OK');
       case 'give': this.inv.set(a[0], (this.inv.get(a[0]) ?? 0) + Number(a[1] ?? 1)); return res('give', 'OK');
       case 'kill': return res('kill', 'OK', null, { killed: '1' });
@@ -91,6 +105,8 @@ class Agent {
   onAct: (kind: string, name: string) => void = () => undefined;
   walkOk: (n: number, name: string) => boolean = () => true;
   actOk: (kind: string) => boolean = () => true;
+  /** Like `actOk`, but sees the target: lets a test fail one act of a step and not another. */
+  actOkNamed: (kind: string, name: string) => boolean = () => true;
   throwOn: string | null = null;
   walks = 0;
   walkTo = async (t: string) => { this.calls.push(`walk ${t}`); if (this.throwOn === 'walk') throw new Error('boom'); const ok = this.walkOk(this.walks++, t); return { ok, text: ok ? 'arrived' : 'no path' }; };
@@ -98,10 +114,37 @@ class Agent {
   give = async (i: string, t: string) => this.act('give', `${i}>${t}`);
   attack = async (t: string) => this.act('attack', t);
   waitChat = async () => ({ ok: true, text: '' });
+  /** The Auto Fight bridge calls, in order (the executor does not plan them yet: strict fight steps do). */
+  autoplays: Array<{ attack: boolean; nav: boolean; questTarget?: Array<string | number> }> = [];
+  autoplay = async (o: { attack: boolean; nav: boolean; questTarget?: Array<string | number> }): Promise<{ ok: boolean; stopReason?: string; targetDied?: number; message?: string }> => { this.calls.push(`autoplay ${o.attack ? 'attack' : ''}${o.nav ? ' nav' : ''}`.trimEnd()); this.autoplays.push(o); return { ok: true, targetDied: 0 }; };
+  loots: Array<{ container: number; match: string }> = [];
+  loot = async (container: number, match: string): Promise<{ ok: boolean; taken?: number[]; message?: string }> => { this.calls.push(`loot ${container.toString(16)} ${match}`); this.loots.push({ container, match }); return { ok: true, taken: [] }; };
+  scene = async (): Promise<null> => null;
+  equip = async (): Promise<{ ok: boolean; text: string }> => ({ ok: true, text: 'wielded' });
+  characterSheet = async (): Promise<string> => '';
+  /** What `travel` answers: ok, or a typed failure reason. */
+  travelAnswer: { ok: boolean; reason?: string } = { ok: true };
+  travels: number[] = [];
+  travel = async (timeoutMs: number): Promise<{ ok: boolean; text: string; reason?: string | null; elapsedMs?: number }> => {
+    this.calls.push('travel');
+    this.travels.push(timeoutMs);
+    if (this.throwOn === 'travel') throw new Error('daemon exploded');
+    return this.travelAnswer.ok
+      ? { ok: true, text: 'travel arrived after 12.0 s (3 steps)', reason: null, elapsedMs: 12_000 }
+      : { ok: false, text: `travel failed (${this.travelAnswer.reason ?? 'stuck'}) after 5.0 s (1 step): x`, reason: this.travelAnswer.reason ?? 'stuck', elapsedMs: 5000 };
+  };
+  /** Called by every pickUp that succeeds (a test makes the world react: item carried, stamp written). */
+  onPickUp: (item: string) => void = () => undefined;
+  pickOk = true;
+  pickUp = async (item: string) => {
+    this.calls.push(`pickUp ${item}`);
+    if (this.pickOk) this.onPickUp(item);
+    return { ok: this.pickOk, text: this.pickOk ? 'in your pack' : 'refused' };
+  };
   private async act(kind: string, name: string) {
     this.calls.push(`${kind} ${name}`);
     if (this.throwOn === kind) throw new Error('daemon exploded');
-    const ok = this.actOk(kind);
+    const ok = this.actOk(kind) && this.actOkNamed(kind, name);
     if (ok) this.onAct(kind, name);
     return { ok, text: ok ? 'done' : 'refused' };
   }
@@ -287,6 +330,114 @@ describe('classification', () => {
     const slow = await guideOf(r, planOf([stepOf('s0', [use(1, 'A')])]), { guideTimeoutMs: 8000 });
     expect(slow).toMatchObject({ result: 'fail', classification: 'runner' });
     expect(slow.failure?.reason).toContain('guide timeout');
+  });
+
+  describe('reach: an act the agent calls failed but the shard says the step is done (a door that teleports mid-use)', () => {
+    /** Reads of `assert step G s0 done`, with a hook to answer each one (default: the world's own rules). */
+    const watchDone = (r: Rig, answer: (n: number) => ShardResult | 'timeout' | undefined = () => undefined): { n: number } => {
+      const c = { n: 0 };
+      r.w.override = (l) => (l === 'assert step G s0 done' ? answer(++c.n) : undefined);
+      return c;
+    };
+    const useCalls = (r: Rig, name: string): number => r.agent.calls.filter((c) => c === `use ${name}`).length;
+
+    it('trusts the shard when the step was NOT done before the act: 1 walk, 1 use, a note that does not say ok, a flag and a total; the result stays pass', async () => {
+      const r = rig();
+      r.agent.actOk = () => { r.w.done.add('s0'); return false; };
+      r.w.required = ['s0'];
+      const rec = await guideOf(r, planOf([stepOf('s0', [use(1, 'A')])]));
+      expect(rec).toMatchObject({ result: 'pass' });
+      expect(rec.steps[0].post).toBe('pass');
+      expect(useCalls(r, 'A')).toBe(1);
+      expect(r.agent.calls.filter((c) => c.startsWith('walk '))).toHaveLength(1);
+      expect(rec.steps[0].actErrorButDone).toBe(true);
+      const note = rec.steps[0].actions.join('\n');
+      expect(note).toContain('act reported failure; shard confirms the step done');
+      expect(note).not.toContain('=> ok:');
+      expect(computeTotals([rec]).actErrorButDone).toBe(1);
+    });
+
+    it('a failed act of a step that is not done still makes all six tries and names the FIRST failure', async () => {
+      const r = rig();
+      r.agent.actOk = () => false;
+      const rec = await guideOf(r, planOf([stepOf('s0', [use(1, 'A')])]));
+      expect(rec).toMatchObject({ classification: 'runner' });
+      expect(useCalls(r, 'A')).toBe(6);
+      expect(rec.failure?.reason).toContain('first failure: use A (try 1): refused');
+      expect(rec.steps[0].actErrorButDone).toBeUndefined();
+      expect(computeTotals([rec]).actErrorButDone).toBeUndefined();
+    });
+
+    it('a LATCHED step (its post already held before its own act) is not credited: B really fails, six tries, runner', async () => {
+      const r = rig();
+      r.w.required = ['s0', 's1', 's2'];
+      r.agent.onAct = (_k, name) => { if (name === 'A') { r.w.done.add('s0'); r.w.done.add('s1'); r.w.done.add('s2'); } };
+      r.agent.actOkNamed = (_k, name) => name !== 'B';
+      const rec = await runPlan(planOf([stepOf('s0', [use(1, 'A')]), stepOf('s1', [use(2, 'B')]), stepOf('s2', [use(3, 'C')])]), r.ports, { retries: 0, stepMs: 3000 });
+      expect(rec).toMatchObject({ result: 'fail', classification: 'runner', failure: { step: 's1' } });
+      expect(useCalls(r, 'B')).toBe(6);
+      expect(rec.steps.find((x) => x.id === 's1')?.actErrorButDone).toBeUndefined();
+    });
+
+    it('a two-action step is not credited for its second act when the first act finished the step: B really fails, six tries, runner', async () => {
+      const r = rig();
+      r.agent.onAct = (_k, name) => { if (name === 'A') r.w.done.add('s0'); };
+      r.agent.actOkNamed = (_k, name) => name !== 'B';
+      const rec = await guideOf(r, planOf([stepOf('s0', [use(1, 'A'), use(2, 'B')])]));
+      expect(rec).toMatchObject({ result: 'fail', classification: 'runner' });
+      expect(useCalls(r, 'A')).toBe(1);
+      expect(useCalls(r, 'B')).toBe(6);
+    });
+
+    it('a step with no post assertion has nothing to ask: the old failure path, and no assert is sent for it', async () => {
+      const r = rig();
+      r.agent.actOk = () => false;
+      const rec = await guideOf(r, planOf([stepOf('s0', [use(1, 'A')], { pre: { kind: 'none' }, post: { kind: 'none' } })], { final: { kind: 'none' } }));
+      expect(rec).toMatchObject({ result: 'fail', classification: 'runner' });
+      expect(useCalls(r, 'A')).toBe(6);
+      expect(r.w.sent.filter((l) => l.startsWith('assert step'))).toEqual([]);
+    });
+
+    it('a lost reply for the read before the act means no pre-state: the failed act is not credited (old path)', async () => {
+      const r = rig();
+      watchDone(r, (n) => (n === 1 ? 'timeout' : undefined));
+      r.agent.actOk = () => { r.w.done.add('s0'); return false; };
+      const rec = await guideOf(r, planOf([stepOf('s0', [use(1, 'A')])]));
+      expect(rec).toMatchObject({ result: 'fail', classification: 'runner' });
+      expect(useCalls(r, 'A')).toBe(6);
+    });
+
+    it('a stamp that lands a second after the failed act is still credited (two reads, one second apart), with one act only', async () => {
+      const r = rig();
+      r.w.required = ['s0'];
+      // reads: 1 = before the act, 2 = right after (still false), 3 = a second later (true)
+      watchDone(r, (n) => (n >= 3 ? res('assert-step', 'PASS') : res('assert-step', 'FAIL')));
+      r.agent.actOk = () => false;
+      const rec = await guideOf(r, planOf([stepOf('s0', [use(1, 'A')])]));
+      expect(useCalls(r, 'A')).toBe(1);
+      expect(rec.steps[0].actErrorButDone).toBe(true);
+    });
+
+    it('after a failed act, a later try whose WALK fails (the act moved the player) still asks the shard and credits the step', async () => {
+      const r = rig();
+      r.w.required = ['s0'];
+      // reads: 1 before the act, 2 and 3 after it (false), 4 after the failed walk (true)
+      watchDone(r, (n) => (n >= 4 ? res('assert-step', 'PASS') : res('assert-step', 'FAIL')));
+      r.agent.actOk = () => false;
+      r.agent.walkOk = (n) => n === 0;
+      const rec = await guideOf(r, planOf([stepOf('s0', [use(1, 'A')])]));
+      expect(useCalls(r, 'A')).toBe(1);
+      expect(rec.steps[0].actErrorButDone).toBe(true);
+    });
+
+    it('the guide deadline is not swallowed by the check: it ends the guide as a timeout, not as "did not succeed"', async () => {
+      const r = rig();
+      watchDone(r, () => { r.w.now += 5000; return undefined; });
+      r.agent.actOk = () => false;
+      const rec = await guideOf(r, planOf([stepOf('s0', [use(1, 'A')])]), { guideTimeoutMs: 8000 });
+      expect(rec).toMatchObject({ result: 'fail', classification: 'runner' });
+      expect(rec.failure?.reason).toContain('guide timeout');
+    });
   });
 
   it('env: a command with no reply while the server still answers a ping', async () => {
@@ -1003,7 +1154,8 @@ describe('PEND is not an answer', () => {
     r.w.override = (l) => (l.startsWith('assert step G s0 done') ? res('assert-step', 'ERR', 'unknownstep') : undefined);
     const rec = await runPlan(one(), r.ports, { retries: 0 });
     expect(rec).toMatchObject({ classification: 'guide-data' });
-    expect(r.w.sent.filter((l) => l === 'assert step G s0 done')).toHaveLength(1);
+    // Two reads in all: the one `reach` makes just before the step's act (its pre-state, see the reach describe) and the poll's single answer.
+    expect(r.w.sent.filter((l) => l === 'assert step G s0 done')).toHaveLength(2);
   });
 
   it('control: a FAIL post answer IS polled until the step timeout', async () => {
@@ -1143,5 +1295,405 @@ describe('records, dump directories and the report header', () => {
     const chain: ChainSpec = { id: 'c', links: [{ id: 'A', on: null, next: null }] };
     await runChain(chain, new Map([['A', planA('A')]]), r.ports, { ...NO_RETRY, onServerChecked: (sha) => seen.push(sha) });
     expect(seen).toEqual([SHA]);
+  });
+});
+
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+// Phase 2: travel and pickups (planner --travel / --pickups, WaffleACE #2672 verbs, dreamweave-web #513 follower)
+
+const GOTO11: Action = shard('goto npc 11');
+const travelTo = (fallback: Action = GOTO11, timeoutMs = 120000): Action => ({ kind: 'agent', op: 'travel', timeoutMs, fallback });
+const pickUp = (wcid: number, o: { fallback?: Action; expectStamp?: string; ifMissing?: true; name?: string } = {}): Action => ({
+  kind: 'agent', op: 'pickUp', target: o.name ? { wcid, name: o.name } : { wcid }, ...(o.fallback ? { fallback: o.fallback } : {}), ...(o.expectStamp ? { expectStamp: o.expectStamp } : {}), ...(o.ifMissing ? { ifMissing: true as const } : {}),
+});
+/** The planner's travel shape: `navto <args>`, `travel` carrying the goto, then the step's own agent action. */
+const travelSteps = (): Action[] => [shard('navto npc 11'), travelTo(), use(11, 'Edda')];
+
+describe('travel: navto, then the agent follows the route', () => {
+  it('arrives: the goto fallback never runs, the step is recorded arrived, and a full plan stays PASS', async () => {
+    const r = rig();
+    completes(r, 's0');
+    const rec = await runPlan(planOf([stepOf('s0', travelSteps(), { travel: true })]), r.ports, { retries: 0 });
+    expect(rec).toMatchObject({ result: 'pass', classification: null });
+    expect(rec.fallbackSteps).toBeUndefined();
+    expect(r.w.sent).toContain('navto npc 11');
+    expect(r.w.sent).not.toContain('goto npc 11');
+    expect(r.agent.calls).toEqual(['travel', 'walk Edda', 'use Edda']);
+    expect(r.agent.travels).toEqual([120000]);
+    expect(rec.steps[0].travel).toEqual([{ outcome: 'arrived', reason: null, fallbackUsed: false, elapsedMs: 12000 }]);
+    expect(idx(r.w, 'navto npc 11')).toBeLessThan(idx(r.w, 'assert step G s0 done'));
+    expect(computeTotals([rec]).travel).toEqual({ arrived: 1, failed: 0 });
+  });
+
+  it('the follower fails: the fallback goto runs, the step is recorded failed with the reason, and the guide is WIRED not pass', async () => {
+    const r = rig();
+    completes(r, 's0');
+    r.agent.travelAnswer = { ok: false, reason: 'stuck' };
+    const rec = await runPlan(planOf([stepOf('s0', travelSteps(), { travel: true })]), r.ports, { retries: 0 });
+    expect(rec).toMatchObject({ result: 'wired', classification: null, fallbackSteps: ['s0'] });
+    expect(r.w.sent.filter((l) => l === 'goto npc 11')).toHaveLength(1);
+    expect(idx(r.w, 'navto npc 11')).toBeLessThan(idx(r.w, 'goto npc 11'));
+    expect(rec.steps[0].travel).toEqual([{ outcome: 'failed', reason: 'stuck', fallbackUsed: true, elapsedMs: 5000 }]);
+    expect(rec.steps[0].actions.some((l) => l.includes('failed (stuck)'))).toBe(true);
+    expect(computeTotals([rec]).travel).toEqual({ arrived: 0, failed: 1 });
+    const summary = renderSummary(buildReport({ runId: 'r', label: 'l', startedAt: 't', guidesSha: SHA, playbookSha: SHA, clientSha: 'c', character: 'Ch' }, [rec], null, [])).join('\n');
+    expect(summary).toContain('- travel: 0 arrived, 1 failed (the goto fallback ran)');
+    expect(summary).toContain('fallback ran at s0');
+  });
+
+  it('a navto ERR runs the fallback without calling the follower; each ERR reason is recorded', async () => {
+    for (const reason of ['noroute', 'otherrealm', 'graphfailed', 'targetgone', 'nothere', 'navdisabled', 'stopped']) {
+      const r = rig();
+      completes(r, 's0');
+      r.w.override = (line) => (line.startsWith('navto ') ? res('navto', 'ERR', reason, { cell: '1' }) : undefined);
+      const rec = await runPlan(planOf([stepOf('s0', travelSteps(), { travel: true })]), r.ports, { retries: 0 });
+      expect(rec.result, reason).toBe('wired');
+      expect(r.agent.calls, reason).toEqual(['walk Edda', 'use Edda']); // no travel call
+      expect(r.w.sent.filter((l) => l === 'goto npc 11'), reason).toHaveLength(1);
+      expect(rec.steps[0].travel, reason).toEqual([{ outcome: 'failed', reason, fallbackUsed: true, elapsedMs: expect.any(Number) }]);
+    }
+  });
+
+  it('a navto that gets no reply (server alive) is a travel failure too: noreply, fallback runs; a dead server still aborts the batch', async () => {
+    let r = rig();
+    completes(r, 's0');
+    r.w.override = (line) => (line.startsWith('navto ') ? 'timeout' : undefined);
+    const rec = await runPlan(planOf([stepOf('s0', travelSteps(), { travel: true })]), r.ports, { retries: 0 });
+    expect(rec.result).toBe('wired');
+    expect(rec.steps[0].travel?.[0]).toMatchObject({ outcome: 'failed', reason: 'noreply', fallbackUsed: true });
+
+    r = rig();
+    r.w.pingDead = true;
+    r.w.override = (line) => (line.startsWith('navto ') ? 'timeout' : undefined);
+    await expect(runPlan(planOf([stepOf('s0', travelSteps(), { travel: true })]), r.ports, { retries: 0 })).rejects.toThrow(/lost the server/);
+  });
+
+  it('a navto answered PEND until the retries run out is a failure that runs the fallback', async () => {
+    const r = rig();
+    completes(r, 's0');
+    r.w.override = (line) => (line.startsWith('navto ') ? res('navto', 'PEND') : undefined);
+    const rec = await runPlan(planOf([stepOf('s0', travelSteps(), { travel: true })]), r.ports, { retries: 0, pendRetries: 1 });
+    expect(rec.steps[0].travel?.[0]).toMatchObject({ outcome: 'failed', reason: 'pend' });
+    expect(rec.result).toBe('wired');
+  });
+
+  it('a closed gate on navto aborts the batch, as it does on any verb', async () => {
+    const r = rig();
+    r.w.override = (line) => (line.startsWith('navto ') ? res('gate', 'ERR', 'disabled') : undefined);
+    await expect(runPlan(planOf([stepOf('s0', travelSteps(), { travel: true })]), r.ports, { retries: 0 })).rejects.toThrow(/gate closed/);
+  });
+
+  it('a travel with no navto before it derives the navto from its fallback goto; one with no twin runs the fallback at once', async () => {
+    let r = rig();
+    completes(r, 's0');
+    await runPlan(planOf([stepOf('s0', [travelTo(), use(11, 'Edda')], { travel: true })]), r.ports, { retries: 0 });
+    expect(r.w.sent).toContain('navto npc 11');
+    expect(r.agent.calls[0]).toBe('travel');
+
+    r = rig();
+    completes(r, 's0');
+    const rec = await runPlan(planOf([stepOf('s0', [travelTo(shard('give 5')), use(11, 'Edda')], { travel: true })]), r.ports, { retries: 0 });
+    expect(r.w.sent.some((l) => l.startsWith('navto'))).toBe(false);
+    expect(r.w.sent).toContain('give 5');
+    expect(rec.steps[0].travel?.[0]).toMatchObject({ outcome: 'failed', reason: 'nonavto' });
+    expect(navtoOf(shard('goto item 7'))).toBe('navto item 7');
+    expect(navtoOf(shard('give 5'))).toBeNull();
+  });
+
+  it('an agent travel that throws a daemon loss aborts the batch; a travel error that is not a loss is a failed travel', async () => {
+    let r = rig();
+    r.agent.throwOn = 'travel';
+    r.agent.travel = async () => { throw new Error('ECONNREFUSED'); };
+    await expect(runPlan(planOf([stepOf('s0', travelSteps(), { travel: true })]), r.ports, { retries: 0 })).rejects.toThrow(/lost the agent daemon/);
+
+    r = rig();
+    completes(r, 's0');
+    r.agent.travel = async () => ({ ok: false, text: 'unknown agent method: travel' });
+    const rec = await runPlan(planOf([stepOf('s0', travelSteps(), { travel: true })]), r.ports, { retries: 0 });
+    expect(rec.steps[0].travel?.[0]).toMatchObject({ outcome: 'failed', reason: 'error', fallbackUsed: true });
+    expect(rec.result).toBe('wired');
+  });
+
+  it('the real port THROWS when the daemon answers an error (unknown agent method on an attached tab): that is a failed travel, the fallback runs, the step is wired', async () => {
+    const r = rig();
+    completes(r, 's0');
+    r.agent.travel = async () => { throw new Error('unknown agent method: travel'); };
+    const rec = await runPlan(planOf([stepOf('s0', travelSteps(), { travel: true })]), r.ports, { retries: 0 });
+    expect(rec.steps[0].travel?.[0]).toMatchObject({ outcome: 'failed', reason: 'error', fallbackUsed: true });
+    expect(r.w.sent.filter((l) => l.startsWith('goto '))).not.toEqual([]);
+    expect(rec).toMatchObject({ result: 'wired', fallbackSteps: ['s0'] });
+  });
+
+  it('stuck walking after a travel re-teleports with the travel\'s fallback goto (the step has no goto of its own), once; the guide is wired', async () => {
+    let r = rig();
+    r.w.required = ['s0'];
+    r.agent.walkOk = (n) => n >= 6;
+    completes(r, 's0');
+    const plan = planOf([stepOf('s0', travelSteps(), { travel: true })]);
+    const rec = await runPlan(plan, r.ports, { retries: 0, stepMs: 2000 });
+    expect(rec).toMatchObject({ result: 'wired', fallbackSteps: ['s0'] });
+    expect(r.w.sent.filter((l) => l === 'goto npc 11')).toHaveLength(1);
+    expect(r.agent.calls.filter((c) => c.startsWith('walk'))).toHaveLength(7);
+    expect(rec.steps[0].actions).toContain('stuck walking: re-teleport');
+
+    r = rig();
+    r.agent.walkOk = () => false;
+    const stuck = await runPlan(plan, r.ports, { retries: 0, stepMs: 2000 });
+    expect(stuck).toMatchObject({ result: 'fail', classification: 'runner' });
+    expect(stuck.failure?.reason).toContain('stuck walking again after a re-teleport');
+    expect(stuck.failure?.reason).not.toContain('no goto to retry from');
+    expect(r.w.sent.filter((l) => l === 'goto npc 11')).toHaveLength(1);
+  });
+
+  it('a step\'s own goto still wins as before when it is the nearest: no travel, no fallback mark', async () => {
+    const r = rig();
+    r.w.required = ['s0'];
+    r.agent.walkOk = (n) => n >= 6;
+    completes(r, 's0');
+    const rec = await runPlan(planOf([stepOf('s0', [shard('goto npc 11'), use(11, 'Edda')])]), r.ports, { retries: 0, stepMs: 2000 });
+    expect(rec.result).toBe('pass');
+    expect(rec.fallbackSteps).toBeUndefined();
+  });
+
+  it('the guide budget grows by 300 s per travel action, capped at 3600 s; a plan without travel keeps its budget', () => {
+    const plain = planOf([stepOf('s0', [shard('a'), use(1, 'A')])]);
+    expect(defaultGuideTimeoutMs(plain)).toBe((120 + 90 * (plain.setup.length + 2)) * 1000);
+    const one = planOf([stepOf('s0', [shard('navto npc 11'), travelTo(), use(1, 'A')])]);
+    const n1 = one.setup.length + 3;
+    expect(defaultGuideTimeoutMs(one)).toBe((120 + 90 * n1 + TRAVEL_BUDGET_S) * 1000);
+    expect(TRAVEL_BUDGET_S).toBe(300);
+    expect(TRAVEL_BUDGET_CAP_S).toBe(3600);
+    // many travel actions: the base is capped at 1800 s and the whole at 3600 s
+    const many = planOf([stepOf('s0', Array.from({ length: 12 }, () => travelTo()))]);
+    expect(defaultGuideTimeoutMs(many)).toBe(3600 * 1000);
+    const three = planOf([stepOf('s0', [travelTo(), travelTo(), travelTo()])]);
+    expect(defaultGuideTimeoutMs(three)).toBe((120 + 90 * (three.setup.length + 3) + 900) * 1000);
+  });
+});
+
+describe('pickups: locate, respawn once, pick up for real, check the stamp', () => {
+  /** The planner's hasItem pickup shape: navto + travel to the item, then the ifMissing pickup whose fallback is `give`. */
+  const itemSteps = (wcid: number, o: { name?: string } = {}): Action[] => [
+    shard(`navto item ${wcid}`), travelTo(shard(`goto item ${wcid}`)), pickUp(wcid, { fallback: shard(`give ${wcid}`, true), ifMissing: true, ...(o.name ? { name: o.name } : {}) }),
+  ];
+  const stampSteps = (wcid: number, stamp: string): Action[] => [
+    shard(`navto item ${wcid}`), travelTo(shard(`goto item ${wcid}`)), pickUp(wcid, { fallback: shard(`stamp set ${stamp}`), expectStamp: stamp }),
+  ];
+  const doneWhenHeld = (r: Rig, wcid: string, step = 's0'): void => { r.w.required = [step]; r.agent.onPickUp = () => { r.w.inv.set(wcid, 1); r.w.done.add(step); }; };
+
+  it('ifMissing and the item is already held: the whole walk group and the pickup are skipped, recorded as held, nothing is a fallback', async () => {
+    const r = rig();
+    r.w.required = ['s0'];
+    // the plan's own setup runs `reset inv`, so the item is held from the shard's point of view only through its assert reply
+    r.w.override = (line, w) => { if (line === 'assert item 5 >=1') return res('assert-item', 'PASS'); if (line === 'assert step G s0 done') { w.done.add('s0'); } return undefined; };
+    const rec = await runPlan(planOf([stepOf('s0', itemSteps(5), { pickup: true, travel: true })]), r.ports, { retries: 0 });
+    expect(r.w.sent.some((l) => l.startsWith('navto') || l.startsWith('locate') || l.startsWith('regen') || l.startsWith('goto'))).toBe(false);
+    expect(r.agent.calls).toEqual([]);
+    expect(rec.steps[0].pickups).toEqual([{ outcome: 'held', reason: null, fallbackUsed: false, regen: false, elapsedMs: 0 }]);
+    expect(rec.fallbackSteps).toBeUndefined();
+    expect(rec.result).toBe('pass');
+    expect(computeTotals([rec]).pickups).toEqual({ real: 0, fallback: 0, held: 1 });
+  });
+
+  it('the held check comes AFTER the plan\'s own wait, and a wait before the group is kept', async () => {
+    const r = rig();
+    r.w.required = ['s0'];
+    r.w.override = (line, w) => { if (line === 'assert item 5 >=1') return res('assert-item', 'PASS'); if (line === 'assert step G s0 done') w.done.add('s0'); return undefined; };
+    await runPlan(planOf([stepOf('s0', [{ kind: 'wait', ms: 5000 }, ...itemSteps(5)], { pickup: true })]), r.ports, { retries: 0 });
+    expect(r.w.now).toBeGreaterThanOrEqual(5000);
+    expect(r.w.sent.some((l) => l.startsWith('navto'))).toBe(false);
+  });
+
+  it('the item lies on the ground (live): locate, then pickUp; recorded real, no regen, no second walk', async () => {
+    const r = rig();
+    r.w.ground.set('5', { kind: 'live', live: true, name: 'A torn note' });
+    doneWhenHeld(r, '5');
+    const rec = await runPlan(planOf([stepOf('s0', itemSteps(5, { name: 'A note' }), { pickup: true })]), r.ports, { retries: 0 });
+    expect(r.w.sent.filter((l) => l.startsWith('locate'))).toEqual(['locate item 5']);
+    expect(r.w.sent.some((l) => l.startsWith('regen'))).toBe(false);
+    expect(r.agent.calls).toEqual(['travel', 'pickUp A torn note']); // the name locate-item reported wins over the plan's
+    expect(rec.steps[0].pickups).toEqual([{ outcome: 'real', reason: null, fallbackUsed: false, regen: false, elapsedMs: expect.any(Number) }]);
+    expect(rec.fallbackSteps).toBeUndefined();
+    expect(computeTotals([rec]).pickups).toEqual({ real: 1, fallback: 0, held: 0 });
+  });
+
+  it('a generator item not on the ground: regen once, locate again, walk to it again (navto + travel), then pickUp', async () => {
+    const r = rig();
+    r.w.ground.set('5', { kind: 'generator', live: false, name: 'Rusty Key' });
+    doneWhenHeld(r, '5');
+    const rec = await runPlan(planOf([stepOf('s0', itemSteps(5), { pickup: true })]), r.ports, { retries: 0 });
+    const verbs = r.w.sent.filter((l) => /^(navto|locate|regen|goto)/.test(l));
+    expect(verbs).toEqual(['navto item 5', 'locate item 5', 'regen item 5', 'locate item 5', 'navto item 5']);
+    expect(r.agent.calls).toEqual(['travel', 'travel', 'pickUp Rusty Key']);
+    expect(rec.steps[0].pickups?.[0]).toMatchObject({ outcome: 'real', regen: true });
+    expect(rec.steps[0].travel).toHaveLength(2);
+    expect(rec.fallbackSteps).toBeUndefined();
+  });
+
+  it('a linked item regens too; with no travel in the plan the second walk is the teleporting goto item', async () => {
+    const r = rig();
+    r.w.ground.set('5', { kind: 'linked', live: false });
+    doneWhenHeld(r, '5');
+    await runPlan(planOf([stepOf('s0', [shard('goto item 5'), pickUp(5, { fallback: shard('give 5', true), ifMissing: true })], { pickup: true })]), r.ports, { retries: 0 });
+    expect(r.w.sent.filter((l) => /^(navto|locate|regen|goto)/.test(l))).toEqual(['goto item 5', 'locate item 5', 'regen item 5', 'locate item 5', 'goto item 5']);
+    expect(r.agent.calls).toEqual(['pickUp Item 5']);
+  });
+
+  it('regen refused (nogenerator, notloaded, noprofile, spawnfailed): the fallback give runs, the step is wired, regen is recorded', async () => {
+    for (const reason of ['nogenerator', 'notloaded', 'noprofile', 'spawnfailed']) {
+      const r = rig();
+      r.w.ground.set('5', { kind: 'generator', live: false });
+      r.w.required = ['s0'];
+      r.w.override = (line, w) => {
+        if (line === 'regen item 5') return res('regen-item', 'ERR', reason);
+        if (line === 'give 5') w.done.add('s0');
+        return undefined;
+      };
+      const rec = await runPlan(planOf([stepOf('s0', itemSteps(5), { pickup: true })]), r.ports, { retries: 0 });
+      expect(rec.result, reason).toBe('wired');
+      expect(rec.fallbackSteps, reason).toEqual(['s0']);
+      expect(r.w.sent, reason).toContain('give 5');
+      expect(r.agent.calls.some((c) => c.startsWith('pickUp')), reason).toBe(false);
+      expect(rec.steps[0].pickups?.[0], reason).toMatchObject({ outcome: 'fallback', reason: `regen:${reason}`, fallbackUsed: true, regen: true });
+    }
+  });
+
+  it('regen runs at most once: still not on the ground after it is a fallback, not a second regen', async () => {
+    const r = rig();
+    r.w.ground.set('5', { kind: 'generator', live: false });
+    r.w.required = ['s0'];
+    r.w.override = (line, w) => {
+      if (line === 'regen item 5') return res('regen-item', 'OK', null, { spawned: '0', present: '0' });
+      if (line === 'give 5') w.done.add('s0');
+      return undefined;
+    };
+    const rec = await runPlan(planOf([stepOf('s0', itemSteps(5), { pickup: true })]), r.ports, { retries: 0 });
+    expect(r.w.sent.filter((l) => l === 'regen item 5')).toHaveLength(1);
+    expect(rec.steps[0].pickups?.[0]).toMatchObject({ outcome: 'fallback', reason: 'notpresent', regen: true });
+    expect(rec.result).toBe('wired');
+  });
+
+  it('a plain placement that is not on the ground cannot be respawned: fallback at once, no regen; locate ERR is a fallback too', async () => {
+    let r = rig();
+    r.w.ground.set('5', { kind: 'plain', live: false });
+    r.w.required = ['s0'];
+    r.w.override = (line, w) => { if (line === 'give 5') w.done.add('s0'); return undefined; };
+    let rec = await runPlan(planOf([stepOf('s0', itemSteps(5), { pickup: true })]), r.ports, { retries: 0 });
+    expect(r.w.sent.some((l) => l.startsWith('regen'))).toBe(false);
+    expect(rec.steps[0].pickups?.[0]).toMatchObject({ outcome: 'fallback', reason: 'notpresent', regen: false });
+
+    r = rig(); // no ground entry: locate answers ERR noplacement
+    r.w.required = ['s0'];
+    r.w.override = (line, w) => { if (line === 'give 5') w.done.add('s0'); return undefined; };
+    rec = await runPlan(planOf([stepOf('s0', itemSteps(5), { pickup: true })]), r.ports, { retries: 0 });
+    expect(rec.steps[0].pickups?.[0]).toMatchObject({ outcome: 'fallback', reason: 'locate:noplacement' });
+    expect(rec.result).toBe('wired');
+  });
+
+  it('the agent pickup is refused: the fallback runs and the step is wired', async () => {
+    const r = rig();
+    r.w.ground.set('5', { kind: 'live', live: true });
+    r.agent.pickOk = false;
+    r.w.required = ['s0'];
+    r.w.override = (line, w) => { if (line === 'give 5') w.done.add('s0'); return undefined; };
+    const rec = await runPlan(planOf([stepOf('s0', itemSteps(5), { pickup: true })]), r.ports, { retries: 0 });
+    expect(rec.steps[0].pickups?.[0]).toMatchObject({ outcome: 'fallback', reason: 'pickup' });
+    expect(r.w.sent).toContain('give 5');
+    expect(rec).toMatchObject({ result: 'wired', fallbackSteps: ['s0'] });
+    expect(computeTotals([rec]).pickups).toEqual({ real: 0, fallback: 1, held: 0 });
+  });
+
+  it('the agent pickup THROWS (the daemon answered an error): the fallback runs and the step is wired, as for a refused pickup', async () => {
+    const r = rig();
+    r.w.ground.set('5', { kind: 'live', live: true });
+    r.agent.pickUp = async () => { throw new Error('agent API not loaded'); };
+    r.w.required = ['s0'];
+    r.w.override = (line, w) => { if (line === 'give 5') w.done.add('s0'); return undefined; };
+    const rec = await runPlan(planOf([stepOf('s0', itemSteps(5), { pickup: true })]), r.ports, { retries: 0 });
+    expect(rec.steps[0].pickups?.[0]).toMatchObject({ outcome: 'fallback', reason: 'pickup', fallbackUsed: true });
+    expect(r.w.sent).toContain('give 5');
+    expect(rec).toMatchObject({ result: 'wired', fallbackSteps: ['s0'] });
+  });
+
+  it('a pickup that throws a daemon loss still aborts the batch', async () => {
+    const r = rig();
+    r.w.ground.set('5', { kind: 'live', live: true });
+    r.agent.pickUp = async () => { throw new Error('ECONNREFUSED'); };
+    await expect(runPlan(planOf([stepOf('s0', itemSteps(5), { pickup: true })]), r.ports, { retries: 0 })).rejects.toThrow(/lost the agent daemon/);
+  });
+
+  it('expectStamp: the pickup works and the stamp appears: real, no fallback; the stamp diff is recorded', async () => {
+    const r = rig();
+    r.w.ground.set('7', { kind: 'live', live: true, name: 'Glowing Shard' });
+    r.w.required = ['s0'];
+    r.agent.onPickUp = () => { r.w.stamps.set('ShardTaken', 1); r.w.done.add('s0'); };
+    const rec = await runPlan(planOf([stepOf('s0', stampSteps(7, 'ShardTaken'), { pickup: true })]), r.ports, { retries: 0 });
+    expect(rec.steps[0].pickups?.[0]).toMatchObject({ outcome: 'real' });
+    expect(r.w.sent.some((l) => l.startsWith('stamp set'))).toBe(false);
+    expect(rec.steps[0].stampDiff).toEqual([{ name: 'ShardTaken', from: null, to: 1 }]);
+    expect(rec.fallbackSteps).toBeUndefined();
+  });
+
+  it('expectStamp ABSENT after a successful pickup: the stamp-set fallback runs too and the step is wired', async () => {
+    const r = rig();
+    r.w.ground.set('7', { kind: 'live', live: true, name: 'Glowing Shard', nostamp: true });
+    r.w.required = ['s0'];
+    r.agent.onPickUp = () => { /* the server stamps nothing: a plain placement */ };
+    r.w.override = (line, w) => { if (line === 'stamp set ShardTaken') w.done.add('s0'); return undefined; };
+    const rec = await runPlan(planOf([stepOf('s0', stampSteps(7, 'ShardTaken'), { pickup: true })]), r.ports, { retries: 0 });
+    expect(r.agent.calls).toContain('pickUp Glowing Shard');
+    expect(r.w.sent.filter((l) => l.startsWith('stamp set'))).toEqual(['stamp set ShardTaken']);
+    expect(rec.steps[0].pickups?.[0]).toMatchObject({ outcome: 'fallback', reason: 'nostamp:shardtaken', fallbackUsed: true });
+    expect(rec.steps[0].actions.some((l) => l.includes('nostamp=1'))).toBe(true);
+    expect(rec).toMatchObject({ result: 'wired', fallbackSteps: ['s0'] });
+  });
+
+  it('expectStamp already present before and unchanged by the pickup counts as absent (the diff is what proves the pickup wrote it)', async () => {
+    const r = rig();
+    r.w.ground.set('7', { kind: 'live', live: true });
+    r.w.stamps.set('ShardTaken', 1);
+    r.w.required = ['s0'];
+    r.w.override = (line, w) => { if (line.startsWith('stamp set')) w.done.add('s0'); return undefined; };
+    const rec = await runPlan(planOf([stepOf('s0', stampSteps(7, 'ShardTaken'), { pickup: true })]), r.ports, { retries: 0 });
+    expect(rec.steps[0].pickups?.[0]).toMatchObject({ outcome: 'fallback', reason: 'nostamp:shardtaken' });
+  });
+
+  it('a travel that failed inside a pickup group marks the step wired even when the pickup itself is real', async () => {
+    const r = rig();
+    r.w.ground.set('5', { kind: 'live', live: true });
+    r.agent.travelAnswer = { ok: false, reason: 'timeout' };
+    doneWhenHeld(r, '5');
+    const rec = await runPlan(planOf([stepOf('s0', itemSteps(5), { pickup: true, travel: true })]), r.ports, { retries: 0 });
+    expect(rec.steps[0].travel?.[0]).toMatchObject({ outcome: 'failed', reason: 'timeout' });
+    expect(rec.steps[0].pickups?.[0]).toMatchObject({ outcome: 'real' });
+    expect(r.w.sent).toContain('goto item 5');
+    expect(rec).toMatchObject({ result: 'wired', fallbackSteps: ['s0'] });
+  });
+
+  it('a fallback that is absent is a runner failure naming the cause, not a silent pass', async () => {
+    const r = rig();
+    r.w.ground.set('5', { kind: 'live', live: true });
+    r.agent.pickOk = false;
+    const rec = await runPlan(planOf([stepOf('s0', [pickUp(5)], { pickup: true })]), r.ports, { retries: 0 });
+    expect(rec).toMatchObject({ result: 'fail', classification: 'runner' });
+    expect(rec.failure?.reason).toContain('has no fallback');
+  });
+
+  it('summary.md and report.json carry the totals, and a report without travel or pickups is unchanged', async () => {
+    const r = rig();
+    r.w.ground.set('5', { kind: 'live', live: true });
+    doneWhenHeld(r, '5');
+    const rec = await runPlan(planOf([stepOf('s0', itemSteps(5), { pickup: true, travel: true })]), r.ports, { retries: 0 });
+    const report = buildReport({ runId: 'r', label: 'l', startedAt: 't', guidesSha: SHA, playbookSha: SHA, clientSha: 'c', character: 'Ch' }, [rec], null, []);
+    expect(report.totals.travel).toEqual({ arrived: 1, failed: 0 });
+    expect(report.totals.pickups).toEqual({ real: 1, fallback: 0, held: 0 });
+    const text = renderSummary(report).join('\n');
+    expect(text).toContain('- travel: 1 arrived, 0 failed');
+    expect(text).toContain('- pickups: 1 real, 0 fallback');
+    const plain = buildReport({ runId: 'r', label: 'l', startedAt: 't', guidesSha: SHA, playbookSha: SHA, clientSha: 'c', character: 'Ch' }, [{ ...rec, steps: [{ ...rec.steps[0], travel: undefined, pickups: undefined }] }], null, []);
+    expect('travel' in plain.totals).toBe(false);
+    expect('pickups' in plain.totals).toBe(false);
+    expect(renderSummary(plain).join('\n')).not.toContain('- travel:');
   });
 });

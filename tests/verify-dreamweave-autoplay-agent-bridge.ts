@@ -1,0 +1,458 @@
+/**
+ * Strict playtest step 5: the Auto Fight bridge for the agent TEST build (dreamweave/autoplay/agentAutoplay.ts, controller.ts `setRun`'s quest-target
+ * rule, automationEntry.ts `guardAgentAutoplay`, the ac_autoplay tool and the AgentPort answers over it).
+ *
+ *  - the quest-target rule is the AND of the engage filter and the quest list, on the real engine; every stop clears it (a restart that switches modules keeps it);
+ *  - the page's `autoplay` reaches the controller through `setRun` (the HUD master button's call), names the stop reason and counts the fought quest
+ *    targets that died;
+ *  - the method does not exist unless the agent test build allows it (a player build, upstream edition);
+ *  - the tool's `data` and the port's answers (autoplay, loot's taken guids).
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
+import type { LoadoutInput } from '../packages/renderer/src/agent/macro/defaultLoadout.ts';
+import { createEngageFilter } from '../packages/renderer/src/dreamweave/autoplay/engage.ts';
+import { AutoPlayController, type AutoPlayDeps } from '../packages/renderer/src/dreamweave/autoplay/controller.ts';
+import { agentAutoplayMarker, DEATH_POLL_MS, makeAgentAutoplay, questTargetMatch, type AgentAutoplayDeps } from '../packages/renderer/src/dreamweave/autoplay/agentAutoplay.ts';
+import { outdoorPatrolPlan } from '../packages/renderer/src/dreamweave/autoplay/patrolRing.ts';
+import { guardAgentAutoplay } from '../packages/renderer/src/dreamweave/automationEntry.ts';
+import { agentTestApiAllowed, automationAllowed, autoPlayAllowed, resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.ts';
+import { autoplayOutput, result, TOOL_BY_NAME, TOOL_CALLER, type ToolCaller } from '../tools/ac-agent/tools.ts';
+import { autoplayAnswer, lootAnswer, makeAgentPort } from '../tools/playtest/session.ts';
+import { FakeHost, HOLTBURG, run } from './_harness/agentFake.ts';
+
+const SWORD = 0x50000301;
+const HEAVY = 44;
+const GOLEM = 0x80001101;
+const WASP = 0x80001102;
+const WCID_GOLEM = 12698;
+const WCID_WASP = 12704;
+const skill = (id: number, name: string) => ({ id, name, training: 'trained' as const, base: 200, buffed: 200 });
+const SPELL_TABLE = {
+  spells: new Map([
+    [27, { name: 'Flame Bolt I', desc: '', category: 120, school: 1, bitfield: 0, power: 1, baseMana: 10 }],
+    [6, { name: 'Heal Self I', desc: '', category: 900, school: 2, bitfield: 0x8 | 0x4, power: 1, baseMana: 10 }],
+  ]),
+};
+const OX = ((HOLTBURG >>> 24) & 0xff) * 192;
+const OY = ((HOLTBURG >>> 16) & 0xff) * 192;
+const NAMES = new Map<number, { name: string; wcid: number }>([[GOLEM, { name: 'Sparring Golem', wcid: WCID_GOLEM }], [WASP, { name: 'Carpenter Wasp', wcid: WCID_WASP }]]);
+const describeGuid = (g: number) => NAMES.get(g >>> 0) ?? null;
+
+describe('questTargetMatch', () => {
+  it('a number or numeric string is a weenie class id, any other string a creature name (any case); unknown guids never match; an empty list is null', () => {
+    expect(questTargetMatch([], describeGuid)).toBeNull();
+    expect(questTargetMatch(['', '  '], describeGuid)).toBeNull();
+    const byName = questTargetMatch(['sparring GOLEM'], describeGuid)!;
+    expect(byName(GOLEM)).toBe(true);
+    expect(byName(WASP)).toBe(false);
+    expect(byName(0x80009999)).toBe(false);
+    const byWcid = questTargetMatch([12704], describeGuid)!;
+    expect(byWcid(WASP)).toBe(true);
+    expect(byWcid(GOLEM)).toBe(false);
+    expect(questTargetMatch(['12698'], describeGuid)!(GOLEM)).toBe(true);
+    expect(questTargetMatch(['Nobody', 12698], describeGuid)!(GOLEM)).toBe(true);
+  });
+});
+
+describe('the quest-target rule and the page autoplay, on the real engine', () => {
+  let host: FakeHost;
+  let api: AgentApi;
+  let said: string[];
+  let zone: 'unknown' | 'outside' | 'inside';
+  let lof: Map<number, { dist: number; blockedAt: number | null } | null>;
+  let anchor: { x: number; y: number };
+  let weapon: boolean;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    host = new FakeHost();
+    api = new AgentApi(host);
+    said = [];
+    zone = 'outside';
+    lof = new Map();
+    weapon = true;
+    (host as unknown as { spellTableData: () => unknown }).spellTableData = () => SPELL_TABLE;
+    host.lineOfFire = (g) => (lof.has(g) ? lof.get(g)! : { dist: 0, blockedAt: null });
+    (host as unknown as { skillList: () => unknown[] }).skillList = () => [skill(HEAVY, 'Heavy Weapons')];
+    host.inv = [{ guid: SWORD, name: 'Yaoji', where: 'equipped', slot: 'MeleeWeapon', itemType: 0x1 }] as never;
+    host.appraisalDatas.set(SWORD, { int: { 48: HEAVY }, float: {}, string: {}, bool: {}, did: {}, spells: [] });
+    host.appraised.push(SWORD);
+    host.me.x = 96;
+    host.me.y = 96;
+    anchor = { x: OX + 96, y: OY + 96 };
+  });
+  afterEach(() => { api.routine.stop(); vi.useRealTimers(); });
+
+  const step = async (ms: number) => { for (let t = 0; t < ms; t += 100) { run(api, host, 100); await vi.advanceTimersByTimeAsync(100); } };
+  const input = (): LoadoutInput => (weapon
+    ? { items: [{ guid: SWORD, name: 'Yaoji', itemType: 0x1, ints: { 48: HEAVY } }], skills: api.skillList() }
+    : { items: [], skills: api.skillList() });
+  const engage = () => createEngageFilter({ lineOfFire: (g) => host.lineOfFire!(g), petOwner: () => 0, now: () => host.now(), rangeM: () => 10 });
+  const controller = (over: Partial<AutoPlayDeps> = {}) => new AutoPlayController({
+    engageRangeM: () => 8, startRuntime: () => {}, routine: () => api.routine, loadout: async () => input(), threadState: () => zone, engage: engage(),
+    say: (l) => { said.push(l); }, patrolPlan: async () => outdoorPatrolPlan(anchor), ...over,
+  });
+  const monster = (guid: number, north: number) => host.add({ guid, name: NAMES.get(guid)?.name ?? 'Drudge Skulker', itemType: 0x10, objectDescFlags: 0x10, x: 96, y: 96 + north });
+  const attacked = (g: number) => host.sent.some((x) => x.startsWith(`attack ${g.toString(16)} `));
+  const probe = (g: number, dist = 4) => api.routine.targetFilter!({ guid: g, dist, bearing: 0 });
+  const bridge = (c: AutoPlayController, over: Partial<AgentAutoplayDeps> = {}) => makeAgentAutoplay({
+    controller: () => c, threadState: () => zone, events: api, describe: describeGuid, every: () => () => undefined, ...over,
+  });
+
+  describe('AutoPlayController.setRun with a quest-target rule', () => {
+    it('the engine\'s filter is the AND of the engage rule and the rule: the monster the rule names is fought, the other is left alone, and why says so', async () => {
+      monster(GOLEM, 5);
+      monster(WASP, 6);
+      const c = controller();
+      await c.setRun(true, false, (g) => g === GOLEM);
+      expect(c.state.fight).toBe(true);
+      expect(c.hasQuestTarget).toBe(true);
+      expect(probe(GOLEM)).toBe(true);
+      expect(probe(WASP)).toBe(false);
+      expect(api.routine.targetWhy!(WASP)).toBe('not the quest target');
+      expect(api.routine.targetWhy!(GOLEM)).toBeNull();
+      // The engage rule still decides: a named target out of reach, or with no line of fire, is refused.
+      expect(probe(GOLEM, 30)).toBe(false);
+      // (a creature the filter has not looked at yet: it caches a creature's line for a moment)
+      const BLOCKED = 0x80001103;
+      NAMES.set(BLOCKED, { name: 'Sparring Golem', wcid: WCID_GOLEM });
+      lof.set(BLOCKED, { dist: 4, blockedAt: 2 });
+      expect(probe(BLOCKED)).toBe(false);
+      expect(api.routine.targetWhy!(BLOCKED)).toMatch(/no line of fire/);
+      NAMES.delete(BLOCKED);
+      // The real macro, not only the filter: it attacks the golem and never the wasp (the wasp is nearer, so the filter is what keeps it off).
+      host.add({ guid: WASP, name: 'Carpenter Wasp', itemType: 0x10, objectDescFlags: 0x10, x: 96, y: 98 });
+      await step(5000);
+      expect(attacked(GOLEM), host.sent.join(',')).toBe(true);
+      expect(attacked(WASP)).toBe(false);
+      c.stop('player');
+    });
+
+    it('a stop removes the rule: the filter is gone with the run, and the next run (the HUD\'s own call, no rule) fights what the engage rule allows', async () => {
+      monster(GOLEM, 5);
+      monster(WASP, 6);
+      const c = controller();
+      await c.setRun(true, false, (g) => g === GOLEM);
+      expect(probe(WASP)).toBe(false);
+      await c.setRun(false, false);
+      expect(c.hasQuestTarget).toBe(false);
+      expect(api.routine.targetFilter).toBeNull();
+      expect(c.lastStopReason).toBe('player');
+      await c.setRun(true, false);
+      expect(c.hasQuestTarget).toBe(false);
+      expect(probe(WASP)).toBe(true);
+      expect(probe(GOLEM)).toBe(true);
+      c.stop('player');
+    });
+
+    it('every stop reason clears it, also when nothing was running, after a refused start, and when the run stopped itself', async () => {
+      const c = controller();
+      // Nothing running: a stop is a no-op for the run, not for the rule (a refused start leaves one behind).
+      zone = 'inside';
+      await c.setRun(true, false, () => true);
+      expect(c.state.fight).toBe(false);
+      // The controller owns the invariant: a refused start leaves no rule behind, whoever asked.
+      expect(c.hasQuestTarget).toBe(false);
+      c.stop('player');
+      expect(c.hasQuestTarget).toBe(false);
+      // The run stops itself: the character dies.
+      zone = 'outside';
+      await c.setRun(true, false, () => true);
+      expect(c.hasQuestTarget).toBe(true);
+      api.routine.stop('died', 'died');
+      expect(c.state.fight).toBe(false);
+      expect(c.lastStopReason).toBe('died');
+      expect(c.hasQuestTarget).toBe(false);
+      expect(api.routine.targetFilter).toBeNull();
+    });
+
+    it('switching modules (Nav only to Attack, Fight to Patrol) stops the old run and starts the new one with the rule still set', async () => {
+      monster(GOLEM, 5);
+      monster(WASP, 6);
+      const c = controller();
+      await c.setRun(false, true, (g) => g === GOLEM);
+      expect(c.state).toEqual({ fight: false, patrol: true });
+      expect(c.hasQuestTarget).toBe(true);
+      await c.setRun(true, false, (g) => g === GOLEM);
+      expect(c.state.fight).toBe(true);
+      expect(c.hasQuestTarget).toBe(true);
+      expect(probe(WASP)).toBe(false);
+      await c.setRun(true, true, (g) => g === GOLEM);
+      expect(c.state).toEqual({ fight: true, patrol: true });
+      expect(probe(WASP)).toBe(false);
+      expect(probe(GOLEM)).toBe(true);
+      await c.setRun(false, true, (g) => g === GOLEM);
+      expect(c.state).toEqual({ fight: false, patrol: true });
+      expect(c.hasQuestTarget).toBe(true);
+      expect(probe(WASP)).toBe(false);
+      // Nav only straight to Attack plus Nav (the old run is stopped inside setRun, which clears the rule it must then set again).
+      await c.setRun(true, true, (g) => g === GOLEM);
+      expect(c.state).toEqual({ fight: true, patrol: true });
+      expect(c.hasQuestTarget).toBe(true);
+      expect(probe(WASP)).toBe(false);
+      c.stop('player');
+      expect(c.hasQuestTarget).toBe(false);
+    });
+
+    it('the HUD\'s call (no rule argument) leaves a rule alone while the run goes', async () => {
+      const c = controller();
+      await c.setRun(true, false, (g) => g === GOLEM);
+      await c.setRun(true, false);
+      expect(probe(WASP)).toBe(false);
+      c.stop('player');
+    });
+  });
+
+  describe('the page autoplay', () => {
+    it('on: the run goes through setRun with the rule; targetDied counts the quest targets that died; off answers the stop reason and the count', async () => {
+      monster(GOLEM, 5);
+      monster(WASP, 6);
+      const c = controller();
+      const setRun = vi.spyOn(c, 'setRun');
+      const autoplay = bridge(c);
+      const on = await autoplay({ attack: true, nav: false, questTarget: ['Sparring Golem'] });
+      expect(on).toMatchObject({ ok: true, targetDied: 0 });
+      expect(setRun).toHaveBeenCalledWith(true, false, expect.any(Function));
+      expect(c.state).toEqual({ fight: true, patrol: false });
+      await step(3000);
+      expect(attacked(GOLEM)).toBe(true);
+      expect(attacked(WASP)).toBe(false);
+      // The wasp dying is not a quest target's death (it was never allowed); the golem's is.
+      api.push('target-died', 'Carpenter Wasp died', WASP);
+      api.push('target-died', 'Sparring Golem died', GOLEM);
+      const off = await autoplay({ attack: false, nav: false });
+      expect(off).toMatchObject({ ok: true, stopReason: 'player', targetDied: 1 });
+      expect(setRun).toHaveBeenLastCalledWith(false, false);
+      expect(c.hasQuestTarget).toBe(false);
+      expect(api.routine.targetFilter).toBeNull();
+      // Off again: the same answer, nothing restarted.
+      expect(await autoplay({ attack: false, nav: false })).toMatchObject({ ok: true, targetDied: 1 });
+    });
+
+    it('a death counts only for a creature the run went for: one the filter evaluated but nobody attacked does not', async () => {
+      const c = controller();
+      const autoplay = bridge(c);
+      await autoplay({ attack: true, nav: false, questTarget: ['Sparring Golem'] });
+      // The filter looks at every monster in reach; it passes this one, and no attack or cast is ever sent at it (a golem another session killed).
+      expect(probe(GOLEM)).toBe(true);
+      expect(host.sent.some((x) => x.startsWith('attack '))).toBe(false);
+      api.push('target-died', 'Sparring Golem died', GOLEM);
+      expect(await autoplay({ attack: false, nav: false })).toMatchObject({ ok: true, targetDied: 0 });
+      // The same creature, now fought by the run: its death counts.
+      monster(GOLEM, 5);
+      await autoplay({ attack: true, nav: false, questTarget: ['Sparring Golem'] });
+      await step(3000);
+      expect(attacked(GOLEM)).toBe(true);
+      api.push('target-died', 'Sparring Golem died', GOLEM);
+      expect(await autoplay({ attack: false, nav: false })).toMatchObject({ targetDied: 1 });
+      // A creature fought by an EARLIER run (before this run started from off) is not this run's either.
+      await autoplay({ attack: true, nav: false, questTarget: ['Sparring Golem'] });
+      expect(probe(GOLEM)).toBe(true);
+      api.push('target-died', 'Sparring Golem died', GOLEM);
+      expect(await autoplay({ attack: false, nav: false })).toMatchObject({ targetDied: 0 });
+    });
+
+    it('a creature the run attacks counts even when no event lands between the start and the attack (the fight clock, not the event seq)', async () => {
+      monster(GOLEM, 5);
+      const c = controller();
+      const autoplay = bridge(c);
+      await step(1000); // the first tick's own events (the world screen) land before the run starts
+      const seq0 = api.currentSeq();
+      await autoplay({ attack: true, nav: false, questTarget: ['Sparring Golem'] });
+      await step(3000);
+      expect(attacked(GOLEM)).toBe(true);
+      // Nothing in the event ring moved between the start and the attack: only the death below is new.
+      expect(api.eventsSince(seq0).filter((e) => e.type !== 'target-died')).toEqual([]);
+      api.push('target-died', 'Sparring Golem died', GOLEM);
+      expect(await autoplay({ attack: false, nav: false })).toMatchObject({ ok: true, targetDied: 1 });
+      // The same golem fought by that run is an earlier run's creature in the next one.
+      await autoplay({ attack: true, nav: false, questTarget: ['Sparring Golem'] });
+      api.push('target-died', 'Sparring Golem died', GOLEM);
+      expect(await autoplay({ attack: false, nav: false })).toMatchObject({ targetDied: 0 });
+    });
+
+    it('a start while a run goes keeps the count; a fresh start resets it', async () => {
+      monster(GOLEM, 5);
+      const c = controller();
+      const autoplay = bridge(c);
+      await autoplay({ attack: true, nav: false, questTarget: [WCID_GOLEM] });
+      await step(3000);
+      api.push('target-died', 'Sparring Golem died', GOLEM);
+      // Escalating to Attack plus Nav while running (the executor's 20 s rule): the count survives.
+      const again = await autoplay({ attack: true, nav: true, questTarget: [WCID_GOLEM] });
+      expect(again).toMatchObject({ ok: true, targetDied: 1 });
+      expect(c.state).toEqual({ fight: true, patrol: true });
+      expect(await autoplay({ attack: false, nav: false })).toMatchObject({ targetDied: 1 });
+      expect(await autoplay({ attack: true, nav: false, questTarget: [WCID_GOLEM] })).toMatchObject({ ok: true, targetDied: 0 });
+      await autoplay({ attack: false, nav: false });
+    });
+
+    it('the count is read while the run goes (the poll), not only when called, so a long fight cannot outrun the 400-event ring', async () => {
+      monster(GOLEM, 5);
+      let poll: (() => void) | null = null;
+      const stops: number[] = [];
+      const c = controller();
+      const autoplay = bridge(c, { every: (fn, ms) => { expect(ms).toBe(DEATH_POLL_MS); poll = fn; return () => { stops.push(1); poll = null; }; } });
+      await autoplay({ attack: true, nav: false, questTarget: ['Sparring Golem'] });
+      await step(3000);
+      expect(poll).not.toBeNull();
+      api.push('target-died', 'Sparring Golem died', GOLEM);
+      poll!();
+      for (let i = 0; i < 450; i++) api.push('chat', `noise ${i}`);
+      expect(api.eventsSince(0).some((e) => e.type === 'target-died')).toBe(false);
+      expect(await autoplay({ attack: false, nav: false })).toMatchObject({ targetDied: 1 });
+      expect(stops.length).toBeGreaterThan(0);
+    });
+
+    it('a run that stops by itself says why: died, and no-weapon (a refused start) with ok false', async () => {
+      monster(GOLEM, 5);
+      const c = controller();
+      const autoplay = bridge(c);
+      await autoplay({ attack: true, nav: false, questTarget: ['Sparring Golem'] });
+      await step(2000);
+      api.push('target-died', 'Sparring Golem died', GOLEM);
+      api.routine.stop('died', 'died');
+      const off = await autoplay({ attack: false, nav: false });
+      expect(off).toMatchObject({ ok: true, stopReason: 'died', targetDied: 1 });
+      // No weapon: the controller stops with no-weapon, the answer is ok false with that reason, and the rule is gone.
+      weapon = false;
+      host.inv = [];
+      const none = await autoplay({ attack: true, nav: false, questTarget: ['Sparring Golem'] });
+      expect(none).toMatchObject({ ok: false, stopReason: 'no-weapon', targetDied: 0 });
+      expect(none.message).toContain('no-weapon');
+      expect(c.state).toEqual({ fight: false, patrol: false });
+      expect(c.hasQuestTarget).toBe(false);
+    });
+
+    it('a start the zone refuses answers ok false with the reason and leaves no rule behind; an empty list is refused before anything starts', async () => {
+      const c = controller();
+      const autoplay = bridge(c);
+      zone = 'inside';
+      const inside = await autoplay({ attack: true, nav: false, questTarget: ['Sparring Golem'] });
+      expect(inside.ok).toBe(false);
+      expect(inside.message).toContain('Thread');
+      expect(c.hasQuestTarget).toBe(false);
+      zone = 'unknown';
+      expect((await autoplay({ attack: true, nav: false })).message).toContain('zone');
+      zone = 'outside';
+      const setRun = vi.spyOn(c, 'setRun');
+      const empty = await autoplay({ attack: true, nav: false, questTarget: [] });
+      expect(empty.ok).toBe(false);
+      expect(empty.message).toContain('empty');
+      expect(setRun).not.toHaveBeenCalled();
+      expect((await bridge(c, { controller: () => null })({ attack: true, nav: false })).ok).toBe(false);
+    });
+
+    it('logs through the marker the build proof looks for', async () => {
+      const lines: string[] = [];
+      const c = controller();
+      const autoplay = bridge(c, { log: (t) => lines.push(t) });
+      await autoplay({ attack: true, nav: false });
+      await autoplay({ attack: false, nav: false });
+      expect(lines.length).toBe(2);
+      expect(lines.every((l) => l.startsWith(`[${agentAutoplayMarker}] `))).toBe(true);
+      expect(agentAutoplayMarker).toBe('dwAgentAutoplay');
+    });
+  });
+});
+
+describe('the guard: the method exists only in the agent test build', () => {
+  afterEach(() => { resetEdition(); });
+
+  it('a player build (the define off) has no autoplay, although automationAllowed() is false there too: make is never called', () => {
+    setEdition({ edition: 'dreamweave', features: { automation: false } });
+    expect(automationAllowed()).toBe(false);
+    expect(autoPlayAllowed()).toBe(true);
+    const made: number[] = [];
+    expect(guardAgentAutoplay(() => { made.push(1); return () => 1; }, false)).toBeNull();
+    // The default is the build's own constant, which is false wherever the define is absent (vitest included).
+    expect(guardAgentAutoplay(() => { made.push(2); return () => 1; })).toBeNull();
+    expect(made).toEqual([]);
+  });
+
+  it('the agent test build has it, with automationAllowed() still false (no plugin surfaces)', () => {
+    setEdition({ edition: 'dreamweave', features: { automation: false } });
+    expect(agentTestApiAllowed(true)).toBe(true);
+    const fn = (): number => 1;
+    expect(guardAgentAutoplay(() => fn, true)).toBe(fn);
+    expect(automationAllowed()).toBe(false);
+  });
+
+  it('the upstream edition has none even in a build that exposes the page API', () => {
+    setEdition({ edition: 'webac', features: { automation: true } });
+    expect(autoPlayAllowed()).toBe(false);
+    expect(guardAgentAutoplay(() => () => 1, true)).toBeNull();
+  });
+
+  it('AgentApi.surface() itself carries no autoplay: only the guarded assignment in main.ts adds it', () => {
+    const surface = new AgentApi(new FakeHost()).surface();
+    expect('autoplay' in surface).toBe(false);
+  });
+});
+
+describe('the ac_autoplay tool and the AgentPort over it', () => {
+  const calls: Array<{ method: string; args: unknown[]; timeoutMs: number | undefined }> = [];
+  let answer: unknown = { ok: true, message: 'Auto Fight on' };
+  const caller: ToolCaller = { notice: null, call: async <T,>(method: string, args?: unknown[], timeoutMs?: number) => { calls.push({ method, args: args ?? [], timeoutMs }); return answer as T; } };
+  beforeEach(() => { calls.length = 0; answer = { ok: true, message: 'Auto Fight on' }; });
+
+  it('autoplayOutput carries ok, the stop reason and the count in data, and an error text for a failure or an unexpected answer', () => {
+    expect(autoplayOutput({ ok: true, targetDied: 2, message: 'Auto Fight off' })).toEqual({ text: 'Auto Fight off', isError: false, data: { ok: true, targetDied: 2 } });
+    expect(autoplayOutput({ ok: false, stopReason: 'no-weapon', targetDied: 0, message: 'Auto Fight stopped (no-weapon)' })).toEqual({ text: 'Auto Fight stopped (no-weapon)', isError: true, data: { ok: false, stopReason: 'no-weapon', targetDied: 0 } });
+    expect(autoplayOutput(null)).toMatchObject({ isError: true, data: { ok: false } });
+    expect(autoplayOutput({ result: 'arrived' })).toMatchObject({ isError: true });
+  });
+
+  it('result() carries the guids a loot took into data, and nothing for every other answer', () => {
+    expect(result({ ok: true, message: 'took 1: Academy Token', taken: [0x80001234] })).toEqual({ text: 'took 1: Academy Token', isError: false, data: { taken: [0x80001234] } });
+    expect(result({ ok: true, message: 'walked' })).toEqual({ text: 'walked', isError: false });
+  });
+
+  it('ac_autoplay is a test-build tool: quest_target is comma-separated names or ids, both modules are off by default', async () => {
+    const tool = TOOL_BY_NAME.get('ac_autoplay')!;
+    expect(tool.description).toContain('AGENT TEST BUILD ONLY');
+    await TOOL_CALLER.run(caller, () => tool.run({ profile: 'p', attack: 'true', quest_target: 'Sparring Golem, 12698' }));
+    await TOOL_CALLER.run(caller, () => tool.run({ profile: 'p' }));
+    expect(calls.map((c) => [c.method, c.args])).toEqual([
+      ['autoplay', [{ attack: true, nav: false, questTarget: ['Sparring Golem', 12698] }]],
+      ['autoplay', [{ attack: false, nav: false }]],
+    ]);
+  });
+
+  it('makeAgentPort.autoplay sends the modules and the quest list to the page and answers the stop reason and the count', async () => {
+    answer = { ok: true, stopReason: 'player', targetDied: 3, message: 'Auto Fight off (last stop: player); 3 targets died' };
+    const port = makeAgentPort('p');
+    const r = await TOOL_CALLER.run(caller, () => port.autoplay({ attack: true, nav: false, questTarget: ['Sparring Golem', 12698] }));
+    expect(r).toEqual({ ok: true, stopReason: 'player', targetDied: 3, message: 'Auto Fight off (last stop: player); 3 targets died' });
+    expect(calls.map((c) => [c.method, c.args])).toEqual([['autoplay', [{ attack: true, nav: false, questTarget: ['Sparring Golem', 12698] }]]]);
+    calls.length = 0;
+    await TOOL_CALLER.run(caller, () => port.autoplay({ attack: false, nav: false }));
+    expect(calls.map((c) => c.args)).toEqual([[{ attack: false, nav: false }]]);
+  });
+
+  it('makeAgentPort.autoplay: an empty questTarget is refused at the port, and no autoplay call reaches the page (an empty list would otherwise mean no filter)', async () => {
+    const r = await TOOL_CALLER.run(caller, () => makeAgentPort('p').autoplay({ attack: true, nav: false, questTarget: [] }));
+    expect(r.ok).toBe(false);
+    expect(r.message).toContain('empty');
+    expect(calls).toEqual([]);
+  });
+
+  it('makeAgentPort.autoplay: a refused start is ok false with the stop reason', async () => {
+    answer = { ok: false, stopReason: 'no-weapon', targetDied: 0, message: 'Auto Fight stopped (no-weapon)' };
+    expect(await TOOL_CALLER.run(caller, () => makeAgentPort('p').autoplay({ attack: true, nav: false }))).toEqual({ ok: false, stopReason: 'no-weapon', targetDied: 0, message: 'Auto Fight stopped (no-weapon)' });
+  });
+
+  it('makeAgentPort.loot names the container by guid, passes the regex, and answers the taken guids', async () => {
+    answer = { ok: true, message: 'took 1: Academy Token', taken: [0x80001234] };
+    const r = await TOOL_CALLER.run(caller, () => makeAgentPort('p').loot(0x80005678, '^Academy Token$'));
+    expect(r).toEqual({ ok: true, taken: [0x80001234], message: 'took 1: Academy Token' });
+    expect(calls.map((c) => [c.method, c.args])).toEqual([['loot', [0x80005678, '^Academy Token$']]]);
+  });
+
+  it('the answer helpers: a failure is ok false, and a page that sent no taken list gives none', () => {
+    expect(autoplayAnswer({ text: 'boom', isError: true })).toEqual({ ok: false, message: 'boom' });
+    expect(lootAnswer({ text: 'no corpse nearby', isError: true })).toEqual({ ok: false, message: 'no corpse nearby' });
+    expect(lootAnswer({ text: 'took 0', data: { taken: [] } })).toEqual({ ok: true, taken: [], message: 'took 0' });
+  });
+});

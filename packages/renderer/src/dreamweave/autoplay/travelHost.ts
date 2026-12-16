@@ -1,0 +1,284 @@
+/**
+ * DreamWeave fork, auto-travel: the TravelHost over the headless agent runtime (see travelController.ts).
+ *
+ * Each navFollow action runs through what the agent runtime already has, the way a route does in the routine engine:
+ *  - walk: AgentApi.walkTo to the step's place by precise map coordinates (its stall rules re-plan, open a door within 4 m,
+ *    sidestep, and give up on the fifth stall);
+ *  - usePortal / talk: walk to within reach of the place when far, then routeNodes.runUseStep (a portal is used until portal space
+ *    comes and the arrival; an NPC until it answers), then wait out any teleport;
+ *  - recall: a typed command ("/dn") is said and the portal-space trip waited out; a spell goes through routeNodes.runRecall;
+ *  - useGem: the carried gem is used by name and the trip waited out.
+ * The server decides whether a step is done (the route advances); this host only says how its own action went.
+ *
+ * Realm is not known to the agent runtime, so `position().realm` is null (navFollow then never fails a step on realm).
+ */
+import { mapCoordsText } from './mapCoords.js';
+import type { AgentApi } from '../../agent/AgentApi.js';
+import { runRecall, runUseStep, type NodeCtx } from '../../agent/routeNodes.js';
+import type { AgentItem, AgentObject } from '../../agent/types.js';
+import { type FollowMe, type FollowResult, type GlobalPoint } from '../nav/navFollow.js';
+import type { ActionControl, GemAction, HostResult, PortalAction, RecallAction, TalkAction, TravelHost, WalkAction } from './travelController.js';
+
+export interface AgentTravelHostOptions {
+  /** Milliseconds on any monotonic clock (default performance.now). */
+  now?(): number;
+  /** Default: a setTimeout wait. */
+  sleep?(ms: number): Promise<void>;
+  /** Keep walking when monsters attack (a playtest runner); false (default): the walk stops and the result is `attacked`. */
+  runPastAttackers?: boolean;
+  /** How close to a portal it is used from, metres (VirindiTank's UsePortalDistance; default 3). */
+  usePortalDistance?: number;
+}
+
+/** A walk to a portal or an NPC starts only when it is farther than this (the use then walks the rest itself). */
+export const NEAR_USE_M = 20;
+/** How near the first walk to a portal or an NPC aims, metres. */
+export const APPROACH_WITHIN_M = 8;
+/** How long a talk waits for the NPC to be streamed in. */
+export const NPC_FIND_MS = 10_000;
+/** After an NPC answered, how long its teleport is waited for. */
+export const TALK_TELEPORT_MS = 8000;
+/** After a recall command or a gem use, how long portal space is waited for. */
+export const ENTER_PORTAL_MS = 15_000;
+/** The longest a portal-space trip is waited out (routeNodes PORTAL_TRIP_MAX_MS). */
+export const TRIP_MAX_MS = 300_000;
+/** Portals, NPCs and the like within this of the step's place are the step's (metres). */
+export const AT_PLACE_M = 15;
+/**
+ * A walk that has come no nearer its goal than this (metres, 3D) for NO_PROGRESS_MS gives up as stuck. Without it a walk to a goal on another
+ * side of a dungeon (no doorway route: the Training Academy's blacksmith room is joined to the training hall only through a portal) searched until
+ * the step's own deadline (60 s + 0.5 s per metre) and the trip's budget, 120 s, for a result of "still running".
+ */
+export const NO_PROGRESS_M = 1.5;
+export const NO_PROGRESS_MS = 20_000;
+/** A walk that fails indoors tries a portal standing this near (metres) first, then re-walks: a dungeon's rooms are often joined only by one. */
+export const HOP_PORTAL_MAX_M = 45;
+/** How many portals one walk step may hop through. */
+export const HOP_MAX = 2;
+/** A hop (approach, use, portal trip, walk again) needs at least this much of the step's time left, or it is not started. */
+export const HOP_MIN_LEFT_MS = 45_000;
+/** A portal on another storey than the body (metres of height apart) is not the way on. */
+export const SAME_STOREY_M = 3;
+/**
+ * The failures a portal can fix, by the texts walkTo gives for them (AgentApi.ts: `no way out of here on foot` 13226, `went round in circles` 12774,
+ * the cut-off note `no way on foot to there ... no doorway, stair or ramp` 14541) and this host's own `no nearer the goal`. A body standing in the
+ * only doorway (11556), a locked door whose key lies about (11417), a door, stamina, a dialog or a bad step are not, and a hop is a teleport.
+ */
+export const HOPPABLE = /no way out of here on foot|no way on foot|no nearer the goal|no doorway, stair or ramp|went round in circles/i;
+export const NOT_HOPPABLE = /stands in the doorway|\bA .{1,60} lies \d+ m away/;
+/** A portal that leaves the place (the dungeon's own way out) is never a hop. */
+export const LEAVES_PLACE = /\b(exit|leave|return|recall|town)\b/i;
+
+const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOptions = {}): TravelHost {
+  const now = opts.now ?? ((): number => performance.now());
+  const sleep = opts.sleep ?? defaultSleep;
+  const usePortalDistance = opts.usePortalDistance ?? 3;
+  const ctxFor = (ctl: ActionControl): NodeCtx => ({ api, now, sleep, alive: () => ctl.alive() });
+
+  const me = (): FollowMe | null => {
+    const p = api.self()?.pos;
+    return p ? { x: p.x, y: p.y, z: p.z, realm: null } : null;
+  };
+  const near = (p: GlobalPoint, within: number): boolean => { const m = me(); return !!m && Math.hypot(m.x - p.x, m.y - p.y) <= within; };
+  const entered = (mark: number): boolean => api.status().screen === 'portal-space' || api.eventsSince(mark).some((e) => e.type === 'portal' && /entered/.test(e.text));
+  const arrived = (mark: number): boolean => api.eventsSince(mark).some((e) => e.type === 'portal' && /arrived/.test(e.text));
+
+  async function until(ctl: ActionControl, done: () => boolean, ms: number, step = 250): Promise<boolean> {
+    const end = now() + ms;
+    while (!done()) {
+      if (!ctl.alive() || now() >= end) return done();
+      await sleep(step);
+    }
+    return true;
+  }
+
+  /** After the trip began: waits for the arrival (the portal-space screen ends and the arrival line comes). */
+  async function waitArrival(ctl: ActionControl, mark: number): Promise<void> {
+    await until(ctl, () => arrived(mark) && api.status().screen !== 'portal-space', TRIP_MAX_MS);
+  }
+
+  const classifyWalk = (r: { ok: boolean; message: string; attacked?: boolean; aggro?: boolean }): FollowResult => {
+    if (r.ok) return 'ok';
+    if (r.attacked || r.aggro) return 'attacked';
+    return /\btimed out\b/i.test(r.message) ? 'timeout' : 'stuck';
+  };
+
+  /** A walk by map coordinates, to the step's place. */
+  async function walkRequest(point: GlobalPoint, within: number, indoor: boolean, distanceM: number | null, ctl: ActionControl): Promise<{ ok: boolean; message: string; attacked?: boolean; aggro?: boolean }> {
+    // A dungeon in landblock column or row 0 has negative global metres: map-coordinate text cannot say them and walkTo
+    // answers "off the map", so say so here instead of making two doomed attempts.
+    if (point.x < 0 || point.y < 0) return { ok: false, message: 'step lies outside the map-coordinate range' };
+    const timeoutMs = Math.max(30_000, 60_000 + (distanceM ?? 200) * 500);
+    // Progress watch: the nearest the body has come to the goal, and when it last came nearer by NO_PROGRESS_M.
+    let best = Number.POSITIVE_INFINITY;
+    let bestAt = now();
+    const noProgress = (): string | null => {
+      const m = me();
+      if (!indoor || !m) return null;
+      const d = Math.hypot(m.x - point.x, m.y - point.y, m.z - point.z);
+      if (d < best - NO_PROGRESS_M) { best = d; bestAt = now(); }
+      return now() - bestAt > NO_PROGRESS_MS ? `no nearer the goal in ${Math.round(NO_PROGRESS_MS / 1000)} s (${d.toFixed(0)} m off, stuck)` : null;
+    };
+    return api.walkTo(mapCoordsText(point), {
+      within,
+      timeoutMs,
+      ...(indoor ? { z: point.z } : {}),
+      giveUp: () => (ctl.alive() ? noProgress() : 'the route moved on'),
+      ...(opts.runPastAttackers ? { flee: true, stopOnAggro: false, walkThroughHits: true } : { stopOnAggro: true }),
+      onAwayKeepGoing: true,
+    });
+  }
+
+  /** Gets to within NEAR_USE_M of a place when farther; null when there (or after a good walk), else why not. */
+  async function approach(point: GlobalPoint, indoor: boolean, distanceM: number | null, ctl: ActionControl): Promise<HostResult | null> {
+    if (near(point, NEAR_USE_M)) return null;
+    const r = await walkRequest(point, APPROACH_WITHIN_M, indoor, distanceM, ctl);
+    if (r.ok) return null;
+    return { result: classifyWalk(r), message: r.message.split('\n')[0] ?? '' };
+  }
+
+  /** Where an object stands, in global metres, from our position and its distance and bearing. */
+  const objectPoint = (m: FollowMe, o: AgentObject): { x: number; y: number } => {
+    const rad = (o.bearing * Math.PI) / 180;
+    return { x: m.x + o.dist * Math.sin(rad), y: m.y + o.dist * Math.cos(rad) };
+  };
+
+  /** The NPC a Talk step means: the one named so, else the nearest to the step's place. */
+  function findNpc(name: string, point: GlobalPoint): AgentObject | null {
+    const m = me();
+    if (!m) return null;
+    const want = name.trim().toLowerCase();
+    const npcs = api.nearby(60).filter((o) => o.kind === 'npc' || o.kind === 'vendor');
+    const named = npcs.filter((o) => o.name.toLowerCase() === want || (want.length >= 8 && o.name.toLowerCase().startsWith(want)));
+    const pool = named.length ? named : npcs;
+    const at = (o: AgentObject): number => { const p = objectPoint(m, o); return Math.hypot(p.x - point.x, p.y - point.y); };
+    return [...pool].sort((a, b) => at(a) - at(b)).find((o) => at(o) <= AT_PLACE_M) ?? null;
+  }
+
+  /** The carried item a Gem step means: its exact name, else (a label cut at 64 bytes) a name that starts with it. */
+  function findGem(name: string): AgentItem | null {
+    const want = name.trim().toLowerCase();
+    const items = api.inventory();
+    return items.find((i) => i.name.toLowerCase() === want) ?? items.find((i) => want.length >= 20 && i.name.toLowerCase().startsWith(want)) ?? null;
+  }
+
+  /**
+   * An indoor walk failed (no doorway route, or no progress): the rooms of a dungeon are often joined only by a portal (the Training Academy's
+   * training hall and its blacksmith and foreman rooms: no doorway route, Central Courtyard portal between). Hop through the nearest portal
+   * that is not the place's way out and walk again; null when no portal was used, else the result of the walk after it.
+   */
+  async function walkViaPortals(a: WalkAction, ctl: ActionControl, first: string): Promise<HostResult | null> {
+    const tried = new Set<number>();
+    const lbOf = (x: number, y: number): string => `${Math.floor(x / 192)},${Math.floor(y / 192)}`;
+    const goalLb = lbOf(a.point.x, a.point.y);
+    const m0 = me();
+    const originLb = m0 ? lbOf(m0.x, m0.y) : goalLb;
+    let last = first;
+    let used = 0;
+    let tooLate = false;
+    for (let hop = 0; hop < HOP_MAX && ctl.alive(); hop++) {
+      // A hop is a teleport: not one the step's time cannot finish.
+      if ((ctl.remainingMs?.() ?? Number.POSITIVE_INFINITY) < HOP_MIN_LEFT_MS) { last = `${last}; too little of the step's time left for a portal hop`; tooLate = true; break; }
+      const m = me();
+      if (!m) break;
+      const p = api.nearby(HOP_PORTAL_MAX_M)
+        .filter((o) => o.kind === 'portal' && !tried.has(o.guid) && !LEAVES_PLACE.test(o.name) && Math.abs(o.dz) <= SAME_STOREY_M)
+        .sort((x, y) => Math.hypot(x.dist, x.dz) - Math.hypot(y.dist, y.dz))[0];
+      if (!p) break;
+      tried.add(p.guid);
+      const at = objectPoint(m, p);
+      const place = { x: at.x, y: at.y, z: m.z + p.dz };
+      const got = await approach(place, true, p.dist, ctl);
+      if (got) {
+        if (got.result === 'attacked' || got.result === 'timeout') return got;
+        last = got.message;
+        continue;
+      }
+      if (!ctl.alive()) break;
+      const mark = api.currentSeq();
+      const u = await runUseStep(ctxFor(ctl), { kind: 'use-portal', id: 0 }, { point: mapCoordsText(place), usePortalDistance });
+      if (!u.ok) { last = u.message.split('\n')[0] ?? ''; continue; }
+      used++;
+      await waitArrival(ctl, mark);
+      const after = me();
+      // A portal that took the body out of both the landblock it set off in and the goal's (a way out, or deeper): no walk from there, the fallback
+      // runs. One that stays in either is a link of a chain (a connecting dungeon first, the goal's second).
+      if (after && lbOf(after.x, after.y) !== goalLb && lbOf(after.x, after.y) !== originLb) return { result: 'stuck', message: `left the goal's landblock through ${p.name} (hop ${used})` };
+      if (!ctl.alive()) break;
+      const r = await walkRequest(a.point, a.within, a.indoor, a.distanceM, ctl);
+      if (r.ok) return { result: 'ok', message: `${r.message.split('\n')[0] ?? ''} (through ${p.name})` };
+      if (r.attacked || r.aggro || /\btimed out\b/i.test(r.message)) return { result: classifyWalk(r), message: `${r.message.split('\n')[0] ?? ''} (after portal ${p.name})` };
+      last = r.message.split('\n')[0] ?? '';
+    }
+    return used > 0 || tooLate ? { result: 'stuck', message: `${last} (after ${used} portal hop${used === 1 ? '' : 's'})` } : null;
+  }
+
+  return {
+    position: me,
+
+    async walk(a: WalkAction, ctl: ActionControl): Promise<HostResult> {
+      const r = await walkRequest(a.point, a.within, a.indoor, a.distanceM, ctl);
+      if (!r.ok && a.indoor && !r.attacked && !r.aggro && HOPPABLE.test(r.message) && !NOT_HOPPABLE.test(r.message) && ctl.alive()) {
+        const hopped = await walkViaPortals(a, ctl, r.message);
+        if (hopped) return hopped;
+      }
+      return { result: classifyWalk(r), message: r.message.split('\n')[0] ?? '' };
+    },
+
+    async usePortal(a: PortalAction, ctl: ActionControl): Promise<HostResult> {
+      const got = await approach(a.point, a.indoor, a.distanceM, ctl);
+      if (got) return got;
+      if (!ctl.alive()) return { result: 'refused', message: 'stopped' };
+      const point = mapCoordsText(a.point);
+      // id 0 matches no object, so routeNodes takes the portal standing nearest the point (within 10 m).
+      const r = await runUseStep(ctxFor(ctl), { kind: 'use-portal', id: 0 }, { point, usePortalDistance });
+      if (r.ok) return { result: 'ok', message: r.message };
+      return { result: /not found near the point/.test(r.message) ? 'missing' : 'refused', message: r.message.split('\n')[0] ?? '' };
+    },
+
+    async talk(a: TalkAction, ctl: ActionControl): Promise<HostResult> {
+      const got = await approach(a.point, a.indoor, a.distanceM, ctl);
+      if (got) return got;
+      let npc = findNpc(a.name, a.point);
+      const end = now() + NPC_FIND_MS;
+      while (!npc && ctl.alive() && now() < end) { await sleep(500); npc = findNpc(a.name, a.point); }
+      if (!npc) return { result: 'missing', message: `${a.name} is not near the place` };
+      const mark = api.currentSeq();
+      const r = await runUseStep(ctxFor(ctl), { kind: 'use-object', name: npc.name, vt: { id: npc.guid, objectClass: 37 } }, { point: mapCoordsText(a.point), usePortalDistance });
+      // A teleporting NPC may send you before its reply line is read: portal space is the answer.
+      if (!(await until(ctl, () => entered(mark), r.ok ? TALK_TELEPORT_MS : 2000))) return { result: 'refused', message: `${npc.name}: ${r.message.split('\n')[0] ?? ''}; no teleport followed` };
+      await waitArrival(ctl, mark);
+      return { result: 'ok', message: `${npc.name} sent the character through` };
+    },
+
+    async recall(a: RecallAction, ctl: ActionControl): Promise<HostResult> {
+      if (a.spell !== null) {
+        const r = await runRecall(ctxFor(ctl), a.spell);
+        if (r.ok) return { result: 'ok', message: r.message };
+        return { result: /don't know a spell|recall point is skipped/i.test(r.message) ? 'missing' : 'refused', message: r.message.split('\n')[0] ?? '' };
+      }
+      api.stopMoving();
+      const mark = api.currentSeq();
+      const said = api.say(a.command ?? '');
+      if (!said.ok) return { result: 'refused', message: said.message };
+      if (!(await until(ctl, () => entered(mark), ENTER_PORTAL_MS))) return { result: 'refused', message: `${a.command}: no portal space in ${ENTER_PORTAL_MS / 1000} s` };
+      await waitArrival(ctl, mark);
+      return { result: 'ok', message: `recalled (${a.command})` };
+    },
+
+    async useGem(a: GemAction, ctl: ActionControl): Promise<HostResult> {
+      const gem = findGem(a.item);
+      if (!gem) return { result: 'missing', message: `${a.item} is not carried` };
+      api.stopMoving();
+      const mark = api.currentSeq();
+      const r = await api.use(gem.guid);
+      if (!(await until(ctl, () => entered(mark), ENTER_PORTAL_MS))) return { result: 'refused', message: `${gem.name}: ${r.message.split('\n')[0] ?? ''}; no portal space in ${ENTER_PORTAL_MS / 1000} s` };
+      await waitArrival(ctl, mark);
+      return { result: 'ok', message: `used ${gem.name}` };
+    },
+
+    halt(): void { api.stopMoving(); },
+  };
+}

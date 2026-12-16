@@ -50,6 +50,14 @@ runs-acgl2/
 # tools/dw-local-stream-sweep.ts runs (misses.json + screenshots)
 verification/local-stream-sweep/
 
+# tools/playtest/heap-sidecar.ts output: heap snapshots and profiles can hold session tokens and passwords, so they never get tracked
+*.heapsnapshot
+prof-*.json
+**/heap.jsonl
+**/shots.jsonl
+**/sidecar.log
+**/sidecar.stdout
+
 # acgl2-verify staging (tools/acgl2-verify-stage.sh): the parent tree for a live A/B job, never committed
 ab-parent.tgz
 ab-parent.sha

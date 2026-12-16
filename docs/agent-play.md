@@ -25,6 +25,14 @@ local or sim shard use a separate TEST build, made only with a build-time flag, 
 - **Prove it:** `bash tools/agent-build-proof.sh` builds a player bundle and a test bundle and checks all three outcomes (exit 0 = proven).
   This positive control is MANUAL: no workflow or vitest runs it (it costs two production builds), so run it when `main.ts`'s `DW_AGENT_BUILD && exposeApi` exposure or the `?agent` test start changes. The player-side guard, by contrast, runs on every image build (`check-built-assets.mjs`).
   Run it through the sim queue (`sim run --class work --caps node --mem 4 --repo dreamweave-web -- bash tools/agent-build-proof.sh`); each build takes minutes.
+- **No-draw mode (`?norender=1`, agent TEST build only):** a headless session on SwiftShader draws at about 13 fps and costs about 14 cores in the GPU
+  process; with `norender=1` the page never starts its rAF draw loop and the game runs from the worker beat the hidden-tab case uses
+  (`BackgroundTicker.forceStepping`, `startFrameLoop` in `dreamweave/perf/noRender.ts`). Simulation, network, physics, the agent API and the DOM UI run as
+  before; the world draw and the overlays that only paint the 3D view stop. A screenshot (`__acAgent.screenshot()`, so `ac_screenshot` / `ac_look`)
+  queues a capture and the next beat draws ONE frame for it. Measured 2026-12-12, one session in the world: 14.27 cores total (GPU 14.03) normally,
+  0.97 cores (GPU 0.82) with norender; `ac_walk_to` 60 m legs, `ac_observe` and both screenshot paths worked. Tools opt in with `AC_NORENDER=1`
+  (the playtest session passes explicit `params` to `gameUrl`, so for it only the env works, or `run-guides --sessions N`, which sets the param itself: see below; `--param norender=1` is for tools that read argv params) on `gameUrl` / `finalPageUrl` / the ac-agent daemon's page URL; a page screenshot of such a session goes through
+  `drawOneFrame(page)` (`tools/lib/draw-one-frame.ts`, called by the daemon's `/screenshot` and the playtest failure dump). A player bundle ignores the param, and `tools/check-built-assets.mjs` / `agent-build-proof.sh` fail a player bundle that still carries the `norender` literal.
 
 ### Phase 0 gate: one talk step and one hand-in step, driven by the bot
 
@@ -99,13 +107,40 @@ exits 2 (a stale `Content` copy next to the server executable is a possible caus
 
 **Run it** (same prerequisites as the Phase 0 gate: the TEST build, the owner's local ACE with `/test` enabled, a Developer-access character):
 `npx tsx tools/playtest/run-guides.ts --character "<name>" --playbook <file> --guide UnbiddenDoorHoltburg,FacilityHub`
-(`--list <file>`, `--all`, `--tier A|B|C`, `--chain tools/playtest/chains/onboarding.json`; `--repeat N --stop-on-fail`, `--optional`, `--shard i/n`,
-`--retries`, `--guide-timeout-s` (default `min(1800, 120 + 90 * actions)`), `--step-timeout-s`, `--run-timeout-s`, `--plan-only`).
+(`--list <file>`, `--all`, `--tier A|B|C`, `--chain tools/playtest/chains/onboarding.json`; `--repeat N --stop-on-fail`, `--optional`, `--travel`, `--pickups`, `--shard i/n`,
+`--retries`, `--guide-timeout-s` (default `min(1800, 120 + 90 * actions)`, plus 300 per travel action, at most 3600), `--step-timeout-s`, `--run-timeout-s`, `--plan-only`).
 The report goes to `verification/playtest/<utc>-<label>/` (gitignored): `report.json` (schema 1), `summary.md`, and for each failed guide a
 `<guideId>/a<attempt>-r<round>/` folder (one per attempt and round, so a retry never overwrites the first attempt) with `screenshot.png`, `chat-tail.txt` (the last 80 lines), `snapshot-stamps.txt`, `snapshot-inv.txt`, `plan.json` and `failure.txt`.
 The report is rewritten after every guide (a temp file and a rename, so a killed run leaves the last whole one). Every message, chat line and report text passes through `redactSecrets` (passwords).
 **Exit codes:** 0 at least one guide held and none failed | 1 a guide failed | 2 usage, setup, sha mismatch or an aborted batch | 3 wrong build | 4 guides were selected and none held (all skipped: nothing was verified; `summary.md` opens with a warning) | 10 preflight skip.
 
+- **Travel and pickups** (`--travel`, `--pickups`; both default off, so a plain run is exactly the Phase 1 run). `--travel`: every in-step `goto npc|step|set|loc|item`
+  becomes `/test navto <same args>` plus the agent following the route the server planned (`__acAgent.travel(indicator, {timeoutMs})`, the `ac_travel` tool; the route follower of
+  `packages/renderer/src/dreamweave/autoplay/travelController.ts` driven through the agent runtime). Setup gotos stay teleports. `--pickups` (schema 2 playbook): a stamp or
+  hasItem leaf with a known ground source is `locate item <wcid>`, then (a generator or linked item that is not on the ground) `regen item <wcid>` ONCE and a second walk to it, then
+  the existing `ac_pick_up`; a stamp leaf also checks that its stamp appeared in the step's stamp diff (the server stamps only generator-spawned items). An `ifMissing` pickup is skipped,
+  walk and all, when `assert item <wcid> >=1` already passes. **Every failure runs the action's fallback (the exact Phase 1 action) and the step is `wired`, never `pass`**: a navto ERR
+  (`noroute`, `otherrealm`, `graphfailed`, `targetgone`, `nothere`, `navdisabled`, `stopped`), no navto reply, a follower failure (`stuck`, `timeout`, ...), a refused regen, an absent item,
+  a refused pickup, an expected stamp that did not appear. A stuck walk after a travel is re-teleported with that travel's fallback goto (once; the guide is then `wired`). Each step's
+  `report.json` record carries `travel` / `pickups` entries (`outcome`, `reason`, `fallbackUsed`, `elapsedMs`), the guide record `fallbackSteps`, and the totals `travel` /
+  `pickups` (and two lines in `summary.md`) appear only when a step ran one. The guide budget grows by 300 s per travel action (at most 3600 s). `ac_travel` and `__acAgent.travel` exist
+  in the agent TEST build only: the follower has no player entry point, and `dwAgentTravel` joins the markers `check-built-assets.mjs` and `agent-build-proof.sh` refuse in a player bundle.
+  With one session and no `--dist`, a busy `--port` fails (exit 2, the same `PortBusyError` as the served bundle) unless `AC_BROWSER_PROFILE_DIR` or `--attach` is set: another port is another
+  origin, and the shared profile would import the 1.3-1.8 GB of game files again for it.
+- **Popups.** The run answers or closes every game popup as it opens (agent TEST build only: `__acAgent.dwDialogPolicy` / `dwPopupSweep`, `packages/renderer/src/dreamweave/dialogPolicy.ts`; the
+  property name joins the markers a player bundle must not carry). Only a run that asks for it (`--dialog-rules <file>`; the strict mode of step 3 will too) sets the policy at session start; any other run is unchanged, and a page without the policy gets a warning, not a setup failure. The policy: a dialog with exactly ONE button (an OK message or an NPC's PopupString) is
+  answered with that button at once, whatever its label; a Yes/No is answered by the first `--dialog-rules <file>` rule (a JSON array of `{ "text": "<regex>", "button": "Yes" }`) whose regex matches the text and whose
+  button the dialog has, else No (Cancel for a Done/Cancel box); an open Book or Examine window is closed by the runner's sweep after an action, never by the page tick (a book the agent just opened is still being read). GameUI lists the hand-placed fallback plates (no LayoutRenderer) in
+  `agentDialogs()` beside the DAT ones, so a DAT-less page is covered too. Every answer is a `dialog` event and a `dialogs` entry (text, button, why) on the step record in `report.json`. After
+  each action the runner reads the `modal` class (`openBlockingWindow`), waits up to 3 s for it to go, and a window still open fails the guide `runner` with exactly
+  `modal-left-open:<popup|message|confirm|dialog|book>`. The Training Academy's only popups are the Society Greeter's two PopUp emotes (OK-only); its NPCs 30995 and 30996 carry emote
+  action 62, which is ACE's AwardNoShareXP (XP, no dialog).
+- **Auto Fight bridge** (`ac_autoplay`, `__acAgent.autoplay({ attack, nav, questTarget? })`, agent TEST build only). The strict playtest fights through the player feature: the page method calls
+  `AutoPlayController.setRun(attack, nav)`, the HUD master button's own entry, never a DOM click, and returns once the run is going (it does not wait for a kill). `questTarget` (creature names or
+  weenie class ids) is ANDed with the engage filter for that run and dropped by every stop. The answer is `{ ok, stopReason?, targetDied?, message? }`: `stopReason` is the controller's last stop
+  (`died`, `no-weapon`, `thread`, `teleport`, `takeover`, `fault`, `player`) and `targetDied` counts the fought quest targets that died since the run was last started from off (a start while a run goes keeps
+  the count); both modules off pauses it and answers them. The runner's `AgentPort.autoplay` and `AgentPort.loot(container, match)` (`taken` = the guids that reached the pack) wrap the tools. The method is absent
+  unless `agentTestApiAllowed()` and `autoPlayAllowed()` (`guardAgentAutoplay`, automationEntry.ts), and `dwAgentAutoplay` joins the markers `check-built-assets.mjs` and `agent-build-proof.sh` refuse in a player bundle.
 - **Lost server.** A command with no reply AND no ping reply, a closed gate, or a gone agent daemon aborts the batch (exit 2); `report.json` names the
   guide it was on (`aborted.guide`, not recorded) and the ones not run (`pending`). `--resume <report.json>` keeps its records and runs only what is
   missing (the playbook must be the same). A timeout on one command while the ping still answers fails that guide as `env` and the batch goes on.
@@ -118,9 +153,52 @@ The report is rewritten after every guide (a temp file and a rename, so a killed
   `sim submit --class batch --no-page --account simb01 --budget 90m --source worktree:<abs worktree path> --repo dreamweave-web --label guides -- npx tsx tools/playtest/run-guides.ts --character "<name>" --playbook <file> --all --shard 1/2 --label guides-1`
   then `sim wait <job>` in the background with an outer `timeout`. The playbook file must be inside the worktree (or generated by the job); use
   `--shard i/n` to split a long selection over jobs (each needs its own account and daemon profile: pass `--profile`).
+- **Parallel sessions on one PC** (`--sessions N`, 1-8, default 1 = a single run exactly as before). One browser, ONE served copy of the game, N tabs, each logged in
+  as its own test account with its own ac-agent daemon (profile `<--profile>-s<k>`) and its own shard control. Session k plays shard k/N of the selection (after
+  `--shard`, if given), in this process, and the results are merged into ONE `report.json` / `summary.md`: each guide record gets a `session`, the header lists
+  `sessions` (the characters), the summary table gets a session column, `pending` and `aborted` are merged (an aborting session is named in the reason; one session
+  that throws is recorded as aborted and the others finish). With `--stop-on-fail` only the failing session stops.
+  - **Logins** from the environment, the way a single run reads them: `AC_ACCOUNT` / `AC_PASSWORD` (password defaults to the account name) for session 1, and
+    `AC_ACCOUNT_2..N` / `AC_PASSWORD_2..N` / `AC_CHARACTER_2..N` for the others (session 1's character is `--character` / `AC_CHARACTER`; a character left out is the
+    one the tab entered, read from the page, so an account with one character needs none). A missing, blank or repeated account, or `AC_URL` (it names one account),
+    exits 2 with every problem listed. Every account must be Developer-access for `/test`.
+  - **One origin.** The agent TEST build is built once (`vite build` into `dist/playtest/<stamp>`, one folder per HEAD + tracked diff + `VITE_` and `ACJS_` environment, so two
+    runs never empty a folder the other is serving; only the newest few are kept; a tree with no git HEAD is never reused; `--rebuild` always builds again into a folder of
+    its own; `--dist <dir>` serves a build you already have) and served by one static server, so the game files are imported into the browser's per-origin file system
+    ONCE for all tabs (the first session boots alone and imports; the others boot together after it). **This is a diagnostics-on TEST build** (the agent API and URL logins
+    are in it): serve it to a local browser only, never deploy it. The static server's origin is `http://127.0.0.1:<--port or the next free>/`: a `--port` that is
+    busy moves the run to the next free port, which is a NEW origin, so the browser imports the game files again (about 15 s warm disk, 1.3-1.8 GB of private file system
+    per origin); keep `--port` fixed and free. A launched browser always uses ONE persistent profile folder, `AC_BROWSER_PROFILE_DIR` or else `~/.cache/dw-playtest-profile`
+    (never a temporary folder per run), so later runs skip the import; one browser per folder, so a second run at once needs its own `AC_BROWSER_PROFILE_DIR`.
+    `AC_BASE` set = that page is used and nothing is built. The bundle needs no Vite per session (-145 MB each); the daemon starts as `node --import tsx` instead of
+    `npx tsx` (-100-130 MB each, no wrapper processes). Ctrl-C or a TERM shuts every session's daemon and the browser down before exiting 130.
+  - **No-draw by default.** With `--sessions` above 1 every tab opens with `norender=1` (the agent TEST build's no-draw mode, see above): the GPU process stops costing about 4 cores a tab, and a failure screenshot draws one frame on demand. `--render` draws the world as before (it sends `norender=0`, which also beats `AC_NORENDER=1`). One session keeps today's default (draws; `AC_NORENDER=1` still turns no-draw on for it).
+  - **Memory** is linear in sessions: measured 2026-12-12, one session is about 2.5 GB PSS at the default 1568x775 viewport (renderer 1.2 GB, GPU 0.6, Vite 0.26,
+    runner 0.17, daemon and wrappers 0.16, browser 0.13), the shared browser overhead is only about 120 MB. `--viewport WxH` sets the tab size; with `--sessions` above 1 it
+    defaults to 640x400 (about 180 MB less each). `samples.jsonl` in the run folder gets one line a minute (`--no-samples` turns it off): total PSS and CPU cores of the
+    run's process tree and per role, `memAvailableMb`, the load average (Linux or WSL). A browser you `--attach` to (the sim queue's case: a Windows msedge.exe the runner in WSL cannot see in /proc) is not in that tree, so each line also
+    carries a `browser` block read over DevTools: `cpuCores` and per-process-type `roles` (browser, renderer, gpu, utility; cores from `SystemInfo.getProcessInfo` cpuTime),
+    `tabs` (one row per session: main-thread `taskCores` and `scriptCores`, `jsHeapUsedMb`, `jsHeapTotalMb`; the compositor and GPU work a tab causes is in the process rows, not its own)
+    and, for a Windows browser, `workingSetMb` and `privateMb` from `Get-Process` (not PSS: working sets count shared pages once per process, so they over-state; never add them to `pssMb`).
+    A browser that is a Linux process is walked in /proc instead, so its PSS is in the totals (`browser.visibility` says which). CDP gives no renderer-to-tab join, so
+    per-process rows are browser-wide; only `tabs` is per session. CPU is counted over the processes present in two consecutive readings, so a process born or gone inside a minute adds nothing for it (the rate can under-state); the first reading has `cpuCores: null`. The last line is taken before the sessions close. Check `free -m` first: stop adding sessions
+    when available memory would fall under about 6 GB. Measured 2026-12-13 with `parallel-probe.ts` (3 sessions, 640x400, built bundle, one browser, the daemons as
+    `node --import tsx`, all three walking): total PSS 4.5 GB, so about 1.5 GB a session (renderers 1.05 GB each, the one GPU process 0.75 GB, daemons 0.12 GB each); the
+    first boot on a fresh origin took 35 s with the 14 s file import, a warm first boot 17 s, and the two tabs booting together about 44 s each. CPU is the limit, not
+    memory: the three tabs kept the GPU process (software GL, SwiftShader) at 11-13 cores of a 24-core machine, about 4 cores a tab.
+  - **A chain** (`--chain`) with N > 1 sessions needs `--repeat` of at least 2 (otherwise exit 2 with the reason): every session runs the WHOLE chain on its own account
+    and the rounds are split between them (session k plays rounds k, k+N, ...; the report numbers them 1..R). Never fewer sessions than there is work: `--sessions 4` over
+    two guides opens two. `--resume` works for a plain run (each session resumes its own slice; a chain never resumes).
+  - **The DevTools port** is chosen by the browser (`--remote-debugging-port=0`, read from `<profile>/DevToolsActivePort`), not probed and released: two runs started
+    together can no longer attach to each other's browser. One persistent profile folder still takes one run at a time (its lock); a run with no
+    `AC_BROWSER_PROFILE_DIR` makes and deletes its own temporary profile.
+  - `npx tsx tools/playtest/parallel-probe.ts --sessions 3 --seconds 300 --walk` opens the same sessions, walks the characters about and logs the same samples (for measuring
+    what a parallel run costs; it plays no guide).
 - **Tests:** `tests/verify-playtest-executor.ts` (fake shard and agent on a fake clock: pass, wired, every classification, retry and flaky, ifMissing,
-  deferred posts, unplanned latches, sha check, track refusals, resume, chains, stuck walking) and `tests/verify-playtest-run-guides.ts` (arguments,
-  chain file, report). Run them with `bash tools/sim-vitest.sh <files>` through the queue.
+  deferred posts, unplanned latches, sha check, track refusals, resume, chains, stuck walking, travel and pickups), `tests/verify-playtest-travel-glue.ts` (the page's `travel`, the `ac_travel` text and port,
+  the flags, the strict Vite port), `tests/verify-playtest-run-guides.ts` (arguments,
+  chain file, report) and `tests/verify-playtest-parallel.ts` (the split, the merged report against the serial run, logins, the DevTools port seam, the sampler, the
+  daemon command, the bundle). Run them with `bash tools/sim-vitest.sh <files>` through the queue.
 
 ## How to play (any Claude Code session in this repo)
 

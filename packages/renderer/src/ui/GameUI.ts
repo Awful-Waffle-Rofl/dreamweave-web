@@ -40364,6 +40364,16 @@ export class GameUI {
   /** AGENT — the open DialogFactory dialogs (renderTemplateDialog), for the agent API's observe / answer. */
   private agentDialogEntries: Array<{ el: HTMLElement; text: string; buttons: Array<{ label: string; onClick: () => void }> }> = [];
 
+  /**
+   * AGENT: list a hand-placed FALLBACK plate (no LayoutRenderer: a DAT-less boot, or a template that did not render) beside the DAT ones that
+   * renderTemplateDialog lists, so the agent API and the playtest dialog policy see the message, confirmation and popup plates whichever way they
+   * were drawn. Entries drop out once the plate leaves the page (agentDialogs filters on isConnected).
+   */
+  private registerAgentDialog(el: HTMLElement, text: string, buttons: Array<{ label: string; onClick: () => void }>): void {
+    this.agentDialogEntries = this.agentDialogEntries.filter((d) => d.el.isConnected);
+    this.agentDialogEntries.push({ el, text, buttons });
+  }
+
   /** AGENT — open dialogs, oldest first: their text and button labels (what a player reads on screen). */
   agentDialogs(): Array<{ text: string; buttons: string[] }> {
     this.agentDialogEntries = this.agentDialogEntries.filter((d) => d.el.isConnected);
@@ -40652,14 +40662,17 @@ export class GameUI {
 
     // DAT template button row: Yes on the left (x=80), No on the right
     // (x=240), both bottom-anchored so text growth pushes them down.
-    const yesBtn = this.buildDialogButton(getString(252760419) ?? 'Yes', () => respond(true));
+    const yesLabel = getString(252760419) ?? 'Yes';
+    const noLabel = getString(183569327) ?? 'No';
+    const yesBtn = this.buildDialogButton(yesLabel, () => respond(true));
     Object.assign(yesBtn.style, { left: '80px', bottom: '15px' });
     dialog.appendChild(yesBtn);
-    const noBtn = this.buildDialogButton(getString(183569327) ?? 'No', () => respond(false));
+    const noBtn = this.buildDialogButton(noLabel, () => respond(false));
     Object.assign(noBtn.style, { left: '240px', bottom: '15px' });
     dialog.appendChild(noBtn);
 
     document.body.appendChild(dialog);
+    this.registerAgentDialog(dialog, text, [{ label: yesLabel, onClick: () => respond(true) }, { label: noLabel, onClick: () => respond(false) }]);
     // Retail grows the plate when the text overflows its base 18px box
     // (Dialog::UpdatePopupSizeAndPosition). Measure after insertion.
     const textH = Number(msg.dataset.acContentHeight) || msg.offsetHeight;
@@ -40707,12 +40720,15 @@ export class GameUI {
       // The frame 0x1000047e centred (L3/R3) in the 400 plate: x 120, +4 inset.
       Object.assign(input.style, { position: 'absolute', left: '124px', top: '47px', width: '152px', height: '16px' });
       dialog.appendChild(input);
-      const done = this.buildDialogButton(getString(249282565) ?? 'Done', () => close(true));
+      const doneLabel = getString(249282565) ?? 'Done';
+      const cancelLabel = getString(194905964) ?? 'Cancel';
+      const done = this.buildDialogButton(doneLabel, () => close(true));
       Object.assign(done.style, { left: '80px', bottom: '15px' });
-      const cancel = this.buildDialogButton(getString(194905964) ?? 'Cancel', () => close(false));
+      const cancel = this.buildDialogButton(cancelLabel, () => close(false));
       Object.assign(cancel.style, { left: '240px', bottom: '15px' });
       dialog.append(done, cancel);
       document.body.appendChild(dialog);
+      this.registerAgentDialog(dialog, text, [{ label: doneLabel, onClick: () => close(true) }, { label: cancelLabel, onClick: () => close(false) }]);
       this.centerDialogOnWholePixels(dialog);
       this.confirmationDialog = dialog;
     }
@@ -41009,12 +41025,14 @@ export class GameUI {
     Object.assign(msg.style, { left: '15px', top: '15px' });
     dialog.appendChild(msg);
 
-    const okBtn = this.buildDialogButton(getString(228229507) ?? 'OK', onOk);
+    const okLabel = getString(228229507) ?? 'OK';
+    const okBtn = this.buildDialogButton(okLabel, onOk);
     okBtn.classList.add('ac-message-dialog-ok');
     Object.assign(okBtn.style, { left: '160px', bottom: '15px' });
     dialog.appendChild(okBtn);
 
     document.body.appendChild(dialog);
+    this.registerAgentDialog(dialog, text, [{ label: okLabel, onClick: onOk }]);
     // Dialog::UpdatePopupSizeAndPosition @ 004769b0 — grow the plate when
     // the text overflows its base 18px box.
     const textH = Number(msg.dataset.acContentHeight) || msg.offsetHeight;

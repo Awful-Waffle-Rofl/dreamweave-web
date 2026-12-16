@@ -88,24 +88,6 @@ describe('TextureManager.paletteCache — bounded LRU', () => {
 
 // ── TextureManager composite-palette texture cache ─────────────────────────
 
-describe('TextureManager.getTextureWithPalette — content-hash cache', () => {
-  function makeTM() {
-    const { db } = makeStubDb(() => null);
-    const tm = new TextureManager(db);
-    let decodes = 0;
-    // Monkey-patch the decode layer so we exercise the real caching logic in
-    // getTextureWithPalette without fabricating SurfaceTexture+Texture chains.
-    (tm as unknown as { getRGBAWithPalette: unknown }).getRGBAWithPalette = () => {
-      decodes++;
-      return { width: 1, height: 1, data: new Uint8Array([255, 0, 0, 255]) };
-    };
-    return { tm, decodes: () => decodes };
-  }
-
-
-
-
-});
 
 describe('hashPaletteColors', () => {
   it('is stable for equal content and discriminates differing content', () => {

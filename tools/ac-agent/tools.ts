@@ -29,6 +29,8 @@ export interface ToolOutput {
   isError?: boolean;
   /** The target died or went before the action (cast, attack): not an error (isError stays false), but a caller that needs the action DONE must read this. Set only when true. */
   targetGone?: boolean;
+  /** Structured fields a caller reads beside the text (ac_loot: the guids taken; ac_autoplay: the stop reason and the target-died count). Absent for every other tool. */
+  data?: Record<string, unknown>;
 }
 
 type Props = Record<string, { type: 'string' | 'number' | 'boolean'; description: string; enum?: string[] }>;
@@ -72,7 +74,50 @@ export const AC_WAIT_MAX_S = 100;
 
 // A target that died or went before the cast or swing (targetGone) is an expected outcome, not an error: the CLI's exit
 // code stays 0 and MCP's isError unset ("gone from view" read as a failure in a stream player's Bash, 2026-10-16 12:53).
-export const result = (r: AgentResult): ToolOutput => ({ text: r.message, isError: !r.ok && !r.targetGone, ...(r.targetGone ? { targetGone: true } : {}) });
+export const result = (r: AgentResult): ToolOutput => ({ text: r.message, isError: !r.ok && !r.targetGone, ...(r.targetGone ? { targetGone: true } : {}), ...(Array.isArray(r.taken) ? { data: { taken: r.taken } } : {}) });
+
+/** ac_travel's default budget (seconds): the playtest planner's TRAVEL_TIMEOUT_MS. */
+export const DEFAULT_TRAVEL_S = 120;
+/** The longest trip budget ac_travel accepts: the daemon answers an acting call after 240 s (callDeadline.ts), and a walk must end, with its own outcome, before that. */
+export const MAX_TRAVEL_S = 200;
+
+/** The page's TravelOutcome (dreamweave/autoplay/travelController.ts) as far as a caller reads it. */
+export interface TravelOutcomeData { result: 'arrived' | 'failed'; reason: string | null; stepsDone: number; elapsedMs: number; detail: string }
+
+/** `travel arrived after 12.3 s (3 steps)` / `travel failed (stuck) after 12.3 s (2 steps): detail`. parseTravelText reads it back. */
+export function formatTravelOutcome(o: TravelOutcomeData): string {
+  const head = `after ${(o.elapsedMs / 1000).toFixed(1)} s (${o.stepsDone} step${o.stepsDone === 1 ? '' : 's'})`;
+  return o.result === 'arrived' ? `travel arrived ${head}` : `travel failed (${o.reason ?? 'unknown'}) ${head}: ${o.detail}`;
+}
+
+export interface TravelAnswer { arrived: boolean; reason: string | null; elapsedMs: number | null; stepsDone: number | null }
+
+/** The inverse of formatTravelOutcome; null for any other text (an error line, a "still in progress" answer). */
+export function parseTravelText(text: string): TravelAnswer | null {
+  const m = /^travel (arrived|failed)(?: \(([a-z-]+)\))? after (\d+(?:\.\d+)?) s \((\d+) steps?\)/.exec(text);
+  if (!m) return null;
+  return { arrived: m[1] === 'arrived', reason: m[2] ?? null, elapsedMs: Math.round(Number(m[3]) * 1000), stepsDone: Number(m[4]) };
+}
+
+/** What the page's `travel` method answered, as a tool output: an outcome, or the daemon's `{ ok, message }` (a call that outlived its reply deadline, or an error). */
+export function travelOutput(raw: unknown): ToolOutput {
+  const o = raw as Partial<TravelOutcomeData> & { ok?: boolean; message?: string } | null;
+  if (o && (o.result === 'arrived' || o.result === 'failed')) {
+    return { text: formatTravelOutcome({ result: o.result, reason: o.reason ?? null, stepsDone: Number(o.stepsDone ?? 0), elapsedMs: Number(o.elapsedMs ?? 0), detail: String(o.detail ?? '') }), isError: o.result === 'failed' };
+  }
+  return { text: typeof o?.message === 'string' ? o.message : `travel answered something unexpected: ${JSON.stringify(raw)?.slice(0, 200)}`, isError: true };
+}
+
+/** The page's `autoplay` answer (dreamweave/autoplay/agentAutoplay.ts AgentAutoplayResult) as a tool output: the message, with the stop reason and the target-died count in `data`. */
+export function autoplayOutput(raw: unknown): ToolOutput {
+  const o = raw as { ok?: unknown; stopReason?: unknown; targetDied?: unknown; message?: unknown } | null;
+  if (o && typeof o.ok === 'boolean') {
+    const stopReason = typeof o.stopReason === 'string' ? o.stopReason : undefined;
+    const targetDied = typeof o.targetDied === 'number' ? o.targetDied : undefined;
+    return { text: typeof o.message === 'string' ? o.message : o.ok ? 'ok' : 'failed', isError: !o.ok, data: { ok: o.ok, ...(stopReason !== undefined ? { stopReason } : {}), ...(targetDied !== undefined ? { targetDied } : {}) } };
+  }
+  return { text: `autoplay answered something unexpected: ${JSON.stringify(raw)?.slice(0, 200)}`, isError: true, data: { ok: false } };
+}
 
 /**
  * What a game tool calls: one agent-API method by name. The local daemon
@@ -760,6 +805,45 @@ export const TOOLS: AgentTool[] = [
       }
       if (action === 'break') return withNotice(c, result(await c.call<AgentResult>('breakAllegiance', a.target ? [String(a.target)] : [])));
       return { text: `unknown action "${action}" (show, swear, break)`, isError: true };
+    },
+  },
+  {
+    name: 'ac_travel',
+    description: 'AGENT TEST BUILD ONLY (a player build has no travel method): follow the route the server planned for a Nav-to indicator, to the end. A playtest runner sends `/test navto ...` first (it sets indicator 0 to a test destination), then calls this. Answers "travel arrived after N s (K steps)" or "travel failed (reason) after N s (K steps): detail"; the reasons are noroute, otherrealm, nothere, targetgone, disabled, stopped, stuck, timeout, portal, talk, recall, gem, missing-item, attacked, unknown-step, cancelled, busy.',
+    props: {
+      ...PROFILE_PROP,
+      indicator: { type: 'number', description: 'Which Nav-to indicator to start and follow: 0 (default) is the quest pin, 1 to 5 a pin slot.' },
+      timeout_s: { type: 'number', description: `The whole trip's budget, seconds (default ${DEFAULT_TRAVEL_S}, max ${MAX_TRAVEL_S}); past it the trip is cancelled and fails with reason timeout.` },
+    },
+    async run(a) {
+      const c = callerFor(a.profile);
+      const indicator = a.indicator === undefined || a.indicator === '' ? 0 : Number(a.indicator);
+      const budgetS = a.timeout_s === undefined || a.timeout_s === '' ? DEFAULT_TRAVEL_S : Number(a.timeout_s);
+      if (!Number.isInteger(indicator) || indicator < 0 || indicator > 5) return { text: 'indicator must be an integer 0-5', isError: true };
+      if (!Number.isFinite(budgetS) || budgetS < 1) return { text: 'timeout_s must be a number of at least 1', isError: true };
+      const ms = Math.round(Math.min(budgetS, MAX_TRAVEL_S) * 1000);
+      const raw = await c.call<unknown>('travel', [indicator, { timeoutMs: ms }], ms + 30_000);
+      const cut = budgetS > MAX_TRAVEL_S ? `\n(timeout_s=${budgetS} was cut to ${MAX_TRAVEL_S} s, the longest one trip runs: call ac_travel again to keep going)` : '';
+      const out = travelOutput(raw);
+      return withNotice(c, { ...out, text: out.text + cut });
+    },
+  },
+  {
+    name: 'ac_autoplay',
+    description: 'AGENT TEST BUILD ONLY (a player build has no autoplay method): turn Auto Fight on or off through the HUD master button\'s own entry (AutoPlayController.setRun), as the player feature does it, never a click. attack and nav are the two modules (attack only = Fight; both = Patrol; nav only = the route with combat off; neither = stop). quest_target (creature names or weenie class ids, comma separated) narrows what it fights to those creatures, ANDed with the engage rule for this run and dropped when it stops. Returns at once with the run going (it does not wait for a kill). The answer names the last stop reason (died, no-weapon, thread, teleport, takeover, fault, player) and how many fought quest targets have died since the run was started; call it with both off to pause and read them.',
+    props: {
+      ...PROFILE_PROP,
+      attack: { type: 'boolean', description: 'The Attack module (default false).' },
+      nav: { type: 'boolean', description: 'The Nav module (default false). Both false stops Auto Fight.' },
+      quest_target: { type: 'string', description: 'Creature names or weenie class ids to fight, comma separated (e.g. "Sparring Golem" or "12698"). Default: whatever the engage rule allows.' },
+    },
+    required: [],
+    async run(a) {
+      const c = callerFor(a.profile);
+      const on = (v: unknown): boolean => v === true || v === 'true';
+      const list = a.quest_target === undefined || a.quest_target === null || String(a.quest_target).trim() === '' ? undefined : castListArg(a.quest_target);
+      const opts = { attack: on(a.attack), nav: on(a.nav), ...(list ? { questTarget: list } : {}) };
+      return withNotice(c, autoplayOutput(await c.call<unknown>('autoplay', [opts], 120_000)));
     },
   },
   act('ac_say', 'Type a line into chat exactly as a player would: plain text is said aloud; "/tell Name, msg", "/f msg", emotes like "*wave*" and the retail "/" commands work. A tell\'s name is everything before the first comma (retail): the answer says when the name part isn\'t the player it starts with ("/tell Claude Bulwark hi, there" goes to "Claude Bulwark hi"). "@" server commands are refused (agents play as players); @tell / @t work as /tell.', { text: { type: 'string', description: 'The chat line.' } }, ['text'], (a) => [String(a.text)]),

@@ -4,25 +4,26 @@
  *
  *   { schema: 1, runId, label, startedAt, server: { guidesSha, playbookSha }, clientSha, character,
  *     guides: [ { id, repeat?, tier, mode, attempt, result, flaky, classification, ms,
- *                 steps: [ { id, mode, pre, post, actions, stampDiff, ms } ],
+ *                 steps: [ { id, mode, pre, post, actions, stampDiff, ms, travel?, pickups?, dialogs? } ], fallbackSteps?,
  *                 failure: { step, reason, dumpDir } | null, firstFailure?: { step, reason, dumpDir } } ],
- *     totals: { guides, pass, wired, fail, skipped, flaky, ms, byClassification },
+ *     totals: { guides, pass, wired, fail, skipped, flaky, ms, byClassification, travel?, pickups?, actErrorButDone?, dialogs? },
  *     aborted: { guide, reason } | null, pending: [ids not run] }
  *
  * `result`: pass (plan mode `full` and every assertion held) | wired (held, but the plan used a shortcut: the shard wrote an outcome the guide's
  * own mechanism was not exercised for) | fail | skipped (not run to a verdict: the server refused to track it, the plan has nothing to run, or a chain
- * stopped before it). `classification` says why it did not pass (null for pass and wired): setup | guide-data | content | runner | env.
+ * stopped before it). `classification` says why it did not pass (null for pass and wired): setup | guide-data | content | runner | env | strict (a strict run only: the
+ * failure reason starts with `skip:<verb>`, `fallback:<why>` or `notpresent`, see strict.ts).
  * An aborted batch lists the guide it was on in `aborted.guide`; that guide is NOT in `guides`, so `--resume` runs it again.
  */
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { GuideMode, StepMode } from './planner.ts';
+import type { GuideMode, SetupItem, StepMode } from './planner.ts';
 import { redactSecrets } from './runner-core.ts';
 import type { GuideTier } from './playbook.ts';
 
 export type GuideResult = 'pass' | 'wired' | 'fail' | 'skipped';
-export type Classification = 'setup' | 'guide-data' | 'content' | 'runner' | 'env';
-export const CLASSIFICATIONS: readonly Classification[] = ['setup', 'guide-data', 'content', 'runner', 'env'];
+export type Classification = 'setup' | 'guide-data' | 'content' | 'runner' | 'env' | 'strict';
+export const CLASSIFICATIONS: readonly Classification[] = ['setup', 'guide-data', 'content', 'runner', 'env', 'strict'];
 
 export interface StampDiffEntry {
   name: string;
@@ -36,6 +37,28 @@ export interface StampDiffEntry {
 export type AssertOutcome = 'pass' | 'fail' | 'none' | 'latched';
 export type PostOutcome = AssertOutcome | 'deferred-pass' | 'deferred-fail' | 'deferred-pending';
 
+/** One `travel` action of a step (planner `--travel`): the server `navto` plus the agent following the route. */
+export interface TravelTrace {
+  /** `arrived`: the agent walked the route. `failed`: the navto was refused or the walk failed, and the action's fallback (the Phase 1 goto) ran. */
+  outcome: 'arrived' | 'failed';
+  /** Why it failed: the navto's ERR reason (`noroute`, `otherrealm`, ...), `noreply`, or the follower's typed reason (`stuck`, `timeout`, ...); null when it arrived. */
+  reason: string | null;
+  fallbackUsed: boolean;
+  elapsedMs: number;
+}
+
+/** One `pickUp` action of a step (planner `--pickups`). */
+export interface PickupTrace {
+  /** `real`: the agent picked the item up (and the stamp it was to write, if any, appeared). `fallback`: something failed and the Phase 1 action ran. `held`: ifMissing and the item was already carried, so nothing ran. */
+  outcome: 'real' | 'fallback' | 'held';
+  /** The failure that made it a fallback (`notpresent`, `regen:nogenerator`, `pickup`, `nostamp:<name>`, ...); null for `real` and `held`. */
+  reason: string | null;
+  fallbackUsed: boolean;
+  /** The item was respawned with `regen item` on the way. */
+  regen: boolean;
+  elapsedMs: number;
+}
+
 export interface StepRecord {
   id: string;
   mode: StepMode;
@@ -48,7 +71,20 @@ export interface StepRecord {
   ms: number;
   /** Set when `pre` is `latched`: the later step that already read done. */
   latchedBy?: string;
+  /**
+   * An agent act reported a failure, but the shard's post assertion for the step was false before the act and true after it, so the step is counted done
+   * (a door that teleports the player while `use` is still walking into it). The step's result is not downgraded: no shortcut stood in.
+   */
+  actErrorButDone?: boolean;
+  /** One entry per `travel` action the step ran (absent without `--travel`). */
+  travel?: TravelTrace[];
+  /** One entry per `pickUp` action the step ran (absent without `--pickups`). */
+  pickups?: PickupTrace[];
+  /** The dialogs the page's policy answered or closed during the step, in order: the text (or the closed window's name), the button (`close` for a window) and why (ok-only, rule, default-no, close). Absent when none. */
+  dialogs?: DialogTrace[];
 }
+
+export interface DialogTrace { text: string; button: string; why: string }
 
 export interface FailureInfo {
   step: string;
@@ -75,6 +111,12 @@ export interface GuideRecord {
   firstFailure?: FailureInfo;
   /** The later step that latched before its turn (an effect the planner does not model); the guide is then `wired`, never `pass`. */
   latchedBy?: string;
+  /** The steps where a travel or pickup fallback (the Phase 1 shortcut) ran, or a stuck walk was re-teleported with one; the guide is then `wired`, never `pass`. */
+  fallbackSteps?: string[];
+  /** Items the plan's setup gave (from `Plan.setupItems`, strict plans); present only when there were some, so a pass with setup-given items is visible. */
+  setupItems?: SetupItem[];
+  /** 1-based session (tab) that played the guide: set only by a `--sessions N` run with N > 1 (tools/playtest/parallel.ts). */
+  session?: number;
 }
 
 export interface Totals {
@@ -86,7 +128,18 @@ export interface Totals {
   flaky: number;
   ms: number;
   byClassification: Record<Classification, number>;
+  /** Travel actions run, by outcome (`failed`: the goto fallback ran). Present only when some step ran one. */
+  travel?: { arrived: number; failed: number };
+  /** Pickup actions run: `real` picked up, `fallback` the Phase 1 action ran, `held` skipped as already carried. Present only when some step ran one. */
+  pickups?: { real: number; fallback: number; held: number };
+  /** Steps whose agent act reported a failure the shard overrode (`StepRecord.actErrorButDone`). Present only when some step had one. */
+  actErrorButDone?: number;
+  /** Dialogs the page's policy answered or closed (`StepRecord.dialogs`). Present only when some step had one. */
+  dialogs?: number;
 }
+
+/** One tab of a parallel run: the 1-based session and the character it played (`null` when the run never learned it). */
+export interface SessionInfo { session: number; character: string | null }
 
 export interface Report {
   schema: 1;
@@ -96,6 +149,10 @@ export interface Report {
   server: { guidesSha: string | null; playbookSha: string };
   clientSha: string;
   character: string;
+  /** Present (true) only in a `--strict` run: no shortcut after setup, so `pass` means the guide was played for real. */
+  strict?: true;
+  /** Present only in a `--sessions N` run with N > 1: who played in which session. */
+  sessions?: SessionInfo[];
   guides: GuideRecord[];
   totals: Totals;
   aborted: { guide: string | null; reason: string } | null;
@@ -107,12 +164,18 @@ export interface Report {
 export const recordKey = (id: string, repeat?: number): string => (repeat !== undefined && repeat > 1 ? `${id}#${repeat}` : id);
 
 export function computeTotals(guides: readonly GuideRecord[]): Totals {
-  const t: Totals = { guides: guides.length, pass: 0, wired: 0, fail: 0, skipped: 0, flaky: 0, ms: 0, byClassification: { setup: 0, 'guide-data': 0, content: 0, runner: 0, env: 0 } };
+  const t: Totals = { guides: guides.length, pass: 0, wired: 0, fail: 0, skipped: 0, flaky: 0, ms: 0, byClassification: { setup: 0, 'guide-data': 0, content: 0, runner: 0, env: 0, strict: 0 } };
   for (const g of guides) {
     t[g.result]++;
     if (g.flaky) t.flaky++;
     t.ms += g.ms;
     if (g.classification !== null) t.byClassification[g.classification]++;
+    for (const st of g.steps) {
+      for (const x of st.travel ?? []) { t.travel ??= { arrived: 0, failed: 0 }; t.travel[x.outcome]++; }
+      for (const x of st.pickups ?? []) { t.pickups ??= { real: 0, fallback: 0, held: 0 }; t.pickups[x.outcome]++; }
+      if (st.actErrorButDone) t.actErrorButDone = (t.actErrorButDone ?? 0) + 1;
+      if (st.dialogs !== undefined && st.dialogs.length > 0) t.dialogs = (t.dialogs ?? 0) + st.dialogs.length;
+    }
   }
   return t;
 }
@@ -155,12 +218,16 @@ export interface ReportHeader {
   playbookSha: string;
   clientSha: string;
   character: string;
+  /** `--strict` run (see Report.strict). */
+  strict?: boolean;
+  /** A parallel run's sessions; absent for one session, so a single-session report is unchanged. */
+  sessions?: SessionInfo[];
 }
 
 export function buildReport(h: ReportHeader, guides: readonly GuideRecord[], aborted: Report['aborted'], pending: readonly string[]): Report {
   return {
     schema: 1, runId: h.runId, label: h.label, startedAt: h.startedAt, server: { guidesSha: h.guidesSha, playbookSha: h.playbookSha }, clientSha: h.clientSha,
-    character: h.character, guides: [...guides], totals: computeTotals(guides), aborted, pending: [...pending],
+    character: h.character, ...(h.strict ? { strict: true as const } : {}), ...(h.sessions ? { sessions: h.sessions } : {}), guides: [...guides], totals: computeTotals(guides), aborted, pending: [...pending],
   };
 }
 
@@ -187,6 +254,13 @@ export function asciiEscape(s: string): string {
 export const NOTHING_HELD_WARNING = (t: Totals): string =>
   `WARNING: no guide held: ${t.fail} failed, ${t.skipped} skipped, 0 passed or wired. NOTHING WAS VERIFIED by this run (exit code 4 when only skips).`;
 
+/** The STRICT header's list of items setup gave, per guide; nothing when no guide's plan gave any. */
+function setupItemLines(guides: readonly GuideRecord[]): string[] {
+  const rows = guides.filter((g) => g.setupItems !== undefined && g.setupItems.length > 0);
+  if (rows.length === 0) return [];
+  return ['- items given in setup, not earned in play: ' + rows.map((g) => `${recordKey(g.id, g.repeat)}: ${g.setupItems!.map((i) => `${i.name ?? i.wcid} (${i.wcid}, for ${i.step})`).join(', ')}`).join('; '), ''];
+}
+
 /** summary.md as lines. ASCII only (non-ASCII text is escaped as \\uXXXX). */
 export function renderSummary(r: Report): string[] {
   return renderSummaryRaw(r).map((l) => asciiEscape(redactSecrets(l)));
@@ -198,7 +272,10 @@ function renderSummaryRaw(r: Report): string[] {
     `# Playtest run ${r.runId}`,
     '',
     ...(t.guides > 0 && t.pass + t.wired === 0 ? [`**${NOTHING_HELD_WARNING(t)}**`, ''] : []),
+    ...(r.strict ? ['**STRICT RUN**: after setup no teleport, give, spawn, kill credit, stamp write or respawn was allowed and no fallback ran; a pass here means the guide was played for real.', ''] : []),
+    ...(r.strict ? setupItemLines(r.guides) : []),
     `- character: ${r.character}`,
+    ...(r.sessions ? [`- sessions: ${r.sessions.length} (${r.sessions.map((s) => `${s.session}: ${s.character ?? '?'}`).join(', ')})`] : []),
     `- client: ${r.clientSha}`,
     `- server guides sha: ${r.server.guidesSha ?? 'not reported'} (playbook ${r.server.playbookSha})`,
     `- guides: ${t.guides}  pass ${t.pass}  wired ${t.wired}  fail ${t.fail}  skipped ${t.skipped}  flaky ${t.flaky}  (${sec(t.ms)})`,
@@ -207,13 +284,18 @@ function renderSummaryRaw(r: Report): string[] {
   if (rs) out.push(`- rounds: ${rs.rounds}  held ${rs.held}  streak ${rs.streak}`);
   const cls = CLASSIFICATIONS.filter((c) => t.byClassification[c] > 0).map((c) => `${c} ${t.byClassification[c]}`);
   if (cls.length > 0) out.push(`- not passed, by classification: ${cls.join(', ')}`);
+  if (t.travel) out.push(`- travel: ${t.travel.arrived} arrived, ${t.travel.failed} failed (the goto fallback ran)`);
+  if (t.pickups) out.push(`- pickups: ${t.pickups.real} real, ${t.pickups.fallback} fallback (the Phase 1 action ran), ${t.pickups.held} already held`);
+  if (t.actErrorButDone) out.push(`- act errors the shard overrode: ${t.actErrorButDone} step(s) (the agent reported a failure, the step's post assertion went from false to true)`);
+  if (t.dialogs) out.push(`- dialogs answered by the page's policy: ${t.dialogs} (the text and button of each are on its step record in report.json)`);
   if (r.aborted) out.push(`- ABORTED${r.aborted.guide ? ` on ${r.aborted.guide}` : ''}: ${r.aborted.reason}`);
   if (r.pending.length > 0) out.push(`- not run (${r.pending.length}): ${r.pending.join(', ')}`);
-  out.push('', '| guide | tier | mode | result | class | try | time | detail |', '|---|---|---|---|---|---|---|---|');
+  const bySession = r.guides.some((g) => g.session !== undefined);
+  out.push('', `| guide |${bySession ? ' session |' : ''} tier | mode | result | class | try | time | detail |`, `|---|${bySession ? '---|' : ''}---|---|---|---|---|---|---|`);
   for (const g of r.guides) {
     const f = g.failure ?? g.firstFailure;
     const detail = f ? `${f.step}: ${f.reason}${g.flaky ? ' (first try)' : ''}` : '';
-    out.push(`| ${cell(recordKey(g.id, g.repeat))} | ${g.tier} | ${g.mode} | ${g.result}${g.flaky ? ' (flaky)' : ''}${g.latchedBy ? ` (latched by ${g.latchedBy})` : ''} | ${g.classification ?? '-'} | ${g.attempt} | ${sec(g.ms)} | ${cell(detail.slice(0, 200))} |`);
+    out.push(`| ${cell(recordKey(g.id, g.repeat))} |${bySession ? ` ${g.session ?? '-'} |` : ''} ${g.tier} | ${g.mode} | ${g.result}${g.flaky ? ' (flaky)' : ''}${g.latchedBy ? ` (latched by ${g.latchedBy})` : ''}${g.setupItems && g.setupItems.length > 0 ? ` (setup gave ${g.setupItems.length} item${g.setupItems.length === 1 ? '' : 's'})` : ''} | ${g.classification ?? '-'} | ${g.attempt} | ${sec(g.ms)} | ${cell(detail.slice(0, 200))} |`);
   }
   const failed = r.guides.filter((g) => g.failure !== null);
   if (failed.length > 0) {
@@ -225,7 +307,7 @@ function renderSummaryRaw(r: Report): string[] {
     }
   }
   const wired = r.guides.filter((g) => g.result === 'wired');
-  if (wired.length > 0) out.push('', '## Wired (held, but a shortcut stood in for a step)', '', ...wired.map((g) => `- ${recordKey(g.id, g.repeat)} (plan mode ${g.mode})`));
+  if (wired.length > 0) out.push('', '## Wired (held, but a shortcut stood in for a step)', '', ...wired.map((g) => `- ${recordKey(g.id, g.repeat)} (plan mode ${g.mode}${g.fallbackSteps && g.fallbackSteps.length > 0 ? `; fallback ran at ${g.fallbackSteps.join(', ')}` : ''})`));
   return out;
 }
 
@@ -238,14 +320,34 @@ export interface ReportFs {
 const REAL_FS: ReportFs = { mkdirSync, writeFileSync, renameSync };
 
 /**
- * Write report.json and summary.md into `dir` (created). Each file is written to a temp name and renamed, so a reader (or `--resume`) never sees half
- * of one and a failed write leaves the previous file intact. Both texts pass through redactSecrets (belt and braces: the executor already does).
+ * The report with `mask` applied to its free-text fields only: every step's action lines, a failure's step and reason (and a flaky guide's first one) and the
+ * abort reason. Ids, names, counts and enums are never touched, so a short or common password (`true`, `test`) cannot corrupt a field a reader parses (`--resume`).
  */
-export function writeReport(dir: string, r: Report, fs: ReportFs = REAL_FS): void {
+export function maskReportText(r: Report, mask: (text: string) => string): Report {
+  const fail = (f: FailureInfo): FailureInfo => ({ ...f, step: mask(f.step), reason: mask(f.reason) });
+  return {
+    ...r,
+    guides: r.guides.map((g) => ({
+      ...g,
+      steps: g.steps.map((st) => ({ ...st, actions: st.actions.map(mask) })),
+      failure: g.failure ? fail(g.failure) : null,
+      ...(g.firstFailure ? { firstFailure: fail(g.firstFailure) } : {}),
+    })),
+    aborted: r.aborted ? { ...r.aborted, reason: mask(r.aborted.reason) } : null,
+  };
+}
+
+/**
+ * Write report.json and summary.md into `dir` (created). Each file is written to a temp name and renamed, so a reader (or `--resume`) never sees half
+ * of one and a failed write leaves the previous file intact. Both texts pass through redactSecrets (belt and braces: the executor already does), and `mask`
+ * (a parallel run's session passwords) is applied to the free-text fields only (maskReportText), never to the serialized text.
+ */
+export function writeReport(dir: string, r: Report, fs: ReportFs = REAL_FS, mask: ((text: string) => string) | null = null): void {
   fs.mkdirSync(dir, { recursive: true });
   const put = (name: string, text: string): void => { const tmp = join(dir, `.${name}.tmp`); fs.writeFileSync(tmp, text); fs.renameSync(tmp, join(dir, name)); };
-  put('report.json', redactSecrets(JSON.stringify(r, null, 2)) + '\n');
-  put('summary.md', renderSummary(r).join('\n') + '\n');
+  const m = mask === null ? r : maskReportText(r, mask);
+  put('report.json', redactSecrets(JSON.stringify(m, null, 2)) + '\n');
+  put('summary.md', renderSummary(m).join('\n') + '\n');
 }
 
 export class ReportError extends Error {}

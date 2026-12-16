@@ -1,11 +1,12 @@
 /**
- * Playbook v1: the file an ACE exporter writes for the quest-playtest runner (the contract is fixed by the exporter; this module only reads it).
+ * Playbook v1 (schema 2 adds `carriers` and `items`, below): the file an ACE exporter writes for the quest-playtest runner (the contract is fixed by the exporter; this module only reads it).
  *
  *   { "schema": 1, "guidesSha": "<16 hex>",
  *     "guides":  { "<guideId>": <the guide JSON exactly as in Content/quest-guides/<id>.json> },
  *     "dropped": [ { "file": "...", "reason": "..." } ],
  *     "writers": { "<stamp name lowercased>": [ { "wcid", "trigger", "itemWcid", "itemName" } ] },
- *     "weenies": { "<wcid>": { "type": <WeenieType number>, "name": "..." | null } }   (not every wcid is present) }
+ *     "weenies": { "<wcid>": { "type": <WeenieType number>, "name": "..." | null } }   (not every wcid is present),
+ *     schema 2 only: "carriers": { "<stamp lowercased>": [<itemWcid>] }, "items": { "<wcid>": [ { "kind": ..., ... } ] } }
  *
  * The guide schema is `Content/quest-guides/README.md` in ACE. This file types and validates the part a planner reads (ids, steps, conditions,
  * pins, landblock sets, requires, untrackOnLeave, tier). Keys the planner never reads are not checked, because the ACE server is the authority
@@ -83,8 +84,20 @@ export interface WeenieInfo {
   name: string | null;
 }
 
+/**
+ * One way to obtain an item (schema 2). Known kinds: create{source,destination}, placed{landblock}, generated{source}, treasure{source,profile},
+ * give{source}, recipe{recipe}; any other kind is passed through as {kind, detail}. Only `kind` is validated.
+ */
+export interface ItemSource {
+  kind: string;
+  [field: string]: unknown;
+}
+
+/** A source a player can walk to and pick up from the ground: a placed object or a generator's spawn. */
+export const isGroundSource = (s: ItemSource): boolean => s.kind === 'placed' || s.kind === 'generated';
+
 export interface Playbook {
-  schema: 1;
+  schema: 1 | 2;
   guidesSha: string;
   guides: Record<string, Guide>;
   dropped: Array<{ file: string; reason: string }>;
@@ -92,6 +105,10 @@ export interface Playbook {
   writers: Record<string, Writer[]>;
   /** Keyed by the wcid as a decimal string. */
   weenies: Record<string, WeenieInfo>;
+  /** Schema 2: stamp name (lowercased) -> the item wcids that write it when picked up. Absent in a schema 1 playbook. */
+  carriers?: Record<string, number[]>;
+  /** Schema 2: item wcid (decimal string) -> its sources. A wanted wcid absent here has an unknown source; an empty list means no sources. */
+  items?: Record<string, ItemSource[]>;
 }
 
 export class PlaybookError extends Error {
@@ -232,7 +249,7 @@ function checkGuide(key: string, g: unknown, out: string[]): void {
 export function playbookIssues(v: unknown): string[] {
   const out: string[] = [];
   if (!isObj(v)) return ['the playbook must be a JSON object'];
-  if (v.schema !== 1) out.push(`schema: expected 1, found ${JSON.stringify(v.schema)}`);
+  if (v.schema !== 1 && v.schema !== 2) out.push(`schema: expected 1 or 2, found ${JSON.stringify(v.schema)}`);
   if (typeof v.guidesSha !== 'string' || !SHA_RE.test(v.guidesSha)) out.push('guidesSha: expected 16 lowercase hex characters');
 
   if (!isObj(v.guides)) out.push('guides: an object keyed by guide id is required');
@@ -262,6 +279,24 @@ export function playbookIssues(v: unknown): string[] {
     if (!/^[1-9][0-9]*$/.test(wcid)) out.push(`weenies.${wcid}: the key must be a decimal wcid`);
     if (!isObj(w) || typeof w.type !== 'number' || !Number.isInteger(w.type) || (w.name !== null && w.name !== undefined && typeof w.name !== 'string')) out.push(`weenies.${wcid}: needs an integer type and a string or null name`);
   }
+
+  if (v.carriers !== undefined) {
+    if (!isObj(v.carriers)) out.push('carriers: an object keyed by lowercased stamp name is required');
+    else for (const [stamp, list] of Object.entries(v.carriers)) {
+      if (stamp !== stamp.toLowerCase()) out.push(`carriers.${stamp}: the key must be lowercase`);
+      if (!Array.isArray(list) || !list.every(isPosInt)) out.push(`carriers.${stamp}: an array of wcids (positive integers) is required`);
+    }
+  }
+  if (v.items !== undefined) {
+    if (!isObj(v.items)) out.push('items: an object keyed by wcid is required');
+    else for (const [wcid, list] of Object.entries(v.items)) {
+      if (!/^[1-9][0-9]*$/.test(wcid)) out.push(`items.${wcid}: the key must be a decimal wcid`);
+      if (!Array.isArray(list)) { out.push(`items.${wcid}: an array of sources is required`); continue; }
+      list.forEach((src, i) => {
+        if (!isObj(src) || typeof src.kind !== 'string' || src.kind === '') out.push(`items.${wcid}[${i}]: a source must be an object with a string kind`);
+      });
+    }
+  }
   return out;
 }
 
@@ -278,7 +313,10 @@ export function validatePlaybook(v: unknown): Playbook {
   for (const [k, list] of Object.entries(raw.writers as Record<string, Obj[]>)) {
     writers[k] = list.map((w) => ({ wcid: w.wcid as number, trigger: w.trigger as string, itemWcid: (w.itemWcid as number | null | undefined) ?? null, itemName: (w.itemName as string | null | undefined) ?? null }));
   }
-  return { schema: 1, guidesSha: raw.guidesSha as string, guides, dropped: raw.dropped as Playbook['dropped'], writers, weenies: raw.weenies as Playbook['weenies'] };
+  const pb: Playbook = { schema: raw.schema as 1 | 2, guidesSha: raw.guidesSha as string, guides, dropped: raw.dropped as Playbook['dropped'], writers, weenies: raw.weenies as Playbook['weenies'] };
+  if (raw.carriers !== undefined) pb.carriers = raw.carriers as Record<string, number[]>;
+  if (raw.items !== undefined) pb.items = raw.items as Record<string, ItemSource[]>;
+  return pb;
 }
 
 /** Parse playbook JSON text and validate it. Throws PlaybookError (a JSON syntax error is reported as an issue). */

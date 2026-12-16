@@ -14,7 +14,8 @@ import { scrollSellerLines, type ShopOffer, type ShopVendor } from './shops.ts';
 import type { MapCoords } from '../../packages/renderer/src/ui/MapMarkers.ts';
 
 /** Tools a player has no use for (the supervisor starts and stops sessions) or that aren't for one character. */
-const NOT_FOR_PLAYERS = new Set(['start', 'stop', 'sessions', 'enter_world', 'status', 'click', 'trace', 'keys']);
+/** `travel` only exists in the agent test build, which a stream player never gets. */
+const NOT_FOR_PLAYERS = new Set(['start', 'stop', 'sessions', 'enter_world', 'status', 'click', 'trace', 'keys', 'travel']);
 
 /** The agent CLI's tool names for the brief's {{TOOLS}} (the list `./ac help` would print, without its 14 KB of descriptions). */
 export function playerToolNames(names: readonly string[]): string {

@@ -150,6 +150,9 @@ import { autoSortWieldOptions, runWearStep, wearReplaceRefusal } from './dreamwe
 import { diagnosticsOn, reporterMode } from './dreamweave/diagnostics.js';
 import { DW_DIAG_BUILD } from './dreamweave/diagBuild.js';
 import { DW_AGENT_BUILD } from './dreamweave/agentBuild.js';
+import { makeAgentTravel } from './dreamweave/autoplay/agentTravel.js';
+import { createDialogPolicy, type DialogRule } from './dreamweave/dialogPolicy.js';
+import { makeAgentAutoplay } from './dreamweave/autoplay/agentAutoplay.js';
 import { localDatPhaseTable, localStreamApplies } from './dreamweave/localDats/config.js';
 import { acgl2SearchFor } from './dreamweave/acgl2/switch.js';
 import type { BootNoticeHandle } from './boot/BootNotice.js';
@@ -169,7 +172,7 @@ import { createFarTerrainDriver } from './dreamweave/gfx/farTerrain.js';
 import { notify as tipsNotify, notifyLevel as tipsNotifyLevel, setTipsKeyRegistrySource, setTipsTargetModeProbe, showTipsNotice, tipsUrlOverrideActive, visibleModal } from './dreamweave/tips/index.js';
 import { createSlowPromptDriver, handOverSlowPrompt, prepareSlowPrompt, slowPromptArmed, type RunSlowPromptDeps, type SlowPromptDriver } from './dreamweave/gfx/slowPrompt.js';
 import { loadTierMeta } from './dreamweave/gfx/tierMeta.js';
-import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, createAutoPlayDebugRun, createAutoPlayZoneGetter, guardStartAgent, guardStartAutoPlay, guardStartTestAgent, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
+import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, createAutoPlayDebugRun, createAutoPlayZoneGetter, guardAgentAutoplay, guardStartAgent, guardStartAutoPlay, guardStartTestAgent, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
 import { skyFog, skyLights } from '@ac/world-geom/records/skyLight.js';
@@ -252,6 +255,7 @@ import { bridgeConnectApi } from './launcher/ConnectScreen.js';
 import { TabRelay, relayStateBeat, type RelayCall } from './agent/relayTab.js';
 import { RelayLink, type LinkSocket } from './agent/relayLink.js';
 import { BackgroundTicker } from './scene/BackgroundTicker.js';
+import { captureTimeoutMs, noRenderMode as noRenderModeFor, skipWorldDraw, startFrameLoop } from './dreamweave/perf/noRender.js';
 import { installWorkerTimers, makeTimersWorker } from './scene/workerTimers.js';
 import { ClaudeControl, isTakeoverInput } from './agent/claudeControl.js';
 import { UNPAIR_FRAME, pairFrame, pairingLine, parsePairingCommand, readRelayOptIn, readRevokedBefore, relayOptInKey, writeRelayOptIn, writeRevokedBefore } from './agent/claudePairing.js';
@@ -2424,6 +2428,8 @@ async function main() {
   preworldReporter?.bootStage('renderer_init');
   await new Promise(r => setTimeout(r, 50));
 
+  // DreamWeave agent test build only (DW_AGENT_BUILD): `?norender=1` runs the game from the worker beat with no draw loop (dreamweave/perf/noRender.ts).
+  const noRenderMode = noRenderModeFor(window.location.search);
   const sceneManager = new SceneManager({
     clearColor: 0x87ceeb,
     fogColor: 0x87ceeb,
@@ -19826,7 +19832,8 @@ async function main() {
         characterList: () => gameUI.characterSelectList(),
         enterCharacter: (name) => gameUI.enterCharacterNamed(name),
         showGoal: (text) => { if (text) gameUI.addSystemMessage(`[Claude] Goal: ${text}`, chatColorFor(ChatMessageType.System), ChatMessageType.System); },
-        screenshot: () => sceneManager.captureNextFrame(),
+        // Under norender no frame is ever drawn on its own: the capture queues, the next beat draws ONE frame for it (skipWorldDraw).
+        screenshot: () => sceneManager.captureNextFrame(captureTimeoutMs(noRenderMode), noRenderMode ? () => gameUI.worldHiddenByPortalSpace : undefined),
         // The hosted connector's journal: this browser, per bridge + account + character.
         journalLoad: () => {
           try { const raw = localStorage.getItem(`${relayKey()}:journal:${(worldCharacterName ?? '').toLowerCase()}`); return raw ? JSON.parse(raw) : null; } catch { return null; }
@@ -20255,7 +20262,38 @@ async function main() {
       // player bundle folds this branch away, and tools/check-built-assets.mjs fails the build if either marker below survives in it.
       if (DW_AGENT_BUILD && exposeApi) {
         document.documentElement.dataset.dwAgentApi = 'exposed';
-        (window as unknown as { __acAgent: unknown }).__acAgent = agentApi.surface();
+        const agentSurface = agentApi.surface();
+        // The route follower (dreamweave/autoplay/agentTravel.ts) is part of the TEST surface only; the playtest executor drives it after a `/test navto`.
+        agentSurface.travel = makeAgentTravel({ api: agentApi, nav: () => navSession, log: (t) => console.log(`[AC:Agent] ${t}`) });
+        // The strict playtest's dialog policy (dreamweave/dialogPolicy.ts), also TEST surface only: the runner sets its rules once, the page answers
+        // popups and Yes/No boxes at once on the agent tick, and `dwPopupSweep` is what the runner reads after each action.
+        const dialogPolicy = createDialogPolicy({
+          dialogs: () => gameUI.agentDialogs(),
+          answer: (label, index) => gameUI.agentAnswerDialog(label, index),
+          openWindows: () => gameUI.agentOpenWindows(),
+          closeWindow: (name) => gameUI.agentCloseWindow(name),
+          modal: () => gameUI.openBlockingWindow(),
+          emit: (text) => agentApi.push('dialog', text),
+        }, DW_AGENT_BUILD);
+        if (dialogPolicy) {
+          agentSurface.dwDialogPolicy = (rules: DialogRule[]) => { try { return dialogPolicy.setRules(rules); } catch (e) { return { ok: false, message: (e as Error).message }; } };
+          agentSurface.dwPopupSweep = () => dialogPolicy.sweep();
+          const prevFrameTick = agentFrameTick;
+          agentFrameTick = (mark, routineParts) => {
+            prevFrameTick?.(mark, routineParts);
+            try { dialogPolicy.tick(); } catch (e) { agentTickFault('dialog policy', e); }
+          };
+        }
+        // Auto Fight through the HUD's own entry (AutoPlayController.setRun), TEST surface only (dreamweave/autoplay/agentAutoplay.ts); null (nothing added) unless the guard allows.
+        const agentAutoplay = guardAgentAutoplay(() => makeAgentAutoplay({
+          controller: () => autoPlay,
+          threadState: () => threadZoneFeed.state,
+          events: agentApi,
+          log: (t) => console.log(`[AC:Agent] ${t}`),
+          describe: (guid) => { const o = serverObjectManager?.getObject(guid); return o ? { name: o.name, wcid: o.weenieClassId } : null; },
+        }));
+        if (agentAutoplay) agentSurface.autoplay = agentAutoplay;
+        (window as unknown as { __acAgent: unknown }).__acAgent = agentSurface;
         console.log('[AC:Agent] window.__acAgent ready (docs/agent-play.md)');
       }
     }
@@ -22209,7 +22247,8 @@ async function main() {
     const now = frameClock.next(frameTime, workStart);
     if (draw) updateNavLines(now);
     framePhases.mark(PHASE.nav);
-    if (draw) { updateNametags(now); updateQuestMarkers(now); updatePinBeams(); updatePinMapIcons(); updatePatrolMarkers(now); goArrow?.frame(); }
+    if (draw) { updateNametags(now); updateQuestMarkers(now); updatePinBeams(); updatePatrolMarkers(now); goArrow?.frame(); }
+    updatePinMapIcons(); // DOM (the radar's pin dots), not a 3D overlay: it runs on a norender or hidden-tab beat too
     framePhases.mark(PHASE.tags);
     // The automation tick marks its own phases (agent, routine, ub, mag).
     if (agentFrameTick && now - agentTickAt >= 100) { agentTickAt = now; agentFrameTick(frameMark, frameRoutineParts); }
@@ -23410,7 +23449,7 @@ async function main() {
     // The opaque tunnel covers the canvas then, and a frame drawn under it
     // only competed with the portal-space gate's prefetch (the full sky's
     // layers held the warm login gate ~1.5 s on SwiftShader, 2026-10-05).
-    if ((!draw && !sceneManager.capturePending) || gameUI.worldHiddenByPortalSpace) { sceneManager.skipDraw(); }
+    if (skipWorldDraw(draw, sceneManager.capturePending, gameUI.worldHiddenByPortalSpace)) { sceneManager.skipDraw(); }
     else {
       updateIndoorView(); // the indoor view's record and context for this frame, before the world draw
       renderWorldGated();
@@ -23492,7 +23531,7 @@ async function main() {
   }
 
 
-  animate();
+  startFrameLoop({ noRender: noRenderMode, ticker: backgroundTicker, animate });
 
   // DEBT.main-ts-extractions — GameUI's world services, injected (UIHost.ts)
   // instead of read back from window.__ac. Installed at the same point the
