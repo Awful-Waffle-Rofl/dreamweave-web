@@ -19,6 +19,9 @@ import { agentPageUrl, pageScreenshotJpeg } from '../tools/ac-agent/daemon.ts';
 import { makeDumpFailure } from '../tools/playtest/runner-core.ts';
 import { drawOneFrame, DRAW_ONE_FRAME_TIMEOUT_MS } from '../tools/lib/draw-one-frame.ts';
 import { finalPageUrl, gameUrl, withToolNoRender } from '../tools/lib/game-session.ts';
+import type { Acgl2Dats, Acgl2Health, FrameStats } from '../packages/acgl2/src/index.ts';
+import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
+import { Acgl2FeedHub } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 
 function fakeWorker() {
   return { posted: [] as unknown[], onmessage: null as ((e: MessageEvent) => void) | null, terminated: false,
@@ -312,5 +315,69 @@ describe('the screenshot callers draw a frame first, on a norender page only', (
       expect(bare).toEqual(['screenshot']);
       expect(existsSync(join(dir, 'c', 'failure.txt'))).toBe(true);
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe('?norender=1 through acgl2\'s real draw hook (the real install, a real SceneManager, the real ticker and draw decision)', () => {
+  const STATS = { draws: 1, glCalls: 1, programSwitches: 1, textureBinds: 1, triangles: 1, partsTested: 1, partsDrawn: 1, cullMs: 0, submitMs: 0, blocksLoaded: 0, blocksCapacity: 0, blocksRefused: 0 } as unknown as FrameStats;
+  const FAKE_DATS = { cell: { getFileData: () => null }, portal: { getFileData: () => null, hasFile: () => false }, region: {} } as unknown as Acgl2Dats;
+  function fakeAcgl2(calls: string[]): Acgl2Instance {
+    const health: Acgl2Health = { ok: true };
+    return {
+      health, programsReady: () => true, finishPrograms: () => null, stats: STATS, profile: false, dispose: () => undefined,
+      invalidateGlState: () => undefined, beginFrame: () => { calls.push('beginFrame'); },
+      drawOpaque: () => { calls.push('drawOpaque'); }, drawAlpha: () => undefined,
+      attachDats: () => null, loadBlock: () => true, setFocus: () => undefined, unloadBlock: () => undefined, setObjectsLoaded: () => undefined, restoreContext: () => undefined,
+      drawShadowCasters: () => 0, setShadowReceiver: () => undefined, releaseShadowMap: () => undefined,
+    };
+  }
+
+  it('beat steps draw nothing; a pending capture makes the NEXT beat step run acgl2\'s hook exactly once, the canvas is read after that draw in the same task, and the beat after it draws nothing again', async () => {
+    const calls: string[] = [];
+    const canvas = Object.assign(new EventTarget(), { width: 100, height: 50, style: { visibility: 'visible' } });
+    vi.stubGlobal('document', { createElement: () => ({ width: 0, height: 0, getContext: () => ({ drawImage: (src: unknown) => { calls.push(src === canvas ? 'read:canvas' : 'read:other'); } }), toDataURL: () => 'data:image/jpeg;base64,SHOT' }) });
+    const gl = new Proxy({} as Record<string, unknown>, { get: (t, k) => (k in t ? t[k as string] : () => undefined) });
+    const sm = new SceneManager();
+    sm.renderer = { autoClear: true, info: { autoReset: true, reset() {} }, getDrawingBufferSize: (v: { x: number; y: number }) => { v.x = 100; v.y = 50; return v; }, getContext: () => gl, domElement: canvas } as never;
+    const inst = installAcgl2({
+      host: sm as unknown as Acgl2SceneHost, search: '?acgl2=1&acgl2threeoff=1', debugBag: () => ({}), hub: new Acgl2FeedHub(),
+      roots: { skyPresent: () => false },
+      sources: { degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
+      dats: () => FAKE_DATS, outdoors: () => true,
+      load: () => Promise.resolve(() => fakeAcgl2(calls)), log: () => undefined, now: () => 0,
+    });
+    inst.setEnabled(true);
+    await new Promise<void>((r) => setTimeout(r, 0));
+    expect(sm.worldDrawHook).not.toBeNull();
+    // Control: a rAF-style render (what a drawing page does) reaches the same hook, so the fake does record a draw.
+    sm.render();
+    expect(calls).toContain('beginFrame');
+    calls.length = 0;
+
+    vi.useFakeTimers();
+    let t = 1000, steps = 0;
+    const w = fakeWorker();
+    // main.ts frameStep(draw = false), the beat's step: the draw decision is the shipped skipWorldDraw, the draw is SceneManager.render.
+    const ticker = new BackgroundTicker(() => { steps++; if (skipWorldDraw(false, sm.capturePending, false)) sm.skipDraw(); else sm.render(); }, () => t, () => w as never);
+    ticker.start();
+    startFrameLoop({ noRender: true, ticker, animate: () => { throw new Error('norender must never start the draw loop'); } });
+    const beat = (): void => { t += TICK_MS; w.beat(); };
+
+    beat(); beat();
+    expect(steps).toBe(2);
+    expect(calls).toEqual([]); // no capture waiting: the hook is not called
+
+    const shot = sm.captureNextFrame(NORENDER_CAPTURE_TIMEOUT_MS, () => false);
+    expect(sm.capturePending).toBe(true);
+    beat();
+    expect(calls.filter((c) => c === 'beginFrame')).toHaveLength(1);
+    expect(calls).toEqual(['beginFrame', 'drawOpaque', 'read:canvas']); // drawn, then read, in the one task
+    expect(await shot).toBe('SHOT');
+    expect(sm.capturePending).toBe(false);
+
+    calls.length = 0;
+    beat();
+    expect(calls).toEqual([]); // the capture is served: the beat is back to drawing nothing
+    expect(steps).toBe(4);
   });
 });
