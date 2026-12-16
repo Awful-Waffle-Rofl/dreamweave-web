@@ -59,23 +59,26 @@ const OTHER = 0x05000003; // a texture an ObjDesc swaps in
 const OTHER_L0 = 0x06000011;
 const LATE = 0x05000004; // a texture whose level-0 leaf has not streamed in
 const LATE_L0 = 0x06000012;
+const SURF_B = 0x08000003; // a second surface, textured OTHER
+const BAD = 0x05000005, BAD_L0 = 0x06000013; // a texture whose level-0 leaf is resident but does not decode
 const PORTAL_PX = 64, HIRES_PX = 256;
 
 interface Call { id: number; level: string | undefined }
 
-function rig() {
+function rig(arrayOpts: { maxTotalBytes?: number; startLayers?: number; startBucketBytes?: number } = {}) {
   const fake = createFakeGl();
-  const arrays = new TextureArrays(fake.gl, new GlStateCache(fake.gl), fake.limits, {});
+  const arrays = new TextureArrays(fake.gl, new GlStateCache(fake.gl), fake.limits, arrayOpts);
   const portal = new StreamedDat()
     .add(SURF, surfaceFile(SurfaceType.Base1Image, TEX), true)
-    .add(SURF_ONE, surfaceFile(SurfaceType.Base1Image, TEX_ONE_LEVEL), true);
-  const hifi = new StreamedDat().add(L0, new ArrayBuffer(4)).add(OTHER_L0, new ArrayBuffer(4), true).add(LATE_L0, new ArrayBuffer(4));
+    .add(SURF_ONE, surfaceFile(SurfaceType.Base1Image, TEX_ONE_LEVEL), true)
+    .add(SURF_B, surfaceFile(SurfaceType.Base1Image, OTHER), true);
+  const hifi = new StreamedDat().add(L0, new ArrayBuffer(4)).add(OTHER_L0, new ArrayBuffer(4), true).add(LATE_L0, new ArrayBuffer(4)).add(BAD_L0, new ArrayBuffer(4), true);
   const records = new Map<number, { bucket: number; layer: number }>();
   const surfaces = { set: (slot: number, r: { bucket: number; layer: number }) => { records.set(slot, { ...r }); }, tex: { shadow: new Float32Array(1024) } };
   const lib = new ModelLib({ portal: portal as never }, null as never, arrays, surfaces as never);
   const calls: Call[] = [];
   const resolves: string[] = [];
-  const levelsWithHiRes = new Map<number, number>([[TEX, L0], [OTHER, OTHER_L0], [LATE, LATE_L0]]); // a SurfaceTexture -> its level-0 file; TEX_ONE_LEVEL lists one level only
+  const levelsWithHiRes = new Map<number, number>([[TEX, L0], [OTHER, OTHER_L0], [LATE, LATE_L0], [BAD, BAD_L0]]); // a SurfaceTexture -> its level-0 file; TEX_ONE_LEVEL lists one level only
   const dec = lib.decoder as unknown as {
     getRGBA: (id: number, pal?: number, clip?: boolean, level?: string) => unknown;
     resolveLevelTextureId: (id: number, level: string) => number | null;
@@ -83,6 +86,7 @@ function rig() {
   dec.resolveLevelTextureId = (id, level) => { resolves.push(`${id}:${level}`); return level === 'hires' ? levelsWithHiRes.get(id) ?? null : id; };
   dec.getRGBA = (id, _pal, _clip, level) => {
     calls.push({ id, level });
+    if (level === 'hires' && id === BAD) return null; // resident, but it does not decode
     if (level === 'hires') {
       const l0 = levelsWithHiRes.get(id);
       const file = l0 === undefined ? null : (portal.hasFile(l0) ? portal : hifi).getFileData(l0); // the dat read: a miss while the leaf has not streamed in
@@ -274,8 +278,12 @@ describe('acgl2 per frame: what the host builds reaches the library', () => {
     const a = new Acgl2({ gl: fake.gl });
     expect(a.finishPrograms()).toBeNull();
     const seen: unknown[] = [];
-    let steps = 0;
-    (a as unknown as { lib: unknown }).lib = { setHighRes: (d: unknown) => { seen.push(d); }, stepLevel: () => { steps++; return 0; } };
+    const order: string[] = [];
+    const priv = a as unknown as { lib: unknown; appearance: unknown; stepDetail: (lib: unknown) => void };
+    const stub = { setHighRes: (d: unknown) => { seen.push(d); order.push('setHighRes'); }, stepLevel: () => { order.push('stepLevel'); return 0; } };
+    priv.lib = stub;
+    priv.appearance = { refreshLevels: () => { order.push('refreshLevels'); return 0; } };
+    priv.stepDetail = (lib) => { expect(lib).toBe(stub); order.push('stepDetail'); };
     const prefs = new TextureSamplerPrefs();
     const db = {} as DatDatabase;
     const camera = new TestCamera(60, 1.5, 0.5, 2000);
@@ -292,7 +300,8 @@ describe('acgl2 per frame: what the host builds reaches the library', () => {
     prefs.set({ environmentTextureDetail: 0 });
     a.beginFrame(builder.build(true));
     expect(seen).toEqual([db, null, db]);
-    expect(steps).toBe(3); // the re-level step runs every frame (free when nothing is queued)
+    // Every frame, in this order: the level, the bindings re-levelled, THEN the remaps that copied a moved binding's bucket, then the detail images (F4: deleting a call fails this).
+    expect(order).toEqual(Array.from({ length: 3 }, () => ['setHighRes', 'stepLevel', 'refreshLevels', 'stepDetail']).flat());
   });
 });
 
@@ -338,6 +347,8 @@ describe('acgl2 ModelLib: bound override textures change level with Very High', 
     expect(ob.hi).toBe(false);
     r.hifi.arrive(LATE_L0);
     r.lib.retryOnArrival();
+    expect(ob.hi).toBe(false); // an override only ever moves inside the frame step (F1), never from the signal
+    r.lib.stepLevel();
     expect(ob.hi).toBe(true);
     expect(r.dimsOfBucket(ob.bucket)).toBe(HIRES_PX);
     expect(r.lib.highResPending).toBe(0); // nothing waits any more
@@ -387,7 +398,7 @@ describe('acgl2: the region detail textures take the highres level at Very High'
     expect(one).toMatchObject({ hi: false, wait: false }); // no highres level: final
   });
 
-  it('PIN: DetailTextures keeps the highres image beside the portal image of one gid (a switch uploads nothing it already holds)', () => {
+  it('PIN: DetailTextures keeps the highres image beside the portal image of one gid while Very High lasts, and frees it when the kind is set back to the portal level', () => {
     const fake = createFakeGl();
     const det = new DetailTextures(fake.gl, new GlStateCache(fake.gl));
     const img = (n: number) => ({ width: n, height: n, data: px(n, n, 50) });
@@ -395,8 +406,11 @@ describe('acgl2: the region detail textures take the highres level at Very High'
     expect(det.size('building')).toEqual({ width: 64, height: 64 });
     det.set('building', { gid: 0x05000001, tiling: 4, level: 'hires' }, img(256));
     expect(det.size('building')).toEqual({ width: 256, height: 256 });
+    expect(det.imageCount).toBe(2);
+    det.flush();
     det.set('building', { gid: 0x05000001, tiling: 4 }, img(64));
     expect(det.size('building')).toEqual({ width: 64, height: 64 });
+    expect(det.imageCount).toBe(1); // back at the portal level the highres image (CPU chain and GL texture) is freed
   });
 
   it('PIN: Acgl2 reloads the detail images when Very High switches, and again when a waiting leaf arrives', () => {
@@ -427,5 +441,113 @@ describe('acgl2: the region detail textures take the highres level at Very High'
     priv.retryAfterArrival();
     expect(priv.detail.size('building')).toEqual({ width: HIRES_PX, height: HIRES_PX });
     void calls;
+  });
+});
+
+// ------------------------------------------------------------------------------------------------------------------ review fixes (F1, F2, F3, F6)
+
+describe('acgl2 ModelLib: review fixes', () => {
+  const swap = (to: number) => new Map([[TEX, to]]);
+  const unref = (r: ReturnType<typeof rig>, slot: number): void => { (r.lib as unknown as { unrefBinding(s: number): void }).unrefBinding(slot); };
+
+  it('F1: a build (beginLoad) and the arrival signal never move an override binding: only the frame step does, which refreshLevels follows', () => {
+    const r = rig();
+    r.hifi.arrive(L0);
+    r.lib.setHighRes(r.hifiDb);
+    const b = r.lib.surfaceBinding(SURF, false);
+    const ob = r.lib.overrideFor(b.slot, swap(LATE), undefined, '') as { bucket: number; hi: boolean };
+    r.lib.stepLevel();
+    const e0 = r.lib.overrideEpoch, bucket0 = ob.bucket;
+    r.hifi.arrive(LATE_L0); // the leaf lands between the frame step and the draw
+    r.lib.retryOnArrival();
+    r.lib.beginLoad(); r.lib.beginLoad();
+    expect(ob.hi).toBe(false);
+    expect(ob.bucket).toBe(bucket0);
+    expect(r.lib.overrideEpoch).toBe(e0); // so no remap is stale: the draw sees the old layer with the old bucket
+    r.lib.stepLevel(); // the next frame's step moves it, in the same call chain refreshLevels follows
+    expect(ob.hi).toBe(true);
+    expect(r.dimsOfBucket(ob.bucket)).toBe(HIRES_PX);
+    expect(r.lib.overrideEpoch).toBe(e0 + 1);
+  });
+
+  it('F2: a leaf asked before a quick Very High off/on is asked again, and reaches the highres level', () => {
+    const r = rig();
+    r.lib.setHighRes(r.hifiDb);
+    const b = r.lib.surfaceBinding(SURF, false); // L0 is listed, not resident: queued to be asked
+    r.lib.setHighRes(null); r.lib.stepLevel(); // the ask is dropped before it was issued
+    expect(r.hifi.reads.get(L0) ?? 0).toBe(0);
+    r.lib.setHighRes(r.hifiDb);
+    r.lib.stepLevel(); r.lib.stepLevel(); // the re-level asks again; the next step issues it
+    expect(r.hifi.reads.get(L0)).toBe(1);
+    r.hifi.arrive(L0);
+    r.lib.retryOnArrival();
+    expect(r.sideOf(b.slot)).toBe(HIRES_PX);
+  });
+
+  it('F2: a leaf that arrived and was evicted from the store is asked again for a later binding', () => {
+    const r = rig();
+    r.lib.setHighRes(r.hifiDb);
+    const b = r.lib.surfaceBinding(SURF, false);
+    r.lib.stepLevel();
+    r.hifi.arrive(L0);
+    r.lib.retryOnArrival();
+    expect(r.sideOf(b.slot)).toBe(HIRES_PX);
+    expect(r.hifi.reads.get(L0)).toBeGreaterThan(0);
+    (r.hifi as unknown as { here: Set<number> }).here.delete(L0); // the store evicted it
+    const reads0 = r.hifi.reads.get(L0)!;
+    // the first binding goes; a fresh one for the same texture finds the leaf gone and must ask the store again
+    unref(r, b.slot);
+    const again = r.lib.surfaceBinding(SURF, false);
+    r.lib.stepLevel();
+    expect(r.sideOf(again.slot)).toBe(PORTAL_PX);
+    expect(r.hifi.reads.get(L0)).toBe(reads0 + 1);
+  });
+
+  it('F3: a refused switch back to High is retried once a layer is freed; High keeps no highres layer', () => {
+    // room for one portal-size layer and one highres layer, nothing else
+    const r = rig({ maxTotalBytes: PORTAL_PX * PORTAL_PX * 4 + HIRES_PX * HIRES_PX * 4, startLayers: 1, startBucketBytes: 1 });
+    r.hifi.arrive(L0);
+    const b = r.lib.surfaceBinding(SURF, false); // the portal layer
+    r.lib.setHighRes(r.hifiDb);
+    while (r.lib.levelPending > 0) r.lib.stepLevel();
+    expect(r.sideOf(b.slot)).toBe(HIRES_PX);
+    const filler = r.lib.surfaceBinding(SURF_ONE, false); // takes the portal layer the move freed
+    expect(r.sideOf(filler.slot)).toBe(PORTAL_PX);
+    r.lib.setHighRes(null);
+    while (r.lib.levelPending > 0) r.lib.stepLevel();
+    expect(r.lib.highResBindings).toBe(1); // no room for the portal layer: refused
+    expect(r.sideOf(b.slot)).toBe(HIRES_PX);
+    r.lib.stepLevel(); r.lib.stepLevel();
+    expect(r.lib.highResBindings).toBe(1); // nothing freed yet: not retried in vain
+    unref(r, filler.slot); // a layer is freed
+    r.lib.stepLevel();
+    expect(r.lib.highResBindings).toBe(0);
+    expect(r.sideOf(b.slot)).toBe(PORTAL_PX);
+    expect(r.arrays.refs(`t:${TEX}:0:0:0:h`)).toBe(0); // and its budget is given back
+  });
+
+  it('cap: a highres layer that does not fit stays at the portal level, and is upgraded when room appears', () => {
+    const r = rig({ maxTotalBytes: PORTAL_PX * PORTAL_PX * 4 + HIRES_PX * HIRES_PX * 4, startLayers: 1, startBucketBytes: 1 });
+    r.hifi.arrive(L0);
+    r.lib.setHighRes(r.hifiDb);
+    const first = r.lib.surfaceBinding(SURF, false);
+    expect(r.sideOf(first.slot)).toBe(HIRES_PX);
+    const second = r.lib.surfaceBinding(SURF_B, false); // its highres layer does not fit the budget
+    expect(r.sideOf(second.slot)).toBe(PORTAL_PX);
+    expect(r.lib.stats.degradedBindings).toBe(0); // the portal level, not a flat colour
+    expect(r.lib.highResPending).toBe(1);
+    unref(r, first.slot);
+    r.lib.beginLoad();
+    expect(r.sideOf(second.slot)).toBe(HIRES_PX);
+    expect(r.lib.highResPending).toBe(0);
+  });
+
+  it('F6: a resident highres leaf that does not decode is final: the detail image is the portal level and nothing waits', () => {
+    const r = rig();
+    r.lib.setHighRes(r.hifiDb);
+    const d = r.lib.detailImage(BAD);
+    expect(d.hi).toBe(false);
+    expect(d.wait).toBe(false);
+    expect(d.img!.width).toBe(PORTAL_PX);
   });
 });

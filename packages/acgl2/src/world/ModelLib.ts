@@ -606,6 +606,11 @@ export class ModelLib {
   /** Moves of an override binding between levels so far (never decreases): the remaps that copied its bucket are stale when this changes. */
   get overrideEpoch(): number { return this.ovEpoch; }
   private readonly hiToAsk = new Map<number, { getFileData(id: number): ArrayBuffer | null }>();
+  /** Bindings still on the highres layer though the portal level is wanted again (the switch back was refused: no room for the portal layer). Retried when a layer is freed. */
+  private readonly loWanted = new Set<Binding>();
+  private readonly loWantedOv = new Set<OverrideBinding>();
+  /** An override binding's move is due (its leaf arrived, or a layer was freed). Overrides only ever move inside `stepLevel`, which `Acgl2.beginFrame` follows with `AppearanceLib.refreshLevels`: a remap never keeps a bucket its binding has left, for any draw. */
+  private ovRetryDue = false;
 
   /** Whether the highres level is being drawn. */
   get highRes(): boolean { return this.hiOn; }
@@ -625,7 +630,10 @@ export class ModelLib {
     this.levelAt = 0;
     this.ovQueue = [...this.overrides.values()].filter((o) => o.src !== undefined);
     this.ovAt = 0;
-    if (!on) { this.hiWanted.clear(); this.hiWantedOv.clear(); this.hiToAsk.clear(); }
+    // A dropped ask must be askable again (a leaf asked before a quick off/on would otherwise stay at the portal level for good).
+    this.hiToAsk.clear(); this.hiAsked.clear();
+    this.loWanted.clear(); this.loWantedOv.clear(); this.ovRetryDue = false;
+    if (!on) { this.hiWanted.clear(); this.hiWantedOv.clear(); }
   }
 
   /** Surface bindings drawing the highres image now, and ones that hold the portal level but want the highres one (probes: tools/acgl2-hires-ab.ts). */
@@ -643,9 +651,17 @@ export class ModelLib {
       const ask = [...this.hiToAsk]; this.hiToAsk.clear();
       for (const [id, holder] of ask) { try { holder.getFileData(id); } catch { /* an unreadable leaf stays pending */ } }
     }
-    if (this.levelAt >= this.levelQueue.length && this.ovAt >= this.ovQueue.length) return 0;
+    if (!this.hiOn && (this.loWanted.size > 0 || this.loWantedOv.size > 0)) this.retryHiWanted(false); // a refused switch back: High must not keep a highres layer
     const t0 = missNow();
     let changed = 0;
+    if (this.ovRetryDue) {
+      this.ovRetryDue = false;
+      for (const o of [...(this.hiOn ? this.hiWantedOv : this.loWantedOv)]) {
+        if (this.overrides.get(o.key) !== o) { this.hiWantedOv.delete(o); this.loWantedOv.delete(o); continue; }
+        if (this.releveledOverride(o)) changed++;
+      }
+    }
+    if (this.levelAt >= this.levelQueue.length && this.ovAt >= this.ovQueue.length) return changed;
     while (this.levelAt < this.levelQueue.length) {
       const b = this.levelQueue[this.levelAt++];
       if (this.bindingBySlot.get(b.slot) === b && this.relevel(b)) changed++;
@@ -680,11 +696,12 @@ export class ModelLib {
         if (!r || r === REFUSED) { if (r === REFUSED || !noDatMissSince(seen)) this.hiWantedOv.add(o); else this.hiWantedOv.delete(o); return false; } // undecodable for good: the portal level is final
       } else {
         this.hiWantedOv.delete(o);
-        if (!o.hi) return false;
+        if (!o.hi) { this.loWantedOv.delete(o); return false; }
         imageId = src.baseId; hi = false;
         const decode = (): RgbaImage | null => { try { return src.paletteColors ? this.decoder.getRGBAWithPalette(src.textureId, src.paletteColors, src.isClip) : this.decoder.getRGBA(src.textureId, src.paletteId, src.isClip); } catch { return null; } };
         r = this.acquire(imageId, this.whole(decode), src.clamp, isTranslucentOnlyType(s.type), false, alphaTested);
-        if (!r || r === REFUSED) return false; // keeps the highres image
+        if (!r || r === REFUSED) { this.loWantedOv.add(o); return false; } // keeps the highres image until a layer is freed (`retryHiWanted`)
+        this.loWantedOv.delete(o);
       }
       const old = o.imageId;
       o.imageId = r.id ?? imageId; o.bucket = r.h.bucket; o.hi = hi;
@@ -714,7 +731,7 @@ export class ModelLib {
     }
     let img: RgbaImage | null = null;
     try { img = this.decoder.getRGBA(gid); } catch { img = null; }
-    return { img, hi: false, wait: leaf === HI_WAIT || leaf === 1 };
+    return { img, hi: false, wait: leaf === HI_WAIT }; // a resident leaf that cannot decode is final: the portal image stays and nothing asks again
   }
 
   /** Move one in-use binding to the level now wanted. A binding that is degraded (flat colour, shrunk copy) is left to `retryDegraded`, which asks `tryHiRes` too. True when its image changed. */
@@ -734,27 +751,27 @@ export class ModelLib {
       return true;
     }
     this.hiWanted.delete(b);
-    if (!b.hi) return false;
+    if (!b.hi) { this.loWanted.delete(b); return false; }
     const r = this.acquire(id, this.whole(() => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }), clamp, true, isTranslucentOnlyType(s.type), isClipCutout(s.type));
-    if (!r || r === REFUSED) return false; // keeps the highres image (a refused one tried again at the next switch)
+    if (!r || r === REFUSED) { this.loWanted.add(b); return false; } // keeps the highres image until a layer is freed (`retryHiWanted`)
+    this.loWanted.delete(b);
     this.rebind(b, s, r, r.id ?? id, id, false, r.id !== undefined);
     return true;
   }
 
   /** A streamed file arrived, or a layer was freed: the bindings that hold the portal level but want the highres one try again. Free when none wait. */
   private retryHiWanted(force: boolean): void {
-    if ((this.hiWanted.size === 0 && this.hiWantedOv.size === 0) || !this.hiOn) return;
+    const up = this.hiOn;
+    const bs = up ? this.hiWanted : this.loWanted, os = up ? this.hiWantedOv : this.loWantedOv;
+    if (bs.size === 0 && os.size === 0) return;
     const stamp = this.textures.layersFreed + this.arrivals;
     if (!force && stamp === this.hiTriedAt) return;
     this.hiTriedAt = stamp;
-    for (const b of [...this.hiWanted]) {
-      if (this.bindingBySlot.get(b.slot) !== b) { this.hiWanted.delete(b); continue; }
+    for (const b of [...bs]) {
+      if (this.bindingBySlot.get(b.slot) !== b) { bs.delete(b); continue; }
       this.relevel(b);
     }
-    for (const o of [...this.hiWantedOv]) {
-      if (this.overrides.get(o.key) !== o) { this.hiWantedOv.delete(o); continue; }
-      this.releveledOverride(o);
-    }
+    if (os.size > 0) this.ovRetryDue = true; // the overrides move in `stepLevel`, before the remaps are refreshed (never from a build)
   }
 
   /**
@@ -771,6 +788,7 @@ export class ModelLib {
       if (!this.hiAsked.has(l0)) { this.hiAsked.add(l0); this.hiToAsk.set(l0, holder); }
       return HI_WAIT;
     }
+    if (this.hiAsked.size > 0) this.hiAsked.delete(l0); // here now: a later eviction of it must be askable again
     return 1;
   }
 
@@ -808,9 +826,10 @@ export class ModelLib {
    * full). Returns how many were upgraded. Free when nothing waits.
    */
   retryOnArrival(poll = false): number {
-    if (this.awaiting === 0 && this.missFirst.size === 0 && this.hiWanted.size === 0 && this.hiWantedOv.size === 0) return 0;
+    const hiPending = this.hiWanted.size + this.hiWantedOv.size + this.loWanted.size + this.loWantedOv.size;
+    if (this.awaiting === 0 && this.missFirst.size === 0 && hiPending === 0) return 0;
     // A refused override is asked again when this changes. A signal changes it only while some wait is within its window; the slow poll always does.
-    if (poll || missNow() - this.newestWait <= MISS_GIVE_UP_MS || this.hiWanted.size > 0 || this.hiWantedOv.size > 0) this.arrivals++;
+    if (poll || missNow() - this.newestWait <= MISS_GIVE_UP_MS || hiPending > 0) this.arrivals++;
     this.sweepMissFirst();
     const upgraded = this.awaiting === 0 ? 0 : this.retryDegraded(true, poll);
     this.retryHiWanted(true);
@@ -841,7 +860,7 @@ export class ModelLib {
     const b = this.bindingBySlot.get(slot);
     if (!b || --b.refs > 0) return;
     if (b.awaitSince >= 0) this.awaiting--;
-    this.hiWanted.delete(b);
+    this.hiWanted.delete(b); this.loWanted.delete(b);
     this.releaseImage(b.imageId);
     this.surfaceBindings.delete(b.key);
     this.bindingBySlot.delete(slot);
@@ -947,8 +966,9 @@ export class ModelLib {
     this.surfaces.set(slot, this.recordFor(s, s.type, layer, paletted));
     this.setSlotCaster(slot, s, s.type, ocut);
     delete this.slotBucket[slot];
-    const ob: OverrideBinding = { key, slot, bucket: layer.bucket, imageId: held, hi: hiHeld, palette: src.paletteColors?.slice(), refs: 1,
-      src: { s, textureId: src.textureId, paletteId: src.paletteId, paletteColors: src.paletteColors?.slice(), isClip: src.isClip, clamp, baseId: imageId } };
+    const palCopy = src.paletteColors?.slice(); // one private copy, shared by the binding and its `src` (neither is mutated)
+    const ob: OverrideBinding = { key, slot, bucket: layer.bucket, imageId: held, hi: hiHeld, palette: palCopy, refs: 1,
+      src: { s, textureId: src.textureId, paletteId: src.paletteId, paletteColors: palCopy, isClip: src.isClip, clamp, baseId: imageId } };
     this.overrides.set(key, ob);
     if (hiWait && !held.startsWith('c:')) this.hiWantedOv.add(ob);
     return ob;
@@ -1017,7 +1037,7 @@ export class ModelLib {
       const [key, ob] = this.overrideGrace.entries().next().value as [string, OverrideBinding];
       this.overrideGrace.delete(key);
       this.overrides.delete(key);
-      this.hiWantedOv.delete(ob);
+      this.hiWantedOv.delete(ob); this.loWantedOv.delete(ob);
       this.releaseImage(ob.imageId);
       this.freeSlots.push(ob.slot);
       freed++;

@@ -31,7 +31,7 @@ export interface DetailSlot {
   gid: number;
   /** `detail_tex_tiling`: the detail UV is the surface UV times this. */
   tiling: number;
-  /** 'hires': the image is the SurfaceTexture's highres level (Very High); it is kept beside the portal level's image of the same gid, so a switch re-uploads nothing it already holds. */
+  /** 'hires': the image is the SurfaceTexture's highres level (Very High); it is kept beside the portal level's image of the same gid while Very High lasts, and freed when both kinds are set back to the portal level. */
   level?: 'hires';
 }
 
@@ -76,7 +76,21 @@ export class DetailTextures {
     }
     s.image = rec;
     s.tiling = slot.tiling;
+    if (slot.level !== 'hires') this.dropUnusedHires();
   }
+
+  /** A switch back to the portal level frees the highres images no kind samples any more (their GL textures and CPU mip chains): High holds no Very High memory. */
+  private dropUnusedHires(): void {
+    for (const [key, rec] of this.images) {
+      if (key < 0x100000000 || this.slots.building.image === rec || this.slots.environment.image === rec) continue;
+      if (rec.texture) this.gl.deleteTexture(rec.texture);
+      this.appliedAniso.delete(rec);
+      this.images.delete(key);
+    }
+  }
+
+  /** Images held (tests: a switch back to the portal level leaves no highres image). */
+  get imageCount(): number { return this.images.size; }
 
   /** The tiling a kind draws with (0 = no detail surface: the kind is off whatever the option says). */
   tiling(kind: DetailKind): number { return this.slots[kind].tiling; }
