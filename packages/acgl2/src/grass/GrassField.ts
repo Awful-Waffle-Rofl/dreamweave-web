@@ -64,7 +64,7 @@ export class GrassField implements GrassFieldApi {
         const type = (b >> 2) & 0x1f;
         const road = (b & 3) !== 0;
         d[o] = tbl ? tbl[t.heights[k]] : t.heights[k] * 2;
-        d[o + 1] = road ? 0 : grassDensityOfType(type);
+        d[o + 1] = grassDensityOfType(type); // a road vertex keeps its own type's density: the road weight (d[o + 2]) alone makes the road surface bare
         d[o + 2] = road ? 1 : 0;
         d[o + 3] = type;
         return;

@@ -53,7 +53,7 @@ describe('GrassField window', () => {
     expect(g.data[vo(0, 0) + 1]).toBe(0);
   });
 
-  it('packs height (table or raw * 2), density by type, road (density 0, flag 1) and the type', () => {
+  it('packs height (table or raw * 2), density by type, road (the type\'s density kept, flag 1) and the type', () => {
     const src = new FakeSrc();
     src.put(5, 5, block((c, r) => c + r, (c, r) => (c === 2 ? byteOf(ROCK) : r === 6 ? byteOf(GRASSLAND, 1) : byteOf(GRASSLAND)), TABLE));
     src.put(6, 5, block((c, r) => c + r, () => byteOf(GRASSLAND), undefined)); // no table: raw * 2
@@ -64,7 +64,7 @@ describe('GrassField window', () => {
     expect(f.data[vo(1, 1)]).toBe(TABLE[2]);
     expect(Array.from(f.data.subarray(vo(1, 1), vo(1, 1) + 4))).toEqual([TABLE[2], 1, 0, GRASSLAND]);
     expect(Array.from(f.data.subarray(vo(2, 1), vo(2, 1) + 4))).toEqual([TABLE[3], 0, 0, ROCK]); // rock: bare
-    expect(Array.from(f.data.subarray(vo(1, 6), vo(1, 6) + 4))).toEqual([TABLE[7], 0, 1, GRASSLAND]); // road bits: density 0, road flag 1
+    expect(Array.from(f.data.subarray(vo(1, 6), vo(1, 6) + 4))).toEqual([TABLE[7], 1, 1, GRASSLAND]); // road bits: the road flag is 1 and the density is the type's own (the road surface is bare by the road weight, not by density)
     // Block (6,5) col 0 is world vx 48 = window col 8; with block 5's col 8 also loaded (same vertex) the window shows block 5 or 6, both fine; col 1+ of block 6 is outside the window.
     const g = new GrassField();
     src.drop(5, 5);

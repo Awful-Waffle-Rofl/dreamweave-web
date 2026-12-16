@@ -345,7 +345,7 @@ function fakeViewport(calls: string[]): Acgl2ViewportLike {
   };
 }
 
-function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throwIn?: 'drawOpaque' | 'drawAlpha' | 'invalidateGlState' | null; attachThrows?: boolean; restoreThrows?: boolean; refuse?: number[]; viewports?: boolean; particles?: WorldParticleManager; horizon?: HorizonRingTarget; markers?: MarkerTarget; post?: { debug: 'none' | 'target' | 'identity'; on: boolean; releases?: number; grade?: boolean }; ready?: { r: { programsReady: boolean; uploadDebt: number; waitingBlocks: number }; settleThrows?: boolean }; lights?: { lit: number; stat: number; dyn: number; kept: number }; cell?: { mode: number; drawn: number; pool: number; lights: number; bakes: number; rebakes: number } } = {}) {
+function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throwIn?: 'drawOpaque' | 'drawAlpha' | 'invalidateGlState' | null; attachThrows?: boolean; restoreThrows?: boolean; refuse?: number[]; viewports?: boolean; particles?: WorldParticleManager; horizon?: HorizonRingTarget; markers?: MarkerTarget; post?: { debug: 'none' | 'target' | 'identity'; on: boolean; releases?: number; grade?: boolean }; ready?: { r: { programsReady: boolean; uploadDebt: number; waitingBlocks: number }; settleThrows?: boolean }; lights?: { lit: number; stat: number; dyn: number; kept: number }; cell?: { mode: number; drawn: number; pool: number; lights: number; bakes: number; rebakes: number }; grass?: { drawing: boolean; instances: number; draws: number; rebuilds: number; failure: string | null } } = {}) {
   const calls: string[] = [];
   const feedCalls: string[] = [];
   const a: Acgl2Instance & { calls: string[]; feedCalls: string[]; seenSky: unknown[] } = {
@@ -369,6 +369,7 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
     restoreContext: () => { calls.push('restore'); if (opts.restoreThrows) throw new Error('rebuild failed'); },
     ...(opts.ready ? { readiness: () => ({ ...opts.ready!.r }), settleUploads: () => { calls.push('settle'); if (opts.ready!.settleThrows) throw new Error('settle broke'); opts.ready!.r.uploadDebt = 0; return 0; } } : {}),
     ...(opts.lights ? { serverObjects: { litObjects: opts.lights.lit } as never, objectLightStats: { dynamicLights: opts.lights.kept, objectStatic: opts.lights.stat, objectDynamic: opts.lights.dyn } } : {}),
+    ...(opts.grass ? { grassDrawing: opts.grass.drawing, grassStats: { instances: opts.grass.instances, draws: opts.grass.draws, rebuilds: opts.grass.rebuilds }, grassProgramFailure: opts.grass.failure } : {}),
     ...(opts.cell ? { cellFrameRecord: { mode: opts.cell.mode, drawn: opts.cell.drawn, pool: opts.cell.pool }, staticLights: { count: opts.cell.lights }, cellBake: { stats: { bakes: opts.cell.bakes, rebakes: opts.cell.rebakes } } } : {}),
     ...(opts.particles ? { particles: opts.particles } : {}),
     ...(opts.horizon ? { horizon: opts.horizon } : {}),
@@ -656,6 +657,20 @@ describe('acgl2 world feed', () => {
     const none = rig();
     await none.enable();
     expect(none.inst.info().cellFrame ?? null).toBeNull();
+  });
+
+  it('info().grass reports the passive grass: { drawing, instances, draws, rebuilds, failure }, built on request; null before acgl2 is built and for a core without grass', async () => {
+    const g = { drawing: true, instances: 61009, draws: 1, rebuilds: 4, failure: null };
+    const r = rig({ acgl2: fakeAcgl2({ grass: g }) });
+    expect(r.inst.info().grass ?? null).toBeNull();
+    await r.enable();
+    expect(r.inst.info().grass).toEqual(g);
+    const off = rig({ acgl2: fakeAcgl2({ grass: { drawing: false, instances: 0, draws: 0, rebuilds: 0, failure: 'program grass failed to link' } }) });
+    await off.enable();
+    expect(off.inst.info().grass).toEqual({ drawing: false, instances: 0, draws: 0, rebuilds: 0, failure: 'program grass failed to link' });
+    const none = rig();
+    await none.enable();
+    expect(none.inst.info().grass ?? null).toBeNull(); // a core without grass reports none
   });
 
   it('info().lights reports the Setup lights of server objects the way the live light census reads them (C1b-3f-4): objects carrying lights, the lights they put in the pool, the kept dynamic list; null before acgl2 is built', async () => {

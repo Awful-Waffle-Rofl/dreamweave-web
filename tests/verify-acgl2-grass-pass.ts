@@ -10,7 +10,9 @@ import {
   GRASS_BLOCK_FLOATS, GRASS_DEFAULTS, GRASS_MAX_RADIUS_M, UBO_BINDING_GRASS, type GrassFieldApi, type GrassInput, type GrassTerrainSource,
 } from '../packages/acgl2/src/grass/contract.js';
 import { GRASS_MIN_DENSITY, GrassPass, grassLattice, type GrassLattice } from '../packages/acgl2/src/grass/GrassPass.js';
-import { GRASS_MAX_INSTANCES, GRASS_VERTS_PER_BLADE } from '../packages/acgl2/src/shaders/grass.js';
+import { GRASS_I, GRASS_MAX_INSTANCES, GRASS_U, GRASS_VERTS_PER_BLADE, grassHash, grassHash2, grassPlacement, grassU01 } from '../packages/acgl2/src/shaders/grass.js';
+import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.js';
+import * as Units from '../packages/acgl2/src/gl/Units.js';
 import { programSources } from '../packages/acgl2/src/shaders/index.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 import { frame, rig } from './_harness/acgl2WorldRig.ts';
@@ -209,26 +211,26 @@ describe('context loss', () => {
   });
 });
 
-describe('GrassPass on its own', () => {
-  /** A stand-in for GrassField that records its calls (the field has its own tests). */
-  function stub() {
-    const data = new Float32Array(GRASS_BLOCK_FLOATS);
-    const calls: Array<[number, number]> = [];
-    let changed = true;
-    const field: GrassFieldApi = {
-      data, originVx: 5, originVz: 7, rebuilds: 0,
-      update(x: number, z: number): boolean { calls.push([x, z]); const c = changed; changed = false; return c; },
-    };
-    return { field, calls, change: () => { changed = true; } };
-  }
-  const src = {} as GrassTerrainSource;
-  const PROG = { name: 'grass', handle: {} as WebGLProgram, uDraw: null, uMultiPart: null, uPass: null };
-  const applied: Array<Record<string, unknown>> = [];
-  const pass = (s: ReturnType<typeof stub>, fake = createFakeGl()) => {
-    const executor = { applyPipeline(pl: Record<string, unknown>) { applied.push(pl); fake.gl.useProgram(PROG.handle); } } as never;
-    const cache = { bindVertexArray() {}, bindBufferBase() {}, note() {}, drawArraysInstanced(...a: unknown[]) { (fake.gl as unknown as { drawArraysInstanced: (...x: unknown[]) => void }).drawArraysInstanced(...a); } } as never;
-    return { fake, p: new GrassPass({ gl: fake.gl, cache, executor, field: s.field, program: () => PROG, bindFrame() {} }) };
+/** A stand-in for GrassField that records its calls (the field has its own tests). */
+function stub() {
+  const data = new Float32Array(GRASS_BLOCK_FLOATS);
+  const calls: Array<[number, number]> = [];
+  let changed = true;
+  const field: GrassFieldApi = {
+    data, originVx: 5, originVz: 7, rebuilds: 0,
+    update(x: number, z: number): boolean { calls.push([x, z]); const c = changed; changed = false; return c; },
   };
+  return { field, calls, change: () => { changed = true; } };
+}
+const src = {} as GrassTerrainSource;
+const PROG = { name: 'grass', handle: {} as WebGLProgram, uDraw: null, uMultiPart: null, uPass: null };
+const applied: Array<Record<string, unknown>> = [];
+const pass = (s: ReturnType<typeof stub>, fake = createFakeGl()) => {
+  const executor = { applyPipeline(pl: Record<string, unknown>) { applied.push(pl); fake.gl.useProgram(PROG.handle); } } as never;
+  const cache = { bindVertexArray() {}, bindBufferBase() {}, note() {}, drawArraysInstanced(...a: unknown[]) { (fake.gl as unknown as { drawArraysInstanced: (...x: unknown[]) => void }).drawArraysInstanced(...a); } } as never;
+  return { fake, p: new GrassPass({ gl: fake.gl, cache, executor, field: s.field, program: () => PROG, bindFrame() {} }) };
+};
+describe('GrassPass on its own', () => {
   it('no input: stage returns 0 and does not even ask the field; draw touches no GL', () => {
     const s = stub(); const { fake, p } = pass(s);
     expect(p.stage(null, [0, 0, 0], src)).toBe(0);
@@ -283,5 +285,145 @@ describe('GrassPass on its own', () => {
     expect(unbound).toContainEqual([UBO_BINDING_GRASS, null]);
     expect(fake.deleted('buffer')).toHaveLength(1);
     expect(fake.deleted('vao')).toHaveLength(1);
+  });
+});
+
+/** A cell frame with no cells: only the mode and the landscape flag matter to the grass. */
+const noCells = (mode: number, landscape: boolean) => ({
+  mode, frameNo: 1, landscape,
+  drawn: { ids: new Uint32Array(0), count: 0 }, rects: { ids: new Uint32Array(0), vals: new Float64Array(0), count: 0 },
+  openGate: { ids: new Uint32Array(0), count: 0 }, pool: { ids: new Uint32Array(0), count: 0 },
+}) as never;
+
+describe('the landscape gate: grass draws only where the landscape does', () => {
+  it('cell mode 2 (a sealed dungeon frame) makes zero grass draws and keeps the pass, the field and the program; the next landscape frame draws again with no recompile and no new buffer', () => {
+    const { r, run } = session();
+    run({ grass: input() }); run({ grass: input() });
+    expect(grassDraws(run({ grass: input() }))).toHaveLength(1); // control: this frame draws grass
+    const programs = r.fake.created('program').length, buffers = r.fake.created('buffer').length;
+    const deletedPrograms = r.fake.deleted('program').length, deletedBuffers = r.fake.deleted('buffer').length;
+    r.a.setCellFrame(noCells(2, false));
+    const sealed = run({ grass: input() });
+    expect(grassDraws(sealed)).toHaveLength(0);
+    expect(r.a.grassDrawing).toBe(false);
+    expect(r.a.grassStats).not.toBeNull(); // alive, not released
+    expect(r.a.grassStats!.draws).toBe(0);
+    expect(r.fake.deleted('program')).toHaveLength(deletedPrograms);
+    expect(r.fake.deleted('buffer')).toHaveLength(deletedBuffers);
+    r.a.setCellFrame(noCells(0, true));
+    const back = run({ grass: input() });
+    expect(grassDraws(back)).toHaveLength(1);
+    expect(r.fake.created('program').length).toBe(programs); // no recompile
+    expect(r.fake.created('buffer').length).toBe(buffers); // no new block buffer
+    expect(blockUploads(back)).toHaveLength(0); // the window is as it was
+  });
+  it('a landscape the cell frame switched off (mode 0, landscape false) hides the grass too', () => {
+    const { r, run } = session();
+    run({ grass: input() }); run({ grass: input() });
+    r.a.setCellFrame(noCells(0, false));
+    expect(grassDraws(run({ grass: input() }))).toHaveLength(0);
+  });
+  it('the indoor split (mode 1, landscape drawn before a depth clear, then the cells) draws no grass', () => {
+    const { r, run } = session();
+    run({ grass: input() }); run({ grass: input() });
+    r.a.setCellFrame(noCells(1, true));
+    r.a.beginFrame({ ...frame([30, 5, 20]), grass: input() });
+    // Force the split condition AFTER the frame's CPU half: a landscape part and a cell part in the opaque list (the rig has no cells to produce one).
+    const w = r.w as unknown as Record<string, unknown>;
+    Object.defineProperty(w, 'opaqueSplit', { value: 1, configurable: true, writable: true });
+    Object.defineProperty(w, 'opaqueCount', { value: 2, configurable: true, writable: true });
+    const run0 = vi.spyOn(r.a as unknown as { runWorldList(...a: unknown[]): void }, 'runWorldList').mockImplementation(() => {});
+    const from = r.fake.log.length;
+    r.a.drawOpaque(TARGET);
+    const calls = r.fake.since(from);
+    expect(run0.mock.calls[0][3]).toBe(1); // the split was taken
+    expect(grassDraws(calls)).toHaveLength(0);
+    expect(r.a.grassStats!.draws).toBe(0);
+    run0.mockRestore();
+  });
+});
+
+describe('Classic and off make zero grass GL calls', () => {
+  const grassBlockLookups = (r: ReturnType<typeof session>['r']) => r.fake.log.filter((c) => c.name === 'getUniformBlockIndex' && c.args[1] === 'Grass');
+  it('without a grass frame, nothing ever asks GL about the Grass block: building the rig and drawing frames', () => {
+    const { r, run } = session();
+    run({}); run({ grass: null }); run({});
+    expect(r.fake.log.some((c) => c.name === 'getUniformBlockIndex' && c.args[1] === 'Frame')).toBe(true); // control: the other programs did resolve their blocks
+    expect(grassBlockLookups(r)).toHaveLength(0);
+  });
+  it('control: a frame that asks makes the lookup, for the grass program only', () => {
+    const { r, run } = session();
+    run({ grass: input() }); run({ grass: input() });
+    const hits = grassBlockLookups(r);
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits.length).toBeLessThanOrEqual(2); // the grass program (and its grade twin when inline grade is on): never one per program
+  });
+});
+
+describe('cleanups', () => {
+  it('GlStateCache.drawArraysInstanced counts the submission in `instances`, adds nothing to `triangles`, and resetFrame clears it', () => {
+    const gl = { TRIANGLE_STRIP: 5, TRIANGLE_FAN: 6, drawArraysInstanced() {} } as never;
+    const c = new GlStateCache(gl);
+    c.drawArraysInstanced(5, 0, 7, 61009);
+    expect(c.stats.instances).toBe(61009);
+    expect(c.stats.triangles).toBe(0);
+    expect(c.stats.draws).toBe(1); expect(c.stats.glCalls).toBe(1);
+    c.resetFrame();
+    expect(c.stats.instances).toBe(0);
+  });
+  it('GrassPass.stats and Acgl2.grassStats reuse one object (a read allocates nothing) that still carries the current values', () => {
+    const s = stub(); const { p } = pass(s);
+    const a = p.stats;
+    p.stage(input(), [10, 99, 20], src);
+    const b = p.stats;
+    expect(b).toBe(a);
+    expect(b.instances).toBe(247 * 247);
+    const { r, run } = session();
+    run({ grass: input() }); run({ grass: input() });
+    const x = r.a.grassStats;
+    expect(r.a.grassStats).toBe(x);
+    expect(r.a.grassDrawing).toBe(true);
+    expect(r.a.grassStats).toBe(x);
+  });
+  it('UBO_BINDING_GRASS sits beside the other UBO bindings in gl/Units.ts, is the same value the contract exports, and is unique among them', () => {
+    expect(Units.UBO_BINDING_GRASS).toBe(3);
+    expect(UBO_BINDING_GRASS).toBe(Units.UBO_BINDING_GRASS);
+    const ubos = Object.entries(Units).filter(([k]) => k.startsWith('UBO_BINDING_')).map(([, v]) => v);
+    expect(ubos.sort()).toEqual([0, 1, 2, 3]);
+  });
+});
+
+describe('placement: the camera moves, the blades stay where they are', () => {
+  // The exact world position of a lattice tile's blade, in doubles, from the hash alone: (tile + jitter) * spacing.
+  it('walking the camera by fractions of a tile (at a far, float32-hostile coordinate) leaves every blade\'s absolute position unchanged', () => {
+    const s = stub(); const { fake, p } = pass(s);
+    const g = input({ density: 6.25, radiusM: 30 }); // spacing 0.4
+    const sp = 0.4;
+    const base: [number, number, number] = [48000.123, 40, 47000.456];
+    const last = (name: string) => Array.from(fake.log.filter((c) => c.name === name).slice(-1)[0].args[1] as ArrayLike<number>);
+    let compared = 0;
+    for (let k = 0; k < 7; k++) {
+      const cam: [number, number, number] = [base[0] + k * 0.37 * sp, base[1], base[2] + k * 0.21 * sp - (k % 2) * 0.55 * sp];
+      p.stage(g, cam, src); p.draw();
+      const ints = last('uniform4iv'), uni = last('uniform4fv');
+      const out: [number, number] = [0, 0];
+      // the tiles around the base camera tile, every one inside the lattice for every k
+      const t0x = Math.floor(base[0] / sp), t0z = Math.floor(base[2] / sp);
+      for (let dx = -4; dx <= 4; dx++) for (let dz = -4; dz <= 4; dz++) {
+        const tx = t0x + dx, tz = t0z + dz;
+        const di = tx - ints[GRASS_I.tileX], dj = tz - ints[GRASS_I.tileZ];
+        expect(Math.abs(di)).toBeLessThanOrEqual(ints[GRASS_I.half]); expect(Math.abs(dj)).toBeLessThanOrEqual(ints[GRASS_I.half]);
+        grassPlacement(ints, uni, di, dj, out);
+        const h0 = grassHash2(tx, tz);
+        const wantX = (tx + grassU01(h0)) * sp;
+        const gotX = cam[0] + out[0];
+        expect(Math.abs(gotX - wantX)).toBeLessThan(1e-4); // float32 holds the fraction, not the 48 km
+        const gotZ = cam[2] + out[1];
+        expect(Math.abs(gotZ - (tz + grassU01(grassHash((h0 ^ 0x68bc21eb) >>> 0))) * sp)).toBeLessThan(1e-4);
+        compared++;
+      }
+      expect(uni[GRASS_U.spacing]).toBeCloseTo(sp, 6);
+    }
+    expect(compared).toBe(7 * 81);
   });
 });

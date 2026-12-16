@@ -1731,7 +1731,8 @@ export class Acgl2 {
           bindFrame: () => { this.ubos?.bind(); },
         });
       }
-      this.grassPass.stage(gi, f.cameraPos, w);
+      // No landscape this frame (a sealed dungeon frame, or the host hid it): stage nothing, but keep the pass, the field and the program, so a cell-mode flip back does not recompile or repack.
+      this.grassPass.stage(w.landscapeDraws ? gi : null, f.cameraPos, w);
     } catch (e) { this.grassFail(`grass frame threw: ${e instanceof Error ? e.message : String(e)}`); }
   }
 
@@ -2129,7 +2130,9 @@ export class Acgl2 {
       this.particles?.draw(0);
       this.horizon?.draw(this.frameCamera); // the horizon ring (M6): after the terrain, with a polygon offset, so the terrain wins where they meet; draws nothing unless the host set `active`
     }
-    this.grassPass?.draw(); // Enhanced passive grass: one instanced draw over the opaque world, under the contact shadows; returns before any GL call unless this frame staged a lattice
+    // Enhanced passive grass: one instanced draw over the opaque world, under the contact shadows; returns before any GL call unless this frame staged a lattice. Not in the indoor split (the landscape was
+    // drawn before the depth clear, and a lattice drawn now would sit on the cells' depth, not the terrain's).
+    if (split < 0) this.grassPass?.draw(); else this.grassPass?.idle();
     this.contactShadows?.draw(); // Enhanced V3: the blob shadows, over everything opaque, under the alpha list; returns before any GL call when the frame carries none
   }
 

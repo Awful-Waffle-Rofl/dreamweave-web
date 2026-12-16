@@ -21,10 +21,12 @@ export interface GlStats {
   textureBinds: number;
   draws: number;
   triangles: number;
+  /** Instances submitted by `drawArraysInstanced` (the grass lattice: every point is submitted, most are rejected in the vertex shader, so the count says nothing about what reaches the screen). NOT in `triangles`. */
+  instances: number;
 }
 
 export function newStats(): GlStats {
-  return { glCalls: 0, programSwitches: 0, textureBinds: 0, draws: 0, triangles: 0 };
+  return { glCalls: 0, programSwitches: 0, textureBinds: 0, draws: 0, triangles: 0, instances: 0 };
 }
 
 /** The multi-draw extension surface the executor needs (WEBGL_multi_draw). */
@@ -87,7 +89,7 @@ export class GlStateCache {
   /** Zero the per-frame counters (the shadow state is kept). */
   resetFrame(): void {
     const s = this.stats;
-    s.glCalls = 0; s.programSwitches = 0; s.textureBinds = 0; s.draws = 0; s.triangles = 0;
+    s.glCalls = 0; s.programSwitches = 0; s.textureBinds = 0; s.draws = 0; s.triangles = 0; s.instances = 0;
   }
 
   /** Count `n` GL calls made outside the cache (an upload path). */
@@ -395,12 +397,15 @@ export class GlStateCache {
     this.stats.triangles += (count / 3) | 0;
   }
 
-  /** An attribute-less instanced draw (the grass pass): `count` vertices per instance. Counted like the indexed draw; a strip of n vertices is n - 2 triangles. */
+  /**
+   * An attribute-less instanced draw (the grass pass). It counts one GL call and one draw, and adds `instances` to `stats.instances`; it adds NOTHING to `triangles`: the lattice is a submission
+   * count (most points are rejected in the vertex shader and emit no triangle), so a triangle figure computed from it would report millions of triangles that never rasterise.
+   */
   drawArraysInstanced(mode: number, first: number, count: number, instances: number): void {
     this.gl.drawArraysInstanced(mode, first, count, instances);
     this.stats.glCalls++;
     this.stats.draws++;
-    this.stats.triangles += (mode === this.gl.TRIANGLE_STRIP || mode === this.gl.TRIANGLE_FAN ? Math.max(0, count - 2) : (count / 3) | 0) * instances;
+    this.stats.instances += instances;
   }
 
   drawElementsInstanced(mode: number, count: number, type: number, byteOffset: number, instances: number): void {

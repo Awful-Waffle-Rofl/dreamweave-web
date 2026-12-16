@@ -26,12 +26,12 @@ export const GRASS_WIN_BACK = 3;
 /** The largest draw radius the window supports, metres. */
 export const GRASS_MAX_RADIUS_M = 70;
 
-/** Uniform buffer binding of the `Grass` block (0-2 are Frame, Lights, Water). */
-export const UBO_BINDING_GRASS = 3;
+/** Uniform buffer binding of the `Grass` block (0-2 are Frame, Lights, Water): defined beside the other bindings in gl/Units.ts, re-exported here with the block layout. */
+export { UBO_BINDING_GRASS } from '../gl/Units.js';
 /**
  * The `Grass` block, std140, all vec4:
  *   vec4 g_vtx[81]   per window vertex (col + row * 9, col along world +X, row along world +Z):
- *                    x = terrain height (m, absolute: the land height table value), y = grass density 0..1 (GRASS_DENSITY_BY_TYPE, 0 on a road vertex, water, or an unloaded block),
+ *                    x = terrain height (m, absolute: the land height table value), y = grass density 0..1 (GRASS_DENSITY_BY_TYPE of the vertex's own terrain type, road vertices included; 0 for water or an unloaded block),
  *                    z = 1 on a road vertex (bits 0-1 of its terrain byte nonzero) else 0, w = the vertex's terrain type (0..31).
  *   vec4 g_cell[64]  per window cell (col + row * 8): x = 1 when world-geom `computeCellSplitDir(blockX, blockY, cellX, cellY)` is true, which is the diagonal NW-SE
  *                    (triangles sw-nw-se and se-nw-ne, LandblockMesh.buildGeometry), else 0 (diagonal SW-NE: sw-nw-ne and sw-ne-se); here S = row 0, W = col 0 of the cell;
@@ -51,9 +51,14 @@ export function grassCellIndex(col: number, row: number): number { return col + 
 /**
  * Grass density by terrain type (bits 2-6 of a terrain byte). Types per the region's TerrainDesc order [?] - GrassField's tests verify the ids against the
  * region's `terrainName`s before this is trusted: 1 Grassland, 3 LushGrass, 4 MarshSparseSwamp, 8 PatchyDirt, 9 PatchyGrassland. Every other type (rock, sand,
- * snow, ice, dirt, water 16-20, road) is bare.
+ * snow, ice, dirt, water 16-20) is bare. A road vertex keeps the density of its own type (the dat gives a road vertex a grass type with the road bits set): only the road SURFACE is bare, by `GRASS_ROAD_CUTOFF`.
  */
 export const GRASS_DENSITY_BY_TYPE: Readonly<Record<number, number>> = Object.freeze({ 1: 1, 3: 1, 4: 0.45, 8: 0.15, 9: 0.6 });
+/**
+ * A blade is rejected where the bilinear road weight (g_vtx.z, 1 on a road vertex, interpolated over the 24 m cell) is above this. 0.6 leaves about 9.6 m bare on each side of a line of road vertices
+ * (the weight falls 1/24 per metre) and keeps the verge: the road mesh is one cell wide and the road weight is the only thing that says where it is.
+ */
+export const GRASS_ROAD_CUTOFF = 0.6;
 export function grassDensityOfType(type: number): number { return GRASS_DENSITY_BY_TYPE[type] ?? 0; }
 
 /** What the host hands acgl2 per frame (`FrameInput.grass`). Absent or null: no grass this frame, and nothing is created. Every field is a tunable. */

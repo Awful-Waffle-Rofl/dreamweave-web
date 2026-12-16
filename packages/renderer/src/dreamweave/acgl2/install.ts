@@ -115,6 +115,10 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   readonly waterDrawing?: boolean;
   readonly waterProgramFailure?: string | null;
   readonly waterStats?: Readonly<Record<string, number>> | null;
+  /** The Enhanced passive grass (optional: an older core lacks it): the lattice is staged now, the pass's counters (null while no frame asks) and why the grass was turned off (null: it was not). */
+  readonly grassDrawing?: boolean;
+  readonly grassStats?: { readonly instances: number; readonly draws: number; readonly rebuilds: number } | null;
+  readonly grassProgramFailure?: string | null;
   /** Enhanced water level 2 (E12; optional): the level 2 program draws the terrain now, why level 2 was turned off (null: it was not), and the sky probe's state (null while level 2 is not asked for). */
   readonly water2Drawing?: boolean;
   readonly water2ProgramFailure?: string | null;
@@ -296,6 +300,8 @@ export interface Acgl2Info {
     /** Level 2 (E12): the level 2 program draws, why it was turned off, and the sky probe (ready, its schedule counters, its size in texels); absent on an older core. */
     level2?: { drawing: boolean; failure: string | null; probe: { ready: boolean; size: number; faces: number; cycles: number; restarts: number } | null };
   } | null;
+  /** The Enhanced passive grass: drawing now, the lattice points submitted and the draw calls of the last frame, the terrain window's repacks, and why it was turned off (null: it was not); null on a core without grass. Built on request only. */
+  grass?: { drawing: boolean; instances: number; draws: number; rebuilds: number; failure: string | null } | null;
   /** The env cells' counters and the looping statics' (C3-an census), null while not built or without the report. */
   cells?: Acgl2CellStats | null;
   /** The last cell frame: its mode (0 outdoors, 1 indoor view, 2 dungeon), how many cells drew, how many were in the light pool, and the static lights pooled (the bake's input). Null while not built. */
@@ -804,6 +810,9 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
           drawing: instance.water2Drawing, failure: instance.water2ProgramFailure ?? null,
           probe: instance.waterSkyProbe ? { ready: instance.waterSkyProbe.ready, size: instance.waterSkyProbe.size, faces: instance.waterSkyProbe.state.faces, cycles: instance.waterSkyProbe.state.cycles, restarts: instance.waterSkyProbe.state.restarts } : null,
         } : undefined,
+      } : null,
+      grass: instance && instance.grassDrawing !== undefined ? {
+        drawing: instance.grassDrawing, instances: instance.grassStats?.instances ?? 0, draws: instance.grassStats?.draws ?? 0, rebuilds: instance.grassStats?.rebuilds ?? 0, failure: instance.grassProgramFailure ?? null,
       } : null,
       cells: instance?.cellStats ? { ...instance.cellStats } : null,
       cellFrame: instance?.cellFrameRecord ? { mode: instance.cellFrameRecord.mode, drawn: instance.cellFrameRecord.drawn, pool: instance.cellFrameRecord.pool, staticLights: instance.staticLights?.count ?? 0, bakes: instance.cellBake?.stats.bakes ?? 0, rebakes: instance.cellBake?.stats.rebakes ?? 0 } : null,

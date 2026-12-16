@@ -10,8 +10,7 @@ import type { Capabilities } from './Capabilities.js';
 import { COMPLETION_STATUS_KHR } from './Capabilities.js';
 import type { ProgramSource } from '../shaders/index.js';
 import { gradeTwinFragment, hasGradeTwin } from '../shaders/gradeInline.js';
-import { UBO_BINDING_FRAME, UBO_BINDING_LIGHTS, UBO_BINDING_WATER, TEX_UNIT_WATER, WATER_SKY_CUBE_UNIT } from './Units.js';
-import { UBO_BINDING_GRASS } from '../grass/contract.js';
+import { UBO_BINDING_FRAME, UBO_BINDING_LIGHTS, UBO_BINDING_WATER, UBO_BINDING_GRASS, TEX_UNIT_WATER, WATER_SKY_CUBE_UNIT } from './Units.js';
 import { TEX_UNIT_MARKER, TEX_UNIT_PART_UV, TEX_UNIT_SKY_VEIL, TEX_UNIT_SKY_NOISE, TEX_UNIT_HAZE, TEX_UNIT_SHADOW, TEX_UNIT_DETAIL_BUILDING, TEX_UNIT_DETAIL_ENV, TEX_UNIT_ALPHA, TEX_UNIT_ARRAY, TEX_UNIT_BLOCKS, TEX_UNIT_CELLS, TEX_UNIT_PARTS, TEX_UNIT_SURFACES, TEX_UNIT_TERRAIN } from './Units.js';
 
 export interface LinkedProgram {
@@ -171,7 +170,7 @@ export class ProgramSet {
       bind('Frame', UBO_BINDING_FRAME);
       bind('Lights', UBO_BINDING_LIGHTS);
       bind('Water', UBO_BINDING_WATER);
-      bind('Grass', UBO_BINDING_GRASS);
+      if (p.src.name === 'grass') bind('Grass', UBO_BINDING_GRASS); // only the grass program has the block: no other program asks GL about it
       // Sampler uniforms are program state: set once now (the program must be current to set them).
       const prev = gl.getParameter(gl.CURRENT_PROGRAM) as WebGLProgram | null;
       gl.useProgram(h);

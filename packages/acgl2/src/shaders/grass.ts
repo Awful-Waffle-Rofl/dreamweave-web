@@ -33,7 +33,7 @@
 import {
   GLSL_BLOCKS, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_DETAIL_FADE, GLSL_FOG_COLOR_HAZE, GLSL_PRECISION, GLSL_SWAY_CORE, GLSL_VERTEX_FOG, GLSL_VERSION, vertexLight,
 } from './common.js';
-import { GRASS_CELL_VEC4, GRASS_VTX_VEC4 } from '../grass/contract.js';
+import { GRASS_CELL_VEC4, GRASS_ROAD_CUTOFF, GRASS_VTX_VEC4 } from '../grass/contract.js';
 
 /** Vertices of one blade (TRIANGLE_STRIP: three left/right pairs and the tip). */
 export const GRASS_VERTS_PER_BLADE = 7;
@@ -44,7 +44,6 @@ export const GRASS_SWAY_SCALE = 5;
 /** A blade's root is sunk this far below the terrain surface (m) so a gap never shows between the blade and a sloping triangle. */
 export const GRASS_ROOT_SINK = 0.02;
 /** Road weight (bilinear of g_vtx.z) above which a point is rejected. */
-export const GRASS_ROAD_REJECT = 0.35;
 /** The blade's lean at the tip as a fraction of its height (a hash scales it from 0 to this), and its height and width variation (a hash scales each from `1 - v` to `1 + v`). */
 export const GRASS_LEAN_MAX = 0.35;
 export const GRASS_HEIGHT_VAR = 0.45;
@@ -96,6 +95,25 @@ export function grassTerrainSlope(hSW: number, hNW: number, hSE: number, hNE: nu
   return fz >= fx ? [hNE - hNW, hNW - hSW] : [hSE - hSW, hNE - hSE];
 }
 
+/**
+ * The float slots of `uniform vec4 u_g[4]` as flat indices (slot = 4 * vec4 index + component): the ONE table `GrassPass.stage` writes by and the shader text reads by, so the two cannot
+ * drift apart; tests/verify-acgl2-grass-shader.ts pins the numbers themselves (a swap of two slots on one side only would otherwise go unnoticed).
+ */
+export const GRASS_U = {
+  fracX: 0, fracZ: 1, spacing: 2, radius: 3,
+  winX: 4, winZ: 5, camY: 6, time: 7,
+  height: 8, width: 9, farDensity: 10, wind: 11,
+  fade: 12,
+} as const;
+/** The components of `uniform ivec4 u_gI`. */
+export const GRASS_I = { tileX: 0, tileZ: 1, side: 2, half: 3 } as const;
+const COMP = 'xyzw';
+/** GLSL for one float slot of `u_g`, e.g. `u_g[2].z`. */
+export function grassSlot(slot: number): string { return `u_g[${slot >> 2}].${COMP[slot & 3]}`; }
+/** GLSL for the two slots (slot, slot + 1) of `u_g` as swizzle, e.g. `u_g[0].xy`; they must share a vec4. */
+export function grassSlot2(slot: number): string { return `u_g[${slot >> 2}].${COMP[slot & 3]}${COMP[(slot & 3) + 1]}`; }
+const gu = grassSlot;
+
 const GLSL_GRASS_HASH = `// A 32-bit integer hash (a "lowbias32" finaliser) and its [0, 1) float: the per-tile random numbers.
 uint gHash(uint x) {
   x ^= x >> 16u; x *= 0x7feb352du; x ^= x >> 15u; x *= 0x846ca68bu; x ^= x >> 16u;
@@ -134,17 +152,17 @@ void emitNothing() {
   v_col = vec3(0.0); v_light = vec3(0.0); v_rel = vec3(0.0); v_fog = vec2(0.0, 1.0); v_fade = 0.0;
 }
 void main() {
-  int side = u_gI.z;
-  int di = gl_InstanceID % side - u_gI.w;
-  int dj = gl_InstanceID / side - u_gI.w;
-  float spacing = u_g[0].z, radius = u_g[0].w;
-  uint h0 = gHash2(u_gI.xy + ivec2(di, dj));
+  int side = u_gI.${COMP[GRASS_I.side]};
+  int di = gl_InstanceID % side - u_gI.${COMP[GRASS_I.half]};
+  int dj = gl_InstanceID / side - u_gI.${COMP[GRASS_I.half]};
+  float spacing = ${gu(GRASS_U.spacing)}, radius = ${gu(GRASS_U.radius)};
+  uint h0 = gHash2(u_gI.${COMP[GRASS_I.tileX]}${COMP[GRASS_I.tileZ]} + ivec2(di, dj));
   // The point: its tile's lower corner plus a jitter inside the tile, camera-relative metres (east, north).
-  vec2 rel = (vec2(float(di), float(dj)) + vec2(u01(h0), u01(gHash(h0 ^ 0x68bc21ebu))) - u_g[0].xy) * spacing;
+  vec2 rel = (vec2(float(di), float(dj)) + vec2(u01(h0), u01(gHash(h0 ^ 0x68bc21ebu))) - ${grassSlot2(GRASS_U.fracX)}) * spacing;
   float dist = length(rel);
   if (dist >= radius) { emitNothing(); return; }
   // The window: the 8 x 8 cell block of terrain data around the camera.
-  vec2 wl = rel - u_g[1].xy;
+  vec2 wl = rel - ${grassSlot2(GRASS_U.winX)};
   if (wl.x < 0.0 || wl.y < 0.0 || wl.x >= ${f(CELL_M * WIN_CELLS)} || wl.y >= ${f(CELL_M * WIN_CELLS)}) { emitNothing(); return; }
   vec2 cf = wl / ${f(CELL_M)};
   ivec2 cc = ivec2(cf);
@@ -155,16 +173,16 @@ void main() {
   vec4 vSW = g_vtx[vi], vSE = g_vtx[vi + 1], vNW = g_vtx[vi + ${WIN_VERTS}], vNE = g_vtx[vi + ${WIN_VERTS + 1}];
   float dens = mix(mix(vSW.y, vSE.y, fr.x), mix(vNW.y, vNE.y, fr.x), fr.y);
   float road = mix(mix(vSW.z, vSE.z, fr.x), mix(vNW.z, vNE.z, fr.x), fr.y);
-  float thin = mix(1.0, u_g[2].z, dist / radius);
-  if (road > ${f(GRASS_ROAD_REJECT)} || u01(gHash(h0 ^ 0xa511e9b3u)) >= dens * thin) { emitNothing(); return; }
+  float thin = mix(1.0, ${gu(GRASS_U.farDensity)}, dist / radius);
+  if (road > ${f(GRASS_ROAD_CUTOFF)} || u01(gHash(h0 ^ 0xa511e9b3u)) >= dens * thin) { emitNothing(); return; }
   // The terrain under the point: exact height and the triangle's slope.
   float gy = grassTerrainHeight(vSW.x, vNW.x, vSE.x, vNE.x, cell.x, fr);
   vec2 slope = grassTerrainSlope(vSW.x, vNW.x, vSE.x, vNE.x, cell.x, fr) / ${f(CELL_M)};
   vec3 nrm = normalize(vec3(-slope.x, 1.0, -slope.y));
   // The blade's own numbers.
   uint h1 = gHash(h0 ^ 0x1b873593u), h2 = gHash(h0 ^ 0x2c1b3c6du), h3 = gHash(h0 ^ 0x297a2d39u);
-  float bladeH = u_g[2].x * (${f(1 - GRASS_HEIGHT_VAR)} + ${f(2 * GRASS_HEIGHT_VAR)} * u01(h1));
-  float bladeW = u_g[2].y * (${f(1 - GRASS_WIDTH_VAR)} + ${f(2 * GRASS_WIDTH_VAR)} * u01(h2));
+  float bladeH = ${gu(GRASS_U.height)} * (${f(1 - GRASS_HEIGHT_VAR)} + ${f(2 * GRASS_HEIGHT_VAR)} * u01(h1));
+  float bladeW = ${gu(GRASS_U.width)} * (${f(1 - GRASS_WIDTH_VAR)} + ${f(2 * GRASS_WIDTH_VAR)} * u01(h2));
   float yaw = 6.2831853 * u01(h3);
   float leanYaw = 6.2831853 * u01(gHash(h1 ^ 0x9e3779b9u));
   float lean = bladeH * ${f(GRASS_LEAN_MAX)} * u01(gHash(h2 ^ 0x85ebca6bu));
@@ -177,14 +195,14 @@ void main() {
   vec2 right = vec2(cos(yaw), sin(yaw));
   vec2 leanDir = vec2(cos(leanYaw), sin(leanYaw));
   vec2 horiz = rel + right * (sideSign * 0.5 * bladeW * (1.0 - t)) + leanDir * (lean * t * t);
-  vec3 pos = vec3(horiz.x, gy - u_g[1].z - ${f(GRASS_ROOT_SINK)} + t * bladeH, horiz.y);
-  pos += swayCore(t * bladeH, bladeH, phase, u_g[1].w) * (${f(GRASS_SWAY_SCALE)} * u_g[2].w);
+  vec3 pos = vec3(horiz.x, gy - ${gu(GRASS_U.camY)} - ${f(GRASS_ROOT_SINK)} + t * bladeH, horiz.y);
+  pos += swayCore(t * bladeH, bladeH, phase, ${gu(GRASS_U.time)}) * (${f(GRASS_SWAY_SCALE)} * ${gu(GRASS_U.wind)});
   gl_Position = u_viewProj * vec4(pos, 1.0);
   v_fog = vertexFog(length(pos), gl_Position.w);
   v_light = vertexLight(nrm);
   v_rel = pos;
   // Edge fade: 1 inside (1 - fadeFraction) * radius, 0 at the radius.
-  v_fade = clamp((radius - dist) / max(radius * u_g[3].x, 0.0001), 0.0, 1.0);
+  v_fade = clamp((radius - dist) / max(radius * ${gu(GRASS_U.fade)}, 0.0001), 0.0, 1.0);
   vec4 vNear = fr.y < 0.5 ? (fr.x < 0.5 ? vSW : vSE) : (fr.x < 0.5 ? vNW : vNE);
   v_col = grassTint(int(vNear.w + 0.5)) * mix(0.45, 1.0, t) * (0.85 + 0.3 * tone);
 }
@@ -205,3 +223,42 @@ ${GLSL_COLOR_FUNCS}${GLSL_FOG_COLOR_HAZE}${GLSL_COLOR_PATH}${GLSL_DETAIL_FADE}vo
 }
 `;
 }
+
+/** The JS twin of `gHash` (GLSL uint arithmetic is mod 2^32: Math.imul and `>>> 0`). */
+export function grassHash(x: number): number {
+  x = (x >>> 0) ^ ((x >>> 0) >>> 16); x = Math.imul(x, 0x7feb352d) >>> 0;
+  x ^= x >>> 15; x = Math.imul(x >>> 0, 0x846ca68b) >>> 0;
+  x ^= x >>> 16;
+  return x >>> 0;
+}
+/** The JS twin of `gHash2`: the hash of a world lattice tile. */
+export function grassHash2(tx: number, tz: number): number {
+  return grassHash((Math.imul(tx | 0, 0x9e3779b1) + grassHash(((tz | 0) ^ 0x85ebca6b) >>> 0)) >>> 0);
+}
+/** The JS twin of `u01`: the top 24 bits of a hash as a float in [0, 1). */
+export function grassU01(h: number): number { return (h >>> 8) / 16777216; }
+
+/**
+ * The JS twin of the shader's placement step, in doubles: the camera-relative position (metres east, north) of lattice point (di, dj) of the frame whose uniforms are `ints` (u_gI) and
+ * `uni` (u_g, flattened): `(tile offset + jitter - camera fraction) * spacing`, the jitter taken from the hash of the point's WORLD tile (`ints` tile + (di, dj)). Writes into `out`.
+ */
+export function grassPlacement(ints: ArrayLike<number>, uni: ArrayLike<number>, di: number, dj: number, out: [number, number]): [number, number] {
+  const h0 = grassHash2(ints[GRASS_I.tileX] + di, ints[GRASS_I.tileZ] + dj);
+  const sp = uni[GRASS_U.spacing];
+  out[0] = (di + grassU01(h0) - uni[GRASS_U.fracX]) * sp;
+  out[1] = (dj + grassU01(grassHash((h0 ^ 0x68bc21eb) >>> 0)) - uni[GRASS_U.fracZ]) * sp;
+  return out;
+}
+
+/**
+ * The JS twin of the shader's bilinear read of one component of the window block (`mix(mix(vSW, vSE, fr.x), mix(vNW, vNE, fr.x), fr.y)`): `data` is GrassField.data (vec4 per vertex),
+ * (col, row) the cell, (fx, fz) the fraction in it, `comp` 1 for the density, 2 for the road weight.
+ */
+export function grassBilinear(data: ArrayLike<number>, col: number, row: number, fx: number, fz: number, comp: number): number {
+  const vi = col + row * 9;
+  const sw = data[vi * 4 + comp], se = data[(vi + 1) * 4 + comp], nw = data[(vi + 9) * 4 + comp], ne = data[(vi + 10) * 4 + comp];
+  const s = sw + (se - sw) * fx, n = nw + (ne - nw) * fx;
+  return s + (n - s) * fz;
+}
+/** The JS twin of the shader's road reject: true where a blade is not drawn because the road weight is above GRASS_ROAD_CUTOFF. */
+export function grassRoadBare(roadWeight: number): boolean { return roadWeight > GRASS_ROAD_CUTOFF; }
