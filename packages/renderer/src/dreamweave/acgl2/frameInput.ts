@@ -7,6 +7,7 @@ import { farShadingRecord as sharedFarShading, type FarShadingRecord } from '@ac
 import { glowRecord as sharedGlow, type GlowRecord } from '@ac/world-geom/records/glow.js';
 import { detailFadeRecord as sharedDetailFade, type DetailFadeRecord } from '@ac/world-geom/records/detailFade.js';
 import { contactShadowRecord as sharedContact, type ContactShadowRecord } from '@ac/world-geom/records/contactShadow.js';
+import { mipChainRecord as sharedMipChain, type MipChainRecord } from '@ac/world-geom/records/mipChain.js';
 import { hemiRecord as sharedHemi, type HemiRecord } from '@ac/world-geom/records/hemi.js';
 import { hazeRecord as sharedHaze, type HazeRecord } from '@ac/world-geom/records/haze.js';
 import { skyFog as sharedFog, skyLights as sharedLights, type SkyFogRecord, type SkyLightsRecord } from '@ac/world-geom/records/skyLight.js';
@@ -30,6 +31,8 @@ export interface FrameInputSources extends Partial<OptionSources> {
   foliage?: FoliageRecord;
   /** The contact shadow record (`records/contactShadow`): this frame's blob shadow list (contactShadowHost.ts writes it). Absent: the shared one. */
   contactShadows?: ContactShadowRecord;
+  /** The mip chain record (`records/mipChain`): whether the object textures sample their whole chain (mipChainHost.ts writes it). Absent: the shared one. */
+  mipChain?: MipChainRecord;
   /** The far-shading record (`records/farShading`): whether reduced terrain blocks take the full-resolution normals (farShadingHost.ts writes it). Absent: the shared one. */
   farShading?: FarShadingRecord;
   /** The hemisphere record (`records/hemi`): whether the ambient tint is on this frame (hemiHost.ts writes it). Absent: the shared one. */
@@ -102,6 +105,7 @@ export class FrameInputBuilder {
   private readonly detailFadeRec: DetailFadeRecord;
   private readonly foliageRec: FoliageRecord;
   private readonly contactRec: ContactShadowRecord;
+  private readonly mipChainRec: MipChainRecord;
   private readonly farShadingRec: FarShadingRecord;
   private readonly hemiRec: HemiRecord;
   private readonly hazeRec: HazeRecord;
@@ -118,6 +122,7 @@ export class FrameInputBuilder {
     this.detailFadeRec = src.detailFade ?? sharedDetailFade;
     this.foliageRec = src.foliage ?? sharedFoliage;
     this.contactRec = src.contactShadows ?? sharedContact;
+    this.mipChainRec = src.mipChain ?? sharedMipChain;
     this.farShadingRec = src.farShading ?? sharedFarShading;
     this.hemiRec = src.hemi ?? sharedHemi;
     this.hazeRec = src.haze ?? sharedHaze;
@@ -171,6 +176,7 @@ export class FrameInputBuilder {
     this.out.hazeFade = this.hazeRec.fade;
     this.out.weaponGlowGain = this.glowRec.weaponGain;
     this.out.anisotropy = this.src.anisotropy();
+    this.out.fullMipChain = this.mipChainRec.full;
     // The retail graphics option rows beyond the four above (optionSources.ts owns what each means); a source the host did not give is the field's default.
     const src = this.src;
     this.out.mipFilter = src.mipFilter ? src.mipFilter() : 'linear';

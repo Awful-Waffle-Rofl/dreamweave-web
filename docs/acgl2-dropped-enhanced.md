@@ -180,3 +180,7 @@ There is no old code for this, so nothing was dropped: a soft dark ellipse under
 - Ground: terrain height outdoors (two 0.5 m slope samples tilt the quad), the dungeon collision floor indoors. A landscape-block interior has no floor query, so it falls back to the object's feet.
 - Fade: opacity 0.42, times a height fade (full to 0.35 m, gone at 2.5 m) and the object's own translucency, then a distance smoothstep from 0.7 to 1.0 of the degrade distance (default 60 m). The nearest 64 creatures are drawn.
 - Deviation: the `contact` program is linked at boot with the rest of the family (one tiny extra link), never bound when off.
+
+## Visual extras (not ports)
+
+- **V1, full mip chains (Low and up, effect `aniso`):** the object, building and env-cell arrays sample their whole stored mip chain instead of retail's 4 levels (`FrameInput.fullMipChain`, written by `dreamweave/acgl2/mipChainHost.ts` through `world-geom/src/records/mipChain.ts`). Classic keeps 4. Note: nothing in the tree calls `TextureSamplerPrefs.setAnisotropyBoost` now (its caller, the three `look` feature, was deleted with the three world draw), so the `aniso` effect's maximum-anisotropy boost is not reaching acgl2; V1 reads the effect key directly and does not restore the boost.
