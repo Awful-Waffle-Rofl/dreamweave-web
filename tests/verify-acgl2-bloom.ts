@@ -226,17 +226,26 @@ describe('the stage on the instance\'s real post chain', () => {
     expect(fake.deleted('program').length).toBeGreaterThanOrEqual(5); // high pass, 3 blurs, composite
   });
   it('a bloom that cannot be set up (the program will not link) turns itself off with ONE log line instead of throwing every frame; a lost context lets it try again', () => {
-    const fake = createFakeGl({ canvasSamples: 0, extensions: ['EXT_color_buffer_float'], failLink: true });
+    const fake = createFakeGl({ canvasSamples: 0, extensions: ['EXT_color_buffer_float'] });
     const logs: string[] = [];
     const chain = new PostChain(fake.gl, { log: () => {} });
-    chain.register(createBloomStage(() => true, { log: (m) => logs.push(m) }));
+    let on = false;
+    chain.debug = 'identity'; // the chain's own programs (identity pass, final copy) compile on the warm-up frames, before the link failure is switched on
+    chain.register(createBloomStage(() => on, { log: (m) => logs.push(m) }));
     const frame = (): void => { chain.active(); chain.begin(64, 32, false); chain.end(); };
+    frame(); frame();
+    fake.setOptions({ failLink: true }); on = true;
     expect(() => { for (let i = 0; i < 10; i++) frame(); }).not.toThrow();
     expect(logs.length).toBe(1);
     expect(logs[0]).toContain('bloom');
-    expect(chain.info().stages).toEqual([]); // from the frame after the failure on, the chain runs without it
+    expect(chain.info().stages).toEqual(['identity']); // from the frame after the failure on, the chain runs without it
+    fake.setOptions({ failLink: false });
+    for (let i = 0; i < 5; i++) frame();
+    expect(chain.info().stages).toEqual(['identity']); // still off: it does not retry on its own every frame
     chain.contextLost();
-    expect(chain.active()).toBe(true); // the stage is eligible again on the new context (and would log again if it failed again)
+    frame(); frame();
+    expect(chain.info().stages).toEqual(['identity', BLOOM_STAGE_ID]); // eligible again on the new context, and it works now
+    expect(logs.length).toBe(1);
   });
   it('idle release: the mips stay for the grace after the stage goes off (a sealed doorway does not reallocate), then are freed while the chain stays up for the grade; coming back reallocates once', () => {
     const { fake, a, frame, done } = make();

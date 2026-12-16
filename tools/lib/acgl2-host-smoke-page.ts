@@ -461,15 +461,19 @@ try {
           const grade2 = createGradeStage(() => true);
           const removeGrade2 = chain.register(grade2);
           const big: Patch = { x0: -0.5, y0: -0.5, x1: 0.0, y1: 0.0, rgb: [4.0, 3.0, 2.0] }; // pixels 16..31 x 16..31
-          const sceneAt = (x: number, y: number): number[] => (x >= 16 && x < 32 && y >= 16 && y < 32 ? [4.0, 3.0, 2.0] : [0.75, 0.75, 0.75]);
-          const probes8: Array<[string, number, number]> = [['inside the flame', 24, 24], ['1 px outside', 15, 24], ['3 px outside', 13, 24], ['8 px outside', 8, 24], ['the far corner', 60, 60]];
+          // a dim hot patch just under the restore threshold (max channel 1.25 < 1.32, so the scene's restore weight is 0) whose bloomed colour is far above it: the pixel where a restore that read the
+          // BLOOMED picture instead of the scene would go white and this chain must not
+          const dimRgb = [1.25, 1.15, 1.0];
+          const dim: Patch = { x0: 0.25, y0: -0.5, x1: 0.75, y1: 0.0, rgb: dimRgb }; // pixels 40..55 x 16..31
+          const sceneAt = (x: number, y: number): number[] => (x >= 16 && x < 32 && y >= 16 && y < 32 ? [4.0, 3.0, 2.0] : x >= 40 && x < 56 && y >= 16 && y < 32 ? dimRgb : [0.75, 0.75, 0.75]);
+          const probes8: Array<[string, number, number]> = [['inside the flame', 24, 24], ['1 px outside', 15, 24], ['3 px outside', 13, 24], ['8 px outside', 8, 24], ['inside the dim patch', 48, 24], ['a corner clear of the markers', 6, 50]];
           const sat = (v: number[]): number[] => (hasFloat ? v : v.map((q) => Math.min(1, q))); // an RGBA8 scene target clamps the bloomed colour before the grade sees it
           const wsrcOf = (v: number[]): number => { const t = Math.min(1, Math.max(0, (Math.max(...v) - 1.32) / (1.6 - 1.32))); return t * t * (3 - 2 * t); };
           for (const withMarkers of [false, true]) {
             const tag = withMarkers ? 'with the markers\' depth (the grade writes a texture, third target)' : 'without markers (the grade draws onto the canvas, no third target)';
-            patches = [{ ...big }]; markersOn = withMarkers;
+            patches = [{ ...big }, { ...dim }]; markersOn = withMarkers;
             frameAa(); const both = readAa(); e2(`bloom + grade frame ${tag}`);
-            const ref = reference([big]);
+            const ref = reference([big, dim]);
             const bloomed = (x: number, y: number): number[] => [0, 1, 2].map((c) => ref[(y * PW + x) * 3 + c]);
             const expectAt = (x: number, y: number): Rgb => old(sat(bloomed(x, y)), x, y, sceneAt(x, y)).map((v) => Math.round(v)) as Rgb;
             const layout8: Array<[string, number, number, Rgb]> = probes8.map(([n, x, y]) => [n, x, y, expectAt(x, y)]);
@@ -481,10 +485,11 @@ try {
             results.push({ name: `bloom + grade ${tag}: the flame core equals the bloom-off grade of the same scene`, ok: core.every((v, i) => Math.abs(v - coreOff[i]) <= 2), samples: [], note: `core ${core} vs bloom-off ${coreOff}` });
             // controls that make the check above able to fail: the 1 px probe sits in a halo bright enough that a restore reading the BLOOMED picture would saturate (wSrc), and it
             // really differs from the bloom-off grade of the plain clear
-            const near = bloomed(15, 24);
             const offNear = old([0.75, 0.75, 0.75], 15, 24).map((v) => Math.round(v));
             const gotNear = pxAa(both, 15, 24).slice(0, 3);
-            results.push({ name: `control (${tag}): the 1 px halo pixel is bright enough that reading the bloomed picture for the restore would change it (restore weight of the bloomed colour >= 0.5; the scene's is 0)`, ok: wsrcOf(sat(near)) >= 0.5 && wsrcOf(sceneAt(15, 24)) === 0, samples: [], note: `bloomed ${near.map((v) => v.toFixed(2))}, wSrc ${wsrcOf(sat(near)).toFixed(2)}` });
+            const dimB = bloomed(48, 24), dimGot = pxAa(both, 48, 24).slice(0, 3);
+            const dimWrong = old(sat(dimB), 48, 24, sat(dimB)).map((v) => Math.round(v)); // what a restore reading the bloomed picture would show there
+            results.push({ name: `control (${tag}): inside the dim patch the scene's restore weight is 0 and the bloomed colour's is >= 0.5, and the picture there is NOT what a restore reading the bloomed picture would show`, ok: wsrcOf(dimRgb) === 0 && wsrcOf(sat(dimB)) >= 0.5 && Math.max(...dimGot.map((v, i) => Math.abs(v - dimWrong[i]))) > 8, samples: [], note: `bloomed ${dimB.map((v) => v.toFixed(2))}, wSrc ${wsrcOf(sat(dimB)).toFixed(2)}, got ${dimGot}, wrong-restore ${dimWrong}` });
             results.push({ name: `control (${tag}): the halo pixel differs from the bloom-off grade of the plain clear by more than the tolerance`, ok: Math.max(...gotNear.map((v, i) => Math.abs(v - offNear[i]))) > 8, samples: [], note: `got ${gotNear} vs bloom-off ${offNear}` });
           }
           removeGrade2(); grade2.release?.();
