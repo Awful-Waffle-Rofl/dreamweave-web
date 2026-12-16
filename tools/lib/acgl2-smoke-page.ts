@@ -295,6 +295,43 @@ function main(): unknown {
   const lin = (c: number): number => { const s = c / 255; return Math.round((s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4)) * 255); };
   check('output: linear target decodes once at the end', draw(rows3), [{ part: 0, want: R.slice(0, 3).map(lin) }]);
 
+  // 6a. E5, the HDR light ceiling (Frame.look.y, FrameInput.hdrCeiling): a LIT surface may reach the ceiling before retail's clamp, a LUMINOUS one keeps 1.0. Real pixels from a float
+  //     (RGBA16F) target, which an 8-bit canvas could not show: the red texel (200/255) under a lit sum of 1.2 reads 0.941 at ceiling 1.3 and 0.784 at ceiling 1.
+  {
+    const fext = gl.getExtension('EXT_color_buffer_float');
+    if (!fext) results.push({ name: 'hdr ceiling: no EXT_color_buffer_float on this driver, the float checks are skipped', samples: [], ok: true, note: 'skipped' });
+    else {
+      const fTex = gl.createTexture()!; gl.bindTexture(gl.TEXTURE_2D, fTex); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA16F, W, H);
+      const fDepth = gl.createRenderbuffer()!; gl.bindRenderbuffer(gl.RENDERBUFFER, fDepth); gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH24_STENCIL8, W, H);
+      const fFb = gl.createFramebuffer()!; gl.bindFramebuffer(gl.FRAMEBUFFER, fFb);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, fTex, 0);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_STENCIL_ATTACHMENT, gl.RENDERBUFFER, fDepth);
+      const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+      results.push({ name: 'hdr ceiling: the RGBA16F framebuffer is complete', samples: [], ok: complete });
+      surf(60, layers[0]); surf(61, layers[0], { luminosity: 0.5 });
+      const readF = (slot: number): number[] => {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fFb); gl.viewport(0, 0, W, H);
+        gl.clearColor(0, 0, 0, 1); gl.clearDepth(1); gl.depthMask(true); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+        a.invalidateGlState(); a.cache.resetFrame();
+        const list = new Int32Array(6); list.set(rowsOf(PIPE_MESH_OPAQUE, bucket4, [[0, slot]])[0]);
+        a.drawList(list, 1);
+        const [x, y] = centre(0);
+        const f = new Float32Array(4);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fFb);
+        gl.readPixels(x, y, 1, 1, gl.RGBA, gl.FLOAT, f);
+        return [f[0], f[1], f[2]];
+      };
+      const red = 200 / 255;
+      const closeTo = (got: number[], want: number[]): boolean => got.every((v, i) => Math.abs(v - want[i]) < 0.01);
+      const litSum = (amb: number, sun: number, ceil: number | undefined): void => frame({ ambient: [amb, amb, amb], sunColor: [sun, sun, sun], sunDir: [0, 0, 1], ...(ceil === undefined ? {} : { hdrCeiling: ceil }) });
+      const sample = (name: string, got: number[], want: number[]): void => { results.push({ name, samples: [{ name: 'px', x: 0, y: 0, got, want, ok: closeTo(got, want) }], ok: complete && closeTo(got, want), note: `got ${got.map((v) => v.toFixed(3))} want ${want.map((v) => v.toFixed(3))}` }); };
+      litSum(0.8, 0.4, 1.3); sample('hdr ceiling 1.3: a lit sum of 1.2 reaches the target whole (texel 0.784 x 1.2)', readF(60), [red * 1.2, 0.157 * 1.2, 0.157 * 1.2]);
+      litSum(0.8, 0.4, undefined); sample('hdr ceiling omitted (1): the same sum is retail-clamped at 1.0 (control: the 1.3 reading above is the ceiling, not the texture)', readF(60), [red, 0.157, 0.157]);
+      litSum(1.0, 0.7, 1.3); sample('hdr ceiling 1.3: a lit sum of 1.7 stops at the ceiling (texel x 1.3)', readF(60), [red * 1.3, 0.157 * 1.3, 0.157 * 1.3]);
+      litSum(0.8, 0.4, 1.3); sample('hdr ceiling 1.3: a LUMINOUS surface (luminosity 0.5) keeps retail\'s 1.0 clamp', readF(61), [red, 0.157, 0.157]);
+    }
+  }
+
   // 6b. gamma-space mips: a black/white checker sampled far below its 8x8 size reads the top mip. Averaged in gamma space that
   //     is 128; averaged in linear light (the three-style path) it would be 188.
   frame();

@@ -201,6 +201,9 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
       }
       phase = 'clear';
     }
+    // E5: the HDR light ceiling is for a float scene target only. Anything else (no chain this frame, the chain on RGBA8 because the context cannot render to float, a refused float target
+    // that fell back) keeps retail's 1.0, so a lit surface never exceeds what the target can hold.
+    if (input && input.hdrCeiling !== undefined && input.hdrCeiling > 1 && !(post !== null && post.hdrTarget?.() === true)) input.hdrCeiling = 1;
     clearTarget(world.getContext(), scene.framebuffer, width, height, clearColour(d.fog ?? sharedFog, d.background, CLEAR_RGB, d.dungeon === true));
     if (input) input.skyProbeClear = CLEAR_RGB; // the colour this frame was cleared to: a sky probe's faces clear to it where no sky draw covers them (read during the frame only)
     phase = null;

@@ -320,15 +320,18 @@ ivec2 surfaceTexel(int slot) { return ivec2((slot % SURFACES_PER_ROW) * 2, slot 
  *   sum = ambient * ambientScale + sunColor * saturate(dot(N, toSun))
  * `ambientScale` is Frame.ambient.w for objects and 1.0 for the landscape. The luminosity (emissive) term is added per
  * fragment, after interpolation, then clamped (RetailLighting's RETAIL_LIGHT_LINE).
+ * `hdr` (the land and mesh programs): the per-vertex clamp's upper bound is the frame's HDR light ceiling (Frame.look.y, the E5 HDR ceiling: 1.0 exactly when the effect is off, so the
+ * result is then bit-identical to retail's clamp) instead of the literal 1.0. The pre-acgl2 build clamped the per-vertex raw light to its ceiling the same way (`shaderRegistry.ts:206`,
+ * `RAW_VARYING = clamp(dwSum, 0.0, DW_CEIL)` at 95ea11c5). The horizon ring, particles and cells never pass it: they keep 1.0.
  */
-export function vertexLight(ambientScale: string, hemi = true): string {
+export function vertexLight(ambientScale: string, hemi = true, hdr = false): string {
   // `vertexLightD` takes the part material's diffuse (A4.7): D3D's fixed-function sum is Emissive + MatAmbient * (render-state ambient + lights' ambient) +
   // MatDiffuse * sum(N.L * light diffuse). `CMaterial::SetDiffuseSimple @ 00539750` writes only Diffuse, the CMaterial constructor (@ 00539770) leaves Ambient at
   // (1, 1, 1), `SetCurrentMaterial @ 0059fee0` takes both colour sources from the material, and the world ambient is the render-state ambient
   // (`PrimD3DRender::UpdateLightsInternal @ 0059aed0` -> `SetFFAmbientColor32`), so the diffuse scales the sun / light term and NOT the ambient.
   return `vec3 vertexLightD(vec3 n, float diffuse) {
   vec3 sum = u_ambient.rgb * ${ambientScale}${hemi ? ' * hemiTint(n)' : ''} + u_sunColor.rgb * clamp(dot(n, u_sunDir.xyz), 0.0, 1.0) * diffuse;
-  return clamp(sum, 0.0, 1.0);
+  return clamp(sum, 0.0, ${hdr ? 'u_look.y' : '1.0'});
 }
 vec3 vertexLight(vec3 n) { return vertexLightD(n, 1.0); }
 `;
@@ -370,13 +373,17 @@ vec3 acFogColor() {
 /**
  * Fragment colour path shared by `mesh` and `land` (see the header). `texel` is the plain RGBA8 sample (gamma space), `light` the
  * interpolated vertex light, `emissive` the surface luminosity, `vfog` the interpolated vertex-fog varying (vec2 f*w, w).
+ * `retailColorCeil` takes the light ceiling (the E5 HDR ceiling, Frame.look.y, from the `land` and `mesh` programs): a LIT surface may reach `lightMax` before the clamp, a LUMINOUS one
+ * (emissive above 0.001: a flame, a portal swirl, lamp glass) keeps retail's 1.0 whatever the ceiling is (the old build's `dwCeilE`, `shaderRegistry.ts:284` at 95ea11c5, `dwLumClassic` 1).
+ * `retailColor` is the same with lightMax 1.0: the cell program and particles, which never lift it.
  */
-export const GLSL_COLOR_PATH = `vec3 retailColor(vec3 texel, vec3 light, float emissive, vec2 vfog, bool additive) {
-  vec3 c = texel * clamp( light + vec3(emissive), 0.0, 1.0 );
+export const GLSL_COLOR_PATH = `vec3 retailColorCeil(vec3 texel, vec3 light, float emissive, vec2 vfog, bool additive, float lightMax) {
+  vec3 c = texel * clamp( light + vec3(emissive), 0.0, emissive > 0.001 ? 1.0 : lightMax );
   float f = vfog.x / vfog.y;
   if (!additive && f > 0.0) c = mix( c, acFogColor(), f ); // mix(c, X, 0.0) is c exactly: a fragment with no fog never samples the haze cube
   return u_fogParams.z > 0.5 ? c : acSRGBToLinear( c );
 }
+vec3 retailColor(vec3 texel, vec3 light, float emissive, vec2 vfog, bool additive) { return retailColorCeil(texel, light, emissive, vfog, additive, 1.0); }
 `;
 
 /**
@@ -421,10 +428,11 @@ export const GLSL_COLOR_PATH = `vec3 retailColor(vec3 texel, vec3 light, float e
  * safe at primitive edges.
  */
 export const GLSL_DETAIL_FRAGMENT = `uniform sampler2D u_detail;
-vec3 retailColorDetail(vec3 texel, vec3 light, float emissive, vec2 vfog, bool additive, vec4 d, float alphaRef, int pass) {
-  vec3 l = clamp( light + vec3(emissive), 0.0, 1.0 );
+vec3 retailColorDetailCeil(vec3 texel, vec3 light, float emissive, vec2 vfog, bool additive, vec4 d, float alphaRef, int pass, float lightMax) {
+  float cl = emissive > 0.001 ? 1.0 : lightMax;
+  vec3 l = clamp( light + vec3(emissive), 0.0, cl );
   vec3 dst = texel * l;
-  vec3 src = clamp( d.rgb * l, 0.0, 1.0 );
+  vec3 src = clamp( d.rgb * l, 0.0, cl );
   // the fog colour is computed once per fragment: dst and src fog toward the same colour
   float f = vfog.x / vfog.y;
   if (!additive && f > 0.0) {
@@ -432,9 +440,10 @@ vec3 retailColorDetail(vec3 texel, vec3 light, float emissive, vec2 vfog, bool a
     dst = mix( dst, fogc, f );
     src = mix( src, fogc, f );
   }
-  vec3 c = ( ( pass != 1 && pass != 3 ) || d.a >= alphaRef ) ? clamp( src * dst + dst * ( 1.0 - d.a ), 0.0, 1.0 ) : dst;
+  vec3 c = ( ( pass != 1 && pass != 3 ) || d.a >= alphaRef ) ? clamp( src * dst + dst * ( 1.0 - d.a ), 0.0, cl ) : dst;
   return u_fogParams.z > 0.5 ? c : acSRGBToLinear( c );
 }
+vec3 retailColorDetail(vec3 texel, vec3 light, float emissive, vec2 vfog, bool additive, vec4 d, float alphaRef, int pass) { return retailColorDetailCeil(texel, light, emissive, vfog, additive, d, alphaRef, pass, 1.0); }
 `;
 
 /** Vertex-stage detail tiling for a `mesh` part: Frame.detail.x when the part carries the building mark, else 0. */

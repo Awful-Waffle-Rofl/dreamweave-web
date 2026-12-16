@@ -24,7 +24,7 @@ export function meshVertex(p: ShaderParams): string {
 layout(location = 0) in vec3 a_pos;
 layout(location = 1) in vec3 a_normal;
 layout(location = 2) in vec2 a_uv;
-${GLSL_BLOCKS}${partFetch(p)}${p.fade ? GLSL_DRAW_SLOT : ''}${partUvFetch(p)}${p.sway ? partSwayFetch(p, false) : ''}${surfaceFetch(p)}${GLSL_VERTEX_FOG}${vertexLight('u_ambient.w')}${GLSL_SHADOW_VERTEX}${GLSL_DETAIL_TILING_MESH}out vec2 v_uv;
+${GLSL_BLOCKS}${partFetch(p)}${p.fade ? GLSL_DRAW_SLOT : ''}${partUvFetch(p)}${p.sway ? partSwayFetch(p, false) : ''}${surfaceFetch(p)}${GLSL_VERTEX_FOG}${vertexLight('u_ambient.w', true, true)}${GLSL_SHADOW_VERTEX}${GLSL_DETAIL_TILING_MESH}out vec2 v_uv;
 out vec3 v_light;
 out vec3 v_rel;
 out vec3 v_nrm;
@@ -83,8 +83,8 @@ ${p.fade ? '  if (detailFadeDiscard(v_slot)) discard; // V4 fade variant only: a
   bool additive = mod(s1.w, 2.0) >= 1.0;
   float emissive = partEmissive(s0.w, v_part.y);
   vec3 rgb;
-  if (v_dt > 0.0 && u_pass != 2) rgb = retailColorDetail(texel.rgb, lit, emissive, v_fog, additive, textureGrad(u_detail, v_duv, dduvx * exp2(u_sunColor.w), dduvy * exp2(u_sunColor.w)), s0.z, u_pass);
-  else rgb = retailColor(texel.rgb, lit, emissive, v_fog, additive);
+  if (v_dt > 0.0 && u_pass != 2) rgb = retailColorDetailCeil(texel.rgb, lit, emissive, v_fog, additive, textureGrad(u_detail, v_duv, dduvx * exp2(u_sunColor.w), dduvy * exp2(u_sunColor.w)), s0.z, u_pass, u_look.y);
+  else rgb = retailColorCeil(texel.rgb, lit, emissive, v_fog, additive, u_look.y);
   o_color = vec4(rgb, alpha);
 }
 `;

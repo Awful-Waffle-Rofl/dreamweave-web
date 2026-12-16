@@ -19,6 +19,7 @@ import type { HorizonAdopter, HorizonRingTarget } from '../packages/renderer/src
 import { MarkerAdopter, type MarkerItemShape, type MarkerTarget } from '../packages/renderer/src/dreamweave/acgl2/markerAdopter.ts';
 import { MarkerRecord } from '@ac/world-geom/records/markers.js';
 import { createGlowRecord } from '@ac/world-geom/records/glow.js';
+import { gradeRecord } from '@ac/world-geom/records/grade.js';
 import { UI_EFFECTS_FIRE } from '../packages/renderer/src/dreamweave/gfx/lights/elementLight.ts';
 import { WeaponGlowAdopter } from '../packages/renderer/src/dreamweave/acgl2/weaponGlow.ts';
 import { skyFog } from '@ac/world-geom/records/skyLight.js';
@@ -344,7 +345,7 @@ function fakeViewport(calls: string[]): Acgl2ViewportLike {
   };
 }
 
-function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throwIn?: 'drawOpaque' | 'drawAlpha' | 'invalidateGlState' | null; attachThrows?: boolean; restoreThrows?: boolean; refuse?: number[]; viewports?: boolean; particles?: WorldParticleManager; horizon?: HorizonRingTarget; markers?: MarkerTarget; post?: { debug: 'none' | 'target' | 'identity'; on: boolean; releases?: number }; ready?: { r: { programsReady: boolean; uploadDebt: number; waitingBlocks: number }; settleThrows?: boolean }; lights?: { lit: number; stat: number; dyn: number; kept: number }; cell?: { mode: number; drawn: number; pool: number; lights: number; bakes: number; rebakes: number } } = {}) {
+function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throwIn?: 'drawOpaque' | 'drawAlpha' | 'invalidateGlState' | null; attachThrows?: boolean; restoreThrows?: boolean; refuse?: number[]; viewports?: boolean; particles?: WorldParticleManager; horizon?: HorizonRingTarget; markers?: MarkerTarget; post?: { debug: 'none' | 'target' | 'identity'; on: boolean; releases?: number; grade?: boolean }; ready?: { r: { programsReady: boolean; uploadDebt: number; waitingBlocks: number }; settleThrows?: boolean }; lights?: { lit: number; stat: number; dyn: number; kept: number }; cell?: { mode: number; drawn: number; pool: number; lights: number; bakes: number; rebakes: number } } = {}) {
   const calls: string[] = [];
   const feedCalls: string[] = [];
   const a: Acgl2Instance & { calls: string[]; feedCalls: string[]; seenSky: unknown[] } = {
@@ -372,7 +373,7 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
     ...(opts.particles ? { particles: opts.particles } : {}),
     ...(opts.horizon ? { horizon: opts.horizon } : {}),
     ...(opts.markers ? { markers: opts.markers } : {}),
-    ...(opts.post ? { post: { get debug() { return opts.post!.debug; }, set debug(v) { opts.post!.debug = v; }, active: () => { calls.push(`post.active ${opts.post!.debug}`); return opts.post!.on; }, begin: () => { calls.push('post.begin'); return null as never; }, end: () => { calls.push('post.end'); }, release: () => { calls.push('post.release'); opts.post!.releases = (opts.post!.releases ?? 0) + 1; } } } : {}),
+    ...(opts.post ? { post: { get debug() { return opts.post!.debug; }, set debug(v) { opts.post!.debug = v; }, get grade() { return opts.post!.grade as boolean; }, set grade(v) { opts.post!.grade = v; }, active: () => { calls.push(`post.active ${opts.post!.debug}`); return opts.post!.on; }, begin: () => { calls.push('post.begin'); return null as never; }, end: () => { calls.push('post.end'); }, release: () => { calls.push('post.release'); opts.post!.releases = (opts.post!.releases ?? 0) + 1; } } } : {}),
     ...(opts.viewports ? { viewports: { create: () => { calls.push('viewport create'); return fakeViewport(calls); } } } : {}),
   };
   return a;
@@ -948,6 +949,22 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
     post.on = false;
     run();
     expect(post.debug).toBe('none'); // back off: the next frame says so
+  });
+
+  it('the grade record reaches the instance\'s chain every frame (post.grade): off, on, off again (E3)', async () => {
+    const post = { debug: 'none' as 'none' | 'target' | 'identity', on: false, grade: undefined as boolean | undefined };
+    const r = rig({ search: '?acgl2=1&acgl2threeoff=1', skyPresent: true, acgl2: fakeAcgl2({ post }) });
+    await r.enable();
+    try {
+      r.frame();
+      expect(post.grade).toBe(false); // the shared record is off: the host wrote the switch (not left it undefined)
+      gradeRecord.on = true;
+      r.frame();
+      expect(post.grade).toBe(true);
+      gradeRecord.on = false;
+      r.frame();
+      expect(post.grade).toBe(false);
+    } finally { gradeRecord.on = false; }
   });
 
   it('switching acgl2 off releases the post chain once (no frames run, so the chain\'s idle release cannot); switching it on again does not', async () => {

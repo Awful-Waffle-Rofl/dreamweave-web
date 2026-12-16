@@ -144,7 +144,7 @@ describe('acgl2 colour path is retail\'s gamma-space model', () => {
   it('texel * clamp(light + emissive) with no sRGB round trip, fog mixed in the same space, one decode at the end', () => {
     const path = norm(GLSL_COLOR_PATH);
     const order = [
-      'vec3 c = texel * clamp( light + vec3(emissive), 0.0, 1.0 );',
+      'vec3 c = texel * clamp( light + vec3(emissive), 0.0, emissive > 0.001 ? 1.0 : lightMax );', // E5: a luminous surface keeps retail's 1.0; a lit one may reach the HDR ceiling (1.0 unless the frame says more)
       'if (!additive && f > 0.0) c = mix( c, acFogColor(), f );', // acFogColor() is u_fogColor.rgb with the haze tint off (tests/verify-acgl2-haze.ts)
       'return u_fogParams.z > 0.5 ? c : acSRGBToLinear( c );',
     ];
@@ -161,7 +161,7 @@ describe('acgl2 colour path is retail\'s gamma-space model', () => {
     expect((all.match(/pow\(/g) ?? []).length).toBe(1);
     for (const n of ['mesh', 'land']) {
       // The receiver (M6): the light the colour is built from goes through shadedLight, which returns v_light itself while the receiver is off.
-      expect(frag(n), n).toMatch(/retailColor\(texel\.rgb, (lit|shadedLight\(v_light\))/);
+      expect(frag(n), n).toMatch(/retailColorCeil\(texel\.rgb, (lit|shadedLight\(v_light\))/);
       expect(frag(n), n).toContain('shadedLight(v_light)');
       expect(frag(n), n).not.toContain('smoothstep');
     }

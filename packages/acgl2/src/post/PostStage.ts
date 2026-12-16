@@ -33,6 +33,12 @@ export interface PostStage {
   readonly order?: number;
   /** The stage wants float colour (the scene target becomes RGBA16F while it is enabled and the context has `EXT_color_buffer_float`; else RGBA8, logged once). */
   readonly hdr?: boolean;
+  /**
+   * The stage is DISPLAY-READY: its output is final (every channel clamped to 0..1, alpha written), so when it is the LAST enabled stage the chain lets it draw straight onto the default framebuffer and skips the
+   * composite copy (one fullscreen pass less). It is ignored while the world markers need the scene depth on the canvas (the copy carries it), and for a stage that is not last. The identity stage does not
+   * declare it: it stays the F1 fixed-cost reference (stage plus copy).
+   */
+  readonly direct?: boolean;
   /** The stage reads `ctx.depth`: the chain resolves the scene depth into a texture while it is enabled. */
   readonly needsDepth?: boolean;
   /** Whether the stage runs this frame. Read once per frame, before the world is drawn; keep it allocation-free. */

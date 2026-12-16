@@ -759,6 +759,9 @@ drew over the hill in front of them). The planner sorts every mark after all the
 pass). Every vertex shader declares
 `invariant gl_Position` so two programs produce the same depth.
 
+The HDR light ceiling (E5) is the one place a lit colour may leave 0..1 before the end: `Frame.look.y` (float 41) is the highest value the light clamp of the `land` and `mesh` programs allows (1.0 unless the host sets `FrameInput.hdrCeiling`, 1.3 in the Enhanced build while the grade is on outdoors). A luminous surface (emissive above 0.001), the cell program, particles and the horizon ring keep 1.0, and a sealed interior (`World.ambientOverride`) forces 1. The host must only ask for more than 1 when the scene target is a float one (`post.hdrTarget()`); `drawAcgl2Frame` lowers it to 1 otherwise, so an 8-bit target never sees a value it would clip.
+
+
 ## Detail textures (A4.6): buildings and env cells only
 
 Retail facts (decomp build 11.4186, cited as `Name @ addr`):
@@ -822,6 +825,8 @@ ran in between). The executor and the upload paths also set the state they depen
 UNPACK_* pixel-store values), so a host that draws other things on the same context cannot flip the world inside out or fail an upload; framebuffer, viewport,
 scissor box and bound buffers are the host's.
 
+`FrameInput.hdrCeiling` (E5, optional, default 1) is the HDR light ceiling for the frame; set it above 1 only while a float scene target is in use (see "Colour and fog").
+
 A host that draws into a framebuffer other than the canvas hands `drawOpaque` / `drawAlpha` the framebuffer and size it has bound (the host frame does, while a post stage is enabled: see "Post chain (F1)").
 The stencil buffer is the host's too: acgl2 draws with the target's own depth/stencil attachment, and the host's autoClear / clear is
 what empties it.
@@ -860,10 +865,12 @@ for an ordinary linear target.
 - **A stage** (`PostStage`): `id`, optional `order` (ascending, ties keep registration order), `hdr`, `needsDepth`, `enabled()` (read once per frame), `render(ctx)` (read `ctx.color`, write the bound
   framebuffer, `ctx.drawFullscreen()`), `contextLost()`, `release()`. `compilePostProgram(gl, fragment)` links the shared fullscreen-triangle vertex shader with a fragment. Register with
   `acgl2.post.register(stage)` (returns the remover). The chain registers one built-in `identity` stage, enabled only by `post.debug === 'identity'` (tests, the smoke, the cost measurement);
-  `debug === 'target'` runs the chain with no stage (the fixed cost every stage pays).
+  `debug === 'target'` runs the chain with no stage (the fixed cost every stage pays). A stage that declares `direct` (display-ready output: clamped to 0..1, alpha written) and is the LAST enabled one draws straight onto the default framebuffer and the composite copy is skipped; with `keepDepth` (markers need the scene depth) the copy still runs. The grade declares it; the identity stage does not, so it stays the stage-plus-copy reference.
 - **Context loss:** `restoreContext()` forgets the chain's GL objects (`post.contextLost()`, which also forgets a refusal: the float target and the scene target are tried again on the new context); the next enabled frame builds new ones. A resize frees and rebuilds at the new size. The depth texture is sticky: a target set that once needed it (a stage with `needsDepth`, or the markers keeping it) keeps it until it is freed, so the marker pass flipping between "has items" and "none" does not rebuild the set.
 - **A target the driver refuses** (an incomplete framebuffer): `begin` throws, the host calls `post.disable(err)` (logged once), and that frame and every one after draws on the canvas as if no stage existed, until the context is restored. `post.release()` (acgl2 switched off) and a stage's remover free the GL objects at once.
 - **Allocation:** `active`, `begin`, `end` and the stage context allocate nothing once warm (uniform locations are looked up once, at link time); `tests/verify-acgl2-post-chain.ts` pins it with the allocation probe.
+
+- **The colour grade (E3) and its HDR ceiling (E5)** are the first effect on the chain: `createGradeStage` (`src/post/GradeStage.ts`, fragment `src/shaders/grade.ts`), built into every `Acgl2` and registered as `grade`, order 1000 (last), `hdr: true`. It is enabled by `post.grade`, a plain switch the host sets each frame (`dreamweave/acgl2/install.ts` from the shared `gradeRecord`); a bare `PostChain` has no grade stage. One fullscreen pass: highlight shoulder, saturation, S-curve, warm/cool tint, vignette, then the light-source restore (a pixel whose brightest channel is above the 1.3 ceiling shows its clipped colour). Without `EXT_color_buffer_float` it runs on RGBA8 and the ceiling stays 1. `tests/verify-acgl2-grade.ts`; the real-pixel checks are in `tools/lib/acgl2-smoke-page.ts` (6a) and `tools/lib/acgl2-host-smoke-page.ts` (post chain step 6).
 
 ## Rules the code follows because a real driver enforces them
 

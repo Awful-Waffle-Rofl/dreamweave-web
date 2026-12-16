@@ -124,6 +124,8 @@ export interface FrameInputLike {
   farShading?: boolean;
   /** The hemisphere ambient tint is on this frame (see FrameInput.hemi); off when omitted. */
   hemi?: boolean;
+  /** The HDR light ceiling (see FrameInput.hdrCeiling); 1 when omitted. */
+  hdrCeiling?: number;
 }
 
 export interface WorldStats {
@@ -1913,6 +1915,7 @@ export class World {
     u.detailBuilding = this.detailBuilding; u.detailEnvironment = this.detailEnvironment;
     u.haze = this.ambientOverride ? 0 : this.hazeStrength; // no sky behind a sealed interior's fog: off whatever the host says
     u.hemi = f.hemi === true && !this.ambientOverride; // a sealed interior (ambientOverride, cell frame mode 2) has no sky to tint the ambient: off whatever the host says
+    u.hdrCeiling = this.ambientOverride ? 1 : f.hdrCeiling ?? 1; // a sealed interior (ambientOverride, cell frame mode 2) keeps retail's clamp whatever the host says (the old `hdrActive`: not sealed)
     this.ubos.update(u, this.blockOrigins, this.blockCount, f.cameraPos, this.blockSide);
   }
   /** The haze colour tint's strength for the next `updateUniforms` (Frame.look.z; `Acgl2.beginFrame` sets it): 0 = off. */
