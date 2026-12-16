@@ -425,8 +425,13 @@ describe('WaterSystem: the op queue is bounded by distinct blocks, not by time (
 
   // ---- order: the surviving op sits at its LAST arrival position, so the last-ingested owner of a shared texel matches applying every op in arrival order
 
-  /** A plain WaterField fed every op in arrival order (the pre-fix behaviour), against the system fed the same ops and drained at the end. */
-  const sameAsFifo = (sys: WaterSystem, ref: WaterField): boolean => { sys.drainAll(); ref.settle(); return Buffer.from(sys.field.vertex).equals(Buffer.from(ref.vertex)); };
+  /** A plain WaterField fed every op in arrival order (the pre-fix behaviour), against the system fed the same ops and drained at the end: the number of vertex bytes that differ (0 = identical). */
+  const fifoDiff = (sys: WaterSystem, ref: WaterField): number => {
+    sys.drainAll(); ref.settle();
+    let n = 0;
+    for (let i = 0; i < ref.vertex.length; i++) if (sys.field.vertex[i] !== ref.vertex[i]) n++;
+    return n;
+  };
 
   it('probe 1, a shared edge the two blocks DISAGREE on: remove A, add B, add A leaves A the owner of the edge, as applying every op in order does', () => {
     const A = idOf(10, 10), B = idOf(11, 10); // edge neighbours: A's right column is B's left column (world vertex x = 88)
@@ -436,7 +441,7 @@ describe('WaterSystem: the op queue is bounded by distinct blocks, not by time (
     sys.removeBlock(A); ref.removeBlock(A);
     sys.addBlock(B, landB); ref.addBlock(B, landB);
     sys.addBlock(A, lakeA); ref.addBlock(A, lakeA);
-    expect(sameAsFifo(sys, ref)).toBe(true);
+    expect(fifoDiff(sys, ref)).toBe(0);
     expect(sys.field.waterByte(88, 84)).toBe(255); // A was ingested last: it owns the shared edge vertex (control: B owning it would read 0)
   });
 
@@ -448,11 +453,12 @@ describe('WaterSystem: the op queue is bounded by distinct blocks, not by time (
     sys.addBlock(A, lakeA); ref.addBlock(A, lakeA);
     sys.addBlock(B, landB); ref.addBlock(B, landB);
     sys.addBlock(A, lakeA); ref.addBlock(A, lakeA);
-    expect(sameAsFifo(sys, ref)).toBe(true);
+    expect(fifoDiff(sys, ref)).toBe(0);
     expect(sys.field.waterByte(84, 84)).toBe(255);
   });
 
-  it('a stream of random adds and removes over blocks that DISAGREE on shared edges ends in the field the old unbounded FIFO would build (drawing for the first half, hidden for the second)', () => {
+  /** A random add/remove stream over blocks that DISAGREE on shared edges. `drawFirstHalf`: the page drains (ops then field jobs) every 5 ops for the first half, and the reference runs its jobs at the same points. */
+  function randomStream(drawFirstHalf: boolean): { diff: number; held: number; water: number } {
     const sys = mk(), ref = new WaterField(sys.size);
     let seed = 777;
     const rnd = (): number => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
@@ -461,13 +467,23 @@ describe('WaterSystem: the op queue is bounded by distinct blocks, not by time (
       const id = ids[Math.floor(rnd() * ids.length)];
       if (held.has(id) && rnd() < 0.5) { sys.removeBlock(id); ref.removeBlock(id); held.delete(id); }
       else { const t = variant(id, Math.floor(rnd() * 4)); sys.addBlock(id, t); ref.addBlock(id, t); held.add(id); }
-      if (i < 1500 && i % 5 === 4) sys.drain();
+      if (drawFirstHalf && i < 1500 && i % 5 === 4) { sys.drain(); ref.settle(); }
     }
-    expect(sameAsFifo(sys, ref)).toBe(true);
-    expect(held.size).toBeGreaterThan(20);
+    const diff = fifoDiff(sys, ref);
     let water = 0;
     for (let i = 0; i < sys.field.vertex.length; i += 4) if (sys.field.vertex[i] === 255) water++;
-    expect(water).toBeGreaterThan(100); // not vacuous
+    return { diff, held: held.size, water };
+  }
+  it('a page that never draws: a random add/remove stream over blocks that DISAGREE on shared edges ends in the field the old unbounded FIFO would build', () => {
+    const r = randomStream(false);
+    expect(r.diff).toBe(0);
+    expect(r.held).toBeGreaterThan(20);
+    expect(r.water).toBeGreaterThan(100); // not vacuous
+  });
+  it('a page that draws for the first half and then stops: the same stream ends in the old FIFO\'s field (the reference runs its jobs at the same drain points)', () => {
+    const r = randomStream(true);
+    expect(r.diff).toBe(0);
+    expect(r.water).toBeGreaterThan(100);
   });
 
   // ---- the bound: cancelled slots and the consumed prefix are squeezed out, so the array stays within 2 x distinct ids + 32
@@ -510,7 +526,7 @@ describe('WaterSystem: the op queue is bounded by distinct blocks, not by time (
       maxLen = Math.max(maxLen, queueLength(sys));
     }
     expect(maxLen).toBeLessThanOrEqual(2 * 200 + 32);
-    expect(sameAsFifo(sys, ref)).toBe(true);
+    expect(fifoDiff(sys, ref)).toBe(0);
   });
 
   it('cancelling the newest op leaves no cancelled slot behind (the array does not grow), and cancelling every pending op after a partial drain empties the array and resets the head', () => {
