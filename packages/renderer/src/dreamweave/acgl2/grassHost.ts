@@ -8,7 +8,7 @@
  * The clock is the frame input's `timeSec` (the wrapped clock the foliage sway reads, install.ts): the builder stamps it, so the input's `timeSec` is written by `input(timeSec)`.
  * Zero allocation per frame: one `GrassInput`, mutated in place.
  */
-import { GRASS_DEFAULTS, type GrassInput } from '@ac/acgl2/src/grass/contract.js';
+import { GRASS_DEFAULTS, type GrassInput } from '@ac/acgl2/grass/contract.js';
 import { grassRecord, type GrassRecord } from '@ac/world-geom/records/grass.js';
 import type { GfxFrameContext } from '../gfx/GfxPipeline.js';
 import type { GfxFeatureInstaller } from '../gfx/runtime.js';

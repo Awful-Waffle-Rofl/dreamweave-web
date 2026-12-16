@@ -2,7 +2,7 @@
  * Passive grass, host side (dreamweave/acgl2/grassHost.ts): the `?acgl2grass` knob grammar, the preset and effect gate, the numeric density, the frame input's `grass`, and the shipped installer.
  */
 import { describe, expect, it } from 'vitest';
-import { GRASS_DEFAULTS } from '@ac/acgl2/src/grass/contract.js';
+import { GRASS_DEFAULTS } from '@ac/acgl2/grass/contract.js';
 import { createGrassRecord } from '@ac/world-geom/records/grass.js';
 import { acgl2GrassFromSearch, createAcgl2Handle } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { GrassHost, grassHost, installGrass } from '../packages/renderer/src/dreamweave/acgl2/grassHost.ts';

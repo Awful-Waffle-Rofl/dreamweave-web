@@ -1,5 +1,5 @@
 import type { FrameInput, SkyFrameInput } from '@ac/acgl2';
-import type { GrassInput } from '@ac/acgl2/src/grass/contract.js';
+import type { GrassInput } from '@ac/acgl2/grass/contract.js';
 import type { OptionSources } from './optionSources.js';
 import type { CellCamera } from '@ac/world-geom/records/cellVisibility.js';
 import type { CameraRecord } from '@ac/world-geom/records/camera.js';
