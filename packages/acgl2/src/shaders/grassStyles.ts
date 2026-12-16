@@ -38,6 +38,9 @@ export const GRASS_S = {
 /** The components of `uniform ivec4 u_gW`. */
 export const GRASS_W = { originVx: 0, originVz: 1 } as const;
 
+/** The share of strand cells that grow a strand at full grass density (the rest show the ground). */
+export const GRASS_SHELL_PRESENCE = 0.65;
+
 /** Per-instance vertices of a clump: `tuftMax` blades of `2 * pairs + 1` vertices plus two joining vertices each (one blade needs no join). */
 export function grassBladeVerts(d: Pick<GrassStyleDef, 'pairs' | 'tuftMax'>): number {
   const v = 2 * d.pairs + 1;
@@ -190,7 +193,7 @@ ${placement(true)}  // The clump: which blade of how many this vertex belongs to
     float pc = u01(gHash2(ivec2(floor(wpos / ${gs(GRASS_S.patchPeriod)})) + ivec2(31, 57))) - 0.5;
     base *= vec3(1.0 + 0.5 * pc, 1.0 + 0.1 * pc, 1.0 - 0.7 * pc);
   }
-  v_col = base * mix(vec3(0.5, 0.58, 0.46), vec3(1.2, 1.14, 0.85), t);
+  v_col = base * mix(vec3(0.64, 0.7, 0.56), vec3(1.22, 1.16, 0.88), t);
 }
 `;
 }
@@ -371,14 +374,16 @@ ${FRAG_LIB}${GLSL_GRASS_HASH}${GLSL_STYLE_HELPERS}void main() {
   vec2 sc = v_loc / strand;
   ivec2 id = ivec2(floor(sc));
   vec2 lp = fract(sc) - 0.5;
-  uint h = gHash2(v_cell * 1024 + id); // 24 m / 0.03 m = 800 strands a cell side: 1024 keeps every strand of the world distinct
+  uint h = gHash2(v_cell * 1024 + id); // 24 m / 0.028 m = 857 strands a cell side: 1024 keeps every strand of the world distinct
+  if (u01(gHash(h ^ 0x68bc21ebu)) >= v_dens * ${f(GRASS_SHELL_PRESENCE)}) discard; // sparse: the ground shows between strands, and a regular grid of discs does not
   float len = mix(0.3, 1.0, u01(h));
   if (v_k > len) discard;
-  if (u01(gHash(h ^ 0x68bc21ebu)) >= v_dens) discard;
-  vec2 off = (vec2(u01(gHash(h ^ 0x1u)), u01(gHash(h ^ 0x2u))) - 0.5) * 0.35;
-  float rad = 0.36 * (1.0 - 0.7 * v_k / len);
+  float la = 6.2831853 * u01(gHash(h ^ 0x4u));
+  // the strand's centre: jittered inside its cell, and leaning with height (a shell stack of straight discs reads as a polka-dot grid from above)
+  vec2 off = (vec2(u01(gHash(h ^ 0x1u)), u01(gHash(h ^ 0x2u))) - 0.5) * 0.3 + vec2(cos(la), sin(la)) * (0.2 * v_k);
+  float rad = 0.3 * (1.0 - 0.7 * v_k / len);
   if (length(lp - off) > rad) discard;
-  vec3 col = colorJitter(v_col, gHash(h ^ 0x3u), ${gs(GRASS_S.jitter)}) * mix(0.5, 1.2, v_k);
+  vec3 col = colorJitter(v_col, gHash(h ^ 0x3u), ${gs(GRASS_S.jitter)}) * mix(0.75, 1.3, v_k);
   o_color = vec4(retailColorCeil(col, v_light, 0.0, v_fog, false, u_look.y), 1.0);
 }
 `;

@@ -160,17 +160,17 @@ export const GRASS_STYLES: readonly Readonly<GrassStyleDef>[] = Object.freeze([
   { ...NO, name: 'procedural cards', summary: '3 crossed 0.4 m quads per card, the fragment shader draws the blades (alpha tested)', program: 'grassCard', density: 2.2, radiusM: 32, heightM: 0.38, widthM: 0.4, fadeFraction: 0.25, farDensity: 0.4,
     colorJitter: 0.18, curve: 0.3, tipFade: 0.2, cardQuads: 3, cardWidthM: 0.4, cardBlades: 6 },
   { ...NO, name: 'shell fuzz', summary: '8 shells of the terrain 4 cm apart, hashed strand mask, a short lawn', program: 'grassShell', radiusM: 22, heightM: 0.32, fadeFraction: 0.3, farDensity: 1,
-    colorJitter: 0.18, shells: 8, shellStepM: 0.04, strandM: 0.035, shellGridM: 1 },
+    colorJitter: 0.18, shells: 8, shellStepM: 0.04, strandM: 0.028, shellGridM: 1 },
   { ...NO, name: 'hybrid', summary: 'shell fuzz (6 shells) plus sparse thin blades on top, 2 draws', program: 'grassShell', radiusM: 20, heightM: 0.3, fadeFraction: 0.3, farDensity: 1,
-    colorJitter: 0.18, shells: 6, shellStepM: 0.04, strandM: 0.035, shellGridM: 1, layer2Style: 1, layer2Density: 7, layer2RadiusM: 24 },
+    colorJitter: 0.18, shells: 6, shellStepM: 0.04, strandM: 0.028, shellGridM: 1, layer2Style: 1, layer2Density: 14, layer2RadiusM: 24 },
 ] as GrassStyleDef[]);
 export const GRASS_STYLE_COUNT = GRASS_STYLES.length;
 
 /** The ground tone each terrain type reads as in the terrain texture, as gamma-space texel values. ESTIMATES (the grass shader cannot sample the terrain texture: all 16 texture units are taken), tuned by eye against the shots. */
 export const GRASS_GROUND_TONES: Readonly<Record<number, readonly [number, number, number]>> = Object.freeze({
-  1: [0.3, 0.44, 0.16], 3: [0.2, 0.36, 0.12], 4: [0.33, 0.38, 0.2], 8: [0.42, 0.4, 0.22], 9: [0.36, 0.45, 0.19],
+  1: [0.34, 0.44, 0.17], 3: [0.22, 0.37, 0.13], 4: [0.35, 0.39, 0.21], 8: [0.44, 0.42, 0.22], 9: [0.39, 0.46, 0.2],
 });
-export const GRASS_GROUND_TONE_DEFAULT: readonly [number, number, number] = [0.3, 0.44, 0.16];
+export const GRASS_GROUND_TONE_DEFAULT: readonly [number, number, number] = [0.34, 0.44, 0.17];
 
 /** The style's table entry for a frame's `style` value (non-integer or out of range = style 0). */
 export function grassStyleDef(style: number | undefined): Readonly<GrassStyleDef> {

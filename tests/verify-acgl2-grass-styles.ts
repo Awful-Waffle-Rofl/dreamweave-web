@@ -220,7 +220,7 @@ describe('GrassPass with a style: what the GL receives', () => {
     expect(asked).toEqual(['grassShell']);
     expect(lat.side).toBe(45); // 22 m at 1 m: 22 quads either side of the centre, plus one
     const sty = log.filter((r) => r.name === 'uniform4fv')[0]!.args[1] as number[];
-    expect([sty[GRASS_S.k0], +sty[GRASS_S.k1]!.toFixed(4), +sty[GRASS_S.k2]!.toFixed(4)]).toEqual([8, 0.04, 0.035]);
+    expect([sty[GRASS_S.k0], +sty[GRASS_S.k1]!.toFixed(4), +sty[GRASS_S.k2]!.toFixed(4)]).toEqual([8, 0.04, 0.028]);
     const g = log.filter((r) => r.name === 'uniform4fv')[1]!.args[1] as number[];
     expect(g[2]).toBe(1); // the grid spacing the shader walks in
   });
