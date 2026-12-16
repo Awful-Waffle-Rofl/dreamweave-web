@@ -23,6 +23,7 @@
 import type { PostStage, PostStageContext } from './PostStage.js';
 import { POST_COPY_DEPTH_FRAGMENT, POST_COPY_FRAGMENT, compilePostProgram } from './shaders.js';
 import { createIdentityStage } from './IdentityStage.js';
+import { GRADE_STAGE_ID } from './GradeStage.js';
 
 /** Frames with no enabled stage before the chain frees its targets (about 2 s at 60 fps). */
 export const POST_IDLE_FRAMES = 120;
@@ -44,6 +45,8 @@ export interface PostChainOptions {
 export interface PostFrameApi {
   /** Once per frame, before the world is drawn: true when this frame goes through the chain (a stage is enabled or the debug mode is on). */
   active(): boolean;
+  /** The grade is applied inline by the programs this frame (valid after `active()`); absent = false. */
+  gradeInline?(): boolean;
   /**
    * Make the scene target ready for `width` x `height` and return its framebuffer (bound by the caller, which clears it). `keepDepth`: `end()` will write the scene depth into the default
    * framebuffer for the markers drawn after it. May throw (an incomplete framebuffer): the frame fails like any other pass.
@@ -110,6 +113,9 @@ export class PostChain implements PostFrameApi {
    * grade stage (GradeStage.ts) with `enabled: () => post.grade`; a bare `PostChain` has no such stage and ignores the flag.
    */
   grade = false;
+  /** The grade is on and nothing else needs a scene target, so the programs apply it inline and the chain stays off (set by `active()`; read by the frame). */
+  private inlineGrade = false;
+  gradeInline(): boolean { return this.inlineGrade; }
   private readonly stages: PostStage[] = [];
   private readonly seq = new Map<PostStage, number>();
   private nextSeq = 0;
@@ -182,6 +188,9 @@ export class PostChain implements PostFrameApi {
       if (s.hdr === true) hdr = true;
       if (s.needsDepth === true) depth = true;
     }
+    // The grade alone (no other stage, no diagnostics mode) needs no scene target: every scene program grades its own colour (Frame.grade). The stage stays registered for the frames that also have another stage.
+    this.inlineGrade = n === 1 && en[0].id === GRADE_STAGE_ID && this.debug === 'none';
+    if (this.inlineGrade) { en[0] = null as unknown as PostStage; n = 0; hdr = false; depth = false; }
     for (let i = n; i < prevN; i++) en[i] = null as unknown as PostStage; // do not keep a disabled or removed stage alive in a slot past the count
     this.enabledN = n;
     const on = n > 0 || this.debug === 'target' || this.debug === 'identity';

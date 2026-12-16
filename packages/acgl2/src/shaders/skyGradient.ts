@@ -35,7 +35,7 @@ in vec3 v_world;
 out vec4 o_color;
 void main() {
   float h = normalize(v_world + u_gradTop.a).y;
-  o_color = vec4(mix(u_gradBottom.rgb, u_gradTop.rgb, max(pow(max(h, 0.0), u_gradBottom.a), 0.0)), 1.0);
+  o_color = vec4(acGradeRgb(mix(u_gradBottom.rgb, u_gradTop.rgb, max(pow(max(h, 0.0), u_gradBottom.a), 0.0))), 1.0);
 }
 `;
 }

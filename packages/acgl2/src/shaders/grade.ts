@@ -13,48 +13,16 @@
  */
 import { GLSL_PRECISION, GLSL_VERSION } from './common.js';
 
-/** `gfx/look/grade.ts:14` (GRADE_EXPOSURE at 95ea11c5). */
-export const GRADE_EXPOSURE = 1.0;
-/** `gfx/look/grade.ts:15` (GRADE_SATURATION at 95ea11c5). */
-export const GRADE_SATURATION = 1.15;
-/** `gfx/uniforms.ts:14` (DW_LIGHT_CEILING_HDR at 95ea11c5): the highest light a lit surface reaches while the HDR ceiling is on. */
-export const HDR_LIGHT_CEILING = 1.3;
-/** `gfx/uniforms.ts:21` (DW_SOURCE_RAMP at 95ea11c5): the light-source restore's smoothstep over the brightest channel. `lo` is above HDR_LIGHT_CEILING, so a lit surface is never restored. */
-export const GRADE_SOURCE_RAMP = [1.32, 1.6] as const;
-
-const f = (v: number): string => (Number.isInteger(v) ? `${v}.0` : `${v}`);
+import { GLSL_GRADE_CORE } from './gradeMath.js';
+export { GRADE_EXPOSURE, GRADE_SATURATION, GRADE_SOURCE_RAMP, HDR_LIGHT_CEILING } from './gradeMath.js';
 
 /** The grade fragment: reads `u_color` (unit 0) at its own pixel, writes the graded colour. Alpha is the input's, clamped to 0..1 (the canvas copy keeps it, an RGBA16F alpha can leave 0..1). */
 export const GRADE_FRAGMENT = `${GLSL_VERSION}${GLSL_PRECISION}uniform sampler2D u_color;
 uniform vec2 u_grade; // x = exposure, y = saturation (set once at link)
 out vec4 o_color;
-float shoulder1( float x ) {
-  const float k = 0.75;
-  return x <= k ? x : k + ( 1.0 - k ) * ( 1.0 - exp( - ( x - k ) / ( 1.0 - k ) ) );
-}
-vec3 shoulder( vec3 x, float w ) {
-  x = min( x, vec3( 6.0e4 ) );
-  float m = max( max( x.r, x.g ), x.b );
-  vec3 hue = m <= 0.75 ? x : x * ( shoulder1( m ) / m );
-  return mix( hue, min( x, vec3( 1.0 ) ), w );
-}
-void main() {
+${GLSL_GRADE_CORE}void main() {
   vec4 s = texelFetch( u_color, ivec2( gl_FragCoord.xy ), 0 );
-  vec3 s0 = s.rgb;
-  float wSrc = smoothstep( ${f(GRADE_SOURCE_RAMP[0])}, ${f(GRADE_SOURCE_RAMP[1])}, max( max( s0.r, s0.g ), s0.b ) );
-  vec3 c = s0;
-  c *= u_grade.x;
-  c = shoulder( c, wSrc );
-  float lum = dot( c, vec3( 0.2126, 0.7152, 0.0722 ) );
-  c = max( mix( vec3( lum ), c, u_grade.y ), 0.0 );
-  c = clamp( c, 0.0, 1.0 );
-  c = mix( c, c * c * ( 3.0 - 2.0 * c ), 0.22 );
-  float lw = dot( c, vec3( 0.2126, 0.7152, 0.0722 ) );
-  c *= mix( vec3( 0.97, 0.99, 1.04 ), vec3( 1.025, 1.01, 0.98 ), smoothstep( 0.15, 0.75, lw ) );
-  vec2 q = gl_FragCoord.xy / vec2( textureSize( u_color, 0 ) ) - 0.5;
-  c *= 1.0 - 0.22 * dot( q, q );
-  c = clamp( c, 0.0, 1.0 );
-  if ( wSrc > 0.0 ) c = mix( c, min( s0, vec3( 1.0 ) ), wSrc );
+  vec3 c = acGradeCore( s.rgb, gl_FragCoord.xy, vec2( textureSize( u_color, 0 ) ), u_grade.x, u_grade.y );
   o_color = vec4( c, clamp( s.a, 0.0, 1.0 ) );
 }
 `;

@@ -72,7 +72,7 @@ ${GLSL_COLOR_FUNCS}${encodeFunc(p)}${GLSL_FOG_COLOR_PLAIN}${GLSL_COLOR_PATH}void
 ${reencode(p, 'texel')}  float alpha = u_pass == 0 ? 1.0 : texel.a * (1.0 - s1.x) * v_alpha;
   if (u_pass == 1 && texel.a < s0.z) discard;
   bool additive = mod(s1.w, 2.0) >= 1.0;
-  o_color = vec4(retailColor(texel.rgb, v_light, s0.w, v_fog, additive), alpha);
+  o_color = vec4(acGradeRgb(retailColor(texel.rgb, v_light, s0.w, v_fog, additive)), alpha);
 }
 `;
 }

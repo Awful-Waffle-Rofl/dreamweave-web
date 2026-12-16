@@ -231,6 +231,11 @@ export interface FrameInput {
    * only outdoors: a sealed interior (cell frame mode 2) is 1 whatever this says, and the cell program never reads it. Luminous surfaces keep 1.0. 1 (retail) when omitted or below 1.
    */
   hdrCeiling?: number;
+  /** The colour grade runs inside the programs (the frame has no scene target for it): `PostChain.gradeInline()`, set by the frame. */
+  gradeInline?: boolean;
+  /** The drawing buffer's size, for the inline grade's vignette. */
+  gradeWidth?: number;
+  gradeHeight?: number;
   /**
    * Anisotropic filtering for every texture array: the model and surface textures and both terrain arrays (colour and alpha maps,
    * which three's TextureSamplerPrefs filters the same way as every registered texture). Retail's Texture Filtering = Anisotropic
