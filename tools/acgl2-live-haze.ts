@@ -43,6 +43,8 @@ export const FAR_HILL = { teleport: '@teleloc 0xAAB10027 [96 144 126] 1 0 0 0', 
 export const DUSK_TOD = 0.78, DUSK_DAY_GROUP = 'Clear';
 /** Pixel-diff floor, on vs off: the share of pixels whose largest channel delta exceeds PIXEL_TOL / 255. The old build measured 8 to 11 percent at far-hill noon and 9 percent at sunset (tools/lib/gfx-ab-expect/far.ts); the floor is a third of the low end. Night is report only. */
 export const PIXEL_TOL = 2, FLOOR_PCT = 3;
+/** The aim check: the camera elevation read back from the frame's view must be the look's alt within this many degrees (a failed aim leaves the chase view, tens of degrees down). */
+export const AIM_TOL_DEG = 1.5;
 export const floorFor = (tod: number): number | null => (tod >= 0.3 && tod <= 0.85 ? FLOOR_PCT : null);
 
 /**
@@ -50,16 +52,17 @@ export const floorFor = (tod: number): number | null => (tod >= 0.3 && tod <= 0.
  * With the haze probe alive and ready it ALSO reads the probe cube's six faces back and computes, for every pixel column of the far band's middle row, the cube texel the shader samples there: the
  * frame's own view rotation turns the pixel into a world ray, the ray is flattened to (x, 0.05, z) and normalised exactly as `acFogColor` does, and the cube is read with the GL face table and a
  * bilinear blend within the face (seams between faces are not blended). That per-column colour is the REFERENCE the ON frame's far band is held against: the sky colour the tint actually mixes toward.
- * Answers { url, ref } where ref is an array of [r, g, b] (0..255) per canvas column, or null (no probe, or off).
+ * Answers { url, ref, elev } where elev is the camera's elevation in degrees read from the frame's own view (the aim check: it must match look.alt) and ref is an array of [r, g, b] (0..255) per canvas column, or null (no probe, or off).
  */
 export const AIMED_SHOT_JS = (look: { az: number; alt: number; hfov: number }, bandMid: number, dirY: number): string => `(() => {
   ${AIM_CAMERA_JS}
   const sm = window.__ac.sceneManager, gl = sm.renderer.getContext();
-  const unaim = aimCamera(sm.camera, ${JSON.stringify(look)}, gl.drawingBufferWidth, gl.drawingBufferHeight, sm);
+  const unaim = aimCamera(${JSON.stringify(look)}, gl.drawingBufferWidth, gl.drawingBufferHeight, sm); // (look, w, h, sm): F0 dropped the camera argument; the old five-argument call aimed at NaN and landed on the chase view
   try {
     sm.render();
     const url = sm.renderer.domElement.toDataURL('image/png');
-    let ref = null;
+    let ref = null, elev = null;
+    try { const v = window.__ac.acgl2.debugInstance().world.frameUboInput.view; elev = Math.asin(-v[6] / Math.hypot(v[2], v[6], v[10])) * 180 / Math.PI; } catch (e) { elev = null; }
     try {
       const inst = window.__ac.acgl2.debugInstance(), p = inst.hazeProbe, u = inst.world.frameUboInput, g = inst.gl;
       if (p && p.ready && p.texture && u && u.view && u.proj) {
@@ -94,7 +97,7 @@ export const AIMED_SHOT_JS = (look: { az: number; alt: number; hfov: number }, b
         }
       }
     } catch (e) { ref = { error: String(e) }; }
-    return { url, ref };
+    return { url, ref, elev };
   } finally { unaim(); }
 })()`;
 
@@ -217,11 +220,11 @@ export async function main(argv: string[]): Promise<number> {
       const png: Record<string, Buffer> = {};
       const refs: Record<string, number[][] | null> = {};
       /** One shot: the aimed in-task render (far-hill view, with the cube reference when the probe is ready) or a Playwright screenshot. */
-      const take = async (): Promise<{ buf: Buffer; ref: number[][] | null; refError: string | null }> => {
-        if (!view) return { buf: await raw.screenshot({ type: 'png' }), ref: null, refError: null };
-        const r = await page.evaluate(AIMED_SHOT_JS(FAR_HILL.look, (FAR_BAND[0] + FAR_BAND[1]) / 2, HAZE_DIR_Y)) as { url: string; ref: number[][] | { error: string } | null };
+      const take = async (): Promise<{ buf: Buffer; ref: number[][] | null; refError: string | null; elev: number | null }> => {
+        if (!view) return { buf: await raw.screenshot({ type: 'png' }), ref: null, refError: null, elev: null };
+        const r = await page.evaluate(AIMED_SHOT_JS(FAR_HILL.look, (FAR_BAND[0] + FAR_BAND[1]) / 2, HAZE_DIR_Y)) as { url: string; ref: number[][] | { error: string } | null; elev: number | null };
         const bad = r.ref !== null && !Array.isArray(r.ref);
-        return { buf: Buffer.from(r.url.slice(22), 'base64'), ref: Array.isArray(r.ref) ? r.ref : null, refError: bad ? (r.ref as { error: string }).error : null };
+        return { buf: Buffer.from(r.url.slice(22), 'base64'), ref: Array.isArray(r.ref) ? r.ref : null, refError: bad ? (r.ref as { error: string }).error : null, elev: r.elev };
       };
       let exit = 0;
       for (const tod of tods) {
@@ -234,6 +237,7 @@ export async function main(argv: string[]): Promise<number> {
           for (;;) {
             const before = await page.evaluate(HAZE_STATE_JS) as Record<string, unknown>;
             const shot = await take(), buf = shot.buf;
+            if (view && (shot.elev === null || Math.abs(shot.elev - FAR_HILL.look.alt) > AIM_TOL_DEG)) { log(`[haze-live] the far-hill aim did not land: camera elevation ${shot.elev} deg, wanted ${FAR_HILL.look.alt} within ${AIM_TOL_DEG}; the frame is not the far-hill view, no comparison is made`); return 3; }
             if (shot.refError) log(`[haze-live] cube readback failed: ${shot.refError}`);
             writeFileSync(join(dir, `${tag}.png`), buf); png[tag] = buf; refs[tag] = shot.ref;
             state = await page.evaluate(HAZE_STATE_JS) as Record<string, unknown>;
