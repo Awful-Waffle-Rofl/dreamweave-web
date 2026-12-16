@@ -42,8 +42,7 @@ describe('off is nothing', () => {
       expect(s.r.a.grassProgramFailure).toBeNull();
       expect(s.r.fake.shaderSources().some((t) => t.includes('g_vtx'))).toBe(false);
       expect(s.r.fake.count('drawArraysInstanced')).toBe(0);
-      expect(s.r.fake.count('uniform4fv')).toBe(0);
-      expect(s.r.fake.count('uniform4iv')).toBe(0);
+      expect(s.r.fake.log.some((x) => x.name === 'getUniformLocation' && (x.args[1] === 'u_gI' || x.args[1] === 'u_g'))).toBe(false);
       expect(s.r.fake.log.some((x) => x.name === 'bindBufferBase' && x.args[1] === UBO_BINDING_GRASS)).toBe(false);
       expect(s.r.fake.log.some((x) => x.name === 'bufferData' && x.args[1] === GRASS_BLOCK_FLOATS * 4)).toBe(false);
     }
@@ -140,7 +139,7 @@ describe('a frame that asks', () => {
     expect(r.fake.created('program').length).toBe(programs);
     expect(blockUploads(calls)).toHaveLength(0);
     expect(lastUniform(calls, 'uniform4fv')[8]).toBeCloseTo(0.9, 6);
-    expect(grassDraws(calls)[0].args[4]).toBe(grassLattice(2, GRASS_DEFAULTS.radiusM, { spacing: 0, half: 0, side: 0, radius: 0 }).side ** 2);
+    expect(grassDraws(calls)[0].args[3]).toBe(grassLattice(2, GRASS_DEFAULTS.radiusM, { spacing: 0, half: 0, side: 0, radius: 0 }).side ** 2);
   });
 });
 
@@ -210,7 +209,7 @@ describe('GrassPass on its own', () => {
   const PROG = { name: 'grass', handle: {} as WebGLProgram, uDraw: null, uMultiPart: null, uPass: null };
   const applied: Array<Record<string, unknown>> = [];
   const pass = (s: ReturnType<typeof stub>, fake = createFakeGl()) => {
-    const executor = { applyPipeline(pl: Record<string, unknown>) { applied.push(pl); } } as never;
+    const executor = { applyPipeline(pl: Record<string, unknown>) { applied.push(pl); fake.gl.useProgram(PROG.handle); } } as never;
     const cache = { bindVertexArray() {}, bindBufferBase() {}, note() {}, drawArraysInstanced(...a: unknown[]) { (fake.gl as unknown as { drawArraysInstanced: (...x: unknown[]) => void }).drawArraysInstanced(...a); } } as never;
     return { fake, p: new GrassPass({ gl: fake.gl, cache, executor, field: s.field, program: () => PROG, bindFrame() {} }) };
   };
@@ -259,7 +258,7 @@ describe('GrassPass on its own', () => {
   it('dispose unbinds the Grass binding before the buffer is deleted and frees both objects', () => {
     const s = stub(); const unbound: unknown[] = [];
     const fake = createFakeGl();
-    const executor = { applyPipeline() {} } as never;
+    const executor = { applyPipeline() { fake.gl.useProgram(PROG.handle); } } as never;
     const cache = { bindVertexArray() {}, bindBufferBase(i: number, b: unknown) { unbound.push([i, b]); }, note() {}, drawArraysInstanced() {} } as never;
     const p = new GrassPass({ gl: fake.gl, cache, executor, field: s.field, program: () => PROG, bindFrame() {} });
     p.stage(input(), [0, 0, 0], src); p.draw();

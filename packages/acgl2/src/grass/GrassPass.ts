@@ -15,7 +15,7 @@
 import type { GlStateCache } from '../gl/GlStateCache.js';
 import type { LinkedProgram } from '../gl/ProgramSet.js';
 import type { Executor, ExecPipeline } from '../draw/Executor.js';
-import { GRASS_BLOCK_FLOATS, GRASS_CELL_M, GRASS_MAX_RADIUS_M, GRASS_WIN_CELLS, UBO_BINDING_GRASS, type GrassFieldApi, type GrassInput, type GrassStats, type GrassTerrainSource } from './contract.js';
+import { GRASS_BLOCK_FLOATS, GRASS_CELL_M, GRASS_MAX_RADIUS_M, UBO_BINDING_GRASS, type GrassFieldApi, type GrassInput, type GrassStats, type GrassTerrainSource } from './contract.js';
 import { GRASS_MAX_INSTANCES, GRASS_VERTS_PER_BLADE } from '../shaders/grass.js';
 
 /** The lowest density the pass honours (blades per square metre): a knob of 0 or less would otherwise make an infinite spacing. */
@@ -49,7 +49,7 @@ export function grassLattice(density: number, radiusM: number, out: GrassLattice
   const r = Number.isFinite(radiusM) ? Math.min(Math.max(radiusM, GRASS_MIN_RADIUS_M), GRASS_MAX_RADIUS_M) : GRASS_MIN_RADIUS_M;
   let spacing = 1 / Math.sqrt(d);
   if (r / spacing > MAX_HALF) spacing = r / MAX_HALF;
-  const half = Math.ceil(r / spacing);
+  const half = Math.min(MAX_HALF, Math.ceil(r / spacing - 1e-9)); // the epsilon: r / (r / MAX_HALF) can land a hair above MAX_HALF
   out.spacing = spacing; out.half = half; out.side = 2 * half + 1; out.radius = r;
   return out;
 }
@@ -167,7 +167,3 @@ export class GrassPass {
     this.contextLost();
   }
 }
-
-/** The window's reach (metres) behind and ahead of a camera in the middle of its cell: the radius the field can serve. Kept here so a test can check it against GRASS_MAX_RADIUS_M. */
-export const GRASS_WINDOW_BACK_M = 3 * GRASS_CELL_M;
-export const GRASS_WINDOW_AHEAD_M = (GRASS_WIN_CELLS - 3 - 1) * GRASS_CELL_M;
