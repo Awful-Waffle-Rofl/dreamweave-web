@@ -329,6 +329,7 @@ describe('?norender=1 through acgl2\'s real draw hook (the real install, a real 
       drawOpaque: () => { calls.push('drawOpaque'); }, drawAlpha: () => undefined,
       attachDats: () => null, loadBlock: () => true, setFocus: () => undefined, unloadBlock: () => undefined, setObjectsLoaded: () => undefined, restoreContext: () => undefined,
       drawShadowCasters: () => 0, setShadowReceiver: () => undefined, releaseShadowMap: () => undefined,
+      drainWaterIdle: () => { calls.push('idleDrain'); return 0; },
     };
   }
 
@@ -365,19 +366,19 @@ describe('?norender=1 through acgl2\'s real draw hook (the real install, a real 
 
     beat(); beat();
     expect(steps).toBe(2);
-    expect(calls).toEqual([]); // no capture waiting: the hook is not called
+    expect(calls).toEqual(['idleDrain', 'idleDrain']); // no capture waiting: the draw hook is not called; each undrawn step runs the idle hook (the water queue drains with no draw)
 
     const shot = sm.captureNextFrame(NORENDER_CAPTURE_TIMEOUT_MS, () => false);
     expect(sm.capturePending).toBe(true);
     beat();
     expect(calls.filter((c) => c === 'beginFrame')).toHaveLength(1);
-    expect(calls).toEqual(['beginFrame', 'drawOpaque', 'read:canvas']); // drawn, then read, in the one task
+    expect(calls).toEqual(['beginFrame', 'drawOpaque', 'read:canvas']); // drawn, then read, in the one task (a drawn frame drains in beginFrame, so no idle drain on it)
     expect(await shot).toBe('SHOT');
     expect(sm.capturePending).toBe(false);
 
     calls.length = 0;
     beat();
-    expect(calls).toEqual([]); // the capture is served: the beat is back to drawing nothing
+    expect(calls).toEqual(['idleDrain']); // the capture is served: the beat is back to drawing nothing, and to the idle drain
     expect(steps).toBe(4);
   });
 });

@@ -71,22 +71,8 @@ export class WaterSystem {
   private radius: number;
   /** The blocks as the host reported them (re-ingested on a reallocation). */
   private readonly known = new Map<number, ArrayLike<number>>();
-  /**
-   * Block ops not yet ingested, in arrival order, with null for a cancelled one. At most ONE live op per block id (`pendingAt` maps the block key to its index here), and a block's op always sits at
-   * the position of its LAST arrival: a later `addBlock` or `removeBlock` nulls the earlier op and appends, and a remove of a block the field never held just cancels its add. The
-   * field gives a shared (or torus-aliased) texel to the block ingested last, so keeping each surviving op at its last arrival position makes the drain leave the field exactly as
-   * applying every op in arrival order would. The queue is bounded by the DISTINCT ids streamed while nothing drains (a hidden tab, a `?norender=1` page after its capture frame),
-   * never by how long they stream: the array holds at most 2 x distinct ids + 32 entries (live ops, cancelled slots and the consumed prefix, which `maybeCompact` squeezes out).
-   */
-  private queue: Array<Op | null> = [];
+  private queue: Op[] = [];
   private queueHead = 0;
-  /** A block's queue index + 1 (0 = nothing queued for it), by the block key (`id >>> 16`: bx << 8 | by). Typed arrays, not a Map and a Set: churning adds and removes through a Map or Set allocates a table now and then, and this runs per block op while draining. */
-  private readonly pendingAt = new Int32Array(65536);
-  private pendingCount = 0;
-  /** Cancelled (null) entries at or after `queueHead`. */
-  private dead = 0;
-  /** 1 for each block key the field holds right now (a drained add not yet followed by a drained remove). */
-  private readonly ingested = new Uint8Array(65536);
   private tex: WebGLTexture | null = null;
   private lost = true;
   private ubo: WebGLBuffer;
@@ -114,61 +100,28 @@ export class WaterSystem {
   get size(): number { return this.n; }
   get texture(): WebGLTexture | null { return this.tex; }
   /** True when nothing is queued: every reported block is ingested and every field job has finished. */
-  get idle(): boolean { return this.pendingCount === 0 && this.fieldInst.idle; }
-  /** Block ops waiting to be ingested: one per distinct block id at most. */
-  get queued(): number { return this.pendingCount; }
+  get idle(): boolean { return this.queueHead >= this.queue.length && this.fieldInst.idle; }
+  get queued(): number { return this.queue.length - this.queueHead; }
 
-  /** A block's terrain was attached (or replaced): ingest it at the next drain. A still-queued op for the same block is replaced by this one. */
+  /** A block's terrain was attached (or replaced): ingest it at the next drain. */
   addBlock(landblockId: number, terrain: ArrayLike<number>): void {
     const id = idOf((landblockId >>> 24) & 0xff, (landblockId >>> 16) & 0xff);
     this.known.set(id, terrain);
-    this.enqueue(id, { kind: 'add', id, terrain });
+    this.queue.push({ kind: 'add', id, terrain });
   }
 
-  /** A block's terrain was dropped. A still-queued add of a block the field never held is cancelled outright. */
+  /** A block's terrain was dropped. */
   removeBlock(landblockId: number): void {
     const id = idOf((landblockId >>> 24) & 0xff, (landblockId >>> 16) & 0xff);
     if (!this.known.delete(id)) return;
-    if (this.ingested[id >>> 16] === 0 && this.pendingAt[id >>> 16] !== 0) { this.cancel(id); return; }
-    this.enqueue(id, { kind: 'remove', id });
-  }
-
-  private enqueue(id: number, op: Op): void {
-    const k = id >>> 16, at = this.pendingAt[k] - 1;
-    if (at >= 0) { this.queue[at] = null; this.dead++; } // the earlier op is stale: the new one takes the block's place at the tail
-    else this.pendingCount++;
-    this.pendingAt[k] = this.queue.length + 1;
-    this.queue.push(op);
-    this.maybeCompact();
-  }
-
-  private cancel(id: number): void {
-    const k = id >>> 16, at = this.pendingAt[k] - 1;
-    this.pendingAt[k] = 0;
-    if (--this.pendingCount === 0) { this.queue.length = 0; this.queueHead = 0; this.dead = 0; return; }
-    this.queue[at] = null; this.dead++;
-    while (this.queue[this.queue.length - 1] === null) { this.queue.pop(); this.dead--; } // the newest ops cancel first: nothing to skip later
-    this.maybeCompact();
-  }
-
-  /** Squeeze the consumed prefix and the cancelled slots out once they outnumber the live ops (and pass a small floor): the array stays within 2 x live + 32. In place: no allocation. */
-  private maybeCompact(): void {
-    const waste = this.dead + this.queueHead;
-    if (waste <= 32 || waste <= this.pendingCount) return;
-    const q = this.queue;
-    let w = 0;
-    for (let i = this.queueHead; i < q.length; i++) { const op = q[i]; if (op !== null) { q[w] = op; this.pendingAt[op.id >>> 16] = ++w; } }
-    q.length = w; this.queueHead = 0; this.dead = 0;
+    this.queue.push({ kind: 'remove', id });
   }
 
   private unit(): boolean {
-    while (this.queueHead < this.queue.length) {
+    if (this.queueHead < this.queue.length) {
       const op = this.queue[this.queueHead++];
-      if (op === null) this.dead--;
-      if (this.queueHead === this.queue.length) { this.queue.length = 0; this.queueHead = 0; } // everything is consumed, so no cancelled entry remains
-      if (op === null) continue;
-      this.pendingAt[op.id >>> 16] = 0; this.pendingCount--;
-      if (op.kind === 'add') { this.ingested[op.id >>> 16] = 1; this.fieldInst.addBlock(op.id, op.terrain); } else { this.ingested[op.id >>> 16] = 0; this.fieldInst.removeBlock(op.id); }
+      if (this.queueHead === this.queue.length) { this.queue.length = 0; this.queueHead = 0; }
+      if (op.kind === 'add') this.fieldInst.addBlock(op.id, op.terrain); else this.fieldInst.removeBlock(op.id);
       return true;
     }
     return this.fieldInst.step();
@@ -178,8 +131,8 @@ export class WaterSystem {
     this.radius = radius;
     this.n = fieldSize(radius);
     this.fieldInst = new WaterField(this.n);
-    this.queue = []; this.queueHead = 0; this.dead = 0; this.pendingAt.fill(0); this.pendingCount = 0; this.ingested.fill(0);
-    for (const [id, terrain] of this.known) this.enqueue(id, { kind: 'add', id, terrain });
+    this.queue = []; this.queueHead = 0;
+    for (const [id, terrain] of this.known) this.queue.push({ kind: 'add', id, terrain });
     if (this.tex) { this.gl.deleteTexture(this.tex); this.tex = null; }
     this.lost = true;
     this.stats.reallocations++;
