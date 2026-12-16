@@ -10,13 +10,22 @@
  * Off = nothing: no input to `stage` (or a failed program) means `n` stays 0 and `draw` returns before it binds a program, a buffer, a VAO or any state. The owner (`Acgl2`) does not even
  * make this object until a frame asks.
  *
- * Opaque: depth test LESS and write, no blend, no cull. Allocation: nothing per frame (two preallocated typed arrays hold the uniforms).
+ * Opaque: depth test LESS and write, no blend, no cull. Allocation: nothing per frame (preallocated typed arrays hold the uniforms).
+ *
+ * DEV look switch (`GrassInput.style`, grass/contract.ts GRASS_STYLES): a frame that carries a style stages one layer per draw (two for the hybrid) with the styled program family
+ * (shaders/grassStyles.ts): the layer's lattice, its vertex count per instance and the extra uniforms (`u_gW` the window origin, `u_gS` the style's tunables). A style with a soft edge (wispy tips, cards)
+ * is drawn with alpha-to-coverage when the target is multisampled (the pipeline has SAMPLE_ALPHA_TO_COVERAGE on and the foliage clip draw's ONE / ZERO blend), else with a bayer dither; `draw(samples)`
+ * is told the target's sample count. No style: today's single draw, no extra GL call.
  */
 import type { GlStateCache } from '../gl/GlStateCache.js';
 import type { LinkedProgram } from '../gl/ProgramSet.js';
 import type { Executor, ExecPipeline } from '../draw/Executor.js';
-import { GRASS_BLOCK_FLOATS, GRASS_CELL_M, GRASS_MAX_RADIUS_M, UBO_BINDING_GRASS, type GrassFieldApi, type GrassInput, type GrassStats, type GrassTerrainSource } from './contract.js';
+import {
+  GRASS_BLOCK_FLOATS, GRASS_CELL_M, GRASS_MAX_RADIUS_M, GRASS_STYLES, UBO_BINDING_GRASS, grassStyleDef,
+  type GrassFieldApi, type GrassInput, type GrassStats, type GrassStyleDef, type GrassStyleProgram, type GrassTerrainSource,
+} from './contract.js';
 import { GRASS_I, GRASS_MAX_INSTANCES, GRASS_U, GRASS_VERTS_PER_BLADE } from '../shaders/grass.js';
+import { GRASS_S, GRASS_W, grassBladeVerts, grassCardVerts, grassShellVerts } from '../shaders/grassStyles.js';
 
 /** The lowest density the pass honours (blades per square metre): a knob of 0 or less would otherwise make an infinite spacing. */
 export const GRASS_MIN_DENSITY = 0.05;
@@ -31,8 +40,8 @@ export interface GrassDeps {
   executor: Executor;
   /** The terrain window (GrassField, or a test's stand-in): repacked in `stage`, uploaded in `draw` when it changed. */
   field: GrassFieldApi;
-  /** The linked `grass` program (replaced when the context is restored), or null while it is not linked. */
-  program(): LinkedProgram | null;
+  /** The linked grass program of that name (default `grass`; replaced when the context is restored), or null while it is not linked. */
+  program(name?: GrassStyleProgram): LinkedProgram | null;
   /** Bind the Frame block (the world's uniform buffers). */
   bindFrame(): void;
 }
@@ -56,31 +65,84 @@ export function grassLattice(density: number, radiusM: number, out: GrassLattice
 
 const clamp01 = (v: number): number => (v > 0 ? (v < 1 ? v : 1) : 0);
 
+const progIndex = (p: GrassStyleProgram): number => (p === 'grass' ? 0 : p === 'grassBlade' ? 1 : p === 'grassCard' ? 2 : 3);
+
+/** One draw of a frame: its lattice (u_gI, u_g), the style uniforms (u_gW, u_gS; written only for a styled draw), and what to submit. */
+interface Layer {
+  prog: GrassStyleProgram;
+  styled: boolean;
+  /** A soft edge (alpha-to-coverage or dither) is wanted. */
+  soft: boolean;
+  /** Instances and vertices per instance of the draw. */
+  n: number;
+  verts: number;
+  readonly uni: Float32Array;
+  readonly ints: Int32Array;
+  readonly win: Int32Array;
+  readonly sty: Float32Array;
+}
+const newLayer = (): Layer => ({ prog: 'grass', styled: false, soft: false, n: 0, verts: GRASS_VERTS_PER_BLADE, uni: new Float32Array(16), ints: new Int32Array(4), win: new Int32Array(4), sty: new Float32Array(16) });
+
+/** The uniform locations of one program (looked up once per program handle). */
+interface Locs { handle: WebGLProgram; i: WebGLUniformLocation | null; g: WebGLUniformLocation | null; s: WebGLUniformLocation | null; w: WebGLUniformLocation | null }
+
 export class GrassPass {
-  private readonly uni = new Float32Array(16);
-  private readonly ints = new Int32Array(4);
+  private readonly layers: Layer[] = [newLayer(), newLayer()];
+  private layerCount = 0;
   private readonly lat: GrassLattice = { spacing: 1, half: 0, side: 1, radius: 1 };
   private n = 0;
   private draws = 0;
+  private styleId = 0;
+  private samples = 0;
+  private edge: 'none' | 'a2c' | 'dither' = 'none';
+  private soft = false;
   private dirty = true;
   private vao: WebGLVertexArrayObject | null = null;
   private ubo: WebGLBuffer | null = null;
-  private pipeline: ExecPipeline | null = null;
-  private pipelineProgram: WebGLProgram | null = null;
-  private locProgram: WebGLProgram | null = null;
-  private locI: WebGLUniformLocation | null = null;
-  private locG: WebGLUniformLocation | null = null;
+  /** The pipelines by program (index) and alpha-to-coverage (0 = off, 1 = on), rebuilt only when that program's handle changes. */
+  private readonly pipes: Array<ExecPipeline | null> = [null, null, null, null, null, null, null, null];
+  private readonly pipeProg: Array<WebGLProgram | null> = [null, null, null, null, null, null, null, null];
+  private readonly locs: Array<Locs | null> = [null, null, null, null];
   /** Block uploads since creation (tests). */
   uploads = 0;
 
   constructor(private readonly d: GrassDeps) {}
 
-  private readonly statsOut: GrassStats = { instances: 0, draws: 0, rebuilds: 0 };
+  private readonly statsOut: GrassStats = { instances: 0, draws: 0, style: 0, samples: 0, edge: 'none', rebuilds: 0 };
   /** The counters (one object, refreshed in place on each read: it allocates nothing, so do not keep it across frames). */
   get stats(): GrassStats {
     const s = this.statsOut;
     s.instances = this.n; s.draws = this.draws; s.rebuilds = this.d.field.rebuilds;
+    s.style = this.styleId; s.samples = this.samples; s.edge = this.edge;
     return s;
+  }
+
+  /** True when a staged layer has a soft edge: `Acgl2` then tells `draw` the target's sample count (one cached GL query). */
+  get wantsSamples(): boolean { return this.soft; }
+
+  /** Fill the lattice part of a layer (the same numbers whatever the program): tile, fraction, spacing, radius, window offset and the tunables. */
+  private fillLattice(l: Layer, sp: number, lat: GrassLattice, cam: ArrayLike<number>, tx: number, tz: number, height: number, width: number, farDensity: number, wind: number, fade: number, time: number): void {
+    const field = this.d.field;
+    const u = l.uni, i = l.ints;
+    i[GRASS_I.tileX] = tx; i[GRASS_I.tileZ] = tz; i[GRASS_I.side] = lat.side; i[GRASS_I.half] = lat.half;
+    u[GRASS_U.fracX] = cam[0] / sp - tx; u[GRASS_U.fracZ] = cam[2] / sp - tz; u[GRASS_U.spacing] = sp; u[GRASS_U.radius] = lat.radius;
+    u[GRASS_U.winX] = field.originVx * GRASS_CELL_M - cam[0]; u[GRASS_U.winZ] = field.originVz * GRASS_CELL_M - cam[2];
+    u[GRASS_U.camY] = cam[1]; u[GRASS_U.time] = time;
+    u[GRASS_U.height] = Number.isFinite(height) ? Math.max(height, 0) : 0; u[GRASS_U.width] = Number.isFinite(width) ? Math.max(width, 0) : 0;
+    u[GRASS_U.farDensity] = clamp01(farDensity); u[GRASS_U.wind] = Number.isFinite(wind) ? Math.max(wind, 0) : 0;
+    u[GRASS_U.fade] = clamp01(fade); u[13] = 0; u[14] = 0; u[15] = 0;
+  }
+
+  /** Fill the style part of a styled layer (u_gW, u_gS) from the table entry; the alpha mode (slot 0) is written at draw time. */
+  private fillStyle(l: Layer, d: Readonly<GrassStyleDef>): void {
+    const s = l.sty, w = l.win, field = this.d.field;
+    w[GRASS_W.originVx] = field.originVx; w[GRASS_W.originVz] = field.originVz; w[2] = 0; w[3] = 0;
+    s.fill(0);
+    s[GRASS_S.pairs] = d.pairs; s[GRASS_S.tuftMin] = d.tuftMin; s[GRASS_S.tuftMax] = d.tuftMax;
+    s[GRASS_S.curve] = d.curve; s[GRASS_S.tipFade] = clamp01(d.tipFade); s[GRASS_S.heightVar] = d.heightVar; s[GRASS_S.jitter] = d.colorJitter;
+    s[GRASS_S.patchPeriod] = d.patchPeriodM; s[GRASS_S.patchLow] = d.patchLow; s[GRASS_S.patchHigh] = d.patchHigh;
+    if (d.program === 'grassCard') { s[GRASS_S.k0] = d.cardQuads; s[GRASS_S.k1] = d.cardWidthM; s[GRASS_S.k2] = d.cardBlades; }
+    else if (d.program === 'grassShell') { s[GRASS_S.k0] = d.shells; s[GRASS_S.k1] = d.shellStepM; s[GRASS_S.k2] = d.strandM; }
   }
 
   /**
@@ -88,23 +150,48 @@ export class GrassPass {
    * draw (0 for no input). Allocates nothing.
    */
   stage(input: GrassInput | null | undefined, cam: ArrayLike<number>, src: GrassTerrainSource): number {
-    this.n = 0;
+    this.n = 0; this.layerCount = 0; this.soft = false;
     if (!input) return 0;
     const field = this.d.field;
     if (field.update(cam[0], cam[2], src)) this.dirty = true;
-    const lat = grassLattice(input.density, input.radiusM, this.lat);
-    const sp = lat.spacing;
-    const tx = Math.floor(cam[0] / sp), tz = Math.floor(cam[2] / sp);
-    const u = this.uni, i = this.ints;
-    i[GRASS_I.tileX] = tx; i[GRASS_I.tileZ] = tz; i[GRASS_I.side] = lat.side; i[GRASS_I.half] = lat.half;
-    u[GRASS_U.fracX] = cam[0] / sp - tx; u[GRASS_U.fracZ] = cam[2] / sp - tz; u[GRASS_U.spacing] = sp; u[GRASS_U.radius] = lat.radius;
-    u[GRASS_U.winX] = field.originVx * GRASS_CELL_M - cam[0]; u[GRASS_U.winZ] = field.originVz * GRASS_CELL_M - cam[2];
-    u[GRASS_U.camY] = cam[1]; u[GRASS_U.time] = Number.isFinite(input.timeSec) ? input.timeSec : 0;
-    u[GRASS_U.height] = Number.isFinite(input.heightM) ? Math.max(input.heightM, 0) : 0; u[GRASS_U.width] = Number.isFinite(input.widthM) ? Math.max(input.widthM, 0) : 0;
-    u[GRASS_U.farDensity] = clamp01(input.farDensity); u[GRASS_U.wind] = Number.isFinite(input.wind) ? Math.max(input.wind, 0) : 0;
-    u[GRASS_U.fade] = clamp01(input.fadeFraction); u[13] = 0; u[14] = 0; u[15] = 0;
-    this.n = lat.side * lat.side;
+    const time = Number.isFinite(input.timeSec) ? input.timeSec : 0;
+    const styled = input.style !== undefined;
+    const def = styled ? grassStyleDef(input.style) : GRASS_STYLES[0]!;
+    this.styleId = styled ? GRASS_STYLES.indexOf(def) : 0;
+    const lat = this.lat;
+    const l0 = this.layers[0]!;
+    if (!styled || def.program === 'grass') {
+      // Today's blades: one draw of the `grass` program, the frame's own tunables.
+      grassLattice(input.density, input.radiusM, lat);
+      const sp = lat.spacing;
+      this.fillLattice(l0, sp, lat, cam, Math.floor(cam[0] / sp), Math.floor(cam[2] / sp), input.heightM, input.widthM, input.farDensity, input.wind, input.fadeFraction, time);
+      l0.prog = 'grass'; l0.styled = false; l0.soft = false; l0.verts = GRASS_VERTS_PER_BLADE; l0.n = lat.side * lat.side;
+      this.layerCount = 1;
+    } else {
+      this.stageStyled(l0, def, input, cam, time, input.density, input.radiusM);
+      this.layerCount = 1;
+      if (def.layer2Style >= 0) {
+        const d2 = grassStyleDef(def.layer2Style);
+        if (d2.program !== 'grass') { this.stageStyled(this.layers[1]!, d2, null, cam, time, def.layer2Density, def.layer2RadiusM); this.layerCount = 2; }
+      }
+    }
+    for (let k = 0; k < this.layerCount; k++) { const l = this.layers[k]!; this.n += l.n; if (l.soft) this.soft = true; }
     return this.n;
+  }
+
+  /** Stage one styled layer: the lattice of the style's own program (a shell draw's lattice is its quad grid) and the style uniforms. `input` null = the table's own tunables (the hybrid's second layer). */
+  private stageStyled(l: Layer, d: Readonly<GrassStyleDef>, input: GrassInput | null, cam: ArrayLike<number>, time: number, density: number, radiusM: number): void {
+    const lat = this.lat;
+    const shell = d.program === 'grassShell';
+    grassLattice(shell ? 1 / (d.shellGridM * d.shellGridM) : density, radiusM, lat);
+    const sp = lat.spacing;
+    this.fillLattice(l, sp, lat, cam, Math.floor(cam[0] / sp), Math.floor(cam[2] / sp),
+      input ? input.heightM : d.heightM, input ? input.widthM : d.widthM, input ? input.farDensity : d.farDensity, input ? input.wind : d.wind, input ? input.fadeFraction : d.fadeFraction, time);
+    this.fillStyle(l, d);
+    l.prog = d.program; l.styled = true;
+    l.soft = d.program === 'grassCard' || d.tipFade > 0;
+    if (shell) { l.n = Math.max(1, Math.floor(d.shells)); l.verts = grassShellVerts(lat.side); }
+    else { l.n = lat.side * lat.side; l.verts = d.program === 'grassCard' ? grassCardVerts(d) : grassBladeVerts(d); }
   }
 
   private build(): void {
@@ -117,45 +204,73 @@ export class GrassPass {
     this.dirty = true;
   }
 
-  private pipelineFor(prog: LinkedProgram): ExecPipeline {
-    if (this.pipeline && this.pipelineProgram === prog.handle) return this.pipeline;
+  private pipelineFor(prog: LinkedProgram, p: GrassStyleProgram, a2c: boolean): ExecPipeline {
+    const k = progIndex(p) * 2 + (a2c ? 1 : 0);
+    const have = this.pipes[k];
+    if (have && this.pipeProg[k] === prog.handle) return have;
     const gl = this.d.gl;
-    this.pipelineProgram = prog.handle;
-    return this.pipeline = {
-      program: prog, blend: null, depthTest: true, depthWrite: true, depthFunc: gl.LESS, cullBack: false, colorWrite: true, pass: 0,
-    };
+    this.pipeProg[k] = prog.handle;
+    // Opaque: depth test LESS and write, no cull. Alpha-to-coverage (a multisampled target, a soft edge): the same state with the foliage clip draw's blend, ONE / ZERO colour and the destination's alpha kept.
+    return this.pipes[k] = a2c
+      ? { program: prog, blend: { src: gl.ONE, dst: gl.ZERO, srcA: gl.ZERO, dstA: gl.ONE }, depthTest: true, depthWrite: true, depthFunc: gl.LESS, cullBack: false, colorWrite: true, pass: 0, alphaToCoverage: true }
+      : { program: prog, blend: null, depthTest: true, depthWrite: true, depthFunc: gl.LESS, cullBack: false, colorWrite: true, pass: 0 };
   }
 
-  /** Draw the staged lattice (after the opaque world, the target still bound). Returns the draw calls made (0 or 1). Binds nothing when there is nothing to draw. */
-  draw(): number {
+  private locsFor(prog: LinkedProgram, p: GrassStyleProgram): Locs {
+    const k = progIndex(p);
+    let c = this.locs[k] ?? null;
+    if (c && c.handle === prog.handle) return c;
+    const gl = this.d.gl;
+    c = { handle: prog.handle, i: gl.getUniformLocation(prog.handle, 'u_gI'), g: gl.getUniformLocation(prog.handle, 'u_g'), s: p === 'grass' ? null : gl.getUniformLocation(prog.handle, 'u_gS'), w: p === 'grass' ? null : gl.getUniformLocation(prog.handle, 'u_gW') };
+    this.locs[k] = c;
+    return c;
+  }
+
+  /**
+   * Draw the staged layers (after the opaque world, the target still bound). `samples` is the sample count of the bound target, used only when a layer has a soft edge (>= 2: alpha-to-coverage, else a dither).
+   * Returns the draw calls made (0 to 2). Binds nothing when there is nothing to draw.
+   */
+  draw(samples = 0): number {
     this.draws = 0;
     if (this.n === 0) return 0;
-    const prog = this.d.program();
-    if (!prog) return 0;
+    const first = this.d.program(this.layers[0]!.prog);
+    if (!first) return 0;
     const gl = this.d.gl, cache = this.d.cache;
     if (!this.vao) this.build();
     this.d.bindFrame();
-    this.d.executor.applyPipeline(this.pipelineFor(prog));
-    cache.bindVertexArray(this.vao);
-    cache.bindBufferBase(UBO_BINDING_GRASS, this.ubo);
-    if (this.dirty) {
-      gl.bindBuffer(gl.COPY_WRITE_BUFFER, this.ubo);
-      gl.bufferSubData(gl.COPY_WRITE_BUFFER, 0, this.d.field.data);
+    let anyA2c = false;
+    this.samples = samples; this.edge = 'none';
+    for (let k = 0; k < this.layerCount; k++) {
+      const l = this.layers[k]!;
+      const prog = k === 0 ? first : this.d.program(l.prog);
+      if (!prog) continue;
+      const mode = l.soft ? (samples >= 2 ? 1 : 2) : 0;
+      const a2c = mode === 1;
+      if (l.soft) { this.edge = a2c ? 'a2c' : 'dither'; anyA2c = anyA2c || a2c; }
+      this.d.executor.applyPipeline(this.pipelineFor(prog, l.prog, a2c));
+      cache.bindVertexArray(this.vao);
+      cache.bindBufferBase(UBO_BINDING_GRASS, this.ubo);
+      if (this.dirty) {
+        gl.bindBuffer(gl.COPY_WRITE_BUFFER, this.ubo);
+        gl.bufferSubData(gl.COPY_WRITE_BUFFER, 0, this.d.field.data);
+        cache.note(2);
+        this.dirty = false;
+        this.uploads++;
+      }
+      const c = this.locsFor(prog, l.prog);
+      if (l.styled) {
+        l.sty[GRASS_S.alphaMode] = mode;
+        gl.uniform4iv(c.w, l.win);
+        gl.uniform4fv(c.s, l.sty);
+      }
+      gl.uniform4iv(c.i, l.ints);
+      gl.uniform4fv(c.g, l.uni);
       cache.note(2);
-      this.dirty = false;
-      this.uploads++;
+      cache.drawArraysInstanced(l.prog === 'grassShell' ? gl.TRIANGLES : gl.TRIANGLE_STRIP, 0, l.verts, l.n);
+      this.draws++;
     }
-    if (this.locProgram !== prog.handle) {
-      this.locProgram = prog.handle;
-      this.locI = gl.getUniformLocation(prog.handle, 'u_gI');
-      this.locG = gl.getUniformLocation(prog.handle, 'u_g');
-    }
-    gl.uniform4iv(this.locI, this.ints);
-    gl.uniform4fv(this.locG, this.uni);
-    cache.note(2);
-    cache.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, GRASS_VERTS_PER_BLADE, this.n);
-    this.draws = 1;
-    return 1;
+    if (anyA2c) cache.setAlphaToCoverage(false); // a state of the draw: nothing after this one asked for it
+    return this.draws;
   }
 
   /** This frame's draw is skipped on purpose (the indoor split): nothing is drawn, and the counters say so. */
@@ -164,10 +279,10 @@ export class GrassPass {
   /** The context was lost and restored: the GL objects are gone, the next draw rebuilds them and uploads the window again. */
   contextLost(): void {
     this.vao = this.ubo = null;
-    this.pipeline = null; this.pipelineProgram = null;
-    this.locProgram = null; this.locI = this.locG = null;
+    for (let k = 0; k < 8; k++) { this.pipes[k] = null; this.pipeProg[k] = null; }
+    for (let k = 0; k < 4; k++) this.locs[k] = null;
     this.dirty = true;
-    this.n = 0;
+    this.n = 0; this.layerCount = 0; this.soft = false;
   }
 
   dispose(): void {

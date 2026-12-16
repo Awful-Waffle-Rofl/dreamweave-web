@@ -117,7 +117,7 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   readonly waterStats?: Readonly<Record<string, number>> | null;
   /** The Enhanced passive grass (optional: an older core lacks it): the lattice is staged now, the pass's counters (null while no frame asks) and why the grass was turned off (null: it was not). */
   readonly grassDrawing?: boolean;
-  readonly grassStats?: { readonly instances: number; readonly draws: number; readonly rebuilds: number } | null;
+  readonly grassStats?: { readonly instances: number; readonly draws: number; readonly rebuilds: number; readonly style?: number; readonly samples?: number; readonly edge?: string } | null;
   readonly grassProgramFailure?: string | null;
   /** Enhanced water level 2 (E12; optional): the level 2 program draws the terrain now, why level 2 was turned off (null: it was not), and the sky probe's state (null while level 2 is not asked for). */
   readonly water2Drawing?: boolean;
@@ -301,7 +301,7 @@ export interface Acgl2Info {
     level2?: { drawing: boolean; failure: string | null; probe: { ready: boolean; size: number; faces: number; cycles: number; restarts: number } | null };
   } | null;
   /** The Enhanced passive grass: drawing now, the lattice points submitted and the draw calls of the last frame, the terrain window's repacks, and why it was turned off (null: it was not); null on a core without grass. Built on request only. */
-  grass?: { drawing: boolean; instances: number; draws: number; rebuilds: number; failure: string | null } | null;
+  grass?: { drawing: boolean; instances: number; draws: number; rebuilds: number; failure: string | null; style?: number; samples?: number; edge?: string } | null;
   /** The env cells' counters and the looping statics' (C3-an census), null while not built or without the report. */
   cells?: Acgl2CellStats | null;
   /** The last cell frame: its mode (0 outdoors, 1 indoor view, 2 dungeon), how many cells drew, how many were in the light pool, and the static lights pooled (the bake's input). Null while not built. */
@@ -358,7 +358,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   expose();
 
   // The frame clock a scrolling texture (a TextureVelocity part) runs on, wrapped so it keeps float32 precision; a host source of its own wins.
-  const inputs = new FrameInputBuilder({ timeSec: () => (now() / 1000) % SCROLL_CLOCK_PERIOD_S, grass: (t) => grassHost.input(handle.knobs.grass, t), ...deps.sources, camera: host.cameraRecord });
+  const inputs = new FrameInputBuilder({ timeSec: () => (now() / 1000) % SCROLL_CLOCK_PERIOD_S, grass: (t) => grassHost.input(handle.knobs.grass, t, handle.knobs.grassStyle), ...deps.sources, camera: host.cameraRecord });
   /** The host says the player is in a dungeon: the predicate the cell feed takes its mode 2 from (`CellFrameSources.dungeon.active`). Read from the host, not from the last cell frame, so a frame whose cell frame was not taken, or that acgl2 cannot draw, clears the same way (the scene background: nothing outdoors draws in a dungeon). */
   const inDungeon = (): boolean => deps.cells !== undefined && deps.cells.sources.dungeon.active();
   let factory: Acgl2Factory | null = null;
@@ -813,6 +813,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       } : null,
       grass: instance && instance.grassDrawing !== undefined ? {
         drawing: instance.grassDrawing, instances: instance.grassStats?.instances ?? 0, draws: instance.grassStats?.draws ?? 0, rebuilds: instance.grassStats?.rebuilds ?? 0, failure: instance.grassProgramFailure ?? null,
+        style: instance.grassStats?.style ?? 0, samples: instance.grassStats?.samples ?? 0, edge: instance.grassStats?.edge ?? 'none',
       } : null,
       cells: instance?.cellStats ? { ...instance.cellStats } : null,
       cellFrame: instance?.cellFrameRecord ? { mode: instance.cellFrameRecord.mode, drawn: instance.cellFrameRecord.drawn, pool: instance.cellFrameRecord.pool, staticLights: instance.staticLights?.count ?? 0, bakes: instance.cellBake?.stats.bakes ?? 0, rebakes: instance.cellBake?.stats.rebakes ?? 0 } : null,

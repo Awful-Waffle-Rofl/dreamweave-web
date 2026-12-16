@@ -60,7 +60,7 @@ export const GRASS_TINTS: Readonly<Record<number, readonly [number, number, numb
 });
 export const GRASS_TINT_DEFAULT: readonly [number, number, number] = [0.34, 0.48, 0.18];
 
-const f = (n: number): string => { const s = String(n); return /[.e]/.test(s) ? s : `${s}.0`; };
+export const f = (n: number): string => { const s = String(n); return /[.e]/.test(s) ? s : `${s}.0`; };
 
 /**
  * The exact terrain height at the fractional position `f` = (east, north) in a cell, from the four corner heights and the split flag (1 = the NW-SE diagonal: triangles sw-nw-se and se-nw-ne;
@@ -107,14 +107,14 @@ export const GRASS_U = {
 } as const;
 /** The components of `uniform ivec4 u_gI`. */
 export const GRASS_I = { tileX: 0, tileZ: 1, side: 2, half: 3 } as const;
-const COMP = 'xyzw';
+export const COMP = 'xyzw';
 /** GLSL for one float slot of `u_g`, e.g. `u_g[2].z`. */
 export function grassSlot(slot: number): string { return `u_g[${slot >> 2}].${COMP[slot & 3]}`; }
 /** GLSL for the two slots (slot, slot + 1) of `u_g` as swizzle, e.g. `u_g[0].xy`; they must share a vec4. */
 export function grassSlot2(slot: number): string { return `u_g[${slot >> 2}].${COMP[slot & 3]}${COMP[(slot & 3) + 1]}`; }
 const gu = grassSlot;
 
-const GLSL_GRASS_HASH = `// A 32-bit integer hash (a "lowbias32" finaliser) and its [0, 1) float: the per-tile random numbers.
+export const GLSL_GRASS_HASH = `// A 32-bit integer hash (a "lowbias32" finaliser) and its [0, 1) float: the per-tile random numbers.
 uint gHash(uint x) {
   x ^= x >> 16u; x *= 0x7feb352du; x ^= x >> 15u; x *= 0x846ca68bu; x ^= x >> 16u;
   return x;

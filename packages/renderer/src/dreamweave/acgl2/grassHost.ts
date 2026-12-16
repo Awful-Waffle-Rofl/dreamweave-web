@@ -8,7 +8,7 @@
  * The clock is the frame input's `timeSec` (the wrapped clock the foliage sway reads, install.ts): the builder stamps it, so the input's `timeSec` is written by `input(timeSec)`.
  * Zero allocation per frame: one `GrassInput`, mutated in place.
  */
-import { GRASS_DEFAULTS, type GrassInput } from '@ac/acgl2/grass/contract.js';
+import { GRASS_DEFAULTS, grassInputForStyle, type GrassInput } from '@ac/acgl2/grass/contract.js';
 import { grassRecord, type GrassRecord } from '@ac/world-geom/records/grass.js';
 import type { GfxFrameContext } from '../gfx/GfxPipeline.js';
 import type { GfxFeatureInstaller } from '../gfx/runtime.js';
@@ -48,11 +48,19 @@ export class GrassHost {
     return knob === null ? this.record.effect : knob !== false;
   }
 
-  /** `FrameInput.grass` for this frame: the reused input (density from a numeric knob, `timeSec` the foliage sway's clock), or null. */
-  input(knob: GrassKnob, timeSec: number): GrassInput | null {
+  /**
+   * `FrameInput.grass` for this frame: the reused input (density from a numeric knob, `timeSec` the foliage sway's clock), or null. `style` is the DEV look selector (`?acgl2grassstyle`, `knobs.grassStyle`):
+   * null = today's input exactly (no `style` key set, nothing styled compiled); a number fills the tunables from that style's table entry (`grassInputForStyle`), the numeric knob still overriding the density.
+   */
+  input(knob: GrassKnob, timeSec: number, style: number | null = null): GrassInput | null {
     if (!this.on(knob)) return null;
     const g = this.in;
-    g.density = typeof knob === 'number' ? knob : GRASS_DEFAULTS.density;
+    if (style === null || !Number.isInteger(style)) {
+      g.style = undefined;
+      g.density = GRASS_DEFAULTS.density; g.radiusM = GRASS_DEFAULTS.radiusM; g.heightM = GRASS_DEFAULTS.heightM; g.widthM = GRASS_DEFAULTS.widthM;
+      g.fadeFraction = GRASS_DEFAULTS.fadeFraction; g.farDensity = GRASS_DEFAULTS.farDensity; g.wind = GRASS_DEFAULTS.wind;
+    } else grassInputForStyle(style, g);
+    if (typeof knob === 'number') g.density = knob;
     g.timeSec = timeSec;
     return g;
   }

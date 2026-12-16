@@ -170,7 +170,7 @@ export class ProgramSet {
       bind('Frame', UBO_BINDING_FRAME);
       bind('Lights', UBO_BINDING_LIGHTS);
       bind('Water', UBO_BINDING_WATER);
-      if (p.src.name === 'grass') bind('Grass', UBO_BINDING_GRASS); // only the grass program has the block: no other program asks GL about it
+      if (p.src.name.startsWith('grass')) bind('Grass', UBO_BINDING_GRASS); // only the grass programs (grass, grassBlade, grassCard, grassShell) have the block: no other program asks GL about it
       // Sampler uniforms are program state: set once now (the program must be current to set them).
       const prev = gl.getParameter(gl.CURRENT_PROGRAM) as WebGLProgram | null;
       gl.useProgram(h);

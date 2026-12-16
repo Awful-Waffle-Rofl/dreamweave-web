@@ -2,6 +2,7 @@ import type { ShaderParams } from './common.js';
 import { cellFragment, cellVertex } from './cell.js';
 import { contactFragment, contactVertex } from './contact.js';
 import { grassFragment, grassVertex } from './grass.js';
+import { grassBladeFragment, grassBladeVertex, grassCardFragment, grassCardVertex, grassShellFragment, grassShellVertex } from './grassStyles.js';
 import { horizonFragment, horizonVertex } from './horizon.js';
 import { landFragment, landVertex } from './land.js';
 import { markerFragment, markerVertex } from './marker.js';
@@ -16,7 +17,7 @@ import { skyVeilFragment, skyVeilStarsFragment, skyVeilStarsVertex, skyVeilVerte
 export type { ShaderParams } from './common.js';
 export { MULTIDRAW_MAX_RUN } from './common.js';
 
-export type ProgramName = 'land' | 'mesh' | 'punch' | 'shadow' | 'cell' | 'particle' | 'sky' | 'horizon' | 'marker' | 'contact' | 'skygrad' | 'veil' | 'veilstars' | 'meshMulti' | 'punchMulti' | 'cellMulti' | 'meshFade' | 'cellFade' | 'meshMultiFade' | 'cellMultiFade' | 'meshSway' | 'shadowSway' | 'meshMultiSway' | 'meshFadeSway' | 'meshMultiFadeSway' | 'landWater' | 'landWater2' | 'grass';
+export type ProgramName = 'land' | 'mesh' | 'punch' | 'shadow' | 'cell' | 'particle' | 'sky' | 'horizon' | 'marker' | 'contact' | 'skygrad' | 'veil' | 'veilstars' | 'meshMulti' | 'punchMulti' | 'cellMulti' | 'meshFade' | 'cellFade' | 'meshMultiFade' | 'cellMultiFade' | 'meshSway' | 'shadowSway' | 'meshMultiSway' | 'meshFadeSway' | 'meshMultiFadeSway' | 'landWater' | 'landWater2' | 'grass' | 'grassBlade' | 'grassCard' | 'grassShell';
 
 export interface ProgramSource {
   name: ProgramName;
@@ -134,6 +135,13 @@ export function waterLevel2ProgramSources(p: ShaderParams): ProgramSource[] {
  * The `grass` program (Enhanced passive grass PoC, shaders/grass.ts): attribute-less, one instanced draw. Its own ProgramSet, created only on the first frame whose `FrameInput.grass` is set, so a link
  * failure costs the grass and not the world, and a frame without grass compiles nothing extra; never part of `programSources`.
  */
-export function grassProgramSources(): ProgramSource[] {
-  return [{ name: 'grass', vertex: grassVertex(), fragment: grassFragment() }];
+export function grassProgramSources(styled = false): ProgramSource[] {
+  const out: ProgramSource[] = [{ name: 'grass', vertex: grassVertex(), fragment: grassFragment() }];
+  // The DEV look family (grass/contract.ts GRASS_STYLES, shaders/grassStyles.ts): only when a frame carries `GrassInput.style`, so an unstyled frame compiles exactly the one program it always did.
+  if (styled) {
+    out.push({ name: 'grassBlade', vertex: grassBladeVertex(), fragment: grassBladeFragment() });
+    out.push({ name: 'grassCard', vertex: grassCardVertex(), fragment: grassCardFragment() });
+    out.push({ name: 'grassShell', vertex: grassShellVertex(), fragment: grassShellFragment() });
+  }
+  return out;
 }

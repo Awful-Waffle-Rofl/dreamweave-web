@@ -587,6 +587,8 @@ export class Acgl2 {
   private grassField: GrassFieldApi | null = null;
   private grassPass: GrassPass | null = null;
   private grassProgState: 'none' | 'compiling' | 'ready' | 'failed' = 'none';
+  /** The current grass program set carries the styled family (a frame asked for a `style`). */
+  private grassStyled = false;
   private grassFailure: string | null = null;
   private grassWarned = false;
   private waterProgState: 'none' | 'compiling' | 'ready' | 'failed' = 'none';
@@ -1714,8 +1716,12 @@ export class Acgl2 {
       return;
     }
     try {
+      // A styled frame (the dev look switch) needs the styled program family: a set built without it is dropped (the pass with it) and recompiled once, with it.
+      const styled = gi.style !== undefined;
+      if (styled && !this.grassStyled && this.grassProgState !== 'none') { this.grassRelease(); if (this.grassProgState === 'failed') return; }
       if (this.grassProgState === 'none') {
-        this.grassProgs = this.newSet(grassProgramSources());
+        this.grassStyled = styled;
+        this.grassProgs = this.newSet(grassProgramSources(styled));
         this.grassProgState = 'compiling';
       } else if (this.grassProgState === 'compiling' && this.grassProgs && this.setReady(this.grassProgs)) {
         const fail = this.finishSet(this.grassProgs);
@@ -1727,7 +1733,7 @@ export class Acgl2 {
         const field = this.grassField ??= new GrassField();
         this.grassPass = new GrassPass({
           gl: this.gl, cache: this.cache, executor: this.executor, field,
-          program: () => this.grassProgs?.programs.get('grass') ?? null,
+          program: (name = 'grass') => this.grassProgs?.programs.get(name) ?? null,
           bindFrame: () => { this.ubos?.bind(); },
         });
       }
@@ -2132,7 +2138,8 @@ export class Acgl2 {
     }
     // Enhanced passive grass: one instanced draw over the opaque world, under the contact shadows; returns before any GL call unless this frame staged a lattice. Not in the indoor split (the landscape was
     // drawn before the depth clear, and a lattice drawn now would sit on the cells' depth, not the terrain's).
-    if (split < 0) this.grassPass?.draw(); else this.grassPass?.idle();
+    const gp = this.grassPass;
+    if (gp !== null) { if (split < 0) gp.draw(gp.wantsSamples ? this.targetSamples(t) : 0); else gp.idle(); }
     this.contactShadows?.draw(); // Enhanced V3: the blob shadows, over everything opaque, under the alpha list; returns before any GL call when the frame carries none
   }
 
