@@ -14,10 +14,10 @@ import { LightTable, LightUbo, MAX_LIGHT_SETS } from './gl/Lights.js';
 import { ProgramSet } from './gl/ProgramSet.js';
 import { TEX_UNIT_CELLS, TEX_UNIT_PART_UV, TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from './gl/Units.js';
 import { DetailTextures } from './gl/DetailTextures.js';
-import { fadeProgramSources, multiProgramSources, programSources, type ShaderParams } from './shaders/index.js';
+import { fadeProgramSources, multiProgramSources, programSources, swayProgramSources, type ShaderParams } from './shaders/index.js';
 import { ParticleSplitter } from './draw/ParticleSplit.js';
 import { Executor, clipBox, type ExecContext, type ExecOptions, type ExecPipeline, type ExecSummary, type PartClip } from './draw/Executor.js';
-import { makeStandardPipelines } from './draw/Pipelines.js';
+import { makeStandardPipelines, type PipelineOptions } from './draw/Pipelines.js';
 import { ShadowPass, type ShadowReceiverInput } from './draw/ShadowPass.js';
 import { PICK_NO_ROOM, World, type ModelStore, type ObjectLightPicker } from './world/World.js';
 import { StaticAnimations } from './world/StaticAnimations.js';
@@ -186,6 +186,12 @@ export interface FrameInput {
    * exactly what it did before. A sealed interior (cell frame mode 2) is off whatever this says. The host sets it from the `hemi` effect.
    */
   hemi?: boolean;
+  /**
+   * Foliage wind sway (docs/acgl2-dropped-enhanced.md, V5): the vertices of scenery vegetation (an object with an alpha-tested leaf surface, flagged at load) move with the wind, by an amount that grows
+   * with the height above the object's base and is exactly 0 in its lowest tenth (`partSway`, shaders/common.ts; the shadow caster applies the same offset). The clock is `timeSec`. true: on (the sway program variants are compiled the first frame it is on and bound once they are linked, by program, not by a uniform: the Frame block carries nothing for it).
+   * false or omitted: off, and every program draws exactly what it did before (the base programs are byte-identical to before V5). The host sets it from the `foliage` effect.
+   */
+  sway?: boolean;
   /**
    * The weapon glow's gain this frame (the DreamWeave elemental weapon light, `ServerObjects.setGlow`; docs/acgl2-dropped-enhanced.md section 7): the intensity of every glowing object's
    * light is multiplied by it, in BOTH tables the light reaches - the outdoor glow region (land and mesh) and the dynamic lights of the env cells (the cell program). 0 or omitted: the
@@ -459,6 +465,23 @@ export class Acgl2 {
   private fadeResolved = false;
   /** A fade variant failed to compile or link: the fade is off for this context (the renderer is not), the reason is here and was logged once. */
   fadeFailure: string | null = null;
+  /**
+   * V5: the foliage-sway variants (`meshSway`, `shadowSway`, `meshMultiSway`, and the fade+sway pair when the detail fade is wanted too) live in a ProgramSet of their own, like V4's fade
+   * variants: linking them never touches the standard programs or blocks a draw (`swayProgramsReady`). Null until a frame with the foliage switch on asks for them.
+   */
+  private swaySet: ProgramSet | null = null;
+  /** Which sway program groups were compiled into `swaySet` (so a later frame compiles only what is still missing). */
+  private readonly swayBuilt = { single: false, multi: false, fadeSingle: false, fadeMulti: false };
+  /** Sway variants were compiled and their links are being waited for. */
+  private swayPending = false;
+  /** The base sway variants (`meshSway`, `shadowSway`, `meshMultiSway`) are linked. */
+  private swayResolved = false;
+  /** The fade+sway pair is linked too, so a fading foliage part keeps swaying. */
+  private swayFadeLinked = false;
+  /** What the pipeline table and the shadow pass use right now: 0 = today's programs, 1 = the sway variants, 2 = the sway variants and the fade+sway pair. */
+  private swayKey = 0;
+  /** A sway variant failed to compile or link: the sway is off for this context (the renderer is not), the reason is here and was logged once. */
+  swayFailure: string | null = null;
 
   private readonly initOpts: Acgl2Init;
 
@@ -608,10 +631,11 @@ export class Acgl2 {
     const fail = this.programs.finish();
     this.programsDone = true;
     if (fail) { this.programFailure = fail; this.healthState = { ok: false, reason: fail }; return fail; }
-    this.pipelines = makeStandardPipelines(this.gl, this.programs, this.fadeResolved ? this.fadeSet : null);
+    this.pipelines = makeStandardPipelines(this.gl, this.programs, this.pipelineOptions());
     this.shadowPass?.dispose();
     this.shadowPass = new ShadowPass(this.gl, this.cache, this.programs);
     if (this.fadeResolved) this.shadowPass.setFadePrograms(this.fadeSet);
+    if (this.swayKey !== 0) this.shadowPass.setSwayPrograms(this.swaySet);
     return null;
   }
 
@@ -719,7 +743,7 @@ export class Acgl2 {
       }
       this.fadeResolved = true;
       this.shadowPass?.setFadePrograms(this.fadeSet);
-      if (this.programsDone && this.pipelines !== null) this.pipelines = makeStandardPipelines(this.gl, this.programs, this.fadeSet);
+      if (this.programsDone && this.pipelines !== null) this.pipelines = makeStandardPipelines(this.gl, this.programs, this.pipelineOptions());
     }
     return this.fadeResolved && this.programsDone && this.pipelines !== null;
   }
@@ -1275,10 +1299,80 @@ export class Acgl2 {
     this.terrainArrays?.alpha.setMipFilter(mode);
   }
 
+  /** The program sets the pipeline table is built from: V4's fade variants once linked, V5's sway variants while the switch is on and they are linked. */
+  private pipelineOptions(): PipelineOptions {
+    return { fadePrograms: this.fadeResolved ? this.fadeSet : null, swayPrograms: this.swayKey !== 0 ? this.swaySet : null };
+  }
+
+  /**
+   * V5: true when the foliage-sway variants are linked and may be bound. Same contract as `fadeProgramsReady` (V4): a ProgramSet of their own; the first call that finds a needed group missing
+   * starts the compile and returns false (that frame is drawn without the sway); later calls wait for the links (KHR_parallel_shader_compile when the context has it, else the link is read at the
+   * next call, a frame boundary). Nothing goes through `finishPrograms`, so the standard programs, `programsDone` and the shadow pass are never touched and no draw blocks on these links.
+   * A failed link turns the sway off for good (`swayFailure`, logged once); the renderer stays healthy. `fade` also builds the fade+sway pair (a fading foliage part keeps swaying); it is an extra:
+   * the base variants are usable as soon as they link, and the pair joins the table when it links.
+   */
+  private swayProgramsReady(fade: boolean, forceMulti = false): boolean {
+    if (!this.programs || !this.programsDone || this.swayFailure !== null || !this.healthState.ok) return false;
+    const multi = forceMulti || this.wantsMulti(this.executor.options);
+    const b = this.swayBuilt;
+    const needSingle = !b.single, needMulti = multi && !b.multi;
+    const needFadeSingle = fade && !b.fadeSingle, needFadeMulti = fade && multi && !b.fadeMulti;
+    if (needSingle || needMulti || needFadeSingle || needFadeMulti) {
+      const src = swayProgramSources(this.shaderParams, { single: needSingle, multi: needMulti, fadeSingle: needFadeSingle, fadeMulti: needFadeMulti });
+      if (this.swaySet === null) this.swaySet = new ProgramSet(this.gl, this.caps, src); else this.swaySet.compile(src);
+      b.single = true; b.multi = b.multi || multi; b.fadeSingle = b.fadeSingle || fade; b.fadeMulti = b.fadeMulti || (fade && multi);
+      this.swayPending = true;
+      if (needSingle || needMulti) this.swayResolved = false; // the base variants are missing from the table until they link
+      return this.swayResolved && this.pipelines !== null; // the compiling call never reads a link (a frame boundary later it does)
+    }
+    if (this.swayPending) {
+      if (!this.swaySet!.ready()) return this.swayResolved && this.pipelines !== null;
+      this.swayPending = false;
+      const fail = this.swaySet!.finish();
+      if (fail) {
+        this.swayFailure = fail; this.swayResolved = false; this.swayFadeLinked = false; this.swaySet!.dispose(); this.swaySet = null;
+        console.warn(`[acgl2] the foliage-sway programs failed to link; the sway is off (${fail})`);
+        return false;
+      }
+      this.swayResolved = true; this.swayFadeLinked = b.fadeSingle;
+    }
+    return this.swayResolved && this.pipelines !== null;
+  }
+
+  /**
+   * Compile and link the V5 sway variants now and wait for them (the GL smoke and tests; the frame path never blocks, it polls `swayProgramsReady`). `multi` also builds the gl_DrawID form
+   * (needs WEBGL_multi_draw), `fade` the fade+sway pair. Call after `finishPrograms()`. Returns the failure reason (a variant that does not compile or link) or null.
+   */
+  linkSwayProgramsNow(multi = false, fade = false, timeoutMs = 20000): string | null {
+    const t0 = Date.now();
+    while (!(this.swayProgramsReady(fade, multi) && !this.swayPending)) {
+      if (this.swayFailure !== null) return this.swayFailure;
+      if (!this.healthState.ok) return this.healthState.reason ?? 'unhealthy';
+      if (Date.now() - t0 > timeoutMs) return `the sway programs did not finish linking in ${timeoutMs} ms`;
+    }
+    return null;
+  }
+
+  /**
+   * Bind (or stop binding) the sway variants for this frame. The first time they are bound, the sway records the loader kept aside are written (`PartMatrices.activateSway`); a build whose
+   * switch never turns on (Classic) compiles nothing, writes nothing and draws with today's programs. The pipeline table and the shadow caster change together, only when what is in use changes.
+   */
+  private applySway(on: boolean): void {
+    const key = on ? (this.swayFadeLinked ? 2 : 1) : 0;
+    if (key === this.swayKey || !this.programs || !this.parts) return;
+    if (key !== 0) this.parts.activateSway();
+    this.swayKey = key;
+    if (!this.programsDone) return; // finishPrograms builds the table (and the shadow pass) from `swayKey`
+    this.pipelines = makeStandardPipelines(this.gl, this.programs, this.pipelineOptions());
+    this.shadowPass?.setSwayPrograms(key !== 0 ? this.swaySet : null);
+  }
+
   /** Cull, pick levels and fill the lists, then upload the uniforms. CPU work plus the uniform upload. */
   beginFrame(f: FrameInput): void {
     const w = this.world;
     if (!this.healthState.ok || !w || !this.ubos) throw new Error(NOT_READY);
+    // V5: a frame asks for the sway only once its program variants are linked (the first such frame compiles them and is drawn without it).
+    this.applySway(f.sway === true && this.swayProgramsReady(f.detailFade === true && this.fadeFailure === null));
     this.cache.resetFrame();
     this.shadowPass?.beginFrame();
     this.parts?.tex.resetFrameStats();
@@ -1583,6 +1677,7 @@ export class Acgl2 {
     mutable.programs = new ProgramSet(gl, this.caps, programSources({ ...this.shaderParams, multiDraw: this.wantsMulti(this.executor.options) }));
     this.multiBuilt = this.wantsMulti(this.executor.options);
     this.fadeSet = null; this.fadeSingleBuilt = false; this.fadeMultiBuilt = false; this.fadePending = false; this.fadeResolved = false; this.fadeFailure = null; // the new context has no fade variants: the next fade frame builds them again
+    this.swaySet = null; this.swayBuilt.single = this.swayBuilt.multi = this.swayBuilt.fadeSingle = this.swayBuilt.fadeMulti = false; this.swayPending = false; this.swayResolved = false; this.swayFadeLinked = false; this.swayKey = 0; this.swayFailure = null; // the new context has no sway variants: the next frame with the switch on builds them again
     mutable.arena = new MeshArena(gl, init.arena);
     mutable.ubos = new FrameUbos(gl, this.cache);
     mutable.lights = new LightUbo(gl, this.cache);

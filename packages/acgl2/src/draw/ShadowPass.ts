@@ -35,7 +35,7 @@ export interface ShadowReceiverInput {
 export interface ShadowStats { casters: number; inBox: number; records: number; clipRecords: number; recordsGrown: number }
 
 /** The programs that sample the shadow map (the land and mesh fragment shaders; `mesh` is also built in a multi-draw variant, which keeps its own name). */
-const RECEIVER_PROGRAMS: readonly string[] = ['land', 'mesh', 'meshMulti', 'meshFade', 'meshMultiFade']; // V4's fade variants of `mesh` receive too: a fading part keeps its shadow (`cellFade` has no shadow include)
+const RECEIVER_PROGRAMS: readonly string[] = ['land', 'mesh', 'meshMulti', 'meshFade', 'meshMultiFade', 'meshSway', 'meshMultiSway', 'meshFadeSway', 'meshMultiFadeSway']; // the variants of `mesh` receive too: a fading or swaying part keeps its shadow (`cellFade` has no shadow include)
 
 const IDENTITY = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
 
@@ -58,6 +58,8 @@ export class ShadowPass {
   private locs = new Map<WebGLProgram, { mat: WebGLUniformLocation | null; a: WebGLUniformLocation | null; sun: WebGLUniformLocation | null }>();
   private lightLoc: WebGLUniformLocation | null = null;
   private lightLocFor: WebGLProgram | null = null;
+  /** V5: the lazily compiled foliage-sway set (Acgl2.swayProgramsReady), set only while the sway is the program in use: its `shadowSway` is then the caster, and its mesh variants receive. */
+  private swayPrograms: ProgramSet | null = null;
   private on = false;
   private applied = -1;
   /** V4: the lazily compiled fade variants (Acgl2.fadeProgramsReady) live in their own set; the receiver state must reach them too. */
@@ -185,7 +187,7 @@ export class ShadowPass {
     const gl = this.gl, a = this.recvA;
     const off = this.offA; // u_shA.x 0: the shaders return the light untouched, the rest is never read
     for (let k = 0; k < RECEIVER_PROGRAMS.length; k++) {
-      const p = this.programs.programs.get(RECEIVER_PROGRAMS[k]) ?? this.fadePrograms?.programs.get(RECEIVER_PROGRAMS[k]);
+      const p = this.programs.programs.get(RECEIVER_PROGRAMS[k]) ?? this.fadePrograms?.programs.get(RECEIVER_PROGRAMS[k]) ?? this.swayPrograms?.programs.get(RECEIVER_PROGRAMS[k]);
       if (!p) continue;
       const l = this.locsOf(p);
       this.cache.useProgram(p.handle);
@@ -197,6 +199,9 @@ export class ShadowPass {
       this.cache.note(on ? 3 : 1);
     }
   }
+
+  /** The caster program in use changed (V5: the sway set while the foliage switch is on and its variants are linked, null otherwise): `applyLight` targets it, and the receiver uniforms are sent again (a variant linked since has never had them). */
+  setSwayPrograms(p: ProgramSet | null): void { this.swayPrograms = p; this.applied = -1; }
 
   /** After a pass that entered: the compare sampler must not stay on the unit, or any host texture three puts there would sample as a shadow map. */
   leave(): void { this.gl.bindSampler(TEX_UNIT_SHADOW, null); this.cache.note(1); }
@@ -254,7 +259,7 @@ export class ShadowPass {
 
   /** Set `u_lightVP` of the shadow program from the last `build` (the program must be linked). */
   applyLight(): void {
-    const p = this.programs.get('shadow');
+    const p = this.swayPrograms?.programs.get('shadowSway') ?? this.programs.get('shadow'); // the caster program the frame draws with (the foliage-sway variant while the switch is on and linked)
     if (this.lightLocFor !== p.handle) { this.lightLoc = this.gl.getUniformLocation(p.handle, 'u_lightVP'); this.lightLocFor = p.handle; }
     this.cache.useProgram(p.handle);
     this.gl.uniformMatrix4fv(this.lightLoc, false, this.rel);

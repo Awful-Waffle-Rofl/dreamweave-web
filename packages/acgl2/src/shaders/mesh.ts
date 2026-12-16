@@ -12,7 +12,7 @@
  */
 import { GLSL_SHADOW_FRAGMENT, GLSL_SHADOW_VERTEX } from './shadow.js';
 import {
-  GLSL_BLOCKS, GLSL_DETAIL_FRAGMENT, GLSL_DETAIL_TILING_MESH, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_GLOW, GLSL_LIGHTS_BLOCK, GLSL_DETAIL_FADE, GLSL_DRAW_SLOT, GLSL_PART_FADE, GLSL_PRECISION, encodeFunc, reencode, GLSL_VERTEX_FOG, GLSL_VERSION, multiDrawHeader, partFetch, partUvFetch, surfaceFetch, vertexLight,
+  GLSL_BLOCKS, GLSL_DETAIL_FRAGMENT, GLSL_DETAIL_TILING_MESH, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_GLOW, GLSL_LIGHTS_BLOCK, GLSL_DETAIL_FADE, GLSL_DRAW_SLOT, GLSL_PART_FADE, GLSL_PRECISION, encodeFunc, reencode, GLSL_VERTEX_FOG, GLSL_VERSION, multiDrawHeader, partFetch, partSwayFetch, partUvFetch, surfaceFetch, vertexLight,
   type ShaderParams,
 } from './common.js';
 
@@ -21,7 +21,7 @@ export function meshVertex(p: ShaderParams): string {
 layout(location = 0) in vec3 a_pos;
 layout(location = 1) in vec3 a_normal;
 layout(location = 2) in vec2 a_uv;
-${GLSL_BLOCKS}${partFetch(p)}${p.fade ? GLSL_DRAW_SLOT : ''}${partUvFetch(p)}${surfaceFetch(p)}${GLSL_VERTEX_FOG}${vertexLight('u_ambient.w')}${GLSL_SHADOW_VERTEX}${GLSL_DETAIL_TILING_MESH}out vec2 v_uv;
+${GLSL_BLOCKS}${partFetch(p)}${p.fade ? GLSL_DRAW_SLOT : ''}${partUvFetch(p)}${p.sway ? partSwayFetch(p, false) : ''}${surfaceFetch(p)}${GLSL_VERTEX_FOG}${vertexLight('u_ambient.w')}${GLSL_SHADOW_VERTEX}${GLSL_DETAIL_TILING_MESH}out vec2 v_uv;
 out vec3 v_light;
 out vec3 v_rel;
 out vec3 v_nrm;
@@ -33,7 +33,7 @@ out vec2 v_duv;
 void main() {
   vec3 n;
   vec3 rel = partToCameraRel(a_pos, a_normal, n);
-  gl_Position = u_viewProj * vec4(rel, 1.0);
+${p.sway ? '  rel += partSway(); // V5: foliage wind sway (the sway variant only; 0 unless the part carries a sway record); the shadow caster applies the same offset\n' : ''}  gl_Position = u_viewProj * vec4(rel, 1.0);
   v_fog = vertexFog(length(rel), gl_Position.w);
   v_sh = shadowCoord(rel, n);
   v_sunShare = sunShareD(n, partDiffuse());

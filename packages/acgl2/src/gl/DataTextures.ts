@@ -93,9 +93,38 @@ export const DIFFUSE_Q_MAX = 255;
  * Texture scroll (retail `CPhysics::AddGfxVelocity @ 00509b60` / `UpdateTexVelocity @ 00509820`): the part's UV velocity in uv units per second. The shader adds velocity * the frame
  * time (`Frame.fogParams.w`) to the surface UV. x's `hi` field (x >> 12) holds the diffuse dq in its low 8 bits and this flag at bit 8, so x = blockIndex + DIFFUSE_STEP *
  * (dq + PART_UV_FLAG): a part whose flag is clear never reads the velocity texture, and the largest x (511 * 4096 + 4095) is still far below 2^24. The shaders read
- * `(x >> 12) & 255` for the diffuse and `x >> 20` for the flag.
+ * `(x >> 12) & 255` for the diffuse and `(x >> 20) & 1` for the flag.
  */
 export const PART_UV_FLAG = 256;
+/**
+ * Foliage wind sway (docs/acgl2-dropped-enhanced.md, "V5"): the part is vegetation and carries a sway record in the SAME per-part texel the UV velocity uses (`PartMatrices.uv`, whose z and w
+ * are otherwise unused). x's `hi` field holds this flag at bit 9, so x = blockIndex + DIFFUSE_STEP * (dq + PART_UV_FLAG * uv + PART_SWAY_FLAG * sway); the largest x (1023 * 4096 + 4095) is
+ * 2^22 - 1, still exact in a float32. The shaders read `(x >> 21) & 1`. The host's `foliage` switch decides whether a flagged part moves at all: the sway program variant is bound only while it is on (`Acgl2.swayProgramsReady`, `applySway`).
+ */
+export const PART_SWAY_FLAG = 512;
+/** Sway record packing: z = riseQ + 4096 * heightQ (an integer below 2^24, exact in a float32), w = the phase in [0, 1). Quanta: the part origin's rise above the object base in 1/32 m (offset 64 m), the object height in 1/16 m. */
+export const SWAY_RISE_STEP = 32;
+export const SWAY_RISE_BIAS = 64;
+export const SWAY_HEIGHT_STEP = 16;
+export const SWAY_Q_MAX = 4095;
+
+/** The packed z of a sway record: `rise` is the part origin's height above the object's base (m, may be negative), `height` the object's height (m). Clamped to the field ranges. */
+export function packSwayZ(rise: number, height: number): number {
+  const r = Math.min(SWAY_Q_MAX, Math.max(0, Math.round((rise + SWAY_RISE_BIAS) * SWAY_RISE_STEP)));
+  const h = Math.min(SWAY_Q_MAX, Math.max(1, Math.round(height * SWAY_HEIGHT_STEP)));
+  return r + 4096 * h;
+}
+/** The sway phase in [0, 1) of an object at world (x, z) (render axes): a fixed hash of the position in 1/16 m, so the same tree sways the same way every load and neighbours are out of step. */
+export function swayPhase(x: number, z: number): number {
+  const h = (Math.imul(Math.round(x * 16) | 0, 73856093) ^ Math.imul(Math.round(z * 16) | 0, 19349663)) >>> 0;
+  return ((Math.imul(h ^ (h >>> 15), 0x2c1b3c6d) >>> 0) % 65536) / 65536;
+}
+/** What the shader decodes from a packed z (a test hook: the quantised values the draw side sees). */
+export function unpackSwayZ(z: number, out: { rise: number; height: number }): void {
+  const zi = Math.floor(z + 0.5);
+  out.rise = (zi & 4095) / SWAY_RISE_STEP - SWAY_RISE_BIAS;
+  out.height = (zi >> 12) / SWAY_HEIGHT_STEP;
+}
 
 /** dq (0..255) of a part diffuse in 0..1 (1 = the material's own diffuse = 0). */
 export function diffuseQOf(diffuse: number): number {
@@ -282,8 +311,9 @@ export class RowTexture {
 export class PartMatrices {
   readonly tex: RowTexture;
   /**
-   * The per-part UV velocity texture: one RGBA32F texel (velU, velV, 0, 0) per part index, `partsPerRow * PART_TEXELS` per row (the width of `tex`). Only a part whose texel-3 flag
-   * (PART_UV_FLAG) is set is read, so a row nothing wrote costs nothing and the texture grows only as far as the highest scrolling part.
+   * The per-part UV velocity texture: one RGBA32F texel (velU, velV, swayZ, swayPhase) per part index, `partsPerRow * PART_TEXELS` per row (the width of `tex`). A part's xy is read only
+   * when its texel-3 flag (PART_UV_FLAG) is set, its zw only when PART_SWAY_FLAG is (`packSwayZ`), so a row nothing wrote costs nothing and the texture grows only as far as the highest
+   * scrolling or swaying part.
    */
   readonly uv: RowTexture;
 
@@ -294,6 +324,12 @@ export class PartMatrices {
 
   /** Rows whose texel 3 y/z/w have been written since the row was last released (1 = holds a live part's meta). */
   private metaLive = new Uint8Array(1024);
+  /** Sway records kept aside until the foliage switch first turns on (`setSway`, `activateSway`): per part index, the packed z, the phase and whether one is held. */
+  private pendHas = new Uint8Array(1024);
+  private pendZ = new Float32Array(1024);
+  private pendPh = new Float32Array(1024);
+  private pendCount = 0;
+  private swayLive = false;
 
   /**
    * Place part `index`: its matrix and block (see packPart). This is the PLACEMENT write, safe to call again to move a part: it never touches the
@@ -363,7 +399,7 @@ export class PartMatrices {
     if (sh[o + 14] === translucency && sh[o + 15] === luminosity && ((x >> 12) & DIFFUSE_Q_MAX) === diffuseQ) return;
     this.tex.itemOffset(index); // marks the row dirty without the subarray view `item` would allocate
     const row = this.tex.shadow;
-    row[o + 12] = (x & (DIFFUSE_STEP - 1)) + (diffuseQ + ((x >> 12) & PART_UV_FLAG)) * DIFFUSE_STEP; row[o + 14] = translucency; row[o + 15] = luminosity; // the scroll flag is kept
+    row[o + 12] = (x & (DIFFUSE_STEP - 1)) + (diffuseQ + ((x >> 12) & (PART_UV_FLAG | PART_SWAY_FLAG))) * DIFFUSE_STEP; row[o + 14] = translucency; row[o + 15] = luminosity; // the scroll and sway flags are kept
   }
 
   /**
@@ -387,6 +423,64 @@ export class PartMatrices {
     }
   }
 
+  /**
+   * Foliage sway of part `index` (`packSwayZ(rise, height)`, `phase` in [0, 1)). Until the host's `foliage` switch first turns on (`activateSway`) the record is only KEPT here, in three small CPU
+   * arrays: nothing is written to the UV texture or the part row, so a Classic build never grows or uploads the texture for sway. From the first activation the part is marked as vegetation
+   * (PART_SWAY_FLAG) and its record written to the zw of its texel in the UV texture; both are load-time data, nothing here runs per frame, and the sway program variant (bound only while the switch
+   * is on) moves the part. The xy of the texel are zeroed when the part does not scroll, so a reused row never inherits an old velocity. The row must have been placed with `set` (an unplaced row
+   * is ignored).
+   */
+  setSway(index: number, rise: number, height: number, phase: number): void {
+    if (index >= this.metaLive.length || this.metaLive[index] === 0) return;
+    const z = packSwayZ(rise, height);
+    if (this.swayLive) { this.writeSway(index, z, phase); return; }
+    if (index >= this.pendHas.length) {
+      const n = Math.max(index + 1, this.pendHas.length * 2);
+      const has = new Uint8Array(n), zs = new Float32Array(n), ph = new Float32Array(n);
+      has.set(this.pendHas); zs.set(this.pendZ); ph.set(this.pendPh);
+      this.pendHas = has; this.pendZ = zs; this.pendPh = ph;
+    }
+    this.pendHas[index] = 1; this.pendZ[index] = z; this.pendPh[index] = phase; this.pendCount++;
+  }
+
+  private writeSway(index: number, z: number, phase: number): void {
+    const sh = this.tex.shadow, o = index * 16;
+    const x = sh[o + 12] | 0;
+    const uvOn = ((x >> 12) & PART_UV_FLAG) !== 0;
+    const uo = this.uv.itemOffset(index);
+    const us = this.uv.shadow;
+    if (!uvOn) { us[uo] = 0; us[uo + 1] = 0; }
+    us[uo + 2] = z; us[uo + 3] = phase;
+    if (((x >> 12) & PART_SWAY_FLAG) === 0) { this.tex.itemOffset(index); this.tex.shadow[o + 12] = x + PART_SWAY_FLAG * DIFFUSE_STEP; }
+  }
+
+  /** True from the first `activateSway`: sway records are written as they come. */
+  get swayActive(): boolean { return this.swayLive; }
+
+  /** Sway records kept aside and not yet written (a test hook: 0 once activated). */
+  get swayPending(): number { return this.pendCount; }
+
+  /** The host's `foliage` switch is on for the first time: write every record kept aside (the flag bit and the zw of the UV texel), then write later records as they come. Once. */
+  activateSway(): void {
+    if (this.swayLive) return;
+    this.swayLive = true;
+    for (let i = 0; i < this.pendHas.length; i++) {
+      if (this.pendHas[i] === 0) continue;
+      this.pendHas[i] = 0;
+      if (i < this.metaLive.length && this.metaLive[i] !== 0) this.writeSway(i, this.pendZ[i], this.pendPh[i]);
+    }
+    this.pendCount = 0;
+  }
+
+  /** The sway record part `index`'s shader reads into `out` (rise and height as quantised, the phase): false when its flag is clear (a test hook: what the draw side receives). */
+  swayOf(index: number, out: { rise: number; height: number; phase: number }): boolean {
+    const x = this.tex.shadow[index * 16 + 12] | 0;
+    if (((x >> 12) & PART_SWAY_FLAG) === 0) return false;
+    unpackSwayZ(this.uv.shadow[index * 4 + 2], out);
+    out.phase = this.uv.shadow[index * 4 + 3];
+    return true;
+  }
+
   /** The (u, v) velocity part `index`'s shader reads into `out`: (0, 0) when its flag is clear (a test hook: what the draw side receives). */
   uvVelocityOf(index: number, out: { u: number; v: number }): void {
     const x = this.tex.shadow[index * 16 + 12] | 0;
@@ -405,9 +499,11 @@ export class PartMatrices {
   release(index: number): void {
     if (index >= this.metaLive.length) return;
     this.metaLive[index] = 0;
+    if (index < this.pendHas.length && this.pendHas[index] !== 0) { this.pendHas[index] = 0; this.pendCount--; }
     // a released row loses its flag with its part (hygiene: a dead row is never drawn, and `set` on a released row resets the field anyway; a pose update on a LIVE row keeps it)
     const o = index * 16, x = this.tex.shadow[o + 12] | 0;
-    if (((x >> 12) & PART_UV_FLAG) !== 0) { this.tex.itemOffset(index); this.tex.shadow[o + 12] = x - PART_UV_FLAG * DIFFUSE_STEP; }
+    const gone = ((x >> 12) & PART_UV_FLAG) + ((x >> 12) & PART_SWAY_FLAG);
+    if (gone !== 0) { this.tex.itemOffset(index); this.tex.shadow[o + 12] = x - gone * DIFFUSE_STEP; }
   }
 
   flush(): void { this.tex.flush(); this.uv.flush(); }

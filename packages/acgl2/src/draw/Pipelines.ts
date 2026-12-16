@@ -67,16 +67,29 @@ export const CELL_PIPELINE_OF: Int32Array = (() => {
   return m;
 })();
 
-export function makeStandardPipelines(gl: WebGL2RenderingContext, programs: ProgramSet, fadePrograms: ProgramSet | null = null): ExecPipeline[] {
-  const mesh = programs.get('mesh');
-  const meshMulti = programs.programs.get('meshMulti');
+/** What `makeStandardPipelines` takes beyond the standard program set (each set is absent until the frame that wants it has its variants linked, see Acgl2.fadeProgramsReady / swayProgramsReady). */
+export interface PipelineOptions {
+  /** V4: the detail-fade variants (`meshFade`, `meshMultiFade`, `cellFade`, `cellMultiFade`): the Executor binds them for records with a fade code. */
+  fadePrograms?: ProgramSet | null;
+  /**
+   * V5: the foliage-sway variants (`meshSway`, `meshMultiSway`, `shadowSway`, and `meshFadeSway` / `meshMultiFadeSway` once linked) stand in for `mesh`, `meshMulti`, `shadow` and the fade
+   * pair. Passed only while the host's `foliage` switch is on and the set is linked, so with it off the table is today's, program for program. A fade variant the set lacks (the fade+sway
+   * pair is built only when the fade is wanted too) falls back to V4's plain fade program, so a fading part is never left without one.
+   */
+  swayPrograms?: ProgramSet | null;
+}
+
+export function makeStandardPipelines(gl: WebGL2RenderingContext, programs: ProgramSet, opts: PipelineOptions = {}): ExecPipeline[] {
+  const fadePrograms = opts.fadePrograms ?? null, sway = opts.swayPrograms ?? null;
+  const mesh = sway?.programs.get('meshSway') ?? programs.get('mesh');
+  const meshMulti = sway?.programs.get('meshMultiSway') ?? programs.programs.get('meshMulti');
   const punch = programs.get('punch');
   const punchMulti = programs.programs.get('punchMulti');
-  const shadow = programs.get('shadow');
+  const shadow = sway?.programs.get('shadowSway') ?? programs.get('shadow');
   const cell = programs.get('cell');
   const cellMulti = programs.programs.get('cellMulti');
   // V4's fade variants (their own program set, absent until the first fade frame asks for them and they link, see Acgl2.fadeProgramsReady): the Executor binds them for records with a fade code.
-  const meshFade = fadePrograms?.programs.get('meshFade'), meshMultiFade = fadePrograms?.programs.get('meshMultiFade');
+  const meshFade = sway?.programs.get('meshFadeSway') ?? fadePrograms?.programs.get('meshFade'), meshMultiFade = sway?.programs.get('meshMultiFadeSway') ?? fadePrograms?.programs.get('meshMultiFade');
   const cellFade = fadePrograms?.programs.get('cellFade'), cellMultiFade = fadePrograms?.programs.get('cellMultiFade');
   // Retail's Z compare is DEPTHTEST_LESS ("zfuncVal" in SetSurface @ 0059c4d0 is .data 0x820e1c = 2 = LESS, never written;
   // MaterialFactory.surfaceMaterialState reads it the same way). The punch is the one ALWAYS pass (below).

@@ -125,6 +125,10 @@ function main(): unknown {
   if (fadeFail) { out.linkFailure = `fade variants: ${fadeFail}`; return out; }
   e.err('fade variants');
   results.push({ name: 'fade variants: the detail-fade mesh and cell programs link on this driver', samples: [], ok: true, note: a.caps.multiDraw != null ? '4 programs, gl_DrawID forms included' : '2 programs, no WEBGL_multi_draw on this context' });
+  // V5: the foliage-sway variants (the frame path compiles them lazily) must compile and link in this GL too: the base pair, the gl_DrawID form and the fade+sway pair.
+  const swayFail = a.linkSwayProgramsNow(a.caps.multiDraw != null, true);
+  if (swayFail) { out.linkFailure = `sway variants: ${swayFail}`; return out; }
+  e.err('sway variants');
 
   // ---- content: textures, surfaces, three meshes, parts
   const colours: Array<[string, number[]]> = [['red', [200, 40, 40, 255]], ['green', [40, 200, 40, 255]], ['blue', [40, 40, 200, 255]], ['halfAlpha', [200, 200, 40, 128]], ['lowAlpha', [200, 40, 200, 100]]];

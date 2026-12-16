@@ -23,7 +23,7 @@
  */
 import { MAX_BLOCKS } from '../gl/Capabilities.js';
 import type { GlStateCache } from '../gl/GlStateCache.js';
-import type { PartMatrices } from '../gl/DataTextures.js';
+import { swayPhase, type PartMatrices } from '../gl/DataTextures.js';
 import type { FrameUbos, FrameUboInput } from '../gl/Ubo.js';
 import type { MeshArena, MeshRec } from '../gl/MeshArena.js';
 import { REC_INTS, type PartClip } from '../draw/Executor.js';
@@ -31,7 +31,7 @@ import { PIPE_LAND, PIPE_PUNCH, PIPE_PUNCH_MARK } from '../draw/Pipelines.js';
 import { ListFill } from './ListFill.js';
 import { PUNCH_SIDE_STRIDE, placePunchPlanes, punchSideOpen } from './PunchSides.js';
 import { CasterCursor } from './PartCaster.js';
-import { PART_BUILDING, PART_CELL, PART_CELL_MESH, PART_NO_DEGRADE } from './PartFlags.js';
+import { PART_BUILDING, PART_CELL, PART_CELL_MESH, PART_NO_DEGRADE, PART_SCENERY } from './PartFlags.js';
 import { DETAIL_FADE_S, DETAIL_FADE_SEEN_S, DETAIL_FADE_STEPS } from './DetailFade.js';
 import { PART_FADED, PART_UNDRAWN } from './PartFade.js';
 import { LIGHT_SET_OBJECT_BASE } from '../gl/Lights.js';
@@ -81,6 +81,8 @@ export interface ModelStore {
   casterBits?(chain: number, character: boolean): number;
   /** M6: the caster class (PartCaster.ts SURF_*) of batch row `row`. Absent: nothing casts. */
   batchCaster?(row: number): number;
+  /** V5: whether the object `rec` is vegetation (it has an alpha-tested leaf surface; ModelLib.isFoliage). Absent: nothing sways. */
+  isFoliage?(rec: ObjectRec): boolean;
 }
 
 /** `cellMeshSetOf` before `setDrawnCellMeshSet` ran for the cell this frame. */
@@ -702,13 +704,37 @@ export class World {
     const m = this.scratchM;
     this.curObj = rec.objId | 0;
     this.curRec = rec;
+    // V5: a scenery object with a leaf surface gets a sway record on every part, handed to `PartMatrices.setSway` once here (kept aside until the host's switch first turns on; landblock statics, buildings and
+    // everything else are never swayed). The sway program variant moves it only while the switch is on.
+    const sway = (flags & PART_SCENERY) !== 0 && this.store.isFoliage !== undefined && this.store.isFoliage(rec);
+    const swayHeight = sway ? this.objectHeight(rec, entry) : 0;
     for (const p of rec.parts) {
       mul4(m, entry, p.local);
       const i = this.addPart(slot, p.chain, m, entry[12], entry[13], entry[14], flags, punchOf ? punchOf(p.gfxId) : -1);
-      if (i >= 0) { n++; this.store.retainObject?.(rec); if (uvVel) this.scrollPart(i, uvVel, p.index); }
+      if (i >= 0) { n++; this.store.retainObject?.(rec); if (uvVel) this.scrollPart(i, uvVel, p.index); if (sway) this.parts.setSway(i, m[13] - entry[13], swayHeight, swayPhase(entry[12], entry[14])); }
     }
     this.curRec = null;
     return n;
+  }
+  /**
+   * The height of object `rec` placed at `entry` above its base (the entry's origin), in metres along the world up axis: the highest corner of any part's local bounding box through the part's world
+   * matrix. A part with no box (a test store) is judged by its bounding sphere. At least 0.0625 m (the sway record's smallest height).
+   */
+  private objectHeight(rec: ObjectRec, entry: ArrayLike<number>): number {
+    const m = this.scratchM2;
+    let top = 0;
+    for (const p of rec.parts) {
+      mul4(m, entry, p.local);
+      const mesh = this.store.meshes[this.store.chains[p.chain].boundsMesh];
+      if (!mesh) continue;
+      if (mesh.bx0 !== undefined && mesh.by0 !== undefined && mesh.bz0 !== undefined && mesh.bx1 !== undefined && mesh.by1 !== undefined && mesh.bz1 !== undefined) {
+        for (let k = 0; k < 8; k++) {
+          const y = m[1] * ((k & 1) !== 0 ? mesh.bx1 : mesh.bx0) + m[5] * ((k & 2) !== 0 ? mesh.by1 : mesh.by0) + m[9] * ((k & 4) !== 0 ? mesh.bz1 : mesh.bz0) + m[13];
+          if (y - entry[13] > top) top = y - entry[13];
+        }
+      } else top = Math.max(top, m[1] * mesh.cx + m[5] * mesh.cy + m[9] * mesh.cz + m[13] - entry[13] + mesh.radius * Math.max(colLen(m, 0), colLen(m, 1), colLen(m, 2)));
+    }
+    return Math.max(top, 0.0625);
   }
   /** A static part's texture scroll: the Setup's DefaultScript velocity of its Setup part `index` (`ModelLib.uvVelocityOf`), written to the part's row (`PartMatrices.setUvVelocityFast`). */
   private scrollPart(i: number, uvVel: Float32Array, index: number): void {
@@ -716,6 +742,7 @@ export class World {
     if (k + 1 < uvVel.length && (uvVel[k] !== 0 || uvVel[k + 1] !== 0)) this.parts.setUvVelocityFast(i, uvVel[k], uvVel[k + 1]);
   }
   private readonly scratchM = new Float64Array(16);
+  private readonly scratchM2 = new Float64Array(16);
   private curObj = 0;
   private curRec: ObjectRec | null = null;
   /** The object record each live part was placed from (released when the part is freed); null for a bare addPart. */

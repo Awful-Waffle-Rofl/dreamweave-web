@@ -147,6 +147,8 @@ export interface ObjectRec {
   /** Library bookkeeping: the key in the object cache (a number for the Resting-frame records, a string for an ObjDesc variant) and the number of live parts placed from this record (0 = idle, evictable). */
   key: number | string;
   refs: number;
+  /** V5 memo of `ModelLib.isFoliage`: undefined until asked. */
+  foliage?: boolean;
 }
 
 /** A surface's slot, with the texture layer it holds a reference on (released when the last mesh using the slot goes). */
@@ -448,6 +450,30 @@ export class ModelLib {
     if (!m || m.dead || m.cell) return 0;
     const first = m.batchStart;
     return partCasterBits(m.batchEnd - first, (k) => this.batchCaster(first + k), m.radius, character);
+  }
+
+  /**
+   * V5: is object `rec` vegetation. The test is DAT surface data, never a texture name: the object has a part whose LEVEL-0 mesh draws a surface of the alpha-tested (clip-map) kind,
+   * `SurfaceType.Base1ClipMap`, the type the dat gives a leaf card or a blade of grass (a cut-out texture) and a rock, a wall, a trunk or a roof (an opaque image) never has. The part's
+   * own opaque polygons (a trunk in the same mesh as its crown) are carried along with it, and `partSway` keeps them planted by height. Memoised on the record.
+   */
+  isFoliage(rec: ObjectRec): boolean {
+    if (rec.foliage !== undefined) return rec.foliage;
+    let found = false, allSeen = true;
+    for (const p of rec.parts) {
+      const c = this.chains[p.chain];
+      if (!c || c.dead) { allSeen = false; continue; }
+      const mi = c.levelMesh.length > 0 && c.levelMesh[0] >= 0 ? c.levelMesh[0] : c.boundsMesh;
+      const m = mi >= 0 ? this.meshes[mi] : undefined;
+      if (!m || m.dead) { allSeen = false; continue; }
+      if (m.cell) continue; // a cell mesh is never vegetation, and that never changes
+      for (let row = m.batchStart; row < m.batchEnd && !found; row++) if (this.batches.pipeline[row] === PIPE_MESH_CLIP) found = true;
+      if (found) break;
+    }
+    // A "no" is remembered only when every part's mesh was actually inspected: a part whose chain or mesh was missing or dead at this call (evicted) says nothing about the object. `World.addObject` asks while the
+    // record is retained, where that cannot happen, so this guards a caller that asks about a record it no longer holds.
+    if (found || allSeen) rec.foliage = found;
+    return found;
   }
 
   /** The surface record of a surface drawn with `layer`. */
