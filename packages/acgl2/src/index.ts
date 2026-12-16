@@ -264,10 +264,18 @@ export interface FrameInput {
   /**
    * Environment Texture Detail as retail's texture scale (Render::UpdateFromPreferences @ 0054d850 -> ImgTex::CreateD3DTexture @ 0053edb0 allocates every
    * object / building / env-cell texture at `size >> scale`, floored at min_tex_size): a power-of-two shift, 0 = full size (the default). Applied as the base mip
-   * level of the model and surface texture arrays (never the terrain's: its detail is `landscapeTexScale`), live, with no upload. Very High's highres
-   * level (the HiFi dat) is not read by acgl2: the host sends 0 there, as it does for High.
+   * level of the model and surface texture arrays (never the terrain's: its detail is `landscapeTexScale`), live, with no upload. The host sends 0 for High and for Very High
+   * (the highres level is drawn at its own full size, retail's scale 0); Very High's own switch is `environmentHighRes`.
    */
   environmentTextureShift?: number;
+  /**
+   * Environment Texture Detail "Very High" (retail's DropUnwantedLevels keeps the HiFi dat's level 0): the mounted client_highres.dat while Very High is chosen AND the HiFi dat is
+   * mounted (`TextureSamplerPrefs.usesHighResLevel('environment')`), else null or omitted. A textured object, building, env-cell or sky surface whose SurfaceTexture lists more than one level
+   * then draws level 0 (read from client_highres.dat, or from the portal dat for the ~500 two-level textures that keep it there) instead of the portal level; a texture with no such level, and
+   * the terrain (its SurfaceTextures list one level), draw as before. A level-0 file that has not streamed in yet draws the portal level and is upgraded in place when it lands. A change
+   * re-levels the loaded surfaces a few per frame. Null (every other graphics level, and Classic) reads and uploads nothing extra: the check is one reference compare per frame.
+   */
+  environmentHighRes?: import('@ac/dat-parser/DatDatabase.js').DatDatabase | null;
   /**
    * The Distant Terrain Detail row (the DreamWeave tier rows): which far-terrain LOD scheme the landscape blocks are meshed with. 'retail' (the default) is
    * retail's bands; 'medium' and 'high' draw the finer ones (world-geom farLod.ts). A change re-plans every block's level (nothing is rebuilt that is cached).
@@ -994,6 +1002,7 @@ export class Acgl2 {
     this.sky?.dispose();
     this.offArrival?.();
     this.stopPoll?.();
+    this.detailList = null; this.detailWait = false; this.detailHi = false;
     const lib = new ModelLib({ portal: dats.portal, highRes: dats.highRes ?? null }, this.arena, this.textures, this.surfaces);
     mutable.lib = lib;
     this.world.store = lib;
@@ -1046,6 +1055,7 @@ export class Acgl2 {
     // An unusable core or a lost context: nothing to rebuild into. A skipped signal costs nothing, because the slow poll asks again (it is gated on residency, not on the signal).
     if (!this.healthState.ok || this.gl.isContextLost?.()) return;
     this.lib?.retryOnArrival(poll);
+    if (this.detailWait && this.lib && this.detailList !== null) this.loadDetail(this.detailList, this.lib);
     this.loader?.retryOnArrival(poll);
   }
   private terrainArrays: { terr: TextureArrays; alpha: TextureArrays } | null = null;
@@ -1058,14 +1068,28 @@ export class Acgl2 {
   private loadDetail(list: ReadonlyArray<{ terrainTex: { detailTexGID: number; detailTexTiling: number } }>, lib: ModelLib): void {
     const detail = this.detail;
     if (!detail) return;
+    this.detailList = list;
+    let waiting = false;
     for (const [kind, index] of [['building', 1], ['environment', 2]] as const) {
       const t = list[index]?.terrainTex;
       const gid = t ? t.detailTexGID >>> 0 : 0;
       if (!t || gid === 0 || gid === 0xffffffff) { detail.set(kind, null, null); continue; }
-      let img: ReturnType<ModelLib['decoder']['getRGBA']> | null = null;
-      try { img = lib.decoder.getRGBA(gid); } catch { img = null; }
-      detail.set(kind, { gid, tiling: t.detailTexTiling >>> 0 }, img);
+      // Very High draws the detail surface's highres level too (fdf0e334's DetailTexturing.textureForSurface: the detail surfaces are RenderTextures like any other).
+      const d = lib.detailImage(gid);
+      if (d.wait) waiting = true;
+      detail.set(kind, { gid, tiling: t.detailTexTiling >>> 0, ...(d.hi ? { level: 'hires' as const } : {}) }, d.img);
     }
+    this.detailWait = waiting;
+    this.detailHi = lib.highRes;
+  }
+
+  /** The region's detail list, and the level it was last loaded at (`loadDetail`); `detailWait`: a highres leaf was on its way, so the portal image stands in until `retryAfterArrival`. */
+  private detailList: ReadonlyArray<{ terrainTex: { detailTexGID: number; detailTexTiling: number } }> | null = null;
+  private detailHi = false;
+  private detailWait = false;
+  /** Reload the detail images when Very High switched (a compare per frame). */
+  private stepDetail(lib: ModelLib): void {
+    if (this.detailList !== null && lib.highRes !== this.detailHi) this.loadDetail(this.detailList, lib);
   }
 
   // ------------------------------------------------------------------------------------------------ cell lighting (M2, A2.5)
@@ -1588,6 +1612,7 @@ export class Acgl2 {
     this.setAnisotropy(f.anisotropy ?? 1);
     this.setMipFilter(f.mipFilter ?? 'linear');
     this.textures?.setBaseShift(f.environmentTextureShift ?? 0);
+    if (this.lib) { this.lib.setHighRes(f.environmentHighRes ?? null); this.lib.stepLevel(); this.appearance?.refreshLevels(); this.stepDetail(this.lib); } // Very High's highres level: a compare per frame, a few bindings re-levelled after a switch
     // V1's cap is set BEFORE E9's coverage build so a Classic to Low switch (foliage and aniso both turn on) builds each coverage chain once, at its final depth.
     this.textures?.setMaxMipLevels(f.fullMipChain === true ? 0 : RETAIL_MAX_MIP_LEVELS);
     this.foliageWanted = f.foliageA2c === true;

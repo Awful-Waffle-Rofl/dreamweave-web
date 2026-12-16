@@ -23859,6 +23859,7 @@ async function main() {
       sources: {
         ...acgl2FrameSources({
           degrade: degradeLod, textures: textureSamplerPrefs, detail: detailTexturing, ac1999LightPool,
+          highResDb: () => (sharedPortal ? highResDb : null), // Very High's highres level, as the world's TextureManager gets it
           farLodScheme: () => landblockEvents.farLodScheme, multiPassAlpha: () => gameUI.optionsSettings.multiPassAlpha === true,
         }),
         sky: skyFrameSource(skybox, skyFollowEdition),

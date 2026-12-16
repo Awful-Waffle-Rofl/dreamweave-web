@@ -128,6 +128,28 @@ export class AppearanceLib {
     return true;
   }
 
+  /** `ModelLib.overrideEpoch` as of the last `refreshLevels`. */
+  private seenEpoch = 0;
+
+  /**
+   * Override bindings that moved between the portal and the highres level (Very High) changed their bucket: every object's remap copied the old one, so each is rebuilt from the
+   * bindings it holds (same slots, current buckets). One integer compare per call while nothing moved; called every frame by `Acgl2.beginFrame`. Returns how many objects were rebuilt.
+   */
+  refreshLevels(): number {
+    const e = this.lib.overrideEpoch;
+    if (e === this.seenEpoch) return 0;
+    this.seenEpoch = e;
+    let n = 0;
+    for (const [h, st] of this.state) {
+      let stale = false;
+      for (let i = 0; i < st.bindings.length; i++) if (st.resolved[i].bucket !== st.bindings[i].bucket) { st.resolved[i].bucket = st.bindings[i].bucket; stale = true; }
+      if (!stale) continue;
+      const pairs = st.resolved.map((r) => ({ from: r.from, toSlot: r.slot, toBucket: r.bucket, part: r.part }));
+      if (this.sink(h, pairs.length > 0 ? new SurfaceRemap(pairs) : null)) n++;
+    }
+    return n;
+  }
+
   /** Forget the object's appearance (its remap and its references). `DynamicParts.removeObject` does this itself. */
   release(h: number): void {
     const old = this.state.get(h);
