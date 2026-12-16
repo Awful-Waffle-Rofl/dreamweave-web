@@ -119,6 +119,14 @@ export class ProgramSet {
 
   /** Free the twins (a failed link, or the grade turned off for good); the plain programs are untouched. */
   disposeTwins(): void {
+    // A deleted program that is still current stays the context's CURRENT_PROGRAM and WebGL refuses `useProgram` of it (see `dispose`): leave no twin of ours current.
+    const current = this.gl.getParameter(this.gl.CURRENT_PROGRAM) as WebGLProgram | null;
+    if (current !== null) {
+      let ours = false;
+      for (const p of this.programs.twins.values()) if (p.handle === current) ours = true;
+      for (const p of this.twinPending) if (p.program === current) ours = true;
+      if (ours) this.gl.useProgram(null);
+    }
     this.programs.useTwins = false;
     for (const p of this.programs.twins.values()) this.gl.deleteProgram(p.handle);
     this.programs.twins.clear();

@@ -717,7 +717,7 @@ export class Acgl2 {
     for (let i = 0; i < sets.length; i++) {
       const s = sets[i];
       if (s === null) continue;
-      if (s !== this.programs && s.compiling) continue; // a feature set still linking (fade, sway, water): `finishSet` resolves its twins with its plain programs, so the frame does not drop out of the grade for it
+      if (s !== this.programs && s.compiling) { if (this.gradeFailure === null) s.enableGradeTwins(); continue; } // a feature set still linking (fade, sway, water): its twins start now, beside its plain programs (it may have been made before the grade first asked), and `finishSet` resolves both, so the frame does not drop out of the grade for it
       s.enableGradeTwins();
       if (s.twinsLinked()) continue;
       if (!s.twinsReady()) { pending = true; continue; }
@@ -727,9 +727,6 @@ export class Acgl2 {
     }
     return pending ? 'pending' : 'ready';
   }
-
-  /** True after a twin failed to link or could not be built (until a context restore): the grade is the chain's stage then. A plain read: it starts nothing. */
-  gradeFailed(): boolean { return this.gradeFailure !== null; }
 
   /** A twin failed: log once, free every twin, bind the plain programs. The renderer stays healthy; only the inline grade is off. */
   private gradeFail(fail: string): void {

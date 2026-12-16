@@ -347,7 +347,6 @@ describe('F5: the failure latch and the unhealthy case', () => {
     const was = priv.healthState;
     priv.healthState = { ok: false, reason: 'test' };
     expect(a.gradeInlineState()).toBe('pending');
-    expect(a.gradeFailed()).toBe(false);
     priv.healthState = was;
     expect(a.gradeEpoch).toBe(0);
   });
@@ -380,11 +379,11 @@ describe('F5: the failure latch and the unhealthy case', () => {
       let st = a.gradeInlineState();
       for (let i = 0; i < 5 && st === 'pending'; i++) st = a.gradeInlineState();
       expect(st).toBe('failed');
-      expect(a.gradeFailed()).toBe(true);
+      expect(a.gradeInlineState()).toBe('failed');
       const e = a.gradeEpoch;
       a.restoreContext();
       expect(a.gradeEpoch).toBe(e + 1);
-      expect(a.gradeFailed()).toBe(false);
+      expect(a.gradeInlineState()).not.toBe('failed'); // the failure is cleared (the new programs have not finished: pending)
     } finally { console.warn = w; }
   });
 });
@@ -398,10 +397,18 @@ describe('a grade-off frame compiles nothing and never asks the twins', () => {
     let asked = 0;
     const api: Acgl2FrameApi = { invalidateGlState: () => {}, beginFrame: () => {}, drawSky: () => 0, drawOpaque: () => {}, drawAlpha: () => {}, gradeInlineState: () => { asked++; return 'ready'; } };
     const world = { getDrawingBufferSize: (v: { x: number; y: number }) => { v.x = 64; v.y = 32; return v; }, getContext: () => fake.gl };
-    const programs = fake.created('program').length;
     for (let i = 0; i < 3; i++) drawAcgl2Frame({ world, background: null, acgl2: api, sky: true, input: () => ({ frame: 1, hdrCeiling: 1 }) as never, now: () => 0, fog: fogOff as never, post: a.post });
-    expect(asked).toBe(0);
+    expect(asked).toBe(0); // (this fake api never reaches Acgl2, so it says nothing about compiling: the test below does)
+  });
+  it('on the real instance: a grade-off bind every frame compiles nothing and starts no twin on any set', () => {
+    const fake = createFakeGl({ canvasSamples: 4, extensions: ['EXT_color_buffer_float'] });
+    const a = new Acgl2({ gl: fake.gl }); a.finishPrograms();
+    const priv = a as unknown as { gradeApply(on: boolean): void; programs: ProgramSet };
+    const programs = fake.created('program').length;
+    for (let i = 0; i < 20; i++) priv.gradeApply(false);
     expect(fake.created('program').length).toBe(programs);
+    expect(priv.programs.twinsAsked).toBe(false);
+    expect(priv.programs.programs.twins.size).toBe(0);
   });
   it('a twin that failed to link leaves the plain programs bound, and the next beginFrame binds them', () => {
     const fake = createFakeGl({ canvasSamples: 4, extensions: ['EXT_color_buffer_float'], failLinkContaining: 'acBaseMain' });
@@ -428,5 +435,37 @@ describe('the per-frame bind allocates nothing', () => {
     for (let i = 0; i < 20; i++) { priv.gradeApply(i % 2 === 0); expect(priv.gradeScratch).toBe(list); expect(list.length).toBe(5); }
     expect(list[0]).toBe(priv.programs);
     expect(list.slice(1)).toEqual([null, null, null, null]);
+  });
+});
+
+describe('N1: a feature set still linking when the grade first asks gets its twins then', () => {
+  it('the sway set made before the first gradeInlineState call has twins started by it, and keeps them when its links finish', () => {
+    const fake = createFakeGl({ canvasSamples: 4, extensions: ['EXT_color_buffer_float', 'KHR_parallel_shader_compile'] });
+    const a = new Acgl2({ gl: fake.gl }); a.finishPrograms();
+    const priv = a as unknown as { swaySet: ProgramSet | null; swayProgramsReady(fade: boolean): boolean };
+    fake.setOptions({ completion: () => false });
+    priv.swayProgramsReady(false); // the set is made while the grade has never asked: no twins
+    expect(priv.swaySet!.twinsAsked).toBe(false);
+    a.gradeInlineState(); // the grade asks: the main set's twins start, and so do the compiling sway set's
+    expect(priv.swaySet!.twinsAsked).toBe(true);
+    fake.setOptions({ completion: () => true });
+    let guard = 0;
+    while (!priv.swayProgramsReady(false) && guard++ < 5) { /* frame boundaries */ }
+    expect(priv.swaySet!.programs.twins.size).toBeGreaterThan(0);
+  });
+});
+
+describe('N2: freeing twins never leaves one current', () => {
+  it('a twin that is the context\'s current program is unbound before it is deleted', () => {
+    const fake = createFakeGl({ canvasSamples: 4, extensions: ['EXT_color_buffer_float'] });
+    const a = new Acgl2({ gl: fake.gl }); a.finishPrograms();
+    for (let i = 0; i < 5 && a.gradeInlineState() !== 'ready'; i++) { /* poll */ }
+    const set = (a as unknown as { programs: ProgramSet }).programs;
+    const twin = set.programs.twins.get('land')!;
+    fake.gl.useProgram(twin.handle);
+    expect(fake.gl.getParameter(fake.gl.CURRENT_PROGRAM)).toBe(twin.handle);
+    set.disposeTwins();
+    expect(fake.gl.getParameter(fake.gl.CURRENT_PROGRAM)).toBeNull();
+    expect(fake.gl.getError()).toBe(0);
   });
 });
