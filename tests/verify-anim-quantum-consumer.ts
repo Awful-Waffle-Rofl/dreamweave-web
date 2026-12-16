@@ -5,7 +5,7 @@
  * (`partFramesOf`) are the entity's `posedFrames()`, never the player's live `getPartTransforms()`.
  * The entities are real AnimatedEntity objects over a stubbed MotionManager, so nothing here reads a dat.
  */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { fakeSetup } from './_harness/somFixture.js';
 import { ObjectDescriptionFlag, PhysicsState } from '@ac/shared';
 import type { CreateObjectData } from '@ac/network';
@@ -26,7 +26,8 @@ const SETUP = {
   spheres: [{ origin: { x: 0, y: 0, z: 0.4325 }, radius: 0.436 }, { origin: { x: 0, y: 0, z: 1.09 }, radius: 0.436 }],
 };
 
-afterEach(() => { setAnimQuantum(true); setAnimQuantumAll(false); setAnimQuantumBlend(false); });
+beforeEach(() => { setAnimQuantum(true); });
+afterEach(() => { setAnimQuantum(false); setAnimQuantumAll(false); setAnimQuantumBlend(false); });
 
 function rig(): ServerObjectManager {
   const t = new TerrainCollision();
