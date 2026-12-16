@@ -282,7 +282,7 @@ vec3 retailColorWater2( vec3 texel, vec3 light, vec2 vfog, vec3 rel, float weigh
   vec3 c = dwWaShadeComposite( lit, weight, refl, dwWaGlints( r, u_waSun.xyz, u_waSunCol.rgb, u_waMoon0, u_waMoon1 ), fr, night, skyOn, u_look.y );
   if ( fine && weight > ${f(WATER_FOAM_BAND[0])} && weight < ${f(WATER_FOAM_BAND[1])} ) c = mix( c, clamp( ${v3(WATER_LOOK2.foamColor)} * light, 0.0, u_look.y ), dwWaFoamWeight( weight, np, dist ) );
   float fgf = vfog.x / vfog.y;
-  vec3 fogged = fgf > 0.0 ? mix( c, acFogColor(), fgf ) : c; // E14: the haze-tinted fog colour (u_fogColor.rgb with the tint off)
+  vec3 fogged = fgf > 0.0 ? mix( c, acFogColor(), fgf ) : c; // E14: the haze-tinted fog colour (the plain fog colour with the tint off)
   return u_fogParams.z > 0.5 ? fogged : acSRGBToLinear( fogged );
 }
 `;

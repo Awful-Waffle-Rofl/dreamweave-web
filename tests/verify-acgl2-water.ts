@@ -423,8 +423,8 @@ describe('the tint composition, EVALUATED from the shipped text (not pinned as t
   const fnText = (name: string): string => { const i = GLSL_WATER_FRAGMENT.indexOf(`vec3 ${name}(`); return GLSL_WATER_FRAGMENT.slice(i, GLSL_WATER_FRAGMENT.indexOf('\n}\n', i) + 3); };
   const tintFn = glslFunction(fnText('dwWaTint'), { fns: { dwWaSkyMix: (h, z, y) => skyMix(h, z, y), dwWaTintK: (vy) => tintK(vy) } });
   const H = [0.8, 0.6, 0.4], Z = [0.2, 0.2, 0.8];
-  const names = { u_waSkyH: [...H, 1], u_waSkyZ: [...Z, 0], u_waMisc: [0, 1, 0, 0], u_fogColor: [0.5, 0.5, 0.5, 1], u_fogParams: [0, 0, 1, 0], false: 0, true: 1 };
-  const colorWater = (n: Record<string, GVal> = {}) => glslFunction(fnText('retailColorWater'), { names: { ...names, ...n }, fns: { dwWaTint: (...a) => tintFn(...a), acSRGBToLinear: (c) => c } });
+  const names = { u_waSkyH: [...H, 1], u_waSkyZ: [...Z, 0], u_waMisc: [0, 1, 0, 0], u_fogColor: [0.5, 0.5, 0.5, 1], u_look: [0, 1, 0, 0], u_fogParams: [0, 0, 1, 0], false: 0, true: 1 };
+  const colorWater = (n: Record<string, GVal> = {}) => glslFunction(fnText('retailColorWater'), { names: { ...names, ...n }, fns: { dwWaTint: (...a) => tintFn(...a), acSRGBToLinear: (c) => c, acFogColor: () => ({ ...names, ...n }.u_fogColor as number[]).slice(0, 3) } }); // acFogColor() is u_fogColor.rgb while the haze tint is off (look.z 0): the case these tests evaluate
   // the old formula by hand: tint weight 0.2 * schlick(V.y) (patch.ts:300), V.y = -rel.y / |rel|, the sky colour the gradient at the reflected height (patch.ts:249-250)
   const vy = 10 / Math.hypot(0, 10, 10), k = 0.2 * (0.02 + 0.98 * (1 - vy) ** 5);
   const lit = [0.4 * 0.5, 0.6 * 0.5, 0.8 * 0.5];
@@ -489,7 +489,7 @@ describe('the consumers: the landWater program reads the Water block and the fie
       .replace(/ {4}wW = mix\(wW, [^\n]*\n/, '')
       .replace(/ {6}wW = 0\.0;\n/, '')
       .replace(/ {8}wW = mix\(wW, 0\.0, a\);\n/, '')
-      .replace('retailColorWater(texel.rgb, shadedLight(v_light) + glow, v_fog, v_rel, wW)', 'retailColor(texel.rgb, shadedLight(v_light) + glow, 0.0, v_fog, false)');
+      .replace('retailColorWater(texel.rgb, shadedLight(v_light) + glow, v_fog, v_rel, wW)', 'retailColorCeil(texel.rgb, shadedLight(v_light) + glow, 0.0, v_fog, false, u_look.y)');
     expect(stripped).toBe(plain.fragment);
   });
   it('the variant declares the Water block and the field sampler, samples the field per fragment and tints BEFORE the fog mix', () => {
@@ -504,8 +504,8 @@ describe('the consumers: the landWater program reads the Water block and the fie
     // the colour: tint then fog then output encode, in that order
     const rc = f.slice(f.indexOf('vec3 retailColorWater('));
     expect(rc.indexOf('dwWaTint(')).toBeGreaterThan(0);
-    expect(rc.indexOf('dwWaTint(')).toBeLessThan(rc.indexOf('mix( c, u_fogColor.rgb'));
-    expect(rc.indexOf('mix( c, u_fogColor.rgb')).toBeLessThan(rc.indexOf('acSRGBToLinear'));
+    expect(rc.indexOf('dwWaTint(')).toBeLessThan(rc.indexOf('mix( c, acFogColor()'));
+    expect(rc.indexOf('mix( c, acFogColor()')).toBeLessThan(rc.indexOf('acSRGBToLinear'));
     expect(f).toContain('o_color = vec4(retailColorWater(texel.rgb, shadedLight(v_light) + glow, v_fog, v_rel, wW), 1.0);');
   });
   it('only terrain types 0x10-0x14 are water (the shipped bounds) and only 0x10 flows', () => {
