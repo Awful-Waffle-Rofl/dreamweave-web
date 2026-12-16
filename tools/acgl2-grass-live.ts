@@ -12,9 +12,10 @@
  * (the dusk shot of tools/acgl2-live-haze.ts: Clear turns pink and violet near 0.78, Sunny stays blue). The sky particles are hidden for determinism. Shared-server disturbance (another job's
  * character logging in or out) is detected and the shot retaken, as in tools/acgl2-foliage-live.ts. Never reads or logs `location.search`.
  *
+ * Exit 1 when an ON shot does not clearly differ from OFF (see shotVerdict) or its grass books report draws other than 1.
  * Writes <out>/<scene>-<time>-<off|on|off2>.png and <out>/grass-live.json. Exit: 0 every shot taken, 3 the page did not load, the teleport did not arrive or there is no acgl2 / gfx contract, 2 usage.
  */
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { PNG } from 'pngjs';
 import { LIVE_VIEWPORT, ablateGameUrl, defaultDeps } from './perf-ablate.ts';
@@ -32,6 +33,25 @@ export const DUSK = { timeOfDay: DUSK_TOD, dayGroup: DUSK_DAY_GROUP };
 
 const SET_JS = (on: boolean): string => `(() => { window.__ac.gfx.setEffects({ grass: ${on} }, { persist: false }); return window.__ac.gfx.get().effects.grass; })()`;
 const BOOKS_JS = `(() => { const i = window.acDebug.acgl2Info(); return i && i.grass ? i.grass : null; })()`;
+
+/** The least share (percent of pixels) an ON shot must differ from OFF by: the larger of 3 x the OFF-vs-OFF2 control and this floor. */
+export const MIN_DIFF_PCT = 0.5;
+
+export interface ShotVerdict { ok: boolean; reasons: string[]; draws: number | 'unknown' }
+
+/**
+ * The pass / fail of one scene and time. The ON shot must differ from OFF by MORE than max(3 x control, MIN_DIFF_PCT) percent of the pixels, and when the build reports
+ * `acgl2Info().grass` its `draws` must be 1 on the ON shot (one grass draw per frame). A missing `grass` books, or one without a numeric `draws`, reports draws 'unknown' and does not fail.
+ */
+export function shotVerdict(differingSharePct: number, controlPct: number, onBooks: unknown): ShotVerdict {
+  const reasons: string[] = [];
+  const bar = Math.max(3 * controlPct, MIN_DIFF_PCT);
+  if (!(differingSharePct > bar)) reasons.push(`ON differs from OFF by ${differingSharePct}% of pixels, not above the bar ${r2(bar)}% (max of 3 x the ${controlPct}% control and ${MIN_DIFF_PCT}%)`);
+  const d = onBooks !== null && typeof onBooks === 'object' ? (onBooks as { draws?: unknown }).draws : undefined;
+  const draws: number | 'unknown' = typeof d === 'number' ? d : 'unknown';
+  if (typeof d === 'number' && d !== 1) reasons.push(`grass draws is ${d} on the ON shot, not 1`);
+  return { ok: reasons.length === 0, reasons, draws };
+}
 
 export function parseTimes(v: string): TimeName[] {
   const t = v.split(',').map((s) => s.trim()).filter(Boolean);
@@ -86,7 +106,6 @@ async function main(argv: string[]): Promise<number> {
         const png: Record<string, PNG> = {};
         const books: Record<string, unknown> = {};
         const taken: Record<string, { attempts: number; flagged: boolean; unknown: boolean }> = {};
-        const fs = await import('node:fs');
         for (const side of ['off', 'on', 'off2'] as const) {
           const file = join(out, `${b.name}-${t}-${side}.png`);
           const res = await captureWithRetakes(async (n) => {
@@ -103,10 +122,13 @@ async function main(argv: string[]): Promise<number> {
           books[side] = res.value;
           taken[side] = { attempts: res.attempts, flagged: res.flagged, unknown: res.unknown };
           if (res.flagged) flagged.push(`${b.name}-${t}-${side}`);
-          png[side] = PNG.sync.read(fs.readFileSync(file));
+          png[side] = PNG.sync.read(readFileSync(file));
         }
         const share = differingShare(png.off!, png.on!, 8), control = differingShare(png.off!, png.off2!);
-        shots.push({ scene: b.name, time: t, look, differingSharePct: r2(share * 100), controlOffVsOff2Pct: r2(control * 100), taken, books });
+        const onBooks = (books.on as { books?: unknown } | undefined)?.books;
+        const verdict = shotVerdict(r2(share * 100), r2(control * 100), onBooks);
+        shots.push({ scene: b.name, time: t, look, differingSharePct: r2(share * 100), controlOffVsOff2Pct: r2(control * 100), verdict, taken, books });
+        if (!verdict.ok) { exit = 1; log(`[grass] FAIL ${b.name} ${t}: ${verdict.reasons.join('; ')}`); }
         log(`[grass] ${b.name} ${t}: ${(share * 100).toFixed(3)}% of pixels differ ON vs OFF; OFF vs OFF2 control ${(control * 100).toFixed(3)}%`);
       }
     }

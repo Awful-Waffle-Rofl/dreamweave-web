@@ -7,7 +7,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { loadScenario, SETS_FILE, validateScenario } from '../tools/lib/perf-scenario.ts';
 import { groundZAt } from '../tools/lib/perf-terrain.ts';
-import { DEFAULT_SCENES, DUSK, parseTimes } from '../tools/acgl2-grass-live.ts';
+import { DEFAULT_SCENES, DUSK, MIN_DIFF_PCT, parseTimes, shotVerdict } from '../tools/acgl2-grass-live.ts';
 
 const SCENES = ['grass-holtburg-field', 'grass-holtburg-edge', 'grass-holtburg-road', 'grass-open-flat'];
 
@@ -58,5 +58,23 @@ describe('acgl2-grass-live arguments', () => {
   });
   it('dusk is the haze tool\'s dusk pin (0.78, Clear)', () => {
     expect(DUSK).toEqual({ timeOfDay: 0.78, dayGroup: 'Clear' });
+  });
+});
+
+describe('acgl2-grass-live exit decision', () => {
+  it('passes a clear difference with draws 1 or no books', () => {
+    expect(shotVerdict(4, 0.1, { draws: 1 })).toEqual({ ok: true, reasons: [], draws: 1 });
+    expect(shotVerdict(4, 0.1, null)).toEqual({ ok: true, reasons: [], draws: 'unknown' });
+    expect(shotVerdict(4, 0.1, { drawing: true })).toMatchObject({ ok: true, draws: 'unknown' });
+  });
+  it('fails a difference at or under max(3 x control, the floor)', () => {
+    expect(shotVerdict(MIN_DIFF_PCT, 0, null).ok).toBe(false);
+    expect(shotVerdict(0.2, 0, null).ok).toBe(false);
+    expect(shotVerdict(3, 1, null).ok).toBe(false); // bar 3 x 1 = 3, equal is not above
+    expect(shotVerdict(3.01, 1, null).ok).toBe(true);
+    expect(shotVerdict(0.6, 0.1, null).ok).toBe(true); // the floor 0.5 beats 3 x 0.1
+  });
+  it('fails draws other than 1 on the ON shot, even with a clear difference', () => {
+    for (const d of [0, 2]) expect(shotVerdict(10, 0, { draws: d })).toMatchObject({ ok: false, draws: d });
   });
 });
