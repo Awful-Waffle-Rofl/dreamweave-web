@@ -205,6 +205,7 @@ export interface FrameInput {
    * false or omitted: off, and every program draws exactly what it did before (the base programs are byte-identical to before V5). The host sets it from the `foliage` effect.
    */
   sway?: boolean;
+  /**
    * The haze colour tint (docs/acgl2-dropped-enhanced.md section 14): the `haze` effect is in force. true: acgl2 makes its 16 px sky probe (`SKY_PROBE_HAZE`) and, once the probe has drawn all six faces, the fog of the
    * landscape, objects, env cells and the horizon ring mixes toward the sky colour along the view ray at the horizon band (`HAZE_K`, capped at 1.15 x the fog colour's luminance). false or omitted: no probe exists,
    * nothing is bound for it and every program computes exactly what it did before. The host sets it from the `haze` effect.
