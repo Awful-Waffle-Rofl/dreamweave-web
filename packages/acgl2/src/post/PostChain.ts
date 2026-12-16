@@ -47,6 +47,8 @@ export interface PostFrameApi {
   active(): boolean;
   /** The grade is applied inline by the programs this frame (valid after `active()`); absent = false. */
   gradeInline?(): boolean;
+  /** Forbid (false) the inline grade: the programs for it failed to link. Absent: the chain has no inline grade. */
+  inlineAllowed?: boolean;
   /**
    * Make the scene target ready for `width` x `height` and return its framebuffer (bound by the caller, which clears it). `keepDepth`: `end()` will write the scene depth into the default
    * framebuffer for the markers drawn after it. May throw (an incomplete framebuffer): the frame fails like any other pass.
@@ -115,6 +117,8 @@ export class PostChain implements PostFrameApi {
   grade = false;
   /** The grade is on and nothing else needs a scene target, so the programs apply it inline and the chain stays off (set by `active()`; read by the frame). */
   private inlineGrade = false;
+  /** False once the inline grade's programs failed to link: the grade then stays a stage of the chain (set by the frame). */
+  inlineAllowed = true;
   gradeInline(): boolean { return this.inlineGrade; }
   private readonly stages: PostStage[] = [];
   private readonly seq = new Map<PostStage, number>();
@@ -189,7 +193,7 @@ export class PostChain implements PostFrameApi {
       if (s.needsDepth === true) depth = true;
     }
     // The grade alone (no other stage, no diagnostics mode) needs no scene target: every scene program grades its own colour (Frame.grade). The stage stays registered for the frames that also have another stage.
-    this.inlineGrade = n === 1 && en[0].id === GRADE_STAGE_ID && this.debug === 'none';
+    this.inlineGrade = n === 1 && en[0].id === GRADE_STAGE_ID && this.debug === 'none' && this.inlineAllowed;
     if (this.inlineGrade) { en[0] = null as unknown as PostStage; n = 0; hdr = false; depth = false; }
     for (let i = n; i < prevN; i++) en[i] = null as unknown as PostStage; // do not keep a disabled or removed stage alive in a slot past the count
     this.enabledN = n;

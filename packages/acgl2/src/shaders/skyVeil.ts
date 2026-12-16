@@ -67,7 +67,7 @@ void main() {
   vec3 w = normalize(v_dir);
   vec3 ref = w * u_veilRot;
   vec3 c = dwVeilBase(dwVeilAltDeg(w)) + dwVeilDecode(texture(u_veilCube, ref).rgb);
-  o_color = vec4(acGradeRgb(dwVeilTone(c)), u_veilOpacity);
+  o_color = vec4(dwVeilTone(c), u_veilOpacity);
 }
 `;
 }

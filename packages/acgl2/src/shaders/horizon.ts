@@ -74,7 +74,7 @@ void main() {
     float f = u_fogParams.y > u_fogParams.x ? clamp( ( d - u_fogParams.x ) / ( u_fogParams.y - u_fogParams.x ), 0.0, 1.0 ) : step( u_fogParams.x, d );
     c = mix( c, hazeFog( v_rel ), f );
   }
-  o_color = vec4( u_fogParams.z > 0.5 ? acGradeRgb( c ) : acSRGBToLinear( c ), 1.0 );
+  o_color = vec4( u_fogParams.z > 0.5 ? c : acSRGBToLinear( c ), 1.0 );
 }
 `;
 }

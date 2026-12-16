@@ -14,6 +14,8 @@ export interface Acgl2FrameApi {
   markersActive?(): boolean;
   /** The sky (A4.5): pass 0 before drawOpaque, pass 1 after drawAlpha. Absent: no sky is drawn. */
   drawSky?(t: DrawTarget, pass: 0 | 1): number;
+  /** The inline colour grade's twin programs: `ready`, `pending` (compiling: draw this frame without the grade) or `failed` (the grade runs as a post stage). Absent: no inline grade. */
+  gradeInlineState?(): 'ready' | 'pending' | 'failed';
 }
 
 export type Acgl2Phase = 'clear' | 'beginFrame' | 'drawSky' | 'drawOpaque' | 'drawAlpha' | 'post' | 'drawMarkers';
@@ -205,6 +207,12 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
     }
     // E5: the HDR light ceiling is for a float scene target only. Anything else (no chain this frame, the chain on RGBA8 because the context cannot render to float, a refused float target
     // that fell back) keeps retail's 1.0, so a lit surface never exceeds what the target can hold.
+    if (gradeInline) {
+      // The grade alone is on: it runs inside the programs once their twins are linked. While they compile the frame is today's canvas frame (no grade, and the HDR ceiling lowered below); a failed link
+      // sends the grade back to the chain's stage from the next frame on.
+      const st = acgl2 !== null ? acgl2.gradeInlineState?.() : undefined;
+      if (st === 'failed' || st === undefined) { if (d.post != null) d.post.inlineAllowed = false; gradeInline = false; } else if (st === 'pending') gradeInline = false;
+    }
     if (input && gradeInline) { input.gradeInline = true; input.gradeWidth = width; input.gradeHeight = height; }
     if (input && input.hdrCeiling !== undefined && input.hdrCeiling > 1 && !gradeInline && !(post !== null && post.hdrTarget?.() === true)) input.hdrCeiling = 1;
     clearTarget(world.getContext(), scene.framebuffer, width, height, clearColour(d.fog ?? sharedFog, d.background, CLEAR_RGB, d.dungeon === true));

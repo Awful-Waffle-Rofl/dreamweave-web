@@ -551,6 +551,10 @@ export class Acgl2 {
   private waterSys: WaterSystem | null = null;
   /** The `landWater` program's own ProgramSet (a link failure there costs the water, not the world). */
   private waterProgs: ProgramSet | null = null;
+  /** The inline colour grade's twin programs failed to link: the grade falls back to the post chain's stage for this context (logged once). */
+  private gradeFailure: string | null = null;
+  /** The grade twins are the programs the frame binds right now. */
+  private gradeUsing = false;
   private waterProgState: 'none' | 'compiling' | 'ready' | 'failed' = 'none';
   private waterFailure: string | null = null;
   private waterWarned = false;
@@ -681,6 +685,47 @@ export class Acgl2 {
 
   /** True when the programs finished linking (poll before the first frame to avoid a blocking link wait). */
   programsReady(): boolean { return this.programs ? this.programs.ready() : false; }
+
+  private gradeSets(): ProgramSet[] {
+    const out: ProgramSet[] = [];
+    for (const s of [this.programs, this.fadeSet, this.swaySet, this.waterProgs, this.water2Progs]) if (s !== null && s !== undefined) out.push(s);
+    return out;
+  }
+
+  /**
+   * The inline colour grade (the grade as a compiled twin of each scene program, shaders/gradeInline.ts): `ready` when every program set has linked its twins, `pending` while they compile
+   * (the first frames that ask draw without the grade; the host keeps the frame as it was), `failed` after a link failure (logged once; the host then runs the grade as a post stage). The
+   * first call starts the compiles; nothing here blocks a draw. A set made later (fade, sway, water) is picked up by the next call.
+   */
+  gradeInlineState(): 'ready' | 'pending' | 'failed' {
+    if (this.gradeFailure !== null || !this.healthState.ok) return 'failed';
+    if (!this.programs || !this.programsDone) return 'pending';
+    const sets = this.gradeSets();
+    let pending = false;
+    for (const s of sets) {
+      s.enableGradeTwins();
+      if (s.twinsLinked()) continue;
+      if (!s.twinsReady()) { pending = true; continue; }
+      const fail = s.finishTwins();
+      if (fail) {
+        this.gradeFailure = fail;
+        console.warn(`[acgl2] the inline colour grade programs failed to link; the grade runs as a post stage (${fail})`);
+        for (const t of sets) t.disposeTwins();
+        this.gradeApply(false);
+        return 'failed';
+      }
+      if (!s.twinsLinked()) pending = true;
+    }
+    return pending ? 'pending' : 'ready';
+  }
+
+  /** Bind the grade twins (or the plain programs). A change rebuilds the pipeline table, which holds program handles. */
+  private gradeApply(on: boolean): void {
+    if (on === this.gradeUsing) return;
+    this.gradeUsing = on;
+    for (const s of this.gradeSets()) s.useGrade(on);
+    this.pipelines = null; this.a2cTable = null;
+  }
 
   /** What is left that would land on the first frame (see `world/Readiness.ts`). Cheap: a few counters and one pass over the data-texture row flags. */
   readiness(): WorldReadiness {
@@ -1474,6 +1519,7 @@ export class Acgl2 {
     const w = this.world;
     if (!this.healthState.ok || !w || !this.ubos) throw new Error(NOT_READY);
     // V5: a frame asks for the sway only once its program variants are linked (the first such frame compiles them and is drawn without it).
+    this.gradeApply(f.gradeInline === true && this.gradeFailure === null);
     this.applySway(f.sway === true && this.swayProgramsReady(f.detailFade === true && this.fadeFailure === null));
     this.cache.resetFrame();
     this.shadowPass?.beginFrame();
@@ -1958,6 +2004,7 @@ export class Acgl2 {
     const gl = this.gl;
     const mutable = this as { -readonly [K in 'programs' | 'arena' | 'ubos' | 'lights']: Acgl2[K] };
     this.programsDone = false; this.pipelines = null; this.a2cTable = null; this.sampleProbe = null; this.programFailure = null;
+    this.gradeFailure = null; this.gradeUsing = false;
     this.waterProgs = null; this.waterProgState = 'none'; this.waterFailure = null; this.waterSwapped = null; this.waterSys?.contextLost(); // the water programs are recompiled by the next frame that asks for water
     this.water2Progs = null; this.water2State = 'none'; this.water2Failure = null; // the level 2 program is recompiled by the next level 2 frame (the probe rebuilds itself on its next step)
     mutable.programs = new ProgramSet(gl, this.caps, programSources({ ...this.shaderParams, multiDraw: this.wantsMulti(this.executor.options) }));

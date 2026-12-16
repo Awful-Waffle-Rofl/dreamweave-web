@@ -166,7 +166,7 @@ ${reencode(p, 'texel')}  float emissive = u_skyParams.x >= 0.0 ? u_skyParams.x :
   if (!additive) c = mix(c, u_fogColor.rgb, v_fog.x / v_fog.y);
   vec3 outc = u_fogParams.z > 0.5 ? c : acSRGBToLinear(c);
   if (u_skyDome > 0.5 && u_skyBase > 0.5) outc = skyDither(outc); // three's output dither (material.dithering), on the value the target stores
-  o_color = vec4(acGradeRgb(outc), u_skyBase > 0.5 ? 1.0 : texel.a * u_skyParams.z);
+  o_color = vec4(outc, u_skyBase > 0.5 ? 1.0 : texel.a * u_skyParams.z);
 }
 `;
 }

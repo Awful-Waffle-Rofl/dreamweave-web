@@ -140,7 +140,7 @@ ${p.fade ? '  if (detailFadeDiscard(v_slot)) discard; // V4 fade variant only: a
   vec3 rgb;
   if (v_dt > 0.0 && u_pass != 2) rgb = retailColorDetail(texel.rgb, v_light, emissive, v_fog, additive, textureGrad(u_detail, v_duv, dduvx * exp2(u_sunColor.w), dduvy * exp2(u_sunColor.w)), s0.z, u_pass);
   else rgb = retailColor(texel.rgb, v_light, emissive, v_fog, additive);
-  o_color = vec4(acGradeRgb(rgb), alpha);
+  o_color = vec4(rgb, alpha);
 }
 `;
 }

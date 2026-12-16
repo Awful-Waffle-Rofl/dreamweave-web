@@ -9,6 +9,7 @@
 import type { Capabilities } from './Capabilities.js';
 import { COMPLETION_STATUS_KHR } from './Capabilities.js';
 import type { ProgramSource } from '../shaders/index.js';
+import { gradeTwinFragment, hasGradeTwin } from '../shaders/gradeInline.js';
 import { UBO_BINDING_FRAME, UBO_BINDING_LIGHTS, UBO_BINDING_WATER, TEX_UNIT_WATER, WATER_SKY_CUBE_UNIT } from './Units.js';
 import { TEX_UNIT_MARKER, TEX_UNIT_PART_UV, TEX_UNIT_SKY_VEIL, TEX_UNIT_SKY_NOISE, TEX_UNIT_HAZE, TEX_UNIT_SHADOW, TEX_UNIT_DETAIL_BUILDING, TEX_UNIT_DETAIL_ENV, TEX_UNIT_ALPHA, TEX_UNIT_ARRAY, TEX_UNIT_BLOCKS, TEX_UNIT_CELLS, TEX_UNIT_PARTS, TEX_UNIT_SURFACES, TEX_UNIT_TERRAIN } from './Units.js';
 
@@ -20,7 +21,18 @@ export interface LinkedProgram {
   uPass: WebGLUniformLocation | null;
 }
 
+/** The programs by name. While `useTwins` is on `get` hands out a program's grade twin when it has a linked one (the call sites are unchanged: they read `programs.get(name)`). */
+export class ProgramMap extends Map<string, LinkedProgram> {
+  readonly twins = new Map<string, LinkedProgram>();
+  useTwins = false;
+  override get(name: string): LinkedProgram | undefined {
+    if (this.useTwins) { const t = this.twins.get(name); if (t !== undefined) return t; }
+    return super.get(name);
+  }
+}
+
 interface Pending {
+  twin?: boolean;
   src: ProgramSource;
   vs: WebGLShader;
   fs: WebGLShader;
@@ -28,9 +40,13 @@ interface Pending {
 }
 
 export class ProgramSet {
-  readonly programs = new Map<string, LinkedProgram>();
+  readonly programs = new ProgramMap();
   private pending: Pending[] = [];
-  private failure: string | null = null;
+  private twinPending: Pending[] = [];
+  private readonly allSources: ProgramSource[] = [];
+  private twinsOn = false;
+  private readonly base = { failure: null as string | null };
+  private readonly twin = { failure: null as string | null };
 
   constructor(private readonly gl: WebGL2RenderingContext, private readonly caps: Capabilities, sources: ProgramSource[]) {
     this.compile(sources);
@@ -38,6 +54,25 @@ export class ProgramSet {
 
   /** Compile and link more programs (all started before any status is read); resolve them with `finish()`. */
   compile(sources: ProgramSource[]): void {
+    this.allSources.push(...sources);
+    this.start(sources, this.pending, false);
+    if (this.twinsOn) this.compileTwins(sources);
+  }
+
+  /** Start the grade twins of the programs that have one (inline colour grade; see shaders/gradeInline.ts). Idempotent; later `compile` calls add their twins too. */
+  enableGradeTwins(): void {
+    if (this.twinsOn) return;
+    this.twinsOn = true;
+    this.compileTwins(this.allSources);
+  }
+
+  private compileTwins(sources: ProgramSource[]): void {
+    const twins: ProgramSource[] = [];
+    for (const src of sources) if (hasGradeTwin(src.name)) twins.push({ ...src, fragment: gradeTwinFragment(src.fragment) });
+    this.start(twins, this.twinPending, true);
+  }
+
+  private start(sources: ProgramSource[], into: Pending[], twin: boolean): void {
     const gl = this.gl;
     for (const src of sources) {
       const vs = gl.createShader(gl.VERTEX_SHADER)!;
@@ -47,8 +82,32 @@ export class ProgramSet {
       const program = gl.createProgram()!;
       gl.attachShader(program, vs); gl.attachShader(program, fs);
       gl.linkProgram(program);
-      this.pending.push({ src, vs, fs, program });
+      into.push({ src, vs, fs, program, twin });
     }
+  }
+
+  /** True once every grade twin link has finished (always true without KHR_parallel_shader_compile; true with none pending). */
+  twinsReady(): boolean {
+    if (this.twinPending.length === 0) return true;
+    if (!this.caps.parallelShaderCompile) return true;
+    return this.twinPending.every((p) => this.gl.getProgramParameter(p.program, COMPLETION_STATUS_KHR) === true);
+  }
+
+  /** Twins are on and every one of them is linked (or the set has none to link). */
+  twinsLinked(): boolean { return this.twinsOn && this.twinPending.length === 0 && this.twin.failure === null; }
+
+  get twinFailure(): string | null { return this.twin.failure; }
+
+  /** Bind the twins (true) or the plain programs (false) from now on. */
+  useGrade(on: boolean): void { this.programs.useTwins = on; }
+
+  /** Free the twins (a failed link, or the grade turned off for good); the plain programs are untouched. */
+  disposeTwins(): void {
+    this.programs.useTwins = false;
+    for (const p of this.programs.twins.values()) this.gl.deleteProgram(p.handle);
+    this.programs.twins.clear();
+    for (const p of this.twinPending) { this.gl.deleteShader(p.vs); this.gl.deleteShader(p.fs); this.gl.deleteProgram(p.program); }
+    this.twinPending = [];
   }
 
   /** True once every link has finished (always true without KHR_parallel_shader_compile). */
@@ -62,14 +121,20 @@ export class ProgramSet {
    * Query the link results (blocking if a link is still running), resolve locations, free the shader objects.
    * Returns null on success, else the first failure's log.
    */
-  finish(): string | null {
+  finish(): string | null { return this.resolve(false); }
+
+  /** Query the grade twins' link results (as `finish`); null on success. */
+  finishTwins(): string | null { return this.resolve(true); }
+
+  private resolve(twin: boolean): string | null {
     const gl = this.gl;
-    for (const p of this.pending) {
-      if (this.failure) break;
+    const st = twin ? this.twin : this.base;
+    for (const p of twin ? this.twinPending : this.pending) {
+      if (st.failure) break;
       if (!gl.getProgramParameter(p.program, gl.LINK_STATUS)) {
         const vlog = gl.getShaderParameter(p.vs, gl.COMPILE_STATUS) ? '' : `vertex: ${(gl.getShaderInfoLog(p.vs) ?? '').trim()} `;
         const flog = gl.getShaderParameter(p.fs, gl.COMPILE_STATUS) ? '' : `fragment: ${(gl.getShaderInfoLog(p.fs) ?? '').trim()} `;
-        this.failure = `program ${p.src.name} failed to link: ${vlog}${flog}${(gl.getProgramInfoLog(p.program) ?? '').trim()}`;
+        st.failure = `program ${p.src.name} failed to link: ${vlog}${flog}${(gl.getProgramInfoLog(p.program) ?? '').trim()}`;
         break;
       }
       const h = p.program;
@@ -93,16 +158,16 @@ export class ProgramSet {
       setI('u_marker', TEX_UNIT_MARKER); setI('u_partUv', TEX_UNIT_PART_UV);
       setI('u_detail', p.src.name.startsWith('cell') ? TEX_UNIT_DETAIL_ENV : TEX_UNIT_DETAIL_BUILDING);
       gl.useProgram(prev);
-      this.programs.set(p.src.name, {
+      (twin ? this.programs.twins : this.programs).set(p.src.name, {
         name: p.src.name, handle: h,
         uDraw: gl.getUniformLocation(h, 'u_draw'),
         uMultiPart: gl.getUniformLocation(h, 'u_multiPart'),
         uPass: gl.getUniformLocation(h, 'u_pass'),
       });
     }
-    for (const p of this.pending) { gl.deleteShader(p.vs); gl.deleteShader(p.fs); if (this.failure) gl.deleteProgram(p.program); }
-    this.pending = [];
-    return this.failure;
+    for (const p of twin ? this.twinPending : this.pending) { gl.deleteShader(p.vs); gl.deleteShader(p.fs); if (st.failure) gl.deleteProgram(p.program); }
+    if (twin) this.twinPending = []; else this.pending = [];
+    return st.failure;
   }
 
   get(name: string): LinkedProgram {
@@ -120,6 +185,8 @@ export class ProgramSet {
       if (p.handle === current) this.gl.useProgram(null);
       this.gl.deleteProgram(p.handle);
     }
+    for (const p of this.programs.twins.values()) this.gl.deleteProgram(p.handle);
+    this.programs.twins.clear();
     this.programs.clear();
   }
 }

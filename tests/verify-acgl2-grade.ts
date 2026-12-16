@@ -126,9 +126,9 @@ describe('the Frame block carries the ceiling', () => {
     view: new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), proj: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
     sunDir: [0, 1, 0], sunColor: [1, 1, 1], ambient: [0.1, 0.2, 0.3], objectAmbientScale: 1, fog: null, outputSrgb: true, time: 0,
   };
-  it('look.y is float 41 and the block is 48 floats; omitted, 1, 0.5 and NaN-free garbage below 1 all write 1.0; 1.3 writes 1.3', () => {
+  it('look.y is float 41 and the block is 44 floats; omitted, 1, 0.5 and NaN-free garbage below 1 all write 1.0; 1.3 writes 1.3', () => {
     expect(FRAME_OFFSET.hdrCeiling).toBe(41);
-    expect([FRAME_FLOATS, FRAME_BYTES]).toEqual([48, 192]);
+    expect([FRAME_FLOATS, FRAME_BYTES]).toEqual([44, 176]);
     const a = new Float32Array(FRAME_FLOATS), b = new Float32Array(FRAME_FLOATS), c = new Float32Array(FRAME_FLOATS), d = new Float32Array(FRAME_FLOATS);
     packFrame(a, base); packFrame(b, { ...base, hdrCeiling: 1 }); packFrame(c, { ...base, hdrCeiling: 1.3 }); packFrame(d, { ...base, hdrCeiling: 0.5 });
     expect(a[41]).toBe(1); // NOT 0: the block is zero-filled, and a zero ceiling would black out land and mesh
@@ -159,6 +159,7 @@ describe('the grade stage on the instance\'s real post chain', () => {
   const make = (extensions: string[] = ['EXT_color_buffer_float']) => {
     const fake = createFakeGl({ canvasSamples: 4, extensions });
     const a = new Acgl2({ gl: fake.gl });
+    a.post.inlineAllowed = false; // these tests cover the chain path (the grade as a stage); the inline path is verify-acgl2-grade-inline.ts
     const base = { fb: fake.created('framebuffer').length, tex: fake.created('texture').length, prog: fake.created('program').length };
     const logs: string[] = [];
     const warn = console.warn; console.warn = (m: unknown) => { logs.push(String(m)); };
@@ -327,6 +328,7 @@ describe('OFF = TODAY on the real frame path', () => {
   const setup = (extensions: string[], fakeOpts: { failLinkContaining?: string } = {}) => {
     const fake = createFakeGl({ canvasSamples: 4, extensions, ...fakeOpts });
     const a = new Acgl2({ gl: fake.gl });
+    a.post.inlineAllowed = false; // these tests cover the chain path (the grade as a stage); the inline path is verify-acgl2-grade-inline.ts
     const seen: Seen = { ceilings: [] };
     const base = { fb: fake.created('framebuffer').length, tex: fake.created('texture').length, prog: fake.created('program').length };
     const push = (name: string, ...args: unknown[]): void => { fake.log.push({ name: `acgl2.${name}`, args }); };
