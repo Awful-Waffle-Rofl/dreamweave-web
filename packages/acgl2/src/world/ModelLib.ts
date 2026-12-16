@@ -403,7 +403,7 @@ export class ModelLib {
         const hr = this.tryHiRes(s, clamp, isClip);
         hiWant = hr === HI_PENDING;
         const seen = datMissEpoch(); // after the highres try: its "not yet" read says nothing about the portal level's decode below
-        const r = hr !== null && hr !== HI_PENDING ? hr.r : this.acquire(id, this.whole(() => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }), clamp, true, isTranslucentOnlyType(s.type), isClipCutout(s.type));
+        const r = hr !== null && hr !== HI_PENDING ? null : this.acquire(id, this.whole(() => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }), clamp, true, isTranslucentOnlyType(s.type), isClipCutout(s.type));
         if (hr !== null && hr !== HI_PENDING) { layer = hr.r.h; imageId = hr.id; baseImageId = id; paletted = hr.r.paletted; cutouts = hr.r.cutouts; hi = true; } // the highres level (Very High)
         else if (r === REFUSED) degraded = true; // decoded, but the arrays are full even for a shrunk copy: retried once a layer is freed
         else if (r) { layer = r.h; imageId = r.id ?? id; baseImageId = id; paletted = r.paletted; cutouts = r.cutouts; degraded = r.id !== undefined; } // a shrunk copy is retried at full size too
@@ -609,6 +609,10 @@ export class ModelLib {
     this.levelAt = 0;
     if (!on) this.hiWanted.clear();
   }
+
+  /** Surface bindings drawing the highres image now, and ones that hold the portal level but want the highres one (probes: tools/acgl2-hires-ab.ts). */
+  get highResBindings(): number { let n = 0; for (const b of this.bindingBySlot.values()) if (b.hi) n++; return n; }
+  get highResPending(): number { return this.hiWanted.size; }
 
   /** Bindings still waiting to be re-levelled (the host's frame step and the tests read it). */
   get levelPending(): number { return this.levelQueue.length - this.levelAt; }

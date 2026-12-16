@@ -142,7 +142,7 @@ describe('acgl2 host: FrameInput.environmentHighRes is the HiFi dat only at Very
   it('a source the host does not give is null: nothing draws the highres level', () => {
     const camera = new TestCamera(60, 1.5, 0.5, 2000);
     camera.updateMatrixWorld();
-    expect(new FrameInputBuilder({ camera: recordOfCamera(camera) }).build(true).environmentHighRes).toBeNull();
+    expect(new FrameInputBuilder({ camera: recordOfCamera(camera), degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 }).build(true).environmentHighRes).toBeNull();
   });
 });
 
