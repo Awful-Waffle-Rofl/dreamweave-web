@@ -1625,6 +1625,10 @@ export class Acgl2 {
     this.frameCamera[0] = f.cameraPos[0]; this.frameCamera[1] = f.cameraPos[1]; this.frameCamera[2] = f.cameraPos[2];
     this.cameraKnown = true;
     this.waterFrame(f);
+    // The water land programs draw the terrain while the water is on: they are receivers of the sun shadow like `land` (a set still compiling, failed or released has none).
+    // Only while the water is in use: a High to Classic switch releases the field (`waterRelease`) but keeps the level 1 program linked, and an unused program must cost the receiver writes nothing.
+    const waterInUse = this.waterSys !== null && this.waterProgState === 'ready';
+    this.shadowPass?.setWaterPrograms(waterInUse ? this.waterProgs : null, waterInUse && this.water2State === 'ready' ? this.water2Progs : null);
     this.prepareCells(f);
     // V4: a frame asks for the detail fade only once its program variants are linked (the first such frame compiles them and is drawn without the fade); a coded record never meets a plain program.
     const fadeWanted = f.detailFade === true;
