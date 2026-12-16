@@ -18,8 +18,11 @@ import { cellDelayedObjectLight, cellShade, cellVertexLight, hardwareLightTerm, 
 import { GLSL_CELL_DELAYED_LIGHT } from '../packages/acgl2/src/shaders/cell.js';
 import { vertexLight } from '../packages/acgl2/src/shaders/common.js';
 import { glslFunction } from './_harness/glslEval.ts';
+import { GLSL_BLOCKS } from '../packages/acgl2/src/shaders/common.js';
 import { Acgl2 } from '../packages/acgl2/src/index.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
+/** The shipped `hemiTint` with the hemisphere switch OFF (Frame.look.x = 0): what every cell golden below runs through, not a stub. */
+const hemiOff = glslFunction(GLSL_BLOCKS.slice(GLSL_BLOCKS.indexOf('vec3 hemiTint(')), { names: { u_look: [0, 0, 0, 0] } });
 import { allocPerFrame, CONTROL_MIN_BYTES_PER_FRAME, describeAlloc } from './_harness/allocProbe.ts';
 
 /** mulberry32: a small seeded generator, so the grid is the same on every machine. */
@@ -445,7 +448,7 @@ describe('cell program: an object\'s delayed (clip / alpha) batch takes the land
   it('the GLSL function equals the JS mirror (the GL smoke computes its expected pixel from the mirror)', () => {
     for (const c of cases) {
       const ambient = [c.amb[0], c.amb[1], c.amb[2], c.scale];
-      const glsl = glslFunction(GLSL_CELL_DELAYED_LIGHT, { names: { u_sunColor: [...c.sun, 0], u_sunDir: [...c.sunDir, 0] }, fns: { cellAmbient: () => [ambient[0] * ambient[3], ambient[1] * ambient[3], ambient[2] * ambient[3]] } });
+      const glsl = glslFunction(GLSL_CELL_DELAYED_LIGHT, { names: { u_sunColor: [...c.sun, 0], u_sunDir: [...c.sunDir, 0] }, fns: { cellAmbient: () => [ambient[0] * ambient[3], ambient[1] * ambient[3], ambient[2] * ambient[3]], hemiTint: (n) => hemiOff(n) } }); // the REAL hemiTint from the shipped GLSL with Frame.look.x = 0 (hemi off)
       const got = glsl(c.n, c.dif) as number[];
       const want = cellDelayedObjectLight(c.n, c.amb, c.scale, c.sun, c.sunDir, c.dif);
       for (let k = 0; k < 3; k++) expect(got[k]).toBeCloseTo(want[k], 9);
@@ -458,7 +461,7 @@ describe('cell program: an object\'s delayed (clip / alpha) batch takes the land
     let differs = 0;
     for (const c of cases) {
       const ambient = [c.amb[0], c.amb[1], c.amb[2], c.scale];
-      const mesh = glslFunction(meshFn, { names: { u_ambient: ambient, u_sunColor: [...c.sun, 0], u_sunDir: [...c.sunDir, 0] } })(c.n, c.dif) as number[];
+      const mesh = glslFunction(meshFn, { names: { u_ambient: ambient, u_sunColor: [...c.sun, 0], u_sunDir: [...c.sunDir, 0] }, fns: { hemiTint: (n) => hemiOff(n) } })(c.n, c.dif) as number[]; // the real hemiTint, hemi off
       const mine = cellDelayedObjectLight(c.n, c.amb, c.scale, c.sun, c.sunDir, c.dif);
       for (let k = 0; k < 3; k++) expect(mine[k]).toBeCloseTo(mesh[k], 9);
       // control: the same object read through its light set with one strong point light differs

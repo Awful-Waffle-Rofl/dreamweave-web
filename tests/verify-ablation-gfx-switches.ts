@@ -3,7 +3,7 @@
  * live page (the page answers `false` to an unknown name), so a feature deleted from the gfx pipeline must take its ablation with it.
  * The names are read out of each ablation's page-side source (apply, revert, control), and each must be accepted by `gfxDebug.set` on a real
  * install of the shipped features (GFX_FEATURES) plus the switches install.ts registers itself.
- * The same holds for the gfx-ab harness: HARNESS_DEBUG and COST_HARNESS_DEBUG (applied to every capture, so one dead key fails them all),
+ * The same holds for the gfx-ab harness: HARNESS_DEBUG (applied to every capture, so one dead key fails them all),
  * DEBUG_DEFAULTS (what a reset restores) and the `debug` of every variant gfx-ab-lib knows. Every row of every gfx-ab expectation table
  * must name captures variantSpec accepts, and a `fx:<effect>` capture must name an effect an installed feature still implements.
  */
@@ -11,7 +11,7 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { ABLATIONS } from '../tools/lib/ablations.ts';
 import { EXPECT_TABLES } from '../tools/lib/gfx-ab-expect/index.ts';
-import { COST_HARNESS_DEBUG, DEBUG_DEFAULTS, HARNESS_DEBUG, variantSpec } from '../tools/lib/gfx-ab-lib.ts';
+import { DEBUG_DEFAULTS, HARNESS_DEBUG, variantSpec } from '../tools/lib/gfx-ab-lib.ts';
 import { GFX_DEBUG_TOOLS, GFX_FEATURES, installEnhancedGraphics, type GfxDebugTools } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { NO_EFFECTS, type GfxController, type GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
 
@@ -70,10 +70,10 @@ describe('the gfx-ab harness names only gfxDebug switches that are registered', 
     for (const n of names) { try { variantSpec(n); } catch (e) { throw new Error(`variantSpec(${n}) threw: ${String(e)}`); } }
   });
 
-  it('HARNESS_DEBUG and COST_HARNESS_DEBUG (applied to every variant, classic included) are registered', () => {
+  it('HARNESS_DEBUG (applied to every variant, classic included) is registered', () => {
     const { dbg, uninstall } = install();
     try {
-      const unknown = [...Object.keys(HARNESS_DEBUG).map((n) => `HARNESS_DEBUG.${n}`), ...Object.keys(COST_HARNESS_DEBUG).map((n) => `COST_HARNESS_DEBUG.${n}`)]
+      const unknown = Object.keys(HARNESS_DEBUG).map((n) => `HARNESS_DEBUG.${n}`)
         .filter((k) => !dbg.set(k.split('.')[1], true));
       expect(unknown).toEqual([]);
     } finally { uninstall(); }
@@ -101,14 +101,14 @@ describe('the gfx-ab harness names only gfxDebug switches that are registered', 
   });
 
   /**
-   * The effect flags a shipped feature still implements: shadows, lights (the acgl2 lamp / torch glow), aniso (the full mip chain), sky, clouds, skydetail, haze and horizon (GFX_FEATURES: shadows,
-   * sunAim, glow, mipChain, clouds, skydetail, sky, clearNights, horizon, haze). The other GfxEffects keys are panel keys with no installer (docs/acgl2-dropped-enhanced.md).
+   * The effect flags a shipped feature still implements: shadows, lights (the acgl2 lamp / torch glow), farShading (the full-resolution far terrain normals), hemi (the ambient tint), aniso (the full mip chain), sky, clouds, skydetail, haze and horizon (GFX_FEATURES: shadows,
+   * sunAim, glow, farShading, hemi, mipChain, clouds, skydetail, sky, clearNights, horizon, haze). The other GfxEffects keys are panel keys with no installer (docs/acgl2-dropped-enhanced.md).
    * The length pin forces a look here when a feature is added or removed.
    */
-  const LIVE_EFFECTS = ['shadows', 'lights', 'aniso', 'sky', 'clouds', 'skydetail', 'haze', 'horizon'];
+  const LIVE_EFFECTS = ['shadows', 'lights', 'farShading', 'hemi', 'aniso', 'sky', 'clouds', 'skydetail', 'haze', 'horizon'];
 
   it('every expectation-table row names captures that resolve, and fx:<effect> captures name a live effect', () => {
-    expect(GFX_FEATURES.length).toBe(10);
+    expect(GFX_FEATURES.length).toBe(12);
     const bad: string[] = [];
     let rows = 0;
     const seen = new Set<unknown>();

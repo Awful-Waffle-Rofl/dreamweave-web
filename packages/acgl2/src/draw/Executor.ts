@@ -54,6 +54,11 @@ export interface ExecPipeline {
   depthFunc: number;
   /** Back-face culling (CCW front, back culled); false = cull off. */
   cullBack: boolean;
+  /**
+   * CW is the front face instead of CCW (default: CCW). Only the sky probe sets it (`sky/SkyProbe.ts`): a GL cube face is stored in the cube convention, which is a mirror of the
+   * host's mirrored view, so the meshes' winding reads reversed there and the same faces are kept by flipping which winding is the front.
+   */
+  frontCw?: boolean;
   colorWrite: boolean;
   /** Written to u_pass when the program has one: 0 opaque, 1 clip, 2 alpha. */
   pass: number;
@@ -163,7 +168,7 @@ export class Executor {
     c.depthFunc(pl.depthFunc);
     c.depthMask(pl.depthWrite);
     // State three.js leaves behind and the cache does not otherwise own: winding, alpha-to-coverage, stencil test.
-    c.frontFace(gl.CCW);
+    c.frontFace(pl.frontCw === true ? gl.CW : gl.CCW);
     c.setAlphaToCoverage(false);
     const st = pl.stencil;
     if (st) {

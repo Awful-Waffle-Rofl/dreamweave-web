@@ -226,7 +226,7 @@ describe('acgl2 cell program (A2.0): baked colour + ambient + dynamic lights, pe
     const f = norm(GLSL_CELL_LIGHT);
     expect(f).toContain('bool obj = set >= 255;');
     expect(f).toContain('if (obj) set -= 256;');
-    expect(f).toContain('vec3 sum = (obj ? vec3(0.0) : baked) + cellAmbient();');
+    expect(f).toContain('vec3 sum = (obj ? vec3(0.0) : baked) + cellAmbient() * hemiTint(n);'); // hemiTint is exactly 1 with the hemisphere tint off (tests/verify-acgl2-hemi.ts)
     expect(f).toContain('if (set >= 0 && set < u_lightCount.y)');
     expect(f).toContain('if (idx < 0 || idx >= u_lightCount.x) break;');
     expect(f).toContain('if (l.col.w > 0.5 && !obj) continue;');

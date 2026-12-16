@@ -8,11 +8,13 @@
  * The vitest suite drives a fake context: this is the check that the order and the clear do what the fake says on a real driver. Scenarios (the pixel layout is in `expectLayout`):
  *   - canvas frame: the clear to the fog colour, the stand-in's opaque pass, then its alpha pass; no GL error;
  *   - a second frame is byte-identical (the dirtied state does not leak into the next frame);
- *   - an acgl2-less frame is the clear alone (the whole frame is the fog colour).
+ *   - an acgl2-less frame is the clear alone (the whole frame is the fog colour);
+ *   - the post chain (F1), on an ANTIALIASED canvas: the identity-stage frame is the canvas frame (same pixels, the MSAA edge included), the markers drawn after the composite stay behind
+ *     the world (the scene depth is carried over), an invert stage processes the world but not the overlay hook, and an HDR stage keeps values above 1 between two stages.
  * (C13b: three drew the plain frames these once compared against, and the render-target scenario, so both are gone with three's draw path.)
  */
 import { WorldCanvas } from '../../packages/renderer/src/scene/WorldCanvas.js';
-import { Acgl2 } from '../../packages/acgl2/src/index.js';
+import { Acgl2, PostChain, compilePostProgram, type PostStage } from '../../packages/acgl2/src/index.js';
 import { drawAcgl2Frame, type Acgl2FrameApi } from '../../packages/renderer/src/dreamweave/acgl2/frame.js';
 import { FrameInputBuilder } from '../../packages/renderer/src/dreamweave/acgl2/frameInput.js';
 import { createSkyLightsRecord, setSunDir, skyFog } from '../../packages/world-geom/src/records/skyLight.js';
@@ -28,7 +30,7 @@ const near = (a: ArrayLike<number>, b: Rgb): boolean => b.every((v, i) => Math.a
 const px = (buf: Uint8Array | Uint8ClampedArray, x: number, y: number): number[] => { const i = (y * W + x) * 4; return [buf[i], buf[i + 1], buf[i + 2]]; };
 const same = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((v, i) => v === b[i]);
 
-const RED: Rgb = [255, 0, 0], GREEN: Rgb = [0, 255, 0];
+const RED: Rgb = [255, 0, 0], GREEN: Rgb = [0, 255, 0], BLUE: Rgb = [0, 0, 255];
 
 /** Where each pass lands (y = 0 is the bottom row). Bottom strip y < 16: alpha (green). Left half x < 32 above it: opaque (red).. Rest: the clear colour. */
 const expectLayout: Array<[string, number, number, Rgb]> = [
@@ -143,6 +145,178 @@ try {
     for (let i = 0; i < W * H; i++) if (!near([o3[i * 4], o3[i * 4 + 1], o3[i * 4 + 2]], fogRgb)) { fogOnly = false; break; }
     results.push({ name: 'with no acgl2 to draw: the whole frame is the fog clear', ok: fogOnly, samples: [] });
   } finally { skyFog.on = false; }
+
+
+  // ---- F1: the post chain (the stand-in draws a diagonal edge, so partial coverage is in the picture on a canvas with MSAA) ---------------------------------------------------
+  const runPostChain = (aa: boolean): void => {
+    const PW = 64;
+    const aaCanvas = document.createElement('canvas'); aaCanvas.width = PW; aaCanvas.height = PW;
+    const aaWorld = new WorldCanvas(aaCanvas, aa);
+    aaWorld.setPixelRatio(1); aaWorld.setSize(PW, PW, false);
+    const g2 = aaWorld.getContext();
+    const e2 = (label: string): void => { const e = g2.getError(); if (e !== 0) errors.push(`${label}: 0x${e.toString(16)}`); };
+    const chain = new PostChain(g2, { log: (m) => { postLogs.push(m); } });
+    const postLogs: string[] = [];
+    const canvasSamples = (() => { g2.bindFramebuffer(g2.FRAMEBUFFER, null); return g2.getParameter(g2.SAMPLES) as number; })();
+    // a tiny raw-GL drawer: a flat-coloured triangle or quad at a constant NDC z
+    const vs = g2.createShader(g2.VERTEX_SHADER)!; g2.shaderSource(vs, '#version 300 es\nin vec2 a; uniform float u_z; void main() { gl_Position = vec4(a, u_z, 1.0); }'); g2.compileShader(vs);
+    const fs = g2.createShader(g2.FRAGMENT_SHADER)!; g2.shaderSource(fs, '#version 300 es\nprecision highp float; uniform vec4 u_c; out vec4 o; void main() { o = u_c; }'); g2.compileShader(fs);
+    const prog = g2.createProgram()!; g2.attachShader(prog, vs); g2.attachShader(prog, fs); g2.bindAttribLocation(prog, 0, 'a'); g2.linkProgram(prog);
+    if (!g2.getProgramParameter(prog, g2.LINK_STATUS)) throw new Error('smoke drawer failed to link');
+    const uz = g2.getUniformLocation(prog, 'u_z'), uc = g2.getUniformLocation(prog, 'u_c');
+    const vbo = g2.createBuffer()!;
+    const vao = g2.createVertexArray()!;
+    const shape = (fb: WebGLFramebuffer | null, verts: number[], z: number, rgb: Rgb, depthTest: boolean, depthWrite: boolean): void => {
+      g2.bindFramebuffer(g2.FRAMEBUFFER, fb); g2.viewport(0, 0, PW, PW);
+      g2.disable(g2.SCISSOR_TEST); g2.disable(g2.BLEND); g2.disable(g2.CULL_FACE); g2.disable(g2.STENCIL_TEST);
+      g2.colorMask(true, true, true, true);
+      if (depthTest) { g2.enable(g2.DEPTH_TEST); g2.depthFunc(g2.LESS); } else g2.disable(g2.DEPTH_TEST);
+      g2.depthMask(depthWrite);
+      g2.useProgram(prog);
+      g2.uniform1f(uz, z); g2.uniform4f(uc, rgb[0] / 255, rgb[1] / 255, rgb[2] / 255, 1);
+      g2.bindVertexArray(vao); g2.bindBuffer(g2.ARRAY_BUFFER, vbo);
+      g2.bufferData(g2.ARRAY_BUFFER, new Float32Array(verts), g2.STREAM_DRAW);
+      g2.enableVertexAttribArray(0); g2.vertexAttribPointer(0, 2, g2.FLOAT, false, 0, 0);
+      g2.drawArrays(g2.TRIANGLES, 0, verts.length / 2);
+      g2.bindVertexArray(null);
+    };
+    const quad = (x0: number, y0: number, x1: number, y1: number): number[] => [x0, y0, x1, y0, x0, y1, x0, y1, x1, y0, x1, y1];
+    let markersOn = true;
+    // the stand-in world: opaque = a red lower-left triangle at depth 0.5 (window); the markers = blue behind it (0.7) on the right half, green in front of it (0.3) along the top
+    const drawMarks = (t: { framebuffer: WebGLFramebuffer | null }): void => {
+      shape(t.framebuffer, quad(0, -1, 1, 1), 0.4, BLUE, true, false);
+      shape(t.framebuffer, quad(-1, 0.6, 1, 1), -0.4, GREEN, true, false);
+      dirty(g2);
+    };
+    const standIn: Acgl2FrameApi = {
+      beginFrame: () => {},
+      invalidateGlState: () => {},
+      drawOpaque: (t) => { shape(t.framebuffer, [-1, -1, 1, -1, -1, 1], 0, RED, true, true); dirty(g2); },
+      drawAlpha: (t, defer) => { if (markersOn && defer !== true) drawMarks(t); },
+      drawMarkers: (t) => { if (markersOn) drawMarks(t); },
+      markersActive: () => markersOn,
+    };
+    const readAa = (): Uint8Array => { const b = new Uint8Array(PW * PW * 4); g2.bindFramebuffer(g2.FRAMEBUFFER, null); g2.readPixels(0, 0, PW, PW, g2.RGBA, g2.UNSIGNED_BYTE, b); return b; };
+    const pxAa = (b: Uint8Array, x: number, y: number): number[] => { const i = (y * PW + x) * 4; return [b[i], b[i + 1], b[i + 2], b[i + 3]]; };
+    const camRecA = new CameraRecord(); camRecA.update();
+    const builderA = new FrameInputBuilder({ camera: camRecA, lights: w.lights, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 });
+    const frameAa = (extra: { overlay?: Parameters<typeof drawAcgl2Frame>[0]['overlay']; post?: boolean } = {}): void => {
+      drawAcgl2Frame({ world: aaWorld, background: null, acgl2: standIn, sky: false, input: (srgb) => builderA.build(srgb), now: () => performance.now(), post: extra.post === false ? null : chain, overlay: extra.overlay });
+    };
+    skyFog.on = true; skyFog.color[0] = 0.75; skyFog.color[1] = 0.75; skyFog.color[2] = 0.75; skyFog.near = 10; skyFog.far = 100;
+    try {
+      // 1. the canvas frame (no stage enabled) and the target-only / identity-stage frames: the same picture. (chain.debug 'none' = the chain is not used at all)
+      //    First with no markers (the world alone: must be byte-identical, MSAA edge included), then with the markers.
+      const frames = (): { direct: Uint8Array; viaTarget: Uint8Array; viaIdentity: Uint8Array } => {
+        chain.debug = 'none';
+        frameAa(); const direct = readAa(); e2('direct frame');
+        chain.debug = 'target';
+        frameAa(); const viaTarget = readAa(); e2('target frame');
+        chain.debug = 'identity';
+        frameAa(); const viaIdentity = readAa(); e2('identity frame');
+        chain.debug = 'none';
+        return { direct, viaTarget, viaIdentity };
+      };
+      const diffPx = (a: Uint8Array, b: Uint8Array): { count: number; max: number; pixels: Array<[number, number]> } => {
+        let count = 0, max = 0; const pixels: Array<[number, number]> = [];
+        for (let i = 0; i < a.length; i += 4) {
+          let d = 0; for (let k = 0; k < 4; k++) d = Math.max(d, Math.abs(a[i + k] - b[i + k]));
+          if (d > 0) { count++; if (d > max) max = d; const p = i >> 2; pixels.push([p % PW, (p / PW) | 0]); }
+        }
+        return { count, max, pixels };
+      };
+      const tag = aa ? 'MSAA canvas' : 'single-sample canvas';
+      markersOn = false;
+      const bare = frames();
+      let edge = 0; for (let y = 0; y < PW; y++) for (let x = 0; x < PW; x++) { const p = pxAa(bare.direct, x, y); if (p[0] > 8 && p[0] < 247 && p[1] === p[2] && p[1] < 247 && p[1] > 8) edge++; }
+      const bT = diffPx(bare.direct, bare.viaTarget), bI = diffPx(bare.direct, bare.viaIdentity);
+      results.push({ name: `[${tag}] no markers: the chain's target-only frame equals the canvas frame, byte for byte (canvas samples ${canvasSamples}, scene samples ${chain.info().samples}, ${bT.count} differing pixels, max ${bT.max})`, ok: bT.count === 0, samples: [], note: `partial-coverage edge pixels in the picture: ${edge}` });
+      results.push({ name: `[${tag}] no markers: the identity-stage frame equals the canvas frame, byte for byte (${bI.count} differing pixels, max ${bI.max})`, ok: bI.count === 0, samples: [] });
+      results.push({ name: `[${tag}] the scene target has the canvas's own sample count`, ok: chain.info().samples === canvasSamples && (aa ? canvasSamples > 0 && edge > 0 : canvasSamples === 0), samples: [], note: `canvas ${canvasSamples}, target ${chain.info().samples}` });
+      markersOn = true;
+      const { direct, viaTarget, viaIdentity } = frames();
+      const mT = diffPx(direct, viaTarget), mI = diffPx(direct, viaIdentity);
+      // With markers the one known difference: a marker drawn AFTER the composite is depth-tested against the RESOLVED scene depth (one value per pixel), where the canvas frame tested it per sample, so the
+      // pixels where a marker meets the world's silhouette edge (the diagonal x + y = 64: under the blue quad, and the one pixel where the green quad's own edge crosses it) can differ. Nowhere else, and never on a single-sample canvas.
+      const nearEdge = (px: Array<[number, number]>): boolean => px.every(([x, y]) => Math.abs(x + y - (PW - 1)) <= 2);
+      results.push({ name: `[${tag}] with markers: the target-only and identity frames differ from the canvas frame only where a marker meets the world's silhouette edge (${mT.count} / ${mI.count} pixels, max ${mT.max} / ${mI.max}; ${aa ? 'per-sample vs resolved depth' : 'single-sample: must be 0'}; first pixels ${JSON.stringify(mT.pixels.slice(0, 6))} ... last ${JSON.stringify(mT.pixels.slice(-3))})`, ok: aa ? mT.count <= PW && mI.count <= PW && nearEdge(mT.pixels) && nearEdge(mI.pixels) : mT.count === 0 && mI.count === 0, samples: [], note: `target pixels ${JSON.stringify(mT.pixels.slice(0, 40))}` });
+      if (!aa) return;
+      // 2. markers after the composite stay behind the world: blue (0.7) hidden by the triangle (0.5), visible where nothing is; green (0.3) in front of it
+      const markLayout: Array<[string, number, number, Rgb]> = [
+        ['the triangle (red), nothing in front', 8, 8, RED],
+        ['a blue marker behind the triangle is hidden by it', 40, 5, RED],
+        ['a blue marker over empty ground is drawn', 50, 40, BLUE],
+        ['a green marker in front of the triangle is drawn over it', 3, 54, GREEN],
+        ['a green marker over empty ground is drawn', 40, 60, GREEN],
+      ];
+      const chk = (name: string, buf: Uint8Array, layout: Array<[string, number, number, Rgb]>): Scenario => { const samples: Sample[] = layout.map(([n, x, y, want]) => { const got = pxAa(buf, x, y).slice(0, 3); return { name: n, x, y, got, want, ok: near(got, want) }; }); return { name, ok: samples.every((q) => q.ok), samples }; };
+      results.push(chk('markers, canvas frame (deferred never: drawn inside drawAlpha)', direct, markLayout));
+      results.push(chk('markers drawn after the composite are depth-tested against the world (scene depth carried onto the canvas)', viaIdentity, markLayout));
+      // 3. an invert stage processes the world, not the overlay hook (a magenta corner drawn after the composite) and not the markers
+      let invertOn = false;
+      let invProg: WebGLProgram | null = null, invLoc: WebGLUniformLocation | null = null;
+      const invert: PostStage = {
+        id: 'invert', enabled: () => invertOn,
+        render(c) {
+          if (!invProg) { invProg = compilePostProgram(c.gl, '#version 300 es\nprecision highp float;\nuniform sampler2D u_color;\nout vec4 o;\nvoid main() { vec4 t = texelFetch(u_color, ivec2(gl_FragCoord.xy), 0); o = vec4(vec3(1.0) - t.rgb, t.a); }'); invLoc = c.gl.getUniformLocation(invProg, 'u_color'); }
+          c.gl.useProgram(invProg); c.gl.bindTexture(c.gl.TEXTURE_2D, c.color); c.gl.uniform1i(invLoc, 0); c.drawFullscreen();
+        },
+      };
+      chain.register(invert);
+      invertOn = true;
+      markersOn = false;
+      frameAa({ overlay: () => { g2.bindFramebuffer(g2.FRAMEBUFFER, null); g2.viewport(0, 0, PW, PW); g2.enable(g2.SCISSOR_TEST); g2.scissor(56, 56, 8, 8); g2.clearColor(1, 0, 1, 1); g2.clear(g2.COLOR_BUFFER_BIT); g2.disable(g2.SCISSOR_TEST); } });
+      const inv = readAa(); e2('invert frame');
+      markersOn = true;
+      results.push(chk('an invert stage: the world is inverted (red -> cyan, fog 0.75 -> 0.25), the overlay corner drawn after the composite is untouched magenta', inv, [
+        ['the triangle, inverted', 8, 8, [0, 255, 255]],
+        ['the fog clear, inverted', 25, 48, [64, 64, 64]],
+        ['the overlay corner (magenta), not inverted', 60, 60, [255, 0, 255]],
+      ]));
+      // the same frame with the markers on: markers are NOT inverted either (blue stays blue, over the inverted fog)
+      frameAa();
+      const invM = readAa();
+      results.push(chk('an invert stage: the markers drawn after the composite are not inverted', invM, [
+        ['a blue marker over empty ground', 50, 40, BLUE],
+        ['a green marker along the top', 40, 60, GREEN],
+        ['the triangle, inverted, with the blue marker behind it still hidden', 40, 5, [0, 255, 255]],
+      ]));
+      invertOn = false;
+      // 4. HDR: two stages (x2 then x0.5) on a 0.75 clear: 1.5 survives between them in RGBA16F, clamps to 1 in RGBA8
+      let hdrOn = false, hdrWanted = true;
+      const mk = (id: string, order: number, k: number): { stage: PostStage; prog: WebGLProgram | null } => {
+        let p: WebGLProgram | null = null, l: WebGLUniformLocation | null = null;
+        return { prog: null, stage: {
+          id, order, hdr: hdrWanted, enabled: () => hdrOn,
+          render(c) {
+            if (!p) { p = compilePostProgram(c.gl, `#version 300 es\nprecision highp float;\nuniform sampler2D u_color;\nout vec4 o;\nvoid main() { vec4 t = texelFetch(u_color, ivec2(gl_FragCoord.xy), 0); o = vec4(t.rgb * ${k.toFixed(2)}, t.a); }`); l = c.gl.getUniformLocation(p, 'u_color'); }
+            c.gl.useProgram(p); c.gl.bindTexture(c.gl.TEXTURE_2D, c.color); c.gl.uniform1i(l, 0); c.drawFullscreen();
+          },
+        } };
+      };
+      const up = chain.register(mk('x2', 1, 2).stage), down = chain.register(mk('half', 2, 0.5).stage);
+      hdrOn = true; markersOn = false;
+      frameAa(); const hdr = readAa(); e2('hdr frame');
+      const fmt = chain.info().format;
+      const hasFloat = !!g2.getExtension('EXT_color_buffer_float');
+      results.push(chk(`HDR: x2 then x0.5 over the 0.75 fog keeps 1.5 between them (scene format ${fmt})`, hdr, [['the fog clear, round trip through float', 25, 48, [191, 191, 191]]]));
+      results.push({ name: 'the HDR stages made the scene target RGBA16F on a context with EXT_color_buffer_float', ok: hasFloat ? fmt === 'rgba16f' : fmt === 'rgba8', samples: [], note: `float ext ${hasFloat}` });
+      up(); down();
+      // the same two stages that did not ask for HDR clamp at 1 between them: the control that makes the check above mean something
+      hdrWanted = false;
+      const up2 = chain.register(mk('x2b', 1, 2).stage), down2 = chain.register(mk('halfb', 2, 0.5).stage);
+      frameAa(); const ldr = readAa(); e2('ldr frame');
+      results.push(chk(`control: without the HDR ask the same two stages clamp between them (scene format ${chain.info().format})`, ldr, [['the fog clear, clamped at 1 then halved', 25, 48, [127, 127, 127]]]));
+      up2(); down2(); hdrOn = false; markersOn = true;
+      // 5. back to nothing enabled: the frame is the canvas frame again, byte for byte
+      frameAa(); const again = readAa();
+      results.push({ name: 'with no stage enabled the frame is the canvas frame again, byte for byte', ok: diffPx(direct, again).count === 0, samples: [] });
+    } finally { skyFog.on = false; e2('post chain'); }
+    results.push({ name: `[${aa ? 'MSAA canvas' : 'single-sample canvas'}] the post chain made no GL error and logged nothing`, ok: errors.length === 0 && postLogs.length === 0, samples: [], note: postLogs.join('; ') });
+    chain.dispose();
+  };
+  runPostChain(true);
+  runPostChain(false);
 
   result.results = results;
   result.errors = errors;
