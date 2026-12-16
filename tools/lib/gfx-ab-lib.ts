@@ -1,7 +1,7 @@
 /**
- * gfx-ab-lib - the pure parts of tools/gfx-ab.ts (Enhanced Graphics measurement): argument parsing, capture variants, expectation rows
- * and their verdicts, pixel-diff statistics, percentiles, report shaping and the markdown table. No browser, no I/O:
- * tools/gfx-ab-lib.selftest.ts covers it.
+ * gfx-ab-lib - the pure parts of tools/gfx-ab.ts's `--mode ab` (the same-frame pixel A/B against Classic): argument parsing, capture variants,
+ * expectation rows and their verdicts, pixel-diff statistics, percentiles, report shaping and the markdown table. No browser, no I/O:
+ * tools/gfx-ab-lib.selftest.ts covers it. The per-effect COST mode (the default) lives in tools/lib/gfx-ab-cost.ts.
  */
 import { NO_EFFECTS, type GfxEffects, type GfxPreset } from '../../packages/renderer/src/dreamweave/gfx/contract.ts';
 import { presetEffects } from '../../packages/renderer/src/dreamweave/gfx/GfxSettings.ts';
@@ -91,11 +91,7 @@ export const EXPECT_NAMES: readonly string[] = [...Object.keys(EXPECT_TABLES), '
 
 export interface Options {
   label: string;
-  frames: number;
-  rounds: number;
   presets: GfxPreset[];
-  /** Captures the frame-cost phase measures (presets or fx: variants); null = `presets`. Classic always first. */
-  costVariants: string[] | null;
   scenes: string[];
   /** Expectation table name ('base', 'waveb', 'identical'), or null: informational, nothing is judged. */
   expect: string | null;
@@ -105,50 +101,37 @@ export interface Options {
   identicalMaxDiff: number;
   /** Percent of pixels that must be within identicalMaxDiff. */
   identicalPct: number;
-  throttle: number | null;
-  scale: number | null;
   viewport: { width: number; height: number } | null;
   settleMs: number;
   keepHud: boolean;
-  skipAb: boolean;
-  skipCost: boolean;
   gpu: boolean;
   /** --own-browser: launch the tool's own headless Chromium instead of attaching (software rendering, in-memory profile). */
   ownBrowser: boolean;
   help: boolean;
 }
 
-export const USAGE = `gfx-ab - Enhanced Graphics A/B: same-frame pixel diff against Classic, and frame cost, per scene and preset.
+export const USAGE = `gfx-ab --mode ab - Enhanced Graphics pixel A/B: same-frame pixel diff against Classic, per scene and preset.
+(The default mode measures per-effect frame COST on the acgl2 frame: see COST_USAGE in tools/lib/gfx-ab-cost.ts or run tools/gfx-ab.ts --help.)
 
-Usage: npx tsx tools/gfx-ab.ts [options]
+Usage: npx tsx tools/gfx-ab.ts --mode ab [options]
 Env:   AC_URL (full game URL) or AC_BASE + AC_BRIDGE (+ AC_ACCOUNT / AC_PASSWORD), as tools/lib/game-session.ts.
        The account must be an admin (the scenes use @teleloc). Needs window.__ac.gfx (the GfxController).
 
 Options:
   --label <name>            report name: verification/gfx-ab/<name>.json (default gfx-ab-<utc>)
   --expect <table>          judge the run against an expectation table and exit 3 when a row fails: ${EXPECT_NAMES.join(' | ')}
-                            (base = the rows every scene gets; waveb = base plus every Wave B phase's rows and scenes;
-                            identical = every preset in --presets must match Classic). Without it the run is informational.
-  --expect-identical        alias for --expect identical (the Phase 0 acceptance)
+                            (base = the rows every scene gets; identical = every preset in --presets must match Classic).
+                            Without it the run is informational.
+  --expect-identical        alias for --expect identical
   --png                     write the A and B frame of every row as PNG (verification/gfx-ab/<label>/)
   --identical-max-diff <n>  per-pixel channel tolerance, 0-255 (default 2)
   --identical-pct <p>       percent of pixels that must be within the tolerance (default 99.9)
-  --frames <n>              frames measured per scene and preset, pooled over the rounds (default 300)
-  --rounds <n>              interleaved rounds per scene (default 3)
-  --presets <a,b,...>       subset of classic,low,medium,high for the frame-cost phase and the informational / identical rows
-                            (classic is always included; default all)
+  --presets <a,b,...>       subset of classic,low,medium,high for the informational / identical rows (classic is always included; default all)
   --scenes <a,b,...>        subset of the scenes (default all): ${SCENES.map((s) => s.name).join(',')} plus any the --expect table adds
-  --cost-variants <a,b,...> captures the frame-cost phase measures instead of --presets: presets, fx:<effect>, fx:none,
-                            fx:high-shed; any may add +<switch>=0|1
-                            (a debug switch, e.g. high+clearNights=0)
-                            (classic always included), e.g. classic,low,fx:grade,fx:aniso to bisect a preset's cost
-  --throttle <n>            CDP CPU throttle rate for the frame-cost phase (e.g. 4)
-  --scale <r>               pin the render pixel ratio to <r> x devicePixelRatio (0.25-1) for the frame-cost phase
   --viewport <WxH>          browser viewport (default the repo's 1568x775)
   --settle <ms>             wait after a teleport before measuring (default 8000)
   --keep-hud                do not hide the HUD (default: only the world canvas is visible)
-  --skip-ab | --skip-cost   run only one of the two phases
-  --no-gpu                  SwiftShader instead of the real GPU (no GPU timer, frame times are not comparable)
+  --no-gpu                  SwiftShader instead of the real GPU
   --attach [endpoint]       attach to a running Chrome over CDP (game-session); on the DreamWeave edition AC_DW_FILES_DIR (+ AC_DW_FILES_DIR_BROWSER)
                             feeds the first-run screen over raw CDP
   --own-browser             let the tool launch its own headless Chromium (usually software rendering, SwiftShader or llvmpipe, and a
@@ -187,10 +170,10 @@ const num = (flag: string, v: string | undefined, min: number, max: number, int 
 export function parseArgs(argv: string[], nowIso: string = new Date().toISOString()): Options {
   const o: Options = {
     label: `gfx-ab-${nowIso.replace(/[:.]/g, '-').replace(/Z$/, 'Z')}`,
-    frames: 300, rounds: 3, presets: [...ALL_PRESETS], costVariants: null, scenes: SCENES.map((s) => s.name),
+    presets: [...ALL_PRESETS], scenes: SCENES.map((s) => s.name),
     expect: null, png: false, identicalMaxDiff: 2, identicalPct: 99.9,
-    throttle: null, scale: null, viewport: null, settleMs: 8000,
-    keepHud: false, skipAb: false, skipCost: false, gpu: true, ownBrowser: false, help: false,
+    viewport: null, settleMs: 8000,
+    keepHud: false, gpu: true, ownBrowser: false, help: false,
   };
   let sceneList: string[] | null = null;
   for (let i = 0; i < argv.length; i++) {
@@ -217,10 +200,6 @@ export function parseArgs(argv: string[], nowIso: string = new Date().toISOStrin
       case '--png': o.png = true; break;
       case '--identical-max-diff': o.identicalMaxDiff = num(a, val(), 0, 255); break;
       case '--identical-pct': o.identicalPct = num(a, val(), 0, 100); break;
-      case '--frames': o.frames = num(a, val(), 10, 100000, true); break;
-      case '--rounds': o.rounds = num(a, val(), 1, 20, true); break;
-      case '--throttle': o.throttle = num(a, val(), 1, 50); break;
-      case '--scale': o.scale = num(a, val(), 0.25, 1); break;
       case '--settle': o.settleMs = num(a, val(), 0, 120000, true); break;
       case '--viewport': {
         const m = /^(\d+)x(\d+)$/.exec(val());
@@ -235,16 +214,6 @@ export function parseArgs(argv: string[], nowIso: string = new Date().toISOStrin
         o.presets = ALL_PRESETS.filter((p) => p === 'classic' || list.includes(p));
         break;
       }
-      case '--cost-variants': {
-        const list = val().split(',').map((s) => s.trim()).filter(Boolean);
-        if (!list.length) throw new UsageError('--cost-variants needs at least one capture');
-        for (const c of list) {
-          if (c === 'classic@end') throw new UsageError('--cost-variants: classic@end is an A/B capture only');
-          try { variantSpec(c); } catch (e) { throw new UsageError(`--cost-variants: ${(e as Error).message}`); }
-        }
-        o.costVariants = ['classic', ...list.filter((c) => c !== 'classic')];
-        break;
-      }
       case '--scenes': {
         const list = val().split(',').map((s) => s.trim()).filter(Boolean);
         if (!list.length) throw new UsageError('--scenes needs at least one scene name');
@@ -252,8 +221,6 @@ export function parseArgs(argv: string[], nowIso: string = new Date().toISOStrin
         break;
       }
       case '--keep-hud': o.keepHud = true; break;
-      case '--skip-ab': o.skipAb = true; break;
-      case '--skip-cost': o.skipCost = true; break;
       case '--no-gpu': o.gpu = false; break;
       case '--gpu': break;
       case '--own-browser': o.ownBrowser = true; break;
@@ -261,9 +228,6 @@ export function parseArgs(argv: string[], nowIso: string = new Date().toISOStrin
       default: throw new UsageError(`unknown option '${a}'`);
     }
   }
-  if (o.skipAb && o.skipCost) throw new UsageError('--skip-ab and --skip-cost together leave nothing to run');
-  if (o.expect && o.skipAb) throw new UsageError(`--expect ${o.expect} needs the pixel A/B (drop --skip-ab)`);
-  if (o.png && o.skipAb) throw new UsageError('--png writes the A/B frames (drop --skip-ab)');
   // The scene list is known only now: the --expect table may add scenes of its own.
   const known = runScenes(o.expect).map((s) => s.name);
   if (sceneList) {
@@ -310,9 +274,6 @@ export const DEBUG_DEFAULTS: Readonly<Record<string, boolean | number>> = Object
  * (tests/verify-ablation-gfx-switches.ts pins that every key here is registered).
  */
 export const HARNESS_DEBUG: Readonly<Record<string, boolean>> = Object.freeze({});
-/** The cost phase's harness switches (warmVariantJs); empty for the same reason as HARNESS_DEBUG. */
-export const COST_HARNESS_DEBUG: Readonly<Record<string, boolean>> = Object.freeze({});
-
 const EFFECT_NAMES = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;
 
 /**
@@ -421,116 +382,57 @@ export const RESTORE_CLASSIC_JS = `try { resetDebug(defaults); } catch (_) {}
 export const variantJs = (spec: VariantSpec): string => `(() => { ${APPLY_VARIANT_JS} applyVariant(window.__ac.gfx, ${JSON.stringify(spec)}, ${JSON.stringify(DEBUG_DEFAULTS)}); return window.__ac.gfx.get().active; })()`;
 
 /**
- * Page expression for the cost phase: apply one variant, then time the FIRST sm.render() after the switch (CPU ms, no GPU wait: it
- * stands in for the compile time of whatever programs the variant needs). Answers { active, warmMs }.
+ * Page-side, spliced into the capture task: `aimCamera(look, w, h, sm)` points the world camera along a SceneLook (AC frame x east, y north, z up)
+ * with that horizontal field of view and returns the restore function. `look` null aims nothing. The world camera is the camera RECORD alone
+ * (SceneManager.cameraRecord, published through SceneManager.publishCameraPose): a page without them throws instead of aiming nothing.
  */
-export const warmVariantJs = (spec: VariantSpec): string => `(() => { ${APPLY_VARIANT_JS}
-  ${WARM_RESET_JS}; // a cost warm starts over too: the last warm's terrain reading must not pass this one's first poll
-  applyVariant(window.__ac.gfx, ${JSON.stringify(spec)}, ${JSON.stringify(DEBUG_DEFAULTS)}, ${JSON.stringify(COST_HARNESS_DEBUG)});
-  const t0 = performance.now(); window.__ac.sceneManager.render(); const warmMs = performance.now() - t0;
-  return { active: window.__ac.gfx.get().active, warmMs };
-})()`;
-
-/** Page expression: gfxDebug.info().shadows, or null when this build has no info(). Read after the variant has rendered for a while. */
-export const SHADOW_INFO_JS = `(() => { const d = window.__ac && window.__ac.gfxDebug; if (!d || typeof d.info !== 'function') return null; const i = d.info(); return i && i.shadows !== undefined ? i.shadows : null; })()`;
-
-/**
- * Page-side, spliced into the capture task: `aimCamera(look)` points the world camera along a SceneLook (AC frame x east, y north, z up
- * -> three x, z, y) with that horizontal field of view and returns the restore function. `look` null aims nothing.
- */
-export const AIM_CAMERA_JS = `const aimCamera = (cam, look, w, h, sm) => {
+export const AIM_CAMERA_JS = `const aimCamera = (look, w, h, sm) => {
   if (!look) return () => {};
-  // A build with no three camera (acgl2 cutover: SceneManager.camera is gone, the record is the camera): aim the record alone, with the quaternion three's Camera.lookAt would give
-  // (up = +Y, the camera looks down its local -Z). The pose is put back through the same publish. A baseline build that still has the three camera takes the path below.
-  if (!cam) {
-    const rec = sm && sm.cameraRecord && typeof sm.cameraRecord.setLens === 'function' ? sm.cameraRecord : null;
-    if (!rec || typeof sm.publishCameraPose !== 'function') throw new Error('aimCamera: no three camera and no camera record');
-    const q0 = { x: rec.quat[0], y: rec.quat[1], z: rec.quat[2], w: rec.quat[3] }, fov0 = rec.fovDeg;
-    const setFovR = (deg) => { rec.setLens(deg, rec.aspect, rec.near, rec.far); rec.update(); };
-    const publishQ = (q) => sm.publishCameraPose(rec.pos[0], rec.pos[1], rec.pos[2], q);
-    const lookQuat = (a, b) => {
-      // z = eye - target = -forward; x = up cross z; y = z cross x (Matrix4.lookAt); then the rotation matrix's quaternion (Quaternion.setFromRotationMatrix).
-      let zx = -Math.sin(a) * Math.cos(b), zy = -Math.sin(b), zz = -Math.cos(a) * Math.cos(b);
-      let xx = zz, xy = 0, xz = -zx; // (0,1,0) cross z
-      if (xx * xx + xy * xy + xz * xz === 0) { zx += 0.0001; const n = Math.hypot(zx, zy, zz); zx /= n; zy /= n; zz /= n; xx = zz; xz = -zx; }
-      const xl = Math.hypot(xx, xy, xz); xx /= xl; xy /= xl; xz /= xl;
-      const yx = zy * xz - zz * xy, yy = zz * xx - zx * xz, yz = zx * xy - zy * xx;
-      const m11 = xx, m12 = yx, m13 = zx, m21 = xy, m22 = yy, m23 = zy, m31 = xz, m32 = yz, m33 = zz, tr = m11 + m22 + m33;
-      let qx, qy, qz, qw;
-      if (tr > 0) { const s = 0.5 / Math.sqrt(tr + 1); qw = 0.25 / s; qx = (m32 - m23) * s; qy = (m13 - m31) * s; qz = (m21 - m12) * s; }
-      else if (m11 > m22 && m11 > m33) { const s = 2 * Math.sqrt(1 + m11 - m22 - m33); qw = (m32 - m23) / s; qx = 0.25 * s; qy = (m12 + m21) / s; qz = (m13 + m31) / s; }
-      else if (m22 > m33) { const s = 2 * Math.sqrt(1 + m22 - m11 - m33); qw = (m13 - m31) / s; qx = (m12 + m21) / s; qy = 0.25 * s; qz = (m23 + m32) / s; }
-      else { const s = 2 * Math.sqrt(1 + m33 - m11 - m22); qw = (m21 - m12) / s; qx = (m13 + m31) / s; qy = (m23 + m32) / s; qz = 0.25 * s; }
-      return { x: qx, y: qy, z: qz, w: qw };
-    };
-    const restoreR = () => { setFovR(fov0); publishQ(q0); };
-    try {
-      const D = Math.PI / 180;
-      setFovR(2 * Math.atan(Math.tan(look.hfov * D / 2) * h / w) / D);
-      publishQ(lookQuat(look.az * D, look.alt * D));
-    } catch (e) { restoreR(); throw e; }
-    return restoreR;
-  }
-  const q = cam.quaternion.clone(), up = cam.up.clone();
-  // The lens lives in the camera RECORD (C13b): SceneManager.publishCameraPose feeds the three camera's fov, aspect and projection from it, so a fov written to the three camera alone is overwritten
-  // by the publish and the aimed view would draw at the game fov. A page without a record (a pre-C13a build, the fdf0e334 baseline) keeps the old three-camera write.
   const rec = sm && sm.cameraRecord && typeof sm.cameraRecord.setLens === 'function' ? sm.cameraRecord : null;
-  const fov = rec ? rec.fovDeg : cam.fov;
-  const setFov = (deg) => { if (rec) { rec.setLens(deg, rec.aspect, rec.near, rec.far); rec.update(); } else { cam.fov = deg; cam.updateProjectionMatrix(); } };
-  // The world draw reads the camera RECORD (acgl2's FrameInput, the shadow fit), not the three camera: the aimed and the restored pose are published through the scene manager.
-  const publish = () => { if (sm && typeof sm.publishCameraPose === 'function') sm.publishCameraPose(cam.position.x, cam.position.y, cam.position.z, cam.quaternion); };
-  const restore = () => { cam.quaternion.copy(q); cam.up.copy(up); setFov(fov); cam.updateMatrixWorld(true); publish(); };
+  if (!rec || typeof sm.publishCameraPose !== 'function') throw new Error('aimCamera: no camera record (SceneManager.cameraRecord and publishCameraPose)');
+  const q0 = { x: rec.quat[0], y: rec.quat[1], z: rec.quat[2], w: rec.quat[3] }, fov0 = rec.fovDeg;
+  const setFovR = (deg) => { rec.setLens(deg, rec.aspect, rec.near, rec.far); rec.update(); };
+  const publishQ = (q) => sm.publishCameraPose(rec.pos[0], rec.pos[1], rec.pos[2], q);
+  const lookQuat = (a, b) => {
+    // z = eye - target = -forward; x = up cross z; y = z cross x (Matrix4.lookAt); then the rotation matrix's quaternion (Quaternion.setFromRotationMatrix).
+    let zx = -Math.sin(a) * Math.cos(b), zy = -Math.sin(b), zz = -Math.cos(a) * Math.cos(b);
+    let xx = zz, xy = 0, xz = -zx; // (0,1,0) cross z
+    if (xx * xx + xy * xy + xz * xz === 0) { zx += 0.0001; const n = Math.hypot(zx, zy, zz); zx /= n; zy /= n; zz /= n; xx = zz; xz = -zx; }
+    const xl = Math.hypot(xx, xy, xz); xx /= xl; xy /= xl; xz /= xl;
+    const yx = zy * xz - zz * xy, yy = zz * xx - zx * xz, yz = zx * xy - zy * xx;
+    const m11 = xx, m12 = yx, m13 = zx, m21 = xy, m22 = yy, m23 = zy, m31 = xz, m32 = yz, m33 = zz, tr = m11 + m22 + m33;
+    let qx, qy, qz, qw;
+    if (tr > 0) { const s = 0.5 / Math.sqrt(tr + 1); qw = 0.25 / s; qx = (m32 - m23) * s; qy = (m13 - m31) * s; qz = (m21 - m12) * s; }
+    else if (m11 > m22 && m11 > m33) { const s = 2 * Math.sqrt(1 + m11 - m22 - m33); qw = (m32 - m23) / s; qx = 0.25 * s; qy = (m12 + m21) / s; qz = (m13 + m31) / s; }
+    else if (m22 > m33) { const s = 2 * Math.sqrt(1 + m22 - m11 - m33); qw = (m13 - m31) / s; qx = (m12 + m21) / s; qy = 0.25 * s; qz = (m23 + m32) / s; }
+    else { const s = 2 * Math.sqrt(1 + m33 - m11 - m22); qw = (m21 - m12) / s; qx = (m13 + m31) / s; qy = (m23 + m32) / s; qz = 0.25 * s; }
+    return { x: qx, y: qy, z: qz, w: qw };
+  };
+  const restoreR = () => { setFovR(fov0); publishQ(q0); };
   try {
-    const D = Math.PI / 180, a = look.az * D, b = look.alt * D;
-    setFov(2 * Math.atan(Math.tan(look.hfov * D / 2) * h / w) / D);
-    cam.up.set(0, 1, 0);
-    cam.lookAt(cam.position.x + Math.sin(a) * Math.cos(b), cam.position.y + Math.sin(b), cam.position.z + Math.cos(a) * Math.cos(b));
-    cam.updateMatrixWorld(true);
-    publish();
-  } catch (e) { restore(); throw e; } // a half-aimed camera is put back before the error leaves
-  return restore;
+    const D = Math.PI / 180;
+    setFovR(2 * Math.atan(Math.tan(look.hfov * D / 2) * h / w) / D);
+    publishQ(lookQuat(look.az * D, look.alt * D));
+  } catch (e) { restoreR(); throw e; }
+  return restoreR;
 };`;
 
 /**
- * Page expression for the warm-until-ready step: render one frame (aimed along the scene's `look` when it has one, and
- * put back in the same task: the water mirror's visibility gate compiles nothing for a view without water, so a warm
- * from the default chase view would leave the capture task, which aims, still compiling), then true when no `gfxDebug.info()` report says `pending: true`
- * (a feature building asynchronously, e.g. the Veil's bake), the water field has ingested every loaded block
- * (`info().water.field.idle`: live water-live3 and -live4 captured the mirror on a half-built field), and the water mirror has no program compile in flight
- * (`info().water.mirror.pendingCompiles > 0`: its proxies stay hidden until `compileAsync` resolves, which can only happen between
- * frames, never inside the one-task capture). A build without the debug tools has nothing pending.
+ * Page expression for the warm-until-ready step: render one frame (aimed along the scene's `look` when it has one, and put back in the same
+ * task), then true when no `gfxDebug.info()` report says `pending: true` (a feature building asynchronously, e.g. the Veil's bake). A build
+ * without the debug tools has nothing pending.
  */
 export const warmPendingJs = (look: SceneLook | null): string => `(() => {
   ${AIM_CAMERA_JS}
   const ac = window.__ac; const sm = ac.sceneManager; const look = ${JSON.stringify(look)};
   let unaim = () => {};
   try {
-    if (look) { const gl = sm.renderer.getContext(); unaim = aimCamera(sm.camera, look, gl.drawingBufferWidth, gl.drawingBufferHeight, sm); }
+    if (look) { const gl = sm.renderer.getContext(); unaim = aimCamera(look, gl.drawingBufferWidth, gl.drawingBufferHeight, sm); }
     sm.render();
   } finally { unaim(); }
   const d = ac.gfxDebug; if (!d || typeof d.info !== 'function') return true;
   const i = d.info();
-  if (Object.keys(i).some((k) => i[k] !== null && typeof i[k] === 'object' && i[k].pending === true)) return false;
-  const wa = i.water && typeof i.water === 'object' ? i.water : null;
-  // Terrain still streaming in: the loaded block count must read the same on two consecutive polls.
-  if (wa && typeof wa.terrainBlocks === 'number') {
-    const prev = window.__gfxabTerrainBlocks;
-    window.__gfxabTerrainBlocks = wa.terrainBlocks;
-    if (prev !== wa.terrainBlocks) return false;
-  }
-  // The water field ingests the loaded blocks a budgeted slice per frame (1 ms), from scratch whenever water is turned on
-  // (Classic frees it, and every capture task ends in Classic). The mirror's gate and H read the field: on a half-built
-  // field the gate sees a fraction of the water, and the shore and flow textures go on changing inside the capture task.
-  if (wa && wa.field && typeof wa.field === 'object' && wa.field.idle === false) return false;
-  // The water sky capture compiles its programs asynchronously before its first full refresh (water/skyCapture.ts): until
-  // they are ready the reflection is the gradient, so a capture now would compare gradient against gradient.
-  const sk = wa ? wa.sky : null;
-  if (sk && typeof sk === 'object' && (sk.pendingCompiles > 0 || sk.reason === 'compiling')) return false;
-  const m = wa ? wa.mirror : null;
-  if (!m || typeof m !== 'object') return true;
-  // Settled: nothing in flight, and the last frame's outcome is a steady one (rendered, reused, or a gate skip). A
-  // 'compiling' or 'error' frame is not, even with the count at 0; a warm that never settles fails at the timeout.
-  return !(m.pendingCompiles > 0) && m.reason !== 'compiling' && m.reason !== 'error';
+  return !Object.keys(i).some((k) => i[k] !== null && typeof i[k] === 'object' && i[k].pending === true);
 })()`;
 /**
  * The last page action of a run (gfx-ab.ts cleanup, best effort, before the page closes): every debug switch the run
@@ -645,53 +547,16 @@ export interface WarmPage {
 }
 
 /**
- * Warm one capture task until ready: each capture in `order` (warmOrder: the lead last) is switched to, then warmed
- * until nothing is pending, every warm frame aimed along the scene's `look` exactly as the capture task aims. The
- * aim is load-bearing: the water mirror's visibility gate compiles nothing for a view without water in sight, so a warm
- * from the default chase view left the aimed capture task compiling (live water-live3: river-noon, coast-noon and
- * coast-dusk read `compiling` with 89-90 pending, and the river mirror row failed at 0.000%).
+ * Warm one capture task until ready: each capture in `order` (warmOrder) is switched to, then warmed until nothing is pending, every warm
+ * frame aimed along the scene's `look` exactly as the capture task aims.
  */
-/** Page expression: forget the terrain block count the last warm read (WARM_PENDING_JS's two-reading rule starts over). */
-export const WARM_RESET_JS = 'delete window.__gfxabTerrainBlocks';
-
 export async function warmCaptureTask(page: WarmPage, order: readonly GfxCapture[], look: SceneLook | null, scene: string): Promise<void> {
   const warmJs = warmPendingJs(look);
-  // A reading left by the previous warm (another scene, another variant) must not count as this warm's first.
-  await page.evaluate(WARM_RESET_JS);
   for (const name of order) {
     await page.evaluate(variantJs(variantSpec(name)));
     if (!(await page.waitFor(warmJs))) throw new Error(`${scene}: ${name} still pending after 60 s`);
   }
 }
-
-/**
- * Page-side, spliced into the capture task: `captureOne(render, grab, info)` takes one capture's frame. One frame, then
- * the grab (a frame of its own), then the mirror report. At half rate (the shipped default) the grab frame may reuse
- * the mirror image instead of rendering one; that is only a picture of THIS view if the image was rendered inside the
- * task, i.e. the frame just before was 'rendered'. A reuse of an image from before the task (another view: the warm's
- * live frames) is grabbed again, until the mirror renders or 3 retries are spent. Returns { px, mirror }.
- */
-export const CAPTURE_ONE_JS = `const captureOne = (render, grab, info) => {
-  render();
-  let prev = info(); let px = grab(); let m = info();
-  for (let i = 0; i < 3 && m && m.reason === 'reused' && !(prev && prev.reason === 'rendered'); i++) { prev = m; px = grab(); m = info(); }
-  return { px, mirror: m };
-};`;
-
-/**
- * Page expression: the water sky capture's compile and refresh costs (`gfxDebug.info().water.sky`, water/skyCapture.ts),
- * or null (no debug tools, no water, no capture built: below Medium).
- */
-export const SKY_INFO_JS = `(() => { const d = window.__ac && window.__ac.gfxDebug; if (!d || typeof d.info !== 'function') return null; const w = d.info().water; if (!w || !w.sky) return null; const k = w.sky; return { reason: k.reason, pendingCompiles: k.pendingCompiles, compiles: k.compiles, compileMs: k.compileMs, compileTimeouts: k.compileTimeouts, fullMs: k.fullMs, lastFullMs: k.lastFullMs }; })()`;
-
-/** The water sky capture's state after a capture (SKY_INFO_JS). */
-export interface CaptureSkyState { reason: string; pendingCompiles: number; compiles: number; compileMs: number; compileTimeouts: number; fullMs: number; lastFullMs: number }
-
-/**
- * Page expression: the water mirror's report (`gfxDebug.info().water.mirror`), or null (no debug tools, no water, mirror not built).
- * A build with the visibility gate also gives the water's screen share at H (projected, and visible over the terrain; 0..1).
- */
-export const MIRROR_INFO_JS = `(() => { const d = window.__ac && window.__ac.gfxDebug; if (!d || typeof d.info !== 'function') return null; const w = d.info().water; if (!w || !w.mirror) return null; const m = w.mirror; const r = { reason: m.reason, rendered: m.rendered, pendingCompiles: m.pendingCompiles }; if (typeof m.visibleFraction === 'number') { r.projectedFraction = m.projectedFraction; r.visibleFraction = m.visibleFraction; } return r; })()`;
 
 /** A table row with its defaults applied. */
 export interface PlanRow { table: string; scene: GfxSceneSel; a: GfxCapture; b: GfxCapture; expect: GfxExpectation; minPctOver?: number; note?: string }
@@ -729,66 +594,9 @@ export function captureOrder(rows: readonly PlanRow[]): GfxCapture[] {
   return [...(seen.includes('classic') ? ['classic' as const] : []), ...mid, ...(seen.includes('classic@end') ? ['classic@end' as const] : [])];
 }
 
-/**
- * The key a capture's water mirror needs to be live under, or null when the capture draws no mirror (watermirror not active). The mirror
- * gates each material on a resolved `compileAsync` and re-arms the gate whenever the material's `version` moves (water/mirror.ts
- * `ready`); a variant with another compiled step set re-installs the retail extension, which bumps every retail-lit material (install.ts
- * `rekey`, RetailLighting.ts setRetailShaderExtension), and Classic destroys the mirror outright (water/index.ts). So a mirror capture
- * shows the mirror only when nothing between its live warm and its capture changed this key: the chosen effects plus every debug switch
- * except MIRROR_KEY_EXEMPT (none today).
- */
-/**
- * Debug switches that compile nothing, so they never split a mirror key. Empty since the water levers, moon glint, sky reflection
- * and night look switches were dropped with the water effects (acgl2).
- */
-export const MIRROR_KEY_EXEMPT: readonly string[] = Object.freeze([]);
-
-export function mirrorKey(c: GfxCapture | string): string | null {
-  const spec = variantSpec(c);
-  if (!spec.effects.watermirror) return null;
-  const debug = Object.fromEntries(Object.keys(spec.debug).filter((k) => !MIRROR_KEY_EXEMPT.includes(k)).sort().map((k) => [k, spec.debug[k]]));
-  return JSON.stringify({ chosen: spec.chosenEffects ?? spec.effects, debug });
-}
-
-/** One synchronous capture task of a scene: the rows it answers (indices into the scene's rows), its captures in order, and its lead. */
-export interface CaptureTask {
-  rows: number[];
-  /** Captured in this order inside ONE task. The lead comes first. */
-  order: GfxCapture[];
-  /** The mirror captures sharing one mirror key: warmed LAST over live frames, and the page goes straight from them into the task. */
-  lead: GfxCapture[];
-}
-
-/**
- * Splits a scene's rows into capture tasks. Rows with no mirror capture form the first task, ordered exactly as captureOrder (classic
- * first, classic@end last). Every distinct mirror key gets its own task holding the rows whose first mirror capture has that key: its lead
- * (those captures, first-appearance order) comes first, then the rest as captureOrder would place them. With no mirror capture at all
- * this is one task, the same as before. A row naming two mirror captures with different keys stays with the first; the other's mirror
- * then reports `compiling` inside the task, and the verdict says so. Pure.
- */
-export function captureTasks(rows: readonly PlanRow[]): CaptureTask[] {
-  const plain: number[] = [];
-  const byKey = new Map<string, number[]>();
-  rows.forEach((r, i) => {
-    const k = [r.a, r.b].map((c) => mirrorKey(c)).find((x) => x !== null) ?? null;
-    if (k === null) { plain.push(i); return; }
-    if (!byKey.has(k)) byKey.set(k, []);
-    byKey.get(k)!.push(i);
-  });
-  const tasks: CaptureTask[] = [];
-  if (plain.length > 0) tasks.push({ rows: plain, order: captureOrder(plain.map((i) => rows[i])), lead: [] });
-  for (const [k, idx] of byKey) {
-    const lead: GfxCapture[] = [];
-    for (const i of idx) for (const c of [rows[i].a, rows[i].b]) if (mirrorKey(c) === k && !lead.includes(c)) lead.push(c);
-    const rest = captureOrder(idx.map((i) => rows[i])).filter((c) => !lead.includes(c));
-    tasks.push({ rows: idx, order: [...lead, ...rest], lead });
-  }
-  return tasks;
-}
-
-/** The warm order of a task: every capture but Classic, the lead LAST (the page then goes into the task from the lead's live state). */
-export function warmOrder(t: CaptureTask): GfxCapture[] {
-  return [...t.order.filter((c) => c !== 'classic' && c !== 'classic@end' && !t.lead.includes(c)), ...t.lead];
+/** The warm order of a scene's captures: every capture but Classic (it is the state the warm starts from and the capture task ends in). */
+export function warmOrder(order: readonly GfxCapture[]): GfxCapture[] {
+  return order.filter((c) => c !== 'classic' && c !== 'classic@end');
 }
 
 /** File-name stem for a capture ('fx:ao' -> 'fx-ao', 'classic@end' -> 'classic-end'). */
@@ -928,89 +736,6 @@ export function summarize(values: readonly number[]): Summary | null {
   return { n: v.length, median: median(v)!, p95: percentile(v, 95)!, mean: v.reduce((s, x) => s + x, 0) / v.length };
 }
 
-export interface CostSample {
-  /** requestAnimationFrame interval, ms (vsync-bound: a floor, not the cost). */
-  frameMs: number[];
-  /** Sum of the SceneManager.render() CPU time (world draw plus every pipeline pass) in each frame, ms. */
-  renderCpuMs: number[];
-  /** GPU time of the world renders per frame, ms (empty when the timer extension is missing). */
-  gpuMs: number[];
-  /**
-   * Saturated GPU time per render, ms: a batch of back-to-back renders (no vsync wait) under one timer query, divided by the batch
-   * size. The GPU stays busy, so its clock stays up: in a light scene the per-frame `gpuMs` mostly measures the clock the GPU idled
-   * down to, and swings 3x between runs for the same work. Absent in older reports.
-   */
-  busyGpuMs?: number[];
-  /** CPU ms of the first render after the variant switch (compile time stand-in; one value per round). Absent in older reports. */
-  warmMs?: number;
-  /** `gfxDebug.info().shadows` read after the run (draw calls and triangles per cascade); absent when the build has no info(). */
-  shadowInfo?: unknown;
-}
-
-export interface CostSummary {
-  frames: number;
-  gpuTimer: boolean;
-  frameMs: Summary | null;
-  renderCpuMs: Summary | null;
-  gpuMs: Summary | null;
-  /** See CostSample.busyGpuMs; null when not measured. */
-  busyGpuMs?: Summary | null;
-  /** See CostSample.warmMs, over the rounds. Round 1 is the cold one (later rounds find the programs cached); null when not measured. */
-  warmMs?: Summary | null;
-  /**
-   * The warm render of ROUND 1 alone, ms: the only one that compiles (later rounds find the programs cached, so the `warmMs` median is a
-   * cached-program render). The plan's "at most 1.3x Medium" warm budget applies to THIS, not to `warmMs`. Null when not measured.
-   */
-  warmColdMs?: number | null;
-  /** The last shadowInfo any round read; absent when none did. */
-  shadowInfo?: unknown;
-}
-
-export function costSummary(rounds: readonly CostSample[]): CostSummary {
-  const cat = (pick: (r: CostSample) => number[]) => rounds.flatMap(pick);
-  const frameMs = cat((r) => r.frameMs);
-  const gpu = cat((r) => r.gpuMs);
-  const shadowInfo = [...rounds].reverse().find((r) => r.shadowInfo !== undefined && r.shadowInfo !== null)?.shadowInfo;
-  return {
-    frames: frameMs.length,
-    gpuTimer: gpu.length > 0,
-    frameMs: summarize(frameMs),
-    renderCpuMs: summarize(cat((r) => r.renderCpuMs)),
-    gpuMs: summarize(gpu),
-    busyGpuMs: summarize(cat((r) => r.busyGpuMs ?? [])),
-    warmMs: summarize(rounds.flatMap((r) => (r.warmMs === undefined ? [] : [r.warmMs]))),
-    warmColdMs: rounds[0]?.warmMs ?? null,
-    ...(shadowInfo !== undefined ? { shadowInfo } : {}),
-  };
-}
-
-/**
- * The cost pairs worth a difference column, when a run measured both sides (--cost-variants). Each reads B minus A. Empty since the
- * water pairs (water alone, water in Low, the mirror and its lever variants) went with the water effects (acgl2).
- */
-export const COST_DELTAS: ReadonlyArray<{ label: string; a: string; b: string }> = Object.freeze([]);
-
-export interface CostDeltaRow {
-  scene: string; label: string; a: string; b: string;
-  renderCpuMs: { mean: number; median: number } | null;
-  busyGpuMs: { mean: number; median: number } | null;
-  gpuMs: { mean: number; median: number } | null;
-}
-
-/** COST_DELTAS rows for every scene that measured both sides. Pure. */
-export function costDeltaRows(scenes: readonly SceneReport[]): CostDeltaRow[] {
-  const out: CostDeltaRow[] = [];
-  const diff = (a: Summary | null | undefined, b: Summary | null | undefined) => (a && b ? { mean: b.mean - a.mean, median: b.median - a.median } : null);
-  for (const s of scenes) {
-    for (const d of COST_DELTAS) {
-      const A = s.cost[d.a], B = s.cost[d.b];
-      if (!A || !B) continue;
-      out.push({ scene: s.name, ...d, renderCpuMs: diff(A.renderCpuMs, B.renderCpuMs), busyGpuMs: diff(A.busyGpuMs, B.busyGpuMs), gpuMs: diff(A.gpuMs, B.gpuMs) });
-    }
-  }
-  return out;
-}
-
 // ---------------------------------------------------------------------------------------------------------------------------------
 // Report
 
@@ -1020,27 +745,13 @@ export interface SceneReport {
   timeOfDay: number;
   /** The day group the sky actually had pinned for the captures (acDebug.pinDayGroup's `name`); absent if it reported none. */
   dayGroup?: string;
-  /** One result per expectation row that applies to the scene. Empty with --skip-ab. */
+  /** One result per expectation row that applies to the scene. */
   rows: RowResult[];
-  /**
-   * The water mirror's state read inside the capture task, right after each capture (task index per captureTasks; mirror null when no
-   * mirror was built). Absent in older reports.
-   */
-  captures?: CaptureMirrorState[];
-  cost: Record<string, CostSummary>;
-}
-
-export interface CaptureMirrorState {
-  task: number;
-  name: GfxCapture;
-  mirror: { reason: string; rendered: boolean; pendingCompiles: number; projectedFraction?: number; visibleFraction?: number } | null;
-  /** The water sky capture's state read with it (null: no capture built). Absent in older reports. */
-  sky?: CaptureSkyState | null;
 }
 
 /** A scene's report before any row or cost: its place, its time, and the day group the pin reported (`pin.name`). */
 export function newSceneReport(sc: SceneDef, pin: { name?: string | null } | null): SceneReport {
-  const rep: SceneReport = { name: sc.name, teleport: sc.teleport, timeOfDay: sc.timeOfDay, rows: [], cost: {} };
+  const rep: SceneReport = { name: sc.name, teleport: sc.teleport, timeOfDay: sc.timeOfDay, rows: [] };
   if (pin && typeof pin.name === 'string' && pin.name.length > 0) rep.dayGroup = pin.name;
   return rep;
 }
@@ -1048,7 +759,7 @@ export function newSceneReport(sc: SceneDef, pin: { name?: string | null } | nul
 export interface Report {
   tool: 'gfx-ab';
   /** Bump when the shape changes. */
-  schema: 2;
+  schema: 3;
   label: string;
   utc: string;
   /** Page origin only: AC_URL carries the account password, which never goes into a report. */
@@ -1057,11 +768,9 @@ export interface Report {
   viewport: { width: number; height: number };
   devicePixelRatio: number;
   options: {
-    frames: number; rounds: number; presets: string[]; throttle: number | null; scale: number | null;
+    presets: string[];
     expect: string | null; identicalMaxDiff: number; identicalPct: number; hudHidden: boolean; png: boolean;
   };
-  /** Pixel ratio actually in force during the frame-cost phase (null when not pinned). */
-  pinnedPixelRatio: number | null;
   scenes: SceneReport[];
   verdict: { expect: string | null; pass: boolean; failures: string[] };
 }
@@ -1073,11 +782,6 @@ export interface Report {
 export function overallVerdict(scenes: readonly SceneReport[], expect: string | null): Report['verdict'] {
   const failures: string[] = [];
   for (const s of scenes) {
-    // A mirror capture whose mirror was still compiling inside the task did not show the mirror at all: any row on it measured
-    // something else. The harness's fault (the warm did not leave the mirror live), never the renderer's.
-    for (const c of s.captures ?? []) {
-      if (c.mirror?.reason === 'compiling') failures.push(`${s.name}: ${c.name} (capture task ${c.task}) drew no mirror: its programs were still compiling inside the capture task, so every row on it is void`);
-    }
     for (const r of s.rows) {
       if (r.pass) continue;
       if (r.a === 'classic' && r.b === 'classic') failures.push(`${s.name}: control (classic vs classic) differs: ${r.reason}; the harness is not stable enough to judge anything else`);
@@ -1093,7 +797,6 @@ export function renderMarkdown(r: Report): string {
   const out: string[] = [];
   out.push(`# gfx-ab ${r.label}`, '');
   out.push(`- renderer: ${r.renderer}; viewport ${r.viewport.width}x${r.viewport.height} @ dpr ${r.devicePixelRatio}`);
-  out.push(`- frames ${r.options.frames} over ${r.options.rounds} rounds; throttle ${r.options.throttle ?? 'none'}; scale ${r.options.scale ?? 'none'}${r.pinnedPixelRatio !== null ? ` (pixel ratio ${f(r.pinnedPixelRatio, 3)})` : ''}`);
   const ab = r.scenes.some((s) => s.rows.length > 0);
   if (ab) {
     out.push('', `## Pixel A/B (tolerance ${r.options.identicalMaxDiff}/255; identical needs ${r.options.identicalPct}% of pixels within)`, '');
@@ -1104,49 +807,6 @@ export function renderMarkdown(r: Report): string {
         out.push(`| ${s.name} | ${x.table} | ${x.a} | ${x.b} | ${want} | ${x.maxDiff} | ${f(x.meanAbsDiff, 4)} | ${f(x.pctOver, 4)} | ${x.expect === 'any' ? 'info' : x.pass ? 'ok' : 'FAIL'} |`);
       }
     }
-  }
-  const cost = r.scenes.some((s) => Object.keys(s.cost).length > 0);
-  if (cost) {
-    out.push('', '## Frame cost (median / mean / p95, ms)', '');
-    // warmMs and shadowInfo are columns only when some capture measured them (an older build, or a run without shadows, has neither).
-    const all = r.scenes.flatMap((s) => Object.values(s.cost));
-    const showWarm = all.some((c) => c.warmMs);
-    const showCold = all.some((c) => c.warmColdMs !== undefined && c.warmColdMs !== null);
-    const showShadow = all.some((c) => c.shadowInfo !== undefined && c.shadowInfo !== null);
-    out.push(`| scene | preset | frames | GPU | GPU busy | render CPU | frame interval |${showWarm ? ' warm render CPU |' : ''}${showCold ? ' warm cold (round 1) |' : ''}${showShadow ? ' shadow info |' : ''}`, `|---|---|---:|---:|---:|---:|---:|${showWarm ? '---:|' : ''}${showCold ? '---:|' : ''}${showShadow ? '---|' : ''}`);
-    // Mean as well as median: a lever that re-renders every 2nd frame alternates cheap and full frames, and a median reads one of them.
-    const pair = (s: Summary | null | undefined) => (s ? `${f(s.median)} / ${f(s.mean)} / ${f(s.p95)}` : '-');
-    const shadowCell = (x: unknown) => (x === undefined || x === null ? '-' : `\`${JSON.stringify(x).replace(/\|/g, '/')}\``);
-    for (const s of r.scenes) {
-      for (const [p, c] of Object.entries(s.cost)) {
-        out.push(`| ${s.name} | ${p} | ${c.frames} | ${c.gpuTimer ? pair(c.gpuMs) : 'n/a'} | ${pair(c.busyGpuMs)} | ${pair(c.renderCpuMs)} | ${pair(c.frameMs)} |${showWarm ? ` ${pair(c.warmMs)} |` : ''}${showCold ? ` ${f(c.warmColdMs)} |` : ''}${showShadow ? ` ${shadowCell(c.shadowInfo)} |` : ''}`);
-      }
-    }
-  }
-  const deltas = costDeltaRows(r.scenes);
-  if (deltas.length > 0) {
-    out.push('', '## Cost deltas (B minus A, ms; mean / median)', '');
-    out.push('| scene | delta | A | B | render CPU | GPU busy | GPU |', '|---|---|---|---|---:|---:|---:|');
-    const d = (x: { mean: number; median: number } | null) => (x ? `${f(x.mean, 3)} / ${f(x.median, 3)}` : '-');
-    for (const x of deltas) out.push(`| ${x.scene} | ${x.label} | ${x.a} | ${x.b} | ${d(x.renderCpuMs)} | ${d(x.busyGpuMs)} | ${d(x.gpuMs)} |`);
-  }
-  const mirrors = r.scenes.flatMap((s) => (s.captures ?? []).filter((c) => c.mirror !== null).map((c) => ({ scene: s.name, ...c })));
-  if (mirrors.length > 0) {
-    out.push('', '## Water mirror inside the capture task', '');
-    out.push('| scene | task | capture | reason | rendered | pending compiles | water on screen % (projected / visible) |', '|---|---:|---|---|---|---:|---|');
-    const pct = (x: number | undefined) => (x === undefined ? '-' : f(100 * x, 2));
-    for (const m of mirrors) {
-      // The shares are the gate's last estimate: only a row the gate decided (or let through) is about this view.
-      const gated = ['rendered', 'reused', 'compiling', 'occluded', 'too-little', 'nothing-to-draw'].includes(m.mirror!.reason);
-      const share = m.mirror!.visibleFraction === undefined || !gated ? '-' : `${pct(m.mirror!.projectedFraction)} / ${pct(m.mirror!.visibleFraction)}`;
-      out.push(`| ${m.scene} | ${m.task} | ${m.name} | ${m.mirror!.reason} | ${m.mirror!.rendered} | ${m.mirror!.pendingCompiles} | ${share} |`);
-    }
-  }
-  const skies = r.scenes.flatMap((s) => (s.captures ?? []).filter((c) => c.sky != null).map((c) => ({ scene: s.name, task: c.task, name: c.name, sky: c.sky! })));
-  if (skies.length > 0) {
-    out.push('', '## Water sky capture inside the capture task (ms: slowest so far, except last full)', '');
-    out.push('| scene | task | capture | reason | pending compiles | compiles | compile ms | compile timeouts | full ms | last full ms |', '|---|---:|---|---|---:|---:|---:|---:|---:|---:|');
-    for (const k of skies) out.push(`| ${k.scene} | ${k.task} | ${k.name} | ${k.sky.reason} | ${k.sky.pendingCompiles} | ${k.sky.compiles} | ${f(k.sky.compileMs, 3)} | ${k.sky.compileTimeouts} | ${f(k.sky.fullMs, 3)} | ${f(k.sky.lastFullMs, 3)} |`);
   }
   out.push('', `Verdict: ${r.verdict.pass ? 'PASS' : 'FAIL'}${r.verdict.expect ? ` (--expect ${r.verdict.expect})` : ' (informational: --expect not set)'}`);
   for (const x of r.verdict.failures) out.push(`- ${x}`);

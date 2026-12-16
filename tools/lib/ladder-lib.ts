@@ -165,7 +165,7 @@ export interface PageState {
 
 export const readState = async (page: PerfPage): Promise<PageState> => (await page.evaluate(READ_STATE_JS)) as PageState;
 
-/** The page task that pins the world buffer to the CURRENT window.devicePixelRatio (the renderer reads DPR once at start-up, SceneManager.initRenderer, and only follows it under dynamic resolution; tools/gfx-ab.ts pinScaleJs does the same). */
+/** The page task that pins the world buffer to the CURRENT window.devicePixelRatio (the renderer reads DPR once at start-up, SceneManager.initRenderer, and only follows it under dynamic resolution). */
 export const PIN_RATIO_JS = `(() => {
   const sm = window.__ac.sceneManager; const r = sm.renderer; const c = r.domElement;
   if (sm.dynamicResolution) return { ok: false, why: 'dynamic resolution is active (the page was loaded with renderAdapt on): it would override the pin', touched: [] };

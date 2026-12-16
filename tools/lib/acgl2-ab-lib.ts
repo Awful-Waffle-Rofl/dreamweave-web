@@ -57,6 +57,12 @@ export interface ChunkOptions {
    * into the frame: the way to tell a time-driven shader or a random-driven effect from state that drifts between logins (tools/acgl2-verify-ab.ts --mode noise).
    */
   readonly variants?: boolean;
+  /**
+   * With `capture`: instead of the usual base capture, take one frame per effect vector in this list, all inside THIS task: for each vector `window.__ac.gfx.setEffects(vec)` runs synchronously,
+   * `warm` unmeasured frames follow, and the frame is read back (`out.seq[i]`: width, height, the effects in force as read back, base64 of the RGBA bytes). The clock, `Math.random` and the camera are pinned
+   * once for the whole task, so the frames differ only by the vectors (and by whatever the pins do not reach). The effects present at the task start are put back when the task ends.
+   */
+  readonly captureSeq?: ReadonlyArray<Record<string, boolean>>;
   /** With `capture`: the per-channel threshold of the repeat control's count (`out.capture.repeatOver`: pixels whose largest channel delta between the two consecutive renders of the frozen state exceeds it). Default 16. */
   readonly repeatThreshold?: number;
   /** Pin the frozen clock (performance.now) and wall clock (Date.now) to these values instead of the page's own readings at the task start (frozen time only). */
@@ -73,7 +79,27 @@ export const NOISE_THRESHOLDS: readonly number[] = [0, 4, 8, 16, 32, 64];
 export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOptions = {}): string {
   if (arm !== ACGL2_ARM) throw new Error(`unknown arm '${arm}' (the only arm is '${ACGL2_ARM}')`);
   const repeatThr = opts.repeatThreshold ?? 16, variantsPx = opts.variants === true, clockPin = opts.clockMs, datePin = opts.dateMs;
+  const seqVecs = opts.captureSeq === undefined ? null : JSON.stringify(opts.captureSeq);
   const liveTime = opts.liveTime === true, timedOnly = opts.timedOnly === true, capturePx = opts.capture === true;
+  const seqBlock = seqVecs === null ? '' : `
+      const seqList = ${seqVecs};
+        const g = ac.gfx;
+        if (!g || typeof g.setEffects !== 'function') return { ok: false, why: 'window.__ac.gfx is missing' };
+        const fx0 = { ...g.get().effects };
+        out.seq = [];
+        try {
+          for (const vec of seqList) {
+            g.setEffects(vec, { persist: false });
+            const inForce = { ...g.get().effects };
+            for (let i = 0; i < ${warm}; i++) one(false);
+            grab();
+            const f = grab();
+            let sb = ''; for (let i = 0; i < f.length; i += 0x8000) sb += String.fromCharCode.apply(null, f.subarray(i, i + 0x8000));
+            out.seq.push({ w, h, effects: inForce, effectsAfter: { ...g.get().effects }, b64: btoa(sb) });
+          }
+        } finally { g.setEffects(fx0, { persist: false }); }
+        return out;
+      `;
   return `(() => {
   const T = window.__twin, ac = window.__ac, dbg = window.acDebug;
   if (!T || typeof T.loop !== 'function') return { ok: false, why: 'no game loop hook' };
@@ -127,6 +153,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
     if (${capturePx}) {
       const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
       const grab = () => { reseed(); window.requestAnimationFrame = () => 0; try { sm.render(); } finally { window.requestAnimationFrame = realRaf; } gl.finish(); const b = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, b); return b; };
+      ${seqBlock}
       grab();
       const a = grab(), b = grab();
       let same = true; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) { same = false; break; }
