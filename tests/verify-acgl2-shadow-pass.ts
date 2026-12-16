@@ -8,6 +8,7 @@ import {
   PIPE_MESH_ALPHA, PIPE_MESH_OPAQUE, PIPE_SHADOW, PIPE_SHADOW_CLIP, PIPELINE_COUNT, REC_INTS, SURF_CLIP, SURF_NO_CAST, SURF_OPAQUE, TEX_UNIT_SHADOW, partCasterBits,
 } from '../packages/acgl2/src/index.js';
 import { addChain, addMesh, blockId, frame, matrix, rig, type Rig } from './_harness/acgl2WorldRig.ts';
+import type { FrameInput } from '../packages/acgl2/src/index.js';
 
 const CLASS_OF_SLOT = [SURF_OPAQUE, SURF_CLIP, SURF_NO_CAST];
 
@@ -271,5 +272,62 @@ describe('acgl2 owns the near cascade map', () => {
     const from = r.fake.log.length;
     r.a.drawOpaque({ framebuffer: null, width: 64, height: 64 } as never);
     expect(r.fake.since(from).some((c) => c.name === 'bindTexture' && c.args[1] === own)).toBe(true);
+  });
+});
+
+describe('the water land programs receive the sun shadow (High draws the whole terrain with landWater / landWater2)', () => {
+  // With the water effect on (High) `landWater` or `landWater2` draws every terrain block in place of `land` (Acgl2.waterSwapIn). The receiver uniforms went only to `land`, so the High ground had no
+  // shadow at all while objects, drawn by `mesh`, kept theirs. This pins what the terrain program the frame binds actually RECEIVES: u_shA.x = 1, the strength, and the map matrix.
+  type Loc = { name?: string; program?: unknown } | null;
+  const target = { framebuffer: null, width: 64, height: 64 };
+  const water = (level: number): NonNullable<FrameInput['water']> => ({ level, time: 3, loadRadius: 5, skyH: [0.7, 0.8, 0.9], skyZ: [0.1, 0.2, 0.9], skyOk: true });
+  const fr = (level: number): FrameInput => ({ ...frame([50, 50, -30]), water: water(level) });
+  type Priv = { waterProgs: { get(n: string): { handle: unknown } }; water2Progs: { get(n: string): { handle: unknown } } };
+
+  function receiverCalls(level: number): { program: unknown; shA: number[][]; mats: number } {
+    const r = shadowRig();
+    // two frames compile and link the water programs (level 2 also its own set); the third draws with them
+    for (let i = 0; i < 3; i++) { r.a.beginFrame(fr(level)); r.a.drawOpaque(target as never); }
+    const priv = r.a as unknown as Priv;
+    const program = level === 2 ? priv.water2Progs.get('landWater2').handle : priv.waterProgs.get('landWater').handle;
+    r.a.beginFrame(fr(level));
+    r.a.setShadowReceiver({ map: MAP, sun: [0, 1, 0], strength: 0.7, offset: 0.1, bias: 0.002 });
+    r.fake.log.length = 0;
+    r.a.drawOpaque(target as never);
+    const mine = (c: { args: unknown[] }, n: string): boolean => { const l = c.args[0] as Loc; return l !== null && l.name === n && l.program === program; };
+    return {
+      program,
+      shA: r.fake.log.filter((c) => c.name === 'uniform4fv' && mine(c, 'u_shA')).map((c) => Array.from(c.args[1] as ArrayLike<number>)),
+      mats: r.fake.log.filter((c) => c.name === 'uniformMatrix4fv' && mine(c, 'u_shMat')).length,
+    };
+  }
+
+  for (const level of [1, 2]) {
+    it(`water level ${level}: the program that draws the terrain gets the receiver on, with the strength, offset and bias, and the map matrix`, () => {
+      const got = receiverCalls(level);
+      expect(got.program).toBeDefined();
+      expect(got.shA.length).toBeGreaterThan(0);
+      const last = got.shA[got.shA.length - 1];
+      expect(last[0]).toBe(1);
+      expect(last[1]).toBeCloseTo(0.7, 5);
+      expect(last[2]).toBeCloseTo(0.1, 5);
+      expect(last[3]).toBeCloseTo(0.002, 5);
+      expect(got.mats).toBeGreaterThan(0);
+    });
+  }
+
+  it('a frame with no receiver turns the water land program back off', () => {
+    const r = shadowRig();
+    for (let i = 0; i < 3; i++) { r.a.beginFrame(fr(1)); r.a.drawOpaque(target as never); }
+    r.a.beginFrame(fr(1));
+    r.a.setShadowReceiver({ map: MAP, sun: [0, 1, 0], strength: 0.7, offset: 0.1, bias: 0.002 });
+    r.a.drawOpaque(target as never);
+    r.a.beginFrame(fr(1)); // no receiver this frame
+    r.fake.log.length = 0;
+    r.a.drawOpaque(target as never);
+    const program = (r.a as unknown as Priv).waterProgs.get('landWater').handle;
+    const shA = r.fake.log.filter((c) => c.name === 'uniform4fv' && (c.args[0] as Loc)?.name === 'u_shA' && (c.args[0] as Loc)?.program === program).map((c) => Array.from(c.args[1] as ArrayLike<number>));
+    expect(shA.length).toBeGreaterThan(0);
+    for (const v of shA) expect(v[0]).toBe(0);
   });
 });
