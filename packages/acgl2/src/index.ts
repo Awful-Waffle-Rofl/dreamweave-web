@@ -691,18 +691,16 @@ export class Acgl2 {
   /** True when the programs finished linking (poll before the first frame to avoid a blocking link wait). */
   programsReady(): boolean { return this.programs ? this.programs.ready() : false; }
 
-  /** The live program sets (a reused list: the frame path asks every frame and allocates nothing). */
-  private gradeSets(): ProgramSet[] {
+  /**
+   * The live program sets, in a fixed five-slot list (null where a set does not exist): the frame path asks every frame and allocates nothing. The length never changes, so the backing
+   * store is never freed and regrown (a `length = 0` then `push` allocates every frame).
+   */
+  private gradeSets(): ReadonlyArray<ProgramSet | null> {
     const out = this.gradeScratch;
-    out.length = 0;
-    if (this.programs) out.push(this.programs);
-    if (this.fadeSet !== null) out.push(this.fadeSet);
-    if (this.swaySet !== null) out.push(this.swaySet);
-    if (this.waterProgs !== null) out.push(this.waterProgs);
-    if (this.water2Progs !== null) out.push(this.water2Progs);
+    out[0] = this.programs ?? null; out[1] = this.fadeSet; out[2] = this.swaySet; out[3] = this.waterProgs; out[4] = this.water2Progs;
     return out;
   }
-  private readonly gradeScratch: ProgramSet[] = [];
+  private readonly gradeScratch: Array<ProgramSet | null> = [null, null, null, null, null];
 
   /**
    * The inline colour grade (the grade as a compiled twin of each scene program, shaders/gradeInline.ts): `ready` when every program set has linked its twins, `pending` while they compile
@@ -716,7 +714,9 @@ export class Acgl2 {
     this.gradeAsked = true;
     const sets = this.gradeSets();
     let pending = false;
-    for (const s of sets) {
+    for (let i = 0; i < sets.length; i++) {
+      const s = sets[i];
+      if (s === null) continue;
       if (s !== this.programs && s.compiling) continue; // a feature set still linking (fade, sway, water): `finishSet` resolves its twins with its plain programs, so the frame does not drop out of the grade for it
       s.enableGradeTwins();
       if (s.twinsLinked()) continue;
@@ -736,7 +736,8 @@ export class Acgl2 {
     if (this.gradeFailure !== null) return;
     this.gradeFailure = fail;
     console.warn(`[acgl2] the inline colour grade programs failed to link; the grade runs as a post stage (${fail})`);
-    for (const t of this.gradeSets()) t.disposeTwins();
+    const sets = this.gradeSets();
+    for (let i = 0; i < sets.length; i++) sets[i]?.disposeTwins();
     this.gradeApply(false);
     this.rebuildTable(); // a table built over twin handles that are now deleted
   }
@@ -748,7 +749,8 @@ export class Acgl2 {
   private gradeApply(on: boolean): void {
     let changed = on !== this.gradeUsing;
     this.gradeUsing = on;
-    for (const s of this.gradeSets()) if (s.useGrade(on)) changed = true;
+    const sets = this.gradeSets();
+    for (let i = 0; i < sets.length; i++) { const t = sets[i]; if (t !== null && t.useGrade(on)) changed = true; } // indexed: a for-of allocates its iterator every frame
     if (!changed) return;
     this.rebuildTable();
     this.shadowPass?.invalidate();
@@ -757,7 +759,7 @@ export class Acgl2 {
   /** The standard table holds program handles: rebuild it over what is bound now (before the programs finish, `finishPrograms` builds it). */
   private rebuildTable(): void {
     this.a2cTable = null;
-    this.pipelines = this.programsDone && this.healthState.ok ? makeStandardPipelines(this.gl, this.programs, this.pipelineOptions()) : null;
+    this.pipelines = this.programs && this.programsDone && this.healthState.ok ? makeStandardPipelines(this.gl, this.programs, this.pipelineOptions()) : null;
   }
 
   /** A program set built for a feature that came on late: it starts its grade twins with its plain programs while the inline grade is in play, so its first draw is already graded. */
