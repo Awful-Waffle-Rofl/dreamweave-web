@@ -10,7 +10,8 @@
  */
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import { PIPE_LAND, type FrameInput } from '../packages/acgl2/src/index.js';
+import { PIPE_LAND, PIPE_MESH_CLIP, type FrameInput } from '../packages/acgl2/src/index.js';
+import { PASS_CLIP_A2C } from '../packages/acgl2/src/shaders/common.js';
 import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.js';
 import { TEX_UNIT_WATER, WATER_SKY_CUBE_UNIT } from '../packages/acgl2/src/gl/Units.js';
 import { programSources, waterLevel2ProgramSources, waterProgramSources } from '../packages/acgl2/src/shaders/index.js';
@@ -334,6 +335,38 @@ describe('Acgl2 frame path: level 2 on, level 1, and off', () => {
     for (const c of r.fake.log) { if (c.name === 'activeTexture') unit = (c.args[0] as number) - gl.TEXTURE0; else if (c.name === 'bindTexture' && c.args[0] === gl.TEXTURE_CUBE_MAP) bound.push([unit, c.args[1]]); }
     expect(bound.some(([u, t]) => u === WATER_SKY_CUBE_UNIT && t === cubeTexOf(r))).toBe(true);
     expect(WATER_SKY_CUBE_UNIT).not.toBe(TEX_UNIT_WATER);
+  });
+  it('E11 x E9: with the foliage effect on and a multisampled target, the world list draws with the A2C table and its land slot is still landWater (level 1) or landWater2 (level 2), put back after', () => {
+    const msTarget = { framebuffer: null, width: 640, height: 480, samples: 4 };
+    const fa = (w: NonNullable<FrameInput['water']>): FrameInput => ({ ...frame([0, 0, 0]), water: w, foliageA2c: true });
+    const drawn = (r: ReturnType<typeof rig>): { land: unknown; clipPass: number; table: unknown } => {
+      const seen = { land: 'none' as unknown, clipPass: -1, table: null as unknown };
+      const exec = r.a.executor.execute.bind(r.a.executor);
+      r.a.executor.execute = ((list: Int32Array, count: number, ctx: { pipelines: readonly { program: unknown; pass: number }[] }, ...rest: unknown[]) => {
+        seen.land = ctx.pipelines[PIPE_LAND].program; seen.clipPass = ctx.pipelines[PIPE_MESH_CLIP].pass; seen.table = ctx.pipelines;
+        return (exec as (...a: unknown[]) => unknown)(list, count, ctx, ...rest);
+      }) as typeof r.a.executor.execute;
+      r.a.drawOpaque(msTarget);
+      r.a.executor.execute = exec as typeof r.a.executor.execute;
+      return seen;
+    };
+    for (const level of [1, 2]) {
+      const r = rig();
+      for (let i = 0; i < 4; i++) { r.a.beginFrame(fa(water({ level }))); r.a.drawOpaque(msTarget); } // compile, then link both water programs
+      expect(r.a.waterDrawing).toBe(true);
+      expect(r.a.water2Drawing).toBe(level === 2);
+      const priv = r.a as unknown as { water2Progs: { get(n: string): unknown } | null; waterProgs: { get(n: string): unknown } };
+      const want = level === 2 ? priv.water2Progs!.get('landWater2') : priv.waterProgs.get('landWater');
+      const plain = r.a.standardPipelines()![PIPE_LAND].program;
+      r.a.beginFrame(fa(water({ level })));
+      const seen = drawn(r);
+      expect(seen.table, `level ${level}: the list is drawn with the A2C copy, not the standard table`).not.toBe(r.a.standardPipelines());
+      expect(seen.clipPass, 'control: this is the A2C table').toBe(PASS_CLIP_A2C);
+      expect(want).toBeTruthy();
+      expect(seen.land, `level ${level}: the land slot of the table the list draws with`).toBe(want);
+      expect(seen.land).not.toBe(plain);
+      expect(r.a.standardPipelines()![PIPE_LAND].program, 'the standard table keeps the plain land program').toBe(plain);
+    }
   });
   it('THE CUBE LIFECYCLE: made while level 2 is asked for, then on the way down (level 1, or off) it is UNBOUND from its unit and only then deleted, the program freed, the probe off the list', () => {
     for (const down of [water({ level: 1 }), undefined]) {
