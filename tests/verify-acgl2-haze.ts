@@ -93,7 +93,11 @@ describe('consumers: which programs mix the haze colour', () => {
     expect(f).toContain('vec3 acFogColor() {');
     expect(f).toContain('textureLod( u_hazeCube');
     expect(f).toContain('g_hazeRel = v_rel;');
-    expect(f.indexOf('g_hazeRel = v_rel;'), 'the ray is set at the top of main, before any colour call').toBeLessThan(f.indexOf('retailColor(', f.indexOf('void main()')));
+    const mainAt = f.indexOf('void main()');
+    const colourCall = f.slice(mainAt).search(/retailColor\w*\(/); // retailColorCeil( / retailColorDetailCeil( since E5; retailColor( survives only as a forwarder outside main
+    expect(mainAt).toBeGreaterThanOrEqual(0);
+    expect(colourCall, 'main calls a retailColor* function').toBeGreaterThanOrEqual(0);
+    expect(f.indexOf('g_hazeRel = v_rel;'), 'the ray is set at the top of main, before any colour call').toBeLessThan(mainAt + colourCall);
   };
   it.each(['land', 'mesh', 'cell'])('%s reads the cube through the fog mix', (name) => { hazeFragment(byName(programs, name)); });
   it.each(['meshMulti', 'cellMulti'])('the gl_DrawID variant %s carries the same change', (name) => {
@@ -114,15 +118,19 @@ describe('consumers: which programs mix the haze colour', () => {
     expect(p).toContain('vec3 acFogColor() { return u_fogColor.rgb; }');
     expect(norm(byName(programs, 'horizon').fragment)).not.toContain('acFogColor');
   });
-  it('retailColor and retailColorDetail take the fog colour from acFogColor() (a revert to u_fogColor.rgb would leave the haze unreachable)', () => {
+  it('retailColorCeil and retailColorDetailCeil (the bodies behind retailColor and retailColorDetail since E5) take the fog colour from acFogColor() (a revert to u_fogColor.rgb would leave the haze unreachable)', () => {
     const path = norm(byName(programs, 'mesh').fragment);
-    const d = path.indexOf('vec3 retailColorDetail(');
-    expect(path.indexOf('vec3 retailColor(')).toBeGreaterThanOrEqual(0);
-    expect(d).toBeGreaterThan(0);
-    for (const body of [path.slice(path.indexOf('vec3 retailColor('), d), path.slice(d, path.indexOf('void main()', d))]) {
+    const c = path.indexOf('vec3 retailColorCeil('), cEnd = path.indexOf('vec3 retailColor(');
+    const d = path.indexOf('vec3 retailColorDetailCeil('), dEnd = path.indexOf('vec3 retailColorDetail(');
+    expect(c).toBeGreaterThanOrEqual(0); expect(cEnd).toBeGreaterThan(c);
+    expect(d).toBeGreaterThan(0); expect(dEnd).toBeGreaterThan(d);
+    for (const body of [path.slice(c, cEnd), path.slice(d, dEnd)]) {
       expect(body).toContain('acFogColor()');
       expect(body).not.toContain('u_fogColor');
     }
+    // the forwarders add no fog of their own: each is a one-line call into its Ceil body with the retail ceiling 1.0
+    expect(path.slice(cEnd, cEnd + 200)).toContain('return retailColorCeil(');
+    expect(path.slice(dEnd, dEnd + 300)).toContain('return retailColorDetailCeil(');
   });
   it('the detail fragment mixes both its dst and src toward the same haze fog colour', () => {
     const f = norm(byName(programs, 'mesh').fragment);
@@ -136,7 +144,7 @@ describe('FRAME_OFFSET: no two members share a float', () => {
   // the first test, so a new slot cannot be claimed without being placed on this map (PR 730 hdrCeiling and 733 sway both wanted a slot another PR had taken).
   const WIDTH: Record<string, number> = {
     viewProj: 16, sunDir: 3, landTexScale: 1, sunColor: 3, mipBias: 1, ambient: 3, objectAmbientScale: 1, fogColor: 3, fogEnabled: 1, fogNear: 1, fogFar: 1, outputSrgb: 1, time: 1,
-    detailBuilding: 1, detailEnvironment: 1, hemi: 1, haze: 1,
+    detailBuilding: 1, detailEnvironment: 1, hemi: 1, hdrCeiling: 1, haze: 1,
   };
   it('every member has a declared width, and no float is claimed twice or past the block', () => {
     const owner = new Map<number, string>();

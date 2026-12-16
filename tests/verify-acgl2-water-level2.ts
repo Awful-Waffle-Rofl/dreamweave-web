@@ -1,7 +1,7 @@
 /**
  * acgl2 Enhanced water, level 2 (E12, docs/acgl2-dropped-enhanced.md section 12): sky reflection, ripples, sun and moon glints, shore foam and depth tint on Medium and High, on top of E11's level 1.
  * Each link of the path is pinned where it can break:
- *   1. OFF = E11's look: the level 1 `landWater` text (and the plain `land` text) is byte for byte what E11's head produced (sha256 taken from b9b07e994 by running its own `waterProgramSources`);
+ *   1. OFF = E11's look: the level 1 `landWater` text (and the plain `land` text) is byte for byte what the batch tree produced up to and including the E11 merge, i.e. with E12's shader hunks reverted (sha256 re-derived for batch B; see the comment at the pin);
  *   2. the level 2 text: its own program, a Water block that grows, a sampler for the cube, the shipped final colour driven by the water share and the fine-block flag;
  *   3. the GLSL terms EVALUATED from the shipped text against values worked by hand from the OLD formulas (95ea11c5 water/patch.ts), so a swapped constant or a lost term fails;
  *   4. the real frame path: the gate (level 2 and up only), the sky cube's life (made only while level 2 is asked for, bound for the draw, unbound then freed when it goes off), the program's own failure,
@@ -162,12 +162,17 @@ describe('level 2 GLSL terms EVALUATED from the shipped text, against the old fo
         return lerp(c, Math.min(lerp(body, tinted, fr) + g[i], 1), weight);
       });
     };
-    near(comp(lit, 0.5, refl, glint, 0.2, 0, 0), want(0.5, 0.2, 0, 0));
-    near(comp(lit, 1, refl, glint, 0.2, 0, 1), want(1, 0.2, 0, 1)); // the real sky weighs the hue tint 0.2
-    near(comp(lit, 1, refl, glint, 0.3, 1, 0), want(1, 0.3, 1, 0)); // night
-    near(comp(lit, 0, refl, glint, 0.3, 0, 0), lit); // no water share: the lit colour untouched
-    near(comp(lit, 1, refl, [0.9, 0.9, 0.9], 0.3, 0, 0), want(1, 0.3, 0, 0, [0.9, 0.9, 0.9])); // the clamp
-    expect(Math.max(...(comp(lit, 1, refl, [0.9, 0.9, 0.9], 0.3, 0, 0) as number[]))).toBe(1);
+    near(comp(lit, 0.5, refl, glint, 0.2, 0, 0, 1), want(0.5, 0.2, 0, 0));
+    near(comp(lit, 1, refl, glint, 0.2, 0, 1, 1), want(1, 0.2, 0, 1)); // the real sky weighs the hue tint 0.2
+    near(comp(lit, 1, refl, glint, 0.3, 1, 0, 1), want(1, 0.3, 1, 0)); // night
+    near(comp(lit, 0, refl, glint, 0.3, 0, 0, 1), lit); // no water share: the lit colour untouched
+    near(comp(lit, 1, refl, [0.9, 0.9, 0.9], 0.3, 0, 0, 1), want(1, 0.3, 0, 0, [0.9, 0.9, 0.9])); // the clamp
+    expect(Math.max(...(comp(lit, 1, refl, [0.9, 0.9, 0.9], 0.3, 0, 0, 1) as number[]))).toBe(1);
+    // E5: the clamp is the frame's HDR ceiling, not a hard 1.0: with the ceiling at 1.3 a glint above 1.0 survives, capped at 1.3, and below 1.0 nothing changes
+    const bloom = comp(lit, 1, refl, [0.9, 0.9, 0.9], 0.3, 0, 0, 1.3) as number[];
+    expect(Math.max(...bloom)).toBeGreaterThan(1.0); expect(Math.max(...bloom)).toBeLessThanOrEqual(1.3);
+    near(comp(lit, 1, refl, [3, 3, 3], 0.3, 0, 0, 1.3), [1.3, 1.3, 1.3]);
+    near(comp(lit, 0.5, refl, glint, 0.2, 0, 0, 1.3), want(0.5, 0.2, 0, 0));
   });
   it('the depth tint presets are the OLD linear multipliers, sRGB-encoded for acgl2s display-space light (uniforms.ts:132: fresh, sea, running; 0x11 fresh, 0x12-0x14 sea, 0x10 running)', () => {
     const nums = (s: string): number[] => [...s.matchAll(/vec3\( ([\d.]+), ([\d.]+), ([\d.]+) \)/g)].map((m) => [Number(m[1]), Number(m[2]), Number(m[3])]).flat();
@@ -336,6 +341,31 @@ describe('Acgl2 frame path: level 2 on, level 1, and off', () => {
     expect(bound.some(([u, t]) => u === WATER_SKY_CUBE_UNIT && t === cubeTexOf(r))).toBe(true);
     expect(WATER_SKY_CUBE_UNIT).not.toBe(TEX_UNIT_WATER);
   });
+  it('E5 and E14 reach the water colour paths: the lit clamp, the foam clamp and the glint cap read Frame.look.y, the fog mix reads acFogColor() (no hard 1.0, no u_fogColor), at level 1 and level 2', () => {
+    const slice = (src: string, from: string): string => {
+      const at = src.indexOf(from);
+      expect(at, from).toBeGreaterThanOrEqual(0);
+      const open = src.indexOf('{', at);
+      let depth = 0, i = open;
+      for (; i < src.length; i++) { if (src[i] === '{') depth++; else if (src[i] === '}' && --depth === 0) break; }
+      return src.slice(at, i + 1);
+    };
+    const l2 = waterLevel2ProgramSources(PARAMS)[0].fragment;
+    const w2 = slice(l2, 'vec3 retailColorWater2(');
+    expect((w2.match(/u_look\.y/g) ?? []).length, 'lit clamp and foam clamp').toBeGreaterThanOrEqual(3); // lit, foam, and the composite call
+    expect(w2).toContain('acFogColor()');
+    expect(w2).not.toContain('u_fogColor');
+    expect(w2).not.toMatch(/0\.0,\s*1\.0\s*\)/);
+    expect(w2).toMatch(/dwWaShadeComposite\([^;]*u_look\.y \)/); // the glint cap
+    expect(slice(l2, 'vec3 dwWaShadeComposite(')).not.toMatch(/vec3\(\s*1\.0\s*\)\s*\)/);
+    for (const [name, frag] of [['level 1', waterProgramSources(PARAMS)[0].fragment], ['level 2 (shares it)', l2]] as const) {
+      const w1 = slice(frag, 'vec3 retailColorWater(');
+      expect(w1, name).toContain('u_look.y');
+      expect(w1, name).toContain('acFogColor()');
+      expect(w1, name).not.toContain('u_fogColor');
+      expect(w1, name).not.toMatch(/0\.0,\s*1\.0\s*\)/);
+    }
+  });
   it('E11 x E9: with the foliage effect on and a multisampled target, the world list draws with the A2C table and its land slot is still landWater (level 1) or landWater2 (level 2), put back after', () => {
     const msTarget = { framebuffer: null, width: 640, height: 480, samples: 4 };
     const fa = (w: NonNullable<FrameInput['water']>): FrameInput => ({ ...frame([0, 0, 0]), water: w, foliageA2c: true });
@@ -366,6 +396,12 @@ describe('Acgl2 frame path: level 2 on, level 1, and off', () => {
       expect(seen.land, `level ${level}: the land slot of the table the list draws with`).toBe(want);
       expect(seen.land).not.toBe(plain);
       expect(r.a.standardPipelines()![PIPE_LAND].program, 'the standard table keeps the plain land program').toBe(plain);
+      // swap-out restores the table the list drew with: the CACHED A2C copy must have its plain land slot back (a swap-out on the standard table would leave the water program in it)
+      expect((seen.table as { program: unknown }[])[PIPE_LAND].program, `level ${level}: the A2C table's land slot after the list`).toBe(plain);
+      r.a.beginFrame({ ...frame([0, 0, 0]), foliageA2c: true }); // water off, foliage still on: the next list uses the same cached table
+      const off = drawn(r);
+      expect(off.table, 'the same cached A2C table').toBe(seen.table);
+      expect(off.land, `level ${level}: water off draws the plain land program through the cached A2C table`).toBe(plain);
     }
   });
   it('THE CUBE LIFECYCLE: made while level 2 is asked for, then on the way down (level 1, or off) it is UNBOUND from its unit and only then deleted, the program freed, the probe off the list', () => {

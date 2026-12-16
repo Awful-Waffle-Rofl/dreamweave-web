@@ -235,11 +235,11 @@ export const GLSL_WA_REFL_TINT_WEIGHT = `float dwWaReflTintWeight( float skyOn )
 
 /**
  * The water's colour at a fragment of water share `weight`: the lit colour `lit` against the Fresnel mix of itself and the reflected sky `refl` (hue-tinted by the lit colour, so a dark sea does not wash to the sky's grey),
- * plus the glints, clamped to the display range, mixed in by the share. Pure (float and vec3 only) so a test can evaluate the shipped text. patch.ts:325-334.
+ * plus the glints, clamped at `ceil` (the frame's HDR light ceiling, Frame.look.y: 1.0 unless the E5 effect is on, so the lit and glinting water follow the same ceiling as every other lit path), mixed in by the share. Pure (float and vec3 only) so a test can evaluate the shipped text. patch.ts:325-334.
  */
-export const GLSL_WA_SHADE_COMPOSITE = `vec3 dwWaShadeComposite( vec3 lit, float weight, vec3 refl, vec3 glint, float fr, float night, float skyOn ) {
+export const GLSL_WA_SHADE_COMPOSITE = `vec3 dwWaShadeComposite( vec3 lit, float weight, vec3 refl, vec3 glint, float fr, float night, float skyOn, float ceil ) {
   vec3 tinted = refl * mix( vec3( 1.0 ), lit / max( max( lit.r, max( lit.g, lit.b ) ), 0.05 ), dwWaReflTintWeight( skyOn ) );
-  vec3 w2 = min( dwWaFresnelMix( lit, tinted, fr, night ) + glint, vec3( 1.0 ) );
+  vec3 w2 = min( dwWaFresnelMix( lit, tinted, fr, night ) + glint, vec3( ceil ) );
   return mix( lit, w2, weight );
 }`;
 
@@ -279,7 +279,7 @@ vec3 retailColorWater2( vec3 texel, vec3 light, vec2 vfog, vec3 rel, float weigh
   vec3 r = reflect( - V, N );
   vec3 refl = dwWaSkyAt( r, u_waSkyH.rgb, u_waSkyZ.rgb, skyOn );
   float fr = dwWaReflCap( dwWaSchlick( dot( N, V ) ), night ) * max( u_waSkyH.w, skyOn ); // no real sky colours yet (no tint, no cube): no reflection
-  vec3 c = dwWaShadeComposite( lit, weight, refl, dwWaGlints( r, u_waSun.xyz, u_waSunCol.rgb, u_waMoon0, u_waMoon1 ), fr, night, skyOn );
+  vec3 c = dwWaShadeComposite( lit, weight, refl, dwWaGlints( r, u_waSun.xyz, u_waSunCol.rgb, u_waMoon0, u_waMoon1 ), fr, night, skyOn, u_look.y );
   if ( fine && weight > ${f(WATER_FOAM_BAND[0])} && weight < ${f(WATER_FOAM_BAND[1])} ) c = mix( c, clamp( ${v3(WATER_LOOK2.foamColor)} * light, 0.0, u_look.y ), dwWaFoamWeight( weight, np, dist ) );
   float fgf = vfog.x / vfog.y;
   vec3 fogged = fgf > 0.0 ? mix( c, acFogColor(), fgf ) : c; // E14: the haze-tinted fog colour (u_fogColor.rgb with the tint off)
