@@ -67,9 +67,6 @@ describe('DatMiss epoch', () => {
   });
 });
 
-describe('MaterialFactory across a streamed-DAT miss', () => {
-
-});
 
 describe('ServerObjectManager.partsArrived', () => {
   function data(overrides: Partial<CreateObjectData> = {}): CreateObjectData {
