@@ -31,7 +31,9 @@ class StreamedDat {
   private readonly here = new Set<number>();
   add(id: number, bytes: ArrayBuffer, resident = false): this { this.files.set(id, bytes); if (resident) this.here.add(id); return this; }
   arrive(id: number): void { this.here.add(id); }
+  readonly reads = new Map<number, number>();
   getFileData(id: number): ArrayBuffer | null {
+    this.reads.set(id, (this.reads.get(id) ?? 0) + 1);
     const f = this.files.get(id);
     if (!f) return null;
     if (!this.here.has(id)) { noteDatMiss(); return null; }
@@ -190,6 +192,11 @@ describe('acgl2 ModelLib: Very High decodes the highres level', () => {
     expect(r.sideOf(b.slot)).toBe(PORTAL_PX); // the High level meanwhile, not a flat colour
     expect(hiresCalls(r)).toEqual([]); // a residency peek, no read counted as a miss
     expect(r.lib.stats.degradedBindings).toBe(0);
+    expect(r.hifi.reads.get(L0) ?? 0).toBe(0); // nothing is read inside the build ...
+    r.lib.stepLevel();
+    expect(r.hifi.reads.get(L0)).toBe(1); // ... the frame step asks the store for the leaf once (the streamer only fetched what it walked while Very High was on)
+    r.lib.stepLevel(); r.lib.retryOnArrival();
+    expect(r.hifi.reads.get(L0)).toBe(1); // and never again: the arrival signal retries
     r.lib.retryOnArrival(); // some other file arrived
     expect(r.sideOf(b.slot)).toBe(PORTAL_PX);
     expect(hiresCalls(r)).toEqual([]);

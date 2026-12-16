@@ -81,6 +81,7 @@ const STATE_JS = `(() => {
     heldBytes: sum ? sum.heldBytes : null, budgetBytes: sum ? sum.budgetBytes : null,
     buckets: sum ? sum.buckets.map((b) => ({ w: b.w, h: b.h, live: b.live })) : null,
     liveLayers: sum ? sum.buckets.reduce((a, b) => a + b.live, 0) : null,
+    liveBytes: sum ? sum.buckets.reduce((a, b) => a + b.live * b.w * b.h * 4, 0) : null,
     jsHeap: mem, libHighRes: lib && typeof lib.highRes === 'boolean' ? lib.highRes : null,
     levelPending: lib && typeof lib.levelPending === 'number' ? lib.levelPending : null,
     hiWanted: lib && typeof lib.highResPending === 'number' ? lib.highResPending : null, hiBindings,
@@ -105,7 +106,7 @@ async function waitSettled(page: BuildPage, maxMs: number, log: (s: string) => v
 }
 
 interface StateRead {
-  heldBytes: number | null; budgetBytes: number | null; buckets: Array<{ w: number; h: number; live: number }> | null; liveLayers: number | null; jsHeap: number | null;
+  liveBytes: number | null; heldBytes: number | null; budgetBytes: number | null; buckets: Array<{ w: number; h: number; live: number }> | null; liveLayers: number | null; jsHeap: number | null;
   libHighRes: boolean | null; levelPending: number | null; hiWanted: number | null; hiBindings: number | null;
 }
 
@@ -118,6 +119,22 @@ const captureJs = (name: string): string => `(() => {
   const k = window.__hiresCaps || (window.__hiresCaps = { w, h, got: {} });
   k.w = w; k.h = h; k.got[${JSON.stringify(name)}] = px;
   return { w, h };
+})()`;
+
+/** Render until two successive frames are identical (streaming and fades done), at most `tries` times; returns the last difference share. */
+const stabilizeJs = (tries: number, waitMs: number): string => `(async () => {
+  const sm = window.__ac.sceneManager; const gl = sm.renderer.getContext();
+  const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+  const grab = () => { sm.render(); const px = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px); return px; };
+  let prev = grab(); let share = 1;
+  for (let t = 0; t < ${tries}; t++) {
+    await new Promise((r) => setTimeout(r, ${waitMs}));
+    const cur = grab(); let n = 0;
+    for (let i = 0; i < cur.length; i += 4) if (Math.abs(cur[i] - prev[i]) + Math.abs(cur[i + 1] - prev[i + 1]) + Math.abs(cur[i + 2] - prev[i + 2]) > 4) n++;
+    share = n / (cur.length / 4); prev = cur;
+    if (n === 0) return { stable: true, share, tries: t + 1 };
+  }
+  return { stable: false, share, tries: ${tries} };
 })()`;
 
 const pngJs = (name: string): string => `(() => {
@@ -212,13 +229,18 @@ async function main(): Promise<number> {
           };
           // 1. captures. High first (the dat is not even mounted yet), then Very High once the level settled, then High again (the reversibility and noise floor).
           const switchOff = await sw(false);
+          const stab0 = await page.evaluate(stabilizeJs(30, 1000)) as { stable: boolean; share: number };
+          logR(`[hires-ab] ${sc.name}: High frame stable ${stab0.stable} (last frame-to-frame share ${stab0.share})`);
           const stateOff = await page.evaluate(STATE_JS) as StateRead;
           await page.evaluate(captureJs('high'));
           const switchOn = await sw(true);
           const settledOn = await waitSettled(page, 90_000, logR);
+          const stab1 = await page.evaluate(stabilizeJs(20, 1000)) as { stable: boolean; share: number };
+          logR(`[hires-ab] ${sc.name}: Very High frame stable ${stab1.stable} (share ${stab1.share})`);
           await page.evaluate(captureJs('veryhigh'));
           await sw(false);
           const settledOff = await waitSettled(page, 60_000, logR);
+          await page.evaluate(stabilizeJs(20, 1000));
           await page.evaluate(captureJs('high2'));
           const highVsHigh2 = await page.evaluate(diffJs('high', 'high2', o.pixelThreshold));
           const highVsVeryHigh = await page.evaluate(diffJs('high', 'veryhigh', o.pixelThreshold));
@@ -239,7 +261,7 @@ async function main(): Promise<number> {
             for (const arm of armOrder(rep, [ARM_OFF, ARM_ON])) {
               if (Date.now() >= deadline) { logR(`[hires-ab] wall-clock budget spent at ${sc.name} rep ${rep}`); rep = o.reps + 1; break; }
               await sw(arm === ARM_ON);
-              if (arm === ARM_ON) { const st = await waitSettled(page, 60_000, logR); if (rep === 0) stateOn = st.state; } else await waitSettled(page, 60_000, logR);
+              if (arm === ARM_ON) { const st = await waitSettled(page, 15_000, logR); if (rep === 0) stateOn = st.state; } else await waitSettled(page, 15_000, logR);
               const m = await measureChunk(page, 'candidate', { chunk: o.chunk, warm: o.warm, liveTime: false, driver: 'acgl2' });
               if (rep > 0) records.push({ rep, arm, cpu: m.cpu, total: m.total, frames: null });
             }
@@ -266,7 +288,7 @@ async function main(): Promise<number> {
         const k = r.columns[c];
         lines.push(`  ${c}: High ${f(k.off.median)} (p95 ${f(k.off.p95)}) -> Very High ${f(k.on.median)} (p95 ${f(k.on.p95)}) ms, paired change ${k.delta.mean >= 0 ? '+' : ''}${f(k.delta.mean)} +/- ${f(k.delta.half)}`);
       }
-      lines.push(`  texture arrays: High ${mb(r.stateOff.heldBytes)} / ${r.stateOff.liveLayers} layers -> Very High ${mb(r.stateOn.heldBytes)} / ${r.stateOn.liveLayers} layers (budget ${mb(r.stateOn.budgetBytes)}), JS heap ${mb(r.stateOff.jsHeap)} -> ${mb(r.stateOn.jsHeap)}`);
+      lines.push(`  texture arrays, level 0 of the layers in use: High ${mb(r.stateOff.liveBytes)} / ${r.stateOff.liveLayers} layers -> Very High ${mb(r.stateOn.liveBytes)} / ${r.stateOn.liveLayers} layers; allocated capacity ${mb(r.stateOff.heldBytes)} -> ${mb(r.stateOn.heldBytes)} (budget ${mb(r.stateOn.budgetBytes)}), JS heap ${mb(r.stateOff.jsHeap)} -> ${mb(r.stateOn.jsHeap)}`);
       lines.push(`  highres bindings at Very High: ${r.stateOn.hiBindings === null ? 'n/a (this build has no highres level)' : r.stateOn.hiBindings}, waiting for a leaf ${r.stateOn.hiWanted ?? 'n/a'}; settled ${r.settledOn.settled} after ${r.settledOn.waitedMs} ms`);
       lines.push(`  pixels: High vs High again ${JSON.stringify(r.pixels.highVsHigh2)}; High vs Very High ${JSON.stringify(r.pixels.highVsVeryHigh)}`);
       lines.push(`  files: ${r.files.join(' ')}`);

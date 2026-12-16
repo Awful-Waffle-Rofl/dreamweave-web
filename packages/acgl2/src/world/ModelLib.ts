@@ -590,6 +590,9 @@ export class ModelLib {
   /** Bindings still to be re-levelled after the level changed, drained a few at a time by `stepLevel`. */
   private levelQueue: Binding[] = [];
   private levelAt = 0;
+  /** Level-0 leaves already asked of the store (a read queues the fetch; a second ask is never needed: the arrival signal retries). */
+  private readonly hiAsked = new Set<number>();
+  private readonly hiToAsk = new Map<number, { getFileData(id: number): ArrayBuffer | null }>();
 
   /** Whether the highres level is being drawn. */
   get highRes(): boolean { return this.hiOn; }
@@ -607,7 +610,7 @@ export class ModelLib {
     this.levelQueue = [];
     for (const b of this.bindingBySlot.values()) if (b.surf && !b.imageId.startsWith('c:') && b.imageId !== '') this.levelQueue.push(b);
     this.levelAt = 0;
-    if (!on) this.hiWanted.clear();
+    if (!on) { this.hiWanted.clear(); this.hiToAsk.clear(); }
   }
 
   /** Surface bindings drawing the highres image now, and ones that hold the portal level but want the highres one (probes: tools/acgl2-hires-ab.ts). */
@@ -619,6 +622,12 @@ export class ModelLib {
 
   /** Re-level queued bindings until `budgetMs` is spent (at least one). Free when the queue is empty. Returns how many changed their image. */
   stepLevel(budgetMs = 2): number {
+    if (this.hiToAsk.size > 0) {
+      // A read of a listed, not-resident leaf counts a miss and queues the fetch: the arrival signal then retries the bindings waiting for it (`retryHiWanted`). Not through `readStruct`: the
+      // chain-undo guard counts structural misses, and this is no build's read.
+      const ask = [...this.hiToAsk]; this.hiToAsk.clear();
+      for (const [id, holder] of ask) { try { holder.getFileData(id); } catch { /* an unreadable leaf stays pending */ } }
+    }
     if (this.levelAt >= this.levelQueue.length) return 0;
     const t0 = missNow();
     let changed = 0;
@@ -679,7 +688,11 @@ export class ModelLib {
     const id = `t:${s.origTextureId}:${s.origPaletteId}:${isClip ? 1 : 0}:${clamp ? 1 : 0}:h`;
     if (!this.images.has(id)) {
       const holder = this.src.portal.hasFile(l0) ? this.src.portal : this.decoder.highRes;
-      if (holder !== null && residentNow(holder, l0) === false) return HI_PENDING; // a peek: no read, no miss counted
+      if (holder !== null && residentNow(holder, l0) === false) { // a peek: no read, no miss counted
+        // Nothing has asked the store for this leaf (the streamer fetched the level-0 files only of the closures it walked while Very High was on): `stepLevel` asks once, outside any build.
+        if (!this.hiAsked.has(l0)) { this.hiAsked.add(l0); this.hiToAsk.set(l0, holder); }
+        return HI_PENDING;
+      }
     }
     const keep = this.pressure;
     const seen = datMissEpoch();
