@@ -324,8 +324,8 @@ describe('the grade stage on the instance\'s real post chain', () => {
 describe('OFF = TODAY on the real frame path', () => {
   interface Seen { ceilings: Array<number | undefined> }
   const fogOff = { on: false, color: new Float32Array(3), near: 0, far: 0 };
-  const setup = (extensions: string[]) => {
-    const fake = createFakeGl({ canvasSamples: 4, extensions });
+  const setup = (extensions: string[], fakeOpts: { failLinkContaining?: string } = {}) => {
+    const fake = createFakeGl({ canvasSamples: 4, extensions, ...fakeOpts });
     const a = new Acgl2({ gl: fake.gl });
     const seen: Seen = { ceilings: [] };
     const base = { fb: fake.created('framebuffer').length, tex: fake.created('texture').length, prog: fake.created('program').length };
@@ -385,6 +385,87 @@ describe('OFF = TODAY on the real frame path', () => {
       expect(r.a.post.info().format).toBe('rgba8');
       expect(r.fake.created('framebuffer').length).toBeGreaterThan(r.base.fb);
     } finally { restore(); }
+  });
+  describe('a grade program that fails to link turns off the grade alone (the program-variant rule)', () => {
+    // The grade fragment is the only shader in the fake context that declares `u_grade`, so this fails exactly that link and no world program.
+    const failGrade = { failLinkContaining: 'u_grade' };
+    const capture = (): { logs: string[]; restore: () => void } => { const logs: string[] = []; const w = console.warn; console.warn = (m: unknown) => { logs.push(String(m)); }; return { logs, restore: () => { console.warn = w; } }; };
+    const frames = (r: ReturnType<typeof setup>, n: number, ceiling: number): string[][] => {
+      const per: string[][] = [];
+      for (let i = 0; i < n; i++) { const from = r.fake.log.length; r.draw(ceiling); per.push(r.fake.log.slice(from).map((c) => c.name)); }
+      return per;
+    };
+    it('control: the same context without the failure links the grade, runs the chain and keeps the 1.3 ceiling (so the failure below is a real difference)', () => {
+      const cap = capture();
+      try {
+        const r = setup(['EXT_color_buffer_float'], {});
+        r.a.post.grade = true;
+        r.draw(1.3);
+        expect(r.seen.ceilings).toEqual([1.3]);
+        expect(r.a.post.info().stages).toEqual([GRADE_STAGE_ID]);
+        expect(r.a.post.info().format).toBe('rgba16f');
+        expect(cap.logs.filter((m) => m.includes('colour grade'))).toEqual([]);
+      } finally { cap.restore(); }
+    });
+    it('a failed grade link: every frame still renders, as the grade-off canvas frame, with the ceiling at 1; the instance stays healthy; one log line', () => {
+      const cap = capture();
+      try {
+        const r = setup(['EXT_color_buffer_float'], failGrade);
+        const ref = setup(['EXT_color_buffer_float'], failGrade); // the reference never turns the grade on: the canvas frame
+        r.a.post.grade = true;
+        const got = frames(r, 6, 1.3);
+        const want = frames(ref, 6, 1.3);
+        expect(r.seen.ceilings, 'look.y falls back to the Classic value').toEqual([1, 1, 1, 1, 1, 1]);
+        expect(r.a.health).toEqual({ ok: true }); // the healthState is untouched
+        expect(r.a.post.info().active).toBe(false);
+        expect(r.a.post.info().stages).toEqual([]);
+        expect(r.fake.created('framebuffer').length, 'no scene target was made').toBe(r.base.fb);
+        expect(r.fake.created('texture').length).toBe(r.base.tex);
+        // the grade link was tried (a program was made and deleted) on the first frame and never again
+        expect(r.fake.created('program').length).toBe(r.base.prog + 1);
+        const grades = cap.logs.filter((m) => m.includes('colour grade'));
+        expect(grades.length, `logged once: ${grades.join(' | ')}`).toBe(1);
+        expect(grades[0]).toContain('link');
+        // from the second frame on, the frame is the grade-off frame call for call (the first one carries the one-off link attempt)
+        for (let i = 1; i < 6; i++) expect(got[i], `frame ${i}`).toEqual(want[i]);
+        expect(got[0].filter((n) => n === 'linkProgram').length - want[0].filter((n) => n === 'linkProgram').length, 'the first frame tried the grade link once').toBe(1);
+      } finally { cap.restore(); }
+    });
+    it('a failed grade link on RGBA8 (no float) is the same: no chain, no throw', () => {
+      const cap = capture();
+      try {
+        const r = setup([], failGrade);
+        r.a.post.grade = true;
+        r.draw(1.3); r.draw(1.3);
+        expect(r.seen.ceilings).toEqual([1, 1]);
+        expect(r.a.post.info().active).toBe(false);
+        expect(r.a.health).toEqual({ ok: true });
+      } finally { cap.restore(); }
+    });
+    it('a context restore forgets the verdict: the grade is tried again (and is logged again if it still fails)', () => {
+      const cap = capture();
+      try {
+        const r = setup(['EXT_color_buffer_float'], failGrade);
+        r.a.post.grade = true;
+        r.draw(1.3); r.draw(1.3);
+        expect(cap.logs.filter((m) => m.includes('colour grade')).length).toBe(1);
+        r.a.post.contextLost();
+        r.draw(1.3);
+        expect(cap.logs.filter((m) => m.includes('colour grade')).length).toBe(2);
+        expect(r.seen.ceilings).toEqual([1, 1, 1]);
+      } finally { cap.restore(); }
+    });
+    it('the stage on its own: prepare() answers false after a failed link and does not throw; a stage with no failure answers true', () => {
+      const bad = createFakeGl({ extensions: [], failLinkContaining: 'u_grade' });
+      const lines: string[] = [];
+      const s = createGradeStage(() => true);
+      expect(s.prepare!(bad.gl, (m) => lines.push(m))).toBe(false);
+      expect(s.prepare!(bad.gl, (m) => lines.push(m))).toBe(false);
+      expect(lines.length).toBe(1);
+      const good = createFakeGl({ extensions: [] });
+      const g = createGradeStage(() => true);
+      expect(g.prepare!(good.gl, () => { throw new Error('nothing to say'); })).toBe(true);
+    });
   });
   it('a frame input with no ceiling stays without one (nothing is invented)', () => {
     const restore = warned();

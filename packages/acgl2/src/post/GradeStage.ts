@@ -18,25 +18,45 @@ export const GRADE_STAGE_ORDER = 1000;
 export function createGradeStage(enabled: () => boolean): PostStage {
   let owner: WebGL2RenderingContext | null = null;
   let program: WebGLProgram | null = null;
+  let configured = false;
+  /** The program failed to link: the grade stays off for this context (a context restore forgets it), so a driver that refuses it is asked once, not every frame. */
+  let failure: string | null = null;
+  const link = (gl: WebGL2RenderingContext): WebGLProgram => { const p = compilePostProgram(gl, GRADE_FRAGMENT); owner = gl; program = p; configured = false; return p; };
   return {
     id: GRADE_STAGE_ID,
     order: GRADE_STAGE_ORDER,
     hdr: true,
     direct: true, // the grade clamps its output to 0..1: it is the last stage and draws onto the canvas itself (PostStage.direct)
     enabled,
+    /**
+     * The program variant rule: the link happens here, before the world is drawn, and a failed link turns off the grade alone. The chain then leaves the stage out (`active()` counts it as
+     * not enabled), so a frame that asked for the grade is the canvas frame: no scene target, no float target (the host lowers the HDR ceiling `Frame.look.y` to 1 for a frame without
+     * one, frame.ts), `Acgl2.health` untouched. Said once; `contextLost` clears the verdict.
+     */
+    prepare(gl: WebGL2RenderingContext, log: (msg: string) => void): boolean {
+      if (failure !== null) return false;
+      if (program !== null) return true;
+      try { link(gl); } catch (err) {
+        failure = err instanceof Error ? err.message : String(err);
+        program = null;
+        log(`[acgl2] the colour grade program failed to link; the grade and the HDR light ceiling are off (${failure})`);
+        return false;
+      }
+      return true;
+    },
     render(c: PostStageContext): void {
       const gl = c.gl;
-      if (program === null) {
-        owner = gl; program = compilePostProgram(gl, GRADE_FRAGMENT);
-        gl.useProgram(program);
-        gl.uniform1i(gl.getUniformLocation(program, 'u_color'), 0); // once: the program keeps them (nothing is looked up per frame)
-        gl.uniform2f(gl.getUniformLocation(program, 'u_grade'), GRADE_EXPOSURE, GRADE_SATURATION);
+      const prog = program ?? link(gl); // a chain always calls `prepare` first; a caller that drives `render` itself still gets a program (and a throw on a failed link)
+      gl.useProgram(prog);
+      if (!configured) {
+        configured = true;
+        gl.uniform1i(gl.getUniformLocation(prog, 'u_color'), 0); // once: the program keeps them (nothing is looked up per frame)
+        gl.uniform2f(gl.getUniformLocation(prog, 'u_grade'), GRADE_EXPOSURE, GRADE_SATURATION);
       }
-      gl.useProgram(program);
       gl.bindTexture(gl.TEXTURE_2D, c.color);
       c.drawFullscreen();
     },
-    contextLost(): void { program = null; },
-    release(): void { if (program !== null) owner?.deleteProgram(program); program = null; },
+    contextLost(): void { program = null; configured = false; failure = null; },
+    release(): void { if (program !== null) owner?.deleteProgram(program); program = null; configured = false; },
   };
 }

@@ -176,6 +176,7 @@ export class PostChain implements PostFrameApi {
     for (let i = 0; i < this.stages.length; i++) {
       const s = this.stages[i];
       if (!s.enabled()) continue;
+      if (s.prepare !== undefined && !s.prepare(this.gl, this.log)) continue; // a stage that cannot run (a failed link) is out of this frame: the chain, and the rest of the world, carry on
       if (n < en.length) en[n] = s; else en.push(s);
       n++;
       if (s.hdr === true) hdr = true;

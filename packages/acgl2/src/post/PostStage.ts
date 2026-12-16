@@ -43,6 +43,12 @@ export interface PostStage {
   readonly needsDepth?: boolean;
   /** Whether the stage runs this frame. Read once per frame, before the world is drawn; keep it allocation-free. */
   enabled(): boolean;
+  /**
+   * Called once per frame, before the world is drawn, only for a stage whose `enabled()` is true: make whatever the stage needs to draw (link its program) and answer whether it can run
+   * this frame. false = it cannot (a failed link): the chain leaves that stage out of the frame, so a stage's own failure turns off that stage and not the frame. Must not throw, must not
+   * leave GL state bound (no `useProgram`, no binds), and should say why once with `log`. Optional: a stage without it is always ready.
+   */
+  prepare?(gl: WebGL2RenderingContext, log: (msg: string) => void): boolean;
   /** Draw the stage: read `ctx.color`, write the bound framebuffer. */
   render(ctx: PostStageContext): void;
   /** The context was lost: forget every GL object the stage holds (they are gone). They are made again on the next `render`. */
