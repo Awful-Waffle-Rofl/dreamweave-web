@@ -49,6 +49,22 @@ describe('off is nothing', () => {
     // the absent key and the null key are the same frame, call for call
     expect(none.map((x) => x.name)).toEqual(nul.map((x) => x.name));
   });
+  it('a frame that does not ask never even calls the grass step (the call itself cost 43 bytes a frame in the young-generation probes); asking, or an alive pass to release, does', () => {
+    const { r, run } = session();
+    const seen = { n: 0 };
+    const priv = r.a as unknown as { grassFrame: (f: unknown, w: unknown) => void };
+    const real = priv.grassFrame.bind(r.a);
+    priv.grassFrame = (f, w) => { seen.n++; real(f, w); };
+    run({}); run({ grass: null });
+    expect(seen.n).toBe(0);
+    run({ grass: input() }); run({ grass: input() });
+    expect(seen.n).toBe(2);
+    run({}); // stops asking while the pass is alive: the step runs once to release it
+    expect(seen.n).toBe(3);
+    expect(r.a.grassStats).toBeNull();
+    run({});
+    expect(seen.n).toBe(3);
+  });
   it('the grass program is not in the standard family (a build that never asks has the programs it always had)', () => {
     expect(programSources({ partsPerRow: 256, surfacesPerRow: 512 }).some((s) => s.name === 'grass')).toBe(false);
     expect(programSources({ partsPerRow: 256, surfacesPerRow: 512, multiDraw: true }).some((s) => s.name === 'grass')).toBe(false);

@@ -1660,7 +1660,7 @@ export class Acgl2 {
     this.horizon?.beginFrame(f.view, f.proj);
     this.markers?.beginFrame(f.view);
     this.contactShadows?.stage(f.contactShadows, f.cameraPos, f.degradeDistance); // Enhanced V3: copies the host's list (nothing when the frame carries none)
-    this.grassFrame(f, w); // Enhanced passive grass: nothing at all unless the frame asks (a null check on each of three fields)
+    if (f.grass || this.grassPass !== null || this.grassProgs !== null || this.grassField !== null) this.grassFrame(f, w); // Enhanced passive grass: nothing at all, not even the call, unless the frame asks or something of it is still alive
     this.particles?.beginFrame(f);
     if (this.skyParticles) {
       for (const layer of this.skyParticles) { if (f.sky) layer.partFogMode = f.sky.fogOverrideActive ? 2 : 1; layer.beginFrame(f); }
