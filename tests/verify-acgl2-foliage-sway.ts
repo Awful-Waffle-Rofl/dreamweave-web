@@ -22,6 +22,7 @@ import type { ProgramSet } from '../packages/acgl2/src/gl/ProgramSet.js';
 import { ModelLib, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_SHADOW, type ModelStore, type ObjectRec } from '../packages/acgl2/src/index.js';
 import type { FakeGlOptions } from './_harness/acgl2FakeGl.ts';
 import { PART_BUILDING, PART_SCENERY } from '../packages/acgl2/src/world/PartFlags.js';
+import { PASS_CLIP_A2C } from '../packages/acgl2/src/shaders/common.js';
 import { createFoliageRecord, foliageRecord } from '../packages/world-geom/src/records/foliage.js';
 import { GFX_DEBUG_TOOLS, GFX_FEATURES, installEnhancedGraphics, type GfxDebugTools, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { NO_EFFECTS, type GfxController, type GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
@@ -319,14 +320,16 @@ describe('the shader consumers: who displaces by partSway', () => {
   const callSites = (src: string): number => (norm(src).match(/rel \+= partSway\(\);/g) ?? []).length;
   const hash = (t: string): string => createHash('sha256').update(t).digest('hex').slice(0, 20);
 
-  // Golden values taken from origin/acgl2 cbfa0f639 (the parent, before any sway code), `programSources({ partsPerRow: 256, surfacesPerRow: 512, multiDraw: true })`: sha256 of the vertex and
-  // fragment text, first 20 hex digits. The base programs (what Classic and every switch-off frame draws with) must stay these exact bytes.
+  // Golden values for the base programs, `programSources({ partsPerRow: 256, surfacesPerRow: 512, multiDraw: true })`: sha256 of the vertex and fragment text, first 20 hex digits.
+  // Re-derived for batch A (E9, E14 and V3 changed the base program text after the first pins were taken at origin/acgl2 cbfa0f639): computed from the batch tip with ONLY V5's shader
+  // hunks reverted (git diff 2d851d1fe 3b6e21d54 -- packages/acgl2/src/shaders, reverse-applied in a scratch copy), so the pin still means "V5 changed nothing in the base programs".
   const PARENT: Record<string, [string, string]> = {
-    land: ['e7405bc1da5af88a3adf', '364476203b2bf558ab67'], mesh: ['ba39c27ea6bc5c3a3a9b', '1cd1956e59d74b2634bd'], punch: ['199382cd4c1f3d5e9964', '42dc6a2f60f36685da19'],
-    shadow: ['3bdec531f3ef010a3c3d', '6dde971817ab7ff680e7'], cell: ['1798519af206cc25cc3a', 'f8506a0803d8a8b1a9d8'], particle: ['9db5afafa5b07b7e1c04', 'a5d3e69d45e64d3b0f80'],
+    land: ['e7405bc1da5af88a3adf', '5e23945ad845368cfea8'], mesh: ['ba39c27ea6bc5c3a3a9b', 'c5bc639e1f966f37d2e1'], punch: ['199382cd4c1f3d5e9964', '42dc6a2f60f36685da19'],
+    shadow: ['3bdec531f3ef010a3c3d', '6dde971817ab7ff680e7'], cell: ['7589f563ad8b0dbbd2e4', '443dd43a057a7dbe0a6b'], particle: ['9db5afafa5b07b7e1c04', '35212b48a4b69717f8c2'],
     sky: ['359b4351cd4d8fc3bf56', '4b50250f2e192804c58b'], horizon: ['cdef6d33c22177a74b2b', '1b9865c88692c68a2d15'], marker: ['6698ef10f1fd3e4b9ff1', '9928a0c682f7ae0671b1'],
-    skygrad: ['f307d110362b232b20c6', '17f94333d9313c9a51c5'], veil: ['8d23ef38d433ccec3a7b', 'e93e95c0840315462bd9'], veilstars: ['613098d952db626d25c7', 'cc649e4624a08bb7085d'],
-    meshMulti: ['f99d0d67d4b01c34196d', '1cd1956e59d74b2634bd'], punchMulti: ['c07e1aaac9fce51acaaf', '42dc6a2f60f36685da19'], cellMulti: ['99dbe778b6f9ac09cf93', 'f8506a0803d8a8b1a9d8'],
+    contact: ['f59d27daa2029ecf96ec', 'a03ca70fecf763bc6eb0'], skygrad: ['f307d110362b232b20c6', '17f94333d9313c9a51c5'], veil: ['8d23ef38d433ccec3a7b', 'e93e95c0840315462bd9'],
+    veilstars: ['613098d952db626d25c7', 'cc649e4624a08bb7085d'], meshMulti: ['f99d0d67d4b01c34196d', 'c5bc639e1f966f37d2e1'], punchMulti: ['c07e1aaac9fce51acaaf', '42dc6a2f60f36685da19'],
+    cellMulti: ['182fa09e4020bd051045', '443dd43a057a7dbe0a6b'],
   };
 
   it('CLASSIC RUNS TODAY\'S SHADERS: every base program (vertex and fragment, the gl_DrawID forms too) is byte-identical to origin/acgl2 before V5', () => {
@@ -477,6 +480,22 @@ describe('the Frame block carries nothing for the sway: the sway is selected by 
     expect(b.build(true).sway).toBe(false);
     r.a.beginFrame({ ...frame([0, 0, 0]), sway: b.build(true).sway });
     expect(r.a.standardPipelines()![PIPE_MESH_OPAQUE].program.handle).toBe(baseHandle(r, 'mesh'));
+  });
+
+  it('the A2C clip pipeline is built over the SWAY table: with foliage on (sway and foliageA2c) the world list draws clip surfaces with meshSway at u_pass 3, and with the sway off it draws the plain mesh program (the A2C table is keyed to the table it was derived from)', () => {
+    const r = foliageScene(true);
+    const target = { framebuffer: null, width: 64, height: 64, samples: 4 };
+    const worldTable = (): readonly { program: { handle: unknown }; pass: number; alphaToCoverage?: boolean }[] => (r.a as unknown as { worldPipelines(std: unknown, t: unknown): never }).worldPipelines(r.a.standardPipelines(), target);
+    for (let k = 0; k < 2; k++) r.a.beginFrame({ ...frame([0, 0, 0]), sway: true, foliageA2c: true }); // the asking frame, then the frame the links resolve at
+    const on = worldTable();
+    expect(on[PIPE_MESH_CLIP].program.handle).toBe(swayHandle(r, 'meshSway'));
+    expect(on[PIPE_MESH_CLIP].pass).toBe(PASS_CLIP_A2C);
+    expect(on[PIPE_MESH_CLIP].alphaToCoverage).toBe(true);
+    r.a.beginFrame({ ...frame([0, 0, 0]), sway: false, foliageA2c: true });
+    const off = worldTable();
+    expect(off[PIPE_MESH_CLIP].program.handle).toBe(baseHandle(r, 'mesh'));
+    expect(off[PIPE_MESH_CLIP].pass).toBe(PASS_CLIP_A2C);
+    expect(off[PIPE_MESH_CLIP].alphaToCoverage).toBe(true);
   });
 
   const offRun = (withRecords: boolean) => {

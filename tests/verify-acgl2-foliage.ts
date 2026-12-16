@@ -402,6 +402,19 @@ describe('the pipeline table and the executor state', () => {
     expect(real[PIPE_MESH_CLIP].blend).toEqual({ src: gl.ONE, dst: gl.ONE_MINUS_SRC_ALPHA });
   });
 
+  it('makeA2cPipelines over a table built with the sway programs keeps them: the clip pipelines carry meshSway and meshMultiSway (not mesh), at u_pass 3 with A2C on', () => {
+    const base = { get: (n: string) => prog(n), programs: new Map([['mesh', prog('mesh')], ['meshMulti', prog('meshMulti')]]) } as never;
+    const sway = { programs: new Map([['meshSway', prog('meshSway')], ['meshMultiSway', prog('meshMultiSway')], ['shadowSway', prog('shadowSway')]]) } as never;
+    const swayTable = makeStandardPipelines(gl, base, { swayPrograms: sway });
+    expect(swayTable[PIPE_MESH_CLIP].program.name).toBe('meshSway'); // the premise: the sway table's clip pipeline is the sway program
+    const a2c = makeA2cPipelines(gl, swayTable);
+    expect(a2c[PIPE_MESH_CLIP].program.name).toBe('meshSway');
+    expect(a2c[PIPE_MESH_CLIP].programMulti?.name).toBe(swayTable[PIPE_MESH_CLIP].programMulti?.name);
+    expect(a2c[PIPE_MESH_CLIP].pass).toBe(PASS_CLIP_A2C);
+    expect(a2c[PIPE_MESH_CLIP].alphaToCoverage).toBe(true);
+    expect(makeA2cPipelines(gl, makeStandardPipelines(gl, base))[PIPE_MESH_CLIP].program.name).toBe('mesh'); // control: no sway table, the plain program
+  });
+
   it('makeA2cPipelines swaps exactly the mesh and cell clip pipelines: same program (and its gl_DrawID variant), u_pass 3, A2C on, ONE / ZERO colour with the destination alpha kept; every other entry is the same object', () => {
     const a2c = makeA2cPipelines(gl, std);
     expect(a2c.length).toBe(std.length);

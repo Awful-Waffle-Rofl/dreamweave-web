@@ -22,12 +22,13 @@ import { addChain, addMesh, blockId, frame, makeRec, matrix, rig, type Rig } fro
 
 const TARGET = { framebuffer: null, width: 640, height: 480 };
 const OX = 60, OZ = 60;
-/** sha256/16 of `vertex + NUL + fragment` of the plain programs, computed by running programSources at origin/acgl2 cbfa0f639 (before V4), never from this build's code. */
+/**
+ * sha256/16 of `vertex + NUL + fragment` of the plain programs. Re-derived for batch A (E9, E14, V3 and V5 changed the program text after the first pins were taken at origin/acgl2 cbfa0f639):
+ * computed from the batch tip with ONLY V4's shader hunks reverted (git diff d6e36fc28 2d851d1fe -- packages/acgl2/src/shaders, reverse-applied in a scratch copy), never from this build's own output.
+ */
 const PARENT_PLAIN_HASHES: Record<string, string> = {
-  'plain-false-mesh': '8444c32bc74bd7d9', 'plain-false-cell': 'f991fe93cfc0fd8a', 'plain-true-mesh': '8444c32bc74bd7d9', 'plain-true-cell': 'f991fe93cfc0fd8a',
-  'plain-true-meshMulti': 'a987f9b1170b8d9e', 'plain-true-cellMulti': '0985c966bd8981f9',
-  'linear-false-mesh': '5a444c1e13e215a8', 'linear-false-cell': '21eb8d10df3a562b', 'linear-true-mesh': '5a444c1e13e215a8', 'linear-true-cell': '21eb8d10df3a562b',
-  'linear-true-meshMulti': '3c904b4d8728c4f2', 'linear-true-cellMulti': '68c7baaf50f9b0c4',
+  'plain-false-mesh': '84e2ecacbfcbe27a', 'plain-false-cell': '6eefc133a2d4965d', 'plain-true-mesh': '84e2ecacbfcbe27a', 'plain-true-cell': '6eefc133a2d4965d', 'plain-true-meshMulti': 'ba6e04faf3f22bf8', 'plain-true-cellMulti': '23c4a9c4153b5bcf',
+  'linear-false-mesh': '07f640c84621db2f', 'linear-false-cell': '506c4a85e0358e0f', 'linear-true-mesh': '07f640c84621db2f', 'linear-true-cell': '506c4a85e0358e0f', 'linear-true-meshMulti': '2e6ea79bd46a578d', 'linear-true-cellMulti': 'f54ee810c865a8f4',
 };
 const NEAR_CAM: [number, number, number] = [OX, 0, OZ - 5]; // 5 m: level 0
 const FAR_CAM: [number, number, number] = [OX, 0, OZ - 8]; // 8 m: level 1
@@ -135,7 +136,7 @@ describe('V4 detail fade: the GLSL text computes the same masks (evaluated, not 
       expect(src.vertex + src.fragment, src.name).not.toMatch(/detailFade|bayer8|drawSlot/);
     }
   });
-  it('Classic and non-fading Enhanced run today\'s program text exactly: the plain mesh and cell programs hash to the values computed from origin/acgl2 before V4 (cbfa0f639)', () => {
+  it('Classic and non-fading Enhanced run today\'s program text exactly: the plain mesh and cell programs hash to the values computed from the batch tip with the V4 hunks reverted', () => {
     const got: Record<string, string> = {};
     for (const [k, extra] of Object.entries({ plain: {}, linear: { linearTex: true } })) for (const multi of [false, true]) {
       for (const s of programSources({ partsPerRow: 64, surfacesPerRow: 64, multiDraw: multi, ...extra })) {
