@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "name": "grass-holtburg-edge",
+  "teleport": "@teleloc 0xA9B30033 [150 64 110.5] 0.8829 0 0 -0.4695",
+  "heading": 56,
+  "pitch": -8,
+  "cameraDistance": 10,
+  "preset": "high",
+  "tier": {
+    "landscapeDrawDistance": 15,
+    "degradeDistance": 100,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": 1
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.5,
+    "dayGroup": 0,
+    "skyEmitters": "hidden"
+  },
+  "population": {
+    "mode": "live"
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "local",
+    "buildId": "seed",
+    "at": "2026-12-16T00:00:00.000Z"
+  },
+  "notes": "Building edge: the lone 0xA9B3 building (LandblockInfo origin local (180, 84, 116)) stands 36 m ahead, bearing 56 (north-east), on a Grassland hillside; the outdoor cell under it is a building cell (tools/probe-grass-terrain.ts prints it as B), and grass should stop at that cell's edge. Position and aim come from the dat (tools/probe-grass-terrain.ts: terrain types per cell, road bits, building origins, vertex heights; z from tools/lib/perf-terrain.ts groundZAt for 0xA9B3 and the dat height table for 0xA6B3), not from a live run: the framing and whether the server snaps z are unverified until a run shows them. Pins: High preset, noon (timeOfDay 0.5, dayGroup 0); tools/acgl2-grass-live.ts overrides the time of day for the dusk shot."
+}
