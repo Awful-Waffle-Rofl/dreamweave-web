@@ -82,7 +82,7 @@ export interface GrassInput {
 
 /** The PoC defaults (the knob and the effect start from these). */
 export const GRASS_DEFAULTS: Readonly<Omit<GrassInput, 'timeSec'>> = Object.freeze({
-  density: 16, radiusM: 50, heightM: 0.4, widthM: 0.06, fadeFraction: 0.2, farDensity: 0.25, wind: 1,
+  density: 6, radiusM: 50, heightM: 0.4, widthM: 0.06, fadeFraction: 0.2, farDensity: 0.25, wind: 1,
 });
 
 /** A loaded block's terrain as the World holds it (acgl2 world/Terrain.ts BlockSource): 81 heights (land height table indices, or raw * 2 m without a table) and 81 terrain bytes, vertex (col, row) at col * 9 + row. */

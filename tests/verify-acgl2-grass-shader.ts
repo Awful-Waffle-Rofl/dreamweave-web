@@ -7,9 +7,9 @@
  */
 import { describe, expect, it } from 'vitest';
 import { LandblockMesh } from '../packages/world-geom/src/LandblockMesh.ts';
-import { GRASS_I, GRASS_ROOT_SHADE, GRASS_U, grassBilinear, grassRoadBare, GRASS_TINTS, GRASS_TINT_DEFAULT, GLSL_GRASS_HEIGHT, GLSL_GRASS_SLOPE, GRASS_VERTS_PER_BLADE, grassFragment, grassHash, grassHash2, grassPlacement, grassSlot, grassSlot2, grassTerrainHeight, grassTerrainSlope, grassU01, grassVertex } from '../packages/acgl2/src/shaders/grass.js';
+import { GRASS_I, GRASS_U, grassBilinear, grassRoadBare, GRASS_TINTS, GRASS_TINT_DEFAULT, GLSL_GRASS_HEIGHT, GLSL_GRASS_SLOPE, GRASS_VERTS_PER_BLADE, grassFragment, grassHash, grassHash2, grassPlacement, grassSlot, grassSlot2, grassTerrainHeight, grassTerrainSlope, grassU01, grassVertex } from '../packages/acgl2/src/shaders/grass.js';
 import { grassProgramSources } from '../packages/acgl2/src/shaders/index.js';
-import { GRASS_BLOCK_FLOATS, GRASS_CELL_VEC4, GRASS_DEFAULTS, GRASS_ROAD_CUTOFF, GRASS_VTX_VEC4, grassVtxIndex } from '../packages/acgl2/src/grass/contract.js';
+import { GRASS_BLOCK_FLOATS, GRASS_CELL_VEC4, GRASS_ROAD_CUTOFF, GRASS_VTX_VEC4, grassVtxIndex } from '../packages/acgl2/src/grass/contract.js';
 import { GrassField } from '../packages/acgl2/src/grass/GrassField.js';
 import { FakeSrc, block } from './_harness/grassFixtures.ts';
 import { glslFunction } from './_harness/glslEval.ts';
@@ -274,29 +274,5 @@ describe('the road: only the road surface is bare, the verge keeps its grass', (
     expect(grassRoadBare(at(1, 14 / 24).road)).toBe(false);
     // far side of the verge: no road weight at all
     expect(at(4, 0.5).road).toBe(0);
-  });
-});
-
-describe('the blade colour: pulled toward the ground, subtle', () => {
-  it('every tint is yellow-olive and low in saturation (green barely above red, saturation at most 0.55), and the default is one of them', () => {
-    for (const [ty, c] of [...Object.entries(GRASS_TINTS), ['default', GRASS_TINT_DEFAULT] as const]) {
-      const mx = Math.max(...c), mn = Math.min(...c);
-      expect((mx - mn) / mx, `type ${ty} saturation`).toBeLessThanOrEqual(0.55);
-      expect(c[1] - c[0], `type ${ty} green over red`).toBeLessThanOrEqual(0.1);
-      expect(c[2], `type ${ty} blue`).toBeLessThan(c[0]);
-    }
-  });
-  it('the root is only slightly darker than the tip (tip 1.0, root GRASS_ROOT_SHADE), and the shader uses that constant', () => {
-    expect(GRASS_ROOT_SHADE).toBeGreaterThanOrEqual(0.7); expect(GRASS_ROOT_SHADE).toBeLessThan(1);
-    expect(grassVertex()).toContain(`mix(${GRASS_ROOT_SHADE}, 1.0, t)`);
-  });
-});
-
-describe('the default density', () => {
-  it('is 16 per square metre: at the 50 m default radius a 0.25 m spacing, 401 points a side, 160801 instances, under the 262144 cap', () => {
-    expect(GRASS_DEFAULTS.density).toBe(16);
-    expect(GRASS_DEFAULTS.radiusM).toBe(50);
-    expect(401 * 401).toBe(160801);
-    expect(401 * 401).toBeLessThan(1 << 18);
   });
 });

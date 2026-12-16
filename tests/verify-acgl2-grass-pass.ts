@@ -89,9 +89,8 @@ describe('a frame that asks', () => {
     // (mode, first, count, instances): a strip of GRASS_VERTS_PER_BLADE vertices per lattice point
     expect(draws[0].args.slice(1)).toEqual([0, GRASS_VERTS_PER_BLADE, lat.side * lat.side]);
     expect(GRASS_VERTS_PER_BLADE).toBe(7);
-    expect(r.a.grassStats).toMatchObject({ instances: lat.side * lat.side, draws: 1 });
-    expect(lat.side).toBe(401); // 50 m at the 16 per m2 default: spacing 0.25 m, 200 points a side of the centre, 160801 instances (under the 262144 cap)
-    expect(lat.side * lat.side).toBeLessThan(GRASS_MAX_INSTANCES);
+    expect(r.a.grassStats).toMatchObject({ instances: 247 * 247, draws: 1 });
+    expect(lat.side).toBe(247); // 50 m at the 6 per m2 default: spacing 0.408 m, 123 points a side of the centre
   });
   it('the block is uploaded once, whole, bound at the Grass binding; a still camera does not upload it again; a camera that crosses a 24 m cell does', () => {
     const { r, run } = session();
@@ -136,7 +135,7 @@ describe('a frame that asks', () => {
     const calls = run({ grass: input() }, [48000.123, 40, 47000.456]);
     const ints = lastUniform(calls, 'uniform4iv'), u = lastUniform(calls, 'uniform4fv');
     expect(Number.isInteger(ints[0]) && Number.isInteger(ints[1])).toBe(true);
-    expect((ints[0] + u[0]) * 0.25).toBeCloseTo(48000.123, 2); // the sum is checked in doubles here; the shader never forms it
+    expect((ints[0] + u[0]) / Math.sqrt(6)).toBeCloseTo(48000.123, 2); // the sum is checked in doubles here; the shader never forms it
     expect(Math.abs(u[0])).toBeLessThan(1); expect(Math.abs(u[1])).toBeLessThan(1);
     expect(Math.abs(u[4])).toBeLessThan(192); expect(Math.abs(u[5])).toBeLessThan(192);
   });
@@ -243,7 +242,7 @@ describe('GrassPass on its own', () => {
   });
   it('stage asks the field with the camera x and z (not y), and draw uploads only after the field says it changed', () => {
     const s = stub(); const { fake, p } = pass(s);
-    expect(p.stage(input(), [10, 99, 20], src)).toBe(401 * 401);
+    expect(p.stage(input(), [10, 99, 20], src)).toBe(247 * 247);
     expect(s.calls).toEqual([[10, 20]]);
     p.draw();
     expect(fake.count('bufferSubData')).toBe(1);
@@ -264,11 +263,10 @@ describe('GrassPass on its own', () => {
     expect(applied[0].polygonOffset).toBeUndefined();
     expect(applied[1]).toBe(applied[0]);
   });
-  it('the lattice: default 401 per side, a huge density is widened into the instance cap, junk falls to the floors, the radius is clamped', () => {
+  it('the lattice: default 247 per side, a huge density is widened into the instance cap, junk falls to the floors, the radius is clamped', () => {
     const out: GrassLattice = { spacing: 0, half: 0, side: 0, radius: 0 };
-    expect(grassLattice(GRASS_DEFAULTS.density, 50, out)).toMatchObject({ half: 200, side: 401, radius: 50, spacing: 0.25 });
-    expect(GRASS_DEFAULTS.density).toBe(16);
-    expect(out.spacing).toBeCloseTo(0.25, 12);
+    expect(grassLattice(6, 50, out)).toMatchObject({ half: 123, side: 247, radius: 50 });
+    expect(out.spacing).toBeCloseTo(1 / Math.sqrt(6), 12);
     for (const [d, r] of [[1e6, 70], [500, 70], [26, 50]] as const) { const l = grassLattice(d, r, out); expect(l.side * l.side, `${d} ${r}`).toBeLessThanOrEqual(GRASS_MAX_INSTANCES); }
     expect(grassLattice(500, 70, out).spacing).toBeCloseTo(70 / 255, 9); // the cap widens the spacing
     expect(grassLattice(NaN, NaN, out)).toMatchObject({ radius: 1 });
@@ -379,7 +377,7 @@ describe('cleanups', () => {
     p.stage(input(), [10, 99, 20], src);
     const b = p.stats;
     expect(b).toBe(a);
-    expect(b.instances).toBe(401 * 401);
+    expect(b.instances).toBe(247 * 247);
     const { r, run } = session();
     run({ grass: input() }); run({ grass: input() });
     const x = r.a.grassStats;

@@ -42,8 +42,6 @@ export const GRASS_MAX_INSTANCES = 1 << 18;
 /** Multiplier on `swayCore`'s offset (its tip travel is tuned for trees). */
 export const GRASS_SWAY_SCALE = 5;
 /** A blade's root is sunk this far below the terrain surface (m) so a gap never shows between the blade and a sloping triangle. */
-/** The root's brightness against the tip's (1.0): subtle, the ground under a blade is olive-brown too. */
-export const GRASS_ROOT_SHADE = 0.75;
 export const GRASS_ROOT_SINK = 0.02;
 /** Road weight (bilinear of g_vtx.z) above which a point is rejected. */
 /** The blade's lean at the tip as a fraction of its height (a hash scales it from 0 to this), and its height and width variation (a hash scales each from `1 - v` to `1 + v`). */
@@ -58,9 +56,9 @@ const CELL_M = 24, WIN_CELLS = 8, WIN_VERTS = 9;
  * TerrainDesc order [?] (grass/contract.ts GRASS_DENSITY_BY_TYPE): 1 Grassland, 3 LushGrass, 4 MarshSparseSwamp, 8 PatchyDirt, 9 PatchyGrassland.
  */
 export const GRASS_TINTS: Readonly<Record<number, readonly [number, number, number]>> = Object.freeze({
-  1: [0.42, 0.46, 0.22], 3: [0.33, 0.42, 0.2], 4: [0.4, 0.42, 0.22], 8: [0.48, 0.45, 0.24], 9: [0.44, 0.47, 0.22],
+  1: [0.34, 0.5, 0.18], 3: [0.2, 0.4, 0.13], 4: [0.36, 0.4, 0.2], 8: [0.46, 0.46, 0.22], 9: [0.4, 0.5, 0.2],
 });
-export const GRASS_TINT_DEFAULT: readonly [number, number, number] = [0.42, 0.46, 0.22];
+export const GRASS_TINT_DEFAULT: readonly [number, number, number] = [0.34, 0.48, 0.18];
 
 const f = (n: number): string => { const s = String(n); return /[.e]/.test(s) ? s : `${s}.0`; };
 
@@ -206,7 +204,7 @@ void main() {
   // Edge fade: 1 inside (1 - fadeFraction) * radius, 0 at the radius.
   v_fade = clamp((radius - dist) / max(radius * ${gu(GRASS_U.fade)}, 0.0001), 0.0, 1.0);
   vec4 vNear = fr.y < 0.5 ? (fr.x < 0.5 ? vSW : vSE) : (fr.x < 0.5 ? vNW : vNE);
-  v_col = grassTint(int(vNear.w + 0.5)) * mix(${f(GRASS_ROOT_SHADE)}, 1.0, t) * (0.85 + 0.3 * tone);
+  v_col = grassTint(int(vNear.w + 0.5)) * mix(0.45, 1.0, t) * (0.85 + 0.3 * tone);
 }
 `;
 }
