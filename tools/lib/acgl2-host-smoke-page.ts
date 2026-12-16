@@ -479,7 +479,7 @@ try {
             const layout8: Array<[string, number, number, Rgb]> = probes8.map(([n, x, y]) => [n, x, y, expectAt(x, y)]);
             results.push(chk(`bloom + grade on a real driver, ${tag}: the graded picture matches the CPU grade of the CPU bloom with the restore reading the pre-bloom scene`, both, layout8));
             const info8 = chain.info();
-            results.push({ name: `bloom + grade ${tag}: the chain runs bloom then grade, and the scene-keeping third target exists exactly when the markers' depth is carried`, ok: info8.stages.join(',') === 'bloom,grade' && info8.sceneKept === withMarkers, samples: [], note: JSON.stringify({ stages: info8.stages, sceneKept: info8.sceneKept }) });
+            results.push({ name: `bloom + grade ${tag}: the chain runs bloom then grade FUSED (the grade adds the levels, the bloom draws no composite) and keeps no third target either way`, ok: info8.stages.join(',') === 'bloom,grade' && info8.fused === true && info8.sceneKept === false, samples: [], note: JSON.stringify({ stages: info8.stages, fused: info8.fused, sceneKept: info8.sceneKept }) });
             // the flame core is the bloom-off grade (the restore reads the SCENE, not the bloomed picture)
             const core = pxAa(both, 24, 24).slice(0, 3), coreOff = old([4.0, 3.0, 2.0], 24, 24).map((v) => Math.round(v));
             results.push({ name: `bloom + grade ${tag}: the flame core equals the bloom-off grade of the same scene`, ok: core.every((v, i) => Math.abs(v - coreOff[i]) <= 2), samples: [], note: `core ${core} vs bloom-off ${coreOff}` });

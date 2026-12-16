@@ -12,7 +12,7 @@
  */
 import type { PostStage, PostStageContext } from './PostStage.js';
 import { compilePostProgram } from './shaders.js';
-import { GRADE_EXPOSURE, GRADE_FRAGMENT, GRADE_SATURATION, GRADE_SCENE_FRAGMENT } from '../shaders/grade.js';
+import { GRADE_EXPOSURE, GRADE_FRAGMENT, GRADE_SATURATION, GRADE_SCENE_FRAGMENT, gradeAddendFragment } from '../shaders/grade.js';
 
 export const GRADE_STAGE_ID = 'grade';
 /** Run order: after every other stage a later effect adds (bloom is below this). */
@@ -23,15 +23,39 @@ export function createGradeStage(enabled: () => boolean): PostStage {
   let program: WebGLProgram | null = null;
   /** The variant for a frame where a stage (the bloom) ran first: it reads the scene for the light-source restore. Compiled the first time such a frame draws; absent while the bloom is off. */
   let sceneProgram: WebGLProgram | null = null;
+  /** The variant for a frame where the bloom left its composite to this pass (`ctx.addend`): the level textures are added to the picture before the grade. Compiled on the first such frame, for that many levels. */
+  let addendProgram: WebGLProgram | null = null;
+  let addendLevels = 0;
   return {
     id: GRADE_STAGE_ID,
     order: GRADE_STAGE_ORDER,
     hdr: true,
     direct: true, // the grade clamps its output to 0..1: it is the last stage and draws onto the canvas itself (PostStage.direct)
     needsScene: true,
+    acceptsAddend: true,
     enabled,
     render(c: PostStageContext): void {
       const gl = c.gl;
+      const ad = c.addend;
+      if (ad.count > 0) {
+        // The bloom ran first and drew no picture: the input is the scene, the levels are added to it, and the restore reads the same scene.
+        if (addendProgram !== null && addendLevels !== ad.count) { gl.deleteProgram(addendProgram); addendProgram = null; }
+        if (addendProgram === null) {
+          owner = gl; addendLevels = ad.count; addendProgram = compilePostProgram(gl, gradeAddendFragment(ad.count));
+          gl.useProgram(addendProgram);
+          gl.uniform1i(gl.getUniformLocation(addendProgram, 'u_color'), 0);
+          for (let i = 0; i < ad.count; i++) gl.uniform1i(gl.getUniformLocation(addendProgram, `u_b${i}`), 1 + i);
+          gl.uniform4fv(gl.getUniformLocation(addendProgram, 'u_w'), ad.weights);
+          gl.uniform2f(gl.getUniformLocation(addendProgram, 'u_grade'), GRADE_EXPOSURE, GRADE_SATURATION);
+        }
+        gl.useProgram(addendProgram);
+        gl.bindTexture(gl.TEXTURE_2D, c.color);
+        for (let i = 0; i < ad.count; i++) { gl.activeTexture(gl.TEXTURE1 + i); gl.bindTexture(gl.TEXTURE_2D, ad.textures[i]); }
+        c.drawFullscreen();
+        for (let i = 0; i < ad.count; i++) { gl.activeTexture(gl.TEXTURE1 + i); gl.bindTexture(gl.TEXTURE_2D, null); }
+        gl.activeTexture(gl.TEXTURE0);
+        return;
+      }
       if (c.scene === c.color) {
         // The grade is the first stage (or alone): its input is the scene. The E5+E3 path, call for call.
         if (program === null) {
@@ -60,11 +84,12 @@ export function createGradeStage(enabled: () => boolean): PostStage {
       gl.bindTexture(gl.TEXTURE_2D, null);
       gl.activeTexture(gl.TEXTURE0);
     },
-    contextLost(): void { program = null; sceneProgram = null; },
+    contextLost(): void { program = null; sceneProgram = null; addendProgram = null; addendLevels = 0; },
     release(): void {
       if (program !== null) owner?.deleteProgram(program);
       if (sceneProgram !== null) owner?.deleteProgram(sceneProgram);
-      program = null; sceneProgram = null;
+      if (addendProgram !== null) owner?.deleteProgram(addendProgram);
+      program = null; sceneProgram = null; addendProgram = null; addendLevels = 0;
     },
   };
 }

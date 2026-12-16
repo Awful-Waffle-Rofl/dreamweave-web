@@ -26,11 +26,27 @@ export interface PostStageContext {
   readonly depth: WebGLTexture | null;
   /** True when the colour textures are RGBA16F (an enabled stage declared `hdr` and the context can render to float), false for RGBA8. */
   readonly hdr: boolean;
+  /** True when this stage (a `fuses` stage) must NOT write a picture: it fills `addend` and the next stage adds it. */
+  readonly fuse: boolean;
+  /** What the previous (fusing) stage left for this stage; `count` is 0 when there is nothing to add. Chain-owned, refilled in place. */
+  readonly addend: PostAddend;
   /**
    * Draw one fullscreen triangle with the program the stage made current (`gl.useProgram`). The chain has set the state a fullscreen pass wants (no blend, depth, cull, scissor, stencil;
    * colour mask on; texture unit 0 active); the vertex shader of `compilePostProgram` positions it and gives `v_uv`.
    */
   drawFullscreen(): void;
+}
+
+/**
+ * A sum a stage hands to the NEXT stage instead of writing a picture (the bloom to the grade). The next stage adds `sum(weights[i] * texture(textures[i], v_uv).rgb)` to its own input, so the
+ * bloom's full-resolution composite pass, and the picture it would write and the grade would read back, never exist. One object owned by the chain, refilled in place every frame (no allocation).
+ */
+export interface PostAddend {
+  /** How many entries of `textures` and `weights` are valid (0 = none this frame). */
+  count: number;
+  /** LINEAR-filtered, CLAMP textures, at any resolution (sampled with the fullscreen `v_uv`). */
+  readonly textures: WebGLTexture[];
+  readonly weights: Float32Array;
 }
 
 export interface PostStage {
@@ -53,6 +69,13 @@ export interface PostStage {
    * so and frees after `idleFrames` frames without it (the two-texture ping-pong would overwrite the scene on the second stage). Ignored for a stage that runs first: its input IS the scene.
    */
   readonly needsScene?: boolean;
+  /**
+   * The stage can leave its last pass to the next stage (see `PostAddend`): when the stage runs first and the next enabled stage `acceptsAddend`, the chain sets `ctx.fuse`, the stage fills
+   * `ctx.addend` and writes no picture (the chain does not rotate its targets), and the next stage reads the same `ctx.color` the stage did. Otherwise the stage writes its output as always.
+   */
+  readonly fuses?: boolean;
+  /** The stage can add a `PostAddend` to its own input (it then has a program variant that does). Only meaningful as the stage right after a `fuses` stage that ran first. */
+  readonly acceptsAddend?: boolean;
   /** Whether the stage runs this frame. Read once per frame, before the world is drawn; keep it allocation-free. */
   enabled(): boolean;
   /** Draw the stage: read `ctx.color`, write the bound framebuffer. */

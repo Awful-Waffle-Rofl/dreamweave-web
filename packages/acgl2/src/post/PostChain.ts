@@ -20,7 +20,7 @@
  *
  * Raw GL: the chain does not go through the GlStateCache. The host calls `Acgl2.invalidateGlState()` after `end()` (and after `begin()`'s clear, as it does today).
  */
-import type { PostStage, PostStageContext } from './PostStage.js';
+import type { PostAddend, PostStage, PostStageContext } from './PostStage.js';
 import { POST_COPY_DEPTH_FRAGMENT, POST_COPY_FRAGMENT, compilePostProgram } from './shaders.js';
 import { createIdentityStage } from './IdentityStage.js';
 
@@ -77,6 +77,8 @@ export interface PostChainInfo {
   depthTexture: boolean;
   /** The scene is kept in a third colour target this frame so a stage can read it after another stage ran (a bloom before the grade, and either three stages or the markers' depth copy). */
   sceneKept: boolean;
+  /** The first enabled stage left its last pass to the second (the bloom's composite is inside the grade). */
+  fused: boolean;
   /** Frames drawn through the chain, and fullscreen passes run in the last of them (stages + composite). */
   frames: number;
   lastPasses: number;
@@ -131,6 +133,11 @@ export class PostChain implements PostFrameApi {
    * `direct` last one the scene texture is never written (stage 0 writes B, stage 1 writes the canvas), so no third target is made. Set in `begin()`, read in `end()` and `info()`.
    */
   private keepScene = false;
+  /**
+   * The first enabled stage `fuses` and the second `acceptsAddend` (the bloom and the grade): the first renders its mips and writes no picture, the second adds them to the scene as it grades.
+   * The scene is then the second stage's own input, so no stage reads it from elsewhere and no third target is needed. Set in `active()`.
+   */
+  private fused = false;
   /** The third colour target, made while `keepScene` and freed after `idleFrames` frames without it. */
   private extra: Extra | null = null;
   private extraIdle = 0;
@@ -156,7 +163,7 @@ export class PostChain implements PostFrameApi {
   constructor(private readonly gl: WebGL2RenderingContext, opts: PostChainOptions = {}) {
     this.log = opts.log ?? ((m) => console.warn(m));
     this.idleFrames = opts.idleFrames ?? POST_IDLE_FRAMES;
-    this.ctx = { gl, width: 0, height: 0, color: null as unknown as WebGLTexture, scene: null as unknown as WebGLTexture, output: null, depth: null, hdr: false, drawFullscreen: () => { gl.drawArrays(gl.TRIANGLES, 0, 3); } };
+    this.ctx = { gl, width: 0, height: 0, color: null as unknown as WebGLTexture, scene: null as unknown as WebGLTexture, output: null, depth: null, hdr: false, fuse: false, addend: { count: 0, textures: [null as unknown as WebGLTexture, null as unknown as WebGLTexture, null as unknown as WebGLTexture, null as unknown as WebGLTexture], weights: new Float32Array(4) }, drawFullscreen: () => { gl.drawArrays(gl.TRIANGLES, 0, 3); } };
     // The built-in identity stage: on only under the `identity` debug mode (tests, the smoke, the cost measurement).
     this.register(createIdentityStage(() => this.debug === 'identity'));
   }
@@ -188,11 +195,12 @@ export class PostChain implements PostFrameApi {
     let n = 0;
     const prevN = this.enabledN;
     if (this.broken) { for (let i = 0; i < prevN; i++) en[i] = null as unknown as PostStage; this.enabledN = 0; return false; }
-    let hdr = false, depth = false, scene = false;
+    let hdr = false, depth = false, scene = false, fused = false;
     for (let i = 0; i < this.stages.length; i++) {
       const s = this.stages[i];
       if (!s.enabled()) continue;
-      if (s.needsScene === true && n > 0) scene = true; // a first stage's input IS the scene
+      if (n === 1) fused = en[0].fuses === true && s.acceptsAddend === true;
+      if (s.needsScene === true && n > 0 && !(n === 1 && fused)) scene = true; // a first stage's input IS the scene; so is a fused second stage's
       if (n < en.length) en[n] = s; else en.push(s);
       n++;
       if (s.hdr === true) hdr = true;
@@ -204,6 +212,7 @@ export class PostChain implements PostFrameApi {
     this.wantHdr = on && hdr;
     this.wantDepth = on && depth;
     this.wantScene = on && scene;
+    this.fused = on && fused;
     this.keepScene = false; // `begin()` decides it (it knows `keepDepth`)
     if (on) { this.idle = 0; return true; }
     if (this.gpu !== null && ++this.idle >= this.idleFrames) this.release();
@@ -256,6 +265,7 @@ export class PostChain implements PostFrameApi {
     const keep = this.keepScene && this.extra !== null;
     const ex = this.extra;
     c.scene = g.texA;
+    c.addend.count = 0;
     // A final stage that declared `direct` writes onto the default framebuffer itself and the composite copy is skipped, unless the markers need the scene depth carried onto the canvas.
     const withDepth = this.keepDepth && g.depthTex !== null;
     const direct = nEn > 0 && en[nEn - 1].direct === true && !withDepth;
@@ -266,10 +276,12 @@ export class PostChain implements PostFrameApi {
       gl.viewport(0, 0, w, h);
       gl.disable(gl.SCISSOR_TEST); gl.disable(gl.BLEND); gl.disable(gl.DEPTH_TEST); gl.colorMask(true, true, true, true); // a stage may leave its own state behind
       c.color = cur;
+      c.fuse = this.fused && i === 0;
       en[i].render(c);
+      passes++;
+      if (c.fuse) continue; // the stage wrote no picture: the next stage reads the same `cur` and the same output target
       cur = nextIsB ? g.texB : keep ? ex!.tex : g.texA;
       nextIsB = !nextIsB;
-      passes++;
     }
     // The final composite onto the default framebuffer: an exact copy (texelFetch), with the scene depth written for the markers when asked. Skipped when a direct stage already drew there.
     if (!direct) {
@@ -293,7 +305,7 @@ export class PostChain implements PostFrameApi {
     if (withDepth) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, null); gl.depthFunc(gl.LESS); }
     gl.bindVertexArray(null);
     gl.depthMask(true);
-    c.color = null as unknown as WebGLTexture; c.scene = null as unknown as WebGLTexture; c.output = null; c.depth = null;
+    c.color = null as unknown as WebGLTexture; c.scene = null as unknown as WebGLTexture; c.output = null; c.depth = null; c.fuse = false; c.addend.count = 0;
     this.frames++;
     this.lastPasses = passes;
   }
@@ -331,7 +343,7 @@ export class PostChain implements PostFrameApi {
     const g = this.gpu;
     return {
       active: this.enabledN > 0 || this.debug !== 'none', format: g ? g.format : null, samples: g ? g.samples : null, width: g ? g.width : 0, height: g ? g.height : 0,
-      stages: this.enabledStages.slice(0, this.enabledN).map((s) => s.id), depthTexture: g ? g.depthTexture : false, sceneKept: this.keepScene, frames: this.frames, lastPasses: this.lastPasses,
+      stages: this.enabledStages.slice(0, this.enabledN).map((s) => s.id), depthTexture: g ? g.depthTexture : false, sceneKept: this.keepScene, fused: this.fused, frames: this.frames, lastPasses: this.lastPasses,
     };
   }
 

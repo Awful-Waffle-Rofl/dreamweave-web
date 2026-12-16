@@ -37,7 +37,7 @@ export const POST_STATE_JS = `(() => {
   const inst = window.__ac.acgl2 && window.__ac.acgl2.debugInstance && window.__ac.acgl2.debugInstance();
   if (!inst || !inst.post) return { ok: false };
   const i = inst.post.info();
-  return { ok: true, active: i.active, stages: i.stages, format: i.format, samples: i.samples, width: i.width, height: i.height, depthTexture: i.depthTexture, sceneKept: i.sceneKept, lastPasses: i.lastPasses, bloomFlag: inst.post.bloom, gradeFlag: inst.post.grade };
+  return { ok: true, active: i.active, stages: i.stages, format: i.format, samples: i.samples, width: i.width, height: i.height, depthTexture: i.depthTexture, sceneKept: i.sceneKept, fused: i.fused, lastPasses: i.lastPasses, bloomFlag: inst.post.bloom, gradeFlag: inst.post.grade };
 })()`;
 
 /** Page-side: the state of the weapon glow as acgl2 holds it. */

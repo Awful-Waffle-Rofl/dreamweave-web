@@ -64,6 +64,9 @@ export function createBloomStage(flag: () => boolean, opts: { idleFrames?: numbe
   let high: WebGLProgram | null = null;
   let blur: BlurProgram[] | null = null;
   let composite: WebGLProgram | null = null;
+  /** The composite weight of each level (`bloomCompositeWeight`): the composite program's `u_w`, and what a fused grade gets in `ctx.addend`. */
+  const compositeWeights = new Float32Array(nLevels);
+  for (let i = 0; i < nLevels; i++) compositeWeights[i] = bloomCompositeWeight(BLOOM_LEVEL_WEIGHTS[i]);
 
   const half = (n: number): number => Math.max(1, Math.round(n / 2));
 
@@ -137,8 +140,7 @@ export function createBloomStage(flag: () => boolean, opts: { idleFrames?: numbe
     gl.useProgram(composite);
     gl.uniform1i(gl.getUniformLocation(composite, 'u_color'), 0);
     for (let i = 0; i < nLevels; i++) gl.uniform1i(gl.getUniformLocation(composite, `u_b${i}`), 1 + i);
-    const w = new Float32Array(nLevels);
-    for (let i = 0; i < nLevels; i++) w[i] = bloomCompositeWeight(BLOOM_LEVEL_WEIGHTS[i]);
+    const w = compositeWeights;
     const wLoc = gl.getUniformLocation(composite, 'u_w');
     if (nLevels === 1) gl.uniform1fv(wLoc, w); else if (nLevels === 2) gl.uniform2fv(wLoc, w); else if (nLevels === 3) gl.uniform3fv(wLoc, w); else gl.uniform4fv(wLoc, w);
   };
@@ -155,6 +157,7 @@ export function createBloomStage(flag: () => boolean, opts: { idleFrames?: numbe
     order: BLOOM_STAGE_ORDER,
     hdr: true,
     needsDepth: true, // the sky mask reads the scene depth
+    fuses: true, // with the grade right after it the composite is the grade's (PostStage.fuses): the mips are all this stage draws
     enabled(): boolean {
       if (failed) return false;
       if (flag()) { idle = 0; return true; }
@@ -201,6 +204,13 @@ export function createBloomStage(flag: () => boolean, opts: { idleFrames?: numbe
         gl.uniform2fv(p.step, l.stepV);
         c.drawFullscreen();
         src = l.v.tex;
+      }
+      // 3a. fused: the next stage adds the weighted levels to its own input; hand it the level textures and draw no picture
+      if (c.fuse) {
+        const a = c.addend;
+        a.count = t.levels.length;
+        for (let i = 0; i < t.levels.length; i++) { a.textures[i] = t.levels[i].v.tex; a.weights[i] = compositeWeights[i]; }
+        return;
       }
       // 3. the composite: the picture plus the weighted levels, into the framebuffer the chain handed this stage
       gl.useProgram(composite);

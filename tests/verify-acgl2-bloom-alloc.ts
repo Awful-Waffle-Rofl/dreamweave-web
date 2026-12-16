@@ -58,13 +58,24 @@ describe('bloom allocates nothing per frame once warm', () => {
     } finally { done(); }
   }, 60_000);
 
-  it('a frame with the markers\' depth wanted (the scene-keeping third target in use, the grade not direct)', () => {
+  it('a frame with the markers\' depth wanted (the fused grade writes a texture, then the depth copy runs)', () => {
     const { fake, a, done } = make();
     try {
       a.post.bloom = true; a.post.grade = true;
       const cycle = (): void => { a.post.active(); a.post.begin(64, 32, true); a.post.end(); };
       for (let i = 0; i < 4; i++) cycle();
-      expect(a.post.info().sceneKept).toBe(true);
+      expect(a.post.info()).toMatchObject({ fused: true, sceneKept: false });
+      measured(fake, cycle);
+    } finally { done(); }
+  }, 60_000);
+
+  it('the unfused path (the identity debug stage first: three stages, the scene-keeping third target in use, the grade on its scene variant)', () => {
+    const { fake, a, done } = make();
+    try {
+      a.post.bloom = true; a.post.grade = true; a.post.debug = 'identity';
+      const cycle = (): void => { a.post.active(); a.post.begin(64, 32, false); a.post.end(); };
+      for (let i = 0; i < 4; i++) cycle();
+      expect(a.post.info()).toMatchObject({ fused: false, sceneKept: true });
       measured(fake, cycle);
     } finally { done(); }
   }, 60_000);

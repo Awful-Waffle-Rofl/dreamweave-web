@@ -24,9 +24,13 @@ export const GRADE_SOURCE_RAMP = [1.32, 1.6] as const;
 
 const f = (v: number): string => (Number.isInteger(v) ? `${v}.0` : `${v}`);
 
+/** The sampler, weight and varying declarations of the fused variant: `levels` LINEAR level textures on units 1.. and their weights in `u_w` (set once at link). */
+const addendDecl = (levels: number): string => `${Array.from({ length: levels }, (_, i) => `uniform sampler2D u_b${i};`).join('\n')}\nuniform vec4 u_w; // the weight of each level (PostAddend.weights)\nin vec2 v_uv;\n`;
+const addendSum = (levels: number): string => Array.from({ length: levels }, (_, i) => `u_w.${'xyzw'[i]} * texture( u_b${i}, v_uv ).rgb`).join(' + ');
+
 /** The grade fragment: reads `u_color` (unit 0) at its own pixel, writes the graded colour. Alpha is the input's, clamped to 0..1 (the canvas copy keeps it, an RGBA16F alpha can leave 0..1). */
-export const gradeFragment = (withScene: boolean): string => `${GLSL_VERSION}${GLSL_PRECISION}uniform sampler2D u_color;
-${withScene ? 'uniform sampler2D u_scene; // the resolved world before any stage (unit 1)\n' : ''}uniform vec2 u_grade; // x = exposure, y = saturation (set once at link)
+export const gradeFragment = (withScene: boolean, addendLevels = 0): string => `${GLSL_VERSION}${GLSL_PRECISION}uniform sampler2D u_color;
+${withScene ? 'uniform sampler2D u_scene; // the resolved world before any stage (unit 1)\n' : ''}${addendLevels > 0 ? addendDecl(addendLevels) : ''}uniform vec2 u_grade; // x = exposure, y = saturation (set once at link)
 out vec4 o_color;
 float shoulder1( float x ) {
   const float k = 0.75;
@@ -42,7 +46,7 @@ void main() {
   vec4 s = texelFetch( u_color, ivec2( gl_FragCoord.xy ), 0 );
   vec3 s0 = ${withScene ? 'texelFetch( u_scene, ivec2( gl_FragCoord.xy ), 0 ).rgb' : 's.rgb'};
   float wSrc = smoothstep( ${f(GRADE_SOURCE_RAMP[0])}, ${f(GRADE_SOURCE_RAMP[1])}, max( max( s0.r, s0.g ), s0.b ) );
-  vec3 c = ${withScene ? 's.rgb' : 's0'};
+  vec3 c = ${addendLevels > 0 ? `s0 + ( ${addendSum(addendLevels)} )` : withScene ? 's.rgb' : 's0'};
   c *= u_grade.x;
   c = shoulder( c, wSrc );
   float lum = dot( c, vec3( 0.2126, 0.7152, 0.0722 ) );
@@ -61,6 +65,9 @@ void main() {
 
 /** The grade as E5+E3 shipped it: `s0` is the picture itself. */
 export const GRADE_FRAGMENT = gradeFragment(false);
+
+/** The grade for a frame where the bloom ran first and left its composite to this pass: `s0` is the scene (this stage's input) and the weighted bloom levels are added before the grade (E1). */
+export const gradeAddendFragment = (levels: number): string => gradeFragment(false, levels);
 
 /**
  * The grade for a frame where another stage (the bloom, E1) ran before it. The light-source restore must see the WORLD, not the bloomed picture: the old composite fetched `tScene`

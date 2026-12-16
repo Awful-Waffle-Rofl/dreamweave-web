@@ -15,11 +15,13 @@ import {
   BLOOM_HIGH_FRAGMENT, BLOOM_INPUT_CAP, BLOOM_KERNEL_SIZES, BLOOM_LEVEL_WEIGHTS, BLOOM_RADIUS, BLOOM_SKY_CEILING, BLOOM_STRENGTH, BLOOM_THRESHOLD,
   bloomBlurFragment, bloomBlurKernel, bloomCompositeFragment, bloomCompositeWeight, bloomLevelCount,
 } from '../packages/acgl2/src/shaders/bloom.js';
-import { GRADE_FRAGMENT, GRADE_SCENE_FRAGMENT, HDR_LIGHT_CEILING } from '../packages/acgl2/src/shaders/grade.js';
+import { GRADE_FRAGMENT, GRADE_SCENE_FRAGMENT, HDR_LIGHT_CEILING, gradeAddendFragment, gradeFragment } from '../packages/acgl2/src/shaders/grade.js';
 import { BLOOM_STAGE_ID, BLOOM_STAGE_ORDER, createBloomStage } from '../packages/acgl2/src/post/BloomStage.js';
 import { GRADE_STAGE_ID, GRADE_STAGE_ORDER, createGradeStage } from '../packages/acgl2/src/post/GradeStage.js';
 import { Acgl2, PostChain } from '../packages/acgl2/src/index.js';
 import { POST_IDLE_FRAMES } from '../packages/acgl2/src/post/PostChain.js';
+import type { PostStage } from '../packages/acgl2/src/post/PostStage.js';
+import { compilePostProgram } from '../packages/acgl2/src/post/shaders.js';
 import { bloomRecord, createBloomRecord } from '../packages/world-geom/src/records/bloom.js';
 import { GFX_DEBUG_TOOLS, GFX_FEATURES, installEnhancedGraphics, type GfxDebugTools, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { NO_EFFECTS, type GfxController, type GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
@@ -104,6 +106,19 @@ describe('the shaders', () => {
     expect(norm(GRADE_FRAGMENT)).toContain('vec3 s0 = s.rgb;');
     expect(norm(GRADE_FRAGMENT)).not.toContain('u_scene');
   });
+  it('the fused grade: the three weighted levels are sampled at v_uv and added to s0 (the scene, its own input) BEFORE the grade, s0 stays the scene for the restore, no u_scene; zero levels is the plain grade string', () => {
+    expect(gradeFragment(false, 0)).toBe(GRADE_FRAGMENT);
+    const v = norm(gradeAddendFragment(3));
+    expect(v).toContain('uniform sampler2D u_b0;');
+    expect(v).toContain('uniform sampler2D u_b2;');
+    expect(v).not.toContain('u_b3');
+    expect(v).toContain('uniform vec4 u_w;');
+    expect(v).toContain('in vec2 v_uv;');
+    expect(v).toContain('vec3 s0 = s.rgb;');
+    expect(v).toContain('vec3 c = s0 + ( u_w.x * texture( u_b0, v_uv ).rgb + u_w.y * texture( u_b1, v_uv ).rgb + u_w.z * texture( u_b2, v_uv ).rgb );');
+    expect(v).toContain('c = mix( c, min( s0, vec3( 1.0 ) ), wSrc );');
+    expect(v).not.toContain('u_scene');
+  });
 });
 
 describe('the stage on the instance\'s real post chain', () => {
@@ -141,7 +156,7 @@ describe('the stage on the instance\'s real post chain', () => {
       expect(a.post.grade).toBe(false);
     } finally { done(); }
   });
-  it('with the grade after it: bloom, then grade; the bloom is 1 bright + 3 x 2 blur passes + 1 composite = 8 fullscreen draws, the grade 1 (a direct stage: no copy)', () => {
+  it('with the grade after it: bloom, then grade, FUSED: the bloom draws 1 bright + 3 x 2 blur passes = 7, the grade (a direct stage: no copy) adds the levels as it grades = 1, so 8 fullscreen draws and no composite pass', () => {
     const { fake, a, frame, done } = make();
     try {
       a.post.bloom = true; a.post.grade = true;
@@ -149,8 +164,9 @@ describe('the stage on the instance\'s real post chain', () => {
       const from = fake.log.length;
       frame();
       expect(a.post.info().stages).toEqual([BLOOM_STAGE_ID, GRADE_STAGE_ID]);
-      expect(draws(fake, from)).toBe(9);
+      expect(draws(fake, from)).toBe(8);
       expect(a.post.info().lastPasses).toBe(2);
+      expect(a.post.info().fused).toBe(true);
     } finally { done(); }
   });
   it('the mip chain: a half-resolution bright target and levels at 1/2, 1/4, 1/8 of the frame (rounded, as three sizes them), RGBA16F on a float scene target; 7 textures', () => {
@@ -288,63 +304,100 @@ describe('the scene the grade reads', () => {
     });
     return out;
   };
-  it('bloom then a NON-direct grade (the markers\' depth is wanted): the resolved scene texture is never drawn into after the resolve, and a third target takes the grade\'s output', () => {
+  /** A later stage that reads the scene but cannot take the bloom's addend (so the bloom must draw its own composite): stands in for any such stage. */
+  const probeStage = (): PostStage => {
+    let prog: WebGLProgram | null = null;
+    return {
+      id: 'probe', order: 1000, hdr: true, direct: true, needsScene: true, enabled: () => true,
+      render(c) {
+        const gl = c.gl;
+        if (prog === null) {
+          prog = compilePostProgram(gl, '#version 300 es\nprecision highp float;\nuniform sampler2D u_color;\nuniform sampler2D u_scene;\nout vec4 o;\nvoid main() { ivec2 p = ivec2( gl_FragCoord.xy ); o = texelFetch( u_color, p, 0 ) + texelFetch( u_scene, p, 0 ); }');
+          gl.useProgram(prog); gl.uniform1i(gl.getUniformLocation(prog, 'u_color'), 0); gl.uniform1i(gl.getUniformLocation(prog, 'u_scene'), 1);
+        }
+        gl.useProgram(prog); gl.bindTexture(gl.TEXTURE_2D, c.color); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, c.scene); c.drawFullscreen(); gl.activeTexture(gl.TEXTURE0);
+      },
+    };
+  };
+  /** The colour texture the resolve blit writes: the scene. */
+  const sceneTexture = (fake: FakeGl): unknown => {
+    let drawFb: unknown = null, cur: unknown = null; const att = new Map<unknown, unknown>();
+    for (const c of fake.log) {
+      if (c.name === 'bindFramebuffer') { if (c.args[0] === fake.gl.DRAW_FRAMEBUFFER) drawFb = c.args[1]; if (c.args[0] === fake.gl.FRAMEBUFFER) cur = c.args[1]; }
+      if (c.name === 'framebufferTexture2D' && cur && c.args[1] === fake.gl.COLOR_ATTACHMENT0) att.set(cur, c.args[3]);
+    }
+    return att.get(drawFb);
+  };
+  it('bloom then grade with the markers\' depth wanted (the grade writes a texture, then the depth copy runs): FUSED, so the scene texture is never drawn into and there is no third target', () => {
     const { fake, a, done } = make();
     try {
       a.post.bloom = true; a.post.grade = true;
       a.post.active(); a.post.begin(64, 32, true); a.post.end(); // builds
       const from = fake.log.length;
       a.post.active(); a.post.begin(64, 32, true); a.post.end();
-      expect(a.post.info().sceneKept).toBe(true);
+      expect(a.post.info()).toMatchObject({ fused: true, sceneKept: false });
       const t = drawTargets(fake, from);
-      expect(t.length).toBe(8 + 1 + 1); // bloom 8, grade 1, the copy that carries the depth
-      const resolveTargets = new Set(t.filter((x) => x !== null && x !== 'renderbuffer'));
-      // the scene is the texture the resolve blit writes: the first colour target attached to a framebuffer that also gets a blit. Recover it from the blit's draw framebuffer.
-      let drawFb: unknown = null, cur: unknown = null; const att = new Map<unknown, unknown>();
-      for (const c of fake.log) {
-        if (c.name === 'bindFramebuffer') { if (c.args[0] === fake.gl.DRAW_FRAMEBUFFER) drawFb = c.args[1]; if (c.args[0] === fake.gl.FRAMEBUFFER) cur = c.args[1]; }
-        if (c.name === 'framebufferTexture2D' && cur && c.args[1] === fake.gl.COLOR_ATTACHMENT0) att.set(cur, c.args[3]);
-      }
-      const scene = att.get(drawFb);
+      expect(t.length).toBe(7 + 1 + 1); // the bloom's 7, the fused grade 1, the copy that carries the depth
+      const scene = sceneTexture(fake);
       expect(scene, 'the resolve target has a colour texture').toBeTruthy();
-      expect(resolveTargets.has(scene), 'no stage draws into the scene texture').toBe(false);
+      expect(t.includes(scene as never), 'no pass draws into the scene texture').toBe(false);
+    } finally { done(); }
+  });
+  it('bloom then a stage that reads the scene but cannot take the addend, with the markers\' depth wanted: NOT fused, the bloom draws its composite, the scene texture is never drawn into after the resolve and a third target takes the last stage\'s output', () => {
+    const { fake, a, done } = make();
+    try {
+      a.post.bloom = true; a.post.register(probeStage());
+      a.post.active(); a.post.begin(64, 32, true); a.post.end(); // builds
+      const from = fake.log.length;
+      a.post.active(); a.post.begin(64, 32, true); a.post.end();
+      expect(a.post.info()).toMatchObject({ fused: false, sceneKept: true });
+      const t = drawTargets(fake, from);
+      expect(t.length).toBe(8 + 1 + 1); // bloom 8 with its composite, the probe 1, the copy
+      const scene = sceneTexture(fake);
+      expect(scene).toBeTruthy();
+      expect(t.includes(scene as never), 'no pass draws into the scene texture').toBe(false);
     } finally { done(); }
   });
   const liveTextures = (f: FakeGl): number => { const dead = new Set(f.deleted('texture')); return f.textures.filter((t) => !dead.has(t)).length; };
-  const run = (flags: { bloom?: boolean; grade?: boolean; identity?: boolean }, keepDepth: boolean) => {
+  const run = (flags: { bloom?: boolean; grade?: boolean; identity?: boolean; probe?: boolean }, keepDepth: boolean) => {
     const { fake, a, done } = make();
     if (flags.bloom) a.post.bloom = true;
     if (flags.grade) a.post.grade = true;
     if (flags.identity) a.post.debug = 'identity';
+    if (flags.probe) a.post.register(probeStage());
     for (let i = 0; i < 3; i++) { a.post.active(); a.post.begin(64, 32, keepDepth); a.post.end(); }
     return { fake, a, done, textures: liveTextures(fake) };
   };
-  it('the third target is made only when something writes the scene: bloom + grade with no marker depth is two stages ending on the canvas, so the scene texture is never a draw target and no third target exists', () => {
-    const lone = run({ bloom: true }, false), pair = run({ bloom: true, grade: true }, false);
+  it('the bloom with the grade makes no third target on any frame, with or without the markers\' depth: the same live textures as the bloom alone', () => {
+    const lone = run({ bloom: true }, false), pair = run({ bloom: true, grade: true }, false), pairM = run({ bloom: true, grade: true }, true);
     try {
       expect(pair.a.post.info().stages).toEqual([BLOOM_STAGE_ID, GRADE_STAGE_ID]);
-      expect(pair.a.post.info().sceneKept).toBe(false);
-      expect(pair.textures).toBe(lone.textures); // same live textures as bloom alone: A, B, depth, the 7 mips
-    } finally { lone.done(); pair.done(); }
+      expect(pair.a.post.info()).toMatchObject({ fused: true, sceneKept: false });
+      expect(pairM.a.post.info()).toMatchObject({ fused: true, sceneKept: false });
+      expect(pair.textures).toBe(lone.textures); // A, B, depth, the 7 mips
+      expect(pairM.textures).toBe(lone.textures);
+    } finally { lone.done(); pair.done(); pairM.done(); }
   });
-  it('with the markers\' depth wanted the third target exists (the last stage then writes a texture): one more live texture than the same chain without it, and the scene is still never drawn into', () => {
-    const without = run({ bloom: true, grade: true }, false), withDepth = run({ bloom: true, grade: true }, true);
+  it('the third target is made only when something writes the scene: bloom + a scene-reading stage that cannot fuse, two stages ending on the canvas, makes none; with the markers\' depth it makes one', () => {
+    const without = run({ bloom: true, probe: true }, false), withDepth = run({ bloom: true, probe: true }, true);
     try {
-      expect(withDepth.a.post.info().sceneKept).toBe(true);
+      expect(without.a.post.info()).toMatchObject({ fused: false, sceneKept: false });
+      expect(withDepth.a.post.info()).toMatchObject({ fused: false, sceneKept: true });
       expect(withDepth.textures).toBe(without.textures + 1);
     } finally { without.done(); withDepth.done(); }
   });
-  it('three stages (the identity debug stage, bloom, grade) keep the scene even without marker depth', () => {
+  it('three stages (the identity debug stage, bloom, grade) keep the scene even without marker depth (the bloom is not first, so nothing fuses) and the grade takes its scene variant', () => {
     const r = run({ identity: true, bloom: true, grade: true }, false);
     try {
       expect(r.a.post.info().stages).toEqual(['identity', BLOOM_STAGE_ID, GRADE_STAGE_ID]);
-      expect(r.a.post.info().sceneKept).toBe(true);
+      expect(r.a.post.info()).toMatchObject({ fused: false, sceneKept: true });
+      expect(r.fake.log.some((c) => c.name === 'shaderSource' && String(c.args[1]).includes('u_scene'))).toBe(true);
     } finally { r.done(); }
   });
   it('a marker frame that goes away: the third target stays for the idle grace, then is freed (the chain and the bloom stay up)', () => {
     const { fake, a, done } = make();
     try {
-      a.post.bloom = true; a.post.grade = true;
+      a.post.bloom = true; a.post.register(probeStage());
       const f = (kd: boolean): void => { a.post.active(); a.post.begin(64, 32, kd); a.post.end(); };
       f(true); f(true);
       const created = fake.created('texture').length;
@@ -367,14 +420,19 @@ describe('the scene the grade reads', () => {
       expect(fake.log.some((c) => c.name === 'shaderSource' && String(c.args[1]).includes('u_scene'))).toBe(false);
     } finally { done(); }
   });
-  it('bloom then grade: the scene variant of the grade is compiled and the scene is bound on unit 1 for its draw', () => {
+  it('bloom then grade: the grade\'s FUSED variant is compiled (the level samplers and weights, no u_scene: its input is the scene) and the three levels are bound on units 1..3 for its draw; the bloom\'s composite pass is never drawn', () => {
     const { fake, a, done } = make();
     try {
       a.post.bloom = true; a.post.grade = true;
       a.post.active(); a.post.begin(64, 32, false); a.post.end();
-      expect(fake.log.some((c) => c.name === 'shaderSource' && String(c.args[1]).includes('u_scene'))).toBe(true);
-      const tex1 = fake.log.map((c, i) => [c, i] as const).filter(([c]) => c.name === 'activeTexture' && c.args[0] === fake.gl.TEXTURE1);
-      expect(tex1.length).toBeGreaterThan(0);
+      const src = fake.log.filter((c) => c.name === 'shaderSource').map((c) => String(c.args[1]));
+      expect(src.some((x) => x.includes('u_b0') && x.includes('u_b1') && x.includes('u_b2') && x.includes('u_w') && x.includes('u_grade'))).toBe(true);
+      expect(src.some((x) => x.includes('u_scene'))).toBe(false);
+      for (const u of [1, 2, 3]) expect(fake.log.some((c) => c.name === 'activeTexture' && c.args[0] === fake.gl.TEXTURE0 + u)).toBe(true);
+      // the weights reached the grade once, at link: uniform4fv with the three composite weights (0.5016, 0.4488, 0.396) and a zero
+      const w = fake.log.filter((c) => c.name === 'uniform4fv').map((c) => Array.from(c.args[1] as Float32Array));
+      expect(w.length).toBe(1);
+      expect(w[0].slice(0, 3).map((v) => +v.toFixed(4))).toEqual([0.5016, 0.4488, 0.396]);
     } finally { done(); }
   });
   it('the stage\'s composite writes the framebuffer the chain handed it, at the full viewport, and the next stage reads what it wrote', () => {
