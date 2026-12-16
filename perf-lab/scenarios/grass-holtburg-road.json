@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "name": "grass-holtburg-road",
+  "teleport": "@teleloc 0xA9B30013 [58 60 95.67] -0.9962 0 0 -0.0872",
+  "heading": 350,
+  "pitch": -8,
+  "cameraDistance": 10,
+  "preset": "high",
+  "tier": {
+    "landscapeDrawDistance": 15,
+    "degradeDistance": 100,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": 1
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.5,
+    "dayGroup": 0,
+    "skyEmitters": "hidden"
+  },
+  "population": {
+    "mode": "live"
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "local",
+    "buildId": "seed",
+    "at": "2026-12-16T00:00:00.000Z"
+  },
+  "notes": "Road through grass: 0xA9B3, standing on a Grassland cell about 10 m east of the N-S road band (cells x 0..48, printed # by tools/probe-grass-terrain.ts), looking just west of north along it: road stays bare, grass on the right. Position and aim come from the dat (tools/probe-grass-terrain.ts: terrain types per cell, road bits, building origins, vertex heights; z from tools/lib/perf-terrain.ts groundZAt for 0xA9B3 and the dat height table for 0xA6B3), not from a live run: the framing and whether the server snaps z are unverified until a run shows them. Pins: High preset, noon (timeOfDay 0.5, dayGroup 0); tools/acgl2-grass-live.ts overrides the time of day for the dusk shot."
+}
