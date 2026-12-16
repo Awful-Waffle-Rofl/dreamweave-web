@@ -316,7 +316,9 @@ try {
       // 6. E3, the colour grade stage on a real driver: flat patches at float values (RGBA16F keeps the ones above 1) through the BUILT-IN grade stage, compared with a CPU reference
       //    transcribed from the OLD three.js GLSL (look/grade.ts:17-40 and GfxPipeline.ts:172-200 at 95ea11c5), not from the new shader. Four patches over the 0.75 fog clear.
       {
+        // This block pins the grade as a chain STAGE on a real driver (the patches are drawn by the smoke, not by the scene programs, so they never carry a twin): the inline form is refused here.
         const grade = createGradeStage(() => true);
+        chain.inlineAllowed = false;
         const removeGrade = chain.register(grade);
         const old = (s0: number[], px: number, py: number): number[] => {
           const sm = (e0: number, e1: number, x: number): number => { const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
@@ -362,7 +364,7 @@ try {
         frameAa({ overlay: () => { g2.bindFramebuffer(g2.FRAMEBUFFER, null); g2.viewport(0, 0, PW, PW); g2.enable(g2.SCISSOR_TEST); g2.scissor(56, 56, 8, 8); g2.clearColor(1, 1, 1, 1); g2.clear(g2.COLOR_BUFFER_BIT); g2.disable(g2.SCISSOR_TEST); } });
         const ov = readAa();
         results.push(chk('the overlay drawn after the composite is untouched by the grade (a white corner stays 255)', ov, [['the overlay corner (white)', 60, 60, [255, 255, 255]]]));
-        patches = null; removeGrade(); markersOn = true;
+        patches = null; removeGrade(); chain.inlineAllowed = true; markersOn = true;
       }
       // 5. back to nothing enabled: the frame is the canvas frame again, byte for byte
       frameAa(); const again = readAa();

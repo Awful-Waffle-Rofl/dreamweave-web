@@ -68,7 +68,13 @@ export class ProgramSet {
 
   private compileTwins(sources: ProgramSource[]): void {
     const twins: ProgramSource[] = [];
-    for (const src of sources) if (hasGradeTwin(src.name)) twins.push({ ...src, fragment: gradeTwinFragment(src.fragment) });
+    for (const src of sources) {
+      if (!hasGradeTwin(src.name)) continue;
+      try { twins.push({ ...src, fragment: gradeTwinFragment(src.fragment) }); } catch (e) {
+        // A source that cannot be wrapped is a twin failure (the grade falls back to the chain's stage), never a throw out of the frame.
+        this.twin.failure = this.twin.failure ?? `program ${src.name}: ${e instanceof Error ? e.message : String(e)}`;
+      }
+    }
     this.start(twins, this.twinPending, true);
   }
 
@@ -98,8 +104,18 @@ export class ProgramSet {
 
   get twinFailure(): string | null { return this.twin.failure; }
 
-  /** Bind the twins (true) or the plain programs (false) from now on. */
-  useGrade(on: boolean): void { this.programs.useTwins = on; }
+  /** Bind the twins (true) or the plain programs (false) from now on. Returns whether that changed what `programs.get` hands out. */
+  useGrade(on: boolean): boolean {
+    const changed = this.programs.useTwins !== on;
+    this.programs.useTwins = on;
+    return changed;
+  }
+
+  /** Plain programs of this set are still linking (their resolver, not the grade, owns the twins that were started beside them). */
+  get compiling(): boolean { return this.pending.length > 0; }
+
+  /** The grade twins have been asked for (and not freed since). */
+  get twinsAsked(): boolean { return this.twinsOn; }
 
   /** Free the twins (a failed link, or the grade turned off for good); the plain programs are untouched. */
   disposeTwins(): void {
@@ -108,6 +124,7 @@ export class ProgramSet {
     this.programs.twins.clear();
     for (const p of this.twinPending) { this.gl.deleteShader(p.vs); this.gl.deleteShader(p.fs); this.gl.deleteProgram(p.program); }
     this.twinPending = [];
+    this.twinsOn = false; // a later `compile` (the multi-draw programs) must not start twins nobody will resolve
   }
 
   /** True once every link has finished (always true without KHR_parallel_shader_compile). */
@@ -177,6 +194,9 @@ export class ProgramSet {
   }
 
   dispose(): void {
+    this.disposeTwins(); // the twins' in-flight links too (their shaders and programs), before the plain programs go
+    for (const p of this.pending) { this.gl.deleteShader(p.vs); this.gl.deleteShader(p.fs); this.gl.deleteProgram(p.program); }
+    this.pending = [];
     // A deleted program that is still current stays the context's CURRENT_PROGRAM, and WebGL refuses `useProgram` of it with INVALID_OPERATION: the
     // next save/restore of the current program on this context (another Acgl2's self-check or `finish`, or a host's) would raise a GL error. Leave
     // none of ours current.
@@ -185,8 +205,6 @@ export class ProgramSet {
       if (p.handle === current) this.gl.useProgram(null);
       this.gl.deleteProgram(p.handle);
     }
-    for (const p of this.programs.twins.values()) this.gl.deleteProgram(p.handle);
-    this.programs.twins.clear();
     this.programs.clear();
   }
 }

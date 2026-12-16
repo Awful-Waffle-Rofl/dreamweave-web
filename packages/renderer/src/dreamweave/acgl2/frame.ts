@@ -17,6 +17,8 @@ export interface Acgl2FrameApi {
   drawSky?(t: DrawTarget, pass: 0 | 1): number;
   /** The inline colour grade's twin programs: `ready`, `pending` (compiling: draw this frame without the grade) or `failed` (the grade runs as a post stage). Absent: no inline grade. */
   gradeInlineState?(): 'ready' | 'pending' | 'failed';
+  /** Moves on every context restore (a failure of the inline grade is re-tried after one, not for the life of the chain). */
+  gradeEpoch?: number;
 }
 
 export type Acgl2Phase = 'clear' | 'beginFrame' | 'drawSky' | 'drawOpaque' | 'drawAlpha' | 'post' | 'drawMarkers';
@@ -182,6 +184,12 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
   try {
     if (acgl2 !== null && d.post != null) {
       phase = 'post';
+      if (acgl2.gradeEpoch !== undefined && d.post.inlineEpoch !== acgl2.gradeEpoch) {
+        // A context restore wiped the instance's grade failure: the twins are tried again. (A link failure is deterministic for one driver and source, so within one context it stays the chain's stage:
+        // retrying would recompile every twin each time just to fail again. A transient state, the instance being unhealthy, is reported `pending` and never latches.)
+        if (d.post.inlineEpoch !== undefined) d.post.inlineAllowed = true;
+        d.post.inlineEpoch = acgl2.gradeEpoch;
+      }
       if (d.post.active()) post = d.post;
       gradeInline = d.post.gradeInline?.() === true;
       gradeWanted = gradeInline;

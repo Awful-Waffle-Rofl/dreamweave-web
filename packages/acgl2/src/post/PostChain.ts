@@ -48,6 +48,8 @@ export interface PostFrameApi {
   gradeInline?(): boolean;
   /** Forbid (false) the inline grade: the programs for it failed to link. Absent: the chain has no inline grade. */
   inlineAllowed?: boolean;
+  /** The context epoch `inlineAllowed` was last judged at (the frame re-arms the inline grade when the instance's epoch moves: a context restore). */
+  inlineEpoch?: number;
   /**
    * Make the scene target ready for `width` x `height` and return its framebuffer (bound by the caller, which clears it). `keepDepth`: `end()` will write the scene depth into the default
    * framebuffer for the markers drawn after it. May throw (an incomplete framebuffer): the frame fails like any other pass.
@@ -118,6 +120,7 @@ export class PostChain implements PostFrameApi {
   private inlineGrade = false;
   /** False once the inline grade's programs failed to link: the grade then stays a stage of the chain (set by the frame). */
   inlineAllowed = true;
+  inlineEpoch: number | undefined = undefined;
   gradeInline(): boolean { return this.inlineGrade; }
   private readonly stages: PostStage[] = [];
   private readonly seq = new Map<PostStage, number>();

@@ -10,7 +10,8 @@ import { programSources, multiProgramSources, fadeProgramSources, swayProgramSou
 import { gradeTwinFragment, hasGradeTwin } from '../packages/acgl2/src/shaders/gradeInline.js';
 import { GLSL_GRADE_CORE } from '../packages/acgl2/src/shaders/gradeMath.js';
 import { GRADE_FRAGMENT } from '../packages/acgl2/src/shaders/grade.js';
-import { Acgl2, PostChain, type PostStage } from '../packages/acgl2/src/index.js';
+import { Acgl2, PostChain, ProgramSet, type PostStage } from '../packages/acgl2/src/index.js';
+import { PIPE_LAND, PIPE_MESH_OPAQUE } from '../packages/acgl2/src/draw/Pipelines.js';
 import { drawAcgl2Frame, type Acgl2FrameApi } from '../packages/renderer/src/dreamweave/acgl2/frame.ts';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 
@@ -52,7 +53,8 @@ describe('the twins', () => {
       expect(t, s.name).toContain('void acBaseMain()');
       expect(t, s.name).toContain('acGradeCore( o_color.rgb, gl_FragCoord.xy, u_detailTiling.zw,');
       expect(t, s.name).toContain('u_fogParams.z > 0.5');
-      expect(t.replace('void acBaseMain()', 'void main()').startsWith(s.fragment.replace(/\n$/, '')) || t.includes(s.fragment.slice(0, 200).replace('void main()', 'void acBaseMain()'))).toBe(true);
+      // The exact transform: the original source with only its main renamed, then the shared core and the wrapper main (graded only where the Frame block carries a picture size).
+      expect(t, s.name).toBe(`${s.fragment.replace('void main()', 'void acBaseMain()')}\n${GLSL_GRADE_CORE}void main() {\n  acBaseMain();\n  if ( u_fogParams.z > 0.5 && u_detailTiling.z >= 1.0 ) o_color.rgb = acGradeCore( o_color.rgb, gl_FragCoord.xy, u_detailTiling.zw, 1.0, 1.15 );\n}\n`);
       expect(s.fragment, `${s.name} declares what the wrapper reads`).toContain('u_detailTiling');
       expect(s.fragment, `${s.name} declares o_color`).toContain('o_color');
     }
@@ -189,5 +191,230 @@ describe('the host frame follows the twins\' state', () => {
       expect(r.seen[1].ceiling).toBe(1.3);
       expect(r.seen[1].inline).toBeUndefined();
     }
+  });
+});
+
+describe('F1: a pass that has no picture size is never graded (viewports and sky-probe faces share the bound programs)', () => {
+  it('the wrapper grades only while Frame.detail.z holds a picture size of at least one pixel', () => {
+    for (const s of allSources().filter((x) => hasGradeTwin(x.name))) {
+      const t = gradeTwinFragment(s.fragment);
+      expect(t, s.name).toContain('u_detailTiling.z >= 1.0');
+      expect(t, s.name).toMatch(/if \( u_fogParams\.z > 0\.5 && u_detailTiling\.z >= 1\.0 \) o_color\.rgb = acGradeCore/);
+    }
+  });
+  it('a viewport or probe-face frame input (its own Frame block, sRGB, no inline grade) packs a size of 0, which the guard refuses; only the main picture packs one', () => {
+    const base = { view: new Float64Array(16), proj: new Float32Array(16), sunDir: [0, 1, 0], sunColor: [1, 1, 1], ambient: [0.1, 0.2, 0.3], objectAmbientScale: 1, fog: null, outputSrgb: true, time: 0 };
+    const out = new Float32Array(FRAME_FLOATS);
+    packFrame(out, base as never);
+    expect([out[38], out[39]]).toEqual([0, 0]);
+    expect(out[38] >= 1).toBe(false); // the shader's guard, evaluated on what such a pass uploads
+    packFrame(out, { ...base, gradeInline: true, gradeWidth: 640, gradeHeight: 480 } as never);
+    expect(out[38] >= 1).toBe(true);
+  });
+});
+
+describe('the pipeline table follows the flip', () => {
+  const ready = () => {
+    const fake = createFakeGl({ canvasSamples: 4, extensions: ['EXT_color_buffer_float'] });
+    const a = new Acgl2({ gl: fake.gl }); a.finishPrograms();
+    for (let i = 0; i < 5 && a.gradeInlineState() !== 'ready'; i++) { /* poll */ }
+    expect(a.gradeInlineState()).toBe('ready');
+    const priv = a as unknown as { programs: ProgramSet; gradeApply(on: boolean): void; shadowPass: { applied: number; enterOff(): void } | null };
+    return { fake, a, priv };
+  };
+  it('standardPipelines() hands out the twin after a flip on, and the plain program after the flip back', () => {
+    const { a, priv } = ready();
+    const plain = priv.programs.programs.get('land')!.handle;
+    const twin = priv.programs.programs.twins.get('land')!.handle;
+    expect(a.standardPipelines()![PIPE_LAND].program.handle).toBe(plain);
+    priv.gradeApply(true);
+    expect(a.standardPipelines()![PIPE_LAND].program.handle).toBe(twin);
+    expect(a.standardPipelines()![PIPE_MESH_OPAQUE].program.handle).toBe(priv.programs.programs.twins.get('mesh')!.handle);
+    priv.gradeApply(false);
+    expect(a.standardPipelines()![PIPE_LAND].program.handle).toBe(plain);
+  });
+  it('F3: a flip re-arms the shadow receiver (its uniforms were written to whichever programs were bound)', () => {
+    const { priv } = ready();
+    priv.shadowPass!.enterOff();
+    expect(priv.shadowPass!.applied).toBe(0);
+    priv.gradeApply(true);
+    expect(priv.shadowPass!.applied).toBe(-1);
+    priv.shadowPass!.enterOff();
+    priv.gradeApply(true); // no change: nothing is re-armed
+    expect(priv.shadowPass!.applied).toBe(0);
+    priv.gradeApply(false);
+    expect(priv.shadowPass!.applied).toBe(-1);
+  });
+});
+
+describe('F2: a program set built after the grade went inline joins it', () => {
+  const live = () => {
+    const fake = createFakeGl({ canvasSamples: 4, extensions: ['EXT_color_buffer_float'] });
+    const a = new Acgl2({ gl: fake.gl }); a.finishPrograms();
+    for (let i = 0; i < 5 && a.gradeInlineState() !== 'ready'; i++) { /* poll */ }
+    const priv = a as unknown as {
+      programs: ProgramSet; fadeSet: ProgramSet | null; swaySet: ProgramSet | null; gradeApply(on: boolean): void;
+      swayProgramsReady(fade: boolean, forceMulti?: boolean): boolean; fadeProgramsReady(forceMulti?: boolean): boolean; applySway(on: boolean): void;
+    };
+    priv.gradeApply(true);
+    return { fake, a, priv };
+  };
+  it('a sway set made while the grade is inline gets its twins, binds them, and the table holds them; the frame stays ready throughout', () => {
+    const { a, priv } = live();
+    let guard = 0;
+    while (!priv.swayProgramsReady(false) && guard++ < 10) expect(a.gradeInlineState()).toBe('ready');
+    expect(priv.swaySet).not.toBeNull();
+    const set = priv.swaySet!;
+    expect(set.programs.useTwins).toBe(true);
+    const twin = set.programs.twins.get('meshSway');
+    expect(twin).toBeDefined();
+    expect(set.programs.get('meshSway')!.handle).toBe(twin!.handle);
+    priv.applySway(true);
+    expect(a.standardPipelines()![PIPE_MESH_OPAQUE].program.handle).toBe(twin!.handle);
+    expect(a.gradeInlineState()).toBe('ready');
+  });
+  it('a fade set made while the grade is inline gets its twins and binds them', () => {
+    const { a, priv } = live();
+    let guard = 0;
+    while (!priv.fadeProgramsReady() && guard++ < 10) expect(a.gradeInlineState()).toBe('ready');
+    const set = priv.fadeSet!;
+    expect(set.programs.useTwins).toBe(true);
+    expect(a.standardPipelines()![PIPE_MESH_OPAQUE].programFade!.handle).toBe(set.programs.twins.get('meshFade')!.handle);
+  });
+  it('a feature set whose links are still running does not drop the whole frame out of the grade, and turns on once plain and twin have both linked', () => {
+    const fake = createFakeGl({ canvasSamples: 4, extensions: ['EXT_color_buffer_float', 'KHR_parallel_shader_compile'] });
+    const a = new Acgl2({ gl: fake.gl }); a.finishPrograms();
+    for (let i = 0; i < 5 && a.gradeInlineState() !== 'ready'; i++) { /* poll */ }
+    expect(a.gradeInlineState()).toBe('ready');
+    const priv = a as unknown as { swaySet: ProgramSet | null; gradeApply(on: boolean): void; swayProgramsReady(fade: boolean): boolean };
+    priv.gradeApply(true);
+    fake.setOptions({ completion: () => false });
+    priv.swayProgramsReady(false); // creates the set: plain and twins compile together
+    expect(a.gradeInlineState()).toBe('ready'); // still graded while the sway programs link
+    expect(priv.swayProgramsReady(false)).toBe(false);
+    fake.setOptions({ completion: () => true });
+    let guard = 0;
+    while (!priv.swayProgramsReady(false) && guard++ < 5) { /* frame boundaries */ }
+    expect(priv.swaySet!.programs.twins.size).toBeGreaterThan(0);
+    expect(a.gradeInlineState()).toBe('ready');
+  });
+});
+
+describe('F4: disposing frees the twins that were still linking, and a failed twin set does not restart', () => {
+  it('dispose mid-compile deletes every program and shader it made', () => {
+    const fake = createFakeGl({ canvasSamples: 4, extensions: ['EXT_color_buffer_float'] });
+    const a = new Acgl2({ gl: fake.gl });
+    const set = (a as unknown as { programs: ProgramSet }).programs;
+    set.enableGradeTwins(); // twins started, none resolved
+    set.dispose();
+    const made = fake.created('program').length, gone = fake.deleted('program').length;
+    expect(gone).toBe(made);
+    expect(fake.deleted('shader').length).toBe(fake.created('shader').length);
+  });
+  it('after the twins are freed a later compile starts no twin', () => {
+    const fake = createFakeGl({ canvasSamples: 4, extensions: ['EXT_color_buffer_float'] });
+    const a = new Acgl2({ gl: fake.gl });
+    const set = (a as unknown as { programs: ProgramSet }).programs;
+    set.enableGradeTwins();
+    set.disposeTwins();
+    expect(set.twinsAsked).toBe(false);
+    const before = fake.created('program').length;
+    set.compile(multiProgramSources(PARAMS).filter((x) => hasGradeTwin(x.name)));
+    expect(fake.created('program').length - before).toBe(multiProgramSources(PARAMS).filter((x) => hasGradeTwin(x.name)).length); // the plain ones only
+  });
+});
+
+describe('F6: a source that cannot be wrapped is a twin failure, not a throw out of the frame', () => {
+  it('two mains in a graded program: enableGradeTwins does not throw, the set reports the failure, the plain program is unharmed', () => {
+    const fake = createFakeGl({ canvasSamples: 4, extensions: ['EXT_color_buffer_float'] });
+    const a = new Acgl2({ gl: fake.gl });
+    const caps = (a as unknown as { caps: never }).caps;
+    const bad = { ...programSources(PARAMS).find((x) => x.name === 'land')!, fragment: 'void main() {}\nvoid main() {}\n' };
+    const set = new ProgramSet(fake.gl, caps, [bad]);
+    expect(() => set.enableGradeTwins()).not.toThrow();
+    expect(set.finishTwins()).toMatch(/land.*no single void main/);
+    expect(set.twinsLinked()).toBe(false);
+    expect(set.finish()).toBeNull();
+    expect(set.programs.get('land')).toBeDefined();
+  });
+});
+
+describe('F5: the failure latch and the unhealthy case', () => {
+  it('an unhealthy instance reports pending (a transient state never latches the chain\'s stage); a link failure stays failed until a context restore bumps the epoch', () => {
+    const fake = createFakeGl({ canvasSamples: 4, extensions: ['EXT_color_buffer_float'] });
+    const a = new Acgl2({ gl: fake.gl }); a.finishPrograms();
+    const priv = a as unknown as { healthState: { ok: boolean; reason?: string } };
+    const was = priv.healthState;
+    priv.healthState = { ok: false, reason: 'test' };
+    expect(a.gradeInlineState()).toBe('pending');
+    expect(a.gradeFailed()).toBe(false);
+    priv.healthState = was;
+    expect(a.gradeEpoch).toBe(0);
+  });
+  it('the host re-arms the inline grade when the instance\'s epoch moves (a context restore), and not otherwise', () => {
+    const fogOff = { on: false, color: new Float32Array(3), near: 0, far: 0 };
+    const fake = createFakeGl({ canvasSamples: 4, extensions: ['EXT_color_buffer_float'] });
+    const a = new Acgl2({ gl: fake.gl });
+    a.post.grade = true;
+    let state: 'ready' | 'pending' | 'failed' = 'failed'; let epoch = 0;
+    const api: Acgl2FrameApi = {
+      invalidateGlState: () => {}, beginFrame: () => {}, drawSky: () => 0, drawOpaque: () => {}, drawAlpha: () => {},
+      gradeInlineState: () => state, get gradeEpoch() { return epoch; },
+    };
+    const world = { getDrawingBufferSize: (v: { x: number; y: number }) => { v.x = 64; v.y = 32; return v; }, getContext: () => fake.gl };
+    const draw = () => drawAcgl2Frame({ world, background: null, acgl2: api, sky: true, input: () => ({ frame: 1, hdrCeiling: 1.3 }) as never, now: () => 0, fog: fogOff as never, post: a.post });
+    draw();
+    expect(a.post.inlineAllowed).toBe(false);
+    draw(); // same epoch: stays the chain's stage
+    expect(a.post.inlineAllowed).toBe(false);
+    epoch = 1; state = 'ready';
+    draw(); // restored: the inline grade is tried again, and the twins are ready
+    expect(a.post.inlineAllowed).toBe(true);
+    expect(a.post.gradeInline()).toBe(true);
+  });
+  it('restoreContext moves the epoch and clears the failure', () => {
+    const fake = createFakeGl({ canvasSamples: 4, extensions: ['EXT_color_buffer_float'], failLinkContaining: 'acBaseMain' });
+    const logs: string[] = []; const w = console.warn; console.warn = (m: unknown) => { logs.push(String(m)); };
+    try {
+      const a = new Acgl2({ gl: fake.gl }); a.finishPrograms();
+      let st = a.gradeInlineState();
+      for (let i = 0; i < 5 && st === 'pending'; i++) st = a.gradeInlineState();
+      expect(st).toBe('failed');
+      expect(a.gradeFailed()).toBe(true);
+      const e = a.gradeEpoch;
+      a.restoreContext();
+      expect(a.gradeEpoch).toBe(e + 1);
+      expect(a.gradeFailed()).toBe(false);
+    } finally { console.warn = w; }
+  });
+});
+
+describe('a grade-off frame compiles nothing and never asks the twins', () => {
+  it('through drawAcgl2Frame with the grade off: the program count is unchanged and gradeInlineState is never called', () => {
+    const fogOff = { on: false, color: new Float32Array(3), near: 0, far: 0 };
+    const fake = createFakeGl({ canvasSamples: 4, extensions: ['EXT_color_buffer_float'] });
+    const a = new Acgl2({ gl: fake.gl }); a.finishPrograms();
+    a.post.grade = false;
+    let asked = 0;
+    const api: Acgl2FrameApi = { invalidateGlState: () => {}, beginFrame: () => {}, drawSky: () => 0, drawOpaque: () => {}, drawAlpha: () => {}, gradeInlineState: () => { asked++; return 'ready'; } };
+    const world = { getDrawingBufferSize: (v: { x: number; y: number }) => { v.x = 64; v.y = 32; return v; }, getContext: () => fake.gl };
+    const programs = fake.created('program').length;
+    for (let i = 0; i < 3; i++) drawAcgl2Frame({ world, background: null, acgl2: api, sky: true, input: () => ({ frame: 1, hdrCeiling: 1 }) as never, now: () => 0, fog: fogOff as never, post: a.post });
+    expect(asked).toBe(0);
+    expect(fake.created('program').length).toBe(programs);
+  });
+  it('a twin that failed to link leaves the plain programs bound, and the next beginFrame binds them', () => {
+    const fake = createFakeGl({ canvasSamples: 4, extensions: ['EXT_color_buffer_float'], failLinkContaining: 'acBaseMain' });
+    const w = console.warn; console.warn = () => {};
+    try {
+      const a = new Acgl2({ gl: fake.gl }); a.finishPrograms();
+      let st = a.gradeInlineState();
+      for (let i = 0; i < 5 && st === 'pending'; i++) st = a.gradeInlineState();
+      expect(st).toBe('failed');
+      const set = (a as unknown as { programs: ProgramSet }).programs;
+      expect(set.programs.useTwins).toBe(false);
+      expect(set.programs.twins.size).toBe(0);
+      expect(a.standardPipelines()![PIPE_LAND].program.handle).toBe(set.programs.get('land')!.handle); // the table was rebuilt over the plain programs, none of the freed twins
+    } finally { console.warn = w; }
   });
 });

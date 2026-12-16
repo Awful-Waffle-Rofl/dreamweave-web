@@ -178,6 +178,8 @@ export class ShadowPass {
   enterOff(): void { this.enter(false); }
   /** The fade variants were (re)built: take them as receivers at the next enter. */
   setFadePrograms(p: ProgramSet | null): void { this.fadePrograms = p; this.applied = -1; }
+  /** The program table now hands out different programs (the inline grade's twins, or the plain ones again): the receiver uniforms must be written to whichever ones are bound next. */
+  invalidate(): void { this.applied = -1; }
 
   private enter(on: boolean): void {
     this.bindUnit(on ? this.tex : null);

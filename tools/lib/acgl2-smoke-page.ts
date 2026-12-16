@@ -173,6 +173,50 @@ function main(): unknown {
   const R = colours[0][1], G = colours[1][1], B = colours[2][1];
   const rows3 = rowsOf(PIPE_MESH_OPAQUE, bucket4, [[0, 0], [1, 1], [2, 2]]);
 
+  // ---- E3 inline: the grade as a compiled twin of every scene program, on this real driver. The twins link here (the frame path starts them lazily, so nothing else would), a frame that
+  // carries a picture size draws the three parts through the twin pipeline table and each pixel equals the CPU grade (transcribed from the old three.js GLSL, look/grade.ts at 95ea11c5)
+  // of the plain pixel, and a frame WITHOUT a picture size (a viewport or a sky-probe face: their own Frame block, the same bound programs) stays exactly the plain pixel.
+  {
+    const A = a as unknown as { gradeApply(on: boolean): void; gradeInlineState(): string };
+    const t0 = Date.now();
+    let st = A.gradeInlineState();
+    while (st === 'pending' && Date.now() - t0 < 60000) st = A.gradeInlineState();
+    results.push({ name: 'inline grade: every twin links on this driver (state ready)', samples: [], ok: st === 'ready', note: `state ${st} after ${Date.now() - t0} ms` });
+    if (st === 'ready') {
+      const gradeRef = (s0: number[], x: number, y: number): number[] => {
+        const sm = (e0: number, e1: number, v: number): number => { const t = Math.min(1, Math.max(0, (v - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
+        const sh1 = (v: number): number => { const k = 0.75; return v <= k ? v : k + (1 - k) * (1 - Math.exp(-(v - k) / (1 - k))); };
+        const wSrc = sm(1.32, 1.6, Math.max(...s0));
+        let c = s0.map((v) => Math.min(v, 6e4));
+        const m = Math.max(...c);
+        const hue = m <= 0.75 ? c : c.map((v) => v * (sh1(m) / m));
+        c = hue.map((h, i) => h + (Math.min(c[i], 1) - h) * wSrc);
+        const lum = (v: number[]): number => v[0] * 0.2126 + v[1] * 0.7152 + v[2] * 0.0722;
+        const l0 = lum(c);
+        c = c.map((v) => Math.max(l0 + (v - l0) * 1.15, 0));
+        c = c.map((v) => Math.min(1, Math.max(0, v)));
+        c = c.map((v) => v + (v * v * (3 - 2 * v) - v) * 0.22);
+        const t = sm(0.15, 0.75, lum(c));
+        const cool = [0.97, 0.99, 1.04], warm = [1.025, 1.01, 0.98];
+        c = c.map((v, i) => v * (cool[i] + (warm[i] - cool[i]) * t));
+        const qx = (x + 0.5) / W - 0.5, qy = (y + 0.5) / H - 0.5;
+        c = c.map((v) => v * (1 - 0.22 * (qx * qx + qy * qy)));
+        c = c.map((v) => Math.min(1, Math.max(0, v)));
+        return c.map((v) => v * 255);
+      };
+      frame(); const plainBuf = draw(rows3);
+      A.gradeApply(true);
+      frame({ gradeInline: true, gradeWidth: W, gradeHeight: H }); const gradedBuf = draw(rows3);
+      frame(); const noSizeBuf = draw(rows3); // twins bound, a Frame block with no picture size
+      A.gradeApply(false);
+      frame(); const backBuf = draw(rows3);
+      check('inline grade: the twin pipeline table draws each part as the CPU grade of its plain pixel', gradedBuf, [0, 1, 2].map((part) => { const [x, y] = centre(part); return { part, want: gradeRef(px(plainBuf, x, y).map((v) => v / 255), x, y).map(Math.round) }; }));
+      results.push({ name: 'inline grade: control - the grade moves a part by more than the tolerance (a draw that bound the plain programs would fail the check above)', samples: [], ok: [0, 1, 2].some((part) => { const [x, y] = centre(part); return px(gradedBuf, x, y).some((v, i) => Math.abs(v - px(plainBuf, x, y)[i]) > TOL * 2); }) });
+      check('inline grade: F1 - a frame with no picture size (viewport, probe face) draws the plain pixel through the twin programs', noSizeBuf, [0, 1, 2].map((part) => { const [x, y] = centre(part); return { part, want: px(plainBuf, x, y) }; }));
+      check('inline grade: turning it off binds the plain programs again (the plain pixel)', backBuf, [0, 1, 2].map((part) => { const [x, y] = centre(part); return { part, want: px(plainBuf, x, y) }; }));
+    }
+  }
+
   // 0. texture scroll (A4.8): a part whose scroll flag is set samples its surface at uv + velocity * Frame time. The ramp texture's red grows with u and its green with v (8 texels,
   //    red = 256 u, green = 256 v between texel centres), the triangle's uv at part 1's centre pixel is about (0.5, 0.25), so velocity (+0.25, +0.125) at time 1 must read red +64, green +32:
   //    a flipped sign, a u/v swap or a lost time factor each reads something else, and the same time with the flag clear reads the base.
