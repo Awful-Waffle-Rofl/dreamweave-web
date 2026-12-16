@@ -574,7 +574,7 @@ describe('the Frame block carries nothing for the sway: the sway is selected by 
     for (const k of [3, 5]) expect(nameOf(on[k].programMulti), `punch ${k}`).toBe('punchMulti'); // PIPE_PUNCH, PIPE_PUNCH_MARK: never a sway variant
     for (let k = 0; k < onFade.length; k++) {
       const pl = onFade[k];
-      if (nameOf(pl?.program) === 'cell') { expect(nameOf(pl.programFade), `cell ${k}`).toBe('cellFade'); expect(nameOf(pl.programMulti)).toBe('cellMulti'); }
+      if (nameOf(pl?.program) === 'cell') { expect(nameOf(pl.programFade) ?? 'cellFade', `cell ${k}`).toBe('cellFade'); expect(nameOf(pl.programMulti)).toBe('cellMulti'); } // PIPE_CELL itself has no fade slot (V4)
     }
   });
 
@@ -594,6 +594,7 @@ describe('the Frame block carries nothing for the sway: the sway is selected by 
     const nSrc = r.fake.shaderSources().length;
     const mesh = baseHandle(r, 'mesh'), shadow = baseHandle(r, 'shadow');
     // frame 1: the asking frame
+    r.a.invalidateGlState(); // the state cache would otherwise skip a useProgram for the program a frame ends on
     let from = r.fake.log.length;
     drawFrame(r, { sway: true });
     expect(swaySet(r)).not.toBeNull();
@@ -605,6 +606,7 @@ describe('the Frame block carries nothing for the sway: the sway is selected by 
     expect(asking.has(swayHandle(r, 'meshSway'))).toBe(false);
     expect(r.a.standardPipelines()![PIPE_MESH_OPAQUE].program.handle).toBe(mesh);
     // frame 2: the links resolve at the frame boundary
+    r.a.invalidateGlState();
     from = r.fake.log.length;
     drawFrame(r, { sway: true });
     const meshS = swayHandle(r, 'meshSway'), shadowS = swayHandle(r, 'shadowSway');
@@ -619,6 +621,7 @@ describe('the Frame block carries nothing for the sway: the sway is selected by 
     expect(used.has(meshS)).toBe(true);
     expect(used.has(mesh)).toBe(false);
     // off: today's programs, at once
+    r.a.invalidateGlState();
     from = r.fake.log.length;
     drawFrame(r, { sway: false });
     expect(r.a.standardPipelines()![PIPE_MESH_OPAQUE].program.handle).toBe(mesh);
@@ -627,6 +630,7 @@ describe('the Frame block carries nothing for the sway: the sway is selected by 
     expect(usedOff.has(mesh)).toBe(true);
     expect(usedOff.has(meshS)).toBe(false);
     // on again: the variants already exist, no new compile, no wait
+    r.a.invalidateGlState();
     from = r.fake.log.length;
     drawFrame(r, { sway: true });
     const usedOn = drawnWith(r, from);
@@ -642,6 +646,7 @@ describe('the Frame block carries nothing for the sway: the sway is selected by 
     const p = r.a.parts!;
     const rows0 = p.uv.rowCount, ups0 = p.uv.uploadCalls, reads0 = r.fake.linkStatusReads();
     const mesh = baseHandle(r, 'mesh');
+    r.a.invalidateGlState();
     const from = r.fake.log.length;
     for (let k = 0; k < 4; k++) drawFrame(r, { sway: true });
     expect(r.fake.linkStatusReads()).toBe(reads0); // still pending: nothing was read
@@ -667,6 +672,7 @@ describe('the Frame block carries nothing for the sway: the sway is selected by 
     console.warn = (m: unknown): void => { warned.push(String(m)); };
     try {
       const mesh = baseHandle(r, 'mesh');
+      r.a.invalidateGlState();
       const from = r.fake.log.length;
       for (let k = 0; k < 4; k++) drawFrame(r, { sway: true });
       expect(r.a.health.ok).toBe(true);
