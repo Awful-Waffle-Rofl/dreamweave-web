@@ -765,6 +765,26 @@ describe('a fading foliage part keeps swaying (V4 + V5)', () => {
     expect(used.has(fadeHandle(r, 'meshFade'))).toBe(false);
   });
 
+  it('V4\'s fade variants were linked long before: when the sway\'s fade pair lands later, ONLY the sway\'s own link bookkeeping can move the table onto it', () => {
+    const r = fadeScene();
+    const fr = (cam: [number, number, number], t: number, fade: boolean, sway: boolean) => ({ ...frame(cam), degradeDistance: 0, timeSec: t, detailFade: fade, sway });
+    const run = (f: ReturnType<typeof fr>): void => { r.a.beginFrame(f); r.a.drawOpaque(TARGET); r.a.drawAlpha(TARGET); };
+    run(fr(NEAR, 0, true, false)); run(fr(NEAR, 0.05, true, false)); // V4's fade variants link; no sway yet
+    run(fr(NEAR, 0.10, false, true)); run(fr(NEAR, 0.15, false, true)); // the sway links WITHOUT the pair (the fade was not wanted at that call)
+    expect(swaySet(r)!.programs.has('meshFadeSway')).toBe(false);
+    expect(r.a.standardPipelines()![PIPE_MESH_OPAQUE].programFade!.handle).toBe(fadeHandle(r, 'meshFade')); // a fading part would use V4's program for now
+    run(fr(NEAR, 0.20, true, true)); // the pair is asked for (V4's variants need nothing: they are linked)
+    run(fr(NEAR, 0.25, true, true)); // the pair links: the table must move onto it
+    expect(r.a.standardPipelines()![PIPE_MESH_OPAQUE].programFade!.handle).toBe(swayHandle(r, 'meshFadeSway'));
+    r.a.invalidateGlState();
+    const from = r.fake.log.length;
+    run(fr(FAR, 0.30, true, true));
+    expect(r.a.world!.fadingParts).toBe(1);
+    const used = drawnWith(r, from);
+    expect(used.has(swayHandle(r, 'meshFadeSway'))).toBe(true);
+    expect(used.has(fadeHandle(r, 'meshFade'))).toBe(false);
+  });
+
   it('control, sway off: the same walk fades with V4\'s fade program and never touches a sway program', () => {
     const r = fadeScene();
     const { fading, used } = walk(r, false);
