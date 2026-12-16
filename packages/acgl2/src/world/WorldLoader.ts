@@ -380,6 +380,7 @@ export class WorldLoader {
     // Scenery.
     const sampler = makeTerrainSampler(id, lb, this.src.region);
     const exclude = li ? buildingCellMask(li.buildings) : new Set<number>();
+    this.world.setBuildingCells(slot, exclude); // passive grass leaves these landcells bare
     const loadScene = (sceneId: number): Scene | null => {
       const c = this.sceneCache.get(sceneId);
       if (c !== undefined) return c;
