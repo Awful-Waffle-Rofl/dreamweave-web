@@ -38,6 +38,10 @@ describe('presets', () => {
     expect(presetEffects('classic').farShading).toBe(false);
     for (const p of ['low', 'medium', 'high'] as const) expect(presetEffects(p).farShading).toBe(true);
   });
+  it('grass is in no preset yet (owner approval pending): off in NO_EFFECTS and every preset', () => {
+    expect(NO_EFFECTS.grass).toBe(false);
+    for (const p of ['classic', 'low', 'medium', 'high'] as const) expect(presetEffects(p).grass).toBe(false);
+  });
   it('horizon is on for Medium and High only (owner): off in Classic, Low and NO_EFFECTS', () => {
     expect(NO_EFFECTS.horizon).toBe(false);
     expect(presetEffects('classic').horizon).toBe(false);

@@ -157,6 +157,11 @@ export interface Acgl2Knobs {
    * and with no parameter (`null`) it is ON (the host's `shadows` Enhanced effect, the High tier's, decides whether a shadow is fitted and drawn). Read every frame.
    */
   shadow: boolean | null;
+  /**
+   * Passive grass (grassHost.ts): `?acgl2grass=1` (also `on`, `true`, `yes`) forces it on at the default density, `0` (also `off`, `false`, `no`) forces it off, a positive number forces it on at that
+   * density, and no parameter or anything else (`null`) leaves it to the `grass` Enhanced effect. Medium and High only either way. Read once, at handle creation.
+   */
+  grass: boolean | number | null;
 }
 
 /**
@@ -168,6 +173,17 @@ export function acgl2ShadowFromSearch(search: string): boolean | null {
   if (raw === null) return null;
   if (/^(1|true|on|yes)$/i.test(raw.trim())) return true;
   if (/^(0|false|off|no)$/i.test(raw.trim())) return false;
+  return null;
+}
+
+/** `?acgl2grass`: `1|on|true|yes` -> true, `0|off|false|no` -> false, a finite number above 0 -> that number (the density), anything else or absent -> null. */
+export function acgl2GrassFromSearch(search: string): boolean | number | null {
+  const raw = new URLSearchParams(search).get('acgl2grass');
+  if (raw === null) return null;
+  const t = raw.trim();
+  if (/^(1|true|on|yes)$/i.test(t)) return true;
+  if (/^(0|false|off|no)$/i.test(t)) return false;
+  if (/^[0-9]*\.?[0-9]+(e[+-]?[0-9]+)?$/i.test(t)) { const n = Number(t); if (Number.isFinite(n) && n > 0) return n; }
   return null;
 }
 
@@ -186,7 +202,7 @@ export function zeroStats(): Acgl2HandleStats {
 export const ZERO_STATS: Readonly<Acgl2HandleStats> = Object.freeze(zeroStats());
 
 export function createAcgl2Handle(search = ''): Acgl2Handle {
-  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { stopAfter: 'none', gpuProbe: 'none', post: 'none', shadow: acgl2ShadowFromSearch(search), objects: objectKnobsFromSearch(search) } };
+  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { stopAfter: 'none', gpuProbe: 'none', post: 'none', shadow: acgl2ShadowFromSearch(search), grass: acgl2GrassFromSearch(search), objects: objectKnobsFromSearch(search) } };
 }
 
 /** Copy acgl2's FrameStats into the handle's stats object in place (the page holds a reference to it). */
