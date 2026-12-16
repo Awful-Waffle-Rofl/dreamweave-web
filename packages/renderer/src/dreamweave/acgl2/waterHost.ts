@@ -10,10 +10,12 @@ import { skyGradient as sharedGradient, type SkyGradientRecord } from '@ac/world
 import { skyFog as sharedFog, type SkyFogRecord } from '@ac/world-geom/records/skyLight.js';
 import { SKY_MOON_GFX_IDS, skyDiscDirection } from '@ac/world-geom/records/skyDisc.js';
 import {
-  WATER_MOON_GLINT_FADE_Y, WATER_MOON_GLINT_SCALE, WATER_SUN_GLINT_FADE_Y, glintFade, waterLevelOf, waterNightness, waterRecord, type WaterRecord,
+  WATER_MOON_GLINT_FADE_Y, WATER_MOON_GLINT_SCALE, WATER_NIGHT_SUN_Y, WATER_SUN_GLINT_FADE_Y, waterLevelOf, waterRecord, type WaterRecord,
 } from '@ac/world-geom/records/water.js';
 import type { GfxFrameContext } from '../gfx/GfxPipeline.js';
 import type { GfxFeatureInstaller } from '../gfx/runtime.js';
+
+const NIGHT_LO = WATER_NIGHT_SUN_Y[0], NIGHT_SPAN = WATER_NIGHT_SUN_Y[1] - WATER_NIGHT_SUN_Y[0];
 
 /** The water clock's wrap period in seconds: acgl2's `WATER_TIME_PERIOD_S` (a test pins them equal; the renderer imports the core's types only). */
 export const WATER_CLOCK_PERIOD_S = 12000;
@@ -69,9 +71,13 @@ export class WaterHost {
     if (sun) {
       const len = Math.sqrt(sun.sunDir[0] * sun.sunDir[0] + sun.sunDir[1] * sun.sunDir[1] + sun.sunDir[2] * sun.sunDir[2]);
       if (len > 0) { r.sunDir[0] = sun.sunDir[0] / len; r.sunDir[1] = sun.sunDir[1] / len; r.sunDir[2] = sun.sunDir[2] / len; } else { r.sunDir[0] = 0; r.sunDir[1] = 1; r.sunDir[2] = 0; }
-      const k = sun.sunIntensity * glintFade(r.sunDir[1], WATER_SUN_GLINT_FADE_Y);
+      // inline, not `glintFade` / `waterNightness` (records/water.ts, the tested forms of the same arithmetic): a double passed to or returned from a call V8 does not inline is boxed, a heap number every frame
+      const y = r.sunDir[1];
+      let fade = y / WATER_SUN_GLINT_FADE_Y; fade = fade > 0 ? (fade < 1 ? fade : 1) : 0;
+      const k = sun.sunIntensity * fade;
       for (let i = 0; i < 3; i++) r.sunGlint[i] = Math.min(1, sun.sunColor[i] * k);
-      r.night = indoors ? 0 : waterNightness(r.sunDir[1]);
+      let t = (y - NIGHT_LO) / NIGHT_SPAN; t = t < 0 ? 0 : t > 1 ? 1 : t;
+      r.night = indoors ? 0 : 1 - t * t * (3 - 2 * t);
     } else {
       r.sunDir[0] = 0; r.sunDir[1] = 1; r.sunDir[2] = 0; r.sunGlint[0] = 0; r.sunGlint[1] = 0; r.sunGlint[2] = 0; r.night = 0;
     }
@@ -83,7 +89,8 @@ export class WaterHost {
       if (d.kind !== 'moon' || !d.shown) continue;
       const slot = d.gfxId === SKY_MOON_GFX_IDS[0] ? 0 : d.gfxId === SKY_MOON_GFX_IDS[1] ? 1 : -1;
       if (slot < 0 || !skyDiscDirection(d, this.dir)) continue;
-      const k = WATER_MOON_GLINT_SCALE * glintFade(this.dir[1], WATER_MOON_GLINT_FADE_Y);
+      let mf = this.dir[1] / WATER_MOON_GLINT_FADE_Y; mf = mf > 0 ? (mf < 1 ? mf : 1) : 0;
+      const k = WATER_MOON_GLINT_SCALE * mf;
       if (!(k > 0)) continue;
       const out = slot === 0 ? r.moonDir0 : r.moonDir1;
       out[0] = this.dir[0]; out[1] = this.dir[1]; out[2] = this.dir[2];

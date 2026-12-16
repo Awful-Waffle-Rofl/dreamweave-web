@@ -43,14 +43,14 @@ describe('the Enhanced water level 2 allocates nothing per frame at steady state
     const f: FrameInput = { ...frame([0, 0, 0]) };
 
     let n = 0;
+    let stage = 15; // bit 0 host, 1 builder, 2 beginFrame, 3 drawOpaque: all four in the real run; one at a time to attribute a failure
     const once = (): void => {
       cam[0] = (++n % 1000) * 0.37; cam[2] = (n % 777) * 0.11; // moving camera
-      host.frame(ctx);
-      const built = builder.build(true);
-      (f as { water?: FrameInput['water'] }).water = built.water;
+      if (stage & 1) host.frame(ctx);
+      if (stage & 2) { const built = builder.build(true); (f as { water?: FrameInput['water'] }).water = built.water; }
       (f.cameraPos as Float64Array)[0] = cam[0]; (f.cameraPos as Float64Array)[2] = cam[2];
-      r.a.beginFrame(f);
-      r.a.drawOpaque(target);
+      if (stage & 4) r.a.beginFrame(f);
+      if (stage & 8) r.a.drawOpaque(target);
     };
     for (let i = 0; i < 6; i++) once(); // field built, both programs linked, the probe made, while the fake GL still answers link queries
     expect(r.a.waterDrawing).toBe(true);
@@ -69,6 +69,15 @@ describe('the Enhanced water level 2 allocates nothing per frame at steady state
       const control = measure(() => { for (let i = 0; i < 20_000; i++) { once(); keep = { n: i }; } });
       void keep;
       expect(delta).toBeGreaterThanOrEqual(0);
+      if (delta >= 100_000) { // attribute it: each stage alone (beginFrame and drawOpaque need the frame input the first two built, so the builder always ran once above)
+        const parts: string[] = [];
+        for (const [name, bits] of [['host', 1], ['builder', 2], ['beginFrame', 4], ['drawOpaque', 8]] as const) {
+          stage = bits; for (let i = 0; i < 2000; i++) once();
+          parts.push(`${name}=${measure(() => { for (let i = 0; i < 20_000; i++) once(); })}`);
+        }
+        stage = 15;
+        throw new Error(`level 2 frame path allocated ${delta} B over 20000 frames; by stage alone: ${parts.join(' ')}`);
+      }
       expect(delta).toBeLessThan(100_000); // 20000 frames: one 16-byte allocation per frame would be 320 KB
       expect(control).toBeGreaterThan(delta + 400_000); // ~1 MB of {n} objects: the probe sees allocation
       expect(r.a.water2Drawing).toBe(true); // still drawing at level 2 at the end
