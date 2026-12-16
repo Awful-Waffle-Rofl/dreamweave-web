@@ -112,18 +112,23 @@ describe.skipIf(!HAVE_DATS)('DatClosure over the real EoL DATs', () => {
     const { SetupModelRenderer } = await import('../packages/renderer/src/models/SetupModelRenderer.js');
     const { DegradeLod } = await import('../packages/renderer/src/models/DegradeLod.js');
     const { EnvCellRenderer } = await import('../packages/renderer/src/world/EnvCellRenderer.js');
-    const { SceneryInstancer } = await import('../packages/renderer/src/terrain/SceneryInstancer.js');
-    const textureManager = new TextureManager(portalDb, 2048, 4096, null);
+    const { createSceneryModelGate } = await import('../packages/renderer/src/world/sceneryModelGate.js');
+    const textureManager = new TextureManager(portalDb, 4096, null);
     const materialFactory = new MaterialFactory(portalDb, textureManager);
     const modelRenderer = new ModelRenderer(portalDb, materialFactory);
     const setupModelRenderer = new SetupModelRenderer(portalDb, modelRenderer);
     const degradeLod = new DegradeLod(portalDb);
     setupModelRenderer.setDegradeLod(degradeLod);
     const envCellRenderer = new EnvCellRenderer(portalDb, cellDb, materialFactory, setupModelRenderer, modelRenderer);
-    const sceneryInstancer = new SceneryInstancer(modelRenderer, setupModelRenderer);
-    envCellRenderer.setInstancer(sceneryInstancer);
-    envCellRenderer.setDegradeLod(degradeLod);
-    return { portalDb, cellDb, textureManager, materialFactory, modelRenderer, setupModelRenderer, degradeLod, envCellRenderer, sceneryInstancer };
+    const sceneryHasModel = createSceneryModelGate({ loadSetupModel: (id) => setupModelRenderer.loadSetupModel(id), hasGeometry: (id) => (modelRenderer.getGeometry(id)?.indices.length ?? 0) > 0 });
+    return { portalDb, cellDb, textureManager, materialFactory, modelRenderer, setupModelRenderer, degradeLod, envCellRenderer, sceneryHasModel };
+  }
+
+  /** What acgl2 reads to draw a Setup (the three mesh build retired with models/MaterialFactory's material building): the Setup model and each part's GfxObj geometry. */
+  function readSetup(r: Awaited<ReturnType<typeof rendererStack>>, setupId: number) {
+    const m = r.setupModelRenderer.loadSetupModel(setupId);
+    if (m) for (const g of m.parts) r.modelRenderer.getGeometry(g);
+    return m;
   }
 
   it('a Holtburg arrival: the gate makes the 3×3 ring resident in a few waves, then the real streamer builds it with no miss', async () => {
@@ -137,22 +142,19 @@ describe.skipIf(!HAVE_DATS)('DatClosure over the real EoL DATs', () => {
     expect(objects).toBeGreaterThan(100); // bundles + GfxObjs + textures + palettes (doc §1: ~760 leaves for 3×3 + ring)
 
     const r = await renderers();
-    const { SceneryInstancePool } = await import('../packages/renderer/src/terrain/SceneryInstancePool.js');
     const { LandblockObjectStreamer } = await import('../packages/renderer/src/world/LandblockObjectStreamer.js');
     const { createLandblockSceneryBuilder } = await import('../packages/renderer/src/world/LandblockScenery.js');
     const { DungeonCollision } = await import('../packages/renderer/src/world/DungeonCollision.js');
     const noop = () => {};
-    const pool = (n: string) => new SceneryInstancePool(r.sceneryInstancer, n, noop, noop, { lod: r.degradeLod } as never);
     const collision = new DungeonCollision();
     const warns: string[] = [];
     const warn = { warn: (d: string) => { warns.push(d); } };
     const streamer = new LandblockObjectStreamer({
-      cellDb: r.cellDb, addToScene: noop, removeFromScene: noop, setTerrainVisible: noop,
-      instancer: r.sceneryInstancer, sceneryPool: pool('s'), staticsPool: pool('t'), buildingsPool: pool('b'),
+      cellDb: r.cellDb, addToScene: noop, removeFromScene: noop,
       envCells: r.envCellRenderer, setupModels: r.setupModelRenderer, models: r.modelRenderer, degradeLod: r.degradeLod,
       collision, objectPhysics: () => null,
-      buildScenery: createLandblockSceneryBuilder({ cellDb: r.cellDb, portalDb: r.portalDb, regionDesc, hasModel: (id) => r.sceneryInstancer.hasModel(id), objectPhysics: () => null, collision, warn }),
-      warn, onCollisionMeshesChanged: noop, loadRadius: 8, budgetMs: 1e9,
+      buildScenery: createLandblockSceneryBuilder({ cellDb: r.cellDb, portalDb: r.portalDb, regionDesc, hasModel: r.sceneryHasModel, objectPhysics: () => null, collision, warn }),
+      warn,  loadRadius: 8, budgetMs: 1e9,
     } as never);
     const { scope } = store.scoped(() => {
       for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) streamer.loadNow(HX + dx, HY + dy);
@@ -264,9 +266,9 @@ describe.skipIf(!HAVE_DATS)('DatClosure over the real EoL DATs', () => {
     const r = await renderers();
     const { DungeonRenderer } = await import('../packages/renderer/src/world/DungeonRenderer.js');
     const dungeon = new DungeonRenderer(r.cellDb, r.envCellRenderer);
-    const { result, scope } = store.scoped(() => dungeon.createDungeon(((DUNGEON << 16) | 0xffff) >>> 0));
+    const { result, scope } = store.scoped(() => dungeon.findInteriorCells(((DUNGEON << 16) | 0xffff) >>> 0).filter((id) => r.envCellRenderer.createCellAnchors(id, null) !== null));
     expect([...scope.keys].map((k) => k.toString(16))).toEqual([]);
-    expect(result?.children.length ?? 0).toBeGreaterThan(100);
+    expect(result.length).toBeGreaterThan(100);
 
     // The torches' DefaultScript emitters (Setup → PhysicsScript → CreateParticle →
     // ParticleEmitterInfo → HW GfxObj) draw textured, not as white quads.
@@ -294,14 +296,14 @@ describe.skipIf(!HAVE_DATS)('DatClosure over the real EoL DATs', () => {
     expect(sprites.result.every((sp) => sp !== null)).toBe(true);
   }, 120_000);
 
-  it('the player\'s model: Setup + motion table roots, then the real model build + default stance with no miss', async () => {
+  it('the player\'s model: Setup + motion table roots, then the real model read + default stance with no miss', async () => {
     const roots = appearanceRoots({ setupId: 0x02000001, motionTableId: 0x09000001 });
     const res = await closure.ensure(roots);
     expect(res.waves).toBeGreaterThan(0);
     const r = await renderers();
     const { MotionManager } = await import('../packages/renderer/src/animation/MotionManager.js');
     const { result, scope } = store.scoped(() => {
-      const mesh = r.setupModelRenderer.createSetupMesh(0x02000001);
+      const mesh = readSetup(r, 0x02000001);
       const mm = new MotionManager(r.portalDb);
       const t = mm.loadMotionTable(0x09000001);
       if (t) { mm.setMotionTable(t); mm.setDefaultStance(); mm.update(0.1); }
@@ -311,17 +313,17 @@ describe.skipIf(!HAVE_DATS)('DatClosure over the real EoL DATs', () => {
     expect(result).not.toBeNull();
   }, 120_000);
 
-  it('without a prefetch the build misses; rebuilding on arrival converges to a complete model', async () => {
+  it('without a prefetch the read misses; re-reading on arrival converges to a complete model', async () => {
     const r = await renderers();
     // A Setup far from Holtburg's closure: the highest-numbered one in the DAT.
     const setupId = Math.max(...r.portalDb.listFileIds(0x02));
     let rounds = 0;
-    let last = store.scoped(() => r.setupModelRenderer.createSetupMesh(setupId));
+    let last = store.scoped(() => readSetup(r, setupId));
     expect(last.scope.missed).toBe(true);
     while (last.scope.missed && rounds < 6) {
       await store.ensure(last.scope.keys);
       rounds++;
-      last = store.scoped(() => r.setupModelRenderer.createSetupMesh(setupId));
+      last = store.scoped(() => readSetup(r, setupId));
     }
     expect(last.scope.missed).toBe(false);
     expect(rounds).toBeLessThanOrEqual(4); // GfxObj → surfaces → textures → palettes

@@ -1,0 +1,124 @@
+/**
+ * Why the acgl2 object feed leaves objects on three.js: groups every server object the page holds by (wcid, name, decline reason), from the feed's own
+ * `FeedWhy` tally (objectFeed.ts `traceWhy` / `whyOf`). Needs a debug build, so run it through the live wrapper (a crowd scenario goes through
+ * tools/crowd-spot-lock.sh like every crowd job):
+ *
+ *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-feed-reject-probe.ts --scenario inn-a9b4 --label reject-inn [--runs-dir runs-acgl2] [--frames 30] [--query acgl2feedfx=0]
+ *
+ * Output: <runs-dir>/<label>/feed-reject.json and a table on stdout (one line per wcid and reason, the reasons by their `FEED_WHY_NAMES`).
+ */
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { defaultDeps } from './perf-ablate.ts';
+import { prebuildAcgl2 } from './perf-pixel-twin.ts';
+import { gotoFailureText } from './lib/perf-scenario.ts';
+import { ItemType, ObjectDescriptionFlag } from '@ac/shared';
+import { FEED_WHY_NAMES } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
+
+function arg(name: string, dflt: string): string {
+  const i = process.argv.indexOf(`--${name}`);
+  return i >= 0 && process.argv[i + 1] ? process.argv[i + 1] : dflt;
+}
+
+interface Group { wcid: number | null; name: string; why: string; kind: string; detail: string; n: number; sampleGuid: number; samples?: unknown[] }
+
+/** The page task: trace the feed for `frames` real frames, then read every object's last reason. No backtick may appear in this string. */
+const probeJs = (frames: number): string => `(async () => {
+  const ac = window.__ac, h = ac && ac.acgl2, dbg = window.acDebug;
+  if (!h) return { ok: false, why: 'no acgl2 handle' };
+  const next = () => new Promise((res) => requestAnimationFrame(() => res()));
+  for (let i = 0; i < 40; i++) await next();
+  if (!h.enabled) return { ok: false, why: 'acgl2 is not enabled after 40 frames' };
+  const feed = typeof h.objectFeed === 'function' ? h.objectFeed() : null;
+  if (!feed || typeof feed.traceWhy !== 'function') return { ok: false, why: 'the host exposes no object feed' };
+  feed.traceWhy(true);
+  try {
+    for (let i = 0; i < ${frames}; i++) await next();
+    const names = ${JSON.stringify(FEED_WHY_NAMES)};
+    const all = ac.serverObjectManager.getAllObjects();
+    const groups = new Map();
+    const F = ${JSON.stringify({ player: ObjectDescriptionFlag.Player, attackable: ObjectDescriptionFlag.Attackable, other: ObjectDescriptionFlag.Door | ObjectDescriptionFlag.Portal | ObjectDescriptionFlag.LifeStone | ObjectDescriptionFlag.Corpse | ObjectDescriptionFlag.BindStone, creature: ItemType.Creature })};
+    const kindOf = (o) => {
+      const f = o.objectDescFlags | 0, t = o.itemType | 0;
+      if (f & F.player) return 'player';
+      if (t & F.creature) return (f & F.attackable) ? 'creature' : 'npc';
+      return (f & F.other) ? 'other' : 'item';
+    };
+    const partDetail = (rc) => {
+      const out = new Set(); let t0 = null;
+      for (let i = 0; i < (rc ? rc.partCount : 0); i++) {
+        if (rc.partLive[i] === 0) continue;
+        if (!Number.isNaN(rc.luminous[i]) || !Number.isNaN(rc.diffuse[i])) out.add('script-material');
+        const hidden = rc.partHidden[i] !== 0;
+        const pt = hidden ? 1000000 : rc.translucencyQ[i];
+        if (t0 === null) t0 = pt; else if (pt !== t0) out.add('part-translucency-differs');
+      }
+      return Array.from(out).sort().join('+') || 'none';
+    };
+    for (const [guid, o] of all) {
+      const w = feed.whyOf(guid);
+      const why = w < 0 ? (o.wielderId ? 'wielded' : (o.record ? 'unseen' : 'no-record')) : names[w];
+      const wcid = typeof o.weenieClassId === 'number' ? o.weenieClassId : null;
+      const name = String(o.name || '');
+      const kind = kindOf(o);
+      const detail = why === 'part-state' ? partDetail(o.record) : '';
+      const key = wcid + '|' + why + '|' + kind + '|' + detail;
+      const g = groups.get(key) || { wcid, name, why, kind, detail, n: 0, sampleGuid: guid };
+      g.n++; groups.set(key, g);
+      if (why === 'not-filed' && g.n <= 3 && o.record && o.record.geometry) {
+        const m = o.record, p = { x: m.pos[0], y: m.pos[1], z: m.pos[2] };
+        const e = (g.samples = g.samples || []);
+        e.push({ guid, pos: [p.x, p.y, p.z], scale: m.objScale, cell: m.cellId, setupId: o.setupId });
+      }
+    }
+    const inst = typeof h.debugInstance === 'function' ? h.debugInstance() : null;
+    const dyn = inst && inst.world && inst.world.dyn ? inst.world.dyn : null;
+    const dynStats = dyn ? JSON.parse(JSON.stringify(dyn.stats)) : null;
+    return { ok: true, dynStats, groups: Array.from(groups.values()), declined: feed.counts.declined, names, tracked: feed.counts.tracked, drawn: feed.counts.drawn, objects: all.size };
+  } finally { feed.traceWhy(false); }
+})()`;
+
+async function main(): Promise<number> {
+  const scenarioName = arg('scenario', 'a9b4-census');
+  const label = arg('label', `reject-${scenarioName}`);
+  const runsDir = resolve(arg('runs-dir', 'runs-acgl2'));
+  const frames = Number(arg('frames', '30'));
+  const log = (s: string): void => { console.error(s); };
+  const deps = defaultDeps(log, { argv: process.argv.slice(2), attended: false });
+  const scenario = deps.loadScenario(scenarioName);
+  return deps.runLive(async () => {
+    let session: Awaited<ReturnType<typeof deps.openSession>> | null = null;
+    try {
+      session = await deps.openSession(scenario);
+      const page = session.page;
+      const went = await deps.goto(page, scenario);
+      if (!went.arrived || !went.report || !went.report.held) { log(`[reject-probe] ${scenarioName}: ${gotoFailureText(went)}`); return 3; }
+      await page.waitForTimeout(8000);
+      const built = await prebuildAcgl2(page, log);
+      if (built !== 'built') { log('[reject-probe] acgl2 not built'); return 3; }
+      const r = await page.evaluate(probeJs(frames)) as { ok: boolean; why?: string; groups?: Group[]; declined?: number[]; names?: string[]; tracked?: number; drawn?: number; objects?: number };
+      if (!r.ok) { log(`[reject-probe] ${r.why}`); return 3; }
+      const groups = (r.groups ?? []).sort((a, b) => b.n - a.n);
+      console.log(`## ${scenarioName}: ${r.objects} server objects, feed tracked ${r.tracked}, drawn ${r.drawn}`);
+      console.log('| wcid | name | kind | reason | detail | objects |\n|---|---|---|---|---|---|');
+      for (const g of groups) console.log(`| ${g.wcid} | ${g.name} | ${g.kind} | ${g.why} | ${g.detail} | ${g.n} |${g.samples ? ' ' + JSON.stringify(g.samples) : ''}`);
+      const byKind = new Map<string, number>();
+      for (const g of groups) byKind.set(`${g.kind} / ${g.why}${g.detail ? ' / ' + g.detail : ''}`, (byKind.get(`${g.kind} / ${g.why}${g.detail ? ' / ' + g.detail : ''}`) ?? 0) + g.n);
+      console.log('kind / reason totals:');
+      for (const [k, n] of Array.from(byKind.entries()).sort()) console.log(`  ${k}: ${n}`);
+      console.log(`dynamic band stats: ${JSON.stringify((r as { dynStats?: unknown }).dynStats)}`);
+      console.log(`declined tally (last frame) by reason: ${(r.names ?? []).map((n, i) => [n, (r.declined ?? [])[i] ?? 0] as const).filter((_e, i) => i > 0).map(([n, c]) => `${n}=${c}`).join(' ')}`);
+      const dir = join(runsDir, label);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'feed-reject.json'), JSON.stringify({ scenario: scenarioName, at: new Date().toISOString(), frames, ...r }) + '\n');
+      return 0;
+    } finally {
+      try { await session?.close(); } finally { await deps.closeOwnPages(); }
+    }
+  });
+}
+
+void main().catch((e: unknown) => { console.error(`[reject-probe] ${(e as Error).stack ?? String(e)}`); return 1; }).then(async (code) => {
+  const { exitAfterClosingOwnPages } = await import('./lib/game-session.ts');
+  await exitAfterClosingOwnPages(code);
+});

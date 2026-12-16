@@ -169,6 +169,8 @@ export class LocalDatStore implements StreamingStore {
   readonly counters: LocalDatStoreCounters = { batches: 0, readManyCalls: 0, readEntries: 0, arrivalNotices: 0, reopens: 0 };
   /** The hosted store names its set here; a local store has no set (logs only). */
   readonly pointer = { set: 'local-files' } as const;
+  /** Reads come off the player's own disk: nothing here is a download (PortalSpaceGate.downloadsInFlight leaves this store out of the power bar's "Download" count). */
+  readonly local = true as const;
 
   private readonly ranged = new Map<DatName, Ranged>();
   private readonly whole = new Map<DatName, DatDatabase>();
@@ -449,6 +451,7 @@ export class LocalDatStore implements StreamingStore {
         return null;
       },
       has: (id: number) => dir.has(id >>> 0),
+      isResident: (id: number) => r.resident.has(id >>> 0),
       listIds: (typePrefix?: number) => dir.listIds(typePrefix),
       get count(): number { return dir.count; },
       sizeOf: (id: number) => dir.sizeOf(id >>> 0),

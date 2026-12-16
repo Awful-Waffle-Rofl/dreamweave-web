@@ -64,7 +64,7 @@ export const FLUX_SLOPE = 0.3;
 export const FLUX_MAG_REF = 1.0;
 export const FLUX_CUTOFF = 0.006;
 
-/** Per-star display peak, kept under the bloom threshold (0.92, post/bloom.ts) so stars never bloom. */
+/** Per-star display peak, kept under the bloom threshold (0.92; the bloom pass is dropped, docs/acgl2-dropped-enhanced.md section 1) so stars never bloom. */
 export const VEIL_STAR_PEAK = 0.88;
 
 /** Baked cloud cube: face edge in texels, and the RGBA8 encoding (g / ENCODE_MAX) ^ (1 / ENCODE_GAMMA). */

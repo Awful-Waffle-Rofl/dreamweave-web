@@ -9,19 +9,20 @@
  *   a night keeps its cover across midnight, where the day number steps), so every player sees the same night: about half
  *   the nights clear, 30 percent partly cloudy, 20 percent at the day group's retail density (nightCover).
  * - A day group that carries weather objects (the Rainy groups: rain domes and storm Setups) keeps retail cover, so rain
- *   never falls from a clear sky. SkyboxRenderer tags those pivots and Setup anchors `userData.skyWeather`. A player who
+ *   never falls from a clear sky. SkyboxRenderer flags the sky record `weather` from the day group's weather GfxObjects (flags.isWeather) and from the Setup anchors tagged `userData.skyWeather`. A player who
  *   turned weather off sees none of it drawn, so for them a Rainy night thins like any other. The switch is the signal,
  *   not each weather object's visibility, which follows its own time window and would pop the cover mid-night.
  * - The thinning follows the retail star dome's own opacity (1 - its translucency, the same night window the Veil uses), so
  *   it fades in at dusk and out at dawn with the stars and never pops. By day that opacity is 0 and the clouds are retail.
- * - Only opacity changes: shapes, colour, lighting and scroll stay retail. The opacity is scaled in the frame hook's `before`
- *   and put back in `after`, so SkyboxRenderer's own per-frame value is never lost and turning the effect off is immediate.
- * - A layer the server fog override fogs, a sealed interior and Classic are left alone.
+ * - Only opacity changes: shapes, colour, lighting and scroll stay retail. The factor is written into the three-free sky record (`@ac/world-geom/records/skyVeil.js`, `cloudScale`) in the
+ *   frame hook's `before`; acgl2's sky pass multiplies each cloud layer's opacity by it (packages/acgl2/src/sky/SkyPass.ts), so the retail value is never touched and turning the effect off
+ *   is immediate (the factor is 1 again).
+ * - A layer the server fog override fogs (the sky pass skips the scale while its fog is on), a sealed interior and Classic are left alone.
  */
-import type * as THREE from 'three';
+import type { GfxEffects } from '../contract.js';
 import type { GfxFrameContext } from '../GfxPipeline.js';
 import type { GfxFeatureInstaller } from '../runtime.js';
-import { cloudMaterials } from '../clouds/index.js';
+import { skyVeil, type SkyVeilRecord } from '@ac/world-geom/records/skyVeil.js';
 import { readDome } from './dome.js';
 
 export const CLEAR_NIGHTS_HOOK_ID = 'clearnights';
@@ -66,12 +67,6 @@ export function cloudOpacityScale(cover: NightCover, night: number): number {
   return 1 - n * (1 - NIGHT_COVER_SCALE[cover]);
 }
 
-/** Whether the sky group carries a weather object (SkyboxRenderer tags its pivot or Setup anchor `userData.skyWeather`). */
-export function hasWeather(group: THREE.Object3D): boolean {
-  for (const pivot of group.children) if (pivot.userData.skyWeather === true) return true;
-  return false;
-}
-
 export interface ClearNightsState {
   /** Why the last frame did or did not thin: 'thinned' | 'off' | 'switch' | 'no-sky' | 'sealed' | 'weather' | 'day' | 'dense'. */
   readonly lastReason: string;
@@ -80,46 +75,38 @@ export interface ClearNightsState {
   readonly lastScale: number;
 }
 
-export function createClearNightsInstaller(onCreated?: (s: ClearNightsState) => void): GfxFeatureInstaller {
+export function createClearNightsInstaller(onCreated?: (s: ClearNightsState) => void, record: SkyVeilRecord = skyVeil): GfxFeatureInstaller {
   return (rt) => {
     let switchOn = true;
     let lastReason = 'off';
     let lastNight: number | null = null;
     let lastCover: NightCover | null = null;
     let lastScale = 1;
-    const saved: Array<{ m: THREE.Material; opacity: number }> = [];
 
     const before = (ctx: GfxFrameContext): void => {
-      saved.length = 0;
+      record.cloudScale = 1;
       lastScale = 1;
       if (!ctx.effects.sky) { lastReason = 'off'; return; }
       if (!switchOn) { lastReason = 'switch'; return; }
       const env = ctx.env;
-      const group = env.skyObjects();
-      if (!group || !group.visible) { lastReason = 'no-sky'; return; }
+      const layers = env.skyLayers();
+      if (!layers.present || !layers.visible) { lastReason = 'no-sky'; return; }
       if (env.sealedInterior()) { lastReason = 'sealed'; return; }
-      if (env.weatherEnabled() && hasWeather(group)) { lastReason = 'weather'; return; }
-      const dome = readDome(group);
+      // layers.weather: the day group has a weather object (SkyboxRenderer: a properties & 0x4 weather GfxObj or Setup carrier)
+      if (env.weatherEnabled() && layers.weather) { lastReason = 'weather'; return; }
+      const dome = readDome(layers);
       const weight = dome ? dome.opacity : 0;
       lastNight = nightOf(env.absoluteDay(), env.timeOfDay());
       lastCover = nightCover(lastNight);
       const s = cloudOpacityScale(lastCover, weight);
       if (s >= 1) { lastReason = weight > 0 ? 'dense' : 'day'; return; }
-      for (const m of cloudMaterials(group)) {
-        if ((m as { fog?: boolean }).fog === true) continue;
-        saved.push({ m, opacity: m.opacity });
-        m.opacity *= s;
-      }
+      record.cloudScale = s;
       lastScale = s;
       lastReason = 'thinned';
     };
 
-    const after = (): void => {
-      for (let i = saved.length - 1; i >= 0; i--) saved[i].m.opacity = saved[i].opacity;
-      saved.length = 0;
-    };
-
-    rt.pipeline.addFrameHook({ id: CLEAR_NIGHTS_HOOK_ID, before, after });
+    rt.pipeline.addFrameHook({ id: CLEAR_NIGHTS_HOOK_ID, before });
+    rt.onEffects((e: Readonly<GfxEffects>) => { if (!e.sky) record.cloudScale = 1; });
     rt.debugSwitch(CLEAR_NIGHTS_DEBUG_SWITCH, (on) => { switchOn = on; });
     rt.debugInfo(CLEAR_NIGHTS_DEBUG_INFO, () => ({ switch: switchOn, lastReason, night: lastNight, cover: lastCover, scale: lastScale }));
     onCreated?.({

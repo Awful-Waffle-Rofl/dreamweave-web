@@ -1,0 +1,99 @@
+/**
+ * acgl2 host side of the default-animation statics (A4.3): which three.js meshes three's main pass skips (roots.ts `createAcgl2StaticDrawables`),
+ * and the install's order of calls (`updateStatics` before `beginFrame`, with the host clock in seconds; the factory told `animatedStatics`).
+ */
+import { TestCamera, TestLight, TestNode } from './_harness/testNode.js';
+import { cameraRecordOf, recordOfCamera } from './_harness/cameraRecordOf.js';
+import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
+import { describe, expect, it } from 'vitest';
+import type { Acgl2Dats, FrameStats } from '../packages/acgl2/src/index.ts';
+import { Acgl2FeedHub } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
+import { installAcgl2, type Acgl2HeldStatics, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
+import { noopGl } from './_harness/acgl2NoopGl.ts';
+
+/** A looping static's stand-in: a Group at a place with part_N meshes and a DAT light riding it. */
+function staticGroup(_setupId: number, x: number, y: number, z: number): { g: TestNode; meshes: TestNode[]; light: TestLight } {
+  const g = new TestNode();
+  g.position.set(x, y, z);
+  const meshes = [new TestNode(), new TestNode()];
+  meshes.forEach((m, i) => { m.name = `part_${i}`; g.add(m); });
+  const light = new TestLight(); g.add(light);
+  return { g, meshes, light };
+}
+
+const STATS: FrameStats = { draws: 1, glCalls: 1, programSwitches: 1, textureBinds: 1, triangles: 1, partsTested: 1, partsDrawn: 1, cullMs: 0, submitMs: 0, blocksLoaded: 1, blocksCapacity: 2688, blocksRefused: 0, blocksEvicted: 0 };
+const FAKE_DATS = { cell: { getFileData: () => null }, portal: { getFileData: () => null, hasFile: () => false }, region: {} } as unknown as Acgl2Dats;
+
+function rig(opts: { statics?: boolean; updateThrows?: boolean } = {}) {
+  const scene = new TestNode();
+  const camera = new TestCamera();
+  const sky = new TestNode(); scene.add(sky);
+  const land = new TestNode(); scene.add(land);
+  const s = staticGroup(0x02000001, 10, 2, 30), other = staticGroup(0x02000002, 90, 2, 90);
+  scene.add(s.g); scene.add(other.g);
+  const hiddenAtRender: TestNode[] = [];
+  const watch = [land, ...s.meshes, ...other.meshes, s.g];
+  const gl = noopGl();
+  const renderer = {
+    autoClear: true, info: { autoReset: true, reset() {} },
+    render(sc: TestNode) { if (sc === scene) for (const o of watch) if (!o.visible) hiddenAtRender.push(o); },
+    getDrawingBufferSize: (t: { x: number; y: number }) => { t.x = 100; t.y = 50; return t; }, getContext: () => gl, domElement: new EventTarget(),
+  };
+  const host: Acgl2SceneHost = { cameraRecord: recordOfCamera(camera), renderer: renderer as unknown as WorldCanvas, worldDrawHook: null };
+  const calls: string[] = [];
+  const held = { version: 1, holds: (id: number) => id === 0x02000001 };
+  const a = {
+    calls, health: { ok: true }, programsReady: () => true, finishPrograms: () => null, stats: STATS, profile: false,
+    dispose() {}, invalidateGlState() {}, beginFrame: () => { calls.push('begin'); }, drawOpaque() { calls.push('opaque'); }, drawAlpha() { calls.push('alpha'); },
+    attachDats: () => null, loadBlock: () => true, setFocus() {}, unloadBlock() {}, setObjectsLoaded() {}, restoreContext() {},
+    updateStatics: (t: number) => { calls.push(`statics ${t}`); if (opts.updateThrows) throw new Error('statics broke'); },
+    statics: held,
+  } as unknown as Acgl2Instance & { calls: string[] };
+  const inits: Array<Record<string, unknown>> = [];
+  const logs: string[] = [];
+  const inst = installAcgl2({
+    host, search: '', debugBag: () => ({}), hub: new Acgl2FeedHub(),
+    roots: { skyPresent: () => false },
+    sources: { degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
+    dats: () => FAKE_DATS, outdoors: () => true,
+    ...(opts.statics === false ? {} : { statics: true }),
+    load: () => Promise.resolve((init) => { inits.push(init as unknown as Record<string, unknown>); return a; }),
+    log: (m) => { logs.push(m); }, now: (() => { let t = 0; return () => (t += 1500); })(),
+  });
+  const frame = () => {
+    if (host.worldDrawHook) host.worldDrawHook(renderer as unknown as WorldCanvas, { r: 0, g: 0, b: 0 });
+  };
+  const enable = async (): Promise<boolean> => { inst.setEnabled(true); await new Promise<void>((r) => setTimeout(r, 0)); return inst.handle.enabled; };
+  return { inst, a, frame, enable, hiddenAtRender, s, other, land, inits, logs };
+}
+
+describe('acgl2 install with the default-animation statics', () => {
+  it('steps them before beginFrame with the host clock in seconds', async () => {
+    const r = rig();
+    expect(await r.enable()).toBe(true);
+    expect(r.inits[0].animatedStatics).toBe(true);
+    r.frame();
+    expect(r.a.calls.slice(0, 2)).toEqual(['statics 1.5', 'begin']);
+    r.frame();
+    const stat = r.a.calls.filter((c) => c.startsWith('statics'));
+    expect(stat.length).toBe(2);
+    expect(stat[0]).toBe('statics 1.5');
+    expect(Number(stat[1].slice(8))).toBeGreaterThan(1.5); // the host clock is read a few times a frame; it only has to have moved on, in seconds
+  });
+
+  it('a host with no statics hook builds the core with animatedStatics false and never steps', async () => {
+    const r = rig({ statics: false });
+    expect(await r.enable()).toBe(true);
+    expect(r.inits[0].animatedStatics).toBe(false);
+    r.frame();
+    expect(r.a.calls.some((c) => c.startsWith('statics'))).toBe(false);
+  });
+
+  it('an updateStatics that throws is logged and the frame still draws; acgl2 keeps drawing the held statics at their last pose', async () => {
+    const r = rig({ updateThrows: true });
+    expect(await r.enable()).toBe(true);
+    r.frame();
+    expect(r.logs.some((m) => m.includes('updateStatics threw'))).toBe(true);
+    expect(r.a.calls).toContain('opaque');
+  });
+});

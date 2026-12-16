@@ -12,9 +12,9 @@
  *    mesh built across a miss once the files land, and scans the whole
  *    interior range when the LandblockInfo is missing.
  */
+import { TestNode } from './_harness/testNode.js';
 import { describe, it, expect, beforeAll, vi, afterEach } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import { populateDungeonCollision, type DungeonCollisionSources } from '../packages/renderer/src/world/DungeonCollisionBuild.js';
 import { DungeonRenderer } from '../packages/renderer/src/world/DungeonRenderer.js';
@@ -114,10 +114,10 @@ function fakeDungeon(opts: { cells: number; landblockInfo: boolean }) {
   };
   const env = {
     loadEnvCell: (id: number) => (resident.has(id) ? { position: { origin: { x: (id & 0xff) * 4, y: 0, z: 0 } }, visibleCells: [] } : null),
-    createCellMesh: (id: number) => {
+    createCellAnchors: (id: number) => {
       builds.push(id);
       if (missOnBuild.delete(id)) noteDatMiss();
-      const g = new THREE.Group(); g.name = `envcell_${id.toString(16)}`; return g;
+      const g = new TestNode(); g.name = `envcell_${id.toString(16)}`; return g;
     },
   };
   const dungeon = new DungeonRenderer(cellDb as never, env as never);

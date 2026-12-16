@@ -46,9 +46,8 @@ const HOOK = `(() => {
   window.__probeReset = () => { rec.t0 = performance.now(); rec.events.length = 0; rec.timeline.length = 0; rec.logs.length = 0; };
   setInterval(() => {
     const p = mm.player, a = p && p.currentAnimation;
-    const mesh = ac.playerModel;
-    const kids = [];
-    if (mesh) mesh.traverse((o) => { if (/^wielded_|ammo|held/i.test(o.name || '')) kids.push(o.name + (o.visible ? '' : '(hidden)')); });
+    const kids = []; // C1b-3e-3: the player has no node tree; its held items are the records below
+    for (const r of ac.serverObjectManager.records.self.held) kids.push('held_' + r.heldLoc + ':' + (r.heldGuid >>> 0).toString(16)); // C1b-3d-3: a held item is a record on the player's own record
     rec.timeline.push({ t: t(), style: (mm.currentStyleId >>> 0).toString(16), sub: (mm.stance & 0xffff).toString(16),
       chg: mm.isChangingStyle, act: mm.isPlayingAction, anim: a ? (a.id >>> 0).toString(16) : '-',
       f: p && typeof p.frameNumber === 'number' ? +p.frameNumber.toFixed(1) : (p && p['frameNumber'] !== undefined ? p['frameNumber'] : null),

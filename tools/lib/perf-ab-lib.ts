@@ -37,7 +37,7 @@
  */
 import { comparable, DEFAULT_MIN_ABS, type Fingerprint } from './population.ts';
 import { profileDiff } from './perf-profile-lib.ts';
-import { EXTRA_COST_KEYS, GPU_KEY, type RecordedFrame } from './perf-frame-recorder.ts';
+import { ACGL2_KEY, EXTRA_COST_KEYS, GPU_KEY, type RecordedFrame } from './perf-frame-recorder.ts';
 import { metricSeries } from './perf-ablate-lib.ts';
 import type { PerfScenario } from './perf-scenario.ts';
 import {
@@ -159,13 +159,16 @@ export type SessionRunner = (req: SessionRequest) => Promise<SessionRun>;
 
 /** The per-frame series of a recording: work (primary), and every cost key. The only place frames become numbers for stats. */
 export function seriesOfFrames(frames: readonly RecordedFrame[]): { workFrames: number[]; phases: Record<string, number[]> } {
-  const keys = Object.keys(frames[0]?.cost ?? {}).filter((k) => k !== 'rafIntervalMs' && k !== 'frameIntervalMs' && k !== GPU_KEY && !EXTRA_COST_KEYS.includes(k));
+  const keys = Object.keys(frames[0]?.cost ?? {}).filter((k) => k !== 'rafIntervalMs' && k !== 'frameIntervalMs' && k !== GPU_KEY && k !== ACGL2_KEY && !EXTRA_COST_KEYS.includes(k));
   const phases: Record<string, number[]> = {};
   for (const k of keys) phases[k] = metricSeries(frames, k);
   // gpuMs is the one OPTIONAL cost key: a frame whose timer result has not landed (the last frames of a window) or was disjoint carries none, and whichever frames
   // do carry it are not necessarily the first. Its series is over the frames that have it (absent entirely when none does), never padded with 0.
   const gpu = frames.filter((f) => typeof f.cost[GPU_KEY] === 'number');
   if (gpu.length) phases[GPU_KEY] = metricSeries(gpu, GPU_KEY);
+  // render.acgl2 is optional the same way (a page without acgl2 omits it): its series is over the frames that carry it, absent when none does.
+  const acgl2 = frames.filter((f) => typeof f.cost[ACGL2_KEY] === 'number');
+  if (acgl2.length) phases[ACGL2_KEY] = metricSeries(acgl2, ACGL2_KEY);
   return { workFrames: metricSeries(frames, 'work'), phases };
 }
 
@@ -377,6 +380,38 @@ export interface AbDeps {
 }
 
 export interface PhaseDelta { deltaMs: number; ci95: [number, number] }
+/** A key only one arm records (render.acgl2 on an acgl2 candidate against a three.js base): no delta exists, so the arm that has it reports its median of session medians, informational. */
+export interface OptionalPhase { arm: 'base' | 'cand'; medianMs: number }
+
+/** The phase keys a session may lack without it being a fault (the recorder omits them when the page has no source for them): gpuMs and render.acgl2. Every other missing key fails loudly. */
+export const OPTIONAL_PHASE_KEYS: ReadonlySet<string> = new Set([GPU_KEY, ACGL2_KEY]);
+
+/**
+ * Per-phase deltas over per-session phase series. The keys are the UNION over both arms (a key only the candidate records is not lost). An OPTIONAL key (OPTIONAL_PHASE_KEYS) that every session of both
+ * arms has gets a delta; one that only one arm has (all of its sessions) is reported in `optionalOnly`; one that is partly missing within an arm is skipped. Any other key missing from any
+ * session throws, as a broken recorder must not quietly lose a phase.
+ */
+export function phaseDeltasOf(baseSessions: readonly Record<string, number[]>[], candSessions: readonly Record<string, number[]>[], seed: number, iters: number | undefined): { phases: Record<string, PhaseDelta>; optionalOnly: Record<string, OptionalPhase> } {
+  const phases: Record<string, PhaseDelta> = {};
+  const optionalOnly: Record<string, OptionalPhase> = {};
+  const keys = new Set<string>();
+  for (const x of [...baseSessions, ...candSessions]) for (const k of Object.keys(x)) keys.add(k);
+  for (const k of keys) {
+    if (k === 'rafIntervalMs' || k === 'frameIntervalMs') continue;
+    const bAll = baseSessions.every((x) => x[k] !== undefined), cAll = candSessions.every((x) => x[k] !== undefined);
+    if (bAll && cAll) {
+      const dd = diffOfMedians(baseSessions.map((x) => x[k]), candSessions.map((x) => x[k]), { seed, iters });
+      phases[k] = { deltaMs: dd.deltaMs, ci95: dd.ci95 };
+      continue;
+    }
+    if (!OPTIONAL_PHASE_KEYS.has(k)) throw new Error(`phase '${k}' is missing from ${bAll ? 'a candidate' : cAll ? 'a base' : 'some'} session: the recorder lost a phase it normally carries`);
+    const bAny = baseSessions.some((x) => x[k] !== undefined), cAny = candSessions.some((x) => x[k] !== undefined);
+    if (cAll && !bAny) optionalOnly[k] = { arm: 'cand', medianMs: median(candSessions.map((x) => median(x[k]))) };
+    else if (bAll && !cAny) optionalOnly[k] = { arm: 'base', medianMs: median(baseSessions.map((x) => median(x[k]))) };
+  }
+  return { phases, optionalOnly };
+}
+
 export interface ProfileMover { fn: string; baseMsPerFrame: number; candMsPerFrame: number; deltaMsPerFrame: number }
 
 export interface AbScenarioResult {
@@ -395,6 +430,8 @@ export interface AbScenarioResult {
   /** The factor the stored floor was multiplied by at the last look (1 unless the regime mode scales it). */
   floorScale?: number;
   phases?: Record<string, PhaseDelta>;
+  /** Optional phases (gpuMs, render.acgl2) only one arm recorded: the arm and its median ms, no delta (see OptionalPhase). */
+  optionalPhases?: Record<string, OptionalPhase>;
   /** One capture per arm: indicative, not a statistic. */
   profileMovers?: ProfileMover[];
   /** Why there is no CPU profile (`unavailable (firefox)`); absent when one was taken (an Edge run's result is unchanged). */
@@ -534,13 +571,9 @@ export async function runAb(cfg: AbConfig, deps: AbDeps): Promise<{ result: AbRe
     const d = res[name];
     d.sessionsPerArm = n;
     if (n < MIN_SESSIONS_PER_ARM || cfg.skipPhases) return;
-    const phases: Record<string, PhaseDelta> = {};
-    for (const k of Object.keys(base[0].scenarios[name].phases)) {
-      if (k === 'rafIntervalMs' || k === 'frameIntervalMs') continue;
-      const dd = diffOfMedians(base.slice(0, n).map((r) => r.scenarios[name].phases[k]), cand.slice(0, n).map((r) => r.scenarios[name].phases[k]), { seed: cfg.seed, iters: cfg.bootIters });
-      phases[k] = { deltaMs: dd.deltaMs, ci95: dd.ci95 };
-    }
-    d.phases = phases;
+    const r = phaseDeltasOf(base.slice(0, n).map((x) => x.scenarios[name].phases), cand.slice(0, n).map((x) => x.scenarios[name].phases), cfg.seed, cfg.bootIters);
+    d.phases = r.phases;
+    if (Object.keys(r.optionalOnly).length) d.optionalPhases = r.optionalOnly;
   };
 
   const pixelsOf = (name: string): PixelEvidence | undefined => {

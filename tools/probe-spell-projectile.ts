@@ -96,9 +96,9 @@ const HOOK = `(() => {
     for (const g of tracked) {
       const o = som.objects.get(g);
       const arr = rec.samples[g.toString(16)] = rec.samples[g.toString(16)] || [];
-      if (!o || !o.mesh) { if (arr.length && arr[arr.length - 1].gone) continue; arr.push({ t: t(), gone: true }); continue; }
+      if (!o || !(o.record && o.record.geometry)) { if (arr.length && arr[arr.length - 1].gone) continue; arr.push({ t: t(), gone: true }); continue; }
       const b = som.getMissileBody ? som.getMissileBody(g) : null;
-      arr.push({ t: t(), p: [o.mesh.position.x, o.mesh.position.y, o.mesh.position.z].map((x) => +x.toFixed(2)), vis: o.mesh.visible,
+      arr.push({ t: t(), p: [o.record.pos[0], o.record.pos[1], o.record.pos[2]].map((x) => +x.toFixed(2)), vis: o.record.drawn,
         st: b ? b.state.toString(16) : '' });
     }
     const fake = ac.spellEffects.activeProjectiles ? ac.spellEffects.activeProjectiles.length : 0;
@@ -356,7 +356,7 @@ async function main(): Promise<void> {
       // The server objects around (doors, chests, creatures): a missile
       // collides with any non-ethereal one (OBJECTINFO::missile_ignore).
       if (i === 0) console.log('objects within 30 m', await page.evaluate(`(() => { const c = window.acDebug.collisionState();
-        return JSON.stringify([...window.__ac.serverObjectManager.objects.values()].filter((o) => o.mesh && Math.hypot(o.worldX - c.x, o.worldZ - c.z) < 30)
+        return JSON.stringify([...window.__ac.serverObjectManager.objects.values()].filter((o) => (o.record && o.record.geometry) && Math.hypot(o.worldX - c.x, o.worldZ - c.z) < 30)
           .map((o) => ({ g: o.guid.toString(16), n: o.name, it: o.itemType, st: o.physicsState.toString(16), setup: o.setupId.toString(16),
             p: [o.worldX, o.worldY, o.worldZ].map((x) => +x.toFixed(2)) }))); })()`));
       await screencast(page, `dungeon-bolt-${yawDeg}`, () => page.evaluate(`window.__ac.castSpell(${SPELL.bolt}, null)`) as Promise<void>, 6000);
@@ -391,7 +391,7 @@ async function main(): Promise<void> {
     await page.waitForTimeout(14000);
     console.log('me', (await me(page)).map((x) => x.toFixed(2)).join(','));
     console.log('objects within 12 m', await page.evaluate(`(() => { const c = window.acDebug.collisionState();
-      return JSON.stringify([...window.__ac.serverObjectManager.objects.values()].filter((o) => o.mesh && Math.hypot(o.worldX - c.x, o.worldZ - c.z) < 12)
+      return JSON.stringify([...window.__ac.serverObjectManager.objects.values()].filter((o) => (o.record && o.record.geometry) && Math.hypot(o.worldX - c.x, o.worldZ - c.z) < 12)
         .map((o) => ({ g: o.guid.toString(16), n: o.name, it: o.itemType, st: o.physicsState.toString(16), setup: o.setupId.toString(16),
           p: [o.worldX, o.worldY, o.worldZ].map((x) => +x.toFixed(2)) }))); })()`));
     await screencast(page, 'door', () => page.evaluate(`window.__ac.castSpell(${SPELL.bolt}, null)`) as Promise<void>, 6000);

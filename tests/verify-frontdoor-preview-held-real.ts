@@ -16,7 +16,6 @@
  * (ace_world weenie_properties_d_i_d types 1/6/7 and weenie_properties_float type 39, read 2026-11-30.)
  */
 import { beforeAll, describe, expect, it, vi } from 'vitest';
-import * as THREE from 'three';
 import { existsSync, openAsBlob } from 'node:fs';
 import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
@@ -31,8 +30,6 @@ import { PreviewController, type PreviewStatus, type ShownFigure } from '../pack
 import { heldRoots, type HeldItemLook } from '../packages/renderer/src/dreamweave/frontdoor/preview/held.js';
 import { createLocalPortal, type LocalPortalDir, type LocalPortalFile } from '../packages/renderer/src/dreamweave/frontdoor/preview/localPortal.js';
 import { AppearanceManager } from '../packages/renderer/src/models/AppearanceManager.js';
-import { collectLiveResources } from '../packages/renderer/src/models/ResourceSweep.js';
-import { heldCopiesUnder } from '../packages/renderer/src/models/WieldedItemVisual.js';
 import { buildChargenSet, type BuiltSet } from '../tools/lib/chargen-set-build.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 
@@ -128,7 +125,7 @@ describe.skipIf(!present)('front door preview: held items from the player\'s own
     tree = treeOf(built);
   }, 300_000);
 
-  it('a long sword and a kite shield hang under the figure\'s holding parts; hosted alone draws neither', async () => {
+  it('a long sword and a kite shield are figures at the figure\'s holding locations; hosted alone gives neither', async () => {
     const p = built.packs[0]!;
     const index = readPack(p.raw).index;
     const owner = { heritage: p.heritage, gender: p.gender };
@@ -152,12 +149,12 @@ describe.skipIf(!present)('front door preview: held items from the player\'s own
     };
     const look: CharacterLook = { ...body, held };
     const hShown: ShownFigure[] = [];
-    const hc = new PreviewController(hostedFigures, (f) => hShown.push(f), env);
+    const hc = new PreviewController(hostedFigures, (f) => { hShown.push(f); }, env);
     const hStatuses: PreviewStatus[] = [];
     hc.onStatus((s) => hStatuses.push(s));
     await hc.setLook(look, owner, { useLocal: true });
     expect(hStatuses.at(-1)).toEqual({ state: 'ready' });
-    expect(heldCopiesUnder(hShown.at(-1)!.group)).toEqual([]);
+    expect(hShown.at(-1)!.held).toEqual([]);
     for (const path of hs.log) expect(path.startsWith('chargen/v1/'), path).toBe(true);
     hc.dispose();
     hostedFigures.dispose();
@@ -179,26 +176,26 @@ describe.skipIf(!present)('front door preview: held items from the player\'s own
     expect(figures.setups.loadSetupModel(sex.setupId)?.holdingLocations.get(SWORD.loc)?.partId).toBe(hand.partId);
 
     const shown: ShownFigure[] = [];
-    const c = new PreviewController(figures, (f) => shown.push(f), env);
+    const c = new PreviewController(figures, (f) => { shown.push(f); }, env);
     const statuses: PreviewStatus[] = [];
     c.onStatus((x) => statuses.push(x));
     await c.setLook(look, owner, { useLocal: true });
     expect(statuses.at(-1)).toEqual({ state: 'ready' });
-    const group = shown.at(-1)!.group;
-    const copies = heldCopiesUnder(group).sort((x, y) => x.name.localeCompare(y.name)); // traversal order is by part
-    expect(copies.map((o) => [o.name, o.parent?.name])).toEqual([['wielded_1', `part_${hand.partId}`], ['wielded_3', `part_${shieldAt.partId}`]]);
-    for (const o of copies) {
-      let meshes = 0;
-      o.traverse((m) => { if ((m as THREE.Mesh).isMesh) meshes++; });
-      expect(meshes, o.name).toBeGreaterThan(0);
-    }
+    // Each item is its own figure (its setup, scale and ObjDesc) at its holding location and placement; acgl2's attach hangs it on the part the
+    // holder Setup's HoldingLocations entry names (checked above: both entries exist and the layered DAT reads them).
+    const heldFigs = shown.at(-1)!.held;
+    expect(heldFigs.map((h) => [h.figure.setupId, h.location, h.placement, h.figure.objScale])).toEqual([
+      [SWORD.setup, SWORD.loc, SWORD.placement, SWORD.scale], [SHIELD.setup, SHIELD.loc, SHIELD.placement, SHIELD.scale],
+    ]);
+    for (const h of heldFigs) expect(h.figure.appearance?.paletteColors?.length ?? 0, `0x${h.figure.setupId.toString(16)} palette`).toBeGreaterThan(0);
+    expect(figures.setups.loadSetupModel(SWORD.setup)?.parts.length ?? 0).toBeGreaterThan(0);
 
-    // A direct attach over the same files: every item attached, no read of a missing file anywhere.
+    // A direct derivation over the same files: every item made, no read of a missing file anywhere.
     const prepared = await figures.prepareLook(look, owner, true);
     expect(prepared.held?.map((h) => h.setup)).toEqual([SWORD.setup, SHIELD.setup]);
     const b = figures.buildLook(prepared.look, { local: (prepared.local?.length ?? 0) > 0 });
     expect(b.misses).toEqual([]);
-    expect(figures.attachHeld(b.group!, prepared.look.setup, prepared.held!)).toEqual(['attached', 'attached']);
+    expect(figures.heldFigures(prepared.held!).map((h) => h.figure.setupId)).toEqual([SWORD.setup, SHIELD.setup]);
     expect(fetcher.resident.takeMisses()).toEqual([]);
 
     const heldIds = new Set(held.flatMap(heldRoots));
@@ -209,20 +206,9 @@ describe.skipIf(!present)('front door preview: held items from the player\'s own
     for (const path of s.log) expect(path.startsWith('chargen/v1/'), path).toBe(true);
     expect(globalFetch).not.toHaveBeenCalled();
 
-    // A figure swap releases the held items' textures: whatever the next figure (no held) does not draw is disposed.
-    const heldTextures = [...collectLiveResources(copies).textures];
-    expect(heldTextures.length).toBeGreaterThan(0);
-    const disposed = new Set<THREE.Texture>();
-    for (const t of heldTextures) t.addEventListener('dispose', () => disposed.add(t));
+    // The next look (no held) carries no stale item.
     await c.setLook(body, owner, { useLocal: true });
-    const next = shown.at(-1)!.group;
-    expect(next).not.toBe(group);
-    expect(heldCopiesUnder(next)).toEqual([]);
-    const nextLive = collectLiveResources([next]).textures;
-    const heldOnly = heldTextures.filter((t) => !nextLive.has(t));
-    expect(heldOnly.length).toBeGreaterThan(0);
-    expect(heldOnly.filter((t) => !disposed.has(t)).length).toBe(0);
-    console.info(`held: ${heldTextures.length} held textures, ${heldOnly.length} held-only, all disposed on the swap`);
+    expect(shown.at(-1)!.held).toEqual([]);
     c.dispose();
     figures.dispose();
   }, 300_000);

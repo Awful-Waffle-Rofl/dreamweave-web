@@ -4,15 +4,17 @@
  * ranges / radar-blank + the sound mapping vs the retail client's
  * Handle_Admin__Environs (transcribed in @ac/shared EnvironChange).
  */
+import { SRGBColorSpace, TestColor } from './_harness/testNode.js';
 import { describe, it, expect } from 'vitest';
 import { aceReferenceExists } from './_harness/reference.js';
 import { readFileSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import * as THREE from 'three';
 import {
   EnvironChangeType, ENVIRON_FOG, ENVIRON_SOUND, isEnvironFog, isEnvironSound, Sound,
 } from '../packages/shared/src/index.js';
 import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
+import { createSkyFogRecord } from '../packages/world-geom/src/records/skyLight.js';
+import { fogHex } from './_harness/skyFogRecord.js';
 import { SkyboxRenderer } from '../packages/renderer/src/effects/SkyboxRenderer.js';
 
 describe('EnvironChangeType classification', () => {
@@ -72,13 +74,12 @@ describe('EnvironChange override lives in the sky ticks (DECOMP.environs-*), not
     ambBright: 0.3, ambColor: 0xffffffff, minWorldFog: 100, maxWorldFog: 1500,
     worldFogColor: 0xff808080, worldFog: 1, skyObjReplace: [] };
   const setup = () => {
-    const sm = new SceneManager({ fogColor: 0x808080, fogNear: 100, fogFar: 1500 });
+    const fog = createSkyFogRecord();
+    const sm = new SceneManager({ fogColor: 0x808080, fogNear: 100, fogFar: 1500, fogRecord: fog });
     const sky = new SkyboxRenderer({ tickSize: 0.8, lightTickSize: 15, dayGroups: [{ chanceOfOccur: 1,
       dayName: 'S', skyObjects: [], skyTime: [frame, { ...frame, begin: 0.5 }] }] } as never,
       { dayLength: 1e9, zeroTimeOfYear: 0, zeroYear: 10, daysPerYear: 360 } as never);
-    const fog = sm.scene.fog as THREE.Fog;
     sky.setFog(fog);
-    sky.setSceneBackground(sm.scene.background as THREE.Color);
     return { sm, sky, fog };
   };
   const toOverride = (t: EnvironChangeType) => {
@@ -92,22 +93,6 @@ describe('EnvironChange override lives in the sky ticks (DECOMP.environs-*), not
     expect(sm.clearEnvironFog).toBeUndefined();
   });
 
-  it('RedFog ends on the one fog object + backdrop at the retail colour / range; Clear restores the day fog', () => {
-    const { sm, sky, fog } = setup();
-    sky.setEnvironOverride(toOverride(EnvironChangeType.RedFog));
-    for (let i = 0; i < 40; i++) sky.update(0.8);
-    expect(sm.scene.fog).toBe(fog);
-    expect(fog.near).toBe(0);
-    expect(fog.far).toBe(50);
-    expect(fog.color.getHexString(THREE.SRGBColorSpace)).toBe('960000');
-    expect((sm.scene.background as THREE.Color).getHexString(THREE.SRGBColorSpace)).toBe('960000');
-    sky.setEnvironOverride(null);
-    sky.update(0.8);
-    expect(sm.scene.fog).toBe(fog);
-    expect(fog.near).toBe(100);
-    expect(fog.far).toBe(1500);
-    expect(fog.color.getHexString(THREE.SRGBColorSpace)).toBe('808080');
-  });
 
   it('a second override with no Clear between restarts the transition from the current fog', () => {
     const { sky, fog } = setup();
@@ -117,7 +102,7 @@ describe('EnvironChange override lives in the sky ticks (DECOMP.environs-*), not
     expect(sky.environOverrideTransition).toBe(0);
     for (let i = 0; i < 40; i++) sky.update(0.8);
     expect(fog.far).toBe(40);
-    expect(fog.color.getHexString(THREE.SRGBColorSpace)).toBe('000000');
+    expect(fogHex(fog)).toBe('000000');
   });
 });
 

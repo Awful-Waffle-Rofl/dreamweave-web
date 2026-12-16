@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "name": "owner-bug-cottage-doorway",
+  "teleport": "@teleloc 0xCE950019 [93.7 5.4 21.0] -0.9239 0 0 -0.3827",
+  "heading": 315,
+  "pitch": 0,
+  "cameraDistance": 2.87,
+  "preset": "high",
+  "tier": {
+    "landscapeDrawDistance": 15,
+    "degradeDistance": 100,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": 1
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.5,
+    "dayGroup": 0,
+    "skyEmitters": "hidden"
+  },
+  "population": {
+    "mode": "live"
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "local",
+    "buildId": "seed",
+    "at": "2026-12-13T00:00:00.000Z"
+  },
+  "notes": "The owner report 2026-12-13 (building interiors missing from outside): an Eastham building doorway (landblock 0xCE95, the doorway whose centre the live doorways() probe read at local [90.2 8.9 21.3], opening toward +x -y) seen from 5 m outside, camera facing the door (compass 315)."
+}

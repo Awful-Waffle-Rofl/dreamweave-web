@@ -30,7 +30,7 @@ await page.evaluate(`(() => { const a = window.__ac; window.__beat = 'start'; wi
   const sv = sp.startVoice.bind(sp); sp.startVoice = (ctx, buf, cat, vol, pan) => { const r = sv(ctx, buf, cat, vol, pan); log('VOICE', { cat, vol: +vol.toFixed(3), dur: +buf.duration.toFixed(2), started: !!r, pool: sp.voices.playingCount }); return r; };
   const dw = sp.decodeWave.bind(sp); sp.decodeWave = async (w, src) => { const b = await dw(w, src); if (!b) log('DECODE-NULL', { wave: hex(w), src }); return b; };
   const psp = a.physicsScriptPlayer; const eh = psp.executeHook.bind(psp);
-  psp.executeHook = (hook, group, ...rest) => { const t = hook && hook.hookType; if (t === 1 || t === 2 || t === 3 || t === 13) log('HOOK', { type: t, data: JSON.stringify(hook.data ?? hook).slice(0, 80), name: group && (group.name || (group.userData && group.userData.name)) }); return eh(hook, group, ...rest); };
+  psp.executeHook = (hook, group, ...rest) => { const t = hook && hook.hookType; if (t === 1 || t === 2 || t === 3 || t === 13) log('HOOK', { type: t, data: JSON.stringify(hook.data ?? hook).slice(0, 80), name: (() => { const o = group && a.serverObjectManager.objectForRecord(group); return o ? o.name : undefined; })() }); return eh(hook, group, ...rest); };
 })()`);
 const beat = (b: string) => page.evaluate(`window.__beat = ${JSON.stringify(b)}`);
 const state = () => page.evaluate(`(() => { const am = window.__ac.audioManager, sp = window.__ac.soundPlayer;

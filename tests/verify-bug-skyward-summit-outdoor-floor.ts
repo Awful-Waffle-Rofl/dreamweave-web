@@ -26,12 +26,11 @@
  */
 import { describe, it, expect, beforeAll, vi } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
+import { makeSom } from './_harness/somFixture.js';
 import { makePlane, PhysicsState } from '@ac/shared';
 import type { PhysicsPolygon } from '@ac/shared';
 import { DungeonCollision } from '@ac/renderer/world/DungeonCollision.js';
 import { outdoorBodyGround, floorObjectRegistrar, type OutdoorGroundSources, type OutdoorBodyGroundServices } from '@ac/renderer/world/outdoorGround.js';
-import { ServerObjectManager } from '@ac/renderer/world/ServerObjectManager.js';
 import type { ObjectPhysicsModel } from '@ac/renderer/world/ObjectCollision.js';
 import { resolveObjectPhysics } from '@ac/renderer/world/ObjectCollision.js';
 import { SetupModel } from '@ac/dat-parser/file-types/SetupModel.js';
@@ -106,13 +105,11 @@ function servicesOf(oc: DungeonCollision, objects: OutdoorBodyGroundServices['ob
  * (getFloorBlockersNear); `creatures` extra creatures stand around it.
  */
 function rig(physics: (id: number) => ObjectPhysicsModel | null, s: number, height = 5, state = PAD_STATE, creatures = 0) {
-  const smr = {
-    createSetupMeshWithOverrides: () => { const g = new THREE.Group(); const p = new THREE.Group(); p.name = 'part_0'; g.add(p); return g; },
-    loadSetupModel: (id: number) => (id === CREATURE_SETUP
+  const { som } = makeSom({
+    setup: (id: number) => (id === CREATURE_SETUP
       ? { defaultAnimation: 0, defaultMotionTable: 0, cylSpheres: [{ origin: { x: 0, y: 0, z: 0 }, radius: 0.5, height: 1.8 }], spheres: [], radius: 0.5, height: 1.8 }
       : { defaultAnimation: 0, defaultMotionTable: 0, cylSpheres: [], spheres: [], radius: 0, height: 0 }),
-  };
-  const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never, new THREE.Scene());
+    numParts: 1, appearance: 'palette' });
   som.setPlayerGuid(0x50000001);
   const obj = som.createObject(objectData({
     guid: 0x7a000001, name: 'Skyward Platform', weenieClassId: 1007961, itemType: 0x80,

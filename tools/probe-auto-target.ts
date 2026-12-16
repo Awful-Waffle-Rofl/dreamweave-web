@@ -39,7 +39,7 @@ async function main(): Promise<void> {
     const me = window.acDebug.collisionState();
     const out = [];
     for (const o of window.__ac.serverObjectManager.getAllObjects().values()) {
-      if (!o.mesh || (o.itemType & 0x10) === 0 || (o.objectDescFlags & 0x10) === 0 || (o.objectDescFlags & 0x8)) continue;
+      if (!(o.record && o.record.geometry) || (o.itemType & 0x10) === 0 || (o.objectDescFlags & 0x10) === 0 || (o.objectDescFlags & 0x8)) continue;
       if (window.__ac.serverObjectManager.isDying(o.guid)) continue;
       const flat = Math.hypot(o.worldX - me.x, o.worldZ - me.z);
       if (flat > 75) continue;

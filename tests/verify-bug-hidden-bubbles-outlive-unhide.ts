@@ -15,13 +15,14 @@
  *  - a StopParticle / DestroyParticle for an emitter still waiting for its
  *    streamed files must apply when it is created (retail builds it at once).
  */
+import { TestNode } from './_harness/testNode.js';
 import { describe, it, expect, vi } from 'vitest';
-import { Object3D, Scene } from 'three';
 import { PhysicsScriptPlayer } from '@ac/renderer/effects/PhysicsScriptPlayer.js';
 import { PendingPlayScripts, playScriptTypeInOrder, type PlayScriptSink } from '@ac/renderer/effects/PlayScriptResolve.js';
 import { AnimationHookType } from '@ac/dat-parser';
 import type { PhysicsScript, ParticleEmitterInfo, PhysicsScriptTable } from '@ac/dat-parser';
 import { PlayScript } from '@ac/shared';
+import { scriptAnchor } from './_harness/testNode.js';
 
 function makeScript(id: number, steps: Array<{ t: number; hook: object }>): PhysicsScript {
   return { id, steps: steps.map((s) => ({ startTime: s.t, hook: s.hook as never })) } as never;
@@ -41,7 +42,7 @@ const destroyHook = { hookType: AnimationHookType.DestroyParticle, direction: 0,
 const HIDDEN = makeScript(0x33000331, [{ t: 0, hook: create() }]);
 const UNHIDE = makeScript(0x3300032F, [{ t: 0, hook: stopHook }]);
 
-interface FakeSystem { stopped: boolean; disposed: boolean; stop(): void; readonly isStopped: boolean; readonly isDone: boolean; readonly isDisposed: boolean; object3D: { visible: boolean }; rebindParent(): void }
+interface FakeSystem { stopped: boolean; disposed: boolean; stop(): void; readonly isStopped: boolean; readonly isDone: boolean; readonly isDisposed: boolean; handle: { visible: boolean }; rebindParent(): void }
 
 function rig(pending: () => Promise<void> | null = () => null) {
   const systems: FakeSystem[] = [];
@@ -54,7 +55,7 @@ function rig(pending: () => Promise<void> | null = () => null) {
           get isStopped() { return this.stopped; },
           get isDone() { return false; },
           get isDisposed() { return this.disposed; },
-          object3D: { visible: true },
+          handle: { visible: true },
           rebindParent() {},
         };
         systems.push(s);
@@ -69,8 +70,8 @@ function rig(pending: () => Promise<void> | null = () => null) {
     emitterPending: (_id: number) => pending(),
   };
   const player = new PhysicsScriptPlayer(deps as never);
-  const scene = new Scene();
-  const anchor = new Object3D();
+  const scene = new TestNode();
+  const anchor = new TestNode();
   scene.add(anchor);
   return { player, anchor, systems, scene, deps };
 }
@@ -78,33 +79,33 @@ function rig(pending: () => Promise<void> | null = () => null) {
 describe('set_hidden plays through play_script_internal: an UnHide is kept while the object is out of the world', () => {
   it('Hidden, then out of the world, then UnHide: the bubbles stop once the object is back', () => {
     const { player, anchor, systems } = rig();
-    player.playInternal(HIDDEN, anchor);
+    player.playInternal(HIDDEN, scriptAnchor(anchor));
     expect(systems).toHaveLength(1);
-    player.setAnchorSuspended(anchor, true);       // the cell is still loading on this client
-    player.playInternal(UNHIDE, anchor);           // SetState clears Hidden meanwhile
+    player.setAnchorSuspended(scriptAnchor(anchor), true);       // the cell is still loading on this client
+    player.playInternal(UNHIDE, scriptAnchor(anchor));           // SetState clears Hidden meanwhile
     expect(systems[0].isStopped).toBe(false);      // update_object does not run out of the world
     player.update(0.1);
     expect(systems[0].isStopped).toBe(false);
-    player.setAnchorSuspended(anchor, false);      // the cell loads: the object is back
+    player.setAnchorSuspended(scriptAnchor(anchor), false);      // the cell loads: the object is back
     player.update(0.016);
     expect(systems[0].isStopped).toBe(true);
   });
 
   it('a server PlayScript (play_script) out of the world is still dropped, as retail', () => {
     const { player, anchor, systems } = rig();
-    player.play(HIDDEN, anchor);
-    player.setAnchorSuspended(anchor, true);
-    player.play(UNHIDE, anchor);
-    player.setAnchorSuspended(anchor, false);
+    player.play(HIDDEN, scriptAnchor(anchor));
+    player.setAnchorSuspended(scriptAnchor(anchor), true);
+    player.play(UNHIDE, scriptAnchor(anchor));
+    player.setAnchorSuspended(scriptAnchor(anchor), false);
     player.update(0.016);
     expect(systems[0].isStopped).toBe(false);
-    expect(player.queuedScripts(anchor)).toHaveLength(0);
+    expect(player.queuedScripts(scriptAnchor(anchor))).toHaveLength(0);
   });
 
   it('in the world, playInternal runs due hooks at once like play', () => {
     const { player, anchor, systems } = rig();
-    player.playInternal(HIDDEN, anchor);
-    player.playInternal(UNHIDE, anchor);
+    player.playInternal(HIDDEN, scriptAnchor(anchor));
+    player.playInternal(UNHIDE, scriptAnchor(anchor));
     expect(systems[0].isStopped).toBe(true);
   });
 });
@@ -168,8 +169,8 @@ describe('a StopParticle / DestroyParticle reaches an emitter still waiting for 
     let land!: () => void;
     const arrival = new Promise<void>((r) => { land = r; });
     const { player, anchor, systems } = rig(() => arrival);
-    player.playInternal(HIDDEN, anchor);
-    player.playInternal(UNHIDE, anchor);
+    player.playInternal(HIDDEN, scriptAnchor(anchor));
+    player.playInternal(UNHIDE, scriptAnchor(anchor));
     expect(systems).toHaveLength(0);
     land(); await landed(arrival);
     expect(systems).toHaveLength(1);
@@ -180,7 +181,7 @@ describe('a StopParticle / DestroyParticle reaches an emitter still waiting for 
     let land!: () => void;
     const arrival = new Promise<void>((r) => { land = r; });
     const { player, anchor, systems } = rig(() => arrival);
-    player.playInternal(makeScript(1, [{ t: 0, hook: create() }, { t: 0, hook: destroyHook }]), anchor);
+    player.playInternal(makeScript(1, [{ t: 0, hook: create() }, { t: 0, hook: destroyHook }]), scriptAnchor(anchor));
     land(); await landed(arrival);
     expect(systems).toHaveLength(0);
   });
@@ -189,34 +190,18 @@ describe('a StopParticle / DestroyParticle reaches an emitter still waiting for 
     let land!: () => void;
     const arrival = new Promise<void>((r) => { land = r; });
     const { player, anchor, systems } = rig(() => arrival);
-    player.playInternal(makeScript(1, [{ t: 0, hook: create() }, { t: 0, hook: create() }]), anchor);
+    player.playInternal(makeScript(1, [{ t: 0, hook: create() }, { t: 0, hook: create() }]), scriptAnchor(anchor));
     land(); await landed(arrival);
     expect(systems).toHaveLength(1);
     expect(systems[0].isStopped).toBe(false);
-  });
-
-  it('the object rebuilt while waiting (transferAnchor): the stop follows it to the new mesh', async () => {
-    let land!: () => void;
-    const arrival = new Promise<void>((r) => { land = r; });
-    const { player, anchor, systems, scene } = rig(() => arrival);
-    player.playInternal(HIDDEN, anchor);
-    const rebuilt = new Object3D();
-    scene.add(rebuilt);
-    scene.remove(anchor);
-    player.transferAnchor(anchor, rebuilt);
-    player.playInternal(UNHIDE, rebuilt);
-    land(); await landed(arrival);
-    expect(systems).toHaveLength(1);
-    expect(systems[0].isStopped).toBe(true);
-    expect([...player.emittersFor(rebuilt).keys()]).toEqual([ID]);
   });
 
   it('the object deleted while waiting (stopForAnchor): no emitter', async () => {
     let land!: () => void;
     const arrival = new Promise<void>((r) => { land = r; });
     const { player, anchor, systems } = rig(() => arrival);
-    player.playInternal(HIDDEN, anchor);
-    player.stopForAnchor(anchor);
+    player.playInternal(HIDDEN, scriptAnchor(anchor));
+    player.stopForAnchor(scriptAnchor(anchor));
     land(); await landed(arrival);
     expect(systems).toHaveLength(0);
   });

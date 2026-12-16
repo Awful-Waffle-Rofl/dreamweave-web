@@ -97,7 +97,7 @@ async function main(): Promise<void> {
     const o = [...window.__ac.serverObjectManager.objects.values()]
     .filter((o) => /drudge/i.test(o.name || '') && o.collisionRadius > 0)
     .sort((a, b) => Math.hypot(a.worldX - cs.x, a.worldZ - cs.z) - Math.hypot(b.worldX - cs.x, b.worldZ - cs.z))[0];
-    return o ? { x: o.worldX, z: o.worldZ, y: o.mesh ? o.mesh.position.y : 0, r: o.collisionRadius } : null; })()`) as { x: number; z: number; y: number; r: number } | null;
+    return o ? { x: o.worldX, z: o.worldZ, y: o.record ? o.record.pos[1] : 0, r: o.collisionRadius } : null; })()`) as { x: number; z: number; y: number; r: number } | null;
   console.log('drudge', JSON.stringify(foe));
   if (foe) {
     // Spawned drudges stand still until they notice us; freeze its spot and

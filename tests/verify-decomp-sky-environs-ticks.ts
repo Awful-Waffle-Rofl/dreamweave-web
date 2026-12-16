@@ -13,15 +13,17 @@
  *  S6 DECOMP.lighting-tick-cadence — fog every sky_info.tick_size, light every
  *     light_tick_size, sky objects per frame; SetDay resets both timers.
  */
+import { SRGBColorSpace, TestColor, TestLight } from './_harness/testNode.js';
+import { SKY_OBJ_SCALE } from '@ac/world-geom/skyFrame.js';
 import { describe, it, expect, beforeAll } from 'vitest';
 import fs from 'node:fs';
-import * as THREE from 'three';
 import {
   SkyboxRenderer, ENVIRON_OVERRIDE_TRANSITION_STEP, type EnvironOverride,
 } from '../packages/renderer/src/effects/SkyboxRenderer.js';
 import { SceneManager, RETAIL_ZFAR, RETAIL_ZNEAR } from '../packages/renderer/src/scene/SceneManager.js';
-import { currentObjectAmbientScale, LSCAPE_LIGHT_MINIMUM } from '../packages/renderer/src/models/RetailLighting.js';
+import { currentObjectAmbientScale, LSCAPE_LIGHT_MINIMUM } from '@ac/world-geom/lightingMath.js';
 import { ENVIRON_FOG, EnvironChangeType } from '../packages/shared/src/index.js';
+import { makeFog, fogBytes } from './_harness/skyFogRecord.js';
 
 // Real Dereth "Sunny" midnight/noon keyframes (as in verify-core17e-retail-lighting).
 const NIGHT = {
@@ -44,10 +46,9 @@ function makeSky(opts: { tick?: number; light?: number; dayLength?: number; fram
     dayGroups: [{ chanceOfOccur: 5, dayName: 'Sunny', skyObjects: [], skyTime: opts.frames ?? [NIGHT, NOON, NIGHT_END] }],
   } as never;
   const sky = new SkyboxRenderer(desc, { dayLength: opts.dayLength ?? 1e9, zeroTimeOfYear: 0, zeroYear: 10, daysPerYear: 360 } as never);
-  const fog = new THREE.Fog(0x000000, 1, 2);
-  const bg = new THREE.Color(0, 0, 0);
+  const fog = makeFog(0x000000, 1, 2);
+  const bg = sky.backdrop as unknown as TestColor; // C14z: the backdrop is the sky's own SkyRgb (no scene Color to share)
   sky.setFog(fog);
-  sky.setSceneBackground(bg);
   return { sky, fog, bg };
 }
 
@@ -57,10 +58,10 @@ const RED_OVERRIDE: EnvironOverride = {
   ambientColor: RED.ambientColor, ambientLevel: RED.ambientLevel,
 };
 
-const rawBytes = (c: THREE.Color): [number, number, number] =>
-  [Math.round(c.r * 255), Math.round(c.g * 255), Math.round(c.b * 255)];
-const srgbBytes = (c: THREE.Color): [number, number, number] => {
-  const s = c.getRGB(new THREE.Color(), THREE.SRGBColorSpace);
+const rawBytes = (c: ArrayLike<number>): [number, number, number] =>
+  [Math.round(c[0] * 255), Math.round(c[1] * 255), Math.round(c[2] * 255)];
+const srgbBytes = (c: TestColor): [number, number, number] => {
+  const s = c.getRGB(new TestColor(), SRGBColorSpace);
   return [Math.round(s.r * 255), Math.round(s.g * 255), Math.round(s.b * 255)];
 };
 
@@ -69,12 +70,12 @@ describe('S6 DECOMP.lighting-tick-cadence — LScape::UseTime ticks', () => {
     const { sky } = makeSky({ dayLength: 100 }); // fast day so the curve moves visibly
     sky.syncGameClock(0);
     sky.update(0.016); // first frame: both timers are 0 → fog + light tick
-    const lit0 = sky.ambient.intensity;
+    const lit0 = sky.lights.ambientIntensity;
     for (let i = 0; i < 60; i++) sky.update(0.1); // 6 s later: the clock moved, no light tick yet
     expect(sky.currentTimeOfDay).toBeGreaterThan(0.05);
-    expect(sky.ambient.intensity).toBe(lit0);
+    expect(sky.lights.ambientIntensity).toBe(lit0);
     for (let i = 0; i < 110; i++) sky.update(0.1); // 17 s: past next_light_tick → a light tick
-    expect(sky.ambient.intensity).not.toBe(lit0);
+    expect(sky.lights.ambientIntensity).not.toBe(lit0);
   });
 
   it('the fog updates every tick_size (0.8 s), in between it holds', () => {
@@ -92,12 +93,12 @@ describe('S6 DECOMP.lighting-tick-cadence — LScape::UseTime ticks', () => {
     const { sky } = makeSky({ dayLength: 100 });
     sky.syncGameClock(0);
     sky.update(0.016);
-    const lit0 = sky.ambient.intensity;
+    const lit0 = sky.lights.ambientIntensity;
     for (let i = 0; i < 30; i++) sky.update(0.1);
-    expect(sky.ambient.intensity).toBe(lit0);
+    expect(sky.lights.ambientIntensity).toBe(lit0);
     sky.setForceDaylight(false); // LScape::SetDay(0) still resets the timers
     sky.update(0.016);
-    expect(sky.ambient.intensity).not.toBe(lit0);
+    expect(sky.lights.ambientIntensity).not.toBe(lit0);
   });
 
   it('EoL DAT cadence is the one the sky reads', () => {
@@ -117,17 +118,13 @@ describe('S2 DECOMP.environs-ambient-additive — the override REPLACES the ambi
     expect(sky.environOverrideTransition).toBeGreaterThanOrEqual(1);
     sky.resetTickTimers();
     sky.update(0.016); // a light tick at full transition
-    expect(sky.ambient.intensity).toBeCloseTo(0.4, 6);
-    expect(rawBytes(sky.ambient.color)).toEqual([0x96, 0x00, 0x00]);
+    expect(sky.lights.ambientIntensity).toBeCloseTo(0.4, 6);
+    expect(rawBytes(sky.lights.ambientColor)).toEqual([0x96, 0x00, 0x00]);
     // SetWorldAmbientLight(level + 0.2·|sun|): the level is the override's 0.4, not day 0.35 (+0.4)
-    const dir = sky.directionalLight.intensity;
+    const dir = sky.lights.sunIntensity;
     expect(currentObjectAmbientScale()).toBeCloseTo((0.4 + 0.2 * dir) / 0.4, 5);
   });
 
-  it('SceneManager owns no ambient light at all (no second, additive ambient)', () => {
-    const sm = new SceneManager({ fogColor: 0x808080 });
-    expect(sm.scene.children.filter((c) => c instanceof THREE.AmbientLight)).toHaveLength(0);
-  });
 
   it('Clear returns to the day ambient on the next light tick, with no blend back', () => {
     const { sky } = makeSky();
@@ -138,7 +135,7 @@ describe('S2 DECOMP.environs-ambient-additive — the override REPLACES the ambi
     sky.resetTickTimers();
     sky.update(0.016);
     expect(sky.environOverrideState).toBeNull();
-    expect(rawBytes(sky.ambient.color)).toEqual([0xe6, 0xe6, 0xff]);
+    expect(rawBytes(sky.lights.ambientColor)).toEqual([0xe6, 0xe6, 0xff]);
   });
 });
 
@@ -170,7 +167,7 @@ describe('S3 DECOMP.environs-fog-snap — the override blends in at +0.04 per ti
     expect(fog.near).toBe(0);
     expect(seconds).toBeGreaterThan(15);
     expect(seconds).toBeLessThan(25);
-    expect(srgbBytes(fog.color)).toEqual([0x96, 0x00, 0x00]);
+    expect(fogBytes(fog)).toEqual([0x96, 0x00, 0x00]);
     expect(srgbBytes(bg)).toEqual([0x96, 0x00, 0x00]);
   });
 
@@ -184,7 +181,7 @@ describe('S3 DECOMP.environs-fog-snap — the override blends in at +0.04 per ti
     sky.setEnvironOverride(null);
     sky.update(0.8);
     expect(fog.far).toBeCloseTo(2400, 0);
-    expect(srgbBytes(fog.color)).toEqual([0xc3, 0xc8, 0xdc]);
+    expect(fogBytes(fog)).toEqual([0xc3, 0xc8, 0xdc]);
   });
 
   it('with distance fog disabled (m_fFogEnabled off) the fog branch is skipped entirely', () => {
@@ -203,10 +200,10 @@ describe('S4 DECOMP.always-daylight-scope — only the lighting is pinned to pha
     sky.setForceDaylight(true);
     sky.update(0.016);
     expect(sky.currentTimeOfDay).toBeLessThan(0.01); // clock not clamped
-    expect(sky.directionalLight.intensity).toBeCloseTo(0.8, 6); // noon sun
-    expect(sky.ambient.intensity).toBeCloseTo(0.35, 6); // noon ambient
+    expect(sky.lights.sunIntensity).toBeCloseTo(0.8, 6); // noon sun
+    expect(sky.lights.ambientIntensity).toBeCloseTo(0.35, 6); // noon ambient
     expect(fog.far).toBeCloseTo(400, 0); // midnight fog
-    expect(srgbBytes(fog.color)).toEqual([0x17, 0x17, 0x28]);
+    expect(fogBytes(fog)).toEqual([0x17, 0x17, 0x28]);
   });
 
   it('the clock keeps advancing while forced', () => {
@@ -224,8 +221,8 @@ describe('S4 DECOMP.always-daylight-scope — only the lighting is pinned to pha
     for (let i = 0; i < 40; i++) sky.update(0.8);
     sky.setForceDaylight(true);
     sky.update(0.016);
-    expect(sky.ambient.intensity).toBeCloseTo(0.35, 6);
-    expect(rawBytes(sky.ambient.color)).toEqual([0xe6, 0xe6, 0xff]);
+    expect(sky.lights.ambientIntensity).toBeCloseTo(0.35, 6);
+    expect(rawBytes(sky.lights.ambientColor)).toEqual([0xe6, 0xe6, 0xff]);
   });
 
   it('turning it off re-lights from the real clock on the next frame', () => {
@@ -235,8 +232,8 @@ describe('S4 DECOMP.always-daylight-scope — only the lighting is pinned to pha
     sky.update(0.016);
     sky.setForceDaylight(false);
     sky.update(0.016);
-    expect(sky.directionalLight.intensity).toBeCloseTo(0.25, 3);
-    expect(sky.ambient.intensity).toBeCloseTo(Math.max(0.4, LSCAPE_LIGHT_MINIMUM), 3);
+    expect(sky.lights.sunIntensity).toBeCloseTo(0.25, 3);
+    expect(sky.lights.ambientIntensity).toBeCloseTo(Math.max(0.4, LSCAPE_LIGHT_MINIMUM), 3);
   });
 });
 
@@ -245,27 +242,15 @@ describe('S5 DECOMP.camera-far-plane — Render::zfar 4000', () => {
     const sm = new SceneManager();
     expect(RETAIL_ZFAR).toBe(4000);
     expect(RETAIL_ZNEAR).toBe(0.1);
-    expect(sm.camera.far).toBe(4000);
-    expect(sm.camera.near).toBe(0.1);
+    expect(sm.cameraRecord.far).toBe(4000);
+    expect(sm.cameraRecord.near).toBe(0.1);
   });
 
   it('the largest EoL sky dome (~10087 m) still fits inside the far plane once scaled', () => {
-    const { sky } = makeSky();
-    const renderer = { createMesh: () => { const g = new THREE.Group(); g.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial())); return g; } };
-    const desc = {
-      tickSize: 0.8, lightTickSize: 15,
-      dayGroups: [{ chanceOfOccur: 5, dayName: 'Sunny', skyTime: [NIGHT, NOON, NIGHT_END], skyObjects: [{
-        beginTime: 0, endTime: 0, beginAngle: 0, endAngle: 0, texVelocityX: 0.01, texVelocityY: 0,
-        defaultGFXObjectId: 0x01004c42, defaultPESObjectId: 0, properties: 0,
-      }] }],
-    } as never;
-    const s2 = new SkyboxRenderer(desc, null);
-    s2.initSkyObjects(renderer as never);
-    const mesh = s2.skyObjectsGroup!.children[0].children[0];
-    expect(10087 * mesh.scale.x).toBeLessThan(RETAIL_ZFAR);
-    // GameSky::Draw draws the sky at zfar × 4: our single frustum holds it at ¼ scale.
-    expect(mesh.scale.x).toBeCloseTo(1 / 4, 6);
-    expect(sky).toBeTruthy();
+    // The sky set's uniform scale is world-geom's SKY_OBJ_SCALE (the frame evaluator acgl2 draws the set with; three's meshes are gone since C4-sk layer 4).
+    expect(10087 * SKY_OBJ_SCALE).toBeLessThan(RETAIL_ZFAR);
+    // GameSky::Draw draws the sky at zfar x 4: our single frustum holds it at 1/4 scale.
+    expect(SKY_OBJ_SCALE).toBeCloseTo(1 / 4, 6);
   });
 });
 

@@ -7,10 +7,10 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import * as THREE from 'three';
 import { landblockX, landblockY } from '@ac/shared';
 import { NavStore, type NavState } from '../packages/renderer/src/dreamweave/nav/navStore.js';
 import { NavClearReason, NavStepFlag, parseNavRoute, type NavRouteMsg } from '../packages/renderer/src/dreamweave/nav/navWire.js';
+import { MarkerRecord } from '@ac/world-geom/records/markers.js';
 import { NavWaypointOverlay } from '../packages/renderer/src/dreamweave/nav/NavWaypointOverlay.js';
 import { QUEST_NAV_INDICATOR, grayWaypoint, nextWaypoint } from '../packages/renderer/src/dreamweave/nav/navWaypoint.js';
 import { navMapPins } from '../packages/renderer/src/dreamweave/nav/navMapPins.js';
@@ -662,22 +662,21 @@ describe('the gray Nav-to marker is not fed a quest route', () => {
     expect(grayWaypoint(NONE)).toBeNull();
   });
   const setup = () => {
-    const scene = new THREE.Scene();
-    const overlay = new NavWaypointOverlay(scene, () => ({ texture: new THREE.Texture(), width: 100, height: 50 }));
-    const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 4000);
+    const overlay = new NavWaypointOverlay(new MarkerRecord(), () => ({ width: 100, height: 50 }));
+    const camera = { far: 4000, pos: [0, 0, 0] };
     const w = pinWorld({ cellId: GOLD_OUT, x: 100.5, y: 50.25, z: 12 });
-    camera.position.set(w.x - 340, w.y, w.z);
+    camera.pos[0] = w.x - 340; camera.pos[1] = w.y; camera.pos[2] = w.z;
     return { overlay, camera, v: { x: w.x - 340, y: w.y, z: w.z } };
   };
   it('NavWaypointOverlay draws nothing for a quest route but draws a player route', () => {
     const q = setup();
     q.overlay.update(route(0, 2), q.v, false, GOLD_OUT, 1, q.camera);
     expect(q.overlay.mode).not.toBe('beam');
-    expect(q.overlay.beamMesh.visible).toBe(false);
+    expect(q.overlay.beam.on).toBe(false);
     const p = setup();
     p.overlay.update(route(2, 2), p.v, false, GOLD_OUT, 1, p.camera);
     expect(p.overlay.mode).toBe('beam');
-    expect(p.overlay.beamMesh.visible).toBe(true);
+    expect(p.overlay.beam.on).toBe(true);
   });
   it('the radar gets no gray ring for a quest route, and still gets one for a player route', () => {
     const w = pinWorld({ cellId: GOLD_OUT, x: 100.5, y: 50.25, z: 12 });

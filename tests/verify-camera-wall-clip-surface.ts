@@ -22,13 +22,17 @@
  */
 import { beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
+import { Vec3 } from '@ac/world-geom/math/vec3obj.js';
+import { Mat4 } from '@ac/world-geom/math/mat4obj.js';
+import { PlainMesh, PoseNode, PlainTriangle, planeGeometry, boxGeometry } from './_harness/plainScene.js';
 import { makePlane, TerrainCollision, type PhysicsPolygon } from '@ac/shared';
 import { DungeonCollision, collisionKey } from '../packages/renderer/src/world/DungeonCollision.js';
 import { surfaceViewerDistance, type SurfaceViewerWorld } from '../packages/renderer/src/scene/ViewerBoom.js';
 import { CAMERA_MIN_BOOM } from '../packages/renderer/src/scene/RetailCamera.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { clipStats } from './_harness/clipStats.js';
+import { loadCollisionMeshes, loadCollisionParts, partsOfRoots, cellGeometryGroup } from './_harness/worldGeomBoomScene.js';
+import type { BoomMeshPart } from '@ac/world-geom/cameraBoom.js';
 
 type V3 = [number, number, number];
 const IDQ = { w: 1, x: 0, y: 0, z: 0 };
@@ -99,22 +103,22 @@ const landStatic = (dc: DungeonCollision, cx: number, cy: number, z0: number, hx
 const cellStatic = (dc: DungeonCollision, cell: number, cx: number, cy: number, z0: number, hx: number, hy: number, h: number): void =>
   dc.addGfxObjCollision(collisionKey.cellStatic(cell, n++, 'p', 0), boxGfx(hx, hy, h), { x: cx, y: cy, z: z0 }, IDQ, 0, 0);
 /** A render mesh wall (what the ray sees): a plane, normal along THREE x, at THREE x, over z in [zMin, zMax]. */
-function wallMeshAtX(x: number, zCentre: number, width: number): THREE.Mesh {
-  const m = new THREE.Mesh(new THREE.PlaneGeometry(width, 40), new THREE.MeshBasicMaterial());
-  m.rotation.y = Math.PI / 2;
+function wallMeshAtX(x: number, zCentre: number, width: number): PlainMesh {
+  const m = new PlainMesh(planeGeometry(width, 40));
+  m.setEuler(0, Math.PI / 2, 0);
   m.position.set(x, 1.5, zCentre);
   return m;
 }
 
 describe('surface: the viewer sphere meets a building shell, a doorway jamb and land objects the ray misses', () => {
   // Outdoors the pivot is at AC (50, 20, 1.5) = THREE (50, 1.5, 20); the player looks toward -z, the boom runs back along +z (AC +y).
-  const pivot = new THREE.Vector3(50, 1.5, 20);
+  const pivot = new Vec3(50, 1.5, 20);
   const dist = (w: SurfaceViewerWorld, p = pivot, b = B, max = b.len, cell = OUTDOOR): number => surfaceViewerDistance(w, cell, p, b.x, b.y, b.z, max);
 
   it('a boom at a shallow angle to a shell wall keeps the eye a viewer radius off its plane (the ray left 0.3 * sin(angle))', () => {
     // A long wall along AC y at x = 53: a render mesh for the ray, a shell BSP for the sphere.
     const dc = new DungeonCollision();
-    dc.setMeshes([wallMeshAtX(53, 20, 60)]);
+    loadCollisionMeshes(dc, [wallMeshAtX(53, 20, 60)]);
     shell(dc, 53.1, 20, -2, 0.1, 30, 14);
     const angle = 20 * Math.PI / 180; // the boom's heading off the wall's line
     const b = { x: Math.sin(angle) * 2.75, y: 0.825, z: Math.cos(angle) * 2.75, len: 0 };
@@ -129,17 +133,17 @@ describe('surface: the viewer sphere meets a building shell, a doorway jamb and 
   it('a boom that just misses a doorway jamb\'s edge stops a viewer radius short of the jamb\'s face (the ray was not stopped at all)', () => {
     // The jamb: AC x 44..50, y 22..23, 3 m tall. The boom runs along x = 50.1: 0.1 m clear of its edge.
     const dc = new DungeonCollision();
-    const box = new THREE.Mesh(new THREE.BoxGeometry(6, 3, 1), new THREE.MeshBasicMaterial());
+    const box = new PlainMesh(boxGeometry(6, 3, 1));
     box.position.set(47, 1.5, 22.5);
-    dc.setMeshes([box]);
+    loadCollisionMeshes(dc, [box]);
     shell(dc, 47, 22.5, 0, 3, 0.5, 3);
-    const p = new THREE.Vector3(50.1, 1.5, 20);
+    const p = new Vec3(50.1, 1.5, 20);
     expect(dc.getCameraDistance(p, B.x, B.z, B.len, B.y)).toBeCloseTo(B.len, 6); // the ray misses the edge
     const swept = dist(world(dc), p);
     // The sphere centre stops 0.3 m before the face at AC y = 22: 1.7 m of horizontal boom.
     expect(swept).toBeCloseTo((22 - R - 20) * PER_METRE, 1);
     // 0.5 m clear of the edge: the sphere passes it, nothing changes.
-    expect(dist(world(dc), new THREE.Vector3(50.5, 1.5, 20))).toBeCloseTo(B.len, 6);
+    expect(dist(world(dc), new Vec3(50.5, 1.5, 20))).toBeCloseTo(B.len, 6);
   });
 
   it('a scenery cylinder 0.02 m outside the ray\'s padding (0.25) but inside the sphere\'s (0.3) stops the boom', () => {
@@ -169,9 +173,9 @@ describe('surface: the viewer sphere meets a building shell, a doorway jamb and 
 
   it('the 0.5 m minimum boom is gone: a render-mesh wall 0.4 m behind the pivot puts the eye where the ray puts it, not 0.1 m inside the wall', () => {
     const dc = new DungeonCollision();
-    const wall = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.MeshBasicMaterial());
+    const wall = new PlainMesh(planeGeometry(40, 40));
     wall.position.set(50, 1.5, 20.4);
-    dc.setMeshes([wall]);
+    loadCollisionMeshes(dc, [wall]);
     const d = dist(world(dc));
     expect(d).toBeLessThan(0.2);
     expect(d).toBeGreaterThanOrEqual(CAMERA_MIN_BOOM);
@@ -197,7 +201,7 @@ describe('surface: the viewer sphere meets a building shell, a doorway jamb and 
 
   describe('the terrain composes with the sphere: the nearer of the two', () => {
     const down = boom(0, 1, 2.75, -1.5); // a boom running down into the ground
-    const downPivot = new THREE.Vector3(50, 1.5, 20);
+    const downPivot = new Vec3(50, 1.5, 20);
     it('terrain nearer than a column: the terrain\'s answer', () => {
       const dc = new DungeonCollision();
       landStatic(dc, 50, 26, 0, 0.5, 0.5, 3);
@@ -259,12 +263,12 @@ describe('surface: the cell rule (landFrom / beganIndoors / outside portal) hold
     const dc = new DungeonCollision();
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     dc.addCell(CELL, room(), { origin: { x: 20, y: 20, z: 0 }, orientation: IDQ } as any, sealed ? [] : [1]);
-    dc.setMeshes([]);
+    loadCollisionMeshes(dc, []);
     return { dc, w: world(dc, terrainZ, !sealed) };
   }
   const west = boom(-1, 0);
   const east = boom(1, 0);
-  const pivotAt = (x: number) => new THREE.Vector3(x, 1.5, 20);
+  const pivotAt = (x: number) => new Vec3(x, 1.5, 20);
   const run = (w: SurfaceViewerWorld, cell: number, x: number, b: ReturnType<typeof boom>): number => surfaceViewerDistance(w, cell, pivotAt(x), b.x, b.y, b.z, b.len);
 
   it('standing in the doorway outdoors, the boom trailing back into the building meets a cell static the ray never sees', () => {
@@ -352,7 +356,7 @@ describe('surface: the cell rule (landFrom / beganIndoors / outside portal) hold
 
 describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('Holtburg (A9B4, end-of-retail DATs): the eye keeps off the building shells', () => {
   const OX = 0xa9 * 192, OY = 0xb4 * 192;
-  type Tri = { a: THREE.Vector3; b: THREE.Vector3; c: THREE.Vector3 };
+  type Tri = { a: Vec3; b: Vec3; c: Vec3 };
   let dc: DungeonCollision;
   let w: SurfaceViewerWorld;
   let terrain: TerrainCollision;
@@ -378,50 +382,42 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('H
     const env = new EnvCellRenderer(portal, cell, mf, sr, mr);
     const prefix = ((0xa9 << 24) | (0xb4 << 16)) >>> 0;
     const info = new LandblockInfo(new DatReader(cell.getFileData((prefix | 0xfffe) >>> 0)!));
-    const objs: THREE.Object3D[] = [];
+    const objs: PoseNode[] = [];
+    // The building shells as the collision parts the camera ray casts (CollisionPartBuilder: the building pass, what the retired three building mesh was read as).
+    const buildingParts: BoomMeshPart[] = [];
     for (const b of info.buildings) {
-      const g = (b.modelId >>> 24) === 2 ? sr.createSetupMesh(b.modelId, undefined, true) : mr.createMesh(b.modelId, undefined, undefined, true);
-      if (!g) continue;
-      const p = b.frame.origin, q = b.frame.orientation;
-      g.position.set(0xa9 * 192 + p.x, p.z, 0xb4 * 192 + p.y);
-      g.quaternion.set(-q.x, -q.z, -q.y, q.w);
-      objs.push(g);
+      for (const part of env.collisionBuilder.buildingParts(b.modelId, 0xa9 * 192, 0xb4 * 192, b.frame.origin, b.frame.orientation)) buildingParts.push({ ...part, id: buildingParts.length } as BoomMeshPart);
     }
     for (let i = 0x100; i < 0x100 + info.numCells; i++) {
-      const m = env.createCellMesh((prefix | i) >>> 0);
+      const m = cellGeometryGroup(env, (prefix | i) >>> 0);
       if (m) objs.push(m);
     }
-    dc.setMeshes(objs);
+    loadCollisionParts(dc, [...buildingParts, ...partsOfRoots(objs, 'meshes')]);
     terrain = base.terrain as TerrainCollision;
     w = { collision: dc, terrain, seenOutside: (id) => ((env.loadEnvCell(id)?.flags ?? 0) & 1) !== 0 };
-    // The buildings' shell triangles in world space (the independent measure of the eye's distance to a wall).
-    for (const o of objs) {
-      if ((o.userData as { cellGeometry?: unknown }).cellGeometry) continue;
-      o.updateMatrixWorld(true);
-      o.traverse((m) => {
-        const mesh = m as THREE.Mesh;
-        if (!mesh.isMesh) return;
-        const pos = mesh.geometry.getAttribute('position');
-        const idx = mesh.geometry.getIndex();
-        const count = idx ? idx.count : pos.count;
-        const at = (i: number) => new THREE.Vector3().fromBufferAttribute(pos, idx ? idx.getX(i) : i).applyMatrix4(mesh.matrixWorld);
-        for (let i = 0; i + 2 < count; i += 3) {
-          const t = { a: at(i), b: at(i + 1), c: at(i + 2) };
-          tris.push(t);
-          const minX = Math.min(t.a.x, t.b.x, t.c.x), maxX = Math.max(t.a.x, t.b.x, t.c.x);
-          const minZ = Math.min(t.a.z, t.b.z, t.c.z), maxZ = Math.max(t.a.z, t.b.z, t.c.z);
-          for (let gx = Math.floor(minX) - 1; gx <= Math.floor(maxX) + 1; gx++) for (let gz = Math.floor(minZ) - 1; gz <= Math.floor(maxZ) + 1; gz++) {
-            const k = key(gx, gz);
-            const l = grid.get(k); if (l) l.push(t); else grid.set(k, [t]);
-          }
+    // The building shells (collision parts, no three mesh since the material retirement) in world space, the same independent measure.
+    for (const part of buildingParts) {
+      const m4 = new Mat4().fromArray(Array.from(part.world as ArrayLike<number>));
+      const pos = part.positions as ArrayLike<number>;
+      const idx = part.indices as ArrayLike<number> | undefined;
+      const count = idx ? idx.length : pos.length / 3;
+      const at = (i: number) => { const v = idx ? idx[i] : i; return new Vec3(pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]).applyMatrix4(m4); };
+      for (let i = 0; i + 2 < count; i += 3) {
+        const t = { a: at(i), b: at(i + 1), c: at(i + 2) };
+        tris.push(t);
+        const minX = Math.min(t.a.x, t.b.x, t.c.x), maxX = Math.max(t.a.x, t.b.x, t.c.x);
+        const minZ = Math.min(t.a.z, t.b.z, t.c.z), maxZ = Math.max(t.a.z, t.b.z, t.c.z);
+        for (let gx = Math.floor(minX) - 1; gx <= Math.floor(maxX) + 1; gx++) for (let gz = Math.floor(minZ) - 1; gz <= Math.floor(maxZ) + 1; gz++) {
+          const k = key(gx, gz);
+          const l = grid.get(k); if (l) l.push(t); else grid.set(k, [t]);
         }
-      });
+      }
     }
   }, 180_000);
 
-  const tri = new THREE.Triangle();
-  const closest = new THREE.Vector3();
-  function wallDist(p: THREE.Vector3): number {
+  const tri = new PlainTriangle();
+  const closest = new Vec3();
+  function wallDist(p: Vec3): number {
     let best = Infinity;
     for (let gx = -1; gx <= 1; gx++) for (let gz = -1; gz <= 1; gz++) {
       for (const t of grid.get(key(p.x + gx, p.z + gz)) ?? []) {
@@ -436,15 +432,15 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('H
   it('over a grid of outdoor pivots and 16 headings the sphere stage keeps every eye off the shells it can see', () => {
     // Pivots 1.5 m over the ground on a 1 m grid (110 x 110 m of town), every one in the open and at least 0.45 m clear of a shell.
     let ray = 0, fixed = 0, samples = 0;
-    const booms: { pivot: THREE.Vector3; b: ReturnType<typeof boom> }[] = [];
+    const booms: { pivot: Vec3; b: ReturnType<typeof boom> }[] = [];
     const eyeNear = 0.238; // the near-plane corners' farthest reach from the eye (0.14 - 0.25 m over FOV 10 - 160)
-    const dir = new THREE.Vector3();
+    const dir = new Vec3();
     for (let gx = 40; gx <= 150; gx += 1) for (let gy = 40; gy <= 150; gy += 1) {
       const x = OX + gx + 0.5, z = OY + gy + 0.5;
       const feet = terrain.getHeightAt(x, z);
       if (feet === null) continue;
       if (dc.findCellContaining(x, z, feet + 0.5) !== 0) continue; // outdoors only
-      const pivot = new THREE.Vector3(x, feet + 1.5, z);
+      const pivot = new Vec3(x, feet + 1.5, z);
       if (wallDist(pivot) < 0.45) continue;
       for (let h = 0; h < 16; h++) {
         const a = (h / 16) * Math.PI * 2;
@@ -466,8 +462,10 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('H
       return surfaceViewerDistance(w, 0xa9b40001, pivot, b.x, b.y, b.z, b.len);
     });
     const meanMs = st.meanMs, p99Ms = st.p99Ms;
-    // Golden: sha1 of every distance (9 dp) taken from the sweep before its allocations were trimmed (head 2de4f3e7).
-    expect(st.checksum).toBe('d87ed2ce6c98b53d213ffe2cc8728851100cafef');
+    // Golden: sha1 of every distance (9 dp). Re-pinned when the three building mesh was retired: the building shells are now the collision parts the production streamer builds
+    // (CollisionPartBuilder.buildingParts), not a three mesh read back, so the part list differs from the one the earlier golden (2de4f3e7, d87ed2ce...) was taken over, and the pivot filter now reads the real shell triangles. The behaviour
+    // assertions below (ray defect > 500, swept < ray / 10 against the independent shell triangles) are unchanged.
+    expect(st.checksum).toBe('5a9ba2142881a44100ab6c804de01f06846e504c');
     const stats = `samples ${samples}  eyes within ${eyeNear} of a shell triangle: ray ${ray}, swept ${fixed}; per clip mean ${meanMs.toFixed(3)} ms, p99 ${p99Ms.toFixed(3)} ms`;
     process.stderr.write(`[camera-wall-clip-surface] ${stats}\n`);
     expect(samples, stats).toBeGreaterThan(100_000);
@@ -483,7 +481,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('H
     // Pivots on a 0.5 m grid inside the town's env cells (three floor heights), the player cell = the cell found, 8 headings; and
     // the same player cell with the pivot 1.2 m either side, which is often outdoors: the doorway cases (beganIndoors with a
     // pivot outside, apart(), reachesLandAt, the pivot's scope buffer).
-    const booms: { cell: number; pivot: THREE.Vector3; b: ReturnType<typeof boom> }[] = [];
+    const booms: { cell: number; pivot: Vec3; b: ReturnType<typeof boom> }[] = [];
     for (let gx = 40; gx <= 150; gx += 0.5) for (let gy = 40; gy <= 150; gy += 0.5) {
       const x = OX + gx + 0.25, z = OY + gy + 0.25;
       const ground = terrain.getHeightAt(x, z);
@@ -492,7 +490,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('H
         const cell = dc.findCellContaining(x, z, ground + dy);
         if (cell === 0) continue;
         for (const [ox, oz] of [[0, 0], [1.2, 1.2], [-1.2, -1.2]]) {
-          const pivot = new THREE.Vector3(x + ox, ground + dy + 0.9, z + oz);
+          const pivot = new Vec3(x + ox, ground + dy + 0.9, z + oz);
           for (let h = 0; h < 8; h++) {
             const a = (h / 8) * Math.PI * 2;
             booms.push({ cell, pivot, b: boom(Math.sin(a), Math.cos(a)) });
@@ -514,7 +512,11 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('H
     process.stderr.write(`[holtburg-indoor] clips ${booms.length}, of every 5th: ${moved} differ from an outdoor start\n`);
     expect(booms.length).toBeGreaterThan(5000);
     expect(moved).toBeGreaterThan(20); // measured 45 of 23112 at base: the indoor start moves few clips, so this golden is a tripwire, not the only cover (the synthetic cell-rule tests above are the directed ones)
-    // Golden: sha1 of every distance (9 dp) from the unmodified sweep (base 2de4f3e7).
-    expect(st.checksum).toBe('55884f7e0bd753b7ac32001f0ea011a8547582ed');
+    // Golden: sha1 of every distance (9 dp) from the unmodified sweep (base 2de4f3e7: 55884f7e0bd753b7ac32001f0ea011a8547582ed). RE-PINNED by C3-cl, for ONE sample of 115560: the old per-sample
+    // distances (base with the three cell meshes) and these (this head) were dumped and diffed - 115559 are equal to 1e-9, and sample 73143 (cell 0xa9b40100, pivot 32540.95, 67.5, 34689.95)
+    // is 0.9655 old and 0.2376 new. The cells' furniture triangles are identical in the two builds (13638 world-space triangles over the 123 cells, none differing at 1e-3). The sample is a
+    // knife edge on a furniture panel's edge: moving the pivot by +1e-6 m in x gives 0.9655 and by -1e-6 gives 0.2376 on this build, so the ulp-level difference between three's transform
+    // composition (old) and the plain parts' (new) decides it. The furniture now comes from the plain collision parts the camera reads in production, and the harness rebuilds the cell group.
+    expect(st.checksum).toBe('d8e4af11866ac09fd131d78b1d1a7c25823f484f');
   }, 600_000);
 });

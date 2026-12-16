@@ -4,8 +4,6 @@
  * census measure-perf runs), the result schema, the ratchet comparison and the live calibration comparison.
  * tests/verify-draw-census-lib.ts runs all of it against synthetic three.js scenes on the stub renderer.
  */
-import * as THREE from 'three';
-import { DRAW_CENSUS_SRC, CENSUS_CATEGORY_SRC, type DrawCensus } from './scene-census.js';
 import { estimateRealGpu, headingBin, HEADING_BINS } from '../perf-ratchet-lib.js';
 
 export const DRAW_CENSUS_SCHEMA = 3;
@@ -61,99 +59,8 @@ export function headingSector(yaw: number): number {
 }
 export { HEADING_BINS };
 
-/**
- * Nodes the per-frame matrix walk visits, with the hidden-subtree skip's semantics
- * (scene/HiddenSubtreeMatrixSkip.ts): the scene, every node of a visible top-level child's subtree (or of one
- * whose class overrides updateMatrixWorld), and only the child itself for a hidden one. `recomposes` counts
- * the visited nodes that re-compose their local matrix (matrixAutoUpdate on).
- */
-export function matrixWalkVisits(scene: THREE.Object3D): { visits: number; recomposes: number } {
-  const base = THREE.Object3D.prototype.updateMatrixWorld;
-  let visits = 1, recomposes = scene.matrixAutoUpdate ? 1 : 0;
-  const all = (o: THREE.Object3D): void => {
-    visits++;
-    if (o.matrixAutoUpdate) recomposes++;
-    for (const c of o.children) all(c);
-  };
-  for (const child of scene.children) {
-    if (child.visible || child.updateMatrixWorld !== base) all(child);
-    else { visits++; if (child.matrixAutoUpdate) recomposes++; }
-  }
-  return { visits, recomposes };
-}
-
-/** A pass: one entry into the renderer (render(root, camera) or a shadow-map render) and the draws inside it. */
+/** A pass: one entry into the renderer (render(root, camera)) and the draws inside it. */
 export interface PassCount { key: string; draws: number }
-
-/**
- * Attribute every renderBufferDirect call to the pass that issued it. Wraps renderer.render and
- * renderer.shadowMap.render (three's own shadow pass, and gfx/shadows/pass.ts drawCascade, call it); a draw is
- * charged to the innermost active entry. Keys are deterministic: `render:<root>><target>` or
- * `shadow:<scene root>`, where <root> is the root's name or type and <target> is `screen` or the render target's
- * size. Repeated identical keys in one frame are summed. `take()` returns the frame's passes in first-seen order.
- */
-export function createPassAttribution(renderer: THREE.WebGLRenderer): { take(): PassCount[]; takeBuckets(): Record<string, number>; uninstall(): void } {
-  const stack: string[] = [];
-  const order: string[] = [];
-  const counts = new Map<string, number>();
-  const buckets = new Map<string, number>();
-  const catOf = new WeakMap<object, string>();
-  const charge = (key: string, object: THREE.Object3D): void => {
-    if (!counts.has(key)) { counts.set(key, 0); order.push(key); }
-    counts.set(key, counts.get(key)! + 1);
-    let c = catOf.get(object);
-    if (c === undefined) { c = censusCategory(object); catOf.set(object, c); }
-    buckets.set(c, (buckets.get(c) ?? 0) + 1);
-  };
-  const r = renderer as unknown as Record<string, unknown> & THREE.WebGLRenderer;
-  const ownRender = Object.prototype.hasOwnProperty.call(r, 'render');
-  const ownRBD = Object.prototype.hasOwnProperty.call(r, 'renderBufferDirect');
-  const sm = renderer.shadowMap as unknown as Record<string, unknown> & { render: (...a: unknown[]) => void };
-  const ownShadow = Object.prototype.hasOwnProperty.call(sm, 'render');
-  const origRender = renderer.render;
-  const origRBD = renderer.renderBufferDirect;
-  const origShadow = sm.render;
-  const label = (o: THREE.Object3D | null | undefined): string => (o ? (o.name || o.type) : '?');
-  const target = (): string => {
-    const t = renderer.getRenderTarget();
-    return t ? `rt${t.width}x${t.height}` : 'screen';
-  };
-  r.render = function (scene: THREE.Object3D, camera: THREE.Camera) {
-    stack.push(`render:${label(scene)}>${target()}`);
-    try { return origRender.call(this, scene, camera); } finally { stack.pop(); }
-  };
-  sm.render = function (this: unknown, ...a: unknown[]) {
-    stack.push(`shadow:${label(a[1] as THREE.Object3D)}`);
-    try { return origShadow.apply(this, a); } finally { stack.pop(); }
-  };
-  r.renderBufferDirect = function (this: unknown, ...a: unknown[]) {
-    charge(stack.length ? stack[stack.length - 1] : 'outside', a[4] as THREE.Object3D);
-    return (origRBD as (...x: unknown[]) => unknown).apply(this, a);
-  } as THREE.WebGLRenderer['renderBufferDirect'];
-  return {
-    take(): PassCount[] {
-      const out = order.map((key) => ({ key, draws: counts.get(key)! }));
-      order.length = 0; counts.clear();
-      return out;
-    },
-    /** The frame's draws by census bucket (CENSUS_CATEGORY_SRC), as integer counts; clears them. */
-    takeBuckets(): Record<string, number> {
-      const out = Object.fromEntries(buckets);
-      buckets.clear();
-      return out;
-    },
-    uninstall(): void {
-      if (ownRender) r.render = origRender; else delete (r as Record<string, unknown>).render;
-      if (ownRBD) r.renderBufferDirect = origRBD; else delete (r as Record<string, unknown>).renderBufferDirect;
-      if (ownShadow) sm.render = origShadow; else delete (sm as Record<string, unknown>).render;
-    },
-  };
-}
-
-const drawCensus = new Function(`return (${DRAW_CENSUS_SRC})`)() as
-  (r: THREE.WebGLRenderer, frames: number, next: () => Promise<void>) => Promise<DrawCensus>;
-/** CENSUS_CATEGORY_SRC as a function: the bucket a drawn object falls in. */
-export const censusCategory = new Function(`return (${CENSUS_CATEGORY_SRC})`)() as (o: THREE.Object3D) => string;
 
 export interface FrameCensus {
   /** Mean draws per measured frame (exact: frames is a power of two). */
@@ -183,50 +90,13 @@ export function defaultCensusFrames(preset: CensusPreset): number {
 }
 
 /**
- * Measure a frame: `frame()` runs the whole frame (pre-draw steps and the draw). One warm-up call, then `frames`
- * measured calls. Draws, buckets and passes are counted as integers per frame and reported as the MEAN per
- * measured frame, unrounded: `frames` must be a power of two (CENSUS_FRAME_COUNTS), so every mean is k / frames
- * exactly, bucket means sum exactly to the total mean, and the ratchet compares exact values. DRAW_CENSUS_SRC
- * (the source measure-perf evaluates in the page) runs alongside as a cross-check: its 0.1-rounded total and
- * buckets must equal ours rounded the same way, or this throws.
+ * Run a frame: `frame()` runs the whole frame (pre-draw steps and the draw): one warm-up call, then `frames` measured calls. The three.js half of the census is retired (three
+ * draws nothing on the world canvas, so every row would count zero draws): the counts here are zero and the acgl2 census (draw-census/acgl2.ts) is what carries the numbers.
  */
-export async function measureFrame(renderer: THREE.WebGLRenderer, frame: () => void, frames = 1): Promise<FrameCensus> {
+export async function measureFrame(frame: () => void, frames = 1): Promise<FrameCensus> {
   if (!(CENSUS_FRAME_COUNTS as readonly number[]).includes(frames)) throw new Error(`frames must be one of ${CENSUS_FRAME_COUNTS.join(', ')}, got ${frames}`);
-  const passes = createPassAttribution(renderer);
-  const acc = new Map<string, number>();
-  const order: string[] = [];
-  const bucketSum = new Map<string, number>();
-  let n = 0;
-  try {
-    const dc = await drawCensus(renderer, frames, async () => {
-      passes.take(); passes.takeBuckets();
-      frame();
-      const taken = passes.take();
-      const tb = passes.takeBuckets();
-      if (n++ === 0) return;
-      for (const p of taken) {
-        if (!acc.has(p.key)) { acc.set(p.key, 0); order.push(p.key); }
-        acc.set(p.key, acc.get(p.key)! + p.draws);
-      }
-      for (const [k, v] of Object.entries(tb)) bucketSum.set(k, (bucketSum.get(k) ?? 0) + v);
-    });
-    if (n !== frames + 1) throw new Error(`measured ${n - 1} frames, expected ${frames}`);
-    const raw = order.reduce((x, k) => x + acc.get(k)!, 0);
-    const round1 = (x: number): number => Math.round(x * 10) / 10;
-    const mean = (x: number): number => x / frames;
-    const buckets = Object.fromEntries([...bucketSum.keys()].sort().map((k) => [k, mean(bucketSum.get(k)!)]));
-    if (round1(mean(raw)) !== dc.drawsPerFrame) throw new Error(`census total ${mean(raw)} != DRAW_CENSUS_SRC ${dc.drawsPerFrame}`);
-    const dcb = sortedKeys(dc.byCategory);
-    const ours = Object.fromEntries(Object.entries(buckets).map(([k, v]) => [k, round1(v)]));
-    if (JSON.stringify(ours) !== JSON.stringify(dcb)) throw new Error(`census buckets ${JSON.stringify(ours)} != DRAW_CENSUS_SRC ${JSON.stringify(dcb)}`);
-    return {
-      draws: mean(raw), buckets, blend: sortedKeys(dc.byBlend),
-      passes: order.map((key) => ({ key, draws: mean(acc.get(key)!) })),
-      distinctMaterials: dc.distinctMaterials, distinctGeometries: dc.distinctGeometries,
-    };
-  } finally {
-    passes.uninstall();
-  }
+  for (let i = 0; i <= frames; i++) frame();
+  return { draws: 0, buckets: {}, blend: {}, passes: [], distinctMaterials: 0, distinctGeometries: 0 };
 }
 
 // ---- determinism ----
@@ -271,8 +141,8 @@ export interface HeadingResult extends FrameCensus {
   yaw: number;
   sector: number;
   /**
-   * The per-frame matrix walk at this heading. Without server objects it is the same at every heading; with them
-   * it is not (an env-cell object is hidden with its cell, and which cells draw depends on the heading).
+   * The per-frame matrix walk of the world scene at this heading, recorded for the history only (C13c: the scene holds just the sky stack now, so this counts sky nodes
+   * and is not compared by the ratchet; before C13c it followed which env cells drew at the heading).
    */
   matrixWalk: { visits: number; recomposes: number };
 }
@@ -315,10 +185,6 @@ export interface CensusResult {
   poses: 'rig' | 'recorded';
   /** The doorway flood's state the rows ran with (on by default; `--no-doorway-flood` is off): a result is comparable only with one of the same state, so a swapped baseline file is a setup mismatch. Absent in a result recorded before the field existed. */
   doorwayFlood?: 'on' | 'off';
-  /** The terrain pools' frustum culling state the rows ran with (on by default since #315; `--no-terrain-cull` is off): the cull changes terrain draw counts (about 70 on heading 0), so a result is comparable only with one of the same state. Absent in a result recorded before the field existed, which compares as 'off' (those predate the default flip). */
-  terrainCull?: 'on' | 'off';
-  /** The terrain overlay texture-array merge state the rows ran with (on by default since the owner accepted its pixel residual; `--no-overlay-array` is off): the merge cuts the blendmerge / roadmerge draws, so a result is comparable only with one of the same state. Absent in a result recorded before the field existed, which compares as 'off' (those predate the merge). */
-  overlayArray?: 'on' | 'off';
   /** The doorway planes stage's state the rows ran with (on by default since PR #312; `--no-doorway-planes` is off): the stage hides walls, furniture and parts the rectangle stage kept, so a result is comparable only with one of the same state. Absent in a result recorded before the field existed, which compares as 'off' (those predate the stage). */
   doorwayPlanes?: 'on' | 'off';
   /** The far-interior rule's state the rows ran with (on by default; `--no-far-interior` is off): the rule closes the doorway gates of buildings whose current degrade level has no doorway polygon, dropping their interior cells, furniture and punches, so a result is comparable only with one of the same state. Absent in a result recorded before the field existed, which compares as 'off' (those predate the rule). */
@@ -350,7 +216,7 @@ export function determinismView(r: CensusResult): CensusResult {
 export interface RatchetDiff { path: string; baseline: number; current: number }
 export interface RatchetResult { verdict: 'same' | 'rise' | 'fall' | 'mixed'; rises: RatchetDiff[]; falls: RatchetDiff[]; mismatch: string[] }
 
-/** Every compared number of a result, by path: per row, per heading, total draws, each bucket, each pass and the matrix walk. */
+/** Every compared number of a result, by path: per row, per heading, total draws, each bucket and each pass (the matrix walk is recorded but not compared since C13c). */
 export function ratchetLeaves(r: Pick<CensusResult, 'rows'>): Map<string, number> {
   const out = new Map<string, number>();
   for (const row of r.rows) {
@@ -358,7 +224,7 @@ export function ratchetLeaves(r: Pick<CensusResult, 'rows'>): Map<string, number
       const p = `${row.id}/h${h.heading}`;
       out.set(`${p}/draws`, h.draws);
       for (const [k, v] of Object.entries(h.buckets)) out.set(`${p}/bucket/${k}`, v);
-      out.set(`${p}/matrixWalk/visits`, h.matrixWalk.visits);
+      // C13c: the matrix walk is NOT a ratchet leaf any more. The world scene holds only the sky stack (every world object is a record), so the number counts a handful of sky nodes and a rise or fall would mean nothing about the world. The heading still records it.
       for (const pass of h.passes) out.set(`${p}/pass/${pass.key}`, (out.get(`${p}/pass/${pass.key}`) ?? 0) + pass.draws);
     }
   }
@@ -380,7 +246,7 @@ export function censusSetup(r: CensusResult): string {
 function setupFields(r: CensusResult): Record<string, unknown> {
   return {
     schema: r.schema, dats: r.dats, spot: r.spot, viewport: r.viewport, degMul: r.degMul, timeOfDay: r.timeOfDay,
-    dayGroup: r.dayGroup, headingCount: r.headingCount, poses: r.poses, doorwayFlood: r.doorwayFlood ?? null, terrainCull: r.terrainCull ?? 'off', overlayArray: r.overlayArray ?? 'off', doorwayPlanes: r.doorwayPlanes ?? 'off', farInterior: r.farInterior ?? 'off', serverObjects: r.serverObjects,
+    dayGroup: r.dayGroup, headingCount: r.headingCount, poses: r.poses, doorwayFlood: r.doorwayFlood ?? null, doorwayPlanes: r.doorwayPlanes ?? 'off', farInterior: r.farInterior ?? 'off', serverObjects: r.serverObjects,
     rows: r.rows.map((x) => ({ id: x.id, framesPerHeading: x.framesPerHeading, config: x.config })),
   };
 }
@@ -420,11 +286,9 @@ export function checkExitCode(r: RatchetResult): number {
 export function formatRatchet(r: RatchetResult, limit = 40): string {
   const lines: string[] = [];
   for (const m of r.mismatch) lines.push(`MISMATCH ${m}`);
-  // matrixWalk visits are a node COUNT, not CPU time (docs/performance-budgets.md "Perf testing standard")
-  const unit = (path: string): string => (path.includes('/matrixWalk/') ? ' (nodes visited: a count, not time)' : '');
-  for (const d of r.rises.slice(0, limit)) lines.push(`RISE  ${d.path}: ${d.baseline} -> ${d.current}${unit(d.path)}`);
+  for (const d of r.rises.slice(0, limit)) lines.push(`RISE  ${d.path}: ${d.baseline} -> ${d.current}`);
   if (r.rises.length > limit) lines.push(`... ${r.rises.length - limit} more rises`);
-  for (const d of r.falls.slice(0, limit)) lines.push(`FALL  ${d.path}: ${d.baseline} -> ${d.current}${unit(d.path)}`);
+  for (const d of r.falls.slice(0, limit)) lines.push(`FALL  ${d.path}: ${d.baseline} -> ${d.current}`);
   if (r.falls.length > limit) lines.push(`... ${r.falls.length - limit} more falls`);
   return lines.join('\n');
 }
@@ -577,7 +441,7 @@ export function effectGaps(rowId: string, effects: readonly string[], info: Reco
   }
   if (has('sky')) {
     const s = o(info.sky);
-    if (s.inScene !== true) out.push(`${rowId}: star veil not drawn (sky state ${String(s.state ?? 'no report')}, gate ${String(s.lastReason ?? 'no report')})`);
+    if (s.built !== true) out.push(`${rowId}: star veil not drawn (sky state ${String(s.state ?? 'no report')}, gate ${String(s.lastReason ?? 'no report')})`);
   }
   if (has('skydetail')) {
     const d = o(info.skydetail);

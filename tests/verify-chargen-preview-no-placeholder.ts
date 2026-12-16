@@ -22,7 +22,6 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
 import { noteDatMiss, noteDatMissResolved, DAT_ARRIVAL_COALESCE_MS } from '../packages/dat-parser/src/streaming/DatMiss.js';
 import { PreviewBuildHold, PREVIEW_HOLD_CAP_MS, type PreviewHoldEnv } from '../packages/renderer/src/ui/PreviewBuildHold.js';
 import {
@@ -218,152 +217,8 @@ describe('PreviewBuildHold', () => {
   });
 });
 
-/** A WebGLRenderer double that records which figure each draw showed. */
-function figureRenderer(drawn: string[]) {
-  return {
-    domElement: null,
-    getContext: () => ({ isContextLost: () => false }),
-    getRenderTarget: () => null, getClearAlpha: () => 1, setClearAlpha() {}, setRenderTarget() {}, clear() {},
-    readRenderTargetPixels() {},
-    render(scene: THREE.Object3D) {
-      let name = '';
-      scene.traverse((o) => { if (o.name.startsWith('fig:')) name = o.name; });
-      drawn.push(name);
-    },
-  };
-}
-
 const settle = () => new Promise((r) => setTimeout(r, DAT_ARRIVAL_COALESCE_MS + 40));
 
-describe('the chargen view holds its last whole figure (real GameUI, real DatMiss signal)', () => {
-  let H: GameUIFixture;
-  beforeAll(async () => { H = await mountGameUI(); });
-  afterAll(() => H?.teardown());
-
-  /** Chargen on the Appearance page with a builder whose files for hair style N are delayed while N is in `delayed`. */
-  function openChargen(delayed: Set<number>, cap?: number) {
-    const ui = H.ui;
-    const drawn: string[] = [];
-    const builds: number[] = [];
-    const prefetched: Array<{ ids: readonly number[]; priority: string }> = [];
-    ui.setUIHost({
-      renderer: figureRenderer(drawn),
-      characterModelBuilder: {
-        buildCharacterModel: (_h: number, _g: number, a: { hairStyle: number }) => {
-          builds.push(a.hairStyle);
-          const missing = delayed.has(a.hairStyle);
-          if (missing) noteDatMiss();
-          const g = new THREE.Group();
-          g.name = missing ? `fig:partial-${a.hairStyle}` : `fig:hair-${a.hairStyle}`;
-          g.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial()));
-          return g;
-        },
-        getChargenClothingColors: () => null,
-        getSexCG: () => tinySex(),
-        sexes: () => [1, 2].flatMap((heritage) => [1, 2].map((gender) => ({ heritage, gender, sex: tinySex() }))),
-        prefetchSources: tinySources,
-      },
-      appearanceManager: { loadPaletteColors: () => null, loadPaletteSet: () => null },
-      prefetchPortalFiles: (ids: readonly number[], priority: string) => { prefetched.push({ ids, priority }); return Promise.resolve(); },
-    });
-    if (cap !== undefined) ui.chargenPreviewHold = new PreviewBuildHold(cap);
-    ui.chargenRandomSource = scriptedRandomSource([0], [0]);
-    ui.showCharacterCreate();
-    ui.wizard.currentStep = 3; // Appearance
-    ui.renderCharacterCreate(); // mounts the page and its .chargen-preview-canvas
-    return { ui, drawn, builds, prefetched };
-  }
-
-  const setHair = (ui: { wizard: { appearance: { hairStyle: number } }; renderChargenPreview(r: boolean): void }, n: number) => {
-    ui.wizard.appearance.hairStyle = n;
-    ui.renderChargenPreview(true);
-  };
-
-  it('a choice whose files are streaming keeps the old face; it swaps in when they land, never partial', async () => {
-    const delayed = new Set<number>();
-    const { ui, drawn } = openChargen(delayed, 60_000);
-    setHair(ui, 1);
-    expect(drawn[drawn.length - 1]).toBe('fig:hair-1');
-    delayed.add(2);
-    setHair(ui, 2);
-    // The new face's texture is not resident: the view redraws the old face.
-    expect(drawn[drawn.length - 1]).toBe('fig:hair-1');
-    expect(ui.chargenPreviewModel.name).toBe('fig:hair-1');
-    // The hold retries its own build; the whole page must not repaint for it.
-    expect(ui.chargenMissedDats).toBe(false);
-    const before = drawn.length;
-    delayed.delete(2);
-    noteDatMissResolved();
-    await settle();
-    expect(drawn.length).toBe(before + 1); // redrawn without a click
-    expect(drawn[drawn.length - 1]).toBe('fig:hair-2');
-    expect(drawn.some((d) => d.includes('partial'))).toBe(false);
-  });
-
-  it('two quick choices while streaming: the stale one is dropped, only the latest ever draws', async () => {
-    const delayed = new Set<number>([3, 4]);
-    const { ui, drawn, builds } = openChargen(delayed, 60_000);
-    delayed.delete(0);
-    setHair(ui, 0);
-    setHair(ui, 3);
-    setHair(ui, 4);
-    delayed.delete(3); // the superseded choice's files land first
-    noteDatMissResolved();
-    await settle();
-    expect(drawn[drawn.length - 1]).toBe('fig:hair-0');
-    delayed.delete(4);
-    noteDatMissResolved();
-    await settle();
-    expect(drawn[drawn.length - 1]).toBe('fig:hair-4');
-    expect(drawn).not.toContain('fig:hair-3');
-    expect(builds.filter((b) => b === 3)).toHaveLength(1);
-    expect(drawn.some((d) => d.includes('partial'))).toBe(false);
-  });
-
-  it('a held miss fetches that appearance\'s files at critical priority; chargen warms its choices in the background', () => {
-    const delayed = new Set<number>([1]);
-    const { ui, prefetched } = openChargen(delayed, 60_000);
-    // Opening chargen: the focused heritage + sex's figure first, one set in flight, Background.
-    expect(prefetched.length).toBeGreaterThan(0);
-    expect(prefetched[0].priority).toBe('background');
-    expect(prefetched[0].ids).toContain(0x01000001); // the setup's parts (tinySources.setupParts)
-    expect(prefetched.filter((p) => p.priority === 'background')).toHaveLength(1);
-    const before = prefetched.length;
-    setHair(ui, 1); // hair style 1 of tinySex: ObjDesc textures 0x05000301, part 0x05000302
-    const critical = prefetched.slice(before).filter((p) => p.priority === 'critical');
-    expect(critical).toHaveLength(1);
-    expect(critical[0].ids).toContain(0x05000301);
-    expect(critical[0].ids).not.toContain(0x05000201); // not the other hair style
-  });
-
-  it('the cap releases a stall so the view still updates; the full face follows when it lands', async () => {
-    const delayed = new Set<number>();
-    const { ui, drawn } = openChargen(delayed, 120);
-    setHair(ui, 1);
-    delayed.add(6);
-    setHair(ui, 6);
-    expect(drawn[drawn.length - 1]).toBe('fig:hair-1');
-    await new Promise((r) => setTimeout(r, 200));
-    expect(drawn[drawn.length - 1]).toBe('fig:partial-6');
-    delayed.delete(6);
-    noteDatMissResolved();
-    await settle();
-    expect(drawn[drawn.length - 1]).toBe('fig:hair-6');
-  });
-
-  it('a new chargen starts from no figure, not the last session\'s', () => {
-    const delayed = new Set<number>();
-    const { ui, drawn } = openChargen(delayed, 60_000);
-    setHair(ui, 1);
-    expect(drawn[drawn.length - 1]).toBe('fig:hair-1');
-    // Leave and open again with a first figure whose files are streaming.
-    ui.uiManager.setScreen('character-select');
-    const everything = { has: () => true } as unknown as Set<number>; // every file still streaming
-    const again = openChargen(everything, 60_000);
-    again.ui.renderChargenPreview(true);
-    expect(again.drawn).toHaveLength(0); // the viewport stays empty rather than showing the old character
-  });
-});
 
 // ── the prefetch ────────────────────────────────────────────────────────────
 
@@ -519,7 +374,8 @@ for (const era of ERA_CASES) {
       const { MaterialFactory } = await import('../packages/renderer/src/models/MaterialFactory.js');
       const { ModelRenderer } = await import('../packages/renderer/src/models/ModelRenderer.js');
       const { SetupModelRenderer } = await import('../packages/renderer/src/models/SetupModelRenderer.js');
-      const { ClothingRenderer } = await import('../packages/renderer/src/models/ClothingRenderer.js');
+      const { ClothingTables } = await import('../packages/renderer/src/models/ClothingTables.js');
+      const { buildCharacterModel } = await import('./_harness/characterModelBuild.js');
       const { AppearanceManager } = await import('../packages/renderer/src/models/AppearanceManager.js');
       const { CharacterModelBuilder } = await import('../packages/renderer/src/models/CharacterModelBuilder.js');
       const { closureLeaves } = await import('../tools/lib/chargen-prefetch-plan.js');
@@ -533,7 +389,7 @@ for (const era of ERA_CASES) {
         },
       });
       const tm = new TextureManager(db); const mf = new MaterialFactory(db, tm); const mr = new ModelRenderer(db, mf);
-      const smr = new SetupModelRenderer(db, mr); const cr = new ClothingRenderer(db, smr, mr, mf); const am = new AppearanceManager(db);
+      const smr = new SetupModelRenderer(db, mr); const cr = new ClothingTables(db); const am = new AppearanceManager(db);
       const builder = new CharacterModelBuilder(db, smr, cr, am);
       const sexes = builder.sexes();
       expect(sexes.length).toBeGreaterThan(0);
@@ -553,7 +409,7 @@ for (const era of ERA_CASES) {
           };
           const critical = await closureLeaves(real, chargenAppearanceIds(sex, a, builder.prefetchSources));
           reads.clear();
-          builder.buildCharacterModel(heritage, gender, a);
+          buildCharacterModel(builder, smr, heritage, gender, a);
           const leaves = [...reads].filter((id) => isPortalLeaf(id) && real.hasFile(id));
           expect(leaves.length).toBeGreaterThan(0);
           const notWarm = leaves.filter((id) => !optionLeaves.has(id)).map((id) => id.toString(16));

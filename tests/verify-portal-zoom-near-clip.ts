@@ -3,7 +3,7 @@
  * floor beside the camera is not clipped (a black band at ~179 degrees).
  */
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
+import { applyMatrix4Point } from '@ac/world-geom/cameraMatrices.js';
 import { SceneManager, RETAIL_ZNEAR } from '../packages/renderer/src/scene/SceneManager.js';
 import { nearForFovChange, ZOOM_NEAR_FLOOR } from '../packages/renderer/src/effects/PortalSpaceModel.js';
 
@@ -26,29 +26,29 @@ describe('nearForFovChange', () => {
 describe('SceneManager portal zoom near plane', () => {
   /** Screen |y_ndc| of a floor point h below the camera, just past the near plane. */
   function floorNdc(sm: SceneManager, h: number): number {
-    const f = 1 / tanHalf(sm.camera.fov);
-    return (h * f) / sm.camera.near;
+    const f = 1 / tanHalf(sm.cameraRecord.fovDeg);
+    return (h * f) / sm.cameraRecord.near;
   }
 
   it('shrinks near so floor geometry beyond it projects off-screen', () => {
     const sm = new SceneManager();
     sm.resize(1600, 900);
-    const baseFov = sm.camera.fov;
+    const baseFov = sm.cameraRecord.fovDeg;
     sm.setViewDistanceRatio(1000);
-    expect(sm.camera.fov).toBeGreaterThan(170);
-    expect(sm.camera.near).toBeLessThan(0.001);
+    expect(sm.cameraRecord.fovDeg).toBeGreaterThan(170);
+    expect(sm.cameraRecord.near).toBeLessThan(0.001);
     expect(floorNdc(sm, 2)).toBeGreaterThanOrEqual(1);
     // What the GPU reads: near recovered from the projection matrix (mirrorCameraX premultiplies
     // a flip of x only, so rows 2-3 and the y row are untouched), and a floor point in camera space.
-    const e = sm.camera.projectionMatrix.elements;
+    const e = sm.cameraRecord.projection;
     const matrixNear = e[14] / (e[10] - 1);
-    expect(Math.abs(matrixNear - sm.camera.near) / sm.camera.near).toBeLessThan(1e-3);
-    const ndc = new THREE.Vector3(0, -2, -0.01).applyMatrix4(sm.camera.projectionMatrix);
+    expect(Math.abs(matrixNear - sm.cameraRecord.near) / sm.cameraRecord.near).toBeLessThan(1e-3);
+    const ndc = applyMatrix4Point({ x: 0, y: 0, z: 0 }, sm.cameraRecord.projection, 0, -2, -0.01);
     expect(Math.abs(ndc.y)).toBeGreaterThanOrEqual(1);
     sm.setViewDistanceRatio(null);
-    expect(sm.camera.near).toBe(RETAIL_ZNEAR);
-    expect(sm.camera.near).toBe(0.1);
-    expect(sm.camera.fov).toBeCloseTo(baseFov, 9);
+    expect(sm.cameraRecord.near).toBe(RETAIL_ZNEAR);
+    expect(sm.cameraRecord.near).toBe(0.1);
+    expect(sm.cameraRecord.fovDeg).toBeCloseTo(baseFov, 9);
   });
 
   it('keeps the near scaled across a resize mid-zoom', () => {
@@ -56,7 +56,7 @@ describe('SceneManager portal zoom near plane', () => {
     sm.resize(1600, 900);
     sm.setViewDistanceRatio(1000);
     sm.resize(1000, 900);
-    expect(sm.camera.near).toBeLessThan(0.001);
+    expect(sm.cameraRecord.near).toBeLessThan(0.001);
     expect(floorNdc(sm, 2)).toBeGreaterThanOrEqual(1);
   });
 });

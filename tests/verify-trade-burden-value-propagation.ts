@@ -51,7 +51,6 @@ import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import * as THREE from 'three';
 import type { CreateObjectData } from '@ac/network';
 import type { ObjDescEventData } from '../packages/renderer/src/network/ServerMessageHandler.js';
 
@@ -106,15 +105,8 @@ function baseCreateObjectData(overrides: Partial<CreateObjectData> = {}): Create
 
 describe('FAITHFUL.541 — ServerObjectManager.createObject() propagates value + burden', () => {
   async function makeSOM() {
-    const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
-    const scene = { add: () => {}, remove: () => {} };
-    const setupModelRenderer = {
-      createSetupMeshWithOverrides: () => new THREE.Group(),
-      loadSetupModel: () => null,
-    };
-    const appearanceManager = { loadPaletteColors: () => null };
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const som = new ServerObjectManager(setupModelRenderer as any, appearanceManager as any, scene as any);
+    const { makeSom } = await import('./_harness/somFixture.js');
+    const { som } = makeSom({ numParts: 1, appearance: 'palette' });
     return som;
   }
 
@@ -139,16 +131,15 @@ describe('FAITHFUL.541 — ServerObjectManager.createObject() propagates value +
     expect(obj!.burden).toBe(0);
   });
 
-  it('an ObjDesc-triggered mesh rebuild leaves the object\'s value/burden untouched', async () => {
+  it('an ObjDesc update leaves the object\'s value/burden untouched', async () => {
     const som = await makeSOM();
-    // setupId non-zero + the stub setupModelRenderer above returns a real
-    // THREE.Group, so obj.mesh is truthy and the rebuild branch inside
-    // updateAppearance() actually executes (mesh-less objects skip it).
+    // setupId non-zero + the fixture's Setup has a part, so the object has parts and the
+    // branch inside updateAppearance() that tells the owner actually executes (a partless object skips it).
     const data = baseCreateObjectData({ guid: 0x80004444, setupId: 0x02000123, value: 777, burden: 42 });
     const obj = som.createObject(data);
     expect(obj).not.toBeNull();
-    const meshBeforeRebuild = obj!.mesh;
-    expect(meshBeforeRebuild).not.toBeNull();
+    const recBefore = obj!.record;
+    expect(recBefore?.geometry).toBe(true);
     expect(obj!.value).toBe(777);
     expect(obj!.burden).toBe(42);
 
@@ -165,9 +156,11 @@ describe('FAITHFUL.541 — ServerObjectManager.createObject() propagates value +
 
     const rebuilt = som.getObject(0x80004444);
     expect(rebuilt).toBeDefined();
-    // Confirm the rebuild path actually ran (mesh got replaced), so this
-    // test can't pass by accident because nothing happened.
-    expect(rebuilt!.mesh).not.toBe(meshBeforeRebuild);
+    // Confirm the update actually ran (the object took the new texture change and sequence, the
+    // record stays), so this test can't pass by accident because nothing happened.
+    expect(rebuilt!.textureChanges).toEqual(objDesc.textureChanges);
+    expect(rebuilt!.lastVisualDescSeq).toBe(1);
+    expect(rebuilt!.record).toBe(recBefore);
     // updateAppearance() never assigns obj.value/obj.burden — an
     // appearance-only update (palette/texture swap) correctly leaves the
     // item's value and weight unchanged.

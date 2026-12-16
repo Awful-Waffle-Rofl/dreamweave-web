@@ -17,34 +17,44 @@ import { resolveBridgeConfig, type BridgeConfig } from '../services/ws-tcp-bridg
 import { createBridgeServer } from '../services/ws-tcp-bridge/src/server';
 
 const PLAYER = 0x50000001;
-const scene = {};
 /** A world object 10 m east of the player, drawn. */
 function obj(over: Partial<ObjsendObject> = {}): ObjsendObject {
   return {
     guid: 0x80000001, weenieClassId: 1000, itemType: 0x10, setupId: 0x02000001, physicsState: 0x408,
-    worldX: 10, worldZ: 0, objCellId: 0xa9b40021, mesh: { visible: true, parent: scene }, ...over,
+    worldX: 10, worldZ: 0, objCellId: 0xa9b40021, record: { geometry: true, drawn: true }, ...over,
   };
 }
 
 /** A fake object table: one of each case near the player, plus far / carried / wielded ones. */
 function table(): ObjsendObject[] {
   return [
-    obj({ guid: PLAYER, weenieClassId: 1, mesh: null }), // the player: never counted
+    obj({ guid: PLAYER, weenieClassId: 1 }), // the player: never counted
     obj({ guid: 1 }), // drawn
-    obj({ guid: 2, weenieClassId: 7, itemType: 0x10, lostCell: true, mesh: { visible: false, parent: scene } }),
-    obj({ guid: 3, weenieClassId: 7, itemType: 0x10, mesh: null }), // Setup, no mesh
-    obj({ guid: 4, weenieClassId: 9, itemType: 0x80, mesh: { visible: true, parent: null } }), // detached
-    obj({ guid: 5, weenieClassId: 9, itemType: 0x80, mesh: { visible: false, parent: scene } }), // invisible for no reason
-    obj({ guid: 6, weenieClassId: 12, mesh: null, setupId: 0 }), // nothing to draw
-    obj({ guid: 7, physicsState: 0x4000, mesh: { visible: true, parent: scene } }), // Hidden-only: drawn, frozen (CPhysicsObj::set_hidden @ 00514c60 no-draws only its children)
-    obj({ guid: 8, physicsState: 0x20, mesh: null }), // NoDraw
-    obj({ guid: 9, _culledByCell: true, mesh: { visible: false, parent: scene } }), // its env cell not drawn
-    obj({ guid: 10, worldX: 61, mesh: null }), // out of view
-    obj({ guid: 11, objCellId: 0, mesh: null }), // carried / contained
-    obj({ guid: 12, wielderId: 0x80000099, mesh: null }), // wielded
-    obj({ guid: 13, outOfWorld: true, mesh: null }), // picked up
+    obj({ guid: 2, weenieClassId: 7, itemType: 0x10, lostCell: true, record: { geometry: true, drawn: false } }),
+    obj({ guid: 3, weenieClassId: 7, itemType: 0x10, record: { geometry: false, drawn: false } }), // Setup, no parts
+    obj({ guid: 4, weenieClassId: 9, itemType: 0x80 }), // drawn (a server object has no scene node to be detached from, C1b-3f-5)
+    obj({ guid: 5, weenieClassId: 9, itemType: 0x80, record: { geometry: true, drawn: false } }), // invisible for no reason
+    obj({ guid: 6, weenieClassId: 12, record: undefined, setupId: 0 }), // nothing to draw
+    obj({ guid: 7, physicsState: 0x4000 }), // Hidden-only: drawn, frozen (CPhysicsObj::set_hidden @ 00514c60 no-draws only its children)
+    obj({ guid: 8, physicsState: 0x20 }), // NoDraw
+    obj({ guid: 9, _culledByCell: true, record: { geometry: true, drawn: false } }), // its env cell not drawn
+    obj({ guid: 10, worldX: 61 }), // out of view
+    obj({ guid: 11, objCellId: 0 }), // carried / contained
+    obj({ guid: 12, wielderId: 0x80000099 }), // wielded
+    obj({ guid: 13, outOfWorld: true }), // picked up
   ];
 }
+
+describe('summarizeObjects: an object has a model when it has a record', () => {
+  it('a Setup id with no record is unrendered noMesh; a record with no parts (geometry false) is noMesh too; neither is drawn', () => {
+    const c = summarizeObjects([
+      obj({ guid: 1, record: undefined }), // a Setup id, no record: the object has no model to the host, 
+      obj({ guid: 2, record: { geometry: false, drawn: false } }), // a record, no parts: the build gave none
+      obj({ guid: 3 }), // a record with parts, drawn
+    ], { x: 0, z: 0, guid: PLAYER });
+    expect(c).toMatchObject({ inView: 3, unrendered: 2, noMesh: 2, detached: 0, invisible: 0 });
+  });
+});
 
 function snapshotOf(objects: ObjsendObject[]): ObjsendSnapshot {
   return {
@@ -99,14 +109,14 @@ describe('summarizeObjects', () => {
     const c = summarizeObjects(table(), { x: 0, z: 0, guid: PLAYER });
     expect(c).toEqual({
       serverObjects: 14, placed: 10, inView: 9,
-      unrendered: 4, lostCell: 1, noMesh: 1, detached: 1, invisible: 1,
+      unrendered: 3, lostCell: 1, noMesh: 1, detached: 0, invisible: 1,
       hiddenByState: 1, culledByCell: 1,
       topWcids: [7, 9], topItemTypes: [0x10, 0x80],
     });
   });
 
   it('keeps five of each, most common first', () => {
-    const many = [1, 2, 2, 3, 3, 3, 4, 5, 6, 7].map((w, i) => obj({ guid: 100 + i, weenieClassId: w, itemType: w, mesh: null }));
+    const many = [1, 2, 2, 3, 3, 3, 4, 5, 6, 7].map((w, i) => obj({ guid: 100 + i, weenieClassId: w, itemType: w, record: { geometry: false, drawn: false } }));
     const c = summarizeObjects(many, { x: 0, z: 0, guid: PLAYER });
     expect(c.unrendered).toBe(10);
     expect(c.topWcids).toEqual([3, 2, 1, 4, 5]);
@@ -134,7 +144,7 @@ describe('ObjsendReporter through the retail command system', () => {
     expect(e).toMatchObject({
       outcome: 'objsend', era: 'eor', server: 'Coldeve', trace: 'feedc0de12345678', build: 'b1', seq: 1,
       msSinceTeleport: 1234, playerCell: 'a9b40021', serverObjects: 14, placed: 10, inView: 9,
-      unrendered: 4, lostCell: 1, noMesh: 1, detached: 1, invisible: 1, hiddenByState: 1, culledByCell: 1,
+      unrendered: 3, lostCell: 1, noMesh: 1, detached: 0, invisible: 1, hiddenByState: 1, culledByCell: 1,
       topWcids: [7, 9], topItemTypes: [0x10, 0x80], released: 2, releasedInView: 1,
       pendingLoads: 3, unresolvedMisses: 1, portalSpace: false,
     });
@@ -151,11 +161,11 @@ describe('ObjsendReporter through the retail command system', () => {
     }
     // …and one the client never held (it had lost it).
     g.reporter.objectCreated(0x80000777);
-    objects = table().map((o) => (o.lostCell || (o.setupId && !o.mesh) ? { ...o, lostCell: false, mesh: { visible: true, parent: scene } } : o));
+    objects = table().map((o) => (o.lostCell || (o.setupId && !o.record?.geometry) ? { ...o, lostCell: false, record: { geometry: true, drawn: true } } : o));
     g.fire();
     expect(g.events).toHaveLength(2);
     expect(g.events[1]).toMatchObject({
-      outcome: 'objsend_after', seq: 1, unrendered: 2, lostCell: 0, noMesh: 0,
+      outcome: 'objsend_after', seq: 1, unrendered: 1, lostCell: 0, noMesh: 0,
       createsKnown: held.length, createsNew: 1, deletes: held.length,
     });
     // After the window, creates and deletes count for nothing.

@@ -12,8 +12,6 @@
       "tools/lib/edition-html.mjs",
       "tools/lib/diag-build.ts",
       "tools/lib/agent-build.ts",
-      "tools/lib/three-counters.ts",
-      "tools/lib/three-counters-runtime.js",
       "tools/check-built-assets.mjs",
       "vite.config.ts",
       "package.json",

@@ -30,9 +30,9 @@
  * emitter params, surface types 0x00010102/0x00010104 both Additive);
  * ACE ParticleEmitterInfo.cs (GfxObjId/HWGfxObjId).
  */
+import { TestNode, looseAnchor } from './_harness/testNode.js';
 import { describe, it, expect, vi, beforeAll } from 'vitest';
 import * as fs from 'fs';
-import { Object3D, Scene, AdditiveBlending, NormalBlending, MeshLambertMaterial } from 'three';
 import { PhysicsScriptPlayer } from '@ac/renderer/effects/PhysicsScriptPlayer.js';
 import { SpellEffects } from '@ac/renderer/effects/SpellEffects.js';
 import { ParticleSystem } from '@ac/renderer/effects/ParticleSystem.js';
@@ -41,6 +41,7 @@ import { TextureManager } from '@ac/renderer/models/TextureManager.js';
 import { AnimationHookType } from '@ac/dat-parser';
 import type { PhysicsScript, ParticleEmitterInfo } from '@ac/dat-parser';
 import { openDat } from './_harness/dat.js';
+import { scriptAnchor } from './_harness/testNode.js';
 
 const PORTAL_DAT = 'dat/client_portal.dat';
 const hasPortalDat = fs.existsSync(PORTAL_DAT);
@@ -96,9 +97,9 @@ describe('PhysicsScriptPlayer CreateParticle — endless emitters + sprite passt
     const spriteOpts = { map: null, additive: true, sizeScale: 1.45 };
     const { deps, spawned } = makeDeps({ 0x320002CD: endlessEmitterInfo() }, spriteOpts);
     const player = new PhysicsScriptPlayer(deps as never);
-    const anchor = new Object3D();
+    const anchor = new TestNode();
     anchor.position.set(100, 50, 200);
-    player.play(makeScript(0x3300067A, [{ t: 0, hook: createParticleHook(0x320002CD, 0.15) }]), anchor);
+    player.play(makeScript(0x3300067A, [{ t: 0, hook: createParticleHook(0x320002CD, 0.15) }]), scriptAnchor(anchor));
 
     expect(spawned).toHaveLength(1);
     expect(spawned[0].sprite).toBe(spriteOpts);
@@ -108,9 +109,9 @@ describe('PhysicsScriptPlayer CreateParticle — endless emitters + sprite passt
   it('applies the hook Frame offset with the AC z-up → THREE y-up swap', () => {
     const { deps, spawned } = makeDeps({ 0x320002CD: endlessEmitterInfo() });
     const player = new PhysicsScriptPlayer(deps as never);
-    const anchor = new Object3D();
-    anchor.position.set(100, 50, 200);
-    // AC offset z=0.15 (up) must land on THREE y.
+    const anchor = looseAnchor();
+    anchor.pos[0] = 100; anchor.pos[1] = 50; anchor.pos[2] = 200;
+    // AC offset z=0.15 (up) must land on the renderer's y.
     player.play(makeScript(0x3300067A, [{ t: 0, hook: createParticleHook(0x320002CD, 0.15) }]), anchor);
     expect(spawned[0].pos).toEqual({ x: 100, y: 50.15, z: 200 });
   });
@@ -119,33 +120,33 @@ describe('PhysicsScriptPlayer CreateParticle — endless emitters + sprite passt
     const bounded = { ...endlessEmitterInfo(), totalParticles: 24 };
     const { deps, spawned, removed } = makeDeps({ 0x320002CD: bounded });
     const player = new PhysicsScriptPlayer(deps as never);
-    const anchor = new Object3D();
-    player.play(makeScript(0x33000001, [{ t: 0, hook: createParticleHook(0x320002CD) }]), anchor);
+    const anchor = new TestNode();
+    player.play(makeScript(0x33000001, [{ t: 0, hook: createParticleHook(0x320002CD) }]), scriptAnchor(anchor));
 
     expect(spawned).toHaveLength(1);
-    // spawnParticleEffect(info, pos, color, sprite, parent, opts) — no maxAge slot.
+    // spawnParticleEffect(info, pos, color, sprite, opts) — no maxAge slot.
     const call = (deps.spellEffects as unknown as { spawnParticleEffect: { mock: { calls: unknown[][] } } }).spawnParticleEffect.mock.calls[0];
-    expect(call).toHaveLength(6);
+    expect(call).toHaveLength(5);
     // ~CPhysicsObj deletes its ParticleManager: every emitter goes with the object.
-    player.stopForAnchor(anchor);
+    player.stopForAnchor(scriptAnchor(anchor));
     expect(removed).toEqual([spawned[0].token]);
   });
 
   it('stopForAnchor() disposes endless systems via SpellEffects.removeParticleSystem', () => {
     const { deps, spawned, removed } = makeDeps({ 0x320002CD: endlessEmitterInfo() });
     const player = new PhysicsScriptPlayer(deps as never);
-    const anchor = new Object3D();
-    const otherAnchor = new Object3D();
-    player.play(makeScript(0x3300067A, [{ t: 0, hook: createParticleHook(0x320002CD) }]), anchor);
-    player.play(makeScript(0x3300067A, [{ t: 0, hook: createParticleHook(0x320002CD) }]), otherAnchor);
+    const anchor = new TestNode();
+    const otherAnchor = new TestNode();
+    player.play(makeScript(0x3300067A, [{ t: 0, hook: createParticleHook(0x320002CD) }]), scriptAnchor(anchor));
+    player.play(makeScript(0x3300067A, [{ t: 0, hook: createParticleHook(0x320002CD) }]), scriptAnchor(otherAnchor));
     expect(spawned).toHaveLength(2);
 
-    player.stopForAnchor(anchor);
+    player.stopForAnchor(scriptAnchor(anchor));
     expect(removed).toHaveLength(1);
     expect(removed[0]).toBe(spawned[0].token);
 
     // Idempotent — a second stop must not double-dispose.
-    player.stopForAnchor(anchor);
+    player.stopForAnchor(scriptAnchor(anchor));
     expect(removed).toHaveLength(1);
   });
 });
@@ -161,39 +162,17 @@ describe('SpellEffects — sprite plumbing + removeParticleSystem', () => {
     startTrans: 1, finalTrans: 0.4, transRand: 0, isParentLocal: 0,
   } as never as ParticleEmitterInfo;
 
-  it('passes the sprite through to the ParticleSystem shader (map + additive blending)', () => {
-    const scene = new Scene();
-    const effects = new SpellEffects(scene);
-    const fakeMap = { isTexture: true } as never;
-    const system = effects.spawnParticleEffect(emitterInfo, { x: 0, y: 0, z: 0 }, undefined, {
-      map: fakeMap, additive: true, sizeScale: 1.45,
-    });
-    const mat = system.meshes[0].material as MeshLambertMaterial;
-    expect(mat.map).toBe(fakeMap);
-    expect(mat.blending).toBe(AdditiveBlending);
-  });
-
-  it('defaults to untextured normal blending without sprite options', () => {
-    const scene = new Scene();
-    const effects = new SpellEffects(scene);
-    const system = effects.spawnParticleEffect(emitterInfo, { x: 0, y: 0, z: 0 });
-    const mat = system.meshes[0].material as MeshLambertMaterial;
-    expect(mat.map).toBeNull();
-    expect(mat.blending).toBe(NormalBlending);
-  });
-
   it('endless systems survive long update() spans until removeParticleSystem', () => {
-    const scene = new Scene();
-    const effects = new SpellEffects(scene);
+    const effects = new SpellEffects();
     const system = effects.spawnParticleEffect(emitterInfo, { x: 1, y: 2, z: 3 });
-    expect(scene.children).toContain(system.object3D);
+    expect(effects.activeCount).toBe(1);
 
     // Far past any bounded lifetime — endless system must still be live.
     for (let i = 0; i < 100; i++) effects.update(1.0);
-    expect(scene.children).toContain(system.object3D);
+    expect(effects.activeCount).toBe(1);
 
     effects.removeParticleSystem(system);
-    expect(scene.children).not.toContain(system.object3D);
+    expect(effects.activeCount).toBe(0);
     // Removing again is a no-op.
     effects.removeParticleSystem(system);
   });
@@ -265,12 +244,11 @@ describe.skipIf(!hasPortalDat)('portal vortex DAT ground truth (EoL portal.dat)'
     expect(r / n).toBeGreaterThan(g / n + 20);
   });
 
-  it('a full ParticleSystem built from the real emitter + sprite renders additive textured quads', () => {
+  it('a full ParticleSystem built from the real emitter + sprite keeps an additive textured sprite and runs endlessly', () => {
     const sprite = resolveEmitterSprite(emitterCD, db, textureManager)!;
     const system = new ParticleSystem(emitterCD, 0xffffff, sprite);
-    const mat = system.meshes[0].material as MeshLambertMaterial;
-    expect(mat.map).not.toBeNull();
-    expect(mat.blending).toBe(AdditiveBlending);
+    expect(sprite.map).not.toBeNull();
+    expect(sprite.additive).toBe(true);
     // Endless emitter: after a few seconds of updates particles exist and
     // keep existing (birthrate-driven, never stopped).
     for (let i = 0; i < 60; i++) system.update(0.1);

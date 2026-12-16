@@ -26,9 +26,8 @@ import { existsSync } from 'node:fs';
 import { makePlane, PhysicsState } from '@ac/shared';
 import type { PhysicsPolygon } from '@ac/shared';
 import { DungeonCollision } from '@ac/renderer/world/DungeonCollision.js';
-import * as THREE from 'three';
+import { makeSom } from './_harness/somFixture.js';
 import { dungeonBodyGroundY, withObjectsNearMove, floorObjectRegistrar, floorSearchFromY } from '@ac/renderer/world/outdoorGround.js';
-import { ServerObjectManager } from '@ac/renderer/world/ServerObjectManager.js';
 import { addCreatureObstacles, type CreatureBlocker } from '@ac/renderer/world/CreatureCollision.js';
 import type { ObjectPhysicsModel } from '@ac/renderer/world/ObjectCollision.js';
 import { stepPlayerMovement, type MovementCreatureObstacles } from '@ac/renderer/player/OutdoorMovement.js';
@@ -216,11 +215,9 @@ describe('BUG.loom-invisible-floor - a plate created by the real ServerObjectMan
   const STEP_DOWN = 0.6;
 
   function rig() {
-    const smr = {
-      createSetupMeshWithOverrides: () => { const g = new THREE.Group(); const p = new THREE.Group(); p.name = 'part_0'; g.add(p); return g; },
-      loadSetupModel: () => ({ defaultAnimation: 0, defaultMotionTable: 0, cylSpheres: [], spheres: [], radius: 3, height: 6 }),
-    };
-    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never, new THREE.Scene());
+    const { som } = makeSom({
+      setup: { defaultAnimation: 0, defaultMotionTable: 0, cylSpheres: [], spheres: [], radius: 3, height: 6 },
+      numParts: 1, appearance: 'palette' });
     som.setPlayerGuid(0x50000001);
     const obj = som.createObject(objectData({
       guid: 0x7526af90, name: 'Floor', weenieClassId: 1000060, itemType: 0x80,

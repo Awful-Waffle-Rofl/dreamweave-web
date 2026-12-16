@@ -25,7 +25,7 @@ async function main(): Promise<void> {
   const skulkers = await page.evaluate(`window.acDebug.listServerObjects().filter(o => /skulker/i.test(o.name) && !/corpse/i.test(o.name)).map(o => o.guid)`) as number[];
   if (skulkers.length < 1) { console.log('FAIL: no skulker spawned'); await browser.close(); process.exit(1); }
   const victim = skulkers[skulkers.length - 1];
-  const bodies = `(() => { const out = []; for (const o of window.acDebug.listServerObjects()) { if (!/skulker/i.test(o.name)) continue; const so = window.__ac.serverObjectManager.getObject(o.guid); if (so && so.mesh && so.mesh.parent) out.push(o.name + '#' + (o.guid >>> 0).toString(16)); } return out; })()`;
+  const bodies = `(() => { const out = []; for (const o of window.acDebug.listServerObjects()) { if (!/skulker/i.test(o.name)) continue; const so = window.__ac.serverObjectManager.getObject(o.guid); if (so && so.record && so.record.geometry && (so.record && so.record.geometry)) out.push(o.name + '#' + (o.guid >>> 0).toString(16)); } return out; })()`;
   const before = await page.evaluate(bodies) as string[];
   await page.evaluate(`window.acDebug.selectServerObject(${victim})`);
   await page.waitForTimeout(800);

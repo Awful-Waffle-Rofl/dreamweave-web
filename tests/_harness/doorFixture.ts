@@ -10,10 +10,11 @@
  * 0x03000C20, plus a one-part slab GfxObj) that runs in CI, and the real
  * DAT door (Setup 0x020019FF), opened by the caller inside beforeAll.
  */
-import * as THREE from 'three';
+import { Vec3 } from './testNode.js';
 import { makePlane, PhysicsState, type PhysicsPolygon } from '@ac/shared';
 import { parseMovementData, type CreateObjectData } from '@ac/network';
 import { ServerObjectManager } from '../../packages/renderer/src/world/ServerObjectManager.js';
+import { fakeSetup } from './somFixture.js';
 import { addCreatureObstacles } from '../../packages/renderer/src/world/CreatureCollision.js';
 import { DungeonCollision } from '../../packages/renderer/src/world/DungeonCollision.js';
 import type { ObjectPhysicsModel } from '../../packages/renderer/src/world/ObjectCollision.js';
@@ -190,14 +191,10 @@ export function makeDoor(opts: {
   guid?: number;
 }): DoorRig {
   const smr = {
-    createSetupMeshWithOverrides: () => {
-      const g = new THREE.Group();
-      for (let i = 0; i < opts.numParts; i++) { const p = new THREE.Group(); p.name = `part_${i}`; g.add(p); }
-      return g;
-    },
-    loadSetupModel: () => ({ defaultAnimation: 0, defaultMotionTable: 0, cylSpheres: [], spheres: [], radius: 1.5, height: 3 }),
+    // The door's parts are the Setup's: `numParts` of them (the record's part slots), no placement frames.
+    loadSetupModel: () => ({ ...fakeSetup(opts.numParts), defaultAnimation: 0, defaultMotionTable: 0, cylSpheres: [], spheres: [], radius: 1.5, height: 3 }),
   };
-  const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never, new THREE.Scene());
+  const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never);
   som.setPortalDb(opts.portal as never);
   som.setPlayerGuid(0x50000001);
   const guid = opts.guid ?? 0x7a9b401e;
@@ -225,7 +222,7 @@ export function tick(som: ServerObjectManager, seconds: number): void {
  */
 export function walk(rig: DoorRig, from: { x: number; y: number }, dir: { x: number; y: number }, dist: number): { x: number; y: number } {
   const dc = new DungeonCollision();
-  const p = new THREE.Vector3(rig.ox + from.x, rig.floor, rig.oy + from.y);
+  const p = new Vec3(rig.ox + from.x, rig.floor, rig.oy + from.y);
   const step = 0.05;
   for (let s = 0; s < dist; s += step) {
     const keys = addCreatureObstacles(dc, rig.som.getBlockersNear(p.x, p.z, 10), rig.physics);

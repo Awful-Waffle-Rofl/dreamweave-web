@@ -282,6 +282,28 @@ export class PrefetchStatus {
   }
 }
 
+/** What the power bar's DDD count reads of a store. */
+export interface DownloadCountingStore {
+  /** Loads in flight that a hold waits on. */
+  readonly activeLoads: number;
+  /** True for the player's own local game files (dreamweave/localDats): its reads come off the player's disk, not the network. */
+  readonly local?: boolean;
+}
+
+/**
+ * The downloads a portal-space hold is waiting on: the loads of stores that really download. A local-folder store's reads are disk reads, never a
+ * download, and the power bar caption says "Download: done / total": counting them told players with their own game files that the portal was
+ * downloading something (owner playtest 2026-12-14). Retail's count was cells missing from the install, i.e. a download, so only the hosted set counts.
+ */
+export function downloadsInFlight(stores: readonly DownloadCountingStore[]): number {
+  return stores.reduce((n, st) => n + (st.local === true ? 0 : st.activeLoads), 0);
+}
+
+/** The hold's PrefetchStatus over the stores the gate waits on (main.ts builds the real one through this, so a test drives the same wiring). */
+export function portalDddStatus(stores: () => readonly DownloadCountingStore[], onProgress: (p: GateProgress) => void, pollMs?: number): PrefetchStatus {
+  return new PrefetchStatus({ waiting: () => downloadsInFlight(stores()), onProgress, ...(pollMs !== undefined ? { pollMs } : {}) });
+}
+
 export interface GatedEventQueueOptions<E> {
   /** The real event handler (main.ts's session listener). */
   dispatch: (event: E) => void;

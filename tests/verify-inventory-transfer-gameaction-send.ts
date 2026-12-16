@@ -29,6 +29,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { aceReferenceExists } from './_harness/reference.js';
 import {
   buildGetAndWieldItemPayload, parseGetAndWieldItemPayload,
   buildStackableMergePayload, parseStackableMergePayload,
@@ -38,24 +39,16 @@ import {
 } from '@ac/network';
 
 const REPO = resolve(__dirname, '..');
-const GETANDWIELD_CS = readFileSync(
-  resolve(REPO, 'reference/ACE/Source/ACE.Server/Network/GameAction/Actions/GameActionGetAndWieldItem.cs'),
-  'utf8',
-);
-const STACKMERGE_CS = readFileSync(
-  resolve(REPO, 'reference/ACE/Source/ACE.Server/Network/GameAction/Actions/GameActionStackableMerge.cs'),
-  'utf8',
-);
-const PUTINCONTAINER_CS = readFileSync(
-  resolve(REPO, 'reference/ACE/Source/ACE.Server/Network/GameAction/Actions/GameActionPutItemInContainer.cs'),
-  'utf8',
-);
-const ADDTOTRADE_CS = readFileSync(
-  resolve(REPO, 'reference/ACE/Source/ACE.Server/Network/GameAction/Actions/GameActionAddToTrade.cs'),
-  'utf8',
-);
+// reference/ACE is gitignored and absent on sim checkouts: skip the source anchors there (same as the
+// harness-based ACE tests); on CI aceReferenceExists throws if the clone is missing. The behavioral
+// round-trip suites below do not read the .cs files and always run.
+const HAVE_ACE = aceReferenceExists(resolve(REPO, 'reference/ACE/Source/ACE.Server/Network/GameAction/Actions/GameActionGetAndWieldItem.cs'));
+const GETANDWIELD_CS = HAVE_ACE ? readFileSync(resolve(REPO, 'reference/ACE/Source/ACE.Server/Network/GameAction/Actions/GameActionGetAndWieldItem.cs'), 'utf8') : '';
+const STACKMERGE_CS = HAVE_ACE ? readFileSync(resolve(REPO, 'reference/ACE/Source/ACE.Server/Network/GameAction/Actions/GameActionStackableMerge.cs'), 'utf8') : '';
+const PUTINCONTAINER_CS = HAVE_ACE ? readFileSync(resolve(REPO, 'reference/ACE/Source/ACE.Server/Network/GameAction/Actions/GameActionPutItemInContainer.cs'), 'utf8') : '';
+const ADDTOTRADE_CS = HAVE_ACE ? readFileSync(resolve(REPO, 'reference/ACE/Source/ACE.Server/Network/GameAction/Actions/GameActionAddToTrade.cs'), 'utf8') : '';
 
-describe('ACE source anchors the wire format we send (GAP.87)', () => {
+describe.skipIf(!HAVE_ACE)('ACE source anchors the wire format we send (GAP.87)', () => {
   it('GameActionGetAndWieldItem.cs reads itemGuid (u32) then location (i32 EquipMask)', () => {
     expect(GETANDWIELD_CS).toMatch(
       /itemGuid = message\.Payload\.ReadUInt32\(\);\s*\n\s*var location = \(EquipMask\)message\.Payload\.ReadInt32\(\);/,

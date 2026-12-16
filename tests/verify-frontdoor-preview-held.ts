@@ -1,26 +1,25 @@
 /**
  * DreamWeave front door preview: held items (look.held) on the select doll, with no dats.
  *
- * The figure path is the real one (PreviewFigures.prepareLook / attachHeld over a real ChargenSetFetcher, a synthetic
- * hosted set served by a fake fetch, and the real PreviewController). Only the WebGL-side builds are stubbed: the
- * body (buildLook) is a group with part nodes, the item mesh (buildHeldMesh) is a group that reads its setup through
- * the figure's layered DAT, and the figure's holding locations are a fixed table. The local source is a fake
- * LocalPortalLike. The real-dat counterpart is verify-frontdoor-preview-held-real.ts (local only).
+ * The figure path is the real one (PreviewFigures.prepareLook / heldFigures over a real ChargenSetFetcher, a synthetic
+ * hosted set served by a fake fetch, and the real PreviewController). Only the body build (buildLook) is stubbed (a
+ * figure with the setup id), and the item's palette read goes through the figure's layered DAT (absent = a recorded
+ * miss, a throwing id = a damaged file). The local source is a fake LocalPortalLike. The real-dat counterpart is
+ * verify-frontdoor-preview-held-real.ts (local only). Where an item hangs (the holding part and frame) is acgl2's:
+ * the view's attach reads the figure Setup's HoldingLocations (verify-acgl2-host-views-chargen.ts and the kit test
+ * pin what the view is handed).
  *
  * Rules: held pieces come only from the player's own files (never a hosted request), an item that does not resolve
- * or does not build is skipped alone, and none of it changes the look's status.
+ * or does not read is skipped alone, and none of it changes the look's status.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import * as THREE from 'three';
 import { gzipSync } from 'node:zlib';
-import type { LocationType } from '../packages/dat-parser/src/file-types/SetupModel.js';
 import { hashBytes, objectPath, packPath, pointerPath, writePack, writePointer, type ChargenPackIndex } from '../packages/renderer/src/dreamweave/chargenSet/format.js';
 import { ChargenSetFetcher, type FetchFn } from '../packages/renderer/src/dreamweave/frontdoor/preview/fetcher.js';
-import { PreviewController, type ControllerEnv, type PreviewStatus, type ShownFigure } from '../packages/renderer/src/dreamweave/frontdoor/preview/controller.js';
+import { PreviewController, type ControllerEnv, type PreviewStatus, type ShowResult, type ShownFigure } from '../packages/renderer/src/dreamweave/frontdoor/preview/controller.js';
 import { PreviewFigures, type BuiltFigure, type CharacterLook, type PreviewFiguresOptions } from '../packages/renderer/src/dreamweave/frontdoor/preview/figure.js';
-import { attachHeldItems, heldRoots, heldVisual, type HeldItemLook } from '../packages/renderer/src/dreamweave/frontdoor/preview/held.js';
+import { heldFigureOf, heldRoots, type HeldItemLook } from '../packages/renderer/src/dreamweave/frontdoor/preview/held.js';
 import type { LocalPortalLike } from '../packages/renderer/src/dreamweave/frontdoor/preview/localPortal.js';
-import { heldCopiesUnder } from '../packages/renderer/src/models/WieldedItemVisual.js';
 
 afterEach(() => { vi.restoreAllMocks(); });
 
@@ -61,41 +60,33 @@ const BODY: CharacterLook = { setup: 0, motion: 0, palette: P, sub_palettes: [],
 const LOOK: CharacterLook = { ...BODY, held: [SWORD, SHIELD] };
 const OWNER = { heritage: 1, gender: 1 };
 
-/** The figure's holding locations: RightHand on part 1, Shield on part 2. */
-const FRAME = (x: number, y: number, z: number) => ({ origin: { x, y, z }, orientation: { w: 1, x: 0, y: 0, z: 0 } });
-const HOLDING = new Map<number, LocationType>([[1, { partId: 1, frame: FRAME(0.1, 0.2, 0.3) }], [3, { partId: 2, frame: FRAME(-0.1, 0, 0.05) }]]);
-
-/** The real figure path with the WebGL builds stubbed. */
+/** The real figure path with the body build stubbed and the held palette read made observable. */
 class StubHeldFigures extends PreviewFigures {
-  /** Item setups whose build throws. */
-  throwOn: ReadonlySet<number> = new Set();
-  heldBuilds: number[] = [];
+  /** Palette ids whose read throws (a damaged item file). */
+  throwOnPalette: ReadonlySet<number> = new Set();
+  /** Palette ids the held builds asked for, in order. */
+  heldReads: number[] = [];
   /** Body piece ids whose build throws (a local body file that decodes but does not build). */
   bodyThrowOn: ReadonlySet<number> = new Set();
   bodies: CharacterLook[] = [];
+  constructor(fetcher: ChargenSetFetcher, opts: PreviewFiguresOptions) {
+    super(fetcher, opts);
+    // The item's palette through the figure's DAT, as the real read does: absent = a recorded miss.
+    (this.appearance as unknown as { loadPaletteColors: (id: number) => number[] | null }).loadPaletteColors = (id) => {
+      this.heldReads.push(id);
+      if (this.throwOnPalette.has(id)) throw new Error('a damaged item file');
+      return this.db.getFileData(id) ? [1, 2, 3, 4] : null;
+    };
+  }
   override buildLook(look: CharacterLook, opts: { local?: boolean } = {}): BuiltFigure {
     return this.withLocalReads(opts.local === true, () => {
       this.fetcher.resident.takeMisses();
       if (look.anim_parts.some((a) => this.bodyThrowOn.has(a.model))) throw new Error('a damaged body file');
       this.bodies.push(look);
-      const g = new THREE.Group();
-      for (let i = 0; i < 4; i++) { const p = new THREE.Group(); p.name = `part_${i}`; g.add(p); }
-      void look;
-      return { group: g, misses: [], unknownReads: [] };
+      return { figure: { setupId: 0x02000001 }, misses: [], unknownReads: [] };
     });
   }
   override sex(): null { return null; }
-  protected override heldHoldingLocation(_setup: number, loc: number): LocationType | null { return HOLDING.get(loc) ?? null; }
-  protected override buildHeldMesh(item: HeldItemLook): THREE.Object3D | null {
-    this.heldBuilds.push(item.setup);
-    if (this.throwOn.has(item.setup)) throw new Error('a damaged item file');
-    // Read the item's setup through the figure's DAT, as the real build does: absent = a recorded miss.
-    if (!this.db.getFileData(item.setup)) return null;
-    const g = new THREE.Group();
-    g.userData.setup = item.setup;
-    g.scale.setScalar(heldVisual(item).objScale);
-    return g;
-  }
 }
 
 function fakeLocal(files: ReadonlyMap<number, Uint8Array> = LOCAL_FILES) {
@@ -107,35 +98,31 @@ function fakeLocal(files: ReadonlyMap<number, Uint8Array> = LOCAL_FILES) {
   return { local, asked };
 }
 
-function rig(local: LocalPortalLike | null, figOpts: Omit<PreviewFiguresOptions, 'local'> = {}) {
+function rig(local: LocalPortalLike | null, figOpts: Omit<PreviewFiguresOptions, 'local'> = {}, showFn?: (f: ShownFigure) => ShowResult | void) {
   const set = hostedSet();
   const fetcher = new ChargenSetFetcher({ fetch: set.fetch, sleep: async () => undefined });
   const figures = new StubHeldFigures(fetcher, { local, ...figOpts });
   const env: ControllerEnv = { setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>), intentAllowed: () => false };
   const shown: ShownFigure[] = [];
-  const c = new PreviewController(figures, (f) => shown.push(f), env);
+  const c = new PreviewController(figures, (f) => { shown.push(f); return showFn?.(f); }, env);
   const statuses: PreviewStatus[] = [];
   c.onStatus((s) => statuses.push(s));
   const globalFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => { throw new Error('no request outside chargen/v1/'); });
   const final = (): PreviewStatus | undefined => statuses.filter((s) => s.state !== 'loading').at(-1);
-  const held = () => { const g = shown.at(-1)?.group; return g ? heldCopiesUnder(g) : []; };
+  const held = () => shown.at(-1)?.held ?? [];
   return { set, fetcher, figures, c, statuses, shown, final, held, globalFetch };
 }
 
-const partOf = (o: THREE.Object3D): string | undefined => o.parent?.name;
-
 // -------------------------------------------------------------------------
 describe('held items on the select doll', () => {
-  it('with the player\'s files: each item hangs under its holding part, at its frame and scale; status unchanged', async () => {
+  it('with the player\'s files: each item is a figure at its holding location, placement and scale; status unchanged', async () => {
     const lf = fakeLocal();
     const r = rig(lf.local);
     await r.c.setLook(LOOK, OWNER, { useLocal: true });
     expect(r.final()).toEqual({ state: 'ready' });
     const held = r.held();
-    expect(held.map((o) => [o.name, partOf(o), o.userData.setup])).toEqual([['wielded_1', 'part_1', SWORD_SETUP], ['wielded_3', 'part_2', SHIELD_SETUP]]);
-    // AC Z-up -> Y-up, as the world's attach: (x, y, z) -> (x, z, y); the item keeps its own scale.
-    expect(held[0]!.position.toArray()).toEqual([0.1, 0.3, 0.2]);
-    expect(held[0]!.scale.x).toBe(1.5);
+    // Each item is its own figure at its own setup, scale and holding location + placement (acgl2's attach hangs it on the holder's part).
+    expect(held.map((h) => [h.figure.setupId, h.location, h.placement, h.figure.objScale])).toEqual([[SWORD_SETUP, 1, 1, 1.5], [SHIELD_SETUP, 3, 6, 1]]);
     // Every held root was asked of the player's own files (P too, though the set carries it).
     expect(new Set(lf.asked.flat())).toEqual(new Set([...heldRoots(SWORD), ...heldRoots(SHIELD)]));
     // Nothing beyond the hosted set, and the hosted store never takes a held file.
@@ -153,7 +140,7 @@ describe('held items on the select doll', () => {
       const without = rig(opts.local);
       await without.c.setLook(BODY, OWNER, { useLocal: opts.useLocal });
       expect(withHeld.held()).toEqual([]);
-      expect(withHeld.figures.heldBuilds).toEqual([]);
+      expect(withHeld.figures.heldReads).toEqual([]);
       expect(withHeld.final()).toEqual(without.final());
       expect(withHeld.set.paths).toEqual(without.set.paths);
       for (const p of withHeld.set.paths) expect(p.startsWith('chargen/v1/'), p).toBe(true);
@@ -170,7 +157,7 @@ describe('held items on the select doll', () => {
     await b.c.setLook(body, OWNER, { useLocal: true });
     expect(a.final()).toEqual({ state: 'partial', dropped: 1 });
     expect(a.final()).toEqual(b.final());
-    expect(a.held().map((o) => o.name)).toEqual(['wielded_1', 'wielded_3']);
+    expect(a.held().map((h) => h.location)).toEqual([1, 3]);
   });
 
   it('an item the player\'s files do not fully resolve is skipped alone, silently', async () => {
@@ -179,33 +166,33 @@ describe('held items on the select doll', () => {
     const r = rig(fakeLocal(files).local);
     await r.c.setLook(LOOK, OWNER, { useLocal: true });
     expect(r.final()).toEqual({ state: 'ready' });
-    expect(r.held().map((o) => o.name)).toEqual(['wielded_3']);
-    expect(r.figures.heldBuilds).toEqual([SHIELD_SETUP]); // never even built
+    expect(r.held().map((h) => h.location)).toEqual([3]);
+    expect(r.figures.heldReads).not.toContain(SWORD_PAL); // never even read
   });
 
-  it('a held build that throws drops that item only: the body draws, never unavailable, no hosted-only retry', async () => {
+  it('a held read that throws drops that item only: the body draws, never unavailable, no hosted-only retry', async () => {
     const r = rig(fakeLocal().local);
     const prepare = vi.spyOn(r.figures, 'prepareLook');
-    r.figures.throwOn = new Set([SWORD_SETUP]);
+    r.figures.throwOnPalette = new Set([SWORD_PAL]);
     await r.c.setLook(LOOK, OWNER, { useLocal: true });
     expect(r.statuses.some((s) => s.state === 'unavailable')).toBe(false);
     expect(r.final()).toEqual({ state: 'ready' });
     expect(r.shown).toHaveLength(1);
-    expect(r.held().map((o) => o.name)).toEqual(['wielded_3']);
+    expect(r.held().map((h) => h.location)).toEqual([3]);
     expect(prepare).toHaveBeenCalledTimes(1);
     // Every item throwing: the body alone.
     const r2 = rig(fakeLocal().local);
-    r2.figures.throwOn = new Set([SWORD_SETUP, SHIELD_SETUP]);
-    await r2.c.setLook(LOOK, OWNER, { useLocal: true });
+    r2.figures.throwOnPalette = new Set([SWORD_PAL]);
+    await r2.c.setLook({ ...LOOK, held: [SWORD, { ...SHIELD, palette: SWORD_PAL, sub_palettes: SWORD.sub_palettes }] }, OWNER, { useLocal: true });
     expect(r2.final()).toEqual({ state: 'ready' });
     expect(r2.shown).toHaveLength(1);
     expect(r2.held()).toEqual([]);
   });
 
-  it('an item with no holding location on the figure is skipped; the next look\'s figure carries no stale item', async () => {
+  it('the next look\'s figure carries no stale item', async () => {
     const r = rig(fakeLocal().local);
-    await r.c.setLook({ ...BODY, held: [{ ...SWORD, loc: 5 }, SHIELD] }, OWNER, { useLocal: true });
-    expect(r.held().map((o) => o.name)).toEqual(['wielded_3']);
+    await r.c.setLook({ ...BODY, held: [SWORD, SHIELD] }, OWNER, { useLocal: true });
+    expect(r.held().map((h) => h.location)).toEqual([1, 3]);
     await r.c.setLook(BODY, OWNER, { useLocal: true });
     expect(r.shown).toHaveLength(2);
     expect(r.held()).toEqual([]);
@@ -258,7 +245,7 @@ describe('the held read never costs the body', () => {
     expect(r.statuses.some((s) => s.state === 'unavailable')).toBe(false);
     expect(r.final()).toEqual({ state: 'partial', dropped: 1 }); // the hosted figure: the local armor dropped
     expect(r.held()).toEqual([]);
-    expect(r.figures.heldBuilds).toEqual([]);
+    expect(r.figures.heldReads).toEqual([]);
     // Control: the same look with a body that builds hangs both items.
     const ok = rig(fakeLocal().local);
     await ok.c.setLook({ ...ARMORED, held: [SWORD, SHIELD] }, OWNER, { useLocal: true });
@@ -267,26 +254,61 @@ describe('the held read never costs the body', () => {
   });
 });
 
-describe('attachHeldItems', () => {
-  it('cancels the figure\'s ObjScale the way the world does (the view scales the figure afterwards)', () => {
-    const root = new THREE.Group();
-    const part = new THREE.Group(); part.name = 'part_1'; root.add(part);
-    const mesh = new THREE.Group(); mesh.scale.setScalar(2);
-    const out = attachHeldItems(root, 0, [SWORD], { holdingLocation: () => HOLDING.get(1)!, build: () => mesh, buildMissed: () => false }, 1.25);
-    expect(out).toEqual(['attached']);
-    expect(mesh.parent).toBe(part);
-    expect(mesh.scale.x).toBeCloseTo(2 / 1.25, 10);
-    expect(mesh.position.y).toBeCloseTo(0.3 / 1.25, 10);
+describe('heldFigureOf', () => {
+  it('the item as the figure acgl2 takes: its setup at its scale, the part changes, the texture changes and the palette (sub-palette bytes in wire units)', () => {
+    const asked: number[] = [];
+    const f = heldFigureOf({
+      loc: 1, placement: 1, setup: 0x02000201, scale: 1.5, palette: 0x04000202,
+      sub_palettes: [{ id: 0x0400007e, offset: 2, length: 3 }],
+      texture_changes: [{ part: 0, old: 0x05000001, new: 0x05000002 }],
+      anim_parts: [{ part: 1, model: 0x01000009 }],
+    }, (id) => { asked.push(id); return [10, 20, 30, 40]; });
+    expect(f).toMatchObject({ setupId: 0x02000201, objScale: 1.5, desc: { animPartChanges: [{ partIndex: 1, partId: 0x01000009 }] } });
+    expect(asked).toContain(0x04000202);
+    expect(f!.appearance!.perPartTextureOverrides!.get(0)?.get(0x05000001)).toBe(0x05000002);
+    expect(f!.appearance!.paletteColors).toBeDefined();
   });
 
-  it('a build that read a missing file is not attached, and is freed', () => {
-    const root = new THREE.Group();
-    const part = new THREE.Group(); part.name = 'part_1'; root.add(part);
-    const discarded: THREE.Object3D[] = [];
-    const mesh = new THREE.Group();
-    const out = attachHeldItems(root, 0, [SWORD], { holdingLocation: () => HOLDING.get(1)!, build: () => mesh, buildMissed: () => true, discard: (m) => discarded.push(m) });
-    expect(out).toEqual(['missed']);
-    expect(part.children).toEqual([]);
-    expect(discarded).toEqual([mesh]);
+  it('no setup is no figure; an unusable scale is 1', () => {
+    const base: HeldItemLook = { loc: 1, placement: 1, setup: 0, scale: 1, palette: 0, sub_palettes: [], texture_changes: [], anim_parts: [] };
+    expect(heldFigureOf(base, () => null)).toBeNull();
+    for (const scale of [0, -2, Number.NaN]) expect(heldFigureOf({ ...base, setup: 5, scale }, () => null)!.objScale).toBe(1);
+  });
+});
+
+describe('the controller\'s repair of a coverage hole the view reports', () => {
+  const MISS = 0x01000777;
+  const ASKED = (ensure: { mock: { calls: unknown[][] } }): number[][] => ensure.mock.calls.map((c) => c[2] as number[]);
+
+  it('a miss of a file the set names is fetched and the figure is shown once more; the second show decides', async () => {
+    let n = 0;
+    const r = rig(null, {}, () => (++n === 1 ? { ok: false, misses: [{ id: MISS, known: true }] } : { ok: true, misses: [] }));
+    const ensure = vi.spyOn(r.fetcher, 'ensure');
+    await r.c.setLook(BODY, OWNER, {});
+    expect(n).toBe(2); // shown, repaired, shown again
+    expect(ASKED(ensure as never).some((ids) => ids.includes(MISS))).toBe(true);
+    expect(r.final()).toEqual({ state: 'ready' });
+    expect(r.c.stats.rebuilds).toBe(1);
+    expect(r.c.stats.shown).toBe(1);
+  });
+
+  it('a second miss is the end of it: unavailable, once, no third show', async () => {
+    let n = 0;
+    const r = rig(null, {}, () => { n++; return { ok: false, misses: [{ id: MISS, known: true }] }; });
+    await r.c.setLook(BODY, OWNER, {});
+    expect(n).toBe(2);
+    expect(r.final()).toEqual({ state: 'unavailable', reason: 'missing 1 file(s)' });
+    expect(r.c.stats.shown).toBe(0);
+  });
+
+  it('a read of a file the set does not name is no coverage hole: no fetch, no second show', async () => {
+    let n = 0;
+    const r = rig(null, {}, () => { n++; return { ok: false, misses: [{ id: MISS, known: false }] }; });
+    const ensure = vi.spyOn(r.fetcher, 'ensure');
+    await r.c.setLook(BODY, OWNER, {});
+    const before = ASKED(ensure as never).filter((ids) => ids.includes(MISS));
+    expect(n).toBe(1);
+    expect(before).toEqual([]);
+    expect(r.c.stats.rebuilds).toBe(0);
   });
 });

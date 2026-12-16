@@ -1,4 +1,5 @@
 /**
+ * (C5a: the fog-on-Environs coverage of acgl2's sky particle layers is in verify-acgl2-sky-weather.ts; this file keeps the script player's sky-cell set.)
  * BUG.sky-emitters-fog-on-environs — GameSky::Draw @ 00506ff0 draws the sky
  * cell's objects (and their particle emitters) with
  * `RenderDeviceD3D::SetFFFogEnable(LScape::m_override_enabled != false)`:
@@ -12,14 +13,15 @@
  * Drives the real PhysicsScriptPlayer + SpellEffects + ParticleSystem and
  * SkyboxRenderer.
  */
+import { TestNode } from './_harness/testNode.js';
 import { describe, it, expect, vi } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
-import * as THREE from 'three';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { SpellEffects } from '../packages/renderer/src/effects/SpellEffects.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import type { PhysicsScript, ParticleEmitterInfo } from '@ac/dat-parser';
 import { openDat } from './_harness/dat.js';
+import { looseAnchor, skyAnchor } from './_harness/testNode.js';
 
 function emitterInfo(id: number): ParticleEmitterInfo {
   return {
@@ -44,61 +46,26 @@ const script = (emitterInfoId: number): PhysicsScript => ({
 }) as never;
 
 function setup() {
-  const scene = new THREE.Scene();
-  const effects = new SpellEffects(scene);
+  const scene = new TestNode();
+  const effects = new SpellEffects();
   const player = new PhysicsScriptPlayer({
     spellEffects: effects,
     soundPlayer: { playPositionalSound: vi.fn().mockResolvedValue(undefined) } as never,
     loadEmitterInfo: (id: number) => emitterInfo(id) as never,
     getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
   } as never);
-  const sky = new THREE.Group();
-  sky.userData.skyTracked = true;
-  scene.add(sky);
-  const ground = new THREE.Group();
-  scene.add(ground);
+  const sky = skyAnchor(0); // a sky Setup anchor (C14z: a record with sky data)
+  const ground = looseAnchor(); // a world object's record
   return { scene, effects, player, sky, ground };
 }
 
-const fogOf = (scene: THREE.Scene, name: string): boolean[] => {
-  const obj = scene.getObjectByName(name);
-  expect(obj).toBeTruthy();
-  const out: boolean[] = [];
-  obj!.traverse((o) => { if ((o as THREE.Mesh).isMesh) out.push(((o as THREE.Mesh).material as THREE.MeshLambertMaterial).fog); });
-  expect(out.length).toBeGreaterThan(0);
-  return out;
-};
-
-describe('sky emitters take the Environs fog override (GameSky::Draw @ 00506ff0)', () => {
-  it('unfogged normally; fogged while the override is up; unfogged again when it clears', () => {
-    const { scene, player, sky } = setup();
+describe('sky emitters the script player builds itself (the sink declined)', () => {
+  it('a sky-cell emitter is in skyEmitters; a world emitter is not', () => {
+    const { player, sky, ground } = setup();
     player.play(script(0x32000455), sky);
     expect(player.skyEmitters.size).toBe(1);
-    expect(fogOf(scene, 'particles_32000455')).toEqual([false]);
-
-    player.setSkyFogOverride(true);
-    expect(player.skyFogOverrideActive).toBe(true);
-    expect(fogOf(scene, 'particles_32000455')).toEqual([true]);
-
-    player.setSkyFogOverride(false);
-    expect(fogOf(scene, 'particles_32000455')).toEqual([false]);
-  });
-
-  it('a sky emitter born during the override starts fogged', () => {
-    const { scene, player, sky } = setup();
-    player.setSkyFogOverride(true);
-    player.play(script(0x32000456), sky);
-    expect(fogOf(scene, 'particles_32000456')).toEqual([true]);
-  });
-
-  it('world emitters are untouched by the sky override (they are always in the scene fog)', () => {
-    const { scene, player, ground } = setup();
     player.play(script(0x32000457), ground);
-    expect(player.skyEmitters.size).toBe(0);
-    expect(fogOf(scene, 'particles_32000457')).toEqual([true]);
-    player.setSkyFogOverride(true);
-    player.setSkyFogOverride(false);
-    expect(fogOf(scene, 'particles_32000457')).toEqual([true]);
+    expect(player.skyEmitters.size).toBe(1);
   });
 
   it('a stopped sky emitter leaves the set', () => {
@@ -128,27 +95,22 @@ function skyWith(gfxIds: number[]) {
   } as never;
 }
 
+import { skyLayerPartFogged } from '@ac/world-geom/records/skyLayers.js';
+
 describe('sky objects take the Environs fog override too, except Additive surfaces', () => {
   it('a normal sky surface fogs under the override; a DAT-Additive one never does', async () => {
     const { SkyboxRenderer } = await import('../packages/renderer/src/effects/SkyboxRenderer.js');
     const sky = new SkyboxRenderer(skyWith([0x01000001, 0x01000002]));
     const RED_FOG = { fogColor: 0x960000, fogMin: 0, fogMax: 50, ambientColor: 0x960000, ambientLevel: 0.4 };
+    // these static objects are record layers since C4-sk layer 3 (no three material to fog): the layer's surfaces carry the DAT additive bit, and the record the override flag
     const modelRenderer = {
-      createMesh: (id: number) => {
-        const g = new THREE.Group();
-        g.add(new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshStandardMaterial({
-          blending: id === 0x01000002 ? THREE.AdditiveBlending : THREE.NormalBlending,
-        })));
-        return g;
-      },
+      skyLayer: (id: number) => [{ surfaceId: id, mapped: true, additive: id === 0x01000002 }],
+      createMesh: () => null,
     };
     sky.initSkyObjects(modelRenderer as never);
     const fogOfObj = (gfx: string): boolean[] => {
-      const out: boolean[] = [];
-      sky.skyObjectsGroup!.getObjectByName(`sky_obj_${gfx === '0x01000001' ? 0 : 1}_${gfx}`)!.traverse((o) => {
-        if ((o as THREE.Mesh).isMesh) out.push(((o as THREE.Mesh).material as THREE.MeshBasicMaterial).fog);
-      });
-      return out;
+      const layer = sky.layers.layers.find((l) => l.gfxId === Number(gfx))!;
+      return layer.parts.map((p) => skyLayerPartFogged(sky.layers, p));
     };
     expect(fogOfObj('0x01000001')).toEqual([false]);
     expect(fogOfObj('0x01000002')).toEqual([false]);

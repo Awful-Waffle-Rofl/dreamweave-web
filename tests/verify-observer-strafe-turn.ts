@@ -19,12 +19,11 @@
  */
 import { beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
+import { makeSom } from './_harness/somFixture.js';
 import type { MotionTable } from '@ac/dat-parser';
 import { CombatMode, PhysicsState } from '@ac/shared';
 import type { CreateObjectData } from '@ac/network';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
-import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { adjustMotion, HoldKey } from '../packages/renderer/src/world/RemoteMotion.js';
 import { applySequencePhysics, type SequenceMotion } from '../packages/renderer/src/animation/SequenceFrame.js';
 import { MotionManager } from '../packages/renderer/src/animation/MotionManager.js';
@@ -54,7 +53,7 @@ function moverRig() {
   mm.setDefaultStance(1);
   const anim = new CharacterAnimController(mm);
   anim.runRate = RUN_RATE;
-  const cam = new CameraController(new THREE.PerspectiveCamera());
+  const cam = new CameraController();
   cam.runRate = RUN_RATE;
   cam.sequenceStep = (dt, st) => localSequenceStep({ motionManager: mm, update: (d, m) => mm.update(d, m) }, dt, st);
   cam.turnOmega = createLocalTurnOmega(mm, anim, () => cam);
@@ -110,10 +109,7 @@ function data(guid: number): CreateObjectData {
 
 /** The observer: the real ServerObjectManager with the mover as a remote whose motion manager has the human table. */
 function observerRig(table: MotionTable) {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const som = new ServerObjectManager({ loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] }) } as any, {} as any, { add: () => {}, remove: () => {} } as any);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  (som as any).buildMesh = () => new THREE.Group();
+  const { som } = makeSom({ smr: { loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] }) }, numParts: 1 });
   som.setPlayerGuid(ME);
   som.setTerrainCollision({ getHeightAt: () => 10 } as never);
   som.localPlayerPosition = () => ({ x: 0xa9 * 192 + 100, z: 0xb4 * 192 + 110, y: 10, radius: 0.45, height: 1.8 });

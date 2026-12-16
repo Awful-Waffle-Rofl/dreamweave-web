@@ -29,7 +29,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import * as THREE from 'three';
+import { makeSom } from './_harness/somFixture.js';
 import { GameMessageOpcode } from '@ac/network';
 import { PhysicsState, RUN_ANIM_SPEED } from '@ac/shared';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
@@ -288,10 +288,7 @@ interface ObserverTrack { t: number; x: number; y: number }
 
 /** The observer: a ServerObjectManager with the peer's real human sequence, fed the relayed bytes through ServerMessageHandler. */
 function observe(portal: DatDatabase, relayed: Relayed[], endMs: number): ObserverTrack[] {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const som = new ServerObjectManager({ loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] }) } as any, {} as any, { add: () => {}, remove: () => {} } as any);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  (som as any).buildMesh = () => new THREE.Group();
+  const { som } = makeSom({ smr: { loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] }) }, numParts: 1 });
   som.setPlayerGuid(0x50000001);
   som.setTerrainCollision({ getHeightAt: () => START.z } as never);
   som.localPlayerPosition = () => ({ x: 0xa9 * 192 + START.x + 10, z: 0xb4 * 192 + START.y, y: START.z, radius: 0.45, height: 1.8 });
@@ -399,10 +396,7 @@ describe.skipIf(!haveDat || !haveFixture)('two clients: the observer\'s copy of 
 
 describe('a remote creature\'s jump (an NPC or monster: VectorUpdate with a still state) still coasts on landing', () => {
   it('the copy lands and slides v / ln 20 on the walkable (retail RemotePhysics, unchanged)', () => {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const som = new ServerObjectManager({ loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] }) } as any, {} as any, { add: () => {}, remove: () => {} } as any);
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (som as any).buildMesh = () => new THREE.Group();
+    const { som } = makeSom({ smr: { loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] }) }, numParts: 1 });
     som.setPlayerGuid(0x50000001);
     som.setTerrainCollision({ getHeightAt: () => START.z } as never);
     som.localPlayerPosition = () => ({ x: 0xa9 * 192 + START.x + 10, z: 0xb4 * 192 + START.y, y: START.z, radius: 0.45, height: 1.8 });

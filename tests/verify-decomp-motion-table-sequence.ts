@@ -23,10 +23,10 @@
  *    (`MovementManager::unpack_movement @ 00524440`), and its links are not
  *    cut by the substate that follows.
  */
+import { TestNode } from './_harness/testNode.js';
 import { describe, it, expect, beforeAll } from 'vitest';
 import fs from 'node:fs';
 import { resolve } from 'node:path';
-import * as THREE from 'three';
 import type { Animation } from '../packages/dat-parser/src/file-types/Animation.js';
 import type { MotionTable, MotionData } from '../packages/dat-parser/src/file-types/MotionTable.js';
 import { MotionManager } from '../packages/renderer/src/animation/MotionManager.js';
@@ -247,10 +247,10 @@ describe('DECOMP.emote-cycles-freeze — every cycle loops; holds are framerate-
 describe('DECOMP.style-change-speed — a style change plays at 1.0 and is not cut by the run that follows', () => {
   it('a remote player drawing while running (HandCombat + RunForward @ 2.5): the draw at 1.0, then the run link and cycle at 2.5', async () => {
     const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
-    const som = new ServerObjectManager({} as never, {} as never, { add: () => {}, remove: () => {} } as never);
-    const group = new THREE.Group();
-    const p = new THREE.Object3D(); p.name = 'part_0'; group.add(p);
-    const ent = new AnimatedEntity(group, { getFileData: () => null } as never);
+    const som = new ServerObjectManager({} as never, {} as never);
+    const group = new TestNode();
+    const p = new TestNode(); p.name = 'part_0'; group.add(p);
+    const ent = new AnimatedEntity({ getFileData: () => null } as never);
     const mm = ent.motionManager;
     mm.setMotionTable(syntheticTable());
     const cache = (mm as unknown as { animationCache: Map<number, Animation> }).animationCache;

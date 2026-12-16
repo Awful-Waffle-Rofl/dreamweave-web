@@ -26,6 +26,7 @@ import { PreviewController, type PreviewStatus } from '../packages/renderer/src/
 import { createLocalPortal, LOCAL_PORTAL_CAP_BYTES, type LocalPortalDir, type LocalPortalFile } from '../packages/renderer/src/dreamweave/frontdoor/preview/localPortal.js';
 import { AppearanceManager } from '../packages/renderer/src/models/AppearanceManager.js';
 import { buildChargenSet, type BuiltSet } from '../tools/lib/chargen-set-build.js';
+import { standaloneDoll } from './_harness/standaloneDoll.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 
 const present = existsSync(DAT_PATHS.portal);
@@ -171,9 +172,16 @@ describe.skipIf(!present)('front door preview: worn gear from the player\'s own 
     const prepared = await figures.prepareLook(look, owner, true);
     expect(prepared.dropped).toBe(0);
     const b = figures.buildLook(prepared.look, { local: (prepared.local?.length ?? 0) > 0 }); // as the controller builds it
-    expect(b.group).not.toBeNull();
+    expect(b.figure).not.toBeNull();
     expect(b.misses).toEqual([]);
     expect(b.unknownReads.map((id) => `0x${id.toString(16)}`)).toEqual([]);
+    // Drawn through the doll's own acgl2 path: nothing it reads for the figure is missing (the local pieces come from the overlay).
+    const doll = standaloneDoll(figures.db);
+    figures.setShownLocal(true); // as the controller says on show: the figure on screen took local pieces, so reads may use the overlay
+    const drawMisses = doll.show(b.figure, () => fetcher.resident.takeMisses());
+    figures.setShownLocal(false);
+    doll.dispose();
+    expect(drawMisses.map((m) => `0x${m.id.toString(16)}`)).toEqual([]);
     // Through the controller, as the select doll draws it.
     const c = new PreviewController(figures, () => undefined, { setTimer: () => 0, clearTimer: () => undefined, intentAllowed: () => false });
     const statuses: PreviewStatus[] = [];

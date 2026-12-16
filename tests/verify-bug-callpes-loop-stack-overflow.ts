@@ -19,10 +19,10 @@
  * and a mesh rebuild's clock rebase. The DAT block checks every era's
  * CallPES graph and plays real looping scripts through a long freeze.
  */
+import { TestNode } from './_harness/testNode.js';
 import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { Object3D } from 'three';
 import { PhysicsScriptPlayer, MAX_SCRIPT_HOOKS_PER_PASS, F_EPSILON } from '@ac/renderer/effects/PhysicsScriptPlayer.js';
 import { AnimationHookType } from '@ac/dat-parser';
 import type { PhysicsScript } from '@ac/dat-parser';
@@ -31,6 +31,7 @@ import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
 import { ac1999PortalOverlay } from '../packages/dat-parser/src/era1999/Ac1999Overlay.js';
 import { openDat, DAT_PATHS, DAT_SETS_DIR } from './_harness/dat.js';
+import { scriptAnchor } from './_harness/testNode.js';
 
 type Step = { t: number; hook: object | null };
 const script = (id: number, steps: Step[]): PhysicsScript =>
@@ -73,8 +74,8 @@ describe('a self-calling zero-pause loop runs iteratively (UpdateScripts @ 0051b
 
   it('one iteration per script length, the next starting where the last ended', () => {
     const { player, heard } = harness(new Map([[LOOP, loop]]));
-    const anchor = new Object3D();
-    player.play(loop, anchor);
+    const anchor = new TestNode();
+    player.play(loop, scriptAnchor(anchor));
     expect(heard).toHaveLength(1);
     player.update(1.9);
     expect(heard).toHaveLength(1);
@@ -83,20 +84,20 @@ describe('a self-calling zero-pause loop runs iteratively (UpdateScripts @ 0051b
     player.update(2);
     expect(heard).toHaveLength(3);
     // The queue holds the running copy only (each copy leaves once it has fired).
-    expect(player.queuedScripts(anchor)).toHaveLength(1);
+    expect(player.queuedScripts(scriptAnchor(anchor))).toHaveLength(1);
   });
 
   it('a long freeze replays every missed iteration without recursing (the live RangeError)', () => {
     const { player, heard } = harness(new Map([[LOOP, loop]]));
-    const anchor = new Object3D();
-    player.play(loop, anchor);
+    const anchor = new TestNode();
+    player.play(loop, scriptAnchor(anchor));
     // 20 000 overdue iterations: pre-fix this nested ~4 frames per iteration and overflowed.
     expect(() => player.update(2 * 20_000 + 1)).not.toThrow();
     expect(heard.length).toBeLessThanOrEqual(1 + MAX_SCRIPT_HOOKS_PER_PASS);
     drain(player, heard);
     // Iterations started at 0, 2, …, 40 000: every one fired its sound, once.
     expect(heard).toHaveLength(20_001);
-    expect(player.queuedScripts(anchor)).toHaveLength(1);
+    expect(player.queuedScripts(scriptAnchor(anchor))).toHaveLength(1);
   });
 });
 
@@ -109,8 +110,8 @@ describe('a mutually-calling pair alternates, iteratively', () => {
 
   it('a, b, a, b … across a long freeze, none skipped or doubled', () => {
     const { player, heard } = harness(new Map([[A, a], [B, b]]));
-    const anchor = new Object3D();
-    player.play(a, anchor);
+    const anchor = new TestNode();
+    player.play(a, scriptAnchor(anchor));
     expect(() => player.update(2.8 * 9_000 + 1)).not.toThrow();
     drain(player, heard);
     expect(heard).toHaveLength(9_001);
@@ -124,8 +125,8 @@ describe('a zero-length zero-pause loop (no DAT has one; retail would never leav
 
   it('play() returns after one pass budget instead of hanging or overflowing, and later passes go on', () => {
     const { player, heard } = harness(new Map([[Z, z]]));
-    const anchor = new Object3D();
-    expect(() => player.play(z, anchor)).not.toThrow();
+    const anchor = new TestNode();
+    expect(() => player.play(z, scriptAnchor(anchor))).not.toThrow();
     // Two hooks per iteration: half the budget's worth of sounds.
     expect(heard).toHaveLength(MAX_SCRIPT_HOOKS_PER_PASS / 2);
     player.update(0.016);
@@ -143,8 +144,8 @@ describe('ordinary nested CallPES timing is unchanged', () => {
       { t: 0, hook: sound(0x10) }, { t: 0, hook: callPes(NESTED) }, { t: 0, hook: sound(0x11) }, { t: 1, hook: sound(0x12) },
     ]);
     const { player, heard } = harness(new Map([[NESTED, nested]]));
-    const anchor = new Object3D();
-    player.play(outer, anchor);
+    const anchor = new TestNode();
+    player.play(outer, scriptAnchor(anchor));
     expect(heard).toEqual([0x10, 0x11]);
     player.update(1);
     expect(heard).toEqual([0x10, 0x11, 0x12, 0x20]);
@@ -155,15 +156,15 @@ describe('ordinary nested CallPES timing is unchanged', () => {
   it('pause 0 on an idle object: the nested t=0 hooks fire inside the same play() call', () => {
     const outer = script(OUTER, [{ t: 0, hook: callPes(NESTED) }]);
     const { player, heard } = harness(new Map([[NESTED, nested]]));
-    player.play(outer, new Object3D());
+    player.play(outer, scriptAnchor(new TestNode()));
     expect(heard).toEqual([0x20]);
   });
 
   it('pause ≥ F_EPSILON: a CallPES ramp coming due fires the nested t=0 hooks in that same update', () => {
     const outer = script(OUTER, [{ t: 0, hook: callPes(NESTED, 2) }]);
     const { player, heard } = harness(new Map([[NESTED, nested]]), { rollDice: (_a: number, max: number) => max * 0.5 });
-    const anchor = new Object3D();
-    player.play(outer, anchor);
+    const anchor = new TestNode();
+    player.play(outer, scriptAnchor(anchor));
     player.update(0.99);
     expect(heard).toEqual([]);
     player.update(0.01); // the rolled 1 s is over: CallPESInternal → play_script_internal → UpdateScripts, one tick
@@ -175,8 +176,8 @@ describe('ordinary nested CallPES timing is unchanged', () => {
 
   it('an animation hook (executeHook) CallPES with no pause fires the nested t=0 hooks at once', () => {
     const { player, heard } = harness(new Map([[NESTED, nested]]));
-    const anchor = new Object3D();
-    player.executeHook(callPes(NESTED) as never, anchor);
+    const anchor = new TestNode();
+    player.executeHook(callPes(NESTED) as never, scriptAnchor(anchor));
     expect(heard).toEqual([0x20]);
     player.update(0.5);
     expect(heard).toEqual([0x20, 0x21]);
@@ -187,8 +188,8 @@ describe('ordinary nested CallPES timing is unchanged', () => {
     const DEF = 0x33000941;
     const def = script(DEF, [{ t: 0, hook: sound(0x30) }, { t: 1, hook: { hookType: AnimationHookType.DefaultScript, direction: 0 } }]);
     const { player, heard } = harness(new Map(), { resolveDefaultScript: () => def });
-    const anchor = new Object3D();
-    player.executeHook({ hookType: AnimationHookType.DefaultScript, direction: 0 } as never, anchor);
+    const anchor = new TestNode();
+    player.executeHook({ hookType: AnimationHookType.DefaultScript, direction: 0 } as never, scriptAnchor(anchor));
     expect(heard).toEqual([0x30]);
     expect(() => player.update(1 * 5_000 + 0.5)).not.toThrow();
     drain(player, heard);
@@ -212,46 +213,19 @@ describe('a throwing hook cannot take the frame loop down', () => {
       loadEmitterInfo: () => null,
       getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
     });
-    const badAnchor = new Object3D();
-    const goodAnchor = new Object3D();
-    player.play(bad, badAnchor);
-    player.play(good, goodAnchor);
+    const badAnchor = new TestNode();
+    const goodAnchor = new TestNode();
+    player.play(bad, scriptAnchor(badAnchor));
+    player.play(good, scriptAnchor(goodAnchor));
     expect(() => player.update(1)).not.toThrow();
     expect(heard).toEqual([0x600d]);
-    expect(player.queuedScripts(badAnchor)).toHaveLength(0);
+    expect(player.queuedScripts(scriptAnchor(badAnchor))).toHaveLength(0);
     expect(() => player.update(1)).not.toThrow();
     expect(reportError).toHaveBeenCalledTimes(1);
     // And from a play() a message handler makes:
-    expect(() => player.play(script(BAD, [{ t: 0, hook: sound(0xbad) }]), badAnchor)).not.toThrow();
+    expect(() => player.play(script(BAD, [{ t: 0, hook: sound(0xbad) }]), scriptAnchor(badAnchor))).not.toThrow();
     expect(reportError).toHaveBeenCalledTimes(1); // same message: reported once
     vi.unstubAllGlobals();
-  });
-});
-
-describe('transferAnchor onto a mesh that already has scripts rebases the clock', () => {
-  it('the old queue keeps its timing on the new mesh and fired hooks do not fire again', () => {
-    const OLD = 0x33000961;
-    const NEW = 0x33000962;
-    const old = script(OLD, [{ t: 0, hook: sound(0x40) }, { t: 1, hook: sound(0x41) }]);
-    const fresh = script(NEW, [{ t: 5, hook: sound(0x50) }]);
-    const { player, heard } = harness(new Map());
-    const from = new Object3D();
-    const to = new Object3D();
-    // An old mesh that has been in the world a long time (its clock ran far).
-    player.play(script(0x33000963, [{ t: 0, hook: sound(0x3f) }, { t: 500, hook: sound(0x3f) }]), from);
-    player.update(400);
-    player.play(old, from); // queued after the long one: start 500
-    player.play(fresh, to); // the rebuilt mesh got its own script first (its clock is 0)
-    player.transferAnchor(from, to);
-    heard.length = 0;
-    player.update(99.5); // 0.5 s before the long script's last hook, on either clock
-    // The new mesh's own script ran first (t=5); the long script's fired t=0 hook did not repeat.
-    expect(heard).toEqual([0x50]);
-    player.update(0.5);
-    // t=500 on the old clock: the long script ends, and `old` starts, the same tick.
-    expect(heard).toEqual([0x50, 0x3f, 0x40]);
-    player.update(1);
-    expect(heard).toEqual([0x50, 0x3f, 0x40, 0x41]);
   });
 });
 
@@ -316,12 +290,12 @@ for (const { era, path, ac1999 } of ERAS) {
         loadScript: (id) => scripts.get(id >>> 0) ?? null,
         rollDice: (_min, max) => max,
       });
-      const anchors = ids.map(() => new Object3D());
-      ids.forEach((id, i) => player.play(scripts.get(id)!, anchors[i]));
+      const anchors = ids.map(() => new TestNode());
+      ids.forEach((id, i) => player.play(scripts.get(id)!, scriptAnchor(anchors[i])));
       expect(() => player.update(12 * 3600)).not.toThrow();
       for (let pass = 0; pass < 20; pass++) expect(() => player.update(0)).not.toThrow();
       // Each loop still has its running copy queued (none was dropped by an error).
-      for (const a of anchors) expect(player.queuedScripts(a).length).toBeGreaterThan(0);
+      for (const a of anchors) expect(player.queuedScripts(scriptAnchor(a)).length).toBeGreaterThan(0);
     });
   });
 }

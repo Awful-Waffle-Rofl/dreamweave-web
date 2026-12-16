@@ -1,7 +1,7 @@
 /**
  * Draw census (tools/draw-census.ts): the world assembler. Builds the shipped world around one spot in Node -
  * the real SceneManager, the real builders (terrain, landblock objects, scenery / statics / building pools,
- * interior cells, sky) and a real THREE.WebGLRenderer on the recording stub context
+ * interior cells, sky) and a no-op world canvas
  * (tests/_harness/stubGl.ts) - so three.js itself decides culling, groups, instancing and passes.
  *
  * v1 MIRRORS main.ts's world wiring (design decision: no upstream extraction, keep upstream diffs minimal).
@@ -12,14 +12,12 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import * as THREE from 'three';
 import { DatDatabase } from '../../../packages/dat-parser/src/DatDatabase.js';
 import { DatReader } from '../../../packages/dat-parser/src/DatReader.js';
 import { RegionDesc } from '../../../packages/dat-parser/src/file-types/RegionDesc.js';
 import { CellLandblock } from '../../../packages/dat-parser/src/file-types/CellLandblock.js';
 import { SceneManager } from '../../../packages/renderer/src/scene/SceneManager.js';
-import { installMirrorAwareCulling, type MirrorCullingRenderer } from '../../../packages/renderer/src/scene/WorldMirror.js';
-import { freezeStaticTransform } from '../../../packages/renderer/src/utils/freezeStatic.js';
+import type { WorldCanvas } from '../../../packages/renderer/src/scene/WorldCanvas.js';
 import { TextureManager } from '../../../packages/renderer/src/models/TextureManager.js';
 import { MaterialFactory } from '../../../packages/renderer/src/models/MaterialFactory.js';
 import { ModelRenderer } from '../../../packages/renderer/src/models/ModelRenderer.js';
@@ -28,27 +26,21 @@ import { DegradeLod } from '../../../packages/renderer/src/models/DegradeLod.js'
 import { detailTexturing } from '../../../packages/renderer/src/models/DetailTexturing.js';
 import { AppearanceManager } from '../../../packages/renderer/src/models/AppearanceManager.js';
 import { TerrainManager } from '../../../packages/renderer/src/terrain/TerrainManager.js';
-import { TERRAIN_CULL_DREAMWEAVE_DEFAULT } from '../../../packages/renderer/src/dreamweave/perf/terrainCull.js';
-import { OVERLAY_ARRAY_DREAMWEAVE_DEFAULT } from '../../../packages/renderer/src/dreamweave/perf/overlayArray.js';
-import { TerrainRenderer, terrainMaterialHooks } from '../../../packages/renderer/src/terrain/TerrainRenderer.js';
-import { SceneryInstancer } from '../../../packages/renderer/src/terrain/SceneryInstancer.js';
-import { SceneryInstancePool } from '../../../packages/renderer/src/terrain/SceneryInstancePool.js';
+import { TerrainStreamer } from '../../../packages/renderer/src/terrain/TerrainStreamer.js';
+import { LandblockEvents } from '@ac/world-geom/records/landblockEvents.js';
+import { createSceneryModelGate } from '../../../packages/renderer/src/world/sceneryModelGate.js';
 import { EnvCellRenderer } from '../../../packages/renderer/src/world/EnvCellRenderer.js';
 import { DungeonCollision } from '../../../packages/renderer/src/world/DungeonCollision.js';
 import { resolveObjectPhysics, type ObjectPhysicsModel } from '../../../packages/renderer/src/world/ObjectCollision.js';
-import { LandblockObjectStreamer, type BlockInstancePool } from '../../../packages/renderer/src/world/LandblockObjectStreamer.js';
+import { LandblockObjectStreamer } from '../../../packages/renderer/src/world/LandblockObjectStreamer.js';
 import { createLandblockSceneryBuilder } from '../../../packages/renderer/src/world/LandblockScenery.js';
 import { normalizeLandscapeDrawDistance } from '../../../packages/renderer/src/world/LandscapeDrawDistance.js';
 import { SkyboxRenderer } from '../../../packages/renderer/src/effects/SkyboxRenderer.js';
-import { createViewerLight } from '../../../packages/renderer/src/effects/ViewerLight.js';
-import { recordTerrainMaterial } from '../../../packages/renderer/src/dreamweave/gfx/water/registry.js';
-import { gfxStreamerDeps } from '../../../packages/renderer/src/dreamweave/gfx/worldHooks.js';
 import { installEnhancedGraphics, GFX_DEBUG_TOOLS, type GfxInstallation } from '../../../packages/renderer/src/dreamweave/gfx/install.js';
-import { createGfxWorldEnv, createReflectablesSource } from '../../../packages/renderer/src/dreamweave/gfx/env.js';
+import { createGfxWorldEnv } from '../../../packages/renderer/src/dreamweave/gfx/env.js';
 import { createGfxSettings, presetEffects } from '../../../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
 import { createLandHeights } from '../../../packages/renderer/src/dreamweave/gfx/horizon/landHeights.js';
 import type { GfxController, GfxPreset } from '../../../packages/renderer/src/dreamweave/gfx/contract.js';
-import { createStubRenderer, type StubGl } from '../../../tests/_harness/stubGl.js';
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 
@@ -85,10 +77,6 @@ export interface CensusWorldOptions {
    * the physics models). Never set for a census. Kept as a cross-check aid: nothing in the census reads it.
    */
   nullPhysics?: boolean;
-  /** The pooled terrain meshes cull against the frustum (dreamweave/perf/terrainCull.ts). Default: the DreamWeave edition's default, on. */
-  terrainCull?: boolean;
-  /** The overlay pool folds its buckets into texture-array draws (dreamweave/perf/overlayArray.ts). Default: the DreamWeave edition's default, on (dreamweave/perf/overlayArray.ts). */
-  overlayArray?: boolean;
 }
 
 export interface Dats { portalDb: DatDatabase; cellDb: DatDatabase; regionDesc: RegionDesc }
@@ -114,11 +102,11 @@ export function openCensusDats(datRoot = join(REPO_ROOT, 'dat')): Dats {
 /** Everything the frame step (frame.ts) and the census need from an assembled world. */
 export interface CensusWorld {
   sceneManager: SceneManager;
-  renderer: THREE.WebGLRenderer;
-  stub: StubGl;
   dats: Dats;
   terrainManager: TerrainManager;
-  terrainRenderer: TerrainRenderer;
+  terrainStreamer: TerrainStreamer;
+  /** C3-tr: the landblock events record (the far-terrain scheme in force lives on it). */
+  landblockEvents: LandblockEvents;
   landblockObjects: LandblockObjectStreamer;
   envCellRenderer: EnvCellRenderer;
   setupModelRenderer: SetupModelRenderer;
@@ -127,16 +115,10 @@ export interface CensusWorld {
   textureManager: TextureManager;
   appearanceManager: AppearanceManager;
   degradeLod: DegradeLod;
-  sceneryPool: SceneryInstancePool;
-  staticsPool: SceneryInstancePool;
-  buildingsPool: SceneryInstancePool;
-  pooledBuildingMeshes: Set<THREE.Object3D>;
-  readonly pooledBuildingVersion: number;
   outdoorCollision: DungeonCollision;
   /** Entries each shown block handed each pool (the streamer's input, as landblock-content-census counts it). */
   entryCounts: { statics: Map<number, number>; buildings: Map<number, number>; scenery: Map<number, number> };
   skybox: SkyboxRenderer;
-  viewerLight: THREE.Object3D;
   options: CensusWorldOptions;
   /** Apply a tier's draw distance (main.ts:3229 applyLandscapeDrawDistance). */
   setDrawDistance(blocks: number): void;
@@ -156,14 +138,12 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
   // main.ts:2221-2227 - the scene manager with the shipped fog; initRenderer touches window, so the stub
   // renderer is assigned instead and given what initRenderer gives it (SceneManager.ts:172-179).
   const sceneManager = new SceneManager({ clearColor: 0x87ceeb, fogColor: 0x87ceeb, fogNear: 300, fogFar: 1800 });
-  const { renderer, stub } = createStubRenderer(CENSUS_VIEWPORT.width, CENSUS_VIEWPORT.height, { extensions: CENSUS_GL_EXTENSIONS });
-  installMirrorAwareCulling(renderer as unknown as MirrorCullingRenderer);
-  renderer.setClearColor(sceneManager.clearColor);
-  sceneManager.renderer = renderer;
+  // The census draws nothing on a canvas (acgl2 draws the rows in draw-census/acgl2.ts on the recording fake context): SceneManager only sizes the world canvas, so a no-op stand-in is all it needs.
+  sceneManager.renderer = { setSize() {}, setPixelRatio() {}, domElement: null } as unknown as WorldCanvas;
   sceneManager.resize(CENSUS_VIEWPORT.width, CENSUS_VIEWPORT.height);
 
   // main.ts:2334-2335, :2350-2352 - one TextureManager (shared portal; no highres companion: it swaps texels, never draws).
-  const textureManager = new TextureManager(portalDb, 2048, 4096, null);
+  const textureManager = new TextureManager(portalDb, 4096, null);
   const materialFactory = new MaterialFactory(portalDb, textureManager);
   const modelRenderer = new ModelRenderer(portalDb, materialFactory);
   const setupModelRenderer = new SetupModelRenderer(portalDb, modelRenderer);
@@ -183,45 +163,17 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
   const ldd = normalizeLandscapeDrawDistance(options.ldd);
   const terrainManager = new TerrainManager({ loadRadius: ldd, landHeightTable: regionDesc.landDefs.landHeightTable });
   terrainManager.init(cellDb, { read: (reader: DatReader) => CellLandblock.read(reader) });
-  const terrainRenderer = new TerrainRenderer(sceneManager.scene, terrainManager);
-  // main.ts applyTerrainCull: the DreamWeave edition culls the pooled terrain meshes against the frustum by default (dreamweave/perf/terrainCull.ts).
-  terrainRenderer.setTerrainFrustumCull(options.terrainCull ?? TERRAIN_CULL_DREAMWEAVE_DEFAULT);
-  // main.ts applyOverlayArray: the DreamWeave edition folds the overlay buckets into texture-array draws by default.
-  terrainRenderer.setOverlayArrayMerge(options.overlayArray ?? OVERLAY_ARRAY_DREAMWEAVE_DEFAULT);
-  // main.ts:2471 - DreamWeave Enhanced water records each terrain material's role as it is built.
-  terrainMaterialHooks.created = recordTerrainMaterial;
+  const landblockEvents = new LandblockEvents();
+  const terrainStreamer = new TerrainStreamer(terrainManager, landblockEvents);
 
   // main.ts:2490-2510 - terrain materials, blend and road overlays, detail surfaces (worldInline: whole DATs).
   const texMerge = regionDesc.terrainInfo.landSurfaces.texMerge;
   if (texMerge) {
     detailTexturing.loadSurfaces(texMerge, textureManager);
-    terrainRenderer.buildTerrainMaterials(texMerge.terrainDesc, textureManager, texMerge.baseTexSize);
-    terrainRenderer.buildTerrainBlendOverlays(texMerge, textureManager);
-    terrainRenderer.buildRoadOverlays(texMerge, textureManager);
   }
 
-  // main.ts:2515-2528 - the shared instancer and the root-level pools (frozen once attached).
-  const sceneryInstancer = new SceneryInstancer(modelRenderer, setupModelRenderer);
-  const poolAdd = (m: THREE.Object3D): void => { sceneManager.add(m); freezeStaticTransform(m); };
-  const poolRemove = (m: THREE.Object3D): void => { sceneManager.scene.remove(m); };
-  const sceneryPool = new SceneryInstancePool(sceneryInstancer, 'sceneryinst', poolAdd, poolRemove, { lod: degradeLod });
-  const staticsPool = new SceneryInstancePool(sceneryInstancer, 'staticinst', poolAdd, poolRemove, { lod: degradeLod });
-  // main.ts:2539-2542 - cell furniture through the shared instancer and the degrade system.
-  envCellRenderer.setInstancer(sceneryInstancer);
-  envCellRenderer.setDegradeLod(degradeLod);
-  // main.ts:2543-2562 - building shells: their own building-pass instancer, detail variants, tracked for the mirror.
-  const pooledBuildingMeshes = new Set<THREE.Object3D>();
-  let pooledBuildingVersion = 0;
-  const buildingInstancer = new SceneryInstancer(
-    { createMesh: (id: number) => modelRenderer.createMesh(id, undefined, undefined, true) },
-    setupModelRenderer,
-  );
-  const buildingsPool = new SceneryInstancePool(
-    buildingInstancer, 'bldginst',
-    (m) => { sceneManager.add(m); pooledBuildingMeshes.add(m); pooledBuildingVersion++; },
-    (m) => { sceneManager.scene.remove(m); pooledBuildingMeshes.delete(m); pooledBuildingVersion++; },
-    { materialFor: (m) => detailTexturing.variantOf(m, 'building'), lod: degradeLod, partDistanceOnly: true },
-  );
+  // The scenery builder's model check (the world's scenery, statics and buildings are acgl2's: no three pools).
+  const sceneryHasModel = createSceneryModelGate({ loadSetupModel: (id) => setupModelRenderer.loadSetupModel(id), hasGeometry: (id) => (modelRenderer.getGeometry(id)?.indices.length ?? 0) > 0 });
 
   // main.ts:2570-2588 - per-object physics models (no streamed misses here: whole DATs).
   const objectPhysicsCache = new Map<number, ObjectPhysicsModel | null>();
@@ -241,27 +193,15 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
   // main.ts:2593 - the outdoor collision world the streamer registers into (surface-cell containment reads it).
   const outdoorCollision = new DungeonCollision();
   const warn = { warn: (): void => {} };
-  // Census-only: count the entries each shown block hands each pool (the streamer sees the real pool behind it).
+  // C3-sc: the streamer no longer feeds these pools (acgl2 draws the statics, scenery and building shells from the dats), so they stay empty and the entry counts
+  // stay zero. This three-side census is compile-fixed only; D1 / T2 delete it.
   const entryCounts = { statics: new Map<number, number>(), buildings: new Map<number, number>(), scenery: new Map<number, number>() };
-  const counted = (pool: SceneryInstancePool, m: Map<number, number>): BlockInstancePool => ({
-    addBlock: (k, e) => { m.set(k, e.length); pool.addBlock(k, e); },
-    removeBlock: (k) => { m.delete(k); pool.removeBlock(k); },
-    setVisible: (v) => pool.setVisible(v),
-  });
 
   // main.ts:2650-2704 - the landblock object streamer. Not mirrored: staticScripts (particles and sounds only,
   // excluded from the census), blockData / trackMisses (streamed DATs only), rendererWarmup.noteAdded (compiles,
   // never draws). Unlimited budget (budgetMs) so a pump settles the ring at once, as landblock-content-census does.
   const landblockObjects = new LandblockObjectStreamer({
     cellDb,
-    addToScene: (o) => { sceneManager.add(o); },
-    removeFromScene: (o) => { sceneManager.scene.remove(o); },
-    setTerrainVisible: (v) => terrainRenderer.setLandscapeVisible(v),
-    instancer: sceneryInstancer,
-    buildingInstancer,
-    sceneryPool: counted(sceneryPool, entryCounts.scenery),
-    staticsPool: counted(staticsPool, entryCounts.statics),
-    buildingsPool: counted(buildingsPool, entryCounts.buildings),
     envCells: envCellRenderer,
     setupModels: setupModelRenderer,
     models: modelRenderer,
@@ -271,18 +211,16 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
     ...(regionDesc.sceneInfo ? {
       buildScenery: createLandblockSceneryBuilder({
         cellDb, portalDb, regionDesc,
-        hasModel: (id) => sceneryInstancer.hasModel(id),
+        hasModel: sceneryHasModel,
         objectPhysics,
         collision: outdoorCollision,
         warn,
       }),
     } : {}),
     warn,
-    onCollisionMeshesChanged: () => {},
+    
     loadRadius: ldd,
     budgetMs: 1e9,
-    // main.ts:2703 - the DreamWeave edition reports statics and unloads to the gfx hooks (Phase 3 lights).
-    ...gfxStreamerDeps(),
   });
 
   // main.ts:2747-2773 - sky, sun, ambient, viewer light, fog and background hand-over. The day group is pinned
@@ -290,25 +228,15 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
   const skybox = new SkyboxRenderer(regionDesc.skyInfo, regionDesc.gameTime);
   skybox.pinDayGroup(options.dayGroup ?? 0);
   skybox.updateTimeOfDay(options.timeOfDay ?? 0.5);
-  sceneManager.scene.add(skybox.skyObject);
-  sceneManager.scene.add(skybox.directionalLight);
-  sceneManager.scene.add(skybox.ambient);
-  const viewerLight = createViewerLight();
-  sceneManager.scene.add(viewerLight);
-  if (sceneManager.scene.fog) skybox.setFog(sceneManager.scene.fog as THREE.Fog);
-  if (sceneManager.scene.background instanceof THREE.Color) skybox.setSceneBackground(sceneManager.scene.background);
   // main.ts:2777-2787 - sky objects (clouds, sun, moons, stars), then the phase re-applied.
   skybox.initSkyObjects(modelRenderer);
-  if (skybox.skyObjectsGroup) sceneManager.scene.add(skybox.skyObjectsGroup);
   skybox.freezeTimeOfDay(options.timeOfDay ?? 0.5);
   skybox.updateTimeOfDay(options.timeOfDay ?? 0.5);
 
   const world: CensusWorld = {
-    sceneManager, renderer, stub, dats, terrainManager, terrainRenderer, landblockObjects, envCellRenderer,
+    sceneManager, dats, terrainManager, terrainStreamer, landblockEvents, landblockObjects, envCellRenderer,
     setupModelRenderer, modelRenderer, materialFactory, textureManager, appearanceManager, degradeLod,
-    sceneryPool, staticsPool, buildingsPool, pooledBuildingMeshes,
-    get pooledBuildingVersion() { return pooledBuildingVersion; },
-    outdoorCollision, entryCounts, skybox, viewerLight, options,
+    outdoorCollision, entryCounts, skybox, options,
     setDrawDistance(blocks: number): void {
       // main.ts:3229-3234 applyLandscapeDrawDistance (the frame step re-centres terrain and objects).
       const r = normalizeLandscapeDrawDistance(blocks);
@@ -360,7 +288,7 @@ export interface CensusGfx {
  */
 export function installCensusGfx(world: CensusWorld, preset: GfxPreset, serverObjects: (() => { getAllObjects(): Map<number, unknown> } | null) = () => null): CensusGfx {
   const controller = createGfxSettings({ storage: null, isSoftware: () => false });
-  const { terrainManager, terrainRenderer, textureManager, dats } = world;
+  const { terrainManager, terrainStreamer, textureManager, dats } = world;
   const horizonLand = createLandHeights({
     readBlock: (id) => terrainManager.readBlock(id),
     landHeightTable: () => terrainManager.getLandHeightTable(),
@@ -370,14 +298,10 @@ export function installCensusGfx(world: CensusWorld, preset: GfxPreset, serverOb
   const env = createGfxWorldEnv({
     skybox: world.skybox, setupModels: world.setupModelRenderer,
     serverObjects: serverObjects as never,
-    playerRoot: () => null, equipment: () => null,
-    indoorView: () => world.sceneManager.indoorView, terrain: () => terrainManager,
-    reflectables: createReflectablesSource(terrainRenderer, {
-      meshes: world.pooledBuildingMeshes, get version() { return world.pooledBuildingVersion; },
-    }),
+    equipment: () => null,
+    indoorView: () => null, terrain: () => terrainManager,
     sceneManager: world.sceneManager, effectiveDrawDistance: () => world.options.ldd,
-    loadedDrawDistance: () => (terrainRenderer.pendingVisualCount > 0 ? 0 : terrainManager.getLoadedRadius()),
-    terrainHost: () => terrainRenderer,
+    loadedDrawDistance: () => terrainManager.getLoadedRadius(),
     landHeights: () => horizonLand,
   });
   const debugBag: Record<string, unknown> = {};

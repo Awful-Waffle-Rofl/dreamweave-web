@@ -1,30 +1,16 @@
 /**
- * Enhanced Graphics (Wave B seam): what a phase's installer gets. Each phase registers its shader steps,
- * post passes, composite stages and frame hooks through this, and follows the effects in force through
- * `onEffects`; it never touches install.ts, the controller or main.ts.
+ * Enhanced Graphics (Wave B seam): what a phase's installer gets. Each phase registers its frame hooks
+ * through this, and follows the effects in force through `onEffects`; it never touches install.ts, the controller or main.ts.
  */
 import { NO_EFFECTS, type GfxEffects, type GfxState } from './contract.js';
 import type { GfxWorldEnv } from './env.js';
 import type { GfxPipeline } from './GfxPipeline.js';
-import type { RetailShaderRegistry } from './shaderRegistry.js';
-
-/** What a phase may do with the retail shader scaffold. */
-export interface GfxRuntimeShader extends Pick<RetailShaderRegistry, 'add'> {
-  /**
-   * Run `fn` with the scaffold uniforms at SCAFFOLD_DEFAULTS (the retail light line: no raw branch, retail's
-   * ceiling, no direct share), then put back exactly the values they had, also when `fn` throws. For an extra
-   * render inside a frame hook (the water mirror) that must not inherit the main camera's lighting state.
-   * Returns what `fn` returns.
-   */
-  retailOnly<T>(fn: () => T): T;
-}
 
 /** An effects listener: the effects in force, the world env, and the CHOSEN preset's effects (GfxState.chosenEffects). */
 export type GfxEffectsListener = (e: Readonly<GfxEffects>, env: GfxWorldEnv, chosen: Readonly<GfxEffects>) => void;
 
 export interface GfxRuntime {
-  readonly pipeline: Pick<GfxPipeline, 'addPass' | 'addFrameHook' | 'addCompositeStage'>;
-  readonly shader: GfxRuntimeShader;
+  readonly pipeline: Pick<GfxPipeline, 'addFrameHook'>;
   readonly env: () => GfxWorldEnv;
   /** The controller's state now (the active preset moves with a shed without the effect flags changing). */
   state(): GfxState;

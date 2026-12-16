@@ -11,10 +11,10 @@
  * retail scenery frame (ObjectDesc::GetObjFrame / ObjAlign → Frame::
  * set_heading), CPhysicsObj::obj_within_block and the has_building mask.
  * Behavioural throughout: real DungeonCollision / ObjectCollision /
- * SceneryGenerator / SceneryInstancer.
+ * SceneryGenerator / sceneryPlacementMatrix.
  */
+import { Mat4, Quat, Vec3 } from './_harness/testNode.js';
 import { describe, it, expect, beforeAll } from 'vitest';
-import * as THREE from 'three';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { makePlane } from '@ac/shared';
@@ -28,7 +28,7 @@ import {
   frameSetHeading, sceneryFrameQuat, vectorHeadingDegrees, buildingCellMask, generateScenery,
   type SceneryPlacement,
 } from '../packages/renderer/src/terrain/SceneryGenerator.js';
-import { SceneryInstancer } from '../packages/renderer/src/terrain/SceneryInstancer.js';
+import { sceneryPlacementMatrix } from '../packages/world-geom/src/sceneryPlacement.js';
 import { openDat } from './_harness/dat.js';
 
 type V3 = [number, number, number];
@@ -97,7 +97,7 @@ function place(dc: DungeonCollision, objId: number, origin = { x: 50, y: 50, z: 
  * true if the step is stopped short.
  */
 function blockedApproaching(dc: DungeonCollision, x: number, z: number, y = 0): boolean {
-  const [ax, az] = dc.getAdjustedMovement(new THREE.Vector3(x, y, z - 3), 0, 2.4);
+  const [ax, az] = dc.getAdjustedMovement(new Vec3(x, y, z - 3), 0, 2.4);
   return !(ax === 0 && az === 2.4);
 }
 
@@ -129,7 +129,7 @@ describe('FindObjCollisions rules — which sources an object registers', () => 
     place(small, SETUP_BSP_AND_CYL, { x: 50, y: 50, z: 0 }, IDQ, 1);
     place(big, SETUP_BSP_AND_CYL, { x: 50, y: 50, z: 0 }, IDQ, 3);
     // The box's south wall: y = 50 − 1·scale. Step to 46.6 (body sphere reaches 47.08).
-    const step = (dc: DungeonCollision) => dc.getAdjustedMovement(new THREE.Vector3(50, 0, 45), 0, 1.6);
+    const step = (dc: DungeonCollision) => dc.getAdjustedMovement(new Vec3(50, 0, 45), 0, 1.6);
     expect(step(small)).toEqual([0, 1.6]); // wall at 49 — clear
     expect(step(big)[1]).toBe(0);          // wall at 47 (scale 3) — blocked
   });
@@ -164,7 +164,7 @@ describe('obstacle escape + step-up', () => {
   it('a body already overlapping a cylinder can move away or along it, never deeper', () => {
     const dc = new DungeonCollision();
     dc.addCylinderObstacle('c', 10, 10, 1);
-    const inside = new THREE.Vector3(10.8, 0, 10); // 0.8 from the axis, radsum ≈ 1.48
+    const inside = new Vec3(10.8, 0, 10); // 0.8 from the axis, radsum ≈ 1.48
     expect(dc.getAdjustedMovement(inside, 0.3, 0)).toEqual([0.3, 0]);      // outward
     expect(dc.getAdjustedMovement(inside, -0.3, 0)).toEqual([0, 0]);       // deeper
     const [tx, tz] = dc.getAdjustedMovement(inside, 0, 0.3);               // tangential: distance grows
@@ -175,7 +175,7 @@ describe('obstacle escape + step-up', () => {
   it('a body already overlapping a sphere can back out', () => {
     const dc = new DungeonCollision();
     dc.addSphereObstacle('s', 10, 0.5, 10, 1);
-    const inside = new THREE.Vector3(10.5, 0, 10);
+    const inside = new Vec3(10.5, 0, 10);
     expect(dc.getAdjustedMovement(inside, 0.4, 0)).toEqual([0.4, 0]);
     expect(dc.getAdjustedMovement(inside, -0.2, 0)).toEqual([0, 0]);
   });
@@ -184,11 +184,11 @@ describe('obstacle escape + step-up', () => {
     const low = new DungeonCollision();
     low.addCylinderObstacle('c', 10, 10, 0.5, 0, 0.1);
     // Dest 0.9 m from the axis < radsum 0.98: the feet sphere touches it.
-    expect(low.getAdjustedMovement(new THREE.Vector3(10, 0, 8.5), 0, 0.6)).toEqual([0, 0.6]);
+    expect(low.getAdjustedMovement(new Vec3(10, 0, 8.5), 0, 0.6)).toEqual([0, 0.6]);
     expect(low.lastStepUp).toBeGreaterThan(0);
     const tall = new DungeonCollision();
     tall.addCylinderObstacle('c', 10, 10, 0.5, 0, 3);
-    expect(tall.getAdjustedMovement(new THREE.Vector3(10, 0, 8.5), 0, 0.6)).toEqual([0, 0]);
+    expect(tall.getAdjustedMovement(new Vec3(10, 0, 8.5), 0, 0.6)).toEqual([0, 0]);
   });
 });
 
@@ -217,7 +217,7 @@ describe('CPhysicsObj::obj_within_block', () => {
 describe('retail scenery frame — ObjectDesc::GetObjFrame / ObjAlign → Frame::set_heading', () => {
   it('identity base: a heading of h is a rotation about +Z by −h (heading 90 turns +Y to +X)', () => {
     const q = frameSetHeading(IDQ, 90);
-    const fwd = new THREE.Vector3(0, 1, 0).applyQuaternion(new THREE.Quaternion(q.x, q.y, q.z, q.w));
+    const fwd = new Vec3(0, 1, 0).applyQuaternion(new Quat(q.x, q.y, q.z, q.w));
     expect(fwd.x).toBeCloseTo(1, 6);
     expect(fwd.y).toBeCloseTo(0, 6);
   });
@@ -229,7 +229,7 @@ describe('retail scenery frame — ObjectDesc::GetObjFrame / ObjAlign → Frame:
     const a = 0.3;
     const pitched = { w: Math.cos(a / 2), x: Math.sin(a / 2), y: 0, z: 0 }; // tilt +Y up about +X
     const q = frameSetHeading(pitched, 0);
-    const fwd = new THREE.Vector3(0, 1, 0).applyQuaternion(new THREE.Quaternion(q.x, q.y, q.z, q.w));
+    const fwd = new Vec3(0, 1, 0).applyQuaternion(new Quat(q.x, q.y, q.z, q.w));
     // set_heading builds (sin h, cos h, m_fl2gv[5] = sin a) and normalises it
     // (set_vector_heading) — so the kept pitch is asin(sin a / √(1 + sin²a)).
     expect(fwd.z).toBeCloseTo(Math.sin(a) / Math.sqrt(1 + Math.sin(a) ** 2), 6);
@@ -243,15 +243,16 @@ describe('retail scenery frame — ObjectDesc::GetObjFrame / ObjAlign → Frame:
     const n = { x: 0.3, y: -0.2, z: 0.93 };
     expect(sceneryFrameQuat(d, 123, n)).toEqual(frameSetHeading(d.baseLoc.orientation, vectorHeadingDegrees(-n.x, -n.y)));
   });
-  it('SceneryInstancer.placementMatrix draws the retail frame when the placement carries one', () => {
+  it('sceneryPlacementMatrix draws the retail frame when the placement carries one', () => {
     const q = frameSetHeading(IDQ, 45);
     const p = {
       objId: GFX_TREE, x: 1, y: 2, z: 3, scale: 1, heading: 45, desc: new ObjectDesc(), quat: q,
     } as SceneryPlacement;
-    const m = SceneryInstancer.placementMatrix(p, 0, 0);
-    const got = new THREE.Quaternion();
-    m.decompose(new THREE.Vector3(), got, new THREE.Vector3());
-    const want = new THREE.Quaternion(-q.x, -q.z, -q.y, q.w);
+    const els = new Float64Array(16);
+    sceneryPlacementMatrix(els, p, 0, 0);
+    const got = new Quat();
+    new Mat4().fromArray(Array.from(els)).decompose(new Vec3(), got, new Vec3());
+    const want = new Quat(-q.x, -q.z, -q.y, q.w);
     expect(Math.abs(got.dot(want))).toBeCloseTo(1, 6);
   });
 });
@@ -338,7 +339,7 @@ describe.skipIf(!existsSync(CELL) || !existsSync(PORTAL))('Holtburg south slope 
   });
 
   it('from the pinned position every heading moves (an overlapped obstacle never traps the body)', () => {
-    const pos = new THREE.Vector3(32512.21, groundY, 34446.81);
+    const pos = new Vec3(32512.21, groundY, 34446.81);
     for (let k = 0; k < 8; k++) {
       const a = (k / 8) * Math.PI * 2;
       const dx = Math.sin(a) * 0.5, dz = Math.cos(a) * 0.5;
@@ -349,7 +350,7 @@ describe.skipIf(!existsSync(CELL) || !existsSync(PORTAL))('Holtburg south slope 
   it('the trunk blocks at its DAT radius (1.53 · 0.6076 + body 0.48 ≈ 1.41 m), not the old 1.31 + 0.68 ≈ 1.99 m', () => {
     const cx = 0xa9 * 192 + tree.x, cz = 0xb3 * 192 + tree.y;
     const reach = 1.53 * tree.scale + 0.48;
-    const from = new THREE.Vector3(cx, groundY, cz - 2.5);
+    const from = new Vec3(cx, groundY, cz - 2.5);
     // Stop 1.6 m from the axis: inside the old invented reach, outside the DAT one.
     expect(dc.getAdjustedMovement(from, 0, 0.9)).toEqual([0, 0.9]);
     // Stop 1.3 m from the axis: inside the trunk's reach → blocked.

@@ -20,9 +20,9 @@
  *    cos(B.z t)·C.z) + offset
  *  - InitEnd bursts initial_particles (not total_particles)
  */
+import { TestTexture } from './_harness/testNode.js';
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
-import { ParticleSystem } from '@ac/renderer/effects/ParticleSystem.js';
+import { ParticleSystem, particleStats } from '@ac/renderer/effects/ParticleSystem.js';
 import type { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
 
 /** Live particle positions (three.js axes) read through the system's accessors. */
@@ -291,18 +291,14 @@ describe('FAITHFUL.604: ParticleSystem ACE-exact physics', () => {
     sys.dispose();
   });
 
-  it('supports sprite textures with additive blending', () => {
-    const tex = new THREE.DataTexture(new Uint8Array([255, 0, 255, 255]), 1, 1);
-    const sys = new ParticleSystem(makeInfo({ initialParticles: 1, maxParticles: 1 }), 0xffffff, {
-      map: tex,
-      additive: true,
-    });
-    const mat = sys.meshes[0].material as THREE.MeshLambertMaterial;
-    expect(mat.blending).toBe(THREE.AdditiveBlending);
-    expect(mat.map).toBe(tex);
-    // VISUAL.particle-surfaces-unlit — additive surfaces are never fogged (SetSurface @ 0059c4d0).
-    expect(mat.fog).toBe(false);
-    expect(mat.depthWrite).toBe(false);
+  it('a sprite texture with no HW GfxObj is not an untextured white square (whiteFallback)', () => {
+    const tex = new TestTexture(new Uint8Array([255, 0, 255, 255]), 1, 1);
+    const before = particleStats.whiteFallback;
+    const sys = new ParticleSystem(makeInfo({ initialParticles: 1, maxParticles: 1 }), 0xffffff, { map: tex, additive: true });
+    expect(particleStats.whiteFallback).toBe(before);
+    const bare = new ParticleSystem(makeInfo({ initialParticles: 1, maxParticles: 1 }));
+    expect(particleStats.whiteFallback).toBe(before + 1); // no sprite at all: the synthetic white square
+    bare.dispose();
     sys.dispose();
     tex.dispose();
   });

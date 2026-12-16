@@ -214,6 +214,8 @@ export interface LocalStreamPlanInput {
   sources: Readonly<Record<LocalDatRole, { readonly kind: string }>>;
   /** `isDreamWeave()`. */
   dreamweave: boolean;
+  /** acgl2 draws the world (always, in a DreamWeave boot: the install in main.ts). Not read: acgl2 follows the miss rule (a null read of a streamed file is "not yet", retried on arrival), so streaming and acgl2 coexist. Kept so the caller's argument list stays valid. */
+  acgl2Enabled?: boolean;
   base?: boolean;
 }
 

@@ -22,7 +22,6 @@
  */
 import { beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import { outdoorGroundY, traceGroundAlongPath, floorSearchFromY } from '../packages/renderer/src/world/outdoorGround.js';
 import { stepPlayerMovement, type MovementServices } from '../packages/renderer/src/player/OutdoorMovement.js';
@@ -82,7 +81,7 @@ describe.skipIf(!haveDat)('the Holtburg bowyer\'s doorway (A9B4 0x121 → 0x125 
   });
 
   it('head-on at x 103.8 the feet sphere meets the west jamb\'s edge: no move, collision normal = the wall\'s (south)', () => {
-    const pos = new THREE.Vector3(OX + 103.8, 66, OY + 140.3);
+    const pos = { x: OX + 103.8, y: 66, z: OY + 140.3 };
     // 0.05 m does not reach the edge yet (centre 0.50 m from it)…
     expect(dc.getAdjustedMovement(pos, 0, 0.05)).toEqual([0, 0.05]);
     // …0.1 m does (0.47 m < 0.48 − F_EPSILON): step up fails, the slide is zero.

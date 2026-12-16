@@ -241,7 +241,8 @@ export interface MissileSweepObject {
   worldX: number;
   worldY: number;
   worldZ: number;
-  mesh: { quaternion: { x: number; y: number; z: number; w: number }; scale: { x: number } } | null;
+  /** The object's record (its quaternion is three's x, y, z, w), or undefined when it has no mesh. */
+  record?: { readonly quat: ArrayLike<number>; readonly objScale: number };
 }
 
 /**
@@ -261,9 +262,9 @@ export function createServerObjectMissileSweep(physics: (setupId: number) => Obj
   const cache = new Map<number, { key: string; collision: DungeonCollision | null }>();
   return {
     sweep(obj, from, to, radius) {
-      if (!obj.mesh) return null;
-      const q = obj.mesh.quaternion, scale = obj.mesh.scale.x || 1;
-      const key = `${obj.setupId}|${obj.worldX}|${obj.worldY}|${obj.worldZ}|${q.x}|${q.y}|${q.z}|${q.w}|${scale}`;
+      if (!obj.record) return null;
+      const q = obj.record.quat, scale = obj.record.objScale || 1;
+      const key = `${obj.setupId}|${obj.worldX}|${obj.worldY}|${obj.worldZ}|${q[0]}|${q[1]}|${q[2]}|${q[3]}|${scale}`;
       let entry = cache.get(obj.guid);
       if (!entry || entry.key !== key) {
         const epoch = datMissEpoch();
@@ -272,7 +273,7 @@ export function createServerObjectMissileSweep(physics: (setupId: number) => Obj
         if (model) {
           collision = new DungeonCollision();
           const keys = addObjectCollision(collision, (kind, i) => `${kind}${i}`, model,
-            { x: obj.worldX, y: obj.worldZ, z: obj.worldY }, { w: q.w, x: -q.x, y: -q.z, z: -q.y }, scale, 0, 0);
+            { x: obj.worldX, y: obj.worldZ, z: obj.worldY }, { w: q[3], x: -q[0], y: -q[2], z: -q[1] }, scale, 0, 0);
           if (keys.length === 0) collision = null;
         }
         entry = { key, collision };

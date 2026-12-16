@@ -798,6 +798,10 @@ describe('the Edge launcher', () => {
       '--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2',
     ]);
     expect(edgeArgs({ port: 9345, window: '1280,800' }, 'x')).toContain('--mute-audio');
+    // the H5 compositing experiment: headed drops --headless=new, extra flags are appended (only `--` words); both unset leaves the lab's launch alone
+    const base = edgeArgs({ port: 9345, window: '1280,800' }, 'x', {});
+    expect(edgeArgs({ port: 9345, window: '1280,800' }, 'x', { PERF_EDGE_HEADED: '1' })).toEqual(base.filter((x) => x !== '--headless=new'));
+    expect(edgeArgs({ port: 9345, window: '1280,800' }, 'x', { PERF_EDGE_EXTRA_ARGS: '--enable-gpu-rasterization junk --disable-software-rasterizer' })).toEqual([...base, '--enable-gpu-rasterization', '--disable-software-rasterizer']);
     expect(profileWinPath('C:\\Users\\x\\Temp\\', 'dw-perf')).toBe('C:\\Users\\x\\Temp\\dw-perf');
   });
   it('parses arguments; the machine is required and never guessed; the alt PC waits longer by default', () => {

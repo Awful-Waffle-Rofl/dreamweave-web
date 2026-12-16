@@ -40,10 +40,10 @@ async function main(): Promise<void> {
     let prev = null;
     setInterval(() => {
       const o = som.objects.get(g), a = som.animatedObjects.get(g);
-      if (!o || !o.mesh) { rec.tl.push({ t: t(), missing: true }); return; }
-      const qs = o.mesh.children.filter((c) => /^part_\\d+$/.test(c.name)).map((c) => c.quaternion.x + c.quaternion.y * 3 + c.quaternion.z * 5 + c.position.y * 7);
+      if (!o || !(o.record && o.record.geometry)) { rec.tl.push({ t: t(), missing: true }); return; }
+      const qs = (som.partFramesOf(g) ?? []).map((f) => f.orientation.x + f.orientation.y * 3 + f.orientation.z * 5 + f.origin.z * 7); // the part frames the record is written from (the part nodes are no longer posed)
       const sig = qs.reduce((s, v) => s + v, 0);
-      rec.tl.push({ t: t(), bound: a ? a.group === o.mesh : null, x: +o.worldX.toFixed(2), z: +o.worldZ.toFixed(2), anim: !!a, mm: a ? (a.motionManager.currentMotionId ?? a.motionManager.motion ?? 0).toString(16) : '-', action: a ? a.motionManager.isPlayingAction : null, poseDelta: prev === null ? 0 : +Math.abs(sig - prev).toFixed(4) });
+      rec.tl.push({ t: t(), x: +o.worldX.toFixed(2), z: +o.worldZ.toFixed(2), anim: !!a, mm: a ? (a.motionManager.currentMotionId ?? a.motionManager.motion ?? 0).toString(16) : '-', action: a ? a.motionManager.isPlayingAction : null, poseDelta: prev === null ? 0 : +Math.abs(sig - prev).toFixed(4) });
       prev = sig;
     }, 200);
     return { found: !!obj, animated: !!an, mt: obj ? (obj.motionTableId || 0).toString(16) : null, setup: obj ? obj.setupId.toString(16) : null, mmKeys: an ? Object.keys(an.motionManager).slice(0, 40).join(',') : null };
@@ -78,7 +78,7 @@ async function main(): Promise<void> {
   const rec = JSON.parse(await observer.page.evaluate('JSON.stringify(window.__rpa)') as string);
   console.log('appearance rebuilds of the mover seen by the observer:', rec.rebuilds);
   console.log('events', JSON.stringify(rec.ev));
-  console.log('timeline', rec.tl.map((r: Record<string, unknown>) => r.missing ? `${r.t}:missing` : `${r.t}:${r.x},${r.z} bound=${r.bound} mm=${r.mm} A=${r.action} Δ=${r.poseDelta}`).join(' | '));
+  console.log('timeline', rec.tl.map((r: Record<string, unknown>) => r.missing ? `${r.t}:missing` : `${r.t}:${r.x},${r.z} mm=${r.mm} A=${r.action} Δ=${r.poseDelta}`).join(' | '));
   await observer.browser.close();
   await mover.browser.close();
 }

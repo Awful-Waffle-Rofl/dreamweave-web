@@ -23,7 +23,6 @@
  */
 import { beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
 import { DungeonCollision, collisionKey } from '../packages/renderer/src/world/DungeonCollision.js';
 import { sphereIntersectsCell, sphereIntersectsCellBsp } from '../packages/renderer/src/world/cellContainment.js';
 import { outdoorGroundY, traceGroundAlongPath, floorSearchFromY, type OutdoorGroundSources } from '../packages/renderer/src/world/outdoorGround.js';
@@ -109,7 +108,7 @@ function world(outsidePortal: boolean): DungeonCollision {
 describe('a step up onto a building doorway\'s lip clears the shell\'s solid once a body sphere reaches the doorway cell', () => {
   it('the body outside the doorway steps up the lip (was: refused by the shell\'s solid)', () => {
     const dc = world(true);
-    const [dx, dz] = dc.getAdjustedMovement(new THREE.Vector3(-5.15, 0, 0), 0.1, 0);
+    const [dx, dz] = dc.getAdjustedMovement({ x: -5.15, y: 0, z: 0 }, 0.1, 0);
     expect(dx).toBeCloseTo(0.1, 9);
     expect(dz).toBe(0);
     expect(dc.lastStepUp).toBeGreaterThan(0);
@@ -117,7 +116,7 @@ describe('a step up onto a building doorway\'s lip clears the shell\'s solid onc
 
   it('a cell no building portal leads into does not clear it: the step is still refused', () => {
     const dc = world(false);
-    expect(dc.getAdjustedMovement(new THREE.Vector3(-5.15, 0, 0), 0.1, 0)).toEqual([0, 0]);
+    expect(dc.getAdjustedMovement({ x: -5.15, y: 0, z: 0 }, 0.1, 0)).toEqual([0, 0]);
   });
 });
 

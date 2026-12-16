@@ -20,7 +20,7 @@
  */
 import { describe, it, expect, beforeAll } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
+import { makeSom } from './_harness/somFixture.js';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import {
   RemotePhysicsObject, ConstraintManager, CREATURE_OUTSIDE_CONSTRAINT_DISTANCE_START, CREATURE_OUTSIDE_CONSTRAINT_DISTANCE_MAX,
@@ -82,10 +82,7 @@ function fakeAnimated() {
 }
 
 function rig() {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const som = new ServerObjectManager({ loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] }) } as any, {} as any, { add: () => {}, remove: () => {} } as any);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  (som as any).buildMesh = () => new THREE.Group();
+  const { som } = makeSom({ smr: { loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] }) }, numParts: 1 });
   som.setPlayerGuid(0x50000001);
   som.setTerrainCollision({ getHeightAt: () => 10 } as never);
   som.localPlayerPosition = () => ({ x: BASE_X + 100, z: BASE_Y + 110, y: 10, radius: 0.45, height: 1.8 });
@@ -240,7 +237,7 @@ describe.skipIf(!HAVE_DAT)('DAT: the sequence\'s root motion is how fast a chara
 
   it('sequenceRootVelocity: peace walk 2.6, run 4 × speed, magic walk ~1.2, sidestep from standing its cycle, strafe-run = run + 1.25 × speed (uncapped)', async () => {
     const { AnimatedEntity } = await import('../packages/renderer/src/animation/AnimatedEntity.js');
-    const e = new AnimatedEntity(new THREE.Group(), db);
+    const e = new AnimatedEntity(db);
     expect(e.initFromMotionTable(0x09000001)).toBe(true);
     const mm = e.motionManager;
     const t = mm.activeMotionTable!;
@@ -264,10 +261,10 @@ describe.skipIf(!HAVE_DAT)('DAT: the sequence\'s root motion is how fast a chara
   it('CameraController moves the local body by that root motion (W + C running: run + modifier, no cap); stateVelocity stays the jump\'s', async () => {
     const { AnimatedEntity } = await import('../packages/renderer/src/animation/AnimatedEntity.js');
     const { CameraController } = await import('../packages/renderer/src/scene/CameraController.js');
-    const e = new AnimatedEntity(new THREE.Group(), db);
+    const e = new AnimatedEntity(db);
     e.initFromMotionTable(0x09000001);
     const mm = e.motionManager;
-    const cc = new CameraController(new THREE.PerspectiveCamera(60, 1.6, 0.1, 1000));
+    const cc = new CameraController();
     cc.runRate = 2;
     cc.rootMotion = (s) => sequenceRootVelocity(mm.activeMotionTable!, STYLE, s, (id) => mm.loadAnimation(id));
     cc.simulateKeyDown('KeyW');
@@ -282,7 +279,7 @@ describe.skipIf(!HAVE_DAT)('DAT: the sequence\'s root motion is how fast a chara
 
   it('MotionManager.removeLinkAnimations: a playing Ready → Run link is dropped; the run cycle plays at once', async () => {
     const { AnimatedEntity } = await import('../packages/renderer/src/animation/AnimatedEntity.js');
-    const e = new AnimatedEntity(new THREE.Group(), db);
+    const e = new AnimatedEntity(db);
     e.initFromMotionTable(0x09000001);
     const mm = e.motionManager;
     mm.setForwardMotion(key(MotionCommand.RunForward), 1.5);

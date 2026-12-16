@@ -1,0 +1,218 @@
+/**
+ * Compiles and links the program family once, at init.
+ *
+ * Every shader is compiled and every program linked BEFORE any status is queried, so a driver with KHR_parallel_shader_compile
+ * works on all of them at once; `ready()` polls COMPLETION_STATUS_KHR (true at once when the extension is absent: the first
+ * status query then blocks, which is the unavoidable synchronous path). Programs are never relinked: uniform locations and
+ * block bindings are resolved once after the link succeeds (uniformBlockBinding is program state, not link state).
+ */
+import type { Capabilities } from './Capabilities.js';
+import { COMPLETION_STATUS_KHR } from './Capabilities.js';
+import type { ProgramSource } from '../shaders/index.js';
+import { gradeTwinFragment, hasGradeTwin } from '../shaders/gradeInline.js';
+import { UBO_BINDING_FRAME, UBO_BINDING_LIGHTS, UBO_BINDING_WATER, TEX_UNIT_WATER, WATER_SKY_CUBE_UNIT } from './Units.js';
+import { TEX_UNIT_MARKER, TEX_UNIT_PART_UV, TEX_UNIT_SKY_VEIL, TEX_UNIT_SKY_NOISE, TEX_UNIT_HAZE, TEX_UNIT_SHADOW, TEX_UNIT_DETAIL_BUILDING, TEX_UNIT_DETAIL_ENV, TEX_UNIT_ALPHA, TEX_UNIT_ARRAY, TEX_UNIT_BLOCKS, TEX_UNIT_CELLS, TEX_UNIT_PARTS, TEX_UNIT_SURFACES, TEX_UNIT_TERRAIN } from './Units.js';
+
+export interface LinkedProgram {
+  name: string;
+  handle: WebGLProgram;
+  uDraw: WebGLUniformLocation | null;
+  uMultiPart: WebGLUniformLocation | null;
+  uPass: WebGLUniformLocation | null;
+}
+
+/** The programs by name. While `useTwins` is on `get` hands out a program's grade twin when it has a linked one (the call sites are unchanged: they read `programs.get(name)`). */
+export class ProgramMap extends Map<string, LinkedProgram> {
+  readonly twins = new Map<string, LinkedProgram>();
+  useTwins = false;
+  override get(name: string): LinkedProgram | undefined {
+    if (this.useTwins) { const t = this.twins.get(name); if (t !== undefined) return t; }
+    return super.get(name);
+  }
+}
+
+interface Pending {
+  twin?: boolean;
+  src: ProgramSource;
+  vs: WebGLShader;
+  fs: WebGLShader;
+  program: WebGLProgram;
+}
+
+export class ProgramSet {
+  readonly programs = new ProgramMap();
+  private pending: Pending[] = [];
+  private twinPending: Pending[] = [];
+  private readonly allSources: ProgramSource[] = [];
+  private twinsOn = false;
+  private readonly base = { failure: null as string | null };
+  private readonly twin = { failure: null as string | null };
+
+  constructor(private readonly gl: WebGL2RenderingContext, private readonly caps: Capabilities, sources: ProgramSource[]) {
+    this.compile(sources);
+  }
+
+  /** Compile and link more programs (all started before any status is read); resolve them with `finish()`. */
+  compile(sources: ProgramSource[]): void {
+    this.allSources.push(...sources);
+    this.start(sources, this.pending, false);
+    if (this.twinsOn) this.compileTwins(sources);
+  }
+
+  /** Start the grade twins of the programs that have one (inline colour grade; see shaders/gradeInline.ts). Idempotent; later `compile` calls add their twins too. */
+  enableGradeTwins(): void {
+    if (this.twinsOn) return;
+    this.twinsOn = true;
+    this.compileTwins(this.allSources);
+  }
+
+  private compileTwins(sources: ProgramSource[]): void {
+    const twins: ProgramSource[] = [];
+    for (const src of sources) {
+      if (!hasGradeTwin(src.name)) continue;
+      try { twins.push({ ...src, fragment: gradeTwinFragment(src.fragment) }); } catch (e) {
+        // A source that cannot be wrapped is a twin failure (the grade falls back to the chain's stage), never a throw out of the frame.
+        this.twin.failure = this.twin.failure ?? `program ${src.name}: ${e instanceof Error ? e.message : String(e)}`;
+      }
+    }
+    this.start(twins, this.twinPending, true);
+  }
+
+  private start(sources: ProgramSource[], into: Pending[], twin: boolean): void {
+    const gl = this.gl;
+    for (const src of sources) {
+      const vs = gl.createShader(gl.VERTEX_SHADER)!;
+      gl.shaderSource(vs, src.vertex); gl.compileShader(vs);
+      const fs = gl.createShader(gl.FRAGMENT_SHADER)!;
+      gl.shaderSource(fs, src.fragment); gl.compileShader(fs);
+      const program = gl.createProgram()!;
+      gl.attachShader(program, vs); gl.attachShader(program, fs);
+      gl.linkProgram(program);
+      into.push({ src, vs, fs, program, twin });
+    }
+  }
+
+  /** True once every grade twin link has finished (always true without KHR_parallel_shader_compile; true with none pending). */
+  twinsReady(): boolean {
+    if (this.twinPending.length === 0) return true;
+    if (!this.caps.parallelShaderCompile) return true;
+    return this.twinPending.every((p) => this.gl.getProgramParameter(p.program, COMPLETION_STATUS_KHR) === true);
+  }
+
+  /** Twins are on and every one of them is linked (or the set has none to link). */
+  twinsLinked(): boolean { return this.twinsOn && this.twinPending.length === 0 && this.twin.failure === null; }
+
+  get twinFailure(): string | null { return this.twin.failure; }
+
+  /** Bind the twins (true) or the plain programs (false) from now on. Returns whether that changed what `programs.get` hands out. */
+  useGrade(on: boolean): boolean {
+    const changed = this.programs.useTwins !== on;
+    this.programs.useTwins = on;
+    return changed;
+  }
+
+  /** Plain programs of this set are still linking (their resolver, not the grade, owns the twins that were started beside them). */
+  get compiling(): boolean { return this.pending.length > 0; }
+
+  /** The grade twins have been asked for (and not freed since). */
+  get twinsAsked(): boolean { return this.twinsOn; }
+
+  /** Free the twins (a failed link, or the grade turned off for good); the plain programs are untouched. */
+  disposeTwins(): void {
+    // A deleted program that is still current stays the context's CURRENT_PROGRAM and WebGL refuses `useProgram` of it (see `dispose`): leave no twin of ours current.
+    const current = this.gl.getParameter(this.gl.CURRENT_PROGRAM) as WebGLProgram | null;
+    if (current !== null) {
+      let ours = false;
+      for (const p of this.programs.twins.values()) if (p.handle === current) ours = true;
+      for (const p of this.twinPending) if (p.program === current) ours = true;
+      if (ours) this.gl.useProgram(null);
+    }
+    this.programs.useTwins = false;
+    for (const p of this.programs.twins.values()) this.gl.deleteProgram(p.handle);
+    this.programs.twins.clear();
+    for (const p of this.twinPending) { this.gl.deleteShader(p.vs); this.gl.deleteShader(p.fs); this.gl.deleteProgram(p.program); }
+    this.twinPending = [];
+    this.twinsOn = false; // a later `compile` (the multi-draw programs) must not start twins nobody will resolve
+  }
+
+  /** True once every link has finished (always true without KHR_parallel_shader_compile). */
+  ready(): boolean {
+    if (this.pending.length === 0) return true;
+    if (!this.caps.parallelShaderCompile) return true;
+    return this.pending.every((p) => this.gl.getProgramParameter(p.program, COMPLETION_STATUS_KHR) === true);
+  }
+
+  /**
+   * Query the link results (blocking if a link is still running), resolve locations, free the shader objects.
+   * Returns null on success, else the first failure's log.
+   */
+  finish(): string | null { return this.resolve(false); }
+
+  /** Query the grade twins' link results (as `finish`); null on success. */
+  finishTwins(): string | null { return this.resolve(true); }
+
+  private resolve(twin: boolean): string | null {
+    const gl = this.gl;
+    const st = twin ? this.twin : this.base;
+    for (const p of twin ? this.twinPending : this.pending) {
+      if (st.failure) break;
+      if (!gl.getProgramParameter(p.program, gl.LINK_STATUS)) {
+        const vlog = gl.getShaderParameter(p.vs, gl.COMPILE_STATUS) ? '' : `vertex: ${(gl.getShaderInfoLog(p.vs) ?? '').trim()} `;
+        const flog = gl.getShaderParameter(p.fs, gl.COMPILE_STATUS) ? '' : `fragment: ${(gl.getShaderInfoLog(p.fs) ?? '').trim()} `;
+        st.failure = `program ${p.src.name} failed to link: ${vlog}${flog}${(gl.getProgramInfoLog(p.program) ?? '').trim()}`;
+        break;
+      }
+      const h = p.program;
+      const bind = (name: string, binding: number): void => {
+        const i = gl.getUniformBlockIndex(h, name);
+        if (i !== gl.INVALID_INDEX) gl.uniformBlockBinding(h, i, binding);
+      };
+      bind('Frame', UBO_BINDING_FRAME);
+      bind('Lights', UBO_BINDING_LIGHTS);
+      bind('Water', UBO_BINDING_WATER);
+      // Sampler uniforms are program state: set once now (the program must be current to set them).
+      const prev = gl.getParameter(gl.CURRENT_PROGRAM) as WebGLProgram | null;
+      gl.useProgram(h);
+      const setI = (name: string, v: number): void => { const l = gl.getUniformLocation(h, name); if (l) gl.uniform1i(l, v); };
+      setI('u_parts', TEX_UNIT_PARTS); setI('u_surfaces', TEX_UNIT_SURFACES); setI('u_tex', TEX_UNIT_ARRAY);
+      setI('u_terr', TEX_UNIT_TERRAIN); setI('u_alpha', TEX_UNIT_ALPHA); setI('u_cells', TEX_UNIT_CELLS); setI('u_blocks', TEX_UNIT_BLOCKS);
+      // The detail sampler: the cell programs read the ENVIRONMENT detail, the mesh programs the BUILDING detail (A4.6).
+      setI('u_hazeCube', TEX_UNIT_HAZE); setI('u_shMap', TEX_UNIT_SHADOW);
+      setI('u_skyNoise', TEX_UNIT_SKY_NOISE); setI('u_waField', TEX_UNIT_WATER); setI('u_waSkyCube', WATER_SKY_CUBE_UNIT);
+      setI('u_veilCube', TEX_UNIT_SKY_VEIL);
+      setI('u_marker', TEX_UNIT_MARKER); setI('u_partUv', TEX_UNIT_PART_UV);
+      setI('u_detail', p.src.name.startsWith('cell') ? TEX_UNIT_DETAIL_ENV : TEX_UNIT_DETAIL_BUILDING);
+      gl.useProgram(prev);
+      (twin ? this.programs.twins : this.programs).set(p.src.name, {
+        name: p.src.name, handle: h,
+        uDraw: gl.getUniformLocation(h, 'u_draw'),
+        uMultiPart: gl.getUniformLocation(h, 'u_multiPart'),
+        uPass: gl.getUniformLocation(h, 'u_pass'),
+      });
+    }
+    for (const p of twin ? this.twinPending : this.pending) { gl.deleteShader(p.vs); gl.deleteShader(p.fs); if (st.failure) gl.deleteProgram(p.program); }
+    if (twin) this.twinPending = []; else this.pending = [];
+    return st.failure;
+  }
+
+  get(name: string): LinkedProgram {
+    const p = this.programs.get(name);
+    if (!p) throw new Error(`ProgramSet: no program ${name}`);
+    return p;
+  }
+
+  dispose(): void {
+    this.disposeTwins(); // the twins' in-flight links too (their shaders and programs), before the plain programs go
+    for (const p of this.pending) { this.gl.deleteShader(p.vs); this.gl.deleteShader(p.fs); this.gl.deleteProgram(p.program); }
+    this.pending = [];
+    // A deleted program that is still current stays the context's CURRENT_PROGRAM, and WebGL refuses `useProgram` of it with INVALID_OPERATION: the
+    // next save/restore of the current program on this context (another Acgl2's self-check or `finish`, or a host's) would raise a GL error. Leave
+    // none of ours current.
+    const current = this.gl.getParameter(this.gl.CURRENT_PROGRAM) as WebGLProgram | null;
+    for (const p of this.programs.values()) {
+      if (p.handle === current) this.gl.useProgram(null);
+      this.gl.deleteProgram(p.handle);
+    }
+    this.programs.clear();
+  }
+}

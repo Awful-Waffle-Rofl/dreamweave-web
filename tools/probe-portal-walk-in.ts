@@ -85,8 +85,8 @@ console.log(`${ts()} in world`);
 await page.waitForTimeout(5000);
 await page.mouse.click(640, 200);
 
-const player = (): Promise<{ x: number; z: number; cell: string }> => ev(`(() => { const p = window.__ac.playerModel.position; const c = window.acDebug.collisionState(); return { x: +p.x.toFixed(2), z: +p.z.toFixed(2), cell: (c.cellId >>> 0).toString(16) }; })()`);
-const portalsNear = (wcid: number): Promise<{ guid: number; d: number; pos: unknown }[]> => ev(`(() => { const ac = window.__ac; const p = ac.playerModel.position; const out = [];
+const player = (): Promise<{ x: number; z: number; cell: string }> => ev(`(() => { const p = window.__ac.selfPos; const c = window.acDebug.collisionState(); return { x: +p.x.toFixed(2), z: +p.z.toFixed(2), cell: (c.cellId >>> 0).toString(16) }; })()`);
+const portalsNear = (wcid: number): Promise<{ guid: number; d: number; pos: unknown }[]> => ev(`(() => { const ac = window.__ac; const p = ac.selfPos; const out = [];
   for (const [g, o] of ac.serverObjectManager.getAllObjects()) if (o.weenieClassId === ${wcid} && (g >>> 0) >= 0x80000000) out.push({ guid: g >>> 0, d: +Math.hypot(o.worldX - p.x, o.worldZ - p.z).toFixed(2), pos: o.position });
   return out.sort((a, b) => a.d - b.d); })()`);
 const teleports = async (): Promise<number> => ev<number>(`window.__portalProbeTeleports || 0`);
@@ -172,7 +172,7 @@ if (run('brush')) {
   console.log(`${ts()} after strafe ${JSON.stringify(await player())}`);
   await page.waitForTimeout(1500);
   // The body's closest horizontal pass by the portal, sampled every 50 ms (render frame).
-  await ev(`(() => { window.__portalProbeMin = 1e9; window.__portalProbeTimer = setInterval(() => { const ac = window.__ac; const p = ac.playerModel.position;
+  await ev(`(() => { window.__portalProbeMin = 1e9; window.__portalProbeTimer = setInterval(() => { const ac = window.__ac; const p = ac.selfPos;
     for (const [g, o] of ac.serverObjectManager.getAllObjects()) if (o.weenieClassId === ${PORTAL} && (g >>> 0) >= 0x80000000 && !ac.gameUI.worldHiddenByPortalSpace)
       window.__portalProbeMin = Math.min(window.__portalProbeMin, Math.hypot(o.worldX - p.x, o.worldZ - p.z)); }, 50); })()`);
   await hold('KeyW', 2200);
@@ -187,7 +187,7 @@ if (run('graze')) {
     await spawn(PORTAL);
     await hold('KeyZ', strafeMs);
     await page.waitForTimeout(1500);
-    await ev(`(() => { window.__portalProbeMin = 1e9; window.__portalProbeTimer = setInterval(() => { const ac = window.__ac; const p = ac.playerModel.position;
+    await ev(`(() => { window.__portalProbeMin = 1e9; window.__portalProbeTimer = setInterval(() => { const ac = window.__ac; const p = ac.selfPos;
       for (const [g, o] of ac.serverObjectManager.getAllObjects()) if (o.weenieClassId === ${PORTAL} && (g >>> 0) >= 0x80000000 && !ac.gameUI.worldHiddenByPortalSpace)
         window.__portalProbeMin = Math.min(window.__portalProbeMin, Math.hypot(o.worldX - p.x, o.worldZ - p.z)); }, 20); })()`);
     const before = await teleports();
@@ -263,7 +263,7 @@ if (run('pass')) {
     await page.waitForTimeout(3000);
     await ev(`JSON.stringify(window.__acAgent.turn(${bearing}))`);
     await page.waitForTimeout(1500);
-    await ev(`(() => { window.__portalProbeMin = 1e9; window.__portalProbeMin3 = 1e9; window.__portalProbeTimer = setInterval(() => { const ac = window.__ac; const p = ac.playerModel.position;
+    await ev(`(() => { window.__portalProbeMin = 1e9; window.__portalProbeMin3 = 1e9; window.__portalProbeTimer = setInterval(() => { const ac = window.__ac; const p = ac.selfPos;
       for (const [g, o] of ac.serverObjectManager.getAllObjects()) if (o.weenieClassId === ${WCID} && !ac.gameUI.worldHiddenByPortalSpace) {
         const h = Math.hypot(o.worldX - p.x, o.worldZ - p.z); if (h < window.__portalProbeMin) { window.__portalProbeMin = h; window.__portalProbeDy = (o.worldY ?? 0) - p.y; } } }, 20); })()`);
     const start = await player(); const before = await teleports();

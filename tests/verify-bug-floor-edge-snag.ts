@@ -27,7 +27,6 @@
  * (verify-wall-hairline-step-retail.ts) pins that no wall lets the body deeper.
  */
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { DatDatabase } from '../packages/dat-parser/src/DatDatabase.ts';
 import { FileDatBytes } from '../packages/dat-parser/src/node/FileDatBytes.ts';
@@ -86,8 +85,8 @@ describe.skipIf(!haveEor)('Mountain Keep 0x01D2 (end of retail): the doorway 0x0
     col.setBodyCell(0x01d20294);
     for (const x of [68.81, 69.5, 70.5]) {
       for (const y of [-55.06, -55.02, -54.98]) {
-        expect(col.getAdjustedMovement(new THREE.Vector3(BX + x, 0, BY + y), 0, 0.0507)).toEqual([0, 0.0507]);
-        expect(col.getAdjustedMovement(new THREE.Vector3(BX + x, 0.01, BY + y), 0, 0.0507)).toEqual([0, 0.0507]);
+        expect(col.getAdjustedMovement({ x: BX + x, y: 0, z: BY + y }, 0, 0.0507)).toEqual([0, 0.0507]);
+        expect(col.getAdjustedMovement({ x: BX + x, y: 0.01, z: BY + y }, 0, 0.0507)).toEqual([0, 0.0507]);
       }
     }
     col.setBodyCell(0);
@@ -197,10 +196,10 @@ async function floorEdgeSweep(lb: number, dats?: Dats) {
         for (const d of [0.1, 0.06, 0.03, 0]) {
           const x = mx + side * nx * d, y = my + side * ny * d;
           col.setBodyCell(col.findCellContaining(x, y, e.z + col.lowerSphereHeight) || cellId);
-          const lifted = col.getAdjustedMovement(new THREE.Vector3(x, e.z + 0.01, y), ux * step, uy * step);
+          const lifted = col.getAdjustedMovement({ x: x, y: e.z + 0.01, z: y }, ux * step, uy * step);
           if (Math.hypot(lifted[0], lifted[1]) < step * 0.9) continue; // something else in the way
           out.steps++;
-          const at = col.getAdjustedMovement(new THREE.Vector3(x, e.z, y), ux * step, uy * step);
+          const at = col.getAdjustedMovement({ x: x, y: e.z, z: y }, ux * step, uy * step);
           // Refused, or taken only as a step up (a level floor has nothing to step onto; a step up also skips
           // the edge slide's precipice rule, so it walked bodies off ledges).
           if (Math.hypot(at[0], at[1]) < step * 0.9 || (col.lastStepUp ?? 0) > 0) out.snags.push(`(${(x % 192).toFixed(2)}, ${(y % 192).toFixed(2)}, ${e.z.toFixed(2)}) → (${ux.toFixed(2)}, ${uy.toFixed(2)})`);

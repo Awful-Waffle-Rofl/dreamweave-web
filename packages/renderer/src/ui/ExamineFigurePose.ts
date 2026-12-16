@@ -12,17 +12,15 @@
  * in when examined. The viewport draws one still frame of it: the first
  * frame of that cycle's first animation.
  *
- * Our examine figure is a clone of the live mesh, so its part transforms are
- * whatever the world animation last wrote; {@link poseExamineFigure} overwrites
- * them with that rest frame.
+ * The figure acgl2 draws is posed with that rest frame (`restFrames`, the part
+ * frames the view is given), never the frames the world animation last wrote.
  */
-import type * as THREE from 'three';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { datMissEpoch, noDatMissSince } from '@ac/dat-parser/streaming/DatMiss.js';
+import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
 import { Animation } from '@ac/dat-parser/file-types/Animation.js';
 import { MotionTable, type AnimData } from '@ac/dat-parser/file-types/MotionTable.js';
-import { collectPartObjects, applyPartTransforms } from '../animation/AnimatedEntity.js';
 
 /** `(style << 16) | substate` — the MotionTable cycles key (MotionManager.compositeKey). */
 function cycleKey(style: number, substate: number): number {
@@ -60,21 +58,18 @@ export class ExamineFigurePoser {
   constructor(private readonly portalDb: DatDatabase | null) {}
 
   /**
-   * Write the rest frame of `motionTableId`'s default state onto `group`'s
-   * part_N children. False (the clone left as it is) when the table, its
-   * default cycle or the animation is unavailable.
+   * The part frames of that rest frame (indexed by Setup part index, AC axes), or null when the table, its default cycle or the animation is unavailable.
+   * The animation's own array: read it, copy it to keep it.
    */
-  pose(group: THREE.Object3D, motionTableId: number): boolean {
+  restFrames(motionTableId: number): readonly Frame[] | null {
     const table = this.load(this.tables, motionTableId, (r) => new MotionTable(r));
-    if (!table) return false;
+    if (!table) return null;
     const animData = defaultCycleAnim(table);
-    if (!animData) return false;
+    if (!animData) return null;
     const anim = this.load(this.anims, animData.animId, (r) => new Animation(r));
-    if (!anim || anim.numFrames === 0) return false;
+    if (!anim || anim.numFrames === 0) return null;
     const frame = anim.partFrames[startFrameIndex(animData, anim.numFrames)];
-    if (!frame) return false;
-    applyPartTransforms(collectPartObjects(group), frame.frames);
-    return true;
+    return frame ? frame.frames : null;
   }
 
   private load<T>(cache: Map<number, T | null>, id: number, parse: (r: DatReader) => T): T | null {

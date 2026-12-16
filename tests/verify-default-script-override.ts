@@ -47,7 +47,6 @@
  * converted the last main.ts source pins.
  */
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
 import { parseCreateObject } from '@ac/network';
 import type { CreateObjectData } from '@ac/network';
 import { resolvePlayScript, creationScriptId, physicsDescDefaultScriptId } from '../packages/renderer/src/effects/PlayScriptResolve.js';
@@ -222,15 +221,8 @@ describe('FAITHFUL.376 — ServerObjectManager.createObject() propagates the ove
   }
 
   async function makeSOM() {
-    const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
-    const scene = { add: () => {}, remove: () => {} };
-    const setupModelRenderer = {
-      createSetupMeshWithOverrides: () => new THREE.Group(),
-      loadSetupModel: () => null,
-    };
-    const appearanceManager = { loadPaletteColors: () => null };
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const som = new ServerObjectManager(setupModelRenderer as any, appearanceManager as any, scene as any);
+    const { makeSom } = await import('./_harness/somFixture.js');
+    const { som } = makeSom({ setup: null, numParts: 1, appearance: 'palette' });
     return som;
   }
 

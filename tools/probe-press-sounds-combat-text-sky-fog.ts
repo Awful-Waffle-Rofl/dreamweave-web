@@ -216,11 +216,11 @@ async function main(): Promise<void> {
   await adminCommand(page, '@telepoi holtburg');
   await page.waitForTimeout(25_000);
   await page.mouse.move(700, 300);
-  const skyFog = `(() => { const p = window.__ac.physicsScriptPlayer; const out = [];
-    for (const s of p.skyEmitters) { const f = []; s.object3D.traverse((o) => { if (o.isMesh) f.push(o.material.fog); });
-      out.push({ name: s.object3D.name, fogEnabled: s.fogEnabled, additive: s.draws.map((d) => d.surface.additive), materialFog: f }); }
-    const sm = { fogged: 0, unfogged: 0 }; const g = window.__ac.skybox && window.__ac.skybox.skyObjectsGroup; if (g) g.traverse((o) => { if (o.isMesh) { if (o.material.fog) sm.fogged++; else sm.unfogged++; } });
-    return { override: p.skyFogOverrideActive, sceneFog: !!window.__ac.sceneManager.scene.fog, envFog: window.__ac.sceneManager.hasEnvironFog, skyObjectMeshes: sm, emitters: out }; })()`;
+  // Sky emitters are acgl2's (C5a): three builds none, so the fog state read is each sky particle layer's `partFogMode` (1 = unfogged, 2 = the override's depth rule).
+  const skyFog = `(() => { const g = window.__ac.acgl2 && typeof window.__ac.acgl2.debugInstance === 'function' ? window.__ac.acgl2.debugInstance() : null;
+    const out = g && g.skyParticles ? g.skyParticles.map((l, i) => ({ layer: i, partFogMode: l.partFogMode, emitters: l.stats.emitters })) : [];
+    const sm = { fogged: 0, unfogged: 0 }; const sl = window.__ac.skybox && window.__ac.skybox.layers; if (!sl) throw new Error('window.__ac.skybox.layers is missing (the sky layer record, C4-sk layer 2)'); for (const l of sl.layers) for (const p of l.parts) { if (sl.fogOverride && !p.additive) sm.fogged++; else sm.unfogged++; } /* C4-sk layer 4: no sky mesh; the record's parts (skyLayerPartFogged: fogOverride and not additive) */
+    return { sceneFog: !!window.__ac.skyFog.on, envFog: window.__ac.sceneManager.hasEnvironFog, skyObjectMeshes: sm, emitters: out }; })()`;
   const fogBefore = await page.evaluate(skyFog);
   await page.screenshot({ path: `${OUT}/sky-before.jpg` });
   await adminCommand(page, '@setlbenviron RedFog');
@@ -239,7 +239,7 @@ async function main(): Promise<void> {
   // ── 2. no floating combat text ───────────────────────────────────
   await adminCommand(page, '@create 7089');
   await page.waitForTimeout(4000);
-  const drudge = await page.evaluate(`(() => { const me = window.__ac.playerModel.position;
+  const drudge = await page.evaluate(`(() => { const me = window.__ac.selfPos;
     const o = [...window.__ac.serverObjectManager.objects.values()].filter((o) => /drudge/i.test(o.name || ''))
       .sort((a, b) => Math.hypot(a.worldX - me.x, a.worldZ - me.z) - Math.hypot(b.worldX - me.x, b.worldZ - me.z))[0];
     return o ? { guid: o.guid, name: o.name, d: Math.hypot(o.worldX - me.x, o.worldZ - me.z) } : null; })()`) as { guid: number; name: string; d: number } | null;

@@ -1,7 +1,7 @@
 /**
  * DreamWeave perf (release-frame split): the shared parser for the split's
  * per-candidate URL switches (`?drainslice=`, and the later
- * `?collisionfirst=` / `?terrainslice=` / `?firstpumpskip=` /
+ * `?collisionfirst=` / `?firstpumpskip=` /
  * `?audioearly=`). The same shape as ArrivalRing's arrivalSliceOn:
  *
  *   - `0` / `false` / `off` / `no` turns the switch off on every build;
@@ -67,35 +67,10 @@ export const DRAIN_SLICE_DREAMWEAVE_DEFAULT = false;
 /** `?drainslice=`: the session gate's backlog drains in budgeted frame slices (dreamweave/perf/DrainSlice.ts). */
 export const drainSliceOn: () => boolean = pagePerfSwitch('drainslice', DRAIN_SLICE_DREAMWEAVE_DEFAULT);
 
-/** W1 (batched cover warm, dw-web-warmup-split-design 7.1): on in DreamWeave after M1 on the front-door path
- *  (worst login frame -54% at L4, -58% at L1, no hard fail; dw-web-warm-m1-results.md). `?warmslice=0` turns it off. */
-export const WARM_SLICE_DREAMWEAVE_DEFAULT = true;
-
-/** `?warmslice=`: the cover warm compiles the scene in budgeted batches and gates its sweep (RendererWarmupOptions.coverBatches). */
-export const warmSliceOn: () => boolean = pagePerfSwitch('warmslice', WARM_SLICE_DREAMWEAVE_DEFAULT);
-
-/**
- * `?warmcensus=`: the debug warm census (dreamweave/perf/WarmCensus.ts, step W0). Off by default in every edition; `=1` is honoured only where URL
- * overrides are. It wraps the renderer's compile, render and initTexture, so its own overhead is NOT quantified: frame-time arms must run
- * with it OFF, and any frame row read from a census-on run is labelled "census on".
- */
-export const WARM_CENSUS_DREAMWEAVE_DEFAULT = false;
-export const warmCensusOn: () => boolean = pagePerfSwitch('warmcensus', WARM_CENSUS_DREAMWEAVE_DEFAULT);
-
-/**
- * Perf-lab candidate 3 (oneprog, dreamweave/perf/oneProgramMesh.ts): a server object's opaque double-sided sub-meshes draw FrontSide with a reversed
- * copy of each triangle, so a part's sub-meshes share one shader program and one cull state. Pixels are meant to be unchanged. On in DreamWeave
- * pending the in-game A/B; `?oneprog=0` restores the old sub-meshes.
- */
-export const ONE_PROG_DREAMWEAVE_DEFAULT = true;
-
-/** `?oneprog=`: build a server object's opaque double-sided sub-meshes FrontSide (ModelRenderer.createMesh `oneProgram`). */
-export const oneProgOn: () => boolean = pagePerfSwitch('oneprog', ONE_PROG_DREAMWEAVE_DEFAULT);
-
 /**
  * Perf-lab candidate (elideparts, models/ElidedParts.ts): a server object's never-drawn placeholder parts (a human's 17 parts of GfxObj 0x010001EC)
- * stay out of the scene graph and DegradeLod until something needs the node (a particle emitter on the part). Pixels are unchanged: those parts
- * can never draw. On in DreamWeave; `?elideparts=0` builds every part as before.
+ * are not live slots of the object's record (acgl2 never files them) unless something needs the part (a particle emitter on it). Pixels are unchanged: those parts
+ * can never draw. On in DreamWeave; `?elideparts=0` makes every placement part live as before.
  */
 export const ELIDE_PARTS_DREAMWEAVE_DEFAULT = true;
 
@@ -105,7 +80,7 @@ let elidePartsOverride: boolean | null = null;
 /** Tools and tests: force the switch on or off (null: the page's). The draw census runs in no edition, so it forces the DreamWeave default. */
 export function setElidePartsOverride(on: boolean | null): void { elidePartsOverride = on; }
 
-/** `?elideparts=`: a server object's never-drawn parts are dormant (SetupModelRenderer.createSetupMeshWithOverrides `elideNeverDrawn`). */
+/** `?elideparts=`: a server object's never-drawn parts are not live on its record (ServerObjectManager asks SetupModelRenderer.livePartIndices with `elide` true), and the nametag height skips them (NametagHeight.nametagDegrade). */
 export const elidePartsOn: () => boolean = () => elidePartsOverride ?? elidePartsPage();
 
 /**
@@ -116,3 +91,20 @@ export const elidePartsOn: () => boolean = () => elidePartsOverride ?? elidePart
  */
 export const BLACK_FRAME_DREAMWEAVE_DEFAULT = false;
 export const blackFrameOn: () => boolean = pagePerfSwitch('blackframe', BLACK_FRAME_DREAMWEAVE_DEFAULT);
+
+/** The outdoor doorway cull (world-geom doorwayCull.ts; fdf0e334 parity): on in DreamWeave; `?doorwaycull=0` stands it down. */
+export const DOORWAY_CULL_DREAMWEAVE_DEFAULT = true;
+const doorwayCullPage: () => boolean = pagePerfSwitch('doorwaycull', DOORWAY_CULL_DREAMWEAVE_DEFAULT);
+let doorwayCullOverride: boolean | null = null;
+/** Tools: force the cull on or off at runtime (null: the page's switch). `acDebug.setDoorwayCull` calls it; the same-frame doorway A/B (tools/acgl2-doorway-twin.ts) flips it between captures of one frame. */
+export function setDoorwayCullOverride(on: boolean | null): void { doorwayCullOverride = on; }
+export const doorwayCullOverrideValue = (): boolean | null => doorwayCullOverride;
+export const doorwayCullOn: () => boolean = () => doorwayCullOverride ?? doorwayCullPage();
+/** The planes stage of that cull (fdf0e334 `?doorwayplanes=`): on in DreamWeave; `?doorwayplanes=0` leaves the rectangle stages alone. */
+export const DOORWAY_PLANES_DREAMWEAVE_DEFAULT = true;
+const doorwayPlanesPage: () => boolean = pagePerfSwitch('doorwayplanes', DOORWAY_PLANES_DREAMWEAVE_DEFAULT);
+let doorwayPlanesOverride: boolean | null = null;
+/** As `setDoorwayCullOverride`, for the planes stage. */
+export function setDoorwayPlanesOverride(on: boolean | null): void { doorwayPlanesOverride = on; }
+export const doorwayPlanesOverrideValue = (): boolean | null => doorwayPlanesOverride;
+export const doorwayPlanesOn: () => boolean = () => doorwayPlanesOverride ?? doorwayPlanesPage();

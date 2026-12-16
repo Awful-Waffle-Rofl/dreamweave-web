@@ -17,7 +17,7 @@ const cylModel = (radius: number, height: number): ObjectPhysicsModel => ({
 
 const chest = {
   guid: 0x701f6011, setupId: 0x02000abc, worldX: 100, worldY: 0, worldZ: 50,
-  mesh: { quaternion: { x: 0, y: 0, z: 0, w: 1 }, scale: { x: 1 } },
+  record: { quat: [0, 0, 0, 1], objScale: 1 },
 };
 // An arrow flying north through the chest (AC axes: x east, y north, z up).
 const from = { x: 100, y: 40, z: 1 }, to = { x: 100, y: 60, z: 1 };

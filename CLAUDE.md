@@ -102,7 +102,8 @@ Read `NOTICE.md` for what this fork is and is not.
   runs it (`$ACJS_DAT_DIR`, then `/mnt/c/Turbine/Asheron's Call`, then `~/ace-dats`; exit 3 if none), runs `npm ci` when
   `node_modules` is missing, sets `ACJS_TEST_LOCK=0`, and prints `VITEST_EXIT=<code>` last (`--tsc` runs
   `npx tsc -p . --noEmit` and prints `TSC_EXIT=<code>`). Check the skipped count in the vitest summary: tests that resolve `../dat` directly still skip remotely, so `VITEST_EXIT=0` does not prove dat tests ran. Leave `--machine` off:
-  `sim run --class work --caps node --mem 4 --budget 20m --source worktree:<path> --repo dreamweave-web --label <x> -- bash tools/sim-vitest.sh tests/verify-foo.ts`.
+  `sim run --class work --caps node --mem 1 --budget 20m --source worktree:<path> --repo dreamweave-web --label <x> -- bash tools/sim-vitest.sh tests/verify-foo.ts`.
+  `--mem 1` covers one light test file; give a heavy happy-dom file `--mem 2`, and several files about 1 GB per worker (vitest runs up to 4).
 - A new worktree also has no `dat/` (gitignored), and tests that need the game files then SKIP rather than
   fail, so a run can report green without having tested anything. `ACJS_DAT_DIR` covers only the tests that
   open dats through `tests/_harness/dat.ts` (`dataPath`); many older tests resolve `../dat/...` directly.
@@ -155,7 +156,7 @@ Read `NOTICE.md` for what this fork is and is not.
   removed, which takes a few seconds, so keep the outer `timeout -k` grace at 30 s. A new patch family adds a provider
   to `PROVIDERS` in that file. Its pure parts and exit codes have a selftest: `npx tsx tools/glsl-compile-check.selftest.ts`.
 - Perf checks follow the tiered standard in `docs/performance-budgets.md` ("Perf testing standard"): every
-  renderer/world/streaming/gfx PR runs `npx tsx tools/draw-census.ts --check` (Node, seconds, no live stack; the doorway walk is ON by default there, as in the page, and `--check --no-doorway-flood` checks the explicit-off path against its own baseline `baseline-a9b4-floodoff.json`; run both when the doorway cull changes; the two occlusion rules are not modeled); a
+  renderer/world/streaming/gfx PR runs `npx tsx tools/draw-census.ts --acgl2 --check` (the acgl2 census: what the @ac/acgl2 core draws for the Holtburg rows (per preset), against `tests/fixtures/draw-census/baseline-a9b4-acgl2.json`; the three.js census is retired because three no longer draws the world; `bash tools/sim-draw-census.sh --acgl2 --check` runs it on the sim queue); a
   live run happens only when the cost is of a kind the census cannot see, using that section's one-line table, in
   its own worktree and account, in the background with a time budget; the full `measure-perf --ratchet` and
   `perf-soak` run once per batch, not per PR.
@@ -290,16 +291,7 @@ reads more; under `DREAMWEAVE_PRIVACY_NO_FETCH=1` it uses the local tracking ref
   inside one page task [obs live runs, PR #92].
 - `verification/` holds tracked files. Clean up only `verification/gfx-ab/<label>`, never the whole folder
   [obs `git ls-files verification`].
-- Restoring a patched material must drop its programs: call `forgetPrograms` (`packages/renderer/src/dreamweave/gfx/programs.ts:18`),
-  never a bare `needsUpdate`. three.js keeps compiled programs per material and runs `onBeforeCompile`, and rebuilds the
-  uniform set, only on a cache miss. A material whose FIRST compile was patched, then restored, then patched again hits
-  its cached patched program and keeps the retail uniforms of the restore's miss, so the effect silently draws retail.
-  Day-group rebuilds make that order routine for sky materials [obs review of PR #107; fixed there for clouds and skydetail].
-- Test a material patch against a per-material program-cache model (the last miss's uniforms stay active, `dispose`
-  clears them), like `programSim` at `tests/verify-dreamweave-gfx-skydetail.ts:274`, with a first-compile-patched,
-  off, on case (`:549`). A single global cache keyed by program key passed both effects' tests while the bug above
-  was live [obs PR #107].
-- Live gfx-ab against a local stack, from a worktree with `node_modules` (WSL with the game server and the
+- Live gfx-ab pixel A/B (`--mode ab`; the default mode is the per-effect cost tool, see `docs/performance-budgets.md` "Per-effect frame cost on acgl2") against a local stack, from a worktree with `node_modules` (WSL with the game server and the
   ws-tcp-bridge running on Windows):
   1. Check the bridge: `timeout 5 bash -c 'echo > /dev/tcp/127.0.0.1/9090'` (TCP only; the game's UDP 9000 is the server's).
   2. Serve this worktree: `VITE_ACJS_EDITION=dreamweave ACJS_VITE_NO_RELOAD=1 node node_modules/.bin/vite --port 3215 --strictPort`
@@ -311,8 +303,8 @@ reads more; under `DREAMWEAVE_PRIVACY_NO_FETCH=1` it uses the local tracking ref
      `--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2`.
      An attached browser must carry `--mute-audio` itself (`tools/lib/game-session.ts:266`).
   4. `AC_BASE=http://localhost:3215/ AC_BRIDGE=ws://127.0.0.1:9090 AC_DW_FILES_DIR=<dat dir> npx tsx tools/gfx-ab.ts
-     --attach http://127.0.0.1:9345 --expect <table> --png --label <label>`, as a background command (a run takes about
-     10 minutes). A good run logs `in world; renderer ANGLE (...)` naming the real GPU (`tools/gfx-ab.ts:258`); exit 3 means an
+     --mode ab --attach http://127.0.0.1:9345 --expect <table> --png --label <label>`, as a background command (a run takes about
+     10 minutes). A good run logs `in world; renderer ANGLE (...)` naming the real GPU (`tools/gfx-ab.ts`, `in world; renderer`); exit 3 means an
      expect row failed. gfx-ab refuses to start (exit 2, before any browser or account) without `--attach` or `AC_ATTACH`,
      because a self-launched headless Chromium usually renders in software and, without `AC_BROWSER_PROFILE_DIR`, uses a temporary
      profile; `--own-browser` overrides that on purpose. `tools/perf-ablate.ts` reads the renderer itself (`tools/lib/perf-renderer.ts`: UNMASKED_RENDERER_WEBGL

@@ -29,11 +29,11 @@ export interface Fingerprint {
 export function readPopulationJs(): string {
   return `(() => {
     const ac = window.__ac;
-    const p = ac && ac.playerModel && ac.playerModel.position;
+    const p = ac && ac.selfPos;
     const objects = [];
     const all = ac && ac.serverObjectManager && ac.serverObjectManager.getAllObjects && ac.serverObjectManager.getAllObjects();
     if (all) for (const [guid, o] of all) {
-      const m = o && o.mesh && o.mesh.position;
+      const m = o && o.record && { x: o.record.pos[0], z: o.record.pos[2] };
       if (!m) continue;
       objects.push({ guid: guid >>> 0, wcid: o.weenieClassId, x: m.x, z: m.z });
     }

@@ -1,5 +1,4 @@
-import * as THREE from 'three';
-import { ParticleSystem, type ParticleSpriteOptions, type ParticleFrameSource, type ParticleView } from './ParticleSystem.js';
+import { ParticleSystem, type ParticleNode, type ParticleSpriteOptions, type ParticleFrameSource, type ParticleView } from './ParticleSystem.js';
 import type { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
 
 /** Extra spawn options for DAT emitters (see PhysicsScriptPlayer's CreateParticle). */
@@ -31,15 +30,11 @@ export interface SpawnParticleOptions {
  * CreateParticle hooks).
  */
 export class SpellEffects {
-  private scene: THREE.Scene;
-  private activeParticleSystems: Array<{ system: ParticleSystem; parent: THREE.Object3D }> = [];
+  /** The live systems and their handles (`parent` is the system's own `ParticleNode`; C5c: no scene node holds a system any more). */
+  private activeParticleSystems: Array<{ system: ParticleSystem; parent: ParticleNode }> = [];
 
   /** See setParticleView. */
   private particleView: ParticleView | null = null;
-
-  constructor(scene: THREE.Scene) {
-    this.scene = scene;
-  }
 
   /**
    * Spawn a particle system from a ParticleEmitterInfo at a world position.
@@ -55,35 +50,20 @@ export class SpellEffects {
    * totalParticles both 0, e.g. the portal vortex) runs for the owning
    * object's lifetime.
    *
-   * CORE.9.b — `parent` attaches the system under that node instead of the
-   * scene, with `position` interpreted as a LOCAL offset. Retail parents
-   * sky-script emitters into GameSky's before/after_sky_cell
-   * (GameSky::MakeObject → AddObjectToSingleCell), whose frame is re-anchored
-   * to the viewer every tick — a scene-rooted spawn at the world position of
-   * spawn time would stay behind at that point forever.
+   * `position` is where a system with no parent frame sits (a test's bare system); a system with a frame source follows it instead.
    */
   spawnParticleEffect(
     info: ParticleEmitterInfo,
     position: { x: number; y: number; z: number },
     color?: number,
     sprite?: ParticleSpriteOptions,
-    parent?: THREE.Object3D,
     opts?: SpawnParticleOptions,
   ): ParticleSystem {
     const system = new ParticleSystem(info, color ?? 0xffffff, sprite, opts?.frameSource);
-    const obj = system.object3D;
+    const obj = system.handle;
     obj.name = `particles_${(info.id >>> 0).toString(16).padStart(8, '0')}`;
-    if (system.isWorldSpace) {
-      // World-frame emitters (ParticleEmitter::SetParenting) simulate their
-      // particles in world coordinates against the live parent frame; the
-      // system's node itself stays at the scene origin.
-      // BUG.bunker-terrain-over-stairs — the indoor view sorts it by its parent's position.
-      obj.userData.indoorAnchor = (out: THREE.Vector3) => system.anchorWorldPosition(out);
-      this.scene.add(obj);
-    } else {
-      obj.position.set(position.x, position.y, position.z);
-      (parent ?? this.scene).add(obj);
-    }
+    // World-frame emitters (ParticleEmitter::SetParenting) simulate their particles in world coordinates against the live parent frame; a bare system sits at `position`.
+    if (!system.isWorldSpace) { obj.position.x = position.x; obj.position.y = position.y; obj.position.z = position.z; }
     // Lay the burst out against the viewer (billboards, LOD) at birth.
     if (this.particleView) system.setView(this.particleView);
     this.activeParticleSystems.push({ system, parent: obj });
@@ -112,9 +92,6 @@ export class SpellEffects {
     const idx = this.activeParticleSystems.findIndex(ps => ps.system === system);
     if (idx === -1) return;
     const ps = this.activeParticleSystems[idx];
-    // removeFromParent, not scene.remove — anchored systems (CORE.9.b) are
-    // not direct scene children, and scene.remove silently no-ops on those.
-    ps.parent.removeFromParent();
     ps.system.dispose();
     this.activeParticleSystems.splice(idx, 1);
   }
@@ -131,20 +108,14 @@ export class SpellEffects {
       // done (stopped with nothing left — UpdateParticles returning 0); a
       // stationary per-metre trail waits for its owner, as in retail.
       if (ps.system.isDone) {
-        ps.parent.removeFromParent();
         ps.system.dispose();
         this.activeParticleSystems.splice(i, 1);
       }
     }
   }
 
-  /** The scene nodes of the live particle systems (what draws them: their materials and sprite textures). */
-  liveObjects(): THREE.Object3D[] {
-    return this.activeParticleSystems.map((ps) => ps.parent);
-  }
-
-  /** Visits every live system with its scene node, allocation-free (the per-frame draw gates read it). */
-  forEachSystem(visit: (system: ParticleSystem, node: THREE.Object3D) => void): void {
+  /** Visits every live system with its handle, allocation-free (the per-frame draw gates read it). */
+  forEachSystem(visit: (system: ParticleSystem, node: ParticleNode) => void): void {
     const list = this.activeParticleSystems;
     for (let i = 0; i < list.length; i++) visit(list[i].system, list[i].parent);
   }
@@ -156,10 +127,7 @@ export class SpellEffects {
 
   /** Clean up every live system. */
   dispose(): void {
-    for (const ps of this.activeParticleSystems) {
-      ps.parent.removeFromParent();
-      ps.system.dispose();
-    }
+    for (const ps of this.activeParticleSystems) ps.system.dispose();
     this.activeParticleSystems.length = 0;
   }
 }

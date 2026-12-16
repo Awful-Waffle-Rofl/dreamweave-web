@@ -10,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
 import { onDatMissResolved } from '../packages/dat-parser/src/streaming/DatMiss.js';
 import { FetchPriority, fileKey } from '../packages/renderer/src/dat/streaming/DatStore.js';
+import { downloadsInFlight } from '../packages/renderer/src/dat/streaming/PortalSpaceGate.js';
 import { LocalGameFileError } from '../packages/renderer/src/dreamweave/files/localGameFileError.js';
 import { OPFS_DATS_DIR, STATE_FILE_NAME, DAT_FILE_NAMES, DAT_PINS, DATS_LOCK_NAME, type DatRole } from '../packages/renderer/src/dreamweave/files/pins.js';
 import { emptyState, serializeDatState, type DatFileStateV1, type DatStateV1 } from '../packages/renderer/src/dreamweave/files/state.js';
@@ -153,6 +154,13 @@ describe('local stream decision', () => {
     expect(localStreamApplies(plan({ search: '', flags: player }))).toBe(true);
     expect(localStreamApplies(plan({ search: '?localStream=0', flags: player }))).toBe(true);
     expect(localStreamApplies(plan({ search: '', flags: agent }))).toBe(true);
+  });
+
+  it('acgl2 on leaves the streaming decision alone, all other inputs equal', () => {
+    expect(localStreamApplies(plan({ acgl2Enabled: false }))).toBe(true);
+    // acgl2 follows the miss rule (packages/acgl2/src/world/MissGate.ts), so it no longer switches streaming off.
+    expect(localStreamApplies(plan({ acgl2Enabled: true }))).toBe(true);
+    expect(localStreamApplies(plan({ search: '', flags: player, acgl2Enabled: true }))).toBe(true);
   });
 
   it('the plan applies only to a DreamWeave boot from the player\'s own files with no hosted set or separate world', () => {
@@ -402,6 +410,9 @@ describe('LocalDatStore: batching', () => {
     await tick();
     expect(r.store.activeLoads).toBe(1);
     expect(r.store.pendingFileLoads).toBe(1);
+    // A read off the player's disk is in flight, and the portal's "Download" count must still say 0 (the store is flagged local).
+    expect(r.store.local).toBe(true);
+    expect(downloadsInFlight([r.store])).toBe(0);
     open();
     await p;
     expect(r.store.activeLoads).toBe(0);

@@ -20,14 +20,12 @@ export async function openFloodData(dats: { portalDb: DatDatabase; cellDb: DatDa
   const { ModelRenderer } = await import('../../packages/renderer/src/models/ModelRenderer.js');
   const { MaterialFactory } = await import('../../packages/renderer/src/models/MaterialFactory.js');
   const { TextureManager } = await import('../../packages/renderer/src/models/TextureManager.js');
-  const { SceneryInstancer } = await import('../../packages/renderer/src/terrain/SceneryInstancer.js');
   const { DungeonRenderer } = await import('../../packages/renderer/src/world/DungeonRenderer.js');
   const { portalDb, cellDb } = dats;
   const mf = new MaterialFactory(portalDb, new TextureManager(portalDb));
   const mr = new ModelRenderer(portalDb, mf);
   const sr = new SetupModelRenderer(portalDb, mr);
   const ecr = new EnvCellRenderer(portalDb, cellDb, mf, sr, mr);
-  ecr.setInstancer(new SceneryInstancer(mr, sr));
   const dr = new DungeonRenderer(cellDb, ecr);
   const ids = dr.findInteriorCells((((block << 16) | 0xffff) >>> 0)).sort((a, b) => a - b);
   return { ids, data: (id) => ecr.getCellCollisionData(id) };

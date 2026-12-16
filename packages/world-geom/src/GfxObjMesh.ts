@@ -27,6 +27,11 @@ export interface GfxObjGeometry {
    */
   doubleSided: boolean[];
   /**
+   * Per triangle: a pick hits it from either side. Retail's selection test `CPolygon::polygon_hits_ray @ 005395e0` rejects a back-facing polygon only when its
+   * `sides_type` is 0, so SidesType 1 AND 2 polygons (both copies of a 2) are hit from behind, though a SidesType 2 polygon never DRAWS from behind.
+   */
+  pickBothSides: boolean[];
+  /**
    * Per triangle: its texture is sampled with CLAMP addressing. Retail's
    * mesh build (D3DPolyRender::ConstructMesh @ 0059dfa0) sets bit 0 of a
    * surface batch's `isStippledOrAlphaedMask` when ANY polygon whose
@@ -89,6 +94,7 @@ export function buildGfxObjGeometry(gfxObj: GfxObj): GfxObjGeometry {
       indices: new Uint16Array(0),
       surfaceIndices: [],
       doubleSided: [],
+      pickBothSides: [],
       clampUV: [],
       batchOrdered: false,
     };
@@ -152,6 +158,7 @@ export function buildGfxObjGeometry(gfxObj: GfxObj): GfxObjGeometry {
   const indexList: number[] = [];
   const surfaceIndices: number[] = [];
   const doubleSided: boolean[] = [];
+  const pickBothSides: boolean[] = [];
   const clampUV: boolean[] = [];
   let batchOrdered = false;
   // RENDER.physics-only-polys-drawn — only the DRAWING polygons are drawn:
@@ -165,7 +172,7 @@ export function buildGfxObjGeometry(gfxObj: GfxObj): GfxObjGeometry {
   const polys = gfxObj.polygons;
   const clamped = clampedSurfaceBatches(polys);
 
-  const emitFan = (verts: number[], lookup: (i: number, vertKey: number) => number | undefined, surface: number, bothFaces: boolean): void => {
+  const emitFan = (verts: number[], lookup: (i: number, vertKey: number) => number | undefined, surface: number, bothFaces: boolean, pickBoth: boolean): void => {
     let firstBufIdx = -1;
     let lastBufIdx = -1;
     for (let i = 0; i < verts.length; i++) {
@@ -179,6 +186,7 @@ export function buildGfxObjGeometry(gfxObj: GfxObj): GfxObjGeometry {
         indexList.push(firstBufIdx, bi, lastBufIdx);
         surfaceIndices.push(surface);
         doubleSided.push(bothFaces);
+        pickBothSides.push(pickBoth);
         clampUV.push(clamped(surface));
       }
       lastBufIdx = bi;
@@ -192,7 +200,7 @@ export function buildGfxObjGeometry(gfxObj: GfxObj): GfxObjGeometry {
     emitFan(verts, (i, vertKey) => {
       const uvI = i < poly.posUVIndices.length ? poly.posUVIndices[i] : 0;
       return uvLookup.get(`${vertKey}:${uvI}`) ?? uvLookup.get(`${vertKey}:0`);
-    }, poly.posSurface, poly.sidesType === CULL_NONE);
+    }, poly.posSurface, poly.sidesType === CULL_NONE, poly.sidesType !== 0);
 
     // RENDER.sidestype2-negative-face-missing — ConstructMesh @ 0059dfa0
     // gives a SidesType 2 polygon a second copy in its neg_surface batch:
@@ -207,7 +215,7 @@ export function buildGfxObjGeometry(gfxObj: GfxObj): GfxObjGeometry {
     if (poly.sidesType === CULL_CLOCKWISE) {
       if (poly.negSurface !== poly.posSurface) batchOrdered = true;
       emitFan(verts, (i, vertKey) => negVertex(vertKey, i < poly.negUVIndices.length ? poly.negUVIndices[i] : 0),
-        poly.negSurface, false);
+        poly.negSurface, false, true);
     }
   }
 
@@ -218,6 +226,7 @@ export function buildGfxObjGeometry(gfxObj: GfxObj): GfxObjGeometry {
     indices: new Uint16Array(indexList),
     surfaceIndices,
     doubleSided,
+    pickBothSides,
     clampUV,
     batchOrdered,
   };

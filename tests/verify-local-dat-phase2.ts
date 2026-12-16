@@ -9,7 +9,6 @@
  */
 import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import * as THREE from 'three';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { RegionDesc } from '../packages/dat-parser/src/file-types/RegionDesc.js';
 import { SurfaceTexture } from '../packages/dat-parser/src/file-types/SurfaceTexture.js';
@@ -693,20 +692,16 @@ describe.skipIf(!HAVE_DATS)('phase 2 over the real portal.dat', () => {
     expect(sd.store.isResident('portal', MAP_HOUSE_ICON_MEDIA)).toBe(true);
   });
 
-  it('THE RUNTIME: the terrain materials, blend and road overlays and detail surfaces build with no streamed miss after the open', async () => {
+  it('THE RUNTIME: the terrain textures (ground, blend and road alpha maps) and detail surfaces read with no streamed miss after the open', async () => {
     const { TextureManager } = await import('../packages/renderer/src/models/TextureManager.js');
-    const { TerrainRenderer } = await import('../packages/renderer/src/terrain/TerrainRenderer.js');
-    const { TerrainManager } = await import('../packages/renderer/src/terrain/TerrainManager.js');
     const { detailTexturing } = await import('../packages/renderer/src/models/DetailTexturing.js');
     const region = new RegionDesc(new DatReader(sd.portal.getFileData(0x13000000)!));
     const texMerge = region.terrainInfo.landSurfaces.texMerge!;
     const buildTerrain = (db: typeof sd.portal): void => {
-      const textureManager = new TextureManager(db, 2048, 4096, null);
-      const terrainManager = new TerrainManager({ loadRadius: 8, landHeightTable: region.landDefs.landHeightTable });
-      const renderer = new TerrainRenderer(new THREE.Scene(), terrainManager);
-      renderer.buildTerrainMaterials(texMerge.terrainDesc, textureManager, texMerge.baseTexSize);
-      renderer.buildTerrainBlendOverlays(texMerge, textureManager);
-      renderer.buildRoadOverlays(texMerge, textureManager);
+      const textureManager = new TextureManager(db, 4096, null);
+      // The terrain's dat reads (acgl2 plans its terrain from these textures; C3-tr deleted the three.js builders that used to make them): ground, road and alpha maps.
+      for (const d of texMerge.terrainDesc) textureManager.getRGBA(d.terrainTex.texGID);
+      for (const g of [...texMerge.roadMaps.map((m) => m.roadTexGID), ...texMerge.cornerTerrainMaps.map((m) => m.texGID), ...texMerge.sideTerrainMaps.map((m) => m.texGID)]) textureManager.getRGBA(g);
       detailTexturing.loadSurfaces(texMerge, textureManager);
     };
     const epoch = datMissEpoch();
@@ -735,18 +730,19 @@ describe.skipIf(!HAVE_DATS)('phase 2 over the real portal.dat', () => {
       const { ModelRenderer } = await import('../packages/renderer/src/models/ModelRenderer.js');
       const { SetupModelRenderer } = await import('../packages/renderer/src/models/SetupModelRenderer.js');
       const { DegradeLod } = await import('../packages/renderer/src/models/DegradeLod.js');
-      const { ClothingRenderer } = await import('../packages/renderer/src/models/ClothingRenderer.js');
+      const { ClothingTables } = await import('../packages/renderer/src/models/ClothingTables.js');
+      const { buildCharacterModel } = await import('./_harness/characterModelBuild.js');
       const { AppearanceManager } = await import('../packages/renderer/src/models/AppearanceManager.js');
       const { CharacterModelBuilder } = await import('../packages/renderer/src/models/CharacterModelBuilder.js');
-      const textureManager = new TextureManager(db, 2048, 4096, null);
+      const textureManager = new TextureManager(db, 4096, null);
       const materialFactory = new MaterialFactory(db, textureManager);
       const modelRenderer = new ModelRenderer(db, materialFactory);
       const setupModelRenderer = new SetupModelRenderer(db, modelRenderer);
       setupModelRenderer.setDegradeLod(new DegradeLod(db));
-      const clothingRenderer = new ClothingRenderer(db, setupModelRenderer, modelRenderer, materialFactory);
+      const clothingRenderer = new ClothingTables(db);
       const builder = new CharacterModelBuilder(db, setupModelRenderer, clothingRenderer, new AppearanceManager(db));
       const appearance = { hairStyle: 0, hairColor: 0, eyesStrip: 0, eyeColor: 0, skinColor: 0, noseStyle: 0, mouthStyle: 0, headgearStyle: 0, headgearColor: 0, shirtStyle: 0, shirtColor: 0, pantsStyle: 0, pantsColor: 0, footwearStyle: 0, footwearColor: 0 };
-      for (const heritage of [1, 2, 3]) for (const gender of [1, 2]) builder.buildCharacterModel(heritage, gender, appearance as never);
+      for (const heritage of [1, 2, 3]) for (const gender of [1, 2]) buildCharacterModel(builder, setupModelRenderer, heritage, gender, appearance as never, 0, { models: modelRenderer, materials: materialFactory, textures: textureManager });
     };
     const epoch = datMissEpoch();
     await buildFigures(sd.portal);

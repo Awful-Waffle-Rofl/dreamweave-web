@@ -1,5 +1,3 @@
-import * as THREE from 'three';
-import { StaticRayGrid } from './RaycastBroadPhase.js';
 import type { CellStruct } from '@ac/dat-parser/file-types/Environment.js';
 import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
 import type { GfxObj } from '@ac/dat-parser/file-types/GfxObj.js';
@@ -11,8 +9,10 @@ import {
 import type { CollisionBSPNode, CollisionSphere, PhysicsPolygon } from '@ac/shared';
 import { CollisionGrid, type GridEntry } from './CollisionGrid.js';
 import {
-  BOOM_PHYSICS_EPSILON, BOOM_VIEWER_RADIUS, boomApartHitSkipped, boomCylinderBest, boomLandContactCounts, boomLandMeshSkipped, boomRayAnswer, type BoomApart,
+  BOOM_PHYSICS_EPSILON, BOOM_VIEWER_RADIUS, boomCylinderBest, boomLandContactCounts, boomMeshDistanceXyz, boomRayAnswer, type BoomApart, type BoomVec3,
 } from '@ac/world-geom/cameraBoom.js';
+import { rayPartVisitHits, type PickRay } from '@ac/world-geom/pickGeom.js';
+import { CollisionPartRecord, type CollisionPart } from '@ac/world-geom/records/collisionParts.js';
 
 /**
  * DungeonCollision — BSP-based wall collision and floor detection.
@@ -26,7 +26,7 @@ import {
  *   Transform: subtract cell origin, rotate by inverse cell quaternion
  *   Reference: ACE AFrame.GlobalToLocal (AFrame.cs:57-68)
  *
- * Falls back to Three.js raycasting for outdoor collision.
+ * Falls back to the render parts' ray casts (records/collisionParts.ts) when no BSP is loaded.
  */
 
 // ── Quaternion math (AC Z-up space) ─────────────────────────
@@ -131,6 +131,8 @@ function scaleVec(v: { x: number; y: number; z: number }, k: number) {
  * every polygon of the tree).
  */
 const FLOOR_QUERY_PAD = 0.5;
+/** castMovement's two ray heights above the pose (0 and -0.3 m, as it always cast), hoisted so the call allocates nothing. */
+const CAST_Y_OFFSETS: readonly number[] = [0, -0.3];
 
 // ── Cell collision data ─────────────────────────────────────
 
@@ -386,6 +388,8 @@ export interface CollisionBodyShape {
   stepUpHeight: number;
   sphereRadius: number;
   sphereHeights: readonly [number, number];
+  /** The head (second) sphere's radius when it differs from `sphereRadius` (retail tests each sphere with its own radius); default `sphereRadius`. */
+  headSphereRadius?: number;
   /** The body's cell (0xXXYYcccc); an env cell starts the cell search there. */
   cell: number;
 }
@@ -474,7 +478,8 @@ function planeRestLift(poly: PhysicsPolygon, center: { x: number; y: number; z: 
   if (nUp <= PHYSICS_EPSILON) return null;
   return (radius - (n.x * center.x + n.y * center.y + n.z * center.z + poly.plane.distance)) / nUp;
 }
-const scratchLanding = new THREE.Vector3();
+/** getAdjustedMovement's landing probe position, one object for every call (plain x, y, z: the collision reads positions, never methods). */
+const scratchLanding: BoomVec3 = { x: 0, y: 0, z: 0 };
 /** riseLimit's sweep step (m): a few cm of headroom lost at most. */
 const RISE_STEP_M = 0.05;
 /** riseLimit: a face stops the rise when its normal points down by more than this (cos): ceilings, not walls. */
@@ -699,6 +704,8 @@ export class DungeonCollision {
    * lowerSphereHeight off it (5 mm for every player Setup: radius 0.48, height 0.475). The movement tests
    * (bspTestMovement, obstacleTestMovement) put the body spheres this much higher, where retail's are.
    */
+  /** The head (second) body sphere's radius: obstacleLandings' head test (CCylSphere::collides_with_sphere reads each sphere's own radius). */
+  private bodyHeadSphereRadius = DungeonCollision.BODY_SPHERE_RADIUS;
   private get restFloat(): number { return Math.max(0, this.bodySphereRadius - this.bodySphereHeights[0]); }
   private bodySphereHeights: readonly [number, number] = [
     DungeonCollision.LOWER_SPHERE_HEIGHT,
@@ -756,11 +763,12 @@ export class DungeonCollision {
     if (len > 1e-6) this.collisionNormal = { x: x / len, z: z / len };
   }
 
-  // Legacy raycaster for outdoor/camera collision
-  private raycaster = new THREE.Raycaster();
-  private renderMeshes: THREE.Mesh[] = [];
-  /** PERF.ray-grid — renderMeshes' frozen meshes by x / z cell (RaycastBroadPhase.StaticRayGrid), rebuilt with the list. */
-  private readonly rayGrid = new StaticRayGrid<THREE.Mesh>();
+  /**
+   * The render geometry the camera boom's ray stage and the render-mesh fallbacks (wall slide, floor height) cast against, as plain parts per landblock
+   * (world-geom records/collisionParts.ts). The streamers write it: building shells and interior cells with their statics outdoors, a dungeon's cells' own
+   * geometry in a dungeon.
+   */
+  readonly collisionParts = new CollisionPartRecord();
 
   /**
    * BUG.collision-radius-step-up-hardcoded-human — resolve the local
@@ -789,6 +797,7 @@ export class DungeonCollision {
       this.stepUpHeight = DungeonCollision.STEP_UP_HEIGHT;
       this.bodySphereRadius = DungeonCollision.BODY_SPHERE_RADIUS;
       this.bodySphereHeights = [DungeonCollision.LOWER_SPHERE_HEIGHT, DungeonCollision.UPPER_SPHERE_HEIGHT];
+      this.bodyHeadSphereRadius = DungeonCollision.BODY_SPHERE_RADIUS;
       return;
     }
     this.playerRadius = setup.radius * scaleZ;
@@ -797,6 +806,7 @@ export class DungeonCollision {
     if (setup.spheres.length >= 2) {
       this.bodySphereRadius = setup.spheres[0].radius * scaleZ;
       this.bodySphereHeights = [setup.spheres[0].origin.z * scaleZ, setup.spheres[1].origin.z * scaleZ];
+      this.bodyHeadSphereRadius = setup.spheres[1].radius * scaleZ;
     }
   }
 
@@ -812,7 +822,7 @@ export class DungeonCollision {
   withBody<T>(body: CollisionBodyShape, fn: () => T): T {
     const saved = {
       playerRadius: this.playerRadius, playerHeight: this.playerHeight, stepUpHeight: this.stepUpHeight,
-      bodySphereRadius: this.bodySphereRadius, bodySphereHeights: this.bodySphereHeights,
+      bodySphereRadius: this.bodySphereRadius, bodySphereHeights: this.bodySphereHeights, bodyHeadSphereRadius: this.bodyHeadSphereRadius,
       bodyCell: this.bodyCell, lastShellCell: this.lastShellCell,
       lastStepUp: this.lastStepUp, collisionNormal: this.collisionNormal,
     };
@@ -821,6 +831,7 @@ export class DungeonCollision {
     this.stepUpHeight = body.stepUpHeight;
     this.bodySphereRadius = body.sphereRadius;
     this.bodySphereHeights = body.sphereHeights;
+    this.bodyHeadSphereRadius = body.headSphereRadius ?? body.sphereRadius;
     // Only an env cell starts the search (a land cell's body is found from its position).
     this.bodyCell = (body.cell & 0xffff) >= 0x100 ? body.cell >>> 0 : 0;
     this.lastShellCell = 0;
@@ -835,6 +846,7 @@ export class DungeonCollision {
       this.stepUpHeight = saved.stepUpHeight;
       this.bodySphereRadius = saved.bodySphereRadius;
       this.bodySphereHeights = saved.bodySphereHeights;
+      this.bodyHeadSphereRadius = saved.bodyHeadSphereRadius;
       this.bodyCell = saved.bodyCell;
       this.lastShellCell = saved.lastShellCell;
       this.lastStepUp = saved.lastStepUp;
@@ -1185,6 +1197,11 @@ export class DungeonCollision {
     }
     return false;
   }
+  /**
+   * BUG.doorway-flash - env cell `cellId` is registered with its outside portals, so viewerReachesLandFrom answers for it
+   * from them (an unregistered cell, or one registered without its portals, answers true for everything).
+   */
+  knowsOutsidePortals(cellId: number): boolean { return !!this.envCells.get(cellId >>> 0)?.outsidePlanes; }
   private readonly landArray: number[] = [];
   private readonly reachPoint = { x: 0, y: 0, z: 0 };
 
@@ -1477,96 +1494,6 @@ export class DungeonCollision {
     };
   }
 
-  // ── Legacy mesh setters (outdoor/camera) ──────────────────
-
-  setDungeonGroup(group: THREE.Group): void {
-    this.renderMeshes = [];
-    this.landCellMeshes.clear();
-    this.meshCells.clear();
-    group.traverse(child => {
-      if (!(child instanceof THREE.Mesh && child.userData.cellGeometry)) return;
-      this.renderMeshes.push(child);
-      for (let o: THREE.Object3D | null = child; o; o = o.parent) {
-        if (o.userData.envCellId !== undefined) { this.meshCells.set(child, o.userData.envCellId >>> 0); break; }
-      }
-    });
-    this.rayGrid.build(this.renderMeshes);
-  }
-
-  /**
-   * `objects`: building exteriors (land-cell objects) and interior cell
-   * meshes (EnvCellRenderer.createCellMesh roots, tagged
-   * userData.envCellId; their statics are children).
-   */
-  setMeshes(objects: THREE.Object3D[]): void {
-    this.renderMeshes = [];
-    this.landCellMeshes.clear();
-    this.meshCells.clear();
-    for (const obj of objects) {
-      obj.updateMatrixWorld(true);
-      const land = obj.userData.envCellId === undefined;
-      obj.traverse(child => {
-        if (!(child instanceof THREE.Mesh)) return;
-        this.renderMeshes.push(child);
-        if (land) this.landCellMeshes.add(child);
-        else this.meshCells.set(child, obj.userData.envCellId >>> 0);
-      });
-    }
-    this.rayGrid.build(this.renderMeshes);
-  }
-
-  /** BUG.bunker-camera-in-head — the render meshes of land-cell objects (building shells), not of any env cell. */
-  private readonly landCellMeshes = new Set<THREE.Object3D>();
-  /** The env cell each interior render mesh (a cell's geometry or one of its statics) belongs to (inScope for the camera). */
-  private readonly meshCells = new Map<THREE.Object3D, number>();
-
-  /**
-   * The camera / wall rays hit both faces of every collision mesh. Building
-   * materials are shared and back-face culled for drawing (retail culls
-   * single-sided polygons), so the double-siding lasts only for the cast
-   * instead of being written into the materials.
-   */
-  private intersectRenderMeshes(): THREE.Intersection[] {
-    // PERF.integrated-gpu-cpu-bound — only the meshes three's own bounding-
-    // sphere early-out would not reject are flipped and cast (RaycastBroadPhase:
-    // the same test, so the same hits in the same order).
-    // PERF.ray-grid — and only the meshes under the ray's segment are looked at (StaticRayGrid: the same
-    // survivors in the same order).
-    const meshes = this.rayGrid.candidates(this.raycaster, this.rayCandidateScratch);
-    const flipped = this.rayFlipped, was = this.rayWas;
-    flipped.length = 0; was.length = 0;
-    for (const mesh of meshes) {
-      const mat = mesh.material;
-      if (Array.isArray(mat)) {
-        for (const m of mat) if (m.side !== THREE.DoubleSide) { flipped.push(m); was.push(m.side); m.side = THREE.DoubleSide; }
-      } else if (mat.side !== THREE.DoubleSide) { flipped.push(mat); was.push(mat.side); mat.side = THREE.DoubleSide; }
-    }
-    try {
-      // The hits go into one reused array (valid until the next cast; callers read it at once). three allocates each
-      // Intersection it finds (point, face): that stays.
-      const hits = this.rayHits;
-      hits.length = 0;
-      return this.raycaster.intersectObjects(meshes, false, hits);
-    } finally {
-      for (let i = 0; i < flipped.length; i++) flipped[i].side = was[i];
-      flipped.length = 0; was.length = 0;
-      meshes.length = 0;
-    }
-  }
-  private readonly rayHits: THREE.Intersection[] = [];
-  /** intersectRenderMeshes' materials made double-sided for the cast, and the sides to put back. */
-  private readonly rayFlipped: THREE.Material[] = [];
-  private readonly rayWas: THREE.Side[] = [];
-  private readonly rayCandidateScratch: THREE.Mesh[] = [];
-
-  setPhysicsMeshes(_objects: THREE.Object3D[]): void {
-    // No longer needed — BSP handles collision directly
-  }
-
-  refreshMeshes(group: THREE.Group): void {
-    this.setDungeonGroup(group);
-  }
-
   // ── Wall collision ────────────────────────────────────────
 
   /**
@@ -1575,7 +1502,7 @@ export class DungeonCollision {
    * For BSP cells: tests sphere at proposed destination position.
    * Falls back to raycaster for outdoor collision.
    */
-  getAdjustedMovement(pos: THREE.Vector3, deltaX: number, deltaZ: number): [number, number] {
+  getAdjustedMovement(pos: BoomVec3, deltaX: number, deltaZ: number): [number, number] {
     this.lastStepUp = 0;
     if (Math.abs(deltaX) < 0.001 && Math.abs(deltaZ) < 0.001) return [deltaX, deltaZ];
 
@@ -1619,7 +1546,7 @@ export class DungeonCollision {
    * is within StepUpHeight is a step up tried, otherwise the body slides.
    */
   private obstacleTestMovement(
-    pos: THREE.Vector3,
+    pos: BoomVec3,
     deltaX: number,
     deltaZ: number,
   ): { nx: number; nz: number; sphere: number; rise: number } | null {
@@ -1686,7 +1613,7 @@ export class DungeonCollision {
     return null;
   }
 
-  private bspGetAdjustedMovement(pos: THREE.Vector3, deltaX: number, deltaZ: number): [number, number] {
+  private bspGetAdjustedMovement(pos: BoomVec3, deltaX: number, deltaZ: number): [number, number] {
     // Convert movement to AC Z-up: Three.js (dX, 0, dZ) → AC (dX, dZ, 0)
     const acMovement = { x: deltaX, y: deltaZ, z: 0 };
 
@@ -2020,7 +1947,7 @@ export class DungeonCollision {
    * walkable at FloorZ, so the raised body no longer climbs it.
    */
   private bspStepUp(
-    pos: THREE.Vector3, deltaX: number, deltaZ: number,
+    pos: BoomVec3, deltaX: number, deltaZ: number,
   ): number | null {
     const destX = pos.x + deltaX;
     const destZ = pos.z + deltaZ;
@@ -2086,7 +2013,8 @@ export class DungeonCollision {
     const lift = gz - footY;
     const baseY = pos.y + lift;
     if (!this.bodyFitsAt(gx, gy, baseY)) return null;
-    if (this.obstacleTestMovement(scratchLanding.set(pos.x, baseY, pos.z), deltaX, deltaZ)) return null;
+    scratchLanding.x = pos.x; scratchLanding.y = baseY; scratchLanding.z = pos.z;
+    if (this.obstacleTestMovement(scratchLanding, deltaX, deltaZ)) return null;
     return lift;
   }
 
@@ -2324,7 +2252,7 @@ export class DungeonCollision {
    * `worldPos.y` is the floor-relative base Y the spheres are stacked above.
    */
   private bspTestMovement(
-    worldPos: THREE.Vector3,
+    worldPos: BoomVec3,
     dxWorld: number,
     dzWorld: number,
     acMovement: { x: number; y: number; z: number },
@@ -2537,19 +2465,32 @@ export class DungeonCollision {
   }
 
   /**
-   * RECON.transition-stepup-stepdown-port.c.b.a — the CylSphere / Sphere
-   * obstacles' part of CTransition::step_down (CheckOtherCells runs every
-   * object, not only the BSPs): the feet sphere lowered to `startZ` (AC Z,
-   * three.js Y) that overlaps an obstacle is set back up onto it.
+   * RECON.transition-stepup-stepdown-port.c.b.a - the CylSphere / Sphere
+   * obstacles' part of CTransition::step_down @ 0050b2a0 (CheckOtherCells runs
+   * every object, not only the BSPs). The check position is lowered by the
+   * step-down amount (`startZ` = the feet sphere's lowered centre, AC Z,
+   * three.js Y). An obstacle the lowered FEET sphere overlaps, or failing that
+   * the lowered HEAD sphere (the second test both step_sphere_down functions
+   * make for a body of 2+ spheres: num_sphere > 1, global_sphere[1]), sets the
+   * feet sphere back up onto it:
    *  - CCylSphere::step_sphere_down @ 0053a9b0 (ACE CylSphere.StepSphereDown):
-   *    horizontal reach radius − EPSILON + r and the vertical span test of
-   *    collides_with_sphere; up by Height + r − disp.Z onto the flat top
-   *    (contact plane +Z);
-   *  - CSphere::step_sphere_down @ 00536d20 (ACE Sphere.StepSphereDown): up
-   *    to sqrt(reach² − dxy²) above the centre (reach = radsum + EPSILON); a
-   *    spot whose normal Z is not above FloorZ sets no contact plane.
-   * Both refuse a lift past 1.1 × the step-down amount (interp < −0.1); such
-   * an obstacle is no landing here. The sphere rests its full radius off the
+   *    horizontal reach radius - EPSILON + r, then the vertical span test of
+   *    CCylSphere::collides_with_sphere @ 0053a880 for each sphere; up by
+   *    Height + r - disp.Z, disp being the FEET sphere's whichever sphere hit,
+   *    onto the flat top (contact plane +Z);
+   *  - CSphere::step_sphere_down @ 00536d20 (ACE Sphere.StepSphereDown): the
+   *    same two tests by distance; up to sqrt(reach^2 - dxy^2) above the
+   *    centre (reach = radsum + EPSILON) less the feet sphere's disp.Z; a spot
+   *    whose normal Z is not above FloorZ sets no contact plane.
+   * Both refuse a lift of 0 or less (interp >= walk_interp) or past 1.1 x the
+   * step-down amount (interp < -0.1). land()'s STEP_SEARCH_SLACK cap (the step
+   * up, not the step down, lifts the body) is tighter than that upper bound,
+   * so for a body here it is land() that turns away a top too far up.
+   * The head test is what lands the human (StepDownHeight 1.5 m) on a low
+   * platform: the Drift hub's 0.39 m CylSphere (own-platform bug, 2026-12-15)
+   * lies above the lowered feet sphere but overlaps the lowered head sphere. A
+   * body of one sphere (withBody: feet = head) tests that sphere twice, which
+   * is retail's single test. The sphere rests its full radius off the
    * obstacle as retail's does (5 mm above where a BSP floor rests it,
    * lowerSphereHeight), so the body standing there no longer overlaps it and
    * its next step is not taken for a collision.
@@ -2562,6 +2503,8 @@ export class DungeonCollision {
     const r = this.bodySphereRadius;
     const lowH = this.lowerSphereHeight;
     const maxLift = 1.1 * stepDownHeight;
+    // The head sphere's centre over the feet sphere's (global_sphere[1] - global_sphere[0]); 0 for a one-sphere body.
+    const headRise = this.bodySphereHeights[1] - lowH;
     const land = (centerZ: number, normal: { x: number; y: number; z: number }): void => {
       const y = centerZ - lowH;
       if (y > fromY + STEP_SEARCH_SLACK) return; // the step up, not the step down, lifts the body
@@ -2579,9 +2522,13 @@ export class DungeonCollision {
       if (dx * dx + dy * dy > radsum * radsum) continue;
       const height = cyl.topY - cyl.bottomY;
       if (!Number.isFinite(height)) continue; // an unbounded column has no top
-      const dz = startZ - cyl.bottomY;
-      if (Math.abs(height / 2 - dz) > r - PHYSICS_EPSILON + height / 2) continue;
-      const lift = height + r - dz;
+      // CCylSphere::collides_with_sphere (|H/2 - disp.Z| <= r - EPSILON + H/2): the feet sphere, then the head sphere.
+      const half = height / 2;
+      const dzFeet = startZ - cyl.bottomY;
+      // Each sphere's span test reads that sphere's own radius (the horizontal radsum and the lift stay the feet sphere's).
+      if (Math.abs(half - dzFeet) > r - PHYSICS_EPSILON + half
+        && Math.abs(half - (dzFeet + headRise)) > this.bodyHeadSphereRadius - PHYSICS_EPSILON + half) continue;
+      const lift = height + r - dzFeet;
       if (lift <= 0 || lift > maxLift) continue;
       land(cyl.topY + r, { x: 0, y: 1, z: 0 });
     }
@@ -2596,7 +2543,8 @@ export class DungeonCollision {
       const dz = startZ - sph.y;
       const dxy2 = dx * dx + dy * dy;
       const radsum = reach - PHYSICS_EPSILON;
-      if (dxy2 + dz * dz > radsum * radsum) continue;
+      // The feet sphere, then the head sphere (CSphere::collides_with_sphere, by distance).
+      if (dxy2 + dz * dz > radsum * radsum && dxy2 + (dz + headRise) * (dz + headRise) > radsum * radsum) continue;
       const up = Math.sqrt(reach * reach - dxy2);
       const lift = up - dz;
       if (lift <= 0 || lift > maxLift) continue;
@@ -3016,7 +2964,7 @@ export class DungeonCollision {
    * passes CAMERA_MIN_BOOM (retail has no minimum).
    */
   getCameraDistance(
-    playerPos: THREE.Vector3, behindX: number, behindZ: number, maxDist: number, behindY = 0, landFrom = 0,
+    playerPos: BoomVec3, behindX: number, behindZ: number, maxDist: number, behindY = 0, landFrom = 0,
     minBoom = 0.5,
   ): number {
     const hLen = Math.sqrt(behindX * behindX + behindZ * behindZ);
@@ -3029,20 +2977,12 @@ export class DungeonCollision {
     this.apartScope = undefined;
     this.apartPivot.x = playerPos.x; this.apartPivot.y = playerPos.y; this.apartPivot.z = playerPos.z;
 
-    // Mesh raycaster (BSP cells + buildings + indoor geometry).
-    if (this.renderMeshes.length > 0) {
-      const dir = this.rayDir.set(behindX / len, behindY / len, behindZ / len);
-      this.raycaster.set(playerPos, dir);
-      this.raycaster.far = reach;
-      const hits = this.intersectRenderMeshes();
-      for (const hit of hits) {
-        if (hit.distance >= bestDist) break;
-        if (boomLandMeshSkipped(hit.distance, landFrom > 0 && this.landCellMeshes.has(hit.object), landFrom)) continue;
-        const cellId = this.meshCells.get(hit.object);
-        if (cellId !== undefined && this.apart(cellId) && boomApartHitSkipped(hit.distance, landFrom)) continue;
-        bestDist = hit.distance;
-        break;
-      }
+    // The render parts (buildings, interior cells and their statics): the nearest contact the land / apart rules accept.
+    if (this.collisionParts.count > 0) {
+      const ux = behindX / len, uy = behindY / len, uz = behindZ / len;
+      const cands = this.collisionParts.candidates(playerPos.x, playerPos.y, playerPos.z, ux, uy, uz, reach, this.partCandidates);
+      bestDist = boomMeshDistanceXyz(cands, playerPos.x, playerPos.y, playerPos.z, ux, uy, uz, reach, landFrom, this.apartTester);
+      cands.length = 0; // the last cast's parts must not stay reachable after their block unloads
     }
 
     // FAITHFUL.205 — cylinder obstacles (scenery: trees/rocks/etc). The
@@ -3078,8 +3018,8 @@ export class DungeonCollision {
     return boomRayAnswer(bestDist, reach, maxDist, minBoom);
   }
 
-  /** getCameraDistance's scratch: the boom direction, its cylinder candidates, and the lazily built scope of the pivot (see apart). */
-  private readonly rayDir = new THREE.Vector3();
+  /** getCameraDistance's scratch: the parts and cylinders under the boom, and the lazily built scope of the pivot (see apart). */
+  private readonly partCandidates: CollisionPart[] = [];
   private readonly camCyls: CylinderObstacle[] = [];
   private apartScope: BodyScope | undefined;
   private readonly apartPivot = { x: 0, y: 0, z: 0 };
@@ -3124,7 +3064,7 @@ export class DungeonCollision {
    * against the ray's whole length.
    */
   viewerSphereContact(
-    pivot: THREE.Vector3, dx: number, dy: number, dz: number, limit: number, surface?: { landFrom: number },
+    pivot: BoomVec3, dx: number, dy: number, dz: number, limit: number, surface?: { landFrom: number },
   ): number {
     if (!(limit > 0)) return limit;
     const r = DungeonCollision.VIEWER_SPHERE_RADIUS;
@@ -3163,7 +3103,7 @@ export class DungeonCollision {
   }
 
   /** viewerSphereContact's probe: the sphere `s` m along the boom, moved a millimetre further, meets something it moves into. */
-  private viewerTouchedAt(pivot: THREE.Vector3, dx: number, dy: number, dz: number, s: number): boolean {
+  private viewerTouchedAt(pivot: BoomVec3, dx: number, dy: number, dz: number, s: number): boolean {
     const c = this.viewerProbeFrom, e = this.viewerProbeTo;
     c.x = pivot.x + dx * s; c.y = pivot.y + dy * s; c.z = pivot.z + dz * s;
     e.x = c.x + dx * VIEWER_PROBE_STEP; e.y = c.y + dy * VIEWER_PROBE_STEP; e.z = c.z + dz * VIEWER_PROBE_STEP;
@@ -3186,76 +3126,106 @@ export class DungeonCollision {
   /** The camera's viewer sphere (SmartBox viewer_sphere.radius; TerrainCollision.VIEWER_SPHERE_RADIUS). */
   static readonly VIEWER_SPHERE_RADIUS = BOOM_VIEWER_RADIUS;
 
-  // ── Raycaster fallback (outdoor collision) ────────────────
+  // ── Render-part fallbacks (no BSP loaded) ────────────────
 
-  private static readonly _wallNormal = new THREE.Vector3();
+  /** The part-cast scratch: one ray, the nearest accepted wall hit (its distance and horizontal face normal), the floor search's best. */
+  /** castMovement's three lateral offsets (0, -r, r); [1] and [2] are set per call. */
+  private readonly castSides = new Float64Array(3);
+  private readonly castRay: PickRay = { origin: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 0, z: 0 }, near: 0, far: 0 };
+  private readonly castCands: CollisionPart[] = [];
+  private castHitDist = Infinity;
+  private castNormalX = 0;
+  private castNormalZ = 0;
+  private castPart: CollisionPart | null = null;
+  private castFromY = 0;
+  private castBestY: number | null = null;
+  private castBestDist = Infinity;
+  private readonly wallVisit = (distance: number, p: ArrayLike<number>, ia: number, ib: number, ic: number): void => {
+    // Mesh.raycast's face normal: Triangle.getNormal(a, b, c), the world matrix's rotation applied (Vector3.transformDirection) and normalised.
+    const e1x = p[ic] - p[ib], e1y = p[ic + 1] - p[ib + 1], e1z = p[ic + 2] - p[ib + 2];
+    const e2x = p[ia] - p[ib], e2y = p[ia + 1] - p[ib + 1], e2z = p[ia + 2] - p[ib + 2];
+    let nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
+    const lsq = nx * nx + ny * ny + nz * nz;
+    if (lsq > 0) { const k = 1 / Math.sqrt(lsq); nx *= k; ny *= k; nz *= k; } else { nx = 0; ny = 0; nz = 0; }
+    const m = this.castPart!.world;
+    const wx = m[0] * nx + m[4] * ny + m[8] * nz, wy = m[1] * nx + m[5] * ny + m[9] * nz, wz = m[2] * nx + m[6] * ny + m[10] * nz;
+    const wl = Math.sqrt(wx * wx + wy * wy + wz * wz) || 1;
+    if (distance >= this.castRay.far || Math.abs(wy / wl) >= 0.3) return; // skip floors / ramps
+    if (distance < this.castHitDist) { this.castHitDist = distance; this.castNormalX = wx / wl; this.castNormalZ = wz / wl; }
+  };
+  private readonly floorVisit = (_d: number, _p: ArrayLike<number>, _a: number, _b: number, _c: number, _wx: number, wy: number): void => {
+    // A hit counts when it lies within [fromY - 5, fromY + 0.6]; the nearest to fromY wins.
+    if (wy > this.castFromY + 0.6 || wy < this.castFromY - 5.0) return;
+    const dist = Math.abs(wy - this.castFromY);
+    if (dist < this.castBestDist) { this.castBestDist = dist; this.castBestY = wy; }
+  };
 
-  private raycastGetAdjustedMovement(pos: THREE.Vector3, deltaX: number, deltaZ: number): [number, number] {
-    if (this.renderMeshes.length === 0) return [deltaX, deltaZ];
-    const hit = this.raycastCastMovement(pos, deltaX, deltaZ);
-    if (!hit) return [deltaX, deltaZ];
+  /** Cast the set ray (origin, direction, far in castRay) over the parts that can lie under it, every triangle hit going to `visit`. */
+  private castParts(visit: Parameters<typeof rayPartVisitHits>[2]): void {
+    const r = this.castRay, o = r.origin, d = r.direction;
+    const cands = this.collisionParts.candidates(o.x, o.y, o.z, d.x, d.y, d.z, r.far, this.castCands);
+    for (let i = 0; i < cands.length; i++) { this.castPart = cands[i]; rayPartVisitHits(r, cands[i], visit); }
+    this.castPart = null;
+    cands.length = 0;
+  }
 
-    const normal = DungeonCollision._wallNormal.copy(hit.face!.normal);
-    normal.transformDirection(hit.object.matrixWorld);
-    normal.y = 0;
-    if (normal.lengthSq() < 0.0001) return [0, 0];
-    normal.normalize();
+  private raycastGetAdjustedMovement(pos: BoomVec3, deltaX: number, deltaZ: number): [number, number] {
+    if (this.collisionParts.count === 0) return [deltaX, deltaZ];
+    if (!this.castMovement(pos, deltaX, deltaZ)) return [deltaX, deltaZ];
 
-    const dot = deltaX * normal.x + deltaZ * normal.z;
+    const nx = this.castNormalX, nz = this.castNormalZ;
+    // The wall's world normal flattened to the ground plane (Y dropped, then renormalised).
+    const flatLenSq = nx * nx + nz * nz;
+    if (flatLenSq < 0.0001) return [0, 0];
+    const fl = Math.sqrt(flatLenSq);
+    const ux = nx / fl, uz = nz / fl;
+
+    const dot = deltaX * ux + deltaZ * uz;
     if (dot >= 0) return [deltaX, deltaZ];
 
-    const slideX = deltaX - dot * normal.x;
-    const slideZ = deltaZ - dot * normal.z;
+    const slideX = deltaX - dot * ux;
+    const slideZ = deltaZ - dot * uz;
 
     if (Math.abs(slideX) > 0.001 || Math.abs(slideZ) > 0.001) {
-      const slideHit = this.raycastCastMovement(pos, slideX, slideZ);
-      if (!slideHit) return [slideX, slideZ];
+      if (!this.castMovement(pos, slideX, slideZ)) return [slideX, slideZ];
     }
     return [0, 0];
   }
 
-  private raycastCastMovement(pos: THREE.Vector3, dx: number, dz: number): THREE.Intersection | null {
+  /** The wall (a hit whose normal is not a floor's) in the way of a move: leaves its horizontal normal in castNormalX / Z; false when clear. */
+  private castMovement(pos: BoomVec3, dx: number, dz: number): boolean {
     const moveLen = Math.sqrt(dx * dx + dz * dz);
-    if (moveLen < 0.001) return null;
+    if (moveLen < 0.001) return false;
     const dirX = dx / moveLen, dirZ = dz / moveLen;
     const reach = moveLen + this.playerRadius;
     const perpX = -dirZ, perpZ = dirX;
     const r = this.playerRadius;
-
-    for (const yOff of [0, -0.3]) {
-      for (const side of [0, -r, r]) {
-        const origin = new THREE.Vector3(pos.x + perpX * side, pos.y + yOff, pos.z + perpZ * side);
-        const dir = new THREE.Vector3(dirX, 0, dirZ);
-        this.raycaster.set(origin, dir);
-        this.raycaster.far = reach;
-        const hits = this.intersectRenderMeshes();
-        for (const hit of hits) {
-          if (hit.distance >= reach || !hit.face) continue;
-          const n = DungeonCollision._wallNormal.copy(hit.face.normal);
-          n.transformDirection(hit.object.matrixWorld);
-          if (Math.abs(n.y) >= 0.3) continue; // skip floors/ramps
-          return hit;
-        }
+    const ray = this.castRay;
+    const sides = this.castSides;
+    sides[1] = -r; sides[2] = r;
+    for (let yi = 0; yi < CAST_Y_OFFSETS.length; yi++) {
+      const yOff = CAST_Y_OFFSETS[yi];
+      for (let si = 0; si < 3; si++) {
+        const side = sides[si];
+        ray.origin.x = pos.x + perpX * side; ray.origin.y = pos.y + yOff; ray.origin.z = pos.z + perpZ * side;
+        ray.direction.x = dirX; ray.direction.y = 0; ray.direction.z = dirZ;
+        ray.far = reach;
+        this.castHitDist = Infinity;
+        this.castParts(this.wallVisit);
+        if (this.castHitDist < Infinity) return true;
       }
     }
-    return null;
+    return false;
   }
 
   private raycastGetFloorHeight(worldX: number, worldZ: number, fromY: number): number | null {
-    if (this.renderMeshes.length === 0) return null;
-    const origin = new THREE.Vector3(worldX, fromY + 20, worldZ);
-    this.raycaster.set(origin, new THREE.Vector3(0, -1, 0));
-    this.raycaster.far = 40;
-    const hits = this.intersectRenderMeshes();
-    if (hits.length === 0) return null;
-    let bestY: number | null = null;
-    let bestDist = Infinity;
-    for (const hit of hits) {
-      const hy = hit.point.y;
-      if (hy > fromY + 0.6 || hy < fromY - 5.0) continue;
-      const dist = Math.abs(hy - fromY);
-      if (dist < bestDist) { bestDist = dist; bestY = hy; }
-    }
-    return bestY;
+    if (this.collisionParts.count === 0) return null;
+    const ray = this.castRay;
+    ray.origin.x = worldX; ray.origin.y = fromY + 20; ray.origin.z = worldZ;
+    ray.direction.x = 0; ray.direction.y = -1; ray.direction.z = 0;
+    ray.far = 40;
+    this.castFromY = fromY; this.castBestY = null; this.castBestDist = Infinity;
+    this.castParts(this.floorVisit);
+    return this.castBestY;
   }
 }

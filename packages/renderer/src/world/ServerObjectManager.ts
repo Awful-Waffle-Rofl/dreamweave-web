@@ -21,27 +21,22 @@ import {
   appliedMotion, contactAllowsMove, leaveGroundVelocity,
 } from './RemoteMotion.js';
 import { identityFrame, type SeqV3 } from '../animation/SequenceFrame.js';
-import { DegradeLod } from '../models/DegradeLod.js';
-import { subPaletteScale } from '../models/AppearanceOverrides.js';
-import { createObjectAnimFrame, heldCopiesUnder, heldCopyGuidAt, rescaleHeldCopiesForHolder, serverObjectPlacement } from '../models/WieldedItemVisual.js';
+import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
+import { ObjectRecordStore, RECORD_NONE, type ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
+import { buildAppearanceOverrides } from '@ac/world-geom/appearance.js';
+import { createObjectAnimFrame, serverObjectPlacement } from '../models/WieldedItemVisual.js';
 import {
   createMissileBody, advanceMissile, acQuatToThree, sweepCylinders, sweepSpheres, nearestContact,
   classifyMissileObstacle, applyObstacleKind,
   type MissileBody, type MissileSweep, type MissileContact, type MissileObstacleKind, type V3,
 } from './MissilePhysics.js';
-import * as THREE from 'three';
 import type { CreateObjectData, ACPosition, ParsedMovementData, ParsedMoveTo, ParsedTurnTo } from '@ac/network';
 import { parseMovementData, PhysicsTimestamp } from '@ac/network';
 import { CreatureCorrectionLog } from './CreatureCorrectionLog.js';
 import { DW_DIAG_BUILD } from '../dreamweave/diagBuild.js';
-import { pickPrefilterEnabled, rootMayBeHit } from '../dreamweave/perf/pickRootPrefilter.js';
-import { elidePartsOn, oneProgOn } from '../dreamweave/perf/perfSwitch.js';
 import { physicsActive } from '../dreamweave/perf/activityGate.js';
-import { animLodDistance, animLodDisplaced, animLodEngaged, animLodMoving, newMoveAnchor, type MoveAnchor, type EngagedSignals, animLodFrozen, animLodStats, ANIM_LOD_ENGAGED_HOLD_S, freezePoseNodes, thawPoseNodes } from '../dreamweave/perf/animLod.js';
-import { ownObjectWalk } from '../dreamweave/perf/creatureWalk.js';
-import { isOffscreenSuppressed } from '../dreamweave/perf/offscreenObjects.js';
-import { enableProxyLayer, proxyLayerInUse } from '../dreamweave/perf/objectBatch/proxyLayer.js';
-import { setPartHost, type PartHost } from '../models/ElidedParts.js';
+import { animLodDistance, animLodDisplaced, animLodEngaged, animLodMoving, newMoveAnchor, type MoveAnchor, type EngagedSignals, animLodFrozen, animLodStats, ANIM_LOD_ENGAGED_HOLD_S } from '../dreamweave/perf/animLod.js';
+import { objectFloodCell } from '../dreamweave/perf/dungeonCellFlood.js';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import type { SetupModelRenderer } from '../models/SetupModelRenderer.js';
 import type { AppearanceManager } from '../models/AppearanceManager.js';
@@ -52,24 +47,23 @@ import type { TerrainCollision } from '@ac/shared';
 import { showableOnRadar } from '../ui/RadarBlips.js';
 import { PhysicsState, ItemType, MovementType, ObjectDescriptionFlag, isInteriorCellIndex, landblockX, landblockY, PropertyInt, HUGE_QUANTUM, type PlayScript, missileArc, missileArcPoint, DEFAULT_PROJECTILE_RADIUS, boltLaunch } from '@ac/shared';
 import { hiddenEdgeScript, PHYSICS_STATE_CTOR_DEFAULT } from '../effects/HiddenStateScripts.js';
-import { setObjectLighting, restoreObjectLighting, type LightingCopies, type LightingLevels } from './SelectionLighting.js';
-import { setCellLighting } from '../models/RetailLighting.js';
-import { syncObjectLights, releaseObjectLightsIn, setObjectNoDraw, type ObjectLightTint } from '../effects/ObjectLights.js';
-import { syncHeldCopiesForHidden } from './HiddenDraw.js';
-import { intersectDrawn } from './DrawnPick.js';
-import { SOUND_TABLE_KEY } from '../audio/RetailSound.js';
-import { disposeObjectTree } from '../models/MaterialOwnership.js';
-import { PLACEMENT_RESTING } from '../models/SetupModelGroup.js';
-import { setServerTranslucency, setObjectTranslucency, TRANSLUCENCY_KEY, TRANSLUCENCY_ORIGINAL_KEY, PHYSICS_STATE_KEY } from '../models/ObjectTranslucency.js';
+import type { LightingLevels } from './SelectionLighting.js';
+import type { ObjectLightTint } from '../dreamweave/gfx/lights/spellLightTint.js';
+import { PLACEMENT_RESTING, getPartPlacements } from '../models/SetupModelGroup.js';
+import { setRecordServerTranslucency, setCopyObjectTranslucency } from '../models/HeldCopyState.js';
+import { elidePartsOn } from '../dreamweave/perf/perfSwitch.js';
+import { setPartFramePublisher } from '../models/PartRecordLink.js';
+import { dropHeldRecordsOf, findHeldCopy, setHeldCopyScale } from '../models/HeldRecords.js';
+import { writePartFrames } from './PartFrameWriter.js';
+import { HeldCopyPoses, type HeldBase } from './HeldCopyPose.js';
 import { RateLimitedWarn } from '../utils/RateLimitedWarn.js';
 import { NONVISIBLE_OBJECT_DESTRUCTION_TIME } from './ObjectMaint.js';
-import { AnimatedEntity, collectPartObjects, applyPartTransforms } from '../animation/AnimatedEntity.js';
+import { AnimatedEntity } from '../animation/AnimatedEntity.js';
 import { AnimationPlayer } from '../animation/AnimationPlayer.js';
 import { Animation } from '@ac/dat-parser/file-types/Animation.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { readDidMapper } from '@ac/dat-parser/file-types/DidMapper.js';
 import { AnimationHookType, type AnimationHook, type EtherealHookData } from '@ac/dat-parser/file-types/AnimationHook.js';
-import type { DoorProbe } from '../dreamweave/world/doorwayDoors.js';
 import { RemoteSequenceTable } from './RemoteSequenceTable.js';
 import { MotionManager } from '../animation/MotionManager.js';
 import { MotionCommand, MotionStance, motionCommandFromWireIndex, isSubstateCommand, isActionCommand } from '../animation/MotionCommands.js';
@@ -105,8 +99,6 @@ const OBJECT_GRID_LARGE = 4;
 const OBJECT_GRID_MIN_OBJECTS = 32;
 /** How long (s) a blip placement that found no valid position stands for the same server spot while nothing was created, deleted or placed. */
 const PLACEMENT_MISS_HOLD = 0.1;
-/** pickAtScreenPos's per-root hit list, reused across roots and calls (cleared after each pick so it pins no mesh). */
-const PICK_HITS: THREE.Intersection[] = [];
 /** A world change this far (m) past MAX_PHYSICS_DISTANCE can still touch a blip search (its reach is 4 m). */
 const PLACEMENT_CHANGE_SLACK = 8;
 
@@ -193,11 +185,8 @@ export function applyServerForwardToLocalPlayer(mm: MotionManager, forwardCmd: n
 
 /** One creature's animation-LOD state (dreamweave/perf/animLod.ts). */
 export interface AnimLodRecord {
+  /** Held at its pose: the sequence is not stepped and the part frames are not rewritten. */
   frozen: boolean;
-  /** The mesh the frozen nodes belong to: a rebuilt appearance is a new mesh, and starts unfrozen. */
-  mesh: THREE.Object3D | null;
-  /** The nodes whose matrixAutoUpdate was turned off. */
-  nodes: THREE.Object3D[];
   /** animationTime (s) until which the object counts as engaged. */
   engagedUntil: number;
   /** Where the body stood when it was last seen standing still (animLodDisplaced). */
@@ -208,6 +197,8 @@ export interface AnimLodRecord {
 
 export interface ServerObject {
   guid: number;
+  /** The object's Setup has at least one LightInfo (noted at create and on a mesh rebuild; the feed reads it with PhysicsState LightingOn to keep a lit object that is not drawn in its cell, `keepLit`). */
+  setupHasLights?: boolean;
   name: string;
   /** CORE.10.e — WeenieHeaderFlag.PluralName from the wire (''/undefined =
    *  not sent). Stack labels (toolbar strip, tooltips) of >=2 use this per
@@ -254,7 +245,6 @@ export interface ServerObject {
   stackSize: number;
   /** GAP.world-drag-drop — PublicWeenieDesc._maxStackSize (IsMergeAttemptLegal on a 3D drop). */
   maxStackSize?: number;
-  mesh: THREE.Group | null;
   // Appearance data for rebuilding models
   basePalette: number;
   subPalettes: CreateObjectData['subPalettes'];
@@ -308,7 +298,7 @@ export interface ServerObject {
    * playerState.inventory, not here — so this field is populated by
    * createObject() from CreateObjectData (NPC-wielded items), and the
    * player's own copy lives on InventoryItem.clothingPriority.
-   * ClothingRenderer/CharacterModelBuilder don't yet sort by it
+   * ClothingTables/CharacterModelBuilder don't yet sort by it
    * (gap-audit equipment-paperdoll item). undefined = flag not sent.
    */
   clothingPriority?: number;
@@ -328,7 +318,7 @@ export interface ServerObject {
    * (CPhysicsObj::translucencyOriginal: the CreateObject PhysicsDesc value,
    * then PublicUpdatePropertyFloat Translucency). Kept on the record so parts
    * built later (a streamed Setup that was not resident) take the current
-   * value; the live fade on top of it is the mesh's (TRANSLUCENCY_KEY).
+   * value; the live fade on top of it is the record's (liveTranslucency).
    */
   translucency?: number;
   /**
@@ -391,11 +381,11 @@ export interface ServerObject {
   /** CPhysicsObj::sliding_normal between its transitions. */
   transitionSlide?: SlideState;
   /**
-   * CORE.17.k.b.b.a.g.b — the part materials `CPhysicsPart::CopyMaterial`
-   * replaced while a selection-lighting override is on (see
-   * SelectionLighting.ts); undefined = the object draws its own materials.
+   * CORE.17.k.b.b.a.g.b - the levels `setLighting` last applied (SelectionLighting's LIGHT_HIGH / LIGHT_LOW constants themselves, compared by reference), undefined = none:
+   * the selection override `CPhysicsObj::SetLighting` puts on the object. It is the whole state: acgl2's object feed reads it and draws the object with these as the part
+   * luminosity and diffuse (no material is copied or written, C1b-3f-3).
    */
-  lightingCopies?: LightingCopies;
+  lightLevels?: LightingLevels;
   /**
    * Cell ID in the low 16 bits of position.landblock. Values 0x0100..0xFFFE
    * are interior EnvCells; 0xFFFF is the outdoor landblock. Tracked so we can
@@ -408,6 +398,13 @@ export interface ServerObject {
    * (a carried, contained or wielded item).
    */
   objCellId?: number;
+  /**
+   * The object's record (world-geom records/objectRecord.ts): pose, scale, cell, drawn and viewer-fade state as acgl2 reads them. Made when the object's Setup id is known
+   * (`buildObjectParts`: the object has a model) and given back with the object, whether or not the three mesh was built: `record !== undefined` is what "this object has a model"
+   * means, `record.geometry` what "its build produced parts" means (every reader that asked "is there a mesh" asks it: collision, missiles, body sync, melee reach) and `record.drawn`
+   * what "it is drawable now" means (a record with no mesh is neither). Written in place by the manager; the acgl2 object feed reads it.
+   */
+  record?: ObjectRecord;
   /**
    * BUG.teleport-leaves-stale-objects — the object's cell is not loaded
    * (CPhysicsObj::leave_visibility): not drawn, no lights, frozen, queued
@@ -617,7 +614,7 @@ export function isSequenceNewer(newSeq: number, lastSeq: number): boolean {
  * Hidden (0x4000) is NOT in this mask: a Hidden-only object is drawn, frozen
  * (UpdatePositionInternal @ 00512c30 skips its part update and physics step),
  * and only the items it holds are no-drawn (CPhysicsObj::set_hidden @
- * 00514c60). See world/HiddenDraw.ts.
+ * 00514c60): `heldCopyShown` and the object feed's `hiddenHolder`.
  */
 export const PHYSICS_NODRAW_MASK = PhysicsState.NoDraw;
 
@@ -647,8 +644,7 @@ export function applyPropertyDataIdUpdate(obj: ServerObject, key: number, val: n
       break;
     case 3: /* PropertyDataId.SoundTable */
       obj.soundTableId = val;
-      // BUG.remote-anim-sound-hooks — the hook anchor plays from it.
-      if (obj.mesh) obj.mesh.userData[SOUND_TABLE_KEY] = val;
+      // BUG.remote-anim-sound-hooks — the hook anchor plays from it (the host reads `obj.soundTableId`, no node carries it).
       break;
     case 8: /* PropertyDataId.Icon */
       obj.iconId = val;
@@ -684,22 +680,6 @@ function acPositionToWorld(pos: ACPosition): { x: number; y: number; z: number }
     y: pos.z, // AC Z → Three.js Y (height)
     z: lbY * 192 + pos.y, // AC Y → Three.js Z
   };
-}
-
-/**
- * FAITHFUL.375 / DECOMP.transparent-tween-clobbers — the server's
- * Translucency (0 = opaque, 1 = invisible) on an object: it becomes the
- * object's translucencyOriginal floor and its current translucency, applied
- * part by part the retail way (models/ObjectTranslucency: CPhysicsObj::
- * SetTranslucencyInternal @ 0050f960 → CPhysicsPart::SetTranslucency, the
- * material alpha over each surface's own; 1.0 = the parts are not drawn).
- * The current value is remembered on the root (TRANSLUCENCY_KEY) so an
- * appearance rebuild re-applies it (CPhysicsObj::DoObjDescChanges @ 0050fa30).
- */
-export { TRANSLUCENCY_KEY, TRANSLUCENCY_ORIGINAL_KEY };
-
-export function applyTranslucency(root: THREE.Object3D, translucency: number): void {
-  setServerTranslucency(root, translucency);
 }
 
 /**
@@ -768,58 +748,10 @@ export function applyPublicUpdatePropertyIntToHudTarget(
   }
 }
 
-/**
- * ElidedParts: what poses a mesh's parts while its Setup DefaultAnimation loop drives them (no motion table). A dormant
- * part that becomes a node joins the loop's part array, posed from the loop's current frame.
- */
-export function defaultAnimPartHost(d: { player: AnimationPlayer; parts: (THREE.Object3D | null)[] }): PartHost {
-  return {
-    frameOf: (index) => d.player.getPartTransforms()[index],
-    partAdded: (index, node) => { d.parts[index] = node; },
-  };
-}
-
-/** A held object's mesh lifted off its holding part (`part_N`) of a setup group. */
-interface HeldAttachment { partName: string; child: THREE.Object3D }
-
-/**
- * DECOMP.objdesc-drops-held-item — remove every held-object mesh (the
- * `wielded_<ParentLocation>` children main.ts attaches to a holding part)
- * from a setup group's parts, remembering which part held it.
- */
-export function takeHeldAttachments(root: THREE.Object3D): HeldAttachment[] {
-  const held: HeldAttachment[] = [];
-  for (const part of root.children ?? []) {
-    for (const child of [...(part.children ?? [])]) {
-      if (!child.name?.startsWith('wielded_')) continue;
-      part.remove(child);
-      held.push({ partName: part.name, child });
-    }
-  }
-  return held;
-}
-
-/**
- * Put held-object meshes back on the same-named parts of a rebuilt setup
- * group. Their local transform is the holding location's frame in part
- * space, so it carries over unchanged. Returns the ones with no such part.
- */
-export function restoreHeldAttachments(root: THREE.Object3D, held: HeldAttachment[]): HeldAttachment[] {
-  const orphans: HeldAttachment[] = [];
-  for (const h of held) {
-    // A direct child: a held item's own setup has `part_N` groups too.
-    const part = root.children.find(c => c.name === h.partName);
-    if (part) part.add(h.child);
-    else orphans.push(h);
-  }
-  return orphans;
-}
-
 export class ServerObjectManager {
   private objects = new Map<number, ServerObject>();
   private setupModelRenderer: SetupModelRenderer;
   private appearanceManager: AppearanceManager;
-  private scene: THREE.Scene;
   private playerGuid: number = 0;
   /** Our own character's ObjectDescriptionFlags (PK / PK-Lite bits) from its CreateObject. */
   private localDescFlags = 0;
@@ -844,6 +776,8 @@ export class ServerObjectManager {
   private objectLandingQuery: NonNullable<RemotePhysicsEnv['landingZ']> | null = null;
   /** The landscape's env cells as remote physics reads them (setSurfaceCells); null = not wired. */
   private surfaceCells: Required<Pick<RemotePhysicsEnv, 'surfaceCellAt' | 'holdsSurfaceCell' | 'surfaceFloorZ'>> | null = null;
+  /** Every server object's record by guid (the local player's is the store's `self`). */
+  records = new ObjectRecordStore();
   /** AnimatedEntity instances for objects with motion tables (idle animations). */
   private animatedObjects = new Map<number, AnimatedEntity>();
   /** CMotionInterp::server_action_stamp per object (0 on a new object — the ctor's). */
@@ -857,14 +791,14 @@ export class ServerObjectManager {
    * A motion table, when there is one, replaces it. Missiles included:
    * frost / lightning / force bolts, whirling blades, house signs, flags.
    */
-  private defaultAnims = new Map<number, { player: AnimationPlayer; mesh: THREE.Object3D; parts: (THREE.Object3D | null)[] }>();
+  private defaultAnims = new Map<number, { player: AnimationPlayer }>();
   /**
    * STREAM.cold-creature-never-animates — the latest interpreted motion state
    * (CreateObject Movement blob or MovementEvent) of an object that has no
    * sequence yet because its streamed motion table / animation was not
    * resident. Retail's CMotionInterp holds the state whatever the parts can
    * show; ours is applied when the streamed rebuild brings the sequence up
-   * (rebuildMesh → initStreamedAnimation).
+   * (partsArrived → initStreamedAnimation).
    */
   private pendingMotion = new Map<number, ParsedMovementData>();
 
@@ -931,9 +865,9 @@ export class ServerObjectManager {
 
   /**
    * An animation-frame hook fired on a server object's animation (its
-   * CSequence) — main.ts executes the particle hooks on `anchor`.
+   * CSequence) — main.ts executes the particle hooks on `anchor`, the object's record (C1b-3b: the script player's anchor is the record).
    */
-  onAnimationHook: ((guid: number, hook: AnimationHook, anchor: THREE.Object3D) => void) | null = null;
+  onAnimationHook: ((guid: number, hook: AnimationHook, anchor: ObjectRecord) => void) | null = null;
 
   /**
    * CSequence::execute_hooks → CAnimHook::Execute on one object. The physics
@@ -948,7 +882,10 @@ export class ServerObjectManager {
    * BUG.door-collision-static-pose-no-hold: set_ethereal(0) keeps an object
    * that overlaps something Ethereal until it is clear (setEthereal).
    */
-  private runObjectHook(guid: number, hook: AnimationHook, anchor: THREE.Object3D): void {
+  private runObjectHook(guid: number, hook: AnimationHook): void {
+    // The record the hook runs on: the local player's own, or the object's (no record = no mesh built: nothing to run the hook on).
+    const anchor = guid === this.localPlayerGuid ? this.records.self : this.objects.get(guid)?.record;
+    if (anchor === undefined) return;
     if (hook.hookType === AnimationHookType.Ethereal) {
       const obj = this.objects.get(guid);
       if (obj) this.setEthereal(obj, (hook as EtherealHookData).ethereal !== 0);
@@ -980,7 +917,6 @@ export class ServerObjectManager {
     }
     obj.checkEthereal = held;
     obj.physics?.setState(obj.physicsState);
-    if (obj.mesh) obj.mesh.userData[PHYSICS_STATE_KEY] = obj.physicsState;
     return !held;
   }
 
@@ -995,7 +931,7 @@ export class ServerObjectManager {
    * creatures within reach.
    */
   private etherealCheckForCollisions(obj: ServerObject): boolean {
-    if (!this.objectPhysics || !obj.mesh) return false;
+    if (!this.objectPhysics || !obj.record?.geometry) return false;
     const collider = (this.etherealCheckCollider ??= new DungeonCollision());
     const keys = addCreatureObstacles(collider, [this.blockerOf(obj)], this.objectPhysics);
     if (keys.length === 0) return false;
@@ -1012,14 +948,14 @@ export class ServerObjectManager {
       }
       for (const other of this.objects.values()) {
         if (other === obj || !(other.itemType & ItemType.Creature) || other.guid === this.localPlayerGuid) continue;
-        if (other.wielderId || !other.physics?.inCell || other.outOfWorld || !other.mesh) continue;
+        if (other.wielderId || !other.physics?.inCell || other.outOfWorld || !other.record?.geometry) continue;
         if (other.physicsState & PhysicsState.Static) continue;
         if (Math.hypot(other.worldX - obj.worldX, other.worldZ - obj.worldZ) >= reach) continue;
         const model = this.objectPhysics(other.setupId);
         if (!model || model.spheres.length === 0) continue;
-        const q = other.mesh.quaternion;
-        const quat = { w: q.w, x: -q.x, y: -q.z, z: -q.y };
-        const scale = other.mesh.scale.x || 1;
+        const q = other.record!.quat;
+        const quat = { w: q[3], x: -q[0], y: -q[2], z: -q[1] };
+        const scale = other.record!.objScale || 1;
         const spheres = model.spheres.slice(0, 2).map((sp) => {
           const c = DungeonCollision.composeFrames({ x: other.worldX, y: other.worldZ, z: other.worldY }, quat,
             { x: sp.origin.x * scale, y: sp.origin.y * scale, z: sp.origin.z * scale }, { w: 1, x: 0, y: 0, z: 0 }).origin;
@@ -1033,9 +969,17 @@ export class ServerObjectManager {
     }
   }
 
+  /** The local player's own character, or an object it wields (a worn weapon, shield or held item): the objects that keep the every-frame pose. */
+  private isOwnCharacterOrBelongsToIt(obj: Pick<ServerObject, 'guid' | 'wielderId'>): boolean {
+    const own = (g: number) => g !== 0 && (g === this.localPlayerGuid || g === this.playerGuid);
+    return own(obj.guid) || own(obj.wielderId);
+  }
+
   /** Register an externally-created AnimatedEntity (e.g. the player character). */
   registerAnimatedEntity(guid: number, animated: AnimatedEntity, isLocalPlayer = false): void {
     this.animatedObjects.set(guid, animated);
+    // The own character poses every frame; anyone else's entity is handed to the 30 Hz path (AnimatedEntity.update).
+    animated.everyFrame = isLocalPlayer || this.isOwnCharacterOrBelongsToIt({ guid, wielderId: this.objects.get(guid)?.wielderId ?? 0 });
     if (isLocalPlayer) {
       this.localPlayerGuid = guid;
       // The player's CreateObject came before its sequence existed: its
@@ -1048,6 +992,27 @@ export class ServerObjectManager {
   /** Look up the AnimatedEntity for a server-tracked object (null if not animated). */
   getAnimated(guid: number): AnimatedEntity | undefined {
     return this.animatedObjects.get(guid);
+  }
+  /**
+   * The object's palette and texture changes in the shape acgl2's `appearance.set` takes (the same conversion three's mesh build uses), or null for none.
+   * Called once per acgl2 create, not per frame.
+   */
+  appearanceOf(obj: Pick<ServerObject, 'basePalette' | 'subPalettes' | 'textureChanges' | 'animPartChanges'>): { perPartTextureOverrides?: Map<number, Map<number, number>>; paletteColors?: number[] } | null {
+    const ov = buildAppearanceOverrides(obj, (id) => this.appearanceManager.loadPaletteColors(id));
+    if (!ov.perPartTextureOverrides && !ov.paletteColors) return null;
+    return { perPartTextureOverrides: ov.perPartTextureOverrides, paletteColors: ov.paletteColors };
+  }
+
+  /**
+   * The part frames the object's animation player holds now (AC axes, model-local; what `applyPartTransforms` writes onto the part nodes), indexed by Setup
+   * part index: the motion table's sequence, else the Setup's DefaultAnimation loop, else null (the parts stand at their placement). The array is the
+   * player's own cache, rewritten in place by its next step (or by three's own read): read it, keep it only until the next pose. The acgl2 object feed poses its parts from this instead of re-playing the animation.
+   */
+  partFramesOf(guid: number): readonly Frame[] | null {
+    const a = this.animatedObjects.get(guid);
+    if (a) return a.posedFrames();
+    const d = this.defaultAnims.get(guid);
+    return d ? d.player.getPartTransforms() : null;
   }
   /** Objects playing death animation — don't return to idle. */
   private dyingObjects = new Set<number>();
@@ -1092,11 +1057,10 @@ export class ServerObjectManager {
   constructor(
     setupModelRenderer: SetupModelRenderer,
     appearanceManager: AppearanceManager,
-    scene: THREE.Scene,
   ) {
     this.setupModelRenderer = setupModelRenderer;
     this.appearanceManager = appearanceManager;
-    this.scene = scene;
+    setPartFramePublisher(this.publishFor);
   }
 
   /** Set the portal DAT database for animation loading. */
@@ -1192,21 +1156,16 @@ export class ServerObjectManager {
   onHiddenStateScript: ((guid: number, script: PlayScript.Hidden | PlayScript.UnHide) => void) | null = null;
 
   /**
-   * REND.appearance-rebuild-orphans-emitters — invoked after an appearance
-   * update (ObjDescEvent) swapped `obj.mesh` for a rebuilt one (`obj.mesh`
-   * may be null if the rebuild failed). `oldMesh` is already out of the
-   * scene and disposed; the owner stops anything anchored on it.
+   * REND.appearance-rebuild-orphans-emitters - invoked after an appearance update (ObjDescEvent) of an object with parts. Nothing is rebuilt (C1b-3f-5): the object keeps its record, so its
+   * scripts and emitters carry on; the owner redraws what shows the old look (an open examination).
    */
-  onMeshReplaced: ((obj: ServerObject, oldMesh: THREE.Object3D) => void) | null = null;
+  onAppearanceChanged: ((obj: ServerObject) => void) | null = null;
 
   /**
-   * FX.relog-leak — a held copy an appearance rebuild could not put back (no
-   * holding part on the new parts, or the rebuild failed) is about to be
-   * disposed: the owner stops the scripts and emitters it and its own held
-   * copies run (PhysicsScriptPlayer.stopForAnchor), as onObjectDeleted does
-   * for the copies a deleted holder takes with it.
+   * FX.relog-leak - a held copy is about to go back to the pool (its holder was deleted, or its rebuild gave no model): the owner stops the scripts and emitters the copy runs
+   * (PhysicsScriptPlayer.stopForAnchor) while the record is still the copy's own.
    */
-  onHeldCopyReleased: ((copy: THREE.Object3D) => void) | null = null;
+  onHeldCopyReleased: ((copy: ObjectRecord) => void) | null = null;
 
   get objectCount(): number {
     return this.objects.size;
@@ -1243,10 +1202,9 @@ export class ServerObjectManager {
     // SetScaleInternal sets the object's m_scale whether or not it has parts
     // yet (STREAM.meshless-translucency-lost: a streamed build takes it).
     if (obj.physics) obj.physics.scale = scale;
-    if (!obj.mesh) return;
-    // Held items keep their own scale (CPhysicsObj::UpdateChild: frames carry none).
-    rescaleHeldCopiesForHolder(obj.mesh, scale / obj.mesh.scale.y);
-    obj.mesh.scale.setScalar(scale);
+    if (!obj.record?.geometry) { if (obj.record !== undefined) obj.record.objScale = scale; return; } // a record with no parts yet takes the scale too: the streamed build starts from it
+    // Held items keep their own scale (CPhysicsObj::UpdateChild: frames carry none): their copies are records composed from the holder's pose each frame (HeldCopyPose), so a holder's rescale needs nothing here.
+    this.scaleRoot(obj, scale);
     if (!this.projectiles.has(guid)) this.applyPartArrayCylinder(obj, obj.setupId, scale);
   }
 
@@ -1261,7 +1219,7 @@ export class ServerObjectManager {
     const obj = this.objects.get(guid);
     if (!obj || !Number.isFinite(value) || value < 0 || value > 1) return;
     obj.translucency = value;
-    if (obj.mesh) applyTranslucency(obj.mesh, value);
+    if (obj.record?.geometry) setRecordServerTranslucency(obj.record, value, this.isCloaked(obj)); // FAITHFUL.375 / DECOMP.transparent-tween-clobbers: the floor and the live value, then every part, in the record (models/HeldCopyState)
   }
 
   /** True if this object is playing its death animation or is a corpse — the local
@@ -1272,29 +1230,6 @@ export class ServerObjectManager {
 
   getAllObjects(): Map<number, ServerObject> {
     return this.objects;
-  }
-
-  /**
-   * DreamWeave perf (doorway occlusion rule 1, dreamweave/world/doorwayDoors.ts): every door in the world (ObjectDescriptionFlag.Door,
-   * with a mesh) as the raw state the door tracker classifies: Ethereal (the bit, or a collision check holding it open), whether its
-   * motion table is loaded, whether a motion state is still waiting for the animation, whether a motion is playing or queued or a node
-   * is held for a streaming animation, and its current substate. `out` is cleared and filled; nothing is allocated per door but the probe.
-   */
-  collectDoors(out: DoorProbe[]): void {
-    out.length = 0;
-    for (const obj of this.objects.values()) {
-      if ((obj.objectDescFlags & ObjectDescriptionFlag.Door) === 0 || !obj.mesh || obj.outOfWorld) continue;
-      const animated = this.animatedObjects.get(obj.guid);
-      const mm = animated?.motionManager;
-      out.push({
-        guid: obj.guid, root: obj.mesh, setupId: obj.setupId,
-        ethereal: (obj.physicsState & PhysicsState.Ethereal) !== 0 || obj.checkEthereal === true,
-        motionKnown: !!mm && mm.activeMotionTable !== null,
-        pending: this.pendingMotion.has(obj.guid),
-        moving: !mm || mm.motionsPending || mm.isHoldingForAnimation || mm.animationMissed,
-        substate: mm ? mm.stance & 0xffff : 0,
-      });
-    }
   }
 
   /**
@@ -1314,7 +1249,7 @@ export class ServerObjectManager {
     const result: CreatureBlocker[] = [];
     const r2 = range * range;
     for (const obj of this.objects.values()) {
-      if (!obj.mesh || obj.outOfWorld || obj.wielderId || !obj.physics?.inCell) continue;
+      if (!obj.record?.geometry || obj.outOfWorld || obj.wielderId || !obj.physics?.inCell) continue;
       if (this.projectiles.has(obj.guid)) continue;
       if ((obj.itemType & ItemType.Creature) && obj.blockRadius <= 0) continue;
       if (!blocksLocalPlayer(obj, this.localDescFlags)) continue;
@@ -1338,7 +1273,7 @@ export class ServerObjectManager {
     const r2 = range * range;
     for (const obj of this.objectsNear(wx, wz, range)) {
       if ((obj.physicsState & PhysicsState.HasPhysicsBSP) === 0) continue;
-      if (!obj.mesh || obj.outOfWorld || obj.wielderId || !obj.physics?.inCell) continue;
+      if (!obj.record?.geometry || obj.outOfWorld || obj.wielderId || !obj.physics?.inCell) continue;
       if (this.projectiles.has(obj.guid)) continue;
       if ((obj.itemType & ItemType.Creature) && obj.blockRadius <= 0) continue;
       if (!blocksLocalPlayer(obj, this.localDescFlags)) continue;
@@ -1374,12 +1309,12 @@ export class ServerObjectManager {
     const hasSegment = segLen2 > 1e-8;
     for (const obj of this.objectsNear(wx, wz, reach)) {
       // A missile in flight carries no RemotePhysicsObject (createObject builds it for the rest): its body is the physics.
-      if (!obj.mesh || obj.outOfWorld || obj.wielderId || (!obj.physics?.inCell && !this.projectiles.has(obj.guid))) continue;
+      if (!obj.record?.geometry || obj.outOfWorld || obj.wielderId || (!obj.physics?.inCell && !this.projectiles.has(obj.guid))) continue;
       if (obj.itemType & ItemType.Creature) continue;
       if (obj.objectDescFlags & ObjectDescriptionFlag.Player) continue;
       if (obj.physicsState & PhysicsState.Ethereal) continue;
       const model = this.objectPhysics?.(obj.setupId);
-      const modelReach = model ? objectModelReach(model) * (obj.mesh.scale.x || 1) : 0;
+      const modelReach = model ? objectModelReach(model) * (obj.record!.objScale || 1) : 0;
       const near = Math.max(obj.blockRadius, obj.collisionRadius, modelReach) + DungeonCollision.VIEWER_SPHERE_RADIUS + ServerObjectManager.VIEWER_OBJECT_MARGIN;
       let dx = obj.worldX - wx, dz = obj.worldZ - wz;
       if (hasSegment) {
@@ -1403,12 +1338,12 @@ export class ServerObjectManager {
    */
   private blockerOf(obj: ServerObject): CreatureBlocker {
     // THREE mesh quaternion (x, y, z, w) = AC (−x, −z, −y, w).
-    const q = obj.mesh?.quaternion;
+    const q = obj.record?.quat;
     const blocker: CreatureBlocker = {
       guid: obj.guid, worldX: obj.worldX, worldY: obj.worldY, worldZ: obj.worldZ,
       collisionRadius: obj.blockRadius, setupId: obj.setupId,
-      quat: q ? { w: q.w, x: -q.x, y: -q.z, z: -q.y } : { w: 1, x: 0, y: 0, z: 0 },
-      scale: obj.mesh?.scale.x || 1,
+      quat: q ? { w: q[3], x: -q[0], y: -q[2], z: -q[1] } : { w: 1, x: 0, y: 0, z: 0 },
+      scale: obj.record?.objScale || 1,
       physicsState: obj.physicsState,
     };
     if (obj.physicsState & PhysicsState.HasPhysicsBSP) {
@@ -1469,7 +1404,6 @@ export class ServerObjectManager {
       useRadius: data.useRadius ?? 0.6,
       stackSize: data.stackSize || 0,
       maxStackSize: data.maxStackSize || 0,
-      mesh: null,
       basePalette: data.basePalette,
       subPalettes: data.subPalettes,
       textureChanges: data.textureChanges,
@@ -1597,7 +1531,7 @@ export class ServerObjectManager {
       }
     }
 
-    this.buildObjectMesh(obj, data, isMissile);
+    this.buildObjectParts(obj, data, isMissile);
 
     this.objects.set(data.guid, obj);
     this.noteObjectWorldChange(obj.worldX, obj.worldZ);
@@ -1626,7 +1560,7 @@ export class ServerObjectManager {
       }
     }
 
-    if (obj.mesh && this.onObjectCreated) {
+    if (obj.record?.geometry && this.onObjectCreated) {
       try { this.onObjectCreated(obj); } catch { /* never let the callback block object spawn */ }
     }
     const hiddenScript = hiddenEdgeScript(PHYSICS_STATE_CTOR_DEFAULT, obj.physicsState);
@@ -1636,52 +1570,100 @@ export class ServerObjectManager {
     return obj;
   }
 
+  /** The root's place, in the renderer's Y-up axes: the record's, which is what acgl2 draws and every reader follows (C1b-3f-5: there is no scene node to mirror it to). */
+  private placeRoot(obj: ServerObject, x: number, y: number, z: number): void {
+    const r = obj.record;
+    if (r !== undefined) { r.pos[0] = x; r.pos[1] = y; r.pos[2] = z; }
+  }
+
+  /** The root's rotation (three's x, y, z, w): see {@link placeRoot}. */
+  private turnRoot(obj: ServerObject, qx: number, qy: number, qz: number, qw: number): void {
+    const r = obj.record;
+    if (r !== undefined) { const q = r.quat; q[0] = qx; q[1] = qy; q[2] = qz; q[3] = qw; }
+  }
+
+  /** The root's ObjScale: see {@link placeRoot}. */
+  private scaleRoot(obj: ServerObject, scale: number): void {
+    if (obj.record !== undefined) obj.record.objScale = scale;
+  }
+
   /**
-   * The object's parts (CPhysicsObj::SetSetupID → CPartArray): its mesh at
-   * the object's position, lights, visibility, translucency, animation and
-   * part-array cylinder — and a missile's local flight. Shared by
-   * createObject and the streamed rebuild of an object whose first build
-   * produced no mesh (rebuildMesh), which builds the parts for the object it
-   * already holds.
+   * An object whose Setup is not resident (or has no parts) keeps its record but has no parts (a streamed arrival builds them again for the record it holds, `partsArrived`). The object
+   * feed gates on the record, so the record says "not drawn" until the parts are filed again (`buildObjectParts` sets `drawn`, `applyVisibility` the rest): a Hidden record is drawn frozen, so `hidden` goes too.
    */
-  private buildObjectMesh(obj: ServerObject, data: CreateObjectData, isMissile: boolean): void {
-    // Build 3D model if we have a setup ID
+  private markPartless(rec: ObjectRecord): void {
+    rec.drawn = false; rec.hidden = false; rec.geometry = false;
+    // The parts are gone, and their state with them (a build starts from the server's value again: buildObjectParts applies the PhysicsDesc Translucency).
+    rec.clearParts(); rec.liveTranslucency = RECORD_NONE; rec.translucencyOriginal = 0;
+  }
+
+  /**
+   * The record of `guid` when its build produced drawable parts (`geometry`), else undefined: what "this object has a mesh" asked of the manager's callers before the record
+   * existed without one (melee reach to a target, the cylinder the player measures to).
+   */
+  geometryRecordOf(guid: number): ObjectRecord | undefined {
+    const r = this.objects.get(guid)?.record;
+    return r !== undefined && r.geometry ? r : undefined;
+  }
+
+  /**
+   * The Setup's part indices at the object's placement (`[]` when every part is elided under `?elideparts=`), or null when the Setup is not resident or has no parts. Three-free: what the object has is its Setup's parts, and acgl2
+   * draws each one when its GfxObj is resident (a part it cannot draw is absent that frame). An ObjDesc's part changes swap a part's GfxObj, never the part indices.
+   */
+  private livePartIndices(setupId: number, placement: number, animPartChanges: CreateObjectData['animPartChanges']): number[] | null {
+    let setup: ReturnType<SetupModelRenderer['loadSetupModel']> | null = null;
+    try { setup = this.setupModelRenderer.loadSetupModel(setupId); } catch { setup = null; }
+    if (!setup || setup.parts.length === 0) return null;
+    // `?elideparts=`: the parts that can never draw are not live on the record, as the node build left them dormant (the renderer decides: it holds the degrade system).
+    const smr = this.setupModelRenderer as Partial<Pick<SetupModelRenderer, 'livePartIndices'>>;
+    if (typeof smr.livePartIndices === 'function' && elidePartsOn()) {
+      const partChanges = new Map<number, number>();
+      for (const ap of animPartChanges) partChanges.set(ap.partIndex, ap.partId);
+      const idx = smr.livePartIndices.call(this.setupModelRenderer, setupId, placement, partChanges, true);
+      // `[]` is a resident Setup whose every part is elided: the object still has a model (the node build made its group and the record is `geometry`, collidable, targetable, creation hooks run), it just has nothing live. Only a Setup that is not resident (or has no parts) answers null.
+      return idx;
+    }
+    const out: number[] = [];
+    for (const p of getPartPlacements(setup, placement)) out.push(p.partIndex);
+    return out;
+  }
+
+  /**
+   * The object's parts (CPhysicsObj::SetSetupID, CPartArray): its record's part slots at the object's position, lights, visibility, translucency, animation and
+   * part-array cylinder, and a missile's local flight. Shared by createObject and the streamed arrival of the Setup of an object whose first build found it absent
+   * (`partsArrived`), which builds the parts for the object it already holds.
+   */
+  private buildObjectParts(obj: ServerObject, data: CreateObjectData, isMissile: boolean): void {
+    // The object has a model when it has a Setup id (CPhysicsObj::SetSetupID): its record is acquired here (C1b-3a-1). Every reader that asks "does this object exist and can it be
+    // drawn" asks the record. A Setup that is not resident leaves the record not drawn (`markPartless`) until the streamed arrival builds the parts for the record it holds (`partsArrived`).
     if (data.setupId) {
+      const rec = this.records.acquire(data.guid);
+      obj.record = rec;
+      rec.cellId = (obj.objCellId ?? 0) | 0;
+      this.markPartless(rec);
+      // The pose the object stands in, written whether or not a mesh follows (a pooled or kept record starts from the object's own place, rotation and scale, never the last holder's).
+      this.placeRoot(obj, obj.worldX, obj.worldY, obj.worldZ);
+      if (data.position) this.turnRoot(obj, -data.position.rx, -data.position.rz, -data.position.ry, data.position.rw); // no position: the record keeps its heading (identity from the pool; a kept record's own on a streamed rebuild)
+      // FAITHFUL.374 — Apply ObjScale from the PhysicsDesc. Pre-fix every mesh rendered at scale 1.0 because the parser discarded the float; mob "tier"/growth/polymorph visuals were lost.
+      this.scaleRoot(obj, data.objScale && data.objScale !== 1.0 ? data.objScale : 1);
+      let parts: number[] | null = null;
       try {
-        obj.mesh = this.buildMesh(data);
-        this.syncCellLighting(obj);
+        parts = this.livePartIndices(data.setupId, serverObjectPlacement(data), data.animPartChanges);
       } catch (err) {
-        console.warn(`[AC] Failed to build mesh for guid=0x${data.guid.toString(16)} setupId=0x${data.setupId.toString(16)}:`, err);
-        obj.mesh = null;
+        console.warn(`[AC] Failed to resolve the parts for guid=0x${data.guid.toString(16)} setupId=0x${data.setupId.toString(16)}:`, err);
+        parts = null;
       }
+      this.syncCellLighting(obj);
 
-      if (obj.mesh) {
-        obj.mesh.name = `server_${data.guid.toString(16)}_${data.name}`;
-        obj.mesh.position.set(obj.worldX, obj.worldY, obj.worldZ);
-        // BUG.remote-anim-sound-hooks — the object's sound table is its wire
-        // stable_id (CPhysicsObj::set_description @ 00514f40; 0 = none): the
-        // SoundTable hooks its animations / scripts fire play from it.
-        obj.mesh.userData[SOUND_TABLE_KEY] = obj.soundTableId || 0;
-        // CPhysicsPart::SetTranslucency @ 0050e670 reads the owner's state (Cloaked).
-        obj.mesh.userData[PHYSICS_STATE_KEY] = obj.physicsState;
+      if (parts !== null) {
+        rec.geometry = true; // the Setup has parts: every reader that asked "is there a mesh" (blockers, missiles, body sync, melee reach) asks this now
+        rec.drawn = true; // a new object is drawn until the frame's applyVisibility says otherwise
+        rec.setLiveParts(parts); // the part slots exist from here on (the part writers and acgl2 read them); a part's state is the record's, so it outlives any change of look
+        // BUG.remote-anim-sound-hooks — the object's sound table is its wire stable_id (CPhysicsObj::set_description @ 00514f40; 0 = none): the SoundTable hooks its animations /
+        // scripts fire play from `obj.soundTableId` (the host's anchor lookup), CPhysicsPart::SetTranslucency @ 0050e670 reads the owner's state (Cloaked) from `obj.physicsState`.
 
-        // Apply rotation from server position
-        if (data.position) {
-          const p = data.position;
-          obj.mesh.quaternion.set(-p.rx, -p.rz, -p.ry, p.rw);
-        }
-
-        // FAITHFUL.374 — Apply ObjScale from the PhysicsDesc. Pre-fix
-        // every mesh rendered at scale 1.0 because the parser
-        // discarded the float; mob "tier"/growth/polymorph visuals
-        // were lost.
-        if (data.objScale && data.objScale !== 1.0) {
-          obj.mesh.scale.setScalar(data.objScale);
-        }
-
-        // BUG.server-object-setup-lights — CPartArray::InitLights: the
-        // Setup's LightInfos, present while PhysicsState LightingOn is set.
-        this.syncLights(obj);
+        // BUG.server-object-setup-lights: the Setup's LightInfos are built by acgl2 from the object (the feed passes the PhysicsState), the host only notes whether it has any.
+        this.noteSetupLights(obj);
 
         // FAITHFUL.375 — Apply Translucency from the PhysicsDesc.
         // Pre-fix every mesh rendered fully opaque even when the
@@ -1689,7 +1671,7 @@ export class ServerObjectManager {
         // lifestone, dispelled summons). Each material's opacity =
         // 1 - translucency.
         if (data.translucency > 0) {
-          applyTranslucency(obj.mesh, data.translucency);
+          setRecordServerTranslucency(rec, data.translucency, this.isCloaked(obj));
         }
 
         // BUG.physicsstate-nodraw-ignored — an object can arrive with
@@ -1698,10 +1680,6 @@ export class ServerObjectManager {
         // build time so it never flashes visible for the frame before
         // updateInteriorVisibility next runs.
         this.applyVisibility(obj);
-
-        // DreamWeave perf (`?creaturewalk=`): the subtree's per-frame matrix walk runs as one plain function (same matrices).
-        ownObjectWalk(obj.mesh);
-        this.scene.add(obj.mesh);
 
         // Initialize idle animation if the model has a motion table (skip for missiles)
         if (!isMissile) {
@@ -1727,7 +1705,7 @@ export class ServerObjectManager {
     // CreateObject physics (CPhysicsObj::set_description: velocity, omega,
     // elasticity, state), including a zero-velocity one: the server's
     // SetState / VectorUpdate / DeleteObject drive what happens next.
-    if (isMissile && obj.mesh) {
+    if (isMissile && obj.record?.geometry) {
       const p = data.position;
       let radius = 0;
       try {
@@ -1939,16 +1917,16 @@ export class ServerObjectManager {
     this.dyingObjects.delete(guid);
     this.destructionQueue.delete(guid);
 
-    if (obj.mesh) {
+    if (obj.record?.geometry) {
       if (this.onObjectDeleted) {
         try { this.onObjectDeleted(obj); } catch { /* never let the callback block object teardown */ }
       }
-      this.scene.remove(obj.mesh);
-      this.disposeMesh(obj);
-      obj.mesh = null;
     }
 
     this.objects.delete(guid);
+    if (obj.record !== undefined) dropHeldRecordsOf(obj.record, this.onHeldCopyReleased ?? undefined); // the holder is gone: its copies' scripts stop, then their records go back before the holder's is pooled
+    this.records.remove(guid);
+    obj.record = undefined;
     this.noteObjectWorldChange(obj.worldX, obj.worldZ);
     this.removals.push({ guid, reason });
     this.unparentChildren(guid);
@@ -1979,15 +1957,15 @@ export class ServerObjectManager {
     this.animatedObjects.delete(guid);
     this.serverActionStamps.delete(guid);
     this.pendingMotion.delete(guid);
-    if (obj.mesh) {
+    if (obj.record?.geometry) {
       if (this.onObjectDeleted) {
         try { this.onObjectDeleted(obj); } catch { /* never let the callback block object teardown */ }
       }
-      this.scene.remove(obj.mesh);
-      this.disposeMesh(obj);
-      obj.mesh = null;
     }
     this.objects.delete(guid);
+    if (obj.record !== undefined) dropHeldRecordsOf(obj.record, this.onHeldCopyReleased ?? undefined); // the holder is gone: its copies' scripts stop, then their records go back before the holder's is pooled
+    this.records.remove(guid);
+    obj.record = undefined;
     this.noteObjectWorldChange(obj.worldX, obj.worldZ);
     this.removals.push({ guid, reason });
     this.unparentChildren(guid);
@@ -2110,18 +2088,17 @@ export class ServerObjectManager {
     if (reentering) obj.outOfWorld = false;
     if (r === 'teleport' || r === 'snap') this.syncBodyToMesh(obj);
     if (reentering) {
-      if (obj.mesh) this.applyVisibility(obj);
+      if (obj.record?.geometry) this.applyVisibility(obj);
       if (this.onObjectReenteredWorld) {
         try { this.onObjectReenteredWorld(obj); } catch { /* never block the update */ }
       }
     }
   }
 
-  /** CPhysicsObj::SetPlacementFrame: re-pose a built object's parts (rebuilds keep obj.placement). */
+  /** CPhysicsObj::SetPlacementFrame: the object's placement frame, which the part frames the animation writes fall back to (the record's rest pose); nothing is posed here. */
   setPlacementFrame(obj: ServerObject, placement: number): void {
     if ((obj.placement ?? PLACEMENT_RESTING) === placement) return;
     obj.placement = placement;
-    if (obj.mesh && obj.setupId) this.setupModelRenderer.posePlacement(obj.mesh, obj.setupId, placement);
   }
 
   /**
@@ -2148,186 +2125,53 @@ export class ServerObjectManager {
     obj.textureChanges = data.textureChanges;
     obj.animPartChanges = data.animPartChanges;
 
-    // Rebuild the mesh with new appearance
-    if (obj.setupId && obj.mesh) {
-      const oldMesh = obj.mesh;
-      const oldPos = oldMesh.position.clone();
-      const oldQuat = oldMesh.quaternion.clone();
-      const oldScale = oldMesh.scale.x || 1.0;
-      const oldTranslucency = (oldMesh.userData[TRANSLUCENCY_KEY] as number | undefined) ?? 0;
-      // DECOMP.objdesc-drops-held-item — held objects are the CPhysicsObj's
-      // CHILDLIST, not its parts: DoObjDescChanges swaps parts and leaves
-      // the children, which follow their holding part every frame
-      // (CPhysicsObj::UpdateChild @ 00512d50). Lift them off the old parts
-      // before those are disposed; they go back on the rebuilt ones below.
-      const held = takeHeldAttachments(oldMesh);
-      const oldTranslucencyOriginal = (oldMesh.userData[TRANSLUCENCY_ORIGINAL_KEY] as number | undefined) ?? 0;
-      this.scene.remove(oldMesh);
-      this.disposeMesh(obj); // the lighting copies die with the old parts
-
-      try {
-        const createData: CreateObjectData = {
-          guid: obj.guid, name: obj.name, pluralName: obj.pluralName, weenieClassId: obj.weenieClassId,
-          itemType: obj.itemType, position: obj.position, setupId: obj.setupId, motionTableId: obj.motionTableId,
-          iconId: obj.iconId, physicsState: obj.physicsState, objectDescFlags: obj.objectDescFlags,
-          itemsCapacity: obj.itemsCapacity ?? 0,
-          containersCapacity: obj.containersCapacity ?? 0,
-          radarColor: obj.radarColor, radarBehavior: obj.radarBehavior,
-          basePalette: data.basePalette, subPalettes: data.subPalettes,
-          textureChanges: data.textureChanges, animPartChanges: data.animPartChanges,
-          usable: obj.usable,
-          useRadius: obj.useRadius ?? 0.6,
-          containerId: 0, wielderId: 0, currentWieldedLocation: 0, parentLocation: 0, validLocations: 0,
-          // These two are structurally required by CreateObjectData but
-          // inert here — buildMesh() never reads .value/.burden (it only
-          // consumes setupId/animPartChanges/textureChanges/palettes).
-          // obj.value/obj.burden themselves live on the persisted
-          // ServerObject and are never touched by updateAppearance(), so
-          // they survive appearance-triggered mesh rebuilds regardless of
-          // what's passed here.
-          stackSize: 0, maxStackSize: 0, value: obj.value ?? 0, burden: obj.burden ?? 0,
-          uiEffects: 0,
-          velocityX: 0, velocityY: 0, velocityZ: 0, soundTableId: obj.soundTableId,
-          // FAITHFUL.374 — preserve scale across appearance-update rebuilds.
-          objScale: oldScale,
-          // FAITHFUL.375 — translucency is re-applied after the build below
-          // (buildMesh() doesn't consume this field).
-          translucency: oldTranslucency,
-          // FAITHFUL.376 — preserve defaultScript fields across rebuilds.
-          defaultScript: obj.defaultScriptOverride ?? 0,
-          defaultScriptIntensity: obj.defaultScriptIntensity ?? 0,
-          // BUG.icon-overlay-underlay-dropped — structurally required;
-          // buildMesh() doesn't consume these either, same as value/burden
-          // above. Preserved from obj so a future consumer of buildMesh()
-          // wouldn't silently lose them on an appearance-only rebuild.
-          iconOverlayId: obj.iconOverlayId ?? 0,
-          iconUnderlayId: obj.iconUnderlayId ?? 0,
-          // BUG.cooldown-id-duration-discarded — same preservation rationale.
-          cooldownId: obj.cooldownId ?? 0,
-          cooldownDuration: obj.cooldownDuration ?? 0,
-          // BUG.structure-maxstructure-discarded — same preservation rationale.
-          structure: obj.structure ?? 0,
-          maxStructure: obj.maxStructure ?? 0,
-          // BUG.weenie-targettype-discarded — same preservation rationale.
-          targetType: obj.targetType,
-          // STREAM.rebuild-resets-placement — the new parts take the held
-          // placement frame (a Resting ground item stays Resting).
-          placement: obj.placement,
-        };
-        obj.mesh = this.buildMesh(createData);
-        this.syncCellLighting(obj);
-        if (obj.mesh) {
-          obj.mesh.position.copy(oldPos);
-          obj.mesh.quaternion.copy(oldQuat);
-          // FAITHFUL.374 — the object's scale survives the rebuild (buildMesh
-          // does not read objScale; it was dropped here before).
-          obj.mesh.scale.setScalar(oldScale);
-          obj.mesh.name = `server_${obj.guid.toString(16)}_${obj.name}`;
-          obj.mesh.userData[SOUND_TABLE_KEY] = obj.soundTableId || 0;
-          obj.mesh.userData[PHYSICS_STATE_KEY] = obj.physicsState;
-          obj.mesh.userData.setupId = obj.setupId;
-          const orphans = restoreHeldAttachments(obj.mesh, held);
-          held.length = 0;
-          held.push(...orphans);
-          // BUG.server-object-setup-lights — the physics object keeps its
-          // LIGHTLIST across an ObjDesc change; the new parts carry it.
-          this.syncLights(obj);
-          // BUG.physicsstate-nodraw-ignored — a rebuilt mesh defaults
-          // visible; re-apply the current hide bits + cell culling so an
-          // appearance update can't reveal a Hidden/NoDraw object.
-          this.applyVisibility(obj);
-          // FAITHFUL.375 — the object's current translucency survives the
-          // rebuild (retail DoObjDescChanges re-applies it to the new parts).
-          obj.mesh.userData[TRANSLUCENCY_ORIGINAL_KEY] = oldTranslucencyOriginal;
-          if (oldTranslucency !== 0) setObjectTranslucency(obj.mesh, oldTranslucency);
-          ownObjectWalk(obj.mesh);
-          this.scene.add(obj.mesh);
-          // BUG.remote-player-anim-lost-on-objdesc — keep animating: the
-          // AnimatedEntity moves to the new group (the local player's is
-          // re-collected in place by main.ts, not rebuilt here).
-          const animated = this.animatedObjects.get(obj.guid);
-          if (animated && obj.guid !== this.localPlayerGuid && obj.mesh instanceof THREE.Group) {
-            animated.rebind(obj.mesh);
-            // The new parts hold the object's current pose (retail DoObjDescChanges keeps the sequence), also while the
-            // activity gate keeps the object from stepping (dreamweave/perf/activityGate.ts).
-            animated.poseCurrent();
-          }
-        }
-      } catch (err) {
-        obj.mesh = null;
-        // REND.appearance-rebuild-orphans-emitters — the object is now
-        // invisible; say so (console only — never chat).
-        ServerObjectManager.rebuildWarn.warn(
-          `appearance rebuild failed for 0x${obj.guid.toString(16)} (setup 0x${obj.setupId.toString(16)}) — object left without a mesh`, err);
-      }
-      // A failed rebuild has no part to hold them: they go with the old parts.
-      for (const h of held) {
-        releaseObjectLightsIn(h.child);
-        if (this.onHeldCopyReleased) {
-          try { this.onHeldCopyReleased(h.child); } catch { /* never let the callback block the rebuild */ }
-        }
-        disposeObjectTree(h.child);
-      }
-      // REND.appearance-rebuild-orphans-emitters — scripts/emitters anchored
-      // on the old mesh must not keep running on the orphan: hand both
-      // meshes to the owner, which moves them to the new mesh (retail keeps
-      // the CPhysicsObj's script/particle managers across an ObjDesc change,
-      // only the parts are swapped) or stops them if the rebuild failed.
-      if (this.onMeshReplaced) {
-        try { this.onMeshReplaced(obj, oldMesh); } catch { /* never let the callback block the rebuild */ }
+    // Nothing is rebuilt (C1b-3f-5): the parts are the Setup's and a part's state is the record's, which an ObjDesc change leaves (retail swaps only a part's GfxObj, CPartArray::SetPart
+    // @ 00518580, and DoObjDescChanges keeps the object's translucency). acgl2's object feed sees the new palette / texture / part changes through the object's own fields (its `changed`
+    // compares them), re-dresses the model, and the held copies on the record are untouched. An animated remote object shows its current pose under the new look.
+    if (obj.setupId && obj.record?.geometry) {
+      // A part change can swap a never-drawn placeholder for a real part (or back): which slots are live follows the EFFECTIVE GfxObj (`?elideparts=`); the slots that stay keep their state.
+      const parts = this.livePartIndices(obj.setupId, obj.placement ?? PLACEMENT_RESTING, obj.animPartChanges);
+      if (parts !== null) obj.record.setLiveParts(parts);
+      // FAITHFUL.375 - what the rebuild did: it read the LIVE translucency the old parts carried (a script's fade in flight, `liveTranslucency`; NaN = none) and wrote that on every new
+      // part (`if (oldTranslucency !== 0) setObjectTranslucency(mesh, oldTranslucency)`), clearing the part hides with the new parts. None (NaN) or 0 writes nothing, and the record's live value goes back to none.
+      const live = obj.record.liveTranslucency;
+      obj.record.liveTranslucency = RECORD_NONE;
+      if (live === live && live !== 0) setCopyObjectTranslucency(obj.record, live, { partCount: obj.record.partCount, floor: obj.record.translucencyOriginal, cloaked: this.isCloaked(obj) }); // clamps to the floor and files the live value, as setObjectTranslucency did
+      const animated = this.animatedObjects.get(obj.guid);
+      if (animated && obj.guid !== this.localPlayerGuid) animated.poseCurrent();
+      if (this.onAppearanceChanged) {
+        try { this.onAppearanceChanged(obj); } catch { /* never let the callback block the update */ }
       }
     }
   }
 
   /**
-   * RELEASE.dat-streaming — rebuild an object's mesh because DAT files its
-   * first build missed are resident now (docs/dat-streaming.md §3.1 "rebuild
-   * on arrival"). A built mesh is re-done through the ObjDesc rebuild path
-   * with its current appearance (parts swapped, held items, lights,
-   * translucency and animation kept).
+   * RELEASE.dat-streaming - DAT files the first build missed are resident now (docs/dat-streaming.md, "rebuild on arrival").
    *
-   * STREAM.meshless-rebuild-drops-held-items — an object whose build produced
-   * no mesh at all (its Setup was not resident) gets its parts built for the
-   * object already held: retail's CPhysicsObj persists and only its part
-   * array changes (SetSetupID), so the record keeps its held items
-   * (wielderId / parentLocation), its latest ObjDesc, SetState, position and
-   * motion. Re-creating it from the CreateObject (deleteObject →
-   * unparent_children) dropped every held item and rolled the object back to
-   * its create. `createData` supplies the create-only fields the record does
-   * not keep (translucency, velocity). Returns 'built' when the object got
-   * its first mesh (the owner re-attaches its held items' copies and runs
-   * the creation hooks), 'rebuilt' for a redone mesh, else null.
+   * STREAM.meshless-rebuild-drops-held-items - an object whose build found no parts at all (its Setup was not resident) gets its parts built for the object already held: retail's
+   * CPhysicsObj persists and only its part array changes (SetSetupID), so the record keeps its held items (wielderId / parentLocation), its latest ObjDesc, SetState, position and
+   * motion. Re-creating it from the CreateObject (deleteObject, unparent_children) dropped every held item and rolled the object back to its create. `createData` supplies the
+   * create-only fields the record does not keep (translucency, velocity). Returns 'built' when the object got its first parts (the owner re-attaches its held items' copies and runs the
+   * creation hooks), 'rebuilt' for an object that already had them (nothing to redo: acgl2 draws a part once its GfxObj is resident), else null.
    *
-   * STREAM.initial-motion-not-retried — a running sequence whose current
-   * state's animation missed (MotionManager.retryMissedAnimation) plays it.
+   * STREAM.initial-motion-not-retried - a running sequence whose current state's animation missed (MotionManager.retryMissedAnimation) plays it.
    *
-   * STREAM.cold-creature-never-animates — either way, an object whose
-   * sequence could not start (its motion table's cycle animation or the
-   * Setup's DefaultAnimation missed) is started now, with the motion state
-   * the server sent meanwhile.
+   * STREAM.cold-creature-never-animates - either way, an object whose sequence could not start (its motion table's cycle animation or the Setup's DefaultAnimation missed) is started
+   * now, with the motion state the server sent meanwhile.
    */
-  rebuildMesh(guid: number, createData?: CreateObjectData): 'built' | 'rebuilt' | null {
+  partsArrived(guid: number, createData?: CreateObjectData): 'built' | 'rebuilt' | null {
     const obj = this.objects.get(guid);
     if (!obj || !obj.setupId) return null;
     // createObject flies a Missile locally and gives every other object a physics record.
     const isMissile = !obj.physics;
-    if (obj.mesh) {
-      const seq = obj.lastVisualDescSeq;
-      obj.lastVisualDescSeq = -1;
-      this.updateAppearance({
-        guid, basePalette: obj.basePalette, subPalettes: obj.subPalettes, textureChanges: obj.textureChanges,
-        animPartChanges: obj.animPartChanges, instanceSequence: obj.instanceSequence ?? 0, visualDescSequence: seq,
-      });
-      obj.lastVisualDescSeq = seq;
-      if (!obj.mesh) return null;
-      // STREAM.initial-motion-not-retried — a state whose cycle animation
-      // missed is drawn now (the old cycle had kept looping).
+    if (obj.record?.geometry) {
+      // STREAM.initial-motion-not-retried - a state whose cycle animation missed is drawn now (the old cycle had kept looping).
       this.retryMissedAnimation(guid);
       this.initStreamedAnimation(obj, isMissile);
       return 'rebuilt';
     }
     if (!createData || createData.guid !== guid) return null;
-    this.buildObjectMesh(obj, {
+    this.buildObjectParts(obj, {
       ...createData,
       name: obj.name, setupId: obj.setupId, physicsState: obj.physicsState,
       position: obj.position ?? createData.position,
@@ -2337,7 +2181,7 @@ export class ServerObjectManager {
       translucency: obj.translucency ?? createData.translucency,
       objScale: obj.physics?.scale ?? createData.objScale,
     }, isMissile);
-    if (!obj.mesh) return null;
+    if (!obj.record?.geometry) return null;
     this.applyPendingMotion(obj);
     if (this.onObjectCreated) {
       try { this.onObjectCreated(obj); } catch { /* never let the callback block the rebuild */ }
@@ -2400,22 +2244,6 @@ export class ServerObjectManager {
   static readonly rebuildWarn = new RateLimitedWarn('ServerObjectManager');
 
   /**
-   * REND.shared-cached-material-disposed-faded — free an object's mesh with
-   * the material-ownership rule: geometry + the object's own material copies
-   * go, the MaterialFactory-cached (shared) materials stay for every other
-   * object drawing the same surface. Active selection-lighting copies are
-   * handed back first so the part's owned originals are the ones freed.
-   */
-  private disposeMesh(obj: ServerObject): void {
-    if (!obj.mesh) return;
-    // BUG.server-object-setup-lights — CPartArray::DestroyLights with the object.
-    releaseObjectLightsIn(obj.mesh);
-    if (obj.lightingCopies) restoreObjectLighting(obj.lightingCopies);
-    obj.lightingCopies = undefined;
-    disposeObjectTree(obj.mesh);
-  }
-
-  /**
    * Set physics state on object.
    *
    * BUG.setstate-sequence-guard-not-enforced — `stateSequence` (ushort,
@@ -2437,7 +2265,6 @@ export class ServerObjectManager {
 
     const hiddenScript = hiddenEdgeScript(obj.physicsState, state);
     obj.physicsState = state;
-    if (obj.mesh) obj.mesh.userData[PHYSICS_STATE_KEY] = state;
     // CPhysicsObj::set_state — the server's state replaces the missile's
     // local one (including any Missile bits it dropped on a local contact).
     const missile = this.projectiles.get(guid);
@@ -2446,12 +2273,11 @@ export class ServerObjectManager {
     obj.physics?.setState(state);
 
     // Handle visibility — NoDraw hides the object's own parts, Hidden its held items (applyVisibility)
-    if (obj.mesh) {
+    if (obj.record?.geometry) {
       this.applyVisibility(obj);
     }
-    // BUG.server-object-setup-lights — CPhysicsObj::set_state @ 00514dd0:
-    // a LightingOn (0x800) edge builds / destroys the Setup lights.
-    this.syncLights(obj);
+    // BUG.server-object-setup-lights - CPhysicsObj::set_state @ 00514dd0: a LightingOn (0x800) edge builds / destroys the Setup lights. acgl2's feed reads obj.physicsState every frame
+    // and calls setPhysicsState on a change, drawn or not, so the state stored above is all the host owes.
     // …and a Hidden (0x4000) edge runs set_hidden's Hidden / UnHide script.
     if (hiddenScript !== null) {
       this.onHiddenStateScript?.(guid, hiddenScript);
@@ -2465,50 +2291,38 @@ export class ServerObjectManager {
   }
 
   /**
-   * The mesh is drawn unless its PhysicsState has NoDraw or its cell is culled. A NoDraw object is still in the world, so it is
-   * flagged not-drawn and keeps its Setup lights
-   * (BUG.hidden-object-lights-leave-pool — `set_hidden` @ 00514c60 leaves
-   * the LIGHTOBJs in the cell); a cell-culled one is not.
+   * The object is drawn unless its PhysicsState has NoDraw or its cell is culled. A NoDraw object is still in the world, so it is flagged not-drawn and keeps its Setup lights
+   * (BUG.hidden-object-lights-leave-pool - `set_hidden` @ 00514c60 leaves the LIGHTOBJs in the cell); a cell-culled one is not. The verdict is the record's (`drawn`, `hidden`).
    *
-   * A Hidden-only object IS drawn, frozen (retail has no draw test on 0x4000:
-   * `set_hidden` @ 00514c60 no-draws only its children, and
-   * `UpdatePositionInternal` @ 00512c30 stops its animation and physics; see
-   * updateAnimations); only the items it holds are no-drawn (world/HiddenDraw.ts). NoDraw
-   * still hides the whole root: retail leaves a NoDraw holder's held items drawn, three
-   * cannot (they hang under the holder's part meshes), so that half is not done.
+   * A Hidden-only object IS drawn, frozen (retail has no draw test on 0x4000: `set_hidden` @ 00514c60 no-draws only its children, and `UpdatePositionInternal` @ 00512c30 stops its
+   * animation and physics; see updateAnimations); only the items it holds are no-drawn (the feed's syncCopy). NoDraw hides the whole object.
    */
   private applyVisibility(obj: ServerObject): void {
-    if (!obj.mesh) return;
+    const rec = obj.record;
+    if (rec === undefined || !rec.geometry) return;
     const noDraw = (obj.physicsState & PHYSICS_NODRAW_MASK) !== 0;
-    // set_hidden @ 00514c60: a Hidden holder's held items are no-drawn (and drawn again when the bit clears).
-    syncHeldCopiesForHidden(obj.mesh, (obj.physicsState & PhysicsState.Hidden) !== 0);
-    // A lost-cell object (BUG.teleport-leaves-stale-objects) is out of every
-    // cell: not drawn and its lights leave the lists, like a culled one.
-    // An object that left the world (PickupEvent / ParentEvent) is in no
-    // cell either (DECOMP.pickup-event-ignored).
+    // set_hidden @ 00514c60: a Hidden holder's held items are no-drawn (and drawn again when the bit clears): the acgl2 feed does that from the holder's state (objectFeed.syncCopy).
+    // A lost-cell object (BUG.teleport-leaves-stale-objects) is out of every cell: not drawn and its lights leave the lists, like a culled one. An object that left the world
+    // (PickupEvent / ParentEvent) is in no cell either (DECOMP.pickup-event-ignored).
     const culled = !!obj._culledByCell || !!obj.lostCell || !!obj.outOfWorld;
-    obj.mesh.visible = !noDraw && !culled;
-    // The invariant DegradeLod.updateParts relies on is the frame order, in main.ts: updateInteriorVisibility, then
-    // updateParts, then render. No path raises a marked root's `visible` between updateParts and render: the other
-    // writers (ViewerFade on the player, PhysicsScriptPlayer's no-server-object fallback, IndoorView's hide-and-restore
-    // during render, the doorway clip on parts) run before updateInteriorVisibility, only hide and restore what was
-    // shown, or touch other nodes. So updateParts may leave a hidden object's parts at their last level:
-    // UpdateObjCell @ 005a0690 updates only the cells DrawBlock @ 005a17c0 draws.
-    if (obj.mesh.userData[DegradeLod.DRAW_GATE_KEY] !== true) obj.mesh.userData[DegradeLod.DRAW_GATE_KEY] = true;
-    setObjectNoDraw(obj.mesh, noDraw && !culled);
+    rec.drawn = !noDraw && !culled;
+    rec.hidden = (obj.physicsState & PhysicsState.Hidden) !== 0;
+  }
+
+  /** The object's PhysicsState has Cloaked (0x100000): CPhysicsPart::SetTranslucency @ 0050e670 leaves a Cloaked object's parts as they are. */
+  isCloaked(obj: ServerObject): boolean {
+    return (obj.physicsState & PhysicsState.Cloaked) !== 0;
   }
 
   /**
-   * BUG.server-object-setup-lights — the object's Setup lights exist exactly
-   * while its PhysicsState has LightingOn (CPartArray::InitLights /
-   * DestroyLights, see effects/ObjectLights). Idempotent.
+   * Whether the object's Setup has any LightInfo (a lit lamp, torch or projectile): the object feed reads it with PhysicsState LightingOn to keep a lit object that no cull
+   * draws in its cell (`keepLit`). The lights themselves live in acgl2 (ServerObjects.collectLights), built from the object's state.
    */
-  private syncLights(obj: ServerObject): void {
-    if (!obj.mesh || !obj.setupId) return;
+  private noteSetupLights(obj: ServerObject): void {
+    if (!obj.setupId) { obj.setupHasLights = false; return; }
     let lights;
     try { lights = this.setupModelRenderer.loadSetupModel(obj.setupId)?.lights; } catch { lights = undefined; }
-    const tintOf = this.objectLightTint;
-    syncObjectLights(obj.mesh, lights, obj.physicsState, undefined, tintOf ? () => tintOf(obj) : null);
+    obj.setupHasLights = !!lights && lights.size > 0;
   }
 
   /**
@@ -2519,13 +2333,12 @@ export class ServerObjectManager {
    * is drawn by the landscape pass under `useSunlightSet(1)` (the sun as the
    * only active light). The object's own cell picks the light set.
    */
-  syncCellLighting(obj: ServerObject, force = false): void {
-    if (!obj.mesh) return;
-    const indoor = isInteriorCellIndex(obj.cellId);
-    setCellLighting(obj.mesh, indoor, force);
-    // CORE.17.h.g.c.c.c — RenderDeviceD3D::UpdateObjCell: an object in a
-    // LAND cell degrades by its cell's 2-D viewer distance beyond 50 m.
-    obj.mesh.userData[DegradeLod.LAND_CELL_KEY] = !indoor;
+  syncCellLighting(obj: ServerObject): void {
+    const rec = obj.record;
+    if (rec === undefined) return;
+    // The object's cell picks the light set its particles draw under (`inCell`), and a LAND-cell object degrades by its cell's 2-D viewer distance beyond 50 m (CORE.17.h.g.c.c.c,
+    // RenderDeviceD3D::UpdateObjCell): the emitters read both off the record (effects/RecordEmitterFrame).
+    rec.inCell = isInteriorCellIndex(obj.cellId);
   }
 
   /**
@@ -2542,7 +2355,6 @@ export class ServerObjectManager {
     obj.physicsState = on
       ? (obj.physicsState | PhysicsState.LightingOn) >>> 0
       : (obj.physicsState & ~PhysicsState.LightingOn) >>> 0;
-    if (obj.mesh) obj.mesh.userData[PHYSICS_STATE_KEY] = obj.physicsState;
     // A missile's own state keeps its locally dropped bits; flip only this one.
     const missile = this.projectiles.get(guid);
     if (missile) {
@@ -2550,7 +2362,6 @@ export class ServerObjectManager {
         ? (missile.state | PhysicsState.LightingOn) >>> 0
         : (missile.state & ~PhysicsState.LightingOn) >>> 0;
     }
-    this.syncLights(obj);
     return true;
   }
 
@@ -2567,33 +2378,22 @@ export class ServerObjectManager {
     if (!obj) return false;
     const flip = (s: number): number => (on ? (s | PhysicsState.NoDraw) : (s & ~PhysicsState.NoDraw)) >>> 0;
     obj.physicsState = flip(obj.physicsState);
-    if (obj.mesh) obj.mesh.userData[PHYSICS_STATE_KEY] = obj.physicsState;
     const missile = this.projectiles.get(guid);
     if (missile) missile.state = flip(missile.state);
     this.applyVisibility(obj);
     return true;
   }
 
-  /** The server object whose root mesh is `mesh` (a script / hook anchor), if any. */
-  objectForMesh(mesh: THREE.Object3D): ServerObject | undefined {
-    for (const obj of this.objects.values()) if (obj.mesh === mesh) return obj;
-    return undefined;
-  }
-
   /**
-   * The server object a PhysicsScript / anim-hook anchor stands for: an
-   * object's own mesh, an animated object's group (the local player's is
-   * not its `mesh`), or a wielded item's held copy (`userData.wieldedGuid`,
-   * the child on its wielder's part — DefaultScriptPart's target).
+   * The server object a PhysicsScript / anim-hook anchor stands for (C1b-3b: the anchor is a record). An object's own record answers with the object; the local
+   * player's own record with its ServerObject when it has one; a wielded item's held copy (`heldGuid`: the record of the child on its wielder's part,
+   * DefaultScriptPart's target) with the ITEM's object, never the holder's. A record that is none of these (a static, a loose anchor, a pooled one) has no object.
    */
-  objectForAnchor(anchor: THREE.Object3D): ServerObject | undefined {
-    const byMesh = this.objectForMesh(anchor);
-    if (byMesh) return byMesh;
-    for (const [guid, animated] of this.animatedObjects) {
-      if (animated.group === anchor) return this.objects.get(guid);
-    }
-    const wielded = anchor.userData.wieldedGuid as number | undefined;
-    return wielded !== undefined ? this.objects.get(wielded) : undefined;
+  objectForRecord(rec: ObjectRecord): ServerObject | undefined {
+    if (rec.heldGuid !== 0) return this.objects.get(rec.heldGuid);
+    if (rec === this.records.self) return this.localPlayerGuid !== 0 ? this.objects.get(this.localPlayerGuid) : undefined;
+    const obj = this.objects.get(rec.guid);
+    return obj !== undefined && obj.record === rec ? obj : undefined;
   }
 
   /** guid → the time (seconds) the lost object is destroyed (CObjectMaint's destruction queue). */
@@ -2873,20 +2673,68 @@ export class ServerObjectManager {
    */
   updateInteriorVisibility(cellDrawn: (objCellId: number) => boolean | undefined): void {
     for (const obj of this.objects.values()) {
-      if (!obj.mesh) continue;
+      if (!obj.record?.geometry) continue;
       // The object's own cell (CPhysicsObj::cell): its physics follows it between the server's positions
       // (RemotePhysicsObject.update re-finds it as the body moves), else the server's newest position's.
       const objCellId = (obj.physics?.inCell ? obj.physics.cell : obj.objCellId) ?? 0;
-      // BUG.bunker-terrain-over-stairs — the cell the indoor view's passes sort this object by (scene/IndoorView.ts).
-      obj.mesh.userData.objCellId = objCellId;
-      // The cell its particle emitters are judged by (dreamweave/perf/unreachedEmitters.ts). A missile's cell is its launch cell for the whole flight (syncMissileMesh moves the mesh
+      obj.record.cellId = objCellId | 0;
+      // The cell its particle emitters are judged by (dreamweave/perf/unreachedEmitters.ts). A missile's cell is its launch cell for the whole flight (syncMissileMesh moves the object
       // and never re-finds the cell), so judging its emitter by it would hide a bolt flying through a drawn room, or show a monster's bolt never: a projectile's emitters are not judged.
-      obj.mesh.userData.emitterCellId = this.projectiles.has(obj.guid) ? 0 : objCellId;
+      obj.record.emitterCell = this.projectiles.has(obj.guid) ? 0 : objCellId >>> 0;
+      // A lit object in a culled cell is culled like any other: nothing draws it, and the object feed still keeps its lights (`keepLit`: retail leaves them in the cell).
       obj._culledByCell = isInteriorCellIndex(objCellId & 0xffff) && objCellId !== 0
         && cellDrawn(objCellId) === false;
       // Combine with the physicsState draw bits (NoDraw hides the parts, Hidden the held items).
       this.applyVisibility(obj);
     }
+  }
+
+  /**
+   * C2-ob (the three-era `?unreachedobjects` rule, perf/indoor-unreached-hide): in a dungeon, an object standing in an env cell the portal flood from the CAMERA's cell does not
+   * reach is not drawn, though the PVS-only dungeon draw keeps it (the rooms behind a wall; retail PView::DrawCells draws only the reached cells' contents). Called once per frame
+   * after the camera is final and after updateInteriorVisibility, with `DungeonCellFlood.consumerCells` (the cells the cell groups draw: the flood, the player's cell and the cells
+   * whose statics spill into those; null = the flood has no answer, nothing is judged) and the player's cell (`playerCellForFlood`; its own cell is never judged).
+   *
+   * The verdict is the object's record (`drawn` false) and `_culledByCell`, as the PVS rule's: `root.visible` is NOT written (the next updateInteriorVisibility recomputes both, so it
+   * holds for one frame). Exemptions kept from the three era: a root not parented to the scene (a held item hangs under its holder) and a root already hidden. Not kept: the
+   * measurement-budget holds, which only spread work over frames, and the light exemption: an object with Setup lights is culled like any other (nothing draws it) and the object
+   * feed keeps its lights in the cell undrawn (`keepLit`; retail `leave_cell` is the only thing that takes them out).
+   */
+  applyFloodCull(drawnCells: ReadonlySet<number> | null, playerCell: number): void {
+    if (drawnCells === null) return;
+    for (const obj of this.objects.values()) {
+      const rec = obj.record;
+      if (rec === undefined || !rec.geometry || obj._culledByCell === true || !rec.drawn || obj.wielderId) continue;
+      const cell = objectFloodCell(rec.cellId & 0xffff, playerCell) & 0xffff;
+      if (cell < 0x100 || drawnCells.has(cell)) continue;
+      obj._culledByCell = true;
+      rec.drawn = false;
+    }
+  }
+
+  /**
+   * A PhysicsScript scale ramp moved `anchor`'s root scale to `value` (PhysicsScriptPlayer `setScale`): the same scale goes to the record acgl2 draws: the object's own, the local player's
+   * (the player has no ServerObject) or a held copy's. An anchor that is none of them (a static, a loose anchor) is not drawn from a record of this store: nothing to write.
+   */
+  recordScriptScale(anchor: ObjectRecord, value: number): void {
+    if (anchor === this.records.self) { anchor.objScale = value; return; }
+    // A held item's own ScaleHook (an elemental weapon that swells): the copy's record is the one acgl2 draws and the pose is composed from (HeldRecords.setHeldCopyScale). A child keeps its
+    // own scale whatever its holder's (CPhysicsObj::UpdateChild: frames carry none), so the composed pose scales the item by `value` alone.
+    if (anchor.heldGuid !== 0) { setHeldCopyScale(anchor, value); return; }
+    const obj = this.objects.get(anchor.guid);
+    if (obj !== undefined && obj.record === anchor) anchor.objScale = value;
+  }
+
+  /**
+   * The object's place in the renderer's Y-up axes, read from its record into `out` (no allocation): what acgl2 draws it at, and where the markers and tags that follow an
+   * object stand. False when the guid has no record. The local player's own record answers under its guid when it has no ServerObject of its own.
+   */
+  objectWorldPos(guid: number, out: { x: number; y: number; z: number }): boolean {
+    let r = this.objects.get(guid)?.record;
+    if (r === undefined && guid === this.playerGuid && this.playerGuid !== 0) r = this.records.self;
+    if (r === undefined) return false;
+    out.x = r.pos[0]; out.y = r.pos[1]; out.z = r.pos[2];
+    return true;
   }
 
   /** Get objects near a world position within radius. */
@@ -2919,55 +2767,6 @@ export class ServerObjectManager {
     obj: Pick<ServerObject, 'radarBehavior' | 'uiHidden'>,
   ): boolean {
     return showableOnRadar(obj.radarBehavior, !!obj.uiHidden);
-  }
-
-  /** Get the nearest object to a screen ray for click targeting. */
-  getObjectAtScreenPos(raycaster: THREE.Raycaster): ServerObject | null {
-    return this.pickAtScreenPos(raycaster)?.obj ?? null;
-  }
-
-  /**
-   * The nearest object under the ray and its hit distance. A hit on a held
-   * copy (a `wielded_*` mesh hung on its holder's part) finds the held item,
-   * not the holder (heldCopyGuidAt): clicking another player's sword
-   * selects the sword.
-   */
-  pickAtScreenPos(raycaster: THREE.Raycaster): { obj: ServerObject; distance: number } | null {
-    let closestObj: ServerObject | null = null;
-    let closestDist = Infinity;
-    const prefilter = pickPrefilterEnabled();
-    // Parts a BatchedMesh draws sit on the proxy layer (dreamweave/perf/objectBatch): the ray must see them. Skipped unless a batch exists.
-    if (proxyLayerInUse()) enableProxyLayer(raycaster);
-
-    for (const obj of this.objects.values()) {
-      // An object suppressed outside the frustum (dreamweave/perf/offscreenObjects.ts) cannot be under a screen ray, and its parts' world matrices are stale.
-      if (!obj.mesh || !obj.mesh.visible || isOffscreenSuppressed(obj.mesh)) continue;
-      // DreamWeave PERF.hover-pick-prefilter: skip a root three's raycast cannot hit (exact; dreamweave/perf/pickRootPrefilter.ts).
-      if (prefilter && !rootMayBeHit(obj.mesh, raycaster)) continue;
-      // Only what is drawn can be found (intersectDrawn: DegradeLod's hidden base meshes, a Hidden holder's hidden held copies and
-      // any other hidden subtree are skipped; retail's select pass tests only the drawn part, RenderDeviceD3D::DrawMesh @ 005a0860
-      // -> Render::GfxObjUnderSelectionRay @ 0054c740, and CPhysicsPart::Draw @ 0050d7a0 never reaches a no-drawn one).
-      const hit = intersectDrawn(raycaster, obj.mesh, PICK_HITS)[0];
-      if (hit && hit.distance < closestDist) {
-        closestDist = hit.distance;
-        const held = heldCopyGuidAt(hit.object, obj.mesh);
-        closestObj = (held && this.objects.get(held)) || obj;
-      }
-    }
-    PICK_HITS.length = 0;
-
-    // BUG.uihidden-never-read — retail UIElement_SmartBoxWrapper::
-    // RecvNotice_SmartBoxObjectFound @ 004e5ad0 opens with: if the found
-    // object's PublicWeenieDesc bitfield has 0x80 (BF_UI_HIDDEN) set, call
-    // SmartBox::set_found_object(0, -1) and return — the mouse-over pipeline
-    // treats a UI-hidden object as NOTHING found (no hover label, no cursor
-    // change, no select, no use/examine), it does NOT fall through to the
-    // object behind it. This is the equivalent chokepoint: all five pick
-    // call sites (click, dblclick, hover, armed target mode, context menu)
-    // route through here.
-    if (!closestObj || closestObj.uiHidden) return null;
-
-    return { obj: closestObj, distance: closestDist };
   }
 
   /**
@@ -3013,9 +2812,7 @@ export class ServerObjectManager {
 
     obj.position = { landblock, x, y, z, rw: qw, rx: qx, ry: qy, rz: qz };
 
-    if (obj.mesh) {
-      obj.mesh.position.set(wx, clampedY, wz);
-    }
+    if (obj.record?.geometry) this.placeRoot(obj, wx, clampedY, wz);
   }
 
   /**
@@ -3435,6 +3232,88 @@ export class ServerObjectManager {
    * 00515d10 only resets update_time, so no sequence frames are stepped and
    * none of their hooks (footsteps, swing sounds) replay at once on return.
    */
+  /** The local player's Setup and placement (main installs it): the player has no ServerObject, and its part frames need them. */
+  selfPartHost: { setupId(): number; placement(): number } | null = null;
+  /** setupId -> placement -> the Setup's part placement frames by part index (built once per pair). */
+  private readonly restFrameCache = new Map<number, Map<number, Frame[]>>();
+
+  /** The Setup's part frames at `placement` by Setup part index (the pose its part nodes start at); null when the Setup does not load. */
+  private restFramesOf(setupId: number, placement: number): readonly Frame[] | null {
+    let byPlacement = this.restFrameCache.get(setupId);
+    const hit = byPlacement?.get(placement);
+    if (hit !== undefined) return hit;
+    if (byPlacement === undefined) { byPlacement = new Map(); this.restFrameCache.set(setupId, byPlacement); }
+    const frames: Frame[] = []; // stays empty when the Setup does not load: cached all the same, so a failing Setup is not reloaded every frame
+    let setup: ReturnType<SetupModelRenderer['loadSetupModel']> | null = null;
+    try { setup = this.setupModelRenderer.loadSetupModel(setupId); } catch { setup = null; }
+    if (setup) {
+      try { for (const p of getPartPlacements(setup, placement)) frames[p.partIndex] = p.frame; } catch { frames.length = 0; } // a Setup without part data: no rest pose (the animation frames still publish)
+    }
+    byPlacement.set(placement, frames);
+    return frames;
+  }
+
+  /** Write `rec`'s part frames from the animation's pose now (C5b; see PartFrameWriter). */
+  private publishFrames(rec: ObjectRecord, guid: number, setupId: number, placement: number): void {
+    writePartFrames(rec, this.partFramesOf(guid), this.restFramesOf(setupId, placement), this.animationFrame);
+  }
+
+  /**
+   * C1b-3d-2: the held copies' poses, composed from records. The holder's frames are asked of the host (`partFramesOf`: what the holder was drawn with this step, a frozen or
+   * 30 Hz-held pose included), never read back from the holder's record.
+   */
+  private readonly heldBase: HeldBase = { setupId: 0, placement: PLACEMENT_RESTING, frames: null }; // one answer object, rewritten per ask: the per-frame writer allocates nothing
+  private readonly heldPoses = new HeldCopyPoses({
+    baseOf: (holder): HeldBase | null => {
+      const b = this.heldBase;
+      if (holder === this.records.self) {
+        const host = this.selfPartHost;
+        if (host === null || this.localPlayerGuid === 0) return null;
+        b.setupId = host.setupId(); b.placement = host.placement(); b.frames = this.partFramesOf(this.localPlayerGuid);
+        return b;
+      }
+      const obj = this.objects.get(holder.guid);
+      if (obj === undefined || obj.record !== holder) return null;
+      b.setupId = obj.setupId; b.placement = obj.placement ?? PLACEMENT_RESTING; b.frames = this.partFramesOf(obj.guid);
+      return b;
+    },
+    setupOf: (setupId) => { try { return this.setupModelRenderer.loadSetupModel(setupId); } catch { return null; } },
+  });
+
+  /** The animation step's counter as a stamp that is never 0 (a copy composed before the first step is still composed). */
+  private heldStamp(): number { return this.animationFrame > 0 ? this.animationFrame : 1; }
+
+  /**
+   * Every object that has a live part emitter (`wantPartFrames`) gets its part frames written, and every held copy something wants (an emitter on it) gets its pose composed from its
+   * holder's; run once per frame, after the animation step and before the particles.
+   */
+  private publishWantedPartFrames(): void {
+    const stamp = this.heldStamp();
+    for (const obj of this.objects.values()) {
+      const rec = obj.record;
+      if (rec === undefined || !rec.geometry) continue;
+      if (rec.wantPartFrames > 0) this.publishFrames(rec, obj.guid, obj.setupId, obj.placement ?? PLACEMENT_RESTING);
+      if (rec.held.length > 0) this.heldPoses.publish(rec, stamp);
+    }
+    const self = this.records.self, host = this.selfPartHost;
+    if (host !== null && this.localPlayerGuid !== 0) {
+      if (self.wantPartFrames > 0) this.publishFrames(self, this.localPlayerGuid, host.setupId(), host.placement());
+      if (self.held.length > 0) this.heldPoses.publish(self, stamp);
+    }
+  }
+
+  /** An emitter just started riding a part of `root`'s object (or a held copy, any part or its root): write its part frames (its pose) for this frame now (the animation step has already run). */
+  private readonly publishFor = (_root: object, rec: ObjectRecord): void => {
+    if (rec.heldGuid !== 0) { this.heldPoses.publishCopy(rec, this.heldStamp()); return; }
+    if (rec === this.records.self) {
+      const host = this.selfPartHost;
+      if (host !== null && this.localPlayerGuid !== 0) this.publishFrames(rec, this.localPlayerGuid, host.setupId(), host.placement());
+      return;
+    }
+    const obj = this.objects.get(rec.guid);
+    if (obj !== undefined && obj.record === rec) this.publishFrames(rec, obj.guid, obj.setupId, obj.placement ?? PLACEMENT_RESTING);
+  };
+
   updateAnimations(deltaTime: number): void {
     this.animationFrame++;
     this.animationFrameDt = Math.max(0, deltaTime);
@@ -3453,7 +3332,7 @@ export class ServerObjectManager {
     let inactive = 0;
     let lodFrozen = 0, lodAnimated = 0;
     for (const obj of this.objects.values()) {
-      if (!obj.mesh) continue;
+      if (!obj.record?.geometry) continue;
       // BUG.teleport-leaves-stale-objects — CPhysicsObj::update_object
       // returns at once for an object with no cell (lost, or picked up —
       // DECOMP.pickup-event-ignored).
@@ -3502,6 +3381,8 @@ export class ServerObjectManager {
         // the catch-all loop below does not advance it either; the body still runs (it takes no offset while Hidden).
         if ((obj.physicsState & PhysicsState.Hidden) === 0) {
           player?.takeSteps();
+          // 30 Hz limb posing (AnimatedEntity.update -> updateQuantised): everything but the player's own character and what it wields.
+          anim.everyFrame = this.isOwnCharacterOrBelongsToIt(obj);
           anim.update(deltaTime, motion);
           if ((obj.itemType & ItemType.Creature) !== 0) lodAnimated++;
           offset = motion.frame;
@@ -3519,13 +3400,11 @@ export class ServerObjectManager {
     // Setup DefaultAnimation loops (objects without a motion table).
     for (const [guid, d] of this.defaultAnims) {
       const o = this.objects.get(guid);
-      if (!o?.mesh || this.animatedObjects.has(guid)) { this.defaultAnims.delete(guid); continue; }
+      if (!o?.record?.geometry || this.animatedObjects.has(guid)) { this.defaultAnims.delete(guid); continue; }
       if (o.lostCell || o.outOfWorld) continue;
-      if (d.mesh !== o.mesh) { d.mesh = o.mesh; d.parts = collectPartObjects(o.mesh); setPartHost(o.mesh, defaultAnimPartHost(d)); }
       // Frozen while Hidden: UpdatePositionInternal @ 00512c30 skips CPartArray::Update.
       if ((o.physicsState & PhysicsState.Hidden) !== 0) continue;
       d.player.update(deltaTime);
-      applyPartTransforms(d.parts, d.player.getPartTransforms());
     }
 
     // Advance the other animations (the local player's, objects not in a cell).
@@ -3535,11 +3414,14 @@ export class ServerObjectManager {
       // A lost-cell object's sequence stands still: no frames, no hooks.
       const o = this.objects.get(guid);
       if (o?.lostCell || o?.outOfWorld) continue;
+      // What a character wields poses with it: every frame for our own, 30 Hz for anyone else's (the local player's own entity keeps its flag).
+      if (o && guid !== this.localPlayerGuid) anim.everyFrame = this.isOwnCharacterOrBelongsToIt(o);
       anim.update(deltaTime);
     }
     this.inactiveLastFrame = inactive;
     animLodStats.frozenCreatures = lodFrozen;
     animLodStats.animatedCreatures = lodAnimated;
+    this.publishWantedPartFrames();
   }
 
   /**
@@ -3552,19 +3434,15 @@ export class ServerObjectManager {
   /**
    * The distance freeze for one creature (an object with a motion table and the Creature item type), called once per frame from
    * updateAnimations. `me` is null when the lever is off or there is no player: any frozen object is thawed. Freezing composes every part's
-   * local matrix once and stops recomposing it (freezePoseNodes); thawing hands it back to three's walk. Returns whether the object is
+   * pose (it is not stepped, so its part frames stay); thawing resumes the sequence the same frame. Returns whether the object is
    * frozen this frame.
    */
   private animLodUpdate(
     obj: ServerObject, body: RemotePhysicsObject, me: { x: number; z: number; y?: number } | null,
   ): boolean {
     const rec = obj.animLod;
-    if (rec && rec.mesh !== obj.mesh) {
-      // The appearance was rebuilt: a new mesh, never frozen. (The old one is gone with its nodes.)
-      rec.frozen = false; rec.mesh = obj.mesh; rec.nodes = [];
-    }
     if (!me) { if (rec?.frozen) this.animLodThaw(rec); return false; }
-    if ((obj.itemType & ItemType.Creature) === 0 || !obj.mesh) return false;
+    if ((obj.itemType & ItemType.Creature) === 0 || !obj.record?.geometry) return false;
     const anim = this.animatedObjects.get(obj.guid);
     if (!anim || obj.guid === this.localPlayerGuid || obj.guid === this.playerGuid) return false;
     const mm = anim.motionManager;
@@ -3573,7 +3451,7 @@ export class ServerObjectManager {
     const sig = this.animLodSignals; // one scratch object: no allocation per creature per frame
     sig.isPlayer = (obj.objectDescFlags & ObjectDescriptionFlag.Player) !== 0;
     sig.selected = this.animLodExempt?.(obj.guid) === true;
-    const r = rec ?? (obj.animLod = { frozen: false, mesh: obj.mesh, nodes: [], engagedUntil: 0, anchor: newMoveAnchor(body.pos, body.orient), deathSeen: false });
+    const r = rec ?? (obj.animLod = { frozen: false, engagedUntil: 0, anchor: newMoveAnchor(body.pos, body.orient), deathSeen: false });
     // A death with no link into Dead sets neither motionsPending nor the hold (MotionManager.playDeath), so the moment the creature
     // turns dead is a signal of its own (the 3 s tail then covers the fall and the Dead cycle's first frame); once that has played, a
     // dead creature that lingers may freeze again. A streamed animation that missed is only put on the player by its retry.
@@ -3598,7 +3476,7 @@ export class ServerObjectManager {
     if (engaged) r.engagedUntil = this.animationTime + ANIM_LOD_ENGAGED_HOLD_S;
     const frozen = r.engagedUntil <= this.animationTime && animLodFrozen(r.frozen, distSq, animLodDistance());
     if (frozen === r.frozen) return frozen;
-    if (frozen) { r.nodes = freezePoseNodes(obj.mesh); r.frozen = true; animLodStats.freezes++; }
+    if (frozen) { r.frozen = true; animLodStats.freezes++; }
     else this.animLodThaw(r);
     return frozen;
   }
@@ -3613,7 +3491,7 @@ export class ServerObjectManager {
     if (!me) return out;
     for (const obj of this.objects.values()) {
       const body = obj.physics;
-      if (!obj.mesh || !body || (obj.itemType & ItemType.Creature) === 0 || !this.animatedObjects.has(obj.guid)) continue;
+      if (!obj.record?.geometry || !body || (obj.itemType & ItemType.Creature) === 0 || !this.animatedObjects.has(obj.guid)) continue;
       if (obj.guid === this.localPlayerGuid || obj.guid === this.playerGuid) continue;
       const dx = me.x - body.pos.x, dy = me.z - body.pos.y, dz = (me.y ?? body.pos.z) - body.pos.z;
       const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
@@ -3623,8 +3501,6 @@ export class ServerObjectManager {
   }
 
   private animLodThaw(r: AnimLodRecord): void {
-    thawPoseNodes(r.nodes, r.mesh ?? undefined);
-    r.nodes = [];
     r.frozen = false;
     animLodStats.thaws++;
   }
@@ -3658,13 +3534,13 @@ export class ServerObjectManager {
     obj.worldY = body.pos.z;
     obj.worldZ = body.pos.y;
     obj.bodySyncedAt = performance.now();
-    if (!obj.mesh || obj.wielderId || obj.outOfWorld) return;
+    if (!obj.record?.geometry || obj.wielderId || obj.outOfWorld) return;
     // MOVE.chunked-motion-judder — the mesh is drawn between the body's
     // whole-frame steps; worldX / Y / Z stay the simulated position.
     const draw = body.drawPosition();
-    obj.mesh.position.set(draw.x, draw.z, draw.y);
+    this.placeRoot(obj, draw.x, draw.z, draw.y);
     const [qx, qy, qz, qw] = acQuatToThree(body.drawOrientation());
-    obj.mesh.quaternion.set(qx, qy, qz, qw);
+    this.turnRoot(obj, qx, qy, qz, qw);
   }
 
   /** BUG.ac1999-monster-jitter — `[AC:Move] correction` lines for far creature corrections. */
@@ -3865,7 +3741,7 @@ export class ServerObjectManager {
       const collision = collider as DungeonCollision;
       const blockers: CreatureBlocker[] = [];
       for (const obj of this.objectsNear(x, z, reach)) {
-        if (obj === mover || !obj.mesh || obj.outOfWorld || obj.wielderId || !obj.physics?.inCell) continue;
+        if (obj === mover || !obj.record?.geometry || obj.outOfWorld || obj.wielderId || !obj.physics?.inCell) continue;
         if (this.projectiles.has(obj.guid)) continue;
         if ((obj.itemType & ItemType.Creature) && obj.blockRadius <= 0) continue;
         const dx = obj.worldX - x, dz = obj.worldZ - z;
@@ -4129,41 +4005,105 @@ export class ServerObjectManager {
 
   /**
    * CORE.17.k.b.b.a.g.b — `CPhysicsObj::SetLighting(luminosity, diffuse) @
-   * 00511a80` → `CPartArray::SetLightingInternal`: every part's material is
-   * copied once and given the levels. Returns false for an unknown / meshless
-   * object (retail: `CObjectMaint::GetObjectA` null → nothing).
+   * 00511a80` → `CPartArray::SetLightingInternal`: the object's parts take the
+   * levels as their luminosity and diffuse. The levels are the object's
+   * `lightLevels`, which acgl2's object feed draws it with; no material is
+   * copied or written. Returns false for an unknown / undrawn object
+   * (retail: `CObjectMaint::GetObjectA` null → nothing).
    */
   setLighting(guid: number, levels: LightingLevels): boolean {
     const obj = this.objects.get(guid);
-    const drawn = obj ? this.drawnRoot(obj) : null;
-    if (!obj || !drawn) return false;
-    const copies = obj.lightingCopies ?? (obj.lightingCopies = new Map());
-    setObjectLighting(drawn, levels, copies);
+    if (!obj) return false;
+    // A held item has no node to write (the feed reads `lightLevels` for its copy, objectFeed.syncCopy); it is lit when its copy exists. No material is copied for anyone.
+    if (obj.wielderId) { if (this.heldCopyOf(obj) === undefined) return false; } else if (!obj.record?.geometry) return false;
+    obj.lightLevels = levels;
+    return true;
+  }
+
+  /** The held copy of `obj` on its wielder's record (the local player's included: its record is `records.self`), or undefined when `obj` is not held or its holder has none. */
+  heldCopyOf(obj: ServerObject): ObjectRecord | undefined {
+    return this.heldCopyOfGuid(obj.guid, obj.wielderId);
+  }
+
+  /** The copy of item `guid` held by `wielderGuid` (the local player's too), or undefined. */
+  heldCopyOfGuid(guid: number, wielderGuid: number): ObjectRecord | undefined {
+    if (!wielderGuid) return undefined;
+    const holder = wielderGuid === this.localPlayerGuid && this.localPlayerGuid !== 0 ? this.records.self : this.objects.get(wielderGuid)?.record;
+    return holder === undefined ? undefined : findHeldCopy(holder, guid);
+  }
+
+  /**
+   * The record that carries where `obj` is drawn: its own while it stands in the world, its copy's (composed for this frame) while a holder holds it. Null when nothing draws it
+   * (a held item whose holder has no copy yet or cannot be composed, an object with no mesh). Retail places a child by UpdateChild every frame, so everything that frames or
+   * measures a held item reads the copy.
+   */
+  drawnRecord(obj: ServerObject): ObjectRecord | null {
+    if (!obj.wielderId) return obj.record?.geometry ? obj.record : null;
+    const copy = this.heldCopyOf(obj);
+    if (copy === undefined || !this.heldPoses.publishCopy(copy, this.heldStamp())) return null;
+    return copy;
+  }
+
+  /** Whether the held item `obj` is drawn: its holder is drawn (in the scene, visible) and not Hidden (set_hidden gives the holder's children NoDraw). False for an item that is not held. */
+  heldCopyShown(obj: ServerObject): boolean {
+    if (!obj.wielderId) return false;
+    const holder = obj.wielderId === this.localPlayerGuid ? undefined : this.objects.get(obj.wielderId);
+    if (holder === undefined) return obj.wielderId === this.localPlayerGuid && this.heldCopyOf(obj) !== undefined;
+    if (!holder.record?.geometry || (holder.physicsState & PhysicsState.Hidden) !== 0 || !holder.record.drawn) return false;
+    return this.heldCopyOf(obj) !== undefined;
+  }
+
+  /** The held copy on the holder's part `partIndex` (a DefaultScriptPart hook's target: the CHILDLIST entry whose part number matches), or undefined. */
+  heldCopyOnPart(holder: ObjectRecord, partIndex: number): ObjectRecord | undefined {
+    return this.heldPoses.copyOnPart(holder, partIndex);
+  }
+
+  /**
+   * Where `obj` is drawn, as a world position in `out`: its mesh's position, or the pose of the copy it is held as (the holder's animated hand). False when nothing draws it.
+   * `drawnRoot(obj).getWorldPosition` (the node accessor, gone with C1b-3f-5) read the holder's `part_N` node, which is at the rest pose now.
+   */
+  drawnPosition(obj: ServerObject, out: { x: number; y: number; z: number }): boolean {
+    if (!obj.wielderId) {
+      const r = obj.record;
+      if (!r?.geometry) return false;
+      out.x = r.pos[0]; out.y = r.pos[1]; out.z = r.pos[2];
+      return true;
+    }
+    const rec = this.heldCopyOf(obj); // its pose composed from the holder's current part frames now (the copy's place is its record's, not the holder's `part_N` node, which nothing poses: C1b-3c)
+    if (rec === undefined || !this.heldPoses.publishCopy(rec, this.heldStamp())) return false;
+    out.x = rec.pos[0]; out.y = rec.pos[1]; out.z = rec.pos[2];
     return true;
   }
 
   /**
-   * What draws the object: its own mesh, or — while a holder holds it — its
-   * held copy on the holder's part. A held item's own mesh enters no cell
-   * (outOfWorld) and keeps a stale place; retail's child is placed by
-   * UpdateChild every frame, so everything that lights, frames or measures
-   * a held item reads the copy. Null when nothing draws it.
+   * `local` (an offset in the drawn object's frame, three axes: the selection sphere's origin) as a world point in `out`: the mesh's own frame for a free object, the held copy's
+   * record frame (`pos + quat * (objScale * local)`, the way the copy's parts compose) for a held one. False when nothing draws it.
    */
-  drawnRoot(obj: ServerObject): THREE.Object3D | null {
-    if (!obj.wielderId) return obj.mesh ?? null;
-    const holder = this.objects.get(obj.wielderId)?.mesh;
-    return holder ? heldCopiesUnder(holder, obj.guid)[0] ?? null : null;
+  drawnPoint(obj: ServerObject, lx: number, ly: number, lz: number, out: { x: number; y: number; z: number }): boolean {
+    let rec: ObjectRecord | undefined;
+    if (!obj.wielderId) {
+      rec = obj.record;
+      if (!rec?.geometry) return false;
+    } else {
+      rec = this.heldCopyOf(obj); // its pose composed from the holder's current part frames now (the copy's place is its record's, not the holder's `part_N` node, which nothing poses: C1b-3c)
+    if (rec === undefined || !this.heldPoses.publishCopy(rec, this.heldStamp())) return false;
+    }
+    const s = rec.objScale, x = lx * s, y = ly * s, z = lz * s;
+    const qx = rec.quat[0], qy = rec.quat[1], qz = rec.quat[2], qw = rec.quat[3];
+    // v' = q * v * q^-1 (three's Vector3.applyQuaternion)
+    const ix = qw * x + qy * z - qz * y, iy = qw * y + qz * x - qx * z, iz = qw * z + qx * y - qy * x, iw = -qx * x - qy * y - qz * z;
+    out.x = ix * qw + iw * -qx + iy * -qz - iz * -qy + rec.pos[0];
+    out.y = iy * qw + iw * -qy + iz * -qx - ix * -qz + rec.pos[1];
+    out.z = iz * qw + iw * -qz + ix * -qy - iy * -qx + rec.pos[2];
+    return true;
   }
 
   /** `CPhysicsObj::RestoreLighting @ 00511ab0` — the parts draw their own materials again. */
   restoreLighting(guid: number): boolean {
     const obj = this.objects.get(guid);
-    if (!obj?.lightingCopies) return false;
-    restoreObjectLighting(obj.lightingCopies);
-    obj.lightingCopies = undefined;
-    // The restored originals are landscape-pass materials; put the object
-    // back in the pass its cell decides (CORE.17.q.b).
-    this.syncCellLighting(obj, true);
+    // Only levels (the feed reads them; nothing was copied): cleared whether or not a held item is still held (it may have been unwielded between the two calls).
+    if (!obj || obj.lightLevels === undefined) return false;
+    obj.lightLevels = undefined;
     return true;
   }
 
@@ -4183,7 +4123,7 @@ export class ServerObjectManager {
 
   /** Start the Setup's DefaultAnimation loop (see defaultAnims); false when it has none. */
   private tryInitDefaultAnimation(obj: ServerObject): boolean {
-    if (!this.portalDb || !obj.mesh || !obj.setupId) return false;
+    if (!this.portalDb || !obj.record?.geometry || !obj.setupId) return false;
     let animId = 0;
     try { animId = this.setupModelRenderer.loadSetupModel(obj.setupId)?.defaultAnimation ?? 0; } catch { animId = 0; }
     if (!animId) return false;
@@ -4197,12 +4137,8 @@ export class ServerObjectManager {
     // InitDefaults: AnimData(default_anim_id, low 0, high -1, 30 fps), appended as the cyclic tail.
     player.play(anim, 0, -1, 30, 1.0, true);
     const guid = obj.guid;
-    player.onHook((hook) => { const m = this.objects.get(guid)?.mesh; if (m) this.runObjectHook(guid, hook, m); });
-    const parts = collectPartObjects(obj.mesh);
-    applyPartTransforms(parts, player.getPartTransforms());
-    const entry = { player, mesh: obj.mesh, parts };
-    setPartHost(obj.mesh, defaultAnimPartHost(entry));
-    this.defaultAnims.set(guid, entry);
+    player.onHook((hook) => this.runObjectHook(guid, hook));
+    this.defaultAnims.set(guid, { player });
     return true;
   }
 
@@ -4214,7 +4150,7 @@ export class ServerObjectManager {
 
   /** Try to initialize idle animation for a server object. */
   private tryInitAnimation(obj: ServerObject): void {
-    if (!this.portalDb || !obj.mesh || !obj.setupId) return;
+    if (!this.portalDb || !obj.record?.geometry || !obj.setupId) return;
 
     // Use motionTableId from CreateObject data (server-sent), fallback to SetupModel default
     let motionTableId = obj.motionTableId;
@@ -4227,23 +4163,19 @@ export class ServerObjectManager {
     obj.motionTableId = motionTableId;
 
     try {
-      const animated = new AnimatedEntity(obj.mesh, this.portalDb);
+      const animated = new AnimatedEntity(this.portalDb);
       const ok = animated.initFromMotionTable(motionTableId);
       if (ok) {
         // InitObjectEnd / set_frame pose the parts from the default state's first frame (CPartArray::SetFrame @ 00519310),
         // not the placement frame: an object created beyond the activity gate's range never steps to get it.
+        animated.everyFrame = this.isOwnCharacterOrBelongsToIt(obj);
         animated.poseCurrent();
         this.animatedObjects.set(obj.guid, animated);
         this.onAnimatedObjectReady?.(obj, animated.motionManager);
         // CSequence::execute_hooks → CAnimHook::Execute on this object; the
-        // group is read at fire time (an appearance rebuild rebinds it).
+        // object is read at fire time (runObjectHook).
         const guid = obj.guid;
-        animated.motionManager.onHook((hook) => this.runObjectHook(guid, hook, animated.group));
-      } else {
-        // The entity's constructor registered itself as the mesh's part host; it is discarded, so the host goes back to
-        // the DefaultAnimation loop's (or none) instead of a dead sequence's.
-        const loop = this.defaultAnims.get(obj.guid);
-        setPartHost(obj.mesh, loop && loop.mesh === obj.mesh ? defaultAnimPartHost(loop) : null);
+        animated.motionManager.onHook((hook) => this.runObjectHook(guid, hook));
       }
     } catch {
       // Animation init failure is non-fatal
@@ -4260,7 +4192,7 @@ export class ServerObjectManager {
     const toRemove: number[] = [];
     for (const [guid, body] of this.projectiles) {
       const obj = this.objects.get(guid);
-      if (!obj?.mesh) {
+      if (!obj?.record?.geometry) {
         toRemove.push(guid);
         continue;
       }
@@ -4280,10 +4212,10 @@ export class ServerObjectManager {
     obj.worldX = body.pos.x;
     obj.worldY = body.pos.z;
     obj.worldZ = body.pos.y;
-    if (!obj.mesh) return;
-    obj.mesh.position.set(obj.worldX, obj.worldY, obj.worldZ);
+    if (!obj.record?.geometry) return;
+    this.placeRoot(obj, obj.worldX, obj.worldY, obj.worldZ);
     const [qx, qy, qz, qw] = acQuatToThree(body.orient);
-    obj.mesh.quaternion.set(qx, qy, qz, qw);
+    this.turnRoot(obj, qx, qy, qz, qw);
   }
 
   /**
@@ -4302,10 +4234,10 @@ export class ServerObjectManager {
     let setup;
     try { setup = this.setupModelRenderer.loadSetupModel(o.setupId); } catch { setup = undefined; }
     if (!setup) return null;
-    const scale = o.mesh?.scale.x || 1;
-    // THREE mesh quaternion (x, y, z, w) = AC (−x, −z, −y, w).
-    const q = o.mesh?.quaternion;
-    const qw = q ? q.w : 1, qx = q ? -q.x : 0, qy = q ? -q.z : 0, qz = q ? -q.y : 0;
+    const scale = o.record?.objScale || 1;
+    // The record's quaternion is THREE's (x, y, z, w) = AC (−x, −z, −y, w).
+    const q = o.record?.quat;
+    const qw = q ? q[3] : 1, qx = q ? -q[0] : 0, qy = q ? -q[2] : 0, qz = q ? -q[1] : 0;
     const rot = (v: { x: number; y: number; z: number }) => {
       // v' = q v q*
       const tx = 2 * (qy * v.z - qz * v.y), ty = 2 * (qz * v.x - qx * v.z), tz = 2 * (qx * v.y - qy * v.x);
@@ -4347,7 +4279,7 @@ export class ServerObjectManager {
       const kinds = new Map<number, MissileObstacleKind>();
       const reach = Math.hypot(to.x - from.x, to.y - from.y) + radius;
       for (const o of this.objects.values()) {
-        if (o.guid === guid || !o.mesh) continue;
+        if (o.guid === guid || !o.record?.geometry) continue;
         const kind = classifyMissileObstacle(o.physicsState, missileState);
         if (kind === 'ignore') continue;
         const d = Math.hypot(o.worldX - from.x, o.worldZ - from.y);
@@ -4537,7 +4469,7 @@ export class ServerObjectManager {
     let best: MissileContact | null = this.missileEnvironmentSweep(from, to, radius);
     const reach = Math.hypot(to.x - from.x, to.y - from.y) + radius;
     for (const s of this.objects.values()) {
-      if (s.guid === exclude || s.guid === this.playerGuid || !s.mesh || s.wielderId || (s.itemType & ItemType.Creature)) continue;
+      if (s.guid === exclude || s.guid === this.playerGuid || !s.record?.geometry || s.wielderId || (s.itemType & ItemType.Creature)) continue;
       // Only objects in a cell: a held item (physics parent), one carried in a pack or a corpse, or one released out
       // of range has no place in the world for a bolt to hit (CPhysicsObj::set_parent / leave_world leave the cell).
       if (!ServerObjectManager.inWorldForMissiles(s)) continue;
@@ -4618,7 +4550,7 @@ export class ServerObjectManager {
     const to = { x: from.x + u.x * dist, y: from.y + u.y * dist, z };
     let best = this.missileEnvironmentSweep(from, to, radius);
     for (const s of this.objects.values()) {
-      if (s.guid === this.playerGuid || !s.mesh || s.wielderId || (s.itemType & ItemType.Creature)) continue;
+      if (s.guid === this.playerGuid || !s.record?.geometry || s.wielderId || (s.itemType & ItemType.Creature)) continue;
       if (classifyMissileObstacle(s.physicsState, PhysicsState.Missile) === 'ignore' || !this.missileObjectSweep) continue;
       if (Math.hypot(s.worldX - from.x, s.worldZ - from.y) > dist + radius + ServerObjectManager.MISSILE_OBJECT_REACH) continue;
       best = nearestContact(best, this.missileObjectSweep(s, from, to, radius));
@@ -4646,7 +4578,7 @@ export class ServerObjectManager {
     for (const [guid, body] of this.projectiles) {
       if ((body.state & PhysicsState.Missile) === 0) continue;
       const obj = this.objects.get(guid);
-      if (obj?.mesh) out.push(obj);
+      if (obj?.record?.geometry) out.push(obj);
     }
     return out;
   }
@@ -4677,16 +4609,15 @@ export class ServerObjectManager {
       if (!body) return false;
       return body.receiveVector({ x: acVelX, y: acVelY, z: acVelZ }, { x: acOmegaX, y: acOmegaY, z: acOmegaZ }, vectorSequence);
     }
-    // Require a mesh: a meshless missile is invisible, and registering it would
-    // make updateProjectiles drop it on the next tick.
-    if (!obj.mesh) return false;
+    // Require a record (the object has a model): registering a model-less object would make updateProjectiles drop it on the next tick.
+    if (!obj.record?.geometry) return false;
     let body = this.projectiles.get(guid);
     if (!body) {
-      const q = obj.mesh.quaternion; // THREE (x, y, z, w) = AC (−x, −z, −y, w)
+      const q = obj.record.quat; // THREE (x, y, z, w) = AC (−x, −z, −y, w)
       body = createMissileBody({
         pos: { x: obj.worldX, y: obj.worldZ, z: obj.worldY },
         vel: { x: 0, y: 0, z: 0 },
-        orient: { w: q.w, x: -q.x, y: -q.z, z: -q.y },
+        orient: { w: q[3], x: -q[0], y: -q[2], z: -q[1] },
         state: obj.physicsState,
       });
       this.projectiles.set(guid, body);
@@ -4699,59 +4630,6 @@ export class ServerObjectManager {
   /** The missile body of a tracked projectile (AC axes) — probes and tests. */
   getMissileBody(guid: number): Readonly<MissileBody> | undefined {
     return this.projectiles.get(guid);
-  }
-
-  private buildMesh(data: CreateObjectData): THREE.Group | null {
-    const partChanges = new Map<number, number>();
-    for (const ap of data.animPartChanges) partChanges.set(ap.partIndex, ap.partId);
-
-    // Group texture changes by partIndex — each change only applies to its specific part
-    const perPartTextureOverrides = new Map<number, Map<number, number>>();
-    for (const tc of data.textureChanges) {
-      let partMap = perPartTextureOverrides.get(tc.partIndex);
-      if (!partMap) {
-        partMap = new Map<number, number>();
-        perPartTextureOverrides.set(tc.partIndex, partMap);
-      }
-      partMap.set(tc.oldTexture, tc.newTexture);
-    }
-
-    let paletteColors: number[] | undefined;
-    if (data.basePalette && data.subPalettes.length > 0) {
-      const baseColors = this.appearanceManager.loadPaletteColors(data.basePalette);
-      if (baseColors) {
-        const composite = [...baseColors];
-        const k = subPaletteScale(composite.length);
-        for (const sp of data.subPalettes) {
-          const colors = this.appearanceManager.loadPaletteColors(sp.paletteId);
-          if (!colors) continue;
-          const off = sp.offset * k, len = sp.length * k;
-          for (let i = 0; i < len && (off + i) < composite.length; i++) {
-            if ((off + i) < colors.length) {
-              composite[off + i] = colors[off + i];
-            }
-          }
-        }
-        paletteColors = composite;
-      }
-    }
-
-    // BUG.server-object-placement-default-vs-set-description — the placement
-    // CPhysicsObj::set_description @ 0x00514f40 leaves (serverObjectPlacement):
-    // the AnimationFrame; Default (0) when the desc carried neither it nor
-    // Movement; Resting (InitObjectEnd) with Movement. Rebuilds pass the
-    // object's held placement as data.placement. getPartPlacements falls back
-    // to key 0 on a miss (CPartArray::SetPlacementFrame @ 0x005193d0).
-    return this.setupModelRenderer.createSetupMeshWithOverrides(
-      data.setupId,
-      serverObjectPlacement(data),
-      partChanges.size > 0 ? partChanges : undefined,
-      perPartTextureOverrides.size > 0 ? perPartTextureOverrides : undefined,
-      paletteColors,
-      false,
-      oneProgOn(),
-      elidePartsOn(),
-    );
   }
 }
 

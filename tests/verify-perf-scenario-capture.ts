@@ -15,7 +15,6 @@ import { diagnosticsFor } from '../packages/renderer/src/dreamweave/diagnostics.
 import { farLimitBoom } from '../packages/renderer/src/dreamweave/perf/cameraFarLimit.ts';
 import { yawToCompassDegrees } from '../packages/renderer/src/scene/AcHeading.ts';
 import type { ObjsendObject } from '../packages/renderer/src/telemetry/ObjsendReporter.ts';
-import * as THREE from 'three';
 import { buildScenario, capturedFromHost, censusByWcid, perfViewChatHandled, readCaptureState, type CaptureReadDeps, type PerfViewDeps } from '../packages/renderer/src/dreamweave/perf/scenarioCapture.ts';
 import { applyStaffFlagsFromDesc, clearStaffFlags } from '../packages/renderer/src/dreamweave/staffFlags.ts';
 import { PlayerState } from '../packages/renderer/src/player/PlayerState.ts';
@@ -27,12 +26,12 @@ import { applyPinsJs, judgePins, type PinState, parseScenario, serializeScenario
 import { cameraZoomToJs } from '../tools/lib/camera-pins.ts';
 import { runInNewContext } from 'node:vm';
 import type { PlayerPosition } from '../packages/renderer/src/network/MovementSync.ts';
-import type { DegradePrefs } from '../packages/renderer/src/models/DegradeLod.ts';
+import type { DegradePrefs } from '@ac/world-geom/degrade.js';
 import type { ServerObject } from '../packages/renderer/src/world/ServerObjectManager.ts';
 import { cmdCheck, cmdImport } from '../tools/perf-scenario.ts';
 
 const obj = (guid: number, wcid: number, worldX: number, worldZ: number, extra: Partial<ObjsendObject> = {}): ObjsendObject => ({
-  guid, weenieClassId: wcid, itemType: 0, setupId: 0x02000001, physicsState: 0, worldX, worldZ, objCellId: 0xa9b40019, mesh: null, ...extra,
+  guid, weenieClassId: wcid, itemType: 0, setupId: 0x02000001, physicsState: 0, worldX, worldZ, objCellId: 0xa9b40019, ...extra,
 });
 
 const VIEWER = { x: 100, z: 200, guid: 0x50000001 };
@@ -282,7 +281,7 @@ const DEGRADE_PREFS: DegradePrefs = { degradeDistance: 100, adaptiveDegradeBias:
 const toServerObject = (o: ObjsendObject): ServerObject => ({
   guid: o.guid, name: `obj${o.guid}`, weenieClassId: o.weenieClassId, setupId: o.setupId, iconId: 0, itemType: o.itemType, physicsState: o.physicsState,
   position: null, worldX: o.worldX, worldY: 0, worldZ: o.worldZ, radarColor: 0, radarBehavior: 0, usable: 0, targetType: 0, useRadius: 0, stackSize: 1,
-  mesh: null, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [], motionTableId: 0, soundTableId: 0, objectDescFlags: 0,
+  basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [], motionTableId: 0, soundTableId: 0, objectDescFlags: 0,
   wielderId: o.wielderId ?? 0, wieldedLocation: 0, parentLocation: 0, collisionRadius: 0, blockRadius: 0, collisionHeight: 0,
   cellId: o.objCellId ?? 0, healthCurrent: 0, healthMax: 0, staminaCurrent: 0, staminaMax: 0, manaCurrent: 0, manaMax: 0, lastStateSequence: 0, lastVisualDescSeq: 0,
   objCellId: o.objCellId, outOfWorld: o.outOfWorld,
@@ -291,7 +290,7 @@ const SERVER_OBJECTS: Map<number, ServerObject> = new Map(OBJECTS.map((o) => [o.
 
 describe('readCaptureState', () => {
   function rig(over: Partial<CaptureReadDeps> = {}) {
-    const camera = new CameraController(new THREE.PerspectiveCamera());
+    const camera = new CameraController();
     camera.playerYaw = Math.PI;
     const peeked: unknown[] = [];
     const deps: CaptureReadDeps = {
@@ -348,7 +347,7 @@ describe('the boom pin at a negative pitch (F2)', () => {
   const prev = g.window;
   afterAll(() => { if (had) g.window = prev; else delete g.window; });
   function rig(): CameraController {
-    const c = new CameraController(new THREE.PerspectiveCamera());
+    const c = new CameraController();
     for (let i = 0; i < 20; i++) c.frameRate.push(1 / 60);
     g.window = { __ac: { cameraController: c } };
     return c;
@@ -477,7 +476,7 @@ describe('far-terrain detail in a captured scenario', () => {
       gameStarted: () => true,
       movementSync: { peekFrame: (p) => ({ cellId: 0xa9b40019, x: 84.5, y: 7.25, z: p.groundY }) },
       syncPositionNow: () => PLAYER_POSITION,
-      camera: new CameraController(new THREE.PerspectiveCamera()),
+      camera: new CameraController(),
       gfx: { get: () => ({ chosen: 'high', active: 'high' }) },
       degradeLod: { prefs: DEGRADE_PREFS },
       landblockObjects: { loadRadius: 15 },

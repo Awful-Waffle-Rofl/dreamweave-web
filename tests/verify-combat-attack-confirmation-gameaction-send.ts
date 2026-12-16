@@ -30,6 +30,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { aceReferenceExists } from './_harness/reference.js';
 import {
   buildTargetedMeleeAttackPayload, parseTargetedMeleeAttackPayload,
   buildTargetedMissileAttackPayload, parseTargetedMissileAttackPayload,
@@ -38,20 +39,15 @@ import {
 } from '@ac/network';
 
 const REPO = resolve(__dirname, '..');
-const MELEE_CS = readFileSync(
-  resolve(REPO, 'reference/ACE/Source/ACE.Server/Network/GameAction/Actions/GameActionTargetedMeleeAttack.cs'),
-  'utf8',
-);
-const MISSILE_CS = readFileSync(
-  resolve(REPO, 'reference/ACE/Source/ACE.Server/Network/GameAction/Actions/GameActionTargetedMissileAttack.cs'),
-  'utf8',
-);
-const CONFIRM_CS = readFileSync(
-  resolve(REPO, 'reference/ACE/Source/ACE.Server/Network/GameAction/Actions/GameActionConfirmationResponse.cs'),
-  'utf8',
-);
+// reference/ACE is gitignored and absent on sim checkouts: skip the source anchors there (same as the
+// harness-based ACE tests); on CI aceReferenceExists throws if the clone is missing. The behavioral
+// round-trip suites below do not read the .cs files and always run.
+const HAVE_ACE = aceReferenceExists(resolve(REPO, 'reference/ACE/Source/ACE.Server/Network/GameAction/Actions/GameActionTargetedMeleeAttack.cs'));
+const MELEE_CS = HAVE_ACE ? readFileSync(resolve(REPO, 'reference/ACE/Source/ACE.Server/Network/GameAction/Actions/GameActionTargetedMeleeAttack.cs'), 'utf8') : '';
+const MISSILE_CS = HAVE_ACE ? readFileSync(resolve(REPO, 'reference/ACE/Source/ACE.Server/Network/GameAction/Actions/GameActionTargetedMissileAttack.cs'), 'utf8') : '';
+const CONFIRM_CS = HAVE_ACE ? readFileSync(resolve(REPO, 'reference/ACE/Source/ACE.Server/Network/GameAction/Actions/GameActionConfirmationResponse.cs'), 'utf8') : '';
 
-describe('ACE source anchors the wire format we send (GAP.87)', () => {
+describe.skipIf(!HAVE_ACE)('ACE source anchors the wire format we send (GAP.87)', () => {
   it('GameActionTargetedMeleeAttack.cs reads targetGuid, attackHeight (both u32) then powerLevel (f32)', () => {
     expect(MELEE_CS).toMatch(
       /targetGuid = message\.Payload\.ReadUInt32\(\);\s*\n\s*var attackHeight = message\.Payload\.ReadUInt32\(\);\s*\n\s*var powerLevel = message\.Payload\.ReadSingle\(\);/,

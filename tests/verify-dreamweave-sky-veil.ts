@@ -1,32 +1,37 @@
 /**
- * The Veil night sky, steps 4 and 5: the GPU objects, the `sky` feature's lifecycle and frame hook, and its gfx-ab rows.
+ * The Veil night sky: the `sky` feature's lifecycle and frame hook writing the three-free `skyVeil` record (C4-vl), the record and its data, the JS mirrors of the draw, and its gfx-ab rows.
  * Every assertion calls the shipped functions (no source text is read).
  */
+import { TestCamera, TestGeometry, TestNode } from './_harness/testNode.js';
+import { effectGaps } from '../tools/lib/draw-census-lib.js';
 import { describe, expect, it } from 'vitest';
-import * as THREE from 'three';
+import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
 import { installEnhancedGraphics, GFX_FEATURES, GFX_DEBUG_TOOLS, type GfxDebugTools, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { NO_EFFECTS, type GfxController, type GfxPreset, type GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
 import { NULL_ENV, type GfxWorldEnv } from '../packages/renderer/src/dreamweave/gfx/env.js';
 import type { GfxFrameContext, GfxFrameHook } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
 import type { GfxFeatureInstaller } from '../packages/renderer/src/dreamweave/gfx/runtime.js';
-import { BLOOM_THRESHOLD } from '../packages/renderer/src/dreamweave/gfx/post/bloom.js';
+/** The dropped bloom pass's threshold (docs/acgl2-dropped-enhanced.md section 1): the Veil stars stay under it. */
+const BLOOM_THRESHOLD = 0.92;
 import {
   BASE_SKY_HORIZON, BASE_SKY_ZENITH, FLUX_CUTOFF, PAL, POINT_SIZE_FALLBACK_MAX, REPLACED_GFX_IDS, SPLAT_CORE_MUL, SPLAT_DISCARD_BELOW, SPLAT_GAIN,
-  SPLAT_CORE_RADIUS_MUL, SPLAT_HALO_MUL, SPLAT_HALO_WEIGHT, SPLAT_MIN_SIGMA_DEV, SPLAT_RADIUS_MUL, TONE_GAIN, TONE_GAMMA, VEIL_STAR_PEAK,
+  SPLAT_CORE_RADIUS_MUL, SPLAT_HALO_MUL, SPLAT_HALO_WEIGHT, SPLAT_MIN_SIGMA_DEV, SPLAT_RADIUS_MUL, TONE_GAMMA, VEIL_STAR_PEAK,
 } from '../packages/renderer/src/dreamweave/gfx/sky/constants.js';
 import {
   createSkyInstaller, installSky, readMaxPointSize, SKY_DEBUG_INFO, SKY_DEBUG_SWITCH, SKY_HOOK_ID, type SkyFeature, type SkyInstallerDeps,
 } from '../packages/renderer/src/dreamweave/gfx/sky/index.js';
 import {
-  createVeilCube, createVeilObjects, glslFloat, prepareStars, splatParams, splatSigma, starFlux, VEIL_ROOT_NAME, veilMatrixElements, veilStarAdd, veilTone, type VeilStars,
+  createVeilData, prepareStars, splatParams, splatSigma, starFlux, veilMatrixElements, veilStarAdd, veilTone, writeVeilFrame, type VeilStars,
 } from '../packages/renderer/src/dreamweave/gfx/sky/veil.js';
+import { createSkyLayersRecord, setSkyLayers, type SkyLayer } from '@ac/world-geom/records/skyLayers.js';
+import { buildVeilSphere, clearSkyVeilRecord, createSkyVeilRecord, dropSkyVeilData, setSkyVeilData, veilSphere, type SkyVeilRecord } from '@ac/world-geom/records/skyVeil.js';
 import { buildCatalog } from '../packages/renderer/src/dreamweave/gfx/sky/catalog.js';
 import { bakeFaces } from '../packages/renderer/src/dreamweave/gfx/sky/clouds.js';
 import { bakeVeil } from '../packages/renderer/src/dreamweave/gfx/sky/veilBake.js';
 import { refToThree, rotateRef } from '../packages/renderer/src/dreamweave/gfx/sky/rotation.js';
 import { dirAzAlt } from '../packages/renderer/src/dreamweave/gfx/sky/skyMath.js';
-import { HOLTBURG_MIDNIGHT_SKY, SKY_SCENE_MIN_PCT, SKY_STARS_MIN_PCT, SKY_TABLE } from '../tools/lib/gfx-ab-expect/sky.ts';
+import { HOLTBURG_MIDNIGHT_SKY, SKY_SCENE_MIN_PCT, SKY_TABLE } from '../tools/lib/gfx-ab-expect/sky.ts';
 import { BASE_TABLE } from '../tools/lib/gfx-ab-expect/base.ts';
 import { EXPECT_TABLES } from '../tools/lib/gfx-ab-expect/index.ts';
 
@@ -47,21 +52,15 @@ function fakeController(chosen: GfxPreset = 'classic'): GfxController {
   };
 }
 
-/** A sky-object group with one tagged star dome (pivot -> mesh, one material) plus an unrelated sibling. */
+/** A sky layer record with the base sky box and one star dome layer (the dome the Veil replaces, unless `gfxId` says otherwise), as SkyboxRenderer writes it. */
 function skyGroup(opts: { visible?: boolean; opacity?: number; fog?: boolean; renderOrder?: number; gfxId?: number } = {}) {
-  const group = new THREE.Group();
-  const base = new THREE.Group();
-  base.userData.skyStaticOverlay = false; base.userData.skyGfxId = 0x010015EE;
-  group.add(base);
-  const pivot = new THREE.Group();
-  pivot.userData.skyStaticOverlay = true;
-  pivot.userData.skyGfxId = opts.gfxId ?? REPLACED_GFX_IDS[0];
-  pivot.renderOrder = opts.renderOrder ?? -49;
-  pivot.visible = opts.visible ?? true;
-  const mat = new THREE.MeshBasicMaterial({ transparent: false, opacity: opts.opacity ?? 0.8, fog: opts.fog ?? false });
-  pivot.add(new THREE.Mesh(new THREE.BoxGeometry(), mat));
-  group.add(pivot);
-  return { group, pivot, mat };
+  const rec = createSkyLayersRecord();
+  const part = { surfaceId: 0x08000005, mapped: true, additive: false };
+  const base: SkyLayer = { index: 0, gfxId: 0x010015EE, cloud: false, base: true, dome: false, parts: [part], shown: true, opacity: 1 };
+  const dome: SkyLayer = { index: (opts.renderOrder ?? -49) + 50, gfxId: opts.gfxId ?? REPLACED_GFX_IDS[0], cloud: false, base: false, dome: true, parts: [part], shown: opts.visible ?? true, opacity: opts.opacity ?? 0.8 };
+  setSkyLayers(rec, [base, dome], true);
+  rec.fogOverride = opts.fog ?? false;
+  return { rec, dome, base };
 }
 
 const TINY = 2;
@@ -75,7 +74,7 @@ const tinyStars = (): VeilStars => ({
 });
 
 interface Rig {
-  host: GfxSceneHost & { scene: THREE.Scene };
+  host: GfxSceneHost & { scene: TestNode };
   ctrl: GfxController;
   inst: ReturnType<typeof installEnhancedGraphics>;
   hook: () => GfxFrameHook;
@@ -84,17 +83,18 @@ interface Rig {
   sky: ReturnType<typeof skyGroup>;
   debug: GfxDebugTools;
   bakeCalls: number;
+  record: SkyVeilRecord;
   ctx(over?: Partial<GfxFrameContext>): GfxFrameContext;
-  renderer: { getPixelRatio(): number; compileAsync(o: THREE.Object3D, c: THREE.Camera): Promise<unknown>; compiled: THREE.Object3D[] };
+  renderer: { getPixelRatio(): number };
 }
 
 function rig(opts: { preset?: GfxPreset; bake?: SkyInstallerDeps['bake']; dome?: Parameters<typeof skyGroup>[0] } = {}): Rig {
-  const host = { scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), frameHook: null, frameShed: null } as Rig['host'];
+  const host = { scene: new TestNode(), camera: new TestCamera(), frameHook: null, frameShed: null } as Rig['host'];
   const ctrl = fakeController(opts.preset ?? 'classic');
   const sky = skyGroup(opts.dome);
   const env = {
     ...NULL_ENV, sealed: false, tod: 0,
-    skyObjects: () => sky.group,
+    skyLayers: () => sky.rec,
     sealedInterior: () => env.sealed,
     timeOfDay: () => env.tod,
   } as Rig['env'];
@@ -102,50 +102,39 @@ function rig(opts: { preset?: GfxPreset; bake?: SkyInstallerDeps['bake']; dome?:
   let feature: SkyFeature | null = null;
   const r: Rig = {} as Rig;
   r.bakeCalls = 0;
+  r.record = createSkyVeilRecord();
   const installer = createSkyInstaller({
     bake: opts.bake ?? (async () => { r.bakeCalls++; return { faces: tinyFaces(), stars: tinyStars() }; }),
     size: TINY,
+    record: r.record,
   }, (f) => { feature = f; });
   const capture: GfxFeatureInstaller = (rt) => installer({
     ...rt,
-    onEffects: rt.onEffects, debugSwitch: rt.debugSwitch, debugInfo: rt.debugInfo, env: rt.env, shader: rt.shader,
+    onEffects: rt.onEffects, debugSwitch: rt.debugSwitch, debugInfo: rt.debugInfo, env: rt.env,
     pipeline: {
-      addPass: (p) => rt.pipeline.addPass(p),
-      addCompositeStage: (s) => rt.pipeline.addCompositeStage(s),
       addFrameHook: (h) => { hook = h; return rt.pipeline.addFrameHook(h); },
     },
   });
   const bag: Record<string, unknown> = {};
-  const inst = installEnhancedGraphics({ sceneManager: host, controller: ctrl, setShaderExtension: () => {}, env, features: [capture], debugBag: bag });
-  const compiled: THREE.Object3D[] = [];
-  const renderer = {
-    getPixelRatio: () => 2,
-    compileAsync: async (o: THREE.Object3D) => { if (!o.visible) throw new Error('compiled an invisible root'); compiled.push(o); },
-    compiled,
-  };
+  const inst = installEnhancedGraphics({ sceneManager: host, controller: ctrl, env, features: [capture], debugBag: bag });
+  const renderer = { getPixelRatio: () => 2 };
   Object.assign(r, {
     host, ctrl, inst, env, sky, renderer,
     debug: bag[GFX_DEBUG_TOOLS] as GfxDebugTools,
     hook: () => hook!, feature: () => feature!,
     ctx: (over: Partial<GfxFrameContext> = {}) => ({
-      renderer: renderer as unknown as THREE.WebGLRenderer, scene: host.scene, camera: host.camera,
+      renderer: renderer as unknown as WorldCanvas,
       effects: ctrl.get().effects, env, frame: 1, ...over,
     }),
   });
   return r;
 }
 
-/** Run one Enhanced frame's sky hook around a draw that records what it saw. */
+/** Run one Enhanced frame's sky hook; what the record says after `before`, and whether the dome layer (which the Veil never writes) was left alone. */
 function frame(r: Rig, over?: Partial<GfxFrameContext>) {
   const ctx = r.ctx(over);
-  const seen = { pivot: true, root: false };
   r.hook().before!(ctx);
-  try {
-    const root = r.host.scene.getObjectByName(VEIL_ROOT_NAME);
-    seen.pivot = r.sky.pivot.visible;
-    seen.root = root?.visible ?? false;
-  } finally { r.hook().after!(ctx); }
-  return seen;
+  return { dome: r.sky.dome.shown, on: r.record.on };
 }
 
 async function ready(r: Rig): Promise<void> {
@@ -154,7 +143,6 @@ async function ready(r: Rig): Promise<void> {
   expect(r.feature().state).toBe('ready');
 }
 
-const veilRoots = (s: THREE.Object3D) => { let n = 0; s.traverse((o) => { if (o.name === VEIL_ROOT_NAME) n++; }); return n; };
 
 // ---------------------------------------------------------------- constants, presets, features
 
@@ -181,11 +169,11 @@ describe('Veil: constants and wiring', () => {
     for (const p of ['low', 'medium', 'high'] as const) expect(presetEffects(p).sky).toBe(true);
   });
 
-  it('the sky installer is the default feature before clear nights, the horizon ring, far haze and far shading (then the cut-out edges and water) and registers one hook, the veil switch and the sky report', () => {
-    expect(GFX_FEATURES.at(-7)).toBe(installSky);
+  it('the sky installer is the default feature before clear nights, the horizon ring and far haze and registers one hook, the veil switch and the sky report', () => {
+    expect(GFX_FEATURES.at(-4)).toBe(installSky);
     const r = rig({ preset: 'low' });
     try {
-      expect(r.inst.pipeline.frameHookIds).toEqual(['scaffold', SKY_HOOK_ID]);
+      expect(r.inst.pipeline.frameHookIds).toEqual([SKY_HOOK_ID]);
       expect(SKY_DEBUG_SWITCH).toBe('veil');
       expect(SKY_DEBUG_INFO).toBe('sky');
       expect(Object.keys(r.debug.info())).toContain('sky');
@@ -198,38 +186,29 @@ describe('Veil: constants and wiring', () => {
 // ---------------------------------------------------------------- lifecycle
 
 describe('Veil: lifecycle', () => {
-  it('Classic attaches no hook and adds nothing; Low builds and adds the root; back to Classic removes and disposes everything', async () => {
+  it('Classic attaches no hook and writes nothing; Low builds into the record; back to Classic clears it and drops the data', async () => {
     const r = rig({ preset: 'classic' });
     try {
       expect(r.host.frameHook).toBeNull(); // Classic: no Enhanced frame, so the sky hook never runs
       expect(r.host.scene.children).toHaveLength(0);
       expect(r.bakeCalls).toBe(0);
+      expect(r.record.faces).toBeNull();
 
       r.ctrl.setPreset('low');
       expect(r.host.frameHook).not.toBeNull();
       expect(r.feature().state).toBe('idle'); // nothing is built until a frame wants it
       await ready(r);
       expect(r.bakeCalls).toBe(1);
-      expect(r.renderer.compiled).toHaveLength(1);
-      const objs = r.feature().objects!;
-      expect(objs.root.visible).toBe(false); // compileAsync saw it visible, then it went back
-      const seen = frame(r);
-      expect(seen).toEqual({ pivot: false, root: true });
-      expect(veilRoots(r.host.scene)).toBe(1);
+      expect([r.record.faces?.length, r.record.cubeSize, r.record.stars?.count, r.record.dataVersion]).toEqual([6, TINY, 2, 1]);
+      expect(frame(r)).toEqual({ dome: true, on: true });
+      expect(r.host.scene.children).toHaveLength(0); // nothing is added to the three scene
       expect((r.debug.info().sky as { pending: boolean }).pending).toBe(false);
-      expect(objs.root.parent).toBe(r.host.scene);
-      expect(objs.root.visible).toBe(false); // after() hid it again
-      expect(r.sky.pivot.visible).toBe(true);
+      expect(effectGaps('low', ['sky'], r.debug.info())).toEqual([]); // the draw census reads the REAL report: a ready Veil is `built`
 
-      const disposed: string[] = [];
-      for (const o of [objs.sphere.material, objs.sphere.geometry, objs.points.material, objs.points.geometry, objs.cube]) {
-        (o as THREE.EventDispatcher<{ dispose: object }>).addEventListener('dispose', () => disposed.push(o.constructor.name));
-      }
       r.ctrl.setPreset('classic');
       expect(r.host.frameHook).toBeNull();
-      expect(veilRoots(r.host.scene)).toBe(0);
-      expect(r.host.scene.children).toHaveLength(0);
-      expect(disposed.sort()).toEqual(['BufferGeometry', 'CubeTexture', 'ShaderMaterial', 'ShaderMaterial', 'SphereGeometry'].sort());
+      expect([r.record.on, r.record.faces, r.record.stars]).toEqual([false, null, null]);
+      expect(r.record.dataVersion).toBe(2); // dropped: a reader re-copies
       expect(r.feature().objects).toBeNull();
       expect(r.feature().state).toBe('idle');
     } finally { r.inst.uninstall(); }
@@ -242,18 +221,18 @@ describe('Veil: lifecycle', () => {
       frame(r);
       r.ctrl.setEffects({ sky: false });
       expect(r.host.frameHook).not.toBeNull();
-      expect(veilRoots(r.host.scene)).toBe(0);
-      expect(frame(r)).toEqual({ pivot: true, root: false });
+      expect(r.record.faces).toBeNull();
+      expect(frame(r)).toEqual({ dome: true, on: false });
       expect(r.feature().lastReason).toBe('off');
       r.ctrl.setEffects({ sky: true });
       // the bake is kept: the rebuild is immediate, and the Veil draws in that very frame (gfx-ab captures in one task)
-      expect(frame(r)).toEqual({ pivot: false, root: true });
+      expect(frame(r)).toEqual({ dome: true, on: true });
       expect(r.feature().state).toBe('ready');
       expect(r.bakeCalls).toBe(1);
       r.ctrl.setPreset('classic');
-      expect(veilRoots(r.host.scene)).toBe(0);
+      expect(r.record.on).toBe(false);
       r.ctrl.setPreset('low');
-      expect(frame(r)).toEqual({ pivot: false, root: true });
+      expect(frame(r)).toEqual({ dome: true, on: true });
       expect(r.bakeCalls).toBe(1);
     } finally { r.inst.uninstall(); }
   });
@@ -275,7 +254,7 @@ describe('Veil: lifecycle', () => {
       release({ faces: tinyFaces(), stars: tinyStars() });
       await pending;
       expect(r.feature().state).toBe('ready');
-      expect(frame(r)).toEqual({ pivot: false, root: true });
+      expect(frame(r)).toEqual({ dome: true, on: true });
       expect(calls).toBe(1);
     } finally { r.inst.uninstall(); }
   });
@@ -287,16 +266,17 @@ describe('Veil: lifecycle', () => {
       frame(r);
       expect(r.feature().state).toBe('baking');
       expect((r.debug.info().sky as { pending: boolean }).pending).toBe(true); // gfx-ab waits on this
+      expect(effectGaps('low', ['sky'], r.debug.info())).toEqual(['low: star veil not drawn (sky state baking, gate building)']); // not built yet: the census names it
       const pending = r.feature().building;
       r.ctrl.setPreset('classic');
       release({ faces: tinyFaces(), stars: tinyStars() });
       await pending;
       expect(r.feature().objects).toBeNull();
       expect(r.feature().state).toBe('idle');
-      expect(veilRoots(r.host.scene)).toBe(0);
+      expect(r.record.faces).toBeNull();
       // the landed bake is still kept for the next build
       r.ctrl.setPreset('low');
-      expect(frame(r)).toEqual({ pivot: false, root: true });
+      expect(frame(r)).toEqual({ dome: true, on: true });
     } finally { r.inst.uninstall(); }
   });
 
@@ -324,7 +304,7 @@ describe('Veil: lifecycle', () => {
         expect(calls).toBe(2); // the failed bake was not kept: a new one started
         await r.feature().building;
         expect(r.feature().state).toBe('ready');
-        expect(frame(r)).toEqual({ pivot: false, root: true });
+        expect(frame(r)).toEqual({ dome: true, on: true });
       } finally { console.error = err; r.inst.uninstall(); }
     });
   }
@@ -338,13 +318,13 @@ describe('Veil: lifecycle', () => {
       frame(r);
       await r.feature().building;
       expect(r.feature().state).toBe('failed');
-      expect(frame(r)).toEqual({ pivot: true, root: false });
+      expect(frame(r)).toEqual({ dome: true, on: false });
       r.ctrl.setEffects({ sky: false });
       r.ctrl.setEffects({ sky: true });
       frame(r);
       await r.feature().building;
       expect([calls, r.feature().state]).toEqual([2, 'ready']);
-      expect(frame(r)).toEqual({ pivot: false, root: true });
+      expect(frame(r)).toEqual({ dome: true, on: true });
     } finally { console.error = err; r.inst.uninstall(); }
   });
 
@@ -356,7 +336,7 @@ describe('Veil: lifecycle', () => {
       frame(r);
       await r.feature().building;
       expect(r.feature().state).toBe('failed');
-      expect(frame(r)).toEqual({ pivot: true, root: false });
+      expect(frame(r)).toEqual({ dome: true, on: false });
       expect((r.debug.info().sky as { error: string }).error).toBe('no worker');
     } finally { console.error = err; r.inst.uninstall(); }
   });
@@ -364,31 +344,29 @@ describe('Veil: lifecycle', () => {
 
 // ---------------------------------------------------------------- before / after
 
-describe('Veil: the frame hook leaves the dome exactly as found', () => {
-  it('stands in for a visible dome with its opacity and draw order, and restores it after', async () => {
+describe('Veil: the frame hook writes the record and leaves three alone', () => {
+  it('stands in for a visible dome with its opacity, the pixel ratio and the REF-to-world matrix of the time of day', async () => {
     const r = rig({ preset: 'low', dome: { opacity: 0.6, renderOrder: -47 } });
     try {
       await ready(r);
-      expect(frame(r)).toEqual({ pivot: false, root: true });
-      const o = r.feature().objects!;
-      expect((o.root as THREE.Object3D & { isGroup?: boolean }).isGroup).toBeUndefined(); // a Group would set the group order (see veil.ts)
-      expect(o.root.renderOrder).toBe(0); // the Veil's order lives on its meshes, never on the root (live regression 2026-12-01)
-      expect(o.sphere.renderOrder).toBe(-47);
-      expect(o.points.renderOrder).toBe(-46.5);
-      expect(o.sphere.material.uniforms.uVeilOpacity.value).toBe(0.6);
-      expect(o.points.material.uniforms.uVeilPixelRatio.value).toBe(2);
-      expect(r.sky.pivot.visible).toBe(true);
+      r.env.tod = 0.7;
+      expect(frame(r)).toEqual({ dome: true, on: true });
+      const rec = r.record;
+      expect([rec.opacity, rec.pixelRatio]).toEqual([0.6, 2]);
+      expect(rec.maxPointSize).toBeGreaterThanOrEqual(1);
+      expect(Array.from(rec.rot)).toEqual(Array.from(veilMatrixElements(0.7)));
+      expect(r.sky.dome.shown).toBe(true); // the dome layer is not hidden: acgl2's sky pass skips the dome object while the Veil is active
       expect(r.feature().lastReason).toBe('drawn');
     } finally { r.inst.uninstall(); }
   });
 
   const bails: Array<[string, (r: Rig) => void, boolean, string]> = [
-    ['the dome is hidden (day)', (r) => { r.sky.pivot.visible = false; }, false, 'dome-hidden'],
-    ['the dome is fogged (server fog override)', (r) => { r.sky.mat.fog = true; }, true, 'fogged'],
+    ['the dome is hidden (day)', (r) => { r.sky.dome.shown = false; }, false, 'dome-hidden'],
+    ['the dome is fogged (server fog override)', (r) => { r.sky.rec.fogOverride = true; }, true, 'fogged'],
     ['a sealed interior', (r) => { r.env.sealed = true; }, true, 'sealed'],
-    ['the sky group is hidden', (r) => { r.sky.group.visible = false; }, true, 'sky-hidden'],
-    ['the dome is untagged', (r) => { r.sky.pivot.userData.skyStaticOverlay = undefined; }, true, 'no-dome'],
-    ['another gfx id', (r) => { r.sky.pivot.userData.skyGfxId = 0x01001234; }, true, 'no-dome'],
+    ['the sky group is hidden', (r) => { r.sky.rec.visible = false; }, true, 'sky-hidden'],
+    ['the dome is not the static overlay', (r) => { r.sky.rec.layers = r.sky.rec.layers.map((l) => (l.dome ? { ...l, dome: false } : l)); }, true, 'no-dome'],
+    ['another gfx id', (r) => { r.sky.rec.layers = r.sky.rec.layers.map((l) => (l.dome ? { ...l, gfxId: 0x01001234 } : l)); }, true, 'no-dome'],
     ['the veil debug switch is off', (r) => { r.debug.set('veil', false); }, true, 'switch'],
   ];
   for (const [name, set, visible, reason] of bails) {
@@ -397,117 +375,114 @@ describe('Veil: the frame hook leaves the dome exactly as found', () => {
       try {
         await ready(r);
         set(r);
-        expect(frame(r)).toEqual({ pivot: visible, root: false });
-        expect(r.sky.pivot.visible).toBe(visible);
+        expect(frame(r)).toEqual({ dome: visible, on: false });
+        expect(r.sky.dome.shown).toBe(visible);
         expect(r.feature().lastReason).toBe(reason);
       } finally { r.inst.uninstall(); }
     });
   }
 
-  it('draws nothing (retail draws) until the build is ready, and with no sky group', async () => {
+  it('draws nothing (retail draws) until the build is ready, and with no sky', async () => {
     const r = rig({ preset: 'low' });
     try {
-      expect(frame(r)).toEqual({ pivot: true, root: false });
+      expect(frame(r)).toEqual({ dome: true, on: false });
       expect(r.feature().lastReason).toBe('building');
       await r.feature().building;
-      const keep = r.env.skyObjects;
-      r.env.skyObjects = () => null;
-      expect(frame(r)).toEqual({ pivot: true, root: false });
+      const keep = r.env.skyLayers;
+      r.env.skyLayers = () => createSkyLayersRecord();
+      expect(frame(r)).toEqual({ dome: true, on: false });
       expect(r.feature().lastReason).toBe('no-sky');
-      r.env.skyObjects = keep;
+      r.env.skyLayers = keep;
     } finally { r.inst.uninstall(); }
   });
 
-  it('a day-group rebuild between frames: the new dome pivot is the one hidden and restored, the old one is never touched', async () => {
+  it('a day-group rebuild between frames: the new dome layer is the one read, and no layer is ever written', async () => {
     const r = rig({ preset: 'low' });
     try {
       await ready(r);
       frame(r);
-      const old = r.sky.pivot;
-      r.sky.group.remove(old);
-      old.visible = true;
-      const fresh = skyGroup().pivot; // a new pivot for the same dome, as SkyboxRenderer builds on a day-group change
-      fresh.removeFromParent();
-      r.sky.group.add(fresh);
-      const ctx = r.ctx();
-      r.hook().before!(ctx);
-      expect([fresh.visible, old.visible, r.feature().objects!.root.visible]).toEqual([false, true, true]);
-      r.hook().after!(ctx);
-      expect([fresh.visible, old.visible, r.feature().objects!.root.visible]).toEqual([true, true, false]);
+      const old = r.sky.dome;
+      const fresh = skyGroup({ opacity: 0.3 }); // a new layer for the same dome, as SkyboxRenderer builds on a day-group change
+      setSkyLayers(r.sky.rec, fresh.rec.layers, true);
+      expect(frame(r)).toEqual({ dome: true, on: true });
+      expect(r.record.opacity).toBe(0.3);
+      expect([fresh.dome.shown, fresh.dome.opacity, old.shown, old.opacity]).toEqual([true, 0.3, true, 0.8]);
     } finally { r.inst.uninstall(); }
   });
 
-  it('a before that throws partway still leaves the pivot as found and the Veil hidden', async () => {
+  it('a before that throws partway leaves the record off and the dome layer as found', async () => {
     const r = rig({ preset: 'low' });
     try {
       await ready(r);
-      const ctx = r.ctx({ renderer: { getPixelRatio: () => { throw new Error('lost context'); } } as unknown as THREE.WebGLRenderer });
+      frame(r);
+      expect(r.record.on).toBe(true);
+      const ctx = r.ctx({ renderer: { getPixelRatio: () => { throw new Error('lost context'); } } as unknown as WorldCanvas });
       expect(() => r.hook().before!(ctx)).toThrow('lost context');
-      r.hook().after!(ctx);
-      expect(r.sky.pivot.visible).toBe(true);
-      expect(r.feature().objects!.root.visible).toBe(false);
-      // and when the dome started hidden by some other rule, after() does not reveal it
-      r.sky.pivot.visible = false;
-      frame(r);
-      expect(r.sky.pivot.visible).toBe(false);
+      expect(r.record.on).toBe(false); // set false first: a frame that threw never leaves the Veil standing in
+      expect(r.sky.dome.shown).toBe(true);
     } finally { r.inst.uninstall(); }
   });
 });
 
 // ---------------------------------------------------------------- objects and maths
 
-describe('Veil: objects', () => {
-  it('both materials write display-encoded colour: no colorspace or tonemapping chunk, not tone mapped, no fog, no depth', () => {
-    const o = createVeilObjects(tinyStars(), tinyFaces(), TINY);
-    try {
-      for (const m of [o.sphere.material, o.points.material]) {
-        expect(m.fragmentShader).not.toMatch(/colorspace_fragment|tonemapping_fragment|linearToOutputTexel/);
-        expect([m.toneMapped, m.fog, m.lights, m.depthTest, m.depthWrite, m.transparent]).toEqual([false, false, false, false, false, false]);
-        expect(m.blending).toBe(THREE.CustomBlending);
-      }
-      expect([o.sphere.material.blendSrc, o.sphere.material.blendDst]).toEqual([THREE.SrcAlphaFactor, THREE.OneMinusSrcAlphaFactor]);
-      expect([o.points.material.blendSrc, o.points.material.blendDst]).toEqual([THREE.OneFactor, THREE.OneFactor]);
-      expect([o.sphere.frustumCulled, o.points.frustumCulled, o.root.visible]).toEqual([false, false, false]);
-      expect(o.root.name).toBe(VEIL_ROOT_NAME);
-    } finally { o.dispose(); }
+describe('Veil: the record and its data', () => {
+  it('createVeilData holds the baked arrays as given and refuses a wrong face count or size', () => {
+    const d = createVeilData(tinyStars(), tinyFaces(), TINY);
+    expect([d.faces.length, d.size, d.starCount]).toEqual([6, TINY, 2]);
+    expect(() => createVeilData(tinyStars(), tinyFaces().slice(1), TINY)).toThrow(/6 cube faces/);
+    expect(() => createVeilData(tinyStars(), tinyFaces(), TINY + 1)).toThrow(/size mismatch/);
   });
 
-  it('the SHIPPED shaders carry the lines the JS mirrors model (built from the same constants)', () => {
-    const o = createVeilObjects(tinyStars(), tinyFaces(), TINY);
-    try {
-      const f = glslFloat;
-      const frag = o.points.material.fragmentShader, vert = o.points.material.vertexShader;
-      expect(frag).toContain(`vec3 d = max(min(dwVeilTone(vG + vColor * v), vec3(${f(VEIL_STAR_PEAK)})) - vBase, vec3(0.0));`);
-      expect(frag).toContain(`if (max(d.r, max(d.g, d.b)) < ${f(SPLAT_DISCARD_BELOW)}) discard;`);
-      expect(frag).toContain(`float v = exp(-r2 / vSig2) + vHaloOn * ${f(SPLAT_HALO_WEIGHT)} * exp(-r2 / vHalo2);`);
-      expect(vert).toContain(`float sig = max(${f(SPLAT_MIN_SIGMA_DEV)}, ref);`);
-      expect(vert).toContain('float amp = (ref / sig) * (ref / sig);');
-      expect(vert).toContain(`float halo = ${f(SPLAT_HALO_MUL)} * sig;`);
-      expect(vert).toContain(`float radius = aHalo > 0.5 ? ceil(halo * ${f(SPLAT_RADIUS_MUL)}) : ceil(sig * ${f(SPLAT_CORE_RADIUS_MUL)});`);
-      expect(vert).toContain('vSize = min(2.0 * radius + 1.0, uVeilMaxPointSize);');
-      expect(vert).toContain('vBase = dwVeilTone(vG);');
-      expect(frag).toContain(`vec3 dwVeilTone(vec3 v) { return pow(min(vec3(1.0), 1.0 - exp(-v * ${f(TONE_GAIN)})), vec3(1.0 / ${f(TONE_GAMMA)})); }`);
-    } finally { o.dispose(); }
+  it('setSkyVeilData copies the face list, bumps the version, and refuses a shape the sky cannot take (nothing changes)', () => {
+    const r = createSkyVeilRecord();
+    expect(setSkyVeilData(r, tinyFaces(), TINY, tinyStars())).toBe(true);
+    expect([r.dataVersion, r.cubeSize, r.faces?.length, r.stars?.count]).toEqual([1, TINY, 6, 2]);
+    expect(setSkyVeilData(r, tinyFaces().slice(1), TINY, tinyStars())).toBe(false);
+    expect(setSkyVeilData(r, tinyFaces(), TINY + 1, tinyStars())).toBe(false);
+    expect(setSkyVeilData(r, tinyFaces(), TINY, { ...tinyStars(), count: 3 })).toBe(false);
+    expect(r.dataVersion).toBe(1);
+    dropSkyVeilData(r);
+    expect([r.faces, r.stars, r.dataVersion]).toEqual([null, null, 2]);
+    dropSkyVeilData(r);
+    expect(r.dataVersion).toBe(2); // nothing held: no bump
   });
 
-  it('the probes: veilProbe recolours the sphere, veilProbeStars the star fragments, both off by default', () => {
-    const o = createVeilObjects(tinyStars(), tinyFaces(), TINY);
-    try {
-      const sky = o.sphere.material.uniforms, st = o.points.material.uniforms;
-      expect([sky.uVeilProbe.value, st.uVeilProbeStars.value]).toEqual([0, 0]);
-      o.update({ timeOfDay: 0, opacity: 1, renderOrder: -49, pixelRatio: 1, probeStars: true });
-      expect([sky.uVeilProbe.value, st.uVeilProbeStars.value]).toEqual([0, 1]);
-      o.update({ timeOfDay: 0, opacity: 1, renderOrder: -49, pixelRatio: 1, probe: true });
-      expect([sky.uVeilProbe.value, st.uVeilProbeStars.value]).toEqual([1, 0]);
-      expect(o.points.material.fragmentShader).toContain('if (uVeilProbeStars > 0.5) { gl_FragColor = vec4(1.0, 0.0, 1.0, 0.0); return; }');
-    } finally { o.dispose(); }
+  it('writeVeilFrame writes the state in place; clearSkyVeilRecord stands the Veil down and the clouds back to retail, keeping the data', () => {
+    const r = createSkyVeilRecord();
+    setSkyVeilData(r, tinyFaces(), TINY, tinyStars());
+    const rot = r.rot;
+    writeVeilFrame(r, { timeOfDay: 0.25, opacity: 0.4, pixelRatio: 1.5, maxPointSize: 64 });
+    expect(r.rot).toBe(rot);
+    expect([r.opacity, r.pixelRatio, r.maxPointSize]).toEqual([0.4, 1.5, 64]);
+    expect(Array.from(r.rot)).toEqual(Array.from(veilMatrixElements(0.25)));
+    r.on = true; r.cloudScale = 0.2;
+    clearSkyVeilRecord(r);
+    expect([r.on, r.cloudScale, r.faces?.length]).toEqual([false, 1, 6]);
   });
 
-  it('the cube is uploaded as raw RGBA8 bytes, unflipped, with no colour space', () => {
-    const c = createVeilCube(tinyFaces(), TINY);
-    expect([c.flipY, c.colorSpace, c.type, c.format, c.generateMipmaps]).toEqual([false, THREE.NoColorSpace, THREE.UnsignedByteType, THREE.RGBAFormat, false]);
-    expect((c.images as THREE.DataTexture[]).map((t) => [t.isDataTexture, t.image.width, t.flipY])).toEqual(Array(6).fill([true, TINY, false]));
-    expect(() => createVeilCube(tinyFaces().slice(1), TINY)).toThrow(/6 cube faces/);
+  it('the sphere is TestGeometry(1, 96, 48) vertex for vertex (golden values taken from three\'s own geometry)', () => {
+    const sp = veilSphere();
+    expect(veilSphere()).toBe(sp);
+    expect([sp.positions.length, sp.indices.length, sp.indices.constructor.name]).toEqual([14259, 27072, 'Uint16Array']);
+    expect(Array.from(sp.positions.slice(0, 3)).map((v) => v + 0)).toEqual([0, 1, 0]);
+    expect(Array.from(sp.positions.slice(300, 303))).toEqual([-0.06414642930030823, 0.9978589415550232, 0.012759517878293991]);
+    expect(Array.from(sp.positions.slice(-3)).map((v) => v + 0)).toEqual([0, -1, 0]);
+    let sum = 0; for (const v of sp.positions) sum += v;
+    expect(sum.toFixed(3)).toBe('-30.547');
+    let h = 0; for (let i = 0; i < sp.indices.length; i++) h = (h + sp.indices[i] * ((i % 7) + 1)) % 1000003;
+    expect(h).toBe(281721);
+    expect(Array.from(sp.indices.slice(0, 6))).toEqual([0, 97, 98, 1, 98, 99]);
+    expect(Array.from(sp.indices.slice(-6))).toEqual([4654, 4653, 4751, 4655, 4654, 4752]);
+    expect(buildVeilSphere(4, 2).indices.length).toBe(4 * 2 * 3 * 2 - 4 * 3 * 2); // the poles drop one triangle per segment
+  });
+
+  it('the sphere positions equal three\'s bit for bit (byte-wise FNV-1a over the Float32 positions, golden from three r186)', () => {
+    const sp = veilSphere();
+    // A sum or a `v + 0` read cannot see a pole row that is -0 for +0 or 1e-16 off; the bytes can. Byte-wise on purpose: a 32-bit-word FNV leaves a sign-bit flip standing, so an even number of -0 to +0 flips cancels (measured: 98 flips, same hash).
+    const bytes = new Uint8Array(sp.positions.buffer, sp.positions.byteOffset, sp.positions.byteLength);
+    let fnv = 0x811c9dc5; for (let i = 0; i < bytes.length; i++) fnv = Math.imul(fnv ^ bytes[i], 0x01000193) >>> 0;
+    expect(fnv.toString(16)).toBe('2c5de169');
   });
 
   it('veilMatrix is celestialMatrix then refToThree: it maps a REF direction where rotateRef + refToThree put it', () => {
@@ -547,9 +522,9 @@ describe('Veil: objects', () => {
     expect(splatParams(sigma, 1, true).radius).toBe(Math.ceil(2.4 * sigma * 3));
     expect(splatParams(sigma, 1, false).size).toBeLessThan(splatParams(sigma, 1, true).size);
     expect(splatParams(splatSigma(1.6), 40, true, 63).size).toBe(63);
-    expect(readMaxPointSize({ getContext: () => ({ ALIASED_POINT_SIZE_RANGE: 33901, getParameter: () => new Float32Array([1, 1024]) }) } as unknown as THREE.WebGLRenderer)).toBe(1024);
-    expect(readMaxPointSize({} as THREE.WebGLRenderer)).toBe(POINT_SIZE_FALLBACK_MAX);
-    expect(readMaxPointSize({ getContext: () => { throw new Error('lost'); } } as unknown as THREE.WebGLRenderer)).toBe(POINT_SIZE_FALLBACK_MAX);
+    expect(readMaxPointSize({ getContext: () => ({ ALIASED_POINT_SIZE_RANGE: 33901, getParameter: () => new Float32Array([1, 1024]) }) } as unknown as WorldCanvas)).toBe(1024);
+    expect(readMaxPointSize({} as unknown as WorldCanvas)).toBe(POINT_SIZE_FALLBACK_MAX);
+    expect(readMaxPointSize({ getContext: () => { throw new Error('lost'); } } as unknown as WorldCanvas)).toBe(POINT_SIZE_FALLBACK_MAX);
   });
 
   it('the narrower window and the discard drop less than 1/255 from any pixel, for every catalog star over the darkest sky', () => {
@@ -643,21 +618,16 @@ describe('Veil: gfx-ab rows', () => {
   it('the sky-facing midnight scene must differ (floor from the live mutation runs), stock midnight is report-only, noon and the dungeon are Classic', () => {
     expect(SKY_TABLE.rows.map((r) => [r.scene, r.a ?? 'classic', r.b, r.expect])).toEqual([
       ['holtburg-midnight-sky', 'classic', 'fx:sky', 'differs'],
-      ['holtburg-midnight-sky', 'fx:sky', 'fx:sky-probe', 'differs'],
-      ['holtburg-midnight-sky', 'fx:sky', 'fx:sky-probe-stars', 'differs'],
       ['holtburg-midnight', 'classic', 'fx:sky', 'any'],
       ['holtburg-noon', 'classic', 'fx:sky', 'identical'],
-      ['holtburg-noon', 'fx:sky', 'fx:sky-probe', 'identical'],
-      ['holtburg-noon', 'fx:sky', 'fx:sky-probe-stars', 'identical'],
       ['dungeon', 'classic', 'fx:sky', 'identical'],
     ]);
-    expect(SKY_TABLE.rows.slice(0, 3).map((r) => r.minPctOver)).toEqual([SKY_SCENE_MIN_PCT, SKY_SCENE_MIN_PCT, SKY_STARS_MIN_PCT]);
-    expect(SKY_STARS_MIN_PCT).toBeGreaterThan(0);
+    expect(SKY_TABLE.rows[0].minPctOver).toBe(SKY_SCENE_MIN_PCT);
     expect(SKY_TABLE.scenes).toEqual([HOLTBURG_MIDNIGHT_SKY]);
     expect(HOLTBURG_MIDNIGHT_SKY.look).toEqual({ az: 140, alt: 28, hfov: 80 });
     expect(HOLTBURG_MIDNIGHT_SKY.timeOfDay).toBeLessThan(0.1);
     expect(EXPECT_TABLES.sky).toEqual([BASE_TABLE, SKY_TABLE]);
-    expect(EXPECT_TABLES.wavec.at(-2)).toBe(SKY_TABLE);
+    expect(EXPECT_TABLES.wavec.at(-1)).toBe(SKY_TABLE);
   });
 });
 

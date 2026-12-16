@@ -83,7 +83,7 @@ async function main(): Promise<void> {
   check('half-metre-edge jitter still settles', s3.settled && s3.reads === 2, `reads ${s3.reads}`);
 
   // The page task: what it asks the page, and what it does with a bad reply.
-  check('page expression reads the player and getAllObjects', /playerModel/.test(readPopulationJs()) && /getAllObjects/.test(readPopulationJs()) && /weenieClassId/.test(readPopulationJs()));
+  check('page expression reads the player and getAllObjects', /selfPos/.test(readPopulationJs()) && /getAllObjects/.test(readPopulationJs()) && /weenieClassId/.test(readPopulationJs()));
   let threw = false;
   try { await readPopulationTask({ evaluate: async () => null }); } catch { threw = true; }
   check('page task rejects a reply with no object list', threw);

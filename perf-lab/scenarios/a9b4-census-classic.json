@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "name": "a9b4-census-classic",
+  "teleport": "@teleloc 0xA9B40019 [84 7 94] 0 0 0 -1",
+  "heading": 180,
+  "pitch": 0,
+  "cameraDistance": 0,
+  "preset": "classic",
+  "tier": {
+    "landscapeDrawDistance": 5,
+    "degradeDistance": 25,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": -0.5
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.5,
+    "dayGroup": 0,
+    "skyEmitters": "hidden"
+  },
+  "population": {
+    "mode": "live"
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "local",
+    "buildId": "seed",
+    "at": "2026-12-03T00:00:00.000Z"
+  },
+  "notes": "a9b4-census-classic is the same view and pins as a9b4-census on the Classic preset (its tier rows: landscapeDrawDistance 5, degradeDistance 25, adaptiveDegrade true, adaptiveDegradeBias -0.5, from TIER_ROWS.classic in packages/renderer/src/dreamweave/gfx/qualityTiers.ts), for the acgl2 renderer's Classic-preset A/B against three.js."
+}

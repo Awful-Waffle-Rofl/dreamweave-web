@@ -1,11 +1,11 @@
 /**
  * Enhanced Graphics: clear nights (dreamweave/gfx/sky/clearNights.ts; owner ruling 2026-12-02, "Favor clear nights. Days can
- * keep retail density."). The per-night choice, the night weight from the star dome, and what the installed frame hook does to
- * the retail cloud-layer materials (thinned in `before`, put back in `after`), on plain three objects shaped like
- * SkyboxRenderer's sky group, plus the SkyboxRenderer and env wiring the hook reads.
+ * keep retail density."). The per-night choice, the night weight from the star dome, and what the installed frame hook writes into the three-free
+ * `skyVeil` record (`cloudScale`, which acgl2's sky pass multiplies the cloud layers' opacity by; no material is touched), on plain three objects shaped
+ * like SkyboxRenderer's sky group, plus the SkyboxRenderer and env wiring the hook reads.
  */
+import { TestGeometry, TestMaterial, TestNode, TestTexture } from './_harness/testNode.js';
 import { afterEach, describe, expect, it } from 'vitest';
-import * as THREE from 'three';
 import {
   CLEAR_NIGHTS_DEBUG_SWITCH, CLEAR_NIGHTS_HOOK_ID, NIGHT_COVER_SCALE, cloudOpacityScale, createClearNightsInstaller, nightCover, nightOf,
   type ClearNightsState, type NightCover,
@@ -15,6 +15,8 @@ import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettin
 import { NULL_ENV, createGfxWorldEnv, type GfxWorldEnv } from '../packages/renderer/src/dreamweave/gfx/env.js';
 import type { GfxFrameContext, GfxFrameHook } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
 import type { GfxRuntime } from '../packages/renderer/src/dreamweave/gfx/runtime.js';
+import { createSkyVeilRecord } from '@ac/world-geom/records/skyVeil.js';
+import { createSkyLayersRecord, setSkyLayers, type SkyLayer, type SkyLayersRecord } from '@ac/world-geom/records/skyLayers.js';
 import { GFX_FEATURES } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { installClearNights } from '../packages/renderer/src/dreamweave/gfx/sky/clearNights.js';
 import { SkyboxRenderer } from '../packages/renderer/src/effects/SkyboxRenderer.js';
@@ -62,47 +64,42 @@ describe('clear nights: the per-night choice', () => {
 // ------------------------------------------------------------------- the installed hook on a sky-shaped group
 
 interface Fixture {
-  group: THREE.Group;
-  cloud: THREE.MeshLambertMaterial;
-  dome: THREE.MeshLambertMaterial;
-  weather: THREE.Object3D;
+  /** The sky layer record SkyboxRenderer writes (named `group` for the env helper). */
+  group: SkyLayersRecord;
+  cloud: SkyLayer;
+  dome: SkyLayer;
 }
 
-/** A sky group as SkyboxRenderer builds it: the star dome pivot (tagged), one cloud layer pivot (tagged), one weather pivot. */
+/** A sky layer record as SkyboxRenderer writes it: the star dome layer (`domeOpacity` its opacity), one cloud layer, and the day group's weather flag. */
 function skyGroup(domeOpacity: number, cloudOpacity = 0.8, withWeather = false): Fixture {
-  const group = new THREE.Group();
-  const dome = new THREE.MeshLambertMaterial({ opacity: domeOpacity });
-  const domePivot = new THREE.Group().add(new THREE.Mesh(new THREE.BufferGeometry(), dome));
-  domePivot.userData = { skyStaticOverlay: true, skyGfxId: 0x010015ef, skyCloud: false, skyWeather: false };
-  // fog false: SkyboxRenderer fogs a sky layer only under the server fog override (three's default is true)
-  const cloud = new THREE.MeshLambertMaterial({ map: new THREE.Texture(), opacity: cloudOpacity, fog: false });
-  const cloudPivot = new THREE.Group().add(new THREE.Mesh(new THREE.BufferGeometry(), cloud));
-  cloudPivot.userData = { skyCloud: true, skyWeather: false };
-  const weather = new THREE.Group().add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshLambertMaterial({ map: new THREE.Texture() })));
-  weather.userData = { skyCloud: false, skyWeather: true };
-  group.add(domePivot, cloudPivot);
-  if (withWeather) group.add(weather);
-  return { group, cloud, dome, weather };
+  const part = { surfaceId: 0x08000005, mapped: true, additive: false };
+  const dome: SkyLayer = { index: 1, gfxId: 0x010015ef, cloud: false, base: false, dome: true, parts: [part], shown: true, opacity: domeOpacity };
+  const cloud: SkyLayer = { index: 4, gfxId: 0x01004c36, cloud: true, base: false, dome: false, parts: [part], shown: true, opacity: cloudOpacity };
+  const group = createSkyLayersRecord();
+  setSkyLayers(group, [dome, cloud], true, withWeather);
+  return { group, cloud, dome };
 }
 
 function installed(effects: GfxEffects) {
   const hooks: GfxFrameHook[] = [];
   const switches: Record<string, (on: boolean) => void> = {};
   let state!: ClearNightsState;
+  const record = createSkyVeilRecord();
+  let onEffectsCb: ((e: GfxEffects) => void) | null = null;
   const rt = {
     pipeline: { addFrameHook: (h: GfxFrameHook) => { hooks.push(h); return () => {}; } },
-    onEffects: () => () => {},
+    onEffects: (cb: (e: GfxEffects) => void) => { onEffectsCb = cb; return () => {}; },
     debugSwitch: (n: string, fn: (on: boolean) => void) => { switches[n] = fn; return () => {}; },
     debugInfo: () => () => {},
   } as unknown as GfxRuntime;
-  createClearNightsInstaller((s) => { state = s; })(rt);
+  createClearNightsInstaller((s) => { state = s; }, record)(rt);
   const frame = (env: GfxWorldEnv, fx: GfxEffects = effects): GfxFrameContext => ({ effects: fx, env, frame: 1 } as unknown as GfxFrameContext);
-  return { hook: hooks[0], switches, state: () => state, frame };
+  return { hook: hooks[0], switches, state: () => state, frame, record, effects: (e: GfxEffects) => onEffectsCb?.(e) };
 }
 
 /** An env for a sky group at an absolute day and time of day. */
-const envFor = (group: THREE.Object3D, absoluteDay: number, timeOfDay: number, sealed = false): GfxWorldEnv => ({
-  ...NULL_ENV, skyObjects: () => group, absoluteDay: () => absoluteDay, timeOfDay: () => timeOfDay, sealedInterior: () => sealed,
+const envFor = (group: SkyLayersRecord, absoluteDay: number, timeOfDay: number, sealed = false): GfxWorldEnv => ({
+  ...NULL_ENV, skyLayers: () => group, absoluteDay: () => absoluteDay, timeOfDay: () => timeOfDay, sealedInterior: () => sealed,
 });
 
 /** A night number of each cover, found by search (the hash is fixed). */
@@ -116,139 +113,146 @@ describe('clear nights: the frame hook on the retail cloud layers', () => {
     expect(GFX_FEATURES).toContain(installClearNights);
   });
 
-  it('at full night on a clear night the cloud layer draws at the clear scale, and `after` puts the retail opacity back', () => {
-    const { hook, frame, state } = installed(LOW);
+  it('at full night on a clear night the record carries the clear scale; no material is touched, and the next day frame is retail again', () => {
+    const { hook, frame, state, record } = installed(LOW);
     const f = skyGroup(1, 0.8);
     const night = nightWith('clear');
-    const ctx = frame(envFor(f.group, night, 0.8));
-    hook.before!(ctx);
-    expect(state()).toMatchObject({ lastReason: 'thinned' });
-    expect(f.cloud.opacity).toBeCloseTo(0.8 * NIGHT_COVER_SCALE.clear, 12);
+    hook.before!(frame(envFor(f.group, night, 0.8)));
     expect(state()).toMatchObject({ lastReason: 'thinned', lastCover: 'clear', lastNight: night });
-    hook.after!(ctx);
-    expect(f.cloud.opacity).toBe(0.8);
+    expect(record.cloudScale).toBeCloseTo(NIGHT_COVER_SCALE.clear, 12);
+    expect(f.cloud.opacity).toBe(0.8); // three's retail opacity is never touched: acgl2 multiplies by the record's factor
     expect(f.dome.opacity).toBe(1); // the stars are never touched
+    const day = skyGroup(0, 0.8);
+    hook.before!(frame(envFor(day.group, night, 0.5)));
+    expect(record.cloudScale).toBe(1); // reset at the start of every frame
   });
 
   it('the same night after midnight (day number + 1) keeps the same cover', () => {
-    const { hook, frame } = installed(LOW);
+    const { hook, frame, record } = installed(LOW);
     const f = skyGroup(1, 0.8);
     const night = nightWith('partly');
     hook.before!(frame(envFor(f.group, night + 1, 0.05)));
-    expect(f.cloud.opacity).toBeCloseTo(0.8 * NIGHT_COVER_SCALE.partly, 12);
+    expect(record.cloudScale).toBeCloseTo(NIGHT_COVER_SCALE.partly, 12);
   });
 
   it('a dense night and the day (star dome opacity 0) leave the clouds retail', () => {
-    const { hook, frame, state } = installed(LOW);
+    const { hook, frame, state, record } = installed(LOW);
     const night = skyGroup(1, 0.8);
     hook.before!(frame(envFor(night.group, nightWith('dense'), 0.8)));
-    expect([night.cloud.opacity, state().lastReason]).toEqual([0.8, 'dense']);
+    expect([record.cloudScale, state().lastReason]).toEqual([1, 'dense']);
     const day = skyGroup(0, 0.8);
     hook.before!(frame(envFor(day.group, nightWith('clear'), 0.5)));
-    expect([day.cloud.opacity, state().lastReason]).toEqual([0.8, 'day']);
+    expect([record.cloudScale, state().lastReason]).toEqual([1, 'day']);
   });
 
   it('dusk follows the star dome\'s opacity: a half-faded dome thins the clouds half way, no pop', () => {
-    const { hook, frame } = installed(LOW);
+    const { hook, frame, record } = installed(LOW);
     const f = skyGroup(0.5, 0.8);
     hook.before!(frame(envFor(f.group, nightWith('clear'), 0.76)));
-    expect(f.cloud.opacity).toBeCloseTo(0.8 * cloudOpacityScale('clear', 0.5), 12);
-    expect(f.cloud.opacity).toBeGreaterThan(0.8 * NIGHT_COVER_SCALE.clear);
-    expect(f.cloud.opacity).toBeLessThan(0.8);
+    expect(record.cloudScale).toBeCloseTo(cloudOpacityScale('clear', 0.5), 12);
+    expect(record.cloudScale).toBeGreaterThan(NIGHT_COVER_SCALE.clear);
+    expect(record.cloudScale).toBeLessThan(1);
   });
 
   it('a day group with weather keeps retail cover: rain never falls from a clear sky', () => {
-    const { hook, frame, state } = installed(LOW);
+    const { hook, frame, state, record } = installed(LOW);
     const f = skyGroup(1, 0.8, true);
     hook.before!(frame(envFor(f.group, nightWith('clear'), 0.8)));
-    expect([f.cloud.opacity, state().lastReason]).toEqual([0.8, 'weather']);
+    expect([record.cloudScale, state().lastReason]).toEqual([1, 'weather']);
   });
 
   it('a player with weather turned off sees no rain, so a Rainy night thins like any other', () => {
-    const { hook, frame, state } = installed(LOW);
+    const { hook, frame, state, record } = installed(LOW);
     const f = skyGroup(1, 0.8, true);
-    f.weather.visible = false; // SkyboxRenderer.setWeatherEnabled(false) hides every weather pivot
     hook.before!(frame({ ...envFor(f.group, nightWith('clear'), 0.8), weatherEnabled: () => false }));
     expect(state().lastReason).toBe('thinned');
-    expect(f.cloud.opacity).toBeCloseTo(0.8 * NIGHT_COVER_SCALE.clear, 12);
+    expect(record.cloudScale).toBeCloseTo(NIGHT_COVER_SCALE.clear, 12);
   });
 
-  it('Classic (no `sky` effect), a sealed interior, the debug switch and a fogged layer leave the clouds retail', () => {
+  it('Classic (no `sky` effect), a sealed interior and the debug switch leave the clouds retail; the factor was thinned first, so each is a reset', () => {
     const night = nightWith('clear');
     const a = installed(NO_EFFECTS);
     const f1 = skyGroup(1, 0.8);
+    a.record.cloudScale = 0.05; // what a previous frame left
     a.hook.before!(a.frame(envFor(f1.group, night, 0.8)));
-    expect(f1.cloud.opacity).toBe(0.8);
+    expect(a.record.cloudScale).toBe(1);
     const b = installed(LOW);
     const f2 = skyGroup(1, 0.8);
+    b.hook.before!(b.frame(envFor(f2.group, night, 0.8)));
+    expect(b.record.cloudScale).toBeLessThan(1);
     b.hook.before!(b.frame(envFor(f2.group, night, 0.8, true)));
-    expect(f2.cloud.opacity).toBe(0.8);
+    expect(b.record.cloudScale).toBe(1);
+    b.hook.before!(b.frame(envFor(f2.group, night, 0.8)));
+    expect(b.record.cloudScale).toBeLessThan(1);
     b.switches[CLEAR_NIGHTS_DEBUG_SWITCH](false);
     b.hook.before!(b.frame(envFor(f2.group, night, 0.8)));
+    expect(b.record.cloudScale).toBe(1);
     expect(f2.cloud.opacity).toBe(0.8);
-    const c = installed(LOW);
-    const f3 = skyGroup(1, 0.8);
-    (f3.cloud as THREE.MeshLambertMaterial & { fog: boolean }).fog = true;
-    c.hook.before!(c.frame(envFor(f3.group, night, 0.8)));
-    expect(f3.cloud.opacity).toBe(0.8);
   });
 
-  it('every preset that shows the Veil (Low, Medium, High) thins; turning `sky` off stops it at once', () => {
+  it('turning `sky` off through the effects subscription puts the factor back to retail at once', () => {
+    const y = installed(LOW);
+    const f = skyGroup(1, 0.8);
+    y.hook.before!(y.frame(envFor(f.group, nightWith('clear'), 0.8)));
+    expect(y.record.cloudScale).toBeLessThan(1);
+    y.effects({ ...LOW, sky: false });
+    expect(y.record.cloudScale).toBe(1);
+  });
+
+  it('every preset that shows the Veil (Low, Medium, High) thins; the frame\'s own effects decide', () => {
     for (const p of ['low', 'medium', 'high'] as const) {
       expect(presetEffects(p).sky).toBe(true);
-      const { hook, frame } = installed(presetEffects(p));
+      const { hook, frame, record } = installed(presetEffects(p));
       const f = skyGroup(1, 0.8);
       hook.before!(frame(envFor(f.group, nightWith('clear'), 0.8)));
-      expect(f.cloud.opacity).toBeLessThan(0.8);
+      expect(record.cloudScale).toBeLessThan(1);
     }
-    // the frame's own effects decide: `sky` off (Classic, an override) is retail at once
     const y = installed(LOW);
     const g = skyGroup(1, 0.8);
     y.hook.before!(y.frame(envFor(g.group, nightWith('clear'), 0.8), { ...LOW, sky: false }));
-    expect(g.cloud.opacity).toBe(0.8);
+    expect(y.record.cloudScale).toBe(1);
   });
 });
 
 describe('clear nights: what the hook reads is wired', () => {
-  it('SkyboxRenderer tags a weather sky object\'s pivot or Setup anchor skyWeather, and nothing else', () => {
+  it('SkyboxRenderer flags the record `weather` for a weather sky object\'s pivot or Setup carrier, and for nothing else', () => {
     setEdition({ edition: 'dreamweave', features: { automation: false } });
-    const sky = new SkyboxRenderer({
-      tickSize: 30, lightTickSize: 30,
-      dayGroups: [{
-        chanceOfOccur: 5, dayName: 'Rainy',
-        skyObjects: [
-          { beginTime: 0, endTime: 0, beginAngle: 0, endAngle: 0, texVelocityX: 0.013, texVelocityY: -0.013, defaultGFXObjectId: 0x01004c35, defaultPESObjectId: 0, properties: 2 },
-          { beginTime: 0, endTime: 0, beginAngle: 0, endAngle: 0, texVelocityX: 0, texVelocityY: -2, defaultGFXObjectId: 0x01004c42, defaultPESObjectId: 0, properties: 0x4 },
-          // the storm Setup (thunder and lightning): a weather object with an anchor, not a mesh pivot
-          { beginTime: 0.03, endTime: 0.19, beginAngle: 0, endAngle: 0, texVelocityX: 0, texVelocityY: 0, defaultGFXObjectId: 0x02000ba6, defaultPESObjectId: 0, properties: 0x4 },
-          { beginTime: 0, endTime: 0, beginAngle: 0, endAngle: 0, texVelocityX: 0, texVelocityY: 0, defaultGFXObjectId: 0x02000714, defaultPESObjectId: 0, properties: 0 },
-        ],
-        skyTime: [0, 0.5].map((begin) => ({
-          begin, dirBright: 0.25, dirHeading: 90, dirPitch: 0.9, dirColor: 0xffdcdcdc, ambBright: 0.4, ambColor: 0xffc864ff,
-          minWorldFog: 0, maxWorldFog: 400, worldFogColor: 0xff171728, worldFog: 1, skyObjReplace: [],
-        })),
-      }],
-    } as never);
-    sky.initSkyObjects({
-      createMesh: () => new THREE.Group().add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshLambertMaterial({ map: new THREE.DataTexture(new Uint8Array(16), 2, 2) }))),
-      getSurface: () => null,
-    } as never);
-    const kids = sky.skyObjectsGroup!.children;
-    expect(kids.map((p) => p.name.slice(0, 9))).toEqual(['sky_obj_0', 'sky_obj_1', 'sky_setup', 'sky_setup']);
-    expect(kids.map((p) => p.userData.skyWeather)).toEqual([false, true, true, false]);
-    // a Rainy group whose only weather is a storm Setup still counts as weather
-    const stormOnly = new THREE.Group().add(kids[2].clone());
-    const { hook, frame, state } = installed(presetEffects('low'));
-    const f = skyGroup(1, 0.8);
-    f.group.add(stormOnly.children[0]);
-    hook.before!(frame(envFor(f.group, nightWith('clear'), 0.8)));
-    expect([f.cloud.opacity, state().lastReason]).toEqual([0.8, 'weather']);
+    const obj = (gfx: number, props: number, vy = 0, vx = 0) => ({ beginTime: 0, endTime: 0, beginAngle: 0, endAngle: 0, texVelocityX: vx, texVelocityY: vy, defaultGFXObjectId: gfx, defaultPESObjectId: 0, properties: props });
+    const CLOUD = obj(0x01004c35, 2, -0.013, 0.013), RAIN = obj(0x01004c42, 0x4, -2);
+    // the storm Setup (thunder and lightning): a weather object with a carrier, not a mesh pivot; the spawner is in every group and is not weather
+    const STORM = { ...obj(0x02000ba6, 0x4), beginTime: 0.03, endTime: 0.19 }, SPAWNER = obj(0x02000714, 0);
+    const skyOf = (objects: ReturnType<typeof obj>[]) => {
+      const sky = new SkyboxRenderer({
+        tickSize: 30, lightTickSize: 30,
+        dayGroups: [{
+          chanceOfOccur: 5, dayName: 'Rainy', skyObjects: objects,
+          skyTime: [0, 0.5].map((begin) => ({
+            begin, dirBright: 0.25, dirHeading: 90, dirPitch: 0.9, dirColor: 0xffdcdcdc, ambBright: 0.4, ambColor: 0xffc864ff,
+            minWorldFog: 0, maxWorldFog: 400, worldFogColor: 0xff171728, worldFog: 1, skyObjReplace: [],
+          })),
+        }],
+      } as never);
+      sky.initSkyObjects({
+        createMesh: () => new TestNode().add(new TestNode(new TestGeometry(), new TestMaterial({ map: new TestTexture(new Uint8Array(16), 2, 2) }))),
+        skyLayer: () => [{ surfaceId: 0x08000001, mapped: true, additive: false }],
+        getSurface: () => null,
+      } as never);
+      return sky;
+    };
+    expect(skyOf([CLOUD, RAIN, STORM, SPAWNER]).layers.weather).toBe(true); // a rain dome pivot and a storm carrier
+    expect(skyOf([CLOUD, STORM, SPAWNER]).layers.weather).toBe(true); // a Rainy group whose only weather is a storm Setup still counts as weather
+    expect(skyOf([CLOUD, RAIN]).layers.weather).toBe(true);
+    expect(skyOf([CLOUD, SPAWNER]).layers.weather).toBe(false); // clouds and the spawner are not weather
+    const stormOnly = skyOf([CLOUD, STORM, SPAWNER]);
+    const { hook, frame, state, record } = installed(presetEffects('low'));
+    hook.before!(frame(envFor(stormOnly.layers, nightWith('clear'), 0.8)));
+    expect([record.cloudScale, state().lastReason]).toEqual([1, 'weather']);
   });
 
   it('the env hands the hook SkyboxRenderer\'s absolute day and weather switch', () => {
     const env = createGfxWorldEnv({
-      skybox: { directionalLight: null, isSealedInterior: false, currentAbsoluteDay: 3734, isWeatherEnabled: false },
-      setupModels: { loadSetupModel: () => null }, serverObjects: () => null, playerRoot: () => null, equipment: () => null,
+      skybox: { lights: null, isSealedInterior: false, currentAbsoluteDay: 3734, isWeatherEnabled: false },
+      setupModels: { loadSetupModel: () => null }, serverObjects: () => null, equipment: () => null,
     });
     expect(env.absoluteDay()).toBe(3734);
     expect(env.weatherEnabled()).toBe(false);

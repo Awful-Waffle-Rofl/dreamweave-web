@@ -27,7 +27,6 @@
  */
 import { describe, it, expect, beforeAll } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import { stepPlayerMovement, type MovementServices, type SlideState } from '../packages/renderer/src/player/OutdoorMovement.js';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
@@ -139,7 +138,7 @@ describe('the sliding normal (CTransition::adjust_offset / validate_transition)'
 
 describe('CameraController: a running turn moves along the heading the update began with (Frame::combine)', () => {
   it('the step is the sequence offset at the start-of-update heading, and the turn shows in the next update', () => {
-    const cam = new CameraController(new THREE.PerspectiveCamera());
+    const cam = new CameraController();
     cam.sequenceStep = () => ({ x: 0, y: 0.5 }); // 0.5 m straight ahead per update
     cam.playerYaw = yawForHeading(0); // north
     cam.simulateKeyDown('KeyW');
@@ -243,7 +242,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('t
         const anim = new CharacterAnimController(mm);
         const rr = getClientRunRate(0, 15225); // the @god'd mover: Run 15225, ~14.9 m/s
         anim.runRate = rr;
-        const cam = new CameraController(new THREE.PerspectiveCamera());
+        const cam = new CameraController();
         cam.runRate = rr;
         cam.sequenceStep = (dt, st) => localSequenceStep({ motionManager: mm, update: (d: number, m: any) => mm.update(d, m) } as any, dt, st);
         cam.playerYaw = yawForHeading(0);

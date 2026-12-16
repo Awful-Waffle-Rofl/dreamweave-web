@@ -1,5 +1,5 @@
 /**
- * BUG.physics-script-player-despawn-leak — PhysicsScriptPlayer.stopForAnchor()
+ * BUG.physics-script-player-despawn-leak — PhysicsScriptPlayer.stopForAnchor(scriptAnchor())
  * existed (packages/renderer/src/effects/PhysicsScriptPlayer.ts) but nothing
  * ever called it on object despawn. ServerObjectManager.deleteObject() /
  * forceDelete() disposed a ServerObject's mesh geometry/materials without
@@ -10,9 +10,9 @@
  * ScriptManager/Hooks so nothing pending fires against a dead object).
  *
  * Fix: ServerObjectManager gained a new onObjectDeleted callback (mirroring
- * the existing onObjectCreated) invoked just before mesh disposal in both
+ * the existing onObjectCreated) invoked just before the record is pooled in both
  * deleteObject() and forceDelete(); main.ts wires it to
- * physicsScriptPlayer.stopForAnchor(obj.mesh). PhysicsScriptPlayer's CallPES
+ * physicsScriptPlayer.stopForAnchor(obj.record). PhysicsScriptPlayer's CallPES
  * handler now tracks its setTimeout handle per-anchor so stopForAnchor()
  * can cancel a still-pending nested-script timer.
  *
@@ -23,18 +23,11 @@
  * the mesh reference is nulled out.
  */
 import { describe, it, expect } from 'vitest';
-import { Group } from 'three';
+import { scriptAnchor } from './_harness/testNode.js';
 
 async function makeSOM() {
-  const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
-  const scene = { add: () => {}, remove: () => {} };
-  const setupModelRenderer = {
-    createSetupMeshWithOverrides: () => new Group(),
-    loadSetupModel: () => null,
-  };
-  const appearanceManager = { loadPaletteColors: () => null };
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  return new ServerObjectManager(setupModelRenderer as any, appearanceManager as any, scene as any);
+  const { makeSom } = await import('./_harness/somFixture.js');
+  return makeSom({ numParts: 1, appearance: 'palette' }).som;
 }
 
 function baseData(overrides: Record<string, unknown> = {}) {
@@ -54,37 +47,37 @@ function baseData(overrides: Record<string, unknown> = {}) {
 }
 
 describe('BUG.physics-script-player-despawn-leak — ServerObjectManager.onObjectDeleted', () => {
-  it('deleteObject() fires onObjectDeleted with the still-meshed object before disposal', async () => {
+  it('deleteObject() fires onObjectDeleted with the still-drawn object before its record is pooled', async () => {
     const som = await makeSOM();
     const obj = som.createObject(baseData());
     expect(obj).not.toBeNull();
-    expect(obj!.mesh).not.toBeNull();
+    expect(obj!.record?.geometry).toBe(true);
 
-    const deleted: unknown[] = [];
-    som.onObjectDeleted = (o) => deleted.push(o.mesh);
+    const deleted: boolean[] = [];
+    som.onObjectDeleted = (o) => deleted.push(o.record?.geometry === true);
 
     som.deleteObject(obj!.guid);
 
     expect(deleted).toHaveLength(1);
-    expect(deleted[0]).not.toBeNull();
+    expect(deleted[0]).toBe(true); // the record still holds its parts: the callback runs before the record is pooled
     expect(som.getObject(obj!.guid)).toBeUndefined();
   });
 
-  it('forceDelete() (missile path) also fires onObjectDeleted before mesh disposal', async () => {
+  it('forceDelete() (missile path) also fires onObjectDeleted before the record is pooled', async () => {
     const som = await makeSOM();
     // PhysicsState.Missile bit (0x40) + nonzero velocity registers the
     // object as a projectile, routing deleteObject() through forceDelete().
     const obj = som.createObject(baseData({ guid: 0x80008888, physicsState: 0x40, velocityX: 5 }));
     expect(obj).not.toBeNull();
-    expect(obj!.mesh).not.toBeNull();
+    expect(obj!.record?.geometry).toBe(true);
 
-    const deleted: unknown[] = [];
-    som.onObjectDeleted = (o) => deleted.push(o.mesh);
+    const deleted: boolean[] = [];
+    som.onObjectDeleted = (o) => deleted.push(o.record?.geometry === true);
 
     som.deleteObject(obj!.guid);
 
     expect(deleted).toHaveLength(1);
-    expect(deleted[0]).not.toBeNull();
+    expect(deleted[0]).toBe(true); // the record still holds its parts: the callback runs before the record is pooled
   });
 
   it('does not throw when onObjectDeleted is unset (default null)', async () => {
@@ -94,7 +87,7 @@ describe('BUG.physics-script-player-despawn-leak — ServerObjectManager.onObjec
     expect(() => som.deleteObject(obj!.guid)).not.toThrow();
   });
 
-  it('a callback that throws never blocks mesh teardown', async () => {
+  it('a callback that throws never blocks teardown', async () => {
     const som = await makeSOM();
     const obj = som.createObject(baseData({ guid: 0x8000aaaa }));
     expect(obj).not.toBeNull();

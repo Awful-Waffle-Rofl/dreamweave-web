@@ -1,6 +1,6 @@
 /**
  * Streamed-DAT rebuilds of server objects (RELEASE.dat-streaming,
- * ServerObjectManager.rebuildMesh):
+ * ServerObjectManager.partsArrived, once rebuildMesh):
  *
  * STREAM.cold-creature-never-animates — a creature created before its motion
  * table's cycle animation (or its Setup's DefaultAnimation) was resident got
@@ -17,10 +17,8 @@
  * the parts are built for the object already held.
  */
 import { describe, expect, it } from 'vitest';
-import * as THREE from 'three';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { heldItemsOf } from '../packages/renderer/src/world/WieldAttach.js';
-import { PHYSICS_STATE_KEY, TRANSLUCENCY_KEY, TRANSLUCENCY_ORIGINAL_KEY } from '../packages/renderer/src/models/ObjectTranslucency.js';
 import { AnimatedEntity } from '../packages/renderer/src/animation/AnimatedEntity.js';
 import { MotionManager } from '../packages/renderer/src/animation/MotionManager.js';
 import { MotionCommand, MotionStance } from '../packages/renderer/src/animation/MotionCommands.js';
@@ -30,6 +28,7 @@ import { MemoryObjectCache } from '../packages/renderer/src/dat/streaming/Object
 import { MAX_STREAMED_REBUILDS, rebuildOnArrival } from '../packages/renderer/src/dat/streaming/StreamingDats.js';
 import type { CreateObjectData, ParsedMovementData } from '@ac/network';
 import { FakeBucket, buildManifest } from './_harness/datSet.js';
+import { fakeSetup } from './_harness/somFixture.js';
 
 const MOTION_TABLE = 0x09000101;
 const READY_ANIM = 0x03000101;
@@ -94,15 +93,6 @@ function data(guid: number, overrides: Partial<CreateObjectData> = {}): CreateOb
   } as CreateObjectData;
 }
 
-/** A one-part model (part_0), as SetupModelRenderer names parts. */
-function onePartGroup(): THREE.Group {
-  const g = new THREE.Group();
-  const p = new THREE.Group();
-  p.name = 'part_0';
-  g.add(p);
-  return g;
-}
-
 describe('STREAM.cold-creature-never-animates', () => {
   function makeSOM(withheld: Set<number>, setup: { defaultAnimation?: number; defaultMotionTable?: number } = {}) {
     const files = new Map<number, Uint8Array>([
@@ -110,15 +100,14 @@ describe('STREAM.cold-creature-never-animates', () => {
       [READY_ANIM, animationBytes(READY_ANIM)], [DEAD_ANIM, animationBytes(DEAD_ANIM)], [DEFAULT_ANIM, animationBytes(DEFAULT_ANIM)],
     ]);
     const smr = {
-      createSetupMeshWithOverrides: () => onePartGroup(),
-      loadSetupModel: () => ({ defaultAnimation: setup.defaultAnimation ?? 0, defaultMotionTable: setup.defaultMotionTable ?? 0, cylSpheres: [], spheres: [], radius: 0, height: 0 }),
+      loadSetupModel: () => ({ ...fakeSetup(1), defaultAnimation: setup.defaultAnimation ?? 0, defaultMotionTable: setup.defaultMotionTable ?? 0 }),
     };
-    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never, new THREE.Scene());
+    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never);
     som.setPortalDb(streamedPortal(files, withheld) as never);
     return som;
   }
 
-  it('a creature whose cycle animation missed animates once the rebuild runs on arrival', () => {
+  it('a creature whose cycle animation missed animates once the streamed arrival runs', () => {
     const withheld = new Set([READY_ANIM]);
     const som = makeSOM(withheld);
     const d = data(0x80001001, { motionTableId: MOTION_TABLE });
@@ -126,12 +115,11 @@ describe('STREAM.cold-creature-never-animates', () => {
     // The motion table loaded but its Ready cycle animation was not resident: nothing half-registered.
     expect(som.getAnimated(d.guid)).toBeUndefined();
     withheld.clear();
-    som.rebuildMesh(d.guid, d);
+    som.partsArrived(d.guid, d);
     const animated = som.getAnimated(d.guid);
     expect(animated).toBeDefined();
-    expect(animated!.group).toBe(som.getObject(d.guid)!.mesh);
     som.updateAnimations(2 / 30);
-    expect(som.getObject(d.guid)!.mesh!.getObjectByName('part_0')!.position.x).toBeGreaterThan(0);
+    expect(som.partFramesOf(d.guid)![0].origin.x).toBeGreaterThan(0);
   });
 
   it('the motion state the server sent while it waited (create, then a MovementEvent) is applied', () => {
@@ -153,20 +141,20 @@ describe('STREAM.cold-creature-never-animates', () => {
     ]);
     som.handleMovementEvent({ guid: d.guid, movementData: ev } as never);
     withheld.clear();
-    som.rebuildMesh(d.guid, d);
+    som.partsArrived(d.guid, d);
     const mm = som.getAnimated(d.guid)?.motionManager;
     expect(mm).toBeDefined();
     expect(mm!.isDead).toBe(true);
   });
 
-  it('a Setup DefaultAnimation that missed starts looping after the rebuild', () => {
+  it('a Setup DefaultAnimation that missed starts looping after the streamed arrival', () => {
     const withheld = new Set([DEFAULT_ANIM]);
     const som = makeSOM(withheld, { defaultAnimation: DEFAULT_ANIM });
     const d = data(0x80001003);
     som.createObject(d);
     expect(som.defaultAnimationFrame(d.guid)).toBeNull();
     withheld.clear();
-    som.rebuildMesh(d.guid, d);
+    som.partsArrived(d.guid, d);
     expect(som.defaultAnimationFrame(d.guid)).toBe(0);
     som.updateAnimations(2 / 30);
     expect(som.defaultAnimationFrame(d.guid)!).toBeGreaterThan(0);
@@ -201,22 +189,16 @@ describe('DatClosure walks Setup.defaultAnimation', () => {
 describe('STREAM.meshless-rebuild-drops-held-items', () => {
   it('the parts are built for the object already held: held items, latest ObjDesc and SetState kept', () => {
     let resident = false;
-    const partChangesSeen: Array<Map<number, number> | undefined> = [];
-    const smr = {
-      createSetupMeshWithOverrides: (_s: number, _p: number, parts?: Map<number, number>) => {
-        partChangesSeen.push(parts);
-        return resident ? onePartGroup() : null;
-      },
-      loadSetupModel: () => null,
-    };
-    const scene = new THREE.Scene();
-    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never, scene);
+    const smr = { loadSetupModel: () => (resident ? fakeSetup(1) : null) };
+    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never);
     const created: number[] = [];
     som.onObjectCreated = (o) => { created.push(o.guid); };
     const holder = data(0x80002001);
     som.createObject(holder);
     const record = som.getObject(holder.guid)!;
-    expect(record.mesh).toBeNull();
+    const rec = record.record!;
+    expect(rec.geometry).toBe(false); // the Setup was not resident: the object has a record but no parts
+    expect(rec.drawn).toBe(false);
     // The sword it holds (created after it, parented to it).
     som.createObject(data(0x80002002, { name: 'Sword', itemType: 0x1, wielderId: holder.guid, parentLocation: 1, physicsParentId: holder.guid }));
     // Since the create: a new ObjDesc and a SetState.
@@ -227,17 +209,18 @@ describe('STREAM.meshless-rebuild-drops-held-items', () => {
     som.setPhysicsState(holder.guid, 0x800, 2);
 
     resident = true;
-    expect(som.rebuildMesh(holder.guid, holder)).toBe('built');
+    expect(som.partsArrived(holder.guid, holder)).toBe('built');
     const obj = som.getObject(holder.guid)!;
     expect(obj).toBe(record); // the same object, not a re-create
-    expect(obj.mesh).toBeTruthy();
-    expect(scene.children).toContain(obj.mesh);
+    expect(obj.record).toBe(rec); // and the same record
+    expect(rec.geometry).toBe(true);
+    expect(rec.drawn).toBe(true);
+    expect(rec.partCount).toBe(1); // the Setup's part slot is filed
     // The held item is still parented: the owner re-attaches its copy.
     expect(som.getObject(0x80002002)!.wielderId).toBe(holder.guid);
     expect(heldItemsOf(holder.guid, som.getAllObjects().values())).toEqual([{ item: 0x80002002, location: 1 }]);
-    // Built from the latest ObjDesc and state, not the stale CreateObject.
-    expect(partChangesSeen[partChangesSeen.length - 1]?.get(0)).toBe(0x01000777);
-    expect(obj.mesh!.userData[PHYSICS_STATE_KEY]).toBe(0x800);
+    // Built from the latest ObjDesc and state, not the stale CreateObject: acgl2 dresses the model from the object's own fields.
+    expect(obj.animPartChanges).toEqual([{ partIndex: 0, partId: 0x01000777 }]);
     expect(obj.physicsState).toBe(0x800);
     expect(created).toEqual([holder.guid]);
   });
@@ -249,10 +232,9 @@ describe('STREAM.initial-motion-not-retried', () => {
       [MOTION_TABLE, motionTableBytes()], [READY_ANIM, animationBytes(READY_ANIM)], [DEAD_ANIM, animationBytes(DEAD_ANIM)],
     ]);
     const smr = {
-      createSetupMeshWithOverrides: () => onePartGroup(),
-      loadSetupModel: () => ({ defaultAnimation: 0, defaultMotionTable: 0, cylSpheres: [], spheres: [], radius: 0, height: 0 }),
+      loadSetupModel: () => ({ ...fakeSetup(1), defaultAnimation: 0, defaultMotionTable: 0 }),
     };
-    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never, new THREE.Scene());
+    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never);
     som.setPortalDb(streamedPortal(files, withheld) as never);
     return som;
   }
@@ -262,7 +244,7 @@ describe('STREAM.initial-motion-not-retried', () => {
     forwardSpeed: 1, sidestepSpeed: 1, turnSpeed: 1, actions: [],
   };
 
-  it('a corpse whose Dead cycle missed at create lies dead after the streamed rebuild', () => {
+  it('a corpse whose Dead cycle missed at create lies dead after the streamed arrival', () => {
     const withheld = new Set([DEAD_ANIM]);
     const som = makeSOM(withheld);
     const d = data(0x80003001, { motionTableId: MOTION_TABLE, initialMotion: dead });
@@ -272,7 +254,7 @@ describe('STREAM.initial-motion-not-retried', () => {
     expect(mm.isDead).toBe(true);
     expect(mm.animationPlayer.currentAnimation?.id).toBe(READY_ANIM);
     withheld.clear();
-    som.rebuildMesh(d.guid, d);
+    som.partsArrived(d.guid, d);
     expect(som.getAnimated(d.guid)!.motionManager.animationPlayer.currentAnimation?.id).toBe(DEAD_ANIM);
     expect(som.getAnimated(d.guid)!.motionManager.animationMissed).toBe(false);
   });
@@ -298,27 +280,31 @@ describe('STREAM.initial-motion-not-retried', () => {
 });
 
 describe('STREAM.rebuild-resets-placement', () => {
-  it('a Resting (101) ground item keeps its placement frame through ObjDesc, streamed and meshless rebuilds', () => {
+  it('a Resting (101) ground item keeps its placement frame through ObjDesc, streamed and meshless arrivals', () => {
     let resident = true;
     const placements: number[] = [];
-    const smr = {
-      createSetupMeshWithOverrides: (_s: number, placement: number) => { placements.push(placement); return resident ? onePartGroup() : null; },
-      loadSetupModel: () => null,
-    };
-    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never, new THREE.Scene());
+    // The Setup's placement table records which placement key a build asks for (the parts are filed at the object's placement).
+    const placementFrames = new Map();
+    const baseGet = placementFrames.get.bind(placementFrames);
+    placementFrames.get = (k: number) => { placements.push(k); return baseGet(k); };
+    const smr = { loadSetupModel: () => (resident ? { ...fakeSetup(1), placementFrames } : null) };
+    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never);
     const item = data(0x80004001, { name: 'Pyreal', itemType: 0x40, placement: 101 });
     som.createObject(item);
-    som.rebuildMesh(item.guid, item); // streamed rebuild of a built mesh
+    expect(som.partsArrived(item.guid, item)).toBe('rebuilt'); // a streamed arrival for an object that has its parts
     som.updateAppearance({
       guid: item.guid, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [],
       instanceSequence: 5, visualDescSequence: 9,
     });
+    expect(som.getObject(item.guid)!.placement).toBe(101);
     resident = false;
     const meshless = data(0x80004002, { name: 'Pyreal', itemType: 0x40, placement: 101 });
     som.createObject(meshless);
     resident = true;
-    som.rebuildMesh(meshless.guid, { ...meshless, placement: undefined }); // the record's placement, not the caller's
-    expect(placements).toEqual([101, 101, 101, 101, 101]);
+    expect(som.partsArrived(meshless.guid, { ...meshless, placement: undefined })).toBe('built'); // the record's placement, not the caller's
+    expect(som.getObject(meshless.guid)!.placement).toBe(101);
+    // the create and the meshless arrival both asked for 101 (the object's placement), though the arrival's caller handed none (another reader may ask for the resting 0)
+    expect(placements.filter((k) => k === 101).length).toBeGreaterThanOrEqual(2);
   });
 });
 
@@ -357,8 +343,8 @@ describe('STREAM.initial-motion-not-retried — our own character', () => {
       [MOTION_TABLE, motionTableBytes()], [READY_ANIM, animationBytes(READY_ANIM)], [WALK_ANIM, animationBytes(WALK_ANIM)],
     ]);
     const db = streamedPortal(files, withheld);
-    const som = new ServerObjectManager({ loadSetupModel: () => null } as never, {} as never, new THREE.Scene());
-    const player = new AnimatedEntity(onePartGroup(), db as never);
+    const som = new ServerObjectManager({ loadSetupModel: () => null } as never, {} as never);
+    const player = new AnimatedEntity(db as never);
     expect(player.initFromMotionTable(MOTION_TABLE)).toBe(true);
     som.registerAnimatedEntity(0x50000001, player, true);
     const mm = player.motionManager;
@@ -396,28 +382,28 @@ describe('STREAM.initial-motion-not-retried — our own character', () => {
 describe('STREAM.meshless-translucency-lost', () => {
   it('Translucency and DefaultScale received while an object had no parts are used when they are built', () => {
     let resident = false;
-    const smr = { createSetupMeshWithOverrides: () => (resident ? onePartGroup() : null), loadSetupModel: () => null };
-    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never, new THREE.Scene());
+    const smr = { loadSetupModel: () => (resident ? fakeSetup(1) : null) };
+    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never);
     const d = data(0x80005001, { translucency: 0.2 });
     som.createObject(d);
-    expect(som.getObject(d.guid)!.mesh).toBeNull();
+    expect(som.getObject(d.guid)!.record!.geometry).toBe(false);
     som.setServerTranslucency(d.guid, 0.6); // PublicUpdatePropertyFloat Translucency
     som.setObjectScale(d.guid, 2);          // PublicUpdatePropertyFloat DefaultScale
     resident = true;
-    expect(som.rebuildMesh(d.guid, d)).toBe('built');
-    const mesh = som.getObject(d.guid)!.mesh!;
-    expect(mesh.userData[TRANSLUCENCY_ORIGINAL_KEY]).toBeCloseTo(0.6, 6);
-    expect(mesh.userData[TRANSLUCENCY_KEY]).toBeCloseTo(0.6, 6);
-    expect(mesh.scale.x).toBe(2);
+    expect(som.partsArrived(d.guid, d)).toBe('built');
+    const rec = som.getObject(d.guid)!.record!;
+    expect(rec.translucencyOriginal).toBeCloseTo(0.6, 6);
+    expect(rec.liveTranslucency).toBeCloseTo(0.6, 6);
+    expect(rec.objScale).toBe(2);
   });
 
   it('a built object takes a live Translucency at once', () => {
-    const smr = { createSetupMeshWithOverrides: () => onePartGroup(), loadSetupModel: () => null };
-    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never, new THREE.Scene());
+    const smr = { loadSetupModel: () => fakeSetup(1) };
+    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never);
     const d = data(0x80005002);
     som.createObject(d);
     som.setServerTranslucency(d.guid, 0.5);
-    expect(som.getObject(d.guid)!.mesh!.userData[TRANSLUCENCY_ORIGINAL_KEY]).toBeCloseTo(0.5, 6);
+    expect(som.getObject(d.guid)!.record!.translucencyOriginal).toBeCloseTo(0.5, 6);
     som.setServerTranslucency(d.guid, 2); // out of range: ignored
     expect(som.getObject(d.guid)!.translucency).toBeCloseTo(0.5, 6);
   });

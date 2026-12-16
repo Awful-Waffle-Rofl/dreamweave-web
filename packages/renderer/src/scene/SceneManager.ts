@@ -1,14 +1,11 @@
-import * as THREE from 'three';
-import { mirrorCameraX, installMirrorAwareCulling, type MirrorCullingRenderer } from './WorldMirror.js';
+import { WorldCanvas } from './WorldCanvas.js';
+import { CameraRecord } from '@ac/world-geom/records/camera.js';
 import { worldCameraLens } from '@ac/world-geom/cameraMatrices.js';
-import { ProgramRetention, type RetainableProgram } from './ProgramRetention.js';
 import { renderPixelRatio, renderAdaptConfig, contextAntialias, minRenderPixelRatio } from './RenderScale.js';
 import { DynamicResolution } from './DynamicResolution.js';
-import { renderIndoorView, type IndoorViewContext } from './IndoorView.js';
-import { installHiddenSubtreeMatrixSkip } from './HiddenSubtreeMatrixSkip.js';
-import type { MatrixInvariant } from './MatrixInvariant.js';
 import { sampleCanvasLuma, type LumaScratch } from './CanvasLuma.js';
 import type { LumaSample } from '../telemetry/WorldReporter.js';
+import { skyFog as sharedFog, setFogColorHex, type SkyFogRecord } from '@ac/world-geom/records/skyLight.js';
 
 /** Retail `Render::znear` (globals.tsv: 0.1; SetFOVRad resets it to 0.1). */
 export const RETAIL_ZNEAR = 0.1;
@@ -23,21 +20,33 @@ export interface SceneManagerConfig {
   fogColor?: number;
   fogNear?: number;
   fogFar?: number;
+  /** The fog record this scene switches (default: the shared one the frame reads). */
+  fogRecord?: SkyFogRecord;
 }
 
 /**
- * SceneManager — sets up and manages the Three.js scene, camera, and renderer.
+ * SceneManager - sets up and manages the scene graph, the world camera and the world canvas.
  *
- * The scene and camera are always available (they work without WebGL).
- * The WebGLRenderer is created only when a canvas is provided (browser context).
+ * The scene and the camera record are always available (they work without WebGL). The world canvas (`renderer`, a three-free WorldCanvas that owns the WebGL2 context acgl2
+ * draws on) is created only when a canvas is provided (browser context).
+ *
+ * C14z: there is no scene graph at all (C13c emptied it of the world, C14z of the sky stack): nothing is drawn from a node. What the world draw needs of the manager is the camera
+ * record, the world canvas and `backdrop`, the clear colour the sky's tick writes (`worldDrawHook` hands it to acgl2's host).
  */
 export class SceneManager {
-  readonly scene: THREE.Scene;
-  readonly camera: THREE.PerspectiveCamera;
-  renderer: THREE.WebGLRenderer | null = null;
+  /**
+   * The world camera (C13a): pose, lens and every matrix, three-free. Written here (`publishCameraPose`, `applyGameFov`); every reader reads it
+   * (see records/camera.ts for the list). There is no three camera: the mouse pick unprojects through this record (dreamweave/acgl2/pick.ts `aimPickCaster`).
+   */
+  readonly cameraRecord = new CameraRecord();
+  /** The world canvas and its GL context (three-free, scene/WorldCanvas.ts); null until `initRenderer`. */
+  renderer: WorldCanvas | null = null;
   readonly clearColor: number;
-  /** PERF.gpu-soak-frame-hitches-28a525da — every compiled program stays linked. */
-  readonly programRetention = new ProgramRetention(() => this.renderer?.info.programs as unknown as RetainableProgram[] | null);
+  /**
+   * The clear colour while the fog is off (raw display-encoded components, 0..1): linked to the sky's `backdrop` (main.ts), which its tick rewrites from the DAT every frame; the
+   * constructor's `clearColor` until then. Null: black.
+   */
+  backdrop: { readonly r: number; readonly g: number; readonly b: number } | null;
 
   private aspect: number = 1;
   /**
@@ -46,71 +55,44 @@ export class SceneManager {
    * camera's vertical angle: see applyGameFov.
    */
   private gameFovDeg: number;
-  /** FAITHFUL.490 — saved THREE.Fog reference for DisableDistanceFog
-   *  CharacterOption (0x30). When the player disables distance fog,
-   *  `scene.fog` is set to null and `savedFog` holds the previous
-   *  instance so re-enabling restores it. Live fog-color/range
-   *  updates from indoor/outdoor transitions (main.ts:2659+,
-   *  4003+, 4040+) all null-check `scene.fog`, so they harmlessly
-   *  skip while disabled. */
-  private savedFog: THREE.Fog | null = null;
-
   /**
-   * DECOMP.environs-ambient-additive — the server EnvironChange override is
-   * NOT a scene-level fog swap + second ambient light: retail keeps it in
-   * LScape (m_override_*), blends the landscape fog and ambient toward it on
-   * the sky ticks, and the override ambient REPLACES the day ambient. It
-   * lives in SkyboxRenderer.setEnvironOverride, which writes the one fog
-   * object and the one ambient light.
+   * The distance fog's switch (the fog values live in the sky fog record, `@ac/world-geom/records/skyLight`; SkyboxRenderer ticks them). The record's `on` is
+   * "there is a fog, the DisableDistanceFog CharacterOption (0x30, FAITHFUL.490) has not turned it off, and Map View has not hidden it". The values keep ticking
+   * while it is off, so re-enabling shows the current fog.
    *
-   * CORE.18.b.a.a.a.a.a — RenderDeviceD3D::SetFFFogSystemDisabled (SmartBox::
-   * DisableFogging, set by the Map View camera): no fog is drawn at all while
-   * set, whatever the distance / environ fog state; the fog it hid is
-   * stashed and comes back when it clears.
+   * DECOMP.environs-ambient-additive - the server EnvironChange override is NOT a scene-level fog swap + second ambient light: retail keeps it in
+   * LScape (m_override_*), blends the landscape fog and ambient toward it on the sky ticks, and the override ambient REPLACES the day ambient. It
+   * lives in SkyboxRenderer.setEnvironOverride, which writes the one fog record and the one ambient light.
+   *
+   * CORE.18.b.a.a.a.a.a - RenderDeviceD3D::SetFFFogSystemDisabled (SmartBox::DisableFogging, set by the Map View camera): no fog is drawn at all while
+   * set, whatever the distance / environ fog state.
    */
   private fogSystemDisabled = false;
-  private systemStashedFog: THREE.Fog | null = null;
+  /** The DisableDistanceFog option is off (fog allowed). */
+  private fogOptionOn = true;
+  /** The scene was built with a fog (a config fog colour): without one there is nothing to switch on. */
+  private readonly hasFog: boolean;
+  private readonly fogRec: SkyFogRecord;
 
-  /** FAITHFUL.490 — toggle distance fog. */
-  setFogEnabled(enabled: boolean): void {
-    if (enabled) {
-      if (this.savedFog && !this.scene.fog && !this.systemStashedFog) {
-        this.scene.fog = this.savedFog;
-      }
-    } else {
-      if (this.scene.fog) {
-        this.savedFog = this.scene.fog as THREE.Fog;
-        this.scene.fog = null;
-      } else if (this.systemStashedFog) {
-        // Hidden by the fog system: keep it for re-enabling, not for the restore.
-        this.savedFog = this.systemStashedFog;
-        this.systemStashedFog = null;
-      }
-    }
-    this.suppressFogWhileSystemDisabled();
+  private publishFogOn(): void {
+    this.fogRec.on = this.hasFog && this.fogOptionOn && !this.fogSystemDisabled;
   }
 
-  /** CORE.18.b.a.a.a.a.a — SmartBox::DisableFogging(on) (Map View). */
+  /** FAITHFUL.490 - toggle distance fog. */
+  setFogEnabled(enabled: boolean): void {
+    this.fogOptionOn = enabled;
+    this.publishFogOn();
+  }
+
+  /** CORE.18.b.a.a.a.a.a - SmartBox::DisableFogging(on) (Map View). */
   setFogSystemDisabled(disabled: boolean): void {
     if (disabled === this.fogSystemDisabled) return;
     this.fogSystemDisabled = disabled;
-    if (disabled) {
-      this.suppressFogWhileSystemDisabled();
-      return;
-    }
-    const stashed = this.systemStashedFog;
-    this.systemStashedFog = null;
-    if (stashed && !this.scene.fog) this.scene.fog = stashed;
+    this.publishFogOn();
   }
 
   /** The fog system is disabled (Map View). */
   get isFogSystemDisabled(): boolean { return this.fogSystemDisabled; }
-
-  private suppressFogWhileSystemDisabled(): void {
-    if (!this.fogSystemDisabled || !this.scene.fog) return;
-    this.systemStashedFog = this.scene.fog as THREE.Fog;
-    this.scene.fog = null;
-  }
 
   constructor(config?: SceneManagerConfig) {
     // FAITHFUL.605 — default vertical FOV is 90°, not an invented 75°. ACE's
@@ -126,34 +108,30 @@ export class SceneManager {
     // camera-centred sky set into this frustum instead).
     const far = config?.far ?? RETAIL_ZFAR;
 
-    this.scene = new THREE.Scene();
-    // PERF.hidden-subtree-matrix-skip — the per-frame matrix walk stops at
-    // hidden top-level objects (HiddenSubtreeMatrixSkip.ts).
-    installHiddenSubtreeMatrixSkip(this.scene);
     this.gameFovDeg = fov;
     this.baseNear = near;
-    this.camera = new THREE.PerspectiveCamera(fov, 1, near, far);
     // CORE.18 — the world is built with AC (x,y,z) → three (x,z,y), a
-    // reflection; the world camera carries the one compensating mirror.
-    mirrorCameraX(this.camera);
+    // reflection; the world camera carries the one compensating mirror (the record's projection).
     this.clearColor = config?.clearColor ?? 0x87ceeb; // sky blue
 
-    // Default camera position: slightly above ground, looking forward
-    this.camera.position.set(0, 10, 0);
+    // Default camera position: slightly above ground, looking forward (identity orientation); the lens is the constructor's, at aspect 1.
+    this.cameraRecord.setPose(0, 10, 0, 0, 0, 0, 1);
+    this.cameraRecord.setLens(fov, 1, near, far);
+    this.cameraRecord.update();
 
     // Background handled by SkyboxRenderer's sky sphere.
     // Set clear color as fallback (visible if sky sphere doesn't cover viewport).
-    this.scene.background = new THREE.Color(this.clearColor);
+    this.backdrop = { r: ((this.clearColor >> 16) & 255) / 255, g: ((this.clearColor >> 8) & 255) / 255, b: (this.clearColor & 255) / 255 };
 
-    // Fog for distance fade
+    // Fog for distance fade: the initial values of the fog record (SkyboxRenderer ticks them from the sky keyframes).
+    this.fogRec = config?.fogRecord ?? sharedFog;
+    this.hasFog = config?.fogColor !== undefined;
     if (config?.fogColor !== undefined) {
-      this.scene.fog = new THREE.Fog(
-        config.fogColor,
-        config.fogNear ?? 100,
-        config.fogFar ?? 1500
-      );
-      this.savedFog = this.scene.fog as THREE.Fog;
+      setFogColorHex(this.fogRec, config.fogColor);
+      this.fogRec.near = config.fogNear ?? 100;
+      this.fogRec.far = config.fogFar ?? 1500;
     }
+    this.publishFogOn();
 
     // CORE.17.e — the world carries NO undriven light. Outdoors every lumen
     // comes from the RegionDesc SkyTimeOfDay curve via SkyboxRenderer (retail
@@ -165,15 +143,12 @@ export class SceneManager {
   }
 
   /**
-   * Initialize the WebGL renderer with a canvas element.
+   * Create the world canvas's WebGL2 context on `canvas` (stencil: building portal punches, world/PortalPunch.ts, mask the terrain).
    * This must be called in a browser context.
+   * PERF.render-adapt - a software-rendered context has no MSAA (RenderScale.ts).
    */
   initRenderer(canvas: HTMLCanvasElement): void {
-    // stencil: building portal punches (world/PortalPunch.ts) mask the terrain.
-    // PERF.render-adapt — a software-rendered context has no MSAA (RenderScale.ts).
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: contextAntialias(), stencil: true });
-    installMirrorAwareCulling(this.renderer as unknown as MirrorCullingRenderer);
-    this.renderer.setClearColor(this.clearColor);
+    this.renderer = new WorldCanvas(canvas, contextAntialias());
     this.renderer.setPixelRatio(window.devicePixelRatio);
     this.resize(canvas.clientWidth, canvas.clientHeight);
   }
@@ -223,9 +198,7 @@ export class SceneManager {
    */
   resize(width: number, height: number): void {
     this.aspect = width / height;
-    this.camera.aspect = this.aspect;
     this.applyGameFov();
-    this.camera.updateProjectionMatrix();
     // PERF.render-adapt — the buffer follows dynamic resolution; the canvas
     // keeps its CSS size. With adaptation off (automation) nothing here runs.
     if (this.renderer && renderAdaptConfig().dynamic) this.renderer.setPixelRatio(this.adaptPixelRatio(width, height));
@@ -236,7 +209,6 @@ export class SceneManager {
   setGameFov(deg: number): void {
     this.gameFovDeg = deg;
     this.applyGameFov();
-    this.camera.updateProjectionMatrix();
   }
 
   /** The Config Field of View preference currently applied (degrees). */
@@ -251,10 +223,20 @@ export class SceneManager {
   private applyGameFov(): void {
     // The lens maths is three-free (@ac/world-geom cameraMatrices.ts worldCameraLens); null keeps the previous projection.
     const lens = worldCameraLens(this.gameFovDeg, this.aspect, this.baseNear, this.viewDistanceRatio);
-    if (lens !== null) {
-      this.camera.fov = lens.fovDeg;
-      this.camera.near = lens.near;
-    }
+    const rec = this.cameraRecord;
+    // The far plane is kept (haze moves it, through the record); the aspect always follows the viewport.
+    rec.setLens(lens !== null ? lens.fovDeg : rec.fovDeg, this.aspect, lens !== null ? lens.near : rec.near, rec.far);
+    rec.update();
+  }
+
+  /**
+   * C13a - the main camera update's writer: publish the frame's final viewer pose (position and unit quaternion, the rig's clipped viewer) to the camera record, derive its
+   * matrices. Every reader of the camera reads the record, so this is called once per frame after the viewer is final and before any reader runs.
+   */
+  publishCameraPose(x: number, y: number, z: number, q: { readonly x: number; readonly y: number; readonly z: number; readonly w: number }): void {
+    const rec = this.cameraRecord;
+    rec.setPose(x, y, z, q.x, q.y, q.z, q.w);
+    rec.update();
   }
 
   /** The un-zoomed near plane (constructor config or RETAIL_ZNEAR). */
@@ -272,7 +254,6 @@ export class SceneManager {
     if (ratio === this.viewDistanceRatio) return;
     this.viewDistanceRatio = ratio;
     this.applyGameFov();
-    this.camera.updateProjectionMatrix();
   }
 
   /**
@@ -366,40 +347,24 @@ export class SceneManager {
     for (const w of waiting) w(jpeg);
   }
 
-  /**
-   * BUG.bunker-terrain-over-stairs — set each frame while the camera is in a
-   * surface building cell that sees outside: render() then draws the
-   * landscape backdrop, clears depth and draws the viewer's cells over it
-   * (PView::DrawCells; scene/IndoorView.ts). Null: one ordinary pass.
-   */
-  indoorView: IndoorViewContext | null = null;
-
-  /** Counts drawn frames (render() past its hidden check): the key under which the indoor view's backdrop test is shared between the sun-shadow gate and renderIndoorView (backdropVisibleMemo). */
-  renderSerial = 0;
-
-  /** Debug-only (off = null): `?matrixInvariant` / `acDebug.matrixInvariant(true)`. */
-  matrixInvariant: MatrixInvariant | null = null;
-
-  /** DreamWeave perf (dreamweave/perf/objectBatch): run once per drawn frame, after the caller's doorway cull, before the frame hook and any pass. Null (the default) = nothing. */
-  preDrawHook: (() => void) | null = null;
-
-  /** DreamWeave perf (dreamweave/perf/objectBatch): run on every frame step that does NOT draw the world (skipDraw: a no-draw page, a hidden tab, portal space over the world). Null = nothing. */
-  idleHook: (() => void) | null = null;
-
   /** DreamWeave hook (dreamweave/gfx/install.ts): wraps the world draw, whichever path it takes. Null = the plain draw. */
-  frameHook: ((renderer: THREE.WebGLRenderer, draw: () => void) => void) | null = null;
-  /** DreamWeave hook (dreamweave/gfx/install.ts): frameHook's counterpart on a step that does not draw (skipDraw). Null = nothing. */
-  frameIdleHook: (() => void) | null = null;
+  frameHook: ((world: WorldCanvas, draw: () => void) => void) | null = null;
+  /**
+   * DreamWeave acgl2 (dreamweave/acgl2/install.ts): draws the world frame; installed at boot, so it is null only before the install runs or after it is disposed (then
+   * nothing is drawn). A frame acgl2 cannot draw is a clear. The backdrop is the clear colour the hook reads.
+   */
+  worldDrawHook: ((world: WorldCanvas, backdrop: { readonly r: number; readonly g: number; readonly b: number } | null) => void) | null = null;
   private readonly drawWorld = (): void => {
-    if (this.indoorView && this.renderer) renderIndoorView(this.renderer, this.scene, this.camera, this.indoorView, this.renderSerial);
-    else this.renderer?.render(this.scene, this.camera);
+    if (this.worldDrawHook && this.renderer) {
+      this.worldDrawHook(this.renderer, this.backdrop);
+    }
   };
 
   private framePresented = false;
   /**
    * The world canvas holds a frame the player has seen or can see: set by a draw, cleared when the
    * canvas is hidden again. False while the canvas has never been drawn into (hidden pre-play, or
-   * shown at login but not yet drawn), and the portal-space tunnel does not freeze a world there is nothing of (PortalTunnelReveal).
+   * shown at login but not yet drawn), and GameUI mounts the portal-space tunnel ahead of the loop's pass there (showPortalSpace).
    */
   get worldFramePresented(): boolean { return this.framePresented; }
 
@@ -408,19 +373,11 @@ export class SceneManager {
       this.skipDraw();
       return;
     }
-    this.renderSerial++;
-    // DreamWeave perf (objbatch, DreamWeave default on): the object batch reclassifies parts after the doorway cull and before any pass draws.
-    if (this.preDrawHook) this.preDrawHook();
     if (this.frameHook && this.renderer) this.frameHook(this.renderer, this.drawWorld);
     else this.drawWorld();
     if (this.renderer) this.framePresented = true;
-    // PERF.integrated-gpu-cpu-bound — debug-only: every drawn node's world
-    // matrix against a from-scratch stock recomputation (MatrixInvariant.ts).
-    if (this.matrixInvariant) this.matrixInvariant.check(this.scene);
     if (this.pendingCaptures.length) this.flushCaptures();
     if (this.pendingLuma) this.flushLuma();
-    // PERF.gpu-soak-frame-hitches-28a525da — no program is ever relinked.
-    this.programRetention.retainNew();
   }
 
   /**
@@ -437,42 +394,8 @@ export class SceneManager {
     if (!shown) this.framePresented = false;
   }
 
-  /**
-   * A frame with the world hidden (retail SmartBox::hidden — the portal-space
-   * tunnel covers it): no draw, but the world matrices three.js would update
-   * in render() stay current for code that reads them meanwhile.
-   */
+  /** A frame with the world hidden (retail SmartBox::hidden - the portal-space tunnel covers it): no draw. The camera's matrices are the record's, current since the frame's pose publish. */
   skipDraw(): void {
-    if (this.idleHook) { try { this.idleHook(); } catch { /* an idle sweep never stops the frame */ } }
-    if (this.frameIdleHook) { try { this.frameIdleHook(); } catch { /* an idle sweep never stops the frame */ } }
-    if (this.scene.matrixWorldAutoUpdate) this.scene.updateMatrixWorld();
-    if (this.camera.parent === null && this.camera.matrixWorldAutoUpdate) this.camera.updateMatrixWorld();
-  }
-
-  /**
-   * Add an object to the scene.
-   */
-  add(object: THREE.Object3D): void {
-    this.scene.add(object);
-  }
-
-  /**
-   * Remove an object from the scene.
-   */
-  remove(object: THREE.Object3D): void {
-    this.scene.remove(object);
-  }
-
-  /**
-   * Get the number of objects in the scene (excluding lights/camera).
-   */
-  get objectCount(): number {
-    let count = 0;
-    this.scene.traverse((child) => {
-      if (child instanceof THREE.Mesh || child instanceof THREE.Group) {
-        count++;
-      }
-    });
-    return count;
+    // nothing to keep current: no scene graph (C14z)
   }
 }

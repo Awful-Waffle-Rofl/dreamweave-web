@@ -2,7 +2,6 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { HeldPose } from '../packages/renderer/src/models/HeldPose.ts';
 import {
   type AcquiredEntry, type ClientProbe, type PlaythroughDriver, type Step, type Signals, type StepContext, emptySignals, eraPlan, freshState, playthroughSteps,
   renderReport, runPlaythrough, selectSteps,
@@ -210,19 +209,15 @@ describe('shield-relog: what the shield DRAWS after the relog against right afte
     expect(parseWieldLine('[Wield] Attached Metal Round Shield (setup 0x2000155) to part_14 (location=3, placement=undefined from CreateObject)')).toBeNull();
     expect(lastWield(['x', equipLine, '[Wield] Attached Sword (setup 0x1) to part_10 (location=1, placement=0 from CreateObject, frame=0)'], 'Metal Round Shield')?.placement).toBe(6);
   });
-  it('placement 6 at the equip and 0 after the relog, drawing the same pose, pass (the 2026-11-07 false failure)', async () => {
-    const same = await runShield([equipLine], [loginLine], SHIELD_POSE, SHIELD_POSE);
+  it('placement 6 at the equip and 0 after the relog, resolving to the same frame 0, pass (the 2026-11-07 false failure)', async () => {
+    const same = await runShield([equipLine], [loginLine]);
     expect(same.status).toBe('ok');
-    expect(same.detail).toMatch(/placement 6 → frame 0 \(ParentEvent\) right after equipping, placement 0 \(CreateObject\) after the relog: the same pose/);
+    expect(same.detail).toMatch(/placement 6 → frame 0 \(ParentEvent\) right after equipping, placement 0 \(CreateObject\) after the relog: the same placement frame/);
   });
-  it('the Resting (0x65) pose after the relog fails as webac#26', async () => {
-    const bad = await runShield([equipLine], [restingLine], SHIELD_POSE, RESTING_POSE);
+  it('the Resting (0x65) frame after the relog fails as webac#26', async () => {
+    const bad = await runShield([equipLine], [restingLine]);
     expect(bad.status).toBe('fail');
-    expect(bad.detail).toMatch(/placement 101 \(CreateObject\) after the relog: the relog draws it differently \(part_0 turned 90\.0°\) \(webac#26\)/);
-  });
-  it('no acDebug.heldPose: the resolved frames from the attach lines decide', async () => {
-    expect((await runShield([equipLine], [loginLine])).status).toBe('ok');
-    expect((await runShield([equipLine], [restingLine])).status).toBe('fail');
+    expect(bad.detail).toMatch(/a different placement frame \(webac#26\)/);
   });
   it('no shield held and no --admin: a skip that says how to get one', async () => {
     const d = new FakeDriver({ ...heldHandlers([]) });
@@ -354,25 +349,14 @@ function heldHandlers(items: Array<{ guid: number; name: string; validLocations:
   return { evaluate: (js: string) => (js.includes('sidePackGuids') ? { packs: [1], items: items.map(m), equipped: equipped.map(m), mainCapacity: 102, selectedPack: 0, open: false } : null) };
 }
 
-const posed = (q: [number, number, number, number], frame = 0): HeldPose => ({
-  placement: frame, frame, holding: { p: [0.05, -0.02, 0.1], q: [0, 0, 0, 1] },
-  parts: [{ name: 'part_0', p: [0, 0, 0], q }],
-});
-/** The 1999 shield at frame 0 (identity) and at Resting 0x65 (-90° about X, AC (w, x) = (√½, -√½) swapped to three.js). */
-const SHIELD_POSE = posed([0, 0, 0, 1]);
-const RESTING_POSE = posed([Math.SQRT1_2, 0, 0, Math.SQRT1_2], 101);
-
-/** Run shield-relog with the attach lines the client logs and the poses acDebug.heldPose reports at the equip and after the relog (none: no hook). */
-async function runShield(atEquip: string[], atLogin: string[], equipPose?: HeldPose, loginPose?: HeldPose) {
+/** Run shield-relog with the attach lines the client logs at the equip and after the relog. */
+async function runShield(atEquip: string[], atLogin: string[]) {
   const shield = { guid: 0x8000_0042, name: 'Metal Round Shield', validLocations: 0x00200000 };
-  let pose: HeldPose | undefined;
-  const base = heldHandlers([shield]);
   const d: FakeDriver = new FakeDriver({
-    ...base,
-    evaluate: (js: string) => (js.includes('heldPose') ? (equipPose ? pose ?? null : 'no-hook') : base.evaluate(js)),
-    equip: () => { d.lines.push(...atEquip); pose = equipPose; return { ok: true, message: 'wielded' }; },
-    logout: () => { d.screen = 'character-select'; pose = undefined; },
-    enterWorld: () => { d.screen = 'world'; d.lines.push(...atLogin); pose = loginPose; return { ok: true, message: 'in the world' }; },
+    ...heldHandlers([shield]),
+    equip: () => { d.lines.push(...atEquip); return { ok: true, message: 'wielded' }; },
+    logout: () => { d.screen = 'character-select'; },
+    enterWorld: () => { d.screen = 'world'; d.lines.push(...atLogin); return { ok: true, message: 'in the world' }; },
   });
   return shieldRelogStep().run(ctxOf(d));
 }

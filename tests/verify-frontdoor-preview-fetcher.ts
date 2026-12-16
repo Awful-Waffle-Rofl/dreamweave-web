@@ -427,8 +427,8 @@ describe('intent prefetch policy', () => {
 
 /** A stub PreviewFigures: builds resolve as the test says. */
 /** A stub look: the outcome the stub's prepare / build report for it. */
-interface TestLook { name: string; dropped: number; nullGroup?: boolean }
-const testLook = (name: string, dropped = 0, nullGroup = false) => ({ name, dropped, nullGroup }) as unknown as CharacterLook;
+interface TestLook { name: string; dropped: number; nullFigure?: boolean }
+const testLook = (name: string, dropped = 0, nullFigure = false) => ({ name, dropped, nullFigure }) as unknown as CharacterLook;
 
 function stubFigures() {
   const lookGates: Array<() => void> = [];
@@ -441,16 +441,15 @@ function stubFigures() {
     optionRoots: (_h: number, _g: number, a: { shirtStyle: number }) => [1000 + a.shirtStyle],
     appearanceRoots: () => [1, 2, 3],
     prepareAppearance: vi.fn(() => new Promise<number[]>((res, rej) => { const f = failNext; failNext = false; gates.push(() => (f ? rej(new Error('offline')) : res([]))); })),
-    buildAppearance: vi.fn((_h: number, _g: number, a: { shirtStyle: number }) => ({ group: { name: `fig${a.shirtStyle}` }, misses: [], unknownReads: [] })),
-    // Looks: `dropped` and `group` come from the look itself, so a test states the outcome it wants.
+    buildAppearance: vi.fn((_h: number, _g: number, a: { shirtStyle: number }) => ({ figure: { setupId: 1, name: `fig${a.shirtStyle}` }, misses: [], unknownReads: [] })),
+    // Looks: `dropped` and `figure` come from the look itself, so a test states the outcome it wants.
     prepareLook: vi.fn((look: TestLook) => new Promise<{ look: TestLook; dropped: number; fetched: number[] }>((res) => {
       lookGates.push(() => res({ look, dropped: look.dropped, fetched: [] }));
     })),
-    buildLook: vi.fn((look: TestLook) => ({ group: look.nullGroup ? null : { name: look.name }, misses: [], unknownReads: [] })),
-    releaseExcept: vi.fn((_live: Iterable<{ name: string }>) => 0),
+    buildLook: vi.fn((look: TestLook) => ({ figure: look.nullFigure ? null : { setupId: 1, name: look.name }, misses: [], unknownReads: [] })),
   };
   return {
-    figures: figures as unknown as PreviewFigures, ensure, gates, lookGates, releaseExcept: figures.releaseExcept,
+    figures: figures as unknown as PreviewFigures, ensure, gates, lookGates,
     prepareAppearance: figures.prepareAppearance, buildAppearance: figures.buildAppearance, pack: figures.fetcher.pack,
     failNextPrepare: () => { failNext = true; },
   };
@@ -464,7 +463,7 @@ describe('preview controller', () => {
     const env: ControllerEnv = { ...t, intentAllowed: () => allowed };
     const s = stubFigures();
     const shown: string[] = [];
-    const c = new PreviewController(s.figures, (f) => shown.push(f.group.name), env);
+    const c = new PreviewController(s.figures, (f) => { shown.push((f.figure as unknown as { name: string }).name); }, env);
     const statuses: PreviewStatus[] = [];
     c.onStatus((x) => statuses.push(x));
     return { t, s, c, shown, statuses };
@@ -488,18 +487,7 @@ describe('preview controller', () => {
     s.gates[1](); await p3;
     s.gates[0](); await p2;
     expect(shown).toEqual(['fig1', 'fig3']);
-    expect(c.shown?.group.name).toBe('fig3');
-  });
-
-  it('every swap releases what the shown figure does not draw (the sampler registry must not grow)', async () => {
-    const { s, c } = setup();
-    for (const n of [1, 2, 3]) { const p = c.setAppearance(1, 1, app(n)); s.gates.shift()!(); await p; }
-    expect(s.releaseExcept.mock.calls.map((args) => [...args[0]].map((g) => g.name))).toEqual([['fig1'], ['fig2'], ['fig3']]);
-    // A superseded request never releases (its figure is never shown).
-    const a = c.setAppearance(1, 1, app(4)); const b = c.setAppearance(1, 1, app(5));
-    s.gates[1](); await b; s.gates[0](); await a;
-    expect([...s.releaseExcept.mock.calls.at(-1)![0]].map((g) => g.name)).toEqual(['fig5']);
-    expect(s.releaseExcept).toHaveBeenCalledTimes(4);
+    expect((c.shown?.figure as unknown as { name: string }).name).toBe('fig3');
   });
 
   it('a warm request never flashes the spinner', async () => {
@@ -568,7 +556,7 @@ describe('preview controller', () => {
     expect(s.ensure).not.toHaveBeenCalled();
   });
 
-  it('looks: dropped pieces -> partial, none -> ready, no group -> unavailable, a superseded look is never shown', async () => {
+  it('looks: dropped pieces -> partial, none -> ready, no figure -> unavailable, a superseded look is never shown', async () => {
     const { s, c, shown, statuses } = setup();
     const owner = { heritage: 1, gender: 1 };
     let p = c.setLook(testLook('A', 0), owner); await flush(); s.lookGates.shift()!(); await p;

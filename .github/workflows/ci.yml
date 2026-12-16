@@ -20,7 +20,7 @@ name: CI
 # push with `node tools/ci-path-filter-lib.mjs <files>`).
 on:
   push:
-    branches: [main]
+    branches: [main, acgl2]
     paths:
       - '**'
       - '!**.md'
@@ -40,7 +40,7 @@ on:
       - '!LICENSE'
       - '!.gitignore'
   pull_request:
-    branches: [main]
+    branches: [main, acgl2]
     paths:
       - '**'
       - '!**.md'
@@ -122,6 +122,12 @@ jobs:
           NODE_OPTIONS: --max-old-space-size=4096
         run: npm run build
 
+      # @ac/acgl2 stays free of three.js and @ac/renderer: the compile graph of its tsconfig is checked.
+      - name: acgl2 boundary check and selftest
+        run: |
+          npx tsx tools/check-acgl2-boundary.selftest.ts
+          npx tsx tools/check-acgl2-boundary.ts
+
   test:
     name: test (${{ matrix.shard }})
     runs-on: ubuntu-latest
@@ -171,7 +177,11 @@ jobs:
           git -C reference/ACE checkout -q FETCH_HEAD
 
       # node_modules from the Actions cache (key: node version + package-lock.json); npm ci only on a miss.
+      # Node 22, the runtime the sim queue and a developer machine run, so a shard here judges the code on the engine the other gates use (the allocation
+      # probes read V8's own boxing, which differs between engine versions).
       - uses: ./.github/actions/setup-deps
+        with:
+          node-version: '22'
 
       # CI=true (set by Actions) makes tests/_harness/suite-guard.ts skip its machine-wide lock
       # and free-memory gate: each shard has its own VM, so there is nothing to serialize.

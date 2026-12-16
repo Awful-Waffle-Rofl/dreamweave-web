@@ -45,6 +45,7 @@ describe('BOOT.notice-plate — the boot notice plate (behaviour)', () => {
   let showCapabilityScreen: any;
   let capabilityProblems: any;
   let showPatchFailureNotice: any;
+  let showRendererFailureNotice: any;
   let showLocalFilesFailure: any;
   let createLoadingOverlay: any;
   /* eslint-enable @typescript-eslint/no-explicit-any */
@@ -54,7 +55,7 @@ describe('BOOT.notice-plate — the boot notice plate (behaviour)', () => {
     installDomGlobals(domWindow, DOM_GLOBALS, saved, 'functions');
     ({ showBootNotice } = await import('../packages/renderer/src/boot/BootNotice.js'));
     ({ showCapabilityScreen, capabilityProblems } = await import('../packages/renderer/src/boot/Capability.js'));
-    ({ showPatchFailureNotice, showLocalFilesFailure } = await import('../packages/renderer/src/ui/PatchScreen.js'));
+    ({ showPatchFailureNotice, showLocalFilesFailure, showRendererFailureNotice } = await import('../packages/renderer/src/ui/PatchScreen.js'));
     ({ createLoadingOverlay } = await import('../packages/renderer/src/ui/LoadingOverlay.js'));
   });
   afterAll(() => restoreDomGlobals(DOM_GLOBALS, saved));
@@ -154,6 +155,19 @@ describe('BOOT.notice-plate — the boot notice plate (behaviour)', () => {
     expect(doc().activeElement).toBe(reload);
     reload.click();
     expect(reloads).toEqual([2]);
+  });
+
+  it('the renderer failure plate has its own id: it neither replaces nor is removed by the patch failure plate', () => {
+    const reloads: number[] = [];
+    showPatchFailureNotice(doc(), 'patch text');
+    const r = showRendererFailureNotice(doc(), 'renderer text', () => reloads.push(1));
+    expect(doc().querySelectorAll('#patch-failure').length).toBe(1);
+    expect(doc().querySelectorAll('#acgl2-failure').length).toBe(1);
+    showPatchFailureNotice(doc(), 'patch text again');
+    expect(doc().querySelectorAll('#acgl2-failure').length).toBe(1); // a later patch plate does not take it down
+    expect(r.root.querySelector('.patch-failure-text')?.textContent).toBe('renderer text');
+    (r.root.querySelector('.patch-failure-reload') as HTMLButtonElement).click();
+    expect(reloads).toEqual([1]);
   });
 
   it('a local game file read failure while playing is the persistent plate with its Reload button, not a spew line (round-2 F4)', async () => {

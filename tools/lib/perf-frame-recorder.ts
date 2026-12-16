@@ -26,7 +26,7 @@
  * 19 post render calls (an empty depth resolve and 18 one-draw passes, the last to the canvas), the old sum read 10074 against a true 592 (589 plain draws + 3 multi-draw calls), the new sum 592; an indoor frame 1462 against 246, the new sum 246. A render call nested inside another one keeps only what the outer call's counter still holds after
  * the inner one reset it (autoReset on).
  *
- * `gpuMs` (cost, ms) is the frame's GPU time by the gfx-ab method (tools/gfx-ab.ts INSTALL_RECORDER_JS): one EXT_disjoint_timer_query_webgl2 TIME_ELAPSED query
+ * `gpuMs` (cost, ms) is the frame's GPU time by the method the removed gfx-ab frame recorder used: one EXT_disjoint_timer_query_webgl2 TIME_ELAPSED query
  * around the whole `sceneManager.render()` (the scene pass plus every pipeline pass), read back a few frames later and attached to its frame. It is ABSENT
  * from a frame whose time is unavailable, never 0: no extension, no `sceneManager.render`, a disjoint result (the GPU was reset or throttled mid-query), or a
  * result that has not landed by the time the recording is read. `context.gpuTimer` says whether the extension exists at all. A reader must treat a missing key
@@ -67,8 +67,15 @@ export const COST_KEYS: readonly string[] = [...FRAME_PHASES, ...RENDER_SPLIT_KE
 export const ROUTINE_COST_KEYS: readonly string[] = ROUTINE_PHASES.map((p) => `routine.${p}`);
 export const AP_COST_KEYS: readonly string[] = [...AP_SPAN_NAMES];
 export const EXTRA_COST_KEYS: readonly string[] = [...ROUTINE_COST_KEYS, ...AP_COST_KEYS];
+/**
+ * acgl2 (the three-free WebGL2 renderer, the only world renderer): its own CPU time is ASSUMED to be outside `renderer.render` (to confirm when the page side lands), in which case `render.submit` cannot see it. `render.acgl2` (ms) is
+ * `__ac.acgl2.frameMs` (beginFrame + drawOpaque + drawAlpha of the last frame), present on a frame only when the page offers `__ac.acgl2` with a finite `frameMs`; a page without acgl2
+ * omits the key (never 0). Like `gpuMs` it is OPTIONAL and not a phase: it is not part of `work`, and consumers take its series over the frames that carry it (seriesOfFrames, meanCost).
+ * Its draw and GL-call counts ride in `context` as `acgl2Draws` / `acgl2GlCalls` (counts, never cost).
+ */
+export const ACGL2_KEY = 'render.acgl2';
 /** Every key a frame's `context` may hold: counts and state, never cost. */
-export const CONTEXT_KEYS = ['drawCalls', 'drawCallsTotal', 'triangles', 'degMul'] as const;
+export const CONTEXT_KEYS = ['drawCalls', 'drawCallsTotal', 'triangles', 'degMul', 'acgl2Draws', 'acgl2GlCalls'] as const;
 
 /** One frame's GPU timeline split (ms, from timestamp queries; see the header): pre + shadow + gap + main = the span from sceneManager.render entry to exit. */
 export interface GpuSplit { pre: number; shadow: number; gap: number; main: number }
@@ -104,8 +111,8 @@ export function installFrameRecorderTask(opts: FrameRecorderOptions = {}): strin
     const ac = window.__ac; const fp = ac && ac.framePhases; const sm = ac && ac.sceneManager;
     if (!fp) throw new Error('perf-frame-recorder: window.__ac.framePhases is missing (no diagnostics build?)');
     if (!fp.enabled) throw new Error('perf-frame-recorder: FramePhaseTimer is disabled, so every phase would record 0 ms; load the page with ?diag=1');
-    if (!sm || !sm.scene || !sm.renderer) throw new Error('perf-frame-recorder: window.__ac.sceneManager has no scene / renderer yet');
-    const scene = sm.scene; const renderer = sm.renderer;
+    if (!sm || !sm.renderer) throw new Error('perf-frame-recorder: window.__ac.sceneManager has no renderer yet');
+    const scene = sm.scene || null; const renderer = sm.renderer; // C14z: the world has no scene graph, so render.matrix (scene.updateMatrixWorld time) stays 0 on a build without one
     const PHASES = ${JSON.stringify([...FRAME_PHASES])};
     const ROUTINE_KEYS = ${JSON.stringify([...ROUTINE_COST_KEYS])};
     const AP_KEYS = ${JSON.stringify([...AP_COST_KEYS])};
@@ -159,7 +166,7 @@ export function installFrameRecorderTask(opts: FrameRecorderOptions = {}): strin
     const unwind = () => { for (let i = rec.saved.length - 1; i >= 0; i--) { const s = rec.saved[i]; if (s.own) s.obj[s.key] = s.fn; else delete s.obj[s.key]; } rec.saved.length = 0; };
     try {
     const wrap = (obj, key, make) => { const e = { obj, key, own: own(obj, key), fn: obj[key] }; obj[key] = make(obj[key]); rec.saved.push(e); };
-    wrap(scene, 'updateMatrixWorld', (orig) => function () {
+    if (scene) wrap(scene, 'updateMatrixWorld', (orig) => function () {
       if (rec.depth === 0) return orig.apply(this, arguments);
       const t = performance.now(); const r = orig.apply(this, arguments); rec.matrix += performance.now() - t; return r;
     });
@@ -231,6 +238,14 @@ export function installFrameRecorderTask(opts: FrameRecorderOptions = {}): strin
       f.context.drawCalls = rec.calls; f.context.drawCallsTotal = rec.callsTotal; f.context.triangles = rec.tris;
       f.gpu = rec.slot; rec.slot = { issued: 0, done: 0, ms: 0, bad: false, ts: null, tsBad: false, split: null }; rec.callsTotal = 0;
       const dm = ac.degradeLod && ac.degradeLod.controller && ac.degradeLod.controller.degMul; if (typeof dm === 'number') f.context.degMul = dm;
+      // acgl2: its own CPU time (absent from a page without the contract, never 0) and its draw / GL-call counts as context.
+      const g2 = ac.acgl2;
+      if (g2 && typeof g2.frameMs === 'number' && Number.isFinite(g2.frameMs)) {
+        f.cost['render.acgl2'] = g2.frameMs;
+        const st = g2.stats;
+        if (st && typeof st.draws === 'number' && Number.isFinite(st.draws)) f.context.acgl2Draws = st.draws;
+        if (st && typeof st.glCalls === 'number' && Number.isFinite(st.glCalls)) f.context.acgl2GlCalls = st.glCalls;
+      }
       return f;
     };
     wrap(fp, 'begin', (orig) => function () {
@@ -291,17 +306,17 @@ export function uninstallFrameRecorderTask(): string {
 /** The ms-only part of a frame, for stats and ledgers: throws when a cost key is unknown or not a finite ms number. */
 export function costOf(f: RecordedFrame): Record<string, number> {
   for (const [k, v] of Object.entries(f.cost)) {
-    if (!COST_KEYS.includes(k) && !EXTRA_COST_KEYS.includes(k)) throw new Error(`cost key '${k}' is not a ms key (counts belong under context)`);
+    if (!COST_KEYS.includes(k) && !EXTRA_COST_KEYS.includes(k) && k !== ACGL2_KEY) throw new Error(`cost key '${k}' is not a ms key (counts belong under context)`);
     if (typeof v !== 'number' || !Number.isFinite(v)) throw new Error(`cost key '${k}' is not a finite ms number`);
   }
   return f.cost;
 }
 
-/** Mean ms per frame for one cost key. `gpuMs` is the one key a frame may lack: the mean is over the frames that HAVE it, and is null (never 0) when none does. */
+/** Mean ms per frame for one cost key. `gpuMs` and `render.acgl2` are the keys a frame may lack: the mean is over the frames that HAVE it, and is null (never 0) when none does. */
 export function meanCost(frames: RecordedFrame[], key: string): number | null {
-  if (key === GPU_KEY) {
-    const have = frames.filter((f) => typeof f.cost[GPU_KEY] === 'number');
-    return have.length ? have.reduce((a, f) => a + (f.cost[GPU_KEY] as number), 0) / have.length : null;
+  if (key === GPU_KEY || key === ACGL2_KEY) {
+    const have = frames.filter((f) => typeof f.cost[key] === 'number');
+    return have.length ? have.reduce((a, f) => a + (f.cost[key] as number), 0) / have.length : null;
   }
   return frames.length ? frames.reduce((a, f) => a + (f.cost[key] ?? 0), 0) / frames.length : 0;
 }

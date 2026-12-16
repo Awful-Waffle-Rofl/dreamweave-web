@@ -10,6 +10,7 @@
  * Usage: npx tsx tools/probe-decomp-movement.ts [--swiftshader]   (real GPU by default: smoothness needs real frame rates)
  */
 import { enterWorld, adminCommand, gameUrl } from './lib/game-session.ts';
+import { YAW_OF_QUAT_JS } from './lib/server-object-records.ts';
 const urlFor = (account: string) => gameUrl({ cb: 'movement', env: { ...process.env, AC_ACCOUNT: account, AC_PASSWORD: account } });
 const GPU = !process.argv.includes('--swiftshader');
 /** Teleport, then wait for our LoginComplete (ACE ignores actions until it arrives). */
@@ -26,7 +27,7 @@ const A = await enterWorld({ url: urlFor('testacjs2'), gpu: GPU });
 const a = A.page;
 await teleportAndSettle(a, '@telepoi Holtburg');
 const me = () => a.evaluate('JSON.stringify(window.acDebug.collisionState())').then((s) => JSON.parse(s as string));
-const objs = () => a.evaluate("JSON.stringify(window.acDebug.listServerObjects().map(o => { const so = window.__ac.serverObjectManager.getObject(o.guid); return { guid: o.guid, name: o.name, x: so?.worldX, z: so?.worldZ, yaw: so?.mesh ? so.mesh.rotation.y : null }; }))").then((s) => JSON.parse(s as string));
+const objs = () => a.evaluate("JSON.stringify(window.acDebug.listServerObjects().map(o => { const so = window.__ac.serverObjectManager.getObject(o.guid); return { guid: o.guid, name: o.name, x: so?.worldX, z: so?.worldZ, yaw: (() => { const q = so && so.record && so.record.geometry === true ? so.record.quat : null; if (!q) return null; return " + YAW_OF_QUAT_JS + "(q); })() }; }))").then((s) => JSON.parse(s as string));
 const dist = (p: any, o: any) => Math.hypot(p.x - o.x, p.z - o.z);
 const out: Record<string, unknown> = {};
 

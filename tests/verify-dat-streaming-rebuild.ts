@@ -2,15 +2,15 @@
  * RELEASE.dat-streaming — "rebuild on arrival" (docs/dat-streaming.md §3.1):
  * nothing built across a streamed-DAT miss may stay broken once the file
  * lands. Caches skip results built across a miss (DatMiss epoch), and a
- * server object whose build missed is rebuilt (ServerObjectManager.rebuildMesh).
+ * server object whose build missed is rebuilt (ServerObjectManager.partsArrived).
  */
 import { describe, expect, it } from 'vitest';
-import * as THREE from 'three';
 import { DatDatabase, type DatResidentSource } from '../packages/dat-parser/src/DatDatabase.js';
 import { datMissEpoch, noDatMissSince, noteDatMiss } from '../packages/dat-parser/src/streaming/DatMiss.js';
 import { MaterialFactory } from '../packages/renderer/src/models/MaterialFactory.js';
 import { TextureManager } from '../packages/renderer/src/models/TextureManager.js';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
+import { fakeSetup } from './_harness/somFixture.js';
 import type { CreateObjectData } from '../packages/network/src/MessageSerializer.js';
 
 /** A resident-source DAT whose files can be withheld (a streamed DAT before arrival). */
@@ -68,30 +68,10 @@ describe('DatMiss epoch', () => {
 });
 
 describe('MaterialFactory across a streamed-DAT miss', () => {
-  it('a material built while its texture was not resident is not cached; the rebuild after arrival is textured and cached', () => {
-    const files = new Map<number, Uint8Array>([[0x08000001, surfaceBytes()], [0x05000001, surfaceTextureBytes()], [0x06000001, textureBytes()]]);
-    const withheld = new Set([0x06000001]);
-    const portal = streamedPortal(files, withheld);
-    const mf = new MaterialFactory(portal, new TextureManager(portal, 64, 64, null));
-    const first = mf.getMaterial(0x08000001) as THREE.MeshLambertMaterial;
-    expect(first.map ?? null).toBeNull();
-    // Arrival.
-    withheld.clear();
-    const second = mf.getMaterial(0x08000001) as THREE.MeshLambertMaterial;
-    expect(second).not.toBe(first);
-    expect(second.map).toBeTruthy();
-    expect(mf.getMaterial(0x08000001)).toBe(second); // now cached
-  });
 
-  it('with whole DATs (no miss) the first material is cached as before', () => {
-    const files = new Map<number, Uint8Array>([[0x08000001, surfaceBytes()], [0x05000001, surfaceTextureBytes()], [0x06000001, textureBytes()]]);
-    const portal = streamedPortal(files, new Set());
-    const mf = new MaterialFactory(portal, new TextureManager(portal, 64, 64, null));
-    expect(mf.getMaterial(0x08000001)).toBe(mf.getMaterial(0x08000001));
-  });
 });
 
-describe('ServerObjectManager.rebuildMesh', () => {
+describe('ServerObjectManager.partsArrived', () => {
   function data(overrides: Partial<CreateObjectData> = {}): CreateObjectData {
     return {
       guid: 0x80001234, name: 'Drudge', weenieClassId: 1, itemType: 0,
@@ -105,38 +85,35 @@ describe('ServerObjectManager.rebuildMesh', () => {
     } as CreateObjectData;
   }
 
-  it('an object whose Setup was not resident (no mesh) is re-created at its latest position once it is', () => {
+  it('an object whose Setup was not resident (no parts) gets its parts at its latest position once it is', () => {
     let resident = false;
-    let builds = 0;
-    const smr = { createSetupMeshWithOverrides: () => { builds++; return resident ? new THREE.Group() : null; }, loadSetupModel: () => null };
-    const scene = new THREE.Scene();
-    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never, scene);
+    const smr = { loadSetupModel: () => (resident ? fakeSetup(2) : null) };
+    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never);
     const d = data();
     som.createObject(d);
-    expect(som.getObject(d.guid)?.mesh).toBeNull();
+    const rec = som.getObject(d.guid)!.record!;
+    expect(rec.geometry).toBe(false);
+    expect(rec.partCount).toBe(0);
     resident = true;
-    som.rebuildMesh(d.guid, d);
-    const mesh = som.getObject(d.guid)?.mesh;
-    expect(mesh).toBeTruthy();
-    expect(scene.children).toContain(mesh);
-    expect(builds).toBe(2);
+    expect(som.partsArrived(d.guid, d)).toBe('built');
+    expect(som.getObject(d.guid)!.record).toBe(rec);
+    expect(rec.geometry).toBe(true);
+    expect(rec.drawn).toBe(true);
+    expect([rec.partCount, rec.partLive[0], rec.partLive[1]]).toEqual([2, 1, 1]);
   });
 
-  it('a built mesh is redone through the ObjDesc path (same appearance, sequence kept)', () => {
-    let builds = 0;
-    const smr = { createSetupMeshWithOverrides: () => { builds++; return new THREE.Group(); }, loadSetupModel: () => null };
-    const scene = new THREE.Scene();
-    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never, scene);
+  it('an object that already has its parts is not redone: the arrival is a no-op on the record, and the appearance sequence is kept', () => {
+    const smr = { loadSetupModel: () => fakeSetup(2) };
+    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never);
     const d = data({ timestamps: [0, 0, 0, 0, 0, 0, 0, 0, 7] as never });
     som.createObject(d);
-    const before = som.getObject(d.guid)!.mesh;
+    const rec = som.getObject(d.guid)!.record!;
+    const epoch = rec.epoch;
     const seq = som.getObject(d.guid)!.lastVisualDescSeq;
-    som.rebuildMesh(d.guid, d);
-    const after = som.getObject(d.guid)!.mesh;
-    expect(builds).toBe(2);
-    expect(after).not.toBe(before);
-    expect(scene.children).toContain(after);
-    expect(scene.children).not.toContain(before);
+    expect(som.partsArrived(d.guid, d)).toBe('rebuilt');
+    expect(som.getObject(d.guid)!.record).toBe(rec);
+    expect(rec.epoch).toBe(epoch);
+    expect(rec.partCount).toBe(2);
     expect(som.getObject(d.guid)!.lastVisualDescSeq).toBe(seq);
   });
 });

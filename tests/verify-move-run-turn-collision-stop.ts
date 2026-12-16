@@ -18,7 +18,6 @@
  */
 import { describe, it, expect, beforeAll } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import { stepPlayerMovement, type MovementServices } from '../packages/renderer/src/player/OutdoorMovement.js';
 import { addCreatureObstacles, type CreatureBlocker } from '../packages/renderer/src/world/CreatureCollision.js';
@@ -52,7 +51,7 @@ describe('a body resting against a round obstacle slides on (CSphere::slide_sphe
   it('the live dead-stop: touching Thorolf and running 190°, the step slides instead of returning [0, 0]', () => {
     const dc = new DungeonCollision();
     humanSpheres(dc, 'thorolf', OX + THOROLF.x, OY + THOROLF.y, THOROLF.z);
-    const pos = new THREE.Vector3(OX + STUCK.x, GROUND, OY + STUCK.y);
+    const pos = { x: OX + STUCK.x, y: GROUND, z: OY + STUCK.y };
     for (const heading of [189, 190, 192, 193.8]) {
       const [dx, dz] = stepAt(heading);
       const [ax, az] = dc.getAdjustedMovement(pos, dx, dz);
@@ -76,7 +75,7 @@ describe('a body resting against a round obstacle slides on (CSphere::slide_sphe
       register(dc);
       for (let b = 0; b < 360; b += 15) {
         // Body touching the obstacle (radius sum 0.96) on bearing b from its axis.
-        const pos = new THREE.Vector3(50 + Math.sin(rad(b)) * 0.9602, 0, 50 + Math.cos(rad(b)) * 0.9602);
+        const pos = { x: 50 + Math.sin(rad(b)) * 0.9602, y: 0, z: 50 + Math.cos(rad(b)) * 0.9602 };
         for (let h = 0; h < 360; h += 10) {
           const [dx, dz] = stepAt(h);
           const [ax, az] = dc.getAdjustedMovement(pos, dx, dz);

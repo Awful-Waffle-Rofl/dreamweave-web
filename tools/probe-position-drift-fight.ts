@@ -112,7 +112,7 @@ async function main(): Promise<void> {
       const o = [...window.__ac.serverObjectManager.objects.values()]
       .filter((o) => /drudge/i.test(o.name || '') && o.collisionRadius > 0)
       .sort((a, b) => Math.hypot(a.worldX - cs.x, a.worldZ - cs.z) - Math.hypot(b.worldX - cs.x, b.worldZ - cs.z))[0];
-      return o ? { x: o.worldX, z: o.worldZ, y: o.mesh ? o.mesh.position.y : 0 } : null; })()`) as { x: number; z: number; y: number } | null;
+      return o ? { x: o.worldX, z: o.worldZ, y: o.record ? o.record.pos[1] : 0 } : null; })()`) as { x: number; z: number; y: number } | null;
     if (!foe) { console.log(`round ${r}: no drudge`); continue; }
     await page.evaluate(INSTALL_JS);
     await adminCommand(page, telelocFor(foe.x + OFFSET, foe.z, foe.y));

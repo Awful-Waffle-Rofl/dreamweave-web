@@ -15,7 +15,7 @@
  */
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
+import { Vec3 } from '../packages/world-geom/src/math/vec3obj.js';
 import type { Animation } from '@ac/dat-parser/file-types/Animation.js';
 import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
@@ -246,7 +246,7 @@ describe('pose blend - the cache is invalidated by every state change', () => {
     expectPose(run(true), run(false));
   }
 
-  it('a hook that draws mid-update (partOrMaterialize -> frameOf) does not leave a half-updated pose cached: a looping node', () => {
+  it('a hook that reads the pose mid-update does not leave a half-updated pose cached: a looping node', () => {
     drawInHookMatchesPlain((pl, a) => {
       pl.play(a, 0, -1, 1, 1, true);
       pl.update(0.5);
@@ -348,13 +348,13 @@ function driveRun(portal: ReturnType<typeof openDat>, hz: number, runRate: numbe
   mm.setDefaultStance(1);
   const anim = new CharacterAnimController(mm);
   anim.runRate = runRate;
-  const cam = new CameraController(new THREE.PerspectiveCamera());
+  const cam = new CameraController();
   cam.runRate = runRate;
   cam.sequenceStep = (dt, st) => localSequenceStep({ motionManager: mm, update: (d, m) => mm.update(d, m) }, dt, st);
   const smoother = new StepSmoother();
   const player = mm.animationPlayer;
   cam.handleKeyDown('KeyW');
-  const sim = new THREE.Vector3();
+  const sim = new Vec3();
   const rows: RunRow[] = [];
   const dt = 1 / hz;
   for (let i = 0; i < Math.round(hz * seconds); i++) {

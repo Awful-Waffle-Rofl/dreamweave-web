@@ -32,13 +32,14 @@ import {
   type ColorWheelAssets, type RgbaImage,
 } from './ChargenColorWheel.js';
 import {
-  viewButtonStateId, headingToModelYaw, CHARGEN_VIEW_LIGHT_DIRECTION, CHARGEN_VIEW_LIGHT_INTENSITY,
+  viewButtonStateId, CHARGEN_VIEW_LIGHT_DIRECTION, CHARGEN_VIEW_LIGHT_INTENSITY,
 } from './ChargenAppearanceView.js';
-import { buildCreatureModeCamera } from './CreatureViewCamera.js';
-import { buildCreatureModeScene, renderSceneToCanvas } from './CreatureViewRender.js';
 import type { UIHost } from './UIHost.js';
 import { PreviewBuildHold } from './PreviewBuildHold.js';
-import type * as THREE from 'three';
+import { lookToFigure } from './CharacterLookFigure.js';
+import { blankViewCanvas } from '../dreamweave/acgl2/creatureViews.js';
+import type { CreatureView, CreatureFigure } from '../dreamweave/acgl2/creatureViews.js';
+import type { CharacterLook, CharacterModelBuilder } from '../models/CharacterModelBuilder.js';
 
 /** The UI state a hovered row arrow shows (0x100002c6 / c7: 1 normal, 2 rollover). */
 const STATE_HOVER = 2;
@@ -61,7 +62,7 @@ export interface BarberPanelDeps {
   /** A StringInfo token's text. */
   string(key: BarberStringKey): string | null;
   /** gmCG3DView::Update — draw the model's face at its heading into the viewport canvas. */
-  renderPreview?(canvas: HTMLCanvasElement, model: BarberModel): void;
+  renderPreview?: BarberPreviewRenderer;
   /** Apply: the FinishBarber fields (null = nothing to send) and the local effects. */
   onApply(result: BarberApplyResult): void;
   /** The page hid (Apply or Cancel). */
@@ -69,6 +70,9 @@ export interface BarberPanelDeps {
   /** Timer::cur_time in seconds (default performance.now). */
   now?(): number;
 }
+
+/** The barber's draw; `close` gives back its acgl2 view when the page hides. */
+export type BarberPreviewRenderer = ((canvas: HTMLCanvasElement, model: BarberModel) => void) & { close?(): void };
 
 /** One open gmBarberUI page. */
 export class BarberPanel {
@@ -126,6 +130,7 @@ export class BarberPanel {
     if (this.tick) cancelAnimationFrame(this.tick);
     this.tick = 0;
     this.handle.close();
+    this.deps.renderPreview?.close?.();
     this.deps.onClose?.();
   }
 
@@ -385,43 +390,61 @@ export class BarberPanel {
  * previewSetupId, the face over the rolled clothes — rebuilt when the face
  * changes, turned to m_fCurHeading, drawn at CreatureMode's π/4 FOV. The
  * page never calls StartAnimation: the figure keeps its placement pose.
- * No-op without the host's WebGL renderer (DOM tests).
+ * Drawn by acgl2's creature view only: a view acgl2 refuses is an empty canvas.
  */
 export function barberPreviewRenderer(
-  host: Pick<UIHost, 'characterModelBuilder' | 'renderer'> | null | undefined,
-  opts: { onMiss?: (model: BarberModel) => void; hold?: PreviewBuildHold<THREE.Group> } = {},
-): (canvas: HTMLCanvasElement, model: BarberModel) => void {
-  let built: THREE.Group | null = null;
-  let requestedRevision = -1;
-  // UX.chargen-preview-no-placeholder — a face whose streamed files aren't
-  // resident yet is built off-screen and swapped in once they are (or the
-  // hold's cap releases a stall); the last complete face stays meanwhile.
-  const hold = opts.hold ?? new PreviewBuildHold<THREE.Group>();
-  const draw = (canvas: HTMLCanvasElement, m: BarberModel): void => {
-    const renderer = host?.renderer;
-    if (!built || !renderer) return;
-    built.rotation.set(0, headingToModelYaw(m.view.heading), 0);
-    const scene = buildCreatureModeScene(built, CHARGEN_VIEW_LIGHT_DIRECTION, CHARGEN_VIEW_LIGHT_INTENSITY);
-    renderSceneToCanvas(renderer, scene, buildCreatureModeCamera(m.camera, canvas.width, canvas.height), canvas);
-    scene.remove(built);
+  host: Pick<UIHost, 'characterModelBuilder'> & { creatureViews?: UIHost['creatureViews'] } | null | undefined,
+  opts: { onMiss?: (model: BarberModel) => void } = {},
+): BarberPreviewRenderer {
+  // A4.8c.5 - the acgl2 creature view of the page's canvas, its look (held while its streamed files land) and whether the figure on it is the look's.
+  let view: CreatureView | null = null;
+  let look: CharacterLook | null = null;
+  let figure: CreatureFigure | null = null;
+  let figureOk = false;
+  let retryWait = 0;
+  let lookRevision = -1;
+  const lookHold = new PreviewBuildHold<CharacterLook>();
+  // The barber page keeps its placement pose (it never calls StartAnimation): no frames.
+  // Apart from `drawAcgl2` so that it holds no closure: one would make V8 allocate its context on every call (the page redraws every tick while rotating).
+  const requestLook = (builder: CharacterModelBuilder, canvas: HTMLCanvasElement, m: BarberModel): void => {
+    const heritage = m.heritage, gender = m.gender, info = m.appearanceInfo(), setupId = m.previewSetupId;
+    lookHold.request(
+      () => builder.buildCharacterLook(heritage, gender, info),
+      (l, sync) => {
+        look = l; figure = lookToFigure(l, setupId); figureOk = false; retryWait = 0;
+        if (!sync && canvas.isConnected) render(canvas, m);
+      },
+      { onMiss: () => opts.onMiss?.(m) },
+    );
   };
-  const render = (canvas: HTMLCanvasElement, m: BarberModel): void => {
-    const builder = host?.characterModelBuilder;
-    if (!builder || !host?.renderer) return;
-    if (requestedRevision !== m.viewRevision) {
-      requestedRevision = m.viewRevision;
-      const heritage = m.heritage, gender = m.gender, info = m.appearanceInfo(), setupId = m.previewSetupId;
-      hold.request(
-        () => builder.buildCharacterModel(heritage, gender, info, setupId),
-        (model, sync) => {
-          built = model;
-          // Swapped in after its files landed: the panel only redraws on a change.
-          if (!sync && canvas.isConnected) draw(canvas, m);
-        },
-        { onMiss: () => opts.onMiss?.(m) },
-      );
+  const drawAcgl2 = (canvas: HTMLCanvasElement, m: BarberModel): boolean => {
+    const views = host?.creatureViews, builder = host?.characterModelBuilder;
+    if (!views || !builder) return false;
+    if (view === null || view.closed) { view = views.open('barber'); figureOk = false; retryWait = 0; }
+    if (view === null) return false;
+    if (lookRevision !== m.viewRevision) { lookRevision = m.viewRevision; requestLook(builder, canvas, m); }
+    if (look === null) return false;
+    // A figure the view does not hold (a new look, a reopened view, a refusal) is offered again on this redraw, as the paperdoll and examine do.
+    // The page redraws every frame while rotating: a refused figure is offered again at most once per 30 redraws (an integer counter, no allocation).
+    if (!figureOk && figure !== null) {
+      if (retryWait > 0) retryWait--;
+      else if (view.setFigure(figure)) figureOk = true;
+      else retryWait = 30;
     }
-    draw(canvas, m);
+    if (!figureOk) return false;
+    view.setCamera(m.camera);
+    view.setLight(CHARGEN_VIEW_LIGHT_DIRECTION, CHARGEN_VIEW_LIGHT_INTENSITY);
+    return view.setPose(null, m.view.heading) && view.draw(canvas);
+  };
+  // A view acgl2 refuses (no view, no figure yet, a refused figure, a failed draw) leaves the canvas empty: there is no other draw.
+  const render: BarberPreviewRenderer = (canvas: HTMLCanvasElement, m: BarberModel): void => {
+    if (!host?.characterModelBuilder) return;
+    if (!drawAcgl2(canvas, m)) blankViewCanvas(canvas);
+  };
+  render.close = (): void => {
+    lookHold.cancel();
+    view?.close();
+    view = null; look = null; figure = null; figureOk = false; lookRevision = -1;
   };
   return render;
 }

@@ -147,7 +147,7 @@ describe.skipIf(!HAVE_DATS)('character select over the streamed char-select set 
     const { UITextureLoader } = await import('../packages/renderer/src/ui/UITextureLoader.js');
     const { LayoutRenderer } = await import('../packages/renderer/src/ui/LayoutRenderer.js');
     const { GameUI } = await import('../packages/renderer/src/ui/GameUI.js');
-    const textureManager = new TextureManager(portalDb, 2048, 4096, null);
+    const textureManager = new TextureManager(portalDb, 4096, null);
     expect(missesOf(() => {
       new CursorManager(portalDb, textureManager).getCursorCSS('Default');
     })).toEqual([]);
@@ -190,9 +190,6 @@ describe.skipIf(!HAVE_DATS)('character select over the streamed char-select set 
     expect(store.stats.misses).toBe(missesBefore);
 
     // main()'s deferred world init: terrain materials + sky objects (after the sky closure).
-    const THREE = await import('three');
-    const { TerrainManager } = await import('../packages/renderer/src/terrain/TerrainManager.js');
-    const { TerrainRenderer } = await import('../packages/renderer/src/terrain/TerrainRenderer.js');
     const { detailTexturing } = await import('../packages/renderer/src/models/DetailTexturing.js');
     const { MaterialFactory } = await import('../packages/renderer/src/models/MaterialFactory.js');
     const { ModelRenderer } = await import('../packages/renderer/src/models/ModelRenderer.js');
@@ -200,20 +197,34 @@ describe.skipIf(!HAVE_DATS)('character select over the streamed char-select set 
     const rd = regionDesc!;
     await closure.ensure(skyObjectRoots(rd.skyInfo));
     const texMerge = rd.terrainInfo.landSurfaces.texMerge!;
-    const terrainRenderer = new TerrainRenderer(new THREE.Scene(), new TerrainManager({ loadRadius: 2, landHeightTable: rd.landDefs.landHeightTable }));
-    const modelRenderer = new ModelRenderer(portalDb, new MaterialFactory(portalDb, textureManager));
+    const materialFactory = new MaterialFactory(portalDb, textureManager);
+    const modelRenderer = new ModelRenderer(portalDb, materialFactory);
     const sky = new SkyboxRenderer(rd.skyInfo, rd.gameTime);
     expect(missesOf(() => {
-      terrainRenderer.buildTerrainMaterials(texMerge.terrainDesc, textureManager, texMerge.baseTexSize);
-      terrainRenderer.buildTerrainBlendOverlays(texMerge, textureManager);
-      terrainRenderer.buildRoadOverlays(texMerge, textureManager);
+      // The terrain's dat reads (acgl2 plans its terrain from these textures; C3-tr deleted the three.js builders that used to make them): ground, road and alpha maps.
+      for (const d of texMerge.terrainDesc) textureManager.getRGBA(d.terrainTex.texGID);
+      for (const g of [...texMerge.roadMaps.map((m) => m.roadTexGID), ...texMerge.cornerTerrainMaps.map((m) => m.texGID), ...texMerge.sideTerrainMaps.map((m) => m.texGID)]) textureManager.getRGBA(g);
       detailTexturing.loadSurfaces(texMerge, textureManager);
       for (let g = 0; g < (rd.skyInfo?.dayGroups.length ?? 0); g++) {
         (sky as unknown as { activeDayGroup: unknown }).activeDayGroup = rd.skyInfo!.dayGroups[g];
         sky.initSkyObjects(modelRenderer);
       }
+      // C4-sk layer 4: SkyboxRenderer builds no mesh for a weather sheet or an arc any more, so initSkyObjects no longer reads them. acgl2's SkyPass reads every GfxObj sky object
+      // of the group (its GfxObj, surfaces and textures) at runtime: read them here the same way, so a pack-set closure that misses one still fails this test (a streamed login would draw a blank rain dome).
+      let gfxRead = 0;
+      for (const g of rd.skyInfo?.dayGroups ?? []) {
+        for (const o of g.skyObjects) {
+          if ((o.defaultGFXObjectId >>> 24) !== 0x01) continue; // a Setup (0x02) is a script carrier
+          const parts = modelRenderer.skyLayer(o.defaultGFXObjectId);
+          if (!parts) continue;
+          gfxRead++;
+          for (const part of parts) materialFactory.getSurface(part.surfaceId);
+        }
+      }
+      expect(gfxRead).toBeGreaterThan(0); // control: the loop read something
     })).toEqual([]);
-    expect(sky.skyObjectsGroup?.children.length ?? 0).toBeGreaterThan(0);
+    // The sky objects are records now (C4-sk layer 4: no GfxObj sky object has a three mesh): the last day group's layers, with at least one layer or disc built.
+    expect(sky.layers.layers.length + sky.discs.discs.length).toBeGreaterThan(0);
 
     // BUG.login-hold-powerbar-before-hud — the login hold reports before the gameplay UI is up;
     // bringing the HUD up (showGame rebuilds the power bar) shows the count it already has.

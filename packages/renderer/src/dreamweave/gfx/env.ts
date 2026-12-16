@@ -3,13 +3,15 @@
  * never import main.ts's closures. main.ts builds it once with createGfxWorldEnv; tests use NULL_ENV or
  * a plain object. Sealed-interior and sun state are read only through here.
  */
-import type * as THREE from 'three';
 import type { SetupModel } from '@ac/dat-parser/file-types/SetupModel.js';
 import type { FogExtension } from '../../effects/SkyboxRenderer.js';
+import { skyFog as sharedFog, type SkyFogRecord, type SkyLightsRecord } from '@ac/world-geom/records/skyLight.js';
+import { createSkyDiscRecord, type SkyDiscRecord } from '@ac/world-geom/records/skyDisc.js';
+import { createSkyLayersRecord, type SkyLayersRecord } from '@ac/world-geom/records/skyLayers.js';
 import type { ServerObject } from '../../world/ServerObjectManager.js';
 import type { GfxLandHeights } from './horizon/landHeights.js';
-import type { IndoorViewContext } from '../../scene/IndoorView.js';
-import { indoorBackdropOf } from './shadows/indoorSkip.js';
+import type { CameraRecord } from '@ac/world-geom/records/camera.js';
+import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 
 export type { GfxLandHeights } from './horizon/landHeights.js';
 
@@ -28,27 +30,9 @@ export interface GfxTerrainBlock {
   readonly geometry: { readonly positions: Float32Array };
 }
 
-/** The retail fallback sky gradient's colours as SkyboxRenderer stores them (the fog colour, and the dimmed zenith). */
-export interface GfxSkyColors {
-  /** SkyboxRenderer.horizonColor: the fog colour. */
-  readonly horizon: THREE.Color;
-  /** SkyboxRenderer.skyColor: the fog colour times (0.35 + sun brightness * 0.5). */
-  readonly zenith: THREE.Color;
-}
-
-/** What the High water mirror may draw (water/mirror.ts filters out the water roles by material). */
-export interface GfxReflectables {
-  /** Changes whenever the set of meshes below changes (not when a mesh's geometry is rebuilt in place). */
-  readonly version: number;
-  /** TerrainRenderer.poolMeshes(): every base and overlay pool mesh in the scene, fine and coarse. */
-  readonly terrain: readonly THREE.Mesh[];
-  /** The pooled building-exterior InstancedMeshes (main.ts pooledBuildingMeshes). */
-  readonly buildings: readonly THREE.Object3D[];
-}
-
 export interface GfxWorldEnv {
-  /** The world sun (SkyboxRenderer.directionalLight), or null when there is none. */
-  sun(): THREE.DirectionalLight | null;
+  /** The sky lights record (`records/skyLight`: the sun direction, colour and level, SkyboxRenderer's light tick writes it), or null when there is none. */
+  sun(): SkyLightsRecord | null;
   /** The viewer is in a sealed interior (SkyboxRenderer.isSealedInterior): no landscape, no sky. */
   sealedInterior(): boolean;
   /** A Setup's model (SetupModelRenderer.loadSetupModel), or null. */
@@ -57,12 +41,12 @@ export interface GfxWorldEnv {
   serverObjects(): Iterable<ServerObject>;
   /** The missiles in flight (ServerObjectManager.liveProjectileObjects: tracked projectiles that still have the Missile bit), or none. */
   liveProjectiles(): Iterable<ServerObject>;
-  /** The local player's model root, or null before it exists. */
-  playerRoot(): THREE.Object3D | null;
   /** UiEffects of an item the player has equipped, from the player's own equipment list. */
   ownItemUiEffects(guid: number): number | undefined;
-  /** The sky-object group (SkyboxRenderer.skyObjectsGroup) holding the retail star dome, or null before the sky exists. */
-  skyObjects(): THREE.Object3D | null;
+  /** The sky layers of the sky in force (`records/skyLayers`, SkyboxRenderer.layers): the cloud layers the cloud detail decides about. Empty (and not present) before the sky exists. */
+  skyLayers(): SkyLayersRecord;
+  /** The sun and moon discs of the sky in force (`records/skyDisc`, SkyboxRenderer.discs): the source images skydetail bakes and the sun the High sun aim measures. Empty before the sky exists. */
+  skyDiscs(): SkyDiscRecord;
   /** The in-game time of day, 0 = midnight, 0.5 = noon (SkyboxRenderer.currentTimeOfDay). */
   timeOfDay(): number;
   /** SkyboxRenderer.alwaysDaylight: the Always Daylight option is on (the sun light is GetLighting(0.5) whatever the clock). */
@@ -73,27 +57,21 @@ export interface GfxWorldEnv {
   absoluteDay(): number;
   /** Weather is drawn (SkyboxRenderer.isWeatherEnabled; off, every weather sky object is hidden). True before the sky exists. */
   weatherEnabled(): boolean;
-  /** The indoor-view multipass is drawing (SceneManager.indoorView is non-null), including its outside backdrop pass. */
+  /** The indoor view is in force (the indoor-view record is active: the camera stands in a surface cell that sees outside). */
   indoorView(): boolean;
   /**
    * False only while the indoor-view multipass is drawing and its landscape backdrop pass will not run this frame (retail's gate: no outside portal of the viewer's cells is
-   * in view and the near plane stays in the viewer's cell, scene/IndoorView.ts backdropVisible): then the frame draws the viewer's cells and what stands in them and nothing
+   * in view and the near plane stays in the viewer's cell, records/cellVisibility.ts backdropVisible): then the frame draws the viewer's cells and what stands in them and nothing
    * else, and the sun reaches none of it (`envcell` and `cellobject` are the no-sun kinds). True outdoors, in a sealed interior and whenever the backdrop draws. It reads this frame's
    * camera, so call it after the camera's matrices are current; it is not free (a portal frustum test, nine cell lookups), so ask once per frame.
    */
   outdoorSurfacesInView(): boolean;
-  /** The world ambient light (SkyboxRenderer.ambient), or null when there is none. */
-  ambient(): THREE.AmbientLight | null;
-  /** The fallback sky gradient's colours, or null before the sky exists. */
-  skyColors(): GfxSkyColors | null;
   /** Every loaded landblock's terrain by file id (TerrainManager.getLoadedMeshes), or none before the world loads. */
   terrainBlocks(): ReadonlyMap<number, GfxTerrainBlock>;
   /** The streamed terrain radius R in landblocks (TerrainManager.getLoadRadius; the grid is (2R+1)^2 blocks), 0 before the world loads. */
   terrainLoadRadius(): number;
-  /** The meshes the High water mirror may draw. */
-  reflectables(): GfxReflectables;
-  /** The scene camera (SceneManager.camera), or null before it exists. */
-  camera(): THREE.PerspectiveCamera | null;
+  /** The world camera record (`records/camera`: pose, lens and matrices, the camera every reader reads; SceneManager.cameraRecord), or null before it exists. Optional: an env without one has no shadow fit. */
+  cameraRecord?(): CameraRecord | null;
   /** The adapted landscape draw distance in landblocks (what main passes to terrainManager.setLoadRadius). */
   effectiveDrawDistance(): number;
   /**
@@ -109,16 +87,10 @@ export interface GfxWorldEnv {
    * `reapplyFog` (when the host has it) runs a fog tick now, so a changed extension value reaches the fog at once.
    */
   fogHost(): { setFogExtension(ext: FogExtension | null): void; restoreRetailFog?(): void; reapplyFog?(): void } | null;
-  /** False while DisableDistanceFog (or the fog system) has nulled scene.fog. */
+  /** False while DisableDistanceFog (or the fog system) has switched the fog record off. */
   distanceFogEnabled(): boolean;
   /** Map View is on (SceneManager.isFogSystemDisabled). */
   mapView(): boolean;
-  /** The sky's ambient light (SkyboxRenderer.ambient), or null before the sky exists. The retail sky materials are lit by it and the sun. */
-  skyAmbient(): THREE.AmbientLight | null;
-  /** The sky's gradient sphere (SkyboxRenderer.skyObject), drawn behind the sky objects, or null before the sky exists. */
-  skyGradient(): THREE.Object3D | null;
-  /** The scene background colour (the fog colour SkyboxRenderer publishes), or null when it is not a colour. */
-  skyBackground(): THREE.Color | null;
   /** An environs (EnvironChange) fog override is active (SkyboxRenderer.environOverrideState is set). */
   fogOverrideActive(): boolean;
   /** The environs override's blend, 0 at its start to 1 and above at full (SkyboxRenderer.environOverrideTransition); 0 without one. */
@@ -127,8 +99,6 @@ export interface GfxWorldEnv {
   dayGroup(): number;
   /** The sky's last fog tick applied world fog (SkyboxRenderer.worldFogActive: both keyframes have world_fog); true without a sky. */
   worldFogActive(): boolean;
-  /** The terrain renderer's far-shading switch (TerrainRenderer.setFullResFarNormals), or null before it exists. */
-  terrainHost(): { setFullResFarNormals(on: boolean): void } | null;
   /**
    * The read-only landblock source the horizon ring builds from (horizon/landHeights.ts: TerrainManager.readBlock, which
    * neither loads nor caches a block, and the terrain types' mean texture colours), or null before the world exists.
@@ -136,10 +106,21 @@ export interface GfxWorldEnv {
   landHeights(): GfxLandHeights | null;
   /** The centre block of the loaded terrain grid (TerrainManager.getLoadedCentre), or null before the first terrain update. */
   terrainCentre(): { x: number; y: number } | null;
+  /**
+   * The local player as a subject for the contact shadows (V3): its object record and its Setup id, or null (no character, or its model is not built). The local player has no ServerObject, so
+   * `serverObjects()` never lists it. ONE object the host rewrites in place. Optional: an env without it gives the player no contact shadow.
+   */
+  selfShadowSubject?(): { readonly record: ObjectRecord; readonly setupId: number } | null;
+  /**
+   * The ground under (x, z) in renderer world metres, or null when the host does not know it. `indoor` false: the terrain's height. `indoor` true: the walkable floor at or below `fromY` in the
+   * env cells the host's collision holds (a dungeon's). Optional: absent, the contact shadows sit at the object's own feet height.
+   */
+  groundHeight?(x: number, z: number, fromY: number, indoor: boolean): number | null;
 }
 
 const EMPTY_BLOCKS: ReadonlyMap<number, GfxTerrainBlock> = new Map();
-const EMPTY_REFLECTABLES: GfxReflectables = Object.freeze({ version: 0, terrain: Object.freeze([]), buildings: Object.freeze([]) });
+const NO_DISCS: SkyDiscRecord = Object.freeze(createSkyDiscRecord());
+const NO_LAYERS: SkyLayersRecord = Object.freeze(createSkyLayersRecord());
 
 /** The env with nothing in it: no sun, outdoors, no models, no objects. */
 export const NULL_ENV: GfxWorldEnv = Object.freeze({
@@ -148,9 +129,9 @@ export const NULL_ENV: GfxWorldEnv = Object.freeze({
   loadSetupModel: () => null,
   serverObjects: () => [],
   liveProjectiles: () => [],
-  playerRoot: () => null,
   ownItemUiEffects: () => undefined,
-  skyObjects: () => null,
+  skyLayers: () => NO_LAYERS,
+  skyDiscs: () => NO_DISCS,
   timeOfDay: () => 0.5,
   alwaysDaylight: () => false,
   cloudTime: () => 0,
@@ -159,42 +140,39 @@ export const NULL_ENV: GfxWorldEnv = Object.freeze({
   indoorView: () => false,
   outdoorSurfacesInView: () => true,
   ambient: () => null,
-  skyColors: () => null,
   terrainBlocks: () => EMPTY_BLOCKS,
   terrainLoadRadius: () => 0,
-  reflectables: () => EMPTY_REFLECTABLES,
-  camera: () => null,
+  cameraRecord: () => null,
   effectiveDrawDistance: () => 8,
   loadedDrawDistance: () => Infinity,
   fogHost: () => null,
   distanceFogEnabled: () => true,
   mapView: () => false,
-  skyAmbient: () => null,
-  skyGradient: () => null,
-  skyBackground: () => null,
   fogOverrideActive: () => false,
   fogOverrideTransition: () => 0,
   dayGroup: () => -1,
   worldFogActive: () => true,
-  terrainHost: () => null,
   landHeights: () => null,
   terrainCentre: () => null,
 });
 
 /** The main.ts objects the env reads (structural, so tests pass plain objects). Getters for the ones main creates late. */
 export interface GfxWorldEnvSources {
-  skybox: { readonly directionalLight: THREE.DirectionalLight | null; readonly isSealedInterior: boolean;
-    readonly skyObjectsGroup?: THREE.Object3D | null; readonly currentTimeOfDay?: number; readonly alwaysDaylight?: boolean; readonly cloudTime?: number; readonly currentAbsoluteDay?: number; readonly isWeatherEnabled?: boolean;
-    readonly ambient?: THREE.AmbientLight | null; readonly horizonColor?: THREE.Color; readonly skyColor?: THREE.Color;
-    setFogExtension?(ext: FogExtension | null): void; restoreRetailFog?(): void; reapplyFog?(): void; readonly skyObject?: THREE.Object3D | null;
+  skybox: { readonly lights: SkyLightsRecord | null; readonly isSealedInterior: boolean;
+    readonly discs?: SkyDiscRecord; readonly layers?: SkyLayersRecord; readonly currentTimeOfDay?: number; readonly alwaysDaylight?: boolean; readonly cloudTime?: number; readonly currentAbsoluteDay?: number; readonly isWeatherEnabled?: boolean;
+    setFogExtension?(ext: FogExtension | null): void; restoreRetailFog?(): void; reapplyFog?(): void;
     readonly environOverrideState?: unknown; readonly environOverrideTransition?: number; readonly dayGroupIndex?: number;
     readonly worldFogActive?: boolean };
   setupModels: { loadSetupModel(id: number): SetupModel | null };
   serverObjects: () => { getAllObjects(): Map<number, ServerObject>; liveProjectileObjects?(): Iterable<ServerObject> } | null | undefined;
-  playerRoot: () => THREE.Object3D | null | undefined;
   equipment: () => { getAll(): ReadonlyArray<{ id: number; uiEffects?: number }> } | null | undefined;
-  /** SceneManager (its indoorView field). Absent: never indoors. */
+  /** The indoor-view record (IndoorViewRecord): non-null while the indoor view is in force. Absent: never indoors. */
   indoorView?: () => unknown;
+  /**
+   * Whether the indoor view's landscape backdrop draws this frame (records/cellVisibility.ts backdropVisible on the indoor-view record and this frame's camera arrays), or null with
+   * no indoor view. The camera's matrices must be current when it is called (the shadow gate updates them first). Absent: null.
+   */
+  indoorBackdrop?: () => boolean | null;
   /** TerrainManager. Absent: no blocks. */
   terrain?: () => {
     getLoadedMeshes(): ReadonlyMap<number, GfxTerrainBlock>; getLoadRadius(): number;
@@ -202,22 +180,23 @@ export interface GfxWorldEnvSources {
   } | null | undefined;
   /** The horizon ring's landblock source (horizon/landHeights.ts createLandHeights). Absent: none. */
   landHeights?: () => GfxLandHeights | null;
-  /** The mirror's sources. Absent: nothing to reflect. */
-  reflectables?: () => GfxReflectables;
-  /** The scene manager's camera, fog and map-view state (structural: env.ts never imports SceneManager). */
-  sceneManager?: { readonly camera: THREE.PerspectiveCamera | null | undefined; readonly scene: { readonly fog: unknown; readonly background?: unknown };
-    readonly isFogSystemDisabled: boolean;
-    /** The indoor view and the render counter: `outdoorSurfacesInView` reads them (shadows/indoorSkip.ts indoorBackdropOf). Absent: never indoors. */
-    readonly indoorView?: IndoorViewContext | null; readonly renderSerial?: number };
+  /** The sky fog record (`records/skyLight`) whose `on` is `distanceFogEnabled`. Absent: the shared one. */
+  fog?: SkyFogRecord;
+  /** The scene manager's camera and map-view state (structural: env.ts never imports SceneManager). */
+  sceneManager?: { readonly cameraRecord?: CameraRecord;
+    readonly isFogSystemDisabled: boolean };
+  /** The local player for the contact shadows (see GfxWorldEnv.selfShadowSubject). Absent: none. */
+  selfShadowSubject?: () => { readonly record: ObjectRecord; readonly setupId: number } | null;
+  /** The ground under a point (see GfxWorldEnv.groundHeight). Absent: none. */
+  groundHeight?: (x: number, z: number, fromY: number, indoor: boolean) => number | null;
   /** The last applied (adapted) draw distance in landblocks. */
   effectiveDrawDistance?: () => number;
   /** The loaded-and-drawn draw distance in landblocks. Absent: Infinity (no lag known). */
   loadedDrawDistance?: () => number;
-  /** The terrain renderer (far shading). Absent: no host. */
-  terrainHost?: () => { setFullResFarNormals(on: boolean): void } | null | undefined;
 }
 
 export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
+  const fogRec = src.fog ?? sharedFog;
   // One wrapper for the env's lifetime: haze reads fogHost() every frame, so it must not allocate.
   const fogHost: ReturnType<GfxWorldEnv['fogHost']> = typeof src.skybox.setFogExtension === 'function'
     ? {
@@ -227,45 +206,36 @@ export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
     } : null;
   let lastCentre: { x: number; y: number } | null = null;
   return {
-    sun: () => src.skybox.directionalLight ?? null,
+    sun: () => src.skybox.lights ?? null,
     sealedInterior: () => src.skybox.isSealedInterior,
     loadSetupModel: (id) => src.setupModels.loadSetupModel(id),
     serverObjects: () => src.serverObjects()?.getAllObjects().values() ?? [],
     liveProjectiles: () => src.serverObjects()?.liveProjectileObjects?.() ?? [],
-    playerRoot: () => src.playerRoot() ?? null,
-    skyObjects: () => src.skybox.skyObjectsGroup ?? null,
+    skyLayers: () => src.skybox.layers ?? NO_LAYERS,
+    skyDiscs: () => src.skybox.discs ?? NO_DISCS,
     timeOfDay: () => src.skybox.currentTimeOfDay ?? 0.5,
     alwaysDaylight: () => src.skybox.alwaysDaylight ?? false,
     cloudTime: () => src.skybox.cloudTime ?? 0,
     absoluteDay: () => src.skybox.currentAbsoluteDay ?? 0,
     weatherEnabled: () => src.skybox.isWeatherEnabled ?? true,
-    camera: () => src.sceneManager?.camera ?? null,
+    cameraRecord: () => src.sceneManager?.cameraRecord ?? null,
     effectiveDrawDistance: () => src.effectiveDrawDistance?.() ?? 8,
     loadedDrawDistance: () => src.loadedDrawDistance?.() ?? Infinity,
     fogHost: () => fogHost,
-    distanceFogEnabled: () => (src.sceneManager ? src.sceneManager.scene.fog != null : true),
+    distanceFogEnabled: () => (src.sceneManager ? fogRec.on : true),
     mapView: () => src.sceneManager?.isFogSystemDisabled ?? false,
-    skyAmbient: () => src.skybox.ambient ?? null,
-    skyGradient: () => src.skybox.skyObject ?? null,
-    skyBackground: () => {
-      const bg = src.sceneManager?.scene.background as { isColor?: boolean } | null | undefined;
-      return bg && bg.isColor === true ? bg as THREE.Color : null;
-    },
     fogOverrideActive: () => src.skybox.environOverrideState != null,
     fogOverrideTransition: () => src.skybox.environOverrideTransition ?? 0,
     dayGroup: () => src.skybox.dayGroupIndex ?? -1,
     worldFogActive: () => src.skybox.worldFogActive ?? true,
     ownItemUiEffects: (guid) => src.equipment()?.getAll().find((e) => e.id === guid)?.uiEffects,
     indoorView: () => src.indoorView?.() != null,
-    outdoorSurfacesInView: () => indoorBackdropOf(src.sceneManager) !== false,
-    ambient: () => src.skybox.ambient ?? null,
-    skyColors: () => (src.skybox.horizonColor && src.skybox.skyColor
-      ? { horizon: src.skybox.horizonColor, zenith: src.skybox.skyColor } : null),
+    outdoorSurfacesInView: () => src.indoorBackdrop?.() !== false,
     terrainBlocks: () => src.terrain?.()?.getLoadedMeshes() ?? EMPTY_BLOCKS,
     terrainLoadRadius: () => src.terrain?.()?.getLoadRadius() ?? 0,
-    reflectables: () => src.reflectables?.() ?? EMPTY_REFLECTABLES,
-    terrainHost: () => src.terrainHost?.() ?? null,
     landHeights: () => src.landHeights?.() ?? null,
+    ...(src.selfShadowSubject ? { selfShadowSubject: () => src.selfShadowSubject!() } : {}),
+    ...(src.groundHeight ? { groundHeight: (x: number, z: number, fromY: number, indoor: boolean) => src.groundHeight!(x, z, fromY, indoor) } : {}),
     terrainCentre: () => {
       // Read every frame by the horizon ring: hand back the same object while the centre is unchanged.
       const c = src.terrain?.()?.getLoadedCentre?.();
@@ -273,29 +243,5 @@ export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
       if (!lastCentre || lastCentre.x !== c.blockX || lastCentre.y !== c.blockY) lastCentre = { x: c.blockX, y: c.blockY };
       return lastCentre;
     },
-  };
-}
-
-/**
- * The mirror's source for main.ts: rebuilds its arrays, and bumps `version`, only when the terrain pool's set or the
- * building pool's version changed; otherwise every call returns the same object.
- */
-export function createReflectablesSource(
-  terrain: { poolMeshes(): THREE.Mesh[]; readonly poolVersion: number },
-  buildings: { readonly meshes: Iterable<THREE.Object3D>; readonly version: number },
-): () => GfxReflectables {
-  let cached: GfxReflectables = EMPTY_REFLECTABLES;
-  let terrainVersion = -1, buildingsVersion = -1;
-  return () => {
-    const tv = terrain.poolVersion, bv = buildings.version;
-    if (tv !== terrainVersion || bv !== buildingsVersion) {
-      terrainVersion = tv; buildingsVersion = bv;
-      cached = Object.freeze({
-        version: cached.version + 1,
-        terrain: Object.freeze(terrain.poolMeshes()),
-        buildings: Object.freeze([...buildings.meshes]),
-      });
-    }
-    return cached;
   };
 }

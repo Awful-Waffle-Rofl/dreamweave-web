@@ -1,15 +1,9 @@
 /**
- * DreamWeave perf (particle cull): the two halves of "an emitter nobody can see should cost nothing", each behind its own switch.
+ * DreamWeave perf (particle cull): "an emitter nobody can see should cost nothing", in two halves, each behind its own switch (the first is gone, see below).
  *
- * 1. DRAW-TIME FRUSTUM CULL (`?particlecull=`, default on in DreamWeave). ParticleSystem's instanced meshes used to carry
- *    `frustumCulled = false`, so every live emitter submitted its draws every frame, in view or not (ParticleSystem.writeInstances).
- *    With the switch on, writeInstances computes the sphere of the instances it just wrote (BoundsAccumulator: the box of the
- *    particle centres, grown by the largest particle reach), keeps it on the draw (`sphere`), turns the mesh's `frustumCulled` on
- *    and answers the renderer's `intersectsFrustum` from that sphere, so the renderer skips the draw of a mesh whose sphere is
- *    outside the camera it is drawing for (the world camera, the mirror's, a probe's). Nothing visible changes: a sphere that
- *    bounds every instance, outside the frustum, bounds every pixel of them. The sphere is deliberately NOT written to
- *    `mesh.boundingSphere`: three.js reads that field's centre as the transparent sort key (WebGLRenderer.projectObject), so
- *    writing it would reorder draws. Sky-pass emitters keep `frustumCulled = false` (their draw root is rescaled about the viewer).
+ * 1. DRAW-TIME FRUSTUM CULL (`?particlecull=`): GONE with three's particle draw (C5a deleted ParticleSystem's instanced meshes, so there is no mesh to bound or cull).
+ *    The switch, its acDebug lever and the `bounded` counter remain as inert names until the perf tools that read them (tools/lib/ablations.ts, tools/lib/pixel-twin-lib.ts)
+ *    are retired; `bounded` stays 0. acgl2 culls its own particle draws.
  *
  * 2. RETAIL'S IN-VIEW FREEZE (`?particlefreeze=`, default on in DreamWeave). CPhysicsObj::ShouldDrawParticles @ 0050fe60 draws an
  *    emitter only while BOTH hold: the emitter's viewer distance is within its degrade distance, AND its object's cell answers
@@ -37,7 +31,6 @@
  *    A persistent emitter is frozen on its parent's cell alone, as in retail: when that cell is out of view it freezes even if its trail or a
  *    tall plume is still on screen. This matches retail; it is not a guarantee of no visible change.
  */
-import * as THREE from 'three';
 import { pagePerfSwitch } from './perfSwitch.js';
 
 /** DreamWeave defaults. `?particlecull=0` and `?particlefreeze=0` turn each off on every build. */
@@ -57,8 +50,7 @@ export function particleViewFreezeOverride(): boolean | null { return viewFreeze
 export function particleViewFreezeOn(): boolean { return viewFreezeOverride ?? viewFreezePage(); }
 
 /**
- * Counters since the last acDebug report (each report resets its own). `bounded`: instanced meshes given a draw-time bounding sphere,
- * counted once per writeInstances; `frozenView` / `frozenDistance`: emitter updates that took the frozen path because their cell was out
+ * Counters since the last acDebug report (each report resets its own). `bounded`: always 0 now (the draw-time bounding sphere went with three's particle draw); `frozenView` / `frozenDistance`: emitter updates that took the frozen path because their cell was out
  * of view / they were beyond their degrade distance; `updates`: every emitter update.
  */
 export const particleCullStats = { bounded: 0, frozenView: 0, frozenDistance: 0, updates: 0 };
@@ -87,34 +79,22 @@ export const CELL_ABOVE_M = CELL_BELOW_M;
 export const IN_VIEW_SLACK_M = 4;
 
 /**
- * The view an emitter reads each frame (ParticleView.frustum): the world camera's frustum, prepared by the owner once per frame.
- * `planes` are THREE.Frustum's six planes, normals pointing inward.
+ * The view an emitter reads each frame (ParticleView.frustum): the world camera record's frustum planes (@ac/world-geom records/camera.ts `CameraRecord.frustum`: six planes in
+ * THREE.Frustum's order, nx, ny, nz, d each, normals pointing inward), the same array every frame.
  */
-export interface ParticleViewFrustum { frustum: THREE.Frustum }
-
-const _projScreen = new THREE.Matrix4();
-const _inverse = new THREE.Matrix4();
-
-/** Refresh `into` from `camera` (its matrixWorld must be current): the frustum the in-view test reads. Returns `into`. */
-export function updateViewFrustum(into: THREE.Frustum, camera: THREE.Camera & { projectionMatrix: THREE.Matrix4 }): THREE.Frustum {
-  _inverse.copy(camera.matrixWorld).invert();
-  _projScreen.multiplyMatrices(camera.projectionMatrix, _inverse);
-  return into.setFromProjectionMatrix(_projScreen, (camera as { coordinateSystem?: THREE.CoordinateSystem }).coordinateSystem, (camera as { reversedDepth?: boolean }).reversedDepth === true);
-}
+export interface ParticleViewFrustum { frustum: ArrayLike<number> }
 
 /**
  * True when the axis-aligned box (in the frustum's own axes) lies wholly
  * outside `frustum` grown by `slack`: for some plane, even the box corner nearest to inside is further outside it than the slack.
  * Pure; allocation free.
  */
-export function boxOutsideFrustum(frustum: THREE.Frustum, minX: number, minY: number, minZ: number, maxX: number, maxY: number, maxZ: number, slack: number): boolean {
-  const planes = frustum.planes;
-  for (let i = 0; i < 6; i++) {
-    const p = planes[i];
-    const n = p.normal;
+export function boxOutsideFrustum(planes: ArrayLike<number>, minX: number, minY: number, minZ: number, maxX: number, maxY: number, maxZ: number, slack: number): boolean {
+  for (let i = 0; i < 24; i += 4) {
+    const nx = planes[i], ny = planes[i + 1], nz = planes[i + 2];
     // The corner furthest along the inward normal: if even that is behind the plane, the box is outside it.
-    const x = n.x > 0 ? maxX : minX, y = n.y > 0 ? maxY : minY, z = n.z > 0 ? maxZ : minZ;
-    if (n.x * x + n.y * y + n.z * z + p.constant < -slack) return true;
+    const x = nx > 0 ? maxX : minX, y = ny > 0 ? maxY : minY, z = nz > 0 ? maxZ : minZ;
+    if (nx * x + ny * y + nz * z + planes[i + 3] < -slack) return true;
   }
   return false;
 }
@@ -124,7 +104,7 @@ export function boxOutsideFrustum(frustum: THREE.Frustum, minX: number, minY: nu
  * to CELL_ABOVE_M over the parent's height) is not wholly outside the camera frustum grown by IN_VIEW_SLACK_M. CLandCell::IsInView is non-zero
  * for PARTIALLY_INSIDE and ENTIRELY_INSIDE, so any overlap counts.
  */
-export function landCellInView(frustum: THREE.Frustum, x: number, y: number, z: number, blockZ: BlockZRange | null = null): boolean {
+export function landCellInView(frustum: ArrayLike<number>, x: number, y: number, z: number, blockZ: BlockZRange | null = null): boolean {
   const cx = Math.floor(x / LAND_CELL_M) * LAND_CELL_M, cz = Math.floor(z / LAND_CELL_M) * LAND_CELL_M;
   // Retail clips the cell prism over its block's own [min_zval, max_zval] (LScape::landcell_check @ 005050a0). The parent's own height is kept
   // inside the box (an emitter on a roof or a bridge above the block's terrain): the box only ever grows, so it still only draws MORE.
@@ -180,45 +160,4 @@ export class BlockZRanges {
     this.known.set(key, range);
     return range;
   }
-}
-
-/**
- * Accumulates the bounds of the instances one mesh gets in one writeInstances pass: the box of the particle centres and the largest reach
- * (a particle's scale times the mesh geometry's own reach, centre offset plus radius). `fill` gives a sphere that contains every instance
- * whatever its rotation (billboards turn about their own centre).
- */
-export class BoundsAccumulator {
-  minX = Infinity; minY = Infinity; minZ = Infinity;
-  maxX = -Infinity; maxY = -Infinity; maxZ = -Infinity;
-  reach = 0;
-  count = 0;
-  reset(): void {
-    this.minX = this.minY = this.minZ = Infinity;
-    this.maxX = this.maxY = this.maxZ = -Infinity;
-    this.reach = 0; this.count = 0;
-  }
-  /** One instance: its centre (mesh-local axes) and its reach (scale x the geometry's reach). */
-  add(x: number, y: number, z: number, reach: number): void {
-    if (x < this.minX) this.minX = x; if (x > this.maxX) this.maxX = x;
-    if (y < this.minY) this.minY = y; if (y > this.maxY) this.maxY = y;
-    if (z < this.minZ) this.minZ = z; if (z > this.maxZ) this.maxZ = z;
-    if (reach > this.reach) this.reach = reach;
-    this.count++;
-  }
-  /** Write the containing sphere into `out`; false (out untouched) when nothing was added. */
-  fill(out: THREE.Sphere): boolean {
-    if (this.count === 0) return false;
-    const cx = (this.minX + this.maxX) * 0.5, cy = (this.minY + this.maxY) * 0.5, cz = (this.minZ + this.maxZ) * 0.5;
-    const hx = (this.maxX - this.minX) * 0.5, hy = (this.maxY - this.minY) * 0.5, hz = (this.maxZ - this.minZ) * 0.5;
-    out.center.set(cx, cy, cz);
-    out.radius = Math.sqrt(hx * hx + hy * hy + hz * hz) + this.reach;
-    return true;
-  }
-}
-
-/** A geometry's reach from its own origin: the bounding sphere's centre offset plus its radius (0 for a geometry with no vertices). */
-export function geometryReach(geometry: THREE.BufferGeometry): number {
-  if (geometry.boundingSphere === null) geometry.computeBoundingSphere();
-  const s = geometry.boundingSphere;
-  return s ? s.center.length() + Math.max(0, s.radius) : 0;
 }

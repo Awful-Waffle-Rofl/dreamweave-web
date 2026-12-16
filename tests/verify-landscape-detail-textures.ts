@@ -12,30 +12,19 @@
  * End of retail (reference/client-eol): Render::UpdateFromPreferences @ 0054d850 forces landscape
  *   detail off; gmConfigUI attaches no Render.LandscapeDetailTextures row. The classic eras run that exe.
  *
- * Drives the shipped EraWorldRules, DetailTexturing, RetailLighting, TerrainRenderer and GameUI.
+ * Drives the shipped EraWorldRules, DetailTexturing and GameUI.
  */
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import * as THREE from 'three';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
 import { eraClientRules } from '../packages/renderer/src/era/EraFeatures.js';
 import { eraProfile } from '../packages/renderer/src/era/EraProfiles.js';
 import {
   AC1999_LANDSCAPE_DETAIL, CLASSIC_LANDSCAPE_DETAIL, CLASSIC_WORLD_RULES, EOR_WORLD_RULES, landscapeDetailTexturesOption,
 } from '../packages/renderer/src/era/EraWorldRules.js';
-import {
-  DetailTexturing, detailTexturing, regionDetailSurfaces, retailLandscapeDetail, landscapeDetailFade,
-  landscapeDetailUv, patchLandscapeDetailFragment, patchLandscapeDetailVertex, RETAIL_OUTGOING_LINE,
-  LAND_DETAIL_MAP_UNIFORM, LAND_DETAIL_ON_UNIFORM, LAND_DETAIL_SCALE_UNIFORM, LAND_DETAIL_ORIGIN_UNIFORM,
-  LAND_DETAIL_FADE_UNIFORM, LAND_DETAIL_UV_VARYING, LAND_DETAIL_ALPHA_VARYING, LAND_DETAIL_CACHE_KEY,
-  DETAIL_MAP_UNIFORM, DETAIL_CACHE_KEY, landscapeDetailSeeThrough, LANDSCAPE_DETAIL_MAX_MEAN_ALPHA,
-} from '../packages/renderer/src/models/DetailTexturing.js';
-import {
-  applyRetailLighting, patchLambertFragment, patchLambertVertex, retailLightingCacheKey,
-} from '../packages/renderer/src/models/RetailLighting.js';
-import { patchSamplerBias, SAMPLER_BIAS_CACHE_KEY, MIP_BIAS_UNIFORM } from '../packages/renderer/src/models/TextureSamplerPrefs.js';
-import { TerrainRenderer } from '../packages/renderer/src/terrain/TerrainRenderer.js';
+import { DetailTexturing, detailTexturing, retailLandscapeDetail, landscapeDetailFade, landscapeDetailUv, landscapeDetailSeeThrough, LANDSCAPE_DETAIL_MAX_MEAN_ALPHA } from '../packages/renderer/src/models/DetailTexturing.js';
+import { regionDetailSurfaces } from '@ac/world-geom/detailSurfaces.js';
 import { TerrainManager } from '../packages/renderer/src/terrain/TerrainManager.js';
 import { DatDatabase, DatReader } from '../packages/dat-parser/src/index.js';
 import { FileDatBytes } from '../packages/dat-parser/src/node/FileDatBytes.js';
@@ -48,18 +37,6 @@ const R1999 = eraClientRules(eraProfile('ac1999-retail'));
 const EOR = eraClientRules(eraProfile('eor'));
 const CLASSIC = ['classic-dereth', 'classic-dereth-1-0', 'classicace-customdm', 'classicace-infiltration']
   .map((id) => [id, eraClientRules(eraProfile(id))] as const);
-
-/** Run a material's onBeforeCompile the way WebGLPrograms does. */
-function compile(mat: THREE.Material) {
-  const shader = {
-    uniforms: {} as Record<string, { value: unknown }>,
-    vertexShader: THREE.ShaderLib.lambert.vertexShader,
-    fragmentShader: THREE.ShaderLib.lambert.fragmentShader,
-  };
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  (mat.onBeforeCompile as any)(shader, {});
-  return shader;
-}
 
 function rgba(width: number, height: number, px: [number, number, number, number]) {
   const data = new Uint8Array(width * height * 4);
@@ -81,6 +58,11 @@ function fakeSource() {
       return rgba(4, 4, [100, 100, 100, 51]);
     },
   };
+}
+
+/** The old `isLandscapeDrawing` (the three uniform's `on`): the era rule, the checkbox and a see-through region surface, all at once. Carried, not drawn, by acgl2. */
+function drawing(dt: DetailTexturing): boolean {
+  return dt.landscapeAvailable && dt.isLandscapeEnabled && dt.loadedSurfaces?.landscape != null;
 }
 
 afterEach(() => {
@@ -158,95 +140,6 @@ describe('the pass as equations (1999 D3D: SRCALPHA / INVSRCALPHA over MODULATE(
   });
 });
 
-describe('the GLSL patch rides on the retail-lit landscape program', () => {
-  const retailLand = () => ({
-    vertexShader: patchLambertVertex(THREE.ShaderLib.lambert.vertexShader, 'landscape'),
-    fragmentShader: patchSamplerBias(patchLambertFragment(THREE.ShaderLib.lambert.fragmentShader, 'landscape')),
-  });
-
-  it('the fragment replaces the outgoing line with the blend and declares its inputs; idempotent; order guarded', () => {
-    const { fragmentShader } = retailLand();
-    const out = patchLandscapeDetailFragment(fragmentShader);
-    expect(out).not.toContain(RETAIL_OUTGOING_LINE);
-    expect(out).toContain(`uniform sampler2D ${LAND_DETAIL_MAP_UNIFORM};`);
-    expect(out).toContain(`uniform float ${LAND_DETAIL_ON_UNIFORM};`);
-    expect(out).toContain(`varying float ${LAND_DETAIL_ALPHA_VARYING};`);
-    expect(out).toContain(`texture2D( ${LAND_DETAIL_MAP_UNIFORM}, ${LAND_DETAIL_UV_VARYING}, ${MIP_BIAS_UNIFORM} )`);
-    expect(out).toContain('mix( acTexel * acLight, clamp( acLandDetail.rgb * acLight, 0.0, 1.0 ), acLandDetailA )');
-    expect(patchLandscapeDetailFragment(out)).toBe(out);
-    expect(() => patchLandscapeDetailFragment(THREE.ShaderLib.lambert.fragmentShader)).toThrow(/outgoing line/);
-    expect(() => patchLandscapeDetailFragment(patchLambertFragment(THREE.ShaderLib.lambert.fragmentShader, 'landscape')))
-      .toThrow(/sampler-bias/);
-  });
-
-  it('the vertex computes the UVs from world x / north and the fade from view depth, after project_vertex', () => {
-    const out = patchLandscapeDetailVertex(retailLand().vertexShader);
-    expect(out).toContain(`uniform vec2 ${LAND_DETAIL_FADE_UNIFORM};`);
-    const at = out.indexOf('#include <project_vertex>');
-    const body = out.indexOf(`${LAND_DETAIL_ALPHA_VARYING} = 1.0 - clamp( ( -mvPosition.z`);
-    expect(at).toBeGreaterThan(-1);
-    expect(body).toBeGreaterThan(at);
-    expect(out).toContain(`vec2( acLdWorld.x - ${LAND_DETAIL_ORIGIN_UNIFORM}.x, ${LAND_DETAIL_ORIGIN_UNIFORM}.y - acLdWorld.z ) * ${LAND_DETAIL_SCALE_UNIFORM}`);
-    expect(patchLandscapeDetailVertex(out)).toBe(out);
-    expect(() => patchLandscapeDetailVertex('void main() {}')).toThrow(/project_vertex/);
-  });
-
-  it('end of retail (no rule): landscape materials carry no detail program and keep their cache key', () => {
-    detailTexturing.setLandscapeRule(EOR.world.landscapeDetailTextures);
-    const land = applyRetailLighting(new THREE.MeshLambertMaterial(), 'landscape');
-    expect(land.customProgramCacheKey()).toBe(`${retailLightingCacheKey('landscape')}|${SAMPLER_BIAS_CACHE_KEY}`);
-    const s = compile(land);
-    expect(s.fragmentShader).toContain(RETAIL_OUTGOING_LINE);
-    expect(s.fragmentShader).not.toContain(LAND_DETAIL_MAP_UNIFORM);
-    expect(s.uniforms[LAND_DETAIL_MAP_UNIFORM]).toBeUndefined();
-  });
-
-  it('AC1999: every landscape material carries it with the shared uniforms; objects and buildings do not', () => {
-    detailTexturing.setLandscapeRule(R1999.world.landscapeDetailTextures);
-    const land = applyRetailLighting(new THREE.MeshLambertMaterial(), 'landscape');
-    const obj = applyRetailLighting(new THREE.MeshLambertMaterial(), 'object');
-    const bld = applyRetailLighting(new THREE.MeshLambertMaterial(), 'object', 'building');
-    expect(land.customProgramCacheKey()).toBe(`${retailLightingCacheKey('landscape')}|${SAMPLER_BIAS_CACHE_KEY}|${LAND_DETAIL_CACHE_KEY}`);
-    expect(obj.customProgramCacheKey()).toBe(`${retailLightingCacheKey('object')}|${SAMPLER_BIAS_CACHE_KEY}`);
-    expect(bld.customProgramCacheKey()).toBe(`${retailLightingCacheKey('object')}|${SAMPLER_BIAS_CACHE_KEY}|${DETAIL_CACHE_KEY}:building`);
-
-    const s = compile(land);
-    const u = detailTexturing.landscapeUniformsFor();
-    expect(s.uniforms[LAND_DETAIL_MAP_UNIFORM]).toBe(u.map);
-    expect(s.uniforms[LAND_DETAIL_ON_UNIFORM]).toBe(u.on);
-    expect(s.uniforms[LAND_DETAIL_SCALE_UNIFORM]).toBe(u.scale);
-    expect(s.uniforms[LAND_DETAIL_ORIGIN_UNIFORM]).toBe(u.origin);
-    expect(s.uniforms[LAND_DETAIL_FADE_UNIFORM]).toBe(u.fade);
-    expect((u.fade.value as THREE.Vector2).toArray()).toEqual([10, 20]);
-    expect(s.fragmentShader).not.toContain(RETAIL_OUTGOING_LINE);
-    expect(s.vertexShader).toContain(`varying vec2 ${LAND_DETAIL_UV_VARYING};`);
-
-    const objShader = compile(obj);
-    expect(objShader.fragmentShader).not.toContain(LAND_DETAIL_MAP_UNIFORM);
-    const bldShader = compile(bld);
-    expect(bldShader.fragmentShader).toContain(DETAIL_MAP_UNIFORM);
-    expect(bldShader.fragmentShader).not.toContain(LAND_DETAIL_MAP_UNIFORM);
-  });
-
-  it('AC1999: the TerrainRenderer\'s own landscape materials (default, base, blend, road) all take it', () => {
-    detailTexturing.setLandscapeRule(R1999.world.landscapeDetailTextures);
-    const tr = new TerrainRenderer(new THREE.Scene(), new TerrainManager());
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const fallback = (tr as any).material as THREE.Material;
-    expect(fallback.customProgramCacheKey()).toContain(LAND_DETAIL_CACHE_KEY);
-    expect(compile(fallback).uniforms[LAND_DETAIL_ON_UNIFORM]).toBe(detailTexturing.landscapeUniformsFor().on);
-    const alpha = new THREE.DataTexture(new Uint8Array(4), 1, 1);
-    const base = new THREE.DataTexture(new Uint8Array(4), 1, 1);
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const blend = (tr as any).getMergedBlendMaterial(1, base, 0x05000001, alpha) as THREE.Material;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const road = (tr as any).getMergedRoadMaterial(0x05000002, alpha) as THREE.Material;
-    for (const m of [blend, road]) {
-      expect(m.customProgramCacheKey()).toContain(LAND_DETAIL_CACHE_KEY);
-      expect(compile(m).fragmentShader).toContain(`uniform sampler2D ${LAND_DETAIL_MAP_UNIFORM};`);
-    }
-  });
-});
 
 describe('DetailTexturing: the landscape surface, the checkbox and the UV origin', () => {
   it('without the era rule terrain_desc[0] is never decoded and the pass stays off, checkbox or not', () => {
@@ -255,8 +148,7 @@ describe('DetailTexturing: the landscape surface, the checkbox and the UV origin
     dt.setLandscapeEnabled(true);
     dt.loadSurfaces(fakeTexMerge([[0x5001786, 8], [0x5001787, 3], [0x5001787, 3], [0x5001786, 2]]), src);
     expect(dt.landscapeAvailable).toBe(false);
-    expect(dt.landscapeTexture()).toBeNull();
-    expect(dt.isLandscapeDrawing).toBe(false);
+    expect(drawing(dt)).toBe(false);
     expect(src.decodes.get(0x5001786)).toBeUndefined();
   });
 
@@ -265,27 +157,21 @@ describe('DetailTexturing: the landscape surface, the checkbox and the UV origin
     const src = fakeSource();
     dt.setLandscapeRule(AC1999_LANDSCAPE_DETAIL);
     dt.loadSurfaces(fakeTexMerge([[0x5001786, 8], [0x5001787, 3], [0x5001787, 3], [0x5001786, 2]]), src);
-    const u = dt.landscapeUniformsFor();
     expect(dt.isLandscapeEnabled).toBe(false);
-    expect(dt.isLandscapeDrawing).toBe(false);
-    expect(u.scale.value).toBeCloseTo(8 / 24, 12);
-    const tex = dt.landscapeTexture()!;
-    expect(tex).toBeInstanceOf(THREE.DataTexture);
-    expect(tex.wrapS).toBe(THREE.RepeatWrapping);
-    expect(tex.colorSpace).toBe(THREE.NoColorSpace);
+    expect(drawing(dt)).toBe(false);
+    expect(dt.loadedSurfaces?.landscape).toEqual({ texGID: 0x5001786, tiling: 8 });
     expect(src.decodes.get(0x5001786)).toBe(1);
     expect(dt.setLandscapeEnabled(true)).toBe(true);
     expect(dt.setLandscapeEnabled(true)).toBe(false);
-    expect(dt.isLandscapeDrawing).toBe(true);
-    expect(u.on.value).toBe(1);
+    expect(drawing(dt)).toBe(true);
     // The building / environment toggle is independent.
     dt.setEnabled(false);
-    expect(u.on.value).toBe(1);
+    expect(drawing(dt)).toBe(true);
     dt.setLandscapeEnabled(false);
-    expect(u.on.value).toBe(0);
+    expect(drawing(dt)).toBe(false);
   });
 
-  it('an opaque region texture (classic-dereth\'s 0x5001786) is not offered: no row, no terrain program, nothing drawn', () => {
+  it('an opaque region texture (classic-dereth\'s 0x5001786) is not offered: no row, nothing drawn', () => {
     const dt = new DetailTexturing();
     dt.setLandscapeRule(CLASSIC_LANDSCAPE_DETAIL);
     dt.setLandscapeEnabled(true);
@@ -293,15 +179,13 @@ describe('DetailTexturing: the landscape surface, the checkbox and the UV origin
     const opaque = { getRGBA: () => rgba(4, 4, [120, 130, 90, 255]) };
     dt.loadSurfaces(fakeTexMerge([[0x5001786, 4], [0x5001787, 4], [0x5001787, 4]]), opaque);
     expect(dt.landscapeAvailable).toBe(false);
-    expect(dt.landscapeTexture()).toBeNull();
-    expect(dt.isLandscapeDrawing).toBe(false);
+    expect(drawing(dt)).toBe(false);
     // The building / environment surfaces are unaffected.
-    expect(dt.textureFor('building')).not.toBeNull();
-    // The singleton, opaque: landscape materials made after the region load stay unpatched.
+    expect(dt.loadedSurfaces?.building).toEqual({ texGID: 0x5001787, tiling: 4 });
+    // The singleton, opaque: not offered after the region load.
     detailTexturing.setLandscapeRule(CLASSIC_LANDSCAPE_DETAIL);
     detailTexturing.loadSurfaces(fakeTexMerge([[0x5001786, 4]]), opaque);
-    const land = applyRetailLighting(new THREE.MeshLambertMaterial(), 'landscape');
-    expect(land.customProgramCacheKey()).not.toContain(LAND_DETAIL_CACHE_KEY);
+    expect(detailTexturing.landscapeAvailable).toBe(false);
     // A region with a see-through texture afterwards offers it again (each GID is judged once).
     detailTexturing.loadSurfaces(fakeTexMerge([[0x5001788, 4]]), fakeSource());
     expect(detailTexturing.landscapeAvailable).toBe(true);
@@ -312,25 +196,10 @@ describe('DetailTexturing: the landscape surface, the checkbox and the UV origin
     dt.setLandscapeRule(AC1999_LANDSCAPE_DETAIL);
     dt.setLandscapeEnabled(true);
     dt.loadSurfaces(fakeTexMerge([[0xffffffff, 8], [0x5001787, 3]]), fakeSource());
-    expect(dt.landscapeTexture()).toBeNull();
-    expect(dt.isLandscapeDrawing).toBe(false);
+    expect(dt.loadedSurfaces?.landscape ?? null).toBeNull();
+    expect(drawing(dt)).toBe(false);
   });
 
-  it('the UV origin snaps to the camera\'s landblock, so an integer tiling draws the same texels from any origin', () => {
-    const dt = new DetailTexturing();
-    dt.setLandscapeOrigin(30000.5, 12345.25);
-    const o = dt.landscapeUniformsFor().origin.value;
-    expect(o.x).toBe(Math.floor(30000.5 / 192) * 192);
-    expect(o.y).toBe(Math.floor(12345.25 / 192) * 192);
-    // Same world point, two origins: the UVs differ by whole repeats.
-    const tiling = 8;
-    const scale = tiling / 24;
-    const uv = (ox: number, oy: number, x: number, n: number) => [(x - ox) * scale, (oy - n) * scale];
-    const a = uv(o.x, o.y, 30010.75, 12350.5);
-    const b = uv(o.x + 192, o.y - 192, 30010.75, 12350.5);
-    expect(Number.isInteger(Math.round((a[0] - b[0]) * 1e6) / 1e6)).toBe(true);
-    expect(Number.isInteger(Math.round((a[1] - b[1]) * 1e6) / 1e6)).toBe(true);
-  });
 });
 
 // ── The DATs ─────────────────────────────────────────────────────────────────
@@ -379,8 +248,8 @@ describe.skipIf(!ERA_PORTALS.every(([, p]) => existsSync(p)))('the detail table 
       dt.setLandscapeEnabled(true);
       dt.loadSurfaces(texMergeOf(openDat(path)), tm);
       expect(dt.landscapeAvailable, name).toBe(expected[name]);
-      expect(dt.isLandscapeDrawing, name).toBe(expected[name]);
-      if (expected[name]) expect(dt.landscapeUniformsFor().scale.value, name).toBeCloseTo(4 / 24, 12);
+      expect(drawing(dt), name).toBe(expected[name]);
+      if (expected[name]) expect(dt.loadedSurfaces?.landscape?.tiling, name).toBe(4);
     }
   });
 
@@ -418,9 +287,8 @@ describe.skipIf(!existsSync(PORTAL_1999))('the 1999 portal: the hardware region\
     dt.setLandscapeRule(AC1999_LANDSCAPE_DETAIL);
     dt.setLandscapeEnabled(true);
     dt.loadSurfaces(texMergeOf(db), tm);
-    expect(dt.landscapeTexture()!.image.width).toBe(256);
-    expect(dt.landscapeUniformsFor().scale.value).toBeCloseTo(8 / 24, 12);
-    expect(dt.isLandscapeDrawing).toBe(true);
+    expect(dt.loadedSurfaces?.landscape).toEqual({ texGID: 0x5001786, tiling: 8 });
+    expect(drawing(dt)).toBe(true);
   });
 });
 

@@ -29,7 +29,7 @@
  *
  * CORE.18.f — AC's frame is z-up (x east, y north); the renderer builds
  * models with AC (x, y, z) → three.js (x, z, y), a reflection the world
- * camera undoes with WorldMirror.mirrorCameraX. The paperdoll scene is the
+ * camera undoes with the world camera's mirrored projection (world-geom cameraProjectionInto). The paperdoll scene is the
  * retail one put through that same mapping — camera at three (0.12, 0.88,
  * −2.4) looking +z, the figure turned by Frame::set_heading(191.3679) — and
  * drawn by a mirrored camera (CreatureViewCamera.ts), which is exactly the
@@ -41,9 +41,6 @@
  * the figure at rotation.y π+11.37° — showed the figure's BACK: the model
  * faces three +z at rotation 0, verification/core17kbbac/yaw-probe.)
  */
-
-import * as THREE from 'three';
-import { acToThree, buildCreatureModeCamera, headingToModelYaw } from './CreatureViewCamera.js';
 
 /** AC-frame camera position (metres, z-up) per HeritageGroup id. */
 export interface PaperdollCameraAC {
@@ -95,35 +92,6 @@ export function resolvePaperdollCamera(heritage: number): Readonly<PaperdollCame
 }
 
 /**
- * Build the paperdoll camera for a viewport of `width`x`height` CSS px:
- * retail's CreatureMode frame at the heritage's AC position, looking along
- * AC +y with no pitch (direction (0,0,0)), 45° vertical FOV, placed through
- * the world's (x, z, y) mapping and carrying the CORE.18 mirror. The figure
- * stands at the origin with its feet on y=0.
- */
-export function buildPaperdollCamera(heritage: number, width: number, height: number): THREE.PerspectiveCamera {
-  const ac = resolvePaperdollCamera(heritage);
-  return buildCreatureModeCamera([ac.x, ac.y, ac.z], width, height,
-    THREE.MathUtils.radToDeg(PAPERDOLL_FOV_RAD), 100);
-}
-
-/** The paperdoll camera's position in the three.js scene (the world's (x, z, y) mapping). */
-export function paperdollCameraThreePosition(heritage: number): [number, number, number] {
-  const ac = resolvePaperdollCamera(heritage);
-  return acToThree([ac.x, ac.y, ac.z]);
-}
-
-/**
- * Figure yaw: Frame::set_heading(191.3679) @ 00535e40 faces
- * (sin h, cos h) — 180 is square-on to the camera due south, plus an
- * 11.3679° turn toward AC −x (west, screen-left). The model faces three +z
- * (AC +y) at rotation 0, so the yaw is the heading in radians.
- */
-export function paperdollFigureRotationY(): number {
-  return headingToModelYaw(PAPERDOLL_HEADING_DEG);
-}
-
-/**
  * Vertical extent (metres, at the figure's plane) the camera shows —
  * useful for tests: with the default camera a 1.85 m figure standing at
  * the origin fits with a few px of headroom, exactly the retail look.
@@ -134,13 +102,3 @@ export function paperdollVisibleYRange(heritage: number): { bottom: number; top:
   return { bottom: ac.z - half, top: ac.z + half };
 }
 
-/**
- * Project a scene point through the paperdoll camera into CSS px of the
- * viewport (origin top-left). Exposed for tests + probes.
- */
-export function projectPaperdollPoint(
-  camera: THREE.PerspectiveCamera, point: THREE.Vector3, width: number, height: number,
-): { x: number; y: number } {
-  const p = point.clone().project(camera);
-  return { x: (p.x + 1) / 2 * width, y: (1 - p.y) / 2 * height };
-}

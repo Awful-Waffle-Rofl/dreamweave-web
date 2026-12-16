@@ -96,11 +96,14 @@ export function parseEdgeArgs(argv: readonly string[]): EdgeOptions {
 export function profileWinPath(root: string, name: string): string { return `${root.replace(/\\+$/, '')}\\${name}`; }
 
 /** The flags the lab's Edge is started with (the command line in the night scripts, 2026-12-04..08). `profileWin` is the Windows path of the profile. */
-export function edgeArgs(o: Pick<EdgeOptions, 'port' | 'window'>, profileWin: string): string[] {
+export function edgeArgs(o: Pick<EdgeOptions, 'port' | 'window'>, profileWin: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  // A compositing experiment (H5): PERF_EDGE_HEADED=1 drops --headless=new (a real window), PERF_EDGE_EXTRA_ARGS adds whitespace-separated flags. Both unset = the lab's launch, unchanged.
+  const extra = (env.PERF_EDGE_EXTRA_ARGS ?? '').split(/\s+/).filter((x) => x.startsWith('--'));
   return [
-    '--headless=new', '--ignore-gpu-blocklist', '--use-angle=d3d11', '--mute-audio',
+    ...(env.PERF_EDGE_HEADED === '1' ? [] : ['--headless=new']), '--ignore-gpu-blocklist', '--use-angle=d3d11', '--mute-audio',
     `--remote-debugging-port=${o.port}`, `--user-data-dir=${profileWin}`, `--window-size=${o.window}`,
     '--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2',
+    ...extra,
   ];
 }
 

@@ -101,8 +101,9 @@ export function collectWalkableCells(
 // model's drawing BSP to outdoor_portal_list[portal_index] (the building's
 // CBldPortal), and PView::ConstructView(CBldPortal*, CPolygon*) @ 005a59a0
 // (1) sidedness-tests the viewer against the polygon plane — portal_side==0
-// requires POSITIVE, else NEGATIVE (portal_side = (~flags>>1)&1 per
-// CBldPortal::UnPack @ 0053bc40, i.e. flags bit 0x2 set → POSITIVE side) —
+// requires POSITIVE, else NEGATIVE; portal_side = (~flags>>1)&1 per
+// CBldPortal::UnPack @ 0053bc40, so flags bit 0x2 SET is portal_side 0 (POSITIVE
+// side) and CLEAR is portal_side 1 (NEGATIVE side) —
 // and (2) clips the polygon against the view frustum; a fully clipped or
 // wrong-side portal draws zero interior cells. We reproduce that as a
 // conservative superset: bounding-sphere-vs-frustum instead of exact
@@ -126,7 +127,7 @@ export interface BuildingGate {
    * (world/PortalPunch.ts) retail draws whenever ConstructView draws this
    * portal: shown exactly while the gate is open.
    */
-  punch?: { visible: boolean } | null;
+  punch?: { visible: boolean; tris?: Float64Array | null } | null;
   /**
    * BUG.cell-floor-terrain-fight - the punch covers every doorway polygon of
    * this portal, so its stab cells can be held to the punched pixels
@@ -179,7 +180,7 @@ export interface SurfaceView {
    * player as a second viewpoint opened a doorway's gate and punch from its
    * closed side while the camera trailed through it (the punch erased the
    * terrain's depth and road overlays seen out of the door). A camera inside
-   * a building cell is drawn from that cell instead (scene/IndoorView.ts).
+   * a building cell is drawn from that cell instead (the indoor view record, records/cellVisibility.ts).
    */
   viewpoints: Vec3[];
   /** frustum planes, inward normals: n·p + d >= 0 inside */
@@ -352,27 +353,20 @@ export interface SurfaceCellBlock<M extends { visible: boolean } = { visible: bo
  */
 /** applySurfaceCellVisibility's per-block scratch (it runs every frame; cleared per block, never reallocated). */
 const scratchOpenCells = new Set<number>();
-const scratchClippable = new Set<number>();
-const scratchUnclippable = new Set<number>();
 
 export function applySurfaceCellVisibility<M extends { visible: boolean }>(
   registry: Map<number, SurfaceCellBlock<M>>,
   playerBlockKey: number,
   pvs: Set<number>,
   view?: SurfaceView,
-  clip?: SurfaceCellClip<M>,
 ): void {
   const openCells = scratchOpenCells;
-  const clippable = scratchClippable;
-  const unclippable = scratchUnclippable;
   interiorLodPass++;
   interiorLodStats.gates = 0; interiorLodStats.closedGates = 0; interiorLodStats.closedCells = 0;
   for (const [blockKey, block] of registry) {
     const inPlayerBlock = blockKey === playerBlockKey;
     if (view && block.gates) {
       openCells.clear();
-      clippable.clear();
-      unclippable.clear();
       for (const gate of block.gates) {
         let open = gateOpen(gate, view);
         if (open) {
@@ -384,47 +378,21 @@ export function applySurfaceCellVisibility<M extends { visible: boolean }>(
           }
         }
         if (open) {
-          for (const c of gate.cells) {
-            openCells.add(c);
-            (gate.punchComplete ? clippable : unclippable).add(c);
-          }
+          for (const c of gate.cells) openCells.add(c);
         }
         if (gate.punch) gate.punch.visible = open;
       }
       for (const [idx, mesh] of block.meshes) {
         mesh.visible = openCells.has(idx) || (inPlayerBlock && pvs.has(idx));
-        clip?.set(mesh, !!clip.enabled && mesh.visible && clippable.has(idx) && !unclippable.has(idx));
       }
     } else {
       for (const [idx, mesh] of block.meshes) {
         mesh.visible = block.stabSet.has(idx) || (inPlayerBlock && pvs.has(idx));
-        clip?.set(mesh, false);
       }
       // Ungated: every stab cell draws, so every portal punches.
       if (block.gates) for (const gate of block.gates) if (gate.punch) gate.punch.visible = true;
     }
   }
-}
-
-/**
- * BUG.cell-floor-terrain-fight - retail draws a building's cells for an
- * outdoor viewer only inside the doorway's clipped view (PView::DrawPortal
- * @ 005a5ab0 -> ConstructView -> DrawCells @ 005a4840, CEnvCell::setup_view
- * per view), where the portal pass has already erased the terrain's depth
- * (world/PortalPunch.ts). So a cell floor never depth-tests against the
- * terrain under it. `set(mesh, true)` holds a cell's structure to the punched
- * pixels (PortalPunch.setCellStencilClip); a cell is clipped when an open
- * gate with a complete punch shows it and no open gate without one does. That
- * holds for a cell of the player's own building too (in its PVS) while its
- * doorway gate is open: the camera is outdoors then, and retail shows that
- * building's cells only through the doorway as well. A cell that shows only
- * through the player's PVS (no open gate), or through a door with no complete
- * punch, draws unclipped, as before. `enabled` false (no landscape drawn, so
- * no punch) clips nothing.
- */
-export interface SurfaceCellClip<M> {
-  enabled: boolean;
-  set(mesh: M, clipped: boolean): void;
 }
 
 /**

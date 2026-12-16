@@ -17,14 +17,15 @@
  *             method for objects.anim and hud.hidden.
  *
  * Handles used, all already on `window.__ac` (packages/renderer/src/main.ts, the `exposeDebugGlobal('__ac', {...})` block): serverObjectManager,
- * landblockObjects, terrainRenderer, skybox, gameUI and sceneManager. Because every one is reachable, no entry needs a game-side hook:
+ * landblockObjects, terrainStreamer, skybox, gameUI and sceneManager. Because every one is reachable, no entry needs a game-side hook:
  * `updateBuildingShells` (main.ts) is a one-line forwarder to `landblockObjects.updateBuildingShells`, which is a bounding-box loop and not a
  * draw cost, so it is not an ablation.
  *
- * What "hidden" means for the matrix walk: the scene's per-frame matrix walk stops at a hidden TOP-LEVEL child (scene/HiddenSubtreeMatrixSkip.ts).
- * Kinds whose roots are top-level scene children (the pooled scenery, statics and building meshes, the server-object meshes, the terrain pool meshes,
+ * What "hidden" means for the matrix walk: the scene's per-frame matrix walk stops at a hidden TOP-LEVEL child (tests/_harness/hiddenSubtreeMatrixSkipOracle.ts (deleted from the game in C13c)).
+ * Kinds whose roots are top-level scene children (the pooled scenery, statics and building meshes, the terrain pool meshes,
  * the retail sky) therefore shed their matrix walk AND their draw submission, so their delta is the whole of their cost on those two paths.
- * objects.hidden additionally sheds the game's per-object applyVisibility work and the per-frame consumers that gate on `mesh.visible` (see its describe).
+ * objects.hidden is not a scene root at all since C1b-3f-5: a server object is its record, and the row closes the draw gate acgl2's object feed reads (`record.drawn`), shedding the feed's filing and
+ * posing and acgl2's draw of those parts (see its describe); it measures no three matrix walk.
  * Particles and the Veil are NESTED (or override updateMatrixWorld) and shed only the draw submission: their matrix walk stays in the delta of nothing,
  * i.e. it is NOT measured. None of them sheds the kind's per-frame JS outside the scene (objects.anim and hud.hidden stub those separately).
  *
@@ -32,6 +33,7 @@
  * page.evaluate; there is no game-side code.
  */
 import { hideParticlesTask, restoreParticlesTask, PARTICLE_NAME_SOURCE } from './inline-ab.ts';
+import { SERVER_OBJECT_RECORDS_JS } from './server-object-records.ts';
 
 /** Frames a control observes over. */
 export const CONTROL_FRAMES = 3;
@@ -70,7 +72,7 @@ export interface Ablation {
   addsWork?: true;
   /**
    * Page switches the base arm must be opened with (k, v), so the row measures the rule against its ABSENCE instead of relying on a default: the doorway rules
-   * are on by default in the DreamWeave edition, so each doorway row opens the page with its own rule explicitly off (`?doorwayflood=0`) and apply turns it on.
+   * are on by default in the DreamWeave edition, so a row opens the page with its own rule explicitly off and apply turns it on.
    * perf-ablate adds these to the session URL before the caller's own `--param`s, and a key the caller sets itself wins (apply then refuses if the rule is on).
    */
   baseParams?: ReadonlyArray<readonly [string, string]>;
@@ -186,7 +188,7 @@ function hideRootsApply(name: string, rootsJs: string, extra = ''): string {
     let hidden = 0;
     for (const o of (${rootsJs})()) { if (!o) continue; if (!rec.prev.has(o)) rec.prev.set(o, o.visible); if (o.visible) hidden++; o.visible = false; }
     ${extra}
-    return { roots: rec.prev.size, hiddenNow: hidden, touched: [...rec.prev.keys()].map((o) => o.uuid) };
+    return { roots: rec.prev.size, hiddenNow: hidden, touched: [...rec.prev.keys()].map((o) => o.uuid).concat(rec.recIds ? [...rec.recIds] : []) };
   })()`;
 }
 
@@ -251,36 +253,53 @@ function observeCallsJs(targetJs: string, method: string): string {
 }
 
 /** Hide a bucket of scene roots: apply, revert and a draws-per-frame control that must reach 0. */
-function hiddenKind(name: string, describe: string, rootsJs: string, extra: { apply?: string; revert?: string } = {}): Ablation {
+function hiddenKind(name: string, describe: string, rootsJs: string, extra: { apply?: string; revert?: string; control?: AblationControl } = {}): Ablation {
   return {
     name, describe,
     apply: hideRootsApply(name, rootsJs, extra.apply),
     revert: hideRootsRevert(name, extra.revert),
-    control: { quantity: 'draws per frame under the hidden roots', observe: observeDrawsJs(rootsJs), expect: { kind: 'zero' } },
+    control: extra.control ?? { quantity: 'draws per frame under the hidden roots', observe: observeDrawsJs(rootsJs), expect: { kind: 'zero' } },
   };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Roots by kind (page expressions `() => Object3D[]`)
 
-const SCENE = `window.__ac.sceneManager.scene`;
+/** C14z: the world has no scene graph, so a build without one reads an EMPTY scene here (every node-based row then finds nothing instead of throwing). */
+const SCENE = `(window.__ac.sceneManager.scene || { children: [], userData: {}, traverse() {}, isNoScene: true })`;
 /** Top-level scene children whose name starts with a pool prefix (main.ts: 'sceneryinst', 'staticinst', 'bldginst'; SceneryInstancePool names a mesh `${prefix}_${gfxObjId}${suffix}`). */
 const poolRoots = (prefix: string): string => `() => ${SCENE}.children.filter((o) => typeof o.name === 'string' && o.name.startsWith(${JSON.stringify(prefix + '_')}))`;
 
-/** Remote server objects' meshes (ServerObject.mesh), the local player's own mesh excluded. */
-export const OBJECT_ROOTS_JS = `() => {
-  const som = window.__ac.serverObjectManager; if (!som) return [];
-  const me = som.localPlayerGuid; const out = [];
-  for (const o of som.getAllObjects().values()) if (o && o.mesh && o.guid !== me) out.push(o.mesh);
-  return out;
+/**
+ * Remote server objects as a page expression `() => ServerObject[]`: the objects with parts on their record, the local player excluded. A server object has no mesh since
+ * C1b-3f-5 (acgl2 draws it from its record), so this answers the OBJECTS, not nodes: the rows that hide or count them work on `record.drawn` (see server-object-records.ts).
+ */
+export const REMOTE_OBJECTS_JS = `() => {
+  ${SERVER_OBJECT_RECORDS_JS}
+  return remoteObjects(window.__ac.serverObjectManager);
 }`;
+
+/** The objects.hidden control: remote server objects the acgl2 object feed filed and posed per frame (the feed's own `drewRecord` stamp), which must reach 0 while their `record.drawn` is held false. */
+const OBJECTS_DRAWN_CONTROL: AblationControl = {
+  quantity: 'remote server objects the acgl2 object feed drew per frame (feed.drewRecord)',
+  observe: `(async () => {
+    ${FRAMES_JS}
+    ${SERVER_OBJECT_RECORDS_JS}
+    const som = window.__ac.serverObjectManager; if (!som) throw new Error('observe: __ac.serverObjectManager is missing');
+    const start = f0(); let sum = 0, k = 0;
+    for (let i = 0; i < ${CONTROL_FRAMES}; i++) { await frames(1); sum += remoteDrawn(som); k++; }
+    ran(start);
+    return sum / k;
+  })()`,
+  expect: { kind: 'zero' },
+};
 
 /** The userData key the streamers tag land-cell objects with (DegradeLod.LAND_CELL_KEY; LandblockObjectStreamer.ts:1208 tags the building fallbacks). */
 export const LAND_CELL_KEY = 'acLandCell';
 
 /**
- * The pooled building exteriors (bldginst_*) plus the building FALLBACK meshes the streamer keeps (loadedBuildingMeshes). That list also holds the
- * interior EnvCell meshes (LandblockObjectStreamer.ts:200-201, :818), which are not buildings' exteriors and must not be hidden: only members tagged
+ * The pooled building exteriors (bldginst_*) plus the building FALLBACK meshes the streamer keeps (loadedBuildingMeshes). That list held the
+ * interior EnvCell meshes until C3-cl (the cells are not in it now: acgl2 draws them), which are not buildings' exteriors and must not be hidden: only members tagged
  * with the land-cell key (set on the fallbacks at :1208, never on cell meshes) are taken.
  */
 export const BUILDING_ROOTS_JS = `() => {
@@ -290,19 +309,23 @@ export const BUILDING_ROOTS_JS = `() => {
   return out;
 }`;
 
-/** The terrain pool meshes in the scene (TerrainRenderer.poolMeshes: base, then road and blend overlays). */
-export const TERRAIN_ROOTS_JS = `() => { const t = window.__ac.terrainRenderer; return t ? t.poolMeshes() : []; }`;
-
-/** The retail sky (SkyboxRenderer.skyObject, skyObjectsGroup) and the Enhanced Veil's sphere and stars (dw_veil_sky, dw_veil_stars). */
+/**
+ * The three sky objects (SkyboxRenderer.skyObjectsGroup). Since C4-sk layer 4 the group holds only the Setup anchors (empty carriers); every GfxObj sky object is a record layer or a SkyPass
+ * draw of acgl2's. Hiding a group with no mesh would measure nothing and read as "the sky is free", so a group with no mesh under it fails the row loudly. Cost the sky through acgl2's own sky
+ * pass (`?acgl2sky=0`, knobs.sky) instead.
+ */
 export const SKY_ROOTS_JS = `() => {
   const sb = window.__ac.skybox; const out = [];
-  if (sb) { if (sb.skyObject) out.push(sb.skyObject); if (sb.skyObjectsGroup) out.push(sb.skyObjectsGroup); }
-  ${SCENE}.traverse((o) => { if (typeof o.name === 'string' && /^dw_veil_/.test(o.name)) out.push(o); });
+  if (sb && sb.skyObjectsGroup) {
+    let meshes = 0; sb.skyObjectsGroup.traverse((o) => { if (o.isMesh) meshes++; });
+    if (meshes === 0) throw new Error('sky.hidden: skyObjectsGroup holds no mesh (only the Setup anchors since C4-sk layer 4); the sky is drawn by acgl2 - use the acgl2sky knob to cost it');
+    out.push(sb.skyObjectsGroup);
+  }
   return out;
 }`;
 
 /**
- * The interior cell groups: every scene node named `envcell_<id>` (EnvCellRenderer.createCellMesh), found by a walk that does not descend into one, so
+ * The interior cell groups: every scene node named `envcell_<id>` (EnvCellRenderer.createCellAnchors: since C3-cl a group of script anchors, no geometry), found by a walk that does not descend into one, so
  * the batched furniture pools (`envfurninst_*`) and per-object stabs that hang under a cell group go with it. Cell groups are top-level scene children
  * today (LandblockObjectStreamer.buildCellMesh addToScene); the walk does not depend on that.
  */
@@ -358,7 +381,6 @@ function stubRevert(name: string, holderJs: string, prop: string, extra = ''): s
 const SOM = `window.__ac.serverObjectManager`;
 const GAME_UI = `window.__ac.gameUI`;
 const SM = `window.__ac.sceneManager`;
-const SHADOW_MAP = `window.__ac.sceneManager.renderer.shadowMap`;
 
 const objectsAnim: Ablation = {
   name: 'objects.anim',
@@ -443,24 +465,26 @@ const renderNull: Ablation = {
 };
 
 /**
- * The emitter census, as a page expression: how many live emitters (`particles_<id>` roots, effects/SpellEffects.ts) there are and what state each is in, read from the scene. An emitter's
- * `drawRoot` (the root's first child, effects/ParticleSystem.ts) is hidden while the emitter is on the frozen path (degraded out beyond its degrade distance, or - in a build that has the
- * in-view rule - its cell out of view), so `frozen` counts hidden draw roots, `frozenView` those a build tagged `userData.frozenBy === 'view'`, `idle` visible ones with no instance to draw,
- * and `drawing` visible ones with at least one. `instances` and `draws` are the instances and the draws (meshes with a nonzero count) of the drawing emitters. Counts are context, never cost.
+ * The emitter census, as a page expression: how many live emitters (the handles of `ac.spellEffects.forEachSystem`, effects/SpellEffects.ts) there are and what state each is in. Three builds no particle meshes
+ * any more (C5a), so the per-emitter state is the root's own: `rootHidden` counts hidden roots (hidden or suspended owners), `frozen` the visible roots on the frozen path (degraded out
+ * beyond the degrade distance, or - in a build that has the in-view rule - their cell out of view; `userData.frozenBy`), `frozenView` those tagged 'view', and `drawing` the visible,
+ * unfrozen ones (acgl2 lays these out; an emitter with no live particle yet is counted too). `instances` and `draws` are acgl2's own books for the world emitters (`debugInstance().particles.stats`
+ * `instances` and `records`), 0 when the page has no instance. Counts are context, never cost.
  */
 export const PARTICLE_CENSUS_JS = `(() => {
-  const scene = window.__ac.sceneManager.scene;
-  const c = { total: 0, drawing: 0, frozen: 0, frozenView: 0, idle: 0, rootHidden: 0, instances: 0, draws: 0 };
-  scene.traverse((o) => {
-    if (!/^particles_/.test(o.name)) return;
+  const ac = window.__ac;
+  const c = { total: 0, drawing: 0, frozen: 0, frozenView: 0, rootHidden: 0, instances: 0, draws: 0 };
+  // C5c: an emitter is no scene node; SpellEffects.forEachSystem hands each system's handle (the same \`visible\` and \`userData.frozenBy\` the scene nodes carried).
+  if (ac.spellEffects) ac.spellEffects.forEachSystem((s, o) => {
     c.total++;
-    const dr = o.children[0];
     if (!o.visible) { c.rootHidden++; return; }
-    if (dr && dr.visible === false) { c.frozen++; if (o.userData && o.userData.frozenBy === 'view') c.frozenView++; return; }
-    let inst = 0, draws = 0;
-    if (dr) for (const m of dr.children) if (m.count > 0) { inst += m.count; draws++; }
-    if (inst > 0) { c.drawing++; c.instances += inst; c.draws += draws; } else c.idle++;
+    const by = o.userData && o.userData.frozenBy;
+    if (by) { c.frozen++; if (by === 'view') c.frozenView++; return; }
+    c.drawing++;
   });
+  const g = ac.acgl2 && typeof ac.acgl2.debugInstance === 'function' ? ac.acgl2.debugInstance() : null;
+  const st = g && g.particles ? g.particles.stats : null;
+  if (st) { c.instances = st.instances; c.draws = st.records; }
   return c;
 })()`;
 
@@ -473,544 +497,41 @@ const particlesHidden: Ablation = {
 };
 
 /**
- * objects.hidden. Writing `mesh.visible = false` once is NOT enough: the frame loop calls `ServerObjectManager.updateInteriorVisibility` every frame
- * (main.ts:22541, the stream phase, before the draw), which runs `applyVisibility` on EVERY object (ServerObjectManager.ts:2665-2677, :2309-2318:
- * `obj.mesh.visible = !hidden && !culled`) and so shows each hidden mesh again before it is drawn. The first live run saw exactly that: 6 of 10 meshes
- * hidden at apply, 24 draws per frame under them in base AND ablated, and every one visible again at revert (records.json, slice 3: restored 0).
- * So apply also replaces `applyVisibility` on the manager instance (an own property over the prototype method, the way the stub ablations patch a handle):
- * for a non-local-player object with a mesh the replacement does NOT call the real method (it would set `visible` true, and HiddenSubtreeMatrixSkip's
- * `visible` setter would then force a subtree matrix update on the stale hidden subtree, HiddenSubtreeMatrixSkip.ts:70-81, moving that walk into the stream
- * phase): it remembers the mesh's previous `visible` the first time it sees it, writes `visible = false` and returns. Every other call goes to the real
- * method. Revert removes the replacement (only while it is still the one installed; otherwise `replacedByGame` refuses the row) and then has the real
- * method re-derive each remembered object's visibility.
+ * objects.hidden. A server object is its ObjectRecord (C1b-3f-5): acgl2's object feed files and poses it only while `record.drawn` is true, so the row closes that draw gate
+ * (`record.drawn = false`) instead of hiding a node. An object in the Hidden-only state is filed frozen whatever `drawn` says (objectFeed.ts, the `rc.hidden` branch of `visible`), so the
+ * gate write also holds `record.hidden` false; revert has the game's own applyVisibility re-derive both. Writing it once is NOT enough: the frame loop calls `ServerObjectManager.updateInteriorVisibility` every frame
+ * (main.ts, the stream phase, before the draw), which runs `applyVisibility` on EVERY object and re-derives `record.drawn` (`!NoDraw && !culled`), so the gate would be open again before the
+ * feed runs. (The first live run of the three-era row saw exactly that with `mesh.visible`: 6 of 10 meshes hidden at apply, 24 draws per frame under them in base AND ablated.)
+ * So apply also replaces `applyVisibility` on the manager instance (an own property over the prototype method, the way the stub ablations patch a handle): for a non-local-player object
+ * with parts the replacement does NOT call the real method (it would open the gate again); it remembers the record's previous `drawn` (with its epoch, so a record handed back to the pool and
+ * reused by another object is never restored) the first time it sees it, writes `drawn = false` and returns. Every other call goes to the real method. Revert removes the replacement
+ * (only while it is still the one installed; otherwise `replacedByGame` refuses the row) and then has the real method re-derive each remembered object's `drawn`.
+ * What the row sheds: the feed's filing and posing of those objects and acgl2's draw of their parts, and every per-frame consumer that gates on `record.drawn` / `drewRecord`. It does NOT
+ * shed the objects' animation, physics or the manager's own per-frame work (objects.anim stubs the animation separately).
  */
-const OBJECTS_HIDDEN_APPLY = `const som = ${SOM};
-    if (som) for (const ob of som.getAllObjects().values()) if (ob && ob.mesh && rec.prev.has(ob.mesh)) rec.objs.add(ob);
+const OBJECTS_HIDDEN_APPLY = `${SERVER_OBJECT_RECORDS_JS}
+    const som = ${SOM};
+    rec.recPrev ||= new Map(); rec.recIds ||= new Set(); rec.objs ||= new Set();
+    const closeGate = (ob) => { const r = recOf(ob); if (!r) return; if (!rec.recPrev.has(r)) rec.recPrev.set(r, { v: r.drawn, epoch: r.epoch }); rec.recIds.add(recId(ob)); rec.objs.add(ob); r.drawn = false; r.hidden = false; };
+    if (som) for (const ob of remoteObjects(som)) closeGate(ob);
     if (som && !rec.stub) {
-      if (typeof som.applyVisibility !== 'function') throw new Error('objects.hidden: serverObjectManager.applyVisibility is missing (renamed?), so the game would show the objects again each frame');
+      if (typeof som.applyVisibility !== 'function') throw new Error('objects.hidden: serverObjectManager.applyVisibility is missing (renamed?), so the game would open the draw gate of the objects again each frame');
       rec.own = Object.prototype.hasOwnProperty.call(som, 'applyVisibility'); rec.fn = som.applyVisibility;
       rec.stub = function (ob) {
-        if (ob && ob.mesh && ob.guid !== this.localPlayerGuid) {
-          if (!rec.prev.has(ob.mesh)) rec.prev.set(ob.mesh, ob.mesh.visible);
-          rec.objs.add(ob); ob.mesh.visible = false;
-          return;
-        }
+        if (ob && ob.guid !== this.localPlayerGuid && recOf(ob)) { closeGate(ob); return; }
         return rec.fn.apply(this, arguments);
       };
       som.applyVisibility = rec.stub;
     }`;
 const OBJECTS_HIDDEN_REVERT = `const som = ${SOM};
     if (som && rec.stub) { if (som.applyVisibility === rec.stub) { if (rec.own) som.applyVisibility = rec.fn; else delete som.applyVisibility; } else replaced = true; }
-    if (som && typeof som.applyVisibility === 'function') for (const ob of rec.objs) { if (!ob.mesh) continue; const was = ob.mesh.visible; som.applyVisibility(ob); if (ob.mesh.visible !== was) owned.push(ob.mesh.uuid); }`;
+    if (rec.recPrev) for (const [r, p] of rec.recPrev) if (r.epoch === p.epoch && r.drawn === false && p.v) r.drawn = true;
+    if (som && typeof som.applyVisibility === 'function') for (const ob of rec.objs) { const r = ob.record; if (!r || r.geometry !== true) continue; const was = r.drawn; som.applyVisibility(ob); if (r.drawn !== was) owned.push('rec:' + (ob.guid >>> 0).toString(16)); }`;
 
-/**
- * objects.cullcasters-off: the A/B for perf-lab candidate doorway-cull-casters. Unlike the others it ADDS work: with the switch on (the default) the
- * doorway cull hides clipped furniture and object parts that cast a sun shadow for the world draw and lists them for the shadow pass
- * (dreamweave/gfx/shadows/live.ts cullHiddenCasters); the ablation puts the old keep-casters rule back through `acDebug.setCullCasters(false)`, so its
- * delta is the saving of the candidate (a positive delta reads "raises-cost"). Apply remembers the toggle's previous value (a no-argument call reports it)
- * and revert puts that value back, so a page already running with the toggle off is left that way.
- *
- * The control proves the toggle took effect AND that the shadow pass really draws what the cull hid: it counts the shadow pass's draws (three's
- * WebGLShadowMap calls renderBufferDirect with scene null) of meshes still carrying the cull's tag, which are exactly the revealed casters (the tag is
- * dropped by DoorwayRectCull.afterRender, after the render). With the candidate on and shadows live the count is above 0; ablated it must be 0. With no
- * shadow pass (Classic, or sun below the horizon) the base count is 0 and the row is refused as vacuous, which is correct: nothing was hidden there.
- */
-/** DOORWAY_CULLED_KEY (dreamweave/world/doorwayRectCull.ts); tests/verify-perf-ablate.ts pins that the two agree. */
-export const CULL_TAG_KEY = 'dwDoorwayCullEpoch';
-const CULL_CASTERS_NAME = 'objects.cullcasters-off';
 const AC_DEBUG = `window.acDebug`;
 
-const objectsCullCastersOff: Ablation = {
-  name: CULL_CASTERS_NAME,
-  addsWork: true,
-  describe: 'puts the old doorway-cull rule back: clipped furniture and object parts that cast a sun shadow are kept in the world draw instead of being culled and shown only to the shadow pass (acDebug.setCullCasters(false)); nothing else changes, so the row\'s delta is what the cull-casters candidate saves, and it needs a live shadow pass (High, sun up) to have anything to measure',
-  apply: `(() => {
-    const d = (${AC_DEBUG}); if (!d || typeof d.setCullCasters !== 'function') throw new Error(${JSON.stringify(CULL_CASTERS_NAME)} + ': acDebug.setCullCasters is missing (renamed, or the page predates the candidate)');
-    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(CULL_CASTERS_NAME)}]) return { already: true, touched: [] };
-    const was = d.setCullCasters().on;
-    S[${JSON.stringify(CULL_CASTERS_NAME)}] = { was };
-    const r = d.setCullCasters(false);
-    return { was, on: r.on, touched: [] };
-  })()`,
-  revert: `(() => {
-    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(CULL_CASTERS_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
-    const d = (${AC_DEBUG}); const r = d && typeof d.setCullCasters === 'function' ? d.setCullCasters(rec.was) : null;
-    delete S[${JSON.stringify(CULL_CASTERS_NAME)}];
-    return { restored: !!r && r.on === rec.was, replacedByGame: false, gameOwned: [] };
-  })()`,
-  control: {
-    quantity: 'shadow-pass draws per frame of casters the doorway cull hid for the world draw',
-    observe: `(async () => {
-      ${FRAMES_JS}
-      const r = window.__ac.sceneManager.renderer;
-      const own = Object.prototype.hasOwnProperty.call(r, 'renderBufferDirect'); const orig = r.renderBufferDirect; let n = 0;
-      r.renderBufferDirect = function (camera, scene, geometry, material, object, group) {
-        if (scene === null && object && object.userData && object.userData[${JSON.stringify(CULL_TAG_KEY)}] !== undefined) n++;
-        return orig.call(this, camera, scene, geometry, material, object, group);
-      };
-      const start = f0();
-      try { await frames(${CONTROL_FRAMES}); } finally { if (own) r.renderBufferDirect = orig; else delete r.renderBufferDirect; }
-      return n / ran(start);
-    })()`,
-    expect: { kind: 'zero' },
-  },
-};
-
 /**
- * (Every doorway row's base arm also opens with ?doorwayplanes=0 and ?backdropclip=0, as terrain.cull's does with ?backdropclip=0: the planes stage (PR #312) and the indoor backdrop clip (PR #343) are on by default and would hide more on top of the rule this row prices, and a row's base arm would change with the other rows selected. The doorway row deltas are STANDALONE (the other rules and planes held off in the base arm), so they must not be summed or read as what a rule buys in production: the planes row is the nearest to marginal-on-the-full-stack, but it too holds ?backdropclip=0 (the clip row prices the clip).)
- * doorway.flood: the perf-lab candidate doorway-flood (dreamweave/world/doorwayFlood.ts). The flood is ON by default (owner ruling 2026-12-06), so the row opens the page with ?doorwayflood=0&doorwayquery=0&doorclose=0 (baseParams: the base arm lacks the flood AND both occlusion rules, rule 1 turning on with the flood and rule 2 hiding rooms of its own, so the delta is the flood alone; apply refuses when either rule is on) and this entry turns it ON (a
- * removes-work entry like the hidden kinds: its delta is the cost of the interior draws the flood stops submitting, not a saving put back): walls, furniture and object
- * parts of a building seen from outdoors are tested against the rectangles of the retail portal walk through their own doorway instead of the union of every punch.
- * Apply remembers the toggle's override (`acDebug.setDoorwayFlood()` with no argument reports it) and answers `floodCulled`; it REFUSES when the flood culls
- * nothing at this spot (no open doorway with a room the walk does not reach), because the row would then measure the toggle, not the candidate. Revert puts
- * the override back (null follows the page switch).
- *
- * The control counts the interior draws the flood acts on: every renderBufferDirect call (a world draw, scene not null) of a mesh under a cell group held to the
- * doorway punch (userData.portalPunchClip, PortalPunch.ts CELL_CLIP_KEY): walls and furniture. With the flood on that count must drop by CONTROL_DROP; with no
- * clipped interior in view the base is 0 and the row is refused as vacuous.
- */
-const DOORWAY_FLOOD_NAME = 'doorway.flood';
-/** PortalPunch.ts CELL_CLIP_KEY: the userData flag on a cell group whose structure and furniture are held to the punch. tests/verify-perf-ablate.ts pins that the two agree. */
-export const CELL_CLIP_TAG_KEY = 'portalPunchClip';
-const FLOOD_CONTROL_DROP = 0.02;
-
-const doorwayFlood: Ablation = {
-  name: DOORWAY_FLOOD_NAME,
-  describe: 'turns the doorway flood ON (acDebug.setDoorwayFlood(true); the page is opened with ?doorwayflood=0, the flood being on by default): walls, furniture and object parts of a building seen from outdoors are tested against the rectangles of the retail portal walk through their own doorway instead of the union of every punch, so rooms the walk does not reach stop being drawn; the page is opened with both occlusion rules off too (?doorclose=0&doorwayquery=0), so only the flood changes; it refuses when the flood is already on in the page, either rule is on, the flood culls nothing at this spot or is in dry mode, and the control needs a doorway-clipped interior in view',
-  baseParams: [['doorwayflood', '0'], ['doorwayquery', '0'], ['doorclose', '0'], ['doorwayplanes', '0'], ['backdropclip', '0']],
-  apply: `(() => {
-    const d = (${AC_DEBUG}); if (!d || typeof d.setDoorwayFlood !== 'function') throw new Error(${JSON.stringify(DOORWAY_FLOOD_NAME)} + ': acDebug.setDoorwayFlood is missing (renamed, or the page predates the candidate)');
-    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(DOORWAY_FLOOD_NAME)}]) { const r0 = d.setDoorwayFlood(true); return { already: true, floodCulled: r0.floodCulled | 0, touched: [] }; }
-    const cur = d.setDoorwayFlood();
-    if (cur.on) throw new Error(${JSON.stringify(DOORWAY_FLOOD_NAME)} + ': the doorway flood is already on in the base arm (it is on by default), so the row would measure nothing: open the page with ?doorwayflood=0 (perf-ablate adds it unless --param doorwayflood= says otherwise)');
-    // Rule 1 needs the flood and rule 2 hides rooms of its own: either one live in the base arm would be switched on (rule 1) or priced (rule 2) by this row too.
-    for (const [fn, label] of [['setDoorClose', 'rule 1 (?doorclose=0)'], ['setDoorwayQuery', 'rule 2 (?doorwayquery=0)'], ['setDoorwayPlanes', 'the planes stage (?doorwayplanes=0)']]) {
-      const rs = typeof d[fn] === 'function' ? d[fn]() : null;
-      if (rs && rs.on && !rs.dry) throw new Error(${JSON.stringify(DOORWAY_FLOOD_NAME)} + ': ' + label + ' is on in the base arm, so the row would price it together with the flood (rule 1 turns on with the flood; both rules and the planes stage are on by default): open the page with ?doorclose=0&doorwayquery=0&doorwayplanes=0 (perf-ablate adds them unless --param says otherwise)');
-    }
-    const was = cur.override;
-    const r = d.setDoorwayFlood(true);
-    if (r.dry) { d.setDoorwayFlood(was === undefined ? null : was); throw new Error(${JSON.stringify(DOORWAY_FLOOD_NAME)} + ': the flood is in dry mode (?doorwayflooddry=1 or setDoorwayFlood(on, true)): it computes and tags but hides nothing, so the row would measure nothing; open the page without ?doorwayflooddry'); }
-    if (!((r.floodCulled | 0) > 0)) { d.setDoorwayFlood(was === undefined ? null : was); throw new Error(${JSON.stringify(DOORWAY_FLOOD_NAME)} + ': the flood culled nothing at this spot (floodGates ' + (r.floodGates | 0) + ', floodRooms ' + (r.floodRooms | 0) + ', floodFallbackGates ' + (r.floodFallbackGates | 0) + '): no open doorway has a room the walk does not reach, so the row would measure nothing'); }
-    S[${JSON.stringify(DOORWAY_FLOOD_NAME)}] = { was: was === undefined ? null : was };
-    return { was: was === undefined ? null : was, on: r.on, floodCulled: r.floodCulled | 0, floodGates: r.floodGates | 0, floodRooms: r.floodRooms | 0, touched: [] };
-  })()`,
-  revert: `(() => {
-    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(DOORWAY_FLOOD_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
-    const d = (${AC_DEBUG}); const r = d && typeof d.setDoorwayFlood === 'function' ? d.setDoorwayFlood(rec.was) : null;
-    delete S[${JSON.stringify(DOORWAY_FLOOD_NAME)}];
-    return { restored: !!r && r.override === rec.was, replacedByGame: false, gameOwned: [] };
-  })()`,
-  control: {
-    quantity: 'world draws per frame of meshes under a cell group held to the doorway punch (the interior walls and furniture the flood acts on)',
-    observe: `(async () => {
-      ${FRAMES_JS}
-      const r = window.__ac.sceneManager.renderer;
-      const own = Object.prototype.hasOwnProperty.call(r, 'renderBufferDirect'); const orig = r.renderBufferDirect; let n = 0;
-      r.renderBufferDirect = function (camera, scene, geometry, material, object, group) {
-        if (scene !== null) { for (let p = object; p; p = p.parent) { if (p.userData && p.userData[${JSON.stringify(CELL_CLIP_TAG_KEY)}] === true) { n++; break; } } }
-        return orig.call(this, camera, scene, geometry, material, object, group);
-      };
-      const start = f0();
-      try { await frames(${CONTROL_FRAMES}); } finally { if (own) r.renderBufferDirect = orig; else delete r.renderBufferDirect; }
-      return n / ran(start);
-    })()`,
-    expect: { kind: 'dropBy', frac: FLOOD_CONTROL_DROP },
-  },
-};
-
-/**
- * (Every doorway row's base arm also opens with ?doorwayplanes=0 and ?backdropclip=0, as terrain.cull's does with ?backdropclip=0: the planes stage (PR #312) and the indoor backdrop clip (PR #343) are on by default and would hide more on top of the rule this row prices, and a row's base arm would change with the other rows selected. The doorway row deltas are STANDALONE (the other rules and planes held off in the base arm), so they must not be summed or read as what a rule buys in production: the planes row is the nearest to marginal-on-the-full-stack, but it too holds ?backdropclip=0 (the clip row prices the clip).)
- * doorway.query: the perf-lab candidate doorway-occlusion rule 2 (dreamweave/world/doorwayQuery.ts), measured ON TOP of the doorway flood: the flood must already be
- * on and live (it is on by default; the page is opened with `?doorwayquery=0&doorclose=0` through baseParams, so BOTH arms run the flood, rule 1 is off in both, and only the ablated arm runs rule 2; apply refuses when rule 1 is on), and this entry turns the rule on (`acDebug.setDoorwayQuery(true, false)`):
- * a doorway whose portal-punch mark draw reads zero samples opens nothing, so the rooms only it reaches stop being drawn. A removes-work entry. Apply remembers the
- * override and the dry flag, REFUSES when the rule is already on in the page (the base arm must lack it), when the flood is off or dry (the row would price the flood, or nothing), and when the watchdog had already latched the manager off.
- * Revert answers the manager's counters (`queryStats`, read BEFORE the rule is switched off): they ride in each slice's `revertInfo` in records.json, which is where the
- * night script reads `watchdog`, `suspendedDraws` and `skippedForeign` to decide whether a run is valid.
- *
- * The control cannot wrap `renderBufferDirect` (the manager suspends itself while another tool wraps it, which would switch the rule off and read as "no effect"), so it
- * counts from the cull's own stats, no wrapper: interior meshes the cull considered and did not hide, (clippedMeshes - culled) + (furnitureClipped - furnitureCulled) +
- * (objectPartsClipped - objectPartsCulled), read once per animation frame for CONTROL_FRAMES frames. With the rule on that count must drop by QUERY_CONTROL_DROP.
- */
-const DOORWAY_QUERY_NAME = 'doorway.query';
-const QUERY_CONTROL_DROP = 0.02;
-
-const doorwayQuery: Ablation = {
-  name: DOORWAY_QUERY_NAME,
-  describe: 'turns doorway occlusion rule 2 ON (acDebug.setDoorwayQuery(true, false); the page is opened with ?doorwayquery=0, the rule being on by default) on top of the doorway flood, which must be on in the page (its default; never --param doorwayflood=0): a doorway whose portal-punch mark draw reads zero samples opens nothing, so the walls, furniture and object parts only it reaches stop being drawn; rule 1 is held off in both arms (?doorclose=0); it refuses when the rule is already on in the page, rule 1 is on, the flood is off or dry or the watchdog already latched the queries off, and the control needs interior meshes held to a punch in view',
-  baseParams: [['doorwayquery', '0'], ['doorclose', '0'], ['doorwayplanes', '0'], ['backdropclip', '0']],
-  apply: `(() => {
-    const d = (${AC_DEBUG}); if (!d || typeof d.setDoorwayQuery !== 'function' || typeof d.setDoorwayFlood !== 'function') throw new Error(${JSON.stringify(DOORWAY_QUERY_NAME)} + ': acDebug.setDoorwayQuery or setDoorwayFlood is missing (renamed, or the page predates the candidate)');
-    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(DOORWAY_QUERY_NAME)}]) { const r0 = d.setDoorwayQuery(true, false); return { already: true, queryHiddenGates: r0.queryHiddenGates | 0, touched: [] }; }
-    const fl = d.setDoorwayFlood();
-    if (!fl.on || fl.dry) throw new Error(${JSON.stringify(DOORWAY_QUERY_NAME)} + ': the doorway flood is ' + (fl.dry ? 'in dry mode' : 'off') + ': the row is measured on top of a live flood (on by default; the page must not be opened with ?doorwayflood=0), otherwise it would price the flood');
-    const r1 = typeof d.setDoorClose === 'function' ? d.setDoorClose() : null;
-    if (r1 && r1.on && !r1.dry) throw new Error(${JSON.stringify(DOORWAY_QUERY_NAME)} + ': rule 1 is on in the base arm (it is on by default), so the row would price it too: open the page with ?doorclose=0 (perf-ablate adds it unless --param doorclose= says otherwise)');
-    const ps = typeof d.setDoorwayPlanes === 'function' ? d.setDoorwayPlanes() : null;
-    if (ps && ps.on && !ps.dry) throw new Error(${JSON.stringify(DOORWAY_QUERY_NAME)} + ': the planes stage is on in the base arm (on by default), so the row would price it together with the rule: open the page with ?doorwayplanes=0 (perf-ablate adds it unless --param doorwayplanes= says otherwise)');
-    const was = d.setDoorwayQuery();
-    if (was.on && !was.dry) throw new Error(${JSON.stringify(DOORWAY_QUERY_NAME)} + ': rule 2 is already on in the base arm (it is on by default), so the row would measure nothing: open the page with ?doorwayquery=0 (perf-ablate adds it unless --param doorwayquery= says otherwise)');
-    const wasOverride = was.override === undefined ? null : was.override; const wasDry = !!was.dry;
-    const r = d.setDoorwayQuery(true, false);
-    if (r.queries && r.queries.watchdog) { d.setDoorwayQuery(wasOverride, wasDry); throw new Error(${JSON.stringify(DOORWAY_QUERY_NAME)} + ': the watchdog already latched the queries off (no answer ever came back): the row would measure nothing'); }
-    S[${JSON.stringify(DOORWAY_QUERY_NAME)}] = { override: wasOverride, dry: wasDry };
-    return { was: wasOverride, wasDry, on: r.on, queryGates: r.queryGates | 0, queryHiddenGates: r.queryHiddenGates | 0, touched: [] };
-  })()`,
-  revert: `(() => {
-    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(DOORWAY_QUERY_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
-    const d = (${AC_DEBUG});
-    const before = d && typeof d.setDoorwayQuery === 'function' ? d.setDoorwayQuery() : null;
-    const queryStats = before && before.queries ? { watchdog: !!before.queries.watchdog, suspendedDraws: before.queries.suspendedDraws | 0, skippedForeign: before.queries.skippedForeign | 0, issued: before.queries.issued | 0, results: before.queries.results | 0, queryHiddenGates: before.queryHiddenGates | 0 } : null;
-    const r = d && typeof d.setDoorwayQuery === 'function' ? d.setDoorwayQuery(rec.override, rec.dry) : null;
-    delete S[${JSON.stringify(DOORWAY_QUERY_NAME)}];
-    return { restored: !!r && r.override === rec.override, replacedByGame: false, gameOwned: [], queryStats };
-  })()`,
-  control: {
-    quantity: 'interior meshes held to a doorway punch that the cull considered and did not hide, per frame (clipped walls + furniture + object parts minus those hidden)',
-    observe: `(async () => {
-      const d = (${AC_DEBUG}); if (!d || typeof d.setDoorwayFlood !== 'function') throw new Error('observe: acDebug.setDoorwayFlood is missing');
-      let sum = 0, n = 0;
-      for (let i = 0; i < ${CONTROL_FRAMES}; i++) {
-        await new Promise((res) => requestAnimationFrame(() => res()));
-        const s = d.setDoorwayFlood();
-        sum += ((s.clippedMeshes | 0) - (s.culled | 0)) + ((s.furnitureClipped | 0) - (s.furnitureCulled | 0)) + ((s.objectPartsClipped | 0) - (s.objectPartsCulled | 0)); n++;
-      }
-      return n ? sum / n : 0;
-    })()`,
-    expect: { kind: 'dropBy', frac: QUERY_CONTROL_DROP },
-  },
-};
-
-/**
- * doorway.planes: the second stage of the doorway cull (dreamweave/world/portalViews.ts, PR #312), measured ON TOP of whatever the page runs, the indoor backdrop clip held off (the flood and both occlusion rules are on by default).
- * The stage is ON by default in DreamWeave (owner ruling after the PR #312 live proof), so the row opens the page with ?doorwayplanes=0 (baseParams: off in the base arm, and the config kill
- * switch cannot turn it on), as terrain.cull does. This entry turns the stage on (`acDebug.setDoorwayPlanes(true, false)`): walls, furniture and
- * object parts the rectangle cull KEPT are tested again from their true bound against the doorway as world half-spaces, behind-the-eye bounds included. A removes-work entry. Apply remembers
- * the override and the dry flag, and REFUSES when the stage is already on in the page (the base arm must lack it: it is on by default, so ?doorwayplanes=0 opens it off), when the page is in dry mode (`?doorwayplanesdry=1`: it tags and hides nothing), and
- * when the stage culls nothing at this spot (`planesCulled` 0: indoors, no doorway in view, or nothing left for it to hide), because the row would then measure the toggle, not the stage.
- * Revert puts the override and dry flag back and answers the stage's counters read BEFORE the switch-off (`planesStats`), which ride in each slice's `revertInfo`.
- *
- * The control reads the cull's own counts, as doorway.query does (no renderBufferDirect wrapper, so no mesh counts of the scene are involved): interior meshes held to a punch that the cull
- * considered and did not hide, (clippedMeshes - culled) + (furnitureClipped - furnitureCulled) + (objectPartsClipped - objectPartsCulled); `planesCulled` is a subset of the culled counters, so with
- * the stage on that count must drop by PLANES_CONTROL_DROP. The scene fingerprint carries the stage's switch as one scalar handle (`acDebug.doorwayPlanes`: override/dry), so a revert that leaves
- * the override behind fails the restore check.
- */
-const DOORWAY_PLANES_NAME = 'doorway.planes';
-const PLANES_CONTROL_DROP = 0.02;
-
-const doorwayPlanes: Ablation = {
-  name: DOORWAY_PLANES_NAME,
-  baseParams: [['doorwayplanes', '0'], ['backdropclip', '0']],
-  describe: 'turns the doorway planes stage ON (acDebug.setDoorwayPlanes(true, false); the page is opened with ?doorwayplanes=0, the stage being on by default) on top of the cull the page runs (flood and rules as they default, the indoor backdrop clip held off): the walls, furniture and object parts the rectangle cull kept are tested again from their true bound against the doorway as world half-spaces, behind-the-eye bounds included, and the ones outside every opening stop being drawn; it refuses when the stage is already on in the page (it is on by default), the page is in dry mode (?doorwayplanesdry=1) or the stage culls nothing at this spot, and the control needs interior meshes held to a punch in view',
-  apply: `(() => {
-    const d = (${AC_DEBUG}); if (!d || typeof d.setDoorwayPlanes !== 'function') throw new Error(${JSON.stringify(DOORWAY_PLANES_NAME)} + ': acDebug.setDoorwayPlanes is missing (renamed, or the page predates the candidate)');
-    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(DOORWAY_PLANES_NAME)}]) { const r0 = d.setDoorwayPlanes(true, false); return { already: true, planesCulled: r0.planesCulled | 0, touched: [] }; }
-    const was = d.setDoorwayPlanes();
-    if (was.on && !was.dry) throw new Error(${JSON.stringify(DOORWAY_PLANES_NAME)} + ': the doorway planes stage is already on in the base arm (it is on by default), so the row would measure nothing: open the page with ?doorwayplanes=0 (perf-ablate adds it unless --param doorwayplanes= says otherwise)');
-    const wasOverride = was.override === undefined ? null : was.override; const wasDry = !!was.dry;
-    const r = d.setDoorwayPlanes(true, false);
-    if (r.dry) { d.setDoorwayPlanes(wasOverride, wasDry); throw new Error(${JSON.stringify(DOORWAY_PLANES_NAME)} + ': the stage is in dry mode (?doorwayplanesdry=1): it tags and hides nothing, so the row would measure nothing; open the page without ?doorwayplanesdry'); }
-    if (!((r.planesCulled | 0) > 0)) { d.setDoorwayPlanes(wasOverride, wasDry); throw new Error(${JSON.stringify(DOORWAY_PLANES_NAME)} + ': the planes stage culled nothing at this spot (planesOpenings ' + (r.planesOpenings | 0) + ', clippedMeshes ' + (r.clippedMeshes | 0) + '): indoors, no doorway in view, or nothing left for it to hide, so the row would measure nothing'); }
-    S[${JSON.stringify(DOORWAY_PLANES_NAME)}] = { override: wasOverride, dry: wasDry };
-    return { was: wasOverride, wasDry, on: r.on, planesCulled: r.planesCulled | 0, planesBehindResolved: r.planesBehindResolved | 0, planesOpenings: r.planesOpenings | 0, touched: [] };
-  })()`,
-  revert: `(() => {
-    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(DOORWAY_PLANES_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
-    const d = (${AC_DEBUG});
-    const before = d && typeof d.setDoorwayPlanes === 'function' ? d.setDoorwayPlanes() : null;
-    const planesStats = before ? { planesCulled: before.planesCulled | 0, planesBehindResolved: before.planesBehindResolved | 0, planesOpenings: before.planesOpenings | 0, culled: before.culled | 0 } : null;
-    const r = d && typeof d.setDoorwayPlanes === 'function' ? d.setDoorwayPlanes(rec.override, rec.dry) : null;
-    delete S[${JSON.stringify(DOORWAY_PLANES_NAME)}];
-    return { restored: !!r && r.override === rec.override, replacedByGame: false, gameOwned: [], planesStats };
-  })()`,
-  control: {
-    quantity: 'interior meshes held to a doorway punch that the cull considered and did not hide, per frame (clipped walls + furniture + object parts minus those hidden)',
-    observe: `(async () => {
-      const d = (${AC_DEBUG}); if (!d || typeof d.setDoorwayPlanes !== 'function') throw new Error('observe: acDebug.setDoorwayPlanes is missing');
-      let sum = 0, n = 0;
-      for (let i = 0; i < ${CONTROL_FRAMES}; i++) {
-        await new Promise((res) => requestAnimationFrame(() => res()));
-        const s = d.setDoorwayPlanes();
-        sum += ((s.clippedMeshes | 0) - (s.culled | 0)) + ((s.furnitureClipped | 0) - (s.furnitureCulled | 0)) + ((s.objectPartsClipped | 0) - (s.objectPartsCulled | 0)); n++;
-      }
-      return n ? sum / n : 0;
-    })()`,
-    expect: { kind: 'dropBy', frac: PLANES_CONTROL_DROP },
-  },
-};
-
-/**
- * (Every doorway row's base arm also opens with ?doorwayplanes=0 and ?backdropclip=0, as terrain.cull's does with ?backdropclip=0: the planes stage (PR #312) and the indoor backdrop clip (PR #343) are on by default and would hide more on top of the rule this row prices, and a row's base arm would change with the other rows selected. The doorway row deltas are STANDALONE (the other rules and planes held off in the base arm), so they must not be summed or read as what a rule buys in production: the planes row is the nearest to marginal-on-the-full-stack, but it too holds ?backdropclip=0 (the clip row prices the clip).)
- * doorway.doorclose: the perf-lab candidate doorway-occlusion rule 1 (dreamweave/world/doorwayDoors.ts), measured ON TOP of the doorway flood: the flood must already be on and live
- * (it is on by default; the page is opened with `?doorclose=0&doorwayquery=0` through baseParams, so BOTH arms run the flood, rule 2 is off in both, and only the ablated arm runs rule 1; apply refuses when rule 2 is on), and this entry turns the rule on (`acDebug.setDoorClose(true, false)`): a closed, opaque door
- * blocks its doorway, so the walls, furniture and object parts behind it lose their rectangle and stop being drawn (the door's own parts and the punch stay). A removes-work entry.
- * Apply remembers the override and the dry flag, and REFUSES (restoring them) when the rule is already on in the page (the base arm must lack it), when the flood is off or dry (the row would price the flood, or nothing), or when the cull counts no
- * gate a closed door blocks at this spot (`doorBlockedGates` is 0 after the cull has run enough updates for the door hysteresis, up to 5 calls: the rule has nothing to act on, so the row would measure the toggle).
- * Revert answers `doorStats` (the cull's own `doorBlockedGates`, `doorsClosed`, `doorsPaired`, `doorsSeeThrough`, `culled`, read BEFORE the rule is switched off): they ride in each
- * slice's `revertInfo` in records.json, which is where the night script checks that the rule engaged in every ablated slice.
- *
- * The control counts from the cull's own stats (no renderBufferDirect wrapper, so nothing else changes): interior meshes the cull considered and did not hide,
- * (clippedMeshes - culled) + (furnitureClipped - furnitureCulled) + (objectPartsClipped - objectPartsCulled), once per animation frame for CONTROL_FRAMES frames. With the rule on that
- * count must drop by DOORCLOSE_CONTROL_DROP: rooms stripped by the cull itself, with closed gates counted at apply (after the hysteresis updates).
- */
-const DOORWAY_DOORCLOSE_NAME = 'doorway.doorclose';
-const DOORCLOSE_CONTROL_DROP = 0.02;
-
-const doorwayDoorclose: Ablation = {
-  name: DOORWAY_DOORCLOSE_NAME,
-  describe: 'turns doorway occlusion rule 1 ON (acDebug.setDoorClose(true, false); the page is opened with ?doorclose=0, the rule being on by default) on top of the doorway flood, which must be on in the page (its default; never --param doorwayflood=0): a closed, opaque door blocks its doorway, so the walls, furniture and object parts behind it stop being drawn; rule 2 is held off in both arms (?doorwayquery=0); it refuses when the rule is already on in the page, rule 2 is on, the flood is off or dry or the cull counts no gate a closed door blocks here, and the control needs interior meshes held to a punch in view',
-  baseParams: [['doorclose', '0'], ['doorwayquery', '0'], ['doorwayplanes', '0'], ['backdropclip', '0']],
-  apply: `(() => {
-    const d = (${AC_DEBUG}); if (!d || typeof d.setDoorClose !== 'function' || typeof d.setDoorwayFlood !== 'function') throw new Error(${JSON.stringify(DOORWAY_DOORCLOSE_NAME)} + ': acDebug.setDoorClose or setDoorwayFlood is missing (renamed, or the page predates the candidate)');
-    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(DOORWAY_DOORCLOSE_NAME)}]) { const r0 = d.setDoorClose(true, false); return { already: true, doorBlockedGates: r0.doorBlockedGates | 0, touched: [] }; }
-    const fl = d.setDoorwayFlood();
-    if (!fl.on || fl.dry) throw new Error(${JSON.stringify(DOORWAY_DOORCLOSE_NAME)} + ': the doorway flood is ' + (fl.dry ? 'in dry mode' : 'off') + ': the row is measured on top of a live flood (on by default; the page must not be opened with ?doorwayflood=0), otherwise it would price the flood');
-    const r2 = typeof d.setDoorwayQuery === 'function' ? d.setDoorwayQuery() : null;
-    if (r2 && r2.on && !r2.dry) throw new Error(${JSON.stringify(DOORWAY_DOORCLOSE_NAME)} + ': rule 2 is on in the base arm (it is on by default), so the row would price it too: open the page with ?doorwayquery=0 (perf-ablate adds it unless --param doorwayquery= says otherwise)');
-    const ps = typeof d.setDoorwayPlanes === 'function' ? d.setDoorwayPlanes() : null;
-    if (ps && ps.on && !ps.dry) throw new Error(${JSON.stringify(DOORWAY_DOORCLOSE_NAME)} + ': the planes stage is on in the base arm (on by default), so the row would price it together with the rule: open the page with ?doorwayplanes=0 (perf-ablate adds it unless --param doorwayplanes= says otherwise)');
-    const was = d.setDoorClose();
-    if (was.on && !was.dry) throw new Error(${JSON.stringify(DOORWAY_DOORCLOSE_NAME)} + ': rule 1 is already on in the base arm (it is on by default), so the row would measure nothing: open the page with ?doorclose=0 (perf-ablate adds it unless --param doorclose= says otherwise)');
-    const wasOverride = was.override === undefined ? null : was.override; const wasDry = !!was.dry;
-    let r = d.setDoorClose(true, false);
-    // Each call re-runs the cull once, and the door tracker needs DOOR_CLOSE_AFTER_FRAMES (2) updates in a row with the rule on before it counts a closed door and pairs a gate: a cold page reads 0 after the first.
-    for (let i = 0; i < 4 && !((r.doorBlockedGates | 0) > 0); i++) r = d.setDoorClose(true, false);
-    if (!((r.doorBlockedGates | 0) > 0)) { d.setDoorClose(wasOverride, wasDry); throw new Error(${JSON.stringify(DOORWAY_DOORCLOSE_NAME)} + ': the cull counts no gate a closed door blocks at this spot (doors ' + (r.doors | 0) + ', closed ' + (r.doorsClosed | 0) + ', paired ' + (r.doorsPaired | 0) + ', see-through ' + (r.doorsSeeThrough | 0) + '): the rule has nothing to act on, so the row would measure nothing'); }
-    S[${JSON.stringify(DOORWAY_DOORCLOSE_NAME)}] = { override: wasOverride, dry: wasDry };
-    return { was: wasOverride, wasDry, on: r.on, doors: r.doors | 0, doorsClosed: r.doorsClosed | 0, doorsPaired: r.doorsPaired | 0, doorBlockedGates: r.doorBlockedGates | 0, touched: [] };
-  })()`,
-  revert: `(() => {
-    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(DOORWAY_DOORCLOSE_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
-    const d = (${AC_DEBUG});
-    const before = d && typeof d.setDoorClose === 'function' ? d.setDoorClose() : null;
-    const doorStats = before ? { doorBlockedGates: before.doorBlockedGates | 0, doorsClosed: before.doorsClosed | 0, doorsPaired: before.doorsPaired | 0, doorsSeeThrough: before.doorsSeeThrough | 0, culled: before.culled | 0, on: !!before.on, dry: !!before.dry } : null;
-    const r = d && typeof d.setDoorClose === 'function' ? d.setDoorClose(rec.override, rec.dry) : null;
-    delete S[${JSON.stringify(DOORWAY_DOORCLOSE_NAME)}];
-    return { restored: !!r && r.override === rec.override, replacedByGame: false, gameOwned: [], doorStats };
-  })()`,
-  control: {
-    quantity: 'interior meshes held to a doorway punch that the cull considered and did not hide, per frame (clipped walls + furniture + object parts minus those hidden)',
-    observe: `(async () => {
-      const d = (${AC_DEBUG}); if (!d || typeof d.setDoorwayFlood !== 'function') throw new Error('observe: acDebug.setDoorwayFlood is missing');
-      let sum = 0, n = 0;
-      for (let i = 0; i < ${CONTROL_FRAMES}; i++) {
-        await new Promise((res) => requestAnimationFrame(() => res()));
-        const s = d.setDoorwayFlood();
-        sum += ((s.clippedMeshes | 0) - (s.culled | 0)) + ((s.furnitureClipped | 0) - (s.furnitureCulled | 0)) + ((s.objectPartsClipped | 0) - (s.objectPartsCulled | 0)); n++;
-      }
-      return n ? sum / n : 0;
-    })()`,
-    expect: { kind: 'dropBy', frac: DOORCLOSE_CONTROL_DROP },
-  },
-};
-
-/**
- * Real shadow caster draws per frame: every renderBufferDirect call made while three's `shadowMap.render` is on the stack (the sun pass's cascades;
- * every caster draw comes from dreamweave/gfx/shadows/pass.ts drawCascade, and three's own call inside the carrier render draws nothing). The observation
- * wraps `shadowMap.render` for CONTROL_FRAMES frames and puts it back, so with the ablation applied it wraps the stub and counts 0; with shadows
- * inactive (the sun under SH_STRENGTH_FLOOR, a sealed interior, a preset without shadows) nothing calls it and the base reads 0, which judgeControl
- * refuses as vacuous.
- */
-const OBSERVE_SHADOW_DRAWS_JS = `(async () => {
-    ${FRAMES_JS}
-    const r = window.__ac.sceneManager.renderer; const sm = r.shadowMap;
-    if (!sm || typeof sm.render !== 'function') throw new Error('observe: renderer.shadowMap.render is missing');
-    const ownSm = Object.prototype.hasOwnProperty.call(sm, 'render'); const origSm = sm.render;
-    const ownR = Object.prototype.hasOwnProperty.call(r, 'renderBufferDirect'); const origR = r.renderBufferDirect;
-    let inShadow = 0, n = 0;
-    sm.render = function () { inShadow++; try { return origSm.apply(this, arguments); } finally { inShadow--; } };
-    r.renderBufferDirect = function () { if (inShadow) n++; return origR.apply(this, arguments); };
-    const start = f0();
-    try { await frames(${CONTROL_FRAMES}); } finally {
-      if (ownSm) sm.render = origSm; else delete sm.render;
-      if (ownR) r.renderBufferDirect = origR; else delete r.renderBufferDirect;
-    }
-    return n / ran(start);
-  })()`;
-
-const shadowsOff: Ablation = {
-  name: 'shadows.off',
-  describe: 'skips the sun shadow caster pass: renderer.shadowMap.render, which drawCascade (pass.ts) calls once per cascade render (near and far), is replaced by a no-op, so no caster is drawn into either map (three\'s own call in the carrier render draws nothing); the gfx hook, the cascade fit, the receiver sampling and the maps themselves stay (the maps go stale), so the row prices the caster draws only; after revert the far cascade can be up to SH_FAR_EVERY (4) frames stale, which the per-slice settle (perf-ablate-lib.ts:99, DEFAULT_SETTLE_MS 400 ms at perf-ablate.ts:48, about 16-24 frames) covers; a --settle-ms under about 100 ms would not; it reads 0 and is refused when shadows were not active in the base slices (night, sealed interior, a preset without shadows)',
-  apply: stubApply('shadows.off', SHADOW_MAP, 'render', `function () { window.__perfAbl['shadows.off'].swallowed++; }`),
-  revert: stubRevert('shadows.off', SHADOW_MAP, 'render'),
-  control: { quantity: 'shadow caster draws per frame', observe: OBSERVE_SHADOW_DRAWS_JS, expect: { kind: 'zero' } },
-};
-
-/**
- * The light-source ablations (lights.weapons.off, lights.setup.off, lights.all.off, shadows+lights.off). They flip the game's own debug switches through
- * `__ac.gfxDebug.set` (the same handle gfx-ab drives): `weaponLights` (weapon and missile lights) and `setupLights` (the retail Setup lights: torches, braziers
- * and every physics object's own lights, DatLightBudget). Both switches are module state, not scene state, so there is nothing for the scene fingerprint to
- * compare: the revert asks the report (`gfxDebug.info().lights`) whether each switch is back where apply found it, and answers `restored: false` when not.
- * The controls read the same report: `weapons` (lights the weapon tracker holds) and `setup` (Setup lights the last budget pass enabled), once per animation
- * frame for CONTROL_FRAMES frames. A page with no Enhanced graphics (no gfxDebug, or a switch that answers false) throws instead of measuring nothing.
- */
-const lightsInfoJs = (expr: string, what: string): string => `(async () => {
-    ${FRAMES_JS}
-    const g = window.__ac.gfxDebug; if (!g || typeof g.info !== 'function') throw new Error('observe: __ac.gfxDebug is missing (Enhanced graphics is not installed on this page)');
-    let sum = 0, n = 0;
-    for (let i = 0; i < ${CONTROL_FRAMES}; i++) {
-      await frames(1);
-      const l = g.info().lights;
-      if (!l || typeof l.weapons !== 'number' || typeof l.setup !== 'number') throw new Error('observe: gfxDebug.info().lights is missing or malformed (' + ${JSON.stringify(what)} + ')');
-      sum += (${expr}); n++;
-    }
-    return sum / n;
-  })()`;
-
-/** Flip the named gfxDebug switches off, remembering where each was (the report's `<which>Enabled`). Throws (nothing recorded) when the handle or a switch is missing. */
-function lightSwitchApply(name: string, switches: ReadonlyArray<readonly [string, string]>): string {
-  return `(() => {
-    const g = window.__ac.gfxDebug; if (!g || typeof g.set !== 'function' || typeof g.info !== 'function') throw new Error(${JSON.stringify(name)} + ': __ac.gfxDebug is missing (Enhanced graphics is not installed on this page)');
-    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(name)}]) return { already: true, touched: [] };
-    const l0 = g.info().lights; if (!l0) throw new Error(${JSON.stringify(name)} + ': gfxDebug.info().lights is missing');
-    const sw = ${JSON.stringify(switches)}; const prev = {};
-    for (const [sw1, flag] of sw) { if (typeof l0[flag] !== 'boolean') throw new Error(${JSON.stringify(name)} + ': info().lights.' + flag + ' is missing'); prev[sw1] = l0[flag]; }
-    S[${JSON.stringify(name)}] = { prev, swallowed: 0 };
-    for (const [sw1] of sw) if (g.set(sw1, false) !== true) { for (const k of Object.keys(prev)) g.set(k, prev[k]); delete S[${JSON.stringify(name)}]; throw new Error(${JSON.stringify(name)} + ': gfxDebug.set(' + sw1 + ') is not a known switch'); }
-    return { switched: sw.map((x) => x[0]), touched: [] };
-  })()`;
-}
-
-function lightSwitchRevert(name: string, switches: ReadonlyArray<readonly [string, string]>): string {
-  return `(() => {
-    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(name)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
-    const g = window.__ac.gfxDebug; let ok = true;
-    if (g) {
-      for (const k of Object.keys(rec.prev)) g.set(k, rec.prev[k]);
-      const l = g.info().lights; for (const [sw1, flag] of ${JSON.stringify(switches)}) if (!l || l[flag] !== rec.prev[sw1]) ok = false;
-    } else ok = false;
-    delete S[${JSON.stringify(name)}]; return { restored: ok, replacedByGame: !ok, swallowed: 0, mergedKeys: 0, gameOwned: [] };
-  })()`;
-}
-
-const WEAPON_SW = [['weaponLights', 'weaponsEnabled']] as const;
-const SETUP_SW = [['setupLights', 'setupEnabled']] as const;
-const BOTH_SW = [...WEAPON_SW, ...SETUP_SW] as const;
-
-const lightsWeaponsOff: Ablation = {
-  name: 'lights.weapons.off',
-  describe: 'turns the weapon and missile lights off (gfxDebug weaponLights: the Enhanced light set keeps the outdoor static lamps, the weapon tracker is emptied); the retail Setup lights (torches, braziers, object lights) and the sun shadows are not touched',
-  apply: lightSwitchApply('lights.weapons.off', WEAPON_SW),
-  revert: lightSwitchRevert('lights.weapons.off', WEAPON_SW),
-  control: { quantity: 'weapon lights held (gfxDebug.info().lights.weapons)', observe: lightsInfoJs('l.weapons', 'weapons'), expect: { kind: 'zero' } },
-};
-
-const lightsSetupOff: Ablation = {
-  name: 'lights.setup.off',
-  describe: 'turns the retail Setup (DAT) lights off (gfxDebug setupLights: DatLightBudget enables none of the cells\' static torches and braziers nor any object\'s own Setup lights; the fixed light total keeps its fillers so no program recompiles); the weapon lights, the Enhanced outdoor lamps and the sun shadows are not touched',
-  apply: lightSwitchApply('lights.setup.off', SETUP_SW),
-  revert: lightSwitchRevert('lights.setup.off', SETUP_SW),
-  control: { quantity: 'Setup lights enabled (gfxDebug.info().lights.setup)', observe: lightsInfoJs('l.setup', 'setup'), expect: { kind: 'zero' } },
-};
-
-const lightsAllOff: Ablation = {
-  name: 'lights.all.off',
-  describe: 'turns both light sources off at once: the weapon and missile lights and the retail Setup lights (the two switches above); the outdoor static lamps and the sun shadows are not touched',
-  apply: lightSwitchApply('lights.all.off', BOTH_SW),
-  revert: lightSwitchRevert('lights.all.off', BOTH_SW),
-  control: { quantity: 'weapon lights held plus Setup lights enabled', observe: lightsInfoJs('l.weapons + l.setup', 'weapons + setup'), expect: { kind: 'zero' } },
-};
-
-/**
- * lights.total8: a COST UPPER BOUND for retail's per-object light cap (Render::minimize_object_lighting @ 0054d480 picks at most 8 lights per object, dynamic
- * first; `curLightUsage[8]`). dw-web instead pads the scene's point-light total to one constant (caps 60 + 10 plus a reserve of 8) and every lit vertex of a
- * cell (envcell / cellobject kinds, models/RetailLighting.ts GLSL_POINT_GUARD) loops over all of them. The row forces the total three.js sees to 8
- * (`datLightBudget.totalOverride`, effects/DatLightBudget.ts): the nearest 8 DAT lights minus the viewer light, dynamic first, padded with fillers to 8, so the
- * per-vertex loop runs 8 iterations instead of 78. It REMOVES work, and it changes the picture on purpose (far lights go dark), so its delta is the most any
- * 8-light scheme could save, not what retail-faithful selection would save. `lights.setup.off` does NOT measure this: it keeps the loop (fillers hold the total).
- * The first ablated slice also pays the one-off recompile of every lit program at the new light count; the report's per-slice medians absorb it.
- */
-const LIGHTS_TOTAL8_NAME = 'lights.total8';
-const LIGHTS_TOTAL8 = 8;
-const LIGHT_BUDGET = `(window.__ac && window.__ac.datLightBudget)`;
-
-const lightsTotal8: Ablation = {
-  name: LIGHTS_TOTAL8_NAME,
-  describe: `forces the scene's point-light total to ${LIGHTS_TOTAL8} (datLightBudget.totalOverride): the nearest ${LIGHTS_TOTAL8} DAT lights minus the viewer light, dynamic first, padded with fillers to ${LIGHTS_TOTAL8}, so every lit cell vertex loops over ${LIGHTS_TOTAL8} point lights instead of the fixed total (about 78); a cost UPPER BOUND for retail's per-object 8-light pick (minimize_object_lighting), not a faithful selection (far lights go dark); lights.setup.off keeps the loop and does not measure this; the first ablated slice recompiles the lit programs`,
-  apply: `(() => {
-    const b = ${LIGHT_BUDGET}; if (!b || !('totalOverride' in b) || typeof b.census !== 'function') throw new Error(${JSON.stringify(LIGHTS_TOTAL8_NAME)} + ': __ac.datLightBudget.totalOverride is missing (renamed, or the page predates the hook)');
-    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(LIGHTS_TOTAL8_NAME)}]) return { already: true, touched: [] };
-    const before = b.census();
-    S[${JSON.stringify(LIGHTS_TOTAL8_NAME)}] = { was: b.totalOverride };
-    b.totalOverride = ${LIGHTS_TOTAL8};
-    return { was: S[${JSON.stringify(LIGHTS_TOTAL8_NAME)}].was, totalBefore: before.total, enabledBefore: before.staticActive + before.dynamicActive, fillersBefore: before.fillers, caps: before.caps, forced: ${LIGHTS_TOTAL8}, touched: [] };
-  })()`,
-  revert: `(() => {
-    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(LIGHTS_TOTAL8_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
-    const b = ${LIGHT_BUDGET}; if (b) b.totalOverride = rec.was;
-    delete S[${JSON.stringify(LIGHTS_TOTAL8_NAME)}];
-    return { restored: !!b && b.totalOverride === rec.was, replacedByGame: false, gameOwned: [] };
-  })()`,
-  control: {
-    quantity: 'point lights the budget hands three.js (datLightBudget.census().total: enabled DAT lights + fillers + external lights)',
-    observe: `(async () => {
-      ${FRAMES_JS}
-      const b = ${LIGHT_BUDGET}; if (!b || typeof b.census !== 'function') throw new Error('observe: __ac.datLightBudget.census is missing');
-      await frames(${CONTROL_FRAMES});
-      return b.census().total;
-    })()`,
-    expect: { kind: 'dropBy', frac: 0.5 },
-  },
-};
-
-/**
- * lights.filler.skip.off: puts the PRE-skip light loop back. DatLightBudget's zero-intensity filler lights (and the indoor view's pass pads) now carry
- * `distance 0`, which the retail light term rejects on its first line (models/RetailLighting.ts `acPointLight`, `acPartLit`; smooth `dwPxPool`), so the ~60
- * fillers of the fixed 78-light total cost one uniform compare each instead of a full evaluation. The output is identical (a filler is black and out of range
- * either way) and the light COUNT is untouched, so three.js keeps one program. The row flips the gfxDebug switch `fillerSkip` off: the fillers go back to
- * `distance 1` and every vertex evaluates all of them again. It ADDS work, so the delta is the skip's SAVING. The control reads how many visible fillers are skipped
- * (datLightBudget.fillerSkippedCount): the row is vacuous (refused) where the base has no fillers to skip.
- */
-const FILLER_SKIP_NAME = 'lights.filler.skip.off';
-const FILLER_SW = [['fillerSkip', 'fillerSkipEnabled']] as const;
-
-const lightsFillerSkipOff: Ablation = {
-  name: FILLER_SKIP_NAME,
-  addsWork: true,
-  describe: 'puts the pre-skip light loop back (gfxDebug fillerSkip off: the zero-intensity filler lights carry distance 1 again, so every lit vertex evaluates all ~78 point lights, not just the enabled ones); the light count and the output are the same either way; the delta is the filler skip\'s saving',
-  apply: lightSwitchApply(FILLER_SKIP_NAME, FILLER_SW),
-  revert: lightSwitchRevert(FILLER_SKIP_NAME, FILLER_SW),
-  control: {
-    quantity: 'visible filler lights the light term skips (datLightBudget.fillerSkippedCount)',
-    observe: `(async () => {
-      ${FRAMES_JS}
-      const b = ${LIGHT_BUDGET}; if (!b || !('fillerSkippedCount' in b)) throw new Error('observe: __ac.datLightBudget.fillerSkippedCount is missing');
-      await frames(${CONTROL_FRAMES});
-      return b.fillerSkippedCount;
-    })()`,
-    expect: { kind: 'zero' },
-  },
-};
-
-/** Shadow caster draws per frame plus the two light sources, read once per frame: a composite that is 0 only when the sun pass AND both light sources are off. Base reads 0 (vacuous: refused) when either half is 0 on its own. */
-const OBSERVE_SHADOWS_AND_LIGHTS_JS = `(async () => {
-    ${FRAMES_JS}
-    const shadows = await (${OBSERVE_SHADOW_DRAWS_JS.trim()});
-    const lights = await (${lightsInfoJs('l.weapons + l.setup', 'weapons + setup').trim()});
-    // A composite is only a composite when BOTH halves exist in the base scene. With the composite not applied (the base reading), a half that reads 0 (no sun caster pass at night or
-    // in a sealed place, or no lights) makes the row duplicate the other half's ablation, so the base reads 0 and the control refuses the row as vacuous.
-    const S = window.__perfAbl || {};
-    if (!S['shadows.off'] && (shadows <= 0 || lights <= 0)) return 0;
-    return shadows + lights;
-  })()`;
-
-const shadowsLightsOff: Ablation = {
-  name: 'shadows+lights.off',
-  describe: 'shadows.off and lights.all.off together (the sun caster pass skipped, the weapon and Setup lights off): the cost of everything that lights and shades the scene beyond the retail baseline; applied and reverted as one ablation, and the control is the sum of the two quantities, so it reads 0 only when both halves took effect',
-  apply: `(() => {
-    const a = (${stubApply('shadows.off', SHADOW_MAP, 'render', `function () { window.__perfAbl['shadows.off'].swallowed++; }`)});
-    let b; try { b = (${lightSwitchApply('lights.all.off', BOTH_SW)}); } catch (e) { (${stubRevert('shadows.off', SHADOW_MAP, 'render')}); throw e; }
-    return { shadows: a, lights: b, touched: [] };
-  })()`,
-  revert: `(() => {
-    const b = (${lightSwitchRevert('lights.all.off', BOTH_SW)}); const a = (${stubRevert('shadows.off', SHADOW_MAP, 'render')});
-    return { restored: a.restored && b.restored, replacedByGame: a.replacedByGame || b.replacedByGame, swallowed: a.swallowed || 0, mergedKeys: 0, gameOwned: [] };
-  })()`,
-  control: { quantity: 'shadow caster draws per frame plus weapon and Setup lights', observe: OBSERVE_SHADOWS_AND_LIGHTS_JS, expect: { kind: 'zero' } },
-};
-
-/**
- * shadows.indoorskip.off: the A/B for perf/indoor-shadow-skip (packages/renderer/src/dreamweave/gfx/shadows/indoorSkip.ts, `?shadowindoorskip=`). It ADDS work: with the
+ * shadows.indoorskip.off: the A/B for perf/indoor-shadow-skip (packages/renderer/src/dreamweave/acgl2/shadowHost.ts, `?shadowindoorskip=`). It ADDS work: with the
  * switch on (the DreamWeave default) the sun shadow pass is skipped on an indoor frame that draws no landscape (the viewer is in a surface building, no outside portal is
  * in view and the near plane stays in the viewer's cell), because no `landscape` or `object` receiver is in that frame; the row puts the pass back through
  * `__ac.gfxDebug.set('shadowIndoorSkip', false)`, so its delta is the candidate's saving at the pose. Apply remembers where the switch was (the report's `indoorSkip`) and revert
@@ -1023,7 +544,7 @@ const SHADOW_INDOOR_SKIP_NAME = 'shadows.indoorskip.off';
 const shadowsIndoorSkipOff: Ablation = {
   name: SHADOW_INDOOR_SKIP_NAME,
   addsWork: true,
-  describe: 'puts the sun shadow caster pass back on indoor frames that draw no landscape (gfxDebug shadowIndoorSkip off): the pass is otherwise skipped there (dreamweave/gfx/shadows/indoorSkip.ts), because only the no-sun cell kinds are drawn and no map is read; the row\'s delta is what the indoor shadow skip saves at the pose, and it reads 0 in base (refused as vacuous) outdoors, in a dungeon or with a doorway in view',
+  describe: 'puts the sun shadow caster pass back on indoor frames that draw no landscape (gfxDebug shadowIndoorSkip off): the pass is otherwise skipped there (dreamweave/acgl2/shadowHost.ts), because only the no-sun cell kinds are drawn and no map is read; the row\'s delta is what the indoor shadow skip saves at the pose, and it reads 0 in base (refused as vacuous) outdoors, in a dungeon or with a doorway in view',
   apply: `(() => {
     const g = window.__ac.gfxDebug; if (!g || typeof g.set !== 'function' || typeof g.info !== 'function') throw new Error(${JSON.stringify(SHADOW_INDOOR_SKIP_NAME)} + ': __ac.gfxDebug is missing (Enhanced graphics is not installed on this page)');
     const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(SHADOW_INDOOR_SKIP_NAME)}]) return { already: true, touched: [] };
@@ -1131,243 +652,6 @@ const interiorsHidden: Ablation = {
   revert: stubRevert('interiors.hidden', 'window.__ac.sceneManager.renderer', 'render'),
   control: { quantity: 'draws per frame under the interior cell groups', observe: observeDrawsJs(ENVCELL_ROOTS_JS), expect: { kind: 'zero' } },
 };
-
-/**
- * terrain.cull: the perf-lab candidate terrain frustum culling (dreamweave/perf/terrainCull.ts, PR #310). The flag is ON by default in DreamWeave (owner ruling), so the row opens the page with
- * ?terraincull=0 (baseParams: off in the base arm, and the config kill switch cannot turn it on) and this entry turns it ON for the pooled base and overlay meshes
- * (`window.__ac.terrainRenderer.setTerrainFrustumCull(true)`, which flips frustumCulled on every pool mesh already built; later meshes pick the flag up from the pool).
- * A removes-work entry (like doorway.flood): its delta is the cost of the terrain draws three stops submitting, not a saving put back. Apply REFUSES when a pool mesh is
- * already frustum-culled in the base arm (the row would measure nothing); revert turns the culling off again, which is what apply found.
- *
- * The control counts the terrain pool draws (renderBufferDirect calls with a scene, so not the shadow pass, of the meshes in TerrainRenderer.poolMeshes()) per frame;
- * with the culling on that count must drop by TERRAIN_CULL_CONTROL_DROP. A pose that sees every pool mesh makes the base count equal the ablated one and the control fails, which is correct.
- */
-const TERRAIN_CULL_NAME = 'terrain.cull';
-const TERRAIN_CULL_CONTROL_DROP = 0.02;
-
-const terrainCull: Ablation = {
-  name: TERRAIN_CULL_NAME,
-  describe: 'turns terrain frustum culling ON for the pooled base and overlay meshes (terrainRenderer.setTerrainFrustumCull(true); the page is opened with ?terraincull=0, the flag being on by default): pool meshes whose bounding sphere is outside the view frustum stop being submitted; nothing else changes (the horizon ring and every other kind are untouched)',
-  baseParams: [['terraincull', '0'], ['backdropclip', '0']],
-  apply: `(() => {
-    const t = window.__ac && window.__ac.terrainRenderer; if (!t || typeof t.setTerrainFrustumCull !== 'function' || typeof t.poolMeshes !== 'function') throw new Error(${JSON.stringify(TERRAIN_CULL_NAME)} + ': terrainRenderer.setTerrainFrustumCull or poolMeshes is missing (renamed, or the page predates the candidate)');
-    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(TERRAIN_CULL_NAME)}]) { t.setTerrainFrustumCull(true); return { already: true, touched: [] }; }
-    const meshes = t.poolMeshes(); if (!meshes.length) throw new Error(${JSON.stringify(TERRAIN_CULL_NAME)} + ': no terrain pool mesh is in the scene, so the row would measure nothing');
-    if (meshes.some((m) => m.frustumCulled)) throw new Error(${JSON.stringify(TERRAIN_CULL_NAME)} + ': terrain frustum culling is already on in the base arm (it is on by default), so the row would measure nothing: open the page with ?terraincull=0 (perf-ablate adds it unless --param terraincull= says otherwise)');
-    S[${JSON.stringify(TERRAIN_CULL_NAME)}] = { was: false };
-    t.setTerrainFrustumCull(true);
-    return { was: false, on: true, poolMeshes: meshes.length, culledFlag: t.poolMeshes().filter((m) => m.frustumCulled).length, touched: [] };
-  })()`,
-  revert: `(() => {
-    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(TERRAIN_CULL_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
-    const t = window.__ac && window.__ac.terrainRenderer; if (t && typeof t.setTerrainFrustumCull === 'function') t.setTerrainFrustumCull(rec.was);
-    delete S[${JSON.stringify(TERRAIN_CULL_NAME)}];
-    return { restored: !!t && t.poolMeshes().every((m) => m.frustumCulled === rec.was), replacedByGame: false, gameOwned: [] };
-  })()`,
-  control: {
-    quantity: 'world draws per frame of the terrain pool meshes (base, road and blend overlays)',
-    observe: `(async () => {
-      ${FRAMES_JS}
-      const r = window.__ac.sceneManager.renderer;
-      const pool = new Set((${TERRAIN_ROOTS_JS})());
-      const own = Object.prototype.hasOwnProperty.call(r, 'renderBufferDirect'); const orig = r.renderBufferDirect; let n = 0;
-      r.renderBufferDirect = function (camera, scene, geometry, material, object, group) {
-        if (scene !== null && pool.has(object)) n++;
-        return orig.call(this, camera, scene, geometry, material, object, group);
-      };
-      const start = f0();
-      try { await frames(${CONTROL_FRAMES}); } finally { if (own) r.renderBufferDirect = orig; else delete r.renderBufferDirect; }
-      return n / ran(start);
-    })()`,
-    expect: { kind: 'dropBy', frac: TERRAIN_CULL_CONTROL_DROP },
-  },
-};
-
-/**
- * terrain.overlayarray (perf/draw-merge, candidate 2, dreamweave/perf/overlayArray.ts): the overlay pool's blend and road buckets folded into one texture-array draw per rank and texture class.
- * ON by default in DreamWeave (the owner accepted the residual pixel differences); the row opens the page with ?overlayarray=0 (baseParams: the base arm draws one mesh per bucket) and apply turns it ON through acDebug.setOverlayArray, which
- * regroups the pool at once. Revert hands the switch back to the page (null), so the row ends where it began. The control counts the terrain pool's draws per frame, which fall by about two thirds.
- */
-const TERRAIN_OVERLAYARRAY_NAME = 'terrain.overlayarray';
-const TERRAIN_OVERLAYARRAY_CONTROL_DROP = 0.2;
-
-const terrainOverlayArray: Ablation = {
-  name: TERRAIN_OVERLAYARRAY_NAME,
-  describe: 'folds the terrain overlay buckets (blend layers and alpha roads) into one texture-array draw per rank and texture class (acDebug.setOverlayArray(true); the page is opened with ?overlayarray=0, so the base arm is the unmerged pool whatever the default is): the same picture to the eye (a few hundred pixels differ at far edges and over water) from far fewer draws and material binds; water-type overlays and the opaque road are not folded',
-  baseParams: [['overlayarray', '0']],
-  apply: `(() => {
-    const d = (${AC_DEBUG}); if (!d || typeof d.setOverlayArray !== 'function') throw new Error(${JSON.stringify(TERRAIN_OVERLAYARRAY_NAME)} + ': acDebug.setOverlayArray is missing (renamed, or the page predates the candidate)');
-    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(TERRAIN_OVERLAYARRAY_NAME)}]) { d.setOverlayArray(true); return { already: true, touched: [] }; }
-    const cur = d.setOverlayArray();
-    if (cur.on) throw new Error(${JSON.stringify(TERRAIN_OVERLAYARRAY_NAME)} + ': the overlay array merge is already on in the base arm, so the row would measure nothing: open the page with ?overlayarray=0 (perf-ablate adds it unless --param overlayarray= says otherwise)');
-    S[${JSON.stringify(TERRAIN_OVERLAYARRAY_NAME)}] = { was: cur.override };
-    const r = d.setOverlayArray(true);
-    return { was: cur.override, on: r.on, groups: r.groups, arrays: r.arrays, layers: r.layers, touched: [] };
-  })()`,
-  revert: `(() => {
-    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(TERRAIN_OVERLAYARRAY_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
-    const d = (${AC_DEBUG}); const r = d && typeof d.setOverlayArray === 'function' ? d.setOverlayArray(rec.was) : null;
-    delete S[${JSON.stringify(TERRAIN_OVERLAYARRAY_NAME)}];
-    return { restored: !!r && r.override === rec.was, replacedByGame: false, gameOwned: [] };
-  })()`,
-  control: {
-    quantity: 'world draws per frame of the terrain pool meshes (base, road and blend overlays, merged or not)',
-    observe: `(async () => {
-      ${FRAMES_JS}
-      const r = window.__ac.sceneManager.renderer;
-      const pool = new Set((${TERRAIN_ROOTS_JS})());
-      const own = Object.prototype.hasOwnProperty.call(r, 'renderBufferDirect'); const orig = r.renderBufferDirect; let n = 0;
-      r.renderBufferDirect = function (camera, scene, geometry, material, object, group) {
-        if (scene !== null && pool.has(object)) n++;
-        return orig.call(this, camera, scene, geometry, material, object, group);
-      };
-      const start = f0();
-      try { await frames(${CONTROL_FRAMES}); } finally { if (own) r.renderBufferDirect = orig; else delete r.renderBufferDirect; }
-      return n / ran(start);
-    })()`,
-    expect: { kind: 'dropBy', frac: TERRAIN_OVERLAYARRAY_CONTROL_DROP },
-  },
-};
-
-/**
- * draw.opaquesort (perf/draw-merge, step 2, dreamweave/perf/opaqueProgramSort.ts): the opaque list sorted by shader program before material id. OFF by default (not pixel-identical); the row opens the
- * page with ?opaquesort=0 whatever the default becomes and apply installs the sort through acDebug.setOpaqueProgramSort. The control counts the program changes between neighbouring world draws per frame (the program each
- * material drew with last frame), which fall by more than half.
- */
-const DRAW_OPAQUESORT_NAME = 'draw.opaquesort';
-const DRAW_OPAQUESORT_CONTROL_DROP = 0.2;
-
-const drawOpaqueSort: Ablation = {
-  name: DRAW_OPAQUESORT_NAME,
-  describe: 'sorts the opaque draw list by shader program before material id (acDebug.setOpaqueProgramSort(true); the page is opened with ?opaquesort=0, so the base arm is the stock three.js order whatever the default is): the draws are the same and the sub-meshes of one object keep their order, so the picture changes only where two different objects tie on depth, and the program changes fall; transparent and clip-band order is untouched',
-  baseParams: [['opaquesort', '0']],
-  apply: `(() => {
-    const d = (${AC_DEBUG}); if (!d || typeof d.setOpaqueProgramSort !== 'function') throw new Error(${JSON.stringify(DRAW_OPAQUESORT_NAME)} + ': acDebug.setOpaqueProgramSort is missing (renamed, or the page predates the candidate)');
-    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(DRAW_OPAQUESORT_NAME)}]) { d.setOpaqueProgramSort(true); return { already: true, touched: [] }; }
-    const cur = d.setOpaqueProgramSort();
-    if (cur.on) throw new Error(${JSON.stringify(DRAW_OPAQUESORT_NAME)} + ': the opaque program sort is already on in the base arm, so the row would measure nothing: open the page with ?opaquesort=0 (perf-ablate adds it unless --param opaquesort= says otherwise)');
-    S[${JSON.stringify(DRAW_OPAQUESORT_NAME)}] = { was: cur.override };
-    const r = d.setOpaqueProgramSort(true);
-    return { was: cur.override, on: r.on, touched: [] };
-  })()`,
-  revert: `(() => {
-    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(DRAW_OPAQUESORT_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
-    const d = (${AC_DEBUG}); const r = d && typeof d.setOpaqueProgramSort === 'function' ? d.setOpaqueProgramSort(rec.was) : null;
-    delete S[${JSON.stringify(DRAW_OPAQUESORT_NAME)}];
-    return { restored: !!r && r.override === rec.was, replacedByGame: false, gameOwned: [] };
-  })()`,
-  control: {
-    quantity: 'program changes per frame between neighbouring world draws (the program each material last drew with)',
-    observe: `(async () => {
-      ${FRAMES_JS}
-      const r = window.__ac.sceneManager.renderer;
-      const own = Object.prototype.hasOwnProperty.call(r, 'renderBufferDirect'); const orig = r.renderBufferDirect; let n = 0, prev = -1;
-      r.renderBufferDirect = function (camera, scene, geometry, material, object, group) {
-        if (scene !== null) { const p = r.properties.get(material); const id = p && p.currentProgram ? p.currentProgram.id : 0; if (prev !== -1 && id !== prev) n++; prev = id; }
-        return orig.call(this, camera, scene, geometry, material, object, group);
-      };
-      const start = f0();
-      try { await frames(${CONTROL_FRAMES}); } finally { if (own) r.renderBufferDirect = orig; else delete r.renderBufferDirect; }
-      return n / ran(start);
-    })()`,
-    expect: { kind: 'dropBy', frac: DRAW_OPAQUESORT_CONTROL_DROP },
-  },
-};
-
-/**
- * indoor.backdropclip: Round 1 H (dreamweave/world/backdropClip.ts), the indoor frame's landscape backdrop clipped to the openings the viewer sees.
- * The clip is ON by default in DreamWeave (owner ruling 2026-12-08), so the row opens the page with ?backdropclip=0 (baseParams: off in the base arm, and the config kill switch cannot turn it on), apply turns it ON through acDebug and
- * revert puts the override back. (A scissor row, indoor.backdropscissor, was dropped on 2026-12-08 with the scissor switch: no GPU saving at the tent, and a 1 px change.) Run it at an indoor pin that sees outside (tent-a1a4): at an outdoor spot the backdrop pass does not exist and the control refuses the row.
- * The row's metric is the per-frame WORK time (CPU: the draw submission the cull sheds, and the cull's own traversal); the GPU time is the visibility sweep's gpu timer
- * (backdrop pass kind, tools/visibility-sweep.ts), the perf-ablate frame recorder has none.
- */
-const BACKDROP_CLIP_NAME = 'indoor.backdropclip';
-const BACKDROP_CLIP_CONTROL_DROP = 0.02;
-
-function backdropRow(name: string, setter: 'setBackdropClip', describe: string, control: AblationControl): Ablation {
-  const N = JSON.stringify(name);
-  return {
-    name,
-    describe,
-    baseParams: [['backdropclip', '0']],
-    apply: `(() => {
-      const d = (${AC_DEBUG}); if (!d || typeof d.${setter} !== 'function') throw new Error(${N} + ': acDebug.${setter} is missing (renamed, or the page predates the candidate)');
-      const S = (window.__perfAbl ||= {}); if (S[${N}]) { d.${setter}(true, false); return { already: true, touched: [] }; }
-      const was = d.${setter}();
-      if (was.on && !was.dry) throw new Error(${N} + ': the switch is already on in the base arm (it is on by default: the page needs ?backdropclip=0), so the row would measure nothing');
-      const wasOverride = was.override === undefined ? null : was.override; const wasDry = !!was.dry;
-      const r = d.${setter}(true, false);
-      if (r.dry) { d.${setter}(wasOverride, wasDry); throw new Error(${N} + ': the dry twin is on in the page: it tags and acts on nothing, so the row would measure nothing'); }
-      S[${N}] = { override: wasOverride, dry: wasDry };
-      return { was: wasOverride, wasDry, on: r.on, touched: [] };
-    })()`,
-    revert: `(() => {
-      const S = window.__perfAbl; const rec = S && S[${N}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
-      const d = (${AC_DEBUG});
-      const before = d && typeof d.${setter} === 'function' ? d.${setter}() : null;
-      const r = d && typeof d.${setter} === 'function' ? d.${setter}(rec.override, rec.dry) : null;
-      delete S[${N}];
-      return { restored: !!r && r.override === rec.override, replacedByGame: false, gameOwned: [], backdropStats: before ? { framesBounded: before.framesBounded | 0, culled: before.culled | 0, evaluated: before.evaluated | 0, openings: before.openings | 0 } : null };
-    })()`,
-    control,
-  };
-}
-
-const indoorBackdropClip: Ablation = backdropRow(BACKDROP_CLIP_NAME, 'setBackdropClip',
-  'turns the indoor backdrop clip ON (acDebug.setBackdropClip(true, false); the page is opened with ?backdropclip=0, the clip being on by default): the landscape pass of an indoor frame stops drawing the meshes whose bounds lie wholly outside every opening the viewer sees (outside portals, see-through cell surfaces, undrawn polygons); the cell pass is untouched; it refuses when the switch is already on in the page or in dry mode, and the control needs an indoor view with a backdrop pass (a viewer in a building cell that sees outside)',
-  { quantity: 'draw calls per frame, whole scene (both passes of an indoor frame)', observe: observeDrawsJs(`() => [${SCENE}]`), expect: { kind: 'dropBy', frac: BACKDROP_CLIP_CONTROL_DROP } });
-
-/**
- * indoor.backdrop.skipempty.off / indoor.backdrop.backportals.off: the A/Bs for perf/indoor-backdrop-skip (dreamweave/world/backdropClip.ts, scene/IndoorView.ts openingsFor).
- * Both refinements of the backdrop clip are ON by default in DreamWeave, so each row ADDS work: apply turns ONE of them off through `acDebug.setBackdropSkips`
- * and the delta is that refinement's saving; the clip itself stays on in both arms (these rows are meaningful only where the page's own default has it on, the
- * DreamWeave edition without ?backdropclip=0). skipempty: a bounded indoor frame with no opening at all draws no landscape (the tent at compass 189-195). backportals: a
- * neighbouring cell's closed-side portal into the cell the flood came through is not an opening (the tent at compass 96). Apply remembers each override it found and revert puts it
- * back. The control counts, per frame, the frames the empty skip acted on (`framesEmpty`) or the portals the second rule dropped (`backPortalsSkipped`): above 0 on, 0 off. A pose
- * where the rule never fires reads 0 in base and the row is refused as vacuous.
- */
-function backdropSkipRow(name: string, key: 'skipEmpty' | 'backPortals', stat: 'framesEmpty' | 'backPortalsSkipped', describe: string, quantity: string): Ablation {
-  const N = JSON.stringify(name);
-  return {
-    name,
-    addsWork: true,
-    describe,
-    apply: `(() => {
-      const d = (${AC_DEBUG}); if (!d || typeof d.setBackdropSkips !== 'function') throw new Error(${N} + ': acDebug.setBackdropSkips is missing (renamed, or the page predates the candidate)');
-      const S = (window.__perfAbl ||= {}); if (S[${N}]) return { already: true, touched: [] };
-      const cur = d.setBackdropSkips();
-      if (!cur.clipOn) throw new Error(${N} + ': the backdrop clip itself is off on this page (?backdropclip=0), so the refinement is not live and the row would measure nothing');
-      S[${N}] = { was: cur.${key}Override };
-      const r = d.setBackdropSkips({ ${key}: false });
-      return { was: cur.${key}Override, wasOn: cur.${key}, on: r.${key}, touched: [] };
-    })()`,
-    revert: `(() => {
-      const S = window.__perfAbl; const rec = S && S[${N}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
-      const d = (${AC_DEBUG}); const r = d && typeof d.setBackdropSkips === 'function' ? d.setBackdropSkips({ ${key}: rec.was }) : null;
-      delete S[${N}];
-      return { restored: !!r && r.${key}Override === rec.was, replacedByGame: false, gameOwned: [] };
-    })()`,
-    control: {
-      quantity,
-      observe: `(async () => {
-        ${FRAMES_JS}
-        const d = (${AC_DEBUG}); if (!d || typeof d.setBackdropSkips !== 'function') throw new Error('observe: acDebug.setBackdropSkips is missing');
-        const a = d.setBackdropSkips().${stat};
-        const start = f0();
-        await frames(${CONTROL_FRAMES});
-        return (d.setBackdropSkips().${stat} - a) / ran(start);
-      })()`,
-      expect: { kind: 'zero' },
-    },
-  };
-}
-
-const backdropSkipEmptyOff = backdropSkipRow('indoor.backdrop.skipempty.off', 'skipEmpty', 'framesEmpty',
-  'draws the whole landscape backdrop again in an indoor frame whose openings are known to be none (acDebug.setBackdropSkips({ skipEmpty: false }); the clip stays on), in place of hiding every landscape mesh it can bound',
-  'indoor frames per frame whose empty backdrop was skipped (acDebug.setBackdropSkips().framesEmpty delta)');
-const backdropBackPortalsOff = backdropSkipRow('indoor.backdrop.backportals.off', 'backPortals', 'backPortalsSkipped',
-  'counts a neighbouring cell\'s closed-side portal into the flooded cell as a backdrop opening again (acDebug.setBackdropSkips({ backPortals: false }); the clip stays on), so the landscape behind the doorway draws as before',
-  'back portals dropped per frame as openings (acDebug.setBackdropSkips().backPortalsSkipped delta)');
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Fight rows (PR: perf-lab/fight-combat-rows). Four costs the standing ml-fight-replay crowd cannot show, because they exist only while creatures
@@ -1542,135 +826,6 @@ const particlesUpdateOff: Ablation = {
       } finally { if (proto) { if (own) proto.update = orig; else delete proto.update; } }
       if (!proto) return ablated ? null : 0;
       return n / ran(start);
-    })()`,
-    expect: { kind: 'zero' },
-  },
-};
-
-/**
- * creature.walk.off: the A/B for perf-lab candidate creature-walk (packages/renderer/src/dreamweave/perf/creatureWalk.ts, `?creaturewalk=`). Like
- * objects.cullcasters-off it ADDS work: with the switch on (the DreamWeave default) every server object's root runs the owned matrix walk; the
- * row puts three's own recursive walk back through `acDebug.setCreatureWalk(false)`, so its delta (render.matrix) is the candidate's saving.
- * Both walks produce the same matrices, so the flip is safe live: no scene graph is rebuilt and nothing drawn changes. Apply remembers the
- * override it found (a no-argument call reports it) and revert puts that override back (null hands the walk back to the page switch).
- * The control counts owned-walk calls per frame (the report's `walks`, reset by each read): above 0 on, 0 off. A page with no server object in
- * view, or opened with ?creaturewalk=0, reads 0 in base and the row is refused as vacuous.
- */
-const CREATURE_WALK_NAME = 'creature.walk.off';
-
-const creatureWalkOff: Ablation = {
-  name: CREATURE_WALK_NAME,
-  addsWork: true,
-  describe: 'puts three\'s own recursive matrix walk back for every server object (acDebug.setCreatureWalk(false)) in place of the owned walk (dreamweave/perf/creatureWalk.ts), which computes the same matrices in one plain function and copies the parent\'s world matrix into identity leaves; nothing drawn changes, so the row\'s delta (render.matrix) is what the creature-walk candidate saves; projectObject and draw submission are not touched',
-  apply: `(() => {
-    const d = (${AC_DEBUG}); if (!d || typeof d.setCreatureWalk !== 'function') throw new Error(${JSON.stringify(CREATURE_WALK_NAME)} + ': acDebug.setCreatureWalk is missing (renamed, or the page predates the candidate)');
-    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(CREATURE_WALK_NAME)}]) return { already: true, touched: [] };
-    const cur = d.setCreatureWalk();
-    S[${JSON.stringify(CREATURE_WALK_NAME)}] = { was: cur.override };
-    const r = d.setCreatureWalk(false);
-    return { was: cur.override, wasOn: cur.on, on: r.on, touched: [] };
-  })()`,
-  revert: `(() => {
-    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(CREATURE_WALK_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
-    const d = (${AC_DEBUG}); const r = d && typeof d.setCreatureWalk === 'function' ? d.setCreatureWalk(rec.was) : null;
-    delete S[${JSON.stringify(CREATURE_WALK_NAME)}];
-    return { restored: !!r && r.override === rec.was, replacedByGame: false, gameOwned: [] };
-  })()`,
-  control: {
-    quantity: 'owned matrix walks per frame (server-object roots walked by the creature walk; acDebug.setCreatureWalk().walks)',
-    observe: `(async () => {
-      ${FRAMES_JS}
-      const d = (${AC_DEBUG}); if (!d || typeof d.setCreatureWalk !== 'function') throw new Error('observe: acDebug.setCreatureWalk is missing');
-      d.setCreatureWalk();
-      const start = f0();
-      await frames(${CONTROL_FRAMES});
-      return d.setCreatureWalk().walks / ran(start);
-    })()`,
-    expect: { kind: 'zero' },
-  },
-};
-
-/**
- * creature.offscreen.off: the A/B for perf-lab lead 2 (packages/renderer/src/dreamweave/perf/offscreenObjects.ts, `?offscreenobjects=`). It
- * ADDS work: with the switch on (the DreamWeave default) a server object whose bounding sphere is outside the frustum is hidden for the world
- * draw only, so its matrix walk, three's projectObject descent, the object batch's pre-draw walk and its DegradeLod update are skipped; the
- * row turns that off through `acDebug.setOffscreenObjects(false)`, so its delta is the candidate's saving. Nothing drawn changes either way
- * (the object is outside the view), so the flip is safe live. Apply remembers the override it found and revert puts it back (null hands the
- * switch back to the page). The control counts suppressed objects per frame (the report's `skipped`, reset by each read): above 0 on, 0 off.
- * A page with every server object in view, or opened with ?offscreenobjects=0, reads 0 in base and the row is refused as vacuous.
- */
-const CREATURE_OFFSCREEN_NAME = 'creature.offscreen.off';
-
-const creatureOffscreenOff: Ablation = {
-  name: CREATURE_OFFSCREEN_NAME,
-  addsWork: true,
-  describe: 'draws every server object outside the frustum again (acDebug.setOffscreenObjects(false)) in place of hiding it for the world draw (dreamweave/perf/offscreenObjects.ts), so its matrix walk, the draw descent, the object batch walk and its DegradeLod update come back; the row\'s delta is what the offscreen-objects candidate saves; animation, hooks and everything outside the draw run either way',
-  apply: `(() => {
-    const d = (${AC_DEBUG}); if (!d || typeof d.setOffscreenObjects !== 'function') throw new Error(${JSON.stringify(CREATURE_OFFSCREEN_NAME)} + ': acDebug.setOffscreenObjects is missing (renamed, or the page predates the candidate)');
-    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(CREATURE_OFFSCREEN_NAME)}]) return { already: true, touched: [] };
-    const cur = d.setOffscreenObjects();
-    S[${JSON.stringify(CREATURE_OFFSCREEN_NAME)}] = { was: cur.override };
-    const r = d.setOffscreenObjects(false);
-    return { was: cur.override, wasOn: cur.on, on: r.on, touched: [] };
-  })()`,
-  revert: `(() => {
-    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(CREATURE_OFFSCREEN_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
-    const d = (${AC_DEBUG}); const r = d && typeof d.setOffscreenObjects === 'function' ? d.setOffscreenObjects(rec.was) : null;
-    delete S[${JSON.stringify(CREATURE_OFFSCREEN_NAME)}];
-    return { restored: !!r && r.override === rec.was, replacedByGame: false, gameOwned: [] };
-  })()`,
-  control: {
-    quantity: 'server objects suppressed outside the frustum per frame (acDebug.setOffscreenObjects().skipped)',
-    observe: `(async () => {
-      ${FRAMES_JS}
-      const d = (${AC_DEBUG}); if (!d || typeof d.setOffscreenObjects !== 'function') throw new Error('observe: acDebug.setOffscreenObjects is missing');
-      d.setOffscreenObjects();
-      const start = f0();
-      await frames(${CONTROL_FRAMES});
-      return d.setOffscreenObjects().skipped / ran(start);
-    })()`,
-    expect: { kind: 'zero' },
-  },
-};
-
-/**
- * objects.unreached.cull.off: the A/B for perf/indoor-unreached-hide (dreamweave/perf/unreachedCells.ts, `?unreachedobjects=`). It ADDS work: with the
- * switch on (the DreamWeave default) a dungeon server object standing in an env cell the portal flood from the camera's cell does not reach is hidden for
- * the world draw even though it is inside the frustum (the PVS-only dungeon draw keeps it), so its draw calls and the descent into it are skipped. The row
- * turns that off through `acDebug.setUnreachedObjects(false)`; its delta is the fix's saving. What is drawn does not change (the object is behind a wall), so
- * the flip is safe live. Apply remembers the override it found and revert puts it back. The control counts, per frame, the roots suppressed only because
- * their cell is unreached (`acDebug.setOffscreenObjects().unreached`, reset by each read): above 0 on, 0 off. A pose that sees no unreached object, or a
- * page outside a dungeon, reads 0 in base and the row is refused as vacuous.
- */
-const UNREACHED_CULL_NAME = 'objects.unreached.cull.off';
-
-const unreachedCullOff: Ablation = {
-  name: UNREACHED_CULL_NAME,
-  addsWork: true,
-  describe: 'draws every dungeon server object of the PVS again (acDebug.setUnreachedObjects(false)) in place of hiding the ones in env cells the portal flood from the camera cell does not reach (dreamweave/perf/unreachedCells.ts), so the rooms behind a wall are submitted to the GPU as before',
-  apply: `(() => {
-    const d = (${AC_DEBUG}); if (!d || typeof d.setUnreachedObjects !== 'function') throw new Error(${JSON.stringify(UNREACHED_CULL_NAME)} + ': acDebug.setUnreachedObjects is missing (renamed, or the page predates the candidate)');
-    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(UNREACHED_CULL_NAME)}]) return { already: true, touched: [] };
-    const cur = d.setUnreachedObjects();
-    S[${JSON.stringify(UNREACHED_CULL_NAME)}] = { was: cur.override };
-    const r = d.setUnreachedObjects(false);
-    return { was: cur.override, wasOn: cur.on, on: r.on, touched: [] };
-  })()`,
-  revert: `(() => {
-    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(UNREACHED_CULL_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
-    const d = (${AC_DEBUG}); const r = d && typeof d.setUnreachedObjects === 'function' ? d.setUnreachedObjects(rec.was) : null;
-    delete S[${JSON.stringify(UNREACHED_CULL_NAME)}];
-    return { restored: !!r && r.override === rec.was, replacedByGame: false, gameOwned: [] };
-  })()`,
-  control: {
-    quantity: 'server objects suppressed only because their env cell is unreached, per frame (acDebug.setOffscreenObjects().unreached)',
-    observe: `(async () => {
-      ${FRAMES_JS}
-      const d = (${AC_DEBUG}); if (!d || typeof d.setOffscreenObjects !== 'function') throw new Error('observe: acDebug.setOffscreenObjects is missing');
-      d.setOffscreenObjects();
-      const start = f0();
-      await frames(${CONTROL_FRAMES});
-      return d.setOffscreenObjects().unreached / ran(start);
     })()`,
     expect: { kind: 'zero' },
   },
@@ -1872,391 +1027,28 @@ const particlesFreezeOff = particleLeverOff('particles.freeze.off', 'setParticle
   'turns retail\'s in-view freeze of outdoor emitters off (acDebug.setParticleViewFreeze(false)): an emitter whose parent\'s land cell is outside the camera frustum updates, simulates and writes its instances again instead of taking the frozen path (CPhysicsObj::ShouldDrawParticles @ 0050fe60, CLandCell::IsInView @ 00532cb0); nothing in view changes; the row\'s delta is what the freeze saves, and it needs emitters behind the camera (a facing-the-crowd pose reads 0 and is refused as vacuous)',
   'emitter updates that took the frozen path because their cell was out of view, per frame (acDebug.setParticleViewFreeze().frozenView)');
 
-/**
- * cutout.batch.off: the A/B for perf-lab candidate cutout-batch (packages/renderer/src/dreamweave/perf/cutoutBatch.ts, `?cutoutbatch=`). It ADDS
- * work: with the switch on (the DreamWeave default) server-object parts in retail's clip list (and opaque map-less parts) draw through one
- * BatchedMesh per shared material, while the Enhanced cut-out edges (alpha-to-coverage, ONE / ZERO) make that draw order-independent; the row
- * puts every such part back on its own draw through `acDebug.setCutoutBatch(false)`, so its delta is the candidate's saving. Each part draws
- * the same pixels either way (exact depth ties excepted), so the flip is safe live; it takes effect on the next drawn frame. Apply remembers
- * the override it found and revert puts it back (null hands the switch back to the page). The control counts clip and plain parts a batch
- * drew per frame (`instances / frames`, reset by each read): above 0 on, 0 off. A Classic page (no cut-out edges: neither kind batches), a
- * page with no batched part in view, or one opened with ?cutoutbatch=0 (nothing wired) reads 0 in base and the row is refused as vacuous.
- * Apply also returns the base period's split (`base`: clip vs plain instances, the clip-drawing frame fraction and the guard / latch
- * counters), recorded in the run's context.apply.
- */
-const CUTOUT_BATCH_NAME = 'cutout.batch.off';
-
-const cutoutBatchOff: Ablation = {
-  name: CUTOUT_BATCH_NAME,
-  addsWork: true,
-  describe: 'draws every server-object clip-list part (and opaque map-less part) on its own again (acDebug.setCutoutBatch(false)) in place of one BatchedMesh per shared material (dreamweave/perf/cutoutBatch.ts), which the Enhanced cut-out edges make order-independent; the pixels are the same, so the row\'s delta is what the cut-out batch saves in per-draw submission',
-  apply: `(() => {
-    const d = (${AC_DEBUG}); if (!d || typeof d.setCutoutBatch !== 'function') throw new Error(${JSON.stringify(CUTOUT_BATCH_NAME)} + ': acDebug.setCutoutBatch is missing (renamed, or the page predates the candidate)');
-    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(CUTOUT_BATCH_NAME)}]) return { already: true, touched: [] };
-    const cur = d.setCutoutBatch();
-    S[${JSON.stringify(CUTOUT_BATCH_NAME)}] = { was: cur.override };
-    const r = d.setCutoutBatch(false);
-    // The base period's split (counters since the last read: the base control slices): which kind drew, how often the clip classes drew,
-    // and why they did not (gate, latch, the walk or foreign order guard), so a live run records it in context.apply.
-    const st = cur.stats || null;
-    const base = { frames: cur.frames, clipInstances: cur.clipInstances, plainInstances: cur.plainInstances, clipDrawingFraction: cur.clipDrawingFraction, exact: cur.exact,
-      stats: st && { clipClasses: st.clipClasses, clipBatchedVisible: st.clipBatchedVisible, plainClasses: st.plainClasses, plainBatchedVisible: st.plainBatchedVisible,
-        clipConflictFrames: st.clipConflictFrames, clipForeignConflictFrames: st.clipForeignConflictFrames, clipInexactDraws: st.clipInexactDraws, clipLatched: st.clipLatched, tracked: st.tracked, foreign: st.foreign ?? null, characterParts: st.characterParts ?? null, characterAfter: st.characterAfter ?? null } };
-    return { was: cur.override, wasOn: cur.on, on: r.on, wired: r.wired, base, touched: [] };
-  })()`,
-  revert: `(() => {
-    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(CUTOUT_BATCH_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
-    const d = (${AC_DEBUG}); const r = d && typeof d.setCutoutBatch === 'function' ? d.setCutoutBatch(rec.was) : null;
-    delete S[${JSON.stringify(CUTOUT_BATCH_NAME)}];
-    return { restored: !!r && r.override === rec.was, replacedByGame: false, gameOwned: [] };
-  })()`,
-  control: {
-    quantity: 'parts a cut-out batch drew per frame, clip-list and plain (acDebug.setCutoutBatch().instances / frames)',
-    observe: `(async () => {
-      ${FRAMES_JS}
-      const d = (${AC_DEBUG}); if (!d || typeof d.setCutoutBatch !== 'function') throw new Error('observe: acDebug.setCutoutBatch is missing');
-      d.setCutoutBatch();
-      const start = f0();
-      await frames(${CONTROL_FRAMES});
-      const r = d.setCutoutBatch();
-      return (r.instances ?? r.clipInstances) / ran(start);
-    })()`,
-    expect: { kind: 'zero' },
-  },
-};
-
-// ---------------------------------------------------------------------------------------------------------------------
-// Shadow-pass cost split (branch perf-lab/shadow-rows). One contiguous block: shadows.off prices the whole caster pass, these rows split it.
-//
-// The CASTER rows (cascade and class) skip single draws INSIDE the pass: while three's `shadowMap.render` is on the stack, `renderer.renderBufferDirect` is wrapped for
-// that call only, and a draw the row names is dropped before it reaches the GL. Everything else about the pass runs as shipped (the clears, the render-target switch,
-// three's own per-object work: the frustum test, the depth-material lookup). So a row's delta is the GPU (and renderBufferDirect) cost of those draws, not the JS of
-// walking past them, and the scene is never written: a creature spawned mid-slice is classified at its first draw, which a `castShadow` flip could not promise.
-// The pass is called once per cascade with that cascade's private light (`dwShadow.near`, `dwShadow.far`, shadows/pass.ts), so the light's name says which map.
-// The far cascade renders on every SH_FAR_EVERY (4) frames only, so a far row's control observes over three times CONTROL_FRAMES.
-
-/** Page expression: `() => (obj) => class`. A shadow draw's class by what it hangs under: the local player's model, a remote server object's root, or the top-level pool/group name. */
-const SHADOW_CLASSIFIER_JS = `() => {
-    const ac = window.__ac; const scene = ac.sceneManager.scene; const player = ac.playerModel || null; const roots = new Set();
-    const som = ac.serverObjectManager;
-    if (som) { const me = som.localPlayerGuid; for (const o of som.getAllObjects().values()) if (o && o.mesh && o.guid !== me) roots.add(o.mesh); }
-    return (obj) => {
-      for (let n = obj; n; n = n.parent) {
-        if (n === player) return 'player';
-        if (roots.has(n)) return 'objects';
-        if (n.parent === scene) {
-          const nm = typeof n.name === 'string' ? n.name : '';
-          if (nm.indexOf('sceneryinst_') === 0) return 'scenery';
-          if (nm.indexOf('staticinst_') === 0) return 'statics';
-          if (nm.indexOf('bldginst_') === 0) return 'buildings';
-          if (nm.indexOf('server_') === 0) return 'objects';
-          return 'other';
-        }
-      }
-      return 'other';
-    };
-  }`;
-
-/** The cascade a `shadowMap.render` call is for, from its light's name (shadows/pass.ts names them dwShadow.near and dwShadow.far); '' when it cannot be told. */
-const SHADOW_CASCADE_JS = `(lights) => { const nm = lights && lights[0] && lights[0].name; return typeof nm === 'string' && nm.indexOf('dwShadow.') === 0 ? nm.slice(9) : ''; }`;
-
-/**
- * Page expression `(scene, renderer) => IUniform | null`: the shared `dwShOn` uniform object of the shadow receiver (shadows/receiver.ts). Every Enhanced program that carries the
- * receiver holds the SAME object (gfx/shaderRegistry.ts: `Object.assign(shader.uniforms, step.uniforms)`), and three keeps a program's uniforms on `renderer.properties`.
- */
-const SHADOW_RECEIVER_FIND_JS = `(scene, r) => {
-    if (!r || !r.properties || typeof r.properties.has !== 'function') return null;
-    let found = null;
-    scene.traverse((o) => {
-      if (found || !o.isMesh || !o.material) return;
-      for (const m of (Array.isArray(o.material) ? o.material : [o.material])) {
-        if (!m || !r.properties.has(m)) continue;
-        const p = r.properties.get(m); const u = p && p.uniforms && p.uniforms.dwShOn;
-        if (u && typeof u === 'object') { found = u; return; }
-      }
-    });
-    return found;
-  }`;
-
-/**
- * The per-draw tally every caster row's stub keeps (rec.tally, answered by revert as `tally`): for each cascade and caster class the draws the pass ATTEMPTED (the stub runs
- * before a row drops anything, so a dropping row still counts what the pass would have submitted), the instances they carry (InstancedMesh.count; 1 for a plain mesh), the
- * triangles those submit (index or position count over the draw range and group, / 3, times instances: what three adds to renderer.info.render.triangles), the draws whose
- * depth material is alpha-tested (`clip`), and the number of times the depth material (`matSw`) and the geometry (`geoSw`) changed from one draw to the next, and the distinct depth materials (`matN`) and distinct map textures (`mapN`) the pass used (matSw against matN is how much sorting by material could save). Counts are
- * context, never cost: they say what the pass hands the GPU, not what it costs.
- */
-const SHADOW_TALLY_JS = `(T, cascade, cls, cam, geo, mat, obj, grp, lastMat, lastGeo, seen) => {
-    const e = T.by[cascade + '|' + cls] || (T.by[cascade + '|' + cls] = { d: 0, i: 0, t: 0, clip: 0, matSw: 0, geoSw: 0, matN: 0, mapN: 0 });
-    const inst = obj && obj.isInstancedMesh ? obj.count : 1;
-    const total = geo.index ? geo.index.count : (geo.attributes && geo.attributes.position ? geo.attributes.position.count : 0);
-    const dr = geo.drawRange; let s = dr ? dr.start : 0, en = dr ? Math.min(total, dr.start + dr.count) : total;
-    if (grp) { s = Math.max(s, grp.start); en = Math.min(en, grp.start + grp.count); }
-    e.d++; e.i += inst; e.t += Math.max(0, en - s) / 3 * inst;
-    if (mat && mat.alphaTest > 0) e.clip++;
-    if (mat !== lastMat) e.matSw++;
-    if (geo !== lastGeo) e.geoSw++;
-    if (mat && !seen[cascade + '|' + cls + '|m' + mat.id]) { seen[cascade + '|' + cls + '|m' + mat.id] = 1; e.matN++; }
-    if (mat && mat.map && !seen[cascade + '|' + cls + '|t' + mat.map.id]) { seen[cascade + '|' + cls + '|t' + mat.map.id] = 1; e.mapN++; }
-  }`;
-
-/**
- * The stub a caster row puts on shadowMap.render: wraps renderer.renderBufferDirect for the duration of ONE pass call, runs the real pass, and takes the wrap off again in a
- * finally (put back as it found it: own or inherited). `bodyJs` runs before each draw with `cam, sc, geo, mat, obj, grp`, `cascade` (near, far, or ''), `classify`, `r` and `rec`
- * in scope, and `nth` (this draw's index within the pass call, 0 for the first); it may `return;` to drop the draw (count it in rec.swallowed). `rec` is the apply record the closure holds, so a stub that outlives its revert still has its original.
- */
-function shadowFilterStub(bodyJs: string): string {
-  return `function () {
-    const r = window.__ac.sceneManager.renderer; const cascade = (${SHADOW_CASCADE_JS})(arguments[0]); const classify = (${SHADOW_CLASSIFIER_JS})();
-    const ownR = Object.prototype.hasOwnProperty.call(r, 'renderBufferDirect'); const origR = r.renderBufferDirect;
-    let calls = 0; let lastMat = null, lastGeo = null; const T = rec.tally; const seen = Object.create(null);
-    if (T) T.passes[cascade] = (T.passes[cascade] || 0) + 1;
-    r.renderBufferDirect = function (cam, sc, geo, mat, obj, grp) {
-      const nth = calls++;
-      if (T) { try { (${SHADOW_TALLY_JS})(T, cascade, classify(obj), cam, geo, mat, obj, grp, lastMat, lastGeo, seen); } catch (e) { T.errors = (T.errors || 0) + 1; } lastMat = mat; lastGeo = geo; }
-      ${bodyJs}
-      return origR.apply(this, arguments);
-    };
-    try { return rec.fn.apply(this, arguments); }
-    finally { if (ownR) r.renderBufferDirect = origR; else delete r.renderBufferDirect; }
-  }`;
-}
-
-/**
- * A control observer for the caster rows: `countJs` runs for every draw made while shadowMap.render is on the stack (`cascade`, `classify`, `r`, `inShadow` in scope, `n` and `d` to
- * bump) and `returnJs` is the quantity. The observer wraps OUTSIDE the row's stub (it is installed by the control, after apply), so a draw the stub drops never reaches it: the
- * quantity is what really reached the GL. `frameMul` stretches the observation (the far cascade renders on every 4th frame only). `viewport` also tracks the last state.viewport.
- */
-function shadowPassObserve(countJs: string, returnJs: string, opts: { frameMul?: number; viewport?: boolean } = {}): string {
-  const frames = opts.frameMul && opts.frameMul > 1 ? `${CONTROL_FRAMES} * ${opts.frameMul}` : `${CONTROL_FRAMES}`;
-  return `(async () => {
-    ${FRAMES_JS}
-    const r = window.__ac.sceneManager.renderer; const sm = r.shadowMap;
-    if (!sm || typeof sm.render !== 'function') throw new Error('observe: renderer.shadowMap.render is missing');
-    const ownSm = Object.prototype.hasOwnProperty.call(sm, 'render'); const origSm = sm.render;
-    const ownR = Object.prototype.hasOwnProperty.call(r, 'renderBufferDirect'); const origR = r.renderBufferDirect;
-    const st = r.state; const ownVp = !!st && Object.prototype.hasOwnProperty.call(st, 'viewport'); const origVp = st ? st.viewport : null; let vp = null;
-    let inShadow = 0, n = 0, d = 0, cascade = '', classify = null;
-    sm.render = function (lights) { inShadow++; cascade = (${SHADOW_CASCADE_JS})(lights); classify = (${SHADOW_CLASSIFIER_JS})(); try { return origSm.apply(this, arguments); } finally { inShadow--; } };
-    r.renderBufferDirect = function (cam, sc, geo, mat, obj, grp) { if (inShadow) { d++; ${countJs} } return origR.apply(this, arguments); };
-    ${opts.viewport ? 'if (st && typeof origVp === \'function\') st.viewport = function (v) { vp = v; return origVp.apply(this, arguments); };' : ''}
-    const start = f0();
-    try { await frames(${frames}); } finally {
-      if (ownSm) sm.render = origSm; else delete sm.render;
-      if (ownR) r.renderBufferDirect = origR; else delete r.renderBufferDirect;
-      ${opts.viewport ? 'if (st && typeof origVp === \'function\') { if (ownVp) st.viewport = origVp; else delete st.viewport; }' : ''}
-    }
-    return ${returnJs};
-  })()`;
-}
-
-/** The census every caster row's apply reports (info.census): castShadow meshes by class, and how many terrain pool meshes cast (none should: terrain is kind 'landscape'). */
-const SHADOW_CENSUS_JS = `{
-    const classify = (${SHADOW_CLASSIFIER_JS})(); const cen = {}; let terrain = 0; const terr = new Set((${TERRAIN_ROOTS_JS})());
-    ${SCENE}.traverse((o) => { if (o.isMesh && o.castShadow === true) { const c = classify(o); cen[c] = (cen[c] || 0) + 1; if (terr.has(o)) terrain++; } });
-    info.census = { casters: cen, terrainCasting: terrain };
-  }`;
-
-/** One caster row: a stub on shadowMap.render that drops (or alters) the draws `bodyJs` names. */
-function shadowCasterRow(o: { name: string; describe: string; bodyJs: string; quantity: string; countJs: string; returnJs?: string; frameMul?: number; viewport?: boolean; expect?: ControlExpect; extraApply?: string; extraRevert?: string }): Ablation {
-  return {
-    name: o.name,
-    describe: o.describe,
-    apply: stubApply(o.name, SHADOW_MAP, 'render', shadowFilterStub(o.bodyJs), `${SHADOW_CENSUS_JS}\n    rec.mats = new Map(); rec.tally = { passes: {}, by: {}, errors: 0 }; ${o.extraApply ?? ''}`),
-    revert: stubRevert(o.name, SHADOW_MAP, 'render', o.extraRevert ?? ''),
-    control: { quantity: o.quantity, observe: shadowPassObserve(o.countJs, o.returnJs ?? 'n / ran(start)', { frameMul: o.frameMul, viewport: o.viewport }), expect: o.expect ?? { kind: 'zero' } },
-  };
-}
-
-const SHADOW_ROW_NOTE = 'drops the draws inside the pass (the clears, the render-target switch and three\'s per-object JS still run); the maps keep being cleared and then hold nothing of the dropped draws, so the image changes (an ablation, not a candidate); the control counts the shadow-pass draws that really reached the GL, per frame; refused as vacuous when no pass runs in the base slices (night, sealed interior, a preset without shadows)';
-
-const shadowCascadeRow = (cascade: 'near' | 'far'): Ablation => shadowCasterRow({
-  name: `shadows.${cascade}.off`,
-  describe: `skips every caster draw of the ${cascade} cascade (${cascade === 'near' ? '2048 map, view depth 0 to 18 m, rendered every frame' : '1024 map, view depth 16 to 120 m, rendered every 4th frame, characters excluded'}); the other cascade is untouched and ${SHADOW_ROW_NOTE}${cascade === 'far' ? '; the far cascade draws on 1 frame in 4, so the control observes 3x CONTROL_FRAMES frames, and GPU time per frame is a median that hides it: read the mean GPU line' : ''}`,
-  bodyJs: `if (cascade === '${cascade}') { rec.swallowed++; return; }`,
-  quantity: `${cascade}-cascade shadow caster draws per frame that reached the GL`,
-  countJs: `if (cascade === '${cascade}') n++;`,
-  frameMul: cascade === 'far' ? 3 : undefined,
-});
-
-type ShadowClass = 'objects' | 'player' | 'scenery' | 'statics' | 'buildings' | 'other';
-const SHADOW_CLASS_WHAT: Record<ShadowClass, string> = {
-  objects: 'remote server objects (creatures and NPCs, corpses, doors, items on the ground and the parts they hold: everything under a ServerObjectManager root except the local player)',
-  player: 'the local player\'s own model (about 63 part meshes, near cascade only)',
-  scenery: 'the pooled landscape scenery (sceneryinst_*: trees, rocks, plants; instanced, so one draw per pool mesh and cascade)',
-  statics: 'the pooled landblock statics (staticinst_*: wells, carts, signs; instanced pool meshes)',
-  buildings: 'the pooled building exteriors (bldginst_*)',
-  other: 'every caster that is none of the above (interior cell objects, the building fallbacks, doorway-held parts, anything top-level the other classes do not name)',
-};
-const shadowClassRow = (cls: ShadowClass): Ablation => shadowCasterRow({
-  name: `shadows.casters.${cls}.off`,
-  describe: `drops the shadow-pass draws of ${SHADOW_CLASS_WHAT[cls]}, in both cascades; the classes partition the casters (objects, player, scenery, statics, buildings, other), so the six deltas should sum to about shadows.off minus the pass's fixed cost (clears, target switch); ${SHADOW_ROW_NOTE}. Terrain is not a class: it never casts (kind 'landscape', shadows/casters.ts casterClassOf), and every caster row's apply info carries census.terrainCasting to prove it on the page`,
-  bodyJs: `if (classify(obj) === '${cls}') { rec.swallowed++; return; }`,
-  quantity: `${cls} shadow caster draws per frame that reached the GL`,
-  countJs: `if (classify(obj) === '${cls}') n++;`,
-});
-
-/**
- * shadows.fill.off: every caster draw still runs (vertex work, state, the draw call, the clears) but into a 1x1 viewport, so no fragment is shaded or written. What it removes is
- * fill (map resolution x overdraw, the alpha-test texture reads, the colour and depth writes); what stays is the per-draw cost. The control reads the shadow-pass viewport area
- * (the last state.viewport three set, or this row's) at every draw.
- */
-const shadowFillOff = shadowCasterRow({
-  name: 'shadows.fill.off',
-  describe: 'keeps every shadow caster draw but sets the viewport to 1x1 texel before each one (renderer.state.viewport), so the rasteriser has nothing to shade: removes the fill cost (map texels x overdraw, alpha-test texture reads, colour and depth writes) and keeps the per-draw cost (vertex work, state changes, the draw call) and the clears; the maps then hold nothing, so the image changes (an ablation); if this row recovers little of shadows.off the shadow cost is per draw, not per pixel; the control reads the viewport area three/this row set, per caster draw (2048x2048 and 1024x1024 in base, 1 here); refused as vacuous when no pass runs',
-  bodyJs: `r.state.viewport({ x: 0, y: 0, z: 1, w: 1 });`,
-  quantity: 'mean shadow-pass viewport area (texels) per caster draw',
-  countJs: 'if (vp) n += vp.z * vp.w;',
-  returnJs: 'd ? n / d : 0',
-  viewport: true,
-  expect: { kind: 'dropBy', frac: 0.99 },
-});
-
-/**
- * shadows.colorwrite.off: the depth materials three draws casters with (MeshDepthMaterial and its alpha-test clones) get colorWrite false. The shadow map is a WebGLRenderTarget
- * WITH a colour attachment (three allocates one for every render target) next to its depth texture, MeshDepthMaterial's fragment shader writes a colour into it, and the receiver
- * only ever samples the depth texture (pass.ts writeUniforms: `map.depthTexture`), so the colour is never read: this row is pixel-identical by construction.
- */
-const shadowColorWriteOff = shadowCasterRow({
-  name: 'shadows.colorwrite.off',
-  describe: 'turns colour writes off on the depth materials three draws shadow casters with (MeshDepthMaterial and its per-material alpha-test clones: colorWrite false, a GL colour mask, no recompile): the shadow maps carry a colour attachment next to the depth texture and the receiver samples only the depth texture (pass.ts writeUniforms), so the image is IDENTICAL; every other draw runs; revert puts back each material\'s own colorWrite; the control counts shadow draws made with colour writes on (all in base, none applied); refused as vacuous when no pass runs',
-  bodyJs: `if (mat && mat.isMeshDepthMaterial) { if (!rec.mats.has(mat)) rec.mats.set(mat, mat.colorWrite); if (mat.colorWrite !== false) { mat.colorWrite = false; rec.swallowed++; } }`,
-  quantity: 'shadow caster draws per frame made with colour writes on',
-  countJs: 'if (!mat || mat.colorWrite !== false) n++;',
-  extraRevert: 'for (const [m, v] of rec.mats) m.colorWrite = v; rec.mats.clear();',
-});
-
-/**
- * shadows.receive.off: the receiver stops sampling the maps for the world draw. `dwShOn` is a uniform tested by an ordinary `if` in the fragment shader (receiver.ts
- * SHADOWS_FRAGMENT_LIGHT), so forcing it to 0 recompiles nothing: the shared uniform object gets a value accessor that reads 0 and swallows the pass's writes. Every
- * program shares that one object (shaderRegistry.ts), found through renderer.properties.
- */
-const SHADOW_RECEIVE_NAME = 'shadows.receive.off';
-const shadowReceiveOff: Ablation = {
-  name: SHADOW_RECEIVE_NAME,
-  describe: 'forces the receiver\'s dwShOn uniform to 0 for the world draw (an accessor on the shared uniform object that reads 0 and swallows the pass\'s writes; the receiver tests it with a plain `if`, so no program recompiles): the caster pass still runs and the maps are still drawn, but no fragment samples them (4 hardware-compare taps per cascade per lit fragment): prices the RECEIVER side on the GPU; the image has no shadows (an ablation); revert puts the data property back; the control counts world-pass draws made while the receiver is armed; refused as vacuous when the pass is off (the uniform reads 0 anyway) and answers 0 for the page with no receiver program',
-  apply: `(() => {
-    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(SHADOW_RECEIVE_NAME)}]) return { already: true, touched: [] };
-    const r = window.__ac.sceneManager.renderer; const u = (${SHADOW_RECEIVER_FIND_JS})(${SCENE}, r);
-    const rec = S[${JSON.stringify(SHADOW_RECEIVE_NAME)}] = { u, was: null, swallowed: 0 };
-    if (!u) return { found: false, touched: [] };
-    rec.was = Object.getOwnPropertyDescriptor(u, 'value');
-    Object.defineProperty(u, 'value', { get() { rec.swallowed++; return 0; }, set(v) { /* the pass's write is dropped: the receiver stays disarmed */ }, configurable: true, enumerable: true });
-    return { found: true, wasValue: rec.was && 'value' in rec.was ? rec.was.value : null, touched: [] };
-  })()`,
-  revert: `(() => {
-    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(SHADOW_RECEIVE_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
-    let replaced = false;
-    if (rec.u) {
-      const d = Object.getOwnPropertyDescriptor(rec.u, 'value');
-      if (d && typeof d.get === 'function' && !('value' in d)) Object.defineProperty(rec.u, 'value', { value: 0, writable: true, configurable: true, enumerable: true });
-      else replaced = true;
-    }
-    delete S[${JSON.stringify(SHADOW_RECEIVE_NAME)}]; return { restored: !replaced, replacedByGame: replaced, swallowed: rec.swallowed, mergedKeys: 0, gameOwned: [] };
-  })()`,
-  control: {
-    quantity: 'world-pass draws per frame made while the shadow receiver is armed (dwShOn reads 1)',
-    observe: `(async () => {
-      ${FRAMES_JS}
-      const r = window.__ac.sceneManager.renderer; const sm = r.shadowMap;
-      const u = (${SHADOW_RECEIVER_FIND_JS})(${SCENE}, r); if (!u) return 0;
-      const ownR = Object.prototype.hasOwnProperty.call(r, 'renderBufferDirect'); const origR = r.renderBufferDirect;
-      const ownSm = !!sm && Object.prototype.hasOwnProperty.call(sm, 'render'); const origSm = sm ? sm.render : null;
-      let inShadow = 0, n = 0;
-      if (sm && typeof origSm === 'function') sm.render = function () { inShadow++; try { return origSm.apply(this, arguments); } finally { inShadow--; } };
-      r.renderBufferDirect = function () { if (!inShadow && u.value > 0.5) n++; return origR.apply(this, arguments); };
-      const start = f0();
-      try { await frames(${CONTROL_FRAMES}); } finally {
-        if (sm && typeof origSm === 'function') { if (ownSm) sm.render = origSm; else delete sm.render; }
-        if (ownR) r.renderBufferDirect = origR; else delete r.renderBufferDirect;
-      }
-      return n / ran(start);
-    })()`,
-    expect: { kind: 'zero' },
-  },
-};
-
-/**
- * shadows.keepone: every caster draw of each cascade's pass is dropped except the FIRST one (nth 0), so each cascade still does its clears, its target switch and one draw. It
- * separates a cost that scales with the draw count from one the pass pays once whenever any draw lands in the map (or that the GPU timer pays once because work arrived early): next
- * to shadows.near.off (no draw at all) and shadows.off (no pass), per-draw cost predicts keepone about equal to near.off, and a fixed or timer-attribution cost predicts keepone about
- * equal to base. Read the gpu split line beside it: it says where the time sits (shadow span, or the idle gap).
- */
-const shadowKeepOne = shadowCasterRow({
-  name: 'shadows.keepone',
-  describe: `keeps only the first caster draw of each shadow cascade pass (the cascade's clears and render-target switch still run) and drops every other: tells a per-draw cost from a fixed cost of having any draw in the map, or of the GPU timer starting early; ${SHADOW_ROW_NOTE}`,
-  bodyJs: `if (nth > 0) { rec.swallowed++; return; }`,
-  quantity: 'shadow caster draws per frame that reached the GL',
-  countJs: 'n++;',
-  expect: { kind: 'dropBy', frac: 0.9 },
-});
-
-/**
- * The scenery split by cascade and the state-class split, to find out which draws carry the cost (the live run found it neither in fill nor in colour writes, and not in the
- * objects). `scenery.near.off` / `scenery.far.off` split the pooled scenery draws by cascade; `clip.off` drops every draw whose depth material is alpha-tested (foliage and
- * fences: a texture bind, a per-draw alphaTest write and a program variant each) and `opaque.off` every other draw, whatever its class. If the clip draws carry the cost
- * with fewer draws than the opaque ones, per-draw alpha-test state is the lever, not the instance count.
- */
-const shadowSceneryCascadeRow = (cascade: 'near' | 'far'): Ablation => shadowCasterRow({
-  name: `shadows.casters.scenery.${cascade}.off`,
-  describe: `drops the pooled scenery (sceneryinst_*) draws of the ${cascade} cascade only; ${SHADOW_ROW_NOTE}${cascade === 'far' ? '; the far cascade draws on 1 frame in 4, so the control observes 3x CONTROL_FRAMES frames and GPU time per frame is best read as the mean' : ''}`,
-  bodyJs: `if (cascade === '${cascade}' && classify(obj) === 'scenery') { rec.swallowed++; return; }`,
-  quantity: `${cascade}-cascade scenery shadow caster draws per frame that reached the GL`,
-  countJs: `if (cascade === '${cascade}' && classify(obj) === 'scenery') n++;`,
-  frameMul: cascade === 'far' ? 3 : undefined,
-});
-const shadowClipRow = (clip: boolean): Ablation => shadowCasterRow({
-  name: clip ? 'shadows.casters.clip.off' : 'shadows.casters.opaque.off',
-  describe: `drops the shadow-pass draws whose depth material ${clip ? 'IS' : 'is NOT'} alpha-tested (alphaTest above 0 on the material three draws with: the clip-map casters, foliage and fences${clip ? '' : '; every other caster, characters and solid objects included'}), in both cascades, whatever the class; ${SHADOW_ROW_NOTE}`,
-  bodyJs: `if (${clip ? '' : '!'}(mat && mat.alphaTest > 0)) { rec.swallowed++; return; }`,
-  quantity: `${clip ? 'alpha-tested' : 'opaque'} shadow caster draws per frame that reached the GL`,
-  countJs: `if (${clip ? '' : '!'}(mat && mat.alphaTest > 0)) n++;`,
-});
-
-const SHADOW_ROWS: readonly Ablation[] = [
-  shadowCascadeRow('near'),
-  shadowCascadeRow('far'),
-  shadowClassRow('objects'),
-  shadowClassRow('player'),
-  shadowClassRow('scenery'),
-  shadowClassRow('statics'),
-  shadowClassRow('buildings'),
-  shadowClassRow('other'),
-  shadowFillOff,
-  shadowColorWriteOff,
-  shadowReceiveOff,
-  shadowKeepOne,
-  shadowSceneryCascadeRow('near'),
-  shadowSceneryCascadeRow('far'),
-  shadowClipRow(true),
-  shadowClipRow(false),
-];
-
-/** The rows above by name, in catalog order (the live run's `--ablate` list is `shadows.off` plus these). */
-export const SHADOW_ROW_NAMES: readonly string[] = SHADOW_ROWS.map((a) => a.name);
-
 // ---------------------------------------------------------------------------------------------------------------------
 // perf/indoor-waste: what an indoor frame spends on server objects and emitters the viewer cannot see
 //
 // The game draws a dungeon by the viewer's PVS alone (DungeonRenderer.applyPortalVisibility -> ServerObjectManager.updateInteriorVisibility): an object is
 // culled only when its cell is outside the PVS. `__ac.cellVisibility()` (main.ts, probe) answers the retail portal flood from the camera's cell instead
-// (scene/IndoorView.ts floodIndoorView: portals on screen, clipped to the view so far). The "unreached" rows act on what the flood does not reach, which is the
+// (world-geom portalFlood.ts floodIndoorView: portals on screen, clipped to the view so far). The "unreached" rows act on what the flood does not reach, which is the
 // set a retail-style cull would drop; they refuse (throw at apply) outside a dungeon or before portal data is loaded. The set is taken at apply and
 // stays for the slice (the camera stands still in these scenarios). They are measurements of a saving, never shipping code.
-// NOTE: once the default-on `unreachedobjects` fix (perf/indoor-unreached-hide) is in the base, the game already hides the OBJECTS for the draw, so
-// `objects.unreached.hidden` reads about 0 on it: it measures a base WITHOUT the fix. To price the fix itself, run the base with
-// `?unreachedobjects=0` (or use that PR's `unreachedobjects` row, which turns it off). The EMITTERS were not covered by it (their draw nodes are scene children, outside the
+// NOTE: the game already culls the OBJECTS the flood does not reach (ServerObjectManager.applyFloodCull, C2-ob; it has no switch of its own since the `?unreachedobjects`
+// switch and its ablation row were deleted), so `objects.unreached.hidden` reads about 0 in a dungeon. The EMITTERS were not covered by it (their draw nodes are scene children, outside the
 // object's root); `particles.unreached.hidden` read the whole draw saving until perf/cull-unreached-emitters (`?unreachedemitters=`, default on) took it: on a base with that
 // switch on the row reads about 0, so price it with `?unreachedemitters=0`. The anim and update rows are not covered by either fix and stay meaningful.
 
 /** Page prelude shared by the unreached rows: `flood`, `low`, `objCell`, `inFrustum` and the helpers that list the unreached objects and emitters. */
 const UNREACHED_PRELUDE = `
-    const ac = window.__ac, cam = ac.sceneManager.camera, som = ac.serverObjectManager;
+    ${SERVER_OBJECT_RECORDS_JS}
+    const ac = window.__ac, cam = ac.sceneManager.cameraRecord, som = ac.serverObjectManager;
     const cv = ac.cellVisibility ? ac.cellVisibility() : null;
     if (!cv || !cv.flood) throw new Error('unreached rows: __ac.cellVisibility() answered no flood (not in a dungeon, or its portal data is not loaded)');
     const flood = new Set(cv.flood); const low = (c) => (c >>> 0) & 0xffff;
     const objCell = (o) => low((o.physics && o.physics.inCell ? o.physics.cell : o.objCellId) || 0);
-    cam.updateMatrixWorld();
-    const vp = cam.projectionMatrix.clone().multiply(cam.matrixWorldInverse).elements;
+    const vp = cam.viewProj;
     const rowOf = (i) => [vp[i], vp[i + 4], vp[i + 8], vp[i + 12]]; const r3 = rowOf(3); const planes = [];
     for (const i of [0, 1, 2]) { const r = rowOf(i); planes.push(r3.map((v, k) => v + r[k]), r3.map((v, k) => v - r[k])); }
     const inFrustum = (x, y, z, rad) => { for (const p of planes) { const l = Math.hypot(p[0], p[1], p[2]); if ((p[0] * x + p[1] * y + p[2] * z + p[3]) / l < -rad) return false; } return true; };
@@ -2264,52 +1056,63 @@ const UNREACHED_PRELUDE = `
     const unreachedObjects = (inView) => {
       const out = []; const me = som.localPlayerGuid;
       for (const o of som.getAllObjects().values()) {
-        if (!o || !o.mesh || o.guid === me || o.wielderId || o.outOfWorld) continue;
+        if (!o || !recOf(o) || o.guid === me || o.wielderId || o.outOfWorld) continue;
         const c = objCell(o); if (c < 0x100 || flood.has(c)) continue;
-        const p = o.mesh.position; if (inView && !inFrustum(p.x, p.y + 0.9, p.z, 2.0)) continue;
+        const p = o.record.pos; if (inView && !inFrustum(p[0], p[1] + 0.9, p[2], 2.0)) continue;
         out.push(o);
       }
       return out;
     };
     // Live particle systems whose emitter stands in an env cell the flood does not reach.
     const unreachedEmitters = () => {
-      const out = []; const dc = ac.dungeonCollision; const lb = cv.camCell >>> 0; const V = cam.position.constructor;
+      const out = []; const dc = ac.dungeonCollision; const lb = cv.camCell >>> 0; const V = function () { this.x = 0; this.y = 0; this.z = 0; };
       for (const ps of ac.spellEffects.activeParticleSystems) {
-        const n = ps.parent; const anchor = n.userData && n.userData.indoorAnchor; const w = (anchor && anchor(new V())) || n.getWorldPosition(new V());
+        const w = ps.system.anchorWorldPosition(new V()); if (!w) continue; // C5c: an emitter is no scene node; its parent frame answers where it stands
         const c = low(dc.findCellContaining(w.x, w.z, w.y + 0.5, lb)); if (c < 0x100 || flood.has(c)) continue;
         out.push(ps);
       }
       return out;
     };`;
 
-/** hideRootsApply's `extra` for an object subset (objects.hidden's applyVisibility replacement, restricted to the guids in rec.guids). */
+/** hideRootsApply's `extra` for an object subset (objects.hidden's applyVisibility replacement, restricted to the guids in rec.guids): the same record draw gate as objects.hidden. */
 const objectsSubsetApply = (listJs: string): string => `{ ${UNREACHED_PRELUDE}
     rec.guids = new Set((${listJs}).map((o) => o.guid));
+    rec.recPrev ||= new Map(); rec.recIds ||= new Set(); rec.objs ||= new Set();
+    const closeGate = (ob) => { const r = recOf(ob); if (!r) return; if (!rec.recPrev.has(r)) rec.recPrev.set(r, { v: r.drawn, epoch: r.epoch }); rec.recIds.add(recId(ob)); rec.objs.add(ob); r.drawn = false; r.hidden = false; };
     const som2 = ${SOM};
-    if (som2) for (const ob of som2.getAllObjects().values()) if (ob && ob.mesh && rec.guids.has(ob.guid)) rec.objs.add(ob);
+    if (som2) for (const ob of som2.getAllObjects().values()) if (ob && recOf(ob) && rec.guids.has(ob.guid)) closeGate(ob);
     if (som2 && !rec.stub) {
-      if (typeof som2.applyVisibility !== 'function') throw new Error('applyVisibility is missing (renamed?), so the game would show the objects again each frame');
+      if (typeof som2.applyVisibility !== 'function') throw new Error('applyVisibility is missing (renamed?), so the game would open the draw gate of the objects again each frame');
       rec.own = Object.prototype.hasOwnProperty.call(som2, 'applyVisibility'); rec.fn = som2.applyVisibility;
       rec.stub = function (ob) {
-        if (ob && ob.mesh && rec.guids.has(ob.guid)) {
-          if (!rec.prev.has(ob.mesh)) rec.prev.set(ob.mesh, ob.mesh.visible);
-          rec.objs.add(ob); ob.mesh.visible = false;
-          return;
-        }
+        if (ob && recOf(ob) && rec.guids.has(ob.guid)) { closeGate(ob); return; }
         return rec.fn.apply(this, arguments);
       };
       som2.applyVisibility = rec.stub;
     } }`;
 
-const UNREACHED_OBJECT_MESHES_IN_VIEW_JS = `() => { ${UNREACHED_PRELUDE}
-    return unreachedObjects(true).map((o) => o.mesh); }`;
+/** The unreached-objects control: of the objects in the set (the flood does not reach their cell and their root sphere is in view), how many the acgl2 object feed drew per frame. */
+const UNREACHED_OBJECTS_DRAWN_CONTROL: AblationControl = {
+  quantity: 'unreached in-view remote server objects the acgl2 object feed drew per frame (feed.drewRecord)',
+  observe: `(async () => {
+    ${FRAMES_JS}
+    ${UNREACHED_PRELUDE}
+    const feed = objectFeed(); const set = unreachedObjects(true);
+    const start = f0(); let sum = 0, k = 0;
+    for (let i = 0; i < ${CONTROL_FRAMES}; i++) { await frames(1); let n = 0; for (const o of set) if (o.record && feed.drewRecord(o.record)) n++; sum += n; k++; }
+    ran(start);
+    return sum / k;
+  })()`,
+  expect: { kind: 'zero' },
+};
+
 const UNREACHED_EMITTER_NODES_JS = `() => { ${UNREACHED_PRELUDE}
     return unreachedEmitters().map((ps) => ps.parent); }`;
 
 const objectsUnreachedHidden: Ablation = hiddenKind('objects.unreached.hidden',
     'hides the remote server objects that stand in an env cell the camera\'s portal flood does not reach AND whose root sphere is inside the camera frustum (the objects behind a wall that the game still draws, because their cell is in the PVS); the game\'s per-frame visibility pass is replaced for those objects only, so the row sheds their draw submission, matrix walk and per-object visibility cost; animation still runs; outside-frustum objects are not in the set (the offscreen-objects rule already hides them for the draw); revert has the game re-derive each object\'s visibility',
-    UNREACHED_OBJECT_MESHES_IN_VIEW_JS,
-    { apply: objectsSubsetApply(`unreachedObjects(true)`), revert: OBJECTS_HIDDEN_REVERT });
+    '() => []',
+    { apply: objectsSubsetApply(`unreachedObjects(true)`), revert: OBJECTS_HIDDEN_REVERT, control: UNREACHED_OBJECTS_DRAWN_CONTROL });
 
 const UNREACHED_ANIM_NAME = 'objects.unreached.anim.off';
 const UNREACHED_ANIM_STUB = `function () {
@@ -2395,55 +1198,31 @@ const particlesUnreachedUpdateOff: Ablation = {
 export const ABLATIONS: readonly Ablation[] = [
   objectsAnim,
   objectsAnimRemote,
-  hiddenKind('objects.hidden', 'hides every server-object mesh except the local player: creatures and NPCs, corpses, projectiles, doors and portals, items on the ground, and the items other players and monsters hold or wield (their copies hang under the holder\'s mesh); the row sheds draw submission, the matrix walk and applyVisibility\'s per-object cost (the game\'s per-frame visibility pass is replaced while applied, not wrapped), and also every per-frame consumer that gates on mesh.visible (nametags and quest markers main.ts:21397 and :21465, picking, weapon lights); animation still runs unless objects.anim is also on; revert restores the real method and has the game re-derive each object\'s visibility (a culled one stays hidden)', OBJECT_ROOTS_JS,
-    { apply: OBJECTS_HIDDEN_APPLY, revert: OBJECTS_HIDDEN_REVERT }),
+  hiddenKind('objects.hidden', 'closes the draw gate of every server object except the local player (record.drawn = false, which acgl2\'s object feed reads: creatures and NPCs, corpses, projectiles, doors and portals, items on the ground, and the items other players and monsters hold or wield, whose copies the feed judges by their holder); the row sheds the feed\'s filing and posing and acgl2\'s draw of those parts, and every per-frame consumer that gates on the record\'s drawn flag; the game\'s per-frame visibility pass is replaced while applied, not wrapped, and animation still runs unless objects.anim is also on; revert restores the real method and has the game re-derive each object\'s drawn flag (a culled one stays hidden)', '() => []',
+    { apply: OBJECTS_HIDDEN_APPLY, revert: OBJECTS_HIDDEN_REVERT, control: OBJECTS_DRAWN_CONTROL }),
   hiddenKind('buildings.hidden', 'hides the pooled building exteriors (bldginst_*) and the streamer\'s building fallback meshes (the ones tagged with the land-cell key); interior EnvCell meshes are not touched', BUILDING_ROOTS_JS),
   hiddenKind('scenery.hidden', 'hides the pooled landscape scenery (sceneryinst_*: trees, rocks, plants); landblock statics (staticinst_*) are not touched', poolRoots('sceneryinst')),
   hiddenKind('statics.hidden', 'hides the pooled landblock statics (staticinst_*: wells, carts, signs); scenery (sceneryinst_*) is not touched', poolRoots('staticinst')),
-  hiddenKind('terrain.hidden', 'hides the terrain pool meshes (base, road and blend overlays); the horizon ring (dw-horizon-sector) is not touched', TERRAIN_ROOTS_JS),
   particlesHidden,
-  hiddenKind('sky.hidden', 'hides the retail sky box and its sky objects (top-level: matrix walk and submit shed) and the Veil sphere and stars (submit only); the scene background colour and fog still apply', SKY_ROOTS_JS),
+  hiddenKind('sky.hidden', 'hides the three sky objects (skyObjectsGroup); since C4-sk layer 4 that group has no mesh, so on a current build the row throws (see SKY_ROOTS_JS): the sky is acgl2\'s', SKY_ROOTS_JS),
   hudHidden,
-  shadowsOff,
-  lightsWeaponsOff,
-  lightsSetupOff,
-  lightsAllOff,
-  lightsTotal8,
-  lightsFillerSkipOff,
-  shadowsLightsOff,
   renderNull,
-  objectsCullCastersOff,
   interiorsHidden,
   interiorsFar,
-  doorwayFlood,
-  doorwayQuery,
-  doorwayDoorclose,
-  terrainCull,
-  terrainOverlayArray,
-  drawOpaqueSort,
-  doorwayPlanes,
-  indoorBackdropClip,
   shadowsIndoorSkipOff,
   remoteTransitionOff,
   chatAppendOff,
   combatOverlayOff,
   particlesUpdateOff,
-  creatureWalkOff,
-  creatureOffscreenOff,
-  unreachedCullOff,
   dungeonCellsFloodOff,
   lodFastOff,
   animLodOff,
-  cutoutBatchOff,
-  backdropSkipEmptyOff,
-  backdropBackPortalsOff,
   objectsUnreachedHidden,
   objectsUnreachedAnimOff,
   particlesUnreachedHidden,
   particlesUnreachedUpdateOff,
   particlesCullOff,
   particlesFreezeOff,
-  ...SHADOW_ROWS,
 ];
 
 export const ABLATION_NAMES: readonly string[] = ABLATIONS.map((a) => a.name);
@@ -2468,57 +1247,37 @@ export function fingerprintTask(): string {
     const ids = (window.__perfFnIds ||= new WeakMap()); let next = (window.__perfFnNext ||= 1);
     const idOf = (f) => { if (typeof f !== 'function') return f === null || f === undefined ? 'none' : typeof f; let i = ids.get(f); if (i === undefined) { i = next++; window.__perfFnNext = next; ids.set(f, i); } return 'fn' + i; };
     const own = (o, k) => !!o && Object.prototype.hasOwnProperty.call(o, k);
-    const nodes = {}; sm.scene.traverse((o) => { nodes[o.uuid] = o.visible ? 1 : 0; });
+    const nodes = {}; if (sm.scene) sm.scene.traverse((o) => { nodes[o.uuid] = o.visible ? 1 : 0; });
+    // A server object has no node (C1b-3f-5): the draw gate the object rows close is its record's \`drawn\`, carried under the id the rows name it by (rec:<guid hex>).
+    const som0 = ac.serverObjectManager;
+    if (som0 && typeof som0.getAllObjects === 'function') for (const o of som0.getAllObjects().values()) if (o && o.record && o.record.geometry === true) nodes['rec:' + (o.guid >>> 0).toString(16)] = o.record.drawn ? 1 : 0;
     const c = ac.gameUI && ac.gameUI.container;
     const dbg = window.acDebug;
-    const lightsRep = ac.gfxDebug && typeof ac.gfxDebug.info === 'function' ? ac.gfxDebug.info().lights : null;
     const handles = {
       'serverObjectManager.updateAnimations': own(ac.serverObjectManager, 'updateAnimations') ? idOf(ac.serverObjectManager.updateAnimations) : 'proto',
       'serverObjectManager.applyVisibility': own(ac.serverObjectManager, 'applyVisibility') ? idOf(ac.serverObjectManager.applyVisibility) : 'proto',
       'gameUI.updateHUD': own(ac.gameUI, 'updateHUD') ? idOf(ac.gameUI.updateHUD) : 'proto',
       'sceneManager.frameHook': idOf(sm.frameHook),
-      'acDebug.cullCasters': dbg && typeof dbg.setCullCasters === 'function' ? String(dbg.setCullCasters().on) : 'none',
       'renderer.render': own(sm.renderer, 'render') ? idOf(sm.renderer.render) : 'proto',
-      'acDebug.doorwayFlood': dbg && typeof dbg.setDoorwayFlood === 'function' ? String(dbg.setDoorwayFlood().override) : 'none',
-      'acDebug.doorClose': dbg && typeof dbg.setDoorClose === 'function' ? String(dbg.setDoorClose().override) + '/' + String(!!dbg.setDoorClose().dry) : 'none',
-      'acDebug.doorwayQuery': dbg && typeof dbg.setDoorwayQuery === 'function' ? String(dbg.setDoorwayQuery().override) + '/' + String(!!dbg.setDoorwayQuery().dry) : 'none',
-      'acDebug.backdropSkips': dbg && typeof dbg.setBackdropSkips === 'function' ? String(dbg.setBackdropSkips().skipEmptyOverride) + '/' + String(dbg.setBackdropSkips().backPortalsOverride) : 'none',
-      'acDebug.backdropClip': dbg && typeof dbg.setBackdropClip === 'function' ? String(dbg.setBackdropClip().override) + '/' + String(!!dbg.setBackdropClip().dry) : 'none',
       'acDebug.farInterior': dbg && typeof dbg.setFarInterior === 'function' ? String(dbg.setFarInterior().override) : 'none',
-      'acDebug.doorwayPlanes': dbg && typeof dbg.setDoorwayPlanes === 'function' ? String(dbg.setDoorwayPlanes().override) + '/' + String(!!dbg.setDoorwayPlanes().dry) : 'none',
-      // The perf-lab candidate switches (creature.walk.off, creature.offscreen.off, lod.fast.off, anim.lod.off, cutout.batch.off). A no-argument call reports the override; it also
+      // The perf-lab candidate switches (lod.fast.off, anim.lod.off). A no-argument call reports the override; it also
       // resets that report's per-frame counter, which each row's control resets itself before it counts.
-      'acDebug.creatureWalk': dbg && typeof dbg.setCreatureWalk === 'function' ? String(dbg.setCreatureWalk().override) : 'none',
-      'acDebug.offscreenObjects': dbg && typeof dbg.setOffscreenObjects === 'function' ? String(dbg.setOffscreenObjects().override) : 'none',
-      'acDebug.unreachedObjects': dbg && typeof dbg.setUnreachedObjects === 'function' ? String(dbg.setUnreachedObjects().override) : 'none',
       'acDebug.unreachedEmitters': dbg && typeof dbg.setUnreachedEmitters === 'function' ? String(dbg.setUnreachedEmitters().override) : 'none',
       'acDebug.dungeonCellFlood': dbg && typeof dbg.setDungeonCellFlood === 'function' ? String(dbg.setDungeonCellFlood().override) : 'none',
       'acDebug.lodFast': dbg && typeof dbg.setLodFast === 'function' ? String(dbg.setLodFast().override) : 'none',
       'acDebug.animLod': dbg && typeof dbg.setAnimLod === 'function' ? String(dbg.setAnimLod().override) : 'none',
-      'acDebug.cutoutBatch': dbg && typeof dbg.setCutoutBatch === 'function' ? String(dbg.setCutoutBatch().override) : 'none',
       'acDebug.particleCull': dbg && typeof dbg.setParticleCull === 'function' ? String(dbg.setParticleCull().override) : 'none',
       'acDebug.particleViewFreeze': dbg && typeof dbg.setParticleViewFreeze === 'function' ? String(dbg.setParticleViewFreeze().override) : 'none',
-      // perf/draw-merge: the overlay array merge and the opaque program sort (terrain.overlayarray, draw.opaquesort).
-      'acDebug.overlayArray': dbg && typeof dbg.setOverlayArray === 'function' ? String(dbg.setOverlayArray().override) : 'none',
-      'acDebug.opaqueSort': dbg && typeof dbg.setOpaqueProgramSort === 'function' ? String(dbg.setOpaqueProgramSort().override) : 'none',
-      'renderer.shadowMap.render': sm.renderer.shadowMap ? (own(sm.renderer.shadowMap, 'render') ? idOf(sm.renderer.shadowMap.render) : 'proto') : 'none',
       'renderer.renderBufferDirect': own(sm.renderer, 'renderBufferDirect') ? idOf(sm.renderer.renderBufferDirect) : 'proto',
-      'terrainPool.frustumCulled': ac.terrainRenderer && typeof ac.terrainRenderer.poolMeshes === 'function' ? (ac.terrainRenderer.poolMeshes().some((m) => m.frustumCulled) ? 'on' : 'off') : 'none', // a scalar: pool meshes come and go while streaming, so a per-mesh string would refuse every row's restore check
       'serverObjectManager.remoteTransitionWorld': ac.serverObjectManager && 'remoteTransitionWorld' in ac.serverObjectManager ? (ac.serverObjectManager.remoteTransitionWorld === null ? 'null' : 'set') : 'none',
       'gameUI.appendLineToTab': own(ac.gameUI, 'appendLineToTab') ? idOf(ac.gameUI.appendLineToTab) : 'proto',
       'combatOverlay.frame': ac.combatOverlay ? (own(ac.combatOverlay, 'frame') ? idOf(ac.combatOverlay.frame) : 'proto') : 'none',
       'spellEffects.update': ac.spellEffects ? (own(ac.spellEffects, 'update') ? idOf(ac.spellEffects.update) : 'proto') : 'none',
       'hudContainer.visibility': c && c.style ? String(c.style.visibility) : 'none',
-      // The two light switches (gfxDebug weaponLights / setupLights) are module state, not scene state: the report is the only place they can be read.
-      'gfxDebug.weaponLights': lightsRep ? String(lightsRep.weaponsEnabled) : 'none',
-      'gfxDebug.setupLights': lightsRep ? String(lightsRep.setupEnabled) : 'none',
       // perf/indoor-shadow-skip: the indoor skip switch (shadows.indoorskip.off) is module state too; the shadows report is where it reads.
       'gfxDebug.shadowIndoorSkip': ac.gfxDebug && typeof ac.gfxDebug.info === 'function' && ac.gfxDebug.info().shadows ? String(ac.gfxDebug.info().shadows.indoorSkip) : 'none',
-      'gfxDebug.fillerSkip': lightsRep ? String(lightsRep.fillerSkipEnabled) : 'none',
-      // lights.total8: the budget's forced total (a property of the DatLightBudget instance).
-      'datLightBudget.totalOverride': ac.datLightBudget && 'totalOverride' in ac.datLightBudget ? String(ac.datLightBudget.totalOverride) : 'none',
-      // shadow-rows: how the receiver's shared dwShOn uniform holds its value (shadows.receive.off swaps the data property for an accessor).
-      'shadowReceiver.dwShOn': (() => { const u = (${SHADOW_RECEIVER_FIND_JS})(sm.scene, sm.renderer); if (!u) return 'none'; const d = Object.getOwnPropertyDescriptor(u, 'value'); return d && typeof d.get === 'function' ? 'accessor' : 'data'; })(),
+      // acgl2 is the only renderer: whether it is enabled (absent = a page without the acgl2 handle).
+      'acgl2.enabled': ac.acgl2 ? String(ac.acgl2.enabled) : 'none',
     };
     return { nodes, handles };
   })()`;

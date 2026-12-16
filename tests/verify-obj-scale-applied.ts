@@ -1,6 +1,6 @@
 /**
  * FAITHFUL.374 — PhysicsDesc.ObjScale + PublicUpdatePropertyFloat
- *  DefaultScale (39) actually resize the rendered mesh.
+ *  DefaultScale (39) actually resize the rendered object (its record).
  *
  * Pre-fix parseCreateObject read the float from PhysicsDescFlag.ObjScale
  * (0x80) and discarded it; every mob/object rendered at scale 1.0
@@ -11,8 +11,8 @@
  *
  * Now:
  *  - CreateObjectData carries objScale: number (defaults 1.0).
- *  - ServerObjectManager.createObject applies mesh.scale.setScalar.
- *  - PublicUpdatePropertyFloat handler with key=39 mutates mesh.scale.
+ *  - ServerObjectManager.createObject files objScale on the record.
+ *  - PublicUpdatePropertyFloat handler with key=39 mutates the record scale.
  *
  * ACE refs:
  *   reference/ACE/Source/ACE.Entity/Enum/Properties/PropertyFloat.cs:52
@@ -34,18 +34,20 @@
  *     present).
  *  2. Drive the real `ServerObjectManager.createObject()` with that
  *     parsed (or hand-built) `CreateObjectData` and assert the returned
- *     `ServerObject.mesh.scale` actually reflects the input — including
- *     the ACE-faithful "objScale===1.0 never calls setScalar" no-op path
- *     (mesh stays at THREE's default (1,1,1), not merely "some scale").
+ *     the record's `objScale` actually reflects the input - including
+ *     the objScale===1.0 / 0 no-op path
+ *     (the record stays at its default scale 1, not merely "some scale").
  *
  * The main.ts `onPublicUpdatePropertyFloat` (key===39) wiring forwards to
  * ServerObjectManager.setObjectScale, tested behaviorally below (it also
  * rescales the part-array radius/height, SWEEP1006B).
  */
+import { TestNode } from './_harness/testNode.js';
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
+import { fakeSetup } from './_harness/somFixture.js';
 import { parseCreateObject } from '@ac/network';
 import type { CreateObjectData } from '@ac/network';
+import { looseAnchor } from './_harness/testNode.js';
 
 
 /* ================================================================ */
@@ -143,7 +145,7 @@ describe('FAITHFUL.374 — parseCreateObject captures objScale from the wire', (
   });
 });
 
-describe('FAITHFUL.374 — ServerObjectManager.createObject() applies objScale onto the rendered mesh', () => {
+describe('FAITHFUL.374 - ServerObjectManager.createObject() applies objScale onto the object record', () => {
   function baseCreateObjectData(overrides: Partial<CreateObjectData> = {}): CreateObjectData {
     return {
       guid: 0x80007777,
@@ -193,18 +195,16 @@ describe('FAITHFUL.374 — ServerObjectManager.createObject() applies objScale o
 
   async function makeSOM() {
     const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
-    const scene = { add: () => {}, remove: () => {} };
     const setupModelRenderer = {
-      createSetupMeshWithOverrides: () => new THREE.Group(),
-      loadSetupModel: () => null,
+      loadSetupModel: () => fakeSetup(1),
     };
     const appearanceManager = { loadPaletteColors: () => null };
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const som = new ServerObjectManager(setupModelRenderer as any, appearanceManager as any, scene as any);
+    const som = new ServerObjectManager(setupModelRenderer as any, appearanceManager as any);
     return som;
   }
 
-  it('a real CreateObject wire-decoded payload with objScale=2.5 lands on mesh.scale', async () => {
+  it('a real CreateObject wire-decoded payload with objScale=2.5 lands on the record\'s objScale', async () => {
     const som = await makeSOM();
     const wire = parseCreateObject(
       buildCreateObjectPayload({ guid: 0x80008001, hasObjScale: true, objScale: 2.5 }),
@@ -213,63 +213,95 @@ describe('FAITHFUL.374 — ServerObjectManager.createObject() applies objScale o
     const data: CreateObjectData = { ...wire!, setupId: 0x02000001 };
     const obj = som.createObject(data);
     expect(obj).not.toBeNull();
-    expect(obj!.mesh).not.toBeNull();
-    expect(obj!.mesh!.scale.x).toBeCloseTo(2.5);
-    expect(obj!.mesh!.scale.y).toBeCloseTo(2.5);
-    expect(obj!.mesh!.scale.z).toBeCloseTo(2.5);
+    expect(obj!.record!.geometry).toBe(true);
+    expect(obj!.record!.objScale).toBeCloseTo(2.5); // the record is the feed's source (a uniform scale: one number)
+    expect(som.records.get(0x80008001)).toBe(obj!.record);
   });
 
-  it('objScale=1.0 never calls setScalar — mesh stays at THREE\'s untouched default (1,1,1), not a redundant explicit set', async () => {
+  it('objScale=1.0 leaves the record at its default scale 1', async () => {
     const som = await makeSOM();
     const data = baseCreateObjectData({ guid: 0x80008002, objScale: 1.0 });
     const obj = som.createObject(data);
-    expect(obj!.mesh).not.toBeNull();
-    expect(obj!.mesh!.scale.x).toBe(1);
-    expect(obj!.mesh!.scale.y).toBe(1);
-    expect(obj!.mesh!.scale.z).toBe(1);
+    expect(obj!.record!.geometry).toBe(true);
+    expect(obj!.record!.objScale).toBe(1);
   });
 
-  it('a sub-unity objScale (miniature/shrink) also applies to the mesh', async () => {
+  it('a sub-unity objScale (miniature/shrink) also applies to the record', async () => {
     const som = await makeSOM();
     const data = baseCreateObjectData({ guid: 0x80008003, objScale: 0.25 });
     const obj = som.createObject(data);
-    expect(obj!.mesh!.scale.x).toBeCloseTo(0.25);
+    expect(obj!.record!.objScale).toBeCloseTo(0.25);
   });
 
-  it('objScale=0 (falsy) is treated as "no scale override" per the real `data.objScale &&` guard, not a zero-size mesh', async () => {
+  it('objScale=0 (falsy) is treated as "no scale override" per the real `data.objScale &&` guard, not a zero-size object', async () => {
     const som = await makeSOM();
     const data = baseCreateObjectData({ guid: 0x80008004, objScale: 0 });
     const obj = som.createObject(data);
     // Documents the real guard's actual behavior: `if (data.objScale && data.objScale !== 1.0)`
-    // short-circuits on falsy 0, leaving the mesh at THREE's default (1,1,1)
+    // short-circuits on falsy 0, leaving the record at scale 1
     // rather than scaling it to zero. ACE never sends objScale=0 in practice
     // (ObjScale is a multiplier; 0 would render nothing), so this is a
     // defensive no-op, not a wire-format case — pinned here so a future
     // refactor of the guard can't silently change this edge behavior.
-    expect(obj!.mesh!.scale.x).toBe(1);
+    expect(obj!.record!.objScale).toBe(1);
   });
 });
 
 describe('FAITHFUL.374 — a live DefaultScale (key=39) update: ServerObjectManager.setObjectScale', () => {
   // main.ts onPublicUpdatePropertyFloat forwards key 39 here. Behavioral
   // (replaces the old main.ts source-text pin).
-  async function makeSOM(setup: unknown = null) {
+  async function makeSOM(setup: unknown = fakeSetup(1)) {
     const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
-    const smr = { createSetupMeshWithOverrides: () => new THREE.Group(), loadSetupModel: () => setup };
+    const smr = { loadSetupModel: () => setup };
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    return new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any, { add: () => {}, remove: () => {} } as any);
+    return new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any);
   }
   const create = (guid: number, over: Partial<CreateObjectData> = {}) => {
     const wire = parseCreateObject(buildCreateObjectPayload({ guid, hasObjScale: false, objScale: 1 }))!;
     return { ...wire, setupId: 0x02000001, ...over } as CreateObjectData;
   };
 
-  it('resizes the mesh', async () => {
+  it('resizes the record', async () => {
     const som = await makeSOM();
     const obj = som.createObject(create(0x80008101))!;
     som.setObjectScale(0x80008101, 1.75);
-    expect(obj.mesh!.scale.x).toBeCloseTo(1.75);
-    expect(obj.mesh!.scale.z).toBeCloseTo(1.75);
+    expect(obj.record!.objScale).toBeCloseTo(1.75);
+  });
+
+  // A ScaleHook ramp (PhysicsScriptPlayer 'scale') writes the root; the host maps it to the record (main.ts `setScale` -> recordScriptScale), the one acgl2 draws and setObjectScale compares with.
+  async function scaleRampPlayer(som: Awaited<ReturnType<typeof makeSOM>>, _unused: null) {
+    const { PhysicsScriptPlayer } = await import('../packages/renderer/src/effects/PhysicsScriptPlayer.js');
+    const { AnimationHookType } = await import('@ac/dat-parser');
+    const player = new PhysicsScriptPlayer({
+      spellEffects: {} as never, soundPlayer: {} as never, loadEmitterInfo: () => null, getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
+      setScale: (anchor, value) => som.recordScriptScale(anchor, value),
+    });
+    const script = { id: 0x33000070, steps: [{ startTime: 0, hook: { hookType: AnimationHookType.Scale, direction: 0, end: 3, time: 1 } }] } as never;
+    return { player, script };
+  }
+
+  it('a script scale ramp reaches the server object\'s record', async () => {
+    const som = await makeSOM();
+    const obj = som.createObject(create(0x80008105))!;
+    const { player, script } = await scaleRampPlayer(som, null);
+    player.play(script, obj.record!);
+    player.update(0.5);
+    expect(obj.record!.objScale).toBeCloseTo(2, 1);
+    player.update(0.5);
+    expect(obj.record!.objScale).toBeCloseTo(3, 4);
+    // (A held copy is a record on its holder, C1b-3d-3: its scale follows its own ramp, not the holder's - pinned in tests/verify-acgl2-held-scale-ramp.ts.)
+  });
+
+  it('a script scale ramp on the local player\'s model reaches the player\'s record (it has no server object); an unknown anchor writes nothing', async () => {
+    const som = await makeSOM();
+    const { player, script } = await scaleRampPlayer(som, null);
+    player.play(script, som.records.self); // the local player's anchor IS the store's self record
+    player.update(1);
+    expect(som.records.self.objScale).toBeCloseTo(3, 4);
+    player.play(script, looseAnchor()); // a record the manager does not know
+    player.update(1);
+    expect(som.records.self.objScale).toBeCloseTo(3, 4);
+    expect(som.records.size).toBe(0);
   });
 
   it('ignores non-positive or NaN values', async () => {
@@ -278,11 +310,26 @@ describe('FAITHFUL.374 — a live DefaultScale (key=39) update: ServerObjectMana
     som.setObjectScale(0x80008102, 0);
     som.setObjectScale(0x80008102, -1);
     som.setObjectScale(0x80008102, Number.NaN);
-    expect(obj.mesh!.scale.x).toBe(1);
+    expect(obj.record!.objScale).toBe(1);
+  });
+
+  it('objectWorldPos answers from the record (a missing guid is false and leaves `out` alone), and the record leaves with the object', async () => {
+    const som = await makeSOM();
+    const obj = som.createObject(create(0x80008104))!;
+    obj.record!.pos[0] = 3; obj.record!.pos[1] = 4; obj.record!.pos[2] = 5;
+    const out = { x: -1, y: -1, z: -1 };
+    expect(som.objectWorldPos(0x80008104, out)).toBe(true);
+    expect(out).toEqual({ x: 3, y: 4, z: 5 });
+    const none = { x: -1, y: -1, z: -1 };
+    expect(som.objectWorldPos(0x80008199, none)).toBe(false);
+    expect(none).toEqual({ x: -1, y: -1, z: -1 });
+    som.deleteObject(0x80008104);
+    expect(som.records.get(0x80008104)).toBeUndefined();
+    expect(obj.record).toBeUndefined();
   });
 
   it('rescales the part-array radius/height (CPhysicsObj::SetScaleInternal @ 00511bb0)', async () => {
-    const som = await makeSOM({ radius: 0.5, height: 2, cylSpheres: [], spheres: [] });
+    const som = await makeSOM({ ...fakeSetup(1), radius: 0.5, height: 2, cylSpheres: [], spheres: [] });
     const obj = som.createObject(create(0x80008103))!;
     expect(obj.collisionRadius).toBeCloseTo(0.5);
     som.setObjectScale(0x80008103, 3);

@@ -103,7 +103,7 @@ async function main(): Promise<void> {
     // Attune to the nearest lifestone first (Holtburg's is by the landing
     // point): ACE's LifestoneOn chime is its Sound message (Lifestone.cs:58).
     await setPhase('attune');
-    const ls = await page.evaluate(`(() => { const me = window.__ac.playerModel.position; const o = [...window.__ac.serverObjectManager.objects.values()].filter((o) => /life ?stone/i.test(o.name || ''))
+    const ls = await page.evaluate(`(() => { const me = window.__ac.selfPos; const o = [...window.__ac.serverObjectManager.objects.values()].filter((o) => /life ?stone/i.test(o.name || ''))
       .sort((a, b) => Math.hypot(a.worldX - me.x, a.worldZ - me.z) - Math.hypot(b.worldX - me.x, b.worldZ - me.z))[0]; return o ? o.guid : 0; })()`) as number;
     if (ls) {
       await page.evaluate(`window.acDebug.useObject(${ls})`);

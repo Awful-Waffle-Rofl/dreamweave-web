@@ -3,7 +3,7 @@
  * Pin indicator size and motion: the quest direction marker's bigger icons, label and CSS animations, and the radar pin ping maths.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import * as THREE from 'three';
+import { testCamera } from './_harness/worldCameraMatrices.js';
 import {
   QUEST_ARROW_CLASS, QUEST_ARROW_NUDGE_MS, QUEST_ARROW_NUDGE_PX, QUEST_ARROW_PX, QUEST_DIAMOND_BOB_MS, QUEST_DIAMOND_BOB_PX,
   QUEST_DIAMOND_CLASS, QUEST_DIAMOND_PX, QUEST_DIRECTION_CSS, QUEST_LABEL_FONT_PX, QuestDirectionMarker,
@@ -23,10 +23,7 @@ function show(yaw: number): QuestDirectionMarker {
   const m = new QuestDirectionMarker(document);
   const w = pinWorld(pin);
   const v = { x: w.x, y: w.y, z: w.z + 50 };
-  const c = new THREE.PerspectiveCamera(90, W / H, 0.1, 2000);
-  c.position.set(v.x, v.y + 1.5, v.z);
-  c.rotation.y = yaw;
-  c.updateMatrixWorld();
+  const c = testCamera({ fovDeg: 90, aspect: W / H, far: 2000, position: { x: v.x, y: v.y + 1.5, z: v.z }, yaw });
   questDirectionTarget(m, true, true, pin, v, false, 0xa9b40001);
   questDirectionPlace(m, c, W, H);
   return m;

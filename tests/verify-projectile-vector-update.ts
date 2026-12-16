@@ -8,23 +8,23 @@
  * only (VectorUpdate is also sent for peers' jump arcs, driven via position).
  */
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { RemotePhysicsObject } from '../packages/renderer/src/world/RemotePhysics.js';
 import { PhysicsState } from '@ac/shared';
+import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 
 function makeSOM(): ServerObjectManager {
   // applyVectorUpdate only touches the objects/projectiles maps — the heavy
   // renderer deps are never exercised, so stub them.
   return new ServerObjectManager(
-    {} as never, {} as never, new THREE.Scene(),
+    {} as never, {} as never,
   );
 }
 
 /** Inject a minimal object into the private objects map. */
 function addObject(som: ServerObjectManager, guid: number, physicsState: number): void {
   (som as unknown as { objects: Map<number, unknown> }).objects.set(guid, {
-    guid, physicsState, mesh: new THREE.Group(),
+    guid, physicsState, record: Object.assign(new ObjectRecord(), { geometry: true, drawn: true }),
     worldX: 0, worldY: 0, worldZ: 0,
   });
 }
@@ -73,10 +73,10 @@ describe('ServerObjectManager.applyVectorUpdate', () => {
     expect(som.applyVectorUpdate(0xdead, 1, 1, 1)).toBe(false);
   });
 
-  it('ignores a meshless missile (would be force-deleted next tick) (review fix)', () => {
+  it('ignores a missile with no parts (no drawable record) (would be force-deleted next tick) (review fix)', () => {
     const som = makeSOM();
     (som as unknown as { objects: Map<number, unknown> }).objects.set(0x504, {
-      guid: 0x504, physicsState: PhysicsState.Missile, mesh: null,
+      guid: 0x504, physicsState: PhysicsState.Missile, record: undefined,
       worldX: 0, worldY: 0, worldZ: 0,
     });
     expect(som.applyVectorUpdate(0x504, 1, 1, 1)).toBe(false);
@@ -103,26 +103,27 @@ describe('ServerObjectManager.applyVectorUpdate', () => {
     expect(projectileVel(som, 0x505)).toEqual({ vx: 1, vy: 0, vz: 0, ox: 7, oy: 8, oz: 9 });
   });
 
-  it('a nonzero omega visibly rotates the projectile mesh over a frame (spell/missile spin)', () => {
+  it('a nonzero omega visibly rotates the projectile record over a frame (spell/missile spin)', () => {
     const som = makeSOM();
     addObject(som, 0x506, PhysicsState.Missile);
     som.applyVectorUpdate(0x506, 0, 0, 0, 0, 0, 2 * Math.PI); // 1 full AC-Z-axis turn/sec
-    const obj = (som as unknown as { objects: Map<number, { mesh: THREE.Group }> }).objects.get(0x506)!;
-    const before = obj.mesh.quaternion.clone();
+    const obj = (som as unknown as { objects: Map<number, { record: ObjectRecord }> }).objects.get(0x506)!;
+    const before = Array.from(obj.record.quat);
     callUpdateProjectiles(som, 0.25); // quarter turn
-    expect(obj.mesh.quaternion.equals(before)).toBe(false);
+    expect(Array.from(obj.record.quat)).not.toEqual(before);
     // Quarter turn about a single axis: rotation angle should be ~90°.
-    const angle = 2 * Math.acos(Math.min(1, Math.abs(obj.mesh.quaternion.dot(before))));
+    const q = obj.record.quat, dot = q[0] * before[0] + q[1] * before[1] + q[2] * before[2] + q[3] * before[3];
+    const angle = 2 * Math.acos(Math.min(1, Math.abs(dot)));
     expect(angle).toBeCloseTo(Math.PI / 2, 2);
   });
 
-  it('zero omega leaves the projectile mesh orientation untouched', () => {
+  it('zero omega leaves the projectile record orientation untouched', () => {
     const som = makeSOM();
     addObject(som, 0x507, PhysicsState.Missile);
     som.applyVectorUpdate(0x507, 0, 0, 0); // no omega args -> defaults to 0
-    const obj = (som as unknown as { objects: Map<number, { mesh: THREE.Group }> }).objects.get(0x507)!;
-    const before = obj.mesh.quaternion.clone();
+    const obj = (som as unknown as { objects: Map<number, { record: ObjectRecord }> }).objects.get(0x507)!;
+    const before = Array.from(obj.record.quat);
     callUpdateProjectiles(som, 0.25);
-    expect(obj.mesh.quaternion.equals(before)).toBe(true);
+    expect(Array.from(obj.record.quat)).toEqual(before);
   });
 });

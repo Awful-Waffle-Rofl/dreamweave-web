@@ -1,7 +1,7 @@
 /**
  * The world camera as plain matrices, three-free: the lens (field of view and near plane from the Config preference, the
  * viewport and the portal zoom), the projection with the CORE.18 mirror, and the view matrix from a pose. The three.js client
- * gets these from its PerspectiveCamera (scene/SceneManager.ts applyGameFov, scene/WorldMirror.ts mirrorCameraX, the camera's
+ * got these from its PerspectiveCamera (scene/SceneManager.ts applyGameFov, the retired scene/WorldMirror.ts mirrorCameraX, the camera's
  * matrixWorldInverse); the acgl2 renderer has no camera object and calls these instead.
  *
  * Every function repeats three r186's arithmetic operation for operation (PerspectiveCamera.updateProjectionMatrix, then the
@@ -9,7 +9,7 @@
  * of zero included. All matrices are column-major, written into any indexable (Float64Array, Float32Array, number[]).
  *
  * Axes follow the renderer: three space (Y up), the camera looks down its local -Z. The mirror negates clip-space x so
- * Dereth is not drawn as its east-west mirror image (WorldMirror.ts explains why it is a projection matter).
+ * Dereth is not drawn as its east-west mirror image (the retired scene/WorldMirror.ts explained why it is a projection matter).
  */
 
 /**
@@ -199,7 +199,7 @@ export function cameraViewMatrixInto<T extends { [i: number]: number }>(out: T, 
 /**
  * `out` = the perspective projection three's PerspectiveCamera builds (zoom 1, no view offset or film offset, WebGL depth range)
  * for a vertical `fovDeg`, `aspect` (width / height), `near` and `far`; with `mirrorX` (the default: the world camera) it is
- * premultiplied by scale(-1, 1, 1), the CORE.18 mirror, exactly as WorldMirror.mirrorCameraX does.
+ * premultiplied by scale(-1, 1, 1), the CORE.18 mirror, exactly as the retired WorldMirror.mirrorCameraX did.
  */
 export function cameraProjectionInto<T extends { [i: number]: number }>(out: T, fovDeg: number, aspect: number, near: number, far: number, mirrorX = true): T {
   const DEG2RAD = Math.PI / 180;
@@ -234,4 +234,98 @@ export function cameraProjectionInto<T extends { [i: number]: number }>(out: T, 
 /** The projection's inverse (three's `projectionMatrixInverse`, for unprojecting a screen point). */
 export function cameraProjectionInverseInto<T extends { [i: number]: number }>(out: T, projection: ArrayLike<number>): T {
   return invert4Into(out, projection);
+}
+
+/**
+ * The world camera's two matrices as a screen-space overlay needs them: `view` (world to camera, three's `matrixWorldInverse`, from `cameraViewMatrixInto`) and `projection`
+ * (three's `projectionMatrix`, with the mirror, from `cameraProjectionInto`), both column-major and read in place, so a host can hand over the same two arrays every frame.
+ */
+export interface CameraMatrices {
+  readonly view: ArrayLike<number>;
+  readonly projection: ArrayLike<number>;
+}
+
+/** A point, written in place. */
+export interface PointOut { x: number; y: number; z: number }
+
+/** `out` = (x, y, z) through the matrix `m` the way `Vector3.applyMatrix4` does it (affine part, then the perspective divide), operation for operation. Returns `out`. */
+export function applyMatrix4Point<T extends PointOut>(out: T, m: ArrayLike<number>, x: number, y: number, z: number): T {
+  const w = 1 / (m[3] * x + m[7] * y + m[11] * z + m[15]);
+  out.x = (m[0] * x + m[4] * y + m[8] * z + m[12]) * w;
+  out.y = (m[1] * x + m[5] * y + m[9] * z + m[13]) * w;
+  out.z = (m[2] * x + m[6] * y + m[10] * z + m[14]) * w;
+  return out;
+}
+
+/** `out` = the world point (x, y, z) in camera space (`Vector3.applyMatrix4(camera.matrixWorldInverse)`). Returns `out`. */
+export function worldToViewInto<T extends PointOut>(out: T, cam: CameraMatrices, x: number, y: number, z: number): T {
+  return applyMatrix4Point(out, cam.view, x, y, z);
+}
+
+/** `out` = the world point (x, y, z) in normalised device coordinates (`Vector3.project(camera)`: the view matrix, then the projection). Returns `out`. */
+export function worldToNdcInto<T extends PointOut>(out: T, cam: CameraMatrices, x: number, y: number, z: number): T {
+  applyMatrix4Point(out, cam.view, x, y, z);
+  return applyMatrix4Point(out, cam.projection, out.x, out.y, out.z);
+}
+
+/** The two world-camera matrices an NDC unprojection reads: `world` (three's `matrixWorld`) and `projectionInverse` (`projectionMatrixInverse`), column-major. A `CameraRecord` is one. */
+export interface CameraUnprojection {
+  readonly world: ArrayLike<number>;
+  readonly projectionInverse: ArrayLike<number>;
+}
+
+/** A ray's two points, written in place (`PickRay`'s `origin` and `direction`). */
+export interface RayOut { origin: PointOut; direction: PointOut }
+
+/**
+ * `out` = the world ray through a point of the view in normalised device coordinates, as `THREE.Raycaster.setFromCamera(ndc, perspectiveCamera)` makes it (three r186), operation for
+ * operation: the origin is the camera's position (translation of `world`), the direction the unit vector from there to the NDC point (x, y, 0.5) unprojected
+ * (`projectionInverse`, then `world`, each with the perspective divide). The CORE.18 mirror is in the projection, so a point on the screen's right is east of a camera facing north.
+ * Returns `out`; allocates nothing.
+ */
+export function rayThroughNdcInto<T extends RayOut>(out: T, cam: CameraUnprojection, ndcX: number, ndcY: number): T {
+  const w = cam.world, o = out.origin, d = out.direction;
+  o.x = w[12]; o.y = w[13]; o.z = w[14];
+  applyMatrix4Point(d, cam.projectionInverse, ndcX, ndcY, 0.5);
+  applyMatrix4Point(d, w, d.x, d.y, d.z);
+  d.x -= o.x; d.y -= o.y; d.z -= o.z;
+  // Vector3.normalize: divideScalar(length || 1), i.e. multiplyScalar(1 / length).
+  const inv = 1 / (Math.sqrt(d.x * d.x + d.y * d.y + d.z * d.z) || 1);
+  d.x *= inv; d.y *= inv; d.z *= inv;
+  return out;
+}
+
+/** The six frustum planes' float count: right, left, bottom, top, far, near (three's `Frustum.planes` order), each as normal x, y, z then the constant. */
+export const FRUSTUM_PLANE_FLOATS = 24;
+
+/**
+ * `out` = the six planes of the frustum a view-projection matrix `m` bounds, as `THREE.Frustum.setFromProjectionMatrix` writes them (WebGL depth range, three r186): every plane's
+ * normal points into the frustum, normalised, so `nx * x + ny * y + nz * z + d >= 0` is inside. Order: right, left, bottom, top, far, near; each plane is `out[4i .. 4i+4)` = nx, ny, nz, d.
+ * Plane.normalize's arithmetic is repeated (one reciprocal of the length, multiplied through), so the planes are three's own bit for bit. Returns `out`.
+ */
+export function frustumPlanesInto<T extends { [i: number]: number }>(out: T, m: ArrayLike<number>): T {
+  const m0 = m[0], m1 = m[1], m2 = m[2], m3 = m[3];
+  const m4 = m[4], m5 = m[5], m6 = m[6], m7 = m[7];
+  const m8 = m[8], m9 = m[9], m10 = m[10], m11 = m[11];
+  const m12 = m[12], m13 = m[13], m14 = m[14], m15 = m[15];
+  const set = (i: number, x: number, y: number, z: number, w: number): void => {
+    const inv = 1.0 / Math.sqrt(x * x + y * y + z * z);
+    out[i] = x * inv; out[i + 1] = y * inv; out[i + 2] = z * inv; out[i + 3] = w * inv;
+  };
+  set(0, m3 - m0, m7 - m4, m11 - m8, m15 - m12);
+  set(4, m3 + m0, m7 + m4, m11 + m8, m15 + m12);
+  set(8, m3 + m1, m7 + m5, m11 + m9, m15 + m13);
+  set(12, m3 - m1, m7 - m5, m11 - m9, m15 - m13);
+  set(16, m3 - m2, m7 - m6, m11 - m10, m15 - m14);
+  set(20, m3 + m2, m7 + m6, m11 + m10, m15 + m14);
+  return out;
+}
+
+/** True when a sphere (centre cx, cy, cz, radius r) touches the frustum `planes` (`frustumPlanesInto`): `Frustum.intersectsSphere`, no plane further than `r` behind the centre. */
+export function frustumIntersectsSphere(planes: ArrayLike<number>, cx: number, cy: number, cz: number, r: number): boolean {
+  const negR = -r;
+  for (let i = 0; i < 24; i += 4) {
+    if (planes[i] * cx + planes[i + 1] * cy + planes[i + 2] * cz + planes[i + 3] < negR) return false;
+  }
+  return true;
 }

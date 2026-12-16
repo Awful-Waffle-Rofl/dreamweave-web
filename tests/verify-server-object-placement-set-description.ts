@@ -24,12 +24,12 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it, vi, beforeEach, afterEach, beforeAll } from 'vitest';
-import * as THREE from 'three';
+import { makeSom } from './_harness/somFixture.js';
+import { setElidePartsOverride } from '../packages/renderer/src/dreamweave/perf/perfSwitch.js';
 import { BinaryReader, parseCreateObjectFromReader, deserializeMessage, PhysicsTimestamp, type CreateObjectData } from '../packages/network/src/MessageSerializer.js';
 import { decodeCapture } from '../tools/ac1999/decode-capture.js';
 import { Adapter1999, emptyCodecs } from '../packages/network/src/era1999/Adapter1999.js';
 import { registerObjects1999 } from '../packages/network/src/era1999/codecs/Objects1999.js';
-import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { NonWorldObjectRecords } from '../packages/renderer/src/world/NonWorldObjectRecords.js';
 import { createObjectAnimFrame, createObjectPlacement, serverObjectPlacement } from '../packages/renderer/src/models/WieldedItemVisual.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
@@ -96,27 +96,30 @@ function eolCreate(d: Desc): CreateObjectData {
   return parseCreateObjectFromReader(new BinaryReader(w.done()));
 }
 
-/** The real ServerObjectManager, recording the placement key each build and pose uses. */
+/**
+ * The real ServerObjectManager, recording the placement key each part decision and pose uses. A server object builds no mesh now (C1b-3f-5): the placement it is built at is
+ * what it hands the renderer's `livePartIndices` (the elided parts are judged at that frame), asked on the create and on every appearance change; and a pose is a CHANGE of
+ * `obj.placement` (setPlacementFrame has no node to re-pose: the record's rest frames read the placement).
+ */
 function client() {
   const built: Array<{ setupId: number; key: number }> = [];
   const posed: number[] = [];
-  const mesh = () => { const g = new THREE.Group(); const p = new THREE.Object3D(); p.name = 'part_0'; g.add(p); return g; };
-  const som = new ServerObjectManager(
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    {
-      createSetupMeshWithOverrides: (setupId: number, key: number) => { built.push({ setupId, key }); return mesh(); },
-      loadSetupModel: () => null,
-      posePlacement: (_g: unknown, _s: number, p: number) => { posed.push(p); return true; },
-    } as any,
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    { loadPaletteColors: () => null } as any,
-    new THREE.Scene(),
-  );
+  const { som } = makeSom({
+    setup: null,
+    numParts: 1,
+    appearance: 'palette',
+    smr: { livePartIndices: (setupId: number, key: number) => { built.push({ setupId, key }); return [0]; } } });
+  const setPlacementFrame = som.setPlacementFrame.bind(som);
+  som.setPlacementFrame = (obj, placement) => {
+    const before = obj.placement ?? PLACEMENT_RESTING;
+    setPlacementFrame(obj, placement);
+    if ((obj.placement ?? PLACEMENT_RESTING) !== before) posed.push(placement);
+  };
   return { som, built, posed, lastKey: () => built[built.length - 1]?.key };
 }
 
-beforeEach(() => { vi.spyOn(console, 'log').mockImplementation(() => {}); vi.spyOn(console, 'warn').mockImplementation(() => {}); });
-afterEach(() => { vi.restoreAllMocks(); });
+beforeEach(() => { setElidePartsOverride(true); vi.spyOn(console, 'log').mockImplementation(() => {}); vi.spyOn(console, 'warn').mockImplementation(() => {}); });
+afterEach(() => { setElidePartsOverride(null); vi.restoreAllMocks(); });
 
 describe('the retail rule (set_description @ 0x00514f40 / 1999 @ 0x0043b510)', () => {
   it('a sent AnimationFrame wins; neither field = Default (0); Movement keeps Resting (InitObjectEnd)', () => {

@@ -26,6 +26,10 @@ export const TERRAIN_HEIGHTS: Readonly<Record<number, readonly number[]>> = {
   0x15b3: TERRAIN_15B3_HEIGHTS,
   // The Marae plateau of the crowd-ml scenarios: flat, 90 m on all 81 vertices.
   0x1fb5: FLAT_90,
+  // The three alternative crowd spots (tools/lib/crowd-spots.ts) are on the same plateau: also flat, 90 m on all 81 vertices (check-perf-terrain.ts compares them with the dats).
+  0x1fb9: FLAT_90,
+  0x21b9: FLAT_90,
+  0x20b5: FLAT_90,
   // The Holtburg-north field of crowd-npcs and autoplay-fight (0xA9B3), and the two neighbours their rings reach.
   0xa9b3: [86, 94, 94, 94, 94, 94, 94, 94, 90, 94, 94, 94, 94, 94, 94, 94, 94, 90, 94, 94, 94, 94, 94, 94, 94, 94, 90, 94, 94, 94, 98, 100, 100, 98, 96, 94, 94, 94, 100, 104, 106, 106, 104, 100, 94, 94, 98, 104, 110, 110, 110, 106, 102, 94, 96, 100, 106, 112, 114, 112, 108, 102, 94, 100, 104, 108, 116, 116, 112, 108, 102, 94, 102, 106, 110, 116, 116, 112, 108, 102, 96],
   0xa8b3: [32, 32, 32, 32, 32, 32, 32, 32, 32, 34, 34, 36, 36, 36, 36, 36, 36, 36, 38, 38, 40, 40, 42, 42, 42, 42, 42, 42, 44, 46, 46, 48, 50, 50, 50, 50, 48, 50, 54, 56, 58, 60, 60, 60, 60, 56, 58, 62, 64, 68, 70, 70, 70, 68, 64, 68, 70, 72, 76, 78, 78, 78, 76, 72, 76, 80, 82, 84, 86, 86, 84, 82, 86, 94, 94, 94, 94, 94, 94, 94, 90],

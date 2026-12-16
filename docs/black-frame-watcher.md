@@ -35,8 +35,8 @@ sample, writes the export into the soak JSON as `blackFrames` and prints a summa
 Per drawn frame, in a ring of the last 240 (typed columns): frame index, time, dt, the sampled mean and peak
 luminance and mean alpha, whether the world draw ran and why not (`canvas-hidden`, `portal-space`, `no-draw`,
 `context-lost`, `threw`), draw calls and triangles, indoor view, canvas size and pixel ratio, texture-count delta, the
-Enhanced pipeline's target-allocation counter (`GfxPipeline.allocEpoch`), the gfx preset, context loss, document visibility,
-the portal and teleport state, and flags (`RESIZED_AFTER_DRAW`, `NON_WORLD_RENDER`, `TARGET_LEFT_BOUND`, ...).
+target-allocation counter (constant 0: the Enhanced pipeline owns no GPU targets under acgl2), the gfx preset, context loss, document visibility,
+the portal and teleport state, and flags (`RESIZED_AFTER_DRAW`, `PIXEL_RATIO_AFTER_DRAW`, ...).
 Events (overlay mounted or unmounted or restyled, context lost or restored, resize, visibility, gfx and portal changes)
 go to a second ring of 128.
 
@@ -71,8 +71,7 @@ A frame is black when its mean luminance is under 0.004 and its brightest sample
 the canvas was on screen for the player (not under the opaque portal tunnel) and the picture was bright just before: the
 median of the previous 30 sampled frames is at least 0.03 (with at least 20 of them), and the sampled frame right before was
 at least a quarter of that median. So a dark dungeon never reaches the baseline, a fade of 5 or more frames ends dim, and
-black at startup has no baseline. Three more kinds are incidents on their own: a frame where the world draw did not run but
-`renderer.render()` drew into the canvas, a draw that threw, and a frame that ended with a render target still bound.
+black at startup has no baseline. One more kind is an incident on its own: a draw that threw. (C13b removed the `skipped-draw-clear` and `target-left-bound` kinds: three draws nothing on the world canvas and the canvas is never a render target, so neither could fire.)
 A canvas fade of 1 to 4 frames IS reported, by design: the frame before the black one is still at least a quarter of the baseline
 median, so the rule reads it as a black flash. (The game's known fades are DOM overlays, which this rule cannot see.) After an
 incident the rule is quiet for 60 frames. A watcher error (a throwing GL call) is logged as an event, never rethrown into the
@@ -100,13 +99,12 @@ Verified in this tree (`path:line`):
    so the frame just drawn is replaced by an empty buffer before it is presented. The browser effect is unverified here
    (no live run). The window `resize` event is not the same case: it runs before rAF (`main.ts:2452`), and the draw follows.
    Dynamic resolution is off under automation (`scene/RenderScale.ts:88`), which is why no tool run has shown it.
-2. The black DOM overlay class: `GameUI.mountPortalSpaceTunnel` mounts an opaque `#000` overlay; the owner reported a flash
-   on portal entry on 2026-12-02 and `dreamweave/perf/PortalTunnelReveal.ts` hides it until the tunnel's first frame.
-   Not in the canvas; the watcher logs overlay events and the portal state.
+2. The black DOM overlay class: the portal tunnel used to be a separate canvas in an opaque `#000` overlay (the owner reported a flash
+   on portal entry on 2026-12-02). Since C9 the tunnel is acgl2's second viewport on the page canvas (`dreamweave/acgl2/portalTunnelHost.ts`),
+   there is no overlay element, and the watcher logs the portal state.
 3. `SceneManager.render` skips a hidden canvas (`scene/SceneManager.ts:392`) and `main.ts:23642` skips the world while the
    portal covers it: the canvas keeps its last frame (not black unless it was resized, see 1).
-4. `GfxPipeline.renderFrame`: a throw in `draw()` (`dreamweave/gfx/GfxPipeline.ts:392`) skips the composite
-   (`GfxPipeline.ts:423`), so the canvas keeps its last frame. A hook `before` that throws is logged and the frame still draws.
-5. Warm-up passes draw into the canvas (`scene/RendererWarmup.ts`, `setRenderTarget(null)`); `main.ts:23633` holds them
-   while the tunnel reveal is pending. The watcher's `NON_WORLD_RENDER` flag catches a draw into the canvas without the world.
+4. `GfxPipeline.renderFrame`: a throw in `draw()` still runs every entered hook's `after` and reaches the caller, so the canvas keeps its last frame (there is no composite step any more). A hook `before` that throws is logged and the frame still draws.
+5. (Retired in C0w: three's `scene/RendererWarmup.ts` warm-up passes drew into the canvas under the cover; acgl2's cover-time
+   upload settle (`Acgl2.settleUploads`) issues buffer and texture uploads only, no draw.)
 6. WebGL context loss: three's `render` returns at once while lost (`WebGLRenderer.js:1646`).

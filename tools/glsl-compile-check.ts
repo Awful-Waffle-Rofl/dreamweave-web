@@ -1,7 +1,7 @@
 /**
  * Compile the Enhanced patches' real shaders in a real WebGL2 context.
  *
- *   npx tsx tools/glsl-compile-check.ts [--provider water] [--browser auto|playwright|windows] [--timeout-ms 120000] [--list]
+ *   npx tsx tools/glsl-compile-check.ts [--browser auto|playwright|windows] [--timeout-ms 120000] [--list]
  *
  * Each provider (PROVIDERS below) builds its programs through a real three.js WebGLRenderer on the stub GL context and
  * captures the exact vertex and fragment sources three.js uploads. Those, plus a broken control that must FAIL, are
@@ -24,17 +24,16 @@ import {
   BROWSER_FLAGS, chooseBrowser, parseDumpedDom, RESULT_ELEMENT_ID, runCheck,
   type BrowserChoice, type GlslPageResult, type GlslProgramProvider,
 } from './lib/glsl-check.ts';
-import { WATER_PROVIDER } from './lib/glsl-check-water.ts';
-import { OBJBATCH_PROVIDER } from './lib/glsl-check-objbatch.ts';
+import { ACGL2_PROVIDER } from './lib/glsl-check-acgl2.ts';
 
 /** Every program provider. A new Enhanced patch adds its own here. */
-export const PROVIDERS: readonly GlslProgramProvider[] = [WATER_PROVIDER, OBJBATCH_PROVIDER];
+export const PROVIDERS: readonly GlslProgramProvider[] = [ACGL2_PROVIDER];
 
-function isWsl(): boolean {
+export function isWsl(): boolean {
   try { return /microsoft/i.test(readFileSync('/proc/version', 'utf8')); } catch { return false; }
 }
 
-function playwrightExecutable(): string | null {
+export function playwrightExecutable(): string | null {
   try {
     const require = createRequire(import.meta.url);
     const { chromium } = require('playwright') as { chromium: { executablePath(): string } };
@@ -159,7 +158,7 @@ async function runWindows(executable: string, html: string, timeoutMs: number): 
   }
 }
 
-function runPage(choice: Exclude<BrowserChoice, { kind: 'none' }>, html: string, timeoutMs: number): Promise<GlslPageResult> {
+export function runPage(choice: Exclude<BrowserChoice, { kind: 'none' }>, html: string, timeoutMs: number): Promise<GlslPageResult> {
   return choice.kind === 'playwright' ? runPlaywright(html, timeoutMs) : runWindows(choice.executable, html, timeoutMs);
 }
 

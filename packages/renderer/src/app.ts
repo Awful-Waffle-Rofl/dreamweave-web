@@ -7,7 +7,7 @@
 
 export { LandblockMesh, LandblockGeometry } from './terrain/LandblockMesh.js';
 export { TerrainManager } from './terrain/TerrainManager.js';
-export { TerrainRenderer } from './terrain/TerrainRenderer.js';
+export { TerrainStreamer } from './terrain/TerrainStreamer.js';
 export { SceneManager } from './scene/SceneManager.js';
 export { CameraController } from './scene/CameraController.js';
 export { TextureManager } from './models/TextureManager.js';
@@ -15,7 +15,7 @@ export { MaterialFactory } from './models/MaterialFactory.js';
 export { ModelRenderer } from './models/ModelRenderer.js';
 export { buildGfxObjGeometry } from './models/GfxObjMesh.js';
 export { SetupModelRenderer } from './models/SetupModelRenderer.js';
-export { ClothingRenderer } from './models/ClothingRenderer.js';
+export { ClothingTables } from './models/ClothingTables.js';
 export { AppearanceManager } from './models/AppearanceManager.js';
 export { CharacterModelBuilder } from './models/CharacterModelBuilder.js';
 export { getPartPlacements } from './models/SetupModelGroup.js';

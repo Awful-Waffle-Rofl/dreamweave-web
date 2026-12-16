@@ -26,7 +26,7 @@ import { openDats, makeCensusStreamer, landblockContentCensus } from '../tools/l
 import { collectBuildingStabCells } from '../packages/renderer/src/world/buildingCells.js';
 import { createLandblockSceneryBuilder } from '../packages/renderer/src/world/LandblockScenery.js';
 import { generateScenery, makeTerrainSampler, buildingCellMask } from '../packages/renderer/src/terrain/SceneryGenerator.js';
-import { SceneryInstancer } from '../packages/renderer/src/terrain/SceneryInstancer.js';
+import { sceneryPlacementPose } from '../packages/world-geom/src/sceneryPlacement.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 
 const HAS_DATS = existsSync('dat/client_cell_1.dat') && existsSync('dat/client_portal.dat');
@@ -51,8 +51,6 @@ describe.skipIf(!HAS_DATS)('PERF.3 / PERF.5 — landblock content over the real 
     expect(stabCells).toBeGreaterThan(100);
     expect(c.cellMeshesBuilt).toBe(stabCells);
     expect(c.cellCollisionRegistered).toBeGreaterThanOrEqual(stabCells);
-    expect(c.buildingInstancesDrawn).toBeGreaterThan(0);
-    expect(c.sceneryInstancesDrawn).toBeGreaterThan(0);
   });
 
   it('the sparring-golem dungeon area builds no interior cell mesh and no cell collision on the surface', () => {
@@ -66,7 +64,7 @@ describe.skipIf(!HAS_DATS)('PERF.3 / PERF.5 — landblock content over the real 
     const { streamer, collision, env } = makeCensusStreamer(dats, 8);
     streamer.loadAround(0xac, 0xb5);
     const bk = (0xac << 8) | 0xb5;
-    const block = streamer.surfaceCellRegistry.get(bk)!;
+    const block = streamer.surfaceCellRecord.blocks.get(bk)!;
     const stabOnly = block.meshes.size;
     expect(stabOnly).toBe(block.stabSet.size);
     // The deep room 0xACB50104 is walkable (collision present) but not a stab cell.
@@ -109,7 +107,9 @@ describe.skipIf(!HAS_DATS)('PERF.3 / PERF.5 — landblock content over the real 
     expect(expected.length).toBeGreaterThan(0);
     expect(got.entries).toHaveLength(expected.length);
     expect(got.entries[0].objId).toBe(expected[0].objId);
-    expect(got.entries[0].matrix.equals(SceneryInstancer.placementMatrix(expected[0], 0xa9 * 192, 0xb3 * 192))).toBe(true);
+    const pose = new Float64Array(8);
+    sceneryPlacementPose(pose, expected[0], 0xa9 * 192, 0xb3 * 192);
+    expect(Array.from(got.entries[0].pose)).toEqual(Array.from(pose));
     expect(got.collisionKeys).toHaveLength(0); // no physics models resolved here
   });
 });

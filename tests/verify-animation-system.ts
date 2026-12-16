@@ -114,7 +114,7 @@ describe('Animation System Regressions', () => {
       // should be processed. (Behavioral: drives the real SOM with a
       // 0xF74C body — 6-byte header, Invalid type, style + forward.)
       const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
-      const som = new ServerObjectManager({} as any, {} as any, { add: () => {}, remove: () => {} } as any);
+      const som = new ServerObjectManager({} as any, {} as any);
       const calls: string[] = [];
       const mm = {
         queueAction: () => calls.push('action'),
@@ -141,7 +141,7 @@ describe('Animation System Regressions', () => {
       // ignores autonomous movement for the player. The commands list
       // carries the Wave the emote key already played locally.
       const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
-      const som = new ServerObjectManager({} as any, {} as any, { add: () => {}, remove: () => {} } as any);
+      const som = new ServerObjectManager({} as any, {} as any);
       const queued: number[] = [];
       const mm = {
         queueAction: (k: number) => queued.push(k),
@@ -170,10 +170,9 @@ describe('Animation System Regressions', () => {
 
   describe('Creature MoveToObject is run, not dropped', () => {
     it('a MoveToObject (6) / MoveToPosition (7) for a creature starts its MoveToManager (DECOMP.remote-moveto-walk-seed)', async () => {
-      const THREE = await import('three');
       const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
-      const som = new ServerObjectManager({ loadSetupModel: () => null } as any, {} as any, { add: () => {}, remove: () => {} } as any);
-      (som as any).buildMesh = () => new THREE.Group();
+      const { fakeSetup } = await import('./_harness/somFixture.js');
+      const som = new ServerObjectManager({ loadSetupModel: () => fakeSetup(1) } as any, {} as any);
       const obj = som.createObject({
         guid: 0x80000001, name: 'Drudge', itemType: 0x10, setupId: 0x02000001, physicsState: 0, subPalettes: [], textureChanges: [], animPartChanges: [],
         position: { landblock: 0xA9B40017, x: 10, y: 10, z: 0, rw: 1, rx: 0, ry: 0, rz: 0 },

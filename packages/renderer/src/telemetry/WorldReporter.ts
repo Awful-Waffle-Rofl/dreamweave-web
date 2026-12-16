@@ -169,7 +169,7 @@ export interface FirstMinuteEvent {
   workP95Ms?: number | null;
   /** Main-thread long tasks (> 50 ms) in the minute, total ms; null where the browser has no longtask timing. */
   longTaskMs?: number | null;
-  /** Per drawn world frame, means: renderer draw calls and triangles (three.js renderer.info: the whole frame, both passes of an indoor view (IndoorView.renderIndoorView)). */
+  /** Per drawn world frame, means: renderer draw calls and triangles (three.js renderer.info: the whole frame, both passes of an indoor view, when three drew one). */
   drawCalls?: number | null;
   triangles?: number | null;
   /** The player's landblock at the event, 4 hex digits (XXYY), or null. */
@@ -236,6 +236,7 @@ export interface FirstMinuteEvent {
   programsAfterCoverNewContent?: number | null;
   programsAfterCoverExisting?: number | null;
   /** Object3Ds under the world scene, counted at the event; live server objects at the event. */
+  /** Nodes in the world scene. Since C13c that scene holds only the sky stack (a handful), so this is NOT a world-size count: use serverObjects / landblock counts. The wire name is kept (bridge and perf-measure contract). */
   sceneObjects?: number | null;
   serverObjects?: number | null;
   /**
@@ -423,7 +424,7 @@ export interface WorldReporterSources {
   landblock?: () => number | null;
   /** Light mode: the browser zoom as a whole percent (zoomPctOf), or null; read once, at the event. */
   zoomPct?: () => number | null;
-  /** WebGL programs created so far, a running total (MainThreadCost ProgramCreationCounter); read per measured frame. */
+  /** WebGL programs created so far, a running total (a source main.ts no longer wires since C13b: three creates no programs on the world canvas); read per measured frame. */
   programsCreated?: () => number | null;
   /** TELEM.first-minute-cover-split — the renderer has KHR_parallel_shader_compile (renderer.extensions.has), read at the event. */
   parallelCompile?: () => boolean | null;

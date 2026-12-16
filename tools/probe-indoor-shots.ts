@@ -1,7 +1,7 @@
 /**
  * probe-indoor-shots - the pixel proof for an indoor perf switch: at each heading of a scenario, the frame with the switch ON and with it OFF, byte for byte.
  *
- *   npx tsx tools/probe-indoor-shots.ts --scenario drift-hub-wall --on "window.acDebug.setUnreachedObjects(true)" --off "window.acDebug.setUnreachedObjects(false)"
+ *   npx tsx tools/probe-indoor-shots.ts --scenario drift-hub-wall --on "window.acDebug.setUnreachedEmitters(true)" --off "window.acDebug.setUnreachedEmitters(false)"
  *       [--headings 0,45,90,...] [--warm 4] [--settle-ms 2500] [--retries N] [--out <dir>] [--label L] [--attended]
  *
  * One login (perf account, under runLive), the scenario's own goto, then for each heading (compass degrees; default every 15 deg) ONE synchronous page task, built on
@@ -29,7 +29,7 @@ import { idleOverrideProblem, runLive } from './lib/perf-preflight.ts';
 import { perfLoginUrl } from './lib/perf-login-url.ts';
 import { resetLiveOpts } from './perf-world-reset.ts';
 import { COMPARE_JS, FINISH_INSTALL_JS, INJ_COUNT, INJ_MIN_PIXELS, INSTALL_TWIN_JS, UNINSTALL_TWIN_JS } from './lib/pixel-twin-lib.ts';
-import { diffMap, diffPixels, regionsOf, topDown, triptych, type Frame } from './probe-doorway-rule1-shots.ts';
+import { diffMap, diffPixels, regionsOf, topDown, triptych, type Frame } from './lib/probe-image-diff.ts';
 import { PNG } from 'pngjs';
 import type { PreparedScenario, StepSessionMarker } from './lib/perf-step-prep.ts';
 import { RETRY_WAIT_MS, parseRetries, retrySummary, withProbeRetries } from './lib/perf-pixel-retry.ts';
@@ -81,13 +81,11 @@ export function shotTask(onJs: string, offJs: string, warm: number): string {
   Object.defineProperty(perf, 'now', { value: () => t0, configurable: true, writable: true });
   Date.now = () => d0; Math.random = seeded;
   try {
-    const cam0 = sm.camera; let pin = null;
+    // C14z: the world camera is the record: pin its pose on the first render and put it back through the same publish before every later one.
+    const rec0 = sm.cameraRecord; let pin = null;
     sm.render = function () {
-      const c = sm.camera;
-      if (c === cam0 && c.position && c.quaternion) {
-        if (!pin) pin = { p: c.position.toArray(), q: c.quaternion.toArray(), s: c.scale.toArray() };
-        else { c.position.fromArray(pin.p); c.quaternion.fromArray(pin.q); c.scale.fromArray(pin.s); c.updateMatrixWorld(true); }
-      }
+      if (!pin) pin = { p: [rec0.pos[0], rec0.pos[1], rec0.pos[2]], q: [rec0.quat[0], rec0.quat[1], rec0.quat[2], rec0.quat[3]] };
+      else sm.publishCameraPose(pin.p[0], pin.p[1], pin.p[2], { x: pin.q[0], y: pin.q[1], z: pin.q[2], w: pin.q[3] });
       const saved = hidden.map((m) => m.visible);
       for (const m of hidden) m.visible = false;
       let r;
@@ -104,22 +102,8 @@ export function shotTask(onJs: string, offJs: string, warm: number): string {
     };
     // The positive control's victims: the nearest drawn server-object roots on screen, else the viewer's own cell group (a top-level child named envcell_*).
     const pick = () => {
-      const som = ac.serverObjectManager; const cam = sm.camera; cam.updateMatrixWorld();
-      const V = cam.matrixWorldInverse.elements, P = cam.projectionMatrix.elements; const player = ac.playerModel || null; const c = [];
-      if (som && som.getAllObjects) for (const [, so] of som.getAllObjects()) {
-        const m = so && so.mesh; if (!m || m === player || !m.visible || !m.parent) continue;
-        let vis = true; for (let q = m.parent; q; q = q.parent) if (!q.visible) { vis = false; break; }
-        if (!vis) continue;
-        const e = m.matrixWorld.elements, x = e[12], y = e[13] + 1, z = e[14];
-        const vx = V[0] * x + V[4] * y + V[8] * z + V[12], vy = V[1] * x + V[5] * y + V[9] * z + V[13], vz = V[2] * x + V[6] * y + V[10] * z + V[14];
-        const cx = P[0] * vx + P[4] * vy + P[8] * vz + P[12], cy = P[1] * vx + P[5] * vy + P[9] * vz + P[13], cw = P[3] * vx + P[7] * vy + P[11] * vz + P[15];
-        if (!(cw > 0.5) || Math.abs(cx / cw) > 0.8 || Math.abs(cy / cw) > 0.8) continue;
-        c.push({ m, depth: cw, name: String(so.name || '') });
-      }
-      c.sort((p, q) => p.depth - q.depth);
-      if (c.length) return { nodes: c.slice(0, ${INJ_COUNT}).map((x) => x.m), what: c.slice(0, ${INJ_COUNT}).map((x) => x.name).join(' + ') };
-      const cell = sm.scene.children.find((k) => k.visible && /^envcell_/i.test(k.name || ''));
-      return cell ? { nodes: [cell], what: cell.name } : { nodes: [], what: 'none' };
+      // C14z: no scene graph, so there is no node to hide: the positive control's victim list is empty (what: 'none') until acgl2 has an injection of its own.
+      return { nodes: [], what: 'none' };
     };
     const bufs = {};
     const setArm = (name) => { if (name === 'OFF' || name === 'INJ') { ${offJs}; } else { ${onJs}; } };

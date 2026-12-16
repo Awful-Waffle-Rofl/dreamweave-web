@@ -1,8 +1,7 @@
 /**
  * The portal flood of a camera inside a cell (PView::ConstructView (CEnvCell) @ 005a57b0 as screen rectangles), three-free:
  * the portal graph of a set of cells, a portal polygon's clip against a view rectangle, and the flood itself. Carved out of
- * renderer scene/IndoorView.ts (which re-exports it and keeps the three-camera wrappers) so the acgl2 renderer shares one
- * implementation. Behaviour-neutral: three's Vector4.applyMatrix4 / lerp and Vector3.applyQuaternion are written out here
+ * the renderer's scene/IndoorView.ts (deleted in C3-z: its three-camera wrappers were replaced by records/cellVisibility.ts, which runs this on the camera arrays). Behaviour-neutral: three's Vector4.applyMatrix4 / lerp and Vector3.applyQuaternion are written out here
  * with the same operations in the same order, so every result is bit-identical (tests/verify-world-geom-flood-*.ts pin
  * golden values taken from the pre-carve code).
  *
@@ -29,7 +28,7 @@ export interface CellPortalView<V extends Vec3Like = Vec3Like> {
   other: number;
   /** The portal polygon's plane in AC world coordinates (CPolygon::make_plane), null when unresolved. */
   plane: GatePlane | null;
-  /** portal_side 0 (CellPortal flags & 2): the viewer must be on the plane's positive side to see through. */
+  /** CellPortal flags bit 0x2 set (portal_side 0, since portal_side = (~flags >> 1) & 1): the viewer must be on the plane's positive side to see through; clear (portal_side 1): the negative side. */
   requirePositive: boolean;
   /** The polygon in three world coordinates; empty when unresolved (the portal is then always open). */
   verts: readonly V[];
