@@ -1,6 +1,6 @@
 /**
  * The Enhanced water at LEVEL 2 (E12) allocates nothing per frame once its field has settled and its sky probe exists: the host's level 2 writer (`WaterHost.frame`: sun, night, moons from the sky
- * disc record, fed changing fractional doubles through getters like the real env), the record-to-input copy, `Acgl2.beginFrame` (the water frame, the probe's life, the level 2 Water block write) and `drawOpaque` (the program swap, the cube bind), with the
+ * disc record, through the real `createGfxWorldEnv` getters over a sky stub whose doubles change every frame), the record-to-input copy, `Acgl2.beginFrame` (the water frame, the probe's life, the level 2 Water block write) and `drawOpaque` (the program swap, the cube bind), with the
  * frame input and the camera reused. The probe's own face draws are F2's (its allocation test is verify-acgl2-sky-probe-alloc); no sky is drawn here.
  *
  * Its own file on purpose: young-generation deltas in a shared worker carry the allocations of whatever ran before (see tests/verify-acgl2-options-alloc.ts), so this file does nothing else, and
@@ -13,6 +13,7 @@ import { idOf } from '../packages/acgl2/src/water/WaterField.js';
 import { createWaterRecord } from '../packages/world-geom/src/records/water.js';
 import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/frameInput.ts';
 import { WaterHost } from '../packages/renderer/src/dreamweave/acgl2/waterHost.ts';
+import { createGfxWorldEnv } from '../packages/renderer/src/dreamweave/gfx/env.ts';
 import { createSkyGradientRecord } from '../packages/world-geom/src/records/skyGradient.js';
 import { createSkyFogRecord } from '../packages/world-geom/src/records/skyLight.js';
 import { cameraRecordOf } from './_harness/cameraRecordOf.ts';
@@ -35,24 +36,28 @@ describe('the Enhanced water level 2 allocates nothing per frame at steady state
     const record = createWaterRecord();
     const gradient = createSkyGradientRecord(); gradient.bottom.set([0.8, 0.7, 0.6]); gradient.top.set([0.1, 0.2, 0.5]);
     const host = new WaterHost({ record, gradient, fog: createSkyFogRecord() });
-    // The env the way the real host gives it (renderer gfx/env.ts: `cloudTime: () => src.skybox.cloudTime ?? 0`, a getter returning a double that changes every frame; the sun and the moon discs are records
-    // whose doubles move every frame): each double the writer reads comes back through a call and changes per iteration, so a boxed double on that path shows. A stub of constants and small integers (Smis)
-    // cannot show it.
-    const clk = new Float64Array(1), sunI = new Float64Array(1), dpos = new Float64Array(6);
-    const sunRec = { sunDir: new Float64Array([0.3, 0.12, 0.9]), sunColor: new Float64Array([1, 0.9, 0.8]), get sunIntensity(): number { return sunI[0]; } };
-    const disc = (gfxId: number, k: number) => ({ gfxId, kind: 'moon' as const, index: 0, begin: 0, end: 0, cx: 0, cy: 0, cz: 0, image: null, shown: true, rotY: 0, rotZ: 0, get posX(): number { return dpos[k]; }, get posY(): number { return dpos[k + 1]; }, get posZ(): number { return dpos[k + 2]; } });
-    const discs = { discs: [disc(0x01001f67, 0), disc(0x01001f6a, 3)], epoch: 1 };
-    const ctx = { effects: { water: true, waterdetail: true }, env: { cloudTime: () => clk[0], terrainLoadRadius: () => 5, sealedInterior: () => false, indoorView: () => false, sun: () => sunRec, skyDiscs: () => discs } } as never;
+    // The REAL env (renderer gfx/env.ts `createGfxWorldEnv`) over a sky stub shaped like SkyboxRenderer: `cloudTime` is a getter over a field the sky writes every frame (a fractional double, past the 12000 s water
+    // clock wrap), the sun record's and the moon discs' doubles move every frame, and every one of them comes back through the env's own getters. Constants and small integers (Smis) in a stub cannot show a boxed
+    // double on this path; these are Double-representation fields from the start (initialised fractional), so the per-frame stores below are in place.
+    const sunRec = { sunDir: new Float64Array([0.3, 0.12, 0.9]), sunColor: new Float64Array([1, 0.9, 0.8]), sunIntensity: 0.75 };
+    const disc = (gfxId: number, x: number, y: number, z: number) => ({ gfxId, kind: 'moon' as const, index: 0, begin: 0, end: 0, cx: 0, cy: 0, cz: 0, image: null, shown: true, rotY: 0, rotZ: 0, posX: x, posY: y, posZ: z });
+    const moonA = disc(0x01001f67, 100.5, 4.5, 20.5), moonB = disc(0x01001f6a, 80.5, 6.5, 0.5);
+    const sky = { cloudUvTime: 20000.123, lights: sunRec, discs: { discs: [moonA, moonB], epoch: 1 }, isSealedInterior: false, get cloudTime(): number { return this.cloudUvTime; } };
+    const terr = { getLoadedMeshes: () => new Map(), getLoadRadius: () => 5 };
+    const env = createGfxWorldEnv({ skybox: sky as never, setupModels: { loadSetupModel: () => null }, serverObjects: () => null, equipment: () => null, terrain: () => terr as never });
+    const ctx = { effects: { water: true, waterdetail: true }, env } as never;
     const builder = new FrameInputBuilder({ camera: cameraRecordOf(), water: record, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 });
     const f: FrameInput = { ...frame([0, 0, 0]) };
 
+    const sink = new Float64Array(5);
     let n = 0;
-    let stage = 15; // bit 0 host, 1 builder, 2 beginFrame, 3 drawOpaque: all four in the real run; one at a time to attribute a failure
+    let stage = 15; // bit 0 host, 1 builder, 2 beginFrame, 3 drawOpaque (16 = the env getters alone; 0 = only the test's own input writes): all four in the real run; one at a time to attribute a failure
     const once = (): void => {
       cam[0] = (++n % 1000) * 0.37; cam[2] = (n % 777) * 0.11; // moving camera
-      clk[0] = 20000.123 + n * 0.016667; // past the 12000 s water clock wrap, a fresh non-integer double every frame
-      sunI[0] = 0.7 + (n % 100) * 0.003; sunRec.sunDir[1] = 0.05 + (n % 50) * 0.003; sunRec.sunDir[0] = 0.3 + (n % 31) * 0.01; // the sun inside its glint fade, moving
-      dpos[0] = 100 + (n % 17) * 0.31; dpos[1] = 4 + (n % 23) * 0.47; dpos[2] = 20 + (n % 13) * 0.29; dpos[3] = 80 + (n % 19) * 0.27; dpos[4] = 6 + (n % 29) * 0.41; dpos[5] = (n % 11) * 0.33; // both moons mid-fade, moving
+      sky.cloudUvTime = 20000.123 + n * 0.016667; // a fresh non-integer double every frame
+      sunRec.sunIntensity = 0.7 + (n % 100) * 0.003; sunRec.sunDir[1] = 0.05 + (n % 50) * 0.003; sunRec.sunDir[0] = 0.3 + (n % 31) * 0.01; // the sun inside its glint fade, moving
+      moonA.posX = 100.5 + (n % 17) * 0.31; moonA.posY = 4.5 + (n % 23) * 0.47; moonA.posZ = 20.5 + (n % 13) * 0.29; moonB.posX = 80.5 + (n % 19) * 0.27; moonB.posY = 6.5 + (n % 29) * 0.41; moonB.posZ = 0.5 + (n % 11) * 0.33; // both moons mid-fade, moving
+      if (stage & 16) { sink[0] = env.cloudTime(); const sn = env.sun()!; sink[1] = sn.sunIntensity; sink[2] = sn.sunDir[1]; const dd = env.skyDiscs().discs; sink[3] = dd[0].posX; sink[4] = dd[1].posY; } // the env getters alone (attribution only)
       if (stage & 1) host.frame(ctx);
       if (stage & 2) { const built = builder.build(true); (f as { water?: FrameInput['water'] }).water = built.water; }
       (f.cameraPos as Float64Array)[0] = cam[0]; (f.cameraPos as Float64Array)[2] = cam[2];
@@ -78,7 +83,7 @@ describe('the Enhanced water level 2 allocates nothing per frame at steady state
       expect(delta).toBeGreaterThanOrEqual(0);
       if (delta >= 100_000) { // attribute it: each stage alone (beginFrame and drawOpaque need the frame input the first two built, so the builder always ran once above)
         const parts: string[] = [];
-        for (const [name, bits] of [['host', 1], ['builder', 2], ['beginFrame', 4], ['drawOpaque', 8]] as const) {
+        for (const [name, bits] of [['inputs-only', 0], ['env-getters', 16], ['host', 1], ['builder', 2], ['beginFrame', 4], ['drawOpaque', 8]] as const) {
           stage = bits; for (let i = 0; i < 2000; i++) once();
           parts.push(`${name}=${measure(() => { for (let i = 0; i < 20_000; i++) once(); })}`);
         }
