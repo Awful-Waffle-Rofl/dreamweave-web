@@ -321,15 +321,15 @@ describe('the shader consumers: who displaces by partSway', () => {
   const hash = (t: string): string => createHash('sha256').update(t).digest('hex').slice(0, 20);
 
   // Golden values for the base programs, `programSources({ partsPerRow: 256, surfacesPerRow: 512, multiDraw: true })`: sha256 of the vertex and fragment text, first 20 hex digits.
-  // Re-derived for batch A (E9, E14 and V3 changed the base program text after the first pins were taken at origin/acgl2 cbfa0f639): computed from the batch tip with ONLY V5's shader
-  // hunks reverted (git diff 2d851d1fe 3b6e21d54 -- packages/acgl2/src/shaders, reverse-applied in a scratch copy), so the pin still means "V5 changed nothing in the base programs".
+  // Re-derived for batch B (E5 and E14 changed the base program text again): computed from the batch B tip with ONLY V5's shader hunks reverted (git diff 2d851d1fe 3b6e21d54 -- packages/acgl2/src/shaders,
+  // reverse-applied in a scratch worktree, conflicts hand-resolved to drop only the sway parameter, partSwayFetch, the sway program names and swayProgramSources), so the pin still means "V5 changed nothing in the base programs".
   const PARENT: Record<string, [string, string]> = {
-    land: ['e7405bc1da5af88a3adf', '5e23945ad845368cfea8'], mesh: ['ba39c27ea6bc5c3a3a9b', 'c5bc639e1f966f37d2e1'], punch: ['199382cd4c1f3d5e9964', '42dc6a2f60f36685da19'],
-    shadow: ['3bdec531f3ef010a3c3d', '6dde971817ab7ff680e7'], cell: ['7589f563ad8b0dbbd2e4', '443dd43a057a7dbe0a6b'], particle: ['9db5afafa5b07b7e1c04', '35212b48a4b69717f8c2'],
+    land: ['5c503aa4d6c3e7095e31', '5768dde711849af7eea9'], mesh: ['b28d797a4a4cb7d51162', 'f19b83b9937f575a3353'], punch: ['199382cd4c1f3d5e9964', '42dc6a2f60f36685da19'],
+    shadow: ['3bdec531f3ef010a3c3d', '6dde971817ab7ff680e7'], cell: ['7589f563ad8b0dbbd2e4', 'bd9a838c2c631052b0d0'], particle: ['9db5afafa5b07b7e1c04', '3fbff7adba29f7a71a67'],
     sky: ['359b4351cd4d8fc3bf56', '4b50250f2e192804c58b'], horizon: ['cdef6d33c22177a74b2b', '1b9865c88692c68a2d15'], marker: ['6698ef10f1fd3e4b9ff1', '9928a0c682f7ae0671b1'],
     contact: ['f59d27daa2029ecf96ec', 'a03ca70fecf763bc6eb0'], skygrad: ['f307d110362b232b20c6', '17f94333d9313c9a51c5'], veil: ['8d23ef38d433ccec3a7b', 'e93e95c0840315462bd9'],
-    veilstars: ['613098d952db626d25c7', 'cc649e4624a08bb7085d'], meshMulti: ['f99d0d67d4b01c34196d', 'c5bc639e1f966f37d2e1'], punchMulti: ['c07e1aaac9fce51acaaf', '42dc6a2f60f36685da19'],
-    cellMulti: ['182fa09e4020bd051045', '443dd43a057a7dbe0a6b'],
+    veilstars: ['613098d952db626d25c7', 'cc649e4624a08bb7085d'], meshMulti: ['a29b238f6e1a15fba3a8', 'f19b83b9937f575a3353'], punchMulti: ['c07e1aaac9fce51acaaf', '42dc6a2f60f36685da19'],
+    cellMulti: ['182fa09e4020bd051045', 'bd9a838c2c631052b0d0'],
   };
 
   it('CLASSIC RUNS TODAY\'S SHADERS: every base program (vertex and fragment, the gl_DrawID forms too) is byte-identical to origin/acgl2 before V5', () => {

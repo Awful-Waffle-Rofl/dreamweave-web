@@ -37,14 +37,15 @@ const sha = (s: string): string => createHash('sha256').update(s).digest('hex');
 const near = (got: GVal, want: readonly number[], digits = 9): void => { for (let i = 0; i < want.length; i++) expect((got as number[])[i], `channel ${i}`).toBeCloseTo(want[i], digits); };
 
 describe('OFF = E11: the level 1 programs are byte for byte what E11 shipped', () => {
-  // sha256 of the text at E11's head b9b07e994, computed by running its own waterProgramSources / programSources({ partsPerRow: 256, surfacesPerRow: 512 }) (sim job, 2026-12-15)
+  // sha256 of the text with E12's shader hunks reverted. Re-derived for batch B (E5's HDR ceiling and E14's haze fog colour changed the land text after the first values were taken at E11's head b9b07e994): the batch B
+  // tree up to and including the E11 merge (its shaders dir is the E12 merge's first parent: the E12 merge changed that dir only by E12's own hunks), run through waterProgramSources / programSources({ partsPerRow: 256, surfacesPerRow: 512 }) in a scratch worktree, never the tip's own output
   it('the landWater fragment and vertex text hash to the E11 head values, and so does the plain land program (nothing a level 2 build adds reaches level 1)', () => {
     const w = waterProgramSources(PARAMS)[0];
-    expect(sha(w.fragment)).toBe('8ff7ce62744ccf58904b3438576ea4e2db4769725516fbaa764a71d5093fb8db');
-    expect(sha(w.vertex)).toBe('e7405bc1da5af88a3adfe16018d1fb8925d63d2cee7eb46a2a0821cab5e5eeb5');
+    expect(sha(w.fragment)).toBe('9c7d694a0417c347e0b945a7e9e4dc4e73d3862692b17d064aff873be183f12a');
+    expect(sha(w.vertex)).toBe('5c503aa4d6c3e7095e31b295078954b6cc4e772e2f7690c378d04ae95021e257');
     const land = programSources(PARAMS).find((s) => s.name === 'land')!;
-    expect(sha(land.fragment)).toBe('364476203b2bf558ab67e92bda423d52f1497233d9bcd675126227f42944622f');
-    expect(sha(land.vertex)).toBe('e7405bc1da5af88a3adfe16018d1fb8925d63d2cee7eb46a2a0821cab5e5eeb5');
+    expect(sha(land.fragment)).toBe('5768dde711849af7eea9b40f3e12d3201bdb8c5c8c7317e273102cc02622efa1');
+    expect(sha(land.vertex)).toBe('5c503aa4d6c3e7095e31b295078954b6cc4e772e2f7690c378d04ae95021e257');
   });
   it('waterProgramSources still makes exactly landWater, and programSources never lists a water program', () => {
     expect(waterProgramSources(PARAMS).map((s) => s.name)).toEqual(['landWater']);

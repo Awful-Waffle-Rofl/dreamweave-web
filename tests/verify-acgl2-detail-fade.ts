@@ -23,12 +23,12 @@ import { addChain, addMesh, blockId, frame, makeRec, matrix, rig, type Rig } fro
 const TARGET = { framebuffer: null, width: 640, height: 480 };
 const OX = 60, OZ = 60;
 /**
- * sha256/16 of `vertex + NUL + fragment` of the plain programs. Re-derived for batch A (E9, E14, V3 and V5 changed the program text after the first pins were taken at origin/acgl2 cbfa0f639):
- * computed from the batch tip with ONLY V4's shader hunks reverted (git diff d6e36fc28 2d851d1fe -- packages/acgl2/src/shaders, reverse-applied in a scratch copy), never from this build's own output.
+ * sha256/16 of `vertex + NUL + fragment` of the plain programs. Re-derived for batch B (E9, E14, V3, V5, E5 and E11 changed the program text after the first pins were taken at origin/acgl2 cbfa0f639):
+ * computed from the batch B tip with ONLY V4's shader hunks reverted (git diff d6e36fc28 2d851d1fe -- packages/acgl2/src/shaders, reverse-applied in a scratch copy), never from this build's own output.
  */
 const PARENT_PLAIN_HASHES: Record<string, string> = {
-  'plain-false-mesh': '84e2ecacbfcbe27a', 'plain-false-cell': '6eefc133a2d4965d', 'plain-true-mesh': '84e2ecacbfcbe27a', 'plain-true-cell': '6eefc133a2d4965d', 'plain-true-meshMulti': 'ba6e04faf3f22bf8', 'plain-true-cellMulti': '23c4a9c4153b5bcf',
-  'linear-false-mesh': '07f640c84621db2f', 'linear-false-cell': '506c4a85e0358e0f', 'linear-true-mesh': '07f640c84621db2f', 'linear-true-cell': '506c4a85e0358e0f', 'linear-true-meshMulti': '2e6ea79bd46a578d', 'linear-true-cellMulti': 'f54ee810c865a8f4',
+  'plain-false-mesh': 'a44c3e44df9c0072', 'plain-false-cell': 'e8f0bc119c3850d7', 'plain-true-mesh': 'a44c3e44df9c0072', 'plain-true-cell': 'e8f0bc119c3850d7', 'plain-true-meshMulti': '557ce6a35ede99df', 'plain-true-cellMulti': 'd94a1ff6e1dde896',
+  'linear-false-mesh': '28e6c5f4bda97ca5', 'linear-false-cell': '972fbd9d8a0d065b', 'linear-true-mesh': '28e6c5f4bda97ca5', 'linear-true-cell': '972fbd9d8a0d065b', 'linear-true-meshMulti': 'feaee4d95a2c0a29', 'linear-true-cellMulti': '51767335ea5bccb5',
 };
 const NEAR_CAM: [number, number, number] = [OX, 0, OZ - 5]; // 5 m: level 0
 const FAR_CAM: [number, number, number] = [OX, 0, OZ - 8]; // 8 m: level 1
