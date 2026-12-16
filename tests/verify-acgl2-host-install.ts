@@ -664,10 +664,11 @@ describe('acgl2 world feed', () => {
     const r = rig({ acgl2: fakeAcgl2({ grass: g }) });
     expect(r.inst.info().grass ?? null).toBeNull();
     await r.enable();
-    expect(r.inst.info().grass).toEqual(g);
+    // the dev look books ride along: a core that reports no style (this fake) reads as style 0, no target samples, no soft edge
+    expect(r.inst.info().grass).toEqual({ ...g, style: 0, samples: 0, edge: 'none' });
     const off = rig({ acgl2: fakeAcgl2({ grass: { drawing: false, instances: 0, draws: 0, rebuilds: 0, failure: 'program grass failed to link' } }) });
     await off.enable();
-    expect(off.inst.info().grass).toEqual({ drawing: false, instances: 0, draws: 0, rebuilds: 0, failure: 'program grass failed to link' });
+    expect(off.inst.info().grass).toEqual({ drawing: false, instances: 0, draws: 0, rebuilds: 0, failure: 'program grass failed to link', style: 0, samples: 0, edge: 'none' });
     const none = rig();
     await none.enable();
     expect(none.inst.info().grass ?? null).toBeNull(); // a core without grass reports none

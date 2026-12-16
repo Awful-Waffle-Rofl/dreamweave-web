@@ -363,7 +363,7 @@ in float v_road;
 flat in ivec2 v_cell;
 flat in float v_k;
 out vec4 o_color;
-${FRAG_LIB}${GLSL_GRASS_HASH}void main() {
+${FRAG_LIB}${GLSL_GRASS_HASH}${GLSL_STYLE_HELPERS}void main() {
   g_hazeRel = v_rel;
   if (v_road > ${f(GRASS_ROAD_CUTOFF)}) discard;
   if (v_fade < 1.0 && bayer8(ivec2(gl_FragCoord.xy)) >= v_fade) discard;

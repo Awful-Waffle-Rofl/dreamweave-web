@@ -158,7 +158,7 @@ function rigPass() {
     setAlphaToCoverage(on: boolean) { a2c.push(on); },
   } as never;
   const p = new GrassPass({ gl, cache, executor, field: stub(), program: (n) => { asked.push(n ?? 'grass'); return prog(n ?? 'grass') as never; }, bindFrame() {} });
-  return { p, log, applied, asked, a2c, handles };
+  return { p, log, applied, asked, a2c, handles, STRIP: fake.gl.TRIANGLE_STRIP, TRIS: fake.gl.TRIANGLES };
 }
 const inputOf = (style: number | undefined, extra: Partial<GrassInput> = {}): GrassInput => {
   const g: GrassInput = { ...GRASS_DEFAULTS, timeSec: 3 };
@@ -171,11 +171,11 @@ const latOf = (density: number, radius: number): GrassLattice => grassLattice(de
 describe('GrassPass with a style: what the GL receives', () => {
   it('no style and style 0 draw the same: one strip of 7 vertices over the whole lattice with the `grass` program and NO styled uniform', () => {
     for (const style of [undefined, 0]) {
-      const { p, log, asked, applied } = rigPass();
+      const { p, log, asked, applied, STRIP } = rigPass();
       const lat = latOf(6, 50);
       expect(p.stage(inputOf(style), [10, 5, 20], src)).toBe(lat.side * lat.side);
       expect(p.draw()).toBe(1);
-      expect(draws(log)).toEqual([[5, 0, 7, lat.side * lat.side]]);
+      expect(draws(log)).toEqual([[STRIP, 0, 7, lat.side * lat.side]]);
       expect(asked).toEqual(['grass']);
       expect(log.filter((r) => r.name === 'uniform4iv')).toHaveLength(1); // u_gI only: no u_gW
       expect(log.filter((r) => r.name === 'uniform4fv')).toHaveLength(1); // u_g only: no u_gS
@@ -185,13 +185,13 @@ describe('GrassPass with a style: what the GL receives', () => {
   });
   for (const [style, prog, tri] of [[1, 'grassBlade', false], [2, 'grassBlade', false], [4, 'grassBlade', false], [5, 'grassCard', false]] as const) {
     it(`style ${style} (${STYLE_NAMES[style]}): one strip draw of its vertex count over its own lattice, program ${prog}, with the style uniforms before the lattice ones`, () => {
-      const { p, log, asked } = rigPass();
+      const { p, log, asked, STRIP, TRIS } = rigPass();
       const d = GRASS_STYLES[style]!;
       const lat = latOf(d.density, d.radiusM);
       expect(p.stage(inputOf(style), [10, 5, 20], src)).toBe(lat.side * lat.side);
       p.draw(4);
       const verts = prog === 'grassCard' ? grassCardVerts(d) : grassBladeVerts(d);
-      expect(draws(log)).toEqual([[tri ? 4 : 5, 0, verts, lat.side * lat.side]]);
+      expect(draws(log)).toEqual([[tri ? TRIS : STRIP, 0, verts, lat.side * lat.side]]);
       expect(asked).toEqual([prog]);
       const f4 = log.filter((r) => r.name === 'uniform4fv').map((r) => r.args[1] as number[]);
       expect(f4).toHaveLength(2); // u_gS then u_g
@@ -211,12 +211,12 @@ describe('GrassPass with a style: what the GL receives', () => {
     expect([sty[GRASS_S.k0], +sty[GRASS_S.k1]!.toFixed(4), sty[GRASS_S.k2]]).toEqual([3, 0.4, 6]);
   });
   it('style 6: TRIANGLES, one instance per shell, a vertex count of the whole quad grid, the shell tunables in the k slots', () => {
-    const { p, log, asked } = rigPass();
+    const { p, log, asked, TRIS } = rigPass();
     const d = GRASS_STYLES[6]!;
     const lat = latOf(1 / (d.shellGridM * d.shellGridM), d.radiusM);
     expect(p.stage(inputOf(6), [10, 5, 20], src)).toBe(8);
     p.draw(4);
-    expect(draws(log)).toEqual([[4, 0, grassShellVerts(lat.side), 8]]);
+    expect(draws(log)).toEqual([[TRIS, 0, grassShellVerts(lat.side), 8]]);
     expect(asked).toEqual(['grassShell']);
     expect(lat.side).toBe(45); // 22 m at 1 m: 22 quads either side of the centre, plus one
     const sty = log.filter((r) => r.name === 'uniform4fv')[0]!.args[1] as number[];
@@ -225,12 +225,12 @@ describe('GrassPass with a style: what the GL receives', () => {
     expect(g[2]).toBe(1); // the grid spacing the shader walks in
   });
   it('style 7 (hybrid): two draws, shells then the thin blades, the second with the table\'s own second-layer density and radius; stats count both', () => {
-    const { p, log, asked } = rigPass();
+    const { p, log, asked, STRIP, TRIS } = rigPass();
     const d = GRASS_STYLES[7]!, b = GRASS_STYLES[1]!;
     const shellLat = latOf(1 / (d.shellGridM * d.shellGridM), d.radiusM), bladeLat = latOf(d.layer2Density, d.layer2RadiusM);
     expect(p.stage(inputOf(7), [10, 5, 20], src)).toBe(6 + bladeLat.side * bladeLat.side);
     expect(p.draw(4)).toBe(2);
-    expect(draws(log)).toEqual([[4, 0, grassShellVerts(shellLat.side), 6], [5, 0, grassBladeVerts(b), bladeLat.side * bladeLat.side]]);
+    expect(draws(log)).toEqual([[TRIS, 0, grassShellVerts(shellLat.side), 6], [STRIP, 0, grassBladeVerts(b), bladeLat.side * bladeLat.side]]);
     expect(asked).toEqual(['grassShell', 'grassBlade']);
     expect(p.stats).toMatchObject({ draws: 2, style: 7 });
     expect(expectedDraws(7)).toBe(2);

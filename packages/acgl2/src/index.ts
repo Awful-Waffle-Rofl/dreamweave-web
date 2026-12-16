@@ -1718,7 +1718,7 @@ export class Acgl2 {
     try {
       // A styled frame (the dev look switch) needs the styled program family: a set built without it is dropped (the pass with it) and recompiled once, with it.
       const styled = gi.style !== undefined;
-      if (styled && !this.grassStyled && this.grassProgState !== 'none') { this.grassRelease(); if (this.grassProgState === 'failed') return; }
+      if (styled && !this.grassStyled && this.grassProgState !== 'none') { this.grassRelease(); if (this.grassIsFailed()) return; }
       if (this.grassProgState === 'none') {
         this.grassStyled = styled;
         this.grassProgs = this.newSet(grassProgramSources(styled));
@@ -1758,6 +1758,9 @@ export class Acgl2 {
     pass?.dispose();
     progs?.dispose();
   }
+
+  /** The grass program failed for good (a method, so a narrowed `grassProgState` does not hide a change `grassRelease` made). */
+  private grassIsFailed(): boolean { return this.grassProgState === 'failed'; }
 
   /** Whether the grass pass has a lattice staged for this frame's draw (the program linked and the frame asked). */
   get grassDrawing(): boolean { return this.grassPass !== null && this.grassPass.stats.instances > 0; }
