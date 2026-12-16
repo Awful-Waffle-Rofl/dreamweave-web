@@ -50,9 +50,9 @@ export function createGradeStage(enabled: () => boolean): PostStage {
         }
         gl.useProgram(addendProgram);
         gl.bindTexture(gl.TEXTURE_2D, c.color);
-        for (let i = 0; i < ad.count; i++) { gl.activeTexture(gl.TEXTURE1 + i); gl.bindTexture(gl.TEXTURE_2D, ad.textures[i]); }
+        for (let i = 0; i < ad.count; i++) { gl.activeTexture(gl.TEXTURE0 + 1 + i); gl.bindTexture(gl.TEXTURE_2D, ad.textures[i]); }
         c.drawFullscreen();
-        for (let i = 0; i < ad.count; i++) { gl.activeTexture(gl.TEXTURE1 + i); gl.bindTexture(gl.TEXTURE_2D, null); }
+        for (let i = 0; i < ad.count; i++) { gl.activeTexture(gl.TEXTURE0 + 1 + i); gl.bindTexture(gl.TEXTURE_2D, null); }
         gl.activeTexture(gl.TEXTURE0);
         return;
       }
