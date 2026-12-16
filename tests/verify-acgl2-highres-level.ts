@@ -542,6 +542,18 @@ describe('acgl2 ModelLib: review fixes', () => {
     expect(r.lib.highResPending).toBe(0);
   });
 
+  it('an idle frame step reads no clock and allocates nothing: with no level change queued, stepLevel does nothing (the cell-frame allocation probe caught a clock read there)', () => {
+    const r = rig();
+    r.hifi.arrive(L0);
+    r.lib.setHighRes(r.hifiDb);
+    r.lib.surfaceBinding(SURF, false);
+    while (r.lib.levelPending > 0) r.lib.stepLevel();
+    let reads = 0;
+    setMissClock(() => { reads++; return 0; });
+    for (let i = 0; i < 5; i++) expect(r.lib.stepLevel()).toBe(0);
+    expect(reads).toBe(0);
+  });
+
   it('F6: a resident highres leaf that does not decode is final: the detail image is the portal level and nothing waits', () => {
     const r = rig();
     r.lib.setHighRes(r.hifiDb);

@@ -652,7 +652,6 @@ export class ModelLib {
       for (const [id, holder] of ask) { try { holder.getFileData(id); } catch { /* an unreadable leaf stays pending */ } }
     }
     if (!this.hiOn && (this.loWanted.size > 0 || this.loWantedOv.size > 0)) this.retryHiWanted(false); // a refused switch back: High must not keep a highres layer
-    const t0 = missNow();
     let changed = 0;
     if (this.ovRetryDue) {
       this.ovRetryDue = false;
@@ -662,6 +661,7 @@ export class ModelLib {
       }
     }
     if (this.levelAt >= this.levelQueue.length && this.ovAt >= this.ovQueue.length) return changed;
+    const t0 = missNow(); // after the idle return: a frame with nothing queued reads no clock (a boxed number per frame, caught by the cell-frame allocation probe)
     while (this.levelAt < this.levelQueue.length) {
       const b = this.levelQueue[this.levelAt++];
       if (this.bindingBySlot.get(b.slot) === b && this.relevel(b)) changed++;
