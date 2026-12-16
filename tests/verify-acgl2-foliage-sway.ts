@@ -744,6 +744,27 @@ describe('a fading foliage part keeps swaying (V4 + V5)', () => {
     expect(flaggedRows(r).length).toBe(1); // and the part's record is the one the program reads
   });
 
+  it('the fade turned on AFTER the sway: the sway stays on through the wait, and when the fade+sway pair links the table takes it (the fading part keeps swaying)', () => {
+    const r = fadeScene();
+    const frameNoFade = (t: number) => ({ ...frame(NEAR), degradeDistance: 0, timeSec: t, detailFade: false, sway: true });
+    for (const t of [0, 0.05]) { r.a.beginFrame(frameNoFade(t)); r.a.drawOpaque(TARGET); r.a.drawAlpha(TARGET); }
+    const meshS = swayHandle(r, 'meshSway');
+    expect(r.a.standardPipelines()![PIPE_MESH_OPAQUE].program.handle).toBe(meshS);
+    expect(swaySet(r)!.programs.has('meshFadeSway')).toBe(false); // the pair was not asked for yet
+    r.a.beginFrame(at(NEAR, 0.10, true)); r.a.drawOpaque(TARGET); r.a.drawAlpha(TARGET); // the fade is asked for: both sets compile their fade variants
+    expect(r.a.standardPipelines()![PIPE_MESH_OPAQUE].program.handle).toBe(meshS); // the sway did not drop while the pair links
+    r.a.beginFrame(at(NEAR, 0.15, true)); r.a.drawOpaque(TARGET); r.a.drawAlpha(TARGET); // both resolve
+    expect(r.a.standardPipelines()![PIPE_MESH_OPAQUE].program.handle).toBe(meshS);
+    expect(r.a.standardPipelines()![PIPE_MESH_OPAQUE].programFade!.handle).toBe(swayHandle(r, 'meshFadeSway'));
+    r.a.invalidateGlState();
+    const from = r.fake.log.length;
+    r.a.beginFrame(at(FAR, 0.20, true)); r.a.drawOpaque(TARGET); r.a.drawAlpha(TARGET);
+    expect(r.a.world!.fadingParts).toBe(1);
+    const used = drawnWith(r, from);
+    expect(used.has(swayHandle(r, 'meshFadeSway'))).toBe(true);
+    expect(used.has(fadeHandle(r, 'meshFade'))).toBe(false);
+  });
+
   it('control, sway off: the same walk fades with V4\'s fade program and never touches a sway program', () => {
     const r = fadeScene();
     const { fading, used } = walk(r, false);
@@ -766,6 +787,7 @@ describe('context loss with sway records', () => {
     const oldSet = swaySet(r), oldMeshS = swayHandle(r, 'meshSway'), uploads = p.uv.uploadCalls;
     r.a.restoreContext();
     expect(r.a.finishPrograms()).toBeNull();
+    expect((r.a as unknown as { swayKey: number }).swayKey).toBe(0); // what the table and the caster pass use was reset with the set, not left to the next frame to notice
     expect(swaySet(r)).toBeNull(); // the new context has no sway variants...
     expect(r.a.standardPipelines()![PIPE_MESH_OPAQUE].program.handle).toBe(baseHandle(r, 'mesh')); // ...and the table is today's until they link
     drawFrame(r, { sway: true }); // asking frame: compiles
