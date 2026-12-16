@@ -7,7 +7,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { loadScenario, SETS_FILE, validateScenario } from '../tools/lib/perf-scenario.ts';
 import { groundZAt } from '../tools/lib/perf-terrain.ts';
-import { DEFAULT_SCENES, DUSK, MIN_DIFF_PCT, parseTimes, shotVerdict } from '../tools/acgl2-grass-live.ts';
+import { DEFAULT_SCENES, DUSK, MIN_DIFF_PCT, parseKnob, parseTimes, shotVerdict } from '../tools/acgl2-grass-live.ts';
 
 const SCENES = ['grass-holtburg-field', 'grass-holtburg-edge', 'grass-holtburg-road', 'grass-open-flat'];
 
@@ -76,5 +76,16 @@ describe('acgl2-grass-live exit decision', () => {
   });
   it('fails draws other than 1 on the ON shot, even with a clear difference', () => {
     for (const d of [0, 2]) expect(shotVerdict(10, 0, { draws: d })).toMatchObject({ ok: false, draws: d });
+  });
+});
+
+describe('acgl2-grass-live --knob', () => {
+  it('parses a density, the on forms, and a leading ?', () => {
+    expect(parseKnob('acgl2grass=14')).toBe(14);
+    expect(parseKnob('?acgl2grass=0.5')).toBe(0.5);
+    expect(parseKnob('acgl2grass=1')).toBe(true);
+  });
+  it('refuses off, junk and other parameters', () => {
+    for (const q of ['acgl2grass=0', 'acgl2grass=lots', 'acgl2shadow=1', '']) expect(() => parseKnob(q)).toThrow();
   });
 });
