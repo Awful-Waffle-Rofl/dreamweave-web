@@ -428,7 +428,10 @@ describe('the scene the grade reads', () => {
       const src = fake.log.filter((c) => c.name === 'shaderSource').map((c) => String(c.args[1]));
       expect(src.some((x) => x.includes('u_b0') && x.includes('u_b1') && x.includes('u_b2') && x.includes('u_w') && x.includes('u_grade'))).toBe(true);
       expect(src.some((x) => x.includes('u_scene'))).toBe(false);
-      for (const u of [1, 2, 3]) expect(fake.log.some((c) => c.name === 'activeTexture' && c.args[0] === fake.gl.TEXTURE0 + u)).toBe(true);
+      // each level is BOUND (a non-null texture) on its own unit 1..3: activeTexture(TEXTURE0 + u) immediately followed by a bindTexture of a real texture (the unbind afterwards binds null)
+      for (const u of [1, 2, 3]) {
+        expect(fake.log.some((c, k) => c.name === 'activeTexture' && c.args[0] === fake.gl.TEXTURE0 + u && fake.log[k + 1]?.name === 'bindTexture' && fake.log[k + 1].args[1] != null)).toBe(true);
+      }
       // the weights reached the grade once, at link: uniform4fv with the three composite weights (0.5016, 0.4488, 0.396) and a zero
       const w = fake.log.filter((c) => c.name === 'uniform4fv').map((c) => Array.from(c.args[1] as Float32Array));
       expect(w.length).toBe(1);
