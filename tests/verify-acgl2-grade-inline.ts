@@ -68,7 +68,11 @@ describe('the twins', () => {
 });
 
 describe('packFrame: the picture size is written only while the inline grade is on', () => {
-  const pack = (f: Record<string, unknown>) => { const out = new Float32Array(FRAME_FLOATS); packFrame(out, f as never); return out; };
+  const base = {
+    view: new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), proj: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+    sunDir: [0, 1, 0], sunColor: [1, 1, 1], ambient: [0.1, 0.2, 0.3], objectAmbientScale: 1, fog: null, outputSrgb: true, time: 0,
+  };
+  const pack = (f: Record<string, unknown>) => { const out = new Float32Array(FRAME_FLOATS); packFrame(out, { ...base, ...f } as never); return out; };
   it('on: detail.zw = width, height; omitted, off, or a bad size: 0, 0 (the plain programs never read them)', () => {
     const on = pack({ gradeInline: true, gradeWidth: 1568, gradeHeight: 775 });
     expect([on[38], on[39]]).toEqual([1568, 775]);
