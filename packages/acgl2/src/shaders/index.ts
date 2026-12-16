@@ -1,5 +1,6 @@
 import type { ShaderParams } from './common.js';
 import { cellFragment, cellVertex } from './cell.js';
+import { contactFragment, contactVertex } from './contact.js';
 import { horizonFragment, horizonVertex } from './horizon.js';
 import { landFragment, landVertex } from './land.js';
 import { markerFragment, markerVertex } from './marker.js';
@@ -14,7 +15,7 @@ import { skyVeilFragment, skyVeilStarsFragment, skyVeilStarsVertex, skyVeilVerte
 export type { ShaderParams } from './common.js';
 export { MULTIDRAW_MAX_RUN } from './common.js';
 
-export type ProgramName = 'land' | 'mesh' | 'punch' | 'shadow' | 'cell' | 'particle' | 'sky' | 'horizon' | 'marker' | 'skygrad' | 'veil' | 'veilstars' | 'meshMulti' | 'punchMulti' | 'cellMulti' | 'meshFade' | 'cellFade' | 'meshMultiFade' | 'cellMultiFade' | 'meshSway' | 'shadowSway' | 'meshMultiSway' | 'meshFadeSway' | 'meshMultiFadeSway';
+export type ProgramName = 'land' | 'mesh' | 'punch' | 'shadow' | 'cell' | 'particle' | 'sky' | 'horizon' | 'marker' | 'contact' | 'skygrad' | 'veil' | 'veilstars' | 'meshMulti' | 'punchMulti' | 'cellMulti' | 'meshFade' | 'cellFade' | 'meshMultiFade' | 'cellMultiFade' | 'meshSway' | 'shadowSway' | 'meshMultiSway' | 'meshFadeSway' | 'meshMultiFadeSway';
 
 export interface ProgramSource {
   name: ProgramName;
@@ -35,6 +36,7 @@ export function programSources(p: ShaderParams): ProgramSource[] {
     { name: 'sky', vertex: skyVertex(base), fragment: skyFragment(base) },
     { name: 'horizon', vertex: horizonVertex(), fragment: horizonFragment() },
     { name: 'marker', vertex: markerVertex(), fragment: markerFragment() },
+    { name: 'contact', vertex: contactVertex(), fragment: contactFragment() },
     { name: 'skygrad', vertex: skyGradientVertex(), fragment: skyGradientFragment() },
     { name: 'veil', vertex: skyVeilVertex(), fragment: skyVeilFragment() },
     { name: 'veilstars', vertex: skyVeilStarsVertex(), fragment: skyVeilStarsFragment() },

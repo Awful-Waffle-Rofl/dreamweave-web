@@ -21,6 +21,7 @@ import { GfxDebugRegistry, GfxEffectsFanout, type GfxFeatureInstaller, type GfxR
 import { installShadows, installSunAim } from '../acgl2/shadowHost.js';
 import { installGlow } from '../acgl2/glowHost.js';
 import { installDetailFade } from '../acgl2/detailFadeHost.js';
+import { installContactShadows } from '../acgl2/contactShadowHost.js';
 import { installFarShading } from '../acgl2/farShadingHost.js';
 import { installHemi } from '../acgl2/hemiHost.js';
 import { installFoliage } from '../acgl2/foliageHost.js';
@@ -77,7 +78,7 @@ export interface GfxDebugTools {
 }
 
 /**
- * The effect phases, in install order: shadows and their High sun aim, the lamp / torch glow gain, cloud detail, sky detail, the Veil night sky, clear
+ * The effect phases, in install order: shadows and their High sun aim, the lamp / torch glow gain, the contact (blob) shadows, cloud detail, sky detail, the Veil night sky, clear
  * nights (after the Veil: both read the star dome), the horizon ring, then far haze (reach only). The non-retail Enhanced
  * effects acgl2 drops (post, look, the weapon lights, smooth, foliage, far shading, water, the haze tint) are gone; see
  * docs/acgl2-dropped-enhanced.md. The horizon ring comes right before far haze: haze's `before` reads farState.ringOuterM and
@@ -88,7 +89,7 @@ export interface GfxDebugTools {
  * farState.fogGoalM and fogGoalRingM decide when a shed ring may hide (horizon/index.ts), which is why its shed check also
  * requires fogGoalRingM to be null (on the first shed frame it still holds last frame's ring).
  */
-export const GFX_FEATURES: readonly GfxFeatureInstaller[] = [installShadows, installSunAim, installGlow, installFarShading, installHemi, installDetailFade, installFoliage, installHazeColour, installClouds, installSkyDetail, installSky, installClearNights, installHorizon, installHaze];
+export const GFX_FEATURES: readonly GfxFeatureInstaller[] = [installShadows, installSunAim, installGlow, installFarShading, installHemi, installContactShadows, installDetailFade, installFoliage, installHazeColour, installClouds, installSkyDetail, installSky, installClearNights, installHorizon, installHaze];
 
 export function installEnhancedGraphics(deps: GfxInstallDeps): GfxInstallation {
   const { sceneManager: host, controller } = deps;

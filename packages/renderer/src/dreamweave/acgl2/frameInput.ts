@@ -6,6 +6,7 @@ import { foliageRecord as sharedFoliage, type FoliageRecord } from '@ac/world-ge
 import { farShadingRecord as sharedFarShading, type FarShadingRecord } from '@ac/world-geom/records/farShading.js';
 import { glowRecord as sharedGlow, type GlowRecord } from '@ac/world-geom/records/glow.js';
 import { detailFadeRecord as sharedDetailFade, type DetailFadeRecord } from '@ac/world-geom/records/detailFade.js';
+import { contactShadowRecord as sharedContact, type ContactShadowRecord } from '@ac/world-geom/records/contactShadow.js';
 import { hemiRecord as sharedHemi, type HemiRecord } from '@ac/world-geom/records/hemi.js';
 import { hazeRecord as sharedHaze, type HazeRecord } from '@ac/world-geom/records/haze.js';
 import { skyFog as sharedFog, skyLights as sharedLights, type SkyFogRecord, type SkyLightsRecord } from '@ac/world-geom/records/skyLight.js';
@@ -27,6 +28,8 @@ export interface FrameInputSources extends Partial<OptionSources> {
   detailFade?: DetailFadeRecord;
   /** The foliage record (`records/foliage`): whether the `foliage` effect is on this frame (foliageHost.ts writes it). Absent: the shared one. */
   foliage?: FoliageRecord;
+  /** The contact shadow record (`records/contactShadow`): this frame's blob shadow list (contactShadowHost.ts writes it). Absent: the shared one. */
+  contactShadows?: ContactShadowRecord;
   /** The far-shading record (`records/farShading`): whether reduced terrain blocks take the full-resolution normals (farShadingHost.ts writes it). Absent: the shared one. */
   farShading?: FarShadingRecord;
   /** The hemisphere record (`records/hemi`): whether the ambient tint is on this frame (hemiHost.ts writes it). Absent: the shared one. */
@@ -98,6 +101,7 @@ export class FrameInputBuilder {
   private readonly glowRec: GlowRecord;
   private readonly detailFadeRec: DetailFadeRecord;
   private readonly foliageRec: FoliageRecord;
+  private readonly contactRec: ContactShadowRecord;
   private readonly farShadingRec: FarShadingRecord;
   private readonly hemiRec: HemiRecord;
   private readonly hazeRec: HazeRecord;
@@ -113,6 +117,7 @@ export class FrameInputBuilder {
     this.glowRec = src.glow ?? sharedGlow;
     this.detailFadeRec = src.detailFade ?? sharedDetailFade;
     this.foliageRec = src.foliage ?? sharedFoliage;
+    this.contactRec = src.contactShadows ?? sharedContact;
     this.farShadingRec = src.farShading ?? sharedFarShading;
     this.hemiRec = src.hemi ?? sharedHemi;
     this.hazeRec = src.haze ?? sharedHaze;
@@ -159,6 +164,7 @@ export class FrameInputBuilder {
     this.out.glowGain = this.glowRec.gain;
     this.out.detailFade = this.detailFadeRec.on;
     this.out.foliageA2c = this.foliageRec.on;
+    this.out.contactShadows = this.contactRec.active ? this.contactRec : null; // Enhanced V3: the host wrote a list this frame (Low / Medium), else the frame carries none
     this.out.hemi = this.hemiRec.on;
     this.out.sway = this.foliageRec.on;
     this.out.haze = this.hazeRec.on;

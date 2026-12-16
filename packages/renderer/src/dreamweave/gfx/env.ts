@@ -11,6 +11,7 @@ import { createSkyLayersRecord, type SkyLayersRecord } from '@ac/world-geom/reco
 import type { ServerObject } from '../../world/ServerObjectManager.js';
 import type { GfxLandHeights } from './horizon/landHeights.js';
 import type { CameraRecord } from '@ac/world-geom/records/camera.js';
+import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 
 export type { GfxLandHeights } from './horizon/landHeights.js';
 
@@ -105,6 +106,16 @@ export interface GfxWorldEnv {
   landHeights(): GfxLandHeights | null;
   /** The centre block of the loaded terrain grid (TerrainManager.getLoadedCentre), or null before the first terrain update. */
   terrainCentre(): { x: number; y: number } | null;
+  /**
+   * The local player as a subject for the contact shadows (V3): its object record and its Setup id, or null (no character, or its model is not built). The local player has no ServerObject, so
+   * `serverObjects()` never lists it. ONE object the host rewrites in place. Optional: an env without it gives the player no contact shadow.
+   */
+  selfShadowSubject?(): { readonly record: ObjectRecord; readonly setupId: number } | null;
+  /**
+   * The ground under (x, z) in renderer world metres, or null when the host does not know it. `indoor` false: the terrain's height. `indoor` true: the walkable floor at or below `fromY` in the
+   * env cells the host's collision holds (a dungeon's). Optional: absent, the contact shadows sit at the object's own feet height.
+   */
+  groundHeight?(x: number, z: number, fromY: number, indoor: boolean): number | null;
 }
 
 const EMPTY_BLOCKS: ReadonlyMap<number, GfxTerrainBlock> = new Map();
@@ -174,6 +185,10 @@ export interface GfxWorldEnvSources {
   /** The scene manager's camera and map-view state (structural: env.ts never imports SceneManager). */
   sceneManager?: { readonly cameraRecord?: CameraRecord;
     readonly isFogSystemDisabled: boolean };
+  /** The local player for the contact shadows (see GfxWorldEnv.selfShadowSubject). Absent: none. */
+  selfShadowSubject?: () => { readonly record: ObjectRecord; readonly setupId: number } | null;
+  /** The ground under a point (see GfxWorldEnv.groundHeight). Absent: none. */
+  groundHeight?: (x: number, z: number, fromY: number, indoor: boolean) => number | null;
   /** The last applied (adapted) draw distance in landblocks. */
   effectiveDrawDistance?: () => number;
   /** The loaded-and-drawn draw distance in landblocks. Absent: Infinity (no lag known). */
@@ -219,6 +234,8 @@ export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
     terrainBlocks: () => src.terrain?.()?.getLoadedMeshes() ?? EMPTY_BLOCKS,
     terrainLoadRadius: () => src.terrain?.()?.getLoadRadius() ?? 0,
     landHeights: () => src.landHeights?.() ?? null,
+    ...(src.selfShadowSubject ? { selfShadowSubject: () => src.selfShadowSubject!() } : {}),
+    ...(src.groundHeight ? { groundHeight: (x: number, z: number, fromY: number, indoor: boolean) => src.groundHeight!(x, z, fromY, indoor) } : {}),
     terrainCentre: () => {
       // Read every frame by the horizon ring: hand back the same object while the centre is unchanged.
       const c = src.terrain?.()?.getLoadedCentre?.();

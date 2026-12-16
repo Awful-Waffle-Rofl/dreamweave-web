@@ -33,6 +33,7 @@ import { PortalTunnel } from './world/PortalTunnel.js';
 import { Particles } from './particles/Particles.js';
 import { HorizonRing } from './world/HorizonRing.js';
 import { MarkerPass } from './world/Markers.js';
+import { ContactShadowPass, type ContactShadowInput } from './world/ContactShadows.js';
 import { PostChain } from './post/PostChain.js';
 import { SkyPass, type SkyFrameInput } from './sky/SkyPass.js';
 import { SkyGradient } from './sky/SkyGradient.js';
@@ -101,6 +102,7 @@ export {
 } from './sky/SkyProbe.js';
 export { SkyCloudDetail } from './sky/SkyCloudDetail.js';
 export * from './world/Markers.js';
+export * from './world/ContactShadows.js';
 export { HorizonRing, IDLE_FREE_FRAMES, RING_POLY_OFFSET_FACTOR, RING_POLY_OFFSET_UNITS, type HorizonRingStats } from './world/HorizonRing.js';
 export { ParticleEmitter, newParentFrame, PARENT_GONE, PARENT_POSED, PARENT_WAIT, type ParentFrame, type ParentReader, type ParentState } from './particles/ParticleEmitter.js';
 export * from './world/CellBake.js';
@@ -180,11 +182,17 @@ export interface FrameInput {
    * of each by an ordered dither) instead of retail's one-frame pop. The host sets it while Enhanced is active; false or omitted is retail's pop, byte for byte. Needs `timeSec`.
    */
   detailFade?: boolean;
+  /**
    * The `foliage` effect is on: alpha-tested (clip) surfaces draw with alpha-to-coverage and a sharpened alpha INTO A MULTISAMPLED TARGET (the host's canvas or offscreen target;
    * `DrawTarget.samples`, else what GL says the bound framebuffer has), and cut-out textures take coverage-preserving alpha mips (gl/CoverageMips.ts). False or omitted: neither,
    * the frame is exactly what it was before the effect existed (the standard pipeline table, the box mip chains, no extra GL call).
    */
   foliageA2c?: boolean;
+  /**
+   * The contact (blob) shadows of this frame (Enhanced V3, world/ContactShadows.ts): ground ellipses the host lists (the nearest 64, in no particular order). Absent or a count of 0: the frame draws none, and nothing
+   * of the pass touches GL. The data is read inside `beginFrame` and not kept.
+   */
+  contactShadows?: ContactShadowInput | null;
   /**
    * The hemisphere ambient tint (docs/acgl2-dropped-enhanced.md section 4): the render ambient is tinted by the world-up component of each surface normal, cool sky colour above, warm
    * ground colour below (`hemiTint`, shaders/common.ts), on the landscape, objects and the env cells (not the horizon ring, which the old step never tinted). true: on (Frame.look.x = 1). false or omitted: off, and every program computes
@@ -455,6 +463,8 @@ export class Acgl2 {
   readonly horizon: HorizonRing | null = null;
   /** The world markers (M6): the host's quest glyphs, pin and nav beams, patrol rings and labels, handed over as data and drawn at the end of `drawAlpha` while `markers.active`. Null until the programs are built. */
   readonly markers: MarkerPass | null = null;
+  /** The contact (blob) shadows (Enhanced V3): the host's list of ground ellipses (`FrameInput.contactShadows`), drawn in one instanced draw at the end of `drawOpaque`. Null until the programs are built. */
+  readonly contactShadows: ContactShadowPass | null = null;
   /**
    * The post chain (F1): the host's frame draws into its offscreen scene target while a registered stage is enabled, and finishes with a composite onto the default framebuffer (post/PostChain.ts).
    * Always present; it allocates nothing and issues no GL call until a stage is enabled. Register stages with `post.register`.
@@ -551,6 +561,11 @@ export class Acgl2 {
     (this as { markers: MarkerPass | null }).markers = new MarkerPass({
       gl, cache: this.cache, executor: this.executor,
       program: () => this.programs?.programs.get('marker') ?? null,
+      bindFrame: () => { this.ubos?.bind(); },
+    });
+    (this as { contactShadows: ContactShadowPass | null }).contactShadows = new ContactShadowPass({
+      gl, cache: this.cache, executor: this.executor,
+      program: () => this.programs?.programs.get('contact') ?? null,
       bindFrame: () => { this.ubos?.bind(); },
     });
     (this as { skyGradient: SkyGradient | null }).skyGradient = new SkyGradient({
@@ -1443,6 +1458,7 @@ export class Acgl2 {
     w.updateUniforms(f);
     this.horizon?.beginFrame(f.view, f.proj);
     this.markers?.beginFrame(f.view);
+    this.contactShadows?.stage(f.contactShadows, f.cameraPos, f.degradeDistance); // Enhanced V3: copies the host's list (nothing when the frame carries none)
     this.particles?.beginFrame(f);
     if (this.skyParticles) {
       for (const layer of this.skyParticles) { if (f.sky) layer.partFogMode = f.sky.fogOverrideActive ? 2 : 1; layer.beginFrame(f); }
@@ -1739,6 +1755,7 @@ export class Acgl2 {
       this.particles?.draw(0);
       this.horizon?.draw(this.frameCamera); // the horizon ring (M6): after the terrain, with a polygon offset, so the terrain wins where they meet; draws nothing unless the host set `active`
     }
+    this.contactShadows?.draw(); // Enhanced V3: the blob shadows, over everything opaque, under the alpha list; returns before any GL call when the frame carries none
   }
 
   /** The alpha list, back to front. Call after everything opaque (including the host's own passes). */
@@ -1792,6 +1809,7 @@ export class Acgl2 {
     this.particles?.contextLost();
     this.horizon?.contextLost();
     this.markers?.contextLost();
+    this.contactShadows?.contextLost();
     this.post.contextLost();
     this.skyGradient?.contextLost();
     this.sky?.contextLost();
@@ -1864,6 +1882,7 @@ export class Acgl2 {
     this.sky?.dispose();
     this.horizon?.dispose();
     this.markers?.dispose();
+    this.contactShadows?.dispose();
     this.post.dispose();
     this.skyGradient?.dispose();
     this.arena?.dispose();
