@@ -26,7 +26,7 @@ export interface GlStats {
 }
 
 export function newStats(): GlStats {
-  return { glCalls: 0, programSwitches: 0, textureBinds: 0, draws: 0, triangles: 0 };
+  return { glCalls: 0, programSwitches: 0, textureBinds: 0, draws: 0, triangles: 0, instances: 0 };
 }
 
 /** The multi-draw extension surface the executor needs (WEBGL_multi_draw). */

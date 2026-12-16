@@ -33,7 +33,7 @@
 import {
   GLSL_BLOCKS, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_DETAIL_FADE, GLSL_FOG_COLOR_HAZE, GLSL_PRECISION, GLSL_SWAY_CORE, GLSL_VERTEX_FOG, GLSL_VERSION, vertexLight,
 } from './common.js';
-import { GRASS_CELL_VEC4, GRASS_VTX_VEC4 } from '../grass/contract.js';
+import { GRASS_CELL_VEC4, GRASS_ROAD_CUTOFF, GRASS_VTX_VEC4 } from '../grass/contract.js';
 
 /** Vertices of one blade (TRIANGLE_STRIP: three left/right pairs and the tip). */
 export const GRASS_VERTS_PER_BLADE = 7;
@@ -42,9 +42,10 @@ export const GRASS_MAX_INSTANCES = 1 << 18;
 /** Multiplier on `swayCore`'s offset (its tip travel is tuned for trees). */
 export const GRASS_SWAY_SCALE = 5;
 /** A blade's root is sunk this far below the terrain surface (m) so a gap never shows between the blade and a sloping triangle. */
+/** The root's brightness against the tip's (1.0): subtle, the ground under a blade is olive-brown too. */
+export const GRASS_ROOT_SHADE = 0.75;
 export const GRASS_ROOT_SINK = 0.02;
 /** Road weight (bilinear of g_vtx.z) above which a point is rejected. */
-export const GRASS_ROAD_REJECT = 0.35;
 /** The blade's lean at the tip as a fraction of its height (a hash scales it from 0 to this), and its height and width variation (a hash scales each from `1 - v` to `1 + v`). */
 export const GRASS_LEAN_MAX = 0.35;
 export const GRASS_HEIGHT_VAR = 0.45;
@@ -57,9 +58,9 @@ const CELL_M = 24, WIN_CELLS = 8, WIN_VERTS = 9;
  * TerrainDesc order [?] (grass/contract.ts GRASS_DENSITY_BY_TYPE): 1 Grassland, 3 LushGrass, 4 MarshSparseSwamp, 8 PatchyDirt, 9 PatchyGrassland.
  */
 export const GRASS_TINTS: Readonly<Record<number, readonly [number, number, number]>> = Object.freeze({
-  1: [0.34, 0.5, 0.18], 3: [0.2, 0.4, 0.13], 4: [0.36, 0.4, 0.2], 8: [0.46, 0.46, 0.22], 9: [0.4, 0.5, 0.2],
+  1: [0.42, 0.46, 0.22], 3: [0.33, 0.42, 0.2], 4: [0.4, 0.42, 0.22], 8: [0.48, 0.45, 0.24], 9: [0.44, 0.47, 0.22],
 });
-export const GRASS_TINT_DEFAULT: readonly [number, number, number] = [0.34, 0.48, 0.18];
+export const GRASS_TINT_DEFAULT: readonly [number, number, number] = [0.42, 0.46, 0.22];
 
 const f = (n: number): string => { const s = String(n); return /[.e]/.test(s) ? s : `${s}.0`; };
 
@@ -175,7 +176,7 @@ void main() {
   float dens = mix(mix(vSW.y, vSE.y, fr.x), mix(vNW.y, vNE.y, fr.x), fr.y);
   float road = mix(mix(vSW.z, vSE.z, fr.x), mix(vNW.z, vNE.z, fr.x), fr.y);
   float thin = mix(1.0, ${gu(GRASS_U.farDensity)}, dist / radius);
-  if (road > ${f(GRASS_ROAD_REJECT)} || u01(gHash(h0 ^ 0xa511e9b3u)) >= dens * thin) { emitNothing(); return; }
+  if (road > ${f(GRASS_ROAD_CUTOFF)} || u01(gHash(h0 ^ 0xa511e9b3u)) >= dens * thin) { emitNothing(); return; }
   // The terrain under the point: exact height and the triangle's slope.
   float gy = grassTerrainHeight(vSW.x, vNW.x, vSE.x, vNE.x, cell.x, fr);
   vec2 slope = grassTerrainSlope(vSW.x, vNW.x, vSE.x, vNE.x, cell.x, fr) / ${f(CELL_M)};
@@ -205,7 +206,7 @@ void main() {
   // Edge fade: 1 inside (1 - fadeFraction) * radius, 0 at the radius.
   v_fade = clamp((radius - dist) / max(radius * ${gu(GRASS_U.fade)}, 0.0001), 0.0, 1.0);
   vec4 vNear = fr.y < 0.5 ? (fr.x < 0.5 ? vSW : vSE) : (fr.x < 0.5 ? vNW : vNE);
-  v_col = grassTint(int(vNear.w + 0.5)) * mix(0.45, 1.0, t) * (0.85 + 0.3 * tone);
+  v_col = grassTint(int(vNear.w + 0.5)) * mix(${f(GRASS_ROOT_SHADE)}, 1.0, t) * (0.85 + 0.3 * tone);
 }
 `;
 }
@@ -250,3 +251,16 @@ export function grassPlacement(ints: ArrayLike<number>, uni: ArrayLike<number>, 
   out[1] = (dj + grassU01(grassHash((h0 ^ 0x68bc21eb) >>> 0)) - uni[GRASS_U.fracZ]) * sp;
   return out;
 }
+
+/**
+ * The JS twin of the shader's bilinear read of one component of the window block (`mix(mix(vSW, vSE, fr.x), mix(vNW, vNE, fr.x), fr.y)`): `data` is GrassField.data (vec4 per vertex),
+ * (col, row) the cell, (fx, fz) the fraction in it, `comp` 1 for the density, 2 for the road weight.
+ */
+export function grassBilinear(data: ArrayLike<number>, col: number, row: number, fx: number, fz: number, comp: number): number {
+  const vi = col + row * 9;
+  const sw = data[vi * 4 + comp], se = data[(vi + 1) * 4 + comp], nw = data[(vi + 9) * 4 + comp], ne = data[(vi + 10) * 4 + comp];
+  const s = sw + (se - sw) * fx, n = nw + (ne - nw) * fx;
+  return s + (n - s) * fz;
+}
+/** The JS twin of the shader's road reject: true where a blade is not drawn because the road weight is above GRASS_ROAD_CUTOFF. */
+export function grassRoadBare(roadWeight: number): boolean { return roadWeight > GRASS_ROAD_CUTOFF; }

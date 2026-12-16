@@ -7,9 +7,11 @@
  */
 import { describe, expect, it } from 'vitest';
 import { LandblockMesh } from '../packages/world-geom/src/LandblockMesh.ts';
-import { GRASS_I, GRASS_U, GRASS_TINTS, GRASS_TINT_DEFAULT, GLSL_GRASS_HEIGHT, GLSL_GRASS_SLOPE, GRASS_VERTS_PER_BLADE, grassFragment, grassHash, grassHash2, grassPlacement, grassSlot, grassSlot2, grassTerrainHeight, grassTerrainSlope, grassU01, grassVertex } from '../packages/acgl2/src/shaders/grass.js';
+import { GRASS_I, GRASS_ROOT_SHADE, GRASS_U, grassBilinear, grassRoadBare, GRASS_TINTS, GRASS_TINT_DEFAULT, GLSL_GRASS_HEIGHT, GLSL_GRASS_SLOPE, GRASS_VERTS_PER_BLADE, grassFragment, grassHash, grassHash2, grassPlacement, grassSlot, grassSlot2, grassTerrainHeight, grassTerrainSlope, grassU01, grassVertex } from '../packages/acgl2/src/shaders/grass.js';
 import { grassProgramSources } from '../packages/acgl2/src/shaders/index.js';
-import { GRASS_BLOCK_FLOATS, GRASS_CELL_VEC4, GRASS_VTX_VEC4 } from '../packages/acgl2/src/grass/contract.js';
+import { GRASS_BLOCK_FLOATS, GRASS_CELL_VEC4, GRASS_DEFAULTS, GRASS_ROAD_CUTOFF, GRASS_VTX_VEC4, grassVtxIndex } from '../packages/acgl2/src/grass/contract.js';
+import { GrassField } from '../packages/acgl2/src/grass/GrassField.js';
+import { FakeSrc, block } from './_harness/grassFixtures.ts';
 import { glslFunction } from './_harness/glslEval.ts';
 
 /** A small deterministic generator (mulberry32) so the cases are the same on every run. */
@@ -231,5 +233,70 @@ describe('the placement step: the JS twin', () => {
     // (jitter - fraction) in tiles is what is left once the whole-tile offset is taken off: the same here, so the jitter matched
     expect(a[0] / 0.5 - 3).toBeCloseTo(b[0] / 0.5 - 2, 12);
     expect(a[1] / 0.5 - 1).toBeCloseTo(b[1] / 0.5 - 2, 12);
+  });
+});
+
+describe('the road: only the road surface is bare, the verge keeps its grass', () => {
+  const GRASSLAND = 1, LUSH = 3;
+  const byteOf = (type: number, road = 0): number => (type << 2) | road;
+  // Block (5, 5), camera cell (43, 43): window origin vertex 40, so window column c is block column c. A road runs north-south through block column 2 (world x = 42 * 24): its vertices are LushGrass
+  // with road bits (as the dat's 0xA9B3 road does), the verge beside them Grassland.
+  function window(): GrassField {
+    const src = new FakeSrc();
+    src.put(5, 5, block(() => 0, (c) => (c === 2 ? byteOf(LUSH, 1) : byteOf(GRASSLAND))));
+    const f = new GrassField();
+    f.update(43 * 24, 43 * 24, src);
+    return f;
+  }
+  const vo = (c: number, r: number): number => grassVtxIndex(c, r) * 4;
+  it('the cutoff is a named tunable of 0.6, and the shader rejects above exactly that', () => {
+    expect(GRASS_ROAD_CUTOFF).toBe(0.6);
+    expect(grassVertex()).toContain('road > 0.6 ||');
+    expect(grassRoadBare(0.61)).toBe(true); expect(grassRoadBare(0.6)).toBe(false); expect(grassRoadBare(0.35)).toBe(false);
+  });
+  it('a road vertex keeps the density of its own terrain type and carries the road flag', () => {
+    const f = window();
+    expect(Array.from(f.data.subarray(vo(2, 3), vo(2, 3) + 4))).toEqual([0, 1, 1, LUSH]);
+    expect(Array.from(f.data.subarray(vo(1, 3), vo(1, 3) + 4))).toEqual([0, 1, 0, GRASSLAND]);
+  });
+  it('a point 12 m from the road vertex line keeps its grass (road weight 0.5, density 1); a point on the line is bare; the bare strip is about 9.6 m each side', () => {
+    const f = window();
+    // cell column 1 spans window columns 1..2: the road is its east edge (fx = 1); the cell east of it (column 2) has the road as its west edge (fx = 0).
+    const at = (col: number, fx: number): { road: number; dens: number } => ({ road: grassBilinear(f.data, col, 3, fx, 0.5, 2), dens: grassBilinear(f.data, col, 3, fx, 0.5, 1) });
+    const west12 = at(1, 12 / 24), east12 = at(2, 0.5); // 12 m west of the line (fx 0.5 of the west cell); 12 m east of it (fx 0.5 of the east cell)
+    expect(west12.road).toBeCloseTo(0.5, 9); expect(west12.dens).toBeCloseTo(1, 9);
+    expect(grassRoadBare(west12.road)).toBe(false);
+    expect(east12.road).toBeCloseTo(0.5, 9); expect(grassRoadBare(east12.road)).toBe(false);
+    const on = at(2, 0);
+    expect(on.road).toBe(1); expect(grassRoadBare(on.road)).toBe(true);
+    // 9 m off the line: weight 1 - 9 / 24 = 0.625, bare; 10 m: 0.583, kept
+    expect(grassRoadBare(at(1, 15 / 24).road)).toBe(true);
+    expect(grassRoadBare(at(1, 14 / 24).road)).toBe(false);
+    // far side of the verge: no road weight at all
+    expect(at(4, 0.5).road).toBe(0);
+  });
+});
+
+describe('the blade colour: pulled toward the ground, subtle', () => {
+  it('every tint is yellow-olive and low in saturation (green barely above red, saturation at most 0.55), and the default is one of them', () => {
+    for (const [ty, c] of [...Object.entries(GRASS_TINTS), ['default', GRASS_TINT_DEFAULT] as const]) {
+      const mx = Math.max(...c), mn = Math.min(...c);
+      expect((mx - mn) / mx, `type ${ty} saturation`).toBeLessThanOrEqual(0.55);
+      expect(c[1] - c[0], `type ${ty} green over red`).toBeLessThanOrEqual(0.1);
+      expect(c[2], `type ${ty} blue`).toBeLessThan(c[0]);
+    }
+  });
+  it('the root is only slightly darker than the tip (tip 1.0, root GRASS_ROOT_SHADE), and the shader uses that constant', () => {
+    expect(GRASS_ROOT_SHADE).toBeGreaterThanOrEqual(0.7); expect(GRASS_ROOT_SHADE).toBeLessThan(1);
+    expect(grassVertex()).toContain(`mix(${GRASS_ROOT_SHADE}, 1.0, t)`);
+  });
+});
+
+describe('the default density', () => {
+  it('is 16 per square metre: at the 50 m default radius a 0.25 m spacing, 401 points a side, 160801 instances, under the 262144 cap', () => {
+    expect(GRASS_DEFAULTS.density).toBe(16);
+    expect(GRASS_DEFAULTS.radiusM).toBe(50);
+    expect(401 * 401).toBe(160801);
+    expect(401 * 401).toBeLessThan(1 << 18);
   });
 });
