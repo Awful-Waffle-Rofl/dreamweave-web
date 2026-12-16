@@ -33,7 +33,8 @@ export const UBO_BINDING_GRASS = 3;
  *   vec4 g_vtx[81]   per window vertex (col + row * 9, col along world +X, row along world +Z):
  *                    x = terrain height (m, absolute: the land height table value), y = grass density 0..1 (GRASS_DENSITY_BY_TYPE, 0 on a road vertex, water, or an unloaded block),
  *                    z = 1 on a road vertex (bits 0-1 of its terrain byte nonzero) else 0, w = the vertex's terrain type (0..31).
- *   vec4 g_cell[64]  per window cell (col + row * 8): x = 1 when the cell's triangles split SW-NE per world-geom `computeCellSplitDir` (true), else 0;
+ *   vec4 g_cell[64]  per window cell (col + row * 8): x = 1 when world-geom `computeCellSplitDir(blockX, blockY, cellX, cellY)` is true, which is the diagonal NW-SE
+ *                    (triangles sw-nw-se and se-nw-ne, LandblockMesh.buildGeometry), else 0 (diagonal SW-NE: sw-nw-ne and sw-ne-se); here S = row 0, W = col 0 of the cell;
  *                    y = 1 when the landcell holds a building (world-geom `buildingCellMask` of the landblock's buildings) or the block is not loaded, else 0; z, w = 0.
  * The block's float count is GRASS_BLOCK_FLOATS; GrassField.data is exactly that long.
  */
@@ -78,6 +79,35 @@ export interface GrassInput {
 export const GRASS_DEFAULTS: Readonly<Omit<GrassInput, 'timeSec'>> = Object.freeze({
   density: 6, radiusM: 50, heightM: 0.4, widthM: 0.06, fadeFraction: 0.2, farDensity: 0.25, wind: 1,
 });
+
+/** A loaded block's terrain as the World holds it (acgl2 world/Terrain.ts BlockSource): 81 heights (land height table indices, or raw * 2 m without a table) and 81 terrain bytes, vertex (col, row) at col * 9 + row. */
+export interface GrassBlockTerrain {
+  heights: ArrayLike<number>;
+  terrain: ArrayLike<number>;
+  landHeightTable?: Float32Array;
+}
+
+/** What GrassField reads (implemented by the World). Every method allocates nothing. */
+export interface GrassTerrainSource {
+  /** The terrain of world block (bx, by) (0..255 each), or null when it is not loaded. */
+  grassTerrain(bx: number, by: number): GrassBlockTerrain | null;
+  /** True when landcell (cellX, cellY) (0..7, x east, y north) of block (bx, by) holds a building (world-geom `buildingCellMask` of the block's LandblockInfo buildings). False when unknown. */
+  grassBuildingCell(bx: number, by: number, cellX: number, cellY: number): boolean;
+  /** A counter that changes whenever any block's terrain attaches or drops or its building cells are set: GrassField repacks when it moves. */
+  grassGeneration(): number;
+}
+
+/** GrassField's surface (grass/GrassField.ts), which GrassPass and Acgl2 use. */
+export interface GrassFieldApi {
+  /** The packed `Grass` block, GRASS_BLOCK_FLOATS long, reused. */
+  readonly data: Float32Array;
+  /** World vertex coordinates of the window's south-west vertex (integers: world x = originVx * 24 m, world z = originVz * 24 m). */
+  readonly originVx: number;
+  readonly originVz: number;
+  /** Repack when the camera's cell or the source's generation changed since the last call. Returns true when `data` changed (upload it). Allocates nothing. */
+  update(camX: number, camZ: number, src: GrassTerrainSource): boolean;
+  readonly rebuilds: number;
+}
 
 /** Counters for the frame stats and tests. */
 export interface GrassStats {
