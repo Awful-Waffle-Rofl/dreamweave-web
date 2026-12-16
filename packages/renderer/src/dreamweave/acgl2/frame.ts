@@ -1,5 +1,6 @@
 import type { DrawTarget, FrameInput, PostFrameApi } from '@ac/acgl2';
 import { skyFog as sharedFog, type SkyFogRecord } from '@ac/world-geom/records/skyLight.js';
+import { gradeFrames, type GradeFrameMode } from './gradeState.js';
 
 /** The acgl2 calls one frame makes (the `Acgl2` class satisfies this; tests pass a recording fake). */
 export interface Acgl2FrameApi {
@@ -172,6 +173,8 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
   let scene: DrawTarget = target;
   let deferMarkers = false;
   let input: FrameInput | null = null;
+  let gradeWanted = false; // the chain wants the grade inline this frame (before the twin state is known)
+  let gradeMode: GradeFrameMode = 'none';
   let gradeInline = false; // the grade is applied inside the programs (the chain has no other stage): no scene target, the canvas frame
   let phase: Acgl2Phase | null = null;
   let frameMs = 0;
@@ -181,6 +184,7 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
       phase = 'post';
       if (d.post.active()) post = d.post;
       gradeInline = d.post.gradeInline?.() === true;
+      gradeWanted = gradeInline;
     }
     phase = 'clear';
     if (acgl2) input = d.input(true, sky);
@@ -211,8 +215,10 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
       // The grade alone is on: it runs inside the programs once their twins are linked. While they compile the frame is today's canvas frame (no grade, and the HDR ceiling lowered below); a failed link
       // sends the grade back to the chain's stage from the next frame on.
       const st = acgl2 !== null ? acgl2.gradeInlineState?.() : undefined;
-      if (st === 'failed' || st === undefined) { if (d.post != null) d.post.inlineAllowed = false; gradeInline = false; } else if (st === 'pending') gradeInline = false;
+      if (st === 'failed' || st === undefined) { if (d.post != null) d.post.inlineAllowed = false; gradeInline = false; gradeMode = 'failed'; } else if (st === 'pending') { gradeInline = false; gradeMode = 'pending'; } else gradeMode = 'inline';
     }
+    if (!gradeWanted) gradeMode = post !== null ? 'staged' : 'none';
+    gradeFrames[gradeMode]++;
     if (input && gradeInline) { input.gradeInline = true; input.gradeWidth = width; input.gradeHeight = height; }
     if (input && input.hdrCeiling !== undefined && input.hdrCeiling > 1 && !gradeInline && !(post !== null && post.hdrTarget?.() === true)) input.hdrCeiling = 1;
     clearTarget(world.getContext(), scene.framebuffer, width, height, clearColour(d.fog ?? sharedFog, d.background, CLEAR_RGB, d.dungeon === true));

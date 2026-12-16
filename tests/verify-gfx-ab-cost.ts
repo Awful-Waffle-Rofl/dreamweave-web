@@ -8,6 +8,7 @@ import type { BuildPage } from '../tools/lib/acgl2-verify-run.ts';
 import {
   ARM_OFF, ARM_ON, COST_COLUMNS, EFFECT_KEYS, STANDARD_SCENES, armEffects, checkSwitch, columnStat, controlFailures, costExitCode, costLine, formatCostReport, pairedDeltas,
   parseCostArgs, pixelCheck, fxSettled, waitFxSettled, snapChanged, readsOf, runKeyCost, switchEffectJs, tCritical975, refreshPeriodOf, measureRefreshPeriod, DEFAULT_REPS, CAPTURE_PLAN,
+  gradeArmProblem, waitGradeInline, readGradeFrames, diffGradeCounts, type GradeCounts,
   type CostOptions, type CostRecord, type CostResult, type CostRun,
 } from '../tools/lib/gfx-ab-cost.ts';
 import { vsyncLock } from '../tools/lib/gfx-ab-cost.ts';
@@ -513,5 +514,52 @@ describe('gfx-ab cost mode: arguments', () => {
     expect(EFFECT_KEYS).toEqual(Object.keys(NO_EFFECTS));
     const o: CostOptions = parseCostArgs(['--effects', EFFECT_KEYS.join(',')]);
     expect(o.keys).toHaveLength(EFFECT_KEYS.length);
+  });
+});
+
+describe('gfx-ab grade twin state (the timed frames must have been graded)', () => {
+  const c = (o: Partial<GradeCounts>): GradeCounts => ({ none: 0, inline: 0, pending: 0, failed: 0, staged: 0, ...o });
+  const pageOf = (answers: Array<GradeCounts | null>): { page: BuildPage; waited: () => number } => {
+    let i = 0, t = 0;
+    const page = { evaluate: async () => answers[Math.min(i++, answers.length - 1)], waitForTimeout: async (ms: number) => { t += ms; }, close: async () => undefined } as unknown as BuildPage;
+    return { page, waited: () => t };
+  };
+
+  it('the ON arm passes only when every frame was inline; pending, failed or staged frames fail it', () => {
+    expect(gradeArmProblem(true, c({ inline: 130 }))).toBeNull();
+    expect(gradeArmProblem(true, c({ inline: 120, pending: 10 }))).toMatch(/not all inline.*pending 10/);
+    expect(gradeArmProblem(true, c({ inline: 100, failed: 30 }))).toMatch(/failed 30/);
+    expect(gradeArmProblem(true, c({ staged: 130 }))).toMatch(/staged 130/);
+    expect(gradeArmProblem(true, c({}))).toMatch(/no frames/);
+  });
+
+  it('the OFF arm passes only when no frame was graded or waiting on twins', () => {
+    expect(gradeArmProblem(false, c({ none: 130 }))).toBeNull();
+    expect(gradeArmProblem(false, c({ none: 120, staged: 10 }))).toBeNull();
+    expect(gradeArmProblem(false, c({ none: 120, inline: 10 }))).toMatch(/graded or waiting/);
+    expect(gradeArmProblem(false, c({ pending: 3 }))).toMatch(/graded or waiting/);
+  });
+
+  it('a build without the report asserts nothing and waits for nothing', async () => {
+    expect(gradeArmProblem(true, null)).toBeNull();
+    const p = pageOf([null]);
+    expect(await readGradeFrames(p.page)).toBeNull();
+    expect(await waitGradeInline(p.page)).toBeNull();
+    expect(p.waited()).toBe(0);
+  });
+
+  it('waits through pending frames and returns once a poll interval drew inline only', async () => {
+    const p = pageOf([c({ none: 5 }), c({ none: 5, pending: 7 }), c({ none: 5, pending: 7 }), c({ none: 5, pending: 9, inline: 3 }), c({ none: 5, pending: 9, inline: 10 })]);
+    expect(await waitGradeInline(p.page, 30000, 250)).toBe(1000);
+    expect(p.waited()).toBe(1000);
+  });
+
+  it('throws on a failed twin and on twins that never link', async () => {
+    await expect(waitGradeInline(pageOf([c({}), c({ pending: 2 }), c({ pending: 2, failed: 4 })]).page)).rejects.toThrow(/failed to link/);
+    await expect(waitGradeInline(pageOf([c({}), c({ pending: 1 })]).page, 1000, 250)).rejects.toThrow(/not ready after 1000 ms/);
+  });
+
+  it('diffs counters field by field', () => {
+    expect(diffGradeCounts(c({ none: 1, inline: 2 }), c({ none: 4, inline: 12, staged: 1 }))).toEqual(c({ none: 3, inline: 10, staged: 1 }));
   });
 });

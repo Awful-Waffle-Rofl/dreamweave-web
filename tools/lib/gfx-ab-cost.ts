@@ -201,6 +201,62 @@ export const readEffectsJs = (): string => `(() => {
   return { ok: true, active: s.active, effects: s.effects };
 })()`;
 
+/** Frames drawn per grade mode since the page loaded (the host's `gradeFrames` debug report, renderer/dreamweave/acgl2/gradeState.ts). */
+export interface GradeCounts { none: number; inline: number; pending: number; failed: number; staged: number }
+const GRADE_MODES = ['none', 'inline', 'pending', 'failed', 'staged'] as const;
+
+/** The page expression that reads the grade-mode frame counters (null on a build without the report: nothing is asserted then). */
+export const readGradeFramesJs = (): string => `(() => {
+  const t = window.__ac && window.__ac.gfxDebug;
+  if (!t || typeof t.info !== 'function') return null;
+  const i = t.info();
+  return i && i.gradeFrames ? { ...i.gradeFrames } : null;
+})()`;
+
+/** The counters of the page, or null when the build has no report. */
+export async function readGradeFrames(page: BuildPage): Promise<GradeCounts | null> {
+  const a = await page.evaluate(readGradeFramesJs()) as Partial<GradeCounts> | null;
+  if (!a || typeof a !== 'object') return null;
+  const out = {} as GradeCounts;
+  for (const m of GRADE_MODES) { const v = a[m]; if (typeof v !== 'number') return null; out[m] = v; }
+  return out;
+}
+
+export const diffGradeCounts = (a: GradeCounts, b: GradeCounts): GradeCounts => ({ none: b.none - a.none, inline: b.inline - a.inline, pending: b.pending - a.pending, failed: b.failed - a.failed, staged: b.staged - a.staged });
+const sumGradeCounts = (c: GradeCounts): number => c.none + c.inline + c.pending + c.failed + c.staged;
+export const gradeCountsText = (c: GradeCounts): string => GRADE_MODES.filter((m) => c[m] !== 0).map((m) => `${m} ${c[m]}`).join(', ') || 'no frames';
+
+/**
+ * What the grade key's frames must have been: the ON arm drew every frame inline (twins linked, the grade inside the programs: never pending, failed, or a chain stage), the OFF arm drew no
+ * graded frame. Returns the reason it did not, or null. A null `d` (a build without the report) asserts nothing.
+ */
+export function gradeArmProblem(on: boolean, d: GradeCounts | null): string | null {
+  if (d === null) return null;
+  if (on) return d.inline > 0 && d.inline === sumGradeCounts(d) ? null : `the grade-on frames were not all inline (${gradeCountsText(d)}): the twin programs were pending, failed or staged`;
+  return d.inline === 0 && d.pending === 0 && d.failed === 0 ? null : `the grade-off frames were graded or waiting on twins (${gradeCountsText(d)})`;
+}
+
+/**
+ * After the grade is switched on: poll until frames draw inline (twins linked) with none pending or failed in the last poll interval, so the first timed chunk is graded. Throws on a failed
+ * twin or when no inline frame comes within `maxMs`. Returns the ms waited, or null on a build without the report (nothing to wait for).
+ */
+export async function waitGradeInline(page: BuildPage, maxMs = 30000, pollMs = 250): Promise<number | null> {
+  let last = await readGradeFrames(page);
+  if (last === null) return null;
+  let waited = 0;
+  while (waited <= maxMs) {
+    await page.waitForTimeout(pollMs);
+    waited += pollMs;
+    const cur = await readGradeFrames(page);
+    if (cur === null) return null;
+    const d = diffGradeCounts(last, cur);
+    if (d.failed > 0) throw new Error(`grade twins failed to link (${gradeCountsText(d)}): the grade is not drawing inline`);
+    if (d.inline > 0 && d.pending === 0 && d.failed === 0 && d.staged === 0) return waited;
+    last = cur;
+  }
+  throw new Error(`grade twins were not ready after ${maxMs} ms (still no inline frames): a chunk timed now would not be graded`);
+}
+
 /** Throws unless the page answered with exactly the arm's vector in force and a non-classic preset active. */
 export function checkSwitch(answer: unknown, key: keyof GfxEffects, on: boolean): void {
   const a = answer as { ok?: boolean; why?: string; active?: string; effects?: Record<string, boolean> } | null;
@@ -215,7 +271,7 @@ export function checkSwitch(answer: unknown, key: keyof GfxEffects, on: boolean)
 // ---- statistics -----------------------------------------------------------------------------------------------------------------------
 
 /** One measured chunk. */
-export interface CostRecord { rep: number; arm: string; cpu: number[]; total: number[] }
+export interface CostRecord { rep: number; arm: string; cpu: number[]; total: number[]; /** The grade-mode frames this chunk (warm frames included) drew; null on a build without the report. */ frames?: GradeCounts | null }
 
 /** Two-sided 95% critical value of Student's t, df 1..30 from the table, then the Cornish-Fisher expansion around the normal quantile 1.96. NaN for df < 1. */
 export function tCritical975(df: number): number {
@@ -317,6 +373,11 @@ export interface CostResult {
   time: 'frozen' | 'live';
   /** The tolerance this result was judged against (ms). */
   toleranceMs: number;
+  /**
+   * The grade key's proof that the timed frames were graded: per arm, the chunks measured and the grade-mode frames they drew (summed); `waitedMs` is how long the first switch on waited for the
+   * twins; `pixelTask` the counts of the capture task. Undefined for other keys and for a build without the report.
+   */
+  grade?: { on: GradeCounts & { chunks: number }; off: GradeCounts & { chunks: number }; waitedMs: number | null; pixelTask: GradeCounts | null; /** Every recorded chunk's own counts (rep, arm). */ perChunk: Array<{ rep: number; arm: 'on' | 'off'; counts: GradeCounts }> };
 }
 
 /** Page expression: about 120 requestAnimationFrame deltas (ms), or what arrived in 6 s. Run once per scene BEFORE the twin is installed (the twin swaps rAF during a chunk). */
@@ -504,32 +565,57 @@ export async function runKeyCost(page: BuildPage, scene: string, key: keyof GfxE
   let retakes = 0;
   let flagged = false;
   const liveTime = o.liveTime === true;
+  const isGrade = key === 'grade';
+  let waitedMs: number | null = null;
   const sw = async (on: boolean): Promise<void> => {
     checkSwitch(await page.evaluate(switchEffectJs(key, on)), key, on);
     await page.waitForTimeout(o.settleMs);
+    // The grade draws inside the scene programs once their twins have linked; a chunk timed before that would measure an ungraded frame. Wait for inline frames before any timed chunk.
+    if (isGrade && on) { const w = await waitGradeInline(page); if (w !== null) waitedMs = (waitedMs ?? 0) + w; }
   };
+  const armSum = (): GradeCounts & { chunks: number } => ({ none: 0, inline: 0, pending: 0, failed: 0, staged: 0, chunks: 0 });
+  const gradeOn = armSum(); const gradeOff = armSum();
+  let gradeSeen = false;
   for (let rep = 0; rep <= o.reps && !stopped; rep++) {
     for (const arm of armOrder(rep, ARMS)) {
       if (now() >= deadline) { stopped = `wall-clock budget spent at ${scene} ${key} rep ${rep} ${arm}`; break; }
       await sw(arm === ARM_ON);
+      const f0 = isGrade ? await readGradeFrames(page) : null;
       const m = await measureChunk(page, 'candidate', { chunk: o.chunk, warm: o.warm, liveTime, driver: 'acgl2' });
+      const f1 = isGrade ? await readGradeFrames(page) : null;
+      const fd = f0 !== null && f1 !== null ? diffGradeCounts(f0, f1) : null;
+      if (fd !== null) {
+        const bad = gradeArmProblem(arm === ARM_ON, fd);
+        if (bad !== null) throw new Error(`${scene} grade rep ${rep} ${arm === ARM_ON ? 'on' : 'off'} chunk: ${bad}`);
+        const sum = arm === ARM_ON ? gradeOn : gradeOff;
+        for (const k of GRADE_MODES) sum[k] += fd[k];
+        sum.chunks++; gradeSeen = true;
+      }
       try { checkSwitch(await page.evaluate(readEffectsJs()), key, arm === ARM_ON); } catch (e) { throw new Error(`effects changed during the ${key}=${arm === ARM_ON} chunk at ${scene}: ${(e as Error).message}`); }
-      if (rep > 0) records.push({ rep, arm, cpu: m.cpu, total: m.total }); // rep 0 is the warm rep: not recorded
+      if (rep > 0) records.push({ rep, arm, cpu: m.cpu, total: m.total, frames: fd }); // rep 0 is the warm rep: not recorded
     }
     if (rep > 0 && rep % 6 === 0) log(`[gfx-ab] ${scene} ${key}: rep ${rep}/${o.reps}`);
   }
   // The pixel check: one task per attempt holds every frame (off, on, off x4), so a key that draws nothing reads zero pixels apart from the noise floor measured in that same task.
+  let pixelTask: GradeCounts | null = null;
   let pixels: PixelCheck = { n: null, share: null, threshold: o.pixelThreshold, w: 0, h: 0, floor: null, limit: null, samples: 0, differs: false };
   if (!stopped) {
     // Another character on the shared server may log in or out beside the camera: its swirl is in the frames it is in and in no other. Nobody waits for the scene to be
     // empty (two jobs at one spot would wait on each other); instead each capture task is bracketed by a snapshot, and when a player object appeared or vanished or
     // the effect counts moved inside the window the task is retaken, at most MAX_RETAKES times. A set that still changed on the last try is kept and flagged. A player standing still is fine.
     for (let attempt = 0; ; attempt++) {
+      if (isGrade) await sw(true); // twins linked (waitGradeInline) before the one-task capture, whose "on" frame must be a graded one
       await sw(false);
       const before = await page.evaluate(SNAP_JS) as Snap;
+      const g0 = isGrade ? await readGradeFrames(page) : null;
       const { offs, on } = await captureSequence(page, key, o.warm);
+      const g1 = isGrade ? await readGradeFrames(page) : null;
       const after = await page.evaluate(SNAP_JS) as Snap;
       pixels = pixelCheck(offs, on, o.pixelThreshold);
+      if (g0 !== null && g1 !== null) {
+        pixelTask = diffGradeCounts(g0, g1);
+        if (pixelTask.inline === 0 || pixelTask.pending > 0 || pixelTask.failed > 0) throw new Error(`${scene} grade pixel capture: the frames were not graded (${gradeCountsText(pixelTask)}): twins pending or failed`);
+      }
       if (!snapChanged(before, after)) break;
       if (attempt >= MAX_RETAKES) { flagged = true; log(`[gfx-ab] ${scene} ${key}: another character's effect may still be in the kept frames (FLAGGED)`); break; }
       retakes++;
@@ -542,7 +628,7 @@ export async function runKeyCost(page: BuildPage, scene: string, key: keyof GfxE
   const read = readsOf(columns, pixels, o.toleranceMs);
   const lock = vsyncLock(columns, refreshMs);
   const reads: CostResult['reads'] = lock ? 'locked' : read.reads;
-  return { result: { scene, key, reps: columns.cpu.delta.reps, chunk: o.chunk, columns, pixels, reads, why: lock ?? read.why, retakes, flagged, refreshMs, time: liveTime ? 'live' : 'frozen', toleranceMs: o.toleranceMs }, stopped };
+  return { result: { scene, key, reps: columns.cpu.delta.reps, chunk: o.chunk, columns, pixels, reads, why: lock ?? read.why, retakes, flagged, refreshMs, time: liveTime ? 'live' : 'frozen', toleranceMs: o.toleranceMs, ...(isGrade && gradeSeen ? { grade: { on: gradeOn, off: gradeOff, waitedMs, pixelTask, perChunk: records.filter((x) => x.frames).map((x) => ({ rep: x.rep, arm: x.arm === ARM_ON ? 'on' as const : 'off' as const, counts: x.frames as GradeCounts })) } } : {}) }, stopped };
 }
 
 // ---- controls and the report --------------------------------------------------------------------------------------------------------
@@ -570,7 +656,7 @@ export function costLine(r: CostResult): string {
   const px = r.pixels.n === null ? 'pixels not compared' : `${r.pixels.n} px over ${r.pixels.threshold}/255 (${((r.pixels.share ?? 0) * 100).toFixed(2)}%; noise floor ${r.pixels.floor} from ${r.pixels.samples} off frames, limit ${r.pixels.limit === null ? 'n/a' : r.pixels.limit.toFixed(0)})`;
   const verdict = r.reads === 'difference' ? 'DIFFERENCE' : r.reads === 'locked' ? 'VSYNC-LOCKED, NOT JUDGED' : r.reads === 'inconclusive' ? `INCONCLUSIVE (${r.why})` : 'no difference';
   const refresh = r.refreshMs === null ? 'refresh unknown' : `refresh ${ms(r.refreshMs)} ms`;
-  return `${r.scene} ${r.key} on vs off, ${r.reps} paired reps x ${r.chunk} frames, time=${r.time}, bar ${ms(r.toleranceMs)} ms, ${refresh}: ${col('CPU', r.columns.cpu)}; ${col('total', r.columns.total)}; ${col('sync (GPU proxy)', r.columns.sync)}; ${px}${r.retakes > 0 ? `; ${r.retakes} retake(s) (another character's effect in view)` : ''}${r.flagged ? '; FLAGGED: another character\'s effect may be in the kept frames' : ''}; reads: ${verdict}`;
+  return `${r.scene} ${r.key} on vs off, ${r.reps} paired reps x ${r.chunk} frames, time=${r.time}, bar ${ms(r.toleranceMs)} ms, ${refresh}: ${col('CPU', r.columns.cpu)}; ${col('total', r.columns.total)}; ${col('sync (GPU proxy)', r.columns.sync)}; ${px}${r.grade ? `; twin state: ON ${r.grade.on.chunks} chunks drew ${gradeCountsText(r.grade.on)}, OFF ${r.grade.off.chunks} chunks drew ${gradeCountsText(r.grade.off)}, first wait ${r.grade.waitedMs ?? 'n/a'} ms, pixel task ${r.grade.pixelTask ? gradeCountsText(r.grade.pixelTask) : 'n/a'}` : ''}${r.retakes > 0 ? `; ${r.retakes} retake(s) (another character's effect in view)` : ''}${r.flagged ? '; FLAGGED: another character\'s effect may be in the kept frames' : ''}; reads: ${verdict}`;
 }
 
 export function formatCostReport(run: CostRun, o: Pick<CostOptions, 'label' | 'expectations'>): string {
