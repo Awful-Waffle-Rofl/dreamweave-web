@@ -1,4 +1,5 @@
 import type { MipFilter } from '@ac/acgl2';
+import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import type { FarLodScheme } from '@ac/world-geom';
 import type { DegradeLod } from '../../models/DegradeLod.js';
 import type { TextureSamplerPrefs } from '../../models/TextureSamplerPrefs.js';
@@ -24,6 +25,8 @@ export interface OptionSources {
   mipBias(): number;
   /** Render.EnvironmentTextureDetail as a power-of-two shift (TextureSamplerPrefs.shiftFor('environment')). */
   environmentTextureShift(): number;
+  /** Very High's highres level: the mounted HiFi dat while `TextureSamplerPrefs.usesHighResLevel('environment')` holds, else null (Classic, every other level, or the dat not mounted yet). */
+  environmentHighRes(): DatDatabase | null;
   /** The far-terrain LOD scheme in force (the Distant Terrain Detail row through the Classic rule: the landblock events record's `farLodScheme`, written by the far-terrain driver). */
   farLodScheme(): FarLodScheme;
   /**
@@ -40,7 +43,9 @@ export interface OptionSources {
 
 /** The live objects the option rows are read from (main.ts passes its own; tests pass the real classes). */
 export interface OptionSourceDeps {
-  textures: Pick<TextureSamplerPrefs, 'effectiveMipFilter' | 'mipLodBias' | 'shiftFor'>;
+  textures: Pick<TextureSamplerPrefs, 'effectiveMipFilter' | 'mipLodBias' | 'shiftFor' | 'usesHighResLevel'>;
+  /** The mounted client_highres.dat (null until it is mounted, or when the world's portal is not the shared one). */
+  highResDb(): DatDatabase | null;
   detail: { readonly isEnabled: boolean; readonly isLandscapeEnabled: boolean };
   farLodScheme(): FarLodScheme;
   multiPassAlpha(): boolean;
@@ -51,6 +56,7 @@ export function acgl2OptionSources(d: OptionSourceDeps): OptionSources {
     mipFilter: () => d.textures.effectiveMipFilter(),
     mipBias: () => d.textures.mipLodBias,
     environmentTextureShift: () => d.textures.shiftFor('environment'),
+    environmentHighRes: () => (d.textures.usesHighResLevel('environment') ? d.highResDb() : null),
     farLodScheme: () => d.farLodScheme(),
     detailTexturing: () => d.detail.isEnabled,
     landscapeDetailTextures: () => d.detail.isLandscapeEnabled,

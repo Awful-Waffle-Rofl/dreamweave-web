@@ -60,7 +60,7 @@ function hostRig(opts: { ac1999LightPool?: boolean } = {}): HostRig {
     camera: recordOfCamera(camera),
     ...acgl2FrameSources({
       degrade, textures: prefs, detail, ac1999LightPool: opts.ac1999LightPool,
-      farLodScheme: () => state.farLodScheme, multiPassAlpha: () => state.multiPassAlpha,
+      farLodScheme: () => state.farLodScheme, multiPassAlpha: () => state.multiPassAlpha, highResDb: () => null,
     }),
   });
   return { fake, a, prefs, degrade, detail, state, build: () => builder.build(true) };

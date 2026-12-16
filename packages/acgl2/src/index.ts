@@ -264,10 +264,18 @@ export interface FrameInput {
   /**
    * Environment Texture Detail as retail's texture scale (Render::UpdateFromPreferences @ 0054d850 -> ImgTex::CreateD3DTexture @ 0053edb0 allocates every
    * object / building / env-cell texture at `size >> scale`, floored at min_tex_size): a power-of-two shift, 0 = full size (the default). Applied as the base mip
-   * level of the model and surface texture arrays (never the terrain's: its detail is `landscapeTexScale`), live, with no upload. Very High's highres
-   * level (the HiFi dat) is not read by acgl2: the host sends 0 there, as it does for High.
+   * level of the model and surface texture arrays (never the terrain's: its detail is `landscapeTexScale`), live, with no upload. The host sends 0 for High and for Very High
+   * (the highres level is drawn at its own full size, retail's scale 0); Very High's own switch is `environmentHighRes`.
    */
   environmentTextureShift?: number;
+  /**
+   * Environment Texture Detail "Very High" (retail's DropUnwantedLevels keeps the HiFi dat's level 0): the mounted client_highres.dat while Very High is chosen AND the HiFi dat is
+   * mounted (`TextureSamplerPrefs.usesHighResLevel('environment')`), else null or omitted. A textured object, building, env-cell or sky surface whose SurfaceTexture lists more than one level
+   * then draws level 0 (read from client_highres.dat, or from the portal dat for the ~500 two-level textures that keep it there) instead of the portal level; a texture with no such level, and
+   * the terrain (its SurfaceTextures list one level), draw as before. A level-0 file that has not streamed in yet draws the portal level and is upgraded in place when it lands. A change
+   * re-levels the loaded surfaces a few per frame. Null (every other graphics level, and Classic) reads and uploads nothing extra: the check is one reference compare per frame.
+   */
+  environmentHighRes?: import('@ac/dat-parser/DatDatabase.js').DatDatabase | null;
   /**
    * The Distant Terrain Detail row (the DreamWeave tier rows): which far-terrain LOD scheme the landscape blocks are meshed with. 'retail' (the default) is
    * retail's bands; 'medium' and 'high' draw the finer ones (world-geom farLod.ts). A change re-plans every block's level (nothing is rebuilt that is cached).
@@ -1588,6 +1596,7 @@ export class Acgl2 {
     this.setAnisotropy(f.anisotropy ?? 1);
     this.setMipFilter(f.mipFilter ?? 'linear');
     this.textures?.setBaseShift(f.environmentTextureShift ?? 0);
+    if (this.lib) { this.lib.setHighRes(f.environmentHighRes ?? null); this.lib.stepLevel(); } // Very High's highres level: a compare per frame, a few bindings re-levelled after a switch
     // V1's cap is set BEFORE E9's coverage build so a Classic to Low switch (foliage and aniso both turn on) builds each coverage chain once, at its final depth.
     this.textures?.setMaxMipLevels(f.fullMipChain === true ? 0 : RETAIL_MAX_MIP_LEVELS);
     this.foliageWanted = f.foliageA2c === true;

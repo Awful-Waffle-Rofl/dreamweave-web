@@ -209,6 +209,7 @@ export class FrameInputBuilder {
     this.out.mipFilter = src.mipFilter ? src.mipFilter() : 'linear';
     this.out.mipBias = src.mipBias ? src.mipBias() : 0;
     this.out.environmentTextureShift = src.environmentTextureShift ? src.environmentTextureShift() : 0;
+    this.out.environmentHighRes = src.environmentHighRes ? src.environmentHighRes() : null;
     this.out.farLodScheme = src.farLodScheme ? src.farLodScheme() : 'retail';
     this.out.farShading = this.farShadingRec.on;
     this.out.detailTexturing = src.detailTexturing ? src.detailTexturing() : false;
