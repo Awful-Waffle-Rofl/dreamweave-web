@@ -349,6 +349,101 @@ describe('WaterSystem: the budgeted drain and the texture upload', () => {
   });
 });
 
+describe('WaterSystem: the op queue is bounded by distinct blocks, not by time (nothing draws, blocks keep streaming)', () => {
+  const mk = () => { const fake = createFakeGl(); return new WaterSystem(fake.gl, new GlStateCache(fake.gl), () => 0, 1e9); };
+  /** The ops the field was actually asked to ingest (the work a drain does), by spying on the field the system owns. */
+  const spyField = (sys: WaterSystem) => ({ add: vi.spyOn(sys.field, 'addBlock'), remove: vi.spyOn(sys.field, 'removeBlock') });
+  const queueLength = (sys: WaterSystem): number => (sys as unknown as { queue: unknown[] }).queue.length;
+  const SIDE = 12; // 144 distinct blocks, well inside the default field (no torus aliasing, so the field is order-independent)
+  const ids = Array.from({ length: SIDE * SIDE }, (_, i) => idOf(10 + (i % SIDE), 10 + Math.floor(i / SIDE)));
+  const variant = (id: number, k: number): number[] => terrainOf((id >>> 24) & 0xff, (id >>> 16) & 0xff, () => (k % 2 === 0 ? LAKE : LAND));
+
+  it('10000 add/remove cycles with no drain keep the queue at most one op per distinct block (and the array behind it within twice that)', () => {
+    const sys = mk();
+    let maxQueued = 0, maxLen = 0;
+    for (let i = 0; i < 10_000; i++) {
+      const id = ids[(i * 7) % ids.length];
+      sys.addBlock(id, variant(id, i));
+      if (i % 3 === 0) sys.removeBlock(id);
+      maxQueued = Math.max(maxQueued, sys.queued); maxLen = Math.max(maxLen, queueLength(sys));
+    }
+    expect(maxQueued).toBeLessThanOrEqual(ids.length);
+    expect(maxLen).toBeLessThanOrEqual(2 * ids.length + 32);
+  });
+
+  it('the drain after a long no-draw stretch does at most one ingest per distinct block, however many ops arrived', () => {
+    const sys = mk();
+    const spy = spyField(sys);
+    for (let i = 0; i < 5000; i++) { const id = ids[i % ids.length]; sys.addBlock(id, variant(id, i)); }
+    sys.drainAll();
+    expect(spy.add.mock.calls.length).toBeLessThanOrEqual(ids.length);
+    expect(spy.remove.mock.calls.length).toBe(0);
+  });
+
+  it('an add followed by a remove of a block the field never held cancels: nothing queued, nothing ingested', () => {
+    const sys = mk();
+    const spy = spyField(sys);
+    for (let i = 0; i < 1000; i++) { const id = ids[i % ids.length]; sys.addBlock(id, variant(id, i)); sys.removeBlock(id); }
+    expect(sys.queued).toBe(0);
+    expect(queueLength(sys)).toBe(0);
+    expect(sys.idle).toBe(true);
+    sys.drainAll();
+    expect(spy.add.mock.calls.length + spy.remove.mock.calls.length).toBe(0);
+  });
+
+  it('a re-added then removed block that the field already holds still leaves the field (the cancel applies only to a block the field never held)', () => {
+    const sys = mk();
+    const id = idOf(10, 10);
+    sys.addBlock(id, variant(id, 0));
+    sys.drainAll();
+    expect(sys.field.waterByte(84, 84)).toBe(255);
+    sys.addBlock(id, variant(id, 1)); // pending replace
+    sys.removeBlock(id);
+    expect(sys.queued).toBe(1);
+    sys.drainAll();
+    expect(sys.field.waterByte(84, 84)).toBe(0);
+  });
+
+  it('drained after any mix of streaming, the field equals the old unbounded FIFO applying every op in arrival order (the golden is the pre-fix behaviour: each op applied one by one)', () => {
+    const sys = mk();
+    const ref = new WaterField(sys.size);
+    let seed = 12345;
+    const rnd = (): number => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+    const held = new Set<number>();
+    let sinceFrame = 0;
+    for (let i = 0; i < 3000; i++) {
+      const id = ids[Math.floor(rnd() * ids.length)];
+      if (held.has(id) && rnd() < 0.5) { sys.removeBlock(id); ref.removeBlock(id); held.delete(id); }
+      else { const t = variant(id, Math.floor(rnd() * 4)); sys.addBlock(id, t); ref.addBlock(id, t); held.add(id); }
+      // a drawing page drains every few ops, so its queue never builds up; the second half of the run is a page that stopped drawing
+      if (++sinceFrame >= 5 && i < 1500) { sinceFrame = 0; sys.drain(); }
+    }
+    sys.drainAll();
+    ref.settle();
+    expect(Buffer.from(sys.field.vertex).equals(Buffer.from(ref.vertex))).toBe(true);
+    expect(sys.idle).toBe(true);
+  });
+
+  it('a page that drains every op as it arrives does exactly the old work: one field op per arrival, in arrival order', () => {
+    const sys = mk();
+    const order: string[] = [];
+    const f = sys.field;
+    const a = f.addBlock.bind(f), r = f.removeBlock.bind(f);
+    f.addBlock = (id, t) => { order.push(`add:${id}`); a(id, t); };
+    f.removeBlock = (id) => { order.push(`remove:${id}`); r(id); };
+    const want: string[] = [];
+    const held = new Set<number>();
+    for (let i = 0; i < 40; i++) {
+      const id = ids[i % 7];
+      if (i % 5 === 4 && held.has(id)) { sys.removeBlock(id); held.delete(id); want.push(`remove:${idOf((id >>> 24) & 0xff, (id >>> 16) & 0xff)}`); }
+      else { sys.addBlock(id, variant(id, i)); held.add(id); want.push(`add:${idOf((id >>> 24) & 0xff, (id >>> 16) & 0xff)}`); }
+      sys.drainAll();
+    }
+    expect(order).toEqual(want);
+    expect(order.length).toBeGreaterThan(30);
+  });
+});
+
 describe('GLSL terms: the shipped text against hand-worked golden values', () => {
   const pow = (a: GVal, b: GVal): GVal => (a as number) ** (b as number);
   const fract = (a: GVal): GVal => (a as number) - Math.floor(a as number);

@@ -71,8 +71,19 @@ export class WaterSystem {
   private radius: number;
   /** The blocks as the host reported them (re-ingested on a reallocation). */
   private readonly known = new Map<number, ArrayLike<number>>();
-  private queue: Op[] = [];
+  /**
+   * Block ops not yet ingested, in arrival order, with null for a cancelled one. At most ONE live op per block id (`pending` maps id -> its index here): a later `addBlock` replaces the
+   * op in place, `removeBlock` replaces an unprocessed add (or cancels it when the field never held the block), so the queue is bounded by the DISTINCT ids streamed while nothing
+   * drains (a hidden tab, a `?norender=1` page after its capture frame), never by how long they stream. A page that draws every frame drains faster than ops arrive and sees the same
+   * field as before: the ops drained, in the same order, leave the same final blocks.
+   */
+  private queue: Array<Op | null> = [];
   private queueHead = 0;
+  private readonly pending = new Map<number, number>();
+  /** Cancelled (null) entries at or after `queueHead`. */
+  private dead = 0;
+  /** The ids the field holds right now (a drained add not yet followed by a drained remove). */
+  private readonly ingested = new Set<number>();
   private tex: WebGLTexture | null = null;
   private lost = true;
   private ubo: WebGLBuffer;
@@ -100,28 +111,55 @@ export class WaterSystem {
   get size(): number { return this.n; }
   get texture(): WebGLTexture | null { return this.tex; }
   /** True when nothing is queued: every reported block is ingested and every field job has finished. */
-  get idle(): boolean { return this.queueHead >= this.queue.length && this.fieldInst.idle; }
-  get queued(): number { return this.queue.length - this.queueHead; }
+  get idle(): boolean { return this.pending.size === 0 && this.fieldInst.idle; }
+  /** Block ops waiting to be ingested: one per distinct block id at most. */
+  get queued(): number { return this.pending.size; }
 
-  /** A block's terrain was attached (or replaced): ingest it at the next drain. */
+  /** A block's terrain was attached (or replaced): ingest it at the next drain. A still-queued op for the same block is replaced by this one. */
   addBlock(landblockId: number, terrain: ArrayLike<number>): void {
     const id = idOf((landblockId >>> 24) & 0xff, (landblockId >>> 16) & 0xff);
     this.known.set(id, terrain);
-    this.queue.push({ kind: 'add', id, terrain });
+    this.enqueue(id, { kind: 'add', id, terrain });
   }
 
-  /** A block's terrain was dropped. */
+  /** A block's terrain was dropped. A still-queued add of a block the field never held is cancelled outright. */
   removeBlock(landblockId: number): void {
     const id = idOf((landblockId >>> 24) & 0xff, (landblockId >>> 16) & 0xff);
     if (!this.known.delete(id)) return;
-    this.queue.push({ kind: 'remove', id });
+    if (!this.ingested.has(id) && this.pending.has(id)) { this.cancel(id); return; }
+    this.enqueue(id, { kind: 'remove', id });
+  }
+
+  private enqueue(id: number, op: Op): void {
+    const at = this.pending.get(id);
+    if (at !== undefined) { this.queue[at] = op; return; }
+    this.pending.set(id, this.queue.length);
+    this.queue.push(op);
+  }
+
+  private cancel(id: number): void {
+    const at = this.pending.get(id)!;
+    this.pending.delete(id);
+    if (this.pending.size === 0) { this.queue.length = 0; this.queueHead = 0; this.dead = 0; return; }
+    this.queue[at] = null; this.dead++;
+    while (this.queue[this.queue.length - 1] === null) { this.queue.pop(); this.dead--; } // the newest ops cancel first: nothing to skip later
+    if (this.dead > 32 && this.dead > this.pending.size) this.compact();
+  }
+
+  private compact(): void {
+    const live: Op[] = [];
+    for (let i = this.queueHead; i < this.queue.length; i++) { const op = this.queue[i]; if (op) { this.pending.set(op.id, live.length); live.push(op); } }
+    this.queue = live; this.queueHead = 0; this.dead = 0;
   }
 
   private unit(): boolean {
-    if (this.queueHead < this.queue.length) {
+    while (this.queueHead < this.queue.length) {
       const op = this.queue[this.queueHead++];
-      if (this.queueHead === this.queue.length) { this.queue.length = 0; this.queueHead = 0; }
-      if (op.kind === 'add') this.fieldInst.addBlock(op.id, op.terrain); else this.fieldInst.removeBlock(op.id);
+      if (op === null) this.dead--;
+      if (this.queueHead === this.queue.length) { this.queue.length = 0; this.queueHead = 0; } // everything is consumed, so no cancelled entry remains
+      if (op === null) continue;
+      this.pending.delete(op.id);
+      if (op.kind === 'add') { this.ingested.add(op.id); this.fieldInst.addBlock(op.id, op.terrain); } else { this.ingested.delete(op.id); this.fieldInst.removeBlock(op.id); }
       return true;
     }
     return this.fieldInst.step();
@@ -131,8 +169,8 @@ export class WaterSystem {
     this.radius = radius;
     this.n = fieldSize(radius);
     this.fieldInst = new WaterField(this.n);
-    this.queue = []; this.queueHead = 0;
-    for (const [id, terrain] of this.known) this.queue.push({ kind: 'add', id, terrain });
+    this.queue = []; this.queueHead = 0; this.dead = 0; this.pending.clear(); this.ingested.clear();
+    for (const [id, terrain] of this.known) this.enqueue(id, { kind: 'add', id, terrain });
     if (this.tex) { this.gl.deleteTexture(this.tex); this.tex = null; }
     this.lost = true;
     this.stats.reallocations++;
