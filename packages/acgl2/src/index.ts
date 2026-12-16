@@ -794,12 +794,6 @@ export class Acgl2 {
   }
 
   /**
-   * A step that does not draw (a hidden tab, a `?norender=1` page between captures): drain the water field's queued block ops at the budget a drawn frame's `beginFrame` uses, so the queue (each op holds its
-   * terrain block) is bounded by what streams between steps instead of by how long nothing draws. Needs no GL: the rows it writes upload with the next drawn frame. 0 with no water system.
-   */
-  drainWaterIdle(): number { return this.waterSys ? this.waterSys.drain() : 0; }
-
-  /**
    * Issue every pending upload (mesh arena, texture layers, part and surface rows, detail textures, and the landscape's terrain / alpha arrays and cell-layer rows) WITHOUT drawing: the prelude `runWorldList` runs, on its own. For a host
    * whose world is covered (a portal-space tunnel) and so draws no frame, which would leave all of it for the first uncovered one. Call `invalidateGlState()` first and
    * reset the host's own GL state cache after (the host contract of any raw GL call). A no-op when unhealthy or before `attachDats`. Returns `readiness().uploadDebt` after.

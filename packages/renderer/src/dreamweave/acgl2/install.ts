@@ -43,8 +43,6 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   /** What is left that would land on the first frame, and the upload drain that needs no draw (C0w; optional: an older core lacks them and the tunnel is not held for acgl2). */
   readiness?(): WorldReadiness;
   settleUploads?(): number;
-  /** A step that does not draw: drain the water field's queued block ops (`Acgl2.drainWaterIdle`; optional: a fake has no water). */
-  drainWaterIdle?(): number;
   readonly stats: FrameStats;
   /** Time the cull and the submission into `stats.cullMs` / `stats.submitMs`. */
   profile: boolean;
@@ -149,8 +147,6 @@ export interface Acgl2SceneHost {
   /** The world canvas and its GL context (SceneManager.renderer; three-free): acgl2 draws on it. */
   readonly renderer: WorldCanvas | null;
   worldDrawHook: ((world: WorldCanvas, backdrop: FrameBackground | null) => void) | null;
-  /** SceneManager.worldIdleHook: run by a step that does not draw (`skipDraw`). Optional so a host literal without it still types. */
-  worldIdleHook?: (() => void) | null;
 }
 
 /** What main.ts supplies of the world's roots: whether there is a sky for acgl2 to draw. */
@@ -711,14 +707,6 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     }
   }
 
-  /** A step that does not draw (SceneManager.skipDraw: a hidden tab, a norender page, the portal-space cover): the water queue drains at a drawn frame's budget, as main's #557 did for the old renderer's water field. */
-  const idle = (): void => {
-    const a = instance;
-    if (!a?.drainWaterIdle || !handle.enabled || contextLost) return;
-    try { a.drainWaterIdle(); } catch (err) { log('[acgl2] idle water drain threw', err); }
-  };
-  host.worldIdleHook = idle;
-
   const setEnabled = (on: boolean): boolean => {
     if (disposed) return false;
     drewLastFrame = false; // the switch flipped either way: the next drawn frame sets it again
@@ -825,7 +813,6 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       setEnabled(false);
       disposed = true;
       if (host.worldDrawHook === hook) host.worldDrawHook = null; // teardown: the page is going away
-      if (host.worldIdleHook === idle) host.worldIdleHook = null;
       canvas?.removeEventListener('webglcontextlost', onLost);
       canvas?.removeEventListener('webglcontextrestored', onRestored);
       hub.detach();

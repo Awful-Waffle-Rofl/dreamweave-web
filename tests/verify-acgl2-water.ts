@@ -349,60 +349,6 @@ describe('WaterSystem: the budgeted drain and the texture upload', () => {
   });
 });
 
-describe('steps that do not draw drain the water queue (Acgl2.drainWaterIdle, what main\'s #557 did for the old renderer\'s field)', () => {
-  const LAKE_WORD = LAKE << 2;
-  /** An Acgl2 whose water system exists (the first frames asked for water), streaming blocks in and out the way the terrain streamer does, with no frame drawn. */
-  function streamWithoutDrawing(beatEvery: number | null): { max: number; last: number } {
-    const r = rig();
-    for (let bx = 10; bx < 12; bx++) { const slot = r.w.addBlock(idOf(bx, 10)); r.w.setBlockTerrain(slot, { landblockId: idOf(bx, 10), heights: new Array(81).fill(0), terrain: new Array(81).fill(LAKE_WORD) }); }
-    const target = { framebuffer: null, width: 640, height: 480 };
-    const f: FrameInput = { ...frame([0, 0, 0]), water: { level: 1, time: 3, loadRadius: 5, skyH: new Float64Array([0.7, 0.8, 0.9]), skyZ: new Float64Array([0.1, 0.2, 0.9]), skyOk: true } };
-    for (let i = 0; i < 5; i++) { r.a.beginFrame(f); r.a.drawOpaque(target); } // the page drew: the water system exists and the first fill is drained
-    const sys = r.a.waterSystem!;
-    expect(sys).not.toBeNull();
-    expect(sys.queued).toBe(0);
-    const ids = Array.from({ length: 36 }, (_, i) => idOf(12 + (i % 6), 10 + Math.floor(i / 6)));
-    const loaded = new Set<number>();
-    let max = 0;
-    for (let i = 0; i < 6000; i++) { // 6000 block ops with NO frame: a hidden tab, or a norender page after its capture frame
-      const id = ids[(i * 7) % ids.length];
-      if (loaded.has(id)) { r.w.removeBlock(id); loaded.delete(id); }
-      else { const slot = r.w.addBlock(id); r.w.setBlockTerrain(slot, { landblockId: id, heights: new Array(81).fill(0), terrain: new Array(81).fill(LAKE_WORD) }); loaded.add(id); }
-      if (beatEvery !== null && i % beatEvery === beatEvery - 1) r.a.drainWaterIdle(); // the beat step's idle hook
-      max = Math.max(max, sys.queued);
-    }
-    return { max, last: sys.queued };
-  }
-
-  it('with an idle drain every few block ops the queue stays at what streams between beats; the same stream with no idle drain piles up (positive control)', () => {
-    const beats = streamWithoutDrawing(4);
-    expect(beats.max).toBeLessThanOrEqual(100);
-    const none = streamWithoutDrawing(null);
-    expect(none.last).toBeGreaterThan(1000);
-  });
-
-  it('draining in beats applies the ops in arrival order: remove A, add B, add A over blocks that DISAGREE on their shared edge ends in the field an in-order apply builds', () => {
-    const fake = createFakeGl();
-    let t = 0;
-    const sys = new WaterSystem(fake.gl, new GlStateCache(fake.gl), () => t++, 1); // one unit per drain call
-    const ref = new WaterField(sys.size);
-    const A = idOf(10, 10), B = idOf(11, 10);
-    const lakeA = terrainOf(10, 10, () => LAKE), landB = terrainOf(11, 10, () => LAND);
-    const both = (fnSys: () => void, fnRef: () => void): void => { fnSys(); fnRef(); };
-    both(() => sys.addBlock(A, lakeA), () => ref.addBlock(A, lakeA));
-    sys.drainAll();
-    ref.settle();
-    both(() => sys.removeBlock(A), () => ref.removeBlock(A));
-    both(() => sys.addBlock(B, landB), () => ref.addBlock(B, landB));
-    both(() => sys.addBlock(A, lakeA), () => ref.addBlock(A, lakeA));
-    let guard = 0;
-    while (!sys.idle && guard++ < 10_000) sys.drain(); // beats of one unit each
-    ref.settle();
-    expect(Buffer.from(sys.field.vertex).equals(Buffer.from(ref.vertex))).toBe(true);
-    expect(sys.field.waterByte(88, 84)).toBe(255); // A was applied last: it owns the shared edge vertex (a re-ordered drain would leave B there and read 0)
-  });
-});
-
 describe('GLSL terms: the shipped text against hand-worked golden values', () => {
   const pow = (a: GVal, b: GVal): GVal => (a as number) ** (b as number);
   const fract = (a: GVal): GVal => (a as number) - Math.floor(a as number);

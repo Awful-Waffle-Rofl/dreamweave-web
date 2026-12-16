@@ -354,8 +354,6 @@ export class SceneManager {
    * nothing is drawn). A frame acgl2 cannot draw is a clear. The backdrop is the clear colour the hook reads.
    */
   worldDrawHook: ((world: WorldCanvas, backdrop: { readonly r: number; readonly g: number; readonly b: number } | null) => void) | null = null;
-  /** DreamWeave acgl2 (dreamweave/acgl2/install.ts): the world's counterpart of `worldDrawHook` on a step that does not draw (`skipDraw`): it drains the queues that otherwise only a drawn frame empties. Null = nothing. */
-  worldIdleHook: (() => void) | null = null;
   private readonly drawWorld = (): void => {
     if (this.worldDrawHook && this.renderer) {
       this.worldDrawHook(this.renderer, this.backdrop);
@@ -398,7 +396,6 @@ export class SceneManager {
 
   /** A frame with the world hidden (retail SmartBox::hidden - the portal-space tunnel covers it): no draw. The camera's matrices are the record's, current since the frame's pose publish. */
   skipDraw(): void {
-    if (this.worldIdleHook) { try { this.worldIdleHook(); } catch { /* an idle drain never stops the frame */ } }
-    // nothing else to keep current: no scene graph (C14z)
+    // nothing to keep current: no scene graph (C14z)
   }
 }
