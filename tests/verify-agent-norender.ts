@@ -367,6 +367,7 @@ describe('?norender=1 through acgl2\'s real draw hook (the real install, a real 
     beat(); beat();
     expect(steps).toBe(2);
     expect(calls).toEqual(['idleDrain', 'idleDrain']); // no capture waiting: the draw hook is not called; each undrawn step runs the idle hook (the water queue drains with no draw)
+    calls.length = 0;
 
     const shot = sm.captureNextFrame(NORENDER_CAPTURE_TIMEOUT_MS, () => false);
     expect(sm.capturePending).toBe(true);
