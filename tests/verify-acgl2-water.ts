@@ -404,6 +404,15 @@ describe('WaterSystem: the op queue is bounded by distinct blocks, not by time (
     expect(sys.field.waterByte(84, 84)).toBe(0);
   });
 
+  /**
+   * Neighbouring landblocks share their edge vertices, and the field gives a shared vertex to the block ingested last (WaterField vOwner), so a fixture whose neighbours DISAGREE on an edge would make the field depend on
+   * ingest order, which real terrain (one height and type per world vertex) never does. These versions vary only the interior vertices (1..7): lake, river or land, every edge vertex land.
+   */
+  const interior = (id: number, k: number): number[] => {
+    const bx = (id >>> 24) & 0xff, by = (id >>> 16) & 0xff, kind = k % 3;
+    return terrainOf(bx, by, (x, z) => { const c = x - bx * 8, r = z - by * 8; return c > 0 && c < 8 && r > 0 && r < 8 ? (kind === 0 ? LAKE : kind === 1 ? RUN : LAND) : LAND; });
+  };
+
   it('drained after any mix of streaming, the field equals the old unbounded FIFO applying every op in arrival order (the golden is the pre-fix behaviour: each op applied one by one)', () => {
     const sys = mk();
     const ref = new WaterField(sys.size);
@@ -414,13 +423,17 @@ describe('WaterSystem: the op queue is bounded by distinct blocks, not by time (
     for (let i = 0; i < 3000; i++) {
       const id = ids[Math.floor(rnd() * ids.length)];
       if (held.has(id) && rnd() < 0.5) { sys.removeBlock(id); ref.removeBlock(id); held.delete(id); }
-      else { const t = variant(id, Math.floor(rnd() * 4)); sys.addBlock(id, t); ref.addBlock(id, t); held.add(id); }
+      else { const t = interior(id, Math.floor(rnd() * 6)); sys.addBlock(id, t); ref.addBlock(id, t); held.add(id); }
       // a drawing page drains every few ops, so its queue never builds up; the second half of the run is a page that stopped drawing
       if (++sinceFrame >= 5 && i < 1500) { sinceFrame = 0; sys.drain(); }
     }
     sys.drainAll();
     ref.settle();
     expect(Buffer.from(sys.field.vertex).equals(Buffer.from(ref.vertex))).toBe(true);
+    expect(held.size).toBeGreaterThan(20);
+    let water = 0;
+    for (let i = 0; i < sys.field.vertex.length; i += 4) if (sys.field.vertex[i] === 255) water++;
+    expect(water).toBeGreaterThan(100); // not vacuous: the compared field has water in it
     expect(sys.idle).toBe(true);
   });
 
