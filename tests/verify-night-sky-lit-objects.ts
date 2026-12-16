@@ -157,9 +157,6 @@ describe('VISUAL.night-sky-vs-retail: SkyDesc::GetSky replace semantics', () => 
   });
 });
 
-describe('VISUAL.night-sky-vs-retail: the sky lighting kind', () => {
-
-});
 
 describe('VISUAL.night-sky-vs-retail: SkyboxRenderer lights its sky objects', () => {
   function sunnyAt(t: number): SkyboxRenderer {

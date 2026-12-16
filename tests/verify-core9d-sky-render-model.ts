@@ -23,7 +23,7 @@
 import { TestGeometry, TestMaterial, TestNode, Vec3 } from './_harness/testNode.js';
 import { describe, it, expect } from 'vitest';
 import { createSkyGradientRecord, type SkyGradientRecord } from '@ac/world-geom/records/skyGradient.js';
-import { SkyObjectsFrame } from '@ac/world-geom/skyFrame.js';
+import { SkyObjectsFrame, SKY_GROUP_EPS_X, SKY_GROUP_EPS_Z } from '@ac/world-geom/skyFrame.js';
 import { readDome } from '../packages/renderer/src/dreamweave/gfx/sky/dome.js';
 import { SkyboxRenderer } from '../packages/renderer/src/effects/SkyboxRenderer.js';
 
@@ -191,7 +191,15 @@ describe('C4-gd — the gradient record SkyboxRenderer writes (what acgl2 draws 
   });
 });
 
+
 describe('CORE.9.d — eye-plane epsilon offset (SwiftShader w=0 degeneracy)', () => {
+  it('the sky set sits off the camera by an offset that cancels on neither 45-degree diagonal and stays visually negligible', () => {
+    // A perfectly camera-centred sky box puts horizon-ring vertices at clip w=0 for 45-degree-multiple yaws; SwiftShader then rasterizes
+    // the face as a uniform clamp-corner slab. acgl2 places the sky group at camera + (EPS_X, 0, EPS_Z) (verify-acgl2-sky-pass pins the placement).
+    expect(Math.abs(SKY_GROUP_EPS_X + SKY_GROUP_EPS_Z)).toBeGreaterThan(0.1);
+    expect(Math.abs(SKY_GROUP_EPS_X - SKY_GROUP_EPS_Z)).toBeGreaterThan(0.1);
+    expect(Math.hypot(SKY_GROUP_EPS_X, SKY_GROUP_EPS_Z)).toBeLessThan(3);
+  });
 });
 
 describe('CORE.9.d — before-sky draw order (retail before_sky_cell)', () => {

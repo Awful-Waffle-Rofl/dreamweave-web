@@ -834,6 +834,43 @@ describe('acgl2 streaming: bookkeeping that must not leak or allocate', () => {
     now += 10 * MISS_GIVE_UP_MS; r2.lib.collect(0);
     expect(r2.lib.stats.meshes).toBe(2); // held by the chain: never swept
   });
+
+  it('PIN: a degrade level whose GfxObj missed builds no chain now, and the chain holds BOTH levels once its file lands (not one level for good)', () => {
+    const A = 0x01000010, B = 0x01000011, DEG = 0x34000010;
+    const degrade = (): ArrayBuffer => {
+      const b = new ArrayBuffer(8 + 2 * 20), dv = new DataView(b);
+      dv.setUint32(0, DEG, true); dv.setUint32(4, 2, true);
+      [A, B].forEach((g, k) => { dv.setUint32(8 + k * 20, g, true); dv.setFloat32(8 + k * 20 + 8, 10 * (k + 1), true); dv.setFloat32(8 + k * 20 + 12, 5 * (k + 1), true); dv.setFloat32(8 + k * 20 + 16, 20 * (k + 1), true); });
+      return b;
+    };
+    const mk = (levelBResident: boolean) => {
+      const fake = createFakeGl();
+      const a = new Acgl2({ gl: fake.gl });
+      expect(a.finishPrograms()).toBeNull();
+      const portal = new StreamedDat().add(0x08000001, surfaceFile(0, 0), true).add(A, gfxObjFile(A, DEG), true).add(DEG, degrade(), true).add(B, gfxObjFile(B), levelBResident);
+      return { portal, lib: new ModelLib({ portal: portal as never }, a.arena!, a.textures!, a.surfaces!) };
+    };
+    // CONTROL: with both levels resident the chain is built at once, with a mesh for each level.
+    const c0 = mk(true);
+    const ok = c0.lib.chainFor(A, false);
+    expect(ok).toBeGreaterThanOrEqual(0);
+    expect(Array.from(c0.lib.chains[ok].levelMesh).every((m) => m >= 0)).toBe(true);
+    expect(c0.lib.chains[ok].levelMesh.length).toBe(2);
+    // The level-1 GfxObj missed: no chain (a chain cached now would draw level 0 only, for good) ...
+    const r = mk(false);
+    expect(r.lib.chainFor(A, false)).toBe(-1);
+    expect(r.lib.chains.filter((c) => c && !c.dead).length).toBe(0);
+    expect(r.lib.chainFor(A, false)).toBe(-1); // ... and asking again before the file lands is not remembered as absent
+    // ... and when its file lands the chain is built with BOTH levels, the second a mesh of its own.
+    r.portal.arrive(B);
+    const got = r.lib.chainFor(A, false);
+    expect(got).toBeGreaterThanOrEqual(0);
+    const lv = Array.from(r.lib.chains[got].levelMesh);
+    expect(lv.length).toBe(2);
+    expect(lv[0]).toBeGreaterThanOrEqual(0);
+    expect(lv[1]).toBeGreaterThanOrEqual(0);
+    expect(lv[1]).not.toBe(lv[0]);
+  });
 });
 
 describe('DatDatabase.isResident: the peek the poll uses', () => {

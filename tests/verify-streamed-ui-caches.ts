@@ -78,18 +78,7 @@ function surfaceTextureBytes(id: number, levels: number[]): Uint8Array {
   return b;
 }
 
-describe('TextureSamplerPrefs: Very High upgrades once a streamed highres level arrives', () => {
 
-});
-
-describe('TextureManager.getTextureWithPalette across a streamed highres miss', () => {
-  const saved = { ...textureSamplerPrefs.values, mounted: textureSamplerPrefs.highResMounted };
-  afterAll(() => {
-    textureSamplerPrefs.set({ textureFiltering: saved.textureFiltering, landscapeTextureDetail: saved.landscapeTextureDetail, environmentTextureDetail: saved.environmentTextureDetail });
-    textureSamplerPrefs.setHighResMounted(saved.mounted);
-  });
-
-});
 
 describe('UITextureLoader across a streamed palette miss', () => {
   it('a palette-less decode is drawn but not cached; the next read takes the real one', () => {
