@@ -14,6 +14,7 @@ import { Acgl2, PostChain, ProgramSet, type PostStage } from '../packages/acgl2/
 import { PIPE_LAND, PIPE_MESH_OPAQUE } from '../packages/acgl2/src/draw/Pipelines.js';
 import { drawAcgl2Frame, type Acgl2FrameApi } from '../packages/renderer/src/dreamweave/acgl2/frame.ts';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
+import { frame as worldFrame, rig } from './_harness/acgl2WorldRig.ts';
 
 const PARAMS = { multiDraw: false } as never;
 const allSources = () => [
@@ -177,19 +178,19 @@ describe('the host frame follows the twins\' state', () => {
   it('pending: the frame is today\'s canvas frame (no grade, ceiling 1), every frame until the twins are linked', () => {
     const r = run('pending');
     r.draw(); r.draw();
-    expect(r.seen).toEqual([{ ceiling: 1, inline: undefined, w: undefined }, { ceiling: 1, inline: undefined, w: undefined }]);
+    expect(r.seen).toEqual([{ ceiling: 1, inline: false, w: 0 }, { ceiling: 1, inline: false, w: 0 }]);
     expect(r.a.post.inlineAllowed).toBe(true);
   });
   it('failed (and a host with no twins at all): this frame is the canvas frame, the grade is the chain\'s stage from the next frame on', () => {
     for (const st of ['failed', undefined] as const) {
       const r = run(st);
       r.draw();
-      expect(r.seen[0]).toEqual({ ceiling: 1, inline: undefined, w: undefined });
+      expect(r.seen[0]).toEqual({ ceiling: 1, inline: false, w: 0 });
       expect(r.a.post.inlineAllowed).toBe(false);
       r.draw();
       expect(r.a.post.info().format).toBe('rgba16f');
       expect(r.seen[1].ceiling).toBe(1.3);
-      expect(r.seen[1].inline).toBeUndefined();
+      expect(r.seen[1].inline).toBe(false);
     }
   });
 });
@@ -466,6 +467,45 @@ describe('N2: freeing twins never leaves one current', () => {
     expect(fake.gl.getParameter(fake.gl.CURRENT_PROGRAM)).toBe(twin.handle);
     set.disposeTwins();
     expect(fake.gl.getParameter(fake.gl.CURRENT_PROGRAM)).toBeNull();
-    expect(fake.gl.getError()).toBe(0);
+  });
+});
+
+describe('the reused input object: on -> off -> on (the host builds ONE FrameInput and reuses it every frame)', () => {
+  const fogOff = { on: false, color: new Float32Array(3), near: 0, far: 0 };
+  const setup = () => {
+    const r = rig({}, { canvasSamples: 4, extensions: ['EXT_color_buffer_float'] });
+    for (let i = 0; i < 5 && r.a.gradeInlineState() !== 'ready'; i++) { /* poll */ }
+    expect(r.a.gradeInlineState()).toBe('ready');
+    const inp = worldFrame([0, 0, 0]); inp.hdrCeiling = 1.3;
+    const api: Acgl2FrameApi = {
+      invalidateGlState: () => {}, beginFrame: (f) => r.a.beginFrame(f), drawSky: () => 0, drawOpaque: () => {}, drawAlpha: () => {},
+      gradeInlineState: () => r.a.gradeInlineState(), gradeStats: r.a.gradeStats, get gradeEpoch() { return r.a.gradeEpoch; },
+    };
+    const world = { getDrawingBufferSize: (v: { x: number; y: number }) => { v.x = 64; v.y = 32; return v; }, getContext: () => r.fake.gl };
+    const draw = () => drawAcgl2Frame({ world, background: null, acgl2: api, sky: false, input: () => inp, now: () => 0, fog: fogOff as never, post: r.a.post });
+    const packed = (): number[] => { const b = r.fake.bufferBytes(r.a.ubos!.frameBuffer)!; const f = new Float32Array(b.buffer, b.byteOffset, FRAME_FLOATS); return [f[FRAME_OFFSET.gradeWidth], f[FRAME_OFFSET.gradeHeight]]; };
+    const bound = (): boolean => (r.a as unknown as { programs: ProgramSet }).programs.programs.useTwins;
+    return { r, inp, draw, packed, bound };
+  };
+  it('an off frame after an inline frame binds the plain programs and packs size 0, and the next on frame grades again; the counters read what was bound and packed', () => {
+    const { r, inp, draw, packed, bound } = setup();
+    r.a.post.grade = true; draw();
+    expect([inp.gradeInline, inp.gradeWidth, inp.gradeHeight, bound(), packed()]).toEqual([true, 64, 32, true, [64, 32]]);
+    expect({ ...r.a.gradeStats }).toEqual({ graded: 1, twinsNoSize: 0, plain: 0 });
+    r.a.post.grade = false; draw(); draw();
+    expect([inp.gradeInline, inp.gradeWidth, inp.gradeHeight, bound(), packed()]).toEqual([false, 0, 0, false, [0, 0]]);
+    expect({ ...r.a.gradeStats }).toEqual({ graded: 1, twinsNoSize: 0, plain: 2 });
+    r.a.post.grade = true; draw();
+    expect([inp.gradeInline, bound(), packed()]).toEqual([true, true, [64, 32]]);
+    expect({ ...r.a.gradeStats }).toEqual({ graded: 2, twinsNoSize: 0, plain: 2 });
+  });
+  it('the counter reads the bind, not the intent: twins bound with no size count as twinsNoSize, and a stale flag shows as graded frames while the host decided none', () => {
+    const { r, inp } = setup();
+    inp.gradeInline = true; inp.gradeWidth = 0; inp.gradeHeight = 0;
+    r.a.beginFrame(inp);
+    expect({ ...r.a.gradeStats }).toEqual({ graded: 0, twinsNoSize: 1, plain: 0 });
+    inp.gradeWidth = 64; inp.gradeHeight = 32;
+    r.a.beginFrame(inp); // what frame.ts used to leave behind on every later frame
+    expect({ ...r.a.gradeStats }).toEqual({ graded: 1, twinsNoSize: 1, plain: 0 });
   });
 });

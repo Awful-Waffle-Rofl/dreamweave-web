@@ -8,7 +8,7 @@
  * composite stage and the HDR shader step), deleted with the three world draw. The frame (frame.ts) lowers the ceiling to 1 for a frame whose scene target is not float.
  */
 import { GRADE_HDR_CEILING, gradeRecord, type GradeRecord } from '@ac/world-geom/records/grade.js';
-import { gradeFrames } from './gradeState.js';
+import { gradeDrawn, gradeFrames } from './gradeState.js';
 import type { GfxFrameContext } from '../gfx/GfxPipeline.js';
 import type { GfxFeatureInstaller } from '../gfx/runtime.js';
 
@@ -40,5 +40,6 @@ export const installGrade: GfxFeatureInstaller = (rt) => {
   // Not `rendersWithThree`: the switch is data acgl2 reads.
   rt.pipeline.addFrameHook({ id: 'grade', before: (ctx) => host.frame(ctx), after: () => host.endFrame() });
   rt.debugInfo('grade', () => ({ on: gradeRecord.on, hdrCeiling: gradeRecord.hdrCeiling }));
+  rt.debugInfo('gradeDrawn', () => ({ ...gradeDrawn })); // what beginFrame bound and packed (the truth the gradeFrames intent is checked against)
   rt.debugInfo('gradeFrames', () => ({ ...gradeFrames })); // frames drawn per grade mode since load (tools/gfx-ab reads the delta around each timed chunk)
 };

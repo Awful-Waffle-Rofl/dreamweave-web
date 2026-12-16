@@ -560,6 +560,8 @@ export class Acgl2 {
   private gradeAsked = false;
   /** Bumped by every context restore: the host re-arms the inline grade (a failure latch it keeps) when it changes. */
   gradeEpoch = 0;
+  /** What `beginFrame` actually did, cumulative: graded (twins bound and a picture size packed), twins bound with no size, plain programs. Integers only: nothing allocates. */
+  readonly gradeStats = { graded: 0, twinsNoSize: 0, plain: 0 };
   private waterProgState: 'none' | 'compiling' | 'ready' | 'failed' = 'none';
   private waterFailure: string | null = null;
   private waterWarned = false;
@@ -1574,6 +1576,9 @@ export class Acgl2 {
     if (!this.healthState.ok || !w || !this.ubos) throw new Error(NOT_READY);
     // V5: a frame asks for the sway only once its program variants are linked (the first such frame compiles them and is drawn without it).
     this.gradeApply(f.gradeInline === true && this.gradeFailure === null);
+    if (!this.gradeUsing) this.gradeStats.plain++;
+    else if (f.gradeWidth !== undefined && f.gradeHeight !== undefined && f.gradeWidth >= 1 && f.gradeHeight >= 1) this.gradeStats.graded++;
+    else this.gradeStats.twinsNoSize++;
     this.applySway(f.sway === true && this.swayProgramsReady(f.detailFade === true && this.fadeFailure === null));
     this.cache.resetFrame();
     this.shadowPass?.beginFrame();

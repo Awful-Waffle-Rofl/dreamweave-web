@@ -11,3 +11,9 @@
 export type GradeFrameMode = 'none' | 'inline' | 'pending' | 'failed' | 'staged';
 
 export const gradeFrames: Record<GradeFrameMode, number> = { none: 0, inline: 0, pending: 0, failed: 0, staged: 0 };
+
+/**
+ * What `Acgl2.beginFrame` really did (copied from `Acgl2.gradeStats` after each frame's beginFrame), as against `gradeFrames` above, which is what frame.ts decided: `graded` = the twins were bound and
+ * a picture size was packed (the frame drew graded), `twinsNoSize` = twins bound with no size (drawn ungraded, which a viewport does and a frame never should), `plain` = the plain programs.
+ */
+export const gradeDrawn = { graded: 0, twinsNoSize: 0, plain: 0 };

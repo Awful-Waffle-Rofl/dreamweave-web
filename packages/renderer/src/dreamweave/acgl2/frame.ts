@@ -1,6 +1,6 @@
 import type { DrawTarget, FrameInput, PostFrameApi } from '@ac/acgl2';
 import { skyFog as sharedFog, type SkyFogRecord } from '@ac/world-geom/records/skyLight.js';
-import { gradeFrames, type GradeFrameMode } from './gradeState.js';
+import { gradeDrawn, gradeFrames, type GradeFrameMode } from './gradeState.js';
 
 /** The acgl2 calls one frame makes (the `Acgl2` class satisfies this; tests pass a recording fake). */
 export interface Acgl2FrameApi {
@@ -19,6 +19,8 @@ export interface Acgl2FrameApi {
   gradeInlineState?(): 'ready' | 'pending' | 'failed';
   /** Moves on every context restore (a failure of the inline grade is re-tried after one, not for the life of the chain). */
   gradeEpoch?: number;
+  /** Cumulative counts of what `beginFrame` actually did: frames drawn graded (twins bound AND a picture size packed), twins bound with no size, and plain programs. Absent: no inline grade. */
+  readonly gradeStats?: { readonly graded: number; readonly twinsNoSize: number; readonly plain: number };
 }
 
 export type Acgl2Phase = 'clear' | 'beginFrame' | 'drawSky' | 'drawOpaque' | 'drawAlpha' | 'post' | 'drawMarkers';
@@ -227,7 +229,9 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
     }
     if (!gradeWanted) gradeMode = post !== null ? 'staged' : 'none';
     gradeFrames[gradeMode]++;
-    if (input && gradeInline) { input.gradeInline = true; input.gradeWidth = width; input.gradeHeight = height; }
+    // Set EVERY frame (cleared when the grade is not inline): the host's input object is one reused instance, so a flag left from an inline frame would keep the twins bound and the size packed on
+    // every later frame, and the grade could never be switched off.
+    if (input) { input.gradeInline = gradeInline; input.gradeWidth = gradeInline ? width : 0; input.gradeHeight = gradeInline ? height : 0; }
     if (input && input.hdrCeiling !== undefined && input.hdrCeiling > 1 && !gradeInline && !(post !== null && post.hdrTarget?.() === true)) input.hdrCeiling = 1;
     clearTarget(world.getContext(), scene.framebuffer, width, height, clearColour(d.fog ?? sharedFog, d.background, CLEAR_RGB, d.dungeon === true));
     if (input) input.skyProbeClear = CLEAR_RGB; // the colour this frame was cleared to: a sky probe's faces clear to it where no sky draw covers them (read during the frame only)
@@ -237,6 +241,7 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
     let t = d.now();
     phase = 'beginFrame';
     acgl2.beginFrame(input);
+    if (acgl2.gradeStats !== undefined) { const g = acgl2.gradeStats; gradeDrawn.graded = g.graded; gradeDrawn.twinsNoSize = g.twinsNoSize; gradeDrawn.plain = g.plain; } // what beginFrame bound and packed, not what this file meant
     d.shadow?.();
     const probeOn = probeBegin(world, d.gpuProbe);
     try {

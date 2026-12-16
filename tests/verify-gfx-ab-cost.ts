@@ -559,6 +559,25 @@ describe('gfx-ab grade twin state (the timed frames must have been graded)', () 
     await expect(waitGradeInline(pageOf([c({}), c({ pending: 1 })]).page, 1000, 250)).rejects.toThrow(/not ready after 1000 ms/);
   });
 
+  it('the drawn counts (what beginFrame bound and packed) catch a stale grade flag the decision counts cannot: decided none, drawn graded', () => {
+    const sticky = c({ none: 130, drawnGraded: 130, drawnTwinsNoSize: 0, drawnPlain: 0 });
+    expect(gradeArmProblem(false, sticky)).toMatch(/decided plain but drawn through the twins.*graded 130/);
+    expect(gradeArmProblem(false, c({ none: 130, drawnGraded: 0, drawnTwinsNoSize: 0, drawnPlain: 130 }))).toBeNull();
+    expect(gradeArmProblem(false, c({ none: 130 }))).toBeNull(); // a build without the drawn report asserts only the decision
+    expect(gradeArmProblem(true, c({ inline: 130, drawnGraded: 130, drawnTwinsNoSize: 0, drawnPlain: 0 }))).toBeNull();
+    expect(gradeArmProblem(true, c({ inline: 130, drawnGraded: 100, drawnTwinsNoSize: 0, drawnPlain: 30 }))).toMatch(/inline by decision but not all drawn graded/);
+    expect(gradeArmProblem(true, c({ inline: 130, drawnGraded: 130, drawnTwinsNoSize: 5, drawnPlain: 0 }))).toMatch(/not all drawn graded/);
+  });
+
+  it('reads and diffs the drawn report when the page has one', async () => {
+    const mk = (g: number, p: number) => ({ none: 0, inline: g, pending: 0, failed: 0, staged: 0, drawn: { graded: g, twinsNoSize: 0, plain: p } });
+    let i = 0; const answers = [mk(10, 5), mk(40, 5)];
+    const page = { evaluate: async () => answers[Math.min(i++, 1)], waitForTimeout: async () => undefined, close: async () => undefined } as unknown as BuildPage;
+    const a = await readGradeFrames(page), b = await readGradeFrames(page);
+    expect(a).toMatchObject({ drawnGraded: 10, drawnPlain: 5 });
+    expect(diffGradeCounts(a!, b!)).toEqual({ none: 0, inline: 30, pending: 0, failed: 0, staged: 0, drawnGraded: 30, drawnTwinsNoSize: 0, drawnPlain: 0 });
+  });
+
   it('diffs counters field by field', () => {
     expect(diffGradeCounts(c({ none: 1, inline: 2 }), c({ none: 4, inline: 12, staged: 1 }))).toEqual(c({ none: 3, inline: 10, staged: 1 }));
   });

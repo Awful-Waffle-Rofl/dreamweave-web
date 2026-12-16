@@ -202,7 +202,11 @@ export const readEffectsJs = (): string => `(() => {
 })()`;
 
 /** Frames drawn per grade mode since the page loaded (the host's `gradeFrames` debug report, renderer/dreamweave/acgl2/gradeState.ts). */
-export interface GradeCounts { none: number; inline: number; pending: number; failed: number; staged: number }
+export interface GradeCounts {
+  none: number; inline: number; pending: number; failed: number; staged: number;
+  /** What `beginFrame` ACTUALLY did (the host's `gradeDrawn` report, copied from Acgl2.gradeStats): frames drawn graded (twins bound and a picture size packed), twins bound with no size, plain programs. The five fields above are what the host frame decided; these are what was bound and packed, and a stale flag on a reused input shows only here. Absent on a build without the report. */
+  drawnGraded?: number; drawnTwinsNoSize?: number; drawnPlain?: number;
+}
 const GRADE_MODES = ['none', 'inline', 'pending', 'failed', 'staged'] as const;
 
 /** The page expression that reads the grade-mode frame counters (null on a build without the report: nothing is asserted then). */
@@ -210,21 +214,30 @@ export const readGradeFramesJs = (): string => `(() => {
   const t = window.__ac && window.__ac.gfxDebug;
   if (!t || typeof t.info !== 'function') return null;
   const i = t.info();
-  return i && i.gradeFrames ? { ...i.gradeFrames } : null;
+  return i && i.gradeFrames ? { ...i.gradeFrames, drawn: i.gradeDrawn ? { ...i.gradeDrawn } : null } : null;
 })()`;
 
 /** The counters of the page, or null when the build has no report. */
 export async function readGradeFrames(page: BuildPage): Promise<GradeCounts | null> {
-  const a = await page.evaluate(readGradeFramesJs()) as Partial<GradeCounts> | null;
+  const a = await page.evaluate(readGradeFramesJs()) as (Partial<GradeCounts> & { drawn?: { graded?: unknown; twinsNoSize?: unknown; plain?: unknown } | null }) | null;
   if (!a || typeof a !== 'object') return null;
   const out = {} as GradeCounts;
   for (const m of GRADE_MODES) { const v = a[m]; if (typeof v !== 'number') return null; out[m] = v; }
+  const dr = a.drawn;
+  if (dr && typeof dr.graded === 'number' && typeof dr.twinsNoSize === 'number' && typeof dr.plain === 'number') { out.drawnGraded = dr.graded; out.drawnTwinsNoSize = dr.twinsNoSize; out.drawnPlain = dr.plain; }
   return out;
 }
 
-export const diffGradeCounts = (a: GradeCounts, b: GradeCounts): GradeCounts => ({ none: b.none - a.none, inline: b.inline - a.inline, pending: b.pending - a.pending, failed: b.failed - a.failed, staged: b.staged - a.staged });
+export const diffGradeCounts = (a: GradeCounts, b: GradeCounts): GradeCounts => {
+  const d: GradeCounts = { none: b.none - a.none, inline: b.inline - a.inline, pending: b.pending - a.pending, failed: b.failed - a.failed, staged: b.staged - a.staged };
+  if (a.drawnGraded !== undefined && b.drawnGraded !== undefined) { d.drawnGraded = b.drawnGraded - a.drawnGraded; d.drawnTwinsNoSize = (b.drawnTwinsNoSize ?? 0) - (a.drawnTwinsNoSize ?? 0); d.drawnPlain = (b.drawnPlain ?? 0) - (a.drawnPlain ?? 0); }
+  return d;
+};
 const sumGradeCounts = (c: GradeCounts): number => c.none + c.inline + c.pending + c.failed + c.staged;
-export const gradeCountsText = (c: GradeCounts): string => GRADE_MODES.filter((m) => c[m] !== 0).map((m) => `${m} ${c[m]}`).join(', ') || 'no frames';
+export const gradeCountsText = (c: GradeCounts): string => {
+  const modes = GRADE_MODES.filter((m) => c[m] !== 0).map((m) => `${m} ${c[m]}`).join(', ') || 'no frames';
+  return c.drawnGraded === undefined ? modes : `${modes}; bound and packed: graded ${c.drawnGraded}, twins without a size ${c.drawnTwinsNoSize ?? 0}, plain ${c.drawnPlain ?? 0}`;
+};
 
 /**
  * What the grade key's frames must have been: the ON arm drew every frame inline (twins linked, the grade inside the programs: never pending, failed, or a chain stage), the OFF arm drew no
@@ -232,8 +245,16 @@ export const gradeCountsText = (c: GradeCounts): string => GRADE_MODES.filter((m
  */
 export function gradeArmProblem(on: boolean, d: GradeCounts | null): string | null {
   if (d === null) return null;
-  if (on) return d.inline > 0 && d.inline === sumGradeCounts(d) ? null : `the grade-on frames were not all inline (${gradeCountsText(d)}): the twin programs were pending, failed or staged`;
-  return d.inline === 0 && d.pending === 0 && d.failed === 0 ? null : `the grade-off frames were graded or waiting on twins (${gradeCountsText(d)})`;
+  if (on) {
+    if (!(d.inline > 0 && d.inline === sumGradeCounts(d))) return `the grade-on frames were not all inline (${gradeCountsText(d)}): the twin programs were pending, failed or staged`;
+    // The decision said inline; what beginFrame bound and packed must say the same (every frame graded, none plain, none with twins and no size).
+    if (d.drawnGraded !== undefined && (d.drawnGraded !== d.inline || (d.drawnTwinsNoSize ?? 0) !== 0 || (d.drawnPlain ?? 0) !== 0)) return `the grade-on frames were inline by decision but not all drawn graded (${gradeCountsText(d)})`;
+    return null;
+  }
+  if (!(d.inline === 0 && d.pending === 0 && d.failed === 0)) return `the grade-off frames were graded or waiting on twins (${gradeCountsText(d)})`;
+  // A stale flag on a reused input keeps the twins bound and the size packed: the decision says none while the frame is drawn graded.
+  if (d.drawnGraded !== undefined && (d.drawnGraded !== 0 || (d.drawnTwinsNoSize ?? 0) !== 0)) return `the grade-off frames were decided plain but drawn through the twins (${gradeCountsText(d)})`;
+  return null;
 }
 
 /**
@@ -589,6 +610,7 @@ export async function runKeyCost(page: BuildPage, scene: string, key: keyof GfxE
         if (bad !== null) throw new Error(`${scene} grade rep ${rep} ${arm === ARM_ON ? 'on' : 'off'} chunk: ${bad}`);
         const sum = arm === ARM_ON ? gradeOn : gradeOff;
         for (const k of GRADE_MODES) sum[k] += fd[k];
+        if (fd.drawnGraded !== undefined) { sum.drawnGraded = (sum.drawnGraded ?? 0) + fd.drawnGraded; sum.drawnTwinsNoSize = (sum.drawnTwinsNoSize ?? 0) + (fd.drawnTwinsNoSize ?? 0); sum.drawnPlain = (sum.drawnPlain ?? 0) + (fd.drawnPlain ?? 0); }
         sum.chunks++; gradeSeen = true;
       }
       try { checkSwitch(await page.evaluate(readEffectsJs()), key, arm === ARM_ON); } catch (e) { throw new Error(`effects changed during the ${key}=${arm === ARM_ON} chunk at ${scene}: ${(e as Error).message}`); }
@@ -614,6 +636,7 @@ export async function runKeyCost(page: BuildPage, scene: string, key: keyof GfxE
       pixels = pixelCheck(offs, on, o.pixelThreshold);
       if (g0 !== null && g1 !== null) {
         pixelTask = diffGradeCounts(g0, g1);
+        if (pixelTask.drawnGraded !== undefined && pixelTask.drawnGraded !== pixelTask.inline) throw new Error(`${scene} grade pixel capture: ${pixelTask.inline} frames were decided inline but ${pixelTask.drawnGraded} were drawn graded (${gradeCountsText(pixelTask)}): a stale grade flag, so the off frames were graded too`);
         if (pixelTask.inline === 0 || pixelTask.pending > 0 || pixelTask.failed > 0) throw new Error(`${scene} grade pixel capture: the frames were not graded (${gradeCountsText(pixelTask)}): twins pending or failed`);
       }
       if (!snapChanged(before, after)) break;
