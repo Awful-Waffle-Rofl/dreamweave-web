@@ -31,6 +31,8 @@ export interface DetailSlot {
   gid: number;
   /** `detail_tex_tiling`: the detail UV is the surface UV times this. */
   tiling: number;
+  /** 'hires': the image is the SurfaceTexture's highres level (Very High); it is kept beside the portal level's image of the same gid, so a switch re-uploads nothing it already holds. */
+  level?: 'hires';
 }
 
 interface GlImage {
@@ -66,10 +68,11 @@ export class DetailTextures {
   set(kind: DetailKind, slot: DetailSlot | null, image: DetailImage | null): void {
     const s = this.slots[kind];
     if (!slot || !image || !(slot.tiling > 0) || image.data.length !== image.width * image.height * 4) { s.image = null; s.tiling = 0; return; }
-    let rec = this.images.get(slot.gid);
+    const key = slot.gid + (slot.level === 'hires' ? 0x100000000 : 0);
+    let rec = this.images.get(key);
     if (!rec) {
       rec = { gid: slot.gid, levels: buildMipChain(image.data, image.width, image.height), width: image.width, height: image.height, texture: null };
-      this.images.set(slot.gid, rec);
+      this.images.set(key, rec);
     }
     s.image = rec;
     s.tiling = slot.tiling;
@@ -77,6 +80,9 @@ export class DetailTextures {
 
   /** The tiling a kind draws with (0 = no detail surface: the kind is off whatever the option says). */
   tiling(kind: DetailKind): number { return this.slots[kind].tiling; }
+
+  /** The size of the image a kind samples (level 0), or null when the kind is off (tests, diagnostics). */
+  size(kind: DetailKind): { width: number; height: number } | null { const i = this.slots[kind].image; return i ? { width: i.width, height: i.height } : null; }
 
   /** The image id a kind uses, or 0 (tests, diagnostics). */
   gid(kind: DetailKind): number { return this.slots[kind].image?.gid ?? 0; }

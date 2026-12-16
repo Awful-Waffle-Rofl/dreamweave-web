@@ -1002,6 +1002,7 @@ export class Acgl2 {
     this.sky?.dispose();
     this.offArrival?.();
     this.stopPoll?.();
+    this.detailList = null; this.detailWait = false; this.detailHi = false;
     const lib = new ModelLib({ portal: dats.portal, highRes: dats.highRes ?? null }, this.arena, this.textures, this.surfaces);
     mutable.lib = lib;
     this.world.store = lib;
@@ -1054,6 +1055,7 @@ export class Acgl2 {
     // An unusable core or a lost context: nothing to rebuild into. A skipped signal costs nothing, because the slow poll asks again (it is gated on residency, not on the signal).
     if (!this.healthState.ok || this.gl.isContextLost?.()) return;
     this.lib?.retryOnArrival(poll);
+    if (this.detailWait && this.lib && this.detailList !== null) this.loadDetail(this.detailList, this.lib);
     this.loader?.retryOnArrival(poll);
   }
   private terrainArrays: { terr: TextureArrays; alpha: TextureArrays } | null = null;
@@ -1066,14 +1068,28 @@ export class Acgl2 {
   private loadDetail(list: ReadonlyArray<{ terrainTex: { detailTexGID: number; detailTexTiling: number } }>, lib: ModelLib): void {
     const detail = this.detail;
     if (!detail) return;
+    this.detailList = list;
+    let waiting = false;
     for (const [kind, index] of [['building', 1], ['environment', 2]] as const) {
       const t = list[index]?.terrainTex;
       const gid = t ? t.detailTexGID >>> 0 : 0;
       if (!t || gid === 0 || gid === 0xffffffff) { detail.set(kind, null, null); continue; }
-      let img: ReturnType<ModelLib['decoder']['getRGBA']> | null = null;
-      try { img = lib.decoder.getRGBA(gid); } catch { img = null; }
-      detail.set(kind, { gid, tiling: t.detailTexTiling >>> 0 }, img);
+      // Very High draws the detail surface's highres level too (fdf0e334's DetailTexturing.textureForSurface: the detail surfaces are RenderTextures like any other).
+      const d = lib.detailImage(gid);
+      if (d.wait) waiting = true;
+      detail.set(kind, { gid, tiling: t.detailTexTiling >>> 0, ...(d.hi ? { level: 'hires' as const } : {}) }, d.img);
     }
+    this.detailWait = waiting;
+    this.detailHi = lib.highRes;
+  }
+
+  /** The region's detail list, and the level it was last loaded at (`loadDetail`); `detailWait`: a highres leaf was on its way, so the portal image stands in until `retryAfterArrival`. */
+  private detailList: ReadonlyArray<{ terrainTex: { detailTexGID: number; detailTexTiling: number } }> | null = null;
+  private detailHi = false;
+  private detailWait = false;
+  /** Reload the detail images when Very High switched (a compare per frame). */
+  private stepDetail(lib: ModelLib): void {
+    if (this.detailList !== null && lib.highRes !== this.detailHi) this.loadDetail(this.detailList, lib);
   }
 
   // ------------------------------------------------------------------------------------------------ cell lighting (M2, A2.5)
@@ -1596,7 +1612,7 @@ export class Acgl2 {
     this.setAnisotropy(f.anisotropy ?? 1);
     this.setMipFilter(f.mipFilter ?? 'linear');
     this.textures?.setBaseShift(f.environmentTextureShift ?? 0);
-    if (this.lib) { this.lib.setHighRes(f.environmentHighRes ?? null); this.lib.stepLevel(); } // Very High's highres level: a compare per frame, a few bindings re-levelled after a switch
+    if (this.lib) { this.lib.setHighRes(f.environmentHighRes ?? null); this.lib.stepLevel(); this.appearance?.refreshLevels(); this.stepDetail(this.lib); } // Very High's highres level: a compare per frame, a few bindings re-levelled after a switch
     // V1's cap is set BEFORE E9's coverage build so a Classic to Low switch (foliage and aniso both turn on) builds each coverage chain once, at its final depth.
     this.textures?.setMaxMipLevels(f.fullMipChain === true ? 0 : RETAIL_MAX_MIP_LEVELS);
     this.foliageWanted = f.foliageA2c === true;
