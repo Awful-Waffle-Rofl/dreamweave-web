@@ -64,9 +64,11 @@ async function main(): Promise<void> {
     await page.waitForTimeout(5000);
     const report: Record<string, unknown> = { liveDayGroup: before.name, pinned: pin.name };
     const objs = await page.evaluate(() => (window as any).acDebug.skyObjects());
-    console.log(`sky objects after the pin: ${objs.objects.map((o: any) => o.gfxId + '/' + o.properties).join(' ')}`);
-    for (const o of objs.objects.filter((x: any) => (parseInt(x.properties, 16) & 0x4) !== 0)) console.log(`weather ${o.gfxId}: ${JSON.stringify(o.meshes)}`);
-    report.skyObjects = objs.objects;
+    if (!objs || !Array.isArray(objs.layers)) throw new Error('probe-rain-visibility: acDebug.skyObjects() has no layers array (C4-sk layer 4 shape: { weather, layers, discs })');
+    // C4-sk layer 4: the weather sheets are acgl2's (no mesh to list); the record says whether the day group has weather and which layers it holds.
+    console.log(`sky record after the pin: weather=${objs.weather} layers ${objs.layers.map((o: any) => o.gfxId + (o.cloud ? '/cloud' : o.dome ? '/dome' : o.base ? '/base' : '')).join(' ')}`);
+    if (!objs.weather) throw new Error('the pinned Rainy day group carries no weather sheet in the sky record: the on/off screenshot diff below would compare nothing');
+    report.skyObjects = objs.layers;
     for (const [label, t] of TIMES) {
       await page.evaluate((tt) => (window as any).acDebug.freezeTimeOfDay(tt), t);
       // Three on/off pairs; the smallest difference wins, so a spell effect or a passer-by

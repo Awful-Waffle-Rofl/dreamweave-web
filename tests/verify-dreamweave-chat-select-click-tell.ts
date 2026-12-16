@@ -9,7 +9,6 @@
  */
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
 import { mountGameUI, type GameUIFixture } from './_harness/gameui.js';
-import * as THREE from 'three';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.js';
 import { suppressPageContextMenu } from '../packages/renderer/src/input/BrowserDefaults.js';
@@ -285,7 +284,7 @@ describe('DreamWeave chat log: selectable text + click a name to /tell (real Gam
     };
     const bound = () => {
       chatInput().blur();   // an earlier test's click-to-tell focused the entry; the world key path needs it unfocused
-      const cc = new CameraController(new THREE.PerspectiveCamera(75, 1, 0.1, 1000));
+      const cc = new CameraController();
       const el = H.win.document.createElement('div') as HTMLElement;
       cc.bind(el);
       return { cc, el };

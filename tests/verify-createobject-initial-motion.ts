@@ -25,9 +25,9 @@
  *  - Door.cs:43-49: CurrentMotionState = motionClosed/motionOpen
  *    (MotionCommand.Off/On) — an already-open door's pose likewise.
  */
+import { TestNode } from './_harness/testNode.js';
 import { describe, it, expect, beforeAll } from 'vitest';
 import fs from 'node:fs';
-import * as THREE from 'three';
 import type { Animation } from '../packages/dat-parser/src/file-types/Animation.js';
 import type { MotionTable, MotionData } from '../packages/dat-parser/src/file-types/MotionTable.js';
 import { AnimationHookType } from '@ac/dat-parser/file-types/AnimationHook.js';
@@ -215,7 +215,7 @@ describe('parseMovementData — shared decoder (header vs headerless forms)', ()
 async function makeSOM() {
   const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const som = new ServerObjectManager({} as any, {} as any, { add: () => {}, remove: () => {} } as any);
+  const som = new ServerObjectManager({} as any, {} as any);
   const deaths: Array<{ cmd: number; speed?: number }> = [];
   const forward: Array<{ key: number; speed: number }> = [];
   const mm = {
@@ -309,10 +309,10 @@ function doorAnim(): Animation {
 
 async function realEntity(portalDb: unknown, guid: number, setup: (e: AnimatedEntity) => void) {
   const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
-  const som = new ServerObjectManager({} as never, {} as never, { add: () => {}, remove: () => {} } as never);
-  const group = new THREE.Group();
-  const part = new THREE.Object3D(); part.name = 'part_0'; group.add(part);
-  const entity = new AnimatedEntity(group, portalDb as never);
+  const som = new ServerObjectManager({} as never, {} as never);
+  const group = new TestNode();
+  const part = new TestNode(); part.name = 'part_0'; group.add(part);
+  const entity = new AnimatedEntity(portalDb as never);
   setup(entity);
   som.registerAnimatedEntity(guid, entity);
   return { som, entity, part };

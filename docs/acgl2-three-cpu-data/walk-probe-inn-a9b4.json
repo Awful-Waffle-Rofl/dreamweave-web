@@ -1,0 +1,707 @@
+{
+ "scenario": "inn-a9b4",
+ "built": true,
+ "res": {
+  "threeOffSeen": true,
+  "children": 1518,
+  "sceneWalkMs": 0.335,
+  "top": [
+   {
+    "type": "Group/Group",
+    "name": "player_<lab character>",
+    "visible": true,
+    "nodes": 116,
+    "auto": 116,
+    "meshes": 63,
+    "hiddenBelow": 18,
+    "ownedWalk": false,
+    "ms": 0.0095,
+    "userDataKeys": [
+     "acObjectBuildSig",
+     "acNoDegrade",
+     "soundTableId",
+     "setupId",
+     "acPhysicsState",
+     "acTranslucency"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "server_7a9b4023_Scribe Renald the Younger",
+    "visible": false,
+    "nodes": 77,
+    "auto": 77,
+    "meshes": 43,
+    "hiddenBelow": 35,
+    "ownedWalk": true,
+    "ms": 0.007,
+    "userDataKeys": [
+     "acObjectBuildSig",
+     "acInCell",
+     "acLandCell",
+     "soundTableId",
+     "acPhysicsState",
+     "acDrawGate"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "server_7a9b4024_Fispur Ansel the Grocer",
+    "visible": true,
+    "nodes": 77,
+    "auto": 77,
+    "meshes": 43,
+    "hiddenBelow": 18,
+    "ownedWalk": true,
+    "ms": 0.007,
+    "userDataKeys": [
+     "acObjectBuildSig",
+     "acInCell",
+     "acLandCell",
+     "soundTableId",
+     "acPhysicsState",
+     "acDrawGate"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_a9b40111",
+    "visible": true,
+    "nodes": 74,
+    "auto": 72,
+    "meshes": 71,
+    "hiddenBelow": 61,
+    "ownedWalk": false,
+    "ms": 0.007,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "server_80000561_Alfrin",
+    "visible": false,
+    "nodes": 77,
+    "auto": 77,
+    "meshes": 43,
+    "hiddenBelow": 19,
+    "ownedWalk": true,
+    "ms": 0.0065,
+    "userDataKeys": [
+     "acObjectBuildSig",
+     "acInCell",
+     "acLandCell",
+     "soundTableId",
+     "acPhysicsState",
+     "acDrawGate"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "server_7a9b4021_Shopkeeper Renald the Elder",
+    "visible": false,
+    "nodes": 77,
+    "auto": 77,
+    "meshes": 43,
+    "hiddenBelow": 35,
+    "ownedWalk": true,
+    "ms": 0.0065,
+    "userDataKeys": [
+     "acObjectBuildSig",
+     "acInCell",
+     "acLandCell",
+     "soundTableId",
+     "acPhysicsState",
+     "acDrawGate"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "server_7a9b406e_Renald the Eldest",
+    "visible": true,
+    "nodes": 77,
+    "auto": 77,
+    "meshes": 43,
+    "hiddenBelow": 18,
+    "ownedWalk": true,
+    "ms": 0.0065,
+    "userDataKeys": [
+     "acObjectBuildSig",
+     "acInCell",
+     "acLandCell",
+     "soundTableId",
+     "acPhysicsState",
+     "acDrawGate"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_a9b40117",
+    "visible": true,
+    "nodes": 53,
+    "auto": 51,
+    "meshes": 52,
+    "hiddenBelow": 27,
+    "ownedWalk": false,
+    "ms": 0.0065,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "server_80000582_Buckminster",
+    "visible": false,
+    "nodes": 81,
+    "auto": 81,
+    "meshes": 47,
+    "hiddenBelow": 21,
+    "ownedWalk": true,
+    "ms": 0.006,
+    "userDataKeys": [
+     "acObjectBuildSig",
+     "acInCell",
+     "acLandCell",
+     "soundTableId",
+     "acPhysicsState",
+     "acDrawGate"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "server_7a9b4022_Barkeeper Wilomine",
+    "visible": false,
+    "nodes": 70,
+    "auto": 70,
+    "meshes": 40,
+    "hiddenBelow": 15,
+    "ownedWalk": true,
+    "ms": 0.006,
+    "userDataKeys": [
+     "acObjectBuildSig",
+     "acInCell",
+     "acLandCell",
+     "soundTableId",
+     "acPhysicsState",
+     "acDrawGate"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_a9b40100",
+    "visible": true,
+    "nodes": 55,
+    "auto": 53,
+    "meshes": 54,
+    "hiddenBelow": 17,
+    "ownedWalk": false,
+    "ms": 0.006,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "server_8000055d_Worcer",
+    "visible": false,
+    "nodes": 76,
+    "auto": 76,
+    "meshes": 42,
+    "hiddenBelow": 19,
+    "ownedWalk": true,
+    "ms": 0.0055,
+    "userDataKeys": [
+     "acObjectBuildSig",
+     "acInCell",
+     "acLandCell",
+     "soundTableId",
+     "acPhysicsState",
+     "acDrawGate"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_a9b4011b",
+    "visible": true,
+    "nodes": 66,
+    "auto": 64,
+    "meshes": 65,
+    "hiddenBelow": 38,
+    "ownedWalk": false,
+    "ms": 0.0055,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "server_80000559_Apprentice Alchemist",
+    "visible": false,
+    "nodes": 77,
+    "auto": 77,
+    "meshes": 43,
+    "hiddenBelow": 19,
+    "ownedWalk": true,
+    "ms": 0.005,
+    "userDataKeys": [
+     "acObjectBuildSig",
+     "acInCell",
+     "acLandCell",
+     "soundTableId",
+     "acPhysicsState",
+     "acDrawGate"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "server_7a9b3ffd_Driftwarden Provisioner",
+    "visible": true,
+    "nodes": 77,
+    "auto": 77,
+    "meshes": 43,
+    "hiddenBelow": 18,
+    "ownedWalk": true,
+    "ms": 0.005,
+    "userDataKeys": [
+     "acObjectBuildSig",
+     "acInCell",
+     "acLandCell",
+     "soundTableId",
+     "acPhysicsState",
+     "acDrawGate"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "server_7a9b404e_Novedion the Gem Seller",
+    "visible": true,
+    "nodes": 44,
+    "auto": 44,
+    "meshes": 24,
+    "hiddenBelow": 0,
+    "ownedWalk": true,
+    "ms": 0.005,
+    "userDataKeys": [
+     "acObjectBuildSig",
+     "acInCell",
+     "acLandCell",
+     "soundTableId",
+     "acPhysicsState",
+     "acDrawGate"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "server_80000574_Alcott",
+    "visible": true,
+    "nodes": 82,
+    "auto": 82,
+    "meshes": 48,
+    "hiddenBelow": 20,
+    "ownedWalk": true,
+    "ms": 0.0045,
+    "userDataKeys": [
+     "acObjectBuildSig",
+     "acInCell",
+     "acLandCell",
+     "soundTableId",
+     "acPhysicsState",
+     "acDrawGate"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "server_8000057b_Pathwarden Thorolf",
+    "visible": true,
+    "nodes": 81,
+    "auto": 81,
+    "meshes": 47,
+    "hiddenBelow": 20,
+    "ownedWalk": true,
+    "ms": 0.0045,
+    "userDataKeys": [
+     "acObjectBuildSig",
+     "acInCell",
+     "acLandCell",
+     "soundTableId",
+     "acPhysicsState",
+     "acDrawGate"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "server_80000593_Sean the Speedy",
+    "visible": true,
+    "nodes": 77,
+    "auto": 77,
+    "meshes": 43,
+    "hiddenBelow": 18,
+    "ownedWalk": true,
+    "ms": 0.0045,
+    "userDataKeys": [
+     "acObjectBuildSig",
+     "acInCell",
+     "acLandCell",
+     "soundTableId",
+     "acPhysicsState",
+     "acDrawGate"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "server_7a9b46aa_Gawain Cooper",
+    "visible": false,
+    "nodes": 41,
+    "auto": 41,
+    "meshes": 23,
+    "hiddenBelow": 1,
+    "ownedWalk": true,
+    "ms": 0.0045,
+    "userDataKeys": [
+     "acObjectBuildSig",
+     "acInCell",
+     "acLandCell",
+     "soundTableId",
+     "acPhysicsState",
+     "acDrawGate"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "server_7a9b46ae_Royal Guard",
+    "visible": true,
+    "nodes": 49,
+    "auto": 49,
+    "meshes": 31,
+    "hiddenBelow": 0,
+    "ownedWalk": true,
+    "ms": 0.0045,
+    "userDataKeys": [
+     "acObjectBuildSig",
+     "acInCell",
+     "acLandCell",
+     "soundTableId",
+     "acPhysicsState",
+     "acDrawGate"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "server_7a9b4028_Sontella Dagroff the Bowyer",
+    "visible": false,
+    "nodes": 97,
+    "auto": 20,
+    "meshes": 53,
+    "hiddenBelow": 37,
+    "ownedWalk": true,
+    "ms": 0.004,
+    "userDataKeys": [
+     "acObjectBuildSig",
+     "acInCell",
+     "acLandCell",
+     "soundTableId",
+     "acPhysicsState",
+     "acDrawGate"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "server_80000571_Tirenia",
+    "visible": true,
+    "nodes": 55,
+    "auto": 55,
+    "meshes": 31,
+    "hiddenBelow": 6,
+    "ownedWalk": true,
+    "ms": 0.0035,
+    "userDataKeys": [
+     "acObjectBuildSig",
+     "acInCell",
+     "acLandCell",
+     "soundTableId",
+     "acPhysicsState",
+     "acDrawGate"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_a9b40121",
+    "visible": false,
+    "nodes": 37,
+    "auto": 35,
+    "meshes": 36,
+    "hiddenBelow": 1,
+    "ownedWalk": false,
+    "ms": 0.003,
+    "userDataKeys": [
+     "envCellId"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_a9b40123",
+    "visible": false,
+    "nodes": 31,
+    "auto": 29,
+    "meshes": 26,
+    "hiddenBelow": 3,
+    "ownedWalk": false,
+    "ms": 0.003,
+    "userDataKeys": [
+     "envCellId"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_a9b40162",
+    "visible": false,
+    "nodes": 28,
+    "auto": 26,
+    "meshes": 25,
+    "hiddenBelow": 2,
+    "ownedWalk": false,
+    "ms": 0.003,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_a9b4016a",
+    "visible": true,
+    "nodes": 43,
+    "auto": 41,
+    "meshes": 40,
+    "hiddenBelow": 0,
+    "ownedWalk": false,
+    "ms": 0.003,
+    "userDataKeys": [
+     "envCellId"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "server_7a9b3ffe_Edda Coleward",
+    "visible": true,
+    "nodes": 35,
+    "auto": 35,
+    "meshes": 21,
+    "hiddenBelow": 0,
+    "ownedWalk": true,
+    "ms": 0.0025,
+    "userDataKeys": [
+     "acObjectBuildSig",
+     "acInCell",
+     "acLandCell",
+     "soundTableId",
+     "acPhysicsState",
+     "acDrawGate"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "server_8000050e_Town Crier",
+    "visible": true,
+    "nodes": 38,
+    "auto": 38,
+    "meshes": 23,
+    "hiddenBelow": 2,
+    "ownedWalk": true,
+    "ms": 0.0025,
+    "userDataKeys": [
+     "acObjectBuildSig",
+     "acInCell",
+     "acLandCell",
+     "soundTableId",
+     "acPhysicsState",
+     "acDrawGate"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "server_7a9b46a9_Contract Broker",
+    "visible": false,
+    "nodes": 35,
+    "auto": 35,
+    "meshes": 17,
+    "hiddenBelow": 1,
+    "ownedWalk": true,
+    "ms": 0.0025,
+    "userDataKeys": [
+     "acObjectBuildSig",
+     "acInCell",
+     "acLandCell",
+     "soundTableId",
+     "acPhysicsState",
+     "acDrawGate"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_a9b40101",
+    "visible": true,
+    "nodes": 26,
+    "auto": 24,
+    "meshes": 22,
+    "hiddenBelow": 0,
+    "ownedWalk": false,
+    "ms": 0.0025,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_a9b40108",
+    "visible": true,
+    "nodes": 21,
+    "auto": 19,
+    "meshes": 20,
+    "hiddenBelow": 10,
+    "ownedWalk": false,
+    "ms": 0.0025,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_aab50100",
+    "visible": true,
+    "nodes": 34,
+    "auto": 32,
+    "meshes": 31,
+    "hiddenBelow": 15,
+    "ownedWalk": false,
+    "ms": 0.0025,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_aab30107",
+    "visible": false,
+    "nodes": 32,
+    "auto": 30,
+    "meshes": 23,
+    "hiddenBelow": 5,
+    "ownedWalk": false,
+    "ms": 0.0025,
+    "userDataKeys": [
+     "envCellId"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_a7b40100",
+    "visible": false,
+    "nodes": 29,
+    "auto": 27,
+    "meshes": 22,
+    "hiddenBelow": 4,
+    "ownedWalk": false,
+    "ms": 0.0025,
+    "userDataKeys": [
+     "envCellId"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "server_80000553_Flinrala Ryndmad",
+    "visible": false,
+    "nodes": 39,
+    "auto": 39,
+    "meshes": 23,
+    "hiddenBelow": 3,
+    "ownedWalk": true,
+    "ms": 0.002,
+    "userDataKeys": [
+     "acObjectBuildSig",
+     "acInCell",
+     "acLandCell",
+     "soundTableId",
+     "acPhysicsState",
+     "acDrawGate"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "server_7a9b4026_Sedor Wystan the Blacksmith",
+    "visible": true,
+    "nodes": 80,
+    "auto": 5,
+    "meshes": 44,
+    "hiddenBelow": 18,
+    "ownedWalk": true,
+    "ms": 0.002,
+    "userDataKeys": [
+     "acObjectBuildSig",
+     "acInCell",
+     "acLandCell",
+     "soundTableId",
+     "acPhysicsState",
+     "acDrawGate"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_a9b40104",
+    "visible": true,
+    "nodes": 19,
+    "auto": 17,
+    "meshes": 18,
+    "hiddenBelow": 0,
+    "ownedWalk": false,
+    "ms": 0.002,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_a9b4013f",
+    "visible": false,
+    "nodes": 28,
+    "auto": 26,
+    "meshes": 27,
+    "hiddenBelow": 1,
+    "ownedWalk": false,
+    "ms": 0.002,
+    "userDataKeys": [
+     "envCellId"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_a9b40141",
+    "visible": false,
+    "nodes": 28,
+    "auto": 26,
+    "meshes": 27,
+    "hiddenBelow": 1,
+    "ownedWalk": false,
+    "ms": 0.002,
+    "userDataKeys": [
+     "envCellId"
+    ]
+   }
+  ],
+  "visibleTotals": {
+   "nodes": 2732,
+   "ms": 0.178
+  },
+  "hiddenTotals": {
+   "nodes": 4052
+  }
+ }
+}

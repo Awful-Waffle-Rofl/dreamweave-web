@@ -110,6 +110,8 @@ export const EXIT_REFUSED = 3;
 
 export interface LiveSession {
   page: PerfPage;
+  /** The Playwright page behind `page` (Edge session only), for a tool that needs CDP (a CPU profile). Absent on the Firefox lane. */
+  rawPage?: unknown;
   close(): Promise<void>;
   /** Set by a Firefox session only (the Edge session leaves it out, so an Edge run's ablate.json is unchanged): who measured, and the performance.now() step the timer check saw (us). */
   browser?: BrowserIdentity;
@@ -311,10 +313,10 @@ const NOTES = [
   'the CI and the floor cover slice-to-slice variation inside this ONE session only; they say nothing about session-to-session variation. Use perf-ab for any cross-session claim.',
   'context holds counts (draw calls, triangles, apply info): never cost.',
   'a refused row failed its control (the effect was not observed, or the base quantity was already 0), did not restore what it touched, or had a stub replaced by the game mid-slice; it has no deltas. A row with vacuous: true was refused only because its base quantity was 0 (nothing to remove at this place): data about the place, and it does not change the exit code.',
-  'kinds whose roots are top-level scene children (pooled scenery, statics and buildings, server objects, terrain pools, the retail sky) shed their matrix walk AND their draw submission; particles and the Veil are nested and shed only the submission.',
+  'kinds whose roots are top-level scene children (pooled scenery, statics and buildings, terrain pools, the retail sky) shed their matrix walk AND their draw submission; particles are nested and shed only the submission. Server objects are not scene nodes (C1b-3f-5): objects.hidden closes the draw gate of their records, so acgl2 files and draws none of them (the frame shed is acgl2\'s, not a three matrix walk).',
   'objects.anim stubs ALL of ServerObjectManager.updateAnimations: creature sequences, the local player\'s animation, remote physics, projectiles and default animations. objects.anim.remote keeps the local player\'s.',
   'known limitation: a pooled root that was visible at apply and that the game hides mid-slice is shown again by revert (indistinguishable from the ablation\'s own hide); objects.hidden is protected because its revert has the game re-derive visibility.',
-  'objects.hidden replaces ServerObjectManager.applyVisibility while applied: the frame loop re-derives every object\'s mesh.visible each frame (updateInteriorVisibility), which showed the hidden meshes again in the first live run. For a remote object the replacement hides the mesh and skips the real call (the real call would set visible true and the hidden-subtree matrix skip would then walk the stale subtree in the stream phase), so the row sheds draw submission, the matrix walk and applyVisibility\'s per-object cost, plus every per-frame consumer that gates on mesh.visible (nametags, quest markers, picking, weapon lights). The other hidden kinds rely on the game not rewriting `visible`; their control refuses the row when it does.',
+  'objects.hidden replaces ServerObjectManager.applyVisibility while applied: the frame loop re-derives every object\'s draw gate (record.drawn, C1b-3f-5) each frame (updateInteriorVisibility), which opened the gate again in the first live run. For a remote object with parts the replacement closes the gate and skips the real call, so the row sheds acgl2\'s filing and drawing of the object, applyVisibility\'s per-object cost, plus every per-frame consumer that gates on the draw gate (nametags, quest markers, picking, weapon lights). The other hidden kinds rely on the game not rewriting `visible`; their control refuses the row when it does.',
   'renderer is the WebGL renderer string (UNMASKED_RENDERER_WEBGL), canvas size and DPR the run measured on; a software rasteriser is refused. baseWorkMs is the base work ms per frame, the scale the deltas sit against. attended: true means the owner was at the machine (idle minimum 0).',
   'a row with a `meter` (chat.append.off) pays a cost OUTSIDE the frame loop, which the per-frame work metric cannot see: its row carries the meter\'s readings for the base arm beside the ablated arm (lines per second, ms inside the real call, long-animation-frame and long-task totals) and the rAF and frame-interval p50/p95 of both arms; read those, not `work`, for such a row.',
   'a COMBAT scenario (population.combat) is a moving crowd by design: the stationarity refusal is replaced by a combat gate (at least 5 creatures in melee range in every slice, ' + COMBAT_CHAT_RULE_TEXT + ', and the crowd at its planned size throughout), `combat` in ablate.json records it, and `crowd` keeps the standing-crowd reading as information only. A combat number is never comparable with a standing one.',
@@ -615,7 +617,7 @@ async function openLiveSession(s: PerfScenario): Promise<LiveSession> {
   const { browser, page } = await enterWorld({ url, role: 'perf', cb: 'perf-ablate', needsStaff: true, timing: true, viewport: LIVE_VIEWPORT, ...sessionArgs() });
   closeOwnPageWithBrowser(browser, page);
   // close() closes our page and drops the browser connection, so the lock held by runLive outlives the session.
-  return { page: { evaluate: (js: string) => page.evaluate(js), waitForTimeout: (ms: number) => page.waitForTimeout(ms) }, close: async () => { await browser.close().catch(() => undefined); } };
+  return { page: { evaluate: (js: string) => page.evaluate(js), waitForTimeout: (ms: number) => page.waitForTimeout(ms) }, rawPage: page, close: async () => { await browser.close().catch(() => undefined); } };
 }
 
 /** The Firefox lane's session: the lab Firefox over BiDi (perf-session-firefox: the timer check and the exit-code mapping live there), the same URL and viewport as the Edge one. */

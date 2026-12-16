@@ -7,8 +7,6 @@
  * options all come from real game data — nothing is hardcoded.
  */
 
-import * as THREE from 'three';
-import { authoredMaterialCopy, morphTranslucencyToOriginal, drawAllParts } from '../models/ObjectTranslucency.js';
 // CORE.17.k.b.b.a.f — the attribute sliders' geometry lives in
 // ui/ChargenAttributeSliders.ts (p134 = value × 0.01 over the 0x100002ea
 // scrollbar's active width); ATTRIBUTE_MAX is no longer read here.
@@ -20,13 +18,11 @@ import { SPELLBOOK_FILTERS_DEFAULT, isSpellbookFilteredOut, spellbookLevelBit, s
 import { MagicSchool, magicSchoolColor, magicSchoolColorRGBA, LUMINANCE_MIN_LEVEL, getAppropriateName, StartingTown, SPELL_COMPONENT_DID_MAPPER_ID } from '@ac/shared';
 import { contractProgressText, contractTimedText, contractRepeatLeft, type ContractTiming } from '@ac/shared';
 import { TeleportAnimation, TeleportAnimState, PORTAL_SPACE_NOTICE, worldViewDistanceRatio } from '../effects/PortalSpaceModel.js';
-import { portalSpaceHookSound } from '../effects/PortalSpaceRenderer.js';
-import { createPortalSpaceTunnel, type PortalSpaceTunnel } from '../dreamweave/perf/portalTunnelFactory.js';
-import { PortalTunnelReveal } from '../dreamweave/perf/PortalTunnelReveal.js';
+import { PortalAnimClock, loadPortalAnimation, portalSpaceHookSound } from '../effects/PortalSpaceClock.js';
 import { getAllegianceRankTitle, getDefaultCombatMode, encodeWindows1252, characterCreateErrorToken, characterCreateErrorFallbackText, playerText, CharacterGenerationVerificationResponse } from '@ac/shared';
 import type { ChargenBlockReason } from '../telemetry/PreworldReporter.js';
 import { SHIPPED_DEFAULT_LANDSCAPE_DRAW_DISTANCE } from '../world/LandscapeDrawDistance.js';
-import { RETAIL_DEGRADE_PREFS } from '../models/DegradeLod.js';
+import { RETAIL_DEGRADE_PREFS } from '@ac/world-geom/degrade.js';
 import { horizontalListCellCount } from '../world/OpenContainerTracker.js';
 import { getFellowshipXpShareDisplayPercent, deltaTimeToString } from '@ac/shared';
 import { ChatMessageType } from '@ac/shared';
@@ -345,20 +341,17 @@ import {
   AppearanceViewController, APPEARANCE_LAYOUT, APPEARANCE_PAGE_ROOT, APPEARANCE_VIEW_GROUP_ELEMENT,
   APPEARANCE_VIEW_GROUP_RECT, APPEARANCE_VIEW_BUTTONS, APPEARANCE_VIEW_BUTTON_MEDIA, CHARGEN_PAGE_Y_OFFSET,
   CREATURE_MODE_FOV_DEGREES, CHARGEN_VIEW_LIGHT_INTENSITY, CHARGEN_VIEW_LIGHT_DIRECTION,
-  acToThree, distantLightPosition, headingToModelYaw, viewButtonStateId, APPEARANCE_INITIAL_HEADING,
+  acToThree, headingToModelYaw, viewButtonStateId, APPEARANCE_INITIAL_HEADING,
   type ViewButtonKey,
 } from './ChargenAppearanceView.js';
-import { mirrorCameraX } from '../scene/WorldMirror.js';
-import { buildCreatureModeScene, renderSceneToCanvas, rendererContextLost } from './CreatureViewRender.js';
+import { ExamineAcgl2View } from './ExamineCreatureView.js';
 import { BarberModel, BARBER_STRINGS, type BarberData, type BarberApplyResult } from './BarberModel.js';
 import { BarberPanel, barberPreviewRenderer } from './BarberPanel.js';
 import { PreviewBuildHold } from './PreviewBuildHold.js';
+import { lookToFigure } from './CharacterLookFigure.js';
+import { blankViewCanvas, type CreatureView, type CreatureFigure } from '../dreamweave/acgl2/creatureViews.js';
 import { ChargenPrefetcher, chargenAppearanceIds } from '../models/ChargenPrefetch.js';
 import { AppearanceManager } from '../models/AppearanceManager.js';
-import {
-  buildCreatureModeCamera, examineCameraPosition, threeBoxToAc,
-  EXAMINE_HEADING_DEG, EXAMINE_LIGHT_DIRECTION, EXAMINE_LIGHT_INTENSITY, copyRenderTargetToImageData,
-} from './CreatureViewCamera.js';
 import { ChargenViewAnimator, PaperdollPoser, SummaryViewObject, loadChargenDidMapper, resolveChargenAnimationDids } from './ChargenViewAnimation.js';
 import {
   attributeStateId, sliderPositionForValue, sliderWidgetX, sliderBarWidth, sliderValueFromPosition,
@@ -381,11 +374,8 @@ import {
 import type { ChargenRandomSource } from './ChargenRandomize.js';
 import type { ChargenRollDeps, AppearanceState } from './CharacterCreate.js';
 import type { ClothingColorCounts } from './ChargenRandomize.js';
-import type { CharacterModelBuilder } from '../models/CharacterModelBuilder.js';
+import type { CharacterModelBuilder, CharacterLook } from '../models/CharacterModelBuilder.js';
 import { restoreWizardVerdict, snapshotWizard, type ChargenWizardSnapshot } from './ChargenDraft.js';
-import { currentObjectAmbientScale, setCellLighting } from '../models/RetailLighting.js';
-import { stripClonedObjectLights } from '../effects/ObjectLights.js';
-import { stripHeldCopies } from '../models/WieldedItemVisual.js';
 import { reconcileKeyedChildren, replaceIfChanged, type KeyedEl } from './InventoryPanelInPlace.js';
 import { PAPERDOLL_LOOK_SETTLE_MS, paperdollRedrawVerdict, wornLookSigs, type PaperdollLookState } from './PaperdollRedrawGate.js';
 import { textureSamplerPrefs } from '../models/TextureSamplerPrefs.js';
@@ -452,15 +442,13 @@ import {
   loadUiChatFontsMapper, resolveChatFontDid, RETAIL_DEFAULT_CHAT_FONT_FACE, RETAIL_DEFAULT_CHAT_FONT_SIZE,
   RETAIL_DEFAULT_CHAT_FONT_DID, isChatFontChoiceValid,
 } from './ChatFont.js';
-import { withoutViewerFade } from '../scene/ViewerFade.js';
-import { cloneLiveCharacter } from '../dreamweave/perf/objectBatch/ObjectBatchRegistry.js';
-import { buildPaperdollCamera, paperdollFigureRotationY, PAPERDOLL_AMBIENT, PAPERDOLL_DISTANT_LIGHT, PAPERDOLL_LIGHT_DIRECTION } from './PaperdollFraming.js';
+import { resolvePaperdollCamera, PAPERDOLL_DISTANT_LIGHT, PAPERDOLL_HEADING_DEG, PAPERDOLL_LIGHT_DIRECTION } from './PaperdollFraming.js';
 import {
   loadPaperdollHitTestDid, paperdollItemAt, partSelectionFlipLevels, partsForSelectionMask, selectionMaskFromObject,
   type HitTestImage, type WornPlacement,
 } from './PaperdollHitTest.js';
-import { applyLightingLevels, SELECTION_FLIP_TIME, type LightingLevels } from '../world/SelectionLighting.js';
-import { collectPartObjects } from '../animation/AnimatedEntity.js';
+import { SELECTION_FLIP_TIME, type LightingLevels } from '../world/SelectionLighting.js';
+import { resolveSetupParts } from '@ac/world-geom/setupParts.js';
 import { calendarFromClock, formatCalendarDate, formatCalendarTime, type CalendarGameTime } from '../derethTime.js';
 // FAITHFUL.480 — UITextureLoader import removed (was used only by the
 // just-dropped orphan field assignment).
@@ -825,8 +813,8 @@ export const AC_COLORS = {
   black: '#000000',
   // Loading / portal-space transition screen
   // GAP.81: was an invented navy '#080e18' with no citation. showPortalSpace()
-  // fills this behind the PortalSpaceRenderer 3D canvas (visible only briefly
-  // before it mounts, or if it fails to load) -- PortalSpaceRenderer itself
+  // fills this behind the tunnel (visible only briefly
+  // before it mounts, or if it fails to load) -- the tunnel viewport itself
   // already establishes (DAT surface 0x050001B2 + era-correct EoL reference
   // video, see VISUAL2.1/tests/verify-portal-space-funnel.ts) a pure BLACK
   // scene.background/clearColor for the void the tunnel walls recede into.
@@ -1442,6 +1430,11 @@ export interface PlayerStateLike {
  * geometry so the fill code and the tests address one shape.
  */
 /** Which chargen 3D view a render is for, and (appearance) the Start / StopAnimation call in force. */
+/** Ticks between offers of a refused chargen figure. */
+const CHARGEN_FIGURE_RETRY_TICKS = 30;
+interface ChargenAcglSlot {
+  view: CreatureView | null; hold: PreviewBuildHold<CharacterLook>; look: CharacterLook | null; figure: CreatureFigure | null; figureOk: boolean; retryWait: number; bound: boolean;
+}
 interface ChargenViewAnim { view: 'appearance' | 'summary'; idle: boolean; key: string }
 
 interface SlumlordSurface {
@@ -1643,6 +1636,14 @@ interface FloatyChatInstance {
   historyIndex: number;
 }
 
+/** The same blink parts: both the whole figure (null), or the same Setup part indexes in the same order. */
+function sameParts(a: readonly number[] | null, b: readonly number[] | null): boolean {
+  if (a === null || b === null) return a === b;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
 export class GameUI {
   private container: HTMLElement;
   private uiManager: UIManager;
@@ -1708,21 +1709,20 @@ export class GameUI {
    */
   pinCaretBlink(pinned = true): void { pinCaretBlink(pinned); }
   private chargenSummaryObject: SummaryViewObject | null = null;
-  /** VISUAL.155 — the cached preview scene (model rebuilt only when appearance changes). */
-  private chargenPreviewScene: THREE.Scene | null = null;
   /** CORE.17.k.b.b.a.c — gmCGSummaryPage::m_bNameEntered: the name field has been typed in (the prompt is gone). */
   private chargenNameEntered = false;
   /** RECON.dom-chrome-sweep.b — the chargen page's DatEditFields, released on each re-render. */
   private chargenEditFields: DatEditFieldHandle[] = [];
-  private chargenPreviewCamera: THREE.PerspectiveCamera | null = null;
-  private chargenPreviewModel: THREE.Group | null = null;
   /**
-   * UX.chargen-preview-no-placeholder — the chargen views keep their last
-   * complete figure while a new choice's streamed files land (PreviewBuildHold).
+   * A4.8c.5 - the acgl2 creature view of each chargen canvas (appearance page, summary page): opened lazily by the first draw that finds the seam, closed with
+   * the session. `look` is the last complete look (the figure follows it); a view that was closed or refused is asked for again by the draw's reopen rule.
    */
-  private readonly chargenPreviewHold = new PreviewBuildHold<THREE.Group>();
-  /** A figure the hold swapped in that no view has bound its animator to yet. */
-  private chargenPreviewUnbound = false;
+  private readonly chargenAcgl: Record<'appearance' | 'summary', ChargenAcglSlot> = {
+    appearance: { view: null, hold: new PreviewBuildHold<CharacterLook>(), look: null, figure: null, figureOk: false, retryWait: 0, bound: false },
+    summary: { view: null, hold: new PreviewBuildHold<CharacterLook>(), look: null, figure: null, figureOk: false, retryWait: 0, bound: false },
+  };
+  /** `setCamera` takes AC axes: one tuple, rewritten per draw. */
+  private readonly chargenAcglCamera: [number, number, number] = [0, 0, 0];
   /** Streamed misses inside the hold's builds (the hold retries them itself; the page repaint must not). */
   private chargenHoldMisses = 0;
   /** UX.chargen-preview-no-placeholder — the background warm of the chargen choices (streamed DATs only). */
@@ -1875,34 +1875,12 @@ export class GameUI {
   setUIHost(host: UIHost | null): void {
     this.uiHost = host;
     this.chargenPrefetcher = null;
-    this.watchRendererContext(host?.renderer?.domElement ?? null);
   }
-
-  /** The canvas whose `webglcontextrestored` redraws the offscreen views, and its listener's remover. */
-  private rendererContextCanvas: HTMLCanvasElement | null = null;
-  private unwatchRendererContext: (() => void) | null = null;
 
   /**
-   * BUG.chargen-preview-blank — the chargen / summary / barber / paperdoll /
-   * examine views are one-shot renders through the shared renderer into 2D
-   * canvases, redrawn only when their page changes. While the context is
-   * lost (a GPU reset) a render draws nothing; when THREE restores it the
-   * world loop redraws itself but those views stayed blank until the next
-   * click. Redraw them on `webglcontextrestored`.
+   * Redraw every open offscreen view. The views are one-shot draws into 2D canvases and refuse while the context is lost, so main.ts calls this once acgl2 has finished its own
+   * `webglcontextrestored` handling (`installAcgl2`'s `onRestored`); a listener of GameUI's own on the canvas would run before acgl2's and blank every view.
    */
-  private watchRendererContext(canvas: HTMLCanvasElement | null): void {
-    if (canvas === this.rendererContextCanvas) return;
-    this.unwatchRendererContext?.();
-    this.unwatchRendererContext = null;
-    this.rendererContextCanvas = canvas;
-    if (!canvas?.addEventListener) return;
-    const self = new WeakRef(this);
-    const restored = (): void => { self.deref()?.redrawRendererViews(); };
-    canvas.addEventListener('webglcontextrestored', restored);
-    this.unwatchRendererContext = () => canvas.removeEventListener('webglcontextrestored', restored);
-  }
-
-  /** Redraw every open offscreen view (the renderer's context came back). */
   redrawRendererViews(): void {
     const step = (label: string, fn: () => void): void => {
       try { fn(); } catch (e) { console.warn(`[GameUI] ${label} redraw after context restore failed`, e); }
@@ -1912,11 +1890,11 @@ export class GameUI {
     step('barber', () => this.barberPanel?.paint());
     step('paperdoll', () => this.onPlayerObjDescChanged());
     const examine = this.examinePreviewLast;
-    if (examine?.canvas.isConnected) step('examine', () => this.renderExaminePreview(examine.canvas, examine.model));
+    if (examine?.canvas.isConnected) step('examine', () => this.renderExaminePreview(examine.canvas));
   }
 
-  /** The examine viewport's last figure (redrawn when the renderer's context comes back). */
-  private examinePreviewLast: { canvas: HTMLCanvasElement; model: THREE.Group } | null = null;
+  /** The examine viewport's canvas (redrawn when the renderer's context comes back). */
+  private examinePreviewLast: { canvas: HTMLCanvasElement } | null = null;
 
   // DAT asset references
   private portalDb: DatDatabase | null;
@@ -2371,13 +2349,13 @@ export class GameUI {
    * PERF.inventory-equip-rebuild - the worn armor / cloak and look of the last own ObjDescEvent the gate decided,
    * on the figure it was decided for (PaperdollRedrawGate: judged per event, not per draw). Null = none yet.
    */
-  private paperdollBasis: { model: object | null; state: PaperdollLookState } | null = null;
-  /** The figure (uiHost.playerModel) the portrait was last drawn from: another figure (a relog) is a new look. */
-  private paperdollDrawnModel: object | null = null;
+  private paperdollBasis: { model: number; state: PaperdollLookState } | null = null;
+  /** The figure (uiHost.playerFigure()) the portrait was last drawn from: another figure (a relog) is a new look. */
+  private paperdollDrawnModel: number = 0;
   /** The texture-sampling state the portrait was last drawn with (paperdollSamplingKey); null = never drawn. */
   private paperdollDrawnSampling: string | null = null;
   /** The last plain (no part blink) portrait canvas, shown again by a panel rebuild while the look is the same (showPaperdollPortrait). */
-  private paperdollCanvasCache: { canvas: HTMLCanvasElement; model: object; heritage: number; lookKey: string | null; sampling: string } | null = null;
+  private paperdollCanvasCache: { canvas: HTMLCanvasElement; model: number; heritage: number; lookKey: string | null; sampling: string } | null = null;
   /** The debounced check after an Enhanced Graphics change (checkPaperdollSampling). */
   private paperdollGfxTimer: ReturnType<typeof setTimeout> | null = null;
   /** The own figure's ObjDesc content key from its last ObjDescEvent (main.ts applyPlayerAppearance); null = not known. */
@@ -2413,6 +2391,11 @@ export class GameUI {
   // CORE.17.m — HeritageGroup of the paperdoll figure (camera table).
   private paperdollHeritage = 0;
   private paperdollPoser: PaperdollPoser | null = null;
+  /** A4.8c.3: the paperdoll's acgl2 view (one per portrait canvas), what it was last set up with, and the parts a blink has lit on it. */
+  private paperdollView: CreatureView | null = null;
+  private paperdollViewCanvas: HTMLCanvasElement | null = null;
+  private paperdollViewSet: { view: CreatureView; setupId: number; objScale: number; desc: unknown; appearance: unknown; heritage: number } | null = null;
+  private readonly paperdollViewLit: { on: boolean; parts: number[] | null } = { on: false, parts: null };
   // CORE.17.o — main-pack ItemsCapacity (layout 0x21000021 el 0x100001c6
   // prop 0x10000015 = 102 = ACE player default) — the grid's fixed cell count.
   private inventoryItemsCapacity = 102;
@@ -4742,7 +4725,7 @@ export class GameUI {
       0x06005f40, 0x06005f41, // Mana text states
       // Book page-menu row 0x21000043:0x10000478 — tile, hover (state 6)
       0x06001276, 0x0600127a,
-      // Portal space textures now loaded directly by PortalSpaceRenderer via TextureManager
+      // Portal space textures are acgl2's (the tunnel's model library loads them)
     ];
   }
 
@@ -4865,8 +4848,6 @@ export class GameUI {
     if (this.chatFontPending) this.applyChatFont();
     // The open map's picture, streamed in late from the world set.
     if (this.mapImageMissed && this.mapCanvas?.isConnected) this.loadMapImage();
-    // An open portal-space tunnel built without its teleport object / animation.
-    this.portalSpaceRenderer?.rebuildIfIncomplete();
     for (const [holder, build] of [...this.pendingIconEls]) {
       this.pendingIconEls.delete(holder);
       if (!holder.isConnected) continue;
@@ -6305,10 +6286,12 @@ export class GameUI {
   /* ================================================================ */
 
   showCharacterSelect(characters: CharacterSlot[] = [], slotCount?: number, opts: { selectId?: string } = {}): void {
+    this.closePaperdollView(); // logout: the doll's figure leaves the world's band
     // MakeDialogInCurrentUI dialogs belong to the UI they were made in: a
     // server PopupString from the world (the Society Greeter's welcome) goes
     // with gmGamePlayUI at logoff, as UIFlow::UseNewMode destroys it.
     this.closePopupStringDialogs();
+    this.barberPanel?.close();
     // UIPersistantData::m_iidSelectedAvatar outlives the screen: the
     // gmCharacterManagementUI ctor @ 004ec8f0 restores it into
     // m_iidSelectedCharacter (:226815) before RebuildCharacterList, so the
@@ -6875,10 +6858,10 @@ export class GameUI {
   }
 
   // ── Portal Space transition ─────────────────────────────────────
-  private portalSpaceOverlay: HTMLDivElement | null = null;
-  /** Hides a worker-drawn tunnel's overlay until its first frame is drawn (dreamweave/perf/PortalTunnelReveal.ts). */
-  private readonly tunnelReveal = new PortalTunnelReveal();
-  private portalSpaceRenderer: PortalSpaceTunnel | null = null;
+  /** The tunnel is mounted: its acgl2 viewport is open (UIHost.portalTunnel) and its animation clock runs. */
+  private tunnelMounted = false;
+  /** The tunnel animation's clock and hooks (the drone); the frames are drawn by acgl2. */
+  private readonly portalAnimClock = new PortalAnimClock();
   private envCellRenderer: import('../world/EnvCellRenderer.js').EnvCellRenderer | null = null;
 
   /**
@@ -6889,19 +6872,11 @@ export class GameUI {
     this.envCellRenderer = envCellRenderer;
   }
 
-  // VISUAL2.1 — the portal-space transition is rebuilt to render the real DAT
-  // funnel mesh (Setup 0x02000306) via the SetupModelRenderer, not a rock-tunnel
-  // EnvCell flythrough. Injected from main.ts.
-  private psSetupModelRenderer: import('../models/SetupModelRenderer.js').SetupModelRenderer | null = null;
-  setSetupModelRenderer(r: import('../models/SetupModelRenderer.js').SetupModelRenderer | null): void {
-    this.psSetupModelRenderer = r;
-  }
-
   /**
    * The teleport ("portal space") animation — gmSmartBoxUI's state machine,
    * ported in effects/PortalSpaceModel.ts (TeleportAnimation), drawn by
-   * effects/PortalSpaceRenderer.ts (the retail Setup 0x02000306 + Animation
-   * 0x030005AC CreatureMode viewport).
+   * acgl2's portal tunnel (the retail Setup 0x02000306 + Animation
+   * 0x030005AC CreatureMode viewport; UIHost.portalTunnel).
    *
    * - showPortalSpace() = BeginTeleportAnimation(TAS_TUNNEL) @ 004d6300: the
    *   tunnel replaces the world at once (SmartBox::Hide), Sound_UI_EnterPortal
@@ -6946,9 +6921,9 @@ export class GameUI {
     // BeginTeleportAnimation hides the SmartBox at once. With no world frame on the canvas (a login) the page's
     // #111 is all that shows until the loop's next pass mounts the overlay, so mount it now, once; that pass's
     // tunnelShown then skips its own mount. A pinned still mounts on its own pass, at the pinned time.
-    if (!this.pinningPortalSpace && this.portalSpaceOverlay === null && this.uiHost?.worldFramePresented?.() === false) {
+    if (!this.pinningPortalSpace && !this.tunnelMounted && this.uiHost?.worldFramePresented?.() === false) {
       this.mountPortalSpaceTunnel();
-      this.tunnelMountedAhead = this.portalSpaceOverlay !== null;
+      this.tunnelMountedAhead = this.tunnelMounted;
     }
   }
 
@@ -7082,15 +7057,17 @@ export class GameUI {
     }
     // PERF.firefox-cover-compile-stall - an arrival's tunnel waits (up to TELEPORT_ANIM_WARM_HOLD_MAX_TIME, 30 s) for the world's GPU warm; a logoff's never.
     const holdForWarm = !this.logOffFadeRunning && (this.uiHost?.portalTunnelHold?.() ?? false);
-    const f = this.teleportAnim.update(now, this.portalSpaceRenderer?.animFrame ?? 0, holdForWarm);
+    const f = this.teleportAnim.update(now, this.tunnelMounted ? this.portalAnimClock.frame : 0, holdForWarm);
     if (f.tunnelShown) {
-      if (this.tunnelMountedAhead && this.portalSpaceOverlay !== null) this.tunnelMountedAhead = false;
+      if (this.tunnelMountedAhead && this.tunnelMounted) this.tunnelMountedAhead = false;
       else this.mountPortalSpaceTunnel();
     }
     if (f.postNotice) this.displayErrorText(PORTAL_SPACE_NOTICE);
-    if (this.portalSpaceRenderer && f.tunnelVisible) {
-      this.portalSpaceRenderer.setView(f.rollDeg, f.viewDistanceRatio);
-      this.portalSpaceRenderer.render();
+    if (this.tunnelMounted && f.tunnelVisible) {
+      const clock = this.portalAnimClock;
+      clock.anim ??= loadPortalAnimation(this.uiPortalDb); // a streamed dat that had not landed at the mount
+      clock.runHooks();
+      this.uiHost?.portalTunnel?.setView(clock.clock(), f.rollDeg, f.viewDistanceRatio, this.uiHost.gameFov);
     }
     // Outside the tunnel the override moves the WORLD view (SmartBox::
     // SetOverrideFovDistance): the world fade-in zoom. Under the fade-out the
@@ -7119,58 +7096,29 @@ export class GameUI {
    */
   private mountPortalSpaceTunnel(): void {
     this.unmountPortalSpaceTunnel();
-    const overlay = document.createElement('div');
-    overlay.id = 'portal-space-tunnel';
-    this.portalSpaceOverlay = overlay;
-    Object.assign(overlay.style, {
-      position: 'fixed', top: '0', left: '0', width: '100%', height: '100%',
-      background: '#000', zIndex: zLayer(ZLayer.PORTAL_TUNNEL),
-    });
-    document.body.appendChild(overlay);
-    try {
-      const psRenderer = createPortalSpaceTunnel(
-        window.innerWidth, window.innerHeight,
-        this.psSetupModelRenderer, this.uiPortalDb, this.uiHost?.gameFov,
-        { snapshot: () => this.teleportAnim.snapshot(), pinned: () => this.portalClockPinned },
-      );
-      this.portalSpaceRenderer = psRenderer;
-      Object.assign(psRenderer.domElement.style, {
-        position: 'absolute', top: '0', left: '0', width: '100%', height: '100%',
-      });
-      overlay.insertBefore(psRenderer.domElement, overlay.firstChild);
-      psRenderer.clock = () => this.portalClock() * 1000;
-      // The tunnel animation's sound hook is the portal-space drone (see
-      // PortalSpaceRenderer); an effect sound, from the teleport object.
-      psRenderer.onHook = (hook) => {
-        const snd = portalSpaceHookSound(hook, this.soundPlayer?.effectsVolume ?? 1);
-        if (snd && this.soundPlayer) void this.soundPlayer.playFromCenter(snd.waveId, snd.volume, 'effects');
-      };
-      psRenderer.startAnimation();
-      // No world frame on the canvas yet (a login): nothing to freeze under the overlay, so it shows at once.
-      this.tunnelReveal.mount(overlay, psRenderer, this.uiHost?.worldFramePresented?.() ?? true);
-    } catch (err) {
-      this.tunnelReveal.unmount();
-      console.error('[AC] Portal space renderer failed:', err);
-    }
-    const onResize = () => this.portalSpaceRenderer?.resize(window.innerWidth, window.innerHeight);
-    window.addEventListener('resize', onResize);
-    (overlay as unknown as { _resizeCleanup?: () => void })._resizeCleanup = onResize;
+    this.tunnelMounted = true;
+    // The tunnel is drawn on acgl2's canvas (UIHost.portalTunnel, once per frame by main.ts), under the HUD; there is no overlay element. Without
+    // acgl2 it is absent and the world is blank behind the failure notice.
+    const clock = this.portalAnimClock;
+    clock.clock = () => this.portalClock() * 1000;
+    clock.anim = loadPortalAnimation(this.uiPortalDb);
+    // The tunnel animation's sound hook is the portal-space drone (see PortalSpaceClock); an effect sound, from the teleport object.
+    clock.onHook = (hook) => {
+      const snd = portalSpaceHookSound(hook, this.soundPlayer?.effectsVolume ?? 1);
+      if (snd && this.soundPlayer) void this.soundPlayer.playFromCenter(snd.waveId, snd.volume, 'effects');
+    };
+    const now = clock.clock();
+    clock.start(now);
+    this.uiHost?.portalTunnel?.open(now);
   }
 
   private unmountPortalSpaceTunnel(): void {
     this.tunnelMountedAhead = false;
-    this.tunnelReveal.unmount();
-    if (this.portalSpaceRenderer) {
-      this.portalSpaceRenderer.dispose();
-      this.portalSpaceRenderer = null;
-    }
-    if (this.portalSpaceOverlay) {
-      const overlay = this.portalSpaceOverlay;
-      const onResize = (overlay as unknown as { _resizeCleanup?: () => void })._resizeCleanup;
-      if (onResize) window.removeEventListener('resize', onResize);
-      overlay.remove();
-      this.portalSpaceOverlay = null;
-    }
+    this.tunnelMounted = false;
+    this.portalAnimClock.stop();
+    this.portalAnimClock.anim = null;
+    this.portalAnimClock.onHook = null;
+    this.uiHost?.portalTunnel?.close();
   }
 
   /**
@@ -7191,7 +7139,7 @@ export class GameUI {
    * seeing no cover, had not started.
    */
   private get tunnelUp(): boolean {
-    if (this.portalSpaceOverlay !== null) return true;
+    if (this.tunnelMounted) return true;
     const s = this.teleportAnim.state;
     return s === TeleportAnimState.Tunnel || s === TeleportAnimState.TunnelContinue;
   }
@@ -7210,13 +7158,12 @@ export class GameUI {
   }
 
   /**
-   * The tunnel has begun but is not on screen yet: the overlay is not mounted,
-   * or is hidden until a worker-drawn tunnel's first frame
-   * (PortalTunnelReveal). The world canvas must keep its last frame meanwhile,
-   * so main.ts holds the renderer warm-up (its passes draw into that canvas).
+   * The tunnel has begun but is not mounted yet. The world canvas must keep
+   * its last frame meanwhile, so main.ts holds the renderer warm-up (its
+   * passes draw into that canvas).
    */
   get portalTunnelRevealPending(): boolean {
-    return this.tunnelUp && !(this.portalSpaceOverlay !== null && this.tunnelReveal.shown);
+    return this.tunnelUp && !this.tunnelMounted;
   }
 
   get worldHiddenByPortalSpace(): boolean {
@@ -8796,10 +8743,7 @@ export class GameUI {
   private endChargenSession(): void {
     // UX.chargen-preview-no-placeholder — a pending figure is for this page
     // only, and the next chargen starts from no figure, not this one's.
-    this.chargenPreviewHold.cancel();
-    this.chargenPreviewScene = null;
-    this.chargenPreviewCamera = null;
-    this.chargenPreviewModel = null;
+    this.closeChargenAcglViews();
     this.chargenVerificationPending = false;
     this.chargenAwaitingLogin = false;
     // BUG.chargen-repaint-over-world — a repaint owed to this page dies with it.
@@ -9211,48 +9155,28 @@ export class GameUI {
    * (gmCGAppearancePage: DoRotation / ZoomIn / ZoomOut / gmCG3DView).
    */
   /**
-   * GAP.24 — one-shot 3D render of an examined creature/player into the
-   * examine panel's canvas (same offscreen render-to-canvas approach as
-   * renderChargenPreview). The mesh is a detached CLONE of the world
-   * object's model, positioned at origin by the caller; the camera is
-   * framed from its bounding box so tiny rabbits and tall Lugians both
-   * fill the viewport. No-ops (leaves the canvas blank) when the shared
-   * WebGL renderer isn't available (e.g. DOM tests).
+   * GAP.24 — the examined creature/player in the examine panel's canvas, drawn by acgl2's creature view (BasicCreatureExamineUI::Init @ 004ab9c0) from the host's figure
+   * source for the examined guid; the figure's own bounding box (`UIHost.figureBoundsOf`) frames the camera so tiny rabbits and tall Lugians both fill the viewport.
+   * A view acgl2 refuses (no view, no figure, a refused figure, a failed draw) leaves the canvas empty.
    */
-  private renderExaminePreview(canvas: HTMLCanvasElement, model: THREE.Group): void {
-    this.examinePreviewLast = { canvas, model };
-    const renderer = this.uiHost?.renderer;
-    if (!renderer) return;
-    const w = canvas.width, h = canvas.height;
+  private renderExaminePreview(canvas: HTMLCanvasElement): void {
+    this.examinePreviewLast = { canvas };
+    if (!this.drawExamineWithAcgl2(canvas)) blankViewCanvas(canvas);
+  }
 
-    // CORE.18.f — BasicCreatureExamineUI::Init @ 004ab9c0: the clone is
-    // headed 191.3679 (square-on to the camera, turned 11.37° past it), lit
-    // by CreatureMode's ambient 0.3 + SetLight(DISTANT_LIGHT, 2.0,
-    // (0.3, 1.9, 0.65)), and the camera is framed from its bounding box
-    // (examineCameraPosition) looking +y at the π/4 vertical FOV — placed
-    // through the world's (x, z, y) mapping and drawn by a mirrored camera
-    // (CreatureViewCamera.ts), so the figure's right hand is on screen-left.
-    const scene = buildCreatureModeScene(model, EXAMINE_LIGHT_DIRECTION, EXAMINE_LIGHT_INTENSITY);
-    // CORE.18.f — a clone of an indoor creature wears the `cellobject`
-    // materials (no sun term): switch it to the landscape pass so the
-    // viewport's DISTANT_LIGHT reaches it (see renderPaperdollToElement).
-    setCellLighting(model, false, true);
-    // BUG.examine-copies-live-pose — MorphToExistingObject @ 0050fab0 gives
-    // the copy the source's translucencyOriginal, not its live fade: a
-    // player examined while portaling in drew blank.
-    const copies = morphTranslucencyToOriginal(model);
+  /** A4.8c.4 — the examine portrait's acgl2 view (one, created lazily on the first draw, closed with the panel). */
+  private examineAcgl2: ExamineAcgl2View | null = null;
 
-    model.rotation.set(0, headingToModelYaw(EXAMINE_HEADING_DEG), 0);
-    model.updateMatrixWorld(true);
-    // CPartArray::GetBoundingBox grows a box seeded at the origin.
-    const box = new THREE.Box3().setFromObject(model).expandByPoint(new THREE.Vector3(0, 0, 0));
-    const { min, max } = threeBoxToAc(box);
-    const camera = buildCreatureModeCamera(examineCameraPosition(min, max, w, h), w, h, CREATURE_MODE_FOV_DEGREES, 200);
-    renderSceneToCanvas(renderer, scene, camera, canvas);
-    // PERF.paperdoll-equip-relink - the copies' programs (the CreatureMode rig's keys) go with them below unless
-    // held: every examine redraw would relink them, as the paperdoll did (renderPaperdollToElement).
-    this.uiHost?.retainPrograms?.();
-    for (const m of copies) m.dispose();
+  /** Draw the examined figure through acgl2's creature views; false = nothing was drawn. The camera frames the figure's own box (CPartArray::GetBoundingBox, seeded at the origin), in AC axes. */
+  private drawExamineWithAcgl2(canvas: HTMLCanvasElement): boolean {
+    const host = this.uiHost;
+    if (!host?.creatureViews || !host.examineFigureOf || !host.figureBoundsOf) return false;
+    this.examineAcgl2 ??= new ExamineAcgl2View({
+      views: () => this.uiHost?.creatureViews,
+      figureOf: (guid) => this.uiHost?.examineFigureOf?.(guid),
+      boundsOf: (figure, frames, headingDeg, out) => this.uiHost?.figureBoundsOf?.(figure, frames, headingDeg, out) ?? false,
+    });
+    return this.examineAcgl2.draw(canvas, this.examineCurrentGuid);
   }
 
   /**
@@ -9260,8 +9184,8 @@ export class GameUI {
    * gmCGAppearancePage's camera (m_vectCurPosition, AC axes, looking along
    * +y — direction (0, 0, 0)) at CreatureMode's π/4 vertical FOV, the model
    * turned to m_fCurHeading (180 = facing the camera). CORE.18.f — placed
-   * through the world's (x, z, y) mapping and drawn by a mirrored camera
-   * (CreatureViewCamera.ts), so the figure's right hand is on screen-left.
+   * through the world's (x, z, y) mapping and drawn by
+   * acgl2's creature view, so the figure's right hand is on screen-left.
    */
   private renderChargenPreview(rebuild: boolean): void {
     const canvas = this.screenContainer.querySelector('.chargen-preview-canvas') as HTMLCanvasElement | null;
@@ -9660,12 +9584,11 @@ export class GameUI {
   }
 
   /**
-   * The offscreen render behind both chargen viewports (the appearance
-   * page's 0x100003bb and the summary page's 0x10000406): the dressed avatar
-   * from CharacterModelBuilder in a cached scene (rebuilt when `rebuild` is
-   * set — the appearance may have changed), drawn from `cam` into `canvas`
-   * through the paperdoll render-to-target path. No-op without the shared
-   * WebGL renderer (DOM tests).
+   * The render behind both chargen viewports (the appearance page's
+   * 0x100003bb and the summary page's 0x10000406): the dressed avatar's look
+   * from CharacterModelBuilder (rebuilt when `rebuild` is set — the
+   * appearance may have changed), drawn from `cam` into `canvas` by acgl2's
+   * creature view. No view, or a refused figure: the viewport stays empty.
    */
   private renderChargenModelInto(
     canvas: HTMLCanvasElement, rebuild: boolean,
@@ -9675,63 +9598,80 @@ export class GameUI {
     const missEpoch = datMissEpoch();
     const holdBefore = this.chargenHoldMisses;
     try {
-      this.renderChargenModelIntoCanvas(canvas, rebuild, cam, anim);
+      // acgl2's creature view only: a refused figure, no view or nothing complete yet leaves the viewport empty.
+      const builder = this.uiHost?.characterModelBuilder;
+      if (!builder || !this.drawChargenViaAcgl2(builder, canvas, rebuild, cam, anim)) blankViewCanvas(canvas);
     } finally {
       if (this.missedOutsideChargenHold(missEpoch, holdBefore)) this.chargenMissedDats = true;
     }
   }
 
-  private renderChargenModelIntoCanvas(
-    canvas: HTMLCanvasElement, rebuild: boolean,
+  /**
+   * A4.8c.5 - the chargen view through acgl2's creature view: the figure from `buildCharacterLook` (held while its files stream), the pose from the animator's
+   * `frames()` every tick. False: nothing was drawn (no view, a refused figure, nothing complete yet, a failed draw) and the caller blanks the canvas.
+   */
+  private drawChargenViaAcgl2(
+    builder: CharacterModelBuilder, canvas: HTMLCanvasElement, rebuild: boolean,
     cam: { position: [number, number, number]; target: [number, number, number]; fov: number; yaw: number },
     anim: ChargenViewAnim,
-  ): void {
-    const builder = this.uiHost?.characterModelBuilder;
-    const renderer = this.uiHost?.renderer;
-    if (!builder || !renderer) return;
-
-    const w = canvas.width, h = canvas.height;
-    if (rebuild || !this.chargenPreviewScene) {
-      // UX.chargen-preview-no-placeholder — the new figure is built off-screen
-      // and swapped in only once every file it reads is resident (or the hold's
-      // cap released a stall); until then the last complete figure stays.
-      const heritage = this.wizard.heritage, gender = this.wizard.gender;
-      const appearance = { ...this.wizard.appearance } as import('@ac/shared').AppearanceInfo;
-      this.chargenPreviewHold.request(
-        () => builder.buildCharacterModel(heritage, gender, appearance),
-        (model, sync) => {
-          // CORE.17.k.b.b.a.e — gmCG3DView::Update's viewport lighting:
-          // CreatureMode's ambient (0.3, 0.3, 0.3) and ONE DISTANT_LIGHT of
-          // intensity 2.0 travelling along AC (0.3, 1.9, 0.65) — white Diffuse
-          // × 2.0 on the D3D directional (config_hardware_light).
-          this.chargenPreviewScene = buildCreatureModeScene(model, CHARGEN_VIEW_LIGHT_DIRECTION, CHARGEN_VIEW_LIGHT_INTENSITY);
-          // CORE.18.f — the scene is the world's (x, z, y) reflection, so the
-          // view draws through the same mirror as the world camera.
-          this.chargenPreviewCamera = mirrorCameraX(new THREE.PerspectiveCamera(cam.fov, w / h, 0.1, 100));
-          this.chargenPreviewModel = model;
-          this.chargenPreviewUnbound = true;
-          // Swapped in after the files landed: draw it in whichever view is up now.
-          if (!sync) this.redrawChargenViews();
-        },
-        { onMiss: () => this.fetchChargenAppearanceNow(heritage, gender, appearance) },
-      );
-      this.chargenHoldMisses += this.chargenPreviewHold.lastBuildMisses;
+  ): boolean {
+    const views = this.uiHost?.creatureViews;
+    if (!views) return false;
+    const slot = this.chargenAcgl[anim.view];
+    if (slot.view === null || slot.view.closed) { slot.view = views.open('chargen'); slot.figureOk = false; slot.retryWait = 0; slot.bound = false; }
+    const view = slot.view;
+    if (view === null) return false;
+    if (rebuild || slot.look === null) this.requestChargenLook(builder, slot);
+    if (slot.look === null) return false;
+    // A figure the view does not hold (a new look, a reopened view, or a refusal) is offered again on this redraw, as the paperdoll and examine do; the figure
+    // value is built once per look, so a persistent refusal costs the caller nothing per tick.
+    if (!slot.figureOk && slot.figure !== null) {
+      // This view redraws every animator frame, so a REFUSED figure is offered again at most once per CHARGEN_FIGURE_RETRY_TICKS ticks (a refusal costs the seam a create and
+      // a drop); a new look or a reopened view is offered at once. There is no signal that a refusal's cause went away, hence the counter (an integer: no allocation).
+      if (slot.retryWait > 0) slot.retryWait--;
+      else if (view.setFigure(slot.figure)) { slot.figureOk = true; slot.bound = false; }
+      else slot.retryWait = CHARGEN_FIGURE_RETRY_TICKS;
     }
-    // Nothing complete to show yet (a cold first build): the viewport stays empty.
-    if (!this.chargenPreviewScene || !this.chargenPreviewCamera || !this.chargenPreviewModel) return;
-    const scene = this.chargenPreviewScene;
-    const camera = this.chargenPreviewCamera;
-    const model = this.chargenPreviewModel;
+    if (!slot.figureOk) return false;
     // A figure just swapped in binds the view's sequence (the animator keeps its clock).
-    this.syncChargenViewAnimation(this.chargenPreviewUnbound ? model : null, anim);
-    this.chargenPreviewUnbound = false;
-    model.rotation.set(0, cam.yaw, 0);
-    camera.fov = cam.fov;
-    camera.aspect = w / h;
-    camera.position.set(cam.position[0], cam.position[1], cam.position[2]);
-    camera.lookAt(cam.target[0], cam.target[1], cam.target[2]);
-    camera.updateProjectionMatrix();
-    renderSceneToCanvas(renderer, scene, camera, canvas);
+    if (!slot.bound) { this.syncChargenViewAnimation(true, anim); slot.bound = true; } else this.syncChargenViewAnimation(false, anim);
+    const animator = anim.view === 'summary' ? this.chargenSummaryAnimator : this.chargenViewAnimator;
+    const frames = animator ? animator.frames() : null;
+    const ac = this.chargenAcglCamera;
+    ac[0] = cam.position[0]; ac[1] = cam.position[2]; ac[2] = cam.position[1];
+    view.setCamera(ac);
+    view.setLight(CHARGEN_VIEW_LIGHT_DIRECTION, CHARGEN_VIEW_LIGHT_INTENSITY);
+    // A pose or a draw that answers false draws nothing for THIS call only; the next tick asks the view again. `bound` stays as it is: the animator's
+    // frames come from its own player, so a failure here needs no rebind.
+    return view.setPose(frames !== null && frames.length > 0 ? frames : null, (cam.yaw * 180) / Math.PI) && view.draw(canvas);
+  }
+
+  /**
+   * Kept out of `drawChargenViaAcgl2` on purpose: a closure there would make V8 allocate the function's context on EVERY call, tick or not (measured:
+   * 128 B per tick with the callbacks inline, 0 without).
+   */
+  private requestChargenLook(builder: CharacterModelBuilder, slot: ChargenAcglSlot): void {
+    const heritage = this.wizard.heritage, gender = this.wizard.gender;
+    const appearance = { ...this.wizard.appearance } as import('@ac/shared').AppearanceInfo;
+    slot.hold.request(
+      () => builder.buildCharacterLook(heritage, gender, appearance),
+      (look, sync) => {
+        slot.look = look; slot.figure = lookToFigure(look); slot.figureOk = false; slot.retryWait = 0;
+        // Swapped in after the files landed: draw it in whichever view is up now.
+        if (!sync) this.redrawChargenViews();
+      },
+      { onMiss: () => this.fetchChargenAppearanceNow(heritage, gender, appearance) },
+    );
+    this.chargenHoldMisses += slot.hold.lastBuildMisses;
+  }
+
+  /** The chargen session ended (or the screen closed): the acgl2 views give their viewports and figures back. */
+  private closeChargenAcglViews(): void {
+    for (const slot of Object.values(this.chargenAcgl)) {
+      slot.hold.cancel();
+      slot.view?.close();
+      slot.view = null; slot.look = null; slot.figure = null; slot.figureOk = false; slot.bound = false;
+    }
   }
 
   /**
@@ -9742,10 +9682,10 @@ export class GameUI {
    * the idle loop from frame 0 or holds the rest pose. Starts the UI ticks
    * while the loop runs.
    */
-  private syncChargenViewAnimation(rebuilt: THREE.Group | null, anim: ChargenViewAnim): void {
+  private syncChargenViewAnimation(rebuilt: boolean, anim: ChargenViewAnim): void {
     if (anim.view === 'summary') { this.syncChargenSummaryAnimation(rebuilt); return; }
     const animator = (this.chargenViewAnimator ??= new ChargenViewAnimator(this.portalDb, this.uiPortalDb));
-    if (rebuilt) animator.bind(rebuilt, this.wizard.heritage);
+    if (rebuilt) animator.bindHeritage(this.wizard.heritage);
     if (anim.key !== this.chargenViewAnimKey || animator.currentMode === null) {
       this.chargenViewAnimKey = anim.key;
       if (anim.idle) animator.start(); else animator.stop();
@@ -9763,14 +9703,14 @@ export class GameUI {
    * placement-frame-0 pose it was built with (CreatureMode::AddObject's
    * SetPlacementFrame(0)).
    */
-  private syncChargenSummaryAnimation(rebuilt: THREE.Group | null): void {
+  private syncChargenSummaryAnimation(rebuilt: boolean): void {
     const object = (this.chargenSummaryObject ??= new SummaryViewObject());
     const animator = (this.chargenSummaryAnimator ??= new ChargenViewAnimator(this.portalDb, this.uiPortalDb));
     if (!object.sequenceLive) {
       animator.clear();
       return;
     }
-    if (rebuilt) animator.bind(rebuilt, this.wizard.heritage);
+    if (rebuilt) animator.bindHeritage(this.wizard.heritage);
     if (animator.currentMode !== 'idle') animator.start();
     if (animator.playing) this.startChargenViewTicks();
   }
@@ -15656,6 +15596,7 @@ export class GameUI {
         this.inventoryPanel.remove();
       }
       this.inventoryPanel = null;
+      this.closePaperdollView();
       this.inventoryBurdenReadout = null;
       this.panelsWindowFrameHandle = null;
       // REND.gameui-listener-observer-leaks — the closed panel's scrollbars.
@@ -16044,147 +15985,12 @@ export class GameUI {
   }
 
   /**
-   * Render the player model into a paperdoll portrait view.
-   * Uses Three.js render-to-texture: clones the player model into a separate scene,
-   * renders it from a portrait camera, and displays the result as a canvas.
+   * Show a drawn portrait canvas in `container` and note what it shows.
+   *
+   * CORE.17.m - no 2D re-centering: retail places the figure with the camera alone (the 0.12 m lateral offset puts it left of centre, under the drag band 0x100001d6
+   * centred at x=101 of 224). VISUAL.42's mass-centroid shift is superseded by the retail camera.
    */
-  private renderPaperdollToElement(
-    container: HTMLElement, width: number, height: number,
-    partLighting?: { parts: number[] | null; levels: LightingLevels },
-  ): void {
-    const playerModel = this.uiHost?.playerModel;
-    const renderer = this.uiHost?.renderer;
-    if (!playerModel || !renderer) return;
-
-    // Clone the player model so we can position it independently.
-    // CORE.17.m — retail (gmPaperDollUI::RedressCreature @ 004a3bc0) clones
-    // the player's CPhysicsObj at the origin with set_heading(191.3679):
-    // square-on to the camera, turned 11.37° past it.
-    // The camera's fade (first person hides the model) is the world view's, not the doll's.
-    // clone() copies renderOrder: a part the clip batch has moved after the band must not carry that order into the doll's scene.
-    const clone = withoutViewerFade(playerModel, () => cloneLiveCharacter(playerModel));
-    // makeObject builds the doll from the Setup and ObjDesc alone, so the
-    // live model's held weapon / shield / torch copies don't come along.
-    stripHeldCopies(clone);
-    // BUG.server-object-setup-lights — a held torch's PointLights must not
-    // follow the figure into the viewport (its own light rig, and a light
-    // count change there would recompile its programs).
-    stripClonedObjectLights(clone);
-    clone.position.set(0, 0, 0);
-    clone.rotation.set(0, paperdollFigureRotationY(), 0);
-    // BUG.paperdoll-copies-combat-stance — the clone carries the live
-    // pose (combat stance, mid-run, an emote). Retail's doll is a fresh
-    // object held on PaperDollAnimation frame 1 (RedressCreature @ 004a3bc0).
-    (this.paperdollPoser ??= new PaperdollPoser(this.portalDb, this.uiPortalDb)).pose(clone, this.paperdollHeritage);
-    // CORE.18.f — the live model carries the world's light pass: inside an
-    // env cell its parts wear the `cellobject` variant (sun compiled out,
-    // pool lights only — setCellLighting), so the viewport's DISTANT_LIGHT
-    // never reached them and the doll drew in ambient alone (near-black)
-    // whenever the player stood indoors. CreatureMode lights its figure
-    // with its own light whatever cell the player is in: the clone always
-    // takes the landscape-pass (`object`) materials.
-    setCellLighting(clone, false, true);
-    // The live model's materials carry its world translucency (Hidden during
-    // the login/portal fade draws nothing): the doll draws the authored look
-    // through its own copies (ObjectTranslucency.authoredMaterialCopy).
-    const dollMaterials: THREE.Material[] = [];
-    drawAllParts(clone); // the Hidden player's parts (translucency 1) draw on the doll
-    clone.traverse((o) => {
-      const mesh = o as THREE.Mesh;
-      if (!mesh.isMesh || !mesh.material) return;
-      const copy = (m: THREE.Material) => { const c = authoredMaterialCopy(m); dollMaterials.push(c); return c; };
-      mesh.material = Array.isArray(mesh.material) ? mesh.material.map(copy) : copy(mesh.material);
-    });
-    // gmPaperDollUI::ApplyPartSelectionLighting @ 004a3ca0 — the blink's
-    // SetPartLighting on the selected regions' parts (null = SetLighting on
-    // the whole figure). The doll's materials are already its own copies.
-    if (partLighting) {
-      const partObjects = collectPartObjects(clone);
-      const roots = partLighting.parts === null
-        ? [clone]
-        : partLighting.parts.map(i => partObjects[i]).filter((o): o is THREE.Object3D => !!o);
-      for (const root of roots) {
-        root.traverse((o) => {
-          const mesh = o as THREE.Mesh;
-          if (!mesh.isMesh || !mesh.material) return;
-          for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) applyLightingLevels(m, partLighting.levels);
-        });
-      }
-    }
-
-    // CORE.17.m — retail CreatureMode lighting: ambient 0.3 (CreatureMode
-    // ctor @ 00454390) + one DISTANT_LIGHT of 2.0 (gmPaperDollUI::PostInit
-    // @ 004a5360 → UIElement_Viewport::SetLight) travelling along AC
-    // (0.3, 1.9, 0.65). CORE.18.f — the `object` materials scale the scene
-    // ambient by the world's day/night factor; divide it back out so the
-    // viewport sees exactly 0.3 (as the chargen views do).
-    const scene = new THREE.Scene();
-    scene.background = null; // transparent
-    const ambientScale = currentObjectAmbientScale();
-    const ambient = new THREE.AmbientLight(0xffffff, PAPERDOLL_AMBIENT / (ambientScale > 0 ? ambientScale : 1));
-    scene.add(ambient);
-    const directional = new THREE.DirectionalLight(0xffffff, PAPERDOLL_DISTANT_LIGHT);
-    scene.add(clone);
-
-    // CORE.17.m — the retail paperdoll camera is FIXED per heritage
-    // (gmPaperDollUI::PostInit default (0.12, -2.4, 0.88) m, UpdateForRace
-    // @ 004a3ed0 overrides for Gearknight/Tumerok/Lugian/Empyrean/Olthoi),
-    // 45° vertical FOV, no pitch — see PaperdollFraming.ts. The previous
-    // (0, 0.85, 4.2)/30° camera looked at y=0.65 and cut the head off above
-    // the 214px viewport (verification/core17-inventory/before-*.png).
-    const camera = buildPaperdollCamera(this.paperdollHeritage, width, height);
-    const lightPos = distantLightPosition(PAPERDOLL_LIGHT_DIRECTION);
-    directional.position.set(lightPos[0], lightPos[1], lightPos[2]);
-    directional.target.position.set(0, 0, 0);
-    scene.add(directional);
-    scene.add(directional.target);
-
-    // Render to a target
-    const renderTarget = new THREE.WebGLRenderTarget(width * 2, height * 2, {
-      format: THREE.RGBAFormat,
-    });
-
-    // Save current state and render
-    const currentTarget = renderer.getRenderTarget();
-    const currentClear = renderer.getClearAlpha();
-    renderer.setClearAlpha(0);
-    renderer.setRenderTarget(renderTarget);
-    renderer.clear();
-    renderer.render(scene, camera);
-    // PERF.paperdoll-equip-relink - the doll's copies are disposed below, and its programs with them (no world
-    // material shares the CreatureMode rig's keys), so every redraw relinked them: 3 links and 12-19 ms per
-    // draw, about two draws per equip / unequip with the inventory open (RTX 4080, 2026-12-01). Keep them.
-    this.uiHost?.retainPrograms?.();
-    renderer.setRenderTarget(currentTarget);
-    renderer.setClearAlpha(currentClear);
-
-    // A lost context draws and reads nothing: keep the portrait already
-    // showing (redrawRendererViews repaints it when the context returns).
-    if (rendererContextLost(renderer)) {
-      renderTarget.dispose();
-      scene.remove(clone);
-      for (const m of dollMaterials) m.dispose();
-      return;
-    }
-    // Read pixels into a canvas
-    const pixels = new Uint8Array(width * 2 * height * 2 * 4);
-    renderer.readRenderTargetPixels(renderTarget, 0, 0, width * 2, height * 2, pixels);
-
-    const canvas = document.createElement('canvas');
-    canvas.width = width * 2;
-    canvas.height = height * 2;
-    const ctx = canvas.getContext('2d')!;
-    const imageData = ctx.createImageData(width * 2, height * 2);
-
-    // WebGL pixels are bottom-up and LINEAR (VISUAL.paperdoll-doll-dark —
-    // no output sRGB encode on a render target): flip + encode.
-    copyRenderTargetToImageData(pixels, width * 2, height * 2, imageData.data);
-    ctx.putImageData(imageData, 0, 0);
-
-    // CORE.17.m — no 2D re-centering: retail places the figure with the
-    // camera alone (the 0.12 m lateral offset puts it left of centre, under
-    // the drag band 0x100001d6 centred at x=101 of 224). VISUAL.42's
-    // mass-centroid shift is superseded by the retail camera.
+  private placePaperdollCanvas(container: HTMLElement, canvas: HTMLCanvasElement, width: number, height: number, figure: number, blinking: boolean): void {
     // Display at 1x CSS size
     Object.assign(canvas.style, {
       position: 'absolute', left: '0', top: '0',
@@ -16195,24 +16001,118 @@ export class GameUI {
     // A re-render (the part blink) replaces the previous frame in place.
     canvas.dataset.paperdollPortrait = '';
     const previous = container.querySelector(':scope > canvas[data-paperdoll-portrait]');
-    if (previous) previous.replaceWith(canvas);
+    if (previous === canvas) { /* the acgl2 view redrew its own canvas in place */ }
+    else if (previous) previous.replaceWith(canvas);
     else container.appendChild(canvas);
     // PERF.inventory-equip-rebuild - what the portrait now shows (onPlayerObjDescChanged's gate) and, for a
     // plain draw, the canvas a panel rebuild may show again (showPaperdollPortrait). A part-blink frame is not one.
-    if (this.paperdollDrawnModel !== playerModel) {
+    if (this.paperdollDrawnModel !== figure) {
       // Another figure (a relog): the last event's look key named the old one.
-      this.paperdollDrawnModel = playerModel;
+      this.paperdollDrawnModel = figure;
       this.playerLookKey = null;
     }
     const sampling = paperdollSamplingKey();
     this.paperdollDrawnSampling = sampling;
-    this.paperdollCanvasCache = partLighting ? null
-      : { canvas, model: playerModel, heritage: this.paperdollHeritage, lookKey: this.playerLookKey, sampling };
+    this.paperdollCanvasCache = blinking ? null
+      : { canvas, model: figure, heritage: this.paperdollHeritage, lookKey: this.playerLookKey, sampling };
+  }
 
-    // Cleanup
-    renderTarget.dispose();
-    scene.remove(clone);
-    for (const m of dollMaterials) m.dispose();
+  /**
+   * A4.8c.3 - the doll drawn by acgl2's creature view (retail's CreatureMode in a second viewport): the player's setup, scale and drawn look, the held PaperDollAnimation
+   * frame at heading 191.3679, the heritage's camera and the doll's light (ambient is the viewport's own 0.3, PAPERDOLL_AMBIENT). Returns the canvas it drew into, or null
+   * when it drew nothing, and the caller then leaves the portrait empty.
+   */
+  private drawPaperdollWithAcgl2(width: number, height: number, partLighting?: { parts: number[] | null; levels: LightingLevels }): HTMLCanvasElement | null {
+    const host = this.uiHost;
+    const views = host?.creatureViews;
+    const figure = views && host?.paperdollFigure ? host.paperdollFigure() : null;
+    if (!views || !figure) return null;
+    const heritage = this.paperdollHeritage;
+    const frames = (this.paperdollPoser ??= new PaperdollPoser(this.portalDb, this.uiPortalDb)).framesFor(heritage);
+    if (!frames) return null;
+    // The documented reopen rule: a closed view is asked for again; a null answer means the portrait is absent for now.
+    let view = this.paperdollView;
+    if (view === null || view.closed) view = this.paperdollView = views.open('paperdoll');
+    if (view === null) { this.paperdollViewSet = null; return null; }
+    const set = this.paperdollViewSet;
+    if (set === null || set.view !== view || set.setupId !== figure.setupId || set.objScale !== figure.objScale
+      || set.desc !== figure.desc || set.appearance !== figure.appearance || set.heritage !== heritage) {
+      // A new figure (the look, the scale or the heritage changed, or the view is a new one): dress, pose and frame it. A blink on the old one went with it.
+      this.paperdollViewSet = null;
+      this.paperdollViewLit.on = false;
+      if (!view.setFigure({ setupId: figure.setupId, objScale: figure.objScale, desc: figure.desc, appearance: figure.appearance })) return null;
+      const cam = resolvePaperdollCamera(heritage);
+      view.setCamera([cam.x, cam.y, cam.z]);
+      view.setLight(PAPERDOLL_LIGHT_DIRECTION, PAPERDOLL_DISTANT_LIGHT);
+      if (!view.setPose(frames, PAPERDOLL_HEADING_DEG)) return null;
+      this.paperdollViewSet = { view, setupId: figure.setupId, objScale: figure.objScale, desc: figure.desc, appearance: figure.appearance, heritage };
+    }
+    // gmPaperDollUI::ApplyPartSelectionLighting @ 004a3ca0 / EndPartSelectionLighting (RestoreLighting): the blink's levels on the selected parts, the figure's own after.
+    // Only the parts the Setup has (three's path skips an absent part silently; a part the core cannot find would fail the step and flip the portrait between renderers).
+    const lightParts = partLighting && partLighting.parts !== null ? this.paperdollPartsPresent(partLighting.parts) : null;
+    const lit = this.paperdollViewLit;
+    if (lit.on && (!partLighting || !sameParts(lit.parts, lightParts))) {
+      lit.on = false;
+      if (!view.setPartLighting(lit.parts, null)) return null;
+    }
+    if (partLighting) {
+      lit.on = true;
+      lit.parts = lightParts;
+      if (!view.setPartLighting(lightParts, partLighting.levels)) return null;
+    }
+    const canvas = (this.paperdollViewCanvas ??= document.createElement('canvas'));
+    if (canvas.width !== width * 2 || canvas.height !== height * 2) { canvas.width = width * 2; canvas.height = height * 2; }
+    return view.draw(canvas) ? canvas : null;
+  }
+
+  /** `parts` without the Setup part indexes the player's figure does not have (resolveSetupParts over the figure's Setup: the parts acgl2 builds it from). */
+  private paperdollPartsPresent(parts: readonly number[]): number[] {
+    const setupId = this.uiHost?.paperdollFigure?.()?.setupId;
+    const setup = setupId ? this.uiHost?.loadSetup?.(setupId) : null;
+    if (!setup) return [];
+    let have = this.setupPartIndexes.get(setup);
+    if (!have) {
+      have = new Set<number>();
+      for (const p of resolveSetupParts(setup)) have.add(p.partIndex);
+      this.setupPartIndexes.set(setup, have);
+    }
+    return parts.filter((i) => have.has(i));
+  }
+
+  /** The part indexes `resolveSetupParts` gives, once per Setup object (a blink asks every step). */
+  private readonly setupPartIndexes = new WeakMap<object, Set<number>>();
+
+  /** The paperdoll's acgl2 view goes (the portrait canvas is gone, or the session ends): its figure holds band rows the world shares. */
+  private closePaperdollView(): void {
+    this.paperdollView?.close();
+    this.paperdollView = null;
+    this.paperdollViewSet = null;
+    this.paperdollViewLit.on = false;
+    this.paperdollViewCanvas = null;
+  }
+
+  /**
+   * Draw the player's figure into a paperdoll portrait view: acgl2's creature view (retail's CreatureMode in a second viewport), nothing else. A view acgl2
+   * refuses leaves the portrait area empty (the previous frame's canvas goes).
+   */
+  private renderPaperdollToElement(
+    container: HTMLElement, width: number, height: number,
+    partLighting?: { parts: number[] | null; levels: LightingLevels },
+  ): void {
+    const figure = this.uiHost?.playerFigure?.() ?? 0;
+    if (!figure) { this.dropPaperdollPortrait(container); return; }
+    const viewCanvas = this.drawPaperdollWithAcgl2(width, height, partLighting);
+    if (viewCanvas) {
+      this.placePaperdollCanvas(container, viewCanvas, width, height, figure, !!partLighting);
+      return;
+    }
+    this.dropPaperdollPortrait(container);
+  }
+
+  /** Nothing drawn: no stale portrait in the panel, and nothing for a panel rebuild to show again. */
+  private dropPaperdollPortrait(container: HTMLElement): void {
+    container.querySelector(':scope > canvas[data-paperdoll-portrait]')?.remove();
+    this.paperdollCanvasCache = null;
   }
 
   /**
@@ -18552,6 +18452,7 @@ export class GameUI {
         this.inventoryVisible = false;
         this.inventoryPanelHandle = null;
         this.inventoryPanel = null;
+        this.closePaperdollView();
         this.inventoryBurdenReadout = null;
         this.panelsWindowFrameHandle = null;
         this.inventoryLive = null;
@@ -20424,12 +20325,12 @@ export class GameUI {
   /** The gate's basis for this figure (null on another figure: a relog draws the first event). */
   private paperdollBasisNow(): PaperdollLookState | null {
     const b = this.paperdollBasis;
-    return b && b.model === (this.uiHost?.playerModel ?? null) ? b.state : null;
+    return b && b.model === (this.uiHost?.playerFigure?.() ?? 0) ? b.state : null;
   }
 
   /** An ObjDescEvent's look decided: it becomes the next event's basis, and the look the portrait stands for. */
   private decidePaperdollLook(lookKey: string, equipped: readonly EquippedItem[]): void {
-    this.paperdollBasis = { model: this.uiHost?.playerModel ?? null, state: { ...wornLookSigs(equipped), lookKey } };
+    this.paperdollBasis = { model: this.uiHost?.playerFigure?.() ?? 0, state: { ...wornLookSigs(equipped), lookKey } };
     this.playerLookKey = lookKey;
   }
 
@@ -20494,7 +20395,7 @@ export class GameUI {
    */
   private showPaperdollPortrait(el: HTMLElement): void {
     const cache = this.paperdollCanvasCache;
-    const model = this.uiHost?.playerModel;
+    const model = this.uiHost?.playerFigure?.() ?? 0;
     if (cache && model && cache.model === model && cache.heritage === this.paperdollHeritage
       && cache.lookKey === this.playerLookKey && cache.sampling === paperdollSamplingKey() && !this.paperdollBlink) {
       el.appendChild(cache.canvas);
@@ -39035,6 +38936,7 @@ export class GameUI {
       onClose: () => {
         this.examinePanelHandle = null;
         this.examinePanel = null;
+        this.examineAcgl2?.close();
       },
     });
     if (!handle) return;
@@ -39068,7 +38970,7 @@ export class GameUI {
 
     if (view.page === 'item' && view.item) this.fillExamineItemPage(handle, view.item, view.inscription);
     else if (view.page === 'spell' && view.spell) this.fillExamineSpellPage(handle, view.spell);
-    else if (view.creature) this.fillExamineCreaturePage(handle, view.creature, view.previewMesh ?? null);
+    else if (view.creature) this.fillExamineCreaturePage(handle, view.creature, view.showFigure ?? false);
   }
 
   /**
@@ -39089,8 +38991,8 @@ export class GameUI {
     }
     const title = view.page === 'character' && view.creature.page === 'character' ? view.creature.windowTitle : view.title;
     handle.setText(EXAMINATION_WINDOW.title, title);
-    // The viewport keeps its figure (replaceExaminePreview redraws a rebuilt mesh).
-    this.fillExamineCreaturePage(handle, view.creature, null);
+    // The viewport keeps its figure (redrawExaminePreview redraws a rebuilt mesh).
+    this.fillExamineCreaturePage(handle, view.creature, false);
     return true;
   }
 
@@ -39135,15 +39037,15 @@ export class GameUI {
   /**
    * The examined creature's world mesh was rebuilt (an ObjDesc change or a
    * streamed rebuild) while its creature / character page is open: redraw
-   * the viewport from `previewMesh`, a fresh figure clone of the new mesh.
+   * the viewport from the figure source (a rebuilt look is read at the draw).
    * False when that object's figure is not showing.
    */
-  replaceExaminePreview(guid: number, previewMesh: THREE.Group): boolean {
+  redrawExaminePreview(guid: number): boolean {
     const handle = this.examinePanelHandle;
     if (!handle || guid !== this.examineCurrentGuid || this.examineCurrentPage === 'item' || this.examineCurrentPage === 'spell') return false;
     const canvas = handle.elements.get(CREATURE_EXAMINE_ELEMENTS.paperDoll)?.querySelector('canvas.ac-examine-preview') as HTMLCanvasElement | null;
     if (!canvas) return false;
-    this.renderExaminePreview(canvas, previewMesh);
+    this.renderExaminePreview(canvas);
     return true;
   }
 
@@ -39374,7 +39276,7 @@ export class GameUI {
   }
 
   /** The creature / character page (0x10000140). */
-  private fillExamineCreaturePage(handle: LayoutHandle, page: CreaturePageModel | CharacterPageModel, previewMesh: THREE.Group | null): void {
+  private fillExamineCreaturePage(handle: LayoutHandle, page: CreaturePageModel | CharacterPageModel, showFigure: boolean): void {
     const C = CREATURE_EXAMINE_ELEMENTS;
     const lr = this.layoutRenderer!;
     handle.setVisible(C.creatureHeader, page.headerPanel === C.creatureHeader);
@@ -39391,14 +39293,14 @@ export class GameUI {
 
     // The 3D model in the viewport 0x10000148 (BasicCreatureExamineUI::Init @ 004ab9c0).
     const viewportEl = handle.elements.get(C.paperDoll);
-    if (viewportEl && previewMesh) {
+    if (viewportEl && showFigure) {
       const d = handle.descs.get(C.paperDoll);
       const canvas = document.createElement('canvas');
       canvas.className = 'ac-examine-preview';
       canvas.width = d?.width ?? 300; canvas.height = d?.height ?? 265;
       Object.assign(canvas.style, { position: 'absolute', left: '0', top: '0', width: `${canvas.width}px`, height: `${canvas.height}px` });
       viewportEl.appendChild(canvas);
-      this.renderExaminePreview(canvas, previewMesh);
+      this.renderExaminePreview(canvas);
     }
     // The viewport, misc list and allegiance line own UIObjects (attribute
     // 0xcd), so they draw over the page's stat-row scrims: LayoutRenderer
@@ -39434,6 +39336,7 @@ export class GameUI {
       this.examinePanelHandle = null;
     }
     this.examinePanel = null;
+    this.examineAcgl2?.close();
   }
 
   /* ================================================================ */
@@ -39751,6 +39654,8 @@ export class GameUI {
 
   /** Close all open side panels. Called on Escape key. */
   closeAllPanels(): void {
+    // A4.8c.5 - the barber page holds an acgl2 view (band rows the world feed shares): a session reset gives it back (close is idempotent).
+    this.barberPanel?.close();
     if (this.inventoryVisible) this.toggleInventory();
     if (this.magicVisible) this.toggleMagicPanel();
     if (this.charPanelVisible) this.toggleCharPanel();

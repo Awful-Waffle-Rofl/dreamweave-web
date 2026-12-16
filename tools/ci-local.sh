@@ -51,6 +51,9 @@ fi
 if [[ $ONLY_SHAPE -eq 0 ]]; then
   echo "[ci-local] 1/3 type check (npm run build)"
   npm run build
+  # CI's acgl2 boundary step: root `tsc -b` does not catch a three import in packages/acgl2.
+  npx tsx tools/check-acgl2-boundary.selftest.ts
+  npx tsx tools/check-acgl2-boundary.ts
   echo "[ci-local] 2/3 full suite in this checkout"
   npm test
 fi

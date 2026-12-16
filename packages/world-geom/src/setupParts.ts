@@ -13,7 +13,10 @@ import type { DegradeChain } from './degrade.js';
 import { getPartPlacements, PLACEMENT_RESTING } from './SetupModelGroup.js';
 
 /** What the part resolution reads of a Setup (a SetupModel, or any object with these fields). */
-export type SetupPartsSource = Pick<SetupModel, 'parts' | 'placementFrames' | 'defaultScale' | 'parentIndex' | 'holdingLocations' | 'connectionPoints'>;
+export type SetupPartsSource = Pick<SetupModel, 'parts' | 'placementFrames' | 'defaultScale' | 'parentIndex' | 'holdingLocations' | 'connectionPoints'> & {
+  /** The Setup's LightInfo (A3.4: the lights an object carries); optional because the part resolvers do not read it. Typed from `SetupModel`, so a rename there fails the build. */
+  lights?: SetupModel['lights'];
+};
 
 /** An ObjDesc's changes to a Setup's parts. */
 export interface SetupPartOverrides {
@@ -40,7 +43,7 @@ export interface ResolvedSetupPart {
   texOverrides: Map<number, number> | undefined;
   /** True when the part is dormant: recorded, not built. */
   elided: boolean;
-  /** The part's degrade chain (null: none, or no degrade system given). The three.js renderer ignores it (DegradeLod.attachPart resolves its own); it is here for the acgl2 consumer. */
+  /** The part's degrade chain (null: none, or no degrade system given). It is here for the acgl2 consumer. */
   chain: DegradeChain | null;
   /** The placement frame (AC axes, model-local; identity when the Setup has none for this part). */
   frame: Frame;

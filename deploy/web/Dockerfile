@@ -27,9 +27,6 @@ COPY tools/lib/edition-html.mjs ./tools/lib/edition-html.mjs
 # DreamWeave fork: and the diagnostics build define (tools/lib/diag-build.ts).
 COPY tools/lib/diag-build.ts ./tools/lib/diag-build.ts
 COPY tools/lib/agent-build.ts ./tools/lib/agent-build.ts
-# DreamWeave fork: and the env-gated three.js counters transform (inert unless ACJS_THREE_COUNTERS=1) and its runtime.
-COPY tools/lib/three-counters.ts ./tools/lib/three-counters.ts
-COPY tools/lib/three-counters-runtime.js ./tools/lib/three-counters-runtime.js
 # Post-build guard: every source .woff2 must have been emitted by vite build.
 COPY tools/check-built-assets.mjs ./tools/check-built-assets.mjs
 # --ignore-scripts: the web build needs no native modules (better-sqlite3 is

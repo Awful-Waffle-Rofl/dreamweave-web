@@ -63,7 +63,7 @@ All eight exist in the catalog and combine in one session (no two ask for differ
 - `lights.weapons.off`: its control counts weapon lights held. The seven creatures wield nothing (their create-list rows are all destination 9, treasure) and the perf account is bare, so the base reads 0 and the row is refused as vacuous [drv].
 - `lights.setup.off`, `lights.all.off`: the Siberite Fragment's Setup (0x020008F9) carries a baked light and its state has LightingOn, so Setup lights should read above 0 while it stands [drv]; whether the light budget enables it at the camera's distance is `[?]` live.
 - `shadows.off`, `shadows+lights.off`: refused as vacuous when the sun is below the shadow strength floor. The pins are timeOfDay 0.8647, dayGroup 14, which is dusk; I cannot compute the sun's height from the dat here, so whether the sun casts a shadow at that pin is `[?]`. If it does not, both rows are refused as vacuous (the composite reads 0 when its shadow half is 0).
-- `objects.anim`, `objects.hidden`: their controls count animation calls and draws under the objects, which the 49 creatures supply.
+- `objects.anim`, `objects.hidden`: their controls count animation calls and (since C1b-3f-5, when a server object stopped being a scene node) the remote objects acgl2's object feed drew in a frame, which the 49 creatures supply.
 - `particles.hidden`: its control counts draws under particle objects. The sky emitters are pinned hidden, so it needs a particle on the creatures themselves; the Siberite Fragment's Setup has a default script (0x33000950) that may emit [?]; otherwise vacuous.
 
 ## Live run (do not run unattended; needs the local server, the Developer perf account, the attached Edge)

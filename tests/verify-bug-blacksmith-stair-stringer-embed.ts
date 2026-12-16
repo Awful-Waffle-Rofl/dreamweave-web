@@ -24,7 +24,7 @@
  */
 import { beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
+import { quat, vec3 } from '@ac/world-geom/math/index.js';
 import {
   makePlane, collectWalkableSphereHits, sphereRestLift, polygonHitsSpherePrecise, FLOOR_WALKABLE_Z,
   type CollisionBSPNode, type PhysicsPolygon,
@@ -98,14 +98,14 @@ describe('a walkable face is a hit for a feet sphere moving into it (pos_hits_sp
   it('a body walking into a 45° stringer top steps up onto it', () => {
     const dc = collider([floor(-3, 3, -2, 2, 0), rampTop(1, 3, -0.2, 0.2)]);
     // The feet sphere reaches the slope within r of its plane past x ≈ 0.8: the step lifts it.
-    const [dx] = dc.getAdjustedMovement(new THREE.Vector3(0.75, 0, 0), 0.1, 0);
+    const [dx] = dc.getAdjustedMovement({ x: 0.75, y: 0, z: 0 }, 0.1, 0);
     expect(dx).toBeCloseTo(0.1, 9);
     expect(dc.lastStepUp).toBeGreaterThan(0);
   });
 
   it('walking along a level floor is no hit (movement · N = 0) and needs no step', () => {
     const dc = collider([floor(-3, 3, -2, 2, 0)]);
-    const [dx, dz] = dc.getAdjustedMovement(new THREE.Vector3(0, 0, 0), 0.1, 0.05);
+    const [dx, dz] = dc.getAdjustedMovement({ x: 0, y: 0, z: 0 }, 0.1, 0.05);
     expect([dx, dz]).toEqual([0.1, 0.05]);
     expect(dc.lastStepUp).toBe(0);
   });
@@ -127,7 +127,7 @@ describe('a walkable the body stands under is never a landing (an attic roof see
     // The box's top is the only landing; the body does not fit there under
     // the slab, so the step fails (find_walkable alone set the feet sphere
     // on the slab's top, 0.605 up, where the body fits).
-    dc.getAdjustedMovement(new THREE.Vector3(0.2, 0, 0), 0.1, 0);
+    dc.getAdjustedMovement({ x: 0.2, y: 0, z: 0 }, 0.1, 0);
     expect(dc.lastStepUp).toBeLessThan(0.3);
   });
 
@@ -326,7 +326,7 @@ describe.skipIf(!haveDat)('the Holtburg blacksmith stairs (A9B4, EnvCell 0xA9B40
     let free = 0;
     for (let i = 0; i < 16; i++) {
       const a = (i * Math.PI) / 8;
-      const [dx, dz] = dc.getAdjustedMovement(new THREE.Vector3(s.x, s.floorY, s.z), Math.cos(a) * 0.1, Math.sin(a) * 0.1);
+      const [dx, dz] = dc.getAdjustedMovement({ x: s.x, y: s.floorY, z: s.z }, Math.cos(a) * 0.1, Math.sin(a) * 0.1);
       if (Math.hypot(dx, dz) > 0.01) free++;
     }
     return free;
@@ -350,10 +350,9 @@ describe.skipIf(!haveDat)('the Holtburg blacksmith stairs (A9B4, EnvCell 0xA9B40
     const q = cell.quat;
     let count = 0;
     for (const h of [DungeonCollision.LOWER_SPHERE_HEIGHT, DungeonCollision.UPPER_SPHERE_HEIGHT]) {
-      const p = new THREE.Vector3(s.x - OX - cell.origin.x, s.z - OY - cell.origin.y, s.floorY + h - cell.origin.z)
-        .applyQuaternion(new THREE.Quaternion(q.x, q.y, q.z, q.w).invert());
+      const p = vec3.applyQuaternion([0, 0, 0], [s.x - OX - cell.origin.x, s.z - OY - cell.origin.y, s.floorY + h - cell.origin.z], quat.invert([0, 0, 0, 1], [q.x, q.y, q.z, q.w]));
       for (const poly of polys) {
-        if (polygonHitsSpherePrecise(poly, { center: { x: p.x, y: p.y, z: p.z }, radius: LOW }).hit) count++;
+        if (polygonHitsSpherePrecise(poly, { center: { x: p[0], y: p[1], z: p[2] }, radius: LOW }).hit) count++;
       }
     }
     return count;
@@ -364,7 +363,7 @@ describe.skipIf(!haveDat)('the Holtburg blacksmith stairs (A9B4, EnvCell 0xA9B40
   });
 
   it('.d: the last riser (cell 0x10C) steps up indoors; the shell as a plain static refuses it (its solid leaf)', () => {
-    const pos = new THREE.Vector3(OX + 77.64, 68.97, OY + 128.92);
+    const pos = { x: OX + 77.64, y: 68.97, z: OY + 128.92 };
     const [dx] = dc.getAdjustedMovement(pos, -0.1, 0);
     expect(dx).toBeCloseTo(-0.1, 9);
     expect(dc.lastStepUp).toBeGreaterThan(0.3);

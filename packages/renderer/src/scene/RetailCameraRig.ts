@@ -21,14 +21,14 @@
  * 1)) puts the viewer on the player's own frame, so the camera eases back out
  * from the player's origin: snapTo().
  */
-import * as THREE from 'three';
+import { Quat, Vec3 } from '@ac/world-geom/math/vec3obj.js';
 import {
   LOOK_DOWN_PITCH, SlopeAlignment, stiffnessBlend, targetForOffset, type OffsetTarget,
 } from './RetailCamera.js';
 
 export interface RigInput {
   /** Pivot (player origin + CAMERA_DEFAULT_PIVOT_Z), renderer world space. */
-  pivot: THREE.Vector3;
+  pivot: Vec3;
   /**
    * The offset frame's heading — the PLAYER's forward (renderer yaw; forward
    * = (−sin, 0, −cos)). UpdateCamera builds the frame from the pivot
@@ -79,30 +79,29 @@ export interface RigInput {
    * or null when not targeting. UpdateCamera heads the offset frame from
    * the pivot toward it (LOOK_AT_OBJECT) and looks at the pivot.
    */
-  trackTarget?: THREE.Vector3 | null;
+  trackTarget?: Vec3 | null;
 }
 
-const WORLD_UP = new THREE.Vector3(0, 1, 0);
+const WORLD_UP = new Vec3(0, 1, 0);
 
 export class RetailCameraRig {
-  private readonly viewer = new THREE.Vector3();
-  private readonly viewerQuat = new THREE.Quaternion();
+  private readonly viewer = new Vec3();
+  private readonly viewerQuat = new Quat();
   private hasViewer = false;
   private readonly slope = new SlopeAlignment();
 
   /** This update's target viewer (before the stiffness lerp). */
-  readonly targetPosition = new THREE.Vector3();
-  readonly targetQuaternion = new THREE.Quaternion();
+  readonly targetPosition = new Vec3();
+  readonly targetQuaternion = new Quat();
   /** viewer_sought_position: where the viewer heads this update, before the collision sweep. */
-  readonly soughtPosition = new THREE.Vector3();
-  readonly soughtQuaternion = new THREE.Quaternion();
+  readonly soughtPosition = new Vec3();
+  readonly soughtQuaternion = new Quat();
   /** The offset frame's forward this update (aligned or level). */
-  readonly frameForward = new THREE.Vector3();
+  readonly frameForward = new Vec3();
 
-  private readonly scratchUp = new THREE.Vector3();
-  private readonly scratchDir = new THREE.Vector3();
-  private readonly scratchRight = new THREE.Vector3();
-  private readonly scratchEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  private readonly scratchUp = new Vec3();
+  private readonly scratchDir = new Vec3();
+  private readonly scratchRight = new Vec3();
 
   /** Forget the viewer: the next update snaps to its target (first frame). */
   reset(): void {
@@ -111,10 +110,9 @@ export class RetailCameraRig {
   }
 
   /** SmartBox::set_viewer(player position): the viewer sits on the player's frame. */
-  snapTo(position: THREE.Vector3, facing: number): void {
+  snapTo(position: Vec3, facing: number): void {
     this.viewer.copy(position);
-    this.scratchEuler.set(0, facing, 0, 'YXZ');
-    this.viewerQuat.setFromEuler(this.scratchEuler);
+    this.viewerQuat.setFromEuler(0, facing, 0, 'YXZ');
     this.hasViewer = true;
     this.slope.reset();
   }
@@ -181,8 +179,7 @@ export class RetailCameraRig {
       + (inHead ? input.lookPitch : t.lookAtPivot || lookingDown ? 0 : input.lookPitch);
     const maxPitch = Math.PI / 2 - 0.01;
     const yaw = Math.hypot(dir.x, dir.z) > 1e-9 ? Math.atan2(-dir.x, -dir.z) : input.facing;
-    this.scratchEuler.set(Math.max(-maxPitch, Math.min(maxPitch, pitch)), yaw, 0, 'YXZ');
-    this.targetQuaternion.setFromEuler(this.scratchEuler);
+    this.targetQuaternion.setFromEuler(Math.max(-maxPitch, Math.min(maxPitch, pitch)), yaw, 0, 'YXZ');
 
     if (!this.hasViewer) {
       this.soughtPosition.copy(this.targetPosition);
@@ -198,12 +195,12 @@ export class RetailCameraRig {
    * and length SmartBox::update_viewer's collision sweep runs along (it
    * starts at the pivot and moves toward the viewer).
    */
-  sweepFrom(pivot: THREE.Vector3, out: THREE.Vector3 = new THREE.Vector3()): THREE.Vector3 {
+  sweepFrom(pivot: Vec3, out: Vec3 = new Vec3()): Vec3 {
     return out.copy(this.soughtPosition).sub(pivot);
   }
 
   /** SmartBox::update_viewer's result: the collision-clipped viewer becomes next update's start. */
-  commit(position: THREE.Vector3, quaternion: THREE.Quaternion = this.soughtQuaternion): void {
+  commit(position: Vec3, quaternion: Quat = this.soughtQuaternion): void {
     this.viewer.copy(position);
     this.viewerQuat.copy(quaternion);
     this.hasViewer = true;

@@ -15,8 +15,7 @@ import {
   BinaryReader, deserializeMessage, parseCreateObjectFromReader, type CreateObjectData, type DirectMessage,
 } from '../packages/network/src/MessageSerializer.js';
 import { ServerMessageHandler } from '../packages/renderer/src/network/ServerMessageHandler.js';
-import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
-import * as THREE from 'three';
+import { makeSom } from './_harness/somFixture.js';
 
 const OBJECT_OPS = new Set([0xf745, 0xf746, 0xf747, 0xf625, 0xf74b, 0xf74e, 0xf749, 0xf74a, 0xf750, 0xf755, 0xf751]);
 
@@ -302,11 +301,12 @@ describe('a re-sent 0xF745 (1999 has no 0xF7DB UpdateObject)', () => {
     const again = { ...parseCreate(resent[0]), name: 'Renamed' };
     expect(again.timestamps).toEqual(first.timestamps);
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const som = new ServerObjectManager({} as any, {} as any, { add: () => {}, remove: () => {} } as any);
+    const { som } = makeSom({ });
     let builds = 0;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (som as any).buildMesh = () => { builds++; return new THREE.Group(); };
+    const buildParts = (som as any).buildObjectParts;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (som as any).buildObjectParts = function (this: unknown, ...a: unknown[]) { builds++; return buildParts.apply(this, a); }; // the parts are built once, on the create
     const deleted: number[] = [];
     som.onObjectDeleted = (o) => { deleted.push(o.guid); };
     const held = som.createObject(first)!;

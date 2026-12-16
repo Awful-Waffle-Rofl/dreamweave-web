@@ -31,6 +31,8 @@ export const DEFAULT_OUT_DIR = join(homedir(), 'perf-lab', 'probes');
 export const DEFAULT_FRAMES = 120;
 export const EXIT_USAGE = 64;
 export const EXIT_REFUSED = 3;
+/** The page had no acgl2 executor, so every call landed in `frame` and the objects bucket says nothing: the file is written, the run is not a success. */
+export const EXIT_NO_ATTRIBUTION = 4;
 
 export interface CensusOptions { scenario: string; frames: number; outDir: string; json: boolean; attended: boolean; params: string[]; /** `--browser` / AC_BROWSER (parseArgs always sets it; absent in a hand-built object means edge). */ browser?: BrowserName }
 
@@ -94,8 +96,8 @@ export interface CensusFile {
 
 export const NOTES = [
   'counts are context, never cost (docs/perf-lab.md): they explain a CPU profile, they do not measure one.',
-  'objects = calls made inside renderer.renderBufferDirect (outside the shadow pass) for an object under a server-object root, the local player, or the objbatch BatchedMesh; shadow = every call inside renderer.shadowMap.render (the caster passes, any object); frame = everything else, including onBeforeRender hooks (three runs them before renderBufferDirect).',
-  'BatchedMesh draws are submitted through the WEBGL_multi_draw extension object: its methods are wrapped too (extensionsWrapped in the result). One multiDraw call submits many sub-draws, so `draws` counts calls, not GPU draws.',
+  'objects = calls made while acgl2\'s executor runs OBJECT records (a part row in the dynamic band on a mesh or cell pipeline: server objects, the items they hold, and default-animation statics, which the band also holds) outside the caster pass; shadow = every call inside Acgl2.drawShadowCasters (any record); frame = everything else (terrain, scenery, statics, sky, particles, UI). Each run of one kind is issued as its own executor call, so a multi-draw run is cut at a bucket boundary.',
+  'multi-draw runs are submitted through the WEBGL_multi_draw extension object: its methods are wrapped too (extensionsWrapped in the result). One multiDraw call submits many sub-draws, so `draws` counts calls, not GPU draws.',
   'a frame is the span between two requestAnimationFrame callbacks of the census, so it holds one game frame only when the game draws once per rAF.',
 ];
 
@@ -177,6 +179,7 @@ export async function runCensus(opts: CensusOptions, deps: CensusDeps): Promise<
       writeFileSync(path, JSON.stringify(file, null, 2) + '\n');
       deps.log(`[gl-census] wrote ${path}`);
       out = { file, path };
+      if (!result.attribution?.executor) { deps.log(`[gl-census] ${scenario.name}: no acgl2 executor on the page, so no call was attributed to objects (every call is in frame): not a usable census`); return EXIT_NO_ATTRIBUTION; }
       return 0;
     } catch (e) {
       // The lab Firefox did not answer or its session is held (closed already), or the timer check refused the page: the perf-lab code the session error carries.

@@ -9,7 +9,6 @@
  * toward a target the server has already stopped pursuing: the control test below shows that failure is reachable.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import * as THREE from 'three';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import { CharacterAnimController, JumpError, createLocalPlayerAnimController } from '../packages/renderer/src/animation/CharacterAnimController.js';
 import { MotionManager } from '../packages/renderer/src/animation/MotionManager.js';
@@ -72,7 +71,7 @@ function rig(opts: { wired?: boolean; playing?: number } = {}) {
   };
   const walk = (seconds: number): void => { for (let i = 0; i < seconds / 0.02; i++) frame(); };
   const land = (): void => { s.air = false; cac.onLanded(); mgr.hitGround(); };
-  const cc = new CameraController(new THREE.PerspectiveCamera(60, 1.6, 0.1, 1000));
+  const cc = new CameraController();
   /** Press and hold jump 0.5 s, then release into triggerJump (the frame loop's release branch). */
   const jump = (): number | null => {
     cc.simulateKeyDown('Space');

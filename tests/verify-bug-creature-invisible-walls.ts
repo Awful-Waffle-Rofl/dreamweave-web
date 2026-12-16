@@ -14,11 +14,10 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import * as THREE from 'three';
+import { makeSom } from './_harness/somFixture.js';
 import { ObjectDescriptionFlag, PhysicsState } from '@ac/shared';
 import { DatDatabase, DatReader, SetupModel } from '@ac/dat-parser';
 import { creatureBlockRadius, blocksLocalPlayer } from '../packages/renderer/src/world/CreatureCollision.js';
-import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 
 const P = ObjectDescriptionFlag.Player, PK = ObjectDescriptionFlag.PlayerKiller, PKL = ObjectDescriptionFlag.PkLiteStatus;
 
@@ -48,9 +47,7 @@ describe('creatureBlockRadius', () => {
 describe('ServerObjectManager.getBlockersNear', () => {
   const setup = { radius: 0.62, height: 1.53, cylSpheres: [], spheres: [{ radius: 0.436 }, { radius: 0.436 }] };
   function som() {
-    const smr = { createSetupMeshWithOverrides: () => new THREE.Group(), loadSetupModel: () => setup };
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const m = new ServerObjectManager(smr as any, { loadPaletteColors: () => null } as any, new THREE.Scene());
+    const { som: m } = makeSom({ setup, numParts: 1, appearance: 'palette' });
     m.setPlayerGuid(0x50000001);
     return m;
   }

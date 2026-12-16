@@ -18,12 +18,17 @@
       "tent-a1a4"
     ],
     "classic": [
-      "far-interior-hill-classic"
+      "far-interior-hill-classic",
+      "inn-a9b4-classic"
     ],
     "drift-hub": [
       "drift-hub-wall",
       "drift-hub-east",
       "tower-5950"
+    ],
+    "town-hub": [
+      "town-hub-west",
+      "town-hub-west-rain"
     ],
     "tent-poses": [
       "tent-a1a4-h96",
@@ -124,7 +129,58 @@
       "realm-reload"
     ],
     "eastham": [
-      "eastham-square"
+      "eastham-square",
+      "eastham-square-low",
+      "eastham-square-classic",
+      "eastham-square-medium"
+    ],
+    "a9b4-presets": [
+      "a9b4-census-low",
+      "a9b4-census-classic",
+      "a9b4-census-medium"
+    ],
+    "inn-presets": [
+      "inn-a9b4-low",
+      "inn-a9b4-medium"
+    ],
+    "sky-night": [
+      "eastham-square-night",
+      "inn-a9b4-night"
+    ],
+    "sky-rain": [
+      "eastham-square-rain"
+    ],
+    "water": [
+      "water-river",
+      "water-coast",
+      "water-river-medium",
+      "water-coast-medium"
+    ],
+    "crowd-presets": [
+      "crowd-ml-n40-day-classic",
+      "crowd-ml-n40-day-low",
+      "crowd-ml-n40-day-medium"
+    ],
+    "owner-bugs": [
+      "door-hill-a9b4",
+      "door-th-0",
+      "door-th-0-back",
+      "door-th-in15",
+      "door-th-out15",
+      "owner-bug-cottage-doorway",
+      "owner-bug-seethrough"
+    ],
+    "dungeon-east": [
+      "dungeon-1-east"
+    ],
+    "milestone": [
+      "ms-drift-021e",
+      "ms-drift-026e",
+      "ms-drift-hub",
+      "ms-hand-cast",
+      "ms-magma-006e",
+      "ms-pulse-statics",
+      "ms-sky-particles-night"
     ]
   }
 }

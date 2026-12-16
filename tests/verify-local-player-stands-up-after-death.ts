@@ -15,9 +15,9 @@
  * would play link(Dead → Ready), but the human table has links into Dead
  * and none out of it, so the body goes straight to the Ready cycle.
  */
+import { TestNode } from './_harness/testNode.js';
 import { describe, it, expect, beforeAll } from 'vitest';
 import fs from 'node:fs';
-import * as THREE from 'three';
 import { AnimatedEntity } from '../packages/renderer/src/animation/AnimatedEntity.js';
 import { CharacterAnimController } from '../packages/renderer/src/animation/CharacterAnimController.js';
 import { MotionManager } from '../packages/renderer/src/animation/MotionManager.js';
@@ -46,10 +46,10 @@ describe.skipIf(!hasDat)('the server stands our own character back up after a de
 
   async function setup(local: boolean) {
     const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
-    const som = new ServerObjectManager({} as never, {} as never, { add: () => {}, remove: () => {} } as never);
-    const group = new THREE.Group();
-    const part = new THREE.Object3D(); part.name = 'part_0'; group.add(part);
-    const entity = new AnimatedEntity(group, db as never);
+    const som = new ServerObjectManager({} as never, {} as never);
+    const group = new TestNode();
+    const part = new TestNode(); part.name = 'part_0'; group.add(part);
+    const entity = new AnimatedEntity(db as never);
     expect(entity.initFromMotionTable(0x09000001)).toBe(true);
     entity.motionManager.setStanceFromId(MotionStance.NonCombat);
     const guid = 0x50000001;

@@ -4,12 +4,9 @@
  * PositionPack::UnPack @ 00516740 reads an absent placement id as 0. Ours read
  * the id and threw it away.
  */
-import { beforeAll, describe, expect, it } from 'vitest';
-import { existsSync } from 'node:fs';
-import * as THREE from 'three';
+import { describe, expect, it } from 'vitest';
 import { deserializeMessage } from '../packages/network/src/MessageSerializer.js';
 import { ServerMessageHandler, type UpdatePositionData } from '../packages/renderer/src/network/ServerMessageHandler.js';
-import { DAT_PATHS, openDat } from './_harness/dat.js';
 
 /** A 0xF748 UpdatePosition: identity orientation (W only), optional placement. */
 function updatePosition(guid: number, placement?: number): Uint8Array {
@@ -39,38 +36,21 @@ describe('UpdatePosition placement id', () => {
   });
 });
 
-describe.skipIf(!existsSync(DAT_PATHS.portal))('SetPlacementFrame on a built object', () => {
-  // Setup 0x02000100: one part; Default (0) at the origin, Resting (0x65) 0.035 m down.
-  const SETUP = 0x02000100;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  let renderer: any;
-  beforeAll(async () => {
-    const { SetupModelRenderer } = await import('../packages/renderer/src/models/SetupModelRenderer.js');
-    renderer = new SetupModelRenderer(openDat(DAT_PATHS.portal), {} as never);
-  });
-
-  it('posePlacement moves each part to the placement frame (AC z → three y)', () => {
-    const group = new THREE.Group();
-    const part = new THREE.Object3D(); part.name = 'part_0'; group.add(part);
-    expect(renderer.posePlacement(group, SETUP, 0x65)).toBe(true);
-    expect(part.position.y).toBeCloseTo(-0.035, 3);
-    renderer.posePlacement(group, SETUP, 0);
-    expect(part.position.y).toBeCloseTo(0, 6);
-  });
-
-  it('ServerObjectManager.setPlacementFrame re-poses only on a change, and the placement survives for rebuilds', async () => {
+describe('ServerObjectManager.setPlacementFrame', () => {
+  it('records a placement only on a change, and the placement stays on the object for the parts it poses (the object has no node to re-pose)', async () => {
     const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const som = new ServerObjectManager({} as any, {} as any, { add: () => {}, remove: () => {} } as any);
-    const posed: number[] = [];
+    const som = new ServerObjectManager({} as any, {} as any);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (som as any).setupModelRenderer = { posePlacement: (_g: unknown, _s: number, p: number) => { posed.push(p); return true; } };
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const obj = { guid: 1, setupId: SETUP, mesh: new THREE.Group(), placement: undefined } as any;
-    som.setPlacementFrame(obj, 0x65); // CreateObject without a placement is already Resting
+    const obj = { guid: 1, setupId: 0x02000100, placement: undefined } as any;
+    som.setPlacementFrame(obj, 0x65); // CreateObject without a placement is already Resting: nothing to record
+    expect(obj.placement).toBeUndefined();
     som.setPlacementFrame(obj, 0);
+    expect(obj.placement).toBe(0);
+    obj.placement = 0x77; // a marker: a repeat of the same placement must not write again
+    som.setPlacementFrame(obj, 0x77);
+    expect(obj.placement).toBe(0x77);
     som.setPlacementFrame(obj, 0);
-    expect(posed).toEqual([0]);
     expect(obj.placement).toBe(0);
   });
 });

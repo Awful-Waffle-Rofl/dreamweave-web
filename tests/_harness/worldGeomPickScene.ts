@@ -1,10 +1,11 @@
 /**
- * Scenes and rays for the @ac/world-geom pick golden test (tests/verify-world-geom-pick.ts) and its generator
- * (tools/wg-pick-golden-gen.ts).
+ * Scenes and rays for the @ac/world-geom pick golden test (tests/verify-world-geom-pick.ts).
  *
- * The question: for a crowd of server objects (parts, held copies, the player's own model) and a ray, which object does
- * ServerObjectManager.pickAtScreenPos find, how far, and does PickOcclusion say the player is found first. The old answer
- * is read off the shipped three.js path: the real ServerObjectManager over real THREE meshes and a real Raycaster.
+ * The question: for a crowd of server objects (parts, held copies, the player's own model) and a ray, which object is found,
+ * how far, and is the player found first. The pinned answers (tests/_harness/worldGeomPickGoldenValues.ts) were recorded from
+ * the three.js path (the real ServerObjectManager over real THREE meshes and a real Raycaster) before that path was deleted (P5);
+ * the scenes here are what the pure functions are fed (tests/_harness/worldGeomPickParts.ts). C14z+: the meshes are plain arrays and pose nodes (tests/_harness/plainScene.ts, three's geometry
+ * and matrices bit for bit), the rays come from the camera RECORD (`rayThroughNdcInto`, pinned to three's setFromCamera by tests/verify-acgl2-pick-ray.ts).
  *
  * Two scenes:
  *  - synthetic (always runs): hand-built boxes, tetrahedra, single- and double-sided quads, scaled and rotated roots, a
@@ -14,9 +15,10 @@
  * Rays: a screen grid and aimed rays from two cameras (through the real SceneManager camera, mirror included), rays
  * down and across every object, rays that start inside an object, grazing and near/far-limited rays.
  *
- * This file imports nothing from the extraction: it must run at the pre-extraction commit.
  */
-import * as THREE from 'three';
+import { Vec3 } from '@ac/world-geom/math/vec3obj.js';
+import { rayThroughNdcInto } from '@ac/world-geom/cameraMatrices.js';
+import type { PickRay } from '@ac/world-geom/pickGeom.js';
 import { ObjectDescriptionFlag } from '@ac/shared';
 import type { CreateObjectData } from '@ac/network';
 import type { DatDatabase } from '../../packages/dat-parser/src/DatDatabase.js';
@@ -24,13 +26,13 @@ import { MaterialFactory } from '../../packages/renderer/src/models/MaterialFact
 import { ModelRenderer } from '../../packages/renderer/src/models/ModelRenderer.js';
 import { SetupModelRenderer } from '../../packages/renderer/src/models/SetupModelRenderer.js';
 import { TextureManager } from '../../packages/renderer/src/models/TextureManager.js';
-import { attachHeldChild, buildWieldedItemMesh, itemVisualDescOf } from '../../packages/renderer/src/models/WieldedItemVisual.js';
+import { itemVisualDescOf } from '../../packages/renderer/src/models/WieldedItemVisual.js';
+import { attachHeldChild, buildWieldedItemMesh } from './heldMeshOracle.js'; // the three held-copy kit now lives with its one user, the front-door preview (C1b-3d-3); C13c moved it to the test harness
 import { SceneManager } from '../../packages/renderer/src/scene/SceneManager.js';
 import { ServerObjectManager } from '../../packages/renderer/src/world/ServerObjectManager.js';
-import { findsSelf, occluderIsNearer, selfHitUnderRay } from '../../packages/renderer/src/world/PickOcclusion.js';
-import { heldCopyGuidAt } from '../../packages/renderer/src/models/WieldedItemVisual.js';
-import { setPickPrefilterOverride } from '../../packages/renderer/src/dreamweave/perf/pickRootPrefilter.js';
-import { canon } from './worldGeomGolden.js';
+import {
+  BackSide, DoubleSide, FrontSide, PlainMesh, PoseNode, boxGeometry, computeBoundingBox, lookAtQuat, sphereGeometry, tetrahedronGeometry,
+} from './plainScene.js';
 
 export function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -50,11 +52,11 @@ export interface PickScene {
   name: string;
   som: ServerObjectManager;
   /** The player's own model (not a server object): PickOcclusion's self rule runs against it. */
-  self: THREE.Object3D;
+  self: PoseNode;
   /** The server objects, in creation order, with their roots. */
-  objects: Array<{ guid: number; root: THREE.Object3D }>;
+  objects: Array<{ guid: number; root: PoseNode }>;
   /** Where the crowd stands (three space). */
-  center: THREE.Vector3;
+  center: Vec3;
   radius: number;
   /** A guid -> the guids its held copies resolve to (those known to the manager). */
   heldKnown: number[];
@@ -62,7 +64,7 @@ export interface PickScene {
 
 function makeSOM(): ServerObjectManager {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  return new ServerObjectManager({} as any, {} as any, { add: () => {}, remove: () => {} } as any);
+  return new ServerObjectManager({} as any, {} as any);
 }
 
 function createData(guid: number, extra: Partial<CreateObjectData> = {}): CreateObjectData {
@@ -81,28 +83,26 @@ function createData(guid: number, extra: Partial<CreateObjectData> = {}): Create
   } as unknown as CreateObjectData;
 }
 
-interface Placed { guid: number; model: THREE.Object3D; pos: [number, number, number]; yaw: number; scale: number; scale3?: [number, number, number]; hidden?: boolean; uiHidden?: boolean }
+interface Placed { guid: number; model: PoseNode; pos: [number, number, number]; yaw: number; scale: number; scale3?: [number, number, number]; hidden?: boolean; uiHidden?: boolean }
 interface HeldSpec { holder: number; guid: number; known: boolean }
 
 /** Build the manager for placed models: every model becomes a server object, held copies are attached by the caller. */
-function assemble(name: string, placed: Placed[], self: THREE.Object3D, selfPos: [number, number, number], heldKnown: number[], extraKnown: number[]): PickScene {
+function assemble(name: string, placed: Placed[], self: PoseNode, selfPos: [number, number, number], heldKnown: number[], extraKnown: number[]): PickScene {
   const som = makeSOM();
-  const models = new Map<number, THREE.Object3D>(placed.map((p) => [p.guid, p.model]));
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  (som as any).buildMesh = (d: CreateObjectData) => models.get(d.guid) ?? new THREE.Group();
   for (const p of placed) som.createObject(createData(p.guid, p.uiHidden ? { objectDescFlags: ObjectDescriptionFlag.UiHidden } : {}));
   for (const g of extraKnown) som.createObject(createData(g, { wielderId: 0, parentLocation: 1 } as Partial<CreateObjectData>));
   const objects: PickScene['objects'] = [];
-  const min = new THREE.Vector3(Infinity, Infinity, Infinity), max = new THREE.Vector3(-Infinity, -Infinity, -Infinity);
+  const min = new Vec3(Infinity, Infinity, Infinity), max = new Vec3(-Infinity, -Infinity, -Infinity);
   for (const p of placed) {
-    const root = som.getObject(p.guid)!.mesh!;
+    const root = p.model; // a server object has no scene node any more (C1b-3f-5): the fixture's own three model is the pick subject
     root.position.set(...p.pos);
-    root.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), p.yaw);
+    root.quaternion.setFromAxisAngle({ x: 0, y: 1, z: 0 }, p.yaw);
     if (p.scale3) root.scale.set(...p.scale3); else root.scale.setScalar(p.scale);
     root.visible = !p.hidden;
     root.updateMatrixWorld(true);
     objects.push({ guid: p.guid, root });
-    min.min(root.position); max.max(root.position);
+    min.set(Math.min(min.x, root.position.x), Math.min(min.y, root.position.y), Math.min(min.z, root.position.z));
+    max.set(Math.max(max.x, root.position.x), Math.max(max.y, root.position.y), Math.max(max.z, root.position.z));
   }
   self.position.set(...selfPos);
   self.updateMatrixWorld(true);
@@ -112,71 +112,66 @@ function assemble(name: string, placed: Placed[], self: THREE.Object3D, selfPos:
 
 // ---------------------------------------------------------------- synthetic scene
 
-const mat = (side: THREE.Side): THREE.Material => new THREE.MeshBasicMaterial({ side });
-
-function quad(side: THREE.Side, w: number, h: number): THREE.Mesh {
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-w, -h, 0, w, -h, 0, w, h, 0, -w, h, 0]), 3));
-  g.setIndex(new THREE.BufferAttribute(new Uint16Array([0, 1, 2, 0, 2, 3]), 1));
-  return new THREE.Mesh(g, mat(side));
+function quad(side: number, w: number, h: number): PlainMesh {
+  return new PlainMesh({ positions: new Float32Array([-w, -h, 0, w, -h, 0, w, h, 0, -w, h, 0]), index: Uint16Array.from([0, 1, 2, 0, 2, 3]) }, side);
 }
 
-function part(name: string, ...meshes: THREE.Mesh[]): THREE.Group {
-  const p = new THREE.Group();
+function part(name: string, ...meshes: PlainMesh[]): PoseNode {
+  const p = new PoseNode();
   p.name = name;
   for (const m of meshes) p.add(m);
   return p;
 }
 
-function boxAt(x: number, y: number, z: number, s: number, side: THREE.Side = THREE.FrontSide): THREE.Mesh {
-  const m = new THREE.Mesh(new THREE.BoxGeometry(s, s, s), mat(side));
+function boxAt(x: number, y: number, z: number, s: number, side: number = FrontSide): PlainMesh {
+  const m = new PlainMesh(boxGeometry(s, s, s), side);
   m.position.set(x, y, z);
   return m;
 }
 
-function tetraAt(x: number, y: number, z: number, r: number): THREE.Mesh {
-  const m = new THREE.Mesh(new THREE.TetrahedronGeometry(r), mat(THREE.FrontSide));
+function tetraAt(x: number, y: number, z: number, r: number): PlainMesh {
+  const m = new PlainMesh(tetrahedronGeometry(r), FrontSide);
   m.position.set(x, y, z);
-  m.rotation.set(0.4, 0.9, 0.2);
+  m.setEuler(0.4, 0.9, 0.2);
   return m;
 }
 
-function sphereAt(x: number, y: number, z: number, r: number): THREE.Mesh {
-  const m = new THREE.Mesh(new THREE.SphereGeometry(r, 10, 8), mat(THREE.DoubleSide));
+function sphereAt(x: number, y: number, z: number, r: number): PlainMesh {
+  const m = new PlainMesh(sphereGeometry(r, 10, 8), DoubleSide);
   m.position.set(x, y, z);
   return m;
 }
 
 
 /** A mesh with three's own bounding box computed, so Mesh.raycast runs its local box test (the pure side gets it as `box`). */
-function boxed(m: THREE.Mesh): THREE.Mesh { m.geometry.computeBoundingBox(); return m; }
+function boxed(m: PlainMesh): PlainMesh { m.geometry.boundingBox = computeBoundingBox(m.geometry); return m; }
 
 /** A triangle soup with degenerate members: a zero-area triangle (two equal corners), a collinear one, a repeated index, and two real triangles. */
-function degenerateMesh(side: THREE.Side): THREE.Mesh {
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array([
+function degenerateMesh(side: number): PlainMesh {
+  return new PlainMesh({
+    positions: new Float32Array([
     -1, 0, 0, 1, 0, 0, 0, 1.2, 0,          // 0-2: a real triangle
     0.5, 0.2, 0, 0.5, 0.2, 0, 0.9, 0.7, 0, // 3-5: zero area (corners 3 and 4 equal)
     -0.9, 0.1, 0, 0, 0.1, 0, 0.9, 0.1, 0,  // 6-8: collinear
     0, 0.3, 0.2, 0.7, 0.3, 0.2, 0.3, 1.0, 0.2, // 9-11: a second real triangle, in front
-  ]), 3));
-  g.setIndex(new THREE.BufferAttribute(new Uint16Array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 0, 1, 2, 2, 2]), 1));
-  return new THREE.Mesh(g, mat(side));
+    ]),
+    index: Uint16Array.from([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 0, 1, 2, 2, 2]),
+  }, side);
 }
 
-function syntheticModel(i: number, rnd: () => number): THREE.Group {
-  const root = new THREE.Group();
+function syntheticModel(i: number, rnd: () => number): PoseNode {
+  const root = new PoseNode();
   const kind = i % 5;
   if (kind === 0) {
     root.add(part('part_0', boxAt(0, 1, 0, 1.2), boxAt(0, 2, 0, 0.6)));
   } else if (kind === 1) {
-    const q = quad(i % 2 ? THREE.DoubleSide : THREE.FrontSide, 1, 1.5);
+    const q = quad(i % 2 ? DoubleSide : FrontSide, 1, 1.5);
     q.position.y = 1.5;
     root.add(part('part_0', q, tetraAt(0, 0.5, 0, 0.6)));
   } else if (kind === 2) {
     root.add(part('part_0', sphereAt(0, 1, 0, 0.7)));
     const arm = part('part_1', boxAt(0.8, 1.4, 0, 0.3));
-    arm.rotation.z = rnd();
+    arm.setEuler(0, 0, rnd());
     arm.scale.set(1, 1 + rnd(), 1);
     root.add(arm);
   } else if (kind === 3) {
@@ -186,8 +181,8 @@ function syntheticModel(i: number, rnd: () => number): THREE.Group {
     far.visible = false;
     root.add(part('part_0', near, far));
   } else {
-    const flat = quad(THREE.FrontSide, 1.2, 1.2);
-    flat.rotation.x = -Math.PI / 2;
+    const flat = quad(FrontSide, 1.2, 1.2);
+    flat.setEuler(-Math.PI / 2, 0, 0);
     flat.position.y = 0.05;
     root.add(part('part_0', flat, boxAt(0, 1.1, 0, 0.5)));
   }
@@ -207,18 +202,18 @@ export function buildSyntheticScene(): PickScene {
 
   // Wider geometry for the three-equality proof: BackSide meshes, mirrored and non-uniformly scaled roots, degenerate
   // triangles, and meshes whose geometry has a computed boundingBox (Mesh.raycast's local box test).
-  const backQuad = quad(THREE.BackSide, 1.2, 1.2); backQuad.position.y = 1.2;
-  const backBox = boxed(boxAt(0, 1.0, 0, 1.4, THREE.BackSide));
-  const mirror1 = new THREE.Group(); mirror1.add(part('part_0', boxed(tetraAt(0, 1, 0, 0.8)), boxAt(0.9, 0.5, 0, 0.5)));
-  const mirror2 = new THREE.Group(); mirror2.add(part('part_0', quad(THREE.FrontSide, 1, 1), quad(THREE.DoubleSide, 0.6, 0.6)));
-  (mirror2.children[0].children[0] as THREE.Mesh).position.set(0, 1, 0.3);
-  (mirror2.children[0].children[1] as THREE.Mesh).position.set(0.4, 1.6, -0.2);
-  const skew = new THREE.Group(); skew.add(part('part_0', boxed(boxAt(0, 1, 0, 1)), boxed(sphereAt(0.9, 1.6, 0, 0.5))));
-  const degen = new THREE.Group(); degen.add(part('part_0', degenerateMesh(THREE.FrontSide), (() => { const m = degenerateMesh(THREE.DoubleSide); m.position.set(0, 0, -0.5); return m; })()));
-  const back2 = new THREE.Group(); back2.add(part('part_0', boxed(tetraAt(0, 1, 0, 1)), (() => { const m = boxed(tetraAt(0, 1, 0, 0.5)); (m.material as THREE.Material).side = THREE.BackSide; return m; })()));
-  const wide: Array<[number, THREE.Object3D, [number, number, number], number, [number, number, number]?]> = [
-    [0x80000300, (() => { const g = new THREE.Group(); g.add(part('part_0', backQuad)); return g; })(), [22, 0, 2], 0.5],
-    [0x80000301, (() => { const g = new THREE.Group(); g.add(part('part_0', backBox)); return g; })(), [22, 0, 6], 1.9],
+  const backQuad = quad(BackSide, 1.2, 1.2); backQuad.position.y = 1.2;
+  const backBox = boxed(boxAt(0, 1.0, 0, 1.4, BackSide));
+  const mirror1 = new PoseNode(); mirror1.add(part('part_0', boxed(tetraAt(0, 1, 0, 0.8)), boxAt(0.9, 0.5, 0, 0.5)));
+  const mirror2 = new PoseNode(); mirror2.add(part('part_0', quad(FrontSide, 1, 1), quad(DoubleSide, 0.6, 0.6)));
+  (mirror2.children[0].children[0] as PlainMesh).position.set(0, 1, 0.3);
+  (mirror2.children[0].children[1] as PlainMesh).position.set(0.4, 1.6, -0.2);
+  const skew = new PoseNode(); skew.add(part('part_0', boxed(boxAt(0, 1, 0, 1)), boxed(sphereAt(0.9, 1.6, 0, 0.5))));
+  const degen = new PoseNode(); degen.add(part('part_0', degenerateMesh(FrontSide), (() => { const m = degenerateMesh(DoubleSide); m.position.set(0, 0, -0.5); return m; })()));
+  const back2 = new PoseNode(); back2.add(part('part_0', boxed(tetraAt(0, 1, 0, 1)), (() => { const m = boxed(tetraAt(0, 1, 0, 0.5)); m.material.side = BackSide; return m; })()));
+  const wide: Array<[number, PoseNode, [number, number, number], number, [number, number, number]?]> = [
+    [0x80000300, (() => { const g = new PoseNode(); g.add(part('part_0', backQuad)); return g; })(), [22, 0, 2], 0.5],
+    [0x80000301, (() => { const g = new PoseNode(); g.add(part('part_0', backBox)); return g; })(), [22, 0, 6], 1.9],
     [0x80000302, mirror1, [22, 0, 10], 0.2, [-1, 1, 1]],
     [0x80000303, mirror2, [22, 0, 14], 1.1, [1, 1, -1.3]],
     [0x80000304, skew, [22, 0, 18], 0.7, [1.5, 0.6, 1.2]],
@@ -227,28 +222,28 @@ export function buildSyntheticScene(): PickScene {
   ];
   for (const [guid, model, pos, yaw, scale3] of wide) placed.push({ guid, model, pos, yaw, scale: 1, scale3 });
   // A holder with a held sword copy known to the manager, one unknown, and a nested copy.
-  const holder = new THREE.Group();
+  const holder = new PoseNode();
   const hp = part('part_0', boxAt(0, 1, 0, 1));
   holder.add(hp);
-  const sword = new THREE.Group(); sword.add(boxAt(0.2, 2, 0.1, 0.5));
+  const sword = new PoseNode(); sword.add(boxAt(0.2, 2, 0.1, 0.5));
   attachHeldChild(holder, hp, sword, 1, 0x80000f01);
-  const stray = new THREE.Group(); stray.add(boxAt(-0.7, 1.2, 0, 0.4));
+  const stray = new PoseNode(); stray.add(boxAt(-0.7, 1.2, 0, 0.4));
   attachHeldChild(holder, hp, stray, 2, 0x80000f02);
-  const nested = new THREE.Group(); nested.add(boxAt(0.2, 2.6, 0.1, 0.3));
+  const nested = new PoseNode(); nested.add(boxAt(0.2, 2.6, 0.1, 0.3));
   attachHeldChild(holder, sword, nested, 1, 0x80000f03);
   placed.push({ guid: 0x80000200, model: holder, pos: [8, 0, 8], yaw: 0.3, scale: 1.1 });
   // A holder whose sword is UI-hidden: the sword is nothing found, not its holder.
-  const holder2 = new THREE.Group();
+  const holder2 = new PoseNode();
   const hp2 = part('part_0', boxAt(0, 1, 0, 1));
   holder2.add(hp2);
-  const sword2 = new THREE.Group(); sword2.add(boxAt(0.2, 2, 0.1, 0.6));
+  const sword2 = new PoseNode(); sword2.add(boxAt(0.2, 2, 0.1, 0.6));
   attachHeldChild(holder2, hp2, sword2, 1, 0x80000f11);
   placed.push({ guid: 0x80000201, model: holder2, pos: [12, 0, 4], yaw: 2.1, scale: 1 });
 
-  const self = new THREE.Group();
+  const self = new PoseNode();
   const sp = part('part_0', boxAt(0, 1, 0, 1.1), sphereAt(0, 2, 0, 0.4));
   self.add(sp);
-  const selfSword = new THREE.Group(); selfSword.add(boxAt(0.7, 1.4, 0, 0.5));
+  const selfSword = new PoseNode(); selfSword.add(boxAt(0.7, 1.4, 0, 0.5));
   attachHeldChild(self, sp, selfSword, 1, 0x80000f21);
   const scene = assemble('synthetic', placed, self, [9.5, 0, 6.5], [0x80000f01, 0x80000f03, 0x80000f11, 0x80000f21], [0x80000f01, 0x80000f03]);
   // The UI-hidden held sword: known to the manager, hidden by its flags.
@@ -262,72 +257,21 @@ export function buildSyntheticScene(): PickScene {
 const REAL_HOLDERS = [0x0200004e, 0x02000040, 0x02000038, 0x020004d6, 0x02000001];
 const REAL_ITEMS = [0x020000a9, 0x02000124, 0x02000162, 0x020000ce];
 
-export function buildRealScene(portal: DatDatabase): PickScene {
-  const mf = new MaterialFactory(portal, new TextureManager(portal));
-  const smr = new SetupModelRenderer(portal, new ModelRenderer(portal, mf));
-  const rnd = mulberry32(0xa9b4);
-  const ids = portal.listFileIds(0x02).sort((a, b) => a - b);
-  const sample: number[] = [];
-  for (let k = 0; k < 34; k++) sample.push(ids[Math.floor(((k + 0.5) * ids.length) / 34)]);
-  const setups = [...REAL_HOLDERS, ...REAL_ITEMS, ...sample];
-  const placed: Placed[] = [];
-  const heldKnown: number[] = [];
-  const extraKnown: number[] = [];
-  let guid = 0x80001000;
-  for (const setupId of setups) {
-    let model: THREE.Object3D | null = null;
-    try { model = smr.createSetupMeshWithOverrides(setupId); } catch { model = null; }
-    if (!model) continue;
-    const i = placed.length;
-    // Holders hold an item at their first holding location; every other holder's item is known to the manager.
-    if (REAL_HOLDERS.includes(setupId)) {
-      const holder = smr.loadSetupModel(setupId)!;
-      for (const [location, loc] of holder.holdingLocations) {
-        const partNode = model.getObjectByName(`part_${loc.partId}`);
-        if (!partNode) continue;
-        const itemId = REAL_ITEMS[location % REAL_ITEMS.length];
-        const item = buildWieldedItemMesh(smr, itemVisualDescOf({ setupId: itemId, objScale: 1 })!, 0, () => null);
-        if (!item) continue;
-        item.position.set(loc.frame.origin.x, loc.frame.origin.z, loc.frame.origin.y);
-        item.quaternion.set(-loc.frame.orientation.x, -loc.frame.orientation.z, -loc.frame.orientation.y, loc.frame.orientation.w);
-        const held = 0x80002000 + i * 16 + location;
-        attachHeldChild(model, partNode, item, location, held);
-        if (location % 2 === 0) { heldKnown.push(held); extraKnown.push(held); }
-        if (location > 3) break;
-      }
-    }
-    const gx = rnd() * 36, gz = rnd() * 36;
-    placed.push({ guid: guid++, model, pos: [gx, rnd() * 0.4, gz], yaw: rnd() * Math.PI * 2, scale: 0.8 + rnd() * 0.8, hidden: i % 17 === 5, uiHidden: i % 19 === 8 });
-  }
-  const self = smr.createSetupMeshWithOverrides(0x02000001)!;
-  const selfSword = buildWieldedItemMesh(smr, itemVisualDescOf({ setupId: REAL_ITEMS[0], objScale: 1 })!, 0, () => null);
-  const sloc = smr.loadSetupModel(0x02000001)!.holdingLocations;
-  const [location, loc] = [...sloc][0];
-  if (selfSword) {
-    selfSword.position.set(loc.frame.origin.x, loc.frame.origin.z, loc.frame.origin.y);
-    selfSword.quaternion.set(-loc.frame.orientation.x, -loc.frame.orientation.z, -loc.frame.orientation.y, loc.frame.orientation.w);
-    attachHeldChild(self, self.getObjectByName(`part_${loc.partId}`)!, selfSword, location, 0x80003001);
-  }
-  return assemble('real', placed, self, [18, 0, 18], heldKnown, extraKnown);
-}
-
 // ---------------------------------------------------------------- rays
 
 export interface RayCase { name: string; origin: [number, number, number]; direction: [number, number, number]; near: number; far: number }
 
-/** The mirrored world camera of a real SceneManager, looking from `eye` at `target`. */
-function cameraRays(label: string, eye: THREE.Vector3, target: THREE.Vector3, cols: number, rows: number, w: number, h: number): RayCase[] {
+/** The mirrored world camera of a real SceneManager, looking from `eye` at `target` (Object3D.lookAt of a camera, then the record's unprojection). */
+function cameraRays(label: string, eye: { x: number; y: number; z: number }, target: { x: number; y: number; z: number }, cols: number, rows: number, w: number, h: number): RayCase[] {
   const sm = new SceneManager();
   sm.resize(w, h);
-  sm.camera.position.copy(eye);
-  sm.camera.lookAt(target);
-  sm.camera.updateMatrixWorld(true);
+  sm.publishCameraPose(eye.x, eye.y, eye.z, lookAtQuat(eye, target));
   const out: RayCase[] = [];
-  const rc = new THREE.Raycaster();
+  const ray = { origin: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 0, z: 0 } };
   for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
-    const ndc = new THREE.Vector2(((c + 0.5) / cols) * 2 - 1, 1 - ((r + 0.5) / rows) * 2);
-    rc.setFromCamera(ndc, sm.camera);
-    out.push({ name: `${label} ${c},${r}`, origin: rc.ray.origin.toArray() as [number, number, number], direction: rc.ray.direction.toArray() as [number, number, number], near: rc.near, far: rc.far });
+    const ndcX = ((c + 0.5) / cols) * 2 - 1, ndcY = 1 - ((r + 0.5) / rows) * 2;
+    rayThroughNdcInto(ray, sm.cameraRecord, ndcX, ndcY);
+    out.push({ name: `${label} ${c},${r}`, origin: [ray.origin.x, ray.origin.y, ray.origin.z], direction: [ray.direction.x, ray.direction.y, ray.direction.z], near: 0, far: Infinity });
   }
   return out;
 }
@@ -335,12 +279,12 @@ function cameraRays(label: string, eye: THREE.Vector3, target: THREE.Vector3, co
 export function raysFor(scene: PickScene): RayCase[] {
   const c = scene.center, R = scene.radius;
   const out: RayCase[] = [];
-  out.push(...cameraRays('high', new THREE.Vector3(c.x - R * 0.2, 14, c.z - R * 1.1), c, 24, 14, 1280, 720));
-  out.push(...cameraRays('low', new THREE.Vector3(c.x + R * 1.2, 1.7, c.z + R * 0.3), new THREE.Vector3(c.x, 1, c.z), 20, 12, 1920, 1080));
+  out.push(...cameraRays('high', { x: c.x - R * 0.2, y: 14, z: c.z - R * 1.1 }, c, 24, 14, 1280, 720));
+  out.push(...cameraRays('low', { x: c.x + R * 1.2, y: 1.7, z: c.z + R * 0.3 }, { x: c.x, y: 1, z: c.z }, 20, 12, 1920, 1080));
   // Aimed at the player's own model (the self rule): a grid from the camera side, and a second from the far side.
   const sp = scene.self.position;
-  out.push(...cameraRays('self-a', new THREE.Vector3(sp.x - 2.4, 2.4, sp.z - 2.8), new THREE.Vector3(sp.x, 1.0, sp.z), 20, 20, 1000, 1000));
-  out.push(...cameraRays('self-b', new THREE.Vector3(sp.x + 1.6, 1.4, sp.z + 2.0), new THREE.Vector3(sp.x, 1.0, sp.z), 20, 20, 1000, 1000));
+  out.push(...cameraRays('self-a', { x: sp.x - 2.4, y: 2.4, z: sp.z - 2.8 }, { x: sp.x, y: 1.0, z: sp.z }, 20, 20, 1000, 1000));
+  out.push(...cameraRays('self-b', { x: sp.x + 1.6, y: 1.4, z: sp.z + 2.0 }, { x: sp.x, y: 1.0, z: sp.z }, 20, 20, 1000, 1000));
   const rnd = mulberry32(0xbeef);
   for (const o of scene.objects) {
     const p = o.root.position;
@@ -361,47 +305,10 @@ export function raysFor(scene: PickScene): RayCase[] {
   return out;
 }
 
-export function raycasterOf(c: RayCase): THREE.Raycaster {
-  const dir = new THREE.Vector3(...c.direction).normalize();
-  const rc = new THREE.Raycaster(new THREE.Vector3(...c.origin), dir, c.near, c.far);
-  return rc;
-}
-
-// ---------------------------------------------------------------- the old answer
-
-/** The old answer for one ray, as one canonical line: the pick, the self rule with and without a target, and the occluder rule. */
-export function oldAnswerLine(scene: PickScene, c: RayCase, selfVisible: boolean): string {
-  scene.self.visible = selfVisible;
-  const rc = raycasterOf(c);
-  setPickPrefilterOverride(false);
-  const off = scene.som.pickAtScreenPos(rc);
-  setPickPrefilterOverride(true);
-  const on = scene.som.pickAtScreenPos(rc);
-  setPickPrefilterOverride(null);
-  const a = off ? `${off.obj.guid}@${canon(off.distance)}` : 'none';
-  const b = on ? `${on.obj.guid}@${canon(on.distance)}` : 'none';
-  if (a !== b) throw new Error(`${c.name}: the pick pre-filter changed the answer (${a} vs ${b})`);
-  const selfHit = selfHitUnderRay(rc, scene.self, off?.distance);
-  const selfAlone = selfHitUnderRay(rc, scene.self, undefined);
-  const heldOnSelf = selfAlone ? heldCopyGuidAt(selfAlone.object, scene.self) : 0;
-  const target = off ? scene.som.getObject(off.obj.guid)?.mesh : undefined;
-  const occ = occluderIsNearer(rc, scene.self, target);
-  const finds = findsSelf(rc, scene.self, target);
-  return [
-    a,
-    `self:${selfHit ? canon(selfHit.distance) : 'none'}`,
-    `alone:${selfAlone ? `${canon(selfAlone.distance)}/${heldOnSelf}` : 'none'}`,
-    `occ:${occ ? 1 : 0}${finds ? 1 : 0}`,
-  ].join(' ');
-}
-
-/** Every ray's old answer, the player's model visible then hidden. */
-export function oldAnswers(scene: PickScene): Record<string, string> {
-  const out: Record<string, string> = {};
-  const rays = raysFor(scene);
-  for (const visible of [true, false]) for (const c of rays) out[`${visible ? 'v' : 'h'} ${c.name}`] = oldAnswerLine(scene, c, visible);
-  scene.self.visible = true;
-  return out;
+/** The ray a case makes: the direction normalised as Raycaster's `set` does it (Vector3.normalize: multiply by 1 / length). */
+export function rayOf(c: RayCase): PickRay {
+  const d = new Vec3(c.direction[0], c.direction[1], c.direction[2]).normalize();
+  return { origin: { x: c.origin[0], y: c.origin[1], z: c.origin[2] }, direction: { x: d.x, y: d.y, z: d.z }, near: c.near, far: c.far };
 }
 
 export type { Placed, HeldSpec };

@@ -13,7 +13,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { WorldReporter, MAX_PHASE_KEYS, type WorldEvent, type FirstMinuteEvent } from '../packages/renderer/src/telemetry/WorldReporter';
 import {
-  FRAME_PHASES, PHASE, ROUTINE_PHASES, ROUTINE_PHASE, FramePhaseTimer, HandlerMeter, ProgramCreationCounter, connectionEventOp, opToken, streamHandlerCost, timedAgentTick,
+  FRAME_PHASES, PHASE, ROUTINE_PHASES, ROUTINE_PHASE, FramePhaseTimer, HandlerMeter, connectionEventOp, opToken, streamHandlerCost, timedAgentTick,
 } from '../packages/renderer/src/telemetry/MainThreadCost';
 import { AgentApi } from '../packages/renderer/src/agent/AgentApi';
 import { ALL_MODULES_OFF } from '../packages/shared/src/routines/index';
@@ -206,22 +206,6 @@ describe('MainThreadCost meters', () => {
     expect(connectionEventOp({ type: 'objectCreate', data: {} })).toBe('objectCreate');
     expect(opToken('a b/c<script>'.repeat(5))).toMatch(/^[A-Za-z0-9:_]{1,24}$/);
     expect(opToken('***')).toBe('other');
-  });
-
-  it('ProgramCreationCounter counts pushes onto three.js\'s program list and re-hooks a new list (context restore)', () => {
-    const c = new ProgramCreationCounter();
-    const info = { programs: [{}, {}] as unknown[] };
-    expect(c.sample(info)).toBe(0);                 // programs from before the hook are not "created"
-    info.programs.push({});                          // WebGLPrograms.acquireProgram: a new program
-    expect(c.sample(info)).toBe(1);
-    expect(info.programs).toHaveLength(3);
-    info.programs.pop();                             // releaseProgram: the count is creations, not live
-    expect(c.sample(info)).toBe(1);
-    info.programs = [];                              // initGLContext after a restore: a new list
-    c.sample(info);
-    info.programs.push({}, {});
-    expect(c.sample(info)).toBe(3);
-    expect(c.sample(null)).toBe(3);
   });
 
   it('streamed-DAT rebuilds on arrival and arrival retries are timed in streamHandlerCost', async () => {

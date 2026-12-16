@@ -1,5 +1,5 @@
 /**
- * BUG.env-cell-cell-array-leftovers — the rest of retail's cell rule
+ * BUG.env-cell-cell-array-leftovers - the rest of retail's cell rule
  * (CEnvCell::find_transit_cells @ 0052c820: a body's cell array is its
  * cell, the cells its portals lead to, and the land cells only near an
  * outside portal) after the classic bunker fixes (a1a5eb85).
@@ -28,11 +28,14 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import * as THREE from 'three';
+import { Vec3 } from '@ac/world-geom/math/vec3obj.js';
+import { PlainMesh, PoseNode, planeGeometry } from './_harness/plainScene.js';
 import { DungeonCollision, collisionKey } from '../packages/renderer/src/world/DungeonCollision.js';
 import { RemotePhysicsObject, landCellAt, type RemotePhysicsEnv } from '../packages/renderer/src/world/RemotePhysics.js';
 import { ServerObjectManager, type ServerObject } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
+import { loadCollisionMeshes } from './_harness/worldGeomBoomScene.js';
+import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 
 const haveEol = existsSync(DAT_PATHS.cell) && existsSync(DAT_PATHS.portal);
 const CLASSIC = {
@@ -44,7 +47,7 @@ const IDQ = { w: 1, x: 0, y: 0, z: 0 };
 
 /** One step of the body from its floor at (x, y) local, as the movement asks it. */
 function step(dc: DungeonCollision, bx: number, by: number, x: number, y: number, floorZ: number, dx: number, dy: number): [number, number] {
-  return dc.getAdjustedMovement(new THREE.Vector3(bx * 192 + x, floorZ, by * 192 + y), dx, dy);
+  return dc.getAdjustedMovement(new Vec3(bx * 192 + x, floorZ, by * 192 + y), dx, dy);
 }
 
 /** A point inside both cells (each found when it is the preferred one), searched on a grid over `box` (local x, y, z). */
@@ -168,18 +171,18 @@ describe.skipIf(!haveEol)('interior mode registers every cell: a villa\'s dangli
   it('the camera from the entry room passes through the dangling cell\'s geometry', () => {
     dc.setBodyCell(0xd2d40103);
     // A render mesh of the dangling cell right behind the camera's pivot: met before, now passed.
-    const root = new THREE.Group();
+    const root = new PoseNode();
     root.userData.envCellId = 0xd2d403b4;
-    const wall = new THREE.Mesh(new THREE.PlaneGeometry(4, 4), new THREE.MeshBasicMaterial());
+    const wall = new PlainMesh(planeGeometry(4, 4));
     wall.position.set(0xd2 * 192 + 132, -3, 0xd4 * 192 + 186.6);
     root.add(wall);
-    dc.setMeshes([root]);
+    loadCollisionMeshes(dc, [root]);
     // The pivot on the villa's stairs down (0x0103, z −5.6 to −0.6).
-    const pivot = new THREE.Vector3(0xd2 * 192 + 132, -3, 0xd4 * 192 + 185.6);
+    const pivot = new Vec3(0xd2 * 192 + 132, -3, 0xd4 * 192 + 185.6);
     expect(dc.findCellContaining(pivot.x, pivot.z, pivot.y, 0xd2d40103)).toBe(0xd2d40103);
     expect(dc.getCameraDistance(pivot, 0, 1, 3)).toBe(3);
     root.userData.envCellId = 0xd2d40103; // the same mesh in the body's own cell blocks the boom
-    dc.setMeshes([root]);
+    loadCollisionMeshes(dc, [root]);
     expect(dc.getCameraDistance(pivot, 0, 1, 3)).toBeLessThan(1);
   });
 });
@@ -223,7 +226,7 @@ describe.skipIf(!haveClassic)('trees and landblock statics in the classic Holtbu
 
   it('a tree\'s CylSphere over the room does not block a body in it; the room\'s own static does', () => {
     dc.setBodyCell(0xa9b40185);
-    const at = (): [number, number] => dc.getAdjustedMovement(new THREE.Vector3(OX + 108, 73.7, OY + 68), 0, 0.5);
+    const at = (): [number, number] => dc.getAdjustedMovement(new Vec3(OX + 108, 73.7, OY + 68), 0, 0.5);
     const free = at();
     expect(free[1]).toBeCloseTo(0.5, 3);
     dc.addCylinderObstacle(collisionKey.scenery(0xa9b4ffff, 9999, 'c', 0), OX + 108, OY + 68.9, 0.4, 72, 78);
@@ -279,14 +282,14 @@ describe('a remote body\'s cell follows the interpolation, not the newest positi
 
   it('the indoor view sorts the object by that cell (ServerObjectManager.updateInteriorVisibility)', () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const som = new ServerObjectManager({} as any, {} as any, { add: () => {}, remove: () => {} } as any);
+    const som = new ServerObjectManager({} as any, {} as any);
     const physics = new RemotePhysicsObject({ position: { cell: ROOM_CELL, pos: { x: BASE_X + 50, y: BASE_Y + 14, z: 70 }, orient: IDQ }, state: 0 });
     const outCell = landCellAt(BASE_X + 50, BASE_Y + 6);
     physics.receivePosition({ cell: outCell, pos: { x: BASE_X + 50, y: BASE_Y + 6, z: 70 }, orient: IDQ, contact: true }, 10);
     physics.update(1 / 30, null, env, 0);
-    const o = { guid: 7, objCellId: outCell, cellId: outCell & 0xffff, physicsState: 0, mesh: { visible: true, userData: {} }, physics } as unknown as ServerObject;
+    const o = { guid: 7, objCellId: outCell, cellId: outCell & 0xffff, physicsState: 0, record: Object.assign(new ObjectRecord(), { geometry: true }), physics } as unknown as ServerObject;
     som.getAllObjects().set(7, o);
     som.updateInteriorVisibility(() => true);
-    expect(o.mesh!.userData.objCellId).toBe(ROOM_CELL);
+    expect(o.record!.emitterCell).toBe(ROOM_CELL); // the cell the object's emitters sort by (RecordEmitterFrame reads it)
   });
 });

@@ -77,6 +77,7 @@ describe('FAITHFUL.216 — server-authoritative gameplay (no client Math.random 
       { dir: 'packages/renderer/src/ui/ChargenRandomize.ts',
         reason: 'chargen Random button (DAT 0x2100003a element 0x100003cb, str 172831981) — the retail per-page rolls (CharGenState::Randomize* over the CRT rand() / Random::RollDice) run locally on pre-world state; the server validates the submitted CharacterCreateInfo, so this carries no gameplay authority' },
       { dir: 'packages/renderer/src/audio/',             reason: 'ambient sound chance — cosmetic' },
+      { dir: 'packages/acgl2/src/particles/Particles.ts', reason: 'render-only particle jitter (emitter spawn spread and lifetime variation) - cosmetic, never a gameplay roll' },
       { dir: 'packages/renderer/src/main.ts',            reason: 'thunder timing + animation hook probability — cosmetic' },
       { dir: 'packages/network/src/ConnectionData.ts',   reason: 'crypto.getRandomValues fallback (modern browsers never hit this)' },
       // No packages/shared/ bucket: the local server simulations (AI, combat,
@@ -91,6 +92,8 @@ describe('FAITHFUL.216 — server-authoritative gameplay (no client Math.random 
         textPattern: /random: \(\) => number = Math\.random/ },
       { dir: 'packages/renderer/src/dreamweave/quests/questListModel.ts', reason: "the Quest List's Random under a reward filter - the player's own pick of which quest to track, sent as an ordinary Track request the server validates; not a game rule",
         textPattern: /rng: \(\) => number = Math\.random/ },
+      { dir: 'packages/renderer/src/dreamweave/frontdoor/preview/effects.ts', reason: "the front-door preview's CallPES pause (retail CallPESHook::Execute plays the nested script after RollDice(0, pause)) - the same cosmetic visual-effect timing as effects/PhysicsScriptPlayer, run on the standalone preview instance with no world and no server; the default only applies when no rollDice is injected, and nothing it decides reaches a game rule",
+        textPattern: /src\.rollDice \?\? \(\(max: number\) => Math\.random\(\) \* max\)/ },
     ];
     const uses = findRandomUses(resolve(REPO, 'packages'));
     const violations = uses.filter(u => !APPROVED_DIRS.some(d =>

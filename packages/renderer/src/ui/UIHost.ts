@@ -10,9 +10,14 @@
  * blank and the Config-tab setters do nothing (main.ts reads the persisted
  * prefs itself before the world is built).
  */
-import type * as THREE from 'three';
 import type { AppearanceManager } from '../models/AppearanceManager.js';
 import type { CharacterModelBuilder } from '../models/CharacterModelBuilder.js';
+import type { Acgl2CreatureViews } from '../dreamweave/acgl2/creatureViews.js';
+import type { Acgl2PortalTunnel } from '../dreamweave/acgl2/portalTunnelHost.js';
+import type { ExamineFigureSource } from './ExamineCreatureView.js';
+import type { FigureBoundsSource } from './ExamineFigureBounds.js';
+import type { SetupPartsSource } from '@ac/world-geom/setupParts.js';
+import type { FeedAppearance, FeedDesc } from '../dreamweave/acgl2/objectFeed.js';
 
 /** The camera-controller fields the Config tab's camera / mouse-look rows write (VISUAL3.69, CORE.17.h.g). */
 export interface UIHostCameraConfig {
@@ -24,9 +29,17 @@ export interface UIHostCameraConfig {
   alignToSlope?: boolean;
 }
 
+/** The local player's figure as the paperdoll's acgl2 view takes it (A4.8c.3): what the model shows now. Read at every draw, so the host hands back the same object while nothing changed. */
+export interface PaperdollFigureSource {
+  setupId: number;
+  objScale: number;
+  /** The ObjDesc the model shows (part changes; the same object until the look changes). */
+  desc: FeedDesc;
+  /** `ServerObjectManager.appearanceOf(desc)`: the palette and texture changes (null: the model's own surfaces). */
+  appearance: FeedAppearance | null;
+}
+
 export interface UIHost {
-  /** The shared WebGL renderer the examine / chargen / paperdoll previews render offscreen with. */
-  readonly renderer?: THREE.WebGLRenderer | null;
   /** Builds the chargen preview character (CORE.17.k.b.b.a.e). */
   readonly characterModelBuilder?: CharacterModelBuilder | null;
   /**
@@ -39,8 +52,23 @@ export interface UIHost {
   prefetchPortalFiles?(ids: readonly number[], priority: 'critical' | 'background'): Promise<void>;
   /** Resolves chargen palette-set swatches + the shade disk (VISUAL.156). */
   readonly appearanceManager?: AppearanceManager | null;
-  /** The player's live model, cloned into the paperdoll (CORE.17.m). */
-  readonly playerModel?: THREE.Group | null;
+  /**
+   * The CreatureMode views drawn by acgl2 (A4.8c.2): a view's `open(kind)` is null, and its `draw(canvas)` false, whenever acgl2 cannot draw it; the caller then leaves its panel area empty.
+   * The paperdoll, examine, chargen and barber draw through it and nothing else.
+   */
+  readonly creatureViews?: Acgl2CreatureViews | null;
+  /** The portal tunnel acgl2 draws on its canvas (C9): GameUI opens it and feeds its view; null while acgl2 is not installed (no tunnel). */
+  readonly portalTunnel?: Acgl2PortalTunnel | null;
+  /** The examine portrait's figure for `guid` (A4.8c.4): its Setup, ObjDesc, dress, translucencyOriginal and part frames; null for an object with no ServerObject (the local player). */
+  examineFigureOf?(guid: number): ExamineFigureSource | null;
+  /** The examine portrait's framing box from the figure itself (`figureBoundsAc`): its Setup, part changes, the pose frames and the GfxObj vertex boxes. */
+  figureBoundsOf?: FigureBoundsSource;
+  /** A Setup's parts (the parts acgl2 builds a figure from), or null when it is not readable now. */
+  loadSetup?(setupId: number): SetupPartsSource | null;
+  /** The local player's figure for the paperdoll's acgl2 view (the player has no ServerObject: its setup, scale and drawn look come from the model). Null before the model is built. */
+  paperdollFigure?(): PaperdollFigureSource | null;
+  /** The own figure's serial (C1b-3e-3: the player has no model): another number is another own object (a relog), 0 is none. The paperdoll tells a new figure by it. */
+  playerFigure?(): number;
   /** The live camera controller the Config camera rows write (VISUAL3.69). */
   readonly cameraController?: UIHostCameraConfig | null;
   /** Retail m_fGameFOV → the main camera (VISUAL.72 / CORE.18.b). */
@@ -69,12 +97,4 @@ export interface UIHost {
   setLandscapeDrawDistance?(blocks: number): boolean;
   /** DreamWeave Enhanced Graphics: the far-terrain detail row's stored value (0 Retail / 1 Medium / 2 High). main.ts keeps Classic on retail. */
   setFarTerrainDetail?(setting: unknown): boolean;
-  /**
-   * PERF.paperdoll-equip-relink - hold, for the session, every program in the renderer's live list
-   * (renderer.info.programs) not yet retained (SceneManager.programRetention.retainNew, scene/ProgramRetention.ts).
-   * An offscreen view calls it right after its draw and before it disposes its material copies: otherwise the
-   * copies' programs (the view's own light rig gives them keys no world material shares) are destroyed with them
-   * and relinked on the next draw.
-   */
-  retainPrograms?(): void;
 }

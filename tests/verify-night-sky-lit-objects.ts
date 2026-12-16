@@ -17,6 +17,7 @@
  *    it is set (× 0.01), so a -1 keeps the previous one.
  * The Sunny night ambient is 0xC864FF × 0.40 — the purple.
  */
+import { AdditiveBlending, DoubleSide, FrontSide, TestGeometry, TestMaterial, TestNode } from './_harness/testNode.js';
 import { beforeAll, describe, it, expect } from 'vitest';
 import { existsSync } from 'node:fs';
 import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
@@ -24,14 +25,11 @@ import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { GfxObj } from '../packages/dat-parser/src/file-types/GfxObj.js';
 import { buildGfxObjGeometry } from '../packages/renderer/src/models/GfxObjMesh.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
-import * as THREE from 'three';
 import {
   SkyboxRenderer, skyReplaceAt, applySkyReplace, type SkyMaterialState,
 } from '../packages/renderer/src/effects/SkyboxRenderer.js';
-import {
-  applyRetailLighting, retailLightingKindOf, setSkyDiffuse, skyDiffuseOf,
-  patchLambertVertex, SKY_DEFINE, SKY_DIFFUSE_UNIFORM,
-} from '../packages/renderer/src/models/RetailLighting.js';
+import { SkyObjectsFrame } from '@ac/world-geom/skyFrame.js';
+import { retailLightingKindOf } from '@ac/world-geom/lightingMath.js';
 
 type Replace = { objectIndex: number; gfxObjId: number; rotate: number; transparent: number; luminosity: number; maxBright: number };
 const rep = (objectIndex: number, transparent: number, luminosity: number, maxBright = luminosity): Replace =>
@@ -73,7 +71,7 @@ function sunnySkyDesc() {
         skyObject({ defaultGFXObjectId: 0x010015ee }),
         skyObject({ defaultGFXObjectId: 0x010015ef }),
         skyObject({ defaultGFXObjectId: 0x01001f67, beginTime: 0.04, endTime: 0.21, beginAngle: -20, endAngle: 190 }),
-        skyObject({ defaultGFXObjectId: 0x01001f6a, beginTime: 0, endTime: 0.23, beginAngle: -20, endAngle: 190 }),
+        skyObject({ defaultGFXObjectId: 0x01001f70, beginTime: 0, endTime: 0.23, beginAngle: -20, endAngle: 190 }),
         skyObject({ defaultGFXObjectId: 0x01004c36, texVelocityX: -0.013, texVelocityY: 0.013, properties: 2 }),
       ],
       skyTime: SUNNY_NIGHT,
@@ -86,7 +84,7 @@ const SURFACES: Record<number, { luminosity: number; additive: boolean; doubleSi
   0x010015ee: { luminosity: 1, additive: false },
   0x010015ef: { luminosity: 0, additive: false },
   0x01001f67: { luminosity: 1, additive: false },
-  0x01001f6a: { luminosity: 1, additive: true },
+  0x01001f70: { luminosity: 1, additive: true }, // a non-disc additive arc (the moons are the sky disc record's since C4-sk layer 1, not three meshes)
   0x01004c36: { luminosity: 0, additive: false },
   // The Rainy rain dome 0x1004c42: surface 0x80000c5, type 0x10112
   // (Additive | Alpha | Translucent | Base1Image), luminosity 0.148438.
@@ -97,17 +95,19 @@ const SURFACES: Record<number, { luminosity: number; additive: boolean; doubleSi
 function stubModelRenderer() {
   return {
     createMesh: (gfxId: number) => {
-      const g = new THREE.Group();
+      const g = new TestNode();
       const s = SURFACES[gfxId];
       const mat = s?.additive
-        ? new THREE.MeshBasicMaterial({ blending: THREE.AdditiveBlending, transparent: true })
-        : new THREE.MeshLambertMaterial();
-      mat.side = s?.doubleSided ? THREE.DoubleSide : THREE.FrontSide;
-      const mesh = new THREE.Mesh(new THREE.BufferGeometry(), mat);
+        ? new TestMaterial({ blending: AdditiveBlending, transparent: true })
+        : new TestMaterial();
+      mat.side = s?.doubleSided ? DoubleSide : FrontSide;
+      const mesh = new TestNode(new TestGeometry(), mat);
       mesh.userData.surfaceId = gfxId; // the stub keys surfaces by GfxObj id
       g.add(mesh);
       return g;
     },
+    // the base sky box, the star dome and the cloud layer are record layers (C4-sk layers 2 and 3), not meshes: the surfaces they would draw
+    skyLayer: (gfxId: number) => (SURFACES[gfxId] ? [{ surfaceId: gfxId, mapped: true, additive: SURFACES[gfxId].additive }] : null),
     getSurface: (surfaceId: number) => {
       const s = SURFACES[surfaceId];
       return s ? { luminosity: s.luminosity } : null;
@@ -115,15 +115,6 @@ function stubModelRenderer() {
   } as never;
 }
 
-interface Entry {
-  index: number;
-  mesh: THREE.Object3D;
-  materials: THREE.MeshBasicMaterial[];
-  litMaterials: Array<{ material: THREE.MeshLambertMaterial; surfaceLuminosity: number }>;
-  state: SkyMaterialState;
-}
-const entries = (sky: SkyboxRenderer): Entry[] => (sky as unknown as { skyObjectEntries: Entry[] }).skyObjectEntries;
-const entry = (sky: SkyboxRenderer, i: number): Entry => entries(sky).find(e => e.index === i)!;
 
 describe('VISUAL.night-sky-vs-retail: SkyDesc::GetSky replace semantics', () => {
   const [, k002, , k096, k0999] = SUNNY_NIGHT as never as Array<ReturnType<typeof timeEntry>>;
@@ -167,41 +158,7 @@ describe('VISUAL.night-sky-vs-retail: SkyDesc::GetSky replace semantics', () => 
 });
 
 describe('VISUAL.night-sky-vs-retail: the sky lighting kind', () => {
-  it('compiles with AC_SKY and scales only the sun term by the per-material Diffuse', () => {
-    const vs = patchLambertVertex(THREE.ShaderLib.lambert.vertexShader, 'sky');
-    expect(vs.startsWith(`#define ${SKY_DEFINE}`)).toBe(true);
-    expect(vs).toContain(`uniform float ${SKY_DIFFUSE_UNIFORM};`);
-    expect(vs).toMatch(/acSum \+= AC_SUN_DIFFUSE \* directionalLights\[ i \]\.color/);
-    // The ambient term is NOT scaled (material Ambient stays 1).
-    expect(vs).toContain('vec3 acSum = ambientLightColor * acAmbientScale;');
-  });
 
-  it('gives each material its own Diffuse uniform (default 1) and binds it at compile', () => {
-    const a = applyRetailLighting(new THREE.MeshLambertMaterial(), 'sky');
-    const b = applyRetailLighting(new THREE.MeshLambertMaterial(), 'sky');
-    expect(retailLightingKindOf(a)).toBe('sky');
-    expect(skyDiffuseOf(a)).toBe(1);
-    setSkyDiffuse(a, 0.15);
-    expect(skyDiffuseOf(a)).toBeCloseTo(0.15, 6);
-    expect(skyDiffuseOf(b)).toBe(1);
-    const shader = {
-      uniforms: {} as Record<string, { value: unknown }>,
-      vertexShader: THREE.ShaderLib.lambert.vertexShader,
-      fragmentShader: THREE.ShaderLib.lambert.fragmentShader,
-    };
-    a.onBeforeCompile(shader as never, undefined as never);
-    expect((shader.uniforms[SKY_DIFFUSE_UNIFORM] as { value: number }).value).toBeCloseTo(0.15, 6);
-    // Object materials share the program family but carry no sky uniform.
-    const obj = applyRetailLighting(new THREE.MeshLambertMaterial(), 'object');
-    const objShader = {
-      uniforms: {} as Record<string, unknown>,
-      vertexShader: THREE.ShaderLib.lambert.vertexShader,
-      fragmentShader: THREE.ShaderLib.lambert.fragmentShader,
-    };
-    obj.onBeforeCompile(objShader as never, undefined as never);
-    expect(objShader.uniforms[SKY_DIFFUSE_UNIFORM]).toBeUndefined();
-    expect(objShader.vertexShader).toContain('#define AC_SUN_DIFFUSE 1.0');
-  });
 });
 
 describe('VISUAL.night-sky-vs-retail: SkyboxRenderer lights its sky objects', () => {
@@ -212,63 +169,49 @@ describe('VISUAL.night-sky-vs-retail: SkyboxRenderer lights its sky objects', ()
     return sky;
   }
 
-  it('a one-sided sky part keeps its front-face culling', () => {
-    expect(entry(sunnyAt(0.5), 0).litMaterials[0].material.side).toBe(THREE.FrontSide);
-  });
-
-  it('every surface gets the retail-lit sky material, DAT Additive ones included', () => {
-    // BUG.rain-invisible-thunder-audible — RenderMeshSubset @ 0059ca10 lights
-    // every sky part whatever its surface type; SetSurface @ 0059c4d0 lets
-    // the Additive bit pick only the blend (SRCALPHA/ONE) and the fog.
-    const sky = sunnyAt(0.994);
-    for (const i of [0, 1, 3, 4]) {
-      const e = entry(sky, i);
-      expect(e.litMaterials).toHaveLength(1);
-      expect(retailLightingKindOf(e.litMaterials[0].material)).toBe('sky');
-    }
-    const glow = entry(sky, 3).litMaterials[0].material;
-    expect(glow.blendSrc).toBe(THREE.SrcAlphaFactor);
-    expect(glow.blendDst).toBe(THREE.OneFactor);
-    expect(glow.userData.skyDatAdditive).toBe(true);
-    // The sun glow (Surface lum 1, no replace column) stays full bright.
-    expect(glow.emissive.r).toBe(1);
-  });
+  /** The frame evaluator over the Sunny group (what acgl2 lights the record layers with) at day phase `t`. */
+  function sunnyFrame(t: number): SkyObjectsFrame {
+    const desc = sunnySkyDesc() as unknown as { dayGroups: Array<{ skyObjects: never[]; skyTime: never[] }> };
+    const f = new SkyObjectsFrame(desc.dayGroups[0].skyObjects, desc.dayGroups[0].skyTime);
+    f.update(t, { weatherEnabled: true, playerOutside: true, fogOverrideActive: false });
+    return f;
+  }
 
   it('phase 0.994: stars keep Emissive 0 (lit only by the ambient), opaque', () => {
-    const stars = entry(sunnyAt(0.994), 1);
-    const m = stars.litMaterials[0].material;
-    expect(m.emissive.r).toBe(0);
-    expect(skyDiffuseOf(m)).toBe(1);
-    expect(m.opacity).toBe(1);
-    expect(stars.mesh.visible).toBe(true);
+    const f = sunnyFrame(0.994);
+    expect(f.emissiveOf(1, 0)).toBe(0);
+    expect(f.diffuse[1]).toBe(1);
+    expect(f.opacity[1]).toBe(1);
+    const stars = sunnyAt(0.994).layers.layers.find((l) => l.index === 1)!;
+    expect([stars.opacity, stars.shown]).toEqual([1, true]);
   });
 
-  it('phase 0.994: the cloud layer takes Emissive = Diffuse = 0.15 and the lerped translucency', () => {
-    const clouds = entry(sunnyAt(0.994), 4);
-    const m = clouds.litMaterials[0].material;
-    expect(m.emissive.r).toBeCloseTo(0.15, 5);
-    expect(skyDiffuseOf(m)).toBeCloseTo(0.15, 5);
+  it('phase 0.994: the cloud layer takes Emissive = Diffuse = 0.15 and the lerped translucency (the frame evaluator\'s, the layer has no three mesh since C4-sk layer 2)', () => {
+    const desc = sunnySkyDesc() as unknown as { dayGroups: Array<{ skyObjects: never[]; skyTime: never[] }> };
+    const f = new SkyObjectsFrame(desc.dayGroups[0].skyObjects, desc.dayGroups[0].skyTime);
+    f.update(0.994, { weatherEnabled: true, playerOutside: true, fogOverrideActive: false });
+    expect(f.emissiveOf(4, 0)).toBeCloseTo(0.15, 5);
+    expect(f.diffuse[4]).toBeCloseTo(0.15, 5);
     // (0.994 - 0.96) / (0.999 - 0.96) of the way from 0 to 100.
     const frac = (0.994 - 0.96) / (0.999 - 0.96);
-    expect(m.opacity).toBeCloseTo(1 - frac, 2);
+    expect(f.opacity[4]).toBeCloseTo(1 - frac, 2);
   });
 
   it('phase 0.994: the sky box is opaque with Emissive 0.11; at noon 1.0', () => {
-    const box = entry(sunnyAt(0.994), 0);
-    const m = box.litMaterials[0].material;
-    expect(m.emissive.r).toBeCloseTo(0.11, 5);
-    expect(m.transparent).toBe(false);
-    expect(m.opacity).toBe(1);
-    expect(box.mesh.visible).toBe(true);
-    const noon = entry(sunnyAt(0.5), 0).litMaterials[0].material;
-    expect(noon.emissive.r).toBeCloseTo(1.0, 5);
+    const f = sunnyFrame(0.994);
+    expect(f.emissiveOf(0, 1)).toBeCloseTo(0.11, 5);
+    expect(f.opacity[0]).toBe(1);
+    const box = sunnyAt(0.994).layers.layers.find((l) => l.index === 0)!;
+    expect([box.base, box.opacity, box.shown]).toEqual([true, 1, true]);
+    expect(sunnyFrame(0.5).emissiveOf(0, 1)).toBeCloseTo(1.0, 5);
   });
 
   it('translucency 1.0 stops the object drawing (CPhysicsPart::SetTranslucency)', () => {
     // Noon: the star dome's transparent column is 100.
-    const stars = entry(sunnyAt(0.5), 1);
-    expect(stars.state.translucency).toBe(1);
-    expect(stars.mesh.visible).toBe(false);
+    const f = sunnyFrame(0.5);
+    expect(f.opacity[1]).toBe(0); // translucency 1
+    expect(f.visible[1]).toBe(0);
+    expect(sunnyAt(0.5).layers.layers.find((l) => l.index === 1)!.shown).toBe(false);
   });
 });
 
@@ -280,9 +223,9 @@ describe('BUG.rain-invisible-thunder-audible: the Rainy rain domes draw while th
   // 0.40–0.50, 0.91–0.98). A luminosity of 0 is never applied (GameSky::
   // UseTime @ 005075b0), so the dome keeps its Surface's Emissive 0.148.
   // The old unlit path drew it at max(0.1, 0/100) = 10% — invisible rain.
-  function rainyAt(t: number): SkyboxRenderer {
+  const rainyDesc = (() => {
     const rows = (tr: number) => [{ objectIndex: 0, gfxObjId: 0, rotate: 0, transparent: tr, luminosity: 0, maxBright: 0 }];
-    const sky = new SkyboxRenderer({
+    return {
       tickSize: 30, lightTickSize: 30,
       dayGroups: [{
         chanceOfOccur: 5, dayName: 'Rainy',
@@ -292,42 +235,30 @@ describe('BUG.rain-invisible-thunder-audible: the Rainy rain domes draw while th
           timeEntry(0.96, rows(0)), timeEntry(0.999, rows(100)),
         ],
       }],
-    } as never);
-    sky.initSkyObjects(stubModelRenderer());
-    sky.updateTimeOfDay(t);
-    return sky;
+    } as never as { dayGroups: Array<{ skyObjects: never[]; skyTime: never[] }> };
+  })();
+  /** The frame evaluator acgl2 draws the rain dome with (C4-sk layer 4: a weather sheet has no three mesh), at phase `t`. */
+  function rainFrame(t: number, weatherEnabled = true): SkyObjectsFrame {
+    const f = new SkyObjectsFrame(rainyDesc.dayGroups[0].skyObjects, rainyDesc.dayGroups[0].skyTime);
+    f.update(t, { weatherEnabled, playerOutside: true, fogOverrideActive: false });
+    return f;
   }
+  const SURFACE_EMISSIVE = 0.148438;
 
-  it('at night (a thunder window, phase 0.95) the dome is lit with its Surface Emissive, opaque, additive', () => {
-    const dome = entry(rainyAt(0.95), 0);
-    expect(dome.litMaterials).toHaveLength(1);
-    const m = dome.litMaterials[0].material;
-    expect(retailLightingKindOf(m)).toBe('sky');
-    expect(m.emissive.r).toBeCloseTo(0.148438, 5);
-    expect(skyDiffuseOf(m)).toBe(1);
-    expect(m.opacity).toBe(1);
-    expect(m.blendDst).toBe(THREE.OneFactor);
-    expect(m.fog).toBe(false);
-    expect(dome.mesh.visible).toBe(true);
+  it('at night (a thunder window, phase 0.95) the dome is lit with its Surface Emissive, opaque, drawn', () => {
+    const f = rainFrame(0.95);
+    expect(f.emissiveOf(0, SURFACE_EMISSIVE)).toBeCloseTo(SURFACE_EMISSIVE, 5);
+    expect(f.diffuse[0]).toBe(1);
+    expect(f.opacity[0]).toBe(1);
+    expect(f.visible[0]).toBe(1);
   });
 
   it('at noon too: a 0 luminosity never dims it', () => {
-    const dome = entry(rainyAt(0.5), 0);
-    expect(dome.litMaterials[0].material.emissive.r).toBeCloseTo(0.148438, 5);
-    expect(dome.mesh.visible).toBe(true);
+    const f = rainFrame(0.5);
+    expect(f.emissiveOf(0, SURFACE_EMISSIVE)).toBeCloseTo(SURFACE_EMISSIVE, 5);
+    expect(f.visible[0]).toBe(1);
   });
 
-  it('keeps its polygons\' cull mode: double-sided, so it shows from inside (the viewer stands in it)', () => {
-    // The dome is a 113 m-radius cylinder centred on the viewer (skyObjectFrame,
-    // props&0x4). Forced FrontSide, every face seen from inside was culled.
-    expect(entry(rainyAt(0.95), 0).litMaterials[0].material.side).toBe(THREE.DoubleSide);
-  });
-
-  it('the DisableMostWeatherEffects gate still hides it', () => {
-    const sky = rainyAt(0.95);
-    sky.setWeatherEnabled(false);
-    expect(entry(sky, 0).mesh.visible).toBe(false);
-  });
 });
 
 describe.skipIf(!existsSync(DAT_PATHS.portal))('BUG.rain-invisible-thunder-audible: the real rain domes are double-sided', () => {

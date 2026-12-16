@@ -4,18 +4,15 @@
  * (this tree). Outdoors only: the census spot must be outside every interior cell, and settle()
  * refuses a pose whose camera lands in one (the two-pass indoor view, main.ts:3023-3038, is not mirrored).
  */
-import * as THREE from 'three';
+import { Quat, Vec3 } from '@ac/world-geom/math/vec3obj.js';
+import { Mat4 } from '@ac/world-geom/math/mat4obj.js';
 import { TerrainManager } from '../../../packages/renderer/src/terrain/TerrainManager.js';
 import { TerrainCollision } from '../../../packages/shared/src/physics/TerrainCollision.js';
 import { RetailCameraRig } from '../../../packages/renderer/src/scene/RetailCameraRig.js';
 import { CAMERA_DEFAULT_PIVOT_Z, CAMERA_IN_HEAD_Y, DEFAULT_VIEWER_BACK, DEFAULT_VIEWER_UP } from '../../../packages/renderer/src/scene/RetailCamera.js';
-import { cameraGateView } from '../../../packages/renderer/src/scene/IndoorView.js';
-import { applySurfaceCellVisibility, objectCellDrawn, type SurfaceCellClip, type SurfaceView } from '../../../packages/renderer/src/world/buildingCells.js';
-import { setCellStencilClip } from '../../../packages/renderer/src/world/PortalPunch.js';
+import { cameraGateView } from '../../../packages/renderer/src/scene/cameraGateView.js';
+import { applySurfaceCellVisibility, objectCellDrawn, type SurfaceView } from '../../../packages/renderer/src/world/buildingCells.js';
 import { FAR_INTERIOR_DREAMWEAVE_DEFAULT } from '../../../packages/renderer/src/dreamweave/world/farBuildingInterior.js';
-import { DOORWAY_FLOOD_DREAMWEAVE_DEFAULT, DOORWAY_PLANES_DREAMWEAVE_DEFAULT, DoorwayRectCull, doorwayCullConditions, doorwayCullEnabled, doorwayFloodMode, type DoorwayFloodMode } from '../../../packages/renderer/src/dreamweave/world/doorwayRectCull.js';
-import { syncFurnitureClip } from '../../../packages/renderer/src/dreamweave/world/furnitureClip.js';
-import { syncObjectClip, type ObjectClipObject } from '../../../packages/renderer/src/dreamweave/world/objectClip.js';
 import type { CensusWorld } from './world.js';
 
 /** A camera pose: the default retail rig behind a player at (x, z) facing `yaw`, or a recorded live camera. */
@@ -33,30 +30,12 @@ export interface FrameState {
   /** The replayed server objects (ServerObjectManager), or null when none are modeled. */
   objects?: {
     updateInteriorVisibility(cellDrawn: (objCellId: number) => boolean | undefined): void;
-    getAllObjects(): Map<number, ObjectClipObject>;
-    ownGuids(): readonly number[];
   } | null;
-  /** The DreamWeave doorway-rectangle wall cull (main.ts:22528); default on, as the DreamWeave edition ships it. */
-  doorwayCull?: boolean;
-  /**
-   * The DreamWeave doorway flood (main.ts applyDoorwayRectCull's flood inputs, dreamweave/world/doorwayFlood.ts): 'on' walks each open doorway's
-   * rooms, 'dry' computes and tags without hiding, 'off' is the union of every punch. Default: the edition's default (off until the live checks pass).
-   */
-  doorwayFlood?: DoorwayFloodMode;
-  /**
-   * The doorway planes stage (dreamweave/world/portalViews.ts, main.ts applyDoorwayRectCull's planes input): 'on' re-tests the walls, furniture and parts stage 1 kept against the doorway as
-   * world half-spaces. Absent = the DreamWeave edition's default (on).
-   */
-  doorwayPlanes?: DoorwayFloodMode;
   /**
    * The far-interior rule (dreamweave/world/farBuildingInterior.ts, main.ts updateSurfaceCellVisibility's interiorLevel): a building's doorway gates open only while its current
    * degrade level has doorway polygons. Absent = the DreamWeave edition's default (on).
    */
   farInterior?: boolean;
-  /** The DreamWeave furniture clip (main.ts applyDoorwayRectCull's syncFurnitureClip); default on. */
-  furnitureClip?: boolean;
-  /** The DreamWeave server-object clip (main.ts applyDoorwayRectCull's safeSyncObjectClip); default on. */
-  objectClip?: boolean;
 }
 
 /** main.ts:3115-3136 feedTerrainCollision, into a collision of the census's own (the player's ground height). */
@@ -78,12 +57,11 @@ export function terrainHeightAt(world: CensusWorld, x: number, z: number): numbe
 
 /**
  * Stream terrain and landblock objects around the player and settle every queued load (main.ts:22298-22325:
- * terrainRenderer.update, streamAround, pump). The live game pumps under a time budget over many frames; the
+ * terrainStreamer.update, streamAround, pump). The live game pumps under a time budget over many frames; the
  * census pumps until nothing more builds, which is the settled scene a parked player sees.
  */
 export function streamSettled(world: CensusWorld, x: number, z: number, yaw: number): void {
-  world.terrainRenderer.update(x, z);
-  world.terrainRenderer.finishDeferredVisuals();
+  world.terrainStreamer.update(x, z);
   const { blockX: bx, blockY: by } = TerrainManager.worldToBlock(x, z);
   world.landblockObjects.streamAround(bx, by);
   const viewer = { x, z, dirX: -Math.sin(yaw), dirZ: -Math.cos(yaw) };
@@ -98,8 +76,9 @@ export function streamSettled(world: CensusWorld, x: number, z: number, yaw: num
   throw new Error('landblock streamer did not settle in 64 pumps');
 }
 
+
 const rig = new RetailCameraRig();
-const rigPivot = new THREE.Vector3();
+const rigPivot = new Vec3();
 const ZERO_V = { x: 0, y: 0, z: 0 };
 
 /**
@@ -109,13 +88,15 @@ const ZERO_V = { x: 0, y: 0, z: 0 };
  * camera collision sweep (main.ts:22122-22162) is not mirrored: an open spot never clips the boom.
  */
 export function placeCamera(world: CensusWorld, pose: CensusPose, feetY: number): void {
-  const cam = world.sceneManager.camera;
+  const sm = world.sceneManager;
   if (pose.kind === 'recorded') {
-    const m = new THREE.Matrix4().fromArray(pose.matrixWorld);
-    m.decompose(cam.position, cam.quaternion, cam.scale);
-    cam.updateMatrixWorld(true);
-    cam.projectionMatrix.fromArray(pose.projectionMatrix);
-    cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
+    const m = new Mat4().fromArray(pose.matrixWorld);
+    const p = new Vec3(), q = new Quat(), sc = new Vec3();
+    m.decompose(p, q, sc);
+    // A recorded pose carries its own projection matrix: the world camera record's lens is read back from it (fov, aspect, near, far), and it derives the matrices.
+    const e = pose.projectionMatrix;
+    sm.cameraRecord.setLens(2 * Math.atan(1 / e[5]) * 180 / Math.PI, e[5] / Math.abs(e[0]), e[14] / (e[10] - 1), e[14] / (e[10] + 1));
+    sm.publishCameraPose(p.x, p.y, p.z, q);
     return;
   }
   rig.reset();
@@ -126,44 +107,34 @@ export function placeCamera(world: CensusWorld, pose: CensusPose, feetY: number)
     inHead: false, inHeadAhead: CAMERA_IN_HEAD_Y, lookPitch: 0, align: false,
     velocity: ZERO_V, contactNormal: null, tStiffness: 0.45, rStiffness: 0.45, dt: 1 / 60,
   });
-  cam.position.copy(rig.soughtPosition);
-  cam.quaternion.copy(rig.soughtQuaternion);
-  cam.updateMatrixWorld(true);
+  sm.publishCameraPose(rig.soughtPosition.x, rig.soughtPosition.y, rig.soughtPosition.z, rig.soughtQuaternion);
 }
 
 const surfaceView: SurfaceView = {
   viewpoints: [{ x: 0, y: 0, z: 0 }],
   frustum: Array.from({ length: 6 }, () => ({ nx: 0, ny: 0, nz: 0, d: 0 })),
 };
-const surfaceCellClip: SurfaceCellClip<THREE.Object3D> = { enabled: true, set: (mesh, on) => { setCellStencilClip(mesh, on); } };
 const emptyPvs = new Set<number>();
-const viewerPos = new THREE.Vector3();
+const viewerPos = new Vec3();
 /** main.ts appliedSurfaceCellGeneration, per world. */
 const applied = new WeakMap<CensusWorld, number>();
-/** main.ts doorwayRectCull, per world (it owns the wall meshes it hid). */
-const doorwayCulls = new WeakMap<CensusWorld, DoorwayRectCull>();
-
 /**
  * One frame's pre-draw work for a parked outdoor player (main.ts frameStep, in its order):
  *   :21990 updateBuildingShells; :22195-22211 sky follows the camera, viewer light off outdoors;
  *   :22363 / :2945-2981 surface-cell visibility (outdoors: no current cell, empty PVS, camera portal gate,
  *   doorway clip on); :22369-22375 server objects in env cells follow their cell; :22486-22498 degrade levels for parts, the three pools and cell furniture;
- *   :22527-22528 the DreamWeave furniture clip and doorway-rectangle cull, :22537 its afterRender (outdoors: no indoor view, doorway clip on).
  * Then SceneManager.render (frameHook / indoor / plain, SceneManager.ts:373-386).
  */
 export function frameStep(world: CensusWorld, st: FrameState, dt = 1 / 60): void {
   const lbo = world.landblockObjects;
   lbo.updateBuildingShells(st.playerX, st.playerZ);
-  const cam = world.sceneManager.camera;
-  cam.updateMatrixWorld();
-  cam.getWorldPosition(viewerPos);
+  viewerPos.fromArray(world.sceneManager.cameraRecord.pos);
 
   // main.ts:22195-22198 - the sky (clock held by freezeTimeOfDay: update re-applies the frozen phase).
   world.skybox.setPlayerOutside(true);
   world.skybox.update(dt);
   world.skybox.updateSkyObjectPositions(viewerPos);
-  // main.ts:22210-22211 - the viewer light is active only inside a cell.
-  world.viewerLight.visible = false;
+  // main.ts - the viewer light (records/skyLight.ts skyLights.viewerOn) stays off outdoors, its default.
 
   // main.ts:2945-2981 updateSurfaceCellVisibility, outdoors.
   if (lbo.landscapeVisible) {
@@ -177,46 +148,15 @@ export function frameStep(world: CensusWorld, st: FrameState, dt = 1 / 60): void
       applied.set(world, lbo.surfaceCellGeneration);
       lbo.retireSurfaceCells(((Math.floor(st.playerX / 192) & 0xff) << 8) | (Math.floor(st.playerZ / 192) & 0xff));
     }
-    cameraGateView(cam, surfaceView);
+    cameraGateView(world.sceneManager.cameraRecord, surfaceView);
     // main.ts updateSurfaceCellVisibility: the far-interior rule's level pick is every part's (DegradeLod.levelFor).
     surfaceView.interiorLevel = (st.farInterior ?? FAR_INTERIOR_DREAMWEAVE_DEFAULT) ? (chain, distance) => world.degradeLod.levelFor(chain, distance) : undefined;
-    surfaceCellClip.enabled = true;
-    applySurfaceCellVisibility(lbo.surfaceCellRegistry, -1, emptyPvs, surfaceView, surfaceCellClip);
+    applySurfaceCellVisibility(lbo.surfaceCellRecord.blocks, -1, emptyPvs, surfaceView);
   }
   // main.ts:22369-22375 (DECOMP.interior-objects-culled) - an env-cell object draws only with its cell, so it
   // follows the cell pass just run (outdoors: no dungeon stream, the surface building-cell rule only).
-  st.objects?.updateInteriorVisibility((cellId) => objectCellDrawn(cellId, null, lbo.surfaceCellRegistry));
+  st.objects?.updateInteriorVisibility((cellId) => objectCellDrawn(cellId, null, lbo.surfaceCellRecord.blocks));
 
   // main.ts:22486-22498 - degrade levels from the camera position.
   world.degradeLod.tick(dt);
-  world.degradeLod.updateParts(viewerPos, world.sceneManager.scene);
-  world.sceneryPool.updateLod(viewerPos);
-  world.staticsPool.updateLod(viewerPos);
-  world.buildingsPool.updateLod(viewerPos);
-  world.envCellRenderer.updateFurnitureLod(viewerPos);
-
-  // main.ts:22527-22528 - updateIndoorView (outdoors: no indoor view, settle() refuses a camera in a cell), then
-  // applyDoorwayRectCull (main.ts:2917-2923): the doorway clip is on and the stub context has a stencil buffer.
-  // main.ts applyDoorwayRectCull: the furniture clip's hooks first (dreamweave/world/furnitureClip.ts).
-  syncFurnitureClip(st.furnitureClip !== false, lbo.surfaceCellRegistry);
-  // Then the server-object clip, after updateInteriorVisibility above (dreamweave/world/objectClip.ts).
-  syncObjectClip(st.objectClip !== false && !!st.objects, st.objects ? st.objects.getAllObjects().values() : [], lbo.surfaceCellRegistry,
-    st.objects ? st.objects.ownGuids() : []);
-  let cull = doorwayCulls.get(world);
-  if (!cull) { cull = new DoorwayRectCull(); doorwayCulls.set(world, cull); }
-  // main.ts runDoorwayRectCull: the flood's mode, its cell data (EnvCellRenderer) and the surface-cell generation.
-  cull.floodMode = st.doorwayFlood ?? doorwayFloodMode(DOORWAY_FLOOD_DREAMWEAVE_DEFAULT, null, false);
-  cull.planesMode = st.doorwayPlanes ?? doorwayFloodMode(DOORWAY_PLANES_DREAMWEAVE_DEFAULT, null, false);
-  cull.floodData = (id) => world.envCellRenderer.getCellCollisionData(id);
-  cull.floodGeneration = lbo.surfaceCellGeneration;
-  // The census calls frame(), not main.ts's safeFrame(): a throw here must fail the census run, not be absorbed.
-  cull.frame(doorwayCullEnabled(doorwayCullConditions({
-    pageSwitch: st.doorwayCull !== false, debugOn: true, clipEnabled: true, landscapeVisible: lbo.landscapeVisible,
-    indoorView: null, renderer: world.sceneManager.renderer,
-  })), lbo.surfaceCellRegistry, cam);
-}
-
-/** main.ts right after sceneManager.render(): the furniture hidden for that draw shows again. */
-export function afterDraw(world: CensusWorld): void {
-  doorwayCulls.get(world)?.afterRender();
 }

@@ -14,15 +14,16 @@
  * (prob 1, prio 0, vol 0.05), then at 2.7 s CallPES 0x330006DA, which
  * repeats the hum and calls itself every 2.7 s.
  */
+import { TestNode } from './_harness/testNode.js';
 import { describe, it, expect, beforeAll, vi, afterEach } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { Object3D } from 'three';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { readAnimationHook, AnimationHookType, type SoundTweakedHookData, type CallPESHookData } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import type { PhysicsScript } from '../packages/dat-parser/src/file-types/PhysicsScript.js';
 import { openDat } from './_harness/dat.js';
+import { scriptAnchor } from './_harness/testNode.js';
 
 const PORTAL = resolve(__dirname, '..', 'dat/client_portal.dat');
 const hasDat = existsSync(PORTAL);
@@ -82,10 +83,10 @@ describe.skipIf(!hasDat)('the portal hum is the portal\'s own DefaultScript (nee
       loadScript: (id: number) => scripts.get(id) ?? null,
       getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
     });
-    const portal = new Object3D();
+    const portal = new TestNode();
     portal.position.set(12, 3, -40);
     portal.updateMatrixWorld(true);
-    player.play(scripts.get(0x3300067a)!, portal);
+    player.play(scripts.get(0x3300067a)!, scriptAnchor(portal));
     expect(playPositionalSound).toHaveBeenCalledTimes(1);
     const [wave, at, , , vol] = playPositionalSound.mock.calls[0];
     expect(wave).toBe(0x0a00038e);

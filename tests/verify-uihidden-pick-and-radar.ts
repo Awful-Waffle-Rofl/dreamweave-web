@@ -26,23 +26,24 @@
  *  - ServerObject.uiHidden is seeded from CreateObject's
  *    ObjectDescriptionFlag 0x80 (previously only the live PropertyBool
  *    broadcast wrote it, so objects that ARRIVED hidden were never marked).
- *  - getObjectAtScreenPos returns null when the closest hit is uiHidden
- *    (retail semantics: nothing found, no fall-through).
+ *  - the find (acgl2FindUnderRay, dreamweave/acgl2/pick.ts) returns null when
+ *    the nearest hit is uiHidden (retail semantics: nothing found, no
+ *    fall-through).
  *  - ServerObjectManager.radarDotEligible culls uiHidden objects; the
  *    main-loop radar populate routes through it.
  */
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
 import { ObjectDescriptionFlag, RadarBehavior } from '@ac/shared';
 import type { CreateObjectData } from '@ac/network';
 import {
   ServerObjectManager,
   type ServerObject,
 } from '../packages/renderer/src/world/ServerObjectManager.js';
+import { acgl2FindUnderRay, type Acgl2PickFeed } from '../packages/renderer/src/dreamweave/acgl2/pick.js';
 
 function makeSOM(): ServerObjectManager {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  return new ServerObjectManager({} as any, {} as any, { add: () => {}, remove: () => {} } as any);
+  return new ServerObjectManager({} as any, {} as any);
 }
 
 function makeCreateData(guid: number, objectDescFlags: number): CreateObjectData {
@@ -60,73 +61,53 @@ function makeCreateData(guid: number, objectDescFlags: number): CreateObjectData
   };
 }
 
-function fakeMesh(): object {
-  return {
-    visible: true,
-    name: '',
-    position: { set: () => {}, copy: () => {}, clone: () => ({}) },
-    quaternion: { set: () => {}, copy: () => {} },
-    scale: { setScalar: () => {}, x: 1 },
-    traverse: () => {},
-  };
-}
-
-/**
- * A REAL raycaster down +z from the origin, and (distMesh) a real double-sided plane `d` metres along it: the pick runs
- * the same traversal and Mesh.raycast the live client does (a stub raycaster with only intersectObject would not carry
- * the `layers` the drawn-only pick reads).
- */
-function rayAlongZ(): THREE.Raycaster { return new THREE.Raycaster(new THREE.Vector3(0.1, 0.1, 0), new THREE.Vector3(0, 0, 1)); }
-function distMesh(): THREE.Mesh { return new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide })); }
+const RAY = { ray: { origin: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 0, z: 1 } }, near: 0, far: Infinity };
+/** acgl2's feed answering that `guid` is the nearest drawn object under the ray, `distance` away. */
+const feedHitting = (guid: number, distance: number): Acgl2PickFeed => ({ attached: true, pick: () => ({ guid, distance }) });
 
 describe('BUG.uihidden-never-read — create-time seeding', () => {
   it('an object arriving with ObjectDescriptionFlag.UiHidden (0x80) is marked uiHidden', () => {
     const som = makeSOM();
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (som as any).buildMesh = () => fakeMesh();
     const obj = som.createObject(makeCreateData(0x80000001, ObjectDescriptionFlag.UiHidden));
     expect(obj?.uiHidden).toBe(true);
   });
 
   it('an object arriving without the flag is not uiHidden', () => {
     const som = makeSOM();
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (som as any).buildMesh = () => fakeMesh();
     const obj = som.createObject(makeCreateData(0x80000002, ObjectDescriptionFlag.Attackable));
     expect(obj?.uiHidden).toBe(false);
   });
 });
 
-describe('BUG.uihidden-never-read — getObjectAtScreenPos (retail 004e5ad0 guard)', () => {
-  /** An object whose mesh is a plane `dist` metres along rayAlongZ(). */
-  function addObj(som: ServerObjectManager, guid: number, uiHidden: boolean, dist: number): ServerObject {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (som as any).buildMesh = () => distMesh();
+describe('BUG.uihidden-never-read - acgl2FindUnderRay (retail 004e5ad0 guard)', () => {
+  function addObj(som: ServerObjectManager, guid: number, uiHidden: boolean): ServerObject {
     const obj = som.createObject(makeCreateData(guid, uiHidden ? ObjectDescriptionFlag.UiHidden : 0))!;
-    obj.mesh!.position.set(0, 0, dist);
-    obj.mesh!.updateMatrixWorld(true);
     return obj;
   }
 
-  it('a uiHidden closest hit yields NOTHING found (null), not the object behind it', () => {
+  it('a uiHidden nearest hit yields NOTHING found (null), not the object behind it', () => {
     const som = makeSOM();
-    addObj(som, 1, true, 1.0);
-    addObj(som, 2, false, 5.0);
-    expect(som.getObjectAtScreenPos(rayAlongZ())).toBeNull();
+    addObj(som, 1, true);
+    addObj(som, 2, false);
+    // acgl2 answers the NEAREST drawn part: the hidden object, 1 m away, with the other one behind it
+    expect(acgl2FindUnderRay(feedHitting(1, 1.0), som, RAY, true)).toBeNull();
   });
 
-  it('a normal closest hit is still returned', () => {
+  it('a normal nearest hit is still returned', () => {
     const som = makeSOM();
-    addObj(som, 1, false, 1.0);
-    addObj(som, 2, false, 5.0);
-    expect(som.getObjectAtScreenPos(rayAlongZ())?.guid).toBe(1);
+    addObj(som, 1, false);
+    addObj(som, 2, false);
+    const hit = acgl2FindUnderRay(feedHitting(1, 1.0), som, RAY, true);
+    expect(hit?.obj.guid).toBe(1);
+    expect(hit?.distance).toBe(1.0);
   });
 
   it('a live PropertyBool.UiHidden=false update makes the object pickable again (OnStatUpdated case 0x18)', () => {
     const som = makeSOM();
-    const obj = addObj(som, 1, true, 1.0);
+    const obj = addObj(som, 1, true);
+    expect(acgl2FindUnderRay(feedHitting(1, 1.0), som, RAY, true)).toBeNull(); // positive control: hidden first
     obj.uiHidden = false; // what the onPublicUpdatePropertyBool handler writes
-    expect(som.getObjectAtScreenPos(rayAlongZ())?.guid).toBe(1);
+    expect(acgl2FindUnderRay(feedHitting(1, 1.0), som, RAY, true)?.obj.guid).toBe(1);
   });
 });
 

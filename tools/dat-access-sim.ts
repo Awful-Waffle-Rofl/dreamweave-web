@@ -32,11 +32,11 @@
  * Usage: npx tsx tools/dat-access-sim.ts [--json out.json]
  * Assumptions and caveats: docs/dat-streaming.md §1.
  */
+import { TestNode } from '../tests/_harness/testNode.js';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeFileSync, existsSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
-import * as THREE from 'three';
 import Database from 'better-sqlite3';
 import { DatDatabase, type DatBytes } from '../packages/dat-parser/src/DatDatabase.js';
 import { FileDatBytes } from '../packages/dat-parser/src/node/FileDatBytes.js';
@@ -239,7 +239,7 @@ async function main(): Promise<void> {
   rec.setPhase('init');
   const dp = await import('@ac/dat-parser');
   const { TextureManager } = await import('../packages/renderer/src/models/TextureManager.js');
-  const textureManager = new TextureManager(portalDb, 2048, 4096, null);
+  const textureManager = new TextureManager(portalDb, 4096, null);
   let regionDesc: RegionDesc | null = null;
   tryRun('init tables', () => {
     dp.setMasterPropertyTypes(dp.parseMasterProperty(portalDb.getReader(0x39000001)));
@@ -313,7 +313,8 @@ async function main(): Promise<void> {
   const { ModelRenderer } = await import('../packages/renderer/src/models/ModelRenderer.js');
   const { SetupModelRenderer } = await import('../packages/renderer/src/models/SetupModelRenderer.js');
   const { DegradeLod } = await import('../packages/renderer/src/models/DegradeLod.js');
-  const { ClothingRenderer } = await import('../packages/renderer/src/models/ClothingRenderer.js');
+  const { ClothingTables } = await import('../packages/renderer/src/models/ClothingTables.js');
+  const { buildCharacterModel } = await import('../tests/_harness/characterModelBuild.js');
   const { AppearanceManager } = await import('../packages/renderer/src/models/AppearanceManager.js');
   const { CharacterModelBuilder } = await import('../packages/renderer/src/models/CharacterModelBuilder.js');
   const { MotionManager } = await import('../packages/renderer/src/animation/MotionManager.js');
@@ -322,12 +323,12 @@ async function main(): Promise<void> {
   const setupModelRenderer = new SetupModelRenderer(portalDb, modelRenderer);
   const degradeLod = new DegradeLod(portalDb);
   setupModelRenderer.setDegradeLod(degradeLod);
-  const clothingRenderer = new ClothingRenderer(portalDb, setupModelRenderer, modelRenderer, materialFactory);
+  const clothingRenderer = new ClothingTables(portalDb);
   const characterModelBuilder = new CharacterModelBuilder(portalDb, setupModelRenderer, clothingRenderer, new AppearanceManager(portalDb));
   const appearance = { hairStyle: 0, hairColor: 0, eyesStrip: 0, eyeColor: 0, skinColor: 0, noseStyle: 0, mouthStyle: 0, headgearStyle: 0, headgearColor: 0, shirtStyle: 0, shirtColor: 0, pantsStyle: 0, pantsColor: 0, footwearStyle: 0, footwearColor: 0 };
   tryRun('showCharacterCreate', () => ui?.showCharacterCreate());
   const buildChar = (h: number, g: number): void => tryRun(`char ${h}/${g}`, () => {
-    characterModelBuilder.buildCharacterModel(h, g, appearance as never);
+    buildCharacterModel(characterModelBuilder, setupModelRenderer, h, g, appearance as never);
     const mt = characterModelBuilder.getMotionTableId(h, g);
     if (mt) { const mm = new MotionManager(portalDb); const t = mm.loadMotionTable(mt); if (t) { mm.setMotionTable(t); mm.setDefaultStance(); mm.update(0.1); } }
   });
@@ -338,18 +339,13 @@ async function main(): Promise<void> {
   // Phase: world-init — terrain materials etc. (main() does these at boot today).
   rec.setPhase('world-init');
   const { TerrainManager } = await import('../packages/renderer/src/terrain/TerrainManager.js');
-  const { TerrainRenderer } = await import('../packages/renderer/src/terrain/TerrainRenderer.js');
   const { detailTexturing } = await import('../packages/renderer/src/models/DetailTexturing.js');
-  const scene = new THREE.Scene();
+  const scene = new TestNode();
   const rd = regionDesc as RegionDesc | null;
   const terrainManager = new TerrainManager({ loadRadius: 8, landHeightTable: rd?.landDefs.landHeightTable });
   terrainManager.init(cellDb, { read: (r: DatReader) => CellLandblock.read(r) });
-  const terrainRenderer = new TerrainRenderer(scene, terrainManager);
   tryRun('terrain materials', () => {
     const texMerge = rd!.terrainInfo.landSurfaces.texMerge!;
-    terrainRenderer.buildTerrainMaterials(texMerge.terrainDesc, textureManager, texMerge.baseTexSize);
-    terrainRenderer.buildTerrainBlendOverlays(texMerge, textureManager);
-    terrainRenderer.buildRoadOverlays(texMerge, textureManager);
     detailTexturing.loadSurfaces(texMerge, textureManager);
   });
 
@@ -357,7 +353,7 @@ async function main(): Promise<void> {
   rec.setPhase('portal-space');
   tryRun('portal space', () => {
     portalDb.getFileData(0x25000010);
-    setupModelRenderer.createSetupMesh(0x02000306);
+    setupModelRenderer.loadSetupModel(0x02000306);
     portalDb.getFileData(0x030005AC);
   });
 
@@ -366,26 +362,20 @@ async function main(): Promise<void> {
   const { EnvCellRenderer } = await import('../packages/renderer/src/world/EnvCellRenderer.js');
   const { DungeonRenderer } = await import('../packages/renderer/src/world/DungeonRenderer.js');
   const { DungeonCollision } = await import('../packages/renderer/src/world/DungeonCollision.js');
-  const { SceneryInstancer } = await import('../packages/renderer/src/terrain/SceneryInstancer.js');
-  const { SceneryInstancePool } = await import('../packages/renderer/src/terrain/SceneryInstancePool.js');
+  const { createSceneryModelGate } = await import('../packages/renderer/src/world/sceneryModelGate.js');
   const { LandblockObjectStreamer } = await import('../packages/renderer/src/world/LandblockObjectStreamer.js');
   const { createLandblockSceneryBuilder } = await import('../packages/renderer/src/world/LandblockScenery.js');
   const envCellRenderer = new EnvCellRenderer(portalDb, cellDb, materialFactory, setupModelRenderer, modelRenderer);
-  const sceneryInstancer = new SceneryInstancer(modelRenderer, setupModelRenderer);
-  envCellRenderer.setInstancer(sceneryInstancer);
-  envCellRenderer.setDegradeLod(degradeLod);
+  const sceneryHasModel = createSceneryModelGate({ loadSetupModel: (id: number) => setupModelRenderer.loadSetupModel(id), hasGeometry: (id: number) => (modelRenderer.getGeometry(id)?.indices.length ?? 0) > 0 });
   const noop = () => {};
-  const pool = (n: string) => new SceneryInstancePool(sceneryInstancer, n, noop, noop, { lod: degradeLod } as never);
   const collision = new DungeonCollision();
   const warn = { warn: noop };
   const streamer = new LandblockObjectStreamer({
-    cellDb, addToScene: noop, removeFromScene: noop, setTerrainVisible: noop,
-    instancer: sceneryInstancer,
-    sceneryPool: pool('s'), staticsPool: pool('t'), buildingsPool: pool('b'),
+    cellDb,
     envCells: envCellRenderer, setupModels: setupModelRenderer, models: modelRenderer, degradeLod,
     collision, objectPhysics: () => null,
-    buildScenery: createLandblockSceneryBuilder({ cellDb, portalDb, regionDesc: rd!, hasModel: (id: number) => sceneryInstancer.hasModel(id), objectPhysics: () => null, collision, warn }),
-    warn, onCollisionMeshesChanged: noop, loadRadius: 8, budgetMs: 1e9,
+    buildScenery: createLandblockSceneryBuilder({ cellDb, portalDb, regionDesc: rd!, hasModel: sceneryHasModel, objectPhysics: () => null, collision, warn }),
+    warn,  loadRadius: 8, budgetMs: 1e9,
   } as never);
 
   const world = new Database(resolve(REPO, 'dat/world.sqlite'), { readonly: true });
@@ -400,7 +390,7 @@ async function main(): Promise<void> {
     for (const r of didStmt.all(wcid) as Array<{ type: number; value: number }>) dids.set(r.type, r.value >>> 0);
     tryRun(`weenie ${wcid}`, () => {
       const setup = dids.get(1); // PropertyDataId.Setup
-      if (setup) setupModelRenderer.createSetupMesh(setup);
+      if (setup) setupModelRenderer.loadSetupModel(setup);
       const mt = dids.get(2); // MotionTable
       if (mt) { const mm = new MotionManager(portalDb); const t = mm.loadMotionTable(mt); if (t) { mm.setMotionTable(t); mm.setDefaultStance(); mm.update(0.1); } }
       const st = dids.get(3); if (st) portalDb.getFileData(st); // SoundTable (waves load on play)
@@ -451,13 +441,13 @@ async function main(): Promise<void> {
     const set = new Set<number>([DROP]);
     for (const v of ec.visibleCells ?? []) set.add(((DROP & 0xffff0000) | v) >>> 0);
     gateCells = set.size;
-    for (const id of set) envCellRenderer.createCellMesh(id);
+    for (const id of set) envCellRenderer.createCellAnchors(id, null);
   });
   tryRun('dungeon server objects', () => {
     for (const r of instStmt.all(0x01F6) as Array<{ weenie_Class_Id: number }>) loadWeenie(r.weenie_Class_Id);
   });
   rec.setPhase('dungeon-rest');
-  tryRun('dungeon rest', () => { const g = dungeonRenderer.createDungeon(0x01F6FFFF); dungeonCells = g?.children.length ?? 0; });
+  tryRun('dungeon rest', () => { for (const id of dungeonRenderer.findInteriorCells(0x01F6FFFF)) if (envCellRenderer.createCellAnchors(id, null)) dungeonCells++; });
 
   // ui-all: every layout once
   rec.setPhase('ui-all');

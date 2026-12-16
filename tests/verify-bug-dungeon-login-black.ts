@@ -9,8 +9,8 @@
  *
  * Every package change between the builds was read for a way to do that, and none was found: the stray-body
  * rule of 5a407a377 (DungeonCollision.strayScope, STRAY_CELL_REACH) only decides which collision sources a body
- * outside every cell volume meets — the dungeon's drawing follows findCellContaining and the cell PVS, never the
- * scope — and its snap / MovementSync guards run outdoors only; the landscape detail pass is off in end of retail
+ * outside every cell volume meets - the dungeon's drawing follows findCellContaining and the cell PVS, never the
+ * scope - and its snap / MovementSync guards run outdoors only; the landscape detail pass is off in end of retail
  * (EraWorldRules.landscapeDetailTextures null) and patches terrain programs only; the slow-cache bypass never
  * started (the sessions' char_list says so). The DAT side, swept here, holds up too: every 0x5950 cell builds,
  * every cell's centre sees lit front faces through its own PVS, and the 3 m rule releases no cell centre in any
@@ -22,7 +22,8 @@
  */
 import { beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
+import { Vec3 } from '@ac/world-geom/math/vec3obj.js';
+import { PoseNode, intersectMeshes, DoubleSide } from './_harness/plainScene.js';
 import {
   WorldReporter, lumaStats, LUMA_DARK, LUMA_FIRST_MS, LUMA_EVERY_MS, LUMA_SAMPLE_W, LUMA_SAMPLE_H,
   type WorldEvent, type FirstMinuteEvent, type LumaSample, type IndoorViewState,
@@ -31,6 +32,7 @@ import { sampleCanvasLuma, type LumaScratch } from '../packages/renderer/src/sce
 import { sanitizeClientWorld } from '../services/ws-tcp-bridge/src/clientWorld';
 import { CLIENT_PREWORLD_MAX_BODY } from '../services/ws-tcp-bridge/src/clientPreworld';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
+import { cellGeometryGroup } from './_harness/worldGeomBoomScene.js';
 
 // ── Telemetry ─────────────────────────────────────────────────────────
 
@@ -64,7 +66,7 @@ function pixels(n: number, rgb: [number, number, number]): Uint8Array {
   return out;
 }
 
-describe('BUG.dungeon-login-black — lumaStats', () => {
+describe('BUG.dungeon-login-black - lumaStats', () => {
   it('a black frame: mean 0, every sample dark', () => {
     expect(lumaStats(pixels(LUMA_SAMPLE_W * LUMA_SAMPLE_H, [0, 0, 0]))).toEqual({ mean: 0, darkPct: 100 });
   });
@@ -84,7 +86,7 @@ describe('BUG.dungeon-login-black — lumaStats', () => {
   });
 });
 
-describe('BUG.dungeon-login-black — sampleCanvasLuma reads a downscale of the world canvas', () => {
+describe('BUG.dungeon-login-black - sampleCanvasLuma reads a downscale of the world canvas', () => {
   function scratch(rgb: [number, number, number] | 'throw' | 'no2d') {
     const calls: unknown[][] = [];
     const s: LumaScratch = {
@@ -111,10 +113,10 @@ describe('BUG.dungeon-login-black — sampleCanvasLuma reads a downscale of the 
   });
 });
 
-describe('BUG.dungeon-login-black — first_minute says what was on screen', () => {
+describe('BUG.dungeon-login-black - first_minute says what was on screen', () => {
   const dungeon: IndoorViewState = { cell: 0x5950012d, cellFound: true, cameraCell: 0x5950012d, visibleCells: 214 };
 
-  it('the reported shape: drawn at 6 s, left at 15 s — the event carries a black sample and the dungeon view', () => {
+  it('the reported shape: drawn at 6 s, left at 15 s - the event carries a black sample and the dungeon view', () => {
     const { r, events, clock, asks } = rig(() => dungeon);
     r.enteredWorld();
     for (let i = 0; i < 5; i++) second(r, clock, false);        // portal space: no world draw, nothing asked
@@ -238,11 +240,10 @@ function cellBounds(ecr: Ecr, id: number) {
   return Number.isFinite(lo.x) ? { lo, hi, data: d } : null;
 }
 
-describe.skipIf(!haveDat)('BUG.dungeon-login-black — the dungeon 0x5950 (end of retail)', () => {
+describe.skipIf(!haveDat)('BUG.dungeon-login-black - the dungeon 0x5950 (end of retail)', () => {
   let ecr: Ecr;
   let dr: import('../packages/renderer/src/world/DungeonRenderer').DungeonRenderer;
   let dc: Dc;
-  let group: THREE.Group;
   let ids: number[];
 
   beforeAll(async () => {
@@ -251,7 +252,6 @@ describe.skipIf(!haveDat)('BUG.dungeon-login-black — the dungeon 0x5950 (end o
     const { ModelRenderer } = await import('../packages/renderer/src/models/ModelRenderer.js');
     const { MaterialFactory } = await import('../packages/renderer/src/models/MaterialFactory.js');
     const { TextureManager } = await import('../packages/renderer/src/models/TextureManager.js');
-    const { SceneryInstancer } = await import('../packages/renderer/src/terrain/SceneryInstancer.js');
     const { DungeonRenderer } = await import('../packages/renderer/src/world/DungeonRenderer.js');
     const { DungeonCollision } = await import('../packages/renderer/src/world/DungeonCollision.js');
     const { populateDungeonCollision } = await import('../packages/renderer/src/world/DungeonCollisionBuild.js');
@@ -261,9 +261,8 @@ describe.skipIf(!haveDat)('BUG.dungeon-login-black — the dungeon 0x5950 (end o
     const mr = new ModelRenderer(portalDb, mf);
     const sr = new SetupModelRenderer(portalDb, mr);
     ecr = new EnvCellRenderer(portalDb, cellDb, mf, sr, mr);
-    ecr.setInstancer(new SceneryInstancer(mr, sr));
     dr = new DungeonRenderer(cellDb, ecr);
-    group = dr.initStream(GEO)!;
+    expect(dr.initStream(GEO)).toBe(true);
     dc = new DungeonCollision();
     populateDungeonCollision(dc, GEO, {
       findInteriorCells: (l: number) => dr.findInteriorCells(l),
@@ -283,7 +282,7 @@ describe.skipIf(!haveDat)('BUG.dungeon-login-black — the dungeon 0x5950 (end o
   });
 
   it('from every cell\'s centre the body stays in a cell, the PVS draws, and lit front faces are in view', () => {
-    const ray = new THREE.Raycaster();
+    const cellGeo = new Map<number, PoseNode | null>();
     const blind: string[] = [];
     const stray: string[] = [];
     for (const id of ids) {
@@ -299,19 +298,22 @@ describe.skipIf(!haveDat)('BUG.dungeon-login-black — the dungeon 0x5950 (end o
       dr.updateStream(localX, localY);
       dr.applyPortalVisibility(found);
       expect(dr.drawnCellCount).toBeGreaterThan(0);
-      group.updateMatrixWorld(true);
-      const drawn = group.children.filter((c) => c.visible);
+      // C3-cl: the cells hold no mesh (acgl2 draws them): the drawn cells' geometry is rebuilt as the old cell mesh was, from the dungeon view record's PVS answer.
+      const drawn: PoseNode[] = [];
+      for (const [cellId, slot] of dr.record.cells) {
+        if (!slot.visible) continue;
+        let g = cellGeo.get(cellId);
+        if (g === undefined) { g = cellGeometryGroup(ecr, cellId); cellGeo.set(cellId, g); }
+        if (g) drawn.push(g);
+      }
       // Eye height above the cell floor, looking level and slightly down, 16 headings: the front faces hit.
-      const eye = new THREE.Vector3(gx, feet + 1.6, gy);
+      const eye = new Vec3(gx, feet + 1.6, gy);
       let hits = 0;
       for (let k = 0; k < 16; k++) {
         const a = (k / 16) * Math.PI * 2;
-        ray.set(eye, new THREE.Vector3(Math.cos(a), -0.15, Math.sin(a)).normalize());
-        const front = ray.intersectObjects(drawn, true).some((h) => {
-          const mat = (h.object as THREE.Mesh).material as THREE.Material;
-          if (mat.side === THREE.DoubleSide) return true;
-          return h.face!.normal.clone().transformDirection(h.object.matrixWorld).dot(ray.ray.direction) < 0;
-        });
+        const dir = new Vec3(Math.cos(a), -0.15, Math.sin(a)).normalize();
+        // A cell mesh holds one material per surface batch (an array: no single side), a static one material: DoubleSide counts at once, else the face must look at the eye.
+        const front = intersectMeshes(drawn, eye, dir).some((h) => (h.mesh.geometry.groups ? false : h.mesh.material.side === DoubleSide) || h.frontFacing);
         if (front) hits++;
       }
       if (hits === 0) blind.push(id.toString(16));
@@ -327,7 +329,7 @@ describe.skipIf(!haveDat)('BUG.dungeon-login-black — the dungeon 0x5950 (end o
   });
 });
 
-describe.skipIf(!haveDat)('BUG.dungeon-login-black — the 3 m stray rule releases no cell centre in any dungeon (end of retail)', () => {
+describe.skipIf(!haveDat)('BUG.dungeon-login-black - the 3 m stray rule releases no cell centre in any dungeon (end of retail)', () => {
   it('every sealed landblock\'s every cell centre, on its floor: in a cell or kept', async () => {
     const { EnvCellRenderer } = await import('../packages/renderer/src/world/EnvCellRenderer.js');
     const { SetupModelRenderer } = await import('../packages/renderer/src/models/SetupModelRenderer.js');

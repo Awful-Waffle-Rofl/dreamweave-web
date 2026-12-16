@@ -8,9 +8,9 @@
  * this side of the wall. (ShouldDrawParticles @ 0050fe60 does not stop an env-cell emitter: its cell's in-view answer is a stub returning 1, see
  * particleCull.ts. That decides whether the emitter UPDATES, not whether its cell is drawn.)
  *
- * Here the emitter's draw node is a scene-level child (SpellEffects: world-space emitters), outside its object's root, so the two rules that already
+ * Here the emitter's draw handle (SpellEffects' `ParticleNode`) is its own, outside its object's root, so the two rules that already
  * hide the object itself never reached it: the PVS rule (ServerObjectManager.updateInteriorVisibility -> `_culledByCell`, which hides the root) and the
- * camera flood rule (offscreenObjects.ts with unreachedCells.ts, which suppresses the root for the draw). An object behind a wall disappeared while its
+ * camera flood rule (ServerObjectManager.applyFloodCull with unreachedCells.ts, which culls the object's record). An object behind a wall disappeared while its
  * swirl, its flames or its sparkles went on being submitted and blended over the void (owner report 2026-12-10, Facility Hub, a camera in a wall gap
  * with two portal swirls drawn beyond the wall).
  *
@@ -34,10 +34,11 @@
  * cell stays its launch cell for the whole flight (syncMissileMesh moves the mesh and never re-finds the cell), so a bolt would vanish in a drawn room, or never show.
  *
  * Safe by construction: every missing input answers "draw", exactly as before: the switch off, a flood that answered null (the camera in no cell for longer than
- * its hold, a cell's data not loaded, outdoors), an owner with no cell. The hide is a quiet visibility write around the draw (scene/HiddenSubtreeMatrixSkip.ts
- * setVisibleQuiet) restored in a finally, so no code outside the draw ever reads `visible === false` for it.
+ * its hold, a cell's data not loaded, outdoors), an owner with no cell. The hide is a plain `visible` write on the handle around the draw (C5c: it is no scene node, so there is no matrix walk to keep quiet)
+ * restored in a finally, so no code outside the draw ever reads `visible === false` for it.
  */
-import type * as THREE from 'three';
+import type { CameraRecord } from '@ac/world-geom/records/camera.js';
+import type { ParticleNode } from '../../effects/ParticleSystem.js';
 import { pagePerfSwitch } from './perfSwitch.js';
 import { isInteriorCellIndex } from '@ac/shared';
 import { objectFloodCell } from './dungeonCellFlood.js';
@@ -70,22 +71,20 @@ export function emitterCellHidden(
   return isInteriorCellIndex(judged) && !flood.has(judged);
 }
 
-/** What the gate reads of a live emitter (SpellEffects.forEachSystem hands the system and its scene node). */
+/** What the gate reads of a live emitter (SpellEffects.forEachSystem hands the system and its handle). */
 export interface EmitterSource {
-  forEachSystem(visit: (system: { readonly ownerCellId: number }, node: THREE.Object3D) => void): void;
+  forEachSystem(visit: (system: { readonly ownerCellId: number }, node: ParticleNode) => void): void;
 }
 
 export interface UnreachedEmittersDeps {
   /** The live emitters; null/undefined before the effects exist. */
   emitters: () => EmitterSource | null | undefined;
   /** The cells the camera's portal flood reaches (unreachedCells.ts through the page's once-per-frame wrapper), or null. */
-  floodCells: (camera: THREE.Camera) => ReadonlySet<number> | null;
+  floodCells: (camera: CameraRecord) => ReadonlySet<number> | null;
   /** The page's cell-drawn answer for objects (cellDrawnWithFlood over the dungeon PVS and the surface cell registry), or undefined when no renderer holds the cell. */
   cellDrawn: (cellId: number) => boolean | undefined;
   /** The player's own cell for the flood's exemption (playerCellForFlood), 0 when not in a dungeon. */
   playerCell: () => number;
-  /** scene/HiddenSubtreeMatrixSkip.ts setVisibleQuiet; plain writes when absent. */
-  setVisibleQuiet?: (o: THREE.Object3D, v: boolean) => void;
 }
 
 /** Counters since construction (acDebug.setUnreachedEmitters reads them). */
@@ -103,27 +102,23 @@ export interface UnreachedEmitterStats {
 export class UnreachedEmitters {
   readonly stats: UnreachedEmitterStats = { frames: 0, hidden: 0, hiddenLast: 0, examinedLast: 0 };
   /** The nodes hidden for the draw in progress. */
-  private readonly hiddenNodes: THREE.Object3D[] = [];
+  private readonly hiddenNodes: ParticleNode[] = [];
   private flood: ReadonlySet<number> | null = null;
   private playerCell = 0;
   private examined = 0;
 
   constructor(private readonly deps: UnreachedEmittersDeps) {}
 
-  private readonly visit = (system: { readonly ownerCellId: number }, node: THREE.Object3D): void => {
+  private readonly visit = (system: { readonly ownerCellId: number }, node: ParticleNode): void => {
     this.examined++;
     if (!node.visible) return; // hidden by its owner already: not ours to restore
     if (!emitterCellHidden(system.ownerCellId, this.flood, this.deps.cellDrawn, this.playerCell)) return;
-    this.write(node, false);
+    node.visible = false;
     this.hiddenNodes.push(node);
   };
 
-  private write(node: THREE.Object3D, v: boolean): void {
-    if (this.deps.setVisibleQuiet) this.deps.setVisibleQuiet(node, v); else node.visible = v;
-  }
-
   /** Hide the emitters of cells this frame does not draw; call just before the world draw (after the frame's flood answer is taken). `indoorView`: the surface indoor view is up. */
-  beforeDraw(camera: THREE.Camera, indoorView: boolean): void {
+  beforeDraw(camera: CameraRecord, indoorView: boolean): void {
     if (this.hiddenNodes.length > 0) this.afterDraw(); // a draw that never reached afterDraw
     if (indoorView || !unreachedEmittersOn()) return;
     const source = this.deps.emitters();
@@ -141,12 +136,12 @@ export class UnreachedEmitters {
 
   /** Right after the world draw (also when it threw): show what beforeDraw hid. */
   afterDraw(): void {
-    for (let i = 0; i < this.hiddenNodes.length; i++) this.write(this.hiddenNodes[i], true);
+    for (let i = 0; i < this.hiddenNodes.length; i++) this.hiddenNodes[i].visible = true;
     this.hiddenNodes.length = 0;
   }
 
   /** The world draw with the emitters of undrawn cells hidden for it only; `afterDraw` runs whatever `render` throws. */
-  draw(camera: THREE.Camera, indoorView: boolean, render: () => void): void {
+  draw(camera: CameraRecord, indoorView: boolean, render: () => void): void {
     try {
       this.beforeDraw(camera, indoorView);
     } catch (err) {

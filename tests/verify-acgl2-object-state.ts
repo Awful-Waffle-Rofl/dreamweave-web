@@ -1,0 +1,977 @@
+/**
+ * acgl2 host: selection blink, viewer fade and hidden objects on fed server objects (A4.7).
+ *
+ * GOLDENS. Three's numbers, recorded BEFORE this change by running three's own functions (SelectionLighting, cameraPlayerTranslucency, applyViewerFade), and
+ * checked by hand against the decompiled client (11.4186) where each was derived:
+ *   selection  LIGHT_HIGH (luminosity 0.99, diffuse 1.0), LIGHT_LOW (0.0, 0.35), SELECTION_FLIP_TIME 0.2 s, ends at flip count 5:
+ *              `UIElement_SmartBoxWrapper::RecvNotice_SmartBoxObjectFound @ 004e5ad0` (HIGH at once, count 1, next flip +0.2), `Global_Loop @ 004e5620`
+ *              (count 2 LOW, 3 HIGH, 4 LOW, 5 restore), `ApplyLighting @ 004e5320`, `CPhysicsPart::SetLighting @ 0050e400`. With frames every 1/16 s
+ *              (exact in binary) the flips land on frames 4, 8, 12 and 16: 0.25 >= 0.2; 0.5 >= 0.25 + 0.2; 0.75 >= 0.5 + 0.2; 1.0 >= 0.75 + 0.2.
+ *   viewer     `CameraSet::UpdateCamera @ 00458ae0`: in the head 1; a viewer closer than 0.45 m to the pivot gives t = 1 - (0.2 - d) / -0.25 (decompiled
+ *              `1.0 - (0.2 - fVar2) / -0.24999999`), clamped to 0..1: d 0.45 -> 0, 0.325 -> 0.5 (hand-derived), 0.2 -> 1; farther -> 0. Only the PLAYER is
+ *              faded (the only callers of `CPhysicsObj::SetTranslucencyHierarchical @ 005116c0` are UpdateCamera and SetPlayerWieldLocation).
+ *   hidden     `CPhysicsObj::set_state @ 00514dd0` sends the NoDraw (0x20) edge to `set_nodraw @ 0050fca0`, which sets the no-draw bit of the object's OWN parts
+ *              (`CPartArray::SetNoDrawInternal @ 00518300`), and the Hidden (0x4000) edge to `set_hidden @ 00514c60`, whose hide branch calls SetNoDrawInternal only
+ *              inside its loop over the CHILDREN (the single call site at 00514ccf in the disassembly; the other, 00514d77, is the unhide loop), freezes the object and
+ *              plays script 0x76. So a Hidden-only object is drawn, its held items are not; a NoDraw object is not drawn. Three draws a Hidden-only object too since #495.
+ *
+ * WHAT THE LAYER RECEIVES. A recording layer: the luminosity / diffuse / translucency values the feed hands acgl2 for the host states above, the hidden
+ * object never posed and never in the drawn set (`isDrawn`) (the part the layer would draw), and the layer's own rows (the part texel acgl2's shader reads).
+ */
+import { TestGeometry, TestMaterial, TestNode } from './_harness/testNode.js';
+import { describe, expect, it } from 'vitest';
+import { ItemType, PhysicsState } from '@ac/shared';
+import {
+  HIDE_MASK, Acgl2ObjectFeed, type Acgl2ObjectTarget, type FeedObject, type ObjectFeedSources,
+} from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
+import type { Acgl2ObjectKnobs } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
+import {
+  LIGHT_HIGH, LIGHT_LOW, SELECTION_FLIP_END_COUNT, SELECTION_FLIP_TIME, SearchReason, SelectionLighting, lightingLevelsForMode, type LightingMode,
+} from '../packages/renderer/src/world/SelectionLighting.ts';
+import { PHYSICS_NODRAW_MASK, ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.ts';
+import { cameraPlayerTranslucency } from '../packages/renderer/src/scene/RetailCamera.ts';
+import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
+import { recordFromRoot, recAnchor } from './_harness/objectRecordFixture.js';
+import { hangCopy, takeCopyOff } from './_harness/heldCopyFixture.ts';
+import { applyViewerFade } from '../packages/renderer/src/scene/ViewerFade.ts';
+import {
+  PHYSICS_STATE_KEY, setObjectTranslucency, setPartTranslucency, setServerTranslucency, refreshRecord,
+} from './_harness/nodePartWriters.ts';
+import { AnimationHookType } from '@ac/dat-parser';
+import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.ts';
+import { initLocalPlayerObject } from '../packages/renderer/src/world/LocalPlayerObject.ts';
+import { setPartMaterialValue } from './_harness/nodePartWriters.ts';
+import { linkedRecord, linkPartRecord, unlinkPartRecord } from './_harness/testNode.js';
+import { dropHeldCopy, dropHeldRecordsOf, fileHeldCopy, heldRecordPoolSize } from '../packages/renderer/src/models/HeldRecords.ts';
+import { DIFFUSE_STEP, diffuseOfQ, diffuseQOf } from '../packages/acgl2/src/gl/DataTextures.js';
+import { meshVertex } from '../packages/acgl2/src/shaders/mesh.js';
+import { cellVertex } from '../packages/acgl2/src/shaders/cell.js';
+import { addChain, addMesh, blockId, makeRec, matrix, rig as worldRig } from './_harness/acgl2WorldRig.ts';
+import { PIPE_MESH_OPAQUE } from '../packages/acgl2/src/index.js';
+import { drawnParts } from './_harness/drawnParts.ts';
+import { allocPerFrame, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
+import { scriptAnchor } from './_harness/testNode.js';
+import { fakeSetup } from './_harness/somFixture.ts';
+
+const KNOBS: Acgl2ObjectKnobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true };
+
+// ---------------------------------------------------------------------------------------------------------------- the recording layer
+
+interface Mat { l: number; d: number; t: number }
+
+class Layer implements Acgl2ObjectTarget {
+  next = 1;
+  readonly live = new Set<number>();
+  readonly posed = new Set<number>();
+  readonly attached = new Set<number>();
+  readonly mat = new Map<number, Mat>();
+  /** Every material write in order: [kind, handle, part, value]. */
+  readonly log: Array<[string, number, number, number]> = [];
+  hides = 0;
+  create(): number { const h = this.next++; this.live.add(h); this.mat.set(h, { l: -1, d: 1, t: 0 }); return h; }
+  setPose(h: number): boolean { if (this.attached.has(h)) return false; this.posed.add(h); return true; }
+  attach(_holder: number, item: number): boolean { this.attached.add(item); return true; }
+  detach(item: number): boolean { return this.attached.delete(item); }
+  hide(h: number): boolean { this.hides++; this.posed.delete(h); return true; }
+  remove(h: number): boolean { this.live.delete(h); this.posed.delete(h); this.attached.delete(h); return true; }
+  isFiled(h: number): boolean { return this.posed.has(h); }
+  setScale(): boolean { return true; }
+  setPhysicsState(): boolean { return true; }
+  setTranslucency(h: number, part: number, t: number): boolean { this.log.push(['t', h, part, t]); this.mat.get(h)!.t = t; return true; }
+  setLuminosity(h: number, part: number, v: number): boolean { this.log.push(['l', h, part, v]); this.mat.get(h)!.l = v; return true; }
+  setDiffuse(h: number, part: number, d: number): boolean { this.log.push(['d', h, part, d]); this.mat.get(h)!.d = d; return true; }
+}
+
+type Fed = FeedObject & { mesh: TestNode; record: ObjectRecord; lightLevels?: unknown; physicsState: number };
+
+function creature(guid: number, x = 10): Fed {
+  const g = new TestNode();
+  g.name = `server_${guid.toString(16)}`;
+  for (let i = 0; i < 4; i++) { const p = new TestNode(); p.name = `part_${i}`; p.add(new TestNode()); g.add(p); }
+  g.position.set(x, 1, 20);
+  const record = recordFromRoot(g);
+  let ps = 0;
+  const o = {
+    guid, setupId: 0x02000001, itemType: ItemType.Creature, objectDescFlags: 0, mesh: g, record, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [],
+    wielderId: 0, placement: undefined, translucency: 0, physics: undefined,
+  } as unknown as Fed;
+  // The host's applyVisibility writes the record's Hidden bit from the object's physics state; here the state is a property that does the same on every write.
+  Object.defineProperty(o, 'physicsState', { get: () => ps, set: (v: number) => { ps = v; record.hidden = (v & PhysicsState.Hidden) !== 0; }, enumerable: true });
+  return o;
+}
+
+/** A layer that only counts (the allocation test: a log array would be the test's own allocation). */
+class CountLayer extends Layer {
+  writes = 0;
+  setTranslucency(): boolean { this.writes++; return true; }
+  setLuminosity(): boolean { this.writes++; return true; }
+  setDiffuse(): boolean { this.writes++; return true; }
+}
+
+function rig(objs: Fed[], layer: Layer = new Layer()): { feed: Acgl2ObjectFeed; layer: Layer; run(n?: number): void; drawn(): TestNode[] } {
+  const world = new Map<number, FeedObject>();
+  for (const o of objs) world.set(o.guid, o);
+  const sources: ObjectFeedSources = { objects: () => world, frames: () => null };
+  const feed = new Acgl2ObjectFeed(sources);
+  feed.attach(layer);
+  let frame = 0;
+  return {
+    feed, layer,
+    run(n = 1) { for (let i = 0; i < n; i++) feed.update(++frame, KNOBS); },
+    drawn() { return drawnParts<TestNode>(feed, world.values()); },
+  };
+}
+
+/** The log entries of one kind for the handle, as values. */
+const valuesOf = (layer: Layer, kind: string, h: number): number[] => layer.log.filter((e) => e[0] === kind && e[1] === h).map((e) => e[3]);
+
+// ---------------------------------------------------------------------------------------------------------------- goldens (three, recorded before the change)
+
+describe('goldens: three\'s numbers, derived from the decompiled client', () => {
+  it('selection: the retail levels and flip time (RecvNotice_SmartBoxObjectFound / Global_Loop / ApplyLighting)', () => {
+    expect(LIGHT_HIGH).toEqual({ luminosity: 0.99, diffuse: 1.0 });
+    expect(LIGHT_LOW).toEqual({ luminosity: 0.0, diffuse: 0.35 });
+    expect(SELECTION_FLIP_TIME).toBe(0.2);
+    expect(SELECTION_FLIP_END_COUNT).toBe(5);
+    expect(lightingLevelsForMode('restore')).toBeNull();
+  });
+
+  it('selection: the blink is HIGH at once, then LOW, HIGH, LOW, restore, on frames 4, 8, 12, 16 at 16 frames a second (hand-derived)', () => {
+    const seen: Array<[number, LightingMode]> = [];
+    let f = 0;
+    const sl = new SelectionLighting({ applyLighting: (_g, mode) => { seen.push([f, mode]); } });
+    sl.objectFound(7, SearchReason.Select, 0);
+    for (f = 1; f <= 20; f++) sl.loop(f / 16);
+    expect(seen).toEqual([[0, 'high'], [4, 'low'], [8, 'high'], [12, 'low'], [16, 'restore']]);
+  });
+
+  it('viewer fade: the player\'s translucency from the viewer distance (CameraSet::UpdateCamera)', () => {
+    expect(cameraPlayerTranslucency(true, 5)).toBe(1); // in the head
+    expect(cameraPlayerTranslucency(false, 0.45)).toBe(0);
+    expect(cameraPlayerTranslucency(false, 0.6)).toBe(0);
+    expect(cameraPlayerTranslucency(false, 0.325)).toBeCloseTo(0.5, 12);
+    expect(cameraPlayerTranslucency(false, 0.2)).toBeCloseTo(1, 12);
+    expect(cameraPlayerTranslucency(false, 0.05)).toBe(1);
+  });
+
+  it('hidden: the feed\'s mask is NoDraw alone (set_nodraw @ 0050fca0) and three\'s host mask is the same since #495 (a Hidden-only object is drawn by both)', () => {
+    expect(PHYSICS_NODRAW_MASK).toBe(0x20);
+    expect(HIDE_MASK).toBe(0x20);
+    expect(HIDE_MASK).toBe(PHYSICS_NODRAW_MASK);
+    expect(PhysicsState.NoDraw).toBe(0x20);
+    expect(PhysicsState.Hidden).toBe(0x4000);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------- selection
+
+describe('selection blink reaches acgl2 as part luminosity and diffuse', () => {
+  it('the whole blink, driven by SelectionLighting: the layer gets (0.99, 1), (0, 0.35), (0.99, 1), (0, 0.35), then the defaults, once each, and the object is drawn throughout', () => {
+    const a = creature(0x80000001), other = creature(0x80000002, 30);
+    const r = rig([a, other]);
+    r.run(2);
+    const h = r.feed.handleOf(a.guid), ho = r.feed.handleOf(other.guid);
+    const sl = new SelectionLighting({ applyLighting: (g, mode) => { if (g === a.guid) a.lightLevels = lightingLevelsForMode(mode) ?? undefined; } });
+    sl.objectFound(a.guid, SearchReason.Select, 0);
+    const drawnWhile: boolean[] = [];
+    for (let f = 1; f <= 20; f++) { sl.loop(f / 16); r.run(1); drawnWhile.push(r.feed.isDrawn(a.guid)); }
+    // objectFound set HIGH before the first run, so the layer saw it on frame 1; the log is per change, not per frame.
+    expect(valuesOf(r.layer, 'l', h)).toEqual([0.99, 0, 0.99, 0, -1]);
+    expect(valuesOf(r.layer, 'd', h)).toEqual([1, 0.35, 1, 0.35, 1]);
+    expect(r.layer.log.filter((e) => e[1] === h && (e[0] === 'l' || e[0] === 'd')).every((e) => e[2] === -1)).toBe(true); // every part of the object
+    expect(r.layer.log.filter((e) => e[1] === ho)).toEqual([]); // the other object is never touched
+    expect(drawnWhile.every((x) => x)).toBe(true); // acgl2 keeps drawing it: the highlight is no longer a reason for three to take it back
+    expect(new Set(r.drawn())).toEqual(new Set([...a.mesh.children, ...other.mesh.children]));
+    expect(r.layer.mat.get(h)).toEqual({ l: -1, d: 1, t: 0 });
+  });
+
+  it('a held item selected: its own copy gets the levels, not the holder', () => {
+    const holder = creature(0x80000010), item = creature(0x80000011); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
+    (item as { physics: unknown }).physics = { scale: 1 };
+    const copy = new TestNode(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+    hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
+    const r = rig([holder, item]);
+    r.run(2);
+    const hh = r.feed.handleOf(holder.guid);
+    expect(r.layer.attached.size).toBe(1);
+    const hi = [...r.layer.attached][0];
+    item.lightLevels = LIGHT_LOW;
+    r.run(2);
+    expect(valuesOf(r.layer, 'l', hi)).toEqual([0]);
+    expect(valuesOf(r.layer, 'd', hi)).toEqual([0.35]);
+    expect(r.layer.log.filter((e) => e[1] === hh)).toEqual([]);
+    expect(r.feed.isDrawn(holder.guid)).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------- fade
+
+describe('a fade reaches acgl2 as part translucency', () => {
+  it('the one writer keeps each part\'s translucency as an integer (millionths, a Smi) in the record, and nothing else', () => {
+    const a = creature(0x80000019);
+    setObjectTranslucency(a.mesh, 0.4);
+    const parts = a.mesh.children.filter((c) => c.name.startsWith('part_'));
+    expect(parts.length).toBeGreaterThan(1);
+    for (let i = 0; i < parts.length; i++) {
+      expect(a.record.translucencyQ[i]).toBe(400000);
+      expect(Number.isInteger(a.record.translucencyQ[i])).toBe(true);
+      expect(Object.keys(parts[i].userData)).toEqual([]); // C1b-3f-3: no node carries the state
+    }
+    setObjectTranslucency(a.mesh, 0.123456789);
+    expect(a.record.translucencyQ[0]).toBe(123457);
+  });
+
+  it('a whole-object fade written by three\'s own setObjectTranslucency: the layer gets the value, then 1 (every part undrawn), then 0', () => {
+    const a = creature(0x80000020);
+    const r = rig([a]);
+    r.run(1);
+    const h = r.feed.handleOf(a.guid);
+    setObjectTranslucency(a.mesh, 0.4); r.run(2);
+    setObjectTranslucency(a.mesh, 1); r.run(2);
+    setObjectTranslucency(a.mesh, 0); r.run(2);
+    expect(valuesOf(r.layer, 't', h)).toEqual([0.4, 1, 0]);
+    expect(r.feed.isDrawn(a.guid)).toBe(true); // at 1 the layer keeps the object filed and draws none of its parts
+  });
+
+  it('a Cloaked object: three leaves its parts as they are, so the layer is not told (the parts are the truth, not the recorded object value)', () => {
+    const a = creature(0x80000021);
+    a.mesh.userData[PHYSICS_STATE_KEY] = 0x100000;
+    const r = rig([a]);
+    r.run(1);
+    setObjectTranslucency(a.mesh, 0.6); r.run(2);
+    expect(r.layer.log).toEqual([]);
+    expect(r.feed.isDrawn(a.guid)).toBe(true);
+  });
+
+  it('per-part translucency (a PartTranslucency hook on one part) is drawn, that part written alone; uniform again, the one whole-object value', () => {
+    const a = creature(0x80000022), b = creature(0x80000023, 40);
+    const r = rig([a, b]);
+    r.run(1);
+    setPartTranslucency(a.mesh.getObjectByName('part_2')!, 0.5); r.run(1);
+    expect(r.feed.isDrawn(a.guid)).toBe(true);
+    expect(new Set(r.drawn())).toEqual(new Set([...a.mesh.children, ...b.mesh.children]));
+    expect(r.layer.log.filter((e) => e[0] === 't' && e[1] === r.feed.handleOf(a.guid) && e[2] === 2 && e[3] === 0.5).length).toBe(1);
+    setObjectTranslucency(a.mesh, 0.5); r.run(2);
+    expect(r.feed.isDrawn(a.guid)).toBe(true);
+    expect(valuesOf(r.layer, 't', r.feed.handleOf(a.guid)).slice(-1)).toEqual([0.5]);
+  });
+
+  it('the viewer fade (the camera\'s translucency on a fed object\'s root) is written as the retail value, and combines with the parts\' own', () => {
+    const a = creature(0x80000024);
+    const r = rig([a]);
+    r.run(1);
+    const h = r.feed.handleOf(a.guid);
+    applyViewerFade(a.record, cameraPlayerTranslucency(false, 0.325)); // 0.5 at 0.325 m (golden above)
+    r.run(2);
+    setObjectTranslucency(a.mesh, 0.5); r.run(2); // three draws the two alphas multiplied: 1 - 0.5 * 0.5
+    applyViewerFade(a.record, 0); r.run(2);
+    const v = valuesOf(r.layer, 't', h);
+    expect(v.length).toBe(3);
+    expect(v[0]).toBeCloseTo(0.5, 12);
+    expect(v[1]).toBeCloseTo(0.75, 12);
+    expect(v[2]).toBeCloseTo(0.5, 12);
+  });
+
+  it('a fully faded root (viewer fade 1) stays filed and is written as translucency 1 (not drawn, not picked, as the local player\'s is): back to opaque when the fade ends', () => {
+    const a = creature(0x80000025);
+    const r = rig([a]);
+    r.run(1);
+    const h = r.feed.handleOf(a.guid);
+    applyViewerFade(a.record, cameraPlayerTranslucency(true, 3)); r.run(2); // in the head: 1
+    expect(a.mesh.visible).toBe(true); // the fade is record state only (C1b-3e-3): it writes no three node
+    expect(r.feed.isDrawn(a.guid)).toBe(true);
+    expect(valuesOf(r.layer, 't', h).slice(-1)).toEqual([1]);
+    applyViewerFade(a.record, 0); r.run(2);
+    expect(r.feed.isDrawn(a.guid)).toBe(true);
+    expect(valuesOf(r.layer, 't', h).slice(-1)).toEqual([0]);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------- hidden
+
+describe('hidden state, as retail has it (set_nodraw @ 0050fca0, set_hidden @ 00514c60)', () => {
+  for (const [name, bit] of [['NoDraw', PhysicsState.NoDraw], ['Hidden | NoDraw', PhysicsState.Hidden | PhysicsState.NoDraw]] as const) {
+    it(`${name} on a root three still shows (mesh.visible true): unfiled the frame it is set, never drawn while set, drawn again when it clears`, () => {
+      const a = creature(0x80000030), b = creature(0x80000031, 40);
+      const r = rig([a, b]);
+      r.run(2);
+      const h = r.feed.handleOf(a.guid);
+      expect(r.layer.posed.has(h)).toBe(true); // the control: same root, same frame, no bit
+      a.physicsState = bit;
+      const hides = r.layer.hides;
+      r.run(5);
+      expect(a.mesh.visible).toBe(true);
+      expect(r.layer.hides).toBe(hides + 1);
+      expect(r.layer.posed.has(h)).toBe(false);
+      expect(r.feed.isDrawn(a.guid)).toBe(false);
+      expect(new Set(r.drawn())).toEqual(new Set(b.mesh.children));
+      a.physicsState = 0;
+      r.run(1);
+      expect(r.layer.posed.has(h)).toBe(true);
+      expect(new Set(r.drawn())).toEqual(new Set([...a.mesh.children, ...b.mesh.children]));
+    });
+  }
+
+  for (const visible of [false, true]) it(`Hidden alone (no NoDraw): the feed does not read mesh.visible for a Hidden-only root (three draws it too since #495), mesh.visible=${visible}; a root culled by its cell is still not drawn`, () => {
+    const a = creature(0x80000032), c = creature(0x80000035, 60);
+    const r = rig([a, c]);
+    r.run(2);
+    const h = r.feed.handleOf(a.guid);
+    a.physicsState = PhysicsState.Hidden;
+    a.record.drawn = visible; // the feed must not depend on it
+    r.run(5);
+    expect(r.feed.isDrawn(a.guid)).toBe(true);
+    expect(r.layer.posed.has(h)).toBe(true);
+    expect(new Set(r.drawn())).toEqual(new Set([...a.mesh.children, ...c.mesh.children]));
+    expect(r.layer.hides).toBe(0);
+    // control: Hidden and not placed (the host culled it by cell) is not drawn
+    (a as { _culledByCell?: boolean })._culledByCell = true;
+    r.run(1);
+    expect(r.feed.isDrawn(a.guid)).toBe(false);
+    (a as { _culledByCell?: boolean })._culledByCell = false;
+    a.physicsState = 0; a.record.drawn = true;
+    r.run(1);
+    expect(r.feed.isDrawn(a.guid)).toBe(true);
+  });
+
+  it('other state bits (Ethereal, LightingOn, Cloaked, Static) do not hide', () => {
+    const a = creature(0x80000036);
+    a.physicsState = PhysicsState.Ethereal | PhysicsState.LightingOn | PhysicsState.Cloaked | PhysicsState.Static;
+    const r = rig([a]);
+    r.run(2);
+    expect(r.feed.isDrawn(a.guid)).toBe(true);
+  });
+
+  function holderWithItem() {
+    const holder = creature(0x80000033), item = creature(0x80000034); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
+    (item as { physics: unknown }).physics = { scale: 1 };
+    const copy = new TestNode(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+    hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
+    return { holder, item };
+  }
+
+  it('a Hidden holder stays drawn and its held copy goes (set_hidden gives the CHILDREN NoDraw); when Hidden clears the copy is attached again', () => {
+    const { holder, item } = holderWithItem();
+    const r = rig([holder, item, creature(0x80000037, 70)]);
+    r.run(2);
+    const hh = r.feed.handleOf(holder.guid);
+    expect(r.layer.attached.size).toBe(1);
+    holder.physicsState = PhysicsState.Hidden;
+    holder.record.drawn = false; // the host's cell / offscreen rule
+    r.run(3);
+    expect(r.layer.posed.has(hh)).toBe(true);
+    expect(r.feed.isDrawn(holder.guid)).toBe(true);
+    expect(r.layer.attached.size).toBe(0); // the copy is out of acgl2
+    holder.physicsState = 0; holder.record.drawn = true;
+    r.run(2);
+    expect(r.layer.attached.size).toBe(1);
+    expect(r.feed.isDrawn(holder.guid)).toBe(true);
+  });
+
+  it('a NoDraw holder takes its copy with it (kept from before: whether a held item draws under a NoDraw parent was not traced in the decomp)', () => {
+    const { holder, item } = holderWithItem();
+    const r = rig([holder, item]);
+    r.run(2);
+    const hi = [...r.layer.attached][0];
+    holder.physicsState = PhysicsState.NoDraw;
+    r.run(2);
+    expect(r.layer.posed.has(r.feed.handleOf(holder.guid))).toBe(false);
+    expect(r.layer.posed.has(hi)).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------- what the shader receives (acgl2)
+
+describe('part diffuse in the layer\'s part row (the texel the shaders read)', () => {
+  function scene() {
+    const r = worldRig();
+    r.w.addBlock(blockId(0, 0));
+    const chain = addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE], { radius: 3 })]);
+    const h = r.w.dyn!.addObject(makeRec(7, [chain, chain], { indices: [4, 9] }));
+    const o = { first: -1, count: -1 };
+    expect(r.w.dyn!.rowsOf(h, o)).toBe(true);
+    return { r, h, first: o.first };
+  }
+
+  it('dq packing: x = block + 4096 * round((1 - d) * 255); the default is the plain block index', () => {
+    expect(diffuseQOf(1)).toBe(0);
+    expect(diffuseQOf(0)).toBe(255);
+    expect(diffuseQOf(0.35)).toBe(166); // round(0.65 * 255) = round(165.75)
+    expect(diffuseOfQ(166)).toBeCloseTo(0.349, 2);
+    expect(DIFFUSE_STEP).toBe(4096);
+    expect(255 * 4096 + 4095).toBeLessThan(2 ** 24); // exact in float32
+  });
+
+  it('setPartDiffuse writes dq into x, keeps the block index, survives a move, and a freed row starts at the default', () => {
+    const { r, h, first } = scene();
+    const dyn = r.w.dyn!;
+    const sh = (): Float32Array => r.a.parts!.tex.shadow;
+    dyn.setObjectPose(h, matrix(50, 0, 50));
+    const block = sh()[first * 16 + 12];
+    expect(block).toBeLessThan(4096);
+    expect(dyn.setPartDiffuse(h, 4, 0.35)).toBe(true);
+    expect(sh()[first * 16 + 12]).toBe(block + 4096 * 166);
+    expect(sh()[(first + 1) * 16 + 12]).toBe(block); // the other part keeps the default
+    expect(dyn.partDiffuseOf(h, 4)).toBeCloseTo(0.349, 2);
+    dyn.setObjectPose(h, matrix(51, 0, 50)); // a move rewrites the block index and keeps dq
+    expect(sh()[first * 16 + 12]).toBe(block + 4096 * 166);
+    dyn.setPartTranslucency(h, 4, 0.5); dyn.setPartLuminosity(h, 4, 0.25); // and the other two channels do not disturb it
+    expect([sh()[first * 16 + 12], sh()[first * 16 + 14], sh()[first * 16 + 15]]).toEqual([block + 4096 * 166, 0.5, 0.25]);
+    expect(dyn.setPartDiffuse(h, -1, 1)).toBe(true);
+    expect([sh()[first * 16 + 12], sh()[(first + 1) * 16 + 12]]).toEqual([block, block]);
+    expect(dyn.setPartDiffuse(h, 4, NaN)).toBe(false);
+    expect(dyn.setPartDiffuse(h, 0, 0.5)).toBe(false); // not a Setup part index of this object
+    dyn.setPartDiffuse(h, -1, 0);
+    expect(dyn.removeObject(h)).toBe(true);
+    const chain = addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE], { radius: 3 })]);
+    const h2 = dyn.addObject(makeRec(9, [chain, chain]));
+    dyn.setObjectPose(h2, matrix(50, 0, 50));
+    expect(sh()[first * 16 + 12]).toBe(block);
+  });
+
+  it('PartMatrices.set and setPose, used directly, carry dq across a re-place (the dynamic band rewrites it itself, so this is the layer\'s own contract)', () => {
+    const { r } = scene();
+    const parts = r.a.parts!, sh = (): Float32Array => parts.tex.shadow;
+    const m = matrix(5, 0, 5), origin = [0, 0, 0];
+    const i = 900;
+    parts.set(i, m, origin, 3);
+    parts.setFadeFast(i, 0, -1, 166);
+    expect(sh()[i * 16 + 12]).toBe(3 + 4096 * 166);
+    parts.set(i, m, origin, 5); // the placement write again, another block
+    expect(sh()[i * 16 + 12]).toBe(5 + 4096 * 166);
+    parts.setPose(i, m, origin, 7);
+    expect(sh()[i * 16 + 12]).toBe(7 + 4096 * 166);
+    parts.setFadeFast(i, 0, -1, 0);
+    expect(sh()[i * 16 + 12]).toBe(7);
+    parts.release(i);
+  });
+
+  it('a diffuse set before the first pose lands with it', () => {
+    const { r, h, first } = scene();
+    r.w.dyn!.setPartDiffuse(h, 9, 0);
+    r.w.dyn!.setObjectPose(h, matrix(50, 0, 50));
+    const x = r.a.parts!.tex.shadow[(first + 1) * 16 + 12];
+    expect(Math.floor(x / 4096)).toBe(255);
+  });
+
+  it('the mesh and cell vertex shaders hand the part diffuse to the light sum (sun and point lights, not the ambient), and decode the block index without the dq', () => {
+    const P = { partsPerRow: 256, surfacesPerRow: 512 };
+    for (const src of [meshVertex(P), cellVertex(P)]) {
+      expect(src).toContain('partDiffuse()');
+      expect(src).toContain('& 4095');
+      expect(src).toContain('>> 12');
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------- allocation
+
+describe('the material sync, allocation per frame (measured; the ceilings sit just above the measurements)', () => {
+  /** 80 objects. `blink` flips object 0 between HIGH and LOW every frame (else it stays HIGH), `fade`: object 1's four parts carry a translucency, moved every frame when `move`. */
+  function arm(blink: boolean, fade: boolean, move: boolean): { step: () => void; counting: CountLayer } {
+    const objs: Fed[] = [];
+    for (let i = 0; i < 80; i++) objs.push(creature(0x80000100 + i, i));
+    const counting = new CountLayer();
+    const r = rig(objs, counting);
+    const levels = [LIGHT_HIGH, LIGHT_LOW];
+    const qVals: number[] = [];
+    for (let k = 0; k < 90; k++) qVals.push(k * 10000); // millionths: what ObjectTranslucency writes into the record
+    const rec = objs[1].record, nParts = objs[1].mesh.children.length;
+    objs[0].lightLevels = LIGHT_HIGH;
+    if (fade) for (let p = 0; p < nParts; p++) rec.setPart(p, 400000, false, NaN, NaN);
+    let n = 0;
+    const step = (): void => {
+      n++;
+      if (blink) objs[0].lightLevels = levels[n & 1];
+      if (move) { const q = qVals[n % 90]; for (let p = 0; p < nParts; p++) rec.setPart(p, q, false, NaN, NaN); }
+      r.feed.update(n, KNOBS);
+    };
+    r.run(3);
+    return { step, counting };
+  }
+  const opts = { frames: 1000, windows: 8, warmup: 30000 };
+
+  it('a highlighted object that stays highlighted, nothing faded, nothing changing: 0 B per frame (the levels are written once)', () => {
+    const a = arm(false, false, false);
+    const res = allocPerFrame(a.step, opts);
+    console.log(`A47_ALLOC steady ${res.bytesPerFrame.toFixed(2)} B/frame, floor ${res.noiseFloor.toFixed(2)}`);
+    expect(a.counting.writes).toBeLessThanOrEqual(2);
+    expect(res.bytesPerFrame, describeAlloc(res)).toBeLessThan(8);
+  });
+
+  it('a blink that changes the levels every frame costs about one boxed double argument a frame (half the frames pass 0.35 or 0.99)', () => {
+    const a = arm(true, false, false);
+    const res = allocPerFrame(a.step, opts);
+    console.log(`A47_ALLOC blink ${res.bytesPerFrame.toFixed(2)} B/frame`);
+    expect(a.counting.writes).toBeGreaterThan(1000);
+    expect(res.bytesPerFrame, describeAlloc(res)).toBeLessThan(32);
+  });
+
+  it('a faded object whose fade is not changing allocates nothing: the feed reads the integer mirror of the translucency, not the boxed double (F3 of the #488 review: it read 64 B per frame, 16 B a faded part, before)', () => {
+    const a = arm(false, true, false);
+    const res = allocPerFrame(a.step, opts);
+    console.log(`A47_ALLOC faded-steady ${res.bytesPerFrame.toFixed(2)} B/frame`);
+    expect(a.counting.writes).toBeLessThanOrEqual(3);
+    expect(res.bytesPerFrame, describeAlloc(res)).toBeLessThan(8); // measured 0.00 B/frame on node 22 (it was 64 with the double read)
+  });
+
+  it('a blink and a fade both changing every frame: the two costs add', () => {
+    const a = arm(true, true, true);
+    const res = allocPerFrame(a.step, opts);
+    console.log(`A47_ALLOC both ${res.bytesPerFrame.toFixed(2)} B/frame`);
+    expect(a.counting.writes).toBeGreaterThan(1500);
+    expect(res.bytesPerFrame, describeAlloc(res)).toBeLessThan(48);
+  });
+
+  it('positive control: a step that allocates a scratch array every frame reads above 100 B per frame', () => {
+    const control = positiveControl({ frames: 1000, windows: 8, warmup: 2000 });
+    expect(control.bytesPerFrame, describeAlloc(control)).toBeGreaterThan(100);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------- C1a-2: the part writers file into the record
+
+/**
+ * C1a-2: the part writers (models/ObjectTranslucency, models/PartMaterialState, effects/PhysicsScriptPlayer) file an object's part state into its `ObjectRecord`, the thing the
+ * acgl2 object feed reads. The writers find the record through the root they are linked to (models/PartRecordLink); every case runs the REAL writer against a linked root and reads the
+ * record, and the last ones run the feed over the result. Pinned by writer: a whole-object translucency, a single part, a Cloaked object, a script's luminosity / diffusion, a mesh
+ * built after the part state was set, a part state that outlives its node, an examine clone, the PhysicsScript hooks, and the link's
+ * boundaries (a clone, a held copy's part and an unlinked old root write nothing).
+ */
+function figure(n = 3): { root: TestNode; parts: TestNode[]; meshes: TestNode[]; rec: ObjectRecord } {
+  const root = new TestNode();
+  const parts: TestNode[] = [], meshes: TestNode[] = [];
+  for (let i = 0; i < n; i++) {
+    const part = new TestNode(); part.name = `part_${i}`;
+    const mesh = new TestNode(new TestGeometry(), new TestMaterial({ opacity: 1, transparent: false }));
+    part.add(mesh); root.add(part); parts.push(part); meshes.push(mesh);
+  }
+  const rec = new ObjectRecord();
+  linkPartRecord(root, rec);
+  refreshRecord(root);
+  return { root, parts, meshes, rec };
+}
+const q = (rec: ObjectRecord, i: number): number => rec.translucencyQ[i];
+
+describe('a linked root: its parts are filed into the record when it is built', () => {
+  it('every part_N child is a live slot at its Setup part index, with the defaults', () => {
+    const { rec } = figure(3);
+    expect(rec.partCount).toBe(3);
+    expect(Array.from(rec.partLive.subarray(0, 3))).toEqual([1, 1, 1]);
+    for (let i = 0; i < 3; i++) { expect(q(rec, i)).toBe(0); expect(rec.partHidden[i]).toBe(0); expect(rec.luminous[i]).toBeNaN(); }
+  });
+  it('a dormant part (no node) stays a dead slot: a reader must not count it as an undisturbed part', () => {
+    const root = new TestNode();
+    for (const i of [0, 2, 3]) { const p = new TestNode(); p.name = `part_${i}`; root.add(p); }
+    const rec = new ObjectRecord(); linkPartRecord(root, rec); refreshRecord(root);
+    expect(Array.from(rec.partLive.subarray(0, 4))).toEqual([1, 0, 1, 1]);
+  });
+  it('a record that already carries a part\'s state keeps it when a root is linked to it (a rebuilt model: the slot outlives the node)', () => {
+    const root = new TestNode();
+    const p = new TestNode(); p.name = 'part_0'; p.add(new TestNode(new TestGeometry(), new TestMaterial()));
+    root.add(p);
+    const rec = new ObjectRecord(); rec.setPart(0, 500000, false, NaN, NaN);
+    linkPartRecord(root, rec); refreshRecord(root);
+    expect(q(rec, 0)).toBe(500000);
+  });
+});
+
+describe('setObjectTranslucency / setServerTranslucency', () => {
+  it('writes every part (millionths, rounded as the three mirror rounds) and the root\'s live translucency', () => {
+    const { root, rec } = figure();
+    setObjectTranslucency(root, 0.123456789);
+    for (let i = 0; i < 3; i++) expect(q(rec, i)).toBe(123457);
+    expect(rec.liveTranslucency).toBeCloseTo(0.123456789, 12);
+  });
+  it('1 hides every part (partHidden), 0 brings them back', () => {
+    const { root, rec, meshes } = figure();
+    setObjectTranslucency(root, 1);
+    for (let i = 0; i < 3; i++) expect(rec.partHidden[i]).toBe(1);
+    expect(meshes[0].visible).toBe(true); // C1b-3f-3: no mesh is marked
+    setObjectTranslucency(root, 0);
+    for (let i = 0; i < 3; i++) { expect(rec.partHidden[i]).toBe(0); expect(q(rec, i)).toBe(0); }
+    expect(rec.liveTranslucency).toBe(0);
+  });
+  it('the server value is the floor: a later fade below it is clamped up, in the record as on the root', () => {
+    const { root, rec } = figure();
+    setServerTranslucency(root, 0.4);
+    expect(q(rec, 0)).toBe(400000);
+    setObjectTranslucency(root, 0.1);
+    expect(q(rec, 1)).toBe(400000);
+    expect(rec.liveTranslucency).toBeCloseTo(0.4, 12);
+    expect(rec.translucencyOriginal).toBeCloseTo(0.4, 12);
+  });
+  it('a Cloaked object: its parts are not written (as three leaves them), the object value is', () => {
+    const { root, rec } = figure();
+    root.userData[PHYSICS_STATE_KEY] = PhysicsState.Cloaked;
+    setObjectTranslucency(root, 0.6);
+    for (let i = 0; i < 3; i++) { expect(q(rec, i)).toBe(0); expect(rec.partHidden[i]).toBe(0); }
+    expect(rec.liveTranslucency).toBeCloseTo(0.6, 12);
+  });
+  it('a bare root (no part_N child) has no slots; its translucency is the record\'s live value', () => {
+    const root = new TestNode();
+    const rec = new ObjectRecord(); linkPartRecord(root, rec); refreshRecord(root);
+    setObjectTranslucency(root, 0.3);
+    expect(rec.partCount).toBe(0);
+    expect(rec.liveTranslucency).toBeCloseTo(0.3, 12);
+  });
+});
+
+describe('a single part', () => {
+  it('fade between 0 and 1 writes that slot alone; 1 hides it and keeps its value; back to 0 restores', () => {
+    const { parts, rec } = figure();
+    setPartTranslucency(parts[1], 0.5);
+    expect([q(rec, 0), q(rec, 1), q(rec, 2)]).toEqual([0, 500000, 0]);
+    setPartTranslucency(parts[1], 1);
+    expect([rec.partHidden[0], rec.partHidden[1], rec.partHidden[2]]).toEqual([0, 1, 0]);
+    expect(q(rec, 1)).toBe(500000);
+    setPartTranslucency(parts[1], 0);
+    expect([rec.partHidden[1], q(rec, 1)]).toEqual([0, 0]);
+  });
+  it('a script\'s luminosity and diffusion are filed per part, each alone', () => {
+    const { parts, rec } = figure();
+    setPartMaterialValue('luminous', parts[2], 0.7);
+    expect(rec.luminous[2]).toBeCloseTo(0.7, 6); expect(rec.diffuse[2]).toBeNaN(); expect(rec.luminous[1]).toBeNaN();
+    setPartMaterialValue('diffuse', parts[2], 0.25);
+    expect(rec.diffuse[2]).toBeCloseTo(0.25, 6);
+  });
+  it('a part not under the linked root (a held copy\'s part under a wielded node) writes nothing to the holder\'s record', () => {
+    const { parts, rec } = figure();
+    const copy = new TestNode(); copy.name = 'wielded_3';
+    const cp = new TestNode(); cp.name = 'part_0'; cp.add(new TestNode(new TestGeometry(), new TestMaterial()));
+    copy.add(cp); parts[1].add(copy);
+    setPartTranslucency(cp, 1);
+    setPartMaterialValue('luminous', cp, 1);
+    expect([rec.partHidden[0], rec.partHidden[1], rec.luminous[0], rec.luminous[1]].map((x) => (Number.isNaN(x) ? 'n' : x))).toEqual([0, 0, 'n', 'n']);
+  });
+});
+
+describe('a part\'s state outlives its node (a lazily built level, a rebuilt part: CPartArray::SetPart swaps only the GfxObj)', () => {
+  it('a level built after the part was hidden changes nothing: the slot is the state', () => {
+    const { parts, rec } = figure();
+    setPartTranslucency(parts[0], 1);
+    parts[0].add(new TestNode().add(new TestNode(new TestGeometry(), new TestMaterial())));
+    expect(rec.partHidden[0]).toBe(1);
+  });
+  it('a part\'s replacement under the same root keeps the old one\'s translucency and hidden bit: refreshRecord leaves a staying slot\'s values', () => {
+    const { root, parts, rec } = figure();
+    setPartTranslucency(parts[1], 0.5);
+    setPartTranslucency(parts[2], 1);
+    const n1 = new TestNode(); n1.name = 'part_1'; n1.add(new TestNode(new TestGeometry(), new TestMaterial()));
+    const n2 = new TestNode(); n2.name = 'part_2'; n2.add(new TestNode(new TestGeometry(), new TestMaterial()));
+    root.remove(parts[1]); root.remove(parts[2]); root.add(n1); root.add(n2);
+    refreshRecord(root);
+    expect(q(rec, 1)).toBe(500000);
+    expect(rec.partHidden[2]).toBe(1);
+    setPartTranslucency(n1, 0);
+    expect(q(rec, 1)).toBe(0);
+  });
+  it('a part that is gone loses its slot\'s state; one that is new starts at the defaults', () => {
+    const { root, parts, rec } = figure();
+    setPartTranslucency(parts[2], 0.5);
+    root.remove(parts[2]);
+    const p3 = new TestNode(); p3.name = 'part_3'; root.add(p3);
+    refreshRecord(root);
+    expect(Array.from(rec.partLive.subarray(0, 4))).toEqual([1, 1, 0, 1]);
+    expect([q(rec, 2), q(rec, 3)]).toEqual([0, 0]);
+  });
+});
+
+describe('an unlinked root (an examine clone) is not written, and the record\'s own state is the object\'s', () => {
+  it('a clone of a linked root has no record: writing it writes nothing, and the original is untouched', () => {
+    const { root, rec } = figure();
+    const clone = root.clone(true);
+    setObjectTranslucency(clone, 1);
+    setServerTranslucency(clone, 0.5);
+    for (let i = 0; i < 3; i++) { expect(q(rec, i)).toBe(0); expect(rec.partHidden[i]).toBe(0); }
+    expect(rec.liveTranslucency).toBeNaN();
+    expect(rec.translucencyOriginal).toBe(0);
+  });
+});
+
+describe('the link\'s boundaries', () => {
+  it('an unlinked root (the old mesh of a rebuild, a deleted object) writes nothing, so a pooled record the next object owns stays its own', () => {
+    const a = figure(), b = figure();
+    unlinkPartRecord(a.root);
+    setObjectTranslucency(a.root, 1);
+    expect(a.rec.partHidden[0]).toBe(0);
+    expect(a.rec.liveTranslucency).toBeNaN();
+    // the next object takes the pooled record: only its own root writes it
+    linkPartRecord(b.root, a.rec); refreshRecord(b.root);
+    setObjectTranslucency(a.root, 0.2);
+    expect(q(a.rec, 0)).toBe(0);
+    setObjectTranslucency(b.root, 0.5);
+    expect(q(a.rec, 0)).toBe(500000);
+    expect(q(b.rec, 0)).toBe(0); // b's old record was left alone
+  });
+  it('initLocalPlayerObject starts the self record unfaded and undegraded and files no part (C13c: the script anchor is the record itself; the parts are filed by fileSelfParts)', () => {
+    const rec = new ObjectRecord(); rec.viewerFadeQ = 1000000;
+    initLocalPlayerObject({ name: 'me', setupId: 1, objScale: 2 } as never, rec);
+    expect(rec.viewerFadeQ).toBe(0);
+    expect(rec.noDegrade).toBe(true);
+    expect(rec.objScale).toBe(2);
+    expect(rec.partCount).toBe(0);
+  });
+});
+
+describe('the feed over a record the real writers filled (C1a-2)', () => {
+  it('a part hidden by the real writer is written to that part alone; unhidden, the whole-object value returns; a plain object takes no part write', () => {
+    const a = creature(0x80000b01), b = creature(0x80000b02, 40);
+    const r = rig([a, b]); r.run(2);
+    const h = r.feed.handleOf(a.guid), hb = r.feed.handleOf(b.guid);
+    expect(r.layer.log).toEqual([]);
+    setPartTranslucency(a.mesh.getObjectByName('part_2')!, 1); r.run(2);
+    expect(r.layer.log).toContainEqual(['t', h, 2, 1]);
+    expect(r.layer.log.filter((e) => e[1] === h && e[0] === 't' && e[2] !== 2 && e[3] !== 0)).toEqual([]);
+    expect(r.layer.log.filter((e) => e[1] === hb)).toEqual([]);
+    setPartTranslucency(a.mesh.getObjectByName('part_2')!, 0); r.run(2);
+    expect(r.layer.log.at(-1)).toEqual(['t', h, -1, 0]);
+  });
+  it('a script luminosity on a part is written to that part only', () => {
+    const a = creature(0x80000b03);
+    const r = rig([a]); r.run(2);
+    const h = r.feed.handleOf(a.guid);
+    setPartMaterialValue('luminous', a.mesh.getObjectByName('part_1')!, 0.6); r.run(2);
+    const l = r.layer.log.filter((e) => e[0] === 'l' && e[1] === h);
+    expect(l.length).toBeGreaterThan(0);
+    expect(l.find((e) => e[2] === 1)![3]).toBeCloseTo(0.6, 6);
+    expect(l.filter((e) => e[2] !== 1 && e[3] !== -1)).toEqual([]);
+  });
+  it('the feed reads the record only: the retired part keys scribbled on the three nodes change nothing', () => {
+    const a = creature(0x80000b04);
+    const r = rig([a]); r.run(2);
+    for (const p of a.mesh.children) { p.userData.acPartHidden = true; p.userData.acPartTranslucencyQ = 900000; p.userData.acScriptPartMaterial = { luminous: 1 }; }
+    a.mesh.userData.acTranslucency = 0.9;
+    r.run(2);
+    expect(r.layer.log).toEqual([]);
+  });
+  it('a refreshed record (every part re-filed from its node) tells the layer nothing new', () => {
+    const a = creature(0x80000b05);
+    const r = rig([a]); r.run(2);
+    setPartTranslucency(a.mesh.getObjectByName('part_0')!, 0.5); r.run(2);
+    const n = r.layer.log.length;
+    refreshRecord(a.mesh); r.run(2);
+    expect(r.layer.log.length).toBe(n);
+  });
+});
+
+/**
+ * The host sites: an object built through the real ServerObjectManager is linked to its record, an appearance change keeps them, and a delete hands the record back before it is handed to the next object. (Before C1b-3f-5 the manager linked the record to a mesh root; it builds none now.)
+ */
+describe('ServerObjectManager: the record holds the object\'s parts (build, appearance change, delete)', () => {
+  const data = (guid: number): never => ({
+    guid, name: 'Figure', weenieClassId: 1, itemType: 0, position: null, setupId: 0x02000abc,
+    motionTableId: 0, iconId: 0, physicsState: 0, objectDescFlags: 0, radarColor: 0, radarBehavior: 0,
+    basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [], containerId: 0,
+    wielderId: 0, currentWieldedLocation: 0, parentLocation: 0, validLocations: 0, stackSize: 0,
+    maxStackSize: 0, value: 0, burden: 0, uiEffects: 0, usable: 0, velocityX: 0, velocityY: 0,
+    velocityZ: 0, soundTableId: 0, objScale: 1, translucency: 0, defaultScript: 0,
+    defaultScriptIntensity: 1, iconOverlayId: 0, iconUnderlayId: 0,
+  }) as never;
+  const desc = (guid: number, seq: number): never => ({
+    guid, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [], visualDescSequence: seq,
+  }) as never;
+  const makeSom = (parts: { n: number }): ServerObjectManager =>
+    new ServerObjectManager({ loadSetupModel: () => (parts.n < 0 ? null : fakeSetup(parts.n)) } as never, { loadPaletteColors: () => null } as never);
+
+  it('a built object has one live slot per Setup part, a faded part carries its translucency, and an appearance change keeps the record, its slots and every part\'s state', () => {
+    const parts = { n: 3 };
+    const som = makeSom(parts);
+    const obj = som.createObject(data(0x50000001))!;
+    const rec = obj.record!;
+    expect(rec).toBeDefined();
+    expect(rec.geometry).toBe(true);
+    expect(rec.partCount).toBe(3);
+    for (let i = 0; i < 3; i++) expect(rec.partLive[i]).toBe(1);
+    rec.setPart(1, 500000, false, NaN, NaN); // what the part writers do for a faded part
+    expect(rec.translucencyQ[1]).toBe(500000);
+    // An appearance change swaps only a part's GfxObj (CPartArray::SetPart @ 00518580): nothing is rebuilt, the record and every slot's state are the part's, not the look's.
+    let changed = 0;
+    som.onAppearanceChanged = () => { changed++; };
+    som.updateAppearance(desc(0x50000001, 1));
+    expect(changed).toBe(1);
+    expect(obj.record).toBe(rec);
+    expect(rec.partCount).toBe(3);
+    for (let i = 0; i < 3; i++) expect(rec.partLive[i], `slot ${i}`).toBe(1);
+    for (let i = 0; i < 3; i++) expect(rec.translucencyQ[i], `q ${i}`).toBe(i === 1 ? 500000 : 0);
+  });
+
+  it('a deleted object hands its record back reset, and the next object that re-acquires it starts from the defaults', () => {
+    const parts = { n: 3 };
+    const som = makeSom(parts);
+    const a = som.createObject(data(0x50000011))!;
+    const recA = a.record!;
+    recA.setPart(1, 900000, false, NaN, NaN);
+    som.deleteObject(0x50000011);
+    expect(a.record).toBeUndefined();
+    // The record is now in the pool, reset.
+    for (let i = 0; i < 3; i++) { expect(recA.translucencyQ[i] ?? 0, `pooled slot ${i}`).toBe(0); expect(recA.partLive[i] ?? 0, `pooled live ${i}`).toBe(0); }
+    const b = som.createObject(data(0x50000012))!;
+    expect(b.record).toBe(recA); // the pool handed the same record to the next object
+    for (let i = 0; i < 3; i++) expect(recA.translucencyQ[i], `slot ${i}`).toBe(0);
+    for (let i = 0; i < 3; i++) expect(recA.partLive[i], `live ${i}`).toBe(1); // the new object's own parts file
+    expect(recA.liveTranslucency).toSatisfy(Number.isNaN);
+  });
+
+  it('part names are parsed exactly: part_007 files slot 7; part_x, part_ and part_1x file nothing', () => {
+    const root = new TestNode();
+    const rec = new ObjectRecord();
+    linkPartRecord(root, rec);
+    const mk = (name: string): TestNode => { const g = new TestNode(); g.name = name; root.add(g); return g; };
+    const ok = mk('part_007'); mk('part_x'); mk('part_'); mk('part_1x'); mk('wielded_3'); mk('apart_2');
+    setPartTranslucency(ok, 0.5);
+    refreshRecord(root);
+    expect(rec.partLive[7]).toBe(1);
+    expect(rec.translucencyQ[7]).toBeGreaterThan(0);
+    let live = 0; for (let i = 0; i < rec.partCount; i++) live += rec.partLive[i];
+    expect(live).toBe(1);
+  });
+
+  // ---- held copies (C1b-3d-3): a held item is a record on its holder's record, filed by the wield step and never a node ------------------------------------------------------
+  it('a wield files a record of its own on the holder: guid, location, placement, Setup and scale; the holder\'s own part slots are untouched', () => {
+    const som = makeSom({ n: 3 });
+    const obj = som.createObject(data(0x50000021))!;
+    const before = Array.from(obj.record!.translucencyQ.subarray(0, obj.record!.partCount));
+    const copy = fileHeldCopy(obj.record!, 0x80000031, 3, 7, { setupId: 0x02000009, objScale: 1.25 });
+    expect(obj.record!.held).toEqual([copy]);
+    expect([copy.heldGuid, copy.heldLoc, copy.heldPlacement, copy.objScale]).toEqual([0x80000031, 3, 7, 1.25]);
+    expect(copy.partCount).toBe(0); // no copy node, so no part slots: the feed draws it whole from the item's own Setup
+    expect(Array.from(obj.record!.translucencyQ.subarray(0, obj.record!.partCount))).toEqual(before);
+    expect(som.heldCopyOf({ guid: 0x80000031, wielderId: obj.guid } as never)).toBe(copy);
+    dropHeldRecordsOf(obj.record!);
+  });
+
+  it('a second wield of the same item replaces the first: one entry, a new record, the old one released first', () => {
+    const som = makeSom({ n: 3 });
+    const obj = som.createObject(data(0x50000022))!;
+    const first = fileHeldCopy(obj.record!, 0x80000032, 3, 7, undefined);
+    const epoch = first.epoch;
+    const seen: number[] = [];
+    const second = fileHeldCopy(obj.record!, 0x80000032, 1, 5, undefined, (r) => seen.push(r.epoch));
+    expect(seen).toEqual([epoch]); // stopped while it was still the old copy's
+    expect(obj.record!.held).toEqual([second]);
+    expect(first.epoch).toBeGreaterThan(epoch);
+    dropHeldRecordsOf(obj.record!);
+  });
+
+  it('two items: each has its own record, in the order they were filed; unwielding one leaves the other', () => {
+    const som = makeSom({ n: 3 });
+    const obj = som.createObject(data(0x50000023))!;
+    const a = fileHeldCopy(obj.record!, 0x80000033, 1, NaN, undefined);
+    const b = fileHeldCopy(obj.record!, 0x80000034, 3, NaN, undefined);
+    expect(obj.record!.held).toEqual([a, b]);
+    dropHeldCopy(a);
+    expect(obj.record!.held).toEqual([b]);
+    dropHeldRecordsOf(obj.record!);
+  });
+
+  it('a deleted holder hands its copies\' records back (released first) before its own is pooled', () => {
+    const som = makeSom({ n: 3 });
+    const released: number[] = [];
+    som.onHeldCopyReleased = (c) => released.push(c.heldGuid);
+    const obj = som.createObject(data(0x50000026))!;
+    const before = heldRecordPoolSize();
+    fileHeldCopy(obj.record!, 0x80000039, 1, NaN, undefined);
+    som.deleteObject(0x50000026);
+    expect(released).toEqual([0x80000039]);
+    expect(heldRecordPoolSize()).toBe(before === 0 ? 1 : before);
+    const next = som.createObject(data(0x50000027))!;
+    expect(next.record!.held).toHaveLength(0); // a pooled holder record never carries the last holder's list
+  });
+
+  it('an appearance change keeps every copy\'s record instance and epoch (the list is the record\'s, not the mesh\'s); only an unwield drops one', () => {
+    const som = makeSom({ n: 3 });
+    const obj = som.createObject(data(0x50000046))!;
+    const a = fileHeldCopy(obj.record!, 0x80000047, 1, NaN, undefined);
+    const b = fileHeldCopy(obj.record!, 0x80000048, 3, NaN, undefined);
+    const epochs = [a.epoch, b.epoch];
+    som.updateAppearance(desc(0x50000046, 1));
+    expect(obj.record!.held).toEqual([a, b]);
+    expect([a.epoch, b.epoch]).toEqual(epochs);
+    dropHeldCopy(a);
+    expect(obj.record!.held).toEqual([b]);
+    expect(b.epoch).toBe(epochs[1]);
+    dropHeldRecordsOf(obj.record!);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------- held copies in the feed (C1b-1)
+
+describe('the feed reads a held copy\'s record', () => {
+  function holderWith(copyParts: number) {
+    const holder = creature(0x80000050), item = creature(0x80000051); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
+    (item as { physics: unknown }).physics = { scale: 1 };
+    const copy = new TestNode(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+    for (let i = 0; i < copyParts; i++) { const p = new TestNode(); p.name = `part_${i}`; p.add(new TestNode()); copy.add(p); }
+    hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
+    return { holder, item, copy };
+  }
+  const attachedHandle = (r: ReturnType<typeof rig>): number => [...r.layer.attached][0];
+
+  it('a part hidden on the copy AFTER it was attached is written to that part of the copy alone; shown again, the copy\'s whole value returns; the holder is never written', () => {
+    const { holder, item, copy } = holderWith(3);
+    const r = rig([holder, item]);
+    r.run(3);
+    const ch = attachedHandle(r), hh = r.feed.handleOf(holder.guid);
+    r.layer.log.length = 0;
+    setPartTranslucency(copy.getObjectByName('part_1')!, 1);
+    r.run(2);
+    expect(r.layer.log.filter((e) => e[0] === 't' && e[1] === ch)).toContainEqual(['t', ch, 1, 1]); // the first mixed frame writes every part; the hidden one at 1
+    expect(r.layer.log.filter((e) => e[0] === 't' && e[1] === ch && e[3] === 1).map((e) => e[2])).toEqual([1]); // and only that part is at 1
+    r.layer.log.length = 0;
+    setPartTranslucency(copy.getObjectByName('part_1')!, 0);
+    r.run(2);
+    expect(r.layer.log.filter((e) => e[0] === 't' && e[1] === ch)).toContainEqual(['t', ch, -1, 0]);
+    expect(r.layer.log.filter((e) => e[1] === hh)).toEqual([]);
+  });
+
+  it('a held item with a server translucency (a copy with no part_N child keeps the item\'s own value; with parts, the copy\'s live value) is drawn at it', () => {
+    const { holder, item, copy } = holderWith(0);
+    (item as { translucency: number }).translucency = 0.5;
+    const r = rig([holder, item]);
+    r.run(3);
+    const ch = attachedHandle(r);
+    expect(r.layer.log.filter((e) => e[0] === 't' && e[1] === ch).pop()).toEqual(['t', ch, -1, 0.5]);
+    setObjectTranslucency(copy, 0.25);
+    r.run(3);
+    expect(r.layer.log.filter((e) => e[0] === 't' && e[1] === ch).pop()).toEqual(['t', ch, -1, 0.25]);
+  });
+
+  it('the held item\'s OWN record (its mesh is out of the world and keeps a stale place and state) is never read for the copy: only the copy\'s record counts', () => {
+    const { holder, item } = holderWith(2);
+    const own = new ObjectRecord(); // what the item's ServerObject holds: stale, and it says everything is hidden and faded
+    own.pos[0] = 999; own.drawn = false; own.liveTranslucency = 1; own.setPartCount(2); own.partLive.fill(1, 0, 2); own.partHidden.fill(1, 0, 2); own.translucencyQ.fill(1000000, 0, 2); own.touchParts();
+    (item as { record: unknown }).record = own;
+    const r = rig([holder, item]);
+    r.run(3);
+    expect(r.layer.attached.size).toBe(1);
+    const ch = attachedHandle(r);
+    expect(r.layer.log.filter((e) => e[0] === 't' && e[1] === ch && e[3] !== 0)).toEqual([]); // the copy is drawn at its own value (0), never the stale 1
+    expect(own.pos[0]).toBe(999); // and the feed wrote nothing back into it
+  });
+
+  it('a copy replaced by a copy of the same item (a new record) is attached again; the old one leaves acgl2', () => {
+    const { holder, item, copy } = holderWith(2);
+    const r = rig([holder, item]);
+    r.run(3);
+    const first = attachedHandle(r);
+    expect(r.layer.attached.size).toBe(1);
+    const part = holder.mesh.getObjectByName('part_1')!;
+    takeCopyOff(copy);
+    const again = new TestNode(); again.name = 'wielded_3'; again.userData.wieldedGuid = item.guid;
+    hangCopy(part, again);
+    r.run(3);
+    expect(r.layer.attached.size).toBe(1);
+    expect(attachedHandle(r)).not.toBe(first);
+    expect(r.layer.live.has(first)).toBe(false);
+  });
+
+  it('a copy whose record has no item guid is no copy of anything: nothing is attached and the holder is not kept back', () => {
+    const { holder } = holderWith(2);
+    holder.record.held.push(new ObjectRecord());
+    const r = rig([holder]);
+    r.run(3);
+    expect(r.layer.attached.size).toBe(0);
+    expect(r.feed.isDrawn(holder.guid)).toBe(true);
+  });
+});

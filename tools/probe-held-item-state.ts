@@ -25,25 +25,24 @@ const SHAMSHIR_FIRE = 3855;
 const CRYSTAL_CAUL = 8022;
 
 /** The copies held under `holderGuid`'s mesh, with what the checks read. */
-const heldOn = (page: Page, holderGuid: number) => page.evaluate(`(() => {
+const heldOn = (page: Page, holderGuid: number) => page.evaluate(`(async () => {
+  const anchors = await import('/src/effects/ScriptAnchors.ts'); // the script player is keyed by records (C1b-3b); a held copy's record is its own
   const ac = window.__ac; const som = ac.serverObjectManager; const psp = ac.physicsScriptPlayer;
-  const h = som.getObject(${holderGuid}); if (!h || !h.mesh) return null;
-  h.mesh.updateMatrixWorld(true);
+  const h = som.getObject(${holderGuid}); if (!h || !(h.record && h.record.geometry)) return null;
   const out = [];
-  h.mesh.traverse((o) => {
-    if (!o.name || !o.name.startsWith('wielded_') || !o.userData || !o.userData.wieldedGuid) return;
-    const item = som.getObject(o.userData.wieldedGuid);
-    const ws = o.getWorldScale(new o.scale.constructor());
-    const systems = [...(psp.objectSystems.get(o) || []), ...((psp.emittersById.get(o) || new Map()).values())];
-    const ownSystems = item && item.mesh ? [...(psp.objectSystems.get(item.mesh) || []), ...((psp.emittersById.get(item.mesh) || new Map()).values())] : [];
-    let minOpacity = 1; o.traverse((m) => { if (m.isMesh) for (const mat of [].concat(m.material)) minOpacity = Math.min(minOpacity, mat.opacity); });
+  for (const rec of h.record.held) { // C1b-3d-3: a held item is a copy RECORD on its holder (no node): its scale is the record's, its fade is the item's own translucency
+    const item = som.getObject(rec.heldGuid);
+    const systems = [...(psp.objectSystems.get(rec) || []), ...((psp.emittersById.get(rec) || new Map()).values())];
+    const irec = item && item.record && item.record.geometry ? item.record : undefined;
+    const ownSystems = irec ? [...(psp.objectSystems.get(irec) || []), ...((psp.emittersById.get(irec) || new Map()).values())] : [];
+    const minOpacity = 1 - (item && item.translucency ? item.translucency : 0);
     out.push({
-      item: o.userData.wieldedGuid, name: item ? item.name : null, wcid: item ? item.weenieClassId : null,
-      worldScale: +ws.x.toFixed(3), itemScale: item && item.physics ? item.physics.scale : 1, holderScale: +h.mesh.scale.x.toFixed(3),
-      emitters: systems.length, emittersVisible: systems.filter((s) => s.object3D.visible).length,
-      ownMeshEmittersVisible: ownSystems.filter((s) => s.object3D.visible).length, minOpacity: +minOpacity.toFixed(3),
+      item: rec.heldGuid, name: item ? item.name : null, wcid: item ? item.weenieClassId : null,
+      worldScale: +rec.objScale.toFixed(3), itemScale: item && item.physics ? item.physics.scale : 1, holderScale: +h.record.objScale.toFixed(3),
+      emitters: systems.length, emittersVisible: systems.filter((s) => s.handle.visible).length,
+      ownMeshEmittersVisible: ownSystems.filter((s) => s.handle.visible).length, minOpacity: +minOpacity.toFixed(3),
     });
-  });
+  }
   return out;
 })()`) as Promise<Array<{ item: number; name: string | null; wcid: number | null; worldScale: number; itemScale: number; holderScale: number; emitters: number; emittersVisible: number; ownMeshEmittersVisible: number; minOpacity: number }> | null>;
 

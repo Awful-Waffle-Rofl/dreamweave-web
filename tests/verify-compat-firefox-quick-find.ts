@@ -7,7 +7,6 @@
  * F-keys, Tab and text fields keep theirs.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import * as THREE from 'three';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import { suppressesBrowserKeyDefault } from '../packages/renderer/src/input/BrowserDefaults.js';
 
@@ -24,7 +23,7 @@ function keydown(code: string, key: string, mods: { ctrlKey?: boolean; metaKey?:
 }
 
 function bound(): { cc: CameraController; el: EventTarget } {
-  const cc = new CameraController(new THREE.PerspectiveCamera(75, 1, 0.1, 1000));
+  const cc = new CameraController();
   const el = new EventTarget();
   cc.bind(el as unknown as HTMLElement);
   const map: Record<string, string> = { KeyW: 'KeyW' };

@@ -1,0 +1,612 @@
+{
+ "scenario": "eastham-square",
+ "built": true,
+ "res": {
+  "threeOffSeen": true,
+  "children": 1860,
+  "sceneWalkMs": 0.3005,
+  "top": [
+   {
+    "type": "Group/Group",
+    "name": "envcell_ce95015b",
+    "visible": false,
+    "nodes": 60,
+    "auto": 58,
+    "meshes": 57,
+    "hiddenBelow": 44,
+    "ownedWalk": false,
+    "ms": 0.0075,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_ce95016c",
+    "visible": true,
+    "nodes": 60,
+    "auto": 58,
+    "meshes": 57,
+    "hiddenBelow": 34,
+    "ownedWalk": false,
+    "ms": 0.007,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_ce950151",
+    "visible": false,
+    "nodes": 56,
+    "auto": 54,
+    "meshes": 55,
+    "hiddenBelow": 48,
+    "ownedWalk": false,
+    "ms": 0.0065,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_ce95014f",
+    "visible": false,
+    "nodes": 46,
+    "auto": 44,
+    "meshes": 39,
+    "hiddenBelow": 28,
+    "ownedWalk": false,
+    "ms": 0.0045,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_ce950102",
+    "visible": false,
+    "nodes": 45,
+    "auto": 43,
+    "meshes": 40,
+    "hiddenBelow": 5,
+    "ownedWalk": false,
+    "ms": 0.004,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_ce950117",
+    "visible": true,
+    "nodes": 39,
+    "auto": 37,
+    "meshes": 34,
+    "hiddenBelow": 1,
+    "ownedWalk": false,
+    "ms": 0.0035,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_ce95012d",
+    "visible": true,
+    "nodes": 46,
+    "auto": 44,
+    "meshes": 41,
+    "hiddenBelow": 29,
+    "ownedWalk": false,
+    "ms": 0.0035,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_ce95012e",
+    "visible": true,
+    "nodes": 44,
+    "auto": 42,
+    "meshes": 39,
+    "hiddenBelow": 28,
+    "ownedWalk": false,
+    "ms": 0.0035,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_ce950136",
+    "visible": true,
+    "nodes": 45,
+    "auto": 43,
+    "meshes": 40,
+    "hiddenBelow": 1,
+    "ownedWalk": false,
+    "ms": 0.0035,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_ce95013e",
+    "visible": true,
+    "nodes": 38,
+    "auto": 36,
+    "meshes": 37,
+    "hiddenBelow": 0,
+    "ownedWalk": false,
+    "ms": 0.0035,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_ce950163",
+    "visible": false,
+    "nodes": 34,
+    "auto": 32,
+    "meshes": 29,
+    "hiddenBelow": 16,
+    "ownedWalk": false,
+    "ms": 0.0035,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_ce950164",
+    "visible": false,
+    "nodes": 25,
+    "auto": 23,
+    "meshes": 24,
+    "hiddenBelow": 21,
+    "ownedWalk": false,
+    "ms": 0.0035,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "setup_020003e5",
+    "visible": true,
+    "nodes": 41,
+    "auto": 22,
+    "meshes": 26,
+    "hiddenBelow": 17,
+    "ownedWalk": false,
+    "ms": 0.0035,
+    "userDataKeys": [
+     "acLandCell",
+     "setupId",
+     "staticDefaultAnimation"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_ce95013a",
+    "visible": true,
+    "nodes": 39,
+    "auto": 37,
+    "meshes": 36,
+    "hiddenBelow": 0,
+    "ownedWalk": false,
+    "ms": 0.003,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_ce950142",
+    "visible": true,
+    "nodes": 29,
+    "auto": 27,
+    "meshes": 26,
+    "hiddenBelow": 0,
+    "ownedWalk": false,
+    "ms": 0.003,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_ce950111",
+    "visible": false,
+    "nodes": 37,
+    "auto": 35,
+    "meshes": 32,
+    "hiddenBelow": 4,
+    "ownedWalk": false,
+    "ms": 0.0025,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_ce950113",
+    "visible": false,
+    "nodes": 27,
+    "auto": 25,
+    "meshes": 24,
+    "hiddenBelow": 2,
+    "ownedWalk": false,
+    "ms": 0.0025,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_ce950120",
+    "visible": true,
+    "nodes": 30,
+    "auto": 28,
+    "meshes": 25,
+    "hiddenBelow": 15,
+    "ownedWalk": false,
+    "ms": 0.0025,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_ce950131",
+    "visible": true,
+    "nodes": 17,
+    "auto": 15,
+    "meshes": 13,
+    "hiddenBelow": 9,
+    "ownedWalk": false,
+    "ms": 0.0025,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_ce950152",
+    "visible": false,
+    "nodes": 19,
+    "auto": 17,
+    "meshes": 18,
+    "hiddenBelow": 18,
+    "ownedWalk": false,
+    "ms": 0.0025,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_ce950158",
+    "visible": false,
+    "nodes": 25,
+    "auto": 23,
+    "meshes": 22,
+    "hiddenBelow": 18,
+    "ownedWalk": false,
+    "ms": 0.0025,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_ce95015d",
+    "visible": false,
+    "nodes": 22,
+    "auto": 20,
+    "meshes": 17,
+    "hiddenBelow": 16,
+    "ownedWalk": false,
+    "ms": 0.0025,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_ce950104",
+    "visible": false,
+    "nodes": 31,
+    "auto": 29,
+    "meshes": 26,
+    "hiddenBelow": 4,
+    "ownedWalk": false,
+    "ms": 0.002,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "sky_objects",
+    "visible": true,
+    "nodes": 24,
+    "auto": 24,
+    "meshes": 10,
+    "hiddenBelow": 3,
+    "ownedWalk": false,
+    "ms": 0.002,
+    "userDataKeys": []
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_ce950108",
+    "visible": true,
+    "nodes": 16,
+    "auto": 14,
+    "meshes": 11,
+    "hiddenBelow": 1,
+    "ownedWalk": false,
+    "ms": 0.0015,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_ce950143",
+    "visible": true,
+    "nodes": 12,
+    "auto": 10,
+    "meshes": 9,
+    "hiddenBelow": 1,
+    "ownedWalk": false,
+    "ms": 0.0015,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_ce95015f",
+    "visible": false,
+    "nodes": 13,
+    "auto": 11,
+    "meshes": 12,
+    "hiddenBelow": 12,
+    "ownedWalk": false,
+    "ms": 0.0015,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_ce950162",
+    "visible": false,
+    "nodes": 10,
+    "auto": 8,
+    "meshes": 7,
+    "hiddenBelow": 5,
+    "ownedWalk": false,
+    "ms": 0.0015,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_d0950100",
+    "visible": false,
+    "nodes": 16,
+    "auto": 14,
+    "meshes": 15,
+    "hiddenBelow": 1,
+    "ownedWalk": false,
+    "ms": 0.0015,
+    "userDataKeys": [
+     "envCellId"
+    ]
+   },
+   {
+    "type": "PointLight/PointLight",
+    "name": "dat-light-filler",
+    "visible": true,
+    "nodes": 1,
+    "auto": 1,
+    "meshes": 0,
+    "hiddenBelow": 0,
+    "ownedWalk": false,
+    "ms": 0.001,
+    "userDataKeys": [
+     "datLight",
+     "datLightFiller"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "portal_punch",
+    "visible": true,
+    "nodes": 3,
+    "auto": 3,
+    "meshes": 2,
+    "hiddenBelow": 0,
+    "ownedWalk": false,
+    "ms": 0.001,
+    "userDataKeys": []
+   },
+   {
+    "type": "Group/Group",
+    "name": "particles_3200020d",
+    "visible": true,
+    "nodes": 3,
+    "auto": 3,
+    "meshes": 1,
+    "hiddenBelow": 1,
+    "ownedWalk": false,
+    "ms": 0.001,
+    "userDataKeys": [
+     "indoorAnchor",
+     "frozenBy"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_ce950118",
+    "visible": true,
+    "nodes": 9,
+    "auto": 7,
+    "meshes": 6,
+    "hiddenBelow": 1,
+    "ownedWalk": false,
+    "ms": 0.001,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_ce950123",
+    "visible": true,
+    "nodes": 16,
+    "auto": 14,
+    "meshes": 13,
+    "hiddenBelow": 6,
+    "ownedWalk": false,
+    "ms": 0.001,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_ce950128",
+    "visible": true,
+    "nodes": 15,
+    "auto": 13,
+    "meshes": 14,
+    "hiddenBelow": 14,
+    "ownedWalk": false,
+    "ms": 0.001,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_ce95013b",
+    "visible": true,
+    "nodes": 17,
+    "auto": 15,
+    "meshes": 12,
+    "hiddenBelow": 1,
+    "ownedWalk": false,
+    "ms": 0.001,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_ce95013f",
+    "visible": true,
+    "nodes": 14,
+    "auto": 12,
+    "meshes": 13,
+    "hiddenBelow": 0,
+    "ownedWalk": false,
+    "ms": 0.001,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_ce950146",
+    "visible": true,
+    "nodes": 12,
+    "auto": 10,
+    "meshes": 9,
+    "hiddenBelow": 0,
+    "ownedWalk": false,
+    "ms": 0.001,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_ce950153",
+    "visible": false,
+    "nodes": 16,
+    "auto": 14,
+    "meshes": 13,
+    "hiddenBelow": 12,
+    "ownedWalk": false,
+    "ms": 0.001,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   },
+   {
+    "type": "Group/Group",
+    "name": "envcell_ce950157",
+    "visible": false,
+    "nodes": 12,
+    "auto": 10,
+    "meshes": 11,
+    "hiddenBelow": 4,
+    "ownedWalk": false,
+    "ms": 0.001,
+    "userDataKeys": [
+     "envCellId",
+     "portalPunchClip"
+    ]
+   }
+  ],
+  "visibleTotals": {
+   "nodes": 2482,
+   "ms": 0.16
+  },
+  "hiddenTotals": {
+   "nodes": 3346
+  }
+ }
+}

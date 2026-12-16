@@ -9,9 +9,6 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import { existsSync } from 'node:fs';
 import { attachReversed, buildReversedVertices, MAX_INDEXED_VERTICES } from '@ac/world-geom/reversedVertices.js';
 import { buildGfxObjGeometry, clampedSurfaceBatches } from '@ac/world-geom/GfxObjMesh.js';
-import * as oneProgram from '../packages/renderer/src/dreamweave/perf/oneProgramMesh.js';
-import * as meshShim from '../packages/renderer/src/models/GfxObjMesh.js';
-import * as geomMesh from '@ac/world-geom/GfxObjMesh.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { GfxObj } from '../packages/dat-parser/src/file-types/GfxObj.js';
 import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
@@ -53,29 +50,46 @@ describe('world-geom reversedVertices', () => {
     }
     expect(got).toEqual(GOLDEN.attachedDigests);
   });
-
-  it('oneProgramMesh keeps exporting the same functions', () => {
-    expect(oneProgram.buildReversedVertices).toBe(buildReversedVertices);
-    expect(oneProgram.attachReversed).toBe(attachReversed);
-    expect(oneProgram.MAX_INDEXED_VERTICES).toBe(MAX_INDEXED_VERTICES);
-  });
 });
+
+/**
+ * The geometry as the old build made it: `pickBothSides` (A5.3b, pick-only, added after these digests were taken) is left out of the digest and checked on
+ * its own, exactly (`expectedPickSides`).
+ */
+function drawnPart(g: ReturnType<typeof buildGfxObjGeometry>): Omit<ReturnType<typeof buildGfxObjGeometry>, 'pickBothSides'> {
+  const { pickBothSides: _pick, ...rest } = g;
+  return rest;
+}
+/**
+ * `pickBothSides` computed from the parsed polygons, in emission order: a polygon of n >= 3 vertices gives n - 2 fan triangles flagged `sidesType !== 0`
+ * (retail's `CPolygon::polygon_hits_ray @ 005395e0` culls only SidesType 0), and a SidesType 2 polygon another n - 2 for its negative copy, flagged true.
+ */
+function expectedPickSides(o: { vertexArray: unknown; polygons: Array<{ sidesType: number; vertexIndices: number[] }> }): boolean[] {
+  const out: boolean[] = [];
+  if (!o.vertexArray) return out;
+  for (const p of o.polygons) {
+    const n = p.vertexIndices.length;
+    if (n < 3) continue;
+    for (let i = 2; i < n; i++) out.push(p.sidesType !== 0);
+    if (p.sidesType === 2) for (let i = 2; i < n; i++) out.push(true);
+  }
+  return out;
+}
 
 describe('world-geom GfxObjMesh (moved verbatim)', () => {
   it('buildGfxObjGeometry matches the old geometry for synthetic GfxObjs (UV sets, SidesType 1 and 2, physics-only, no vertices)', () => {
     const got: Record<string, string> = {};
-    for (const [name, o] of Object.entries(G.syntheticGfxObjs())) got[name] = new Digest().add(buildGfxObjGeometry(o as GfxObj)).hex();
+    for (const [name, o] of Object.entries(G.syntheticGfxObjs())) {
+      const g = buildGfxObjGeometry(o as GfxObj);
+      expect(g.pickBothSides, name).toEqual(expectedPickSides(o as GfxObj));
+      got[name] = new Digest().add(drawnPart(g)).hex();
+    }
     expect(got).toEqual(GOLDEN.gfxGeomDigests);
   });
 
   it('clampedSurfaceBatches keeps its old answers (stippling 1..127 un-clamps a batch)', () => {
     const clamped = clampedSurfaceBatches(G.STIPPLE_POLYS);
     expect([0, 1, 2, 3, 4, 5, 6, 99].map((i) => clamped(i))).toEqual(GOLDEN.clampedByIndex);
-  });
-
-  it('the renderer path is a shim over the package', () => {
-    expect(Object.keys(meshShim).sort()).toEqual(Object.keys(geomMesh).sort());
-    for (const k of Object.keys(geomMesh)) expect((meshShim as Record<string, unknown>)[k]).toBe((geomMesh as Record<string, unknown>)[k]);
   });
 });
 
@@ -88,9 +102,11 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('world-geom on real EoL GfxObjs (
     const got: Array<[number, string]> = [];
     let withDouble = 0;
     for (const [id] of GOLDEN.realGfx) {
-      const g = buildGfxObjGeometry(new GfxObj(new DatReader(portal.getFileData(id)!)));
+      const gfx = new GfxObj(new DatReader(portal.getFileData(id)!));
+      const g = buildGfxObjGeometry(gfx);
+      expect(g.pickBothSides, id.toString(16)).toEqual(expectedPickSides(gfx));
       if (g.doubleSided.some(Boolean)) withDouble++;
-      got.push([id, new Digest().add(g).add(buildReversedVertices(g)).hex()]);
+      got.push([id, new Digest().add(drawnPart(g)).add(buildReversedVertices(g)).hex()]);
     }
     expect(withDouble).toBe(16);
     expect(got).toEqual(GOLDEN.realGfx.map(([id, h]) => [id, h]));

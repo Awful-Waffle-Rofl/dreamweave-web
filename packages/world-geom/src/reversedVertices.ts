@@ -1,6 +1,6 @@
 /**
  * The reversed (negated-normal) vertex copies a double-sided GfxObj triangle needs: the three-free half of the
- * DreamWeave one-program build (renderer dreamweave/perf/oneProgramMesh.ts holds the sub-mesh planner that reads
+ * DreamWeave one-program build (the renderer's sub-mesh planner, dreamweave/perf/oneProgramMesh.ts, retired with the three build; it read
  * them). Retail never draws a SidesType 1 polygon double-sided: D3DPolyRender::ConstructMesh @ 0059dfa0 gives it a
  * second, reversed copy with negated normals, both culled CW; a renderer without a double-sided cull mode (the
  * acgl2 one) builds the same copy from these arrays.

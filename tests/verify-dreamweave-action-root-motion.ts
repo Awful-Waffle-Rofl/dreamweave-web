@@ -18,7 +18,7 @@
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
+import { fakeSetup } from './_harness/somFixture.js';
 import type { Animation } from '../packages/dat-parser/src/file-types/Animation.js';
 import type { MotionTable, MotionData } from '../packages/dat-parser/src/file-types/MotionTable.js';
 import { MotionManager } from '../packages/renderer/src/animation/MotionManager.js';
@@ -111,7 +111,7 @@ function rigOn(mm: MotionManager, style: number, rule: boolean): Rig {
   if (rule) installActionRootMotionRule(mm);
   const anim = new CharacterAnimController(mm);
   anim.setStance(style);
-  const cam = new CameraController(new THREE.PerspectiveCamera());
+  const cam = new CameraController();
   cam.sequenceStep = (dt, st) => localSequenceStep({ motionManager: mm, update: (d, m) => mm.update(d, m) }, dt, st);
   for (let i = 0; i < 120; i++) { cam.update(FRAME); anim.update(FRAME, cam); } // the stance settles; the motion-table state exists
   const start = cam.camera.position.clone();
@@ -278,13 +278,8 @@ describe('wiring: the hook points main.ts uses reach the sequences', () => {
     } as never;
   }
   function objectManager(): ServerObjectManager {
-    const twoParts = () => {
-      const g = new THREE.Group();
-      for (let i = 0; i < 2; i++) { const p = new THREE.Group(); p.name = `part_${i}`; g.add(p); }
-      return g;
-    };
-    const smr = { createSetupMeshWithOverrides: twoParts, loadSetupModel: () => null };
-    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never, new THREE.Scene());
+    const smr = { loadSetupModel: () => fakeSetup(2) }; // a Setup with two parts: the object is built (parts on its record), so the manager starts its sequence
+    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never);
     som.setPortalDb({ getFileData: () => null, masterMapId: 0 } as never);
     vi.spyOn(AnimatedEntity.prototype, 'initFromMotionTable').mockReturnValue(true);
     return som;

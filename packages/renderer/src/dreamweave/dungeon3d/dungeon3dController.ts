@@ -66,7 +66,7 @@ export class Dungeon3DController {
     try {
       this.win.open(this.heading, { x: this.px, y: this.py, z: this.pz });
     } catch (err) {
-      console.warn('Dungeon 3D view: could not create a renderer', err); // once per attempt; frames never retry
+      console.warn('Dungeon 3D view: could not open the window', err); // once per attempt; frames never retry
       this.sync();
       return;
     }

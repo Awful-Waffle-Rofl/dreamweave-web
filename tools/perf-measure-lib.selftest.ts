@@ -405,7 +405,27 @@ eq('compareRuns: a state-4 contentSize row missing from one run of a side is not
   const partial = compareRuns([costRun(100), costRun(101)], [loginHitchMeasures({ ...lh(99, 200), warmTimelineSummary: ws }), baseRun(100)], 0.1, ['cost', 'base']);
   eq('cost/base: base has the warm-start rows in one of two runs -> not comparable (a run failed to measure them)', [partial.comparable, /content\.warmStart\.drawables measured in 2\/2 vs 1\/2 runs/.test(partial.reason ?? '')], [false, true]);
   const noSize = compareRuns([loginHitchMeasures({ tool: 'tools/perf-login-hitch.ts', worstLoafMs: 1, warmTimelineSummary: ws })], [loginHitchMeasures({ tool: 'tools/perf-login-hitch.ts', worstLoafMs: 2 })], 0.1, ['cost', 'base']);
-  eq('cost/base: both sides missing contentSize -> not comparable', [noSize.comparable, /^content differs, not comparable \(contentSize serverObjects@state4, sceneObjects@state4, landblockModelsPlaced@state4/.test(noSize.reason ?? '')], [false, true]);
+  eq('cost/base: both sides missing contentSize -> not comparable', [noSize.comparable, /^content differs, not comparable \(contentSize serverObjects@state4, landblockModelsPlaced@state4/.test(noSize.reason ?? '')], [false, true]);
+}
+// C14z: the acgl2 build has no scene graph, so its contentSize has no sceneObjects. The milestone A/B compares the three-era baseline (which has it) with the acgl2 tip.
+{
+  const three = { 'content.serverObjects@state4': 5, 'content.sceneObjects@state4': 50, 'content.landblockModelsPlaced@state4': 600 };
+  const acgl2 = { 'content.serverObjects@state4': 5, 'content.landblockModelsPlaced@state4': 600 };
+  const acgl2Null = { ...acgl2, 'content.sceneObjects@state4': null };
+  const c1 = compareRuns([three, three], [acgl2, acgl2], 0.1, ['three', 'acgl2']);
+  eq('compareRuns C14z: a three baseline (with sceneObjects) vs an acgl2 candidate (no key) is comparable, the row listed as excluded', [c1.comparable, c1.excluded], [true, ['content.sceneObjects@state4: not measured by acgl2 (excluded from the content gate)']]);
+  eq('compareRuns C14z: the same with the key present and null (what a reader of an absent field yields), and with the sides swapped', [compareRuns([three], [acgl2Null], 0.1, ['three', 'acgl2']).comparable, compareRuns([acgl2], [three], 0.1, ['acgl2', 'three']).excluded], [true, ['content.sceneObjects@state4: not measured by acgl2 (excluded from the content gate)']]);
+  const diff = compareRuns([three], [{ ...acgl2, 'content.serverObjects@state4': 40 }], 0.1, ['three', 'acgl2']);
+  eq('compareRuns C14z: what both builds measure still gates: serverObjects 5 vs 40 is not comparable', [diff.comparable, /serverObjects@state4 ranges 5\.\.40/.test(diff.reason ?? '')], [false, true]);
+  const lackLb = compareRuns([three], [{ 'content.serverObjects@state4': 5 }], 0.1, ['three', 'acgl2']);
+  eq('compareRuns C14z: landblockModelsPlaced stays required (an acgl2 run without it is not comparable)', [lackLb.comparable, /landblockModelsPlaced@state4/.test(lackLb.reason ?? ''), /sceneObjects@state4 not measured/.test(lackLb.reason ?? '')], [false, true, false]);
+  eq('compareRuns C14z: two builds that both measure sceneObjects (three vs three) still gate on it', compareRuns([three], [{ ...three, 'content.sceneObjects@state4': 5000 }]).comparable, false);
+  eq('compareRuns C14z: a side that measures sceneObjects in only some runs is not comparable (a run failed to measure it)', compareRuns([three, { ...three, 'content.sceneObjects@state4': null }], [acgl2, acgl2]).comparable, false);
+  const arr3 = { 'content.shownBlocks@state5': 9, 'content.shownModels@state5': 300, 'content.serverObjects@settled': 120, 'content.sceneObjects@settled': 3100, 'content.landblockModelsPlaced@settled': 700 };
+  const { 'content.sceneObjects@settled': _drop, ...arrAcgl2 } = arr3;
+  const ca = compareRuns([arr3], [arrAcgl2], 0.1, ['three', 'acgl2'], 'arrival');
+  eq('compareRuns C14z: the arrival gate: shown and settled rows match, sceneObjects@settled only on the three side -> comparable, excluded', [ca.comparable, ca.excluded], [true, ['content.sceneObjects@settled: not measured by acgl2 (excluded from the content gate)']]);
+  eq('compareRuns C14z: the arrival gate still requires the shown rows', compareRuns([arr3], [{ ...arrAcgl2, 'content.shownModels@state5': null }], 0.1, ['three', 'acgl2'], 'arrival').comparable, false);
 }
 eq('compareRuns F5d: outcomes (textures / geometries / programs at state 0) differing 50% do not gate', compareRuns([loginHitchMeasures(lh(100, 300, { textures: 2000 }))], [loginHitchMeasures(lh(100, 300, { textures: 1000 }))]).comparable, true);
 eq('compareRuns F5d: but sceneObjects is content and does gate', compareRuns([loginHitchMeasures(lh(100, 300, { scene: 4000 }))], [loginHitchMeasures(lh(100, 300, { scene: 3000 }))]).comparable, false);
@@ -413,7 +433,7 @@ eq('compareRuns: no content measured -> not comparable', [compareRuns([{ worst: 
 const hp = (at0: Record<string, number> | null, after: Record<string, number>) => ({ arrive: [{ stop: 'holtburg', stateDurationsMs: { '4': 1800 }, contentSize: { atState4: { size: { serverObjects: 7, sceneObjects: 90, landblockModelsPlaced: 4 } }, atState0: at0 ? { size: at0 } : null, after }, warmTimelineSummary: sum }, { stop: 'holtburg', stateDurationsMs: { '4': 900 }, contentSize: { atState4: { size: { serverObjects: 6, sceneObjects: 80, landblockModelsPlaced: 4 } }, atState0: null, after: { serverObjects: 60 } }, warmTimelineSummary: null }] });
 const hm = hitchArriveMeasures(hp({ serverObjects: 70, sceneObjects: 900 }, { serverObjects: 75 }));
 eq('hitchArriveMeasures: per stop (repeat stops numbered), the content source in the key', [hm['content.holtburg.serverObjects@state0'], hm['holtburg.state4Ms'], hm['holtburg.warm.coveredMs'], hm['holtburg.warm.covered.queueVariants'], hm['content.holtburg#2.serverObjects@after'], hm['holtburg#2.warm.coveredMs'], 'content.holtburg.serverObjects@after' in hm], [70, 1800, 478, 6, 60, null, false]);
-eq('compareRuns G1 (reviewer case 2): a hitch stop ending @state0 9000 on one side and @after 2000 on the other refuses (never paired, never excluded)', ((c) => [c.comparable, c.excluded, /content\.holtburg\.serverObjects@state0 measured in 1\/1 vs 0\/1 runs/.test(c.reason ?? ''), /content\.holtburg\.serverObjects@after measured in 0\/1 vs 1\/1 runs/.test(c.reason ?? '')])(compareRuns([hitchArriveMeasures(hp({ serverObjects: 9000, sceneObjects: 900, landblockModelsPlaced: 5 }, { serverObjects: 9000 }))], [hitchArriveMeasures(hp(null, { serverObjects: 2000, sceneObjects: 900, landblockModelsPlaced: 5 }))])), [false, [], true, true]);
+eq('compareRuns G1 (reviewer case 2): a hitch stop ending @state0 9000 on one side and @after 2000 on the other refuses (never paired, never excluded)', ((c) => [c.comparable, c.excluded.filter((e) => !/sceneObjects@/.test(e)), /content\.holtburg\.serverObjects@state0 measured in 1\/1 vs 0\/1 runs/.test(c.reason ?? ''), /content\.holtburg\.serverObjects@after measured in 0\/1 vs 1\/1 runs/.test(c.reason ?? '')])(compareRuns([hitchArriveMeasures(hp({ serverObjects: 9000, sceneObjects: 900, landblockModelsPlaced: 5 }, { serverObjects: 9000 }))], [hitchArriveMeasures(hp(null, { serverObjects: 2000, sceneObjects: 900, landblockModelsPlaced: 5 }))])), [false, [], true, true]);
 eq('compareRuns: the same hitch stop source on both sides compares normally', compareRuns([hitchArriveMeasures(hp({ serverObjects: 70, sceneObjects: 900, landblockModelsPlaced: 5 }, { serverObjects: 70 }))], [hitchArriveMeasures(hp({ serverObjects: 71, sceneObjects: 905, landblockModelsPlaced: 5 }, { serverObjects: 71 }))]).comparable, true);
 eq('hitchArriveMeasures: the state-4 contentSize per stop', [hm['content.holtburg.landblockModelsPlaced@state4'], hm['content.holtburg#2.sceneObjects@state4']], [4, 80]);
 eq('resultMeasures: kind by file shape', [resultMeasures(lh(1, 1))?.kind, resultMeasures(hp(null, {}))?.kind, resultMeasures({ summaries: [] })], ['login-hitch', 'hitch', null]);
@@ -654,7 +674,7 @@ eq('INVALID_RUN_EXIT is distinct from the usage error (2) and a crash (1)', [INV
       for (const [name, a, b] of [['one side has none', [withR], [{ ...without, 'arrival.holdMs': null, 'arrival.flushFired': null, 'arrival.syncCount': null }]], ['readings differ widely', [withR], [far]], ['one side lacks the keys entirely', [withR], [without]]] as const) {
         const c = gate([...a], [...b], g);
         const rows = c.rows.filter((r) => /(^|\.)arrival\./.test(r.measure));
-        eq(`arrival.* rows stay ungated (${g} gate, ${name}): comparable, every row kind cost (the state-like release-frame flags: outcome)`, [c.comparable, rows.length > 0, rows.every((r) => r.kind === (/arrival\.(?:collisionFirst|terrainDeferred|terrainFlushFired|firstPumpSkipped)$/.test(r.measure) ? 'outcome' : 'cost'))], [true, true, true]);
+        eq(`arrival.* rows stay ungated (${g} gate, ${name}): comparable, every row kind cost (the state-like release-frame flags: outcome)`, [c.comparable, rows.length > 0, rows.every((r) => r.kind === (/arrival\.(?:collisionFirst|firstPumpSkipped)$/.test(r.measure) ? 'outcome' : 'cost'))], [true, true, true]);
       }
     }
   }
@@ -692,6 +712,25 @@ eq('INVALID_RUN_EXIT is distinct from the usage error (2) and a crash (1)', [INV
     eq('perf-compare --gate nope -> exit 2, one line', [badGate.status, badGate.stderr.trim().split('\n').length], [2, 1]);
     const gateFirst = cli('--gate', 'arrival', `cost=${d}/login-hitch-a?.json`, `base=${d}/login-hitch-b?.json`);
     eq('perf-compare: --gate may come first; its value is not taken for a file', gateFirst.status, 0);
+  } finally { rmSync(d, { recursive: true, force: true }); }
+}
+// C14z: the milestone shape end to end, through the perf-compare CLI: a three-era login-hitch file (contentSize carries sceneObjects and sceneChildren) against an acgl2 one (it does not).
+{
+  const d = mkdtempSync(join(tmpdir(), 'perf-compare-c14z-selftest-'));
+  try {
+    const sz = (o: Record<string, number | null>) => ({ size: o });
+    const threeSize = (s4: number) => ({ shownBlocks: 9, shownModels: 300, sceneChildren: 40, sceneObjects: 3000, serverObjects: s4, landblockModelsPlaced: 600, collisionKeys: 100, terrainMeshes: 9, textures: 500, geometries: 400, programs: 60 });
+    const acgl2Size = (s4: number) => ({ shownBlocks: 9, shownModels: 300, serverObjects: s4, landblockModelsPlaced: 600, collisionKeys: 100, terrainBlocks: 9, textures: null, geometries: null, programs: null });
+    const file = (n: string, size: (s4: number) => Record<string, number | null>, s4: number) => writeFileSync(join(d, `login-hitch-${n}.json`), JSON.stringify({ tool: 'tools/perf-login-hitch.ts', stateSequence: [], worstLoafMs: 100, contentSize: { atState4: sz(size(s4)), atState0: sz(size(s4 + 80)), atState5: sz(size(s4)), settled: sz(size(s4 + 90)) } }));
+    file('three1', threeSize, 5); file('three2', threeSize, 6); file('acgl21', acgl2Size, 5); file('acgl22', acgl2Size, 6); file('acgl2bad', acgl2Size, 60);
+    const cli = (...a: string[]) => spawnSync(process.execPath, [...process.execArgv, 'tools/perf-compare.ts', ...a], { encoding: 'utf8' });
+    const def = cli(`three=${d}/login-hitch-three?.json`, `acgl2=${d}/login-hitch-acgl2?.json`);
+    console.log('--- perf-compare dry run: three-era login-hitch files vs acgl2 ones (exit ' + def.status + ')\n' + def.stdout.split('\n').filter((l) => /comparable|excluded|sceneObjects|arrival|gate/i.test(l)).slice(0, 8).join('\n'));
+    eq('perf-compare C14z: a three-era file vs an acgl2 file (no sceneObjects) is comparable, exit 0, the row listed as excluded', [def.status, /sceneObjects@state4: not measured by acgl2/.test(def.stdout), /not comparable/.test(def.stdout)], [0, true, false]);
+    const arr = cli(`three=${d}/login-hitch-three?.json`, `acgl2=${d}/login-hitch-acgl2?.json`, '--gate', 'arrival');
+    eq('perf-compare C14z --gate arrival: comparable too', arr.status, 0);
+    const bad = cli(`three=${d}/login-hitch-three1.json`, `acgl2=${d}/login-hitch-acgl2bad.json`);
+    eq('perf-compare C14z: honest still: serverObjects 5 vs 60 -> exit 3', [bad.status, /serverObjects@state4/.test(bad.stdout)], [3, true]);
   } finally { rmSync(d, { recursive: true, force: true }); }
 }
 {
@@ -925,7 +964,7 @@ eq('INVALID_RUN_EXIT is distinct from the usage error (2) and a crash (1)', [INV
   eq('parkMismatch: a missing or malformed settled reading is invalid (never passes on nothing)', [null, undefined, 'x', NaN, Infinity, {}].map((v) => parkMismatch(700, v)?.reason.includes('not measured') === true), [true, true, true, true, true, true]);
   eq('parkMismatch: the reason names the re-park procedure', parkMismatch(700, 5)?.reason.includes('@exitinstance'), true);
 }
-// --- release-frame split P1 (tool rows): drain.*, the new arrival.* fields, content.collisionKeys@state4, content.terrainMeshes@state5 ---
+// --- release-frame split P1 (tool rows): drain.*, the new arrival.* fields, content.collisionKeys@state4, content.terrainBlocks@state5 ---
 {
   const sz = (o: Record<string, number | null>) => ({ size: o });
   const cs = (o: { at4?: Record<string, number | null>; at5?: Record<string, number | null>; drain?: unknown; arrival?: unknown } = {}) => ({
@@ -966,33 +1005,33 @@ eq('INVALID_RUN_EXIT is distinct from the usage error (2) and a crash (1)', [INV
   eq('recorder: drain is copied at state 5 (not held by reference), size still present', [(ok?.drain as { events: number } | null | undefined)?.events, ok?.size?.shownBlocks], [38, 9]);
   eq('recorder: no drain / a throwing getter / a non-object / null -> null, size still present', [rec(null), rec({ get() { throw new Error('boom'); }, enumerable: true }), rec({ value: 'x', enumerable: true }), rec({ value: null, enumerable: true })].map((x) => [x?.drain, x?.size?.shownBlocks]), [[null, 9], [null, 9], [null, 9], [null, 9]]);
   // arrival.* new fields
-  const akeys = ['collisionFirst', 'visualJobs', 'terrainDeferred', 'terrainSlices', 'terrainFlushFired', 'firstPumpSkipped'].map((k) => `arrival.${k}`);
-  const ar = { active: true, ringCount: 9, collisionFirst: true, visualJobs: 14, terrainDeferred: true, terrainSlices: 5, terrainFlushFired: false, firstPumpSkipped: true };
-  eq('arrival.*: the six new fields are read (booleans 1 / 0, counts as numbers)', akeys.map((k) => loginHitchMeasures(file({ arrival: ar }))[k]), [1, 14, 1, 5, 0, 1]);
+  const akeys = ['collisionFirst', 'visualJobs', 'firstPumpSkipped'].map((k) => `arrival.${k}`);
+  const ar = { active: true, ringCount: 9, collisionFirst: true, visualJobs: 14, firstPumpSkipped: true };
+  eq('arrival.*: the three new fields are read (booleans 1 / 0, counts as numbers)', akeys.map((k) => loginHitchMeasures(file({ arrival: ar }))[k]), [1, 14, 1]);
   eq('arrival.*: absent -> every new row null, never 0', akeys.map((k) => loginHitchMeasures(file())[k]), akeys.map(() => null));
   eq('arrival.*: an arrival from a build before these fields gives null for them and still reads the old ones', [akeys.map((k) => loginHitchMeasures(file({ arrival: { active: true, ringCount: 9 } }))[k]), loginHitchMeasures(file({ arrival: { active: true, ringCount: 9 } }))['arrival.ringCount']], [akeys.map(() => null), 9]);
-  eq('arrival.*: malformed fields (strings, null, objects) -> null; the others still read', [loginHitchMeasures(file({ arrival: { ...ar, visualJobs: '14', terrainSlices: null, collisionFirst: 'yes', terrainDeferred: {} } }))].map((m) => [m['arrival.visualJobs'], m['arrival.terrainSlices'], m['arrival.collisionFirst'], m['arrival.terrainDeferred'], m['arrival.firstPumpSkipped']])[0], [null, null, null, null, 1]);
+  eq('arrival.*: malformed fields (strings, null, objects) -> null; the others still read', [loginHitchMeasures(file({ arrival: { ...ar, visualJobs: '14', collisionFirst: 'yes' } }))].map((m) => [m['arrival.visualJobs'], m['arrival.collisionFirst'], m['arrival.firstPumpSkipped']])[0], [null, null, 1]);
   eq('arrival.*: a non-object arrival (string, array) -> every new row null', ['x', []].map((v) => akeys.every((k) => loginHitchMeasures(file({ arrival: v }))[k] === null)), [true, true]);
-  eq('arrival.* measureKind: the four flags are outcome rows (also per stop); the counts stay costs', [...akeys, 'arwic.arrival.collisionFirst', 'arwic.arrival.visualJobs'].map((k) => measureKind(k)), ['outcome', 'cost', 'outcome', 'cost', 'outcome', 'outcome', 'outcome', 'cost']);
+  eq('arrival.* measureKind: the flags are outcome rows (also per stop); the counts stay costs', [...akeys, 'arwic.arrival.collisionFirst', 'arwic.arrival.visualJobs'].map((k) => measureKind(k)), ['outcome', 'cost', 'outcome', 'outcome', 'cost']);
   const hm = hitchArriveMeasures({ arrive: [{ stop: 'arwic', stateDurationsMs: { '4': 900 }, contentSize: { atState4: null, atState0: null, atState5: { size: { shownBlocks: 9 }, warmPhase: 'idle', arrival: ar }, settled: null } }] });
   eq('hitchArriveMeasures: per-stop arrival.* carries the new fields', [hm['arwic.arrival.collisionFirst'], hm['arwic.arrival.visualJobs'], hm['arwic.arrival.firstPumpSkipped']], [1, 14, 1]);
   // content rows
-  eq('content.collisionKeys@state4, collisionKeys@state5, ringCollisionKeys@state5 and terrainMeshes@state5 are read', [loginHitchMeasures(file({ at4: { collisionKeys: 700 }, at5: { collisionKeys: 812, ringCollisionKeys: 640, terrainMeshes: 49 } }))].map((m) => [m['content.collisionKeys@state4'], m['content.collisionKeys@state5'], m['content.ringCollisionKeys@state5'], m['content.terrainMeshes@state5']])[0], [700, 812, 640, 49]);
-  eq('content.*: absent (an older build) -> null, never 0', [loginHitchMeasures(file())].map((m) => [m['content.collisionKeys@state4'], m['content.collisionKeys@state5'], m['content.ringCollisionKeys@state5'], m['content.terrainMeshes@state5']])[0], [null, null, null, null]);
+  eq('content.collisionKeys@state4, collisionKeys@state5, ringCollisionKeys@state5 and terrainBlocks@state5 are read', [loginHitchMeasures(file({ at4: { collisionKeys: 700 }, at5: { collisionKeys: 812, ringCollisionKeys: 640, terrainBlocks: 49 } }))].map((m) => [m['content.collisionKeys@state4'], m['content.collisionKeys@state5'], m['content.ringCollisionKeys@state5'], m['content.terrainBlocks@state5']])[0], [700, 812, 640, 49]);
+  eq('content.*: absent (an older build) -> null, never 0', [loginHitchMeasures(file())].map((m) => [m['content.collisionKeys@state4'], m['content.collisionKeys@state5'], m['content.ringCollisionKeys@state5'], m['content.terrainBlocks@state5']])[0], [null, null, null, null]);
   eq('content.ringCollisionKeys@state5: null (no active ring) and a malformed string -> null, never 0', [null, '640' as unknown as number].map((v) => loginHitchMeasures(file({ at5: { ringCollisionKeys: v } }))['content.ringCollisionKeys@state5']), [null, null]);
-  eq('content.*: malformed (string, NaN as null) -> null', [loginHitchMeasures(file({ at4: { collisionKeys: '812' as unknown as number }, at5: { collisionKeys: '812' as unknown as number, terrainMeshes: null } }))].map((m) => [m['content.collisionKeys@state4'], m['content.collisionKeys@state5'], m['content.terrainMeshes@state5']])[0], [null, null, null]);
-  const hmc = hitchArriveMeasures({ arrive: [{ stop: 'arwic', stateDurationsMs: { '4': 900 }, contentSize: { atState4: { size: { serverObjects: 1, collisionKeys: 300 } }, atState0: null, atState5: { size: { shownBlocks: 9, terrainMeshes: 49, collisionKeys: 310, ringCollisionKeys: 250 }, warmPhase: 'idle' }, settled: null } }] });
-  eq('hitchArriveMeasures: per-stop content.<stop>.collisionKeys@state4, collisionKeys@state5, ringCollisionKeys@state5 and terrainMeshes@state5', [hmc['content.arwic.collisionKeys@state4'], hmc['content.arwic.collisionKeys@state5'], hmc['content.arwic.ringCollisionKeys@state5'], hmc['content.arwic.terrainMeshes@state5']], [300, 310, 250, 49]);
+  eq('content.*: malformed (string, NaN as null) -> null', [loginHitchMeasures(file({ at4: { collisionKeys: '812' as unknown as number }, at5: { collisionKeys: '812' as unknown as number, terrainBlocks: null } }))].map((m) => [m['content.collisionKeys@state4'], m['content.collisionKeys@state5'], m['content.terrainBlocks@state5']])[0], [null, null, null]);
+  const hmc = hitchArriveMeasures({ arrive: [{ stop: 'arwic', stateDurationsMs: { '4': 900 }, contentSize: { atState4: { size: { serverObjects: 1, collisionKeys: 300 } }, atState0: null, atState5: { size: { shownBlocks: 9, terrainBlocks: 49, collisionKeys: 310, ringCollisionKeys: 250 }, warmPhase: 'idle' }, settled: null } }] });
+  eq('hitchArriveMeasures: per-stop content.<stop>.collisionKeys@state4, collisionKeys@state5, ringCollisionKeys@state5 and terrainBlocks@state5', [hmc['content.arwic.collisionKeys@state4'], hmc['content.arwic.collisionKeys@state5'], hmc['content.arwic.ringCollisionKeys@state5'], hmc['content.arwic.terrainBlocks@state5']], [300, 310, 250, 49]);
   // exact rows: never part of the 10% gate under any gate; checked for exact equality (CompareResult.exactMismatch)
-  const rowsOf = (keys: number | null, meshes: number | null, keys4: number | null = 800, all: number | null = keys === null ? null : keys + 500) => ({ ...loginHitchMeasures(file({ at4: { collisionKeys: keys4 }, at5: { collisionKeys: all, ringCollisionKeys: keys, terrainMeshes: meshes } })) });
+  const rowsOf = (keys: number | null, meshes: number | null, keys4: number | null = 800, all: number | null = keys === null ? null : keys + 500) => ({ ...loginHitchMeasures(file({ at4: { collisionKeys: keys4 }, at5: { collisionKeys: all, ringCollisionKeys: keys, terrainBlocks: meshes } })) });
   type RunMeasuresLike = ReturnType<typeof rowsOf>;
   const cmp = (a: RunMeasuresLike[], b: RunMeasuresLike[], g: CompareGate) => compareRuns(a, b, 0.1, ['on', 'off'], g);
-  const RB = 'content.ringBlocksLoaded@state5', K = 'content.ringCollisionKeys@state5', A5 = 'content.collisionKeys@state5', T = 'content.terrainMeshes@state5';
-  eq('exact rows: outcome under measureKind (also per stop)', [K, T, 'content.arwic.ringCollisionKeys@state5', 'content.arwic.terrainMeshes@state5', 'content.collisionKeys@state4', 'content.arwic.collisionKeys@state4', A5, 'content.arwic.collisionKeys@state5'].map((k) => measureKind(k)), ['outcome', 'outcome', 'outcome', 'outcome', 'outcome', 'outcome', 'outcome', 'outcome']);
-  eq('exact rows: EXACT_ROW is the ring row and terrainMeshes, NOT the all-blocks collisionKeys@state5', [K, T, 'content.arwic.ringCollisionKeys@state5', A5, 'content.collisionKeys@state4', 'content.ringCollisionKeys@state4'].map((k) => EXACT_ROW.test(k)), [true, true, true, false, false, false]);
+  const RB = 'content.ringBlocksLoaded@state5', K = 'content.ringCollisionKeys@state5', A5 = 'content.collisionKeys@state5', T = 'content.terrainBlocks@state5';
+  eq('exact rows: outcome under measureKind (also per stop)', [K, T, 'content.arwic.ringCollisionKeys@state5', 'content.arwic.terrainBlocks@state5', 'content.collisionKeys@state4', 'content.arwic.collisionKeys@state4', A5, 'content.arwic.collisionKeys@state5'].map((k) => measureKind(k)), ['outcome', 'outcome', 'outcome', 'outcome', 'outcome', 'outcome', 'outcome', 'outcome']);
+  eq('exact rows: EXACT_ROW is the ring row and terrainBlocks, NOT the all-blocks collisionKeys@state5', [K, T, 'content.arwic.ringCollisionKeys@state5', A5, 'content.collisionKeys@state4', 'content.ringCollisionKeys@state4'].map((k) => EXACT_ROW.test(k)), [true, true, true, false, false, false]);
   eq('ringBlocksLoaded@state5: read (per stop too), a plain outcome row, not exact, not an ARRIVAL_GATE_ROW', [loginHitchMeasures(file({ at5: { ringBlocksLoaded: 9 } }))[RB], loginHitchMeasures(file())[RB], hitchArriveMeasures({ arrive: [{ stop: 'arwic', stateDurationsMs: { '4': 900 }, contentSize: { atState4: null, atState0: null, atState5: { size: { shownBlocks: 9, ringBlocksLoaded: 8 }, warmPhase: 'idle' }, settled: null } }] })['content.arwic.ringBlocksLoaded@state5'], measureKind(RB), EXACT_ROW.test(RB), ARRIVAL_GATE_ROW.test(RB)], [9, null, 8, 'outcome', false, false]);
   {
-    const withRb = (rb: number) => loginHitchMeasures(file({ at5: { collisionKeys: 900, ringCollisionKeys: 800, terrainMeshes: 49, ringBlocksLoaded: rb } }));
+    const withRb = (rb: number) => loginHitchMeasures(file({ at5: { collisionKeys: 900, ringCollisionKeys: 800, terrainBlocks: 49, ringBlocksLoaded: rb } }));
     const c = compareRuns([withRb(9)], [withRb(8)], 0.1, ['on', 'off'], 'arrival');
     eq('ringBlocksLoaded@state5 differing (9 vs 8) is reported only: no mismatch, comparable, no problem row', [c.exactMismatch, c.comparable, c.problemRows.length], [[], true, 0]);
   }
@@ -1024,7 +1063,7 @@ eq('INVALID_RUN_EXIT is distinct from the usage error (2) and a crash (1)', [INV
   // perf-compare end to end: exit 4 for an exact mismatch, 3 wins when also not comparable, --json carries exactMismatch
   const d = mkdtempSync(join(tmpdir(), 'perf-compare-exact-selftest-'));
   try {
-    const wr = (n: string, keys: number | null, meshes: number | null, s4 = 5) => writeFileSync(join(d, `login-hitch-${n}.json`), JSON.stringify({ tool: 'tools/perf-login-hitch.ts', stateSequence: [], contentSize: { atState4: { size: { serverObjects: s4, sceneObjects: 50, landblockModelsPlaced: 600, collisionKeys: 100 } }, atState0: { size: { serverObjects: 100 } }, atState5: { size: { shownBlocks: 9, shownModels: 300, serverObjects: 5, collisionKeys: keys === null ? null : keys + (n === 'x' ? 7 : 500), ringCollisionKeys: keys, terrainMeshes: meshes } }, settled: { size: { serverObjects: 120, sceneObjects: 3100, landblockModelsPlaced: 700, shownBlocks: 9, shownModels: 300 } } } }));
+    const wr = (n: string, keys: number | null, meshes: number | null, s4 = 5) => writeFileSync(join(d, `login-hitch-${n}.json`), JSON.stringify({ tool: 'tools/perf-login-hitch.ts', stateSequence: [], contentSize: { atState4: { size: { serverObjects: s4, sceneObjects: 50, landblockModelsPlaced: 600, collisionKeys: 100 } }, atState0: { size: { serverObjects: 100 } }, atState5: { size: { shownBlocks: 9, shownModels: 300, serverObjects: 5, collisionKeys: keys === null ? null : keys + (n === 'x' ? 7 : 500), ringCollisionKeys: keys, terrainBlocks: meshes } }, settled: { size: { serverObjects: 120, sceneObjects: 3100, landblockModelsPlaced: 700, shownBlocks: 9, shownModels: 300 } } } }));
     wr('a', 800, 49); wr('b', 800, 49); wr('c', 760, 49); wr('e', 760, 49, 400); wr('x', 800, 49);
     const cli = (...a: string[]) => spawnSync(process.execPath, [...process.execArgv, 'tools/perf-compare.ts', ...a], { encoding: 'utf8' });
     const same = cli(`on=${d}/login-hitch-a.json`, `off=${d}/login-hitch-b.json`);

@@ -365,7 +365,8 @@ async function captureScenes(page: Page): Promise<Array<Scene & { file: string }
       const hideParticles = NO_WORLD && s.regressionHideParticles === true;
       if (hideParticles) {
         await page.evaluate(() => {
-          (window as any).__ac?.sceneManager?.scene?.traverse((o: any) => { if (/^particles_/.test(o.name) && o.visible) { o.visible = false; o.userData.acRegressionHidden = true; } });
+          // C5c: an emitter is no scene node; its handle (SpellEffects.forEachSystem) is what acgl2's particle pass gates on.
+          (window as any).__ac?.spellEffects?.forEachSystem((_s: unknown, o: any) => { if (o.visible) { o.visible = false; o.userData.acRegressionHidden = true; } });
         });
         await page.waitForTimeout(250); // a frame or two so the canvas shows the hidden state
       }
@@ -381,7 +382,7 @@ async function captureScenes(page: Page): Promise<Array<Scene & { file: string }
       }
       if (hideParticles) {
         await page.evaluate(() => {
-          (window as any).__ac?.sceneManager?.scene?.traverse((o: any) => { if (o.userData?.acRegressionHidden) { o.visible = true; delete o.userData.acRegressionHidden; } });
+          (window as any).__ac?.spellEffects?.forEachSystem((_s: unknown, o: any) => { if (o.userData?.acRegressionHidden) { o.visible = true; delete o.userData.acRegressionHidden; } });
         });
       }
       if (NO_WORLD) {

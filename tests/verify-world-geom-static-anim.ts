@@ -9,34 +9,19 @@
  *  - 3 hand-built animations (always run): the full part pose line of every step;
  *  - 20 real Setup DefaultAnimations from portal.dat (need the dats): a digest and a readable summary. 14 are spread across the id
  *    range, 6 carry hooks.
- * Each case is checked twice: through the renderer (StaticAnimationDriver over part_N objects) and through the pure stepper. See
+ * Each case is checked through the pure stepper (the renderer-driver leg went with the three cutover). See
  * tests/_harness/worldGeomStaticAnimGrids.ts for the line format.
  */
 import { beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
-import type * as THREE from 'three';
 import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { Animation } from '../packages/dat-parser/src/file-types/Animation.js';
-import { StaticAnimationDriver, tagStaticDefaultAnimation, HUGE_QUANTUM as RENDERER_HUGE_QUANTUM } from '../packages/renderer/src/world/StaticAnimationDriver.js';
-import { setPoseBlend } from '../packages/renderer/src/animation/AnimationPlayer.js';
-import * as RendererPlayer from '../packages/renderer/src/animation/AnimationPlayer.js';
-import * as WorldGeomPlayer from '@ac/world-geom/AnimationPlayer.js';
+import { setPoseBlend } from '@ac/world-geom/AnimationPlayer.js';
 import { StaticDefaultAnimation, staticStepAllowed, HUGE_QUANTUM } from '@ac/world-geom/staticAnimation.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import * as G from './_harness/worldGeomStaticAnimGrids.js';
 import { REAL_STATIC_ANIM_GOLDEN, SYNTH_STATIC_ANIM_GOLDEN } from './_harness/worldGeomStaticAnimGoldenValues.js';
-
-function viaRenderer(anim: Animation, parts: number, blend: boolean): string[] {
-  setPoseBlend(blend);
-  try {
-    return G.linesViaDriver(
-      (loadAnimation, onHook) => new StaticAnimationDriver({ loadAnimation, onHook }),
-      (o: THREE.Object3D) => tagStaticDefaultAnimation(o, 0x02000001, anim.id),
-      anim, parts,
-    );
-  } finally { setPoseBlend(true); }
-}
 
 /** The pure path: the same schedule, with the driver's own gate (a quantum advances only when staticStepAllowed). */
 function viaPure(anim: Animation, blend: boolean): string[] {
@@ -65,9 +50,6 @@ describe('@ac/world-geom StaticDefaultAnimation - hand-built animations vs the p
   for (const [name, g] of Object.entries(SYNTH_STATIC_ANIM_GOLDEN)) {
     for (const blend of [true, false]) {
       const variant = blend ? 'blend' : 'keyframe';
-      it(`${name} / ${variant}: the renderer poses exactly what the old driver posed`, () => {
-        expect(viaRenderer(G.syntheticAnim(g.parts, g.frames), g.parts, blend)).toEqual(g.lines[variant]);
-      });
       it(`${name} / ${variant}: the pure stepper steps exactly what the old driver stepped`, () => {
         expect(viaPure(G.syntheticAnim(g.parts, g.frames), blend)).toEqual(g.lines[variant]);
       });
@@ -95,15 +77,8 @@ describe('@ac/world-geom StaticDefaultAnimation - hand-built animations vs the p
     expect(new Set(poses).size).toBeLessThan(poses.length);
   });
 
-  it('the renderer path and world-geom are one module instance (one AnimationPlayer, one pose-blend state)', () => {
-    expect(RendererPlayer.AnimationPlayer).toBe(WorldGeomPlayer.AnimationPlayer);
-    expect(RendererPlayer.poseBlendStats).toBe(WorldGeomPlayer.poseBlendStats);
-    expect(RendererPlayer.setPoseBlend).toBe(WorldGeomPlayer.setPoseBlend);
-  });
-
-  it('HUGE_QUANTUM and staticStepAllowed are what the renderer driver gates on', () => {
+  it('HUGE_QUANTUM and staticStepAllowed are what the old renderer driver gated on', () => {
     expect(HUGE_QUANTUM).toBe(2);
-    expect(RENDERER_HUGE_QUANTUM).toBe(HUGE_QUANTUM);
     expect([0, -1, NaN, 1 / 60, 2, 2.0000001, 3].map(staticStepAllowed)).toEqual([false, false, false, true, true, false, false]);
   });
 });
@@ -121,13 +96,12 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('@ac/world-geom StaticDefaultAnim
   for (const [setup, e] of Object.entries(REAL_STATIC_ANIM_GOLDEN)) {
     for (const blend of [true, false]) {
       const variant = blend ? 'blend' : 'keyframe';
-      it(`setup ${setup} (anim ${e.anim}, ${e.parts} parts, ${e.frames} frames, ${e.hooks} hooks) / ${variant}: the renderer matches the old driver and so does the pure stepper`, () => {
+      it(`setup ${setup} (anim ${e.anim}, ${e.parts} parts, ${e.frames} frames, ${e.hooks} hooks) / ${variant}: the pure stepper steps what the old driver stepped`, () => {
         const anim = readAnim(parseInt(e.anim, 16));
         expect(anim.numFrames).toBe(e.frames);
-        const r = viaRenderer(anim, e.parts, blend);
+        const r = viaPure(anim, blend);
         expect(G.digestLines(r)).toBe(e.variants[variant].digest);
         expect(G.summaryOf(r, e.parts)).toBe(e.variants[variant].summary);
-        expect(viaPure(anim, blend)).toEqual(r);
       });
     }
   }

@@ -64,7 +64,7 @@ describe.skipIf(!existsSync(PORTAL))('own missile Aim / Reload play as substates
   async function rig(style: number) {
     const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const som = new ServerObjectManager({} as any, {} as any, { add: () => {}, remove: () => {} } as any);
+    const som = new ServerObjectManager({} as any, {} as any);
     const mm = new MotionManager(db);
     expect(mm.loadMotionTable(0x09000001)).toBeTruthy();
     expect(mm.setStanceFromId(style)).toBe(true);
@@ -128,30 +128,30 @@ describe('BUG.own-ammo-pickup-event-ignored — PickupEvent for an untracked gui
   it('applies (true), so the held copy is detached; a tracked stale event still does not', async () => {
     const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const som = new ServerObjectManager({} as any, {} as any, { add: () => {}, remove: () => {} } as any);
+    const som = new ServerObjectManager({} as any, {} as any);
     expect(som.pickupEvent(0x80001462, 7)).toBe(true);
     // Parity with parentEvent, which already answered true for the same guid.
     expect(som.parentEvent(0x80001462, ME, 1, 8)).toBe(true);
   });
 });
 
-describe('attachHeldChild — CHILDLIST::add_child @ 0051b270 appends; only the same item is replaced', () => {
-  it('the atlatl dart at RightHand leaves the atlatl (also RightHand) in the hand; re-parenting the dart replaces only it', async () => {
-    const THREE = await import('three');
-    const { attachHeldChild } = await import('../packages/renderer/src/models/WieldedItemVisual.js');
-    const root = new THREE.Group();
-    const hand = new THREE.Group(); hand.name = 'part_15';
-    const other = new THREE.Group(); other.name = 'part_9';
-    root.add(hand, other);
-    const atlatl = new THREE.Group(), dart1 = new THREE.Group(), dart2 = new THREE.Group();
-    expect(attachHeldChild(root, hand, atlatl, 1, 0x8000bbca)).toEqual([]);
-    expect(attachHeldChild(root, hand, dart1, 1, 0x80001462)).toEqual([]);
-    expect(hand.children).toEqual([atlatl, dart1]);
-    expect(atlatl.name).toBe('wielded_1');
-    expect(dart1.userData.wieldedGuid).toBe(0x80001462);
-    // The same dart parented again (the next reload) — even on another part — replaces its old copy only.
-    expect(attachHeldChild(root, other, dart2, 1, 0x80001462)).toEqual([dart1]);
-    expect(hand.children).toEqual([atlatl]);
-    expect(other.children).toEqual([dart2]);
+describe('fileHeldCopy - CHILDLIST::add_child @ 0051b270 appends; only the same item is replaced', () => {
+  it('the atlatl dart at RightHand leaves the atlatl (also RightHand) in the hand as its SIBLING; re-parenting the dart replaces only it', async () => {
+    const { ObjectRecord } = await import('@ac/world-geom/records/objectRecord.js');
+    const { fileHeldCopy, dropHeldRecordsOf } = await import('../packages/renderer/src/models/HeldRecords.js');
+    const holder = new ObjectRecord();
+    const released: number[] = [];
+    const atlatl = fileHeldCopy(holder, 0x8000bbca, 1, NaN, { setupId: 1, objScale: 1 }, (r) => released.push(r.heldGuid));
+    const dart1 = fileHeldCopy(holder, 0x80001462, 1, NaN, { setupId: 2, objScale: 1 }, (r) => released.push(r.heldGuid));
+    expect(released).toEqual([]);
+    expect(holder.held).toEqual([atlatl, dart1]); // two siblings on the HOLDER, the same location; the dart never nests on the atlatl (fdf0e334 did that only through a part_N name collision)
+    expect(atlatl.held).toEqual([]);
+    const dart1Epoch = dart1.epoch;
+    // The same dart parented again (the next reload) replaces its old copy only: the old one is released (scripts stopped) first, the atlatl stays.
+    const dart2 = fileHeldCopy(holder, 0x80001462, 1, NaN, { setupId: 2, objScale: 1 }, (r) => released.push(r.heldGuid));
+    expect(released).toEqual([0x80001462]);
+    expect(holder.held).toEqual([atlatl, dart2]);
+    expect(dart2.epoch).not.toBe(dart1Epoch); // the old copy's record went back to the pool (LIFO: the new copy may be handed the same one) and is a new incarnation
+    dropHeldRecordsOf(holder);
   });
 });

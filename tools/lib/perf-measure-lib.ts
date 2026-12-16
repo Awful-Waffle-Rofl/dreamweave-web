@@ -13,8 +13,8 @@
  *   hitch-probe both use them). longFrameStates / coveredCadence / coverSplit answer "which long frames
  *   can the player see".
  * - tunnelCadence: frame cadence while the tunnel is visible, from main-thread rAF ticks and, when
- *   the page exposes it, from window.__ac.portalTunnel.frames (the worker-drawn tunnel: on by default in the
- *   DreamWeave edition, off with ?portalworker=0, so an OFF run must put portalworker=0 in AC_URL).
+ *   the page exposes it, from window.__ac.portalTunnel.frames (the worker-drawn tunnel, deleted in C9: the page no longer exposes it,
+ *   so only the main-thread rAF ticks are read).
  * - perFrameDeltas: per-animation-frame counter deltas (perf-chat-layout).
  * - phaseAt: the phase in force at a page time (long frames are attributed by START time, not delivery time).
  * - chooseProfileClock / profileTimeToPage / mapProfileSamples: CPU-profile timestamp -> page time (exact NavigationStart offset,
@@ -912,7 +912,7 @@ const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : n
 /** Content rows only the arrival gate reads: what is SHOWN at state 5's first frame, and everything at the settled sample. `prefix` is '' or '<stop>.'. */
 function arrivalContentRows(prefix: string, at5: ContentSize | null, settled: ContentSize | null): RunMeasures {
   const out: RunMeasures = {};
-  for (const k of ['shownBlocks', 'shownModels', 'serverObjects', 'terrainMeshes', 'collisionKeys', 'ringCollisionKeys', 'ringBlocksLoaded']) out[`content.${prefix}${k}@state5`] = num(at5?.[k]);
+  for (const k of ['shownBlocks', 'shownModels', 'serverObjects', 'terrainBlocks', 'collisionKeys', 'ringCollisionKeys', 'ringBlocksLoaded']) out[`content.${prefix}${k}@state5`] = num(at5?.[k]);
   for (const k of ['serverObjects', 'sceneObjects', 'landblockModelsPlaced', 'shownBlocks', 'shownModels']) out[`content.${prefix}${k}@settled`] = num(settled?.[k]);
   return out;
 }
@@ -922,10 +922,10 @@ function arrivalContentRows(prefix: string, at5: ContentSize | null, settled: Co
  * ArrivalReadings, window.__ac.arrival). Booleans become 1 / 0; null on a build, and on a result file, that has none.
  * holdMs counts from the arrival call; continueDelayMs is the arrival to CONTINUE's start (state 4), so the hold's
  * share of CONTINUE is holdMs - continueDelayMs.
- * collisionFirst, visualJobs (collision-first), terrainDeferred, terrainSlices, terrainFlushFired (deferred terrain) and firstPumpSkipped
+ * collisionFirst, visualJobs (collision-first) and firstPumpSkipped
  * (no budgeted pump in the arrival frame) are published by later release-frame PRs; a build without them gives null, never 0.
  */
-export const ARRIVAL_FIELDS = ['active', 'ringCount', 'syncCount', 'pendingCount', 'flushFired', 'flushCount', 'holdMs', 'continueDelayMs', 'collisionFirst', 'visualJobs', 'terrainDeferred', 'terrainSlices', 'terrainFlushFired', 'firstPumpSkipped'] as const;
+export const ARRIVAL_FIELDS = ['active', 'ringCount', 'syncCount', 'pendingCount', 'flushFired', 'flushCount', 'holdMs', 'continueDelayMs', 'collisionFirst', 'visualJobs', 'firstPumpSkipped'] as const;
 
 /**
  * state3Ms, tunnelTotalMs, warm.activeAtState5 (1 when the warm-up's phase was not 'idle' at state 5's first frame), arrival.*.
@@ -1243,9 +1243,9 @@ export function median(xs: number[]): number | null {
 
 export type MeasureKind = 'content' | 'outcome' | 'cost';
 /** Rows that are states or counts of things present, not durations or costs: reported in the outcomes section (never gated, never read as a time). */
-const OUTCOME_ROW = /^(?:hudPrewarm\.state|warm\.coverMode|hud\.panels(?:Present|Missing)|warm\.r1\.confirmed|drain\.(?:mode|deadlineFired|endedBeforeState5)|(?:.+\.)?arrival\.(?:collisionFirst|terrainDeferred|terrainFlushFired|firstPumpSkipped))$/;
+const OUTCOME_ROW = /^(?:hudPrewarm\.state|warm\.coverMode|hud\.panels(?:Present|Missing)|warm\.r1\.confirmed|drain\.(?:mode|deadlineFired|endedBeforeState5)|(?:.+\.)?arrival\.(?:collisionFirst|firstPumpSkipped))$/;
 /**
- * The exact rows: `content.[<stop>.]ringCollisionKeys@state5` and `content.[<stop>.]terrainMeshes@state5`. Both are read at state 5's first frame: the ring hold keeps
+ * The exact rows: `content.[<stop>.]ringCollisionKeys@state5` and `content.[<stop>.]terrainBlocks@state5`. Both are read at state 5's first frame: the ring hold keeps
  * the tunnel until every ring block is shown, so the ring is complete there. ringCollisionKeys counts the collision keys of the 3x3 ARRIVAL RING's blocks only
  * (window.__ac.contentSize.ringCollisionKeys; null with no active ring, and absent on an older build: either way the row is skipped on that side).
  * collisionKeys@state5 (every loaded block) and collisionKeys@state4 are plain outcome rows (NOT_GATED_ROW), never checked: prefetch blocks outside the ring
@@ -1259,7 +1259,7 @@ const OUTCOME_ROW = /^(?:hudPrewarm\.state|warm\.coverMode|hud\.panels(?:Present
  * (CompareResult.exactMismatch; perf-compare exits EXACT_MISMATCH_EXIT). collisionKeys is a COUNT, so equal counts do not prove identical
  * key sets: the P4 golden test (key list equal to origin/main's loadNow) is the real proof, this row only catches a count that moved.
  */
-export const EXACT_ROW = /^content\.(?:.+\.)?(?:ringCollisionKeys|terrainMeshes)@state5$/;
+export const EXACT_ROW = /^content\.(?:.+\.)?(?:ringCollisionKeys|terrainBlocks)@state5$/;
 /** content.collisionKeys@state4 and @state5, content.ringBlocksLoaded@state5: reported, never gated and never exact-checked (see EXACT_ROW). */
 const NOT_GATED_ROW = /^content\.(?:.+\.)?(?:collisionKeys@state[45]|ringBlocksLoaded@state5)$/;
 /** perf-compare's exit code when the files are comparable but an exact row differs (3 is "not comparable"; if both, 3 wins and the exact block is still printed). */
@@ -1272,7 +1272,7 @@ export type CompareGate = 'default' | 'arrival';
 /** The content rows the arrival gate looks at: what is shown at state 5's first frame, and every row of the settled sample. */
 export const ARRIVAL_GATE_ROW = /^content\.(?:.+\.)?(?:(?:shownBlocks|shownModels)@state5|[A-Za-z]+@settled)$/;
 /** The arrival rows that must be measured on both sides in every run (else not comparable). */
-const ARRIVAL_REQUIRED = ['shownBlocks@state5', 'shownModels@state5', 'serverObjects@settled', 'sceneObjects@settled', 'landblockModelsPlaced@settled'] as const;
+const ARRIVAL_REQUIRED = ['shownBlocks@state5', 'shownModels@state5', 'serverObjects@settled', 'landblockModelsPlaced@settled'] as const;
 const requiredArrivalOf = (k: string): string | null => {
   const m = /^content\.(?:.+\.)?([A-Za-z]+@(?:state5|settled))$/.exec(k);
   return m && (ARRIVAL_REQUIRED as readonly string[]).includes(m[1]) ? m[1] : null;
@@ -1294,8 +1294,13 @@ export function worstVisibleExcludingReads(rows: Array<{ dur: number; shows: { b
   return worst;
 }
 
-/** Content rows a build can lack by design (the warm-start scene comes from the warm-up timeline, absent on a build without it). */
-export const EXCLUDABLE_CONTENT = /^content\.(?:.+\.)?warmStart\./;
+/**
+ * Content rows a build can lack by design: the warm-start scene (it comes from the warm-up timeline, absent on a build without it) and `sceneObjects`, the count of three scene nodes
+ * (C14z: acgl2 has no scene graph, so the acgl2 build cannot report it; the milestone A/B compares the three-era baseline, which does, with the acgl2 tip). A row of these that
+ * one whole side never measures is excluded from the gate and listed in `excluded`; a side that measures it in only SOME runs is still not comparable, and two builds that both
+ * measure `sceneObjects` (a three-vs-three compare) still gate on it. What gates a three-vs-acgl2 compare is what both builds measure: serverObjects, landblockModelsPlaced and the shown rows.
+ */
+export const EXCLUDABLE_CONTENT = /^content\.(?:.+\.)?(?:warmStart\.|sceneObjects@)/;
 /**
  * The server-message drain AFTER startGame, over long frames (tools/hitch-causes.ts, perf-login-hitch files). Frames are walked in start
  * order: in the frame that holds startGame, onSessionEvent minus startGame (startGame is nested in it); in every LATER frame, the whole
@@ -1319,10 +1324,10 @@ export const CONTENT_ABS_FLOOR = 5;
 export const BLOCK_COUNT_ABS_FLOOR = 1;
 export const absFloorOf = (measure: string): number => (/shownBlocks@(?:state5|settled)$/.test(measure) ? BLOCK_COUNT_ABS_FLOOR : CONTENT_ABS_FLOOR);
 
-/** The content-size rows the gate always needs, on both sides in every run: these three at state 4 (login-hitch, or per hitch stop). */
-export const REQUIRED_CONTENT = ['serverObjects', 'sceneObjects', 'landblockModelsPlaced'] as const;
+/** The content-size rows the gate always needs, on both sides in every run: these two at state 4 (sceneObjects is excludable, see EXCLUDABLE_CONTENT) (login-hitch, or per hitch stop). */
+export const REQUIRED_CONTENT = ['serverObjects', 'landblockModelsPlaced'] as const;
 const requiredContentOf = (k: string): string | null => {
-  const m = /^content\.(?:.+\.)?(serverObjects|sceneObjects|landblockModelsPlaced)@state4$/.exec(k);
+  const m = /^content\.(?:.+\.)?(serverObjects|landblockModelsPlaced)@state4$/.exec(k);
   return m ? m[1] : null;
 };
 
@@ -1336,7 +1341,7 @@ const requiredContentOf = (k: string): string | null => {
  *  - otherwise: not comparable when its largest and smallest value over all runs of both sides differ by more than
  *    `contentTolerance` of the largest AND by at least CONTENT_ABS_FLOOR (5) objects.
  * Zero runs on either side is not comparable.
- * The state-4 contentSize rows (serverObjects, sceneObjects, landblockModelsPlaced) are never excluded: each must be measured on
+ * The state-4 contentSize rows (serverObjects, landblockModelsPlaced) are never excluded: each must be measured on
  * both sides in every run, or the comparison is not comparable. Unequal run counts are a warning.
  */
 export function compareRuns(a: RunMeasures[], b: RunMeasures[], contentTolerance = 0.10, names: [string, string] = ['A', 'B'], gate: CompareGate = 'default'): CompareResult {
@@ -1364,8 +1369,9 @@ export function compareRuns(a: RunMeasures[], b: RunMeasures[], contentTolerance
       const hi = all.length ? Math.max(...all.map(Math.abs)) : 0;
       row.spread = all.length === 0 ? null : hi === 0 ? 0 : (Math.max(...all) - Math.min(...all)) / hi;
       if (all.length > 0 && EXCLUDABLE_CONTENT.test(k)) {
-        if (av.length === 0) row.excludedBy = names[0];
-        else if (bv.length === 0) row.excludedBy = names[1];
+        // Excluded only when the OTHER side measured it in every run: a row one side lacks and the other has in only some runs is a run that failed to measure it.
+        if (av.length === 0 && bv.length === b.length) row.excludedBy = names[0];
+        else if (bv.length === 0 && av.length === a.length) row.excludedBy = names[1];
       }
     }
     return row;

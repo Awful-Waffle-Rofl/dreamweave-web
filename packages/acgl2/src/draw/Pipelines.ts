@@ -1,0 +1,147 @@
+/**
+ * The standard pipeline table (program + fixed-function state) a draw list's `pipeline` field indexes.
+ * The states mirror MaterialFactory.surfaceDrawState (retail's D3DPolyRender::SetSurface):
+ *   opaque  no blend, depth test + write                           (u_pass 0)
+ *   clip    blend ONE / INV_SRC_ALPHA, alpha test, depth write     (u_pass 1; the clip list, drawn after opaque)
+ *   alpha   blend SRC_ALPHA / INV_SRC_ALPHA, depth test, no write  (u_pass 2; the alpha list, drawn last)
+ *   punchMark  the doorway polygon at its real depth, depth test LEQUAL (u_pass 1), colour and depth writes off, writes the stencil bit where it passes
+ *   punch   colour writes off, depth ALWAYS + write at the far plane, only where the stencil bit is set (depth-only: erases the terrain's depth inside a doorway the terrain does not hide)
+ *   land    like opaque, with the land program
+ *   cell    like opaque, with the `cell` program (env-cell geometry; see PIPE_CELL)
+ * Additive surfaces (dst ONE) are a per-surface blend: the world model adds pipelines for them in M1-5. All cull back faces
+ * (the arena's winding is already acgl2's CCW-front: see the winding contract in the README); `land` too.
+ */
+import { PORTAL_PUNCH_STENCIL_BIT } from '@ac/world-geom';
+import type { ProgramSet } from '../gl/ProgramSet.js';
+import type { ExecPipeline } from './Executor.js';
+import { PASS_CLIP_A2C } from '../shaders/common.js';
+
+export const PIPE_MESH_OPAQUE = 0;
+export const PIPE_MESH_CLIP = 1;
+export const PIPE_MESH_ALPHA = 2;
+export const PIPE_PUNCH = 3;
+export const PIPE_LAND = 4;
+/**
+ * The punch's MARK pass: the portal polygon at its real depth, depth test LEQUAL against the terrain (fdf0e334's mark kept three's LEQUAL default, so a doorway coplanar with the terrain still marks), a stencil bit written where it passes, nothing else (see shaders/punch.ts).
+ * Slot 5 was an opaque LEQUAL mesh pipeline for a surface redrawn at a punch's own depth; the retail punch is at the far plane (ALWAYS), so nothing drew at its depth and nothing emitted it.
+ */
+export const PIPE_PUNCH_MARK = 5;
+/**
+ * The other blend factors SetSurface can pick for a delayed (alpha-list) batch, each an alpha-list pipeline (u_pass 2, depth test, no
+ * depth write): Alpha|Additive = SRCALPHA/ONE, Additive alone = ONE/ONE, InvAlpha = INVSRCALPHA/SRCALPHA, InvAlpha|Additive = INVSRCALPHA/ONE.
+ * `alphaPipelineFor` maps surfaceDrawState's (src, dst) onto them.
+ */
+export const PIPE_MESH_ALPHA_ADD = 6;
+export const PIPE_MESH_ADD_ONE = 7;
+export const PIPE_MESH_INVALPHA = 8;
+export const PIPE_MESH_INVALPHA_ADD = 9;
+/**
+ * Env-cell geometry (the `cell` program, opaque pass): baked vertex colour + ambient + dynamic point lights, no sun, drawn UNCLIPPED (retail's
+ * draw has no clip plane; the owner's "match retail" ruling). Same fixed-function state as PIPE_MESH_OPAQUE. A cell's clip or alpha batches take
+ * `{ ...table[PIPE_CELL], pass: 1 | 2, blend: ... }` the way the mesh pipelines do.
+ */
+export const PIPE_CELL = 10;
+/**
+ * The cell program's clip and alpha-list variants (`{ ...table[PIPE_CELL], pass, blend }`): a cell batch row keeps its SURFACE pipeline in `ModelLib.batches`
+ * (a cell mesh and a model share the surface path), and the world's cell draw maps it through `CELL_PIPELINE_OF`.
+ */
+export const PIPE_CELL_CLIP = 11;
+export const PIPE_CELL_ALPHA = 12;
+export const PIPE_CELL_ALPHA_ADD = 13;
+export const PIPE_CELL_ADD_ONE = 14;
+export const PIPE_CELL_INVALPHA = 15;
+export const PIPE_CELL_INVALPHA_ADD = 16;
+/**
+ * The sun-shadow caster draw (M6, `ShadowPass`): the `shadow` program into the host's cascade map, depth test + write, colour off, no cull. PIPE_SHADOW_CLIP alpha-tests (u_pass 1).
+ */
+export const PIPE_SHADOW = 17;
+export const PIPE_SHADOW_CLIP = 18;
+export const PIPELINE_COUNT = 19;
+
+/** Surface pipeline (a `ModelLib.batches` row) -> the cell program's pipeline for the same blend; a pipeline with no cell variant maps to itself. */
+export const CELL_PIPELINE_OF: Int32Array = (() => {
+  const m = new Int32Array(PIPELINE_COUNT);
+  for (let i = 0; i < PIPELINE_COUNT; i++) m[i] = i;
+  m[PIPE_MESH_OPAQUE] = PIPE_CELL; m[PIPE_MESH_CLIP] = PIPE_CELL_CLIP; m[PIPE_MESH_ALPHA] = PIPE_CELL_ALPHA;
+  m[PIPE_MESH_ALPHA_ADD] = PIPE_CELL_ALPHA_ADD; m[PIPE_MESH_ADD_ONE] = PIPE_CELL_ADD_ONE;
+  m[PIPE_MESH_INVALPHA] = PIPE_CELL_INVALPHA; m[PIPE_MESH_INVALPHA_ADD] = PIPE_CELL_INVALPHA_ADD;
+  return m;
+})();
+
+/** What `makeStandardPipelines` takes beyond the standard program set (each set is absent until the frame that wants it has its variants linked, see Acgl2.fadeProgramsReady / swayProgramsReady). */
+export interface PipelineOptions {
+  /** V4: the detail-fade variants (`meshFade`, `meshMultiFade`, `cellFade`, `cellMultiFade`): the Executor binds them for records with a fade code. */
+  fadePrograms?: ProgramSet | null;
+  /**
+   * V5: the foliage-sway variants (`meshSway`, `meshMultiSway`, `shadowSway`, and `meshFadeSway` / `meshMultiFadeSway` once linked) stand in for `mesh`, `meshMulti`, `shadow` and the fade
+   * pair. Passed only while the host's `foliage` switch is on and the set is linked, so with it off the table is today's, program for program. A fade variant the set lacks (the fade+sway
+   * pair is built only when the fade is wanted too) falls back to V4's plain fade program, so a fading part is never left without one.
+   */
+  swayPrograms?: ProgramSet | null;
+}
+
+export function makeStandardPipelines(gl: WebGL2RenderingContext, programs: ProgramSet, opts: PipelineOptions = {}): ExecPipeline[] {
+  const fadePrograms = opts.fadePrograms ?? null, sway = opts.swayPrograms ?? null;
+  const mesh = sway?.programs.get('meshSway') ?? programs.get('mesh');
+  const meshMulti = sway?.programs.get('meshMultiSway') ?? programs.programs.get('meshMulti');
+  const punch = programs.get('punch');
+  const punchMulti = programs.programs.get('punchMulti');
+  const shadow = sway?.programs.get('shadowSway') ?? programs.get('shadow');
+  const cell = programs.get('cell');
+  const cellMulti = programs.programs.get('cellMulti');
+  // V4's fade variants (their own program set, absent until the first fade frame asks for them and they link, see Acgl2.fadeProgramsReady): the Executor binds them for records with a fade code.
+  const meshFade = sway?.programs.get('meshFadeSway') ?? fadePrograms?.programs.get('meshFade'), meshMultiFade = sway?.programs.get('meshMultiFadeSway') ?? fadePrograms?.programs.get('meshMultiFade');
+  const cellFade = fadePrograms?.programs.get('cellFade'), cellMultiFade = fadePrograms?.programs.get('cellMultiFade');
+  // Retail's Z compare is DEPTHTEST_LESS ("zfuncVal" in SetSurface @ 0059c4d0 is .data 0x820e1c = 2 = LESS, never written;
+  // MaterialFactory.surfaceMaterialState reads it the same way). The punch is the one ALWAYS pass (below).
+  const base = { depthTest: true, depthWrite: true, depthFunc: gl.LESS, cullBack: true, colorWrite: true, blend: null } as const;
+  const out: ExecPipeline[] = [];
+  out[PIPE_MESH_OPAQUE] = { ...base, program: mesh, programMulti: meshMulti, programFade: meshFade, programMultiFade: meshMultiFade, pass: 0 };
+  out[PIPE_MESH_CLIP] = { ...base, program: mesh, programMulti: meshMulti, programFade: meshFade, programMultiFade: meshMultiFade, pass: 1, blend: { src: gl.ONE, dst: gl.ONE_MINUS_SRC_ALPHA } };
+  out[PIPE_MESH_ALPHA] = { ...base, program: mesh, programMulti: meshMulti, programFade: meshFade, programMultiFade: meshMultiFade, pass: 2, depthWrite: false, blend: { src: gl.SRC_ALPHA, dst: gl.ONE_MINUS_SRC_ALPHA } };
+  // Retail's portal punch (DrawPortalPolyInternal @ 0059bc90): DEPTHTEST_ALWAYS with depth write on, and the program puts every vertex at the far plane (shaders/punch.ts): the terrain's depth is erased inside the doorway.
+  // Retail runs the erase alone (its per-land-cell order lets nearer terrain draw over a doorway behind it); acgl2 draws all terrain first, so the erase is held to the pixels the mark pass set,
+  // the way the pre-acgl2 build's two-pass punch was (world/PortalPunch.ts at fdf0e334): a doorway the terrain hides erases nothing. Without a stencil buffer (an offscreen target) the test passes everywhere: the single pass.
+  const bit = PORTAL_PUNCH_STENCIL_BIT;
+  out[PIPE_PUNCH_MARK] = { ...base, program: punch, programMulti: punchMulti, pass: 1, colorWrite: false, depthWrite: false, depthFunc: gl.LEQUAL, stencil: { func: gl.ALWAYS, ref: bit, funcMask: bit, writeMask: bit, zpass: gl.REPLACE } };
+  out[PIPE_PUNCH] = { ...base, program: punch, programMulti: punchMulti, pass: 0, colorWrite: false, depthFunc: gl.ALWAYS, stencil: { func: gl.EQUAL, ref: bit, funcMask: bit, writeMask: 0xff, zpass: gl.KEEP } };
+  out[PIPE_CELL] = { ...base, program: cell, programMulti: cellMulti, pass: 0 };
+  out[PIPE_LAND] = { ...base, program: programs.get('land'), pass: 0 };
+  out[PIPE_SHADOW] = { ...base, program: shadow, pass: 0, colorWrite: false, cullBack: false };
+  out[PIPE_SHADOW_CLIP] = { ...base, program: shadow, pass: 1, colorWrite: false, cullBack: false };
+  const alphaBase = { ...base, program: mesh, programMulti: meshMulti, programFade: meshFade, programMultiFade: meshMultiFade, pass: 2, depthWrite: false } as const;
+  out[PIPE_MESH_ALPHA_ADD] = { ...alphaBase, blend: { src: gl.SRC_ALPHA, dst: gl.ONE } };
+  out[PIPE_MESH_ADD_ONE] = { ...alphaBase, blend: { src: gl.ONE, dst: gl.ONE } };
+  out[PIPE_MESH_INVALPHA] = { ...alphaBase, blend: { src: gl.ONE_MINUS_SRC_ALPHA, dst: gl.SRC_ALPHA } };
+  out[PIPE_MESH_INVALPHA_ADD] = { ...alphaBase, blend: { src: gl.ONE_MINUS_SRC_ALPHA, dst: gl.ONE } };
+  // The cell program's variants: the same state as the mesh pipeline of the same blend, with the cell program.
+  const cellOf = (meshPipe: number): ExecPipeline => ({ ...out[meshPipe], program: cell, programMulti: cellMulti, programFade: cellFade, programMultiFade: cellMultiFade });
+  for (const mp of [PIPE_MESH_CLIP, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_ADD_ONE, PIPE_MESH_INVALPHA, PIPE_MESH_INVALPHA_ADD]) out[CELL_PIPELINE_OF[mp]] = cellOf(mp);
+  return out;
+}
+
+/** The alpha-list pipeline for a surface's D3DBlend (src, dst) pair (world-geom surfaceDrawState: Zero 1, One 2, SrcAlpha 5, InvSrcAlpha 6). */
+export function alphaPipelineFor(src: number, dst: number): number {
+  if (src === 5) return dst === 2 ? PIPE_MESH_ALPHA_ADD : PIPE_MESH_ALPHA;
+  if (src === 2) return PIPE_MESH_ADD_ONE;
+  return dst === 2 ? PIPE_MESH_INVALPHA_ADD : PIPE_MESH_INVALPHA;
+}
+
+/**
+ * The `foliage` effect's table (old foliage/a2c.ts at 95ea11c5): the standard table with the two CLIP pipelines (mesh and cell, `PIPE_MESH_CLIP` and `PIPE_CELL_CLIP`) swapped for their
+ * alpha-to-coverage variants, every other entry the same object. The variant is the same program with `u_pass` 3 (so no extra program is compiled or bound; the `gl_DrawID` variant of the
+ * program has the same branch), SAMPLE_ALPHA_TO_COVERAGE on, and the blend of a2c.ts's `blendDst = ZeroFactor`: ONE / ZERO for the colour. Retail's ONE / INV_SRC_ALPHA would add the
+ * background twice at an edge (the covered samples keep `dst * (1 - a)`, the uncovered keep all of `dst`); inside the leaf the sharpened alpha is 1 and INV_SRC_ALPHA is 0 already, so ZERO
+ * changes only the edge.
+ * Deviation: the ALPHA channel keeps the destination's (ZERO / ONE). The old build's blend had no separate alpha factors, so its ZERO applied to alpha too and an edge sample was written with
+ * the sharpened alpha (< 1); retail's own ONE / INV_SRC_ALPHA leaves the target's alpha at a + (1 - a) * 1 = 1. The world canvas is `alpha: true, premultipliedAlpha: true`, so a
+ * partial alpha written there is a (hypothesised, not measured) fringe against the page behind it; keeping the destination's alpha costs nothing and leaves the canvas as retail's blend does.
+ * Only for a multisampled target (`Acgl2.worldPipelines`): into one sample GL ignores alpha-to-coverage, the ONE / ZERO blend ignores the output alpha and the cut-out would draw as a hard edge dilated by about half a pixel (the discard is only at coverage 0).
+ */
+export function makeA2cPipelines(gl: WebGL2RenderingContext, std: readonly ExecPipeline[]): ExecPipeline[] {
+  const out = std.slice();
+  for (const p of [PIPE_MESH_CLIP, PIPE_CELL_CLIP]) {
+    out[p] = { ...std[p], pass: PASS_CLIP_A2C, alphaToCoverage: true, blend: { src: gl.ONE, dst: gl.ZERO, srcA: gl.ZERO, dstA: gl.ONE } };
+  }
+  return out;
+}

@@ -5,7 +5,7 @@
  * Retail draws a building's rooms for an outdoor viewer through PView::DrawPortal @ 005a5ab0 -> ConstructView
  * (CBldPortal) @ 005a59a0, which clips the doorway polygon to the view, and then floods ConstructView (CEnvCell)
  * @ 005a57b0 from the doorway's cell through the cell portals that are on screen, narrowing the view at each step
- * (the same walk scene/IndoorView.ts floodIndoorView does for a camera INSIDE a cell). Only the cells it reaches draw.
+ * (the same walk portalFlood.ts floodIndoorView does for a camera INSIDE a cell). Only the cells it reaches draw.
  * Our outdoor path shows every stab cell of an open gate and holds each one to the shared punch stencil bit, so a
  * wall or a piece of furniture in a room the walk would never reach still goes down the draw list and writes nothing
  * (the 169 interior objects of the Holtburg town view that reach zero pixels, 2026-12-06 visibility census).

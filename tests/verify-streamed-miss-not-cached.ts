@@ -4,12 +4,11 @@
  * the next use reads again and finds it. A file that is genuinely absent
  * (no miss recorded) is still cached as absent.
  *   - PaperdollPoser: else the paperdoll shows the live pose all session;
- *   - ExamineFigurePoser: else every examine of that creature shows its live pose;
+ *   - ExamineFigurePoser: else every examine of that creature is posed with the live frames;
  *   - GameUI.paperdollClickMap: else drops onto the paperdoll do nothing all session.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
 import { noteDatMiss } from '../packages/dat-parser/src/streaming/DatMiss.js';
 import { PaperdollPoser } from '../packages/renderer/src/ui/ChargenViewAnimation.js';
 import { ExamineFigurePoser } from '../packages/renderer/src/ui/ExamineFigurePose.js';
@@ -31,24 +30,24 @@ describe('posers don\'t cache a streamed miss', () => {
     const poser = new PaperdollPoser(fakeDb(state));
     const did = poser.animationDid(1);
     expect(did).not.toBe(0);
-    poser.pose(new THREE.Group(), 1);
-    poser.pose(new THREE.Group(), 1);
+    poser.framesFor(1);
+    poser.framesFor(1);
     expect(state.reads.filter((r) => r === did)).toHaveLength(2); // retried
     state.streamingMiss = false;
-    poser.pose(new THREE.Group(), 1);
-    poser.pose(new THREE.Group(), 1);
+    poser.framesFor(1);
+    poser.framesFor(1);
     expect(state.reads.filter((r) => r === did)).toHaveLength(3); // absent for real: cached after one read
   });
 
   it('ExamineFigurePoser reads the motion table again after a miss; a real absence is cached', () => {
     const state = { streamingMiss: true, reads: [] as number[] };
     const poser = new ExamineFigurePoser(fakeDb(state));
-    poser.pose(new THREE.Group(), 0x09000001);
-    poser.pose(new THREE.Group(), 0x09000001);
+    poser.restFrames(0x09000001);
+    poser.restFrames(0x09000001);
     expect(state.reads.filter((r) => r === 0x09000001)).toHaveLength(2);
     state.streamingMiss = false;
-    poser.pose(new THREE.Group(), 0x09000001);
-    poser.pose(new THREE.Group(), 0x09000001);
+    poser.restFrames(0x09000001);
+    poser.restFrames(0x09000001);
     expect(state.reads.filter((r) => r === 0x09000001)).toHaveLength(3);
   });
 });
@@ -91,24 +90,26 @@ describe.skipIf(!hasPortal)('GameUI.paperdollClickMap retries after a streamed m
 });
 
 describe('barber preview rebuilds once a missed file lands', () => {
-  // UX.chargen-preview-no-placeholder — and the model built across the miss is never drawn (no white face).
-  it('a model built across a streamed miss is held, rebuilt and drawn on arrival; a clean build is reused', async () => {
+  // UX.chargen-preview-no-placeholder — and the look built across the miss is never drawn (no white face).
+  it('a look built across a streamed miss is held, rebuilt and drawn on arrival; a clean build is reused', async () => {
     const { barberPreviewRenderer } = await import('../packages/renderer/src/ui/BarberPanel.js');
     const { noteDatMissResolved, DAT_ARRIVAL_COALESCE_MS } = await import('../packages/dat-parser/src/streaming/DatMiss.js');
     let builds = 0; let missing = true; let renders = 0;
+    const LOOK = { setupId: 0x02000001, partChanges: new Map(), perPartTextureOverrides: new Map(), paletteColors: [] };
+    const view = {
+      closed: false, setFigure: () => true, setPose: () => true, setCamera() {}, setLight() {}, close() {}, setPartLighting: () => true,
+      draw: () => { renders++; return true; },
+    };
     const host = {
-      characterModelBuilder: { buildCharacterModel: () => { builds++; if (missing) noteDatMiss(); return new THREE.Group(); } },
-      renderer: {
-        getRenderTarget: () => null, getClearAlpha: () => 1, setClearAlpha() {}, setRenderTarget() {}, clear() {},
-        render() { renders++; }, readRenderTargetPixels() {},
-      },
+      characterModelBuilder: { buildCharacterLook: () => { builds++; if (missing) noteDatMiss(); return LOOK; } },
+      creatureViews: { open: () => view },
     } as never;
     const canvas = { width: 2, height: 2, isConnected: true, getContext: () => null } as unknown as HTMLCanvasElement;
     const model = { viewRevision: 1, view: { heading: 0 }, heritage: 1, gender: 1, appearanceInfo: () => ({}), previewSetupId: 0, camera: [0, -0.65, 1.7] } as never;
     const draw = barberPreviewRenderer(host);
     draw(canvas, model);
     expect(builds).toBe(1);
-    expect(renders).toBe(0); // the build missed: nothing incomplete is drawn
+    expect(renders).toBe(0); // the look missed: nothing incomplete is drawn
     missing = false;
     noteDatMissResolved();
     await new Promise((r) => setTimeout(r, DAT_ARRIVAL_COALESCE_MS + 30));

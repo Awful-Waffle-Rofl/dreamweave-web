@@ -16,7 +16,6 @@
  * Drives the shipped TextureSamplerPrefs, SkyboxRenderer and ObjectLights.
  */
 import { afterEach, describe, expect, it } from 'vitest';
-import * as THREE from 'three';
 import { eraClientRules } from '../packages/renderer/src/era/EraFeatures.js';
 import { eraProfile } from '../packages/renderer/src/era/EraProfiles.js';
 import { textureFilteringOption } from '../packages/renderer/src/era/EraWorldRules.js';
@@ -24,28 +23,13 @@ import {
   TextureSamplerPrefs, TEXTURE_FILTERING, SHARP_MIP_LOD_BIAS, fixedSamplerFilters, samplerFilters,
   type TextureFilteringMode,
 } from '../packages/renderer/src/models/TextureSamplerPrefs.js';
-import { eraLightColor, lightColourRule } from '../packages/renderer/src/models/RetailLighting.js';
+import { eraLightColor, lightColourRule } from '@ac/world-geom/lightingMath.js';
 import { SkyboxRenderer } from '../packages/renderer/src/effects/SkyboxRenderer.js';
-import { initObjectLights } from '../packages/renderer/src/effects/ObjectLights.js';
 import type { LightInfo } from '../packages/dat-parser/src/file-types/SetupModel.js';
 
 const R1999 = eraClientRules(eraProfile('ac1999-retail'));
 const EOR = eraClientRules(eraProfile('eor'));
 const DM = eraClientRules(eraProfile('classic-dereth'));
-
-/** A world texture as TextureManager.getTexture makes it (trilinear, mipmapped). */
-function worldTexture(size = 64): THREE.DataTexture {
-  const tex = new THREE.DataTexture(new Uint8Array(size * size * 4), size, size, THREE.RGBAFormat);
-  tex.magFilter = THREE.LinearFilter;
-  tex.minFilter = THREE.LinearMipmapLinearFilter;
-  tex.generateMipmaps = true;
-  return tex;
-}
-
-/** A landscape alpha map as TerrainRenderer makes it (a bare DataTexture: generateMipmaps off). */
-function alphaMap(size = 64): THREE.DataTexture {
-  return new THREE.DataTexture(new Uint8Array(size * size * 4), size, size, THREE.RGBAFormat);
-}
 
 describe('the era rules', () => {
   it('1999 fixes bilinear without mips and white lights; end of retail and Dark Majesty keep the prefs and colour', () => {
@@ -62,73 +46,50 @@ describe('the era rules', () => {
 
 describe('TextureSamplerPrefs: the era sampling rule', () => {
   it('prefs (end of retail / Dark Majesty): every filtering choice is unchanged and mips stay on', () => {
-    const bias = { value: 0 };
-    const p = new TextureSamplerPrefs(bias);
+    const p = new TextureSamplerPrefs();
     p.setMaxAnisotropy(16);
     expect(p.samplingRule).toBe('prefs');
     expect(p.setSamplingRule('prefs')).toBe(false);
-    const env = p.register(worldTexture(), 'environment');
-    const land = p.register(worldTexture(512), 'landscape', undefined, { landscape: { uvCells: 8, baseTexSize: 1024 } });
-    const alpha = p.register(alphaMap(), 'landscapeAlpha');
     for (const mode of [0, 1, 2, 3] as TextureFilteringMode[]) {
       p.set({ textureFiltering: mode });
       const f = samplerFilters(mode, 16);
-      for (const t of [env, land, alpha]) {
-        expect(t.minFilter).toBe(f.minFilter);
-        expect(t.magFilter).toBe(f.magFilter);
-        expect(t.anisotropy).toBe(f.anisotropy);
-      }
-      // The mip setting each creator gave stays: nothing in these eras gains or loses a chain.
-      expect(env.generateMipmaps).toBe(true);
-      expect(land.generateMipmaps).toBe(true);
-      expect(alpha.generateMipmaps).toBe(false);
-      expect(bias.value).toBe(mode === TEXTURE_FILTERING.SHARP ? SHARP_MIP_LOD_BIAS : 0);
+      expect(p.effectiveMipFilter()).toBe(f.mipFilter);
+      expect(p.effectiveAnisotropy()).toBe(f.anisotropy);
+      expect(p.mipLodBias).toBe(mode === TEXTURE_FILTERING.SHARP ? SHARP_MIP_LOD_BIAS : 0);
     }
-    // The retail default (Trilinear) is LinearMipmapLinear.
+    // The retail default (Trilinear) keeps linear mips; Bilinear demotes them to point.
     p.set({ textureFiltering: TEXTURE_FILTERING.TRILINEAR });
-    expect(env.minFilter).toBe(THREE.LinearMipmapLinearFilter);
+    expect(p.effectiveMipFilter()).toBe('linear');
+    p.set({ textureFiltering: TEXTURE_FILTERING.BILINEAR });
+    expect(p.effectiveMipFilter()).toBe('nearest');
   });
 
-  it('bilinearNoMips (1999): bilinear min + mag, no mip chain, anisotropy 1, no LOD bias, whatever was stored', () => {
-    const bias = { value: 0 };
-    const p = new TextureSamplerPrefs(bias);
+  it('bilinearNoMips (1999): no mip chain, anisotropy 1, no LOD bias, whatever was stored', () => {
+    const p = new TextureSamplerPrefs();
     p.setMaxAnisotropy(16);
     p.set({ textureFiltering: TEXTURE_FILTERING.SHARP }); // a value an end-of-retail session stored
-    const before = p.register(worldTexture(), 'environment');
-    expect(bias.value).toBe(SHARP_MIP_LOD_BIAS);
+    expect(p.mipLodBias).toBe(SHARP_MIP_LOD_BIAS);
     expect(p.setSamplingRule('bilinearNoMips')).toBe(true);
     expect(p.samplingRule).toBe('bilinearNoMips');
-    expect(bias.value).toBe(0);
-    // Registered before the rule: re-applied. Registered after: built that way.
-    const env = p.register(worldTexture(), 'environment');
-    const land = p.register(worldTexture(512), 'landscape', undefined, { landscape: { uvCells: 8, baseTexSize: 1024 } });
-    const alpha = p.register(alphaMap(), 'landscapeAlpha');
-    const check = (t: THREE.Texture) => {
-      expect(t.minFilter).toBe(THREE.LinearFilter);
-      expect(t.magFilter).toBe(THREE.LinearFilter);
-      expect(t.anisotropy).toBe(1);
-      expect(t.generateMipmaps).toBe(false);
+    expect(p.mipLodBias).toBe(0);
+    const check = () => {
+      expect(p.effectiveMipFilter()).toBe('none');
+      expect(p.effectiveAnisotropy()).toBe(1);
     };
-    for (const t of [before, env, land, alpha]) check(t);
-    // A clone (TerrainRenderer.cellLayoutClone / coarseClone) copies the mip flag and is registered too.
-    const clone = env.clone();
-    clone.generateMipmaps = true;
-    p.register(clone, 'environment');
-    check(clone);
+    check();
     // The Config choice no longer reaches the samplers, and the stored value is kept.
     for (const mode of [0, 1, 2, 3] as TextureFilteringMode[]) {
       p.set({ textureFiltering: mode });
-      for (const t of [env, land, alpha]) check(t);
-      expect(bias.value).toBe(0);
+      check();
+      expect(p.mipLodBias).toBe(0);
       expect(p.textureFiltering).toBe(mode);
     }
     p.set({ textureFiltering: TEXTURE_FILTERING.ANISOTROPIC });
     p.setMaxAnisotropy(8);
-    check(env);
-    // The detail levels still apply (1999 had its own texture-resolution choices).
-    p.set({ environmentTextureDetail: 3 });
-    expect((env.image as { width: number }).width).toBeLessThan(64);
+    p.setAnisotropyBoost(true);
+    check();
     expect(fixedSamplerFilters('prefs')).toBeNull();
+    expect(fixedSamplerFilters('bilinearNoMips')).toEqual({ mipFilter: 'none', anisotropy: 1 });
   });
 });
 
@@ -141,7 +102,11 @@ const sky = (dirColor: number, ambColor: number): SkyboxRenderer => {
   s.update(0.8);
   return s;
 };
-const lights = (s: SkyboxRenderer) => s as unknown as { sunLight: THREE.DirectionalLight; ambientLight: THREE.AmbientLight };
+/** The light tick's output as the lights record holds it (raw colour 0..1, level kept apart), shaped as the old three lights were read. */
+const lights = (s: SkyboxRenderer) => ({
+  sunLight: { color: { toArray: () => Array.from(s.lights.sunColor) }, intensity: s.lights.sunIntensity },
+  ambientLight: { color: { toArray: () => Array.from(s.lights.ambientColor) }, intensity: s.lights.ambientIntensity },
+});
 
 function light(over: Partial<LightInfo> = {}): LightInfo {
   return {
@@ -154,8 +119,8 @@ describe('light colour: white at its own level on 1999, the DAT colour elsewhere
   afterEach(() => { lightColourRule.value = 'rgb'; });
 
   it('eraLightColor: the raw bytes under rgb, white under intensityOnly', () => {
-    expect(eraLightColor(0xffc89664, 'rgb').toArray()).toEqual([0xc8 / 255, 0x96 / 255, 0x64 / 255]);
-    expect(eraLightColor(0xffc89664, 'intensityOnly').toArray()).toEqual([1, 1, 1]);
+    expect(eraLightColor(0xffc89664, 'rgb')).toEqual([0xc8 / 255, 0x96 / 255, 0x64 / 255]);
+    expect(eraLightColor(0xffc89664, 'intensityOnly')).toEqual([1, 1, 1]);
   });
 
   it('the sun and ambient: the 1999 region\'s 0xDCDCDC (and a tinted day) draw white at the DAT level on 1999 only', () => {
@@ -169,26 +134,13 @@ describe('light colour: white at its own level on 1999, the DAT colour elsewhere
       for (const r of [EOR, DM]) {
         lightColourRule.value = r.world.lightColour;
         const b = lights(sky(dir, amb));
-        expect(b.sunLight.color.toArray()).toEqual(eraLightColor(dir, 'rgb').toArray());
-        expect(b.ambientLight.color.toArray()).toEqual(eraLightColor(amb, 'rgb').toArray());
+        expect(b.sunLight.color.toArray()).toEqual(eraLightColor(dir, 'rgb'));
+        expect(b.ambientLight.color.toArray()).toEqual(eraLightColor(amb, 'rgb'));
         expect(b.sunLight.intensity).toBeCloseTo(0.8, 6);
         expect(b.ambientLight.intensity).toBeCloseTo(0.4, 6);
       }
     }
   });
 
-  it('object lights: a torch is white at its intensity on 1999, its colour elsewhere', () => {
-    lightColourRule.value = R1999.world.lightColour;
-    const [w] = initObjectLights(new THREE.Group(), [light()], false, null);
-    expect(w.color.toArray()).toEqual([1, 1, 1]);
-    expect(w.intensity).toBe(3);
-    for (const r of [EOR, DM]) {
-      lightColourRule.value = r.world.lightColour;
-      const [c] = initObjectLights(new THREE.Group(), [light()], true, null);
-      expect(c.color.r).toBeCloseTo(0xc8 / 255, 6);
-      expect(c.color.g).toBeCloseTo(0x96 / 255, 6);
-      expect(c.color.b).toBeCloseTo(0x64 / 255, 6);
-      expect(c.intensity).toBe(3);
-    }
-  });
+  // Object lights (a torch white at its intensity on 1999, its colour elsewhere): acgl2 builds them now, pinned in tests/verify-acgl2-object-lights.ts.
 });

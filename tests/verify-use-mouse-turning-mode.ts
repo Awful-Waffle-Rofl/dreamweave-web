@@ -16,7 +16,6 @@
  * Drives the real CameraController / MovementSync / WorldRightClick.
  */
 import { describe, it, expect, beforeEach, afterEach, afterAll } from 'vitest';
-import * as THREE from 'three';
 import { loadDomWindow, restoreDomGlobals } from './_harness/dom.js';
 import { GameActionType, parseMoveToStatePayload } from '@ac/network';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
@@ -44,7 +43,7 @@ describe('Use Mouse Turning — the mouse buttons and the turn (real DOM events)
     for (const key of GLOBALS) { if (!(key in saved)) saved[key] = g[key]; g[key] = key === 'window' ? domWindow : domWindow[key]; }
     domWindow.document.body.innerHTML = '<canvas></canvas><div id="panel"></div>';
     canvas = domWindow.document.querySelector('canvas');
-    c = new CameraController(new THREE.PerspectiveCamera());
+    c = new CameraController();
     c.frameRate.push(1 / 60);
     t = 100;
     c.clock = () => t; // advanced explicitly by step()
@@ -263,7 +262,7 @@ describe('left clicks and mouse-look toggles: MoveToStates only where retail sen
     // A fresh root each test: controllers bound in earlier tests keep their listeners on it.
     domWindow.document.body.innerHTML = '<div id="root"><canvas></canvas></div>';
     canvas = domWindow.document.querySelector('canvas');
-    c = new CameraController(new THREE.PerspectiveCamera());
+    c = new CameraController();
     c.bind(domWindow.document.getElementById('root'));
     const out: Uint8Array[] = [];
     sent = out;

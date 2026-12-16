@@ -1291,11 +1291,11 @@ export async function deleteObjects(page: Page, guids: number[]): Promise<number
 export async function deleteSpawnsNear(page: Page, wcids: readonly number[], radius = 40): Promise<number> {
   const guids = await page.evaluate(([ws, r]) => {
     const ac = (window as any).__ac;
-    const p = ac?.playerModel?.position;
+    const p = ac?.selfPos;
     const out: number[] = [];
     for (const [guid, o] of ac?.serverObjectManager?.getAllObjects?.() ?? []) {
       if ((guid >>> 0) < 0x80000000 || !(ws as number[]).includes(o.weenieClassId)) continue;
-      const m = o.mesh?.position;
+      const m = o.record ? { x: o.record.pos[0], z: o.record.pos[2] } : undefined;
       if (p && m && Math.hypot(m.x - p.x, m.z - p.z) > (r as number)) continue;
       out.push(guid >>> 0);
     }

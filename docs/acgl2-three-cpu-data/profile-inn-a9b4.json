@@ -1,0 +1,1689 @@
+{
+ "arm": "acgl2-threeoff",
+ "time": "live",
+ "frames": 960,
+ "self": [
+  {
+   "fn": "readPixels :0",
+   "msPerFrame": 6.268
+  },
+  {
+   "fn": "updateMatrixWorld chunk-GB642ZPA.js:7337",
+   "msPerFrame": 0.376
+  },
+  {
+   "fn": "updateMatrixWorldSkippingHidden HiddenSubtreeMatrixSkip.ts:59",
+   "msPerFrame": 0.275
+  },
+  {
+   "fn": "walkChildren creatureWalk.ts:55",
+   "msPerFrame": 0.252
+  },
+  {
+   "fn": "(program) :0",
+   "msPerFrame": 0.154
+  },
+  {
+   "fn": "queryBox CollisionGrid.ts:63",
+   "msPerFrame": 0.149
+  },
+  {
+   "fn": "wants objectFeed.ts:611",
+   "msPerFrame": 0.14
+  },
+  {
+   "fn": "cullLandscape World.ts:1453",
+   "msPerFrame": 0.125
+  },
+  {
+   "fn": "multiplyMatrices chunk-GB642ZPA.js:5617",
+   "msPerFrame": 0.125
+  },
+  {
+   "fn": "updateOwn HiddenSubtreeMatrixSkip.ts:10",
+   "msPerFrame": 0.124
+  },
+  {
+   "fn": "rayMayHit RaycastBroadPhase.ts:7",
+   "msPerFrame": 0.117
+  },
+  {
+   "fn": "collectWalkableHeights CollisionBSP.ts:441",
+   "msPerFrame": 0.113
+  },
+  {
+   "fn": "findCellContaining DungeonCollision.ts:926",
+   "msPerFrame": 0.11
+  },
+  {
+   "fn": "visitPart World.ts:1352",
+   "msPerFrame": 0.105
+  },
+  {
+   "fn": "setObjectPose DynamicParts.ts:387",
+   "msPerFrame": 0.104
+  },
+  {
+   "fn": "drawElements :0",
+   "msPerFrame": 0.104
+  },
+  {
+   "fn": "selectLevel SceneryInstancePool.ts:302",
+   "msPerFrame": 0.099
+  },
+  {
+   "fn": "updateGrouped DegradeLod.ts:584",
+   "msPerFrame": 0.084
+  },
+  {
+   "fn": "convert ListFill.ts:408",
+   "msPerFrame": 0.083
+  },
+  {
+   "fn": "updateMatrix chunk-GB642ZPA.js:7314",
+   "msPerFrame": 0.081
+  },
+  {
+   "fn": "veilRootIn index.ts:11",
+   "msPerFrame": 0.077
+  },
+  {
+   "fn": "uniform2i :0",
+   "msPerFrame": 0.063
+  },
+  {
+   "fn": "drawImage :0",
+   "msPerFrame": 0.062
+  },
+  {
+   "fn": "holdAndApply AnimatedEntity.ts:143",
+   "msPerFrame": 0.054
+  },
+  {
+   "fn": "update ParticleSystem.ts:393",
+   "msPerFrame": 0.052
+  },
+  {
+   "fn": "syncFurnitureClip furnitureClip.ts:99",
+   "msPerFrame": 0.051
+  },
+  {
+   "fn": "getFrame PhysicsScriptPlayer.ts:36",
+   "msPerFrame": 0.05
+  },
+  {
+   "fn": "floorCandidates DungeonCollision.ts:2140",
+   "msPerFrame": 0.049
+  },
+  {
+   "fn": "frameStep main.ts:17903",
+   "msPerFrame": 0.048
+  },
+  {
+   "fn": "syncObjectClip objectClip.ts:16",
+   "msPerFrame": 0.047
+  },
+  {
+   "fn": "updateAnimations ServerObjectManager.ts:2508",
+   "msPerFrame": 0.044
+  },
+  {
+   "fn": "setFromRotationMatrix chunk-GB642ZPA.js:6427",
+   "msPerFrame": 0.042
+  },
+  {
+   "fn": "componentOf DungeonCollision.ts:748",
+   "msPerFrame": 0.04
+  },
+  {
+   "fn": "computeSkillFormula SkillSystem.ts:15",
+   "msPerFrame": 0.04
+  },
+  {
+   "fn": "updateLod SceneryInstancePool.ts:180",
+   "msPerFrame": 0.04
+  },
+  {
+   "fn": "applySurfaceCellVisibility buildingGates.ts:116",
+   "msPerFrame": 0.039
+  },
+  {
+   "fn": "visitOne objectFeed.ts:489",
+   "msPerFrame": 0.039
+  },
+  {
+   "fn": "get HiddenSubtreeMatrixSkip.ts:29",
+   "msPerFrame": 0.039
+  },
+  {
+   "fn": "update RemotePhysics.ts:640",
+   "msPerFrame": 0.036
+  },
+  {
+   "fn": "syncBodyToMesh ServerObjectManager.ts:2695",
+   "msPerFrame": 0.035
+  },
+  {
+   "fn": "visit worldParticles.ts:82",
+   "msPerFrame": 0.034
+  },
+  {
+   "fn": "updateInteriorVisibility ServerObjectManager.ts:2147",
+   "msPerFrame": 0.033
+  },
+  {
+   "fn": "updateWorldMatrix chunk-GB642ZPA.js:7365",
+   "msPerFrame": 0.031
+  },
+  {
+   "fn": "cullCells World.ts:1587",
+   "msPerFrame": 0.03
+  },
+  {
+   "fn": "execute Executor.ts:79",
+   "msPerFrame": 0.029
+  },
+  {
+   "fn": "animate main.ts:17543",
+   "msPerFrame": 0.028
+  },
+  {
+   "fn": "update StaticAnimationDriver.ts:60",
+   "msPerFrame": 0.025
+  },
+  {
+   "fn": "placeSphere DynamicParts.ts:636",
+   "msPerFrame": 0.025
+  },
+  {
+   "fn": "animLodUpdate ServerObjectManager.ts:2611",
+   "msPerFrame": 0.024
+  },
+  {
+   "fn": "get inLandCell ParticleSystem.ts:319",
+   "msPerFrame": 0.023
+  },
+  {
+   "fn": "positionOf particleKinematics.ts:455",
+   "msPerFrame": 0.022
+  },
+  {
+   "fn": "syncFromPlayerState GameUI.ts:35676",
+   "msPerFrame": 0.021
+  },
+  {
+   "fn": "inCell PhysicsScriptPlayer.ts:46",
+   "msPerFrame": 0.021
+  },
+  {
+   "fn": "layoutEmitter Particles.ts:799",
+   "msPerFrame": 0.021
+  },
+  {
+   "fn": "refile DynamicParts.ts:656",
+   "msPerFrame": 0.02
+  },
+  {
+   "fn": "pointInsideCellBsp cellContainment.ts:13",
+   "msPerFrame": 0.02
+  },
+  {
+   "fn": "distanceOf World.ts:1709",
+   "msPerFrame": 0.02
+  },
+  {
+   "fn": "(anon) :1",
+   "msPerFrame": 0.019
+  },
+  {
+   "fn": "drawBlock retailDrawOrder.ts:314",
+   "msPerFrame": 0.019
+  },
+  {
+   "fn": "update SpellEffects.ts:74",
+   "msPerFrame": 0.018
+  },
+  {
+   "fn": "onQuaternionChange chunk-GB642ZPA.js:6698",
+   "msPerFrame": 0.018
+  },
+  {
+   "fn": "applyDoorwayRectCull main.ts:2465",
+   "msPerFrame": 0.018
+  },
+  {
+   "fn": "bindTexture :0",
+   "msPerFrame": 0.017
+  },
+  {
+   "fn": "drawAcgl2FrameThreeOff frame.ts:234",
+   "msPerFrame": 0.017
+  },
+  {
+   "fn": "updateHUD GameUI.ts:13108",
+   "msPerFrame": 0.016
+  },
+  {
+   "fn": "consider DatLightBudget.ts:199",
+   "msPerFrame": 0.016
+  },
+  {
+   "fn": "setFillers DatLightBudget.ts:292",
+   "msPerFrame": 0.016
+  },
+  {
+   "fn": "traverse chunk-GB642ZPA.js:7273",
+   "msPerFrame": 0.015
+  },
+  {
+   "fn": "getBaseWith SkillSystem.ts:74",
+   "msPerFrame": 0.014
+  },
+  {
+   "fn": "inLandCell PhysicsScriptPlayer.ts:64",
+   "msPerFrame": 0.014
+  },
+  {
+   "fn": "raycast chunk-GB642ZPA.js:14443",
+   "msPerFrame": 0.014
+  },
+  {
+   "fn": "bufferSubData :0",
+   "msPerFrame": 0.014
+  },
+  {
+   "fn": "build RadarBlips.ts:384",
+   "msPerFrame": 0.014
+  },
+  {
+   "fn": "set HiddenSubtreeMatrixSkip.ts:32",
+   "msPerFrame": 0.013
+  },
+  {
+   "fn": "pointInEnvCell DungeonCollision.ts:967",
+   "msPerFrame": 0.013
+  },
+  {
+   "fn": "sortShadowParts retailDrawOrder.ts:211",
+   "msPerFrame": 0.012
+  },
+  {
+   "fn": "freezeReason ParticleSystem.ts:484",
+   "msPerFrame": 0.012
+  },
+  {
+   "fn": "candidates RaycastBroadPhase.ts:101",
+   "msPerFrame": 0.012
+  },
+  {
+   "fn": "writeRow DynamicParts.ts:508",
+   "msPerFrame": 0.012
+  },
+  {
+   "fn": "draw SquareRadar.ts:561",
+   "msPerFrame": 0.012
+  },
+  {
+   "fn": "updateQuantised AnimatedEntity.ts:123",
+   "msPerFrame": 0.011
+  },
+  {
+   "fn": "texSubImage2D :0",
+   "msPerFrame": 0.011
+  },
+  {
+   "fn": "(garbage collector) :0",
+   "msPerFrame": 0.011
+  },
+  {
+   "fn": "objectsNear ServerObjectManager.ts:2928",
+   "msPerFrame": 0.011
+  },
+  {
+   "fn": "updateFurnitureLod EnvCellRenderer.ts:79",
+   "msPerFrame": 0.011
+  },
+  {
+   "fn": "renderObject chunk-GB642ZPA.js:37887",
+   "msPerFrame": 0.011
+  },
+  {
+   "fn": "setPose ServerObjects.ts:266",
+   "msPerFrame": 0.01
+  },
+  {
+   "fn": "hook install.ts:303",
+   "msPerFrame": 0.01
+  },
+  {
+   "fn": "sync StaticScriptDriver.ts:135",
+   "msPerFrame": 0.01
+  },
+  {
+   "fn": "drawElements GlStateCache.ts:341",
+   "msPerFrame": 0.01
+  },
+  {
+   "fn": "registerCell DungeonCollision.ts:842",
+   "msPerFrame": 0.01
+  },
+  {
+   "fn": "(anon) main.ts:18660",
+   "msPerFrame": 0.01
+  },
+  {
+   "fn": "collectWalkableSphereHits CollisionBSP.ts:312",
+   "msPerFrame": 0.01
+  },
+  {
+   "fn": "pickObjectLights ObjectLights.ts:90",
+   "msPerFrame": 0.01
+  },
+  {
+   "fn": "update StepSmoother.ts:26",
+   "msPerFrame": 0.01
+  },
+  {
+   "fn": "combineFrame SequenceFrame.ts:29",
+   "msPerFrame": 0.01
+  },
+  {
+   "fn": "updateObjectMaint ServerObjectManager.ts:1923",
+   "msPerFrame": 0.01
+  },
+  {
+   "fn": "findAnyPolyHit CollisionBSP.ts:237",
+   "msPerFrame": 0.01
+  },
+  {
+   "fn": "runWorldList index.ts:955",
+   "msPerFrame": 0.01
+  },
+  {
+   "fn": "beginFrame Particles.ts:746",
+   "msPerFrame": 0.009
+  },
+  {
+   "fn": "clearRect :0",
+   "msPerFrame": 0.009
+  },
+  {
+   "fn": "stroke :0",
+   "msPerFrame": 0.009
+  },
+  {
+   "fn": "updateOutputs particleKinematics.ts:570",
+   "msPerFrame": 0.009
+  },
+  {
+   "fn": "bindVertexArray :0",
+   "msPerFrame": 0.009
+  },
+  {
+   "fn": "flush :0",
+   "msPerFrame": 0.009
+  },
+  {
+   "fn": "one :48",
+   "msPerFrame": 0.009
+  },
+  {
+   "fn": "reset chunk-GB642ZPA.js:38601",
+   "msPerFrame": 0.009
+  },
+  {
+   "fn": "follow QuestMarkerOverlay.ts:174",
+   "msPerFrame": 0.009
+  },
+  {
+   "fn": "collectSurfaceCell cellFeed.ts:297",
+   "msPerFrame": 0.008
+  },
+  {
+   "fn": "wieldedUnder weaponLights.ts:27",
+   "msPerFrame": 0.008
+  },
+  {
+   "fn": "orientBillboards World.ts:1628",
+   "msPerFrame": 0.008
+  },
+  {
+   "fn": "syncRemoteSequence ServerObjectManager.ts:3003",
+   "msPerFrame": 0.007
+  },
+  {
+   "fn": "gateOpen buildingGates.ts:92",
+   "msPerFrame": 0.007
+  },
+  {
+   "fn": "uniform2i GlStateCache.ts:325",
+   "msPerFrame": 0.007
+  },
+  {
+   "fn": "apply Executor.ts:47",
+   "msPerFrame": 0.007
+  },
+  {
+   "fn": "computeFloorBounds DungeonCollision.ts:219",
+   "msPerFrame": 0.007
+  },
+  {
+   "fn": "visitSurfaceCell cellFeed.ts:193",
+   "msPerFrame": 0.007
+  },
+  {
+   "fn": "walkOwned creatureWalk.ts:43",
+   "msPerFrame": 0.007
+  },
+  {
+   "fn": "bindFramebuffer :0",
+   "msPerFrame": 0.007
+  },
+  {
+   "fn": "texturesOfMaterial ResourceSweep.ts:11",
+   "msPerFrame": 0.007
+  }
+ ],
+ "inclusive": [
+  {
+   "fn": "evaluate :296",
+   "msPerFrame": 11.848
+  },
+  {
+   "fn": "(anon) :1",
+   "msPerFrame": 11.848
+  },
+  {
+   "fn": "one :48",
+   "msPerFrame": 11.825
+  },
+  {
+   "fn": "readPixels :0",
+   "msPerFrame": 6.268
+  },
+  {
+   "fn": "animate main.ts:17543",
+   "msPerFrame": 5.636
+  },
+  {
+   "fn": "frameStep main.ts:17903",
+   "msPerFrame": 5.596
+  },
+  {
+   "fn": "run dungeonCellFlood.ts:214",
+   "msPerFrame": 3.467
+  },
+  {
+   "fn": "(anon) main.ts:18660",
+   "msPerFrame": 3.463
+  },
+  {
+   "fn": "draw offscreenObjects.ts:278",
+   "msPerFrame": 3.01
+  },
+  {
+   "fn": "render SceneManager.ts:327",
+   "msPerFrame": 3.007
+  },
+  {
+   "fn": "renderFrame GfxPipeline.ts:194",
+   "msPerFrame": 2.982
+  },
+  {
+   "fn": "hook install.ts:37",
+   "msPerFrame": 2.981
+  },
+  {
+   "fn": "sm.render :40",
+   "msPerFrame": 2.933
+  },
+  {
+   "fn": "renderFrameThreeOff GfxPipeline.ts:310",
+   "msPerFrame": 2.904
+  },
+  {
+   "fn": "drawWorld SceneManager.ts:313",
+   "msPerFrame": 2.867
+  },
+  {
+   "fn": "hook install.ts:303",
+   "msPerFrame": 2.865
+  },
+  {
+   "fn": "drawAcgl2FrameThreeOff frame.ts:234",
+   "msPerFrame": 2.221
+  },
+  {
+   "fn": "updateMatrixWorldSkippingHidden HiddenSubtreeMatrixSkip.ts:59",
+   "msPerFrame": 1.223
+  },
+  {
+   "fn": "updateAnimations ServerObjectManager.ts:2508",
+   "msPerFrame": 0.785
+  },
+  {
+   "fn": "beginFrame index.ts:896",
+   "msPerFrame": 0.568
+  },
+  {
+   "fn": "update RemotePhysics.ts:640",
+   "msPerFrame": 0.509
+  },
+  {
+   "fn": "cull World.ts:1279",
+   "msPerFrame": 0.465
+  },
+  {
+   "fn": "updateMatrixWorld chunk-GB642ZPA.js:7337",
+   "msPerFrame": 0.428
+  },
+  {
+   "fn": "floorCandidates DungeonCollision.ts:2140",
+   "msPerFrame": 0.392
+  },
+  {
+   "fn": "bspGetFloorHeight DungeonCollision.ts:2101",
+   "msPerFrame": 0.385
+  },
+  {
+   "fn": "update objectFeed.ts:393",
+   "msPerFrame": 0.377
+  },
+  {
+   "fn": "visitOne objectFeed.ts:489",
+   "msPerFrame": 0.365
+  },
+  {
+   "fn": "visit objectFeed.ts:442",
+   "msPerFrame": 0.347
+  },
+  {
+   "fn": "ownedUpdateMatrixWorld creatureWalk.ts:115",
+   "msPerFrame": 0.339
+  },
+  {
+   "fn": "walkChildren creatureWalk.ts:55",
+   "msPerFrame": 0.32
+  },
+  {
+   "fn": "walkOwned creatureWalk.ts:43",
+   "msPerFrame": 0.309
+  },
+  {
+   "fn": "update SpellEffects.ts:74",
+   "msPerFrame": 0.288
+  },
+  {
+   "fn": "runWorldList index.ts:955",
+   "msPerFrame": 0.286
+  },
+  {
+   "fn": "drawOpaque index.ts:1092",
+   "msPerFrame": 0.282
+  },
+  {
+   "fn": "update ParticleSystem.ts:393",
+   "msPerFrame": 0.268
+  },
+  {
+   "fn": "execute Executor.ts:79",
+   "msPerFrame": 0.23
+  },
+  {
+   "fn": "surfaceViewerDistance ViewerBoom.ts:4",
+   "msPerFrame": 0.223
+  },
+  {
+   "fn": "surfaceBoomDistance cameraBoom.ts:100",
+   "msPerFrame": 0.222
+  },
+  {
+   "fn": "findCellContaining DungeonCollision.ts:926",
+   "msPerFrame": 0.19
+  },
+  {
+   "fn": "cullLandscape World.ts:1453",
+   "msPerFrame": 0.178
+  },
+  {
+   "fn": "getCameraDistance DungeonCollision.ts:2450",
+   "msPerFrame": 0.174
+  },
+  {
+   "fn": "intersectRenderMeshes DungeonCollision.ts:1158",
+   "msPerFrame": 0.172
+  },
+  {
+   "fn": "setObjectPose DynamicParts.ts:387",
+   "msPerFrame": 0.168
+  },
+  {
+   "fn": "setPose ServerObjects.ts:266",
+   "msPerFrame": 0.167
+  },
+  {
+   "fn": "updateOwn HiddenSubtreeMatrixSkip.ts:10",
+   "msPerFrame": 0.159
+  },
+  {
+   "fn": "(program) :0",
+   "msPerFrame": 0.154
+  },
+  {
+   "fn": "queryBox CollisionGrid.ts:63",
+   "msPerFrame": 0.149
+  },
+  {
+   "fn": "wants objectFeed.ts:611",
+   "msPerFrame": 0.147
+  },
+  {
+   "fn": "update AnimatedEntity.ts:107",
+   "msPerFrame": 0.147
+  },
+  {
+   "fn": "finish ListFill.ts:349",
+   "msPerFrame": 0.146
+  },
+  {
+   "fn": "scopeFor DungeonCollision.ts:601",
+   "msPerFrame": 0.146
+  },
+  {
+   "fn": "updateLod SceneryInstancePool.ts:180",
+   "msPerFrame": 0.141
+  },
+  {
+   "fn": "(anon) DungeonCollision.ts:2108",
+   "msPerFrame": 0.138
+  },
+  {
+   "fn": "candidates RaycastBroadPhase.ts:101",
+   "msPerFrame": 0.135
+  },
+  {
+   "fn": "startWorldFrame backdropClip.ts:264",
+   "msPerFrame": 0.129
+  },
+  {
+   "fn": "updateQuantised AnimatedEntity.ts:123",
+   "msPerFrame": 0.129
+  },
+  {
+   "fn": "multiplyMatrices chunk-GB642ZPA.js:5617",
+   "msPerFrame": 0.125
+  },
+  {
+   "fn": "syncFromPlayerState GameUI.ts:35676",
+   "msPerFrame": 0.125
+  },
+  {
+   "fn": "visitPart World.ts:1352",
+   "msPerFrame": 0.124
+  },
+  {
+   "fn": "applyDoorwayRectCull main.ts:2465",
+   "msPerFrame": 0.123
+  },
+  {
+   "fn": "cullCells World.ts:1587",
+   "msPerFrame": 0.121
+  },
+  {
+   "fn": "rayMayHit RaycastBroadPhase.ts:7",
+   "msPerFrame": 0.12
+  },
+  {
+   "fn": "updateHUD GameUI.ts:13108",
+   "msPerFrame": 0.117
+  },
+  {
+   "fn": "drawElements GlStateCache.ts:341",
+   "msPerFrame": 0.113
+  },
+  {
+   "fn": "collectWalkableHeights CollisionBSP.ts:441",
+   "msPerFrame": 0.113
+  },
+  {
+   "fn": "getFrame PhysicsScriptPlayer.ts:36",
+   "msPerFrame": 0.108
+  },
+  {
+   "fn": "bodyGroundY main.ts:3311",
+   "msPerFrame": 0.108
+  },
+  {
+   "fn": "outdoorBodyGround outdoorGround.ts:51",
+   "msPerFrame": 0.107
+  },
+  {
+   "fn": "drawElements :0",
+   "msPerFrame": 0.104
+  },
+  {
+   "fn": "withObjectsNearMove outdoorGround.ts:69",
+   "msPerFrame": 0.103
+  },
+  {
+   "fn": "selectLevel SceneryInstancePool.ts:302",
+   "msPerFrame": 0.102
+  },
+  {
+   "fn": "holdAndApply AnimatedEntity.ts:143",
+   "msPerFrame": 0.096
+  },
+  {
+   "fn": "updateParts DegradeLod.ts:458",
+   "msPerFrame": 0.094
+  },
+  {
+   "fn": "convert ListFill.ts:408",
+   "msPerFrame": 0.092
+  },
+  {
+   "fn": "updateGrouped DegradeLod.ts:584",
+   "msPerFrame": 0.091
+  },
+  {
+   "fn": "draw SquareRadar.ts:561",
+   "msPerFrame": 0.09
+  },
+  {
+   "fn": "drawRadar GameUI.ts:12866",
+   "msPerFrame": 0.09
+  },
+  {
+   "fn": "updateMatrix chunk-GB642ZPA.js:7314",
+   "msPerFrame": 0.081
+  },
+  {
+   "fn": "veilRootIn index.ts:11",
+   "msPerFrame": 0.077
+  },
+  {
+   "fn": "root main.ts:19165",
+   "msPerFrame": 0.076
+  },
+  {
+   "fn": "frame skyVeilAdopter.ts:18",
+   "msPerFrame": 0.076
+  },
+  {
+   "fn": "uniform2i GlStateCache.ts:325",
+   "msPerFrame": 0.07
+  },
+  {
+   "fn": "updateSurfaceCellVisibility main.ts:2503",
+   "msPerFrame": 0.068
+  },
+  {
+   "fn": "updateFurnitureLod EnvCellRenderer.ts:79",
+   "msPerFrame": 0.067
+  },
+  {
+   "fn": "traceGroundAlongPath outdoorGround.ts:25",
+   "msPerFrame": 0.064
+  },
+  {
+   "fn": "frame worldParticles.ts:21",
+   "msPerFrame": 0.063
+  },
+  {
+   "fn": "uniform2i :0",
+   "msPerFrame": 0.063
+  },
+  {
+   "fn": "outdoorGroundY outdoorGround.ts:7",
+   "msPerFrame": 0.063
+  },
+  {
+   "fn": "getBaseWith SkillSystem.ts:74",
+   "msPerFrame": 0.063
+  },
+  {
+   "fn": "drawImage :0",
+   "msPerFrame": 0.062
+  },
+  {
+   "fn": "getBodyFloorHeight DungeonCollision.ts:1935",
+   "msPerFrame": 0.061
+  },
+  {
+   "fn": "applySurfaceCellVisibility buildingGates.ts:116",
+   "msPerFrame": 0.061
+  },
+  {
+   "fn": "(anon) main.ts:2624",
+   "msPerFrame": 0.061
+  },
+  {
+   "fn": "onQuaternionChange chunk-GB642ZPA.js:6698",
+   "msPerFrame": 0.06
+  },
+  {
+   "fn": "visit worldParticles.ts:82",
+   "msPerFrame": 0.059
+  },
+  {
+   "fn": "planIndoor retailDrawOrder.ts:247",
+   "msPerFrame": 0.054
+  },
+  {
+   "fn": "syncFurnitureClip furnitureClip.ts:99",
+   "msPerFrame": 0.054
+  },
+  {
+   "fn": "resetTo frame.ts:250",
+   "msPerFrame": 0.052
+  },
+  {
+   "fn": "update DatLightBudget.ts:188",
+   "msPerFrame": 0.051
+  },
+  {
+   "fn": "sweepSphereScoped DungeonCollision.ts:1404",
+   "msPerFrame": 0.05
+  },
+  {
+   "fn": "computeSkillFormula SkillSystem.ts:15",
+   "msPerFrame": 0.049
+  },
+  {
+   "fn": "sphereContactAt DungeonCollision.ts:1494",
+   "msPerFrame": 0.048
+  },
+  {
+   "fn": "WebGLRenderer.render chunk-GB642ZPA.js:42448",
+   "msPerFrame": 0.048
+  },
+  {
+   "fn": "safeSyncObjectClip objectClip.ts:44",
+   "msPerFrame": 0.048
+  },
+  {
+   "fn": "stepDownContact DungeonCollision.ts:1983",
+   "msPerFrame": 0.048
+  },
+  {
+   "fn": "updateWorldMatrix chunk-GB642ZPA.js:7365",
+   "msPerFrame": 0.048
+  },
+  {
+   "fn": "drawSky index.ts:1060",
+   "msPerFrame": 0.048
+  },
+  {
+   "fn": "syncBodyToMesh ServerObjectManager.ts:2695",
+   "msPerFrame": 0.047
+  },
+  {
+   "fn": "syncObjectClip objectClip.ts:16",
+   "msPerFrame": 0.047
+  },
+  {
+   "fn": "setFromRotationMatrix chunk-GB642ZPA.js:6427",
+   "msPerFrame": 0.042
+  },
+  {
+   "fn": "viewerSphereContact DungeonCollision.ts:2537",
+   "msPerFrame": 0.041
+  },
+  {
+   "fn": "componentOf DungeonCollision.ts:748",
+   "msPerFrame": 0.04
+  },
+  {
+   "fn": "get HiddenSubtreeMatrixSkip.ts:29",
+   "msPerFrame": 0.039
+  },
+  {
+   "fn": "refile DynamicParts.ts:656",
+   "msPerFrame": 0.039
+  },
+  {
+   "fn": "WebGLRenderer.resetState chunk-GB642ZPA.js:43434",
+   "msPerFrame": 0.038
+  },
+  {
+   "fn": "animLodUpdate ServerObjectManager.ts:2611",
+   "msPerFrame": 0.037
+  },
+  {
+   "fn": "updateOutputs particleKinematics.ts:570",
+   "msPerFrame": 0.037
+  },
+  {
+   "fn": "beginFrame Particles.ts:746",
+   "msPerFrame": 0.037
+  },
+  {
+   "fn": "reset chunk-GB642ZPA.js:38601",
+   "msPerFrame": 0.036
+  },
+  {
+   "fn": "update cellFeed.ts:152",
+   "msPerFrame": 0.036
+  },
+  {
+   "fn": "updateInteriorVisibility ServerObjectManager.ts:2147",
+   "msPerFrame": 0.036
+  },
+  {
+   "fn": "intersect chunk-GB642ZPA.js:29740",
+   "msPerFrame": 0.032
+  },
+  {
+   "fn": "before install.ts:49",
+   "msPerFrame": 0.031
+  },
+  {
+   "fn": "updateScaffold shaderRegistry.ts:209",
+   "msPerFrame": 0.031
+  },
+  {
+   "fn": "freezeReason ParticleSystem.ts:484",
+   "msPerFrame": 0.029
+  },
+  {
+   "fn": "drawLandscape retailDrawOrder.ts:300",
+   "msPerFrame": 0.028
+  },
+  {
+   "fn": "visitSelf objectFeed.ts:461",
+   "msPerFrame": 0.027
+  },
+  {
+   "fn": "executeWithParticles index.ts:1025",
+   "msPerFrame": 0.027
+  },
+  {
+   "fn": "before index.ts:48",
+   "msPerFrame": 0.027
+  },
+  {
+   "fn": "before index.ts:84",
+   "msPerFrame": 0.027
+  },
+  {
+   "fn": "update StaticAnimationDriver.ts:60",
+   "msPerFrame": 0.027
+  },
+  {
+   "fn": "update CameraController.ts:1394",
+   "msPerFrame": 0.027
+  },
+  {
+   "fn": "addCreatureObstacles CreatureCollision.ts:33",
+   "msPerFrame": 0.027
+  },
+  {
+   "fn": "pointInEnvCell DungeonCollision.ts:967",
+   "msPerFrame": 0.027
+  },
+  {
+   "fn": "drawAcgl2Frame frame.ts:36",
+   "msPerFrame": 0.027
+  },
+  {
+   "fn": "updateUniforms World.ts:1765",
+   "msPerFrame": 0.026
+  },
+  {
+   "fn": "drawBlock retailDrawOrder.ts:314",
+   "msPerFrame": 0.026
+  },
+  {
+   "fn": "clip ViewerObjectSweep.ts:179",
+   "msPerFrame": 0.026
+  },
+  {
+   "fn": "boomDistanceWithObjects ViewerObjectSweep.ts:6",
+   "msPerFrame": 0.026
+  },
+  {
+   "fn": "registerBlockers CreatureCollision.ts:43",
+   "msPerFrame": 0.026
+  },
+  {
+   "fn": "render pass.ts:243",
+   "msPerFrame": 0.025
+  },
+  {
+   "fn": "placeSphere DynamicParts.ts:636",
+   "msPerFrame": 0.025
+  },
+  {
+   "fn": "layoutEmitter Particles.ts:799",
+   "msPerFrame": 0.025
+  },
+  {
+   "fn": "getSkillCurrent PlayerState.ts:301",
+   "msPerFrame": 0.025
+  },
+  {
+   "fn": "traverse chunk-GB642ZPA.js:7273",
+   "msPerFrame": 0.025
+  },
+  {
+   "fn": "update Ubo.ts:113",
+   "msPerFrame": 0.025
+  },
+  {
+   "fn": "updateTimeOfDay SkyboxRenderer.ts:680",
+   "msPerFrame": 0.025
+  },
+  {
+   "fn": "update SkyboxRenderer.ts:956",
+   "msPerFrame": 0.025
+  },
+  {
+   "fn": "addObjectCollision ObjectCollision.ts:66",
+   "msPerFrame": 0.025
+  },
+  {
+   "fn": "drawMaps pass.ts:378",
+   "msPerFrame": 0.025
+  },
+  {
+   "fn": "ShadowFrame.carrier.onAfterRender pass.ts:178",
+   "msPerFrame": 0.025
+  },
+  {
+   "fn": "build cellFeed.ts:251",
+   "msPerFrame": 0.024
+  },
+  {
+   "fn": "updateObjectMaint ServerObjectManager.ts:1923",
+   "msPerFrame": 0.024
+  },
+  {
+   "fn": "update StaticAnimations.ts:191",
+   "msPerFrame": 0.024
+  },
+  {
+   "fn": "draw SkyPass.ts:245",
+   "msPerFrame": 0.023
+  },
+  {
+   "fn": "registerShapes ObjectCollision.ts:76",
+   "msPerFrame": 0.023
+  },
+  {
+   "fn": "get inLandCell ParticleSystem.ts:319",
+   "msPerFrame": 0.023
+  },
+  {
+   "fn": "positionOf particleKinematics.ts:455",
+   "msPerFrame": 0.022
+  },
+  {
+   "fn": "drawCascade pass.ts:413",
+   "msPerFrame": 0.022
+  },
+  {
+   "fn": "WebGLShadowMap.render chunk-GB642ZPA.js:37649",
+   "msPerFrame": 0.022
+  },
+  {
+   "fn": "renderObject chunk-GB642ZPA.js:37887",
+   "msPerFrame": 0.021
+  },
+  {
+   "fn": "update MotionManager.ts:690",
+   "msPerFrame": 0.021
+  },
+  {
+   "fn": "raycast chunk-GB642ZPA.js:14443",
+   "msPerFrame": 0.021
+  },
+  {
+   "fn": "inCell PhysicsScriptPlayer.ts:46",
+   "msPerFrame": 0.021
+  },
+  {
+   "fn": "getSkillCurrent CreatureStats.ts:76",
+   "msPerFrame": 0.02
+  },
+  {
+   "fn": "cellContactAt DungeonCollision.ts:1461",
+   "msPerFrame": 0.02
+  },
+  {
+   "fn": "addGfxObjCollision DungeonCollision.ts:1061",
+   "msPerFrame": 0.02
+  },
+  {
+   "fn": "pointInsideCellBsp cellContainment.ts:13",
+   "msPerFrame": 0.02
+  },
+  {
+   "fn": "draw SkyGradient.ts:119",
+   "msPerFrame": 0.02
+  },
+  {
+   "fn": "distanceOf World.ts:1709",
+   "msPerFrame": 0.02
+  },
+  {
+   "fn": "updateQuestMarkers main.ts:17830",
+   "msPerFrame": 0.02
+  },
+  {
+   "fn": "localSequenceStep LocalSequenceStep.ts:3",
+   "msPerFrame": 0.019
+  },
+  {
+   "fn": "clearTarget frame.ts:221",
+   "msPerFrame": 0.019
+  },
+  {
+   "fn": "prepareCells index.ts:758",
+   "msPerFrame": 0.018
+  },
+  {
+   "fn": "bindTexture :0",
+   "msPerFrame": 0.017
+  },
+  {
+   "fn": "setFillers DatLightBudget.ts:292",
+   "msPerFrame": 0.017
+  },
+  {
+   "fn": "sampleCanvasLuma CanvasLuma.ts:2",
+   "msPerFrame": 0.017
+  },
+  {
+   "fn": "flushLuma SceneManager.ts:241",
+   "msPerFrame": 0.017
+  },
+  {
+   "fn": "writeRow DynamicParts.ts:508",
+   "msPerFrame": 0.017
+  },
+  {
+   "fn": "draw HorizonRing.ts:159",
+   "msPerFrame": 0.017
+  },
+  {
+   "fn": "apply Executor.ts:47",
+   "msPerFrame": 0.017
+  },
+  {
+   "fn": "consider DatLightBudget.ts:199",
+   "msPerFrame": 0.017
+  },
+  {
+   "fn": "updateInner AnimationPlayer.ts:237",
+   "msPerFrame": 0.016
+  },
+  {
+   "fn": "follow QuestMarkerOverlay.ts:174",
+   "msPerFrame": 0.016
+  },
+  {
+   "fn": "before index.ts:115",
+   "msPerFrame": 0.016
+  },
+  {
+   "fn": "getSkillBase PlayerState.ts:305",
+   "msPerFrame": 0.016
+  },
+  {
+   "fn": "WebGLRenderer.setRenderTarget chunk-GB642ZPA.js:43099",
+   "msPerFrame": 0.016
+  },
+  {
+   "fn": "prepare index.ts:34",
+   "msPerFrame": 0.015
+  },
+  {
+   "fn": "needsRawLight lightSet.ts:143",
+   "msPerFrame": 0.015
+  },
+  {
+   "fn": "bindTextureArray GlStateCache.ts:135",
+   "msPerFrame": 0.015
+  },
+  {
+   "fn": "contactWith ViewerObjectSweep.ts:158",
+   "msPerFrame": 0.014
+  },
+  {
+   "fn": "drawAlpha index.ts:1103",
+   "msPerFrame": 0.014
+  },
+  {
+   "fn": "inLandCell PhysicsScriptPlayer.ts:64",
+   "msPerFrame": 0.014
+  },
+  {
+   "fn": "bufferSubData :0",
+   "msPerFrame": 0.014
+  },
+  {
+   "fn": "build RadarBlips.ts:384",
+   "msPerFrame": 0.014
+  },
+  {
+   "fn": "updateOwn AnimationPlayer.ts:229",
+   "msPerFrame": 0.013
+  },
+  {
+   "fn": "contact ViewerObjectSweep.ts:123",
+   "msPerFrame": 0.013
+  },
+  {
+   "fn": "applyPipeline Executor.ts:44",
+   "msPerFrame": 0.013
+  },
+  {
+   "fn": "frame markerAdopter.ts:35",
+   "msPerFrame": 0.013
+  },
+  {
+   "fn": "set HiddenSubtreeMatrixSkip.ts:32",
+   "msPerFrame": 0.013
+  },
+  {
+   "fn": "placedLoaded ServerObjectManager.ts:1953",
+   "msPerFrame": 0.013
+  },
+  {
+   "fn": "objectCellLoaded main.ts:3284",
+   "msPerFrame": 0.013
+  },
+  {
+   "fn": "update AnimationPlayer.ts:218",
+   "msPerFrame": 0.013
+  },
+  {
+   "fn": "sweepSphereScratch DungeonCollision.ts:1392",
+   "msPerFrame": 0.013
+  },
+  {
+   "fn": "update PhysicsScriptPlayer.ts:358",
+   "msPerFrame": 0.013
+  },
+  {
+   "fn": "registerCell DungeonCollision.ts:842",
+   "msPerFrame": 0.012
+  },
+  {
+   "fn": "sync StaticScriptDriver.ts:135",
+   "msPerFrame": 0.012
+  },
+  {
+   "fn": "sortShadowParts retailDrawOrder.ts:211",
+   "msPerFrame": 0.012
+  },
+  {
+   "fn": "gather DatLightBudget.ts:248",
+   "msPerFrame": 0.012
+  },
+  {
+   "fn": "WebGLRenderer.renderBufferDirect chunk-GB642ZPA.js:42252",
+   "msPerFrame": 0.012
+  },
+  {
+   "fn": "collectWalkableSphereHits CollisionBSP.ts:312",
+   "msPerFrame": 0.012
+  },
+  {
+   "fn": "(anon) index.ts:83",
+   "msPerFrame": 0.011
+  },
+  {
+   "fn": "texSubImage2D :0",
+   "msPerFrame": 0.011
+  },
+  {
+   "fn": "(garbage collector) :0",
+   "msPerFrame": 0.011
+  },
+  {
+   "fn": "getMaxValue VitalSystem.ts:127",
+   "msPerFrame": 0.011
+  },
+  {
+   "fn": "collect weaponLights.ts:106",
+   "msPerFrame": 0.011
+  },
+  {
+   "fn": "getWorldPosition chunk-GB642ZPA.js:7207",
+   "msPerFrame": 0.011
+  },
+  {
+   "fn": "_computeIntersections chunk-GB642ZPA.js:13758",
+   "msPerFrame": 0.011
+  },
+  {
+   "fn": "getSkillBaseValue CreatureStats.ts:72",
+   "msPerFrame": 0.011
+  },
+  {
+   "fn": "objectsNear ServerObjectManager.ts:2928",
+   "msPerFrame": 0.011
+  },
+  {
+   "fn": "collectSurfaceBlock cellFeed.ts:292",
+   "msPerFrame": 0.01
+  },
+  {
+   "fn": "getPartTransforms AnimationPlayer.ts:333",
+   "msPerFrame": 0.01
+  },
+  {
+   "fn": "sweepUnusedResources main.ts:2198",
+   "msPerFrame": 0.01
+  },
+  {
+   "fn": "writeInstances ParticleSystem.ts:529",
+   "msPerFrame": 0.01
+  },
+  {
+   "fn": "update Lights.ts:147",
+   "msPerFrame": 0.01
+  },
+  {
+   "fn": "updateLights index.ts:944",
+   "msPerFrame": 0.01
+  },
+  {
+   "fn": "snapshot GfxSettings.ts:65",
+   "msPerFrame": 0.01
+  },
+  {
+   "fn": "drawPart retailDrawOrder.ts:340",
+   "msPerFrame": 0.01
+  },
+  {
+   "fn": "executeHooks AnimationPlayer.ts:465",
+   "msPerFrame": 0.01
+  },
+  {
+   "fn": "pickObjectLights ObjectLights.ts:90",
+   "msPerFrame": 0.01
+  },
+  {
+   "fn": "update StepSmoother.ts:26",
+   "msPerFrame": 0.01
+  },
+  {
+   "fn": "input install.ts:523",
+   "msPerFrame": 0.01
+  },
+  {
+   "fn": "bodyScope DungeonCollision.ts:574",
+   "msPerFrame": 0.01
+  },
+  {
+   "fn": "getViewerBlockersNear ServerObjectManager.ts:789",
+   "msPerFrame": 0.01
+  },
+  {
+   "fn": "combineFrame SequenceFrame.ts:29",
+   "msPerFrame": 0.01
+  },
+  {
+   "fn": "set chunk-GB642ZPA.js:1584",
+   "msPerFrame": 0.01
+  },
+  {
+   "fn": "findAnyPolyHit CollisionBSP.ts:237",
+   "msPerFrame": 0.01
+  },
+  {
+   "fn": "forEachMarker QuestMarkerOverlay.ts:52",
+   "msPerFrame": 0.01
+  },
+  {
+   "fn": "quest markerAdopter.ts:273",
+   "msPerFrame": 0.01
+  },
+  {
+   "fn": "getFloorNormal DungeonCollision.ts:2185",
+   "msPerFrame": 0.01
+  },
+  {
+   "fn": "gate pass.ts:189",
+   "msPerFrame": 0.01
+  },
+  {
+   "fn": "bindVertexArray GlStateCache.ts:105",
+   "msPerFrame": 0.009
+  },
+  {
+   "fn": "scan weaponLights.ts:60",
+   "msPerFrame": 0.009
+  },
+  {
+   "fn": "sync cellFeed.ts:182",
+   "msPerFrame": 0.009
+  },
+  {
+   "fn": "collectSurfaceCell cellFeed.ts:297",
+   "msPerFrame": 0.009
+  },
+  {
+   "fn": "before index.ts:319",
+   "msPerFrame": 0.009
+  },
+  {
+   "fn": "clearRect :0",
+   "msPerFrame": 0.009
+  },
+  {
+   "fn": "updatePinBeams main.ts:17738",
+   "msPerFrame": 0.009
+  },
+  {
+   "fn": "collectLiveResources ResourceSweep.ts:16",
+   "msPerFrame": 0.009
+  },
+  {
+   "fn": "walk QuestMarkerOverlay.ts:58",
+   "msPerFrame": 0.009
+  },
+  {
+   "fn": "stroke :0",
+   "msPerFrame": 0.009
+  },
+  {
+   "fn": "bindVertexArray :0",
+   "msPerFrame": 0.009
+  },
+  {
+   "fn": "flush :0",
+   "msPerFrame": 0.009
+  },
+  {
+   "fn": "applyPartTransforms AnimatedEntity.ts:47",
+   "msPerFrame": 0.009
+  },
+  {
+   "fn": "checkGeometryIntersection chunk-GB642ZPA.js:13856",
+   "msPerFrame": 0.009
+  },
+  {
+   "fn": "floodIndoorClips IndoorView.ts:600",
+   "msPerFrame": 0.009
+  },
+  {
+   "fn": "indoorClip main.ts:19205",
+   "msPerFrame": 0.009
+  },
+  {
+   "fn": "raycast chunk-GB642ZPA.js:13738",
+   "msPerFrame": 0.009
+  },
+  {
+   "fn": "(anon) ResourceSweep.ts:24",
+   "msPerFrame": 0.009
+  },
+  {
+   "fn": "updateSkyObjectProperties SkyboxRenderer.ts:1085",
+   "msPerFrame": 0.009
+  },
+  {
+   "fn": "orientBillboards World.ts:1628",
+   "msPerFrame": 0.009
+  },
+  {
+   "fn": "colour index.ts:90",
+   "msPerFrame": 0.008
+  },
+  {
+   "fn": "wieldedUnder weaponLights.ts:27",
+   "msPerFrame": 0.008
+  },
+  {
+   "fn": "visitBlock cellFeed.ts:189",
+   "msPerFrame": 0.008
+  },
+  {
+   "fn": "getFloorBlockersNear ServerObjectManager.ts:758",
+   "msPerFrame": 0.008
+  },
+  {
+   "fn": "getBase SkillSystem.ts:65",
+   "msPerFrame": 0.008
+  },
+  {
+   "fn": "floodIndoorView IndoorView.ts:47",
+   "msPerFrame": 0.008
+  },
+  {
+   "fn": "floodIndoorView portalFlood.ts:114",
+   "msPerFrame": 0.008
+  },
+  {
+   "fn": "blendInto AnimationPlayer.ts:373",
+   "msPerFrame": 0.008
+  },
+  {
+   "fn": "visitQuest markerAdopter.ts:262",
+   "msPerFrame": 0.008
+  },
+  {
+   "fn": "advance PhysicsScriptPlayer.ts:220",
+   "msPerFrame": 0.008
+  },
+  {
+   "fn": "frameSignals frameSignals.ts:1",
+   "msPerFrame": 0.008
+  },
+  {
+   "fn": "poseItem ServerObjects.ts:295",
+   "msPerFrame": 0.008
+  },
+  {
+   "fn": "build frameInput.ts:39",
+   "msPerFrame": 0.008
+  },
+  {
+   "fn": "stepFrom staticAnimation.ts:18",
+   "msPerFrame": 0.007
+  },
+  {
+   "fn": "syncRemoteSequence ServerObjectManager.ts:3003",
+   "msPerFrame": 0.007
+  },
+  {
+   "fn": "texturesOfMaterial ResourceSweep.ts:11",
+   "msPerFrame": 0.007
+  },
+  {
+   "fn": "gateOpen buildingGates.ts:92",
+   "msPerFrame": 0.007
+  },
+  {
+   "fn": "updateSkyMotion SkyboxRenderer.ts:1142",
+   "msPerFrame": 0.007
+  },
+  {
+   "fn": "mark MainThreadCost.ts:89",
+   "msPerFrame": 0.007
+  },
+  {
+   "fn": "drawRecords Particles.ts:1177",
+   "msPerFrame": 0.007
+  },
+  {
+   "fn": "flush DataTextures.ts:149",
+   "msPerFrame": 0.007
+  },
+  {
+   "fn": "flush DataTextures.ts:298",
+   "msPerFrame": 0.007
+  },
+  {
+   "fn": "updateWorldMatrix chunk-GB642ZPA.js:24602",
+   "msPerFrame": 0.007
+  },
+  {
+   "fn": "computeFloorBounds DungeonCollision.ts:219",
+   "msPerFrame": 0.007
+  },
+  {
+   "fn": "visitSurfaceCell cellFeed.ts:193",
+   "msPerFrame": 0.007
+  },
+  {
+   "fn": "draw Markers.ts:286",
+   "msPerFrame": 0.007
+  },
+  {
+   "fn": "decompose chunk-GB642ZPA.js:6105",
+   "msPerFrame": 0.007
+  },
+  {
+   "fn": "bindFramebuffer chunk-GB642ZPA.js:38210",
+   "msPerFrame": 0.007
+  },
+  {
+   "fn": "bindFramebuffer :0",
+   "msPerFrame": 0.007
+  },
+  {
+   "fn": "isCellLoaded ObjectMaint.ts:12",
+   "msPerFrame": 0.007
+  },
+  {
+   "fn": "formulaValue VitalSystem.ts:99",
+   "msPerFrame": 0.007
+  },
+  {
+   "fn": "renderScene chunk-GB642ZPA.js:42612",
+   "msPerFrame": 0.007
+  },
+  {
+   "fn": "bindTexture2D GlStateCache.ts:118",
+   "msPerFrame": 0.007
+  },
+  {
+   "fn": "drawParts retailDrawOrder.ts:336",
+   "msPerFrame": 0.006
+  },
+  {
+   "fn": "packBlocks Ubo.ts:73",
+   "msPerFrame": 0.006
+  },
+  {
+   "fn": "uniform3fv :0",
+   "msPerFrame": 0.006
+  },
+  {
+   "fn": "uniform3fv GlStateCache.ts:329",
+   "msPerFrame": 0.006
+  },
+  {
+   "fn": "orientationOf particleKinematics.ts:526",
+   "msPerFrame": 0.006
+  },
+  {
+   "fn": "memoStruct objectFeed.ts:650",
+   "msPerFrame": 0.006
+  }
+ ]
+}

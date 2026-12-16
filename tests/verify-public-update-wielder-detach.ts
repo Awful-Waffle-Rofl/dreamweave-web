@@ -70,25 +70,22 @@ describe('local-player unwield detaches the playerModel mesh (paperdoll-rebuild 
   // in our inventory) — the Wielder=0 broadcast is the only detach signal.
   // detachWieldedItemFromAnyWielder must therefore also search playerModel,
   // which serverObjectManager never tracks.
-  it('the held mesh is stamped with userData.wieldedGuid (guid-match detach signal)', async () => {
-    // attachWieldedToPlayer / attachWieldedToCreature hang the mesh through
-    // attachHeldChild (models/WieldedItemVisual.ts), which does the stamping.
-    const THREE = await import('three');
-    const { attachHeldChild } = await import('../packages/renderer/src/models/WieldedItemVisual.js');
-    const root = new THREE.Group(); const part = new THREE.Group(); root.add(part);
-    const mesh = new THREE.Group();
-    attachHeldChild(root, part, mesh, 1, 0x80000199);
-    expect(mesh.name).toBe('wielded_1');
-    expect(mesh.userData.wieldedGuid).toBe(0x80000199);
-    expect(mesh.parent).toBe(part);
+  it('the player\'s own copy is a record on the self record, found by the item guid (guid-match detach signal)', async () => {
+    const { ObjectRecord } = await import('@ac/world-geom/records/objectRecord.js');
+    const { fileHeldCopy, findHeldCopy, dropHeldCopy } = await import('../packages/renderer/src/models/HeldRecords.js');
+    const self = new ObjectRecord();
+    const copy = fileHeldCopy(self, 0x80000199, 1, NaN, undefined);
+    expect(findHeldCopy(self, 0x80000199)).toBe(copy);
+    expect(copy.heldLoc).toBe(1);
+    dropHeldCopy(copy);
+    expect(findHeldCopy(self, 0x80000199)).toBeUndefined();
   });
 
-  it('detachWieldedItemFromAnyWielder searches playerModel before server objects', () => {
+  it('detachWieldedItemFromAnyWielder searches the player\'s own record before server objects', () => {
     const block = MAIN.match(/function detachWieldedItemFromAnyWielder[\s\S]+?^  \}/m)?.[0] ?? '';
-    expect(block).toMatch(/if \(playerModel\) \{/);
-    expect(block).toMatch(/playerModel\.traverse/);
+    expect(block).toMatch(/findHeldCopy\(serverObjectManager\.records\.self, wieldedGuid\)/);
     // player branch comes before the serverObjectManager walk
-    expect(block.indexOf('playerModel.traverse')).toBeLessThan(block.indexOf('serverObjectManager.getAllObjects'));
+    expect(block.indexOf('records.self')).toBeLessThan(block.indexOf('serverObjectManager.getAllObjects'));
   });
 
   it('detach reports the wielder; the handler plays no local unwield chime (BUG.duplicate-local-sounds: ACE sends UnwieldObject)', () => {

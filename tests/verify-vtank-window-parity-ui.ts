@@ -7,7 +7,6 @@
  * the real window, planners and scene module.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import * as THREE from 'three';
 import { mountGameUI, type GameUIFixture } from './_harness/gameui.js';
 import {
   VT_DAMAGE, VT_DEFAULT_MONSTER, emptyRoutineDoc, validateRoutineDoc, vtCanonicalName, vtItemIs, vtOption,
@@ -21,7 +20,8 @@ import { gatherLoadout, generateLoadout, type LoadoutInput, type LoadoutItem } f
 import { VT_LOG_TYPES, VtActivity, vtLogType, vtStatusText } from '../packages/renderer/src/ui/automation/vtActivity.js';
 import { historyRowSync, renderVTankHistory } from '../packages/renderer/src/ui/automation/VTankRemote.js';
 import { VT_ACTION_HELP, VT_CONDITION_HELP } from '../packages/renderer/src/ui/automation/metaHelp.js';
-import { NAV_CURRENT_COLOR, NAV_LINE_COLOR, NavLinesOverlay, navLineSegments, routeNavPoints } from '../packages/renderer/src/scene/NavLines.js';
+import { NAV_CURRENT_COLOR, NAV_LINE_COLOR, NAV_LINE_HALF_WIDTH, NAV_LINE_ORDER, NavLinesOverlay, navLineRibbon, navLineSegments, routeNavPoints } from '../packages/renderer/src/scene/NavLines.js';
+import { BLEND_OPAQUE, CULL_NONE, MarkerRecord, SHADE_COLOR } from '@ac/world-geom/records/markers.js';
 import { parseMapCoords } from '../packages/renderer/src/agent/AgentApi.js';
 
 type WinModule = typeof import('../packages/renderer/src/ui/automation/VTankWindow.js');
@@ -640,22 +640,56 @@ describe('§4.5 Show Nav Lines in the world (scene/NavLines.ts)', () => {
     expect(p[2]).toMatchObject({ y: 48, noLegOut: true });
   });
 
-  it('one line object: added when there is a route, rebuilt only when it changes, taken out with none', () => {
-    const scene = new THREE.Scene();
-    const o = new NavLinesOverlay(scene);
+  it('the record: one mesh and one opaque item per frame while a route is shown, rebuilt only when it changes, removed with none', () => {
+    const rec = new MarkerRecord();
+    const o = new NavLinesOverlay(rec);
     o.update(null, flat);
-    expect(scene.children).toHaveLength(0);
+    o.emit();
+    expect(rec.meshDefs).toHaveLength(0);
+    expect(rec.itemCount).toBe(0);
     const route = { points: pts, circular: true, current: 0, radius: 2, outdoor: false };
     o.update(route, flat);
-    expect(scene.children).toEqual([o.object]);
     expect(o.rebuilt).toBe(true);
-    expect((o.object.geometry.getAttribute('position') as THREE.BufferAttribute).count).toBe((3 * 24 + 2) * 2);
+    expect(rec.meshDefs).toHaveLength(1);
+    const def = rec.meshDefs[0];
+    // 3 rings x 24 + 2 legs, each a cross of two quads: 8 vertices and 12 indices
+    expect(def.positions.length / 3).toBe((3 * 24 + 2) * 8);
+    expect(def.indices.length).toBe((3 * 24 + 2) * 12);
+    rec.begin();
+    o.emit();
+    expect(rec.itemCount).toBe(1);
+    expect(rec.items[0]).toMatchObject({ mesh: def.id, blend: BLEND_OPAQUE, shade: SHADE_COLOR, cull: CULL_NONE, order: NAV_LINE_ORDER, sx: 1, a: 1 });
+    // the item sits at the mesh's origin (the first vertex of the first segment), vertices relative to it
+    expect(rec.items[0].y).toBeCloseTo(10.05, 5);
+    const version = def.version;
     o.update({ ...route, points: [...pts] }, flat);
     expect(o.rebuilt).toBe(false);
+    expect(def.version).toBe(version);
     o.update({ ...route, current: 1 }, flat);
     expect(o.rebuilt).toBe(true);
+    expect(rec.meshDefs[0].version).toBe(version + 1);
     o.update(null, flat);
-    expect(scene.children).toHaveLength(0);
+    expect(rec.meshDefs).toHaveLength(0);
+    rec.begin();
+    o.emit();
+    expect(rec.itemCount).toBe(0);
     o.dispose();
+  });
+
+  it('the ribbon: a flat quad and a standing quad per segment, a hair wide, the segment colour, vertices relative to the first point', () => {
+    const r = navLineRibbon([5, 2, 7, 9, 2, 7, 9, 2, 7, 9, 2, 7], [1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 0])!;
+    expect(r.origin).toEqual([5, 2, 7]);
+    // the second segment has no length: skipped
+    expect(r.positions.length / 3).toBe(8);
+    expect(r.indices.length).toBe(12);
+    // the flat quad's first segment: x from 0 to 4 (relative), z +-0.04, y 0; the standing quad: y +-0.04
+    const p = Array.from(r.positions);
+    expect(Math.abs(p[2])).toBeCloseTo(NAV_LINE_HALF_WIDTH, 5);
+    expect(Math.abs(p[13])).toBeCloseTo(NAV_LINE_HALF_WIDTH, 5);
+    expect(Array.from(r.colors.slice(0, 3))).toEqual([1, 0, 0]);
+    expect(navLineRibbon([], [])).toBeNull();
+    // a vertical segment still gets a width (the side falls back to +x)
+    const v = navLineRibbon([0, 0, 0, 0, 3, 0], [1, 1, 1, 1, 1, 1])!;
+    expect(Math.abs(v.positions[0])).toBeCloseTo(NAV_LINE_HALF_WIDTH, 5);
   });
 });

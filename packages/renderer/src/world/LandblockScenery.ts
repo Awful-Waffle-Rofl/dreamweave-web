@@ -20,8 +20,7 @@
  *  - Collision is ACE PhysicsObj.FindObjCollisions' rule (ObjectCollision.ts):
  *    part BSPs, else CylSpheres, else Spheres, else nothing
  *    (BUG.movement-pinned-south-holtburg-slope).
- *  - Instances are SceneryInstancer.placementMatrix transforms (FAITHFUL.199
- *    ground-origin convention), pooled by the caller (PERF.1).
+ *  - Each entry carries the placement's pose (`sceneryPlacementPose`: FAITHFUL.199 ground-origin convention), the frame a script anchor is placed at.
  */
 import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { CellLandblock } from '@ac/dat-parser/file-types/CellLandblock.js';
@@ -29,7 +28,7 @@ import { LandblockInfo } from '@ac/dat-parser/file-types/LandblockInfo.js';
 import type { RegionDesc } from '@ac/dat-parser/file-types/RegionDesc.js';
 import { Scene as SceneFile } from '@ac/dat-parser/file-types/Scene.js';
 import { generateScenery, makeTerrainSampler, buildingCellMask } from '../terrain/SceneryGenerator.js';
-import { SceneryInstancer, type InstanceEntry } from '../terrain/SceneryInstancer.js';
+import { sceneryPlacementPose } from '@ac/world-geom/sceneryPlacement.js';
 import { collisionKey, type CollisionKey, type DungeonCollision } from './DungeonCollision.js';
 import { addObjectCollision, objWithinBlock, type ObjectPhysicsModel } from './ObjectCollision.js';
 import { datMissEpoch, noDatMissSince } from '@ac/dat-parser/streaming/DatMiss.js';
@@ -38,7 +37,7 @@ export interface LandblockSceneryDeps {
   cellDb: { getFileData(fileId: number): ArrayBuffer | null };
   portalDb: { getFileData(fileId: number): ArrayBuffer | null };
   regionDesc: RegionDesc;
-  /** SceneryInstancer.hasModel — placements the instancer cannot resolve are skipped. */
+  /** `createSceneryModelGate` -  placements with nothing to draw are skipped (no collision, not counted). */
   hasModel(objId: number): boolean;
   /** Scenery physics models, per object id (null = unresolvable). */
   objectPhysics(objId: number): ObjectPhysicsModel | null;
@@ -47,9 +46,12 @@ export interface LandblockSceneryDeps {
   warn: { warn(detail: string, err?: unknown): void };
 }
 
+/** One scenery placement: the object and its scene pose [px, py, pz, qx, qy, qz, qw, scale] (Y-up, block offset included). */
+export interface SceneryEntry { objId: number; pose: Float64Array }
+
 export interface LandblockSceneryResult {
-  /** World-space instances for the scenery pool. */
-  entries: InstanceEntry[];
+  /** Every placement of the block, with its pose (the Setup's DefaultScript anchor is placed from it). */
+  entries: SceneryEntry[];
   /** Collision keys registered for this block's scenery (retired with the block). */
   collisionKeys: CollisionKey[];
 }
@@ -134,10 +136,11 @@ export function createLandblockSceneryBuilder(
     }
 
     return {
-      entries: placements.map(p => ({
-        objId: p.objId,
-        matrix: SceneryInstancer.placementMatrix(p, worldOffsetX, worldOffsetZ),
-      })),
+      entries: placements.map(p => {
+        const pose = new Float64Array(8);
+        sceneryPlacementPose(pose, p, worldOffsetX, worldOffsetZ);
+        return { objId: p.objId, pose };
+      }),
       collisionKeys,
     };
   };

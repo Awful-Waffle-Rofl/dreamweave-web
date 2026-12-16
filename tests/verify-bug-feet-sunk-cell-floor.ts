@@ -14,9 +14,11 @@
  */
 import { describe, it, expect, beforeAll } from 'vitest';
 import { existsSync } from 'node:fs';
-import * as THREE from 'three';
+import { Vec3 } from '@ac/world-geom/math/vec3obj.js';
+import { PlainMesh, forEachWorldTriangle } from './_harness/plainScene.js';
 import { openDat, dataPath } from './_harness/dat.js';
 import { EnvCellFlags } from '../packages/dat-parser/src/file-types/EnvCell.js';
+import { cellGeometryGroup } from './_harness/worldGeomBoomScene.js';
 
 const PORTAL = dataPath('dat/client_portal.dat');
 const CELL = dataPath('dat/client_cell_1.dat');
@@ -49,27 +51,22 @@ describe.skipIf(!datPresent)('BUG.feet-sunk-in-cell-floor - drawn cell floor vs 
       const coll = renderer.getCellCollisionData(cellId)!;
       const dc = new DungeonCollision();
       dc.addCell(cellId, coll.cellStruct, coll.position, coll.outsidePortalPolygonIds, coll.neighborCellIds);
-      const group = renderer.createCellMesh(cellId)!;
+      const group = cellGeometryGroup(renderer, cellId)!;
       group.updateMatrixWorld(true);
       const gaps: number[] = [];
-      const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), n = new THREE.Vector3();
+      const n = new Vec3();
       for (const child of group.children) {
-        const mesh = child as THREE.Mesh;
-        if (!mesh.isMesh || !mesh.userData.cellGeometry) continue;
-        const pos = mesh.geometry.attributes.position;
-        const idx = mesh.geometry.index!;
-        for (let t = 0; t + 2 < idx.count; t += 3) {
-          a.fromBufferAttribute(pos, idx.getX(t)).applyMatrix4(mesh.matrixWorld);
-          b.fromBufferAttribute(pos, idx.getX(t + 1)).applyMatrix4(mesh.matrixWorld);
-          c.fromBufferAttribute(pos, idx.getX(t + 2)).applyMatrix4(mesh.matrixWorld);
+        const mesh = child as PlainMesh;
+        if (!(mesh instanceof PlainMesh) || !mesh.userData.cellGeometry) continue;
+        forEachWorldTriangle(mesh, (a, b, c) => {
           n.subVectors(b, a).cross(c.clone().sub(a));
-          if (n.lengthSq() < 1e-8 || Math.abs(n.normalize().y) < 0.99) continue; // level floor triangles only
+          if (n.lengthSq() < 1e-8 || Math.abs(n.normalize().y) < 0.99) return; // level floor triangles only
           const x = (a.x + b.x + c.x) / 3, y = (a.y + b.y + c.y) / 3, z = (a.z + b.z + c.z) / 3;
           // The floor a body standing here is on: searched from just above the drawn triangle.
           const floor = dc.getFloorHeight(x, z, y + 0.3, 1);
-          if (floor === null || Math.abs(floor - y) > 0.2) continue; // a ceiling or another storey
+          if (floor === null || Math.abs(floor - y) > 0.2) return; // a ceiling or another storey
           gaps.push(y - floor);
-        }
+        });
       }
       result.set(cellId, { flags: env.flags, samples: gaps.length, gaps });
     }

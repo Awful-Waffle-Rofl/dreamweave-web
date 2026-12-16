@@ -11,7 +11,7 @@
  * (InterpolationManager::UseTime @ 00555f20). Whom it collides with is FindObjCollisions @ 0050f050.
  */
 import { describe, expect, it } from 'vitest';
-import * as THREE from 'three';
+import { makeSom } from './_harness/somFixture.js';
 import { ObjectDescriptionFlag, PhysicsState } from '@ac/shared';
 import type { CreateObjectData } from '@ac/network';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
@@ -142,10 +142,7 @@ function rig(player: () => { x: number; y: number }): ServerObjectManager {
   t.setLandblock(0xa9, 0xb4, { heights: new Array(81).fill(GROUND), blockX: 0xa9, blockY: 0xb4 });
   const w = new WaterMap();
   w.setLandblock(0xa9, 0xb4, new Array(256).fill(1));
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const som = new ServerObjectManager({ loadSetupModel: () => ({ ...DRUDGE_SETUP, cylSpheres: [] }) } as any, {} as any, { add: () => {}, remove: () => {} } as any);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  (som as any).buildMesh = () => new THREE.Group();
+  const { som } = makeSom({ smr: { loadSetupModel: () => ({ ...DRUDGE_SETUP, cylSpheres: [] }) }, numParts: 1 });
   som.setPlayerGuid(ME);
   som.setTerrainCollision(t as never);
   som.localPlayerPosition = () => {

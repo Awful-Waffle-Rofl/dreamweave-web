@@ -21,9 +21,10 @@
  * real AnimatedEntity on the human motion table.
  */
 import { beforeAll, describe, expect, it } from 'vitest';
+import { Vec3 } from '../packages/world-geom/src/math/vec3obj.js';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import * as THREE from 'three';
+import { fakeSetup } from './_harness/somFixture.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { MotionManager } from '../packages/renderer/src/animation/MotionManager.js';
 import { CharacterAnimController } from '../packages/renderer/src/animation/CharacterAnimController.js';
@@ -33,7 +34,7 @@ import { CameraController } from '../packages/renderer/src/scene/CameraControlle
 import { RetailCameraRig } from '../packages/renderer/src/scene/RetailCameraRig.js';
 import { FrameClock } from '../packages/renderer/src/scene/FrameClock.js';
 import { localSequenceStep } from '../packages/renderer/src/player/LocalSequenceStep.js';
-import { StepSmoother, updateLocalStepLag, FADE_SECONDS } from '../packages/renderer/src/animation/StepSmoother.js';
+import { StepSmoother, updateLocalStepLag, FADE_SECONDS, forcedStepLag } from '../packages/renderer/src/animation/StepSmoother.js';
 import { RemotePhysicsObject } from '../packages/renderer/src/world/RemotePhysics.js';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { PhysicsState } from '@ac/shared';
@@ -67,7 +68,7 @@ function frameTimes(hz: number, seconds: number, jitter: number, seed = 7): numb
   return out;
 }
 
-interface Sample { dt: number; sim: THREE.Vector3; draw: THREE.Vector3; yaw: number; cam: THREE.Vector3 }
+interface Sample { dt: number; sim: Vec3; draw: Vec3; yaw: number; cam: Vec3 }
 
 /**
  * Per-frame speeds (m/s) of a track over [from, to) seconds. `which` picks
@@ -106,14 +107,14 @@ function driveLocal(portal: ReturnType<typeof openDat>, o: LocalOptions): Sample
   mm.setDefaultStance(1);
   const anim = new CharacterAnimController(mm);
   anim.runRate = o.runRate;
-  const cam = new CameraController(new THREE.PerspectiveCamera());
+  const cam = new CameraController();
   cam.runRate = o.runRate;
   cam.sequenceStep = (dt, st) => localSequenceStep({ motionManager: mm, update: (d, m) => mm.update(d, m) }, dt, st);
   const smoother = new StepSmoother();
   const rig = new RetailCameraRig();
   const player = mm.animationPlayer;
   for (const k of o.keys) cam.handleKeyDown(k);
-  const sim = new THREE.Vector3();
+  const sim = new Vec3();
   const track: Sample[] = [];
   let t = 0;
   let released = false;
@@ -134,10 +135,10 @@ function driveLocal(portal: ReturnType<typeof openDat>, o: LocalOptions): Sample
         steps: player.takeSteps(), phase: player.stepPhase, epoch: player.nodeEpoch, sequenceDriven: true,
         before: { x: before.x, y: 0, z: before.z }, after: { x: sim.x, y: 0, z: sim.z }, dt,
       });
-    const draw = new THREE.Vector3(sim.x - lag.x, 0, sim.z - lag.z);
+    const draw = new Vec3(sim.x - lag.x, 0, sim.z - lag.z);
     anim.update(dt, cam);
     rig.update({
-      pivot: draw.clone().setY(1.6), facing: cam.playerYaw, back: 2.75, up: 0.825, inHead: false, inHeadAhead: 0, lookPitch: 0,
+      pivot: new Vec3(draw.x, 1.6, draw.z), facing: cam.playerYaw, back: 2.75, up: 0.825, inHead: false, inHeadAhead: 0, lookPitch: 0,
       align: false, velocity: { x: 0, y: 0, z: 0 }, contactNormal: null, tStiffness: cam.tStiffness, rStiffness: cam.rStiffness, dt,
     });
     rig.commit(rig.soughtPosition.clone());
@@ -341,43 +342,43 @@ describe.skipIf(!HAVE_DAT)('MOVE.chunked-motion-judder — remote players / crea
   let portal: ReturnType<typeof openDat>;
   beforeAll(() => { portal = openDat(DAT_PATHS.portal); });
 
-  async function drivePeer(hz: number, motion: Uint8Array): Promise<{ sim: number[]; draw: number[]; yawDraw: number[]; dts: number[] }> {
+  async function drivePeer(hz: number, motion: Uint8Array): Promise<{ sim: number[]; draw: number[]; yawDraw: number[]; dts: number[]; recordFrames: number }> {
     const { AnimatedEntity } = await import('../packages/renderer/src/animation/AnimatedEntity.js');
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const som = new ServerObjectManager({ loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] }) } as any, {} as any, { add: () => {}, remove: () => {} } as any);
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (som as any).buildMesh = () => new THREE.Group();
+    const som = new ServerObjectManager({ loadSetupModel: () => ({ ...fakeSetup(1), radius: 0.5, height: 1.8 }) } as any, {} as any);
     som.setPlayerGuid(0x50000001);
     som.setTerrainCollision({ getHeightAt: () => 10 } as never);
     som.localPlayerPosition = () => ({ x: 0xa9 * 192 + 100, z: 0xb4 * 192 + 110, y: 10, radius: 0.45, height: 1.8 });
     const obj = som.createObject(data(0x80000200))!;
-    const entity = new AnimatedEntity(obj.mesh as THREE.Group, portal);
+    const entity = new AnimatedEntity(portal);
     entity.initFromMotionTable(HUMAN);
     som.registerAnimatedEntity(obj.guid, entity);
     som.handleMovementEvent({ guid: obj.guid, movementData: motion } as never);
     const sim: number[] = [], draw: number[] = [], yawDraw: number[] = [], dts: number[] = [];
     let p0 = { x: obj.worldX, z: obj.worldZ };
-    let d0 = obj.mesh!.position.clone();
-    let q0 = obj.mesh!.quaternion.clone();
-    let t = 0;
+    const rec = obj.record!; // the pose acgl2 draws from: the record is the only place the object's drawn pose lives
+    let d0 = Array.from(rec.pos);
+    let q0 = Array.from(rec.quat);
+    let t = 0, recordFrames = 0;
     for (const dt of frameTimes(hz, 3, 0.25)) {
       som.updateAnimations(dt);
       t += dt;
+      recordFrames++;
       if (t > 1.5) {
         sim.push(Math.hypot(obj.worldX - p0.x, obj.worldZ - p0.z) / dt);
-        draw.push(obj.mesh!.position.distanceTo(d0) / dt);
-        yawDraw.push(obj.mesh!.quaternion.angleTo(q0) / dt);
+        draw.push(Math.hypot(rec.pos[0] - d0[0], rec.pos[1] - d0[1], rec.pos[2] - d0[2]) / dt);
+        yawDraw.push(2 * Math.acos(Math.min(1, Math.abs(rec.quat[0] * q0[0] + rec.quat[1] * q0[1] + rec.quat[2] * q0[2] + rec.quat[3] * q0[3]))) / dt); // the angle between two rotations
         dts.push(dt);
       }
       p0 = { x: obj.worldX, z: obj.worldZ };
-      d0 = obj.mesh!.position.clone();
-      q0 = obj.mesh!.quaternion.clone();
+      d0 = Array.from(rec.pos);
+      q0 = Array.from(rec.quat);
     }
-    return { sim, draw, yawDraw, dts };
+    return { sim, draw, yawDraw, dts, recordFrames };
   }
 
   for (const hz of [60, 144]) {
-    it(`a peer running (RunForward 2.9) at ${hz} Hz: the mesh moves every frame, evenly`, async () => {
+    it(`a peer running (RunForward 2.9) at ${hz} Hz: the record moves every frame, evenly`, async () => {
       const r = await drivePeer(hz, interpreted(MotionCommand.RunForward, 2.9));
       const sim = judder(r.sim), draw = judder(r.draw);
       if (process.env.JUDDER_REPORT) console.log(JSON.stringify({ motion: 'peer run', hz, sim, draw }));
@@ -385,14 +386,16 @@ describe.skipIf(!HAVE_DAT)('MOVE.chunked-motion-judder — remote players / crea
       expect(sim.zeroFrames + Math.round(sim.ripple)).toBeGreaterThan(0); // the steps it smooths
       expect(draw.zeroFrames).toBe(0);
       expect(draw.ripple).toBeLessThan(0.05);
+      expect(r.recordFrames).toBeGreaterThan(100);
     });
-    it(`a peer running and turning at ${hz} Hz: the mesh turns every frame, evenly`, async () => {
+    it(`a peer running and turning at ${hz} Hz: the record turns every frame, evenly`, async () => {
       const r = await drivePeer(hz, interpreted(MotionCommand.RunForward, 2.9, MotionCommand.TurnRight, 1.5));
       const turn = judder(r.yawDraw);
       if (process.env.JUDDER_REPORT) console.log(JSON.stringify({ motion: 'peer run+turn (yaw)', hz, draw: turn, pos: judder(r.draw) }));
       expect(turn.zeroFrames).toBe(0);
       expect(turn.ripple).toBeLessThan(0.05);
       expect(judder(r.draw).zeroFrames).toBe(0);
+      expect(r.recordFrames).toBeGreaterThan(100);
     });
   }
 });
@@ -441,5 +444,21 @@ describe('MOVE.chunked-motion-judder — a remote body on its own velocity (MIN_
     p.play(anim as any, 0, 9, 0, 1, true);
     expect(p.nodeEpoch).toBe(e + 1);
     expect(p.stepPhase).toBeNull(); // framerate 0 moves by elapsed time
+  });
+});
+
+describe('forcedStepLag (BUG.doorway-flash: acDebug.setStepLagOverride)', () => {
+  it('a fixed lag along the last horizontal move, written into the given vector', () => {
+    const out = { x: 9, y: 9, z: 9, yaw: 9 };
+    const r = forcedStepLag(out, { x: 3, z: -4 }, 0.15);
+    expect(r).toBe(out);
+    expect(r.x).toBeCloseTo(0.09, 12);
+    expect(r.z).toBeCloseTo(-0.12, 12);
+    expect(r.y).toBe(0);
+    expect(r.yaw).toBe(0);
+    expect(Math.hypot(r.x, r.z)).toBeCloseTo(0.15, 12);
+  });
+  it('no move yet: no lag', () => {
+    expect(forcedStepLag({ x: 1, y: 1, z: 1, yaw: 1 }, { x: 0, z: 0 }, 0.15)).toEqual({ x: 0, y: 0, z: 0, yaw: 0 });
   });
 });

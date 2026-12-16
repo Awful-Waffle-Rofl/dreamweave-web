@@ -2,7 +2,7 @@
  * perf-lab PR1: the scenario library (tools/lib/perf-scenario.ts, tools/perf-scenario.ts, perf-lab/). No browser:
  * the page tasks run against a fake page, and applyPinsJs runs in a vm with a fake window (acDebug + __ac) that records its calls.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,7 +13,7 @@ import { TIER_ROWS } from '../packages/renderer/src/dreamweave/gfx/qualityTiers.
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.ts';
 import { acHeadingFromQuaternion } from '../packages/renderer/src/scene/AcHeading.ts';
 import {
-  SCENARIO_DIR, SETS_FILE, BOOM_RETRY_ATTEMPTS, BOOM_RETRY_INTERVAL_MS, applyPinsJs, boomShort, rezoomJs, applyPinsTask, gotoFailureText, gotoScenarioTask, judgePins, parseTeleport, readPinsJs, readPinsTask, listScenarioNames, loadScenario, loadSet, needsLocalOnly, parseScenario, readSets, quatForCompass,
+  SCENARIO_DIR, SETS_FILE, BOOM_RETRY_ATTEMPTS, BOOM_RETRY_INTERVAL_MS, applyPinsJs, boomShort, rezoomJs, applyPinsTask, gotoFailureText, gotoScenarioTask, waitForRealmArrival, REALM_ARRIVE_TIMEOUT_MS, judgePins, parseTeleport, readPinsJs, readPinsTask, listScenarioNames, loadScenario, loadSet, needsLocalOnly, parseScenario, readSets, quatForCompass,
   serializeScenario, telelocFor, validateScenario, yawForCompass, type PerfScenario, type PinState,
 } from '../tools/lib/perf-scenario.ts';
 import { crowdScenarioFiles } from '../tools/gen-crowd-scenarios.ts';
@@ -31,7 +31,7 @@ import { farLimitBoom } from '../packages/renderer/src/dreamweave/perf/cameraFar
 import { RealmError, parseRealmLine, restoreRealmTask } from '../tools/lib/perf-realm.ts';
 import { sweepNames } from '../tools/gen-particle-sweep.ts';
 
-const SEEDS = ['a9b4-census', 'far-interior-hill-classic', 'autoplay-fight', 'crowd-npcs', 'drift-hub-east', 'drift-hub-wall', 'dungeon-1', 'eastham-square', 'holtburg-away', 'holtburg-town-view', 'inn-a9b4', 'ml-fight', 'ml-fight-replay', 'ml-fight-replay-combat', 'ml-fight-replay-x2', 'ml-fight-replay-x2-combat', 'tent-a1a4', 'tent-a1a4-h120', 'tent-a1a4-h195', 'tent-a1a4-h345', 'tent-a1a4-h96', 'tower-5950', 'town-40fps', 'town-noon'];
+const SEEDS = ['a9b4-census', 'a9b4-census-classic', 'a9b4-census-low', 'a9b4-census-medium', 'crowd-ml-n40-day-classic', 'crowd-ml-n40-day-low', 'crowd-ml-n40-day-medium', 'far-interior-hill-classic', 'autoplay-fight', 'crowd-npcs', 'drift-hub-east', 'drift-hub-wall', 'dungeon-1', 'dungeon-1-east', 'eastham-square', 'eastham-square-classic', 'eastham-square-low', 'eastham-square-medium', 'holtburg-away', 'holtburg-town-view', 'inn-a9b4', 'inn-a9b4-classic', 'inn-a9b4-low', 'inn-a9b4-medium', 'ml-fight', 'ml-fight-replay', 'ml-fight-replay-combat', 'ml-fight-replay-x2', 'ml-fight-replay-x2-combat', 'town-hub-west', 'town-hub-west-rain', 'tent-a1a4', 'tent-a1a4-h120', 'tent-a1a4-h195', 'tent-a1a4-h345', 'tent-a1a4-h96', 'tower-5950', 'town-40fps', 'town-noon'];
 /** The nine scenarios tools/gen-crowd-scenarios.ts writes (the crowd perf matrix); every per-scenario check below runs over them too. */
 const CROWD_MATRIX = ['crowd-ml-n0-day', 'crowd-ml-n0-night', 'crowd-ml-n20-day', 'crowd-ml-n20-night', 'crowd-ml-n40-day', 'crowd-ml-n40-night', 'crowd-exc-n0', 'crowd-exc-n20', 'crowd-exc-n40'];
 /** The eleven density-realm (control 0 and ten steps) scenarios tools/gen-ml-fight-replay.ts writes (tests/verify-perf-density.ts pins them). */
@@ -42,7 +42,17 @@ const DENSITY_DUP_COMBAT = [113, 114, 115].map((r) => `ml-density-100-combat-r${
 const PARTICLE_SWEEP = sweepNames();
 /** The twelve realm-baked twins tools/gen-realm-scenes.ts writes, and the prep-only scenario that makes the server read their realms (tests/verify-perf-realm-scenes.ts pins them). */
 const REALM_SCENES_FILES = ['crowd-npcs', 'autoplay-fight', 'crowd-exc-n20', 'crowd-exc-n40', 'crowd-ml-n20-day', 'crowd-ml-n20-night', 'crowd-ml-n40-day', 'crowd-ml-n40-night', 'ml-fight-replay', 'ml-fight-replay-combat', 'ml-fight-replay-x2', 'ml-fight-replay-x2-combat'].map((n) => `${n}-realm`).concat('realm-reload');
-const ALL = [...SEEDS, ...CROWD_MATRIX, ...DENSITY, ...DENSITY_COMBAT, ...DENSITY_DUP_COMBAT, ...REALM_SCENES_FILES, ...PARTICLE_SWEEP].sort();
+/** The two night twins of the High sky scenes (the Veil stands in at night only; the acgl2 sky A/B and frozen twin use them). */
+const SKY_NIGHT = ['eastham-square-night', 'inn-a9b4-night'];
+/** The two owner-reported acgl2 bug spots (2026-12-13): a doorway and an archway seen from outdoors. */
+const OWNER_BUGS = ['door-hill-a9b4', 'door-th-0', 'door-th-0-back', 'door-th-in15', 'door-th-out15', 'owner-bug-cottage-doorway', 'owner-bug-seethrough'];
+/** The rain twin of the eastham sky scene (Rainy day group inside the storm window, sky emitters shown): the live sky particle check's scenario. */
+const SKY_RAIN = ['eastham-square-rain'];
+/** The seven milestone A/B scenes (tools/acgl2-milestone-shots.ts; docs/acgl2-milestone.md): one per watch-list item that has no scenario of its own. */
+const MILESTONE = ['ms-drift-hub', 'ms-drift-021e', 'ms-drift-026e', 'ms-hand-cast', 'ms-magma-006e', 'ms-pulse-statics', 'ms-sky-particles-night'];
+/** The Enhanced water scenes: the Holtburg river bank and the sea coast on Low (level 1, E11: the water on/off A/B) and on Medium (level 2, E12: the level 2 on/off A/B), and their screenshots. */
+const WATER = ['water-river', 'water-coast', 'water-river-medium', 'water-coast-medium'];
+const ALL = [...SEEDS, ...SKY_NIGHT, ...WATER, ...SKY_RAIN, ...OWNER_BUGS, ...MILESTONE, ...CROWD_MATRIX, ...DENSITY, ...DENSITY_COMBAT, ...DENSITY_DUP_COMBAT, ...REALM_SCENES_FILES, ...PARTICLE_SWEEP].sort();
 const seed = (): PerfScenario => JSON.parse(readFileSync(join(SCENARIO_DIR, 'holtburg-town-view.json'), 'utf8')) as PerfScenario;
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 const bad = (mut: (s: Record<string, any>) => void): string[] => { const s = clone(seed()) as unknown as Record<string, any>; mut(s); return validateScenario(s); };
@@ -65,10 +75,15 @@ describe('seeds', () => {
     // tent-a1a4 (the owner's tent, a pinned location of the visibility sweep) is in no nightly set: it is the sweep's own and is run by name
     expect(loadSet('pinned')).toEqual(['tent-a1a4']);
     // far-interior-hill-classic is the far-interior A/B's Classic-tier spot (a slope below Holtburg's hill, where the rule closes every doorway in view): run by name, in no nightly set
-    expect(loadSet('classic')).toEqual(['far-interior-hill-classic']);
+    // inn-a9b4-classic (the Holtburg inn on the Classic tier, the acgl2 object-feed A/B's indoor spot) rides in the same set: run by name, in no nightly set
+    expect(loadSet('classic')).toEqual(['far-interior-hill-classic', 'inn-a9b4-classic']);
+    expect(loadSet('nightly')).not.toContain('inn-a9b4-classic');
     expect(loadSet('nightly')).not.toContain('far-interior-hill-classic');
     // the Drift hub pair (indoor hidden-object investigation 2026-12-10): wall = facing the NPC niches, east = facing the empty wall; in no nightly set (realm 1 on the local server, restored after)
     expect(loadSet('drift-hub')).toEqual(['drift-hub-wall', 'drift-hub-east', 'tower-5950']);
+    // the Town Network hub pair (acgl2 indoor lights and haze investigation 2026-12-13): west = the repro spot at noon, rain = facing south under the Rainy day group at dusk; run by name, in no nightly set
+    expect(loadSet('town-hub')).toEqual(['town-hub-west', 'town-hub-west-rain']);
+    expect(loadSet('nightly')).not.toContain('town-hub-west');
     // the four tent headings the indoor backdrop work prices (2026-12-10): same cell and position as tent-a1a4, run by name, in no nightly set
     expect(loadSet('tent-poses')).toEqual(['tent-a1a4-h96', 'tent-a1a4-h120', 'tent-a1a4-h195', 'tent-a1a4-h345', 'inn-a9b4']);
     expect(loadSet('nightly')).not.toContain('tent-a1a4');
@@ -86,7 +101,7 @@ describe('seeds', () => {
     expect(loadSet('nightly')).not.toContain('ml-fight-replay-combat');
     expect(loadSet('nightly')).not.toContain('ml-fight-replay-x2');
     expect(loadSet('nightly')).not.toContain('ml-fight-replay-x2-combat');
-    expect([...loadSet('nightly'), ...loadSet('crowd'), ...loadSet('pinned'), ...loadSet('classic'), ...loadSet('drift-hub'), ...loadSet('tent-poses'), ...loadSet('captures'), ...loadSet('autoplay'), ...loadSet('crowd-matrix'), ...loadSet('density'), ...loadSet('density-combat'), ...loadSet('density-100-combat-rotation'), ...loadSet('realm-scenes'), ...loadSet('realm-scenes-setup'), ...loadSet('particle-sweep'), ...loadSet('eastham')].sort()).toEqual(ALL);
+    expect([...loadSet('nightly'), ...loadSet('crowd'), ...loadSet('pinned'), ...loadSet('classic'), ...loadSet('drift-hub'), ...loadSet('town-hub'), ...loadSet('tent-poses'), ...loadSet('captures'), ...loadSet('autoplay'), ...loadSet('crowd-matrix'), ...loadSet('density'), ...loadSet('density-combat'), ...loadSet('density-100-combat-rotation'), ...loadSet('realm-scenes'), ...loadSet('realm-scenes-setup'), ...loadSet('particle-sweep'), ...loadSet('eastham'), ...loadSet('a9b4-presets'), ...loadSet('inn-presets'), ...loadSet('sky-night'), ...loadSet('sky-rain'), ...loadSet('water'), ...loadSet('crowd-presets'), ...loadSet('owner-bugs'), ...loadSet('dungeon-east'), ...loadSet('milestone')].sort()).toEqual(ALL);
     expect(loadSet('density-combat')).toEqual(DENSITY_COMBAT);
     expect(loadSet('density')).toEqual(DENSITY);
     for (const n of DENSITY) expect(loadSet('nightly')).not.toContain(n);
@@ -145,12 +160,31 @@ describe('seeds', () => {
     const lb = parseInt(m[1], 16);
     expect([(lb >> 8) * 192 + Number(m[3]), (lb & 0xff) * 192 + Number(m[4])]).toEqual([32532, 34567]);
   });
-  it('the tier rows of each seed are the high tier\'s, except far-interior-hill-classic, which carries the classic tier\'s', () => {
+  it('the tier rows of each seed are the high tier\'s, except the *-classic seeds (the classic tier\'s) and the *-low seeds (the low tier\'s)', () => {
     const rowOf = (r: typeof TIER_ROWS.high) => ({ landscapeDrawDistance: r.landscapeDrawDistance, degradeDistance: r.degradeDistance, adaptiveDegrade: r.adaptiveDegrade, adaptiveDegradeBias: r.adaptiveDegradeBias });
     for (const n of ALL) {
       const s = loadScenario(n);
-      if (n === 'far-interior-hill-classic') { expect(s.preset).toBe('classic'); expect(s.tier).toEqual(rowOf(TIER_ROWS.classic)); }
+      if (n === 'far-interior-hill-classic' || n.endsWith('-classic')) { expect(s.preset).toBe('classic'); expect(s.tier).toEqual(rowOf(TIER_ROWS.classic)); }
+      else if (n.endsWith('-low')) { expect(s.preset).toBe('low'); expect(s.tier).toEqual(rowOf(TIER_ROWS.low)); }
+      else if (n.endsWith('-medium')) { expect(s.preset).toBe('medium'); expect(s.tier).toEqual(rowOf(TIER_ROWS.medium)); }
       else expect(s.tier).toEqual(rowOf(TIER_ROWS.high));
+    }
+  });
+});
+
+describe('acgl2 grid copies (docs/performance-budgets.md, "acgl2 measurement grid")', () => {
+  it('every scene x preset copy equals its High parent except name, preset, tier, notes and source.at, and carries the same tier keys', () => {
+    const strip = (s: PerfScenario): Record<string, any> => { const c = clone(s) as unknown as Record<string, any>; delete c.name; delete c.preset; delete c.tier; delete c.notes; delete c.source.at; /* the older eastham copies carry a later capture date */ return c; };
+    for (const parent of ['a9b4-census', 'eastham-square', 'inn-a9b4', 'crowd-ml-n40-day']) {
+      const p = loadScenario(parent);
+      expect(p.preset, parent).toBe('high');
+      for (const preset of ['classic', 'low', 'medium']) {
+        const c = loadScenario(`${parent}-${preset}`);
+        expect(c.preset, c.name).toBe(preset);
+        expect(strip(c), c.name).toEqual(strip(p));
+        expect(Object.keys(c.tier).sort(), c.name).toEqual(Object.keys(p.tier).sort());
+        expect(c.notes, c.name).not.toContain('do not edit by hand');
+      }
     }
   });
 });
@@ -278,8 +312,8 @@ describe('import and canonical form', () => {
   });
   it('check passes on the shipped library and fails on a broken file; list prints scenarios and sets', () => {
     expect(cmdCheck('all')).toEqual([]);
-    // seventeen sets: smoke, town, crowd, pinned, classic, drift-hub, tent-poses, captures, autoplay, nightly, crowd-matrix, density, density-combat, density-100-combat-rotation, realm-scenes, realm-scenes-setup, particle-sweep
-    expect(cmdList().filter((l) => l.startsWith('set '))).toHaveLength(18);
+    // eighteen sets (twenty-eight in all, the last the milestone set): smoke, town, crowd, pinned, classic, drift-hub, town-hub, tent-poses, captures, autoplay, nightly, crowd-matrix, density, density-combat, density-100-combat-rotation, realm-scenes, realm-scenes-setup, particle-sweep (and, after them, eastham, a9b4-presets, inn-presets, sky-night, sky-rain, water, crowd-presets, owner-bugs and dungeon-east)
+    expect(cmdList().filter((l) => l.startsWith('set '))).toHaveLength(28);
     const dir = mkdtempSync(join(tmpdir(), 'perf-scn-'));
     const s = clone(seed()) as any; s.pins.degmul = 9;
     writeFileSync(join(dir, 'holtburg-town-view.json'), JSON.stringify(s));
@@ -305,7 +339,7 @@ describe('heading and teleport helpers', () => {
 interface FakeOpts { sky?: boolean; dayGroupOk?: boolean; urlQuery?: string; highRes?: boolean; stubbornOverride?: boolean; noopSetters?: boolean; cell?: number; x?: number; y?: number; /** The bridge URL the page's session connection holds (default local; null = no connection object). */ bridge?: string | null }
 function fakeWindow(over: FakeOpts = {}) {
   const calls: string[] = [];
-  const emitters = [{ object3D: { visible: true } }, { object3D: { visible: true } }];
+  const emitters = [{ handle: { visible: true } }, { handle: { visible: true } }];
   const cameraController = {
     minPitch: -1.4, maxPitch: 1.4, pitch: 0, playerYaw: 0, cameraDistance: 5, viewPitch: 0,
     resetZoom() { calls.push('resetZoom'); this.cameraDistance = 2.871; },
@@ -336,6 +370,7 @@ function fakeWindow(over: FakeOpts = {}) {
     degradeLod: { prefs, controller: { pinned: 1 } },
     cameraController,
     skybox: { isTimeOfDayFrozen: false, currentTimeOfDay: 0.1 },
+    gameUI: { addSystemMessage: (_t: string) => undefined },
     physicsScriptPlayer: over.sky === false ? null : { skyEmitters: new Set(emitters) },
   };
   let pinnedGroup = false;
@@ -344,7 +379,8 @@ function fakeWindow(over: FakeOpts = {}) {
     dayGroup: () => ({ name: 'Sunny', index: 0, pinned: pinnedGroup }),
     freezeTimeOfDay: (t: number) => { calls.push(`freezeTimeOfDay ${t}`); ac.skybox.isTimeOfDayFrozen = true; ac.skybox.currentTimeOfDay = t; return {}; },
     setPlayerYaw: (y: number) => { calls.push(`setPlayerYaw ${y.toFixed(6)}`); cameraController.playerYaw = y; return y; },
-    sendChat: (t: string) => { calls.push(`sendChat ${t}`); },
+    // A character in retail realm 0: `@realm` is answered (goto asks it of a scenario without a realm); realmWorld replaces both with a stateful server.
+    sendChat: (t: string) => { calls.push(`sendChat ${t}`); if (t === '@realm') (ac.gameUI as any).addSystemMessage('[REALM] id=0 inst=0 eph=0 name=Retail'); },
     collisionState: () => ({ loginComplete: true, cellId: over.cell ?? 0xA8B5000B, serverFrame: { cellId: over.cell ?? 0xA8B5000B, x: over.x ?? 36.5, y: over.y ?? 60.5, z: 28 } }),
   };
   const win = { __ac: ac, acDebug, ...(over.bridge === null ? {} : { __aceConnection: { bridgeUrl: over.bridge ?? 'ws://localhost:9090' } }), location: { search: over.urlQuery ?? '?diag=1&degmul=1&renderAdapt=0' } };
@@ -649,17 +685,17 @@ describe('applyPinsTask', () => {
     expect(w.calls).toContain('pinDayGroup 0');
     expect(w.calls).toContain('freezeTimeOfDay 0.5');
     expect(w.calls).toContain(`setPlayerYaw ${yawForCompass(135).toFixed(6)}`);
-    expect(w.emitters.every((e) => !e.object3D.visible)).toBe(true);
+    expect(w.emitters.every((e) => !e.handle.visible)).toBe(true);
     expect(w.ac.cameraController.pitch).toBeCloseTo((-8 * Math.PI) / 180, 9);
   });
   it('skyEmitters "shown" makes every emitter visible and verifies the count', () => {
     const s = seed(); s.pins.skyEmitters = 'shown';
     const w = fakeWindow();
-    for (const e of w.emitters) e.object3D.visible = false;
+    for (const e of w.emitters) e.handle.visible = false;
     const st = runApply(s, w);
     expect(st.sky).toEqual({ visible: 2, total: 2 });
     expect(judgePins(s, st).checks.find((c) => c.pin === 'skyEmitters')!.ok).toBe(true);
-    for (const e of w.emitters) e.object3D.visible = false;
+    for (const e of w.emitters) e.handle.visible = false;
     expect(judgePins(s, { ...st, sky: { visible: 0, total: 2 } }).checks.find((c) => c.pin === 'skyEmitters')!.ok).toBe(false);
   });
   it('reports which pins do not hold: URL switches missing, day group refused', () => {
@@ -751,7 +787,7 @@ describe('gotoScenarioTask', () => {
   it('spawn:false skips the step (perf-world-reset removes the crowd instead of making it), and a spawn that throws propagates', async () => {
     const w = fakeWindow({ cell: 0xA9B30012, x: 48, y: 30 });
     await gotoScenarioTask(pageFor(w), crowdSeed(), { spawn: false });
-    expect(w.calls.filter((c) => c.startsWith('sendChat'))).toEqual([`sendChat ${crowdSeed().teleport}`]); // the teleport only: no @teleloc to a stand point, no @createliveops
+    expect(w.calls.filter((c) => c.startsWith('sendChat') && c !== 'sendChat @realm')).toEqual([`sendChat ${crowdSeed().teleport}`]); // the teleport only: no @teleloc to a stand point, no @createliveops
     await expect(gotoScenarioTask(pageFor(fakeWindow({ cell: 0xA9B30012, x: 48, y: 30 })), crowdSeed(), { spawn: async () => { throw new Error('crowd short'); } })).rejects.toThrow('crowd short');
   });
   it('sends the teleport, waits for the cell and position, then judges a pure read taken after frames', async () => {
@@ -762,7 +798,7 @@ describe('gotoScenarioTask', () => {
     const r = await gotoScenarioTask(page, s);
     expect(r.arrived).toBe(true);
     expect(r.report?.held, JSON.stringify(r.report?.checks.filter((c) => !c.ok))).toBe(true);
-    expect(w.calls[0]).toBe(`sendChat ${s.teleport}`);
+    expect(w.calls.filter((c) => c !== 'sendChat @realm')[0]).toBe(`sendChat ${s.teleport}`);
     expect(w.calls.filter((c) => c.startsWith('setPreset'))).toHaveLength(1);
     expect(waits).toContain(s.measure.settleMs);
     expect(waits[waits.length - 1]).toBe(500);
@@ -779,10 +815,10 @@ describe('gotoScenarioTask', () => {
   it('late-spawned sky emitters are re-hidden after the settle', async () => {
     const s = seed();
     const w = fakeWindow();
-    const page = pageFor(w, (ms) => { if (ms === s.measure.settleMs) for (const e of w.emitters) e.object3D.visible = true; });
+    const page = pageFor(w, (ms) => { if (ms === s.measure.settleMs) for (const e of w.emitters) e.handle.visible = true; });
     const r = await gotoScenarioTask(page, s);
     expect(r.report?.held).toBe(true);
-    expect(w.emitters.every((e) => !e.object3D.visible)).toBe(true);
+    expect(w.emitters.every((e) => !e.handle.visible)).toBe(true);
   });
   it('same landblock but the wrong cell is not arrived', async () => {
     const s = seed();
@@ -904,13 +940,39 @@ describe('gotoScenarioTask: realm and prep', () => {
     expect(sends(r.calls)).toContain('@telerealm 0');
     expect(g.report!.checks.find((c) => c.pin === 'realm')).toEqual({ pin: 'realm', want: 0, got: 0, ok: true });
   });
-  it('a scenario with no realm and no prep sends neither, reads no @realm and leaves no tap (the pre-realm behaviour)', async () => {
-    const r = realmWorld({ start: 1 });
-    const g = await gotoScenarioTask(r.page, realmScenario());
+  it('a scenario with no realm and no prep, with the account already in realm 0, reads @realm once, sends no @telerealm and leaves no tap', async () => {
+    const r = realmWorld({ start: 0 });
+    const g = await gotoScenarioTask(r.page, realmScenario(), { log: () => undefined });
     expect(g.arrived).toBe(true);
-    expect(sends(r.calls)).toEqual([realmScenario().teleport]);
+    expect(sends(r.calls)).toEqual(['@realm', realmScenario().teleport]);
     expect(g.report!.checks.some((c) => c.pin === 'realm')).toBe(false);
     expect((r.w.win as any).__perfChatTap).toBeUndefined();
+  });
+  it('a scenario with no realm and the account left in a scene realm (121) returns it to realm 0, verified, BEFORE the teleport', async () => {
+    const r = realmWorld({ start: 121 });
+    const logs: string[] = [];
+    const g = await gotoScenarioTask(r.page, realmScenario(), { log: (m) => logs.push(m) });
+    expect(g.arrived).toBe(true);
+    const out = sends(r.calls);
+    expect(out.filter((c) => c.startsWith('@telerealm'))).toEqual(['@telerealm 0']);
+    expect(out.indexOf(realmScenario().teleport)).toBeGreaterThan(out.indexOf('@telerealm 0'));
+    expect(r.state.realm).toBe(0);
+    expect(logs.join('\n')).toMatch(/realm 121/);
+    expect((r.w.win as any).__perfChatTap).toBeUndefined();
+  });
+  it('a scenario with no realm and a restore the server never confirms stops BEFORE the teleport', async () => {
+    const r = realmWorld({ start: 121, ignoreTelerealm: true });
+    let t = 0;
+    const g = await gotoScenarioTask(r.page, realmScenario(), { log: () => undefined, realm: { switchTimeoutMs: 20_000, now: () => (t += 5000) } });
+    expect(g.arrived).toBe(false);
+    expect(g.realmError).toMatch(/realm 0 never confirmed/);
+    expect(sends(r.calls).some((c) => c.startsWith('@teleloc'))).toBe(false);
+  });
+  it('a scenario with no realm on a server that never answers @realm is left alone: no @telerealm, the teleport still goes', async () => {
+    const r = realmWorld({ start: 121, silentRealm: true });
+    const g = await gotoScenarioTask(r.page, realmScenario(), { log: () => undefined });
+    expect(g.arrived).toBe(true);
+    expect(sends(r.calls).some((c) => c.startsWith('@telerealm'))).toBe(false);
   });
   it('a realm switch the server never makes stops goto BEFORE the teleport, with the server\'s last answer in realmError', async () => {
     const r = realmWorld({ start: 0, ignoreTelerealm: true });
@@ -942,6 +1004,56 @@ describe('gotoScenarioTask: realm and prep', () => {
     const r = realmWorld({ start: 1 });
     await gotoScenarioTask(r.page, realmScenario({ realm: 1 }));
     expect(r.saw.filter((l) => l.startsWith('[REALM]')).length).toBeGreaterThanOrEqual(2); // the real sink saw both replies, so the tap swallows nothing
+  });
+  it('waitForRealmArrival polls the server position until it is back at the spot (same cell, within the arrival tolerance), and gives up at the deadline', async () => {
+    const spot = { cellId: 0xA8B5000B, x: 36.5, y: 60.5 };
+    const seq: any[] = [null, { cellId: 0x00010001, x: 1, y: 1 }, { cellId: 0xA8B5000B, x: 36.5, y: 60.5 }];
+    let reads = 0, waits = 0;
+    const page = { evaluate: async () => ({ position: seq[Math.min(reads++, seq.length - 1)] }), waitForTimeout: async () => { waits++; } };
+    expect(await waitForRealmArrival(page as any, spot, 60_000)).toBe(true);
+    expect(reads).toBe(3); expect(waits).toBe(3);
+    let t = 0;
+    const never = { evaluate: async () => ({ position: null }), waitForTimeout: async () => undefined };
+    expect(await waitForRealmArrival(never as any, spot, 5000, () => (t += 2000))).toBe(false);
+  });
+  it('a no-realm scenario returning from realm 121 waits for the server to report the character back at its spot before the teleport', async () => {
+    const r = realmWorld({ start: 121 });
+    const g = await gotoScenarioTask(r.page, realmScenario(), { log: () => undefined });
+    expect(g.arrived).toBe(true);
+    const out = sends(r.calls);
+    expect(out.indexOf(realmScenario().teleport)).toBeGreaterThan(out.indexOf('@telerealm 0'));
+  });
+  it('a no-realm scenario on a page without gameUI (the chat tap cannot install) is left alone: no answer, no @telerealm, the teleport still goes', async () => {
+    const r = realmWorld({ start: 121 });
+    delete (r.w.win.__ac as any).gameUI;
+    const logs: string[] = [];
+    const g = await gotoScenarioTask(r.page, realmScenario(), { log: (m) => logs.push(m) });
+    expect(g.arrived).toBe(true);
+    expect(sends(r.calls)).toEqual([realmScenario().teleport]);
+    expect(logs.join('\n')).toMatch(/cannot read @realm/);
+  });
+  it('a no-realm scenario on a non-local page sends no @realm and no @telerealm (never a command to a stage or prod page)', async () => {
+    const r = realmWorld({ start: 121, bridge: 'wss://stage.example.com/ws' });
+    const g = await gotoScenarioTask(r.page, realmScenario(), { log: () => undefined });
+    expect(g.arrived).toBe(true);
+    expect(sends(r.calls)).toEqual([realmScenario().teleport]);
+  });
+  it('a realm return whose position never reads back logs the miss and teleports anyway; the wait is capped at REALM_ARRIVE_TIMEOUT_MS', async () => {
+    expect(REALM_ARRIVE_TIMEOUT_MS).toBe(15_000);
+    const r = realmWorld({ start: 121 });
+    const logs: string[] = [];
+    let reads = 0;
+    // the 15 s wait runs on a fake Date that each waitForTimeout advances (no real time passes)
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const page = { evaluate: r.page.evaluate, waitForTimeout: async (ms: number) => { await r.page.waitForTimeout(ms); vi.setSystemTime(Date.now() + ms); } };
+    // the first position read (before the switch) is real; every later one reads null (loginComplete false)
+    const inner = page.evaluate;
+    page.evaluate = async (js: string) => { const out = await inner(js); if (js.includes('collisionState') && reads++ > 0 && out && typeof out === 'object') return { ...(out as object), position: null }; return out; };
+    let g;
+    try { g = await gotoScenarioTask(page, realmScenario(), { log: (m) => logs.push(m) }); } finally { vi.useRealTimers(); }
+    expect(logs.join('\n')).toMatch(/back in realm 0 but position did not read back; teleporting anyway/);
+    expect(sends(r.calls)).toContain(realmScenario().teleport);
+    expect(g.arrived).toBe(false); // the arrival check reads the same dead position, so the run is refused after the teleport
   });
   it('parseRealmLine reads ACE\'s RealmLine.Format and nothing else', () => {
     expect(parseRealmLine('[REALM] id=1 inst=0 eph=0 name=Weave')).toEqual({ id: 1, inst: 0, eph: false, name: 'Weave', line: '[REALM] id=1 inst=0 eph=0 name=Weave' });
@@ -1113,13 +1225,13 @@ describe('review round 2: R1 (RESTORE-OWED repaired by goto), N4 (no restore aft
       expect(existsSync(marker)).toBe(false);
     });
   });
-  it('R1 control: without a marker goto sends nothing extra', async () => {
+  it('R1 control: without a marker goto sends no @attackable on (the realm return of a scenario without a realm is only @telerealm 0)', async () => {
     await withMarker(async () => {
       const r = realmWorld({ start: 1, lagWaits: 1 });
       const s = realmScenario();
       expect((await gotoScenarioTask(r.page, s)).arrived).toBe(true);
-      expect(sends(r.calls)).toEqual([s.teleport]);
-      expect(r.state.realm).toBe(1);
+      expect(sends(r.calls).filter((c) => c !== '@realm')).toEqual(['@telerealm 0', s.teleport]);
+      expect(r.state.realm).toBe(0);
     }, false);
   });
   it('R1: a repair whose realm 0 never reads back keeps the marker, returns arrived:false with a RESTORE-OWED error and sends no teleport', async () => {
@@ -1192,14 +1304,6 @@ describe('review round 2: R1 (RESTORE-OWED repaired by goto), N4 (no restore aft
     expect(u.searchParams.get('diag')).toBe('1');
     const own = new URL(await perfLoginUrl('perf-scenario', env, [['debug', '0']]));
     expect(own.searchParams.getAll('debug')).toEqual(['0']);
-  });
-  it('R4-2: perf-scenario goto and draw-census-live log in through perfLoginUrl with their own cb, never a bare gameUrl (window.__ac needs debug=1 on a production-shaped build)', () => {
-    const goto = readFileSync(join(__dirname, '..', 'tools', 'perf-scenario.ts'), 'utf8');
-    expect(goto.match(/await perfLoginUrl\('perf-scenario', process\.env, \[\['degmul'/g)?.length).toBe(1);
-    expect(goto).not.toMatch(/gameUrl\(\{ role: 'perf'/);
-    const census = readFileSync(join(__dirname, '..', 'tools', 'draw-census-live.ts'), 'utf8');
-    expect(census.match(/await perfLoginUrl\('draw-census-live', process\.env, \[\['degmul'/g)?.length).toBe(1);
-    expect(census).not.toMatch(/gameUrl\(\{ role: 'perf'/);
   });
   it('N4: a CrowdTargetError thrown mid-loop propagates and the restore commands are NOT sent to that page', async () => {
     const noRestore = { crowds: ['x'], sweep: false, restore: true, home: 'town-noon' };

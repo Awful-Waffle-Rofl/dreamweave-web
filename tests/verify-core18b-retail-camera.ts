@@ -15,10 +15,14 @@
  * character's hat ≈ y 345, boots ≈ y 870).
  */
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
+import { Vec3 } from '../packages/world-geom/src/math/vec3obj.js';
+import { eulerYXZ } from './_harness/quatMath.js';
+import { quat } from '@ac/world-geom/math/index.js';
+import { worldToNdcInto } from '@ac/world-geom/cameraMatrices.js';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import { RetailCameraRig } from '../packages/renderer/src/scene/RetailCameraRig.js';
 import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
+import { CAMERA_GOLDEN } from './_harness/cameraRecordGolden.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import { TerrainCollision } from '@ac/shared/physics/TerrainCollision.js';
 import {
@@ -40,18 +44,16 @@ function settle(c: CameraController, frames = 300): void {
  * Compose the frame the way main.ts does: feet at the origin, facing yaw 0,
  * the camera on the boom from the pivot, rotated by the controller.
  */
-function composedCamera(c: CameraController, sm: SceneManager): THREE.PerspectiveCamera {
-  const cam = sm.camera;
+function composedCamera(c: CameraController, sm: SceneManager): SceneManager {
   const boom = c.thirdPersonBoom();
   const yaw = c.yaw;
-  cam.position.set(Math.sin(yaw) * boom.back, CAMERA_DEFAULT_PIVOT_Z + boom.up, Math.cos(yaw) * boom.back);
-  cam.rotation.set(c.viewPitch, yaw, 0, 'YXZ');
-  cam.updateMatrixWorld(true);
-  return cam;
+  const q = quat.setFromEuler(new Float64Array(4), c.viewPitch, yaw, 0, 'YXZ');
+  sm.publishCameraPose(Math.sin(yaw) * boom.back, CAMERA_DEFAULT_PIVOT_Z + boom.up, Math.cos(yaw) * boom.back, { x: q[0], y: q[1], z: q[2], w: q[3] });
+  return sm;
 }
 
-function screenY(cam: THREE.PerspectiveCamera, p: THREE.Vector3, h: number): number {
-  const v = p.clone().project(cam);
+function screenY(sm: SceneManager, p: Vec3, h: number): number {
+  const v = worldToNdcInto({ x: 0, y: 0, z: 0 }, sm.cameraRecord, p.x, p.y, p.z);
   return (1 - v.y) / 2 * h;
 }
 
@@ -73,17 +75,17 @@ describe('CORE.18.b — retail camera constants and targeting', () => {
   });
 
   it('the default view looks 16.7° down at the pivot', () => {
-    const c = new CameraController(new THREE.PerspectiveCamera());
+    const c = new CameraController();
     settle(c);
     expect(c.viewPitch).toBeCloseTo(-Math.atan(0.3), 4);
     expect(c.viewPitch * 180 / Math.PI).toBeCloseTo(-16.7, 1);
   });
 
   it('lowering the viewer into the level band turns the view level (the target at once, the view eased at r_stiffness)', () => {
-    const c = new CameraController(new THREE.PerspectiveCamera());
+    const c = new CameraController();
     settle(c);
     const rig = new RetailCameraRig();
-    const pivot = new THREE.Vector3(0, CAMERA_DEFAULT_PIVOT_Z, 0);
+    const pivot = new Vec3(0, CAMERA_DEFAULT_PIVOT_Z, 0);
     const step = () => {
       const boom = c.thirdPersonBoom();
       rig.update({
@@ -92,7 +94,7 @@ describe('CORE.18.b — retail camera constants and targeting', () => {
         contactNormal: null, tStiffness: c.tStiffness, rStiffness: c.rStiffness, dt: 1 / 60,
       });
       rig.commit(rig.soughtPosition);
-      return new THREE.Euler().setFromQuaternion(rig.soughtQuaternion, 'YXZ').x;
+      return eulerYXZ(rig.soughtQuaternion).x;
     };
     expect(step()).toBeCloseTo(-DEFAULT_VIEWER_ELEVATION, 4);
     // Mouse up raises the look (pitch +) = lowers the viewer around the pivot.
@@ -107,7 +109,7 @@ describe('CORE.18.b — retail camera constants and targeting', () => {
   });
 
   it('the boom never passes under the pivot plane inside CAMERA_MIN_CHAR_GROUNDDIST', () => {
-    const c = at60(new CameraController(new THREE.PerspectiveCamera()));
+    const c = at60(new CameraController());
     let t = 100; c.clock = () => (t += 1 / 60);
     // Retail mouse-look (held middle button): mouse DOWN is CameraSet::Lower
     // (MouseLookHandler y > 0) — the viewer sinks, the view tilts up. Each
@@ -136,27 +138,27 @@ describe('CORE.18.b — retail world projection', () => {
   it('SceneManager applies it on resize and on a Field of View change', () => {
     const sm = new SceneManager();
     sm.resize(1600, 900);
-    expect(sm.camera.fov).toBeCloseTo(53.64, 2);
+    expect(sm.cameraRecord.fovDeg).toBeCloseTo(53.64, 2);
     expect(sm.gameFov).toBe(90);
     sm.setGameFov(120);
-    expect(sm.camera.fov).toBeCloseTo(71.52, 2);
+    expect(sm.cameraRecord.fovDeg).toBeCloseTo(71.52, 2);
     sm.resize(1024, 768);
-    expect(sm.camera.fov).toBeCloseTo(retailVerticalFovDeg(120, 1024 / 768)!, 6);
-    const before = sm.camera.fov;
+    expect(sm.cameraRecord.fovDeg).toBeCloseTo(retailVerticalFovDeg(120, 1024 / 768)!, 6);
+    const before = sm.cameraRecord.fovDeg;
     sm.resize(400, 900); // aspect 0.44 → out of range → rejected
-    expect(sm.camera.fov).toBe(before);
+    expect(sm.cameraRecord.fovDeg).toBe(before);
   });
 
   it('the composed default frame matches the retail 1600x900 capture', () => {
     const sm = new SceneManager();
     sm.resize(1600, 900);
-    const c = new CameraController(sm.camera);
+    const c = new CameraController();
     settle(c);
     const cam = composedCamera(c, sm);
     // The player faces yaw 0 → forward is (−sin 0, 0, −cos 0) = −z.
-    const horizon = screenY(cam, new THREE.Vector3(0, CAMERA_DEFAULT_PIVOT_Z + DEFAULT_VIEWER_UP, -1e5), 900);
-    const boots = screenY(cam, new THREE.Vector3(0, 0, 0), 900);
-    const hat = screenY(cam, new THREE.Vector3(0, 1.9, 0), 900);
+    const horizon = screenY(cam, new Vec3(0, CAMERA_DEFAULT_PIVOT_Z + DEFAULT_VIEWER_UP, -1e5), 900);
+    const boots = screenY(cam, new Vec3(0, 0, 0), 900);
+    const hat = screenY(cam, new Vec3(0, 1.9, 0), 900);
     // Retail: horizon ≈ 200, hat ≈ 345, boots ≈ 870 (the old 5 m / 90°-vertical
     // camera put the horizon at 450 and the character at 450–615).
     expect(horizon).toBeGreaterThan(160);
@@ -185,11 +187,64 @@ describe('CORE.18.b — the rising boom collides along its own direction', () =>
   it('cylinders: the horizontal entry distance is converted to boom length', () => {
     const c = new DungeonCollision();
     c.addCylinderObstacle(1, 0, 3, 1); // centre 3 m behind, radius 1 (+0.25 pad)
-    const pivot = new THREE.Vector3(0, 1.5, 0);
+    const pivot = new Vec3(0, 1.5, 0);
     const flat = c.getCameraDistance(pivot, 0, 3, 5);
     const rising = c.getCameraDistance(pivot, 0, 3, 5, 3); // 45° boom
     // Entry at 1.75 m of ground track; the 45° boom reaches it at 1.75·√2.
     expect(flat).toBeCloseTo(1.75 - 0.3, 5);
     expect(rising).toBeCloseTo(1.75 * Math.SQRT2 - 0.3, 5);
+  });
+});
+
+/**
+ * C13a - the world camera record is what SceneManager builds from the game settings and the published pose. Expected values are the OLD
+ * code's (tests/_harness/cameraRecordGolden.ts: three's camera as SceneManager built it with mirrorCameraX / applyGameFov, matrices by three's own updateMatrixWorld).
+ */
+describe('the camera record (C13a): SceneManager writes it', () => {
+  const near = (got: ArrayLike<number>, want: ArrayLike<number>, what: string): void => {
+    expect(got.length).toBe(want.length);
+    for (let i = 0; i < want.length; i++) expect(Math.abs(got[i] - want[i]) <= 1e-9 * Math.max(1, Math.abs(want[i])), `${what}[${i}]: ${got[i]} vs ${want[i]}`).toBe(true);
+  };
+  for (const g of CAMERA_GOLDEN) {
+    it(`${g.label}: the record's lens and matrices are the old camera's`, () => {
+      const sm = new SceneManager();
+      if (g.game.fov !== 90) sm.setGameFov(g.game.fov);
+      sm.resize(g.game.size[0], g.game.size[1]);
+      if (g.game.zoomRatio !== null) sm.setViewDistanceRatio(g.game.zoomRatio);
+      sm.publishCameraPose(g.pos[0], g.pos[1], g.pos[2], { x: g.quat[0], y: g.quat[1], z: g.quat[2], w: g.quat[3] });
+      const rec = sm.cameraRecord;
+      expect([rec.fovDeg, rec.aspect, rec.near, rec.far]).toEqual([expect.closeTo(g.lens.fov, 9), expect.closeTo(g.lens.aspect, 12), expect.closeTo(g.lens.near, 12), g.lens.far]);
+      near(rec.view, g.matrixWorldInverse, 'record view');
+      near(rec.projection, g.projectionMatrix, 'record projection');
+      near(rec.frustum, g.frustum.flat(), 'record frustum');
+      expect([rec.pos[0], rec.pos[1], rec.pos[2]]).toEqual(g.pos);
+      near(rec.projectionInverse, g.projectionMatrixInverse, 'record projection inverse');
+    });
+  }
+
+  it('a lens change reaches the record: the viewport aspect and the portal zoom\'s near plane ', () => {
+    const sm = new SceneManager();
+    sm.resize(1600, 900);
+    sm.resize(1000, 900);
+    expect(sm.cameraRecord.aspect).toBeCloseTo(1000 / 900, 12);
+    // The projection carries the new aspect: x scale * aspect = y scale (the mirror only flips the x sign), and the vertical scale followed the retail field of view.
+    const pr = sm.cameraRecord.projection;
+    expect(Math.abs(pr[0]) * sm.cameraRecord.aspect).toBeCloseTo(Math.abs(pr[5]), 12);
+    sm.setViewDistanceRatio(1000);
+    expect(sm.cameraRecord.near).toBeLessThan(0.001);
+    sm.setViewDistanceRatio(null);
+    expect(sm.cameraRecord.near).toBe(0.1);
+  });
+
+  it('haze\'s far-plane write (the record\'s setLens then update) survives a later lens write ', () => {
+    const sm = new SceneManager();
+    sm.resize(1600, 900);
+    const rec = sm.cameraRecord;
+    rec.setLens(rec.fovDeg, rec.aspect, rec.near, 6000); // what haze's setPlane does (C13b: it writes the record, nothing reverse-feeds from the three camera)
+    rec.update();
+    expect(rec.far).toBe(6000);
+    expect(rec.projection[10]).toBeCloseTo(-(6000 + 0.1) / (6000 - 0.1), 12);
+    sm.resize(1280, 720); // a later lens write keeps the far plane
+    expect(rec.far).toBe(6000);
   });
 });

@@ -22,8 +22,9 @@ import type { Page } from 'playwright';
 
 /**
  * Particle objects by name: the particle half of the census's calibration exclusion
- * (tools/lib/draw-census-lib.ts CALIBRATION_EXCLUDE): `particles_<id>` emitter groups (effects/SpellEffects.ts) and
- * `particle_gfx<n>` meshes (effects/ParticleSystem.ts).
+ * (tools/lib/draw-census-lib.ts CALIBRATION_EXCLUDE): `particles_<id>` emitter groups and
+ * `particle_gfx<n>` meshes. Neither is a scene node any more (C5c: the emitters are the handles of `spellEffects.forEachSystem`,
+ * which the tasks below walk as well), the names still catch an older build.
  */
 export const PARTICLE_NAME_SOURCE = '^(particles?_|particle_gfx)';
 
@@ -36,7 +37,10 @@ export function hideParticlesTask(): string {
     const re = new RegExp(${JSON.stringify(PARTICLE_NAME_SOURCE)});
     const held = window.__abParticlesHidden ??= new Set();
     let n = 0;
-    window.__ac.sceneManager.scene.traverse((o) => { if (o.visible && re.test(o.name)) { o.visible = false; held.add(o); n++; } });
+    if (window.__ac.sceneManager.scene) window.__ac.sceneManager.scene.traverse((o) => { if (o.visible && re.test(o.name)) { o.visible = false; held.add(o); n++; } });
+    // C5c: an emitter is no scene node; the handle SpellEffects lists is what acgl2's world particle pass gates on (visible).
+    const fx = window.__ac.spellEffects;
+    if (fx && fx.forEachSystem) fx.forEachSystem((_s, o) => { if (o.visible) { o.visible = false; held.add(o); n++; } });
     return n;
   })()`;
 }
@@ -172,7 +176,7 @@ export function pixelAbTask(o: PixelABOptions): string {
             if (o.material) for (const m of (Array.isArray(o.material) ? o.material : [o.material])) if (m) out.set('mat ' + (m.name || m.type) + '#' + m.id, mat(m));
             for (const c of o.children) walk(c, name.length > 200 ? '...' : name);
           };
-          walk(sm.scene, '');
+          if (sm.scene) walk(sm.scene, '');
           return out;
         };
         // Warm both sides first (a first draw may compile or upload).
@@ -193,8 +197,8 @@ export function pixelAbTask(o: PixelABOptions): string {
         let pure = 0;
         for (let i = 0; i < c2.px.length; i += 4) if (c2.px[i] !== c3.px[i] || c2.px[i + 1] !== c3.px[i + 1] || c2.px[i + 2] !== c3.px[i + 2]) pure++;
         // What is drawn where: every visible mesh's world bounding sphere, projected (column-major matrices).
-        const cam = sm.camera; cam.updateMatrixWorld();
-        const V = cam.matrixWorldInverse.elements, P = cam.projectionMatrix.elements;
+        const camRec = sm.cameraRecord;
+        const V = camRec.view, P = camRec.projection;
         const drawn = [];
         const visit = (o, path) => {
           if (!o.visible) return;
@@ -222,7 +226,7 @@ export function pixelAbTask(o: PixelABOptions): string {
           }
           for (const ch of o.children) visit(ch, name);
         };
-        visit(sm.scene, '');
+        if (sm.scene) visit(sm.scene, '');
         const covers = (cx, cy) => {
           // The pixel centre to a view-space ray; a sphere covers it when the ray passes within its radius.
           const nx = (cx + 0.5) / w * 2 - 1, ny = (cy + 0.5) / h * 2 - 1;
@@ -299,7 +303,7 @@ export function pixelAbTask(o: PixelABOptions): string {
           const reverse = (p, q) => p.groupOrder !== q.groupOrder ? p.groupOrder - q.groupOrder : p.renderOrder !== q.renderOrder ? p.renderOrder - q.renderOrder
             : p.z !== q.z ? q.z - p.z : p.id - q.id;
           const listKeys = () => {
-            const rl = sm.renderer.renderLists && sm.renderer.renderLists.get(sm.scene, 0);
+            const rl = sm.scene && sm.renderer.renderLists && sm.renderer.renderLists.get(sm.scene, 0);
             const out = {};
             for (const [name, cmp] of [['opaque', painter], ['transparent', reverse]]) {
               const items = rl ? rl[name] : [];
@@ -325,7 +329,7 @@ export function pixelAbTask(o: PixelABOptions): string {
           for (let i = 0, p = 0; i < a.px.length; i += 4, p++) if (a.px[i] !== b.px[i] || a.px[i + 1] !== b.px[i + 1] || a.px[i + 2] !== b.px[i + 2]) { idx.push(i); if (idx.length >= 4096) break; }
           window.__abSet(true);
           const hidden = [];
-          sm.scene.traverse((o) => { if (o.userData && o.userData[HIDDEN_KEY] !== undefined && !o.visible) hidden.push(o); });
+          if (sm.scene) sm.scene.traverse((o) => { if (o.userData && o.userData[HIDDEN_KEY] !== undefined && !o.visible) hidden.push(o); });
           const top = []; let anyEffect = 0;
           for (const m of hidden.slice(0, 64)) {
             let s;

@@ -19,7 +19,7 @@
  */
 import { describe, it, expect, beforeAll } from 'vitest';
 import fs from 'fs';
-import * as THREE from 'three';
+import { fakeSetup } from './_harness/somFixture.js';
 import { PhysicsState, PlayScript } from '@ac/shared';
 import { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
@@ -29,6 +29,7 @@ import { hiddenEdgeScript, PHYSICS_STATE_CTOR_DEFAULT } from '../packages/render
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { SpellEffects } from '../packages/renderer/src/effects/SpellEffects.js';
 import { playScriptType, type PlayScriptSink } from '../packages/renderer/src/effects/PlayScriptResolve.js';
+import type { ParticleEmitterInfo } from '@ac/dat-parser';
 import { openDat } from './_harness/dat.js';
 
 describe('set_hidden edge scripts (CPhysicsObj::set_state @ 00514dd0 → set_hidden @ 00514c60)', () => {
@@ -60,11 +61,10 @@ describe('ServerObjectManager fires the Hidden / UnHide scripts on the state edg
   } as any);
   function som() {
     const setupModelRenderer = {
-      createSetupMeshWithOverrides: () => new THREE.Group().add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial())),
-      loadSetupModel: () => null,
+      loadSetupModel: () => fakeSetup(1),
     };
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const m = new ServerObjectManager(setupModelRenderer as any, { loadPaletteColors: () => null } as any, new THREE.Scene());
+    const m = new ServerObjectManager(setupModelRenderer as any, { loadPaletteColors: () => null } as any);
     const played: Array<[number, number]> = [];
     m.onHiddenStateScript = (guid, script) => { played.push([guid, script]); };
     return { m, played };
@@ -150,5 +150,31 @@ describe.skipIf(!hasDat)('DAT: the human table 0x34000004 carries the teleport e
     const stopped = unhide.filter((h) => h.hookType === AnimationHookType.StopParticle).map((h) => h.emitterId).sort();
     expect(stopped).toEqual(created.map((h) => h.emitterId).sort());
     expect(unhide.find((h) => h.hookType === AnimationHookType.Transparent)).toMatchObject({ start: 1, end: 0, time: 0.75 });
+  });
+});
+
+describe('a world-space particle system spawned by SpellEffects carries its parent\'s position', () => {
+  const vortexInfo = (): ParticleEmitterInfo => ({
+    id: 0x320002cd, emitterType: 1, particleType: 9, gfxObjId: 0, hwGfxObjId: 0x01002061,
+    birthrate: 0.5, maxParticles: 20, initialParticles: 0, totalParticles: 0, totalSeconds: 0,
+    lifespan: 10, lifespanRand: 0, offsetDir: { x: 0, y: 0, z: 1 }, minOffset: 0, maxOffset: 0,
+    a: { x: 0, y: 0, z: 0 }, minA: 0, maxA: 0, b: { x: 0, y: 0, z: 0 }, minB: 0, maxB: 0,
+    c: { x: 0, y: 0, z: 0 }, minC: 0, maxC: 0, startScale: 1, finalScale: 1, scaleRand: 0,
+    startTrans: 0, finalTrans: 0, transRand: 0, isParentLocal: 0, sortingSphereRadius: 1,
+  } as never);
+
+  it('the system has no scene node, its anchor is the parent frame (read by tools/lib/ablations.ts, the unreached-emitters rows)', () => {
+    const effects = new SpellEffects();
+    // The portal's frame in three axes (x, up, AC y): on the bunker room's floor.
+    const frameSource = {
+      getFrame: (pos: { x: number; y: number; z: number }, quat: { x: number; y: number; z: number; w: number }) => { pos.x = 32556; pos.y = 73.6; pos.z = 34624.4; quat.x = 0; quat.y = 0; quat.z = 0; quat.w = 1; return true; },
+      offset: { x: 0, y: 0, z: 0 },
+    };
+    const system = effects.spawnParticleEffect(vortexInfo(), { x: 0, y: 0, z: 0 }, undefined, undefined, { frameSource });
+    expect(system.handle.position).toMatchObject({ x: 0, y: 0, z: 0 });
+    const at = system.anchorWorldPosition({ x: 0, y: 0, z: 0 });
+    expect(at!.x).toBeCloseTo(32556, 3);
+    expect(at!.y).toBeCloseTo(73.6, 3);
+    expect(at!.z).toBeCloseTo(34624.4, 3);
   });
 });

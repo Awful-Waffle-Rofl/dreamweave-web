@@ -77,6 +77,7 @@ export function buildCompilePage(programs: readonly GlslProgram[]): string {
   var out = { renderer: null, results: [] };
   var gl = document.createElement('canvas').getContext('webgl2');
   if (gl) {
+    if (gl.getExtension) gl.getExtension('WEBGL_multi_draw'); // GL_ANGLE_multi_draw (gl_DrawID) only compiles once the extension is enabled
     out.renderer = String(gl.getParameter(gl.RENDERER));
     for (var k = 0; k < programs.length; k++) {
       var p = programs[k];

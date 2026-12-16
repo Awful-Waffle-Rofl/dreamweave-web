@@ -99,7 +99,7 @@ export function planTransition(state: SessionState | null, next: PerfScenario, n
 }
 
 /** Handles that change by themselves while a page runs (streaming state, not a toggle someone set): never read as a leaked switch. */
-export const SELF_CHANGING_HANDLES: readonly string[] = ['terrainPool.frustumCulled', 'serverObjectManager.remoteTransitionWorld'];
+export const SELF_CHANGING_HANDLES: readonly string[] = ['serverObjectManager.remoteTransitionWorld'];
 
 /** The differences between the handle snapshot taken right after login and one taken now, self-changing handles left out. Empty = no switch leaked. */
 export function handleLeaks(baseline: Record<string, string>, now: Record<string, string>): string[] {
@@ -118,20 +118,9 @@ export function handleLeaks(baseline: Record<string, string>, now: Record<string
  * by reading the handles again, so a wrong guess here costs a session reopen, never a wrong measurement.
  */
 export const OVERRIDE_SETTERS: Readonly<Record<string, { setter: string; dry: boolean }>> = {
-  'acDebug.doorwayFlood': { setter: 'setDoorwayFlood', dry: false },
-  'acDebug.doorClose': { setter: 'setDoorClose', dry: true },
-  'acDebug.doorwayQuery': { setter: 'setDoorwayQuery', dry: true },
-  'acDebug.backdropClip': { setter: 'setBackdropClip', dry: true },
-  'acDebug.doorwayPlanes': { setter: 'setDoorwayPlanes', dry: true },
-  'acDebug.creatureWalk': { setter: 'setCreatureWalk', dry: false },
-  'acDebug.offscreenObjects': { setter: 'setOffscreenObjects', dry: false },
-  'acDebug.unreachedObjects': { setter: 'setUnreachedObjects', dry: false },
   'acDebug.unreachedEmitters': { setter: 'setUnreachedEmitters', dry: false },
   'acDebug.lodFast': { setter: 'setLodFast', dry: false },
   'acDebug.animLod': { setter: 'setAnimLod', dry: false },
-  'acDebug.cutoutBatch': { setter: 'setCutoutBatch', dry: false },
-  'acDebug.overlayArray': { setter: 'setOverlayArray', dry: false },
-  'acDebug.opaqueSort': { setter: 'setOpaqueProgramSort', dry: false },
 };
 
 const literal = (t: string): string => (t === 'null' || t === 'undefined' || t === 'none' ? 'null' : t === 'true' ? 'true' : t === 'false' ? 'false' : 'null');

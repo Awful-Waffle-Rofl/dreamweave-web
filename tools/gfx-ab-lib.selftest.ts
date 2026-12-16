@@ -6,16 +6,16 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { assertStaffAccount, claimAccountOrExit, closeOwnPageWithBrowser, exitAfterClosingOwnPages, openOwnAttachedPage, redactSecrets, sessionArgs, reapOrphanPages, startOwnerHeartbeat, chooseReusablePage, clearOwnerTag, REAP_BUDGET_MS, REAP_RECHECK_MS, REAP_PEEK_MS, OWNER_HEARTBEAT_MS, warnIfOtherLivePages, toolNameOf, type SignalHost } from './lib/game-session.ts';
 import { EXPECT_TABLES } from './lib/gfx-ab-expect/index.ts';
-import { FARSHADING_MIN_PCT, HORIZON_PROBE_MIN_PCT, MEDIUM_VS_LOW_MIN_PCT } from './lib/gfx-ab-expect/far.ts';
-import { WATER_ROWS, WATER_TABLE } from './lib/gfx-ab-expect/water.ts';
+import { HORIZON_VS_NONE_MIN_PCT } from './lib/gfx-ab-expect/far.ts';
 import { TIER_ROWS } from '../packages/renderer/src/dreamweave/gfx/qualityTiers.ts';
 import { HOLTBURG_NOON_CLOUDS } from './lib/gfx-ab-expect/clouds.ts';
 import type { GfxCapture, GfxExpectTable } from './lib/gfx-ab-expect/types.ts';
 import { browserDirFor, browserFilePaths, isWindowsPath, joinBrowserPath, planGameFileImport } from './lib/dw-game-files.ts';
 import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
+import { CameraRecord } from '../packages/world-geom/src/records/camera.ts';
 import {
-  AIM_CAMERA_JS, APPLY_VARIANT_JS as APPLY_VARIANT_JS_FOR_TEST, CAPTURE_ONE_JS, COST_DELTAS, COST_HARNESS_DEBUG, DEBUG_DEFAULTS, HARNESS_DEBUG, HIDE_SKY_EMITTERS_JS, assertDayGroupPin, END_OF_RUN_JS, WARM_RESET_JS, applyTextureTierJs, textureTierSettledJs, pinSceneTier, tierRows, SCENES, MIRROR_INFO_JS, MIRROR_KEY_EXEMPT, SKY_INFO_JS, WARM_PENDING_JS, warmCaptureTask, warmPendingJs, WATER_MIRROR_LEVER_SWITCHES, captureTasks, costDeltaRows, mirrorKey, warmOrder, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, requireAttachEndpoint, captureFileStem, captureOrder, costSummary, identicalVerdict, median, overallVerdict, parseArgs, pctOver, percentile, pixelDiffStats, planFor,
-  newSceneReport, renderMarkdown, rowVerdict, rowsForScene, runScenes, summarize, variantJs, variantSpec, warmVariantJs,
+  AIM_CAMERA_JS, APPLY_VARIANT_JS as APPLY_VARIANT_JS_FOR_TEST, DEBUG_DEFAULTS, HARNESS_DEBUG, HIDE_SKY_EMITTERS_JS, assertDayGroupPin, END_OF_RUN_JS, applyTextureTierJs, textureTierSettledJs, pinSceneTier, tierRows, SCENES, WARM_PENDING_JS, warmCaptureTask, warmPendingJs, warmOrder, RESTORE_CLASSIC_JS, UsageError, requireAttachEndpoint, captureFileStem, captureOrder, identicalVerdict, median, overallVerdict, parseArgs, pctOver, percentile, pixelDiffStats, planFor,
+  newSceneReport, renderMarkdown, rowVerdict, rowsForScene, runScenes, summarize, variantJs, variantSpec, 
   type PlanRow, type Report, type RowResult, type SceneReport,
 } from './lib/gfx-ab-lib.ts';
 setTimeout(() => { console.error('selftest watchdog: still running after 60 s (a leaked ref timer or a hang)'); process.exit(1); }, 60_000).unref();
@@ -79,12 +79,6 @@ eq('median even averages the pair', median([4, 1, 2, 3]), 2.5);
 eq('summarize', summarize([1, 2, 3, 4, 100]), { n: 5, median: 3, p95: 100, mean: 22 });
 eq('summarize empty', summarize([]), null);
 
-// --- costSummary pools rounds, notes timer presence ---
-const cs = costSummary([{ frameMs: [16, 17], renderCpuMs: [2, 3], gpuMs: [1] }, { frameMs: [18], renderCpuMs: [4], gpuMs: [] }]);
-eq('costSummary pools rounds', [cs.frames, cs.gpuTimer, cs.frameMs?.median, cs.renderCpuMs?.n, cs.gpuMs?.n], [3, true, 17, 3, 1]);
-eq('busyGpuMs pools rounds; absent in older samples', [costSummary([{ frameMs: [16], renderCpuMs: [2], gpuMs: [1], busyGpuMs: [0.5, 0.7] }, { frameMs: [16], renderCpuMs: [2], gpuMs: [1] }]).busyGpuMs?.n, costSummary([{ frameMs: [16], renderCpuMs: [2], gpuMs: [1] }]).busyGpuMs], [2, null]);
-eq('no GPU samples -> gpuTimer false, gpuMs null', (({ gpuTimer, gpuMs }) => [gpuTimer, gpuMs])(costSummary([{ frameMs: [16], renderCpuMs: [2], gpuMs: [] }])), [false, null]);
-
 // --- variantSpec: the preset and the FULL 16-flag vector ---
 const on = (e: object): string[] => Object.entries(e).filter(([, v]) => v === true).map(([k]) => k);
 eq('classic: preset classic, every effect off', [variantSpec('classic').preset, on(variantSpec('classic').effects)], ['classic', []]);
@@ -94,55 +88,29 @@ eq('medium: low plus ao, bloom, lights, waterdetail, horizon', on(variantSpec('m
 eq('high: all eighteen', on(variantSpec('high').effects).length, 18);
 eq('fx:ao: preset high, ONLY ao on', [variantSpec('fx:ao').preset, on(variantSpec('fx:ao').effects)], ['high', ['ao']]);
 eq('fx:none: preset high, nothing on', [variantSpec('fx:none').preset, on(variantSpec('fx:none').effects)], ['high', []]);
-eq('fx:raw: fx:none plus forceRawLight; no other variant sets it', [variantSpec('fx:raw').preset, on(variantSpec('fx:raw').effects), variantSpec('fx:raw').debug, ['classic', 'low', 'fx:none', 'fx:lights'].map((c) => variantSpec(c).debug)], ['high', [], { forceRawLight: true }, [{}, {}, {}, {}]]);
-eq('fx:lights-static: fx:lights with weaponLights off; no other variant touches it', [variantSpec('fx:lights-static').preset, on(variantSpec('fx:lights-static').effects), variantSpec('fx:lights-static').debug, ['classic', 'medium', 'fx:lights', 'fx:raw'].map((c) => 'weaponLights' in variantSpec(c).debug)], ['high', ['lights'], { weaponLights: false }, [false, false, false, false]]);
-eq('fx:direct: high, every effect off, debug forceDirect only', [variantSpec('fx:direct').preset, on(variantSpec('fx:direct').effects), variantSpec('fx:direct').debug], ['high', [], { forceDirect: true }]);
-eq('fx:shadows-opaque: high, ONLY shadows on, debug shadowAlphaCasters off', [variantSpec('fx:shadows-opaque').preset, on(variantSpec('fx:shadows-opaque').effects), variantSpec('fx:shadows-opaque').debug], ['high', ['shadows'], { shadowAlphaCasters: false }]);
+eq('fx:raw and fx:direct are gone with the shader scaffold (a variant naming one is refused); no plain variant sets a debug switch', [['fx:raw', 'fx:direct'].map((c) => { try { variantSpec(c); return 'accepted'; } catch { return 'refused'; } }), ['classic', 'low', 'fx:none', 'fx:lights'].map((c) => variantSpec(c).debug)], [['refused', 'refused'], [{}, {}, {}, {}]]);
 eq('fx:pixel is gone (Phase 5 ships per-pixel lighting only: no smoothNormals switch)', (() => { try { variantSpec('fx:pixel'); return 'accepted'; } catch { return 'refused'; } })(), 'refused');
 eq('plain fx:shadows / fx:smoothing set no debug switch', [variantSpec('fx:shadows').debug, variantSpec('fx:smoothing').debug], [{}, {}]);
-eq('every debug switch any variant sets has a default (what a reset restores)', ['fx:raw', 'fx:direct', 'fx:lights-static', 'fx:shadows-opaque', 'fx:sky-probe', 'fx:sky-probe-stars', 'fx:clouds-probe', 'fx:skydetail-probe', 'fx:water-probe', 'fx:high-shed', 'fx:watermirror-fullrate', 'fx:watermirror-all-levers', 'fx:low-nowater', 'fx:haze-probe', 'fx:horizon-probe'].every((c) => Object.keys(variantSpec(c).debug).every((k) => k in DEBUG_DEFAULTS)), true);
-eq('the lever switches are the renderer\'s three names, each with a default of off', WATER_MIRROR_LEVER_SWITCHES.map((k) => DEBUG_DEFAULTS[k]), [false, false, false]);
-eq('fx:watermirror-fullrate: high, ONLY watermirror on, the full-rate switch on (plain fx:watermirror is the shipped half rate)', [variantSpec('fx:watermirror-fullrate').preset, on(variantSpec('fx:watermirror-fullrate').effects), variantSpec('fx:watermirror-fullrate').debug, variantSpec('fx:watermirror').debug], ['high', ['watermirror'], { waterMirrorFullRate: true }, {}]);
-eq('fx:watermirror-all-levers: high, ONLY watermirror on, quarter res and terrain only on the shipped half rate (full rate stays off)', [variantSpec('fx:watermirror-all-levers').preset, on(variantSpec('fx:watermirror-all-levers').effects), variantSpec('fx:watermirror-all-levers').debug], ['high', ['watermirror'], { waterMirrorQuarterRes: true, waterMirrorTerrainOnly: true }]);
-eq('fx:low-nowater: the Low preset with exactly Low\'s effects minus water', [variantSpec('fx:low-nowater').preset, on(variantSpec('fx:low-nowater').effects), variantSpec('fx:low-nowater').debug], ['low', on(variantSpec('low').effects).filter((e) => e !== 'water'), {}]);
-eq('a lever is also a +modifier', variantSpec('fx:watermirror+waterMirrorQuarterRes=1').debug, { waterMirrorQuarterRes: true });
-eq('the defaults are the un-touched values (forced switches off; weapon and setup lights and the filler-light skip, alpha casters and both portal-glow clamps, clear nights and the bloom sky mask, its ceiling and its short reach on; Veil, cloud, sky-detail, water, haze and horizon probes off; the water moon glint and sky capture on, the sky probe, full rate and wall clock off; cut-out edges on with the shipped blend, the centred ramp and the coverage mips; the harness load-timing switches, waterFieldSync, foliageMipsSync and waterSkySyncCompile, off as shipped; the water night look values as shipped: body 0.35, cap 0.3, boost 0.35)', DEBUG_DEFAULTS, { forceRawLight: false, weaponLights: true, setupLights: true, fillerSkip: true, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false, cloudsProbe: false, skydetailProbe: false, waterProbe: false, hazeProbe: false, horizonProbe: false, luminousClassicCeiling: true, bloomInputCap: true, bloomSkyMask: true, bloomSkyCeiling: true, bloomReach: true, clearNights: true, foliageAA: true, foliageAABlend: false, foliageAACentered: true, foliageAAMips: true, waterMirrorQuarterRes: false, waterMirrorFullRate: false, waterMirrorTerrainOnly: false, waterFieldSync: false, foliageMipsSync: false, waterMoonGlint: true, waterSkyCapture: true, waterSkyProbe: false, waterSkyFullRate: false, waterSkyWallClock: false, waterSkySyncCompile: false, waterNightBody: 0.35, waterReflCap: 0.3, waterNightReflBoost: 0.35 });
-eq('a +switch modifier keeps the base capture and moves only the named switches', [variantSpec('high+luminousClassicCeiling=0+bloomInputCap=0').preset, on(variantSpec('high+luminousClassicCeiling=0+bloomInputCap=0').effects).length, variantSpec('high+luminousClassicCeiling=0+bloomInputCap=0').debug], ['high', on(variantSpec('high').effects).length, { luminousClassicCeiling: false, bloomInputCap: false }]);
-eq('a modifier stacks on a debug variant', variantSpec('fx:raw+bloomInputCap=1').debug, { forceRawLight: true, bloomInputCap: true });
+eq('every debug switch any variant sets has a default (what a reset restores)', ['high+clearNights=0', 'fx:high-shed'].every((c) => Object.keys(variantSpec(c).debug).every((k) => k in DEBUG_DEFAULTS)), true);
+eq('the defaults are the un-touched values (clear nights on)', DEBUG_DEFAULTS, { clearNights: true });
+eq('a +switch modifier keeps the base capture and moves only the named switches', [variantSpec('high+clearNights=0').preset, on(variantSpec('high+clearNights=0').effects).length, variantSpec('high+clearNights=0').debug], ['high', on(variantSpec('high').effects).length, { clearNights: false }]);
+eq('a modifier stacks on another capture', variantSpec('fx:none+clearNights=1').debug, { clearNights: true });
 throws('a modifier naming an unknown switch', () => variantSpec('high+sparkle=1'));
-throws('a modifier with a value other than 0 or 1', () => variantSpec('high+bloomInputCap=2'));
-eq('waterSkySyncCompile: set for every capture variant (the synchronous capture task cannot wait out a compile), never for the cost phase (it measures the shipped gate), and it compiles nothing',
-  [HARNESS_DEBUG.waterSkySyncCompile, 'waterSkySyncCompile' in COST_HARNESS_DEBUG, DEBUG_DEFAULTS.waterSkySyncCompile, MIRROR_KEY_EXEMPT.includes('waterSkySyncCompile')], [true, false, false, true]);
-throws('a boolean switch with a fractional value', () => variantSpec('high+bloomInputCap=0.5'));
-eq('a numeric debug value takes a number: the night look tunables, beside a boolean switch',
-  [variantSpec('medium+waterNightBody=0.3+waterNightReflBoost=0.45+waterMoonGlint=0').debug, variantSpec('high+waterReflCap=1').debug],
-  [{ waterNightBody: 0.3, waterNightReflBoost: 0.45, waterMoonGlint: false }, { waterReflCap: 1 }]);
-throws('a numeric value with junk', () => variantSpec('medium+waterNightBody=0.3x'));
-throws('a numeric value with no digits', () => variantSpec('medium+waterNightBody=.'));
-eq('the night look values compile nothing: they share the High mirror key', [mirrorKey('high+waterNightBody=0.2+waterReflCap=0.8+waterNightReflBoost=0.5'), MIRROR_KEY_EXEMPT.filter((k) => /Night|ReflCap/.test(k))],
-  [mirrorKey('high'), ['waterNightBody', 'waterReflCap', 'waterNightReflBoost']]);
-throws('a modifier on an unknown capture', () => variantSpec('ultra+bloomInputCap=0'));
-eq('parseArgs --cost-variants takes the new variants', parseArgs(['--cost-variants', 'fx:direct,fx:shadows-opaque,fx:smoothing']).costVariants, ['classic', 'fx:direct', 'fx:shadows-opaque', 'fx:smoothing']);
-eq('every variant carries all 18 flags', ['classic', 'low', 'high', 'fx:none', 'fx:smoothing', 'fx:sky', 'fx:clouds', 'fx:skydetail', 'fx:lights-static', 'fx:direct', 'fx:shadows-opaque', 'fx:foliage', 'fx:water', 'fx:waterdetail', 'fx:watermirror'].map((c) => Object.keys(variantSpec(c).effects).length), [18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18]);
-eq('fx:foliage+foliageAA=0: high, ONLY foliage on, debug foliageAA off', [variantSpec('fx:foliage+foliageAA=0').preset, on(variantSpec('fx:foliage+foliageAA=0').effects), variantSpec('fx:foliage+foliageAA=0').debug], ['high', ['foliage'], { foliageAA: false }]);
-eq('fx:clouds-probe: high, ONLY clouds on, debug cloudsProbe on', [variantSpec('fx:clouds-probe').preset, on(variantSpec('fx:clouds-probe').effects), variantSpec('fx:clouds-probe').debug], ['high', ['clouds'], { cloudsProbe: true }]);
-eq('fx:skydetail-probe: high, ONLY skydetail on, debug skydetailProbe on', [variantSpec('fx:skydetail-probe').preset, on(variantSpec('fx:skydetail-probe').effects), variantSpec('fx:skydetail-probe').debug], ['high', ['skydetail'], { skydetailProbe: true }]);
-eq('fx:haze-probe: high, ONLY haze on, debug hazeProbe on', [variantSpec('fx:haze-probe').preset, on(variantSpec('fx:haze-probe').effects), variantSpec('fx:haze-probe').debug], ['high', ['haze'], { hazeProbe: true }]);
-eq('hazeProbe defaults off (what a reset restores)', DEBUG_DEFAULTS.hazeProbe, false);
-eq('fx:horizon-probe: high, ONLY horizon on, debug horizonProbe on', [variantSpec('fx:horizon-probe').preset, on(variantSpec('fx:horizon-probe').effects), variantSpec('fx:horizon-probe').debug], ['high', ['horizon'], { horizonProbe: true }]);
-eq('the far table judges the ring: fx:horizon vs fx:horizon-probe and low vs medium differ on far-hill, floors from the live runs', EXPECT_TABLES.far[1].rows.filter((r) => r.scene === 'far-hill' && (r.b === 'fx:horizon-probe' || r.b === 'medium')).map((r) => [r.a, r.b, r.expect, r.minPctOver]), [['fx:horizon', 'fx:horizon-probe', 'differs', HORIZON_PROBE_MIN_PCT], ['low', 'medium', 'differs', MEDIUM_VS_LOW_MIN_PCT]]);
-eq('the far table exists: base rows plus the haze rows, and adds far-hill, far-hill-sunset and far-hill-night', [EXPECT_TABLES.far?.map((t) => t.id), runScenes('far').filter((x) => x.name.startsWith('far-hill')).map((x) => x.name)], [['base', 'far'], ['far-hill', 'far-hill-sunset', 'far-hill-night']]);
-eq('far-hill floors: haze 3% (two live runs measured 11.08/11.00 and 7.98/7.89), farShading from its live runs', EXPECT_TABLES.far[1].rows.filter((r) => r.scene === 'far-hill' && (r.b === 'fx:haze-probe' || r.b === 'fx:haze' || r.b === 'fx:farShading')).map((r) => [r.a ?? 'classic', r.b, r.expect, r.minPctOver ?? null]), [['fx:haze', 'fx:haze-probe', 'differs', 3], ['fx:none', 'fx:haze', 'differs', 3], ['fx:none', 'fx:farShading', 'differs', FARSHADING_MIN_PCT]]);
-eq('fx:farShading: high, ONLY farShading on, no debug switch', [variantSpec('fx:farShading').preset, on(variantSpec('fx:farShading').effects), variantSpec('fx:farShading').debug], ['high', ['farShading'], {}]);
+throws('a modifier with a value other than 0 or 1', () => variantSpec('high+clearNights=2'));
+eq('the harness switches are empty (a key there is set on EVERY capture, and none is registered any more)', Object.keys(HARNESS_DEBUG), []);
+throws('a boolean switch with a fractional value', () => variantSpec('high+clearNights=0.5'));
+throws('a switch the renderer no longer registers is refused as a modifier', () => variantSpec('medium+waterNightBody=0.3'));
+throws('a modifier on an unknown capture', () => variantSpec('ultra+clearNights=0'));
+eq('every variant carries all 18 flags', ['classic', 'low', 'high', 'fx:none', 'fx:smoothing', 'fx:sky', 'fx:clouds', 'fx:skydetail', 'fx:foliage', 'fx:water', 'fx:waterdetail', 'fx:watermirror'].map((c) => Object.keys(variantSpec(c).effects).length), [18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18]);
+eq('the far table judges the ring alone (fx:horizon vs fx:none differs on far-hill, a floor from a live run); dusk and night report the ring alone', EXPECT_TABLES.far[1].rows.filter((r) => r.scene.startsWith('far-hill') && r.b === 'fx:none').map((r) => [r.scene, r.a, r.b, r.expect, r.minPctOver]), [['far-hill', 'fx:horizon', 'fx:none', 'differs', HORIZON_VS_NONE_MIN_PCT], ['far-hill-sunset', 'fx:horizon', 'fx:none', 'any', undefined], ['far-hill-night', 'fx:horizon', 'fx:none', 'any', undefined]]);
+eq('the far table exists: base rows plus the far rows, and adds far-hill, far-hill-sunset and far-hill-night', [EXPECT_TABLES.far?.map((t) => t.id), runScenes('far').filter((x) => x.name.startsWith('far-hill')).map((x) => x.name)], [['base', 'far'], ['far-hill', 'far-hill-sunset', 'far-hill-night']]);
+eq('far-hill: no haze colour or far shading row is left (the effects were dropped), the ring rows are', EXPECT_TABLES.far[1].rows.filter((r) => /haze-probe|farShading/.test(`${r.a ?? ''} ${r.b}`)).length, 0);
 eq('newSceneReport records the day group the pin reported (pin.name), and none when the pin names none', ((s) => [newSceneReport(s, { name: 'Clear' }).dayGroup, JSON.parse(JSON.stringify(newSceneReport(s, { name: 'Clear' }))).dayGroup, 'dayGroup' in newSceneReport(s, { name: null }), 'dayGroup' in newSceneReport(s, null), newSceneReport(s, { name: 'Sunny' }).rows.length])(runScenes('far').find((x) => x.name === 'far-hill-sunset')!), ['Clear', 'Clear', false, false, 0]);
 eq('far-hill-sunset pins a non-Sunny day group; far-hill keeps the stock Sunny pin', [runScenes('far').find((x) => x.name === 'far-hill')?.dayGroup, ((g) => typeof g === 'string' && g !== 'Sunny')(runScenes('far').find((x) => x.name === 'far-hill-sunset')?.dayGroup)], [undefined, true]);
-eq('the far table carries the classic@end row and the two haze rows on far-hill', ((rows) => [rows.some((r) => r.b === 'classic@end'), rows.some((r) => r.scene === 'far-hill' && r.a === 'fx:haze' && r.b === 'fx:haze-probe' && r.expect === 'differs'), rows.some((r) => r.scene === 'far-hill' && r.a === 'fx:none' && r.b === 'fx:haze' && r.expect === 'differs')])(planFor('far', ['classic']).rows), [true, true, true]);
-eq('fx:sky-probe: high, ONLY sky on, debug veilProbe on', [variantSpec('fx:sky-probe').preset, on(variantSpec('fx:sky-probe').effects), variantSpec('fx:sky-probe').debug], ['high', ['sky'], { veilProbe: true }]);
-eq('fx:sky-probe-stars: high, ONLY sky on, debug veilProbeStars on', [variantSpec('fx:sky-probe-stars').preset, on(variantSpec('fx:sky-probe-stars').effects), variantSpec('fx:sky-probe-stars').debug], ['high', ['sky'], { veilProbeStars: true }]);
-eq('fx:water-probe: high, ONLY water on, debug waterProbe on', [variantSpec('fx:water-probe').preset, on(variantSpec('fx:water-probe').effects), variantSpec('fx:water-probe').debug], ['high', ['water'], { waterProbe: true }]);
+eq('the far table carries the classic@end row and the dungeon haze row', ((rows) => [rows.some((r) => r.b === 'classic@end'), rows.some((r) => r.scene === 'dungeon' && r.b === 'fx:haze' && r.expect === 'identical')])(planFor('far', ['classic']).rows), [true, true]);
 eq('fx:high-shed: active medium with exactly Medium\'s effects, chosen high with High\'s, no debug switch', [variantSpec('fx:high-shed').preset, on(variantSpec('fx:high-shed').effects), variantSpec('fx:high-shed').chosen, on(variantSpec('fx:high-shed').chosenEffects!), variantSpec('fx:high-shed').debug], ['medium', on(variantSpec('medium').effects), 'high', on(variantSpec('high').effects), {}]);
-eq('only fx:high-shed carries a chosen preset', ['classic', 'low', 'medium', 'high', 'fx:water', 'fx:water-probe', 'fx:high-shed'].filter((c) => variantSpec(c).chosen !== undefined), ['fx:high-shed']);
-eq('a +switch modifier stacks on fx:high-shed and keeps its chosen preset', [variantSpec('fx:high-shed+waterProbe=1').chosen, variantSpec('fx:high-shed+waterProbe=1').debug], ['high', { waterProbe: true }]);
+eq('only fx:high-shed carries a chosen preset', ['classic', 'low', 'medium', 'high', 'fx:water', 'fx:high-shed'].filter((c) => variantSpec(c).chosen !== undefined), ['fx:high-shed']);
+eq('a +switch modifier stacks on fx:high-shed and keeps its chosen preset', [variantSpec('fx:high-shed+clearNights=0').chosen, variantSpec('fx:high-shed+clearNights=0').debug], ['high', { clearNights: false }]);
 eq('fx:sky: high with only the Veil on, no debug switch', [variantSpec('fx:sky').preset, Object.entries(variantSpec('fx:sky').effects).filter(([, v]) => v).map(([k]) => k), variantSpec('fx:sky').debug], ['high', ['sky'], {}]);
 eq('a variant never aliases NO_EFFECTS', (() => { variantSpec('fx:none').effects.ao = true; return NO_EFFECTS.ao; })(), false);
 throws('fx: with an unknown effect', () => variantSpec('fx:sparkle'));
@@ -157,136 +125,55 @@ eq('every row of every committed table names valid captures', Object.keys(EXPECT
     return { ready: runInNewContext(WARM_PENDING_JS, { window }) as boolean, renders };
   };
   eq('warm: a pending report holds the capture; it renders a frame each poll', page({ sky: { pending: true, state: 'baking' }, shader: {} }), { ready: false, renders: 1 });
-  eq('warm: nothing pending (or no reports, or no debug tools) is ready', [page({ sky: { pending: false }, scaffold: { dwRawLight: 0 }, x: null }).ready, page({}).ready, page({}, false).ready], [true, true, true]);
-  eq('warm: a mirror compile in flight holds the capture (the mirror reports pendingCompiles, not pending)', page({ water: { mirror: { reason: 'compiling', pendingCompiles: 3, rendered: false } } }), { ready: false, renders: 1 });
+  eq('warm: nothing pending (or no reports, or no debug tools) is ready', [page({ sky: { pending: false }, x: null }).ready, page({}).ready, page({}, false).ready], [true, true, true]);
   {
-    // The warm frame is aimed along the scene's look, as the capture is, and the view is put back in the same task.
+    // The warm frame is aimed along the scene's look through the camera record, as the capture is, and the view is put back in the same task.
     const log: string[] = [];
-    const v3 = (x = 0, y = 0, z = 0) => ({ x, y, z, set(a: number, b: number, c: number) { this.x = a; this.y = b; this.z = c; }, clone() { return v3(this.x, this.y, this.z); }, copy(o: { x: number; y: number; z: number }) { this.set(o.x, o.y, o.z); } });
     const mk = (throwOnRender = false) => {
-      const camera = {
-        position: v3(1, 2, 3), up: v3(0, 0, 1), fov: 50, aimed: false,
-        quaternion: { clone() { return { tag: 'saved' }; }, copy() { camera.aimed = false; log.push('restored'); } },
-        updateProjectionMatrix() {}, updateMatrixWorld() {}, lookAt() { camera.aimed = true; log.push('aimed'); },
+      const rec = {
+        pos: [1, 2, 3], quat: [0, 0, 0, 1], fovDeg: 50, aspect: 2, near: 0.1, far: 4000, aimed: false,
+        setLens(fov: number, aspect: number, near: number, far: number) { rec.fovDeg = fov; rec.aspect = aspect; rec.near = near; rec.far = far; rec.aimed = fov !== 50; },
+        update() { /* the record's own matrices */ },
       };
-      const window = { __ac: {
-        sceneManager: { camera, renderer: { getContext: () => ({ drawingBufferWidth: 200, drawingBufferHeight: 100 }) },
-          render: () => { log.push(camera.aimed ? `render aimed fov ${camera.fov.toFixed(3)}` : 'render unaimed'); if (throwOnRender) throw new Error('boom'); } },
-        gfxDebug: { info: () => ({}) },
-      } };
-      return { window, camera };
+      const sm = {
+        cameraRecord: rec,
+        publishCameraPose(_x: number, _y: number, _z: number, q: { x: number; y: number; z: number; w: number }) { rec.quat = [q.x, q.y, q.z, q.w]; log.push(rec.aimed ? 'published aimed' : 'published saved'); },
+        renderer: { getContext: () => ({ drawingBufferWidth: 200, drawingBufferHeight: 100 }) },
+        render: () => { log.push(rec.aimed ? `render aimed fov ${rec.fovDeg.toFixed(3)}` : 'render unaimed'); if (throwOnRender) throw new Error('render boom'); },
+      };
+      return { window: { __ac: { sceneManager: sm, gfxDebug: { info: () => ({}) } } }, rec };
     };
     const look = { az: 90, alt: -5, hfov: 90 };
     const a = mk();
     const ready = runInNewContext(warmPendingJs(look), { window: a.window, Math });
     const vfov = (2 * Math.atan(Math.tan(Math.PI / 4) * 100 / 200) * 180 / Math.PI).toFixed(3);
-    eq('warm with a look: the frame renders aimed (the capture\'s fov), then the view is put back', [ready, log, a.camera.fov, a.camera.up.z], [true, ['aimed', `render aimed fov ${vfov}`, 'restored'], 50, 1]);
+    eq('warm with a look: the frame renders aimed (the capture\'s fov), then the view is put back', [ready, log, a.rec.fovDeg, a.rec.quat], [true, ['published aimed', `render aimed fov ${vfov}`, 'published saved'], 50, [0, 0, 0, 1]]);
     log.length = 0;
     const b = mk();
     runInNewContext(warmPendingJs(null), { window: b.window, Math });
     eq('warm without a look: renders the live view, touches nothing', log, ['render unaimed']);
     eq('WARM_PENDING_JS is the no-look warm', WARM_PENDING_JS, warmPendingJs(null));
-    // The warm step of a capture task (warmCaptureTask, what gfx-ab.ts runs): every polled warm frame is aimed along the
-    // scene's look. Live water-live3 warmed from the default view and three water scenes captured `compiling`.
+    // The warm step of a capture task (warmCaptureTask, what gfx-ab.ts runs): every polled warm frame is aimed along the scene's look.
     const evaluated: string[] = [], waited: string[] = [];
-    await warmCaptureTask({ evaluate: async (js) => { evaluated.push(js); return 'high'; }, waitFor: async (js) => { waited.push(js); return true; } }, ['fx:waterdetail', 'fx:watermirror'], look, 'coast-noon');
-    eq('warmCaptureTask: first forgets the last warm\'s terrain reading, then one switch and one warm wait per capture, in order', [evaluated[0], evaluated.length, waited.length, (evaluated[2] ?? '').includes('"watermirror":true')], [WARM_RESET_JS, 3, 2, true]);
-    {
-      // A stale reading from the previous warm, equal to this warm's first: without the reset the first poll passes.
-      const window: Record<string, unknown> = { __gfxabTerrainBlocks: 40 };
-      window.__ac = { sceneManager: { render: () => {} }, gfxDebug: { info: () => ({ water: { terrainBlocks: 40, field: { idle: true }, mirror: { reason: 'rendered', pendingCompiles: 0 } } }) } };
-      const polls: boolean[] = [];
-      await warmCaptureTask({ evaluate: async (js) => (js === WARM_RESET_JS ? runInNewContext(js, { window }) : 'high'), waitFor: async (js) => { polls.push(runInNewContext(js, { window, Math }) as boolean); polls.push(runInNewContext(js, { window, Math }) as boolean); return true; } }, ['fx:watermirror'], null, 'river');
-      eq('warmCaptureTask: a stale terrain reading from the last warm does not pass the first poll', polls, [false, true]);
-    }
+    await warmCaptureTask({ evaluate: async (js) => { evaluated.push(js); return 'high'; }, waitFor: async (js) => { waited.push(js); return true; } }, ['fx:sky', 'fx:clouds'], look, 'holtburg-noon');
+    eq('warmCaptureTask: one switch and one warm wait per capture, in order', [evaluated.length, waited.length, evaluated[0] === variantJs(variantSpec('fx:sky')), evaluated[1] === variantJs(variantSpec('fx:clouds'))], [2, 2, true, true]);
     const aimedRenders = waited.map((js) => { log.length = 0; runInNewContext(js, { window: mk().window, Math }); return log.slice(); });
-    eq('warmCaptureTask: every warm frame renders aimed along the scene look, then puts the view back', aimedRenders, waited.map(() => ['aimed', `render aimed fov ${vfov}`, 'restored']));
+    eq('warmCaptureTask: every warm frame renders aimed along the scene look, then puts the view back', aimedRenders, waited.map(() => ['published aimed', `render aimed fov ${vfov}`, 'published saved']));
     waited.length = 0;
-    await warmCaptureTask({ evaluate: async () => 'high', waitFor: async (js) => { waited.push(js); return true; } }, ['fx:watermirror'], null, 'holtburg-noon');
+    await warmCaptureTask({ evaluate: async () => 'high', waitFor: async (js) => { waited.push(js); return true; } }, ['fx:sky'], null, 'holtburg-noon');
     eq('warmCaptureTask: a scene without a look warms the live view', waited, [WARM_PENDING_JS]);
     let err = '';
-    try { await warmCaptureTask({ evaluate: async () => 'high', waitFor: async () => false }, ['fx:watermirror'], look, 'river'); } catch (e) { err = String((e as Error).message); }
-    eq('warmCaptureTask: a warm that never settles fails, naming the scene and capture', err, 'river: fx:watermirror still pending after 60 s');
+    try { await warmCaptureTask({ evaluate: async () => 'high', waitFor: async () => false }, ['fx:sky'], look, 'river'); } catch (e) { err = (e as Error).message; }
+    eq('warmCaptureTask: a warm that never settles fails, naming the scene and capture', err, 'river: fx:sky still pending after 60 s');
     const runner = readFileSync(new URL('./gfx-ab.ts', import.meta.url), 'utf8');
-    eq('gfx-ab.ts warms each capture task through warmCaptureTask with the scene look, and nowhere waits on the unaimed warm inside it',
-      [/await warmCaptureTask\([^;]*warmOrder\(task\), sc\.look \?\? null, sc\.name\)/.test(runner), (runner.match(/waitFor\(page, WARM_PENDING_JS/g) ?? []).length], [true, 1]);
+    eq('gfx-ab.ts warms the capture task through warmCaptureTask with the scene look, and nowhere waits on the unaimed warm inside it',
+      [/await warmCaptureTask\([^;]*warmOrder\(order\), sc\.look \?\? null, sc\.name\)/.test(runner), (runner.match(/waitFor\(page, WARM_PENDING_JS/g) ?? []).length], [true, 0]);
     log.length = 0;
     const c = mk(true);
     let threw = false;
     try { runInNewContext(warmPendingJs(look), { window: c.window, Math }); } catch { threw = true; }
-    eq('warm with a look: a render that throws still puts the view back', [threw, log.at(-1), c.camera.fov], [true, 'restored', 50]);
+    eq('warm with a look: a render that throws still puts the view back', [threw, log.at(-1), c.rec.fovDeg], [true, 'published saved', 50]);
   }
-  eq('warm: a water field still ingesting holds the capture (the gate and H read it); idle, or no field, is ready',
-    [page({ water: { field: { blocks: 40, queue: 249, idle: false }, mirror: { reason: 'too-little', pendingCompiles: 0 } } }).ready,
-      page({ water: { field: { blocks: 289, queue: 0, idle: true }, mirror: { reason: 'rendered', pendingCompiles: 0 } } }).ready,
-      page({ water: { field: null, mirror: null } }).ready], [false, true, true]);
-  eq('warm: a mirror frame that is not settled (compiling or error, even with no count in flight) holds the capture; a gate skip is settled',
-    [page({ water: { mirror: { reason: 'compiling', pendingCompiles: 0 } } }).ready, page({ water: { mirror: { reason: 'error', pendingCompiles: 0 } } }).ready,
-      page({ water: { mirror: { reason: 'reused', pendingCompiles: 74 } } }).ready, page({ water: { mirror: { reason: 'occluded', pendingCompiles: 0 } } }).ready,
-      page({ water: { mirror: { reason: 'too-little', pendingCompiles: 0 } } }).ready, page({ water: { mirror: { reason: 'reused', pendingCompiles: 0 } } }).ready], [false, false, false, true, true, true]);
-  {
-    // Terrain still streaming in: the warm waits for two equal readings of the loaded block count, across polls.
-    const window: Record<string, unknown> = {};
-    let blocks = 10;
-    const poll = (): boolean => { (window as { __ac: unknown }).__ac = { sceneManager: { render: () => {} }, gfxDebug: { info: () => ({ water: { terrainBlocks: blocks, field: { idle: true }, mirror: { reason: 'rendered', pendingCompiles: 0 } } }) } }; return runInNewContext(WARM_PENDING_JS, { window }) as boolean; };
-    const seq: boolean[] = [poll()];
-    blocks = 14; seq.push(poll()); // still streaming
-    seq.push(poll()); // held: 14 twice
-    blocks = 15; seq.push(poll());
-    seq.push(poll());
-    eq('warm: a terrain block count that changes between polls holds the capture; two equal readings release it', seq, [false, false, true, false, true]);
-  }
-  eq('warm: a water sky capture compiling its programs (count in flight, or a compiling frame) holds the capture; a held or off one does not',
-    [page({ water: { sky: { reason: 'held', pendingCompiles: 1 }, mirror: null } }).ready, page({ water: { sky: { reason: 'compiling', pendingCompiles: 0 }, mirror: null } }).ready,
-      page({ water: { sky: { reason: 'held', pendingCompiles: 0 }, mirror: null } }).ready, page({ water: { sky: { reason: 'off', pendingCompiles: 0 }, mirror: null } }).ready,
-      page({ water: { sky: null, mirror: null } }).ready], [false, false, true, true, true]);
-  eq('warm: a nothing-to-draw mirror (no reflectable, nothing compiling) is settled', page({ water: { mirror: { reason: 'nothing-to-draw', pendingCompiles: 0 } } }).ready, true);
-  eq('warm: a mirror with nothing in flight, or no mirror built, is ready', [page({ water: { mirror: { reason: 'rendered', pendingCompiles: 0 } } }).ready, page({ water: { mirror: null, field: null } }).ready], [true, true]);
-  const mi = (window: unknown) => runInNewContext(MIRROR_INFO_JS, { window });
-  eq('MIRROR_INFO_JS: reason, rendered and pending compiles; null without debug tools, water or a mirror', [
-    mi({ __ac: { gfxDebug: { info: () => ({ water: { mirror: { reason: 'reused', rendered: false, pendingCompiles: 0, H: 2, sharedMaterials: 9 } } }) } } }),
-    mi({ __ac: {} }), mi({ __ac: { gfxDebug: { info: () => ({}) } } }), mi({ __ac: { gfxDebug: { info: () => ({ water: { mirror: null } }) } } }),
-    mi({ __ac: { gfxDebug: { info: () => ({ water: { mirror: { reason: 'occluded', rendered: false, pendingCompiles: 0, projectedFraction: 0.05, visibleFraction: 0.002 } } }) } } }),
-  ], [{ reason: 'reused', rendered: false, pendingCompiles: 0 }, null, null, null, { reason: 'occluded', rendered: false, pendingCompiles: 0, projectedFraction: 0.05, visibleFraction: 0.002 }]);
-  const calls: unknown[] = [];
-  const v3 = (x = 0, y = 0, z = 0) => ({ x, y, z, set(a: number, b: number, c: number) { this.x = a; this.y = b; this.z = c; }, clone() { return v3(this.x, this.y, this.z); }, copy(o: { x: number; y: number; z: number }) { this.set(o.x, o.y, o.z); } });
-  const cam = {
-    position: v3(10, 20, 30), up: v3(0, 0, 1), fov: 50, quaternion: { tag: 'orig', clone() { return { tag: 'saved' }; }, copy(q: { tag: string }) { calls.push(['restoreQ', q.tag]); } },
-    updateProjectionMatrix() { calls.push(['proj', this.fov]); }, updateMatrixWorld() {}, lookAt(x: number, y: number, z: number) { calls.push(['lookAt', +(x - 10).toFixed(6), +(y - 20).toFixed(6), +(z - 30).toFixed(6)]); },
-  };
-  const aim = runInNewContext(`${AIM_CAMERA_JS}; aimCamera`, { Math }) as (c: unknown, l: unknown, w: number, h: number) => () => void;
-  const undo = aim(cam, { az: 90, alt: 0, hfov: 90 }, 200, 100);
-  const vfov = 2 * Math.atan(Math.tan(Math.PI / 4) * 100 / 200) * 180 / Math.PI;
-  eq('aim: az 90 alt 0 looks AC east (three +x), hfov 90 over a 2:1 frame', [calls[1], +(calls[0] as number[])[1].toFixed(6), [cam.up.x, cam.up.y, cam.up.z]], [['lookAt', 1, 0, 0], +vfov.toFixed(6), [0, 1, 0]]);
-  undo();
-  eq('aim: the restore puts the rotation, up and fov back', [calls.some((c) => JSON.stringify(c) === '["restoreQ","saved"]'), cam.fov, [cam.up.x, cam.up.y, cam.up.z]], [true, 50, [0, 0, 1]]);
-  calls.length = 0;
-  aim(cam, { az: 0, alt: 90, hfov: 80 }, 100, 100);
-  eq('aim: alt 90 looks straight up (three +y)', calls.find((c) => (c as unknown[])[0] === 'lookAt'), ['lookAt', 0, 1, 0]);
-  calls.length = 0;
-  aim(cam, null, 100, 100)();
-  eq('aim: no look touches nothing', calls, []);
-  const bad = { ...cam, fov: 50, lookAt() { throw new Error('boom'); } };
-  calls.length = 0;
-  let threw = false;
-  try { aim(bad, { az: 10, alt: 10, hfov: 80 }, 100, 100); } catch { threw = true; }
-  eq('aim: a throw part-way puts the fov and rotation back before rethrowing', [threw, bad.fov, calls.some((c) => JSON.stringify(c) === '["restoreQ","saved"]')], [true, 50, true]);
-}
-
-// --- captureOne: a half-rate reuse is only accepted for an image rendered inside the task ---
-{
-  const one = runInNewContext(`${CAPTURE_ONE_JS}; captureOne`, {}) as (r: () => void, g: () => string, i: () => unknown) => { px: string; mirror: { reason: string } | null };
-  /** A mirror that answers the given reasons frame by frame; each frame (render or grab) takes the next. */
-  const run = (reasons: Array<string | null>) => {
-    let f = -1; const frames: string[] = [];
-    const r = one(() => { f++; frames.push('render'); }, () => { f++; frames.push('grab'); return `px${f}`; }, () => (reasons[f] === null ? null : { reason: reasons[f] }));
-    return { frames, px: r.px, reason: r.mirror && r.mirror.reason };
-  };
-  eq('captureOne: rendered, then reused inside the task: one grab, accepted', run(['rendered', 'reused']), { frames: ['render', 'grab'], px: 'px1', reason: 'reused' });
-  eq('captureOne: reused (an image from before the task), then rendered: one grab', run(['reused', 'rendered']), { frames: ['render', 'grab'], px: 'px1', reason: 'rendered' });
-  eq('captureOne: a grab that reuses a stale image is grabbed again until the mirror renders', run(['compiling', 'reused', 'rendered']), { frames: ['render', 'grab', 'grab'], px: 'px2', reason: 'rendered' });
-  eq('captureOne: no mirror, or a skip, is one grab', [run([null, null]).frames, run(['occluded', 'occluded']).frames], [['render', 'grab'], ['render', 'grab']]);
-  eq('captureOne: gives up after 3 retries (the report then says reused)', run(['reused', 'reused', 'reused', 'reused', 'reused', 'reused']).frames.length, 5);
 }
 
 // --- captureOrder: classic first, classic@end last, each once ---
@@ -309,27 +196,25 @@ eq('the diff under the tolerance does not count as over (differs)', rowVerdict(r
 // --- planFor / runScenes ---
 eq('no --expect: a control row plus one informational row per non-classic preset', planFor(null, ['classic', 'low', 'high']).rows.map((r) => [r.a, r.b, r.expect]), [['classic', 'classic', 'identical'], ['classic', 'low', 'any'], ['classic', 'high', 'any']]);
 eq('identical: every preset must match', planFor('identical', ['classic', 'medium']).rows.map((r) => [r.b, r.expect]), [['classic', 'identical'], ['medium', 'identical']]);
-eq('base: the five base rows, classic as A, all identical', planFor('base', []).rows.map((r) => [r.a, r.b, r.expect]), [['classic', 'classic', 'identical'], ['classic', 'fx:none', 'identical'], ['classic', 'fx:raw', 'identical'], ['classic', 'fx:direct', 'identical'], ['classic', 'classic@end', 'identical']]);
-eq('base: the fx:direct row applies to every scene', planFor('base', []).rows.filter((r) => r.b === 'fx:direct').map((r) => [r.scene, r.a, r.expect]), [['*', 'classic', 'identical']]);
+eq('base: the three base rows, classic as A, all identical', planFor('base', []).rows.map((r) => [r.a, r.b, r.expect]), [['classic', 'classic', 'identical'], ['classic', 'fx:none', 'identical'], ['classic', 'classic@end', 'identical']]);
 eq('runScenes starts with the three stock scenes', runScenes('waveb').slice(0, 3).map((x) => x.name), ['holtburg-noon', 'holtburg-midnight', 'dungeon']);
 
 // --- overallVerdict / report ---
 const res = (a: string, b: string, pass: boolean, expect: RowResult['expect'] = 'identical'): RowResult => ({ table: 't', a: a as RowResult['a'], b: b as RowResult['b'], expect, maxDiff: pass ? 0 : 9, meanAbsDiff: 0, pctOver: pass ? 0 : 50, tol: 2, pixels: 100, pass, reason: pass ? 'ok' : 'differs a lot' });
-const sc = (rows: RowResult[]): SceneReport => ({ name: 's', teleport: 't', timeOfDay: 0.5, rows, cost: {} });
+const sc = (rows: RowResult[]): SceneReport => ({ name: 's', teleport: 't', timeOfDay: 0.5, rows });
 eq('all rows pass', overallVerdict([sc([res('classic', 'classic', true), res('classic', 'low', true)])], 'base').pass, true);
 const v = overallVerdict([sc([res('classic', 'classic', true), res('classic', 'high', false)])], 'base');
 eq('one row fails: fail, names it', [v.pass, v.failures.length, /s: classic vs high expected identical/.test(v.failures[0])], [false, 1, true]);
 const vc = overallVerdict([sc([res('classic', 'classic', false), res('classic', 'low', true)])], 'base');
 eq('a failing control fails the run and says the harness is unstable', [vc.pass, /control/.test(vc.failures[0])], [false, true]);
 const report: Report = {
-  tool: 'gfx-ab', schema: 2, label: 'x', utc: 'u', origin: 'http://h', renderer: 'GPU', viewport: { width: 1, height: 1 }, devicePixelRatio: 1,
-  options: { frames: 300, rounds: 3, presets: ['classic', 'low'], throttle: null, scale: null, expect: 'base', identicalMaxDiff: 2, identicalPct: 99.9, hudHidden: true, png: false },
-  pinnedPixelRatio: null,
-  scenes: [{ ...sc([res('classic', 'low', false), res('classic', 'fx:ao', true, 'any')]), cost: { low: costSummary([{ frameMs: [16], renderCpuMs: [2], gpuMs: [1.5] }]) } }],
+  tool: 'gfx-ab', schema: 3, label: 'x', utc: 'u', origin: 'http://h', renderer: 'GPU', viewport: { width: 1, height: 1 }, devicePixelRatio: 1,
+  options: { presets: ['classic', 'low'], expect: 'base', identicalMaxDiff: 2, identicalPct: 99.9, hudHidden: true, png: false },
+  scenes: [sc([res('classic', 'low', false), res('classic', 'fx:ao', true, 'any')])],
   verdict: vc,
 };
 const md = renderMarkdown(report);
-eq('markdown carries the FAIL row, the info row and the cost row', [/\| s \| t \| classic \| low \| identical \| 9 .*FAIL/.test(md), /\| fx:ao \| any .*info/.test(md), /\| s \| low \| 1 \| 1\.50 \/ 1\.50 \/ 1\.50 \|/.test(md), /Verdict: FAIL \(--expect base\)/.test(md)], [true, true, true, true]);
+eq('markdown carries the FAIL row and the info row', [/\| s \| t \| classic \| low \| identical \| 9 .*FAIL/.test(md), /\| fx:ao \| any .*info/.test(md), /Verdict: FAIL \(--expect base\)/.test(md)], [true, true, true]);
 
 // --- the page-side applyVariant (shipped as source): debug switches through gfxDebug.set, fail loud, reset ---
 type Dbg = Record<string, unknown> | undefined;
@@ -355,12 +240,11 @@ const setDbg = (calls: string[], refuse: string[] = []): Dbg => ({ set: (n: stri
   // A run's page actions in order: the opening Classic (gfx-ab.ts), a capture task's warm, the task's end, a cost warm,
   // the cost phase's closing Classic, then the cleanup's END_OF_RUN_JS.
   p.run(variantJs(variantSpec('classic')));
-  p.run(variantJs(variantSpec('fx:watermirror-fullrate')));
+  p.run(variantJs(variantSpec('fx:none+clearNights=0')));
   p.run(`(() => { ${APPLY_VARIANT_JS_FOR_TEST} const gfx = window.__ac.gfx; const defaults = ${JSON.stringify(DEBUG_DEFAULTS)}; ${RESTORE_CLASSIC_JS} })()`);
   p.run(variantJs(variantSpec('classic')));
-  p.run(warmVariantJs(variantSpec('high')));
   p.run(variantJs(variantSpec('classic')));
-  eq('before the cleanup the closing Classic leaves the harness switch on (what END_OF_RUN_JS is for)', state.waterFieldSync, true);
+  eq('the closing Classic resets the switch the last debug variant set', Object.entries(state).filter(([n, on]) => on !== DEBUG_DEFAULTS[n]).map(([n]) => n), []);
   const left = p.run(END_OF_RUN_JS) as string[];
   eq('END_OF_RUN_JS: every switch the run set is back at its shipped default, none left set', [Object.entries(state).filter(([n, on]) => on !== DEBUG_DEFAULTS[n]).map(([n]) => n), left.length], [[], 0]);
   const runner = readFileSync(new URL('./gfx-ab.ts', import.meta.url), 'utf8');
@@ -374,117 +258,53 @@ const setDbg = (calls: string[], refuse: string[] = []): Dbg => ({ set: (n: stri
 }
 {
   const p = fakePage((c) => setDbg(c)); const calls = p.calls;
-  p.run(variantJs(variantSpec('fx:direct')));
-  p.run(variantJs(variantSpec('fx:shadows-opaque')));
+  p.run(variantJs(variantSpec('fx:none+clearNights=0')));
+  p.run(variantJs(variantSpec('fx:none')));
   p.run(variantJs(variantSpec('classic')));
-  eq('switches go through gfxDebug.set, BEFORE the preset; the next variant first resets what the last one set; the harness switch (waterFieldSync) is set for every variant', calls,
-    ['set:waterFieldSync=true', 'set:foliageMipsSync=true', 'set:waterSkySyncCompile=true', 'set:forceDirect=true', 'preset:high', 'effects', 'set:forceDirect=false', 'set:waterFieldSync=true', 'set:foliageMipsSync=true', 'set:waterSkySyncCompile=true', 'set:shadowAlphaCasters=false', 'preset:high', 'effects',
-      'set:shadowAlphaCasters=true', 'set:waterFieldSync=true', 'set:foliageMipsSync=true', 'set:waterSkySyncCompile=true', 'preset:classic', 'effects']);
+  eq('switches go through gfxDebug.set, BEFORE the preset; the next variant first resets what the last one set; a plain variant sets no harness switch', calls,
+    ['set:clearNights=false', 'preset:high', 'effects', 'set:clearNights=true', 'preset:high', 'effects', 'preset:classic', 'effects']);
   calls.length = 0;
   p.run(`(() => { ${APPLY_VARIANT_JS_FOR_TEST} const gfx = window.__ac.gfx; const defaults = ${JSON.stringify(DEBUG_DEFAULTS)}; ${RESTORE_CLASSIC_JS} })()`);
-  eq('the end-of-run reset puts the harness switch back to the shipped default (off)', calls.filter((c) => c.startsWith('set:')), ['set:waterFieldSync=false', 'set:foliageMipsSync=false', 'set:waterSkySyncCompile=false']);
-  calls.length = 0;
-  p.run(variantJs(variantSpec('fx:water+waterFieldSync=0')));
-  eq('a variant can still move a harness switch (+waterFieldSync=0)', calls.filter((c) => c.startsWith('set:')), ['set:waterFieldSync=false', 'set:foliageMipsSync=true', 'set:waterSkySyncCompile=true']);
+  eq('the end-of-run reset sets nothing when nothing is left set', calls.filter((c) => c.startsWith('set:')), []);
 }
 {
   const calls: string[] = []; const p = fakePage(setDbg(calls));
-  p.run(variantJs(variantSpec('fx:lights-static'))); p.run(variantJs(variantSpec('fx:raw'))); p.run(variantJs(variantSpec('fx:raw')));
-  eq('weaponLights restores to true; a repeated variant re-sets its switch', calls.filter((c) => c.startsWith('set:')), ['set:waterFieldSync=true', 'set:foliageMipsSync=true', 'set:waterSkySyncCompile=true', 'set:weaponLights=false', 'set:weaponLights=true', 'set:waterFieldSync=true', 'set:foliageMipsSync=true', 'set:waterSkySyncCompile=true', 'set:forceRawLight=true', 'set:waterFieldSync=true', 'set:foliageMipsSync=true', 'set:waterSkySyncCompile=true', 'set:forceRawLight=true']);
+  p.run(variantJs(variantSpec('fx:none+clearNights=0'))); p.run(variantJs(variantSpec('fx:none+clearNights=0')));
+  eq('a repeated variant re-sets its switch', calls.filter((c) => c.includes('clearNights')), ['set:clearNights=false', 'set:clearNights=false']);
 }
 {
-  const calls: string[] = []; const p = fakePage({ forceRawLight: (on: boolean) => calls.push(`raw:${on}`), weaponLights: (on: boolean) => calls.push(`wl:${on}`) });
-  p.run(variantJs(variantSpec('fx:raw'))); p.run(variantJs(variantSpec('fx:lights-static'))); p.run(variantJs(variantSpec('classic')));
-  eq('without gfxDebug.set the old named functions still serve forceRawLight and weaponLights (main\'s build)', calls, ['raw:true', 'raw:false', 'wl:false', 'wl:true']);
-}
-{
-  const calls: string[] = []; const p = fakePage({ forceRawLight: () => calls.push('raw') });
-  throwsInPage('without gfxDebug.set a switch with no older function (forceDirect) throws', () => p.run(variantJs(variantSpec('fx:direct'))));
+  const p = fakePage({});
+  throwsInPage('without gfxDebug.set a variant that sets a switch throws', () => p.run(variantJs(variantSpec('fx:none+clearNights=0'))));
   eq('...and nothing was changed before it threw (no silent measurement of the wrong thing)', p.calls, []);
-  throwsInPage('without gfxDebug.set, shadowAlphaCasters throws', () => fakePage({}).run(variantJs(variantSpec('fx:shadows-opaque'))));
-  throwsInPage('shadowAlphaCasters with no gfxDebug at all throws', () => fakePage(undefined).run(variantJs(variantSpec('fx:shadows-opaque'))));
-  throwsInPage('fx:raw with no gfxDebug at all throws', () => fakePage(undefined).run(variantJs(variantSpec('fx:raw'))));
-  const msg = (() => { try { fakePage({}).run(variantJs(variantSpec('fx:direct'))); return ''; } catch (e) { return String((e as Error).message); } })();
-  eq('the error names the missing switch', /forceDirect/.test(msg) && /gfxDebug\.set is missing/.test(msg), true);
-  const q = fakePage(setDbg([], ['forceDirect']));
-  throwsInPage('a gfxDebug.set that refuses the name (returns false) throws', () => q.run(variantJs(variantSpec('fx:direct'))));
+  throwsInPage('a switch variant with no gfxDebug at all throws', () => fakePage(undefined).run(variantJs(variantSpec('fx:none+clearNights=0'))));
+  const msg = (() => { try { fakePage({}).run(variantJs(variantSpec('fx:none+clearNights=0'))); return ''; } catch (e) { return String((e as Error).message); } })();
+  eq('the error names the missing switch', /clearNights/.test(msg) && /gfxDebug\.set is missing/.test(msg), true);
+  const q = fakePage(setDbg([], ['clearNights']));
+  throwsInPage('a gfxDebug.set that refuses the name (returns false) throws', () => q.run(variantJs(variantSpec('fx:none+clearNights=0'))));
   eq('...and the preset was not touched', q.calls, []);
   const u = fakePage({ set: () => undefined });
-  throwsInPage('a gfxDebug.set that answers undefined (not true) counts as a refusal', () => u.run(variantJs(variantSpec('fx:direct'))));
+  throwsInPage('a gfxDebug.set that answers undefined (not true) counts as a refusal', () => u.run(variantJs(variantSpec('fx:none+clearNights=0'))));
   eq('...and the preset was not touched either', u.calls, []);
 }
 {
   // The end of a capture task: a switch that fails to reset must not leave the page on High.
   const restore = (set: (n: string, on: boolean) => unknown) => {
     const calls: string[] = []; const state = { active: 'high' };
-    const win = { __ac: { gfxDebug: { set } }, __gfxabDebug: { forceDirect: true, shadowAlphaCasters: true } as Record<string, boolean> };
+    const win = { __ac: { gfxDebug: { set } }, __gfxabDebug: { clearNights: true } as Record<string, boolean> };
     const gfx = { setPreset: (p: string) => { calls.push(`preset:${p}`); state.active = p; }, setEffects: () => { calls.push('effects'); } };
     runInNewContext(`${APPLY_VARIANT_JS_FOR_TEST} const defaults = ${JSON.stringify(DEBUG_DEFAULTS)}; try { throw 1; } catch (_) {} finally { ${RESTORE_CLASSIC_JS} }`, { window: win, gfx });
     return { calls, active: state.active, touched: Object.keys(win.__gfxabDebug) };
   };
   const ok = restore(() => true);
   eq('restore: switches reset, then Classic', [ok.active, ok.touched], ['classic', []]);
-  const bad = restore((n) => { if (n === 'forceDirect') throw new Error('boom'); return true; });
+  const bad = restore((n) => { if (n === 'clearNights') throw new Error('boom'); return true; });
   eq('restore: a throwing switch reset still returns the page to Classic (separate tries)', [bad.active, bad.calls], ['classic', ['preset:classic', 'effects']]);
-  eq('restore: the other switch was still reset after the first failed', bad.touched, ['forceDirect']);
+  eq('restore: the switch that failed to reset stays recorded as touched', bad.touched, ['clearNights']);
 }
 {
   const p = fakePage(setDbg([]));
   throwsInPage('a switch with no known default is refused', () => p.run(variantJs({ ...variantSpec('classic'), debug: { bogusSwitch: true } })));
-  const w = p.run(warmVariantJs(variantSpec('fx:shadows-opaque'))) as { active: string; warmMs: number };
-  eq('warmVariantJs: applies the variant, then ONE render, and answers the active preset and a CPU ms', [w.active, typeof w.warmMs, p.renders(), p.calls.slice(-3)], ['high', 'number', 1, ['preset:high', 'effects', 'render']]);
 }
-{
-  // The cost phase never times with foliageMipsSync: a cost warm right after a capture turns it off before its render,
-  // and keeps waterFieldSync (which loads on the switch, before the timer).
-  const p = fakePage((c) => setDbg(c)); const calls = p.calls;
-  p.run(variantJs(variantSpec('fx:waterdetail')));
-  calls.length = 0;
-  p.run(warmVariantJs(variantSpec('high')));
-  const beforeRender = calls.slice(0, calls.indexOf('render'));
-  eq('cost warm after a capture: foliageMipsSync off and waterFieldSync on, both before the timed render', [beforeRender.filter((c) => c.startsWith('set:')), calls.includes('render')], [['set:foliageMipsSync=false', 'set:waterSkySyncCompile=false', 'set:waterFieldSync=true'], true]);
-  calls.length = 0;
-  p.run(warmVariantJs(variantSpec('medium')));
-  eq('a second cost warm sets only the cost harness switch', calls.filter((c) => c.startsWith('set:')), ['set:waterFieldSync=true']);
-}
-{
-  // A cost warm forgets the terrain reading the last warm left: a stale count equal to the live one must not pass its first poll.
-  const info = () => ({ water: { terrainBlocks: 40, field: { idle: true }, mirror: { reason: 'rendered', pendingCompiles: 0 } } });
-  const p = fakePage((c) => ({ ...setDbg(c), info }));
-  p.run('window.__gfxabTerrainBlocks = 40');
-  p.run(warmVariantJs(variantSpec('high')));
-  eq('cost warm: a stale terrain reading from the last warm does not pass the first poll', [p.run(WARM_PENDING_JS), p.run(WARM_PENDING_JS)], [false, true]);
-  eq('the warm render comes after the switch, not before', p.calls.indexOf('render') > p.calls.indexOf('preset:high'), true);
-}
-{
-  const snap = (win: unknown) => runInNewContext(SHADOW_INFO_JS, { window: win });
-  eq('SHADOW_INFO_JS: null without gfxDebug.info', [snap({ __ac: { gfxDebug: {} } }), snap({ __ac: {} }), snap({})], [null, null, null]);
-  eq('SHADOW_INFO_JS: info().shadows when present', snap({ __ac: { gfxDebug: { info: () => ({ shadows: { cascades: [{ draws: 3, tris: 900 }] } }) } } }), { cascades: [{ draws: 3, tris: 900 }] });
-  eq('SHADOW_INFO_JS: info() without shadows is null', snap({ __ac: { gfxDebug: { info: () => ({}) } } }), null);
-}
-
-// --- cost fields: warmMs and shadowInfo ---
-const w1 = costSummary([{ frameMs: [16], renderCpuMs: [2], gpuMs: [1], warmMs: 40, shadowInfo: { c: 1 } }, { frameMs: [16], renderCpuMs: [2], gpuMs: [1], warmMs: 4 }, { frameMs: [16], renderCpuMs: [2], gpuMs: [1], warmMs: 6, shadowInfo: { c: 2 } }]);
-eq('costSummary: warmMs pooled over rounds (median 6, p95 40), shadowInfo = the last round that read one', [w1.warmMs?.n, w1.warmMs?.median, w1.warmMs?.p95, w1.shadowInfo], [3, 6, 40, { c: 2 }]);
-const w0 = costSummary([{ frameMs: [16], renderCpuMs: [2], gpuMs: [1] }]);
-eq('costSummary: no warmMs / shadowInfo measured -> warmMs null, warmColdMs null, no shadowInfo key', [w0.warmMs, w0.warmColdMs, 'shadowInfo' in w0], [null, null, false]);
-const wc = costSummary([40, 2, 2].map((warmMs) => ({ frameMs: [16], renderCpuMs: [2], gpuMs: [1], warmMs })));
-eq('warm samples [40,2,2]: warmColdMs is round 1 (40), the median is a cached render (2)', [wc.warmColdMs, wc.warmMs?.median], [40, 2]);
-eq('warmColdMs of w1 is its first round', w1.warmColdMs, 40);
-const costRep = (cost: Record<string, ReturnType<typeof costSummary>>): Report => ({ ...report, scenes: [{ ...sc([]), cost }] });
-const base0 = costSummary([{ frameMs: [16], renderCpuMs: [2], gpuMs: [1.5] }]);
-const mdNone = renderMarkdown(costRep({ low: base0 }));
-eq('markdown: neither column when nothing measured them', [/warm render CPU/.test(mdNone), /shadow info/.test(mdNone), mdNone.split('\n').find((l) => l.startsWith('| scene | preset'))], [false, false, '| scene | preset | frames | GPU | GPU busy | render CPU | frame interval |']);
-const wOnly = costSummary([{ frameMs: [16], renderCpuMs: [2], gpuMs: [1], warmMs: 40 }, { frameMs: [16], renderCpuMs: [2], gpuMs: [1], warmMs: 4 }, { frameMs: [16], renderCpuMs: [2], gpuMs: [1], warmMs: 6 }]);
-const mdWarm = renderMarkdown(costRep({ low: base0, 'fx:direct': wOnly }));
-const hdr = mdWarm.split('\n').find((l) => l.startsWith('| scene | preset')) ?? '';
-eq('markdown: warm column appears with warmMs; a capture without one shows -; no shadow column without shadowInfo', [/warm render CPU \| warm cold \(round 1\) \|$/.test(hdr) && !/shadow info/.test(hdr), /\| s \| low \|.* \| - \|$/.test(mdWarm.split('\n').find((l) => l.startsWith('| s | low')) ?? ''), /\| s \| fx:direct \|.*\| 6\.00 \/ 16\.67 \/ 40\.00 \| 40\.00 \|$/.test(mdWarm.split('\n').find((l) => l.startsWith('| s | fx:direct')) ?? '')], [true, true, true]);
-const w2 = costSummary([{ frameMs: [16], renderCpuMs: [2], gpuMs: [1], warmMs: 3, shadowInfo: { a: 'x|y' } }]);
-const mdBoth = renderMarkdown(costRep({ 'fx:shadows': w2 }));
-const hdr2 = mdBoth.split('\n').find((l) => l.startsWith('| scene | preset')) ?? '';
-eq('markdown: shadow info column appears with shadowInfo, its pipe escaped so the row keeps its cells', [/warm render CPU \| warm cold \(round 1\) \| shadow info \|$/.test(hdr2), mdBoth.includes('`{"a":"x/y"}`'), (mdBoth.split('\n').find((l) => l.startsWith('| s | fx:shadows')) ?? '').split('|').length === (hdr2.split('|').length)], [true, true, true]);
-eq('the JSON report carries warmMs and shadowInfo', ((j) => [j.scenes[0].cost['fx:shadows'].warmMs?.median, j.scenes[0].cost['fx:shadows'].shadowInfo])(JSON.parse(JSON.stringify(costRep({ 'fx:shadows': w2 })))), [3, { a: 'x|y' }]);
-
 // --- browser paths: what an ATTACHED browser (not co-located) is handed ---
 eq('isWindowsPath', ['C:\\x', 'c:/x', '\\\\wsl.localhost\\Ubuntu\\x', '/mnt/c/x', 'x'].map(isWindowsPath), [true, true, true, false, false]);
 eq('joinBrowserPath: Windows keeps backslashes and trims a trailing one', [joinBrowserPath('C:\\dw', 'a.dat'), joinBrowserPath('C:\\dw\\', 'a.dat'), joinBrowserPath('\\\\wsl.localhost\\Ubuntu\\home\\d', 'a.dat')], ['C:\\dw\\a.dat', 'C:\\dw\\a.dat', '\\\\wsl.localhost\\Ubuntu\\home\\d\\a.dat']);
@@ -499,10 +319,10 @@ eq('browserDirFor: native Linux (no WSL_DISTRO_NAME) keeps the host path and nev
 
 // --- parseArgs ---
 const d = parseArgs([], '2026-12-01T10:20:30.456Z');
-eq('defaults', [d.frames, d.rounds, d.presets, d.scenes.length, d.expect, d.png, d.identicalMaxDiff, d.identicalPct, d.gpu], [300, 3, ['classic', 'low', 'medium', 'high'], 3, null, false, 2, 99.9, true]);
+eq('defaults', [d.presets, d.scenes.length, d.expect, d.png, d.identicalMaxDiff, d.identicalPct, d.gpu], [['classic', 'low', 'medium', 'high'], 3, null, false, 2, 99.9, true]);
 eq('label default has no colon or dot', /^gfx-ab-[0-9TZ-]+$/.test(d.label), true);
-const o = parseArgs(['--presets', 'high,low', '--frames', '90', '--throttle', '4', '--scale', '0.5', '--expect-identical', '--viewport', '800x600', '--scenes', 'dungeon', '--attach', '--no-gpu']);
-eq('parsed flags', [o.presets, o.frames, o.throttle, o.scale, o.expect, o.viewport, o.scenes, o.gpu], [['classic', 'low', 'high'], 90, 4, 0.5, 'identical', { width: 800, height: 600 }, ['dungeon'], false]);
+const o = parseArgs(['--presets', 'high,low', '--expect-identical', '--viewport', '800x600', '--scenes', 'dungeon', '--attach', '--no-gpu']);
+eq('parsed flags', [o.presets, o.expect, o.viewport, o.scenes, o.gpu], [['classic', 'low', 'high'], 'identical', { width: 800, height: 600 }, ['dungeon'], false]);
 throws('unknown flag', () => parseArgs(['--bogus']), UsageError);
 // --- requireAttachEndpoint (gfx-ab refuses a self-launched software browser) ---
 {
@@ -510,8 +330,6 @@ throws('unknown flag', () => parseArgs(['--bogus']), UsageError);
   const noAttach = (argv: string[], env: NodeJS.ProcessEnv = {}) => requireAttachEndpoint(parseArgs(argv), sessionArgs(argv, env).attach);
   throws('no attach, no AC_ATTACH: refused', () => noAttach([]), UsageError);
   try { noAttach([]); } catch (e) { eq('refusal names --attach, AC_ATTACH, the runbook and software rendering', ['--attach http://127.0.0.1:<port>', 'AC_ATTACH', 'Live gfx-ab against a local stack', 'SOFTWARE', '--own-browser'].every((t) => (e as Error).message.includes(t)), true); }
-  throws('--skip-ab alone does not exempt it (still needs a browser)', () => noAttach(['--skip-ab']), UsageError);
-  throws('--skip-cost alone does not exempt it', () => noAttach(['--skip-cost']), UsageError);
   eq('--attach endpoint: allowed', ok(() => noAttach(['--attach', 'http://127.0.0.1:9345'])), true);
   eq('bare --attach (default endpoint): allowed', ok(() => noAttach(['--attach'])), true);
   eq('AC_ATTACH env: allowed', ok(() => noAttach([], { AC_ATTACH: 'http://127.0.0.1:9345' })), true);
@@ -520,16 +338,12 @@ throws('unknown flag', () => parseArgs(['--bogus']), UsageError);
   eq('--help never reaches the check (main returns first); parses without attach', parseArgs(['--help']).help, true);
 }
 throws('unknown preset', () => parseArgs(['--presets', 'ultra']), UsageError);
-throws('flag without value', () => parseArgs(['--frames']), UsageError);
-throws('non-integer frames', () => parseArgs(['--frames', '12.5']), UsageError);
-throws('scale out of range', () => parseArgs(['--scale', '2']), UsageError);
+for (const gone of ['--frames', '--rounds', '--throttle', '--scale', '--skip-ab', '--skip-cost', '--cost-variants']) throws(`${gone} went with the three-era cost phase`, () => parseArgs([gone, '1']), UsageError);
 throws('bad label', () => parseArgs(['--label', '../x']), UsageError);
-throws('expect-identical with skip-ab', () => parseArgs(['--expect-identical', '--skip-ab']), UsageError);
 eq('--expect base --png', ((x) => [x.expect, x.png])(parseArgs(['--expect', 'base', '--png'])), ['base', true]);
 eq('--expect waveb: scenes include the stock three', parseArgs(['--expect', 'waveb']).scenes.slice(0, 3), ['holtburg-noon', 'holtburg-midnight', 'dungeon']);
 throws('unknown --expect table', () => parseArgs(['--expect', 'nope']), UsageError);
 throws('--expect and --expect-identical disagree', () => parseArgs(['--expect', 'base', '--expect-identical']), UsageError);
-throws('--png with --skip-ab', () => parseArgs(['--png', '--skip-ab']), UsageError);
 eq('--help', parseArgs(['--help']).help, true);
 
 // --- redactSecrets: the game URL carries the account password ---
@@ -870,7 +684,7 @@ eq('toolNameOf: the script basename without extension', [toolNameOf(['node', '/a
   const hitch = readFileSync(new URL('./perf-login-hitch.ts', import.meta.url), 'utf8');
   eq('perf-login-hitch is a timing run (openSession gets timing: true)', /attach: sess\.attach, timing: true/.test(hitch), true);
   const ab = readFileSync(new URL('./gfx-ab.ts', import.meta.url), 'utf8');
-  eq('gfx-ab: a run that does the frame-cost phase is a timing run; --skip-cost (pixels only) is not', /timing: !opts\.skipCost/.test(ab), true);
+  eq('gfx-ab: the pixel mode (mainAb) is not a timing run; the cost mode (mainCost) is', [/async function mainAb[\s\S]*timing: false, viewport/.test(ab), /async function mainCost[\s\S]*timing: true, viewport/.test(ab)], [true, true]);
 }
 
 // --- the tools that attach themselves must wire the helper (a reused game tab is left alone, a created one is closed) ---
@@ -938,134 +752,12 @@ for (const f of ['measure-perf.ts', 'capture-ui-screens.ts']) {
   throwsInPage('a chosen preset whose effects are not the expected ones throws', () => runInNewContext(`${APPLY_VARIANT_JS_FOR_TEST} applyVariant(window.__ac.gfx, ${JSON.stringify(spec)}, ${JSON.stringify(DEBUG_DEFAULTS)});`, { window: win }));
 }
 
-// --- the water table: scenes, rows, and what each row needs ---
-{
-  const w = EXPECT_TABLES.water;
-  const table = w[w.length - 1];
-  eq('water: the table adds exactly the five scenes, by name', table.scenes?.map((s) => s.name), ['holtburg-river-noon', 'coast-noon', 'coast-dusk', 'holtburg-river-night', 'coast-night']);
-  eq('water: the night scenes stand where the noon ones do, at 0.16 (both moons up, before the dawn glint ramp)', [table.scenes![3].teleport === table.scenes![0].teleport, table.scenes![4].teleport === table.scenes![1].teleport, table.scenes![3].timeOfDay, table.scenes![4].timeOfDay], [true, true, 0.16, 0.16]);
-  eq('water: every scene is a @teleloc with a full cell id, finite coordinates and a look', table.scenes?.every((s) => /^@teleloc 0x[0-9A-F]{8} \[-?[\d.]+ -?[\d.]+ -?[\d.]+\] -?[\d.]+ 0 0 -?[\d.]+$/.test(s.teleport) && !!s.look), true);
-  eq('water: the outdoor cell index of each teleloc is cx * 8 + cy + 1 of its own x and y', table.scenes?.map((s) => {
-    const m = /^@teleloc 0x[0-9A-F]{4}([0-9A-F]{4}) \[(-?[\d.]+) (-?[\d.]+) /.exec(s.teleport)!;
-    return parseInt(m[1], 16) === Math.floor(+m[2] / 24) * 8 + Math.floor(+m[3] / 24) + 1;
-  }), [true, true, true, true, true]);
-  eq('water: the two coast scenes share a place and differ only by the clock', [table.scenes![1].teleport === table.scenes![2].teleport, table.scenes![1].timeOfDay, table.scenes![2].timeOfDay], [true, 0.5, 0.72]);
-  const known = [...runScenes('water').map((s) => s.name)];
-  eq('water: runScenes carries the three stock scenes and the five water ones', known, ['holtburg-noon', 'holtburg-midnight', 'dungeon', 'holtburg-river-noon', 'coast-noon', 'coast-dusk', 'holtburg-river-night', 'coast-night']);
-  eq('water: every row names a known scene', WATER_ROWS.every((r) => known.includes(r.scene)), true);
-  const sceneNames = ['holtburg-river-noon', 'coast-noon', 'coast-dusk', 'holtburg-noon', 'dungeon'];
-  const pair = (a: string, b: string) => sceneNames.map((n) => { const r = WATER_ROWS.find((x) => x.scene === n && (x.a ?? 'classic') === a && x.b === b); return r ? [r.expect, r.minPctOver ?? null] : null; });
-  eq('water rows: classic vs fx:water (differs 1%, differs 1%, any, any, identical)', pair('classic', 'fx:water'), [['differs', 1], ['differs', 1], ['any', null], ['any', null], ['identical', null]]);
-  eq('water rows: fx:water vs fx:water-probe (differs 3%, differs 10%, any, any, identical)', pair('fx:water', 'fx:water-probe'), [['differs', 3], ['differs', 10], ['any', null], ['any', null], ['identical', null]]);
-  eq('water rows: fx:water vs fx:waterdetail (differs, differs, any, any, identical)', pair('fx:water', 'fx:waterdetail'), [['differs', null], ['differs', null], ['any', null], ['any', null], ['identical', null]]);
-  eq('water rows: fx:waterdetail vs fx:watermirror (differs, differs, any, identical, identical)', pair('fx:waterdetail', 'fx:watermirror'), [['differs', null], ['differs', null], ['any', null], ['identical', null], ['identical', null]]);
-  eq('water rows: medium vs fx:high-shed (identical, identical, any, any, identical)', pair('medium', 'fx:high-shed'), [['identical', null], ['identical', null], ['any', null], ['any', null], ['identical', null]]);
-  eq('water: 48 table rows, and every capture they name resolves', [WATER_ROWS.length, WATER_ROWS.every((r) => { variantSpec(r.a ?? 'classic'); variantSpec(r.b); return true; })], [48, true]);
-  const skyRows = WATER_ROWS.filter((r) => /waterSky/.test(`${r.a ?? ''} ${r.b}`)).map((r) => [r.scene, r.a, r.b, r.expect, r.minPctOver ?? null]);
-  eq('water sky reflection rows: presets against the gradient (report only), the probe proves the cube reaches Medium and High, Low never samples it, the gates', skyRows, [
-    ['holtburg-river-noon', 'medium+waterSkyCapture=0', 'medium', 'any', null], ['coast-noon', 'medium+waterSkyCapture=0', 'medium', 'any', null],
-    ['holtburg-river-night', 'medium+waterSkyCapture=0', 'medium', 'any', null], ['coast-night', 'medium+waterSkyCapture=0', 'medium', 'any', null],
-    ['holtburg-river-noon', 'high+waterSkyCapture=0', 'high', 'any', null], ['coast-noon', 'high+waterSkyCapture=0', 'high', 'any', null],
-    ['holtburg-river-night', 'high+waterSkyCapture=0', 'high', 'any', null], ['coast-night', 'high+waterSkyCapture=0', 'high', 'any', null],
-    ['holtburg-river-noon', 'medium', 'medium+waterSkyProbe=1', 'differs', 1], ['coast-noon', 'medium', 'medium+waterSkyProbe=1', 'differs', 1],
-    ['coast-noon', 'high', 'high+waterSkyProbe=1', 'differs', null],
-    ['holtburg-river-noon', 'fx:water', 'fx:water+waterSkyProbe=1', 'identical', null], ['coast-noon', 'fx:water', 'fx:water+waterSkyProbe=1', 'identical', null],
-    ['coast-night', 'fx:water', 'fx:water+waterSkyProbe=1', 'identical', null],
-    ['dungeon', 'medium', 'medium+waterSkyCapture=0', 'identical', null],
-    ['coast-noon', 'fx:high-shed', 'fx:high-shed+waterSkyCapture=0', 'differs', null],
-  ]);
-  eq('water sky rows: the shed variant keeps its chosen High with the switch moved', [variantSpec('fx:high-shed+waterSkyCapture=0').chosen, variantSpec('fx:high-shed+waterSkyCapture=0').debug], ['high', { waterSkyCapture: false }]);
-  const night = WATER_ROWS.filter((r) => r.scene.endsWith('-night'));
-  eq('water night rows: every moon-glint pair has its glint-off control on the same capture, report only; Low is identical with the switch off', [
-    night.filter((r) => r.a?.endsWith('+waterMoonGlint=0')).map((r) => [r.scene, r.a, r.b, r.expect]),
-    night.filter((r) => r.b.endsWith('+waterMoonGlint=0')).map((r) => [r.scene, r.a, r.expect]),
-    variantSpec('fx:waterdetail+waterMoonGlint=0').debug,
-  ], [[
-    ['holtburg-river-night', 'fx:waterdetail+waterMoonGlint=0', 'fx:waterdetail', 'any'], ['coast-night', 'fx:waterdetail+waterMoonGlint=0', 'fx:waterdetail', 'any'],
-    ['holtburg-river-night', 'fx:watermirror+waterMoonGlint=0', 'fx:watermirror', 'any'], ['coast-night', 'fx:watermirror+waterMoonGlint=0', 'fx:watermirror', 'any'],
-  ], [['holtburg-river-night', 'fx:water', 'identical']], { waterMoonGlint: false }]);
-  const plan = planFor('water', ['classic', 'low', 'medium', 'high']);
-  eq('water: the plan keeps classic@end identical on every scene (base row)', plan.rows.filter((r) => r.b === 'classic@end').map((r) => [r.scene, r.expect]), [['*', 'identical']]);
-  eq('water: captureOrder over the river scene lists the probe and the shed variant between classic and classic@end', (() => { const o = captureOrder(rowsForScene(plan.rows, 'holtburg-river-noon')); return [o[0], o[o.length - 1], o.includes('fx:water-probe'), o.includes('fx:high-shed')]; })(), ['classic', 'classic@end', true, true]);
-}
-
-// --- the water mirror: capture tasks, the in-task mirror state, the cost deltas ---
-{
-  eq('mirrorKey: null for every capture that draws no mirror (Medium water, a shed High, Classic)', ['classic', 'fx:water', 'fx:waterdetail', 'medium', 'fx:high-shed', 'fx:none'].map((c) => mirrorKey(c)), [null, null, null, null, null, null]);
-  eq('mirrorKey: the levers compile nothing, so every fx:watermirror variant shares one key', [mirrorKey('fx:watermirror-fullrate'), mirrorKey('fx:watermirror-all-levers'), mirrorKey('fx:watermirror+waterMirrorQuarterRes=1')].every((k) => k !== null && k === mirrorKey('fx:watermirror')), true);
-  eq('mirrorKey: High (another compiled set) and a non-lever switch each get their own key', [mirrorKey('high') !== mirrorKey('fx:watermirror'), mirrorKey('fx:watermirror+waterProbe=1') !== mirrorKey('fx:watermirror'), mirrorKey('high') !== null], [true, true, true]);
-  const row = (a: GfxCapture, b: GfxCapture): PlanRow => ({ table: 't', scene: '*', a, b, expect: 'any' });
-  const noMirror = [row('classic', 'classic'), row('classic', 'fx:ao'), row('fx:water', 'fx:waterdetail'), row('classic', 'classic@end')];
-  eq('captureTasks: no mirror capture is one task, exactly captureOrder, no lead', captureTasks(noMirror), [{ rows: [0, 1, 2, 3], order: captureOrder(noMirror), lead: [] }]);
-  const mixed = [row('classic', 'classic'), row('fx:waterdetail', 'fx:watermirror'), row('medium', 'fx:high-shed'), row('classic', 'high'), row('fx:waterdetail', 'fx:watermirror-fullrate'), row('classic', 'classic@end')];
-  const t = captureTasks(mixed);
-  eq('captureTasks: the plain rows first (classic first, classic@end last), then one task per mirror key with its lead first', t, [
-    { rows: [0, 2, 5], order: ['classic', 'medium', 'fx:high-shed', 'classic@end'], lead: [] },
-    { rows: [1, 4], order: ['fx:watermirror', 'fx:watermirror-fullrate', 'fx:waterdetail'], lead: ['fx:watermirror', 'fx:watermirror-fullrate'] },
-    { rows: [3], order: ['high', 'classic'], lead: ['high'] },
-  ]);
-  eq('captureTasks: every row lands in exactly one task', t.flatMap((x) => x.rows).sort((a, b) => a - b), mixed.map((_, i) => i));
-  eq('captureTasks: no task puts Classic (which destroys the mirror) before a lead capture', t.every((x) => x.lead.every((c) => x.order.indexOf(c) < Math.max(0, x.order.indexOf('classic')) || !x.order.includes('classic'))), true);
-  eq('captureTasks: a lead holds only captures of its key', t.every((x) => x.lead.every((c) => mirrorKey(c) === mirrorKey(x.lead[0]))), true);
-  eq('warmOrder: Classic never warmed, the lead last', t.map(warmOrder), [['medium', 'fx:high-shed'], ['fx:waterdetail', 'fx:watermirror', 'fx:watermirror-fullrate'], ['high']]);
-  const two = captureTasks([row('high', 'fx:watermirror')]);
-  eq('captureTasks: a row with two mirror keys stays with its first (the other then reports compiling)', two, [{ rows: [0], order: ['high', 'fx:watermirror'], lead: ['high'] }]);
-  const plan = planFor('water', ['classic', 'low', 'medium', 'high']);
-  const river = rowsForScene(plan.rows, 'holtburg-river-noon');
-  const rt = captureTasks(river);
-  eq('water plan, river: the waterdetail-vs-watermirror row runs in a task led by fx:watermirror, the shed row in the plain task', [
-    rt.findIndex((x) => x.rows.some((i) => river[i].a === 'fx:waterdetail' && river[i].b === 'fx:watermirror')) > 0,
-    rt.find((x) => x.lead.includes('fx:watermirror'))?.order[0],
-    rt[0].lead.length, rt[0].rows.some((i) => river[i].b === 'fx:high-shed'), rt[0].order[0], rt[0].order[rt[0].order.length - 1],
-  ], [true, 'fx:watermirror', 0, true, 'classic', 'classic@end']);
-
-  const capRep = (captures: SceneReport['captures']): SceneReport => ({ name: 'river', teleport: 'x', timeOfDay: 0.5, rows: [], captures, cost: {} });
-  const bad = overallVerdict([capRep([{ task: 1, name: 'fx:watermirror', mirror: { reason: 'compiling', rendered: false, pendingCompiles: 4 } }])], 'water');
-  eq('verdict: a capture whose mirror was still compiling inside the task fails the run, naming it', [bad.pass, bad.failures.length, /fx:watermirror \(capture task 1\) drew no mirror/.test(bad.failures[0] ?? '')], [false, 1, true]);
-  const good = overallVerdict([capRep([{ task: 1, name: 'fx:watermirror', mirror: { reason: 'rendered', rendered: true, pendingCompiles: 0 } }, { task: 0, name: 'high', mirror: { reason: 'indoor', rendered: false, pendingCompiles: 0 } }, { task: 0, name: 'classic', mirror: null }])], 'water');
-  eq('verdict: a mirror that rendered, or skipped for a real reason, or none at all, passes', good.pass, true);
-  const mdM = renderMarkdown({ ...report, scenes: [capRep([{ task: 1, name: 'fx:watermirror', mirror: { reason: 'rendered', rendered: true, pendingCompiles: 0 } }, { task: 0, name: 'classic', mirror: null }])] });
-  eq('markdown: the in-task mirror table lists each capture with a mirror, and only those', [mdM.includes('## Water mirror inside the capture task'), mdM.includes('| river | 1 | fx:watermirror | rendered | true | 0 | - |'), mdM.includes('| river | 0 | classic |')], [true, true, false]);
-  const mdG = renderMarkdown({ ...report, scenes: [capRep([{ task: 1, name: 'fx:watermirror', mirror: { reason: 'occluded', rendered: false, pendingCompiles: 0, projectedFraction: 0.0466, visibleFraction: 0.0018 } }])] });
-  eq('markdown: a gated build shows the water on screen at H, projected / visible, in percent', mdG.includes('| occluded | false | 0 | 4.66 / 0.18 |'), true);
-  const mdOff = renderMarkdown({ ...report, scenes: [capRep([{ task: 1, name: 'fx:waterdetail', mirror: { reason: 'off', rendered: false, pendingCompiles: 0, projectedFraction: 0.1027, visibleFraction: 0 } }])] });
-  eq('markdown: a row the gate did not decide (off) shows no share: the fractions are a stale estimate there', mdOff.includes('| off | false | 0 | - |'), true);
-  const skyRow = { reason: 'held', pendingCompiles: 0, compiles: 2, compileMs: 1.5, compileTimeouts: 0, fullMs: 9.4, lastFullMs: 0.7 };
-  const mdS = renderMarkdown({ ...report, scenes: [capRep([{ task: 0, name: 'high', mirror: null, sky: skyRow }, { task: 0, name: 'classic', mirror: null, sky: null }])] });
-  eq('markdown: the in-task sky table lists compile and refresh costs for each capture with a sky capture, and only those',
-    [mdS.includes('## Water sky capture inside the capture task'), mdS.includes('| river | 0 | high | held | 0 | 2 | 1.500 | 0 | 9.400 | 0.700 |'), mdS.includes('| river | 0 | classic | ')], [true, true, false]);
-  const si = (window: unknown) => runInNewContext(SKY_INFO_JS, { window });
-  eq('SKY_INFO_JS: the sky capture\'s compile and refresh costs; null without debug tools, water or a capture', [
-    si({ __ac: { gfxDebug: { info: () => ({ water: { sky: { ...skyRow, refreshes: 3, faces: 18, cpuMs: 0, size: 128 } } }) } } }),
-    si({ __ac: {} }), si({ __ac: { gfxDebug: { info: () => ({ water: { sky: null } }) } } }),
-  ], [skyRow, null, null]);
-  eq('verdict: a mirror the visibility gate skipped (occluded, too-little) is a real skip, not a harness failure', overallVerdict([capRep([{ task: 1, name: 'fx:watermirror', mirror: { reason: 'occluded', rendered: false, pendingCompiles: 0 } }, { task: 1, name: 'fx:watermirror-fullrate', mirror: { reason: 'too-little', rendered: false, pendingCompiles: 0 } }])], 'water').pass, true);
-
-  const cs = (cpu: number[], busy: number[]) => costSummary([{ frameMs: [16], renderCpuMs: cpu, gpuMs: [1], busyGpuMs: busy }]);
-  // Shipped High (plain fx:watermirror) alternates full and cheap frames: the median reads the cheap one, the mean the average.
-  const costScene: SceneReport = { name: 'river', teleport: 'x', timeOfDay: 0.5, rows: [], cost: {
-    'fx:none': cs([1, 1, 1, 1], [0.5]), 'fx:water': cs([1.2, 1.2, 1.2, 1.2], [0.6]),
-    'fx:waterdetail': cs([2, 2, 2, 2], [1]), 'fx:watermirror': cs([3, 2, 3, 2, 2], [1.5]), 'fx:watermirror-fullrate': cs([3, 3, 3, 3], [2]),
-    low: cs([1.5, 1.5], [0.7]),
-  } };
-  const d = costDeltaRows([costScene]);
-  const by = (l: string) => d.find((x) => x.label === l);
-  eq('cost deltas: only pairs with both sides measured (no fx:low-nowater, no all-levers here)', d.map((x) => x.label), ['water Low alone', 'mirror', 'mirror full-rate']);
-  eq('cost deltas: B minus A, mean and median', [by('water Low alone')!.renderCpuMs!.mean.toFixed(3), by('mirror full-rate')!.renderCpuMs, by('mirror full-rate')!.busyGpuMs], ['0.200', { mean: 1, median: 1 }, { mean: 1, median: 1 }]);
-  eq('cost deltas: shipped (half-rate) mirror, mean 0.4 against a median of 0', [by('mirror')!.renderCpuMs!.mean.toFixed(3), by('mirror')!.renderCpuMs!.median], ['0.400', 0]);
-  eq('cost deltas: Low with and without water is a pair', COST_DELTAS.some((x) => x.a === 'fx:low-nowater' && x.b === 'low'), true);
-  eq('cost deltas: every pair names valid captures', COST_DELTAS.every((x) => { variantSpec(x.a); variantSpec(x.b); return true; }), true);
-  const mdD = renderMarkdown({ ...report, scenes: [costScene] });
-  eq('markdown: a cost deltas section with mean / median per pair', [mdD.includes('## Cost deltas (B minus A, ms; mean / median)'), mdD.includes('| river | mirror | fx:waterdetail | fx:watermirror | 0.400 / 0.000 |')], [true, true]);
-  eq('markdown: no deltas section when no pair was measured', renderMarkdown(costRep({ low: base0 })).includes('Cost deltas'), false);
-}
-
 {
   // SceneDef.skyEmitters: the capture task hides the live sky emitters and shows exactly those again afterwards.
-  const emitters = [{ object3D: { visible: true } }, { object3D: { visible: false } }, { object3D: { visible: true } }];
+  const emitters = [{ handle: { visible: true } }, { handle: { visible: false } }, { handle: { visible: true } }];
   const window = { __ac: { physicsScriptPlayer: { skyEmitters: new Set(emitters) } } };
   const hide = runInNewContext(`${HIDE_SKY_EMITTERS_JS} hideSkyEmitters`, { window }) as (h: boolean) => () => void;
-  const vis = () => emitters.map((e) => e.object3D.visible);
+  const vis = () => emitters.map((e) => e.handle.visible);
   const noop = hide(false);
   eq('skyEmitters: hide off changes nothing', vis(), [true, false, true]);
   noop();
@@ -1073,7 +765,7 @@ for (const f of ['measure-perf.ts', 'capture-ui-screens.ts']) {
   eq('skyEmitters: hide on hides every shown sky emitter', vis(), [false, false, false]);
   show();
   eq('skyEmitters: the restore shows only the ones it hid', vis(), [true, false, true]);
-  eq('skyEmitters: the noon cloud scene (skybright\'s control row) hides them', HOLTBURG_NOON_CLOUDS.skyEmitters, 'hidden');
+  eq('skyEmitters: the noon cloud scene hides them', HOLTBURG_NOON_CLOUDS.skyEmitters, 'hidden');
   const hideNoPlayer = runInNewContext(`${HIDE_SKY_EMITTERS_JS} hideSkyEmitters`, { window: { __ac: {} } }) as (h: boolean) => () => void;
   const threw = (f: () => unknown): string => { try { f(); return 'no throw'; } catch (e) { return String((e as Error).message); } };
   eq('skyEmitters: hide on with no player in the page throws', /physicsScriptPlayer/.test(threw(() => hideNoPlayer(true))), true);
@@ -1085,12 +777,9 @@ for (const f of ['measure-perf.ts', 'capture-ui-screens.ts']) {
   eq('dayGroup pin: ok passes', threw(() => assertDayGroupPin({ ok: true, name: 'Sunny', index: 4 }, { name: 'holtburg-noon-clouds-bright', dayGroup: 4 })), 'no throw');
   eq('dayGroup pin: ok false throws naming the scene and group', threw(() => assertDayGroupPin({ ok: false }, { name: 'holtburg-noon-clouds-bright', dayGroup: 4 })), 'scene holtburg-noon-clouds-bright: day group 4 did not pin');
   eq('dayGroup pin: no result throws, default group named', threw(() => assertDayGroupPin(null, { name: 'holtburg-noon' })), 'scene holtburg-noon: day group "Sunny" did not pin');
-  // Every scene a sky table declares judges the sky, so each hides the emitters; the skybright control sits on a group bright enough to bloom.
-  const skyScenes = (['clouds', 'sky', 'skydetail', 'skybright'] as const).flatMap((id) => (EXPECT_TABLES[id] as readonly GfxExpectTable[]).flatMap((t) => t.scenes ?? []));
+  // Every scene a sky table declares judges the sky, so each hides the emitters.
+  const skyScenes = (['clouds', 'sky', 'skydetail'] as const).flatMap((id) => (EXPECT_TABLES[id] as readonly GfxExpectTable[]).flatMap((t) => t.scenes ?? []));
   eq('skyEmitters: every sky-table scene hides them', skyScenes.filter((sc) => sc.skyEmitters !== 'hidden').map((sc) => sc.name), []);
-  const control = EXPECT_TABLES.skybright.flatMap((t) => t.rows).find((r) => r.b === 'fx:bloom+bloomSkyMask=0' && r.expect === 'differs');
-  const controlScene = skyScenes.find((sc) => sc.name === control?.scene);
-  eq('skybright control: on a bright Sunny group (4), emitters hidden, floor 1', [control?.scene, controlScene?.dayGroup, controlScene?.skyEmitters, control?.minPctOver], ['holtburg-noon-clouds-bright', 4, 'hidden', 1]);
 }
 
 // --- SceneDef.textureTier: a scene's tier option rows, pinned after the teleport and put back at the end of the run ---
@@ -1177,11 +866,8 @@ for (const f of ['measure-perf.ts', 'capture-ui-screens.ts']) {
     await pinSceneTier(page4, {});
     eq('pinSceneTier: a second untiered scene touches no option', ac4.calls.length, 0);
   }
-  eq('textureTier: every water scene pins High (the owner\'s setting); the stock scenes pin nothing', [WATER_TABLE.scenes!.map((sc) => sc.textureTier), SCENES.map((sc) => sc.textureTier ?? null)], [['high', 'high', 'high', 'high', 'high'], SCENES.map(() => null)]);
 }
 
-eq('mirrorKey: the moon glint switch compiles nothing, so it shares the mirror key (one warm, one task)', [mirrorKey('fx:watermirror') !== null, mirrorKey('fx:watermirror+waterMoonGlint=0') === mirrorKey('fx:watermirror')], [true, true]);
-eq('mirrorKey: the sky reflection switches compile nothing, so they share the High mirror key', ['high+waterSkyCapture=0', 'high+waterSkyProbe=1', 'high+waterSkyFullRate=1', 'high+waterSkyWallClock=1'].map((c) => mirrorKey(c) === mirrorKey('high')), [true, true, true, true]);
 
 if (fail) { console.error(`${fail} check(s) failed`); process.exit(1); }
 console.log('all checks passed');

@@ -3,8 +3,8 @@ import { acFrameMatrixInto, mul4Into, type AcFrameQuat, type AcFrameVec3 } from 
 /**
  * The world matrix of an item held at a holder's holding location, three-free: holder part world matrix x holding
  * location frame x the item's own scale (and, one level down, the item part's placement frame). The three.js client
- * gets this from its scene graph (`wielded_<loc>` groups under the holder's `part_<N>` node, main.ts
- * attachWieldedToPlayer / attachWieldedToCreature, models/WieldedItemVisual.ts attachHeldChild); the acgl2 renderer has
+ * got this from its scene graph (`wielded_<loc>` groups under the holder's `part_<N>` node, deleted with C1b-3d-3; the
+ * front door's preview figure keeps a copy of that kit in tests/_harness/heldMeshOracle.ts); the acgl2 renderer has
  * no scene graph and calls these instead.
  *
  * Retail (CPhysicsObj::UpdateChild @ 00512d50) places a child at Frame::combine(holder part frame, holding frame):
@@ -32,6 +32,11 @@ const scratchOrigin: { x: number; y: number; z: number } = { x: 0, y: 0, z: 0 };
 const scratchScale: { x: number; y: number; z: number } = { x: 1, y: 1, z: 1 };
 const scratchLocal = new Float64Array(16);
 
+/** The item whose scale `heldItemMatrixFromInto` reads (any object with a numeric `scale`). */
+export interface HeldItemScale { readonly scale: number }
+/** One reused carrier for the number form below: a double stored into it is written in place (no heap number). */
+const scratchItem: { scale: number } = { scale: 1 };
+
 /**
  * `out` = the held item's world matrix (the item's root: its parts hang below it, see `heldItemPartMatrixInto`).
  * `itemScale` is the item's own ObjScale (1 when omitted). `holderChainScale` is in AC axes, as the part scales in
@@ -46,6 +51,23 @@ export function heldItemMatrixInto<T extends { [i: number]: number }>(
   itemScale = 1,
   holderChainScale?: AcFrameVec3 | null,
 ): T {
+  scratchItem.scale = itemScale;
+  return heldItemMatrixFromInto(out, holderPartWorld, hold, scratchItem, holderChainScale);
+}
+
+/**
+ * `heldItemMatrixInto` with the item's scale read from `item.scale` instead of passed as a number. A double argument to a call V8 does not inline is a heap number (16 B), and whether
+ * it inlines depends on the caller's tier-up order, so a per-frame caller that holds the item (acgl2 `ServerObjects`) passes the item: nothing is boxed whichever way the call compiles.
+ * The arithmetic is `heldItemMatrixInto`'s, element for element.
+ */
+export function heldItemMatrixFromInto<T extends { [i: number]: number }>(
+  out: T,
+  holderPartWorld: ArrayLike<number>,
+  hold: HeldHoldFrame,
+  item: HeldItemScale,
+  holderChainScale?: AcFrameVec3 | null,
+): T {
+  const itemScale = item.scale;
   const c = holderChainScale;
   // three's cancelHolderScale: skipped for an all-one chain and for a chain with a zero component.
   if (c && !(c.x === 1 && c.y === 1 && c.z === 1) && c.x && c.y && c.z) {

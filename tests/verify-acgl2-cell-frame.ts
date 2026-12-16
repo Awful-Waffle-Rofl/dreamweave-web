@@ -1,0 +1,1320 @@
+/**
+ * acgl2 cell frame path (M2, A2.5), dat-free: `setCellFrame` and the draw of filed env cells through the real Acgl2 / World / CellLib / CellLoader / bake with the dat reads
+ * stubbed (the same hand-built two-room dungeon as tests/verify-acgl2-cell-filing.ts, plus a stab that carries a DAT light).
+ *
+ * Every expectation is derived here from the cell definitions, the frame handed in and the mode rules (outdoors / indoor view / dungeon), never from the draw path's own
+ * output. The real-dat twin is tests/verify-acgl2-cell-frame-dat.ts.
+ */
+import { getHeapSpaceStatistics } from 'node:v8';
+import { describe, expect, it } from 'vitest';
+import {
+  Acgl2, BLOCK_SIZE, CELL_PIPELINE_OF, CellLib, CellLoader, CellLightGather, CellLightStore, LIGHT_SET_OBJECT_BASE, ModelLib, PART_CELL_MESH, PIPELINE_COUNT,
+  PIPE_CELL, PIPE_CELL_ADD_ONE, PIPE_CELL_ALPHA, PIPE_CELL_ALPHA_ADD, PIPE_CELL_CLIP, PIPE_CELL_INVALPHA, PIPE_CELL_INVALPHA_ADD, PIPE_MESH_ADD_ONE, PIPE_MESH_ALPHA,
+  PIPE_MESH_ALPHA_ADD, PIPE_MESH_CLIP, PIPE_MESH_INVALPHA, PIPE_MESH_INVALPHA_ADD, PIPE_MESH_OPAQUE, PIPE_PUNCH, PIPE_LAND, REC_INTS, REC_PIPELINE, REC_PART, StaticLightPool,
+  PART_CELL, PART_DYNAMIC, PART_NO_DEGRADE, Particles, WorldLoader, particleHostOf, type CellData, type CellFrameInput, type DrawTarget, type FrameInput, type ObjectRec,
+} from '../packages/acgl2/src/index.js';
+import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
+import type { CellStruct } from '../packages/dat-parser/src/file-types/Environment.js';
+import type { DatFileSource } from '../packages/dat-parser/src/RangedDat.js';
+import { LIGHTS_OFFSET, LIGHT_BYTES, LIGHT_SETS_OFFSET, LIGHT_SET_BYTES, LIGHT_SET_SIZE } from '../packages/acgl2/src/gl/Lights.js';
+import { GLSL_CELL_AMBIENT } from '../packages/acgl2/src/shaders/cell.js';
+import { cellFloodViewInto, type CellCamera } from '../packages/world-geom/src/records/cellVisibility.js';
+import { DoorwayCull, sphereNdcRect, type NdcRect } from '../packages/world-geom/src/doorwayCull.js';
+import { createFakeGl } from './_harness/acgl2FakeGl.ts';
+import { glslFunction } from './_harness/glslEval.ts';
+
+const NO_DAT: DatFileSource = { getFileData: () => null, hasFile: () => false };
+const BX = 0xa9, BY = 0xb4;
+const OX = BX * BLOCK_SIZE, OZ = BY * BLOCK_SIZE;
+const CELL_A = 0xa9b40101, CELL_B = 0xa9b40102, CELL_C = 0xa9b40103;
+const Q_ID = { w: 1, x: 0, y: 0, z: 0 };
+const IDENTITY = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+
+type Box = { minX: number; minY: number; minZ: number; maxX: number; maxY: number; maxZ: number };
+const box = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): Box => ({ minX: x0, minY: y0, minZ: z0, maxX: x1, maxY: y1, maxZ: z1 });
+const LAMP_ID = 0x02000005;
+/** Stab models: a 1 m cube, and a lamp (a cube whose Setup carries one white LightInfo, intensity 1, falloff 10, 1 m above its origin). */
+const ANIM_LAMP_ID = 0x02000006;
+const MODELS: Record<number, { gfx: number; box: Box; lit: boolean; anim?: number }> = {
+  0x02000002: { gfx: 0x01000002, box: box(-0.5, -0.5, -0.5, 0.5, 0.5, 0.5), lit: false },
+  [LAMP_ID]: { gfx: 0x01000002, box: box(-0.5, -0.5, -0.5, 0.5, 0.5, 0.5), lit: true },
+  /** A brazier with a default animation: acgl2 does not file it (three keeps drawing it), but its light still belongs to the cell's pool. */
+  [ANIM_LAMP_ID]: { gfx: 0x01000002, box: box(-0.5, -0.5, -0.5, 0.5, 0.5, 0.5), lit: true, anim: 5 },
+};
+const frameAt = (x: number, y: number, z: number) => ({ origin: { x, y, z }, orientation: Q_ID });
+type V = { origin: { x: number; y: number; z: number }; normal: { x: number; y: number; z: number }; uvs: Array<{ u: number; v: number }> };
+const vtx = (x: number, y: number, z: number): V => ({ origin: { x, y, z }, normal: { x: 0, y: 0, z: 1 }, uvs: [{ u: x, v: y }] });
+const poly = (vertexIndices: number[], posSurface: number, sidesType = 0) =>
+  ({ stippling: 0, sidesType, posSurface, negSurface: 0, vertexIndices, posUVIndices: vertexIndices.map(() => 0), negUVIndices: [] as number[] });
+
+/** A 4 x 4 x 3 room: a floor (polygon 1, one-sided), one double-sided wall (2), an outside doorway (20) and a door to cell `other` (24). */
+function room(other: number): { cellStruct: CellStruct; cellPortals: Array<{ polygonId: number; otherCellId: number }> } {
+  const vertices = new Map<number, V>([
+    [0, vtx(0, 0, 0)], [1, vtx(4, 0, 0)], [2, vtx(4, 4, 0)], [3, vtx(0, 4, 0)],
+    [4, vtx(0, 0, 3)], [5, vtx(4, 0, 3)], [6, vtx(4, 4, 3)], [7, vtx(0, 4, 3)],
+    [17, vtx(1, 0, 0)], [18, vtx(2, 0, 0)], [19, vtx(2, 0, 2)], [20, vtx(1, 0, 2)],
+  ]);
+  const polygons = new Map<number, ReturnType<typeof poly>>([
+    [1, poly([0, 1, 2, 3], 0)], [2, poly([0, 1, 5, 4], 0, 1)], [20, poly([17, 18, 19, 20], 0)], [24, poly([1, 2, 6, 5], 0)],
+  ]);
+  return { cellStruct: { vertexArray: { vertices }, polygons } as unknown as CellStruct, cellPortals: [{ polygonId: 20, otherCellId: 0xffff }, { polygonId: 24, otherCellId: other }] };
+}
+type StabDef = { id: number; frame: ReturnType<typeof frameAt> };
+function cellData(origin: { x: number; y: number; z: number }, other: number, stabs: StabDef[]): CellData {
+  const r = room(other);
+  return { cellStruct: r.cellStruct, source: { surfaces: [0x08000001], position: { origin, orientation: Q_ID }, cellPortals: r.cellPortals, staticObjects: stabs } };
+}
+/** A at x 10..14, B at x 14..18 (both y 10..14, z 0..3). A holds a cube and a lamp (lamp light at AC (12, 12, 2)); B holds a cube. C is far away. */
+function dungeon(): Map<number, CellData> {
+  return new Map<number, CellData>([
+    [CELL_A, cellData({ x: 10, y: 10, z: 0 }, 0x0102, [{ id: 0x02000002, frame: frameAt(11, 11, 1) }, { id: LAMP_ID, frame: frameAt(12, 12, 1) }])],
+    [CELL_B, cellData({ x: 14, y: 10, z: 0 }, 0x0101, [{ id: 0x02000002, frame: frameAt(16, 12, 1) }])],
+    [CELL_C, cellData({ x: 100, y: 100, z: 0 }, 0xffff, [])],
+  ]);
+}
+
+class StubLib extends ModelLib {
+  private readonly made = new Map<number, ObjectRec>();
+  override setupOf(id: number): never {
+    const m = MODELS[id];
+    if (!m) return null as never;
+    return {
+      defaultAnimation: m.anim ?? 0, defaultScript: 0, parts: [m.gfx], defaultScale: [], parentIndex: [],
+      placementFrames: new Map([[0, { frames: [{ origin: { x: 0, y: 0, z: 0 }, orientation: Q_ID }] }]]),
+      lights: m.lit ? new Map([[0, { color: 0xffffffff, intensity: 1, falloff: 10, coneAngle: 0, viewerSpaceLocation: { origin: { x: 0, y: 0, z: 1 }, orientation: Q_ID } }]]) : new Map(),
+    } as never;
+  }
+  override gfxObj(id: number): never {
+    const m = Object.values(MODELS).find((x) => x.gfx === id);
+    if (!m) return null as never;
+    const b = m.box;
+    return { vertexArray: { vertices: new Map([[0, { origin: { x: b.minX, y: b.minY, z: b.minZ } }], [1, { origin: { x: b.maxX, y: b.maxY, z: b.maxZ } }]]) } } as never;
+  }
+  override objectFor(objId: number, _building = false): ObjectRec | null {
+    const m = MODELS[objId];
+    if (!m) return null;
+    const have = this.made.get(objId);
+    if (have && !this.chains[have.parts[0].chain].dead) return have;
+    const b = m.box;
+    const geom = {
+      positions: new Float32Array([b.minX, b.minZ, b.minY, b.maxX, b.minZ, b.minY, b.maxX, b.minZ, b.maxY, b.minX, b.minZ, b.maxY]),
+      normals: new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0]),
+      uvs: new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]),
+      indices: Uint32Array.from([0, 1, 2, 0, 2, 3]), surfaceIndices: [0, 0], doubleSided: [false, false],
+    };
+    const { chain } = this.addCellObject(geom, [0x08000001]);
+    const rec: ObjectRec = { objId, parts: [{ gfxId: m.gfx, chain, local: IDENTITY, index: 0, scale: null }], key: objId, refs: 0 };
+    this.made.set(objId, rec);
+    return rec;
+  }
+}
+
+/** An `Acgl2` whose cell side is wired to the stub (the real `attachDats` needs real dats): the same objects `attachDats` makes, built by hand. */
+function rig(cells = dungeon()) {
+  const fake = createFakeGl();
+  const a = new Acgl2({ gl: fake.gl });
+  expect(a.finishPrograms()).toBeNull();
+  const lib = new StubLib({ portal: NO_DAT }, a.arena!, a.textures!, a.surfaces!);
+  const w = a.world!;
+  w.store = lib;
+  const cellLib = new CellLib(lib, { cell: NO_DAT, portal: NO_DAT }, w);
+  cellLib.bake = a.cellBake;
+  const loader = new WorldLoader(w, lib, { cell: NO_DAT, portal: NO_DAT, region: null as never }, a.arena!);
+  const cl = new CellLoader(w, lib, cellLib, { read: (id) => cells.get(id) ?? null }, loader, undefined, (a as unknown as { cellLightStore: CellLightStore }).cellLightStore);
+  const mut = a as unknown as { lib: ModelLib; cellLib: CellLib; cellLoader: CellLoader; loader: WorldLoader };
+  mut.lib = lib; mut.cellLib = cellLib; mut.cellLoader = cl; mut.loader = loader;
+  return { fake, a, w, lib, cellLib, cl };
+}
+type Rig = ReturnType<typeof rig>;
+
+/** The host's CellIdSet shape (ids, count, has). */
+class Ids {
+  ids = new Uint32Array(64);
+  count = 0;
+  set(v: number[]): this { this.count = v.length; v.forEach((x, i) => { this.ids[i] = x; }); return this; }
+  has(id: number): boolean { for (let i = 0; i < this.count; i++) if (this.ids[i] === id) return true; return false; }
+}
+function cellFrame(mode: number, landscape: boolean, drawn: number[], pool: number[] = []): CellFrameInput & { drawn: Ids; pool: Ids } {
+  return { mode, frameNo: 1, landscape, drawn: new Ids().set(drawn), rects: { ids: new Uint32Array(0), vals: new Float64Array(0), count: 0 }, openGate: { ids: new Uint32Array(0), count: 0 }, pool: new Ids().set(pool) };
+}
+
+function frameInput(cam: [number, number, number], frameNo = 1): FrameInput {
+  const view = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -cam[0], -cam[1], -cam[2], 1]);
+  view[2] = 0; view[10] = -1; view[14] = cam[2];
+  const f = 1 / Math.tan((60 * Math.PI) / 360), near = 0.5, far = 2000, asp = 1.5;
+  const proj = new Float32Array([f / asp, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) / (near - far), -1, 0, 0, (2 * far * near) / (near - far), 0]);
+  return {
+    view, proj, cameraPos: new Float64Array(cam),
+    env: { sunDir: new Float32Array([0, 1, 0]), sunColor: new Float32Array([1, 1, 1]), ambient: new Float32Array([0.3, 0.3, 0.3]), objectAmbientScale: 0.7, fog: null },
+    degMul: 0, outputSrgb: true, frameNo,
+  };
+}
+const CAM: [number, number, number] = [OX + 12, 2, OZ - 20];
+const TARGET: DrawTarget = { framebuffer: null, width: 640, height: 480 };
+
+/** The (pipeline, part) pairs of the first `n` opaque records. */
+function opaqueRecords(r: Rig): Array<{ pipeline: number; part: number }> {
+  const out: Array<{ pipeline: number; part: number }> = [];
+  for (let i = 0; i < r.w.opaqueCount; i++) out.push({ pipeline: r.w.opaqueList[i * REC_INTS + REC_PIPELINE], part: r.w.opaqueList[i * REC_INTS + REC_PART] });
+  return out;
+}
+function alphaRecords(r: Rig): Array<{ pipeline: number; part: number }> {
+  const out: Array<{ pipeline: number; part: number }> = [];
+  for (let i = 0; i < r.w.alphaCount; i++) out.push({ pipeline: r.w.alphaList[i * REC_INTS + REC_PIPELINE], part: r.w.alphaList[i * REC_INTS + REC_PART] });
+  return out;
+}
+const partsOf = (r: Rig, cellId: number): Set<number> => new Set(r.w.cellOwnedParts(cellId));
+const CELL_PIPES = new Set([PIPE_CELL, PIPE_CELL_CLIP]);
+
+/** A part in the 24 m grid of the cells' block: the landscape, as far as this test needs one. */
+function addOutdoorPart(r: Rig): number {
+  const slot = r.w.ensureCellBlock(CELL_A);
+  const rec = r.lib.objectFor(0x02000002, false)!;
+  const i = r.w.addPart(slot, rec.parts[0].chain, new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, OX + 20, 1, OZ + 20, 1]), OX + 20, 1, OZ + 20);
+  expect(i).toBeGreaterThanOrEqual(0);
+  return i;
+}
+
+describe('acgl2 cell frame: which cells and which landscape draw, by mode', () => {
+  it('no cell frame: the landscape alone (nothing of a loaded cell draws); a frame names exactly the cells to draw', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A); r.cl.loadCell(CELL_B);
+    const out = addOutdoorPart(r);
+    r.a.beginFrame(frameInput(CAM));
+    expect(opaqueRecords(r).every((x) => x.part === out)).toBe(true);
+    expect(opaqueRecords(r).length).toBeGreaterThan(0);
+
+    r.a.setCellFrame(cellFrame(0, true, [CELL_A]));
+    r.a.beginFrame(frameInput(CAM));
+    const recs = opaqueRecords(r);
+    const a = partsOf(r, CELL_A), b = partsOf(r, CELL_B);
+    expect(recs.some((x) => x.part === out)).toBe(true);                                  // outdoors: the landscape too
+    expect(recs.some((x) => a.has(x.part) && CELL_PIPES.has(x.pipeline))).toBe(true);      // A's parts, on the cell program
+    expect(recs.some((x) => b.has(x.part) && CELL_PIPES.has(x.pipeline))).toBe(false);     // B is loaded but not drawn this frame
+    expect(r.a.stats.cellsDrawn).toBe(1);
+
+    r.a.setCellFrame(cellFrame(0, true, [CELL_A, CELL_B]));
+    r.a.beginFrame(frameInput(CAM));
+    const both = opaqueRecords(r);
+    expect(both.some((x) => b.has(x.part) && CELL_PIPES.has(x.pipeline))).toBe(true);
+    // The drawn set is honoured exactly: a cell the host does not name never draws, and an id the world never opened is ignored.
+    r.a.setCellFrame(cellFrame(0, true, [CELL_C, 0xa9b49999]));
+    r.a.beginFrame(frameInput(CAM));
+    expect(opaqueRecords(r).every((x) => x.part === out)).toBe(true);
+  });
+
+  it('every part of a drawn cell draws once even when a stab is in two drawn cells\' lists; a cell mesh draws on the cell program, never the mesh program', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A); r.cl.loadCell(CELL_B);
+    r.a.setCellFrame(cellFrame(2, false, [CELL_A, CELL_B]));
+    r.a.beginFrame(frameInput(CAM));
+    const recs = opaqueRecords(r);
+    const perPart = new Map<number, number>();
+    for (const x of recs) { if (x.pipeline === PIPE_PUNCH) continue; perPart.set(x.part, (perPart.get(x.part) ?? 0) + 1); expect(CELL_PIPES.has(x.pipeline)).toBe(true); }
+    const mesh = r.w.cellOwnedParts(CELL_A).find((i) => r.w.flags[i] & PART_CELL_MESH)!;
+    expect(perPart.has(mesh)).toBe(true);
+    // Each part has as many records as its mesh has batches: here every part of this world has one surface and one batch.
+    for (const [part, n] of perPart) expect(n, `part ${part}`).toBe(1);
+    expect(r.w.stats.partsDrawn).toBe(perPart.size);
+  });
+
+  it('dungeon (mode 2): no landscape even when the frame says landscape, no punch; indoor view (mode 1): the landscape only when the frame says so', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A);
+    const out = addOutdoorPart(r);
+    r.a.setCellFrame(cellFrame(2, true, [CELL_A]));
+    r.a.beginFrame(frameInput(CAM));
+    expect(opaqueRecords(r).some((x) => x.part === out)).toBe(false);
+    expect(opaqueRecords(r).some((x) => x.pipeline === PIPE_PUNCH)).toBe(false);
+    expect(r.w.landscapeDraws).toBe(false);
+    expect(opaqueRecords(r).length).toBeGreaterThan(0);
+
+    r.a.setCellFrame(cellFrame(1, true, [CELL_A]));
+    r.a.beginFrame(frameInput(CAM));
+    expect(opaqueRecords(r).some((x) => x.part === out)).toBe(true);
+    expect(opaqueRecords(r).some((x) => x.pipeline === PIPE_PUNCH)).toBe(false); // the landscape was drawn before the clear: the doorway needs no punch
+
+    r.a.setCellFrame(cellFrame(1, false, [CELL_A]));
+    r.a.beginFrame(frameInput(CAM));
+    expect(opaqueRecords(r).some((x) => x.part === out)).toBe(false);
+
+    // Outdoors the doorway punch is drawn with the cell's mesh part.
+    r.a.setCellFrame(cellFrame(0, true, [CELL_A]));
+    r.a.beginFrame(frameInput(CAM));
+    expect(opaqueRecords(r).some((x) => x.pipeline === PIPE_PUNCH)).toBe(true);
+    // ...unless the landscape is hidden.
+    r.a.setCellFrame(cellFrame(0, false, [CELL_A]));
+    r.a.beginFrame(frameInput(CAM));
+    expect(opaqueRecords(r).some((x) => x.pipeline === PIPE_PUNCH)).toBe(false);
+    expect(opaqueRecords(r).some((x) => x.part === out)).toBe(false);
+  });
+
+  it('an outside-portal punch is side-gated per portal like the building punch: from the portal\'s enterable side it draws, from the back nothing is pushed', () => {
+    // The doorway (polygon 20) is on the cell-local plane y = 0 with make_plane normal -y (AC), and CAM looks at it from AC y < the plane: the positive side. Flags bit 0x2 set
+    // (portal_side 0) needs the positive side; clear (portal_side 1) the negative one; a cell source without flags punches from everywhere.
+    const punchPushes = (flags: number | undefined, cam: [number, number, number]): number => {
+      const cells = dungeon();
+      const d = cells.get(CELL_A)!;
+      cells.set(CELL_A, { ...d, source: { ...d.source, cellPortals: d.source.cellPortals.map((p) => (p.polygonId === 20 ? { ...p, flags } : p)) } });
+      const r = rig(cells);
+      r.cl.loadCell(CELL_A);
+      r.a.setCellFrame(cellFrame(0, true, [CELL_A]));
+      r.a.beginFrame(frameInput(cam));
+      return opaqueRecords(r).filter((x) => x.pipeline === PIPE_PUNCH).length;
+    };
+    expect(punchPushes(2, CAM)).toBe(1); // positive side, portal_side 0: pushed
+    expect(punchPushes(0, CAM)).toBe(0); // positive side, portal_side 1 (a back-facing portal): nothing
+    expect(punchPushes(undefined, CAM)).toBe(1); // no flags: always
+  });
+
+  it('the horizon ring draws with the landscape, BEFORE the indoor view\'s depth clear (after it, through a door it would overdraw the nearer hills), and after the landscape outdoors', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A);
+    addOutdoorPart(r);
+    const ring = r.a.horizon!;
+    // One sector whose bounding sphere holds the camera, so the per-sector cull cannot hide it.
+    ring.set(1, [-1e6, 0, -1e6, 1e6, 0, -1e6, 0, 0, 1e6], [0, 1, 0, 0, 1, 0, 0, 1, 0], [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5], [0, 1, 2]);
+    const seq = (f: CellFrameInput | null, active: boolean): Array<'draw' | 'clear'> => {
+      ring.active = active;
+      if (f) r.a.setCellFrame(f); else r.a.clearCellFrame();
+      r.a.invalidateGlState();
+      r.a.beginFrame(frameInput(CAM));
+      const from = r.fake.log.length;
+      r.a.drawOpaque(TARGET);
+      return r.fake.since(from).filter((c) => c.name === 'drawElements' || c.name === 'clear').map((c) => (c.name === 'clear' ? 'clear' : 'draw'));
+    };
+    const base = seq(cellFrame(1, true, [CELL_A]), false);
+    const withRing = seq(cellFrame(1, true, [CELL_A]), true);
+    const at = base.indexOf('clear'), atRing = withRing.indexOf('clear');
+    expect(at).toBeGreaterThan(0);
+    expect(atRing).toBe(at + 1);                              // one more draw (the ring) before the clear
+    expect(withRing.length - atRing).toBe(base.length - at);  // and exactly the same draws after it (the cells)
+    expect(ring.stats.drawnTriangles).toBe(1);
+    // Outdoors the ring is one more draw after the landscape, and nothing clears.
+    const out0 = seq(null, false), out1 = seq(null, true);
+    expect(out1.length).toBe(out0.length + 1);
+    expect(out1).not.toContain('clear');
+  });
+
+  it('the indoor view runs the landscape, clears the depth buffer once, then runs the cells; the other modes never clear', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A);
+    const out = addOutdoorPart(r);
+    const draws = (from: number): Array<'draw' | 'clear'> => r.fake.since(from).filter((c) => c.name === 'drawElements' || c.name === 'clear').map((c) => (c.name === 'clear' ? 'clear' : 'draw'));
+    const run = (f: CellFrameInput): Array<'draw' | 'clear'> => {
+      r.a.setCellFrame(f);
+      r.a.invalidateGlState();
+      r.a.beginFrame(frameInput(CAM));
+      const from = r.fake.log.length;
+      r.a.drawOpaque(TARGET);
+      return draws(from);
+    };
+    const indoor = run(cellFrame(1, true, [CELL_A]));
+    expect(indoor.filter((x) => x === 'clear')).toHaveLength(1);
+    const at = indoor.indexOf('clear');
+    expect(at).toBeGreaterThan(0);                       // the landscape drew before it
+    expect(indoor.length - at - 1).toBeGreaterThan(0);   // and the cells after it
+    // The split is where the records say: the landscape part is before it, the cell parts after.
+    const recs = opaqueRecords(r);
+    const split = r.w.opaqueSplit;
+    expect(recs.slice(0, split).some((x) => x.part === out)).toBe(true);
+    expect(recs.slice(0, split).every((x) => !CELL_PIPES.has(x.pipeline))).toBe(true);
+    expect(recs.slice(split).every((x) => CELL_PIPES.has(x.pipeline))).toBe(true);
+    for (const f of [cellFrame(0, true, [CELL_A]), cellFrame(2, false, [CELL_A]), cellFrame(1, false, [CELL_A])]) expect(run(f)).not.toContain('clear');
+    r.a.clearCellFrame();
+    r.a.beginFrame(frameInput(CAM));
+    expect(r.w.cellFrameActive).toBe(false);
+    expect(opaqueRecords(r).every((x) => x.part === out)).toBe(true);
+  });
+
+  it('particles in the indoor view: a land-cell emitter draws with the landscape (opaque AND alpha records, before the depth clear), an env-cell emitter after the cells; outdoors nothing clears', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A);
+    addOutdoorPart(r);
+    const info = {
+      emitterType: 1, particleType: 1, birthrate: 100, maxParticles: 2, initialParticles: 2, totalParticles: 0, totalSeconds: 0, lifespan: 100, lifespanRand: 0,
+      offsetDir: { x: 0, y: 0, z: 0 }, minOffset: 0, maxOffset: 0, a: { x: 0, y: 0, z: 0 }, minA: 0, maxA: 0, b: { x: 0, y: 0, z: 0 }, minB: 0, maxB: 0, c: { x: 0, y: 0, z: 0 }, minC: 0, maxC: 0,
+      startScale: 1, finalScale: 1, scaleRand: 0, startTrans: 0, finalTrans: 0, transRand: 0, isParentLocal: 0, hwGfxObjId: 0x02000002, gfxObjId: 0,
+    } as unknown as ParticleEmitterInfo;
+    const fading = { ...info, startTrans: 0.5, finalTrans: 0.5 } as unknown as ParticleEmitterInfo; // a fading emitter draws through the blended pipeline: the alpha list
+    const p = new Particles(particleHostOf(r.a as never, r.lib), { getFileData: () => null });
+    (r.a as unknown as { particles: Particles | null }).particles = p;
+    const at = (x: number, z: number): Float64Array => new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, 2, z, 1]);
+    const zero = { x: 0, y: 0, z: 0 };
+    // four emitters of two instances each, in start order: instance runs at 0, 72, 144 and 216 bytes (36 B per instance)
+    expect(p.start(info, { matrix: at(OX + 12, OZ - 12) }, -1, zero, { inLandCell: true })).toBeGreaterThan(0);
+    expect(p.start(info, { matrix: at(OX + 13, OZ - 12) }, -1, zero, { inLandCell: false })).toBeGreaterThan(0);
+    expect(p.start(fading, { matrix: at(OX + 12, OZ - 11) }, -1, zero, { inLandCell: true })).toBeGreaterThan(0);
+    expect(p.start(fading, { matrix: at(OX + 13, OZ - 11) }, -1, zero, { inLandCell: false })).toBeGreaterThan(0);
+    // Each instanced draw is named by the byte offset of its instance run (location 4, set just before it). The WHICH matters, not only the count.
+    const seq = (f: CellFrameInput): { opaque: string[]; alpha: string[] } => {
+      r.a.setCellFrame(f);
+      r.a.invalidateGlState();
+      r.a.beginFrame(frameInput(CAM));
+      const names = (from: number): string[] => {
+        const out: string[] = [];
+        let off = -1;
+        for (const c of r.fake.since(from)) {
+          if (c.name === 'vertexAttribPointer' && c.args[0] === 4) off = c.args[5] as number;
+          else if (c.name === 'drawElementsInstanced') out.push(`inst@${off}`);
+          else if (c.name === 'drawElements' || c.name === 'clear') out.push(c.name);
+        }
+        return out;
+      };
+      const f0 = r.fake.log.length;
+      r.a.drawOpaque(TARGET);
+      const opaque = names(f0);
+      const f1 = r.fake.log.length;
+      r.a.drawAlpha(TARGET);
+      return { opaque, alpha: names(f1) };
+    };
+    const indoor = seq(cellFrame(1, true, [CELL_A]));
+    expect(p.recordCount(0)).toBe(2); // one opaque record per plain emitter
+    expect(p.recordCount(1)).toBe(2); // one alpha record per fading emitter
+    const clear = indoor.opaque.indexOf('clear');
+    expect(clear).toBeGreaterThan(0);
+    expect(indoor.opaque.slice(0, clear).filter((n) => n.startsWith('inst'))).toEqual(['inst@0', 'inst@144']); // the land-cell emitters, opaque then alpha, with the landscape
+    expect(indoor.opaque.slice(clear + 1).filter((n) => n.startsWith('inst'))).toEqual(['inst@72']); // the env-cell emitter, after the cells
+    expect(indoor.opaque[indoor.opaque.length - 1]).toBe('inst@72');
+    expect(indoor.alpha.filter((n) => n.startsWith('inst'))).toEqual(['inst@216']); // drawAlpha: only the env-cell emitter's alpha record is left
+    const outdoors = seq(cellFrame(0, true, [CELL_A]));
+    expect(outdoors.opaque).not.toContain('clear');
+    expect(outdoors.opaque.filter((n) => n.startsWith('inst'))).toEqual(['inst@0', 'inst@72']);
+    expect(outdoors.alpha.filter((n) => n.startsWith('inst')).sort()).toEqual(['inst@144', 'inst@216']); // no split: both in drawAlpha
+  });
+
+  it('the indoor view flushes the LANDSCAPE alpha before the depth clear (FlushAlphaList(0.0) in PView::DrawCells), the cells\' alpha after it, land-cell particles merged into the first by distance', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A);
+    const out = addOutdoorPart(r);
+    // an OPAQUE landscape part too (the lamp model: its own chain), so the opaque list has a landscape side and the indoor view splits at all
+    const slot = r.w.ensureCellBlock(CELL_A);
+    const lampRec = r.lib.objectFor(LAMP_ID, false)!;
+    expect(r.w.addPart(slot, lampRec.parts[0].chain, new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, OX + 10, 1, OZ + 10, 1]), OX + 10, 1, OZ + 10)).toBeGreaterThanOrEqual(0);
+    // the landscape cube part (and the cube statics of cell A, which share its chain) draw on the blended pipeline: alpha entries
+    const chain = r.lib.chains[r.lib.objectFor(0x02000002, false)!.parts[0].chain];
+    const row = r.lib.meshes[chain.levelMesh[0]].batchStart;
+    r.lib.batches.pipeline[row] = PIPE_MESH_ALPHA;
+    const info = {
+      emitterType: 1, particleType: 1, birthrate: 100, maxParticles: 1, initialParticles: 1, totalParticles: 0, totalSeconds: 0, lifespan: 100, lifespanRand: 0,
+      offsetDir: { x: 0, y: 0, z: 0 }, minOffset: 0, maxOffset: 0, a: { x: 0, y: 0, z: 0 }, minA: 0, maxA: 0, b: { x: 0, y: 0, z: 0 }, minB: 0, maxB: 0, c: { x: 0, y: 0, z: 0 }, minC: 0, maxC: 0,
+      startScale: 1, finalScale: 1, scaleRand: 0, startTrans: 0.5, finalTrans: 0.5, transRand: 0, isParentLocal: 0, hwGfxObjId: 0x02000002, gfxObjId: 0,
+    } as unknown as ParticleEmitterInfo;
+    const p = new Particles(particleHostOf(r.a as never, r.lib), { getFileData: () => null });
+    (r.a as unknown as { particles: Particles | null }).particles = p;
+    const at = (x: number, z: number): Float64Array => new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, 2, z, 1]);
+    const zero = { x: 0, y: 0, z: 0 };
+    // both land-cell emitters. The landscape part is 40.8 m from the camera: the first emitter (run at byte 0) is 45 m away, farther, the second (run at 36) 8 m, nearer.
+    expect(p.start(info, { matrix: at(OX + 12, OZ + 25) }, -1, zero, { inLandCell: true })).toBeGreaterThan(0);
+    expect(p.start(info, { matrix: at(OX + 12, OZ - 12) }, -1, zero, { inLandCell: true })).toBeGreaterThan(0);
+    r.a.setCellFrame(cellFrame(1, true, [CELL_A]));
+    r.a.invalidateGlState();
+    r.a.beginFrame(frameInput(CAM));
+    const alpha = alphaRecords(r);
+    const split = r.w.alphaSplit;
+    expect(alpha.slice(0, split).length).toBeGreaterThan(0);
+    expect(alpha.slice(0, split).every((x) => x.part === out)).toBe(true); // the landscape's entries
+    expect(alpha.slice(split).length).toBeGreaterThan(0);
+    expect(alpha.slice(split).every((x) => x.part !== out)).toBe(true);   // the cell's own statics
+    const names = (from: number): string[] => {
+      const o: string[] = [];
+      let off = -1;
+      for (const c of r.fake.since(from)) {
+        if (c.name === 'vertexAttribPointer' && c.args[0] === 4) off = c.args[5] as number;
+        else if (c.name === 'drawElementsInstanced') o.push(`inst@${off}`);
+        else if (c.name === 'drawElements' || c.name === 'clear') o.push(c.name);
+      }
+      return o;
+    };
+    const f0 = r.fake.log.length;
+    r.a.drawOpaque(TARGET);
+    const opaque = names(f0);
+    const f1 = r.fake.log.length;
+    r.a.drawAlpha(TARGET);
+    const late = names(f1);
+    const clear = opaque.indexOf('clear');
+    expect(clear).toBeGreaterThan(0);
+    // before the clear: the farther emitter (instance run at byte 0, one 36 B instance each), the landscape's alpha draw(s), the nearer emitter (36)
+    expect(opaque.slice(opaque.indexOf('inst@0'), clear)).toEqual(['inst@0', ...alpha.slice(0, split).map(() => 'drawElements'), 'inst@36']);
+    expect(opaque.slice(clear + 1).some((n) => n.startsWith('inst'))).toBe(false);
+    // drawAlpha runs only the cells' entries: no particle (both emitters went in before the clear), one draw per record or fewer when coalesced
+    expect(late.some((n) => n.startsWith('inst'))).toBe(false);
+    expect(late.filter((n) => n === 'drawElements').length).toBeGreaterThan(0);
+    expect(late.filter((n) => n === 'drawElements').length).toBeLessThanOrEqual(alpha.length - split);
+    // without the split (outdoors) the whole alpha list is drawAlpha's, as before
+    r.a.setCellFrame(cellFrame(0, true, [CELL_A]));
+    r.a.invalidateGlState();
+    r.a.beginFrame(frameInput(CAM));
+    const f2 = r.fake.log.length;
+    r.a.drawOpaque(TARGET);
+    expect(names(f2)).not.toContain('clear');
+    const f3 = r.fake.log.length;
+    r.a.drawAlpha(TARGET);
+    expect(names(f3).filter((n) => n.startsWith('inst'))).toEqual(['inst@0', 'inst@36']);
+  });
+
+  it('particles on the split path with more than 256 records (the record arrays grew): each land-cell record draws before the clear and each env-cell record after, once', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A);
+    addOutdoorPart(r);
+    const info = {
+      emitterType: 1, particleType: 1, birthrate: 100, maxParticles: 1, initialParticles: 1, totalParticles: 0, totalSeconds: 0, lifespan: 100, lifespanRand: 0,
+      offsetDir: { x: 0, y: 0, z: 0 }, minOffset: 0, maxOffset: 0, a: { x: 0, y: 0, z: 0 }, minA: 0, maxA: 0, b: { x: 0, y: 0, z: 0 }, minB: 0, maxB: 0, c: { x: 0, y: 0, z: 0 }, minC: 0, maxC: 0,
+      startScale: 1, finalScale: 1, scaleRand: 0, startTrans: 0, finalTrans: 0, transRand: 0, isParentLocal: 0, hwGfxObjId: 0x02000002, gfxObjId: 0,
+    } as unknown as ParticleEmitterInfo;
+    const p = new Particles(particleHostOf(r.a as never, r.lib), { getFileData: () => null });
+    (r.a as unknown as { particles: Particles | null }).particles = p;
+    const zero = { x: 0, y: 0, z: 0 };
+    for (let k = 0; k < 300; k++) {
+      const m = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, OX + 12 + k * 0.01, 2, OZ - 12, 1]);
+      expect(p.start(info, { matrix: m }, -1, zero, { inLandCell: k % 3 !== 0 })).toBeGreaterThan(0); // emitter k: land unless k % 3 === 0; its instance run sits at k * 36 bytes
+    }
+    r.a.setCellFrame(cellFrame(1, true, [CELL_A]));
+    r.a.invalidateGlState();
+    r.a.beginFrame(frameInput(CAM));
+    expect(p.recordCount(0)).toBe(300);
+    const f0 = r.fake.log.length;
+    r.a.drawOpaque(TARGET);
+    const before: number[] = [], after: number[] = [];
+    let seenClear = false, off = -1;
+    for (const c of r.fake.since(f0)) {
+      if (c.name === 'clear') seenClear = true;
+      else if (c.name === 'vertexAttribPointer' && c.args[0] === 4) off = c.args[5] as number;
+      else if (c.name === 'drawElementsInstanced') (seenClear ? after : before).push(off / 36);
+    }
+    expect(seenClear).toBe(true);
+    const land = Array.from({ length: 300 }, (_, k) => k).filter((k) => k % 3 !== 0);
+    const env = Array.from({ length: 300 }, (_, k) => k).filter((k) => k % 3 === 0);
+    expect(before.slice().sort((a, b) => a - b)).toEqual(land); // 200 land-cell emitters, each once, with the landscape
+    expect(after.slice().sort((a, b) => a - b)).toEqual(env); // 100 env-cell emitters, each once, after the cells
+  });
+
+  it('particles on an env-cell part: removing the cell and reusing its part row stops the emitter (removeCell bumps the part generation)', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A);
+    const w = r.w;
+    let row = -1;
+    for (let i = w.dynCap; i < w.partLimit; i++) if (w.alive[i] === 1 && (w.flags[i] & PART_CELL) !== 0) { row = i; break; }
+    expect(row).toBeGreaterThanOrEqual(0);
+    const info = {
+      emitterType: 1, particleType: 1, birthrate: 100, maxParticles: 1, initialParticles: 1, totalParticles: 0, totalSeconds: 0, lifespan: 100, lifespanRand: 0,
+      offsetDir: { x: 0, y: 0, z: 0 }, minOffset: 0, maxOffset: 0, a: { x: 0, y: 0, z: 0 }, minA: 0, maxA: 0, b: { x: 0, y: 0, z: 0 }, minB: 0, maxB: 0, c: { x: 0, y: 0, z: 0 }, minC: 0, maxC: 0,
+      startScale: 1, finalScale: 1, scaleRand: 0, startTrans: 0, finalTrans: 0, transRand: 0, isParentLocal: 0, hwGfxObjId: 0x02000002, gfxObjId: 0,
+    } as unknown as ParticleEmitterInfo;
+    const p = new Particles(particleHostOf(r.a as never, r.lib), { getFileData: () => null });
+    const h = p.start(info, { staticPart: row }, -1, { x: 0, y: 0, z: 0 });
+    expect(h).toBeGreaterThan(0);
+    p.update(0.05);
+    expect(p.emitterOf(h)!.sim.parentGone).toBe(false);
+    r.cl.unloadCell(CELL_A);
+    // the freed row is reused by a later part (a free row is popped last in, first out): keep adding until it comes back
+    let reused = false;
+    for (let k = 0; k < 40 && !reused; k++) reused = addOutdoorPart(r) === row;
+    expect(reused).toBe(true); // `alive` is 1 again for that row: only the generation tells the parts apart
+    expect(w.alive[row]).toBe(1);
+    p.update(0.05);
+    expect(p.emitterOf(h)!.sim.parentGone).toBe(true);
+  });
+
+  it('setCellFrame copies the ids: the host reuses its sets, and a later mutation of them changes nothing already handed over', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A); r.cl.loadCell(CELL_B);
+    const f = cellFrame(2, false, [CELL_A]);
+    r.a.setCellFrame(f);
+    f.drawn.set([CELL_B]); // the host refilled its set for the next frame
+    r.a.beginFrame(frameInput(CAM));
+    const a = partsOf(r, CELL_A);
+    expect(opaqueRecords(r).some((x) => a.has(x.part))).toBe(true);
+    expect(r.a.cellFrameRecord).toMatchObject({ mode: 2, landscape: false, drawn: 1 });
+  });
+});
+
+describe('acgl2 cell frame: pipeline mapping', () => {
+  it('every surface pipeline maps to the cell pipeline of the same blend; a pipeline with no cell variant maps to itself', () => {
+    expect(CELL_PIPELINE_OF[PIPE_MESH_OPAQUE]).toBe(PIPE_CELL);
+    expect(CELL_PIPELINE_OF[PIPE_MESH_CLIP]).toBe(PIPE_CELL_CLIP);
+    expect(CELL_PIPELINE_OF[PIPE_MESH_ALPHA]).toBe(PIPE_CELL_ALPHA);
+    expect(CELL_PIPELINE_OF[PIPE_MESH_ALPHA_ADD]).toBe(PIPE_CELL_ALPHA_ADD);
+    expect(CELL_PIPELINE_OF[PIPE_MESH_ADD_ONE]).toBe(PIPE_CELL_ADD_ONE);
+    expect(CELL_PIPELINE_OF[PIPE_MESH_INVALPHA]).toBe(PIPE_CELL_INVALPHA);
+    expect(CELL_PIPELINE_OF[PIPE_MESH_INVALPHA_ADD]).toBe(PIPE_CELL_INVALPHA_ADD);
+    expect(CELL_PIPELINE_OF[PIPE_LAND]).toBe(PIPE_LAND);
+    expect(CELL_PIPELINE_OF[PIPE_PUNCH]).toBe(PIPE_PUNCH);
+    expect(CELL_PIPELINE_OF.length).toBe(PIPELINE_COUNT);
+  });
+
+  it('each cell variant is the mesh pipeline of its blend with the cell program (same depth, cull, mask, blend, pass)', () => {
+    const a = new Acgl2({ gl: createFakeGl().gl });
+    const t = a.standardPipelines()!;
+    for (const mp of [PIPE_MESH_OPAQUE, PIPE_MESH_CLIP, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_ADD_ONE, PIPE_MESH_INVALPHA, PIPE_MESH_INVALPHA_ADD]) {
+      const cp = t[CELL_PIPELINE_OF[mp]];
+      const { program: p0, programMulti: m0, ...mesh } = t[mp];
+      const { program, programMulti, ...cell } = cp;
+      expect(cell, `pipeline ${mp}`).toEqual(mesh);
+      expect(program.name).toBe('cell');
+      expect(p0.name).toBe('mesh');
+      void m0; void programMulti;
+    }
+    expect(t[PIPE_CELL_CLIP].pass).toBe(1);
+    expect(t[PIPE_CELL_ALPHA].pass).toBe(2);
+    expect(t[PIPE_CELL_ALPHA].depthWrite).toBe(false);
+  });
+
+  it('a cell batch row on a clip / alpha surface pipeline is drawn on the matching cell pipeline, in the opaque or the alpha list', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_B);
+    const mesh = r.cellLib.get(CELL_B)!.mesh;
+    const m = r.lib.meshes[mesh];
+    expect(m.batchEnd - m.batchStart).toBe(1);
+    const table = r.lib.batches;
+    const cases: Array<[number, number, 'opaque' | 'alpha']> = [
+      [PIPE_MESH_OPAQUE, PIPE_CELL, 'opaque'], [PIPE_MESH_CLIP, PIPE_CELL_CLIP, 'opaque'], [PIPE_MESH_ALPHA, PIPE_CELL_ALPHA, 'alpha'], [PIPE_MESH_ALPHA_ADD, PIPE_CELL_ALPHA_ADD, 'alpha'],
+      [PIPE_MESH_ADD_ONE, PIPE_CELL_ADD_ONE, 'alpha'], [PIPE_MESH_INVALPHA, PIPE_CELL_INVALPHA, 'alpha'], [PIPE_MESH_INVALPHA_ADD, PIPE_CELL_INVALPHA_ADD, 'alpha'],
+    ];
+    const meshPart = r.w.cellOwnedParts(CELL_B).find((i) => r.w.flags[i] & PART_CELL_MESH)!;
+    for (const [surface, want, list] of cases) {
+      table.pipeline[m.batchStart] = surface;
+      r.a.setCellFrame(cellFrame(2, false, [CELL_B]));
+      r.a.beginFrame(frameInput(CAM));
+      const mine = (list === 'opaque' ? opaqueRecords(r) : alphaRecords(r)).filter((x) => x.part === meshPart);
+      expect(mine.map((x) => x.pipeline), `surface pipeline ${surface}`).toEqual([want]);
+      const other = (list === 'opaque' ? alphaRecords(r) : opaqueRecords(r)).filter((x) => x.part === meshPart);
+      expect(other).toEqual([]);
+    }
+  });
+});
+
+describe('acgl2 cell frame: lighting', () => {
+  it('a sealed dungeon takes the 0.2 white ambient from the Frame block, whatever the host passed; the other modes keep the host\'s', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A);
+    const frameBuf = (): Float32Array => {
+      const bytes = r.fake.bufferBytes(r.a.ubos!.frameBuffer)!;
+      return new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength >> 2);
+    };
+    r.a.setCellFrame(cellFrame(2, false, [CELL_A]));
+    r.a.beginFrame(frameInput(CAM));
+    // Frame.ambient is floats 24..27 (gl/Ubo.ts): rgb = 0.2, w = the object scale 1.
+    expect(Array.from(frameBuf().subarray(24, 28)).map((v) => Math.round(v * 1e4) / 1e4)).toEqual([0.2, 0.2, 0.2, 1]);
+    r.a.setCellFrame(cellFrame(1, true, [CELL_A]));
+    r.a.beginFrame(frameInput(CAM));
+    expect(Array.from(frameBuf().subarray(24, 28)).map((v) => Math.round(v * 1e4) / 1e4)).toEqual([0.3, 0.3, 0.3, 0.7]);
+  });
+
+  it('the ambient the cell program ADDS to a wall is what retail adds: the host ambient times the object scale outdoors and in a SeenOutside cell, the sealed white 0.2 underground', () => {
+    // Retail has one render ambient besides the landscape's own per-vertex lighting: Render::world_lights.ambient_color, written by SmartBox::SetWorldAmbientLight @ 004530a0 with
+    // ambient_color * (|sunlight| * 0.2 + ambient_level) (LScape::set_landscape_lighting @ 005054d0), applied to env-cell geometry and to the objects in them alike. The host's
+    // `ambient` is the LANDSCAPE value (colour * level) and `objectAmbientScale` = (level + 0.2 |sun|) / level, so the wall takes ambient * scale. Evaluated through the SHIPPED
+    // GLSL helper (cellAmbient, the one function cellLight takes its ambient from) fed the Frame floats the uniform buffer actually holds, not the packer's input.
+    const r = rig();
+    r.cl.loadCell(CELL_A);
+    const frameBuf = (): Float32Array => {
+      const bytes = r.fake.bufferBytes(r.a.ubos!.frameBuffer)!;
+      return new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength >> 2);
+    };
+    const wallAmbient = (): number[] => {
+      const u = Array.from(frameBuf().subarray(24, 28));
+      return (glslFunction(GLSL_CELL_AMBIENT, { names: { u_ambient: u } })() as number[]).map((v) => Math.round(v * 1e5) / 1e5);
+    };
+    r.a.setCellFrame(cellFrame(1, true, [CELL_A]));
+    r.a.beginFrame(frameInput(CAM)); // host: ambient 0.3, object scale 0.7
+    expect(wallAmbient()).toEqual([0.21, 0.21, 0.21]);
+    r.a.setCellFrame(cellFrame(0, true, [CELL_A]));
+    r.a.beginFrame(frameInput(CAM));
+    expect(wallAmbient()).toEqual([0.21, 0.21, 0.21]);
+    r.a.setCellFrame(cellFrame(2, false, [CELL_A]));
+    r.a.beginFrame(frameInput(CAM)); // sealed: the dungeon ambient, scale 1, whatever the host passed
+    expect(wallAmbient()).toEqual([0.2, 0.2, 0.2]);
+    // The Holtburg inn at noon, read live off the three.js env-cell program (tools/acgl2-live-lightdump.ts, 2026-12-12): ambientLightColor (0.31569, 0.31569, 0.35) times
+    // acAmbientScale 1.43866 = (0.454, 0.454, 0.504), the value retail adds to a wall there.
+    const noon = frameInput(CAM);
+    noon.env.ambient = new Float32Array([0.31568626, 0.31568626, 0.35]);
+    noon.env.objectAmbientScale = 1.4386555;
+    r.a.setCellFrame(cellFrame(1, true, [CELL_A]));
+    r.a.beginFrame(noon);
+    const got = Array.from(frameBuf().subarray(24, 28));
+    const wall = (glslFunction(GLSL_CELL_AMBIENT, { names: { u_ambient: got } })() as number[]);
+    expect(wall[0]).toBeCloseTo(0.454, 3);
+    expect(wall[2]).toBeCloseTo(0.504, 3);
+  });
+
+  it('the pooled static lights come from the cells in the pool (nearest first, capped), and a stab of a drawn cell is lit as an OBJECT by its cell\'s nearest lights', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A); r.cl.loadCell(CELL_B);
+    r.a.setCellFrame(cellFrame(2, false, [CELL_A, CELL_B], [CELL_A]));
+    r.a.beginFrame(frameInput(CAM));
+    // One lamp in A: AC (12, 12, 1) + the light's offset (0, 0, 1) = AC (12, 12, 2) = render (OX + 12, 2, OZ + 12).
+    expect(r.a.staticLights.count).toBe(1);
+    expect(Array.from(r.a.staticLights.data.subarray(0, 8))).toEqual([OX + 12, 2, OZ + 12, 1, 1, 1, 1, 10]);
+    expect(r.a.lightTable.lightCount).toBe(1);
+    expect(r.a.lightTable.setsInUse).toBe(1); // A and B pick the same lights (A's lamp): they share ONE set
+    const sh = r.a.parts!.tex.shadow;
+    for (const id of [CELL_A, CELL_B]) {
+      for (const i of r.w.cellOwnedParts(id)) {
+        const v = sh[i * 16 + 13];
+        if (r.w.flags[i] & PART_CELL_MESH) expect(v, 'the cell geometry keeps its own light set (none)').toBe(-1);
+        else { expect(v, `stab ${i} of ${id.toString(16)}`).toBeGreaterThanOrEqual(LIGHT_SET_OBJECT_BASE); expect(v).toBeLessThan(LIGHT_SET_OBJECT_BASE + 192); }
+      }
+    }
+    // A pool without the cell holds no light: the cell's lamp is not in it.
+    r.a.setCellFrame(cellFrame(2, false, [CELL_A], [CELL_B]));
+    r.a.beginFrame(frameInput(CAM));
+    expect(r.a.staticLights.count).toBe(0);
+  });
+
+  it('OUTDOORS (mode 0) the pool still lights: a building cell in the pool bakes its lamp in, an empty pool bakes none (BUG.light-threshold: the outdoor pool used to be empty)', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A);
+    r.a.setCellFrame(cellFrame(0, true, [CELL_A], []));
+    r.a.beginFrame(frameInput(CAM));
+    expect(r.a.cellFrameRecord!.mode).toBe(0);
+    expect(r.a.staticLights.count, 'no pool: no static light').toBe(0);
+    r.a.setCellFrame(cellFrame(0, true, [CELL_A], [CELL_A]));
+    r.a.beginFrame(frameInput(CAM, 2));
+    expect(r.a.staticLights.count, 'the drawn building cell in the pool: its lamp').toBe(1);
+    expect(Array.from(r.a.staticLights.data.subarray(0, 8))).toEqual([OX + 12, 2, OZ + 12, 1, 1, 1, 1, 10]);
+  });
+
+  it('the nearest-N static lights are ranked from the PLAYER, not the camera (Render::insert_light ranks by player_pos): a third-person boom puts the eye nearer the other lamp', () => {
+    const cells = dungeon();
+    cells.set(CELL_B, cellData({ x: 14, y: 10, z: 0 }, 0x0101, [{ id: LAMP_ID, frame: frameAt(16, 12, 1) }]));
+    const r = rig(cells);
+    r.cl.loadCell(CELL_A); r.cl.loadCell(CELL_B);
+    const lampA = OX + 12, lampB = OX + 16; // render x of the two lamps (both at y 2, z OZ + 12)
+    const eye: [number, number, number] = [lampA - 1, 2, OZ + 12];   // the boom: the eye is next to lamp A
+    r.a.setCellFrame(cellFrame(0, true, [CELL_A, CELL_B], [CELL_A, CELL_B]));
+    r.a.beginFrame(frameInput(eye, 1));                              // the first frame sets the cap from degMul; then the cap is cut to one lamp
+    expect(r.a.staticLights.count).toBe(2);
+    (r.a as unknown as { maxStatic: number }).maxStatic = 1;
+    const kept = (frameNo: number): number => { r.a.beginFrame(frameInput(eye, frameNo)); expect(r.a.staticLights.count).toBe(1); return r.a.staticLights.data[0]; };
+    // No player pose yet: the eye stands in for the player, so the lamp next to the eye wins.
+    expect(kept(2)).toBe(lampA);
+    // The player stands by lamp B (the viewer light's pose is the player 2 m up, handed over even when the light is OFF, as outdoors): the same eye, the other lamp.
+    r.a.setViewerLight(false, lampB + 1, 2 + 2, OZ + 12, 1, 1, 1, 2.25, 10);
+    expect(kept(3)).toBe(lampB);
+    // Clearing the cell frame forgets the pose.
+    r.a.clearCellFrame();
+    r.a.setCellFrame(cellFrame(0, true, [CELL_A, CELL_B], [CELL_A, CELL_B]));
+    expect(kept(4)).toBe(lampA);
+  });
+
+  it('the viewer light (retail SmartBox::viewer_light) is one DYNAMIC light: the drawn cells\' geometry reads a set of it alone, every stab set carries it; off, the geometry keeps no set', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A); r.cl.loadCell(CELL_B);
+    const sh = r.a.parts!.tex.shadow;
+    const t = r.a.lightTable;
+    const f32 = new Float32Array(t.bytes.buffer, t.bytes.byteOffset, t.bytes.byteLength >> 2);
+    const i32 = new Int32Array(t.bytes.buffer, t.bytes.byteOffset, t.bytes.byteLength >> 2);
+    const setOf = (s: number): number[] => Array.from(i32.subarray((LIGHT_SETS_OFFSET + s * LIGHT_SET_BYTES) >> 2, ((LIGHT_SETS_OFFSET + s * LIGHT_SET_BYTES) >> 2) + LIGHT_SET_SIZE)).filter((x) => x >= 0);
+    const meshOf = (id: number): number => r.w.cellOwnedParts(id).find((i) => r.w.flags[i] & PART_CELL_MESH)!;
+    // On: the pooled lamp of A is light 0, the viewer light 1.
+    r.a.setCellFrame(cellFrame(2, false, [CELL_A, CELL_B], [CELL_A]));
+    r.a.setViewerLight(true, OX + 11, 1.5, OZ + 11, 1, 1, 1, 2.25, 10);
+    r.a.beginFrame(frameInput(CAM));
+    expect(t.lightCount).toBe(2);
+    const o = (LIGHTS_OFFSET + 1 * LIGHT_BYTES) >> 2;
+    // position (relative to the camera), range = falloff * 1.5, colour * intensity, w = 0 (dynamic)
+    expect(f32[o + 3]).toBeCloseTo(15, 5);
+    expect([f32[o + 4], f32[o + 5], f32[o + 6], f32[o + 7]]).toEqual([2.25, 2.25, 2.25, 0]);
+    for (const id of [CELL_A, CELL_B]) {
+      const mset = sh[meshOf(id) * 16 + 13];
+      expect(mset, `the cell geometry of ${id.toString(16)} reads a set`).toBeGreaterThanOrEqual(0);
+      expect(mset).toBeLessThan(LIGHT_SET_OBJECT_BASE - 64);
+      expect(setOf(mset), 'the viewer light alone').toEqual([1]);
+      for (const i of r.w.cellOwnedParts(id)) {
+        if (r.w.flags[i] & PART_CELL_MESH) continue;
+        const v = sh[i * 16 + 13] - LIGHT_SET_OBJECT_BASE;
+        expect(setOf(v), `stab ${i}: the viewer light is in the set`).toContain(1);
+      }
+    }
+    expect(setOf(sh[r.w.cellOwnedParts(CELL_A).find((i) => !(r.w.flags[i] & PART_CELL_MESH))! * 16 + 13] - LIGHT_SET_OBJECT_BASE)).toEqual([0, 1]); // A's lamp, then the viewer light
+    // Off: nothing of it is left in the frame.
+    r.a.setViewerLight(false, 0, 0, 0, 1, 1, 1, 2.25, 10);
+    r.a.beginFrame(frameInput(CAM));
+    expect(t.lightCount).toBe(1);
+    expect(sh[meshOf(CELL_A) * 16 + 13]).toBe(-1);
+    // A viewer light with no pooled lamp at all still reaches the geometry and the stabs.
+    r.a.setCellFrame(cellFrame(2, false, [CELL_A], []));
+    r.a.setViewerLight(true, OX + 11, 1.5, OZ + 11, 1, 1, 1, 2.25, 10);
+    r.a.beginFrame(frameInput(CAM));
+    expect(t.lightCount).toBe(1);
+    expect(setOf(sh[meshOf(CELL_A) * 16 + 13])).toEqual([0]);
+  });
+
+  it('250 drawn cells that pick the same lights share light sets: no set is dropped, and the cell geometry of the last cell still gets the viewer light set', () => {
+    const cells = dungeon();
+    const ids: number[] = [];
+    for (let i = 0; i < 250; i++) {
+      const id = 0xa9b40200 + i;
+      ids.push(id);
+      const o = { x: 20 + (i % 20) * 5, y: 20 + Math.floor(i / 20) * 5, z: 0 };
+      cells.set(id, cellData(o, 0xffff, i < 4 ? [{ id: LAMP_ID, frame: frameAt(o.x + 2, o.y + 2, 1) }] : []));
+    }
+    const r = rig(cells);
+    for (const id of ids) r.cl.loadCell(id);
+    const frame = cellFrame(2, false, ids, ids);
+    for (const set of [frame.drawn, frame.pool]) { set.ids = new Uint32Array(300); set.set(ids); }
+    r.a.setCellFrame(frame);
+    r.a.setViewerLight(true, OX + 50, 1.5, OZ + 50, 1, 1, 1, 2.25, 10);
+    r.a.beginFrame(frameInput(CAM));
+    expect(r.a.lightTable.stats.droppedSets).toBe(0);
+    expect(r.a.stats.cellSetsDropped).toBe(0);
+    expect(r.a.cellStats.cells).toBe(250);
+    expect(r.a.stats.cellsDrawn).toBe(250);
+    expect(r.a.lightTable.setsInUse).toBeLessThanOrEqual(8); // A3.4: per-PART sets join the per-cell fallback sets (the stabs of cells with a lamp pick a different set from the others); still a handful, not 250. The viewer set, and the few distinct (4 lamps + viewer) sets
+    const sh = r.a.parts!.tex.shadow;
+    // The geometry takes the dynamic lights that reach its box (owner decision 2026-12-15): the cell the viewer light stands in reads the viewer set, the last cell (about 40 m from
+    // it, the light's range 15 m) reads none. Retail gave every cell the same viewer set; the shader would have lit no vertex of the far cell with it.
+    const meshAt = (n: number): number => r.w.cellOwnedParts(ids[n]).find((i) => r.w.flags[i] & PART_CELL_MESH)!;
+    expect(sh[meshAt(126) * 16 + 13], 'the cell at the viewer light (x 50, y 50) reads a set').toBeGreaterThanOrEqual(0);
+    expect(sh[meshAt(249) * 16 + 13], 'the last cell is out of the light\'s reach: no set').toBe(-1);
+  });
+
+  it('the lights of an animated stab join the cell\'s pool (the stab itself is filed at its Resting frame in this rig: no static-animation layer)', () => {
+    const cells = new Map<number, CellData>([[CELL_A, cellData({ x: 10, y: 10, z: 0 }, 0x0102, [{ id: ANIM_LAMP_ID, frame: frameAt(12, 12, 1) }])]]);
+    const r = rig(cells);
+    r.cl.loadCell(CELL_A);
+    const stabs = r.cl.stabsOf(CELL_A)!;
+    expect(stabs.filed).toEqual([0]);
+    expect(stabs.unfiled).toEqual([]);
+    r.a.setCellFrame(cellFrame(2, false, [CELL_A], [CELL_A]));
+    r.a.beginFrame(frameInput(CAM));
+    expect(r.a.staticLights.count).toBe(1);
+    expect(Array.from(r.a.staticLights.data.subarray(0, 8))).toEqual([OX + 12, 2, OZ + 12, 1, 1, 1, 1, 10]);
+  });
+
+  it('a pool count change rebakes the cell and the new colours reach the GPU vertex buffer; an unchanged count does not rebake', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A);
+    const rec = r.cellLib.get(CELL_A)!;
+    const meshRec = r.lib.meshes[rec.mesh].rec;
+    const vb = (): Uint32Array => {
+      const bytes = r.fake.bufferBytes(r.a.arena!.vertexBuffer)!;
+      return new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength >> 2);
+    };
+    // Vertex 0 of the floor: AC (10, 10, 0) = render (10, 0, 10) in the cell, 3.46 m from the lamp. Its colour word is the 9th of 9 words (36 B vertices).
+    const word = (): number => vb()[meshRec.vertexBase * 9 + 8];
+    r.a.setCellFrame(cellFrame(2, false, [CELL_A], []));
+    r.a.beginFrame(frameInput(CAM));
+    r.a.drawOpaque(TARGET);
+    const dark = word();
+    expect(dark >>> 0).toBe(0xff000000); // baked against no light: black, alpha 255
+    const rebakes0 = r.a.cellBake.stats.rebakes;
+    r.a.setCellFrame(cellFrame(2, false, [CELL_A], [CELL_A]));
+    r.a.beginFrame(frameInput(CAM));
+    expect(r.a.cellBake.stats.rebakes).toBe(rebakes0 + 1);
+    r.a.drawOpaque(TARGET);
+    const lit = word() >>> 0;
+    expect(lit).not.toBe(0xff000000);
+    expect(lit >>> 24).toBe(255);
+    expect(lit & 0xff).toBeGreaterThan(0); // red channel
+    // Same count next frame: no rebake, the colour stays.
+    r.a.setCellFrame(cellFrame(2, false, [CELL_A], [CELL_A]));
+    r.a.beginFrame(frameInput(CAM));
+    r.a.drawOpaque(TARGET);
+    expect(r.a.cellBake.stats.rebakes).toBe(rebakes0 + 1);
+    expect(word() >>> 0).toBe(lit);
+  });
+
+  it('a pool that swaps one lamp for another at the SAME count relights the cell the new lamp stands in (owner playtest 2026-12-15: lit flames, dark walls)', () => {
+    // Retail compares the pooled count alone; with every streamed cell feeding a pool that sits at its cap the count never moves, so a cell baked against the lamps near
+    // ANOTHER cell kept black walls when the player arrived at it. D is loaded while the pool holds A's lamp, then becomes the pool: one lamp in, one lamp out.
+    const D = 0xa9b40104;
+    const cells = new Map<number, CellData>([
+      [CELL_A, cellData({ x: 10, y: 10, z: 0 }, 0xffff, [{ id: LAMP_ID, frame: frameAt(12, 12, 1) }])],
+      [D, cellData({ x: 100, y: 100, z: 0 }, 0xffff, [{ id: LAMP_ID, frame: frameAt(102, 102, 1) }])],
+    ]);
+    const r = rig(cells);
+    r.cl.loadCell(CELL_A);
+    r.a.setCellFrame(cellFrame(2, false, [CELL_A], [CELL_A]));
+    r.a.beginFrame(frameInput(CAM));
+    expect(r.a.staticLights.count).toBe(1);
+    r.cl.loadCell(D); // baked at load against the pool of the last frame: A's lamp, 130 m away
+    const rec = r.lib.meshes[r.cellLib.get(D)!.mesh].rec;
+    const word = (): number => { const bytes = r.fake.bufferBytes(r.a.arena!.vertexBuffer)!; return new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength >> 2)[rec.vertexBase * 9 + 8] >>> 0; };
+    r.a.setCellFrame(cellFrame(2, false, [D], [D]));
+    r.a.beginFrame(frameInput(CAM));
+    r.a.drawOpaque(TARGET);
+    expect(r.a.staticLights.count).toBe(1);
+    expect(Array.from(r.a.staticLights.data.subarray(0, 3))).toEqual([OX + 102, 2, OZ + 102]); // the pool now holds D's lamp
+    expect(word()).not.toBe(0xff000000);
+    expect(word() & 0xff).toBeGreaterThan(0);
+    // The pool swaps back to A's lamp at the same count: D's lamp left, so D's walls go dark again (the colours follow the pool, not the first bake).
+    r.a.setCellFrame(cellFrame(2, false, [D], [CELL_A]));
+    r.a.beginFrame(frameInput(CAM));
+    r.a.drawOpaque(TARGET);
+    expect(word()).toBe(0xff000000);
+  });
+
+  it('a building of many cells is lit in ONE frame: every cell whose bake is at another pooled count is rebaked before the first draw, not 8 a frame; a cell loaded later is lit the frame it first draws', () => {
+    const cells = new Map<number, CellData>();
+    const ids: number[] = [];
+    for (let i = 0; i < 20; i++) { const id = 0xa9b40101 + i; ids.push(id); cells.set(id, cellData({ x: 10 + (i % 5) * 4, y: 10 + Math.floor(i / 5) * 4, z: 0 }, 0xffff, i === 0 ? [{ id: LAMP_ID, frame: frameAt(12, 12, 1) }] : [])); }
+    const late = 0xa9b40201;
+    cells.set(late, cellData({ x: 60, y: 10, z: 0 }, 0xffff, []));
+    const r = rig(cells);
+    for (const id of ids) r.cl.loadCell(id);
+    const bake = r.a.cellBake;
+    expect(bake.stats.rebakes).toBe(0);
+    r.a.setCellFrame(cellFrame(2, false, ids, ids));
+    r.a.beginFrame(frameInput(CAM));
+    expect(r.a.staticLights.count).toBe(1);
+    expect(bake.stats.rebakes).toBe(20);             // all 20 in the first frame (the old throttle gave 8)
+    r.a.beginFrame(frameInput(CAM));
+    expect(bake.stats.rebakes).toBe(20);             // nothing more to do
+    const rebakes = bake.stats.rebakes;
+    r.cl.loadCell(late);                             // baked at load against the pool of the last frame: same count, so it is current
+    r.a.setCellFrame(cellFrame(2, false, [...ids, late], [...ids, late]));
+    r.a.beginFrame(frameInput(CAM));
+    expect(bake.stats.rebakes).toBe(rebakes);
+    // a pool change (the lamp's cell leaves the pool) rebakes every cell in that same frame
+    r.a.setCellFrame(cellFrame(2, false, [...ids, late], [late]));
+    r.a.beginFrame(frameInput(CAM));
+    expect(r.a.staticLights.count).toBe(0);
+    expect(bake.stats.rebakes).toBe(rebakes + 21);
+  });
+
+  it('a pool change with 600 cells loaded and 20 drawn rebakes the 20 drawn this frame (unthrottled) and leaves the rest to the 8-a-frame update', () => {
+    const cells = new Map<number, CellData>();
+    const all: number[] = [];
+    for (let i = 0; i < 600; i++) {
+      const id = 0xa9b40101 + i; all.push(id);
+      cells.set(id, cellData({ x: 10 + (i % 25) * 4, y: 10 + Math.floor(i / 25) * 4, z: 0 }, 0xffff, i === 0 ? [{ id: LAMP_ID, frame: frameAt(12, 12, 1) }] : []));
+    }
+    const r = rig(cells);
+    for (const id of all) r.cl.loadCell(id);
+    const drawn = all.slice(0, 20);
+    const bake = r.a.cellBake;
+    r.a.setCellFrame(cellFrame(2, false, drawn, []));
+    r.a.beginFrame(frameInput(CAM));
+    expect(bake.stats.rebakes).toBe(0);                      // nothing changed: every cell was baked at load against the empty pool
+    const before = bake.stats.rebakes;
+    r.a.setCellFrame(cellFrame(2, false, drawn, drawn));     // the lamp's cell joins the pool: count 0 -> 1
+    r.a.beginFrame(frameInput(CAM));
+    expect(r.a.staticLights.count).toBe(1);
+    for (const id of drawn) expect(bake.isStale(id), `drawn ${id.toString(16)}`).toBe(false);
+    const did = bake.stats.rebakes - before;
+    expect(did).toBeGreaterThanOrEqual(20);                  // the 20 drawn, unthrottled ...
+    expect(did).toBeLessThanOrEqual(20 + 8);                 // ... plus at most one throttled batch of the 580 others
+    const stale = all.filter((id) => bake.isStale(id)).length;
+    expect(stale).toBeGreaterThanOrEqual(580 - 8);           // the loaded-but-not-drawn cells wait for the update
+    // they converge 8 a frame
+    for (let f = 0; f < 80; f++) { r.a.setCellFrame(cellFrame(2, false, drawn, drawn)); r.a.beginFrame(frameInput(CAM)); }
+    expect(all.filter((id) => bake.isStale(id)).length).toBe(0);
+  }, 60_000);
+
+  it('CellLightGather keeps the nearest `cap` lights to the camera, nearest first, from the cells named, and nothing from an unnamed cell', () => {
+    const store = new CellLightStore();
+    store.set(1, Float64Array.of(10, 0, 0, 1, 0, 0, 1, 5, 3, 0, 0, 0, 1, 0, 1, 5));
+    store.set(2, Float64Array.of(1, 0, 0, 0, 0, 1, 1, 5, 50, 0, 0, 1, 1, 1, 1, 5));
+    store.set(3, Float64Array.of(0.5, 0, 0, 1, 1, 0, 1, 5));
+    const g = new CellLightGather(store);
+    const pool = new StaticLightPool();
+    expect(g.gather([1, 2], 2, [0, 0, 0], 3, pool)).toBe(3);
+    expect(Array.from({ length: 3 }, (_, i) => pool.data[i * 8])).toEqual([1, 3, 10]); // nearest first; the far one (50) is the one dropped
+    expect(pool.data[3]).toBe(0); expect(pool.data[5]).toBe(1); // light 0 of cell 2 carries its colour with it
+    expect(g.gather([1, 2], 1, [0, 0, 0], 40, pool)).toBe(2);
+    expect(g.gather([], 0, [0, 0, 0], 40, pool)).toBe(0);
+    expect(pool.count).toBe(0);
+    expect(g.gather([1, 3], 2, [0, 0, 0], 0, pool)).toBe(0);
+  });
+});
+
+describe('acgl2 cell frame: per-frame cost', () => {
+  it('a frame with cells drawn (set, beginFrame, drawOpaque, drawAlpha) allocates nothing once warm; a positive control proves the probe sees allocation', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A); r.cl.loadCell(CELL_B);
+    addOutdoorPart(r);
+    const f = cellFrame(1, true, [CELL_A, CELL_B], [CELL_A, CELL_B]);
+    const fi = frameInput(CAM);
+    const once = (): void => { r.a.setCellFrame(f); r.a.beginFrame(fi); r.a.drawOpaque(TARGET); r.a.drawAlpha(TARGET); };
+    for (let i = 0; i < 6; i++) once(); // real fake-GL frames: uploads and first binds happen here
+    r.fake.setQuiet(true); // the fake itself then allocates nothing per GL call
+    try {
+      const young = (): number => getHeapSpaceStatistics().find((x) => x.space_name === 'new_space')!.space_used_size;
+      const measure = (fn: () => void): number => { let d = -1; for (let k = 0; k < 6 && d < 0; k++) { const b = young(); fn(); d = young() - b; } return d; };
+      for (let i = 0; i < 20_000; i++) once(); // JIT warm-up
+      const frames = (n: number, extra?: () => void): void => { for (let i = 0; i < n; i++) { once(); if (extra) extra(); } };
+      const delta = measure(() => frames(20_000));
+      expect(delta).toBeGreaterThanOrEqual(0);
+      expect(delta).toBeLessThan(100_000);
+      let keep: unknown = null;
+      const control = measure(() => frames(20_000, () => { keep = { a: r.w.opaqueCount, b: () => keep }; }));
+      void keep;
+      expect(control).toBeGreaterThan(500_000);
+    } finally {
+      r.fake.setQuiet(false);
+    }
+  }, 60_000);
+});
+
+describe('acgl2 census counters: env cells and their statics (WorldStats.envCellsDrawn / envStaticsDrawn)', () => {
+  it('count the cells the frame names and the stabs the cell walk found in view; 0 with no cell frame (positive control) and in a frame that names none', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A); r.cl.loadCell(CELL_B); r.cl.loadCell(CELL_C);
+    // Control: the cells are loaded but no cell frame is set, so nothing counts.
+    r.a.beginFrame(frameInput(CAM));
+    expect(r.w.stats.envCellsDrawn).toBe(0);
+    expect(r.w.stats.envStaticsDrawn).toBe(0);
+    // Expected from the definitions: A holds a cube and a lamp (2 stabs), B holds a cube (1 stab).
+    r.a.setCellFrame(cellFrame(2, false, [CELL_A]));
+    r.a.beginFrame(frameInput(CAM));
+    expect(r.w.stats.envCellsDrawn).toBe(1);
+    expect(r.w.stats.envStaticsDrawn).toBe(2);
+    expect(r.w.stats.blocksDrawn + r.w.stats.cellsWalked).toBe(0); // a dungeon view: the landscape counters stay 0, which is why these exist
+    r.a.setCellFrame(cellFrame(2, false, [CELL_A, CELL_B]));
+    r.a.beginFrame(frameInput(CAM));
+    expect(r.w.stats.envCellsDrawn).toBe(2);
+    expect(r.w.stats.envStaticsDrawn).toBe(3);
+    // C holds no stab: walked, but no static; a frame naming no cell drops back to 0 (reset per frame).
+    r.a.setCellFrame(cellFrame(2, false, [CELL_C]));
+    r.a.beginFrame(frameInput(CAM));
+    expect(r.w.stats.envCellsDrawn).toBe(1);
+    expect(r.w.stats.envStaticsDrawn).toBe(0);
+    r.a.setCellFrame(cellFrame(2, false, []));
+    r.a.beginFrame(frameInput(CAM));
+    expect(r.w.stats.envCellsDrawn).toBe(0);
+    expect(r.w.stats.envStaticsDrawn).toBe(0);
+  });
+});
+
+describe('acgl2 outdoor doorway cull: World.cullCells asks the frame\'s judge per part of a held cell (the consumer of CellFrameInput.doorway)', () => {
+  type Call = { fn: 'clipped' | 'sphere' | 'box'; block: number; cell: number; scope?: unknown; b: number[] };
+  /** A judge that holds `held` cells, hides what `hide(call)` says, and records every question. */
+  function judge(held: number[], hide: (c: Call) => boolean) {
+    const calls: Call[] = [];
+    return {
+      calls,
+      cellClipped(block: number, cell: number): boolean { calls.push({ fn: 'clipped', block, cell, b: [] }); return held.includes(((block << 16) | cell) >>> 0); },
+      cullSphere(block: number, cell: number, scope: unknown, b: ArrayLike<number>): boolean { const c: Call = { fn: 'sphere', block, cell, scope, b: Array.from(b) }; calls.push(c); return hide(c); },
+      cullBox(block: number, cell: number, corners: ArrayLike<number>): boolean { const c: Call = { fn: 'box', block, cell, b: Array.from(corners) }; calls.push(c); return hide(c); },
+    };
+  }
+  const drawnParts = (r: Rig, cellId: number): number[] => {
+    const own = partsOf(r, cellId);
+    return opaqueRecords(r).filter((x) => own.has(x.part) && CELL_PIPES.has(x.pipeline)).map((x) => x.part);
+  };
+  const frame = (mode: number, landscape: boolean, drawn: number[], j: ReturnType<typeof judge> | null): CellFrameInput => ({ ...cellFrame(mode, landscape, drawn), doorway: j });
+
+  it('outdoors, a held cell\'s parts are asked about by (block, cell) and scope: the structure by its box, a stab by its sphere with the furniture scope; a hide skips the part, a keep draws it', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A);
+    const all = r.w.cellOwnedParts(CELL_A);
+    const mesh = all.find((i) => r.w.flags[i] & PART_CELL_MESH)!;
+    const stabs = all.filter((i) => i !== mesh);
+    expect(stabs.length).toBeGreaterThan(0);
+
+    const keep = judge([CELL_A], () => false);
+    r.a.setCellFrame(frame(0, true, [CELL_A], keep));
+    r.a.beginFrame(frameInput(CAM));
+    expect(drawnParts(r, CELL_A).sort()).toEqual(all.slice().sort());
+    const asked = keep.calls.filter((c) => c.fn !== 'clipped');
+    expect(asked.length).toBe(all.length);
+    for (const c of asked) { expect(c.block).toBe(0xa9b4); expect(c.cell).toBe(0x0101); }
+    expect(asked.filter((c) => c.fn === 'box').length + asked.filter((c) => c.fn === 'sphere' && c.scope === false).length).toBe(1); // the structure: its own room only
+    for (const c of asked.filter((c) => c.fn === 'sphere' && c.scope !== false)) { expect(c.scope).toBe(true); expect(c.b.length).toBe(4); expect(c.b[3]).toBeGreaterThan(0); }
+    expect(r.w.stats.doorwayTested).toBe(all.length);
+    expect(r.w.stats.doorwayCulled).toBe(0);
+
+    const hideStabs = judge([CELL_A], (c) => c.fn === 'sphere' && c.scope === true);
+    r.a.setCellFrame(frame(0, true, [CELL_A], hideStabs));
+    r.a.beginFrame(frameInput(CAM));
+    expect(drawnParts(r, CELL_A)).toEqual([mesh]);
+    expect(r.w.stats.doorwayCulled).toBe(stabs.length);
+
+    const hideAll = judge([CELL_A], () => true);
+    r.a.setCellFrame(frame(0, true, [CELL_A], hideAll));
+    r.a.beginFrame(frameInput(CAM));
+    expect(drawnParts(r, CELL_A)).toEqual([]);
+    expect(opaqueRecords(r).some((x) => x.pipeline === PIPE_PUNCH)).toBe(true); // the doorway's own punch still draws: only the parts behind it are skipped
+    expect(r.w.stats.doorwayCulled).toBe(all.length);
+  });
+
+  it('a cell the judge does not hold draws whole and none of its parts are asked about; only the held one is judged', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A); r.cl.loadCell(CELL_B);
+    const j = judge([CELL_A], () => true);
+    r.a.setCellFrame(frame(0, true, [CELL_A, CELL_B], j));
+    r.a.beginFrame(frameInput(CAM));
+    expect(drawnParts(r, CELL_A)).toEqual([]);
+    expect(drawnParts(r, CELL_B).length).toBe(partsOf(r, CELL_B).size);
+    expect(j.calls.filter((c) => c.fn !== 'clipped').every((c) => c.cell === 0x0101)).toBe(true);
+    expect(j.calls.filter((c) => c.fn === 'clipped').map((c) => c.cell).sort()).toEqual([0x0101, 0x0102]);
+  });
+
+  it('only an outdoor frame with the landscape consults the judge: an indoor view, a dungeon and a landscape-less frame draw every part and never ask', () => {
+    for (const [mode, landscape] of [[1, true], [2, false], [0, false]] as const) {
+      const r = rig();
+      r.cl.loadCell(CELL_A);
+      const j = judge([CELL_A], () => true);
+      r.a.setCellFrame(frame(mode, landscape, [CELL_A], j));
+      r.a.beginFrame(frameInput(CAM));
+      expect(j.calls.length, `mode ${mode} landscape ${landscape}`).toBe(0);
+      expect(drawnParts(r, CELL_A).length).toBe(partsOf(r, CELL_A).size);
+      expect(r.w.stats.doorwayTested).toBe(0);
+    }
+    // A frame that drops the judge, or the host detaching its feed, stops the asking at once.
+    const r = rig();
+    r.cl.loadCell(CELL_A);
+    const j = judge([CELL_A], () => true);
+    r.a.setCellFrame(frame(0, true, [CELL_A], j));
+    r.a.beginFrame(frameInput(CAM));
+    const n = j.calls.length;
+    expect(n).toBeGreaterThan(0);
+    r.a.setCellFrame(frame(0, true, [CELL_A], null));
+    r.a.beginFrame(frameInput(CAM));
+    expect(j.calls.length).toBe(n);
+    expect(drawnParts(r, CELL_A).length).toBe(partsOf(r, CELL_A).size);
+    r.a.setCellFrame(frame(0, true, [CELL_A], j));
+    r.a.clearCellFrame();
+    r.a.beginFrame(frameInput(CAM));
+    expect(j.calls.length).toBe(n);
+  });
+
+  it('a server object\'s part (PART_DYNAMIC, filed in the cell by its pose) is judged with the \'gate\' scope, so its recorded cell lagging the mesh cannot hide it from a neighbouring room', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A);
+    const rec = r.lib.objectFor(0x02000002, false)!;
+    const m = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, OX + 12, 1, OZ + 12, 1]);
+    const dyn = r.w.addCellPart(CELL_A, rec.parts[0].chain, m, OX + 12, 1, OZ + 12, PART_DYNAMIC);
+    expect(dyn).toBeGreaterThanOrEqual(0);
+    const j = judge([CELL_A], (c) => c.fn === 'sphere' && c.scope === 'gate');
+    r.a.setCellFrame(frame(0, true, [CELL_A], j));
+    r.a.beginFrame(frameInput(CAM));
+    const scopes = j.calls.filter((c) => c.fn === 'sphere').map((c) => c.scope);
+    expect(scopes.filter((x) => x === 'gate').length).toBe(1);
+    expect(scopes.filter((x) => x === true).length).toBe(r.w.cellOwnedParts(CELL_A).length - 2); // the other stabs (furniture scope); the structure is the box or false
+    expect(drawnParts(r, CELL_A)).not.toContain(dyn);
+    expect(r.w.stats.doorwayCulled).toBe(1);
+  });
+
+  it('a stab filed in two drawn cells is skipped only in the cell that holds it: where the other cell does not, it still draws (either order of the drawn cells)', () => {
+    for (const order of [[CELL_A, CELL_B], [CELL_B, CELL_A]]) {
+      const r = rig();
+      r.cl.loadCell(CELL_A); r.cl.loadCell(CELL_B);
+      const rec = r.lib.objectFor(0x02000002, false)!;
+      const m = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, OX + 14, 1, OZ + 12, 1]);
+      const spilled = r.w.addCellPart(CELL_A, rec.parts[0].chain, m, OX + 14, 1, OZ + 12, 0, -1, [CELL_B]);
+      expect(spilled).toBeGreaterThanOrEqual(0);
+      const j = judge([CELL_A], () => true); // only A is held; every part of A is hidden there
+      r.a.setCellFrame(frame(0, true, order, j));
+      r.a.beginFrame(frameInput(CAM));
+      expect(opaqueRecords(r).filter((x) => x.part === spilled).length, `order ${order.map((c) => c.toString(16))}`).toBe(1); // B draws it (B is not held)
+      // With both cells held the part is skipped everywhere.
+      const both = judge([CELL_A, CELL_B], () => true);
+      r.a.setCellFrame(frame(0, true, order, both));
+      r.a.beginFrame(frameInput(CAM));
+      expect(opaqueRecords(r).filter((x) => x.part === spilled).length).toBe(0);
+    }
+  });
+
+  it('the local player\'s own parts (PART_NO_DEGRADE) are never judged or skipped', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A);
+    const all = r.w.cellOwnedParts(CELL_A);
+    const stab = all.find((i) => !(r.w.flags[i] & PART_CELL_MESH))!;
+    r.w.flags[stab] |= PART_NO_DEGRADE;
+    const j = judge([CELL_A], () => true);
+    r.a.setCellFrame(frame(0, true, [CELL_A], j));
+    r.a.beginFrame(frameInput(CAM));
+    expect(drawnParts(r, CELL_A)).toEqual([stab]);
+    expect(r.w.stats.doorwayTested).toBe(all.length - 1);
+  });
+
+  it('a part marked doorExempt (what the local player holds: a held item is its own object and carries no PART_NO_DEGRADE) is never judged or skipped; without the mark the same part is culled', () => {
+    for (const exempt of [true, false]) {
+      const r = rig();
+      r.cl.loadCell(CELL_A);
+      const all = r.w.cellOwnedParts(CELL_A);
+      const stab = all.find((i) => !(r.w.flags[i] & PART_CELL_MESH))!;
+      expect(r.w.flags[stab] & PART_NO_DEGRADE).toBe(0);
+      if (exempt) r.w.doorExempt[stab] = 1;
+      const j = judge([CELL_A], () => true);
+      r.a.setCellFrame(frame(0, true, [CELL_A], j));
+      r.a.beginFrame(frameInput(CAM));
+      expect(drawnParts(r, CELL_A), `exempt ${exempt}`).toEqual(exempt ? [stab] : []);
+      expect(r.w.stats.doorwayTested).toBe(exempt ? all.length - 1 : all.length);
+    }
+  });
+
+  it('INTEGRATION: the real DoorwayCull judge through World.cullCells: a stab in the doorway\'s screen rectangle draws, a far one is skipped, the structure keeps; the gate\'s cell is held and a cell without a gate is not asked', () => {
+    const cells = new Map<number, CellData>([
+      [CELL_A, cellData({ x: 10, y: 10, z: 0 }, 0x0102, [{ id: 0x02000002, frame: frameAt(11, 11, 1) }, { id: 0x02000002, frame: frameAt(30, 11, 1) }])],
+      [CELL_B, cellData({ x: 14, y: 10, z: 0 }, 0x0101, [{ id: 0x02000002, frame: frameAt(30, 12, 1) }])],
+    ]);
+    const r = rig(cells);
+    r.cl.loadCell(CELL_A); r.cl.loadCell(CELL_B);
+    const fi = frameInput(CAM);
+    const own = r.w.cellOwnedParts(CELL_A);
+    const mesh = own.find((i) => r.w.flags[i] & PART_CELL_MESH)!;
+    const [near, far] = own.filter((i) => i !== mesh).sort((p, q) => r.w.cx[p] - r.w.cx[q]);
+    // The doorway: a quad facing the camera around the near stab's sphere, in world (three) coordinates, as makeGatePunch would store it (two triangles).
+    const cx = r.w.cx[near], cy = r.w.cy[near], cz = r.w.cz[near], h = 1.2;
+    const quad = [cx - h, cy - h, cz, cx + h, cy - h, cz, cx + h, cy + h, cz, cx - h, cy - h, cz, cx + h, cy + h, cz, cx - h, cy + h, cz];
+    const cull = new DoorwayCull();
+    const cam = { view: fi.view, proj: fi.proj, cameraPos: fi.cameraPos } as CellCamera;
+    const view = { e: new Float64Array(16), eye: { x: 0, y: 0, z: 0 } };
+    cellFloodViewInto(cam, view);
+    expect(cull.update(new Map([[0xa9b4, { gates: [{ cells: [0x0101], punch: { visible: true, tris: Float64Array.from(quad) }, punchComplete: true }] }]]), view, () => null, 1)).toBe(true);
+    // Preconditions, from the projection itself: the near stab's sphere reaches the doorway's rectangle, the far one is nowhere near it.
+    const rn: NdcRect = { x0: 0, y0: 0, x1: 0, y1: 0 }, rf: NdcRect = { x0: 0, y0: 0, x1: 0, y1: 0 };
+    expect(sphereNdcRect(view.e, cx, cy, cz, r.w.rad[near], rn)).toBe(true);
+    expect(sphereNdcRect(view.e, r.w.cx[far], r.w.cy[far], r.w.cz[far], r.w.rad[far], rf)).toBe(true);
+    expect(rf.x0).toBeGreaterThan(rn.x1 + 0.1);
+    expect(cull.cellClipped(0xa9b4, 0x0101)).toBe(true);
+    expect(cull.cellClipped(0xa9b4, 0x0102)).toBe(false);
+
+    r.a.setCellFrame({ ...cellFrame(0, true, [CELL_A, CELL_B]), doorway: cull });
+    r.a.beginFrame(fi);
+    const drawn = drawnParts(r, CELL_A);
+    expect(drawn).toContain(near);
+    expect(drawn).toContain(mesh);
+    expect(drawn).not.toContain(far);
+    expect(r.w.stats.doorwayCulled).toBe(1);
+    expect(r.w.stats.doorwayTested).toBe(own.length); // A's three parts only: B is not held, so none of its parts was asked
+    expect(drawnParts(r, CELL_B).length).toBe(partsOf(r, CELL_B).size);
+    // The same frame with the cull stood down (no judge) draws the far stab: the skip is the judge's.
+    r.a.setCellFrame(cellFrame(0, true, [CELL_A, CELL_B]));
+    r.a.beginFrame(fi);
+    expect(drawnParts(r, CELL_A)).toContain(far);
+  });
+});
+
+describe('BUG.outside-viewer-wall: the indoor view with the eye outside the viewer cells scissors each cell to its flood rectangle', () => {
+  const BLOCK_KEY = (BX << 8) | BY;
+  /** A mode-1 cell frame: A is the viewer's cell (full view), B was reached through a doorway (a small rectangle), C was not reached by the flood. `eyeIn`: the cell the eye is in (0 = none). */
+  function indoorFrame(eyeIn: number, landscape = true, order = [CELL_A, CELL_B, CELL_C], rectVals = [-1, -1, 1, 1, -0.5, -0.25, 0.5, 0.25]): CellFrameInput {
+    const rects = { ids: new Uint32Array([CELL_A, CELL_B]), vals: new Float64Array(rectVals), count: 2 };
+    return {
+      ...cellFrame(1, landscape, order), rects,
+      indoor: { blockKey: BLOCK_KEY, viewerCell: 0x101, portalGraph: null, outsidePortals: null, cellAt: () => eyeIn },
+    };
+  }
+  /** What the world's cell draws got: for each part drawn (by its u_draw upload), the scissor state at that moment (null = test off). */
+  function scissorsPerPart(r: Rig): Map<number, number[] | null> {
+    const from = r.fake.log.length;
+    r.a.drawOpaque(TARGET);
+    const out = new Map<number, number[] | null>();
+    let on = false, box: number[] = [];
+    const SCISSOR = r.fake.gl.SCISSOR_TEST;
+    for (const c of r.fake.since(from)) {
+      if (c.name === 'enable' && c.args[0] === SCISSOR) on = true;
+      else if (c.name === 'disable' && c.args[0] === SCISSOR) on = false;
+      else if (c.name === 'scissor') box = c.args as number[];
+      else if (c.name === 'uniform2i') out.set(c.args[1] as number, on ? [...box] : null);
+    }
+    return out;
+  }
+  function setup(eyeIn: number, landscape = true, order = [CELL_A, CELL_B, CELL_C], rectVals?: number[]): Rig {
+    const r = rig();
+    r.cl.loadCell(CELL_A); r.cl.loadCell(CELL_B); r.cl.loadCell(CELL_C);
+    addOutdoorPart(r);
+    r.a.setCellFrame(indoorFrame(eyeIn, landscape, order, rectVals));
+    r.a.beginFrame(frameInput(CAM));
+    return r;
+  }
+
+  it('eye in no cell: the viewer cell draws unclipped, a flooded cell inside its rectangle (a pixel margin), a cell the flood did not reach inside nothing', () => {
+    const r = setup(0);
+    expect(r.w.cellClipOn).toBe(true);
+    const got = scissorsPerPart(r);
+    const meshOf = (cell: number): number => r.w.cellOwnedParts(cell).find((i) => r.w.flags[i] & PART_CELL_MESH)!;
+    // 640 x 480, NDC (-0.5, -0.25, 0.5, 0.25): x 159 .. 481, y 179 .. 301
+    expect(got.get(meshOf(CELL_A))).toBeNull();
+    expect(got.get(meshOf(CELL_B))).toEqual([159, 179, 322, 122]);
+    expect(got.get(meshOf(CELL_C))).toEqual([0, 0, 0, 0]);
+    expect(r.fake.gl.isEnabled(r.fake.gl.SCISSOR_TEST)).toBe(false); // the clip never leaks into the next pass
+  });
+
+  it('eye inside a cell, the landscape off, or an outdoor frame: no clip, no scissor call at all', () => {
+    for (const r of [setup(CELL_A), setup(0, false)]) {
+      expect(r.w.cellClipOn).toBe(false);
+      const from = r.fake.log.length;
+      r.a.drawOpaque(TARGET);
+      expect(r.fake.since(from).some((c) => c.name === 'scissor')).toBe(false);
+    }
+    const r = rig();
+    r.cl.loadCell(CELL_A);
+    r.a.setCellFrame(cellFrame(1, true, [CELL_A])); // a host frame with no indoor record: nothing is known about the eye
+    r.a.beginFrame(frameInput(CAM));
+    expect(r.w.cellClipOn).toBe(false);
+  });
+});
+
+describe('BUG.outside-viewer-wall: parts held by two cells, and env-cell particles', () => {
+  const BLOCK_KEY = (BX << 8) | BY;
+  const frameWith = (order: number[], rectVals: number[], ids: number[]): CellFrameInput => ({
+    ...cellFrame(1, true, order),
+    rects: { ids: new Uint32Array(ids), vals: new Float64Array(rectVals), count: ids.length },
+    indoor: { blockKey: BLOCK_KEY, viewerCell: 0x101, portalGraph: null, outsidePortals: null, cellAt: () => 0 },
+  });
+  const scissorOfPart = (r: Rig, part: number): number[] | null => {
+    const from = r.fake.log.length;
+    r.a.drawOpaque(TARGET);
+    let on = false, box: number[] = [], got: number[] | null | undefined;
+    for (const c of r.fake.since(from)) {
+      if (c.name === 'enable' && c.args[0] === r.fake.gl.SCISSOR_TEST) on = true;
+      else if (c.name === 'disable' && c.args[0] === r.fake.gl.SCISSOR_TEST) on = false;
+      else if (c.name === 'scissor') box = c.args as number[];
+      else if (c.name === 'uniform2i' && c.args[1] === part) got = on ? [...box] : null;
+    }
+    expect(got).not.toBeUndefined();
+    return got!;
+  };
+
+  it('F1: a stab held by two flooded cells with different rectangles is clipped to their UNION, whichever cell is walked first', () => {
+    // a stab OWNED by A and spilled into B (World.addCellPart's `extra`): A reaches it through the left half of the doorway, B through the right half
+    const rv = [-0.5, -0.25, 0, 0.25, 0, -0.25, 0.5, 0.25];
+    const boxes: Array<number[] | null> = [];
+    for (const order of [[CELL_A, CELL_B, CELL_C], [CELL_B, CELL_A, CELL_C]]) {
+      const r = rig();
+      r.cl.loadCell(CELL_A); r.cl.loadCell(CELL_B); r.cl.loadCell(CELL_C);
+      addOutdoorPart(r);
+      const rec = r.lib.objectFor(0x02000002, false)!;
+      const m = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, OX + 14, 1, OZ + 12, 1]);
+      const spilled = r.w.addCellPart(CELL_A, rec.parts[0].chain, m, OX + 14, 1, OZ + 12, PART_CELL, -1, [CELL_B]);
+      expect(spilled).toBeGreaterThanOrEqual(0);
+      let inB = false;
+      for (let n = r.w.cellListHead(CELL_B); n >= 0; n = r.w.nodeNextAt(n)) if (r.w.nodePartAt(n) === spilled) inB = true;
+      expect(inB).toBe(true); // it really is in both lists
+      r.a.setCellFrame(frameWith(order, rv, [CELL_A, CELL_B]));
+      r.a.beginFrame(frameInput(CAM));
+      boxes.push(scissorOfPart(r, spilled));
+    }
+    // the union of the two halves is the whole (-0.5 .. 0.5, -0.25 .. 0.25) rectangle: 640 x 480 -> x 159 .. 481, y 179 .. 301
+    expect(boxes[0]).toEqual([159, 179, 322, 122]);
+    expect(boxes[1]).toEqual(boxes[0]);
+  });
+
+  it('F3: env-cell particles draw inside the union of the flooded cells\' clip rectangles, land-cell ones unclipped; nothing is left scissored', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A); r.cl.loadCell(CELL_B); r.cl.loadCell(CELL_C);
+    addOutdoorPart(r);
+    const info = {
+      emitterType: 1, particleType: 1, birthrate: 100, maxParticles: 2, initialParticles: 2, totalParticles: 0, totalSeconds: 0, lifespan: 100, lifespanRand: 0,
+      offsetDir: { x: 0, y: 0, z: 0 }, minOffset: 0, maxOffset: 0, a: { x: 0, y: 0, z: 0 }, minA: 0, maxA: 0, b: { x: 0, y: 0, z: 0 }, minB: 0, maxB: 0, c: { x: 0, y: 0, z: 0 }, minC: 0, maxC: 0,
+      startScale: 1, finalScale: 1, scaleRand: 0, startTrans: 0, finalTrans: 0, transRand: 0, isParentLocal: 0, hwGfxObjId: 0x02000002, gfxObjId: 0,
+    } as unknown as ParticleEmitterInfo;
+    const p = new Particles(particleHostOf(r.a as never, r.lib), { getFileData: () => null });
+    (r.a as unknown as { particles: Particles | null }).particles = p;
+    const at = (x: number, z: number): Float64Array => new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, 2, z, 1]);
+    const zero = { x: 0, y: 0, z: 0 };
+    expect(p.start(info, { matrix: at(OX + 12, OZ - 12) }, -1, zero, { inLandCell: true })).toBeGreaterThan(0);
+    expect(p.start(info, { matrix: at(OX + 13, OZ - 12) }, -1, zero, { inLandCell: false })).toBeGreaterThan(0);
+    r.a.setCellFrame(frameWith([CELL_A, CELL_B, CELL_C], [-0.5, -0.25, 0, 0.25, 0, -0.25, 0.5, 0.25], [CELL_A, CELL_B]));
+    r.a.invalidateGlState();
+    r.a.beginFrame(frameInput(CAM));
+    const from = r.fake.log.length;
+    r.a.drawOpaque(TARGET);
+    let on = false, box: number[] = [];
+    const draws: Array<number[] | null> = []; // the scissor state of each instanced (particle) draw, in order: land emitter first (before the depth clear), env emitter after the cells
+    for (const c of r.fake.since(from)) {
+      if (c.name === 'enable' && c.args[0] === r.fake.gl.SCISSOR_TEST) on = true;
+      else if (c.name === 'disable' && c.args[0] === r.fake.gl.SCISSOR_TEST) on = false;
+      else if (c.name === 'scissor') box = c.args as number[];
+      else if (c.name === 'drawElementsInstanced') draws.push(on ? [...box] : null);
+    }
+    expect(draws).toEqual([null, [159, 179, 322, 122]]);
+    expect(r.fake.gl.isEnabled(r.fake.gl.SCISSOR_TEST)).toBe(false);
+  });
+});

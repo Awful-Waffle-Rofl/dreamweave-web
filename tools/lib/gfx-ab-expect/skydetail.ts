@@ -9,10 +9,10 @@
  * night clock looking away from the moons: its row against Classic shows how much of the moon row the dome alone
  * explains.
  *
- * What proves the effect draws: the probe rows (`fx:skydetail-probe` paints every fragment of the patched dome and moon
- * discs magenta, alpha kept: the noon row sees the dome, the night row the discs), plus the moon row against Classic,
- * whose floor the moons alone must clear. Classic is
- * proven unchanged by the base table's `classic@end` row, and a sealed dungeon has no sky.
+ * What proves the effect draws: the moon row and the sun row against Classic, whose floors the moons and the sun alone must clear (acgl2 draws the baked discs and the scaled moons;
+ * the dome's sampling and dither are sub-level by design, so the dome has no row of its own). The old probe rows (`fx:skydetail-probe` painted the patched three materials magenta) went
+ * with the three patch: acgl2's sky detail has no probe, and the rows against Classic isolate the effect without one. Classic is proven unchanged by the base table's `classic@end`
+ * row, and a sealed dungeon has no sky.
  */
 import type { SceneDef } from '../gfx-ab-lib.ts';
 import type { GfxExpectTable } from './types.ts';
@@ -31,19 +31,12 @@ export const HOLTBURG_NOON_SUN: SceneDef = { name: 'holtburg-noon-sun', teleport
 export const HOLTBURG_NOON_DOME: SceneDef = { name: 'holtburg-noon-dome', teleport: HOLTBURG, timeOfDay: 0.5, look: { az: 140, alt: 12, hfov: 80 }, skyEmitters: 'hidden' };
 
 /**
- * Measured 2026-12-02 (RTX 4080 SUPER, run skydetail-1, pct over 2/255): noon-dome probe 43.88; night-moons probe 7.69 (the
- * discs only: at night the opaque retail star dome covers the base dome, so the dome probe never shows there); night-moons
- * against Classic 12.66; night-nomoon against Classic 0.00 (the dome alone moves nothing at night); noon-dome against
- * Classic 0.00 over 2/255 (max diff 2: the B-spline and dither are sub-level by design).
+ * Measured 2026-12-02 (RTX 4080 SUPER, run skydetail-1, pct over 2/255): night-moons against Classic 12.66; night-nomoon against Classic 0.00 (the dome alone moves nothing at night);
+ * noon-dome against Classic 0.00 over 2/255 (max diff 2: the B-spline and dither are sub-level by design).
  */
-/** Day probe row: the dome covers much of the frame. */
-export const SKYDETAIL_PROBE_MIN_PCT = 20;
-/** Night probe row: the two moon discs only (about 7.7% measured). */
-export const SKYDETAIL_NIGHT_PROBE_MIN_PCT = 3;
 /**
  * The sun row against Classic: the rebuilt sun alone must move at least this percent of the frame (the dome moves
- * nothing over the tolerance at noon, see above). Measured 2026-12-02 (RTX 4080 SUPER, run skysun-1): 2.94; the
- * noon-sun probe row 100.00 (the view is all dome).
+ * nothing over the tolerance at noon, see above). Measured 2026-12-02 (RTX 4080 SUPER, run skysun-1): 2.94.
  */
 export const SKYDETAIL_SUN_MIN_PCT = 1;
 /** The moon row against Classic: the 1.5x moons alone must move at least this percent of the frame (about 12.7% measured). */
@@ -54,14 +47,6 @@ export const SKYDETAIL_TABLE: GfxExpectTable = {
   scenes: [HOLTBURG_NIGHT_MOONS, HOLTBURG_NIGHT_NOMOON, HOLTBURG_NOON_DOME, HOLTBURG_NOON_SUN],
   rows: [
     {
-      scene: 'holtburg-noon-dome', a: 'fx:skydetail', b: 'fx:skydetail-probe', expect: 'differs', minPctOver: SKYDETAIL_PROBE_MIN_PCT,
-      note: 'the patched dome program reaches the day frame (a patch that never applied leaves these identical)',
-    },
-    {
-      scene: 'holtburg-night-moons', a: 'fx:skydetail', b: 'fx:skydetail-probe', expect: 'differs', minPctOver: SKYDETAIL_NIGHT_PROBE_MIN_PCT,
-      note: 'the patched moon-disc program reaches the night frame (the star dome covers the base dome at night)',
-    },
-    {
       scene: 'holtburg-night-moons', b: 'fx:skydetail', expect: 'differs', minPctOver: SKYDETAIL_MOONS_MIN_PCT,
       note: 'the 1.5x baked moons (the no-moon row shows the dome alone moves nothing at night)',
     },
@@ -69,16 +54,11 @@ export const SKYDETAIL_TABLE: GfxExpectTable = {
       scene: 'holtburg-noon-sun', b: 'fx:skydetail', expect: 'differs', minPctOver: SKYDETAIL_SUN_MIN_PCT,
       note: 'the rebuilt sun (the dome alone moves nothing over the tolerance at noon)',
     },
-    {
-      scene: 'holtburg-noon-sun', a: 'fx:skydetail', b: 'fx:skydetail-probe', expect: 'differs', minPctOver: SKYDETAIL_PROBE_MIN_PCT,
-      note: 'the patched dome and sun programs reach the noon frame',
-    },
     { scene: 'holtburg-noon-sun', b: 'low', expect: 'any', note: 'Low with the rebuilt sun, for the look review' },
     { scene: 'holtburg-night-nomoon', b: 'fx:skydetail', expect: 'any', note: 'the dome alone at night: report only' },
     { scene: 'holtburg-noon-dome', b: 'fx:skydetail', expect: 'any', note: 'the smooth dithered dome: subtle by design, report only' },
     { scene: 'holtburg-night-moons', b: 'low', expect: 'any', note: 'Low with sky detail, for the look review' },
     { scene: 'holtburg-noon-dome', b: 'low', expect: 'any', note: 'Low with sky detail, for the look review' },
     { scene: 'dungeon', b: 'fx:skydetail', expect: 'identical', note: 'a sealed interior has no sky' },
-    { scene: 'dungeon', a: 'fx:skydetail', b: 'fx:skydetail-probe', expect: 'identical', note: 'nor does the probe reach a dungeon frame' },
   ],
 };

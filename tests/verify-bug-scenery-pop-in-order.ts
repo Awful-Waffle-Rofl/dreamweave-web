@@ -29,25 +29,19 @@
  * lands; blocks left behind hold no slot), and missed degrade levels retried
  * when their files land.
  *
- * The real-DAT walks (tools/probe-scenery-popin-order.ts) drive the shipped
- * streamer + scenery builder + degrade selection over all three eras' DATs.
+ * The real-DAT walks over the pooled instances (tools/probe-scenery-popin-order.ts) went with the pools (C3-sc): the world's scenery is acgl2's.
  */
-import { describe, it, expect, beforeAll, vi } from 'vitest';
-import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
-import * as THREE from 'three';
+import { TestGeometry, TestMaterial, TestNode, Vec3 } from './_harness/testNode.js';
+import { describe, it, expect, vi } from 'vitest';
 import { LandblockLoadScheduler, blockLoadScore, type LoadViewer } from '../packages/renderer/src/world/LandblockLoadScheduler.js';
 import { LandblockObjectStreamer, MAX_PREFETCH_BLOCK_FETCHES, type LandblockObjectStreamerDeps } from '../packages/renderer/src/world/LandblockObjectStreamer.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
-import { SceneryInstancer, type InstanceEntry } from '../packages/renderer/src/terrain/SceneryInstancer.js';
-import { SceneryInstancePool } from '../packages/renderer/src/terrain/SceneryInstancePool.js';
-import { DegradeLod, INVALID_DID, type DegradeChain } from '../packages/renderer/src/models/DegradeLod.js';
+import { DegradeLod, type DegradeChain } from '../packages/renderer/src/models/DegradeLod.js';
+import { INVALID_DID } from '@ac/world-geom/degrade.js';
 import { noteDatMiss, noteDatMissResolved, DAT_ARRIVAL_COALESCE_MS } from '@ac/dat-parser/streaming/DatMiss.js';
 import type { GfxObjLOD } from '@ac/dat-parser';
-import { DAT_PATHS, DAT_SETS_DIR, openDat } from './_harness/dat.js';
 import { DatClosure, type ClosureStore } from '../packages/renderer/src/dat/streaming/DatClosure.js';
 import { FetchPriority } from '../packages/renderer/src/dat/streaming/DatStore.js';
-import { runPopinWalk, walkPath, type WalkDats } from '../tools/probe-scenery-popin-order.js';
 
 const hex = (k: number) => k.toString(16);
 const B = 192;
@@ -106,20 +100,16 @@ function fakeNetStreamer() {
   const ready = new Set<number>();
   const calls: Array<{ key: number; urgent: boolean }> = [];
   const lands = new Map<number, () => void>();
-  const pool = () => ({ addBlock: () => {}, removeBlock: () => {}, setVisible: () => {} });
   const deps: LandblockObjectStreamerDeps = {
     cellDb: { getFileData: () => null },
-    addToScene: () => {}, removeFromScene: () => {}, setTerrainVisible: () => {},
-    instancer: { hasModel: () => false, getWorldBBox: () => null },
-    sceneryPool: pool(), staticsPool: pool(), buildingsPool: pool(),
-    envCells: { createCellMesh: () => null, getCellCollisionData: () => null, loadEnvCell: () => null },
-    setupModels: { createSetupMesh: () => null, loadSetupModel: () => null },
-    models: { createMesh: () => null, loadGfxObj: () => null },
-    degradeLod: { attachPart: () => false } as unknown as LandblockObjectStreamerDeps['degradeLod'],
+    envCells: { createCellAnchors: () => null, getCellCollisionData: () => null, loadEnvCell: () => null },
+    setupModels: { loadSetupModel: () => null },
+    models: { loadGfxObj: () => null },
+    degradeLod: {},
     collision: new DungeonCollision(),
     objectPhysics: () => null,
     warn: { warn: () => {} },
-    onCollisionMeshesChanged: () => {},
+    
     loadRadius: 8,
     budgetMs: 1e9,
     blockData: {
@@ -230,121 +220,10 @@ const PLANT_CHAIN: DegradeChain = {
   infoId: 0x11000aaa,
   degrades: [lodEntry(PLANT, 0, 10, 20), lodEntry(PLANT_L1, 10, 20, 40), lodEntry(INVALID_DID, 3.4e38, 3.4e38, 3.4e38)],
   levelIds: [PLANT, PLANT_L1, INVALID_DID],
-  sortCenter: new THREE.Vector3(),
+  sortCenter: new Vec3(),
 };
-const box = () => { const g = new THREE.Group(); g.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial())); return g; };
+const box = () => { const g = new TestNode(); g.add(new TestNode(new TestGeometry(1, 1, 1), new TestMaterial())); return g; };
 const arrive = async () => { noteDatMissResolved(); await new Promise((r) => setTimeout(r, DAT_ARRIVAL_COALESCE_MS + 20)); };
 
 describe('BUG.scenery-pop-in-order — a degrade level whose GfxObj missed draws once its files land', () => {
-  it('pooled scenery: the level-1 instances draw after the miss resolves (were hidden for the family\'s life)', async () => {
-    let l1Resident = false;
-    const createMesh = vi.fn((id: number) => {
-      if (id === PLANT_L1 && !l1Resident) { noteDatMiss(); return null; }
-      return box();
-    });
-    const lod = new DegradeLod(null);
-    lod.setPrefs({ degradeDistance: 0, adaptiveDegrade: false, adaptiveDegradeBias: 0 });
-    lod.setChain(PLANT, PLANT_CHAIN);
-    const inst = new SceneryInstancer({ createMesh }, { loadSetupModel: () => null });
-    const meshes = new Set<THREE.InstancedMesh>();
-    const pool = new SceneryInstancePool(inst, 'scn', (m) => meshes.add(m as THREE.InstancedMesh), (m) => meshes.delete(m as THREE.InstancedMesh), { lod, landCells: false });
-    pool.updateLod(new THREE.Vector3(0, 0, 0));
-    const at = (x: number): InstanceEntry => ({ objId: PLANT, matrix: new THREE.Matrix4().makeTranslation(x, 0, 0) });
-    pool.addBlock(1, [at(5), at(15)]); // 5 m → level 0, 15 m → level 1
-    const drawn = () => [...meshes].filter(m => m.visible).reduce((n, m) => n + m.count, 0);
-    expect(drawn()).toBe(1); // the level-1 plant is missing while its GfxObj is not resident
-    l1Resident = true;
-    await arrive();
-    pool.updateLod(new THREE.Vector3(0, 0, 0));
-    expect(drawn()).toBe(2);
-  });
-
-  it('whole DATs (no miss): a level with no meshes stays cached as none (no retry churn)', () => {
-    const createMesh = vi.fn((id: number) => (id === PLANT_L1 ? null : box()));
-    const lod = new DegradeLod(null);
-    lod.setPrefs({ degradeDistance: 0, adaptiveDegrade: false, adaptiveDegradeBias: 0 });
-    lod.setChain(PLANT, PLANT_CHAIN);
-    const inst = new SceneryInstancer({ createMesh }, { loadSetupModel: () => null });
-    const pool = new SceneryInstancePool(inst, 'scn', () => {}, () => {}, { lod, landCells: false });
-    pool.updateLod(new THREE.Vector3(0, 0, 0));
-    pool.addBlock(1, [{ objId: PLANT, matrix: new THREE.Matrix4().makeTranslation(15, 0, 0) }]);
-    const calls = createMesh.mock.calls.filter(([id]) => id === PLANT_L1).length;
-    pool.updateLod(new THREE.Vector3(0, 0, 0.1));
-    pool.updateLod(new THREE.Vector3(0, 0, 0.2));
-    expect(createMesh.mock.calls.filter(([id]) => id === PLANT_L1).length).toBe(calls);
-  });
-
-  it('per-object parts (DegradeLod.holderFor): a missed level is built when its files land', async () => {
-    let l1Resident = false;
-    const lod = new DegradeLod(null);
-    lod.setPrefs({ degradeDistance: 0, adaptiveDegrade: false, adaptiveDegradeBias: 0 });
-    lod.setChain(PLANT, PLANT_CHAIN);
-    const scene = new THREE.Scene();
-    const obj = new THREE.Group();
-    const part = new THREE.Group();
-    part.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1)));
-    obj.add(part);
-    obj.position.set(15, 0, 0);
-    scene.add(obj);
-    scene.updateMatrixWorld(true);
-    lod.attachPart(part, PLANT, (id) => { if (id === PLANT_L1 && !l1Resident) { noteDatMiss(); return null; } return box(); }, obj);
-    const viewer = new THREE.Vector3(0, 0, 0);
-    lod.updateParts(viewer, scene);
-    const visibleLod1 = () => part.children.some(c => c.name === 'lod_1' && c.visible);
-    expect(visibleLod1()).toBe(false);
-    l1Resident = true;
-    await arrive();
-    lod.updateParts(viewer, scene);
-    expect(visibleLod1()).toBe(true);
-  });
 });
-
-// ── real-DAT walks, all three eras ────────────────────────────────────────
-
-const ERAS: Array<{ era: string; portal: string; cell: string; ac1999?: boolean }> = [
-  { era: 'end of retail', portal: DAT_PATHS.portal, cell: DAT_PATHS.cell },
-  { era: 'Dark Majesty (classic-dereth-1.1)', portal: resolve(DAT_SETS_DIR, 'classic-dereth-1.1', 'client_portal.dat'), cell: resolve(DAT_SETS_DIR, 'classic-dereth-1.1', 'client_cell_1.dat') },
-  { era: 'AC1999', portal: resolve(DAT_SETS_DIR, 'ac1999-retail', 'portal.dat'), cell: resolve(DAT_SETS_DIR, 'ac1999-retail', 'cell.dat'), ac1999: true },
-];
-
-for (const e of ERAS) {
-  describe.skipIf(!existsSync(e.portal) || !existsSync(e.cell))(`BUG.scenery-pop-in-order — running east out of Holtburg over the real DATs (${e.era})`, () => {
-    let dats: WalkDats;
-    beforeAll(async () => {
-      dats = { portalDb: openDat(e.portal), cellDb: openDat(e.cell) };
-      if (e.ac1999) {
-        const { ac1999PortalOverlay, ac1999CellOverlay } = await import('../packages/dat-parser/src/era1999/Ac1999Overlay.js');
-        if (!dats.portalDb.overlayKind) dats.portalDb.setOverlay(ac1999PortalOverlay());
-        if (!dats.cellDb.overlayKind) dats.cellDb.setOverlay(ac1999CellOverlay());
-      }
-    });
-
-    it('whole DATs: every object draws exactly when retail draws it (the order change adds nothing, holds nothing back)', async () => {
-      const r = await runPopinWalk(dats, { ...walkPath('east'), net: null });
-      expect(r.objectsSeen).toBeGreaterThan(2000);
-      expect(r.late).toHaveLength(0);
-      expect(r.neverDrawn).toBe(0);
-    }, 120_000);
-
-    it('streamed (4 s per block, 2 at a time, 10 m/s): before, hundreds of objects popped in late; after, none', async () => {
-      const net = { latencyS: 4, concurrency: 2 };
-      const before = await runPopinWalk(dats, { ...walkPath('east'), net, legacy: true });
-      const after = await runPopinWalk(dats, { ...walkPath('east'), net });
-      expect(before.late.length).toBeGreaterThan(150);
-      expect(after.late).toHaveLength(0);
-      expect(after.neverDrawn).toBe(0);
-      // the first prefetch fetch: the block behind before, the block ahead after
-      expect(hex(before.fetchOrder[0])).toBe('a7b4');
-      expect(hex(after.fetchOrder[0])).toBe('abb4');
-    }, 120_000);
-
-    it('fast travel: the arrival area is not starved by the fetches left behind (Holtburg → 0xDA55 halfway)', async () => {
-      const net = { latencyS: 4, concurrency: 2 };
-      const before = await runPopinWalk(dats, { ...walkPath('teleport'), net, legacy: true });
-      const after = await runPopinWalk(dats, { ...walkPath('teleport'), net });
-      expect(after.late.length).toBeLessThan(before.late.length);
-      expect(after.lateNear).toBe(0);
-      expect(after.neverDrawn).toBe(0);
-    }, 120_000);
-  });
-}

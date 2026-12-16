@@ -1,0 +1,277 @@
+/**
+ * The sun-shadow near cascade: its depth map, the casters drawn into it and the receiver state (M6; the host turns it on per frame, nothing here runs without it).
+ *
+ * acgl2 OWNS the map: a DEPTH_COMPONENT24 texture and its depth-only framebuffer, allocated by the first `drawCasters` and reallocated when the host's size changes. The host fits
+ * the cascade (it says WHERE the map sits: packages/world-geom/src/shadowFit.ts) and hands, per frame,
+ *  - `drawCasters`: the map's size and the world -> map matrix (world to [0,1]^3, depth included). The map is cleared, then the casters of `world.casters` (PartCaster.ts, NEAR
+ *    cascade) that touch the light's box are drawn into it depth-only;
+ *  - `setReceiver`: the same matrix, the sun direction, the strength, the normal offset (m) and the depth bias, which the `land` and `mesh` programs sample (shaders/shadow.ts)
+ *    against the map. The receiver state is program uniforms, not a uniform block. `texture` is an override for a caller that drew into a map of its own (the GL smoke).
+ *
+ * Nothing allocates per frame once the record list has reached its working size and the map exists.
+ */
+import type { GlStateCache } from '../gl/GlStateCache.js';
+import type { LinkedProgram, ProgramSet } from '../gl/ProgramSet.js';
+import { TEX_UNIT_SHADOW } from '../gl/Units.js';
+import { Frustum } from '../world/Frustum.js';
+import { CASCADE_NEAR, SURF_CLIP, SURF_NO_CAST } from '../world/PartCaster.js';
+import type { World } from '../world/World.js';
+import { REC_INTS } from './Executor.js';
+import { PIPE_SHADOW, PIPE_SHADOW_CLIP } from './Pipelines.js';
+
+export interface ShadowReceiverInput {
+  /** Override: a depth texture the caller drew into itself (compare mode left to the sampler object this class binds). Absent: the map `drawCasters` filled. */
+  texture?: WebGLTexture;
+  /** World -> map [0,1]^3, column-major f64 (the host's fit). */
+  map: ArrayLike<number>;
+  /** Unit vector toward the sun, world space (the cascade's own sun). */
+  sun: ArrayLike<number>;
+  strength: number;
+  /** Normal offset in metres and depth bias in map depth units (the fit's constants times the cascade's texel and depth range). */
+  offset: number;
+  bias: number;
+}
+
+export interface ShadowStats { casters: number; inBox: number; records: number; clipRecords: number; recordsGrown: number }
+
+/** The programs that sample the shadow map (the land and mesh fragment shaders; `mesh` is also built in a multi-draw variant, which keeps its own name). */
+const RECEIVER_PROGRAMS: readonly string[] = ['land', 'mesh', 'meshMulti', 'meshFade', 'meshMultiFade', 'meshSway', 'meshMultiSway', 'meshFadeSway', 'meshMultiFadeSway']; // the variants of `mesh` receive too: a fading or swaying part keeps its shadow (`cellFade` has no shadow include)
+
+const IDENTITY = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+
+export class ShadowPass {
+  list = new Int32Array(REC_INTS * 2048);
+  count = 0;
+  readonly stats: ShadowStats = { casters: 0, inBox: 0, records: 0, clipRecords: 0, recordsGrown: 0 };
+  private readonly frustum = new Frustum();
+  private readonly lightVP = new Float64Array(16);
+  private readonly rel = new Float32Array(16);
+  private readonly recvMat = new Float32Array(16);
+  private readonly recvA = new Float32Array(4);
+  private readonly recvSun = new Float32Array(3);
+  private placeholder: WebGLTexture | null = null;
+  private sampler: WebGLSampler | null = null;
+  /** The near cascade's map (a depth texture and the depth-only framebuffer it is attached to), or null before the first `ensureMap`. */
+  private mapTex: WebGLTexture | null = null;
+  private mapFb: WebGLFramebuffer | null = null;
+  private mapSide = 0;
+  private locs = new Map<WebGLProgram, { mat: WebGLUniformLocation | null; a: WebGLUniformLocation | null; sun: WebGLUniformLocation | null }>();
+  private lightLoc: WebGLUniformLocation | null = null;
+  private lightLocFor: WebGLProgram | null = null;
+  /** V5: the lazily compiled foliage-sway set (Acgl2.swayProgramsReady), set only while the sway is the program in use: its `shadowSway` is then the caster, and its mesh variants receive. */
+  private swayPrograms: ProgramSet | null = null;
+  private on = false;
+  private applied = -1;
+  /** V4: the lazily compiled fade variants (Acgl2.fadeProgramsReady) live in their own set; the receiver state must reach them too. */
+  private fadePrograms: ProgramSet | null = null;
+  private tex: WebGLTexture | null = null;
+  private readonly offA = new Float32Array(4);
+
+  constructor(private readonly gl: WebGL2RenderingContext, private readonly cache: GlStateCache, private readonly programs: ProgramSet) {
+    this.makeObjects();
+  }
+
+  private makeObjects(): void {
+    const gl = this.gl;
+    const t = gl.createTexture()!;
+    this.cache.bindTexture2D(TEX_UNIT_SHADOW, t);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, 1, 1);
+    const s = gl.createSampler()!;
+    gl.samplerParameteri(s, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.samplerParameteri(s, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.samplerParameteri(s, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.samplerParameteri(s, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.samplerParameteri(s, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
+    gl.samplerParameteri(s, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL);
+    gl.bindSampler(TEX_UNIT_SHADOW, s);
+    this.placeholder = t; this.sampler = s;
+    this.gl.bindSampler(TEX_UNIT_SHADOW, null);
+    this.cache.note(10);
+  }
+
+  /** The near map's side in texels (0 before the first `ensureMap`). */
+  get mapSize(): number { return this.mapSide; }
+  /** The map's framebuffer (depth attachment only), or null before the first `ensureMap`. */
+  get mapFramebuffer(): WebGLFramebuffer | null { return this.mapFb; }
+  /** The map's depth texture, or null before the first `ensureMap`. */
+  get mapTexture(): WebGLTexture | null { return this.mapTex; }
+
+  /**
+   * Make sure the map exists at `size` x `size` (allocate it, or reallocate on a size change). False when the size is unusable or the framebuffer is not complete (the map is then
+   * freed: the host draws no shadow). Leaves the new framebuffer as the cache's draw framebuffer.
+   */
+  ensureMap(size: number): boolean {
+    if (!(size >= 1) || !Number.isFinite(size)) return false;
+    const side = Math.floor(size);
+    if (this.mapTex !== null && this.mapFb !== null && this.mapSide === side) return true;
+    this.freeMap();
+    const gl = this.gl;
+    const t = gl.createTexture(), fb = gl.createFramebuffer();
+    if (!t || !fb) { if (t) gl.deleteTexture(t); if (fb) gl.deleteFramebuffer(fb); return false; }
+    this.cache.bindTexture2D(TEX_UNIT_SHADOW, t);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, side, side);
+    this.cache.bindDrawFramebuffer(fb);
+    gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, t, 0);
+    gl.drawBuffers([gl.NONE]);
+    // readBuffer acts on the READ binding: point it at the map's framebuffer for the call, then back to the default (leaving the default framebuffer's read buffer at NONE would make every later readPixels return zeros).
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fb);
+    gl.readBuffer(gl.NONE);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+    const ok = gl.checkFramebufferStatus(gl.DRAW_FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    this.cache.note(6);
+    if (!ok) { this.cache.bindTexture2D(TEX_UNIT_SHADOW, this.placeholder); gl.deleteFramebuffer(fb); gl.deleteTexture(t); return false; }
+    this.mapTex = t; this.mapFb = fb; this.mapSide = side;
+    return true;
+  }
+
+  /** Free the map (its texture is taken off the shadow unit first, so the cache never names a deleted object; `dispose` skips that: the context may be a new one). */
+  freeMap(rebind = true): void {
+    if (this.mapTex === null && this.mapFb === null) { this.mapSide = 0; return; }
+    const gl = this.gl;
+    if (rebind) this.cache.bindTexture2D(TEX_UNIT_SHADOW, this.placeholder);
+    if (this.mapFb) gl.deleteFramebuffer(this.mapFb);
+    if (this.mapTex) gl.deleteTexture(this.mapTex);
+    if (this.tex === this.mapTex) this.tex = null;
+    this.mapTex = null; this.mapFb = null; this.mapSide = 0;
+    this.cache.note(1);
+  }
+
+  /** A new frame: no receiver until `setReceiver` says otherwise (a frame the host does not set one for samples nothing). */
+  beginFrame(): void { this.on = false; }
+
+  private bindUnit(tex: WebGLTexture | null): void {
+    this.cache.bindTexture2D(TEX_UNIT_SHADOW, tex ?? this.placeholder);
+    this.gl.bindSampler(TEX_UNIT_SHADOW, this.sampler);
+    this.cache.note(1);
+  }
+
+  private locsOf(p: LinkedProgram): { mat: WebGLUniformLocation | null; a: WebGLUniformLocation | null; sun: WebGLUniformLocation | null } {
+    let l = this.locs.get(p.handle);
+    if (!l) {
+      const gl = this.gl;
+      l = { mat: gl.getUniformLocation(p.handle, 'u_shMat'), a: gl.getUniformLocation(p.handle, 'u_shA'), sun: gl.getUniformLocation(p.handle, 'u_shSun') };
+      this.locs.set(p.handle, l);
+      this.cache.note(3); // the three getUniformLocation calls
+    }
+    return l;
+  }
+
+  /**
+   * The receiver of this frame's world draws (`r` null = none). `cam` is the frame's camera position: every position the shaders see is camera-relative, so the map
+   * matrix is applied after adding it back (f64 here, f32 on the GPU). Takes effect at the next `enterWorld`.
+   */
+  setReceiver(r: ShadowReceiverInput | null, cam: ArrayLike<number>): void {
+    this.on = r !== null;
+    this.applied = -1;
+    if (!r) return;
+    const m = r.map, o = this.recvMat;
+    for (let c = 0; c < 12; c++) o[c] = m[c]; // map * translate(cam): columns 0..2 are the map's, column 3 = map * (cam, 1)
+    for (let row = 0; row < 4; row++) o[12 + row] = m[row] * cam[0] + m[4 + row] * cam[1] + m[8 + row] * cam[2] + m[12 + row];
+    this.recvSun[0] = r.sun[0]; this.recvSun[1] = r.sun[1]; this.recvSun[2] = r.sun[2];
+    const a = this.recvA; a[0] = 1; a[1] = r.strength; a[2] = r.offset; a[3] = r.bias;
+    this.tex = r.texture ?? this.mapTex;
+  }
+
+  /** Before a world draw (opaque, alpha): the frame's receiver, or none when the frame set none. */
+  enterWorld(): void { this.enter(this.on); }
+  /** Before a draw that must not be shadowed (a viewport, a caller's own list): the receiver off. */
+  enterOff(): void { this.enter(false); }
+  /** The fade variants were (re)built: take them as receivers at the next enter. */
+  setFadePrograms(p: ProgramSet | null): void { this.fadePrograms = p; this.applied = -1; }
+  /** The program table now hands out different programs (the inline grade's twins, or the plain ones again): the receiver uniforms must be written to whichever ones are bound next. */
+  invalidate(): void { this.applied = -1; }
+
+  private enter(on: boolean): void {
+    this.bindUnit(on ? this.tex : null);
+    const want = on ? 1 : 0;
+    if (this.applied === want) return;
+    this.applied = want;
+    const gl = this.gl, a = this.recvA;
+    const off = this.offA; // u_shA.x 0: the shaders return the light untouched, the rest is never read
+    for (let k = 0; k < RECEIVER_PROGRAMS.length; k++) {
+      const p = this.programs.programs.get(RECEIVER_PROGRAMS[k]) ?? this.fadePrograms?.programs.get(RECEIVER_PROGRAMS[k]) ?? this.swayPrograms?.programs.get(RECEIVER_PROGRAMS[k]);
+      if (!p) continue;
+      const l = this.locsOf(p);
+      this.cache.useProgram(p.handle);
+      if (l.a) gl.uniform4fv(l.a, on ? a : off);
+      if (on) {
+        if (l.mat) gl.uniformMatrix4fv(l.mat, false, this.recvMat);
+        if (l.sun) gl.uniform3fv(l.sun, this.recvSun);
+      }
+      this.cache.note(on ? 3 : 1);
+    }
+  }
+
+  /** The caster program in use changed (V5: the sway set while the foliage switch is on and its variants are linked, null otherwise): `applyLight` targets it, and the receiver uniforms are sent again (a variant linked since has never had them). */
+  setSwayPrograms(p: ProgramSet | null): void { this.swayPrograms = p; this.applied = -1; }
+
+  /** After a pass that entered: the compare sampler must not stay on the unit, or any host texture three puts there would sample as a shadow map. */
+  leave(): void { this.gl.bindSampler(TEX_UNIT_SHADOW, null); this.cache.note(1); }
+
+  /**
+   * Build the caster draw list for the near cascade: opaque batches first, then the clip ones. `map` is world -> [0,1]^3, `cam` the camera position. Records go into
+   * `list` / `count`; `u_lightVP` is set on the shadow program. Returns the record count.
+   */
+  build(w: World, map: ArrayLike<number>, cam: ArrayLike<number>): number {
+    const st = this.stats;
+    st.casters = 0; st.inBox = 0; st.clipRecords = 0;
+    // clip = 2 * map.xyz - 1 (the map matrix is the ortho projection with the 0.5 bias folded in, w stays 1).
+    const v = this.lightVP;
+    for (let c = 0; c < 4; c++) {
+      const w3 = map[c * 4 + 3];
+      v[c * 4] = 2 * map[c * 4] - w3; v[c * 4 + 1] = 2 * map[c * 4 + 1] - w3; v[c * 4 + 2] = 2 * map[c * 4 + 2] - w3; v[c * 4 + 3] = w3;
+    }
+    this.frustum.setFromViewProj(IDENTITY, v);
+    const r = this.rel;
+    for (let c = 0; c < 3; c++) for (let row = 0; row < 4; row++) r[c * 4 + row] = v[c * 4 + row];
+    for (let row = 0; row < 4; row++) r[12 + row] = v[row] * cam[0] + v[4 + row] * cam[1] + v[8 + row] * cam[2] + v[12 + row];
+    const store = w.store, batches = store.batches, chains = store.chains, meshes = store.meshes, caster = store.batchCaster;
+    this.count = 0;
+    if (!caster) { st.records = 0; return 0; }
+    const cur = w.casters, fr = this.frustum;
+    for (let pass = 0; pass < 2; pass++) {
+      cur.begin(CASCADE_NEAR);
+      for (let i = cur.next(); i >= 0; i = cur.next()) {
+        if (pass === 0) st.casters++;
+        if (!fr.sphereVisible(w.cx[i], w.cy[i], w.cz[i], w.rad[i])) continue;
+        const ch = chains[w.chainOf[i]];
+        const mi = ch.levelMesh.length > 0 && ch.levelMesh[0] >= 0 ? ch.levelMesh[0] : ch.boundsMesh;
+        const m = mi >= 0 ? meshes[mi] : undefined;
+        if (!m) continue;
+        if (pass === 0) st.inBox++;
+        for (let row = m.batchStart; row < m.batchEnd; row++) {
+          const cls = caster.call(store, row);
+          if (cls === SURF_NO_CAST || (cls === SURF_CLIP) !== (pass === 1)) continue;
+          this.push(pass === 1 ? PIPE_SHADOW_CLIP : PIPE_SHADOW, pass === 1 ? batches.bucket[row] : -1, i, batches.slot[row], batches.first[row], batches.count[row]);
+          if (pass === 1) st.clipRecords++;
+        }
+      }
+    }
+    st.records = this.count;
+    return this.count;
+  }
+
+  private push(pipeline: number, bucket: number, part: number, slot: number, first: number, count: number): void {
+    const o = this.count * REC_INTS;
+    if (o + REC_INTS > this.list.length) { const g = new Int32Array(this.list.length * 2); g.set(this.list); this.list = g; this.stats.recordsGrown++; }
+    const l = this.list;
+    l[o] = pipeline; l[o + 1] = bucket; l[o + 2] = part; l[o + 3] = slot; l[o + 4] = first; l[o + 5] = count;
+    this.count++;
+  }
+
+  /** Set `u_lightVP` of the shadow program from the last `build` (the program must be linked). */
+  applyLight(): void {
+    const p = this.swayPrograms?.programs.get('shadowSway') ?? this.programs.get('shadow'); // the caster program the frame draws with (the foliage-sway variant while the switch is on and linked)
+    if (this.lightLocFor !== p.handle) { this.lightLoc = this.gl.getUniformLocation(p.handle, 'u_lightVP'); this.lightLocFor = p.handle; }
+    this.cache.useProgram(p.handle);
+    this.gl.uniformMatrix4fv(this.lightLoc, false, this.rel);
+    this.cache.note(2);
+  }
+
+  dispose(): void {
+    this.freeMap(false);
+    if (this.placeholder) this.gl.deleteTexture(this.placeholder);
+    if (this.sampler) this.gl.deleteSampler(this.sampler);
+    this.placeholder = null; this.sampler = null;
+  }
+}

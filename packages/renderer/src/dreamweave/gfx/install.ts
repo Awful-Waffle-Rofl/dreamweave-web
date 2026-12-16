@@ -1,58 +1,44 @@
 /**
  * Enhanced Graphics - the one install call main.ts makes (DreamWeave edition only).
  *
- * Follows the GfxController: while `active` is 'classic' nothing of the pipeline is attached (no
- * frame hook, no retail shader extension, no GPU targets), so Classic renders exactly as upstream.
- * On the first non-classic state it installs the shader extension and the frame hook; on the way
- * back to classic it removes both and frees every target. Changes apply synchronously inside the
- * subscribe callback, so a setPreset() takes effect on the very next SceneManager.render().
+ * Follows the GfxController: while `active` is 'classic' nothing of the pipeline is attached (no frame hook), so Classic renders
+ * exactly as upstream. On the first non-classic state it installs the frame hook; on the way back to classic it removes it.
+ * Changes apply synchronously inside the subscribe callback, so a setPreset() takes effect on the very next SceneManager.render().
  *
  * The frame-time shed is wired regardless of the preset: DynamicResolution asks it first, and the
  * controller's shed() returns false at 'classic', which leaves the resolution rules as they were.
  *
- * Wave B seam: the shader extension is the registry's scaffold (shaderRegistry.ts), whose first frame
- * hook sets its uniforms; the effect phases register through one GfxRuntime (runtime.ts), installed once
- * here, and hear the effects in force through one controller subscription fanned out to them
- * (NO_EFFECTS on the way back to Classic and on uninstall).
- *
- * Wave C: every controller state tells the registry which `{ effect }` steps compile (GfxState.chosenEffects,
- * the chosen preset plus overrides), and the programs are re-keyed only when the registry's cache key
- * actually changed. A shed changes `active`, never `chosenEffects`, so it never recompiles.
- *
- * Enhanced water seam: the fan-out also carries `chosenEffects` (onEffects's third argument) and emits when either set
- * changes, so a feature with its own per-material patch (water) compiles by the chosen preset like the registry does;
- * `runtime.shader.retailOnly` runs an extra render with the scaffold at its retail defaults.
+ * The effect phases register through one GfxRuntime (runtime.ts), installed once here, and hear the effects in force through one
+ * controller subscription fanned out to them (NO_EFFECTS on the way back to Classic and on uninstall). The fan-out also carries
+ * `chosenEffects` (onEffects's third argument) and emits when either set changes. Nothing here patches a retail program: acgl2 owns
+ * its shaders, so the old retail shader scaffold (a registry of GLSL steps spliced into the lit programs) is gone.
  */
-import type * as THREE from 'three';
-import { setRetailShaderExtension, type RetailShaderExtension } from '../../models/RetailLighting.js';
+import type { WorldCanvas } from '../../scene/WorldCanvas.js';
 import { GFX_DEBUG_HANDLE, NO_EFFECTS, type GfxController, type GfxState } from './contract.js';
 import { NULL_ENV, type GfxWorldEnv } from './env.js';
 import { GfxPipeline } from './GfxPipeline.js';
-import { installLights, setWeaponLightsEnabled } from './lights/index.js';
-import { setFillerSkipEnabled, setSetupLightsEnabled } from '../../effects/DatLightBudget.js';
-import { installLook } from './look/index.js';
-import { installPost } from './post/index.js';
 import { GfxDebugRegistry, GfxEffectsFanout, type GfxFeatureInstaller, type GfxRuntime } from './runtime.js';
-import { installShadows, installSunAim } from './shadows/index.js';
-import { installFoliage } from './foliage/index.js';
+import { installShadows, installSunAim } from '../acgl2/shadowHost.js';
+import { installGlow } from '../acgl2/glowHost.js';
+import { installDetailFade } from '../acgl2/detailFadeHost.js';
+import { installContactShadows } from '../acgl2/contactShadowHost.js';
+import { installMipChain } from '../acgl2/mipChainHost.js';
+import { installWater } from '../acgl2/waterHost.js';
+import { installFarShading } from '../acgl2/farShadingHost.js';
+import { installHemi } from '../acgl2/hemiHost.js';
+import { installFoliage } from '../acgl2/foliageHost.js';
+import { installHazeColour } from '../acgl2/hazeColourHost.js';
+import { installGrade } from '../acgl2/gradeHost.js';
 import { installSky } from './sky/index.js';
 import { installClearNights } from './sky/clearNights.js';
 import { installClouds } from './clouds/index.js';
 import { installSkyDetail } from './skydetail/index.js';
 import { installHaze } from './haze/index.js';
-import { installFarShading } from './farshading/index.js';
 import { installHorizon } from './horizon/index.js';
-import { installSmooth } from './smooth/index.js';
-import { installWater } from './water/index.js';
-import { createRetailShaderRegistry, type RetailShaderRegistry } from './shaderRegistry.js';
 
 /** The parts of SceneManager install touches (structural, so tests pass a plain object). */
 export interface GfxSceneHost {
-  scene: THREE.Scene;
-  camera: THREE.Camera;
-  frameHook: ((renderer: THREE.WebGLRenderer, draw: () => void) => void) | null;
-  /** The no-draw counterpart of frameHook (SceneManager.skipDraw): set and cleared with it. */
-  frameIdleHook?: (() => void) | null;
+  frameHook: ((renderer: WorldCanvas, draw: () => void) => void) | null;
   frameShed: { shed(): boolean; restore(): boolean } | null;
 }
 
@@ -63,17 +49,14 @@ export interface GfxInstallDeps {
   debugBag?: Record<string, unknown>;
   /** The world state effects read (main.ts: createGfxWorldEnv). Default NULL_ENV. */
   env?: GfxWorldEnv;
-  /** Test seams. */
-  setShaderExtension?: (fn: RetailShaderExtension | null, cacheKey?: string) => void;
+  /** Test seam. */
   pipeline?: GfxPipeline;
-  registry?: RetailShaderRegistry;
   /** The effect phases (default GFX_FEATURES). */
   features?: readonly GfxFeatureInstaller[];
 }
 
 export interface GfxInstallation {
   readonly pipeline: GfxPipeline;
-  readonly shader: RetailShaderRegistry;
   readonly runtime: GfxRuntime;
   /** Whether the pipeline is attached now (active is not 'classic'). */
   readonly attached: boolean;
@@ -85,103 +68,44 @@ export interface GfxInstallation {
 export const GFX_DEBUG_TOOLS = 'gfxDebug';
 
 export interface GfxDebugTools {
-  /** Force the shader scaffold's raw-light branch (gfx-ab `fx:raw`); see RetailShaderRegistry.debugForceRawLight. */
-  forceRawLight(on: boolean): void;
-  /** The scaffold uniforms as last set. */
-  scaffold(): { dwRawLight: number; dwCeiling: number };
-  /** Weapon lights on or off (gfx-ab `fx:lights-static`: the outdoor statics alone). On again at uninstall. */
-  weaponLights(on: boolean): void;
   /**
-   * Compile the direct share into every Enhanced program and turn it on with no step contributing (gfx-ab
-   * `fx:direct`; RetailShaderRegistry.debugForceDirect). Re-keys the programs while attached.
-   */
-  forceDirect(on: boolean): void;
-  /**
-   * A named switch (GFX_DEBUG_SWITCHES, plus whatever the phases register through GfxRuntime.debugSwitch).
+   * A named switch (whatever the phases register through GfxRuntime.debugSwitch).
    * Returns true when applied, false for an unknown name (never throws for one: gfx-ab fails loudly on false). A numeric
    * value (GfxRuntime.debugValue) takes a finite number and refuses anything else (false).
    */
   set(name: string, on: boolean | number): boolean;
   /**
-   * Every named report: `scaffold` and `shader` always, plus the phases' (GfxRuntime.debugInfo; Phase 4's
-   * per-cascade report is `shadows`, absent until it registers).
+   * Every named report the phases registered (GfxRuntime.debugInfo; the shadows report is `shadows`, absent until it registers).
    */
   info(): Record<string, unknown>;
 }
 
-/** The switches install.ts itself registers on `gfxDebug.set`. */
-export const GFX_DEBUG_SWITCHES = ['forceDirect', 'forceRawLight', 'weaponLights', 'luminousClassicCeiling'] as const;
-
 /**
- * The effect phases, in install order: Phase 1, Phase 2, Phase 3, Phase 4 and its High sun aim, Phase 5, cloud detail,
- * sky detail, the Veil night sky, clear nights (after the Veil: both read the star dome), the horizon ring, far haze, far
- * shading, the cut-out edges, then Enhanced water. The sun aim (shadows/sunAim.ts) turns the sun light toward the visible
- * disc right after the lamps read their daylight gain from the retail light, so the clouds' forward scatter, the water glint, the
- * High mirror and the world draw all see the disc. Far haze comes after every sky layer: its sky probe renders in its own
- * `before` and must see the sky as this frame draws it (the Veil shown, the retail dome hidden, the clouds thinned by clear
- * nights, haze/index.ts). The horizon ring comes right before far haze: haze's `before` reads farState.ringOuterM and
+ * The effect phases, in install order: shadows and their High sun aim, the lamp / torch glow gain, far shading, the hemisphere tint, the colour grade and HDR light ceiling, the Enhanced water level (E11), the full mip chain switch, the contact (blob) shadows, the detail-level
+ * dither fade, the foliage switch (wind sway and alpha-to-coverage edges), the haze colour tint, cloud detail, sky detail, the Veil night sky, clear
+ * nights (after the Veil: both read the star dome), the horizon ring, then far haze (reach only). The non-retail Enhanced
+ * effects acgl2 drops (post, look, the weapon lights, smooth, the water mirror) are gone; see
+ * docs/acgl2-dropped-enhanced.md. The horizon ring comes right before far haze: haze's `before` reads farState.ringOuterM and
  * farState.ringDrawnM, so the ring publishes this frame's values first and haze never runs a frame behind them. Install order
  * alone does not keep the fog off a dropped ring: haze's ease takes 1 s. What does is ringDrawnM: when a teleport drops the
  * ring, both values are null in the same frame and haze snaps its fog end in to its goal and re-applies the fog at once
  * (haze/index.ts, SkyboxRenderer.reapplyFog). The ring does read what haze writes in `before`, one frame late:
  * farState.fogGoalM and fogGoalRingM decide when a shed ring may hide (horizon/index.ts), which is why its shed check also
  * requires fogGoalRingM to be null (on the first shed frame it still holds last frame's ring).
- * Water is LAST so its frame hook (the High mirror) runs after every other phase has set up the frame, far haze's camera
- * far plane included.
  */
-export const GFX_FEATURES: readonly GfxFeatureInstaller[] = [installLook, installPost, installLights, installShadows, installSunAim, installSmooth, installClouds, installSkyDetail, installSky, installClearNights, installHorizon, installHaze, installFarShading, installFoliage, installWater];
+export const GFX_FEATURES: readonly GfxFeatureInstaller[] = [installShadows, installSunAim, installGlow, installFarShading, installHemi, installGrade, installWater, installMipChain, installContactShadows, installDetailFade, installFoliage, installHazeColour, installClouds, installSkyDetail, installSky, installClearNights, installHorizon, installHaze];
 
 export function installEnhancedGraphics(deps: GfxInstallDeps): GfxInstallation {
   const { sceneManager: host, controller } = deps;
-  const setExt = deps.setShaderExtension ?? setRetailShaderExtension;
   const worldEnv = deps.env ?? NULL_ENV;
   const env = (): GfxWorldEnv => worldEnv;
-  const pipeline = deps.pipeline ?? new GfxPipeline({
-    scene: () => host.scene, camera: () => host.camera, state: () => controller.get(), env,
-  });
-  const registry = deps.registry ?? createRetailShaderRegistry();
-  const hook = (renderer: THREE.WebGLRenderer, draw: () => void): void => pipeline.renderFrame(renderer, draw);
-  const idleHook = (): void => pipeline.idle();
+  const pipeline = deps.pipeline ?? new GfxPipeline({ state: () => controller.get(), env });
+  const hook = (renderer: WorldCanvas, draw: () => void): void => pipeline.renderFrame(renderer, draw);
   const fanout = new GfxEffectsFanout(env);
   const debug = new GfxDebugRegistry();
   let attached = false;
-  /** The cache key last installed while attached ('' when detached). */
-  let installedKey = '';
-  /** While attached: install the extension again if, and only if, the registry's key changed. */
-  const rekey = (): void => {
-    if (!attached) return;
-    const key = registry.cacheKey();
-    if (key === installedKey) return;
-    installedKey = key;
-    setExt(registry.extension(), key);
-  };
-
-  // The scaffold's uniforms come first in every Enhanced frame, before any phase's hook. After the frame
-  // they go back to the defaults: they are shared by every Enhanced retail program, and a retail-lit draw
-  // outside this frame (the main-thread portal-space renderer while the world draw is skipped) must take
-  // the retail line, not this frame's raw branch and ceiling.
-  pipeline.addFrameHook({ id: 'scaffold', before: (ctx) => registry.updateScaffold(ctx), after: () => registry.resetScaffold() });
-
   const runtime: GfxRuntime = {
     pipeline,
-    shader: {
-      add(step) {
-        const remove = registry.add(step);
-        // A compiled step added or removed while attached changes the program set: re-key every retail program.
-        rekey();
-        return () => { remove(); rekey(); };
-      },
-      retailOnly<T>(fn: () => T): T {
-        const sc = registry.scaffold;
-        const saved = [sc.dwRawLight.value, sc.dwCeiling.value, sc.dwDirectOn.value, sc.dwLumClassic.value] as const;
-        registry.resetScaffold();
-        try {
-          return fn();
-        } finally {
-          [sc.dwRawLight.value, sc.dwCeiling.value, sc.dwDirectOn.value, sc.dwLumClassic.value] = saved;
-        }
-      },
-    },
     env,
     state: () => controller.get(),
     onEffects: (fn) => fanout.subscribe(fn),
@@ -191,54 +115,27 @@ export function installEnhancedGraphics(deps: GfxInstallDeps): GfxInstallation {
   };
 
   const follow = (s: GfxState): void => {
-    registry.setCompiled(s.chosenEffects);
     const want = s.active !== 'classic';
     if (want !== attached) {
       attached = want;
       if (want) {
-        installedKey = registry.cacheKey();
-        setExt(registry.extension(), installedKey);
         host.frameHook = hook;
-        host.frameIdleHook = idleHook;
       } else {
-        installedKey = '';
         try {
           fanout.emit(NO_EFFECTS); // features undo their side effects first
         } finally {
           if (host.frameHook === hook) host.frameHook = null;
-          if (host.frameIdleHook === idleHook) host.frameIdleHook = null;
-          setExt(null);
-          registry.resetScaffold();
           pipeline.dispose();
         }
         return;
       }
     }
-    rekey(); // the chosen effects changed what compiles (a shed never does)
     if (attached) fanout.emit(s.effects, s.chosenEffects);
   };
-
-  const forceDirect = (on: boolean): void => { registry.debugForceDirect = on === true; rekey(); };
-  debug.addSwitch('forceDirect', forceDirect);
-  debug.addSwitch('forceRawLight', (on) => { registry.debugForceRawLight = on; });
-  debug.addSwitch('weaponLights', (on) => setWeaponLightsEnabled(on));
-  debug.addSwitch('luminousClassicCeiling', (on) => { registry.debugLuminousHdr = !on; });
-  debug.addInfo('scaffold', () => ({
-    dwRawLight: registry.scaffold.dwRawLight.value, dwCeiling: registry.scaffold.dwCeiling.value, dwDirectOn: registry.scaffold.dwDirectOn.value,
-    dwLumClassic: registry.scaffold.dwLumClassic.value,
-  }));
-  debug.addInfo('shader', () => ({
-    ids: registry.ids, compiled: registry.compiledIds, cacheKey: registry.cacheKey(), installedKey: installedKey || null,
-    forceRawLight: registry.debugForceRawLight, forceDirect: registry.debugForceDirect,
-  }));
 
   for (const install of deps.features ?? GFX_FEATURES) install(runtime);
 
   const debugTools: GfxDebugTools = {
-    forceRawLight(on) { registry.debugForceRawLight = on; },
-    weaponLights(on) { setWeaponLightsEnabled(on); },
-    scaffold: () => ({ dwRawLight: registry.scaffold.dwRawLight.value, dwCeiling: registry.scaffold.dwCeiling.value }),
-    forceDirect,
     set: (name, on) => debug.set(name, on),
     info: () => debug.info(),
   };
@@ -253,7 +150,6 @@ export function installEnhancedGraphics(deps: GfxInstallDeps): GfxInstallation {
 
   return {
     pipeline,
-    shader: registry,
     runtime,
     get attached() { return attached; },
     uninstall() {
@@ -262,9 +158,6 @@ export function installEnhancedGraphics(deps: GfxInstallDeps): GfxInstallation {
       if (host.frameShed) host.frameShed = null;
       if (deps.debugBag && deps.debugBag[GFX_DEBUG_HANDLE] === controller) delete deps.debugBag[GFX_DEBUG_HANDLE];
       if (deps.debugBag && deps.debugBag[GFX_DEBUG_TOOLS] === debugTools) delete deps.debugBag[GFX_DEBUG_TOOLS];
-      setWeaponLightsEnabled(true);
-      setSetupLightsEnabled(true);
-      setFillerSkipEnabled(true);
     },
   };
 }

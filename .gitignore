@@ -44,6 +44,9 @@ verification/density/
 # Phase 0 playtest gate failure dumps (tools/playtest/phase0-gate.ts)
 verification/playtest/
 
+# tools/acgl2-live-twin.sh runs (pixel-twin.json + PNGs)
+runs-acgl2/
+
 # tools/dw-local-stream-sweep.ts runs (misses.json + screenshots)
 verification/local-stream-sweep/
 
@@ -54,3 +57,7 @@ prof-*.json
 **/shots.jsonl
 **/sidecar.log
 **/sidecar.stdout
+
+# acgl2-verify staging (tools/acgl2-verify-stage.sh): the parent tree for a live A/B job, never committed
+ab-parent.tgz
+ab-parent.sha

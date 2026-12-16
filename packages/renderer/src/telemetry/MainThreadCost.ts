@@ -14,8 +14,6 @@
  *    on arrival), the two main-thread paths that run outside frameStep.
  *    Promise continuations a handler schedules run after it returns and are
  *    not in its time (they show in the long tasks).
- *  - ProgramCreationCounter: WebGL programs three.js created, to catch
- *    programs thrown away and rebuilt (each one is a shader compile + link).
  */
 
 /** frameStep's phases, in the order they run (main.ts). A phase may be marked more than once a frame. */
@@ -29,7 +27,7 @@ export const FRAME_PHASES = [
   'ub',       // UtilityBelt's tick
   'mag',      // Mag-Tools' tick
   'physics',  // building-collision refresh, input, movement, MoveTo, range checks, ground, jump / fall
-  'sweep',    // ResourceSweep: unused pooled meshes / materials / textures released
+  'sweep',    // retired (C14z: ResourceSweep is gone; the phase stays in the list so the recorded phase order is unchanged and always reads 0)
   'anim',     // object maintenance, creature animation, building shells
   'sync',     // movement sync to the server
   'camera',   // the camera rig and its collision sweeps
@@ -214,33 +212,6 @@ export function connectionEventOp(e: { type: string; data?: unknown }): string {
 }
 
 /**
- * WebGL programs three.js created: its WebGLPrograms list (renderer.info.programs, the
- * array acquireProgram pushes a NEW program onto; a cached one is only re-counted) gets a
- * counting push. sample() re-hooks after a context restore replaced the list.
- */
-export class ProgramCreationCounter {
-  created = 0;
-  private hooked: unknown[] | null = null;
-
-  /** `onCreate`: each new program (CompileTrace.noteProgram). */
-  constructor(private readonly onCreate?: (program: unknown, existing: readonly unknown[]) => void) {}
-
-  sample(info: { programs?: unknown[] | null } | null | undefined): number {
-    const list = info?.programs;
-    if (Array.isArray(list) && list !== this.hooked) {
-      this.hooked = list;
-      const push = list.push;
-      list.push = (...items: unknown[]): number => {
-        this.created += items.length;
-        if (this.onCreate) for (const p of items) { try { this.onCreate(p, list); } catch { /* diagnostics never break a draw */ } }
-        return push.apply(list, items);
-      };
-    }
-    return this.created;
-  }
-}
-
-/**
  * TELEM.first-minute-after-cover-programs (2026-11-30) — WHICH programs the
  * cover-time warm (scene/RendererWarmup.ts) misses. Production after
  * TELEM.first-minute-cover-split: 58 programs created after the cover on an
@@ -386,39 +357,11 @@ export interface CompileTraceFrame {
   renderMs: number;
   /** "<shaderName>:<cacheKey hash>" per program created since the previous frame ended; "~" marks one created outside frameStep. */
   programs: string[];
-  /**
-   * For each program created inside a draw (CompileTrace.wrapRenderer): what
-   * was being drawn, and how its key differs from the nearest live program of
-   * the same material class (comma-field index: that program's value → this one's).
-   */
-  details?: CompileTraceDetail[];
   /** The portal-space cover was up / the world draw was skipped under it / the teleport animation state / the warm's phase. */
   covered: boolean;
   worldHidden: boolean;
   tunnelState: number;
   warm: string;
-}
-
-export interface CompileTraceDetail {
-  program: string;
-  /** The object drawn: name (or type), then its parents up to the scene, nearest first. */
-  object: string;
-  parents: string[];
-  objectFlags: string;
-  /** The material: class, name, and the inputs three.js keys programs on. */
-  material: string;
-  materialFlags: Record<string, unknown>;
-  /** Whether a RendererWarmup cover job compiled this material at some point (false: it arrived after, or never hung in the scene). */
-  warmed: boolean | null;
-  /** The key fields that differ from the nearest live program of the same class: [index, theirs, ours]. */
-  keyDiff: Array<[number, string, string]> | null;
-  /**
-   * PERF.p1-warm-timeline (debug pages, CompileTrace.materialInfo set): the
-   * material's RendererWarmup programSignature (fnv1a) and where its object
-   * hangs (server object, env cell, or static).
-   */
-  signature?: string;
-  ancestry?: string;
 }
 
 /** FNV-1a of a string, 8 hex digits (a program's cache key, short). */
@@ -435,122 +378,25 @@ export function fnv1a(s: string): string {
  * the programs created in it, and with what covered the screen. Kept on the
  * page (window.__ac.compileTrace) for live probes; nothing is sent.
  */
-interface THREE_Like { name?: string; type?: string; parent?: THREE_Like | null }
-
 export class CompileTrace {
   readonly frames: CompileTraceFrame[] = [];
   private pending: string[] = [];
-  private pendingDetails: CompileTraceDetail[] = [];
   private inFrame = false;
-  /** The draw three.js is in (wrapRenderer), so a program it creates names its object. */
-  private draw: { object: unknown; material: unknown } | null = null;
-  /** Answers CompileTraceDetail.warmed (RendererWarmup.compiledMaterial). */
-  warmedMaterial: ((m: unknown) => boolean) | null = null;
   /** TELEM.first-minute-after-cover-programs — each program's kind, for the first_minute report (main.ts). */
   kinds: ProgramKindLog | null = null;
-  /** PERF.p1-warm-timeline - debug pages only: a created program's material signature and object ancestry (CompileTraceDetail). */
-  materialInfo: ((object: unknown, material: unknown) => { signature: string; ancestry: string }) | null = null;
 
   constructor(private readonly longFrameMs = 250, private readonly keep = 80) {}
 
-  /**
-   * Wrap the renderer's per-draw entry (WebGLRenderer.renderBufferDirect,
-   * which renderObject calls through `_this`, just before setProgram) so a
-   * program created by a draw is attributed to that object and material.
-   */
-  wrapRenderer(renderer: { renderBufferDirect: (...args: never[]) => unknown }): void {
-    const r = renderer as unknown as { renderBufferDirect: (...args: unknown[]) => unknown };
-    const inner = r.renderBufferDirect;
-    if ((inner as { compileTraced?: boolean }).compileTraced) return;
-    // PERF.mirror-wrapper-lean — per draw: one reused record, not a new object each call.
-    const rec: { object: unknown; material: unknown } = { object: null, material: null };
-    const wrapped = (...args: unknown[]): unknown => {
-      rec.material = args[3]; rec.object = args[4];
-      this.draw = rec;
-      try { return inner.apply(renderer, args); } finally { this.draw = null; }
-    };
-    (wrapped as { compileTraced?: boolean }).compileTraced = true;
-    r.renderBufferDirect = wrapped;
-  }
-
-  noteProgram(program: unknown, existing: readonly unknown[] = []): void {
+  /** One program linked (the world canvas's link hook, see feedCompileTraceFromWorld): a trace label, and the program's kind for the first_minute log. */
+  noteProgram(program: unknown): void {
     const p = program as { type?: unknown; name?: unknown; cacheKey?: unknown } | null;
     // three.js's shaderType (the material class, e.g. MeshBasicMaterial), else its
     // shaderName (the material's name, usually ''): 2026-10-22's "custom" programs were unnamed materials.
     const name = typeof p?.type === 'string' && p.type ? p.type
       : typeof p?.name === 'string' && p.name ? p.name : 'custom';
     const key = typeof p?.cacheKey === 'string' ? fnv1a(p.cacheKey) : '?';
-    const label = `${this.inFrame ? '' : '~'}${name}:${key}`;
-    this.pending.push(label);
-    if (this.draw) this.pendingDetails.push(this.describe(label, p, existing));
-    if (this.kinds) {
-      const d = this.draw;
-      let warmed: boolean | null = null;
-      try { warmed = d?.material && this.warmedMaterial ? this.warmedMaterial(d.material) : null; } catch { /* ignore */ }
-      this.kinds.note(programKindLabel(p, warmed), d?.object && typeof d.object === 'object' ? d.object : null);
-    }
-  }
-
-  private describe(label: string, p: { type?: unknown; cacheKey?: unknown } | null, existing: readonly unknown[]): CompileTraceDetail {
-    const o = this.draw!.object as THREE_Like | null;
-    const m = this.draw!.material as Record<string, unknown> | null;
-    const nm = (x: THREE_Like | null) => (x ? (x.name || x.type || '?') : '?');
-    const parents: string[] = [];
-    for (let q = o?.parent ?? null, i = 0; q && i < 8; q = q.parent ?? null, i++) parents.push(nm(q));
-    const geo = (o as { geometry?: { attributes?: Record<string, { itemSize?: number }>; morphAttributes?: Record<string, unknown> } } | null)?.geometry;
-    const objectFlags = [
-      o?.type ?? '?', (o as { isInstancedMesh?: boolean })?.isInstancedMesh ? 'instanced' : '',
-      (o as { isSkinnedMesh?: boolean })?.isSkinnedMesh ? 'skinned' : '',
-      geo?.morphAttributes && Object.keys(geo.morphAttributes).length ? 'morph' : '',
-      geo?.attributes?.color ? `color${geo.attributes.color.itemSize ?? ''}` : '',
-      geo?.attributes?.tangent ? 'tangent' : '',
-    ].filter(Boolean).join(',');
-    const materialFlags: Record<string, unknown> = {};
-    if (m) {
-      for (const k of ['side', 'transparent', 'opacity', 'alphaTest', 'vertexColors', 'fog', 'blending', 'depthWrite',
-        'premultipliedAlpha', 'flatShading', 'wireframe', 'alphaHash', 'alphaToCoverage', 'dithering', 'forceSinglePass']) {
-        if (k in m) materialFlags[k] = m[k];
-      }
-      for (const k of ['map', 'alphaMap', 'emissiveMap', 'lightMap', 'aoMap', 'specularMap', 'envMap', 'normalMap', 'bumpMap']) {
-        if (m[k]) materialFlags[k] = true;
-      }
-      if (m.defines) materialFlags.defines = m.defines;
-      try {
-        const ck = (m as { customProgramCacheKey?: () => string }).customProgramCacheKey?.();
-        if (ck) materialFlags.customKey = fnv1a(ck);
-      } catch { /* ignore */ }
-      const ud = m.userData as Record<string, unknown> | undefined;
-      if (ud && Object.keys(ud).length) materialFlags.userData = Object.keys(ud).join(',');
-    }
-    let keyDiff: Array<[number, string, string]> | null = null;
-    if (typeof p?.cacheKey === 'string') {
-      const ours = p.cacheKey.split(',');
-      let best: string[] | null = null;
-      let bestN = Infinity;
-      for (const e of existing) {
-        const q = e as { type?: unknown; cacheKey?: unknown };
-        if (q === p || q.type !== p.type || typeof q.cacheKey !== 'string') continue;
-        const theirs = q.cacheKey.split(',');
-        let n = Math.abs(theirs.length - ours.length);
-        for (let i = 0; i < Math.min(theirs.length, ours.length); i++) if (theirs[i] !== ours[i]) n++;
-        if (n < bestN) { bestN = n; best = theirs; }
-      }
-      if (best) {
-        keyDiff = [];
-        for (let i = 0; i < Math.max(best.length, ours.length) && keyDiff.length < 12; i++) {
-          if (best[i] !== ours[i]) keyDiff.push([i, (best[i] ?? '').slice(0, 40), (ours[i] ?? '').slice(0, 40)]);
-        }
-      }
-    }
-    let warmed: boolean | null = null;
-    try { warmed = this.warmedMaterial && m ? this.warmedMaterial(m) : null; } catch { /* ignore */ }
-    let info: { signature: string; ancestry: string } | null = null;
-    try { info = this.materialInfo && o && m ? this.materialInfo(o, m) : null; } catch { /* ignore */ }
-    return {
-      program: label, object: nm(o), parents, objectFlags,
-      material: `${(m?.type as string) ?? '?'}${m?.name ? `/${m.name as string}` : ''}`,
-      materialFlags, warmed, keyDiff, ...(info ? { signature: info.signature, ancestry: info.ancestry } : {}),
-    };
+    this.pending.push(`${this.inFrame ? '' : '~'}${name}:${key}`);
+    if (this.kinds) this.kinds.note(programKindLabel(p), null);
   }
 
   frameBegin(): void { this.inFrame = true; }
@@ -558,9 +404,8 @@ export class CompileTrace {
   frameEnd(f: Omit<CompileTraceFrame, 'programs'>): void {
     this.inFrame = false;
     if (f.workMs < this.longFrameMs && this.pending.length === 0) return;
-    this.frames.push({ ...f, programs: this.pending, ...(this.pendingDetails.length ? { details: this.pendingDetails } : {}) });
+    this.frames.push({ ...f, programs: this.pending });
     this.pending = [];
-    this.pendingDetails = [];
     if (this.frames.length > this.keep) this.frames.splice(0, this.frames.length - this.keep);
   }
 
@@ -568,4 +413,22 @@ export class CompileTrace {
   longest(n = 5): CompileTraceFrame[] {
     return [...this.frames].sort((a, b) => b.workMs - a.workMs).slice(0, n);
   }
+}
+
+/**
+ * C13b: feed the compile trace and the first_minute program-kind log from the world canvas's program link hook (scene/WorldCanvas.ts `stats.observePrograms`). Three created every
+ * program the trace used to see; now acgl2 links them on the world canvas's context, so each link is noted with its source-hash name as the kind.
+ * Two cases, as before the cutover: with a trace (dev and probe builds) the trace notes the program and feeds the kinds through `trace.kinds`; with NO trace (a deployed bundle) and
+ * diagnostics on (`?diag=1`) each program's kind goes straight to `kinds`, so the first-minute report still gets them. Neither: nothing is wired.
+ * main.ts calls this once; tests/verify-world-canvas.ts pins both cases.
+ */
+export function feedCompileTraceFromWorld(
+  world: { observePrograms(fn: (program: { type: string; name: string; cacheKey: string }) => void): unknown } | null | undefined,
+  trace: CompileTrace | null,
+  kinds: ProgramKindLog | null = null,
+  diagOn = false,
+): void {
+  if (!world) return;
+  if (trace) world.observePrograms((p) => { trace.noteProgram(p); });
+  else if (diagOn && kinds) world.observePrograms((p) => { kinds.note(programKindLabel(p), null); });
 }

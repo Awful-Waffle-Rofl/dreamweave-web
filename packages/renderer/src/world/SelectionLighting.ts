@@ -39,10 +39,6 @@
  * 004a4360` (the paperdoll's part blink) — not ported here.
  */
 
-import * as THREE from 'three';
-import { partMeshes } from '../models/ObjectTranslucency.js';
-import { applyRetailLighting, isCellDelayedVariant, retailLightingKindOf, setMaterialLuminosity, srgbToLinear } from '../models/RetailLighting.js';
-
 /** `SearchReason` (acclient.pdb): why the SmartBox looked for an object. */
 export const enum SearchReason {
   None = 0,
@@ -180,104 +176,4 @@ export class SelectionLighting {
     this.flipCount = 0;
     this.timeNextFlip = 0;
   }
-}
-
-// ── CPhysicsPart::SetLighting / RestoreLighting on a three.js object tree ────
-
-/** A part's material before `CopyMaterial` — keyed by the mesh that carries the copy. */
-export type LightingCopies = Map<THREE.Mesh, THREE.Material | THREE.Material[]>;
-
-/** A material that carries D3DMATERIAL9.Emissive + Diffuse (the lit Lambert kind). */
-function isLitMaterial(m: THREE.Material): m is THREE.MeshLambertMaterial {
-  return (m as THREE.MeshLambertMaterial).emissive instanceof THREE.Color
-    && (m as THREE.MeshLambertMaterial).color instanceof THREE.Color;
-}
-
-/**
- * `CPhysicsPart::CopyMaterial @ 0050d630` — the part gets its own CMaterial so
- * the override never bleeds into the other objects sharing the GfxObj's
- * material (MaterialFactory caches one instance per surface). A clone drops
- * `onBeforeCompile`, so the retail shading is re-applied to it.
- */
-export function copyLitMaterial(m: THREE.Material): THREE.Material {
-  // CORE.17.q.b — the copy stays in the pass its part is drawn in (a
-  // creature inside a cell keeps the no-sun `cellobject` set while selected).
-  // A cell-delayed variant keeps its own program: the selection copy must not take the sun shadow back.
-  const kind = retailLightingKindOf(m) ?? 'object';
-  return applyRetailLighting(m.clone(), kind, undefined, kind === 'object' && isCellDelayedVariant(m) ? { cellDelayed: true } : undefined);
-}
-
-/**
- * `CMaterial::SetLuminositySimple @ 00539720` + `SetDiffuseSimple @ 00539750`:
- * Emissive = grey(luminosity), Diffuse = grey(diffuse). Unlit materials
- * (Luminous / Additive surfaces draw with MeshBasicMaterial) carry neither
- * term and are left alone. Returns whether the material took the levels.
- *
- * Both are D3D vertex-colour terms, i.e. gamma-space multipliers of the
- * texel. The retail-lit shader adds `emissive` to the light sum raw (the
- * sum IS the vertex colour), so the luminosity goes in as-is; `color`
- * however multiplies the linear texel before the shader re-encodes it to
- * sRGB, so a gamma-space Diffuse of d is stored as its linear value
- * (OETF(color · texel) = OETF(color) · OETF(texel) → OETF(color) = d).
- * A surface with its own luminosity keeps it (setMaterialLuminosity:
- * RenderMeshSubset draws it over the part's material).
- */
-export function applyLightingLevels(m: THREE.Material, levels: LightingLevels): boolean {
-  if (!isLitMaterial(m)) return false;
-  setMaterialLuminosity(m, levels.luminosity);
-  m.color.setScalar(srgbToLinear(levels.diffuse));
-  return true;
-}
-
-/**
- * `CPartArray::SetLightingInternal @ 00518490` over the object's meshes: copy
- * each part's material once (the original is remembered in `copies`), then
- * write the levels. Returns the number of materials that took them. The
- * object's OWN parts only: an item it holds is its own CPhysicsObj and keeps
- * its lighting (selecting a player does not light their sword), so held
- * copies under `root` are skipped (partMeshes).
- */
-export function setObjectLighting(root: THREE.Object3D, levels: LightingLevels, copies: LightingCopies): number {
-  let applied = 0;
-  for (const child of partMeshes(root)) {
-    if (!child.material) continue;
-    if (!copies.has(child)) {
-      const original = child.material as THREE.Material | THREE.Material[];
-      copies.set(child, original);
-      child.material = Array.isArray(original) ? original.map(copyLitMaterial) : copyLitMaterial(original);
-    }
-    const mats: THREE.Material[] = Array.isArray(child.material) ? child.material : [child.material];
-    for (const m of mats) if (applyLightingLevels(m, levels)) applied++;
-  }
-  return applied;
-}
-
-/**
- * `CPartArray::RestoreLightingInternal @ 00518510` → `CPhysicsPart::RestoreLighting
- * @ 0050e4a0`: release the copies and point every part back at the GfxObj's
- * own material (a rebuilt appearance drops its map instead — the copies
- * died with the old parts).
- */
-export function restoreObjectLighting(copies: LightingCopies): void {
-  for (const [mesh, original] of copies) {
-    const current = mesh.material as THREE.Material | THREE.Material[];
-    if (current !== original) {
-      if (Array.isArray(current)) current.forEach((m) => m.dispose());
-      else current.dispose();
-      mesh.material = original;
-    }
-  }
-  copies.clear();
-}
-
-/**
- * SWEEP1006B.player-input.player-own-body-can-t — ApplyLighting on the
- * local player's model. The player is no ServerObject (the local model
- * stands in for it), but retail's find lights it like any found object
- * (RecvNotice_SmartBoxObjectFound → CPhysicsObj::SetLighting on the player).
- */
-export function applyPlayerModelLighting(root: THREE.Object3D | null | undefined, mode: LightingMode, copies: LightingCopies): void {
-  const levels = lightingLevelsForMode(mode);
-  if (levels && root) setObjectLighting(root, levels, copies);
-  else restoreObjectLighting(copies);
 }

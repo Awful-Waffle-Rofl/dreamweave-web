@@ -7,7 +7,7 @@ name: privacy-scan
 # patterns) cannot run here by design.
 on:
   pull_request:
-    branches: [main]
+    branches: [main, acgl2]
 
 concurrency:
   group: privacy-scan-${{ github.ref }}

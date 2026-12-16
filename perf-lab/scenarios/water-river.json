@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "name": "water-river",
+  "teleport": "@teleloc 0xADB4002B [140 66 31.5] 0.8290 0 0 0.5592",
+  "heading": 292,
+  "pitch": -4,
+  "cameraDistance": 2.87,
+  "preset": "low",
+  "tier": {
+    "landscapeDrawDistance": 15,
+    "degradeDistance": 100,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": 1
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.5,
+    "dayGroup": 0,
+    "skyEmitters": "hidden"
+  },
+  "population": {
+    "mode": "live"
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "local",
+    "buildId": "seed",
+    "at": "2026-12-15T00:00:00.000Z"
+  },
+  "notes": "The Enhanced water level 1 scene (E11, docs/acgl2-dropped-enhanced.md section 11): the Holtburg-area river bank looking west-north-west across the 28 m water to the far bank, the old gfx-ab scene holtburg-river-noon (git show 95ea11c5:tools/lib/gfx-ab-expect/water.ts), whose look was az 292 alt -4; here the chase camera stands behind the character, heading 292, pitch -4, boom 2.87 as eastham-square. Preset low so the `water` effect is in force (Low, Medium and High all carry it); a parent build without the feature draws the same scene with plain water terrain, so a parent/candidate A/B is the water on/off A/B. The framing is an estimate until a run shows it. Noon pins (timeOfDay 0.5, dayGroup 0); the dusk look is the pixel run's --time-of-day 0.72."
+}

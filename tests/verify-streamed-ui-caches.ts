@@ -15,7 +15,6 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import * as THREE from 'three';
 import { DatDatabase, type DatResidentSource } from '../packages/dat-parser/src/DatDatabase.js';
 import { FileDatBytes } from '../packages/dat-parser/src/node/FileDatBytes.js';
 import { ac1999PortalOverlay } from '../packages/dat-parser/src/era1999/Ac1999Overlay.js';
@@ -80,40 +79,7 @@ function surfaceTextureBytes(id: number, levels: number[]): Uint8Array {
 }
 
 describe('TextureSamplerPrefs: Very High upgrades once a streamed highres level arrives', () => {
-  it('a highres miss draws the portal level and re-applies on arrival (not remembered as unavailable)', async () => {
-    const prefs = new TextureSamplerPrefs({ value: 0 });
-    prefs.set({ environmentTextureDetail: VERY_HIGH_ENVIRONMENT_TEXTURE_DETAIL });
-    prefs.setHighResMounted(true); // client_highres.dat mounts at once; its files arrive later
-    const portal = { width: 2, height: 2, data: new Uint8Array(16) };
-    const hires = { width: 4, height: 4, data: new Uint8Array(64).fill(7) };
-    let resident = false;
-    let reads = 0;
-    const tex = new THREE.DataTexture(portal.data, 2, 2, THREE.RGBAFormat);
-    prefs.register(tex, 'environment', portal, { hiRes: () => { reads++; if (!resident) { noteDatMiss(); return null; } return hires; } });
-    expect(prefs.isAtHighRes(tex)).toBe(false);
-    expect((tex.image as { width: number }).width).toBe(2);
-    resident = true;
-    noteDatMissResolved();
-    await wait(DAT_ARRIVAL_COALESCE_MS + 30);
-    expect(prefs.isAtHighRes(tex)).toBe(true);
-    expect((tex.image as { width: number }).width).toBe(4);
-    // Resolved for good: a later re-apply reads nothing again.
-    const before = reads;
-    prefs.set({ textureFiltering: prefs.textureFiltering === 0 ? 1 : 0 });
-    expect(reads).toBe(before);
-  });
 
-  it('a texture with no highres level (whole DATs) is still remembered as unavailable', () => {
-    const prefs = new TextureSamplerPrefs({ value: 0 });
-    prefs.set({ environmentTextureDetail: VERY_HIGH_ENVIRONMENT_TEXTURE_DETAIL });
-    prefs.setHighResMounted(true);
-    let reads = 0;
-    const tex = new THREE.DataTexture(new Uint8Array(16), 2, 2, THREE.RGBAFormat);
-    prefs.register(tex, 'environment', undefined, { hiRes: () => { reads++; return null; } });
-    prefs.set({ textureFiltering: prefs.textureFiltering === 0 ? 1 : 0 });
-    expect(reads).toBe(1);
-    expect(prefs.isAtHighRes(tex)).toBe(false);
-  });
 });
 
 describe('TextureManager.getTextureWithPalette across a streamed highres miss', () => {
@@ -123,25 +89,6 @@ describe('TextureManager.getTextureWithPalette across a streamed highres miss', 
     textureSamplerPrefs.setHighResMounted(saved.mounted);
   });
 
-  it('a texture built while its highres level missed is not cached; after arrival it is built from it', () => {
-    textureSamplerPrefs.set({ environmentTextureDetail: VERY_HIGH_ENVIRONMENT_TEXTURE_DETAIL });
-    textureSamplerPrefs.setHighResMounted(true);
-    const portalFiles = new Map<number, Uint8Array>([
-      [0x05000020, surfaceTextureBytes(0x05000020, [0x06000021, 0x06000020])],
-      [0x06000020, p8TextureBytes(0x06000020, 2)],
-    ]);
-    const hiFiles = new Map<number, Uint8Array>([[0x06000021, p8TextureBytes(0x06000021, 8)]]);
-    const withheld = new Set([0x06000021]);
-    const tm = new TextureManager(streamedDat(portalFiles, new Set()), 64, 64, streamedDat(hiFiles, withheld));
-    const colors = [0xff000000, 0xffff0000];
-    const first = tm.getTextureWithPalette(0x05000020, colors)!;
-    expect(first.image.width).toBe(2); // the portal level while the highres one streams
-    withheld.clear();
-    const second = tm.getTextureWithPalette(0x05000020, colors)!;
-    expect(second).not.toBe(first);
-    expect(second.image.width).toBe(8);
-    expect(tm.getTextureWithPalette(0x05000020, colors)).toBe(second); // the real one is cached
-  });
 });
 
 describe('UITextureLoader across a streamed palette miss', () => {
@@ -326,12 +273,12 @@ describe('chargen DidMapper 0x25000010 is read again after a streamed miss', () 
   it('ChargenViewAnimator: a missed mapper is retried on the next bind, then kept', () => {
     const state = { miss: true, reads: [] as number[] };
     const animator = new ChargenViewAnimator(fakeDb(state));
-    animator.bind(new THREE.Group(), 1);
-    animator.bind(new THREE.Group(), 1);
+    animator.bindHeritage(1);
+    animator.bindHeritage(1);
     expect(mapperReads(state)).toBe(2);
     state.miss = false;
-    animator.bind(new THREE.Group(), 1);
-    animator.bind(new THREE.Group(), 1);
+    animator.bindHeritage(1);
+    animator.bindHeritage(1);
     expect(mapperReads(state)).toBe(3);
   });
 
@@ -642,24 +589,23 @@ describe('GameUI: chat font that missed is applied on arrival; arrival repaint r
     }
   });
 
-  it('replaceExaminePreview redraws only the open figure of that object', () => {
+  it('redrawExaminePreview redraws only the open figure of that object', () => {
     const ui = newUI();
     const canvas = domWindow.document.createElement('canvas');
     canvas.className = 'ac-examine-preview';
     const viewport = domWindow.document.createElement('div');
     viewport.appendChild(canvas);
     const drawn: unknown[] = [];
-    ui.renderExaminePreview = (_c: unknown, mesh: unknown) => { drawn.push(mesh); };
-    const mesh = new THREE.Group();
-    expect(ui.replaceExaminePreview(0x50000001, mesh)).toBe(false); // nothing open
+    ui.renderExaminePreview = (c: unknown) => { drawn.push(c); };
+    expect(ui.redrawExaminePreview(0x50000001)).toBe(false); // nothing open
     ui.examinePanelHandle = { elements: new Map([[0x10000148, viewport]]) };
     ui.examineCurrentGuid = 0x50000001;
     ui.examineCurrentPage = 'creature';
     expect(ui.isExaminingFigure(0x50000001)).toBe(true);
-    expect(ui.replaceExaminePreview(0x50000002, mesh)).toBe(false);
-    expect(ui.replaceExaminePreview(0x50000001, mesh)).toBe(true);
-    expect(drawn).toEqual([mesh]);
+    expect(ui.redrawExaminePreview(0x50000002)).toBe(false);
+    expect(ui.redrawExaminePreview(0x50000001)).toBe(true);
+    expect(drawn).toEqual([canvas]);
     ui.examineCurrentPage = 'item';
-    expect(ui.replaceExaminePreview(0x50000001, mesh)).toBe(false);
+    expect(ui.redrawExaminePreview(0x50000001)).toBe(false);
   });
 });

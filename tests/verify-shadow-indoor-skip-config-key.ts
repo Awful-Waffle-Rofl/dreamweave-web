@@ -1,6 +1,6 @@
 /**
- * DreamWeave fork: the indoor sun-shadow skip's deployment kill switch, config.json `"shadowIndoorSkip": false` (the shape of `"backdropClip": false`, `"doorwayPlanes": false` and
- * `"terrainCull": false`). Off, the skip (dreamweave/gfx/shadows/indoorSkip.ts) stands down for every player of that deployment with no rebuild; the sun pass then runs on every
+ * DreamWeave fork: the indoor sun-shadow skip's deployment kill switch, config.json `"shadowIndoorSkip": false` (the shape of the other
+ * deployment switches). Off, the skip (dreamweave/acgl2/shadowHost.ts) stands down for every player of that deployment with no rebuild; the sun pass then runs on every
  * frame the preset asks for it, as before the skip existed.
  *
  * - RuntimeConfig parses the key in the DreamWeave edition only, present only when exactly `false`.
@@ -74,10 +74,10 @@ describe('config.json shadowIndoorSkip', () => {
       expect(run({ ACJS_ENV: 'dw-on' }, envDirWith('dw-on', { shadowIndoorSkip: true })).config).not.toHaveProperty('shadowIndoorSkip');
     });
 
-    it('it composes with the sibling kill switches: both keys are written when the env file says false for both', () => {
-      const both = run({ ACJS_ENV: 'dw-both' }, envDirWith('dw-both', { shadowIndoorSkip: false, backdropClip: false }));
-      expect([both.config.shadowIndoorSkip, both.config.backdropClip]).toEqual([false, false]);
-      expect(both.config).toEqual(buildConfig({ ...readJson('deploy/web/env/dreamweave.json'), shadowIndoorSkip: false, backdropClip: false }));
+    it('it composes with the sibling switch: both keys are written when the env file says shadowIndoorSkip false and telemetry true', () => {
+      const both = run({ ACJS_ENV: 'dw-both' }, envDirWith('dw-both', { shadowIndoorSkip: false, telemetry: true }));
+      expect([both.config.shadowIndoorSkip, both.config.telemetry]).toEqual([false, true]);
+      expect(both.config).toEqual(buildConfig({ ...readJson('deploy/web/env/dreamweave.json'), shadowIndoorSkip: false, telemetry: true }));
     });
   });
 });
@@ -88,7 +88,7 @@ describe('the real page switch and the config.json kill switch (a fresh module p
     vi.resetModules();
     vi.stubEnv('VITE_ACJS_EDITION', edition); vi.stubEnv('DEV', false); vi.stubEnv('VITE_ACJS_URL_OVERRIDES', urlOverrides ? '1' : '');
     vi.stubGlobal('location', { search });
-    const m = await import('../packages/renderer/src/dreamweave/gfx/shadows/indoorSkip.js');
+    const m = await import('../packages/renderer/src/dreamweave/acgl2/shadowHost.js');
     if (config) {
       const ed = await import('../packages/renderer/src/dreamweave/edition.js');
       const rc = await import('../packages/renderer/src/config/RuntimeConfig.js');
@@ -98,7 +98,7 @@ describe('the real page switch and the config.json kill switch (a fresh module p
   };
 
   it('the DreamWeave default is on (a constant a test can pin); no switch: on in the DreamWeave edition, off upstream; `=0` is the kill switch on every build', async () => {
-    const m = await import('../packages/renderer/src/dreamweave/gfx/shadows/indoorSkip.js');
+    const m = await import('../packages/renderer/src/dreamweave/acgl2/shadowHost.js');
     expect(m.SHADOW_INDOOR_SKIP_DREAMWEAVE_DEFAULT).toBe(true);
     expect(await read('')).toBe(true);
     expect(await read('', 'webac')).toBe(false);
@@ -116,7 +116,7 @@ describe('the real page switch and the config.json kill switch (a fresh module p
     expect(await read('', 'dreamweave', { edition: 'dreamweave' })).toBe(true);
     expect(await read('', 'dreamweave', { edition: 'dreamweave', shadowIndoorSkip: true })).toBe(true);
     vi.resetModules(); vi.stubEnv('VITE_ACJS_EDITION', 'dreamweave'); vi.stubEnv('DEV', false); vi.stubEnv('VITE_ACJS_URL_OVERRIDES', ''); vi.stubGlobal('location', { search: '' });
-    const m = await import('../packages/renderer/src/dreamweave/gfx/shadows/indoorSkip.js');
+    const m = await import('../packages/renderer/src/dreamweave/acgl2/shadowHost.js');
     const ed = await import('../packages/renderer/src/dreamweave/edition.js');
     const rc = await import('../packages/renderer/src/config/RuntimeConfig.js');
     ed.setEdition(rc.resolveRuntimeConfig({ edition: 'dreamweave', shadowIndoorSkip: false }, '', false));
@@ -136,12 +136,12 @@ describe('the real page switch and the config.json kill switch (a fresh module p
     expect(ed.shadowIndoorSkipConfigOff()).toBe(false);
   });
 
-  it('the shadow pass follows it: ShadowFrame with the real page switch skips an indoor frame by default and draws it under the config kill switch', async () => {
+  it('the shadow host follows it: ShadowHost with the real page switch skips an indoor frame by default and fits it under the config kill switch', async () => {
     vi.resetModules(); vi.stubEnv('VITE_ACJS_EDITION', 'dreamweave'); vi.stubEnv('DEV', false); vi.stubEnv('VITE_ACJS_URL_OVERRIDES', ''); vi.stubGlobal('location', { search: '' });
-    const pass = await import('../packages/renderer/src/dreamweave/gfx/shadows/pass.js');
+    const pass = await import('../packages/renderer/src/dreamweave/acgl2/shadowHost.js');
     const ed = await import('../packages/renderer/src/dreamweave/edition.js');
     const rc = await import('../packages/renderer/src/config/RuntimeConfig.js');
-    const on = new pass.ShadowFrame();
+    const on = new pass.ShadowHost();
     expect(on.report().indoorSkip).toBe(true);
     ed.setEdition(rc.resolveRuntimeConfig({ edition: 'dreamweave', shadowIndoorSkip: false }, '', false));
     expect(on.report().indoorSkip).toBe(false);

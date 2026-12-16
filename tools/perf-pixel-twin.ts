@@ -1,5 +1,5 @@
 /**
- * perf-pixel-twin - the live pixel proof for the DreamWeave perf switches: creature walk, offscreen objects and lodfast change the
+ * perf-pixel-twin - the live pixel proof for the DreamWeave perf switches: lodfast and the particle culls change the
  * cost of a frame and nothing it shows.
  *
  *   npx tsx tools/perf-pixel-twin.ts [--scenario ml-fight-replay] [--frames 40] [--span-ms 60000] [--sweep-deg 360] [--warm 3]
@@ -35,7 +35,8 @@ import {
   ARMS, COMPARISONS, EXIT_UNTRUSTED, INJ_MIN_PIXELS, FINISH_INSTALL_JS, INSTALL_TWIN_JS, SWITCH_COMPARISONS, UNINSTALL_TWIN_JS,
   armPngTask, diffPngTask, formatSampleRow, judgeRun, judgeSample, sampleTwinTask, type Arm, type SampleResult,
 } from './lib/pixel-twin-lib.ts';
-import { SH_FAR_EVERY } from '../packages/renderer/src/dreamweave/gfx/shadows/constants.ts';
+/** The far shadow cascade's redraw cadence (renders). The cascade is gone (acgl2 draws the near one only); the warm-frame count the arms were built around is kept. */
+const SH_FAR_EVERY = 4;
 
 export const EXIT_USAGE = 64;
 export const DEFAULT_SCENARIO = 'ml-fight-replay';
@@ -126,6 +127,28 @@ export function startSweepTask(startRad: number, sweepRad: number, spanMs: numbe
 }
 const STOP_SWEEP_JS = `(() => { const s = window.__twinSweep; if (s) clearInterval(s.id); delete window.__twinSweep; return true; })()`;
 
+/** Page task: acgl2 is the only renderer and builds lazily after boot (a module import, a program link, the world feed's replay), so wait for it before sampling. */
+const PREBUILD_ACGL2_POLLS = 40;
+const PREBUILD_ACGL2_FEED_MS = 6000;
+const PREBUILD_ACGL2_POLL_JS = `(() => { const d = window.acDebug; if (!d || typeof d.acgl2Info !== 'function') return null; const i = d.acgl2Info(); return !!(i && i.built && i.healthOk); })()`;
+
+/**
+ * Wait until acgl2 reports built and healthy, then give the world feed's replay `feedMs`. A page without `acDebug.acgl2Info` (a fake page) is 'skipped' at once; a build that
+ * does not finish in `polls` seconds is reported and the run goes on.
+ */
+export async function prebuildAcgl2(
+  page: { evaluate(js: string): Promise<unknown>; waitForTimeout(ms: number): Promise<void> }, log: (s: string) => void,
+  polls = PREBUILD_ACGL2_POLLS, feedMs = PREBUILD_ACGL2_FEED_MS,
+): Promise<'skipped' | 'built' | 'not-built'> {
+  const first = await page.evaluate(PREBUILD_ACGL2_POLL_JS);
+  if (first === null) return 'skipped';
+  let built = first === true;
+  for (let i = 0; i < polls && !built; i++) { await page.waitForTimeout(1000); built = (await page.evaluate(PREBUILD_ACGL2_POLL_JS)) === true; }
+  log(`[pixel-twin] acgl2 ${built ? 'built before sampling' : `NOT built after ${polls} s`}`);
+  if (built) await page.waitForTimeout(feedMs);
+  return built ? 'built' : 'not-built';
+}
+
 interface SavedPng { frame: number; file: string }
 export interface TwinResult {
   schema: 1; kind: 'pixel-twin'; label: string; scenario: string; at: string; timeOfDay: number; stepSession?: StepSessionMarker;
@@ -202,6 +225,7 @@ async function twinBody(
   const fin = await page.evaluate(FINISH_INSTALL_JS) as { found: boolean; seen: number };
   if (!fin.found) { log(`[pixel-twin] the game loop callback was not found (${fin.seen} world renders seen while watching)`); return EXIT_UNTRUSTED; }
   log(`[pixel-twin] game loop found (${fin.seen} world renders while watching)`);
+  await prebuildAcgl2(page, log);
   const startYaw = 0;
   await page.evaluate(`window.acDebug.setPlayerYaw(${startYaw})`);
   await page.waitForTimeout(2500); // the camera settles on the first heading

@@ -21,6 +21,7 @@ import { cameraZoomToJs } from './camera-pins.ts';
 import { farLimitBoom } from '../../packages/renderer/src/dreamweave/perf/cameraFarLimit.ts';
 import { presetEffects } from '../../packages/renderer/src/dreamweave/gfx/GfxSettings.ts';
 // crowd-spawn imports this file back; every use is inside a function, so the cycle never reads a binding before it exists.
+import { applyCrowdSpot, crowdSpotFromEnv } from './crowd-spots.ts';
 import { CrowdTargetError, assertLocalCrowdPage, crowdPlanProblems, godOwedPath, restoreOwedPath } from './crowd-spawn.ts';
 import { HIDE_SKY_EMITTERS_JS, TIER_OPTIONS_JS, textureTierSettledJs } from './gfx-ab-lib.ts';
 import { RealmError, enterRealmTask, readRealmTask, restoreRealmTask, runPrepTask, uninstallChatTapJs } from './perf-realm.ts';
@@ -128,7 +129,9 @@ export interface PerfScenario {
   /** A full admin command: `@teleloc 0xLLLLCCCC [x y z] qw qx qy qz`. */
   teleport: string;
   /**
-   * The realm the scenario stands in (ACE realm id, 0 = retail). Optional: a scenario that omits it leaves the character's realm alone (the pre-realm behaviour).
+   * The realm the scenario stands in (ACE realm id, 0 = retail). Optional: a scenario that omits it means retail realm 0: goto reads `@realm` and, when the account
+   * is left in another realm by an earlier run, returns it to realm 0 (verified) before the teleport (`@teleloc` keeps the instance, so a stale realm lands the character
+   * in an empty copy of the landblock). A server that never answers `@realm` is left alone (the pre-realm behaviour).
    * With it, goto sends `@telerealm <realm>` BEFORE the teleport (`@teleloc` keeps the instance) and VERIFIES the realm from the server's `@realm` reply
    * (`[REALM] id=<n> ...`), before the teleport and again after the arrival; a realm that never reads back fails the run (a leaked realm skews every later run).
    */
@@ -423,7 +426,8 @@ export function loadScenario(name: string, dir = SCENARIO_DIR): PerfScenario {
   if (!existsSync(p)) throw new Error(`no scenario "${name}" (${listScenarioNames(dir).join(', ') || 'none present'})`);
   const s = parseScenario(readFileSync(p, 'utf8'), `scenario ${name}`);
   if (s.name !== name) throw new Error(`scenario ${name}: the file's "name" is ${JSON.stringify(s.name)}, it must equal the file name`);
-  return s;
+  // CROWD_SPOT=1..3 moves a crowd-ml scenario to another spot of the plateau (crowd-spots.ts); unset or 0 returns the committed scenario unchanged.
+  return applyCrowdSpot(s, crowdSpotFromEnv());
 }
 
 export interface SetsFile { schema: 1; sets: Record<string, string[] | '*'> }
@@ -525,7 +529,7 @@ export interface PinState {
   urlDegmul: string | null;
   tod: { frozen?: boolean; timeOfDay?: number } | null;
   group: { name?: string; index?: number; pinned?: boolean } | null;
-  /** Sky emitters with an object3D: how many are visible, of how many. Null when the page has no emitter list. */
+  /** Sky emitters with an handle: how many are visible, of how many. Null when the page has no emitter list. */
   sky: { visible: number; total: number } | null;
   boom: number | null;
   /** The camera controller's measured frame rate (SceneTool::m_FramesPerSecond), for the short-boom reason; absent when the page does not expose it. */
@@ -603,7 +607,7 @@ const PIN_SKY_JS = `${HIDE_SKY_EMITTERS_JS}
     if (mode === 'hidden') { hideSkyEmitters(true); return; }
     const p = window.__ac.physicsScriptPlayer;
     if (!p || !p.skyEmitters) throw new Error('skyEmitters shown: window.__ac.physicsScriptPlayer.skyEmitters is missing');
-    for (const s of [...p.skyEmitters]) if (s.object3D) s.object3D.visible = true;
+    for (const s of [...p.skyEmitters]) if (s.handle) s.handle.visible = true;
   };`;
 
 /**
@@ -614,7 +618,7 @@ const READ_PINS_FN_JS = `const readPins = () => {
   const safe = (f) => { try { const v = f(); return v === undefined ? null : v; } catch (_) { return null; } };
   const ac = window.__ac, dbg = window.acDebug;
   const q = safe(() => new URLSearchParams(location.search));
-  const sky = safe(() => { const l = ac.physicsScriptPlayer.skyEmitters; return l ? [...l].filter((x) => x.object3D) : null; });
+  const sky = safe(() => { const l = ac.physicsScriptPlayer.skyEmitters; return l ? [...l].filter((x) => x.handle) : null; });
   return {
     preset: safe(() => ac.gfx.get().active),
     chosenEffects: safe(() => ({ ...ac.gfx.get().chosenEffects })),
@@ -628,7 +632,7 @@ const READ_PINS_FN_JS = `const readPins = () => {
     urlRenderAdapt: safe(() => q.get('renderAdapt')), urlDegmul: safe(() => q.get('degmul')),
     tod: safe(() => ({ frozen: ac.skybox.isTimeOfDayFrozen, timeOfDay: ac.skybox.currentTimeOfDay })),
     group: safe(() => { const g = dbg.dayGroup(); return { name: g.name, index: g.index, pinned: g.pinned }; }),
-    sky: sky === null ? null : { visible: sky.filter((x) => x.object3D.visible).length, total: sky.length },
+    sky: sky === null ? null : { visible: sky.filter((x) => x.handle.visible).length, total: sky.length },
     boom: safe(() => ac.cameraController.cameraDistance),
     fps: safe(() => ac.cameraController.frameRate.fps),
     yaw: safe(() => ac.cameraController.playerYaw),
@@ -721,6 +725,21 @@ export const GOTO_TIER_SETTLE_TIMEOUT_MS = 60_000;
 /** Frames pass between the last write and the judging read. */
 export const GOTO_FRAMES_MS = 500;
 
+/** How long goto waits for the position to read back after returning the account to realm 0. */
+export const REALM_ARRIVE_TIMEOUT_MS = 15_000;
+
+/** After a realm switch (a teleport to the same coordinates): poll the server position until it is at `spot` again (the same arrival test goto uses), bounded by `timeoutMs`. Returns whether it arrived; a miss is not an error (the scenario's own teleport and arrival check follow). */
+export async function waitForRealmArrival(page: PerfPage, spot: NonNullable<PinState['position']>, timeoutMs: number, now: () => number = Date.now): Promise<boolean> {
+  const target = `@teleloc 0x${(spot.cellId >>> 0).toString(16).padStart(8, '0')} [${spot.x} ${spot.y} 0] 1 0 0 0`;
+  const deadline = now() + timeoutMs;
+  for (;;) {
+    await page.waitForTimeout(1000);
+    const st = (await page.evaluate(readPinsJs())) as PinState;
+    if (atTeleportTarget(target, st.position)) return true;
+    if (now() >= deadline) return false;
+  }
+}
+
 /** What to print when goto did not arrive: a refusal after the arrival (its own text), the realm that could not be entered, or the teleport that never landed. One copy for every caller (four had drifted). */
 export function gotoFailureText(went: Pick<GotoResult, 'refusal' | 'realmError'>): string {
   return went.refusal ?? (went.realmError ? `the realm could not be entered: ${went.realmError}` : 'the teleport never reached its target cell and position');
@@ -757,7 +776,7 @@ export async function gotoScenarioTask(
   try { return await gotoScenarioInner(page, s, opts); }
   finally {
     // The realm check taps the chat sink; the tap comes off on EVERY way out (a realm that never confirmed, a teleport that never arrived, a throw), not only the happy one.
-    if (s.realm !== undefined) { try { await page.evaluate(uninstallChatTapJs()); } catch { /* the page may be gone */ } }
+    try { await page.evaluate(uninstallChatTapJs()); } catch { /* the page may be gone */ }
   }
 }
 
@@ -880,6 +899,25 @@ async function gotoScenarioInner(
     try { await enterRealmTask(page, s.realm, opts.realm); } catch (e) {
       if (e instanceof RealmError) return { arrived: false, report: null, realmError: e.message };
       throw e;
+    }
+  }
+  else {
+    // No realm named = retail realm 0. An earlier live job may have left the account in a scene realm (@telerealm is never undone by a run that ends), and @teleloc keeps that instance.
+    try {
+      await assertLocalCrowdPage(page); // never a command to a stage or prod page
+      const have = await readRealmTask(page);
+      if (have && have.id !== 0) {
+        (opts.log ?? console.log)(`[realm] account left in realm ${have.id}, returning it to realm 0`);
+        const before = ((await page.evaluate(readPinsJs())) as PinState).position;
+        await enterRealmTask(page, 0, opts.realm);
+        // `@telerealm 0` is a teleport to the CURRENT coordinates: give the server up to REALM_ARRIVE_TIMEOUT_MS to report the character there again before the scenario's own @teleloc.
+        // A miss is not fatal (the scenario's teleport and its own arrival check follow), but it is logged.
+        if (before && !(await waitForRealmArrival(page, before, REALM_ARRIVE_TIMEOUT_MS))) (opts.log ?? console.log)('[realm] back in realm 0 but position did not read back; teleporting anyway');
+      }
+    } catch (e) {
+      if (e instanceof RealmError) return { arrived: false, report: null, realmError: e.message };
+      // A page that cannot tap the chat (no gameUI) cannot answer `@realm`: no answer, leave the realm alone (the pre-realm behaviour).
+      { const msg = String((e as { message?: unknown } | null)?.message ?? ''); if (msg.includes('chat tap:')) (opts.log ?? console.log)(`[realm] cannot read @realm (${msg}); leaving the realm alone`); else if (!(e instanceof CrowdTargetError)) throw e; }
     }
   }
   await page.evaluate(`window.acDebug.sendChat(${JSON.stringify(s.teleport)})`);

@@ -3,8 +3,10 @@
  * (x, y), a fake renderer that draws into it, the REAL SceneManager, and a fake page environment with listener counters and a
  * hand-run microtask. No browser, no three.js GL.
  */
-import * as THREE from 'three';
+import { TestCamera, TestNode } from './testNode.js';
 import { SceneManager } from '../../packages/renderer/src/scene/SceneManager.js';
+import type { WorldCanvas } from '../../packages/renderer/src/scene/WorldCanvas.js';
+import { noteAcgl2Frame } from '../../packages/renderer/src/dreamweave/acgl2/frameCount.js';
 import { createBlackFrameControl, type BlackFrameControl, type BlackFrameEnv, type BlackFramePage, type BlackFrameRenderer, type BlackFrameSceneHost } from '../../packages/renderer/src/dreamweave/perf/blackFrameInstall.js';
 import type { SamplerGL } from '../../packages/renderer/src/dreamweave/perf/blackFrameSampler.js';
 
@@ -130,8 +132,8 @@ export interface Rig {
   canvas: RigCanvas & ReturnType<typeof fakeTarget>;
   win: ReturnType<typeof fakeTarget> & { innerWidth: number; innerHeight: number };
   doc: ReturnType<typeof fakeTarget> & { visibilityState: string; body: { children: unknown[] } | null };
-  renderer: Omit<BlackFrameRenderer, 'info'> & { renders: number; throwOnRender: boolean; pixelRatioCalls: number; render(s: THREE.Object3D, c: THREE.Camera): void; info: { render: { calls: number; triangles: number; frame: number }; memory: { textures: number }; programs: unknown[] } };
-  page: BlackFramePage & { covering: boolean; worldHidden: boolean; revealPending: boolean; busy: boolean; state: number; epoch: number };
+  renderer: Omit<BlackFrameRenderer, 'stats'> & { stats: { textures: number }; renders: number; throwOnRender: boolean; pixelRatioCalls: number; render(s: TestNode, c: TestCamera): void; };
+  page: BlackFramePage & { covering: boolean; worldHidden: boolean; revealPending: boolean; busy: boolean; indoor: boolean; state: number; epoch: number };
   control: BlackFrameControl;
   warns: string[];
   /** Microtasks scheduled and not yet run. */
@@ -141,7 +143,7 @@ export interface Rig {
   /** The scene colour the fake renderer draws; a function of (x, y) like the real canvas. */
   scene: { color: Pixel };
   /** One rAF callback: the world draw (or skip), then the microtask a browser runs when the callback returns, then the GPU catching up. */
-  frame(opts?: { skip?: 'portal' | 'beat' | 'warm'; between?: () => void }): void;
+  frame(opts?: { skip?: 'portal' | 'beat'; between?: () => void }): void;
 }
 
 /** A rig around the REAL SceneManager. The control is created but NOT enabled. */
@@ -158,29 +160,28 @@ export function makeRig(opts: { width?: number; height?: number; now?: () => num
     renders: 0, throwOnRender: false, pixelRatioCalls: 0,
     getPixelRatio: () => 1,
     setPixelRatio(_v: number) { renderer.pixelRatioCalls++; },
-    getRenderTarget: () => null,
     getContext: () => gl,
-    info: { render: { calls: 0, triangles: 0, frame: 0 }, memory: { textures: 0 }, programs: [] },
-    // THREE's WebGLRenderer.render: one info.render.frame per call
-    render(_s: THREE.Object3D, _c: THREE.Camera) {
+    stats: { textures: 0 },
+    // acgl2's world draw (the worldDrawHook below): the install counts one frame per call, with its draw and triangle counts
+    render(_s: TestNode, _c: TestCamera) {
       if (renderer.throwOnRender) throw new Error('shader exploded');
       renderer.renders++;
-      renderer.info.render.frame++;
-      renderer.info.render.calls = 120;
-      renderer.info.render.triangles = 50000;
+      noteAcgl2Frame(120, 50000);
     },
     autoClear: true, toneMapping: 0, setClearColor() { /* unused */ },
   } as unknown as Rig['renderer'];
   const sm = new SceneManager();
-  sm.renderer = renderer as unknown as THREE.WebGLRenderer;
+  sm.renderer = renderer as unknown as WorldCanvas;
+  sm.worldDrawHook = (rr, s) => { (rr as unknown as Rig['renderer']).render(s as never, undefined as unknown as TestCamera); }; // stands in for acgl2's hook: the only world draw
   const win = Object.assign(fakeTarget(), { innerWidth: canvas.width, innerHeight: canvas.height });
   const doc = Object.assign(fakeTarget(), { visibilityState: 'visible', body: { children: [] as unknown[] } as { children: unknown[] } | null });
-  const page = { covering: false, worldHidden: false, revealPending: false, busy: false, state: 0, epoch: 0 } as unknown as Rig['page'];
+  const page = { covering: false, worldHidden: false, revealPending: false, busy: false, indoor: false, state: 0, epoch: 0 } as unknown as Rig['page'];
   Object.assign(page, {
     worldHiddenByPortalSpace: () => page.worldHidden,
     portalSpaceCovering: () => page.covering,
     portalTunnelRevealPending: () => page.revealPending,
     teleportBusy: () => page.busy,
+    indoorView: () => page.indoor,
     portalState: () => page.state,
     gfx: () => null,
     gfxAllocEpoch: () => page.epoch,
@@ -202,7 +203,6 @@ export function makeRig(opts: { width?: number; height?: number; now?: () => num
   rig.frame = (o = {}) => {
     if (o.skip === 'portal') { page.worldHidden = true; page.covering = true; sm.skipDraw(); }
     else if (o.skip === 'beat') { doc.visibilityState = 'hidden'; sm.skipDraw(); }
-    else if (o.skip === 'warm') { sm.skipDraw(); renderer.info.render.frame++; }
     else sm.render();
     o.between?.();
     rig.runMicrotasks();

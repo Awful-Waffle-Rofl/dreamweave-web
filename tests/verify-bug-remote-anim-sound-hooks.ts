@@ -17,10 +17,10 @@
  *    25·v/d² beyond, dB = ceil(log2(v)·6.0206), not played below VOL_MIN
  *    (−50 dB). The listener is the viewer (SmartBox::set_viewer @ 00452c40).
  */
+import { TestNode, looseAnchor } from './_harness/testNode.js';
 import { describe, it, expect, beforeAll, vi } from 'vitest';
 import fs from 'node:fs';
 import { resolve } from 'node:path';
-import * as THREE from 'three';
 import {
   retailSoundAttenuation, pickRetailTableSound, resolveAnchorSoundTable, SOUND_TABLE_KEY,
   RETAIL_VOL_MIN_DIST, RETAIL_VOL_MIN_DB,
@@ -29,6 +29,7 @@ import { SoundPlayer } from '../packages/renderer/src/audio/SoundPlayer.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { AnimationHookType, type AnimationHook } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
+import { scriptAnchor } from './_harness/testNode.js';
 
 const PORTAL = resolve(__dirname, '..', 'dat/client_portal.dat');
 const hasDat = fs.existsSync(PORTAL);
@@ -100,9 +101,8 @@ describe('the object hook path', () => {
       spellEffects: {} as never, soundPlayer: { playPositionalSound } as never, loadEmitterInfo: () => null,
       getListenerPos: () => ({ x: 7, y: 8, z: 9 }),
     });
-    const creature = new THREE.Group();
-    creature.position.set(40, 2, 60);
-    creature.updateMatrixWorld(true);
+    const creature = looseAnchor(); // a record: its pose is the object's place
+    creature.pos[0] = 40; creature.pos[1] = 2; creature.pos[2] = 60;
     player.executeHook({ hookType: AnimationHookType.Sound, direction: 0, soundId: 0x0a000123 } as never, creature);
     expect(playPositionalSound).toHaveBeenCalledWith(0x0a000123, { x: 40, y: 2, z: 60 }, { x: 7, y: 8, z: 9 }, 'effects', 1);
   });
@@ -115,9 +115,9 @@ describe('the object hook path', () => {
       spellEffects: {} as never, soundPlayer: { playPositionalSound, effectsVolume: 0.5 } as never, loadEmitterInfo: () => null,
       getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
     });
-    const o = new THREE.Group();
+    const o = new TestNode();
     o.updateMatrixWorld(true);
-    player.executeHook({ hookType: AnimationHookType.Sound, direction: 0, soundId: 0x0a000124 } as never, o);
+    player.executeHook({ hookType: AnimationHookType.Sound, direction: 0, soundId: 0x0a000124 } as never, scriptAnchor(o));
     expect(playPositionalSound.mock.calls[0][3]).toBe('effects');
     expect(playPositionalSound.mock.calls[0][4]).toBe(0.5);
     expect(retailSoundAttenuation(1, 0.5, 0.5)).toBeCloseTo(retailSoundAttenuation(1, 0.25, 1), 6);
@@ -145,47 +145,6 @@ describe.skipIf(!hasDat)('a remote drudge running: its run-cycle SoundTable hook
     return { guid, movementData: buf };
   }
 
-  it('Drudge (wcid 7089: setup 0x020007DD, motion 0x09000008, sounds 0x20000007) — Walk1 hooks resolve to a wave in its own table', async () => {
-    const { SoundTable } = await import('../packages/dat-parser/src/file-types/SoundTable.js');
-    const { DatReader } = await import('../packages/dat-parser/src/DatReader.js');
-    const scene = new THREE.Scene();
-    const som = new ServerObjectManager({} as never, {} as never, scene as never);
-    som.setPortalDb(portalDb as never);
-    const group = new THREE.Group();
-    for (let i = 0; i < 34; i++) { const p = new THREE.Object3D(); p.name = `part_${i}`; group.add(p); }
-    group.position.set(30, 0, 30);
-    group.userData[SOUND_TABLE_KEY] = 0x20000007;
-    scene.add(group);
-    scene.updateMatrixWorld(true);
-    const GUID = 0x50000099;
-    (som as unknown as { tryInitAnimation(o: object): void }).tryInitAnimation({ guid: GUID, mesh: group, setupId: 0x020007DD, motionTableId: 0x09000008 });
-    expect(som.getAnimated(GUID)).toBeTruthy();
-
-    const table = SoundTable.read(new DatReader(portalDb.getFileData(0x20000007)!));
-    const played: Array<{ anchor: THREE.Object3D; type: number; pos: { x: number; y: number; z: number }; wave: number | null }> = [];
-    const player = new PhysicsScriptPlayer({
-      spellEffects: {} as never, soundPlayer: {} as never, loadEmitterInfo: () => null,
-      getListenerPos: () => ({ x: 0, y: 0, z: 0 }),
-      playSoundTableSound: (anchor, type, pos) => {
-        const tableId = resolveAnchorSoundTable(anchor.userData, () => 0);
-        played.push({ anchor, type, pos, wave: tableId === 0x20000007 ? (pickRetailTableSound(table, type, () => 0)?.waveId ?? null) : null });
-      },
-    });
-    // main.ts's wiring: every object's animation hooks go through the object path.
-    som.onAnimationHook = (_g, hook, anchor) => player.executeHook(hook, anchor);
-    som.handleMovementEvent(moveEvent(GUID, 0x0007 /* RunForward */, 1.0) as never);
-    for (let t = 0; t < 3; t += 1 / 60) { som.updateAnimations(1 / 60); group.updateMatrixWorld(true); }
-
-    expect(played.length).toBeGreaterThan(0);
-    expect(played.every((p) => p.anchor === group)).toBe(true);
-    // Positional: at the creature, not the listener.
-    expect(played[0].pos.x).toBeCloseTo(30, 0);
-    expect(played[0].pos.z).toBeCloseTo(30, 0);
-    // Every hook resolves to a real wave in the object's own table (the run
-    // cycle's Walk1, 0x39 → 0x0A000167).
-    expect(played.every((p) => p.type === 0x39)).toBe(true);
-    expect(played.every((p) => p.wave === 0x0a000167)).toBe(true);
-  });
 
   it('the human table 0x20000001 has no Footstep1/2 entries: a running human is silent (GetSound finds nothing)', async () => {
     const { SoundTable } = await import('../packages/dat-parser/src/file-types/SoundTable.js');

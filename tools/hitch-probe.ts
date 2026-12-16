@@ -310,11 +310,14 @@ await page.evaluate(`(() => { window.__loaf = []; window.__lt = []; window.__pha
     requestAnimationFrame(tick);
   });
   setInterval(() => { const c = window.acDebug && window.acDebug.collisionState && window.acDebug.collisionState(); if (c) window.__pos.push({ phase: window.__phase, t: performance.now(), x: c.x, z: c.z }); }, 500);
-  // Program churn: every WebGLProgram three.js creates or releases, by phase.
+  // Program churn: every WebGLProgram created or released on the world context, by phase. Source: the world canvas's own GL counters (sceneManager.renderer.stats.programList(), C13b:
+  // the context is acgl2's, three draws nothing on it), else three's renderer.info.programs (the fdf0e334 baseline build). Both are normalised to { id, name, key }: the stats entry's
+  // name is glsl-<hash of its shader sources> and key the two source lengths (stable across runs that link the same shaders), three's key is its cacheKey (name = program name). Counts and timing compare across the two builds; names and keys do not.
   window.__progs = []; let known = new Map();
-  const scan = () => { const r = window.__ac.sceneManager.renderer; const now = new Map((r.info.programs || []).map((p) => [p.id, p]));
-    for (const [id, p] of now) if (!known.has(id)) window.__progs.push({ phase: window.__phase, t: performance.now(), op: '+', id, name: p.name, key: p.cacheKey.length > 400 ? p.cacheKey.slice(0, 400) + '…' : p.cacheKey });
-    for (const [id, p] of known) if (!now.has(id)) window.__progs.push({ phase: window.__phase, t: performance.now(), op: '-', id, name: p.name, key: p.cacheKey.length > 400 ? p.cacheKey.slice(0, 400) + '…' : p.cacheKey });
+  const programList = (r) => (r.stats && typeof r.stats.programList === 'function') ? r.stats.programList() : ((r.info && r.info.programs) || []).map((p) => ({ id: p.id, name: p.name, key: p.cacheKey }));
+  const scan = () => { const r = window.__ac.sceneManager.renderer; const now = new Map(programList(r).map((p) => [p.id, p]));
+    for (const [id, p] of now) if (!known.has(id)) window.__progs.push({ phase: window.__phase, t: performance.now(), op: '+', id, name: p.name, key: p.key.length > 400 ? p.key.slice(0, 400) + '...' : p.key });
+    for (const [id, p] of known) if (!now.has(id)) window.__progs.push({ phase: window.__phase, t: performance.now(), op: '-', id, name: p.name, key: p.key.length > 400 ? p.key.slice(0, 400) + '...' : p.key });
     known = now; };
   scan(); setInterval(scan, 50); })()`);
 
@@ -485,7 +488,7 @@ const pos = await page.evaluate('window.__pos') as Array<{ phase: string; t: num
 const stateFr = await page.evaluate('window.__fr') as RafRecord[];
 const contentSamples = await page.evaluate('window.__cs || null') as ContentSizeSample[] | null;
 // window.__ac.portalTunnel.frames: the worker tunnel's frames (on by default in the DreamWeave edition); null when it is off.
-// To measure the main-thread tunnel, put portalworker=0 in AC_URL; an AC_URL without it measures the worker.
+// The tunnel is acgl2's, drawn on the main thread's canvas (C9): the page exposes no worker frames, so this is null.
 const tunnelFrames = normalizeTunnelFrames(await page.evaluate(PORTAL_TUNNEL_FRAMES_JS));
 const pageUrl = page.url().replace(/password=[^&]*/, 'password=…');
 const sessionEvents = await session.finish(page);

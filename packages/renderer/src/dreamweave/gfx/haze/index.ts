@@ -1,9 +1,8 @@
 /**
  * Enhanced Graphics: far haze (effect `haze`, on from Low). Reach: pushes the fog end out by tier, scaled with the retail fog
  * end (fogReach.ts scaledTarget: night keeps its short fog in proportion) and clamped to the terrain actually drawn, eased
- * over 1.0 s, and lets the camera far plane follow. Colour: tints the fog toward the sky behind it (below). Registers
- * through the GfxRuntime only: one shader step (`haze`), one frame hook (`haze`), one debug switch (`hazeProbe`) and one
- * debug report (`haze`).
+ * over 1.0 s, and lets the camera far plane follow. The fog colour tint was dropped under acgl2 (docs/acgl2-dropped-enhanced.md).
+ * Registers through the GfxRuntime only: one frame hook (`haze`) and one debug report (`haze`).
  *
  * The fog is changed through SkyboxRenderer's fog extension, so an environs override still wins (Task 3). Haze is
  * active only while the effect is on, outdoors, with distance fog on and not in map view. When any of those turns
@@ -13,37 +12,16 @@
  * interior or with distance fog off no fog tick runs, so on the first such frame haze releases at once: the sky puts
  * the retail distances back (restoreRetailFog) and the plane drops with no ease and no hold. NO_EFFECTS (Classic or uninstall) does the latter at once
  * inside the listener: frame hooks only run on Enhanced frames, so Classic never waits for one.
- *
- * Colour (Task 6): one shader step (shader.ts, `compile: { effect: 'haze' }`) tints the fog toward the sky in the view
- * direction, read from a 16 px sky probe (probe.ts). In the same `before`, while the colour applies, the probe refreshes
- * at most once a second, and at once on a time-of-day jump or a day-group change. The lookup direction comes from the
- * rendering camera's own `viewMatrix` in the shader (shader.ts), so no camera state is copied here.
- * The colour applies (`dwHazeOn` 1) only with the effect on, outdoors, fog on, not in map view, while the sky's keyframes
- * have world fog (env.worldFogActive), and once the probe has rendered. An environs override fades it out with the override's own blend (`dwHazeOn` = 1 - transition, exactly 0 at
- * transition 1 and above, so the override's fog colour then applies unchanged); while one is active the probe is not
- * refreshed (the frame's sky is fogged then, the probe's never is) and the last cube is kept. Clearing an override
- * snaps back, as retail does. `dwHazeProbe` (the `hazeProbe` switch) is gated by `dwHazeOn`, so magenta shows only
- * where the colour path is live. `after` puts `dwHazeOn` and `dwHazeProbe` back to 0, so a retail draw outside an Enhanced frame mixes toward `fogColor`. The probe draws the sky
- * layers as this frame shows them, the Veil included, which is why GFX_FEATURES installs haze after the Veil (its
- * `before` shows the Veil and hides the retail dome). Debug switch `hazeProbe` makes the fog colour flat magenta.
+ * The colour tint (fog toward the sky behind it) and its sky probe are dropped under acgl2: docs/acgl2-dropped-enhanced.md section 14.
  */
-import * as THREE from 'three';
+import type { CameraRecord } from '@ac/world-geom/records/camera.js';
 import { NO_EFFECTS, type GfxEffects } from '../contract.js';
 import type { GfxFrameContext } from '../GfxPipeline.js';
 import { sameEffects, type GfxFeatureInstaller } from '../runtime.js';
-import { veilRootIn } from '../sky/index.js';
 import { FogEase, HAZE_FOG_TARGET_M, effectiveFogEnd, farPlaneFor, farState, scaledFogNear, scaledTarget } from './fogReach.js';
-import { HazeProbe, HazeProbeSchedule, HazeSkyView } from './probe.js';
-import { createHazeStep, type HazeUniforms } from './shader.js';
-import type { RetailShaderStep } from '../shaderRegistry.js';
 
 export const HAZE_HOOK_ID = 'haze';
 export const HAZE_DEBUG_INFO = 'haze';
-/** gfx-ab probe row (Task 7): the haze fog colour draws flat magenta. */
-export const HAZE_DEBUG_SWITCH = 'hazeProbe';
-
-/** Why the colour does or does not apply this frame (debug report). */
-export type HazeColourReason = 'on' | 'off' | 'mapView' | 'noFog' | 'sealed' | 'noWorldFog' | 'override' | 'no-sky' | 'no-camera' | 'no-renderer';
 
 const RETAIL_FAR_M = 2400;
 /** The longest step the ease takes in one frame (a stalled tab must not jump the fog). */
@@ -55,19 +33,8 @@ const MAX_DT_S = 0.25;
  */
 const RELEASE_HOLD_S = 1.0;
 
-export function createHazeInstaller(
-  now: () => number = () => performance.now() / 1000,
-  parts: { step: RetailShaderStep; uniforms: HazeUniforms } = createHazeStep(),
-): GfxFeatureInstaller {
+export function createHazeInstaller(now: () => number = () => performance.now() / 1000): GfxFeatureInstaller {
   return (rt) => {
-    const { uniforms } = parts;
-    let probe: HazeProbe | null = null;
-    const view = new HazeSkyView();
-    const schedule = new HazeProbeSchedule();
-    const at = new THREE.Vector3();
-    let probeSwitch = false;
-    let refreshes = 0;
-    let colourReason: HazeColourReason = 'off';
     const ease = new FogEase(1.0);
     let wanted = false;
     let retailFar = RETAIL_FAR_M;
@@ -101,24 +68,24 @@ export function createHazeInstaller(
     };
 
     /**
-     * The camera's own far plane, captured the first time haze sees the camera (at install when it exists, else on the first
+     * The world camera record's own far plane, captured the first time haze sees the record (at install when it exists, else on the first
      * plane write), before haze has ever moved it: the retail plane every release returns to, so Classic's never changes.
      */
     let retailPlane: number | null = null;
-    const camera = (): THREE.PerspectiveCamera | null => {
-      const cam = rt.env().camera();
-      if (cam && retailPlane === null) retailPlane = cam.far;
-      return cam;
+    const camera = (): CameraRecord | null => {
+      const rec = rt.env().cameraRecord?.() ?? null;
+      if (rec && retailPlane === null) retailPlane = rec.far;
+      return rec;
     };
     camera();
-    /** Far plane for a fog end, or the retail plane (null). */
+    /** Far plane for a fog end, or the retail plane (null): written to the camera record (lens kept, matrices re-derived). */
     const setPlane = (fogEnd: number | null): void => {
-      const cam = camera();
-      if (!cam || retailPlane === null) return;
+      const rec = camera();
+      if (!rec || retailPlane === null) return;
       const far = fogEnd === null ? retailPlane : farPlaneFor(fogEnd, retailPlane);
-      if (cam.far === far) return;
-      cam.far = far;
-      cam.updateProjectionMatrix();
+      if (rec.far === far) return;
+      rec.setLens(rec.fovDeg, rec.aspect, rec.near, far);
+      rec.update();
     };
 
     /**
@@ -141,48 +108,7 @@ export function createHazeInstaller(
       } else holdLeft = RELEASE_HOLD_S;
     };
 
-    const dropProbe = (): void => {
-      probe?.dispose();
-      probe = null;
-      uniforms.dwHazeCube.value = null;
-      uniforms.dwHazeOn.value = 0;
-      uniforms.dwHazeProbe.value = 0;
-      schedule.reset();
-    };
-
-    /** The colour half of `before`: probe refresh and uniforms. `guard` is the reach guard (null = haze may apply). */
-    const colour = (ctx: Partial<GfxFrameContext>, t: number, guard: HazeColourReason | null): void => {
-      const env = rt.env();
-      uniforms.dwHazeOn.value = 0;
-      uniforms.dwHazeProbe.value = 0;
-      // The camera this frame actually renders with (env.camera() is the scene manager's; they are the same today).
-      const cam = (ctx.camera as THREE.Camera | undefined) ?? null;
-      const sky = env.skyObjects();
-      const renderer = ctx.renderer;
-      // A keyframe pair without world fog applies no fog this tick (the fog keeps its last values): no sky colour on it either.
-      const reason: HazeColourReason | null = guard
-        ?? (!env.worldFogActive() ? 'noWorldFog' : !sky ? 'no-sky' : !cam ? 'no-camera' : !renderer ? 'no-renderer' : null);
-      colourReason = reason ?? 'on';
-      if (reason !== null || !cam || !renderer) return;
-      const override = env.fogOverrideActive();
-      const fade = override ? Math.max(0, 1 - env.fogOverrideTransition()) : 1;
-      // The world draw updates the camera's matrixWorld (through its parents) a moment later; doing it now gives the probe
-      // this frame's position instead of the last frame's.
-      cam.updateWorldMatrix(true, false);
-      if (!override && schedule.due(t, env.timeOfDay(), env.dayGroup())) {
-        const p = (probe ??= new HazeProbe());
-        cam.getWorldPosition(at);
-        const layers = [env.skyGradient(), sky, ctx.scene ? veilRootIn(ctx.scene) : null];
-        view.withSky({ layers, ambient: env.skyAmbient(), sun: env.sun() }, (root) => p.update(renderer, root, at, env.skyBackground()));
-        uniforms.dwHazeCube.value = p.texture;
-        refreshes++;
-      }
-      uniforms.dwHazeOn.value = uniforms.dwHazeCube.value ? fade : 0;
-      if (fade < 1) colourReason = 'override';
-      uniforms.dwHazeProbe.value = wanted && probeSwitch && uniforms.dwHazeOn.value > 0 ? 1 : 0;
-    };
-
-    const before = (ctx: GfxFrameContext): void => {
+    const before = (_ctx: GfxFrameContext): void => {
       const env = rt.env();
       const t = now();
       const dt = lastT === null ? 0 : Math.min(MAX_DT_S, Math.max(0, t - lastT));
@@ -190,7 +116,6 @@ export function createHazeInstaller(
       const host = env.fogHost();
       const guard = !wanted ? 'off' : env.mapView() ? 'mapView' : !env.distanceFogEnabled() ? 'noFog' : env.sealedInterior() ? 'sealed' : null;
       lastReason = guard ?? 'on';
-      colour(ctx ?? {}, t, guard);
       if (!host) return;
       if (guard === 'sealed' || guard === 'noFog') {
         // No fog tick runs here, so an ease back would never reach the fog: release on the first guarded frame, with the
@@ -238,14 +163,9 @@ export function createHazeInstaller(
       setPlane(Math.max(ease.value, applied));
     };
 
-    const after = (): void => { uniforms.dwHazeOn.value = 0; uniforms.dwHazeProbe.value = 0; };
-
-    rt.shader.add(parts.step);
-    rt.pipeline.addFrameHook({ id: HAZE_HOOK_ID, before, after });
-    rt.debugSwitch(HAZE_DEBUG_SWITCH, (on) => { probeSwitch = on; });
+    rt.pipeline.addFrameHook({ id: HAZE_HOOK_ID, before });
     rt.onEffects((e: Readonly<GfxEffects>) => {
       wanted = e.haze;
-      if (!e.haze) dropProbe();
       if (sameEffects(e, NO_EFFECTS)) {
         if (engaged || holdLeft > 0 || farState.fogEndM !== retailFar) release(true);
         else { setPlane(null); farState.fogGoalM = retailFar; farState.fogGoalRingM = null; }
@@ -257,14 +177,10 @@ export function createHazeInstaller(
       const tier = rt.state().active;
       return {
         on: engaged, wanted, reason: lastReason, target: tier === 'low' || tier === 'medium' || tier === 'high' ? scaledTarget(HAZE_FOG_TARGET_M[tier], retailFar) : null,
-        fogEnd: ease.value, fogGoal: farState.fogGoalM, fogGoalRing: farState.fogGoalRingM, far: rt.env().camera()?.far ?? null, retailNear,
-        colour: colourReason, probeRefreshes: refreshes, hazeProbe: probeSwitch, hazeOn: uniforms.dwHazeOn.value,
+        fogEnd: ease.value, fogGoal: farState.fogGoalM, fogGoalRing: farState.fogGoalRingM, far: rt.env().cameraRecord?.()?.far ?? null, retailNear,
       };
     });
   };
 }
 
-const DEFAULT_PARTS = createHazeStep();
-/** The step the shipped installer registers. */
-export const HAZE_STEP: RetailShaderStep = DEFAULT_PARTS.step;
-export const installHaze: GfxFeatureInstaller = createHazeInstaller(undefined, DEFAULT_PARTS);
+export const installHaze: GfxFeatureInstaller = createHazeInstaller();

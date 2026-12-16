@@ -146,3 +146,16 @@ export function updateLocalStepLag(smoother: StepSmoother, f: LocalStepFrame): S
   const moved = { x: f.after.x - f.before.x, y: f.after.y - f.before.y, z: f.after.z - f.before.z, yaw: 0 };
   return smoother.update(f.steps, moved, f.phase, f.dt, f.epoch);
 }
+
+/**
+ * BUG.doorway-flash - acDebug.setStepLagOverride: the local player drawn a fixed `metres` behind its body along the
+ * body's last horizontal move, in place of the smoother's lag (at most one step, about 0.13 m at a run). A controlled
+ * stand-in for that lag in live runs: with it every doorway crossing has frames whose drawn player, and so the camera's
+ * pivot, trails the body across the portal. Writes and returns `out`; a body that has not moved yet gets no lag.
+ */
+export function forcedStepLag(out: StepVector, lastMove: { x: number; z: number }, metres: number): StepVector {
+  const len = Math.hypot(lastMove.x, lastMove.z);
+  const k = len > 1e-9 ? metres / len : 0;
+  out.x = lastMove.x * k; out.y = 0; out.z = lastMove.z * k; out.yaw = 0;
+  return out;
+}

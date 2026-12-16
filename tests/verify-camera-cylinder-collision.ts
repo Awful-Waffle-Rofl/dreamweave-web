@@ -17,14 +17,13 @@
  * smallest positive t.
  */
 import { describe, it, expect } from 'vitest';
-import * as THREE from 'three';
 import { DungeonCollision } from '@ac/renderer/world/DungeonCollision.js';
 
 describe('FAITHFUL.205 — getCameraDistance vs cylinder obstacles', () => {
   it('returns maxDist when no obstacle is in the ray path', () => {
     const c = new DungeonCollision();
     c.addCylinderObstacle(1, 100, 100, 2); // far away
-    const pPos = new THREE.Vector3(0, 1, 0);
+    const pPos = { x: 0, y: 1, z: 0 };
     expect(c.getCameraDistance(pPos, 0, -5, 5)).toBe(5);
   });
 
@@ -33,7 +32,7 @@ describe('FAITHFUL.205 — getCameraDistance vs cylinder obstacles', () => {
     // Cylinder at (0, 3) with radius 1 — player at (0, 0) looking south so
     // camera-behind ray goes (0, -dist). Cylinder is 3m behind player.
     c.addCylinderObstacle(1, 0, 3, 1);
-    const pPos = new THREE.Vector3(0, 1, 0);
+    const pPos = { x: 0, y: 1, z: 0 };
     // Asking for 5m camera distance — cylinder entry is at ~2m
     // (3 - radius 1 - 0.25 padding = 1.75), result should be < 5
     const dist = c.getCameraDistance(pPos, 0, 3, 5);
@@ -47,7 +46,7 @@ describe('FAITHFUL.205 — getCameraDistance vs cylinder obstacles', () => {
     const c = new DungeonCollision();
     // Cylinder only blocks Y in [10, 20] — camera ray at Y=1 is below.
     c.addCylinderObstacle(1, 0, 3, 1, 10, 20);
-    const pPos = new THREE.Vector3(0, 1, 0);
+    const pPos = { x: 0, y: 1, z: 0 };
     expect(c.getCameraDistance(pPos, 0, 3, 5)).toBe(5);
   });
 
@@ -55,7 +54,7 @@ describe('FAITHFUL.205 — getCameraDistance vs cylinder obstacles', () => {
     // Player at center of a 5m-radius cylinder — c < 0 case in the math.
     const c = new DungeonCollision();
     c.addCylinderObstacle(1, 0, 0, 5);
-    const pPos = new THREE.Vector3(0, 1, 0);
+    const pPos = { x: 0, y: 1, z: 0 };
     expect(c.getCameraDistance(pPos, 0, 3, 5)).toBe(5);
   });
 
@@ -64,7 +63,7 @@ describe('FAITHFUL.205 — getCameraDistance vs cylinder obstacles', () => {
     c.addCylinderObstacle(1, 0, 8, 0.5);   // far
     c.addCylinderObstacle(2, 0, 3, 0.5);   // near
     c.addCylinderObstacle(3, 0, 100, 1);   // way off
-    const pPos = new THREE.Vector3(0, 1, 0);
+    const pPos = { x: 0, y: 1, z: 0 };
     const dist = c.getCameraDistance(pPos, 0, 5, 10);
     // The 3m cylinder should be the first hit (entry ~2.25m after radius+padding).
     expect(dist).toBeLessThan(3);

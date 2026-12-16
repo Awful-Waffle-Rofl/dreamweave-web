@@ -13,16 +13,20 @@
  *    still run once update_object resumes; CPhysics::UseTime's
  *    UpdateTexVelocity takes the raw delta.
  */
+import { TestNode } from './_harness/testNode.js';
 import { describe, it, expect, beforeAll, vi } from 'vitest';
 import fs from 'node:fs';
 import { resolve } from 'node:path';
-import * as THREE from 'three';
+import { makeSom } from './_harness/somFixture.js';
+import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { HUGE_QUANTUM } from '@ac/shared';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import type { PhysicsScript } from '@ac/dat-parser';
 import { openDat } from './_harness/dat.js';
+import { looseAnchor, scriptAnchor } from './_harness/testNode.js';
+import { markStaticAnchor } from '@ac/renderer/effects/ScriptAnchors.js';
 
 const hasDat = fs.existsSync(resolve(__dirname, '..', 'dat/client_portal.dat'));
 
@@ -43,7 +47,7 @@ function scriptPlayer() {
 
 describe('ServerObjectManager.updateAnimations — update_object\'s HUGE_QUANTUM skip', () => {
   it('a step over 2 s advances no sequence; a 2 s step and a normal frame do', () => {
-    const som = new ServerObjectManager({} as never, {} as never, { add: () => {}, remove: () => {} } as never);
+    const { som } = makeSom();
     const update = vi.fn();
     som.registerAnimatedEntity(0x50000001, { update } as never);
     expect(HUGE_QUANTUM).toBe(2);
@@ -59,23 +63,24 @@ describe('ServerObjectManager.updateAnimations — update_object\'s HUGE_QUANTUM
 describe('PhysicsScriptPlayer — what a stall skips and what it does not', () => {
   it('SetOmega spin (UpdatePhysicsInternal) does not jump by the stall', () => {
     const { player } = scriptPlayer();
-    const anchor = new THREE.Object3D();
+    const anchor = looseAnchor();
+    markStaticAnchor(anchor); // a static's anchor IS its record: the spin turns the record's quaternion
     player.play(makeScript(0x33000901, [
       { t: 0, hook: { hookType: AnimationHookType.SetOmega, direction: 0, axis: { x: 0, y: 0, z: 1 } } },
     ]), anchor);
     player.update(10);
-    expect(anchor.quaternion.y).toBe(0);
+    expect(anchor.quat[1]).toBe(0);
     player.update(0.5);
-    expect(Math.abs(anchor.quaternion.y)).toBeCloseTo(Math.sin(0.25), 6);
+    expect(Math.abs(anchor.quat[1])).toBeCloseTo(Math.sin(0.25), 6);
   });
 
   it('a script\'s overdue hooks still run after a stall (ScriptManager reads absolute time)', () => {
     const { player, playPositionalSound } = scriptPlayer();
-    const anchor = new THREE.Object3D();
+    const anchor = new TestNode();
     player.play(makeScript(0x33000902, [
       { t: 0, hook: { hookType: AnimationHookType.Sound, direction: 0, soundId: 0x0a000001 } },
       { t: 3, hook: { hookType: AnimationHookType.Sound, direction: 0, soundId: 0x0a000002 } },
-    ]), anchor);
+    ]), scriptAnchor(anchor));
     expect(playPositionalSound).toHaveBeenCalledTimes(1);
     player.update(5);
     expect(playPositionalSound).toHaveBeenCalledTimes(2);
@@ -100,14 +105,11 @@ describe.skipIf(!hasDat)('a remote drudge running through a stall plays no burst
   }
 
   it('Drudge (setup 0x020007DD, motion 0x09000008): a 6 s frame fires no run-cycle hook; 1.5 s of frames does', () => {
-    const scene = new THREE.Scene();
-    const som = new ServerObjectManager({} as never, {} as never, scene as never);
+    const som = new ServerObjectManager({} as never, {} as never);
     som.setPortalDb(portalDb as never);
-    const group = new THREE.Group();
-    for (let i = 0; i < 34; i++) { const p = new THREE.Object3D(); p.name = `part_${i}`; group.add(p); }
-    scene.add(group);
+    const record = new ObjectRecord(); record.geometry = true; record.setLiveParts(Array.from({ length: 34 }, (_, i) => i)); // the drudge's 34 parts: what the build files
     const GUID = 0x50000098;
-    (som as unknown as { tryInitAnimation(o: object): void }).tryInitAnimation({ guid: GUID, mesh: group, setupId: 0x020007DD, motionTableId: 0x09000008 });
+    (som as unknown as { tryInitAnimation(o: object): void }).tryInitAnimation({ guid: GUID, record, setupId: 0x020007DD, motionTableId: 0x09000008 });
     expect(som.getAnimated(GUID)).toBeTruthy();
     const hooks: number[] = [];
     som.onAnimationHook = (_g, hook) => { hooks.push(hook.hookType); };

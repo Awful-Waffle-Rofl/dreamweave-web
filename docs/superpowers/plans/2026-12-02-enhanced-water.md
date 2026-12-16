@@ -175,7 +175,7 @@ Roads are never patched.
 
 **Choice M1 (recommended): private carrier scene.**
 - Proxy `Mesh`/`InstancedMesh` objects share geometry, material, `instanceMatrix`, `count`, `visible`, `matrixWorld`, `renderOrder` and `boundingSphere` with the sources. They sync each frame and rebuild when `env.reflectables().version` changes.
-- Two proxy lights copy `env.sun()` and `env.ambient()`; `fog = scene.fog`; `background = null`.
+- Two proxy lights copy `env.sun()` and `env.ambient()`; `fog = scene.fog` (superseded by C4-fg: three's `scene.fog` is deleted and the fog is the `skyFog` record, so the carrier scene's fog is null); `background = null`.
 - About 100 objects are traversed instead of the whole scene. No scene callbacks run, the background is never drawn (it would set alpha to 1 everywhere, `SkyboxRenderer.ts:1641`), and the program set is stable.
 
 **Fallback M2:** layers on the main scene. It needs no proxy upkeep, but it traverses the whole scene and needs `background` and `matrixWorldAutoUpdate` suspended. Use it only if proxy sync proves fragile.

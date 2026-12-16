@@ -5,14 +5,13 @@
  * ready or partial, never 'unavailable', never a hang, and no request beyond the hosted `chargen/v1/` set.
  *
  * The figure path is the real one (PreviewFigures.prepareLook over a real ChargenSetFetcher, a synthetic set served
- * by a fake fetch, and the real PreviewController); only the WebGL-side build is stubbed (buildLook returns a group
+ * by a fake fetch, and the real PreviewController); only the WebGL-side build is stubbed (buildLook returns a figure
  * and records the filtered look it was given). The local source is either a fake LocalPortalLike (rejecting,
  * throwing, never settling) or the real createLocalPortal over a fake OPFS root holding a small synthetic DAT
  * (its own B-tree and sector chains, read by RangedDat through File.slice) and a fake lock manager.
  * The real-dat counterpart is verify-frontdoor-preview-local-gear.ts (local only).
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import * as THREE from 'three';
 import { gzipSync } from 'node:zlib';
 import { hashBytes, objectPath, packPath, pointerPath, writePack, writePointer, type ChargenPackIndex } from '../packages/renderer/src/dreamweave/chargenSet/format.js';
 import { ChargenSetFetcher, type FetchFn } from '../packages/renderer/src/dreamweave/frontdoor/preview/fetcher.js';
@@ -184,7 +183,7 @@ function manualTimers() {
   };
 }
 
-/** The real figure path with the WebGL build stubbed: buildLook records the look it was given and returns a group. */
+/** The real figure path with the WebGL build stubbed: buildLook records the look it was given and returns a figure. */
 class StubBuildFigures extends PreviewFigures {
   built: CharacterLook[] = [];
   /** Throw on a look holding any of these ids (a local file that decodes but does not build). */
@@ -199,7 +198,7 @@ class StubBuildFigures extends PreviewFigures {
       this.sawLocal.push(this.db.getFileData(L3) !== null);
       this.fetcher.resident.takeMisses();
       this.built.push(look);
-      return { group: new THREE.Group(), misses: [], unknownReads: [] };
+      return { figure: { setupId: 0x02000001 }, misses: [], unknownReads: [] };
     });
   }
   override sex(): null { return null; }

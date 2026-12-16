@@ -18,7 +18,7 @@ Three.js-based rendering system for Asheron's Call world visualization.
 - **`SetupModelRenderer`** — Assembles multi-part models from `SetupModel` data. Places child parts using Frame transforms and parent hierarchy.
 - **`TextureManager`** — On-demand texture loading from portal.dat. Triple-level cache (SurfaceTexture → Texture → RGBA). Palette application support.
 - **`MaterialFactory`** — Converts `Surface` definitions to Three.js `MeshStandardMaterial`. Handles translucency, luminosity, alpha testing.
-- **`ClothingRenderer`** — Applies clothing table texture/palette overrides for equipment appearance.
+- **`ClothingTables`** - the parsed, cached portal.dat ClothingTable reads (three-free); the ObjDesc derivation lives in `@ac/world-geom` `appearance.ts`.
 - **`AppearanceManager`** — Character customization via palette composition (skin, hair, clothing colors).
 
 ### Scene (`scene/`)
@@ -65,3 +65,5 @@ const models = new ModelRenderer(portalDb, textureManager, materialFactory);
 const mesh = models.createMesh(gfxObjId);
 scene.add(mesh);
 ```
+
+`SceneManager` holds the three scene and camera but no longer draws: since D1 the world is drawn only by acgl2 (`worldDrawHook`, `dreamweave/acgl2/install.ts`); with no hook installed `render()` draws nothing. The example above builds scene content that acgl2's feeds read, it does not put a frame on the canvas by itself.

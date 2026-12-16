@@ -7,8 +7,22 @@
  */
 import { Sound } from '@ac/shared';
 import type { TextureSamplingRule } from '../models/TextureSamplerPrefs.js';
-import type { LightColourRule, PointLightRule } from '../models/RetailLighting.js';
-import type { LightPoolRule } from '../effects/DatLightBudget.js';
+import type { LightColourRule } from '@ac/world-geom/lightingMath.js';
+
+/** Which lights make the world pool: the end-of-retail rule or the 1999 client's (caps `ac1999LightCapsOf` in @ac/world-geom). */
+export type LightPoolRule = 'eor' | 'ac1999';
+
+/**
+ * How a point light falls off in the era's client (EraWorldRules.pointLight, BUG.ac1999-point-light-falloff).
+ *
+ * - `'d3d'` (end of retail and the classic eras, which run its exe): static DAT lights on env-cell vertices through `calc_point_light` @ 0059c8b0, every other point
+ *   light through the D3D hardware light (N·L / d inside falloff × 1.5).
+ * - `'software1999'` (AC1999): every point light, static or dynamic, on every lit vertex (env cells and the objects in them alike) through the one software function
+ *   @ 0x583330. The 1999 client never uses D3D lights for the world (its draws pass D3DDP_DONOTLIGHT; BUG.ac1999-grey-lighting), so there is no hardware term and no
+ *   falloff × 1.5 / × 1.3 range scale. The polygon lighter @ 0x583090 runs in mode 2 (.data 0x61c4f4 = 2): ambient (0x5831e0), then the static list (0x583140 -> 0x583430 ->
+ *   0x583330 per vertex) and the dynamic list (0x583190, the viewer light among them); 0x5834a0 then clamps the sum to [0, 1.0] (.data 0x61c520), with no per-light cap.
+ */
+export type PointLightRule = 'd3d' | 'software1999';
 
 /** The chargen "you have unspent credits" requesters (gmCharGenMainUI::DoFinish / the 1999 CG pages). */
 export interface ChargenCreditWarnings {
@@ -124,19 +138,22 @@ export interface EraWorldRules {
    */
   textureSampling: TextureSamplingRule;
   /**
-   * What a light's colour does (RetailLighting.lightColourRule). End of retail: 'rgb', colour ×
+   * What a light's colour does (world-geom lightingMath lightColourRule). End of retail: 'rgb', colour ×
    * level per channel. 1999: 'intensityOnly', one intensity per vertex and no light colour read
    * (0x5832b0 / 0x5832f0 / 0x583330 into vertex + 0x44, the scalar landscape arm of 0x47d8a0, the
    * grey diffuse of 0x5836e0): every light draws white at its own level.
    */
   lightColour: LightColourRule;
   /**
-   * How a point light falls off (RetailLighting.pointLightRule, BUG.ac1999-point-light-falloff).
+   * How a point light falls off (BUG.ac1999-point-light-falloff).
    * End of retail: 'd3d', calc_point_light @ 0059c8b0 for static lights on env cells (range
    * falloff × 1.3, a (1 − d/range) window, 1/d² past a metre, capped at the colour) and the D3D
    * hardware light for the rest (N·L / d inside falloff × 1.5). 1999: 'software1999', one software
    * function @ 0x583330 for every point light on every vertex: range = falloff, the same
    * (cos θ + 0.5) / 1.5 wrap and 1/d² past a metre, no window, no cap.
+   *
+   * NO CONSUMER on acgl2 today: the three shader branch that read this (the retired RetailLighting.pointLightRule) went with the three material stack, and acgl2's cell bake and
+   * object lights implement the end-of-retail equations only. The value is kept as era data for when a 1999 world is hosted on acgl2 (a post-MVP port).
    */
   pointLight: PointLightRule;
   /**
@@ -149,11 +166,11 @@ export interface EraWorldRules {
    */
   viewerLightPerBrightness: number | null;
   /**
-   * Which lights make the world pool (DatLightBudget.LightPoolRule). End of retail: 'eor', 40 + 20·L
+   * Which lights make the world pool (LightPoolRule). End of retail: 'eor', 40 + 20·L
    * static / 7 + 3·L dynamic, from the player. 1999: 'ac1999', 0x43ffd0's 20 + 10·L static (30 /
    * 10 at the Automatic degrade's L = 1), from the player's current cell's frame (0x43f7b0,
    * CellManager_ChangePosition); the same per-object reach test. Both rank each light by its
-   * owner's origin (0054d1b0 / 0x43f7b0; DatLightBudget.lightPoolRanksFromOwner).
+   * owner's origin (0054d1b0 / 0x43f7b0).
    */
   lightPool: LightPoolRule;
   /**

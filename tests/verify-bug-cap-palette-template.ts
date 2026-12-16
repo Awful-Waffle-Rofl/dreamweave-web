@@ -29,10 +29,10 @@ import {
 } from '../packages/renderer/src/models/ChargenClothingColors.js';
 import { characterCreateAppearance } from '../packages/renderer/src/ui/CharacterCreate.js';
 import { CharacterModelBuilder } from '../packages/renderer/src/models/CharacterModelBuilder.js';
-import { ClothingRenderer } from '../packages/renderer/src/models/ClothingRenderer.js';
+import { ClothingTables } from '../packages/renderer/src/models/ClothingTables.js';
 import { AppearanceManager } from '../packages/renderer/src/models/AppearanceManager.js';
 import { TextureManager } from '../packages/renderer/src/models/TextureManager.js';
-import { buildAppearanceOverrides } from '../packages/renderer/src/models/AppearanceOverrides.js';
+import { buildAppearanceOverrides } from '../packages/world-geom/src/appearance.js';
 import { openDat } from './_harness/dat.js';
 
 function effect(palSets: number[]): CloSubPalEffect {
@@ -121,7 +121,7 @@ describe.skipIf(!existsSync(PORTAL_DAT))('real DAT: the Cap (ClothingTable 0x100
   beforeAll(() => {
     db = openDat(PORTAL_DAT);
     am = new AppearanceManager(db);
-    const clothing = new ClothingRenderer(db, null as never, null as never, null as never);
+    const clothing = new ClothingTables(db);
     builder = new CharacterModelBuilder(db, null as never, clothing, am);
     tm = new TextureManager(db);
     capTable = new ClothingTable(new DatReader(db.getFileData(CAP_TABLE)!));
@@ -255,8 +255,8 @@ describe('GameUI appearance page: colour spots come from the retail per-item col
     ui.getTexURL = (id: number) => `tex:${id.toString(16)}`;
     ui.charGen = { heritageGroups: new Map([[Heritage.Aluvian, { genders: new Map([[Gender.Male, sex]]), primaryStartAreas: [] }]]), starterAreas: [] };
     ui.paintChargenShadeDisk = () => {};
-    ui.setUIHost({
-      characterModelBuilder: { getChargenClothingColors: () => cc, buildCharacterModel: () => null },
+    ui.setUIHost({ 
+      characterModelBuilder: { getChargenClothingColors: () => cc },
       appearanceManager: {
         resolveColors: (set: number) => swatchPalette(set), loadPaletteColors: (pal: number) => swatchPalette(pal),
         loadPaletteSet: (set: number) => ({ paletteList: [set] }),

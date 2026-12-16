@@ -3,6 +3,7 @@ import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { MotionTable, type AnimData, type MotionData } from '@ac/dat-parser/file-types/MotionTable.js';
 import { Animation } from '@ac/dat-parser/file-types/Animation.js';
 import { AnimationPlayer, SEQUENCE_EPSILON, type HookCallback } from './AnimationPlayer.js';
+import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
 import type { SequenceMotion } from './SequenceFrame.js';
 import { MotionCommand, MotionSpeed, motionCommandFromWireIndex, isActionCommand } from './MotionCommands.js';
 import { redundantLinkMatch, type PendingEntry } from './PendingMotions.js';
@@ -929,6 +930,11 @@ export class MotionManager {
    */
   getPartTransforms() {
     return this.player.getPartTransforms();
+  }
+
+  /** The retail whole-keyframe pose (never blended) with no copy: read-only, valid until the sequence next changes (the 30 Hz pose path copies it). */
+  getKeyframePose(): readonly Frame[] {
+    return this.player.keyframePose();
   }
 
   /** The retail whole-keyframe pose (never blended), a fresh array: collision geometry follows it, not the drawn pose. */

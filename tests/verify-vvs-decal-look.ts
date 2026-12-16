@@ -12,10 +12,9 @@ import { mountGameUI, type GameUIFixture } from './_harness/gameui.js';
 import { VVS_COLORS, VVS_FONT_FACE, VVS_TAB_PX, VVS_TEXT_PX, renderVvsText, vvsGlyphXs, vvsLineHeight, vvsWrap } from '../packages/renderer/src/ui/automation/vvsText.js';
 import { VVS_BAR, renderVvsBar, vvsBarLayout, type VvsBarEntry } from '../packages/renderer/src/ui/automation/VvsBar.js';
 import { UB_MAIN_BUTTONS, UB_MAIN_SIZE, UB_TOGGLE_OVERLAY, renderUbMainWindow, ubMainButtons, type UbMainSource } from '../packages/renderer/src/ui/automation/UbMainWindow.js';
-import { NAMETAG_FONT_FACE, NAMETAG_FONT_PX, nametagTextCanvas, nametagTextureFromCanvas } from '../packages/renderer/src/scene/Nametags.js';
+import { NAMETAG_FONT_FACE, NAMETAG_FONT_PX, nametagTextCanvas } from '../packages/renderer/src/scene/Nametags.js';
 import { emptyRoutineDoc } from '../packages/shared/src/routines/index.js';
 import type { VTankKit, VTankSource } from '../packages/renderer/src/ui/automation/VTankWindow.js';
-import * as THREE from 'three';
 
 let H: GameUIFixture;
 beforeAll(async () => { H = await mountGameUI(); });
@@ -245,13 +244,11 @@ describe('GameUI: the bar, UB\'s window and the windows\' VVS text', () => {
 });
 
 describe('UB\'s nametags (scene/Nametags.ts)', () => {
-  it('are Arial, as UB asks Decal for (MarkObjectWith3DText(…, "Arial", 0)), drawn large and filtered smoothly', () => {
+  it('are Arial, as UB asks Decal for (MarkObjectWith3DText(…, "Arial", 0)), drawn large', () => {
     expect(NAMETAG_FONT_FACE.startsWith('Arial')).toBe(true);
     expect(NAMETAG_FONT_PX).toBe(48);
     const c = nametagTextCanvas('Sparring Golem [1]', 'rgb(255, 0, 0)');
     if (c) expect(c.height).toBe(Math.ceil(48 * 1.117));
-    const t = nametagTextureFromCanvas({ width: 40, height: 10 } as unknown as HTMLCanvasElement);
-    expect(t.texture.magFilter).toBe(THREE.LinearFilter);
   });
 });
 
