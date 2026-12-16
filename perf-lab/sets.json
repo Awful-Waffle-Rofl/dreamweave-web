@@ -152,7 +152,9 @@
     ],
     "water": [
       "water-river",
-      "water-coast"
+      "water-coast",
+      "water-river-medium",
+      "water-coast-medium"
     ],
     "crowd-presets": [
       "crowd-ml-n40-day-classic",

@@ -3,13 +3,16 @@
  * `gfx/water/patch.ts` (95ea11c5) level-1 terms, re-expressed for acgl2's per-fragment terrain composite and its gamma-space colour path (see land.ts for what differs and why):
  *   - `dwWaMap` (patch.ts:253-273): the map sample's drift, noise warp and, on running water, a two-phase flow along the field's flow axis;
  *   - the sky tint (patch.ts:300-303, `dl1`): `mix(lit, sky(reflect(-V, up).y), 0.2 * schlick(V.y))`, display space, before the fog.
- * The level 2 and 3 terms (ripples, glints, Fresnel mix, foam, depth tint, mirror) are E12 / E13; the Water block carries the level for them (`u_waMisc.y`).
+ * The level 2 terms (Medium and High: ripples, sky reflection, sun and moon glints, foam, depth tint) are the second half of this file (`GLSL_WATER_FRAGMENT_L2`, E12); the level 3 mirror is E13. The level 1 text
+ * (`GLSL_WATER_FRAGMENT`) is byte for byte what E11 shipped: `waterFragment(false)` adds nothing to it (tests/verify-acgl2-water-level2.ts pins its hash against the E11 head).
  *
  * Every constant is WATER_LOOK / WATER_L1_SKY_MIX of water/contract.ts. The small pure functions (`GLSL_WA_*`) are plain `float` / `vec3` functions so a test can evaluate the shipped
  * text numerically (tests/_harness/glslEval.ts) and compare it with its JS mirror.
  */
 import {
   FIELD_SPACING_M, WATER_L1_SKY_MIX, WATER_LOOK, WATER_NOISE_PERIOD_M, WATER_SKY_BLEND_Y, RUNNING_WATER_TYPE, WATER_TYPE_MAX, WATER_TYPE_MIN,
+  WATER_FOAM_BAND, WATER_FRESNEL_MAX, WATER_GLINT_POWER, WATER_LEVEL2, WATER_LOOK2, WATER_MOON_GLINT_POWER, WATER_NIGHT_BODY, WATER_NIGHT_REFL_BOOST, WATER_REFL_TINT, WATER_REFL_TINT_SKY,
+  WATER_SKY_LOD, WATER_TINTS_DISPLAY,
 } from '../water/contract.js';
 
 /** A GLSL float literal. */
@@ -23,6 +26,23 @@ export const GLSL_WATER_BLOCK = `layout(std140) uniform Water {
   vec4 u_waSkyZ;
 };
 uniform sampler2D u_waField;
+`;
+
+/** The level 2 Water block: the level 1 members, then the sun, the sun glint, and the two moons (water/contract.ts WATER_BLOCK2_OFFSET); the sky cube's sampler. */
+export const GLSL_WATER_BLOCK2 = `layout(std140) uniform Water {
+  vec4 u_waXf;
+  vec4 u_waMisc;
+  vec4 u_waSkyH;
+  vec4 u_waSkyZ;
+  vec4 u_waSun;
+  vec4 u_waSunCol;
+  vec4 u_waMoon0;
+  vec4 u_waMoon1;
+  vec4 u_waRip;
+  vec4 u_waFoam;
+};
+uniform sampler2D u_waField;
+uniform samplerCube u_waSkyCube;
 `;
 
 /** Schlick Fresnel of water at cos(theta) = c. patch.ts:119 (`dwWaSchlick`). */
@@ -60,8 +80,12 @@ export const GLSL_WA_FLOW_SCALE = `float dwWaFlowScale( float period ) {
   return ${f(WATER_LOOK.flowTiles / WATER_LOOK.flowRate)} * period;
 }`;
 
-/** The shared GLSL: noise, field sample, the per-fragment water state and the layer sampler. Needs the land fragment's `terrainTexel`, the Water block and `u_fogColor`/`u_fogParams`. */
-export const GLSL_WATER_FRAGMENT = `${GLSL_WATER_BLOCK}${GLSL_WA_SCHLICK}
+/**
+ * The shared GLSL: noise, field sample, the per-fragment water state and the layer sampler. Needs the land fragment's `terrainTexel`, the Water block and `u_fogColor`/`u_fogParams`.
+ * `l2` adds the level 2 pieces (below); with `l2` false every conditional piece is the empty string and the text is E11's exactly.
+ */
+function waterFragment(l2: boolean): string {
+  return `${l2 ? GLSL_WATER_BLOCK2 : GLSL_WATER_BLOCK}${GLSL_WA_SCHLICK}
 ${GLSL_WA_TINT_K}
 ${GLSL_WA_SKY_MIX}
 ${GLSL_WA_DRIFT}
@@ -89,10 +113,10 @@ vec3 dwWaNoised( vec2 p, float n ) {
   float k = a - b - c + e;
   return vec3( a + ( b - a ) * u.x + ( c - a ) * u.y + k * u.x * u.y, du * ( vec2( b - a, c - a ) + k * u.yx ) );
 }
-// The flow axis (B, A of the field, 0.5 = still) under the fragment: world +X, +Z. Level of detail 0: no derivatives, so it is safe in non-uniform control flow.
+${l2 ? 'float g_waShore;   // level 2: the shore distance (G of the field, 0..1 over the 96 m cap) under the fragment, set by dwWaFlowAxis\n' : ''}// The flow axis (B, A of the field, 0.5 = still) under the fragment: world +X, +Z. Level of detail 0: no derivatives, so it is safe in non-uniform control flow.
 vec2 dwWaFlowAxis( vec3 rel ) {
   vec4 fld = textureLod( u_waField, ( u_waXf.xy + rel.xz / DW_WA_SPACING + u_waXf.w ) * u_waXf.z, 0.0 );
-  return ( fld.ba - 0.5 ) * 2.0;
+${l2 ? '  g_waShore = fld.g;\n' : ''}  return ( fld.ba - 0.5 ) * 2.0;
 }
 // Per-fragment water state, filled once by dwWaPrepare (only when a layer of the fragment is water).
 vec2 g_waDrift;   // drift + warp, in cell-fraction units (texture repeats times 1 / crop; u east, v = minus north), the old 'base - uv'
@@ -108,7 +132,7 @@ void dwWaPrepare( vec3 rel, float crop ) {
 }
 // A terrain layer's colour, water or not. Water drifts (and, running, flows) by moving the sample point; the alpha maps and the layer composite are untouched.
 // The offset is in cell-fraction units (the old texture-repeat offsets times period = 1 / crop): u is east, v is minus north (the land program's texture coordinate is (ab.x, 1 - ab.y)), so it enters as (u, -v) on the cell fractions.
-vec3 waLayer( uint layerPlus1, uint type, vec2 ab, vec2 gx, vec2 gy, float crop ) {
+vec3 ${l2 ? 'waLayerRaw' : 'waLayer'}( uint layerPlus1, uint type, vec2 ab, vec2 gx, vec2 gy, float crop ) {
   if ( !dwWaIsWater( type ) || u_waMisc.y < 0.5 ) return terrainTexel( layerPlus1, ab, gx, gy, crop );
   vec2 uvOff = g_waDrift;
   if ( type == ${RUNNING_WATER_TYPE}u ) {
@@ -137,4 +161,131 @@ vec3 retailColorWater( vec3 texel, vec3 light, vec2 vfog, vec3 rel, float weight
   vec3 fogged = f > 0.0 ? mix( c, acFogColor(), f ) : c;
   return u_fogParams.z > 0.5 ? fogged : acSRGBToLinear( fogged );
 }
+${l2 ? GLSL_WATER_LEVEL2 : ''}`;
+}
+
+/** The level 1 water fragment text: what E11 shipped. */
+export const GLSL_WATER_FRAGMENT = waterFragment(false);
+
+// ------------------------------------------------------------------------------------------------ level 2 (E12)
+
+/** Ripple octaves' normal: two value-noise lattices scrolling against each other, slope scaled and faded to flat with distance. patch.ts:213-218 (`dwWaRipple`). Needs `dwWaNoised`, `u_waRip` (the scrolls, already reduced to each lattice on the host: WATER_PHASE_RATES). */
+export const GLSL_WA_RIPPLE = `vec3 dwWaRipple( vec2 np, float dist ) {
+  vec3 a = dwWaNoised( np * ${f(WATER_LOOK2.rippleLattice[0])} + u_waRip.xy, ${f(WATER_LOOK2.rippleLattice[0])} );
+  vec3 b = dwWaNoised( np * ${f(WATER_LOOK2.rippleLattice[1])} + u_waRip.zw, ${f(WATER_LOOK2.rippleLattice[1])} );
+  vec2 g = a.yz * ( ${f(WATER_LOOK2.rippleLattice[0])} / DW_WA_PERIOD ) + b.yz * ( ${f(WATER_LOOK2.rippleLattice[1] * 0.5)} / DW_WA_PERIOD );
+  float amp = ${f(WATER_LOOK2.rippleAmp)} * ( 1.0 - smoothstep( ${f(WATER_LOOK2.rippleFade[0])}, ${f(WATER_LOOK2.rippleFade[1])}, dist ) );
+  return normalize( vec3( - g.x * amp, 1.0, - g.y * amp ) );
+}`;
+
+const FOAM_MID = (WATER_FOAM_BAND[0] + WATER_FOAM_BAND[1]) / 2;
+/** The foam's band: where the water share `w` is inside WATER_FOAM_BAND, a bump peaking in the middle. patch.ts:220 (the `band` of `dwWaFoamWeight`). */
+export const GLSL_WA_FOAM_BAND = `float dwWaFoamBand( float w ) {
+  return smoothstep( ${f(WATER_FOAM_BAND[0])}, ${f(FOAM_MID)}, w ) * ( 1.0 - smoothstep( ${f(FOAM_MID)}, ${f(WATER_FOAM_BAND[1])}, w ) );
+}`;
+/** The foam's break-up and distance fade on top of the band. patch.ts:220-224. Needs `dwWaNoised`, `dwWaFoamBand`, `u_waFoam` (the lattice scroll and the pulse phase, reduced on the host). */
+export const GLSL_WA_FOAM_WEIGHT = `float dwWaFoamWeight( float w, vec2 np, float dist ) {
+  float band = dwWaFoamBand( w );
+  vec3 fn = dwWaNoised( np * ${f(WATER_LOOK2.foamLattice)} + vec2( u_waFoam.x, 0.0 ), ${f(WATER_LOOK2.foamLattice)} );
+  float pulse = 0.5 + 0.5 * sin( u_waFoam.y + fn.x * 6.2832 );
+  float breakup = smoothstep( 0.35, 0.75, fn.x * 0.7 + pulse * 0.3 + 0.1 );
+  return band * breakup * ( 1.0 - smoothstep( ${f(WATER_LOOK2.foamFade[0])}, ${f(WATER_LOOK2.foamFade[1])}, dist ) );
+}`;
+
+/**
+ * The reflected sky: the gradient, or the probe's cube along the world reflect vector blended in by `skyOn` (0 = the gradient, the cube is not even sampled). The ray is lifted to the horizon first so a
+ * ripple-tilted ray never reads below it. The cube is sampled by the raw world direction, no flip (sky/SkyProbe.ts "The convention a consumer samples with"), at a fixed level (WATER_SKY_LOD).
+ * patch.ts:162 (`dwWaSkyAt`).
+ */
+export const GLSL_WA_SKY_AT = `vec3 dwWaSkyAt( vec3 r, vec3 h, vec3 z, float skyOn ) {
+  vec3 g = dwWaSkyMix( h, z, r.y );
+  if ( skyOn <= 0.0 ) return g;
+  vec3 c = textureLod( u_waSkyCube, vec3( r.x, max( r.y, 0.0001 ), r.z ), ${f(WATER_SKY_LOD)} ).rgb;
+  return mix( g, c, skyOn );
+}`;
+
+/** The Fresnel mix of the body `d` and the reflection `refl` at weight `fr`, with the night look: the body darkens by 1 - (1 - body) * night. patch.ts:171 (`dwWaFresnelMix`; the cap is applied by the caller). */
+export const GLSL_WA_FRESNEL_MIX = `vec3 dwWaFresnelMix( vec3 d, vec3 refl, float fr, float night ) {
+  return mix( d * ( 1.0 - ( 1.0 - ${f(WATER_NIGHT_BODY)} ) * night ), refl, fr );
+}`;
+
+/** The Fresnel weight's cap, raised at night. patch.ts:171 (`min( s, dwWaReflCap + dwWaNightReflBoost * dwWaNight )`). */
+export const GLSL_WA_REFL_CAP = `float dwWaReflCap( float s, float night ) {
+  return min( s, ${f(WATER_FRESNEL_MAX)} + ${f(WATER_NIGHT_REFL_BOOST)} * night );
+}`;
+
+/** The sun and moon glints: one specular lobe each along the reflect vector `r`. `m0` / `m1` carry the moon's direction in xyz and its strength in w (0 while hidden). patch.ts:331-333. */
+export const GLSL_WA_GLINTS = `vec3 dwWaGlints( vec3 r, vec3 sunDir, vec3 sunCol, vec4 m0, vec4 m1 ) {
+  return pow( max( dot( r, sunDir ), 0.0 ), ${f(WATER_GLINT_POWER)} ) * sunCol
+    + ( pow( max( dot( r, m0.xyz ), 0.0 ), ${f(WATER_MOON_GLINT_POWER)} ) * m0.w + pow( max( dot( r, m1.xyz ), 0.0 ), ${f(WATER_MOON_GLINT_POWER)} ) * m1.w );
+}`;
+
+/** The depth tint of a water type's preset, display-encoded (water/contract.ts WATER_TINTS_DISPLAY). uniforms.ts:132-140. */
+const v3 = (a: ArrayLike<number>): string => `vec3( ${f(a[0])}, ${f(a[1])}, ${f(a[2])} )`;
+export const GLSL_WA_DEPTH_TINT = `vec3 dwWaDepthTint( uint t ) {
+  if ( t == ${RUNNING_WATER_TYPE}u ) return ${v3(WATER_TINTS_DISPLAY.running)};
+  if ( t == 17u ) return ${v3(WATER_TINTS_DISPLAY.fresh)};
+  return ${v3(WATER_TINTS_DISPLAY.sea)};
+}`;
+
+/** The hue tint's weight on the reflected sky: WATER_REFL_TINT on the gradient, WATER_REFL_TINT_SKY on the real sky, by `skyOn`. patch.ts:172. */
+export const GLSL_WA_REFL_TINT_WEIGHT = `float dwWaReflTintWeight( float skyOn ) {
+  return mix( ${f(WATER_REFL_TINT)}, ${f(WATER_REFL_TINT_SKY)}, skyOn );
+}`;
+
+/**
+ * The water's colour at a fragment of water share `weight`: the lit colour `lit` against the Fresnel mix of itself and the reflected sky `refl` (hue-tinted by the lit colour, so a dark sea does not wash to the sky's grey),
+ * plus the glints, clamped to the display range, mixed in by the share. Pure (float and vec3 only) so a test can evaluate the shipped text. patch.ts:325-334.
+ */
+export const GLSL_WA_SHADE_COMPOSITE = `vec3 dwWaShadeComposite( vec3 lit, float weight, vec3 refl, vec3 glint, float fr, float night, float skyOn ) {
+  vec3 tinted = refl * mix( vec3( 1.0 ), lit / max( max( lit.r, max( lit.g, lit.b ) ), 0.05 ), dwWaReflTintWeight( skyOn ) );
+  vec3 w2 = min( dwWaFresnelMix( lit, tinted, fr, night ) + glint, vec3( 1.0 ) );
+  return mix( lit, w2, weight );
+}`;
+
+/**
+ * The level 2 pieces appended to the level 1 text. Each water layer's colour is depth-tinted where it is sampled (`waLayer` over `waLayerRaw`: darker toward open water by the shore distance, per the
+ * layer's own type, exactly the old per-material tint); the composite is shaded once (`retailColorWater2`): the Fresnel mix of the lit colour and the reflected sky seen through the ripples,
+ * plus the sun and moon glints, mixed in by the water share of the fragment (the old build shaded each layer on its own; the share is the same weight, the hue tint of the reflection reads the
+ * composite), then the foam where the share is between the band's edges (the old foam read each overlay's own alpha and the cell grid: the share is that same alpha, and a fully water or fully land
+ * cell has no share in the band, so the cell grid is not needed), then the fog as level 1 does. The foam is fine blocks only (`fine`): the old build drew none on the coarse materials.
+ */
+export const GLSL_WATER_LEVEL2 = `
+${GLSL_WA_DEPTH_TINT}
+vec3 waLayer( uint layerPlus1, uint type, vec2 ab, vec2 gx, vec2 gy, float crop ) {
+  vec3 col = waLayerRaw( layerPlus1, type, ab, gx, gy, crop );
+  if ( !dwWaIsWater( type ) || u_waMisc.y < ${f(WATER_LEVEL2 - 0.5)} ) return col;
+  return col * mix( vec3( 1.0 ), dwWaDepthTint( type ), smoothstep( 0.0, 1.0, g_waShore ) );
+}
+${GLSL_WA_RIPPLE}
+${GLSL_WA_FOAM_BAND}
+${GLSL_WA_FOAM_WEIGHT}
+${GLSL_WA_SKY_AT}
+${GLSL_WA_FRESNEL_MIX}
+${GLSL_WA_REFL_CAP}
+${GLSL_WA_GLINTS}
+${GLSL_WA_REFL_TINT_WEIGHT}
+${GLSL_WA_SHADE_COMPOSITE}
+// The level 2 colour of a fragment: the water's shading, the foam, then the fog. weight = the share of the fragment that is water; fine = a full-resolution block (foam). Below level 2 it is level 1's colour.
+vec3 retailColorWater2( vec3 texel, vec3 light, vec2 vfog, vec3 rel, float weight, bool fine ) {
+  if ( weight <= 0.0 || u_waMisc.y < ${f(WATER_LEVEL2 - 0.5)} ) return retailColorWater( texel, light, vfog, rel, weight );
+  vec3 lit = texel * clamp( light, 0.0, u_look.y ); // the HDR light ceiling (E5), as the plain land path
+  float dist = length( rel );
+  vec3 V = - rel / max( dist, 0.0001 );
+  vec2 np = ( rel.xz + u_waMisc.zw ) / DW_WA_PERIOD;
+  float skyOn = u_waSunCol.w;
+  float night = u_waSun.w;
+  vec3 N = dwWaRipple( np, dist );
+  vec3 r = reflect( - V, N );
+  vec3 refl = dwWaSkyAt( r, u_waSkyH.rgb, u_waSkyZ.rgb, skyOn );
+  float fr = dwWaReflCap( dwWaSchlick( dot( N, V ) ), night ) * max( u_waSkyH.w, skyOn ); // no real sky colours yet (no tint, no cube): no reflection
+  vec3 c = dwWaShadeComposite( lit, weight, refl, dwWaGlints( r, u_waSun.xyz, u_waSunCol.rgb, u_waMoon0, u_waMoon1 ), fr, night, skyOn );
+  if ( fine && weight > ${f(WATER_FOAM_BAND[0])} && weight < ${f(WATER_FOAM_BAND[1])} ) c = mix( c, clamp( ${v3(WATER_LOOK2.foamColor)} * light, 0.0, u_look.y ), dwWaFoamWeight( weight, np, dist ) );
+  float fgf = vfog.x / vfog.y;
+  vec3 fogged = fgf > 0.0 ? mix( c, acFogColor(), fgf ) : c; // E14: the haze-tinted fog colour (u_fogColor.rgb with the tint off)
+  return u_fogParams.z > 0.5 ? fogged : acSRGBToLinear( fogged );
+}
 `;
+
+/** The level 2 water fragment text: level 1 plus the E12 pieces (the Water block grows, the layer sampler depth-tints, the final colour is `retailColorWater2`). */
+export const GLSL_WATER_FRAGMENT_L2 = waterFragment(true);

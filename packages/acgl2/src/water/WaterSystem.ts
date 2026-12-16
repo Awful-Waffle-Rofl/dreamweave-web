@@ -7,12 +7,13 @@
  * Two changes from the old drain: the GL texture uploads only the rows the drain wrote (`WaterField.takeDirtyRows`), and the field's size follows the streamed radius the host reports
  * (`FrameInput.water.loadRadius`), reallocating and re-ingesting every known block when it changes, as the old build did on `terrainLoadRadius()`.
  *
- * The per-cell R8 grid is kept by the field but not uploaded: level 1 never samples it. Level 2's foam (E12) reads it; its texture is that item's to add (`WaterField.cells` is the data).
+ * The per-cell R8 grid is kept by the field but not uploaded: neither level samples it (level 2 foam reads the fragment's own water share, shaders/water.ts `GLSL_WATER_LEVEL2`).
  */
 import type { GlStateCache } from '../gl/GlStateCache.js';
 import { TEX_UNIT_WATER, UBO_BINDING_WATER } from '../gl/Units.js';
 import {
-  FIELD_DEFAULT_RADIUS, FIELD_DRAIN_BUDGET_MS, FIELD_VERTEX_TEXEL_OFFSET, WATER_BLOCK_BYTES, WATER_BLOCK_FLOATS, WATER_BLOCK_OFFSET, WATER_NOISE_PERIOD_M, camVertexAxis, fieldSize,
+  FIELD_DEFAULT_RADIUS, FIELD_DRAIN_BUDGET_MS, FIELD_VERTEX_TEXEL_OFFSET, WATER_BLOCK2_BYTES, WATER_BLOCK2_FLOATS, WATER_BLOCK2_OFFSET, WATER_BLOCK_BYTES, WATER_BLOCK_FLOATS, WATER_BLOCK_OFFSET, WATER_PHASE_PERIODS, WATER_PHASE_RATES,
+  WATER_LEVEL2, WATER_NOISE_PERIOD_M, camVertexAxis, fieldSize,
 } from './contract.js';
 import { WaterField, idOf } from './WaterField.js';
 
@@ -29,6 +30,19 @@ export interface WaterFrameInput {
   skyZ: ArrayLike<number>;
   /** The sky colours are real display values. False: no sky tint this frame (the drift and flow still run). Omitted: true. */
   skyOk?: boolean;
+  /**
+   * Level 2 inputs (E12; read only while `level` >= 2, absent = off): the unit direction toward the sun (default straight up), the sun glint's colour already faded by the sun's elevation, the night
+   * look's weight 0..1 (0 indoors), and each moon's unit direction and glint strength (0 = hidden). The host writes them from the sun and the sky discs (renderer `dreamweave/acgl2/waterHost.ts`).
+   */
+  sunDir?: ArrayLike<number>;
+  sunGlint?: ArrayLike<number>;
+  night?: number;
+  moonDir0?: ArrayLike<number>;
+  moon0?: number;
+  moonDir1?: ArrayLike<number>;
+  moon1?: number;
+  /** Level 2 only: the UNWRAPPED cloud time in seconds (double). The ripple scroll, the foam scroll and the foam pulse are reduced from it here, per term, so they do not ride the water clock's wrap. */
+  rawTime?: number;
 }
 
 type Op = { readonly kind: 'add'; readonly id: number; readonly terrain: ArrayLike<number> } | { readonly kind: 'remove'; readonly id: number };
@@ -62,7 +76,13 @@ export class WaterSystem {
   private tex: WebGLTexture | null = null;
   private lost = true;
   private ubo: WebGLBuffer;
-  private readonly uboData = new Float32Array(WATER_BLOCK_FLOATS);
+  private readonly uboData = new Float32Array(WATER_BLOCK2_FLOATS);
+  /** The Water buffer's allocated size: the level 1 block until a level 2 frame grows it (a level 1 frame never allocates the level 2 block). */
+  private uboBytes = WATER_BLOCK_BYTES;
+  /** The weight of the sky reflection this frame (0 = the gradient, 1 = the probe's cube), set by `Acgl2` before `beginFrame`; written into the level 2 block. */
+  skyOn = 0;
+  /** The last `beginFrame` asked for level 2 (the level 2 block was written). */
+  level2 = false;
   private readonly runs: number[] = [];
   readonly stats: WaterStats = { unitsLastFrame: 0, drainMsLastFrame: 0, drainMsTotal: 0, unitsTotal: 0, rowsUploadedLastFrame: 0, uploadCallsLastFrame: 0, reallocations: 0 };
 
@@ -140,7 +160,7 @@ export class WaterSystem {
   }
 
   /** The GL texture is gone (context loss): the next upload re-creates it and re-uploads every row. */
-  contextLost(): void { this.tex = null; this.lost = true; this.ubo = this.gl.createBuffer()!; this.gl.bindBuffer(this.gl.COPY_WRITE_BUFFER, this.ubo); this.gl.bufferData(this.gl.COPY_WRITE_BUFFER, WATER_BLOCK_BYTES, this.gl.DYNAMIC_DRAW); }
+  contextLost(): void { this.tex = null; this.lost = true; this.ubo = this.gl.createBuffer()!; this.gl.bindBuffer(this.gl.COPY_WRITE_BUFFER, this.ubo); this.uboBytes = WATER_BLOCK_BYTES; this.gl.bufferData(this.gl.COPY_WRITE_BUFFER, WATER_BLOCK_BYTES, this.gl.DYNAMIC_DRAW); }
 
   /**
    * One frame: follow the radius, drain within the budget, upload the rows it wrote, write the Water block. `cameraPos` is the camera's world position (f64; x at 0, z at 2).
@@ -163,8 +183,28 @@ export class WaterSystem {
     d[o.skyH + 3] = w.skyOk === false ? 0 : 1; // the tint's on/off (the shader multiplies the tint weight by it)
     const gl = this.gl;
     gl.bindBuffer(gl.COPY_WRITE_BUFFER, this.ubo);
-    gl.bufferSubData(gl.COPY_WRITE_BUFFER, 0, d);
+    const l2 = w.level >= WATER_LEVEL2;
+    this.level2 = l2;
+    if (l2) {
+      if (this.uboBytes < WATER_BLOCK2_BYTES) { gl.bufferData(gl.COPY_WRITE_BUFFER, WATER_BLOCK2_BYTES, gl.DYNAMIC_DRAW); this.uboBytes = WATER_BLOCK2_BYTES; } // first level 2 frame: grow the buffer (the next write fills it)
+      this.writeLevel2(w, d);
+      gl.bufferSubData(gl.COPY_WRITE_BUFFER, 0, d, 0, WATER_BLOCK2_FLOATS);
+    } else gl.bufferSubData(gl.COPY_WRITE_BUFFER, 0, d, 0, WATER_BLOCK_FLOATS);
     this.cache.note(2);
+  }
+
+  /** The level 2 members of the Water block (WATER_BLOCK2_OFFSET): the sun and its glint, the night weight, the sky reflection's weight, the two moons. Absent inputs read as no glint, straight-up sun, day. */
+  private writeLevel2(w: WaterFrameInput, d: Float32Array): void {
+    const o = WATER_BLOCK2_OFFSET;
+    const sd = w.sunDir, sg = w.sunGlint, m0 = w.moonDir0, m1 = w.moonDir1;
+    d[o.sun] = sd ? sd[0] : 0; d[o.sun + 1] = sd ? sd[1] : 1; d[o.sun + 2] = sd ? sd[2] : 0; d[o.night] = w.night ?? 0;
+    d[o.sunCol] = sg ? sg[0] : 0; d[o.sunCol + 1] = sg ? sg[1] : 0; d[o.sunCol + 2] = sg ? sg[2] : 0; d[o.skyOn] = this.skyOn;
+    d[o.moon0] = m0 ? m0[0] : 0; d[o.moon0 + 1] = m0 ? m0[1] : 1; d[o.moon0 + 2] = m0 ? m0[2] : 0; d[o.moon0 + 3] = w.moon0 ?? 0;
+    d[o.moon1] = m1 ? m1[0] : 0; d[o.moon1 + 1] = m1 ? m1[1] : 1; d[o.moon1 + 2] = m1 ? m1[2] : 0; d[o.moon1 + 3] = w.moon1 ?? 0;
+    // the time terms, per term, from the unwrapped clock in doubles: reduced to the term's own period before they become Float32 (typed-array loop: no call, no boxed double)
+    const t = w.rawTime ?? w.time, rates = WATER_PHASE_RATES, periods = WATER_PHASE_PERIODS;
+    for (let i = 0; i < 4; i++) { const p = periods[i]; let x = (t * rates[i]) % p; if (x < 0) x += p; d[o.rip + i] = x; }
+    for (let i = 0; i < 2; i++) { const p = periods[4 + i]; let x = (t * rates[4 + i]) % p; if (x < 0) x += p; d[o.foam + i] = x; }
   }
 
   /** Create the texture on first use and upload the dirty rows of the field (all of them after a reallocation or a context loss). */

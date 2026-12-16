@@ -199,6 +199,8 @@ export interface ShaderParams {
   sway?: boolean;
   /** Compile the `landWater` variant of the `land` program (Enhanced water level 1, shaders/water.ts). Absent or false: the program text is exactly the plain `land` program's. */
   water?: boolean;
+  /** With `water`: the level 2 variant (`landWater2`, Enhanced water Medium and High, shaders/water.ts `GLSL_WATER_FRAGMENT_L2`). Absent or false: the level 1 text, byte for byte. */
+  waterLevel2?: boolean;
   /** The colour arrays are SRGB8_ALPHA8 (TextureArraysOptions.filterSpace 'linear'): every colour sample is encoded back to gamma space. A measurement mode, off by default. */
   linearTex?: boolean;
   /** The V4 detail-fade variant of the mesh and cell programs (shaders/index.ts `fadeProgramSources`): masks the surface slot and runs `detailFadeDiscard`. Unset: today's program text, exactly. */

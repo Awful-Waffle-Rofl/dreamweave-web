@@ -15,7 +15,7 @@ import { skyVeilFragment, skyVeilStarsFragment, skyVeilStarsVertex, skyVeilVerte
 export type { ShaderParams } from './common.js';
 export { MULTIDRAW_MAX_RUN } from './common.js';
 
-export type ProgramName = 'land' | 'mesh' | 'punch' | 'shadow' | 'cell' | 'particle' | 'sky' | 'horizon' | 'marker' | 'contact' | 'skygrad' | 'veil' | 'veilstars' | 'meshMulti' | 'punchMulti' | 'cellMulti' | 'meshFade' | 'cellFade' | 'meshMultiFade' | 'cellMultiFade' | 'meshSway' | 'shadowSway' | 'meshMultiSway' | 'meshFadeSway' | 'meshMultiFadeSway' | 'landWater';
+export type ProgramName = 'land' | 'mesh' | 'punch' | 'shadow' | 'cell' | 'particle' | 'sky' | 'horizon' | 'marker' | 'contact' | 'skygrad' | 'veil' | 'veilstars' | 'meshMulti' | 'punchMulti' | 'cellMulti' | 'meshFade' | 'cellFade' | 'meshMultiFade' | 'cellMultiFade' | 'meshSway' | 'shadowSway' | 'meshMultiSway' | 'meshFadeSway' | 'meshMultiFadeSway' | 'landWater' | 'landWater2';
 
 export interface ProgramSource {
   name: ProgramName;
@@ -118,4 +118,13 @@ export function swayProgramSources(p: ShaderParams, w: SwayWant): ProgramSource[
 export function waterProgramSources(p: ShaderParams): ProgramSource[] {
   const w: ShaderParams = { ...p, multiDraw: false, water: true };
   return [{ name: 'landWater', vertex: landVertex(w), fragment: landFragment(w) }];
+}
+
+/**
+ * The `landWater2` program (Enhanced water level 2, E12): `landWater` plus the reflection, ripples, glints, foam and depth tint. Its own ProgramSet, created only on a frame that asks for level 2,
+ * so a link failure here costs the level 2 look (the level 1 water keeps drawing) and a level 1 frame compiles nothing extra.
+ */
+export function waterLevel2ProgramSources(p: ShaderParams): ProgramSource[] {
+  const w: ShaderParams = { ...p, multiDraw: false, water: true, waterLevel2: true };
+  return [{ name: 'landWater2', vertex: landVertex(w), fragment: landFragment(w) }];
 }
