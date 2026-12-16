@@ -49,15 +49,13 @@ describe('the Enhanced water level 2 allocates nothing per frame at steady state
     const builder = new FrameInputBuilder({ camera: cameraRecordOf(), water: record, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 });
     const f: FrameInput = { ...frame([0, 0, 0]) };
 
-    const sink = new Float64Array(5);
     let n = 0;
-    let stage = 15; // bit 0 host, 1 builder, 2 beginFrame, 3 drawOpaque (16 = the env getters alone; 0 = only the test's own input writes): all four in the real run; one at a time to attribute a failure
+    let stage = 15; // bit 0 host, 1 builder, 2 beginFrame, 3 drawOpaque (0 = only the test's own input writes): all four in the real run; one at a time to attribute a failure
     const once = (): void => {
       cam[0] = (++n % 1000) * 0.37; cam[2] = (n % 777) * 0.11; // moving camera
       sky.cloudUvTime = 20000.123 + n * 0.016667; // a fresh non-integer double every frame
       sunRec.sunIntensity = 0.7 + (n % 100) * 0.003; sunRec.sunDir[1] = 0.05 + (n % 50) * 0.003; sunRec.sunDir[0] = 0.3 + (n % 31) * 0.01; // the sun inside its glint fade, moving
       moonA.posX = 100.5 + (n % 17) * 0.31; moonA.posY = 4.5 + (n % 23) * 0.47; moonA.posZ = 20.5 + (n % 13) * 0.29; moonB.posX = 80.5 + (n % 19) * 0.27; moonB.posY = 6.5 + (n % 29) * 0.41; moonB.posZ = 0.5 + (n % 11) * 0.33; // both moons mid-fade, moving
-      if (stage & 16) { sink[0] = env.cloudTime(); const sn = env.sun()!; sink[1] = sn.sunIntensity; sink[2] = sn.sunDir[1]; const dd = env.skyDiscs().discs; sink[3] = dd[0].posX; sink[4] = dd[1].posY; } // the env getters alone (attribution only)
       if (stage & 1) host.frame(ctx);
       if (stage & 2) { const built = builder.build(true); (f as { water?: FrameInput['water'] }).water = built.water; }
       (f.cameraPos as Float64Array)[0] = cam[0]; (f.cameraPos as Float64Array)[2] = cam[2];
@@ -76,22 +74,28 @@ describe('the Enhanced water level 2 allocates nothing per frame at steady state
       expect(r.a.waterStats!.unitsLastFrame).toBe(0);
       const young = (): number => getHeapSpaceStatistics().find((x) => x.space_name === 'new_space')!.space_used_size;
       const measure = (fn: () => void): number => { let d = -1; for (let k = 0; k < 6 && d < 0; k++) { const before = young(); fn(); d = young() - before; } return d; };
-      const delta = measure(() => { for (let i = 0; i < 20_000; i++) once(); });
+      // the control for the test's OWN input writes (the sky stub's doubles change every frame): the same loop with no code under test. It reads about 16 B a frame on this runtime (the stores into the stub),
+      // measured, not assumed; the code under test must add less than 100 KB on top of it over 20000 frames.
+      stage = 0;
+      const baseline = measure(() => { for (let i = 0; i < 20_000; i++) once(); });
+      stage = 15;
+      const gross = measure(() => { for (let i = 0; i < 20_000; i++) once(); });
+      const delta = gross - baseline;
       let keep: unknown = null;
       const control = measure(() => { for (let i = 0; i < 20_000; i++) { once(); keep = { n: i }; } });
       void keep;
-      expect(delta).toBeGreaterThanOrEqual(0);
+      expect(gross).toBeGreaterThanOrEqual(0); expect(baseline).toBeGreaterThanOrEqual(0);
       if (delta >= 100_000) { // attribute it: each stage alone (beginFrame and drawOpaque need the frame input the first two built, so the builder always ran once above)
         const parts: string[] = [];
-        for (const [name, bits] of [['inputs-only', 0], ['env-getters', 16], ['host', 1], ['builder', 2], ['beginFrame', 4], ['drawOpaque', 8]] as const) {
+        for (const [name, bits] of [['inputs-only', 0], ['host', 1], ['builder', 2], ['beginFrame', 4], ['drawOpaque', 8]] as const) {
           stage = bits; for (let i = 0; i < 2000; i++) once();
           parts.push(`${name}=${measure(() => { for (let i = 0; i < 20_000; i++) once(); })}`);
         }
         stage = 15;
-        throw new Error(`level 2 frame path allocated ${delta} B over 20000 frames; by stage alone: ${parts.join(' ')}`);
+        throw new Error(`level 2 frame path allocated ${delta} B over 20000 frames (${gross} with the test's own input writes, ${baseline} of them without the code under test); by stage alone: ${parts.join(' ')}`);
       }
-      expect(delta).toBeLessThan(100_000); // 20000 frames: one 16-byte allocation per frame would be 320 KB
-      expect(control).toBeGreaterThan(delta + 400_000); // ~1 MB of {n} objects: the probe sees allocation
+      expect(delta).toBeLessThan(100_000); // 20000 frames: one 16-byte allocation per frame would be 320 KB on top of the baseline
+      expect(control - baseline).toBeGreaterThan(delta + 400_000); // ~1 MB of {n} objects: the probe sees allocation
       expect(r.a.water2Drawing).toBe(true); // still drawing at level 2 at the end
     } finally {
       r.fake.setQuiet(false);
