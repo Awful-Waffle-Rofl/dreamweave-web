@@ -27,12 +27,14 @@ export interface WaterRecord {
   moon0: number;
   readonly moonDir1: Float64Array;
   moon1: number;
+  /** Level 2 only: the cloud time in seconds, NOT wrapped (the level 2 ripple and foam terms reduce their own phases from it; `time` is the wrapped clock the level 1 terms ride). */
+  rawTime: number;
 }
 
 export function createWaterRecord(): WaterRecord {
   return {
     level: 0, time: 0, loadRadius: 0, skyH: new Float64Array(3), skyZ: new Float64Array(3), skyOk: false,
-    sunDir: new Float64Array([0, 1, 0]), sunGlint: new Float64Array(3), night: 0, moonDir0: new Float64Array([0, 1, 0]), moon0: 0, moonDir1: new Float64Array([0, 1, 0]), moon1: 0,
+    sunDir: new Float64Array([0, 1, 0]), sunGlint: new Float64Array(3), night: 0, moonDir0: new Float64Array([0, 1, 0]), moon0: 0, moonDir1: new Float64Array([0, 1, 0]), moon1: 0, rawTime: 0,
   };
 }
 

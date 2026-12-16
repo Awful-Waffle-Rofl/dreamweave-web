@@ -119,6 +119,8 @@ export const WATER_SKY_BLEND_Y = 0.6;
  * The water clock: the host's cloud time wrapped at WATER_TIME_PERIOD_S. 12000 s is the least period at which every term the old shader advanced with time returns to the same
  * phase: the drift (0.006 and 0.004 repeats per s: 72 and 48 repeats), the flow cycle (0.35 per s: 4200 cycles) and the warp noise scroll (0.15 and 0.11 lattice cells per s against the
  * 24-cell lattice: 75 and 55 lattice periods). The old code passed the unwrapped cloud time and let float precision decide; this one wraps it, so a long session keeps its precision.
+ * That holds for the LEVEL 1 terms only. The level 2 ripple and foam terms (0.9, 0.55, -0.7, 1.1, 0.35 cells per second, the 0.9 rad per second pulse) do not divide this period, so they do not
+ * ride this clock: see `WATER_PHASE_RATES`.
  */
 export function waterClock(seconds: number): number {
   return ((seconds % WATER_TIME_PERIOD_S) + WATER_TIME_PERIOD_S) % WATER_TIME_PERIOD_S;
@@ -209,9 +211,20 @@ export const WATER_TINTS_DISPLAY = Object.freeze({
  *   sunCol [20..23] rgb = the sun glint colour, already faded by the sun's elevation (0 at night); w = the sky reflection's weight: 0 = the gradient, 1 = the probe's cube
  *   moon0  [24..27] xyz = unit direction toward Moon A, w = its glint strength (0 while hidden)
  *   moon1  [28..31] xyz = unit direction toward Moon B, w = its glint strength
+ *   rip    [32..35] the two ripple octaves' scroll (x, y, x, y), each already reduced to its lattice (WATER_PHASE_RATES)
+ *   foam   [36..39] x = the foam lattice's scroll, y = the foam pulse phase (radians, reduced to 2 pi); zw unused
  */
-export const WATER_BLOCK2_FLOATS = 32;
+export const WATER_BLOCK2_FLOATS = 40;
 export const WATER_BLOCK2_BYTES = WATER_BLOCK2_FLOATS * 4;
-export const WATER_BLOCK2_OFFSET = { sun: 16, night: 19, sunCol: 20, skyOn: 23, moon0: 24, moon1: 28 } as const;
+export const WATER_BLOCK2_OFFSET = { sun: 16, night: 19, sunCol: 20, skyOn: 23, moon0: 24, moon1: 28, rip: 32, foam: 36 } as const;
+/**
+ * The level 2 time terms, written by the host side of the block from the UNWRAPPED cloud time in doubles, each reduced to its own period before it becomes a Float32: the ripple octaves' scroll
+ * (x and y of octave 0, then of octave 1; period = that octave's lattice, in noise cells), the foam's lattice scroll (its lattice) and the foam pulse phase (2 pi). The shader adds them as they
+ * are, so none of these terms depends on the water clock's wrap (`WATER_TIME_PERIOD_S`, which only the level 1 terms ride) and none pops: the ripples' and the foam's 0.9, 0.55, -0.7, 1.1 and 0.35
+ * cells per second do not divide the 12000 s period, and the pulse's 0.9 rad per second cannot divide any. Block lanes: rip[0..3] then foam[0] (scroll) and foam[1] (pulse phase), at
+ * `WATER_BLOCK2_OFFSET.rip` and `.foam`.
+ */
+export const WATER_PHASE_RATES = new Float64Array([WATER_LOOK2.rippleScroll[0][0], WATER_LOOK2.rippleScroll[0][1], WATER_LOOK2.rippleScroll[1][0], WATER_LOOK2.rippleScroll[1][1], WATER_LOOK2.foamScroll, WATER_LOOK2.foamPulse]);
+export const WATER_PHASE_PERIODS = new Float64Array([WATER_LOOK2.rippleLattice[0], WATER_LOOK2.rippleLattice[0], WATER_LOOK2.rippleLattice[1], WATER_LOOK2.rippleLattice[1], WATER_LOOK2.foamLattice, 2 * Math.PI]);
 /** The active level from which the level 2 look draws (E11's block carries 1 Low, 2 Medium, 3 High; 3 draws the level 2 look until E13). */
 export const WATER_LEVEL2 = 2;

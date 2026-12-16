@@ -18,10 +18,11 @@ import {
   GLSL_WATER_FRAGMENT, GLSL_WATER_FRAGMENT_L2, GLSL_WA_DEPTH_TINT, GLSL_WA_FOAM_BAND, GLSL_WA_FRESNEL_MIX, GLSL_WA_GLINTS, GLSL_WA_REFL_CAP, GLSL_WA_REFL_TINT_WEIGHT, GLSL_WA_SHADE_COMPOSITE, GLSL_WA_SKY_AT,
   GLSL_WA_SKY_MIX, GLSL_WA_SCHLICK,
 } from '../packages/acgl2/src/shaders/water.js';
-import { WATER_BLOCK2_BYTES, WATER_BLOCK2_FLOATS, WATER_BLOCK2_OFFSET, WATER_BLOCK_BYTES, WATER_LOOK2, WATER_SKY_LOD, WATER_TINTS, srgbEncode } from '../packages/acgl2/src/water/contract.js';
+import { WATER_BLOCK2_BYTES, WATER_BLOCK2_FLOATS, WATER_BLOCK2_OFFSET, WATER_BLOCK_BYTES, WATER_LOOK2, WATER_SKY_LOD, WATER_TIME_PERIOD_S, WATER_TINTS, srgbEncode, waterClock } from '../packages/acgl2/src/water/contract.js';
 import { WaterSystem } from '../packages/acgl2/src/water/WaterSystem.js';
 import { SKY_PROBE_WATER } from '../packages/acgl2/src/sky/SkyProbe.js';
-import { createWaterRecord, waterNightness, glintFade } from '../packages/world-geom/src/records/water.js';
+import { WATER_MOON_GLINT_FADE_Y, WATER_MOON_GLINT_SCALE, createWaterRecord, waterNightness, glintFade } from '../packages/world-geom/src/records/water.js';
+import { skyDiscDirection } from '../packages/world-geom/src/records/skyDisc.js';
 import { createSkyGradientRecord } from '../packages/world-geom/src/records/skyGradient.js';
 import { createSkyFogRecord } from '../packages/world-geom/src/records/skyLight.js';
 import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/frameInput.ts';
@@ -58,6 +59,15 @@ describe('the level 2 program text', () => {
   it('is one program, landWater2, with the land vertex shader unchanged', () => {
     expect(l2.map((s) => s.name)).toEqual(['landWater2']);
     expect(l2[0].vertex).toBe(programSources(PARAMS).find((s) => s.name === 'land')!.vertex);
+  });
+  it('the ripple, foam scroll and pulse read the host-reduced phases (u_waRip, u_waFoam), not the wrapped water clock: no u_waMisc.x in any of those three terms', () => {
+    const frag = l2[0].fragment;
+    expect(frag).toContain('vec4 u_waRip;'); expect(frag).toContain('vec4 u_waFoam;');
+    for (const t of ['+ u_waRip.xy,', '+ u_waRip.zw,', 'vec2( u_waFoam.x, 0.0 )', 'sin( u_waFoam.y + fn.x * 6.2832 )']) expect(frag, t).toContain(t);
+    const ripple = frag.slice(frag.indexOf('vec3 dwWaRipple'), frag.indexOf('float dwWaFoamBand'));
+    const foam = frag.slice(frag.indexOf('float dwWaFoamWeight'), frag.indexOf('float dwWaFoamWeight') + 700);
+    expect(ripple).not.toContain('u_waMisc'); expect(foam).not.toContain('u_waMisc');
+    expect(waterProgramSources(PARAMS)[0].fragment).not.toContain('u_waRip'); // level 1 never sees it
   });
   it('declares the grown Water block and the cube sampler, depth-tints through waLayer over waLayerRaw, and writes o_color from retailColorWater2', () => {
     const f = l2[0].fragment;
@@ -218,6 +228,36 @@ describe('the Water block: level 1 writes the E11 block, level 2 grows and fills
     expect(at(o.moon1)).toEqual([0.6, 0.6, 0]); expect(f[o.moon1 + 3]).toBeCloseTo(0.1, 6);
     expect(f[5]).toBe(2); // the active level
   });
+  it('the ripple, foam and pulse phases come from the UNWRAPPED clock, each reduced to its own period (independent oracle: the old shader's rates and lattices, written out)', () => {
+    const { fake, sys } = mk();
+    const o = WATER_BLOCK2_OFFSET;
+    const rate = [0.9, 0.55, -0.7, 1.1, 0.35, 0.9], period = [384, 384, 768, 768, 192, 2 * Math.PI];
+    const lanes = (t: number): number[] => { sys.beginFrame(input({ level: 2, time: waterClock(t), rawTime: t }), [0, 0, 0]); const f = block(fake); return [...f.subarray(o.rip, o.rip + 4), f[o.foam], f[o.foam + 1]]; };
+    for (const t of [0, 3.7, 11999.9, 12000.1, 250000.25, 1e6 + 0.5]) {
+      const got = lanes(t);
+      for (let i = 0; i < 6; i++) expect(got[i], `t=${t} lane ${i}`).toBeCloseTo((((t * rate[i]) % period[i]) + period[i]) % period[i], 3);
+    }
+    // the host's wrapped clock is not what the phases read: time 0 with rawTime 5 gives the phase of 5
+    sys.beginFrame(input({ level: 2, time: 0, rawTime: 5 }), [0, 0, 0]);
+    expect(block(fake)[o.rip]).toBeCloseTo(0.9 * 5, 5);
+  });
+  it('CONTINUITY: every ripple, foam-scroll and pulse term advances by rate * dt across the water clock wrap (12000 s), the 192000 s common period and far beyond, modulo its own period; a build that rode the wrapped clock pops (positive control)', () => {
+    const { fake, sys } = mk();
+    const o = WATER_BLOCK2_OFFSET;
+    const rate = [0.9, 0.55, -0.7, 1.1, 0.35, 0.9], period = [384, 384, 768, 768, 192, 2 * Math.PI];
+    const read = (rawTime: number | undefined, time: number): number[] => { sys.beginFrame(input({ level: 2, time, rawTime }), [0, 0, 0]); const f = block(fake); return [...f.subarray(o.rip, o.rip + 4), f[o.foam], f[o.foam + 1]]; };
+    const step = (a: number[], b: number[], i: number): number => { const d = b[i] - a[i], p = period[i]; return ((((d + p / 2) % p) + p) % p) - p / 2; }; // the advance, modulo the period
+    const dt = 0.04;
+    for (const t0 of [WATER_TIME_PERIOD_S - dt / 2, 2 * WATER_TIME_PERIOD_S - dt / 2, 192000 - dt / 2, 1e6 - dt / 2, 86400 * 30 - dt / 2]) {
+      const a = read(t0, waterClock(t0)), b = read(t0 + dt, waterClock(t0 + dt));
+      for (let i = 0; i < 6; i++) expect(step(a, b, i), `t0=${t0} lane ${i}`).toBeCloseTo(((((rate[i] * dt + period[i] / 2) % period[i]) + period[i]) % period[i]) - period[i] / 2, 3);
+    }
+    // positive control: with no rawTime (the wrapped clock only) the same pair straddles the wrap and jumps
+    const t0 = WATER_TIME_PERIOD_S - dt / 2;
+    const a = read(undefined, waterClock(t0)), b = read(undefined, waterClock(t0 + dt));
+    let worst = 0; for (let i = 0; i < 6; i++) worst = Math.max(worst, Math.abs(step(a, b, i) - rate[i] * dt));
+    expect(worst).toBeGreaterThan(1);
+  });
   it('absent level 2 inputs read as no glint, a straight-up sun and day', () => {
     const { fake, sys } = mk();
     sys.beginFrame(input({ level: 2 }), [0, 0, 0]);
@@ -357,6 +397,32 @@ describe('Acgl2 frame path: level 2 on, level 1, and off', () => {
     expect(on()).toBe(1);
     expect(on({ sky: { dayGroup: 0, timeOfDay: 0.5, weatherEnabled: false, playerOutside: true, fogOverrideActive: true, cloudUvTime: 0, follow: false } })).toBe(0);
   });
+  it('SAMPLER WIRING: u_waSkyCube is set to the cube unit (11) on landWater2 and only there - a program whose sampler was never set would read an unbound cube (black) with no GL error', () => {
+    const r = rig();
+    frames(r, water({ level: 2 }), 4);
+    expect(r.a.water2Drawing).toBe(true);
+    const l2 = (r.a as unknown as { water2Progs: { get(n: string): { handle: unknown } } }).water2Progs.get('landWater2').handle;
+    const sets = r.fake.log.filter((c) => c.name === 'uniform1i' && (c.args[0] as { name?: string } | null)?.name === 'u_waSkyCube');
+    expect(sets.length).toBeGreaterThan(0);
+    for (const c of sets) { expect(c.args[1]).toBe(WATER_SKY_CUBE_UNIT); expect((c.args[0] as { program: unknown }).program).toBe(l2); }
+    expect(WATER_SKY_CUBE_UNIT).toBe(11);
+    // control: the other sampler of the same program is set the same way, so this log does see ProgramSet's setI calls
+    expect(r.fake.log.some((c) => c.name === 'uniform1i' && (c.args[0] as { name?: string } | null)?.name === 'u_waField' && c.args[1] === TEX_UNIT_WATER)).toBe(true);
+  });
+  it('dispose() frees every water object: landWater and landWater2, the field texture, the Water buffer and the probe cube', () => {
+    const r = rig();
+    frames(r, water({ level: 2 }), 4);
+    expect(r.a.water2Drawing).toBe(true);
+    const priv = r.a as unknown as { water2Progs: { get(n: string): { handle: unknown } }; waterProgs: { get(n: string): { handle: unknown } } };
+    const sys = r.a.waterSystem as unknown as { tex: unknown; ubo: unknown };
+    const want = { l1: priv.waterProgs.get('landWater').handle, l2: priv.water2Progs.get('landWater2').handle, tex: sys.tex, ubo: sys.ubo, cube: cubeTexOf(r) };
+    for (const [k, v] of Object.entries(want)) expect(v, k).toBeTruthy();
+    r.a.dispose();
+    expect(r.fake.deleted('program')).toEqual(expect.arrayContaining([want.l1, want.l2]));
+    expect(r.fake.deleted('texture')).toEqual(expect.arrayContaining([want.tex, want.cube]));
+    expect(r.fake.deleted('buffer')).toContain(want.ubo);
+    expect(r.a.waterSkyProbe).toBeNull(); expect(r.a.waterSystem).toBeNull();
+  });
   it('the cube shares its unit with the Veil cube only: both samplerCube, and no program text samples both', () => {
     expect(WATER_SKY_CUBE_UNIT).toBe(11);
     const all = [...programSources(PARAMS), ...waterProgramSources(PARAMS), ...waterLevel2ProgramSources(PARAMS)];
@@ -482,6 +548,28 @@ describe('the host: the sun glint, the night weight and the moons (level 2 only)
     expect(record.moon0).toBeGreaterThan(0); expect(record.moon0).toBeLessThanOrEqual(0.35);
     expect(record.moonDir0[1]).toBeGreaterThan(0.9);
     expect(record.moon1).toBe(0);
+  });
+  it('the record carries the UNWRAPPED cloud time next to the wrapped water clock', () => {
+    const { record, host } = mkHost();
+    host.frame(ctx({ water: true, waterdetail: true }, { cloudTime: () => 25000.5 }));
+    expect(record.rawTime).toBe(25000.5);
+    expect(record.time).toBeCloseTo(25000.5 - 2 * WATER_TIME_PERIOD_S, 9);
+  });
+  it('a moon glint mid-fade (elevation 0.02 / 0.1 / 0.19 of the 0.2 fade) is the old fade of its own elevation, not the saturated end: scale * glintFade(y, 0.2)', () => {
+    const out = new Float64Array(3);
+    let mids = 0;
+    for (const posY of [2, 10, 19]) {
+      const d = disc(0x01001f67, { posX: 100, posY, posZ: 0 });
+      expect(skyDiscDirection(d as never, out)).toBe(true);
+      const y = out[1];
+      const want = WATER_MOON_GLINT_SCALE * glintFade(y, WATER_MOON_GLINT_FADE_Y);
+      if (want > 0 && want < WATER_MOON_GLINT_SCALE) mids++;
+      const { record, host } = mkHost();
+      host.frame(ctx({ water: true, waterdetail: true }, { sun: () => sun([0, -0.3, 1], 1), skyDiscs: () => ({ discs: [d], epoch: 1 }) }));
+      expect(record.moon0, `posY ${posY}`).toBeCloseTo(want, 9);
+      expect(record.moonDir0[1]).toBeCloseTo(y, 9);
+    }
+    expect(mids).toBeGreaterThanOrEqual(2); // the picks really are mid-fade
   });
   it('indoors (a sealed interior or an indoor view): no night look and no moon glint; a hidden or below-horizon moon writes none; the sun glint is 0 under the horizon', () => {
     const { record, host } = mkHost();

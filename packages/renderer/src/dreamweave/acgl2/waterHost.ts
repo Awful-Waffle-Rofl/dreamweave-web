@@ -4,7 +4,7 @@
  * streamed radius and the sky colours into the water record (packages/world-geom/src/records/water.ts), which the frame input reads.
  *
  * The level rule is the pre-acgl2 build's `waterLevel` (gfx/water/contract.ts:21, 95ea11c5): mirror 3, detail 2, base 1, else 0, but gated on `water` (water off is off whatever the other two keys say). Levels 1 and 2 draw (E11, E12: a level 2
- * frame also gets the sun, the night weight and the moons below); 3 is the seam for E13 and draws as 2. The clock is the host's cloud time wrapped by `waterClock` (the field's drift, warp and flow rates all land on a whole period at the wrap).
+ * frame also gets the sun, the night weight and the moons below); 3 is the seam for E13 and draws as 2. The clock is the host's cloud time wrapped by `waterClock` (the level 1 drift, warp and flow rates all land on a whole period at the wrap; the level 2 ripple and foam terms do not, so they ride the unwrapped `rawTime`).
  */
 import { skyGradient as sharedGradient, type SkyGradientRecord } from '@ac/world-geom/records/skyGradient.js';
 import { skyFog as sharedFog, type SkyFogRecord } from '@ac/world-geom/records/skyLight.js';
@@ -50,6 +50,7 @@ export class WaterHost {
     if (level === 0) return;
     const t = ctx.env.cloudTime();
     r.time = ((t % WATER_CLOCK_PERIOD_S) + WATER_CLOCK_PERIOD_S) % WATER_CLOCK_PERIOD_S;
+    r.rawTime = t;
     r.loadRadius = ctx.env.terrainLoadRadius();
     const g = this.gradient;
     for (let i = 0; i < 3; i++) { r.skyH[i] = g.bottom[i]; r.skyZ[i] = g.top[i]; }

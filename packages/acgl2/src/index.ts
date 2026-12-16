@@ -1733,6 +1733,7 @@ export class Acgl2 {
     this.offArrival = null;
     this.stopPoll?.();
     this.viewports?.dispose();
+    try { this.waterProgs?.dispose(); this.waterProgs = null; this.waterRelease(); } catch { /* the water objects are gone either way (as in waterFail) */ } // both water programs, the field texture and the Water buffer, and the probe
     for (const p of this.skyProbes) p.dispose();
     this.skyProbes.length = 0;
     this.particles?.dispose();

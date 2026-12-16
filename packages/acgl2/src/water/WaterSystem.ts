@@ -12,7 +12,7 @@
 import type { GlStateCache } from '../gl/GlStateCache.js';
 import { TEX_UNIT_WATER, UBO_BINDING_WATER } from '../gl/Units.js';
 import {
-  FIELD_DEFAULT_RADIUS, FIELD_DRAIN_BUDGET_MS, FIELD_VERTEX_TEXEL_OFFSET, WATER_BLOCK2_BYTES, WATER_BLOCK2_FLOATS, WATER_BLOCK2_OFFSET, WATER_BLOCK_BYTES, WATER_BLOCK_FLOATS, WATER_BLOCK_OFFSET,
+  FIELD_DEFAULT_RADIUS, FIELD_DRAIN_BUDGET_MS, FIELD_VERTEX_TEXEL_OFFSET, WATER_BLOCK2_BYTES, WATER_BLOCK2_FLOATS, WATER_BLOCK2_OFFSET, WATER_BLOCK_BYTES, WATER_BLOCK_FLOATS, WATER_BLOCK_OFFSET, WATER_PHASE_PERIODS, WATER_PHASE_RATES,
   WATER_LEVEL2, WATER_NOISE_PERIOD_M, camVertexAxis, fieldSize,
 } from './contract.js';
 import { WaterField, idOf } from './WaterField.js';
@@ -41,6 +41,8 @@ export interface WaterFrameInput {
   moon0?: number;
   moonDir1?: ArrayLike<number>;
   moon1?: number;
+  /** Level 2 only: the UNWRAPPED cloud time in seconds (double). The ripple scroll, the foam scroll and the foam pulse are reduced from it here, per term, so they do not ride the water clock's wrap. */
+  rawTime?: number;
 }
 
 type Op = { readonly kind: 'add'; readonly id: number; readonly terrain: ArrayLike<number> } | { readonly kind: 'remove'; readonly id: number };
@@ -199,6 +201,10 @@ export class WaterSystem {
     d[o.sunCol] = sg ? sg[0] : 0; d[o.sunCol + 1] = sg ? sg[1] : 0; d[o.sunCol + 2] = sg ? sg[2] : 0; d[o.skyOn] = this.skyOn;
     d[o.moon0] = m0 ? m0[0] : 0; d[o.moon0 + 1] = m0 ? m0[1] : 1; d[o.moon0 + 2] = m0 ? m0[2] : 0; d[o.moon0 + 3] = w.moon0 ?? 0;
     d[o.moon1] = m1 ? m1[0] : 0; d[o.moon1 + 1] = m1 ? m1[1] : 1; d[o.moon1 + 2] = m1 ? m1[2] : 0; d[o.moon1 + 3] = w.moon1 ?? 0;
+    // the time terms, per term, from the unwrapped clock in doubles: reduced to the term's own period before they become Float32 (typed-array loop: no call, no boxed double)
+    const t = w.rawTime ?? w.time, rates = WATER_PHASE_RATES, periods = WATER_PHASE_PERIODS;
+    for (let i = 0; i < 4; i++) { const p = periods[i]; let x = (t * rates[i]) % p; if (x < 0) x += p; d[o.rip + i] = x; }
+    for (let i = 0; i < 2; i++) { const p = periods[4 + i]; let x = (t * rates[4 + i]) % p; if (x < 0) x += p; d[o.foam + i] = x; }
   }
 
   /** Create the texture on first use and upload the dirty rows of the field (all of them after a reallocation or a context loss). */

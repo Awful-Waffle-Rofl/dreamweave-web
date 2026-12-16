@@ -38,6 +38,8 @@ export const GLSL_WATER_BLOCK2 = `layout(std140) uniform Water {
   vec4 u_waSunCol;
   vec4 u_waMoon0;
   vec4 u_waMoon1;
+  vec4 u_waRip;
+  vec4 u_waFoam;
 };
 uniform sampler2D u_waField;
 uniform samplerCube u_waSkyCube;
@@ -165,10 +167,10 @@ export const GLSL_WATER_FRAGMENT = waterFragment(false);
 
 // ------------------------------------------------------------------------------------------------ level 2 (E12)
 
-/** Ripple octaves' normal: two value-noise lattices scrolling against each other, slope scaled and faded to flat with distance. patch.ts:213-218 (`dwWaRipple`). Needs `dwWaNoised`, `u_waMisc.x`. */
+/** Ripple octaves' normal: two value-noise lattices scrolling against each other, slope scaled and faded to flat with distance. patch.ts:213-218 (`dwWaRipple`). Needs `dwWaNoised`, `u_waRip` (the scrolls, already reduced to each lattice on the host: WATER_PHASE_RATES). */
 export const GLSL_WA_RIPPLE = `vec3 dwWaRipple( vec2 np, float dist ) {
-  vec3 a = dwWaNoised( np * ${f(WATER_LOOK2.rippleLattice[0])} + mod( u_waMisc.x * vec2( ${f(WATER_LOOK2.rippleScroll[0][0])}, ${f(WATER_LOOK2.rippleScroll[0][1])} ), ${f(WATER_LOOK2.rippleLattice[0])} ), ${f(WATER_LOOK2.rippleLattice[0])} );
-  vec3 b = dwWaNoised( np * ${f(WATER_LOOK2.rippleLattice[1])} + mod( u_waMisc.x * vec2( ${f(WATER_LOOK2.rippleScroll[1][0])}, ${f(WATER_LOOK2.rippleScroll[1][1])} ), ${f(WATER_LOOK2.rippleLattice[1])} ), ${f(WATER_LOOK2.rippleLattice[1])} );
+  vec3 a = dwWaNoised( np * ${f(WATER_LOOK2.rippleLattice[0])} + u_waRip.xy, ${f(WATER_LOOK2.rippleLattice[0])} );
+  vec3 b = dwWaNoised( np * ${f(WATER_LOOK2.rippleLattice[1])} + u_waRip.zw, ${f(WATER_LOOK2.rippleLattice[1])} );
   vec2 g = a.yz * ( ${f(WATER_LOOK2.rippleLattice[0])} / DW_WA_PERIOD ) + b.yz * ( ${f(WATER_LOOK2.rippleLattice[1] * 0.5)} / DW_WA_PERIOD );
   float amp = ${f(WATER_LOOK2.rippleAmp)} * ( 1.0 - smoothstep( ${f(WATER_LOOK2.rippleFade[0])}, ${f(WATER_LOOK2.rippleFade[1])}, dist ) );
   return normalize( vec3( - g.x * amp, 1.0, - g.y * amp ) );
@@ -179,11 +181,11 @@ const FOAM_MID = (WATER_FOAM_BAND[0] + WATER_FOAM_BAND[1]) / 2;
 export const GLSL_WA_FOAM_BAND = `float dwWaFoamBand( float w ) {
   return smoothstep( ${f(WATER_FOAM_BAND[0])}, ${f(FOAM_MID)}, w ) * ( 1.0 - smoothstep( ${f(FOAM_MID)}, ${f(WATER_FOAM_BAND[1])}, w ) );
 }`;
-/** The foam's break-up and distance fade on top of the band. patch.ts:220-224. Needs `dwWaNoised`, `dwWaFoamBand`, `u_waMisc.x`. */
+/** The foam's break-up and distance fade on top of the band. patch.ts:220-224. Needs `dwWaNoised`, `dwWaFoamBand`, `u_waFoam` (the lattice scroll and the pulse phase, reduced on the host). */
 export const GLSL_WA_FOAM_WEIGHT = `float dwWaFoamWeight( float w, vec2 np, float dist ) {
   float band = dwWaFoamBand( w );
-  vec3 fn = dwWaNoised( np * ${f(WATER_LOOK2.foamLattice)} + vec2( mod( u_waMisc.x * ${f(WATER_LOOK2.foamScroll)}, ${f(WATER_LOOK2.foamLattice)} ), 0.0 ), ${f(WATER_LOOK2.foamLattice)} );
-  float pulse = 0.5 + 0.5 * sin( u_waMisc.x * ${f(WATER_LOOK2.foamPulse)} + fn.x * 6.2832 );
+  vec3 fn = dwWaNoised( np * ${f(WATER_LOOK2.foamLattice)} + vec2( u_waFoam.x, 0.0 ), ${f(WATER_LOOK2.foamLattice)} );
+  float pulse = 0.5 + 0.5 * sin( u_waFoam.y + fn.x * 6.2832 );
   float breakup = smoothstep( 0.35, 0.75, fn.x * 0.7 + pulse * 0.3 + 0.1 );
   return band * breakup * ( 1.0 - smoothstep( ${f(WATER_LOOK2.foamFade[0])}, ${f(WATER_LOOK2.foamFade[1])}, dist ) );
 }`;
