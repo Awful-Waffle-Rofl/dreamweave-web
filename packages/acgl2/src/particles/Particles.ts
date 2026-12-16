@@ -1000,7 +1000,7 @@ export class Particles {
     if (!std || !prog) return null;
     if (this.pipes && this.pipesSrc === std) return this.pipes;
     const out: ExecPipeline[] = [];
-    for (let i = 0; i < PIPELINE_COUNT; i++) out[i] = { ...std[i], program: prog, programMulti: undefined };
+    for (let i = 0; i < PIPELINE_COUNT; i++) out[i] = { ...std[i], program: prog, programMulti: undefined, programFade: undefined, programMultiFade: undefined };
     this.pipes = out; this.pipesSrc = std;
     return out;
   }

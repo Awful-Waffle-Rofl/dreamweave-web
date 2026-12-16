@@ -326,6 +326,7 @@ export class DynamicParts {
       this.partObj[i] = x; this.posedRow[i] = 0; this.rowSlot[i] = -1; this.filedN[i] = 0; this.envN[i] = 0;
       this.partT[i] = 0; this.partL[i] = -1; this.partD[i] = 0; this.partU[i] = 0; this.partV[i] = 0; this.lvl[i] = 0;
       w.doorExempt[i] = 0;
+      w.resetFadeState(i); // V4: the row may carry the previous object's level history and a running fade
       w.chainOf[i] = p.chain; w.flags[i] = PART_DYNAMIC; w.alive[i] = 1; w.stamp[i] = -1; w.punchOf[i] = -1;
       w.casterFlags[i] = w.store.casterBits ? w.store.casterBits(p.chain, false) : 0;
       w.objOf[i] = rec.objId | 0; w.blockOf[i] = 0; w.nextInBlock[i] = -1;

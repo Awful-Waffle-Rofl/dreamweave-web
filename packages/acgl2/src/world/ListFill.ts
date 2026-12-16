@@ -37,12 +37,15 @@ import { MAX_BLOCKS } from '../gl/Capabilities.js';
 import type { BatchTable } from './ModelLib.js';
 import type { SurfaceRemap } from './DynamicParts.js';
 import { fadedPipeline } from './PartFade.js';
+import { DETAIL_FADE_SHIFT, FADE_OLD, detailFadeCode } from './DetailFade.js';
 
 /** Plan ids below this are indoor cells (their ordinal in the drawn list); a part's plan id is `PART_ID_BASE + part index`. */
 export const PART_ID_BASE = 1 << 16;
 /** At most this many env cells are planned a frame (the rest draw nothing and are counted in `stats.cellsRefused`). */
 export const MAX_PLANNED_CELLS = PART_ID_BASE;
 
+/** The old-level bit of a record's fade code, in place inside the surface slot (DetailFade.ts). */
+const FADE_OLD_SLOT = FADE_OLD << DETAIL_FADE_SHIFT;
 const CELLS_PER_BLOCK = 64;
 const KEY_BUCKETS = 1024;
 /** Sort ranks of the immediate records: pre-pass land, the punches' mark then erase, opaque, the ordered tail, then the env-cell program's. */
@@ -83,6 +86,8 @@ export interface ListStats {
   landscapeBlocks: number;
   indoorCells: number;
   cellsRefused: number;
+  /** Records of the OLD level of a fading part this frame (V4, `setFade`): the extra draws the detail-level dither fade costs. 0 when the host's `detailFade` is off. */
+  fadeRows: number;
 }
 
 class PartRec implements DrawPart {
@@ -116,7 +121,7 @@ export class ListFill {
   readonly plan = new DrawPlan();
   readonly stats: ListStats = {
     immediate: 0, clip: 0, alpha: 0, flushes: 0, buildingFlushes: 0, thresholdFlushes: 0, landscapeFlushes: 0, frameEndFlushes: 0,
-    dropped: 0, segments: 0, landscapeCells: 0, landscapeBlocks: 0, indoorCells: 0, cellsRefused: 0,
+    dropped: 0, segments: 0, landscapeCells: 0, landscapeBlocks: 0, indoorCells: 0, cellsRefused: 0, fadeRows: 0,
   };
 
   // ------------------------------------------------------------------------------------------------ per part
@@ -132,6 +137,13 @@ export class ListFill {
   private cellFlag = new Uint8Array(0);
   /** The part's ordinal inside its dynamic object (the index into the object's parts), -1 when it has no surface remap: the key of a per-part remap pair (`SurfaceRemap.findAt`). */
   private ordOf = new Int32Array(0);
+  /**
+   * V4 (detail-level dither fade, DetailFade.ts): per part, 0 = not fading, else the fade step + 1 (set by `setFade` after `setPart`, cleared by every `setPart`). A fading part's
+   * `surfaces` hold the NEW level's rows first (`fadeNewN` of them) and the OLD level's after, whose batch rows start at `fadeOld0`.
+   */
+  private fadeCode = new Uint8Array(0);
+  private fadeNewN = new Int32Array(0);
+  private fadeOld0 = new Int32Array(0);
   /** The dynamic part's surface remap this frame (null for a static part or an object without one): applied to the record's slot and bucket. */
   private readonly remapOf: Array<SurfaceRemap | null> = [];
 
@@ -181,6 +193,9 @@ export class ListFill {
     this.visFlag = u8(this.visFlag); this.orderedFlag = u8(this.orderedFlag); this.cellFlag = u8(this.cellFlag); this.fadedFlag = u8(this.fadedFlag);
     const b = new Int32Array(cap); b.set(this.batch0); this.batch0 = b;
     const o = new Int32Array(cap).fill(-1); o.set(this.ordOf); this.ordOf = o;
+    this.fadeCode = u8(this.fadeCode);
+    const fn = new Int32Array(cap); fn.set(this.fadeNewN); this.fadeNewN = fn;
+    const fo = new Int32Array(cap); fo.set(this.fadeOld0); this.fadeOld0 = fo;
     while (this.remapOf.length < cap) this.remapOf.push(null);
   }
 
@@ -191,7 +206,7 @@ export class ListFill {
     this.usedBlockN = 0; this.usedCellN = 0; this.indoorN = 0; this.opN = 0; this.preN = 0;
     const s = this.stats;
     s.immediate = s.clip = s.alpha = s.flushes = s.buildingFlushes = s.thresholdFlushes = s.landscapeFlushes = s.frameEndFlushes = 0;
-    s.dropped = s.segments = s.landscapeCells = s.landscapeBlocks = s.indoorCells = s.cellsRefused = 0;
+    s.dropped = s.segments = s.landscapeCells = s.landscapeBlocks = s.indoorCells = s.cellsRefused = s.fadeRows = 0;
   }
 
   visible(i: number): boolean { return this.visFlag[i] !== 0; }
@@ -221,6 +236,27 @@ export class ListFill {
       surf[k] = p === PIPE_MESH_OPAQUE ? (faded ? SURFACE_ALPHA : SURFACE_IMMEDIATE) : p === PIPE_MESH_CLIP ? SURFACE_CLIP : SURFACE_ALPHA;
     }
     this.visFlag[i] = 1; this.batch0[i] = batchStart; this.orderedFlag[i] = ordered ? 1 : 0; this.cellFlag[i] = cellWalk ? 1 : 0; this.fadedFlag[i] = faded ? 1 : 0; this.remapOf[i] = remap; this.ordOf[i] = ordinal;
+    this.fadeCode[i] = 0;
+  }
+
+  /**
+   * V4: part `i` (just given to `setPart`) is cross-fading from the degrade level whose batch rows are `[oldStart, oldEnd)` to the level `setPart` was given, at fade `step`
+   * (0..31, DetailFade.ts). Its surface list becomes the new level's kinds followed by the old level's, so the planner files every row of both meshes where it files the part
+   * (one id, one cell, one sort key), and `rowOf` maps the surfaces past the new level's onto the old level's rows. Allocates nothing in steady state (`byLen` arrays).
+   */
+  setFade(i: number, batches: BatchTable, oldStart: number, oldEnd: number, step: number): void {
+    const rec = this.partObj[i]!;
+    const n = rec.surfaces.length, m = oldEnd - oldStart;
+    let surf = rec.byLen[n + m];
+    if (surf === undefined) { surf = new Uint8Array(n + m); rec.byLen[n + m] = surf; }
+    surf.set(rec.surfaces, 0); // the new level's kinds (setPart wrote them into the array of length n)
+    const pipe = batches.pipeline, faded = this.fadedFlag[i] !== 0;
+    for (let k = 0; k < m; k++) {
+      const p = pipe[oldStart + k];
+      surf[n + k] = p === PIPE_MESH_OPAQUE ? (faded ? SURFACE_ALPHA : SURFACE_IMMEDIATE) : p === PIPE_MESH_CLIP ? SURFACE_CLIP : SURFACE_ALPHA;
+    }
+    rec.surfaces = surf;
+    this.fadeCode[i] = step + 1; this.fadeNewN[i] = n; this.fadeOld0[i] = oldStart;
   }
 
   /** A land / punch record (terrain, a portal punch's mark or erase): drawn first, in the first segment, ranked LAND, MARK, then PUNCH. */
@@ -477,8 +513,21 @@ export class ListFill {
   /** Resolve plan entry `e` to its batch row: part index, batch row. */
   private rowOf(plan: DrawPlan, e: number): number {
     const id = plan.ids[e];
-    return (id >= PART_ID_BASE ? this.batch0[id - PART_ID_BASE] : this.cellBatch0[id]) + plan.surfaces[e];
+    this.rowFade = 0;
+    if (id >= PART_ID_BASE) {
+      const p = id - PART_ID_BASE, fc = this.fadeCode[p];
+      if (fc !== 0) { // V4: a surface past the new level's rows is the old level's; both carry the fade code in the slot (the shader masks it)
+        const s = plan.surfaces[e], nn = this.fadeNewN[p];
+        if (s >= nn) { this.rowFade = detailFadeCode(fc - 1, true) << DETAIL_FADE_SHIFT; return this.fadeOld0[p] + s - nn; }
+        this.rowFade = detailFadeCode(fc - 1, false) << DETAIL_FADE_SHIFT;
+        return this.batch0[p] + s;
+      }
+      return this.batch0[p] + plan.surfaces[e];
+    }
+    return this.cellBatch0[id] + plan.surfaces[e];
   }
+  /** The fade code bits (already shifted) of the row `rowOf` resolved last: OR-ed into the record's surface slot. 0 for a part that is not fading. */
+  private rowFade = 0;
   private partOf(plan: DrawPlan, e: number): number {
     const id = plan.ids[e];
     return id >= PART_ID_BASE ? id - PART_ID_BASE : this.cellMeshPart[id];
@@ -491,8 +540,10 @@ export class ListFill {
     if (this.cellFlag[part] !== 0) pl = CELL_PIPELINE_OF[pl];
     if (this.fadedFlag[part] !== 0) pl = fadedPipeline(pl); // a faded part's rows draw with the alpha state (a clip row keeps its place in the clip segment)
     const o = at * REC_INTS;
+    const fade = this.rowFade;
+    if (fade !== 0 && (fade & (FADE_OLD_SLOT)) !== 0) this.stats.fadeRows++;
     this.remapRow(part, batches.slot[b], batches.bucket[b]);
-    dst[o] = pl; dst[o + 1] = this.rmBucket; dst[o + 2] = part; dst[o + 3] = this.rmSlot; dst[o + 4] = batches.first[b]; dst[o + 5] = batches.count[b];
+    dst[o] = pl; dst[o + 1] = this.rmBucket; dst[o + 2] = part; dst[o + 3] = this.rmSlot | fade; dst[o + 4] = batches.first[b]; dst[o + 5] = batches.count[b];
     return at + 1;
   }
 
@@ -504,8 +555,10 @@ export class ListFill {
     if (cell) pl = CELL_PIPELINE_OF[pl];
     // An ordered mesh (landscape) keeps its surfaces in plan order in the tail rank; a cell record (whatever the mesh says) ranks by its program.
     const rank = !cell && this.orderedFlag[part] !== 0 ? TAIL_RANK : rankOf(pl);
+    const fade = this.rowFade;
+    if (fade !== 0 && (fade & FADE_OLD_SLOT) !== 0) this.stats.fadeRows++;
     this.remapRow(part, batches.slot[b], batches.bucket[b]);
-    this.pushOp(pl, this.rmBucket, part, this.rmSlot, batches.first[b], batches.count[b], seg, rank);
+    this.pushOp(pl, this.rmBucket, part, this.rmSlot | fade, batches.first[b], batches.count[b], seg, rank);
   }
 }
 
