@@ -1,6 +1,7 @@
 import type { WorldCanvas } from '../../scene/WorldCanvas.js';
 import type { Acgl2Dats, Acgl2Health, Acgl2Init, FrameStats, PostDebugMode, PostFrameApi, WorldReadiness } from '@ac/acgl2';
 import type { WorldReadySource } from './worldReady.js';
+import { grassHost } from './grassHost.js';
 import { shadowRecord } from '@ac/world-geom/records/shadow.js';
 import { gradeRecord as sharedGrade } from '@ac/world-geom/records/grade.js';
 import { noteAcgl2Frame } from './frameCount.js';
@@ -351,7 +352,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   expose();
 
   // The frame clock a scrolling texture (a TextureVelocity part) runs on, wrapped so it keeps float32 precision; a host source of its own wins.
-  const inputs = new FrameInputBuilder({ timeSec: () => (now() / 1000) % SCROLL_CLOCK_PERIOD_S, ...deps.sources, camera: host.cameraRecord });
+  const inputs = new FrameInputBuilder({ timeSec: () => (now() / 1000) % SCROLL_CLOCK_PERIOD_S, grass: (t) => grassHost.input(handle.knobs.grass, t), ...deps.sources, camera: host.cameraRecord });
   /** The host says the player is in a dungeon: the predicate the cell feed takes its mode 2 from (`CellFrameSources.dungeon.active`). Read from the host, not from the last cell frame, so a frame whose cell frame was not taken, or that acgl2 cannot draw, clears the same way (the scene background: nothing outdoors draws in a dungeon). */
   const inDungeon = (): boolean => deps.cells !== undefined && deps.cells.sources.dungeon.active();
   let factory: Acgl2Factory | null = null;

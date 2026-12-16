@@ -1,4 +1,5 @@
 import type { FrameInput, SkyFrameInput } from '@ac/acgl2';
+import type { GrassInput } from '@ac/acgl2/src/grass/contract.js';
 import type { OptionSources } from './optionSources.js';
 import type { CellCamera } from '@ac/world-geom/records/cellVisibility.js';
 import type { CameraRecord } from '@ac/world-geom/records/camera.js';
@@ -72,6 +73,8 @@ export interface FrameInputSources extends Partial<OptionSources> {
    * multiplies its velocity by. Absent: the input carries none (0), and nothing scrolls.
    */
   timeSec?(): number;
+  /** Passive grass (grassHost.ts): this frame's `FrameInput.grass` given the frame clock just read (the sway's `timeSec`), or null. Absent: no grass. */
+  grass?(timeSec: number): GrassInput | null;
   /** The sky clock and draw-state switches (A4.5): a reused object, read each frame acgl2 draws the sky objects. Absent: the input carries no sky. */
   sky?(): SkyFrameInput;
 }
@@ -216,6 +219,7 @@ export class FrameInputBuilder {
     this.out.landscapeDetailTextures = src.landscapeDetailTextures ? src.landscapeDetailTextures() : true;
     this.out.multiPassAlpha = src.multiPassAlpha ? src.multiPassAlpha() : false;
     if (src.timeSec) this.out.timeSec = src.timeSec();
+    this.out.grass = src.grass ? src.grass(this.out.timeSec ?? 0) : null;
     this.out.sky = sky && src.sky ? src.sky() : undefined;
     this.out.outputSrgb = outputSrgb;
     this.out.frameNo = ++this.frameNo;

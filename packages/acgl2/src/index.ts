@@ -14,6 +14,7 @@ import { LightTable, LightUbo, MAX_LIGHT_SETS } from './gl/Lights.js';
 import { ProgramSet } from './gl/ProgramSet.js';
 import { TEX_UNIT_CELLS, TEX_UNIT_HAZE, TEX_UNIT_PART_UV, TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from './gl/Units.js';
 import { DetailTextures } from './gl/DetailTextures.js';
+import type { GrassInput } from './grass/contract.js';
 import type { ProgramSource } from './shaders/index.js';
 import { fadeProgramSources, multiProgramSources, programSources, swayProgramSources, waterLevel2ProgramSources, waterProgramSources, type ShaderParams } from './shaders/index.js';
 import { WaterSystem, type WaterFrameInput, type WaterStats } from './water/WaterSystem.js';
@@ -195,6 +196,8 @@ export interface FrameInput {
    * the frame is exactly what it was before the effect existed (the standard pipeline table, the box mip chains, no extra GL call).
    */
   foliageA2c?: boolean;
+  /** Passive grass this frame (grass/contract.ts, set by the host's grassHost.ts); null or omitted: no grass, no field, no GL call. */
+  grass?: GrassInput | null;
   /**
    * The contact (blob) shadows of this frame (Enhanced V3, world/ContactShadows.ts): ground ellipses the host lists (the nearest 64, in no particular order). Absent or a count of 0: the frame draws none, and nothing
    * of the pass touches GL. The data is read inside `beginFrame` and not kept.
