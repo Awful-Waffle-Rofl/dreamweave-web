@@ -77,7 +77,7 @@ Options:
   --preset <p>              preset in force while switching (low|medium|high, default high); the key under test is the only effect on in the on arm
   --pixel-threshold <n>     per-channel delta (of 255) a pixel must exceed in the on/off pixel check (default 4)
   --tolerance-ms <x>        the bar, ms (default 0.1): a column reads as a difference only if its 95% paired interval excludes 0 and |mean| >= x; a result whose cpu or total
-                            95% half width is wider than x reads INCONCLUSIVE (the run cannot see a change that size), never "no difference"
+                            interval does not fit inside the bar (|mean| + 95% half width > x, cpu or total) reads INCONCLUSIVE (a change that size is not ruled out), never "no difference"
   --time <frozen|live>      frozen (default): frames run at dt = 0 as in tools/acgl2-verify-ab.ts, so particle and animation stepping (dt-driven work) is NOT in the cost; live: a
                             synthetic 60 fps clock steps it. Every line prints time=frozen|live. total is serialized CPU + GPU (gl.finish + readPixels), not player frame time
   --expect-diff <k@scene,..>  positive control: the key must read as a difference at that scene (e.g. lights@eastham-square-night,shadows@eastham-square)
@@ -237,13 +237,13 @@ export function columnOf(r: CostRecord, c: CostColumn): number[] {
 export interface ArmStat { n: number; median: number; p95: number }
 export interface ColumnStat {
   off: ArmStat; on: ArmStat;
-  /** Paired per-rep change of the chunk medians (on minus off): mean, its standard error, the 95% half width, and the reps behind it. */
+  /** Paired per-rep change of the chunk MEANS (on minus off): mean, its standard error, the 95% half width, and the reps behind it. */
   delta: { mean: number; se: number; half: number; reps: number };
   /** The 95% interval excludes 0 AND |mean| is at least the tolerance. */
   moved: boolean;
-  /** The 95% half width is within the tolerance: the interval can resolve a change of that size. */
+  /** The whole 95% interval (mean +/- half width) sits inside the tolerance: a change of that size is ruled out. */
   resolved: boolean;
-  /** Paired reps that would bring the half width down to the tolerance at this spread (normal approximation), or 0 when already resolved. */
+  /** Paired reps that would bring the half width down to the tolerance at this spread (t interval, true change taken as 0), more than the reps run; 0 when already resolved. */
   neededReps: number;
 }
 
@@ -252,11 +252,12 @@ function armStat(records: readonly CostRecord[], arm: string, c: CostColumn): Ar
   return { n: v.length, median: median(v) ?? NaN, p95: percentile(v, 95) ?? NaN };
 }
 
-/** Paired per-rep deltas of the chunk medians: reps that have both arms only. */
+/** Paired per-rep deltas of the chunk means (the page clock is quantized to 0.1 ms, which biases a median in a quiet column; a mean of 100 frames does not): reps that have both arms only. */
 export function pairedDeltas(records: readonly CostRecord[], c: CostColumn): number[] {
   const by = new Map<number, { off?: number; on?: number }>();
   for (const r of records) {
-    const m = median(columnOf(r, c));
+    const v = columnOf(r, c);
+    const m = v.length ? v.reduce((a, b) => a + b, 0) / v.length : null;
     if (m === null) continue;
     const e = by.get(r.rep) ?? {};
     if (r.arm === ARM_OFF) e.off = m; else if (r.arm === ARM_ON) e.on = m;
@@ -273,8 +274,11 @@ export function columnStat(records: readonly CostRecord[], c: CostColumn, tolera
   const se = n > 1 ? sd / Math.sqrt(n) : NaN;
   const half = n > 1 ? tCritical975(n - 1) * se : NaN;
   const moved = n > 1 && Number.isFinite(half) && Math.abs(mean) - half > 0 && Math.abs(mean) >= toleranceMs;
-  const resolved = n > 1 && Number.isFinite(half) && (toleranceMs <= 0 || half <= toleranceMs);
-  const neededReps = resolved || !(sd >= 0) || toleranceMs <= 0 ? 0 : Math.ceil((1.959963984540054 * sd / toleranceMs) ** 2);
+  // Resolved: the WHOLE 95% interval sits inside the bar, |mean| + half <= tolerance (a half width inside the bar is not enough when the mean is off zero).
+  const resolved = n > 1 && Number.isFinite(half) && (toleranceMs <= 0 || Math.abs(mean) + half <= toleranceMs);
+  // Reps at which the half width alone reaches the bar at this spread, searched with the same t critical value as `half` (assumes the true change is 0); always more than the reps run.
+  let neededReps = 0;
+  if (!resolved && sd >= 0 && toleranceMs > 0) { let nn = Math.max(n + 1, 2); while (tCritical975(nn - 1) * sd / Math.sqrt(nn) > toleranceMs && nn < 1_000_000) nn++; neededReps = nn; }
   return { off: armStat(records, ARM_OFF, c), on: armStat(records, ARM_ON, c), delta: { mean, se, half, reps: n }, moved, resolved, neededReps };
 }
 
@@ -366,10 +370,10 @@ export function readsOf(columns: Record<CostColumn, ColumnStat>, pixels: PixelCh
   if (why.length) return { reads: 'difference', why: why.join('; ') };
   const unresolved = (['cpu', 'total'] as const).filter((c) => !columns[c].resolved);
   if (unresolved.length) {
-    const parts = unresolved.map((c) => `${c} half width ${Number.isFinite(columns[c].delta.half) ? columns[c].delta.half.toFixed(2) : 'n/a'} ms${columns[c].neededReps > 0 ? ` (about ${columns[c].neededReps} reps to reach it)` : ''}`);
-    return { reads: 'inconclusive', why: `no column moved, but ${parts.join(' and ')} is wider than the ${toleranceMs.toFixed(2)} ms bar: a change that size would not have shown` };
+    const parts = unresolved.map((c) => { const d = columns[c].delta; return `${c} |mean| ${Number.isFinite(d.mean) ? Math.abs(d.mean).toFixed(2) : 'n/a'} + half width ${Number.isFinite(d.half) ? d.half.toFixed(2) : 'n/a'} = ${Number.isFinite(d.half) ? (Math.abs(d.mean) + d.half).toFixed(2) : 'n/a'} ms${columns[c].neededReps > 0 ? ` (about ${columns[c].neededReps} reps to bring the half width to the bar if the true change is 0)` : ''}`; });
+    return { reads: 'inconclusive', why: `no column moved, but ${parts.join(' and ')} is over the ${toleranceMs.toFixed(2)} ms bar: a change that size is not ruled out` };
   }
-  return { reads: 'none', why: 'every column within tolerance with an interval inside the bar, and the frames are within the noise floor' };
+  return { reads: 'none', why: 'cpu and total: the whole 95% interval (|mean| + half width) is inside the bar, nothing moved, and the frames are within the noise floor' };
 }
 
 export interface Frame { w: number; h: number; b64: string }
@@ -570,7 +574,7 @@ export function costLine(r: CostResult): string {
 }
 
 export function formatCostReport(run: CostRun, o: Pick<CostOptions, 'label' | 'expectations'>): string {
-  const lines = [`gfx-ab cost ${o.label}: median (p95) ms per frame, off -> on; change = paired per-rep mean of the on-minus-off chunk medians +/- its 95% half width; sync = total - CPU, a GPU proxy; total is serialized CPU + GPU, not player frame time; time=frozen frames exclude dt-driven work (particles, animation)`, ''];
+  const lines = [`gfx-ab cost ${o.label}: median (p95) ms per frame, off -> on; change = paired per-rep mean of the on-minus-off chunk means +/- its 95% half width; sync = total - CPU, a GPU proxy; total is serialized CPU + GPU, not player frame time; time=frozen frames exclude dt-driven work (particles, animation)`, ''];
   for (const r of run.results) lines.push(`- ${costLine(r)}`);
   const fails = controlFailures(run.results, o.expectations);
   lines.push('');

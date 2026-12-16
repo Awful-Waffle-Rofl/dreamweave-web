@@ -682,9 +682,10 @@ warns, and compares only with runs in the same state (absent = off).
 
 ```
 # PERF A/B STANDARD (one page, one account, so exclusive works; --scene 0:0x<landblock> per scene, from `tools/perf-scenario.ts scene <name>`: eastham-square 0xCE94, holtburg-town-view 0xA8B5, inn-a9b4 0xA9B4, dungeon-1 0x8602): an on/off run is paired inside ONE job and submitted --class exclusive on --machine alt (or midrange1 or main), so no neighbour job shares the GPU; never pin --account
-sim submit --class exclusive --machine alt --scene 0:0xCE94 --no-page --mem 5 --budget 70m --source worktree:<abs path> --repo dreamweave-web --pull runs-acgl2 -- \
-  bash tools/acgl2-live-twin.sh npx tsx tools/gfx-ab.ts --label f0 --effects lights,shadows \
-    --expect-diff lights@eastham-square-night,shadows@eastham-square --expect-none smoothing@eastham-square
+# the standing controls: lights@eastham-square-night must read DIFFERENCE (a consumed key), smoothing@dungeon-1 must read no difference (dungeon-1 is quiet enough to resolve the 0.1 ms bar at 200 reps; eastham-square is not)
+sim submit --class exclusive --machine alt --scene 0:0xCE94 --scene 0:0x8602 --no-page --mem 5 --budget 120m --source worktree:<abs path> --repo dreamweave-web --pull runs-acgl2 -- \
+  bash tools/acgl2-live-twin.sh npx tsx tools/gfx-ab.ts --label f0 --scenes eastham-square-night,dungeon-1 --effects lights,smoothing \
+    --expect-diff lights@eastham-square-night --expect-none smoothing@dungeon-1 --reps 200 --budget-min 100
 npx tsx tools/gfx-ab.ts --help
 ```
 
@@ -708,12 +709,13 @@ through `gfx.setEffects` with the full vector (`persist: false`).
   it). Every line prints `time=frozen|live`. `total` is serialized CPU + GPU (the `gl.finish` + `readPixels` after every frame stop the two overlapping), so it is a cost
   budget number, NOT the frame time a player sees.
 - **Columns.** Per frame: **CPU** (the loop returns), **total** (after `gl.finish` and a 1x1 `readPixels`) and **sync = total - CPU**, a GPU proxy only (there is no timer
-  query on this path; never read it as GPU milliseconds). Each is reported as median and p95 per arm, plus the paired per-rep change of the chunk medians with its 95%
+  query on this path; never read it as GPU milliseconds). Each is reported as median and p95 per arm, plus the paired per-rep change of the chunk MEANS (the page clock is quantized to 0.1 ms, so a median of a quiet column sits on the grid) with its 95%
   half width (Student t). A column "moved" only if that interval excludes 0 AND |change| is at least `--tolerance-ms` (default 0.1).
-- **INCONCLUSIVE is not "no difference".** When no column moved but the CPU or total half width is wider than the tolerance, the run could not have seen a change that size, so
-  it reads `INCONCLUSIVE (cpu half width ... ms (about N reps to reach it) ...)`. A negative control that is inconclusive FAILS (exit 3): raise `--reps`, or accept that the scene
-  is too noisy for the 0.1 ms bar. The default 60 reps resolve 0.1 ms when the per-rep delta SD is under about 0.39 ms; a noisy scene (eastham-square total, SD about 1.2 ms in the
-  first run) needs about 2000 reps and will read inconclusive at the default.
+- **INCONCLUSIVE is not "no difference".** `no difference` needs the WHOLE 95% interval inside the bar: |mean| + half width <= `--tolerance-ms` for both CPU and total, with nothing moved.
+  Otherwise a change of the bar's size is not ruled out and the line reads `INCONCLUSIVE (cpu |mean| a + half width b = c ms (about N reps to bring the half width to the bar if the true
+  change is 0) ...)`, N from the t interval at the measured spread. A negative control that is inconclusive FAILS (exit 3): raise `--reps` (the line says how far) or pick a quieter scene.
+  The default 60 reps reach a 0.1 ms half width when the per-rep delta SD is under about 0.39 ms; the reps needed grow with SD squared (t x SD / 0.1)^2: eastham-square total, SD about
+  1.2 ms, needs about 520, which is why the standing negative control is `smoothing@dungeon-1` (SD about 0.45 ms, 200 reps leave room for a mean off zero), not eastham-square.
 - **Pixels.** Every frame of a key is taken in ONE page task (clock, `Math.random` and the camera pinned once for the task; the effect vector switched synchronously between grabs):
   off, on, then four more off. The per-scene noise floor is the LARGEST pixel count over `--pixel-threshold` (of 255) between any two of the five off frames, and the key reads a
   difference only when its on frame beats 1.5 x floor + 0.1% of the pixels against even its nearest off frame. The floor and the limit are printed on every line. A key that draws

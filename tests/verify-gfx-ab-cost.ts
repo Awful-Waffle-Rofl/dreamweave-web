@@ -387,7 +387,7 @@ describe('gfx-ab cost mode: F1 inconclusive, F4 time mode, F6 warm rep and the c
     expect(result.columns.cpu.delta.half).toBeGreaterThan(0.1);
     expect(result.columns.cpu.resolved).toBe(false);
     expect(result.reads).toBe('inconclusive');
-    expect(result.why).toMatch(/half width \d\.\d\d ms \(about \d+ reps to reach it\) .* wider than the 0\.10 ms bar/);
+    expect(result.why).toMatch(/cpu \|mean\| \d\.\d\d \+ half width \d\.\d\d = \d\.\d\d ms \(about \d+ reps to bring the half width to the bar if the true change is 0\).* is over the 0\.10 ms bar/);
     expect(costLine(result)).toContain('INCONCLUSIVE (');
     expect(costLine(result)).not.toContain('reads: no difference');
   });
@@ -432,6 +432,54 @@ describe('gfx-ab cost mode: F1 inconclusive, F4 time mode, F6 warm rep and the c
     expect(spiked.result.columns.cpu.delta.mean).toBe(clean.result.columns.cpu.delta.mean);
     expect(spiked.result.columns.total.delta.mean).toBe(clean.result.columns.total.delta.mean);
     expect(spiked.result.reps).toBe(12); // the warm rep is on top of the asked reps
+  });
+});
+
+describe('gfx-ab cost mode: re-review round (strict bar, t-based reps, chunk mean)', () => {
+  const rec = (rep: number, arm: string, base: number, spread: number): CostRecord => ({ rep, arm, cpu: [base - spread, base, base + spread], total: [base - spread, base, base + spread] });
+  it('F1: "no difference" needs the WHOLE interval inside the bar: mean +0.09 with half 0.099 is INCONCLUSIVE (the half width alone is inside 0.1)', () => {
+    // 50 paired reps whose deltas alternate around +0.09 with an SD that gives a half width just under 0.1
+    const recs: CostRecord[] = [];
+    for (let i = 1; i <= 50; i++) { recs.push(rec(i, ARM_OFF, 4, 0.01), rec(i, ARM_ON, 4.09 + (i % 2 ? 0.35 : -0.35) * 0.97, 0.01)); }
+    const c = columnStat(recs, 'cpu', 0.1);
+    expect(c.delta.half).toBeLessThan(0.1);
+    expect(Math.abs(c.delta.mean) + c.delta.half).toBeGreaterThan(0.1);
+    expect(c.resolved).toBe(false);
+    const cols = Object.fromEntries(COST_COLUMNS.map((k) => [k, c])) as CostResult['columns'];
+    const r = readsOf(cols, { n: 0, share: 0, threshold: 4, w: 1, h: 1, floor: 0, limit: 0, samples: 5, differs: false });
+    expect(r.reads).toBe('inconclusive');
+    expect(r.why).toContain('|mean|');
+  });
+  it('F1: a column whose whole interval is inside the bar is resolved and reads none', () => {
+    const recs: CostRecord[] = [];
+    for (let i = 1; i <= 30; i++) recs.push(rec(i, ARM_OFF, 4, 0.01), rec(i, ARM_ON, 4 + (i % 2 ? 0.01 : -0.01), 0.01));
+    const c = columnStat(recs, 'cpu', 0.1);
+    expect(c.resolved).toBe(true);
+    expect(c.neededReps).toBe(0);
+  });
+  it('F3: the reps needed come from the t interval and always exceed the reps run (sd 0.39 at 60 reps needs 61 or more, and 20 reps at sd 0.35 needs 50)', () => {
+    const r2 = rng(5);
+    const mk = (n: number, sd: number) => {
+      const out: CostRecord[] = [];
+      for (let i = 1; i <= n; i++) { const z = (r2() + r2() + r2() + r2() - 2) * Math.sqrt(3) * sd; out.push(rec(i, ARM_OFF, 4, 0), rec(i, ARM_ON, 4 + z, 0)); }
+      return out;
+    };
+    for (const [n, sd] of [[60, 0.39], [20, 0.35], [30, 1.0]] as const) {
+      const c = columnStat(mk(n, sd), 'cpu', 0.1);
+      if (c.resolved) continue;
+      expect(c.neededReps).toBeGreaterThan(n);
+      expect(tCritical975(c.neededReps - 1) * c.delta.se * Math.sqrt(n) / Math.sqrt(c.neededReps)).toBeLessThanOrEqual(0.1 + 1e-9);
+      expect(tCritical975(c.neededReps - 2) * c.delta.se * Math.sqrt(n) / Math.sqrt(c.neededReps - 1)).toBeGreaterThan(0.1);
+    }
+  });
+  it('F5: the paired delta is of chunk MEANS: a quiet 0.1 ms-quantized column with a +0.06 ms true shift reads +0.06, where a median would land on 0 or 0.1', () => {
+    const quant = (v: number): number => Math.round(v * 10) / 10;
+    const chunk = (base: number, seed: number): number[] => { const r2 = rng(seed); return Array.from({ length: 100 }, () => quant(base + (r2() - 0.5) * 0.3)); };
+    const recs: CostRecord[] = [];
+    for (let i = 1; i <= 24; i++) { const off = chunk(5.02, i), on = chunk(5.08, i + 500); recs.push({ rep: i, arm: ARM_OFF, cpu: off, total: off }, { rep: i, arm: ARM_ON, cpu: on, total: on }); }
+    const c = columnStat(recs, 'cpu', 0.1);
+    expect(Math.abs(c.delta.mean - 0.06)).toBeLessThan(0.02);
+    expect(c.off.median % 0.1).toBeLessThan(1e-6); // the displayed median still sits on the grid
   });
 });
 
