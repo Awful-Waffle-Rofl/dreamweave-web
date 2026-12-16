@@ -67,25 +67,37 @@ export const CELL_PIPELINE_OF: Int32Array = (() => {
   return m;
 })();
 
-/**
- * `sway` (V5): the foliage-sway variants of the mesh and shadow caster programs (`meshSway`, `meshMultiSway`, `shadowSway`) stand in for `mesh`, `meshMulti` and `shadow`. The host asks for it only
- * while its `foliage` switch is on (`Acgl2.syncSway`), so with it off the table is today's, program for program.
- */
-export function makeStandardPipelines(gl: WebGL2RenderingContext, programs: ProgramSet, sway = false): ExecPipeline[] {
-  const mesh = programs.get(sway ? 'meshSway' : 'mesh');
-  const meshMulti = programs.programs.get(sway ? 'meshMultiSway' : 'meshMulti');
+/** What `makeStandardPipelines` takes beyond the standard program set (each set is absent until the frame that wants it has its variants linked, see Acgl2.fadeProgramsReady / swayProgramsReady). */
+export interface PipelineOptions {
+  /** V4: the detail-fade variants (`meshFade`, `meshMultiFade`, `cellFade`, `cellMultiFade`): the Executor binds them for records with a fade code. */
+  fadePrograms?: ProgramSet | null;
+  /**
+   * V5: the foliage-sway variants (`meshSway`, `meshMultiSway`, `shadowSway`, and `meshFadeSway` / `meshMultiFadeSway` once linked) stand in for `mesh`, `meshMulti`, `shadow` and the fade
+   * pair. Passed only while the host's `foliage` switch is on and the set is linked, so with it off the table is today's, program for program. A fade variant the set lacks (the fade+sway
+   * pair is built only when the fade is wanted too) falls back to V4's plain fade program, so a fading part is never left without one.
+   */
+  swayPrograms?: ProgramSet | null;
+}
+
+export function makeStandardPipelines(gl: WebGL2RenderingContext, programs: ProgramSet, opts: PipelineOptions = {}): ExecPipeline[] {
+  const fadePrograms = opts.fadePrograms ?? null, sway = opts.swayPrograms ?? null;
+  const mesh = sway?.programs.get('meshSway') ?? programs.get('mesh');
+  const meshMulti = sway?.programs.get('meshMultiSway') ?? programs.programs.get('meshMulti');
   const punch = programs.get('punch');
   const punchMulti = programs.programs.get('punchMulti');
-  const shadow = programs.get(sway ? 'shadowSway' : 'shadow');
+  const shadow = sway?.programs.get('shadowSway') ?? programs.get('shadow');
   const cell = programs.get('cell');
   const cellMulti = programs.programs.get('cellMulti');
+  // V4's fade variants (their own program set, absent until the first fade frame asks for them and they link, see Acgl2.fadeProgramsReady): the Executor binds them for records with a fade code.
+  const meshFade = sway?.programs.get('meshFadeSway') ?? fadePrograms?.programs.get('meshFade'), meshMultiFade = sway?.programs.get('meshMultiFadeSway') ?? fadePrograms?.programs.get('meshMultiFade');
+  const cellFade = fadePrograms?.programs.get('cellFade'), cellMultiFade = fadePrograms?.programs.get('cellMultiFade');
   // Retail's Z compare is DEPTHTEST_LESS ("zfuncVal" in SetSurface @ 0059c4d0 is .data 0x820e1c = 2 = LESS, never written;
   // MaterialFactory.surfaceMaterialState reads it the same way). The punch is the one ALWAYS pass (below).
   const base = { depthTest: true, depthWrite: true, depthFunc: gl.LESS, cullBack: true, colorWrite: true, blend: null } as const;
   const out: ExecPipeline[] = [];
-  out[PIPE_MESH_OPAQUE] = { ...base, program: mesh, programMulti: meshMulti, pass: 0 };
-  out[PIPE_MESH_CLIP] = { ...base, program: mesh, programMulti: meshMulti, pass: 1, blend: { src: gl.ONE, dst: gl.ONE_MINUS_SRC_ALPHA } };
-  out[PIPE_MESH_ALPHA] = { ...base, program: mesh, programMulti: meshMulti, pass: 2, depthWrite: false, blend: { src: gl.SRC_ALPHA, dst: gl.ONE_MINUS_SRC_ALPHA } };
+  out[PIPE_MESH_OPAQUE] = { ...base, program: mesh, programMulti: meshMulti, programFade: meshFade, programMultiFade: meshMultiFade, pass: 0 };
+  out[PIPE_MESH_CLIP] = { ...base, program: mesh, programMulti: meshMulti, programFade: meshFade, programMultiFade: meshMultiFade, pass: 1, blend: { src: gl.ONE, dst: gl.ONE_MINUS_SRC_ALPHA } };
+  out[PIPE_MESH_ALPHA] = { ...base, program: mesh, programMulti: meshMulti, programFade: meshFade, programMultiFade: meshMultiFade, pass: 2, depthWrite: false, blend: { src: gl.SRC_ALPHA, dst: gl.ONE_MINUS_SRC_ALPHA } };
   // Retail's portal punch (DrawPortalPolyInternal @ 0059bc90): DEPTHTEST_ALWAYS with depth write on, and the program puts every vertex at the far plane (shaders/punch.ts): the terrain's depth is erased inside the doorway.
   // Retail runs the erase alone (its per-land-cell order lets nearer terrain draw over a doorway behind it); acgl2 draws all terrain first, so the erase is held to the pixels the mark pass set,
   // the way the pre-acgl2 build's two-pass punch was (world/PortalPunch.ts at fdf0e334): a doorway the terrain hides erases nothing. Without a stencil buffer (an offscreen target) the test passes everywhere: the single pass.
@@ -96,13 +108,13 @@ export function makeStandardPipelines(gl: WebGL2RenderingContext, programs: Prog
   out[PIPE_LAND] = { ...base, program: programs.get('land'), pass: 0 };
   out[PIPE_SHADOW] = { ...base, program: shadow, pass: 0, colorWrite: false, cullBack: false };
   out[PIPE_SHADOW_CLIP] = { ...base, program: shadow, pass: 1, colorWrite: false, cullBack: false };
-  const alphaBase = { ...base, program: mesh, programMulti: meshMulti, pass: 2, depthWrite: false } as const;
+  const alphaBase = { ...base, program: mesh, programMulti: meshMulti, programFade: meshFade, programMultiFade: meshMultiFade, pass: 2, depthWrite: false } as const;
   out[PIPE_MESH_ALPHA_ADD] = { ...alphaBase, blend: { src: gl.SRC_ALPHA, dst: gl.ONE } };
   out[PIPE_MESH_ADD_ONE] = { ...alphaBase, blend: { src: gl.ONE, dst: gl.ONE } };
   out[PIPE_MESH_INVALPHA] = { ...alphaBase, blend: { src: gl.ONE_MINUS_SRC_ALPHA, dst: gl.SRC_ALPHA } };
   out[PIPE_MESH_INVALPHA_ADD] = { ...alphaBase, blend: { src: gl.ONE_MINUS_SRC_ALPHA, dst: gl.ONE } };
   // The cell program's variants: the same state as the mesh pipeline of the same blend, with the cell program.
-  const cellOf = (meshPipe: number): ExecPipeline => ({ ...out[meshPipe], program: cell, programMulti: cellMulti });
+  const cellOf = (meshPipe: number): ExecPipeline => ({ ...out[meshPipe], program: cell, programMulti: cellMulti, programFade: cellFade, programMultiFade: cellMultiFade });
   for (const mp of [PIPE_MESH_CLIP, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_ADD_ONE, PIPE_MESH_INVALPHA, PIPE_MESH_INVALPHA_ADD]) out[CELL_PIPELINE_OF[mp]] = cellOf(mp);
   return out;
 }

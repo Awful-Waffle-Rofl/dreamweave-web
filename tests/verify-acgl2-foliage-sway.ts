@@ -5,8 +5,8 @@
  *   2. the per-part record (`PartMatrices.setSway` / `swayOf`): flag and packed values survive a re-pose, a fade write and a release, and never disturb the UV velocity next to them;
  *   3. the LOADER consumer: `World.addObject` writes the record for a landscape object the store calls foliage, from the real entry matrix (rise and height measured in the world), and for nothing else;
  *   4. the SHADER consumers: the mesh program, its gl_DrawID variant and the shadow caster program each call `partSway` once on the camera-relative position (so a shadow cannot detach), nothing else does;
- *   5. the FRAME: `FrameInput.sway` reaches Frame.look.w through the real `Acgl2.beginFrame`, the host's record reaches `FrameInput.sway`, off is the block that was always written, and
- *      a frame with the switch off draws exactly what a world with no sway records draws (the fake GL's call log);
+ *   5. the FRAME: the Frame block carries NOTHING for the sway (it is selected by program); the host's record reaches `FrameInput.sway`, which `Acgl2.beginFrame` turns into a program choice
+ *      by V4's mechanism (own ProgramSet, the first frame draws without, a link failure turns it off); a frame with the switch off draws exactly what a world with no sway records draws;
  *   6. the host: the `foliage` effect decides, the install registers the hook.
  * The allocation claim lives in its own file (tests/verify-acgl2-foliage-sway-alloc.ts).
  */
@@ -15,11 +15,12 @@ import { FRAME_BYTES, FRAME_FLOATS, FRAME_OFFSET, packFrame } from '../packages/
 import { PART_SWAY_FLAG, PART_UV_FLAG, SWAY_Q_MAX, packSwayZ, swayPhase, unpackSwayZ } from '../packages/acgl2/src/gl/DataTextures.js';
 import { GLSL_SWAY_CORE, SWAY_ROOT_FRACTION, SWAY_TIP_K, SWAY_TIP_MAX, partSwayFetch } from '../packages/acgl2/src/shaders/common.js';
 import { createHash } from 'node:crypto';
-import { programSources, swayMultiProgramSources, swayProgramSources } from '../packages/acgl2/src/shaders/index.js';
+import { fadeProgramSources, programSources, swayProgramSources } from '../packages/acgl2/src/shaders/index.js';
 import { ShadowPass } from '../packages/acgl2/src/draw/ShadowPass.js';
 import { makeStandardPipelines } from '../packages/acgl2/src/draw/Pipelines.js';
 import type { ProgramSet } from '../packages/acgl2/src/gl/ProgramSet.js';
-import { PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_SHADOW, type ModelStore, type ObjectRec } from '../packages/acgl2/src/index.js';
+import { ModelLib, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_SHADOW, type ModelStore, type ObjectRec } from '../packages/acgl2/src/index.js';
+import type { FakeGlOptions } from './_harness/acgl2FakeGl.ts';
 import { PART_BUILDING, PART_SCENERY } from '../packages/acgl2/src/world/PartFlags.js';
 import { createFoliageRecord, foliageRecord } from '../packages/world-geom/src/records/foliage.js';
 import { GFX_DEBUG_TOOLS, GFX_FEATURES, installEnhancedGraphics, type GfxDebugTools, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
@@ -36,7 +37,10 @@ const norm = (s: string): string => s.replace(/\s+/g, ' ');
 const P = { partsPerRow: 256, surfacesPerRow: 512 };
 const programs = programSources({ ...P, multiDraw: true });
 const byName = (n: string) => programs.find((p) => p.name === n)!;
-const swayPrograms = [...swayProgramSources(P), ...swayMultiProgramSources(P)];
+const ALL_SWAY = { single: true, multi: true, fadeSingle: true, fadeMulti: true } as const;
+const swayPrograms = swayProgramSources(P, ALL_SWAY);
+const fadePrograms = fadeProgramSources(P, true, true);
+const fadeByName = (n: string) => fadePrograms.find((p) => p.name === n)!;
 const swayByName = (n: string) => swayPrograms.find((p) => p.name === n)!;
 
 // ---------------------------------------------------------------------------------------------------------------------------- 1. the math
@@ -355,17 +359,30 @@ describe('the shader consumers: who displaces by partSway', () => {
       expect(norm(v.vertex).length, variant).toBeGreaterThan(norm(b.vertex).length);
       expect(strip(v.vertex), variant).toContain('g_partY = w.y - r1.w;');
     }
+    // the same against V4's fade variants: the fade+sway program is the fade program plus the sway, so a fading foliage part keeps swaying and keeps fading
+    for (const [variant, base] of [['meshFadeSway', 'meshFade'], ['meshMultiFadeSway', 'meshMultiFade']] as const) {
+      const v = swayByName(variant), b = fadeByName(base);
+      expect(v.fragment, variant).toBe(b.fragment);
+      expect(callSites(v.vertex), variant).toBe(1);
+      expect(callSites(b.vertex), `${base} (V4's, no sway)`).toBe(0);
+      expect(b.vertex, base).not.toMatch(/partSway|g_partY|swayCore/);
+      expect(v.vertex, variant).toContain('drawSlot()'); // V4's masked slot read survives
+      expect(v.fragment, variant).toContain('detailFadeDiscard');
+      expect(strip(v.vertex), variant).toContain('g_partY = w.y - r1.w;');
+    }
   });
 
   it('the shadow caster has no gl_DrawID variant today; if one is added it must have a sway form too (this fails then, naming the variant)', () => {
     const multi = programs.filter((p) => p.vertex.includes('gl_DrawID')).map((p) => p.name);
     expect(multi).toEqual(['meshMulti', 'punchMulti', 'cellMulti']);
-    expect(swayPrograms.map((p) => p.name).sort()).toEqual(['meshMultiSway', 'meshSway', 'shadowSway']);
+    expect(swayPrograms.map((p) => p.name).sort()).toEqual(['meshFadeSway', 'meshMultiFadeSway', 'meshMultiSway', 'meshSway', 'shadowSway']);
+    expect(swayProgramSources(P, {}).length).toBe(0); // each group is built only when asked for
+    expect(swayProgramSources(P, { single: true }).map((p) => p.name)).toEqual(['meshSway', 'shadowSway']);
   });
 
   it('u_partUv is declared exactly once per program: by partUvFetch in the mesh programs, by the sway function in the shadow caster', () => {
     for (const name of ['mesh', 'meshMulti', 'shadow', 'cell', 'cellMulti']) expect((byName(name).vertex.match(/uniform sampler2D u_partUv;/g) ?? []).length, name).toBe(Number(name !== 'shadow'));
-    for (const name of ['meshSway', 'meshMultiSway', 'shadowSway']) expect((swayByName(name).vertex.match(/uniform sampler2D u_partUv;/g) ?? []).length, name).toBe(1);
+    for (const name of ['meshSway', 'meshMultiSway', 'shadowSway', 'meshFadeSway', 'meshMultiFadeSway']) expect((swayByName(name).vertex.match(/uniform sampler2D u_partUv;/g) ?? []).length, name).toBe(1);
     expect(partSwayFetch(P, true)).toContain('uniform sampler2D u_partUv;');
     expect(partSwayFetch(P, false)).not.toContain('uniform sampler2D');
   });
@@ -388,67 +405,87 @@ describe('the shader consumers: who displaces by partSway', () => {
 
 // ---------------------------------------------------------------------------------------------------------------------------- 5. the frame
 
-describe('the Frame block carries the switch', () => {
+/** A rig whose landscape holds `n` scenery objects with leaves (flagged foliage when `withRecords`), the way World.addObject places them. */
+function foliageScene(withRecords: boolean, fakeOpts: FakeGlOptions = {}, n = 4): Rig {
+  const r = rig({}, fakeOpts);
+  const slot = r.w.addBlock(blockId(0, 0));
+  const m = addMesh(r, [PIPE_MESH_OPAQUE, PIPE_MESH_CLIP], { radius: 6 });
+  const chain = addChain(r, [m]);
+  (r.w.store as { isFoliage?: unknown }).isFoliage = () => withRecords;
+  for (let k = 0; k < n; k++) r.w.addObject(slot, makeRec(0x02000500 + k, [chain]), matrix(20 + k * 5, 0, 50), PART_SCENERY);
+  return r;
+}
+const TARGET = { framebuffer: null, width: 640, height: 480 } as never;
+/** One frame the way the host runs it. */
+function drawFrame(r: Rig, over: Record<string, unknown> = {}): void { r.a.beginFrame({ ...frame([20, 5, 30]), timeSec: 7.5, ...over }); r.a.drawOpaque(TARGET); r.a.drawAlpha(TARGET); }
+const swaySet = (r: Rig): ProgramSet | null => (r.a as unknown as { swaySet: ProgramSet | null }).swaySet;
+const swayHandle = (r: Rig, name: string): unknown => swaySet(r)?.programs.get(name)?.handle;
+const baseHandle = (r: Rig, name: string): unknown => r.a.programs!.programs.get(name)?.handle;
+const flaggedRows = (r: Rig): number[] => {
+  const out: number[] = [];
+  for (let i = 0; i < r.w.partLimit; i++) if (((r.a.parts!.tex.shadow[i * 16 + 12] | 0) >> 12) & PART_SWAY_FLAG) out.push(i);
+  return out;
+};
+/** The programs a draw call actually ran with (the program current at each draw*), not merely every program touched (the shadow pass sets uniforms on all the receiver programs). */
+const drawnWith = (r: Rig, from: number): Set<unknown> => {
+  const out = new Set<unknown>();
+  let cur: unknown = null;
+  for (const c of r.fake.since(from)) { if (c.name === 'useProgram') cur = c.args[0]; else if (/^draw/.test(c.name)) out.add(cur); }
+  return out;
+};
+const usedPrograms = (r: Rig, from: number): Set<unknown> => new Set(r.fake.since(from).filter((c) => c.name === 'useProgram').map((c) => c.args[0]));
+
+describe('the Frame block carries nothing for the sway: the sway is selected by program', () => {
   const base = {
     view: new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), proj: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
     sunDir: [0, 1, 0], sunColor: [1, 1, 1], ambient: [0.1, 0.2, 0.3], objectAmbientScale: 1, fog: null, outputSrgb: true, time: 12.5,
   };
-  it('look.w is float 43; on writes 1; omitted and false write the same block as before the feature existed (0); nothing else moves', () => {
-    expect(FRAME_OFFSET.sway).toBe(43);
+  it('FRAME_OFFSET has no sway slot, a `sway` field handed to packFrame changes no float, and no two features share a Frame float (the look vec4 keeps its slots for the other features)', () => {
+    expect('sway' in FRAME_OFFSET).toBe(false);
     expect(FRAME_FLOATS).toBe(44);
-    const a = new Float32Array(FRAME_FLOATS), b = new Float32Array(FRAME_FLOATS), c = new Float32Array(FRAME_FLOATS);
-    packFrame(a, base); packFrame(b, { ...base, sway: false }); packFrame(c, { ...base, sway: true });
-    expect([...a]).toEqual([...b]);
-    expect(a[43]).toBe(0);
-    expect(c[43]).toBe(1);
-    // slot map of the Frame look vec4 (floats 40..43): x hemi (E4), y E5 HDR ceiling, z E14 haze, w V5 sway. Sway writes ONLY float 43: 40..42 are the other features' slots.
-    for (const i of [40, 41, 42]) expect(c[i], `float ${i}`).toBe(a[i]);
-    expect(FRAME_OFFSET.sway).toBeGreaterThan(40 + 2);
-    expect(FRAME_OFFSET.sway).toBe(FRAME_FLOATS - 1);
-    expect(FRAME_OFFSET.hemi).toBe(40); // untouched by sway
-    expect([...c].filter((v, i) => v !== a[i]).length).toBe(1);
+    const a = new Float32Array(FRAME_FLOATS), c = new Float32Array(FRAME_FLOATS);
+    packFrame(a, base); packFrame(c, { ...base, sway: true } as never);
+    expect([...c]).toEqual([...a]);
+    const offsets = Object.values(FRAME_OFFSET);
+    expect(new Set(offsets).size).toBe(offsets.length);
+    expect(FRAME_OFFSET.hemi).toBe(40);
     expect(c[FRAME_OFFSET.time]).toBe(12.5); // the clock the shader reads rides the same block
   });
 
   const floats = (r: Rig): Float32Array => { const b = r.fake.bufferBytes(r.a.ubos!.frameBuffer)!; return new Float32Array(b.buffer, b.byteOffset, FRAME_BYTES / 4); };
-  it('Acgl2.beginFrame: FrameInput.sway reaches the uploaded block (look.w), and FrameInput.timeSec the clock; omitted is off', () => {
+  it('Acgl2.beginFrame: FrameInput.sway leaves the uploaded block exactly as it was, and FrameInput.timeSec is the clock', () => {
     const r = rig();
+    r.a.beginFrame({ ...frame([0, 0, 0]), timeSec: 3.25 });
+    const off = [...floats(r)];
     r.a.beginFrame({ ...frame([0, 0, 0]), sway: true, timeSec: 3.25 });
-    expect(floats(r)[FRAME_OFFSET.sway]).toBe(1);
+    expect([...floats(r)]).toEqual(off);
     expect(floats(r)[FRAME_OFFSET.time]).toBe(3.25);
-    r.a.beginFrame(frame([0, 0, 0]));
-    expect(floats(r)[FRAME_OFFSET.sway]).toBe(0);
   });
 
-  it('the REAL path: the host\'s record -> FrameInputBuilder -> Acgl2.beginFrame -> Frame.look.w (remove any link and this fails)', () => {
+  it('the REAL path: the host\'s record -> FrameInputBuilder -> Acgl2.beginFrame -> the sway programs in the pipeline table (remove any link and this fails), and back to today\'s when the record clears', () => {
     const record = createFoliageRecord();
     const b = new FrameInputBuilder({ camera: cameraRecordOf(), foliage: record, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1, timeSec: () => 42.5 });
-    const r = rig();
+    const r = foliageScene(true);
     const host = new FoliageHost({ record });
     host.frame({ effects: { foliage: true } } as never);
     const input = b.build(true);
     expect(input.sway).toBe(true);
-    r.a.beginFrame({ ...frame([0, 0, 0]), sway: input.sway, timeSec: input.timeSec });
-    expect(floats(r)[FRAME_OFFSET.sway]).toBe(1);
+    for (let k = 0; k < 2; k++) r.a.beginFrame({ ...frame([0, 0, 0]), sway: input.sway, timeSec: input.timeSec }); // the asking frame, then the frame the links resolve at
     expect(floats(r)[FRAME_OFFSET.time]).toBe(42.5);
+    expect(r.a.standardPipelines()![PIPE_MESH_OPAQUE].program.handle).toBe(swayHandle(r, 'meshSway'));
     host.endFrame();
     expect(b.build(true).sway).toBe(false);
+    r.a.beginFrame({ ...frame([0, 0, 0]), sway: b.build(true).sway });
+    expect(r.a.standardPipelines()![PIPE_MESH_OPAQUE].program.handle).toBe(baseHandle(r, 'mesh'));
   });
 
   const offRun = (withRecords: boolean) => {
-    const r = rig();
-    const slot = r.w.addBlock(blockId(0, 0));
-    const m = addMesh(r, [PIPE_MESH_OPAQUE, PIPE_MESH_CLIP], { radius: 6 });
-    const chain = addChain(r, [m]);
-    (r.w.store as { isFoliage?: unknown }).isFoliage = () => withRecords;
-    for (let k = 0; k < 4; k++) r.w.addObject(slot, makeRec(0x02000500 + k, [chain]), matrix(20 + k * 5, 0, 50), PART_SCENERY);
-    const target = { framebuffer: null, width: 640, height: 480 } as never;
-    const draw = (): void => { r.a.beginFrame({ ...frame([20, 5, 30]), timeSec: 7.5 }); r.a.drawOpaque(target); r.a.drawAlpha(target); };
+    const r = foliageScene(withRecords);
     const first = r.fake.log.length;
-    draw(); // the FIRST frame too: nothing of the sway was written at load, so even the load's upload is the same
+    drawFrame(r); // the FIRST frame too: nothing of the sway was written at load, so even the load's upload is the same
     const firstCalls = r.fake.since(first).map((c) => JSON.stringify([c.name, c.args]));
     const from = r.fake.log.length;
-    draw();
+    drawFrame(r);
     return { r, firstCalls, calls: r.fake.since(from).map((c) => JSON.stringify([c.name, c.args])), block: [...floats(r)] };
   };
 
@@ -464,102 +501,325 @@ describe('the Frame block carries the switch', () => {
     expect(on.r.a.parts!.swayActive).toBe(false);
   });
 
-  const handles = (r: Rig, names: string[]): Array<unknown> => names.map((n) => r.a.programs!.programs.get(n)?.handle);
-  const usedPrograms = (r: Rig, from: number): Set<unknown> => new Set(r.fake.since(from).filter((c) => c.name === 'useProgram').map((c) => c.args[0]));
-  /** The programs a draw call actually ran with (the program current at each draw*), not merely every program touched (the shadow pass sets uniforms on all the receiver programs). */
-  const drawnWith = (r: Rig, from: number): Set<unknown> => {
-    const out = new Set<unknown>();
-    let cur: unknown = null;
-    for (const c of r.fake.since(from)) { if (c.name === 'useProgram') cur = c.args[0]; else if (/^draw/.test(c.name)) out.add(cur); }
-    return out;
-  };
-
-  it('the caster pass sets u_lightVP on the program it draws with: the sway variant while the switch is on (a variant without the light matrix would draw every crown\'s shadow from the wrong place)', () => {
-    const r = rig();
-    r.a.beginFrame({ ...frame([0, 0, 0]), sway: true });
+  it('the caster pass sets u_lightVP on the program it draws with: the sway variant while the set is handed to it (a variant without the light matrix would draw every crown\'s shadow from the wrong place)', () => {
+    const r = foliageScene(true);
+    drawFrame(r, { sway: true }); drawFrame(r, { sway: true });
+    const set = swaySet(r)!;
+    expect(set).not.toBeNull();
     const sp = new ShadowPass(r.fake.gl, r.a.cache, r.a.programs!);
-    const [shadowS, shadow] = handles(r, ['shadowSway', 'shadow']);
+    const shadowS = swayHandle(r, 'shadowSway'), shadow = baseHandle(r, 'shadow');
     expect(shadowS).toBeDefined();
-    sp.setSway(true);
+    sp.setSwayPrograms(set);
     let from = r.fake.log.length;
     sp.applyLight();
     expect(usedPrograms(r, from)).toEqual(new Set([shadowS]));
-    sp.setSway(false);
+    sp.setSwayPrograms(null);
     from = r.fake.log.length;
     sp.applyLight();
     expect(usedPrograms(r, from)).toEqual(new Set([shadow]));
-    // the receivers: the sway mesh variants take the shadow-map uniforms like the base mesh programs (setSway resets the applied state, so a variant compiled later is not skipped)
-    sp.setSway(true);
+    // the receivers: the sway mesh variants take the shadow-map uniforms like the base mesh programs (setSwayPrograms resets the applied state, so a variant linked later is not skipped)
+    sp.setSwayPrograms(set);
     from = r.fake.log.length;
     (sp as unknown as { enter(on: boolean): void }).enter(true);
     const got = usedPrograms(r, from);
-    expect(got.has(handles(r, ['meshSway'])[0]), 'meshSway receives the shadow uniforms').toBe(true);
-    expect(got.has(handles(r, ['mesh'])[0]), 'mesh still does').toBe(true);
+    expect(got.has(swayHandle(r, 'meshSway')), 'meshSway receives the shadow uniforms').toBe(true);
+    expect(got.has(baseHandle(r, 'mesh')), 'mesh still does').toBe(true);
   });
 
-  it('the gl_DrawID forms: the standard pipeline table holds meshMultiSway for every mesh pipeline while on and meshMulti while off (the test rig has no multidraw, so the table is built from named stand-in programs)', () => {
+  it('the real frame hands the caster pass the sway set only while the sway is on and linked: its light matrix goes to the sway caster then, and to the base one before and after', () => {
+    const r = foliageScene(true);
+    const lightProgram = (): unknown[] => {
+      const sp = (r.a as unknown as { shadowPass: ShadowPass }).shadowPass;
+      const from = r.fake.log.length;
+      sp.applyLight();
+      return [...usedPrograms(r, from)];
+    };
+    drawFrame(r, { sway: true }); // the asking frame: still today's caster
+    expect(lightProgram()).toEqual([baseHandle(r, 'shadow')]);
+    drawFrame(r, { sway: true }); // the variants link
+    expect(lightProgram()).toEqual([swayHandle(r, 'shadowSway')]);
+    drawFrame(r, {});
+    expect(lightProgram()).toEqual([baseHandle(r, 'shadow')]);
+  });
+
+  it('the pipeline table: meshMultiSway for every mesh pipeline while on, the fade+sway pair in the fade slots when linked (V4\'s fade program when not), cell pipelines never a sway variant (the test rig has no multidraw, so the table is built from named stand-in programs)', () => {
     const r = rig();
-    const names = ['land', 'mesh', 'punch', 'shadow', 'cell', 'meshMulti', 'punchMulti', 'cellMulti', 'meshSway', 'meshMultiSway', 'shadowSway'];
-    const map = new Map(names.map((n) => [n, { name: n, handle: { n } }]));
-    const stub = { programs: map, get: (n: string) => map.get(n)! } as unknown as ProgramSet;
-    const on = makeStandardPipelines(r.fake.gl, stub, true), off = makeStandardPipelines(r.fake.gl, stub, false);
+    const mk = (names: string[]): ProgramSet => {
+      const map = new Map(names.map((n) => [n, { name: n, handle: { n } }]));
+      return { programs: map, get: (n: string) => map.get(n)! } as unknown as ProgramSet;
+    };
+    const basePrograms = mk(['land', 'mesh', 'punch', 'shadow', 'cell', 'meshMulti', 'punchMulti', 'cellMulti']);
+    const sway = mk(['meshSway', 'meshMultiSway', 'shadowSway', 'meshFadeSway', 'meshMultiFadeSway']);
+    const swayNoPair = mk(['meshSway', 'meshMultiSway', 'shadowSway']);
+    const fade = mk(['meshFade', 'meshMultiFade', 'cellFade', 'cellMultiFade']);
+    const nameOf = (p: unknown): string | undefined => (p as { name: string } | undefined)?.name;
+    const off = makeStandardPipelines(r.fake.gl, basePrograms), on = makeStandardPipelines(r.fake.gl, basePrograms, { swayPrograms: sway });
+    const onFade = makeStandardPipelines(r.fake.gl, basePrograms, { fadePrograms: fade, swayPrograms: sway });
+    const onNoPair = makeStandardPipelines(r.fake.gl, basePrograms, { fadePrograms: fade, swayPrograms: swayNoPair });
+    const offFade = makeStandardPipelines(r.fake.gl, basePrograms, { fadePrograms: fade });
     const meshPipes = [0, 1, 2, 6, 7, 8, 9]; // PIPE_MESH_OPAQUE, _CLIP, _ALPHA, _ALPHA_ADD, _ADD_ONE, _INVALPHA, _INVALPHA_ADD
     for (const k of meshPipes) {
-      expect((off[k].programMulti as unknown as { name: string }).name, `off ${k}`).toBe('meshMulti');
-      expect((on[k].programMulti as unknown as { name: string }).name, `on ${k}`).toBe('meshMultiSway');
-      expect((on[k].program as unknown as { name: string }).name, `on ${k}`).toBe('meshSway');
+      expect(nameOf(off[k].programMulti), `off ${k}`).toBe('meshMulti');
+      expect(nameOf(on[k].programMulti), `on ${k}`).toBe('meshMultiSway');
+      expect(nameOf(on[k].program), `on ${k}`).toBe('meshSway');
+      expect(nameOf(onFade[k].programFade), `fade+sway ${k}`).toBe('meshFadeSway');
+      expect(nameOf(onFade[k].programMultiFade), `fade+sway multi ${k}`).toBe('meshMultiFadeSway');
+      expect(nameOf(onNoPair[k].programFade), `pair not linked ${k}`).toBe('meshFade'); // a fading part is never left without a fade program
+      expect(nameOf(onNoPair[k].programMultiFade), `pair not linked ${k}`).toBe('meshMultiFade');
+      expect(nameOf(offFade[k].programFade), `fade only ${k}`).toBe('meshFade');
+      expect(nameOf(off[k].programFade), `no fade set ${k}`).toBeUndefined();
     }
-    expect((on[PIPE_SHADOW].program as unknown as { name: string }).name).toBe('shadowSway');
-    expect((off[PIPE_SHADOW].program as unknown as { name: string }).name).toBe('shadow');
-    for (const k of [3, 5]) expect((on[k].programMulti as unknown as { name: string }).name, `punch ${k}`).toBe('punchMulti'); // PIPE_PUNCH, PIPE_PUNCH_MARK: never a sway variant
+    expect(nameOf(on[PIPE_SHADOW].program)).toBe('shadowSway');
+    expect(nameOf(off[PIPE_SHADOW].program)).toBe('shadow');
+    for (const k of [3, 5]) expect(nameOf(on[k].programMulti), `punch ${k}`).toBe('punchMulti'); // PIPE_PUNCH, PIPE_PUNCH_MARK: never a sway variant
+    for (let k = 0; k < onFade.length; k++) {
+      const pl = onFade[k];
+      if (nameOf(pl?.program) === 'cell') { expect(nameOf(pl.programFade), `cell ${k}`).toBe('cellFade'); expect(nameOf(pl.programMulti)).toBe('cellMulti'); }
+    }
   });
 
-  it('Classic never compiles or binds a sway program: only today\'s programs are compiled, and every mesh and caster pipeline holds them', () => {
+  it('Classic never compiles or binds a sway program: only today\'s programs are compiled, no sway set exists, and every mesh and caster pipeline holds them', () => {
     const { r } = offRun(true);
     expect(r.fake.shaderSources().some((t) => /partSway/.test(t))).toBe(false);
-    expect(r.a.programs!.programs.has('meshSway')).toBe(false);
+    expect(swaySet(r)).toBeNull();
     const pl = r.a.standardPipelines()!;
-    const [mesh, shadow] = handles(r, ['mesh', 'shadow']);
-    expect(pl[PIPE_MESH_OPAQUE].program.handle).toBe(mesh);
-    expect(pl[PIPE_MESH_CLIP].program.handle).toBe(mesh);
-    expect(pl[PIPE_SHADOW].program.handle).toBe(shadow);
+    expect(pl[PIPE_MESH_OPAQUE].program.handle).toBe(baseHandle(r, 'mesh'));
+    expect(pl[PIPE_MESH_CLIP].program.handle).toBe(baseHandle(r, 'mesh'));
+    expect(pl[PIPE_SHADOW].program.handle).toBe(baseHandle(r, 'shadow'));
   });
 
-  it('the first frame with the switch on writes the records and compiles the sway variants; while on, the mesh and caster pipelines hold them; off again returns to today\'s programs, and neither change compiles twice', () => {
+  it('the first frame with the switch on compiles the variants and draws plain; the next frame resolves them, writes the records and binds them; off returns to today\'s programs; neither change compiles twice', () => {
     const { r } = offRun(true);
     const p = r.a.parts!;
-    const target = { framebuffer: null, width: 640, height: 480 } as never;
-    const draw = (sway: boolean): void => { r.a.beginFrame({ ...frame([20, 5, 30]), timeSec: 7.5, sway }); r.a.drawOpaque(target); r.a.drawAlpha(target); };
     const nSrc = r.fake.shaderSources().length;
-    const fromFirst = r.fake.log.length;
-    draw(true);
-    const usedFirst = drawnWith(r, fromFirst);
+    const mesh = baseHandle(r, 'mesh'), shadow = baseHandle(r, 'shadow');
+    // frame 1: the asking frame
+    let from = r.fake.log.length;
+    drawFrame(r, { sway: true });
+    expect(swaySet(r)).not.toBeNull();
+    expect(r.fake.shaderSources().length).toBe(nSrc + 4); // meshSway and shadowSway: a vertex and a fragment shader each
+    expect(p.swayActive).toBe(false); // nothing written yet: the records wait for the first frame the variants can be bound
+    expect(p.swayPending).toBeGreaterThan(0);
+    const asking = drawnWith(r, from);
+    expect(asking.has(mesh)).toBe(true);
+    expect(asking.has(swayHandle(r, 'meshSway'))).toBe(false);
+    expect(r.a.standardPipelines()![PIPE_MESH_OPAQUE].program.handle).toBe(mesh);
+    // frame 2: the links resolve at the frame boundary
+    from = r.fake.log.length;
+    drawFrame(r, { sway: true });
+    const meshS = swayHandle(r, 'meshSway'), shadowS = swayHandle(r, 'shadowSway');
+    expect(meshS).toBeDefined();
     expect(p.swayActive).toBe(true);
     expect(p.swayPending).toBe(0);
-    expect(r.fake.shaderSources().length).toBe(nSrc + 4); // meshSway and shadowSway: a vertex and a fragment shader each
+    expect(flaggedRows(r).length).toBe(4);
     const pl = r.a.standardPipelines()!;
-    const [meshS, shadowS, mesh, shadow] = handles(r, ['meshSway', 'shadowSway', 'mesh', 'shadow']);
-    expect(meshS).toBeDefined();
     for (const k of [PIPE_MESH_OPAQUE, PIPE_MESH_CLIP]) expect(pl[k].program.handle).toBe(meshS);
     expect(pl[PIPE_SHADOW].program.handle).toBe(shadowS);
-    expect(usedFirst.has(meshS)).toBe(true);
-    expect(usedFirst.has(mesh)).toBe(false);
-    // the draws in the frame that switches (a program change is always a useProgram, whatever the cache kept from the frame before)
-    let from = r.fake.log.length;
-    draw(false);
-    const plOff = r.a.standardPipelines()!;
-    expect(plOff[PIPE_MESH_OPAQUE].program.handle).toBe(mesh);
-    expect(plOff[PIPE_SHADOW].program.handle).toBe(shadow);
+    const used = drawnWith(r, from);
+    expect(used.has(meshS)).toBe(true);
+    expect(used.has(mesh)).toBe(false);
+    // off: today's programs, at once
+    from = r.fake.log.length;
+    drawFrame(r, { sway: false });
+    expect(r.a.standardPipelines()![PIPE_MESH_OPAQUE].program.handle).toBe(mesh);
+    expect(r.a.standardPipelines()![PIPE_SHADOW].program.handle).toBe(shadow);
     const usedOff = drawnWith(r, from);
     expect(usedOff.has(mesh)).toBe(true);
     expect(usedOff.has(meshS)).toBe(false);
+    // on again: the variants already exist, no new compile, no wait
     from = r.fake.log.length;
-    draw(true);
+    drawFrame(r, { sway: true });
     const usedOn = drawnWith(r, from);
     expect(usedOn.has(meshS)).toBe(true);
     expect(usedOn.has(mesh)).toBe(false);
-    expect(r.fake.shaderSources().length).toBe(nSrc + 4); // on again: the variants already exist
+    expect(r.fake.shaderSources().length).toBe(nSrc + 4);
+  });
+
+  it('with KHR_parallel_shader_compile the variants are not resolved until the driver says the links are complete: the frames in between draw today\'s programs, write no row and read no link status', () => {
+    let done = false;
+    const r = foliageScene(true, { extensions: ['KHR_parallel_shader_compile'], completion: () => done });
+    drawFrame(r); // a frame before the switch: the uv texture's state is the reference
+    const p = r.a.parts!;
+    const rows0 = p.uv.rowCount, ups0 = p.uv.uploadCalls, reads0 = r.fake.linkStatusReads();
+    const mesh = baseHandle(r, 'mesh');
+    const from = r.fake.log.length;
+    for (let k = 0; k < 4; k++) drawFrame(r, { sway: true });
+    expect(r.fake.linkStatusReads()).toBe(reads0); // still pending: nothing was read
+    expect(p.swayActive).toBe(false);
+    expect(p.uv.rowCount).toBe(rows0);
+    expect(p.uv.uploadCalls).toBe(ups0);
+    expect(flaggedRows(r).length).toBe(0);
+    expect(r.a.standardPipelines()![PIPE_MESH_OPAQUE].program.handle).toBe(mesh);
+    const pending = drawnWith(r, from);
+    expect(pending.has(mesh)).toBe(true);
+    done = true;
+    drawFrame(r, { sway: true });
+    expect(p.swayActive).toBe(true);
+    const meshS = swayHandle(r, 'meshSway');
+    expect(pending.has(meshS)).toBe(false);
     expect(r.a.standardPipelines()![PIPE_MESH_OPAQUE].program.handle).toBe(meshS);
+    expect(flaggedRows(r).length).toBe(4);
+  });
+
+  it('a sway variant that fails to link turns off only the sway: the renderer stays healthy and keeps drawing with today\'s programs, the failure is recorded once, and no record is written', () => {
+    const r = foliageScene(true, { failLinkContaining: 'partSway' });
+    const warn = console.warn; const warned: string[] = [];
+    console.warn = (m: unknown): void => { warned.push(String(m)); };
+    try {
+      const mesh = baseHandle(r, 'mesh');
+      const from = r.fake.log.length;
+      for (let k = 0; k < 4; k++) drawFrame(r, { sway: true });
+      expect(r.a.health.ok).toBe(true);
+      expect(r.a.swayFailure).toMatch(/link/);
+      expect(warned.length).toBe(1);
+      expect(warned[0]).toContain('sway');
+      expect(swaySet(r)).toBeNull();
+      expect(r.a.parts!.swayActive).toBe(false);
+      expect(flaggedRows(r).length).toBe(0);
+      expect(r.a.standardPipelines()![PIPE_MESH_OPAQUE].program.handle).toBe(mesh);
+      const used = drawnWith(r, from);
+      expect(used.has(mesh)).toBe(true);
+      expect(used.size).toBeGreaterThan(0);
+    } finally { console.warn = warn; }
+  });
+
+  it('a link failure after the sway was in use takes the table back to today\'s programs in the same frame (the fade+sway pair failing costs the sway, never the renderer)', () => {
+    const r = foliageScene(true);
+    drawFrame(r, { sway: true }); drawFrame(r, { sway: true });
+    expect(r.a.standardPipelines()![PIPE_MESH_OPAQUE].program.handle).toBe(swayHandle(r, 'meshSway'));
+    // the pair is asked for by a frame that also wants the fade; make its link fail
+    r.fake.setOptions({ failLinkContaining: 'detailFadeDiscard' });
+    const warn = console.warn; console.warn = (): void => {};
+    try {
+      drawFrame(r, { sway: true, detailFade: true }); // compiles the pair (and V4's fade variants)
+      drawFrame(r, { sway: true, detailFade: true }); // resolves: fails
+    } finally { console.warn = warn; }
+    expect(r.a.health.ok).toBe(true);
+    expect(r.a.swayFailure).not.toBeNull();
+    expect(r.a.standardPipelines()![PIPE_MESH_OPAQUE].program.handle).toBe(baseHandle(r, 'mesh'));
+    expect(r.a.parts!.swayActive).toBe(true); // the records stay written (harmless to the base programs); only the programs went back
+  });
+});
+
+describe('a fading foliage part keeps swaying (V4 + V5)', () => {
+  const OX = 60, OZ = 60;
+  const lod = (g: number, mode: number, min: number, ideal: number, max: number): never => ({ gfxObjId: g, degradeMode: mode, minDist: min, idealDist: ideal, maxDist: max }) as never;
+  const NEAR: [number, number, number] = [OX, 0, OZ - 5], FAR: [number, number, number] = [OX, 0, OZ - 8];
+  const at = (cam: [number, number, number], t: number, sway: boolean) => ({ ...frame(cam), degradeDistance: 0, timeSec: t, detailFade: true, sway });
+  /** One scenery foliage object on a two-level chain (level 0 below 6 m, level 1 beyond): walking from 5 m to 8 m switches the level and starts the cross-fade. */
+  const fadeScene = () => {
+    const r = rig({ dynamicParts: 16 });
+    const slot = r.w.addBlock(blockId(0, 0));
+    const near = addMesh(r, [PIPE_MESH_OPAQUE, PIPE_MESH_CLIP], { radius: 0.5 });
+    const far = addMesh(r, [PIPE_MESH_OPAQUE], { radius: 0.5, slotBase: 5 });
+    const chain = addChain(r, [near, far], [lod(1, 1, 0, 6, 6), lod(2, 1, 6, 1e9, 1e9)]);
+    (r.w.store as { isFoliage?: unknown }).isFoliage = () => true;
+    expect(r.w.addObject(slot, makeRec(0x02000500, [chain]), matrix(OX, 0, OZ), PART_SCENERY)).toBe(1);
+    return r;
+  };
+  const walk = (r: Rig, sway: boolean): { fading: number; used: Set<unknown> } => {
+    for (const [cam, t] of [[NEAR, 0], [NEAR, 0.05]] as const) { r.a.beginFrame(at(cam, t, sway)); r.a.drawOpaque(TARGET); r.a.drawAlpha(TARGET); } // asking frame, then the frame the links resolve at
+    r.a.invalidateGlState();
+    const from = r.fake.log.length;
+    r.a.beginFrame(at(FAR, 0.10, sway)); r.a.drawOpaque(TARGET); r.a.drawAlpha(TARGET); // level 1: the part fades
+    return { fading: r.a.world!.fadingParts, used: drawnWith(r, from) };
+  };
+  const fadeHandle = (r: Rig, name: string): unknown => (r.a as unknown as { fadeSet: ProgramSet | null }).fadeSet?.programs.get(name)?.handle;
+
+  it('with sway and fade both on, a fading scenery part draws with the fade+sway program, not V4\'s plain fade program', () => {
+    const r = fadeScene();
+    const { fading, used } = walk(r, true);
+    expect(fading).toBe(1);
+    const fadeS = swayHandle(r, 'meshFadeSway');
+    expect(fadeS).toBeDefined();
+    expect(used.has(fadeS)).toBe(true);
+    expect(used.has(fadeHandle(r, 'meshFade'))).toBe(false);
+    expect(r.a.standardPipelines()![PIPE_MESH_OPAQUE].programFade!.handle).toBe(fadeS);
+    expect(flaggedRows(r).length).toBe(1); // and the part's record is the one the program reads
+  });
+
+  it('control, sway off: the same walk fades with V4\'s fade program and never touches a sway program', () => {
+    const r = fadeScene();
+    const { fading, used } = walk(r, false);
+    expect(fading).toBe(1);
+    expect(used.has(fadeHandle(r, 'meshFade'))).toBe(true);
+    expect(swaySet(r)).toBeNull();
+    expect(r.fake.shaderSources().some((t) => /partSway/.test(t))).toBe(false);
+  });
+});
+
+describe('context loss with sway records', () => {
+  it('after restoreContext the variants are built again on demand, the uv rows are re-uploaded and the same parts stay flagged with the same records, on the new program handles', () => {
+    const r = foliageScene(true);
+    drawFrame(r, { sway: true }); drawFrame(r, { sway: true });
+    const p = r.a.parts!;
+    const flagged = flaggedRows(r);
+    expect(flagged.length).toBe(4);
+    const rec = (i: number) => { const o = { rise: 0, height: 0, phase: 0 }; expect(p.swayOf(i, o)).toBe(true); return o; };
+    const records = flagged.map(rec);
+    const oldSet = swaySet(r), oldMeshS = swayHandle(r, 'meshSway'), uploads = p.uv.uploadCalls;
+    r.a.restoreContext();
+    expect(r.a.finishPrograms()).toBeNull();
+    expect(swaySet(r)).toBeNull(); // the new context has no sway variants...
+    expect(r.a.standardPipelines()![PIPE_MESH_OPAQUE].program.handle).toBe(baseHandle(r, 'mesh')); // ...and the table is today's until they link
+    drawFrame(r, { sway: true }); // asking frame: compiles
+    expect(r.a.standardPipelines()![PIPE_MESH_OPAQUE].program.handle).toBe(baseHandle(r, 'mesh'));
+    drawFrame(r, { sway: true }); // resolves
+    expect(swaySet(r)).not.toBe(oldSet);
+    expect(swayHandle(r, 'meshSway')).toBeDefined();
+    expect(swayHandle(r, 'meshSway')).not.toBe(oldMeshS);
+    expect(r.a.standardPipelines()![PIPE_MESH_OPAQUE].program.handle).toBe(swayHandle(r, 'meshSway'));
+    expect(r.a.standardPipelines()![PIPE_SHADOW].program.handle).toBe(swayHandle(r, 'shadowSway'));
+    expect(flaggedRows(r)).toEqual(flagged);
+    expect(flagged.map(rec)).toEqual(records);
+    expect(p.uv.uploadCalls).toBeGreaterThan(uploads); // the texture was re-created and written again from the CPU copy
+  });
+
+  it('records still pending when the context is lost stay on the CPU and are written when the switch first turns on afterwards', () => {
+    const r = foliageScene(true);
+    drawFrame(r); // the switch has never been on
+    const p = r.a.parts!;
+    const held = p.swayPending;
+    expect(held).toBe(4);
+    r.a.restoreContext();
+    expect(r.a.finishPrograms()).toBeNull();
+    expect(p.swayPending).toBe(held);
+    expect(p.swayActive).toBe(false);
+    drawFrame(r); // a frame with the switch off: still nothing written
+    expect(flaggedRows(r).length).toBe(0);
+    drawFrame(r, { sway: true }); drawFrame(r, { sway: true });
+    expect(p.swayActive).toBe(true);
+    expect(flaggedRows(r).length).toBe(held);
+  });
+});
+
+describe('ModelLib.isFoliage memo (a "no" is only final when every part was inspected)', () => {
+  const lib = (pipelines: number[], chainDead: boolean) => ({
+    chains: [{ dead: chainDead, levelMesh: Int32Array.of(0), boundsMesh: 0 }],
+    meshes: [{ dead: false, cell: false, batchStart: 0, batchEnd: pipelines.length }],
+    batches: { pipeline: Int32Array.from(pipelines) },
+  });
+  const ask = (l: unknown, rec: ObjectRec): boolean => (ModelLib.prototype.isFoliage as (this: unknown, rec: ObjectRec) => boolean).call(l, rec);
+
+  it('a part whose chain is evicted at the first call leaves the question open: the answer is not memoised, and a later call with the chain live finds the leaves', () => {
+    const l = lib([PIPE_MESH_OPAQUE, PIPE_MESH_CLIP], true);
+    const rec = { parts: [{ chain: 0 }] } as unknown as ObjectRec;
+    expect(ask(l, rec)).toBe(false);
+    expect(rec.foliage).toBeUndefined();
+    l.chains[0].dead = false;
+    expect(ask(l, rec)).toBe(true);
+    expect(rec.foliage).toBe(true);
+  });
+
+  it('control: when every part was inspected a "no" IS remembered, and so is a "yes" found beside an evicted part', () => {
+    const no = lib([PIPE_MESH_OPAQUE], false), recNo = { parts: [{ chain: 0 }] } as unknown as ObjectRec;
+    expect(ask(no, recNo)).toBe(false);
+    expect(recNo.foliage).toBe(false);
+    no.batches.pipeline[0] = PIPE_MESH_CLIP; // the memo, not the batches, answers now
+    expect(ask(no, recNo)).toBe(false);
+    const yes = lib([PIPE_MESH_CLIP], false), recYes = { parts: [{ chain: 5 }, { chain: 0 }] } as unknown as ObjectRec; // chain 5 does not exist
+    expect(ask(yes, recYes)).toBe(true);
+    expect(recYes.foliage).toBe(true);
   });
 });
 

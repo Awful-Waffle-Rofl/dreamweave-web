@@ -108,7 +108,7 @@ describe('the gfx-ab harness names only gfxDebug switches that are registered', 
   const LIVE_EFFECTS = ['shadows', 'lights', 'farShading', 'hemi', 'foliage', 'sky', 'clouds', 'skydetail', 'haze', 'horizon'];
 
   it('every expectation-table row names captures that resolve, and fx:<effect> captures name a live effect', () => {
-    expect(GFX_FEATURES.length).toBe(12);
+    expect(GFX_FEATURES.length).toBe(13); // V4 added installDetailFade, V5 installFoliage
     const bad: string[] = [];
     let rows = 0;
     const seen = new Set<unknown>();

@@ -17,7 +17,7 @@
  *   vec4  detail          [36..39]  x = BUILDING detail tiling, y = ENVIRONMENT detail tiling (the region's detail_tex_tiling), each 0 when that kind is off (the option is off, or
  *                                   the region names no detail image for it): the `mesh` program reads x for building parts, the `cell` program y for env-cell structure;
  *                                   z, w unused (the land program never reads a detail member: retail's EoL forces landscape detail off)
- *   vec4  look            [40..43]  x = hemisphere ambient tint on (1) / off (0), read by `hemiTint` (shaders/common.ts); y unused here (E5's HDR ceiling slot); z unused here (E14's haze slot); w = foliage wind sway on (1) / off (0), read by `partSway` (shaders/common.ts)
+ *   vec4  look            [40..43]  x = hemisphere ambient tint on (1) / off (0), read by `hemiTint` (shaders/common.ts); y, z, w unused
  * std140 rules applied: mat4 = 4 vec4 columns; every member here is a vec4/mat4, so there is no padding to get wrong.
  *
  * ---- Blocks (texture unit TEX_UNIT_BLOCKS), RGBA32F, BLOCK_TEX_WIDTH x BLOCK_TEX_ROWS texels; texel i = block slot i ---------------
@@ -37,7 +37,7 @@ export const BLOCKS_BYTES = BLOCKS_FLOATS * 4;
 /** Float offsets of every Frame member (std140). */
 export const FRAME_OFFSET = {
   viewProj: 0, sunDir: 16, sunColor: 20, ambient: 24, objectAmbientScale: 27, fogColor: 28, fogEnabled: 31,
-  fogNear: 32, fogFar: 33, outputSrgb: 34, time: 35, landTexScale: 19, mipBias: 23, detailBuilding: 36, detailEnvironment: 37, hemi: 40, sway: 43,
+  fogNear: 32, fogFar: 33, outputSrgb: 34, time: 35, landTexScale: 19, mipBias: 23, detailBuilding: 36, detailEnvironment: 37, hemi: 40,
 } as const;
 
 export interface FrameUboInput {
@@ -61,8 +61,6 @@ export interface FrameUboInput {
   detailEnvironment?: number;
   /** The hemisphere ambient tint is on (Frame.look.x = 1); off when omitted. */
   hemi?: boolean;
-  /** Foliage wind sway is on (Frame.look.w = 1); off when omitted. */
-  sway?: boolean;
 }
 
 const ROT_SCRATCH = new Float64Array(16);
@@ -96,7 +94,6 @@ export function packFrame(out: Float32Array, f: FrameUboInput): void {
   out[FRAME_OFFSET.detailBuilding] = f.detailBuilding ?? 0;
   out[FRAME_OFFSET.detailEnvironment] = f.detailEnvironment ?? 0;
   out[FRAME_OFFSET.hemi] = f.hemi ? 1 : 0;
-  out[FRAME_OFFSET.sway] = f.sway ? 1 : 0;
   out[FRAME_OFFSET.objectAmbientScale] = f.objectAmbientScale;
   if (f.fog) {
     for (let i = 0; i < 3; i++) out[FRAME_OFFSET.fogColor + i] = f.fog.color[i];

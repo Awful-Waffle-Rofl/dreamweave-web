@@ -27,7 +27,7 @@
  * UNCLIPPED (retail's draw: no portal clip plane in this program or in PIPE_CELL).
  */
 import {
-  GLSL_BLOCKS, GLSL_DETAIL_FRAGMENT, GLSL_DETAIL_TILING_CELL, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_LIGHTS_BLOCK, GLSL_PART_FADE, GLSL_PRECISION, GLSL_VERTEX_FOG, GLSL_VERSION, encodeFunc, multiDrawHeader, reencode, partFetch, partUvFetch, surfaceFetch,
+  GLSL_BLOCKS, GLSL_DETAIL_FRAGMENT, GLSL_DETAIL_TILING_CELL, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_LIGHTS_BLOCK, GLSL_DETAIL_FADE, GLSL_DRAW_SLOT, GLSL_PART_FADE, GLSL_PRECISION, GLSL_VERTEX_FOG, GLSL_VERSION, encodeFunc, multiDrawHeader, reencode, partFetch, partUvFetch, surfaceFetch,
   type ShaderParams,
 } from './common.js';
 import { LIGHT_SET_OBJECT_BASE, LIGHT_SET_SIZE } from '../gl/Lights.js';
@@ -83,7 +83,7 @@ layout(location = 0) in vec3 a_pos;
 layout(location = 1) in vec3 a_normal;
 layout(location = 2) in vec2 a_uv;
 layout(location = 3) in vec4 a_color;
-${GLSL_BLOCKS}${GLSL_LIGHTS_BLOCK}${partFetch(p)}${partUvFetch(p)}${surfaceFetch(p)}${GLSL_VERTEX_FOG}${GLSL_CELL_LIGHT}${GLSL_DETAIL_TILING_CELL}uniform int u_pass;
+${GLSL_BLOCKS}${GLSL_LIGHTS_BLOCK}${partFetch(p)}${p.fade ? GLSL_DRAW_SLOT : ''}${partUvFetch(p)}${surfaceFetch(p)}${GLSL_VERTEX_FOG}${GLSL_CELL_LIGHT}${GLSL_DETAIL_TILING_CELL}uniform int u_pass;
 out vec2 v_uv;
 out vec3 v_light;
 out vec2 v_fog;
@@ -99,7 +99,7 @@ void main() {
   int lset = int(floor(g_partMeta.y + 0.5));
   // An object's clip / alpha batch is drawn from retail's delayed list under the sun set (GLSL_CELL_DELAYED_LIGHT); everything else takes its light set. A4.7 part diffuse.
   v_light = (u_pass != 0 && lset >= ${LIGHT_SET_OBJECT_BASE - 1}) ? cellDelayedObjectLight(n, partDiffuse()) : cellLight(rel, n, a_color.rgb, lset, partDiffuse());
-  vec4 s1 = texelFetch(u_surfaces, surfaceTexel(u_draw.y) + ivec2(1, 0), 0);
+  vec4 s1 = texelFetch(u_surfaces, surfaceTexel(${p.fade ? 'drawSlot()' : 'u_draw.y'}) + ivec2(1, 0), 0);
   v_uv = a_uv + (s1.yz + partUvScroll()) * u_fogParams.w; // surface scroll plus the part's (a TextureVelocity hook's velocity), both uv/s x time
   v_slot = u_draw.y;
   v_part = g_partMeta.zw;
@@ -122,15 +122,15 @@ flat in vec2 v_part;
 flat in float v_dt;
 in vec2 v_duv;
 out vec4 o_color;
-${GLSL_COLOR_FUNCS}${encodeFunc(p)}${GLSL_COLOR_PATH}${GLSL_PART_FADE}${GLSL_DETAIL_FRAGMENT}void main() {
+${GLSL_COLOR_FUNCS}${encodeFunc(p)}${GLSL_COLOR_PATH}${GLSL_PART_FADE}${p.fade ? GLSL_DETAIL_FADE : ''}${GLSL_DETAIL_FRAGMENT}void main() {
   vec2 dduvx = dFdx( v_duv ), dduvy = dFdy( v_duv );
-  ivec2 st = surfaceTexel(v_slot);
+  ivec2 st = surfaceTexel(v_slot${p.fade ? ' & 16777215' : ''});
   vec4 s0 = texelFetch(u_surfaces, st, 0);
   vec4 s1 = texelFetch(u_surfaces, st + ivec2(1, 0), 0);
   vec4 texel = texture(u_tex, vec3(v_uv, s0.y), u_sunColor.w);
 ${reencode(p, 'texel')}  float alpha = u_pass == 0 ? 1.0 : texel.a * (1.0 - s1.x) * partAlpha(v_part.x);
   if (u_pass == 1 && texel.a < s0.z) discard;
-  bool additive = mod(s1.w, 2.0) >= 1.0;
+${p.fade ? '  if (detailFadeDiscard(v_slot)) discard; // V4 fade variant only: after the texture sample, so the implicit derivatives are taken first\n' : ''}  bool additive = mod(s1.w, 2.0) >= 1.0;
   float emissive = partEmissive(s0.w, v_part.y); // A4.0: the surface's own luminosity wins when above 0 (RenderMeshSubset @ 0059ca10), else the part's
   vec3 rgb;
   if (v_dt > 0.0 && u_pass != 2) rgb = retailColorDetail(texel.rgb, v_light, emissive, v_fog, additive, textureGrad(u_detail, v_duv, dduvx * exp2(u_sunColor.w), dduvy * exp2(u_sunColor.w)), s0.z, u_pass);

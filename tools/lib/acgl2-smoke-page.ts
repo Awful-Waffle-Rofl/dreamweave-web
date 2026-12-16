@@ -21,8 +21,6 @@ import {
 import type { ParticleEmitterInfo } from '../../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import { ParticleEmitterSim } from '../../packages/world-geom/src/index.js';
 import { gradientSphere } from '../../packages/world-geom/src/records/skyGradient.js';
-import { swayMultiProgramSources, swayProgramSources } from '../../packages/acgl2/src/shaders/index.js';
-import { partsPerRow, surfacesPerRow } from '../../packages/acgl2/src/gl/Capabilities.js';
 import { retailDetailColor, type V4 } from '../../packages/acgl2/src/shaders/detailMirror.js';
 import { cellDelayedObjectLight, cellShade, cellVertexLight, type MirrorLight, type Rgb } from '../../packages/acgl2/src/shaders/cellLightMirror.js';
 import { CellBakeCache, StaticLightPool } from '../../packages/acgl2/src/world/CellBake.js';
@@ -122,14 +120,15 @@ function main(): unknown {
   const fail = a.finishPrograms();
   if (fail) { out.linkFailure = fail; return out; }
   e.err('finishPrograms');
-  // V5: the foliage-sway variants (compiled the first frame the switch is on) must compile and link in this GL too, with and without gl_DrawID
-  {
-    const sp = { partsPerRow: partsPerRow(a.caps), surfacesPerRow: surfacesPerRow(a.caps) };
-    a.programs!.compile([...swayProgramSources(sp), ...(a.caps.multiDraw ? swayMultiProgramSources(sp) : [])]);
-    const sf = a.programs!.finish();
-    if (sf) { out.linkFailure = `sway variants: ${sf}`; return out; }
-    e.err('sway variants');
-  }
+  // V4: the four detail-fade variants of the mesh and cell programs (plain and gl_DrawID forms) compile and link on this driver; the frame path compiles them lazily, so nothing else here would.
+  const fadeFail = a.linkFadeProgramsNow(a.caps.multiDraw != null);
+  if (fadeFail) { out.linkFailure = `fade variants: ${fadeFail}`; return out; }
+  e.err('fade variants');
+  results.push({ name: 'fade variants: the detail-fade mesh and cell programs link on this driver', samples: [], ok: true, note: a.caps.multiDraw != null ? '4 programs, gl_DrawID forms included' : '2 programs, no WEBGL_multi_draw on this context' });
+  // V5: the foliage-sway variants (the frame path compiles them lazily) must compile and link in this GL too: the base pair, the gl_DrawID form and the fade+sway pair.
+  const swayFail = a.linkSwayProgramsNow(a.caps.multiDraw != null, true);
+  if (swayFail) { out.linkFailure = `sway variants: ${swayFail}`; return out; }
+  e.err('sway variants');
 
   // ---- content: textures, surfaces, three meshes, parts
   const colours: Array<[string, number[]]> = [['red', [200, 40, 40, 255]], ['green', [40, 200, 40, 255]], ['blue', [40, 40, 200, 255]], ['halfAlpha', [200, 200, 40, 128]], ['lowAlpha', [200, 40, 200, 100]]];

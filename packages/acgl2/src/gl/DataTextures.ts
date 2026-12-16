@@ -99,7 +99,7 @@ export const PART_UV_FLAG = 256;
 /**
  * Foliage wind sway (docs/acgl2-dropped-enhanced.md, "V5"): the part is vegetation and carries a sway record in the SAME per-part texel the UV velocity uses (`PartMatrices.uv`, whose z and w
  * are otherwise unused). x's `hi` field holds this flag at bit 9, so x = blockIndex + DIFFUSE_STEP * (dq + PART_UV_FLAG * uv + PART_SWAY_FLAG * sway); the largest x (1023 * 4096 + 4095) is
- * 2^22 - 1, still exact in a float32. The shaders read `(x >> 21) & 1`. The host's `foliage` switch decides whether a flagged part moves at all: the sway program variant is bound only while it is on (`Acgl2.syncSway`).
+ * 2^22 - 1, still exact in a float32. The shaders read `(x >> 21) & 1`. The host's `foliage` switch decides whether a flagged part moves at all: the sway program variant is bound only while it is on (`Acgl2.swayProgramsReady`, `applySway`).
  */
 export const PART_SWAY_FLAG = 512;
 /** Sway record packing: z = riseQ + 4096 * heightQ (an integer below 2^24, exact in a float32), w = the phase in [0, 1). Quanta: the part origin's rise above the object base in 1/32 m (offset 64 m), the object height in 1/16 m. */

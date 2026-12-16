@@ -32,13 +32,14 @@ import { ListFill } from './ListFill.js';
 import { PUNCH_SIDE_STRIDE, placePunchPlanes, punchSideOpen } from './PunchSides.js';
 import { CasterCursor } from './PartCaster.js';
 import { PART_BUILDING, PART_CELL, PART_CELL_MESH, PART_NO_DEGRADE, PART_SCENERY } from './PartFlags.js';
+import { DETAIL_FADE_S, DETAIL_FADE_SEEN_S, DETAIL_FADE_STEPS } from './DetailFade.js';
 import { PART_FADED, PART_UNDRAWN } from './PartFade.js';
 import { LIGHT_SET_OBJECT_BASE } from '../gl/Lights.js';
 import { cellBaseTerrainType, selectDegradeLevel, degradeLevelDerived, MAX_CELL_2D_DEGRADE_DISTANCE, billboardRotationInto, isBillboardMode } from '@ac/world-geom';
 import { chainHasBillboard, composeInto, decomposeInto } from './Billboard.js';
 
 /** Slots of `World.fv`. */
-const FV_CAM_X = 0, FV_CAM_Y = 1, FV_CAM_Z = 2, FV_DEG_MUL = 3, FV_OBJ_DIST2 = 4, FV_DEGRADE_DIST = 5, FV_RAW = 6;
+const FV_CAM_X = 0, FV_CAM_Y = 1, FV_CAM_Z = 2, FV_DEG_MUL = 3, FV_OBJ_DIST2 = 4, FV_DEGRADE_DIST = 5, FV_RAW = 6, FV_TIME = 7;
 
 /** Degrade Distance when the host gives none (the retail default, Render::s_rDegradeDistance). */
 export const DEFAULT_DEGRADE_DISTANCE = 50;
@@ -111,6 +112,8 @@ export interface FrameInputLike {
   objectDistance2dSq?: number;
   outputSrgb: boolean;
   timeSec?: number;
+  /** V4 (see FrameInput.detailFade): cross-fade a part's degrade-level switch. Needs `timeSec`. Off when omitted. */
+  detailFade?: boolean;
   /** Terrain texture coordinates per 24 m cell (see FrameInput.landscapeTexScale); 1 when omitted. */
   landscapeTexScale?: number;
   /** Texture LOD bias for every colour sample (see FrameInput.mipBias); 0 when omitted. */
@@ -121,8 +124,6 @@ export interface FrameInputLike {
   farShading?: boolean;
   /** The hemisphere ambient tint is on this frame (see FrameInput.hemi); off when omitted. */
   hemi?: boolean;
-  /** Foliage wind sway is on this frame (see FrameInput.sway); off when omitted. */
-  sway?: boolean;
 }
 
 export interface WorldStats {
@@ -310,6 +311,20 @@ export class World {
   /** Any change of the switch drops every remembered visit: while it was off `camGen` and the fill rows moved on without it, so a camera that returns to the last state seen while on must not count. */
   set reuseStatic(on: boolean) { if (on !== this.reuseOn) { this.reuseOn = on; this.camKey[0] = NaN; } }
   private reuseGen: Int32Array = new Int32Array(0);
+  /**
+   * V4, the detail-level dither fade (DetailFade.ts), per part row (statics and the dynamic band alike: one index space): the degrade level the part was last drawn at (255 = none),
+   * the level it is cross-fading FROM (255 = not fading), when that fade began and when the part was last visited (frame time, s). Written only while `FrameInput.detailFade` is on.
+   */
+  private lastLvl: Uint8Array = new Uint8Array(0);
+  private fadeFrom: Uint8Array = new Uint8Array(0);
+  private fadeT0: Float64Array = new Float64Array(0);
+  private lastSeen: Float64Array = new Float64Array(0);
+  /** This frame: the fade is on (`FrameInput.detailFade` with a clock). */
+  private fadeOn = false;
+  /** V4: the host's fade variants are not linked yet, so parts only record their level history (the next frames can then fade a switch at once) and nothing fades. Set by Acgl2.beginFrame before `cull`. */
+  fadeTrackOnly = false;
+  /** Parts cross-fading this frame (both levels draw), reset by `cull` (tests, the cost report). */
+  fadingParts = 0;
   /** Parts whose visit `reuseStatic` skipped, cumulative (tests, diagnostics). */
   reuseHits = 0;
   /**
@@ -527,6 +542,10 @@ export class World {
     this.flags = u8(this.flags); this.alive = u8(this.alive); this.casterFlags = u8(this.casterFlags); this.doorExempt = u8(this.doorExempt);
     { const g = new Uint32Array(cap); if (this.partGen) g.set(this.partGen); this.partGen = g; }
     { const g = new Int32Array(cap); g.set(this.reuseGen); this.reuseGen = g; }
+    { const g = new Uint8Array(cap).fill(255); g.set(this.lastLvl); this.lastLvl = g; }
+    { const g = new Uint8Array(cap).fill(255); g.set(this.fadeFrom); this.fadeFrom = g; }
+    { const g = new Float64Array(cap); g.set(this.fadeT0); this.fadeT0 = g; }
+    { const g = new Float64Array(cap).fill(-1e30); g.set(this.lastSeen); this.lastSeen = g; }
     this.cap = cap;
     this.fill?.ensure(cap);
   }
@@ -661,6 +680,7 @@ export class World {
     this.ox[i] = originX; this.oy[i] = originY; this.oz[i] = originZ;
     this.invScale[i] = sy > 1e-6 ? 1 / sy : 1;
     this.chainOf[i] = chain; this.blockOf[i] = slot; this.flags[i] = flags; this.alive[i] = 1; this.stamp[i] = -1; this.reuseGen[i] = 0;
+    this.resetFadeState(i);
     // Nothing in an env cell casts: its own mesh is the host's `envcell` kind (never a caster), and a stab (`cellobject`) is excluded by the owner (2026-12-13): its shadow
     // would land on cell floors, which do not receive. Every other object part is classified like the host's.
     this.casterFlags[i] = (flags & PART_CELL) !== 0 || !this.store.casterBits ? 0 : this.store.casterBits(chain, false);
@@ -1344,13 +1364,14 @@ export class World {
     if (dyn !== null) dyn.beginFrame();
     const dd = f.degradeDistance === undefined ? DEFAULT_DEGRADE_DISTANCE : f.degradeDistance;
     const fill = this.fill;
+    this.fadeOn = (f.detailFade === true || this.fadeTrackOnly) && f.timeSec !== undefined; this.fadingParts = 0;
     fill.begin();
     const cells = this.cellFrameOn && this.cellDrawN > 0;
     if (cells) fill.beginIndoor(this.cellDrawN);
     // The frame's doubles go through a typed array, not call arguments: a non-inlined call boxes every double argument (a HeapNumber each) and the budget
     // that inlines the halves into `cull` is small (measured A2.5, and again A4.1 when the fill grew this function).
     const fv = this.fv;
-    fv[FV_CAM_X] = camX; fv[FV_CAM_Y] = camY; fv[FV_CAM_Z] = camZ; fv[FV_DEG_MUL] = degMul; fv[FV_OBJ_DIST2] = objDist2dSq; fv[FV_DEGRADE_DIST] = dd;
+    fv[FV_CAM_X] = camX; fv[FV_CAM_Y] = camY; fv[FV_CAM_Z] = camZ; fv[FV_DEG_MUL] = degMul; fv[FV_OBJ_DIST2] = objDist2dSq; fv[FV_DEGRADE_DIST] = dd; fv[FV_TIME] = f.timeSec ?? 0;
     // Only when the frame draws the landscape: an env-cell-only frame (a dungeon view) draws no outdoor part, so posing them would dirty rows for nothing.
     // Safe with the version scheme: bbLast* only advances inside the pass, so the first pass after the landscape returns sees the camera it last posed for.
     if (this.reuseStatic) this.noteCameraState();
@@ -1408,12 +1429,51 @@ export class World {
     }
     const mesh = lib.meshes[mi];
     st.partsDrawn++;
+    const fadeFrom = this.fadeOn && deg ? this.fadeVisit(i, level, chain, mi) : -1; // V4: the old level's mesh while the part cross-fades, else -1
     if (i < this.dynCap) this.dyn!.noteDrawnLevel(i, level); // A5.3: what a pick may hit is what this frame drew, at this level
     const rm = this.markDrawn(i); // the drawn bit and the surface remap of a dynamic part (null for a static one): the contract of every list walk
     // CYpt is the distance BEFORE the degrade rule's 1 / scale (CPhysicsPart::UpdateViewerDistance @ 0050e030 stores it, then divides by the scale for get_degrade).
     fill.key[0] = raw; // by array: a double argument would be boxed
     fill.setPart(i, lib.batches, mesh.batchStart, mesh.batchEnd, mesh.ordered, rm, rm !== null ? this.dyn!.ordinalOf(i) : -1, cellWalk, (fl & PART_FADED) !== 0);
+    if (fadeFrom >= 0) { const old = lib.meshes[fadeFrom]; fill.setFade(i, lib.batches, old.batchStart, old.batchEnd, this.fadeStepOut); this.fadingParts++; }
     return true;
+  }
+
+  /** V4: forget a row's level history (a new part, or a recycled dynamic row: DynamicParts.addObject), so the next object on it starts with no fade. */
+  resetFadeState(i: number): void {
+    this.lastLvl[i] = 255; this.fadeFrom[i] = 255; this.lastSeen[i] = -1e30;
+  }
+
+  private fadeStepOut = 0;
+  /**
+   * V4: the detail-level cross-fade bookkeeping of one drawn part (`this.fadeOn`, a chain with degrade levels). Returns the mesh index of the level it is fading FROM, or -1 (no
+   * fade: the part draws its level alone, as retail does), leaving the fade step in `fadeStepOut`. A fade starts when the part's level differs from the level it was last drawn at
+   * and it was drawn within `DETAIL_FADE_SEEN_S` (a part that was out of view comes back without one); it runs `DETAIL_FADE_S` from the switch. A level that changes again mid-fade
+   * restarts the fade from the level last drawn. Either level being a billboard mode (2-5) never fades: a billboard's matrix row is re-oriented for its own level only, so the
+   * other level would draw with the wrong orientation. A part that is fading is re-visited every frame (`reuseGen` is held at 0 by the caller). Allocates nothing and takes no
+   * double argument (the frame clock arrives through `fv`).
+   */
+  private fadeVisit(i: number, level: number, chain: ChainRec, mi: number): number {
+    const t = this.fv[FV_TIME];
+    const last = this.lastLvl[i], seen = this.lastSeen[i];
+    this.lastLvl[i] = level; this.lastSeen[i] = t;
+    if (this.fadeTrackOnly) { this.fadeFrom[i] = 255; return -1; } // history only: no fade yet
+    let from = this.fadeFrom[i];
+    const gap = t - seen;
+    if (from !== 255 && (last !== level || !(gap >= 0 && gap <= DETAIL_FADE_SEEN_S))) from = 255; // the level moved again, or the part was out of view: the running fade ends
+    if (from === 255) {
+      if (last === 255 || last === level || !(gap >= 0 && gap <= DETAIL_FADE_SEEN_S)) return -1;
+      from = last; this.fadeFrom[i] = from; this.fadeT0[i] = t;
+    }
+    // detailFadeStep written out (a call with a double argument that V8 does not inline boxes a heap number per part per frame; a test pins the two to the same step)
+    const e = t - this.fadeT0[i];
+    let step = -1;
+    if (e >= 0 && e < DETAIL_FADE_S) { step = Math.floor((e / DETAIL_FADE_S) * DETAIL_FADE_STEPS); if (step > DETAIL_FADE_STEPS - 1) step = DETAIL_FADE_STEPS - 1; }
+    const deg = chain.degrades!;
+    const om = from < chain.levelMesh.length ? chain.levelMesh[from] : -1;
+    if (step < 0 || om < 0 || om === mi || from >= deg.length || level >= deg.length || isBillboardMode(deg[from].degradeMode) || isBillboardMode(deg[level].degradeMode)) { this.fadeFrom[i] = 255; return -1; }
+    this.fadeStepOut = step;
+    return om;
   }
 
   /** The land cell (block slot and cell index) that owns building part `i`, written to `ownSlot` / `ownCell`: the cell of the object origin when the part's sphere reaches it, else the cell of the part's centre. False when that block is not loaded. */
@@ -1483,7 +1543,7 @@ export class World {
             if (this.reuseStatic && this.reuseGen[i] === this.camGen) { vis = fill.visible(i); if (vis) st.partsDrawn++; this.reuseHits++; } // H12: the camera state this part was last visited under is this one
             else {
               vis = this.visitPart(i, false);
-              if (this.reuseStatic) this.reuseGen[i] = i >= this.dynCap ? this.camGen : 0;
+              if (this.reuseStatic) this.reuseGen[i] = i >= this.dynCap && !(this.fadeOn && this.fadeFrom[i] !== 255) ? this.camGen : 0; // V4: a fading part is visited again next frame whatever the camera does
             }
             if (vis) {
               const pun = this.punchOf[i];
@@ -1852,7 +1912,6 @@ export class World {
     u.objectAmbientScale = this.ambientOverride ? 1 : f.env.objectAmbientScale; u.fog = f.env.fog; u.outputSrgb = f.outputSrgb; u.time = f.timeSec ?? 0; u.landTexScale = f.landscapeTexScale ?? 1; u.mipBias = f.mipBias ?? 0;
     u.detailBuilding = this.detailBuilding; u.detailEnvironment = this.detailEnvironment;
     u.hemi = f.hemi === true && !this.ambientOverride; // a sealed interior (ambientOverride, cell frame mode 2) has no sky to tint the ambient: off whatever the host says
-    u.sway = f.sway === true;
     this.ubos.update(u, this.blockOrigins, this.blockCount, f.cameraPos, this.blockSide);
   }
   /** The Frame block's input as `updateUniforms` last wrote it (read-only; the sky probe copies the light, fog and clock out of it, `sky/SkyProbe.ts`). */

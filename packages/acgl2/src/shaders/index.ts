@@ -14,7 +14,7 @@ import { skyVeilFragment, skyVeilStarsFragment, skyVeilStarsVertex, skyVeilVerte
 export type { ShaderParams } from './common.js';
 export { MULTIDRAW_MAX_RUN } from './common.js';
 
-export type ProgramName = 'land' | 'mesh' | 'punch' | 'shadow' | 'cell' | 'particle' | 'sky' | 'horizon' | 'marker' | 'skygrad' | 'veil' | 'veilstars' | 'meshMulti' | 'punchMulti' | 'cellMulti' | 'meshSway' | 'shadowSway' | 'meshMultiSway';
+export type ProgramName = 'land' | 'mesh' | 'punch' | 'shadow' | 'cell' | 'particle' | 'sky' | 'horizon' | 'marker' | 'skygrad' | 'veil' | 'veilstars' | 'meshMulti' | 'punchMulti' | 'cellMulti' | 'meshFade' | 'cellFade' | 'meshMultiFade' | 'cellMultiFade' | 'meshSway' | 'shadowSway' | 'meshMultiSway' | 'meshFadeSway' | 'meshMultiFadeSway';
 
 export interface ProgramSource {
   name: ProgramName;
@@ -54,19 +54,57 @@ export function multiProgramSources(p: ShaderParams): ProgramSource[] {
 }
 
 /**
- * The foliage-sway variants of the mesh and shadow caster programs (V5): the same text with `partSway()` added to the vertex position. Compiled the first time the host's `foliage` switch
- * turns on and bound only while it is on, so a build that never turns it on (Classic) runs today's programs unchanged.
+ * V4: the detail-fade variants of the mesh and cell programs (`ShaderParams.fade`), the only programs that read a fade code. The Executor binds them for a record whose
+ * surface slot carries a nonzero code, so every other record runs the plain programs above, text-identical to the build without V4. Compiled lazily by Acgl2 the first time
+ * a frame asks for the fade (Classic never links them). `single` is the plain-draw pair, `multi` the gl_DrawID pair.
  */
-export function swayProgramSources(p: ShaderParams): ProgramSource[] {
-  const s: ShaderParams = { ...p, multiDraw: false, sway: true };
-  return [
-    { name: 'meshSway', vertex: meshVertex(s), fragment: meshFragment(s) },
-    { name: 'shadowSway', vertex: shadowVertex(s), fragment: shadowFragment(s) },
-  ];
+export function fadeProgramSources(p: ShaderParams, single: boolean, multi: boolean): ProgramSource[] {
+  const out: ProgramSource[] = [];
+  if (single) {
+    const f: ShaderParams = { ...p, multiDraw: false, fade: true };
+    out.push({ name: 'meshFade', vertex: meshVertex(f), fragment: meshFragment(f) }, { name: 'cellFade', vertex: cellVertex(f), fragment: cellFragment(f) });
+  }
+  if (multi) {
+    const m: ShaderParams = { ...p, multiDraw: true, fade: true };
+    out.push({ name: 'meshMultiFade', vertex: meshVertex(m), fragment: meshFragment(m) }, { name: 'cellMultiFade', vertex: cellVertex(m), fragment: cellFragment(m) });
+  }
+  return out;
 }
 
-/** The gl_DrawID form of the mesh sway variant (compiled with the multidraw programs once both multidraw and sway exist). */
-export function swayMultiProgramSources(p: ShaderParams): ProgramSource[] {
-  const m: ShaderParams = { ...p, multiDraw: true, sway: true };
-  return [{ name: 'meshMultiSway', vertex: meshVertex(m), fragment: meshFragment(m) }];
+/** Which of the V5 foliage-sway variants `swayProgramSources` builds (each flag is one program group). */
+export interface SwayWant {
+  /** `meshSway` and the shadow caster `shadowSway`. */
+  single?: boolean;
+  /** `meshMultiSway`, the gl_DrawID form. */
+  multi?: boolean;
+  /** `meshFadeSway`: V4's detail-fade mesh variant with the sway added, so a fading scenery part keeps swaying. */
+  fadeSingle?: boolean;
+  /** `meshMultiFadeSway`, its gl_DrawID form. */
+  fadeMulti?: boolean;
+}
+
+/**
+ * The foliage-sway variants of the mesh and shadow caster programs (V5): the same text with `partSway()` added to the vertex position. They live in a ProgramSet of their own
+ * (Acgl2.swayProgramsReady), compiled the first frame the host's `foliage` switch is on and bound only while it is on and they are linked, so a build that never turns it on
+ * (Classic) runs today's programs unchanged. The fade+sway pair is built only when the detail fade is also wanted.
+ */
+export function swayProgramSources(p: ShaderParams, w: SwayWant): ProgramSource[] {
+  const out: ProgramSource[] = [];
+  if (w.single) {
+    const s: ShaderParams = { ...p, multiDraw: false, sway: true };
+    out.push({ name: 'meshSway', vertex: meshVertex(s), fragment: meshFragment(s) }, { name: 'shadowSway', vertex: shadowVertex(s), fragment: shadowFragment(s) });
+  }
+  if (w.multi) {
+    const m: ShaderParams = { ...p, multiDraw: true, sway: true };
+    out.push({ name: 'meshMultiSway', vertex: meshVertex(m), fragment: meshFragment(m) });
+  }
+  if (w.fadeSingle) {
+    const f: ShaderParams = { ...p, multiDraw: false, sway: true, fade: true };
+    out.push({ name: 'meshFadeSway', vertex: meshVertex(f), fragment: meshFragment(f) });
+  }
+  if (w.fadeMulti) {
+    const f: ShaderParams = { ...p, multiDraw: true, sway: true, fade: true };
+    out.push({ name: 'meshMultiFadeSway', vertex: meshVertex(f), fragment: meshFragment(f) });
+  }
+  return out;
 }
