@@ -10,7 +10,7 @@ import { runInNewContext } from 'node:vm';
 import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
 import { AIM_CAMERA_JS } from '../tools/lib/gfx-ab-lib.ts';
 
-type Aim = (cam: unknown, look: unknown, w: number, h: number, sm?: unknown) => () => void;
+type Aim = (look: unknown, w: number, h: number, sm?: unknown) => () => void;
 const aimCamera = runInNewContext(`${AIM_CAMERA_JS}; aimCamera`, { Math }) as Aim;
 
 /** The vertical fov that gives `hfov` over a w x h frame (what the script computes). */
@@ -30,11 +30,11 @@ describe('AIM_CAMERA_JS against a real SceneManager (the lens and the pose live 
   it('the aimed hfov reaches the record, and the pose looks along the az / alt direction', () => {
     const sm = world();
     const want = vfovFor(75, 1600, 900);
-    const undo = aimCamera(undefined, { az: 90, alt: 0, hfov: 75 }, 1600, 900, sm);
+    const undo = aimCamera({ az: 90, alt: 0, hfov: 75 }, 1600, 900, sm);
     expect(sm.cameraRecord.fovDeg).toBeCloseTo(want, 9);
     expect(sm.cameraRecord.projection[5]).toBeCloseTo(1 / Math.tan((want * Math.PI) / 360), 9); // the projection the readers use carries it
     for (const [az, alt] of [[90, 0], [0, 10], [135, 20], [250, -35]] as const) {
-      const u = aimCamera(undefined, { az, alt, hfov: 75 }, 1600, 900, sm);
+      const u = aimCamera({ az, alt, hfov: 75 }, 1600, 900, sm);
       const d = dir(sm), w = lookDir(az, alt);
       expect([d.x, d.y, d.z].map((v, i) => Math.abs(v - [w.x, w.y, w.z][i]) < 1e-9)).toEqual([true, true, true]);
       u();
@@ -45,7 +45,7 @@ describe('AIM_CAMERA_JS against a real SceneManager (the lens and the pose live 
   it('a later publish of the same pose keeps the aimed fov (nothing overwrites it from the game lens)', () => {
     const sm = world();
     const want = vfovFor(60, 1600, 900);
-    const undo = aimCamera(undefined, { az: 0, alt: 10, hfov: 60 }, 1600, 900, sm);
+    const undo = aimCamera({ az: 0, alt: 10, hfov: 60 }, 1600, 900, sm);
     const r = sm.cameraRecord;
     sm.publishCameraPose(r.pos[0], r.pos[1], r.pos[2], { x: r.quat[0], y: r.quat[1], z: r.quat[2], w: r.quat[3] });
     expect(r.fovDeg).toBeCloseTo(want, 9);
@@ -57,7 +57,7 @@ describe('AIM_CAMERA_JS against a real SceneManager (the lens and the pose live 
     const rec = sm.cameraRecord;
     const lens = { fov: rec.fovDeg, aspect: rec.aspect, near: rec.near, far: rec.far };
     const q = [rec.quat[0], rec.quat[1], rec.quat[2], rec.quat[3]];
-    const undo = aimCamera(undefined, { az: 135, alt: 20, hfov: 50 }, 1600, 900, sm);
+    const undo = aimCamera({ az: 135, alt: 20, hfov: 50 }, 1600, 900, sm);
     expect(rec.fovDeg).not.toBeCloseTo(lens.fov, 3);
     undo();
     expect([rec.fovDeg, rec.aspect, rec.near, rec.far]).toEqual([lens.fov, lens.aspect, lens.near, lens.far]);
@@ -68,11 +68,11 @@ describe('AIM_CAMERA_JS against a real SceneManager (the lens and the pose live 
   it('a look of null aims nothing and leaves the lens alone', () => {
     const sm = world();
     const before = sm.cameraRecord.fovDeg;
-    aimCamera(undefined, null, 1600, 900, sm)();
+    aimCamera(null, 1600, 900, sm)();
     expect(sm.cameraRecord.fovDeg).toBe(before);
   });
 
-  it('with neither a three camera nor a record it throws instead of aiming nothing', () => {
-    expect(() => aimCamera(undefined, { az: 0, alt: 0, hfov: 60 }, 1600, 900, {} as never)).toThrow();
+  it('with no camera record it throws instead of aiming nothing', () => {
+    expect(() => aimCamera({ az: 0, alt: 0, hfov: 60 }, 1600, 900, {} as never)).toThrow();
   });
 });
