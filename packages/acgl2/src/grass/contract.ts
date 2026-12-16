@@ -26,8 +26,8 @@ export const GRASS_WIN_BACK = 3;
 /** The largest draw radius the window supports, metres. */
 export const GRASS_MAX_RADIUS_M = 70;
 
-/** Uniform buffer binding of the `Grass` block (0-2 are Frame, Lights, Water). */
-export const UBO_BINDING_GRASS = 3;
+/** Uniform buffer binding of the `Grass` block (0-2 are Frame, Lights, Water): defined beside the other bindings in gl/Units.ts, re-exported here with the block layout. */
+export { UBO_BINDING_GRASS } from '../gl/Units.js';
 /**
  * The `Grass` block, std140, all vec4:
  *   vec4 g_vtx[81]   per window vertex (col + row * 9, col along world +X, row along world +Z):

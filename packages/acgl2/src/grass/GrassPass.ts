@@ -16,7 +16,7 @@ import type { GlStateCache } from '../gl/GlStateCache.js';
 import type { LinkedProgram } from '../gl/ProgramSet.js';
 import type { Executor, ExecPipeline } from '../draw/Executor.js';
 import { GRASS_BLOCK_FLOATS, GRASS_CELL_M, GRASS_MAX_RADIUS_M, UBO_BINDING_GRASS, type GrassFieldApi, type GrassInput, type GrassStats, type GrassTerrainSource } from './contract.js';
-import { GRASS_MAX_INSTANCES, GRASS_VERTS_PER_BLADE } from '../shaders/grass.js';
+import { GRASS_I, GRASS_MAX_INSTANCES, GRASS_U, GRASS_VERTS_PER_BLADE } from '../shaders/grass.js';
 
 /** The lowest density the pass honours (blades per square metre): a knob of 0 or less would otherwise make an infinite spacing. */
 export const GRASS_MIN_DENSITY = 0.05;
@@ -75,7 +75,13 @@ export class GrassPass {
 
   constructor(private readonly d: GrassDeps) {}
 
-  get stats(): GrassStats { return { instances: this.n, draws: this.draws, rebuilds: this.d.field.rebuilds }; }
+  private readonly statsOut: GrassStats = { instances: 0, draws: 0, rebuilds: 0 };
+  /** The counters (one object, refreshed in place on each read: it allocates nothing, so do not keep it across frames). */
+  get stats(): GrassStats {
+    const s = this.statsOut;
+    s.instances = this.n; s.draws = this.draws; s.rebuilds = this.d.field.rebuilds;
+    return s;
+  }
 
   /**
    * Repack the window (when the camera's cell or the source's generation changed) and compute this frame's uniforms. `cam` is the frame's camera position (f64). Returns the instances that will
@@ -90,12 +96,13 @@ export class GrassPass {
     const sp = lat.spacing;
     const tx = Math.floor(cam[0] / sp), tz = Math.floor(cam[2] / sp);
     const u = this.uni, i = this.ints;
-    i[0] = tx; i[1] = tz; i[2] = lat.side; i[3] = lat.half;
-    u[0] = cam[0] / sp - tx; u[1] = cam[2] / sp - tz; u[2] = sp; u[3] = lat.radius;
-    u[4] = field.originVx * GRASS_CELL_M - cam[0]; u[5] = field.originVz * GRASS_CELL_M - cam[2]; u[6] = cam[1]; u[7] = Number.isFinite(input.timeSec) ? input.timeSec : 0;
-    u[8] = Number.isFinite(input.heightM) ? Math.max(input.heightM, 0) : 0; u[9] = Number.isFinite(input.widthM) ? Math.max(input.widthM, 0) : 0;
-    u[10] = clamp01(input.farDensity); u[11] = Number.isFinite(input.wind) ? Math.max(input.wind, 0) : 0;
-    u[12] = clamp01(input.fadeFraction); u[13] = 0; u[14] = 0; u[15] = 0;
+    i[GRASS_I.tileX] = tx; i[GRASS_I.tileZ] = tz; i[GRASS_I.side] = lat.side; i[GRASS_I.half] = lat.half;
+    u[GRASS_U.fracX] = cam[0] / sp - tx; u[GRASS_U.fracZ] = cam[2] / sp - tz; u[GRASS_U.spacing] = sp; u[GRASS_U.radius] = lat.radius;
+    u[GRASS_U.winX] = field.originVx * GRASS_CELL_M - cam[0]; u[GRASS_U.winZ] = field.originVz * GRASS_CELL_M - cam[2];
+    u[GRASS_U.camY] = cam[1]; u[GRASS_U.time] = Number.isFinite(input.timeSec) ? input.timeSec : 0;
+    u[GRASS_U.height] = Number.isFinite(input.heightM) ? Math.max(input.heightM, 0) : 0; u[GRASS_U.width] = Number.isFinite(input.widthM) ? Math.max(input.widthM, 0) : 0;
+    u[GRASS_U.farDensity] = clamp01(input.farDensity); u[GRASS_U.wind] = Number.isFinite(input.wind) ? Math.max(input.wind, 0) : 0;
+    u[GRASS_U.fade] = clamp01(input.fadeFraction); u[13] = 0; u[14] = 0; u[15] = 0;
     this.n = lat.side * lat.side;
     return this.n;
   }
@@ -150,6 +157,9 @@ export class GrassPass {
     this.draws = 1;
     return 1;
   }
+
+  /** This frame's draw is skipped on purpose (the indoor split): nothing is drawn, and the counters say so. */
+  idle(): void { this.draws = 0; }
 
   /** The context was lost and restored: the GL objects are gone, the next draw rebuilds them and uploads the window again. */
   contextLost(): void {
