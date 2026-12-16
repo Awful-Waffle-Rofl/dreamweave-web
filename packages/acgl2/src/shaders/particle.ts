@@ -13,7 +13,7 @@
  * Lighting is the object kind of `mesh`: sun + ambient * the object ambient scale per vertex, the surface luminosity added per fragment. An env cell's
  * light set (retail lights a particle in a cell with the cell's pool) is not fed yet: README "Particles" lists it.
  */
-import { GLSL_BLOCKS, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_PRECISION, GLSL_VERSION, GLSL_VERTEX_FOG, encodeFunc, reencode, surfaceFetch, vertexLight, type ShaderParams } from './common.js';
+import { GLSL_BLOCKS, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_FOG_COLOR_PLAIN, GLSL_PRECISION, GLSL_VERSION, GLSL_VERTEX_FOG, encodeFunc, reencode, surfaceFetch, vertexLight, type ShaderParams } from './common.js';
 
 export function particleVertex(p: ShaderParams): string {
   return `${GLSL_VERSION}${GLSL_PRECISION}invariant gl_Position;
@@ -62,7 +62,7 @@ in vec2 v_fog;
 in float v_alpha;
 flat in int v_slot;
 out vec4 o_color;
-${GLSL_COLOR_FUNCS}${encodeFunc(p)}${GLSL_COLOR_PATH}void main() {
+${GLSL_COLOR_FUNCS}${encodeFunc(p)}${GLSL_FOG_COLOR_PLAIN}${GLSL_COLOR_PATH}void main() {
   ivec2 st = surfaceTexel(v_slot);
   vec4 s0 = texelFetch(u_surfaces, st, 0);
   vec4 s1 = texelFetch(u_surfaces, st + ivec2(1, 0), 0);

@@ -318,13 +318,47 @@ vec3 vertexLight(vec3 n) { return vertexLightD(n, 1.0); }
 `;
 }
 
+/** The haze tint's luminance cap and direction band (old `haze/shader.ts:51` `HAZE_LUMA_CAP`, `:36` `HAZE_DIR_Y`; the same values `shaders/horizon.ts` carries). */
+export const HAZE_LUMA_CAP = 1.15;
+export const HAZE_DIR_Y = 0.05;
+
+/**
+ * The fog colour the fragment stage mixes toward, for a program with no haze (`particle`): `Frame.fogColor`, exactly. `GLSL_COLOR_PATH` and `GLSL_DETAIL_FRAGMENT` call `acFogColor()`.
+ */
+export const GLSL_FOG_COLOR_PLAIN = `vec3 acFogColor() { return u_fogColor.rgb; }
+`;
+
+/**
+ * The fog colour with the haze colour tint (docs/acgl2-dropped-enhanced.md section 14), for `land`, `mesh` and `cell`: the old step's `DW_FOG_COLOR` define (`haze/shader.ts:113`, `HAZE_FOG_COLOR_DEFINE`).
+ * `Frame.look.z` is the strength (`HAZE_K` 0.6 at `haze/shader.ts:41`, times the host's fade, 0 = off). Off (0): `acFogColor()` returns `u_fogColor.rgb`, the same value `GLSL_FOG_COLOR_PLAIN` returns,
+ * and the cube is never sampled. On: `mix( fog, sky, k )` where `sky` is the probe cube (`u_hazeCube`, unit TEX_UNIT_HAZE) sampled along the fragment's world view ray flattened to the horizon band
+ * (`normalize( vec3( w.x, HAZE_DIR_Y, w.z ) )`, `haze/shader.ts:97-99`), then scaled down so its luminance is at most `HAZE_LUMA_CAP` x the fog colour's (`dwHazeCap`, `:101-105`: never brightens the fog colour by
+ * more than 15 percent). The cube holds display-encoded bytes, the space the fog mixes in. `g_hazeRel` is the fragment's position minus the camera in render axes (the program's `v_rel`; its
+ * `main` sets it first), the world direction of acgl2's own frame, which is how the probe cube is sampled (`sky/SkyProbe.ts` header). Deviation: three's `vViewPosition` and `viewMatrix` give the same direction in the old build; here the world-space `rel` is already in the Frame's axes.
+ */
+export const GLSL_FOG_COLOR_HAZE = `precision highp samplerCube; // an ES 3.00 fragment shader defaults samplerCube to lowp; the horizon program says highp for the same cube
+uniform samplerCube u_hazeCube;
+vec3 g_hazeRel;
+vec3 acFogColor() {
+  vec3 fog = u_fogColor.rgb;
+  if ( u_look.z <= 0.0 ) return fog;
+  vec3 w = normalize( g_hazeRel );
+  vec3 sky = textureLod( u_hazeCube, normalize( vec3( w.x, ${HAZE_DIR_Y.toFixed(2)}, w.z ) ), 0.0 ).rgb;
+  vec3 m = mix( fog, sky, u_look.z );
+  float lumaCap = dot( fog, vec3( 0.2126, 0.7152, 0.0722 ) ) * ${HAZE_LUMA_CAP.toFixed(2)};
+  float luma = dot( m, vec3( 0.2126, 0.7152, 0.0722 ) );
+  return luma > lumaCap ? m * ( lumaCap / luma ) : m;
+}
+`;
+
 /**
  * Fragment colour path shared by `mesh` and `land` (see the header). `texel` is the plain RGBA8 sample (gamma space), `light` the
  * interpolated vertex light, `emissive` the surface luminosity, `vfog` the interpolated vertex-fog varying (vec2 f*w, w).
  */
 export const GLSL_COLOR_PATH = `vec3 retailColor(vec3 texel, vec3 light, float emissive, vec2 vfog, bool additive) {
   vec3 c = texel * clamp( light + vec3(emissive), 0.0, 1.0 );
-  if (!additive) c = mix( c, u_fogColor.rgb, vfog.x / vfog.y );
+  float f = vfog.x / vfog.y;
+  if (!additive && f > 0.0) c = mix( c, acFogColor(), f ); // mix(c, X, 0.0) is c exactly: a fragment with no fog never samples the haze cube
   return u_fogParams.z > 0.5 ? c : acSRGBToLinear( c );
 }
 `;
@@ -375,10 +409,12 @@ vec3 retailColorDetail(vec3 texel, vec3 light, float emissive, vec2 vfog, bool a
   vec3 l = clamp( light + vec3(emissive), 0.0, 1.0 );
   vec3 dst = texel * l;
   vec3 src = clamp( d.rgb * l, 0.0, 1.0 );
-  if (!additive) {
-    float f = vfog.x / vfog.y;
-    dst = mix( dst, u_fogColor.rgb, f );
-    src = mix( src, u_fogColor.rgb, f );
+  // the fog colour is computed once per fragment: dst and src fog toward the same colour
+  float f = vfog.x / vfog.y;
+  if (!additive && f > 0.0) {
+    vec3 fogc = acFogColor();
+    dst = mix( dst, fogc, f );
+    src = mix( src, fogc, f );
   }
   vec3 c = ( pass != 1 || d.a >= alphaRef ) ? clamp( src * dst + dst * ( 1.0 - d.a ), 0.0, 1.0 ) : dst;
   return u_fogParams.z > 0.5 ? c : acSRGBToLinear( c );

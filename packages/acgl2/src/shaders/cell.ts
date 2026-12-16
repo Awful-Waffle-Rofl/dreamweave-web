@@ -27,7 +27,7 @@
  * UNCLIPPED (retail's draw: no portal clip plane in this program or in PIPE_CELL).
  */
 import {
-  GLSL_BLOCKS, GLSL_DETAIL_FRAGMENT, GLSL_DETAIL_TILING_CELL, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_LIGHTS_BLOCK, GLSL_DETAIL_FADE, GLSL_DRAW_SLOT, GLSL_PART_FADE, GLSL_PRECISION, GLSL_VERTEX_FOG, GLSL_VERSION, encodeFunc, multiDrawHeader, reencode, partFetch, partUvFetch, surfaceFetch,
+  GLSL_BLOCKS, GLSL_DETAIL_FRAGMENT, GLSL_DETAIL_TILING_CELL, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_FOG_COLOR_HAZE, GLSL_LIGHTS_BLOCK, GLSL_DETAIL_FADE, GLSL_DRAW_SLOT, GLSL_PART_FADE, GLSL_PRECISION, GLSL_VERTEX_FOG, GLSL_VERSION, encodeFunc, multiDrawHeader, reencode, partFetch, partUvFetch, surfaceFetch,
   type ShaderParams,
 } from './common.js';
 import { LIGHT_SET_OBJECT_BASE, LIGHT_SET_SIZE } from '../gl/Lights.js';
@@ -86,6 +86,7 @@ layout(location = 3) in vec4 a_color;
 ${GLSL_BLOCKS}${GLSL_LIGHTS_BLOCK}${partFetch(p)}${p.fade ? GLSL_DRAW_SLOT : ''}${partUvFetch(p)}${surfaceFetch(p)}${GLSL_VERTEX_FOG}${GLSL_CELL_LIGHT}${GLSL_DETAIL_TILING_CELL}uniform int u_pass;
 out vec2 v_uv;
 out vec3 v_light;
+out vec3 v_rel;
 out vec2 v_fog;
 flat out int v_slot;
 flat out vec2 v_part;
@@ -96,6 +97,7 @@ void main() {
   vec3 rel = partToCameraRel(a_pos, a_normal, n);
   gl_Position = u_viewProj * vec4(rel, 1.0);
   v_fog = vertexFog(length(rel), gl_Position.w);
+  v_rel = rel; // the haze tint's view ray (GLSL_FOG_COLOR_HAZE)
   int lset = int(floor(g_partMeta.y + 0.5));
   // An object's clip / alpha batch is drawn from retail's delayed list under the sun set (GLSL_CELL_DELAYED_LIGHT); everything else takes its light set. A4.7 part diffuse.
   v_light = (u_pass != 0 && lset >= ${LIGHT_SET_OBJECT_BASE - 1}) ? cellDelayedObjectLight(n, partDiffuse()) : cellLight(rel, n, a_color.rgb, lset, partDiffuse());
@@ -116,13 +118,15 @@ ${GLSL_BLOCKS}${surfaceFetch(p)}uniform sampler2DArray u_tex;
 uniform int u_pass;
 in vec2 v_uv;
 in vec3 v_light;
+in vec3 v_rel;
 in vec2 v_fog;
 flat in int v_slot;
 flat in vec2 v_part;
 flat in float v_dt;
 in vec2 v_duv;
 out vec4 o_color;
-${GLSL_COLOR_FUNCS}${encodeFunc(p)}${GLSL_COLOR_PATH}${GLSL_PART_FADE}${p.fade ? GLSL_DETAIL_FADE : ''}${GLSL_DETAIL_FRAGMENT}void main() {
+${GLSL_COLOR_FUNCS}${encodeFunc(p)}${GLSL_FOG_COLOR_HAZE}${GLSL_COLOR_PATH}${GLSL_PART_FADE}${p.fade ? GLSL_DETAIL_FADE : ''}${GLSL_DETAIL_FRAGMENT}void main() {
+  g_hazeRel = v_rel;
   vec2 dduvx = dFdx( v_duv ), dduvy = dFdy( v_duv );
   ivec2 st = surfaceTexel(v_slot${p.fade ? ' & 16777215' : ''});
   vec4 s0 = texelFetch(u_surfaces, st, 0);

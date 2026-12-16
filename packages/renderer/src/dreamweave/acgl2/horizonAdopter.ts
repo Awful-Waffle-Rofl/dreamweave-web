@@ -11,7 +11,7 @@
  * frame (there is no other renderer to hand it to).
  *
  * Differences from the pre-acgl2 draw (README "Horizon ring"): acgl2's lighting is the landscape sum only (no hemisphere tint, HDR ceiling or light set, none of which acgl2's terrain
- * takes either), and the fog is the plain fog colour (the haze colour tint and its sky probe are dropped, docs/acgl2-dropped-enhanced.md section 14).
+ * takes either), and the fog colour is acgl2's (the plain fog colour, or the haze colour tint while the `haze` effect is on: `Acgl2.beginFrame` sets it, docs/acgl2-dropped-enhanced.md section 14).
  */
 import { horizonRing as sharedRecord, type HorizonRingRecord } from '@ac/world-geom/records/horizonRing.js';
 
@@ -20,6 +20,7 @@ export interface HorizonRingTarget {
   active: boolean;
   set(key: number, positions: ArrayLike<number>, normals: ArrayLike<number>, colors: ArrayLike<number>, indices: ArrayLike<number>): boolean;
   remove(key: number): boolean;
+  /** acgl2 sets the ring's haze itself (`Acgl2.beginFrame`); the adopter no longer calls it. */
   setHaze(cube: WebGLTexture | null, kOn: number, probe: boolean): void;
 }
 
@@ -57,7 +58,7 @@ export class HorizonAdopter {
     if (this.seenVersion !== r.version) this.sync(target, r);
     if (!r.shown) { target.active = false; return; }
     if (this.bad > 0) { target.active = false; return; }
-    target.setHaze(null, 0, false); // the haze colour tint is dropped (docs/acgl2-dropped-enhanced.md section 14): the ring fogs to the plain fog colour
+    // The ring's haze colour is acgl2's own: `Acgl2.beginFrame` hands the ring the haze probe's cube and strength while the `haze` effect is on, and the plain fog colour otherwise (section 14).
     target.active = r.sectors.size > 0;
   }
 

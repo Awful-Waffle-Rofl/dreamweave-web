@@ -740,6 +740,11 @@ it. D3D interpolates that factor in screen space; the varying carries `vec2(f * 
 the screen-space value exactly (GLSL ES 3.00 has no `noperspective`). three.js does something else (an sRGB round trip and a
 per-fragment smoothstep): `shaders/common.ts` says why acgl2 differs (the capture tool that printed it retired with three).
 
+Haze colour tint (E14, `haze` effect; docs/acgl2-dropped-enhanced.md section 14): with `FrameInput.haze` true, the fragment stage of `land`, `mesh` and `cell` (and the gl_DrawID variants) mixes toward
+`acFogColor()` instead of `Frame.fogColor`: the colour of the sky along the view ray at the horizon band, from a 16 px sky probe (`createSkyProbe(SKY_PROBE_HAZE)`, owned by `Acgl2.beginFrame` while the flag is true),
+`mix(fog, sky, HAZE_K 0.6 * hazeFade)`, never above 1.15 x the fog colour's luminance. The strength is `Frame.look.z` (float 42; look.y is the HDR ceiling of E5); 0 (off, the probe not yet drawn, or a sealed interior) returns `Frame.fogColor` exactly and samples nothing.
+The cube is bound on `TEX_UNIT_HAZE` for the world draws only while the strength is above 0. Particles and the sky keep the plain fog colour.
+
 Depth: retail's Z compare is LESS (`zfuncVal`, SetSurface `0059c4d0`), so the standard pipelines use LESS. The portal punch is the exception
 (`D3DPolyRender::DrawPortalPolyInternal @ 0059bc90`): DEPTHTEST_ALWAYS with depth write on and every vertex at z = 0.99999899 (the far plane),
 colour off. `PIPE_PUNCH` tests ALWAYS and `shaders/punch.ts` forces NDC z to `PUNCH_NDC_Z`, so the punch ERASES the terrain's depth inside the

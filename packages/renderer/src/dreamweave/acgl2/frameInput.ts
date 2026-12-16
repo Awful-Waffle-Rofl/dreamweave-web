@@ -7,6 +7,7 @@ import { glowRecord as sharedGlow, type GlowRecord } from '@ac/world-geom/record
 import { foliageRecord as sharedFoliage, type FoliageRecord } from '@ac/world-geom/records/foliage.js';
 import { detailFadeRecord as sharedDetailFade, type DetailFadeRecord } from '@ac/world-geom/records/detailFade.js';
 import { hemiRecord as sharedHemi, type HemiRecord } from '@ac/world-geom/records/hemi.js';
+import { hazeRecord as sharedHaze, type HazeRecord } from '@ac/world-geom/records/haze.js';
 import { skyFog as sharedFog, skyLights as sharedLights, type SkyFogRecord, type SkyLightsRecord } from '@ac/world-geom/records/skyLight.js';
 
 /** The wrap period of `FrameInput.timeSec` in seconds: the core's `TEXTURE_SCROLL_PERIOD_S` (a test pins them equal; the renderer imports the core's types only). */
@@ -30,6 +31,8 @@ export interface FrameInputSources extends Partial<OptionSources> {
   hemi?: HemiRecord;
   /** The foliage record (`records/foliage`): whether the wind sway is on this frame (foliageHost.ts writes it). Absent: the shared one. */
   foliage?: FoliageRecord;
+  /** The haze record (`records/haze`): whether the haze colour tint is wanted this frame and how much of it applies (hazeColourHost.ts writes it). Absent: the shared one. */
+  haze?: HazeRecord;
   /** The degrade controller's degMul in [-1, 1] (0 when there is none). */
   degMul(): number;
   /** Render::object_distance_2dsq as the degrade controller holds it (A5.4; `FrameInput.objectDistance2dSq`). Absent: acgl2 derives it from `degMul`. */
@@ -97,6 +100,7 @@ export class FrameInputBuilder {
   private readonly farShadingRec: FarShadingRecord;
   private readonly hemiRec: HemiRecord;
   private readonly foliageRec: FoliageRecord;
+  private readonly hazeRec: HazeRecord;
   private readonly cam: CellCamera;
   private readonly out: FrameInput;
   private frameNo = 0;
@@ -111,6 +115,7 @@ export class FrameInputBuilder {
     this.farShadingRec = src.farShading ?? sharedFarShading;
     this.hemiRec = src.hemi ?? sharedHemi;
     this.foliageRec = src.foliage ?? sharedFoliage;
+    this.hazeRec = src.haze ?? sharedHaze;
     this.out = {
       view: this.view, proj: this.proj, cameraPos: this.cameraPos,
       env: {
@@ -155,6 +160,8 @@ export class FrameInputBuilder {
     this.out.detailFade = this.detailFadeRec.on;
     this.out.hemi = this.hemiRec.on;
     this.out.sway = this.foliageRec.on;
+    this.out.haze = this.hazeRec.on;
+    this.out.hazeFade = this.hazeRec.fade;
     this.out.weaponGlowGain = this.glowRec.weaponGain;
     this.out.anisotropy = this.src.anisotropy();
     // The retail graphics option rows beyond the four above (optionSources.ts owns what each means); a source the host did not give is the field's default.

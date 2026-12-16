@@ -12,7 +12,7 @@ import { PartMatrices, SurfaceRecords } from './gl/DataTextures.js';
 import { FrameUbos } from './gl/Ubo.js';
 import { LightTable, LightUbo, MAX_LIGHT_SETS } from './gl/Lights.js';
 import { ProgramSet } from './gl/ProgramSet.js';
-import { TEX_UNIT_CELLS, TEX_UNIT_PART_UV, TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from './gl/Units.js';
+import { TEX_UNIT_CELLS, TEX_UNIT_HAZE, TEX_UNIT_PART_UV, TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from './gl/Units.js';
 import { DetailTextures } from './gl/DetailTextures.js';
 import { fadeProgramSources, multiProgramSources, programSources, swayProgramSources, type ShaderParams } from './shaders/index.js';
 import { ParticleSplitter } from './draw/ParticleSplit.js';
@@ -36,7 +36,7 @@ import { MarkerPass } from './world/Markers.js';
 import { PostChain } from './post/PostChain.js';
 import { SkyPass, type SkyFrameInput } from './sky/SkyPass.js';
 import { SkyGradient } from './sky/SkyGradient.js';
-import { SkyProbe, type SkyProbeOptions } from './sky/SkyProbe.js';
+import { SKY_PROBE_HAZE, SkyProbe, type SkyProbeOptions } from './sky/SkyProbe.js';
 import { CellLib } from './world/CellLib.js';
 import { CellLoader, type CellLoaderStats, type CellStabs } from './world/CellLoader.js';
 import { CellBakeCache, StaticLightPool, SEALED_CELL_AMBIENT, MAX_STATIC_LIGHTS, type CellBakeResult } from './world/CellBake.js';
@@ -192,6 +192,13 @@ export interface FrameInput {
    * false or omitted: off, and every program draws exactly what it did before (the base programs are byte-identical to before V5). The host sets it from the `foliage` effect.
    */
   sway?: boolean;
+   * The haze colour tint (docs/acgl2-dropped-enhanced.md section 14): the `haze` effect is in force. true: acgl2 makes its 16 px sky probe (`SKY_PROBE_HAZE`) and, once the probe has drawn all six faces, the fog of the
+   * landscape, objects, env cells and the horizon ring mixes toward the sky colour along the view ray at the horizon band (`HAZE_K`, capped at 1.15 x the fog colour's luminance). false or omitted: no probe exists,
+   * nothing is bound for it and every program computes exactly what it did before. The host sets it from the `haze` effect.
+   */
+  haze?: boolean;
+  /** How much of the haze tint applies this frame, 0..1 (1 when omitted): 0 where the host's guards say no (map view, no distance fog, a sealed interior), `1 - transition` while an environs override fades the fog in. */
+  hazeFade?: number;
   /**
    * The weapon glow's gain this frame (the DreamWeave elemental weapon light, `ServerObjects.setGlow`; docs/acgl2-dropped-enhanced.md section 7): the intensity of every glowing object's
    * light is multiplied by it, in BOTH tables the light reaches - the outdoor glow region (land and mesh) and the dynamic lights of the env cells (the cell program). 0 or omitted: the
@@ -1398,6 +1405,7 @@ export class Acgl2 {
     const glowN = this.prepareGlow(f);
     if (w.cellFrameActive || glowN > 0 || this.glowWasLive) this.updateLights(); // after the cull: the per-part object sets are added during it (see prepareCells)
     this.glowWasLive = glowN > 0;
+    this.prepareHaze(f, w);
     w.updateUniforms(f);
     this.horizon?.beginFrame(f.view, f.proj);
     this.markers?.beginFrame(f.view);
@@ -1411,6 +1419,35 @@ export class Acgl2 {
     this.landAlphaDrawn = false;
     this.lastFrame = f;
     this.frameBegun = true;
+  }
+
+  /** The strength of the haze colour tint (old `haze/shader.ts:41` `HAZE_K`): how far the fog colour moves toward the sky colour. */
+  static readonly HAZE_K = 0.6;
+  /** The haze sky probe: alive exactly while `FrameInput.haze` is true (made on the first frame it is, disposed on the first frame it is not). */
+  private hazeProbe: SkyProbe | null = null;
+  /** The probe cube the world draws bind this frame (null = nothing is bound for haze). */
+  private hazeCube: WebGLTexture | null = null;
+  /** The ring was handed a haze cube last frame, so it must be told when that ends. */
+  private hazeRingOn = false;
+
+  /**
+   * The haze colour tint's per-frame state, before the Frame block is written: the probe's life follows `f.haze`, the strength is `HAZE_K * hazeFade` once the probe has drawn all six faces (a
+   * frame before that, or after a context loss, is the plain fog colour). The horizon ring is handed the same cube and strength, and told when they end.
+   */
+  private prepareHaze(f: FrameInput, w: World): void {
+    const want = f.haze === true;
+    if (want && !this.hazeProbe) this.hazeProbe = this.createSkyProbe(SKY_PROBE_HAZE);
+    else if (!want && this.hazeProbe) {
+      this.cache.bindTextureCube(TEX_UNIT_HAZE, null); // the state cache must not keep the deleted cube as unit 9's binding (a later cube may get the same GL name)
+      this.hazeProbe.dispose(); this.hazeProbe = null;
+    }
+    const p = this.hazeProbe;
+    const tex = p !== null && p.ready ? p.texture : null;
+    const fade = f.hazeFade ?? 1;
+    const k = tex !== null && fade > 0 ? Acgl2.HAZE_K * Math.min(1, fade) : 0;
+    this.hazeCube = k > 0 ? tex : null;
+    w.hazeStrength = k;
+    if (k > 0 || this.hazeRingOn) { this.horizon?.setHaze(this.hazeCube, k, false); this.hazeRingOn = k > 0; }
   }
 
   /** Start this frame's light table: `lightTable.reset` with the camera `beginFrame` was given (call it after `beginFrame`). Then `addLight` / `addSet`, then `updateLights()`. */
@@ -1476,6 +1513,7 @@ export class Acgl2 {
     this.cache.bindTexture2D(TEX_UNIT_PARTS, this.parts.tex.texture);
     this.cache.bindTexture2D(TEX_UNIT_PART_UV, this.parts.uv.texture);
     this.cache.bindTexture2D(TEX_UNIT_SURFACES, this.surfaces.tex.texture);
+    if (this.hazeCube !== null) this.cache.bindTextureCube(TEX_UNIT_HAZE, this.hazeCube); // only while the haze tint is on: the land, mesh and cell programs read it from the fog mix
     this.ubos.bind();
     this.lights?.bind();
     const ctx = this.execCtx;
