@@ -479,7 +479,7 @@ describe('gfx-ab cost mode: re-review round (strict bar, t-based reps, chunk mea
     for (let i = 1; i <= 24; i++) { const off = chunk(5.02, i), on = chunk(5.08, i + 500); recs.push({ rep: i, arm: ARM_OFF, cpu: off, total: off }, { rep: i, arm: ARM_ON, cpu: on, total: on }); }
     const c = columnStat(recs, 'cpu', 0.1);
     expect(Math.abs(c.delta.mean - 0.06)).toBeLessThan(0.02);
-    expect(c.off.median % 0.1).toBeLessThan(1e-6); // the displayed median still sits on the grid
+    expect(Math.abs(c.off.median * 10 - Math.round(c.off.median * 10))).toBeLessThan(1e-6); // the displayed median still sits on the grid
   });
 });
 
