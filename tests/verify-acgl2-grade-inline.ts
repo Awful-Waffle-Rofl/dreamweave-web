@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { FRAME_BYTES, FRAME_FLOATS, FRAME_OFFSET, packFrame } from '../packages/acgl2/src/gl/Ubo.js';
-import { programSources, multiProgramSources, fadeProgramSources, swayProgramSources, waterProgramSources, waterLevel2ProgramSources } from '../packages/acgl2/src/shaders/index.js';
+import { programSources, multiProgramSources, fadeProgramSources, swayProgramSources, waterProgramSources, waterLevel2ProgramSources, grassProgramSources } from '../packages/acgl2/src/shaders/index.js';
 import { gradeTwinFragment, hasGradeTwin } from '../packages/acgl2/src/shaders/gradeInline.js';
 import { GLSL_GRADE_CORE } from '../packages/acgl2/src/shaders/gradeMath.js';
 import { GRADE_FRAGMENT } from '../packages/acgl2/src/shaders/grade.js';
@@ -19,7 +19,7 @@ import { frame as worldFrame, rig } from './_harness/acgl2WorldRig.ts';
 const PARAMS = { multiDraw: false } as never;
 const allSources = () => [
   ...programSources(PARAMS), ...multiProgramSources(PARAMS), ...fadeProgramSources(PARAMS, true, true),
-  ...swayProgramSources(PARAMS, { single: true, multi: true, fadeSingle: true, fadeMulti: true }), ...waterProgramSources(PARAMS), ...waterLevel2ProgramSources(PARAMS),
+  ...swayProgramSources(PARAMS, { single: true, multi: true, fadeSingle: true, fadeMulti: true }), ...waterProgramSources(PARAMS), ...waterLevel2ProgramSources(PARAMS), ...grassProgramSources(),
 ];
 
 describe('the grade-off programs are the programs they were', () => {
@@ -41,7 +41,7 @@ describe('the twins', () => {
   const graded = allSources().filter((s) => hasGradeTwin(s.name));
   it('exactly the picture-writing scene programs have one: not the punch, the shadow caster, the contact shadow, the markers or the additive stars', () => {
     const names = new Set(allSources().map((s) => s.name));
-    for (const n of ['land', 'mesh', 'cell', 'particle', 'sky', 'horizon', 'skygrad', 'veil', 'meshMulti', 'cellMulti', 'meshFade', 'cellFade', 'meshSway', 'landWater', 'landWater2']) {
+    for (const n of ['land', 'mesh', 'cell', 'particle', 'sky', 'horizon', 'skygrad', 'veil', 'meshMulti', 'cellMulti', 'meshFade', 'cellFade', 'meshSway', 'landWater', 'landWater2', 'grass']) {
       expect(names.has(n as never), `${n} exists`).toBe(true);
       expect(hasGradeTwin(n), `${n} has a twin`).toBe(true);
     }

@@ -14,7 +14,7 @@ import { GLSL_GRADE_CORE, GRADE_EXPOSURE, GRADE_SATURATION } from './gradeMath.j
 const GRADED = new Set<string>([
   'land', 'mesh', 'cell', 'particle', 'sky', 'horizon', 'skygrad', 'veil',
   'meshMulti', 'cellMulti', 'meshFade', 'cellFade', 'meshMultiFade', 'cellMultiFade',
-  'meshSway', 'meshMultiSway', 'meshFadeSway', 'meshMultiFadeSway', 'landWater', 'landWater2',
+  'meshSway', 'meshMultiSway', 'meshFadeSway', 'meshMultiFadeSway', 'landWater', 'landWater2', 'grass',
 ]);
 
 /** Is `name` a program that has a grade twin. */

@@ -395,6 +395,14 @@ export class GlStateCache {
     this.stats.triangles += (count / 3) | 0;
   }
 
+  /** An attribute-less instanced draw (the grass pass): `count` vertices per instance. Counted like the indexed draw; a strip of n vertices is n - 2 triangles. */
+  drawArraysInstanced(mode: number, first: number, count: number, instances: number): void {
+    this.gl.drawArraysInstanced(mode, first, count, instances);
+    this.stats.glCalls++;
+    this.stats.draws++;
+    this.stats.triangles += (mode === this.gl.TRIANGLE_STRIP || mode === this.gl.TRIANGLE_FAN ? Math.max(0, count - 2) : (count / 3) | 0) * instances;
+  }
+
   drawElementsInstanced(mode: number, count: number, type: number, byteOffset: number, instances: number): void {
     this.gl.drawElementsInstanced(mode, count, type, byteOffset, instances);
     this.stats.glCalls++;
