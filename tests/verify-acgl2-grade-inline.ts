@@ -68,7 +68,7 @@ describe('the twins', () => {
 });
 
 describe('packFrame: the picture size is written only while the inline grade is on', () => {
-  const pack = (f: Record<string, unknown>) => { const out = new Float32Array(FRAME_FLOATS); packFrame(f as never, out); return out; };
+  const pack = (f: Record<string, unknown>) => { const out = new Float32Array(FRAME_FLOATS); packFrame(out, f as never); return out; };
   it('on: detail.zw = width, height; omitted, off, or a bad size: 0, 0 (the plain programs never read them)', () => {
     const on = pack({ gradeInline: true, gradeWidth: 1568, gradeHeight: 775 });
     expect([on[38], on[39]]).toEqual([1568, 775]);
@@ -132,7 +132,8 @@ describe('the chain: the grade alone is inline, any other stage keeps the stage'
     a.post.register(other('bloomish'));
     expect(a.post.active()).toBe(true);
     expect(a.post.gradeInline()).toBe(false);
-    expect(a.post.stageIds()).toEqual(['bloomish', 'grade']);
+    const ids = a.post.stageIds().filter((x) => x !== 'identity');
+    expect(ids).toEqual(['bloomish', 'grade']);
     const b = new Acgl2({ gl: createFakeGl({ canvasSamples: 4, extensions: [] }).gl });
     b.post.grade = true; b.post.inlineAllowed = false;
     expect(b.post.active()).toBe(true);

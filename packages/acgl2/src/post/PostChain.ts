@@ -23,7 +23,6 @@
 import type { PostStage, PostStageContext } from './PostStage.js';
 import { POST_COPY_DEPTH_FRAGMENT, POST_COPY_FRAGMENT, compilePostProgram } from './shaders.js';
 import { createIdentityStage } from './IdentityStage.js';
-import { GRADE_STAGE_ID } from './GradeStage.js';
 
 /** Frames with no enabled stage before the chain frees its targets (about 2 s at 60 fps). */
 export const POST_IDLE_FRAMES = 120;
@@ -193,7 +192,7 @@ export class PostChain implements PostFrameApi {
       if (s.needsDepth === true) depth = true;
     }
     // The grade alone (no other stage, no diagnostics mode) needs no scene target: every scene program grades its own colour (Frame.grade). The stage stays registered for the frames that also have another stage.
-    this.inlineGrade = n === 1 && en[0].id === GRADE_STAGE_ID && this.debug === 'none' && this.inlineAllowed;
+    this.inlineGrade = n === 1 && en[0].inlineable === true && this.debug === 'none' && this.inlineAllowed;
     if (this.inlineGrade) { en[0] = null as unknown as PostStage; n = 0; hdr = false; depth = false; }
     for (let i = n; i < prevN; i++) en[i] = null as unknown as PostStage; // do not keep a disabled or removed stage alive in a slot past the count
     this.enabledN = n;

@@ -33,6 +33,8 @@ export interface PostStage {
   readonly order?: number;
   /** The stage wants float colour (the scene target becomes RGBA16F while it is enabled and the context has `EXT_color_buffer_float`; else RGBA8, logged once). */
   readonly hdr?: boolean;
+  /** The stage has a compiled-in equivalent (the programs' grade twins): when it is the ONLY enabled stage and nothing asks for the chain, the chain drops it and the frame draws on the canvas (PostChain.gradeInline). */
+  readonly inlineable?: boolean;
   /**
    * The stage is DISPLAY-READY: its output is final (every channel clamped to 0..1, alpha written), so when it is the LAST enabled stage the chain lets it draw straight onto the default framebuffer and skips the
    * composite copy (one fullscreen pass less). It is ignored while the world markers need the scene depth on the canvas (the copy carries it), and for a stage that is not last. The identity stage does not

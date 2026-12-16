@@ -26,6 +26,7 @@ export function createGradeStage(enabled: () => boolean): PostStage {
     id: GRADE_STAGE_ID,
     order: GRADE_STAGE_ORDER,
     hdr: true,
+    inlineable: true, // the programs have grade twins (shaders/gradeInline.ts): alone, this stage is dropped for them
     direct: true, // the grade clamps its output to 0..1: it is the last stage and draws onto the canvas itself (PostStage.direct)
     enabled,
     /**
