@@ -225,5 +225,3 @@ const PLANT_CHAIN: DegradeChain = {
 const box = () => { const g = new TestNode(); g.add(new TestNode(new TestGeometry(1, 1, 1), new TestMaterial())); return g; };
 const arrive = async () => { noteDatMissResolved(); await new Promise((r) => setTimeout(r, DAT_ARRIVAL_COALESCE_MS + 20)); };
 
-describe('BUG.scenery-pop-in-order — a degrade level whose GfxObj missed draws once its files land', () => {
-});

@@ -13,7 +13,6 @@
  *  S6 DECOMP.lighting-tick-cadence — fog every sky_info.tick_size, light every
  *     light_tick_size, sky objects per frame; SetDay resets both timers.
  */
-import { SRGBColorSpace, TestColor, TestLight } from './_harness/testNode.js';
 import { SKY_OBJ_SCALE } from '@ac/world-geom/skyFrame.js';
 import { describe, it, expect, beforeAll } from 'vitest';
 import fs from 'node:fs';
@@ -47,7 +46,7 @@ function makeSky(opts: { tick?: number; light?: number; dayLength?: number; fram
   } as never;
   const sky = new SkyboxRenderer(desc, { dayLength: opts.dayLength ?? 1e9, zeroTimeOfYear: 0, zeroYear: 10, daysPerYear: 360 } as never);
   const fog = makeFog(0x000000, 1, 2);
-  const bg = sky.backdrop as unknown as TestColor; // C14z: the backdrop is the sky's own SkyRgb (no scene Color to share)
+  const bg = sky.backdrop; // C14z: the backdrop is the sky's own SkyRgb (no scene Color to share)
   sky.setFog(fog);
   return { sky, fog, bg };
 }
@@ -60,10 +59,6 @@ const RED_OVERRIDE: EnvironOverride = {
 
 const rawBytes = (c: ArrayLike<number>): [number, number, number] =>
   [Math.round(c[0] * 255), Math.round(c[1] * 255), Math.round(c[2] * 255)];
-const srgbBytes = (c: TestColor): [number, number, number] => {
-  const s = c.getRGB(new TestColor(), SRGBColorSpace);
-  return [Math.round(s.r * 255), Math.round(s.g * 255), Math.round(s.b * 255)];
-};
 
 describe('S6 DECOMP.lighting-tick-cadence — LScape::UseTime ticks', () => {
   it('the light is re-lit only every light_tick_size seconds, not every frame', () => {
@@ -168,7 +163,7 @@ describe('S3 DECOMP.environs-fog-snap — the override blends in at +0.04 per ti
     expect(seconds).toBeGreaterThan(15);
     expect(seconds).toBeLessThan(25);
     expect(fogBytes(fog)).toEqual([0x96, 0x00, 0x00]);
-    expect(srgbBytes(bg)).toEqual([0x96, 0x00, 0x00]);
+    expect(rawBytes([bg.r, bg.g, bg.b])).toEqual([0x96, 0x00, 0x00]);
   });
 
   it('Clear is instant: the next fog tick is the day fog', () => {
