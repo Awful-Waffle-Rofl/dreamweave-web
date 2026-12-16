@@ -1,0 +1,17 @@
+/**
+ * The grass record: the two facts the host's grass hook (dreamweave/acgl2/grassHost.ts) reads from the Graphics state each frame, as three-free data. The hook WRITES it once per frame from
+ * `GfxFrameContext.effects.grass` and the ACTIVE preset; `GrassHost.input` (same file) combines it with the `?acgl2grass` knob into `FrameInput.grass`.
+ *
+ * Imports nothing: tools/check-acgl2-boundary.ts and tests/verify-world-geom-records-three-free.ts keep three out of this directory. No allocation after construction.
+ */
+export interface GrassRecord {
+  /** The active preset is Medium or High (a Low or Classic frame never draws grass, whatever the knob says). */
+  eligible: boolean;
+  /** The `grass` effect is in force this frame (an override: no preset has it yet). */
+  effect: boolean;
+}
+
+export function createGrassRecord(): GrassRecord { return { eligible: false, effect: false }; }
+
+/** The shared record the grass hook writes and the host's grass source reads. */
+export const grassRecord: GrassRecord = createGrassRecord();

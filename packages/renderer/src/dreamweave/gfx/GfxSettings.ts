@@ -18,6 +18,7 @@ export const GFX_SOFTWARE_REASON = 'Needs a graphics card';
 
 const EFFECT_KEYS = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;
 
+// `grass` is in none of these lists: it stays off until the owner approves the look. Approval adds it to MEDIUM (High inherits it), and verify-dreamweave-gfx-settings.ts then pins it.
 const LOW: Array<keyof GfxEffects> = ['hemi', 'grade', 'aniso', 'sky', 'foliage', 'clouds', 'skydetail', 'water', 'haze', 'farShading'];
 const MEDIUM: Array<keyof GfxEffects> = [...LOW, 'ao', 'bloom', 'lights', 'waterdetail', 'horizon'];
 const HIGH: Array<keyof GfxEffects> = [...MEDIUM, 'shadows', 'smoothing', 'watermirror'];
