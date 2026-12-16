@@ -72,10 +72,11 @@ export class WaterSystem {
   /** The blocks as the host reported them (re-ingested on a reallocation). */
   private readonly known = new Map<number, ArrayLike<number>>();
   /**
-   * Block ops not yet ingested, in arrival order, with null for a cancelled one. At most ONE live op per block id (`pending` maps id -> its index here): a later `addBlock` replaces the
-   * op in place, `removeBlock` replaces an unprocessed add (or cancels it when the field never held the block), so the queue is bounded by the DISTINCT ids streamed while nothing
-   * drains (a hidden tab, a `?norender=1` page after its capture frame), never by how long they stream. A page that draws every frame drains faster than ops arrive and sees the same
-   * field as before: the ops drained, in the same order, leave the same final blocks.
+   * Block ops not yet ingested, in arrival order, with null for a cancelled one. At most ONE live op per block id (`pending` maps id -> its index here), and a block's op always sits at
+   * the position of its LAST arrival: a later `addBlock` or `removeBlock` nulls the earlier op and appends, and a remove of a block the field never held just cancels its add. The
+   * field gives a shared (or torus-aliased) texel to the block ingested last, so keeping each surviving op at its last arrival position makes the drain leave the field exactly as
+   * applying every op in arrival order would. The queue is bounded by the DISTINCT ids streamed while nothing drains (a hidden tab, a `?norender=1` page after its capture frame),
+   * never by how long they stream: the array holds at most 2 x distinct ids + 32 entries (live ops, cancelled slots and the consumed prefix, which `maybeCompact` squeezes out).
    */
   private queue: Array<Op | null> = [];
   private queueHead = 0;
@@ -132,9 +133,10 @@ export class WaterSystem {
 
   private enqueue(id: number, op: Op): void {
     const at = this.pending.get(id);
-    if (at !== undefined) { this.queue[at] = op; return; }
+    if (at !== undefined) { this.queue[at] = null; this.dead++; } // the earlier op is stale: the new one takes the block's place at the tail
     this.pending.set(id, this.queue.length);
     this.queue.push(op);
+    this.maybeCompact();
   }
 
   private cancel(id: number): void {
@@ -143,13 +145,17 @@ export class WaterSystem {
     if (this.pending.size === 0) { this.queue.length = 0; this.queueHead = 0; this.dead = 0; return; }
     this.queue[at] = null; this.dead++;
     while (this.queue[this.queue.length - 1] === null) { this.queue.pop(); this.dead--; } // the newest ops cancel first: nothing to skip later
-    if (this.dead > 32 && this.dead > this.pending.size) this.compact();
+    this.maybeCompact();
   }
 
-  private compact(): void {
-    const live: Op[] = [];
-    for (let i = this.queueHead; i < this.queue.length; i++) { const op = this.queue[i]; if (op) { this.pending.set(op.id, live.length); live.push(op); } }
-    this.queue = live; this.queueHead = 0; this.dead = 0;
+  /** Squeeze the consumed prefix and the cancelled slots out once they outnumber the live ops (and pass a small floor): the array stays within 2 x live + 32. In place: no allocation. */
+  private maybeCompact(): void {
+    const waste = this.dead + this.queueHead;
+    if (waste <= 32 || waste <= this.pending.size) return;
+    const q = this.queue;
+    let w = 0;
+    for (let i = this.queueHead; i < q.length; i++) { const op = q[i]; if (op !== null) { q[w] = op; this.pending.set(op.id, w); w++; } }
+    q.length = w; this.queueHead = 0; this.dead = 0;
   }
 
   private unit(): boolean {

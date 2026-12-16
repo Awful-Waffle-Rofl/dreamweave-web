@@ -404,39 +404,6 @@ describe('WaterSystem: the op queue is bounded by distinct blocks, not by time (
     expect(sys.field.waterByte(84, 84)).toBe(0);
   });
 
-  /**
-   * Neighbouring landblocks share their edge vertices, and the field gives a shared vertex to the block ingested last (WaterField vOwner), so a fixture whose neighbours DISAGREE on an edge would make the field depend on
-   * ingest order, which real terrain (one height and type per world vertex) never does. These versions vary only the interior vertices (1..7): lake, river or land, every edge vertex land.
-   */
-  const interior = (id: number, k: number): number[] => {
-    const bx = (id >>> 24) & 0xff, by = (id >>> 16) & 0xff, kind = k % 3;
-    return terrainOf(bx, by, (x, z) => { const c = x - bx * 8, r = z - by * 8; return c > 0 && c < 8 && r > 0 && r < 8 ? (kind === 0 ? LAKE : kind === 1 ? RUN : LAND) : LAND; });
-  };
-
-  it('drained after any mix of streaming, the field equals the old unbounded FIFO applying every op in arrival order (the golden is the pre-fix behaviour: each op applied one by one)', () => {
-    const sys = mk();
-    const ref = new WaterField(sys.size);
-    let seed = 12345;
-    const rnd = (): number => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
-    const held = new Set<number>();
-    let sinceFrame = 0;
-    for (let i = 0; i < 3000; i++) {
-      const id = ids[Math.floor(rnd() * ids.length)];
-      if (held.has(id) && rnd() < 0.5) { sys.removeBlock(id); ref.removeBlock(id); held.delete(id); }
-      else { const t = interior(id, Math.floor(rnd() * 6)); sys.addBlock(id, t); ref.addBlock(id, t); held.add(id); }
-      // a drawing page drains every few ops, so its queue never builds up; the second half of the run is a page that stopped drawing
-      if (++sinceFrame >= 5 && i < 1500) { sinceFrame = 0; sys.drain(); }
-    }
-    sys.drainAll();
-    ref.settle();
-    expect(Buffer.from(sys.field.vertex).equals(Buffer.from(ref.vertex))).toBe(true);
-    expect(held.size).toBeGreaterThan(20);
-    let water = 0;
-    for (let i = 0; i < sys.field.vertex.length; i += 4) if (sys.field.vertex[i] === 255) water++;
-    expect(water).toBeGreaterThan(100); // not vacuous: the compared field has water in it
-    expect(sys.idle).toBe(true);
-  });
-
   it('a page that drains every op as it arrives does exactly the old work: one field op per arrival, in arrival order', () => {
     const sys = mk();
     const order: string[] = [];
@@ -454,6 +421,112 @@ describe('WaterSystem: the op queue is bounded by distinct blocks, not by time (
     }
     expect(order).toEqual(want);
     expect(order.length).toBeGreaterThan(30);
+  });
+
+  // ---- order: the surviving op sits at its LAST arrival position, so the last-ingested owner of a shared texel matches applying every op in arrival order
+
+  /** A plain WaterField fed every op in arrival order (the pre-fix behaviour), against the system fed the same ops and drained at the end. */
+  const sameAsFifo = (sys: WaterSystem, ref: WaterField): boolean => { sys.drainAll(); ref.settle(); return Buffer.from(sys.field.vertex).equals(Buffer.from(ref.vertex)); };
+
+  it('probe 1, a shared edge the two blocks DISAGREE on: remove A, add B, add A leaves A the owner of the edge, as applying every op in order does', () => {
+    const A = idOf(10, 10), B = idOf(11, 10); // edge neighbours: A's right column is B's left column (world vertex x = 88)
+    const lakeA = terrainOf(10, 10, () => LAKE), landB = terrainOf(11, 10, () => LAND);
+    const sys = mk(), ref = new WaterField(sys.size);
+    sys.addBlock(A, lakeA); ref.addBlock(A, lakeA); sys.drainAll();
+    sys.removeBlock(A); ref.removeBlock(A);
+    sys.addBlock(B, landB); ref.addBlock(B, landB);
+    sys.addBlock(A, lakeA); ref.addBlock(A, lakeA);
+    expect(sameAsFifo(sys, ref)).toBe(true);
+    expect(sys.field.waterByte(88, 84)).toBe(255); // A was ingested last: it owns the shared edge vertex (control: B owning it would read 0)
+  });
+
+  it('probe 2, torus-aliased blocks (one field period apart): add A, add B, add A leaves A\'s texels, as applying every op in order does', () => {
+    const sys = mk(), ref = new WaterField(sys.size);
+    const bx2 = 10 + sys.size / 8; // the same texels modulo the field
+    const A = idOf(10, 10), B = idOf(bx2, 10);
+    const lakeA = terrainOf(10, 10, () => LAKE), landB = terrainOf(bx2, 10, () => LAND);
+    sys.addBlock(A, lakeA); ref.addBlock(A, lakeA);
+    sys.addBlock(B, landB); ref.addBlock(B, landB);
+    sys.addBlock(A, lakeA); ref.addBlock(A, lakeA);
+    expect(sameAsFifo(sys, ref)).toBe(true);
+    expect(sys.field.waterByte(84, 84)).toBe(255);
+  });
+
+  it('a stream of random adds and removes over blocks that DISAGREE on shared edges ends in the field the old unbounded FIFO would build (drawing for the first half, hidden for the second)', () => {
+    const sys = mk(), ref = new WaterField(sys.size);
+    let seed = 777;
+    const rnd = (): number => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+    const held = new Set<number>();
+    for (let i = 0; i < 3000; i++) {
+      const id = ids[Math.floor(rnd() * ids.length)];
+      if (held.has(id) && rnd() < 0.5) { sys.removeBlock(id); ref.removeBlock(id); held.delete(id); }
+      else { const t = variant(id, Math.floor(rnd() * 4)); sys.addBlock(id, t); ref.addBlock(id, t); held.add(id); }
+      if (i < 1500 && i % 5 === 4) sys.drain();
+    }
+    expect(sameAsFifo(sys, ref)).toBe(true);
+    expect(held.size).toBeGreaterThan(20);
+    let water = 0;
+    for (let i = 0; i < sys.field.vertex.length; i += 4) if (sys.field.vertex[i] === 255) water++;
+    expect(water).toBeGreaterThan(100); // not vacuous
+  });
+
+  // ---- the bound: cancelled slots and the consumed prefix are squeezed out, so the array stays within 2 x distinct ids + 32
+
+  const ID200 = Array.from({ length: 200 }, (_, i) => idOf(10 + (i % 20), 10 + Math.floor(i / 20)));
+  /** A system whose drain does `perDrain` units per call (an injected clock that advances one tick a read). */
+  const mkSlow = (perDrain: number) => { let t = 0; const fake = createFakeGl(); return new WaterSystem(fake.gl, new GlStateCache(fake.gl), () => t++, perDrain); };
+
+  it('20000 rotating remove-then-add (a mid-queue cancel and a new tail op each time) keep the array within 2 x 200 + 32', () => {
+    const sys = mk();
+    for (const id of ID200) sys.addBlock(id, variant(id, 0));
+    let maxLen = 0;
+    for (let i = 0; i < 20_000; i++) {
+      const id = ID200[(i * 13) % 200];
+      sys.removeBlock(id); sys.addBlock(id, variant(id, i));
+      maxLen = Math.max(maxLen, queueLength(sys));
+    }
+    expect(sys.queued).toBe(200);
+    expect(maxLen).toBeLessThanOrEqual(2 * 200 + 32);
+    expect(maxLen).toBeGreaterThan(200); // the workload does leave cancelled slots behind (the bound is exercised, not trivially met)
+  });
+
+  it('20000 repeated adds of a rotating id (each replaces its queued op) keep the array within 2 x 200 + 32', () => {
+    const sys = mk();
+    let maxLen = 0;
+    for (let i = 0; i < 20_000; i++) { const id = ID200[(i * 7) % 200]; sys.addBlock(id, variant(id, i)); maxLen = Math.max(maxLen, queueLength(sys)); }
+    expect(sys.queued).toBe(200);
+    expect(maxLen).toBeLessThanOrEqual(2 * 200 + 32);
+  });
+
+  it('with partial drains in between (6000 ops; a consumed prefix and cancelled slots behind the head) the array stays within 2 x 200 + 32 and the field still equals the old FIFO', () => {
+    const sys = mkSlow(3), ref = new WaterField(sys.size);
+    const held = new Set<number>();
+    let maxLen = 0;
+    for (let i = 0; i < 6000; i++) {
+      const id = ID200[(i * 13) % 200];
+      if (held.has(id) && i % 3 === 0) { sys.removeBlock(id); ref.removeBlock(id); held.delete(id); }
+      else { const t = variant(id, i); sys.addBlock(id, t); ref.addBlock(id, t); held.add(id); }
+      if (i % 7 === 0) sys.drain();
+      maxLen = Math.max(maxLen, queueLength(sys));
+    }
+    expect(maxLen).toBeLessThanOrEqual(2 * 200 + 32);
+    expect(sameAsFifo(sys, ref)).toBe(true);
+  });
+
+  it('cancelling the newest op leaves no cancelled slot behind (the array does not grow), and cancelling every pending op after a partial drain empties the array and resets the head', () => {
+    const sys = mkSlow(1);
+    const a = idOf(10, 10), b = idOf(11, 10), c = idOf(12, 10), d = idOf(13, 10);
+    for (const id of [a, b, c]) sys.addBlock(id, variant(id, 0));
+    expect(queueLength(sys)).toBe(3);
+    sys.addBlock(d, variant(d, 0)); sys.removeBlock(d); // the newest op cancelled: popped, not left as a hole
+    expect(queueLength(sys)).toBe(3);
+    sys.drain(); // one unit: a is ingested (the head moves past it)
+    expect(sys.queued).toBe(2);
+    sys.removeBlock(c); sys.removeBlock(b); // nothing pending any more
+    expect(sys.queued).toBe(0);
+    expect(queueLength(sys)).toBe(0);
+    sys.addBlock(d, variant(d, 0));
+    expect(queueLength(sys)).toBe(1); // a fresh queue: nothing stale in front of it
   });
 });
 
