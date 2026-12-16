@@ -316,6 +316,23 @@ describe('the water land programs receive the sun shadow (High draws the whole t
     });
   }
 
+  it('Classic and Low draw no water (level 0): no water program exists, and the receiver is written to the plain land and mesh programs exactly as before', () => {
+    const r = shadowRig();
+    const f0 = (): FrameInput => ({ ...frame([50, 50, -30]), water: water(0) });
+    for (let i = 0; i < 3; i++) { r.a.beginFrame(f0()); r.a.drawOpaque(target as never); }
+    r.a.beginFrame(f0());
+    r.a.setShadowReceiver({ map: MAP, sun: [0, 1, 0], strength: 0.7, offset: 0.1, bias: 0.002 });
+    r.fake.log.length = 0;
+    r.a.drawOpaque(target as never);
+    const priv = r.a as unknown as { waterProgs: unknown; water2Progs: unknown; programs: { programs: Map<string, { handle: unknown }> } };
+    expect(priv.waterProgs).toBeNull();
+    expect(priv.water2Progs).toBeNull();
+    const plain = new Set<unknown>(['land', 'mesh', 'meshMulti'].map((n) => priv.programs.programs.get(n)?.handle).filter((h) => h !== undefined));
+    const writers = r.fake.log.filter((c) => c.name === 'uniform4fv' && (c.args[0] as Loc)?.name === 'u_shA').map((c) => (c.args[0] as Loc)?.program);
+    expect(writers.length).toBeGreaterThan(0);
+    for (const w of writers) expect(plain.has(w)).toBe(true);
+  });
+
   it('a frame with no receiver turns the water land program back off', () => {
     const r = shadowRig();
     for (let i = 0; i < 3; i++) { r.a.beginFrame(fr(1)); r.a.drawOpaque(target as never); }
