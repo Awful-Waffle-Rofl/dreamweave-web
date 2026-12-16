@@ -15,7 +15,7 @@ import { skyVeilFragment, skyVeilStarsFragment, skyVeilStarsVertex, skyVeilVerte
 export type { ShaderParams } from './common.js';
 export { MULTIDRAW_MAX_RUN } from './common.js';
 
-export type ProgramName = 'land' | 'mesh' | 'punch' | 'shadow' | 'cell' | 'particle' | 'sky' | 'horizon' | 'marker' | 'contact' | 'skygrad' | 'veil' | 'veilstars' | 'meshMulti' | 'punchMulti' | 'cellMulti' | 'meshFade' | 'cellFade' | 'meshMultiFade' | 'cellMultiFade' | 'meshSway' | 'shadowSway' | 'meshMultiSway' | 'meshFadeSway' | 'meshMultiFadeSway';
+export type ProgramName = 'land' | 'mesh' | 'punch' | 'shadow' | 'cell' | 'particle' | 'sky' | 'horizon' | 'marker' | 'contact' | 'skygrad' | 'veil' | 'veilstars' | 'meshMulti' | 'punchMulti' | 'cellMulti' | 'meshFade' | 'cellFade' | 'meshMultiFade' | 'cellMultiFade' | 'meshSway' | 'shadowSway' | 'meshMultiSway' | 'meshFadeSway' | 'meshMultiFadeSway' | 'landWater';
 
 export interface ProgramSource {
   name: ProgramName;
@@ -109,4 +109,13 @@ export function swayProgramSources(p: ShaderParams, w: SwayWant): ProgramSource[
     out.push({ name: 'meshMultiFadeSway', vertex: meshVertex(f), fragment: meshFragment(f) });
   }
   return out;
+}
+
+/**
+ * The `landWater` program (Enhanced water level 1): `land` with the water variant's fragment shader. Compiled in a ProgramSet of its own, when a frame first asks for water, so a link
+ * failure costs the water and not the world; never part of `programSources`, so a frame without water has the programs it always had.
+ */
+export function waterProgramSources(p: ShaderParams): ProgramSource[] {
+  const w: ShaderParams = { ...p, multiDraw: false, water: true };
+  return [{ name: 'landWater', vertex: landVertex(w), fragment: landFragment(w) }];
 }

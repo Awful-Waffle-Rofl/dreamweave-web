@@ -44,3 +44,11 @@ export const TEX_UNIT_MARKER = 13;
  * says it scrolls (`gl/DataTextures.ts`, PART_UV_FLAG). Written for a PhysicsScript TextureVelocity hook (retail CPhysics::AddGfxVelocity @ 00509b60).
  */
 export const TEX_UNIT_PART_UV = 14;
+
+/**
+ * The water field (E11: `sampler2D`, fragment stage of the `landWater` program only): the per-vertex RGBA8 field of `water/WaterSystem.ts`, linear filter, repeat wrap.
+ * Bound only on a frame the water program draws; every other program leaves the unit alone.
+ */
+export const TEX_UNIT_WATER = 15;
+/** The std140 `Water` block (water/contract.ts WATER_BLOCK_OFFSET): the field transform, clock, level and sky colours of the `landWater` program. */
+export const UBO_BINDING_WATER = 2;

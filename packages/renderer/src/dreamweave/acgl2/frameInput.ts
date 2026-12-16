@@ -8,6 +8,7 @@ import { glowRecord as sharedGlow, type GlowRecord } from '@ac/world-geom/record
 import { detailFadeRecord as sharedDetailFade, type DetailFadeRecord } from '@ac/world-geom/records/detailFade.js';
 import { contactShadowRecord as sharedContact, type ContactShadowRecord } from '@ac/world-geom/records/contactShadow.js';
 import { mipChainRecord as sharedMipChain, type MipChainRecord } from '@ac/world-geom/records/mipChain.js';
+import { waterRecord as sharedWater, type WaterRecord } from '@ac/world-geom/records/water.js';
 import { hemiRecord as sharedHemi, type HemiRecord } from '@ac/world-geom/records/hemi.js';
 import { hazeRecord as sharedHaze, type HazeRecord } from '@ac/world-geom/records/haze.js';
 import { gradeRecord as sharedGrade, type GradeRecord } from '@ac/world-geom/records/grade.js';
@@ -34,6 +35,8 @@ export interface FrameInputSources extends Partial<OptionSources> {
   contactShadows?: ContactShadowRecord;
   /** The mip chain record (`records/mipChain`): whether the object textures sample their whole chain (mipChainHost.ts writes it). Absent: the shared one. */
   mipChain?: MipChainRecord;
+  /** The water record (`records/water`): this frame's Enhanced water level, clock and sky colours (waterHost.ts writes it). Absent: the shared one. */
+  water?: WaterRecord;
   /** The far-shading record (`records/farShading`): whether reduced terrain blocks take the full-resolution normals (farShadingHost.ts writes it). Absent: the shared one. */
   farShading?: FarShadingRecord;
   /** The hemisphere record (`records/hemi`): whether the ambient tint is on this frame (hemiHost.ts writes it). Absent: the shared one. */
@@ -109,6 +112,9 @@ export class FrameInputBuilder {
   private readonly foliageRec: FoliageRecord;
   private readonly contactRec: ContactShadowRecord;
   private readonly mipChainRec: MipChainRecord;
+  private readonly waterRec: WaterRecord;
+  /** The `FrameInput.water` object, reused each frame (the input carries it only while the level is above 0). */
+  private readonly waterIn = { level: 0, time: 0, loadRadius: 0, skyH: new Float64Array(3), skyZ: new Float64Array(3), skyOk: false };
   private readonly farShadingRec: FarShadingRecord;
   private readonly hemiRec: HemiRecord;
   private readonly hazeRec: HazeRecord;
@@ -127,6 +133,7 @@ export class FrameInputBuilder {
     this.foliageRec = src.foliage ?? sharedFoliage;
     this.contactRec = src.contactShadows ?? sharedContact;
     this.mipChainRec = src.mipChain ?? sharedMipChain;
+    this.waterRec = src.water ?? sharedWater;
     this.farShadingRec = src.farShading ?? sharedFarShading;
     this.hemiRec = src.hemi ?? sharedHemi;
     this.hazeRec = src.haze ?? sharedHaze;
@@ -175,6 +182,13 @@ export class FrameInputBuilder {
     this.out.detailFade = this.detailFadeRec.on;
     this.out.foliageA2c = this.foliageRec.on;
     this.out.contactShadows = this.contactRec.active ? this.contactRec : null; // Enhanced V3: the host wrote a list this frame (Low / Medium), else the frame carries none
+    const wr = this.waterRec;
+    if (wr.level > 0) {
+      const w = this.waterIn;
+      w.level = wr.level; w.time = wr.time; w.loadRadius = wr.loadRadius; w.skyOk = wr.skyOk;
+      for (let i = 0; i < 3; i++) { w.skyH[i] = wr.skyH[i]; w.skyZ[i] = wr.skyZ[i]; }
+      this.out.water = w;
+    } else this.out.water = undefined;
     this.out.hemi = this.hemiRec.on;
     this.out.sway = this.foliageRec.on;
     this.out.haze = this.hazeRec.on;

@@ -3,7 +3,7 @@
  * Variants: the full family with the gl_DrawID programs (WEBGL_multi_draw; the page enables the extension before compiling),
  * and a narrow-device build (16 parts per row, 32 surfaces per row) proving the limits-derived constants still compile.
  */
-import { programSources, type ShaderParams } from '../../packages/acgl2/src/shaders/index.js';
+import { programSources, waterProgramSources, type ShaderParams } from '../../packages/acgl2/src/shaders/index.js';
 import type { GlslProgram, GlslProgramProvider } from './glsl-check.ts';
 
 const VARIANTS: ReadonlyArray<{ id: string; params: ShaderParams }> = [
@@ -14,13 +14,14 @@ const VARIANTS: ReadonlyArray<{ id: string; params: ShaderParams }> = [
 export function acgl2Programs(): GlslProgram[] {
   const out: GlslProgram[] = [];
   for (const v of VARIANTS) {
-    for (const s of programSources(v.params)) out.push({ name: `acgl2/${v.id}/${s.name}`, vertex: s.vertex, fragment: s.fragment });
+    // landWater (Enhanced water level 1) is compiled by the core in a ProgramSet of its own, so it is not part of programSources; a compile error in it would only show as a silent fall back to plain land.
+    for (const s of [...programSources(v.params), ...waterProgramSources(v.params)]) out.push({ name: `acgl2/${v.id}/${s.name}`, vertex: s.vertex, fragment: s.fragment });
   }
   return out;
 }
 
 export const ACGL2_PROVIDER: GlslProgramProvider = {
   id: 'acgl2',
-  description: 'acgl2 raw GL core: land, mesh, punch, cell (+ gl_DrawID variants), full and narrow-device builds',
+  description: 'acgl2 raw GL core: land, landWater, mesh, punch, cell (+ gl_DrawID variants), full and narrow-device builds',
   programs: acgl2Programs,
 };

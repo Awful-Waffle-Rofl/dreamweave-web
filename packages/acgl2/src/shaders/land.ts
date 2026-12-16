@@ -20,6 +20,7 @@
  */
 import { CELL_BLOCKS_PER_ROW, CELL_BLOCKS_PER_ROW_LOG2, CELL_TEXELS_PER_BLOCK } from '../gl/Capabilities.js';
 import { GLSL_SHADOW_FRAGMENT, GLSL_SHADOW_VERTEX } from './shadow.js';
+import { GLSL_WATER_FRAGMENT } from './water.js';
 import {
   GLSL_BLOCKS, GLSL_BLOCK_OFFSETS, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_FOG_COLOR_HAZE, GLSL_GLOW, GLSL_LIGHTS_BLOCK, encodeFunc, reencode, texelSample, GLSL_PRECISION, GLSL_VERTEX_FOG, GLSL_VERSION, surfaceFetch, vertexLight, type ShaderParams,
 } from './common.js';
@@ -61,6 +62,23 @@ void main() {
 }
 
 export function landFragment(p: ShaderParams): string {
+  // The water variant (ShaderParams.water, Enhanced water level 1) adds the Water block, a per-fragment water state and a layer sampler that drifts the water layers' sample point,
+  // and tints the lit colour toward the sky before the fog (shaders/water.ts). Every piece is the empty string for the plain program, whose text is unchanged.
+  const w = p.water === true;
+  const wDecl = w ? GLSL_WATER_FRAGMENT : '';
+  const wPre = w ? `  uint baseType = h & 31u;
+  uint bTypes = t0.w >> 16;
+  bool anyWater = dwWaIsWater(baseType);
+  for (int i = 0; i < 3; i++) if (((h >> uint(6 + i)) & 1u) == 1u && dwWaIsWater((bTypes >> uint(5 * i)) & 31u)) anyWater = true;
+  if (anyWater) dwWaPrepare(v_rel, crop);
+  float wW = dwWaIsWater(baseType) ? 1.0 : 0.0;
+` : '';
+  const baseSample = w ? 'waLayer(baseL, baseType, ab, gx, gy, crop)' : 'terrainTexel(baseL, ab, gx, gy, crop)';
+  const blendSample = w ? 'waLayer(bTex[i], (bTypes >> uint(5 * i)) & 31u, ab, gx, gy, crop)' : 'terrainTexel(bTex[i], ab, gx, gy, crop)';
+  const wBlend = w ? '    wW = mix(wW, dwWaIsWater((bTypes >> uint(5 * i)) & 31u) ? 1.0 : 0.0, a);\n' : '';
+  const wRoadFull = w ? '      wW = 0.0;\n' : '';
+  const wRoad = w ? '        wW = mix(wW, 0.0, a);\n' : '';
+  const finalColor = w ? 'retailColorWater(texel.rgb, shadedLight(v_light) + glow, v_fog, v_rel, wW)' : 'retailColorCeil(texel.rgb, shadedLight(v_light) + glow, 0.0, v_fog, false, u_look.y)';
   return `${GLSL_VERSION}${GLSL_PRECISION}precision highp usampler2D;
 ${GLSL_BLOCKS}${GLSL_LIGHTS_BLOCK}${GLSL_GLOW}${surfaceFetch(p)}${GLSL_SHADOW_FRAGMENT}uniform sampler2DArray u_tex;
 uniform sampler2DArray u_terr;
@@ -98,7 +116,7 @@ float overlayOpacity(uint layerPlus1, int rot, vec2 ab, vec2 dpx, vec2 dpy) {
   vec2 gy = e * dpy.x + n * dpy.y;
   return 1.0 - textureGrad(u_alpha, vec3(uv, float(layerPlus1) - 1.0), gx * lodScale(), gy * lodScale()).a; // the alpha map's sampler stage takes the bias too (retail sets all 16)
 }
-void main() {
+${wDecl}void main() {
   g_hazeRel = v_rel; // the haze tint's view ray (GLSL_FOG_COLOR_HAZE)
   // The glow term (lamp / torch light, gl/Lights.ts "Glow lights"): per fragment, added to the vertex light before retail's clamp. Zero lights: the loop is not entered.
   vec3 glow = vec3(0.0);
@@ -126,32 +144,32 @@ ${reencode(p, 'texel0')}    o_color = vec4(retailColorCeil(texel0.rgb, shadedLig
   uvec4 t0 = texelFetch(u_cells, ivec2(cellRowX + cell * 2, v_block >> ${CELL_BLOCKS_PER_ROW_LOG2}), 0);
   uvec4 t1 = texelFetch(u_cells, ivec2(cellRowX + cell * 2 + 1, v_block >> ${CELL_BLOCKS_PER_ROW_LOG2}), 0);
   uint h = t0.x;
-  uint baseL = t0.w & 0xffffu;
-  vec3 c = baseL > 0u ? terrainTexel(baseL, ab, gx, gy, crop) : vec3(0.5);
+${wPre}  uint baseL = t0.w & 0xffffu;
+  vec3 c = baseL > 0u ? ${baseSample} : vec3(0.5);
   uint bTex[3] = uint[3](t0.y & 0xffffu, t0.y >> 16, t0.z & 0xffffu);
   uint bAlpha[3] = uint[3](t1.x & 0xffffu, t1.x >> 16, t1.y & 0xffffu);
   for (int i = 0; i < 3; i++) {
     if (((h >> uint(6 + i)) & 1u) == 0u || bTex[i] == 0u || bAlpha[i] == 0u) continue;
     int rot = int((h >> uint(12 + 2 * i)) & 3u);
     float a = overlayOpacity(bAlpha[i], rot, ab, dpx, dpy);
-    c = mix(c, terrainTexel(bTex[i], ab, gx, gy, crop), a);
-  }
+    c = mix(c, ${blendSample}, a);
+${wBlend}  }
   uint roadL = t0.z >> 16;
   if (roadL > 0u) {
     if (((h >> 5u) & 1u) == 1u) {
       c = terrainTexel(roadL, ab, gx, gy, crop);
-    } else {
+${wRoadFull}    } else {
       uint rAlpha[2] = uint[2](t1.y >> 16, t1.z & 0xffffu);
       for (int i = 0; i < 2; i++) {
         if (((h >> uint(9 + i)) & 1u) == 0u || rAlpha[i] == 0u) continue;
         int rot = int((h >> uint(18 + 2 * i)) & 3u);
         float a = overlayOpacity(rAlpha[i], rot, ab, dpx, dpy);
         c = mix(c, terrainTexel(roadL, ab, gx, gy, crop), a);
-      }
+${wRoad}      }
     }
   }
   vec4 texel = vec4(c, 1.0);
-  o_color = vec4(retailColorCeil(texel.rgb, shadedLight(v_light) + glow, 0.0, v_fog, false, u_look.y), 1.0);
+  o_color = vec4(${finalColor}, 1.0);
 }
 `;
 }

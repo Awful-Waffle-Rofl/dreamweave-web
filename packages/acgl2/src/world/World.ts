@@ -469,10 +469,22 @@ export class World {
     this.activeCount = n;
   }
 
+  /**
+   * Enhanced water's block feed (`water/WaterSystem.ts`): set while a frame asks for water, null otherwise (the common case: a null test per attached or dropped block). It hears every
+   * terrain attach (`add`: the block's id and its 81 terrain words) and drop (`remove`).
+   */
+  waterFeed: { addBlock(landblockId: number, terrain: ArrayLike<number>): void; removeBlock(landblockId: number): void } | null = null;
+
+  /** Call `fn` with the id and terrain words of every block that has terrain now (the water field's first fill when a frame first asks for water). */
+  forEachTerrainSource(fn: (landblockId: number, terrain: ArrayLike<number>) => void): void {
+    for (let s = 0; s < this.blockCount; s++) { const t = this.terrain[s]; if (t) fn(t.src.landblockId, t.src.terrain); }
+  }
+
   /** Attach terrain data to a block (building the LOD mesh lazily at first draw). */
   setBlockTerrain(slot: number, src: BlockSource): void {
     this.dropTerrain(slot);
     this.terrain[slot] = { src, meshes: new Map(), current: null, curKey: -1 };
+    this.waterFeed?.addBlock(src.landblockId, src.terrain);
     this.blockHasTerrain[slot] = 1;
     this.blockWaterCells[slot] = countWaterCells(src.terrain);
     this.lodDirty = true;
@@ -487,6 +499,7 @@ export class World {
     const t = this.terrain[slot];
     if (!t) return;
     for (const m of t.meshes.values()) this.arena.remove(m.rec.id);
+    this.waterFeed?.removeBlock(t.src.landblockId);
     this.terrain[slot] = null;
     this.blockHasTerrain[slot] = 0;
     this.blockWaterCells[slot] = 0;

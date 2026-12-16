@@ -150,6 +150,10 @@
     "sky-rain": [
       "eastham-square-rain"
     ],
+    "water": [
+      "water-river",
+      "water-coast"
+    ],
     "crowd-presets": [
       "crowd-ml-n40-day-classic",
       "crowd-ml-n40-day-low",
