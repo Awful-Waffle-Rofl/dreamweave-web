@@ -2,7 +2,7 @@
  * acgl2-live-weapon-glow: the live check of the elemental weapon light (E7, docs/acgl2-dropped-enhanced.md section 7).
  *
  *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-live-weapon-glow.ts --scenario eastham-square-night --label wg-night --runs-dir runs-acgl2 [--walk 1] [--wcid 1438 --name "Fire Spear"] [--rounds 8]
- *   Another effect key instead of `lights` (the E1 bloom check, no timing: `--rounds 0`): `--effect bloom --with grade --shot png --rounds 0`. The `--with` keys are on in both arms, so the effect is the only difference; section A then reports the post chain (`stages`, `sceneKept`, `format`) instead of the light table.
+ *   Another effect key instead of `lights` (the E1 bloom check, a picture check only: no timing rounds, no walk, the tool refuses `--rounds` above 0 for it): `--effect bloom --with grade --shot png --rounds 0`. The `--with` keys are on in both arms, so the effect is the only difference; section A then reports the post chain (`stages`, `sceneKept`, `format`) instead of the light table.
  *
  * One session on one scenario (the account must be an admin: `@ci` creates the weapon). The character wields a fire weapon (default weenie 1438, the Fire Spear, UiEffects Fire), then
  *   A  screenshots with the `lights` effect ON and OFF (`__ac.gfx.setEffects`, never persisted): the weapon glow is the only difference between the two on a still scene (the lamp statics glow in both);
@@ -89,6 +89,18 @@ export const WALK_STOP_JS = `(() => {
 const median = (xs: number[]): number => { const s = [...xs].sort((a, b) => a - b); return s.length === 0 ? NaN : s[(s.length - 1) >> 1]!; };
 const p95 = (xs: number[]): number => { const s = [...xs].sort((a, b) => a - b); return s.length === 0 ? NaN : s[Math.min(s.length - 1, Math.ceil(s.length * 0.95) - 1)]!; };
 
+/**
+ * The argument guard for the post-chain effects. This tool's timing sections (B the cost, C the walk) were written for the `lights` effect and time on a shared machine without F0's
+ * method (docs/acgl2-dropped-enhanced.md: cost is pending F0, PR #734), so another effect key (`--effect bloom`) is a PICTURE check only: it takes no timing rounds and no walk.
+ * Returns the refusal text, or null when the arguments are fine.
+ */
+export function effectArgsRefusal(effect: string, rounds: number, walk: boolean): string | null {
+  if (effect === 'lights') return null;
+  if (!(rounds === 0)) return `--effect ${effect} is a picture check: no timing rounds (post-effect cost is measured with F0's tool, PR #734), so --rounds must be 0 (got ${rounds})`;
+  if (walk) return `--effect ${effect} takes no walk: the walk counts the lights table, which this effect does not touch`;
+  return null;
+}
+
 export async function main(argv: string[]): Promise<number> {
   const log = (s: string): void => { console.error(redactAll(s)); };
   const flag = (n: string, dflt: string): string => { const i = argv.indexOf(`--${n}`); return i >= 0 && argv[i + 1] ? argv[i + 1]! : dflt; };
@@ -96,7 +108,9 @@ export async function main(argv: string[]): Promise<number> {
   const effect = flag('effect', 'lights'), withKeys = flag('with', '').split(',').filter((k) => k !== ''), shotType = flag('shot', 'jpg') === 'png' ? 'png' : 'jpeg';
   if (!/^[A-Za-z]+$/.test(effect) || withKeys.some((k) => !/^[A-Za-z]+$/.test(k))) { log('[weapon-glow] --effect and --with take effect keys (letters only)'); return 2; }
   const setEffect = (on: boolean): string => (effect === 'lights' && withKeys.length === 0 ? SET_LIGHTS_JS(on) : SET_EFFECT_JS(effect, on, withKeys));
-  const wcid = flag('wcid', '1438'), name = flag('name', 'Fire Spear'), rounds = Number(flag('rounds', '8')), walk = flag('walk', '0') === '1', steps = Number(flag('steps', '8')), stepMs = Number(flag('step-ms', '600'));
+  const wcid = flag('wcid', '1438'), name = flag('name', 'Fire Spear'), rounds = Number(flag('rounds', effect === 'lights' ? '8' : '0')), walk = flag('walk', '0') === '1', steps = Number(flag('steps', '8')), stepMs = Number(flag('step-ms', '600'));
+  const refusal = effectArgsRefusal(effect, rounds, walk);
+  if (refusal !== null) { log(`[weapon-glow] ${refusal}`); return 2; }
   if (!/^[A-Za-z0-9._-]+$/.test(label)) { log('[weapon-glow] --label may hold letters, digits, dot, underscore and hyphen only'); return 2; }
   const deps = defaultDeps(log, { argv, attended: false });
   const scenario = deps.loadScenario(scenarioName);
@@ -137,7 +151,7 @@ export async function main(argv: string[]): Promise<number> {
       result.stateOff = await page.evaluate(stateJs); await shot('off.jpg');
       log(`[weapon-glow] on ${JSON.stringify(result.stateOn)} off ${JSON.stringify(result.stateOff)}`);
 
-      // B. the cost, interleaved
+      // B. the cost, interleaved (the `lights` effect only: see effectArgsRefusal)
       const cost = { on: { cpu: [] as number[], total: [] as number[] }, off: { cpu: [] as number[], total: [] as number[] } };
       for (let r = 0; r < rounds; r++) {
         for (const arm of (r % 2 === 0 ? ['on', 'off'] : ['off', 'on']) as Array<'on' | 'off'>) {
@@ -147,8 +161,10 @@ export async function main(argv: string[]): Promise<number> {
         }
       }
       const row = (a: { cpu: number[]; total: number[] }) => ({ n: a.cpu.length, cpuMedian: +median(a.cpu).toFixed(3), cpuP95: +p95(a.cpu).toFixed(3), totalMedian: +median(a.total).toFixed(3), totalP95: +p95(a.total).toFixed(3), syncMedian: +median(a.total.map((t, i) => t - a.cpu[i]!)).toFixed(3) });
-      result.cost = { on: row(cost.on), off: row(cost.off), note: 'cpu = sceneManager.render(); total = render + gl.finish(); sync = total - cpu, a GPU PROXY' };
-      log(`[weapon-glow] cost ${JSON.stringify(result.cost)}`);
+      if (effect === 'lights') {
+        result.cost = { on: row(cost.on), off: row(cost.off), note: 'cpu = sceneManager.render(); total = render + gl.finish(); sync = total - cpu, a GPU PROXY' };
+        log(`[weapon-glow] cost ${JSON.stringify(result.cost)}`);
+      }
 
       // C. the walk
       if (walk) {

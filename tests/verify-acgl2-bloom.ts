@@ -16,9 +16,10 @@ import {
   bloomBlurFragment, bloomBlurKernel, bloomCompositeFragment, bloomCompositeWeight, bloomLevelCount,
 } from '../packages/acgl2/src/shaders/bloom.js';
 import { GRADE_FRAGMENT, GRADE_SCENE_FRAGMENT, HDR_LIGHT_CEILING } from '../packages/acgl2/src/shaders/grade.js';
-import { BLOOM_IDLE_FRAMES, BLOOM_STAGE_ID, BLOOM_STAGE_ORDER, createBloomStage } from '../packages/acgl2/src/post/BloomStage.js';
+import { BLOOM_STAGE_ID, BLOOM_STAGE_ORDER, createBloomStage } from '../packages/acgl2/src/post/BloomStage.js';
 import { GRADE_STAGE_ID, GRADE_STAGE_ORDER, createGradeStage } from '../packages/acgl2/src/post/GradeStage.js';
 import { Acgl2, PostChain } from '../packages/acgl2/src/index.js';
+import { POST_IDLE_FRAMES } from '../packages/acgl2/src/post/PostChain.js';
 import { bloomRecord, createBloomRecord } from '../packages/world-geom/src/records/bloom.js';
 import { GFX_DEBUG_TOOLS, GFX_FEATURES, installEnhancedGraphics, type GfxDebugTools, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { NO_EFFECTS, type GfxController, type GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
@@ -224,6 +225,19 @@ describe('the stage on the instance\'s real post chain', () => {
     expect(fake.deleted('texture').length).toBeGreaterThan(dead);
     expect(fake.deleted('program').length).toBeGreaterThanOrEqual(5); // high pass, 3 blurs, composite
   });
+  it('a bloom that cannot be set up (the program will not link) turns itself off with ONE log line instead of throwing every frame; a lost context lets it try again', () => {
+    const fake = createFakeGl({ canvasSamples: 0, extensions: ['EXT_color_buffer_float'], failLink: true });
+    const logs: string[] = [];
+    const chain = new PostChain(fake.gl, { log: () => {} });
+    chain.register(createBloomStage(() => true, { log: (m) => logs.push(m) }));
+    const frame = (): void => { chain.active(); chain.begin(64, 32, false); chain.end(); };
+    expect(() => { for (let i = 0; i < 10; i++) frame(); }).not.toThrow();
+    expect(logs.length).toBe(1);
+    expect(logs[0]).toContain('bloom');
+    expect(chain.info().stages).toEqual([]); // from the frame after the failure on, the chain runs without it
+    chain.contextLost();
+    expect(chain.active()).toBe(true); // the stage is eligible again on the new context (and would log again if it failed again)
+  });
   it('idle release: the mips stay for the grace after the stage goes off (a sealed doorway does not reallocate), then are freed while the chain stays up for the grade; coming back reallocates once', () => {
     const { fake, a, frame, done } = make();
     try {
@@ -231,13 +245,13 @@ describe('the stage on the instance\'s real post chain', () => {
       frame(); frame();
       const textures = fake.created('texture').length;
       a.post.bloom = false;
-      for (let i = 0; i < BLOOM_IDLE_FRAMES - 2; i++) frame();
+      for (let i = 0; i < POST_IDLE_FRAMES - 2; i++) frame();
       a.post.bloom = true; frame(); // back inside the grace: nothing is made
       expect(fake.created('texture').length).toBe(textures);
       a.post.bloom = false;
       const dead = fake.deleted('texture').length;
-      for (let i = 0; i < BLOOM_IDLE_FRAMES + 2; i++) frame();
-      expect(fake.deleted('texture').length).toBeGreaterThanOrEqual(dead + 7 + 1); // the 7 mips and the scene-keeping target
+      for (let i = 0; i < POST_IDLE_FRAMES + 2; i++) frame();
+      expect(fake.deleted('texture').length).toBe(dead + 7); // the 7 mips; a marker-free frame never made the third target
       expect(a.post.info().sceneKept).toBe(false);
       expect(a.post.info().stages).toEqual([GRADE_STAGE_ID]); // the grade still runs
       a.post.bloom = true; frame();
@@ -285,6 +299,54 @@ describe('the scene the grade reads', () => {
       const scene = att.get(drawFb);
       expect(scene, 'the resolve target has a colour texture').toBeTruthy();
       expect(resolveTargets.has(scene), 'no stage draws into the scene texture').toBe(false);
+    } finally { done(); }
+  });
+  const liveTextures = (f: FakeGl): number => { const dead = new Set(f.deleted('texture')); return f.textures.filter((t) => !dead.has(t)).length; };
+  const run = (flags: { bloom?: boolean; grade?: boolean; identity?: boolean }, keepDepth: boolean) => {
+    const { fake, a, done } = make();
+    if (flags.bloom) a.post.bloom = true;
+    if (flags.grade) a.post.grade = true;
+    if (flags.identity) a.post.debug = 'identity';
+    for (let i = 0; i < 3; i++) { a.post.active(); a.post.begin(64, 32, keepDepth); a.post.end(); }
+    return { fake, a, done, textures: liveTextures(fake) };
+  };
+  it('the third target is made only when something writes the scene: bloom + grade with no marker depth is two stages ending on the canvas, so the scene texture is never a draw target and no third target exists', () => {
+    const lone = run({ bloom: true }, false), pair = run({ bloom: true, grade: true }, false);
+    try {
+      expect(pair.a.post.info().stages).toEqual([BLOOM_STAGE_ID, GRADE_STAGE_ID]);
+      expect(pair.a.post.info().sceneKept).toBe(false);
+      expect(pair.textures).toBe(lone.textures); // same live textures as bloom alone: A, B, depth, the 7 mips
+    } finally { lone.done(); pair.done(); }
+  });
+  it('with the markers\' depth wanted the third target exists (the last stage then writes a texture): one more live texture than the same chain without it, and the scene is still never drawn into', () => {
+    const without = run({ bloom: true, grade: true }, false), withDepth = run({ bloom: true, grade: true }, true);
+    try {
+      expect(withDepth.a.post.info().sceneKept).toBe(true);
+      expect(withDepth.textures).toBe(without.textures + 1);
+    } finally { without.done(); withDepth.done(); }
+  });
+  it('three stages (the identity debug stage, bloom, grade) keep the scene even without marker depth', () => {
+    const r = run({ identity: true, bloom: true, grade: true }, false);
+    try {
+      expect(r.a.post.info().stages).toEqual(['identity', BLOOM_STAGE_ID, GRADE_STAGE_ID]);
+      expect(r.a.post.info().sceneKept).toBe(true);
+    } finally { r.done(); }
+  });
+  it('a marker frame that goes away: the third target stays for the idle grace, then is freed (the chain and the bloom stay up)', () => {
+    const { fake, a, done } = make();
+    try {
+      a.post.bloom = true; a.post.grade = true;
+      const f = (kd: boolean): void => { a.post.active(); a.post.begin(64, 32, kd); a.post.end(); };
+      f(true); f(true);
+      const created = fake.created('texture').length;
+      for (let i = 0; i < 5; i++) f(false);
+      expect(fake.created('texture').length).toBe(created);
+      f(true); // markers back inside the grace: nothing is made
+      expect(fake.created('texture').length).toBe(created);
+      const dead = fake.deleted('texture').length;
+      for (let i = 0; i < POST_IDLE_FRAMES + 2; i++) f(false);
+      expect(fake.deleted('texture').length).toBe(dead + 1);
+      expect(a.post.info().sceneKept).toBe(false);
     } finally { done(); }
   });
   it('the same frame WITHOUT the bloom: the grade is the first stage, its program is the original one (no u_scene), and no third target exists', () => {

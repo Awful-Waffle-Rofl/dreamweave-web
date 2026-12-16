@@ -25,8 +25,8 @@ export const GRADE_SOURCE_RAMP = [1.32, 1.6] as const;
 const f = (v: number): string => (Number.isInteger(v) ? `${v}.0` : `${v}`);
 
 /** The grade fragment: reads `u_color` (unit 0) at its own pixel, writes the graded colour. Alpha is the input's, clamped to 0..1 (the canvas copy keeps it, an RGBA16F alpha can leave 0..1). */
-export const GRADE_FRAGMENT = `${GLSL_VERSION}${GLSL_PRECISION}uniform sampler2D u_color;
-uniform vec2 u_grade; // x = exposure, y = saturation (set once at link)
+export const gradeFragment = (withScene: boolean): string => `${GLSL_VERSION}${GLSL_PRECISION}uniform sampler2D u_color;
+${withScene ? 'uniform sampler2D u_scene; // the resolved world before any stage (unit 1)\n' : ''}uniform vec2 u_grade; // x = exposure, y = saturation (set once at link)
 out vec4 o_color;
 float shoulder1( float x ) {
   const float k = 0.75;
@@ -40,9 +40,9 @@ vec3 shoulder( vec3 x, float w ) {
 }
 void main() {
   vec4 s = texelFetch( u_color, ivec2( gl_FragCoord.xy ), 0 );
-  vec3 s0 = s.rgb;
+  vec3 s0 = ${withScene ? 'texelFetch( u_scene, ivec2( gl_FragCoord.xy ), 0 ).rgb' : 's.rgb'};
   float wSrc = smoothstep( ${f(GRADE_SOURCE_RAMP[0])}, ${f(GRADE_SOURCE_RAMP[1])}, max( max( s0.r, s0.g ), s0.b ) );
-  vec3 c = s0;
+  vec3 c = ${withScene ? 's.rgb' : 's0'};
   c *= u_grade.x;
   c = shoulder( c, wSrc );
   float lum = dot( c, vec3( 0.2126, 0.7152, 0.0722 ) );
@@ -59,19 +59,12 @@ void main() {
 }
 `;
 
+/** The grade as E5+E3 shipped it: `s0` is the picture itself. */
+export const GRADE_FRAGMENT = gradeFragment(false);
+
 /**
  * The grade for a frame where another stage (the bloom, E1) ran before it. The light-source restore must see the WORLD, not the bloomed picture: the old composite fetched `tScene`
  * (the scene target before any pass, `GfxPipeline.ts:156`, `SCENE_FETCH`) for `s0` while the stages worked on `tColor` (the last pass's output), so a flame core shows the scene's
  * clipped colour and only the halo around it is new. Same body as GRADE_FRAGMENT with `s0` read from `u_scene` (unit 1) and the graded colour `c` from `u_color`.
  */
-export const GRADE_SCENE_FRAGMENT = (() => {
-  const swap = (src: string, from: string, to: string): string => {
-    if (src.split(from).length !== 2) throw new Error(`acgl2 grade: the scene variant expects "${from}" exactly once`);
-    return src.replace(from, () => to);
-  };
-  let v = GRADE_FRAGMENT;
-  v = swap(v, 'uniform sampler2D u_color;', 'uniform sampler2D u_color;\nuniform sampler2D u_scene; // the resolved world before any stage (unit 1)');
-  v = swap(v, 'vec3 s0 = s.rgb;', 'vec3 s0 = texelFetch( u_scene, ivec2( gl_FragCoord.xy ), 0 ).rgb;');
-  v = swap(v, 'vec3 c = s0;', 'vec3 c = s.rgb;');
-  return v;
-})();
+export const GRADE_SCENE_FRAGMENT = gradeFragment(true);

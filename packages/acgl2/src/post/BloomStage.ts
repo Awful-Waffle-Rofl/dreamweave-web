@@ -14,6 +14,7 @@
  *
  * Off: not enabled means the chain never calls `render`, and `enabled()` is the stage's only cost (a flag read and a counter).
  */
+import { POST_IDLE_FRAMES } from './PostChain.js';
 import type { PostStage, PostStageContext } from './PostStage.js';
 import { compilePostProgram } from './shaders.js';
 import {
@@ -23,8 +24,6 @@ import {
 export const BLOOM_STAGE_ID = 'bloom';
 /** Run order: after the identity stage (0) and before the grade (1000). */
 export const BLOOM_STAGE_ORDER = 500;
-/** Frames without the stage enabled before its mip targets are freed (about 2 s at 60 fps; the chain's own idle grace). */
-export const BLOOM_IDLE_FRAMES = 120;
 
 interface Target { tex: WebGLTexture; fb: WebGLFramebuffer }
 interface Level {
@@ -53,12 +52,15 @@ export interface BloomStageInfo {
 
 export interface BloomStage extends PostStage { info(): BloomStageInfo }
 
-export function createBloomStage(flag: () => boolean, opts: { idleFrames?: number } = {}): BloomStage {
-  const idleFrames = opts.idleFrames ?? BLOOM_IDLE_FRAMES;
+export function createBloomStage(flag: () => boolean, opts: { idleFrames?: number; log?: (msg: string) => void } = {}): BloomStage {
+  const log = opts.log ?? ((m: string) => console.warn(m));
+  const idleFrames = opts.idleFrames ?? POST_IDLE_FRAMES;
   const nLevels = bloomLevelCount(BLOOM_LEVEL_WEIGHTS);
   let owner: WebGL2RenderingContext | null = null;
   let targets: Targets | null = null;
   let idle = 0;
+  /** Setting up the programs or targets threw (a shader that will not compile, a mip framebuffer that is not complete): the stage stays off, logged once, until the context is lost. */
+  let failed = false;
   let high: WebGLProgram | null = null;
   let blur: BlurProgram[] | null = null;
   let composite: WebGLProgram | null = null;
@@ -154,6 +156,7 @@ export function createBloomStage(flag: () => boolean, opts: { idleFrames?: numbe
     hdr: true,
     needsDepth: true, // the sky mask reads the scene depth
     enabled(): boolean {
+      if (failed) return false;
       if (flag()) { idle = 0; return true; }
       if (targets !== null && ++idle >= idleFrames) freeTargets();
       return false;
@@ -161,10 +164,18 @@ export function createBloomStage(flag: () => boolean, opts: { idleFrames?: numbe
     render(c: PostStageContext): void {
       const gl = c.gl;
       owner = gl;
-      if (high === null) compile(gl);
-      if (targets === null || targets.width !== c.width || targets.height !== c.height || targets.hdr !== c.hdr) {
+      try {
+        if (high === null) compile(gl);
+        if (targets === null || targets.width !== c.width || targets.height !== c.height || targets.hdr !== c.hdr) {
+          freeTargets();
+          targets = build(gl, c.width, c.height, c.hdr);
+        }
+      } catch (err) {
+        // Nothing has been drawn yet (this frame's output for the bloom's slot is the one frame that is wrong); from the next frame `enabled()` is false and the chain runs without it.
+        failed = true;
         freeTargets();
-        targets = build(gl, c.width, c.height, c.hdr);
+        log(`[acgl2] the bloom could not be set up (${err instanceof Error ? err.message : String(err)}): it is off until the context is rebuilt`);
+        return;
       }
       const t = targets, bl = blur!;
       // 1. the bright pass at half resolution: picture on unit 0, scene depth on unit 1
@@ -200,7 +211,7 @@ export function createBloomStage(flag: () => boolean, opts: { idleFrames?: numbe
       c.drawFullscreen();
       for (let i = 0; i < t.levels.length; i++) bindOn(gl, 1 + i, null);
     },
-    contextLost(): void { targets = null; high = null; blur = null; composite = null; owner = null; idle = 0; },
+    contextLost(): void { failed = false; targets = null; high = null; blur = null; composite = null; owner = null; idle = 0; },
     release(): void {
       freeTargets();
       const gl = owner;

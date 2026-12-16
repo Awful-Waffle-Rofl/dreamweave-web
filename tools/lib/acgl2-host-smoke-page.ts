@@ -313,35 +313,36 @@ try {
       frameAa(); const ldr = readAa(); e2('ldr frame');
       results.push(chk(`control: without the HDR ask the same two stages clamp between them (scene format ${chain.info().format})`, ldr, [['the fog clear, clamped at 1 then halved', 25, 48, [127, 127, 127]]]));
       up2(); down2(); hdrOn = false; markersOn = true;
+      // The CPU transcription of the old composite's grade (`s0` = the scene the light-source restore reads, `c0` = the colour being graded: the same value unless a stage ran before the grade).
+      const old = (c0: number[], px: number, py: number, s0: number[] = c0): number[] => {
+        const sm = (e0: number, e1: number, x: number): number => { const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
+        const sh1 = (x: number): number => { const k = 0.75; return x <= k ? x : k + (1 - k) * (1 - Math.exp(-(x - k) / (1 - k))); };
+        const wSrc = sm(1.32, 1.6, Math.max(...s0));
+        let c = c0.map((v) => v * 1.0);
+        c = c.map((v) => Math.min(v, 6e4));
+        const m = Math.max(...c);
+        const hue = m <= 0.75 ? c : c.map((v) => v * (sh1(m) / m));
+        c = hue.map((h, i) => h + (Math.min(c[i], 1) - h) * wSrc);
+        const lum = (v: number[]): number => v[0] * 0.2126 + v[1] * 0.7152 + v[2] * 0.0722;
+        const l0 = lum(c);
+        c = c.map((v) => Math.max(l0 + (v - l0) * 1.15, 0));
+        c = c.map((v) => Math.min(1, Math.max(0, v)));
+        c = c.map((v) => v + (v * v * (3 - 2 * v) - v) * 0.22);
+        const lw = lum(c);
+        const t = sm(0.15, 0.75, lw);
+        const cool = [0.97, 0.99, 1.04], warm = [1.025, 1.01, 0.98];
+        c = c.map((v, i) => v * (cool[i] + (warm[i] - cool[i]) * t));
+        const qx = (px + 0.5) / PW - 0.5, qy = (py + 0.5) / PW - 0.5;
+        c = c.map((v) => v * (1 - 0.22 * (qx * qx + qy * qy)));
+        c = c.map((v) => Math.min(1, Math.max(0, v)));
+        if (wSrc > 0) c = c.map((v, i) => v + (Math.min(s0[i], 1) - v) * wSrc);
+        return c.map((v) => v * 255);
+      };
       // 6. E3, the colour grade stage on a real driver: flat patches at float values (RGBA16F keeps the ones above 1) through the BUILT-IN grade stage, compared with a CPU reference
       //    transcribed from the OLD three.js GLSL (look/grade.ts:17-40 and GfxPipeline.ts:172-200 at 95ea11c5), not from the new shader. Four patches over the 0.75 fog clear.
       {
         const grade = createGradeStage(() => true);
         const removeGrade = chain.register(grade);
-        const old = (s0: number[], px: number, py: number): number[] => {
-          const sm = (e0: number, e1: number, x: number): number => { const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
-          const sh1 = (x: number): number => { const k = 0.75; return x <= k ? x : k + (1 - k) * (1 - Math.exp(-(x - k) / (1 - k))); };
-          const wSrc = sm(1.32, 1.6, Math.max(...s0));
-          let c = s0.map((v) => v * 1.0);
-          c = c.map((v) => Math.min(v, 6e4));
-          const m = Math.max(...c);
-          const hue = m <= 0.75 ? c : c.map((v) => v * (sh1(m) / m));
-          c = hue.map((h, i) => h + (Math.min(c[i], 1) - h) * wSrc);
-          const lum = (v: number[]): number => v[0] * 0.2126 + v[1] * 0.7152 + v[2] * 0.0722;
-          const l0 = lum(c);
-          c = c.map((v) => Math.max(l0 + (v - l0) * 1.15, 0));
-          c = c.map((v) => Math.min(1, Math.max(0, v)));
-          c = c.map((v) => v + (v * v * (3 - 2 * v) - v) * 0.22);
-          const lw = lum(c);
-          const t = sm(0.15, 0.75, lw);
-          const cool = [0.97, 0.99, 1.04], warm = [1.025, 1.01, 0.98];
-          c = c.map((v, i) => v * (cool[i] + (warm[i] - cool[i]) * t));
-          const qx = (px + 0.5) / PW - 0.5, qy = (py + 0.5) / PW - 0.5;
-          c = c.map((v) => v * (1 - 0.22 * (qx * qx + qy * qy)));
-          c = c.map((v) => Math.min(1, Math.max(0, v)));
-          if (wSrc > 0) c = c.map((v, i) => v + (Math.min(s0[i], 1) - v) * wSrc);
-          return c.map((v) => v * 255);
-        };
         // NDC quads on a 64 px canvas: pixel centres (8, 8), (24, 8), (40, 8), (56, 8) in 8x8-pixel patches along the bottom row
         const cols = [[0.5, 0.5, 0.5], [1.3, 1.25, 1.1], [2.0, 1.8, 0.5], [0.8, 0.3, 0.2]];
         patches = cols.map((rgb, i) => ({ x0: -1 + i * 0.5, y0: -1, x1: -0.5 + i * 0.5, y1: -0.75, rgb }));
@@ -452,6 +453,42 @@ try {
         results.push(chk('control: the same patch WITH depth is an object and blooms (CPU reference)', obj.got, obj.layout));
         const skyHalo = pxAa(skyRun.got, 20, 28)[0], objHalo = pxAa(obj.got, 20, 28)[0];
         results.push({ name: 'control: the sky patch and the object patch differ at the halo probe by more than the tolerance (the mask is what keeps the sky dark)', ok: objHalo - skyHalo > 8, samples: [], note: `sky ${skyHalo}, object ${objHalo}` });
+        // 8. the bloom AND the grade in one chain on a real driver (the `needsScene` path: the grade's second program reads the scene on unit 1 while a different texture is the framebuffer
+        //    attachment, and the chain keeps the scene out of the ping-pong pair). A 16 x 16 px hot patch (4, 3, 2) over the 0.75 clear. The expected picture is the CPU grade of the CPU bloomed
+        //    colour with the light-source restore reading the pre-bloom scene. Run twice: without the markers' depth (two stages, the grade draws straight onto the canvas, no third target) and with it
+        //    (the grade writes a texture, the third target exists).
+        {
+          const grade2 = createGradeStage(() => true);
+          const removeGrade2 = chain.register(grade2);
+          const big: Patch = { x0: -0.5, y0: -0.5, x1: 0.0, y1: 0.0, rgb: [4.0, 3.0, 2.0] }; // pixels 16..31 x 16..31
+          const sceneAt = (x: number, y: number): number[] => (x >= 16 && x < 32 && y >= 16 && y < 32 ? [4.0, 3.0, 2.0] : [0.75, 0.75, 0.75]);
+          const probes8: Array<[string, number, number]> = [['inside the flame', 24, 24], ['1 px outside', 15, 24], ['3 px outside', 13, 24], ['8 px outside', 8, 24], ['the far corner', 60, 60]];
+          const sat = (v: number[]): number[] => (hasFloat ? v : v.map((q) => Math.min(1, q))); // an RGBA8 scene target clamps the bloomed colour before the grade sees it
+          const wsrcOf = (v: number[]): number => { const t = Math.min(1, Math.max(0, (Math.max(...v) - 1.32) / (1.6 - 1.32))); return t * t * (3 - 2 * t); };
+          for (const withMarkers of [false, true]) {
+            const tag = withMarkers ? 'with the markers\' depth (the grade writes a texture, third target)' : 'without markers (the grade draws onto the canvas, no third target)';
+            patches = [{ ...big }]; markersOn = withMarkers;
+            frameAa(); const both = readAa(); e2(`bloom + grade frame ${tag}`);
+            const ref = reference([big]);
+            const bloomed = (x: number, y: number): number[] => [0, 1, 2].map((c) => ref[(y * PW + x) * 3 + c]);
+            const expectAt = (x: number, y: number): Rgb => old(sat(bloomed(x, y)), x, y, sceneAt(x, y)).map((v) => Math.round(v)) as Rgb;
+            const layout8: Array<[string, number, number, Rgb]> = probes8.map(([n, x, y]) => [n, x, y, expectAt(x, y)]);
+            results.push(chk(`bloom + grade on a real driver, ${tag}: the graded picture matches the CPU grade of the CPU bloom with the restore reading the pre-bloom scene`, both, layout8));
+            const info8 = chain.info();
+            results.push({ name: `bloom + grade ${tag}: the chain runs bloom then grade, and the scene-keeping third target exists exactly when the markers' depth is carried`, ok: info8.stages.join(',') === 'bloom,grade' && info8.sceneKept === withMarkers, samples: [], note: JSON.stringify({ stages: info8.stages, sceneKept: info8.sceneKept }) });
+            // the flame core is the bloom-off grade (the restore reads the SCENE, not the bloomed picture)
+            const core = pxAa(both, 24, 24).slice(0, 3), coreOff = old([4.0, 3.0, 2.0], 24, 24).map((v) => Math.round(v));
+            results.push({ name: `bloom + grade ${tag}: the flame core equals the bloom-off grade of the same scene`, ok: core.every((v, i) => Math.abs(v - coreOff[i]) <= 2), samples: [], note: `core ${core} vs bloom-off ${coreOff}` });
+            // controls that make the check above able to fail: the 1 px probe sits in a halo bright enough that a restore reading the BLOOMED picture would saturate (wSrc), and it
+            // really differs from the bloom-off grade of the plain clear
+            const near = bloomed(15, 24);
+            const offNear = old([0.75, 0.75, 0.75], 15, 24).map((v) => Math.round(v));
+            const gotNear = pxAa(both, 15, 24).slice(0, 3);
+            results.push({ name: `control (${tag}): the 1 px halo pixel is bright enough that reading the bloomed picture for the restore would change it (restore weight of the bloomed colour >= 0.5; the scene's is 0)`, ok: wsrcOf(sat(near)) >= 0.5 && wsrcOf(sceneAt(15, 24)) === 0, samples: [], note: `bloomed ${near.map((v) => v.toFixed(2))}, wSrc ${wsrcOf(sat(near)).toFixed(2)}` });
+            results.push({ name: `control (${tag}): the halo pixel differs from the bloom-off grade of the plain clear by more than the tolerance`, ok: Math.max(...gotNear.map((v, i) => Math.abs(v - offNear[i]))) > 8, samples: [], note: `got ${gotNear} vs bloom-off ${offNear}` });
+          }
+          removeGrade2(); grade2.release?.();
+        }
         patches = null; removeBloom(); markersOn = true;
         bloom.release?.();
       }

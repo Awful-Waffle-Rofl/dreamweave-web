@@ -75,7 +75,7 @@ export interface PostChainInfo {
   stages: string[];
   /** Whether the scene depth is resolved into a texture. */
   depthTexture: boolean;
-  /** A third colour target is held so a stage can read the scene after another stage ran (a bloom before the grade). */
+  /** The scene is kept in a third colour target this frame so a stage can read it after another stage ran (a bloom before the grade, and either three stages or the markers' depth copy). */
   sceneKept: boolean;
   /** Frames drawn through the chain, and fullscreen passes run in the last of them (stages + composite). */
   frames: number;
@@ -123,9 +123,15 @@ export class PostChain implements PostFrameApi {
   private enabledN = 0;
   private wantHdr = false;
   private wantDepth = false;
-  /** An enabled stage after the first reads the scene (`needsScene`): the resolved world is kept out of the ping-pong pair, in `extra`. */
+  /** An enabled stage after the first reads the scene (`needsScene`). */
   private wantScene = false;
-  /** The third colour target, made while `wantScene` and freed after `idleFrames` frames without it. */
+  /**
+   * The resolved world must survive in a third target THIS frame: a stage reads it and the two-texture ping-pong would write it first. That is so when three or more stages run, or when the
+   * last stage is not drawn straight onto the canvas (the markers want the scene depth carried, `keepDepth`, so the copy runs and the last stage writes a texture). With two stages and a
+   * `direct` last one the scene texture is never written (stage 0 writes B, stage 1 writes the canvas), so no third target is made. Set in `begin()`, read in `end()` and `info()`.
+   */
+  private keepScene = false;
+  /** The third colour target, made while `keepScene` and freed after `idleFrames` frames without it. */
   private extra: Extra | null = null;
   private extraIdle = 0;
   private keepDepth = false;
@@ -198,8 +204,7 @@ export class PostChain implements PostFrameApi {
     this.wantHdr = on && hdr;
     this.wantDepth = on && depth;
     this.wantScene = on && scene;
-    if (this.wantScene) this.extraIdle = 0;
-    else if (this.extra !== null && ++this.extraIdle >= this.idleFrames) this.freeExtra(); // a bloom that flips off at a doorway keeps its third target for the grace
+    this.keepScene = false; // `begin()` decides it (it knows `keepDepth`)
     if (on) { this.idle = 0; return true; }
     if (this.gpu !== null && ++this.idle >= this.idleFrames) this.release();
     return false;
@@ -218,7 +223,10 @@ export class PostChain implements PostFrameApi {
       if (g !== null) this.freeTargets();
       g = this.buildWithFallback(width, height, format, depthTexture);
     }
-    if (this.wantScene) this.ensureExtra(g);
+    const last = this.enabledN > 0 ? this.enabledStages[this.enabledN - 1] : null;
+    this.keepScene = this.wantScene && (this.enabledN > 2 || !(last !== null && last.direct === true && !(keepDepth && g.depthTex !== null)));
+    if (this.keepScene) { this.extraIdle = 0; this.ensureExtra(g); }
+    else if (this.extra !== null && ++this.extraIdle >= this.idleFrames) this.freeExtra(); // a marker flipping on and off keeps its third target for the grace
     return g.sceneFb;
   }
 
@@ -245,7 +253,7 @@ export class PostChain implements PostFrameApi {
     let cur = g.texA, nextIsB = true, passes = 0;
     const en = this.enabledStages, nEn = this.enabledN;
     // The ping-pong pair is B then A, or B then the extra target while a stage reads the scene (texA, which holds it, is then never written after the resolve).
-    const keep = this.wantScene && this.extra !== null;
+    const keep = this.keepScene && this.extra !== null;
     const ex = this.extra;
     c.scene = g.texA;
     // A final stage that declared `direct` writes onto the default framebuffer itself and the composite copy is skipped, unless the markers need the scene depth carried onto the canvas.
@@ -323,7 +331,7 @@ export class PostChain implements PostFrameApi {
     const g = this.gpu;
     return {
       active: this.enabledN > 0 || this.debug !== 'none', format: g ? g.format : null, samples: g ? g.samples : null, width: g ? g.width : 0, height: g ? g.height : 0,
-      stages: this.enabledStages.slice(0, this.enabledN).map((s) => s.id), depthTexture: g ? g.depthTexture : false, sceneKept: this.extra !== null, frames: this.frames, lastPasses: this.lastPasses,
+      stages: this.enabledStages.slice(0, this.enabledN).map((s) => s.id), depthTexture: g ? g.depthTexture : false, sceneKept: this.keepScene, frames: this.frames, lastPasses: this.lastPasses,
     };
   }
 
