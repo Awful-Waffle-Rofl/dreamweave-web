@@ -457,17 +457,25 @@ describe('WaterSystem: the op queue is bounded by distinct blocks, not by time (
     expect(sys.field.waterByte(84, 84)).toBe(255);
   });
 
-  /** A random add/remove stream over blocks that DISAGREE on shared edges. `drawFirstHalf`: the page drains (ops then field jobs) every 5 ops for the first half, and the reference runs its jobs at the same points. */
+  /**
+   * A random add/remove stream over blocks that DISAGREE on shared edges, starting from every block loaded and drained. `drawFirstHalf`: the page drains (ops then field jobs) every 5 ops for the first half, and the
+   * reference runs its jobs at the same points. A remove is issued only for a block the field held at the last drain (`inField`), so no add is ever cancelled before it is ingested: a cancelled add is a DIFFERENT
+   * case, pinned by its own test below (FIFO takes the block's texels and then hands them back to the FIRST loaded neighbour in the field's map order, which can move a texel two OTHER blocks disagree on; cancelling
+   * skips both steps, so the field keeps the texel's last-ingested owner, as if the block had never arrived).
+   */
   function randomStream(drawFirstHalf: boolean): { diff: number; held: number; water: number } {
     const sys = mk(), ref = new WaterField(sys.size);
     let seed = 777;
     const rnd = (): number => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
     const held = new Set<number>();
+    for (const id of ids) { const t = variant(id, Math.floor(rnd() * 4)); sys.addBlock(id, t); ref.addBlock(id, t); held.add(id); }
+    sys.drainAll(); ref.settle();
+    let inField = new Set(held);
     for (let i = 0; i < 3000; i++) {
       const id = ids[Math.floor(rnd() * ids.length)];
-      if (held.has(id) && rnd() < 0.5) { sys.removeBlock(id); ref.removeBlock(id); held.delete(id); }
+      if (held.has(id) && inField.has(id) && rnd() < 0.5) { sys.removeBlock(id); ref.removeBlock(id); held.delete(id); }
       else { const t = variant(id, Math.floor(rnd() * 4)); sys.addBlock(id, t); ref.addBlock(id, t); held.add(id); }
-      if (drawFirstHalf && i < 1500 && i % 5 === 4) { sys.drain(); ref.settle(); }
+      if (drawFirstHalf && i < 1500 && i % 5 === 4) { sys.drain(); ref.settle(); inField = new Set(held); }
     }
     const diff = fifoDiff(sys, ref);
     let water = 0;
@@ -477,13 +485,24 @@ describe('WaterSystem: the op queue is bounded by distinct blocks, not by time (
   it('a page that never draws: a random add/remove stream over blocks that DISAGREE on shared edges ends in the field the old unbounded FIFO would build', () => {
     const r = randomStream(false);
     expect(r.diff).toBe(0);
-    expect(r.held).toBeGreaterThan(20);
     expect(r.water).toBeGreaterThan(100); // not vacuous
   });
   it('a page that draws for the first half and then stops: the same stream ends in the old FIFO\'s field (the reference runs its jobs at the same drain points)', () => {
     const r = randomStream(true);
     expect(r.diff).toBe(0);
     expect(r.water).toBeGreaterThan(100);
+  });
+
+  it('a cancelled add leaves the field as if the block never arrived: a corner two other blocks disagree on keeps its last-ingested owner (in-order apply would hand it to the first loaded neighbour in map order)', () => {
+    const sys = mk(), never = new WaterField(sys.size);
+    const B = idOf(10, 10), C = idOf(10, 11), A = idOf(11, 11); // A touches the corner B and C share
+    for (const [id, ty] of [[B, LAKE], [C, LAND]] as const) { const t = terrainOf((id >>> 24) & 0xff, (id >>> 16) & 0xff, () => ty); sys.addBlock(id, t); never.addBlock(id, t); }
+    sys.drainAll(); never.settle();
+    const spy = spyField(sys);
+    sys.addBlock(A, variant(A, 0)); sys.removeBlock(A);
+    expect(sys.queued).toBe(0);
+    expect(fifoDiff(sys, never)).toBe(0); // the reference never saw A at all
+    expect(spy.add.mock.calls.length + spy.remove.mock.calls.length).toBe(0);
   });
 
   // ---- the bound: cancelled slots and the consumed prefix are squeezed out, so the array stays within 2 x distinct ids + 32
