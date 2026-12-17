@@ -89,9 +89,18 @@ export type Action =
   /**
    * Strict only. Fight `creature` and loot `item` (a wcid) from its corpses until the item is held or `cap` kills have been tried. Defined once, here.
    * `cap` is `lootCap(chance)`: 3 for a sure drop, else `max(12, ceil(3 / chance))`, 12 when the playbook has no chance.
+   * `candidates` (two or more, ABSENT for the usual one-source shape): the item has several corpse-drop creatures and the plan's `navto npc W1,W2,..` lets the
+   * SERVER pick the one whose copy is closest by route (it replies `wcid=<picked>`). Here `creature` is only the first candidate and `cap` the largest cap (the
+   * guide's time budget); the executor narrows both to the candidate the navto reply named, and fails the step when the reply names none.
    */
-  | { kind: 'fightLoot'; creature: number; item: number; cap: number }
+  | { kind: 'fightLoot'; creature: number; item: number; cap: number; candidates?: LootCandidate[] }
   | { kind: 'wait'; ms: number };
+
+/** One creature that drops a looted item, with the kill cap `lootCap` gives for ITS chance. */
+export interface LootCandidate {
+  creature: number;
+  cap: number;
+}
 
 export type Assertion =
   | { kind: 'none' }
@@ -206,6 +215,9 @@ export const SUBSTEP_WAIT_MS = 1500;
 
 /** Strict: the kill cap of a `fightLoot` when the playbook gives no drop chance. */
 export const LOOT_CAP_DEFAULT = 12;
+
+/** The most wcids one `navto npc W1,W2,..` takes (the server refuses a longer list). */
+export const MAX_NAVTO_WCIDS = 8;
 
 /** Strict: the `create` destinations (ACE `DestinationType`) that put the item in the killer's reach from a corpse: 8, 9 and 10 (design, step 4 acquire rule 2). */
 export const CORPSE_DESTINATIONS: ReadonlySet<number> = new Set([8, 9, 10]);
@@ -498,7 +510,8 @@ interface Acquired {
 /**
  * Strict: plan getting `n` of item `wcid` into the pack by a path a player can take. In order:
  *  1. the pack already holds it (the setup or an earlier step): nothing to do;
- *  2. a `create` source from a creature whose destination is 8, 9 or 10: walk to the creature, `fightLoot` (cap `lootCap(chance)`);
+ *  2. a `create` source from a creature whose destination is 8, 9 or 10: walk to the creature, `fightLoot` (cap `lootCap(chance)`); with two or more different
+ *     such creatures ONE `navto npc W1,W2,..` lets the server pick the closest by route, and the `fightLoot` carries `candidates` (resolved at run time);
  *  3. a placed or generated source: walk to the item and pick it up;
  *  4. a `give:<npc>` source: only usable when the item is already held (rule 1), so it is a gap here;
  *  5. the playbook knows NO source at all: the item is given in SETUP (`setup`), so it is in the pack when the step runs;
@@ -510,7 +523,19 @@ function acquire(ctx: Ctx, wcid: number, n = 1): Acquired {
   const label = `item ${wcid}${target(ctx.pb, wcid).name ? ` "${target(ctx.pb, wcid).name}"` : ''}`;
   if (n > 1) return { actions: [], held: false, gap: `${label}: strict plans acquire one at a time, ${n} wanted` };
   const sources = ctx.pb.items?.[String(wcid)] ?? [];
-  const drop = sources.find((s) => s.kind === 'create' && typeof s.source === 'number' && typeof s.destination === 'number' && CORPSE_DESTINATIONS.has(s.destination));
+  const drops = sources.filter((s) => s.kind === 'create' && typeof s.source === 'number' && typeof s.destination === 'number' && CORPSE_DESTINATIONS.has(s.destination));
+  const drop = drops[0];
+  // Several different droppers: the creature is the server's choice (`navto npc W1,W2` picks the copy with the cheapest route and replies `wcid=`), not the
+  // first in playbook order, which can spawn only in landblocks far from the player (Bellows 12710, TrainingAcademy: 12703 only in 0x0363-0x0368).
+  const candidates: LootCandidate[] = [];
+  for (const d of drops) if (!candidates.some((c) => c.creature === d.source)) candidates.push({ creature: d.source as number, cap: lootCap(d.chance) });
+  if (candidates.length > MAX_NAVTO_WCIDS) candidates.length = MAX_NAVTO_WCIDS;
+  if (candidates.length >= 2) {
+    return {
+      actions: [...navtoTravel(`npc ${candidates.map((c) => c.creature).join(',')}`), { kind: 'fightLoot', creature: candidates[0].creature, item: wcid, cap: Math.max(...candidates.map((c) => c.cap)), candidates }],
+      held: false, gap: null,
+    };
+  }
   if (drop !== undefined) {
     const creature = drop.source as number;
     return { actions: [...navtoTravel(`npc ${creature}`), { kind: 'fightLoot', creature, item: wcid, cap: lootCap(drop.chance) }], held: false, gap: null };
@@ -987,6 +1012,7 @@ export function describeAction(a: Action): string {
     case 'fight':
       return `fight ${a.creature} x${a.count}`;
     case 'fightLoot':
+      if (a.candidates !== undefined) return `fightLoot one of ${a.candidates.map((c) => c.creature).join(', ')} for ${a.item} (cap ${a.candidates.map((c) => c.cap).join(' | ')} by the picked one)`;
       return `fightLoot ${a.creature} for ${a.item} (cap ${a.cap})`;
     case 'agent': {
       if (a.op === 'travel') return a.fallback === undefined ? `agent travel (${a.timeoutMs}ms)` : `agent travel (${a.timeoutMs}ms) [fallback: ${describeAction(a.fallback)}]`;
