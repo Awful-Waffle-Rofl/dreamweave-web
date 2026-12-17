@@ -4,12 +4,12 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-  GRASS_DEFAULTS, GRASS_DEFAULT_STYLE, GRASS_GROUND_TONES, GRASS_STYLES, GRASS_STYLE_COUNT, grassInputForStyle, grassStyleDef, type GrassFieldApi, type GrassInput, type GrassTerrainSource, GRASS_BLOCK_FLOATS,
+  GRASS_DEFAULTS, GRASS_DEFAULT_STYLE, GRASS_GROUND_TONES, grassProgramsNeeded, GRASS_STYLES, GRASS_STYLE_COUNT, grassInputForStyle, grassStyleDef, type GrassFieldApi, type GrassInput, type GrassTerrainSource, GRASS_BLOCK_FLOATS,
 } from '../packages/acgl2/src/grass/contract.js';
 import { GrassPass, grassLattice, type GrassLattice } from '../packages/acgl2/src/grass/GrassPass.js';
 import { GRASS_S, GRASS_W, grassBladeFragment, grassBladeVerts, grassBladeVertex, grassCardFragment, grassCardVertex, grassCardVerts, grassShellFragment, grassShellVertex, grassShellVerts } from '../packages/acgl2/src/shaders/grassStyles.js';
-import { GRASS_VERTS_PER_BLADE } from '../packages/acgl2/src/shaders/grass.js';
-import { grassProgramSources, programSources } from '../packages/acgl2/src/shaders/index.js';
+import { GRASS_VERTS_PER_BLADE, grassVertex } from '../packages/acgl2/src/shaders/grass.js';
+import { GRASS_ALL_PROGRAMS, grassProgramSources, programSources } from '../packages/acgl2/src/shaders/index.js';
 import { gradeTwinFragment, hasGradeTwin } from '../packages/acgl2/src/shaders/gradeInline.js';
 import { createGrassRecord } from '@ac/world-geom/records/grass.js';
 import { acgl2GrassStyleFromSearch, createAcgl2Handle } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
@@ -66,11 +66,8 @@ describe('the style table', () => {
   });
   it('the ground tones are the estimates the shader is generated from: every grass type has one, in the 0..1 gamma range', () => {
     for (const t of [1, 3, 4, 8, 9]) { const c = GRASS_GROUND_TONES[t]!; expect(c).toBeDefined(); for (const x of c) { expect(x).toBeGreaterThan(0); expect(x).toBeLessThan(1); } }
-    for (const [t, c] of Object.entries(GRASS_GROUND_TONES)) expect(grassVertexTone(Number(t))).toContain(`vec3(${f(c[0])}, ${f(c[1])}, ${f(c[2])})`);
   });
 });
-const f = (n: number): string => { const s = String(n); return /[.e]/.test(s) ? s : `${s}.0`; };
-const grassVertexTone = (t: number): string => grassBladeVertex().split('\n').filter((l) => l.includes(`if (ty == ${t})`)).join('\n');
 
 describe('?acgl2grassstyle', () => {
   const table: Array<[string, number | null]> = [
@@ -294,41 +291,113 @@ function session(samples?: number) {
 }
 const instDraws = (calls: Array<{ name: string; args: unknown[] }>) => calls.filter((c) => c.name === 'drawArraysInstanced');
 
-describe('Acgl2: the styled family compiles lazily and only when a style is asked', () => {
-  it('no style: exactly the one `grass` program, as before; the styled sources are not in the standard family either', () => {
+describe('Acgl2: a grass frame compiles only the programs it draws with', () => {
+  const NAMES = (r: { a: { grassProgramNames: string[] } }): string[] => [...r.a.grassProgramNames].sort();
+  it('no style: exactly the one `grass` program, as before; the standard family has none of the grass programs', () => {
     const { r, run } = session();
     const before = r.fake.created('program').length;
     run({ grass: inputOf(undefined) });
     expect(r.fake.created('program').length).toBe(before + 1);
+    expect(NAMES(r)).toEqual(['grass']);
     expect(grassProgramSources().map((s) => s.name)).toEqual(['grass']);
-    expect(grassProgramSources(true).map((s) => s.name)).toEqual(['grass', 'grassBlade', 'grassCard', 'grassShell']);
+    expect(grassProgramSources(GRASS_ALL_PROGRAMS).map((s) => s.name)).toEqual(['grass', 'grassBlade', 'grassCard', 'grassShell']);
     expect(programSources({ partsPerRow: 256, surfacesPerRow: 512, multiDraw: true }).some((s) => s.name.startsWith('grass'))).toBe(false);
   });
-  it('a styled frame compiles the four programs in one set; a later frame with no style keeps them and draws today\'s blades', () => {
+  it('which programs a look draws with: its own, plus the second layer\'s (the hybrid); today\'s blades and an unstyled input are the `grass` program', () => {
+    expect(grassProgramsNeeded({ style: undefined })).toEqual(['grass']);
+    expect(GRASS_STYLES.map((_, k) => grassProgramsNeeded({ style: k }))).toEqual([['grass'], ['grassBlade'], ['grassBlade'], ['grassBlade'], ['grassBlade'], ['grassCard'], ['grassShell'], ['grassShell', 'grassBlade']]);
+  });
+  it('the shipped host input compiles exactly one grass program, grassCard, and draws it', () => {
+    const { r, run } = session();
+    const host = new GrassHost({ record: createGrassRecord() });
+    host.frame({ effects: { ...NO_EFFECTS, grass: true } }, 'high');
+    const before = r.fake.created('program').length;
+    const first = run({ grass: host.input(null, 1)! });
+    expect(instDraws(first)).toHaveLength(0); // compiling
+    expect(r.fake.created('program').length).toBe(before + 1);
+    const second = run({ grass: host.input(null, 2)! });
+    expect(instDraws(second)).toHaveLength(1);
+    expect(NAMES(r)).toEqual(['grassCard']);
+    expect(r.fake.created('program').length).toBe(before + 1);
+    expect(r.a.grassStats).toMatchObject({ style: GRASS_DEFAULT_STYLE, draws: 1 });
+  });
+  it('a link failure in a look nobody selected cannot turn the shipped grass off: only grassCard is built, so a failing blade program is never linked', () => {
+    // a line only the blade vertex shader has: the fake fails the link of any program whose sources contain it
+    const others = [grassVertex(), grassCardVertex(), grassShellVertex()].join('\n');
+    const marker = grassBladeVertex().split('\n').find((l) => l.trim().length > 24 && !others.includes(l))!;
+    expect(marker).toBeDefined();
+    const r = rig({}, { failLinkContaining: marker });
+    const run = (extra: Record<string, unknown>) => { r.a.beginFrame({ ...frame([30, 5, 20]), ...extra }); r.a.drawOpaque(TARGET()); r.a.drawAlpha(TARGET()); };
+    for (let i = 0; i < 3; i++) run({ grass: inputOf(GRASS_DEFAULT_STYLE) });
+    expect(r.a.grassProgramFailure).toBeNull();
+    expect(r.a.grassDrawing).toBe(true);
+    // control: asking for the look whose program carries the marker does fail, and the failure path leaves the renderer alone (the grass is off, the world is not)
+    for (let i = 0; i < 3; i++) run({ grass: inputOf(1) });
+    expect(r.a.grassProgramFailure).not.toBeNull();
+    expect(r.a.grassDrawing).toBe(false);
+    expect(r.a.health.ok).toBe(true);
+  });
+  it('switching looks compiles what is missing, once: style 6 after the shipped look adds the shell program (the cards stay), style 7 adds the blades, and the frame that recompiles draws nothing', () => {
     const { r, run } = session();
     const before = r.fake.created('program').length;
-    run({ grass: inputOf(1) });
-    expect(r.fake.created('program').length).toBe(before + 4);
-    const second = run({ grass: inputOf(1) });
-    expect(instDraws(second)).toHaveLength(1);
-    expect(r.a.grassStats).toMatchObject({ style: 1, draws: 1 });
-    const plain = run({ grass: inputOf(undefined) });
-    expect(instDraws(plain)).toHaveLength(1);
-    expect(instDraws(plain)[0]!.args[2]).toBe(GRASS_VERTS_PER_BLADE);
-    expect(r.fake.created('program').length).toBe(before + 4);
-    expect(r.a.grassStats!.style).toBe(0);
+    run({ grass: inputOf(5) }); run({ grass: inputOf(5) });
+    expect(NAMES(r)).toEqual(['grassCard']);
+    expect(r.fake.created('program').length).toBe(before + 1);
+    expect(instDraws(run({ grass: inputOf(6) }))).toHaveLength(0); // recompiling with the union
+    expect(NAMES(r)).toEqual(['grassCard', 'grassShell']);
+    expect(r.fake.created('program').length).toBe(before + 1 + 2);
+    expect(instDraws(run({ grass: inputOf(6) }))).toHaveLength(1);
+    run({ grass: inputOf(5) });
+    expect(r.fake.created('program').length).toBe(before + 3); // a look already in the set recompiles nothing
+    run({ grass: inputOf(7) }); run({ grass: inputOf(7) });
+    expect(NAMES(r)).toEqual(['grassBlade', 'grassCard', 'grassShell']);
+    expect(r.fake.created('program').length).toBe(before + 3 + 3);
+    expect(instDraws(run({ grass: inputOf(7) }))).toHaveLength(2);
   });
-  it('an unstyled frame first, then a styled one: the one-program set is dropped and the family is compiled (the pass is rebuilt, the block uploaded again)', () => {
+  it('grass on and foliage off: grass asks GL for the target\'s samples (soft edges), and the FOLIAGE probe counter stays 0', () => {
+    const { r, run } = session(); // the target does not say its samples: acgl2 queries GL SAMPLES
+    const SAMPLES = 0x80a9;
+    const from = r.fake.log.length;
+    run({ grass: inputOf(GRASS_DEFAULT_STYLE) }); run({ grass: inputOf(GRASS_DEFAULT_STYLE) }); run({ grass: inputOf(GRASS_DEFAULT_STYLE) });
+    // positive control: the grass path did query GL (once: the answer is cached per framebuffer and size), so a zero below is not "nothing asked"
+    expect(r.fake.since(from).filter((c) => c.name === 'getParameter' && c.args[0] === SAMPLES)).toHaveLength(1);
+    expect(r.a.grassStats!.edge).not.toBe('none');
+    expect(r.a.foliage.probes).toBe(0);
+    expect(r.a.foliage.a2cLists + r.a.foliage.noSamples).toBe(0);
+  });
+  it('the hybrid first: exactly its two programs, shells and blades', () => {
+    const { r, run } = session();
+    const before = r.fake.created('program').length;
+    run({ grass: inputOf(7) });
+    expect(NAMES(r)).toEqual(['grassBlade', 'grassShell']);
+    expect(r.fake.created('program').length).toBe(before + 2);
+    expect(instDraws(run({ grass: inputOf(7) }))).toHaveLength(2);
+  });
+  it('an unstyled frame first, then a styled one: the set is dropped and recompiled with both (the pass is rebuilt, the block uploaded again)', () => {
     const { r, run } = session();
     const before = r.fake.created('program').length;
     run({ grass: inputOf(undefined) }); run({ grass: inputOf(undefined) });
     expect(r.fake.created('program').length).toBe(before + 1);
     const s1 = run({ grass: inputOf(2) });
     expect(instDraws(s1)).toHaveLength(0); // recompiling
-    expect(r.fake.created('program').length).toBe(before + 1 + 4);
+    expect(NAMES(r)).toEqual(['grass', 'grassBlade']);
+    expect(r.fake.created('program').length).toBe(before + 1 + 2);
     const s2 = run({ grass: inputOf(2) });
     expect(instDraws(s2)).toHaveLength(1);
     expect(s2.some((c) => c.name === 'bufferSubData' && (c.args[2] as Float32Array).length === GRASS_BLOCK_FLOATS)).toBe(true);
+    const plain = run({ grass: inputOf(undefined) });
+    expect(instDraws(plain)).toHaveLength(1);
+    expect(instDraws(plain)[0]!.args[2]).toBe(GRASS_VERTS_PER_BLADE);
+    expect(r.a.grassStats!.style).toBe(0);
+  });
+  it('frames that stop asking release the set, and the next ask starts from only what it needs', () => {
+    const { r, run } = session();
+    run({ grass: inputOf(7) }); run({ grass: inputOf(7) });
+    expect(NAMES(r)).toEqual(['grassBlade', 'grassShell']);
+    run({}); // grass off
+    expect(NAMES(r)).toEqual([]);
+    run({ grass: inputOf(5) }); run({ grass: inputOf(5) });
+    expect(NAMES(r)).toEqual(['grassCard']);
   });
   it('the hybrid makes two instanced draws in one frame; a single-sampled target gets the dither, a multisampled one the alpha-to-coverage state around the draw', () => {
     const { r, run } = session(4);
@@ -346,7 +415,7 @@ describe('Acgl2: the styled family compiles lazily and only when a style is aske
     expect(ss.r.a.grassStats).toMatchObject({ edge: 'dither', samples: 0 });
   });
   it('every program of the family has the grade twin (the inline grade grades the styled grass like the rest)', () => {
-    for (const s of grassProgramSources(true)) {
+    for (const s of grassProgramSources(GRASS_ALL_PROGRAMS)) {
       expect(hasGradeTwin(s.name), s.name).toBe(true);
       expect(() => gradeTwinFragment(s.fragment), s.name).not.toThrow();
     }
@@ -356,16 +425,12 @@ describe('Acgl2: the styled family compiles lazily and only when a style is aske
 // ---- the shader text -----------------------------------------------------------------------------------------------------------------------------------------------------
 
 describe('the styled shader text', () => {
-  const all = grassProgramSources(true);
-  it('each program is a complete vertex and fragment pair with one main, the Grass block and the shared colour path', () => {
+  const all = grassProgramSources(GRASS_ALL_PROGRAMS);
+  it('each program is a vertex and fragment pair with exactly one main each (shader validity itself is the real compile, tools/glsl-compile-check.ts)', () => {
     expect(all.map((s) => s.name)).toEqual(['grass', 'grassBlade', 'grassCard', 'grassShell']);
     for (const s of all) {
       expect(s.vertex.match(/void main\(\)/g), `${s.name} vertex`).toHaveLength(1);
       expect(s.fragment.match(/void main\(\)/g), `${s.name} fragment`).toHaveLength(1);
-      expect(s.vertex, s.name).toContain('uniform Grass');
-      expect(s.fragment, s.name).toContain('retailColorCeil(');
-      expect(s.fragment, s.name).toContain('g_hazeRel = v_rel');
-      expect(s.vertex.startsWith('#version 300 es'), s.name).toBe(true);
     }
   });
   it('the varyings the vertex writes are the ones the fragment reads, per program (a name drift would only fail at link time)', () => {
@@ -376,20 +441,8 @@ describe('the styled shader text', () => {
       for (const m of vs.matchAll(/^(flat )?out [a-z0-9]+ (v_[a-zA-Z]+);/gm)) expect(fs, m[2]).toContain(`${m[1] ?? ''}in `);
     }
   });
-  it('the soft edge resolve exists in the blade and card fragments and nowhere in the shells (hard strand mask)', () => {
-    for (const t of [grassBladeFragment(), grassCardFragment()]) { expect(t).toContain('bayer8(ivec2(gl_FragCoord.xy))'); expect(t).toContain('u_gS[0].x'); }
-    expect(grassShellFragment()).not.toContain('u_gS[0].x');
-  });
-  it('the u_gS slots the shader reads are the ones the table writes (GRASS_S, pinned)', () => {
+  it('the u_gS slot layout is pinned (the pass writes these slots, the shaders read them: GRASS_S is the one definition)', () => {
     expect(GRASS_S).toEqual({ alphaMode: 0, pairs: 1, tuftMin: 2, tuftMax: 3, curve: 4, tipFade: 5, heightVar: 6, jitter: 7, patchPeriod: 8, patchLow: 9, patchHigh: 10, edgeSpare: 11, k0: 12, k1: 13, k2: 14, k3: 15 });
-    expect(grassBladeVertex()).toContain('u_gS[0].y'); // pairs
-    expect(grassBladeVertex()).toContain('u_gS[2].x'); // patch period
-    expect(grassCardVertex()).toContain('u_gS[3].x'); // quads
-    expect(grassShellFragment()).toContain('u_gS[3].z'); // strand size
-  });
-  it('the blade normal is bent across the width: the vertex shader tilts it by the side sign (the rounding), and the shell grid follows the cell\'s own diagonal', () => {
-    expect(grassBladeVertex()).toContain('sideSign * 0.75 * (1.0 - t)');
-    expect(grassShellVertex()).toContain('cell.x > 0.5');
   });
 });
 

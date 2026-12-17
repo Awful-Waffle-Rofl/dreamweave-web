@@ -79,8 +79,8 @@ export interface GrassInput {
   /** Frame clock, seconds (the sway's clock: the same `timeSec` the foliage sway reads). */
   timeSec: number;
   /**
-   * DEV look selector (`GRASS_STYLES`, the `?acgl2grassstyle=N` knob): absent = today's blades with nothing extra compiled or uploaded. A number (0..GRASS_STYLE_COUNT - 1) compiles the styled
-   * program family (once, lazily) and draws that style; 0 draws today's blades through the unchanged `grass` program. The host fills the tunables above from the style's table entry (`grassInputForStyle`).
+   * Look selector (`GRASS_STYLES`, the `?acgl2grassstyle=N` knob): absent = today's blades through the `grass` program with nothing styled compiled or uploaded. A number (0..GRASS_STYLE_COUNT - 1) draws that style
+   * and compiles only the program(s) it draws with (`grassProgramsNeeded`; a look change compiles the missing ones once); 0 draws today's blades. The host fills the tunables above from the style's table entry (`grassInputForStyle`).
    */
   style?: number | undefined;
 }
@@ -177,6 +177,18 @@ export const GRASS_GROUND_TONE_DEFAULT: readonly [number, number, number] = [0.3
 /** The style's table entry for a frame's `style` value (non-integer or out of range = style 0). */
 export function grassStyleDef(style: number | undefined): Readonly<GrassStyleDef> {
   return style !== undefined && Number.isInteger(style) && style >= 0 && style < GRASS_STYLES.length ? GRASS_STYLES[style]! : GRASS_STYLES[0]!;
+}
+
+/**
+ * The grass programs a frame's input draws with, in a stable order: the style's own program, plus the second layer's when the style has one (the hybrid). An unstyled input draws today's blades: `grass` alone.
+ * The host compiles exactly this set (shaders/index.ts `grassProgramSources`), so a look nobody selected costs no compile and cannot fail the one that is shipped.
+ */
+export function grassProgramsNeeded(input: Pick<GrassInput, 'style'>): GrassStyleProgram[] {
+  if (input.style === undefined) return ['grass'];
+  const d = grassStyleDef(input.style);
+  const out: GrassStyleProgram[] = [d.program];
+  if (d.layer2Style >= 0) { const p2 = grassStyleDef(d.layer2Style).program; if (p2 !== 'grass' && !out.includes(p2)) out.push(p2); }
+  return out;
 }
 
 /** Fill `out`'s tunables from style `style`'s table entry (and set `out.style`); `timeSec` is left alone. Allocates nothing. Returns `out`. */

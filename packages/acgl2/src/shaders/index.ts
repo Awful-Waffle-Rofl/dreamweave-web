@@ -1,3 +1,4 @@
+import type { GrassStyleProgram } from '../grass/contract.js';
 import type { ShaderParams } from './common.js';
 import { cellFragment, cellVertex } from './cell.js';
 import { contactFragment, contactVertex } from './contact.js';
@@ -131,17 +132,20 @@ export function waterLevel2ProgramSources(p: ShaderParams): ProgramSource[] {
   return [{ name: 'landWater2', vertex: landVertex(w), fragment: landFragment(w) }];
 }
 
+/** Every grass program, in the order they are listed in a set (the GLSL compile check lists all of them). */
+export const GRASS_ALL_PROGRAMS: readonly GrassStyleProgram[] = ['grass', 'grassBlade', 'grassCard', 'grassShell'];
+
 /**
- * The `grass` program (Enhanced passive grass PoC, shaders/grass.ts): attribute-less, one instanced draw. Its own ProgramSet, created only on the first frame whose `FrameInput.grass` is set, so a link
- * failure costs the grass and not the world, and a frame without grass compiles nothing extra; never part of `programSources`.
+ * The grass programs (Enhanced passive grass PoC, shaders/grass.ts and shaders/grassStyles.ts): attribute-less, one instanced draw each. One ProgramSet of its own, created only on the first frame whose
+ * `FrameInput.grass` is set and holding only the programs `need` names (default: the `grass` blades), so a link failure costs the grass and not the world, a link failure in a look nobody selected cannot cost
+ * the look that is shipped, and a frame without grass compiles nothing extra. Never part of `programSources`. The set is listed in `GRASS_ALL_PROGRAMS` order whatever order `need` has.
  */
-export function grassProgramSources(styled = false): ProgramSource[] {
-  const out: ProgramSource[] = [{ name: 'grass', vertex: grassVertex(), fragment: grassFragment() }];
-  // The DEV look family (grass/contract.ts GRASS_STYLES, shaders/grassStyles.ts): only when a frame carries `GrassInput.style`, so an unstyled frame compiles exactly the one program it always did.
-  if (styled) {
-    out.push({ name: 'grassBlade', vertex: grassBladeVertex(), fragment: grassBladeFragment() });
-    out.push({ name: 'grassCard', vertex: grassCardVertex(), fragment: grassCardFragment() });
-    out.push({ name: 'grassShell', vertex: grassShellVertex(), fragment: grassShellFragment() });
-  }
+export function grassProgramSources(need: Iterable<GrassStyleProgram> = ['grass']): ProgramSource[] {
+  const want = new Set(need);
+  const out: ProgramSource[] = [];
+  if (want.has('grass')) out.push({ name: 'grass', vertex: grassVertex(), fragment: grassFragment() });
+  if (want.has('grassBlade')) out.push({ name: 'grassBlade', vertex: grassBladeVertex(), fragment: grassBladeFragment() });
+  if (want.has('grassCard')) out.push({ name: 'grassCard', vertex: grassCardVertex(), fragment: grassCardFragment() });
+  if (want.has('grassShell')) out.push({ name: 'grassShell', vertex: grassShellVertex(), fragment: grassShellFragment() });
   return out;
 }

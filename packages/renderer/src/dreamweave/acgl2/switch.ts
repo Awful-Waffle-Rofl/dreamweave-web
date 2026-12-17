@@ -164,8 +164,9 @@ export interface Acgl2Knobs {
    */
   grass: boolean | number | null;
   /**
-   * DEV look selector for the passive grass (grassHost.ts, `GRASS_STYLES` in acgl2 grass/contract.ts): `?acgl2grassstyle=N` (an integer 0..7) picks one of the candidate looks, anything else or absent (`null`)
-   * is today's blades with nothing extra compiled. Read every frame, so the live tool sets `__ac.acgl2.knobs.grassStyle` per shot. Only matters while grass is on.
+   * Look selector for the passive grass (grassHost.ts, `GRASS_STYLES` in acgl2 grass/contract.ts): `null` (absent, or anything that is not a whole number 0..7) is the shipped look, `GRASS_DEFAULT_STYLE`
+   * (procedural cards); `?acgl2grassstyle=N` (an integer 0..7) selects another look for comparison. Only the programs the selected look draws with are compiled. Read every frame, so the live tool sets
+   * `__ac.acgl2.knobs.grassStyle` per shot. Only matters while grass is on.
    */
   grassStyle: number | null;
 }
@@ -193,7 +194,7 @@ export function acgl2GrassFromSearch(search: string): boolean | number | null {
   return null;
 }
 
-/** `?acgl2grassstyle`: a whole number from 0 to the last style of GRASS_STYLES, else null (no style: today's blades, nothing styled compiled). */
+/** `?acgl2grassstyle`: a whole number from 0 to the last style of GRASS_STYLES, else null (the shipped look, GRASS_DEFAULT_STYLE). */
 export function acgl2GrassStyleFromSearch(search: string): number | null {
   const raw = new URLSearchParams(search).get('acgl2grassstyle');
   if (raw === null) return null;

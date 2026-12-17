@@ -38,7 +38,7 @@ import { MarkerPass } from './world/Markers.js';
 import { ContactShadowPass, type ContactShadowInput } from './world/ContactShadows.js';
 import { GrassField } from './grass/GrassField.js';
 import { GrassPass } from './grass/GrassPass.js';
-import type { GrassFieldApi, GrassInput, GrassStats } from './grass/contract.js';
+import { grassProgramsNeeded, type GrassFieldApi, type GrassInput, type GrassStats, type GrassStyleProgram } from './grass/contract.js';
 import { PostChain } from './post/PostChain.js';
 import { createGradeStage } from './post/GradeStage.js';
 import { SkyPass, type SkyFrameInput } from './sky/SkyPass.js';
@@ -532,7 +532,9 @@ export class Acgl2 {
   private foliageWanted = false;
   /** The `SAMPLES` of the last framebuffer asked about (see `targetSamples`). */
   private sampleProbe: { fb: WebGLFramebuffer | null; w: number; h: number; n: number } | null = null;
-  /** Foliage report: frames whose world lists drew the A2C table, frames the effect was on but the target had no samples, GL `SAMPLES` queries made. */
+  /** GL `SAMPLES` queries `targetSamples` made, for any caller (foliage or grass). */
+  private sampleProbes = 0;
+  /** Foliage report: frames whose world lists drew the A2C table, frames the effect was on but the target had no samples, GL `SAMPLES` queries the foliage path made. */
   readonly foliage = { a2cLists: 0, noSamples: 0, probes: 0, lastSamples: -1 };
   private programsDone = false;
   private programFailure: string | null = null;
@@ -587,8 +589,8 @@ export class Acgl2 {
   private grassField: GrassFieldApi | null = null;
   private grassPass: GrassPass | null = null;
   private grassProgState: 'none' | 'compiling' | 'ready' | 'failed' = 'none';
-  /** The current grass program set carries the styled family (a frame asked for a `style`). */
-  private grassStyled = false;
+  /** The grass programs the current set was (or is being) compiled with: what frames asked for so far, never more. */
+  private grassCompiled = new Set<GrassStyleProgram>();
   private grassFailure: string | null = null;
   private grassWarned = false;
   private waterProgState: 'none' | 'compiling' | 'ready' | 'failed' = 'none';
@@ -1716,12 +1718,17 @@ export class Acgl2 {
       return;
     }
     try {
-      // A styled frame (the dev look switch) needs the styled program family: a set built without it is dropped (the pass with it) and recompiled once, with it.
-      const styled = gi.style !== undefined;
-      if (styled && !this.grassStyled && this.grassProgState !== 'none') { this.grassRelease(); if (this.grassIsFailed()) return; }
+      // Compile only the programs the frame draws with (the shipped look is one: grassCard). A frame that needs a program the set lacks (the dev look switch) drops the set (the pass with it) and recompiles
+      // once with the union of what it had and what it needs, so flipping looks never loses a program and never compiles one nobody asked for.
+      const need = grassProgramsNeeded(gi);
+      if (this.grassProgState !== 'none' && !need.every((n) => this.grassCompiled.has(n))) {
+        const union = new Set<GrassStyleProgram>([...this.grassCompiled, ...need]);
+        this.grassRelease(); if (this.grassIsFailed()) return;
+        this.grassCompiled = union;
+      }
       if (this.grassProgState === 'none') {
-        this.grassStyled = styled;
-        this.grassProgs = this.newSet(grassProgramSources(styled));
+        for (const n of need) this.grassCompiled.add(n);
+        this.grassProgs = this.newSet(grassProgramSources(this.grassCompiled));
         this.grassProgState = 'compiling';
       } else if (this.grassProgState === 'compiling' && this.grassProgs && this.setReady(this.grassProgs)) {
         const fail = this.finishSet(this.grassProgs);
@@ -1754,6 +1761,7 @@ export class Acgl2 {
   private grassRelease(): void {
     const pass = this.grassPass, progs = this.grassProgs;
     this.grassPass = null; this.grassProgs = null; this.grassField = null;
+    this.grassCompiled = new Set();
     if (this.grassProgState !== 'failed') this.grassProgState = 'none';
     pass?.dispose();
     progs?.dispose();
@@ -1766,6 +1774,8 @@ export class Acgl2 {
   get grassDrawing(): boolean { return this.grassPass !== null && this.grassPass.stats.instances > 0; }
   /** The grass pass's counters (instances submitted, draw calls, window rebuilds), or null while no frame asks for grass. */
   get grassStats(): Readonly<GrassStats> | null { return this.grassPass?.stats ?? null; }
+  /** The names of the grass programs in the current set (empty while none is compiled), in compile order: only what the frames asked for. */
+  get grassProgramNames(): string[] { return this.grassProgs ? [...this.grassProgs.programs.keys()] : []; }
   /** Why the grass program was refused (a link failure) or the grass threw, or null. */
   get grassProgramFailure(): string | null { return this.grassFailure; }
 
@@ -1909,7 +1919,7 @@ export class Acgl2 {
     const p = this.sampleProbe;
     if (p !== null && p.fb === t.framebuffer && p.w === t.width && p.h === t.height) return p.n;
     const n = Number(this.gl.getParameter(this.gl.SAMPLES)) || 0;
-    this.foliage.probes++;
+    this.sampleProbes++;
     this.sampleProbe = { fb: t.framebuffer, w: t.width, h: t.height, n };
     return n;
   }
@@ -1919,7 +1929,9 @@ export class Acgl2 {
    * when `t` is multisampled; into a single-sampled target the standard table is used (the hard alpha test), so nothing draws the half-pixel-dilated hard edge the ramp gives into one sample. Only called with the effect on.
    */
   private worldPipelines(std: readonly ExecPipeline[], t: DrawTarget): readonly ExecPipeline[] {
+    const asked = this.sampleProbes;
     const n = this.targetSamples(t);
+    if (this.sampleProbes !== asked) this.foliage.probes++; // only the probes THIS path caused: grass asks too (`gp.wantsSamples`) and must not move the foliage counter
     this.foliage.lastSamples = n;
     if (n < 2) { this.foliage.noSamples++; return std; }
     let c = this.a2cTable;

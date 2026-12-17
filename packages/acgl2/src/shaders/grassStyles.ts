@@ -24,7 +24,7 @@
 import {
   GLSL_BLOCKS, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_DETAIL_FADE, GLSL_FOG_COLOR_HAZE, GLSL_PRECISION, GLSL_SWAY_CORE, GLSL_VERTEX_FOG, GLSL_VERSION, vertexLight,
 } from './common.js';
-import { GRASS_CELL_VEC4, GRASS_GROUND_TONES, GRASS_GROUND_TONE_DEFAULT, GRASS_ROAD_CUTOFF, GRASS_VTX_VEC4, type GrassStyleDef } from '../grass/contract.js';
+import { GRASS_CELL_M, GRASS_CELL_VEC4, GRASS_GROUND_TONES, GRASS_GROUND_TONE_DEFAULT, GRASS_ROAD_CUTOFF, GRASS_VTX_VEC4, GRASS_WIN_CELLS, GRASS_WIN_VERTS, type GrassStyleDef } from '../grass/contract.js';
 import { COMP, GLSL_GRASS_HASH, GLSL_GRASS_HEIGHT, GLSL_GRASS_SLOPE, GRASS_ROOT_SINK, GRASS_SWAY_SCALE, GRASS_U, f, grassSlot, grassSlot2 } from './grass.js';
 
 /** The float slots of `uniform vec4 u_gS[4]` (slot = 4 * vec4 index + component): GrassPass writes by this table and the shader reads by it. */
@@ -98,14 +98,14 @@ void emitNothing() {
 
 /** The window read of a point `rel` (camera-relative metres): the cell, the fraction in it and the four corner vertices. Rejects (returns from main) outside the window or on a building cell. */
 const WINDOW_READ = `  vec2 wl = rel - ${grassSlot2(GRASS_U.winX)};
-  if (wl.x < 0.0 || wl.y < 0.0 || wl.x >= ${f(24 * 8)} || wl.y >= ${f(24 * 8)}) { emitNothing(); return; }
-  vec2 cf = wl / ${f(24)};
+  if (wl.x < 0.0 || wl.y < 0.0 || wl.x >= ${f(GRASS_CELL_M * GRASS_WIN_CELLS)} || wl.y >= ${f(GRASS_CELL_M * GRASS_WIN_CELLS)}) { emitNothing(); return; }
+  vec2 cf = wl / ${f(GRASS_CELL_M)};
   ivec2 cc = ivec2(cf);
   vec2 fr = cf - vec2(cc);
-  vec4 cell = g_cell[cc.x + cc.y * 8];
+  vec4 cell = g_cell[cc.x + cc.y * ${GRASS_WIN_CELLS}];
   if (cell.y > 0.5) { emitNothing(); return; }
-  int vi = cc.x + cc.y * 9;
-  vec4 vSW = g_vtx[vi], vSE = g_vtx[vi + 1], vNW = g_vtx[vi + 9], vNE = g_vtx[vi + 10];
+  int vi = cc.x + cc.y * ${GRASS_WIN_VERTS};
+  vec4 vSW = g_vtx[vi], vSE = g_vtx[vi + 1], vNW = g_vtx[vi + ${GRASS_WIN_VERTS}], vNE = g_vtx[vi + ${GRASS_WIN_VERTS + 1}];
 `;
 
 /** The lattice point of a blade / card instance: jittered position, window, density and road gates. Declares h0, jit, wt, rel, dist, cc, fr, cell, v** corners, dens, road, patch. */
@@ -129,7 +129,7 @@ ${patchOn ? `  float period = ${gs(GRASS_S.patchPeriod)};
   if (period > 0.0) patchW = smoothstep(${gs(GRASS_S.patchLow)}, ${gs(GRASS_S.patchHigh)}, patchField(wpos, period));` : ''}
   if (road > ${f(GRASS_ROAD_CUTOFF)} || u01(gHash(h0 ^ 0xa511e9b3u)) >= dens * thin * patchW) { emitNothing(); return; }
   float gy = grassTerrainHeight(vSW.x, vNW.x, vSE.x, vNE.x, cell.x, fr);
-  vec2 slope = grassTerrainSlope(vSW.x, vNW.x, vSE.x, vNE.x, cell.x, fr) / ${f(24)};
+  vec2 slope = grassTerrainSlope(vSW.x, vNW.x, vSE.x, vNE.x, cell.x, fr) / ${f(GRASS_CELL_M)};
   vec3 nrm = normalize(vec3(-slope.x, 1.0, -slope.y));
   vec4 vNear = fr.y < 0.5 ? (fr.x < 0.5 ? vSW : vSE) : (fr.x < 0.5 ? vNW : vNE);
 `;
@@ -330,7 +330,7 @@ ${WINDOW_READ}  float densC = mix(mix(vSW.y, vSE.y, fr.x), mix(vNW.y, vNE.y, fr.
   // The quad's two triangles follow the cell's own diagonal (NW-SE: sw-nw-se, se-nw-ne; SW-NE: sw-nw-ne, sw-ne-se): the corner order per vertex.
   int cor = cell.x > 0.5 ? (cv == 0 ? 0 : cv == 1 ? 1 : cv == 2 ? 2 : cv == 3 ? 2 : cv == 4 ? 1 : 3) : (cv == 0 ? 0 : cv == 1 ? 1 : cv == 2 ? 3 : cv == 3 ? 0 : cv == 4 ? 3 : 2);
   vec2 p = cen + (vec2(float(cor >> 1), float(cor & 1)) - 0.5) * gridM;
-  vec2 frp = clamp((p - ${grassSlot2(GRASS_U.winX)}) / ${f(24)} - vec2(cc), 0.0, 1.0);
+  vec2 frp = clamp((p - ${grassSlot2(GRASS_U.winX)}) / ${f(GRASS_CELL_M)} - vec2(cc), 0.0, 1.0);
   float gy = grassTerrainHeight(vSW.x, vNW.x, vSE.x, vNE.x, cell.x, frp);
   float shell = float(gl_InstanceID + 1);
   float nShells = ${gs(GRASS_S.k0)};
@@ -338,10 +338,10 @@ ${WINDOW_READ}  float densC = mix(mix(vSW.y, vSE.y, fr.x), mix(vNW.y, vNE.y, fr.
   vec3 pos = vec3(p.x, gy - ${gu(GRASS_U.camY)} + shell * ${gs(GRASS_S.k1)}, p.y);
   gl_Position = u_viewProj * vec4(pos, 1.0);
   v_fog = vertexFog(length(pos), gl_Position.w);
-  vec2 slope = grassTerrainSlope(vSW.x, vNW.x, vSE.x, vNE.x, cell.x, fr) / ${f(24)};
+  vec2 slope = grassTerrainSlope(vSW.x, vNW.x, vSE.x, vNE.x, cell.x, fr) / ${f(GRASS_CELL_M)};
   v_light = vertexLight(normalize(vec3(-slope.x, 1.0, -slope.y)));
   v_rel = pos;
-  v_loc = frp * ${f(24)};
+  v_loc = frp * ${f(GRASS_CELL_M)};
   v_cell = u_gW.xy + cc;
   v_k = kf;
   v_dens = mix(mix(vSW.y, vSE.y, frp.x), mix(vNW.y, vNE.y, frp.x), frp.y);

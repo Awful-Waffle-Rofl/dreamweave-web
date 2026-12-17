@@ -3,7 +3,7 @@
  * Variants: the full family with the gl_DrawID programs (WEBGL_multi_draw; the page enables the extension before compiling),
  * and a narrow-device build (16 parts per row, 32 surfaces per row) proving the limits-derived constants still compile.
  */
-import { grassProgramSources, programSources, waterLevel2ProgramSources, waterProgramSources, type ShaderParams } from '../../packages/acgl2/src/shaders/index.js';
+import { GRASS_ALL_PROGRAMS, grassProgramSources, programSources, waterLevel2ProgramSources, waterProgramSources, type ShaderParams } from '../../packages/acgl2/src/shaders/index.js';
 import type { GlslProgram, GlslProgramProvider } from './glsl-check.ts';
 
 const VARIANTS: ReadonlyArray<{ id: string; params: ShaderParams }> = [
@@ -17,7 +17,7 @@ export function acgl2Programs(): GlslProgram[] {
     // landWater (Enhanced water level 1) is compiled by the core in a ProgramSet of its own, so it is not part of programSources; a compile error in it would only show as a silent fall back to plain land.
     // landWater2 (Enhanced water level 2, E12) likewise: its own ProgramSet, so a compile error would only show as the level 1 water.
     // grass (Enhanced passive grass PoC) likewise: its own ProgramSet, so a compile error would only show as no grass (and one console.warn).
-    for (const s of [...programSources(v.params), ...waterProgramSources(v.params), ...waterLevel2ProgramSources(v.params), ...grassProgramSources(true)]) out.push({ name: `acgl2/${v.id}/${s.name}`, vertex: s.vertex, fragment: s.fragment });
+    for (const s of [...programSources(v.params), ...waterProgramSources(v.params), ...waterLevel2ProgramSources(v.params), ...grassProgramSources(GRASS_ALL_PROGRAMS)]) out.push({ name: `acgl2/${v.id}/${s.name}`, vertex: s.vertex, fragment: s.fragment });
   }
   return out;
 }

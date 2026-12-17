@@ -33,7 +33,7 @@
 import {
   GLSL_BLOCKS, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_DETAIL_FADE, GLSL_FOG_COLOR_HAZE, GLSL_PRECISION, GLSL_SWAY_CORE, GLSL_VERTEX_FOG, GLSL_VERSION, vertexLight,
 } from './common.js';
-import { GRASS_CELL_VEC4, GRASS_ROAD_CUTOFF, GRASS_VTX_VEC4 } from '../grass/contract.js';
+import { GRASS_CELL_M, GRASS_CELL_VEC4, GRASS_ROAD_CUTOFF, GRASS_VTX_VEC4, GRASS_WIN_CELLS, GRASS_WIN_VERTS } from '../grass/contract.js';
 
 /** Vertices of one blade (TRIANGLE_STRIP: three left/right pairs and the tip). */
 export const GRASS_VERTS_PER_BLADE = 7;
@@ -48,8 +48,6 @@ export const GRASS_ROOT_SINK = 0.02;
 export const GRASS_LEAN_MAX = 0.35;
 export const GRASS_HEIGHT_VAR = 0.45;
 export const GRASS_WIDTH_VAR = 0.2;
-/** Terrain cell edge and window side the shader is written for (grass/contract.ts GRASS_CELL_M, GRASS_WIN_CELLS). */
-const CELL_M = 24, WIN_CELLS = 8, WIN_VERTS = 9;
 
 /**
  * Blade colour by terrain type (gamma-space texel values like the terrain textures; a stand-in for sampling the cell's base layer, which is the finished version's job). Types per the region's
@@ -163,21 +161,21 @@ void main() {
   if (dist >= radius) { emitNothing(); return; }
   // The window: the 8 x 8 cell block of terrain data around the camera.
   vec2 wl = rel - ${grassSlot2(GRASS_U.winX)};
-  if (wl.x < 0.0 || wl.y < 0.0 || wl.x >= ${f(CELL_M * WIN_CELLS)} || wl.y >= ${f(CELL_M * WIN_CELLS)}) { emitNothing(); return; }
-  vec2 cf = wl / ${f(CELL_M)};
+  if (wl.x < 0.0 || wl.y < 0.0 || wl.x >= ${f(GRASS_CELL_M * GRASS_WIN_CELLS)} || wl.y >= ${f(GRASS_CELL_M * GRASS_WIN_CELLS)}) { emitNothing(); return; }
+  vec2 cf = wl / ${f(GRASS_CELL_M)};
   ivec2 cc = ivec2(cf);
   vec2 fr = cf - vec2(cc);
-  vec4 cell = g_cell[cc.x + cc.y * ${WIN_CELLS}];
+  vec4 cell = g_cell[cc.x + cc.y * ${GRASS_WIN_CELLS}];
   if (cell.y > 0.5) { emitNothing(); return; }
-  int vi = cc.x + cc.y * ${WIN_VERTS};
-  vec4 vSW = g_vtx[vi], vSE = g_vtx[vi + 1], vNW = g_vtx[vi + ${WIN_VERTS}], vNE = g_vtx[vi + ${WIN_VERTS + 1}];
+  int vi = cc.x + cc.y * ${GRASS_WIN_VERTS};
+  vec4 vSW = g_vtx[vi], vSE = g_vtx[vi + 1], vNW = g_vtx[vi + ${GRASS_WIN_VERTS}], vNE = g_vtx[vi + ${GRASS_WIN_VERTS + 1}];
   float dens = mix(mix(vSW.y, vSE.y, fr.x), mix(vNW.y, vNE.y, fr.x), fr.y);
   float road = mix(mix(vSW.z, vSE.z, fr.x), mix(vNW.z, vNE.z, fr.x), fr.y);
   float thin = mix(1.0, ${gu(GRASS_U.farDensity)}, dist / radius);
   if (road > ${f(GRASS_ROAD_CUTOFF)} || u01(gHash(h0 ^ 0xa511e9b3u)) >= dens * thin) { emitNothing(); return; }
   // The terrain under the point: exact height and the triangle's slope.
   float gy = grassTerrainHeight(vSW.x, vNW.x, vSE.x, vNE.x, cell.x, fr);
-  vec2 slope = grassTerrainSlope(vSW.x, vNW.x, vSE.x, vNE.x, cell.x, fr) / ${f(CELL_M)};
+  vec2 slope = grassTerrainSlope(vSW.x, vNW.x, vSE.x, vNE.x, cell.x, fr) / ${f(GRASS_CELL_M)};
   vec3 nrm = normalize(vec3(-slope.x, 1.0, -slope.y));
   // The blade's own numbers.
   uint h1 = gHash(h0 ^ 0x1b873593u), h2 = gHash(h0 ^ 0x2c1b3c6du), h3 = gHash(h0 ^ 0x297a2d39u);
