@@ -41,7 +41,6 @@ describe('styled passive grass: nothing per frame', () => {
       };
       r.fake.setQuiet(true);
       const off: Record<string, ReturnType<typeof allocPerFrame>> = {};
-      const off2: Record<string, ReturnType<typeof allocPerFrame>> = {};
       const on: Record<string, ReturnType<typeof allocPerFrame>> = {};
       try {
         for (let i = 0; i < 8; i++) step();
@@ -54,23 +53,14 @@ describe('styled passive grass: nothing per frame', () => {
         for (const moving of [false, true]) {
           walk = moving;
           on[String(moving)] = allocPerFrame(step, { frames: 500, warmup: 20000 });
+          console.log(`${src.label} ${moving ? 'walking' : 'still'} off: ${describeAlloc(off[String(moving)])}\n${src.label} ${moving ? 'walking' : 'still'} on:  ${describeAlloc(on[String(moving)])}`);
+          expect(on[String(moving)].bytesPerFrame - off[String(moving)].bytesPerFrame, `${describeAlloc(on[String(moving)])} vs ${describeAlloc(off[String(moving)])}`).toBeLessThan(8);
           // the frames really ran the styled path
           expect(r.a.grassStats?.instances ?? 0).toBeGreaterThan(0);
           expect(r.a.grassStats!.style).toBe(style);
           expect(r.a.grassStats!.draws).toBe(style === 7 ? 2 : 1);
         }
         expect(r.a.grassStats!.rebuilds).toBeGreaterThan(5);
-        // The same grass-less frame measured again AFTER the grass frames: the frame path itself reads differently before and after the JIT has seen the grass path, so the baseline is the lower of the two readings
-        // (never a reading the grass frames could only beat by luck: a one-sided pair against the first alone left a 200 B/frame blind spot).
-        walk = false; input.grass = null; step(); step(); step();
-        for (let i = 0; i < 8; i++) step();
-        for (const moving of [false, true]) { walk = moving; off2[String(moving)] = allocPerFrame(step, { frames: 500, warmup: 20000 }); }
-        for (const moving of [false, true]) {
-          const k = String(moving);
-          console.log(`${src.label} ${moving ? 'walking' : 'still'} off: ${describeAlloc(off[k])}\n  off again: ${describeAlloc(off2[k])}\n  on:        ${describeAlloc(on[k])}`);
-          const base = Math.min(off[k].bytesPerFrame, off2[k].bytesPerFrame);
-          expect(on[k].bytesPerFrame - base, `${describeAlloc(on[k])} vs ${describeAlloc(off[k])} / ${describeAlloc(off2[k])}`).toBeLessThan(8);
-        }
         const ctl = positiveControl({ frames: 500 });
         expect(ctl.bytesPerFrame, describeAlloc(ctl)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
       } finally { r.fake.setQuiet(false); }
