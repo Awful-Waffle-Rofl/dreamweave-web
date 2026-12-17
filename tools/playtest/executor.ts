@@ -115,6 +115,8 @@ export const DEFAULT_STEP_MS = 90_000;
 export const DEFAULT_WALK_TRIES = 6;
 /** A walk that a lever door stops this many times has the lever worked this many times; the next stop fails `stuck:timed-door` (the door keeps shutting before the walk is through). */
 export const LEVER_PASSES = 3;
+/** Lever stops one step's walks may have in all (any doors): a walk that keeps meeting new lever doors ends `stuck:lever-cycle` rather than looping. */
+export const LEVER_STEP_STOPS = 8;
 const PING_MS = 8000;
 /** Strict mode: how long a pickup waits for its item to appear on the ground, and how often it looks. */
 export const STRICT_LOCATE_MS = 120_000;
@@ -324,6 +326,8 @@ class Attempt implements AttemptApi {
   /** Set by `reach` when a failed act was credited by the shard (the agent's error text); `runAgent` reads and clears it to word the note and flag the step. */
   private actErrorOverridden: string | null = null;
   private current: StepRecord | null = null;
+  /** Lever stops so far in the running step (LEVER_STEP_STOPS bounds them over all doors); reset when a step starts. */
+  private leverStops = 0;
   private inSetup = false;
   /** The ids of the steps where a travel or pickup fallback ran (or a stuck walk was re-teleported with a travel's fallback): the guide cannot be `pass`. */
   readonly fallbackSteps: string[] = [];
@@ -496,12 +500,23 @@ class Attempt implements AttemptApi {
   /**
    * Open the lever door the walk stopped at (tools/playtest/lever-doors.ts) and return so the caller walks again. This is normal play: nothing is marked wired or a fallback.
    * A stuck lever step fails the guide `strict` with `stuck:<reason>: ` and the door's guid and name. `passes` is how many lever steps this one walk has had already: a door that
-   * keeps shutting before the walk gets through ends as `timed-door` after LEVER_PASSES.
+   * keeps shutting before the walk gets through ends as `timed-door` after LEVER_PASSES (counted PER DOOR by the caller's map); a step's lever stops over all doors are bounded by
+   * LEVER_STEP_STOPS.
    */
+  /** `runLever` with the stop counted against the door it names (`passes`: guid -> lever stops at that door in this walk). */
+  private async leverStop(reason: WalkStopReason, label: string, rec: StepRecord | null, passes: Map<number, number>): Promise<void> {
+    const guid = reason.doors[0].guid;
+    const n = passes.get(guid) ?? 0;
+    passes.set(guid, n + 1);
+    await this.runLever(reason, label, rec, n);
+  }
+
   private async runLever(reason: WalkStopReason, label: string, rec: StepRecord | null, passes: number): Promise<void> {
     const door = reason.doors[0];
     const fail = (why: string, detail: string): never => { throw new GuideFailure(label, 'strict', `stuck:${why}: ${doorText(door)}: ${detail}`); };
-    if (passes >= LEVER_PASSES) fail('timed-door', `the walk was stopped at this lever door ${passes} times; it kept shutting (or staying shut to the walk) after it was opened`);
+    if (passes >= LEVER_PASSES) fail('timed-door', `the walk was stopped at this lever door ${passes} times; each time it was opened and the walk was stopped at it again (it kept shutting, or still stopped the walk, once opened)`);
+    if (this.leverStops >= LEVER_STEP_STOPS) fail('lever-cycle', `this step's walks were stopped by lever doors ${this.leverStops} times in all (the limit is ${LEVER_STEP_STOPS}); the walk keeps meeting lever doors`);
+    this.leverStops++;
     const ag = this.ports.agent;
     const env: LeverEnv = {
       map: this.o.leverDoors!,
@@ -524,7 +539,7 @@ class Attempt implements AttemptApi {
   private async reach(label: string, name: string, what: string, act: () => Promise<{ ok: boolean; text: string }>): Promise<string> {
     let failedWalks = 0;
     let last = '';
-    let leverPasses = 0;
+    const leverPasses = new Map<number, number>();
     // The first failed act: a later try often fails for a different reason (the first act's side effect, say a teleport, moved the player), so `last` alone hides the cause.
     let firstActFailure = '';
     // Was the step's post assertion already true before this reach's first act? Read once, just before that act. Only a step that was NOT done then can be credited to
@@ -535,7 +550,7 @@ class Attempt implements AttemptApi {
       this.checkDeadline(label);
       const w = await this.agentCall(() => this.ports.agent.walkTo(name));
       // A door only a lever opens ended the walk (strict, with the playbook's map): work the lever, then walk again; not a failed walk.
-      if (!w.ok && this.leverApplies(w.reason)) { await this.runLever(w.reason!, label, this.current, leverPasses++); i--; continue; }
+      if (!w.ok && this.leverApplies(w.reason)) { await this.leverStop(w.reason!, label, this.current, leverPasses); i--; continue; }
       if (!w.ok) {
         failedWalks++; last = `walk_to ${name}: ${w.text}`;
         // The act that failed earlier may have teleported us somewhere no walk starts from: the shard's word still counts.
@@ -674,7 +689,7 @@ class Attempt implements AttemptApi {
   }
 
   /** `navto ...` (from the plan, or derived from the fallback goto), then the agent follows the route; any failure runs the fallback and the step is `wired`. */
-  private async doTravel(navto: string | null, a: TravelAction, label: string, rec: StepRecord, leverPasses = 0): Promise<void> {
+  private async doTravel(navto: string | null, a: TravelAction, label: string, rec: StepRecord, leverPasses = new Map<number, number>()): Promise<void> {
     const t0 = this.now();
     let reason: string | null = null;
     let detail = '';
@@ -698,7 +713,7 @@ class Attempt implements AttemptApi {
       }
       // The trip ended stuck at a door only a lever opens (strict, with the playbook's map): work it, then send the route again; not a failed travel.
       const stop = 'stopReason' in r ? r.stopReason : undefined;
-      if (this.leverApplies(stop)) { await this.runLever(stop!, label, rec, leverPasses); return this.doTravel(navto, a, label, rec, leverPasses + 1); }
+      if (this.leverApplies(stop)) { await this.leverStop(stop!, label, rec, leverPasses); return this.doTravel(navto, a, label, rec, leverPasses); }
       reason = 'reason' in r && r.reason !== undefined && r.reason !== null ? r.reason : 'error';
       detail = r.text.slice(0, 200);
     }
@@ -1091,6 +1106,7 @@ class Attempt implements AttemptApi {
       }
       if (step.mode === 'gap') throw new GuideFailure(step.id, 'guide-data', `planner gap: ${step.note ?? 'no way to complete this step'}`);
       this.log(`step ${step.id} (${step.mode}) ...`);
+      this.leverStops = 0;
       const pre = assertArgs(step.pre);
       const at = this.plan.steps.indexOf(step);
       if (pre !== null && at <= this.latchedUpTo) {

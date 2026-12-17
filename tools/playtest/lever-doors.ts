@@ -48,7 +48,10 @@ export interface LeverAgent {
   use(target: string): Promise<{ ok: boolean; text: string }>;
   /** Walk to a point (a plate's exact spot), stopping within `within` metres of it. */
   walkToPoint?(point: LeverPoint, within: number): Promise<LeverWalkAnswer>;
-  /** The door's state in the client's own view: true open, false shut, null not in view (or not known). */
+  /**
+   * The door's state in the client's own view: true open, false shut, null not in view (or not known). `null` is read as NOT open before a pull and as open at the doorway (see openLeverDoor).
+   * Not wrapped by the executor's daemon-loss check: a lost daemon reads as null and the next walk call raises the abort.
+   */
   doorOpen?(guid: number): Promise<boolean | null>;
 }
 
@@ -116,34 +119,32 @@ export async function openLeverDoor(env: LeverEnv, door: DoorRef, stack: readonl
   let reachedAny = false;
 
   for (const op of entry.openers) {
-    env.checkDeadline();
     const opName = `${op.kind === 'use' ? 'switch' : 'plate'} ${op.guid} (wcid ${op.wcid})`;
-    // 3. reach it with the door still shut; a lever door in the way is opened first.
-    const reached = await reachOpener(ctx, op);
-    if (reached.kind === 'cycle') return reached.result;
-    if (reached.kind === 'unreachable') { failures.push(`${opName}: ${reached.why}`); continue; }
+    // 3-4. reach it with the door still shut (a lever door in the way is opened first), re-read the door, work it, confirm the swing.
+    const first = await pullOpener(ctx, op);
+    if (first.kind === 'cycle') return first.result;
+    if (first.kind === 'unreachable') { failures.push(`${opName}: ${first.why}`); continue; }
     reachedAny = true;
-
-    // 4. work it, confirm the swing.
-    const first = await work(env, op, door, reached.note);
-    if (!first.swung) { failures.push(`${opName}: ${first.why}`); continue; }
+    if (first.kind === 'noswing') { failures.push(`${opName}: ${first.why}`); continue; }
 
     // 5. on to the doorway within `reset`: shut on arrival, work it once more.
-    const openedAt = env.now();
+    let openedAt = env.now();
     for (let pull = 1; pull <= 2; pull++) {
       const arrive = await agent.walkTo(guidTarget(door.guid));
       const after = Math.round((env.now() - openedAt) / 1000);
+      // `null` here (the door is not in the client's list) counts as open: the walk just stopped at this door, so a door that is gone from the list is not one that shut. At the entry
+      // and before a pull `null` counts as NOT open, so the pull still happens: pulling an unseen door at worst fails the swing check, never shuts an open one the client can see.
       if ((await agent.doorOpen(door.guid)) !== false) {
         env.note(`${doorText(door)}: opened by ${opName}; at the doorway ${after} s after it swung (it shuts after ${Math.round(resetS)} s)${arrive.ok ? '' : ` (the walk said: ${arrive.text.split('\n')[0]})`}`);
         return { ok: true, note: `${doorText(door)} opened by ${opName}` };
       }
       if (pull === 2) break;
       env.note(`${doorText(door)} was shut again on arrival (${after} s after it swung, reset ${Math.round(resetS)} s): working ${opName} once more`);
-      const again = await reachOpener(ctx, op);
+      const again = await pullOpener(ctx, op);
       if (again.kind === 'cycle') return again.result;
       if (again.kind === 'unreachable') return stuck('timed-door', door, `${doorText(door)} shut again before the walk got there (reset ${Math.round(resetS)} s) and ${opName} could not be reached to open it again: ${again.why}`);
-      const second = await work(env, op, door, again.note);
-      if (!second.swung) return stuck('timed-door', door, `${doorText(door)} shut again before the walk got there (reset ${Math.round(resetS)} s) and ${opName} did not open it the second time: ${second.why}`);
+      if (again.kind === 'noswing') return stuck('timed-door', door, `${doorText(door)} shut again before the walk got there (reset ${Math.round(resetS)} s) and ${opName} did not open it the second time: ${again.why}`);
+      openedAt = env.now();
     }
     return stuck('timed-door', door, `${doorText(door)} was shut on arrival twice, working ${opName} each time (reset ${Math.round(resetS)} s)`);
   }
@@ -152,8 +153,26 @@ export async function openLeverDoor(env: LeverEnv, door: DoorRef, stack: readonl
   return stuck(reachedAny ? 'noswing' : 'opener-beyond-door', door, `${entry.openers.length} opener(s) of ${doorText(door)} tried: ${failures.join('; ')}`);
 }
 
+/**
+ * One pull of `op`: reach it, re-read the door, work it and wait for the swing. Rule 2 holds here too: the door is read again after the opener is reached (a lever door opened on the
+ * way may link to this door as well) and nothing is pulled when it is open, because a second activation through a link SHUTS an open door. `swung` also covers a door found open.
+ */
+async function pullOpener(c: ReachCtx, op: LeverOpener): Promise<{ kind: 'swung' } | { kind: 'noswing'; why: string } | { kind: 'unreachable'; why: string } | { kind: 'cycle'; result: LeverResult }> {
+  const { env, door } = c;
+  env.checkDeadline();
+  const reached = await reachOpener(c, op);
+  if (reached.kind === 'cycle' || reached.kind === 'unreachable') return reached;
+  if (reached.kind === 'open' || (await env.agent.doorOpen!(door.guid)) === true) {
+    env.note(`${doorText(door)} stands open already (opened on the way to opener ${op.guid}): nothing pulled`);
+    return { kind: 'swung' };
+  }
+  env.checkDeadline();
+  const w = await work(env, op, door, (reached as { note: string }).note);
+  return w.swung ? { kind: 'swung' } : { kind: 'noswing', why: w.why };
+}
+
 interface ReachCtx { env: LeverEnv; door: DoorRef; stack: readonly number[]; here: ReadonlySet<number> }
-type Reached = { kind: 'ok'; note: string } | { kind: 'unreachable'; why: string } | { kind: 'cycle'; result: LeverResult };
+type Reached = { kind: 'ok'; note: string } | { kind: 'open' } | { kind: 'unreachable'; why: string } | { kind: 'cycle'; result: LeverResult };
 
 /**
  * Walk to `op` (its object for a switch, its exact point for a plate). A lever door that stops the walk is opened first (recursion), then the walk is made once more.
@@ -173,11 +192,15 @@ async function reachOpener(c: ReachCtx, op: LeverOpener): Promise<Reached> {
     if (h === null) return { kind: 'unreachable', why: `it lies beyond ${label} itself: the walk is stopped by the door it should open` };
     if (stack.length + 1 > MAX_LEVER_DEPTH) return { kind: 'cycle', result: stuck('lever-cycle', h, `opening ${doorText(h)} to reach ${label}'s opener ${op.guid} goes more than ${MAX_LEVER_DEPTH} lever doors deep (${[...stack, door.guid, h.guid].join(' -> ')})`) };
     env.note(`the way to opener ${op.guid} of ${label} is stopped by lever door ${doorText(h)}: opening that first`);
+    env.checkDeadline();
     const inner = await openLeverDoor(env, h, [...stack, door.guid]);
     if (!inner.ok) {
       if (inner.reason === 'lever-cycle') return { kind: 'cycle', result: inner };
       return { kind: 'unreachable', why: `it lies behind ${doorText(h)}, which could not be opened (${inner.reason}: ${inner.detail})` };
     }
+    // The door opened to get here may have opened THIS door too (one switch, several links): then nothing more is walked to or stepped on.
+    if ((await agent.doorOpen!(door.guid)) === true) return { kind: 'open' };
+    env.checkDeadline();
     w = await go();
   }
   if (w.ok) return { kind: 'ok', note: `reached ${op.kind === 'use' ? 'the switch' : 'the plate'} ${op.guid}` };

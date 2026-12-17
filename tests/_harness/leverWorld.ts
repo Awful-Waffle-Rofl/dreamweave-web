@@ -39,6 +39,8 @@ export class LeverWorld {
   /** doors that never swing when worked (a broken link). */
   deaf = new Set<number>();
   calls: string[] = [];
+  /** Runs at the start of every walkTo (before its cost): lets a test change the world mid-walk (something else opens a door). */
+  onWalk: (target: string, w: LeverWorld) => void = () => undefined;
 
   addDoor(guid: number, name: string, resetS = 30, open = false): FakeDoor {
     const d = { guid, name, open, openedAt: open ? 0 : -1, resetMs: resetS * 1000 };
@@ -74,6 +76,7 @@ export class LeverWorld {
 
   walkTo = async (target: string): Promise<WalkAnswer> => {
     this.calls.push(`walk ${target}`);
+    this.onWalk(target, this);
     const guid = target.startsWith('#') ? parseInt(target.slice(1), 16) : NaN;
     this.now += this.walkQueue.get(guid)?.shift() ?? this.walkMs.get(guid) ?? 2000;
     const reason = this.blockedBy(target);

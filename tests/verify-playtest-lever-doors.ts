@@ -277,6 +277,47 @@ describe('6. an opener behind another lever door: recursion with a visited set, 
   });
 });
 
+describe('2b. rule 2 holds after the opener is reached, after recursion and before the retry pull', () => {
+  it('G\'s switch is behind lever door H, and H\'s switch also opens G: G stands open after H, so S1 is never Used (a second activation would shut it) and the doorway is walked to', async () => {
+    const map: LeverDoorMap = { [G]: entry([opener(S1)]), [H]: entry([opener(S2)]) };
+    const { w, env } = rig(map, (x) => {
+      x.addDoor(G, 'Iron Door'); x.addDoor(H, 'Bronze Gate'); useSwitch(x, S1, [G]); useSwitch(x, S2, [H, G]);
+      x.blocks.set(hex(S1), [H]);
+    });
+    const r = await openLeverDoor(env, ref(G));
+    expect(r.ok).toBe(true);
+    expect(w.acts).toEqual([`walk ${hex(S1)}`, `walk ${hex(S2)}`, `use ${hex(S2)}`, `walk ${hex(H)}`, `walk ${hex(G)}`]);
+    expect(w.acts.includes(`use ${hex(S1)}`)).toBe(false);
+    expect(w.isOpen(G)).toBe(true);
+  });
+
+  it('the same for a plate: the plate behind H is not stepped on once H\'s switch has opened G', async () => {
+    const key = `point ${PLATE_AT.cell} ${PLATE_AT.x} ${PLATE_AT.y} ${PLATE_AT.z}`;
+    const map: LeverDoorMap = { [G]: entry([plate(PLATE)]), [H]: entry([opener(S2)]) };
+    const { w, env } = rig(map, (x) => { x.addDoor(G, 'Iron Door'); x.addDoor(H, 'Bronze Gate'); stepOnPlate(x, PLATE, [G]); useSwitch(x, S2, [H, G]); x.blocks.set(key, [H]); });
+    expect((await openLeverDoor(env, ref(G))).ok).toBe(true);
+    expect(w.calls.filter((c) => c.startsWith('point ')).length).toBe(1);
+    expect(w.isOpen(G)).toBe(true);
+  });
+
+  it('on the retry: something else opens G while the walk goes back to the switch, so the switch is not Used a second time', async () => {
+    const { w, env } = rig({ [G]: entry([opener(S1)], 30) }, (x) => {
+      x.addDoor(G, 'Iron Door', 30); useSwitch(x, S1, [G]); x.walkQueue.set(G, [40_000, 5_000]);
+      x.onWalk = (t, world) => { if (t === hex(S1) && world.calls.includes(`use ${hex(S1)}`)) { const d = world.doors.get(G)!; d.open = true; d.openedAt = world.now; } };
+    });
+    const r = await openLeverDoor(env, ref(G));
+    expect(r.ok).toBe(true);
+    expect(w.acts.filter((c) => c === `use ${hex(S1)}`)).toHaveLength(1);
+    expect(w.acts.filter((c) => c === `walk ${hex(G)}`)).toHaveLength(2);
+  });
+
+  it('the second pull restarts the open timer: the note counts seconds from the second swing', async () => {
+    const { env, notes } = rig({ [G]: entry([opener(S1)], 30) }, (x) => { x.addDoor(G, 'Iron Door', 30); useSwitch(x, S1, [G]); x.walkQueue.set(G, [40_000, 5_000]); });
+    expect((await openLeverDoor(env, ref(G))).ok).toBe(true);
+    expect(notes.find((n) => n.includes('at the doorway'))).toContain('at the doorway 5 s after it swung');
+  });
+});
+
 describe('a port that cannot read doors or walk to a point cannot work a lever', () => {
   it('noopener, naming the door, with no calls', async () => {
     const w = new LeverWorld();

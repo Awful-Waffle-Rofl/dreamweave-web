@@ -126,9 +126,53 @@ describe('strict walk through a lever door', () => {
     };
     const rec = await runPlan(planOf([stepOf('s0', [useEdda])]), ports, { strict: true, retries: 0, leverDoors: MAP });
     expect(rec).toMatchObject({ result: 'fail', classification: 'strict' });
-    expect(rec.failure?.reason).toMatch(new RegExp(`^stuck:timed-door: "Iron Door" \\(guid ${G}\\)`));
+    expect(rec.failure?.reason).toMatch(new RegExp(`^stuck:timed-door: "Iron Door" \\(guid ${G}\\): the walk was stopped at this lever door 3 times`));
     expect(world.acts.filter((c) => c === `use ${hex(S1)}`)).toHaveLength(1);
     expect(world.acts.filter((c) => c === 'walk Edda')).toHaveLength(4);
+  });
+});
+
+describe('lever stops are counted per door', () => {
+  /** n distinct lever doors on the way to Edda, each with its own switch; the walk stops at the first one still shut. Doors stay open 10 minutes. */
+  function manyDoors(n: number): { world: LeverWorld; shard: Shard; ports: ExecPorts; map: LeverDoorMap } {
+    const { shard, world, ports } = rig();
+    const map: LeverDoorMap = {};
+    const ids: number[] = [];
+    for (let i = 0; i < n; i++) {
+      const d = 0x70000100 + i, s = 0x70000200 + i;
+      ids.push(d);
+      world.addDoor(d, `Door ${i}`, 600);
+      world.addOpener({ guid: s, kind: 'use', toggles: [d] });
+      map[d] = { wcid: 5, reset: 600, openers: [{ guid: s, wcid: 1001, kind: 'use', cell: 0x01d20114, x: 10, y: 10, z: -6, via: [] }], skipped: 0 };
+    }
+    world.blocks.clear();
+    const agent = ports.agent as unknown as { walkTo: (t: string) => Promise<unknown> };
+    agent.walkTo = async (t: string) => {
+      world.calls.push(`walk ${t}`);
+      world.now += 2000;
+      if (t !== 'Edda') return { ok: true, text: 'arrived' };
+      const shut = ids.find((g) => !world.isOpen(g));
+      return shut === undefined ? { ok: true, text: 'arrived' } : { ok: false, text: 'stopped short', reason: { kind: 'lever-only', doors: [{ guid: shut, name: world.doors.get(shut)!.name }] } };
+    };
+    return { world, shard, ports, map };
+  }
+
+  it('four DIFFERENT lever doors on one walk, each opened once and staying open: the step passes (the pass counter is per door)', async () => {
+    const { world, shard, ports, map } = manyDoors(4);
+    shard.required = ['s0'];
+    const rec = await runPlan(planOf([stepOf('s0', [useEdda])]), ports, { strict: true, retries: 0, leverDoors: map });
+    expect(rec).toMatchObject({ result: 'pass', failure: null });
+    expect(world.acts.filter((c) => c.startsWith('use #'))).toHaveLength(4);
+    expect(world.acts.filter((c) => c === 'walk Edda')).toHaveLength(5);
+  });
+
+  it('nine distinct lever doors on one step exceed the step\'s overall cap of 8 lever stops: stuck:lever-cycle naming the ninth door, with eight switches Used', async () => {
+    const { world, shard, ports, map } = manyDoors(9);
+    shard.required = ['s0'];
+    const rec = await runPlan(planOf([stepOf('s0', [useEdda])]), ports, { strict: true, retries: 0, leverDoors: map });
+    expect(rec).toMatchObject({ result: 'fail', classification: 'strict' });
+    expect(rec.failure?.reason).toMatch(/^stuck:lever-cycle: "Door 8" \(guid \d+\): .*8 times in all/);
+    expect(world.acts.filter((c) => c.startsWith('use #'))).toHaveLength(8);
   });
 });
 
