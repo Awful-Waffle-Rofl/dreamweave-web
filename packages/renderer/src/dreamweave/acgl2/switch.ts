@@ -1,3 +1,4 @@
+import { GRASS_STYLE_COUNT } from '@ac/acgl2/grass/contract.js';
 /**
  * The search string the acgl2 install reads its knobs from. A release build (no diagnostics) keeps nothing: every `?acgl2*` parameter is a debug knob and is dropped, so the
  * page runs on the defaults (acgl2, three off). `diagTools` true (the diagnostics build with its debug tools on) passes the search through.
@@ -157,6 +158,17 @@ export interface Acgl2Knobs {
    * and with no parameter (`null`) it is ON (the host's `shadows` Enhanced effect, the High tier's, decides whether a shadow is fitted and drawn). Read every frame.
    */
   shadow: boolean | null;
+  /**
+   * Passive grass (grassHost.ts): `?acgl2grass=1` (also `on`, `true`, `yes`) forces it on at the default density, `0` (also `off`, `false`, `no`) forces it off, a positive number forces it on at that
+   * density, and no parameter or anything else (`null`) leaves it to the `grass` Enhanced effect. Medium and High only either way. Read once, at handle creation.
+   */
+  grass: boolean | number | null;
+  /**
+   * Look selector for the passive grass (grassHost.ts, `GRASS_STYLES` in acgl2 grass/contract.ts): `null` (absent, or anything that is not a whole number 0..7) is the shipped look, `GRASS_DEFAULT_STYLE`
+   * (procedural cards); `?acgl2grassstyle=N` (an integer 0..7) selects another look for comparison. Only the programs the selected look draws with are compiled. Read every frame, so the live tool sets
+   * `__ac.acgl2.knobs.grassStyle` per shot. Only matters while grass is on.
+   */
+  grassStyle: number | null;
 }
 
 /**
@@ -169,6 +181,27 @@ export function acgl2ShadowFromSearch(search: string): boolean | null {
   if (/^(1|true|on|yes)$/i.test(raw.trim())) return true;
   if (/^(0|false|off|no)$/i.test(raw.trim())) return false;
   return null;
+}
+
+/** `?acgl2grass`: `1|on|true|yes` -> true, `0|off|false|no` -> false, a finite number above 0 -> that number (the density), anything else or absent -> null. */
+export function acgl2GrassFromSearch(search: string): boolean | number | null {
+  const raw = new URLSearchParams(search).get('acgl2grass');
+  if (raw === null) return null;
+  const t = raw.trim();
+  if (/^(1|true|on|yes)$/i.test(t)) return true;
+  if (/^(0|false|off|no)$/i.test(t)) return false;
+  if (/^[0-9]*\.?[0-9]+(e[+-]?[0-9]+)?$/i.test(t)) { const n = Number(t); if (Number.isFinite(n) && n > 0) return n; }
+  return null;
+}
+
+/** `?acgl2grassstyle`: a whole number from 0 to the last style of GRASS_STYLES, else null (the shipped look, GRASS_DEFAULT_STYLE). */
+export function acgl2GrassStyleFromSearch(search: string): number | null {
+  const raw = new URLSearchParams(search).get('acgl2grassstyle');
+  if (raw === null) return null;
+  const t = raw.trim();
+  if (!/^[0-9]{1,2}$/.test(t)) return null;
+  const n = Number(t);
+  return n < GRASS_STYLE_COUNT ? n : null;
 }
 
 /** Whether acgl2 takes over the sun shadow this frame, as far as the knobs go: an explicit `shadow` wins, else on (the host's `shadows` effect still gates the fit). */
@@ -186,7 +219,7 @@ export function zeroStats(): Acgl2HandleStats {
 export const ZERO_STATS: Readonly<Acgl2HandleStats> = Object.freeze(zeroStats());
 
 export function createAcgl2Handle(search = ''): Acgl2Handle {
-  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { stopAfter: 'none', gpuProbe: 'none', post: 'none', shadow: acgl2ShadowFromSearch(search), objects: objectKnobsFromSearch(search) } };
+  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { stopAfter: 'none', gpuProbe: 'none', post: 'none', shadow: acgl2ShadowFromSearch(search), grass: acgl2GrassFromSearch(search), grassStyle: acgl2GrassStyleFromSearch(search), objects: objectKnobsFromSearch(search) } };
 }
 
 /** Copy acgl2's FrameStats into the handle's stats object in place (the page holds a reference to it). */

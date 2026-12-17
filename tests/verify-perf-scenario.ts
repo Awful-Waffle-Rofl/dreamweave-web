@@ -52,7 +52,9 @@ const SKY_RAIN = ['eastham-square-rain'];
 const MILESTONE = ['ms-drift-hub', 'ms-drift-021e', 'ms-drift-026e', 'ms-hand-cast', 'ms-magma-006e', 'ms-pulse-statics', 'ms-sky-particles-night'];
 /** The Enhanced water scenes: the Holtburg river bank and the sea coast on Low (level 1, E11: the water on/off A/B) and on Medium (level 2, E12: the level 2 on/off A/B), and their screenshots. */
 const WATER = ['water-river', 'water-coast', 'water-river-medium', 'water-coast-medium'];
-const ALL = [...SEEDS, ...SKY_NIGHT, ...WATER, ...SKY_RAIN, ...OWNER_BUGS, ...MILESTONE, ...CROWD_MATRIX, ...DENSITY, ...DENSITY_COMBAT, ...DENSITY_DUP_COMBAT, ...REALM_SCENES_FILES, ...PARTICLE_SWEEP].sort();
+/** The acgl2 grass PoC scenes (W4): three on the 0xA9B3 grassland south of Holtburg (field, building edge, road) and one flat open field on 0xA6B3; tests/verify-grass-scenes.ts pins them. */
+const GRASS = ['grass-holtburg-field', 'grass-holtburg-edge', 'grass-holtburg-road', 'grass-open-flat'];
+const ALL = [...SEEDS, ...SKY_NIGHT, ...WATER, ...GRASS, ...SKY_RAIN, ...OWNER_BUGS, ...MILESTONE, ...CROWD_MATRIX, ...DENSITY, ...DENSITY_COMBAT, ...DENSITY_DUP_COMBAT, ...REALM_SCENES_FILES, ...PARTICLE_SWEEP].sort();
 const seed = (): PerfScenario => JSON.parse(readFileSync(join(SCENARIO_DIR, 'holtburg-town-view.json'), 'utf8')) as PerfScenario;
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 const bad = (mut: (s: Record<string, any>) => void): string[] => { const s = clone(seed()) as unknown as Record<string, any>; mut(s); return validateScenario(s); };
@@ -101,7 +103,7 @@ describe('seeds', () => {
     expect(loadSet('nightly')).not.toContain('ml-fight-replay-combat');
     expect(loadSet('nightly')).not.toContain('ml-fight-replay-x2');
     expect(loadSet('nightly')).not.toContain('ml-fight-replay-x2-combat');
-    expect([...loadSet('nightly'), ...loadSet('crowd'), ...loadSet('pinned'), ...loadSet('classic'), ...loadSet('drift-hub'), ...loadSet('town-hub'), ...loadSet('tent-poses'), ...loadSet('captures'), ...loadSet('autoplay'), ...loadSet('crowd-matrix'), ...loadSet('density'), ...loadSet('density-combat'), ...loadSet('density-100-combat-rotation'), ...loadSet('realm-scenes'), ...loadSet('realm-scenes-setup'), ...loadSet('particle-sweep'), ...loadSet('eastham'), ...loadSet('a9b4-presets'), ...loadSet('inn-presets'), ...loadSet('sky-night'), ...loadSet('sky-rain'), ...loadSet('water'), ...loadSet('crowd-presets'), ...loadSet('owner-bugs'), ...loadSet('dungeon-east'), ...loadSet('milestone')].sort()).toEqual(ALL);
+    expect([...loadSet('nightly'), ...loadSet('crowd'), ...loadSet('pinned'), ...loadSet('classic'), ...loadSet('drift-hub'), ...loadSet('town-hub'), ...loadSet('tent-poses'), ...loadSet('captures'), ...loadSet('autoplay'), ...loadSet('crowd-matrix'), ...loadSet('density'), ...loadSet('density-combat'), ...loadSet('density-100-combat-rotation'), ...loadSet('realm-scenes'), ...loadSet('realm-scenes-setup'), ...loadSet('particle-sweep'), ...loadSet('eastham'), ...loadSet('a9b4-presets'), ...loadSet('inn-presets'), ...loadSet('sky-night'), ...loadSet('sky-rain'), ...loadSet('water'), ...loadSet('crowd-presets'), ...loadSet('owner-bugs'), ...loadSet('dungeon-east'), ...loadSet('milestone'), ...loadSet('grass')].sort()).toEqual(ALL);
     expect(loadSet('density-combat')).toEqual(DENSITY_COMBAT);
     expect(loadSet('density')).toEqual(DENSITY);
     for (const n of DENSITY) expect(loadSet('nightly')).not.toContain(n);
@@ -312,8 +314,8 @@ describe('import and canonical form', () => {
   });
   it('check passes on the shipped library and fails on a broken file; list prints scenarios and sets', () => {
     expect(cmdCheck('all')).toEqual([]);
-    // eighteen sets (twenty-eight in all, the last the milestone set): smoke, town, crowd, pinned, classic, drift-hub, town-hub, tent-poses, captures, autoplay, nightly, crowd-matrix, density, density-combat, density-100-combat-rotation, realm-scenes, realm-scenes-setup, particle-sweep (and, after them, eastham, a9b4-presets, inn-presets, sky-night, sky-rain, water, crowd-presets, owner-bugs and dungeon-east)
-    expect(cmdList().filter((l) => l.startsWith('set '))).toHaveLength(28);
+    // eighteen sets (twenty-nine in all: the milestone set and the grass set, W4, were added last): smoke, town, crowd, pinned, classic, drift-hub, town-hub, tent-poses, captures, autoplay, nightly, crowd-matrix, density, density-combat, density-100-combat-rotation, realm-scenes, realm-scenes-setup, particle-sweep (and, after them, eastham, a9b4-presets, inn-presets, sky-night, sky-rain, water, crowd-presets, owner-bugs and dungeon-east)
+    expect(cmdList().filter((l) => l.startsWith('set '))).toHaveLength(29);
     const dir = mkdtempSync(join(tmpdir(), 'perf-scn-'));
     const s = clone(seed()) as any; s.pins.degmul = 9;
     writeFileSync(join(dir, 'holtburg-town-view.json'), JSON.stringify(s));

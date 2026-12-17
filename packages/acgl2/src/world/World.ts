@@ -52,6 +52,7 @@ const FAR_SHADING_KEY = 0x40000000;
 export const LOD_BUILDS_PER_FRAME = 2;
 import { farLodBlock, blockLodKey, type BlockLod, type FarLodScheme } from '@ac/world-geom';
 import { Frustum } from './Frustum.js';
+import type { GrassBlockTerrain, GrassTerrainSource } from '../grass/contract.js';
 import { BackdropClip } from './BackdropClip.js';
 import { colLen, mul4 } from './Math4.js';
 import { buildTerrainGeometry, remapLayers, CellLayerTexture, TerrainTextures, type BlockSource } from './Terrain.js';
@@ -192,7 +193,7 @@ export function countWaterCells(terrain: ArrayLike<number> | undefined): number 
   return n;
 }
 
-export class World {
+export class World implements GrassTerrainSource {
   // ------------------------------------------------------------------------------------------------------ blocks
   readonly slotByKey = new Int16Array(65536).fill(-1);
   readonly blockKey = new Int32Array(MAX_BLOCKS).fill(-1);
@@ -206,6 +207,9 @@ export class World {
   /** Highest slot in use + 1 (how many texels of the block-offset texture are live). */
   blockCount = 0;
   private readonly freeSlots: number[] = [];
+  /** Passive grass (grass/): per slot, the 64 landcells (index cellX * 8 + cellY) that hold a building, and a counter bumped when terrain attaches or drops or those cells are set. */
+  private readonly grassBuildingCells = new Uint8Array(MAX_BLOCKS * 64);
+  private grassGen = 1;
   private readonly terrain: Array<BlockTerrain | null> = new Array(MAX_BLOCKS).fill(null);
   private readonly blockPartHead = new Int32Array(MAX_BLOCKS).fill(-1);
 
@@ -484,9 +488,34 @@ export class World {
     for (let s = 0; s < this.blockCount; s++) { const t = this.terrain[s]; if (t) fn(t.src.landblockId, t.src.terrain); }
   }
 
+  grassTerrain(bx: number, by: number): GrassBlockTerrain | null {
+    if (bx < 0 || bx > 255 || by < 0 || by > 255) return null;
+    const slot = this.slotByKey[bx << 8 | by];
+    if (slot < 0) return null;
+    const t = this.terrain[slot];
+    return t ? t.src : null;
+  }
+
+  grassBuildingCell(bx: number, by: number, cellX: number, cellY: number): boolean {
+    if (bx < 0 || bx > 255 || by < 0 || by > 255) return false;
+    const slot = this.slotByKey[bx << 8 | by];
+    return slot >= 0 && this.grassBuildingCells[slot * 64 + cellX * 8 + cellY] !== 0;
+  }
+
+  grassGeneration(): number { return this.grassGen; }
+
+  /** Record which landcells of a block hold a building (`buildingCellMask`: index cellX * 8 + cellY); replaces the previous set. Called by WorldLoader. */
+  setBuildingCells(slot: number, cells: Iterable<number>): void {
+    const o = slot * 64;
+    this.grassBuildingCells.fill(0, o, o + 64);
+    for (const c of cells) if (c >= 0 && c < 64) this.grassBuildingCells[o + c] = 1;
+    this.grassGen++;
+  }
+
   /** Attach terrain data to a block (building the LOD mesh lazily at first draw). */
   setBlockTerrain(slot: number, src: BlockSource): void {
     this.dropTerrain(slot);
+    this.grassGen++;
     this.terrain[slot] = { src, meshes: new Map(), current: null, curKey: -1 };
     this.waterFeed?.addBlock(src.landblockId, src.terrain);
     this.blockHasTerrain[slot] = 1;
@@ -505,6 +534,7 @@ export class World {
     for (const m of t.meshes.values()) this.arena.remove(m.rec.id);
     this.waterFeed?.removeBlock(t.src.landblockId);
     this.terrain[slot] = null;
+    this.grassGen++;
     this.blockHasTerrain[slot] = 0;
     this.blockWaterCells[slot] = 0;
     this.cellTex?.clearRow(slot);
@@ -794,6 +824,7 @@ export class World {
     if (slot < 0) return;
     this.clearObjects(slot);
     this.dropTerrain(slot);
+    this.grassBuildingCells.fill(0, slot * 64, slot * 64 + 64);
     this.freeBlockLists(slot);
     if (this.cellPins[slot] > 0) { this.cellOnly[slot] = 1; this.lodDirty = true; return; }
     this.freeSlot(slot);

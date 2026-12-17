@@ -15,7 +15,7 @@ import { ProgramSet } from './gl/ProgramSet.js';
 import { TEX_UNIT_CELLS, TEX_UNIT_HAZE, TEX_UNIT_PART_UV, TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from './gl/Units.js';
 import { DetailTextures } from './gl/DetailTextures.js';
 import type { ProgramSource } from './shaders/index.js';
-import { fadeProgramSources, multiProgramSources, programSources, swayProgramSources, waterLevel2ProgramSources, waterProgramSources, type ShaderParams } from './shaders/index.js';
+import { fadeProgramSources, grassProgramSources, multiProgramSources, programSources, swayProgramSources, waterLevel2ProgramSources, waterProgramSources, type ShaderParams } from './shaders/index.js';
 import { WaterSystem, type WaterFrameInput, type WaterStats } from './water/WaterSystem.js';
 import { ParticleSplitter } from './draw/ParticleSplit.js';
 import { Executor, clipBox, type ExecContext, type ExecOptions, type ExecPipeline, type ExecSummary, type PartClip } from './draw/Executor.js';
@@ -36,6 +36,9 @@ import { Particles } from './particles/Particles.js';
 import { HorizonRing } from './world/HorizonRing.js';
 import { MarkerPass } from './world/Markers.js';
 import { ContactShadowPass, type ContactShadowInput } from './world/ContactShadows.js';
+import { GrassField } from './grass/GrassField.js';
+import { GrassPass } from './grass/GrassPass.js';
+import { grassProgramMask, grassProgramsOfMask, type GrassFieldApi, type GrassInput, type GrassStats } from './grass/contract.js';
 import { PostChain } from './post/PostChain.js';
 import { createGradeStage } from './post/GradeStage.js';
 import { SkyPass, type SkyFrameInput } from './sky/SkyPass.js';
@@ -110,6 +113,9 @@ export {
 export { SkyCloudDetail } from './sky/SkyCloudDetail.js';
 export * from './world/Markers.js';
 export * from './world/ContactShadows.js';
+export * from './grass/contract.js';
+export { GrassPass, grassLattice, GRASS_MIN_DENSITY, GRASS_MIN_RADIUS_M, type GrassDeps, type GrassLattice } from './grass/GrassPass.js';
+export { GRASS_VERTS_PER_BLADE, GRASS_MAX_INSTANCES, grassTerrainHeight } from './shaders/grass.js';
 export { HorizonRing, IDLE_FREE_FRAMES, RING_POLY_OFFSET_FACTOR, RING_POLY_OFFSET_UNITS, type HorizonRingStats } from './world/HorizonRing.js';
 export { ParticleEmitter, newParentFrame, PARENT_GONE, PARENT_POSED, PARENT_WAIT, type ParentFrame, type ParentReader, type ParentState } from './particles/ParticleEmitter.js';
 export * from './world/CellBake.js';
@@ -200,6 +206,12 @@ export interface FrameInput {
    * of the pass touches GL. The data is read inside `beginFrame` and not kept.
    */
   contactShadows?: ContactShadowInput | null;
+  /**
+   * Passive grass (Enhanced PoC, grass/contract.ts): short wind-swayed blades on grassy terrain near the camera, one instanced draw after the opaque world. Absent or null: no grass this frame, and nothing is
+   * created (no field, no program compile, no buffer, no GL call); a frame that stops asking releases all of it. The first frame that asks compiles the `grass` program in a ProgramSet of its own and draws
+   * nothing until it has linked; a link failure turns the grass off for good (one console.warn) and the renderer stays healthy. The host sets it from the `grass` effect.
+   */
+  grass?: GrassInput | null;
   /**
    * The hemisphere ambient tint (docs/acgl2-dropped-enhanced.md section 4): the render ambient is tinted by the world-up component of each surface normal, cool sky colour above, warm
    * ground colour below (`hemiTint`, shaders/common.ts), on the landscape, objects and the env cells (not the horizon ring, which the old step never tinted). true: on (Frame.look.x = 1). false or omitted: off, and every program computes
@@ -520,7 +532,9 @@ export class Acgl2 {
   private foliageWanted = false;
   /** The `SAMPLES` of the last framebuffer asked about (see `targetSamples`). */
   private sampleProbe: { fb: WebGLFramebuffer | null; w: number; h: number; n: number } | null = null;
-  /** Foliage report: frames whose world lists drew the A2C table, frames the effect was on but the target had no samples, GL `SAMPLES` queries made. */
+  /** GL `SAMPLES` queries `targetSamples` made, for any caller (foliage or grass). */
+  private sampleProbes = 0;
+  /** Foliage report: frames whose world lists drew the A2C table, frames the effect was on but the target had no samples, GL `SAMPLES` queries the foliage path made. */
   readonly foliage = { a2cLists: 0, noSamples: 0, probes: 0, lastSamples: -1 };
   private programsDone = false;
   private programFailure: string | null = null;
@@ -570,6 +584,15 @@ export class Acgl2 {
   gradeEpoch = 0;
   /** What `beginFrame` actually did, cumulative: graded (twins bound and a picture size packed), twins bound with no size, plain programs. Integers only: nothing allocates. */
   readonly gradeStats = { graded: 0, twinsNoSize: 0, plain: 0 };
+  // ---- Enhanced passive grass (PoC): created when a frame first asks for it, released when a frame stops asking. Its program has a ProgramSet of its own (a link failure costs the grass, not the world).
+  private grassProgs: ProgramSet | null = null;
+  private grassField: GrassFieldApi | null = null;
+  private grassPass: GrassPass | null = null;
+  private grassProgState: 'none' | 'compiling' | 'ready' | 'failed' = 'none';
+  /** The grass programs the current set was (or is being) compiled with, as a `GRASS_PROGRAM_BITS` mask: what frames asked for so far, never more. */
+  private grassCompiled = 0;
+  private grassFailure: string | null = null;
+  private grassWarned = false;
   private waterProgState: 'none' | 'compiling' | 'ready' | 'failed' = 'none';
   private waterFailure: string | null = null;
   private waterWarned = false;
@@ -702,15 +725,15 @@ export class Acgl2 {
   programsReady(): boolean { return this.programs ? this.programs.ready() : false; }
 
   /**
-   * The live program sets, in a fixed five-slot list (null where a set does not exist): the frame path asks every frame and allocates nothing. The length never changes, so the backing
+   * The live program sets, in a fixed six-slot list (null where a set does not exist): the frame path asks every frame and allocates nothing. The length never changes, so the backing
    * store is never freed and regrown (a `length = 0` then `push` allocates every frame).
    */
   private gradeSets(): ReadonlyArray<ProgramSet | null> {
     const out = this.gradeScratch;
-    out[0] = this.programs ?? null; out[1] = this.fadeSet; out[2] = this.swaySet; out[3] = this.waterProgs; out[4] = this.water2Progs;
+    out[0] = this.programs ?? null; out[1] = this.fadeSet; out[2] = this.swaySet; out[3] = this.waterProgs; out[4] = this.water2Progs; out[5] = this.grassProgs;
     return out;
   }
-  private readonly gradeScratch: Array<ProgramSet | null> = [null, null, null, null, null];
+  private readonly gradeScratch: Array<ProgramSet | null> = [null, null, null, null, null, null];
 
   /**
    * The inline colour grade (the grade as a compiled twin of each scene program, shaders/gradeInline.ts): `ready` when every program set has linked its twins, `pending` while they compile
@@ -1645,6 +1668,7 @@ export class Acgl2 {
     this.horizon?.beginFrame(f.view, f.proj);
     this.markers?.beginFrame(f.view);
     this.contactShadows?.stage(f.contactShadows, f.cameraPos, f.degradeDistance); // Enhanced V3: copies the host's list (nothing when the frame carries none)
+    if (f.grass || this.grassPass !== null || this.grassProgs !== null || this.grassField !== null) this.grassFrame(f, w); // Enhanced passive grass: nothing at all, not even the call, unless the frame asks or something of it is still alive
     this.particles?.beginFrame(f);
     if (this.skyParticles) {
       for (const layer of this.skyParticles) { if (f.sky) layer.partFogMode = f.sky.fogOverrideActive ? 2 : 1; layer.beginFrame(f); }
@@ -1685,6 +1709,85 @@ export class Acgl2 {
     w.hazeStrength = k;
     if (k > 0 || this.hazeRingOn) { this.horizon?.setHaze(this.hazeCube, k, false); this.hazeRingOn = k > 0; }
   }
+
+  /**
+   * Enhanced passive grass, per frame: follow `f.grass`. Off (omitted or null, or the program failed to link): release everything and return. On: compile the `grass` program in its own set on the first
+   * frame (that frame draws no grass), and once it has linked make the field and the pass and stage the frame's lattice (the field repacks only when the camera's cell or the world's terrain changed).
+   * Nothing here may throw: a failure turns the grass off for good.
+   */
+  private grassFrame(f: FrameInput, w: World): void {
+    const gi = f.grass;
+    if (!gi || this.grassProgState === 'failed' || !this.programs || !this.programsDone || !this.healthState.ok) {
+      if (this.grassPass !== null || this.grassProgs !== null || this.grassField !== null) this.grassRelease();
+      return;
+    }
+    try {
+      // Compile only the programs the frame draws with (the shipped look is one: grassCard). A frame that needs a program the set lacks (the dev look switch) drops the set (the pass with it) and recompiles
+      // once with the union of what it had and what it needs, so flipping looks never loses a program and never compiles one nobody asked for.
+      const need = grassProgramMask(gi);
+      if (this.grassProgState !== 'none' && (need & ~this.grassCompiled) !== 0) {
+        const union = this.grassCompiled | need;
+        this.grassRelease(); if (this.grassIsFailed()) return;
+        this.grassCompiled = union;
+      }
+      if (this.grassProgState === 'none') {
+        this.grassCompiled |= need;
+        this.grassProgs = this.newSet(grassProgramSources(grassProgramsOfMask(this.grassCompiled)));
+        this.grassProgState = 'compiling';
+      } else if (this.grassProgState === 'compiling' && this.grassProgs && this.setReady(this.grassProgs)) {
+        const fail = this.finishSet(this.grassProgs);
+        if (fail) { this.grassFail(fail); return; }
+        this.grassProgState = 'ready';
+      }
+      if (this.grassProgState !== 'ready') return;
+      if (this.grassPass === null) this.grassPass = this.makeGrassPass();
+      // No landscape this frame (a sealed dungeon frame, or the host hid it): stage nothing, but keep the pass, the field and the program, so a cell-mode flip back does not recompile or repack.
+      this.grassPass.stage(w.landscapeDraws ? gi : null, f.cameraPos, w);
+    } catch (e) { this.grassFail(`grass frame threw: ${e instanceof Error ? e.message : String(e)}`); }
+  }
+
+  /**
+   * The pass over the compiled programs. Its own method on purpose: the two arrow functions below capture `this`, and a function containing a closure allocates its context on EVERY call, even when the closure
+   * is not created (measured 40 B per frame when this lived inside `grassFrame`).
+   */
+  private makeGrassPass(): GrassPass {
+    const field = this.grassField ??= new GrassField();
+    return new GrassPass({
+      gl: this.gl, cache: this.cache, executor: this.executor, field,
+      program: (name = 'grass') => this.grassProgs?.programs.get(name) ?? null,
+      bindFrame: () => { this.ubos?.bind(); },
+    });
+  }
+
+  /** The grass has failed (a link failure, or a throw): it is off for good (until a context restore), the world is not touched. Nothing here may throw. */
+  private grassFail(why: string): void {
+    this.grassFailure = why;
+    if (!this.grassWarned) { this.grassWarned = true; console.warn('[acgl2] grass disabled:', why); }
+    try { this.grassRelease(); } catch { this.grassPass = null; this.grassProgs = null; this.grassField = null; }
+    this.grassProgState = 'failed';
+  }
+
+  /** Free the pass, the field and the program (frames stopped asking, or a failure). The state returns to 'none' unless it is 'failed'. */
+  private grassRelease(): void {
+    const pass = this.grassPass, progs = this.grassProgs;
+    this.grassPass = null; this.grassProgs = null; this.grassField = null;
+    this.grassCompiled = 0;
+    if (this.grassProgState !== 'failed') this.grassProgState = 'none';
+    pass?.dispose();
+    progs?.dispose();
+  }
+
+  /** The grass program failed for good (a method, so a narrowed `grassProgState` does not hide a change `grassRelease` made). */
+  private grassIsFailed(): boolean { return this.grassProgState === 'failed'; }
+
+  /** Whether the grass pass has a lattice staged for this frame's draw (the program linked and the frame asked). */
+  get grassDrawing(): boolean { return this.grassPass !== null && this.grassPass.stats.instances > 0; }
+  /** The grass pass's counters (instances submitted, draw calls, window rebuilds), or null while no frame asks for grass. */
+  get grassStats(): Readonly<GrassStats> | null { return this.grassPass?.stats ?? null; }
+  /** The grass programs the current set was built from (compiling or linked; empty while there is no set): only what the frames asked for. */
+  get grassProgramNames(): string[] { return this.grassProgs ? grassProgramsOfMask(this.grassCompiled) : []; }
+  /** Why the grass program was refused (a link failure) or the grass threw, or null. */
+  get grassProgramFailure(): string | null { return this.grassFailure; }
 
   /**
    * Enhanced water, per frame: follow `f.water`. Off (omitted, level 0, or the program failed to link): release everything. On: make the field and the program on the first frame, drain
@@ -1826,7 +1929,7 @@ export class Acgl2 {
     const p = this.sampleProbe;
     if (p !== null && p.fb === t.framebuffer && p.w === t.width && p.h === t.height) return p.n;
     const n = Number(this.gl.getParameter(this.gl.SAMPLES)) || 0;
-    this.foliage.probes++;
+    this.sampleProbes++;
     this.sampleProbe = { fb: t.framebuffer, w: t.width, h: t.height, n };
     return n;
   }
@@ -1836,7 +1939,9 @@ export class Acgl2 {
    * when `t` is multisampled; into a single-sampled target the standard table is used (the hard alpha test), so nothing draws the half-pixel-dilated hard edge the ramp gives into one sample. Only called with the effect on.
    */
   private worldPipelines(std: readonly ExecPipeline[], t: DrawTarget): readonly ExecPipeline[] {
+    const asked = this.sampleProbes;
     const n = this.targetSamples(t);
+    if (this.sampleProbes !== asked) this.foliage.probes++; // only the probes THIS path caused: grass asks too (`gp.wantsSamples`) and must not move the foliage counter
     this.foliage.lastSamples = n;
     if (n < 2) { this.foliage.noSamples++; return std; }
     let c = this.a2cTable;
@@ -2056,6 +2161,10 @@ export class Acgl2 {
       this.particles?.draw(0);
       this.horizon?.draw(this.frameCamera); // the horizon ring (M6): after the terrain, with a polygon offset, so the terrain wins where they meet; draws nothing unless the host set `active`
     }
+    // Enhanced passive grass: one instanced draw over the opaque world, under the contact shadows; returns before any GL call unless this frame staged a lattice. Not in the indoor split (the landscape was
+    // drawn before the depth clear, and a lattice drawn now would sit on the cells' depth, not the terrain's).
+    const gp = this.grassPass;
+    if (gp !== null) { if (split < 0) gp.draw(gp.wantsSamples ? this.targetSamples(t) : 0); else gp.idle(); }
     this.contactShadows?.draw(); // Enhanced V3: the blob shadows, over everything opaque, under the alpha list; returns before any GL call when the frame carries none
   }
 
@@ -2114,6 +2223,7 @@ export class Acgl2 {
     this.horizon?.contextLost();
     this.markers?.contextLost();
     this.contactShadows?.contextLost();
+    this.grassProgs = null; this.grassProgState = 'none'; this.grassFailure = null; this.grassPass?.contextLost(); // the grass program is recompiled by the next frame that asks; the field is CPU data and survives
     this.post.contextLost();
     this.skyGradient?.contextLost();
     this.sky?.contextLost();
@@ -2188,6 +2298,7 @@ export class Acgl2 {
     this.horizon?.dispose();
     this.markers?.dispose();
     this.contactShadows?.dispose();
+    try { this.grassRelease(); } catch { /* the grass objects are gone either way */ }
     this.post.dispose();
     this.skyGradient?.dispose();
     this.arena?.dispose();

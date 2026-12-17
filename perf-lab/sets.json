@@ -11,6 +11,12 @@
       "town-40fps",
       "town-noon"
     ],
+    "grass": [
+      "grass-holtburg-field",
+      "grass-holtburg-edge",
+      "grass-holtburg-road",
+      "grass-open-flat"
+    ],
     "crowd": [
       "crowd-npcs"
     ],
