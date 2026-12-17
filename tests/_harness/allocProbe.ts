@@ -96,13 +96,6 @@ export interface AllocResult {
   frames: number;
 }
 
-/** Rounds of sleep-then-window the warm-up spends on a plateau above zero before measuring it as the body's own reading. */
-const SETTLE_ROUNDS = 12;
-const SETTLE_SLEEP_MS = 5;
-const sleepCell = new Int32Array(new SharedArrayBuffer(4));
-/** Block this thread for `ms` without spinning, so a background compile thread gets the core. */
-function sleepMs(ms: number): void { Atomics.wait(sleepCell, 0, 0, ms); }
-
 function median(a: number[]): number {
   const s = a.slice().sort((x, y) => x - y);
   const n = s.length;
@@ -143,21 +136,12 @@ export function allocPerFrame(step: () => void, opts: AllocOptions = {}): AllocR
   // Adaptive warm-up: windows until three consecutive clean ones agree (unoptimised code boxes doubles, so readings fall until the compile lands).
   const agree = (Number.isNaN(noiseFloor) ? 0 : noiseFloor) + 0.5;
   const recent: number[] = [];
-  let settleLeft = SETTLE_ROUNDS;
   for (let spent = 0; spent < warmupCap; spent += frames) {
     const w = runWindow(step, frames, gcNow, prof);
     if (w.gcs !== 0) { recent.length = 0; continue; }
     recent.push(w.bytes / frames);
     if (recent.length > 3) recent.shift();
-    if (recent.length === 3 && Math.max(...recent) - Math.min(...recent) <= agree) {
-      // Three windows agreeing at ZERO is converged. Three agreeing ABOVE zero is either a body that allocates or a plateau of unoptimised code (boxed doubles,
-      // 16 B each) whose compile has not landed: the compile runs on another thread, so on a loaded machine the 20000 warm-up calls and the three windows all finish
-      // in less wall time than it takes, and the plateau read as the answer (CI 2026-12-17: skyDetailTargets 32 B in 6 of 15 windows, the same body 0 B alone, on a
-      // shard whose neighbours changed; the same flake reproduced on other readers under 3x CPU oversubscription with no neighbour file at all). Sleeping hands
-      // the CPU to the compiler, which spinning does not; a plateau that survives the sleeps is the body's own and is measured as before.
-      if (Math.max(...recent) <= agree || settleLeft-- <= 0) break;
-      sleepMs(SETTLE_SLEEP_MS);
-    }
+    if (recent.length === 3 && Math.max(...recent) - Math.min(...recent) <= agree) break;
   }
   const clean: number[] = [];
   let dirty = 0;

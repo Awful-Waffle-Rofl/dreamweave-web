@@ -38,16 +38,6 @@ describe('allocProbe: the probe itself', () => {
     expect(r.maxBytesPerFrame, describeAlloc(r)).toBeGreaterThan(LIMIT);
   }, 60_000);
 
-  it('a plateau above zero that ends a few milliseconds later (a compile landing on another thread) is waited out, not measured: the warm-up sleeps on a nonzero plateau', () => {
-    let keep: Float64Array | null = null;
-    let t0 = 0;
-    // Allocates 233 B per call for the first 25 ms of wall time, then nothing: the shape of unoptimised code until its compile lands. Three agreeing windows (about 1 ms) used to end the warm-up inside the plateau.
-    const r = allocPerFrame(() => { if (t0 === 0) t0 = performance.now(); if (performance.now() - t0 < 25) keep = new Float64Array(4); }, { warmup: 1000 });
-    void keep;
-    // performance.now() boxes its double (16 B a call) in both phases, so the settled reading is about 16 and the plateau about 249: the line between them is 100.
-    expect(r.bytesPerFrame, describeAlloc(r)).toBeLessThan(CONTROL_MIN_BYTES_PER_FRAME);
-  }, 60_000);
-
   it('a body that scavenges in every window throws instead of returning NaN', () => {
     let keep: number[] | null = null;
     expect(() => allocPerFrame(() => { keep = new Array(8000).fill(1.5); }, { warmup: 100, warmupCap: 4000, maxDirty: 6 })).toThrow(/free of a GC/);
