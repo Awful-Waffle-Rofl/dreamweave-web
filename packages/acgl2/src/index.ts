@@ -1736,17 +1736,23 @@ export class Acgl2 {
         this.grassProgState = 'ready';
       }
       if (this.grassProgState !== 'ready') return;
-      if (this.grassPass === null) {
-        const field = this.grassField ??= new GrassField();
-        this.grassPass = new GrassPass({
-          gl: this.gl, cache: this.cache, executor: this.executor, field,
-          program: (name = 'grass') => this.grassProgs?.programs.get(name) ?? null,
-          bindFrame: () => { this.ubos?.bind(); },
-        });
-      }
+      if (this.grassPass === null) this.grassPass = this.makeGrassPass();
       // No landscape this frame (a sealed dungeon frame, or the host hid it): stage nothing, but keep the pass, the field and the program, so a cell-mode flip back does not recompile or repack.
       this.grassPass.stage(w.landscapeDraws ? gi : null, f.cameraPos, w);
     } catch (e) { this.grassFail(`grass frame threw: ${e instanceof Error ? e.message : String(e)}`); }
+  }
+
+  /**
+   * The pass over the compiled programs. Its own method on purpose: the two arrow functions below capture `this`, and a function containing a closure allocates its context on EVERY call, even when the closure
+   * is not created (measured 40 B per frame when this lived inside `grassFrame`).
+   */
+  private makeGrassPass(): GrassPass {
+    const field = this.grassField ??= new GrassField();
+    return new GrassPass({
+      gl: this.gl, cache: this.cache, executor: this.executor, field,
+      program: (name = 'grass') => this.grassProgs?.programs.get(name) ?? null,
+      bindFrame: () => { this.ubos?.bind(); },
+    });
   }
 
   /** The grass has failed (a link failure, or a throw): it is off for good (until a context restore), the world is not touched. Nothing here may throw. */
