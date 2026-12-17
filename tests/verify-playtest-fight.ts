@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import { runPlan, defaultGuideTimeoutMs, TRAVEL_BUDGET_CAP_S, type ExecOptions, type ExecPorts } from '../tools/playtest/executor.ts';
 import {
-  corpseName, decideKit, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_OFF_RETRY_MS, FIGHT_SCENE_WAIT_MS, itemMatch, planHasFight, KIT_TABLE, kitGiveVerbs, kitOptions, KillTally, parseTrainedSkills, pickKit, type FightScene,
+  corpseName, decideKit, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_OFF_RETRY_MS, FIGHT_SCENE_WAIT_MS, FIGHT_STUCK_MS, FIGHT_STUCK_NEAR_M, FightProgress, itemMatch, planHasFight, KIT_TABLE, kitGiveVerbs, kitOptions, KillTally, parseTrainedSkills, pickKit, type FightScene,
 } from '../tools/playtest/fight.ts';
 import type { Action, Plan, PlannedStep } from '../tools/playtest/planner.ts';
 import type { ReplyStatus, ShardResult } from '../tools/playtest/shard-control.ts';
@@ -71,6 +71,11 @@ class Agent {
   equipOk = true;
   lootThrows = false;
   sceneAnswer: 'ok' | 'null' | 'throw' = 'ok';
+  /** The target's distance and health as the observe answer gives them (null: not given), by the fake clock. */
+  targetDist: ((now: number) => number) | null = null;
+  targetHealth: ((now: number) => number) | null = null;
+  /** Blows landed since Auto Fight was started, by the fake clock (null: the answer carries no count). */
+  blows: ((now: number) => number) | null = null;
   private running = false;
   private startedAt = 0;
   constructor(private readonly w: World) {}
@@ -87,7 +92,7 @@ class Agent {
   travel = async () => ({ ok: true, text: 'arrived', reason: null, elapsedMs: 1 });
   pickUp = async () => ({ ok: true, text: 'ok' });
   characterSheet = async () => '';
-  autoplay = async (o: { attack: boolean; nav: boolean; questTarget?: Array<string | number> }): Promise<{ ok: boolean; stopReason?: string; targetDied?: number; message?: string }> => {
+  autoplay = async (o: { attack: boolean; nav: boolean; questTarget?: Array<string | number> }): Promise<{ ok: boolean; stopReason?: string; targetDied?: number; blows?: number; message?: string }> => {
     this.autoplays.push(o);
     this.calls.push(`autoplay ${o.attack ? 'attack' : 'off'}${o.nav ? '+nav' : ''}`);
     const on = o.attack || o.nav;
@@ -100,7 +105,7 @@ class Agent {
     if (this.noWeapon) return { ok: false, stopReason: 'no-weapon', message: 'no weapon' };
     if (this.deadAt !== null && this.w.now >= this.deadAt) return { ok: false, stopReason: 'died', message: 'you died' };
     if (!this.running) { this.running = true; this.startedAt = this.w.now; }
-    return { ok: true, targetDied: this.died() };
+    return { ok: true, targetDied: this.died(), ...(this.blows ? { blows: this.blows(this.w.now) } : {}) };
   };
   loot = async (container: number, match: string): Promise<{ ok: boolean; taken?: number[]; message?: string }> => {
     this.calls.push(`loot ${container} ${match}`);
@@ -118,6 +123,8 @@ class Agent {
     return {
       dead: this.deadAt !== null && now >= this.deadAt,
       targetName: this.targetFrom !== null && now >= this.targetFrom ? GOLEM_NAME : null,
+      ...(this.targetDist ? { targetDist: this.targetDist(now) } : {}),
+      ...(this.targetHealth ? { targetHealth: this.targetHealth(now) } : {}),
       corpses: [
         ...this.oldCorpses,
         ...this.kills.filter((k) => k.visible !== false && k.at <= now).map((k) => ({ guid: k.guid, name: corpseName(GOLEM_NAME) })),
@@ -218,6 +225,54 @@ describe('fightLoot', () => {
     expect(rec).toMatchObject({ result: 'fail', classification: 'setup' });
     expect(rec.failure?.reason).toMatch(/^no-weapon: /);
     expect(lastAutoplay(agent)).toEqual({ attack: false, nav: false });
+  });
+
+  it('fight-stuck: the golem stays the selected target, nothing is killed, its health and distance never change: a runner failure after FIGHT_STUCK_MS, Auto Fight ends off', async () => {
+    const { w, agent, ports } = rig();
+    agent.targetDist = () => 6.2; // pressed against the NPC, the golem behind him
+    agent.targetHealth = () => 1;
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec).toMatchObject({ result: 'fail', classification: 'runner' });
+    expect(rec.failure?.reason, JSON.stringify(rec.failure)).toMatch(/^fight-stuck: Sparring Golem selected and fought for 90 s with no kill, no change to its health and no nearer to it \(0 kill\(s\) so far\).*\(6\.2 m off\)/);
+    expect(w.now).toBeGreaterThanOrEqual(FIGHT_STUCK_MS);
+    expect(w.now).toBeLessThan(FIGHT_STUCK_MS + 30_000);
+    expect(lastAutoplay(agent)).toEqual({ attack: false, nav: false });
+  });
+
+  it('no fight-stuck while the fight makes progress: a distance that closes, or a health that moves, each inside FIGHT_STUCK_MS, then the kill and the loot', async () => {
+    const { agent, ports } = rig();
+    agent.targetDist = (now) => 20 - Math.floor(now / 60_000) * 2 * FIGHT_STUCK_NEAR_M; // 2 m nearer a minute
+    agent.targetHealth = (now) => 1 - Math.floor(now / 50_000) * 0.1;
+    agent.kills = [{ at: 400_000, guid: 0x80001, drops: true }];
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, { ...OPTS, guideTimeoutMs: 900_000 });
+    expect(rec).toMatchObject({ result: 'pass', classification: null, failure: null });
+  });
+
+  it('F7: no fight-stuck while blows land: the target stays 6.2 m off at a health that never reads, but a blow lands every 20 s', async () => {
+    const { agent, ports } = rig();
+    agent.targetDist = () => 1.2; // in reach: the distance is no progress to measure
+    agent.targetHealth = () => 1; // and its health reads the same (a blow that did not move the bar)
+    agent.blows = (now) => Math.floor(now / 20_000);
+    agent.kills = [{ at: 300_000, guid: 0x80001, drops: true }];
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, { ...OPTS, guideTimeoutMs: 900_000 });
+    expect(rec.failure?.reason ?? '', JSON.stringify(rec.failure)).not.toMatch(/fight-stuck/);
+    expect(rec).toMatchObject({ result: 'pass' });
+  });
+
+  it('F7 control: the same fight with no blow count is stuck after FIGHT_STUCK_MS', async () => {
+    const { agent, ports } = rig();
+    agent.targetDist = () => 1.2;
+    agent.targetHealth = () => 1;
+    agent.kills = [{ at: 300_000, guid: 0x80001, drops: true }];
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, { ...OPTS, guideTimeoutMs: 900_000 });
+    expect(rec.failure?.reason ?? '').toMatch(/^fight-stuck:/);
+  });
+
+  it('no fight-stuck when the observe answer gives no distance or health (nothing to measure): the old rules decide', async () => {
+    const { agent, ports } = rig();
+    agent.kills = [{ at: 150_000, guid: 0x80001, drops: true }];
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, { ...OPTS, guideTimeoutMs: 900_000 });
+    expect(rec.failure?.reason ?? '').not.toMatch(/fight-stuck/);
   });
 
   it('nothing engaged: Attack only for 20 s, then Attack plus Nav, then nodropper (strict) after the 60 s escalation window', async () => {
@@ -625,4 +680,48 @@ describe('helpers', () => {
   });
 
   it('a corpse is named "Corpse of <name>"', () => { expect(corpseName('Carpenter Wasp')).toBe('Corpse of Carpenter Wasp'); });
+});
+
+describe('FightProgress (unit)', () => {
+  it('sceneOf carries the target\'s distance and health when the observe answer has them, and leaves them out otherwise', () => {
+    expect(sceneOf({ me: {}, target: { name: GOLEM_NAME, dist: 3.5, health: 0.5 } })).toEqual({ dead: false, targetName: GOLEM_NAME, corpses: [], targetDist: 3.5, targetHealth: 0.5 });
+    expect(sceneOf({ me: {}, target: { name: GOLEM_NAME } })).toEqual({ dead: false, targetName: GOLEM_NAME, corpses: [] });
+  });
+
+  it('a kill, a health change or a distance that falls FIGHT_STUCK_NEAR_M is progress; only engaged time counts; not engaged holds the clock at zero', () => {
+    const p = new FightProgress(0);
+    p.reading(1000, true, { targetDist: 8, targetHealth: 1 });
+    expect(p.stuckMs(60_000)).toBe(59_000);
+    p.reading(60_000, true, { targetDist: 8 - FIGHT_STUCK_NEAR_M, targetHealth: 1 });
+    expect(p.stuckMs(60_000)).toBe(0);
+    p.reading(90_000, true, { targetDist: 7.5 - FIGHT_STUCK_NEAR_M, targetHealth: 1 }); // 0.5 m nearer than the best: not enough
+    expect(p.stuckMs(90_000)).toBe(30_000);
+    p.reading(95_000, true, { targetDist: 7, targetHealth: 0.9 });
+    expect(p.stuckMs(95_000)).toBe(0);
+    p.kill(100_000);
+    expect(p.stuckMs(150_000)).toBe(50_000);
+    p.reading(160_000, false, {});
+    expect(p.stuckMs(160_000)).toBe(0);
+    p.reading(170_000, true, {}); // engaged, but nothing to measure
+    expect(p.stuckMs(170_000)).toBe(0);
+    p.reading(300_000, true, {});
+    expect(p.stuckMs(300_000)).toBe(0);
+  });
+
+  it('a rising blow count is progress; the same count, or a count that restarted lower (a new run), is not', () => {
+    const p = new FightProgress(0);
+    p.reading(1000, true, { targetDist: 2, targetHealth: 1 });
+    p.blows(40_000, 1);
+    expect(p.stuckMs(60_000)).toBe(20_000);
+    p.blows(70_000, 1);
+    expect(p.stuckMs(80_000)).toBe(40_000);
+    p.blows(80_000, 0);
+    expect(p.stuckMs(80_000)).toBe(40_000);
+    p.blows(90_000, 0);
+    expect(p.stuckMs(90_000)).toBe(50_000);
+    p.blows(95_000, 1); // a blow in the new run
+    expect(p.stuckMs(95_000)).toBe(0);
+    p.blows(99_000, undefined);
+    expect(p.stuckMs(99_000)).toBe(4000);
+  });
 });

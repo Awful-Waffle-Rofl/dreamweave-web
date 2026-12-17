@@ -23,6 +23,7 @@ import { skillKey, spellLineName } from './spellFamilies.js';
 import { BODY_RADIUS_M, PORTAL_REPORT_NEAR_M, STEP_CLEAR_M, avoidDisks, chordNeedsReport, portalGuard, portalStepThreat, type AvoidDisk } from './portalAvoid.js';
 import { PathSearch, SKIP_TAKEOFF_M, floorPlan, onGoalLevel, straightWalk, type JumpSearch, type NavPoint, type NavProbe, type NavStep, type PlanResult } from './navPlanner.js';
 import { walkMemoOver } from './straightWalkMemo.js';
+import { blockersText, planLocal, type LocalPlan, type PlanBody } from './localPlanner.js';
 import { BUFF_LOW_S, buffTimeText, compassPoint, filterInventory, isJunk, isSellable, MANA_STONE_CHARGING, PACK_SLOTS_LOW, unplacedText } from './format.ts';
 import { BODY_BITS, casterGap, equipSwapText, gearEmptyFacts, shieldRefusal } from './gear.ts';
 import { routineSuppliesMissing, supplyOf } from './macro/routineSupplies.ts';
@@ -14749,6 +14750,102 @@ export class AgentApi {
     return Math.hypot(t.x - me.g.x, t.y - me.g.y) <= 4;
   }
 
+  /**
+   * The bodies on the floor a walk keeps out of, for the local planner (localPlanner.ts): every creature in view but the goal's own and your
+   * own, on your storey, within NPC_SCAN_M. The collision the probe walks leaves creatures out (they move), and they block a body as walls do
+   * (CPhysicsObj::FindObjCollisions), so each is a disk of its reach plus yours (the same radii the walk planner's NPC disks use).
+   */
+  private creatureBodies(exclude: number): PlanBody[] {
+    const me = this.liveMe();
+    if (!me) return [];
+    const out: PlanBody[] = [];
+    for (const o of this.host.objects()) {
+      if (!(o.itemType & IT.Creature) || !o.cell || o.lost || o.wielderId || o.containerId || o.guid === exclude || o.guid === me.s.guid || this.host.isDying(o.guid)) continue;
+      // Bodies that stand and block: NPCs, vendors, players and monsters. A corpse, a portal or a door is no creature body (classify: the same kinds the walk planner's own disks use).
+      const kind = classify(o, this.host.isAttackable(o.guid));
+      if (kind !== 'npc' && kind !== 'vendor' && kind !== 'player' && kind !== 'monster') continue;
+      if (Math.abs(o.z - me.s.z) >= AgentApi.DOOR_STOREY_M) continue;
+      const g = toGlobal(o.cell, o.x, o.y);
+      if (Math.hypot(g.x - me.g.x, g.y - me.g.y) > AgentApi.NPC_SCAN_M) continue;
+      out.push({ x: g.x, y: g.y, z: o.z, r: (this.host.objectReach?.(o.guid) || AgentApi.NPC_BODY_M) + AgentApi.NPC_CLEAR_M + AgentApi.DETOUR_MARGIN_M, span: AgentApi.DOOR_STOREY_M, guid: o.guid, label: o.name, ...(kind === 'npc' || kind === 'vendor' ? { fixed: true } : {}) });
+    }
+    return out;
+  }
+
+  /**
+   * The local planner's plan from where you stand to `goal`. For an attack (`goalBodies: 'obstacles'`) only FIXED bodies (NPCs, vendors) are
+   * obstacles: a monster or player in front of the target moves, is fought in its turn, and is left to the stall ladder (an attack on a pack must
+   * not wait on a detour round its neighbours; `verify-routine-beyond-vtank` pull: a Mosswart 2 m in front of the Drudge). (localPlanner.ts planLocal), over the client's collision and the creatures in view. */
+  planLocalTo(goal: { x: number; y: number; z?: number }, opts: { within?: number; exclude?: number; goalBodies?: 'own' | 'obstacles' } = {}): LocalPlan {
+    const me = this.liveMe();
+    if (!me) return { kind: 'direct' };
+    return planLocal({ probe: this.host.navProbe?.bind(this.host), from: { x: me.g.x, y: me.g.y, z: me.s.z }, goal, bodies: this.creatureBodies(opts.exclude ?? 0).filter((b) => opts.goalBodies !== 'obstacles' || b.fixed), ...(opts.within !== undefined ? { within: opts.within } : {}), ...(opts.goalBodies !== undefined ? { goalBodies: opts.goalBodies } : {}) });
+  }
+
+  /** A line for the play log ([AC:Agent] in the page console, kept by the daemon), never player chat. */
+  traceNote(msg: string): void { this.trace(msg); }
+
+  /** Where you stand (global metres); null before the first position. */
+  selfGlobal(): { x: number; y: number } | null {
+    const me = this.liveMe();
+    return me ? { x: me.g.x, y: me.g.y } : null;
+  }
+
+  /**
+   * How far from `guid`'s origin a melee swing lands (m): its own reach plus yours plus the server's MeleeDistance (0.6 m). A target this near is
+   * not an approach that has stalled: the run-up is over, and misses or an evade explain a fight that is not going its way.
+   */
+  meleeReachM(guid: number): number { return (this.host.objectReach?.(guid) || AgentApi.NPC_BODY_M) + AgentApi.NPC_BODY_M + 0.6; }
+
+  /** True while attack()'s own walk round something runs, before the first swing (the macro's approach watch leaves the order alone then). */
+  get attackDetouring(): boolean { return this.attackDetourGuid !== 0; }
+  private attackDetourGuid = 0;
+
+  /** Where an object in view stands (global metres, its floor height); null when it is not in the client's world. */
+  objectGlobal(guid: number): { x: number; y: number; z: number } | null {
+    const t = this.host.object(guid);
+    if (!t || !t.cell) return null;
+    const g = toGlobal(t.cell, t.x, t.y);
+    return { x: g.x, y: g.y, z: t.z };
+  }
+
+  /** The planner keeps this much more clear of a body than the walk planner's own NPC disks do: a leg is walked by steering, which cuts a corner by a few centimetres. */
+  static readonly DETOUR_MARGIN_M = 0.25;
+
+  /** The most detour legs one detourTo walks before it hands back (each is a replan: a new obstacle on the way is found at the next one). */
+  static readonly DETOUR_MAX_LEGS = 6;
+
+  /**
+   * Walk the detour the local planner finds to `goal`, leg by leg, and stop where a straight walk is open again. After each leg the plan is made
+   * afresh (planLocalTo), so a body that stepped onto the way, or a goal that moved, is round next. The legs are walks by offset
+   * (walkTo's own planner and stall rules run in each); the final straight walk is the caller's. `direct`: nothing in the way now (the caller
+   * walks or attacks); `none`: blocked and no way found; `failed`: a leg did not get there.
+   */
+  async detourTo(goal: () => { x: number; y: number; z?: number } | null, opts: {
+    within?: number; exclude?: number; goalBodies?: 'own' | 'obstacles'; legTimeoutMs?: number; alive?: () => boolean;
+    /** How each leg's walk treats a monster that attacks on the way (walkTo's own options): a travel leg runs past or stops as the route's walk does; the default (an attack's run-up) walks on. */
+    walk?: { stopWhenAttacked?: boolean; stopOnAggro?: boolean; flee?: boolean; walkThroughHits?: boolean };
+  } = {}): Promise<{ result: 'direct' | 'none' | 'failed'; legs: number; message: string; attacked?: boolean; aggro?: boolean }> {
+    let legs = 0;
+    for (; legs <= AgentApi.DETOUR_MAX_LEGS; legs++) {
+      if (opts.alive && !opts.alive()) return { result: 'failed', legs, message: 'stopped' };
+      const g = goal();
+      const me = this.liveMe();
+      if (!g || !me) return { result: 'failed', legs, message: 'no goal or position' };
+      const plan = this.planLocalTo(g, { ...(opts.within !== undefined ? { within: opts.within } : {}), ...(opts.exclude !== undefined ? { exclude: opts.exclude } : {}), ...(opts.goalBodies !== undefined ? { goalBodies: opts.goalBodies } : {}) });
+      if (plan.kind === 'direct') return { result: 'direct', legs, message: legs ? `round ${legs} leg(s), the way is open` : 'nothing in the way' };
+      if (plan.kind === 'none') return { result: 'none', legs, message: `blocked by ${blockersText(plan)} and no way round was found` };
+      if (legs === AgentApi.DETOUR_MAX_LEGS) break;
+      const wp = plan.waypoints[0]!;
+      const d = Math.hypot(wp.x - me.g.x, wp.y - me.g.y);
+      if (d < 0.6) { legs++; continue; }
+      this.trace(`detour: ${blockersText(plan)} on the way; leg ${legs + 1} to (${wp.x.toFixed(1)}, ${wp.y.toFixed(1)}), ${plan.waypoints.length} waypoint(s)`);
+      const r = await this.walkTo(`${d.toFixed(2)}m ${Math.round(bearing(me.g, wp))}°`, { within: 0.8, timeoutMs: opts.legTimeoutMs ?? 15_000, stopWhenAttacked: false, ...opts.walk });
+      if (!r.ok) return { result: 'failed', legs: legs + 1, message: r.message.split('\n')[0] ?? '', ...(r.attacked ? { attacked: true } : {}), ...(r.aggro ? { aggro: true } : {}) };
+    }
+    return { result: 'failed', legs, message: `still blocked after ${AgentApi.DETOUR_MAX_LEGS} detour legs` };
+  }
+
   /** A ranged attack fires from where you stand within this share of the server's limits (a little in hand for lag). */
   static readonly MISSILE_FIRE_MARGIN = 0.97;
   /** Closing in stops this far inside them (a tenth in hand for a target that moves). */
@@ -15797,6 +15894,27 @@ export class AgentApi {
         }
       });
       return { ok: true, message: `running up to ${name} (#${guid.toString(16)})${this.targetWhere(guid)}${portalInWay ? `, round ${portalInWay.name} #${portalInWay.guid.toString(16)} (${portalInWay.dist.toFixed(0)} m ${compassPoint(portalInWay.bearing)}: a portal on the straight line, which the server's own approach would run you through)` : ''}, then attacking; ac_wait types=target-died,target-lost,vitals-low,death,task-done${this.otherAttackersNote(guid)}` };
+    }
+    // The server's approach is a straight MoveTo: an NPC, another creature or a wall on that line holds the body still against it (ACE gives a
+    // player's charge no progress give-up). Look first (localPlanner.ts), and walk round what stands on the line before the request goes out.
+    const goalNow = (): { x: number; y: number; z: number } | null => this.objectGlobal(guid);
+    // The same target asked for again while its walk round is still under way (the macro re-sends an order): the detour goes on, no second one starts.
+    if (this.attackDetourGuid === guid && this.attackTarget === guid) return { ok: true, message: `still going round what stands between you and ${name} (#${guid.toString(16)}), then attacking` };
+    this.attackDetourGuid = 0;
+    const g0 = goalNow();
+    const plan0 = g0 ? this.planLocalTo(g0, { within: AgentApi.APPROACH_RETRY_WITHIN_M, exclude: guid, goalBodies: 'obstacles' }) : null;
+    // The planner's verdict for every melee attack, for the play log ([AC:Agent], not player chat).
+    this.trace(`attack ${name} #${guid.toString(16)}: local plan ${plan0 ? plan0.kind : 'unknown (no position or target)'}${plan0 && plan0.kind !== 'direct' ? ` (${blockersText(plan0)}${plan0.kind === 'around' ? `; ${plan0.waypoints.length} waypoint(s)` : ''})` : ''}`);
+    if (plan0 && plan0.kind === 'around') {
+      const what = blockersText(plan0);
+      this.attackDetourGuid = guid;
+      void this.detourTo(goalNow, { within: AgentApi.APPROACH_RETRY_WITHIN_M, exclude: guid, goalBodies: 'obstacles', alive: () => this.attackTarget === guid && !this.host.isDying(guid) }).then((r) => {
+        if (this.attackDetourGuid === guid) this.attackDetourGuid = 0;
+        if (this.attackTarget !== guid) return; // another order came meanwhile
+        this.push('chat', `(system) [Agent] ${name} #${guid.toString(16)}: went round ${what} (${r.result}: ${r.message}); attacking it`);
+        fight();
+      }).catch(() => { if (this.attackDetourGuid === guid) this.attackDetourGuid = 0; });
+      return { ok: true, message: `${what} stands between you and ${name} (#${guid.toString(16)}): going round it first (${plan0.waypoints.length} waypoint(s)), then attacking` };
     }
     fight();
     return { ok: true, message: `attacking ${name} (#${guid.toString(16)})${this.targetWhere(guid)}; ac_wait types=target-died,target-lost,vitals-low,death${this.otherAttackersNote(guid)}` };

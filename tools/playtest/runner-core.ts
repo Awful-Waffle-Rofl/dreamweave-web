@@ -46,7 +46,7 @@ export interface AgentPort {
    * `stopReason` is the controller's last stop (`died`, `no-weapon`, `thread`, `teleport`, `takeover`, `fault`, `player`), `targetDied` how many fought
    * quest targets died since the run was started (a start while one is going keeps the count). Strict playtest: step 5 owns this shape.
    */
-  autoplay(opts: { attack: boolean; nav: boolean; questTarget?: Array<string | number> }): Promise<{ ok: boolean; stopReason?: string; targetDied?: number; message?: string }>;
+  autoplay(opts: { attack: boolean; nav: boolean; questTarget?: Array<string | number> }): Promise<{ ok: boolean; stopReason?: string; targetDied?: number; blows?: number; message?: string }>;
   /** Open the corpse or chest `container` (a guid) and take the items whose names match the regex `match` (the ac_loot tool); `taken` is the guids that reached the pack. */
   loot(container: number, match: string): Promise<{ ok: boolean; taken?: number[]; message?: string }>;
   /**

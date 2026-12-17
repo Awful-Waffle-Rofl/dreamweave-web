@@ -13,6 +13,7 @@
  * Realm is not known to the agent runtime, so `position().realm` is null (navFollow then never fails a step on realm).
  */
 import { mapCoordsText } from './mapCoords.js';
+import { APPROACH_SIDESTEP_MS, APPROACH_STALL_MS, ApproachWatch, type ApproachRecovery } from './approachWatch.js';
 import type { AgentApi } from '../../agent/AgentApi.js';
 import { runRecall, runUseStep, type NodeCtx } from '../../agent/routeNodes.js';
 import type { AgentItem, AgentObject } from '../../agent/types.js';
@@ -121,14 +122,48 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
       if (d < best - NO_PROGRESS_M) { best = d; bestAt = now(); }
       return now() - bestAt > NO_PROGRESS_MS ? `no nearer the goal in ${Math.round(NO_PROGRESS_MS / 1000)} s (${d.toFixed(0)} m off, stuck)` : null;
     };
-    return api.walkTo(mapCoordsText(point), {
-      within,
-      timeoutMs,
-      ...(indoor ? { z: point.z } : {}),
-      giveUp: () => (ctl.alive() ? noProgress() : 'the route moved on'),
-      ...(opts.runPastAttackers ? { flee: true, stopOnAggro: false, walkThroughHits: true } : { stopOnAggro: true }),
-      onAwayKeepGoing: true,
-    });
+    // The client's own local planner (agent/localPlanner.ts) first: the server's step is a milestone, and the way between milestones is walked
+    // here. A body (NPC, creature) or a wall on the straight line is gone round before the walk is handed to walkTo, and the plan is made
+    // again after each leg. The same no-progress detector as Auto Fight's approach (approachWatch.ts) runs over the walk: a body held still
+    // (not moved APPROACH_STALL_MS) steps aside, walks round, and at the fourth stall the walk ends stuck.
+    const deadline = now() + timeoutMs;
+    const watch = new ApproachWatch(now);
+    const held: { step: ApproachRecovery | null } = { step: null };
+    let stalls = 0;
+    let last: { ok: boolean; message: string; attacked?: boolean; aggro?: boolean } = { ok: false, message: 'no walk made' };
+    for (let attempt = 0; attempt < 5 && ctl.alive(); attempt++) {
+      const left = deadline - now();
+      if (left <= 1000) break;
+      // The detour's legs are walks of the route's own kind: past attackers or stopping at them, as the final walk does (runPastAttackers).
+      const detour = await api.detourTo?.(() => ({ x: point.x, y: point.y, ...(indoor ? { z: point.z } : {}) }), {
+        within, alive: () => ctl.alive(),
+        walk: opts.runPastAttackers ? { flee: true, stopOnAggro: false, walkThroughHits: true } : { stopWhenAttacked: true, stopOnAggro: true },
+      });
+      if (detour && (detour.attacked || detour.aggro)) return { ok: false, message: detour.message, ...(detour.attacked ? { attacked: true } : {}), ...(detour.aggro ? { aggro: true } : {}) };
+      if (detour && detour.result === 'failed' && !ctl.alive()) break;
+      held.step = null;
+      last = await api.walkTo(mapCoordsText(point), {
+        within,
+        timeoutMs: left,
+        ...(indoor ? { z: point.z } : {}),
+        giveUp: () => {
+          if (!ctl.alive()) return 'the route moved on';
+          const m = me();
+          const step = m ? watch.observe({ guid: 0, dist: Math.hypot(m.x - point.x, m.y - point.y), at: { x: m.x, y: m.y } }) : null;
+          if (step) { held.step = step; return `no nearer the goal in ${Math.round(APPROACH_STALL_MS / 1000)} s (held still: something in the way, stuck)`; }
+          return noProgress();
+        },
+        ...(opts.runPastAttackers ? { flee: true, stopOnAggro: false, walkThroughHits: true } : { stopOnAggro: true }),
+        onAwayKeepGoing: true,
+      });
+      if (last.ok || last.attacked || last.aggro || held.step === null) return last;
+      // A stall: the ladder's step, then the walk goes on from where the body is (the plan is made again at the top).
+      stalls++;
+      const step: ApproachRecovery = held.step;
+      if (step === 'give-up') return { ...last, message: `${last.message} (stepped aside and walked round ${stalls - 1} time(s) first)` };
+      if (step === 'sidestep-left' || step === 'sidestep-right') await api.move(step === 'sidestep-left' ? 'strafe_left' : 'strafe_right', APPROACH_SIDESTEP_MS / 1000);
+    }
+    return last;
   }
 
   /** Gets to within NEAR_USE_M of a place when farther; null when there (or after a good walk), else why not. */
