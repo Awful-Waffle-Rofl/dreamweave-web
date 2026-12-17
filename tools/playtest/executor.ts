@@ -600,10 +600,25 @@ class Attempt implements AttemptApi {
     }
   }
 
+  /**
+   * The target an agent action acts on. With `candidates` (several placed copies of one writer) the plan's `navto npc W1,W2,..` let the server pick the copy
+   * closest by route and its reply said which (`wcid=`); no guess when it did not, and none when it named a wcid the plan did not offer.
+   */
+  private pickedTarget(a: Extract<Action, { kind: 'agent'; target: Target }>, label: string, rec: StepRecord): Target {
+    if (a.candidates === undefined) return a.target;
+    const picked = this.navtoWcid;
+    if (picked === null) throw new GuideFailure(label, 'runner', `navto-no-wcid: ${describeAction(a)} needs the navto reply's wcid= to know which writer to walk to, and the reply had none (the server accepted the list but did not name a pick); not guessing. A server without the list verb answers ERR badargs instead, which fails as fallback:badargs`);
+    const hit = a.candidates.find((c) => c.wcid === picked);
+    if (hit === undefined) throw new GuideFailure(label, 'runner', `navto-wcid-unlisted: the navto reply named wcid=${picked}, which is not one of ${a.candidates.map((c) => c.wcid).join(', ')}`);
+    this.note(rec, `${describeAction(a)} => the server's navto picked ${picked}`);
+    return hit;
+  }
+
   private async runAgent(a: Extract<Action, { kind: 'agent' }>, label: string, rec: StepRecord): Promise<void> {
     // travel / pickUp have their own procedures (doTravel, doPickUp); one reaching here is a fallback that is itself a travel or pickup, which no plan has.
     if (a.op === 'travel' || a.op === 'pickUp') throw new GuideFailure(label, 'runner', `agent ${a.op} cannot run as a fallback`);
-    const target = this.nameOf(a.target, true);
+    const picked = this.pickedTarget(a, label, rec);
+    const target = this.nameOf(picked, true);
     const ag = this.ports.agent;
     // Snapshot stamps around the action so a step records what its agent action wrote (and a failure can say who wrote what).
     const before = await this.stamps();
@@ -612,7 +627,7 @@ class Attempt implements AttemptApi {
       switch (a.op) {
         case 'walkUse': text = await this.reach(label, target, `use ${target}`, () => ag.use(target)); break;
         case 'give': {
-          const item = a.item ? this.nameOf(a.item, false) : String(a.target.wcid);
+          const item = a.item ? this.nameOf(a.item, false) : String(picked.wcid);
           text = await this.reach(label, target, `give ${item} to ${target}`, () => ag.give(item, target));
           break;
         }
@@ -1090,6 +1105,9 @@ class Attempt implements AttemptApi {
     if (lowered !== null && rec.stampDiff.length > 0 && rec.stampDiff.every((d) => !lowered.has(d.name.toLowerCase()))) {
       return new GuideFailure(step.id, 'guide-data', `${what}; the agent's action wrote ${rec.stampDiff.map((d) => d.name).join(', ')} but this step reads ${[...lowered].join(', ') || 'no stamp'}`);
     }
+    // `readStamps` answers null for a step that reads more than stamps (a kill, talk, hand-in, item or enter leaf): a detector watches what the player does,
+    // so its stamps say nothing, and "no stamp was written" would blame the content for what is the run's own walk (a travel that stopped at a portal's entrance).
+    if (this.o.readStamps !== undefined && read === null) return new GuideFailure(step.id, 'runner', `${what}; the step completes by a detector (enter, talk, kill, hand-in or item), not by a stamp, and the agent's actions ran without it firing`);
     return new GuideFailure(step.id, 'content', `${what}; the agent's action succeeded but no stamp this step reads was written`);
   }
 
@@ -1419,7 +1437,7 @@ const CHAIN_TRACK_MS = 30_000;
  * one keeps only its prerequisites (`requires`), because the previous guide's hand-over is what must track it, and the test is that it does.
  */
 export function chainSetup(plan: Plan, first: boolean, allIds: readonly string[]): Action[] {
-  const isLifecycle = (a: Action): boolean => a.kind === 'shard' && /^(reset quests |reset inv$|track |goto step )/.test(a.verb);
+  const isLifecycle = (a: Action): boolean => a.kind === 'shard' && /^(reset quests |reset inv$|track |goto (step|npc) )/.test(a.verb);
   if (!first) return plan.setup.filter((a) => !isLifecycle(a));
   return plan.setup.map((a): Action => (a.kind === 'shard' && a.verb.startsWith('reset quests ') ? { kind: 'shard', verb: `reset quests ${allIds.join(',')}` } : a));
 }

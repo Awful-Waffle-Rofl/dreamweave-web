@@ -35,6 +35,8 @@ function guide(steps: GuideStep[], extra: Partial<Guide> = {}): Guide {
   return { id: 'G', title: 'G', tier: 'A', requires: [], landblockSets: {}, steps, complete: { allSteps: true }, ...extra };
 }
 const step = (id: string, done: Condition, extra: Partial<GuideStep> = {}): GuideStep => ({ id, text: `step ${id}`, done, ...extra });
+/** A first step with a place: the strict setup only goes to a step the server can place (see the setup goto tests in verify-playtest-planner-strict-fixes.ts). */
+const PLACED: Partial<GuideStep> = { pin: { wcid: 600 } };
 const writer = (wcid: number, trigger: string, itemWcid: number | null = null): Writer => ({ wcid, trigger, itemWcid, itemName: null });
 
 function pbOf(steps: GuideStep[], o: { writers?: Record<string, Writer[]>; items?: Record<string, ItemSource[]>; weenies?: Record<string, { type: number; name: string | null }>; requires?: Condition[] } = {}): Playbook {
@@ -143,7 +145,7 @@ describe('strict gaps', () => {
   });
 
   it('a Give writer whose item has no source is not a gap: setup gives it, listed in setupItems', () => {
-    const pb = pbOf([step('a', { stamp: 'S' })], { writers: { s: [writer(600, 'Give', 700)] }, weenies: { '700': { type: 1, name: 'Thing' } } });
+    const pb = pbOf([step('a', { stamp: 'S' }, PLACED)], { writers: { s: [writer(600, 'Give', 700)] }, weenies: { '700': { type: 1, name: 'Thing' } } });
     const p = planS(pb);
     expect(p.mode).toBe('full');
     expect(p.setupItems).toEqual([{ wcid: 700, name: 'Thing', step: 'a' }]);
@@ -228,7 +230,7 @@ describe('strict fights', () => {
   });
 
   it('the weapon give is planned only when weaponWcid is given', () => {
-    const pb = pbOf([step('a', { kill: 601, need: 1 })]);
+    const pb = pbOf([step('a', { kill: 601, need: 1 }, PLACED)]);
     expect(planS(pb).setup.map(describeAction)).toEqual(['shard reset quests G', 'shard reset inv', 'shard goto step G a', 'shard track G']);
     expect(planS(pb, { weaponWcid: WEAPON }).notes).toEqual([]);
     expect(planS(pb, { weaponWcid: WEAPON }).setup.map(describeAction)).toContain(`shard give ${WEAPON}`);
@@ -313,7 +315,7 @@ describe('strict setup has at most one goto', () => {
   });
 
   it('a guide with untrackOnLeave, and one without, each get one goto; non-strict untrackOnLeave keeps its one', () => {
-    const steps = [step('a', { hasItem: 700 }), step('b', { kill: 601, need: 1 })];
+    const steps = [step('a', { hasItem: 700 }, PLACED), step('b', { kill: 601, need: 1 })];
     const items = { '700': [create(601, 9, 1)] };
     const withLeave = pbOf(steps, { items });
     withLeave.guides.G.untrackOnLeave = 'set';
@@ -323,7 +325,7 @@ describe('strict setup has at most one goto', () => {
   });
 
   it('with requires gives, setup items and a weapon, still one goto, placed before track', () => {
-    const pb = pbOf([step('a', { handIn: 701, npc: 600 })], { requires: [{ hasItem: 702 }, { stamp: 'R' }] });
+    const pb = pbOf([step('a', { handIn: 701, npc: 600 }, PLACED)], { requires: [{ hasItem: 702 }, { stamp: 'R' }] });
     pb.guides.G.untrackOnLeave = 'set';
     const p = planS(pb, { weaponWcid: WEAPON });
     expect(gotos(p)).toHaveLength(1);

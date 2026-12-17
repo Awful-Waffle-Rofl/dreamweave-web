@@ -41,7 +41,8 @@
  *
  * Strict planning (`PlanOptions.strict`, design: strict-playtest-design step 4). A strict plan has NO shortcut after the setup: nothing is given, teleported
  * to, stamped or killed by the shard once setup is over. Setup = reset, requires, the kit weapon (`weaponWcid`, when given), the `setupItems`, ONE `goto step` to the
- * first step, `track`. Every in-step `goto` becomes `navto` + `travel` with NO fallback; a `kill` leaf or a Death writer becomes `fight`; an item a hand-in or a
+ * first step (a first step with no place: `goto npc <giver>`, or no goto when the guide has no giver), `track`. An `enter` leaf walks the guide's set (`navto set` +
+ * `travel`: the route goes through the portal); a stamp several placed copies of one writer write is ONE `navto npc W1,W2,..` and an agent action with `candidates`. Every in-step `goto` becomes `navto` + `travel` with NO fallback; a `kill` leaf or a Death writer becomes `fight`; an item a hand-in or a
  * Give/Refuse writer needs, or a hasItem leaf, is ACQUIRED (see `acquire`): held already, else a create source from a creature (`fightLoot`), else a
  * placed or generated pickup, else a `give:<npc>` source that must already be in the pack (else a `gap`); an item with no source at all is given in
  * SETUP and listed in `Plan.setupItems`. A leaf that has no real path (stampCount, a
@@ -77,8 +78,11 @@ export type Action =
    * from a bare static spawn, so when the pickup succeeds but this stamp is still absent the executor runs the fallback too.
    * `ifMissing` (a hasItem pickup): the executor skips the pickup when `assert item <target.wcid> >=1` already passes (a preceding `wait` gives the
    * real path, a create or give source, time to deliver the item).
+   * `candidates` (strict walkUse and give only; two or more, ABSENT for the usual one-writer shape): the stamp is written by several placed copies of one writer
+   * (the same trigger, the same item), so the plan's `navto npc W1,W2,..` lets the SERVER walk to the copy closest by route and reply `wcid=<picked>`. `target` is
+   * only the first candidate; the executor swaps it for the candidate the reply named, and fails the step when the reply names none or an unlisted one.
    */
-  | { kind: 'agent'; op: Exclude<AgentOp, 'travel'>; target: Target; item?: Target; fallback?: Action; expectStamp?: string; ifMissing?: true }
+  | { kind: 'agent'; op: Exclude<AgentOp, 'travel'>; target: Target; item?: Target; fallback?: Action; expectStamp?: string; ifMissing?: true; candidates?: Target[] }
   /** Follow the route the preceding shard `navto` verb set up, for at most `timeoutMs`. `fallback` is the original shard `goto`, run when travel fails; ABSENT in a strict plan (a failed travel fails the run). */
   | { kind: 'agent'; op: 'travel'; timeoutMs: number; fallback?: Action }
   /**
@@ -451,6 +455,22 @@ function stampSet(name: string, n?: number): Action {
   return shard(withCount(`stamp set ${name}`, n));
 }
 
+/**
+ * The placed writers of stamp `name` that do the same thing as `w` (the same trigger, the same item to hand over; a usable one placed in the world), `w`
+ * first, each wcid once, in the exporter's order. A zone with one copy per town (four Sentries, all taking the same Orb) lists them as separate writers.
+ */
+function placedSiblings(ctx: Ctx, name: string, w: Writer): Writer[] {
+  const out: Writer[] = [w];
+  for (const x of ctx.pb.writers[name.toLowerCase()] ?? []) {
+    if (x.trigger !== w.trigger || x.itemWcid !== w.itemWcid || !usable(x) || !isPlacedType(ctx.pb, x.wcid)) continue;
+    if (!out.some((o) => o.wcid === x.wcid)) out.push(x);
+  }
+  return out;
+}
+
+/** `placedSiblings`, cut to the MAX_NAVTO_WCIDS the server takes in one `navto npc` (`w` stays in). */
+const placedCopies = (ctx: Ctx, name: string, w: Writer): Writer[] => placedSiblings(ctx, name, w).slice(0, MAX_NAVTO_WCIDS);
+
 function routeLeaf(ctx: Ctx, name: string, route: WriterRoute): Leaf {
   const w = route.writer;
   const strict = ctx.opts.strict === true;
@@ -471,6 +491,12 @@ function routeLeaf(ctx: Ctx, name: string, route: WriterRoute): Leaf {
     case 'placed': {
       const base = writerBase(w);
       const actions: Action[] = [];
+      // Strict, and the step names no npc of its own: the stamp's writer is the server's pick among its placed copies (see `placedCopies`).
+      const copies = strict && ctx.step.npc === undefined ? placedCopies(ctx, name, w) : [w];
+      const several = copies.length >= 2;
+      const targets = copies.map((c) => target(ctx.pb, c.wcid));
+      const toWriter = (): Action[] => (several ? navtoTravel(`npc ${copies.map((c) => c.wcid).join(',')}`) : [shard(`goto npc ${w.wcid}`)]);
+      const withCandidates = (a: Extract<Action, { kind: 'agent'; target: Target }>): Action => (several ? { ...a, candidates: targets } : a);
       const effects: Effect[] = [];
       let setupItems: SetupItem[] = [];
       const notes: string[] = [];
@@ -478,7 +504,7 @@ function routeLeaf(ctx: Ctx, name: string, route: WriterRoute): Leaf {
         if (strict) {
           const got = acquire(ctx, w.itemWcid);
           if (got.gap !== null) return leaf('gap', [], [got.gap]);
-          actions.push(...got.actions, shard(`goto npc ${w.wcid}`), { kind: 'agent', op: 'give', target: target(ctx.pb, w.wcid), item: target(ctx.pb, w.itemWcid) });
+          actions.push(...got.actions, ...toWriter(), withCandidates({ kind: 'agent', op: 'give', target: target(ctx.pb, w.wcid), item: target(ctx.pb, w.itemWcid) }));
           setupItems = setupOf(got);
           notes.push(...notesOf(got));
           if (got.held) { if (base === 'Give') effects.push({ kind: 'item', wcid: w.itemWcid, n: 1, consumed: true, spend: true }); }
@@ -488,8 +514,9 @@ function routeLeaf(ctx: Ctx, name: string, route: WriterRoute): Leaf {
           effects.push({ kind: 'item', wcid: w.itemWcid, n: 1, consumed: base === 'Give' });
         }
       } else {
-        actions.push(shard(`goto npc ${w.wcid}`), { kind: 'agent', op: 'walkUse', target: target(ctx.pb, w.wcid) });
+        actions.push(...toWriter(), withCandidates({ kind: 'agent', op: 'walkUse', target: target(ctx.pb, w.wcid) }));
       }
+      if (several && copies.length < placedSiblings(ctx, name, w).length) notes.push(`stamp ${name}: ${placedSiblings(ctx, name, w).length} placed copies of writer ${w.wcid}, the navto names only the first ${MAX_NAVTO_WCIDS}`);
       return leaf('real', actions, notes, true, effects, setupItems);
     }
   }
@@ -625,6 +652,10 @@ function planStamp(ctx: Ctx, name: string, min: number | undefined): Leaf {
 }
 
 function planEnter(ctx: Ctx, key: string): Leaf {
+  // Strict: `goto step` is a walk to the step's place (the portal's entrance), which stops short of the landblock the `enter` detector watches. The set's
+  // route is the one the server's Nav carries through the portal into the set's landblock (`navto set` + travel), so a guide with the set walks that.
+  // A set with no standing spot answers `ERR noplacement`: that failure stays loud, nothing falls back to the step.
+  if (ctx.opts.strict === true && key in ctx.setsGuide.landblockSets) return leaf('real', [shard(`goto set ${ctx.setsGuide.id} ${key}`)], [], false);
   if (ctx.hasPlace) {
     const actions: Action[] = [shard(`goto step ${ctx.guide.id} ${ctx.gotoStepId}`)];
     const pw = pinWcid(ctx.step.pin);
@@ -887,7 +918,13 @@ export function planGuide(pb: Playbook, guideId: string, options: PlanOptions = 
   // playbook sources (`setupItems`) are added after the steps are planned, before the goto.
   if (strict && opts.weaponWcid !== undefined) setup.push(shard(`give ${opts.weaponWcid}`));
   const setupTail: Action[] = [];
-  if (guide.untrackOnLeave || strict) setupTail.push(shard(`goto step ${guide.id} ${guide.steps[0].id}`));
+  if (guide.untrackOnLeave || strict) {
+    // Strict: the server answers `goto step` for a step with no place (no pin, npc or one coordinate pair) with `ERR noplacement`, which fails the setup. Such a
+    // guide starts at its giver when it has one, and where the character stands when it has none. (A non-strict untrackOnLeave goto is left as it was.)
+    const first = guide.steps[0];
+    if (!strict || stepHasPlace(first)) setupTail.push(shard(`goto step ${guide.id} ${first.id}`));
+    else if (guide.giver != null) setupTail.push(shard(`goto npc ${guide.giver.wcid}`));
+  }
   setupTail.push(shard(`track ${guide.id}`));
 
   // Plan the steps in order, tracking what the setup and the earlier steps leave behind, so a stamp writer whose side effects (a Refuse writer keeps
@@ -1027,7 +1064,9 @@ export function describeAction(a: Action): string {
     case 'agent': {
       if (a.op === 'travel') return a.fallback === undefined ? `agent travel (${a.timeoutMs}ms)` : `agent travel (${a.timeoutMs}ms) [fallback: ${describeAction(a.fallback)}]`;
       const fb = `${a.ifMissing ? ' (if missing)' : ''}${a.expectStamp !== undefined ? ` (expects stamp ${a.expectStamp})` : ''}${a.fallback ? ` [fallback: ${describeAction(a.fallback)}]` : ''}`;
-      const t = `${a.target.wcid}${a.target.name ? ` "${a.target.name}"` : ''}`;
+      const t = a.candidates !== undefined
+        ? `one of ${a.candidates.map((c) => c.wcid).join(', ')}${a.target.name ? ` "${a.target.name}"` : ''}`
+        : `${a.target.wcid}${a.target.name ? ` "${a.target.name}"` : ''}`;
       if (a.item) return `agent ${a.op} ${a.item.wcid}${a.item.name ? ` "${a.item.name}"` : ''} -> ${t}${fb}`;
       return `agent ${a.op} ${t}${fb}`;
     }

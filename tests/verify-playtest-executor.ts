@@ -278,7 +278,22 @@ describe('classification', () => {
   it('control: with no stamp table (a detector step) a changed stamp does not make it guide-data', async () => {
     const r = rig();
     r.agent.onAct = () => { r.w.stamps.set('Other', 1); };
-    expect((await guideOf(r, planOf([stepOf('s0', [use(1, 'A')])]), { readStamps: () => null })).classification).toBe('content');
+    expect((await guideOf(r, planOf([stepOf('s0', [use(1, 'A')])]), { readStamps: () => null })).classification).not.toBe('guide-data');
+  });
+
+  it('runner, not content: a detector step (readStamps null: enter, talk, kill, hand-in, item) whose post stays FAIL is never blamed on stamps', async () => {
+    const r = rig();
+    const rec = await guideOf(r, planOf([stepOf('s0', [use(1, 'A')])]), { readStamps: () => null });
+    expect(rec).toMatchObject({ result: 'fail', classification: 'runner', failure: { step: 's0' } });
+    expect(rec.failure?.reason).toContain('completes by a detector');
+    expect(rec.failure?.reason).not.toContain('no stamp');
+  });
+
+  it('control: with no stamp reader at all the old reading stands (content), and a stamp step stays content too', async () => {
+    const r = rig();
+    expect((await guideOf(r, planOf([stepOf('s0', [use(1, 'A')])]))).classification).toBe('content');
+    const r2 = rig();
+    expect((await guideOf(r2, planOf([stepOf('s0', [use(1, 'A')])]), { readStamps: () => [] })).classification).toBe('content');
   });
 
   it('guide-data: unknownstep, noplacement, unknownguide and a planner gap', async () => {
@@ -1743,5 +1758,80 @@ describe('pickups: locate, respawn once, pick up for real, check the stamp', () 
     expect('travel' in plain.totals).toBe(false);
     expect('pickups' in plain.totals).toBe(false);
     expect(renderSummary(plain).join('\n')).not.toContain('- travel:');
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+// Placed writers with several copies: the plan's `navto npc W1,W2,..` lets the server pick the copy, the reply's `wcid=` says which
+
+describe('agent give / walkUse with candidates (one writer, several placed copies)', () => {
+  const A = 30990;
+  const B = 30992;
+  const cands = [{ wcid: A, name: 'Sentry' }, { wcid: B, name: 'Sentry' }];
+  const give: Action = { kind: 'agent', op: 'give', target: { wcid: A, name: 'Sentry' }, item: { wcid: 29336, name: 'Orb' }, candidates: cands };
+  const walkUse: Action = { kind: 'agent', op: 'walkUse', target: { wcid: A, name: 'Sentry' }, candidates: cands };
+  const TRAVEL: Action = { kind: 'agent', op: 'travel', timeoutMs: 120000 };
+  const plan = (act: Action): Plan => planOf([stepOf('s0', [shard(`navto npc ${A},${B}`), TRAVEL, act], { travel: true })]);
+  const navtoReplies = (r: Rig, kv: Record<string, string>): void => {
+    r.w.override = (line) => (line.startsWith('navto ') ? res('navto', 'OK', null, kv) : undefined);
+  };
+
+  it('the give goes to the copy the navto reply named (the SECOND candidate here), not the first', async () => {
+    const r = rig();
+    completes(r, 's0');
+    navtoReplies(r, { wcid: String(B), name: 'Sentry' });
+    const rec = await runPlan(plan(give), r.ports, { retries: 0 });
+    expect(rec).toMatchObject({ result: 'pass', classification: null, failure: null });
+    expect(r.agent.calls).toEqual(['travel', 'walk Sentry', 'give Orb>Sentry']);
+    expect(r.w.sent).toContain(`navto npc ${A},${B}`);
+    expect(rec.steps[0].actions.some((l) => l.includes(`picked ${B}`))).toBe(true);
+  });
+
+  it('the pick decides the target wcid, not just the name: two copies with different names are told apart', async () => {
+    const r = rig();
+    completes(r, 's0');
+    navtoReplies(r, { wcid: String(B) });
+    const named: Action = { ...give, candidates: [{ wcid: A, name: 'Sentry North' }, { wcid: B, name: 'Sentry South' }] } as Action;
+    await runPlan(plan(named), r.ports, { retries: 0 });
+    expect(r.agent.calls).toEqual(['travel', 'walk Sentry South', 'give Orb>Sentry South']);
+  });
+
+  it('a walkUse resolves the same way', async () => {
+    const r = rig();
+    completes(r, 's0');
+    navtoReplies(r, { wcid: String(B) });
+    const rec = await runPlan(plan(walkUse), r.ports, { retries: 0 });
+    expect(rec.result).toBe('pass');
+    expect(r.agent.calls).toEqual(['travel', 'walk Sentry', 'use Sentry']);
+  });
+
+  it('a reply with no wcid= fails the step clearly (runner) and never guesses the first candidate', async () => {
+    const r = rig();
+    completes(r, 's0');
+    navtoReplies(r, { name: 'Sentry' });
+    const rec = await runPlan(plan(give), r.ports, { retries: 0 });
+    expect(rec).toMatchObject({ result: 'fail', classification: 'runner' });
+    expect(rec.failure?.reason).toMatch(/^navto-no-wcid: .*wcid=.*accepted the list.*fallback:badargs/);
+    expect(r.agent.calls).toEqual(['travel']); // walked the route, then refused to act on a guess
+  });
+
+  it('a reply naming a wcid that is not a candidate refuses it', async () => {
+    const r = rig();
+    completes(r, 's0');
+    navtoReplies(r, { wcid: '555' });
+    const rec = await runPlan(plan(give), r.ports, { retries: 0 });
+    expect(rec).toMatchObject({ result: 'fail', classification: 'runner' });
+    expect(rec.failure?.reason).toMatch(/^navto-wcid-unlisted: .*wcid=555.*30990, 30992/);
+    expect(r.agent.calls).toEqual(['travel']);
+  });
+
+  it('control: a plain give with no candidates needs no wcid= and acts on its own target', async () => {
+    const r = rig();
+    completes(r, 's0');
+    navtoReplies(r, {});
+    const plain: Action = { kind: 'agent', op: 'give', target: { wcid: A, name: 'Sentry' }, item: { wcid: 29336, name: 'Orb' } };
+    const rec = await runPlan(plan(plain), r.ports, { retries: 0 });
+    expect(rec.result).toBe('pass');
+    expect(r.agent.calls).toEqual(['travel', 'walk Sentry', 'give Orb>Sentry']);
   });
 });
