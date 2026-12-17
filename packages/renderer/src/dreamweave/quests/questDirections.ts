@@ -121,8 +121,7 @@ const ADOPT_BLACKOUT_MS = 2000;
  */
 export class QuestDirections {
   version = 0;
-  /** `started`: the Directions button sent this request's Start; false for a route only adopted. Only a started request may send Stop. */
-  private req: { questId: string; stepIndex: number; subIndex: number; sentMs: number; seen: boolean; stateAtSend: NavState; started: boolean } | null = null;
+  private req: { questId: string; stepIndex: number; subIndex: number; sentMs: number; seen: boolean; stateAtSend: NavState } | null = null;
   private lastPin: TrackerPin | null = null;
   /** No adoption before this time (set when a Stop goes out): the secondary guard, for an answer to our own just-stopped Start. */
   private noAdoptUntil = 0;
@@ -152,14 +151,14 @@ export class QuestDirections {
     const sentMs = this.deps.now();
     const stateAtSend = this.deps.nav();
     if (!this.deps.start()) return; // nothing went out (a debounced repeat or a failed send): the button stays off
-    this.req = { questId, stepIndex, subIndex, sentMs, seen: false, stateAtSend, started: true };
+    this.req = { questId, stepIndex, subIndex, sentMs, seen: false, stateAtSend };
     this.version++;
   }
 
   /**
    * Ends Directions; `stopRoute` also sends Stop when the quest's route is held OR its Start has gone out and not been answered (the server's
    * Pending or route for it is still on its way, and would otherwise run with nobody to follow it). No Stop goes out while a trip runs (the
-   * route is the follower's) or for a request that only adopted a route someone else started; the held route is then just not adopted again.
+   * route is the follower's); a held route is then just not adopted again.
    */
   cancel(stopRoute: boolean): void {
     const r = this.req;
@@ -169,13 +168,11 @@ export class QuestDirections {
     this.req = null;
     this.lastPin = null;
     this.version++;
-    if (!stopRoute) return;
+    if (!stopRoute || !(live || unanswered)) return;
+    if (this.deps.tripRunning()) { if (live) this.ignoreNav = this.deps.nav(); return; }
+    this.noAdoptUntil = this.deps.now() + ADOPT_BLACKOUT_MS;
     if (live) this.ignoreNav = this.deps.nav();
-    if (!r.started || this.deps.tripRunning()) return;
-    if (live || unanswered) {
-      this.noAdoptUntil = this.deps.now() + ADOPT_BLACKOUT_MS;
-      this.deps.stop();
-    }
+    this.deps.stop();
   }
 
   /**
@@ -207,7 +204,7 @@ export class QuestDirections {
     if (questId === '' || stepIndex < 0) return;
     const nav = this.deps.nav();
     if (!isQuestRoute(nav) || nav === this.ignoreNav || this.deps.now() < this.noAdoptUntil || this.deps.tripRunning()) return;
-    this.req = { questId, stepIndex, subIndex, sentMs: this.deps.now(), seen: true, stateAtSend: nav, started: false };
+    this.req = { questId, stepIndex, subIndex, sentMs: this.deps.now(), seen: true, stateAtSend: nav };
     this.version++;
   }
 

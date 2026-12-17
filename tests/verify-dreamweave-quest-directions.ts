@@ -332,13 +332,10 @@ describe('QuestDirections: no ownerless quest route', () => {
     expect(a.d.active).toBe(false);
     a.d.sync('Q', 1);
     expect(a.d.active).toBe(true);
-    // Stepping on drops the request, but sends no Stop: the route was not started by the button.
+    // Stepping on then stops it like any request.
     a.d.sync('Q', 2);
     expect(a.d.active).toBe(false);
-    expect(a.calls).toEqual([]);
-    // The held route is not adopted again for the new step.
-    a.d.sync('Q', 2);
-    expect(a.d.active).toBe(false);
+    expect(a.calls).toEqual(['stop']);
   });
   it('a PLAYER route is never adopted', () => {
     const { d } = rig(route(2, 1));
@@ -417,8 +414,8 @@ describe('QuestDirections: no ownerless quest route', () => {
     const a = rig(route(0, 1));
     a.d.sync('Q', 1); // adopted for step 1
     expect(a.d.active).toBe(true);
-    a.d.sync('Q', 2); // the step moves on: no Stop (the route was only adopted), the old route stays held
-    expect(a.calls).toEqual([]);
+    a.d.sync('Q', 2); // the step moves on: Stop goes out, the old route stays held
+    expect(a.calls).toEqual(['stop']);
     a.tick(3000);
     a.d.sync('Q', 2);
     expect(a.d.active).toBe(false);
@@ -490,13 +487,34 @@ describe('QuestDirections: a route the travel controller owns', () => {
     d.sync('Q', 2);
     expect(calls).toEqual(['start', 'stop']);
   });
-  it('a route adopted with no trip is not adopted once the step moves on, and sends no Stop on the way', () => {
-    const { d, calls } = rig(route(0, 0));
+  it('a route adopted before the trip and dropped mid-trip is not adopted again for the new step once the trip ends', () => {
+    const { d, calls, setTrip, tick } = rig(route(0, 0));
+    d.sync('Q', 0);
+    setTrip(true);
+    d.sync('Q', 1); // dropped, no Stop
+    setTrip(false);
+    tick(5000);
+    d.sync('Q', 1); // the same route object is still held
+    expect(d.active).toBe(false);
+    expect(calls).toEqual([]);
+  });
+  it('a route held with no request while a trip runs and the step moves on is not adopted after the trip ends', () => {
+    const { d, calls, setTrip, tick } = rig(route(0, 0));
+    setTrip(true);
     d.sync('Q', 0);
     d.sync('Q', 1);
+    setTrip(false);
+    tick(5000);
     d.sync('Q', 1);
     expect(d.active).toBe(false);
     expect(calls).toEqual([]);
+  });
+  it('a route adopted with no trip running is stopped when the step moves on (the player path)', () => {
+    const { d, calls } = rig(route(0, 0));
+    d.sync('Q', 0);
+    d.sync('Q', 1);
+    expect(d.active).toBe(false);
+    expect(calls).toEqual(['stop']);
   });
 });
 
