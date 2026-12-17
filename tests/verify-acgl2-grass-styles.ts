@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-  GRASS_DEFAULTS, GRASS_GROUND_TONES, GRASS_STYLES, GRASS_STYLE_COUNT, grassInputForStyle, grassStyleDef, type GrassFieldApi, type GrassInput, type GrassTerrainSource, GRASS_BLOCK_FLOATS,
+  GRASS_DEFAULTS, GRASS_DEFAULT_STYLE, GRASS_GROUND_TONES, GRASS_STYLES, GRASS_STYLE_COUNT, grassInputForStyle, grassStyleDef, type GrassFieldApi, type GrassInput, type GrassTerrainSource, GRASS_BLOCK_FLOATS,
 } from '../packages/acgl2/src/grass/contract.js';
 import { GrassPass, grassLattice, type GrassLattice } from '../packages/acgl2/src/grass/GrassPass.js';
 import { GRASS_S, GRASS_W, grassBladeFragment, grassBladeVerts, grassBladeVertex, grassCardFragment, grassCardVertex, grassCardVerts, grassShellFragment, grassShellVertex, grassShellVerts } from '../packages/acgl2/src/shaders/grassStyles.js';
@@ -90,16 +90,16 @@ describe('?acgl2grassstyle', () => {
 
 describe('GrassHost with a style', () => {
   const host = (): GrassHost => { const h = new GrassHost({ record: createGrassRecord() }); h.frame({ effects: { ...NO_EFFECTS, grass: true } }, 'high'); return h; };
-  it('no style: the input is today\'s, with NO style key value (nothing styled is compiled), and a styled frame before it leaves nothing behind', () => {
+  it('no style: the shipped look (GRASS_DEFAULT_STYLE), and a different styled frame before it leaves nothing behind', () => {
     const h = host();
     const styled = h.input(null, 1, 4)!;
     expect(styled.style).toBe(4);
     expect(styled.density).toBe(GRASS_STYLES[4]!.density);
     const plain = h.input(null, 2, null)!;
     expect(plain).toBe(styled); // the one reused object
-    expect(plain.style).toBeUndefined();
-    expect({ density: plain.density, radiusM: plain.radiusM, heightM: plain.heightM, widthM: plain.widthM, fadeFraction: plain.fadeFraction, farDensity: plain.farDensity, wind: plain.wind }).toEqual({ ...GRASS_DEFAULTS });
-    expect(plain.timeSec).toBe(2);
+    expect(plain.style).toBe(GRASS_DEFAULT_STYLE);
+    expect(plain).toEqual(grassInputForStyle(GRASS_DEFAULT_STYLE, { ...GRASS_DEFAULTS, timeSec: 2 }));
+    expect(GRASS_STYLES[GRASS_DEFAULT_STYLE]!.program).toBe('grassCard');
   });
   it('a style fills the tunables from its row; a numeric grass knob still overrides the density; style 0 is a style (it compiles the family, draws today\'s blades)', () => {
     const h = host();

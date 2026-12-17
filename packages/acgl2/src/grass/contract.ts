@@ -165,6 +165,8 @@ export const GRASS_STYLES: readonly Readonly<GrassStyleDef>[] = Object.freeze([
     colorJitter: 0.18, shells: 6, shellStepM: 0.04, strandM: 0.028, shellGridM: 1, layer2Style: 1, layer2Density: 14, layer2RadiusM: 24 },
 ] as GrassStyleDef[]);
 export const GRASS_STYLE_COUNT = GRASS_STYLES.length;
+/** The look drawn when no dev style is selected: 5, procedural cards (owner pick 2026-12-16 from the 8-style render board; best look for its cost). */
+export const GRASS_DEFAULT_STYLE = 5;
 
 /** The ground tone each terrain type reads as in the terrain texture, as gamma-space texel values. ESTIMATES (the grass shader cannot sample the terrain texture: all 16 texture units are taken), tuned by eye against the shots. */
 export const GRASS_GROUND_TONES: Readonly<Record<number, readonly [number, number, number]>> = Object.freeze({

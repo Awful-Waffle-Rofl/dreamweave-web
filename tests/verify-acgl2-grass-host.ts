@@ -2,7 +2,10 @@
  * Passive grass, host side (dreamweave/acgl2/grassHost.ts): the `?acgl2grass` knob grammar, the preset and effect gate, the numeric density, the frame input's `grass`, and the shipped installer.
  */
 import { describe, expect, it } from 'vitest';
-import { GRASS_DEFAULTS } from '@ac/acgl2/grass/contract.js';
+import { GRASS_DEFAULTS, GRASS_DEFAULT_STYLE, GRASS_STYLES, grassInputForStyle } from '@ac/acgl2/grass/contract.js';
+
+/** The shipped look's input at `timeSec` (the default style's table row). */
+const shipped = (timeSec: number): object => grassInputForStyle(GRASS_DEFAULT_STYLE, { ...GRASS_DEFAULTS, timeSec });
 import { createGrassRecord } from '@ac/world-geom/records/grass.js';
 import { acgl2GrassFromSearch, createAcgl2Handle } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { GrassHost, grassHost, installGrass } from '../packages/renderer/src/dreamweave/acgl2/grassHost.ts';
@@ -61,10 +64,11 @@ describe('GrassHost gate', () => {
   it('on: the defaults and the clock; a numeric knob sets the density only', () => {
     const h = new GrassHost({ record: createGrassRecord() });
     frameOf(h, 'medium', true);
-    expect(h.input(null, 12.5)).toEqual({ ...GRASS_DEFAULTS, timeSec: 12.5 });
-    expect(h.input(true, 13)).toEqual({ ...GRASS_DEFAULTS, timeSec: 13 });
-    expect(h.input(2.5, 14)).toEqual({ ...GRASS_DEFAULTS, density: 2.5, timeSec: 14 });
-    expect(h.input(true, 15)!.density).toBe(GRASS_DEFAULTS.density); // back from a numeric knob: the default again
+    expect(GRASS_DEFAULT_STYLE).toBe(5); // procedural cards, the owner's pick
+    expect(h.input(null, 12.5)).toEqual(shipped(12.5));
+    expect(h.input(true, 13)).toEqual(shipped(13));
+    expect(h.input(2.5, 14)).toEqual({ ...shipped(14), density: 2.5 });
+    expect(h.input(true, 15)!.density).toBe(GRASS_STYLES[GRASS_DEFAULT_STYLE]!.density); // back from a numeric knob: the default again
   });
   it('the frame is spent after endFrame', () => {
     const h = new GrassHost({ record: createGrassRecord() });
@@ -89,7 +93,7 @@ describe('the frame input carries it', () => {
     const g = b.build(true).grass;
     expect(g).not.toBeNull();
     expect(g!.timeSec).toBe(42);
-    expect(g!.density).toBe(GRASS_DEFAULTS.density);
+    expect(g!.density).toBe(GRASS_STYLES[GRASS_DEFAULT_STYLE]!.density);
     h.endFrame();
     expect(b.build(true).grass).toBeNull();
   });
