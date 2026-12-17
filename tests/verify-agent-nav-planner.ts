@@ -410,7 +410,7 @@ describe.skipIf(!existsSync(AC1999_PORTAL) || !existsSync(AC1999_CELL) || !ac199
     const nav = await dungeonNav(LB, { dats, statics: true, jumpSkill });
     vi.useFakeTimers();
     const host = new DungeonHost(nav, dats, LB, { fixtures });
-    if (key) host.inv.push({ guid: 0x7017900b, name: 'Tutorial Dungeon Key', where: 'pack' });
+    if (key) host.inv.push({ guid: 0x7017900b, name: 'Tutorial Dungeon Key', where: 'pack', itemType: 0x4000 });
     try { return { host, r: await host.walk(LB | 0x12e, AT, DRUDGE, { maxMs: 200_000 }) }; } finally { host.dispose(); }
   };
 

@@ -32,7 +32,11 @@ export type RecallAction = Extract<FollowAction, { kind: 'recall' }>;
 export type GemAction = Extract<FollowAction, { kind: 'useGem' }>;
 
 /** What a host action came to. `message` is for logs. */
-export interface HostResult { result: FollowResult; message: string }
+/** `reason`: a walk that ended stuck at a door says which and why (a lever-only door, or a locked one nothing carried opens), so the caller can act on it. */
+export interface HostResult { result: FollowResult; message: string; reason?: TravelBlocker }
+
+/** The door a step ended stuck at, as data (guid and name, not text): a lever-only door the walk found no other way round, or a locked one nothing carried opens. */
+export interface TravelBlocker { kind: 'lever-only' | 'locked-door'; doors: Array<{ guid: number; name: string }>; missing?: string }
 
 /** Handed to every host action: it must end soon after `alive()` turns false (the route moved on, a deadline passed, a cancel). */
 export interface ActionControl {
@@ -96,7 +100,9 @@ export interface TravelStepInfo { index: number; kind: FollowActionKind; label: 
 
 export type TravelOutcome =
   | { result: 'arrived'; reason: null; stepsDone: number; elapsedMs: number; lastStep: TravelStepInfo | null; detail: string }
-  | { result: 'failed'; reason: TravelFailReason; stepsDone: number; elapsedMs: number; lastStep: TravelStepInfo | null; detail: string };
+  | { result: 'failed'; reason: TravelFailReason; stepsDone: number; elapsedMs: number; lastStep: TravelStepInfo | null; detail: string;
+      /** Set when the LAST step ended at a door (HostResult.reason of that step): the runner reads `doors[].guid` here, not the `detail` text. */
+      blocker?: TravelBlocker };
 
 /** The facts a running trip can be asked for (a HUD, a runner's status). */
 export interface TravelProgress {
@@ -156,6 +162,8 @@ export class TravelController {
   private lastStep: TravelStepInfo | null = null;
   /** Where the trip is right now, for a cancel's detail (a trip cut off by its caller's budget would otherwise say only that): the step, and what the host or the wait last said. */
   private whereNow = '';
+  /** The last step result's door reason (HostResult.reason), cleared by any step that ended without one. */
+  private blocker: TravelBlocker | undefined;
   /** When the caller will cancel this trip (its budget), or null when it has no such limit. */
   private tripEndsAt: number | null = null;
   private readonly limits: TravelLimits;
@@ -210,6 +218,7 @@ export class TravelController {
     this.lastCurrent = null;
     this.lastStep = null;
     this.whereNow = 'before any step';
+    this.blocker = undefined;
     // This call's own time limit (the caller cancels the trip then): never carried to the next trip.
     this.tripEndsAt = trip.budgetMs !== undefined && trip.budgetMs > 0 ? this.t0 + trip.budgetMs : null;
     return this.run(mode, indicator).then((o) => { this.lastOutcome = o; return o; });
@@ -218,7 +227,7 @@ export class TravelController {
   private outcome(result: 'arrived' | 'failed', reason: TravelFailReason | null, detail: string, stepsDone: number, lastStep: TravelStepInfo | null, elapsedMs: number): TravelOutcome {
     return result === 'arrived'
       ? { result, reason: null, stepsDone, elapsedMs, lastStep, detail }
-      : { result, reason: reason ?? 'noroute', stepsDone, elapsedMs, lastStep, detail };
+      : { result, reason: reason ?? 'noroute', stepsDone, elapsedMs, lastStep, detail, ...(this.blocker ? { blocker: this.blocker } : {}) };
   }
 
   private fail(reason: TravelFailReason, detail: string): Finish {
@@ -350,6 +359,7 @@ export class TravelController {
           if (res === 'cancelled') throw this.fail('cancelled', 'cancelled');
           const tries: number = attempt && attempt.key === key && attempt.action === action.kind ? attempt.tries + 1 : 1;
           attempt = { key, step: action.step, action: action.kind, result: res.result, tries, endedAt: now() };
+          this.blocker = res.reason;
           this.log(`step ${action.step + 1} ${action.kind}: ${res.result} (${res.message})`);
           this.whereNow = `step ${action.step + 1} of ${this.total ?? '?'} ${action.kind} ended ${res.result}: ${res.message.slice(0, 120)}`;
         }

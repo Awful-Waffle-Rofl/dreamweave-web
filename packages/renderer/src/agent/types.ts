@@ -493,6 +493,19 @@ export interface AgentSpell {
   schoolSkill?: number;
 }
 
+/**
+ * Why a walk ended stuck at a door, said in a form a caller can act on (the walk's own text names the same door):
+ *  - `lever-only`: the door opens only through a lever, switch or pressure plate linked to it (no Use opens it); `doors` names it. A
+ *    caller that is given a lever by the server uses it, then walks again; the walk itself never tries a lever.
+ *  - `locked-door`: the door answered locked and nothing the character carries opens it; `missing` says what is lacking (no key that fits,
+ *    no lockpick, Lockpick untrained, a lock no pick can open).
+ */
+export interface WalkStopReason {
+  kind: 'lever-only' | 'locked-door';
+  doors: Array<{ guid: number; name: string }>;
+  missing?: string;
+}
+
 /** Result of every action: ok + a human line the LLM can read. */
 export interface AgentResult {
   ok: boolean;
