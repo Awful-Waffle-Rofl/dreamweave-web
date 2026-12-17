@@ -897,7 +897,7 @@ class Attempt implements AttemptApi {
     if (a.kind === 'fightLoot' && a.candidates !== undefined) {
       // Several corpse droppers: the plan's `navto npc W1,W2,..` let the server pick the closest by route, and its reply said which. No guess when it did not.
       const picked = this.navtoWcid;
-      if (picked === null) throw new GuideFailure(label, 'runner', `navto-no-wcid: ${describeAction(a)} needs the navto reply's wcid= to know which creature to fight, and the reply had none (an old server?); not guessing`);
+      if (picked === null) throw new GuideFailure(label, 'runner', `navto-no-wcid: ${describeAction(a)} needs the navto reply's wcid= to know which creature to fight, and the reply had none (the server accepted the list but did not name a pick); not guessing. A server without the list verb answers ERR badargs instead, which fails as fallback:badargs`);
       const hit = a.candidates.find((c) => c.creature === picked);
       if (hit === undefined) throw new GuideFailure(label, 'runner', `navto-wcid-unlisted: the navto reply named wcid=${picked}, which is not one of ${a.candidates.map((c) => c.creature).join(', ')}`);
       creatureWcid = hit.creature;

@@ -88,6 +88,15 @@ describe('planner: an item with several corpse droppers', () => {
     expect((bellows(p).actions[0] as { verb: string }).verb.split(' ')[2].split(',')).toHaveLength(MAX_NAVTO_WCIDS);
     expect((bellows(p).actions[2] as { candidates: unknown[] }).candidates).toHaveLength(MAX_NAVTO_WCIDS);
   });
+
+  it('the cut is not silent: the step carries a note naming the dropped droppers; a list within the limit carries none', () => {
+    const many = Array.from({ length: MAX_NAVTO_WCIDS + 2 }, (_, i) => create(30000 + i, 9, 1));
+    const note = bellows(planGuide(academy(many), 'TrainingAcademy', KIT)).note ?? '';
+    expect(note).toContain(`${MAX_NAVTO_WCIDS + 2} corpse droppers`);
+    expect(note).toContain(`first ${MAX_NAVTO_WCIDS}`);
+    expect(note).toContain(`dropped: ${30000 + MAX_NAVTO_WCIDS}, ${30000 + MAX_NAVTO_WCIDS + 1}`);
+    expect(bellows(plan).note ?? '').not.toContain('corpse droppers');
+  });
 });
 
 // -------------------------------------------------------------------------------------------------------------------------------------- executor
@@ -219,7 +228,7 @@ describe('executor: fightLoot with candidates', () => {
     agent.kills = [{ at: 4000, guid: 1, drops: true }];
     const rec = await runPlan(multiPlan(), ports, OPTS);
     expect(rec).toMatchObject({ result: 'fail', classification: 'runner' });
-    expect(rec.failure?.reason).toMatch(/^navto-no-wcid: .*wcid=.*old server/);
+    expect(rec.failure?.reason).toMatch(/^navto-no-wcid: .*wcid=.*accepted the list.*fallback:badargs/);
     expect(agent.autoplays).toEqual([]);
     expect(agent.loots).toEqual([]);
   });
@@ -243,6 +252,26 @@ describe('executor: fightLoot with candidates', () => {
     w.call = async (verb, args) => { const r = await call(verb, args); if (verb === 'navto' && ++n === 2) return { ...r, kv: { name: 'x' } }; return r; };
     const rec = await runPlan(first, ports, OPTS);
     expect(rec.failure?.reason).toMatch(/^navto-no-wcid/);
+  });
+
+  it('a server without the list verb answers ERR badargs: the strict step fails fallback:badargs, nothing is fought', async () => {
+    const { w, agent, ports } = rig();
+    const call = w.call;
+    w.call = async (verb, args) => (verb === 'navto' ? res('navto', 'ERR', 'badargs') : call(verb, args));
+    const rec = await runPlan(multiPlan(), ports, OPTS);
+    expect(rec).toMatchObject({ result: 'fail', classification: 'strict' });
+    expect(rec.failure?.reason).toMatch(/^fallback:badargs/);
+    expect(agent.autoplays).toEqual([]);
+  });
+
+  it('the creature name comes from the navto reply when the playbook has none (learnName: wcid= and name=)', async () => {
+    const { w, agent, ports } = rig();
+    w.navtoKv = { wcid: String(THRUNGUS), name: 'Thieving Thrungus' };
+    agent.kills = [{ at: 4000, guid: 0x80001, drops: true }];
+    const itemOnly = { ...OPTS, weenieName: (x: number) => (x === BELLOWS ? 'Bellows' : null) };
+    const rec = await runPlan(multiPlan(), ports, itemOnly);
+    expect(rec).toMatchObject({ result: 'pass', failure: null });
+    expect(agent.loots).toEqual([0x80001]); // the corpse scan used "Corpse of Thieving Thrungus", learned from the reply
   });
 
   it('the one-source fightLoot is unchanged: it needs no wcid= and fights its own creature', async () => {

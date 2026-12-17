@@ -464,7 +464,7 @@ function routeLeaf(ctx: Ctx, name: string, route: WriterRoute): Leaf {
       if (strict) {
         const got = acquire(ctx, w.wcid);
         if (got.gap !== null) return leaf('gap', [], [got.gap]);
-        return leaf('real', [...got.actions, { kind: 'agent', op: 'useItem', target: target(ctx.pb, w.wcid) }], [], true, got.held ? [] : [{ kind: 'item', wcid: w.wcid, n: 1, consumed: false }], setupOf(got));
+        return leaf('real', [...got.actions, { kind: 'agent', op: 'useItem', target: target(ctx.pb, w.wcid) }], notesOf(got), true, got.held ? [] : [{ kind: 'item', wcid: w.wcid, n: 1, consumed: false }], setupOf(got));
       }
       return leaf('real', [shard(`give ${w.wcid}`), { kind: 'agent', op: 'useItem', target: target(ctx.pb, w.wcid) }], [], true, [{ kind: 'item', wcid: w.wcid, n: 1, consumed: false }]);
     }
@@ -473,12 +473,14 @@ function routeLeaf(ctx: Ctx, name: string, route: WriterRoute): Leaf {
       const actions: Action[] = [];
       const effects: Effect[] = [];
       let setupItems: SetupItem[] = [];
+      const notes: string[] = [];
       if (needsItem(w) && w.itemWcid !== null) {
         if (strict) {
           const got = acquire(ctx, w.itemWcid);
           if (got.gap !== null) return leaf('gap', [], [got.gap]);
           actions.push(...got.actions, shard(`goto npc ${w.wcid}`), { kind: 'agent', op: 'give', target: target(ctx.pb, w.wcid), item: target(ctx.pb, w.itemWcid) });
           setupItems = setupOf(got);
+          notes.push(...notesOf(got));
           if (got.held) { if (base === 'Give') effects.push({ kind: 'item', wcid: w.itemWcid, n: 1, consumed: true, spend: true }); }
           else effects.push({ kind: 'item', wcid: w.itemWcid, n: 1, consumed: base === 'Give' });
         } else {
@@ -488,12 +490,13 @@ function routeLeaf(ctx: Ctx, name: string, route: WriterRoute): Leaf {
       } else {
         actions.push(shard(`goto npc ${w.wcid}`), { kind: 'agent', op: 'walkUse', target: target(ctx.pb, w.wcid) });
       }
-      return leaf('real', actions, [], true, effects, setupItems);
+      return leaf('real', actions, notes, true, effects, setupItems);
     }
   }
 }
 
 const setupOf = (got: Acquired): SetupItem[] => (got.setup === undefined ? [] : [got.setup]);
+const notesOf = (got: Acquired): string[] => got.notes ?? [];
 
 // ----------------------------------------------------------------------------------------------------------------------------- strict acquire
 
@@ -505,6 +508,8 @@ interface Acquired {
   gap: string | null;
   /** The playbook has no source for the item: setup gives it (the leaf lists it in `setupItems`). */
   setup?: SetupItem;
+  /** Plan notes the acquisition earned (the leaf carries them into the step's notes): today only the cut of a long dropper list. */
+  notes?: string[];
 }
 
 /**
@@ -529,11 +534,16 @@ function acquire(ctx: Ctx, wcid: number, n = 1): Acquired {
   // first in playbook order, which can spawn only in landblocks far from the player (Bellows 12710, TrainingAcademy: 12703 only in 0x0363-0x0368).
   const candidates: LootCandidate[] = [];
   for (const d of drops) if (!candidates.some((c) => c.creature === d.source)) candidates.push({ creature: d.source as number, cap: lootCap(d.chance) });
-  if (candidates.length > MAX_NAVTO_WCIDS) candidates.length = MAX_NAVTO_WCIDS;
+  const notes: string[] = [];
+  if (candidates.length > MAX_NAVTO_WCIDS) {
+    // The server takes at most MAX_NAVTO_WCIDS wcids in one navto: the later droppers are never offered, so say so in the plan rather than cut silently.
+    notes.push(`${label}: ${candidates.length} corpse droppers, the navto names only the first ${MAX_NAVTO_WCIDS} (dropped: ${candidates.slice(MAX_NAVTO_WCIDS).map((c) => c.creature).join(', ')})`);
+    candidates.length = MAX_NAVTO_WCIDS;
+  }
   if (candidates.length >= 2) {
     return {
       actions: [...navtoTravel(`npc ${candidates.map((c) => c.creature).join(',')}`), { kind: 'fightLoot', creature: candidates[0].creature, item: wcid, cap: Math.max(...candidates.map((c) => c.cap)), candidates }],
-      held: false, gap: null,
+      held: false, gap: null, ...(notes.length > 0 ? { notes } : {}),
     };
   }
   if (drop !== undefined) {
@@ -633,7 +643,7 @@ function planCondition(ctx: Ctx, c: Condition): Leaf {
     const n = c.count ?? 1;
     const got = acquire(ctx, c.hasItem, n);
     if (got.gap !== null) return leaf('gap', [], [got.gap]);
-    return leaf('real', got.actions, [], true, [{ kind: 'item', wcid: c.hasItem, n, consumed: false, ifMissing: true }], setupOf(got));
+    return leaf('real', got.actions, notesOf(got), true, [{ kind: 'item', wcid: c.hasItem, n, consumed: false, ifMissing: true }], setupOf(got));
   }
   if ('hasItem' in c) {
     if (ctx.opts.pickups && (c.count ?? 1) === 1 && hasGroundSource(ctx.pb, c.hasItem)) {
@@ -655,7 +665,7 @@ function planCondition(ctx: Ctx, c: Condition): Leaf {
     if (ctx.opts.strict) {
       const got = acquire(ctx, item);
       if (got.gap !== null) return leaf('gap', [], [got.gap]);
-      return leaf('real', [...got.actions, shard(`goto npc ${npc}`), { kind: 'agent', op: 'give', target: target(ctx.pb, npc), item: target(ctx.pb, item) }], [], true, [got.held ? { kind: 'item', wcid: item, n: 1, consumed: true, spend: true } : { kind: 'item', wcid: item, n: 1, consumed: true }], setupOf(got));
+      return leaf('real', [...got.actions, shard(`goto npc ${npc}`), { kind: 'agent', op: 'give', target: target(ctx.pb, npc), item: target(ctx.pb, item) }], notesOf(got), true, [got.held ? { kind: 'item', wcid: item, n: 1, consumed: true, spend: true } : { kind: 'item', wcid: item, n: 1, consumed: true }], setupOf(got));
     }
     return leaf('real', [shard(`give ${item}`), shard(`goto npc ${npc}`), { kind: 'agent', op: 'give', target: target(ctx.pb, npc), item: target(ctx.pb, item) }], [], true, [{ kind: 'item', wcid: item, n: 1, consumed: true }]);
   }
