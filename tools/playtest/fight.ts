@@ -19,6 +19,14 @@ export const FIGHT_SCENE_WAIT_MS = 10_000;
 export const FIGHT_ENGAGE_MS = 20_000;
 /** After the escalation: nothing engaged for this long ends the fight with `nodropper`. */
 export const FIGHT_ESCALATED_ENGAGE_MS = 60_000;
+/**
+ * Engaged on the creature for this long (ms) with nothing to show for it fails the fight as `fight-stuck`: no kill, no change to the target's health and
+ * no nearer to it (FIGHT_STUCK_NEAR_M). Over a kill's own budget (FIGHT_KILL_S, 60 s) so a slow kill is never taken for it, and well over the Auto Fight
+ * approach's own recovery (about 25 s of stepping aside and walking round before it sets the target aside).
+ */
+export const FIGHT_STUCK_MS = 90_000;
+/** Nearer the target than the best distance so far by this much (m) is progress. */
+export const FIGHT_STUCK_NEAR_M = 1;
 /** At the kill cap, how long the last kill's corpse gets to show up in the scene (Auto Fight's own count can lead it by a poll) before the item counts as not dropped. */
 export const CORPSE_GRACE_MS = 6000;
 /** Looting one corpse: attempts (the corpse may still be settling or out of reach for one call). */
@@ -32,7 +40,47 @@ export interface FightScene {
   /** The selected target's name (Auto Fight selects what it engages), or null. */
   targetName: string | null;
   corpses: Array<{ guid: number; name: string }>;
+  /** The selected target's horizontal distance (m) and health fraction, when the observe answer has them. */
+  targetDist?: number;
+  targetHealth?: number;
 }
+
+/**
+ * The fight's no-progress clock (FIGHT_STUCK_MS). While the fought creature is the selected target, progress is a kill, a change to its health, or a
+ * distance that falls FIGHT_STUCK_NEAR_M below the best so far; anything else lets the clock run. An answer with neither distance nor health measures nothing and
+ * holds the clock at zero. Not engaged: the clock holds at zero (a creature nobody
+ * engaged is `nodropper`'s business, not this).
+ */
+export class FightProgress {
+  private since: number;
+  private best = Number.POSITIVE_INFINITY;
+  private health: number | undefined;
+
+  constructor(now: number) { this.since = now; }
+
+  /** A kill (new corpse, or Auto Fight's own count): the target is a new one. */
+  kill(now: number): void { this.since = now; this.best = Number.POSITIVE_INFINITY; this.health = undefined; }
+
+  /** One poll: `engaged` is whether the fought creature is the selected target. */
+  reading(now: number, engaged: boolean, sc: { targetDist?: number; targetHealth?: number }): void {
+    if (!engaged) { this.since = now; this.best = Number.POSITIVE_INFINITY; this.health = undefined; return; }
+    // Nothing to measure (the observe answer gave neither): no verdict, the old rules decide.
+    if (sc.targetHealth === undefined && sc.targetDist === undefined) { this.since = now; return; }
+    if (sc.targetHealth !== undefined) {
+      if (this.health !== undefined && sc.targetHealth !== this.health) this.since = now;
+      this.health = sc.targetHealth;
+    }
+    if (sc.targetDist !== undefined) {
+      if (sc.targetDist <= this.best - FIGHT_STUCK_NEAR_M) { this.best = sc.targetDist; this.since = now; }
+      else if (this.best === Number.POSITIVE_INFINITY) this.best = sc.targetDist;
+    }
+  }
+
+  /** How long (ms) the fight has been engaged with no progress. */
+  stuckMs(now: number): number { return now - this.since; }
+}
+
+/** At the kill cap,
 
 /** The corpse a creature leaves, as the client names it. */
 export const corpseName = (creature: string): string => `Corpse of ${creature}`;

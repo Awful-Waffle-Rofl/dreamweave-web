@@ -42,6 +42,7 @@ import { idleCraftCategory, indexRecipes, planCraft, type CraftRow, type CraftSt
 import { ammoCraftEnabled, ammoCraftFor } from '../../dreamweave/autoplay/ammoCraft.ts';
 import { barHeightEnabled } from '../../dreamweave/autoplay/attackBar.ts';
 import { STICKY_NO_PROGRESS_MS, StickyTarget, stickyTargetEnabled } from '../../dreamweave/autoplay/stickyTarget.ts';
+import { APPROACH_ASIDE_MS, APPROACH_SIDESTEP_MS, APPROACH_STALL_MS, ApproachWatch, type ApproachRecovery } from '../../dreamweave/autoplay/approachWatch.ts';
 import { autoAttackPower } from './attackPower.ts';
 import { activeUbNet, type UbNet } from '../ubNet.ts';
 import type { HelperTarget } from './rechargePlan.ts';
@@ -509,6 +510,34 @@ export class VtMacro {
   private readonly sticky = new StickyTarget(() => this.now());
   /** When a blow last landed on each monster (this.now()), for the sticky target's no-progress check. */
   private blowAt = new Map<number, number>();
+  /** DreamWeave fork, auto-play (approachWatch.ts): the melee approach that gets no nearer, and the player-like steps taken when it stalls. */
+  private readonly approach = new ApproachWatch(() => this.now());
+  /**
+   * An approach stalled for APPROACH_STALL_MS (an NPC or a wall on the server's straight run-up): the attack is broken off and the next step of
+   * the ladder taken (approachWatch.ts APPROACH_LADDER): a step aside either way, the walk planner's way round, and last the target set aside
+   * for APPROACH_ASIDE_MS so the pool fights another of its kind. The next decision attacks again.
+   */
+  private async recoverApproach(step: ApproachRecovery, guid: number, name: string): Promise<AgentResult> {
+    const who = `${name} #${guid.toString(16)}`;
+    const secs = Math.round(APPROACH_STALL_MS / 1000);
+    this.api.stopAttacking();
+    this.lastAttack = null;
+    if (step === 'sidestep-left' || step === 'sidestep-right') {
+      const side = step === 'sidestep-left' ? 'left' : 'right';
+      await this.api.move(step === 'sidestep-left' ? 'strafe_left' : 'strafe_right', APPROACH_SIDESTEP_MS / 1000);
+      return { ok: true, message: `${who}: no nearer in ${secs} s (something on the run-up?): stepped ${side}, attacking again` };
+    }
+    if (step === 'walk-round') {
+      const d = await this.api.detourTo(() => this.api.objectGlobal(guid), { within: 1.5, exclude: guid, legTimeoutMs: 12_000 });
+      // The planner saw nothing to go round (what holds the body is not in its data): the walk planner's own run-up to it.
+      const w = d.result === 'direct' && this.api.objectGlobal(guid) ? await this.api.walkTo(guid, { within: 2.5, timeoutMs: 12_000, stopWhenAttacked: false }) : null;
+      return { ok: true, message: `${who}: no nearer in ${secs} s again: walked round (${d.result}: ${d.message})${w ? `; run-up: ${w.message.split('\n')[0]}` : ''}; attacking again` };
+    }
+    this.api.stopMoving();
+    this.blocked.set(guid, this.now() + APPROACH_ASIDE_MS);
+    this.sticky.release();
+    return { ok: false, message: `${who} set aside for ${APPROACH_ASIDE_MS / 1000} s: no nearer in ${secs} s after stepping aside both ways and walking round (blocked by something it cannot get past); fighting another of its kind if one can be reached` };
+  }
   /** The hand-pick count last acted on (picked / pickedSeq): a newer one moves the sticky target. */
   private seenPickSeq = 0;
   /** A hand pick not yet in the pool (out of range, no line): applied once it is, dropped when it leaves view or after PENDING_PICK_MS. */
@@ -1536,6 +1565,15 @@ export class VtMacro {
                 this.api.stopAttacking();
                 this.lastAttack = null;
                 return { ok: false, message: `left ${name ?? `#${c.target.toString(16)}`}: no longer a target` };
+              }
+            }
+            // DreamWeave fork, auto-play (approachWatch.ts): no nearer, no blow and no health change for a while on a melee run-up.
+            if (sticky && this.fightsMelee(stance)) {
+              const ob = this.api.look({ radius: Math.max(range, 60), max: MONSTER_LOOK_MAX }).nearby.find((x) => x.guid === c.target);
+              if (ob) {
+                const blowT = this.blowAt.get(c.target);
+                const step = this.approach.observe({ guid: c.target, dist: ob.dist, ...(ob.health !== undefined ? { health: ob.health } : {}), ...(blowT !== undefined ? { blowAt: blowT } : {}) });
+                if (step) return this.recoverApproach(step, c.target, name ?? `#${c.target.toString(16)}`);
               }
             }
             // The monster turned back up a storey or went the long way round while the run-up chased it: let it go, said.

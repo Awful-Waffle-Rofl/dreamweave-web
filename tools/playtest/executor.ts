@@ -37,7 +37,7 @@ import { MODAL_POLL_MS, MODAL_SETTLE_MS, modalLeftOpenReason, type PopupAnswer, 
 import type { Action, Assertion, Plan, PlannedStep, SetupItem, Target } from './planner.ts';
 import { recordKey, writeFailureFiles } from './report.ts';
 import { StrictGate, StrictViolation } from './strict.ts';
-import { corpseName, CORPSE_GRACE_MS, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_OFF_RETRY_MS, FIGHT_POLL_MS, FIGHT_SCENE_WAIT_MS, FIGHT_STATUS_MS, itemMatch, KillTally, LOOT_ATTEMPTS, sameName, type KitItem } from './fight.ts';
+import { corpseName, CORPSE_GRACE_MS, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_OFF_RETRY_MS, FIGHT_POLL_MS, FIGHT_SCENE_WAIT_MS, FIGHT_STATUS_MS, FIGHT_STUCK_MS, FightProgress, itemMatch, KillTally, LOOT_ATTEMPTS, sameName, type KitItem } from './fight.ts';
 import type { Classification, FailureInfo, GuideRecord, GuideResult, PickupTrace, Report, StampDiffEntry, StepRecord, TravelTrace } from './report.ts';
 
 // ------------------------------------------------------------------------------------------------------------------------------------ ports
@@ -901,6 +901,8 @@ class Attempt implements AttemptApi {
     for (const t0 = this.now(); first === null && this.now() - t0 < FIGHT_SCENE_WAIT_MS;) { this.checkDeadline(label); await this.sleep(FIGHT_POLL_MS); first = await this.scene(); }
     if (first === null) throw new GuideFailure(label, 'runner', `fight-no-scene: the page gave no scene (not in the world?) for ${FIGHT_SCENE_WAIT_MS / 1000} s before the fight`);
     tally.ignore(first.corpses.filter((c) => sameName(c.name, corpse)).map((c) => c.guid));
+    const progress = new FightProgress(this.now());
+    let seenKills = 0;
     let nav = false;
     let escalated = false;
     const opts = (): { attack: boolean; nav: boolean; questTarget: Array<string | number> } => ({ attack: true, nav, questTarget: [a.creature] });
@@ -927,9 +929,15 @@ class Attempt implements AttemptApi {
         const sc = await this.scene();
         if (sc !== null) {
           if (sc.dead) throw this.autoFightFailure(label, { stopReason: 'died' }, 'while fighting');
-          if (sc.targetName !== null && sameName(sc.targetName, creature)) lastEngaged = this.now();
+          const engagedNow = sc.targetName !== null && sameName(sc.targetName, creature);
+          if (engagedNow) lastEngaged = this.now();
           const fresh = tally.newCorpses(sc.corpses.filter((c) => sameName(c.name, corpse)).map((c) => c.guid));
-          if (fresh.length > 0) lastEngaged = this.now();
+          if (fresh.length > 0) { lastEngaged = this.now(); progress.kill(this.now()); }
+          if (tally.kills > seenKills) { seenKills = tally.kills; progress.kill(this.now()); }
+          progress.reading(this.now(), engagedNow, sc);
+          // Selected and fought, yet no kill, no health change and no nearer for FIGHT_STUCK_MS: the character is held (an NPC or a wall on the run-up). The target stays
+          // selected the whole time, so the engage window below never fires on it; this is its own failure, saying what happened instead of waiting out the run.
+          if (progress.stuckMs(this.now()) >= FIGHT_STUCK_MS) throw new GuideFailure(label, 'runner', `fight-stuck: ${creature} selected and fought for ${Math.round(FIGHT_STUCK_MS / 1000)} s with no kill, no change to its health and no nearer to it (${tally.kills} kill(s) so far); the character is probably held by something on the way to it${sc.targetDist !== undefined ? ` (${sc.targetDist.toFixed(1)} m off)` : ''}`);
           for (const guid of fresh) {
             if (loot === null) continue;
             // Pause Auto Fight, take the item from this corpse (the window is open while the call runs), read the shard, resume when it is not held.

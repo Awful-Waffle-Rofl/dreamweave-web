@@ -124,7 +124,7 @@ export function makeAgentPort(profile: string): AgentPort {
 /** The slice of an observe answer the fight loop reads (AgentObservation: `me`, `target`, `nearby`). */
 export interface ObservationSlice {
   me?: { dead?: boolean } | null;
-  target?: { name?: string } | null;
+  target?: { name?: string; dist?: number; health?: number } | null;
   nearby?: Array<{ guid: number; name: string; kind: string }>;
 }
 const SCENE_RADIUS_M = 40;
@@ -137,6 +137,8 @@ export function sceneOf(o: ObservationSlice | null | undefined): FightScene | nu
   return {
     dead: o.me.dead === true,
     targetName: typeof o.target?.name === 'string' ? o.target.name : null,
+    ...(typeof o.target?.dist === 'number' ? { targetDist: o.target.dist } : {}),
+    ...(typeof o.target?.health === 'number' ? { targetHealth: o.target.health } : {}),
     corpses: (o.nearby ?? []).filter((x) => x.kind === 'corpse').map((x) => ({ guid: x.guid, name: x.name })),
   };
 }
