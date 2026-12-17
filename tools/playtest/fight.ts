@@ -191,6 +191,16 @@ export function parseTrainedSkills(sheet: string): string[] {
   return out;
 }
 
+/**
+ * The character's level from the sheet's first line (`<name>  level <n>  <heritage> <gender>  <pk status>`, GameUI agentCharacterSheet), or null when the sheet has none.
+ * The name is read first so a name that holds the word "level" cannot be taken for the level.
+ */
+export function parseSheetLevel(sheet: string): number | null {
+  const first = sheet.split(/\r?\n/, 1)[0] ?? '';
+  const m = /\s{2}level (\d+)\b/i.exec(first);
+  return m === null ? null : Number(m[1]);
+}
+
 /** The first kit whose skill the character has trained or specialized (table order), or null when none of them is. */
 export function pickKit(trained: readonly string[]): Kit | null {
   const have = new Set(trained.map((s) => s.trim().toLowerCase()));

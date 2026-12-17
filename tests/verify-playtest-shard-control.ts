@@ -248,6 +248,32 @@ describe('FileChatTail', () => {
   });
 });
 
+describe('ShardControl.drainChat', () => {
+  const dirs: string[] = [];
+  afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+
+  it('a chat tail only holds what a poll read: lines that arrived during a long agent action reach recentChat once drainChat has polled', async () => {
+    const d = mkdtempSync(join(tmpdir(), 'dw-chat-drain-')); dirs.push(d);
+    const f = join(d, 'p.chat.log');
+    writeFileSync(f, '');
+    const control = new ShardControl({ send: async () => undefined, chat: new FileChatTail(f), seqPrefix: 'g' });
+    appendFileSync(f, '2026-12-17T10:00:00.000Z [TEST] navto: walking to the Academy\n2026-12-17T10:00:09.000Z [TEST] stuck at the doorway\n');
+    expect(control.recentChat(10)).toEqual([]); // nothing polled yet: the failing trip's chat is not in the tail
+    await control.drainChat();
+    expect(control.recentChat(10)).toEqual(['2026-12-17T10:00:00.000Z [TEST] navto: walking to the Academy', '2026-12-17T10:00:09.000Z [TEST] stuck at the doorway']);
+    await control.drainChat(); // a second drain with nothing new changes nothing
+    expect(control.recentChat(10)).toHaveLength(2);
+  });
+
+  it('draining does not swallow a reply: a later call still sees only the lines that arrive after its own send', async () => {
+    const chat = new BufferChatSource();
+    const control = new ShardControl({ send: async (l) => { chat.push(`@@T1 ${seqOf(l)} ping OK v=1`); }, chat, now: () => 0, sleep: async () => undefined, seqPrefix: 'g' });
+    chat.push('earlier line');
+    await control.drainChat();
+    expect((await control.call('ping')).status).toBe('OK');
+  });
+});
+
 describe('acDebugSender', () => {
   it('runs window.acDebug.sendChat in the page and says so plainly when it is not there', async () => {
     const calls: string[] = [];

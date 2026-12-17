@@ -150,7 +150,7 @@ import { autoSortWieldOptions, runWearStep, wearReplaceRefusal } from './dreamwe
 import { diagnosticsOn, reporterMode } from './dreamweave/diagnostics.js';
 import { DW_DIAG_BUILD } from './dreamweave/diagBuild.js';
 import { DW_AGENT_BUILD } from './dreamweave/agentBuild.js';
-import { makeAgentTravel } from './dreamweave/autoplay/agentTravel.js';
+import { makeAgentTravel, traceConsoleLine } from './dreamweave/autoplay/agentTravel.js';
 import { publishRunning as publishAgentTripRunning, tripRunning as agentTripRunning } from './dreamweave/autoplay/agentTripState.js';
 import { createDialogPolicy, type DialogRule } from './dreamweave/dialogPolicy.js';
 import { makeAgentAutoplay } from './dreamweave/autoplay/agentAutoplay.js';
@@ -10009,8 +10009,8 @@ async function main() {
   // Directions for the current quest step (dreamweave/quests/questDirections.ts): local only; rides Nav-to indicator 0, the quest pin.
   const questDirections = new QuestDirections({
     nav: () => navSession?.store.state ?? NAV_NONE,
-    start: () => navSession?.feed.startNav(0) ?? false,
-    stop: () => { navSession?.feed.stopNav(); },
+    start: () => navSession?.feed.startNav(0, 'questDirections') ?? false,
+    stop: () => { navSession?.feed.stopNav('questDirections'); },
     now: () => performance.now(),
     tripRunning: agentTripRunning,
   });
@@ -10062,8 +10062,8 @@ async function main() {
     nav: {
       state: () => navSession?.store.state ?? NAV_NONE,
       version: () => navSession?.store.version ?? 0,
-      start: (i) => { navSession?.feed.startNav(i); },
-      stop: () => { navSession?.feed.stopNav(); },
+      start: (i) => { navSession?.feed.startNav(i, 'questsPinsPanel'); },
+      stop: () => { navSession?.feed.stopNav('questsPinsPanel'); },
     },
   });
   // The UI Options checkbox is the Quests & Pins window's open/closed state; a slider move repaints the quest windows' and the Pins window's backgrounds.
@@ -20266,7 +20266,11 @@ async function main() {
         document.documentElement.dataset.dwAgentApi = 'exposed';
         const agentSurface = agentApi.surface();
         // The route follower (dreamweave/autoplay/agentTravel.ts) is part of the TEST surface only; the playtest executor drives it after a `/test navto`.
-        agentSurface.travel = makeAgentTravel({ api: agentApi, nav: () => navSession, publishRunning: publishAgentTripRunning, log: (t) => console.log(`[AC:Agent] ${t}`) });
+        agentSurface.travel = makeAgentTravel({
+          api: agentApi, nav: () => navSession, publishRunning: publishAgentTripRunning, log: (t) => console.log(`[AC:Agent] ${t}`),
+          // The trip's trace (position samples, nav messages, sends with their caller): one JSON line each, which the playtest runner saves as travel-trace.jsonl.
+          trace: (ev) => console.log(traceConsoleLine(ev)),
+        });
         // The strict playtest's dialog policy (dreamweave/dialogPolicy.ts), also TEST surface only: the runner sets its rules once, the page answers
         // popups and Yes/No boxes at once on the agent tick, and `dwPopupSweep` is what the runner reads after each action.
         const dialogPolicy = createDialogPolicy({

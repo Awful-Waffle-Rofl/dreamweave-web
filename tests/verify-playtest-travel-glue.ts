@@ -13,7 +13,7 @@ import { NavClearReason, parseNavRoute, type NavRouteMsg, type NavStep } from '.
 import { NavStore } from '../packages/renderer/src/dreamweave/nav/navStore.js';
 import type { AgentApi } from '../packages/renderer/src/agent/AgentApi.js';
 import { publishRunning as publishTripRunning, tripRunning as readTripRunning } from '../packages/renderer/src/dreamweave/autoplay/agentTripState.js';
-import { agentTravelMarker, makeAgentTravel, DEFAULT_AGENT_TRAVEL_MS, type AgentTravelNav } from '../packages/renderer/src/dreamweave/autoplay/agentTravel.js';
+import { agentTravelMarker, makeAgentTravel, DEFAULT_AGENT_TRAVEL_MS, TRACE_POSITION_MS, type AgentTravelNav, type TravelTraceEvent } from '../packages/renderer/src/dreamweave/autoplay/agentTravel.js';
 import type { HostResult, TravelHost } from '../packages/renderer/src/dreamweave/autoplay/travelController.js';
 import { formatTravelOutcome, MAX_TRAVEL_S, parseTravelText, TOOL_BY_NAME, TOOL_CALLER, travelOutput, type ToolCaller } from '../tools/ac-agent/tools.ts';
 import { makeAgentPort, strictVitePort, vitePortFor } from '../tools/playtest/session.ts';
@@ -37,14 +37,21 @@ const GOLDEN: NavRouteMsg = ((): NavRouteMsg => {
 const WALK = GOLDEN.steps[2] as NavStep;
 const msg = (kind: NavRouteMsg['kind'], indicator: number, steps: NavStep[] = [], current = 0, reason = 0): NavRouteMsg => ({ ...GOLDEN, kind, indicator, steps, current, reason });
 
-function pageRig(o: { start?: (i: number) => boolean; walk?: HostResult | 'hang' } = {}) {
+function pageRig(o: { start?: (i: number) => boolean; walk?: HostResult | 'hang'; trace?: boolean; self?: () => unknown } = {}) {
   const store = new NavStore();
   const starts: number[] = [];
   const stops: number[] = [];
   const logs: string[] = [];
   const walks: string[] = [];
   const remaining: number[] = [];
-  const nav: AgentTravelNav = { store, feed: { startNav: (i) => { starts.push(i); return o.start ? o.start(i) : true; }, stopNav: () => { stops.push(1); } } };
+  const tags: string[] = [];
+  const feed: AgentTravelNav['feed'] = {
+    startNav: (i, from) => { tags.push(`start:${from}`); const sent = o.start ? o.start(i) : true; starts.push(i); feed.onSend?.({ op: 'start', from: from ?? 'unknown', indicator: i, sent }); return sent; },
+    stopNav: (from) => { tags.push(`stop:${from}`); stops.push(1); feed.onSend?.({ op: 'stop', from: from ?? 'unknown', indicator: null, sent: true }); },
+    onSend: null,
+  };
+  const nav: AgentTravelNav = { store, feed };
+  const traced: TravelTraceEvent[] = [];
   const host: TravelHost = {
     position: () => ({ x: 0, y: 0, z: 0, realm: null }),
     walk: (a, ctl) => {
@@ -58,10 +65,10 @@ function pageRig(o: { start?: (i: number) => boolean; walk?: HostResult | 'hang'
   let current: AgentTravelNav | null = nav;
   let running: () => boolean = () => { throw new Error('publishRunning was not called'); };
   const travel = makeAgentTravel({
-    api: {} as AgentApi, nav: () => current, now: () => Date.now(), after: (fn, ms) => { const t = setTimeout(fn, ms); return () => { clearTimeout(t); }; },
+    api: (o.self ? { self: o.self } : {}) as unknown as AgentApi, nav: () => current, ...(o.trace ? { trace: (ev: TravelTraceEvent) => { traced.push(ev); } } : {}), now: () => Date.now(), after: (fn, ms) => { const t = setTimeout(fn, ms); return () => { clearTimeout(t); }; },
     log: (t) => logs.push(t), makeHost: () => host, publishRunning: (r) => { running = r; publishTripRunning(r); }, // main.ts passes agentTripState's publishRunning here
   });
-  return { running: () => running(), store, starts, stops, logs, walks, remaining, travel, setNav: (n: AgentTravelNav | null) => { current = n; } };
+  return { running: () => running(), store, feed, tags, traced, starts, stops, logs, walks, remaining, travel, setNav: (n: AgentTravelNav | null) => { current = n; } };
 }
 
 describe('the agent TEST surface travel(indicator, opts)', () => {
@@ -202,6 +209,105 @@ describe('the agent TEST surface travel(indicator, opts)', () => {
 });
 
 // ------------------------------------------------------------------------------------------------------------------------ the tool and the port
+
+describe('the travel trace (the trace dep): position samples, nav messages and sends with their caller', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  const SELF = (): unknown => ({ cell: '0x8602021e', pos: { x: 100.123, y: 200.456, z: 3.5 } });
+
+  it('a trip that arrives traces its start, a position sample every TRACE_POSITION_MS, each nav message, the Start it sent (tagged travel) and its end', async () => {
+    const t = pageRig({ trace: true, self: SELF });
+    const p = t.travel();
+    await vi.advanceTimersByTimeAsync(0);
+    t.store.apply(msg('pending', 0));
+    t.store.apply(msg('snapshot', 0, [WALK], 0));
+    await vi.advanceTimersByTimeAsync(TRACE_POSITION_MS * 2 + 10);
+    t.store.apply(msg('cleared', 0, [], 0, NavClearReason.Arrived));
+    expect(await p).toMatchObject({ result: 'arrived' });
+    const ev = t.traced;
+    expect(ev[0]).toMatchObject({ k: 'trip', ev: 'start', ms: 0, indicator: 0, budgetMs: DEFAULT_AGENT_TRAVEL_MS });
+    expect(ev.filter((e) => e.k === 'send')).toEqual([{ k: 'send', ms: 0, op: 'start', from: 'travel', indicator: 0, sent: true }]);
+    expect(ev.filter((e) => e.k === 'nav').map((e) => `${e.kind}${e.kind === 'cleared' ? `:${e.reason}` : ''}`)).toEqual(['pending', 'route', 'cleared:Arrived']);
+    expect(ev.filter((e) => e.k === 'nav' && e.kind === 'route')[0]).toMatchObject({ indicator: 0, step: 0, total: 1 });
+    const pos = ev.filter((e) => e.k === 'pos');
+    expect(pos.slice(0, 1)).toEqual([{ k: 'pos', ms: 0, cell: '0x8602021e', x: 100.12, y: 200.46, z: 3.5 }]);
+    expect(pos.map((e) => e.ms).slice(0, 3)).toEqual([0, TRACE_POSITION_MS, TRACE_POSITION_MS * 2]);
+    expect(ev[ev.length - 1]).toMatchObject({ k: 'trip', ev: 'end', result: 'arrived', reason: null });
+  });
+
+  it('a failed trip traces the Stop it sent, tagged travel, after the failure; the sampler stops with the trip', async () => {
+    const t = pageRig({ trace: true, self: SELF, walk: 'hang' });
+    const p = t.travel(0, { timeoutMs: 2000 });
+    await vi.advanceTimersByTimeAsync(0);
+    t.store.apply(msg('pending', 0));
+    t.store.apply(msg('snapshot', 0, [WALK], 0));
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(await p).toMatchObject({ result: 'failed', reason: 'timeout' });
+    const sends = t.traced.filter((e) => e.k === 'send');
+    expect(sends.map((e) => `${e.op}:${e.from}`)).toEqual(['start:travel', 'stop:travel']);
+    const last = t.traced[t.traced.length - 1]!;
+    expect(last).toMatchObject({ k: 'trip', ev: 'end', result: 'failed', reason: 'timeout' });
+    const n = t.traced.length;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(t.traced.length).toBe(n); // nothing after the end: no sampler left running, no store listener left
+    t.store.apply(msg('pending', 0));
+    expect(t.traced.length).toBe(n);
+  });
+
+  it('a send another caller makes DURING the trip is traced with that caller\'s tag (the question the trace exists to answer: who stopped the route)', async () => {
+    const t = pageRig({ trace: true, self: SELF, walk: 'hang' });
+    const p = t.travel(0, { timeoutMs: 4000 });
+    await vi.advanceTimersByTimeAsync(0);
+    t.store.apply(msg('pending', 0));
+    t.store.apply(msg('snapshot', 0, [WALK], 0));
+    await vi.advanceTimersByTimeAsync(700);
+    t.feed.stopNav('questDirections'); // somebody else drops the route
+    t.store.apply(msg('cleared', 0, [], 0, NavClearReason.Stopped));
+    await vi.advanceTimersByTimeAsync(5000);
+    await p;
+    const other = t.traced.find((e) => e.k === 'send' && e.from === 'questDirections');
+    expect(other).toMatchObject({ op: 'stop', sent: true });
+    expect(other!.ms).toBeGreaterThanOrEqual(700);
+    expect(t.traced.find((e) => e.k === 'nav' && e.kind === 'cleared')).toMatchObject({ reason: 'Stopped' });
+  });
+
+  it('a Start the feed refused is traced as not sent, and the feed\'s own hook is put back after the trip', async () => {
+    const t = pageRig({ trace: true, self: SELF, start: () => false });
+    const mine = (): void => undefined;
+    t.feed.onSend = mine;
+    expect(await t.travel(2)).toMatchObject({ result: 'failed', reason: 'busy' });
+    expect(t.traced.filter((e) => e.k === 'send')).toEqual([{ k: 'send', ms: 0, op: 'start', from: 'travel', indicator: 2, sent: false }]);
+    expect(t.feed.onSend).toBe(mine);
+  });
+
+  it('a page that cannot say where the character is traces a `none` sample; a trace that throws never fails the trip', async () => {
+    const t = pageRig({ trace: true, self: () => null });
+    const p = t.travel();
+    await vi.advanceTimersByTimeAsync(0);
+    t.store.apply(msg('pending', 0));
+    t.store.apply(msg('cleared', 0, [], 0, NavClearReason.Arrived));
+    expect(await p).toMatchObject({ result: 'arrived' });
+    expect(t.traced.find((e) => e.k === 'pos')).toEqual({ k: 'pos', ms: 0, none: true });
+    const boom = pageRig({ trace: true, self: () => { throw new Error('no self'); } });
+    const p2 = boom.travel();
+    await vi.advanceTimersByTimeAsync(0);
+    boom.store.apply(msg('pending', 0));
+    boom.store.apply(msg('cleared', 0, [], 0, NavClearReason.Arrived));
+    expect(await p2).toMatchObject({ result: 'arrived' });
+  });
+
+  it('without the trace dep nothing is traced, no sampler timer is armed and the nav feed is left alone', async () => {
+    const t = pageRig({ self: SELF });
+    const p = t.travel();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.feed.onSend).toBeNull();
+    t.store.apply(msg('pending', 0));
+    t.store.apply(msg('cleared', 0, [], 0, NavClearReason.Arrived));
+    await p;
+    expect(t.traced).toEqual([]);
+  });
+});
 
 describe('ac_travel text grammar', () => {
   it('formats and parses an arrival and a failure back', () => {

@@ -63,7 +63,8 @@ import { senderProblem, shardTargetProblem, withDeadline, wrongBuildHint } from 
 import { buildReport, loadReport, recordKey, ReportError, renderSummary, runDirName, writeReport, type Report, type ReportHeader } from './report.ts';
 import { EXIT, makeDumpFailure, redactSecrets, utcStamp } from './runner-core.ts';
 import { loadChainFile, parseGuideList, parseShard, shardSlice, stepReadsDetector, stepStampReader, gateStampReader, guideReadStamps, ChainError } from './run-data.ts';
-import { decideKit, kitOptions, planHasFight } from './fight.ts';
+import { decideKit, kitOptions, parseSheetLevel, planHasFight } from './fight.ts';
+import { writeAttemptFiles } from './evidence.ts';
 import { loadDialogRules, makePopupPort } from './popups.ts';
 import { playtestUrlParams, SessionResources } from './session.ts';
 import { DEFAULT_COMMAND } from './shard-control.ts';
@@ -379,6 +380,11 @@ async function main(): Promise<number> {
         for (const l of sessionLines(logins, specs.map((sp) => sp.plans.length), opened.map((o) => o.session.character))) console.log(l);
         console.log(`[run] boot to world: ${opened.map((o, i) => `s${specs[i].k} ${Math.round(o.bootMs / 1000)} s`).join(', ')}`);
       }
+      // Every session's character sheet, read once: the level goes in the report header (a walk that stalls at one level and not another needs it), and the strict kit is chosen from it.
+      const sheetReads = await Promise.all(opened.map((o) => o.session.agent.characterSheet().then((sheet) => ({ sheet }), (e: Error) => ({ error: e.message }))));
+      const levels = sheetReads.map((r) => ('sheet' in r ? parseSheetLevel(r.sheet) : null));
+      if (n > 1) header.sessions = opened.map((o, i) => ({ session: specs[i].k, character: o.session.character, level: levels[i] }));
+      else if (levels[0] !== null) header.characterLevel = levels[0];
       for (let i = 0; i < opened.length; i++) {
         const noSend = await opened[i].session.readIdentity().then(senderProblem, (e: Error) => `could not read the page: ${e.message}`);
         if (noSend) { console.error(`${tag(specs[i].k)} cannot send /test lines: ${noSend}`); return EXIT.SETUP; }
@@ -403,8 +409,7 @@ async function main(): Promise<number> {
       const kits: Array<ReturnType<typeof kitOptions> | null> = opened.map(() => null);
       if (args.strict) {
         for (let i = 0; i < opened.length; i++) {
-          const read = await opened[i].session.agent.characterSheet().then((sheet) => ({ sheet }), (e: Error) => ({ error: e.message }));
-          const d = decideKit(read, specs[i].plans.some(planHasFight));
+          const d = decideKit(sheetReads[i], specs[i].plans.some(planHasFight));
           if (d.fail !== null) { console.error(mask(`${tag(specs[i].k)} cannot run its fights: ${d.fail}`)); return EXIT.SETUP; }
           if (d.warn !== null) console.warn(mask(`${tag(specs[i].k)} WARNING: ${d.warn}`));
           if (d.kit !== null) { kits[i] = kitOptions(d.kit); console.log(mask(`${tag(specs[i].k)} kit: ${d.kit.items.map((k) => `${k.name} (${k.wcid})`).join(', ')} for ${d.kit.skill}`)); }
@@ -427,6 +432,9 @@ async function main(): Promise<number> {
         const ports: ExecPorts = {
           control, agent, ...(policySessions.has(i) ? { popups: makePopupPort(page) } : {}), log: (l) => console.log(n > 1 ? `${tag(sp.k)} ${l}` : l),
           dumpFailure: (key, step, detail, chat) => makeDumpFailure(page, join(runDir, ...(n > 1 ? [`s${sp.k}`] : []), key))(mask(step), mask(detail), chat.map(mask)),
+          // The attempt evidence (console.txt, records.json, travel-trace.jsonl), written for every attempt into the same directory as a failure's dump.
+          evidence: opened[i].session.pageLog,
+          saveAttemptFiles: async (key, files) => writeAttemptFiles(join(runDir, ...(n > 1 ? [`s${sp.k}`] : []), key), files, mask),
         };
         const onProgress: NonNullable<BatchOptions['onProgress']> = merged === null
           ? (guides, pending, aborted) => write(buildReport(header, guides, aborted, pending))
