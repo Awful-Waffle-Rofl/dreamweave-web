@@ -186,6 +186,13 @@ describe('Auto Fight approach and walk legs on the real engine', () => {
       expect(Math.min(...visited.map(([x, y]) => Math.hypot(x - 80, y - 23.5)))).toBeGreaterThan(0.48 + 0.48 - 0.05);
     });
 
+    it('a corpse on the line is no body: the attack goes out at once (only NPCs, vendors, players and monsters block)', async () => {
+      host.add({ guid: NPC, name: 'Corpse of Drudge', itemType: 0x10, objectDescFlags: 0x2000, x: 80, y: 23.5 });
+      monster(A, 80, 27);
+      const r = api.attack(A, { far: true });
+      expect(r.message).toMatch(/^attacking Sparring Golem/);
+    });
+
     it('nothing in the way: the attack goes out at once, with no detour', async () => {
       host.add({ guid: NPC, name: 'Training Master', itemType: 0x10, objectDescFlags: 0, x: 72, y: 23.5 });
       monster(A, 80, 27);

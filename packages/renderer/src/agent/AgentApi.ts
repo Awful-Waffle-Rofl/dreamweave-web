@@ -14761,6 +14761,9 @@ export class AgentApi {
     const out: PlanBody[] = [];
     for (const o of this.host.objects()) {
       if (!(o.itemType & IT.Creature) || !o.cell || o.lost || o.wielderId || o.containerId || o.guid === exclude || o.guid === me.s.guid || this.host.isDying(o.guid)) continue;
+      // Bodies that stand and block: NPCs, vendors, players and monsters. A corpse, a portal or a door is no creature body (classify: the same kinds the walk planner's own disks use).
+      const kind = classify(o, this.host.isAttackable(o.guid));
+      if (kind !== 'npc' && kind !== 'vendor' && kind !== 'player' && kind !== 'monster') continue;
       if (Math.abs(o.z - me.s.z) >= AgentApi.DOOR_STOREY_M) continue;
       const g = toGlobal(o.cell, o.x, o.y);
       if (Math.hypot(g.x - me.g.x, g.y - me.g.y) > AgentApi.NPC_SCAN_M) continue;
