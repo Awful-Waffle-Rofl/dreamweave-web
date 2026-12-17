@@ -1531,7 +1531,7 @@ describe('travel: navto, then the agent follows the route', () => {
     expect(rec.fallbackSteps).toBeUndefined();
   });
 
-  it('the guide budget grows by 300 s per travel action, capped at 3600 s; a plan without travel keeps its budget', () => {
+  it('the guide budget grows by 600 s per travel action, capped at 3600 s; a plan without travel keeps its budget', () => {
     const plain = planOf([stepOf('s0', [shard('a'), use(1, 'A')])]);
     expect(defaultGuideTimeoutMs(plain)).toBe((120 + 90 * (plain.setup.length + 2)) * 1000);
     const one = planOf([stepOf('s0', [shard('navto npc 11'), travelTo(), use(1, 'A')])]);
@@ -1543,7 +1543,7 @@ describe('travel: navto, then the agent follows the route', () => {
     const many = planOf([stepOf('s0', Array.from({ length: 12 }, () => travelTo()))]);
     expect(defaultGuideTimeoutMs(many)).toBe(3600 * 1000);
     const three = planOf([stepOf('s0', [travelTo(), travelTo(), travelTo()])]);
-    expect(defaultGuideTimeoutMs(three)).toBe((120 + 90 * (three.setup.length + 3) + 900) * 1000);
+    expect(defaultGuideTimeoutMs(three)).toBe((120 + 90 * (three.setup.length + 3) + 1800) * 1000);
   });
 });
 
