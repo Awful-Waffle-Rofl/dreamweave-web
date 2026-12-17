@@ -12,6 +12,8 @@ import {
   type BatchOptions, type ChainSpec, type ExecPorts,
 } from '../tools/playtest/executor.ts';
 import type { Action, Plan, PlannedStep } from '../tools/playtest/planner.ts';
+import type { Guide, Playbook } from '../tools/playtest/playbook.ts';
+import { gateStampReader } from '../tools/playtest/run-data.ts';
 import { buildReport, computeTotals, renderSummary, writeReport, type GuideRecord } from '../tools/playtest/report.ts';
 import { ShardTimeout, type ReplyStatus, type ShardResult } from '../tools/playtest/shard-control.ts';
 
@@ -976,6 +978,52 @@ describe('chains', () => {
     r.agent.onAct = () => { r.w.done.add('s0'); };
     await runPlan(planOf([stepOf('s0', [use(1, 'A')])]), r.ports, NO_RETRY);
     expect(erased(r)).toEqual([]);
+  });
+
+  // ---- pickup quests: the gate list comes from the playbook's data (gateStampReader) and flows through the same hooks ----
+  const gq = (id: string, ...items: number[]): Guide => ({ id, title: id, tier: 'A', requires: [], landblockSets: {}, steps: items.map((w, i) => ({ id: `${id}${i}`, text: 't', done: { hasItem: w } })), complete: { allSteps: true } });
+  const pbQ = (withField = true): Playbook => ({
+    schema: 2, guidesSha: '0'.repeat(16), dropped: [], writers: {}, weenies: {}, guides: { A: gq('A', 10), B: gq('B', 10, 11), C: gq('C'), G: gq('G', 10, 11) },
+    ...(withField ? { pickupQuests: { '10': 'Shared@note', '11': 'QuestB' } } : {}),
+  });
+
+  it('pickup quests: setup erases them after reset inv and before goto, on the first attempt and again on a retry', async () => {
+    const r = rig();
+    r.w.required = ['s0'];
+    let acts = 0;
+    r.agent.onAct = () => { if (++acts >= 2) r.w.done.add('s0'); };
+    const plan = planOf([stepOf('s0', [use(1, 'A')])], { setup: [shard('reset quests G'), shard('reset inv'), shard('goto step G s0'), shard('track G')] });
+    const pb = pbQ();
+    const rec = await runPlan(plan, r.ports, { retries: 1, stepMs: 2000, gateStamps: gateStampReader(pb, new Map([['G', plan]])) });
+    expect(rec.attempt).toBe(2);
+    expect(erased(r)).toEqual(['stamp erase questb', 'stamp erase shared', 'stamp erase questb', 'stamp erase shared']);
+    expect(r.w.sent.indexOf('stamp erase questb')).toBeGreaterThan(r.w.sent.indexOf('reset inv'));
+    expect(r.w.sent.indexOf('stamp erase shared')).toBeLessThan(r.w.sent.indexOf('goto step G s0'));
+  });
+
+  it('pickup quests: strict and non-strict runs both erase, and a playbook without the field sends no erase', async () => {
+    for (const strict of [true, false]) {
+      const r = rig();
+      r.agent.onAct = () => { r.w.done.add('s0'); };
+      const plan = planOf([stepOf('s0', [use(1, 'A')])]);
+      await runPlan(plan, r.ports, { ...NO_RETRY, strict, gateStamps: gateStampReader(pbQ(), new Map([['G', plan]])) });
+      expect(erased(r), `strict=${strict}`).toEqual(['stamp erase questb', 'stamp erase shared']);
+      const r2 = rig();
+      r2.agent.onAct = () => { r2.w.done.add('s0'); };
+      await runPlan(plan, r2.ports, { ...NO_RETRY, strict, gateStamps: gateStampReader(pbQ(false), new Map([['G', plan]])) });
+      expect(erased(r2), `no field, strict=${strict}`).toEqual([]);
+    }
+  });
+
+  it('pickup quests in a chain: the first guide erases the union once; a retry of a later guide never erases a quest an EARLIER guide reads', async () => {
+    const r = rig();
+    healthy(r);
+    let skip = true;
+    const base = r.agent.onAct;
+    r.agent.onAct = (k, n) => { if (n === 'B.b0' && skip) { skip = false; return; } base(k, n); };
+    const out = await runChain(chain, plans(), r.ports, { playbookSha: SHA, retries: 1, stepMs: 3000, gateStamps: gateStampReader(pbQ(), plans()), guideReads: (id) => (id === 'A' ? ['Shared'] : []) });
+    expect(out.guides[1]).toMatchObject({ id: 'B', result: 'pass', flaky: true, attempt: 2 });
+    expect(erased(r)).toEqual(['stamp erase questb', 'stamp erase shared', 'stamp erase questb']);
   });
 
   it('repeat: each round resets and erases afresh, records carry the round, pending keys name the rounds, and the summary has the streak', async () => {

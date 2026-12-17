@@ -1097,6 +1097,97 @@ describe('travel and pickups', () => {
     expect(gateStampReader(pb, new Map([['G', plan]]))('G')).toEqual([]);
   });
 
+  // ---- pickupQuests: the erase list follows the items a plan obtains, from the playbook's data only ----
+
+  const sorted = (xs: string[]): string[] => [...xs].sort();
+
+  it('pickupQuests: every item a strict or pickup plan obtains adds its quest (cut at @, lowercase) to the gate list; an item the plan never touches adds none', () => {
+    const items = {
+      '500': [src('create', { source: 9001, destination: 9, chance: 1 })],            // corpse loot: fightLoot
+      '501': [src('placed', { landblock: '0x0363' })],                                 // ground: pickUp
+      '502': [src('generated', { source: 7 })],                                        // generator: pickUp
+      '503': [src('give', { source: 77 })],                                            // given by an NPC: only a condition names it
+      '999': [src('placed')],                                                          // no step wants it
+    };
+    const pickupQuests = { '500': 'LootQuest@a note', '501': 'GroundQuest', '502': 'GenQuest', '503': 'GiveQuest', '999': 'NeverWanted' };
+    const pb = v2pb([step('a', { hasItem: 500 }), step('b', { hasItem: 501 }), step('c', { hasItem: 502 }), step('d', { hasItem: 503 })], { items, pickupQuests });
+    for (const opts of [{ strict: true, travel: true }, { pickups: true }, {}]) {
+      const plan = planGuide(pb, 'G', opts);
+      const gate = gateStampReader(pb, new Map([['G', plan]]))('G');
+      expect(gate, JSON.stringify(opts)).toEqual(sorted(['lootquest', 'groundquest', 'genquest', 'givequest']));
+    }
+    // the strict plan really loots and picks up (so the erases above are for items the plan obtains, not only conditions)
+    const strict = planGuide(pb, 'G', { strict: true, travel: true });
+    const acts = strict.steps.flatMap((s) => s.actions);
+    expect(acts.some((a) => a.kind === 'fightLoot' && a.item === 500)).toBe(true);
+    expect(acts.some((a) => a.kind === 'agent' && a.op === 'pickUp' && a.target.wcid === 501)).toBe(true);
+  });
+
+  it('pickupQuests: a playbook without the field gives exactly the gate list it always gave', () => {
+    const base = v2pb([step('a', { hasItem: 500 })], { items: { '500': [src('create', { source: 9001, destination: 9, chance: 1 })] } }, { zzz: [writer(500, 'Use')] });
+    expect(base.pickupQuests).toBeUndefined();
+    const plan = planGuide(base, 'G', { strict: true, travel: true });
+    expect(gateStampReader(base, new Map([['G', plan]]))('G')).toEqual([]);
+    const withField = { ...base, pickupQuests: { '500': 'Q' } };
+    expect(gateStampReader(withField, new Map([['G', plan]]))('G')).toEqual(['q']);
+  });
+
+  it('pickupQuests: validated (decimal wcid keys, non-empty names) and kept by validatePlaybook; an older playbook still loads', () => {
+    const raw = JSON.parse(readFileSync(FIXTURE_V2, 'utf8')) as Record<string, unknown>;
+    expect(validatePlaybook(raw).pickupQuests).toBeUndefined();
+    expect(validatePlaybook({ ...raw, pickupQuests: { '13089': 'CarpWing' } }).pickupQuests).toEqual({ '13089': 'CarpWing' });
+    expect(playbookIssues({ ...raw, pickupQuests: { x: 'Q', '5': '' } })).toEqual(expect.arrayContaining([expect.stringContaining('pickupQuests.x'), expect.stringContaining('pickupQuests.5')]));
+    expect(playbookIssues({ ...raw, pickupQuests: [] })).toEqual([expect.stringContaining('pickupQuests')]);
+  });
+
+  it('pickupQuests on the TrainingAcademy-shaped fixture: the three one-time pickups are in the gate list for the strict and the pickup plan', () => {
+    const base = loadPlaybookFile(FIXTURE_V2);
+    const pb: Playbook = {
+      ...base,
+      items: { ...base.items, '13089': [src('create', { source: 12704, destination: 9, chance: 0.3 })], '12710': [src('create', { source: 12703, destination: 9, chance: 1 })] },
+      pickupQuests: { '13089': 'CarpWing', '12710': 'BellowsNewbiePickedUp', '29336': 'ProtectionOrb' },
+    };
+    for (const opts of [{ strict: true, travel: true, pickups: true, includeOptional: true }, { pickups: true, includeOptional: true }]) {
+      const gate = gateStampReader(pb, new Map([['TrainingAcademy', planGuide(pb, 'TrainingAcademy', opts)]]))('TrainingAcademy');
+      expect(gate, JSON.stringify(opts)).toEqual(expect.arrayContaining(['carpwing', 'bellowsnewbiepickedup', 'protectionorb']));
+    }
+  });
+
+  // The whole shipped playbook (a few hundred guides): for every guide, every item its plan obtains that has a pickup quest gets an erase. The playbook is exported by
+  // ACE (`questguides-playbook`); DW_FULL_PLAYBOOK points at one, the test is skipped without it.
+  it.skipIf(!process.env.DW_FULL_PLAYBOOK)('whole playbook: every item every guide plans to obtain that has a pickup quest is erased in setup', () => {
+    const pb = loadPlaybookFile(process.env.DW_FULL_PLAYBOOK as string);
+    expect(Object.keys(pb.pickupQuests ?? {}).length, 'the exported playbook carries pickupQuests').toBeGreaterThan(0);
+    const modes = [{ strict: true, travel: true, pickups: true, includeOptional: true }, { pickups: true }, {}];
+    const touched = new Set<string>();
+    let guidesAffected = 0;
+    let itemAssertions = 0;
+    for (const id of Object.keys(pb.guides)) {
+      let affected = false;
+      for (const opts of modes) {
+        const plan = planGuide(pb, id, opts);
+        const gate = new Set(gateStampReader(pb, new Map([[id, plan]]))(id));
+        // an independent oracle: the items named by the plan's own actions and the guide's own conditions
+        const wanted = new Set<number>();
+        for (const a of plan.steps.flatMap((s) => s.actions)) {
+          if (a.kind === 'fightLoot') wanted.add(a.item);
+          if (a.kind === 'agent' && a.op === 'pickUp') wanted.add(a.target.wcid);
+        }
+        for (const s of pb.guides[id].steps) { const m = JSON.stringify(s.done).matchAll(/"hasItem":(\d+)/g); for (const x of m) wanted.add(Number(x[1])); }
+        for (const w of wanted) {
+          const q = pb.pickupQuests?.[String(w)];
+          if (q === undefined) continue;
+          itemAssertions++;
+          touched.add(`${w}`);
+          affected = true;
+          expect(gate.has(q.split('@')[0].toLowerCase()), `${id} (${JSON.stringify(opts)}): item ${w} quest ${q} is erased in setup`).toBe(true);
+        }
+      }
+      if (affected) guidesAffected++;
+    }
+    console.log(`whole playbook: ${Object.keys(pb.guides).length} guides, ${guidesAffected} with a pickup-quest item, ${touched.size} distinct items, ${itemAssertions} assertions`);
+  });
+
   it('describeAction renders travel and pickUp with their fallbacks', () => {
     expect(describeAction({ kind: 'agent', op: 'travel', timeoutMs: 5, fallback: { kind: 'shard', verb: 'goto npc 1' } })).toBe('agent travel (5ms) [fallback: shard goto npc 1]');
     expect(describeAction({ kind: 'agent', op: 'pickUp', target: { wcid: 4, name: 'Cap' }, fallback: { kind: 'shard', verb: 'give 4', ifMissing: true } })).toBe('agent pickUp 4 "Cap" [fallback: shard give 4 (if missing)]');

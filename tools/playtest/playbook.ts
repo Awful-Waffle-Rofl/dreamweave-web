@@ -6,7 +6,8 @@
  *     "dropped": [ { "file": "...", "reason": "..." } ],
  *     "writers": { "<stamp name lowercased>": [ { "wcid", "trigger", "itemWcid", "itemName" } ] },
  *     "weenies": { "<wcid>": { "type": <WeenieType number>, "name": "..." | null } }   (not every wcid is present),
- *     schema 2 only: "carriers": { "<stamp lowercased>": [<itemWcid>] }, "items": { "<wcid>": [ { "kind": ..., ... } ] } }
+ *     schema 2 only: "carriers": { "<stamp lowercased>": [<itemWcid>] }, "items": { "<wcid>": [ { "kind": ..., ... } ],
+ *     optional (schema stays 2; absent in an older playbook): "pickupQuests": { "<itemWcid>": "<quest the item's pickup stamps>" } } }
  *
  * The guide schema is `Content/quest-guides/README.md` in ACE. This file types and validates the part a planner reads (ids, steps, conditions,
  * pins, landblock sets, requires, untrackOnLeave, tier). Keys the planner never reads are not checked, because the ACE server is the authority
@@ -109,6 +110,12 @@ export interface Playbook {
   carriers?: Record<string, number[]>;
   /** Schema 2: item wcid (decimal string) -> its sources. A wanted wcid absent here has an unknown source; an empty list means no sources. */
   items?: Record<string, ItemSource[]>;
+  /**
+   * Optional (absent in an older playbook, which then behaves exactly as before): item wcid (decimal string) -> the quest the item's Quest string stamps when
+   * it is picked up while generator-controlled or from any corpse that is not the picker's own, a creature's corpse included (ACE Player_Inventory.VerifyQuest). Already cut at the first '@' the way the server
+   * stamps it; a spent one-time quest or a running timer refuses the next pickup, so a rerun erases it (run-data.ts gateStampReader).
+   */
+  pickupQuests?: Record<string, string>;
 }
 
 export class PlaybookError extends Error {
@@ -297,6 +304,13 @@ export function playbookIssues(v: unknown): string[] {
       });
     }
   }
+  if (v.pickupQuests !== undefined) {
+    if (!isObj(v.pickupQuests)) out.push('pickupQuests: an object keyed by item wcid is required');
+    else for (const [wcid, q] of Object.entries(v.pickupQuests)) {
+      if (!/^[1-9][0-9]*$/.test(wcid)) out.push(`pickupQuests.${wcid}: the key must be a decimal wcid`);
+      if (typeof q !== 'string' || q.trim() === '') out.push(`pickupQuests.${wcid}: a non-empty quest name is required`);
+    }
+  }
   return out;
 }
 
@@ -316,6 +330,7 @@ export function validatePlaybook(v: unknown): Playbook {
   const pb: Playbook = { schema: raw.schema as 1 | 2, guidesSha: raw.guidesSha as string, guides, dropped: raw.dropped as Playbook['dropped'], writers, weenies: raw.weenies as Playbook['weenies'] };
   if (raw.carriers !== undefined) pb.carriers = raw.carriers as Record<string, number[]>;
   if (raw.items !== undefined) pb.items = raw.items as Record<string, ItemSource[]>;
+  if (raw.pickupQuests !== undefined) pb.pickupQuests = raw.pickupQuests as Record<string, string>;
   return pb;
 }
 
