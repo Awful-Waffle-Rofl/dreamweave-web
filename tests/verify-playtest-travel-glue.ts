@@ -15,11 +15,11 @@ import type { AgentApi } from '../packages/renderer/src/agent/AgentApi.js';
 import { publishRunning as publishTripRunning, tripRunning as readTripRunning } from '../packages/renderer/src/dreamweave/autoplay/agentTripState.js';
 import { agentTravelMarker, makeAgentTravel, DEFAULT_AGENT_TRAVEL_MS, TRACE_POSITION_MS, type AgentTravelNav, type TravelTraceEvent } from '../packages/renderer/src/dreamweave/autoplay/agentTravel.js';
 import type { HostResult, TravelHost } from '../packages/renderer/src/dreamweave/autoplay/travelController.js';
-import { formatTravelOutcome, MAX_TRAVEL_S, parseTravelText, TOOL_BY_NAME, TOOL_CALLER, travelOutput, type ToolCaller } from '../tools/ac-agent/tools.ts';
+import { DEFAULT_TRAVEL_S, formatTravelOutcome, MAX_TRAVEL_S, TRAVEL_JOIN_SLACK_MS, parseTravelText, TOOL_BY_NAME, TOOL_CALLER, travelOutput, type ToolCaller } from '../tools/ac-agent/tools.ts';
 import { makeAgentPort, strictVitePort, vitePortFor } from '../tools/playtest/session.ts';
 import { PortBusyError } from '../tools/playtest/bundle.ts';
 import { parseArgs, planOptions } from '../tools/playtest/run-guides.ts';
-import { coverageRowFor, planGuide } from '../tools/playtest/planner.ts';
+import { coverageRowFor, planGuide, TRAVEL_TIMEOUT_MS } from '../tools/playtest/planner.ts';
 import { loadPlaybookFile } from '../tools/playtest/playbook.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -37,7 +37,7 @@ const GOLDEN: NavRouteMsg = ((): NavRouteMsg => {
 const WALK = GOLDEN.steps[2] as NavStep;
 const msg = (kind: NavRouteMsg['kind'], indicator: number, steps: NavStep[] = [], current = 0, reason = 0): NavRouteMsg => ({ ...GOLDEN, kind, indicator, steps, current, reason });
 
-function pageRig(o: { start?: (i: number) => boolean; walk?: HostResult | 'hang'; trace?: boolean; self?: () => unknown } = {}) {
+function pageRig(o: { start?: (i: number) => boolean; walk?: HostResult | 'hang'; portal?: 'hang'; pos?: () => { x: number; y: number; z: number; realm: number | null } | null; trace?: boolean; self?: () => unknown } = {}) {
   const store = new NavStore();
   const starts: number[] = [];
   const stops: number[] = [];
@@ -53,14 +53,17 @@ function pageRig(o: { start?: (i: number) => boolean; walk?: HostResult | 'hang'
   const nav: AgentTravelNav = { store, feed };
   const traced: TravelTraceEvent[] = [];
   const host: TravelHost = {
-    position: () => ({ x: 0, y: 0, z: 0, realm: null }),
+    position: () => (o.pos ? o.pos() : { x: 0, y: 0, z: 0, realm: null }),
     walk: (a, ctl) => {
       walks.push(`walk@${a.step}`);
       remaining.push(ctl.remainingMs?.() ?? Number.NaN);
       if (o.walk === 'hang') return new Promise<HostResult>((res) => { const t = setInterval(() => { if (!ctl.alive()) { clearInterval(t); res({ result: 'refused', message: 'stopped' }); } }, 50); });
       return Promise.resolve(o.walk ?? { result: 'ok', message: 'arrived' });
     },
-    usePortal: async () => ({ result: 'ok', message: '' }), talk: async () => ({ result: 'ok', message: '' }), recall: async () => ({ result: 'ok', message: '' }), useGem: async () => ({ result: 'ok', message: '' }),
+    usePortal: (_a, ctl) => o.portal === 'hang'
+      ? new Promise<HostResult>((res) => { const t = setInterval(() => { if (!ctl.alive()) { clearInterval(t); res({ result: 'refused', message: 'stopped' }); } }, 50); })
+      : Promise.resolve({ result: 'ok', message: '' }),
+    talk: async () => ({ result: 'ok', message: '' }), recall: async () => ({ result: 'ok', message: '' }), useGem: async () => ({ result: 'ok', message: '' }),
   };
   let current: AgentTravelNav | null = nav;
   let running: () => boolean = () => { throw new Error('publishRunning was not called'); };
@@ -178,8 +181,8 @@ describe('the agent TEST surface travel(indicator, opts)', () => {
     await p;
   });
 
-  it('a cancel that is not the budget keeps its own reason; the default budget is the planner\'s 120 s', async () => {
-    expect(DEFAULT_AGENT_TRAVEL_MS).toBe(120_000);
+  it('a cancel that is not the budget keeps its own reason; the default budget is the planner\'s ceiling', async () => {
+    expect(DEFAULT_AGENT_TRAVEL_MS).toBe(600_000);
     const t = pageRig({ walk: 'hang' });
     const p = t.travel(0, { timeoutMs: 600_000 });
     await vi.advanceTimersByTimeAsync(0);
@@ -188,6 +191,58 @@ describe('the agent TEST surface travel(indicator, opts)', () => {
     await vi.advanceTimersByTimeAsync(10);
     t.store.apply(msg('cleared', 0, [], 0, NavClearReason.NoRoute));
     expect(await p).toMatchObject({ result: 'failed', reason: 'noroute' });
+  });
+
+  it('the ceiling layers agree: the planner\'s per-action timeout, the page\'s default and ac_travel\'s default and maximum are one number', () => {
+    expect(TRAVEL_TIMEOUT_MS).toBe(DEFAULT_AGENT_TRAVEL_MS);
+    expect(DEFAULT_TRAVEL_S * 1000).toBe(DEFAULT_AGENT_TRAVEL_MS);
+    expect(MAX_TRAVEL_S * 1000).toBe(DEFAULT_AGENT_TRAVEL_MS);
+  });
+
+  it('the default ceiling caps a trip that keeps progressing forever: a hung portal step with the character moving 5 m/s fails timeout at 600 s, naming the budget', async () => {
+    let x = 0;
+    const t = pageRig({ portal: 'hang', pos: () => ({ x: (x += 5), y: 0, z: 0, realm: null }) });
+    const p = t.travel(0);
+    await vi.advanceTimersByTimeAsync(0);
+    t.store.apply(msg('pending', 0));
+    t.store.apply(msg('snapshot', 0, [GOLDEN.steps[1] as NavStep], 0));
+    await vi.advanceTimersByTimeAsync(590_000);
+    let done = false;
+    void p.then(() => { done = true; });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(done).toBe(false); // still going at 590 s: it kept making progress
+    await vi.advanceTimersByTimeAsync(12_000);
+    const out = await p;
+    expect(out).toMatchObject({ result: 'failed', reason: 'timeout' });
+    expect(out.detail).toContain('600 s budget');
+  });
+
+  it('the same hung portal step with the character NOT moving fails timeout at the 90 s progress window, long before the ceiling', async () => {
+    const t = pageRig({ portal: 'hang' });
+    const p = t.travel(0);
+    await vi.advanceTimersByTimeAsync(0);
+    t.store.apply(msg('pending', 0));
+    t.store.apply(msg('snapshot', 0, [GOLDEN.steps[1] as NavStep], 0));
+    await vi.advanceTimersByTimeAsync(95_000);
+    const out = await p;
+    expect(out).toMatchObject({ result: 'failed', reason: 'timeout' });
+    expect(out.detail).toContain('made no progress for 90 s');
+  });
+
+  it('join: answers the outcome of the trip started here (still running, or finished); with no trip started it is a noroute failure', async () => {
+    const t = pageRig({ portal: 'hang' });
+    expect(await t.travel(0, { join: true })).toMatchObject({ result: 'failed', reason: 'noroute', detail: 'no trip was started to join' });
+    const first = t.travel(0);
+    await vi.advanceTimersByTimeAsync(0);
+    t.store.apply(msg('pending', 0));
+    t.store.apply(msg('snapshot', 0, [GOLDEN.steps[1] as NavStep], 0));
+    const joined = t.travel(0, { join: true });
+    const busy = await t.travel(0);
+    expect(busy).toMatchObject({ result: 'failed', reason: 'busy' });
+    await vi.advanceTimersByTimeAsync(95_000);
+    const out = await first;
+    expect(await joined).toBe(out);
+    expect(await t.travel(0, { join: true })).toBe(out); // a join after the end still hears it; the refused busy call did not replace it
   });
 
   it('one controller per nav store: a second trip right after the first still waits out the Start gap, and a new store gets a fresh controller', async () => {
@@ -342,15 +397,48 @@ describe('the ac_travel tool and the AgentPort over it', () => {
     expect(TOOL_BY_NAME.get('ac_travel')!.description).toContain('AGENT TEST BUILD ONLY');
   });
 
-  it('clamps timeout_s to MAX_TRAVEL_S so the trip ends, with its own outcome, before the daemon\'s 240 s reply deadline; the reply says it was cut', async () => {
-    expect(MAX_TRAVEL_S).toBe(200);
+  it('clamps timeout_s to MAX_TRAVEL_S (the ceiling); the reply says it was cut', async () => {
+    expect(MAX_TRAVEL_S).toBe(600);
     const r = await TOOL_CALLER.run(caller, () => TOOL_BY_NAME.get('ac_travel')!.run({ timeout_s: 900 }));
-    expect(calls).toEqual([['travel', [0, { timeoutMs: 200_000 }], 230_000]]);
-    expect(r.text).toContain('timeout_s=900 was cut to 200 s');
+    expect(calls).toEqual([['travel', [0, { timeoutMs: 600_000 }], 630_000]]);
+    expect(r.text).toContain('timeout_s=900 was cut to 600 s');
     calls.length = 0;
-    const exact = await TOOL_CALLER.run(caller, () => TOOL_BY_NAME.get('ac_travel')!.run({ timeout_s: 200 }));
-    expect(calls).toEqual([['travel', [0, { timeoutMs: 200_000 }], 230_000]]);
+    const exact = await TOOL_CALLER.run(caller, () => TOOL_BY_NAME.get('ac_travel')!.run({ timeout_s: 600 }));
+    expect(calls).toEqual([['travel', [0, { timeoutMs: 600_000 }], 630_000]]);
     expect(exact.text).not.toContain('was cut');
+  });
+
+  it('a trip longer than the daemon\'s 240 s reply is JOINED: "still in progress" answers are followed by `travel` with join until the outcome comes', async () => {
+    const inProgress = { ok: true, message: 'travel is still in progress after 240 s and keeps going: ac_wait types=task-done to hear when it finishes, or ac_observe to see where you are' };
+    const answers: unknown[] = [inProgress, inProgress, { result: 'arrived', reason: null, stepsDone: 5, elapsedMs: 410_000, detail: 'arrived' }];
+    const seq: ToolCaller = { notice: null, call: async <T,>(method: string, args?: unknown[], timeoutMs?: number) => { calls.push([method, args ?? [], timeoutMs]); return answers.shift() as T; } };
+    const r = await TOOL_CALLER.run(seq, () => TOOL_BY_NAME.get('ac_travel')!.run({ timeout_s: 600 }));
+    expect(r).toEqual({ text: 'travel arrived after 410.0 s (5 steps)', isError: false });
+    expect(calls.map((c) => [c[0], c[1]])).toEqual([['travel', [0, { timeoutMs: 600_000 }]], ['travel', [0, { join: true }]], ['travel', [0, { join: true }]]]);
+    expect(TRAVEL_JOIN_SLACK_MS).toBeGreaterThan(0);
+  });
+
+  it('a join that ends on a FAILED outcome is that outcome: the second iteration\'s failure is the tool\'s answer (an error with the reason), and nothing is joined after it', async () => {
+    const inProgress = { ok: true, message: 'travel is still in progress after 240 s and keeps going: ac_wait types=task-done to hear when it finishes, or ac_observe to see where you are' };
+    const answers: unknown[] = [inProgress, { result: 'failed', reason: 'timeout', stepsDone: 3, elapsedMs: 600_000, detail: 'the trip passed its 600 s budget' }, inProgress];
+    const seq: ToolCaller = { notice: null, call: async <T,>(method: string, args?: unknown[], timeoutMs?: number) => { calls.push([method, args ?? [], timeoutMs]); return answers.shift() as T; } };
+    const r = await TOOL_CALLER.run(seq, () => TOOL_BY_NAME.get('ac_travel')!.run({ timeout_s: 600 }));
+    expect(r.isError).toBe(true);
+    expect(r.text).toBe('travel failed (timeout) after 600.0 s (3 steps): the trip passed its 600 s budget');
+    expect(parseTravelText(r.text)).toMatchObject({ arrived: false, reason: 'timeout' });
+    expect(calls.map((c) => [c[0], c[1]])).toEqual([['travel', [0, { timeoutMs: 600_000 }]], ['travel', [0, { join: true }]]]);
+  });
+
+  it('a call that never ends is not joined forever: past the ceiling and its slack the "still in progress" answer is the result', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const inProgress = { ok: true, message: 'travel is still in progress after 240 s and keeps going: ac_wait' };
+    const seq: ToolCaller = { notice: null, call: async <T,>(method: string, args?: unknown[], timeoutMs?: number) => { calls.push([method, args ?? [], timeoutMs]); vi.setSystemTime(Date.now() + 240_000); return inProgress as T; } };
+    const r = await TOOL_CALLER.run(seq, () => TOOL_BY_NAME.get('ac_travel')!.run({ timeout_s: 60 }));
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain('still in progress');
+    expect(calls).toHaveLength(1); // 240 s into a 60 s ceiling + slack: nothing left to join
+    vi.useRealTimers();
   });
 
   it('refuses an indicator outside 0-5 and a budget under 1 s without calling the page', async () => {

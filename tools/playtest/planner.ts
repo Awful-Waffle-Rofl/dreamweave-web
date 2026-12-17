@@ -237,8 +237,14 @@ export function lootCap(chance: unknown): number {
   return Math.max(LOOT_CAP_DEFAULT, Math.ceil(3 / chance - 1e-9));
 }
 
-/** How long the agent follows a `navto` route before the executor gives up and runs the fallback goto. */
-export const TRAVEL_TIMEOUT_MS = 120000;
+/**
+ * The CEILING on one `navto` trip, not its expected length: how long the agent may follow a route, while it keeps making progress, before the executor
+ * gives up and runs the fallback goto. A trip that stops making progress (no step done and no measurable move for the controller's 90 s window) fails sooner,
+ * so a hung step still fails fast. Chosen at 600 s because the longest measured trip (5 steps, 731 m + 2 portals + 367 m, 2026-12-17) needs about 190 s and was
+ * cut at the old fixed 120 s while moving the whole time. The layers below carry the same number: ac_travel's DEFAULT_TRAVEL_S and MAX_TRAVEL_S
+ * (tools/ac-agent/tools.ts) and the page's DEFAULT_AGENT_TRAVEL_MS (agentTravel.ts); verify-playtest-travel-glue.ts pins that they agree.
+ */
+export const TRAVEL_TIMEOUT_MS = 600000;
 
 /**
  * The `/test` verb strings the travel and pickup modes use. ONE place, so a change in the ACE grammar is a one-line edit here. `rest` is the argument

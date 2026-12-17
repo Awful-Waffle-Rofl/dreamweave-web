@@ -11,7 +11,7 @@ FacilityHub tier=A mode=full
   [1] steward real
       pre  assert step FacilityHub steward notdone
       shard navto npc 42134
-      agent travel (120000ms) [fallback: shard goto npc 42134]
+      agent travel (600000ms) [fallback: shard goto npc 42134]
       agent walkUse 42134 "Steward"
       post assert step FacilityHub steward done
   final assert guide FacilityHub complete
@@ -24,20 +24,20 @@ PathwardenHoltburg tier=A mode=wired
   [0] crier real
       pre  assert step PathwardenHoltburg crier notdone
       shard navto npc 44895
-      agent travel (120000ms) [fallback: shard goto npc 44895]
+      agent travel (600000ms) [fallback: shard goto npc 44895]
       agent walkUse 44895 "Alcott"
       post assert step PathwardenHoltburg crier done
   [1] barkeep real
       pre  assert step PathwardenHoltburg barkeep notdone
       shard navto npc 44891
-      agent travel (120000ms) [fallback: shard goto npc 44891]
+      agent travel (600000ms) [fallback: shard goto npc 44891]
       agent walkUse 44891 "Buckminster"
       post assert step PathwardenHoltburg barkeep done
   [2] token real
       pre  assert step PathwardenHoltburg token notdone
       shard give 33613
       shard navto npc 33596
-      agent travel (120000ms) [fallback: shard goto npc 33596]
+      agent travel (600000ms) [fallback: shard goto npc 33596]
       agent give 33613 "Pathwarden Token" -> 33596 "Pathwarden Thorolf"
       post assert step PathwardenHoltburg token done
   [3] armor shortcut
@@ -57,26 +57,26 @@ TrainingAcademy tier=A mode=wired
       pre  assert step TrainingAcademy greet notdone
       shard give 5084
       shard navto npc 30991
-      agent travel (120000ms) [fallback: shard goto npc 30991]
+      agent travel (600000ms) [fallback: shard goto npc 30991]
       agent give 5084 "Calling Stone" -> 30991 "Society Greeter"
       post assert step TrainingAcademy greet done
   [1] armor shortcut
       pre  assert step TrainingAcademy armor notdone
       shard navto item 13239
-      agent travel (120000ms) [fallback: shard goto item 13239]
+      agent travel (600000ms) [fallback: shard goto item 13239]
       agent pickUp 13239 (expects stamp CapAcademyPickup) [fallback: shard stamp set CapAcademyPickup]
       shard navto item 13241
-      agent travel (120000ms) [fallback: shard goto item 13241]
+      agent travel (600000ms) [fallback: shard goto item 13241]
       agent pickUp 13241 (expects stamp LeggingsAcademyPickUp) [fallback: shard stamp set LeggingsAcademyPickUp]
       shard navto item 13240
-      agent travel (120000ms) [fallback: shard goto item 13240]
+      agent travel (600000ms) [fallback: shard goto item 13240]
       agent pickUp 13240 (expects stamp GauntletsAcademyPickUp) [fallback: shard stamp set GauntletsAcademyPickUp]
       post assert step TrainingAcademy armor done
   [2] training real
       pre  assert step TrainingAcademy training notdone
       shard give 12709
       shard navto npc 29320
-      agent travel (120000ms) [fallback: shard goto npc 29320]
+      agent travel (600000ms) [fallback: shard goto npc 29320]
       agent give 12709 "Academy Token" -> 29320 "Training Master"
       post assert step TrainingAcademy training done
   [3] wasps skip optional  (optional (skipped))
@@ -86,7 +86,7 @@ TrainingAcademy tier=A mode=wired
       pre  assert step TrainingAcademy bellows notdone
       shard give 12710
       shard navto npc 30996
-      agent travel (120000ms) [fallback: shard goto npc 30996]
+      agent travel (600000ms) [fallback: shard goto npc 30996]
       agent give 12710 "Bellows" -> 30996 "Academy Blacksmith"
       post assert step TrainingAcademy bellows done
   [5] hive shortcut
@@ -98,7 +98,7 @@ TrainingAcademy tier=A mode=wired
       pre  assert step TrainingAcademy sentry notdone
       shard give 29336
       shard navto npc 30990
-      agent travel (120000ms) [fallback: shard goto npc 30990]
+      agent travel (600000ms) [fallback: shard goto npc 30990]
       agent give 29336 "Protection Orb" -> 30990 "Sentry"
       post assert step TrainingAcademy sentry done
   final assert guide TrainingAcademy complete
@@ -111,13 +111,13 @@ UnbiddenDoorHoltburg tier=A mode=wired
   [0] talk real
       pre  assert step UnbiddenDoorHoltburg talk notdone
       shard navto npc 1000080
-      agent travel (120000ms) [fallback: shard goto npc 1000080]
+      agent travel (600000ms) [fallback: shard goto npc 1000080]
       agent walkUse 1000080 "Edda Coleward"
       post assert step UnbiddenDoorHoltburg talk done
   [1] door real
       pre  assert step UnbiddenDoorHoltburg door notdone
       shard navto step UnbiddenDoorHoltburg door
-      agent travel (120000ms) [fallback: shard goto step UnbiddenDoorHoltburg door]
+      agent travel (600000ms) [fallback: shard goto step UnbiddenDoorHoltburg door]
       agent walkUse 1000086 "Unbidden Door of Holtburg"
       post assert step UnbiddenDoorHoltburg door done
   [2] boss shortcut
@@ -128,7 +128,7 @@ UnbiddenDoorHoltburg tier=A mode=wired
       pre  assert step UnbiddenDoorHoltburg return notdone
       shard give 1000084
       shard navto npc 1000080
-      agent travel (120000ms) [fallback: shard goto npc 1000080]
+      agent travel (600000ms) [fallback: shard goto npc 1000080]
       agent give 1000084 "The Doorwright's Hand" -> 1000080 "Edda Coleward"
       post assert step UnbiddenDoorHoltburg return done
   final assert guide UnbiddenDoorHoltburg complete
@@ -141,13 +141,13 @@ UnbiddenDoorSanamar tier=A mode=wired
   [0] talk real
       pre  assert step UnbiddenDoorSanamar talk notdone
       shard navto npc 1000164
-      agent travel (120000ms) [fallback: shard goto npc 1000164]
+      agent travel (600000ms) [fallback: shard goto npc 1000164]
       agent walkUse 1000164 "Ottavia Renzi"
       post assert step UnbiddenDoorSanamar talk done
   [1] door real
       pre  assert step UnbiddenDoorSanamar door notdone
       shard navto step UnbiddenDoorSanamar door
-      agent travel (120000ms) [fallback: shard goto step UnbiddenDoorSanamar door]
+      agent travel (600000ms) [fallback: shard goto step UnbiddenDoorSanamar door]
       agent walkUse 1000166 "Unbidden Door of Sanamar"
       post assert step UnbiddenDoorSanamar door done
   [2] thin shortcut
@@ -163,7 +163,7 @@ UnbiddenDoorSanamar tier=A mode=wired
       pre  assert step UnbiddenDoorSanamar return notdone
       shard give 1000168
       shard navto npc 1000164
-      agent travel (120000ms) [fallback: shard goto npc 1000164]
+      agent travel (600000ms) [fallback: shard goto npc 1000164]
       agent give 1000168 "Ghorrun's Borrowed Arm" -> 1000164 "Ottavia Renzi"
       post assert step UnbiddenDoorSanamar return done
   final assert guide UnbiddenDoorSanamar complete
@@ -176,13 +176,13 @@ UnbiddenDoorShoushi tier=A mode=wired
   [0] talk real
       pre  assert step UnbiddenDoorShoushi talk notdone
       shard navto npc 1000103
-      agent travel (120000ms) [fallback: shard goto npc 1000103]
+      agent travel (600000ms) [fallback: shard goto npc 1000103]
       agent walkUse 1000103 "Ando Shiraiwa"
       post assert step UnbiddenDoorShoushi talk done
   [1] door real
       pre  assert step UnbiddenDoorShoushi door notdone
       shard navto step UnbiddenDoorShoushi door
-      agent travel (120000ms) [fallback: shard goto step UnbiddenDoorShoushi door]
+      agent travel (600000ms) [fallback: shard goto step UnbiddenDoorShoushi door]
       agent walkUse 1000105 "Unbidden Door of Shoushi"
       post assert step UnbiddenDoorShoushi door done
   [2] thin shortcut
@@ -198,7 +198,7 @@ UnbiddenDoorShoushi tier=A mode=wired
       pre  assert step UnbiddenDoorShoushi return notdone
       shard give 1000107
       shard navto npc 1000103
-      agent travel (120000ms) [fallback: shard goto npc 1000103]
+      agent travel (600000ms) [fallback: shard goto npc 1000103]
       agent give 1000107 "Kaede's Calling-Horn" -> 1000103 "Ando Shiraiwa"
       post assert step UnbiddenDoorShoushi return done
   final assert guide UnbiddenDoorShoushi complete
@@ -211,13 +211,13 @@ UnbiddenDoorYaraq tier=A mode=wired
   [0] talk real
       pre  assert step UnbiddenDoorYaraq talk notdone
       shard navto npc 1000130
-      agent travel (120000ms) [fallback: shard goto npc 1000130]
+      agent travel (600000ms) [fallback: shard goto npc 1000130]
       agent walkUse 1000130 "Nadir ibn Hakam"
       post assert step UnbiddenDoorYaraq talk done
   [1] door real
       pre  assert step UnbiddenDoorYaraq door notdone
       shard navto step UnbiddenDoorYaraq door
-      agent travel (120000ms) [fallback: shard goto step UnbiddenDoorYaraq door]
+      agent travel (600000ms) [fallback: shard goto step UnbiddenDoorYaraq door]
       agent walkUse 1000131 "Unbidden Door of Yaraq"
       post assert step UnbiddenDoorYaraq door done
   [2] boss shortcut
@@ -228,7 +228,7 @@ UnbiddenDoorYaraq tier=A mode=wired
       pre  assert step UnbiddenDoorYaraq return notdone
       shard give 1000137
       shard navto npc 1000130
-      agent travel (120000ms) [fallback: shard goto npc 1000130]
+      agent travel (600000ms) [fallback: shard goto npc 1000130]
       agent give 1000137 "Shard of the Shell" -> 1000130 "Nadir ibn Hakam"
       post assert step UnbiddenDoorYaraq return done
   final assert guide UnbiddenDoorYaraq complete
