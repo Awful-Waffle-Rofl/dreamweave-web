@@ -2,7 +2,8 @@
  * The allocation probe (tests/_harness/allocProbe.ts) checks itself, pins the V8 allocation rules the acgl2 README states, and measures acgl2's `beginFrame` with cell ids
  * of every size class.
  *
- * 1. The probe: an empty body reads 0 with a zero noise floor, and a body allocating one Float64Array(4) per frame reads far above any limit a test uses.
+ * 1. The probe: an empty body reads 0 with a zero noise floor, and a body allocating one Float64Array(4) per frame reads far above any limit a test uses. A plateau
+ *    that ends after a few milliseconds is slept through, and a steady 32 B allocator is still measured as 32 after the sleeps.
  * 2. The rules (measured on node 22 / V8 12.4; a different V8 may differ, which is what these catch): a double stored in a field that started as null or undefined,
  *    a double stored in a closure-captured `let`, a cell id above 2^31 used as a Map key, and `Math.hypot` of three doubles each allocate; the same value written to a
  *    Float64Array scratch, to a field that started as a number, or as `id | 0`, does not.
@@ -36,6 +37,40 @@ describe('allocProbe: the probe itself', () => {
     expect(r.medianBytesPerFrame, describeAlloc(r)).toBeLessThan(LIMIT); // the typical window holds none: why a median-only probe was blind
     expect(r.bytesPerFrame, describeAlloc(r)).toBeGreaterThan(LIMIT); // 16 KB per 5000 frames = 3.3 B/frame
     expect(r.maxBytesPerFrame, describeAlloc(r)).toBeGreaterThan(LIMIT);
+  }, 60_000);
+
+  it('a steady allocator (two boxed doubles, 32 B every call) is still measured as 32 after the warm-up has slept on its plateau, and fails a zero limit', () => {
+    class Holder { a: number | null = null; b: number | null = null; }
+    const h = new Holder();
+    const cnt = new Float64Array(1);
+    const r = allocPerFrame(() => { cnt[0] += 0.37; h.a = cnt[0]; h.b = cnt[0] + 1; }, { warmup: 1000 });
+    expect(r.settleRounds, describeAlloc(r)).toBe(12); // every sleep spent: a plateau that survives them is the body's own
+    expect(r.bytesPerFrame, describeAlloc(r)).toBeGreaterThan(28);
+    expect(r.bytesPerFrame, describeAlloc(r)).toBeLessThan(36);
+    expect(r.medianBytesPerFrame, describeAlloc(r)).toBeGreaterThan(LIMIT);
+    expect(describeAlloc(r)).toContain('12 settle rounds');
+  }, 60_000);
+
+  it('a plateau above zero that ends a few milliseconds later (a compile landing on another thread) is slept through, not measured', () => {
+    let keep: Float64Array | null = null;
+    let t0 = 0;
+    // 233 B per call for the first 25 ms of wall time, then nothing: the shape of unoptimised code until its compile lands. Three agreeing windows take about
+    // 1 ms, so without the sleeps the warm-up ended inside the plateau. performance.now() boxes its double (16 B a call) in both phases.
+    const r = allocPerFrame(() => { if (t0 === 0) t0 = performance.now(); if (performance.now() - t0 < 25) keep = new Float64Array(4); }, { warmup: 1000 });
+    void keep;
+    expect(r.settleRounds, describeAlloc(r)).toBeGreaterThan(0);
+    expect(r.bytesPerFrame, describeAlloc(r)).toBeLessThan(CONTROL_MIN_BYTES_PER_FRAME);
+  }, 60_000);
+
+  it('after the sleeps the reading is the body\'s residual 16 B at 400 and 500 frames, not less (a baseline taken before the sleeps read -1.8 B/frame at 500 frames in CI)', () => {
+    for (const frames of [400, 500]) {
+      let keep: Float64Array | null = null;
+      let t0 = 0;
+      const r = allocPerFrame(() => { if (t0 === 0) t0 = performance.now(); if (performance.now() - t0 < 25) keep = new Float64Array(4); }, { frames, warmup: 1000 });
+      void keep;
+      expect(r.settleRounds, describeAlloc(r)).toBeGreaterThan(0);
+      expect(Math.abs(r.medianBytesPerFrame - 16), describeAlloc(r)).toBeLessThan(LIMIT); // performance.now() boxes 16 B a call, all that is left after the 25 ms
+    }
   }, 60_000);
 
   it('a body that scavenges in every window throws instead of returning NaN', () => {
