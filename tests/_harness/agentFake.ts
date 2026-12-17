@@ -143,6 +143,8 @@ export class FakeHost implements AgentHost {
   /** Subpalettes of items in your own pack, by guid. */
   carried = new Map<number, Array<{ id: number; offset: number; length: number }>>();
   carriedPalettes = (g: number) => this.carried.get(g) ?? null;
+  /** The skill list with each skill's training (AgentHost.skillList); unset = the host can't say. */
+  skillList: AgentHost['skillList'] = undefined;
   /** Skills by AC skill id. */
   skills = new Map<number, { base: number; buffed: number }>();
   skill = (id: number) => this.skills.get(id) ?? null;

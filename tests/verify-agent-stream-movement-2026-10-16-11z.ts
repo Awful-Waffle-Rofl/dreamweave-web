@@ -79,7 +79,7 @@ describe('stream movement reports, 2026-10-16 11:01Z (fake host)', () => {
       host.add({ guid: 0x7a9b3005, name: 'Door', objectDescFlags: 0x1000, physicsState: 0, x: 75.8, y: 40, z: 94 });
       const wall = host.wall!;
       host.wall = (x, y) => wall(x, y) || (Math.abs(x - 76.5) < 0.5 && y > 39.4 && y < 40.6);
-      host.inv.push({ guid: 0x80000050, name: 'Vault Key', where: 'pack' });
+      host.inv.push({ guid: 0x80000050, name: 'Vault Key', where: 'pack', itemType: 0x4000 });
       host.fallFamily = 'ace';
       const r = await settle(api, host, api.walkTo('Renald the Eldest', { within: 1.5, timeoutMs: 60_000 }), 400_000);
       expect(r).toMatchObject({ ok: false });

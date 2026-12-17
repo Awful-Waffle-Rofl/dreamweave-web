@@ -32,7 +32,8 @@ export type RecallAction = Extract<FollowAction, { kind: 'recall' }>;
 export type GemAction = Extract<FollowAction, { kind: 'useGem' }>;
 
 /** What a host action came to. `message` is for logs. */
-export interface HostResult { result: FollowResult; message: string }
+/** `reason`: a walk that ended stuck at a door says which and why (a lever-only door, or a locked one nothing carried opens), so the caller can act on it. */
+export interface HostResult { result: FollowResult; message: string; reason?: { kind: 'lever-only' | 'locked-door'; doors: Array<{ guid: number; name: string }>; missing?: string } }
 
 /** Handed to every host action: it must end soon after `alive()` turns false (the route moved on, a deadline passed, a cancel). */
 export interface ActionControl {

@@ -555,7 +555,7 @@ describe('AgentApi', () => {
       host.me.x = 70; host.me.y = 40;
       const door = host.add({ guid: 0x8000004e, name: 'Door', objectDescFlags: 0x1000, physicsState: 0, x: 75.8, y: 40 });
       host.add({ guid: 0x8000004f, name: 'Straw Drudge', itemType: 0x10, cell: 0xa9b40105, x: 80, y: 40 });
-      if (withKey) host.inv.push({ guid: 0x80000050, name: 'Tutorial Dungeon Key', where: 'pack' });
+      if (withKey) host.inv.push({ guid: 0x80000050, name: 'Tutorial Dungeon Key', where: 'pack', itemType: 0x4000 });
       else host.add({ guid: 0x80000050, name: 'Tutorial Dungeon Key', itemType: 0x4000, x: 66, y: 44 });
       host.route = ((_fc: number, _f: unknown, _tc: number, to: { x: number; y: number; z: number }, opts?: { closed?: unknown[] }) =>
         (opts?.closed?.length ? null : [{ x: 76.5, y: 40, z: 94 }, to])) as typeof host.route;
@@ -580,7 +580,9 @@ describe('AgentApi', () => {
     run(api, host, 120_000);
     const r2 = await p2;
     expect(r2.ok).toBe(false);
-    expect(r2.message).toMatch(/tried the door Door, which stayed shut.*A Tutorial Dungeon Key lies \d+ m away: pick it up \(ac_pick_up\) and walk again/);
+    // The ladder ran with nothing to try, so the walk ended at once (it used to use the door twice and search): the door is named with what is missing.
+    expect(r2.message).toMatch(/the only doorway route there goes through Door #8000004e \([^)]*locked: no key in your pack; no lockpick in your pack\).*A Tutorial Dungeon Key lies \d+ m away: pick it up \(ac_pick_up\) and use it on the door/);
+    expect(r2.reason).toMatchObject({ kind: 'locked-door', doors: [{ guid: 0x8000004e }], missing: 'no key in your pack; no lockpick in your pack' });
     expect(host.sent.some((x) => x.startsWith('usewith'))).toBe(false);
 
     // The 1999 server says nothing for a locked door (only its sound): two uses that leave it shut, then the key.

@@ -241,8 +241,15 @@ export async function runUseStep(ctx: NodeCtx, a: Extract<RoutineAction, { kind:
   // A portal: walk to UsePortalDistance of it (VTank clamps it to 0.5–50 m), then use it until you go through.
   const reach = Math.min(50, Math.max(0.5, opts.usePortalDistance));
   if (o.dist > reach) {
+    const walkMark = api.currentSeq();
     const w = await api.walkTo(guid, { within: reach, timeoutMs: NODE_TIMEOUT_MS });
     if (!w.ok) return { ok: false, message: `couldn't reach ${o.name}: ${w.message.split('\n')[0]}; the route goes on` };
+    // The walk itself went through a portal (this one, or another on the way): the trip is waited out and the step is done, not a second use
+    // of a portal that is no longer there.
+    if (w.teleported) {
+      const trip = await waitArrival(ctx, walkMark);
+      return { ok: true, message: `went through a portal on the way to ${o.name}; ${Math.round(trip / 1000)} s in portal space` };
+    }
   }
   let tries = 0;
   while (ctx.alive()) {

@@ -13,10 +13,9 @@
  * Realm is not known to the agent runtime, so `position().realm` is null (navFollow then never fails a step on realm).
  */
 import { mapCoordsText } from './mapCoords.js';
-import { APPROACH_SIDESTEP_MS, APPROACH_STALL_MS, ApproachWatch, type ApproachRecovery } from './approachWatch.js';
 import type { AgentApi } from '../../agent/AgentApi.js';
 import { runRecall, runUseStep, type NodeCtx } from '../../agent/routeNodes.js';
-import type { AgentItem, AgentObject } from '../../agent/types.js';
+import type { AgentItem, AgentObject, WalkStopReason } from '../../agent/types.js';
 import { type FollowMe, type FollowResult, type GlobalPoint } from '../nav/navFollow.js';
 import type { ActionControl, GemAction, HostResult, PortalAction, RecallAction, TalkAction, TravelHost, WalkAction } from './travelController.js';
 
@@ -70,6 +69,9 @@ export const NOT_HOPPABLE = /stands in the doorway|\bA .{1,60} lies \d+ m away/;
 /** A portal that leaves the place (the dungeon's own way out) is never a hop. */
 export const LEAVES_PLACE = /\b(exit|leave|return|recall|town)\b/i;
 
+/** What walkTo answers, as far as this host reads it: `teleported` (a portal or other forced move ended the walk; ok) and `reason` (a door the walk stopped at). */
+type WalkAnswer = { ok: boolean; message: string; attacked?: boolean; aggro?: boolean; teleported?: boolean; reason?: WalkStopReason };
+
 const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
 
 export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOptions = {}): TravelHost {
@@ -100,14 +102,14 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
     await until(ctl, () => arrived(mark) && api.status().screen !== 'portal-space', TRIP_MAX_MS);
   }
 
-  const classifyWalk = (r: { ok: boolean; message: string; attacked?: boolean; aggro?: boolean }): FollowResult => {
+  const classifyWalk = (r: WalkAnswer): FollowResult => {
     if (r.ok) return 'ok';
     if (r.attacked || r.aggro) return 'attacked';
     return /\btimed out\b/i.test(r.message) ? 'timeout' : 'stuck';
   };
 
   /** A walk by map coordinates, to the step's place. */
-  async function walkRequest(point: GlobalPoint, within: number, indoor: boolean, distanceM: number | null, ctl: ActionControl): Promise<{ ok: boolean; message: string; attacked?: boolean; aggro?: boolean }> {
+  async function walkRequest(point: GlobalPoint, within: number, indoor: boolean, distanceM: number | null, ctl: ActionControl): Promise<WalkAnswer> {
     // A dungeon in landblock column or row 0 has negative global metres: map-coordinate text cannot say them and walkTo
     // answers "off the map", so say so here instead of making two doomed attempts.
     if (point.x < 0 || point.y < 0) return { ok: false, message: 'step lies outside the map-coordinate range' };
@@ -122,56 +124,30 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
       if (d < best - NO_PROGRESS_M) { best = d; bestAt = now(); }
       return now() - bestAt > NO_PROGRESS_MS ? `no nearer the goal in ${Math.round(NO_PROGRESS_MS / 1000)} s (${d.toFixed(0)} m off, stuck)` : null;
     };
-    // The client's own local planner (agent/localPlanner.ts) first: the server's step is a milestone, and the way between milestones is walked
-    // here. A body (NPC, creature) or a wall on the straight line is gone round before the walk is handed to walkTo, and the plan is made
-    // again after each leg. The same no-progress detector as Auto Fight's approach (approachWatch.ts) runs over the walk: a body held still
-    // (not moved APPROACH_STALL_MS) steps aside, walks round, and at the fourth stall the walk ends stuck.
-    const deadline = now() + timeoutMs;
-    const watch = new ApproachWatch(now);
-    const held: { step: ApproachRecovery | null } = { step: null };
-    let stalls = 0;
-    let last: { ok: boolean; message: string; attacked?: boolean; aggro?: boolean } = { ok: false, message: 'no walk made' };
-    for (let attempt = 0; attempt < 5 && ctl.alive(); attempt++) {
-      const left = deadline - now();
-      if (left <= 1000) break;
-      // The detour's legs are walks of the route's own kind: past attackers or stopping at them, as the final walk does (runPastAttackers).
-      const detour = await api.detourTo?.(() => ({ x: point.x, y: point.y, ...(indoor ? { z: point.z } : {}) }), {
-        within, alive: () => ctl.alive(),
-        walk: opts.runPastAttackers ? { flee: true, stopOnAggro: false, walkThroughHits: true } : { stopWhenAttacked: true, stopOnAggro: true },
-      });
-      if (detour && (detour.attacked || detour.aggro)) return { ok: false, message: detour.message, ...(detour.attacked ? { attacked: true } : {}), ...(detour.aggro ? { aggro: true } : {}) };
-      if (detour && detour.result === 'failed' && !ctl.alive()) break;
-      held.step = null;
-      last = await api.walkTo(mapCoordsText(point), {
-        within,
-        timeoutMs: left,
-        ...(indoor ? { z: point.z } : {}),
-        giveUp: () => {
-          if (!ctl.alive()) return 'the route moved on';
-          const m = me();
-          const step = m ? watch.observe({ guid: 0, dist: Math.hypot(m.x - point.x, m.y - point.y), at: { x: m.x, y: m.y } }) : null;
-          if (step) { held.step = step; return `no nearer the goal in ${Math.round(APPROACH_STALL_MS / 1000)} s (held still: something in the way, stuck)`; }
-          return noProgress();
-        },
-        ...(opts.runPastAttackers ? { flee: true, stopOnAggro: false, walkThroughHits: true } : { stopOnAggro: true }),
-        onAwayKeepGoing: true,
-      });
-      if (last.ok || last.attacked || last.aggro || held.step === null) return last;
-      // A stall: the ladder's step, then the walk goes on from where the body is (the plan is made again at the top).
-      stalls++;
-      const step: ApproachRecovery = held.step;
-      if (step === 'give-up') return { ...last, message: `${last.message} (stepped aside and walked round ${stalls - 1} time(s) first)` };
-      if (step === 'sidestep-left' || step === 'sidestep-right') await api.move(step === 'sidestep-left' ? 'strafe_left' : 'strafe_right', APPROACH_SIDESTEP_MS / 1000);
-    }
-    return last;
+    // One path owner: walkTo. It plans doorways, opens closed doors, searches round walls and keeps out of portal and NPC disks, and it has its
+    // own stall rules (re-plan, door, give up). Nothing is planned or sidestepped on top of it (2026-12-17 live run: a detour pre-plan took over
+    // an indoor walk that walkTo had right, and aimed at the old room after a portal).
+    return api.walkTo(mapCoordsText(point), {
+      within,
+      timeoutMs,
+      ...(indoor ? { z: point.z } : {}),
+      giveUp: () => (ctl.alive() ? noProgress() : 'the route moved on'),
+      ...(opts.runPastAttackers ? { flee: true, stopOnAggro: false, walkThroughHits: true } : { stopOnAggro: true }),
+      onAwayKeepGoing: true,
+    });
   }
 
-  /** Gets to within NEAR_USE_M of a place when farther; null when there (or after a good walk), else why not. */
-  async function approach(point: GlobalPoint, indoor: boolean, distanceM: number | null, ctl: ActionControl): Promise<HostResult | null> {
+  /**
+   * Gets to within NEAR_USE_M of a place when farther; null when there (or after a good walk), else why not. A walk that a portal (or any
+   * forced move) ended is `teleported`: the body is somewhere else now and the place it was walking to is behind it, so the caller does not go
+   * on to use anything there (it was not a stuck walk, and a use of the portal it just went through finds nothing).
+   */
+  async function approach(point: GlobalPoint, indoor: boolean, distanceM: number | null, ctl: ActionControl): Promise<(HostResult & { teleported?: true }) | null> {
     if (near(point, NEAR_USE_M)) return null;
     const r = await walkRequest(point, APPROACH_WITHIN_M, indoor, distanceM, ctl);
+    if (r.ok && r.teleported) return { result: 'ok', message: r.message.split('\n')[0] ?? '', teleported: true };
     if (r.ok) return null;
-    return { result: classifyWalk(r), message: r.message.split('\n')[0] ?? '' };
+    return { result: classifyWalk(r), message: r.message.split('\n')[0] ?? '', ...(r.reason ? { reason: r.reason } : {}) };
   }
 
   /** Where an object stands, in global metres, from our position and its distance and bearing. */
@@ -225,16 +201,19 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
       tried.add(p.guid);
       const at = objectPoint(m, p);
       const place = { x: at.x, y: at.y, z: m.z + p.dz };
+      const mark = api.currentSeq();
       const got = await approach(place, true, p.dist, ctl);
-      if (got) {
+      if (got && !got.teleported) {
         if (got.result === 'attacked' || got.result === 'timeout') return got;
         last = got.message;
         continue;
       }
       if (!ctl.alive()) break;
-      const mark = api.currentSeq();
-      const u = await runUseStep(ctxFor(ctl), { kind: 'use-portal', id: 0 }, { point: mapCoordsText(place), usePortalDistance });
-      if (!u.ok) { last = u.message.split('\n')[0] ?? ''; continue; }
+      // The approach walk itself went through a portal (the one it was walking to, or another on the way): that is a hop made.
+      if (!got) {
+        const u = await runUseStep(ctxFor(ctl), { kind: 'use-portal', id: 0 }, { point: mapCoordsText(place), usePortalDistance });
+        if (!u.ok) { last = u.message.split('\n')[0] ?? ''; continue; }
+      }
       used++;
       await waitArrival(ctl, mark);
       const after = me();
@@ -259,11 +238,19 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
         const hopped = await walkViaPortals(a, ctl, r.message);
         if (hopped) return hopped;
       }
-      return { result: classifyWalk(r), message: r.message.split('\n')[0] ?? '' };
+      return { result: classifyWalk(r), message: r.message.split('\n')[0] ?? '', ...(r.reason ? { reason: r.reason } : {}) };
     },
 
     async usePortal(a: PortalAction, ctl: ActionControl): Promise<HostResult> {
+      const mark0 = api.currentSeq();
       const got = await approach(a.point, a.indoor, a.distanceM, ctl);
+      // A forced move (the portal itself, a recall, a teleport) during the walk up to the portal is the step done, not stuck: the portal was taken
+      // (strict playtest 2026-12-17 16:20:44: the approach walk went into the Central Courtyard portal, the host then used a portal that was no
+      // longer there and the step answered "stuck"). The trip is waited out; the server judges where the body stands.
+      if (got?.teleported) {
+        await waitArrival(ctl, mark0);
+        return { result: 'ok', message: `${got.message} (the portal was taken on the way up to it)` };
+      }
       if (got) return got;
       if (!ctl.alive()) return { result: 'refused', message: 'stopped' };
       const point = mapCoordsText(a.point);
@@ -274,7 +261,12 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
     },
 
     async talk(a: TalkAction, ctl: ActionControl): Promise<HostResult> {
+      const mark0 = api.currentSeq();
       const got = await approach(a.point, a.indoor, a.distanceM, ctl);
+      if (got?.teleported) {
+        await waitArrival(ctl, mark0);
+        return { result: 'ok', message: `${got.message} (a forced move ended the walk to ${a.name}; the route reads where you stand now)` };
+      }
       if (got) return got;
       let npc = findNpc(a.name, a.point);
       const end = now() + NPC_FIND_MS;
