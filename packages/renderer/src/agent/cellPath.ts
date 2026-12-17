@@ -670,6 +670,20 @@ function searchRoute(g: CellGraph, fromCell: number, from: Vec3, toCell: number,
     const dn = door.get(n), dm = door.get(m);
     return !!dn && !!dm && bridgeAcross(g, c, dn, dm);
   };
+  /**
+   * Whether doorway `n` of floorless cell `c` is a floor opening a stair climbs up through into `c` and `m` is a wall doorway
+   * of `c` at the stair top's height: the body that came up the stair stands on its top and walks out of the cell by `m`,
+   * with no air to cross. The mirror of the descent (a wall doorway in, a floor opening out), which is exempt above. A
+   * pit with no stair to its opening (climb false) is no way in, and a doorway more than a climb's reach above or
+   * below the stair top is across air, not off the stair. Going down the stair into the air cell was already routed
+   * (the descent exemption), so a stairwell's two directions were unequal: the way down routed, the way back up found none.
+   */
+  const climbedInto = (n: string, m: string, c: number): boolean => {
+    const dn = door.get(n), dm = door.get(m);
+    if (!dn || !dm || !dn.climb || dn.below === undefined || dn.below === c) return false;
+    if (Math.abs(dn.normal.z) <= 0.7 || Math.abs(dm.normal.z) > 0.7) return false;
+    return Math.abs((dm.bottom ?? dm.at.z) - dn.at.z) <= CLIMB_REACH_M;
+  };
   // Cells a node touches: start/goal are inside one cell, a door joins two.
   const cellsAt = (n: string): number[] => (n === START ? [fromCell] : n === GOAL ? [toCell] : cellsOf.get(n) ?? []);
   while (open.size) {
@@ -686,9 +700,10 @@ function searchRoute(g: CellGraph, fromCell: number, from: Vec3, toCell: number,
         const dm = door.get(m);
         if (dm && !passable(dm, c, maxDrop)) continue;
         // In a cell with no floor the only way on is down through its floor opening (from where we
-        // stand, any way: a body reported in one is at its edge, or already falling), or a jump across it.
+        // stand, any way: a body reported in one is at its edge, or already falling), a jump across it, or
+        // on from the top of the stair that climbed into it (climbedInto).
         let leap: number | undefined;
-        if (n !== START && g.airCells?.has(c) && m !== GOAL && !(dm && dm.below !== undefined && dm.below !== c) && !bridged(n, m, c)) {
+        if (n !== START && g.airCells?.has(c) && m !== GOAL && !(dm && dm.below !== undefined && dm.below !== c) && !climbedInto(n, m, c) && !bridged(n, m, c)) {
           leap = leapAcross(n, m, c);
           if (leap === undefined) continue;
         }

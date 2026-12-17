@@ -4,7 +4,7 @@
  */
 import { existsSync } from 'node:fs';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { type CellDoor, type CellGraph, type FloorPoly, OPENING_MIN_HEIGHT_M, findRoute, findRouteViaOutside, frameToParent, loadCellGraph, lowDoorway, onLevel, walkableExit, yawToward } from '../tools/lib/cell-path.ts';
+import { type CellDoor, type CellGraph, type FloorPoly, OPENING_MIN_HEIGHT_M, cellStandPoint, findRoute, findRouteViaOutside, frameToParent, loadCellGraph, lowDoorway, onLevel, walkableExit, yawToward } from '../tools/lib/cell-path.ts';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.ts';
 import { RegionDesc } from '../packages/dat-parser/src/file-types/RegionDesc.ts';
@@ -322,6 +322,50 @@ describe('AGENT.walk-drops-jumps — floor openings: up only by a stair, down as
   });
 });
 
+describe('a stair up into a floorless cell: the way up routes as the way down does (W8)', () => {
+  // A hall X (floor -6) beside a stair room S (floor -6 rising to 0), an air cell A over S (no floor) whose opening onto S's
+  // stair top is at z 0, and an upper room U off A by a wall doorway at the stair top's level. `climb` says whether S's floor
+  // rises to the opening (a stair) or stops short (a pit); `exitFeet` is the doorway's feet height.
+  const LB = 0x56780000;
+  const X = LB | 0x100, S = LB | 0x101, A = LB | 0x102, U = LB | 0x103;
+  const UP = v(0, 0, 1), WALL = v(0, 1, 0);
+  const wall = (a: number, b: number, at: { x: number; y: number; z: number }, bottom: number) => ({ a, b, at, normal: WALL, height: 3, bottom });
+  const opening = (a: number, b: number, climb: boolean) => ({ a, b, at: v(0, 0, 0), normal: UP, height: 0, bottom: 0, below: S, climb, landing: -6 });
+  const stairwell = (climb: boolean, exitFeet = 0): CellGraph => ({
+    landblock: LB,
+    airCells: new Set([A]),
+    doors: new Map([
+      [X, [wall(X, S, v(0, 5, -4.5), -6)]],
+      [S, [wall(S, X, v(0, 5, -4.5), -6), opening(S, A, climb)]],
+      [A, [opening(A, S, climb), wall(A, U, v(-5, 0, exitFeet + 1.5), exitFeet)]],
+      [U, [wall(U, A, v(-5, 0, exitFeet + 1.5), exitFeet)]],
+    ]),
+  });
+  const hall = v(0, 10, -6), upper = v(-10, 0, 0);
+
+  it('up the stair and out by the wall doorway at its top, as down it and out by the hall doorway', () => {
+    const g = stairwell(true);
+    const up = findRoute(g, X, hall, U, upper)!;
+    expect(up).not.toBeNull();
+    expect(up.some((p) => p.floor && p.x === 0 && p.y === 0 && p.z === 0)).toBe(true);
+    expect(up.some((p) => p.x === -5 && p.feet === 0)).toBe(true);
+    expect(up.some((p) => p.leap !== undefined)).toBe(false);
+    const down = findRoute(g, U, upper, X, hall)!;
+    expect(down).not.toBeNull();
+    expect(down.some((p) => p.floor && p.x === 0 && p.y === 0)).toBe(true);
+  });
+
+  it('a pit (no floor rises to the opening) is no way up, and a doorway out of the cell far above the stair top is across air: a leap or nothing', () => {
+    expect(findRoute(stairwell(false), X, hall, U, upper)).toBeNull();
+    // Down a pit is a fall onto S's floor, as before.
+    expect(findRoute(stairwell(false), U, upper, X, hall)!.some((p) => p.drop !== undefined)).toBe(true);
+    // The same stair, its way out 5 m above the top: nothing to stand on between.
+    expect(findRoute(stairwell(true, 5), X, hall, U, v(-10, 0, 5))).toBeNull();
+    // With a jump allowed, across the air from the stair top is no leap either: both ends need floor beside them.
+    expect(findRoute(stairwell(true, 5), X, hall, U, v(-10, 0, 5), [], { jumpAcross: 8 })).toBeNull();
+  });
+});
+
 describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('Banderling Ruin (dungeon 0x01E0): the atrium (2026-10-10)', () => {
   let g: CellGraph;
   beforeAll(() => { g = loadCellGraph(openDat(DAT_PATHS.cell), openDat(DAT_PATHS.portal), 0x01e00000); });
@@ -501,5 +545,24 @@ describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('H
     // Holtburg's ground-floor doors (the blacksmith's west door, the tavern's) stay grounded.
     expect(g.doors.get(0xA9B4010B)!.find((x) => x.b === 0xFFFF)!.grounded).toBe(true);
     expect(g.doors.get(0xA9B40164)!.find((x) => x.b === 0xFFFF)!.grounded).toBe(true);
+  });
+});
+
+describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('a stairwell dungeon (landblock 0x8D04): the stair up into the floorless 0x02C4 routes as the stair down does (W8)', () => {
+  let g: CellGraph;
+  beforeAll(() => { g = loadCellGraph(openDat(DAT_PATHS.cell), openDat(DAT_PATHS.portal), 0x8d040000); });
+
+  it('reads the stairwell: 0x02C4 is air over the stair room 0x013B, the opening between them climbed by its stair', () => {
+    expect(g.airCells!.has(0x8d0402c4)).toBe(true);
+    expect(g.doors.get(0x8d04013b)!.find((d) => d.b === 0x8d0402c4)).toMatchObject({ below: 0x8d04013b, climb: true });
+  });
+
+  it('routes 0x0100 -> 0x02C2 (up the stair, out by the wall doorway) as well as 0x02C2 -> 0x0100', () => {
+    const a = 0x8d0402c2, b = 0x8d040100;
+    const down = findRoute(g, a, cellStandPoint(g, a)!, b, cellStandPoint(g, b)!, [], { maxDrop: Infinity });
+    const up = findRoute(g, b, cellStandPoint(g, b)!, a, cellStandPoint(g, a)!, [], { maxDrop: Infinity });
+    expect(down).not.toBeNull();
+    expect(up).not.toBeNull();
+    expect(up!.some((p) => p.drop !== undefined || p.leap !== undefined)).toBe(false);
   });
 });
