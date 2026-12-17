@@ -11,7 +11,9 @@ import type { LeverDoorMap } from '../tools/playtest/playbook.ts';
 import type { Action, Plan, PlannedStep } from '../tools/playtest/planner.ts';
 import type { ReplyStatus, ShardResult } from '../tools/playtest/shard-control.ts';
 import { hex, LeverWorld } from './_harness/leverWorld.ts';
-import type { WalkStopReason } from '../packages/renderer/src/agent/types.ts';
+import type { TravelBlocker, TravelOutcome } from '../packages/renderer/src/dreamweave/autoplay/travelController.ts';
+import { parseTravelText, travelOutput } from '../tools/ac-agent/tools.ts';
+import { travelAnswer } from '../tools/playtest/session.ts';
 
 const G = 0x70000001, S1 = 0x70000010;
 const SHA = '0123456789abcdef';
@@ -39,6 +41,9 @@ class Shard {
   recentChat = (): string[] => [];
 }
 
+/** What the page's follower puts on a failed trip's `blocker` when it ended stuck at a lever door. */
+const tripBlocker: TravelBlocker = { kind: 'lever-only', doors: [{ guid: G, name: 'Iron Door' }] };
+
 interface Rig { shard: Shard; world: LeverWorld; agent: Record<string, unknown>; ports: ExecPorts; trips: string[] }
 
 /** One shut lever door G (named "Iron Door", reset 30 s) with one switch S1 that opens it. `Edda` and the trip are blocked while G is shut. */
@@ -49,15 +54,20 @@ function rig(): Rig {
   world.addOpener({ guid: S1, kind: 'use', toggles: [G] });
   world.blocks.set('Edda', [G]);
   const trips: string[] = [];
-  const stop = (): WalkStopReason => ({ kind: 'lever-only', doors: [{ guid: G, name: 'Iron Door' }] });
   const agent: Record<string, unknown> = {
     walkTo: world.walkTo, walkToPoint: world.walkToPoint, doorOpen: world.doorOpen,
     use: async (t: string) => { if (t === 'Edda') { world.calls.push('use Edda'); shard.done.add('s0'); return { ok: true, text: 'done' }; } return world.use(t); },
     give: async () => ({ ok: true, text: 'done' }), attack: async () => ({ ok: true, text: 'done' }), waitChat: async () => ({ ok: true, text: '' }),
+    // The real chain from the page's TravelOutcome to the port: travelOutput (ac_travel's tool output), parseTravelText and travelAnswer (session.ts).
     travel: async () => {
       world.calls.push('travel');
-      trips.push(world.isOpen(G) ? 'arrived' : 'stuck');
-      return world.isOpen(G) ? { ok: true, text: 'travel arrived', reason: null, elapsedMs: 1000 } : { ok: false, text: 'travel failed (stuck)', reason: 'stuck', elapsedMs: 1000, stopReason: stop() };
+      const open = world.isOpen(G);
+      trips.push(open ? 'arrived' : 'stuck');
+      const raw: TravelOutcome = open
+        ? { result: 'arrived', reason: null, stepsDone: 3, elapsedMs: 1000, lastStep: null, detail: 'arrived' }
+        : { result: 'failed', reason: 'stuck', stepsDone: 1, elapsedMs: 1000, lastStep: null, detail: 'no way on at step 2', blocker: tripBlocker };
+      const o = travelOutput(raw);
+      return travelAnswer(o, parseTravelText(o.text));
     },
     pickUp: async () => ({ ok: true, text: 'ok' }), autoplay: async () => ({ ok: true }), loot: async () => ({ ok: true }), scene: async () => null, equip: async () => ({ ok: true, text: 'ok' }), characterSheet: async () => '',
   };
@@ -191,6 +201,22 @@ describe('strict trip through a lever door', () => {
     expect(shard.sent.filter((l) => l.startsWith('goto ')).length).toBe(1);
     expect(world.acts.slice(0, 5)).toEqual(['travel', `walk ${hex(S1)}`, `use ${hex(S1)}`, `walk ${hex(G)}`, 'travel']);
     expect(rec.steps[0].travel).toEqual([expect.objectContaining({ outcome: 'arrived', reason: null, fallbackUsed: false })]);
+  });
+
+  it('the trip is driven through TravelOutcome.blocker: a failed trip WITHOUT one (or with a locked-door one) is the old fallback:stuck and no lever is worked', async () => {
+    for (const blocker of [undefined, { kind: 'locked-door', doors: [{ guid: G, name: 'Iron Door' }], missing: 'no key' } as TravelBlocker]) {
+      const { world, ports } = rig();
+      world.blocks.clear();
+      const agent = ports.agent as unknown as { travel: () => Promise<unknown> };
+      agent.travel = async () => {
+        world.calls.push('travel');
+        const o = travelOutput({ result: 'failed', reason: 'stuck', stepsDone: 1, elapsedMs: 1000, lastStep: null, detail: 'no way on at step 2', ...(blocker ? { blocker } : {}) } as TravelOutcome);
+        return travelAnswer(o, parseTravelText(o.text));
+      };
+      const rec = await runPlan(planOf([travelStep]), ports, { strict: true, retries: 0, leverDoors: MAP });
+      expect(rec.failure?.reason).toMatch(/^fallback:stuck: /);
+      expect(world.acts).toEqual(['travel']);
+    }
   });
 
   it('a trip stuck at a door the map does not hold fails strict as stuck:noopener (not fallback:stuck)', async () => {

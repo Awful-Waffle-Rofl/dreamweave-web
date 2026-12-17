@@ -70,12 +70,18 @@ function daemonAttachDiagnostics(cdp: string, own: Page, notes: string[]): Promi
 export const agentAnswer = (o: { text: string; isError?: boolean; targetGone?: boolean }, goneIsOk = false): { ok: boolean; text: string } => ({ ok: !o.isError && (goneIsOk || !o.targetGone), text: o.text });
 
 /** A tool's `data.<key>` as a WalkStopReason (the walk's structured stop, carried beside the text), or undefined when absent or not that shape. */
-export function stopReasonOf(data: Record<string, unknown> | undefined, key: 'reason' | 'stopReason' = 'reason'): WalkStopReason | undefined {
+export function stopReasonOf(data: Record<string, unknown> | undefined, key: 'reason' | 'blocker' = 'reason'): WalkStopReason | undefined {
   const r = data?.[key] as Partial<WalkStopReason> | undefined;
   if (!r || (r.kind !== 'lever-only' && r.kind !== 'locked-door') || !Array.isArray(r.doors)) return undefined;
   const doors = r.doors.filter((d): d is { guid: number; name: string } => !!d && typeof d.guid === 'number').map((d) => ({ guid: d.guid, name: typeof d.name === 'string' ? d.name : '' }));
   return { kind: r.kind, doors, ...(typeof r.missing === 'string' ? { missing: r.missing } : {}) };
 }
+
+/** ac_travel's output as the AgentPort answer: ok when it arrived, the follower's typed `reason`, the trip's time, and the `blocker` (the door a failed trip ended stuck at, TravelOutcome.blocker). */
+export const travelAnswer = (o: { text: string; isError?: boolean; data?: Record<string, unknown> }, t: { arrived: boolean; reason: string | null; elapsedMs: number | null } | null): { ok: boolean; text: string; reason: string | null; elapsedMs?: number; blocker?: WalkStopReason } => {
+  const blocker = stopReasonOf(o.data, 'blocker');
+  return { ok: !o.isError && t !== null && t.arrived, text: o.text, reason: t?.reason ?? null, ...(t?.elapsedMs != null ? { elapsedMs: t.elapsedMs } : {}), ...(blocker ? { blocker } : {}) };
+};
 
 /** ac_walk_to's output as the AgentPort answer: `agentAnswer`, plus the walk's structured stop (`reason`) when it ended stuck at a door. */
 export const walkAnswer = (o: { text: string; isError?: boolean; targetGone?: boolean; data?: Record<string, unknown> }): { ok: boolean; text: string; reason?: WalkStopReason } => {
@@ -118,8 +124,7 @@ export function makeAgentPort(profile: string): AgentPort {
     travel: async (timeoutMs) => {
       const o = await TOOL_BY_NAME.get('ac_travel')!.run({ profile, timeout_s: Math.max(1, Math.ceil(timeoutMs / 1000)) });
       const t = parseTravelText(o.text);
-      const stopReason = stopReasonOf(o.data, 'stopReason');
-      return { ok: !o.isError && t !== null && t.arrived, text: o.text, reason: t?.reason ?? null, ...(t?.elapsedMs != null ? { elapsedMs: t.elapsedMs } : {}), ...(stopReason ? { stopReason } : {}) };
+      return travelAnswer(o, t);
     },
     // Strict lever doors: the page's own walkTo with a playbook position (map coordinates and a height, as ac_walk_to takes them but exact to ~2 cm), and the door states of observe.
     walkToPoint: async (point, within) => {

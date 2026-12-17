@@ -497,12 +497,6 @@ class Attempt implements AttemptApi {
     return this.gate !== null && this.o.leverDoors !== undefined && reason?.kind === 'lever-only' && reason.doors.length > 0;
   }
 
-  /**
-   * Open the lever door the walk stopped at (tools/playtest/lever-doors.ts) and return so the caller walks again. This is normal play: nothing is marked wired or a fallback.
-   * A stuck lever step fails the guide `strict` with `stuck:<reason>: ` and the door's guid and name. `passes` is how many lever steps this one walk has had already: a door that
-   * keeps shutting before the walk gets through ends as `timed-door` after LEVER_PASSES (counted PER DOOR by the caller's map); a step's lever stops over all doors are bounded by
-   * LEVER_STEP_STOPS.
-   */
   /** `runLever` with the stop counted against the door it names (`passes`: guid -> lever stops at that door in this walk). */
   private async leverStop(reason: WalkStopReason, label: string, rec: StepRecord | null, passes: Map<number, number>): Promise<void> {
     const guid = reason.doors[0].guid;
@@ -511,6 +505,12 @@ class Attempt implements AttemptApi {
     await this.runLever(reason, label, rec, n);
   }
 
+  /**
+   * Open the lever door the walk stopped at (tools/playtest/lever-doors.ts) and return so the caller walks again. This is normal play: nothing is marked wired or a fallback.
+   * A stuck lever step fails the guide `strict` with `stuck:<reason>: ` and the door's guid and name. `passes` is how many lever steps this one walk has had already: a door that
+   * keeps shutting before the walk gets through ends as `timed-door` after LEVER_PASSES (counted PER DOOR by the caller's map); a step's lever stops over all doors are bounded by
+   * LEVER_STEP_STOPS.
+   */
   private async runLever(reason: WalkStopReason, label: string, rec: StepRecord | null, passes: number): Promise<void> {
     const door = reason.doors[0];
     const fail = (why: string, detail: string): never => { throw new GuideFailure(label, 'strict', `stuck:${why}: ${doorText(door)}: ${detail}`); };
@@ -712,7 +712,7 @@ class Attempt implements AttemptApi {
         return;
       }
       // The trip ended stuck at a door only a lever opens (strict, with the playbook's map): work it, then send the route again; not a failed travel.
-      const stop = 'stopReason' in r ? r.stopReason : undefined;
+      const stop = 'blocker' in r ? r.blocker : undefined;
       if (this.leverApplies(stop)) { await this.leverStop(stop!, label, rec, leverPasses); return this.doTravel(navto, a, label, rec, leverPasses); }
       reason = 'reason' in r && r.reason !== undefined && r.reason !== null ? r.reason : 'error';
       detail = r.text.slice(0, 200);

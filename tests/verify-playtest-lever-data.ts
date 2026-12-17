@@ -4,8 +4,8 @@
  */
 import { describe, expect, it } from 'vitest';
 import { parsePlaybook, playbookIssues, validatePlaybook } from '../tools/playtest/playbook.ts';
-import { doorOpenIn, stopReasonOf, walkAnswer } from '../tools/playtest/session.ts';
-import { result } from '../tools/ac-agent/tools.ts';
+import { doorOpenIn, stopReasonOf, travelAnswer, walkAnswer } from '../tools/playtest/session.ts';
+import { parseTravelText, result, travelOutput } from '../tools/ac-agent/tools.ts';
 
 const base = () => ({ schema: 2, guidesSha: '0123456789abcdef', guides: {}, dropped: [], writers: {}, weenies: {}, carriers: {}, items: {} });
 const door = (over: Record<string, unknown> = {}) => ({
@@ -67,11 +67,24 @@ describe('how the walk\'s stop reaches the runner', () => {
     expect(walkAnswer({ text: 'no', isError: true, data: { reason: locked } }).reason).toEqual(locked);
   });
 
+  it('a failed trip\'s TravelOutcome.blocker rides ac_travel\'s data and becomes AgentPort.travel().blocker; a trip without one has neither', () => {
+    const blocker = { kind: 'lever-only' as const, doors: [{ guid: 1879048193, name: 'Iron Door' }] };
+    const failed = { result: 'failed' as const, reason: 'stuck' as const, stepsDone: 1, elapsedMs: 2500, lastStep: null, detail: 'no way on at step 2' };
+    const withIt = travelOutput({ ...failed, blocker });
+    expect(withIt.data).toEqual({ blocker });
+    expect(travelAnswer(withIt, parseTravelText(withIt.text))).toEqual({ ok: false, text: withIt.text, reason: 'stuck', elapsedMs: 2500, blocker });
+    const without = travelOutput(failed);
+    expect(without.data).toBeUndefined();
+    expect(travelAnswer(without, parseTravelText(without.text)).blocker).toBeUndefined();
+    const arrived = travelOutput({ result: 'arrived', reason: null, stepsDone: 3, elapsedMs: 1000, lastStep: null, detail: 'arrived' });
+    expect(travelAnswer(arrived, parseTravelText(arrived.text))).toMatchObject({ ok: true, reason: null });
+  });
+
   it('stopReasonOf rejects a shape that is not a stop and fills a missing door name', () => {
     expect(stopReasonOf({ reason: { kind: 'x', doors: [] } })).toBeUndefined();
     expect(stopReasonOf({ reason: { kind: 'lever-only' } })).toBeUndefined();
     expect(stopReasonOf({ reason: { kind: 'lever-only', doors: [{ guid: 4 }] } })).toEqual({ kind: 'lever-only', doors: [{ guid: 4, name: '' }] });
-    expect(stopReasonOf({ stopReason: reason }, 'stopReason')).toEqual(reason);
+    expect(stopReasonOf({ blocker: reason }, 'blocker')).toEqual(reason);
   });
 
   it('doorOpenIn reads a door\'s state out of an observe answer: open, shut, or null when it is not listed', () => {
