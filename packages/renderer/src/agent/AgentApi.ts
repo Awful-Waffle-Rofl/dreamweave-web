@@ -14772,11 +14772,14 @@ export class AgentApi {
     return out;
   }
 
-  /** The local planner's plan from where you stand to `goal` (localPlanner.ts planLocal), over the client's collision and the creatures in view. */
+  /**
+   * The local planner's plan from where you stand to `goal`. For an attack (`goalBodies: 'obstacles'`) only FIXED bodies (NPCs, vendors) are
+   * obstacles: a monster or player in front of the target moves, is fought in its turn, and is left to the stall ladder (an attack on a pack must
+   * not wait on a detour round its neighbours; `verify-routine-beyond-vtank` pull: a Mosswart 2 m in front of the Drudge). (localPlanner.ts planLocal), over the client's collision and the creatures in view. */
   planLocalTo(goal: { x: number; y: number; z?: number }, opts: { within?: number; exclude?: number; goalBodies?: 'own' | 'obstacles' } = {}): LocalPlan {
     const me = this.liveMe();
     if (!me) return { kind: 'direct' };
-    return planLocal({ probe: this.host.navProbe?.bind(this.host), from: { x: me.g.x, y: me.g.y, z: me.s.z }, goal, bodies: this.creatureBodies(opts.exclude ?? 0), ...(opts.within !== undefined ? { within: opts.within } : {}), ...(opts.goalBodies !== undefined ? { goalBodies: opts.goalBodies } : {}) });
+    return planLocal({ probe: this.host.navProbe?.bind(this.host), from: { x: me.g.x, y: me.g.y, z: me.s.z }, goal, bodies: this.creatureBodies(opts.exclude ?? 0).filter((b) => opts.goalBodies !== 'obstacles' || b.fixed), ...(opts.within !== undefined ? { within: opts.within } : {}), ...(opts.goalBodies !== undefined ? { goalBodies: opts.goalBodies } : {}) });
   }
 
   /** A line for the play log ([AC:Agent] in the page console, kept by the daemon), never player chat. */

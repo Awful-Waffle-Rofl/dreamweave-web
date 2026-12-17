@@ -314,6 +314,16 @@ describe('Auto Fight approach and walk legs on the real engine', () => {
       } finally { log.mockRestore(); }
     });
 
+    it('a monster standing on the line 2 m in front of the target does not delay the attack: it moves and is left to the ladder (only NPCs and vendors are avoided)', async () => {
+      host.add({ guid: NPC, name: 'Mosswart', itemType: 0x10, objectDescFlags: 0x10, x: 80, y: 25 });
+      monster(A, 80, 27);
+      const r = api.attack(A, { far: true });
+      expect(r.message).toMatch(/^attacking Sparring Golem/);
+      run(api, host, 200);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(swings(A).length).toBeGreaterThan(0);
+    });
+
     it('a corpse on the line is no body: the attack goes out at once (only NPCs, vendors, players and monsters block)', async () => {
       host.add({ guid: NPC, name: 'Corpse of Drudge', itemType: 0x10, objectDescFlags: 0x2000, x: 80, y: 23.5 });
       monster(A, 80, 27);
