@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NavClearReason, parseNavRoute, type NavRouteMsg, type NavStep } from '../packages/renderer/src/dreamweave/nav/navWire.js';
 import { NavStore } from '../packages/renderer/src/dreamweave/nav/navStore.js';
 import type { AgentApi } from '../packages/renderer/src/agent/AgentApi.js';
+import { publishRunning as publishTripRunning, tripRunning as readTripRunning } from '../packages/renderer/src/dreamweave/autoplay/agentTripState.js';
 import { agentTravelMarker, makeAgentTravel, DEFAULT_AGENT_TRAVEL_MS, type AgentTravelNav } from '../packages/renderer/src/dreamweave/autoplay/agentTravel.js';
 import type { HostResult, TravelHost } from '../packages/renderer/src/dreamweave/autoplay/travelController.js';
 import { formatTravelOutcome, MAX_TRAVEL_S, parseTravelText, TOOL_BY_NAME, TOOL_CALLER, travelOutput, type ToolCaller } from '../tools/ac-agent/tools.ts';
@@ -55,11 +56,12 @@ function pageRig(o: { start?: (i: number) => boolean; walk?: HostResult | 'hang'
     usePortal: async () => ({ result: 'ok', message: '' }), talk: async () => ({ result: 'ok', message: '' }), recall: async () => ({ result: 'ok', message: '' }), useGem: async () => ({ result: 'ok', message: '' }),
   };
   let current: AgentTravelNav | null = nav;
+  let running: () => boolean = () => { throw new Error('publishRunning was not called'); };
   const travel = makeAgentTravel({
     api: {} as AgentApi, nav: () => current, now: () => Date.now(), after: (fn, ms) => { const t = setTimeout(fn, ms); return () => { clearTimeout(t); }; },
-    log: (t) => logs.push(t), makeHost: () => host,
+    log: (t) => logs.push(t), makeHost: () => host, publishRunning: (r) => { running = r; publishTripRunning(r); }, // main.ts passes agentTripState's publishRunning here
   });
-  return { store, starts, stops, logs, walks, remaining, travel, setNav: (n: AgentTravelNav | null) => { current = n; } };
+  return { running: () => running(), store, starts, stops, logs, walks, remaining, travel, setNav: (n: AgentTravelNav | null) => { current = n; } };
 }
 
 describe('the agent TEST surface travel(indicator, opts)', () => {
@@ -80,6 +82,31 @@ describe('the agent TEST surface travel(indicator, opts)', () => {
     expect(out).toMatchObject({ result: 'arrived', reason: null });
     expect(JSON.parse(JSON.stringify(out))).toEqual(out); // JSON-safe: the daemon's /call carries it
     expect(t.logs.every((l) => l.startsWith(`[${agentTravelMarker}] travel:`))).toBe(true);
+  });
+
+  it('publishes the controller running state: false idle, true while a trip walks, false once it ends', async () => {
+    const t = pageRig();
+    expect(t.running()).toBe(false);
+    expect(readTripRunning()).toBe(false);
+    const p = t.travel();
+    await vi.advanceTimersByTimeAsync(0);
+    t.store.apply(msg('pending', 0));
+    t.store.apply(msg('snapshot', 0, [WALK], 0));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(t.running()).toBe(true);
+    expect(readTripRunning()).toBe(true);
+    t.store.apply(msg('cleared', 0, [], 0, NavClearReason.Arrived));
+    await p;
+    expect(t.running()).toBe(false);
+    expect(readTripRunning()).toBe(false);
+  });
+
+  it('agentTripState reads false until a follower publishes', async () => {
+    vi.resetModules();
+    const fresh = await import('../packages/renderer/src/dreamweave/autoplay/agentTripState.js');
+    expect(fresh.tripRunning()).toBe(false);
+    fresh.publishRunning(() => true);
+    expect(fresh.tripRunning()).toBe(true);
   });
 
   it('a Start the feed did not send is a busy failure, not a throw; no nav session is a noroute failure', async () => {
