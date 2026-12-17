@@ -218,7 +218,7 @@ function stub() {
   let changed = true;
   const field: GrassFieldApi = {
     data, originVx: 5, originVz: 7, rebuilds: 0,
-    update(x: number, z: number): boolean { return this.updateCell(Math.floor(x / 24), Math.floor(z / 24)); },
+    update(x: number, z: number): boolean { return field.updateCell(Math.floor(x / 24), Math.floor(z / 24), src); },
     updateCell(cx: number, cz: number): boolean { calls.push([cx, cz]); const c = changed; changed = false; return c; },
   };
   return { field, calls, change: () => { changed = true; } };
