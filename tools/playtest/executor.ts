@@ -302,6 +302,8 @@ class Attempt implements AttemptApi {
   private readonly deadline: number;
   private readonly names: Map<string, string>;
   private lastGotoName: string | null = null;
+  /** The `wcid=` of the latest `navto` reply that carried one (the creature or item the server's pick went to), or null: a fightLoot with several candidates fights this one. */
+  private navtoWcid: number | null = null;
   readonly stepMs: number;
   private readonly walkTries: number;
   /** Strict mode: the gate every shard call goes through (null in a plain run). */
@@ -395,6 +397,7 @@ class Attempt implements AttemptApi {
     const name = r.kv.name;
     if (!name) return;
     if (toks[0] === 'goto' && toks[1] === 'npc' && toks[2]) this.names.set(toks[2], name);
+    else if (toks[0] === 'navto' && toks[1] === 'npc' && /^\d+$/.test(r.kv.wcid ?? '')) this.names.set(r.kv.wcid, name); // the wcid the server picked from the list, with its name
     else if (toks[0] === 'goto' && toks[1] === 'step') this.lastGotoName = name;
     else if ((toks[0] === 'give' || toks[0] === 'spawn') && toks[1]) this.names.set(toks[1], name);
     else if ((toks[0] === 'goto' || toks[0] === 'navto' || toks[0] === 'locate') && toks[1] === 'item' && toks[2]) this.names.set(toks[2], name);
@@ -632,7 +635,9 @@ class Attempt implements AttemptApi {
     let detail = '';
     if (navto === null) { reason = 'nonavto'; detail = `no navto verb: ${a.fallback === undefined ? 'the travel has no fallback' : `the fallback ${describeAction(a.fallback)}`} has no navto twin`; }
     else {
+      this.navtoWcid = null;
       const reply = await this.shReply(navto, label, NAVTO_REPLY_MS);
+      if (reply !== null && reply.status === 'OK' && /^\d+$/.test(reply.kv.wcid ?? '')) this.navtoWcid = Number(reply.kv.wcid);
       this.note(rec, `shard ${navto} => ${reply === null ? 'no reply' : describeResult(reply)}`);
       if (reply === null) { reason = 'noreply'; detail = `no reply to ${navto}`; }
       else if (reply.status !== 'OK') { reason = reply.reason ?? reply.status.toLowerCase(); detail = describeResult(reply); }
@@ -887,8 +892,20 @@ class Attempt implements AttemptApi {
    * turned off in a `finally` on every way out.
    */
   private async runFight(a: Extract<Action, { kind: 'fight' | 'fightLoot' }>, label: string, rec: StepRecord): Promise<void> {
-    const creature = this.weenieNameOf(a.creature, false, label, 'creature');
-    const loot = a.kind === 'fightLoot' ? { wcid: a.item, name: this.weenieNameOf(a.item, true, label, 'item'), cap: a.cap } : null;
+    let creatureWcid = a.creature;
+    let cap = a.kind === 'fightLoot' ? a.cap : 0;
+    if (a.kind === 'fightLoot' && a.candidates !== undefined) {
+      // Several corpse droppers: the plan's `navto npc W1,W2,..` let the server pick the closest by route, and its reply said which. No guess when it did not.
+      const picked = this.navtoWcid;
+      if (picked === null) throw new GuideFailure(label, 'runner', `navto-no-wcid: ${describeAction(a)} needs the navto reply's wcid= to know which creature to fight, and the reply had none (the server accepted the list but did not name a pick); not guessing. A server without the list verb answers ERR badargs instead, which fails as fallback:badargs`);
+      const hit = a.candidates.find((c) => c.creature === picked);
+      if (hit === undefined) throw new GuideFailure(label, 'runner', `navto-wcid-unlisted: the navto reply named wcid=${picked}, which is not one of ${a.candidates.map((c) => c.creature).join(', ')}`);
+      creatureWcid = hit.creature;
+      cap = hit.cap;
+      this.note(rec, `${describeAction(a)} => the server's navto picked ${creatureWcid} (cap ${cap})`);
+    }
+    const creature = this.weenieNameOf(creatureWcid, false, label, 'creature');
+    const loot = a.kind === 'fightLoot' ? { wcid: a.item, name: this.weenieNameOf(a.item, true, label, 'item'), cap } : null;
     const want = a.kind === 'fight' ? a.count : Number.POSITIVE_INFINITY;
     const corpse = corpseName(creature);
     const ag = this.ports.agent;
@@ -903,7 +920,7 @@ class Attempt implements AttemptApi {
     tally.ignore(first.corpses.filter((c) => sameName(c.name, corpse)).map((c) => c.guid));
     let nav = false;
     let escalated = false;
-    const opts = (): { attack: boolean; nav: boolean; questTarget: Array<string | number> } => ({ attack: true, nav, questTarget: [a.creature] });
+    const opts = (): { attack: boolean; nav: boolean; questTarget: Array<string | number> } => ({ attack: true, nav, questTarget: [creatureWcid] });
     const start = async (doing: string): Promise<void> => {
       const r = await this.autoplayCall(opts());
       tally.reading(r.targetDied);
