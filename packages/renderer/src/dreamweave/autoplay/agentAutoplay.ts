@@ -37,7 +37,7 @@ export interface AutoplayEvents {
   fightClock(): number;
   /** The fight number at which the agent last attacked or cast at this creature (0: never); a death counts only when it is above the clock read at the run's start. */
   lastFightSeq(guid: number): number;
-  eventsSince(seq: number): Array<{ seq: number; type: string; guid?: number }>;
+  eventsSince(seq: number): Array<{ seq: number; type: string; guid?: number; text?: string }>;
 }
 
 export interface AgentAutoplayDeps {

@@ -223,11 +223,26 @@ describe('the quest-target rule and the page autoplay, on the real engine', () =
       api.push('target-died', 'Sparring Golem died', GOLEM);
       const off = await autoplay({ attack: false, nav: false });
       expect(off).toMatchObject({ ok: true, stopReason: 'player', targetDied: 1 });
+      expect(off.blows, 'no blow line yet').toBe(0);
       expect(setRun).toHaveBeenLastCalledWith(false, false);
       expect(c.hasQuestTarget).toBe(false);
       expect(api.routine.targetFilter).toBeNull();
       // Off again: the same answer, nothing restarted.
       expect(await autoplay({ attack: false, nav: false })).toMatchObject({ ok: true, targetDied: 1 });
+    });
+
+    it('blows: the blow lines you land count (the playtest runner reads them as fight progress); a monster\'s own hit on you and other chat do not', async () => {
+      monster(GOLEM, 5);
+      const c = controller();
+      const autoplay = bridge(c);
+      await autoplay({ attack: true, nav: false, questTarget: ['Sparring Golem'] });
+      await step(1000);
+      api.push('chat', '(system) You hit Sparring Golem for 12 points of slashing damage!');
+      api.push('chat', 'Sparring Golem hits you for 3 points of slashing damage!');
+      api.push('chat', 'You evaded Sparring Golem!');
+      api.push('chat', 'You scorch Sparring Golem for 40 points with Flame Bolt VI.');
+      expect((await autoplay({ attack: true, nav: false, questTarget: ['Sparring Golem'] })).blows).toBe(2);
+      expect((await autoplay({ attack: false, nav: false })).blows).toBe(2);
     });
 
     it('a death counts only for a creature the run went for: one the filter evaluated but nobody attacked does not', async () => {
@@ -402,6 +417,12 @@ describe('the ac_autoplay tool and the AgentPort over it', () => {
     expect(autoplayOutput({ ok: false, stopReason: 'no-weapon', targetDied: 0, message: 'Auto Fight stopped (no-weapon)' })).toEqual({ text: 'Auto Fight stopped (no-weapon)', isError: true, data: { ok: false, stopReason: 'no-weapon', targetDied: 0 } });
     expect(autoplayOutput(null)).toMatchObject({ isError: true, data: { ok: false } });
     expect(autoplayOutput({ result: 'arrived' })).toMatchObject({ isError: true });
+  });
+
+  it('autoplayOutput carries the blows count into data (the playtest runner reads it as fight progress), and the port hands it on', async () => {
+    expect(autoplayOutput({ ok: true, targetDied: 1, blows: 7, message: 'Auto Fight on' })).toEqual({ text: 'Auto Fight on', isError: false, data: { ok: true, targetDied: 1, blows: 7 } });
+    answer = { ok: true, targetDied: 1, blows: 7, message: 'Auto Fight on' };
+    expect(await TOOL_CALLER.run(caller, () => makeAgentPort('p').autoplay({ attack: true, nav: false }))).toEqual({ ok: true, targetDied: 1, blows: 7, message: 'Auto Fight on' });
   });
 
   it('result() carries the guids a loot took into data, and nothing for every other answer', () => {
