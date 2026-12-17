@@ -177,9 +177,9 @@ export function makeDumpFailure(page: ScreenshotPage, runDir: string): RunnerPor
   };
 }
 
-/** Masks every `password=<value>` and `password%3D<value>` (any case, any number of them) in `text`; the value runs to the next `&`, quote, space or end. */
+/** Masks every `password=<value>` and `password%3D<value>` (any case, any number of them) in `text`; the value runs to the next `&`, quote, space or end. A JSON-style `"password":"<value>"` (either quote) is masked too. */
 export function redactSecrets(text: string): string {
-  return text.replace(/(password(?:=|%3D))[^&\s"'<>]*/gi, '$1***');
+  return text.replace(/(password(?:=|%3D))[^&\s"'<>]*/gi, '$1***').replace(/(["']password["']\s*:\s*["'])[^"']*(["'])/gi, '$1***$2');
 }
 
 /** The slice of a Playwright page the attach diagnostics use. */

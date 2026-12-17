@@ -1247,7 +1247,10 @@ export const dumpKey = (guideId: string, attempt: number, round: number | undefi
 async function dumpFailure(plan: Plan, ports: ExecPorts, key: string, step: string, reason: string): Promise<string | null> {
   let dir: string | null = null;
   // The chat source only holds what a shard call polled: poll once more, so the tail has the failing action's own chat (a travel makes no shard call while it walks).
-  try { await ports.control.drainChat?.(); } catch { /* the tail is best effort */ }
+  // The daemon writes its chat log a moment after the page prints a line, so wait as long as the console path does first.
+  try {
+    if (ports.control.drainChat) { await (ports.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))))(250); await ports.control.drainChat(); }
+  } catch { /* the tail is best effort */ }
   try { dir = await ports.dumpFailure(key, step, redactSecrets(reason), ports.control.recentChat(80).map(redactSecrets)); } catch { dir = null; }
   if (dir === null) return null;
   const snap = async (args: string[]): Promise<string> => {

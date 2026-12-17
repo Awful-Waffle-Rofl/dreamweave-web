@@ -7,9 +7,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  CONSOLE_MAX_BYTES, consoleText, LINE_MAX_CHARS, newestWithin, PageLog, RECORDS_MAX_BYTES, recordsText, RING_EVENTS, RING_LINES, TRACE_MAX_BYTES, traceText, writeAttemptFiles, type ConsolePage,
+  CONSOLE_MAX_BYTES, consoleText, FAILURE_REASON_MAX_CHARS, TRACE_LINE_MAX_CHARS, LINE_MAX_CHARS, newestWithin, PageLog, RECORDS_MAX_BYTES, recordsText, RING_EVENTS, RING_LINES, TRACE_MAX_BYTES, traceText, writeAttemptFiles, type ConsolePage,
 } from '../tools/playtest/evidence.ts';
 import { traceConsoleLine, type TravelTraceEvent } from '../packages/renderer/src/dreamweave/autoplay/agentTravel.js';
+import { redactSecrets } from '../tools/playtest/runner-core.ts';
 import { parseSheetLevel } from '../tools/playtest/fight.ts';
 import { buildReport, renderSummary, type ReportHeader, type StepRecord } from '../tools/playtest/report.ts';
 
@@ -190,5 +191,38 @@ describe('the character level in the report', () => {
     const r = buildReport({ ...header, sessions: [{ session: 1, character: 'A', level: 5 }, { session: 2, character: 'B', level: null }] }, [], null, []);
     expect(r.sessions).toEqual([{ session: 1, character: 'A', level: 5 }, { session: 2, character: 'B', level: null }]);
     expect(renderSummary(r).join('\n')).toContain('1: A L5, 2: B');
+  });
+});
+
+describe('hard bounds and redaction (review of #754)', () => {
+  it('records.json stays under its cap even when failure.reason is 1 MB, and the reason is cut with a marker', () => {
+    const head = { guide: 'G', attempt: 1, round: 1, result: 'fail', classification: 'runner', failure: { step: 's1', reason: 'x'.repeat(1_000_000) } };
+    const text = recordsText(head, [step('s0'), step('s1')]);
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(RECORDS_MAX_BYTES);
+    const back = JSON.parse(text) as { failure: { step: string; reason: string }; steps: unknown[] };
+    expect(back.failure.step).toBe('s1');
+    expect(back.failure.reason.length).toBeLessThanOrEqual(FAILURE_REASON_MAX_CHARS + 20);
+    expect(back.failure.reason.endsWith('(cut)')).toBe(true);
+    expect(back.steps).toHaveLength(2);
+    // a short reason is left exactly as it was
+    expect((JSON.parse(recordsText({ ...head, failure: { step: 's1', reason: 'short' } }, [])) as { failure: { reason: string } }).failure.reason).toBe('short');
+  });
+
+  it('a trace line over TRACE_LINE_MAX_CHARS is kept as a cut raw line, not whole', () => {
+    const f = fakePage();
+    f.say(`[AC:Agent] [dwAgentTravel] trace {"k":"nav","pad":"${'p'.repeat(TRACE_LINE_MAX_CHARS)}"}`);
+    const line = f.log.trace(0).lines[0]!;
+    expect(line.length).toBeLessThan(LINE_MAX_CHARS + 80);
+    expect(JSON.parse(line)).toMatchObject({ k: 'raw' });
+  });
+
+  it('redactSecrets also masks a JSON-style password, either quote, any case, and leaves other keys alone', () => {
+    const w = ['pass', 'word'].join('');
+    const v = ['fake', 'pw', 'value'].join('-');
+    expect(redactSecrets(`{"${w}":"${v}","account":"a"}`)).toBe(`{"${w}":"***","account":"a"}`);
+    expect(redactSecrets(`{ '${w}' : '${v}' }`)).toBe(`{ '${w}' : '***' }`);
+    expect(redactSecrets(`{"${w.toUpperCase()}":"${v}"}`)).toBe(`{"${w.toUpperCase()}":"***"}`);
+    expect(redactSecrets(`?${w}=${v}&x=1`)).toBe(`?${w}=***&x=1`);
+    expect(redactSecrets('{"passwordHint":"none","account":"a"}')).toBe('{"passwordHint":"none","account":"a"}');
   });
 });

@@ -19,6 +19,10 @@ export const TRACE_MAX_BYTES = 600_000;
 export const RECORDS_MAX_BYTES = 256_000;
 /** One console line is cut to this many characters. */
 export const LINE_MAX_CHARS = 600;
+/** A trace JSON line longer than this is kept as a `raw` line cut to LINE_MAX_CHARS (the page cuts its own `detail` at 200, so a real event never reaches it). */
+export const TRACE_LINE_MAX_CHARS = 2000;
+/** records.json: `failure.reason` is cut to this many characters, so the file's cap holds however large a runner error message was. */
+export const FAILURE_REASON_MAX_CHARS = 4000;
 /** What PageLog keeps in memory over a whole run (oldest dropped first). */
 export const RING_LINES = 6000;
 export const RING_EVENTS = 20_000;
@@ -77,7 +81,8 @@ export class PageLog implements PageEvidence {
     const t = TRACE_LINE.exec(text);
     if (t) {
       let line: string;
-      try { line = JSON.stringify({ ...(JSON.parse(t[1]!) as Record<string, unknown>), at }); } catch { line = JSON.stringify({ k: 'raw', at, text: text.slice(0, LINE_MAX_CHARS) }); }
+      const raw = (): string => JSON.stringify({ k: 'raw', at, text: text.slice(0, LINE_MAX_CHARS) });
+      try { line = t[1]!.length > TRACE_LINE_MAX_CHARS ? raw() : JSON.stringify({ ...(JSON.parse(t[1]!) as Record<string, unknown>), at }); } catch { line = raw(); }
       this.push(this.events, line, RING_EVENTS);
     } else if (AGENT_LINE.test(text)) {
       this.push(this.lines, `${at} ${redactSecrets(text.length > LINE_MAX_CHARS ? `${text.slice(0, LINE_MAX_CHARS)}...` : text)}`, RING_LINES);
@@ -119,7 +124,9 @@ export function traceText(t: { lines: string[]; dropped: number }): string {
  * are cut to the first ones that fit and `stepsLeftOut` says how many went.
  */
 export function recordsText(head: { guide: string; attempt: number; round: number; result: string; classification: string | null; failure: unknown }, steps: readonly StepRecord[], maxBytes = RECORDS_MAX_BYTES): string {
-  const render = (n: number): string => JSON.stringify({ ...head, steps: steps.slice(0, n), ...(n < steps.length ? { stepsLeftOut: steps.length - n } : {}) }, null, 1) + '\n';
+  const f = head.failure as { reason?: unknown } | null;
+  const clamped = f !== null && typeof f === 'object' && typeof f.reason === 'string' && f.reason.length > FAILURE_REASON_MAX_CHARS ? { ...f, reason: `${f.reason.slice(0, FAILURE_REASON_MAX_CHARS)}... (cut)` } : head.failure;
+  const render = (n: number): string => JSON.stringify({ ...head, failure: clamped, steps: steps.slice(0, n), ...(n < steps.length ? { stepsLeftOut: steps.length - n } : {}) }, null, 1) + '\n';
   let text = render(steps.length);
   if (bytes(text) <= maxBytes) return text;
   let lo = 0;

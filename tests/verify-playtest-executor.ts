@@ -1952,6 +1952,21 @@ describe('attempt evidence: records.json, console.txt and travel-trace.jsonl at 
     expect(r.dumps[0]!.chat).toEqual(['chat line', '[TEST] navto: you are stuck at the lintel']);
   });
 
+  it('the failure dump waits 250 ms (the console path\'s settle) before it polls the chat, and a passing attempt waits for nothing', async () => {
+    const r = rig();
+    const order: string[] = [];
+    const sleep = r.ports.sleep!;
+    r.ports.sleep = async (ms) => { order.push(`sleep ${ms}`); await sleep(ms); };
+    r.w.onDrain = () => { order.push('drain'); };
+    await guideOf(r, planOf([stepOf('s0', [use(1, 'A')])]));
+    expect(order.indexOf('drain')).toBeGreaterThan(0);
+    expect(order[order.indexOf('drain') - 1]).toBe('sleep 250');
+    const r2 = rig();
+    completes(r2, 's0');
+    await guideOf(r2, planOf([stepOf('s0', [use(1, 'A')])]));
+    expect(r2.w.drains).toBe(0);
+  });
+
   it('a control without drainChat (an older port) still dumps; a drain that throws does not lose the dump', async () => {
     const r = rig();
     r.w.onDrain = () => { throw new Error('chat log vanished'); };
