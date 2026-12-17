@@ -39,12 +39,15 @@ export const OBJECT_DESC_LOCKPICK = 0x20000;
 export const MAX_PICK_TRIES = 5;
 /** How long one try's answer is waited for (ms): the server first walks you to the door, then answers. */
 export const UNLOCK_ANSWER_MS = 10_000;
-/** After an answer arrived, how long the client's own busy state (the use's UseDone) is waited out before the next thing is sent (ms). */
-export const UNLOCK_SETTLE_MS = 2000;
+/** While the client's use is still in flight (busy), silence is not declared before this (ms): ACE's own walk to the door may take 15 s (SERVER_MOVETO_MS) before it answers. */
+export const UNLOCK_BUSY_MAX_MS = 20_000;
 /** The whole ladder for one door gives up after this long (ms). */
 export const UNLOCK_TOTAL_MS = 90_000;
 
-const UNLOCKED = /has been unlocked|successfully picked the lock/i;
+const KEY_UNLOCKED = /has been unlocked/i;
+const PICK_UNLOCKED = /successfully picked the lock/i;
+/** ACE Key.cs: a key at Structure 0 is deleted and the use answered UseDone YouCannotUseThatItem. It is spent, not a lock that takes no key. */
+const SPENT = /cannot use that item/i;
 const WRONG_KEY = /key doesn't fit this lock/i;
 const PICK_FAILED = /failed to pick the lock/i;
 const UNTRAINED = /aren't trained in lockpicking/i;
@@ -75,7 +78,7 @@ export type UnlockStatus =
   | { kind: 'unlocked'; by: { guid: number; name: string; pick: boolean } | null; silent?: boolean; open?: boolean; message: string }
   | { kind: 'failed'; missing: string; message: string };
 
-type Outcome = 'unlocked' | 'wrong-key' | 'pick-failed' | 'untrained' | 'cannot' | 'already' | 'open' | 'busy';
+type Outcome = 'unlocked' | 'spent' | 'wrong-key' | 'pick-failed' | 'untrained' | 'cannot' | 'already' | 'open' | 'busy';
 
 interface Pending { item: AgentItem; pick: boolean; at: number; seq: number; outcome?: Outcome; outAt?: number }
 
@@ -86,7 +89,7 @@ export class DoorUnlocker {
   private readonly learnedPicks = new Set<number>();
   private readonly keyNames: string[] = [];
   private pickTries = 0;
-  private keyRefused = false;
+  private keyRefused: boolean;
   private unpickable = false;
   private untrained = false;
   private busyRetries = 0;
@@ -96,10 +99,29 @@ export class DoorUnlocker {
   /**
    * @param door the locked door
    * @param prefer the item that unlocked this door before (a door that locks itself again takes its key first)
-   * @param skip items not to try (a key that answered nothing on an earlier run), kept by the caller and added to here
+   * @param skip items the server REFUSED on this door (wrong key, a spent key, a lock that takes no key): a lock does not change, so the caller keeps them for the session
+   * @param silent items that answered nothing: kept by the caller for this walk only (a slow server's right key must not be struck off for good)
+   * @param keyRefused the server already said this lock takes no key (an earlier walk)
    */
-  constructor(private readonly env: UnlockEnv, private readonly door: { guid: number; name: string }, private readonly prefer?: number, private readonly skip: Set<number> = new Set()) {
+  constructor(
+    private readonly env: UnlockEnv,
+    /** `plain`: the door's own name as ACE words it in "The <name> has been unlocked." (a key's success line must name it). */
+    private readonly door: { guid: number; name: string; plain?: string },
+    private readonly prefer?: number,
+    private readonly skip: Set<number> = new Set(),
+    private readonly silent: Set<number> = new Set(),
+    keyRefused = false,
+  ) {
     this.startedAt = env.now();
+    this.keyRefused = keyRefused;
+  }
+
+  /** The server said this lock takes no key at all (the caller remembers it for the door). */
+  get lockTakesNoKey(): boolean { return this.keyRefused; }
+
+  private unlockedBy(t: string): boolean {
+    if (PICK_UNLOCKED.test(t)) return true;
+    return KEY_UNLOCKED.test(t) && (!this.door.plain || t.toLowerCase().includes(this.door.plain.toLowerCase()));
   }
 
   private isPick(i: AgentItem): boolean { return ((i.objectDescFlags ?? 0) & OBJECT_DESC_LOCKPICK) !== 0 || this.learnedPicks.has(i.guid); }
@@ -108,7 +130,8 @@ export class DoorUnlocker {
   private read(p: Pending): Outcome | null {
     let found: Outcome | null = null;
     for (const t of this.env.texts(p.seq)) {
-      if (UNLOCKED.test(t)) return 'unlocked';
+      if (this.unlockedBy(t)) return 'unlocked';
+      if (SPENT.test(t)) found = 'spent';
       if (WRONG_KEY.test(t)) found = 'wrong-key';
       else if (PICK_FAILED.test(t)) found = 'pick-failed';
       else if (UNTRAINED.test(t)) found = 'untrained';
@@ -131,15 +154,16 @@ export class DoorUnlocker {
       }
       if (p.outcome) {
         // The answer is in; the use's own UseDone follows within the tick. Wait it out before anything else is sent.
-        if (this.env.busy() && now - (p.outAt ?? now) < UNLOCK_SETTLE_MS) return { kind: 'waiting' };
+        if (this.env.busy() && now - (p.outAt ?? now) < UNLOCK_BUSY_MAX_MS) return { kind: 'waiting' };
         this.pending = null;
         const done = this.apply(p, p.outcome);
         if (done) return done;
-      } else if (now - p.at > UNLOCK_ANSWER_MS) {
-        // Said nothing (a server that does not word it, or one that never answered): the item is not tried again, and a key that was silent
-        // may have worked, so the door itself is tried.
+      } else if (now - p.at > (this.env.busy() ? UNLOCK_BUSY_MAX_MS : UNLOCK_ANSWER_MS)) {
+        // Said nothing (a server that does not word it, or one that never answered), and the client's use is over (not busy; or 20 s passed): the
+        // item is not tried again this walk (not struck off for the session), and a key that was silent may have worked, so the door itself is
+        // tried. Never while the key's own use is in flight: the door's Use would cancel it (ACE StopExistingMoveToChains).
         this.pending = null;
-        this.skip.add(p.item.guid);
+        this.silent.add(p.item.guid);
         if (p.pick) this.pickTries++;
         else {
           this.keyNames.push(p.item.name);
@@ -161,6 +185,10 @@ export class DoorUnlocker {
         // Not an answer about the lock: the same try again (a few times).
         if (++this.busyRetries > 5) return this.fail('the server kept answering "too busy"');
         return null;
+      case 'spent':
+        // A key with no uses left (Key.cs deletes it at Structure 0): not tried again; says nothing about the lock.
+        this.skip.add(p.item.guid);
+        return null;
       case 'wrong-key':
         // A key the server rejected. (A lockpick never answers this.)
         this.keyNames.push(p.item.name);
@@ -169,7 +197,6 @@ export class DoorUnlocker {
       case 'pick-failed':
         // A pick: the item is one (learned for the rest of the ladder even when it carried no flag), the try is spent.
         this.learnedPicks.add(p.item.guid);
-        if (!p.pick) this.phase = 'picks';
         this.pickTries++;
         return null;
       case 'untrained':
@@ -187,7 +214,7 @@ export class DoorUnlocker {
   private next(): UnlockStatus {
     const all = this.env.inventory().filter((i) => this.isUnlocker(i));
     if (this.phase === 'keys') {
-      const keys = all.filter((i) => !this.isPick(i) && !this.skip.has(i.guid));
+      const keys = all.filter((i) => !this.isPick(i) && !this.skip.has(i.guid) && !this.silent.has(i.guid));
       if (this.prefer !== undefined) keys.sort((a, b) => Number(b.guid === this.prefer) - Number(a.guid === this.prefer));
       if (!this.keyRefused && keys.length) return this.send(keys[0], false);
       this.phase = 'picks';

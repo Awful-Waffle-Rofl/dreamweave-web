@@ -8,6 +8,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
 import { createAgentTravelHost } from '../packages/renderer/src/dreamweave/autoplay/travelHost.ts';
+import { USEABLE_NO } from '../packages/renderer/src/input/UseObject.ts';
+import { runUseStep } from '../packages/renderer/src/agent/routeNodes.ts';
 import { FakeHost, HOLTBURG, run } from './_harness/agentFake.ts';
 
 const LB_X = 0xa9 * 192, LB_Y = 0xb4 * 192;
@@ -228,11 +230,12 @@ describe('travel: one path owner', () => {
   });
 
   describe('a closed door is never turned back for once it is behind the body', () => {
-    it('doorBehind: ahead and beside are not behind; more than a metre back along the way on is', () => {
+    it('doorBehind: ahead and beside are not behind; more than 0.3 m back along the way on is', () => {
       const from = { x: 0, y: 0 }, aim = { x: 10, y: 0 };
       expect(AgentApi.doorBehind(from, aim, { x: 5, y: 0 })).toBe(false);
       expect(AgentApi.doorBehind(from, aim, { x: 0.5, y: 1.2 })).toBe(false);
-      expect(AgentApi.doorBehind(from, aim, { x: -0.5, y: 0.5 })).toBe(false);
+      expect(AgentApi.doorBehind(from, aim, { x: -0.2, y: 0.5 })).toBe(false);
+      expect(AgentApi.doorBehind(from, aim, { x: -0.5, y: 0.5 })).toBe(true);
       expect(AgentApi.doorBehind(from, aim, { x: -1.5, y: 0.3 })).toBe(true);
       expect(AgentApi.doorBehind(from, from, { x: -9, y: 0 })).toBe(false);
     });
@@ -270,6 +273,210 @@ describe('travel: one path owner', () => {
         await vi.advanceTimersByTimeAsync(100);
       }
       expect(host.sent.filter((s) => s === 'use 80000070'), 'no late Use of the corpse after the loot answered').toHaveLength(2);
+    });
+  });
+  describe('review fixes (PR 750): edges of the forced move', () => {
+    const PORTAL = 0x7a9b0012;
+    const ctl = { alive: () => true } as never;
+    const portalAction = (): never => ({ kind: 'usePortal', step: 1, label: 'Central Courtyard', name: 'Portal to the Central Courtyard', point: { x: LB_X + 80, y: LB_Y + 70, z: 94 }, indoor: false, to: {}, locked: false, distanceM: 50 }) as never;
+    const talkAction = (): never => ({ kind: 'talk', step: 1, label: 'Academy Foreman', name: 'Academy Foreman', point: { x: LB_X + 80, y: LB_Y + 70, z: 94 }, indoor: false, distanceM: 50 }) as never;
+    const stamps = { enteredAt: -1, arrivedAt: -1 };
+    /** The forced move at `after` ms: with portal space (3 s, then the arrival far off), or only a jump of the body (no screen change at all). */
+    const force = (after: number, how: 'portal-space' | 'jump'): void => {
+      setTimeout(() => {
+        stamps.enteredAt = host.t; host.me.x = 20; host.me.y = 150;
+        if (how === 'portal-space') { host.screenName = 'portal-space'; setTimeout(() => { stamps.arrivedAt = host.t; host.screenName = 'world'; }, 3000); }
+      }, after);
+    };
+    /** Runs a step to its answer on the fake clock; returns it and how long (host ms) it took. */
+    const answer = async <T>(p: Promise<T>): Promise<{ r: T; took: number; doneAt: number }> => {
+      let r: T | null = null;
+      const t0 = host.t;
+      let doneAt = -1;
+      void p.then((v) => { r = v; });
+      for (let i = 0; i < 4000 && r === null; i++) { run(api, host, 100); await vi.advanceTimersByTimeAsync(100); if (r !== null && doneAt < 0) doneAt = host.t; }
+      expect(r, 'the step answered').not.toBeNull();
+      return { r: r as T, took: doneAt - t0, doneAt };
+    };
+
+    it('F1: a walk begun in portal space whose arrival moves the body 60 m is not ended as a teleport: it walks on from where it arrived', async () => {
+      host.screenName = 'portal-space';
+      const p = travel().walk({ kind: 'walk', ...leg(80, 60) } as never, ctl);
+      await pump(5);
+      const from = { x: host.me.x, y: host.me.y };
+      host.me.x = 125; host.me.y = 60; // the arrival, 60 m from where the walk began and 45 m from the goal
+      host.screenName = 'world';
+      expect(Math.hypot(host.me.x - from.x, host.me.y - from.y), 'the move is over PORTAL_JUMP_M').toBeGreaterThan(40);
+      await pump(5);
+      expect(host.keys.has('KeyW'), 'still walking after the arrival').toBe(true);
+      await pump(600);
+      const r = await p;
+      expect(r.result, r.message).toBe('ok');
+      expect(r.message).not.toMatch(/portal/i);
+      expect(Math.hypot(host.me.x - 80, host.me.y - 60), 'it walked the 45 m from the arrival to the goal').toBeLessThan(1.6);
+    });
+
+    it('F1: a second portal after the first world tick of such a walk does end it', async () => {
+      host.screenName = 'portal-space';
+      const p = travel().walk({ kind: 'walk', ...leg(80, 60) } as never, ctl);
+      await pump(5);
+      host.screenName = 'world';
+      await pump(5);
+      host.screenName = 'portal-space';
+      await pump(3);
+      const r = await p;
+      expect(r.message).toMatch(/portal/i);
+    });
+
+    it('F2: a portal step whose forced move was only a jump of the body (no portal space sampled) answers within seconds, not at the 300 s trip limit', async () => {
+      host.add({ guid: PORTAL, name: 'Portal to the Central Courtyard', objectDescFlags: 0x40000, x: 80, y: 70 });
+      force(2000, 'jump');
+      const { r, took } = await answer(travel().usePortal(portalAction(), ctl));
+      expect(stamps.enteredAt, 'the body jumped mid-walk (the path under test ran)').toBeGreaterThan(0);
+      expect(r.result, r.message).toBe('ok');
+      expect(r.message).toMatch(/the portal was taken on the way up to it/);
+      expect(took, `answered in ${took} ms`).toBeLessThan(15_000);
+    });
+
+    it('F9 talk: a forced move through portal space ends the walk to the NPC and the step waits for the arrival; a bare jump does not wait', async () => {
+      host.add({ guid: 0x80002210, name: 'Academy Foreman', itemType: 0x10, objectDescFlags: 0, x: 80, y: 70 });
+      force(2000, 'portal-space');
+      const a = await answer(travel().talk(talkAction(), ctl));
+      expect(a.r.result, a.r.message).toBe('ok');
+      expect(a.r.message).toMatch(/a forced move ended the walk to Academy Foreman/);
+      expect(stamps.arrivedAt, 'the portal trip happened').toBeGreaterThan(0);
+      expect(a.doneAt, 'answered only after the arrival').toBeGreaterThanOrEqual(stamps.arrivedAt);
+      expect(host.sent.filter((x) => x.startsWith('talk') || x.startsWith('use 80002210')), 'no use of an NPC left behind').toEqual([]);
+      // The same with a bare jump: no arrival line will come, so no waiting for one.
+      host.me.x = 70; host.me.y = 20; host.screenName = 'world';
+      stamps.enteredAt = -1;
+      force(host.t - host.t + 1000, 'jump');
+      const b = await answer(travel().talk(talkAction(), ctl));
+      expect(stamps.enteredAt).toBeGreaterThan(0);
+      expect(b.r.result, b.r.message).toBe('ok');
+      expect(b.took, `answered in ${b.took} ms`).toBeLessThan(15_000);
+    });
+
+    it('F9 runUseStep (a portal walked to): the walk that went through a portal ends the step after the arrival; a bare jump answers at once', async () => {
+      host.add({ guid: PORTAL, name: 'Portal to the Central Courtyard', objectDescFlags: 0x40000, x: 80, y: 70 });
+      const ctx = { api, now: () => host.t, sleep: async (ms: number) => { run(api, host, ms); await vi.advanceTimersByTimeAsync(ms); }, alive: () => true };
+      force(2000, 'portal-space');
+      const a = await answer(runUseStep(ctx, { kind: 'use-portal', id: PORTAL } as never, { point: null, usePortalDistance: 3 }));
+      expect(a.r.ok, a.r.message).toBe(true);
+      expect(a.r.message).toMatch(/went through a portal on the way to Portal to the Central Courtyard; \d+ s in portal space/);
+      expect(a.doneAt).toBeGreaterThanOrEqual(stamps.arrivedAt);
+      expect(host.sent.filter((x) => x === `use ${PORTAL.toString(16)}`), 'the portal it went through is not used again').toEqual([]);
+      host.me.x = 70; host.me.y = 20; host.screenName = 'world'; stamps.enteredAt = -1;
+      force(1000, 'jump');
+      const b = await answer(runUseStep(ctx, { kind: 'use-portal', id: PORTAL } as never, { point: null, usePortalDistance: 3 }));
+      expect(stamps.enteredAt).toBeGreaterThan(0);
+      expect(b.r.ok, b.r.message).toBe(true);
+      expect(b.r.message).toMatch(/0 s in portal space/);
+      expect(b.took).toBeLessThan(15_000);
+    });
+  });
+
+  describe('review fixes (PR 750): what travel hands walkTo, and what it makes of the answer', () => {
+    const fakeWalk = (answer: Record<string, unknown>): Array<Parameters<AgentApi['walkTo']>[1]> => {
+      const seen: Array<Parameters<AgentApi['walkTo']>[1]> = [];
+      api.walkTo = ((_t: unknown, o?: Parameters<AgentApi['walkTo']>[1]) => { seen.push(o); return Promise.resolve({ ok: true, message: 'arrived', ...answer }); }) as typeof api.walkTo;
+      return seen;
+    };
+    const far = (): never => ({ kind: 'walk', ...leg(80, 60) }) as never;
+    const ctl = { alive: () => true } as never;
+    const mk = (extra: Record<string, unknown> = {}) => createAgentTravelHost(api, { now: () => host.t, sleep: async () => undefined, ...extra } as never);
+
+    it('a travel leg asks walkTo to stop on aggro and keeps the default stop-when-attacked; a host that runs past attackers asks for flee and walking through hits', async () => {
+      const a = fakeWalk({});
+      await mk().walk(far(), ctl);
+      expect(a).toHaveLength(1);
+      expect(a[0]).toMatchObject({ within: 1, stopOnAggro: true, onAwayKeepGoing: true });
+      expect(a[0]!.stopWhenAttacked, 'the default (on) is not switched off').not.toBe(false);
+      expect(a[0]!.flee).toBeUndefined();
+      expect(typeof a[0]!.giveUp, 'the host\'s own progress watch').toBe('function');
+      const b = fakeWalk({});
+      await mk({ runPastAttackers: true }).walk(far(), ctl);
+      expect(b[0]).toMatchObject({ flee: true, stopOnAggro: false, walkThroughHits: true, onAwayKeepGoing: true });
+      expect(b[0]!.stopWhenAttacked).not.toBe(false);
+    });
+
+    it('walkTo answers read back: attacked and aggro are attacked, a timeout is timeout, anything else is stuck, ok is ok', async () => {
+      const cases: Array<[Record<string, unknown>, string]> = [
+        [{ ok: false, attacked: true, message: 'hit' }, 'attacked'],
+        [{ ok: false, aggro: true, message: 'a monster noticed you' }, 'attacked'],
+        [{ ok: false, message: 'timed out 4.0 m short after 90 s' }, 'timeout'],
+        [{ ok: false, message: 'stuck 4.0 m short (walls all round)' }, 'stuck'],
+        [{ ok: true, message: 'arrived' }, 'ok'],
+      ];
+      for (const [ans, want] of cases) {
+        fakeWalk(ans);
+        const r = await mk().walk(far(), ctl);
+        expect(r.result, JSON.stringify(ans)).toBe(want);
+      }
+    });
+  });
+
+  describe('review fixes (PR 750): a closed door behind the body, an NPC that wanders across the leg', () => {
+    it('F7: a closed door 0.9 m behind the body (along the way on) is not walked back to and used', async () => {
+      // A slab just before the doorway point (76.5, 40) blocks the straight leg to it, so the walk looks for a closed door in the way (the path under test).
+      host.wall = (x, y) => Math.abs(x - 76.0) < 0.15 && Math.abs(y - 40) < 0.6;
+      host.me.x = 75.5; host.me.y = 40;
+      const door = host.add({ guid: 0x80000066, name: 'Door', objectDescFlags: 0x1000, physicsState: 0, x: 74.6, y: 40 });
+      host.add({ guid: 0x8000004b, name: 'Skeleton Warrior', itemType: 0x10, cell: 0xa9b40105, x: 85, y: 40 });
+      host.route = ((_fc: number, _f: unknown, _tc: number, to: { x: number; y: number; z: number }) => [{ x: 76.5, y: 40, z: 94 }, to]) as typeof host.route;
+      const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      const p = api.walkTo('Skeleton Warrior', { within: 1.5 });
+      run(api, host, 60_000);
+      const r = await p;
+      const lines = log.mock.calls.map((c) => String(c[0]));
+      expect(r.ok, r.message + lines.join('\n')).toBe(true);
+      expect(lines.some((l) => /walk leg blocked straight/.test(l)), 'the straight leg was blocked, so the walk looked for a door (the path under test ran)').toBe(true);
+      expect(host.sent, 'the door behind was not used').not.toContain(`use ${door.guid.toString(16)}`);
+      expect(lines.some((l) => /going to open Door #80000066/.test(l))).toBe(false);
+    });
+
+    it('F6: an NPC that steps onto the leg and then keeps shuffling 0.7 m a second on it is replanned round once (keyed by the NPC, not by where it stands)', async () => {
+      host.wall = (_x, y) => y > 500;
+      const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      const p = travel().walk({ kind: 'walk', ...leg(80, 70) } as never, { alive: () => true } as never);
+      await pump(25);
+      expect(host.me.y, 'the walk is under way and the NPC will stand ahead of the body').toBeLessThan(40);
+      const npc = host.add({ guid: 0x80002203, name: 'Wandering Pathwarden', itemType: 0x10, objectDescFlags: 0, x: 80, y: 50 });
+      let dir = 1;
+      const wander = setInterval(() => { npc.y += dir * 0.7; if (npc.y > 51.5 || npc.y < 48.5) dir = -dir; }, 1000);
+      await pump(700);
+      clearInterval(wander);
+      const lines = log.mock.calls.map((c) => String(c[0]));
+      const replans = lines.filter((l) => /a body stands on the way/.test(l)).length;
+      expect(replans, `the guard fired (the path under test ran): ${lines.slice(-4).join(' | ')}`).toBeGreaterThanOrEqual(1);
+      expect(replans, `replanned ${replans} times`).toBeLessThanOrEqual(1);
+      await p;
+    });
+
+    it('F4: a lever door the walk routed round, then an unrelated stop (called off), carries no lever-only reason', async () => {
+      const inBand = (v: number, c: number, half: number): boolean => Math.abs(v - c) < half;
+      let eastOpen = false;
+      host.wall = (x, y) => {
+        const onWall = (inBand(x, 76.5, 0.4) || inBand(x, 83.5, 0.4)) && y > 36.1 && y < 43.9 || (inBand(y, 36.5, 0.4) || inBand(y, 43.5, 0.4)) && x > 76.1 && x < 83.9;
+        return onWall && !(inBand(x, 83.5, 0.5) && y > 39.4 && y < 40.6 && eastOpen);
+      };
+      host.me.x = 70; host.me.y = 40;
+      host.add({ guid: 0x70145013, name: 'Door', objectDescFlags: 0x1000, physicsState: 0, useability: USEABLE_NO, x: 75.8, y: 40 });
+      host.add({ guid: 0x8000004a, name: 'Door', objectDescFlags: 0x1000, physicsState: 0, x: 84.2, y: 40 });
+      host.add({ guid: 0x8000004b, name: 'Skeleton Warrior', itemType: 0x10, cell: 0xa9b40105, x: 80, y: 40 });
+      host.route = ((_fc: number, _f: unknown, _tc: number, to: { x: number; y: number; z: number }, opts?: { closed?: Array<{ x: number; y: number; z: number }> }) => {
+        const westShut = opts?.closed?.some((c) => Math.hypot(c.x - 76.5, c.y - 40) <= 2.5);
+        return westShut ? [{ x: 85, y: 40, z: 94 }, { x: 83.5, y: 40, z: 94 }, to] : [{ x: 76.5, y: 40, z: 94 }, to];
+      }) as typeof host.route;
+      const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      const t0 = host.t;
+      // An unrelated stop: the caller gives up (the host's own progress watch) while the walk routes round the lever door.
+      const p = api.walkTo('Skeleton Warrior', { within: 1.5, giveUp: () => (host.t - t0 > 3000 ? 'no nearer the goal (host watch)' : null) });
+      run(api, host, 30_000);
+      const r = await p;
+      expect(log.mock.calls.some((c) => /won't open by hand \(a lever or switch opens it\); routing round it/.test(String(c[0]))), 'the lever door was met and routed round (the path under test ran)').toBe(true);
+      expect(r.ok).toBe(false);
+      expect(r.reason, `a stop that is not the lever door carries no lever-only reason (${r.message.split('\n')[0]})`).toBeUndefined();
     });
   });
 });

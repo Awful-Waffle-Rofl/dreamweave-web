@@ -247,7 +247,8 @@ export async function runUseStep(ctx: NodeCtx, a: Extract<RoutineAction, { kind:
     // The walk itself went through a portal (this one, or another on the way): the trip is waited out and the step is done, not a second use
     // of a portal that is no longer there.
     if (w.teleported) {
-      const trip = await waitArrival(ctx, walkMark);
+      // No portal space seen (the body only jumped): no arrival line comes, so there is nothing to wait for.
+      const trip = w.viaPortalSpace === false ? 0 : await waitArrival(ctx, walkMark);
       return { ok: true, message: `went through a portal on the way to ${o.name}; ${Math.round(trip / 1000)} s in portal space` };
     }
   }

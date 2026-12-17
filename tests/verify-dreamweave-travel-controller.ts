@@ -234,6 +234,23 @@ describe('travel controller: failures, each a typed outcome', () => {
     expect(t.stops).toHaveLength(1); // the server is still tracking the route: the follower drops it
   });
 
+  it('stuck at a door: the step\'s door reason (guid and name) reaches the outcome as `blocker`, and a later step without one clears it', async () => {
+    const reason = { kind: 'lever-only' as const, doors: [{ guid: 0x70145013, name: 'Door' }] };
+    const t = setup({ auto: { walk: { result: 'stuck', message: 'stuck 12.0 m short', reason } } });
+    t.store.apply(snap([WALK], 0));
+    const trip = track(t.controller.follow());
+    await t.tick(50);
+    expect(t.log.filter((l) => l === 'walk@0'), 'the walk ran (and was retried once)').toHaveLength(2);
+    expect(trip.out).toMatchObject({ result: 'failed', reason: 'stuck', blocker: reason });
+    // The same failure with no door reason carries no blocker.
+    const t2 = setup({ auto: { walk: { result: 'stuck', message: 'stuck 12.0 m short' } } });
+    t2.store.apply(snap([WALK], 0));
+    const trip2 = track(t2.controller.follow());
+    await t2.tick(50);
+    expect(trip2.out).toMatchObject({ result: 'failed', reason: 'stuck' });
+    expect((trip2.out as { blocker?: unknown }).blocker).toBeUndefined();
+  });
+
   it('timeout: a step that runs past its deadline fails timeout after its retry', async () => {
     const t = setup({ limits: { walkBaseMs: 1000, walkPerMeterMs: 0 } });
     t.store.apply(snap([WALK], 0));

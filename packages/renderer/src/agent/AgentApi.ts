@@ -4425,6 +4425,8 @@ export class AgentApi {
   private doorKeys = new Map<number, number>();
   /** The items the server refused on a door (wrong key, a lock that takes no key) or that answered nothing: a lock does not change, so they are not tried on it again this session. */
   private doorSkipItems = new Map<number, Set<number>>();
+  /** Doors the server said take no key at all (no lock code: "You can't lock or unlock that!"): a lock does not change, so no walk tries a key on one again. */
+  private doorTakesNoKey = new Set<number>();
   /** The client as the door ladder (doorUnlock.ts) reads it. */
   private unlockEnv(): UnlockEnv {
     return {
@@ -10750,7 +10752,7 @@ export class AgentApi {
   /** A walk to a cell of a landblock not loaded at the start gives up this near the landblock's middle if it still isn't. */
   static readonly CELL_LOAD_NEAR_M = 40;
 
-  walkTo(target: number | string, opts: WalkOptions = {}): Promise<AgentResult & { attacked?: boolean; aggro?: boolean; teleported?: boolean; reason?: WalkStopReason }> {
+  walkTo(target: number | string, opts: WalkOptions = {}): Promise<AgentResult & { attacked?: boolean; aggro?: boolean; teleported?: boolean; viaPortalSpace?: boolean; reason?: WalkStopReason }> {
     // A fellow out of your sight (a dungeon shows you only the rooms in sight of yours): to where they were last seen.
     if (!opts.lastSeenAt && !opts.follow) {
       const seen = this.fellowLastSeen(target);
@@ -11147,6 +11149,9 @@ export class AgentApi {
     const startCell = this.liveMe()?.s.cell ?? 0;
     // A walk that begins in portal space (the caller waits for the arrival) is not ended by it; one that enters it later was teleported.
     const startedInPortalSpace = this.host.screen() === 'portal-space';
+    // False from a start in portal space until the first tick back in the world: the body is where it set off (or wherever the portal put it) and
+    // lands at the arrival, so no jump counts before then, and the first world tick re-seeds where the body was.
+    let inWorld = !startedInPortalSpace;
     // Where the body was last tick: a portal (or any teleport) moves it tens of metres or more at once;
     // walking over a landblock's edge outdoors, or out through a building's doorway, never does.
     let lastAt = this.liveMe()?.g ?? null;
@@ -11249,6 +11254,8 @@ export class AgentApi {
     const doorsShut: Array<{ x: number; y: number; z: number; guid?: number }> = [];
     // Doors on the way that won't open by hand (a lever or switch opens them), for the walk's answer.
     const leverDoorsMet = new Set<number>();
+    // The lever-only doors the walk found no other doorway route round (the way to the goal ended at them): what a stuck end reports as `reason`.
+    const leverBlocking = new Set<number>();
     const isOpenNow = (g: number): boolean => { const o = this.host.object(g); return !!o && o.physicsState !== undefined && (o.physicsState & PHYSICS_ETHEREAL) !== 0; };
     // A door on your storey (or the doorway's, `z`): its origin (the sill) within DOOR_STOREY_M. The Holtburg scriveners'
     // balcony door #7a9b3006 stands 3 m over the ground floor's doorways, and a 2D match sent Arcanist to Use it six
@@ -11285,6 +11292,8 @@ export class AgentApi {
     // door, and how the last one ended.
     let unlock: { guid: number; name: string; ladder: DoorUnlocker } | null = null;
     const ladderRuns = new Map<number, number>();
+    // Items that answered nothing on a door during THIS walk (not struck off for the session: a slow server's right key answers late).
+    const ladderSilent = new Map<number, Set<number>>();
     const ladderEnded = new Map<number, Extract<UnlockStatus, { kind: 'failed' }>>();
     let doorUsed: number | null = null;
     // When the walk used it, and the event seq then (its "The door is locked!" reply), for the wait on its answer.
@@ -11555,12 +11564,13 @@ export class AgentApi {
     // and they stand still, so the way goes round them like a wall. The probe leaves creatures out (they move), so every
     // search out of the Holtburg scriveners' back corner (0xA9B30102) led through the Scrivener of War Magic and the body
     // stood against him for minutes (Arcanist, 2026-10-16). Not the walk's own target, not one standing on the goal.
-    let npcCache: { at: number; disks: AvoidDisk[] } | null = null;
-    const npcDisks = (): AvoidDisk[] => {
+    type NpcDisk = AvoidDisk & { guid: number };
+    let npcCache: { at: number; disks: NpcDisk[] } | null = null;
+    const npcDisks = (): NpcDisk[] => {
       const now = this.host.now();
       if (npcCache && now - npcCache.at < 1000) return npcCache.disks;
       const me = this.liveMe(), gl = goal();
-      const disks: AvoidDisk[] = [];
+      const disks: NpcDisk[] = [];
       if (me) {
         for (const o of this.host.objects()) {
           if (!(o.itemType & IT.Creature) || !o.cell || o.lost || o.wielderId || o.containerId || o.guid === targetGuid || o.guid === me.s.guid) continue;
@@ -11570,7 +11580,7 @@ export class AgentApi {
           if (Math.hypot(g.x - me.g.x, g.y - me.g.y) > AgentApi.NPC_SCAN_M) continue;
           const r = (this.host.objectReach?.(o.guid) || AgentApi.NPC_BODY_M) + AgentApi.NPC_CLEAR_M;
           if (gl && Math.hypot(gl.x - g.x, gl.y - g.y) < r + 0.5) continue;
-          disks.push({ x: g.x, y: g.y, z: o.z, r, span: AgentApi.DOOR_STOREY_M });
+          disks.push({ x: g.x, y: g.y, z: o.z, r, span: AgentApi.DOOR_STOREY_M, guid: o.guid });
         }
       }
       npcCache = { at: now, disks };
@@ -11640,7 +11650,7 @@ export class AgentApi {
     // round that loop until it gave up, three walks running (Arcanist, 2026-10-18 10:05:40–10:07:25Z). The bodies' own
     // contact (theirs and yours), not the walk's wider berth: a hop only has to clear them.
     // The bodies a walk planned round once already while under way (npcAvoided: where each stood, rounded to half a metre).
-    const npcAvoided = new Set<string>();
+    const npcAvoided = new Set<number>();
     const npcBodies = (): AvoidDisk[] => npcDisks().map((d) => ({ ...d, r: Math.max(0.1, d.r - AgentApi.NPC_CLEAR_M + AgentApi.NPC_BODY_M) }));
     const jumpAvoid = (): ReadonlyArray<AvoidDisk> => { const n = npcBodies(); return n.length ? [...portals(), ...n] : portals(); };
     // noDrops (DreamWeave auto-play, dungeon Patrol legs): the fallback searches take no jump and no drop either.
@@ -11796,6 +11806,7 @@ export class AgentApi {
           const g2 = goal();
           route = g2 ? this.planRoute(g2, goalLocal(), shutNow(), dropsFailed, false, noDropFirst) : [];
           lockedOnly = route.length ? null : this.lastLockedOnly;
+          if (!route.length) leverBlocking.add(shut.o.guid);
           this.trace(`walk: the doorway ahead has ${shut.o.name} #${shut.o.guid.toString(16)} shut, and it won't open by hand (a lever or switch opens it); ${route.length ? `routing round it, ${route.length} doorway(s)` : 'no other doorway route'}`);
           if (!route.length) directWide = true;
           planLegs();
@@ -12063,8 +12074,14 @@ export class AgentApi {
       }
       // A walk that ended stuck with a lever-only door met on the way says so as data too (the text above names it and the levers by it): the
       // caller that is given a lever by the server uses it and walks again. The walk itself never tries a lever.
-      if (!r.ok && !r.attacked && !r.aggro && !r.reason) {
-        const lever = [...leverDoorsMet].filter((g) => !isOpenNow(g));
+      // Only when the walk stopped for that door: no other doorway route found round it, and not a timeout or a hit (a lever door the walk went
+      // round, then an unrelated stop, is no reason to pull levers).
+      if (!r.ok && !r.attacked && !r.aggro && !r.reason && !/^timed out /.test(r.message)) {
+        // The doors that left no other doorway route; and, when no route is held at the end, any lever door met on the way (the one a refused Use gave up on,
+        // or one standing on the straight line to the goal): the walk had no way round them.
+        const blocking = new Set(leverBlocking);
+        if (!route.length) for (const g of leverDoorsMet) blocking.add(g);
+        const lever = [...blocking].filter((g) => !isOpenNow(g));
         if (lever.length) r = { ...r, reason: { kind: 'lever-only', doors: lever.map((g) => ({ guid: g, name: this.nameOf(g) })) } satisfies WalkStopReason };
       }
       return notes.length ? { ...r, message: `${r.message}\n  ${notes.join('\n  ')}` } : r;
@@ -12215,7 +12232,8 @@ export class AgentApi {
           if (search) return null;
         }
       }
-      const moved = lastAt ? Math.hypot(me.g.x - lastAt.x, me.g.y - lastAt.y) : 0;
+      if (!inWorld && this.host.screen() !== 'portal-space') { inWorld = true; lastAt = me.g; }
+      const moved = lastAt && inWorld ? Math.hypot(me.g.x - lastAt.x, me.g.y - lastAt.y) : 0;
       // Where the body was at the last tick: at a slow frame rate a run covers metres between ticks, so "there" is
       // judged along the stretch run since (onTheWay), not at the point it landed on.
       const tickFrom = lastAt && moved <= PORTAL_JUMP_M ? lastAt : me.g;
@@ -12232,7 +12250,7 @@ export class AgentApi {
       // A teleport ends the walk at once, whatever the goal's distance: the goal is in the old room (a short offset leg aimed 20 m off kept walking at it
       // after a portal for 11 s, "no doorway route", three searches; strict playtest 2026-12-17 16:18:14). Portal space is the first sign, the jump of
       // the body the second; only a walk that arrived (d within) is left to the arrival code below.
-      const portalSpace = !startedInPortalSpace && this.host.screen() === 'portal-space';
+      const portalSpace = inWorld && this.host.screen() === 'portal-space';
       if ((moved > PORTAL_JUMP_M && d > within) || portalSpace) {
         release();
         const where = portalSpace ? 'you are in portal space (ac_wait types=portal for the arrival)' : `you're now in ${(me.s.cell & 0xffff) >= 0x100 ? 'an interior' : 'the open'} (cell 0x${(me.s.cell >>> 0).toString(16)})`;
@@ -12246,11 +12264,11 @@ export class AgentApi {
         const ownName = targetPortalName();
         if (targetGuid && ownName && (own || wasNear)) {
           const how = lastLeapAt && now - lastLeapAt < 8000 ? 'a jump onto it landed within its reach' : 'the walk came within its reach';
-          return { ok: true, teleported: true, message: `went through ${ownName} #${targetGuid.toString(16)}, the portal this walk went to (a walk stops at a portal's edge; ${how}): ${where}${featText()}` };
+          return { ok: true, teleported: true, viaPortalSpace: portalSpace, message: `went through ${ownName} #${targetGuid.toString(16)}, the portal this walk went to (a walk stops at a portal's edge; ${how}): ${where}${featText()}` };
         }
         // Name the portal it came near last, and say it wasn't the walk's own (portalGuard holds back from them; this is a miss).
         const by = portalBy && now - portalBy.at < 5000 ? ` (${portalBy.label} #${portalBy.guid.toString(16)}, which this walk was not sent to: it keeps out of portals, so this is a fault to report)` : '';
-        return { ok: true, teleported: true, message: `went through a portal on the way${by}: ${where}; the target is left behind${featText()}` };
+        return { ok: true, teleported: true, viaPortalSpace: portalSpace, message: `went through a portal on the way${by}: ${where}; the target is left behind${featText()}` };
       }
       if (opts.stopWhenAttacked !== false) {
         // A nick walks on with your routine running too (it takes the attacker once the walk is done): an Innocent Doll's
@@ -13004,6 +13022,7 @@ export class AgentApi {
           const st = u.ladder.step();
           if (st.kind === 'waiting') { release(); return null; }
           unlock = null;
+          if (u.ladder.lockTakesNoKey) this.doorTakesNoKey.add(u.guid);
           if (st.kind === 'unlocked') {
             // Opened (or found open): forget the lock, remember the key for the day the door locks itself again, and open the door. Only now:
             // a Use sent with the key's would cancel it (ACE Player_Use StopExistingMoveToChains), and the client then recorded "the key
@@ -13076,7 +13095,7 @@ export class AgentApi {
             ladderRuns.set(used.guid, runs + 1);
             if (!this.doorSkipItems.has(used.guid)) this.doorSkipItems.set(used.guid, new Set());
             this.noteLockedDoor(used.guid, 'locked');
-            unlock = { guid: used.guid, name: used.name, ladder: new DoorUnlocker(this.unlockEnv(), { guid: used.guid, name: `${used.name} #${used.guid.toString(16)}` }, this.doorKeys.get(used.guid), this.doorSkipItems.get(used.guid)) };
+            unlock = { guid: used.guid, name: used.name, ladder: new DoorUnlocker(this.unlockEnv(), { guid: used.guid, name: `${used.name} #${used.guid.toString(16)}`, plain: used.name }, this.doorKeys.get(used.guid), this.doorSkipItems.get(used.guid), ladderSilent.get(used.guid) ?? ladderSilent.set(used.guid, new Set()).get(used.guid), this.doorTakesNoKey.has(used.guid)) };
             this.trace(`walk: ${used.name} #${used.guid.toString(16)} is locked; trying the keys you carry, then a lockpick${runs ? ' (it locked itself again)' : ''}`);
             replanAfterDoor = true;
             release();
@@ -13612,15 +13631,18 @@ export class AgentApi {
       if (probe && !jumping && !search && !doorDetour && da > 0.3) {
         const ux = (aim.x - me.g.x) / da, uy = (aim.y - me.g.y) / da;
         const ahead = { x: me.g.x + ux * Math.min(da, AgentApi.NPC_AHEAD_M), y: me.g.y + uy * Math.min(da, AgentApi.NPC_AHEAD_M) };
-        const body = npcDisks().find((nd) => Math.abs(nd.z - me.s.z) < AgentApi.DOOR_STOREY_M && Math.hypot(nd.x - me.g.x, nd.y - me.g.y) > nd.r && segmentDistance(nd, me.g, ahead) < nd.r && !npcAvoided.has(`${Math.round(nd.x * 2)}:${Math.round(nd.y * 2)}`));
+        const body = npcDisks().find((nd) => Math.abs(nd.z - me.s.z) < AgentApi.DOOR_STOREY_M && Math.hypot(nd.x - me.g.x, nd.y - me.g.y) > nd.r && segmentDistance(nd, me.g, ahead) < nd.r && !npcAvoided.has(nd.guid));
         if (body) {
-          npcAvoided.add(`${Math.round(body.x * 2)}:${Math.round(body.y * 2)}`);
+          npcAvoided.add(body.guid);
           this.trace(`walk: a body stands on the way ${Math.hypot(body.x - me.g.x, body.y - me.g.y).toFixed(1)} m ahead; planning round it`);
           this.key('KeyW', false);
           prev = null;
+          // The stall clock restarts only when the new plan differs from the one it replaces (a replan that finds the same way, or none, is no progress).
+          const planSig = (): string => JSON.stringify([legs.map((l) => [Math.round(l.x * 2), Math.round(l.y * 2)]), stretch && [Math.round(stretch.x * 2), Math.round(stretch.y * 2)]]);
+          const planned = planSig();
           if (legs.length || stretch) { legs = []; stretch = null; }
           planLegs();
-          best = Infinity; bestAt = now;
+          if (planSig() !== planned) { best = Infinity; bestAt = now; }
           return null;
         }
       }
@@ -14921,7 +14943,7 @@ export class AgentApi {
     if (len < 1e-6) return false;
     return ((door.x - from.x) * dx + (door.y - from.y) * dy) / len < -AgentApi.DOOR_BEHIND_M;
   }
-  static readonly DOOR_BEHIND_M = 1;
+  static readonly DOOR_BEHIND_M = 0.3;
 
   /** A body on the straight way this far ahead (m) sends the walk to plan round it. */
   static readonly NPC_AHEAD_M = 7;
@@ -14944,12 +14966,8 @@ export class AgentApi {
     walk?: { stopWhenAttacked?: boolean; stopOnAggro?: boolean; flee?: boolean; walkThroughHits?: boolean };
   } = {}): Promise<{ result: 'direct' | 'none' | 'failed'; legs: number; message: string; attacked?: boolean; aggro?: boolean }> {
     let legs = 0;
-    const from0 = this.liveMe()?.s.cell ?? 0;
-    const inPortal0 = this.host.screen() === 'portal-space';
     for (; legs <= AgentApi.DETOUR_MAX_LEGS; legs++) {
       if (opts.alive && !opts.alive()) return { result: 'failed', legs, message: 'stopped' };
-      // Teleported (portal space, or another landblock's rooms): the goal this detour was planned for is behind it. Stop; the caller's next step decides.
-      if ((!inPortal0 && this.host.screen() === 'portal-space') || (from0 && this.apartSpaces(from0, this.liveMe()?.s.cell ?? from0))) return { result: 'failed', legs, message: 'teleported (a portal): the detour is over' };
       const g = goal();
       const me = this.liveMe();
       if (!g || !me) return { result: 'failed', legs, message: 'no goal or position' };

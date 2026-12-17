@@ -70,7 +70,7 @@ export const NOT_HOPPABLE = /stands in the doorway|\bA .{1,60} lies \d+ m away/;
 export const LEAVES_PLACE = /\b(exit|leave|return|recall|town)\b/i;
 
 /** What walkTo answers, as far as this host reads it: `teleported` (a portal or other forced move ended the walk; ok) and `reason` (a door the walk stopped at). */
-type WalkAnswer = { ok: boolean; message: string; attacked?: boolean; aggro?: boolean; teleported?: boolean; reason?: WalkStopReason };
+type WalkAnswer = { ok: boolean; message: string; attacked?: boolean; aggro?: boolean; teleported?: boolean; viaPortalSpace?: boolean; reason?: WalkStopReason };
 
 const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
 
@@ -142,10 +142,11 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
    * forced move) ended is `teleported`: the body is somewhere else now and the place it was walking to is behind it, so the caller does not go
    * on to use anything there (it was not a stuck walk, and a use of the portal it just went through finds nothing).
    */
-  async function approach(point: GlobalPoint, indoor: boolean, distanceM: number | null, ctl: ActionControl): Promise<(HostResult & { teleported?: true }) | null> {
+  async function approach(point: GlobalPoint, indoor: boolean, distanceM: number | null, ctl: ActionControl): Promise<(HostResult & { teleported?: true; viaPortalSpace?: boolean }) | null> {
     if (near(point, NEAR_USE_M)) return null;
     const r = await walkRequest(point, APPROACH_WITHIN_M, indoor, distanceM, ctl);
-    if (r.ok && r.teleported) return { result: 'ok', message: r.message.split('\n')[0] ?? '', teleported: true };
+    // viaPortalSpace false: the body was seen to jump with no portal space (a hop with no loading screen), so no arrival line will ever come.
+    if (r.ok && r.teleported) return { result: 'ok', message: r.message.split('\n')[0] ?? '', teleported: true, viaPortalSpace: r.viaPortalSpace !== false };
     if (r.ok) return null;
     return { result: classifyWalk(r), message: r.message.split('\n')[0] ?? '', ...(r.reason ? { reason: r.reason } : {}) };
   }
@@ -215,7 +216,7 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
         if (!u.ok) { last = u.message.split('\n')[0] ?? ''; continue; }
       }
       used++;
-      await waitArrival(ctl, mark);
+      if (!got || got.viaPortalSpace) await waitArrival(ctl, mark);
       const after = me();
       // A portal that took the body out of both the landblock it set off in and the goal's (a way out, or deeper): no walk from there, the fallback
       // runs. One that stays in either is a link of a chain (a connecting dungeon first, the goal's second).
@@ -248,7 +249,7 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
       // (strict playtest 2026-12-17 16:20:44: the approach walk went into the Central Courtyard portal, the host then used a portal that was no
       // longer there and the step answered "stuck"). The trip is waited out; the server judges where the body stands.
       if (got?.teleported) {
-        await waitArrival(ctl, mark0);
+        if (got.viaPortalSpace) await waitArrival(ctl, mark0);
         return { result: 'ok', message: `${got.message} (the portal was taken on the way up to it)` };
       }
       if (got) return got;
@@ -264,7 +265,7 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
       const mark0 = api.currentSeq();
       const got = await approach(a.point, a.indoor, a.distanceM, ctl);
       if (got?.teleported) {
-        await waitArrival(ctl, mark0);
+        if (got.viaPortalSpace) await waitArrival(ctl, mark0);
         return { result: 'ok', message: `${got.message} (a forced move ended the walk to ${a.name}; the route reads where you stand now)` };
       }
       if (got) return got;

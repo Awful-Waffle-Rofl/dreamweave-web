@@ -19,7 +19,7 @@ const DOOR = 0x8000004e;
 const ITEM_KEY = 0x4000;
 const FLAG_LOCKPICK = 0x20000;
 
-interface Unlocker { guid: number; name: string; kind: 'key' | 'pick'; code?: string; uses?: number }
+interface Unlocker { guid: number; name: string; kind: 'key' | 'pick'; code?: string; uses?: number; /** A key at Structure 0: ACE answers UseDone YouCannotUseThatItem (Key.cs). */ spent?: boolean; /** A pick that arrives without the Lockpick object flag. */ noFlag?: boolean }
 interface LockWorld {
   /** The door's lock code; null: no key opens it (a door with LockCode ""). */
   lockCode: string | null;
@@ -31,6 +31,12 @@ interface LockWorld {
   trained?: boolean;
   /** After the first unlock, the door locks itself again before the walk's Use arrives (Door.Reset). */
   relockOnce?: boolean;
+  /** How long the server takes to answer a use (ms; default 1500). */
+  answerMs?: number;
+  /** The client is busy (a use in flight) from the send to the answer, like the real client between a use and its UseDone. */
+  busyInFlight?: boolean;
+  /** The server words no answer at all (a server that does not say; AC1999). */
+  mute?: boolean;
   /** The pack, in order (decoys included). */
   pack: Array<Unlocker | AgentItem>;
 }
@@ -70,7 +76,7 @@ describe('the locked-door ladder (keys, lockpicks, lever-only, nothing)', () => 
     for (const i of w.pack) {
       const u = i as Unlocker;
       host.inv.push('kind' in u
-        ? { guid: u.guid, name: u.name, where: 'pack', itemType: ITEM_KEY, ...(u.kind === 'pick' ? { objectDescFlags: FLAG_LOCKPICK } : {}) }
+        ? { guid: u.guid, name: u.name, where: 'pack', itemType: ITEM_KEY, ...(u.kind === 'pick' && !u.noFlag ? { objectDescFlags: FLAG_LOCKPICK } : {}) }
         : (i as AgentItem));
     }
     if (w.trained !== undefined) host.skillList = () => [{ id: 23, name: 'Lockpick', training: w.trained ? 'trained' : 'untrained', base: 100, buffed: 100 }];
@@ -89,6 +95,7 @@ describe('the locked-door ladder (keys, lockpicks, lever-only, nothing)', () => 
     // The server's answer to a key or a lockpick used on the door (Lock.cs UnlockerHelper.UseUnlocker / LockHelper.Unlock).
     const decide = (u: Unlocker): void => {
       if (state.open) return answer("You can't lock or unlock what is open!", 0x4b1, 'YouCannotLockWhatIsOpen');
+      if (u.spent) return answer('You cannot use that item!', 0x58d, 'YouCannotUseThatItem');
       if (u.kind === 'key') {
         if (w.lockCode === null) return answer("You can't lock or unlock that!", 0x4b0, 'YouCannotLockOrUnlockThat');
         if (u.code !== w.lockCode) return answer("The key doesn't fit this lock.", 0x4b2, 'KeyDoesntFitThisLock');
@@ -104,6 +111,7 @@ describe('the locked-door ladder (keys, lockpicks, lever-only, nothing)', () => 
       }
       return answer(`You have failed to pick the lock.  It is still locked.  ${usesLeft(u, 'lockpicks')}`);
     };
+    if (w.busyInFlight) host.busy = () => inFlight !== null;
     const use = host.use;
     host.use = (g: number) => {
       if (g === DOOR) {
@@ -122,7 +130,7 @@ describe('the locked-door ladder (keys, lockpicks, lever-only, nothing)', () => 
       log.push(`send ${name(src)}`);
       if (inFlight) { clearTimeout(inFlight); inFlight = null; log.push('cancelled the use still under way'); }
       if (!u) { host.sent.push('(not an unlocker)'); return true; }
-      inFlight = setTimeout(() => { inFlight = null; decide(u); }, 1500);
+      inFlight = setTimeout(() => { inFlight = null; if (!w.mute) decide(u); }, w.answerMs ?? 1500);
       return true;
     };
     const give = (u: Unlocker): void => {
@@ -310,5 +318,85 @@ describe('the locked-door ladder (keys, lockpicks, lever-only, nothing)', () => 
     expect(host.sent, 'neither the door nor a key was used').toEqual([]);
     expect(r.reason).toMatchObject({ kind: 'lever-only', doors: [{ guid: 0x70145013, name: 'Door' }] });
     expect(r.message).toMatch(/Door #70145013 won't open by hand/);
+  });
+  describe('review fixes (PR 750): a slow or silent server, a spent key, a pick without its flag, a lock that takes no key', () => {
+    const clean = (): string[] => log.filter((l) => !l.startsWith('cancelled'));
+
+    it('F3: the right key answers after 12 s (a slow walk to the door): it is credited, not struck off, and the door is not used while the key is in flight', async () => {
+      const { state } = lockedRoom({ lockCode: 'academy', pickable: false, answerMs: 12_000, busyInFlight: true, pack: [key(0x80000044, 'Ring of Entry', 'academy')] });
+      const r = await walk();
+      expect(r.ok, r.message).toBe(true);
+      expect(clean()).toEqual(['use door: locked', 'send Ring of Entry', expect.stringMatching(/^answer: The Door has been unlocked\./), 'use door: opens']);
+      expect(log, 'the door\'s Use never cancelled the key\'s').not.toContain('cancelled the use still under way');
+      expect(sends()).toEqual(['usewith 80000044 8000004e']);
+      expect(state.open).toBe(true);
+    });
+
+    it('F3: a wrong key whose answer comes late is not mistaken for silence, and its line is not credited to the next key', async () => {
+      lockedRoom({ lockCode: 'academy', pickable: false, answerMs: 12_000, busyInFlight: true, pack: [key(0x80000042, 'Rusty Key', 'cellar'), key(0x80000044, 'Ring of Entry', 'academy')] });
+      const r = await walk();
+      expect(r.ok, r.message).toBe(true);
+      expect(clean()).toEqual([
+        'use door: locked',
+        'send Rusty Key', "answer: The key doesn't fit this lock.",
+        'send Ring of Entry', expect.stringMatching(/^answer: The Door has been unlocked\./),
+        'use door: opens',
+      ]);
+    });
+
+    it('F3: a key the server never words an answer to is struck off for THIS walk only: a later walk (new key picked up) tries it again', async () => {
+      const { give } = lockedRoom({ lockCode: 'academy', pickable: false, mute: true, pack: [key(0x80000042, 'Rusty Key', 'cellar')] });
+      const r1 = await walk();
+      expect(r1.ok).toBe(false);
+      expect(sends(), 'walk 1: tried once (silent), not again by the second ladder run').toEqual(['usewith 80000042 8000004e']);
+      give(key(0x80000044, 'Silver Key', 'attic'));
+      const r2 = await walk();
+      expect(r2.ok).toBe(false);
+      expect(sends().slice(1), 'walk 2: the silent key is tried again (not struck off for the session), then the new one').toEqual(['usewith 80000042 8000004e', 'usewith 80000044 8000004e']);
+    });
+
+    it('F8: a spent key (ACE Key.cs answers YouCannotUseThatItem) is skipped, says nothing about the lock, and the next key is tried at once', async () => {
+      lockedRoom({ lockCode: 'academy', pickable: false, pack: [{ ...key(0x80000042, 'Used-up Key', 'academy'), spent: true }, key(0x80000044, 'Ring of Entry', 'academy')] });
+      const r = await walk();
+      expect(r.ok, r.message).toBe(true);
+      expect(clean()).toEqual([
+        'use door: locked',
+        'send Used-up Key', 'answer: You cannot use that item!',
+        'send Ring of Entry', expect.stringMatching(/^answer: The Door has been unlocked\./),
+        'use door: opens',
+      ]);
+    });
+
+    it('F8: a lockpick that arrives without its object flag is first tried as a key; its failure line makes it a pick WITHOUT skipping the keys still untried', async () => {
+      lockedRoom({
+        lockCode: 'academy', pickable: true, trained: true, rolls: [false, false, false, false, false],
+        pack: [{ ...pick(0x80000050, 'Flagless Lockpick'), noFlag: true }, key(0x80000044, 'Ring of Entry', 'academy')],
+      });
+      const r = await walk();
+      expect(r.ok, r.message).toBe(true);
+      expect(sends(), 'the pick, then the key (not four more picks)').toEqual(['usewith 80000050 8000004e', 'usewith 80000044 8000004e']);
+    });
+
+    it('F8: a lock that takes no key is remembered for the door: a later walk (new key picked up) tries no key on it', async () => {
+      const { give } = lockedRoom({ lockCode: null, pickable: false, pack: [key(0x80000042, 'Rusty Key', 'cellar'), key(0x80000043, 'Silver Key', 'attic')] });
+      const r1 = await walk();
+      expect(r1.ok).toBe(false);
+      expect(sends(), 'walk 1: one key refused with "can\'t lock or unlock that", the rest not tried').toEqual(['usewith 80000042 8000004e']);
+      give(key(0x80000044, 'Ring of Entry', 'academy'));
+      const r2 = await walk();
+      expect(r2.ok).toBe(false);
+      expect(sends(), 'walk 2: no key sent at all').toEqual(['usewith 80000042 8000004e']);
+      expect(r2.reason).toMatchObject({ kind: 'locked-door' });
+    });
+
+    it('F11: another door\'s "has been unlocked" line in the try\'s window is not this door\'s success', async () => {
+      lockedRoom({ lockCode: 'academy', pickable: false, pack: [key(0x80000042, 'Rusty Key', 'cellar'), key(0x80000044, 'Ring of Entry', 'academy')] });
+      const use = host.useWithTarget;
+      host.useWithTarget = (a: number, t: number) => { const ok = use(a, t); if (a === 0x80000042) setTimeout(() => api.pushChat('The Vault has been unlocked.'), 400); return ok; };
+      const r = await walk();
+      expect(r.ok, r.message).toBe(true);
+      expect(sends(), 'the first key was judged by the door\'s own answer: wrong, so the second was tried').toEqual(['usewith 80000042 8000004e', 'usewith 80000044 8000004e']);
+      expect(clean().slice(0, 3)).toEqual(['use door: locked', 'send Rusty Key', "answer: The key doesn't fit this lock."]);
+    });
   });
 });
