@@ -75,6 +75,8 @@ export interface ExecOptions {
   walkTries?: number;
   /** The stamps a step's condition reads (lowercase or not), or null when unknown: used to tell content from guide-data. */
   readStamps?: (guideId: string, stepId: string) => string[] | null;
+  /** True only for a step that is positively a detector step (a kill, enter, talk, hand-in or item leaf, no wrapped guide): its failed post is `runner`, not `content`. */
+  readsDetector?: (guideId: string, stepId: string) => boolean;
   /** Display names the server reported (`name=` on goto npc, give, spawn), by wcid; shared across guides so they are learned once. */
   names?: Map<string, string>;
   /** First attempt only: replaces the plan's setup (chain mode). */
@@ -1105,9 +1107,9 @@ class Attempt implements AttemptApi {
     if (lowered !== null && rec.stampDiff.length > 0 && rec.stampDiff.every((d) => !lowered.has(d.name.toLowerCase()))) {
       return new GuideFailure(step.id, 'guide-data', `${what}; the agent's action wrote ${rec.stampDiff.map((d) => d.name).join(', ')} but this step reads ${[...lowered].join(', ') || 'no stamp'}`);
     }
-    // `readStamps` answers null for a step that reads more than stamps (a kill, talk, hand-in, item or enter leaf): a detector watches what the player does,
-    // so its stamps say nothing, and "no stamp was written" would blame the content for what is the run's own walk (a travel that stopped at a portal's entrance).
-    if (this.o.readStamps !== undefined && read === null) return new GuideFailure(step.id, 'runner', `${what}; the step completes by a detector (enter, talk, kill, hand-in or item), not by a stamp, and the agent's actions ran without it firing`);
+    // A detector watches what the player does, so "no stamp was written" would blame the content for what is the run's own walk (a travel that stopped at a
+    // portal's entrance). Only a step that is positively a detector says so: a wrapper step or an unknown id (both null to `readStamps`) keeps the stamp reading.
+    if (this.o.readsDetector?.(guideId, step.id) === true) return new GuideFailure(step.id, 'runner', `${what}; the step completes by a detector (enter, talk, kill, hand-in or item), not by a stamp, and the agent's actions ran without it firing`);
     return new GuideFailure(step.id, 'content', `${what}; the agent's action succeeded but no stamp this step reads was written`);
   }
 

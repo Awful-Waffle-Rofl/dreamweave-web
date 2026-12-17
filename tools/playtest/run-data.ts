@@ -109,6 +109,25 @@ export function stepStampReader(pb: Playbook): (guideId: string, stepId: string)
   };
 }
 
+/** True when a leaf of `c` is one the player's own action fires (a kill, enter, talk, hand-in or item): a stamp written by an NPC does not complete it. */
+function hasDetectorLeaf(c: Condition): boolean {
+  if ('allOf' in c) return c.allOf.some(hasDetectorLeaf);
+  if ('anyOf' in c) return c.anyOf.some(hasDetectorLeaf);
+  return 'kill' in c || 'enter' in c || 'talk' in c || 'handIn' in c || 'hasItem' in c;
+}
+
+/**
+ * `(guideId, stepId) => true` only when the step is positively a detector step: it exists, links no inner guide, and its condition has a kill, enter, talk, hand-in or
+ * item leaf. A wrapper step (`guide`) and an unknown step id are false, as is a stamp step, so a failure there keeps the stamp-based reading (`stepStampReader` answers
+ * null for all of them and cannot tell them apart).
+ */
+export function stepReadsDetector(pb: Playbook): (guideId: string, stepId: string) => boolean {
+  return (guideId, stepId) => {
+    const step = pb.guides[guideId]?.steps.find((s) => s.id === stepId);
+    return step !== undefined && step.guide === undefined && hasDetectorLeaf(step.done);
+  };
+}
+
 function itemLeaves(c: Condition, out: Set<number>): void {
   if ('hasItem' in c) out.add(c.hasItem);
   else if ('handIn' in c) for (const w of Array.isArray(c.handIn) ? c.handIn : [c.handIn]) out.add(w);
@@ -176,7 +195,7 @@ export function gateStampReader(pb: Playbook, plans: ReadonlyMap<string, Plan>):
     const npcs = new Set<number>();
     const g = pb.guides[guideId];
     if (g?.giver) npcs.add(g.giver.wcid);
-    for (const st of plans.get(guideId)?.steps ?? []) for (const a of st.actions) if (a.kind === 'agent' && a.op !== 'travel' && a.op !== 'pickUp') npcs.add(a.target.wcid);
+    for (const st of plans.get(guideId)?.steps ?? []) for (const a of st.actions) if (a.kind === 'agent' && a.op !== 'travel' && a.op !== 'pickUp') for (const c of a.candidates ?? [a.target]) npcs.add(c.wcid);
     const names = new Set(Object.entries(pb.writers).filter(([, list]) => list.some((w) => npcs.has(w.wcid))).map(([k]) => k));
     for (const n of pickupQuestNames(pb, planItemWcids(pb, guideId, plans.get(guideId)))) names.add(n);
     const out = [...names].sort();

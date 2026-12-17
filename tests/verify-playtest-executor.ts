@@ -281,12 +281,19 @@ describe('classification', () => {
     expect((await guideOf(r, planOf([stepOf('s0', [use(1, 'A')])]), { readStamps: () => null })).classification).not.toBe('guide-data');
   });
 
-  it('runner, not content: a detector step (readStamps null: enter, talk, kill, hand-in, item) whose post stays FAIL is never blamed on stamps', async () => {
+  it('runner, not content: a step that is positively a detector (readsDetector) whose post stays FAIL is never blamed on stamps', async () => {
     const r = rig();
-    const rec = await guideOf(r, planOf([stepOf('s0', [use(1, 'A')])]), { readStamps: () => null });
+    const rec = await guideOf(r, planOf([stepOf('s0', [use(1, 'A')])]), { readStamps: () => null, readsDetector: () => true });
     expect(rec).toMatchObject({ result: 'fail', classification: 'runner', failure: { step: 's0' } });
     expect(rec.failure?.reason).toContain('completes by a detector');
     expect(rec.failure?.reason).not.toContain('no stamp');
+  });
+
+  it('content, not runner: a wrapper step or an unknown step id (readStamps null, not a detector) keeps the stamp reading', async () => {
+    const r = rig();
+    const rec = await guideOf(r, planOf([stepOf('s0', [use(1, 'A')])]), { readStamps: () => null, readsDetector: () => false });
+    expect(rec).toMatchObject({ result: 'fail', classification: 'content' });
+    expect(rec.failure?.reason).toContain('no stamp this step reads was written');
   });
 
   it('control: with no stamp reader at all the old reading stands (content), and a stamp step stays content too', async () => {

@@ -14,6 +14,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { loadPlaybookFile, type Condition, type Guide, type GuideStep, type Playbook, type Writer } from '../tools/playtest/playbook.ts';
+import { gateStampReader, stepReadsDetector, stepStampReader } from '../tools/playtest/run-data.ts';
+import { stampReaders } from '../tools/playtest/run-guides.ts';
 import { describeAction, MAX_NAVTO_WCIDS, planGuide, stepHasPlace, type Action, type Plan, type PlannedStep } from '../tools/playtest/planner.ts';
 
 const FIXTURE = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'playtest', 'playbook-strict-fixes.json');
@@ -29,7 +31,11 @@ const step = (id: string, done: Condition, extra: Partial<GuideStep> = {}): Guid
 const guideOf = (steps: GuideStep[], extra: Partial<Guide> = {}): Guide => ({ id: 'G', title: 'G', tier: 'A', requires: [], landblockSets: {}, steps, complete: { allSteps: true }, ...extra });
 const writer = (wcid: number, trigger: string, itemWcid: number | null = null): Writer => ({ wcid, trigger, itemWcid, itemName: null });
 function pbOf(g: Guide, o: { writers?: Record<string, Writer[]>; weenies?: Record<string, { type: number; name: string | null }> } = {}): Playbook {
-  return { schema: 2, guidesSha: '0123456789abcdef', guides: { G: g }, dropped: [], writers: o.writers ?? {}, weenies: { '600': { type: 10, name: 'Npc' }, ...(o.weenies ?? {}) }, carriers: {}, items: {} };
+  // Every writer is one NPC named 'Npc' unless the case says otherwise: copies of one NPC share a name, which is what makes them siblings.
+  const weenies: Record<string, { type: number; name: string | null }> = { '600': { type: 10, name: 'Npc' } };
+  for (const ws of Object.values(o.writers ?? {})) for (const w of ws) weenies[String(w.wcid)] = { type: 10, name: 'Npc' };
+  Object.assign(weenies, o.weenies ?? {});
+  return { schema: 2, guidesSha: '0123456789abcdef', guides: { G: g }, dropped: [], writers: o.writers ?? {}, weenies, carriers: {}, items: {} };
 }
 const planG = (pb: Playbook, o: Record<string, unknown> = {}): Plan => planGuide(pb, 'G', { strict: true, ...o });
 
@@ -153,6 +159,19 @@ describe('a stamp written by several placed copies of one writer', () => {
     expect('candidates' in give).toBe(false);
   });
 
+  it('different NPCs that share a stamp, a trigger and an item are not copies: the single-wcid path, no candidates', () => {
+    // the Training Academy has such pairs (a Guard and a Training Master, a Greeter and a Society Greeter): their emotes can differ in ways the playbook cannot show
+    const pb = pbOf(guideOf([step('s', { stamp: 'Done' })]), { writers: { done: [writer(10, 'Give', 50), writer(11, 'Give', 50)] }, weenies: { '50': { type: 22, name: 'Orb' }, '10': { type: 10, name: 'Guard' }, '11': { type: 10, name: 'Master' } } });
+    const a = planG(pb).steps[0].actions;
+    expect(a.some((x) => x.kind === 'shard' && x.verb === 'navto npc 10')).toBe(true);
+    expect(a.some((x) => 'candidates' in x)).toBe(false);
+  });
+
+  it('a writer with no known name is never a copy of another: nothing is assumed from a missing name', () => {
+    const pb = pbOf(guideOf([step('s', { stamp: 'Done' })]), { writers: { done: [writer(10, 'Give', 50), writer(11, 'Give', 50)] }, weenies: { '50': { type: 22, name: 'Orb' }, '10': { type: 10, name: null }, '11': { type: 10, name: null } } });
+    expect(planG(pb).steps[0].actions.some((x) => 'candidates' in x)).toBe(false);
+  });
+
   it('a lone writer keeps the single-wcid path', () => {
     const a = actionsOf(withWriters([writer(10, 'Give', 50)]));
     expect(a.some((x) => x.kind === 'shard' && x.verb === 'navto npc 10')).toBe(true);
@@ -172,7 +191,7 @@ describe('a stamp written by several placed copies of one writer', () => {
     expect(a).toEqual([
       { kind: 'shard', verb: 'navto npc 20,21' },
       { kind: 'agent', op: 'travel', timeoutMs: 120000 },
-      { kind: 'agent', op: 'walkUse', target: { wcid: 20 }, candidates: [{ wcid: 20 }, { wcid: 21 }] },
+      { kind: 'agent', op: 'walkUse', target: { wcid: 20, name: 'Npc' }, candidates: [{ wcid: 20, name: 'Npc' }, { wcid: 21, name: 'Npc' }] },
     ]);
   });
 
@@ -191,6 +210,44 @@ describe('a stamp written by several placed copies of one writer', () => {
     const a = planGuide(pb, 'G').steps[0].actions;
     expect(a.some((x) => x.kind === 'shard' && x.verb === 'goto npc 10')).toBe(true);
     expect(a.some((x) => 'candidates' in x)).toBe(false);
+  });
+});
+
+// -------------------------------------------------------------------------------------------------------- the readers the executor is handed
+
+describe('stamp readers', () => {
+  const inner = guideOf([step('i', { stamp: 'Mark' })], { id: 'Inner' });
+  const g = guideOf([
+    step('stampy', { stamp: 'Mark' }), step('entry', { enter: 'in' }), step('kills', { kill: 5, need: 1 }), step('talky', { talk: 6 }), step('hand', { handIn: 7, npc: 6 }), step('item', { hasItem: 8 }),
+    step('mixed', { allOf: [{ stamp: 'Mark' }, { enter: 'in' }] }), step('wrap', { allSteps: true }, { guide: { id: 'Inner', through: 'i' }, npc: 5 }),
+    step('wrapEnter', { enter: 'in' }, { guide: { id: 'Inner', through: 'i' }, npc: 5 }),
+  ], { landblockSets: { in: ['0x1'] } });
+  const pb = pbOf(g);
+  pb.guides.Inner = inner;
+
+  it('stepReadsDetector: true only for a step with an enter, kill, talk, hand-in or item leaf; false for a stamp step, a wrapper step and an unknown id', () => {
+    const d = stepReadsDetector(pb);
+    expect(['entry', 'kills', 'talky', 'hand', 'item', 'mixed'].map((id) => d('G', id))).toEqual([true, true, true, true, true, true]);
+    expect(['stampy', 'wrap', 'wrapEnter', 'nope'].map((id) => d('G', id))).toEqual([false, false, false, false]); // a step that links a guide is never a detector, whatever its own done reads
+    expect(d('Nope', 'entry')).toBe(false);
+  });
+
+  it('stepStampReader answers null for a wrapper and an unknown id too (why readStamps alone cannot tell them from a detector)', () => {
+    const r = stepStampReader(pb);
+    expect([r('G', 'wrap'), r('G', 'wrapEnter'), r('G', 'nope'), r('G', 'entry')]).toEqual([null, null, null, null]);
+    expect(r('G', 'stampy')).toEqual(['Mark']);
+  });
+
+  it('stampReaders hands the executor readsDetector', () => {
+    expect(stampReaders(pb, []).readsDetector).toBeTypeOf('function');
+  });
+
+  it('gateStampReader reads EVERY candidate of an action: a stamp only the second copy writes is erased in setup too', () => {
+    const ws = { done: [writer(10, 'Give', 50), writer(11, 'Give', 50)], extra: [writer(11, 'Use')] };
+    const pbc = pbOf(guideOf([step('s', { stamp: 'Done' })]), { writers: ws, weenies: { '50': { type: 22, name: 'Orb' } } });
+    const plan = planG(pbc);
+    expect(plan.steps[0].actions.some((a) => 'candidates' in a)).toBe(true);
+    expect(gateStampReader(pbc, new Map([['G', plan]]))('G')).toEqual(['done', 'extra']);
   });
 });
 
@@ -268,7 +325,8 @@ describe.skipIf(!process.env.DW_FULL_PLAYBOOK)('whole playbook: strict plan inva
             const ws = pb.writers[st] ?? [];
             const me = ws.find((w) => w.wcid === a.target.wcid && (a.op === 'give' ? w.itemWcid === a.item?.wcid : w.itemWcid === null));
             if (me === undefined) continue;
-            const sibs = [...new Set(ws.filter((w) => w.trigger === me.trigger && w.itemWcid === me.itemWcid).map((w) => w.wcid))];
+            const nameOf = (wcid: number): string | null | undefined => pb.weenies[String(wcid)]?.name;
+            const sibs = [...new Set(ws.filter((w) => w.trigger === me.trigger && w.itemWcid === me.itemWcid && nameOf(w.wcid) != null && nameOf(w.wcid) === nameOf(me.wcid)).map((w) => w.wcid))];
             if (sibs.length < 2) continue;
             steps++;
             guides.add(id);
@@ -282,7 +340,7 @@ describe.skipIf(!process.env.DW_FULL_PLAYBOOK)('whole playbook: strict plan inva
       }
     }
     console.log(`whole playbook: ${steps} multi-copy writer steps in ${guides.size} guides`);
-    expect(steps).toBeGreaterThan(10);
+    expect(steps).toBeGreaterThan(4);
     expect(bad, `${bad.length} placed-writer steps do not name every sibling: ${bad.slice(0, 8).join(', ')}`).toEqual([]);
   });
 });

@@ -455,14 +455,21 @@ function stampSet(name: string, n?: number): Action {
   return shard(withCount(`stamp set ${name}`, n));
 }
 
+/** Both weenies are known by name and the names are the same: the only evidence the playbook has that two wcids are one NPC replicated. */
+function sameName(pb: Playbook, a: number, b: number): boolean {
+  const na = pb.weenies[String(a)]?.name;
+  return na != null && na === pb.weenies[String(b)]?.name;
+}
+
 /**
- * The placed writers of stamp `name` that do the same thing as `w` (the same trigger, the same item to hand over; a usable one placed in the world), `w`
- * first, each wcid once, in the exporter's order. A zone with one copy per town (four Sentries, all taking the same Orb) lists them as separate writers.
+ * The placed writers of stamp `name` that are copies of `w`: the same trigger, the same item to hand over, a placed type, and the same display name (two
+ * different NPCs that share a stamp, a trigger and an item can differ in emotes and prerequisites the playbook does not carry), `w` first, each wcid once, in
+ * the exporter's order. A zone with one copy per town (four Sentries, all taking the same Orb) lists them as separate writers.
  */
 function placedSiblings(ctx: Ctx, name: string, w: Writer): Writer[] {
   const out: Writer[] = [w];
   for (const x of ctx.pb.writers[name.toLowerCase()] ?? []) {
-    if (x.trigger !== w.trigger || x.itemWcid !== w.itemWcid || !usable(x) || !isPlacedType(ctx.pb, x.wcid)) continue;
+    if (x.trigger !== w.trigger || x.itemWcid !== w.itemWcid || !isPlacedType(ctx.pb, x.wcid) || !sameName(ctx.pb, x.wcid, w.wcid)) continue;
     if (!out.some((o) => o.wcid === x.wcid)) out.push(x);
   }
   return out;

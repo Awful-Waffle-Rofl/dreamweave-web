@@ -62,7 +62,7 @@ import { coverageRowFor, planGuide, planGuides, planLines, selectGuides, type Pl
 import { senderProblem, shardTargetProblem, withDeadline, wrongBuildHint } from './phase0-gate-lib.ts';
 import { buildReport, loadReport, recordKey, ReportError, renderSummary, runDirName, writeReport, type Report, type ReportHeader } from './report.ts';
 import { EXIT, makeDumpFailure, redactSecrets, utcStamp } from './runner-core.ts';
-import { loadChainFile, parseGuideList, parseShard, shardSlice, stepStampReader, gateStampReader, guideReadStamps, ChainError } from './run-data.ts';
+import { loadChainFile, parseGuideList, parseShard, shardSlice, stepReadsDetector, stepStampReader, gateStampReader, guideReadStamps, ChainError } from './run-data.ts';
 import { decideKit, kitOptions, planHasFight } from './fight.ts';
 import { loadDialogRules, makePopupPort } from './popups.ts';
 import { playtestUrlParams, SessionResources } from './session.ts';
@@ -269,8 +269,8 @@ function clientSha(): string {
 
 /** Overall run ceiling: every guide's budget over all its attempts and rounds, plus a quarter hour of setup, capped at 8 h. */
 /** The three stamp readers a run hands the executor: classification (readStamps), the gate erase set (gateStamps) and what earlier chain guides read (guideReads). */
-export function stampReaders(pb: Playbook, plans: readonly Plan[]): Pick<BatchOptions, 'readStamps' | 'gateStamps' | 'guideReads'> {
-  return { readStamps: stepStampReader(pb), gateStamps: gateStampReader(pb, new Map(plans.map((p) => [p.guideId, p]))), guideReads: guideReadStamps(pb) };
+export function stampReaders(pb: Playbook, plans: readonly Plan[]): Pick<BatchOptions, 'readStamps' | 'readsDetector' | 'gateStamps' | 'guideReads'> {
+  return { readStamps: stepStampReader(pb), readsDetector: stepReadsDetector(pb), gateStamps: gateStampReader(pb, new Map(plans.map((p) => [p.guideId, p]))), guideReads: guideReadStamps(pb) };
 }
 
 export function defaultRunTimeoutS(plans: readonly Plan[], args: Pick<RunArgs, 'retries' | 'repeat' | 'guideTimeoutS'> & { strict?: boolean }): number {
