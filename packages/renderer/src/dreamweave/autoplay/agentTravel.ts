@@ -34,6 +34,8 @@ export interface AgentTravelDeps {
   /** Schedules `fn` after `ms`; returns the cancel. Default setTimeout. */
   after?(fn: () => void, ms: number): () => void;
   log?(text: string): void;
+  /** Called once with a reader of whether a trip is running now (the controller's `running`), for code that must not touch a route the follower owns (quest Directions). */
+  publishRunning?(running: () => boolean): void;
   /** A host other than the agent runtime's (tests). */
   makeHost?(api: AgentApi): TravelHost;
 }
@@ -71,6 +73,8 @@ export function makeAgentTravel(d: AgentTravelDeps): AgentTravelFn {
     held = { store: nav.store, controller };
     return controller;
   };
+
+  d.publishRunning?.(() => held?.controller.running ?? false);
 
   return async (indicator = 0, opts = {}) => {
     const nav = d.nav();

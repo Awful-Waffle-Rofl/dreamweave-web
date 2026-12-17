@@ -68,8 +68,9 @@ function rig(initial: NavState = NONE) {
   let now = 0;
   let startOk = true;
   const calls: string[] = [];
-  const d = new QuestDirections({ nav: () => nav, start: () => { calls.push('start'); return startOk; }, stop: () => { calls.push('stop'); }, now: () => now });
-  return { d, calls, setNav: (n: NavState) => { nav = n; }, tick: (ms: number) => { now += ms; }, failStarts: () => { startOk = false; } };
+  let trip = false;
+  const d = new QuestDirections({ nav: () => nav, start: () => { calls.push('start'); return startOk; }, stop: () => { calls.push('stop'); }, now: () => now, tripRunning: () => trip });
+  return { d, calls, setTrip: (v: boolean) => { trip = v; }, setNav: (n: NavState) => { nav = n; }, tick: (ms: number) => { now += ms; }, failStarts: () => { startOk = false; } };
 }
 
 describe('legLetter', () => {
@@ -331,10 +332,13 @@ describe('QuestDirections: no ownerless quest route', () => {
     expect(a.d.active).toBe(false);
     a.d.sync('Q', 1);
     expect(a.d.active).toBe(true);
-    // Stepping on then stops it like any request.
+    // Stepping on drops the request, but sends no Stop: the route was not started by the button.
     a.d.sync('Q', 2);
     expect(a.d.active).toBe(false);
-    expect(a.calls).toEqual(['stop']);
+    expect(a.calls).toEqual([]);
+    // The held route is not adopted again for the new step.
+    a.d.sync('Q', 2);
+    expect(a.d.active).toBe(false);
   });
   it('a PLAYER route is never adopted', () => {
     const { d } = rig(route(2, 1));
@@ -413,8 +417,8 @@ describe('QuestDirections: no ownerless quest route', () => {
     const a = rig(route(0, 1));
     a.d.sync('Q', 1); // adopted for step 1
     expect(a.d.active).toBe(true);
-    a.d.sync('Q', 2); // the step moves on: Stop goes out, the old route stays held
-    expect(a.calls).toEqual(['stop']);
+    a.d.sync('Q', 2); // the step moves on: no Stop (the route was only adopted), the old route stays held
+    expect(a.calls).toEqual([]);
     a.tick(3000);
     a.d.sync('Q', 2);
     expect(a.d.active).toBe(false);
@@ -445,6 +449,54 @@ describe('QuestDirections: no ownerless quest route', () => {
     expect(d.active).toBe(false);
     expect(d.version).toBe(v);
     expect(calls).toEqual(['start']);
+  });
+});
+
+describe('QuestDirections: a route the travel controller owns', () => {
+  it('adopts no quest route while a trip runs, and so sends no Stop when the tracked step changes', () => {
+    const { d, calls, setTrip } = rig(route(0, 0));
+    setTrip(true);
+    d.sync('Q', 0);
+    expect(d.active).toBe(false);
+    d.sync('Q', 1);
+    d.sync('Q', 2);
+    expect(d.active).toBe(false);
+    expect(calls).toEqual([]);
+  });
+  it('a route adopted before the trip began is dropped without a Stop when the step changes mid-trip', () => {
+    const { d, calls, setTrip } = rig(route(0, 0));
+    d.sync('Q', 0);
+    expect(d.active).toBe(true);
+    setTrip(true);
+    d.sync('Q', 1);
+    expect(d.active).toBe(false);
+    expect(calls).toEqual([]);
+  });
+  it('a button-started request sends no Stop on a step change while a trip runs', () => {
+    const { d, calls, setNav, setTrip } = rig();
+    d.toggle('Q', 1);
+    setNav(route(0, 0));
+    d.sync('Q', 1);
+    setTrip(true);
+    d.sync('Q', 2);
+    expect(d.active).toBe(false);
+    expect(calls).toEqual(['start']);
+  });
+  it('with no trip running the button still starts, follows and stops its route as before', () => {
+    const { d, calls, setNav } = rig();
+    d.toggle('Q', 1);
+    setNav(route(0, 0));
+    d.sync('Q', 1);
+    d.sync('Q', 2);
+    expect(calls).toEqual(['start', 'stop']);
+  });
+  it('a route adopted with no trip is not adopted once the step moves on, and sends no Stop on the way', () => {
+    const { d, calls } = rig(route(0, 0));
+    d.sync('Q', 0);
+    d.sync('Q', 1);
+    d.sync('Q', 1);
+    expect(d.active).toBe(false);
+    expect(calls).toEqual([]);
   });
 });
 

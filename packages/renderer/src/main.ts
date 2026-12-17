@@ -707,6 +707,8 @@ import { CASE_VERBATIM_RETRY_DELAY_MS, RESUME_HEALTHY_MS, RESUME_PAGE_CAP, RESUM
 let pinsSession: PinsSession | null = null;
 /** DreamWeave Nav-to session (dreamweave/nav); null until the connection is built. The panel and overlays read its store and send through its feed. */
 let navSession: NavSession | null = null;
+/** Whether the agent route follower has a trip running (agentTravel.ts publishes it); quest Directions leaves the route alone while it does. False in a player bundle. */
+let agentTripRunning: () => boolean = () => false;
 /** DreamWeave UI window snapping (dreamweave/ui/snap): the layout session, controller and guides; null off DreamWeave and until the connection is built. */
 let windowSnapWiring: WindowSnapWiring | null = null;
 /** DreamWeave item hover popover (dreamweave/ui/itemPopover); null off DreamWeave, on the 1999 appraisal text, and until the HUD exists. */
@@ -10011,6 +10013,7 @@ async function main() {
     start: () => navSession?.feed.startNav(0) ?? false,
     stop: () => { navSession?.feed.stopNav(); },
     now: () => performance.now(),
+    tripRunning: () => agentTripRunning(),
   });
   const questsPinsPanel = new QuestsPinsPanel(document, document.body, {
     untrack: () => { questTrackerFeed.untrack(); },
@@ -20264,7 +20267,7 @@ async function main() {
         document.documentElement.dataset.dwAgentApi = 'exposed';
         const agentSurface = agentApi.surface();
         // The route follower (dreamweave/autoplay/agentTravel.ts) is part of the TEST surface only; the playtest executor drives it after a `/test navto`.
-        agentSurface.travel = makeAgentTravel({ api: agentApi, nav: () => navSession, log: (t) => console.log(`[AC:Agent] ${t}`) });
+        agentSurface.travel = makeAgentTravel({ api: agentApi, nav: () => navSession, publishRunning: (r) => { agentTripRunning = r; }, log: (t) => console.log(`[AC:Agent] ${t}`) });
         // The strict playtest's dialog policy (dreamweave/dialogPolicy.ts), also TEST surface only: the runner sets its rules once, the page answers
         // popups and Yes/No boxes at once on the agent tick, and `dwPopupSweep` is what the runner reads after each action.
         const dialogPolicy = createDialogPolicy({

@@ -98,6 +98,12 @@ export interface QuestDirectionsDeps {
   stop(): void;
   /** Milliseconds on any monotonic clock. */
   now(): number;
+  /**
+   * True while the route follower (autoplay/travelController.ts) is running a trip. The route it follows is the follower's, not Directions':
+   * while this holds, `sync` adopts no route and a cancel sends no Stop (the server answers a Stop with Cleared(Stopped), which the follower
+   * reads as the trip's failure).
+   */
+  tripRunning(): boolean;
 }
 
 /** After a Stop goes out, a quest route still held (or about to be answered) is not adopted again for this long. */
@@ -111,11 +117,12 @@ const ADOPT_BLACKOUT_MS = 2000;
  *
  * A quest route (indicator 0) that appears with no request behind it is ADOPTED rather than left ownerless: a Start whose answer came after
  * the wait ran out, or one the player typed as `/navto quest`. Adopting gives it the gold pin, the Directions button state and the legs.
- * Nothing is adopted just after our own Stop (the old route is still held until its Cleared arrives).
+ * Nothing is adopted just after our own Stop (the old route is still held until its Cleared arrives), nor while a trip runs (deps.tripRunning).
  */
 export class QuestDirections {
   version = 0;
-  private req: { questId: string; stepIndex: number; subIndex: number; sentMs: number; seen: boolean; stateAtSend: NavState } | null = null;
+  /** `started`: the Directions button sent this request's Start; false for a route only adopted. Only a started request may send Stop. */
+  private req: { questId: string; stepIndex: number; subIndex: number; sentMs: number; seen: boolean; stateAtSend: NavState; started: boolean } | null = null;
   private lastPin: TrackerPin | null = null;
   /** No adoption before this time (set when a Stop goes out): the secondary guard, for an answer to our own just-stopped Start. */
   private noAdoptUntil = 0;
@@ -145,13 +152,14 @@ export class QuestDirections {
     const sentMs = this.deps.now();
     const stateAtSend = this.deps.nav();
     if (!this.deps.start()) return; // nothing went out (a debounced repeat or a failed send): the button stays off
-    this.req = { questId, stepIndex, subIndex, sentMs, seen: false, stateAtSend };
+    this.req = { questId, stepIndex, subIndex, sentMs, seen: false, stateAtSend, started: true };
     this.version++;
   }
 
   /**
    * Ends Directions; `stopRoute` also sends Stop when the quest's route is held OR its Start has gone out and not been answered (the server's
-   * Pending or route for it is still on its way, and would otherwise run with nobody to follow it).
+   * Pending or route for it is still on its way, and would otherwise run with nobody to follow it). No Stop goes out while a trip runs (the
+   * route is the follower's) or for a request that only adopted a route someone else started; the held route is then just not adopted again.
    */
   cancel(stopRoute: boolean): void {
     const r = this.req;
@@ -161,9 +169,11 @@ export class QuestDirections {
     this.req = null;
     this.lastPin = null;
     this.version++;
-    if (stopRoute && (live || unanswered)) {
+    if (!stopRoute) return;
+    if (live) this.ignoreNav = this.deps.nav();
+    if (!r.started || this.deps.tripRunning()) return;
+    if (live || unanswered) {
       this.noAdoptUntil = this.deps.now() + ADOPT_BLACKOUT_MS;
-      if (live) this.ignoreNav = this.deps.nav();
       this.deps.stop();
     }
   }
@@ -196,8 +206,8 @@ export class QuestDirections {
   private adopt(questId: string, stepIndex: number, subIndex: number): void {
     if (questId === '' || stepIndex < 0) return;
     const nav = this.deps.nav();
-    if (!isQuestRoute(nav) || nav === this.ignoreNav || this.deps.now() < this.noAdoptUntil) return;
-    this.req = { questId, stepIndex, subIndex, sentMs: this.deps.now(), seen: true, stateAtSend: nav };
+    if (!isQuestRoute(nav) || nav === this.ignoreNav || this.deps.now() < this.noAdoptUntil || this.deps.tripRunning()) return;
+    this.req = { questId, stepIndex, subIndex, sentMs: this.deps.now(), seen: true, stateAtSend: nav, started: false };
     this.version++;
   }
 
