@@ -11256,6 +11256,7 @@ export class AgentApi {
     const leverDoorsMet = new Set<number>();
     // The lever-only doors the walk found no other doorway route round (the way to the goal ended at them): what a stuck end reports as `reason`.
     const leverBlocking = new Set<number>();
+    let gaveUp = false;
     const isOpenNow = (g: number): boolean => { const o = this.host.object(g); return !!o && o.physicsState !== undefined && (o.physicsState & PHYSICS_ETHEREAL) !== 0; };
     // A door on your storey (or the doorway's, `z`): its origin (the sill) within DOOR_STOREY_M. The Holtburg scriveners'
     // balcony door #7a9b3006 stands 3 m over the ground floor's doorways, and a 2D match sent Arcanist to Use it six
@@ -11706,6 +11707,15 @@ export class AgentApi {
       search = new PathSearch(probe, from, gl, { within: Math.max(1, within - 0.2), ...wideOpts, ...(jumps ? { jumps } : {}) });
       return true;
     };
+    // A lever door just met: it is what the walk stopped for only when a plan with it shut finds no doorway route to the goal (the plan is made now, not read
+    // later: the route shifts as doorways are passed). The lastLockedOnly the walk reads is left as it was.
+    const noteLeverBlock = (g: number, at?: { x: number; y: number; z: number }): void => {
+      const g2 = goal();
+      const saved = this.lastLockedOnly;
+      const rr = g2 ? this.planRoute(g2, goalLocal(), at ? [...shutNow(), at] : shutNow(), dropsFailed, true, noDropFirst) : [];
+      this.lastLockedOnly = saved;
+      if (!rr.length) leverBlocking.add(g);
+    };
     const planLegs = (): void => {
       refreshTargetReach();
       legs = [];
@@ -12077,11 +12087,9 @@ export class AgentApi {
       // Only when the walk stopped for that door: no other doorway route found round it, and not a timeout or a hit (a lever door the walk went
       // round, then an unrelated stop, is no reason to pull levers).
       if (!r.ok && !r.attacked && !r.aggro && !r.reason && !/^timed out /.test(r.message)) {
-        // The doors that left no other doorway route; and, when no route is held at the end, any lever door met on the way (the one a refused Use gave up on,
-        // or one standing on the straight line to the goal): the walk had no way round them.
-        const blocking = new Set(leverBlocking);
-        if (!route.length) for (const g of leverDoorsMet) blocking.add(g);
-        const lever = [...blocking].filter((g) => !isOpenNow(g));
+        // Only the doors a plan found no other doorway route round when they were met (leverBlocking, filled where a lever door is met), and never a stop
+        // the caller chose (its giveUp): the route held at the end says nothing, it is shifted as doorways are passed.
+        const lever = gaveUp ? [] : [...leverBlocking].filter((g) => !isOpenNow(g));
         if (lever.length) r = { ...r, reason: { kind: 'lever-only', doors: lever.map((g) => ({ guid: g, name: this.nameOf(g) })) } satisfies WalkStopReason };
       }
       return notes.length ? { ...r, message: `${r.message}\n  ${notes.join('\n  ')}` } : r;
@@ -12406,7 +12414,7 @@ export class AgentApi {
       }
       if (opts.giveUp && !jumping) {
         const why = opts.giveUp();
-        if (why) { release(); this.trace(`walk: giving up: ${why}`); return { ok: false, message: `stopped ${d.toFixed(1)} m short: ${why}${featText()}` }; }
+        if (why) { release(); gaveUp = true; this.trace(`walk: giving up: ${why}`); return { ok: false, message: `stopped ${d.toFixed(1)} m short: ${why}${featText()}` }; }
       }
       if (opts.stayWith) {
         // With a fellow: stand and wait while they are more than stayWithin BEHIND (farther from where you're going
@@ -13081,6 +13089,7 @@ export class AgentApi {
           this.doorsRefusedByHand.add(used.guid >>> 0);
           leverDoorsMet.add(used.guid);
           doorsShut.push({ ...toGlobal(used.cell, used.x, used.y), z: used.z, guid: used.guid });
+          noteLeverBlock(used.guid);
           this.trace(`walk: ${used.name} #${used.guid.toString(16)} won't open by hand (a lever or switch opens it); routing round it`);
         } else if (used && used.cell && used.physicsState !== undefined && !isOpen) {
           // The 1999 server says nothing for a locked door, only its sound (ac1999 Door.cpp): a door that stayed
@@ -13462,7 +13471,7 @@ export class AgentApi {
             .map((o) => ({ o, p: doorPos(o, me) }))
             .filter((dd) => (outdoors ? segmentDistance(dd.p, me.g, gl) < 6 : doorOnTheWay(dd.p, me.g, aimNow, route)));
           // A shut door on the way that no hand opens: not one to walk to and use; the answer names it and its levers.
-          for (const dd of onTheWay) if (dd.o.notByHand) leverDoorsMet.add(dd.o.guid);
+          for (const dd of onTheWay) if (dd.o.notByHand) { leverDoorsMet.add(dd.o.guid); noteLeverBlock(dd.o.guid, { x: dd.p.x, y: dd.p.y, z: me.s.z + dd.o.dz }); }
           const door = onTheWay.filter((dd) => !dd.o.notByHand)
             .sort((a, b) => Math.hypot(a.p.x - aimNow.x, a.p.y - aimNow.y) - Math.hypot(b.p.x - aimNow.x, b.p.y - aimNow.y))[0];
           // Every untried door on the way gets its turn: the way on can be past a second or third one (Holtburg

@@ -462,20 +462,24 @@ describe('travel: one path owner', () => {
       };
       host.me.x = 70; host.me.y = 40;
       host.add({ guid: 0x70145013, name: 'Door', objectDescFlags: 0x1000, physicsState: 0, useability: USEABLE_NO, x: 75.8, y: 40 });
-      host.add({ guid: 0x8000004a, name: 'Door', objectDescFlags: 0x1000, physicsState: 0, x: 84.2, y: 40 });
+      const eastDoor = host.add({ guid: 0x8000004a, name: 'Door', objectDescFlags: 0x1000, physicsState: 0, x: 84.2, y: 40 });
       host.add({ guid: 0x8000004b, name: 'Skeleton Warrior', itemType: 0x10, cell: 0xa9b40105, x: 80, y: 40 });
       host.route = ((_fc: number, _f: unknown, _tc: number, to: { x: number; y: number; z: number }, opts?: { closed?: Array<{ x: number; y: number; z: number }> }) => {
         const westShut = opts?.closed?.some((c) => Math.hypot(c.x - 76.5, c.y - 40) <= 2.5);
         return westShut ? [{ x: 85, y: 40, z: 94 }, { x: 83.5, y: 40, z: 94 }, to] : [{ x: 76.5, y: 40, z: 94 }, to];
       }) as typeof host.route;
+      const use = host.use;
+      host.use = (g: number) => { if (g === eastDoor.guid) { eastOpen = true; eastDoor.physicsState = 0x4; } return use(g); };
       const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
-      const t0 = host.t;
-      // An unrelated stop: the caller gives up (the host's own progress watch) while the walk routes round the lever door.
-      const p = api.walkTo('Skeleton Warrior', { within: 1.5, giveUp: () => (host.t - t0 > 3000 ? 'no nearer the goal (host watch)' : null) });
+      // An unrelated stop: the caller gives up (the host's own progress watch) after the walk went round by the east doorway, when the route held is
+      // empty or shifted on (a route read at the end said "no route" and attached the lever door).
+      const p = api.walkTo('Skeleton Warrior', { within: 1.5, giveUp: () => (eastOpen && host.me.x < 83 ? 'no nearer the goal (host watch)' : null) });
       run(api, host, 30_000);
       const r = await p;
       expect(log.mock.calls.some((c) => /won't open by hand \(a lever or switch opens it\); routing round it/.test(String(c[0]))), 'the lever door was met and routed round (the path under test ran)').toBe(true);
+      expect(host.sent, 'the walk went through the east doorway').toContain('use 8000004a');
       expect(r.ok).toBe(false);
+      expect(r.message, 'the stop was the host\'s giveUp, past the east doorway').toMatch(/^stopped [\d.]+ m short: no nearer the goal \(host watch\)/);
       expect(r.reason, `a stop that is not the lever door carries no lever-only reason (${r.message.split('\n')[0]})`).toBeUndefined();
     });
   });
