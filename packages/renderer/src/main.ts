@@ -19336,6 +19336,7 @@ async function main() {
           const ids = (f: { attr1: number; attr2: number }): number[] => [f.attr1, f.attr2].filter((a) => a > 0);
           return { health: ids(t.maxHealth), stamina: ids(t.maxStamina), mana: ids(t.maxMana) };
         },
+        petOwner: (guid: number) => serverObjectManager?.getObject(guid)?.petOwner ?? 0,
         lineOfFire: apSpans.wrap('ap:lof', (guid: number) => serverObjectManager?.lineOfFire(guid) ?? null),
         lineOfFireOpenSpot: apSpans.wrap('ap:lof', (guid: number) => serverObjectManager?.openLineSpot(guid) ?? null),
         lineOfFireFrom: apSpans.wrap('ap:lof', (guid: number, from: number) => serverObjectManager?.lineOfFireFrom(guid, from) ?? null),

@@ -1125,6 +1125,27 @@ export class RoutineEngine {
   private note(s: string, wallMs = Date.now()): void {
     this.log.push(`${new Date(wallMs).toISOString().slice(11, 19)} ${s}`);
     if (this.log.length > 60) this.log.shift();
+    // The routine's own log is not in the play trace a playtest saves: Auto Fight went 83 s with no trace line at all (TrainingAcademy a2,
+    // 2026-12-17) and what the macro was doing (not engaging, holding, set aside) was only here. Mirrored, one line per note.
+    this.traceNote(s);
+  }
+
+  /** Mirrored notes: at most TRACE_NOTES_PER_S a second, a note equal to the last one is not repeated, and what an expression echoes stays out. */
+  static readonly TRACE_NOTES_PER_S = 4;
+  private traceWindowAt = -Infinity;
+  private traceWindowN = 0;
+  private traceDropped = 0;
+  private traceLastNote = '';
+  private traceNote(s: string): void {
+    if (s.startsWith('echo:') || s === this.traceLastNote) return;
+    const t = this.now();
+    if (t - this.traceWindowAt >= 1000) { this.traceWindowAt = t; this.traceWindowN = 0; }
+    if (this.traceWindowN >= RoutineEngine.TRACE_NOTES_PER_S) { this.traceDropped++; return; }
+    this.traceWindowN++;
+    this.traceLastNote = s;
+    const dropped = this.traceDropped;
+    this.traceDropped = 0;
+    this.api.traceNote(`routine: ${s}${dropped ? ` (+${dropped} notes not mirrored in the second before)` : ''}`);
   }
 
   /**

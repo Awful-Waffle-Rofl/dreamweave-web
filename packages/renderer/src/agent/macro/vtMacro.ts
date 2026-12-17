@@ -517,6 +517,10 @@ export class VtMacro {
   private readonly approach = new ApproachWatch(() => this.now());
   /** When the approach check last wrote its line to the play log (this.now()). */
   private approachTraceAt = -Infinity;
+  /** When the approach watch's "skipped, and why" line was last written to the play log (this.now()). */
+  private approachSkipAt = -Infinity;
+  /** The same for the "not among the monsters in view" line: its own timer, so the two skip lines do not hide each other. */
+  private approachSkipViewAt = -Infinity;
   /**
    * An approach stalled for APPROACH_STALL_MS (an NPC or a wall on the server's straight run-up): the attack is broken off and the next step of
    * the ladder taken (approachWatch.ts APPROACH_LADDER): a step aside either way, the walk planner's way round, and last the target set aside
@@ -1575,8 +1579,12 @@ export class VtMacro {
             }
             // DreamWeave fork, auto-play (approachWatch.ts): no nearer, no blow and no health change for a while on a melee run-up.
             // Not while the attack's own walk round something is running (AgentApi.attack): the body is walking, and the order is not broken off under it.
+            // Said when it is skipped and why, every 5 s: an order that sat for 83 s with no approach line (TrainingAcademy a2, 2026-12-17) left no sign of which rule held the watch off.
+            const watchSkip = !sticky ? 'sticky target is off' : !this.fightsMelee(stance) ? `not a melee stance (${stance})` : this.api.attackDetouring ? 'the attack\'s own walk round something is running' : null;
+            if (watchSkip && this.now() - this.approachSkipAt >= 5000) { this.approachSkipAt = this.now(); this.api.traceNote(`approach watch skipped for #${c.target.toString(16)}: ${watchSkip}`); }
             if (sticky && this.fightsMelee(stance) && !this.api.attackDetouring) {
               const ob = this.api.look({ radius: Math.max(range, 60), max: MONSTER_LOOK_MAX }).nearby.find((x) => x.guid === c.target);
+              if (!ob && this.now() - this.approachSkipViewAt >= 5000) { this.approachSkipViewAt = this.now(); this.api.traceNote(`approach watch skipped for #${c.target.toString(16)}: it is not among the monsters in view`); }
               if (ob) {
                 const blowT = this.blowAt.get(c.target);
                 const at = this.api.selfGlobal();
