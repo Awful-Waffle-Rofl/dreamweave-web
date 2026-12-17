@@ -65,12 +65,23 @@ export const SAME_STOREY_M = 3;
  * only doorway (11556), a locked door whose key lies about (11417), a door, stamina, a dialog or a bad step are not, and a hop is a teleport.
  */
 export const HOPPABLE = /no way out of here on foot|no way on foot|no nearer the goal|no doorway, stair or ramp|went round in circles/i;
-export const NOT_HOPPABLE = /stands in the doorway|\bA .{1,60} lies \d+ m away/;
+/**
+ * A walk that stalled with creatures beside is not a topology cut: bodies hem a walk in, a portal does not get round them, and it can take the body out of
+ * the place (StoneTool a1/a2, 2026-12-17: three Tumerok Officers 1.1-2.1 m round, "no nearer the goal", and the nearest portal left the dungeon).
+ * noProgress() and the walk's own hemmed-in answer both say "creatures beside" / "hemmed in" when creatures within BODY_NEAR_M stand round the body.
+ */
+export const NOT_HOPPABLE = /stands in the doorway|\bA .{1,60} lies \d+ m away|creatures beside|hemmed in/;
+/** Creatures within this of the body when a walk stalls are what holds it (AgentApi's stall trace lists the same radius). */
+export const BODY_NEAR_M = 2.5;
+/** How many hemming monsters one walk step fights before it hands back stuck. */
+export const HEMMED_FIGHTS_MAX = 4;
+/** The longest one fight with a hemming monster is waited for (ms). */
+export const HEMMED_FIGHT_MS = 60_000;
 /** A portal that leaves the place (the dungeon's own way out) is never a hop. */
 export const LEAVES_PLACE = /\b(exit|leave|return|recall|town)\b/i;
 
 /** What walkTo answers, as far as this host reads it: `teleported` (a portal or other forced move ended the walk; ok) and `reason` (a door the walk stopped at). */
-type WalkAnswer = { ok: boolean; message: string; attacked?: boolean; aggro?: boolean; teleported?: boolean; viaPortalSpace?: boolean; reason?: WalkStopReason };
+type WalkAnswer = { ok: boolean; message: string; hemmedBy?: Array<{ guid: number; name: string; dist: number }>; attacked?: boolean; aggro?: boolean; teleported?: boolean; viaPortalSpace?: boolean; reason?: WalkStopReason };
 
 const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
 
@@ -122,7 +133,10 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
       if (!indoor || !m) return null;
       const d = Math.hypot(m.x - point.x, m.y - point.y, m.z - point.z);
       if (d < best - NO_PROGRESS_M) { best = d; bestAt = now(); }
-      return now() - bestAt > NO_PROGRESS_MS ? `no nearer the goal in ${Math.round(NO_PROGRESS_MS / 1000)} s (${d.toFixed(0)} m off, stuck)` : null;
+      if (now() - bestAt <= NO_PROGRESS_MS) return null;
+      // Creatures within reach of the body: what the walk's stall trace lists as "beside". They, not the map, may be what holds it.
+      const beside = api.nearby(BODY_NEAR_M).filter((o) => o.kind === 'monster' || o.kind === 'npc' || o.kind === 'player' || o.kind === 'vendor' ).filter((o) => !o.dying);
+      return `no nearer the goal in ${Math.round(NO_PROGRESS_MS / 1000)} s (${d.toFixed(0)} m off, stuck${beside.length ? `; creatures beside: ${beside.map((o) => `${o.name} ${o.dist.toFixed(1)} m`).join(', ')}` : ''})`;
     };
     // One path owner: walkTo. It plans doorways, opens closed doors, searches round walls and keeps out of portal and NPC disks, and it has its
     // own stall rules (re-plan, door, give up). Nothing is planned or sidestepped on top of it (2026-12-17 live run: a detour pre-plan took over
@@ -230,11 +244,33 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
     return used > 0 || tooLate ? { result: 'stuck', message: `${last} (after ${used} portal hop${used === 1 ? '' : 's'})` } : null;
   }
 
+  /**
+   * A walk that monsters hem in (they stand there, attacking or not): fight the nearest of them through the agent's attack (the order the Auto Fight
+   * macro sends), wait for its death or loss, and walk again. Only monsters the walk named (AgentApi's hemmedBy: kind `monster`, not NPCs, vendors or
+   * players), and only those the server allows an attack on.
+   */
+  async function walkThroughHemmers(a: WalkAction, ctl: ActionControl, first: WalkAnswer): Promise<WalkAnswer> {
+    let r = first;
+    for (let fights = 0; fights < HEMMED_FIGHTS_MAX && !r.ok && r.hemmedBy?.length && ctl.alive(); fights++) {
+      const foe = r.hemmedBy[0]!;
+      const mark = api.currentSeq();
+      const sent = api.attack(foe.guid, { far: true });
+      if (!sent.ok) break;
+      const over = (): boolean => api.eventsSince(mark).some((e) => (e.type === 'target-died' || e.type === 'target-lost') && e.guid === foe.guid || e.type === 'death');
+      const done = await until(ctl, over, HEMMED_FIGHT_MS);
+      if (!done) { api.stopAttacking(); break; }
+      if (api.eventsSince(mark).some((e) => e.type === 'death')) break;
+      r = await walkRequest(a.point, a.within, a.indoor, a.distanceM, ctl);
+    }
+    return r;
+  }
+
   return {
     position: me,
 
     async walk(a: WalkAction, ctl: ActionControl): Promise<HostResult> {
-      const r = await walkRequest(a.point, a.within, a.indoor, a.distanceM, ctl);
+      let r = await walkRequest(a.point, a.within, a.indoor, a.distanceM, ctl);
+      if (!r.ok && r.hemmedBy?.length && !r.attacked && !r.aggro) r = await walkThroughHemmers(a, ctl, r);
       if (!r.ok && a.indoor && !r.attacked && !r.aggro && HOPPABLE.test(r.message) && !NOT_HOPPABLE.test(r.message) && ctl.alive()) {
         const hopped = await walkViaPortals(a, ctl, r.message);
         if (hopped) return hopped;

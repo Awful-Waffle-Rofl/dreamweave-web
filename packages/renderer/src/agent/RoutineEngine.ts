@@ -1125,6 +1125,9 @@ export class RoutineEngine {
   private note(s: string, wallMs = Date.now()): void {
     this.log.push(`${new Date(wallMs).toISOString().slice(11, 19)} ${s}`);
     if (this.log.length > 60) this.log.shift();
+    // The routine's own log is not in the play trace a playtest saves: Auto Fight went 83 s with no trace line at all (TrainingAcademy a2,
+    // 2026-12-17) and what the macro was doing (not engaging, holding, set aside) was only here. Mirrored, one line per note.
+    this.api.traceNote(`routine: ${s}`);
   }
 
   /**

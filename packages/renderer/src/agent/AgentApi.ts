@@ -10752,7 +10752,7 @@ export class AgentApi {
   /** A walk to a cell of a landblock not loaded at the start gives up this near the landblock's middle if it still isn't. */
   static readonly CELL_LOAD_NEAR_M = 40;
 
-  walkTo(target: number | string, opts: WalkOptions = {}): Promise<AgentResult & { attacked?: boolean; aggro?: boolean; teleported?: boolean; viaPortalSpace?: boolean; reason?: WalkStopReason }> {
+  walkTo(target: number | string, opts: WalkOptions = {}): Promise<AgentResult & { attacked?: boolean; aggro?: boolean; hemmedBy?: Array<{ guid: number; name: string; dist: number }>; teleported?: boolean; viaPortalSpace?: boolean; reason?: WalkStopReason }> {
     // A fellow out of your sight (a dungeon shows you only the rooms in sight of yours): to where they were last seen.
     if (!opts.lastSeenAt && !opts.follow) {
       const seen = this.fellowLastSeen(target);
@@ -13738,7 +13738,11 @@ export class AgentApi {
       }
       {
         const p = probe?.({ x: me.g.x, y: me.g.y, z: me.s.z }, aim);
-        const close = this.nearby(2.5).filter((o) => o.kind === 'monster' || o.kind === 'npc' || o.kind === 'player' || o.kind === 'vendor').map((o) => `${o.name} ${o.dist.toFixed(1)} m ${compassPoint(o.bearing)}`);
+        const closeObjs = this.nearby(2.5).filter((o) => o.kind === 'monster' || o.kind === 'npc' || o.kind === 'player' || o.kind === 'vendor');
+        // What hems the body in: not the walk's own goal (a walk up to an NPC ends beside it by design).
+        const hem = underAttack ? closeObjs : closeObjs.filter((o) => o.guid !== targetGuid);
+        const hemText = hem.map((o) => `${o.name} ${o.dist.toFixed(1)} m ${compassPoint(o.bearing)}`);
+        const close = closeObjs.map((o) => `${o.name} ${o.dist.toFixed(1)} m ${compassPoint(o.bearing)}`);
         this.trace(`walk stall ${stalls} at (${me.g.x.toFixed(1)}, ${me.g.y.toFixed(1)}, z ${me.s.z.toFixed(2)}) cell 0x${(me.s.cell >>> 0).toString(16)} aiming (${aim.x.toFixed(1)}, ${aim.y.toFixed(1)}); probe ends ${p ? `(${p.x.toFixed(1)}, ${p.y.toFixed(1)}, z ${p.z.toFixed(2)})` : 'no floor'}; ${legs.length} leg(s), ${route.length} doorway(s)${close.length ? `; beside: ${close.join(', ')}` : ''}`);
         // At a doorway left out as blocked: it isn't (you stand in it), so the doorway route through it again.
         const back = !follow && !doorDetour ? reopenReached({ x: me.g.x, y: me.g.y, z: me.s.z }) : null;
@@ -13774,8 +13778,10 @@ export class AgentApi {
           return null;
         }
         // Hemmed in: creatures block a body as walls do (CPhysicsObj::FindObjCollisions; the walk's probe leaves them out,
-        // since they move). Under attack, say who stands in the way and where it's open, rather than shuffling on.
-        if (underAttack && close.length && stalls >= 2) {
+        // since they move). Under attack, say who stands in the way and where it's open, rather than shuffling on. Not under attack too: monsters
+        // that only stand there hem a body in as much as ones that hit (StoneTool a1/a2, 2026-12-17: three Tumerok Officers 1.1-2.1 m round, none
+        // attacking, four stalls and a give-up), so the way round is tried for any creature, and the end of it names the monsters for the caller.
+        if (hem.length && stalls >= 2) {
           // Round them, as a player sidesteps a monster in the doorway: the open direction nearest the way on that no
           // creature stands in. Standing still while they close in is how the pack body-blocked Jake short of a portal
           // (prod, 2026-10-12).
@@ -13787,12 +13793,13 @@ export class AgentApi {
             search = null;
             stalls = 1;
             best = Infinity; bestAt = now; prev = null;
-            this.trace(`walk: hemmed in by ${close.join(', ')}; stepping ${side.dir} round them (try ${aroundTries})`);
-            this.push('chat', `(system) [Agent] hemmed in by ${close.join(', ')}: stepping ${side.dir} to get round them`);
+            this.trace(`walk: hemmed in by ${hemText.join(', ')}; stepping ${side.dir} round them (try ${aroundTries})`);
+            this.push('chat', `(system) [Agent] hemmed in by ${hemText.join(', ')}: stepping ${side.dir} to get round them`);
             return null;
           }
           release();
-          return { ok: false, attacked: true, message: `stopped ${d.toFixed(1)} m short: hemmed in, ${close.join(', ')} in the way (creatures block your body as walls do)${aroundTries ? `; tried ${aroundTries} way${aroundTries === 1 ? '' : 's'} round them` : '; no open way round them'}. Open ways from here: ${this.openWays(probe, { x: me.g.x, y: me.g.y, z: me.s.z })}${featText()}` };
+          const hemmedBy = underAttack ? [] : hem.filter((o) => o.kind === 'monster' && !o.dying).sort((a, b) => a.dist - b.dist).map((o) => ({ guid: o.guid, name: o.name, dist: o.dist }));
+          return { ok: false, ...(underAttack ? { attacked: true } : hemmedBy.length ? { hemmedBy } : {}), message: `stopped ${d.toFixed(1)} m short: hemmed in, ${hemText.join(', ')} in the way (creatures block your body as walls do)${aroundTries ? `; tried ${aroundTries} way${aroundTries === 1 ? '' : 's'} round them` : '; no open way round them'}. Open ways from here: ${this.openWays(probe, { x: me.g.x, y: me.g.y, z: me.s.z })}${featText()}` };
         }
       }
       if (stalls > 5) {
@@ -14960,6 +14967,9 @@ export class AgentApi {
   /** The planner keeps this much more clear of a body than the walk planner's own NPC disks do: a leg is walked by steering, which cuts a corner by a few centimetres. */
   static readonly DETOUR_MARGIN_M = 0.25;
 
+  /** How near a detour leg's walk ends to its waypoint (walkTo's own floor for `within` is 0.5 m); a waypoint nearer than this is already reached. */
+  static readonly DETOUR_LEG_WITHIN_M = 0.8;
+
   /** The most detour legs one detourTo walks before it hands back (each is a replan: a new obstacle on the way is found at the next one). */
   static readonly DETOUR_MAX_LEGS = 6;
 
@@ -14984,11 +14994,15 @@ export class AgentApi {
       if (plan.kind === 'direct') return { result: 'direct', legs, message: legs ? `round ${legs} leg(s), the way is open` : 'nothing in the way' };
       if (plan.kind === 'none') return { result: 'none', legs, message: `blocked by ${blockersText(plan)} and no way round was found` };
       if (legs === AgentApi.DETOUR_MAX_LEGS) break;
-      const wp = plan.waypoints[0]!;
+      // The first waypoint a walk can still walk to: walkTo ends a leg `within` (DETOUR_LEG_WITHIN_M) of its point, so a waypoint
+      // nearer than that is already reached, and walking to it ends at once (the planner then names the same one again: the 2026-12-17
+      // TrainingAcademy detour ran its six legs at one point 0.7 m away, the other waypoints never walked). The next one is the leg.
+      const wpIdx = plan.waypoints.findIndex((w) => Math.hypot(w.x - me.g.x, w.y - me.g.y) > AgentApi.DETOUR_LEG_WITHIN_M);
+      if (wpIdx < 0) return { result: 'failed', legs, message: `at the plan's last waypoint (within ${AgentApi.DETOUR_LEG_WITHIN_M} m of each of its ${plan.waypoints.length}) and the way is not open yet` };
+      const wp = plan.waypoints[wpIdx]!;
       const d = Math.hypot(wp.x - me.g.x, wp.y - me.g.y);
-      if (d < 0.6) { legs++; continue; }
-      this.trace(`detour: ${blockersText(plan)} on the way; leg ${legs + 1} to (${wp.x.toFixed(1)}, ${wp.y.toFixed(1)}), ${plan.waypoints.length} waypoint(s)`);
-      const r = await this.walkTo(`${d.toFixed(2)}m ${Math.round(bearing(me.g, wp))}°`, { within: 0.8, timeoutMs: opts.legTimeoutMs ?? 15_000, stopWhenAttacked: false, ...opts.walk });
+      this.trace(`detour: ${blockersText(plan)} on the way; leg ${legs + 1} to (${wp.x.toFixed(1)}, ${wp.y.toFixed(1)}), waypoint ${wpIdx + 1} of ${plan.waypoints.length}`);
+      const r = await this.walkTo(`${d.toFixed(2)}m ${Math.round(bearing(me.g, wp))}°`, { within: AgentApi.DETOUR_LEG_WITHIN_M, timeoutMs: opts.legTimeoutMs ?? 15_000, stopWhenAttacked: false, ...opts.walk });
       if (!r.ok) return { result: 'failed', legs: legs + 1, message: r.message.split('\n')[0] ?? '', ...(r.attacked ? { attacked: true } : {}), ...(r.aggro ? { aggro: true } : {}) };
     }
     return { result: 'failed', legs, message: `still blocked after ${AgentApi.DETOUR_MAX_LEGS} detour legs` };
@@ -16020,6 +16034,7 @@ export class AgentApi {
     // Not when the server swings from here (swingsFromHere): a doorway route to a monster on a step-down 2 m off walked the drop.
     if (o && o.cell && !this.swingsFromHere(guid) && (far || portalInWay || this.planRoute(toGlobal(o.cell, o.x, o.y), o).length || this.straightStopsShort(o, 2.5))) {
       // Attacked on the way: stop walking and fight (the server's own approach closes the rest).
+      this.trace(`attack ${name} #${guid.toString(16)}: running up first (${far ? 'far' : portalInWay ? 'a portal on the line' : 'doorways or a straight line that stops short'}), then attacking`);
       void this.runUpTo(guid, { within: 2.5, timeoutMs: 90_000, dropLeavesFellows: true, ...(opts.drop ? { drop: true } : {}) }).then((r) => {
         if ((r.ok || r.attacked) && this.attackTarget === guid && !this.inSight(guid) && !this.host.isDying(guid)) {
           // At its last-seen spot after the client let it go on the way, and it isn't in sight there: a corpse of it there
@@ -16047,7 +16062,7 @@ export class AgentApi {
     // player's charge no progress give-up). Look first (localPlanner.ts), and walk round what stands on the line before the request goes out.
     const goalNow = (): { x: number; y: number; z: number } | null => this.objectGlobal(guid);
     // The same target asked for again while its walk round is still under way (the macro re-sends an order): the detour goes on, no second one starts.
-    if (this.attackDetourGuid === guid && this.attackTarget === guid) return { ok: true, message: `still going round what stands between you and ${name} (#${guid.toString(16)}), then attacking` };
+    if (this.attackDetourGuid === guid && this.attackTarget === guid) { this.trace(`attack ${name} #${guid.toString(16)}: its walk round is still under way; no new order sent`); return { ok: true, message: `still going round what stands between you and ${name} (#${guid.toString(16)}), then attacking` }; }
     this.attackDetourGuid = 0;
     const g0 = goalNow();
     const plan0 = g0 ? this.planLocalTo(g0, { within: AgentApi.APPROACH_RETRY_WITHIN_M, exclude: guid, goalBodies: 'obstacles' }) : null;
