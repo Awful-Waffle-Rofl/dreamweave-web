@@ -134,7 +134,12 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
     for (let attempt = 0; attempt < 5 && ctl.alive(); attempt++) {
       const left = deadline - now();
       if (left <= 1000) break;
-      const detour = await api.detourTo?.(() => ({ x: point.x, y: point.y, ...(indoor ? { z: point.z } : {}) }), { within, alive: () => ctl.alive() });
+      // The detour's legs are walks of the route's own kind: past attackers or stopping at them, as the final walk does (runPastAttackers).
+      const detour = await api.detourTo?.(() => ({ x: point.x, y: point.y, ...(indoor ? { z: point.z } : {}) }), {
+        within, alive: () => ctl.alive(),
+        walk: opts.runPastAttackers ? { flee: true, stopOnAggro: false, walkThroughHits: true } : { stopWhenAttacked: true, stopOnAggro: true },
+      });
+      if (detour && (detour.attacked || detour.aggro)) return { ok: false, message: detour.message, ...(detour.attacked ? { attacked: true } : {}), ...(detour.aggro ? { aggro: true } : {}) };
       if (detour && detour.result === 'failed' && !ctl.alive()) break;
       held.step = null;
       last = await api.walkTo(mapCoordsText(point), {

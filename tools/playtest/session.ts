@@ -68,12 +68,13 @@ function daemonAttachDiagnostics(cdp: string, own: Page, notes: string[]): Promi
 export const agentAnswer = (o: { text: string; isError?: boolean; targetGone?: boolean }, goneIsOk = false): { ok: boolean; text: string } => ({ ok: !o.isError && (goneIsOk || !o.targetGone), text: o.text });
 
 /** ac_autoplay's output as the AgentPort answer: `ok` follows the tool (a refused start, an unreachable page), the rest is the page's own `data`. */
-export const autoplayAnswer = (o: { text: string; isError?: boolean; data?: Record<string, unknown> }): { ok: boolean; stopReason?: string; targetDied?: number; message?: string } => {
+export const autoplayAnswer = (o: { text: string; isError?: boolean; data?: Record<string, unknown> }): { ok: boolean; stopReason?: string; targetDied?: number; blows?: number; message?: string } => {
   const d = o.data ?? {};
   return {
     ok: !o.isError && d.ok !== false,
     ...(typeof d.stopReason === 'string' ? { stopReason: d.stopReason } : {}),
     ...(typeof d.targetDied === 'number' ? { targetDied: d.targetDied } : {}),
+    ...(typeof d.blows === 'number' ? { blows: d.blows } : {}),
     message: o.text,
   };
 };

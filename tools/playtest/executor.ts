@@ -843,7 +843,7 @@ class Attempt implements AttemptApi {
   }
 
   /** Auto Fight through the agent port. A reply that is a lost daemon aborts the batch, like every other agent call. */
-  private autoplayCall(o: { attack: boolean; nav: boolean; questTarget?: Array<string | number> }): Promise<{ ok: boolean; text: string; stopReason?: string; targetDied?: number; message?: string }> {
+  private autoplayCall(o: { attack: boolean; nav: boolean; questTarget?: Array<string | number> }): Promise<{ ok: boolean; text: string; stopReason?: string; targetDied?: number; blows?: number; message?: string }> {
     return this.agentCall(async () => { const r = await this.ports.agent.autoplay(o); return { ...r, text: r.message ?? '' }; });
   }
 
@@ -909,6 +909,7 @@ class Attempt implements AttemptApi {
     const start = async (doing: string): Promise<void> => {
       const r = await this.autoplayCall(opts());
       tally.reading(r.targetDied);
+      progress.blows(this.now(), r.blows);
       if (!r.ok) throw this.autoFightFailure(label, r, doing);
     };
     const pause = async (): Promise<void> => {
@@ -957,6 +958,7 @@ class Attempt implements AttemptApi {
           lastStatus = this.now();
           const r = await this.autoplayCall(opts()); // the same options while it runs: its stop reason and kill count, no change
           tally.reading(r.targetDied);
+          progress.blows(this.now(), r.blows);
           if (!r.ok) throw this.autoFightFailure(label, r, 'during the fight');
         }
         if (loot === null && tally.kills >= want) { this.note(rec, `${describeAction(a)} => ${tally.kills} kill(s)`); return; }
@@ -976,6 +978,7 @@ class Attempt implements AttemptApi {
           this.note(rec, `nothing engaged within ${FIGHT_ENGAGE_MS / 1000} s: Auto Fight now Attack plus Nav`);
           const r = await this.autoplayCall(opts());
           tally.reading(r.targetDied);
+          progress.blows(this.now(), r.blows);
           if (!r.ok) throw this.autoFightFailure(label, r, 'when escalating to Attack plus Nav');
           lastEngaged = this.now();
         }

@@ -14767,17 +14767,33 @@ export class AgentApi {
       if (Math.abs(o.z - me.s.z) >= AgentApi.DOOR_STOREY_M) continue;
       const g = toGlobal(o.cell, o.x, o.y);
       if (Math.hypot(g.x - me.g.x, g.y - me.g.y) > AgentApi.NPC_SCAN_M) continue;
-      out.push({ x: g.x, y: g.y, z: o.z, r: (this.host.objectReach?.(o.guid) || AgentApi.NPC_BODY_M) + AgentApi.NPC_CLEAR_M + AgentApi.DETOUR_MARGIN_M, span: AgentApi.DOOR_STOREY_M, guid: o.guid, label: o.name });
+      out.push({ x: g.x, y: g.y, z: o.z, r: (this.host.objectReach?.(o.guid) || AgentApi.NPC_BODY_M) + AgentApi.NPC_CLEAR_M + AgentApi.DETOUR_MARGIN_M, span: AgentApi.DOOR_STOREY_M, guid: o.guid, label: o.name, ...(kind === 'npc' || kind === 'vendor' ? { fixed: true } : {}) });
     }
     return out;
   }
 
   /** The local planner's plan from where you stand to `goal` (localPlanner.ts planLocal), over the client's collision and the creatures in view. */
-  planLocalTo(goal: { x: number; y: number; z?: number }, opts: { within?: number; exclude?: number } = {}): LocalPlan {
+  planLocalTo(goal: { x: number; y: number; z?: number }, opts: { within?: number; exclude?: number; goalBodies?: 'own' | 'obstacles' } = {}): LocalPlan {
     const me = this.liveMe();
     if (!me) return { kind: 'direct' };
-    return planLocal({ probe: this.host.navProbe?.bind(this.host), from: { x: me.g.x, y: me.g.y, z: me.s.z }, goal, bodies: this.creatureBodies(opts.exclude ?? 0), ...(opts.within !== undefined ? { within: opts.within } : {}) });
+    return planLocal({ probe: this.host.navProbe?.bind(this.host), from: { x: me.g.x, y: me.g.y, z: me.s.z }, goal, bodies: this.creatureBodies(opts.exclude ?? 0), ...(opts.within !== undefined ? { within: opts.within } : {}), ...(opts.goalBodies !== undefined ? { goalBodies: opts.goalBodies } : {}) });
   }
+
+  /** Where you stand (global metres); null before the first position. */
+  selfGlobal(): { x: number; y: number } | null {
+    const me = this.liveMe();
+    return me ? { x: me.g.x, y: me.g.y } : null;
+  }
+
+  /**
+   * How far from `guid`'s origin a melee swing lands (m): its own reach plus yours plus the server's MeleeDistance (0.6 m). A target this near is
+   * not an approach that has stalled: the run-up is over, and misses or an evade explain a fight that is not going its way.
+   */
+  meleeReachM(guid: number): number { return (this.host.objectReach?.(guid) || AgentApi.NPC_BODY_M) + AgentApi.NPC_BODY_M + 0.6; }
+
+  /** True while attack()'s own walk round something runs, before the first swing (the macro's approach watch leaves the order alone then). */
+  get attackDetouring(): boolean { return this.attackDetourGuid !== 0; }
+  private attackDetourGuid = 0;
 
   /** Where an object in view stands (global metres, its floor height); null when it is not in the client's world. */
   objectGlobal(guid: number): { x: number; y: number; z: number } | null {
@@ -14799,14 +14815,18 @@ export class AgentApi {
    * (walkTo's own planner and stall rules run in each); the final straight walk is the caller's. `direct`: nothing in the way now (the caller
    * walks or attacks); `none`: blocked and no way found; `failed`: a leg did not get there.
    */
-  async detourTo(goal: () => { x: number; y: number; z?: number } | null, opts: { within?: number; exclude?: number; legTimeoutMs?: number; alive?: () => boolean } = {}): Promise<{ result: 'direct' | 'none' | 'failed'; legs: number; message: string }> {
+  async detourTo(goal: () => { x: number; y: number; z?: number } | null, opts: {
+    within?: number; exclude?: number; goalBodies?: 'own' | 'obstacles'; legTimeoutMs?: number; alive?: () => boolean;
+    /** How each leg's walk treats a monster that attacks on the way (walkTo's own options): a travel leg runs past or stops as the route's walk does; the default (an attack's run-up) walks on. */
+    walk?: { stopWhenAttacked?: boolean; stopOnAggro?: boolean; flee?: boolean; walkThroughHits?: boolean };
+  } = {}): Promise<{ result: 'direct' | 'none' | 'failed'; legs: number; message: string; attacked?: boolean; aggro?: boolean }> {
     let legs = 0;
     for (; legs <= AgentApi.DETOUR_MAX_LEGS; legs++) {
       if (opts.alive && !opts.alive()) return { result: 'failed', legs, message: 'stopped' };
       const g = goal();
       const me = this.liveMe();
       if (!g || !me) return { result: 'failed', legs, message: 'no goal or position' };
-      const plan = this.planLocalTo(g, { ...(opts.within !== undefined ? { within: opts.within } : {}), ...(opts.exclude !== undefined ? { exclude: opts.exclude } : {}) });
+      const plan = this.planLocalTo(g, { ...(opts.within !== undefined ? { within: opts.within } : {}), ...(opts.exclude !== undefined ? { exclude: opts.exclude } : {}), ...(opts.goalBodies !== undefined ? { goalBodies: opts.goalBodies } : {}) });
       if (plan.kind === 'direct') return { result: 'direct', legs, message: legs ? `round ${legs} leg(s), the way is open` : 'nothing in the way' };
       if (plan.kind === 'none') return { result: 'none', legs, message: `blocked by ${blockersText(plan)} and no way round was found` };
       if (legs === AgentApi.DETOUR_MAX_LEGS) break;
@@ -14814,8 +14834,8 @@ export class AgentApi {
       const d = Math.hypot(wp.x - me.g.x, wp.y - me.g.y);
       if (d < 0.6) { legs++; continue; }
       this.trace(`detour: ${blockersText(plan)} on the way; leg ${legs + 1} to (${wp.x.toFixed(1)}, ${wp.y.toFixed(1)}), ${plan.waypoints.length} waypoint(s)`);
-      const r = await this.walkTo(`${d.toFixed(2)}m ${Math.round(bearing(me.g, wp))}°`, { within: 0.8, timeoutMs: opts.legTimeoutMs ?? 15_000, stopWhenAttacked: false });
-      if (!r.ok) return { result: 'failed', legs: legs + 1, message: r.message.split('\n')[0] ?? '' };
+      const r = await this.walkTo(`${d.toFixed(2)}m ${Math.round(bearing(me.g, wp))}°`, { within: 0.8, timeoutMs: opts.legTimeoutMs ?? 15_000, stopWhenAttacked: false, ...opts.walk });
+      if (!r.ok) return { result: 'failed', legs: legs + 1, message: r.message.split('\n')[0] ?? '', ...(r.attacked ? { attacked: true } : {}), ...(r.aggro ? { aggro: true } : {}) };
     }
     return { result: 'failed', legs, message: `still blocked after ${AgentApi.DETOUR_MAX_LEGS} detour legs` };
   }
@@ -15871,21 +15891,19 @@ export class AgentApi {
     }
     // The server's approach is a straight MoveTo: an NPC, another creature or a wall on that line holds the body still against it (ACE gives a
     // player's charge no progress give-up). Look first (localPlanner.ts), and walk round what stands on the line before the request goes out.
-    const goalNow = (): { x: number; y: number; z: number } | null => {
-      const t = this.host.object(guid);
-      if (!t || !t.cell) return null;
-      const g = toGlobal(t.cell, t.x, t.y);
-      return { x: g.x, y: g.y, z: t.z };
-    };
+    const goalNow = (): { x: number; y: number; z: number } | null => this.objectGlobal(guid);
+    this.attackDetourGuid = 0;
     const g0 = goalNow();
-    const plan0 = g0 ? this.planLocalTo(g0, { within: AgentApi.APPROACH_RETRY_WITHIN_M, exclude: guid }) : null;
+    const plan0 = g0 ? this.planLocalTo(g0, { within: AgentApi.APPROACH_RETRY_WITHIN_M, exclude: guid, goalBodies: 'obstacles' }) : null;
     if (plan0 && plan0.kind === 'around') {
       const what = blockersText(plan0);
-      void this.detourTo(goalNow, { within: AgentApi.APPROACH_RETRY_WITHIN_M, exclude: guid, alive: () => this.attackTarget === guid && !this.host.isDying(guid) }).then((r) => {
+      this.attackDetourGuid = guid;
+      void this.detourTo(goalNow, { within: AgentApi.APPROACH_RETRY_WITHIN_M, exclude: guid, goalBodies: 'obstacles', alive: () => this.attackTarget === guid && !this.host.isDying(guid) }).then((r) => {
+        if (this.attackDetourGuid === guid) this.attackDetourGuid = 0;
         if (this.attackTarget !== guid) return; // another order came meanwhile
         this.push('chat', `(system) [Agent] ${name} #${guid.toString(16)}: went round ${what} (${r.result}: ${r.message}); attacking it`);
         fight();
-      });
+      }).catch(() => { if (this.attackDetourGuid === guid) this.attackDetourGuid = 0; });
       return { ok: true, message: `${what} stands between you and ${name} (#${guid.toString(16)}): going round it first (${plan0.waypoints.length} waypoint(s)), then attacking` };
     }
     fight();

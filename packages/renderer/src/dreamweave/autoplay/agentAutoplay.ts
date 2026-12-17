@@ -20,7 +20,7 @@ import type { AutoStopReason, QuestTargetMatch } from './controller.js';
 export const agentAutoplayMarker = 'dwAgentAutoplay';
 
 export interface AgentAutoplayOptions { attack: boolean; nav: boolean; questTarget?: Array<string | number> }
-export interface AgentAutoplayResult { ok: boolean; stopReason?: string; targetDied?: number; message?: string }
+export interface AgentAutoplayResult { ok: boolean; stopReason?: string; targetDied?: number; /** Blows the character landed ("You hit X for N points" lines) since the run was started: a fight that lands blows is not stuck. */ blows?: number; message?: string }
 export type AgentAutoplayFn = (opts: AgentAutoplayOptions) => Promise<AgentAutoplayResult>;
 
 /** The slice of AutoPlayController this bridge calls. */
@@ -77,11 +77,15 @@ export function questTargetMatch(list: ReadonlyArray<string | number>, describe:
   };
 }
 
+/** A blow the character landed, as the combat chat says it (blowPoints in combatPlan.ts: "You hit Drudge Skulker for 12 points of slashing damage!"). */
+const BLOW_LINE = /^You \S+ .+? for \d+ points?\b/;
+
 export function makeAgentAutoplay(d: AgentAutoplayDeps): AgentAutoplayFn {
   const every = d.every ?? defaultEvery;
   /** The guids that passed both rules since the run was last started, and how many of them died. */
   let engaged = new Set<number>();
   let died = new Set<number>();
+  let blows = 0;
   let mark = d.events.currentSeq();
   /** The fight clock when the run was last started from off: a creature fought before it is not this run's. */
   let runStart = d.events.fightClock();
@@ -92,6 +96,7 @@ export function makeAgentAutoplay(d: AgentAutoplayDeps): AgentAutoplayFn {
       mark = Math.max(mark, e.seq);
       // Passed both rules AND the run went for it: the filter is consulted for every monster in reach, and a death seen nearby (another
       // session on a shared copy, a fellow) is not this run's kill.
+      if (e.type === 'chat' && typeof e.text === 'string' && BLOW_LINE.test(e.text.replace(/^\([a-z]+\) /i, '').trim())) blows++;
       if (e.type === 'target-died' && e.guid !== undefined && engaged.has(e.guid >>> 0) && d.events.lastFightSeq(e.guid) > runStart) died.add(e.guid >>> 0);
     }
   };
@@ -117,7 +122,7 @@ export function makeAgentAutoplay(d: AgentAutoplayDeps): AgentAutoplayFn {
       polling(false);
       try { await c.setRun(false, false); } catch (e) { return { ok: false, message: `Auto Fight off failed: ${(e as Error).message ?? String(e)}` }; }
       const stopReason = c.lastStopReason ?? undefined;
-      return { ok: true, ...(stopReason ? { stopReason } : {}), targetDied: died.size, message: `Auto Fight off${stopReason ? ` (last stop: ${stopReason})` : ''}; ${died.size} target${died.size === 1 ? '' : 's'} died` };
+      return { ok: true, ...(stopReason ? { stopReason } : {}), targetDied: died.size, blows, message: `Auto Fight off${stopReason ? ` (last stop: ${stopReason})` : ''}; ${died.size} target${died.size === 1 ? '' : 's'} died` };
     }
     const list = opts.questTarget;
     if (list !== undefined && !Array.isArray(list)) return { ok: false, message: 'questTarget must be a list of creature names or weenie class ids' };
@@ -127,7 +132,7 @@ export function makeAgentAutoplay(d: AgentAutoplayDeps): AgentAutoplayFn {
       if (rule === null) return { ok: false, message: 'questTarget is empty: leave it out to fight anything the engage rule allows' };
     }
     const wasActive = c.state.fight || c.state.patrol;
-    if (!wasActive) { engaged = new Set(); died = new Set(); mark = d.events.currentSeq(); runStart = d.events.fightClock(); }
+    if (!wasActive) { engaged = new Set(); died = new Set(); blows = 0; mark = d.events.currentSeq(); runStart = d.events.fightClock(); }
     readDeaths();
     // Every creature that reaches the controller's filter's second half has passed the engage rule; with no quest list the recorder alone is set.
     const recording: QuestTargetMatch = (guid) => {
@@ -144,10 +149,10 @@ export function makeAgentAutoplay(d: AgentAutoplayDeps): AgentAutoplayFn {
       const stopReason = c.lastStopReason ?? undefined;
       const zone = d.threadState();
       const why = stopReason ? `stopped (${stopReason})` : zone === 'inside' ? 'refused: the character is inside a Thread' : zone === 'unknown' ? 'refused: the server has not said which zone this is yet' : 'did not start';
-      return { ok: false, ...(stopReason ? { stopReason } : {}), targetDied: died.size, message: `Auto Fight ${why}` };
+      return { ok: false, ...(stopReason ? { stopReason } : {}), targetDied: died.size, blows, message: `Auto Fight ${why}` };
     }
     polling(true);
-    return { ok: true, targetDied: died.size, message: `Auto Fight on (attack ${attack ? 'on' : 'off'}, nav ${nav ? 'on' : 'off'}${list ? `; targets: ${list.join(', ')}` : ''})` };
+    return { ok: true, targetDied: died.size, blows, message: `Auto Fight on (attack ${attack ? 'on' : 'off'}, nav ${nav ? 'on' : 'off'}${list ? `; targets: ${list.join(', ')}` : ''})` };
   };
 
   return async (opts) => {

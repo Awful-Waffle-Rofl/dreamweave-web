@@ -74,6 +74,8 @@ class Agent {
   /** The target's distance and health as the observe answer gives them (null: not given), by the fake clock. */
   targetDist: ((now: number) => number) | null = null;
   targetHealth: ((now: number) => number) | null = null;
+  /** Blows landed since Auto Fight was started, by the fake clock (null: the answer carries no count). */
+  blows: ((now: number) => number) | null = null;
   private running = false;
   private startedAt = 0;
   constructor(private readonly w: World) {}
@@ -90,7 +92,7 @@ class Agent {
   travel = async () => ({ ok: true, text: 'arrived', reason: null, elapsedMs: 1 });
   pickUp = async () => ({ ok: true, text: 'ok' });
   characterSheet = async () => '';
-  autoplay = async (o: { attack: boolean; nav: boolean; questTarget?: Array<string | number> }): Promise<{ ok: boolean; stopReason?: string; targetDied?: number; message?: string }> => {
+  autoplay = async (o: { attack: boolean; nav: boolean; questTarget?: Array<string | number> }): Promise<{ ok: boolean; stopReason?: string; targetDied?: number; blows?: number; message?: string }> => {
     this.autoplays.push(o);
     this.calls.push(`autoplay ${o.attack ? 'attack' : 'off'}${o.nav ? '+nav' : ''}`);
     const on = o.attack || o.nav;
@@ -103,7 +105,7 @@ class Agent {
     if (this.noWeapon) return { ok: false, stopReason: 'no-weapon', message: 'no weapon' };
     if (this.deadAt !== null && this.w.now >= this.deadAt) return { ok: false, stopReason: 'died', message: 'you died' };
     if (!this.running) { this.running = true; this.startedAt = this.w.now; }
-    return { ok: true, targetDied: this.died() };
+    return { ok: true, targetDied: this.died(), ...(this.blows ? { blows: this.blows(this.w.now) } : {}) };
   };
   loot = async (container: number, match: string): Promise<{ ok: boolean; taken?: number[]; message?: string }> => {
     this.calls.push(`loot ${container} ${match}`);
@@ -244,6 +246,26 @@ describe('fightLoot', () => {
     agent.kills = [{ at: 400_000, guid: 0x80001, drops: true }];
     const rec = await runPlan(planOf([fightLoot(3)]), ports, { ...OPTS, guideTimeoutMs: 900_000 });
     expect(rec).toMatchObject({ result: 'pass', classification: null, failure: null });
+  });
+
+  it('F7: no fight-stuck while blows land: the target stays 6.2 m off at a health that never reads, but a blow lands every 20 s', async () => {
+    const { agent, ports } = rig();
+    agent.targetDist = () => 1.2; // in reach: the distance is no progress to measure
+    agent.targetHealth = () => 1; // and its health reads the same (a blow that did not move the bar)
+    agent.blows = (now) => Math.floor(now / 20_000);
+    agent.kills = [{ at: 300_000, guid: 0x80001, drops: true }];
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, { ...OPTS, guideTimeoutMs: 900_000 });
+    expect(rec.failure?.reason ?? '', JSON.stringify(rec.failure)).not.toMatch(/fight-stuck/);
+    expect(rec).toMatchObject({ result: 'pass' });
+  });
+
+  it('F7 control: the same fight with no blow count is stuck after FIGHT_STUCK_MS', async () => {
+    const { agent, ports } = rig();
+    agent.targetDist = () => 1.2;
+    agent.targetHealth = () => 1;
+    agent.kills = [{ at: 300_000, guid: 0x80001, drops: true }];
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, { ...OPTS, guideTimeoutMs: 900_000 });
+    expect(rec.failure?.reason ?? '').toMatch(/^fight-stuck:/);
   });
 
   it('no fight-stuck when the observe answer gives no distance or health (nothing to measure): the old rules decide', async () => {
@@ -684,5 +706,22 @@ describe('FightProgress (unit)', () => {
     expect(p.stuckMs(170_000)).toBe(0);
     p.reading(300_000, true, {});
     expect(p.stuckMs(300_000)).toBe(0);
+  });
+
+  it('a rising blow count is progress; the same count, or a count that restarted lower (a new run), is not', () => {
+    const p = new FightProgress(0);
+    p.reading(1000, true, { targetDist: 2, targetHealth: 1 });
+    p.blows(40_000, 1);
+    expect(p.stuckMs(60_000)).toBe(20_000);
+    p.blows(70_000, 1);
+    expect(p.stuckMs(80_000)).toBe(40_000);
+    p.blows(80_000, 0);
+    expect(p.stuckMs(80_000)).toBe(40_000);
+    p.blows(90_000, 0);
+    expect(p.stuckMs(90_000)).toBe(50_000);
+    p.blows(95_000, 1); // a blow in the new run
+    expect(p.stuckMs(95_000)).toBe(0);
+    p.blows(99_000, undefined);
+    expect(p.stuckMs(99_000)).toBe(4000);
   });
 });

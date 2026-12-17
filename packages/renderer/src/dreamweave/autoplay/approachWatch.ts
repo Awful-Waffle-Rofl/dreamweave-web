@@ -10,7 +10,12 @@
  * The rule: a committed target that the macro is attacking and whose distance has not dropped by APPROACH_PROGRESS_M, with no blow landed and
  * no change of health, for APPROACH_STALL_MS is a stall. Each stall asks for the next player-like step in APPROACH_LADDER: step aside to the
  * left, step aside to the right, walk it with the walk planner (the way round that it finds), and last give the target up for APPROACH_ASIDE_MS
- * (the pool then fights another of the same kind, if one can be reached). Any progress (nearer, a blow, a health change) starts the ladder over.
+ * (the pool then fights another of the same kind, if one can be reached). Progress (nearer by APPROACH_PROGRESS_M, a blow, a health change) starts the
+ * ladder over. A target within melee reach is not a stalled approach (the approach is over: a miss or an evade is not a wall), and a target that
+ * is hitting you is never set aside (the last rung is then another walk round).
+ *
+ * Distance to the goal is the only progress a body's own movement can earn: a body that has moved APPROACH_MOVED_M (a side step, a detour leg)
+ * holds the stall clock off for a window, but does not clear the stalls, or a body shuffling on the spot would ask for the first rung for ever.
  */
 
 /** No nearer, no blow and no health change for this long (ms) is a stall. */
@@ -21,7 +26,7 @@ export const APPROACH_PROGRESS_M = 0.5;
 export const APPROACH_GAP_MS = 3000;
 /** How long a strafe key is held for each side step (ms). */
 export const APPROACH_SIDESTEP_MS = 900;
-/** A walker that has moved this far (m) from where its window began is under way (reading.at). */
+/** A walker that has moved this far (m) from where its window began is under way (reading.at): the stall clock waits, the ladder does not start over. */
 export const APPROACH_MOVED_M = 1.5;
 /** A target given up is left alone this long (ms). */
 export const APPROACH_ASIDE_MS = 60_000;
@@ -45,6 +50,10 @@ export interface ApproachReading {
    * window began is walking, even when the way round leads away from the goal for a while; only a body held still is a stall.
    */
   at?: { x: number; y: number };
+  /** The target is within melee reach of the walker (the run-up is over): no stall is counted. */
+  inReach?: boolean;
+  /** The target is attacking you: it is never given up (the last rung degrades to a walk round). */
+  attackingYou?: boolean;
 }
 
 interface Window {
@@ -65,9 +74,6 @@ export class ApproachWatch {
   /** The stalls the current target has had since it last made progress (0 with no window). */
   get stalls(): number { return this.w?.stalls ?? 0; }
 
-  /** Forget the window (the target died, the run stopped, the target was given up). */
-  reset(): void { this.w = null; }
-
   /**
    * One reading of the committed target while the macro attacks it. Null: nothing to do. A recovery: the macro stops its attack and does it,
    * then attacks again; the window restarts from the distance it was at, so the next stall is a full APPROACH_STALL_MS later.
@@ -80,12 +86,20 @@ export class ApproachWatch {
       return null;
     }
     w.lastAt = t;
+    if (r.inReach) {
+      // The run-up is over: a window that only starts when the target is out of reach again.
+      w.best = r.dist; w.progressAt = t; w.anchor = r.at ?? w.anchor; w.stalls = 0; w.health = r.health ?? w.health;
+      return null;
+    }
     let moved = false;
     if (r.dist <= w.best - APPROACH_PROGRESS_M) moved = true;
     if (r.health !== undefined && w.health !== undefined && r.health !== w.health) moved = true;
     if (r.blowAt !== undefined && r.blowAt > w.progressAt) moved = true;
-    if (r.at && w.anchor && Math.hypot(r.at.x - w.anchor.x, r.at.y - w.anchor.y) >= APPROACH_MOVED_M) { moved = true; w.anchor = r.at; }
+    // Under way: the clock waits, the ladder stays where it is (distance to the goal alone clears it).
+    let under = false;
+    if (r.at && w.anchor && Math.hypot(r.at.x - w.anchor.x, r.at.y - w.anchor.y) >= APPROACH_MOVED_M) { under = true; w.anchor = r.at; }
     w.health = r.health ?? w.health;
+    if (under && !moved) { w.progressAt = t; return null; }
     if (moved) {
       w.best = Math.min(w.best, r.dist);
       w.progressAt = t;
@@ -95,8 +109,10 @@ export class ApproachWatch {
     }
     if (t - w.progressAt < APPROACH_STALL_MS) return null;
     // A stall: the next rung of the ladder, then a fresh window from here.
-    const step = APPROACH_LADDER[Math.min(w.stalls, APPROACH_LADDER.length - 1)];
-    w.stalls++;
+    const idx = Math.min(w.stalls, APPROACH_LADDER.length - 1);
+    let step = APPROACH_LADDER[idx]!;
+    // A target that is hitting you is not set aside: the last rung is another walk round, for as long as it goes on.
+    if (step === 'give-up' && r.attackingYou) { step = 'walk-round'; w.stalls = idx; } else w.stalls++;
     w.best = r.dist;
     w.progressAt = t;
     w.anchor = r.at;

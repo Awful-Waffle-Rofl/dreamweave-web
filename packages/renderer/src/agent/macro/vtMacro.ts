@@ -206,6 +206,7 @@ export class VtMacro {
    */
   private unhitWhy(guid: number, seen: ReadonlyArray<{ guid: number; dist: number; dz: number }>, indoors: boolean, range: number): string | null {
     const o = seen.find((x) => x.guid === guid);
+    if ((this.approachAside.get(guid) ?? 0) > this.now()) return `it was set aside: you made no headway to it in ${Math.round(APPROACH_STALL_MS / 1000)} s after stepping aside and walking round (something on the way)`;
     if (this.blocked.has(guid)) return 'your casts at it were refused for no line of fire (a wall or the floor between you)';
     if (!o) return null;
     if (this.lineOfFire(guid) === true) return 'there is no line of fire to it from where you stand (a wall or the floor between you)';
@@ -356,6 +357,8 @@ export class VtMacro {
   }
   /** Monsters a spell couldn't reach ("no line of fire"), set aside until then (VTank moves on to another target). */
   private blocked = new Map<number, number>();
+  /** Targets set aside by the approach watch (until, this.now()): they sit in `blocked` too, and unhitWhy tells the two apart. */
+  private approachAside = new Map<number, number>();
   /** SeekLineOfFire's last move or note by monster: when, and how many moves since a line last opened to it. */
   private lineSeek = new Map<number, { at: number; moves: number; said: number }>();
   /** SeekLineOfFire moves at one monster at most this often (ms), and this many times before it only waits (and says so). */
@@ -528,13 +531,14 @@ export class VtMacro {
       return { ok: true, message: `${who}: no nearer in ${secs} s (something on the run-up?): stepped ${side}, attacking again` };
     }
     if (step === 'walk-round') {
-      const d = await this.api.detourTo(() => this.api.objectGlobal(guid), { within: 1.5, exclude: guid, legTimeoutMs: 12_000 });
+      const d = await this.api.detourTo(() => this.api.objectGlobal(guid), { within: 1.5, exclude: guid, goalBodies: 'obstacles', legTimeoutMs: 12_000 });
       // The planner saw nothing to go round (what holds the body is not in its data): the walk planner's own run-up to it.
       const w = d.result === 'direct' && this.api.objectGlobal(guid) ? await this.api.walkTo(guid, { within: 2.5, timeoutMs: 12_000, stopWhenAttacked: false }) : null;
       return { ok: true, message: `${who}: no nearer in ${secs} s again: walked round (${d.result}: ${d.message})${w ? `; run-up: ${w.message.split('\n')[0]}` : ''}; attacking again` };
     }
     this.api.stopMoving();
     this.blocked.set(guid, this.now() + APPROACH_ASIDE_MS);
+    this.approachAside.set(guid, this.now() + APPROACH_ASIDE_MS);
     this.sticky.release();
     return { ok: false, message: `${who} set aside for ${APPROACH_ASIDE_MS / 1000} s: no nearer in ${secs} s after stepping aside both ways and walking round (blocked by something it cannot get past); fighting another of its kind if one can be reached` };
   }
@@ -1568,11 +1572,16 @@ export class VtMacro {
               }
             }
             // DreamWeave fork, auto-play (approachWatch.ts): no nearer, no blow and no health change for a while on a melee run-up.
-            if (sticky && this.fightsMelee(stance)) {
+            // Not while the attack's own walk round something is running (AgentApi.attack): the body is walking, and the order is not broken off under it.
+            if (sticky && this.fightsMelee(stance) && !this.api.attackDetouring) {
               const ob = this.api.look({ radius: Math.max(range, 60), max: MONSTER_LOOK_MAX }).nearby.find((x) => x.guid === c.target);
               if (ob) {
                 const blowT = this.blowAt.get(c.target);
-                const step = this.approach.observe({ guid: c.target, dist: ob.dist, ...(ob.health !== undefined ? { health: ob.health } : {}), ...(blowT !== undefined ? { blowAt: blowT } : {}) });
+                const at = this.api.selfGlobal();
+                const step = this.approach.observe({
+                  guid: c.target, dist: ob.dist, ...(ob.health !== undefined ? { health: ob.health } : {}), ...(blowT !== undefined ? { blowAt: blowT } : {}),
+                  ...(at ? { at } : {}), inReach: ob.dist <= this.api.meleeReachM(c.target), ...(ob.attackingYou ? { attackingYou: true } : {}),
+                });
                 if (step) return this.recoverApproach(step, c.target, name ?? `#${c.target.toString(16)}`);
               }
             }

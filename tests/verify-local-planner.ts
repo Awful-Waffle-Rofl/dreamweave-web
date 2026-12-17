@@ -135,3 +135,31 @@ describe('LocalPlanCache (unit)', () => {
     expect(d).not.toBe(c);
   });
 });
+
+describe('planLocal: an attack target with an NPC standing beside it (the Training Master 1 m from the Sparring Golem)', () => {
+  // An NPC's disk is its reach + the walker's + the margin: 1.18 m. The golem is the goal; the master stands `gap` m short of it, on the line.
+  const master = (gap: number): PlanBody => ({ x: goal.x - gap, y: 0, z: 0, r: 1.18, label: 'Training Master', guid: 1, fixed: true });
+
+  for (const gap of [0.5, 1.0, 1.5]) {
+    it(`the master ${gap} m from the golem is a body to go round, and the plan ends outside his disk, within reach of the golem`, () => {
+      const bodies = [master(gap)];
+      const plan = planLocal({ probe: probeOf([]), from: me, goal, bodies, within: 1.5, goalBodies: 'obstacles' });
+      expect(plan.kind).toBe('around');
+      if (plan.kind !== 'around') return;
+      expect(plan.blockers.map((b) => b.label)).toEqual(['Training Master']);
+      const last = plan.waypoints[plan.waypoints.length - 1]!;
+      expect(Math.hypot(last.x - bodies[0]!.x, last.y - bodies[0]!.y)).toBeGreaterThanOrEqual(1.18 - 0.02);
+      expect(Math.hypot(last.x - goal.x, last.y - goal.y)).toBeLessThanOrEqual(1.5 + 1e-6);
+      expect(clear(plan.waypoints, bodies, [])).toBe(true);
+    });
+  }
+
+  it('a MONSTER beside the target (a pack-mate: it moves) is still the goal\'s own for an attack: no detour round every neighbour', () => {
+    const mate: PlanBody = { ...master(1.0), label: 'Sparring Golem', fixed: false };
+    expect(planLocal({ probe: probeOf([]), from: me, goal, bodies: [mate], within: 1.5, goalBodies: 'obstacles' }).kind).toBe('direct');
+  });
+
+  it('a walk TO a body (the default) still leaves the body at the goal out: it is the one being walked to', () => {
+    expect(planLocal({ probe: probeOf([]), from: me, goal, bodies: [master(1.0)], within: 1.5 }).kind).toBe('direct');
+  });
+});

@@ -89,6 +89,39 @@ describe('ApproachWatch (unit)', () => {
     expect(feed(held, APPROACH_STALL_MS, () => ({ guid: 0, dist: 20, at: { x: 5, y: 5 } }))).toBe('sidestep-left');
     expect(APPROACH_MOVED_M).toBeGreaterThan(0);
   });
+
+  it('displacement alone does not start the ladder over: a body that shuffles aside (a step to the left, 2 m) and is no nearer is asked for the NEXT rung, not the first again', () => {
+    const w = mk();
+    w.observe({ guid: 1, dist: 7, at: { x: 0, y: 0 } });
+    expect(feed(w, APPROACH_STALL_MS, () => ({ guid: 1, dist: 7, at: { x: 0, y: 0 } }))).toBe('sidestep-left');
+    // The side step moved the body 2 m; the distance to the target is what it was.
+    expect(w.observe({ guid: 1, dist: 7, at: { x: -2, y: 0 } })).toBeNull();
+    expect(feed(w, APPROACH_STALL_MS, () => ({ guid: 1, dist: 7, at: { x: -2, y: 0 } }))).toBe('sidestep-right');
+    expect(w.observe({ guid: 1, dist: 7, at: { x: 0, y: 0 } })).toBeNull();
+    expect(feed(w, APPROACH_STALL_MS, () => ({ guid: 1, dist: 7, at: { x: 0, y: 0 } }))).toBe('walk-round');
+  });
+
+  it('a target within melee reach is no stalled approach (the run-up is over): misses for half a minute ask for nothing', () => {
+    const w = mk();
+    w.observe({ guid: 1, dist: 1.2, inReach: true });
+    expect(feed(w, 30_000, still(1.2, { inReach: true }))).toBeNull();
+    // Out of reach again and held: the clock starts from there, not from before.
+    expect(feed(w, APPROACH_STALL_MS - 1000, still(3))).toBeNull();
+    expect(feed(w, 1500, still(3))).toBe('sidestep-left');
+  });
+
+  it('a target that is hitting you is never given up: the last rung is another walk round for as long as it goes on; one that is not is given up', () => {
+    const w = mk();
+    w.observe({ guid: 1, dist: 7 });
+    const steps: Array<string | null> = [];
+    for (let i = 0; i < 6; i++) steps.push(feed(w, APPROACH_STALL_MS, still(7, { attackingYou: true })));
+    expect(steps).toEqual(['sidestep-left', 'sidestep-right', 'walk-round', 'walk-round', 'walk-round', 'walk-round']);
+    const free = mk();
+    free.observe({ guid: 1, dist: 7 });
+    const got: Array<string | null> = [];
+    for (let i = 0; i < 4; i++) got.push(feed(free, APPROACH_STALL_MS, still(7)));
+    expect(got[3]).toBe('give-up');
+  });
 });
 
 describe('Auto Fight approach and walk legs on the real engine', () => {
@@ -111,9 +144,9 @@ describe('Auto Fight approach and walk legs on the real engine', () => {
 
   const rangeM = () => currentEngageRangeM({ items: host.inv, launcherMaxRangeM: (g) => { const v = host.appraisalDatas.get(g)?.maxVelocity; return v === undefined ? null : getMaxMissileRange(v); }, spells: host.spells() });
   const input = (): LoadoutInput => ({ items: host.inv.map((i) => ({ guid: i.guid, name: i.name, ...(i.itemType !== undefined ? { itemType: i.itemType } : {}), ...(host.appraisalDatas.get(i.guid) ? { ints: host.appraisalDatas.get(i.guid)!.int } : {}) })), skills: api.skillList() });
-  const controller = () => new AutoPlayController({
-    engageRangeM: rangeM, startRuntime: () => {}, routine: () => api.routine, loadout: async () => input(), threadState: () => 'outside' as const,
-    engage: createEngageFilter({ lineOfFire: (g) => host.lineOfFire!(g), petOwner: () => 0, now: () => host.now(), rangeM }), say: () => {},
+  const controller = (range?: number) => new AutoPlayController({
+    engageRangeM: range === undefined ? rangeM : () => range, startRuntime: () => {}, routine: () => api.routine, loadout: async () => input(), threadState: () => 'outside' as const,
+    engage: createEngageFilter({ lineOfFire: (g) => host.lineOfFire!(g), petOwner: () => 0, now: () => host.now(), rangeM: range === undefined ? rangeM : () => range }), say: () => {},
   });
   const fight = async (ms: number) => {
     for (let t = 0; t < ms; t += 100) {
@@ -166,6 +199,20 @@ describe('Auto Fight approach and walk legs on the real engine', () => {
     });
   });
 
+  describe('B2: a target within melee reach whose blows miss is not a stalled approach', () => {
+    it('a monster 1.2 m off, no blow and no health reading for 30 s: no side step, no walk round, not set aside', async () => {
+      const keys = pressed();
+      (host as unknown as { targetHealth: () => number | undefined }).targetHealth = () => undefined;
+      monster(A, 80, 21.2);
+      await controller().setFight(true);
+      await fight(30_000);
+      expect(swings(A).length).toBeGreaterThan(0);
+      expect(keys.filter((k) => k === 'KeyZ' || k === 'KeyC'), api.routine.history().join('\n')).toEqual([]);
+      const vt = (api.routine as unknown as { vt: { blocked: Map<number, number> } }).vt;
+      expect(vt.blocked.has(A)).toBe(false);
+    });
+  });
+
   describe('C: an attack plans the straight line first', () => {
     it('an NPC on the line: the body goes round before the attack request, and never enters the NPC\'s body', async () => {
       host.add({ guid: NPC, name: 'Training Master', itemType: 0x10, objectDescFlags: 0, x: 80, y: 23.5 });
@@ -184,6 +231,45 @@ describe('Auto Fight approach and walk legs on the real engine', () => {
       // Before the request went out the body had left the line: it is beside the NPC, not in front of it.
       expect(Math.max(...visited.slice(0, first!).map(([x]) => Math.abs(x - 80)))).toBeGreaterThan(0.9);
       expect(Math.min(...visited.map(([x, y]) => Math.hypot(x - 80, y - 23.5)))).toBeGreaterThan(0.48 + 0.48 - 0.05);
+    });
+
+    it('C2: the exact wedge - the NPC stands 1 m from the target (inside the old 1.7 m "goal\'s own body" slack): the body still goes round him before the attack', async () => {
+      host.add({ guid: NPC, name: 'Training Master', itemType: 0x10, objectDescFlags: 0, x: 80, y: 26 });
+      monster(A, 80, 27);
+      const visited: Array<[number, number]> = [];
+      let first: number | null = null;
+      const r = api.attack(A, { far: true });
+      expect(r.message).toMatch(/Training Master stands between you and Sparring Golem/);
+      for (let i = 0; i < 160; i++) {
+        run(api, host, 100);
+        await vi.advanceTimersByTimeAsync(100);
+        visited.push([host.me.x, host.me.y]);
+        if (first === null && swings(A).length) first = i;
+      }
+      expect(first, host.sent.join('\n')).not.toBeNull();
+      expect(Math.min(...visited.map(([x, y]) => Math.hypot(x - 80, y - 26)))).toBeGreaterThan(0.48 + 0.48 - 0.05);
+      // The request went out from beside the NPC, not from in front of him.
+      const at = visited[first!]!;
+      expect(Math.abs(at[0] - 80), `${at}`).toBeGreaterThan(0.9);
+    });
+
+    it('F3: a detour round a wall that takes 10 s or more is not cancelled by the approach watch: no side step before the first swing, and the order is not broken off', async () => {
+      // A pocket: the wall ahead, and two sides running back past the start, so the way out is down, round and up again (about 55 m).
+      host.wall = (x, y) => (Math.abs(y - 23.6) < 0.4 && x > 69 && x < 91) || ((Math.abs(x - 69) < 0.4 || Math.abs(x - 91) < 0.4) && y > 12 && y < 24);
+      const keys = pressed();
+      (host as unknown as { targetHealth: () => number | undefined }).targetHealth = () => undefined;
+      monster(A, 80, 27);
+      await controller(40).setFight(true); // the detour carries the body 11 m to the side: the target must stay inside the engage range meanwhile
+      let firstAt: number | null = null;
+      const t0 = host.t;
+      for (let i = 0; i < 1500 && firstAt === null; i++) {
+        await fight(100);
+        if (swings(A).length) firstAt = host.t - t0;
+      }
+      expect(firstAt, `${host.sent.join('\n')}\n${api.routine.history().join('\n')}`).not.toBeNull();
+      expect(firstAt!, 'the detour is long enough to outlast the stall window').toBeGreaterThan(APPROACH_STALL_MS + 2000);
+      expect(keys.filter((k) => k === 'KeyZ' || k === 'KeyC'), api.routine.history().join('\n')).toEqual([]);
+      expect(api.routine.history().some((l) => /no nearer in 6 s/.test(l)), api.routine.history().join('\n')).toBe(false);
     });
 
     it('a corpse on the line is no body: the attack goes out at once (only NPCs, vendors, players and monsters block)', async () => {
@@ -239,6 +325,61 @@ describe('Auto Fight approach and walk legs on the real engine', () => {
       expect(walks[0], 'the first walk is an offset leg of the local planner, not the whole way').toMatch(/^\d+(\.\d+)?m \d+°$/);
       expect(visited.every(([x, y]) => !(Math.abs(y - 30) < 0.4 && x > 74 && x < 86))).toBe(true);
       expect(Math.hypot(host.me.x - 80, host.me.y - 40)).toBeLessThan(1.6);
+    });
+
+    it('F2: a monster that attacks during a detour leg ends the travel leg as attacked (stop_on_aggro legs), and the leg walks are asked as the route\'s own walks are', async () => {
+      host.wall = (x, y) => Math.abs(y - 30) < 0.4 && x > 74 && x < 86;
+      const asked: Array<{ target: string; o: Parameters<AgentApi['walkTo']>[1] }> = [];
+      const orig = api.walkTo.bind(api);
+      api.walkTo = ((target: string | number, o?: Parameters<AgentApi['walkTo']>[1]) => {
+        asked.push({ target: String(target), o });
+        return /^\d+(\.\d+)?m \d+°$/.test(String(target)) ? Promise.resolve({ ok: false, attacked: true, message: 'stopped 3.0 m short: you\'re under attack (a Drudge hits you)' }) : orig(target, o);
+      }) as typeof api.walkTo;
+      const th = createAgentTravelHost(api, { now: () => host.t, sleep: async (ms) => { run(api, host, ms); await vi.advanceTimersByTimeAsync(ms); } });
+      const r = await th.walk({ kind: 'walk', ...walkTo(80, 40) } as never, { alive: () => true } as never);
+      expect(r.result, r.message).toBe('attacked');
+      expect(asked).toHaveLength(1);
+      expect(asked[0]!.o).toMatchObject({ stopOnAggro: true, stopWhenAttacked: true });
+
+      // A route that runs past attackers asks its detour legs to run on, as its own walks do.
+      asked.length = 0;
+      const th2 = createAgentTravelHost(api, { now: () => host.t, sleep: async (ms) => { run(api, host, ms); await vi.advanceTimersByTimeAsync(ms); }, runPastAttackers: true });
+      await th2.walk({ kind: 'walk', ...walkTo(80, 40) } as never, { alive: () => true } as never);
+      expect(asked[0]!.o).toMatchObject({ flee: true, stopOnAggro: false, walkThroughHits: true });
+    });
+
+    /** A walkTo stand-in for a body that cannot move: it polls the leg's giveUp every 500 ms (as the real walk does) and ends when it answers or `until` passes. */
+    const heldWalk = (waitMs: number | null) => ((target: string | number, o?: Parameters<AgentApi['walkTo']>[1]) => (async () => {
+      if (typeof target === 'string' && /^\d+(\.\d+)?m \d+°$/.test(target)) return { ok: true, message: 'arrived' };
+      for (let t = 0; t < (waitMs ?? 40_000); t += 500) { // null: held for good (40 s is far past every stall rung)
+        await new Promise<void>((r) => setTimeout(r, 500)); // the test's pump advances the clocks
+        const why = o?.giveUp?.();
+        if (why) return { ok: false, message: `giving up: ${why}` };
+      }
+      return { ok: true, message: 'arrived' };
+    })()) as typeof api.walkTo;
+
+    it('F5: a body held still on a travel leg steps aside left, then right, walks again, and ends the leg stuck, saying how often it tried', async () => {
+      const keys = pressed();
+      api.walkTo = heldWalk(null);
+      const th = createAgentTravelHost(api, { now: () => host.t, sleep: async (ms) => { run(api, host, ms); await vi.advanceTimersByTimeAsync(ms); } });
+      const p = th.walk({ kind: 'walk', ...walkTo(80, 40) } as never, { alive: () => true } as never);
+      for (let i = 0; i < 700; i++) { run(api, host, 100); await vi.advanceTimersByTimeAsync(100); }
+      const r = await p;
+      expect(r.result, r.message).toBe('stuck');
+      expect(r.message).toMatch(/stepped aside and walked round/);
+      expect(keys.filter((k) => k === 'KeyZ' || k === 'KeyC')).toEqual(['KeyZ', 'KeyC']);
+    });
+
+    it('F8: a leg that stands still for less than the stall window (a door opening, a short wait) is not given up or stepped aside from', async () => {
+      const keys = pressed();
+      api.walkTo = heldWalk(5000);
+      const th = createAgentTravelHost(api, { now: () => host.t, sleep: async (ms) => { run(api, host, ms); await vi.advanceTimersByTimeAsync(ms); } });
+      const p = th.walk({ kind: 'walk', ...walkTo(80, 40) } as never, { alive: () => true } as never);
+      for (let i = 0; i < 200; i++) { run(api, host, 100); await vi.advanceTimersByTimeAsync(100); }
+      const r = await p;
+      expect(r.result, r.message).toBe('ok');
+      expect(keys.filter((k) => k === 'KeyZ' || k === 'KeyC')).toEqual([]);
     });
 
     it('with nothing in the way the leg is one walk to the place (no detour legs)', async () => {

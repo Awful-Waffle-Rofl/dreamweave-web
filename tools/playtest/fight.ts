@@ -47,7 +47,7 @@ export interface FightScene {
 
 /**
  * The fight's no-progress clock (FIGHT_STUCK_MS). While the fought creature is the selected target, progress is a kill, a change to its health, or a
- * distance that falls FIGHT_STUCK_NEAR_M below the best so far; anything else lets the clock run. An answer with neither distance nor health measures nothing and
+ * distance that falls FIGHT_STUCK_NEAR_M below the best so far, or a blow landed (Auto Fight's own count); anything else lets the clock run. An answer with neither distance nor health measures nothing and
  * holds the clock at zero. Not engaged: the clock holds at zero (a creature nobody
  * engaged is `nodropper`'s business, not this).
  */
@@ -57,6 +57,15 @@ export class FightProgress {
   private health: number | undefined;
 
   constructor(now: number) { this.since = now; }
+
+  private blowsSeen = 0;
+
+  /** Auto Fight's count of blows landed since its run began (ac_autoplay `blows`): a count that rose since the last one is progress, a fight that lands blows is not held. */
+  blows(now: number, n: number | undefined): void {
+    if (typeof n !== 'number') return;
+    if (n > this.blowsSeen) this.since = now;
+    this.blowsSeen = n;
+  }
 
   /** A kill (new corpse, or Auto Fight's own count): the target is a new one. */
   kill(now: number): void { this.since = now; this.best = Number.POSITIVE_INFINITY; this.health = undefined; }
@@ -79,8 +88,6 @@ export class FightProgress {
   /** How long (ms) the fight has been engaged with no progress. */
   stuckMs(now: number): number { return now - this.since; }
 }
-
-/** At the kill cap,
 
 /** The corpse a creature leaves, as the client names it. */
 export const corpseName = (creature: string): string => `Corpse of ${creature}`;

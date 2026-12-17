@@ -20,7 +20,12 @@ import { planPath, straightWalk, type NavPoint, type NavProbe } from './navPlann
 import { avoidDisks, type AvoidDisk } from './portalAvoid.js';
 
 /** A body on the floor to keep out of: centre, radius (its own plus the walker's, so a walker's centre may not enter it), height. */
-export interface PlanBody extends AvoidDisk { guid?: number; label?: string }
+export interface PlanBody extends AvoidDisk {
+  guid?: number;
+  label?: string;
+  /** Stands where it is (an NPC, a vendor): never a pack-mate that moves aside or comes at you, so it is an obstacle even beside an attack's goal. */
+  fixed?: boolean;
+}
 
 /** The goal's floor: a body standing within this of the goal (m, beyond its radius) is the goal's own and is left out. */
 export const GOAL_BODY_SLACK_M = 0.5;
@@ -53,6 +58,14 @@ export interface LocalPlanInput {
   bodies: ReadonlyArray<PlanBody>;
   /** How near the goal ends the walk (m). Default the grid spacing. */
   within?: number;
+  /**
+   * `own` (the default, a walk TO a place or a body): a body whose disk reaches within GOAL_BODY_SLACK_M of the goal is the goal's own (the
+   * one being walked to) and is left out. `obstacles` (an attack: the goal is the target, and the target itself is not in `bodies`): a FIXED
+   * body (an NPC or vendor) is an obstacle however near the goal it stands, even one whose disk holds the goal (the Training Master 1 m from
+   * the Sparring Golem). A body that moves (a monster, a player: a pack-mate beside the target) still counts as the goal's own there, as it
+   * always did: it comes at you or steps aside, and detouring round every neighbour of a target would delay every attack on a pack.
+   */
+  goalBodies?: 'own' | 'obstacles';
 }
 
 /** The probe of a world with no collision data: every step arrives (only the bodies then block). */
@@ -66,10 +79,10 @@ function segDist(p: { x: number; y: number }, a: { x: number; y: number }, b: { 
 }
 
 /** The bodies the plan reckons with: not the goal's own, and none swallowing the walker (a body pressed against one is cut back, so the planner can leave it). */
-export function bodiesFor(from: NavPoint, goal: { x: number; y: number }, bodies: ReadonlyArray<PlanBody>): PlanBody[] {
+export function bodiesFor(from: NavPoint, goal: { x: number; y: number }, bodies: ReadonlyArray<PlanBody>, goalBodies: 'own' | 'obstacles' = 'own'): PlanBody[] {
   const out: PlanBody[] = [];
   for (const b of bodies) {
-    if (Math.hypot(goal.x - b.x, goal.y - b.y) < b.r + GOAL_BODY_SLACK_M) continue;
+    if ((goalBodies === 'own' || !b.fixed) && Math.hypot(goal.x - b.x, goal.y - b.y) < b.r + GOAL_BODY_SLACK_M) continue;
     const d = Math.hypot(from.x - b.x, from.y - b.y);
     out.push(d < b.r ? { ...b, r: Math.max(0.05, d - START_CLEAR_M) } : b);
   }
@@ -101,7 +114,7 @@ export function simplify(probe: NavProbe, from: NavPoint, path: ReadonlyArray<Na
 export function planLocal(inp: LocalPlanInput): LocalPlan {
   const raw = inp.probe ?? openProbe;
   const { from, goal } = inp;
-  const bodies = bodiesFor(from, goal, inp.bodies);
+  const bodies = bodiesFor(from, goal, inp.bodies, inp.goalBodies);
   const blockers = bodiesOnLine(from, goal, bodies);
   const staticBlock = inp.probe ? !straightWalk(raw, from, goal) : false;
   if (!blockers.length && !staticBlock) return { kind: 'direct' };
