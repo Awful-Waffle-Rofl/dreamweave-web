@@ -91,7 +91,7 @@ describe('strict TrainingAcademy golden plan', () => {
 
   it('step 3 (training): walk to the golem, fightLoot 12698 for 12709, then hand the token in', () => {
     expect(lines(byId(plan, 'training'))).toEqual([
-      'shard navto npc 12698', 'agent travel (120000ms)', 'fightLoot 12698 for 12709 (cap 3)', 'shard navto npc 29320', 'agent travel (120000ms)', 'agent give 12709 "Academy Token" -> 29320 "Training Master"',
+      'shard navto npc 12698', 'agent travel (600000ms)', 'fightLoot 12698 for 12709 (cap 3)', 'shard navto npc 29320', 'agent travel (600000ms)', 'agent give 12709 "Academy Token" -> 29320 "Training Master"',
     ]);
   });
 
@@ -103,7 +103,7 @@ describe('strict TrainingAcademy golden plan', () => {
   });
 
   it('step 6 (hive): fightLoot 29331 for 29336; the sentry step then only hands the orb in', () => {
-    expect(lines(byId(plan, 'hive'))).toEqual(['shard navto npc 29331', 'agent travel (120000ms)', 'fightLoot 29331 for 29336 (cap 3)']);
+    expect(lines(byId(plan, 'hive'))).toEqual(['shard navto npc 29331', 'agent travel (600000ms)', 'fightLoot 29331 for 29336 (cap 3)']);
     const sentry = lines(byId(plan, 'sentry'));
     expect(sentry.some((l) => l.startsWith('fightLoot'))).toBe(false);
     expect(sentry.filter((l) => l.startsWith('agent give'))).toHaveLength(1);
@@ -205,7 +205,7 @@ describe('strict acquire', () => {
     expect(hasItem({ '700': [{ kind: 'placed', landblock: '0x1' }, create(601, 9, 1)] }).steps[0].actions.some((a) => a.kind === 'fightLoot')).toBe(true);
     for (const kind of ['placed', 'generated']) {
       const acts = hasItem({ '700': [{ kind, source: 'g', landblock: '0x1' }] }).steps[0].actions;
-      expect(acts.map(describeAction)).toEqual(['shard navto item 700', 'agent travel (120000ms)', 'agent pickUp 700']);
+      expect(acts.map(describeAction)).toEqual(['shard navto item 700', 'agent travel (600000ms)', 'agent pickUp 700']);
     }
   });
 
@@ -219,7 +219,7 @@ describe('strict fights', () => {
   it('a kill leaf walks to the creature and fights it, count from need', () => {
     const p = planS(pbOf([step('a', { kill: [601, 602], need: 4 })]));
     expect(p.steps[0]).toMatchObject({ mode: 'kill' });
-    expect(lines(p.steps[0])).toEqual(['shard navto npc 601', 'agent travel (120000ms)', 'fight 601 x4']);
+    expect(lines(p.steps[0])).toEqual(['shard navto npc 601', 'agent travel (600000ms)', 'fight 601 x4']);
     expect(p.steps[0].actions[2]).toEqual({ kind: 'fight', creature: 601, count: 4 });
     expect(p.mode).toBe('full');
   });

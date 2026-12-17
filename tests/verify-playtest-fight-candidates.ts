@@ -47,7 +47,7 @@ describe('planner: an item with several corpse droppers', () => {
   it('one navto over EVERY dropper in playbook order, then one fightLoot carrying the candidates and their own caps', () => {
     expect(fightPart(plan)).toEqual([
       { kind: 'shard', verb: `navto npc ${MOSSWART},${THRUNGUS}` },
-      { kind: 'agent', op: 'travel', timeoutMs: 120000 },
+      { kind: 'agent', op: 'travel', timeoutMs: 600000 },
       { kind: 'fightLoot', creature: MOSSWART, item: BELLOWS, cap: 12, candidates: [{ creature: MOSSWART, cap: 3 }, { creature: THRUNGUS, cap: 12 }] },
     ]);
     expect(bellows(plan).mode).toBe('real');
@@ -56,7 +56,7 @@ describe('planner: an item with several corpse droppers', () => {
 
   it('the printed plan shows the candidate list and each cap', () => {
     expect(fightPart(plan).map(describeAction)).toEqual([
-      `shard navto npc ${MOSSWART},${THRUNGUS}`, 'agent travel (120000ms)', `fightLoot one of ${MOSSWART}, ${THRUNGUS} for ${BELLOWS} (cap 3 | 12 by the picked one)`,
+      `shard navto npc ${MOSSWART},${THRUNGUS}`, 'agent travel (600000ms)', `fightLoot one of ${MOSSWART}, ${THRUNGUS} for ${BELLOWS} (cap 3 | 12 by the picked one)`,
     ]);
   });
 
@@ -64,7 +64,7 @@ describe('planner: an item with several corpse droppers', () => {
     const p = planGuide(academy([create(MOSSWART, 9, 1), create(MOSSWART, 10, 0.5)]), 'TrainingAcademy', KIT);
     expect(fightPart(p)).toEqual([
       { kind: 'shard', verb: `navto npc ${MOSSWART}` },
-      { kind: 'agent', op: 'travel', timeoutMs: 120000 },
+      { kind: 'agent', op: 'travel', timeoutMs: 600000 },
       { kind: 'fightLoot', creature: MOSSWART, item: BELLOWS, cap: 3 },
     ]);
   });
@@ -180,7 +180,7 @@ function rig(): { w: World; agent: Agent; ports: ExecPorts } {
 
 const shard = (verb: string): Action => ({ kind: 'shard', verb });
 const SETUP: Action[] = [shard('reset quests G'), shard('reset inv'), shard('track G'), shard('goto step G s0')];
-const TRAVEL: Action = { kind: 'agent', op: 'travel', timeoutMs: 120000 };
+const TRAVEL: Action = { kind: 'agent', op: 'travel', timeoutMs: 600000 };
 const MULTI: Action = { kind: 'fightLoot', creature: MOSSWART, item: BELLOWS, cap: 12, candidates: [{ creature: MOSSWART, cap: 3 }, { creature: THRUNGUS, cap: 2 }] };
 const planOf = (actions: Action[]): Plan => ({
   guideId: 'G', tier: 'A', mode: 'full', notes: [], setup: SETUP, final: { kind: 'guide', guideId: 'G', state: 'complete' },

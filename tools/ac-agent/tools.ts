@@ -84,10 +84,16 @@ export const result = (r: AgentResult): ToolOutput => {
 /** A walk's structured stop (types.ts WalkStopReason): a kind and the doors it names. */
 const isStopReason = (v: unknown): v is { kind: string; doors: unknown[] } => !!v && typeof v === 'object' && typeof (v as { kind?: unknown }).kind === 'string' && Array.isArray((v as { doors?: unknown }).doors);
 
-/** ac_travel's default budget (seconds): the playtest planner's TRAVEL_TIMEOUT_MS. */
-export const DEFAULT_TRAVEL_S = 120;
-/** The longest trip budget ac_travel accepts: the daemon answers an acting call after 240 s (callDeadline.ts), and a walk must end, with its own outcome, before that. */
-export const MAX_TRAVEL_S = 200;
+/** ac_travel's default trip CEILING (seconds): the playtest planner's TRAVEL_TIMEOUT_MS and the page's DEFAULT_AGENT_TRAVEL_MS. A trip that stops making progress fails sooner (travelController.ts `progressMs`). */
+export const DEFAULT_TRAVEL_S = 600;
+/**
+ * The longest trip ceiling ac_travel accepts. It may exceed one daemon call: the daemon answers an acting call after 240 s (callDeadline.ts) with "still in
+ * progress" while the trip goes on in the page, and ac_travel then JOINS that trip (the page's `travel` with `join: true`) until it ends or the ceiling plus
+ * TRAVEL_JOIN_SLACK_MS passes.
+ */
+export const MAX_TRAVEL_S = 600;
+/** How long past its ceiling a joined trip is waited for (the page cancels it at the ceiling and answers its own outcome a moment later). */
+export const TRAVEL_JOIN_SLACK_MS = 30_000;
 
 /** The page's TravelOutcome (dreamweave/autoplay/travelController.ts) as far as a caller reads it. */
 export interface TravelOutcomeData { result: 'arrived' | 'failed'; reason: string | null; stepsDone: number; elapsedMs: number; detail: string; /** A failed trip's blocker (travelController.ts TravelBlocker): the door it ended stuck at. */ blocker?: { kind: string; doors: unknown[] } }
@@ -108,6 +114,12 @@ export function parseTravelText(text: string): TravelAnswer | null {
 }
 
 /** What the page's `travel` method answered, as a tool output: an outcome, or the daemon's `{ ok, message }` (a call that outlived its reply deadline, or an error). */
+/** A page call the daemon answered before it ended (callDeadline.ts stillInProgressMessage): not an outcome, the trip goes on. */
+export const isStillInProgress = (raw: unknown): boolean => {
+  const o = raw as { ok?: unknown; message?: unknown; result?: unknown } | null;
+  return !!o && o.ok === true && o.result === undefined && typeof o.message === 'string' && / is still in progress after /.test(o.message);
+};
+
 export function travelOutput(raw: unknown): ToolOutput {
   const o = raw as Partial<TravelOutcomeData> & { ok?: boolean; message?: string } | null;
   if (o && (o.result === 'arrived' || o.result === 'failed')) {
@@ -823,7 +835,7 @@ export const TOOLS: AgentTool[] = [
     props: {
       ...PROFILE_PROP,
       indicator: { type: 'number', description: 'Which Nav-to indicator to start and follow: 0 (default) is the quest pin, 1 to 5 a pin slot.' },
-      timeout_s: { type: 'number', description: `The whole trip's budget, seconds (default ${DEFAULT_TRAVEL_S}, max ${MAX_TRAVEL_S}); past it the trip is cancelled and fails with reason timeout.` },
+      timeout_s: { type: 'number', description: `The trip's CEILING, seconds (default ${DEFAULT_TRAVEL_S}, max ${MAX_TRAVEL_S}); past it the trip is cancelled and fails with reason timeout. A trip that keeps making progress (a step done, the character moving) runs up to it; one that makes none for 90 s fails timeout sooner.` },
     },
     async run(a) {
       const c = callerFor(a.profile);
@@ -832,7 +844,14 @@ export const TOOLS: AgentTool[] = [
       if (!Number.isInteger(indicator) || indicator < 0 || indicator > 5) return { text: 'indicator must be an integer 0-5', isError: true };
       if (!Number.isFinite(budgetS) || budgetS < 1) return { text: 'timeout_s must be a number of at least 1', isError: true };
       const ms = Math.round(Math.min(budgetS, MAX_TRAVEL_S) * 1000);
-      const raw = await c.call<unknown>('travel', [indicator, { timeoutMs: ms }], ms + 30_000);
+      const t0 = Date.now();
+      let raw = await c.call<unknown>('travel', [indicator, { timeoutMs: ms }], ms + 30_000);
+      // The daemon holds a call at most DAEMON_REPLY_MS: a longer trip goes on in the page, so join it until it ends (or the ceiling and its slack are gone).
+      while (isStillInProgress(raw)) {
+        const left = ms + TRAVEL_JOIN_SLACK_MS - (Date.now() - t0);
+        if (left <= 0) break;
+        raw = await c.call<unknown>('travel', [indicator, { join: true }], left);
+      }
       const cut = budgetS > MAX_TRAVEL_S ? `\n(timeout_s=${budgetS} was cut to ${MAX_TRAVEL_S} s, the longest one trip runs: call ac_travel again to keep going)` : '';
       const out = travelOutput(raw);
       return withNotice(c, { ...out, text: out.text + cut });
