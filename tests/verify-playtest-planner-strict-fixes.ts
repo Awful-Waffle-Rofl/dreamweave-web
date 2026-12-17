@@ -43,29 +43,29 @@ const planG = (pb: Playbook, o: Record<string, unknown> = {}): Plan => planGuide
 
 describe('strict enter walks the landblock set', () => {
   it('Mnemosyne `site` (a guide-text coordinate, so a place exists): navto set + travel, not navto step', () => {
-    expect(lines(stepOf(planReal('Mnemosyne'), 'site'))).toEqual(['shard navto set Mnemosyne site', 'agent travel (120000ms)']);
+    expect(lines(stepOf(planReal('Mnemosyne'), 'site'))).toEqual(['shard navto set Mnemosyne site', 'agent travel (600000ms)']);
   });
 
   it('StoneTool `vault`: navto set + travel', () => {
-    expect(lines(stepOf(planReal('StoneTool'), 'vault'))).toEqual(['shard navto set StoneTool vault', 'agent travel (120000ms)']);
+    expect(lines(stepOf(planReal('StoneTool'), 'vault'))).toEqual(['shard navto set StoneTool vault', 'agent travel (600000ms)']);
   });
 
   it('GemOfImpulse `area` and `tunnels` (no place of their own) walk their sets too', () => {
     const p = planReal('GemOfImpulse');
-    expect(lines(stepOf(p, 'area'))).toEqual(['shard navto set GemOfImpulse area', 'agent travel (120000ms)']);
-    expect(lines(stepOf(p, 'tunnels'))).toEqual(['shard navto set GemOfImpulse tunnels', 'agent travel (120000ms)']);
+    expect(lines(stepOf(p, 'area'))).toEqual(['shard navto set GemOfImpulse area', 'agent travel (600000ms)']);
+    expect(lines(stepOf(p, 'tunnels'))).toEqual(['shard navto set GemOfImpulse tunnels', 'agent travel (600000ms)']);
   });
 
   it('a pin with a wcid no longer adds a walkUse in strict (the route already goes through the portal); the travel has no fallback', () => {
     const g = guideOf([step('e', { enter: 'in' }, { pin: { wcid: 700 } })], { landblockSets: { in: ['0x0137'] } });
     const s = planG(pbOf(g)).steps[0];
-    expect(s.actions).toEqual([{ kind: 'shard', verb: 'navto set G in' }, { kind: 'agent', op: 'travel', timeoutMs: 120000 }]);
+    expect(s.actions).toEqual([{ kind: 'shard', verb: 'navto set G in' }, { kind: 'agent', op: 'travel', timeoutMs: 600000 }]);
     expect(s.mode).toBe('real');
   });
 
   it('a key the guide has no set for keeps the old routes: a placed step goes to its place, an unplaced one is a gap', () => {
     const placed = guideOf([step('e', { enter: 'nowhere' }, { npc: 600 })]);
-    expect(lines(planG(pbOf(placed)).steps[0])).toEqual(['shard navto step G e', 'agent travel (120000ms)']);
+    expect(lines(planG(pbOf(placed)).steps[0])).toEqual(['shard navto step G e', 'agent travel (600000ms)']);
     const bare = guideOf([step('e', { enter: 'nowhere' })]);
     expect(planG(pbOf(bare)).steps[0].mode).toBe('gap');
   });
@@ -75,7 +75,7 @@ describe('strict enter walks the landblock set', () => {
     const outer = guideOf([step('w', { allSteps: true }, { guide: { id: 'Inner', through: 'i' }, npc: 5 })]);
     const pb = pbOf(outer);
     pb.guides.Inner = inner;
-    expect(lines(planG(pb).steps[0])).toEqual(['shard navto set Inner k', 'agent travel (120000ms)']);
+    expect(lines(planG(pb).steps[0])).toEqual(['shard navto set Inner k', 'agent travel (600000ms)']);
   });
 
   it('non-strict is unchanged: a placed enter is `goto step` (plus walkUse of a pinned portal), an unplaced one `goto set`', () => {
@@ -132,7 +132,7 @@ describe('a stamp written by several placed copies of one writer', () => {
   it('TrainingAcademy `sentry`: one navto over all four Sentries, then a give carrying all four as candidates', () => {
     expect(sentry.actions).toEqual([
       { kind: 'shard', verb: 'navto npc 30990,30992,30993,30994' },
-      { kind: 'agent', op: 'travel', timeoutMs: 120000 },
+      { kind: 'agent', op: 'travel', timeoutMs: 600000 },
       { kind: 'agent', op: 'give', target: { wcid: 30990, name: 'Sentry' }, item: { wcid: 29336, name: 'Protection Orb' }, candidates: SENTRIES.map((wcid) => ({ wcid, name: 'Sentry' })) },
     ]);
     expect(lines(sentry).at(-1)).toBe('agent give 29336 "Protection Orb" -> one of 30990, 30992, 30993, 30994 "Sentry"');
@@ -190,7 +190,7 @@ describe('a stamp written by several placed copies of one writer', () => {
     const a = actionsOf(withWriters([writer(20, 'Use'), writer(21, 'Use')]));
     expect(a).toEqual([
       { kind: 'shard', verb: 'navto npc 20,21' },
-      { kind: 'agent', op: 'travel', timeoutMs: 120000 },
+      { kind: 'agent', op: 'travel', timeoutMs: 600000 },
       { kind: 'agent', op: 'walkUse', target: { wcid: 20, name: 'Npc' }, candidates: [{ wcid: 20, name: 'Npc' }, { wcid: 21, name: 'Npc' }] },
     ]);
   });

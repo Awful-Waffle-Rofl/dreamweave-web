@@ -12,7 +12,12 @@
  *    ActionControl.alive() turns false) and the loop decides afresh. A Pending (a replan in flight) does not stop it.
  *  - Success is the SERVER's word: the step advancing, or Cleared/Arrived. A host reporting `ok` only starts a short wait for it.
  *  - Time: each step has a deadline (a walk's by its distance, any other step's flat), the wait for a plan has one, and the whole
- *    trip has one; an uncooperative host is cut off ABORT_GRACE_MS after its deadline.
+ *    trip has one (the caller's `budgetMs`, a HARD CEILING); an uncooperative host is cut off ABORT_GRACE_MS after its deadline.
+ *  - Progress: a trip is not cut at a fixed length, it is cut when it stops getting anywhere. Every completed route step, and (inside
+ *    a step) every measurable move (a walk gets PROGRESS_MIN_M closer to its goal, any other step's character moves PROGRESS_MIN_M,
+ *    or jumps PROGRESS_JUMP_M at once, a teleport) grants a fresh `progressMs` window. A step that goes a whole window with none of
+ *    those fails `timeout` at once ("made no progress"), whatever its own deadline says. The ceiling still caps a trip that keeps
+ *    progressing forever.
  *  - Cancelling (`cancel()`, for a player taking over or a logout) ends the trip with `cancelled` and asks the server to drop the route.
  *
  * There is no player entry point: nothing in the UI constructs or calls this. It touches no agent global and imports nothing from
@@ -21,7 +26,7 @@
 import { NavClearReason } from '../nav/navWire.js';
 import type { NavState } from '../nav/navStore.js';
 import {
-  decideFollow, stepKey,
+  decideFollow, distanceTo, stepKey,
   type FollowAction, type FollowActionKind, type FollowLast, type FollowMe, type FollowResult, type TravelFailReason,
 } from '../nav/navFollow.js';
 
@@ -69,6 +74,8 @@ export interface TravelLimits {
   walkMaxMs: number;
   /** A portal, talk, recall or gem step (includes its walk to the place and the portal-space trip). */
   jumpStepMs: number;
+  /** The progress window: a step with no measurable progress (see the header) for this long fails `timeout`. Infinity turns the check off. */
+  progressMs: number;
   /** Added to an INDOOR walk's deadline: a dungeon's rooms are often joined only by a portal, and the host's hop (approach, use, trip, walk on) needs its own time. */
   walkIndoorExtraMs: number;
 }
@@ -80,11 +87,18 @@ export const DEFAULT_TRAVEL_LIMITS: Readonly<TravelLimits> = {
   walkPerMeterMs: 500,
   walkMaxMs: 15 * 60_000,
   jumpStepMs: 6 * 60_000,
+  progressMs: 90_000,
   walkIndoorExtraMs: 60_000,
 };
 
 /** A host action is waited for this long past its deadline, or after it was told to stop, before it is abandoned. */
 export const ABORT_GRACE_MS = 3000;
+/** How often a running step's progress is sampled (ms). */
+export const PROGRESS_POLL_MS = 1000;
+/** Metres a walk must get closer to its goal (or any other step's character must move) to count as progress. */
+export const PROGRESS_MIN_M = 3;
+/** A move this long between two samples is a teleport (a portal, a recall): progress, and the walk's goal distance starts over. */
+export const PROGRESS_JUMP_M = 50;
 /** A Start follows the previous Start by at least this long (the server answers no more than 8 Starts per rolling 2 s). */
 export const START_GAP_MS = 250;
 /** How often a confirm-wait looks again (the wait is also woken by every store change). */
@@ -132,8 +146,8 @@ export interface TravelDeps {
 interface Inflight {
   key: string;
   /** Why it was told to stop (null while it may run). */
-  why: 'superseded' | 'timeout' | 'cancelled' | null;
-  trip(why: 'superseded' | 'timeout' | 'cancelled'): void;
+  why: 'superseded' | 'timeout' | 'stalled' | 'cancelled' | null;
+  trip(why: 'superseded' | 'timeout' | 'stalled' | 'cancelled'): void;
 }
 
 interface Attempt { key: string; step: number; action: FollowActionKind; result: FollowResult; tries: number; endedAt: number }
@@ -167,6 +181,13 @@ export class TravelController {
   /** When the caller will cancel this trip (its budget), or null when it has no such limit. */
   private tripEndsAt: number | null = null;
   private readonly limits: TravelLimits;
+  /** When the trip last made progress (a step completed, the character moved: see the header), and what the sampler last saw. */
+  private progressAt = 0;
+  private lastPos: FollowMe | null = null;
+  private anchorPos: FollowMe | null = null;
+  private bestGoalM: number | null = null;
+  /** Why the last step was cut for want of progress (for the failure's detail). */
+  private stallWhy = '';
   /** When the last Start went out (any trip), for the START_GAP_MS throttle. */
   private lastStartAt: number | null = null;
   /** A Pending for this trip's indicator arrived after its Start went out (seen on the store change itself, so a Pending and the route right behind it in one tick are not merged away). */
@@ -219,6 +240,10 @@ export class TravelController {
     this.lastStep = null;
     this.whereNow = 'before any step';
     this.blocker = undefined;
+    this.progressAt = this.t0;
+    this.lastPos = null;
+    this.anchorPos = null;
+    this.bestGoalM = null;
     // This call's own time limit (the caller cancels the trip then): never carried to the next trip.
     this.tripEndsAt = trip.budgetMs !== undefined && trip.budgetMs > 0 ? this.t0 + trip.budgetMs : null;
     return this.run(mode, indicator).then((o) => { this.lastOutcome = o; return o; });
@@ -316,6 +341,8 @@ export class TravelController {
       if (state.kind === 'route') {
         this.total = state.steps.length;
         this.lastCurrent = state.current;
+        // A completed step (the server moved the route on) is progress: a fresh window.
+        if (state.current > this.maxCurrent) this.progressAt = now();
         this.maxCurrent = Math.max(this.maxCurrent, state.current);
       }
       if (restartsHeld && this.pendingSeen) sawOwn = true;
@@ -357,6 +384,7 @@ export class TravelController {
           const res = await this.execute(action, key);
           if (res === 'superseded') break;
           if (res === 'cancelled') throw this.fail('cancelled', 'cancelled');
+          if (res === 'stalled') throw this.fail('timeout', this.stallWhy);
           const tries: number = attempt && attempt.key === key && attempt.action === action.kind ? attempt.tries + 1 : 1;
           attempt = { key, step: action.step, action: action.kind, result: res.result, tries, endedAt: now() };
           this.blocker = res.reason;
@@ -368,7 +396,7 @@ export class TravelController {
   }
 
   /** Runs one host action under its deadline. 'superseded': the route moved on under it (no result to record). */
-  private async execute(action: Exclude<FollowAction, { kind: 'wait' | 'done' | 'failed' }>, key: string): Promise<HostResult | 'superseded' | 'cancelled'> {
+  private async execute(action: Exclude<FollowAction, { kind: 'wait' | 'done' | 'failed' }>, key: string): Promise<HostResult | 'superseded' | 'stalled' | 'cancelled'> {
     const { after } = this.deps;
     this.lastStep = { index: action.step, kind: action.kind, label: action.label };
     this.whereNow = `step ${action.step + 1} of ${this.total ?? '?'} ${action.kind} still running${action.kind === 'walk' && action.distanceM != null ? ` (${Math.round(action.distanceM)} m)` : ''}`;
@@ -383,6 +411,23 @@ export class TravelController {
     // The action's own deadline, or the caller's trip budget when that comes first: a hop must not start in time the trip will not have.
     const ctl: ActionControl = { alive: () => f.why === null && !this.cancelled, remainingMs: () => Math.min(endsAt, this.tripEndsAt ?? Number.POSITIVE_INFINITY) - this.deps.now() };
     const cancelDeadline = after(() => f.trip('timeout'), budget);
+    // The progress watch: samples the character each PROGRESS_POLL_MS, and cuts the step when a whole window passes with no progress.
+    this.lastPos = null;
+    this.anchorPos = null;
+    this.bestGoalM = null;
+    let cancelWatch: () => void = () => {};
+    const watch = (): void => {
+      if (f.why) return;
+      this.sampleProgress(action);
+      const quiet = this.deps.now() - this.progressAt;
+      if (quiet >= this.limits.progressMs) {
+        this.stallWhy = `step ${action.step + 1} of ${this.total ?? '?'} ${action.kind} made no progress for ${Math.round(quiet / 1000)} s`;
+        f.trip('stalled');
+        return;
+      }
+      cancelWatch = after(watch, PROGRESS_POLL_MS);
+    };
+    if (Number.isFinite(this.limits.progressMs)) cancelWatch = after(watch, PROGRESS_POLL_MS);
     const box: { r: HostResult | null } = { r: null };
     try {
       const hostDone = Promise.resolve().then(() => this.invoke(action, ctl)).then((r) => { box.r = r; }, (e: unknown) => {
@@ -399,12 +444,42 @@ export class TravelController {
       }
     } finally {
       cancelDeadline();
+      cancelWatch();
       this.inflight = null;
     }
     if (f.why === 'cancelled' || this.cancelled) return 'cancelled';
     if (f.why === 'superseded') return 'superseded';
+    if (f.why === 'stalled') return 'stalled';
     if (f.why === 'timeout') return { result: 'timeout', message: `step ${action.step + 1} ran past its time` };
     return box.r ?? { result: 'refused', message: 'no answer' };
+  }
+
+  /** One progress sample while `action` runs: a walk that got closer to its goal, a character that moved, or a teleport, grants a fresh window. */
+  private sampleProgress(action: Exclude<FollowAction, { kind: 'wait' | 'done' | 'failed' }>): void {
+    const at = this.deps.host.position();
+    if (at === null) return;
+    const me = { ...at }; // a copy: a host may hand out one mutable object
+    const walkGoal = action.kind === 'walk' ? distanceTo(me, action.point) : null;
+    const prev = this.lastPos;
+    this.lastPos = me;
+    if (prev === null || this.anchorPos === null) {
+      this.anchorPos = me;
+      this.bestGoalM = walkGoal;
+      return;
+    }
+    if (Math.hypot(me.x - prev.x, me.y - prev.y, me.z - prev.z) >= PROGRESS_JUMP_M) {
+      this.anchorPos = me;
+      this.bestGoalM = walkGoal;
+      this.progressAt = this.deps.now();
+      return;
+    }
+    if (walkGoal !== null) {
+      if (this.bestGoalM === null) this.bestGoalM = walkGoal;
+      else if (walkGoal <= this.bestGoalM - PROGRESS_MIN_M) { this.bestGoalM = walkGoal; this.progressAt = this.deps.now(); }
+    } else if (Math.hypot(me.x - this.anchorPos.x, me.y - this.anchorPos.y, me.z - this.anchorPos.z) >= PROGRESS_MIN_M) {
+      this.anchorPos = me;
+      this.progressAt = this.deps.now();
+    }
   }
 
   private invoke(action: Exclude<FollowAction, { kind: 'wait' | 'done' | 'failed' }>, ctl: ActionControl): Promise<HostResult> {

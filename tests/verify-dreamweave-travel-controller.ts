@@ -10,7 +10,7 @@ import { NavClearReason, NavStepFlag, NavStepKind, parseNavRoute, type NavRouteM
 import { NavStore } from '../packages/renderer/src/dreamweave/nav/navStore.js';
 import { CONFIRM_ARRIVE_MS, CONFIRM_JUMP_MS, type FollowMe } from '../packages/renderer/src/dreamweave/nav/navFollow.js';
 import {
-  ABORT_GRACE_MS, START_GAP_MS, TravelController, type ActionControl, type HostResult, type TravelHost, type TravelLimits, type TravelOutcome,
+  ABORT_GRACE_MS, DEFAULT_TRAVEL_LIMITS, START_GAP_MS, TravelController, type ActionControl, type HostResult, type TravelHost, type TravelLimits, type TravelOutcome,
 } from '../packages/renderer/src/dreamweave/autoplay/travelController.js';
 
 const fromHex = (h: string): Uint8Array => Uint8Array.from(h.match(/../g) ?? [], (b) => parseInt(b, 16));
@@ -31,25 +31,25 @@ const snap = (steps: NavStep[], current: number, indicator = IND): NavRouteMsg =
 const pending = (indicator = IND): NavRouteMsg => ({ ...GOLDEN, kind: 'pending', indicator, steps: [], current: 0, reason: 0 });
 const cleared = (reason: number, indicator = IND): NavRouteMsg => ({ ...GOLDEN, kind: 'cleared', indicator, steps: [], current: 0, reason });
 
-interface Call { kind: string; ctl: ActionControl; resolve(r: HostResult): void }
+interface Call { kind: string; ctl: ActionControl; resolve(r: HostResult): void; point?: { x: number; y: number; z: number } }
 
 /** A host whose every action waits for the test to settle it (or answers at once from `auto`). */
 function fakeHost(auto: Partial<Record<string, HostResult>> = {}) {
   const calls: Call[] = [];
   const log: string[] = [];
   const me: FollowMe = { x: 0, y: 0, z: 0, realm: null };
-  const act = (kind: string) => (a: { step: number }, ctl: ActionControl): Promise<HostResult> => {
+  const act = (kind: string) => (a: { step: number; point?: { x: number; y: number; z: number } }, ctl: ActionControl): Promise<HostResult> => {
     log.push(`${kind}@${a.step}`);
     const fixed = auto[kind];
     if (fixed) return Promise.resolve(fixed);
-    return new Promise<HostResult>((resolve) => { calls.push({ kind, ctl, resolve }); });
+    return new Promise<HostResult>((resolve) => { calls.push({ kind, ctl, resolve, point: a.point }); });
   };
   const host: TravelHost = {
     position: () => me,
     walk: act('walk'), usePortal: act('usePortal'), talk: act('talk'), recall: act('recall'), useGem: act('useGem'),
     halt: () => { log.push('halt'); },
   };
-  return { host, calls, log };
+  return { host, calls, log, me };
 }
 
 function setup(opts: { auto?: Partial<Record<string, HostResult>>; limits?: Partial<TravelLimits>; sendOk?: boolean } = {}) {
@@ -313,7 +313,8 @@ describe('travel controller: failures, each a typed outcome', () => {
     expect(await left(500_000)).toBe(indoor ? 150_000 : 90_000);
     // the cap is the action's own deadline too: with the allowance cut it ends when the trip does, not 30 s after
     if (indoor) {
-      const t = setup({ limits: { walkBaseMs: 90_000, walkPerMeterMs: 0, walkIndoorExtraMs: 60_000 } });
+      // progressMs off: this pins the step's DEADLINE, and the fake character stands still the whole time
+      const t = setup({ limits: { walkBaseMs: 90_000, walkPerMeterMs: 0, walkIndoorExtraMs: 60_000, progressMs: Number.POSITIVE_INFINITY } });
       t.store.apply(snap([INDOOR_WALK], 0));
       track(t.controller.follow({ budgetMs: 120_000 }));
       await t.tick(119_000);
@@ -617,5 +618,117 @@ describe('travel controller: a host that throws', () => {
     await t.tick(50);
     expect(calls).toBe(2);
     expect(trip.out).toMatchObject({ result: 'failed', reason: 'stuck' });
+  });
+});
+
+// ------------------------------------------------------------------------------------------------------------------------ the progress budget
+
+describe('travel controller: the budget scales with progress (a trip that keeps going is not cut at a fixed length; one that stops is cut at its window)', () => {
+  const WINDOW = DEFAULT_TRAVEL_LIMITS.progressMs;
+  const S = 1000;
+
+  /** Step `i` is running (its host call is waiting): the character stands still `secs` s, then the host finishes and the server moves the route on. */
+  const standStill = async (t: ReturnType<typeof setup>, steps: NavStep[], i: number, secs: number): Promise<void> => {
+    await t.tick();
+    expect(t.calls).toHaveLength(i + 1);
+    await t.tick(secs * S);
+    t.calls[i]!.resolve({ result: 'ok', message: '' });
+    t.store.apply(i + 1 < steps.length ? snap(steps, i + 1) : cleared(NavClearReason.Arrived));
+    await t.tick();
+  };
+
+  it('the 2026-12-17 shape: five steps of 70 s each, none moving the character, run 350 s (past the old fixed 120 s): each completed step grants a fresh window', async () => {
+    const t = setup();
+    const steps = [PORTAL, PORTAL, PORTAL, PORTAL, PORTAL];
+    t.store.apply(snap(steps, 0));
+    const trip = track(t.controller.follow());
+    for (let i = 0; i < steps.length; i++) await standStill(t, steps, i, 70);
+    expect(trip.out).toMatchObject({ result: 'arrived', stepsDone: 5 });
+    expect((trip.out as TravelOutcome).elapsedMs).toBeGreaterThanOrEqual(350 * S);
+  });
+
+  it('a walk that closes on its goal at 7 m/s for 100 s (past the window) arrives: progress toward the goal inside a step grants a fresh window', async () => {
+    const t = setup();
+    t.store.apply(snap([WALK], 0));
+    const trip = track(t.controller.follow());
+    await t.tick();
+    const g = t.calls[0]!.point!;
+    for (let s = 0; s < 100; s++) { t.me.x = g.x + 700 - 7 * s; t.me.y = g.y; t.me.z = g.z; await t.tick(S); }
+    expect(trip.out).toBeNull();
+    t.calls[0]!.resolve({ result: 'ok', message: '' });
+    t.store.apply(cleared(NavClearReason.Arrived));
+    await t.tick();
+    expect(trip.out).toMatchObject({ result: 'arrived', stepsDone: 1 });
+  });
+
+  it('a single step making no progress fails timeout at its window, not at the step\'s own (much longer) deadline, and drops the route', async () => {
+    const t = setup();
+    t.store.apply(snap([PORTAL, WALK], 0));
+    const trip = track(t.controller.follow());
+    await t.tick();
+    await t.tick(WINDOW - 2 * S);
+    expect(trip.out).toBeNull();
+    await t.tick(3 * S);
+    expect(t.calls[0]!.ctl.alive()).toBe(false); // told to stop at the window; the uncooperative fake host is then let go after the grace
+    await t.tick(ABORT_GRACE_MS);
+    expect(trip.out).toMatchObject({ result: 'failed', reason: 'timeout', stepsDone: 0 });
+    expect((trip.out as TravelOutcome).detail).toBe('step 1 of 2 usePortal made no progress for 90 s');
+    expect(t.calls[0]!.ctl.alive()).toBe(false);
+    expect(t.stops).toHaveLength(1);
+    expect(t.log.at(-1)).toBe('halt');
+  });
+
+  it('the window counts from the last completed step, not from the trip start: step 3 hangs and the trip fails 90 s after step 2 finished', async () => {
+    const t = setup();
+    const steps = [PORTAL, PORTAL, PORTAL, WALK];
+    t.store.apply(snap(steps, 0));
+    const trip = track(t.controller.follow());
+    await standStill(t, steps, 0, 60);
+    await standStill(t, steps, 1, 60);
+    await t.tick(WINDOW - 2 * S);
+    expect(trip.out).toBeNull();
+    await t.tick(3 * S + ABORT_GRACE_MS);
+    expect(trip.out).toMatchObject({ result: 'failed', reason: 'timeout', stepsDone: 2 });
+    expect((trip.out as TravelOutcome).detail).toContain('step 3 of 4 usePortal made no progress');
+  });
+
+  it('a walk that moves AWAY from its goal is not progress (only getting closer is): it fails at its window', async () => {
+    const t = setup();
+    t.store.apply(snap([WALK], 0));
+    const trip = track(t.controller.follow());
+    await t.tick();
+    const g = t.calls[0]!.point!;
+    for (let s = 0; s < WINDOW / S + 2; s++) { t.me.x = g.x + 100 + 5 * s; t.me.y = g.y; t.me.z = g.z; await t.tick(S); }
+    await t.tick(ABORT_GRACE_MS);
+    expect(trip.out).toMatchObject({ result: 'failed', reason: 'timeout' });
+    expect((trip.out as TravelOutcome).detail).toContain('made no progress');
+  });
+
+  it('a portal step that stands still then teleports far is progress at the jump: the second 80 s is a fresh window', async () => {
+    const t = setup();
+    const steps = [PORTAL, WALK];
+    t.store.apply(snap(steps, 0));
+    const trip = track(t.controller.follow());
+    await t.tick();
+    await t.tick(80 * S);
+    t.me.x += 800; // the portal trip: a landing far away
+    await t.tick(80 * S);
+    expect(trip.out).toBeNull();
+    t.calls[0]!.resolve({ result: 'ok', message: '' });
+    t.store.apply(snap(steps, 1));
+    await t.tick();
+    t.calls[1]!.resolve({ result: 'ok', message: '' });
+    t.store.apply(cleared(NavClearReason.Arrived));
+    await t.tick();
+    expect(trip.out).toMatchObject({ result: 'arrived', stepsDone: 2 });
+  });
+
+  it('a character that is not in the world (no position) is not progress', async () => {
+    const t = setup();
+    (t.host as { position: () => FollowMe | null }).position = () => null;
+    t.store.apply(snap([PORTAL], 0));
+    const trip = track(t.controller.follow());
+    await t.tick(WINDOW + 3 * S + ABORT_GRACE_MS);
+    expect(trip.out).toMatchObject({ result: 'failed', reason: 'timeout' });
   });
 });

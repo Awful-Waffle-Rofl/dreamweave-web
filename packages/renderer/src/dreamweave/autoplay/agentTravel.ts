@@ -41,8 +41,17 @@ export const TRACE_POSITION_MS = 500;
 export interface TravelTraceEvent { k: 'trip' | 'pos' | 'nav' | 'send'; ms: number; [field: string]: unknown }
 
 export interface AgentTravelOptions {
-  /** The whole trip's budget, ms. When it passes the trip is cancelled and the outcome is `failed` with reason `timeout`. Default 120 s. */
+  /**
+   * The trip's HARD CEILING, ms (not its expected length). When it passes the trip is cancelled and the outcome is `failed` with reason
+   * `timeout`. Default DEFAULT_AGENT_TRAVEL_MS (10 min). A trip that keeps making progress runs up to it; one that stops making progress
+   * fails sooner, after the controller's progress window (travelController.ts `progressMs`, 90 s).
+   */
   timeoutMs?: number;
+  /**
+   * Do not start a trip: wait for the one most recently started here and answer its outcome (a failed `noroute` when none was). The
+   * ac_travel tool joins after the daemon answered "still in progress" (a call is held at most DAEMON_REPLY_MS), so a trip may outlast one call.
+   */
+  join?: boolean;
 }
 
 export interface AgentTravelDeps {
@@ -63,8 +72,11 @@ export interface AgentTravelDeps {
 
 export type AgentTravelFn = (indicator?: number, opts?: AgentTravelOptions) => Promise<TravelOutcome>;
 
-/** The default trip budget: the planner's TRAVEL_TIMEOUT_MS (tools/playtest/planner.ts). */
-export const DEFAULT_AGENT_TRAVEL_MS = 120_000;
+/**
+ * The default trip ceiling: the planner's TRAVEL_TIMEOUT_MS (tools/playtest/planner.ts) and ac_travel's MAX_TRAVEL_S. Chosen as the longest
+ * a progressing trip is plausibly worth: the longest one measured (a 5-step trip, 731 m + 2 portals + 367 m, 2026-12-17) needed about 190 s.
+ */
+export const DEFAULT_AGENT_TRAVEL_MS = 600_000;
 
 /** The literal a built test bundle carries and a player bundle must not (see the header). Also the log prefix. */
 export const agentTravelMarker = 'dwAgentTravel';
@@ -142,10 +154,22 @@ export function makeAgentTravel(d: AgentTravelDeps): AgentTravelFn {
 
   d.publishRunning?.(() => held?.controller.running ?? false);
 
+  // The trip most recently started here (a `join` call answers its outcome, running or finished).
+  let latest: Promise<TravelOutcome> | null = null;
+
   return async (indicator = 0, opts = {}) => {
+    if (opts.join === true) return latest ?? failed('no trip was started to join');
     const nav = d.nav();
     if (nav === null) return failed('no nav session in this world');
     const controller = controllerFor(nav);
+    const busy = controller.running;
+    const trip = runTrip(nav, controller, indicator, opts);
+    // A call refused as busy must not hide the trip that is running.
+    if (!busy) latest = trip;
+    return trip;
+  };
+
+  async function runTrip(nav: AgentTravelNav, controller: TravelController, indicator: number, opts: AgentTravelOptions): Promise<TravelOutcome> {
     const budget = Number.isFinite(opts.timeoutMs) && (opts.timeoutMs as number) > 0 ? (opts.timeoutMs as number) : DEFAULT_AGENT_TRAVEL_MS;
     let expired = false;
     const cancelTimer = after(() => { expired = true; controller.cancel(); }, budget);
@@ -160,5 +184,5 @@ export function makeAgentTravel(d: AgentTravelDeps): AgentTravelFn {
       cancelTimer();
       endTrace?.(final);
     }
-  };
+  }
 }
