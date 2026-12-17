@@ -4,8 +4,9 @@
  */
 import { existsSync } from 'node:fs';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { type CellDoor, type CellGraph, type FloorPoly, OPENING_MIN_HEIGHT_M, cellStandPoint, findRoute, findRouteViaOutside, frameToParent, loadCellGraph, lowDoorway, onLevel, walkableExit, yawToward } from '../tools/lib/cell-path.ts';
+import { type CellDoor, type CellGraph, type FloorPoly, OPENING_MIN_HEIGHT_M, WALK_STEP_UP_M, cellStandPoint, findRoute, findRouteViaOutside, frameToParent, loadCellGraph, lowDoorway, onLevel, walkableExit, yawToward } from '../tools/lib/cell-path.ts';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
+import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.ts';
 import { DatReader } from '../packages/dat-parser/src/DatReader.ts';
 import { RegionDesc } from '../packages/dat-parser/src/file-types/RegionDesc.ts';
 
@@ -333,15 +334,15 @@ describe('a stair up into a floorless cell: the way up routes as the way down do
   const wall = (a: number, b: number, at: { x: number; y: number; z: number }, bottom: number) => ({ a, b, at, normal: WALL, height: 3, bottom });
   const poly = (...pts: Array<[number, number, number]>): FloorPoly => ({ pts: pts.map(([x, y, z]) => v(x, y, z)), n: UP, d: 0 });
   const opening = (a: number, b: number, climb: boolean) => ({ a, b, at: v(0, 0, 0), normal: UP, height: 0, bottom: 0, below: S, climb, landing: -6, extent: { minX: -1, maxX: 1, minY: -1, maxY: 1 } });
-  const stairwell = (climb: boolean, exit = { x: -3, feet: 0 }, withFar = false): CellGraph => ({
+  const stairwell = (climb: boolean, exit: { x: number; feet: number; y?: number } = { x: -3, feet: 0 }, withFar = false, beyond: FloorPoly[] = []): CellGraph => ({
     landblock: LB,
     airCells: new Set([A]),
-    floors: new Map([[S, climb ? [poly([-3, -1, 0], [1, -1, 0], [1, 1, 0], [-3, 1, 0]), poly([-3, 1, 0], [1, 1, 0], [1, 6, -6], [-3, 6, -6])] : [poly([-3, 1, -6], [1, 1, -6], [1, 6, -6], [-3, 6, -6])]]]),
+    floors: new Map<number, FloorPoly[]>([[U, beyond], [S, climb ? [poly([-3, -1, 0], [1, -1, 0], [1, 1, 0], [-3, 1, 0]), poly([-3, 1, 0], [1, 1, 0], [1, 6, -6], [-3, 6, -6])] : [poly([-3, 1, -6], [1, 1, -6], [1, 6, -6], [-3, 6, -6])]]]),
     doors: new Map([
       [X, [wall(X, S, v(0, 5, -4.5), -6)]],
       [S, [wall(S, X, v(0, 5, -4.5), -6), opening(S, A, climb)]],
-      [A, [opening(A, S, climb), wall(A, U, v(exit.x, 0, exit.feet + 1.5), exit.feet), ...(withFar ? [wall(A, F, v(6, 0, 1.5), 0)] : [])]],
-      [U, [wall(U, A, v(exit.x, 0, exit.feet + 1.5), exit.feet)]],
+      [A, [opening(A, S, climb), wall(A, U, v(exit.x, exit.y ?? 0, exit.feet + 1.5), exit.feet), ...(withFar ? [wall(A, F, v(6, 0, 1.5), 0)] : [])]],
+      [U, [wall(U, A, v(exit.x, exit.y ?? 0, exit.feet + 1.5), exit.feet)]],
       ...(withFar ? [[F, [wall(F, A, v(6, 0, 1.5), 0)]] as [number, CellDoor[]]] : []),
     ]),
   });
@@ -378,6 +379,28 @@ describe('a stair up into a floorless cell: the way up routes as the way down do
     // A shaft: the stair top is a small pad under the opening, the air cell 8 m tall, the doorway out of it 6 m up.
     expect(findRoute(stairwell(true, { x: -3, feet: 6 }), X, hall, U, v(-10, 0, 6))).toBeNull();
     expect(findRoute(stairwell(true, { x: -3, feet: 6 }), X, hall, U, v(-10, 0, 6), [], { jumpAcross: 8 })).toBeNull();
+  });
+
+  it('a doorway beside the ramp\'s low end, 5 m down the flight from the pad, is no way off the stair top even at sill 0', () => {
+    expect(findRoute(stairwell(true, { x: -3, feet: 0, y: 5.5 }), X, hall, U, upper)).toBeNull();
+    expect(findRoute(stairwell(true, { x: -3, feet: 0, y: 1.8 }), X, hall, U, upper)).not.toBeNull();
+  });
+
+  it('a sill 0.8 m above the stair top is a step too many unless the floor beyond the doorway continues the stair', () => {
+    const sill = { x: -3, feet: 0.8 }, goal = v(-10, 0, 0.8);
+    expect(findRoute(stairwell(true, sill), X, hall, U, goal)).toBeNull();
+    // Beyond it a landing at the stair top's height, touching the doorway: the last treads are that cell's.
+    const landing = [poly([-6, -1, 0.3], [-3, -1, 0.3], [-3, 1, 0.3], [-6, 1, 0.3])];
+    expect(findRoute(stairwell(true, sill, false, landing), X, hall, U, goal)).not.toBeNull();
+    // A floor beyond it a metre up is no continuation.
+    const high = [poly([-6, -1, 1], [-3, -1, 1], [-3, 1, 1], [-6, 1, 1])];
+    expect(findRoute(stairwell(true, sill, false, high), X, hall, U, goal)).toBeNull();
+    // And never more than STAIR_SILL_RISE_M, continuation or no.
+    expect(findRoute(stairwell(true, { x: -3, feet: 1.2 }, false, landing), X, hall, U, v(-10, 0, 1.2))).toBeNull();
+  });
+
+  it('the on-foot step the exit rule allows is the walker\'s own step-up', () => {
+    expect(WALK_STEP_UP_M).toBe(DungeonCollision.STEP_UP_HEIGHT);
   });
 
   it('a graph with no floors for the stair room says nothing, so the leap rule stands', () => {

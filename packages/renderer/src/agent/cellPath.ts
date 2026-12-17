@@ -676,11 +676,9 @@ function searchRoute(g: CellGraph, fromCell: number, from: Vec3, toCell: number,
   };
   /**
    * Whether doorway `n` of floorless cell `c` is a floor opening a stair climbs up through into `c` and `m` is a wall doorway
-   * of `c` on that stair's top: the body that came up the stair stands on its top and walks out of the cell by `m`, with no
-   * air to cross. The mirror of the descent (a wall doorway in, a floor opening out), which is exempt above. The stair's top
-   * is read off the lower cell's own floor near the opening (stairTop), not the opening's height: the doorway's sill must
-   * be within LEAP_RISE_M of that floor (a step up onto a landing; real stair tops meet sills a metre above them) and the doorway within STAIR_EXIT_NEAR_M of its footprint (the bridgeAcross pattern, a stride wider),
-   * so a doorway across the air, or up a shaft above a small opening (a ladder-like climb), still needs a leap. `climb` is
+   * of `c` on that stair's top (stairExit): the body that came up the stair stands on its top and walks out of the cell by
+   * `m`, with no air to cross. The mirror of the descent (a wall doorway in, a floor opening out), which is exempt above. A
+   * doorway across the air, or up a shaft above a small opening (a ladder-like climb), still needs a leap. `climb` is
    * also set by the slanted-split and thin-air-cell rules in loadCellGraph, so a stair that climbs on through a thin slab
    * cell, or a slanted split, is entered the same way. A pit (climb false) is no way in; a graph with no floors says nothing.
    */
@@ -688,9 +686,7 @@ function searchRoute(g: CellGraph, fromCell: number, from: Vec3, toCell: number,
     const dn = door.get(n), dm = door.get(m);
     if (!dn || !dm || !dn.climb || dn.below === undefined || dn.below === c) return false;
     if (Math.abs(dn.normal.z) <= 0.7 || Math.abs(dm.normal.z) > 0.7) return false;
-    const top = stairTop(g, dn);
-    if (!top || Math.abs((dm.bottom ?? dm.at.z) - top.z) > LEAP_RISE_M + 0.01) return false;
-    return dm.at.x >= top.minX - STAIR_EXIT_NEAR_M && dm.at.x <= top.maxX + STAIR_EXIT_NEAR_M && dm.at.y >= top.minY - STAIR_EXIT_NEAR_M && dm.at.y <= top.maxY + STAIR_EXIT_NEAR_M;
+    return stairExit(g, dn, dm, c)?.ok ?? false;
   };
   // Cells a node touches: start/goal are inside one cell, a door joins two.
   const cellsAt = (n: string): number[] => (n === START ? [fromCell] : n === GOAL ? [toCell] : cellsOf.get(n) ?? []);
@@ -776,11 +772,19 @@ export const BRIDGE_NEAR_M = 1;
 export const STAIR_EXIT_NEAR_M = 1.5;
 
 /**
+ * The most a body steps up on foot (m): DungeonCollision.STEP_UP_HEIGHT, the human Setup's StepUpHeight (a test pins them equal;
+ * this module stays free of the collision world's imports).
+ */
+export const WALK_STEP_UP_M = 0.6;
+/** A sill up to this far above a stair's top is a walk only where the floor beyond it continues the stair (stairExit) (m). */
+export const STAIR_SILL_RISE_M = 1.01;
+
+/**
  * The top of the stair that climbs through floor opening `d` (loadCellGraph's `climb`): the height of the lower cell's highest
  * walkable floor under the opening's footprint (CellDoor.extent, else its centre) (BRIDGE_NEAR_M slack), and the bounds of the
- * floor polygons there that reach within STEP_ONTO_M of it. null when the lower cell's floors are unknown or none lies there.
- * The cell-wide top (loadCellGraph's own `climb` test) says only that some floor rises near the opening, not where a body
- * steps off it.
+ * VERTICES of the floor polygons there that are within STEP_ONTO_M of that height (a ramp quad's low end is no part of the
+ * top). null when the lower cell's floors are unknown or none lies there. The cell-wide top (loadCellGraph's own `climb`
+ * test) says only that some floor rises near the opening, not where a body steps off it.
  */
 function stairTop(g: CellGraph, d: CellDoor): { z: number; minX: number; maxX: number; minY: number; maxY: number } | null {
   const e = d.extent ?? { minX: d.at.x, maxX: d.at.x, minY: d.at.y, maxY: d.at.y };
@@ -790,8 +794,31 @@ function stairTop(g: CellGraph, d: CellDoor): { z: number; minX: number; maxX: n
   });
   const z = Math.max(-Infinity, ...near.flatMap((p) => p.pts.map((q) => q.z)));
   if (z === -Infinity) return null;
-  const pts = near.filter((p) => p.pts.some((q) => q.z >= z - STEP_ONTO_M)).flatMap((p) => p.pts);
+  const pts = near.flatMap((p) => p.pts.filter((q) => q.z >= z - STEP_ONTO_M));
   return { z, minX: Math.min(...pts.map((q) => q.x)), maxX: Math.max(...pts.map((q) => q.x)), minY: Math.min(...pts.map((q) => q.y)), maxY: Math.max(...pts.map((q) => q.y)) };
+}
+
+/**
+ * Leaving floorless cell `air` by wall doorway `m` from the top of the stair that climbs through floor opening `n`:
+ * `rise`, the doorway's sill above the stair top; `near`, the doorway within STAIR_EXIT_NEAR_M of the top's footprint (seen
+ * from above); `continues`, the floor of the cell beyond the doorway reaching within WALK_STEP_UP_M of the top near the
+ * doorway (the last treads can belong to that cell, so the sill stands higher than the step); and `ok`: near, and the rise a
+ * step (WALK_STEP_UP_M), or up to STAIR_SILL_RISE_M with the floor beyond continuing the stair, or any drop of that much.
+ * null when the stair's top is unknown.
+ */
+export function stairExit(g: CellGraph, n: CellDoor, m: CellDoor, air: number): { rise: number; near: boolean; continues: boolean; ok: boolean } | null {
+  const top = stairTop(g, n);
+  if (!top) return null;
+  const rise = (m.bottom ?? m.at.z) - top.z;
+  const near = m.at.x >= top.minX - STAIR_EXIT_NEAR_M && m.at.x <= top.maxX + STAIR_EXIT_NEAR_M && m.at.y >= top.minY - STAIR_EXIT_NEAR_M && m.at.y <= top.maxY + STAIR_EXIT_NEAR_M;
+  const beyond = (m.a >>> 0) === (air >>> 0) ? m.b : m.a;
+  const continues = (g.floors?.get(beyond >>> 0) ?? []).some((p) => {
+    const xs = p.pts.map((q) => q.x), ys = p.pts.map((q) => q.y);
+    return m.at.x >= Math.min(...xs) - BRIDGE_NEAR_M && m.at.x <= Math.max(...xs) + BRIDGE_NEAR_M && m.at.y >= Math.min(...ys) - BRIDGE_NEAR_M && m.at.y <= Math.max(...ys) + BRIDGE_NEAR_M
+      && p.pts.some((q) => Math.abs(q.z - top.z) <= WALK_STEP_UP_M + 0.01);
+  });
+  const ok = near && rise >= -STAIR_SILL_RISE_M && (rise <= WALK_STEP_UP_M + 0.01 || (rise <= STAIR_SILL_RISE_M && continues));
+  return { rise, near, continues, ok };
 }
 
 /**
