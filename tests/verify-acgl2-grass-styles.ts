@@ -296,9 +296,10 @@ describe('Acgl2: a grass frame compiles only the programs it draws with', () => 
   it('no style: exactly the one `grass` program, as before; the standard family has none of the grass programs', () => {
     const { r, run } = session();
     const before = r.fake.created('program').length;
+    expect(NAMES(r)).toEqual([]); // no grass frame yet: no set
     run({ grass: inputOf(undefined) });
     expect(r.fake.created('program').length).toBe(before + 1);
-    expect(NAMES(r)).toEqual(['grass']);
+    expect(NAMES(r)).toEqual(['grass']); // named while it is still compiling
     expect(grassProgramSources().map((s) => s.name)).toEqual(['grass']);
     expect(grassProgramSources(GRASS_ALL_PROGRAMS).map((s) => s.name)).toEqual(['grass', 'grassBlade', 'grassCard', 'grassShell']);
     expect(programSources({ partsPerRow: 256, surfacesPerRow: 512, multiDraw: true }).some((s) => s.name.startsWith('grass'))).toBe(false);

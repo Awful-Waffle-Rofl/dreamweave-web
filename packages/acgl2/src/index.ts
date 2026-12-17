@@ -1774,8 +1774,8 @@ export class Acgl2 {
   get grassDrawing(): boolean { return this.grassPass !== null && this.grassPass.stats.instances > 0; }
   /** The grass pass's counters (instances submitted, draw calls, window rebuilds), or null while no frame asks for grass. */
   get grassStats(): Readonly<GrassStats> | null { return this.grassPass?.stats ?? null; }
-  /** The names of the grass programs in the current set (empty while none is compiled), in compile order: only what the frames asked for. */
-  get grassProgramNames(): string[] { return this.grassProgs ? [...this.grassProgs.programs.keys()] : []; }
+  /** The grass programs the current set was built from (compiling or linked; empty while there is no set): only what the frames asked for. */
+  get grassProgramNames(): string[] { return this.grassProgs ? [...this.grassCompiled] : []; }
   /** Why the grass program was refused (a link failure) or the grass threw, or null. */
   get grassProgramFailure(): string | null { return this.grassFailure; }
 
