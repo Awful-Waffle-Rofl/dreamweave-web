@@ -74,7 +74,15 @@ export const AC_WAIT_MAX_S = 100;
 
 // A target that died or went before the cast or swing (targetGone) is an expected outcome, not an error: the CLI's exit
 // code stays 0 and MCP's isError unset ("gone from view" read as a failure in a stream player's Bash, 2026-10-16 12:53).
-export const result = (r: AgentResult): ToolOutput => ({ text: r.message, isError: !r.ok && !r.targetGone, ...(r.targetGone ? { targetGone: true } : {}), ...(Array.isArray(r.taken) ? { data: { taken: r.taken } } : {}) });
+export const result = (r: AgentResult): ToolOutput => {
+  // `reason`: a walk that ended stuck at a door says which and why as data (the text names the same door); the playtest runner reads it, a player build has no use for it.
+  const reason = isStopReason(r.reason) ? r.reason : undefined;
+  const data = { ...(Array.isArray(r.taken) ? { taken: r.taken } : {}), ...(reason ? { reason } : {}) };
+  return { text: r.message, isError: !r.ok && !r.targetGone, ...(r.targetGone ? { targetGone: true } : {}), ...(Object.keys(data).length > 0 ? { data } : {}) };
+};
+
+/** A walk's structured stop (types.ts WalkStopReason): a kind and the doors it names. */
+const isStopReason = (v: unknown): v is { kind: string; doors: unknown[] } => !!v && typeof v === 'object' && typeof (v as { kind?: unknown }).kind === 'string' && Array.isArray((v as { doors?: unknown }).doors);
 
 /** ac_travel's default budget (seconds): the playtest planner's TRAVEL_TIMEOUT_MS. */
 export const DEFAULT_TRAVEL_S = 120;

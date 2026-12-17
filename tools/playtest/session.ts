@@ -13,6 +13,8 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Browser, Page } from 'playwright';
 import { AgentClient, findDaemon, startDaemon } from '../ac-agent/client.ts';
+import type { WalkStopReason } from '../../packages/renderer/src/agent/types.ts';
+import { pointTarget } from './lever-doors.ts';
 import { parseTravelText, TOOL_BY_NAME } from '../ac-agent/tools.ts';
 import { attachCrashAlarms, claimOnGoto, gameUrl, importDreamWeaveFilesIfRequested, IN_WORLD_JS, isTrue, openSession, REPO } from '../lib/game-session.ts';
 import { envProfileDir, type TempProfile } from '../lib/temp-profile.ts';
@@ -67,6 +69,26 @@ function daemonAttachDiagnostics(cdp: string, own: Page, notes: string[]): Promi
  */
 export const agentAnswer = (o: { text: string; isError?: boolean; targetGone?: boolean }, goneIsOk = false): { ok: boolean; text: string } => ({ ok: !o.isError && (goneIsOk || !o.targetGone), text: o.text });
 
+/** A tool's `data.<key>` as a WalkStopReason (the walk's structured stop, carried beside the text), or undefined when absent or not that shape. */
+export function stopReasonOf(data: Record<string, unknown> | undefined, key: 'reason' | 'stopReason' = 'reason'): WalkStopReason | undefined {
+  const r = data?.[key] as Partial<WalkStopReason> | undefined;
+  if (!r || (r.kind !== 'lever-only' && r.kind !== 'locked-door') || !Array.isArray(r.doors)) return undefined;
+  const doors = r.doors.filter((d): d is { guid: number; name: string } => !!d && typeof d.guid === 'number').map((d) => ({ guid: d.guid, name: typeof d.name === 'string' ? d.name : '' }));
+  return { kind: r.kind, doors, ...(typeof r.missing === 'string' ? { missing: r.missing } : {}) };
+}
+
+/** ac_walk_to's output as the AgentPort answer: `agentAnswer`, plus the walk's structured stop (`reason`) when it ended stuck at a door. */
+export const walkAnswer = (o: { text: string; isError?: boolean; targetGone?: boolean; data?: Record<string, unknown> }): { ok: boolean; text: string; reason?: WalkStopReason } => {
+  const reason = stopReasonOf(o.data);
+  return { ...agentAnswer(o), ...(reason ? { reason } : {}) };
+};
+
+/** The doors of an observe answer (`filter: 'door'`) as the state of door `guid`: true open, false shut, null not listed (out of view) or no `open` flag. */
+export const doorOpenIn = (o: { nearby?: Array<{ guid: number; open?: boolean }> } | null | undefined, guid: number): boolean | null => {
+  const d = o?.nearby?.find((x) => x.guid === guid);
+  return typeof d?.open === 'boolean' ? d.open : null;
+};
+
 /** ac_autoplay's output as the AgentPort answer: `ok` follows the tool (a refused start, an unreachable page), the rest is the page's own `data`. */
 export const autoplayAnswer = (o: { text: string; isError?: boolean; data?: Record<string, unknown> }): { ok: boolean; stopReason?: string; targetDied?: number; blows?: number; message?: string } => {
   const d = o.data ?? {};
@@ -89,14 +111,29 @@ export const lootAnswer = (o: { text: string; isError?: boolean; data?: Record<s
 export function makeAgentPort(profile: string): AgentPort {
   const tool = (name: string, a: Record<string, unknown>, goneIsOk = false) => TOOL_BY_NAME.get(name)!.run({ ...a, profile }).then((o) => agentAnswer(o, goneIsOk));
   return {
-    walkTo: (target) => tool('ac_walk_to', { target, within: 3, timeout_s: 60 }),
+    walkTo: (target) => TOOL_BY_NAME.get('ac_walk_to')!.run({ target, within: 3, timeout_s: 60, profile }).then(walkAnswer),
     use: (target) => tool('ac_use', { target }),
     give: (item, target) => tool('ac_give', { item, target }),
     attack: (target) => tool('ac_attack', { target }, true),
     travel: async (timeoutMs) => {
       const o = await TOOL_BY_NAME.get('ac_travel')!.run({ profile, timeout_s: Math.max(1, Math.ceil(timeoutMs / 1000)) });
       const t = parseTravelText(o.text);
-      return { ok: !o.isError && t !== null && t.arrived, text: o.text, reason: t?.reason ?? null, ...(t?.elapsedMs != null ? { elapsedMs: t.elapsedMs } : {}) };
+      const stopReason = stopReasonOf(o.data, 'stopReason');
+      return { ok: !o.isError && t !== null && t.arrived, text: o.text, reason: t?.reason ?? null, ...(t?.elapsedMs != null ? { elapsedMs: t.elapsedMs } : {}), ...(stopReason ? { stopReason } : {}) };
+    },
+    // Strict lever doors: the page's own walkTo with a playbook position (map coordinates and a height, as ac_walk_to takes them but exact to ~2 cm), and the door states of observe.
+    walkToPoint: async (point, within) => {
+      const d = findDaemon(profile);
+      if (!d) return { ok: false, text: 'no agent daemon for this profile' };
+      const { target, z } = pointTarget(point);
+      const r = await new AgentClient(d).call<{ ok: boolean; message: string; reason?: unknown }>('walkTo', [target, { within, z, timeoutMs: 60_000 }], 320_000);
+      const reason = stopReasonOf({ reason: r.reason });
+      return { ok: r.ok === true, text: String(r.message ?? ''), ...(reason ? { reason } : {}) };
+    },
+    doorOpen: async (guid) => {
+      const d = findDaemon(profile);
+      if (!d) return null;
+      return doorOpenIn(await new AgentClient(d).call<{ nearby?: Array<{ guid: number; open?: boolean }> }>('observe', [{ radius: DOOR_RADIUS_M, max: DOOR_MAX_OBJECTS, filter: 'door' }]), guid);
     },
     pickUp: (item) => tool('ac_pick_up', { item }),
     waitChat: (seconds) => tool('ac_wait', { types: 'chat', timeout_s: seconds }),
@@ -129,6 +166,9 @@ export interface ObservationSlice {
   nearby?: Array<{ guid: number; name: string; kind: string }>;
 }
 const SCENE_RADIUS_M = 40;
+/** The door read for a lever door: how far round the character it is looked for (a door across a big hall) and how many doors the answer holds. */
+const DOOR_RADIUS_M = 200;
+const DOOR_MAX_OBJECTS = 300;
 /** The list is filtered to corpses (the observe filter matches the object's kind) before the cut, so a crowd of monsters cannot push a corpse past `max`. */
 const SCENE_MAX_OBJECTS = 200;
 

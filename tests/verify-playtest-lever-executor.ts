@@ -1,0 +1,193 @@
+/**
+ * The strict executor with the playbook's `leverDoors` (executor.ts runLever, tools/playtest/lever-doors.ts): a walk or a trip that ends stuck at a door only a lever opens works
+ * the lever and goes on, as normal play. Fake shard, fake agent (tests/_harness/leverWorld.ts), fake clock; no browser, no server, no daemon.
+ *
+ * Rule 7 of the task: the step's own walk resumes after the lever, each stuck reason names the door by guid and name in the failure text, and a lever step is neither a fallback nor
+ * a skip (the guide is `pass`, not `wired`). A run without the map, a plain run, and a stop that is not lever-only behave exactly as before.
+ */
+import { describe, expect, it } from 'vitest';
+import { runPlan, type ExecPorts } from '../tools/playtest/executor.ts';
+import type { LeverDoorMap } from '../tools/playtest/playbook.ts';
+import type { Action, Plan, PlannedStep } from '../tools/playtest/planner.ts';
+import type { ReplyStatus, ShardResult } from '../tools/playtest/shard-control.ts';
+import { hex, LeverWorld } from './_harness/leverWorld.ts';
+import type { WalkStopReason } from '../packages/renderer/src/agent/types.ts';
+
+const G = 0x70000001, S1 = 0x70000010;
+const SHA = '0123456789abcdef';
+const res = (verb: string, status: ReplyStatus, reason: string | null = null, kv: Record<string, string> = {}): ShardResult => ({ seq: 'g1', verb, status, reason, kv, lines: [] });
+
+class Shard {
+  sent: string[] = [];
+  done = new Set<string>();
+  required: string[] = [];
+  call = async (verb: string, args: readonly (string | number)[] = []): Promise<ShardResult> => {
+    this.sent.push([verb, ...args].join(' '));
+    const a = args.map(String);
+    switch (verb) {
+      case 'ping': return res('ping', 'OK', null, { v: '1', guides: '5', guidesSha: SHA });
+      case 'navto': return res('navto', 'OK', null, { cell: '1', steps: '3' });
+      case 'snapshot': return res('snapshot-stamps', 'OK', null, { stamps: '' });
+      case 'assert':
+        if (a[0] === 'step') return res('assert-step', this.done.has(a[2]) === (a[3] === 'done') ? 'PASS' : 'FAIL');
+        if (a[0] === 'guide') return res('assert-guide', this.required.every((s) => this.done.has(s)) ? 'PASS' : 'FAIL');
+        return res('assert', 'ERR', 'badargs');
+      default: return res(verb, 'OK');
+    }
+  };
+  until = async (verb: string, args: readonly (string | number)[]): Promise<ShardResult> => this.call(verb, args);
+  recentChat = (): string[] => [];
+}
+
+interface Rig { shard: Shard; world: LeverWorld; agent: Record<string, unknown>; ports: ExecPorts; trips: string[] }
+
+/** One shut lever door G (named "Iron Door", reset 30 s) with one switch S1 that opens it. `Edda` and the trip are blocked while G is shut. */
+function rig(): Rig {
+  const shard = new Shard();
+  const world = new LeverWorld();
+  world.addDoor(G, 'Iron Door', 30);
+  world.addOpener({ guid: S1, kind: 'use', toggles: [G] });
+  world.blocks.set('Edda', [G]);
+  const trips: string[] = [];
+  const stop = (): WalkStopReason => ({ kind: 'lever-only', doors: [{ guid: G, name: 'Iron Door' }] });
+  const agent: Record<string, unknown> = {
+    walkTo: world.walkTo, walkToPoint: world.walkToPoint, doorOpen: world.doorOpen,
+    use: async (t: string) => { if (t === 'Edda') { world.calls.push('use Edda'); shard.done.add('s0'); return { ok: true, text: 'done' }; } return world.use(t); },
+    give: async () => ({ ok: true, text: 'done' }), attack: async () => ({ ok: true, text: 'done' }), waitChat: async () => ({ ok: true, text: '' }),
+    travel: async () => {
+      world.calls.push('travel');
+      trips.push(world.isOpen(G) ? 'arrived' : 'stuck');
+      return world.isOpen(G) ? { ok: true, text: 'travel arrived', reason: null, elapsedMs: 1000 } : { ok: false, text: 'travel failed (stuck)', reason: 'stuck', elapsedMs: 1000, stopReason: stop() };
+    },
+    pickUp: async () => ({ ok: true, text: 'ok' }), autoplay: async () => ({ ok: true }), loot: async () => ({ ok: true }), scene: async () => null, equip: async () => ({ ok: true, text: 'ok' }), characterSheet: async () => '',
+  };
+  const ports = { control: shard, agent, log: () => undefined, now: () => world.now, sleep: async (ms: number) => { world.now += ms; }, dumpFailure: async () => null } as unknown as ExecPorts;
+  return { shard, world, agent, ports, trips };
+}
+
+const shardAct = (verb: string): Action => ({ kind: 'shard', verb });
+const stepOf = (id: string, actions: Action[]): PlannedStep => ({
+  id, idx: 0, mode: 'real', optional: false, actions,
+  pre: { kind: 'step', guideId: 'P', stepId: id, state: 'notdone' }, post: { kind: 'step', guideId: 'P', stepId: id, state: 'done' },
+});
+const SETUP: Action[] = [shardAct('reset quests P'), shardAct('reset inv'), shardAct('track P'), shardAct('goto step P s0')];
+const planOf = (steps: PlannedStep[]): Plan => ({ guideId: 'P', tier: 'A', mode: 'full', notes: [], setup: SETUP, steps: steps.map((s, i) => ({ ...s, idx: i })), final: { kind: 'guide', guideId: 'P', state: 'complete' } });
+const useEdda: Action = { kind: 'agent', op: 'walkUse', target: { wcid: 11, name: 'Edda' } };
+const MAP: LeverDoorMap = { [G]: { wcid: 5, reset: 30, openers: [{ guid: S1, wcid: 1001, kind: 'use', cell: 0x01d20114, x: 10, y: 10, z: -6, via: [] }], skipped: 0 } };
+
+describe('strict walk through a lever door', () => {
+  it('walk stopped lever-only: the switch is walked to and Used, the doorway walked to, then the step\'s OWN walk to Edda resumes and the Use of Edda lands; a pass, not wired', async () => {
+    const { shard, world, ports } = rig();
+    shard.required = ['s0'];
+    const rec = await runPlan(planOf([stepOf('s0', [useEdda])]), ports, { strict: true, retries: 0, leverDoors: MAP });
+    expect(rec).toMatchObject({ result: 'pass', classification: null, failure: null });
+    expect(rec.fallbackSteps ?? []).toEqual([]);
+    expect(world.acts).toEqual(['walk Edda', `walk ${hex(S1)}`, `use ${hex(S1)}`, `walk ${hex(G)}`, 'walk Edda', 'use Edda']);
+    expect(rec.steps[0].actions.some((l) => l.startsWith('lever: the walk stopped at "Iron Door" (guid ' + G + ')'))).toBe(true);
+    expect(rec.steps[0].actions.some((l) => l.includes('lever:') && l.includes('opened by switch'))).toBe(true);
+  });
+
+  it('a lever door already open when the walk stops is never pulled: the walk is simply made again', async () => {
+    const { shard, world, ports } = rig();
+    shard.required = ['s0'];
+    let n = 0;
+    const agent = ports.agent as unknown as { walkTo: (t: string) => Promise<unknown> };
+    // The door stands open in the client's view, yet the first walk still reports it (a swing that landed a moment after the walk's last look).
+    world.doors.get(G)!.open = true; world.doors.get(G)!.openedAt = 0;
+    agent.walkTo = async (t: string) => {
+      world.calls.push(`walk ${t}`);
+      if (t === 'Edda' && n++ === 0) return { ok: false, text: 'stopped short: Iron Door shut', reason: { kind: 'lever-only', doors: [{ guid: G, name: 'Iron Door' }] } };
+      return { ok: true, text: 'arrived' };
+    };
+    const rec = await runPlan(planOf([stepOf('s0', [useEdda])]), ports, { strict: true, retries: 0, leverDoors: MAP });
+    expect(rec.result).toBe('pass');
+    expect(world.acts).toEqual(['walk Edda', 'walk Edda', 'use Edda']);
+    expect(world.acts.some((c) => c.startsWith('use #'))).toBe(false);
+  });
+
+  it('a door the map does not hold fails the guide strict as stuck:noopener, naming the door by guid and name', async () => {
+    const { world, ports } = rig();
+    const rec = await runPlan(planOf([stepOf('s0', [useEdda])]), ports, { strict: true, retries: 0, leverDoors: {} });
+    expect(rec).toMatchObject({ result: 'fail', classification: 'strict' });
+    expect(rec.failure?.step).toBe('s0');
+    expect(rec.failure?.reason).toMatch(new RegExp(`^stuck:noopener: "Iron Door" \\(guid ${G}\\): `));
+    expect(world.acts.some((c) => c.startsWith('use '))).toBe(false);
+  });
+
+  it('a door that keeps standing in the walk\'s way after it is open ends as stuck:timed-door after 3 lever steps, and the open door was pulled only once', async () => {
+    const { shard, world, ports } = rig();
+    shard.required = ['s0'];
+    const agent = ports.agent as unknown as { walkTo: (t: string) => Promise<unknown> };
+    agent.walkTo = async (t: string) => {
+      world.calls.push(`walk ${t}`);
+      if (t === 'Edda') return { ok: false, text: 'stopped short: Iron Door shut', reason: { kind: 'lever-only', doors: [{ guid: G, name: 'Iron Door' }] } };
+      world.now += 2000;
+      return { ok: true, text: 'arrived' };
+    };
+    const rec = await runPlan(planOf([stepOf('s0', [useEdda])]), ports, { strict: true, retries: 0, leverDoors: MAP });
+    expect(rec).toMatchObject({ result: 'fail', classification: 'strict' });
+    expect(rec.failure?.reason).toMatch(new RegExp(`^stuck:timed-door: "Iron Door" \\(guid ${G}\\)`));
+    expect(world.acts.filter((c) => c === `use ${hex(S1)}`)).toHaveLength(1);
+    expect(world.acts.filter((c) => c === 'walk Edda')).toHaveLength(4);
+  });
+});
+
+describe('strict trip through a lever door', () => {
+  const travelStep = stepOf('s0', [shardAct('navto npc 11'), { kind: 'agent', op: 'travel', timeoutMs: 60_000, fallback: shardAct('goto npc 11') }, useEdda]);
+
+  it('a trip that ends stuck lever-only works the lever, sends the route again and arrives; one arrived trace, no failed one, no goto, not wired', async () => {
+    const { shard, world, ports, trips } = rig();
+    shard.required = ['s0'];
+    world.blocks.clear();
+    const rec = await runPlan(planOf([travelStep]), ports, { strict: true, retries: 0, leverDoors: MAP });
+    expect(rec).toMatchObject({ result: 'pass', failure: null });
+    expect(rec.fallbackSteps ?? []).toEqual([]);
+    expect(trips).toEqual(['stuck', 'arrived']);
+    expect(shard.sent.filter((l) => l.startsWith('navto '))).toEqual(['navto npc 11', 'navto npc 11']);
+    expect(shard.sent.filter((l) => l.startsWith('goto ')).length).toBe(1);
+    expect(world.acts.slice(0, 5)).toEqual(['travel', `walk ${hex(S1)}`, `use ${hex(S1)}`, `walk ${hex(G)}`, 'travel']);
+    expect(rec.steps[0].travel).toEqual([expect.objectContaining({ outcome: 'arrived', reason: null, fallbackUsed: false })]);
+  });
+
+  it('a trip stuck at a door the map does not hold fails strict as stuck:noopener (not fallback:stuck)', async () => {
+    const { world, ports } = rig();
+    world.blocks.clear();
+    const rec = await runPlan(planOf([travelStep]), ports, { strict: true, retries: 0, leverDoors: {} });
+    expect(rec).toMatchObject({ result: 'fail', classification: 'strict' });
+    expect(rec.failure?.reason).toMatch(new RegExp(`^stuck:noopener: "Iron Door" \\(guid ${G}\\)`));
+  });
+});
+
+describe('everything else behaves as before', () => {
+  it('a strict run WITHOUT the map: the same stop is the old fallback:stuckwalk, and no lever is walked to or used', async () => {
+    const { world, ports } = rig();
+    const rec = await runPlan(planOf([stepOf('s0', [useEdda])]), ports, { strict: true, retries: 0, walkTries: 2 });
+    expect(rec).toMatchObject({ result: 'fail', classification: 'strict' });
+    expect(rec.failure?.reason).toMatch(/^fallback:stuckwalk: /);
+    expect(world.acts).toEqual(['walk Edda', 'walk Edda']);
+  });
+
+  it('a trip stopped lever-only WITHOUT the map is the old fallback:stuck', async () => {
+    const { world, ports } = rig();
+    world.blocks.clear();
+    const rec = await runPlan(planOf([stepOf('s0', [shardAct('navto npc 11'), { kind: 'agent', op: 'travel', timeoutMs: 60_000, fallback: shardAct('goto npc 11') }, useEdda])]), ports, { strict: true, retries: 0 });
+    expect(rec.failure?.reason).toMatch(/^fallback:stuck: /);
+    expect(world.acts).toEqual(['travel']);
+  });
+
+  it('a plain (non-strict) run with the map never works a lever: the playbook field is strict-mode data', async () => {
+    const { world, ports } = rig();
+    const rec = await runPlan(planOf([stepOf('s0', [useEdda])]), ports, { retries: 0, walkTries: 2, leverDoors: MAP });
+    expect(rec.result).toBe('fail');
+    expect(world.acts.some((c) => c.startsWith('use #') || c.startsWith(`walk ${hex(S1)}`))).toBe(false);
+  });
+
+  it('a locked-door stop (key and lockpick ladder failed) is not a lever step: it ends as before', async () => {
+    const { world, ports } = rig();
+    const agent = ports.agent as unknown as { walkTo: (t: string) => Promise<unknown> };
+    agent.walkTo = async (t: string) => { world.calls.push(`walk ${t}`); return { ok: false, text: 'stopped: locked', reason: { kind: 'locked-door', doors: [{ guid: G, name: 'Iron Door' }], missing: 'no key' } }; };
+    const rec = await runPlan(planOf([stepOf('s0', [useEdda])]), ports, { strict: true, retries: 0, walkTries: 2, leverDoors: MAP });
+    expect(rec.failure?.reason).toMatch(/^fallback:stuckwalk: /);
+    expect(world.acts).toEqual(['walk Edda', 'walk Edda']);
+  });
+});

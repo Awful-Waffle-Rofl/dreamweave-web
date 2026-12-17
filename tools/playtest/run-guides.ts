@@ -434,7 +434,7 @@ async function main(): Promise<number> {
         const opts: BatchOptions = {
           playbookSha: pb.guidesSha, weenieName: (wcid) => pb.weenies[String(wcid)]?.name ?? null, ...(kits[i] ?? {}), allowUnknownSha: args.allowUnknownSha, stopOnFail: args.stopOnFail, repeat: sp.rounds,
           resume: resume === null ? null : n > 1 ? resumeSlice(resume, ids, sp.k, n) : resume, retries: args.retries,
-          ...(args.strict ? { strict: true } : {}), stepMs: args.stepTimeoutS * 1000, guideTimeoutMs: args.guideTimeoutS === null ? undefined : args.guideTimeoutS * 1000, ...stamp,
+          ...(args.strict ? { strict: true } : {}), ...(args.strict && pb.leverDoors !== undefined ? { leverDoors: pb.leverDoors } : {}), stepMs: args.stepTimeoutS * 1000, guideTimeoutMs: args.guideTimeoutS === null ? undefined : args.guideTimeoutS * 1000, ...stamp,
           shouldStop: () => signal.expired, onProgress, onServerChecked: (sha) => { header.guidesSha = header.guidesSha ?? sha; },
         };
         return chainSpec !== null
