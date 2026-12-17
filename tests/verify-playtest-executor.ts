@@ -1537,7 +1537,7 @@ describe('travel: navto, then the agent follows the route', () => {
     const one = planOf([stepOf('s0', [shard('navto npc 11'), travelTo(), use(1, 'A')])]);
     const n1 = one.setup.length + 3;
     expect(defaultGuideTimeoutMs(one)).toBe((120 + 90 * n1 + TRAVEL_BUDGET_S) * 1000);
-    expect(TRAVEL_BUDGET_S).toBe(300);
+    expect(TRAVEL_BUDGET_S).toBe(600);
     expect(TRAVEL_BUDGET_CAP_S).toBe(3600);
     // many travel actions: the base is capped at 1800 s and the whole at 3600 s
     const many = planOf([stepOf('s0', Array.from({ length: 12 }, () => travelTo()))]);

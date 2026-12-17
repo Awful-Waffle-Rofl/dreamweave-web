@@ -138,7 +138,7 @@ const STRICT_LOCATE_POLL_MS = 3000;
 const NAVTO_REPLY_MS = 30_000;
 
 /** Seconds a guide's budget grows by for each `travel` action in its steps (a route can take minutes), and the ceiling that growth stops at. */
-export const TRAVEL_BUDGET_S = 300;
+export const TRAVEL_BUDGET_S = 600;
 export const TRAVEL_BUDGET_CAP_S = 3600;
 /** Seconds a guide's budget grows by for each `fight` / `fightLoot`: the engage and escalation windows once, then this much per kill it may take. */
 export const FIGHT_BASE_S = (FIGHT_ENGAGE_MS + FIGHT_ESCALATED_ENGAGE_MS) / 1000;

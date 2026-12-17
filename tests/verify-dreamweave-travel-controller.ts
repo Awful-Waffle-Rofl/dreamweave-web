@@ -723,6 +723,64 @@ describe('travel controller: the budget scales with progress (a trip that keeps 
     expect(trip.out).toMatchObject({ result: 'arrived', stepsDone: 2 });
   });
 
+  it('a portal step with the character pacing back and forth 4 m a second is NOT progress past the first metres: it fails at its window, not at the step\'s deadline', async () => {
+    const t = setup();
+    t.store.apply(snap([PORTAL, WALK], 0));
+    const trip = track(t.controller.follow());
+    await t.tick();
+    for (let s = 0; s < 80; s++) { t.me.x = s % 2 === 0 ? 0 : 4; await t.tick(S); }
+    expect(trip.out).toBeNull();
+    for (let s = 80; s < 100; s++) { t.me.x = s % 2 === 0 ? 0 : 4; await t.tick(S); }
+    await t.tick(ABORT_GRACE_MS);
+    expect(trip.out).toMatchObject({ result: 'failed', reason: 'timeout' });
+    expect((trip.out as TravelOutcome).detail).toContain('usePortal made no progress');
+    expect((trip.out as TravelOutcome).elapsedMs).toBeLessThan(100 * S);
+  });
+
+  it('a portal step walking steadily AWAY from where it began (3 m every 2 s for 200 s) is progress: the farthest distance keeps growing', async () => {
+    const t = setup();
+    const steps = [PORTAL, WALK];
+    t.store.apply(snap(steps, 0));
+    const trip = track(t.controller.follow());
+    await t.tick();
+    for (let s = 0; s < 200; s++) { t.me.x = 1.5 * s; await t.tick(S); }
+    expect(trip.out).toBeNull();
+    t.calls[0]!.resolve({ result: 'ok', message: '' });
+    t.store.apply(snap(steps, 1));
+    await t.tick();
+    t.calls[1]!.resolve({ result: 'ok', message: '' });
+    t.store.apply(cleared(NavClearReason.Arrived));
+    await t.tick();
+    expect(trip.out).toMatchObject({ result: 'arrived' });
+  });
+
+  it('after a replan the steps of the NEW route earn credit again (maxCurrent stays for stepsDone, it is not what a step is compared with)', async () => {
+    const t = setup();
+    const A = [PORTAL, PORTAL, PORTAL];
+    const B = [{ ...PORTAL, x: PORTAL.x + 1 }, { ...PORTAL, x: PORTAL.x + 1 }, WALK];
+    t.store.apply(snap(A, 0));
+    const trip = track(t.controller.follow());
+    await standStill(t, A, 0, 60);
+    await standStill(t, A, 1, 60); // A's third step is now running, and maxCurrent is 2
+    await t.tick(60 * S);
+    t.store.apply(snap(B, 0)); // the server replans: a different route, counting from step 0 again
+    await t.tick();
+    await t.tick(70 * S); // B's first step: 130 s since A's last completed step, but the replan was progress
+    expect(trip.out).toBeNull();
+    t.calls[3]!.resolve({ result: 'ok', message: '' });
+    t.store.apply(snap(B, 1)); // B's step 1 is below maxCurrent (2) and must still be credited
+    await t.tick();
+    await t.tick(70 * S);
+    expect(trip.out).toBeNull();
+    t.calls[4]!.resolve({ result: 'ok', message: '' });
+    t.store.apply(snap(B, 2));
+    await t.tick();
+    t.calls[5]!.resolve({ result: 'ok', message: '' });
+    t.store.apply(cleared(NavClearReason.Arrived));
+    await t.tick();
+    expect(trip.out).toMatchObject({ result: 'arrived' });
+  });
+
   it('a character that is not in the world (no position) is not progress', async () => {
     const t = setup();
     (t.host as { position: () => FollowMe | null }).position = () => null;

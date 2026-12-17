@@ -23,7 +23,7 @@
  *   --strict         STRICT run (tools/playtest/strict.ts): implies --travel --pickups --optional. After setup no skip verb (goto, give, spawn, kill, stamp, regen, reset) is sent, no
  *                    fallback runs (it fails the guide as class `strict`, reason `fallback:<why>`), a stuck walk fails instead of re-teleporting, and a missing pickup waits up to
  *                    120 s for the item (`locate item`) instead of respawning it. The report is labelled STRICT. Not combinable with --chain (a hand-over is a goto).
- *   --guide-timeout-s  per-guide budget; default min(1800, 120 + 90 * actions) plus 300 per travel action, at most 3600. --step-timeout-s: how long one assertion is polled (default 90).
+ *   --guide-timeout-s  per-guide budget; default min(1800, 120 + 90 * actions) plus 600 per travel action, at most 3600. --step-timeout-s: how long one assertion is polled (default 90).
  *   --resume <report.json>  keep that report's guide records and run only the selected guides it lacks (use it after exit 2).
  *   --plan-only      print the plans and the coverage table and exit 0: no browser, no shard, no character needed.
  *   --allow-unknown-sha  the guides sha check is strict (a ping without guidesSha=, or with `none`, exits 2); this accepts those and only warns.

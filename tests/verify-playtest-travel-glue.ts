@@ -418,6 +418,17 @@ describe('the ac_travel tool and the AgentPort over it', () => {
     expect(TRAVEL_JOIN_SLACK_MS).toBeGreaterThan(0);
   });
 
+  it('a join that ends on a FAILED outcome is that outcome: the second iteration\'s failure is the tool\'s answer (an error with the reason), and nothing is joined after it', async () => {
+    const inProgress = { ok: true, message: 'travel is still in progress after 240 s and keeps going: ac_wait types=task-done to hear when it finishes, or ac_observe to see where you are' };
+    const answers: unknown[] = [inProgress, { result: 'failed', reason: 'timeout', stepsDone: 3, elapsedMs: 600_000, detail: 'the trip passed its 600 s budget' }, inProgress];
+    const seq: ToolCaller = { notice: null, call: async <T,>(method: string, args?: unknown[], timeoutMs?: number) => { calls.push([method, args ?? [], timeoutMs]); return answers.shift() as T; } };
+    const r = await TOOL_CALLER.run(seq, () => TOOL_BY_NAME.get('ac_travel')!.run({ timeout_s: 600 }));
+    expect(r.isError).toBe(true);
+    expect(r.text).toBe('travel failed (timeout) after 600.0 s (3 steps): the trip passed its 600 s budget');
+    expect(parseTravelText(r.text)).toMatchObject({ arrived: false, reason: 'timeout' });
+    expect(calls.map((c) => [c[0], c[1]])).toEqual([['travel', [0, { timeoutMs: 600_000 }]], ['travel', [0, { join: true }]]]);
+  });
+
   it('a call that never ends is not joined forever: past the ceiling and its slack the "still in progress" answer is the result', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(0);

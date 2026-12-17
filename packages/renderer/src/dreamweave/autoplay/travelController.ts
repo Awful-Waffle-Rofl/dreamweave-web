@@ -13,11 +13,16 @@
  *  - Success is the SERVER's word: the step advancing, or Cleared/Arrived. A host reporting `ok` only starts a short wait for it.
  *  - Time: each step has a deadline (a walk's by its distance, any other step's flat), the wait for a plan has one, and the whole
  *    trip has one (the caller's `budgetMs`, a HARD CEILING); an uncooperative host is cut off ABORT_GRACE_MS after its deadline.
- *  - Progress: a trip is not cut at a fixed length, it is cut when it stops getting anywhere. Every completed route step, and (inside
- *    a step) every measurable move (a walk gets PROGRESS_MIN_M closer to its goal, any other step's character moves PROGRESS_MIN_M,
- *    or jumps PROGRESS_JUMP_M at once, a teleport) grants a fresh `progressMs` window. A step that goes a whole window with none of
- *    those fails `timeout` at once ("made no progress"), whatever its own deadline says. The ceiling still caps a trip that keeps
- *    progressing forever.
+ *  - Progress: a trip is not cut at a fixed length, it is cut when it stops getting anywhere. Every completed route step, a replan
+ *    (the server sending a different route), and (inside a step) every MONOTONE measurable move grants a fresh `progressMs` window:
+ *    a walk getting PROGRESS_MIN_M closer to its goal than its best so far; any other step's character getting PROGRESS_MIN_M farther
+ *    from where the step began than it has been, or PROGRESS_MIN_M closer to the step's point (portal, NPC) than its best; a jump of
+ *    PROGRESS_JUMP_M between two samples (a teleport). Pacing back and forth inside a few metres therefore earns nothing past the first
+ *    metres. A step that goes a whole window with none of those fails `timeout` at once ("made no progress"), whatever its own
+ *    deadline says. The ceiling still caps a trip that keeps progressing forever.
+ *    CAVEAT: a walk's progress trusts the STRAIGHT-LINE distance to its goal. A detour that takes the character farther from the goal
+ *    for longer than a whole window (a wall to go round for more than 90 s) is cut as no progress; the step's own deadline never
+ *    gets the chance to matter. Widen `progressMs` for content like that.
  *  - Cancelling (`cancel()`, for a player taking over or a logout) ends the trip with `cancelled` and asks the server to drop the route.
  *
  * There is no player entry point: nothing in the UI constructs or calls this. It touches no agent global and imports nothing from
@@ -95,7 +100,7 @@ export const DEFAULT_TRAVEL_LIMITS: Readonly<TravelLimits> = {
 export const ABORT_GRACE_MS = 3000;
 /** How often a running step's progress is sampled (ms). */
 export const PROGRESS_POLL_MS = 1000;
-/** Metres a walk must get closer to its goal (or any other step's character must move) to count as progress. */
+/** Metres a walk must get closer to its goal (or any other step's character farther from its start, or closer to its point) to count as progress. */
 export const PROGRESS_MIN_M = 3;
 /** A move this long between two samples is a teleport (a portal, a recall): progress, and the walk's goal distance starts over. */
 export const PROGRESS_JUMP_M = 50;
@@ -186,6 +191,11 @@ export class TravelController {
   private lastPos: FollowMe | null = null;
   private anchorPos: FollowMe | null = null;
   private bestGoalM: number | null = null;
+  /** The farthest the character has been from where the current step began (m). */
+  private farthestM = 0;
+  /** The held route's identity (its steps) and the highest step seen in THAT route: a replan is a new identity, and its steps count from 0 again. */
+  private routeSig: string | null = null;
+  private seenCurrent = 0;
   /** Why the last step was cut for want of progress (for the failure's detail). */
   private stallWhy = '';
   /** When the last Start went out (any trip), for the START_GAP_MS throttle. */
@@ -244,6 +254,9 @@ export class TravelController {
     this.lastPos = null;
     this.anchorPos = null;
     this.bestGoalM = null;
+    this.farthestM = 0;
+    this.routeSig = null;
+    this.seenCurrent = 0;
     // This call's own time limit (the caller cancels the trip then): never carried to the next trip.
     this.tripEndsAt = trip.budgetMs !== undefined && trip.budgetMs > 0 ? this.t0 + trip.budgetMs : null;
     return this.run(mode, indicator).then((o) => { this.lastOutcome = o; return o; });
@@ -341,8 +354,14 @@ export class TravelController {
       if (state.kind === 'route') {
         this.total = state.steps.length;
         this.lastCurrent = state.current;
-        // A completed step (the server moved the route on) is progress: a fresh window.
-        if (state.current > this.maxCurrent) this.progressAt = now();
+        // A completed step (the server moved the route on in the SAME route) and a replan (a different route) are progress: a fresh window.
+        // maxCurrent is only the count of steps done reported in the outcome: after a replan it is not what a step is compared with.
+        const sig = `${state.indicator}|${state.steps.map((st) => `${st.kind}:${st.cell}:${st.x}:${st.y}:${st.z}:${st.toCell}`).join('|')}`;
+        if (sig !== this.routeSig) {
+          if (this.routeSig !== null) this.progressAt = now();
+          this.routeSig = sig;
+        } else if (state.current > this.seenCurrent) this.progressAt = now();
+        this.seenCurrent = state.current;
         this.maxCurrent = Math.max(this.maxCurrent, state.current);
       }
       if (restartsHeld && this.pendingSeen) sawOwn = true;
@@ -415,6 +434,7 @@ export class TravelController {
     this.lastPos = null;
     this.anchorPos = null;
     this.bestGoalM = null;
+    this.farthestM = 0;
     let cancelWatch: () => void = () => {};
     const watch = (): void => {
       if (f.why) return;
@@ -454,32 +474,37 @@ export class TravelController {
     return box.r ?? { result: 'refused', message: 'no answer' };
   }
 
-  /** One progress sample while `action` runs: a walk that got closer to its goal, a character that moved, or a teleport, grants a fresh window. */
+  /** One progress sample while `action` runs: see the header for what grants a fresh window (monotone moves only). */
   private sampleProgress(action: Exclude<FollowAction, { kind: 'wait' | 'done' | 'failed' }>): void {
     const at = this.deps.host.position();
     if (at === null) return;
     const me = { ...at }; // a copy: a host may hand out one mutable object
-    const walkGoal = action.kind === 'walk' ? distanceTo(me, action.point) : null;
+    const goalM = 'point' in action ? distanceTo(me, action.point) : null;
     const prev = this.lastPos;
     this.lastPos = me;
     if (prev === null || this.anchorPos === null) {
-      this.anchorPos = me;
-      this.bestGoalM = walkGoal;
+      this.anchorPos = me; // where the step began, as far as the sampler knows
+      this.bestGoalM = goalM;
+      this.farthestM = 0;
       return;
     }
     if (Math.hypot(me.x - prev.x, me.y - prev.y, me.z - prev.z) >= PROGRESS_JUMP_M) {
       this.anchorPos = me;
-      this.bestGoalM = walkGoal;
+      this.bestGoalM = goalM;
+      this.farthestM = 0;
       this.progressAt = this.deps.now();
       return;
     }
-    if (walkGoal !== null) {
-      if (this.bestGoalM === null) this.bestGoalM = walkGoal;
-      else if (walkGoal <= this.bestGoalM - PROGRESS_MIN_M) { this.bestGoalM = walkGoal; this.progressAt = this.deps.now(); }
-    } else if (Math.hypot(me.x - this.anchorPos.x, me.y - this.anchorPos.y, me.z - this.anchorPos.z) >= PROGRESS_MIN_M) {
-      this.anchorPos = me;
-      this.progressAt = this.deps.now();
+    let progressed = false;
+    if (goalM !== null) {
+      if (this.bestGoalM === null) this.bestGoalM = goalM;
+      else if (goalM <= this.bestGoalM - PROGRESS_MIN_M) { this.bestGoalM = goalM; progressed = true; }
     }
+    if (action.kind !== 'walk') {
+      const far = Math.hypot(me.x - this.anchorPos.x, me.y - this.anchorPos.y, me.z - this.anchorPos.z);
+      if (far >= this.farthestM + PROGRESS_MIN_M) { this.farthestM = far; progressed = true; }
+    }
+    if (progressed) this.progressAt = this.deps.now();
   }
 
   private invoke(action: Exclude<FollowAction, { kind: 'wait' | 'done' | 'failed' }>, ctl: ActionControl): Promise<HostResult> {
