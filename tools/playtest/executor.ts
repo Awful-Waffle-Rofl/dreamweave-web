@@ -37,6 +37,9 @@ import { MODAL_POLL_MS, MODAL_SETTLE_MS, modalLeftOpenReason, type PopupAnswer, 
 import type { Action, Assertion, Plan, PlannedStep, SetupItem, Target } from './planner.ts';
 import { recordKey, writeFailureFiles } from './report.ts';
 import { StrictGate, StrictViolation } from './strict.ts';
+import { doorText, openLeverDoor, type LeverEnv } from './lever-doors.ts';
+import type { LeverDoorMap } from './playbook.ts';
+import type { WalkStopReason } from '../../packages/renderer/src/agent/types.ts';
 import { corpseName, CORPSE_GRACE_MS, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_OFF_RETRY_MS, FIGHT_POLL_MS, FIGHT_SCENE_WAIT_MS, FIGHT_STATUS_MS, FIGHT_STUCK_MS, FightProgress, itemMatch, KillTally, LOOT_ATTEMPTS, sameName, type KitItem } from './fight.ts';
 import type { Classification, FailureInfo, GuideRecord, GuideResult, PickupTrace, Report, StampDiffEntry, StepRecord, TravelTrace } from './report.ts';
 
@@ -90,6 +93,11 @@ export interface ExecOptions {
    */
   strict?: boolean;
   /**
+   * The playbook's offline `leverDoors` map (playbook.ts; absent in an older playbook): in a strict run a walk that ends stuck at a door only a lever, button or plate opens
+   * (`reason.kind === 'lever-only'`) is handed to tools/playtest/lever-doors.ts, which works what opens it, and the walk is made again. Without it that walk fails as before.
+   */
+  leverDoors?: LeverDoorMap;
+  /**
    * Extra setup actions (the strict kit `give`, chosen by the runner after reading the character's skills), spliced into a COPY of the setup of EVERY attempt, a
    * retry included, before the first `goto` (else at the end). They run in the setup phase, so the strict gate allows them (a `give` is a setup verb).
    */
@@ -105,6 +113,10 @@ export interface ExecOptions {
 
 export const DEFAULT_STEP_MS = 90_000;
 export const DEFAULT_WALK_TRIES = 6;
+/** A walk that a lever door stops this many times has the lever worked this many times; the next stop fails `stuck:timed-door` (the door keeps shutting before the walk is through). */
+export const LEVER_PASSES = 3;
+/** Lever stops one step's walks may have in all (any doors): a walk that keeps meeting new lever doors ends `stuck:lever-cycle` rather than looping. */
+export const LEVER_STEP_STOPS = 8;
 const PING_MS = 8000;
 /** Strict mode: how long a pickup waits for its item to appear on the ground, and how often it looks. */
 export const STRICT_LOCATE_MS = 120_000;
@@ -314,6 +326,8 @@ class Attempt implements AttemptApi {
   /** Set by `reach` when a failed act was credited by the shard (the agent's error text); `runAgent` reads and clears it to word the note and flag the step. */
   private actErrorOverridden: string | null = null;
   private current: StepRecord | null = null;
+  /** Lever stops so far in the running step (LEVER_STEP_STOPS bounds them over all doors); reset when a step starts. */
+  private leverStops = 0;
   private inSetup = false;
   /** The ids of the steps where a travel or pickup fallback ran (or a stuck walk was re-teleported with a travel's fallback): the guide cannot be `pass`. */
   readonly fallbackSteps: string[] = [];
@@ -478,10 +492,54 @@ class Attempt implements AttemptApi {
     return `${what}: the agent reported a failure, the shard confirms the step is done`;
   }
 
+  /** A lever step applies: a strict run, the playbook's map, and a walk that ended stuck behind a door no Use opens. */
+  private leverApplies(reason: WalkStopReason | undefined): boolean {
+    return this.gate !== null && this.o.leverDoors !== undefined && reason?.kind === 'lever-only' && reason.doors.length > 0;
+  }
+
+  /** `runLever` with the stop counted against the door it names (`passes`: guid -> lever stops at that door in this walk). */
+  private async leverStop(reason: WalkStopReason, label: string, rec: StepRecord | null, passes: Map<number, number>): Promise<void> {
+    const guid = reason.doors[0].guid;
+    const n = passes.get(guid) ?? 0;
+    passes.set(guid, n + 1);
+    await this.runLever(reason, label, rec, n);
+  }
+
+  /**
+   * Open the lever door the walk stopped at (tools/playtest/lever-doors.ts) and return so the caller walks again. This is normal play: nothing is marked wired or a fallback.
+   * A stuck lever step fails the guide `strict` with `stuck:<reason>: ` and the door's guid and name. `passes` is how many lever steps this one walk has had already: a door that
+   * keeps shutting before the walk gets through ends as `timed-door` after LEVER_PASSES (counted PER DOOR by the caller's map); a step's lever stops over all doors are bounded by
+   * LEVER_STEP_STOPS.
+   */
+  private async runLever(reason: WalkStopReason, label: string, rec: StepRecord | null, passes: number): Promise<void> {
+    const door = reason.doors[0];
+    const fail = (why: string, detail: string): never => { throw new GuideFailure(label, 'strict', `stuck:${why}: ${doorText(door)}: ${detail}`); };
+    if (passes >= LEVER_PASSES) fail('timed-door', `the walk was stopped at this lever door ${passes} times; each time it was opened and the walk was stopped at it again (it kept shutting, or still stopped the walk, once opened)`);
+    if (this.leverStops >= LEVER_STEP_STOPS) fail('lever-cycle', `this step's walks were stopped by lever doors ${this.leverStops} times in all (the limit is ${LEVER_STEP_STOPS}); the walk keeps meeting lever doors`);
+    this.leverStops++;
+    const ag = this.ports.agent;
+    const env: LeverEnv = {
+      map: this.o.leverDoors!,
+      agent: {
+        walkTo: (t) => this.agentCall(() => ag.walkTo(t)),
+        use: (t) => this.agentCall(() => ag.use(t)),
+        ...(ag.walkToPoint ? { walkToPoint: (p, w) => this.agentCall(() => ag.walkToPoint!(p, w)) } : {}),
+        ...(ag.doorOpen ? { doorOpen: (g) => ag.doorOpen!(g) } : {}),
+      },
+      now: this.now, sleep: this.sleep, checkDeadline: () => this.checkDeadline(label),
+      note: (line) => { this.note(rec, `lever: ${line}`); this.log(`step ${label}: lever: ${line}`); },
+    };
+    this.note(rec, `lever: the walk stopped at ${doorText(door)}, a door only a lever, switch or plate opens`);
+    const r = await openLeverDoor(env, door);
+    if (!r.ok) throw new GuideFailure(label, 'strict', `stuck:${r.reason}: ${doorText(r.door)}: ${r.detail}`);
+    this.note(rec, `lever: ${r.note}`);
+  }
+
   /** Walk to `name` and run `act`, up to `walkTries` times. All tries ending in a failed walk is StuckWalking; a failed act is a runner failure. */
   private async reach(label: string, name: string, what: string, act: () => Promise<{ ok: boolean; text: string }>): Promise<string> {
     let failedWalks = 0;
     let last = '';
+    const leverPasses = new Map<number, number>();
     // The first failed act: a later try often fails for a different reason (the first act's side effect, say a teleport, moved the player), so `last` alone hides the cause.
     let firstActFailure = '';
     // Was the step's post assertion already true before this reach's first act? Read once, just before that act. Only a step that was NOT done then can be credited to
@@ -491,6 +549,8 @@ class Attempt implements AttemptApi {
     for (let i = 0; i < this.walkTries; i++) {
       this.checkDeadline(label);
       const w = await this.agentCall(() => this.ports.agent.walkTo(name));
+      // A door only a lever opens ended the walk (strict, with the playbook's map): work the lever, then walk again; not a failed walk.
+      if (!w.ok && this.leverApplies(w.reason)) { await this.leverStop(w.reason!, label, this.current, leverPasses); i--; continue; }
       if (!w.ok) {
         failedWalks++; last = `walk_to ${name}: ${w.text}`;
         // The act that failed earlier may have teleported us somewhere no walk starts from: the shard's word still counts.
@@ -629,7 +689,7 @@ class Attempt implements AttemptApi {
   }
 
   /** `navto ...` (from the plan, or derived from the fallback goto), then the agent follows the route; any failure runs the fallback and the step is `wired`. */
-  private async doTravel(navto: string | null, a: TravelAction, label: string, rec: StepRecord): Promise<void> {
+  private async doTravel(navto: string | null, a: TravelAction, label: string, rec: StepRecord, leverPasses = new Map<number, number>()): Promise<void> {
     const t0 = this.now();
     let reason: string | null = null;
     let detail = '';
@@ -651,6 +711,9 @@ class Attempt implements AttemptApi {
         this.note(rec, `${describeAction(a)} => arrived: ${r.text.slice(0, 160)}`);
         return;
       }
+      // The trip ended stuck at a door only a lever opens (strict, with the playbook's map): work it, then send the route again; not a failed travel.
+      const stop = 'blocker' in r ? r.blocker : undefined;
+      if (this.leverApplies(stop)) { await this.leverStop(stop!, label, rec, leverPasses); return this.doTravel(navto, a, label, rec, leverPasses); }
       reason = 'reason' in r && r.reason !== undefined && r.reason !== null ? r.reason : 'error';
       detail = r.text.slice(0, 200);
     }
@@ -1043,6 +1106,7 @@ class Attempt implements AttemptApi {
       }
       if (step.mode === 'gap') throw new GuideFailure(step.id, 'guide-data', `planner gap: ${step.note ?? 'no way to complete this step'}`);
       this.log(`step ${step.id} (${step.mode}) ...`);
+      this.leverStops = 0;
       const pre = assertArgs(step.pre);
       const at = this.plan.steps.indexOf(step);
       if (pre !== null && at <= this.latchedUpTo) {

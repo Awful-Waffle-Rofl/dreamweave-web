@@ -9,6 +9,8 @@ import { drawOneFrame } from '../lib/draw-one-frame.ts';
 import type { ReplyStatus, ShardControl, ShardResult } from './shard-control.ts';
 import { describeResult, SenderUnavailable, ShardTimeout } from './shard-control.ts';
 import type { FightScene } from './fight.ts';
+import type { WalkStopReason } from '../../packages/renderer/src/agent/types.ts';
+import type { LeverPoint } from './lever-doors.ts';
 
 /** NOTHING_VERIFIED (4): a run selected guides and none held (every one was skipped); run-guides only. */
 export const EXIT = { PASS: 0, STEP_FAILED: 1, SETUP: 2, WRONG_BUILD: 3, NOTHING_VERIFIED: 4, PREFLIGHT_SKIP: 10 } as const;
@@ -26,7 +28,8 @@ export interface BuildIdentity {
 
 /** The agent side: walking, using and giving through tools/ac-agent. Each returns the tool's text and whether it succeeded. */
 export interface AgentPort {
-  walkTo(target: string): Promise<{ ok: boolean; text: string }>;
+  /** `reason` is the walk's structured stop (AgentApi.walkTo): a door no Use opens (`lever-only`) or one the key and lockpick ladder could not open (`locked-door`). */
+  walkTo(target: string): Promise<{ ok: boolean; text: string; reason?: WalkStopReason }>;
   use(target: string): Promise<{ ok: boolean; text: string }>;
   give(item: string, target: string): Promise<{ ok: boolean; text: string }>;
   /** Attack a creature (the ac_attack tool: runs up, swings until it dies, you stop, or the timeout). */
@@ -35,9 +38,15 @@ export interface AgentPort {
    * Follow the route a preceding `/test navto` set up (the ac_travel tool, agent TEST build only), for at most `timeoutMs`. `reason` is the follower's typed failure
    * reason (`stuck`, `timeout`, `noroute`, ...) and `elapsedMs` the trip's time, when the tool reported them.
    */
-  travel(timeoutMs: number): Promise<{ ok: boolean; text: string; reason?: string | null; elapsedMs?: number }>;
+  travel(timeoutMs: number): Promise<{ ok: boolean; text: string; reason?: string | null; elapsedMs?: number; blocker?: WalkStopReason }>;
   /** Pick up the ground item called `item` (the ac_pick_up tool: it walks the last metres and waits for the server's answer). */
   pickUp(item: string): Promise<{ ok: boolean; text: string }>;
+  /**
+   * Strict lever doors (tools/playtest/lever-doors.ts; optional, a port without them cannot work a lever): walk to a playbook position (landblock-local, with its cell), stopping
+   * within `within` metres, and read a door's state in the client's own view (true open, false shut, null not in view).
+   */
+  walkToPoint?(point: LeverPoint, within: number): Promise<{ ok: boolean; text: string; reason?: WalkStopReason }>;
+  doorOpen?(guid: number): Promise<boolean | null>;
   /** Sleep until chat arrives (or the timeout); informational, never a pass condition. */
   waitChat(seconds: number): Promise<{ ok: boolean; text: string }>;
   /**

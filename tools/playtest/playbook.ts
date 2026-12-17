@@ -7,7 +7,9 @@
  *     "writers": { "<stamp name lowercased>": [ { "wcid", "trigger", "itemWcid", "itemName" } ] },
  *     "weenies": { "<wcid>": { "type": <WeenieType number>, "name": "..." | null } }   (not every wcid is present),
  *     schema 2 only: "carriers": { "<stamp lowercased>": [<itemWcid>] }, "items": { "<wcid>": [ { "kind": ..., ... } ],
- *     optional (schema stays 2; absent in an older playbook): "pickupQuests": { "<itemWcid>": "<quest the item's pickup stamps>" } } }
+ *     optional (schema stays 2; absent in an older playbook): "pickupQuests": { "<itemWcid>": "<quest the item's pickup stamps>" },
+ *     "leverDoors": { "<door guid>": { "wcid", "reset", "openers": [ { "guid", "wcid", "kind": "use"|"walk", "cell", "x", "y", "z", "via": [guid] } ], "skipped" }
+ *     | { "leafOf": <parent door guid> } } } }
  *
  * The guide schema is `Content/quest-guides/README.md` in ACE. This file types and validates the part a planner reads (ids, steps, conditions,
  * pins, landblock sets, requires, untrackOnLeave, tier). Keys the planner never reads are not checked, because the ACE server is the authority
@@ -116,7 +118,38 @@ export interface Playbook {
    * stamps it; a spent one-time quest or a running timer refuses the next pickup, so a rerun erases it (run-data.ts gateStampReader).
    */
   pickupQuests?: Record<string, string>;
+  /**
+   * Optional (absent in an older playbook, which then behaves exactly as before): every door in the world that a lever, button or pressure plate opens, by guid, with what opens
+   * it (ACE QuestGuidesPlaybookCommand). Offline test-tooling data: a strict run that stops at such a door reads it (lever-doors.ts); nothing here is asked of the server or shown to a player.
+   */
+  leverDoors?: LeverDoorMap;
 }
+
+/**
+ * One thing that opens a lever door: a switch to Use (`kind: 'use'`) or a pressure plate to walk onto (`kind: 'walk'`, never Used). `cell` is the obj_Cell_Id and `x`, `y`,
+ * `z` the landblock_instance origin (landblock-local metres); `via` lists the guids between it and the door, nearest the door first (empty for a direct link).
+ */
+export interface LeverOpener {
+  guid: number;
+  wcid: number;
+  kind: 'use' | 'walk';
+  cell: number;
+  x: number;
+  y: number;
+  z: number;
+  via: number[];
+}
+
+/** A door only a lever, button or plate opens. `openers` are sorted by straight-line distance to the door (empty: every one was a trap, `skipped`); `reset` is the seconds before it shuts again. */
+export interface LeverDoorEntry { wcid: number; reset: number; openers: LeverOpener[]; skipped: number }
+
+/** The second leaf of a double door: opened by whatever opens its parent door (the parent's guid, decimal in the map's key). */
+export interface LeverLeaf { leafOf: number }
+
+/** The playbook's `leverDoors`: door guid (decimal string) -> its entry, or a leaf's pointer to the parent door. */
+export type LeverDoorMap = Record<string, LeverDoorEntry | LeverLeaf>;
+
+export const isLeverLeaf = (e: LeverDoorEntry | LeverLeaf): e is LeverLeaf => 'leafOf' in e;
 
 export class PlaybookError extends Error {
   readonly issues: string[];
@@ -311,7 +344,38 @@ export function playbookIssues(v: unknown): string[] {
       if (typeof q !== 'string' || q.trim() === '') out.push(`pickupQuests.${wcid}: a non-empty quest name is required`);
     }
   }
+  if (v.leverDoors !== undefined) checkLeverDoors(v.leverDoors, out);
   return out;
+}
+
+const isGuid = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v > 0;
+const isFiniteNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+
+function checkLeverDoors(m: unknown, out: string[]): void {
+  if (!isObj(m)) { out.push('leverDoors: an object keyed by door guid is required'); return; }
+  for (const [key, e] of Object.entries(m)) {
+    const at = `leverDoors.${key}`;
+    if (!/^[1-9][0-9]*$/.test(key)) out.push(`${at}: the key must be a decimal guid`);
+    if (!isObj(e)) { out.push(`${at}: an entry must be an object`); continue; }
+    if ('leafOf' in e) {
+      if (!isGuid(e.leafOf)) out.push(`${at}.leafOf: a door guid (positive integer) is required`);
+      continue;
+    }
+    if (!isPosInt(e.wcid)) out.push(`${at}.wcid: a positive integer is required`);
+    if (!isFiniteNum(e.reset) || e.reset < 0) out.push(`${at}.reset: a number of seconds (0 or more) is required`);
+    if (typeof e.skipped !== 'number' || !Number.isInteger(e.skipped) || e.skipped < 0) out.push(`${at}.skipped: a non-negative integer is required`);
+    if (!Array.isArray(e.openers)) { out.push(`${at}.openers: an array is required`); continue; }
+    e.openers.forEach((o, i) => {
+      const op = `${at}.openers[${i}]`;
+      if (!isObj(o)) { out.push(`${op}: an opener must be an object`); return; }
+      if (!isGuid(o.guid)) out.push(`${op}.guid: a guid (positive integer) is required`);
+      if (!isPosInt(o.wcid)) out.push(`${op}.wcid: a positive integer is required`);
+      if (o.kind !== 'use' && o.kind !== 'walk') out.push(`${op}.kind: must be "use" or "walk"`);
+      if (!isPosInt(o.cell)) out.push(`${op}.cell: a cell id (positive integer) is required`);
+      for (const k of ['x', 'y', 'z']) if (!isFiniteNum(o[k])) out.push(`${op}.${k}: a number is required`);
+      if (!Array.isArray(o.via) || !o.via.every(isGuid)) out.push(`${op}.via: an array of guids is required`);
+    });
+  }
 }
 
 /** Validate `v` and return it typed, with `requires` / `landblockSets` defaults filled and writer item fields normalised to null. Throws PlaybookError. */
@@ -331,6 +395,7 @@ export function validatePlaybook(v: unknown): Playbook {
   if (raw.carriers !== undefined) pb.carriers = raw.carriers as Record<string, number[]>;
   if (raw.items !== undefined) pb.items = raw.items as Record<string, ItemSource[]>;
   if (raw.pickupQuests !== undefined) pb.pickupQuests = raw.pickupQuests as Record<string, string>;
+  if (raw.leverDoors !== undefined) pb.leverDoors = raw.leverDoors as LeverDoorMap;
   return pb;
 }
 
