@@ -48,6 +48,8 @@ export interface Vec3 { x: number; y: number; z: number }
  * an air cell, or a storey with a hole of its own) it is farther down than `below` (cellPath shaftLanding).
  */
 /**
+ * `extent`: a horizontal portal's footprint seen from above (its polygon's bounds); the stair a body climbs through it is the
+ * lower cell's floor under that footprint (stairTop).
  * `slanted`: a steep split between two cells of one room rather than a hole in a floor or ceiling: a portal leaning past
  * the horizontal test (|normal.z| > 0.7) that is a body's height tall (OPENING_MIN_HEIGHT_M) with its low edge on the
  * lower cell's floor. A body walks through it at that edge, so it is passable both ways (climb) and routed to at its
@@ -57,7 +59,7 @@ export interface Vec3 { x: number; y: number; z: number }
  * a point no body stands on ("no way into the doorway at (424.0, 30655.0) (something stands in it)") before a wide
  * search walked straight through (both stream players, ten times in an hour, 2026-10-19 13:46–14:47Z).
  */
-export interface CellDoor { a: number; b: number; at: Vec3; normal: Vec3; height?: number; bottom?: number; below?: number; climb?: boolean; slanted?: boolean; landing?: number | null; landingCell?: number; grounded?: boolean }
+export interface CellDoor { a: number; b: number; at: Vec3; normal: Vec3; height?: number; bottom?: number; below?: number; climb?: boolean; slanted?: boolean; extent?: { minX: number; maxX: number; minY: number; maxY: number }; landing?: number | null; landingCell?: number; grounded?: boolean }
 
 /** PhysicsGlobals.FloorZ: the least normal.z a walkable polygon has (ACE ObjectInfo.GetWalkableZ). */
 const FLOOR_Z = 0.66417414618662751;
@@ -288,7 +290,9 @@ export function loadCellGraph(cellDat: DatDatabase, portalDat: DatDatabase, land
       const normal = { x: nx / nl, y: ny / nl, z: nz / nl };
       const b = p.otherCellId === 0xFFFF ? 0xFFFF : (lb | p.otherCellId) >>> 0;
       const zs = pts.map((q) => q.z);
-      list.push({ a: id, b, at, normal, height: Math.max(...zs) - Math.min(...zs), bottom: Math.min(...zs) });
+      const xs = pts.map((q) => q.x), ys = pts.map((q) => q.y);
+      list.push({ a: id, b, at, normal, height: Math.max(...zs) - Math.min(...zs), bottom: Math.min(...zs),
+        ...(Math.abs(normal.z) > 0.7 ? { extent: { minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) } } : {}) });
     }
     doors.set(id, list);
   }
@@ -672,17 +676,21 @@ function searchRoute(g: CellGraph, fromCell: number, from: Vec3, toCell: number,
   };
   /**
    * Whether doorway `n` of floorless cell `c` is a floor opening a stair climbs up through into `c` and `m` is a wall doorway
-   * of `c` at the stair top's height: the body that came up the stair stands on its top and walks out of the cell by `m`,
-   * with no air to cross. The mirror of the descent (a wall doorway in, a floor opening out), which is exempt above. A
-   * pit with no stair to its opening (climb false) is no way in, and a doorway more than a climb's reach above or
-   * below the stair top is across air, not off the stair. Going down the stair into the air cell was already routed
-   * (the descent exemption), so a stairwell's two directions were unequal: the way down routed, the way back up found none.
+   * of `c` on that stair's top: the body that came up the stair stands on its top and walks out of the cell by `m`, with no
+   * air to cross. The mirror of the descent (a wall doorway in, a floor opening out), which is exempt above. The stair's top
+   * is read off the lower cell's own floor near the opening (stairTop), not the opening's height: the doorway's sill must
+   * be within LEAP_RISE_M of that floor (a step up onto a landing; real stair tops meet sills a metre above them) and the doorway within STAIR_EXIT_NEAR_M of its footprint (the bridgeAcross pattern, a stride wider),
+   * so a doorway across the air, or up a shaft above a small opening (a ladder-like climb), still needs a leap. `climb` is
+   * also set by the slanted-split and thin-air-cell rules in loadCellGraph, so a stair that climbs on through a thin slab
+   * cell, or a slanted split, is entered the same way. A pit (climb false) is no way in; a graph with no floors says nothing.
    */
   const climbedInto = (n: string, m: string, c: number): boolean => {
     const dn = door.get(n), dm = door.get(m);
     if (!dn || !dm || !dn.climb || dn.below === undefined || dn.below === c) return false;
     if (Math.abs(dn.normal.z) <= 0.7 || Math.abs(dm.normal.z) > 0.7) return false;
-    return Math.abs((dm.bottom ?? dm.at.z) - dn.at.z) <= CLIMB_REACH_M;
+    const top = stairTop(g, dn);
+    if (!top || Math.abs((dm.bottom ?? dm.at.z) - top.z) > LEAP_RISE_M + 0.01) return false;
+    return dm.at.x >= top.minX - STAIR_EXIT_NEAR_M && dm.at.x <= top.maxX + STAIR_EXIT_NEAR_M && dm.at.y >= top.minY - STAIR_EXIT_NEAR_M && dm.at.y <= top.maxY + STAIR_EXIT_NEAR_M;
   };
   // Cells a node touches: start/goal are inside one cell, a door joins two.
   const cellsAt = (n: string): number[] => (n === START ? [fromCell] : n === GOAL ? [toCell] : cellsOf.get(n) ?? []);
@@ -763,6 +771,28 @@ function searchRoute(g: CellGraph, fromCell: number, from: Vec3, toCell: number,
 export const BRIDGE_LEVEL_M = 0.5;
 /** …and its doorway this near the deck's edge, seen from above (m): a body's step onto it. */
 export const BRIDGE_NEAR_M = 1;
+
+/** A doorway out of a floorless cell this near a stair's top floor (seen from above) is stepped to from it (m): a stride, wider than BRIDGE_NEAR_M. */
+export const STAIR_EXIT_NEAR_M = 1.5;
+
+/**
+ * The top of the stair that climbs through floor opening `d` (loadCellGraph's `climb`): the height of the lower cell's highest
+ * walkable floor under the opening's footprint (CellDoor.extent, else its centre) (BRIDGE_NEAR_M slack), and the bounds of the
+ * floor polygons there that reach within STEP_ONTO_M of it. null when the lower cell's floors are unknown or none lies there.
+ * The cell-wide top (loadCellGraph's own `climb` test) says only that some floor rises near the opening, not where a body
+ * steps off it.
+ */
+function stairTop(g: CellGraph, d: CellDoor): { z: number; minX: number; maxX: number; minY: number; maxY: number } | null {
+  const e = d.extent ?? { minX: d.at.x, maxX: d.at.x, minY: d.at.y, maxY: d.at.y };
+  const near = (g.floors?.get((d.below ?? 0) >>> 0) ?? []).filter((p) => {
+    const xs = p.pts.map((q) => q.x), ys = p.pts.map((q) => q.y);
+    return Math.max(...xs) >= e.minX - BRIDGE_NEAR_M && Math.min(...xs) <= e.maxX + BRIDGE_NEAR_M && Math.max(...ys) >= e.minY - BRIDGE_NEAR_M && Math.min(...ys) <= e.maxY + BRIDGE_NEAR_M;
+  });
+  const z = Math.max(-Infinity, ...near.flatMap((p) => p.pts.map((q) => q.z)));
+  if (z === -Infinity) return null;
+  const pts = near.filter((p) => p.pts.some((q) => q.z >= z - STEP_ONTO_M)).flatMap((p) => p.pts);
+  return { z, minX: Math.min(...pts.map((q) => q.x)), maxX: Math.max(...pts.map((q) => q.x)), minY: Math.min(...pts.map((q) => q.y)), maxY: Math.max(...pts.map((q) => q.y)) };
+}
 
 /**
  * A walkway through a floorless cell: the cell under one of its floor openings has its floor right at the opening

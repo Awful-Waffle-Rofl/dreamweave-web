@@ -323,46 +323,67 @@ describe('AGENT.walk-drops-jumps — floor openings: up only by a stair, down as
 });
 
 describe('a stair up into a floorless cell: the way up routes as the way down does (W8)', () => {
-  // A hall X (floor -6) beside a stair room S (floor -6 rising to 0), an air cell A over S (no floor) whose opening onto S's
-  // stair top is at z 0, and an upper room U off A by a wall doorway at the stair top's level. `climb` says whether S's floor
-  // rises to the opening (a stair) or stops short (a pit); `exitFeet` is the doorway's feet height.
+  // A hall X (floor -6) beside a stair room S whose flight rises from (0, 6, -6) to a pad at z 0 (x -3..1, y -1..1: the stair
+  // top), an air cell A over S (no floor) whose opening onto the pad is at z 0, and rooms off A by wall doorways: U on the
+  // pad's west wall, F 5 m east of it. `climb` says whether S's floor rises to the opening (a stair) or stops short (a pit);
+  // `exit` is the doorway of U (x, sill height).
   const LB = 0x56780000;
-  const X = LB | 0x100, S = LB | 0x101, A = LB | 0x102, U = LB | 0x103;
+  const X = LB | 0x100, S = LB | 0x101, A = LB | 0x102, U = LB | 0x103, F = LB | 0x104;
   const UP = v(0, 0, 1), WALL = v(0, 1, 0);
   const wall = (a: number, b: number, at: { x: number; y: number; z: number }, bottom: number) => ({ a, b, at, normal: WALL, height: 3, bottom });
-  const opening = (a: number, b: number, climb: boolean) => ({ a, b, at: v(0, 0, 0), normal: UP, height: 0, bottom: 0, below: S, climb, landing: -6 });
-  const stairwell = (climb: boolean, exitFeet = 0): CellGraph => ({
+  const poly = (...pts: Array<[number, number, number]>): FloorPoly => ({ pts: pts.map(([x, y, z]) => v(x, y, z)), n: UP, d: 0 });
+  const opening = (a: number, b: number, climb: boolean) => ({ a, b, at: v(0, 0, 0), normal: UP, height: 0, bottom: 0, below: S, climb, landing: -6, extent: { minX: -1, maxX: 1, minY: -1, maxY: 1 } });
+  const stairwell = (climb: boolean, exit = { x: -3, feet: 0 }, withFar = false): CellGraph => ({
     landblock: LB,
     airCells: new Set([A]),
+    floors: new Map([[S, climb ? [poly([-3, -1, 0], [1, -1, 0], [1, 1, 0], [-3, 1, 0]), poly([-3, 1, 0], [1, 1, 0], [1, 6, -6], [-3, 6, -6])] : [poly([-3, 1, -6], [1, 1, -6], [1, 6, -6], [-3, 6, -6])]]]),
     doors: new Map([
       [X, [wall(X, S, v(0, 5, -4.5), -6)]],
       [S, [wall(S, X, v(0, 5, -4.5), -6), opening(S, A, climb)]],
-      [A, [opening(A, S, climb), wall(A, U, v(-5, 0, exitFeet + 1.5), exitFeet)]],
-      [U, [wall(U, A, v(-5, 0, exitFeet + 1.5), exitFeet)]],
+      [A, [opening(A, S, climb), wall(A, U, v(exit.x, 0, exit.feet + 1.5), exit.feet), ...(withFar ? [wall(A, F, v(6, 0, 1.5), 0)] : [])]],
+      [U, [wall(U, A, v(exit.x, 0, exit.feet + 1.5), exit.feet)]],
+      ...(withFar ? [[F, [wall(F, A, v(6, 0, 1.5), 0)]] as [number, CellDoor[]]] : []),
     ]),
   });
-  const hall = v(0, 10, -6), upper = v(-10, 0, 0);
+  const hall = v(0, 10, -6), upper = v(-10, 0, 0), far = v(10, 0, 0);
 
   it('up the stair and out by the wall doorway at its top, as down it and out by the hall doorway', () => {
     const g = stairwell(true);
     const up = findRoute(g, X, hall, U, upper)!;
     expect(up).not.toBeNull();
     expect(up.some((p) => p.floor && p.x === 0 && p.y === 0 && p.z === 0)).toBe(true);
-    expect(up.some((p) => p.x === -5 && p.feet === 0)).toBe(true);
+    expect(up.some((p) => p.x === -3 && p.feet === 0)).toBe(true);
     expect(up.some((p) => p.leap !== undefined)).toBe(false);
     const down = findRoute(g, U, upper, X, hall)!;
     expect(down).not.toBeNull();
     expect(down.some((p) => p.floor && p.x === 0 && p.y === 0)).toBe(true);
   });
 
-  it('a pit (no floor rises to the opening) is no way up, and a doorway out of the cell far above the stair top is across air: a leap or nothing', () => {
+  it('a pit (no floor rises to the opening) is no way up, and down it is a fall onto the hall side as before', () => {
     expect(findRoute(stairwell(false), X, hall, U, upper)).toBeNull();
-    // Down a pit is a fall onto S's floor, as before.
     expect(findRoute(stairwell(false), U, upper, X, hall)!.some((p) => p.drop !== undefined)).toBe(true);
-    // The same stair, its way out 5 m above the top: nothing to stand on between.
-    expect(findRoute(stairwell(true, 5), X, hall, U, v(-10, 0, 5))).toBeNull();
-    // With a jump allowed, across the air from the stair top is no leap either: both ends need floor beside them.
-    expect(findRoute(stairwell(true, 5), X, hall, U, v(-10, 0, 5), [], { jumpAcross: 8 })).toBeNull();
+  });
+
+  it('a doorway of the air cell 5 m from the stair top at its height is across air: no route, jump or none', () => {
+    const g = stairwell(true, undefined, true);
+    expect(findRoute(g, X, hall, F, far)).toBeNull();
+    expect(findRoute(g, X, hall, F, far, [], { jumpAcross: 8 })).toBeNull();
+    // The doorway on the stair top is still the way out of the same graph.
+    expect(findRoute(g, X, hall, U, upper)).not.toBeNull();
+  });
+
+  it('a doorway on the stair top whose sill is 1.2 m above it (more than a step), or a ladder-like shaft\'s high doorway, is no way off the stair', () => {
+    expect(findRoute(stairwell(true, { x: -3, feet: 1.2 }), X, hall, U, v(-10, 0, 1.2))).toBeNull();
+    expect(findRoute(stairwell(true, { x: -3, feet: 0.4 }), X, hall, U, v(-10, 0, 0.4))).not.toBeNull();
+    // A shaft: the stair top is a small pad under the opening, the air cell 8 m tall, the doorway out of it 6 m up.
+    expect(findRoute(stairwell(true, { x: -3, feet: 6 }), X, hall, U, v(-10, 0, 6))).toBeNull();
+    expect(findRoute(stairwell(true, { x: -3, feet: 6 }), X, hall, U, v(-10, 0, 6), [], { jumpAcross: 8 })).toBeNull();
+  });
+
+  it('a graph with no floors for the stair room says nothing, so the leap rule stands', () => {
+    const g = stairwell(true);
+    g.floors = new Map();
+    expect(findRoute(g, X, hall, U, upper)).toBeNull();
   });
 });
 
