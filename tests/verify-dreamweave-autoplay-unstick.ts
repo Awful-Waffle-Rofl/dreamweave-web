@@ -14,7 +14,7 @@ import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
 import { getMaxMissileRange } from '../packages/shared/src/combat/MissileRange.ts';
 import { createEngageFilter, currentEngageRangeM } from '../packages/renderer/src/dreamweave/autoplay/engage.ts';
 import { AutoPlayController } from '../packages/renderer/src/dreamweave/autoplay/controller.ts';
-import { APPROACH_ASIDE_MS, APPROACH_GAP_MS, APPROACH_LADDER, APPROACH_MOVED_M, APPROACH_PROGRESS_M, APPROACH_STALL_MS, ApproachWatch } from '../packages/renderer/src/dreamweave/autoplay/approachWatch.ts';
+import { APPROACH_ASIDE_MS, APPROACH_GAP_MS, APPROACH_LADDER, APPROACH_MOVED_M, APPROACH_NET_MS, APPROACH_PROGRESS_M, APPROACH_STALL_MS, ApproachWatch } from '../packages/renderer/src/dreamweave/autoplay/approachWatch.ts';
 import { createAgentTravelHost } from '../packages/renderer/src/dreamweave/autoplay/travelHost.ts';
 import type { LoadoutInput } from '../packages/renderer/src/agent/macro/defaultLoadout.ts';
 import { FakeHost, run } from './_harness/agentFake.ts';
@@ -82,8 +82,8 @@ describe('ApproachWatch (unit)', () => {
   it('a walker that moves APPROACH_MOVED_M is under way even when the way leads away from the goal; one held still is a stall (travel legs)', () => {
     const w = mk();
     w.observe({ guid: 0, dist: 20, at: { x: 0, y: 0 } });
-    // 4 m/s away from the goal for a minute: never a stall.
-    expect(feed(w, 60_000, (now) => ({ guid: 0, dist: 20 + now / 250, at: { x: now / 250, y: 0 } }))).toBeNull();
+    // 4 m/s away from the goal: under way, no stall for APPROACH_NET_MS (a long way round); then one, as no net fall in distance was made.
+    expect(feed(w, APPROACH_NET_MS - 1000, (now) => ({ guid: 0, dist: 20 + now / 250, at: { x: now / 250, y: 0 } }))).toBeNull();
     const held = mk();
     held.observe({ guid: 0, dist: 20, at: { x: 5, y: 5 } });
     expect(feed(held, APPROACH_STALL_MS, () => ({ guid: 0, dist: 20, at: { x: 5, y: 5 } }))).toBe('sidestep-left');
@@ -99,6 +99,22 @@ describe('ApproachWatch (unit)', () => {
     expect(feed(w, APPROACH_STALL_MS, () => ({ guid: 1, dist: 7, at: { x: -2, y: 0 } }))).toBe('sidestep-right');
     expect(w.observe({ guid: 1, dist: 7, at: { x: 0, y: 0 } })).toBeNull();
     expect(feed(w, APPROACH_STALL_MS, () => ({ guid: 1, dist: 7, at: { x: 0, y: 0 } }))).toBe('walk-round');
+  });
+
+  it('R1: a body that goes to and fro 1.6 m at a time for a minute, no nearer, is a stall after APPROACH_NET_MS, and the ladder runs on', () => {
+    const w = mk();
+    // Every 5 s the body is 1.6 m on the other side of where it was: displacement alone holds the 6 s clock off for ever.
+    const fro = (now: number) => ({ guid: 0, dist: 20, at: { x: Math.floor(now / 5000) % 2 === 0 ? 0 : 1.6, y: 0 } });
+    w.observe(fro(0));
+    const first = feed(w, 60_000, fro);
+    expect(first).toBe('sidestep-left');
+    expect(t, 'not before the net window').toBeGreaterThanOrEqual(APPROACH_NET_MS);
+    expect(t).toBeLessThan(APPROACH_NET_MS + 10_000);
+    expect(feed(w, 60_000, fro)).toBe('sidestep-right');
+    // The same body, with a net fall of 0.5 m each 20 s, is going somewhere.
+    const goer = mk();
+    goer.observe({ guid: 0, dist: 40, at: { x: 0, y: 0 } });
+    expect(feed(goer, 120_000, (now) => ({ guid: 0, dist: 40 - Math.floor(now / 20_000) * APPROACH_PROGRESS_M, at: { x: Math.floor(now / 5000) % 2 === 0 ? 0 : 1.6, y: 0 } }))).toBeNull();
   });
 
   it('a target within melee reach is no stalled approach (the run-up is over): misses for half a minute ask for nothing', () => {
@@ -202,12 +218,15 @@ describe('Auto Fight approach and walk legs on the real engine', () => {
   describe('B2: a target within melee reach whose blows miss is not a stalled approach', () => {
     it('a monster 1.2 m off, no blow and no health reading for 30 s: no side step, no walk round, not set aside', async () => {
       const keys = pressed();
+      const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
       (host as unknown as { targetHealth: () => number | undefined }).targetHealth = () => undefined;
       monster(A, 80, 21.2);
       await controller().setFight(true);
       await fight(30_000);
       expect(swings(A).length).toBeGreaterThan(0);
       expect(keys.filter((k) => k === 'KeyZ' || k === 'KeyC'), api.routine.history().join('\n')).toEqual([]);
+      expect(log.mock.calls.map((c) => String(c[0])).filter((l) => /^\[AC:Agent\] approach #80001101: 1\.\d\d m off vs melee reach \d\.\d\d m \(in reach\)/.test(l)).length, 'the stall check writes its line').toBeGreaterThan(2);
+      log.mockRestore();
       const vt = (api.routine as unknown as { vt: { blocked: Map<number, number> } }).vt;
       expect(vt.blocked.has(A)).toBe(false);
     });
@@ -253,23 +272,46 @@ describe('Auto Fight approach and walk legs on the real engine', () => {
       expect(Math.abs(at[0] - 80), `${at}`).toBeGreaterThan(0.9);
     });
 
-    it('F3: a detour round a wall that takes 10 s or more is not cancelled by the approach watch: no side step before the first swing, and the order is not broken off', async () => {
-      // A pocket: the wall ahead, and two sides running back past the start, so the way out is down, round and up again (about 55 m).
-      host.wall = (x, y) => (Math.abs(y - 23.6) < 0.4 && x > 69 && x < 91) || ((Math.abs(x - 69) < 0.4 || Math.abs(x - 91) < 0.4) && y > 12 && y < 24);
+    it('F3/R3: while the attack\'s own walk round something runs (here a 10 s one) the approach watch leaves the order alone: no side step, no stop, and the swing goes out when the detour ends', async () => {
+      host.add({ guid: NPC, name: 'Training Master', itemType: 0x10, objectDescFlags: 0, x: 80, y: 23.5 });
       const keys = pressed();
+      const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
       (host as unknown as { targetHealth: () => number | undefined }).targetHealth = () => undefined;
+      // Displacement must not be what holds the watch off: the body reports no position, and the detour itself stands still (a slow leg of a long way round).
+      api.selfGlobal = () => null;
+      let detourStart = 0, detourEnd = 0, calls = 0;
+      api.detourTo = (async () => { detourStart ||= host.t; calls++; const from = host.t; while (host.t - from < 10_000) await new Promise<void>((r) => setTimeout(r, 50)); detourEnd = host.t; return { result: 'direct' as const, legs: 1, message: 'the way is open' }; }) as typeof api.detourTo;
       monster(A, 80, 27);
-      await controller(40).setFight(true); // the detour carries the body 11 m to the side: the target must stay inside the engage range meanwhile
+      await controller(40).setFight(true);
       let firstAt: number | null = null;
-      const t0 = host.t;
-      for (let i = 0; i < 1500 && firstAt === null; i++) {
+      for (let i = 0; i < 400 && firstAt === null; i++) {
         await fight(100);
-        if (swings(A).length) firstAt = host.t - t0;
+        if (swings(A).length) firstAt = host.t;
       }
-      expect(firstAt, `${host.sent.join('\n')}\n${api.routine.history().join('\n')}`).not.toBeNull();
-      expect(firstAt!, 'the detour is long enough to outlast the stall window').toBeGreaterThan(APPROACH_STALL_MS + 2000);
+      const planned = log.mock.calls.map((c) => String(c[0])).filter((l) => /attack Sparring Golem .*local plan/.test(l));
+      log.mockRestore();
+      expect(planned.some((l) => /local plan around/.test(l)), `the attack must plan a detour or this test proves nothing: ${planned.join(' | ')}`).toBe(true);
+      expect(firstAt, api.routine.history().join('\n')).not.toBeNull();
+      expect(firstAt! - detourStart, `the swing waited for the detour: ${host.sent.join(' | ')}\n${api.routine.history().join('\n')}`).toBeGreaterThanOrEqual(10_000);
+      expect(detourEnd, `detour calls: ${calls}`).toBeGreaterThan(0);
+      expect(calls, "one detour, not one per re-sent order").toBe(1);
       expect(keys.filter((k) => k === 'KeyZ' || k === 'KeyC'), api.routine.history().join('\n')).toEqual([]);
       expect(api.routine.history().some((l) => /no nearer in 6 s/.test(l)), api.routine.history().join('\n')).toBe(false);
+    });
+
+    it('trace: every melee attack writes its planner verdict to the play log (direct, or around with what is in the way), not to chat', async () => {
+      const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      try {
+        host.add({ guid: NPC, name: 'Training Master', itemType: 0x10, objectDescFlags: 0, x: 80, y: 26 });
+        monster(A, 80, 27);
+        api.attack(A, { far: true });
+        monster(B, 72, 27);
+        api.attack(B, { far: true });
+        const lines = log.mock.calls.map((c) => String(c[0])).filter((l) => l.startsWith('[AC:Agent] attack '));
+        expect(lines.some((l) => /Sparring Golem #80001101: local plan around \(Training Master; \d+ waypoint/.test(l)), lines.join('\n')).toBe(true);
+        expect(lines.some((l) => /Sparring Golem #80001102: local plan direct/.test(l)), lines.join('\n')).toBe(true);
+        expect(api.eventsSince(0).some((e) => /local plan/.test(e.text))).toBe(false);
+      } finally { log.mockRestore(); }
     });
 
     it('a corpse on the line is no body: the attack goes out at once (only NPCs, vendors, players and monsters block)', async () => {

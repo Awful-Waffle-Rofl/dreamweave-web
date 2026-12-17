@@ -241,6 +241,9 @@ describe('the quest-target rule and the page autoplay, on the real engine', () =
       api.push('chat', 'Sparring Golem hits you for 3 points of slashing damage!');
       api.push('chat', 'You evaded Sparring Golem!');
       api.push('chat', 'You scorch Sparring Golem for 40 points with Flame Bolt VI.');
+      api.push('chat', 'You heal yourself for 30 Health points.');
+      api.push('chat', 'You restore yourself for 12 points of stamina.');
+      api.push('chat', 'You hit Carpenter Wasp for 9 points of slashing damage!'); // a creature this run did not go for
       expect((await autoplay({ attack: true, nav: false, questTarget: ['Sparring Golem'] })).blows).toBe(2);
       expect((await autoplay({ attack: false, nav: false })).blows).toBe(2);
     });

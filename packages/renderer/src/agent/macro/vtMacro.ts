@@ -515,6 +515,8 @@ export class VtMacro {
   private blowAt = new Map<number, number>();
   /** DreamWeave fork, auto-play (approachWatch.ts): the melee approach that gets no nearer, and the player-like steps taken when it stalls. */
   private readonly approach = new ApproachWatch(() => this.now());
+  /** When the approach check last wrote its line to the play log (this.now()). */
+  private approachTraceAt = -Infinity;
   /**
    * An approach stalled for APPROACH_STALL_MS (an NPC or a wall on the server's straight run-up): the attack is broken off and the next step of
    * the ladder taken (approachWatch.ts APPROACH_LADDER): a step aside either way, the walk planner's way round, and last the target set aside
@@ -1578,10 +1580,16 @@ export class VtMacro {
               if (ob) {
                 const blowT = this.blowAt.get(c.target);
                 const at = this.api.selfGlobal();
+                const reach = this.api.meleeReachM(c.target);
                 const step = this.approach.observe({
                   guid: c.target, dist: ob.dist, ...(ob.health !== undefined ? { health: ob.health } : {}), ...(blowT !== undefined ? { blowAt: blowT } : {}),
-                  ...(at ? { at } : {}), inReach: ob.dist <= this.api.meleeReachM(c.target), ...(ob.attackingYou ? { attackingYou: true } : {}),
+                  ...(at ? { at } : {}), inReach: ob.dist <= reach, ...(ob.attackingYou ? { attackingYou: true } : {}),
                 });
+                // The stall check, for the play log (a live run reads the pressed distance against the melee reach here), every 5 s and at every stall.
+                if (step || this.now() - this.approachTraceAt >= 5000) {
+                  this.approachTraceAt = this.now();
+                  this.api.traceNote(`approach #${c.target.toString(16)}: ${ob.dist.toFixed(2)} m off vs melee reach ${reach.toFixed(2)} m (${ob.dist <= reach ? 'in reach' : 'out of reach'}), stalls ${this.approach.stalls}${ob.attackingYou ? ', it is hitting you' : ''}${step ? `; stall -> ${step}` : ''}`);
+                }
                 if (step) return this.recoverApproach(step, c.target, name ?? `#${c.target.toString(16)}`);
               }
             }

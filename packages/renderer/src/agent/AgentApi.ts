@@ -14779,6 +14779,9 @@ export class AgentApi {
     return planLocal({ probe: this.host.navProbe?.bind(this.host), from: { x: me.g.x, y: me.g.y, z: me.s.z }, goal, bodies: this.creatureBodies(opts.exclude ?? 0), ...(opts.within !== undefined ? { within: opts.within } : {}), ...(opts.goalBodies !== undefined ? { goalBodies: opts.goalBodies } : {}) });
   }
 
+  /** A line for the play log ([AC:Agent] in the page console, kept by the daemon), never player chat. */
+  traceNote(msg: string): void { this.trace(msg); }
+
   /** Where you stand (global metres); null before the first position. */
   selfGlobal(): { x: number; y: number } | null {
     const me = this.liveMe();
@@ -15892,9 +15895,13 @@ export class AgentApi {
     // The server's approach is a straight MoveTo: an NPC, another creature or a wall on that line holds the body still against it (ACE gives a
     // player's charge no progress give-up). Look first (localPlanner.ts), and walk round what stands on the line before the request goes out.
     const goalNow = (): { x: number; y: number; z: number } | null => this.objectGlobal(guid);
+    // The same target asked for again while its walk round is still under way (the macro re-sends an order): the detour goes on, no second one starts.
+    if (this.attackDetourGuid === guid && this.attackTarget === guid) return { ok: true, message: `still going round what stands between you and ${name} (#${guid.toString(16)}), then attacking` };
     this.attackDetourGuid = 0;
     const g0 = goalNow();
     const plan0 = g0 ? this.planLocalTo(g0, { within: AgentApi.APPROACH_RETRY_WITHIN_M, exclude: guid, goalBodies: 'obstacles' }) : null;
+    // The planner's verdict for every melee attack, for the play log ([AC:Agent], not player chat).
+    this.trace(`attack ${name} #${guid.toString(16)}: local plan ${plan0 ? plan0.kind : 'unknown (no position or target)'}${plan0 && plan0.kind !== 'direct' ? ` (${blockersText(plan0)}${plan0.kind === 'around' ? `; ${plan0.waypoints.length} waypoint(s)` : ''})` : ''}`);
     if (plan0 && plan0.kind === 'around') {
       const what = blockersText(plan0);
       this.attackDetourGuid = guid;

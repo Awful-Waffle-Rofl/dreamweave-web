@@ -28,6 +28,8 @@ export const APPROACH_GAP_MS = 3000;
 export const APPROACH_SIDESTEP_MS = 900;
 /** A walker that has moved this far (m) from where its window began is under way (reading.at): the stall clock waits, the ladder does not start over. */
 export const APPROACH_MOVED_M = 1.5;
+/** No net fall in distance to the goal (APPROACH_PROGRESS_M), no blow and no health change for this long (ms) is a stall even while the body moves: a body that shuffles to and fro is not getting there. */
+export const APPROACH_NET_MS = 30_000;
 /** A target given up is left alone this long (ms). */
 export const APPROACH_ASIDE_MS = 60_000;
 
@@ -61,6 +63,8 @@ interface Window {
   best: number;
   health: number | undefined;
   progressAt: number;
+  /** When distance, health or a blow last made progress; unlike progressAt, a body's own movement does not renew it (APPROACH_NET_MS). */
+  netAt: number;
   anchor: { x: number; y: number } | undefined;
   lastAt: number;
   stalls: number;
@@ -82,13 +86,13 @@ export class ApproachWatch {
     const t = this.now();
     let w = this.w;
     if (!w || w.guid !== r.guid || t - w.lastAt > APPROACH_GAP_MS) {
-      this.w = w = { guid: r.guid, best: r.dist, health: r.health, progressAt: t, anchor: r.at, lastAt: t, stalls: w && w.guid === r.guid ? w.stalls : 0 };
+      this.w = w = { guid: r.guid, best: r.dist, health: r.health, progressAt: t, netAt: t, anchor: r.at, lastAt: t, stalls: w && w.guid === r.guid ? w.stalls : 0 };
       return null;
     }
     w.lastAt = t;
     if (r.inReach) {
       // The run-up is over: a window that only starts when the target is out of reach again.
-      w.best = r.dist; w.progressAt = t; w.anchor = r.at ?? w.anchor; w.stalls = 0; w.health = r.health ?? w.health;
+      w.best = r.dist; w.progressAt = t; w.netAt = t; w.anchor = r.at ?? w.anchor; w.stalls = 0; w.health = r.health ?? w.health;
       return null;
     }
     let moved = false;
@@ -99,15 +103,17 @@ export class ApproachWatch {
     let under = false;
     if (r.at && w.anchor && Math.hypot(r.at.x - w.anchor.x, r.at.y - w.anchor.y) >= APPROACH_MOVED_M) { under = true; w.anchor = r.at; }
     w.health = r.health ?? w.health;
-    if (under && !moved) { w.progressAt = t; return null; }
+    // Moving is held off only for APPROACH_NET_MS without a net fall in distance (a body going to and fro, 1.6 m at a time, gets nowhere).
+    if (under && !moved && t - w.netAt < APPROACH_NET_MS) { w.progressAt = t; return null; }
     if (moved) {
       w.best = Math.min(w.best, r.dist);
       w.progressAt = t;
+      w.netAt = t;
       w.anchor = r.at ?? w.anchor;
       w.stalls = 0;
       return null;
     }
-    if (t - w.progressAt < APPROACH_STALL_MS) return null;
+    if (t - w.progressAt < APPROACH_STALL_MS && !(under && t - w.netAt >= APPROACH_NET_MS)) return null;
     // A stall: the next rung of the ladder, then a fresh window from here.
     const idx = Math.min(w.stalls, APPROACH_LADDER.length - 1);
     let step = APPROACH_LADDER[idx]!;
@@ -115,6 +121,7 @@ export class ApproachWatch {
     if (step === 'give-up' && r.attackingYou) { step = 'walk-round'; w.stalls = idx; } else w.stalls++;
     w.best = r.dist;
     w.progressAt = t;
+    w.netAt = t;
     w.anchor = r.at;
     if (step === 'give-up') this.w = null;
     return step;

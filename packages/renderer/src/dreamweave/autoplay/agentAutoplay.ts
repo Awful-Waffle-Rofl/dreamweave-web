@@ -15,6 +15,7 @@
  * going keeps the count; the next fresh start resets it). It never throws.
  */
 import type { AutoStopReason, QuestTargetMatch } from './controller.js';
+import { blowPoints } from '../../agent/macro/combatPlan.js';
 
 /** The literal a built test bundle carries and a player bundle must not (see the header). */
 export const agentAutoplayMarker = 'dwAgentAutoplay';
@@ -77,26 +78,31 @@ export function questTargetMatch(list: ReadonlyArray<string | number>, describe:
   };
 }
 
-/** A blow the character landed, as the combat chat says it (blowPoints in combatPlan.ts: "You hit Drudge Skulker for 12 points of slashing damage!"). */
-const BLOW_LINE = /^You \S+ .+? for \d+ points?\b/;
-
 export function makeAgentAutoplay(d: AgentAutoplayDeps): AgentAutoplayFn {
   const every = d.every ?? defaultEvery;
   /** The guids that passed both rules since the run was last started, and how many of them died. */
   let engaged = new Set<number>();
   let died = new Set<number>();
   let blows = 0;
+  /** Lower-cased names of the creatures this run went for: a blow line counts only when it names one ("You heal yourself for 30 points" names none). */
+  let fought = new Set<string>();
   let mark = d.events.currentSeq();
   /** The fight clock when the run was last started from off: a creature fought before it is not this run's. */
   let runStart = d.events.fightClock();
   let stopPoll: (() => void) | null = null;
+
+  /** A blow you landed (blowPoints, the macro's own reading of the combat chat) on a creature this run went for. */
+  const blowNamesFought = (text: string): boolean => {
+    for (const n of fought) if (blowPoints(text, n) !== null) return true;
+    return false;
+  };
 
   const readDeaths = (): void => {
     for (const e of d.events.eventsSince(mark)) {
       mark = Math.max(mark, e.seq);
       // Passed both rules AND the run went for it: the filter is consulted for every monster in reach, and a death seen nearby (another
       // session on a shared copy, a fellow) is not this run's kill.
-      if (e.type === 'chat' && typeof e.text === 'string' && BLOW_LINE.test(e.text.replace(/^\([a-z]+\) /i, '').trim())) blows++;
+      if (e.type === 'chat' && typeof e.text === 'string' && blowNamesFought(e.text.replace(/^\([a-z]+\) /i, '').trim())) blows++;
       if (e.type === 'target-died' && e.guid !== undefined && engaged.has(e.guid >>> 0) && d.events.lastFightSeq(e.guid) > runStart) died.add(e.guid >>> 0);
     }
   };
@@ -132,12 +138,14 @@ export function makeAgentAutoplay(d: AgentAutoplayDeps): AgentAutoplayFn {
       if (rule === null) return { ok: false, message: 'questTarget is empty: leave it out to fight anything the engage rule allows' };
     }
     const wasActive = c.state.fight || c.state.patrol;
-    if (!wasActive) { engaged = new Set(); died = new Set(); blows = 0; mark = d.events.currentSeq(); runStart = d.events.fightClock(); }
+    if (!wasActive) { engaged = new Set(); died = new Set(); blows = 0; fought = new Set(); mark = d.events.currentSeq(); runStart = d.events.fightClock(); }
     readDeaths();
     // Every creature that reaches the controller's filter's second half has passed the engage rule; with no quest list the recorder alone is set.
     const recording: QuestTargetMatch = (guid) => {
       if (rule !== null && !rule(guid)) return false;
       engaged.add(guid >>> 0);
+      const name = d.describe(guid)?.name;
+      if (name) fought.add(name);
       return true;
     };
     try { await c.setRun(attack, nav, recording); } catch (e) { await c.setRun(false, false).catch(() => undefined); polling(false); return { ok: false, message: `Auto Fight on failed: ${(e as Error).message ?? String(e)}` }; }
