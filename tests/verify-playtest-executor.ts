@@ -15,6 +15,7 @@ import type { Action, Plan, PlannedStep } from '../tools/playtest/planner.ts';
 import type { Guide, Playbook } from '../tools/playtest/playbook.ts';
 import { gateStampReader } from '../tools/playtest/run-data.ts';
 import { buildReport, computeTotals, renderSummary, writeReport, type GuideRecord } from '../tools/playtest/report.ts';
+import type { PageEvidence } from '../tools/playtest/evidence.ts';
 import { ShardTimeout, type ReplyStatus, type ShardResult } from '../tools/playtest/shard-control.ts';
 
 const SHA = '0123456789abcdef';
@@ -62,6 +63,10 @@ class World {
   };
 
   recentChat = (n = 30): string[] => this.chat.slice(-n);
+  /** drainChat polls the chat source once: a test makes it add the lines that arrived while a long agent action ran. */
+  drains = 0;
+  onDrain: () => void = () => undefined;
+  drainChat = async (): Promise<void> => { this.drains++; this.onDrain(); };
 
   private rules(verb: string, a: string[]): ShardResult {
     switch (verb) {
@@ -1840,5 +1845,137 @@ describe('agent give / walkUse with candidates (one writer, several placed copie
     const rec = await runPlan(plan(plain), r.ports, { retries: 0 });
     expect(rec.result).toBe('pass');
     expect(r.agent.calls).toEqual(['travel', 'walk Sentry', 'give Orb>Sentry']);
+  });
+});
+
+describe('attempt evidence: records.json, console.txt and travel-trace.jsonl at the end of every attempt', () => {
+  /** An evidence port over lists the test fills; `mark()` is the lengths when the attempt starts. */
+  function evidenceRig(r: Rig) {
+    const consoleLines: string[] = [];
+    const traceLines: string[] = [];
+    const marks: number[] = [];
+    let traceFrom = 0; // the trace stream's own position at the last mark(): PageLog has one sequence for both streams, the fake keeps two
+    const evidence: PageEvidence = {
+      mark: () => { marks.push(consoleLines.length); traceFrom = traceLines.length; return consoleLines.length; },
+      console: (m) => ({ lines: consoleLines.slice(m), dropped: 0 }),
+      trace: () => ({ lines: traceLines.slice(traceFrom), dropped: 0 }),
+    };
+    const saved: Array<{ key: string; files: Record<string, string> }> = [];
+    r.ports.evidence = evidence;
+    r.ports.saveAttemptFiles = async (key, files) => { saved.push({ key, files }); return `/run/${key}`; };
+    return { consoleLines, traceLines, saved, marks };
+  }
+  const guideOf = async (r: Rig, plan: Plan, o: Parameters<typeof runPlan>[2] = {}) => runPlan(plan, r.ports, { retries: 0, stepMs: 3000, ...o });
+
+  it('a PASSED attempt saves records.json with its steps, the console lines it produced, and its trip trace', async () => {
+    const r = rig();
+    const e = evidenceRig(r);
+    completes(r, 's0');
+    r.agent.travel = async () => { e.consoleLines.push('T1 [AC:Agent] [dwAgentTravel] travel: arrived after 12 s'); e.traceLines.push('{"k":"trip","ev":"start","ms":0}'); return { ok: true, text: 'travel arrived after 12.0 s (3 steps)', reason: null, elapsedMs: 12_000 }; };
+    e.consoleLines.push('BEFORE the attempt');
+    const rec = await guideOf(r, planOf([stepOf('s0', travelSteps(), { travel: true })]));
+    expect(rec.result).toBe('pass');
+    expect(e.saved).toHaveLength(1);
+    expect(e.saved[0]!.key).toBe('G/a1-r1');
+    const files = e.saved[0]!.files;
+    expect(Object.keys(files).sort()).toEqual(['console.txt', 'records.json', 'travel-trace.jsonl']);
+    const records = JSON.parse(files['records.json']!) as { guide: string; result: string; steps: Array<{ id: string }> };
+    expect(records).toMatchObject({ guide: 'G', attempt: 1, round: 1, result: 'pass', failure: null });
+    expect(records.steps.map((s) => s.id)).toEqual(['s0']);
+    expect(files['console.txt']).toBe('T1 [AC:Agent] [dwAgentTravel] travel: arrived after 12 s\n'); // not the line from before the attempt
+    expect(files['travel-trace.jsonl']).toBe('{"k":"trip","ev":"start","ms":0}\n');
+    expect(r.dumps).toHaveLength(0); // no failure dump for a pass: the evidence files are all it writes
+  });
+
+  it('every attempt of a retried guide saves its own files under its own key, and the failed one records why', async () => {
+    const r = rig();
+    const e = evidenceRig(r);
+    let tries = 0;
+    r.agent.travel = async () => {
+      tries++;
+      e.consoleLines.push(`walk stall in attempt ${tries}`);
+      return tries === 1 ? { ok: false, text: 'travel failed (stuck) after 5.0 s (1 step): x', reason: 'stuck', elapsedMs: 5000 } : { ok: true, text: 'travel arrived after 1.0 s (1 step)', reason: null, elapsedMs: 1000 };
+    };
+    completes(r, 's0');
+    const rec = await runPlan(planOf([stepOf('s0', travelSteps(), { travel: true })]), r.ports, { retries: 1, stepMs: 3000, strict: true });
+    expect(rec).toMatchObject({ result: 'pass', attempt: 2, flaky: true });
+    expect(e.saved.map((s) => s.key)).toEqual(['G/a1-r1', 'G/a2-r1']);
+    const first = JSON.parse(e.saved[0]!.files['records.json']!) as { result: string; classification: string; failure: { step: string; reason: string }; steps: unknown[] };
+    expect(first).toMatchObject({ attempt: 1, result: 'fail', classification: 'strict', failure: { step: 's0' } });
+    expect(first.failure.reason).toContain('travel failed (stuck)');
+    expect(e.saved[0]!.files['console.txt']).toBe('walk stall in attempt 1\n');
+    expect(e.saved[1]!.files['console.txt']).toBe('walk stall in attempt 2\n'); // the second attempt's file does not carry the first one's line
+    expect(JSON.parse(e.saved[1]!.files['records.json']!)).toMatchObject({ attempt: 2, result: 'pass' });
+  });
+
+  it('a repeated round names its round in the key', async () => {
+    const r = rig();
+    const e = evidenceRig(r);
+    completes(r, 's0');
+    await runPlan(planOf([stepOf('s0', [use(1, 'A')])]), r.ports, { retries: 0, repeat: 3 });
+    expect(e.saved.map((s) => s.key)).toEqual(['G/a1-r3']);
+  });
+
+  it('a port without evidence saves records.json alone; a port that cannot save, or that throws, never fails the guide', async () => {
+    const r = rig();
+    const saved: Array<Record<string, string>> = [];
+    r.ports.saveAttemptFiles = async (_k, files) => { saved.push(files); return null; };
+    completes(r, 's0');
+    expect((await guideOf(r, planOf([stepOf('s0', [use(1, 'A')])]))).result).toBe('pass');
+    expect(Object.keys(saved[0]!)).toEqual(['records.json']);
+    const r2 = rig();
+    r2.ports.saveAttemptFiles = async () => { throw new Error('disk full'); };
+    completes(r2, 's0');
+    expect((await guideOf(r2, planOf([stepOf('s0', [use(1, 'A')])]))).result).toBe('pass');
+    const r3 = rig(); // the old port shape (no saveAttemptFiles at all) still runs
+    completes(r3, 's0');
+    expect((await guideOf(r3, planOf([stepOf('s0', [use(1, 'A')])]))).result).toBe('pass');
+  });
+
+  it('a password in a step note or the console never reaches a saved file', async () => {
+    const r = rig();
+    const e = evidenceRig(r);
+    const SECRET = ['fake', 'pw', 'value'].join('-'); // built from pieces: a literal would trip the privacy scan
+    e.consoleLines.push(`url ?password=${SECRET}&x=1`);
+    completes(r, 's0');
+    r.agent.travel = async () => ({ ok: true, text: `travel arrived after 1.0 s (1 step) ?password=${SECRET}`, reason: null, elapsedMs: 1000 });
+    await guideOf(r, planOf([stepOf('s0', travelSteps(), { travel: true })]));
+    for (const text of Object.values(e.saved[0]!.files)) expect(text).not.toContain(SECRET);
+  });
+
+  it('a failure polls the chat once more BEFORE it captures the chat tail, so the tail has the lines that arrived while the travel ran', async () => {
+    const r = rig();
+    r.w.onDrain = () => { r.w.chat.push('[TEST] navto: you are stuck at the lintel'); };
+    const rec = await guideOf(r, planOf([stepOf('s0', [use(1, 'A')])]));
+    expect(rec.result).toBe('fail');
+    expect(r.w.drains).toBe(1);
+    expect(r.dumps[0]!.chat).toEqual(['chat line', '[TEST] navto: you are stuck at the lintel']);
+  });
+
+  it('the failure dump waits 250 ms (the console path\'s settle) before it polls the chat, and a passing attempt waits for nothing', async () => {
+    const r = rig();
+    const order: string[] = [];
+    const sleep = r.ports.sleep!;
+    r.ports.sleep = async (ms) => { order.push(`sleep ${ms}`); await sleep(ms); };
+    r.w.onDrain = () => { order.push('drain'); };
+    await guideOf(r, planOf([stepOf('s0', [use(1, 'A')])]));
+    expect(order.indexOf('drain')).toBeGreaterThan(0);
+    expect(order[order.indexOf('drain') - 1]).toBe('sleep 250');
+    const r2 = rig();
+    completes(r2, 's0');
+    await guideOf(r2, planOf([stepOf('s0', [use(1, 'A')])]));
+    expect(r2.w.drains).toBe(0);
+  });
+
+  it('a control without drainChat (an older port) still dumps; a drain that throws does not lose the dump', async () => {
+    const r = rig();
+    r.w.onDrain = () => { throw new Error('chat log vanished'); };
+    const rec = await guideOf(r, planOf([stepOf('s0', [use(1, 'A')])]));
+    expect(rec.result).toBe('fail');
+    expect(r.dumps).toHaveLength(1);
+    const r2 = rig();
+    (r2.w as { drainChat?: unknown }).drainChat = undefined;
+    expect((await guideOf(r2, planOf([stepOf('s0', [use(1, 'A')])]))).result).toBe('fail');
+    expect(r2.dumps).toHaveLength(1);
   });
 });

@@ -36,6 +36,7 @@ import { describeAction, distinctSetupItems } from './planner.ts';
 import { MODAL_POLL_MS, MODAL_SETTLE_MS, modalLeftOpenReason, type PopupAnswer, type PopupPort } from './popups.ts';
 import type { Action, Assertion, Plan, PlannedStep, SetupItem, Target } from './planner.ts';
 import { recordKey, writeFailureFiles } from './report.ts';
+import { consoleText, recordsText, traceText, type PageEvidence } from './evidence.ts';
 import { StrictGate, StrictViolation } from './strict.ts';
 import { doorText, openLeverDoor, type LeverEnv } from './lever-doors.ts';
 import type { LeverDoorMap } from './playbook.ts';
@@ -46,7 +47,7 @@ import type { Classification, FailureInfo, GuideRecord, GuideResult, PickupTrace
 // ------------------------------------------------------------------------------------------------------------------------------------ ports
 
 export interface ExecPorts {
-  control: Pick<ShardControl, 'call' | 'until' | 'recentChat'>;
+  control: Pick<ShardControl, 'call' | 'until' | 'recentChat'> & Partial<Pick<ShardControl, 'drainChat'>>;
   agent: AgentPort;
   /**
    * Save the screenshot, chat tail and failure text under `key` (`<guideId>/a<attempt>-r<round>`, unique per attempt and round, so a retry never
@@ -54,6 +55,16 @@ export interface ExecPorts {
    * Returns the directory or null.
    */
   dumpFailure(key: string, step: string, detail: string, chat: string[]): Promise<string | null>;
+  /**
+   * The page's agent log and travel trace (tools/playtest/evidence.ts PageLog). Absent: an attempt saves no console.txt or travel-trace.jsonl. The attempt takes
+   * `mark()` when it starts and reads what came after when it ends.
+   */
+  evidence?: PageEvidence;
+  /**
+   * Save named text files (`console.txt`, `records.json`, `travel-trace.jsonl`) under the same `key` as dumpFailure, at the end of EVERY attempt, passed or failed.
+   * The text arrives already passed through redactSecrets. Returns the directory or null. Absent: nothing is saved.
+   */
+  saveAttemptFiles?(key: string, files: Record<string, string>): Promise<string | null>;
   log(line: string): void;
   sleep?(ms: number): Promise<void>;
   now?(): number;
@@ -1235,6 +1246,11 @@ export const dumpKey = (guideId: string, attempt: number, round: number | undefi
 
 async function dumpFailure(plan: Plan, ports: ExecPorts, key: string, step: string, reason: string): Promise<string | null> {
   let dir: string | null = null;
+  // The chat source only holds what a shard call polled: poll once more, so the tail has the failing action's own chat (a travel makes no shard call while it walks).
+  // The daemon writes its chat log a moment after the page prints a line, so wait as long as the console path does first.
+  try {
+    if (ports.control.drainChat) { await (ports.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))))(250); await ports.control.drainChat(); }
+  } catch { /* the tail is best effort */ }
   try { dir = await ports.dumpFailure(key, step, redactSecrets(reason), ports.control.recentChat(80).map(redactSecrets)); } catch { dir = null; }
   if (dir === null) return null;
   const snap = async (args: string[]): Promise<string> => {
@@ -1248,6 +1264,26 @@ async function dumpFailure(plan: Plan, ports: ExecPorts, key: string, step: stri
   return dir;
 }
 
+/**
+ * The files every attempt saves, pass or fail, next to a failure's dump: `records.json` (the step records), `console.txt` (the page's agent log lines of this attempt) and
+ * `travel-trace.jsonl` (the trace of its trips; only when it had any). Best effort: a port that cannot save never fails the guide.
+ */
+async function saveAttemptFiles(ports: ExecPorts, key: string, head: { guide: string; attempt: number; round: number; result: string; classification: string | null; failure: unknown }, steps: readonly StepRecord[], mark: number | null): Promise<void> {
+  if (!ports.saveAttemptFiles) return;
+  try {
+    // Console events reach the runner a moment after the daemon's reply that ended the action: let the last ones in.
+    if (ports.evidence && mark !== null) await (ports.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))))(250);
+    const files: Record<string, string> = { 'records.json': recordsText(head, steps) };
+    if (ports.evidence && mark !== null) {
+      files['console.txt'] = consoleText(ports.evidence.console(mark));
+      files['travel-trace.jsonl'] = traceText(ports.evidence.trace(mark));
+    }
+    const red: Record<string, string> = {};
+    for (const [name, text] of Object.entries(files)) red[name] = redactSecrets(text);
+    await ports.saveAttemptFiles(key, red);
+  } catch { /* the evidence is best effort */ }
+}
+
 // ----------------------------------------------------------------------------------------------------------------------------------- runPlan
 
 async function attemptOnce(plan: Plan, ports: ExecPorts, o: ExecOptions, setup: Action[], attempt: number): Promise<Outcome> {
@@ -1255,19 +1291,24 @@ async function attemptOnce(plan: Plan, ports: ExecPorts, o: ExecOptions, setup: 
   const t0 = now();
   const a = new Attempt(plan, ports, o, setup);
   const log = (l: string): void => ports.log(redactSecrets(l));
+  const key = dumpKey(plan.guideId, attempt, o.repeat);
+  const mark = ports.evidence?.mark() ?? null;
+  const head = (result: string, classification: string | null, failure: unknown): Parameters<typeof saveAttemptFiles>[2] => ({ guide: plan.guideId, attempt, round: o.repeat ?? 1, result, classification, failure });
   log(`[run] ${plan.guideId} attempt ${attempt} (plan mode ${plan.mode})`);
   try {
     await a.run();
     const result: GuideResult = plan.mode === 'full' && a.latchedBy === null && a.fallbackSteps.length === 0 ? 'pass' : 'wired';
     log(`[run] ${plan.guideId} ${result.toUpperCase()}${a.fallbackSteps.length > 0 ? ` (fallback ran at ${a.fallbackSteps.join(', ')})` : ''}`);
+    await saveAttemptFiles(ports, key, head(result, null, null), a.steps, mark);
     return { result, classification: null, failure: null, steps: a.steps, ms: now() - t0, latchedBy: a.latchedBy, fallbackSteps: [...a.fallbackSteps] };
   } catch (e) {
-    if (e instanceof AbortBatch) throw e;
+    if (e instanceof AbortBatch) { await saveAttemptFiles(ports, key, head('aborted', e.kind, { reason: e.message }), a.steps, mark); throw e; }
     const f = e instanceof GuideFailure
       ? e
       : new GuideFailure(a.steps[a.steps.length - 1]?.id ?? 'setup', 'runner', `${(e as Error)?.name ?? 'Error'}: ${(e as Error)?.message ?? String(e)}`);
     log(`[run] ${plan.guideId} ${f.result === 'skipped' ? 'SKIPPED' : 'FAILED'} at ${f.step} [${f.classification}]: ${f.message}`);
-    const dumpDir = f.result === 'fail' ? await dumpFailure(plan, ports, dumpKey(plan.guideId, attempt, o.repeat), f.step, f.message) : null;
+    const dumpDir = f.result === 'fail' ? await dumpFailure(plan, ports, key, f.step, f.message) : null;
+    await saveAttemptFiles(ports, key, head(f.result, f.classification, { step: f.step, reason: redactSecrets(f.message) }), a.steps, mark);
     return { result: f.result, classification: f.classification, failure: { step: f.step, reason: f.message, dumpDir }, steps: a.steps, ms: now() - t0, latchedBy: a.latchedBy, fallbackSteps: [...a.fallbackSteps] };
   }
 }

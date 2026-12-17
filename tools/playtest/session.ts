@@ -23,6 +23,7 @@ import { ATTACH_CONNECT_TIMEOUT_MS, collectAttachDiagnostics, redactSecrets, EXI
 import { PortBusyError } from './bundle.ts';
 import type { FightScene } from './fight.ts';
 import { bootPage, datLinkProblem, IDENTITY_JS, shardTargetProblem, waitForHttp } from './phase0-gate-lib.ts';
+import { PageLog } from './evidence.ts';
 import { acDebugSender, FileChatTail, PageConsoleChatSource, ShardControl, type ChatSource } from './shard-control.ts';
 
 /** A port nothing listens on: bind it ourselves (a /dev/tcp probe of a closed port can hang for minutes under WSL mirrored networking). */
@@ -276,6 +277,8 @@ export interface PlaytestSessionBase {
   readIdentity: () => Promise<BuildIdentity>;
   /** Page errors and agent console lines (credentials redacted), for failure reports. */
   pageNotes: string[];
+  /** The page's agent log lines and travel trace, kept for the attempt evidence (tools/playtest/evidence.ts). */
+  pageLog: PageLog;
   /** The ac-agent port for the daemon of `profile`. */
   agent: AgentPort;
   resources: SessionResources;
@@ -423,11 +426,12 @@ export async function openPlaytestSession(o: PlaytestSessionOptions & { buildHin
   const note = (t: string): void => { pageNotes.push(redactSecrets(t.slice(0, 400))); if (pageNotes.length > 60) pageNotes.shift(); };
   page.on('console', (m) => { const t = m.text(); if (m.type() === 'error' || /\[AC:Agent\]|agent/i.test(t)) note(`console.${m.type()}: ${t}`); });
   page.on('pageerror', (e) => note(`pageerror: ${e.message}`));
+  const pageLog = new PageLog(page);
   const readIdentity = (): Promise<BuildIdentity> => readIdentityOf(page);
   const agent = makeAgentPort(o.profile);
   const close = (): Promise<void> => resources.close(o.profile);
 
-  if (o.pageOnly) return { ok: true, session: { page, readIdentity, pageNotes, control: null, agent, chatLog: '' as const, resources, close, character: o.character ?? '' } };
+  if (o.pageOnly) return { ok: true, session: { page, readIdentity, pageNotes, pageLog, control: null, agent, chatLog: '' as const, resources, close, character: o.character ?? '' } };
 
   // 3. goto -> identity -> import the game files -> in world (bootPage fixes that order; a fresh profile sits on the first-run screen without the import).
   const env = o.login || o.base !== undefined ? { ...process.env, ...(o.base !== undefined ? { AC_BASE: o.base } : {}), ...(o.login ? { AC_ACCOUNT: o.login.account, AC_PASSWORD: o.login.password } : {}) } : undefined;
@@ -460,5 +464,5 @@ export async function openPlaytestSession(o: PlaytestSessionOptions & { buildHin
   const chatLog = info.logFile.replace(/\.log$/, '.chat.log');
   const chat: ChatSource = o.chatSource === 'page' ? new PageConsoleChatSource(page) : new FileChatTail(chatLog);
   const control = new ShardControl({ send: acDebugSender(page as unknown as Parameters<typeof acDebugSender>[0]), chat, command: o.command });
-  return { ok: true, session: { page, readIdentity, pageNotes, control, agent, chatLog, resources, close, character } };
+  return { ok: true, session: { page, readIdentity, pageNotes, pageLog, control, agent, chatLog, resources, close, character } };
 }

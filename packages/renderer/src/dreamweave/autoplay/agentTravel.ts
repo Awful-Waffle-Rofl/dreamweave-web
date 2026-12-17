@@ -12,14 +12,33 @@
  */
 import type { AgentApi } from '../../agent/AgentApi.js';
 import type { NavState } from '../nav/navStore.js';
+import type { NavSendEvent } from '../nav/navFeed.js';
+import { NavClearReason } from '../nav/navWire.js';
 import { TravelController, type TravelHost, type TravelOutcome } from './travelController.js';
 import { createAgentTravelHost } from './travelHost.js';
 
 /** The slice of a NavSession (nav/wireNav.ts) a trip needs. */
 export interface AgentTravelNav {
   store: { readonly state: NavState; subscribe(fn: () => void): () => void };
-  feed: { startNav(indicator: number): boolean; stopNav(): unknown };
+  feed: {
+    startNav(indicator: number, from?: string): boolean;
+    stopNav(from?: string): unknown;
+    /** The feed's send report (navFeed.ts NavFeed.onSend): the trace sets it for the length of a trip. Absent on a feed that has none. */
+    onSend?: ((e: NavSendEvent) => void) | null;
+  };
 }
+
+/** How often a trip's trace samples the character's position (ms). */
+export const TRACE_POSITION_MS = 500;
+
+/**
+ * One line of a trip's trace (`tools/playtest` saves them as travel-trace.jsonl). `ms` counts from the trip's start.
+ *  - `trip`: `start` (indicator, budget, the nav state held) and `end` (the outcome).
+ *  - `pos`: where the character is (`cell` hex, global metres), about every TRACE_POSITION_MS; `none` when the page cannot say.
+ *  - `nav`: the nav store changed: `kind` of the new state, its `indicator`, `step` (0-based) of `total` for a route, `reason` (the clear reason's name) for a cleared one.
+ *  - `send`: a Start, Stop or Subscribe the nav feed was asked to send, by `from` (travel, questDirections, questsPinsPanel, ...); `sent` false means it was refused (`why`).
+ */
+export interface TravelTraceEvent { k: 'trip' | 'pos' | 'nav' | 'send'; ms: number; [field: string]: unknown }
 
 export interface AgentTravelOptions {
   /** The whole trip's budget, ms. When it passes the trip is cancelled and the outcome is `failed` with reason `timeout`. Default 120 s. */
@@ -36,6 +55,8 @@ export interface AgentTravelDeps {
   log?(text: string): void;
   /** Called once with a reader of whether a trip is running now (the controller's `running`), for code that must not touch a route the follower owns (quest Directions). */
   publishRunning?(running: () => boolean): void;
+  /** Receives the trip's trace events (see TravelTraceEvent); absent: nothing is traced. */
+  trace?(ev: TravelTraceEvent): void;
   /** A host other than the agent runtime's (tests). */
   makeHost?(api: AgentApi): TravelHost;
 }
@@ -48,10 +69,55 @@ export const DEFAULT_AGENT_TRAVEL_MS = 120_000;
 /** The literal a built test bundle carries and a player bundle must not (see the header). Also the log prefix. */
 export const agentTravelMarker = 'dwAgentTravel';
 
+/** The console line the page prints for one trace event; the playtest runner's PageLog (tools/playtest/evidence.ts) reads exactly this shape back. */
+export const traceConsoleLine = (ev: TravelTraceEvent): string => `[AC:Agent] [${agentTravelMarker}] trace ${JSON.stringify(ev)}`;
+
 const defaultAfter = (fn: () => void, ms: number): (() => void) => {
   const t = setTimeout(fn, ms);
   return () => { clearTimeout(t); };
 };
+
+const r2 = (n: number): number => Math.round(n * 100) / 100;
+
+/** What the nav store holds, as the fields a `nav` trace line carries. */
+function navFields(st: NavState): Record<string, unknown> {
+  switch (st.kind) {
+    case 'route': return { kind: 'route', indicator: st.indicator, step: st.current, total: st.steps.length };
+    case 'pending': return { kind: 'pending', indicator: st.indicator };
+    case 'cleared': return { kind: 'cleared', indicator: st.indicator, reason: NavClearReason[st.reason] ?? st.reason };
+    default: return { kind: st.kind };
+  }
+}
+
+/** Starts tracing one trip; the returned function ends it (cancels the sampler, unhooks, writes the `trip end` line). */
+function startTrace(d: AgentTravelDeps, nav: AgentTravelNav, emit: (ev: TravelTraceEvent) => void, now: () => number, after: (fn: () => void, ms: number) => () => void, indicator: number, budgetMs: number): (out: TravelOutcome | null) => void {
+  const t0 = now();
+  const put = (ev: { k: TravelTraceEvent['k']; [field: string]: unknown }): void => { try { emit({ ...ev, ms: Math.round(now() - t0) }); } catch { /* a trace must never break a trip */ } };
+  const sample = (): void => {
+    let me: ReturnType<AgentApi['self']> | null = null;
+    try { me = typeof d.api.self === 'function' ? d.api.self() : null; } catch { me = null; }
+    if (me) put({ k: 'pos', cell: me.cell, x: r2(me.pos.x), y: r2(me.pos.y), z: r2(me.pos.z) });
+    else put({ k: 'pos', none: true });
+  };
+  put({ k: 'trip', ev: 'start', indicator, budgetMs, ...navFields(nav.store.state) });
+  sample();
+  let cancelSample: () => void = () => {};
+  let live = true;
+  const loop = (): void => { cancelSample = after(() => { if (!live) return; sample(); loop(); }, TRACE_POSITION_MS); };
+  loop();
+  const unsub = nav.store.subscribe(() => put({ k: 'nav', ...navFields(nav.store.state) }));
+  const feed = nav.feed;
+  const prevSend = feed.onSend ?? null;
+  feed.onSend = (e) => { put({ k: 'send', op: e.op, from: e.from, ...(e.indicator !== null ? { indicator: e.indicator } : {}), sent: e.sent, ...(e.why ? { why: e.why } : {}) }); prevSend?.(e); };
+  return (out) => {
+    live = false;
+    cancelSample();
+    unsub();
+    feed.onSend = prevSend;
+    sample();
+    put(out ? { k: 'trip', ev: 'end', result: out.result, reason: out.reason, stepsDone: out.stepsDone, detail: out.detail.slice(0, 200) } : { k: 'trip', ev: 'end', result: 'threw' });
+  };
+}
 
 const failed = (detail: string): TravelOutcome => ({ result: 'failed', reason: 'noroute', stepsDone: 0, elapsedMs: 0, lastStep: null, detail });
 
@@ -66,8 +132,8 @@ export function makeAgentTravel(d: AgentTravelDeps): AgentTravelFn {
       store: nav.store,
       host: (d.makeHost ?? ((api) => createAgentTravelHost(api, { runPastAttackers: true })))(d.api),
       now, after,
-      startRoute: (i) => nav.feed.startNav(i),
-      stopRoute: () => { nav.feed.stopNav(); },
+      startRoute: (i) => nav.feed.startNav(i, 'travel'),
+      stopRoute: () => { nav.feed.stopNav('travel'); },
       log: (t) => d.log?.(`[${agentTravelMarker}] ${t}`),
     });
     held = { store: nav.store, controller };
@@ -83,13 +149,16 @@ export function makeAgentTravel(d: AgentTravelDeps): AgentTravelFn {
     const budget = Number.isFinite(opts.timeoutMs) && (opts.timeoutMs as number) > 0 ? (opts.timeoutMs as number) : DEFAULT_AGENT_TRAVEL_MS;
     let expired = false;
     const cancelTimer = after(() => { expired = true; controller.cancel(); }, budget);
+    const endTrace = d.trace ? startTrace(d, nav, d.trace, now, after, indicator, budget) : null;
+    let final: TravelOutcome | null = null;
     try {
       const out = await controller.start(indicator, { budgetMs: budget });
       // The budget's own cancel reads `cancelled`; say what it was.
-      if (expired && out.result === 'failed' && out.reason === 'cancelled') return { ...out, reason: 'timeout', detail: `the trip passed its ${Math.round(budget / 1000)} s budget and was ${out.detail}` };
-      return out;
+      final = expired && out.result === 'failed' && out.reason === 'cancelled' ? { ...out, reason: 'timeout', detail: `the trip passed its ${Math.round(budget / 1000)} s budget and was ${out.detail}` } : out;
+      return final;
     } finally {
       cancelTimer();
+      endTrace?.(final);
     }
   };
 }

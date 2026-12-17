@@ -139,7 +139,7 @@ export interface Totals {
 }
 
 /** One tab of a parallel run: the 1-based session and the character it played (`null` when the run never learned it). */
-export interface SessionInfo { session: number; character: string | null }
+export interface SessionInfo { session: number; character: string | null; /** The character's level when the run began (null: the sheet could not be read). */ level?: number | null }
 
 export interface Report {
   schema: 1;
@@ -149,6 +149,8 @@ export interface Report {
   server: { guidesSha: string | null; playbookSha: string };
   clientSha: string;
   character: string;
+  /** The character's level when the run began (its sheet's first line); absent when it could not be read or the run has several sessions (see `sessions`). */
+  characterLevel?: number;
   /** Present (true) only in a `--strict` run: no shortcut after setup, so `pass` means the guide was played for real. */
   strict?: true;
   /** Present only in a `--sessions N` run with N > 1: who played in which session. */
@@ -218,6 +220,8 @@ export interface ReportHeader {
   playbookSha: string;
   clientSha: string;
   character: string;
+  /** The character's level when the run began (see Report.characterLevel). */
+  characterLevel?: number;
   /** `--strict` run (see Report.strict). */
   strict?: boolean;
   /** A parallel run's sessions; absent for one session, so a single-session report is unchanged. */
@@ -227,7 +231,7 @@ export interface ReportHeader {
 export function buildReport(h: ReportHeader, guides: readonly GuideRecord[], aborted: Report['aborted'], pending: readonly string[]): Report {
   return {
     schema: 1, runId: h.runId, label: h.label, startedAt: h.startedAt, server: { guidesSha: h.guidesSha, playbookSha: h.playbookSha }, clientSha: h.clientSha,
-    character: h.character, ...(h.strict ? { strict: true as const } : {}), ...(h.sessions ? { sessions: h.sessions } : {}), guides: [...guides], totals: computeTotals(guides), aborted, pending: [...pending],
+    character: h.character, ...(h.characterLevel !== undefined ? { characterLevel: h.characterLevel } : {}), ...(h.strict ? { strict: true as const } : {}), ...(h.sessions ? { sessions: h.sessions } : {}), guides: [...guides], totals: computeTotals(guides), aborted, pending: [...pending],
   };
 }
 
@@ -274,8 +278,8 @@ function renderSummaryRaw(r: Report): string[] {
     ...(t.guides > 0 && t.pass + t.wired === 0 ? [`**${NOTHING_HELD_WARNING(t)}**`, ''] : []),
     ...(r.strict ? ['**STRICT RUN**: after setup no teleport, give, spawn, kill credit, stamp write or respawn was allowed and no fallback ran; a pass here means the guide was played for real.', ''] : []),
     ...(r.strict ? setupItemLines(r.guides) : []),
-    `- character: ${r.character}`,
-    ...(r.sessions ? [`- sessions: ${r.sessions.length} (${r.sessions.map((s) => `${s.session}: ${s.character ?? '?'}`).join(', ')})`] : []),
+    `- character: ${r.character}${r.characterLevel !== undefined ? ` (level ${r.characterLevel})` : ''}`,
+    ...(r.sessions ? [`- sessions: ${r.sessions.length} (${r.sessions.map((s) => `${s.session}: ${s.character ?? '?'}${s.level != null ? ` L${s.level}` : ''}`).join(', ')})`] : []),
     `- client: ${r.clientSha}`,
     `- server guides sha: ${r.server.guidesSha ?? 'not reported'} (playbook ${r.server.playbookSha})`,
     `- guides: ${t.guides}  pass ${t.pass}  wired ${t.wired}  fail ${t.fail}  skipped ${t.skipped}  flaky ${t.flaky}  (${sec(t.ms)})`,

@@ -325,6 +325,12 @@ export class ShardControl {
     }
   }
 
+  /**
+   * Poll the chat source once and keep what came (it joins `recentChat`). The source only reads when something polls it, and a long agent action (a travel) makes no
+   * shard call meanwhile, so a failure dump calls this first to have the lines that arrived during it.
+   */
+  async drainChat(): Promise<void> { await this.opts.chat.poll(); }
+
   /** The last chat lines the source saw, for a failure dump. */
   recentChat(count = 30): string[] { return this.opts.chat.recent(count); }
 }
