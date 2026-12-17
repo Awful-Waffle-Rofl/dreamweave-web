@@ -198,6 +198,8 @@ export interface AgentHost {
   wielded?(): Iterable<AgentHostObject>;
   object(guid: number): AgentHostObject | null;
   isAttackable(guid: number): boolean;
+  /** The guid of the player who owns this creature as a pet (0: none). Unset: the host cannot say. */
+  petOwner?(guid: number): number;
   /**
    * The attributes (ACE PropertyAttribute ids) each vital's maximum is drawn from: the DAT's SecondaryAttributeTable
    * (0x0E000003) formulas. Absent / null: not known.
@@ -13781,7 +13783,9 @@ export class AgentApi {
         // since they move). Under attack, say who stands in the way and where it's open, rather than shuffling on. Not under attack too: monsters
         // that only stand there hem a body in as much as ones that hit (StoneTool a1/a2, 2026-12-17: three Tumerok Officers 1.1-2.1 m round, none
         // attacking, four stalls and a give-up), so the way round is tried for any creature, and the end of it names the monsters for the caller.
-        if (hem.length && stalls >= 2) {
+        // Not under attack, only a live monster in the hem ends the walk here: NPCs, vendors and players beside a stalled walk are bystanders, and the
+        // ladder below (replan, the shut door's Use, the dodge) still has its turn (review of #758, F1).
+        if ((underAttack ? hem.length > 0 : hem.some((o) => o.kind === 'monster' && !o.dying)) && stalls >= 2) {
           // Round them, as a player sidesteps a monster in the doorway: the open direction nearest the way on that no
           // creature stands in. Standing still while they close in is how the pack body-blocked Jake short of a portal
           // (prod, 2026-10-12).
@@ -13798,7 +13802,7 @@ export class AgentApi {
             return null;
           }
           release();
-          const hemmedBy = underAttack ? [] : hem.filter((o) => o.kind === 'monster' && !o.dying).sort((a, b) => a.dist - b.dist).map((o) => ({ guid: o.guid, name: o.name, dist: o.dist }));
+          const hemmedBy = underAttack ? [] : hem.filter((o) => this.clearableMonster(o.guid)).sort((a, b) => a.dist - b.dist).map((o) => ({ guid: o.guid, name: o.name, dist: o.dist }));
           return { ok: false, ...(underAttack ? { attacked: true } : hemmedBy.length ? { hemmedBy } : {}), message: `stopped ${d.toFixed(1)} m short: hemmed in, ${hemText.join(', ')} in the way (creatures block your body as walls do)${aroundTries ? `; tried ${aroundTries} way${aroundTries === 1 ? '' : 's'} round them` : '; no open way round them'}. Open ways from here: ${this.openWays(probe, { x: me.g.x, y: me.g.y, z: me.s.z })}${featText()}` };
         }
       }
@@ -14396,6 +14400,21 @@ export class AgentApi {
 
   /** Sidesteps a walk under attack tries round creatures in its way before it says it is hemmed in. */
   static readonly AROUND_TRIES = 3;
+
+  /**
+   * A monster a walk may fight to clear its way: alive, a creature that is no player, no pet, and carries the Attackable flag ITSELF. Not the
+   * `monster` kind, which the client derives from isObjectAttackable and which a FreePK area (the player's or the object's status) grants to
+   * every creature, NPCs and pets included (review of #758, F2).
+   */
+  clearableMonster(guid: number): boolean {
+    const o = this.host.object(guid);
+    if (!o || this.host.isDying(guid)) return false;
+    if ((o.itemType & IT.Creature) === 0) return false;
+    if (o.objectDescFlags & (ODF.Player | ODF.Vendor | ODF.Corpse)) return false;
+    if ((o.objectDescFlags & ODF.Attackable) === 0) return false;
+    if ((this.host.petOwner?.(guid) ?? 0) !== 0) return false;
+    return this.host.isAttackable(guid);
+  }
 
   /**
    * A way round creatures blocking the body (they collide as walls do; the walk's probe leaves them out): of the

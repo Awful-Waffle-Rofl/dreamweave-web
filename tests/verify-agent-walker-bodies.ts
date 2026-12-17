@@ -9,11 +9,12 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
+import { RoutineEngine } from '../packages/renderer/src/agent/RoutineEngine.ts';
 import { getMaxMissileRange } from '../packages/shared/src/combat/MissileRange.ts';
 import { createEngageFilter, currentEngageRangeM } from '../packages/renderer/src/dreamweave/autoplay/engage.ts';
 import { AutoPlayController } from '../packages/renderer/src/dreamweave/autoplay/controller.ts';
 import type { LoadoutInput } from '../packages/renderer/src/agent/macro/defaultLoadout.ts';
-import { createAgentTravelHost } from '../packages/renderer/src/dreamweave/autoplay/travelHost.ts';
+import { createAgentTravelHost, HEMMED_FIGHTS_MAX, HEMMED_FIGHT_MS } from '../packages/renderer/src/dreamweave/autoplay/travelHost.ts';
 import { FakeHost, run } from './_harness/agentFake.ts';
 
 const LB_X = 0xa9 * 192, LB_Y = 0xb4 * 192;
@@ -55,6 +56,8 @@ describe('A: detour legs that start inside the arrival radius', () => {
 
 /** A fake world whose creatures are bodies: the walking body cannot enter a creature's disk (the client's collision; the walk's probe leaves creatures out). */
 class BodyHost extends FakeHost {
+  pets = new Set<number>();
+  petOwner = (g: number): number => (this.pets.has(g) ? 0x50000007 : 0);
   physics(dtMs: number): void {
     const x0 = this.me.x, y0 = this.me.y;
     super.physics(dtMs);
@@ -126,11 +129,81 @@ describe('B and C: bodies that only stand in a corridor', () => {
     const r = await drive(th().walk(walkAction(), { alive: () => true } as never));
     expect(attacked).toEqual([]);
     expect(r.result).toBe('stuck');
-    expect(r.message).toMatch(/Tumerok Quartermaster/);
   }, 120_000);
 
-  it('C: a walk that gives up with creatures beside it is not a topology cut: no portal hop (the nearest portal left the dungeon)', async () => {
+  it('F1: a shut door with an NPC standing 1.7 m off the way: the walk still tries the door (an NPC beside is no hemmed-in give-up) and arrives', async () => {
+    const DOOR = 0x80004401;
+    // A heavy door: it reports open (Ethereal) at the first Use but its leaf clears the doorway only 9 s later, so the walk presses into it and stalls
+    // there two or three times with the NPC in reach. The stall ladder (replan, door, dodge) has to run on; an NPC is no give-up.
+    let openAt = Infinity;
+    host.wall = (x, y) => y >= 25.8 && y <= 26.2 && (x < 79.4 || x > 80.6 || host.t < openAt);
+    const door = host.add({ guid: DOOR, name: 'Door', itemType: 128, objectDescFlags: 0x1000, x: 80, y: 26, physicsState: 0 });
+    host.use = (g: number) => { host.sent.push(`use ${g.toString(16)}`); if (g === DOOR && openAt === Infinity) { openAt = host.t + 9000; door.physicsState = 0x4; } return true; };
+    host.add({ guid: QUARTER, name: 'Tumerok Quartermaster', itemType: 0x10, objectDescFlags: 0, x: 81.6, y: 24.4 });
+    const r = await drive(api.walkTo(GOAL, { within: 2, timeoutMs: 120_000 }));
+    expect(r.message).not.toMatch(/hemmed in/);
+    expect(host.sent.filter((x) => x === `use ${DOOR.toString(16)}`).length, r.message).toBeGreaterThanOrEqual(1);
+    expect(r.ok, r.message).toBe(true);
+  }, 120_000);
+
+  it('F2: in a FreePK area every creature is a "monster" to the client: an NPC and a pet hem the walk, and neither is ever attacked', async () => {
+    host.isAttackable = () => true;
     host.add({ guid: QUARTER, name: 'Tumerok Quartermaster', itemType: 0x10, objectDescFlags: 0, x: 80, y: 21.1 });
+    host.add({ guid: OFFICER, name: 'Drudge Pet', itemType: 0x10, objectDescFlags: 0x10, x: 80, y: 22.1 });
+    host.pets.add(OFFICER);
+    const attacked = killOnSwing();
+    const r = await drive(th().walk(walkAction(), { alive: () => true } as never));
+    expect(attacked).toEqual([]);
+    expect(r.result).toBe('stuck');
+    expect(api.clearableMonster(QUARTER)).toBe(false);
+    expect(api.clearableMonster(OFFICER)).toBe(false);
+  }, 120_000);
+
+  it('F2: with Auto Fight running the macro owns the fight: the host sends no attack order (no double order) and the engage rule is asked', async () => {
+    host.add({ guid: OFFICER, name: 'Tumerok Officer', itemType: 0x10, objectDescFlags: 0x10, x: 80, y: 21.1 });
+    const attacked = killOnSwing();
+    const asked: number[] = [];
+    // The macro kills it (here: the fake server removes it 5 s after the engage rule was asked about it).
+    api.routine.targetFilter = (o) => { if (!asked.length) setTimeout(() => { host.dying.add(OFFICER); host.objs.delete(OFFICER); }, 5000); asked.push(o.guid); return true; };
+    api.routine.status = (() => ({ running: true })) as never;
+    const r = await drive(th().walk(walkAction(), { alive: () => true } as never));
+    expect(attacked).toEqual([]);
+    expect(asked).toContain(OFFICER);
+    expect(r.result, r.message).toBe('ok');
+  }, 120_000);
+
+  it('F2: a monster the macro\'s engage rule refuses is not fought (no order, walk ends stuck)', async () => {
+    host.add({ guid: OFFICER, name: 'Tumerok Officer', itemType: 0x10, objectDescFlags: 0x10, x: 80, y: 21.1 });
+    const attacked = killOnSwing();
+    api.routine.targetFilter = () => false;
+    const r = await drive(th().walk(walkAction(), { alive: () => true } as never));
+    expect(attacked).toEqual([]);
+    expect(r.result).toBe('stuck');
+  }, 120_000);
+
+  it('F6: a monster that never dies is fought for HEMMED_FIGHT_MS, then the attack is cancelled and the walk ends stuck', async () => {
+    host.add({ guid: OFFICER, name: 'Tumerok Officer', itemType: 0x10, objectDescFlags: 0x10, x: 80, y: 21.1 });
+    let at = -1;
+    host.attack = (g: number) => { if (at < 0) at = host.t; host.sent.push(`attack ${g.toString(16)}`); };
+    host.attackPending = () => false;
+    const r = await drive(th().walk(walkAction(), { alive: () => true } as never));
+    expect(at).toBeGreaterThanOrEqual(0);
+    expect(r.result).toBe('stuck');
+    expect(host.t - at).toBeGreaterThanOrEqual(HEMMED_FIGHT_MS);
+    expect(host.sent.slice(host.sent.findIndex((x) => x.startsWith('attack '))).includes('cancel')).toBe(true);
+    expect(host.sent.slice(host.sent.lastIndexOf('cancel')).filter((x) => x.startsWith('attack ')), 'no swing after the cancel: the walk does not order again').toEqual([]);
+  }, 240_000);
+
+  it('F6: six monsters in a line: the walk fights HEMMED_FIGHTS_MAX of them and then ends stuck', async () => {
+    for (let i = 0; i < 6; i++) host.add({ guid: OFFICER + 0x10 + i, name: `Tumerok Officer ${i + 1}`, itemType: 0x10, objectDescFlags: 0x10, x: 80, y: 21.1 + i });
+    const attacked = killOnSwing();
+    const r = await drive(th().walk(walkAction(), { alive: () => true } as never), 600_000);
+    expect(attacked).toHaveLength(HEMMED_FIGHTS_MAX);
+    expect(r.result).toBe('stuck');
+  }, 600_000);
+
+  it('C: a walk that gives up with monsters beside it is not a topology cut: no portal hop (the nearest portal left the dungeon)', async () => {
+    host.add({ guid: OFFICER, name: 'Tumerok Officer', itemType: 0x10, objectDescFlags: 0x10, x: 80, y: 21.1 });
     host.add({ guid: PORTAL, name: 'Surface Portal', itemType: 0x10, objectDescFlags: 0x40000, x: 80, y: 14 });
     // The walk's own stall rules are out of this test: a walk that stands still until the host's no-progress watch calls it, as the live one did.
     let walks = 0;
@@ -142,8 +215,23 @@ describe('B and C: bodies that only stand in a corridor', () => {
     const action = { kind: 'walk', point: { x: LB_X + 80, y: LB_Y + 34, z: 94 }, within: 2, indoor: true, distanceM: 14 } as never;
     const r = await th().walk(action, { alive: () => true, remainingMs: () => 300_000 } as never);
     expect(r.result).toBe('stuck');
-    expect(r.message).toMatch(/no nearer the goal.*creatures beside: Tumerok Quartermaster/);
+    expect(r.message).toMatch(/no nearer the goal.*creatures beside: Tumerok Officer/);
     expect(walks, 'one walk: no hop, so no second walk').toBe(1);
+  }, 60_000);
+
+  it('F3 control: an NPC beside the give-up is a bystander: the host DOES try the portal (a Training Academy room full of NPCs is joined only by one)', async () => {
+    host.add({ guid: QUARTER, name: 'Tumerok Quartermaster', itemType: 0x10, objectDescFlags: 0, x: 80, y: 21.1 });
+    host.add({ guid: PORTAL, name: 'Surface Portal', itemType: 0x10, objectDescFlags: 0x40000, x: 80, y: 14 });
+    let walks = 0; let msg = '';
+    api.walkTo = (async (_t: unknown, o?: { giveUp?: () => string | null }) => {
+      walks++;
+      for (let i = 0; i < 400; i++) { host.t += 100; const g = o?.giveUp?.(); if (g) { msg = g; return { ok: false, message: g }; } }
+      return { ok: false, message: 'timed out' };
+    }) as unknown as typeof api.walkTo;
+    const action = { kind: 'walk', point: { x: LB_X + 80, y: LB_Y + 34, z: 94 }, within: 2, indoor: true, distanceM: 14 } as never;
+    await th().walk(action, { alive: () => true, remainingMs: () => 300_000 } as never);
+    expect(msg).not.toMatch(/creatures beside/);
+    expect(walks).toBeGreaterThan(1);
   }, 60_000);
 
   it('C control: the same give-up with nothing beside it IS hoppable (the host tries the portal, so a second walk is asked for)', async () => {
@@ -192,5 +280,28 @@ describe('E: Auto Fight leaves a trace line for what it is doing, and for why it
     expect(skipped.length, lines.join('\n')).toBeGreaterThanOrEqual(1);
     expect(skipped.length, 'rate limited to one per 5 s').toBeLessThanOrEqual(4);
     expect(lines.some((l) => /\[AC:Agent\] routine: .*going round it first/.test(l)), lines.join('\n')).toBe(true);
+  });
+});
+
+describe('F5: the routine notes mirrored to the play log are bounded', () => {
+  let host: FakeHost; let api: AgentApi;
+  beforeEach(() => { vi.useFakeTimers(); host = new FakeHost(); api = new AgentApi(host); });
+  afterEach(() => { api.routine.stop(); vi.restoreAllMocks(); vi.useRealTimers(); });
+  const note = (s: string): void => { (api.routine as unknown as { note(s: string): void }).note(s); };
+
+  it('100 different notes in one second mirror at most RoutineEngine.TRACE_NOTES_PER_S lines; 100 equal ones one; echo text none', () => {
+    const lines: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((m: unknown) => { lines.push(String(m)); });
+    for (let i = 0; i < 100; i++) note(`step ${i}`);
+    expect(lines.filter((l) => /routine: step/.test(l)).length).toBeLessThanOrEqual(RoutineEngine.TRACE_NOTES_PER_S);
+    lines.length = 0;
+    host.t += 5000;
+    for (let i = 0; i < 100; i++) note('same');
+    expect(lines.filter((l) => /routine: same/.test(l))).toHaveLength(1);
+    api.routine.echo('secret text');
+    expect(lines.some((l) => /secret text/.test(l))).toBe(false);
+    host.t += 5000;
+    note('later');
+    expect(lines.some((l) => /\(\+\d+ notes not mirrored/.test(l)), lines.join('\n')).toBe(true);
   });
 });

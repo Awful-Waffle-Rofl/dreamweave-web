@@ -134,8 +134,9 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
       const d = Math.hypot(m.x - point.x, m.y - point.y, m.z - point.z);
       if (d < best - NO_PROGRESS_M) { best = d; bestAt = now(); }
       if (now() - bestAt <= NO_PROGRESS_MS) return null;
-      // Creatures within reach of the body: what the walk's stall trace lists as "beside". They, not the map, may be what holds it.
-      const beside = api.nearby(BODY_NEAR_M).filter((o) => o.kind === 'monster' || o.kind === 'npc' || o.kind === 'player' || o.kind === 'vendor' ).filter((o) => !o.dying);
+      // Live monsters within reach of the body: what the walk's stall trace lists as "beside". They, not the map, may be what holds it. NPCs, vendors
+      // and players beside it are bystanders (a Training Academy room is full of them, and its portals are the way between rooms): they do not stop a hop.
+      const beside = api.nearby(BODY_NEAR_M).filter((o) => o.kind === 'monster' && !o.dying);
       return `no nearer the goal in ${Math.round(NO_PROGRESS_MS / 1000)} s (${d.toFixed(0)} m off, stuck${beside.length ? `; creatures beside: ${beside.map((o) => `${o.name} ${o.dist.toFixed(1)} m`).join(', ')}` : ''})`;
     };
     // One path owner: walkTo. It plans doorways, opens closed doors, searches round walls and keeps out of portal and NPC disks, and it has its
@@ -245,20 +246,32 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
   }
 
   /**
-   * A walk that monsters hem in (they stand there, attacking or not): fight the nearest of them through the agent's attack (the order the Auto Fight
-   * macro sends), wait for its death or loss, and walk again. Only monsters the walk named (AgentApi's hemmedBy: kind `monster`, not NPCs, vendors or
-   * players), and only those the server allows an attack on.
+   * A walk that monsters hem in (they stand there, attacking or not): clear the nearest of them and walk again.
+   *  - Only monsters the walk named (AgentApi.clearableMonster: the Attackable flag on the object itself, no pet, no player, no vendor; never the
+   *    FreePK-derived `monster` kind) and only those the macro's own engage rule accepts (the routine's targetFilter, when one is installed).
+   *  - With Auto Fight running (a filter installed and the routine on) the macro owns the fight: this host sends no order, it only waits for the monster to go,
+   *    so the two never both order an attack. Without it, the order is `api.attack`, the one the macro sends.
+   * Waits at most HEMMED_FIGHT_MS per monster, and fights at most HEMMED_FIGHTS_MAX.
    */
   async function walkThroughHemmers(a: WalkAction, ctl: ActionControl, first: WalkAnswer): Promise<WalkAnswer> {
     let r = first;
     for (let fights = 0; fights < HEMMED_FIGHTS_MAX && !r.ok && r.hemmedBy?.length && ctl.alive(); fights++) {
-      const foe = r.hemmedBy[0]!;
+      const filter = api.routine.targetFilter;
+      const macroOwnsFight = !!filter && api.routine.status().running;
+      const foe = r.hemmedBy.find((h) => {
+        const o = api.nearby(BODY_NEAR_M + 1).find((x) => x.guid === h.guid);
+        return !!o && (!filter || filter({ guid: o.guid, dist: o.dist, bearing: o.bearing }));
+      });
+      if (!foe) break;
       const mark = api.currentSeq();
-      const sent = api.attack(foe.guid, { far: true });
-      if (!sent.ok) break;
-      const over = (): boolean => api.eventsSince(mark).some((e) => (e.type === 'target-died' || e.type === 'target-lost') && e.guid === foe.guid || e.type === 'death');
+      if (!macroOwnsFight) {
+        const sent = api.attack(foe.guid, { far: true });
+        if (!sent.ok) break;
+      }
+      const over = (): boolean => api.eventsSince(mark).some((e) => ((e.type === 'target-died' || e.type === 'target-lost') && e.guid === foe.guid) || e.type === 'death') || !api.nearby(BODY_NEAR_M + 1).some((x) => x.guid === foe.guid && !x.dying);
       const done = await until(ctl, over, HEMMED_FIGHT_MS);
-      if (!done) { api.stopAttacking(); break; }
+      if (!macroOwnsFight) api.stopAttacking();
+      if (!done) break;
       if (api.eventsSince(mark).some((e) => e.type === 'death')) break;
       r = await walkRequest(a.point, a.within, a.indoor, a.distanceM, ctl);
     }
