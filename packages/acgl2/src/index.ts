@@ -38,7 +38,7 @@ import { MarkerPass } from './world/Markers.js';
 import { ContactShadowPass, type ContactShadowInput } from './world/ContactShadows.js';
 import { GrassField } from './grass/GrassField.js';
 import { GrassPass } from './grass/GrassPass.js';
-import { grassProgramsNeeded, type GrassFieldApi, type GrassInput, type GrassStats, type GrassStyleProgram } from './grass/contract.js';
+import { grassProgramMask, grassProgramsOfMask, type GrassFieldApi, type GrassInput, type GrassStats } from './grass/contract.js';
 import { PostChain } from './post/PostChain.js';
 import { createGradeStage } from './post/GradeStage.js';
 import { SkyPass, type SkyFrameInput } from './sky/SkyPass.js';
@@ -589,8 +589,8 @@ export class Acgl2 {
   private grassField: GrassFieldApi | null = null;
   private grassPass: GrassPass | null = null;
   private grassProgState: 'none' | 'compiling' | 'ready' | 'failed' = 'none';
-  /** The grass programs the current set was (or is being) compiled with: what frames asked for so far, never more. */
-  private grassCompiled = new Set<GrassStyleProgram>();
+  /** The grass programs the current set was (or is being) compiled with, as a `GRASS_PROGRAM_BITS` mask: what frames asked for so far, never more. */
+  private grassCompiled = 0;
   private grassFailure: string | null = null;
   private grassWarned = false;
   private waterProgState: 'none' | 'compiling' | 'ready' | 'failed' = 'none';
@@ -1720,15 +1720,15 @@ export class Acgl2 {
     try {
       // Compile only the programs the frame draws with (the shipped look is one: grassCard). A frame that needs a program the set lacks (the dev look switch) drops the set (the pass with it) and recompiles
       // once with the union of what it had and what it needs, so flipping looks never loses a program and never compiles one nobody asked for.
-      const need = grassProgramsNeeded(gi);
-      if (this.grassProgState !== 'none' && !need.every((n) => this.grassCompiled.has(n))) {
-        const union = new Set<GrassStyleProgram>([...this.grassCompiled, ...need]);
+      const need = grassProgramMask(gi);
+      if (this.grassProgState !== 'none' && (need & ~this.grassCompiled) !== 0) {
+        const union = this.grassCompiled | need;
         this.grassRelease(); if (this.grassIsFailed()) return;
         this.grassCompiled = union;
       }
       if (this.grassProgState === 'none') {
-        for (const n of need) this.grassCompiled.add(n);
-        this.grassProgs = this.newSet(grassProgramSources(this.grassCompiled));
+        this.grassCompiled |= need;
+        this.grassProgs = this.newSet(grassProgramSources(grassProgramsOfMask(this.grassCompiled)));
         this.grassProgState = 'compiling';
       } else if (this.grassProgState === 'compiling' && this.grassProgs && this.setReady(this.grassProgs)) {
         const fail = this.finishSet(this.grassProgs);
@@ -1761,7 +1761,7 @@ export class Acgl2 {
   private grassRelease(): void {
     const pass = this.grassPass, progs = this.grassProgs;
     this.grassPass = null; this.grassProgs = null; this.grassField = null;
-    this.grassCompiled = new Set();
+    this.grassCompiled = 0;
     if (this.grassProgState !== 'failed') this.grassProgState = 'none';
     pass?.dispose();
     progs?.dispose();
@@ -1775,7 +1775,7 @@ export class Acgl2 {
   /** The grass pass's counters (instances submitted, draw calls, window rebuilds), or null while no frame asks for grass. */
   get grassStats(): Readonly<GrassStats> | null { return this.grassPass?.stats ?? null; }
   /** The grass programs the current set was built from (compiling or linked; empty while there is no set): only what the frames asked for. */
-  get grassProgramNames(): string[] { return this.grassProgs ? [...this.grassCompiled] : []; }
+  get grassProgramNames(): string[] { return this.grassProgs ? grassProgramsOfMask(this.grassCompiled) : []; }
   /** Why the grass program was refused (a link failure) or the grass threw, or null. */
   get grassProgramFailure(): string | null { return this.grassFailure; }
 

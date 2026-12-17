@@ -179,17 +179,30 @@ export function grassStyleDef(style: number | undefined): Readonly<GrassStyleDef
   return style !== undefined && Number.isInteger(style) && style >= 0 && style < GRASS_STYLES.length ? GRASS_STYLES[style]! : GRASS_STYLES[0]!;
 }
 
+/** One bit per grass program, so a frame's needs and a compiled set are plain integers (nothing is allocated asking). */
+export const GRASS_PROGRAM_BITS: Readonly<Record<GrassStyleProgram, number>> = Object.freeze({ grass: 1, grassBlade: 2, grassCard: 4, grassShell: 8 });
+/** The programs in bit order (the order a set is listed in). */
+export const GRASS_PROGRAM_ORDER: readonly GrassStyleProgram[] = Object.freeze(['grass', 'grassBlade', 'grassCard', 'grassShell'] as GrassStyleProgram[]);
+const programMaskOfStyle = (d: Readonly<GrassStyleDef>): number => GRASS_PROGRAM_BITS[d.program] | (d.layer2Style >= 0 ? GRASS_PROGRAM_BITS[grassStyleDef(d.layer2Style).program] : 0);
+/** `grassProgramMask` per style, built once (the table is frozen). */
+const STYLE_PROGRAM_MASKS: readonly number[] = GRASS_STYLES.map(programMaskOfStyle);
+
 /**
- * The grass programs a frame's input draws with, in a stable order: the style's own program, plus the second layer's when the style has one (the hybrid). An unstyled input draws today's blades: `grass` alone.
- * The host compiles exactly this set (shaders/index.ts `grassProgramSources`), so a look nobody selected costs no compile and cannot fail the one that is shipped.
+ * The grass programs a frame's input draws with, as a bit mask (`GRASS_PROGRAM_BITS`): the style's own program plus the second layer's when the style has one (the hybrid). An unstyled input draws today's
+ * blades: `grass` alone. Called every frame: it allocates nothing. The host compiles exactly this set (shaders/index.ts `grassProgramSources`), so a look nobody selected costs no compile and cannot fail the one
+ * that is shipped.
  */
-export function grassProgramsNeeded(input: Pick<GrassInput, 'style'>): GrassStyleProgram[] {
-  if (input.style === undefined) return ['grass'];
-  const d = grassStyleDef(input.style);
-  const out: GrassStyleProgram[] = [d.program];
-  if (d.layer2Style >= 0) { const p2 = grassStyleDef(d.layer2Style).program; if (p2 !== 'grass' && !out.includes(p2)) out.push(p2); }
-  return out;
+export function grassProgramMask(input: Pick<GrassInput, 'style'>): number {
+  const s = input.style;
+  if (s === undefined) return GRASS_PROGRAM_BITS.grass;
+  return STYLE_PROGRAM_MASKS[Number.isInteger(s) && s >= 0 && s < GRASS_STYLES.length ? s : 0]!;
 }
+
+/** The program names in a mask, in `GRASS_PROGRAM_ORDER` (allocates: for compiles and tests, never per frame). */
+export function grassProgramsOfMask(mask: number): GrassStyleProgram[] { return GRASS_PROGRAM_ORDER.filter((p) => (mask & GRASS_PROGRAM_BITS[p]) !== 0); }
+
+/** The programs a frame's input draws with, by name (`grassProgramMask` decoded; allocates, so tests and tools only). */
+export function grassProgramsNeeded(input: Pick<GrassInput, 'style'>): GrassStyleProgram[] { return grassProgramsOfMask(grassProgramMask(input)); }
 
 /** Fill `out`'s tunables from style `style`'s table entry (and set `out.style`); `timeSec` is left alone. Allocates nothing. Returns `out`. */
 export function grassInputForStyle(style: number, out: GrassInput): GrassInput {

@@ -304,9 +304,10 @@ describe('Acgl2: a grass frame compiles only the programs it draws with', () => 
     expect(grassProgramSources(GRASS_ALL_PROGRAMS).map((s) => s.name)).toEqual(['grass', 'grassBlade', 'grassCard', 'grassShell']);
     expect(programSources({ partsPerRow: 256, surfacesPerRow: 512, multiDraw: true }).some((s) => s.name.startsWith('grass'))).toBe(false);
   });
-  it('which programs a look draws with: its own, plus the second layer\'s (the hybrid); today\'s blades and an unstyled input are the `grass` program', () => {
+  it('which programs a look draws with: its own, plus the second layer\'s (the hybrid), in a stable order; today\'s blades, an unstyled input and an out-of-range style are the `grass` program', () => {
+    expect(grassProgramsNeeded({ style: 99 })).toEqual(['grass']);
     expect(grassProgramsNeeded({ style: undefined })).toEqual(['grass']);
-    expect(GRASS_STYLES.map((_, k) => grassProgramsNeeded({ style: k }))).toEqual([['grass'], ['grassBlade'], ['grassBlade'], ['grassBlade'], ['grassBlade'], ['grassCard'], ['grassShell'], ['grassShell', 'grassBlade']]);
+    expect(GRASS_STYLES.map((_, k) => grassProgramsNeeded({ style: k }))).toEqual([['grass'], ['grassBlade'], ['grassBlade'], ['grassBlade'], ['grassBlade'], ['grassCard'], ['grassShell'], ['grassBlade', 'grassShell']]);
   });
   it('the shipped host input compiles exactly one grass program, grassCard, and draws it', () => {
     const { r, run } = session();
