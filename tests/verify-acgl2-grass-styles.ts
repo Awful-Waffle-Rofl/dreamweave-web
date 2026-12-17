@@ -128,7 +128,7 @@ describe('vertex counts per instance', () => {
 
 function stub() {
   const data = new Float32Array(GRASS_BLOCK_FLOATS);
-  const field: GrassFieldApi = { data, originVx: 5, originVz: 7, rebuilds: 0, update: () => true };
+  const field: GrassFieldApi = { data, originVx: 5, originVz: 7, rebuilds: 0, update: () => true, updateCell: () => true };
   return field;
 }
 const src = {} as GrassTerrainSource;

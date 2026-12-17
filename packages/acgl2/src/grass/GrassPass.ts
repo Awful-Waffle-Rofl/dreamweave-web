@@ -162,7 +162,7 @@ export class GrassPass {
     this.n = 0; this.layerCount = 0; this.soft = false;
     if (!input) return 0;
     const field = this.d.field;
-    if (field.update(cam[0], cam[2], src)) this.dirty = true;
+    if (field.updateCell(Math.floor(cam[0] / GRASS_CELL_M), Math.floor(cam[2] / GRASS_CELL_M), src)) this.dirty = true; // cells, not the camera's doubles: see GrassField.updateCell
     const time = Number.isFinite(input.timeSec) ? input.timeSec : 0;
     const styled = input.style !== undefined;
     const def = styled ? grassStyleDef(input.style) : GRASS_STYLES[0]!;

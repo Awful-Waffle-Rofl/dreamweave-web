@@ -25,7 +25,11 @@ export class GrassField implements GrassFieldApi {
   private lastSrc: GrassTerrainSource | null = null;
 
   update(camX: number, camZ: number, src: GrassTerrainSource): boolean {
-    const cx = Math.floor(camX / GRASS_CELL_M), cz = Math.floor(camZ / GRASS_CELL_M);
+    return this.updateCell(Math.floor(camX / GRASS_CELL_M), Math.floor(camZ / GRASS_CELL_M), src);
+  }
+
+  /** `update` for a camera whose cell is already known: whole-number arguments, so a caller V8 does not inline passes them without boxing a double per call (the per-frame path, GrassPass.stage). */
+  updateCell(cx: number, cz: number, src: GrassTerrainSource): boolean {
     const gen = src.grassGeneration();
     if (cx === this.cx && cz === this.cz && gen === this.gen && src === this.lastSrc) return false;
     this.cx = cx; this.cz = cz; this.gen = gen; this.lastSrc = src;

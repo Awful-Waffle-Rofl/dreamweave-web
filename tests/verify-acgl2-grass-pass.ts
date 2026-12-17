@@ -218,7 +218,8 @@ function stub() {
   let changed = true;
   const field: GrassFieldApi = {
     data, originVx: 5, originVz: 7, rebuilds: 0,
-    update(x: number, z: number): boolean { calls.push([x, z]); const c = changed; changed = false; return c; },
+    update(x: number, z: number): boolean { return this.updateCell(Math.floor(x / 24), Math.floor(z / 24)); },
+    updateCell(cx: number, cz: number): boolean { calls.push([cx, cz]); const c = changed; changed = false; return c; },
   };
   return { field, calls, change: () => { changed = true; } };
 }
@@ -240,10 +241,12 @@ describe('GrassPass on its own', () => {
     expect(p.draw()).toBe(0);
     expect(fake.log.length).toBe(from);
   });
-  it('stage asks the field with the camera x and z (not y), and draw uploads only after the field says it changed', () => {
+  it('stage asks the field with the camera\'s cell (floor of x and z over 24 m, not y), and draw uploads only after the field says it changed', () => {
     const s = stub(); const { fake, p } = pass(s);
     expect(p.stage(input(), [10, 99, 20], src)).toBe(247 * 247);
-    expect(s.calls).toEqual([[10, 20]]);
+    expect(s.calls).toEqual([[0, 0]]);
+    p.stage(input(), [-1, 99, 48], src);
+    expect(s.calls[1]).toEqual([-1, 2]); // the cell, rounded down: a negative coordinate is the cell below
     p.draw();
     expect(fake.count('bufferSubData')).toBe(1);
     p.stage(input(), [10, 99, 20], src); p.draw();

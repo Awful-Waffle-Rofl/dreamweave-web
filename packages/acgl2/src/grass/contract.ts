@@ -238,6 +238,8 @@ export interface GrassFieldApi {
   readonly originVz: number;
   /** Repack when the camera's cell or the source's generation changed since the last call. Returns true when `data` changed (upload it). Allocates nothing. */
   update(camX: number, camZ: number, src: GrassTerrainSource): boolean;
+  /** `update` for the camera's cell (`floor(camX / GRASS_CELL_M)`, `floor(camZ / GRASS_CELL_M)`): whole numbers, so calling it every frame boxes nothing. */
+  updateCell(cellX: number, cellZ: number, src: GrassTerrainSource): boolean;
   readonly rebuilds: number;
 }
 
