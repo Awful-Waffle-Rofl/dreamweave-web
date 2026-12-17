@@ -120,9 +120,18 @@ export class GrassPass {
   /** True when a staged layer has a soft edge: `Acgl2` then tells `draw` the target's sample count (one cached GL query). */
   get wantsSamples(): boolean { return this.soft; }
 
-  /** Fill the lattice part of a layer (the same numbers whatever the program): tile, fraction, spacing, radius, window offset and the tunables. */
-  private fillLattice(l: Layer, sp: number, lat: GrassLattice, cam: ArrayLike<number>, tx: number, tz: number, height: number, width: number, farDensity: number, wind: number, fade: number, time: number): void {
+  /**
+   * The tunables of the layer being staged. They travel in this object, never as call arguments: a double passed to a function V8 does not inline is boxed into a 16 byte HeapNumber on every call (measured: five of
+   * them, 80 B per frame, in the old `fillLattice(l, sp, lat, cam, tx, tz, height, width, farDensity, wind, fade, time)`), while a store into a double field of a long-lived object allocates nothing. Initialised with
+   * non-integers so the fields are double from the start.
+   */
+  private readonly tun = { height: 0.5, width: 0.5, farDensity: 0.5, wind: 0.5, fade: 0.5, time: 0.5 };
+
+  /** Fill the lattice part of a layer (the same numbers whatever the program): tile, fraction, spacing, radius, window offset and the tunables (`this.tun`). Takes only integers and objects: it allocates nothing. */
+  private fillLattice(l: Layer, lat: GrassLattice, cam: ArrayLike<number>, tx: number, tz: number): void {
     const field = this.d.field;
+    const sp = lat.spacing;
+    const { height, width, farDensity, wind, fade, time } = this.tun;
     const u = l.uni, i = l.ints;
     i[GRASS_I.tileX] = tx; i[GRASS_I.tileZ] = tz; i[GRASS_I.side] = lat.side; i[GRASS_I.half] = lat.half;
     u[GRASS_U.fracX] = cam[0] / sp - tx; u[GRASS_U.fracZ] = cam[2] / sp - tz; u[GRASS_U.spacing] = sp; u[GRASS_U.radius] = lat.radius;
@@ -160,33 +169,41 @@ export class GrassPass {
     this.styleId = styled ? GRASS_STYLES.indexOf(def) : 0;
     const lat = this.lat;
     const l0 = this.layers[0]!;
+    const tun = this.tun;
+    tun.time = time;
     if (!styled || def.program === 'grass') {
       // Today's blades: one draw of the `grass` program, the frame's own tunables.
       grassLattice(input.density, input.radiusM, lat);
       const sp = lat.spacing;
-      this.fillLattice(l0, sp, lat, cam, Math.floor(cam[0] / sp), Math.floor(cam[2] / sp), input.heightM, input.widthM, input.farDensity, input.wind, input.fadeFraction, time);
+      tun.height = input.heightM; tun.width = input.widthM; tun.farDensity = input.farDensity; tun.wind = input.wind; tun.fade = input.fadeFraction;
+      this.fillLattice(l0, lat, cam, Math.floor(cam[0] / sp), Math.floor(cam[2] / sp));
       l0.prog = 'grass'; l0.styled = false; l0.soft = false; l0.verts = GRASS_VERTS_PER_BLADE; l0.n = lat.side * lat.side;
       this.layerCount = 1;
     } else {
-      this.stageStyled(l0, def, input, cam, time, input.density, input.radiusM);
+      this.stageStyled(l0, def, input, cam, null);
       this.layerCount = 1;
       if (def.layer2Style >= 0) {
         const d2 = grassStyleDef(def.layer2Style);
-        if (d2.program !== 'grass') { this.stageStyled(this.layers[1]!, d2, null, cam, time, def.layer2Density, def.layer2RadiusM); this.layerCount = 2; }
+        if (d2.program !== 'grass') { this.stageStyled(this.layers[1]!, d2, null, cam, def); this.layerCount = 2; }
       }
     }
     for (let k = 0; k < this.layerCount; k++) { const l = this.layers[k]!; this.n += l.n; if (l.soft) this.soft = true; }
     return this.n;
   }
 
-  /** Stage one styled layer: the lattice of the style's own program (a shell draw's lattice is its quad grid) and the style uniforms. `input` null = the table's own tunables (the hybrid's second layer). */
-  private stageStyled(l: Layer, d: Readonly<GrassStyleDef>, input: GrassInput | null, cam: ArrayLike<number>, time: number, density: number, radiusM: number): void {
+  /**
+   * Stage one styled layer: the lattice of the style's own program (a shell draw's lattice is its quad grid) and the style uniforms. `input` null = the table's own tunables (the hybrid's second layer), whose density
+   * and radius are the parent style's `layer2Density` / `layer2RadiusM` (`parent`). No double is a parameter (see `tun`).
+   */
+  private stageStyled(l: Layer, d: Readonly<GrassStyleDef>, input: GrassInput | null, cam: ArrayLike<number>, parent: Readonly<GrassStyleDef> | null): void {
     const lat = this.lat;
     const shell = d.program === 'grassShell';
-    grassLattice(shell ? 1 / (d.shellGridM * d.shellGridM) : density, radiusM, lat);
+    const tun = this.tun;
+    grassLattice(shell ? 1 / (d.shellGridM * d.shellGridM) : parent ? parent.layer2Density : input!.density, parent ? parent.layer2RadiusM : input!.radiusM, lat);
     const sp = lat.spacing;
-    this.fillLattice(l, sp, lat, cam, Math.floor(cam[0] / sp), Math.floor(cam[2] / sp),
-      input ? input.heightM : d.heightM, input ? input.widthM : d.widthM, input ? input.farDensity : d.farDensity, input ? input.wind : d.wind, input ? input.fadeFraction : d.fadeFraction, time);
+    if (input) { tun.height = input.heightM; tun.width = input.widthM; tun.farDensity = input.farDensity; tun.wind = input.wind; tun.fade = input.fadeFraction; }
+    else { tun.height = d.heightM; tun.width = d.widthM; tun.farDensity = d.farDensity; tun.wind = d.wind; tun.fade = d.fadeFraction; }
+    this.fillLattice(l, lat, cam, Math.floor(cam[0] / sp), Math.floor(cam[2] / sp));
     this.fillStyle(l, d);
     l.prog = d.program; l.styled = true;
     l.soft = d.program === 'grassCard' || d.tipFade > 0;
