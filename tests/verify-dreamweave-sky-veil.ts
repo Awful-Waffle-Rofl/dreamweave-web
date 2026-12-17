@@ -10,6 +10,9 @@ import { installEnhancedGraphics, GFX_FEATURES, GFX_DEBUG_TOOLS, type GfxDebugTo
 import { NO_EFFECTS, type GfxController, type GfxPreset, type GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
 import { NULL_ENV, type GfxWorldEnv } from '../packages/renderer/src/dreamweave/gfx/env.js';
+import { installClearNights } from '../packages/renderer/src/dreamweave/gfx/sky/clearNights.js';
+import { installHorizon } from '../packages/renderer/src/dreamweave/gfx/horizon/index.js';
+import { installHaze } from '../packages/renderer/src/dreamweave/gfx/haze/index.js';
 import type { GfxFrameContext, GfxFrameHook } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
 import type { GfxFeatureInstaller } from '../packages/renderer/src/dreamweave/gfx/runtime.js';
 /** The dropped bloom pass's threshold (docs/acgl2-dropped-enhanced.md section 1): the Veil stars stay under it. */
@@ -170,7 +173,8 @@ describe('Veil: constants and wiring', () => {
   });
 
   it('the sky installer is the default feature before clear nights, the horizon ring and far haze and registers one hook, the veil switch and the sky report', () => {
-    expect(GFX_FEATURES.at(-4)).toBe(installSky);
+    const at = GFX_FEATURES.indexOf(installSky);
+    expect(GFX_FEATURES.slice(at, at + 4)).toEqual([installSky, installClearNights, installHorizon, installHaze]);
     const r = rig({ preset: 'low' });
     try {
       expect(r.inst.pipeline.frameHookIds).toEqual([SKY_HOOK_ID]);
