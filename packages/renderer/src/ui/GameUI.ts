@@ -6908,9 +6908,11 @@ export class GameUI {
     }
     const now = this.portalClock();
     if (this.teleportAnim.state === TeleportAnimState.Off) {
+      this.loginCompleteSentEarly = false; // a new animation: its arrival has not been reported yet
       this.teleportAnim.begin(TeleportAnimState.Tunnel, now);
     } else {
       // A new teleport during an old one's exit: back into the tunnel.
+      this.loginCompleteSentEarly = false; // a new animation: its arrival has not been reported yet
       this.teleportAnim.begin(TeleportAnimState.Tunnel, now);
     }
     // A real teleport: its own end (endPortalSpace) closes the tunnel.
@@ -6959,6 +6961,7 @@ export class GameUI {
    */
   pollLogOffRequest(now: number): boolean {
     if (!this.logOffRequest.due(now)) return false;
+    this.loginCompleteSentEarly = false; // a new animation: its arrival has not been reported yet
     this.teleportAnim.begin(TeleportAnimState.WorldFadeOut, now);
     this.logOffFadeRunning = true;
     this.playUISound(Sound.UI_EnterPortal);
@@ -6989,6 +6992,8 @@ export class GameUI {
   get portalSpaceState(): TeleportAnimState { return this.teleportAnim.state; }
 
   private teleportAnim = new TeleportAnimation();
+  /** The arrival's LoginComplete went out when the world was shown (teleportTick); the animation's end must not send it again. */
+  private loginCompleteSentEarly = false;
   /** pinPortalSpace is inside showPortalSpace: no mount ahead of the loop's pass (the still mounts at the pinned time). */
   private pinningPortalSpace = false;
   /** showPortalSpace mounted the overlay itself (a login's tunnel): the pass that reports tunnelShown must not mount again. */
@@ -7076,13 +7081,22 @@ export class GameUI {
     if (f.tunnelHidden) {
       this.unmountPortalSpaceTunnel();
       this.playUISound(Sound.UI_ExitPortal);
+      // BUG.login-complete-late — the world is shown and the player has control from here (SmartBox::Show), but ACE holds the player
+      // Teleporting (no monster aggro, no portal collision) until LoginComplete. Retail sends it a second later, at the end of
+      // TAS_WORLD_FADE_IN; that second is a window in which the player runs about unseen by the server, so it goes out now, once.
+      // A logoff's fade is not an arrival: it keeps the retail step below.
+      if (!this.logOffFadeRunning && !this.loginCompleteSentEarly) {
+        this.loginCompleteSentEarly = true;
+        this.callbacks.onTeleportAnimationFinished?.();
+      }
     }
     if (f.finished) {
       this.logOffFadeRunning = false;
       this.uiHost?.setViewDistanceRatio?.(null);
-      // The TAS_WORLD_FADE_IN → TAS_OFF step: SendLoginCompleteNotification,
-      // then SetTeleportInProgress(false).
-      this.callbacks.onTeleportAnimationFinished?.();
+      // The TAS_WORLD_FADE_IN → TAS_OFF step: SendLoginCompleteNotification (already sent when the world was shown, unless this
+      // animation never showed it), then SetTeleportInProgress(false).
+      if (!this.loginCompleteSentEarly) this.callbacks.onTeleportAnimationFinished?.();
+      this.loginCompleteSentEarly = false;
       this.callbacks.onTeleportInProgressChanged?.(false);
     }
   }
@@ -7174,6 +7188,7 @@ export class GameUI {
   hidePortalSpace(): void {
     if (this.teleportLoopId !== null) { cancelAnimationFrame(this.teleportLoopId); this.teleportLoopId = null; }
     this.teleportAnim.state = TeleportAnimState.Off;
+    this.loginCompleteSentEarly = false;
     this.logOffFadeRunning = false;
     this.noteLogOffExecuted();
     this.unmountPortalSpaceTunnel();

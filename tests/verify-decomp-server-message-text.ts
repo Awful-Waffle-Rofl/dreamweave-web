@@ -225,7 +225,9 @@ describe('GameUI (happy-dom): the teleport animation end and the PopupString dia
   });
   afterAll(() => H?.teardown());
 
-  it('M4: onTeleportAnimationFinished fires once, on the TAS_WORLD_FADE_IN → TAS_OFF step', () => {
+  // Retail sends it on the TAS_WORLD_FADE_IN -> TAS_OFF step (gmSmartBoxUI::UseTime @ 004d6e30); BUG.login-complete-late moves it to the step that
+  // shows the world (the start of TAS_WORLD_FADE_IN), because ACE ignores a Teleporting player's aggro and portal hits (tests/verify-login-complete-at-world-shown.ts).
+  it('M4: onTeleportAnimationFinished fires once, on the step that shows the world, not again at TAS_OFF', () => {
     const ui = H.ui;
     ui.showPortalSpace();
     const t0 = performance.now() / 1000;
@@ -234,10 +236,10 @@ describe('GameUI (happy-dom): the teleport animation end and the PopupString dia
     ui.teleportTick(t0 + 6.0);
     ui.teleportTick(t0 + 7.1);
     expect(ui.portalSpaceState).toBe(TeleportAnimState.WorldFadeIn);
-    expect(finished).toBe(0); // the tunnel is gone but the world is still zooming in
+    expect(finished).toBe(1); // the tunnel is gone and the world is shown: the server is told now
     ui.teleportTick(t0 + 8.2);
     expect(ui.portalSpaceState).toBe(TeleportAnimState.Off);
-    expect(finished).toBe(1);
+    expect(finished).toBe(1); // and not a second time when the zoom ends
     ui.teleportTick(t0 + 9);
     expect(finished).toBe(1);
   });
