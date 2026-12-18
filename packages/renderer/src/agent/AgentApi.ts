@@ -5058,7 +5058,7 @@ export class AgentApi {
 
   /** Nearby world objects, nearest first (carried/contained ones excluded). */
   /** `hidden` collects the creatures left out only for standing in a dungeon room yours can't see (observe's `unseen`). */
-  nearby(radius = 60, filter?: string, hidden?: AgentObject[], onlyKind?: AgentObjectKind): AgentObject[] {
+  nearby(radius = 60, filter?: string, hidden?: AgentObject[], onlyKind?: AgentObjectKind, withReleasedDoors = false): AgentObject[] {
     const me = this.me();
     if (!me) return [];
     const carried = this.host.carriedGuids();
@@ -5069,7 +5069,9 @@ export class AgentApi {
       // DreamWeave fork: only objects of one kind (the routine's yield check wants monsters): the cheap classification before the full description.
       if (onlyKind && classify(o, this.host.isAttackable(o.guid)) !== onlyKind) continue;
       // Released by the client (out of the server's update range): where it was, not where it is (BUG.ghost-objects).
-      if (this.released(o)) continue;
+      // `withReleasedDoors` (the walk's shut-door check): a door the client let go of still stands where it was, and its leaf
+      // still collides while it is "lost" (Training Academy 0x78602038, released a second before the walk planned its leg).
+      if (this.released(o) && !(withReleasedDoors && classify(o, false) === 'door')) continue;
       const d = this.describe(o, me);
       if (!d || d.dist > radius) continue;
       if (f && !d.name.toLowerCase().includes(f) && d.kind !== f) continue;
@@ -11248,8 +11250,17 @@ export class AgentApi {
     let aroundTries = 0;
     let aroundLeg: NavStep | null = null;
     let dodgeUntil = 0;
+    // The door whose Use the dodgeUntil wait is for: the wait ends the moment it reads open (DOOR_SWING_WAIT_MS is only its cap).
+    let dodgeDoor: number | null = null;
     let dodgeKey = '';
     let replanAfterDoor = false;
+    // A stair or floor opening's leg that found no way in its box: the straight-for-the-goal search went first (before wider and jumps),
+    // once per walk. `wideFirstSearch` is that search; `wideFirstFailed` it ending with no way (the route is taken back, the ladder runs).
+    let wideFirstTried = false;
+    let wideFirstSearch: PathSearch | null = null;
+    let wideFirstFailed = false;
+    // The doorway whose shut door the stall-time recheck already acted on (once per doorway: planLegs finding no door must not loop).
+    let leg0Shut: RouteStep | null = null;
     const doorsTried = new Set<number>();
     // Doors the walk used that stayed shut (locked, or needing a key), global: the doorway route goes round them.
     // Seen at the Holtburg drudge statue's Pedestal Weak Spot opening, whose sill is 2 m over the terrain, 2026-10-11.
@@ -11718,6 +11729,22 @@ export class AgentApi {
       this.lastLockedOnly = saved;
       if (!rr.length) leverBlocking.add(g);
     };
+    // The closed door in (or by) the doorway `aim`, or at the body: the one to open first, as a player does. Released doors count
+    // too (the client let go of a door whose cell it stopped seeing, but the leaf still stands, and still collides, where it was
+    // last seen): Training Academy's Door #78602038 was released a second before the walk planned its leg through its doorway,
+    // the probe stopped at the shut leaf, and the walk searched 19 s for a way round before the next walk saw the door and
+    // opened it at once (watched run, 2026-12-18 13:41:19-47Z).
+    const shutDoorAhead = (aim: { x: number; y: number; z?: number }, from: { x: number; y: number }): { o: AgentObject; p: { x: number; y: number } } | undefined => {
+      const me = this.liveMe();
+      if (!me) return undefined;
+      return this.nearby(12, undefined, undefined, undefined, true)
+        .filter((o) => o.kind === 'door' && !o.open && (!doorsTried.has(o.guid) || canReopen(o.guid)))
+        .map((o) => ({ o, p: doorPos(o, me) }))
+        // Or the doorway just reached: its point can sit beside the door's leaf, so it counts as passed while
+        // the door still blocks the leg after it (the AC1999 tutorial key room's locked door, 2026-10-11).
+        // Never a door already behind the body (relative to the way on): the walk does not turn back for it.
+        .find((dd) => (Math.hypot(dd.p.x - aim.x, dd.p.y - aim.y) < 2.5 && onStorey(dd.o, aim.z) && !AgentApi.doorBehind(from, aim, dd.p)) || (Math.hypot(dd.p.x - from.x, dd.p.y - from.y) < 1.5 && onStorey(dd.o) && !AgentApi.doorBehind(from, aim, dd.p)));
+    };
     const planLegs = (): void => {
       refreshTargetReach();
       legs = [];
@@ -11800,13 +11827,7 @@ export class AgentApi {
       // The next doorway on the route has a closed door in it: open it first, as a player does. The archmage's
       // tower door cost three searches (12,000 points) before the door detour, 2026-10-10.
       if (route.length && !doorDetour && aim === route[0]) {
-        const shut = this.nearby(12)
-          .filter((o) => o.kind === 'door' && !o.open && (!doorsTried.has(o.guid) || canReopen(o.guid)))
-          .map((o) => ({ o, p: doorPos(o, me) }))
-          // Or the doorway just reached: its point can sit beside the door's leaf, so it counts as passed while
-          // the door still blocks the leg after it (the AC1999 tutorial key room's locked door, 2026-10-11).
-          // Never a door already behind the body (relative to the way on): the walk does not turn back for it.
-          .find((dd) => (Math.hypot(dd.p.x - aim.x, dd.p.y - aim.y) < 2.5 && onStorey(dd.o, aim.z) && !AgentApi.doorBehind(from, aim, dd.p)) || (Math.hypot(dd.p.x - from.x, dd.p.y - from.y) < 1.5 && onStorey(dd.o) && !AgentApi.doorBehind(from, aim, dd.p)));
+        const shut = shutDoorAhead(aim, from);
         if (shut && shut.o.notByHand) {
           // A door only its lever or switch opens: no Use opens it (retail refuses it client-side). Route round it while
           // it stays shut; the walk's answer names it and the levers by it. Bulwark's walks used one ~60 times in an hour
@@ -12870,7 +12891,13 @@ export class AgentApi {
           }
         }
       }
-      if (now < dodgeUntil) return null;
+      if (now < dodgeUntil) {
+        // A Use's wait for the door to swing ends when its open bit (Ethereal) flips: every door Use waited the fixed 2 s
+        // (8 Uses of ~2.2-2.8 s at the Training Academy) though the door stands open well within a second.
+        if (dodgeDoor === null || !isOpenNow(dodgeDoor)) return null;
+        this.trace(`walk: ${this.nameOf(dodgeDoor)} #${dodgeDoor.toString(16)} reads open; on without waiting out the rest of ${((dodgeUntil - now) / 1000).toFixed(1)} s`);
+      }
+      dodgeDoor = null;
       if (dodgeKey) { this.key(dodgeKey, false); dodgeKey = ''; bestAt = now; }
       const here = { x: me.g.x, y: me.g.y, z: me.s.z };
       if (jumping) {
@@ -13160,6 +13187,7 @@ export class AgentApi {
           }
         }
         let fresh = false;
+        let tierCapped = false;
         if (!r) { r = sr.step(Math.min(25, Math.max(6, frameMs * AgentApi.SEARCH_FRAME_SHARE))); fresh = !!r; }
         if (!r && underAttack && now - timedAt > AgentApi.FLEE_SEARCH_MS) {
           // Hit while standing searching: a player under attack doesn't stand still to think. Take what the search
@@ -13168,10 +13196,15 @@ export class AgentApi {
           cutShortUnderAttack = true;
           this.trace(`walk search stopped after ${((now - timedAt) / 1000).toFixed(1)} s: under attack`);
         }
-        if (!r && now - timedAt > (sr === farSearch ? AgentApi.FAR_SEARCH_WALL_MS : AgentApi.SEARCH_WALL_MS)) {
+        // Indoors, each rung of the ladder stands TIER_SEARCH_WALL_MS at most; the far search and the walk's last resort (the wide
+        // search straight for the goal, with no route kept to fall back on) keep their own, longer walls.
+        const rungCapped = sr !== farSearch && (me.s.cell & 0xffff) >= 0x100 && !(directWide && !detourKept);
+        if (!r && now - timedAt > (sr === farSearch ? AgentApi.FAR_SEARCH_WALL_MS : rungCapped ? AgentApi.TIER_SEARCH_WALL_MS : AgentApi.SEARCH_WALL_MS)) {
           r = sr.abandon();
           fresh = true; // run its full standing time: the same search again stands as long for no more
-          this.trace(`walk search stopped after ${Math.round((now - timedAt) / 1000)} s standing still`);
+          // Cut short, not run out: the next rung (wider) can still find more than this box did.
+          if (rungCapped && r.status === 'none') { tierCapped = true; r = { ...r, boxed: true }; }
+          this.trace(`walk search stopped after ${Math.round((now - timedAt) / 1000)} s standing still${tierCapped ? ' (the most one rung of the ladder stands)' : ''}`);
         }
         if (!r) return null;
         // Remembered only when the world it saw held still to its end (a door swung or an NPC stepped mid-search: run it again).
@@ -13182,6 +13215,11 @@ export class AgentApi {
         search = null;
         legs = r.status === 'found' ? r.path : [];
         noWay = r.status === 'none';
+        if (sr === wideFirstSearch) {
+          wideFirstSearch = null;
+          // Found: the walk goes straight on by it (the route it kept is not wanted back). None: the route's own ladder runs, below.
+          if (r.status === 'found') detourKept = null; else wideFirstFailed = true;
+        }
         if (sr === farSearch) {
           farSearch = null;
           if (r.status === 'found') {
@@ -13373,6 +13411,15 @@ export class AgentApi {
             lastTurn = 0;
           }
         }
+        if (noWay && probe && wideFirstFailed && detourKept) {
+          // The straight wide search that went first found no way: the route's own ladder runs (the box, wider, jumps), as it did before.
+          wideFirstFailed = false;
+          route = detourKept; detourKept = null; directWide = false; noWay = false; prev = null;
+          this.trace(`walk: the straight wide search found no way; back to the ${route.length} doorway(s) of the route, searching round the next one`);
+          planLegs(); best = Infinity; bestAt = now;
+          return null;
+        }
+        wideFirstFailed = false;
         if (noWay && probe) {
           const aim = legAim();
           // A doorway on the route that no walk gets into: something the cell graph doesn't know stands in it (Holtburg
@@ -13380,6 +13427,20 @@ export class AgentApi {
           // through the other doorways first, as a player takes the other way out of the room, before wider searches.
           if (aim && aim === route[0] && aim.drop === undefined && !doorDetour && !directWide && sr !== stretchSearch) {
             const r0 = route[0];
+            // A closed door in that doorway the leg's plan did not know of (the client released it a moment before, or it came
+            // into view or swung shut while the search ran) is what stands in it: open it, as the plan does for a door it sees,
+            // before the doorway is left out of the route and the wider searches run. Training Academy's Door #78602038
+            // (released 2 s before the leg) was left out as "something stands in it", the searches stood 19 s, and the next
+            // walk opened the door at once (stall S1, watched run 2026-12-18 13:41:28-47Z). A door only a lever opens takes
+            // planLegs' own lever path from here.
+            if (leg0Shut !== route[0] && shutDoorAhead(r0, here)) {
+              leg0Shut = route[0];
+              this.trace(`walk: no way into the doorway at (${r0.x.toFixed(1)}, ${r0.y.toFixed(1)}), and a closed door is in it; dealing with the door before searching round it`);
+              noWay = false;
+              planLegs();
+              best = Infinity; bestAt = now;
+              return null;
+            }
             doorsShut.push({ x: r0.x, y: r0.y, z: r0.z ?? here.z });
             const again = this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, false, noDropFirst);
             // A way round many times the way it replaces (a ramp's or ledge's doorway the box search missed, not a
@@ -13425,6 +13486,17 @@ export class AgentApi {
             legsExhausted.set(k, (legsExhausted.get(k) ?? 0) + 1);
           }
           if (aim && !doorDetour && !directWide && sr !== stretchSearch && exhausted(aim) && legsExhausted.get(aimKey(aim))! > AgentApi.LEG_LADDER_RERUNS + 1 && goWide(here, `the searches toward (${aim.x.toFixed(1)}, ${aim.y.toFixed(1)}) found no way again`)) return null;
+          // A stair or floor opening indoors that the box search found no way to: the wide search straight for the goal goes before
+          // the wider and jump searches (a floor opening's own aim point can be what no search reaches, and the straight search is
+          // not tied to it), and the route is kept to fall back on. Out on the landscape the order stands (a town wall's gate,
+          // a tavern's door: the wide searches first, the straight one last).
+          if (aim && aim === route[0] && aim.drop === undefined && !doorDetour && !directWide && !detourKept && !wideFirstTried && tier === 0 && sr !== stretchSearch
+            && (me.s.cell & 0xffff) >= 0x100 && aim.z !== undefined && Math.abs(aim.z - here.z) >= AgentApi.FLOOR_APART_M && !(aim.zTop !== undefined && onGoalLevel(aim, here.z))) {
+            wideFirstTried = true;
+            detourKept = route;
+            if (goWide(here, `the doorway at (${aim.x.toFixed(1)}, ${aim.y.toFixed(1)}) is ${Math.abs(aim.z - here.z).toFixed(1)} m ${aim.z > here.z ? 'up' : 'down'} and the box search found no way to it`)) { wideFirstSearch = search as PathSearch | null; return null; }
+            detourKept = null;
+          }
           // Escalate the leg first: past the search's box (a ramp round the corner), then on with jumps and drops.
           if (aim && !doorDetour && !directWide && tier < 2) {
             if (tier === 0 && r.status === 'none' && r.boxed) {
@@ -13583,7 +13655,8 @@ export class AgentApi {
         // jamb, off the opening's axis (the Holtburg tavern's west door, 2026-10-09).
         useDoor(doorDetour.guid, now);
         doorDetour = null;
-        dodgeUntil = now + 2000;
+        dodgeUntil = now + AgentApi.DOOR_SWING_WAIT_MS;
+        dodgeDoor = doorUsed;
         stalls = 0;
         credit += 30_000;
         return null;
@@ -13846,6 +13919,7 @@ export class AgentApi {
       if (door) {
         useDoor(door.guid, now);
         dodgeUntil = now + 2500;
+        dodgeDoor = door.guid;
         return null;
       }
       dodgeKey = stalls === 1 ? 'KeyS' : stalls % 2 === 0 ? 'KeyZ' : 'KeyC';
@@ -14024,6 +14098,15 @@ export class AgentApi {
   static readonly DOOR_STOREY_M = 1.5;
   /** How near (2D, m) a door's origin you stand when ACE's Use reaches it: its UseRadius 2 (weenie 412) plus the body's 0.48. */
   static readonly DOOR_USE_REACH_M = 2.5;
+  /** The cap (ms) on the wait after a door Use: it ends sooner, the moment the door reads open (Ethereal). */
+  static readonly DOOR_SWING_WAIT_MS = 2000;
+  /**
+   * The longest one rung of the indoor search ladder (the box, wider, jumps and drops, the straight-for-the-goal search that goes
+   * before them for a stair or floor opening) may stand searching (ms), against SEARCH_WALL_MS for the walk's last resort. In
+   * the Training Academy the final stair leg stood 6.7 + 19.4 + 26.2 s in the box, wider and jump searches (1,100-1,200
+   * points each, 46-173 points/s) before the straight wide search found the way in 71 points and 3.3 s (watched run 2026-12-18).
+   */
+  static readonly TIER_SEARCH_WALL_MS = 6000;
   /** With no way found and a wall right ahead, the stall comes this soon (ms) instead of after 3 s of pressing into it. */
   static readonly PRESSING_STALL_MS = 600;
   /** ACE's MoveTo for a Use gives up after 15 s (Player_Move.cs defaultMoveToTimeout). */

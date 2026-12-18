@@ -1,0 +1,208 @@
+/**
+ * The walker's doorway ladder (AgentApi.walkTo), Phase 3 fix F2, from the watched Training Academy runs of 2026-12-18:
+ *  (a) a shut door in the doorway the plan did not know of (the client had released it a moment before, or it came into view
+ *      while the box search ran) is opened FIRST: not left out as "something stands in it" and searched round for 17-27 s
+ *      (stall S1, 21 s; the baseline run's two stalls at 0x7204024c and 0x7204032c, the second one lost the portal's 30 s);
+ *  (b) a stair or floor opening indoors that the box search found no way to tries the wide search straight for the goal before
+ *      the wider and jump searches (stall S6, 58 s, the straight search then found the way in 71 points), and each indoor rung of
+ *      the ladder stands at most TIER_SEARCH_WALL_MS; out on the landscape the old order stands;
+ *  (c) the wait after a door Use ends when the door reads open (8 Uses of ~2.2-2.8 s each), 2 s staying its cap.
+ * The real AgentApi on the fake host (tests/_harness/agentFake.ts), in a box room with a doorway in its west wall.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
+import { PathSearch } from '../packages/renderer/src/agent/navPlanner.ts';
+import { FakeHost, run } from './_harness/agentFake.ts';
+
+const ROOM = 0xa9b40105;
+/** The goal's own room (the cell router joins the two by the doorway; one room to itself has no route). */
+const GOAL_ROOM = 0xa9b40106;
+const DOOR = 0x7860aaaa;
+const inBand = (v: number, c: number, half: number): boolean => Math.abs(v - c) < half;
+
+/** A 7 m box round (80, 40), a doorway in its west wall (x 76.5) shut by the door's leaf until it is open. */
+function room(host: FakeHost, door: { physicsState?: number }): void {
+  host.wall = (x, y) => {
+    const onWall = inBand(x, 76.5, 0.4) && y > 36.1 && y < 43.9 || (inBand(y, 36.5, 0.4) || inBand(y, 43.5, 0.4)) && x > 76.1 && x < 83.9 || inBand(x, 83.5, 0.4) && y > 36.1 && y < 43.9;
+    const gap = inBand(x, 76.5, 0.5) && y > 39.4 && y < 40.6;
+    const open = ((door.physicsState ?? 0) & 0x4) !== 0;
+    // The shut leaf is a slab 2 m thick across the doorway: no search gets within the goal-reach of the doorway's point.
+    const leaf = !open && inBand(x, 76.5, 1.0) && y > 39.4 && y < 40.6;
+    return (onWall && !(gap && open)) || leaf;
+  };
+}
+
+describe('the walker\'s doorway ladder', () => {
+  let host: FakeHost;
+  let api: AgentApi;
+  let lines: Array<{ t: number; text: string }>;
+  beforeEach(() => {
+    vi.useFakeTimers();
+    host = new FakeHost();
+    api = new AgentApi(host);
+    lines = [];
+    vi.spyOn(console, 'log').mockImplementation((m: unknown) => { lines.push({ t: host.t, text: String(m) }); });
+  });
+  afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+  const find = (re: RegExp): number => lines.findIndex((l) => re.test(l.text));
+  const uses = (g: number): number => host.sent.filter((s) => s === `use ${g.toString(16)}`).length;
+
+  /** Indoors at (70, 40), the goal (a Skeleton Warrior) in the room past the west doorway, the cell router knowing that doorway. */
+  function setup(opts: { doorLost?: boolean; doorFlipsAfterMs?: number | null; doorAtStart?: boolean }): { door: ReturnType<FakeHost['add']>; useAt: number[]; addDoor: () => void } {
+    host.me.cell = ROOM; host.me.x = 70; host.me.y = 40;
+    const state: { physicsState?: number } = { physicsState: 0 };
+    room(host, state);
+    host.add({ guid: 0x8000004b, name: 'Skeleton Warrior', itemType: 0x10, cell: GOAL_ROOM, x: 80, y: 40 });
+    host.routeTo = [{ x: 76.5, y: 40, z: 94 }];
+    // The closed route (a doorway left out) has no other way.
+    host.route = ((_fc: number, _f: unknown, _tc: number, to: { x: number; y: number; z: number }, o?: { closed?: unknown[] }) =>
+      (o?.closed?.length ? null : [{ x: 76.5, y: 40, z: 94 }, to])) as typeof host.route;
+    const door = { guid: DOOR, name: 'Door', objectDescFlags: 0x1000, physicsState: 0, cell: ROOM, x: 75.8, y: 40, ...(opts.doorLost ? { lost: true } : {}) };
+    const addDoor = (): void => { const d = host.add(door); (d as { physicsState?: number }).physicsState = state.physicsState; host.objs.set(DOOR, d); };
+    if (opts.doorAtStart !== false) addDoor();
+    const useAt: number[] = [];
+    const use = host.use;
+    host.use = (g: number) => {
+      if (g === DOOR) {
+        useAt.push(host.t);
+        const open = (): void => { state.physicsState = 0x4; const d = host.objs.get(DOOR); if (d) d.physicsState = 0x4; };
+        if (opts.doorFlipsAfterMs === undefined) open();
+        else if (opts.doorFlipsAfterMs !== null) setTimeout(open, opts.doorFlipsAfterMs);
+      }
+      return use(g);
+    };
+    return { door: host.objs.get(DOOR) ?? (door as never), useAt, addDoor };
+  }
+
+  describe('(a) a shut door the plan did not know of is opened first', () => {
+    it('a door the client released (lost) at plan time still blocks the probe: one Use, before any search round it', async () => {
+      const { useAt } = setup({ doorLost: true });
+      const p = api.walkTo('Skeleton Warrior', { within: 1.5 });
+      run(api, host, 60_000);
+      const r = await p;
+      expect(r.ok, lines.map((l) => l.text).join('\n')).toBe(true);
+      expect(uses(DOOR)).toBe(1);
+      const use = useAt[0];
+      // Before the Use no search ran that gave up on the doorway, and none was widened.
+      expect(lines.filter((l) => l.t < use && /no way into the doorway|searching wider|jumps and drops|searching wide straight/.test(l.text))).toEqual([]);
+    });
+
+    it('a door that came into view while the box search ran is opened at the stall, before the doorway is left out or any wider search', async () => {
+      const { useAt, addDoor } = setup({ doorAtStart: false });
+      // The leg is planned with no door known; the door appears (released, then re-created) as its search begins.
+      const log = console.log as unknown as { getMockImplementation(): (m: unknown) => void };
+      const base = log.getMockImplementation();
+      let appeared = false;
+      vi.spyOn(console, 'log').mockImplementation((m: unknown) => { base(m); if (!appeared && /walk leg blocked straight; searching/.test(String(m))) { appeared = true; addDoor(); } });
+      const p = api.walkTo('Skeleton Warrior', { within: 1.5 });
+      run(api, host, 60_000);
+      const r = await p;
+      expect(appeared, lines.map((l) => l.text).join('\n')).toBe(true);
+      expect(r.ok, lines.map((l) => l.text).join('\n')).toBe(true);
+      expect(uses(DOOR)).toBe(1);
+      const use = useAt[0];
+      expect(lines.filter((l) => l.t < use && /\(something stands in it\)|searching wider|jumps and drops|searching wide straight/.test(l.text))).toEqual([]);
+      expect(find(/a closed door is in it; dealing with the door/), lines.map((l) => `${l.t} ${l.text}`).join('\n')).toBeGreaterThanOrEqual(0);
+    });
+  });
+
+  describe('(c) the wait after a door Use ends when the door reads open', () => {
+    it('a door that flips open 0.4 s after the Use: the walk plans on by 0.5 s, not 2 s', async () => {
+      const { useAt } = setup({ doorFlipsAfterMs: 400 });
+      const p = api.walkTo('Skeleton Warrior', { within: 1.5 });
+      run(api, host, 60_000);
+      const r = await p;
+      expect(r.ok, lines.map((l) => l.text).join('\n')).toBe(true);
+      expect(uses(DOOR)).toBe(1);
+      const i = find(/reads open; on without waiting/);
+      expect(i, lines.map((l) => l.text).join('\n')).toBeGreaterThanOrEqual(0);
+      expect(lines[i].t - useAt[0]).toBeLessThanOrEqual(600);
+      // The next leg after the door was planned within 0.7 s of the Use.
+      const next = lines.find((l) => l.t > useAt[0] && /walk leg straight/.test(l.text));
+      expect(next!.t - useAt[0]).toBeLessThanOrEqual(700);
+    });
+
+    it('a door that never flips open is still waited out for the 2 s cap', async () => {
+      const { useAt } = setup({ doorFlipsAfterMs: null });
+      void api.walkTo('Skeleton Warrior', { within: 1.5, timeoutMs: 20_000 });
+      run(api, host, 9_000);
+      expect(useAt.length).toBeGreaterThanOrEqual(1);
+      expect(find(/reads open; on without waiting/)).toBe(-1);
+      // No walk line follows the first Use sooner than DOOR_SWING_WAIT_MS.
+      const after = lines.filter((l) => l.t > useAt[0] && /walk (leg|search|route|stall|door|:)/.test(l.text) && !/^.*walk: (giving up)/.test(l.text));
+      expect(after.length).toBeGreaterThan(0);
+      expect(after[0].t - useAt[0]).toBeGreaterThanOrEqual(2000);
+    });
+  });
+
+  describe('(b) the straight wide search goes before wider and jumps for a stair or floor opening indoors; each rung stands 6 s at most', () => {
+    /**
+     * An east-west wall at y 40 with a gap far to the east (past the box, inside the wide margin), the cell router's doorway in
+     * it 6 m up (a stair's top) with a plinth standing in it: no search reaches that doorway, the straight wide search for the
+     * goal goes round by the gap. `cell`: the room's (indoors) or the landscape's.
+     */
+    function wall(cell: number): void {
+      host.floors = () => [94];
+      host.me.cell = cell; host.me.x = 60; host.me.y = 20; host.me.z = 94;
+      host.wall = (x, y) => (Math.abs(y - 40) < 0.4 && x > 40 && x < 120 && !(x > 110 && x < 113)) || Math.hypot(x - 80, y - 41) < 1.2;
+      host.add({ guid: 0x8000004b, name: 'Skeleton Warrior', itemType: 0x10, cell: GOAL_ROOM, x: 80, y: 60 });
+      host.route = ((_fc: number, _f: unknown, _tc: number, to: { x: number; y: number; z: number }, o?: { closed?: unknown[] }) =>
+        (o?.closed?.length ? null : [{ x: 80, y: 40.5, z: 100 }, to])) as typeof host.route;
+    }
+
+    it('indoors the straight wide search is the second rung, and finds the way round', async () => {
+      wall(ROOM);
+      const p = api.walkTo('Skeleton Warrior', { within: 1.5, timeoutMs: 300_000 });
+      run(api, host, 120_000);
+      const r = await p;
+      expect(r.ok, lines.map((l) => l.text).join('\n')).toBe(true);
+      const wide = find(/searching wide straight for the goal/);
+      const wider = find(/no way inside the search box; searching wider/);
+      const jumps = find(/no way on foot; searching with jumps and drops/);
+      expect(wide, lines.map((l) => l.text).join('\n')).toBeGreaterThanOrEqual(0);
+      expect(wider === -1 || wide < wider).toBe(true);
+      expect(jumps === -1 || wide < jumps).toBe(true);
+      expect(lines[wide].text).toMatch(/is 6\.0 m up and the box search found no way/);
+    });
+
+    it('each indoor rung is cut at TIER_SEARCH_WALL_MS, in the new order; the old waits stand out on the landscape', async () => {
+      // Every search hangs until its wall cuts it: the walls are what is measured.
+      vi.spyOn(PathSearch.prototype, 'step').mockImplementation(() => null);
+      wall(ROOM);
+      const p = api.walkTo('Skeleton Warrior', { within: 1.5, timeoutMs: 600_000 });
+      run(api, host, 100_000);
+      host.t += 0;
+      const stopped = lines.filter((l) => /walk search stopped after \d+ s standing still/.test(l.text)).map((l) => Number(/after (\d+) s/.exec(l.text)![1]));
+      expect(stopped.length, lines.map((l) => l.text).join('\n')).toBeGreaterThanOrEqual(3);
+      // The box rung and the straight rung (route kept to fall back on) are cut at 6 s, as is every rung of the ladder after them.
+      expect(stopped.slice(0, 3).every((s) => s >= 6 && s <= 8), JSON.stringify(stopped)).toBe(true);
+      expect(Math.max(...stopped.slice(0, 3))).toBeLessThan(10);
+      const order = lines.map((l) => l.text).filter((t) => /searching wide straight for the goal|no way inside the search box; searching wider|no way on foot; searching with jumps/.test(t));
+      expect(order[0]).toMatch(/searching wide straight for the goal/);
+      void p;
+    });
+
+    it('out on the landscape the order stands: wider and jumps first, the straight search last', async () => {
+      wall(0xa9b40019);
+      const p = api.walkTo('Skeleton Warrior', { within: 1.5, timeoutMs: 300_000 });
+      run(api, host, 120_000);
+      const r = await p;
+      const text = lines.map((l) => l.text).join('\n');
+      expect(r.ok, text).toBe(true);
+      const wide = find(/searching wide straight for the goal/);
+      const wider = find(/no way inside the search box; searching wider/);
+      expect(wider, text).toBeGreaterThanOrEqual(0);
+      expect(wide, text).toBeGreaterThan(wider);
+    });
+
+    it('out on the landscape no rung is cut at 6 s: a search stands SEARCH_WALL_MS', () => {
+      vi.spyOn(PathSearch.prototype, 'step').mockImplementation(() => null);
+      wall(0xa9b40019);
+      void api.walkTo('Skeleton Warrior', { within: 1.5, timeoutMs: 600_000 });
+      run(api, host, 40_000);
+      const stopped = lines.filter((l) => /walk search stopped after \d+ s standing still/.test(l.text)).map((l) => Number(/after (\d+) s/.exec(l.text)![1]));
+      expect(stopped.length, lines.map((l) => l.text).join('\n')).toBeGreaterThanOrEqual(1);
+      expect(stopped.every((s) => s >= 30), JSON.stringify(stopped)).toBe(true);
+    });
+  });
+});
