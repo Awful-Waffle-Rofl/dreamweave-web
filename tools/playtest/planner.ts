@@ -53,7 +53,7 @@
  * and the expanded sub-steps of a wrapper.
  */
 import { isGroundSource } from './playbook.ts';
-import type { Condition, Guide, GuideStep, GuideTier, Pin, Playbook, Writer, WcidOrList } from './playbook.ts';
+import type { Condition, Guide, ItemSource, GuideStep, GuideTier, Pin, Playbook, Writer, WcidOrList } from './playbook.ts';
 
 // ----------------------------------------------------------------------------------------------------------------------------------- model
 
@@ -225,6 +225,29 @@ export const MAX_NAVTO_WCIDS = 8;
 
 /** Strict: the `create` destinations (ACE `DestinationType`) that put the item in the killer's reach from a corpse: 8, 9 and 10 (design, step 4 acquire rule 2). */
 export const CORPSE_DESTINATIONS: ReadonlySet<number> = new Set([8, 9, 10]);
+
+/** The weenie type of a Creature in the playbook's `weenies` table (ACE `WeenieType.Creature`). */
+export const CREATURE_WEENIE_TYPE = 10;
+
+/**
+ * ACE's rule for which create-list rows `Creature.Die` puts on the corpse: `(DestinationType & Contain) != 0 || (Treasure != 0 && Wield == 0)`, with
+ * Contain = 1, Wield = 2, Treasure = 8. Dest 10 (Wield | Treasure) is not on it: those rows drop only through the wielded-treasure path, which is
+ * on with the shard config `creatures_drop_createlist_wield`, so 10 stays in CORPSE_DESTINATIONS for strict acquire and is not decided here.
+ */
+export function aceCorpseCreateRow(destination: number): boolean {
+  return (destination & 1) !== 0 || ((destination & 8) !== 0 && (destination & 2) === 0);
+}
+
+/**
+ * Strict: is this `create` source a corpse drop the killer can loot? Destinations 8, 9 and 10 always are (the historic rule). Any other destination the ACE
+ * rule puts on a corpse (a Contain bit: 1, 3, 5, 7, ...) counts only when the source weenie is a Creature: the same Contain bit on a container (a pack,
+ * type 21) means "created inside the pack", which no kill delivers, so that stays a gap.
+ */
+export function isCorpseDrop(pb: Playbook, s: ItemSource): boolean {
+  if (s.kind !== 'create' || typeof s.source !== 'number' || typeof s.destination !== 'number') return false;
+  if (CORPSE_DESTINATIONS.has(s.destination)) return true;
+  return aceCorpseCreateRow(s.destination) && pb.weenies?.[String(s.source)]?.type === CREATURE_WEENIE_TYPE;
+}
 
 /**
  * Strict: the kill cap of a `fightLoot`. `chance === 1` (a sure drop): 3. Otherwise `max(12, ceil(3 / chance))`; LOOT_CAP_DEFAULT (12) when `chance` is
@@ -555,7 +578,7 @@ interface Acquired {
 /**
  * Strict: plan getting `n` of item `wcid` into the pack by a path a player can take. In order:
  *  1. the pack already holds it (the setup or an earlier step): nothing to do;
- *  2. a `create` source from a creature whose destination is 8, 9 or 10: walk to the creature, `fightLoot` (cap `lootCap(chance)`); with two or more different
+ *  2. a `create` source from a creature whose destination is 8, 9 or 10, or any other destination ACE puts on a corpse (a Contain bit) when the source is a Creature (`isCorpseDrop`) and the item has no placed or generated source: walk to the creature, `fightLoot` (cap `lootCap(chance)`); with two or more different
  *     such creatures ONE `navto npc W1,W2,..` lets the server pick the closest by route, and the `fightLoot` carries `candidates` (resolved at run time);
  *  3. a placed or generated source: walk to the item and pick it up;
  *  4. a `give:<npc>` source: only usable when the item is already held (rule 1), so it is a gap here;
@@ -568,7 +591,10 @@ function acquire(ctx: Ctx, wcid: number, n = 1): Acquired {
   const label = `item ${wcid}${target(ctx.pb, wcid).name ? ` "${target(ctx.pb, wcid).name}"` : ''}`;
   if (n > 1) return { actions: [], held: false, gap: `${label}: strict plans acquire one at a time, ${n} wanted` };
   const sources = ctx.pb.items?.[String(wcid)] ?? [];
-  const drops = sources.filter((s) => s.kind === 'create' && typeof s.source === 'number' && typeof s.destination === 'number' && CORPSE_DESTINATIONS.has(s.destination));
+  // The historic destinations (8, 9, 10) beat a placed or generated source, as ever. A Contain-only create row from a Creature is a drop only when nothing
+  // better is known: a ground source is walked and picked up, which is the plan that already worked before these rows counted.
+  const historic = sources.filter((s) => s.kind === 'create' && typeof s.source === 'number' && typeof s.destination === 'number' && CORPSE_DESTINATIONS.has(s.destination));
+  const drops = historic.length > 0 ? historic : sources.some(isGroundSource) ? [] : sources.filter((s) => isCorpseDrop(ctx.pb, s));
   const drop = drops[0];
   // Several different droppers: the creature is the server's choice (`navto npc W1,W2` picks the copy with the cheapest route and replies `wcid=`), not the
   // first in playbook order, which can spawn only in landblocks far from the player (Bellows 12710, TrainingAcademy: 12703 only in 0x0363-0x0368).

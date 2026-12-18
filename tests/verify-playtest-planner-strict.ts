@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { loadPlaybookFile, type Condition, type Guide, type GuideStep, type ItemSource, type Playbook, type Writer } from '../tools/playtest/playbook.ts';
-import { classifyGuide, describeAction, distinctSetupItems, lootCap, planGuide, type Action, type Plan, type PlannedStep } from '../tools/playtest/planner.ts';
+import { aceCorpseCreateRow, classifyGuide, describeAction, distinctSetupItems, isCorpseDrop, lootCap, planGuide, type Action, type Plan, type PlannedStep } from '../tools/playtest/planner.ts';
 
 const FIXTURE_V2 = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'playtest', 'playbook-onboarding-v2.json');
 
@@ -195,6 +195,60 @@ describe('strict acquire', () => {
     }
     // No source at all (an empty list, or an unknown wcid) is the only case setup gives.
     expect(hasItem({ '700': [] }).setupItems).toEqual([{ wcid: 700, name: null, step: 'a' }]);
+  });
+
+  describe('create rows ACE puts on a corpse (Contain, or Treasure without Wield)', () => {
+    const CREATURE = { '601': { type: 10, name: 'Hoarder' } };
+    const PACK = { '601': { type: 21, name: 'Sack' } };
+    const plan = (dest: number, weenies: Record<string, { type: number; name: string | null }>, chance?: number) =>
+      planS(pbOf([step('a', { hasItem: 700 })], { items: { '700': [create(601, dest, chance)] }, weenies }));
+
+    it('the ACE rule: Contain (1), or Treasure (8) without Wield (2); 10 is not on it', () => {
+      const on = [1, 3, 5, 7, 8, 9, 11, 12, 13, 15];
+      const off = [0, 2, 4, 6, 10, 14];
+      for (const d of on) expect(aceCorpseCreateRow(d), `dest ${d}`).toBe(true);
+      for (const d of off) expect(aceCorpseCreateRow(d), `dest ${d}`).toBe(false);
+    });
+
+    it('a dest-1 create from a Creature plans navto + travel + fightLoot, capped like any other drop', () => {
+      const p = plan(1, CREATURE, 1);
+      expect(p.steps[0].mode).toBe('real');
+      expect(lines(p.steps[0])).toEqual(['shard navto npc 601', 'agent travel (600000ms)', 'fightLoot 601 for 700 (cap 3)']);
+      expect(plan(1, CREATURE, 0.5).steps[0].actions).toContainEqual({ kind: 'fightLoot', creature: 601, item: 700, cap: 12 });
+      expect(plan(3, CREATURE, 1).steps[0].actions).toContainEqual({ kind: 'fightLoot', creature: 601, item: 700, cap: 3 });
+    });
+
+    it('a dest-1 create from a pack (type 21), or from a source the playbook does not know, stays a gap', () => {
+      for (const weenies of [PACK, {}]) {
+        const p = plan(1, weenies, 1);
+        expect(p.steps[0].mode).toBe('gap');
+        expect(p.steps[0].actions.some((a) => a.kind === 'fightLoot')).toBe(false);
+        expect(p.setupItems).toEqual([]);
+        expect(p.notes.join('\n')).toContain('has sources the strict planner cannot walk (create)');
+      }
+    });
+
+    it('a dest-8 source is unchanged: a drop whatever the source type is', () => {
+      for (const weenies of [CREATURE, PACK, {}]) expect(plan(8, weenies, 1).steps[0].actions).toContainEqual({ kind: 'fightLoot', creature: 601, item: 700, cap: 3 });
+    });
+
+    it('a Contain-only drop yields to a placed or generated source (that pickup plan is unchanged), while dest 8, 9, 10 still beat it', () => {
+      const placed: ItemSource = { kind: 'placed', landblock: '0x1' };
+      const withGround = (dest: number) => planS(pbOf([step('a', { hasItem: 700 })], { items: { '700': [placed, create(601, dest, 1)] }, weenies: CREATURE })).steps[0];
+      expect(lines(withGround(1))).toEqual(['shard navto item 700', 'agent travel (600000ms)', 'agent pickUp 700']);
+      expect(withGround(9).actions.some((a) => a.kind === 'fightLoot')).toBe(true);
+    });
+
+    it('a Wield-only or other non-corpse destination from a Creature stays a gap', () => {
+      for (const d of [0, 2, 4]) expect(plan(d, CREATURE, 1).steps[0].mode, `dest ${d}`).toBe('gap');
+    });
+
+    it('isCorpseDrop: only a create source with a numeric source and destination', () => {
+      const pb = pbOf([step('a', { hasItem: 700 })], { weenies: CREATURE });
+      expect(isCorpseDrop(pb, create(601, 1))).toBe(true);
+      expect(isCorpseDrop(pb, { kind: 'placed', source: 601, destination: 1 })).toBe(false);
+      expect(isCorpseDrop(pb, { kind: 'create', source: '601', destination: 1 })).toBe(false);
+    });
   });
 
   it('a missing chance caps at 12', () => {
