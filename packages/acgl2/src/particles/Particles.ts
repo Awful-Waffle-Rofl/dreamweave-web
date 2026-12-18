@@ -185,6 +185,8 @@ interface Slot {
   model: Model;
   fades: boolean;
   inLandCell: boolean;
+  /** The static part row the emitter rides (a `{ staticPart }` parent), else -1: the world answers whether that part's cell draws with the landscape this frame (`World.partDrawsWithLandscape`). */
+  parentPart: number;
   /** This frame's layout dropped a run of this emitter (no room in the staging buffer even after growing): the owner of an adopted emitter reads it and hands the emitter back. */
   dropped: boolean;
   /** Per particle scratch (capacity max_particles): the distinct-mesh slot (-1 = not drawn), the sort key and the draw rotation. */
@@ -486,7 +488,7 @@ export class Particles {
     const cap = Math.max(info.maxParticles, 1);
     const nm = model.meshes.length;
     const s: Slot = {
-      h: this.seq.next++, emitter, model, fades: info.startTrans !== 0 || info.finalTrans !== 0 || info.transRand !== 0, inLandCell: this.inLandCellOf(parent, opts.inLandCell), dropped: false,
+      h: this.seq.next++, emitter, model, fades: info.startTrans !== 0 || info.finalTrans !== 0 || info.transRand !== 0, inLandCell: this.inLandCellOf(parent, opts.inLandCell), parentPart: parent !== null && typeof parent === 'object' && 'staticPart' in parent ? parent.staticPart : -1, dropped: false,
       slot: new Int8Array(cap), key: new Float32Array(cap), quat: new Float32Array(cap * 4), order: new Uint32Array(cap),
       count: new Int32Array(nm), fill: new Int32Array(nm), base: new Int32Array(nm),
     };
@@ -512,7 +514,7 @@ export class Particles {
     const cap = Math.max(info.maxParticles, 1);
     const nm = model.meshes.length;
     const s: Slot = {
-      h: this.seq.next++, emitter, model, fades: info.startTrans !== 0 || info.finalTrans !== 0 || info.transRand !== 0, inLandCell, dropped: false,
+      h: this.seq.next++, emitter, model, fades: info.startTrans !== 0 || info.finalTrans !== 0 || info.transRand !== 0, inLandCell, parentPart: -1, dropped: false,
       slot: new Int8Array(cap), key: new Float32Array(cap), quat: new Float32Array(cap * 4), order: new Uint32Array(cap),
       count: new Int32Array(nm), fill: new Int32Array(nm), base: new Int32Array(nm),
     };
@@ -541,6 +543,9 @@ export class Particles {
     s.inLandCell = inLandCell;
     return true;
   }
+
+  /** Whether the world draws the cell holding static part `i` with the landscape this frame (the indoor view's other buildings): its emitters belong to the landscape pass too. */
+  private partEarly(i: number): boolean { const w = this.host.world; return w !== null && w.partDrawsWithLandscape(i); }
 
   /** `opts.inLandCell` when given; else derived from a static part (an env-cell part carries `PART_CELL`); true for no parent. */
   private inLandCellOf(parent: ParticleParent | null, given: boolean | undefined): boolean {
@@ -911,7 +916,7 @@ export class Particles {
         this.recPipe[q] = p; this.recBucket[q] = lib.batches.bucket[r]; this.recSlot[q] = lib.batches.slot[r];
         this.recFirst[q] = lib.batches.first[r]; this.recCount[q] = lib.batches.count[r];
         // recKey = the emitter's CYpt, the quantity the world's alphaKey holds (a land emitter beyond 50 m: its land cell's 2-D distance)
-        this.recInst[q] = s.base[k]; this.recN[q] = c; this.recKey[q] = cyPt; this.recLand[q] = s.inLandCell ? 1 : 0;
+        this.recInst[q] = s.base[k]; this.recN[q] = c; this.recKey[q] = cyPt; this.recLand[q] = s.inLandCell || (s.parentPart >= 0 && this.partEarly(s.parentPart)) ? 1 : 0;
         if (isOpaquePass(p)) this.opaqueIdx[this.opaqueN++] = q; else this.alphaIdx[this.alphaN++] = q;
       }
     }

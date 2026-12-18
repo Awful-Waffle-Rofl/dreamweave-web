@@ -26,6 +26,8 @@ export interface BackdropIndoorInput {
   /** The viewer's landblock key (`(bx << 8) | by`), the high 16 bits of a cell id are `blockKey`. */
   readonly blockKey: number;
   readonly viewerCell?: number;
+  /** The player's own cell (full id, 0 none). `cells` is the CAMERA cell's PVS, which need not hold it (a boom in another room); the player's cell counts as a viewer cell too. */
+  readonly playerCell?: number;
   readonly portalGraph?: PortalGraph | null;
   /** The outside portals of the viewer's cells; null while a cell's data is loading (the landscape then always draws). */
   readonly outsidePortals?: readonly (readonly { x: number; y: number; z: number }[])[] | null;
@@ -242,6 +244,7 @@ export class BackdropClip {
   isViewerCell(cellId: number): boolean {
     const iv = this.input, cells = iv === null ? undefined : iv.cells;
     if (!this.modeIndoor || cells === undefined) return true;
+    if (iv!.playerCell !== undefined && iv!.playerCell !== 0 && (iv!.playerCell | 0) === (cellId | 0)) return true;
     return ((cellId & 0xffff0000) >>> 0) === this.prefix && cells.has(cellId & 0xffff);
   }
 

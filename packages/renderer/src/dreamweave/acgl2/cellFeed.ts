@@ -91,6 +91,8 @@ export interface IndoorViewLike {
   readonly cells: ReadonlySet<number>;
   /** The backdrop clip's inputs (an `IndoorViewRecord` has them all): the camera's cell index, the portals of the viewer's cells, their outside portals and the cell-at lookup. A source without them leaves the landscape whole. */
   readonly viewerCell?: number;
+  /** The player's own cell (full id, 0 none): drawn with the viewer's cells even when the camera cell's PVS (`cells`) does not hold it. */
+  readonly playerCell?: number;
   readonly portalGraph?: PortalGraph | null;
   readonly outsidePortals?: readonly (readonly Vec3Like[])[] | null;
   readonly cellAt?: (acX: number, acY: number, acZ: number) => number;

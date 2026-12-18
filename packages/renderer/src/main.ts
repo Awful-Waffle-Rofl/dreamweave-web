@@ -3201,7 +3201,7 @@ async function main() {
     // The indoor view as a record (records/cellVisibility.ts): the one state of it. The cell feed, the shadow gate (`indoorBackdrop`), the emitter gate and the draw-state flags read it.
     if (indoorViewPvs.size > 0) acgl2IndoorViewRecord.set(
       indoorViewCellId >>> 16, indoorViewPvs, indoorViewCellId & 0xffff, indoorViewGraph, indoorViewPortals,
-      indoorViewCellAt,
+      indoorViewCellAt, currentSurfaceCellId,
     );
     else acgl2IndoorViewRecord.clear();
   }

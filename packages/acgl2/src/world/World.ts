@@ -1432,6 +1432,7 @@ export class World implements GrassTerrainSource {
     if (this.landscapeDraws && this.wideN > 0) this.cullWide(stampNow, camX, camZ, bd);
     else { this.wideDrawn = 0; this.wideNoCell = 0; }
     this.cellClipOn = false; // set by cullCells when this frame's cells draw clipped
+    this.earlyFrames++;
     if (cells) this.cullCells(stampNow, f.cameraPos);
     fill.cam[0] = camX; fill.cam[1] = camZ;
     fill.finish(this.store.batches, this.landscapeDraws, this.cellMode === 1);
@@ -1703,8 +1704,10 @@ export class World implements GrassTerrainSource {
     // The indoor view with the landscape: only the viewer's own cells (its cell and PVS) draw after the depth clear. Another building's cell is drawn with the landscape, depth-tested, as an outdoor frame draws it
     // and as fdf0e334 did (see the cell clip below): its own shell hides it. Drawn after the clear it would paint over that shell (BUG.indoor-view-other-building-cells).
     const splitOn = this.cellMode === 1 && this.landscapeDraws;
+    const earlyNow = this.earlyFrames; // advanced by every `cull`, so a frame without cells matches no stamp
     for (let k = 0; k < this.cellDrawN; k++) {
-      if (splitOn && !this.backdrop.isViewerCell(this.cellDraw[k])) fill.setIndoorWithLandscape(k);
+      const early = splitOn && !this.backdrop.isViewerCell(this.cellDraw[k]);
+      if (early) fill.setIndoorWithLandscape(k);
       const objSet = LIGHT_SET_OBJECT_BASE + this.cellSetOf[k];
       const meshSet = this.drawnCellMeshSet(k); // the cell's mesh part is filed in its own list only, so this is its own cell's set
       // A cell the doorway cull holds to the shown doorways (an outdoor frame): its parts are tested against them below.
@@ -1718,6 +1721,7 @@ export class World implements GrassTerrainSource {
       const clipGroup = clipOn ? this.cellClipGroupOf(k) : -1;
       for (let n = this.cellListHead(this.cellDraw[k]); n >= 0; n = this.nodeNext[n]) {
         const i = this.nodePart[n];
+        if (early) this.markEarlyPart(i, earlyNow);
         let vis: boolean;
         const isMesh = (this.flags[i] & PART_CELL_MESH) !== 0;
         if (this.stamp[i] === stampNow) {
@@ -1745,6 +1749,23 @@ export class World implements GrassTerrainSource {
       }
     }
   }
+
+  /**
+   * The parts of the cells this frame draws WITH the landscape (the indoor view's other buildings), by part row: `earlyStamp[i] === earlyFrames`. Read by the particle layout
+   * (`partDrawsWithLandscape`): an emitter riding such a part draws in the landscape pass, before the depth clear, not after the viewer's cells. Grows only when a larger row first appears.
+   */
+  private earlyStamp = new Int32Array(256);
+  private earlyFrames = 0;
+  private markEarlyPart(i: number, now: number): void {
+    if (i >= this.earlyStamp.length) {
+      let n = this.earlyStamp.length;
+      while (n <= i) n *= 2;
+      const g = new Int32Array(n); g.set(this.earlyStamp); this.earlyStamp = g;
+    }
+    this.earlyStamp[i] = now;
+  }
+  /** Whether part row `i` belongs to a cell the latest cull drew with the landscape (see `earlyStamp`). */
+  partDrawsWithLandscape(i: number): boolean { return i >= 0 && i < this.earlyStamp.length && this.earlyStamp[i] === this.earlyFrames; }
 
   // ---- the indoor view's cell clip (BUG.outside-viewer-wall) --------------------------------------------------------------------------------------------------
   /**
