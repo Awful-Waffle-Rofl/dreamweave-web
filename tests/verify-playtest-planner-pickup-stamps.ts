@@ -2,7 +2,7 @@
  * tools/playtest planner, strict mode: a stamp whose only writers are `PickUp` emotes. The server stamps a PickUp only when the item has a `GeneratorId`, or
  * when it is taken off a corpse that is not the picker's own (Player_Inventory VerifyQuest), so the stamp is earned by getting the item the way `acquire` gets
  * it, and only where that can stamp: a corpse drop is `navto npc` + `travel` + `fightLoot`, a generator-spawned ground item is a pickup that expects the stamp.
- * A placed-only ground item does not stamp, a setup give never stamps, and a held item cannot stamp again, so all three stay a gap.
+ * A placed-only writer item is not assumed to stamp, a setup give never stamps, and a held item cannot stamp again, so all three stay a gap.
  * Pure: no browser, no shard. The whole-playbook counts run in the PR body, not here.
  */
 import { describe, expect, it } from 'vitest';
@@ -54,7 +54,7 @@ describe('strict stamp whose only writer is PickUp', () => {
     expect(s.note ?? '').not.toContain('no writer the agent can trigger');
   });
 
-  it('a placed-only ground item stays a gap: the server does not stamp a pickup of it', () => {
+  it('a placed-only writer item stays a gap: the playbook cannot say a pickup of it stamps', () => {
     const p = plan(pbOf(guideOf([step('get', { stamp: 'Q' })]), { [String(ITEM)]: [PLACED] }));
     const s = stepOf(p, 'get');
     expect(s.mode).toBe('gap');
@@ -125,6 +125,15 @@ describe('strict stamp whose only writer is PickUp', () => {
     expect(stepOf(p, 'A').mode).toBe('real');
     expect(stepOf(p, 'B').note ?? '').toContain('latched-by:A');
     expect(p.notes.some((n) => n.startsWith('latch:'))).toBe(true);
+  });
+
+  it('a held generator-spawned writer item plans no actions and stays a gap', () => {
+    const g = guideOf([step('have', { hasItem: ITEM }), step('get', { stamp: 'Q' })]);
+    const p = plan(pbOf(g, { [String(ITEM)]: [GENERATED] }));
+    expect(stepOf(p, 'have').actions.length).toBeGreaterThan(0);
+    const s = stepOf(p, 'get');
+    expect(s.mode).toBe('gap');
+    expect(s.actions).toEqual([]);
   });
 
   it('a PickUp writer that names an item (itemWcid) is not a pickup of its own wcid', () => {

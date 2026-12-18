@@ -699,13 +699,14 @@ function pickupActions(ctx: Ctx, wcid: number, fallback: Action, extra: { expect
 }
 
 /**
- * Strict: a stamp whose only writers are `PickUp` emotes and which has no carrier that stamps. The server stamps a PickUp only when the item has a
- * `GeneratorId`, or when it is taken off a corpse that is not the picker's own (Player_Inventory VerifyQuest; the exporter says "PickUp means possible, never
- * guaranteed"), so a placed-only ground item does NOT stamp. The writer's own wcid is the item (a PickUp writer carries no `itemWcid`); the candidates are
- * `carriers[stamp]` and every such writer. The first one `acquire` can plan for real (no gap, not already held, no setup give: a setup give never stamps)
- * AND whose plan can stamp (it kills for the item, `fightLoot`, or the item has a `generated` source) is the leaf: its actions (a pickup carries
- * `expectStamp`) plus the stamp and the item (`ifMissing`, so a later hand-in of the item does not acquire it a second time). Null when none qualifies,
- * so the caller's gap stays a gap.
+ * Strict: a stamp whose only writers are `PickUp` emotes and which has no ground carrier `pickCarrier` takes. The server stamps a PickUp only when the item has
+ * a `GeneratorId`, or when it is taken off a corpse that is not the picker's own (Player_Inventory VerifyQuest; the exporter says "PickUp means possible, never
+ * guaranteed"), so a plan is accepted here only when it can stamp: it kills for the item (`fightLoot`), or it picks up an item with a `generated` source. A
+ * placed-only item is not assumed to stamp (the playbook cannot tell a generator-controlled placement from a plain one; `pickCarrier` keeps the placed carriers
+ * the observed TrainingAcademy run stamps). The writer's own wcid is the item (a PickUp writer carries no `itemWcid`); the candidates are `carriers[stamp]` and
+ * every such writer, the first qualifying one wins. A gap, a setup give (never stamps) and a held item (cannot stamp again) all plan no actions and never qualify.
+ * The leaf is the acquire actions (a pickup carries `expectStamp`) plus the stamp and the item (`ifMissing`, so a later hand-in of the item does not acquire
+ * it a second time). Null when none qualifies, so the caller's gap stays a gap.
  */
 function pickupStampLeaf(ctx: Ctx, name: string): Leaf | null {
   const candidates: number[] = [];
@@ -714,7 +715,8 @@ function pickupStampLeaf(ctx: Ctx, name: string): Leaf | null {
   for (const w of ctx.pb.writers[name.toLowerCase()] ?? []) if (writerBase(w) === 'PickUp' && w.itemWcid === null) add(w.wcid);
   for (const wcid of candidates) {
     const got = acquire(ctx, wcid);
-    if (got.gap !== null || got.held || got.setup !== undefined) continue;
+    // A held item plans no actions but a held generated one would still pass the generated test below, so `held` is named. A setup give has no source at all.
+    if (got.gap !== null || got.held) continue;
     if (!got.actions.some((a) => a.kind === 'fightLoot') && !hasGeneratedSource(ctx.pb, wcid)) continue;
     const actions = got.actions.map((a): Action => (a.kind === 'agent' && a.op === 'pickUp' ? { ...a, expectStamp: name } : a));
     return leaf('real', actions, notesOf(got), true, [stampEffect(name), { kind: 'item', wcid, n: 1, consumed: false, ifMissing: true }]);
