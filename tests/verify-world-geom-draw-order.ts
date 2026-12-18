@@ -314,6 +314,38 @@ describe('retailDrawOrder: ring walk properties (derived from the traced rule, o
   });
 });
 
+describe('retailDrawOrder: IndoorCell.withLandscape (the indoor frame\'s other buildings)', () => {
+  // One landscape cell with terrain land id 7 and a part 100 that has an opaque and an alpha surface; cell 1 is the viewer's (structure 'o', part 201), cell 2 another building's
+  // (structure 'o', part 202 with an alpha surface). Expected by hand from the rule: the withLandscape cell is planned after the landscape and BEFORE the landscape flush
+  // (so its alpha entry is flushed with the landscape's), the viewer's cell after it, and `cellStart` is the entry index where the viewer's cells begin.
+  const land = (): Landscape => toLandscape({
+    width: 1, viewerBlock: [0, 0], viewerCell: [0, 0], cellsPerSide: 1,
+    blocks: [{ inView: true, cells: [{ landId: 7, parts: [{ id: 100, key: 0, s: 'oa' }] }] }],
+  });
+  const cell = (id: number, partId: number, parts: string, withLandscape?: boolean): IndoorCell => ({ id, hasStructure: true, envSurfaces: surfaces('o'), parts: [toPart({ id: partId, key: 0, s: parts })], ...(withLandscape === undefined ? {} : { withLandscape }) });
+
+  it('with a landscape: landscape, the withLandscape cell, the landscape flush, then the viewer\'s cell; cellStart is where the viewer\'s begin', () => {
+    const planner = new RetailDrawPlanner(), plan = new DrawPlan();
+    planner.planIndoor(land(), [cell(1, 201, 'o'), cell(2, 202, 'oa', true)], plan);
+    // each phase walks its cells' structures, then their parts; the alpha entry of the other building's part is flushed WITH the landscape's, before the viewer's cell is planned
+    expect(tokens(plan)).toBe('T7 o100.0 o2.0 o202.0 [L a100.1 a202.1 ] o1.0 o201.0');
+    expect(plan.cellStart).toBe(6); // T7, o100.0, o2.0, o202.0, then the flush's a100.1 and a202.1: the viewer's cell starts at entry 6
+  });
+
+  it('without a landscape the flag is ignored: every cell is a viewer cell and cellStart is 0', () => {
+    const planner = new RetailDrawPlanner(), plan = new DrawPlan();
+    planner.planIndoor(null, [cell(1, 201, 'o'), cell(2, 202, 'oa', true)], plan);
+    expect(plan.cellStart).toBe(0);
+    expect(tokens(plan)).toBe('o2.0 o1.0 o202.0 o201.0 [F a202.1 ]'); // all structures (list end first), then all parts
+  });
+
+  it('no flagged cell: the plan is what it was before the flag existed', () => {
+    const planner = new RetailDrawPlanner(), plan = new DrawPlan();
+    planner.planIndoor(land(), [cell(1, 201, 'o'), cell(2, 202, 'oa')], plan);
+    expect(tokens(plan)).toBe('T7 o100.0 [L a100.1 ] o2.0 o1.0 o202.0 o201.0 [F a202.1 ]');
+  });
+});
+
 describe('retailDrawOrder: three-free', () => {
   it('the world-geom package declares no three dependency', () => {
     const pkg = JSON.parse(readFileSync(resolve(__dirname, '..', 'packages/world-geom/package.json'), 'utf8')) as Record<string, Record<string, string> | undefined>;

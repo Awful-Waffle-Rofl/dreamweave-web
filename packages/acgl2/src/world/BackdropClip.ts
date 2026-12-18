@@ -26,11 +26,18 @@ export interface BackdropIndoorInput {
   /** The viewer's landblock key (`(bx << 8) | by`), the high 16 bits of a cell id are `blockKey`. */
   readonly blockKey: number;
   readonly viewerCell?: number;
+  /** The player's own cell (full id, 0 none). `cells` is the CAMERA cell's PVS, which need not hold it (a boom in another room); the player's cell counts as a viewer cell too. */
+  readonly playerCell?: number;
   readonly portalGraph?: PortalGraph | null;
   /** The outside portals of the viewer's cells; null while a cell's data is loading (the landscape then always draws). */
   readonly outsidePortals?: readonly (readonly { x: number; y: number; z: number }[])[] | null;
   /** The interior cell (full id) holding an AC world point (x, y, z), 0 for none. */
   readonly cellAt?: (acX: number, acY: number, acZ: number) => number;
+  /**
+   * The viewer's cell and its PVS (cell indices, low 16 bits) in the block `blockKey`: the cells of the viewer's own building, which draw after the depth clear. Any other drawn cell
+   * is another building's and draws with the landscape (`isViewerCell`). Absent: every drawn cell is taken for the viewer's (a hand-built input).
+   */
+  readonly cells?: { has(index: number): boolean };
 }
 
 /** The slice of a cell frame this class reads (`CellFrameInput`). */
@@ -228,6 +235,17 @@ export class BackdropClip {
   eyeOutsideCells(cameraPos: Float64Array): boolean {
     const at = this.snapCellAt;
     return this.modeIndoor && at !== undefined && at(cameraPos[0], cameraPos[2], cameraPos[1]) === 0;
+  }
+
+  /**
+   * Whether the FULL cell id `cellId` belongs to the viewer's own indoor view: in the viewer's block and in the record's `cells` (the viewer's cell and its PVS). True when the frame
+   * is not an indoor view or the record carries no cell set (nothing is known, so every cell keeps drawing as the viewer's). Allocation free.
+   */
+  isViewerCell(cellId: number): boolean {
+    const iv = this.input, cells = iv === null ? undefined : iv.cells;
+    if (!this.modeIndoor || cells === undefined) return true;
+    if (iv!.playerCell !== undefined && iv!.playerCell !== 0 && (iv!.playerCell | 0) === (cellId | 0)) return true;
+    return ((cellId & 0xffff0000) >>> 0) === this.prefix && cells.has(cellId & 0xffff);
   }
 
   /** The index of the cell (a FULL id) among this frame's flooded cells, -1 when the flood did not reach it. `floodRect(k, out)` then gives its rectangle. */

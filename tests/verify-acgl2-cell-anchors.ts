@@ -78,6 +78,15 @@ describe('EnvCellRenderer.createCellAnchors (stubbed cell)', () => {
     expect(rendererWith({ cell, setups: { 0x020001eb: { defaultScript: 0x3300000b } } }).createCellAnchors(CELL, null)!.anchors).toHaveLength(0); // no anchor records: none made, the group still built
   });
 
+  it('every anchor record carries its cell as `passCell` (what the world particle adopter hands acgl2 as the emitter\'s owner cell), and `emitterCell` stays 0 so the unreached-emitter judge never sees it', () => {
+    const cell = { position: { origin: { x: 0, y: 0, z: 0 }, orientation: ID_Q }, staticObjects: [stab(0x020001eb, 3, 4, 5), stab(0x020001ed, 6, 7, 8)] };
+    const r = rendererWith({ cell, setups: { 0x020001eb: { defaultScript: 0x3300000b }, 0x020001ed: { defaultScript: 0x3300000c } } });
+    const records = new StaticAnchorRecords();
+    const g = r.createCellAnchors(CELL, (spec) => records.make(spec))!;
+    expect(g.anchors).toHaveLength(2);
+    for (const a of g.anchors) { expect(a.rec.passCell).toBe(CELL >>> 0); expect(a.rec.emitterCell).toBe(0); }
+  });
+
   it('a cell with no scripted stab gives an empty group (the cell still counts as built)', () => {
     const cell = { position: { origin: { x: 0, y: 0, z: 0 }, orientation: ID_Q }, staticObjects: [stab(0x01000123, 2, 2, 2)] };
     const g = rendererWith({ cell, setups: {} }).createCellAnchors(CELL, (spec) => new StaticAnchorRecords().make(spec))!;

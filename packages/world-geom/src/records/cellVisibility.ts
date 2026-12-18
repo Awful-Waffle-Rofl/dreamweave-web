@@ -99,6 +99,8 @@ export class IndoorViewRecord {
   active = false;
   blockKey = 0;
   viewerCell = 0;
+  /** The PLAYER's own cell (full id, 0 = none), which is not always in the camera cell's PVS (`cells`): the indoor frame draws it with the viewer's cells, never with the landscape. */
+  playerCell = 0;
   cells: ReadonlySet<number> = NO_CELLS;
   portalGraph: PortalGraph | null = null;
   /** The outside portals (OtherCellId 0xFFFF) of the viewer's cells as polygons in three world coordinates; null while a cell's data is still loading (the landscape then always draws). */
@@ -108,9 +110,10 @@ export class IndoorViewRecord {
 
   set(
     blockKey: number, cells: ReadonlySet<number>, viewerCell: number, portalGraph: PortalGraph | null,
-    outsidePortals: readonly (readonly Vec3Like[])[] | null, cellAt: (acX: number, acY: number, acZ: number) => number,
+    outsidePortals: readonly (readonly Vec3Like[])[] | null, cellAt: (acX: number, acY: number, acZ: number) => number, playerCell = 0,
   ): void {
     this.active = true;
+    this.playerCell = playerCell;
     this.blockKey = blockKey;
     this.cells = cells;
     this.viewerCell = viewerCell;
@@ -122,6 +125,7 @@ export class IndoorViewRecord {
     this.active = false;
     this.blockKey = 0;
     this.viewerCell = 0;
+    this.playerCell = 0;
     this.cells = NO_CELLS;
     this.portalGraph = null;
     this.outsidePortals = null;

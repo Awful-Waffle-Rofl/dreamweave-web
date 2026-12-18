@@ -50,6 +50,8 @@ const CELLS_PER_BLOCK = 64;
 const KEY_BUCKETS = 1024;
 /** Sort ranks of the immediate records: pre-pass land, the punches' mark then erase, opaque, the ordered tail, then the env-cell program's. */
 const RANKS = 7;
+/** A record of the viewer's own cells in an indoor frame (planned after the landscape's flush) sorts on its rank plus this, so it follows every landscape record of a segment they share. */
+const LATE_RANKS = RANKS;
 const CELL_RANK_BASE = 5;
 const TAIL_RANK = 4;
 
@@ -181,8 +183,10 @@ export class ListFill {
   private tmpSeg = new Int32Array(4096);
   private srtRec = new Int32Array(REC_INTS * 4096);
   private opN = 0;
-  private readonly keyCounts = new Int32Array(RANKS * KEY_BUCKETS + 1);
+  private readonly keyCounts = new Int32Array(2 * RANKS * KEY_BUCKETS + 1);
   private segCounts = new Int32Array(64);
+  /** Per segment, the records of the viewer's own cells (a split frame): they are the last of their segment after the sort. */
+  private lateInSeg = new Int32Array(64);
 
   constructor(private readonly out: ListOut) {}
 
@@ -271,7 +275,8 @@ export class ListFill {
     r[o] = pipeline; r[o + 1] = bucket; r[o + 2] = part; r[o + 3] = slot; r[o + 4] = first; r[o + 5] = count;
     this.opSeg[this.opN] = seg;
     // The ordered tail keeps plan order, so its records sort on one constant bucket (the recorded bucket, field 1 above, stays the real one for the executor).
-    const kb = rank === TAIL_RANK ? 0 : bucket >= KEY_BUCKETS - 1 ? KEY_BUCKETS - 1 : bucket + 1;
+    if (rank >= LATE_RANKS) this.lateInSeg[seg]++;
+    const kb = rank === TAIL_RANK || rank === TAIL_RANK + LATE_RANKS ? 0 : bucket >= KEY_BUCKETS - 1 ? KEY_BUCKETS - 1 : bucket + 1;
     this.opKey[this.opN++] = rank * KEY_BUCKETS + kb;
   }
 
@@ -341,12 +346,12 @@ export class ListFill {
       while (cap < planned) cap *= 2;
       this.cellMeshPart = new Int32Array(cap); this.cellBatch0 = new Int32Array(cap); this.indoorPartN = new Int32Array(cap);
     }
-    while (this.indoorPool.length < planned) this.indoorPool.push({ id: this.indoorPool.length, hasStructure: false, envSurfaces: EMPTY_SURFACES, parts: [] });
+    while (this.indoorPool.length < planned) this.indoorPool.push({ id: this.indoorPool.length, hasStructure: false, envSurfaces: EMPTY_SURFACES, parts: [], withLandscape: false });
     for (let k = this.indoor.length; k < planned; k++) this.indoor.push(this.indoorPool[k]);
     if (this.indoor.length > planned) this.indoor.length = planned;
     for (let k = 0; k < planned; k++) {
       const c = this.indoor[k];
-      c.id = k; c.hasStructure = false; this.indoorPartN[k] = 0; c.envSurfaces = EMPTY_SURFACES;
+      c.id = k; c.hasStructure = false; c.withLandscape = false; this.indoorPartN[k] = 0; c.envSurfaces = EMPTY_SURFACES;
       this.cellMeshPart[k] = -1; this.cellBatch0[k] = 0;
     }
     this.indoorN = planned;
@@ -358,6 +363,11 @@ export class ListFill {
     if (k >= this.indoorN) return;
     const a = this.indoor[k].parts as DrawPart[], n = this.indoorPartN[k]++;
     if (n < a.length) a[n] = this.partObj[part]!; else a.push(this.partObj[part]!);
+  }
+
+  /** Cell `k` belongs to another building than the viewer's: the plan draws it with the landscape, before the depth clear (`IndoorCell.withLandscape`). */
+  setIndoorWithLandscape(k: number): void {
+    if (k < this.indoorN) this.indoor[k].withLandscape = true;
   }
 
   /** Cell `k`'s own mesh part is visible: the cell has a structure whose surfaces are the part's. */
@@ -421,6 +431,7 @@ export class ListFill {
   // ------------------------------------------------------------------------------------------- plan -> records
   private convert(batches: BatchTable, cellSplit: boolean): void {
     const plan = this.plan, out = this.out, s = this.stats;
+    const late = cellSplit; // the split frame: the entries from `plan.cellStart` on are the viewer's own cells'
     const fc = plan.flushCount;
     s.flushes = fc; s.segments = fc + 1; s.dropped = plan.droppedCount; s.indoorCells = this.indoorN;
     for (let f = 0; f < fc; f++) {
@@ -429,10 +440,12 @@ export class ListFill {
       else if (r === FLUSH_LANDSCAPE_END) s.landscapeFlushes++; else if (r === FLUSH_FRAME_END) s.frameEndFlushes++;
     }
     // 1. the immediate entries become records of their segment
+    if (this.lateInSeg.length < fc + 1) this.lateInSeg = new Int32Array((fc + 1) * 2);
+    this.lateInSeg.fill(0, 0, fc + 1);
     let e = 0;
     for (let seg = 0; seg <= fc; seg++) {
       const end = seg < fc ? plan.flushStart[seg] : plan.count;
-      for (; e < end; e++) this.pushEntry(plan, e, seg, batches);
+      for (; e < end; e++) this.pushEntry(plan, e, seg, batches, late && e >= plan.cellStart);
       if (seg < fc) e = plan.flushEnd[seg];
     }
     // 2. stable counting sorts: by (rank, bucket), then by segment => sorted by (segment, rank, bucket)
@@ -469,11 +482,7 @@ export class ListFill {
     let p = 0, split = -1, an = 0, asplit = -1;
     for (let seg = 0; seg <= fc; seg++) {
       const from = segStart[seg], to = segStart[seg + 1];
-      if (cellSplit && split < 0) {
-        let k = from;
-        for (; k < to; k++) if (rankOf(src[k * REC_INTS]) >= CELL_RANK_BASE) break;
-        if (k < to) { split = p + (k - from); asplit = an; }
-      }
+      if (cellSplit && split < 0 && this.lateInSeg[seg] > 0) { split = p + (to - from) - this.lateInSeg[seg]; asplit = an; } // the viewer's cells are the segment's last records
       for (let k = from * REC_INTS, o = p * REC_INTS, e2 = to * REC_INTS; k < e2; k++) dst[o++] = src[k]; // a loop, not set(subarray): the view would allocate per segment
       p += to - from;
       if (seg === fc) break;
@@ -547,7 +556,7 @@ export class ListFill {
     return at + 1;
   }
 
-  private pushEntry(plan: DrawPlan, e: number, seg: number, batches: BatchTable): void {
+  private pushEntry(plan: DrawPlan, e: number, seg: number, batches: BatchTable, late: boolean): void {
     if (plan.kinds[e] !== ENTRY_IMMEDIATE) return;
     const part = this.partOf(plan, e), b = this.rowOf(plan, e);
     let pl = batches.pipeline[b];
@@ -558,7 +567,7 @@ export class ListFill {
     const fade = this.rowFade;
     if (fade !== 0 && (fade & FADE_OLD_SLOT) !== 0) this.stats.fadeRows++;
     this.remapRow(part, batches.slot[b], batches.bucket[b]);
-    this.pushOp(pl, this.rmBucket, part, this.rmSlot | fade, batches.first[b], batches.count[b], seg, rank);
+    this.pushOp(pl, this.rmBucket, part, this.rmSlot | fade, batches.first[b], batches.count[b], seg, late ? rank + LATE_RANKS : rank);
   }
 }
 
