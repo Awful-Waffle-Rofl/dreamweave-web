@@ -220,6 +220,9 @@ export class PathSearch {
     return Math.hypot(this.goal.x - p.x, this.goal.y - p.y) <= this.within && onGoalLevel(this.goal, p.z);
   }
 
+  /** Points expanded so far and the open set's size, for a walk's idle trace. */
+  get progress(): { expanded: number; open: number } { return { expanded: this.expanded, open: this.open.size }; }
+
   /** Whether this search may take jumps and drops. */
   get hasJumps(): boolean { return !!this.jumps; }
 
