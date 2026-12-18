@@ -691,6 +691,26 @@ function pickupActions(ctx: Ctx, wcid: number, fallback: Action, extra: { expect
   return [...(extra.wait ? [{ kind: 'wait', ms: HAS_ITEM_WAIT_MS } as Action] : []), ...walk, pick];
 }
 
+/**
+ * Strict: a stamp whose only writers are `PickUp` emotes (the server stamps the quest when a player picks the item up off a corpse that is not their own;
+ * Player_Inventory VerifyQuest) and which has no ground carrier. The writer's own wcid is the item (a PickUp writer carries no `itemWcid`); the candidates are
+ * `carriers[stamp]` and every such writer. The first one `acquire` can plan for real (no gap, not already held, no setup give: a setup give never stamps)
+ * is the leaf: its actions plus the stamp and the item (`ifMissing`, so a later hand-in of the item does not acquire it a second time). Null when none
+ * qualifies, so the caller's gap stays exactly what it was.
+ */
+function pickupStampLeaf(ctx: Ctx, name: string, notes: string[]): Leaf | null {
+  const candidates: number[] = [];
+  const add = (w: number): void => { if (!candidates.includes(w)) candidates.push(w); };
+  for (const w of ctx.pb.carriers?.[name.toLowerCase()] ?? []) add(w);
+  for (const w of ctx.pb.writers[name.toLowerCase()] ?? []) if (writerBase(w) === 'PickUp' && w.itemWcid === null) add(w.wcid);
+  for (const wcid of candidates) {
+    const got = acquire(ctx, wcid);
+    if (got.gap !== null || got.held || got.setup !== undefined) continue;
+    return leaf('real', got.actions, [...notes, ...notesOf(got)], true, [stampEffect(name), { kind: 'item', wcid, n: 1, consumed: false, ifMissing: true }]);
+  }
+  return null;
+}
+
 function planStamp(ctx: Ctx, name: string, min: number | undefined): Leaf {
   if (ctx.opts.strict && min !== undefined && min > 1) return leaf('gap', [], [`stamp ${name} >= ${min}: no real path (strict plans never stamp)`]);
   if (min !== undefined && min > 1) return leaf('shortcut', [stampSet(name, min)], [], true, [stampEffect(name, min)]);
@@ -701,6 +721,8 @@ function planStamp(ctx: Ctx, name: string, min: number | undefined): Leaf {
     if (ctx.opts.strict) {
       const carrier = pickCarrier(ctx.pb, name);
       if (carrier !== null) return leaf('real', strictPickup(ctx, carrier, name), notes, true, [stampEffect(name)]);
+      const looted = pickupStampLeaf(ctx, name, notes);
+      if (looted !== null) return looted;
       return leaf('gap', [], [...notes, `stamp ${name}: no writer or carrier a player can use (strict plans never stamp)`]);
     }
     if (ctx.opts.pickups) {
