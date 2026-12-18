@@ -676,6 +676,11 @@ export interface WalkOptions {
    */
   giveUp?: () => string | null;
   /**
+   * DreamWeave fork (auto-travel host): an object the walk writes its own working into, for a caller's `giveUp` to read: how many search
+   * tiers it has started (a wider search, jumps and drops, the wide straight search) and how long the doorway route still ahead is.
+   */
+  progress?: WalkProgress;
+  /**
    * The target is a portal to go through (ac_use): walk into it. Without it a walk to a portal stops beside it, as it
    * keeps clear of every other portal: walk_to "Holtburg Dungeon" walked into the portal unasked (2026-10-12).
    */
@@ -1367,6 +1372,19 @@ export function segmentDistance(p: { x: number; y: number }, a: { x: number; y: 
   const len2 = dx * dx + dy * dy;
   const t = len2 ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2)) : 0;
   return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+}
+
+/** What walkTo writes for a caller's giveUp (WalkOpts.progress). */
+export interface WalkProgress {
+  /**
+   * Distinct (aim, tier) search starts beyond the first tier (the wider box, jumps and drops, the wide straight search); only ever grows.
+   * A tier started again for the same aim (a re-planned leg, a rerun ladder) is not counted again.
+   */
+  tierStarts: number;
+  /** Metres of doorway route still ahead (body to each waypoint to the goal), as of the last giveUp check; null when there is no route. */
+  routeLeftM: number | null;
+  /** Grows each time the walk puts a different doorway route in place of the one it had (a re-plan), as seen at a giveUp check. */
+  routeEpoch: number;
 }
 
 /** A doorway on the walk's cell route (global); `drop` / `landing` for a floor opening it falls through. */
@@ -11351,6 +11369,9 @@ export class AgentApi {
     let search: PathSearch | null = null;
     // How far the current leg's search has escalated: 0 the usual box, 1 wider, 2 with jumps and drops.
     let tier = 0;
+    // WalkOpts.progress: the (aim, tier) starts seen so far, and the route array last seen (a re-plan puts a new one in its place).
+    const tiersStarted = new Set<string>();
+    let routeSeen: RouteStep[] | null = null;
     // The last search found no way (the probe met walls all round), for the give-up message.
     let noWay = false;
     // Take-off searches for the route's leap laid again from a step aside (LEAP_REGRID), this walk.
@@ -11694,6 +11715,7 @@ export class AgentApi {
     const legWithin = (aim: { drop?: number }): number => (doorDetour ? 1.6 : aim.drop !== undefined ? 3 : route.length ? 0.6 : farRoute.length ? AgentApi.FAR_WAYPOINT_M : Math.max(0.6, within - 0.2));
     const startSearch = (from: NavStep, aim: { x: number; y: number; z?: number; drop?: number }, t: number): void => {
       tier = t;
+      if (t >= 1 && opts.progress) { tiersStarted.add(`${aimKey(aim)}|${t}`); opts.progress.tierStarts = tiersStarted.size; }
       const jumps = t >= 2 ? jumpSearch() : null;
       const box = t >= 1 || directWide || doorDetour?.wide ? wideOpts : { margin: 12, maxNodes: 4000 };
       search = new PathSearch(probe!, from, aim, { within: legWithin(aim), ...box, ...(jumps ? { jumps } : {}) });
@@ -11703,6 +11725,7 @@ export class AgentApi {
       const gl = partial ? { x: partial.x, y: partial.y, ...(partial.z !== undefined ? { z: partial.z } : {}) } : goal();
       if (!probe || !gl || directWide) return false;
       directWide = true;
+      if (opts.progress) { tiersStarted.add('wide'); opts.progress.tierStarts = tiersStarted.size; }
       route = []; legs = []; doorDetour = null; tier = 0; farRoute = [];
       const jumps = jumpSearch();
       this.trace(`walk: ${why}; searching wide straight for the goal${jumps ? ', jumps and drops included' : ''} (${((this.host.now() - start) / 1000).toFixed(1)} s into the walk)`);
@@ -12415,6 +12438,12 @@ export class AgentApi {
         }
       }
       if (opts.giveUp && !jumping) {
+        if (opts.progress) {
+          if (route !== routeSeen) { if (routeSeen) opts.progress.routeEpoch++; routeSeen = route; }
+          const gl = goal();
+          const pts = [{ x: me.g.x, y: me.g.y }, ...route, ...(gl ? [gl] : [])];
+          opts.progress.routeLeftM = route.length ? pts.slice(1).reduce((sum, q, i) => sum + Math.hypot(q.x - pts[i]!.x, q.y - pts[i]!.y), 0) : null;
+        }
         const why = opts.giveUp();
         if (why) { release(); gaveUp = true; this.trace(`walk: giving up: ${why}`); return { ok: false, message: `stopped ${d.toFixed(1)} m short: ${why}${featText()}` }; }
       }

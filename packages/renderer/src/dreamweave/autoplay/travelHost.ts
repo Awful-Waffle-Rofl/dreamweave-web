@@ -13,7 +13,7 @@
  * Realm is not known to the agent runtime, so `position().realm` is null (navFollow then never fails a step on realm).
  */
 import { mapCoordsText } from './mapCoords.js';
-import type { AgentApi } from '../../agent/AgentApi.js';
+import type { AgentApi, WalkProgress } from '../../agent/AgentApi.js';
 import { runRecall, runUseStep, type NodeCtx } from '../../agent/routeNodes.js';
 import type { AgentItem, AgentObject, WalkStopReason } from '../../agent/types.js';
 import { type FollowMe, type FollowResult, type GlobalPoint } from '../nav/navFollow.js';
@@ -51,6 +51,18 @@ export const AT_PLACE_M = 15;
  */
 export const NO_PROGRESS_M = 1.5;
 export const NO_PROGRESS_MS = 20_000;
+/**
+ * Straight-line distance is not the only progress: a doorway route can run well past the straight line and lead away from the goal for a long stretch
+ * (a corridor of a few hundred metres to a door 100 m off), and a walk that starts far off spends its first search tiers before it moves at all. The
+ * clock therefore also restarts when the body enters a cell it has not been in during this walk, when the doorway route still ahead gets shorter by
+ * NO_PROGRESS_M, and when the walk starts a search tier it had not started for that aim (at most NO_PROGRESS_TIER_RESETS times between real gains).
+ *
+ * All three share ONE ceiling, NO_PROGRESS_EXTRA_MAX_MS, on the time they can add in total between real gains, so a walk with nothing but such credits is given up
+ * by NO_PROGRESS_MS + NO_PROGRESS_EXTRA_MAX_MS (60 s) after its last straight-line progress (a real gain refills the ceiling and the tier cap): inside the controller's 90 s progress window and the walk's own
+ * deadline, where the answer is still one a portal hop reads (HOPPABLE). A later give-up would reach the caller as a timeout, which no hop fixes.
+ */
+export const NO_PROGRESS_EXTRA_MAX_MS = 40_000;
+export const NO_PROGRESS_TIER_RESETS = 6;
 /** A walk that fails indoors tries a portal standing this near (metres) first, then re-walks: a dungeon's rooms are often joined only by one. */
 export const HOP_PORTAL_MAX_M = 45;
 /** How many portals one walk step may hop through. */
@@ -128,16 +140,55 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
     // Progress watch: the nearest the body has come to the goal, and when it last came nearer by NO_PROGRESS_M.
     let best = Number.POSITIVE_INFINITY;
     let bestAt = now();
+    // The walk's other signs of life: the cells the body has stood in, the shortest doorway route it has had ahead (for the route now in place), and the
+    // search tiers it has started. `bestAt` is the clock's start: straight-line progress sets it to now, a credit moves it forward by the time it forgives.
+    const progress: WalkProgress = { tierStarts: 0, routeLeftM: null, routeEpoch: 0 };
+    const cells = new Set<string>();
+    let bestRouteM = Number.POSITIVE_INFINITY;
+    let epochSeen = 0;
+    let tiersSeen = 0;
+    let tierResets = 0;
+    let lastNearerAt = bestAt;
+    let extraMs = 0;
+    const credited = { cell: 0, route: 0, tier: 0 };
+    /** A sign of life that is not the straight line: forgives the idle time so far, within what the shared ceiling still allows. */
+    const credit = (kind: keyof typeof credited): boolean => {
+      const grant = Math.min(now() - bestAt, NO_PROGRESS_EXTRA_MAX_MS - extraMs);
+      if (grant <= 0) return false;
+      bestAt += grant;
+      extraMs += grant;
+      credited[kind]++;
+      // The first of each kind is traced (the page console the play daemon keeps): which sign of life held the walk, and how much of the ceiling is left.
+      if (credited[kind] === 1) console.log(`[AC:Travel] walk watch: ${kind} credit, ${Math.round(grant / 1000)} s forgiven (${Math.round((NO_PROGRESS_EXTRA_MAX_MS - extraMs) / 1000)} s of the ceiling left)`);
+      return true;
+    };
     const noProgress = (): string | null => {
       const m = me();
       if (!indoor || !m) return null;
       const d = Math.hypot(m.x - point.x, m.y - point.y, m.z - point.z);
-      if (d < best - NO_PROGRESS_M) { best = d; bestAt = now(); }
+      if (d < best - NO_PROGRESS_M) {
+        best = d; bestAt = now(); lastNearerAt = bestAt;
+        // A real gain on the goal refills the credits: the ceiling is on what a walk may be forgiven since its last straight-line progress.
+        extraMs = 0; tierResets = 0;
+      }
+      // A cell not stood in before is a step into new ground; the one the walk began in is not (each cell counts once, so pacing between two earns nothing).
+      const cell = api.self()?.cell;
+      if (cell && !cells.has(cell)) { if (cells.size) credit('cell'); cells.add(cell); }
+      // The route ahead got shorter: the way round is being walked even while the straight line grows. A route put in place of the old one (a re-plan) is
+      // measured against itself, not against the best of the routes before it.
+      if (progress.routeEpoch !== epochSeen) { epochSeen = progress.routeEpoch; bestRouteM = Number.POSITIVE_INFINITY; }
+      if (progress.routeLeftM !== null && progress.routeLeftM < bestRouteM - NO_PROGRESS_M) { if (Number.isFinite(bestRouteM)) credit('route'); bestRouteM = progress.routeLeftM; }
+      // A search tier began (walkTo counts distinct aim and tier pairs): the walk is escalating, not idle. Capped, so a ladder that never ends cannot hold the walk.
+      if (progress.tierStarts > tiersSeen) { tiersSeen = progress.tierStarts; if (tierResets < NO_PROGRESS_TIER_RESETS && credit('tier')) tierResets++; }
       if (now() - bestAt <= NO_PROGRESS_MS) return null;
       // Live monsters within reach of the body: what the walk's stall trace lists as "beside". They, not the map, may be what holds it. NPCs, vendors
-      // and players beside it are bystanders (a Training Academy room is full of them, and its portals are the way between rooms): they do not stop a hop.
+      // and players beside it are bystanders (a room full of trainers has portals as the way between rooms): they do not stop a hop.
       const beside = api.nearby(BODY_NEAR_M).filter((o) => o.kind === 'monster' && !o.dying);
-      return `no nearer the goal in ${Math.round(NO_PROGRESS_MS / 1000)} s (${d.toFixed(0)} m off, stuck${beside.length ? `; creatures beside: ${beside.map((o) => `${o.name} ${o.dist.toFixed(1)} m`).join(', ')}` : ''})`;
+      // The text keeps "no nearer the goal" (HOPPABLE reads it), and says how long the walk really went and what it forgave.
+      const forgiven = extraMs > 0 ? ` + ${Math.round(extraMs / 1000)} s forgiven for ${(['cell', 'route', 'tier'] as const).filter((k) => credited[k]).map((k) => `${credited[k]} ${k}`).join(', ')}` : '';
+      const why = `no nearer the goal in ${Math.round((now() - lastNearerAt) / 1000)} s (window ${Math.round(NO_PROGRESS_MS / 1000)} s${forgiven}; ${d.toFixed(0)} m off, stuck${beside.length ? `; creatures beside: ${beside.map((o) => `${o.name} ${o.dist.toFixed(1)} m`).join(', ')}` : ''})`;
+      console.log(`[AC:Travel] walk watch gave up: ${why}`);
+      return why;
     };
     // One path owner: walkTo. It plans doorways, opens closed doors, searches round walls and keeps out of portal and NPC disks, and it has its
     // own stall rules (re-plan, door, give up). Nothing is planned or sidestepped on top of it (2026-12-17 live run: a detour pre-plan took over
@@ -147,6 +198,7 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
       timeoutMs,
       ...(indoor ? { z: point.z } : {}),
       giveUp: () => (ctl.alive() ? noProgress() : 'the route moved on'),
+      progress,
       ...(opts.runPastAttackers ? { flee: true, stopOnAggro: false, walkThroughHits: true } : { stopOnAggro: true }),
       onAwayKeepGoing: true,
     });
