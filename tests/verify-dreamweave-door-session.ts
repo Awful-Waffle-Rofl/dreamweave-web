@@ -92,6 +92,8 @@ class FakeInner {
   characters: Array<{ id: number; name: string }>;
   accountName = 'lanternrunner';
   slots = 11;
+  /** True = disconnect() counts and logs but emits nothing: the real ClientConnection reports no close for a socket shut during a login retry (detachSocket nulls the handlers, ClientConnection.ts:1209-1222). */
+  silentDisconnect = false;
   /** False = a CharacterCreate is never answered (the create times out), or is answered by the test itself. */
   answerCreates = true;
   /** What the next CharacterCreate answers with. */
@@ -117,6 +119,7 @@ class FakeInner {
   }
   disconnect(): void {
     this.disconnects++; this.disconnectAt.push(this.now()); this.log.push('disconnect'); this.isConnected = false;
+    if (this.silentDisconnect) return;
     queueMicrotask(() => this.emit({ type: 'disconnected', everOpened: true, deliberate: true }));
   }
   sendMessage(b: Uint8Array): void {
@@ -831,6 +834,7 @@ describe('the door on one session', () => {
       await ticks(10);
       expect(r.inner.connects).toHaveLength(2);
       expect(signing.settled).toBe(false);
+      r.inner.silentDisconnect = true; // the close of a hung login reports nothing: only the door's own abort can settle the sign-in
       r.ck.sleeps.length = 0;
       const login = handoff.takeLogin()!;
       const loginOut = watch(login);
