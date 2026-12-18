@@ -676,6 +676,11 @@ export interface WalkOptions {
    */
   giveUp?: () => string | null;
   /**
+   * DreamWeave fork (auto-travel host): an object the walk writes its own working into, for a caller's `giveUp` to read: how many search
+   * tiers it has started (a wider search, jumps and drops, the wide straight search) and how long the doorway route still ahead is.
+   */
+  progress?: WalkProgress;
+  /**
    * The target is a portal to go through (ac_use): walk into it. Without it a walk to a portal stops beside it, as it
    * keeps clear of every other portal: walk_to "Holtburg Dungeon" walked into the portal unasked (2026-10-12).
    */
@@ -1370,6 +1375,14 @@ export function segmentDistance(p: { x: number; y: number }, a: { x: number; y: 
 }
 
 /** A doorway on the walk's cell route (global); `drop` / `landing` for a floor opening it falls through. */
+/** What walkTo writes for a caller's giveUp (WalkOpts.progress). */
+export interface WalkProgress {
+  /** Search tiers the walk has started beyond the first (the wider box, jumps and drops, the wide straight search); only ever grows. */
+  tierStarts: number;
+  /** Metres of doorway route still ahead (body to each waypoint to the goal), as of the last giveUp check; null when there is no route. */
+  routeLeftM: number | null;
+}
+
 type RouteStep = { x: number; y: number; z?: number; drop?: number; landing?: number; across?: boolean;
   /** A wall doorway's opening top (navPlanner NavGoal.zTop): the leg toward it is reached anywhere up the opening. */
   zTop?: number;
@@ -11694,6 +11707,7 @@ export class AgentApi {
     const legWithin = (aim: { drop?: number }): number => (doorDetour ? 1.6 : aim.drop !== undefined ? 3 : route.length ? 0.6 : farRoute.length ? AgentApi.FAR_WAYPOINT_M : Math.max(0.6, within - 0.2));
     const startSearch = (from: NavStep, aim: { x: number; y: number; z?: number; drop?: number }, t: number): void => {
       tier = t;
+      if (t >= 1 && opts.progress) opts.progress.tierStarts++;
       const jumps = t >= 2 ? jumpSearch() : null;
       const box = t >= 1 || directWide || doorDetour?.wide ? wideOpts : { margin: 12, maxNodes: 4000 };
       search = new PathSearch(probe!, from, aim, { within: legWithin(aim), ...box, ...(jumps ? { jumps } : {}) });
@@ -11703,6 +11717,7 @@ export class AgentApi {
       const gl = partial ? { x: partial.x, y: partial.y, ...(partial.z !== undefined ? { z: partial.z } : {}) } : goal();
       if (!probe || !gl || directWide) return false;
       directWide = true;
+      if (opts.progress) opts.progress.tierStarts++;
       route = []; legs = []; doorDetour = null; tier = 0; farRoute = [];
       const jumps = jumpSearch();
       this.trace(`walk: ${why}; searching wide straight for the goal${jumps ? ', jumps and drops included' : ''} (${((this.host.now() - start) / 1000).toFixed(1)} s into the walk)`);
@@ -12415,6 +12430,11 @@ export class AgentApi {
         }
       }
       if (opts.giveUp && !jumping) {
+        if (opts.progress) {
+          const gl = goal();
+          const pts = [{ x: me.g.x, y: me.g.y }, ...route, ...(gl ? [gl] : [])];
+          opts.progress.routeLeftM = route.length ? pts.slice(1).reduce((sum, q, i) => sum + Math.hypot(q.x - pts[i]!.x, q.y - pts[i]!.y), 0) : null;
+        }
         const why = opts.giveUp();
         if (why) { release(); gaveUp = true; this.trace(`walk: giving up: ${why}`); return { ok: false, message: `stopped ${d.toFixed(1)} m short: ${why}${featText()}` }; }
       }

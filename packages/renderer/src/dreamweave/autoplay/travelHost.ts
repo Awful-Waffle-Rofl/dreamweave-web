@@ -13,7 +13,7 @@
  * Realm is not known to the agent runtime, so `position().realm` is null (navFollow then never fails a step on realm).
  */
 import { mapCoordsText } from './mapCoords.js';
-import type { AgentApi } from '../../agent/AgentApi.js';
+import type { AgentApi, WalkProgress } from '../../agent/AgentApi.js';
 import { runRecall, runUseStep, type NodeCtx } from '../../agent/routeNodes.js';
 import type { AgentItem, AgentObject, WalkStopReason } from '../../agent/types.js';
 import { type FollowMe, type FollowResult, type GlobalPoint } from '../nav/navFollow.js';
@@ -51,6 +51,12 @@ export const AT_PLACE_M = 15;
  */
 export const NO_PROGRESS_M = 1.5;
 export const NO_PROGRESS_MS = 20_000;
+/**
+ * Straight-line distance is not the only progress (StoneTool: a 198 m doorway route against a 106 m straight line, the corridor leading away from the goal; Mnemosyne:
+ * 82 m off at the start, cut during the first search tier). The clock also restarts when the body enters a cell it has not been in during this walk, when the
+ * doorway route still ahead gets shorter by NO_PROGRESS_M, and (once each, at most NO_PROGRESS_TIER_RESETS times per walk) when the walk starts a wider search tier.
+ */
+export const NO_PROGRESS_TIER_RESETS = 6;
 /** A walk that fails indoors tries a portal standing this near (metres) first, then re-walks: a dungeon's rooms are often joined only by one. */
 export const HOP_PORTAL_MAX_M = 45;
 /** How many portals one walk step may hop through. */
@@ -128,11 +134,24 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
     // Progress watch: the nearest the body has come to the goal, and when it last came nearer by NO_PROGRESS_M.
     let best = Number.POSITIVE_INFINITY;
     let bestAt = now();
+    // The walk's other signs of life: the cells the body has stood in, the shortest doorway route it has had ahead, and the search tiers it has started.
+    const progress: WalkProgress = { tierStarts: 0, routeLeftM: null };
+    const cells = new Set<string>();
+    let bestRouteM = Number.POSITIVE_INFINITY;
+    let tiersSeen = 0;
+    let tierResets = 0;
     const noProgress = (): string | null => {
       const m = me();
       if (!indoor || !m) return null;
       const d = Math.hypot(m.x - point.x, m.y - point.y, m.z - point.z);
       if (d < best - NO_PROGRESS_M) { best = d; bestAt = now(); }
+      // A cell not stood in before is a step into new ground; the one the walk began in is not (each cell counts once, so pacing between two earns nothing).
+      const cell = api.self()?.cell;
+      if (cell && !cells.has(cell)) { if (cells.size) bestAt = now(); cells.add(cell); }
+      // The route ahead got shorter: the way round is being walked even while the straight line grows.
+      if (progress.routeLeftM !== null && progress.routeLeftM < bestRouteM - NO_PROGRESS_M) { if (Number.isFinite(bestRouteM)) bestAt = now(); bestRouteM = progress.routeLeftM; }
+      // A wider search tier began: the walk is escalating, not idle. Counted once per tier, and capped, so a ladder that never ends cannot hold the walk forever.
+      if (progress.tierStarts > tiersSeen) { tiersSeen = progress.tierStarts; if (tierResets < NO_PROGRESS_TIER_RESETS) { tierResets++; bestAt = now(); } }
       if (now() - bestAt <= NO_PROGRESS_MS) return null;
       // Live monsters within reach of the body: what the walk's stall trace lists as "beside". They, not the map, may be what holds it. NPCs, vendors
       // and players beside it are bystanders (a Training Academy room is full of them, and its portals are the way between rooms): they do not stop a hop.
@@ -147,6 +166,7 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
       timeoutMs,
       ...(indoor ? { z: point.z } : {}),
       giveUp: () => (ctl.alive() ? noProgress() : 'the route moved on'),
+      progress,
       ...(opts.runPastAttackers ? { flee: true, stopOnAggro: false, walkThroughHits: true } : { stopOnAggro: true }),
       onAwayKeepGoing: true,
     });

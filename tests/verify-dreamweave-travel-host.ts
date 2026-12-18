@@ -9,7 +9,7 @@ import { parseNavRoute, type NavStep } from '../packages/renderer/src/dreamweave
 import { stepPoint } from '../packages/renderer/src/dreamweave/nav/navFollow.js';
 import type { AgentApi } from '../packages/renderer/src/agent/AgentApi.js';
 import { parseMapCoords } from '../packages/renderer/src/agent/AgentApi.js';
-import { HOP_MAX, HOP_MIN_LEFT_MS, HOPPABLE, LEAVES_PLACE, NOT_HOPPABLE, NO_PROGRESS_M, NO_PROGRESS_MS, createAgentTravelHost } from '../packages/renderer/src/dreamweave/autoplay/travelHost.js';
+import { HOP_MAX, HOP_MIN_LEFT_MS, HOPPABLE, LEAVES_PLACE, NOT_HOPPABLE, NO_PROGRESS_M, NO_PROGRESS_MS, NO_PROGRESS_TIER_RESETS, createAgentTravelHost } from '../packages/renderer/src/dreamweave/autoplay/travelHost.js';
 import { mapCoordsText } from '../packages/renderer/src/dreamweave/autoplay/mapCoords.js';
 import type { GemAction, PortalAction, RecallAction, TalkAction, WalkAction } from '../packages/renderer/src/dreamweave/autoplay/travelController.js';
 
@@ -36,6 +36,8 @@ interface FakeOpts {
   walks?: Array<{ ok: boolean; message: string; attacked?: boolean }>;
   /** Where the character stands now, read on every `self()`. */
   posNow?: () => { x: number; y: number; z: number };
+  /** The cell the character stands in now, read on every `self()` (default one fixed cell). */
+  cellNow?: () => string;
   /** Runs when `use` is called (a test moves the character through its own portal). */
   onUse?: () => void;
   /** How far a portal moves the character along x (default 5000 m: another landblock). */
@@ -53,7 +55,7 @@ function fakeApi(o: FakeOpts = {}) {
   const portal = (): void => { events.push({ seq: ++seq, type: 'portal', text: 'entered portal space' }, { seq: ++seq, type: 'portal', text: 'arrived' }); pos = { x: pos.x + (o.portalShift ?? 5000), y: pos.y, z: pos.z }; };
   const walkArgs: Array<{ target: string; opts: Record<string, unknown> }> = [];
   const api = {
-    self: () => ({ pos: o.posNow ? o.posNow() : pos, cell: '0x00000000', combatMode: 'peace' }),
+    self: () => ({ pos: o.posNow ? o.posNow() : pos, cell: o.cellNow ? o.cellNow() : '0x00000000', combatMode: 'peace' }),
     nearby: () => o.nearby ?? [],
     inventory: () => o.inventory ?? [],
     status: () => ({ screen: 'world' }),
@@ -250,6 +252,88 @@ describe('travel host: a walk that cannot finish fails fast, and hops a portal w
     expect(NO_PROGRESS_M).toBe(1.5);
     expect(await run(0.2)).toMatch(/no nearer/);
     expect(await run(2.0)).toBeNull();
+  });
+
+  // Straight-line distance is not the only progress: a doorway route can lead away from the goal (StoneTool), and a search tier is work (Mnemosyne).
+  describe('other progress: new cells, a shorter route, a new search tier', () => {
+    type Progress = { tierStarts: number; routeLeftM: number | null };
+    const setup = async (indoor: boolean) => {
+      const clock = { t: 0 };
+      const body = { x: 1000, cell: 0x01230100 };
+      const f = fakeApi({ posNow: () => ({ x: body.x, y: 2000, z: 0 }), cellNow: () => `0x${body.cell.toString(16).padStart(8, '0')}` });
+      const h = createAgentTravelHost(f.api, { sleep: () => Promise.resolve(), now: () => clock.t });
+      await h.walk(indoor ? indoorWalk({ point: { x: 1100, y: 2000, z: 0 } }) : walkAction({ indoor: false, point: { x: 9000, y: 11000, z: 0 } }), ALIVE);
+      const o = f.walkArgs[0]!.opts;
+      return { clock, body, giveUp: o.giveUp as () => string | null, progress: o.progress as Progress };
+    };
+
+    it('hands walkTo the progress object it reads, starting empty', async () => {
+      const { progress } = await setup(true);
+      expect(progress).toEqual({ tierStarts: 0, routeLeftM: null });
+    });
+
+    it('a corridor leading away from the goal for 30 s, entering a new cell every 5 s, does not give up; standing still afterwards does', async () => {
+      const { clock, body, giveUp } = await setup(true);
+      expect(giveUp()).toBeNull();
+      for (let i = 0; i < 12; i++) { clock.t += 5000; body.x -= 4; body.cell += 1; expect(giveUp(), `at ${clock.t} ms`).toBeNull(); }
+      // 60 s of walking away, never nearer: the same cell from here on is the stall the watch is for.
+      clock.t += NO_PROGRESS_MS - 1000;
+      expect(giveUp()).toBeNull();
+      clock.t += 2000;
+      expect(giveUp()).toMatch(/no nearer the goal in 20 s/);
+    });
+
+    it('a body standing in one cell for NO_PROGRESS_MS gives up, and pacing between two cells earns nothing past the first visit', async () => {
+      const still = await setup(true);
+      expect(still.giveUp()).toBeNull();
+      still.clock.t += NO_PROGRESS_MS + 1000;
+      expect(still.giveUp()).toMatch(/no nearer the goal in 20 s/);
+      const pace = await setup(true);
+      let why: string | null = null;
+      for (let i = 0; i < 12 && why === null; i++) { pace.clock.t += 5000; pace.body.cell = 0x01230100 + (i % 2); why = pace.giveUp(); }
+      expect(why).toMatch(/no nearer/);
+    });
+
+    it('a doorway route that gets shorter is progress even while the straight line grows; creeping 0.2 m a poll is not', async () => {
+      const run = async (stepM: number): Promise<string | null> => {
+        const { clock, body, giveUp, progress } = await setup(true);
+        let why: string | null = null;
+        progress.routeLeftM = 200;
+        for (let i = 0; i < 12 && why === null; i++) { clock.t += 10_000; body.x -= 5; progress.routeLeftM -= stepM; why = giveUp(); }
+        return why;
+      };
+      expect(await run(3)).toBeNull();
+      expect(await run(0.2)).toMatch(/no nearer/);
+    });
+
+    it('a new search tier restarts the clock once, and only NO_PROGRESS_TIER_RESETS tiers per walk', async () => {
+      const { clock, giveUp, progress } = await setup(true);
+      // One tier, counted once: 15 s on, the clock restarts; the same count again earns nothing more.
+      clock.t += 15_000; progress.tierStarts = 1; expect(giveUp()).toBeNull();
+      clock.t += 15_000; expect(giveUp()).toBeNull();
+      clock.t += 6000; expect(giveUp()).toMatch(/no nearer/);
+      // A ladder that never stops (a new tier every 15 s) holds the walk for the cap, then lets it give up.
+      const fresh = await setup(true);
+      let alive = 0;
+      for (let i = 1; i <= NO_PROGRESS_TIER_RESETS + 3; i++) {
+        fresh.clock.t += 15_000; fresh.progress.tierStarts = i;
+        if (fresh.giveUp() !== null) break;
+        alive = i;
+      }
+      expect(NO_PROGRESS_TIER_RESETS).toBe(6);
+      // The last reset is at 6 x 15 s; the next poll (15 s on) is still inside its window, the one after is cut.
+      expect(alive).toBe(NO_PROGRESS_TIER_RESETS + 1);
+    });
+
+    it('outdoors the watch stays off, whatever the cells, route and tiers say (as before)', async () => {
+      const { clock, body, giveUp, progress } = await setup(false);
+      expect(giveUp()).toBeNull();
+      clock.t += 10 * NO_PROGRESS_MS;
+      expect(giveUp()).toBeNull();
+      body.cell += 1; progress.tierStarts = 3; progress.routeLeftM = 10;
+      clock.t += 10 * NO_PROGRESS_MS;
+      expect(giveUp()).toBeNull();
+    });
   });
 
   it('the watch is for indoor walks only, and every walk starts a fresh one', async () => {
