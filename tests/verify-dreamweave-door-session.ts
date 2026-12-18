@@ -478,6 +478,23 @@ describe('DoorSession (fake timers)', () => {
       expect(session.live).toBe(false);
     });
 
+    it('the engine\'s FRESH session ends by a release (the door had ended earlier by idle): the next door login still waits ACE_RELEASE_MS from that release (S4 review 2)', async () => {
+      const { inner, session } = setup();
+      await done(session.signIn(SIGN));
+      await vi.advanceTimersByTimeAsync(DOOR_IDLE_CAP_MS + 1000); // the door's own session ended by idle: its flags are clear, its end is old
+      expect(session.live).toBe(false);
+      const conn = session.connection!;
+      conn.connect('lanternrunner', 'pw-one'); // the engine logs in fresh on the shared connection
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(inner.connects).toHaveLength(2);
+      conn.releaseToDoor({ keep: false }); // the engine leaves: the session it had ends NOW
+      const left = inner.disconnectAt[inner.disconnectAt.length - 1];
+      await vi.advanceTimersByTimeAsync(200); // a click on "create" a moment later
+      expect(await done(session.create(createOpts('Soon')))).toMatchObject({ kind: 'created' });
+      expect(inner.connects).toHaveLength(3);
+      expect(inner.connects[2].at - left).toBeGreaterThanOrEqual(ACE_RELEASE_MS);
+    });
+
     it('while the engine owns the session the cap does not end it (S4: the engine plays on it)', async () => {
       const { inner, session, ends } = setup();
       await done(session.signIn(SIGN));

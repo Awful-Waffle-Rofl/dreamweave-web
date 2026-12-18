@@ -9226,7 +9226,7 @@ async function main() {
   // The URL this login is for (trace-tagged, as the engine's own connection would be): adoption compares it with the session's world.
   doorConnection?.setUrl(preworldReporter?.tagUrl(connectUrl) ?? connectUrl);
   if (doorConnection) doorConnection.loginProfile = loginCase.profile(activeEra.login); // as createNetConnection's own would: a fresh login, or the profile adoption is checked against
-  const { connection: aceConnection, inWorker: netInWorker }: { connection: NetConnection; inWorker: boolean } = doorConnection ? { connection: doorConnection, inWorker: true } : createNetConnection(preworldReporter?.tagUrl(connectUrl) ?? connectUrl, {
+  const { connection: aceConnection, inWorker: netInWorker }: { connection: NetConnection; inWorker: boolean | null } = doorConnection ? { connection: doorConnection, inWorker: null } : createNetConnection(preworldReporter?.tagUrl(connectUrl) ?? connectUrl, {
     search: window.location.search,
     loginProfile: loginCase.profile(activeEra.login),
     eventDiag: diagOn, // DreamWeave fork: off, the worker's diagnostics ride its 250 ms snapshot, not every message
@@ -9241,7 +9241,7 @@ async function main() {
     const w = loginWireCredentials(aceAccount, acePassword, { passwordCase: loginCase.current });
     return { world: connectUrl, account: w.account, password: w.password };
   };
-  console.log(`[AC] network connection: ${netInWorker ? 'worker' : 'page'}`);
+  console.log(`[AC] network connection: ${netInWorker === null ? 'shared with the front door' : netInWorker ? 'worker' : 'page'}`);
   // Every connect attempt (page load, launcher ENTER, relaunch, resume) starts a fresh pre-world session for the
   // reporter: a socket that never opens must not inherit the last session's character list (screen="char-select").
   // UX.chargen-resume — whether THIS session reached its character list, whichever socket carries it (SessionLiveness.ts).

@@ -962,3 +962,127 @@ describe('DoorConnection: dispose, retry budget, and a late close (S4)', () => {
     expect(seen).toEqual([true, false]);
   });
 });
+
+describe('DoorConnection: a leave still delivers the engine its own disconnected (S4 review 1)', () => {
+  const adopted = async () => {
+    const r = rig();
+    r.dc.door().connect('aerin', 'pw');
+    loginUpToSelect(r.inner);
+    r.dc.connect('aerin', 'pw');
+    await tick();
+    r.engine.length = 0;
+    r.door.length = 0;
+    return r;
+  };
+
+  it('keep:false after an adoption: the engine gets exactly one deliberate disconnected, the door none from it, even when the real late close arrives too', async () => {
+    const { inner, dc, door, engine } = await adopted();
+    dc.releaseToDoor({ keep: false });
+    expect(engine).toEqual([]); // not synchronous: it lands after the leave finishes
+    await tick();
+    expect(engine).toEqual([{ type: 'disconnected', everOpened: true, deliberate: true, endCause: 'local' }]);
+    expect(door).toEqual([]);
+    inner.flushClose(); // the connection's own late report: the door's now, never the engine's
+    await tick();
+    expect(engine).toHaveLength(1);
+    expect(types(door)).toEqual(['disconnected']);
+  });
+
+  it('keep:true delivers the engine nothing', async () => {
+    const { dc, door, engine } = await adopted();
+    dc.releaseToDoor({ keep: true });
+    await tick();
+    await tick();
+    expect(engine).toEqual([]);
+    expect(door).toEqual([]);
+  });
+
+  it('a session the engine already saw end (a real disconnected) is not ended a second time by a later leave', async () => {
+    const { inner, dc, engine } = await adopted();
+    inner.emit({ type: 'disconnected', everOpened: true, deliberate: false });
+    expect(types(engine)).toEqual(['disconnected']);
+    dc.releaseToDoor({ keep: false });
+    await tick();
+    expect(types(engine)).toEqual(['disconnected']);
+  });
+
+  it('a release while the door owns the session (nothing of the engine is open) delivers the engine nothing', async () => {
+    const { inner, dc, engine } = rig();
+    dc.door().connect('aerin', 'pw');
+    loginUpToSelect(inner);
+    dc.releaseToDoor({ keep: false });
+    await tick();
+    expect(engine).toEqual([]);
+  });
+
+  it('the engine connecting again before the synthetic end lands is not told about the old session', async () => {
+    const { dc, engine } = await adopted();
+    dc.releaseToDoor({ keep: false });
+    dc.connect('aerin', 'pw');
+    await tick();
+    await tick();
+    expect(engine.filter((e) => e.type === 'disconnected')).toEqual([]);
+  });
+});
+
+describe('DoorConnection: a forwarded login over a live session waits out the release window (S4 review 3)', () => {
+  afterEach(() => { vi.useRealTimers(); });
+  const WINDOW = 3000;
+
+  it('live session, profile changed so it cannot be adopted: inner.disconnect now, inner.connect only after the window', () => {
+    vi.useFakeTimers();
+    const i = new FakeInner();
+    const c = new DoorConnection(i as unknown as NetConnection, { releaseMs: WINDOW });
+    c.door().connect('aerin', 'pw');
+    loginUpToSelect(i);
+    i.loginProfile = { ...EOR_LOGIN_PROFILE, clientVersion: '9999' };
+    expect(c.canAdopt('aerin', 'pw')).toBe(false);
+    c.connect('aerin', 'pw');
+    expect(i.calls).toEqual(['connect', 'disconnect']);
+    vi.advanceTimersByTime(WINDOW - 1);
+    expect(i.calls).toEqual(['connect', 'disconnect']);
+    vi.advanceTimersByTime(1);
+    expect(i.calls).toEqual(['connect', 'disconnect', 'connect']);
+    expect(i.connects[1]).toEqual(['aerin', 'pw']);
+  });
+
+  it('a resume after a real drop (nothing live) connects at once and keeps the retry budget', () => {
+    vi.useFakeTimers();
+    const i = new FakeInner();
+    const c = new DoorConnection(i as unknown as NetConnection, { releaseMs: WINDOW });
+    c.connect('aerin', 'pw');
+    i.emit({ type: 'connected' });
+    i.emit({ type: 'disconnected', everOpened: true, deliberate: false }); // the real drop: not live any more
+    c.connect('aerin', 'pw', { keepRetryBudget: true });
+    expect(i.calls).toEqual(['connect', 'connect']);
+    expect(i.connectOpts[1]).toEqual({ keepRetryBudget: true });
+  });
+
+  it('a first connect is never delayed', () => {
+    vi.useFakeTimers();
+    const i = new FakeInner();
+    const c = new DoorConnection(i as unknown as NetConnection, { releaseMs: WINDOW });
+    c.connect('aerin', 'pw');
+    expect(i.calls).toEqual(['connect']);
+  });
+
+  it('a disconnect, a release or a dispose inside the window cancels the pending login; a newer connect replaces it', () => {
+    vi.useFakeTimers();
+    const mk = () => {
+      const i = new FakeInner();
+      const c = new DoorConnection(i as unknown as NetConnection, { releaseMs: WINDOW });
+      c.door().connect('aerin', 'pw');
+      loginUpToSelect(i);
+      c.connect('aerin', 'OTHER'); // forwarded over the live session: waits
+      return { i, c };
+    };
+    const a = mk(); a.c.disconnect(); vi.advanceTimersByTime(WINDOW * 2);
+    expect(a.i.connects).toHaveLength(1);
+    const b = mk(); b.c.releaseToDoor({ keep: true }); vi.advanceTimersByTime(WINDOW * 2);
+    expect(b.i.connects).toHaveLength(1);
+    const d = mk(); d.c.dispose(); vi.advanceTimersByTime(WINDOW * 2);
+    expect(d.i.connects).toHaveLength(1);
+    const e = mk(); e.c.connect('aerin', 'THIRD'); vi.advanceTimersByTime(WINDOW * 2);
+    expect(e.i.connects.map((x) => x[1])).toEqual(['pw', 'THIRD']);
+  });
+});

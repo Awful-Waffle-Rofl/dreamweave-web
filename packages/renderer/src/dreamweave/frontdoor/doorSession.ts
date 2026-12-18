@@ -312,7 +312,7 @@ export class DoorSession implements DoorSessionPort {
   private ensureConnection(url: string): void {
     if (!this.conn) {
       const inner = (this.opts.makeConnection ?? defaultMakeConnection)(url);
-      this.conn = new DoorConnection(inner, { doorProfile: EOR_LOGIN_PROFILE });
+      this.conn = new DoorConnection(inner, { doorProfile: EOR_LOGIN_PROFILE, releaseMs: ACE_RELEASE_MS });
       this.view = this.conn.door();
       this.unsubRelease = this.conn.onRelease((o) => this.engineReleased(o));
       this.view.on(this.watch);
@@ -349,12 +349,12 @@ export class DoorSession implements DoorSessionPort {
    */
   private engineReleased(o: { keep: boolean }): void {
     if (o.keep) { this.armIdle(); return; }
-    const had = this.active || this.liveFlag;
     this.liveFlag = false;
     this.active = false;
     this.signed = null;
     this.stopIdle();
-    if (had) this.endedAt = this.now();
+    // The ENGINE's session just ended, whatever state the door's own flags were in (it may have ended by itself earlier).
+    this.endedAt = this.now();
   }
 
   /** The session is over, whoever ended it: flags cleared, the connection closed (CharacterLogOff + Disconnect). */

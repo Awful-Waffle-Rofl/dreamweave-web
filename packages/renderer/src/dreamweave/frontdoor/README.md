@@ -283,6 +283,11 @@ flag off it runs unchanged.
     and the next Play (or the re-list after `ACE_RELEASE_MS`) signs in fresh. `leaving()` stamps the release window only
     for a leave that disconnects. A failed Enter World on an adopted session takes this same route. `abandon()` (URL login,
     era reload) ends the door's session and drops the connection, so those paths log in fresh as before.
+  - A leave still delivers the engine its own `disconnected`: the release flips the owner at once, so the connection's real
+    (late) close goes to the door channel, and `releaseToDoor({ keep: false })` sends the engine ONE synthetic deliberate
+    `disconnected` (macrotask; none for keep:true, none if the engine already saw its session end). main.ts's end-of-session
+    cleanup (session event gate, DDD status, streaming hold, liveness, indicator) hangs on it. A forwarded login that replaces a
+    live session waits `releaseMs` (the ACE release window) after ending it; a resume after a real drop is not delayed.
   - The DDD interrogation was answered at the door's login with the pinned iterations (pins.ts `DAT_ITERATIONS`); the files
     flow only lets files with exactly those iterations through (localImport.ts, storedVersion.ts), so they equal the engine's
     own `totalIterations`. `eventDiag` is fixed when the worker is created, so the door's connection takes the engine's value

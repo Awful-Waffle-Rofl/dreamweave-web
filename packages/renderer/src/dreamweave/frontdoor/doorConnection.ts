@@ -42,6 +42,13 @@
  *  - the bridge URL is the same world: compared WITHOUT the `trace` query parameter. The engine tags its URL with the page's
  *    trace id (PreworldReporter.tagUrl) and the door, which runs before that reporter exists, does not; the tag is telemetry
  *    only, it never selects a world.
+ *
+ * INVARIANTS (S4)
+ *  - A leave still delivers the engine its own 'disconnected': releaseToDoor({keep:false}) hands the session over at once, so the
+ *    connection's real (late) deliberate 'disconnected' goes to the DOOR channel; the engine gets ONE synthetic deliberate
+ *    'disconnected' instead (main.ts's end-of-session cleanup hangs on it). keep:true delivers none: the session stays up.
+ *  - The engine's own connect() on a live session it must replace waits out the ACE release window before the new login
+ *    (constructor opts.releaseMs); a resume after a real drop does not (nothing is live then).
  */
 import {
   BinaryWriter, GameMessageOpcode, loginWireCredentials, parseCharacterList, encodeWindows1252, type CharacterListData, type CharacterCreateResponseData, type ConnectionEvent, type ConnectionListener,
@@ -185,14 +192,23 @@ export class DoorConnection implements NetConnection {
   private awaitingConnected = false;
   private disposed = false;
   private releaseListeners: Array<(o: { keep: boolean }) => void> = [];
+  /** The engine connect()ed and has not been told the session ended yet (a real or the synthetic 'disconnected'). */
+  private engineOpen = false;
+  /** The synthetic 'disconnected' a keep:false release owes the engine (see releaseToDoor). */
+  private endTimer: ReturnType<typeof setTimeout> | null = null;
+  /** A forwarded login waiting out the release window after the live session it replaces was ended. */
+  private connectTimer: ReturnType<typeof setTimeout> | null = null;
+  /** How long a forwarded login waits after ending a live session (0 = none). */
+  private readonly releaseMs: number;
   private readonly doorView: DoorView;
   private readonly innerListener: ConnectionListener = (e) => this.onInner(e);
   /** The profile the door logs in with: set on the connection before each of the DOOR's connects (the engine sets its own before its connects). */
   private readonly doorProfile: LoginProfile | null;
 
-  constructor(inner: NetConnection, opts: { doorProfile?: LoginProfile } = {}) {
+  constructor(inner: NetConnection, opts: { doorProfile?: LoginProfile; releaseMs?: number } = {}) {
     this.inner = inner;
     this.doorProfile = opts.doorProfile ?? null;
+    this.releaseMs = Math.max(0, opts.releaseMs ?? 0);
     inner.on(this.innerListener);
     const self = this;
     this.doorView = {
@@ -244,8 +260,20 @@ export class DoorConnection implements NetConnection {
    * CharacterList the server sends after a logoff reaches the door channel; keep=false also disconnects it.
    */
   releaseToDoor(opts: { keep: boolean }): void {
+    // The engine's session ends here for the engine: the inner's own deliberate 'disconnected' arrives later and, with the owner
+    // flipped, goes to the door. The engine is owed exactly one, so it gets a synthetic one (macrotask: after the leave finishes).
+    const owesEnd = opts.keep === false && this.owner_ === 'engine' && this.engineOpen;
+    this.engineOpen = false;
     this.owner_ = 'door';
     this.cancelReplay();
+    this.cancelEnd();
+    this.cancelConnect();
+    if (owesEnd) {
+      this.endTimer = setTimeout(() => {
+        this.endTimer = null;
+        fire(this.engineListeners, { type: 'disconnected', everOpened: true, deliberate: true, endCause: 'local' });
+      }, 0);
+    }
     // Told first (synchronously): the door's session object learns the session ended before anything of the door runs again.
     for (const fn of this.releaseListeners.slice()) { try { fn(opts); } catch (err) { console.error('[DoorConnection] release listener error:', err); } }
     // What was held back for the engine now belongs to the door.
@@ -264,6 +292,7 @@ export class DoorConnection implements NetConnection {
   /** Detach from the wrapped connection (the constructor's listener) and drop any pending replay. The session itself is left as it is; nothing is adopted after this. */
   dispose(): void {
     this.disposed = true;
+    this.cancelConnect();
     this.releaseListeners = [];
     this.inner.off(this.innerListener);
     this.cancelReplay();
@@ -286,6 +315,8 @@ export class DoorConnection implements NetConnection {
    */
   connect(account: string, password: string, opts?: { keepRetryBudget?: boolean }): void {
     this.owner_ = 'engine';
+    this.engineOpen = true;
+    this.cancelEnd(); // a leave's synthetic end must not land on the login that starts now
     this.cancelReplay();
     this.held = []; // a replay starts from a fresh snapshot; what an earlier, cancelled one held belongs to that window
     if (!this.canAdopt(account, password)) { this.forwardConnect(account, password, opts); return; }
@@ -330,6 +361,7 @@ export class DoorConnection implements NetConnection {
 
   /** Start a fresh login on the wrapped connection (the cache belongs to the old session). */
   private forwardConnect(account: string, password: string, opts?: { keepRetryBudget?: boolean }): void {
+    this.cancelConnect(); // a login still waiting out an earlier release window is replaced by this one
     // A session still up is ended properly first (CharacterLogOff + Disconnect), so ACE frees it instead of answering
     // this login with "account already logged on". Not on a first connect: nothing is live.
     const wasLive = this.live;
@@ -341,7 +373,10 @@ export class DoorConnection implements NetConnection {
     this.wire = loginWireCredentials(account, password, this.sessionProfile);
     this.awaitingConnected = true;
     // opts (the engine's keepRetryBudget) go through: a resume attempt shares one stale-session retry budget.
-    if (opts) this.inner.connect(account, password, opts); else this.inner.connect(account, password);
+    const go = (): void => { if (opts) this.inner.connect(account, password, opts); else this.inner.connect(account, password); };
+    // A live session just ended: ACE frees it ~2 s later and answers a login inside that window with "already logged on".
+    if (wasLive && this.releaseMs > 0) this.connectTimer = setTimeout(() => { this.connectTimer = null; go(); }, this.releaseMs);
+    else go();
   }
 
   /**
@@ -351,6 +386,7 @@ export class DoorConnection implements NetConnection {
    */
   private teardown(): void {
     this.cancelReplay();
+    this.cancelConnect();
     this.held = [];
     this.clearSession();
     this.inner.disconnect();
@@ -372,6 +408,14 @@ export class DoorConnection implements NetConnection {
   private logOffThrough(): void {
     this.atSelect = false;
     this.inner.sendCharacterLogOff();
+  }
+
+  private cancelEnd(): void {
+    if (this.endTimer !== null) { clearTimeout(this.endTimer); this.endTimer = null; }
+  }
+
+  private cancelConnect(): void {
+    if (this.connectTimer !== null) { clearTimeout(this.connectTimer); this.connectTimer = null; }
   }
 
   private cancelReplay(): void {
@@ -426,6 +470,7 @@ export class DoorConnection implements NetConnection {
     }
     if (this.owner_ === 'door') { fire(this.doorListeners, e); return; }
     if (this.replayTimer !== null) { this.held.push(e); return; }
+    if (e.type === 'disconnected') this.engineOpen = false; // the engine has been told: a later leave owes it nothing
     fire(this.engineListeners, e);
   }
 
