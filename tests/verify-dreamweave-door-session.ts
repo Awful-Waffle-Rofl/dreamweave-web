@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BinaryWriter, EOR_LOGIN_PROFILE, GameMessageOpcode, type ConnectionEvent, type ConnectionListener, type NetConnection,
 } from '@ac/network';
+import { CharacterError } from '@ac/shared';
 import { loadDomWindow } from './_harness/dom.js';
 
 const created = vi.hoisted(() => ({ n: 0 }));
@@ -90,6 +91,9 @@ class FakeInner {
   createsSeen: Uint8Array[] = [];
   characters: Array<{ id: number; name: string }>;
   accountName = 'lanternrunner';
+  slots = 11;
+  /** False = a CharacterCreate is never answered (the create times out), or is answered by the test itself. */
+  answerCreates = true;
   /** What the next CharacterCreate answers with. */
   nextCreate = { code: CREATE_RESPONSE.Ok as number, guid: 5000, name: 'Newbie' };
   /** Absent = the login succeeds. A function = the login's events instead (a refusal, silence). */
@@ -108,7 +112,7 @@ class FakeInner {
   }
   login(): void {
     this.emit({ type: 'connected' }); this.emit({ type: 'serverReached' }); this.emit({ type: 'handshakeComplete' });
-    this.emit({ type: 'characterList', data: charListBytes(this.characters, this.accountName) });
+    this.emit({ type: 'characterList', data: charListBytes(this.characters, this.accountName, this.slots) });
     this.emit(msg(GameMessageOpcode.DDD_EndDDD));
   }
   disconnect(): void {
@@ -127,6 +131,7 @@ class FakeInner {
       this.createsSeen.push(b);
       this.log.push('req:create');
       const r = { ...this.nextCreate };
+      if (!this.answerCreates) return;
       queueMicrotask(() => {
         this.log.push('reply:create');
         this.emit({ type: 'characterCreateResponse', data: { responseCode: r.code, characterGuid: r.guid, characterName: r.name } } as ConnectionEvent);
@@ -227,7 +232,7 @@ describe('DoorSession (fake timers)', () => {
       expect(session.live).toBe(true);
     });
 
-    it('a failed sign-in ends the session it opened; a create failure other than a refused name ends it too, and the next attempt signs in fresh', async () => {
+    it('a failed sign-in ends the session it opened; a create that gets no answer ends it too, and the next attempt signs in fresh', async () => {
       const { inner, session } = setup();
       inner.loginScript = (i) => { i.emit({ type: 'connected' }); i.emit(msg(GameMessageOpcode.AccountBoot, bootBody(PASSWORD_MISMATCH_BOOT_REASON))); };
       expect(await done(session.signIn(SIGN))).toEqual({ kind: 'failed', reason: 'credentials_refused' });
@@ -237,13 +242,53 @@ describe('DoorSession (fake timers)', () => {
       inner.loginScript = null;
       await done(session.signIn(SIGN));
       expect(inner.connects).toHaveLength(2);
-      inner.nextCreate = { code: CREATE_RESPONSE.Corrupt, guid: 0, name: '' };
-      expect(await done(session.create(createOpts('Bad')))).toMatchObject({ kind: 'failed', reason: 'rejected' });
+      inner.answerCreates = false; // the server never answers
+      expect(await done(session.create(createOpts('Silent')))).toMatchObject({ kind: 'failed', reason: 'timeout' });
       expect(session.live).toBe(false);
       expect(inner.disconnects).toBe(2);
+      inner.answerCreates = true;
       inner.nextCreate = { code: CREATE_RESPONSE.Ok, guid: 7, name: 'Good' };
       expect(await done(session.create(createOpts('Good')))).toMatchObject({ kind: 'created' });
       expect(inner.connects).toHaveLength(3);
+    });
+
+    it('a create the server answered with a refusal keeps the session: name taken or banned, a full account, rejected, heritage unavailable, database', async () => {
+      const { inner, session } = setup();
+      await done(session.signIn(SIGN));
+      const answers: Array<[number, unknown]> = [
+        [CREATE_RESPONSE.NameInUse, { kind: 'name_in_use' }], [CREATE_RESPONSE.NameBanned, { kind: 'name_banned' }],
+        [CREATE_RESPONSE.Corrupt, { kind: 'failed', reason: 'rejected' }], [CREATE_RESPONSE.Pending, { kind: 'failed', reason: 'heritage_unavailable' }],
+        [CREATE_RESPONSE.DatabaseDown, { kind: 'failed', reason: 'database' }],
+      ];
+      for (const [code, expected] of answers) {
+        inner.nextCreate = { code, guid: 0, name: '' };
+        expect(await done(session.create(createOpts('Nope'))), `code ${code}`).toMatchObject(expected as object);
+        expect(session.live, `code ${code}`).toBe(true);
+      }
+      inner.nextCreate = { code: CREATE_RESPONSE.Ok, guid: 8, name: 'Fine' };
+      expect(await done(session.create(createOpts('Fine')))).toMatchObject({ kind: 'created' });
+      expect(inner.connects).toHaveLength(1);
+      expect(inner.disconnects).toBe(0);
+
+      // A full account is refused before anything is sent: no_slot, and the session stays.
+      const full = setup();
+      full.inner.slots = 1;
+      await done(full.session.signIn(SIGN));
+      expect(await done(full.session.create(createOpts('Extra')))).toMatchObject({ kind: 'failed', reason: 'no_slot' });
+      expect(full.session.live).toBe(true);
+      expect(full.inner.createsSeen).toHaveLength(0);
+    });
+
+    it('a create that loses the link ends the session: unreachable and connection_lost alike', async () => {
+      const { inner, session, ends } = setup();
+      await done(session.signIn(SIGN));
+      inner.answerCreates = false;
+      const p = session.create(createOpts('Newbie'));
+      await vi.advanceTimersByTimeAsync(10);
+      inner.emit({ type: 'disconnected', everOpened: false, deliberate: false });
+      expect(await done(p)).toEqual({ kind: 'unreachable' });
+      expect(session.live).toBe(false);
+      expect(ends.map((e) => e.cause)).toEqual(['connection_lost']);
     });
   });
 
@@ -331,7 +376,9 @@ describe('DoorSession (fake timers)', () => {
 
   describe('a session that ends at the door: a banner, no login', () => {
     const cases: Array<[string, (i: FakeInner) => void, string, string | null]> = [
-      ['AccountBoot (a second tab took the account)', (i) => i.emit(msg(GameMessageOpcode.AccountBoot, bootBody(' because another login took the account'))), 'account_ended', TODO_COPY.accountInUse],
+      // A real second-tab login: ACE boots the old session with CharacterError.Logon after its login, then the socket closes (ACE AuthenticationHandler.cs:216).
+      ['a second tab took the account (CharacterError.Logon, then the close)', (i) => { i.emit({ type: 'error', characterError: CharacterError.Logon, loginRetryScheduled: false } as ConnectionEvent); i.emit({ type: 'disconnected', everOpened: true, deliberate: false }); }, 'account_ended', TODO_COPY.accountTakenElsewhere],
+      ['an admin boot (AccountBoot)', (i) => i.emit(msg(GameMessageOpcode.AccountBoot, bootBody(' because another login took the account'))), 'account_ended', TODO_COPY.accountInUse],
       ['a dropped socket (a server boot or restart)', (i) => i.emit({ type: 'disconnected', everOpened: true, deliberate: false }), 'connection_lost', doorBannerText(connectionLostText())],
       ['serverTimeout', (i) => i.emit({ type: 'serverTimeout' } as ConnectionEvent), 'connection_lost', doorBannerText(connectionLostText())],
       ['AccountBanned', (i) => i.emit(msg(GameMessageOpcode.AccountBanned)), 'banned', fill(TODO_COPY.signInFailed, { reason: TODO_COPY.reasons.banned })],
@@ -453,6 +500,27 @@ describe('DoorSession (fake timers)', () => {
       expect(inner.connects).toHaveLength(2);
     });
 
+    it('pagehide during a sign-in that is still waiting: the in-flight call ends quietly, queued work is dropped (no login after a bfcache restore), no end is reported', async () => {
+      const w = fakeWin();
+      const { inner, session, ends } = setup({}, { win: w.win });
+      inner.loginScript = () => { /* the server never answers */ };
+      const first = session.signIn(SIGN);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(inner.connects).toHaveLength(1);
+      const queued = session.refresh(SIGN); // behind the sign-in: would log in again the moment the page came back
+      w.handlers.get('pagehide')!();
+      const [a, b] = await Promise.all([done(first), done(queued)]);
+      expect(a).toEqual({ kind: 'unreachable' }); // the same quiet answer signOut gives, not a connection_lost failure
+      expect(b).toEqual({ kind: 'unreachable' });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(inner.connects).toHaveLength(1); // the queued refresh never connected
+      expect(ends).toEqual([]); // the session was never live: nothing to report
+      expect(session.live).toBe(false);
+      inner.loginScript = null;
+      await done(session.signIn(SIGN)); // work asked after the restore is unaffected
+      expect(inner.connects).toHaveLength(2);
+    });
+
     it('does nothing while the engine owns the session', async () => {
       const w = fakeWin();
       const { inner, session } = setup({}, { win: w.win });
@@ -482,13 +550,25 @@ const ticks = async (n = 8) => { for (let i = 0; i < n; i++) await tick(); };
 function recordingClock() {
   let t = 1_000_000;
   const sleeps: number[] = [];
-  return { clock: { now: () => t, sleep: async (ms: number) => { sleeps.push(ms); t += Math.max(0, ms); } }, sleeps, advance: (ms: number) => { t += ms; }, now: () => t };
+  // hold(below): a sleep shorter than `below` (the summaries gap, never the release wait) parks until releaseHeld().
+  let holdBelow = 0;
+  const held: Array<() => void> = [];
+  const sleep = async (ms: number): Promise<void> => {
+    sleeps.push(ms);
+    if (ms > 0 && ms < holdBelow) await new Promise<void>((r) => { held.push(r); });
+    t += Math.max(0, ms);
+  };
+  return {
+    clock: { now: () => t, sleep }, sleeps, advance: (ms: number) => { t += ms; }, now: () => t,
+    hold: (below: number) => { holdBelow = below; },
+    releaseHeld: () => { holdBelow = 0; for (const r of held.splice(0)) r(); },
+  };
 }
 
 const FIX = resolve(__dirname, 'fixtures/dreamweave-chargen');
 const CATALOG = (() => { const r = parseCatalog(JSON.parse(readFileSync(resolve(FIX, 'catalog-v1.json'), 'utf8'))); if (!r.ok) throw new Error(r.error); return r.catalog; })();
 
-async function doorRig(o: { chars?: Array<{ id: number; name: string }>; handoff?: FrontDoorHandoff } = {}) {
+async function doorRig(o: { chars?: Array<{ id: number; name: string }>; handoff?: FrontDoorHandoff; serverStatus?: NonNullable<Parameters<typeof mountFrontDoor>[0]['overrides']>['serverStatus'] } = {}) {
   setAccountBackend(memoryBackend());
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const win: any = await loadDomWindow({ innerWidth: 1920, innerHeight: 940 });
@@ -504,7 +584,7 @@ async function doorRig(o: { chars?: Array<{ id: number; name: string }>; handoff
     client: () => ({ start: () => new Promise(() => undefined), cancel: async () => ({ ok: true }), readState: async () => null, onProgress: () => () => undefined }) as unknown as FilesClientLike,
     onPlay: (slot, sess) => { plays.push({ guid: slot.guid, live: session.live, disconnects: inner.disconnects }); o.handoff?.onPlay(slot, sess); },
     overrides: {
-      doorSession: session, clock: ck.clock, serverStatus: null, prefill: async () => null,
+      doorSession: session, clock: ck.clock, serverStatus: o.serverStatus ?? null, prefill: async () => null,
       account: { server: 'dreamweave', bridgeUrl: URL, save: async () => undefined, getStored: async () => null, welcomeDelayMs: 0 },
       creator: {
         loadCatalog: async () => ({ ok: true as const, catalog: CATALOG }),
@@ -598,6 +678,41 @@ describe('the door on one session', () => {
     r.door.dispose();
   });
 
+  it('a second tab taking the account (the real wire: CharacterError.Logon, then the close) is one end with its own banner, not a server drop', async () => {
+    let current = 'online';
+    const timers: Array<() => void> = [];
+    const status = { url: 'https://dw.test/relay/status', fetch: async () => ({ status: 200, ok: true, json: async () => ({ server: current }) }), setTimeout: (fn: () => void) => { timers.push(fn); return timers.length; }, clearTimeout: () => undefined, now: () => Date.now(), visibility: { hidden: () => false, onChange: () => () => undefined } };
+    const r = await doorRig({ chars: [{ id: 1342177281, name: 'Aerin' }], serverStatus: status });
+    await formSignIn(r);
+    const ends: DoorEnd[] = [];
+    r.session.onEnd((e) => ends.push(e));
+    await ticks(4);
+
+    r.inner.emit({ type: 'error', characterError: CharacterError.Logon, loginRetryScheduled: false } as ConnectionEvent);
+    r.inner.emit({ type: 'disconnected', everOpened: true, deliberate: false });
+    await ticks(4);
+    expect(ends).toEqual([{ cause: 'account_ended', banner: TODO_COPY.accountTakenElsewhere }]); // exactly one end
+    expect(r.door.state().session!.notice).toBe(TODO_COPY.accountTakenElsewhere);
+    expect(r.door.state().session!.noticeKind).toBe('error');
+    expect(TODO_COPY.accountTakenElsewhere).not.toBe(TODO_COPY.accountInUse); // "Log out there" is wrong under latest-wins
+
+    // Not marked as a server drop: the server going away and coming back does not turn it into "The server is back".
+    current = 'offline'; timers.splice(0).forEach((f) => f()); await ticks(4);
+    current = 'online'; timers.splice(0).forEach((f) => f()); await ticks(4);
+    expect(r.door.state().session!.notice).toBe(TODO_COPY.accountTakenElsewhere);
+
+    // Control: the same sequence after a real drop IS swapped (so the check above can fail).
+    await r.door.refresh(); // signs in fresh
+    r.inner.emit({ type: 'disconnected', everOpened: true, deliberate: false });
+    await ticks(4);
+    expect(r.door.state().session!.notice).toBe(doorBannerText(connectionLostText()));
+    current = 'offline'; timers.splice(0).forEach((f) => f()); await ticks(4);
+    current = 'online'; timers.splice(0).forEach((f) => f()); await ticks(4);
+    expect(r.door.state().session!.notice).not.toBe(doorBannerText(connectionLostText()));
+    expect(r.door.state().session!.notice).not.toBeNull();
+    r.door.dispose();
+  });
+
   it('a dropped connection is the engine\'s lost-connection banner (advice cut), marked so "The server is back" can replace it', async () => {
     const r = await doorRig({ chars: [{ id: 1342177281, name: 'Aerin' }] });
     await formSignIn(r);
@@ -647,6 +762,104 @@ describe('the door on one session', () => {
     await ticks(6);
     expect(r.plays).toEqual([{ guid: 1342177281, live: false, disconnects: 1 }]);
     r.door.dispose();
+  });
+
+  describe('Play while the door is still working', () => {
+    const handoffRig = async () => {
+      const handoff = new FrontDoorHandoff({ setTimer: () => 0, clearTimer: () => undefined, perfNow: () => 0 });
+      const r = await doorRig({ chars: [{ id: 1342177281, name: 'Aerin' }], handoff });
+      handoff.attach(r.door);
+      r.door.markFilesReady();
+      await formSignIn(r);
+      return { r, handoff };
+    };
+    /** True once `p` has settled (a promise nobody awaits must still end: no pending promise left behind). */
+    const watch = (p: Promise<unknown>) => { const w = { settled: false }; void p.then(() => { w.settled = true; }, () => { w.settled = true; }); return w; };
+
+    it('(a) during a re-list sleeping in the summaries gap: no extra connect, no summaries sent after the end, the engine\'s login still goes after ACE_RELEASE_MS, nothing left pending', async () => {
+      const { r, handoff } = await handoffRig();
+      const asked = r.inner.summariesSeen.length + r.inner.summariesDropped;
+      r.ck.hold(ACE_RELEASE_MS);
+      const refreshed = watch(r.door.refresh());
+      await ticks(6);
+      expect(refreshed.settled).toBe(false); // asleep in the gap
+      r.ck.sleeps.length = 0;
+      const login = handoff.takeLogin()!;
+      const loginOut = watch(login);
+      q<HTMLButtonElement>(r, '.dwfs-play').click();
+      await ticks(12);
+      expect(r.plays).toEqual([{ guid: 1342177281, live: false, disconnects: 1 }]);
+      r.ck.releaseHeld(); // the gap sleep ends: the re-list must find a dead session and do nothing
+      await ticks(24);
+      expect(refreshed.settled).toBe(true);
+      expect(loginOut.settled).toBe(true);
+      expect(r.ck.sleeps.filter((ms) => ms >= ACE_RELEASE_MS)).toEqual([ACE_RELEASE_MS]); // one release wait for the engine's login
+      expect(r.inner.connects).toHaveLength(1);
+      expect(r.inner.summariesSeen.length + r.inner.summariesDropped).toBe(asked); // nothing was asked on the closed session
+      expect(r.inner.disconnects).toBe(1);
+      await r.door.idle();
+      r.door.dispose();
+    });
+
+    it('(b) with a create in flight: no extra connect, the create ends, the engine\'s login still goes after ACE_RELEASE_MS, nothing left pending', async () => {
+      const { r, handoff } = await handoffRig();
+      r.inner.answerCreates = false; // the create is sent and never answered
+      const creating = watch(r.session.create(createOpts('Slow')));
+      await ticks(6);
+      expect(r.inner.createsSeen).toHaveLength(1);
+      expect(creating.settled).toBe(false);
+      r.ck.sleeps.length = 0;
+      const login = handoff.takeLogin()!;
+      const loginOut = watch(login);
+      q<HTMLButtonElement>(r, '.dwfs-play').click();
+      await ticks(24);
+      expect(creating.settled).toBe(true);
+      expect(loginOut.settled).toBe(true);
+      expect(r.ck.sleeps).toContain(ACE_RELEASE_MS);
+      expect(r.plays).toEqual([{ guid: 1342177281, live: false, disconnects: 1 }]);
+      expect(r.inner.connects).toHaveLength(1);
+      expect(r.session.live).toBe(false);
+      r.door.dispose();
+    });
+
+    it('(c) during a sign-in on a connection that never answers: no extra connect, the sign-in ends, the engine\'s login still goes after ACE_RELEASE_MS, nothing left pending', async () => {
+      const { r, handoff } = await handoffRig();
+      r.inner.emit({ type: 'disconnected', everOpened: true, deliberate: false }); // the session ends at the door ...
+      await ticks(4);
+      r.inner.loginScript = () => { /* ... and the next login is never answered */ };
+      const signing = watch(r.door.refresh());
+      await ticks(10);
+      expect(r.inner.connects).toHaveLength(2);
+      expect(signing.settled).toBe(false);
+      r.ck.sleeps.length = 0;
+      const login = handoff.takeLogin()!;
+      const loginOut = watch(login);
+      q<HTMLButtonElement>(r, '.dwfs-play').click();
+      await ticks(24);
+      expect(signing.settled).toBe(true);
+      expect(loginOut.settled).toBe(true);
+      expect(r.ck.sleeps).toContain(ACE_RELEASE_MS);
+      expect(r.inner.connects).toHaveLength(2); // Play opened nothing
+      expect(r.session.live).toBe(false);
+      expect(r.inner.disconnects).toBe(2); // the hung sign-in was closed too
+      r.door.dispose();
+    });
+
+    it('Play, then resume({ engineEnded: true }) and a refresh: exactly one new connect, and no listeners left on the connection beyond the ones a live session has', async () => {
+      const { r } = await handoffRig();
+      const liveListeners = r.inner.listeners.length;
+      q<HTMLButtonElement>(r, '.dwfs-play').click();
+      await ticks(12);
+      expect(r.session.live).toBe(false);
+      expect(r.inner.listeners.length).toBe(liveListeners); // the connection is the one thing kept: the same watcher, nothing added
+      r.door.resume({ notice: null, engineEnded: true });
+      await r.door.refresh();
+      await ticks(12);
+      expect(r.inner.connects).toHaveLength(2); // exactly one new connect
+      expect(r.session.live).toBe(true);
+      expect(r.inner.listeners.length).toBe(liveListeners);
+      r.door.dispose();
+    });
   });
 
   it('signing out ends the session (CharacterLogOff + Disconnect) and a sign-in after it is a fresh connect', async () => {

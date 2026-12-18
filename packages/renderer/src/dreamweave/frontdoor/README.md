@@ -251,9 +251,10 @@ flag off it runs unchanged.
     own last end.
   - A re-list sends the summaries request at least `SUMMARIES_MIN_GAP_MS` (2.25 s) after the previous one: ACE drops a
     closer one without answering, so a refresh that is too early waits instead of being dropped.
-  - A session that ends at the door (server boot or restart, dropped socket, `serverTimeout`, AccountBoot because a second
-    tab took the account: the latest login wins, AccountBanned) is `onEnd` -> the select screen's banner (the lost-connection
-    text for a drop, `TODO_COPY.accountInUse` for a boot; a drop is marked for the "server is back" swap). Nothing logs
+  - A session that ends at the door (server boot or restart, dropped socket, `serverTimeout`, a second tab took the account
+    (ACE boots the old session with CharacterError.Logon: the latest login wins), an AccountBoot message, AccountBanned) is
+    `onEnd` -> the select screen's banner (the lost-connection text for a drop, `TODO_COPY.accountTakenElsewhere` for the
+    second tab, `TODO_COPY.accountInUse` for an AccountBoot; only a drop is marked for the "server is back" swap). Nothing logs
     in again by itself; the next action signs in fresh. The banner clears when the session is back.
   - 30 minutes with no door operation while the door owns the session, or pagehide, closes it quietly (no banner); the next
     action signs in fresh.

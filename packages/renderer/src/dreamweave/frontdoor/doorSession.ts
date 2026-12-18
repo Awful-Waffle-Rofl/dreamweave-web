@@ -23,8 +23,9 @@
  *  - the server went away (a boot, a restart, a dropped socket, serverTimeout): banner "The connection to the server has
  *    been lost!" (the engine's text, minus its advice: handoff.ts doorBannerText); frontDoor.ts marks it so the door's
  *    "The server is back" swap applies;
- *  - AccountBoot: ACE booted this session because the account logged in again elsewhere (a second tab: the latest login
- *    wins, ACE's account_login_boots_in_use): banner TODO_COPY.accountInUse, the door's existing account-in-use wording;
+ *  - a second tab (or window) took the account: ACE boots this session with CharacterError.Logon after the login (latest login
+ *    wins, ACE's account_login_boots_in_use), then closes it: banner TODO_COPY.accountTakenElsewhere, cause account_ended, NOT
+ *    marked as a server drop. An AccountBoot message (an admin or GDL boot) is the same cause with TODO_COPY.accountInUse;
  *  - AccountBanned: the sign-in failure line for a ban;
  *  - the idle cap (DOOR_IDLE_CAP_MS, 30 min with no door operation while the door owns the session): ends the session
  *    QUIETLY (no banner: nothing went wrong, the player simply sat there); the next action signs in fresh;
@@ -42,11 +43,12 @@ import {
   createConnection, EOR_LOGIN_PROFILE, GameMessageOpcode,
   type ConnectionEvent, type ConnectionListener, type NetConnection,
 } from '@ac/network';
+import { CharacterError } from '@ac/shared';
 import { createNetConnection } from '../../network/NetWorkerClient.js';
 import { connectionLostText } from '../../ui/ConnectionNotices.js';
 import {
   createOn, signInOn, summariesOn,
-  type CharacterSlot, type CreateOutcome, type HeadlessConnection, type HeadlessCreateOptions, type HeadlessListOptions, type ListOutcome, type SignedIn,
+  type CharacterSlot, type CreateOutcome, type FailureReason, type HeadlessConnection, type HeadlessCreateOptions, type HeadlessListOptions, type ListOutcome, type SignedIn,
 } from '../onboarding/headlessSession.js';
 import { TODO_COPY, fill } from './copy.js';
 import { DoorConnection, type DoorView } from './doorConnection.js';
@@ -106,6 +108,9 @@ function guarded<P>(fn: ((p: P) => void) | undefined): ((p: P) => void) | undefi
   return fn ? (p) => { try { fn(p); } catch (e) { console.error('[DreamWeave] a door phase callback threw', e); } } : undefined;
 }
 
+/** Create failures the server answered deterministically: the session is still good (createOn: no_slot before the send, the others from the response). */
+const KEEP_AFTER_CREATE_FAILURE: ReadonlySet<FailureReason> = new Set<FailureReason>(['no_slot', 'rejected', 'heritage_unavailable', 'database']);
+
 interface SignedState { username: string; password: string; url: string; info: SignedIn }
 
 export class DoorSession implements DoorSessionPort {
@@ -140,6 +145,8 @@ export class DoorSession implements DoorSessionPort {
    * The one connection, once a sign-in has built it (null before). S4's engine adopts this object: never build another
    * connection for the door.
    */
+  // S4: DoorConnection.canAdopt compares inner.bridgeUrl with the URL this session started on, and the engine's URL carries the
+  // ?trace= tag (preworldReporter.tagUrl) the door's does not, so an adoption would fall back to a fresh login: compare without it.
   get connection(): DoorConnection | null { return this.conn; }
 
   onEnd(fn: (end: DoorEnd) => void): () => void {
@@ -255,8 +262,10 @@ export class DoorSession implements DoorSessionPort {
     });
     if (ep !== this.epoch) return r; // signed out meanwhile: the session is already ended
     if (r.kind === 'created') this.noteCreated(s, r.name, r.guid);
-    // The character list the sign-in saw stays good after a refused name, so the next attempt reuses the session; anything else ends it.
-    if (r.kind === 'created' || r.kind === 'name_in_use' || r.kind === 'name_banned') this.armIdle();
+    // The server answered and the session is fine (a refused name, a full account, a rejected or unavailable create): the
+    // character list the sign-in saw stays good, so the next attempt reuses the session. Only a create that got no answer
+    // (timeout), a lost link and the unreachable family end it.
+    if (r.kind === 'created' || r.kind === 'name_in_use' || r.kind === 'name_banned' || (r.kind === 'failed' && KEEP_AFTER_CREATE_FAILURE.has(r.reason))) this.armIdle();
     else this.endSession();
     return r;
   }
@@ -316,9 +325,9 @@ export class DoorSession implements DoorSessionPort {
   }
 
   /** The session ended without the door asking: close it, tell the door. */
-  private endBy(cause: DoorEndCause): void {
+  private endBy(cause: DoorEndCause, banner?: string | null): void {
     this.endSession();
-    const end: DoorEnd = { cause, banner: this.bannerFor(cause) };
+    const end: DoorEnd = { cause, banner: banner !== undefined ? banner : this.bannerFor(cause) };
     for (const fn of [...this.endListeners]) { try { fn(end); } catch (e) { console.error('[DreamWeave] a door end listener threw', e); } }
   }
 
@@ -336,8 +345,14 @@ export class DoorSession implements DoorSessionPort {
     if (!this.liveFlag) return;
     if (e.type === 'message') {
       const op = (e.data as { opcode?: number } | undefined)?.opcode;
+      // An AccountBoot is a boot by an admin or by GDL; a second tab is the CharacterError below.
       if (op === GameMessageOpcode.AccountBoot) this.endBy('account_ended');
       else if (op === GameMessageOpcode.AccountBanned) this.endBy('banned');
+    } else if (e.type === 'error') {
+      // A real second-tab login: ACE boots this session with Terminate(AccountLoggedIn, CharacterError.Logon) [obs ACE
+      // origin/master AuthenticationHandler.cs:216]; ClientConnection emits it past login with no retry, then a plain close.
+      // Latest login wins, so the text says so (not a server drop, and nothing to log out of).
+      if (e.characterError === CharacterError.Logon) this.endBy('account_ended', TODO_COPY.accountTakenElsewhere);
     } else if (e.type === 'disconnected') {
       if (!e.deliberate) this.endBy('connection_lost');
     } else if (e.type === 'serverTimeout') this.endBy('connection_lost');
@@ -346,6 +361,9 @@ export class DoorSession implements DoorSessionPort {
   private pageHidden(): void {
     if (!this.active || this.conn?.owner !== 'door') return;
     const wasLive = this.liveFlag;
+    // As signOut(): queued work is dropped and the running core's result is discarded, so a page restored from the
+    // back/forward cache shows no "connection lost" from a session that ended because the page was hidden.
+    this.epoch++;
     this.endSession();
     this.abortCores();
     if (wasLive) for (const fn of [...this.endListeners]) { try { fn({ cause: 'page_hidden', banner: null }); } catch { /* the page is going away */ } }
