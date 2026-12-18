@@ -92,6 +92,8 @@ export interface AutoPlayDeps {
   gearNow?(): AutoGear;
   /** The status lines of the run going (AutoPlayHud setStatus); `[]` when auto-play is off. */
   status?(lines: string[]): void;
+  /** One trace line per turn-on phase (runtime, loadout and gear gather, weapon pick, engine start) and for a hold: how long each took. Agent test build only (main.ts); unset: none. */
+  trace?(text: string): void;
 }
 
 /** A Patrol route point for the ground markers: agent global metres (x east, z north); y is the height in metres, NaN when the ground's is wanted. */
@@ -159,6 +161,8 @@ export class AutoPlayController {
   private statusBase: string[] = [];
   private skipLine: string | null = null;
   private skipPolledAt = -Infinity;
+  /** The run going is held (pause): the engine is paused, and the run, its weapon pick and its quest rule are kept for `resume`. */
+  private held = false;
   /** The agent test build's quest-target rule (QuestTargetMatch): ANDed into the engage filter while set; cleared by every stop. Null: the engage rule alone. */
   private questMatch: QuestTargetMatch | null = null;
   /** Why the last run stopped (null: none yet, or a run has been asked for since); read by the agent test build's autoplay answer. */
@@ -181,6 +185,43 @@ export class AutoPlayController {
 
   /** Why the last run stopped, including a stop the engine caused (`died`) or a start refused (`no-weapon`, `thread`); null until a stop, and again once a new run is asked for. */
   get lastStopReason(): AutoStopReason | null { return this.lastStop; }
+
+  /** The run going is held. */
+  get isHeld(): boolean { return this.held; }
+
+  /**
+   * Holds the run going: the engine pauses (nothing new starts, the attack order is dropped), and the run keeps its loadout, weapon pick, quest rule and
+   * kill reports, so `resume` carries on with no new start. Agent test build (the strict fightLoot's loot): a stop and start gathered the loadout and the
+   * gear again and took about 6 s a kill. False when no run of ours is going. Anything that stops the run (any stop, a new start) ends the hold.
+   */
+  pause(): boolean {
+    const routine = this.deps.routine();
+    if (!this.running || !routine) return false;
+    if (this.held) return true;
+    let ok = false;
+    try { ok = routine.pause().ok; } catch { ok = false; }
+    if (!ok) return false;
+    // The pause cancelled the attack order (stopMoving): the resume orders it again, not waiting out the old one.
+    try { routine.forgetMacroAttack(); } catch { /* never throws into the caller */ }
+    this.held = true;
+    this.trace('hold: paused');
+    return true;
+  }
+
+  /** Carries on from `pause`. True when the run is going and not held after it (a run not held needs nothing); false when no run of ours is going. */
+  resume(): boolean {
+    const routine = this.deps.routine();
+    if (!this.running || !routine) return false;
+    if (!this.held) return true;
+    let ok = false;
+    try { ok = routine.resume().ok; } catch { ok = false; }
+    if (!ok) return false;
+    this.held = false;
+    this.trace('hold: resumed');
+    return true;
+  }
+
+  private trace(text: string): void { try { this.deps.trace?.(`[dwAutoplay] ${text}`); } catch { /* a listener never breaks the switch */ } }
 
   /** Whether a quest-target rule is set (agent test build); false once any stop has cleared it. */
   get hasQuestTarget(): boolean { return this.questMatch !== null; }
@@ -265,6 +306,7 @@ export class AutoPlayController {
   /** Starts the Nav-only run: the plan's route, no weapon (only the consumables, for vitals), combat module off, no hold (nothing is fought). */
   private beginNav(routine: RoutineEngine, plan: PatrolPlan, consumables: string[]): void {
     this.halt(routine);
+    this.held = false;
     this.wire(routine);
     this.reported.clear();
     this.pendingReports = [];
@@ -363,10 +405,15 @@ export class AutoPlayController {
     }
     let input: LoadoutInput;
     let gear: AutoGear | null;
+    const t0 = this.clock();
+    let tRuntime = t0;
     try {
       this.deps.startRuntime();
+      tRuntime = this.clock();
+      this.trace(`turn-on phase runtime: ${Math.round(tRuntime - t0)} ms`);
       const gearFor = this.deps.gear;
       [input, gear] = await Promise.all([this.deps.loadout(), gearFor ? gearFor.call(this.deps) : Promise.resolve(null)]);
+      this.trace(`turn-on phase gather (loadout${gearFor ? ' and gear' : ''}): ${Math.round(this.clock() - tRuntime)} ms`);
     } catch {
       if (gen === this.gen) this.stop('fault');
       return;
@@ -379,13 +426,17 @@ export class AutoPlayController {
       else { this.stop('player'); this.deps.say(AUTO_COPY.zoneUnknown); }
       return;
     }
+    const tPick = this.clock();
     const generated = generateLoadout(input);
     const choice = gear ? chooseWeapons(gear, input.skills) : null;
+    this.trace(`turn-on phase weapon pick: ${Math.round(this.clock() - tPick)} ms`);
     if (choice ? !choice.fightWith : !generated.items.length) { this.stop('no-weapon'); return; }
     const loadout = choice?.fightWith ? pinnedLoadout(generated, choice.fightWith) : generated;
     const routine = this.deps.routine();
     if (!routine) { this.stop('fault'); return; }
+    const tBegin = this.clock();
     this.begin(routine, { plan, input, loadout, choice, gear });
+    this.trace(`turn-on phase engine start: ${Math.round(this.clock() - tBegin)} ms; turn-on total ${Math.round(this.clock() - t0)} ms`);
   }
 
   private emitStatus(lines: string[]): void {
@@ -556,6 +607,7 @@ export class AutoPlayController {
   private halt(routine: RoutineEngine): void {
     if (!this.running) return;
     this.running = false;
+    this.held = false;
     this.run = null;
     this.clearRoute();
     this.stopping = true;
@@ -578,6 +630,7 @@ export class AutoPlayController {
       try { routine.forgetMacroAttack(); } catch { /* never throws into the caller */ }
     }
     this.running = false;
+    this.held = false;
     this.run = null;
     this.switchWanted = false;
     this.clearRoute();
@@ -635,7 +688,7 @@ export class AutoPlayController {
     this.wasTeleporting = frame.teleporting;
     this.pollRoute();
     this.pollSkip();
-    if (this.running && !rising) this.watchAmmo();
+    if (this.running && !this.held && !rising) this.watchAmmo();
     if (rising) { try { this.deps.teleported?.(); } catch { /* a listener never breaks the switch */ } }
     if (rising && (this.fight || this.patrol)) this.stop('teleport');
     if (this.portalLineSince !== null && this.clock() - this.portalLineSince >= PORTAL_LINE_WAIT_MS) this.flushPortalLine();
