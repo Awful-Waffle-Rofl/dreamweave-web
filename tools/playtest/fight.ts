@@ -17,6 +17,13 @@ export const FIGHT_OFF_RETRY_MS = 1000;
 export const FIGHT_SCENE_WAIT_MS = 10_000;
 /** Attack-only Auto Fight: nothing engaged for this long escalates to Attack plus Nav. */
 export const FIGHT_ENGAGE_MS = 20_000;
+/**
+ * "Engaged" before the escalation means progress, not selection: the fight target counts as engaged only while a blow landed (Auto Fight's count rose), its health
+ * changed, or it got a real step nearer (FIGHT_STUCK_NEAR_M) within this long (ms). A target that stays selected but shows none of these is unengaged, so the
+ * FIGHT_ENGAGE_MS escalation to Attack plus Nav fires (a target the engage filter refuses, e.g. for no line of fire, stays selected and was never fought).
+ * The blow count is read only at Auto Fight's start, its 10 s status call and the escalation, so a blow-only signal arrives at about 10 s granularity.
+ */
+export const FIGHT_PROGRESS_WINDOW_MS = 6000;
 /** After the escalation: nothing engaged for this long ends the fight with `nodropper`. */
 export const FIGHT_ESCALATED_ENGAGE_MS = 60_000;
 /**
@@ -53,37 +60,42 @@ export interface FightScene {
  */
 export class FightProgress {
   private since: number;
+  /** The last time any progress signal (a blow, a kill, a health change, a nearer step) was seen; the clock of `movedWithin`. */
+  private lastMove: number;
   private best = Number.POSITIVE_INFINITY;
   private health: number | undefined;
 
-  constructor(now: number) { this.since = now; }
+  constructor(now: number) { this.since = now; this.lastMove = now; }
 
   private blowsSeen = 0;
 
   /** Auto Fight's count of blows landed since its run began (ac_autoplay `blows`): a count that rose since the last one is progress, a fight that lands blows is not held. */
   blows(now: number, n: number | undefined): void {
     if (typeof n !== 'number') return;
-    if (n > this.blowsSeen) this.since = now;
+    if (n > this.blowsSeen) { this.since = now; this.lastMove = now; }
     this.blowsSeen = n;
   }
 
   /** A kill (new corpse, or Auto Fight's own count): the target is a new one. */
-  kill(now: number): void { this.since = now; this.best = Number.POSITIVE_INFINITY; this.health = undefined; }
+  kill(now: number): void { this.since = now; this.lastMove = now; this.best = Number.POSITIVE_INFINITY; this.health = undefined; }
 
   /** One poll: `engaged` is whether the fought creature is the selected target. */
   reading(now: number, engaged: boolean, sc: { targetDist?: number; targetHealth?: number }): void {
     if (!engaged) { this.since = now; this.best = Number.POSITIVE_INFINITY; this.health = undefined; return; }
     // Nothing to measure (the observe answer gave neither): no verdict, the old rules decide.
-    if (sc.targetHealth === undefined && sc.targetDist === undefined) { this.since = now; return; }
+    if (sc.targetHealth === undefined && sc.targetDist === undefined) { this.since = now; this.lastMove = now; return; }
     if (sc.targetHealth !== undefined) {
-      if (this.health !== undefined && sc.targetHealth !== this.health) this.since = now;
+      if (this.health !== undefined && sc.targetHealth !== this.health) { this.since = now; this.lastMove = now; }
       this.health = sc.targetHealth;
     }
     if (sc.targetDist !== undefined) {
-      if (sc.targetDist <= this.best - FIGHT_STUCK_NEAR_M) { this.best = sc.targetDist; this.since = now; }
+      if (sc.targetDist <= this.best - FIGHT_STUCK_NEAR_M) { this.best = sc.targetDist; this.since = now; this.lastMove = now; }
       else if (this.best === Number.POSITIVE_INFINITY) this.best = sc.targetDist;
     }
   }
+
+  /** Whether any progress signal (a blow, a kill, a health change, a nearer step) was seen within the last `windowMs`: the fight is being fought, not just selected. */
+  movedWithin(now: number, windowMs: number): boolean { return now - this.lastMove <= windowMs; }
 
   /** How long (ms) the fight has been engaged with no progress. */
   stuckMs(now: number): number { return now - this.since; }
