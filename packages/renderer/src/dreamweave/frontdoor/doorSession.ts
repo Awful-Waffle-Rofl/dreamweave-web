@@ -42,7 +42,7 @@
  * `connection` is the DoorConnection the engine adopts (handoff.ts takeConnection -> main.ts): never build another connection.
  */
 import {
-  createConnection, EOR_LOGIN_PROFILE, GameMessageOpcode,
+  createConnection, EOR_LOGIN_PROFILE, GameMessageOpcode, parseCharacterList,
   type ConnectionEvent, type ConnectionListener, type NetConnection,
 } from '@ac/network';
 import { CharacterError } from '@ac/shared';
@@ -67,8 +67,20 @@ export const DOOR_IDLE_CAP_MS = 30 * 60_000;
  */
 export const SUMMARIES_MIN_GAP_MS = 2_250;
 
-/** Why the session ended without the door asking for it. */
-export type DoorEndCause = 'connection_lost' | 'account_ended' | 'banned' | 'idle' | 'page_hidden';
+/**
+ * How long a kept session (a logoff, S5) waits for ACE's post-logoff CharacterList. ACE sends CharacterLogOff, CharacterList and
+ * ServerName back to back from one method (Session.SendFinalLogOffMessages, after the logout animation has played out: the
+ * engine only sees CharacterLogOff once that is over), with CheckCharactersForDeletion (a database pass) between the first two.
+ * So the list follows within a network round trip plus that pass; 5 s covers a slow database and a slow link, and is short
+ * enough that a session ACE never put back at select (shutdown in progress) is not left standing behind a stale list.
+ */
+export const LOGOFF_LIST_WAIT_MS = 5_000;
+
+/** Why the session ended without the door asking for it. `logoff_not_kept`: a kept session could not be handed back (no post-logoff list in time, or the door held no record of it). */
+export type DoorEndCause = 'connection_lost' | 'account_ended' | 'banned' | 'idle' | 'page_hidden' | 'logoff_not_kept';
+
+/** The account's characters as the post-logoff CharacterList reports them. */
+export interface DoorRelist { accountName: string; characters: CharacterSlot[]; slotCount: number }
 
 export interface DoorEnd {
   cause: DoorEndCause;
@@ -91,6 +103,8 @@ export interface DoorSessionPort {
   readonly connection?: DoorConnection | null;
   /** Called when the session ends without the door asking (see DoorEndCause). Returns an unsubscribe. */
   onEnd(fn: (end: DoorEnd) => void): () => void;
+  /** Called with the post-logoff CharacterList of a session the engine handed back kept (S5). Returns an unsubscribe. */
+  onRelist?(fn: (list: DoorRelist) => void): () => void;
 }
 
 export interface DoorSessionOptions {
@@ -99,6 +113,8 @@ export interface DoorSessionOptions {
   /** Where pagehide is heard (default: the page's window; null: nowhere). Test seam. */
   win?: Pick<Window, 'addEventListener' | 'removeEventListener'> | null;
   idleCapMs?: number;
+  /** How long a kept session waits for the post-logoff CharacterList (default LOGOFF_LIST_WAIT_MS). Test seam. */
+  listWaitMs?: number;
   /** The clock of the release wait and the summaries gap (default Date.now / setTimeout). Test seam; the idle cap's timer is always setTimeout. */
   clock?: { now(): number; sleep(ms: number): Promise<void> };
 }
@@ -141,6 +157,9 @@ export class DoorSession implements DoorSessionPort {
   private endedAt = Number.NEGATIVE_INFINITY;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly endListeners = new Set<(end: DoorEnd) => void>();
+  private readonly relistListeners = new Set<(list: DoorRelist) => void>();
+  /** A kept session is waiting for the post-logoff CharacterList (S5); the timer ends it when none comes. */
+  private listTimer: ReturnType<typeof setTimeout> | null = null;
   /** The listeners the running core registered through coreView(): signOut ends them at once instead of leaving them to their timeouts. */
   private readonly coreListeners = new Set<ConnectionListener>();
   private readonly idleCapMs: number;
@@ -165,6 +184,11 @@ export class DoorSession implements DoorSessionPort {
   onEnd(fn: (end: DoorEnd) => void): () => void {
     this.endListeners.add(fn);
     return () => { this.endListeners.delete(fn); };
+  }
+
+  onRelist(fn: (list: DoorRelist) => void): () => void {
+    this.relistListeners.add(fn);
+    return () => { this.relistListeners.delete(fn); };
   }
 
   // -- operations -------------------------------------------------------------------------------------------------
@@ -192,6 +216,7 @@ export class DoorSession implements DoorSessionPort {
   yieldToEngine(): boolean {
     this.epoch++;
     this.stopIdle();
+    this.stopListWait(); // the engine takes the session again: the list the door waited for is its business now
     // A sign-in still under way never reached the character list: nothing to adopt, and its socket must not outlive Play (the
     // engine logs in fresh, after the release wait counted from this end).
     const unfinished = this.active && !this.liveFlag;
@@ -213,6 +238,7 @@ export class DoorSession implements DoorSessionPort {
     this.signOut();
     this.win?.removeEventListener('pagehide', this.onPageHide);
     this.endListeners.clear();
+    this.relistListeners.clear();
     this.unsubRelease?.();
     this.conn?.dispose();
   }
@@ -345,10 +371,19 @@ export class DoorSession implements DoorSessionPort {
 
   /**
    * The engine handed the session back (DoorConnection.releaseToDoor). keep:false = it is over (the engine's leave ended it): the
-   * flags clear and the end is stamped, so a sign-in after it waits ACE_RELEASE_MS. keep:true = still up, the door owns it again.
+   * flags clear and the end is stamped, so a sign-in after it waits ACE_RELEASE_MS. keep:true = still up, the door owns it again
+   * (S5, a logoff): the idle cap re-arms and the session waits for ACE's post-logoff CharacterList (expectList).
    */
   private engineReleased(o: { keep: boolean }): void {
-    if (o.keep) { this.armIdle(); return; }
+    if (o.keep) {
+      // A session the door held no record of (it ended earlier and the engine logged in fresh on the connection) has no credentials
+      // here to re-list or re-adopt with: it ends, quietly, and the door lists the account again after the release wait.
+      if (!this.liveFlag || !this.signed) { this.active = true; this.endBy('logoff_not_kept'); return; }
+      this.armIdle();
+      this.expectList();
+      return;
+    }
+    this.stopListWait();
     this.liveFlag = false;
     this.active = false;
     this.signed = null;
@@ -357,8 +392,43 @@ export class DoorSession implements DoorSessionPort {
     this.endedAt = this.now();
   }
 
+  /**
+   * The post-logoff list: already cached (it arrived before the engine's leave ran), or awaited on the door channel for
+   * listWaitMs; none in time ends the session (the door never sits on a dead session behind a stale list).
+   */
+  private expectList(): void {
+    const conn = this.conn;
+    this.stopListWait();
+    if (conn?.session.atCharacterSelect) {
+      const cached = conn.cachedCharacterList();
+      if (cached) { this.applyList(cached); return; }
+    }
+    this.listTimer = setTimeout(() => {
+      this.listTimer = null;
+      if (this.liveFlag && this.conn?.owner === 'door') this.endBy('logoff_not_kept');
+    }, this.opts.listWaitMs ?? LOGOFF_LIST_WAIT_MS);
+  }
+
+  private stopListWait(): void {
+    if (this.listTimer !== null) { clearTimeout(this.listTimer); this.listTimer = null; }
+  }
+
+  /** The post-logoff list replaces the sign-in's: the door's select screen shows it (frontDoor then queues one summaries request on the live session for the levels and looks). */
+  private applyList(bytes: Uint8Array): void {
+    this.stopListWait();
+    const s = this.signed;
+    if (!s) return;
+    let list;
+    try { list = parseCharacterList(bytes); } catch (e) { console.error('[DreamWeave] the post-logoff character list did not parse', e); this.endBy('logoff_not_kept'); return; }
+    const characters: CharacterSlot[] = list.characters.map((c) => ({ guid: c.id, name: c.name, deleted: c.deleteTime !== 0 }));
+    s.info = { ...s.info, accountName: list.accountName, characters: characters.map((c) => ({ ...c })), slotCount: list.slotCount };
+    this.armIdle();
+    for (const fn of [...this.relistListeners]) { try { fn({ accountName: list.accountName, characters: characters.map((c) => ({ ...c })), slotCount: list.slotCount }); } catch (e) { console.error('[DreamWeave] a door relist listener threw', e); } }
+  }
+
   /** The session is over, whoever ended it: flags cleared, the connection closed (CharacterLogOff + Disconnect). */
   private endSession(): void {
+    this.stopListWait();
     const had = this.active || this.liveFlag;
     this.liveFlag = false;
     this.active = false;
@@ -388,6 +458,7 @@ export class DoorSession implements DoorSessionPort {
   /** The watcher: only a signed-in session is watched here (a sign-in or a create reports through its own core). */
   private onSessionEvent(e: ConnectionEvent): void {
     if (!this.liveFlag) return;
+    if (e.type === 'characterList' && this.listTimer !== null) { if (e.data instanceof Uint8Array) this.applyList(e.data); return; }
     if (e.type === 'message') {
       const op = (e.data as { opcode?: number } | undefined)?.opcode;
       // An AccountBoot is a boot by an admin or by GDL; a second tab is the CharacterError below.
