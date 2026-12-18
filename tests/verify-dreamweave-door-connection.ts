@@ -64,14 +64,27 @@ class FakeInner {
   disconnects = 0;
   sent: Uint8Array[] = [];
   logOffs = 0;
-  setUrl(): void { /* not under test */ }
-  connect(a: string, p: string): void { this.connects.push([a, p]); }
-  disconnect(): void { this.disconnects++; }
+  routinesRequests = 0;
+  bridgeTexts: string[] = [];
+  handovers = 0;
+  /** connect / disconnect in call order, for ordering assertions. */
+  calls: string[] = [];
+  /** Like ClientConnection: disconnect() closes the socket and its close is reported LATER (flushClose), unless a new connect() replaced the socket first. */
+  private closePending = false;
+  setUrl(url: string): void { this.bridgeUrl = url; }
+  connect(a: string, p: string): void { this.connects.push([a, p]); this.calls.push('connect'); this.closePending = false; }
+  disconnect(): void { this.disconnects++; this.calls.push('disconnect'); this.closePending = true; }
+  /** The socket's close arrives: 'disconnected' with deliberate: true (ClientConnection.handleSocketEnded). */
+  flushClose(): void {
+    if (!this.closePending) return;
+    this.closePending = false;
+    this.emit({ type: 'disconnected', everOpened: true, deliberate: true });
+  }
   sendMessage(b: Uint8Array): void { this.sent.push(b); }
   sendCharacterLogOff(): void { this.logOffs++; }
-  requestRoutinesGrant(): void { /* */ }
-  sendBridgeText(): void { /* */ }
-  handover(): void { /* */ }
+  requestRoutinesGrant(): void { this.routinesRequests++; }
+  sendBridgeText(t: string): void { this.bridgeTexts.push(t); }
+  handover(): void { this.handovers++; }
   async checkHealth(): Promise<never> { throw new Error('not under test'); }
   getLinkStatus(): never { throw new Error('not under test'); }
   getPacketLossPercentage(): number { return 0; }
@@ -445,13 +458,37 @@ describe('DoorConnection: handing the session back', () => {
     expect(types(door)).toEqual(['timeSync']);
   });
 
-  it('a disconnect() from the owner ends the session (the wrapped connection emits no event for its own disconnect)', () => {
+  it('a disconnect() from the owner ends the session at once, without waiting for the socket\'s own close report', () => {
     const { inner, dc } = rig();
     dc.door().connect('aerin', 'pw');
     loginUpToSelect(inner);
     dc.door().disconnect();
     expect(inner.disconnects).toBe(1);
     expect(dc.canAdopt('aerin', 'pw')).toBe(false);
+    expect(dc.session).toMatchObject({ live: false, pastLogin: false, atCharacterSelect: false });
+  });
+
+  it('the late deliberate \'disconnected\' that follows our own disconnect() reaches the current owner and leaves the state clean', () => {
+    const { inner, dc, door, engine } = rig();
+    dc.door().connect('aerin', 'pw');
+    loginUpToSelect(inner);
+    dc.connect('aerin', 'pw');
+    dc.releaseToDoor({ keep: false }); // engine gave up: the session ends, the door owns again
+    door.length = 0; engine.length = 0;
+    inner.flushClose();
+    expect(door).toEqual([{ type: 'disconnected', everOpened: true, deliberate: true }]);
+    expect(engine).toEqual([]);
+    expect(dc.session).toMatchObject({ live: false, pastLogin: false, atCharacterSelect: false });
+
+    // and when the engine ends it with its own disconnect(), the engine hears it
+    dc.door().connect('aerin', 'pw');
+    loginUpToSelect(inner);
+    dc.connect('aerin', 'pw');
+    dc.disconnect();
+    door.length = 0; engine.length = 0;
+    inner.flushClose();
+    expect(types(engine)).toEqual(['disconnected']);
+    expect(door).toEqual([]);
   });
 
   it('a disconnected event clears the cache and marks the session not live', () => {
@@ -476,7 +513,7 @@ describe('encodeCharacterList: the exact inverse of parseCharacterList', () => {
   }
 
   it('round trips every pad length of the name and account strings, and both flags', () => {
-    const chars = ['A', 'Ab', 'Abc', 'Abcd', 'Abcde', ''].map((name, i) => ({ id: 100 + i, name, deleteTime: i }));
+    const chars = ['A', 'Ab', 'Abc', 'Abcd', 'Abcde', '', 'M\u00fcller'].map((name, i) => ({ id: 100 + i, name, deleteTime: i }));
     for (const account of ['', 'a', 'ab', 'abc', 'abcd', 'abcde']) {
       for (const [turbine, throne] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
         const bytes = aceCharacterList(chars, account, 7, turbine, throne);
@@ -490,5 +527,238 @@ describe('encodeCharacterList: the exact inverse of parseCharacterList', () => {
     expect(list.characters[0].deleteTime).toBe(0x01020304);
     expect(list.useTurbineChat).toBe(true);
     expect(list.hasThroneOfDestiny).toBe(false);
+  });
+});
+
+describe('DoorConnection: what leaves character select', () => {
+  /** A door session at character select; returns the rig. */
+  function atSelect() {
+    const r = rig();
+    r.dc.door().connect('aerin', 'pw');
+    loginUpToSelect(r.inner);
+    expect(r.dc.session.atCharacterSelect).toBe(true);
+    return r;
+  }
+
+  for (const [name, op] of [
+    ['CharacterEnterWorldRequest (0xF7C8)', GameMessageOpcode.CharacterEnterWorldRequest],
+    ['CharacterEnterWorld (0xF657)', GameMessageOpcode.CharacterEnterWorld],
+    ['CharacterLogOff (0xF653)', GameMessageOpcode.CharacterLogOff],
+  ] as const) {
+    it(`sending ${name} leaves character select`, () => {
+      const { dc, inner } = atSelect();
+      dc.door().sendMessage(opcodeBytes(op));
+      expect(dc.session.atCharacterSelect).toBe(false);
+      expect(inner.sent).toHaveLength(1);
+    });
+  }
+
+  it('an unrelated opcode does not leave character select', () => {
+    const { dc } = atSelect();
+    dc.door().sendMessage(opcodeBytes(0x1234));
+    expect(dc.session.atCharacterSelect).toBe(true);
+  });
+
+  it('the opcode is read at the array\'s own byteOffset, not the start of its buffer', () => {
+    const { dc, inner } = atSelect();
+    const buf = new Uint8Array(12); // the first u32 of the BUFFER is 0: not an opcode
+    buf.set(opcodeBytes(GameMessageOpcode.CharacterEnterWorld), 4);
+    dc.door().sendMessage(buf.subarray(4, 8));
+    expect(dc.session.atCharacterSelect).toBe(false);
+    expect(inner.sent).toHaveLength(1);
+  });
+
+  it('a send shorter than an opcode is passed on and does not throw', () => {
+    const { dc, inner } = atSelect();
+    dc.door().sendMessage(Uint8Array.from([1, 2]));
+    expect(dc.session.atCharacterSelect).toBe(true);
+    expect(inner.sent).toHaveLength(1);
+  });
+
+  it('the enterWorldReady event leaves character select', () => {
+    const { dc, inner } = atSelect();
+    inner.emit({ type: 'enterWorldReady' });
+    expect(dc.session.atCharacterSelect).toBe(false);
+  });
+
+  it('sendCharacterLogOff() leaves character select', () => {
+    const { dc, inner } = atSelect();
+    dc.door().sendCharacterLogOff();
+    expect(dc.session.atCharacterSelect).toBe(false);
+    expect(inner.logOffs).toBe(1);
+  });
+});
+
+describe('DoorConnection: the other gated calls', () => {
+  it('requestRoutinesGrant, sendBridgeText and handover are dropped from the engine view while the door owns, and pass for the owner', () => {
+    const { inner, dc } = rig();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    dc.requestRoutinesGrant(); dc.sendBridgeText('x'); dc.handover();
+    expect(inner.routinesRequests).toBe(0);
+    expect(inner.bridgeTexts).toEqual([]);
+    expect(inner.handovers).toBe(0);
+    expect(warn).toHaveBeenCalledTimes(3);
+
+    dc.connect('aerin', 'pw'); // the engine owns
+    dc.requestRoutinesGrant(); dc.sendBridgeText('x'); dc.handover();
+    expect(inner.routinesRequests).toBe(1);
+    expect(inner.bridgeTexts).toEqual(['x']);
+    expect(inner.handovers).toBe(1);
+    expect(warn).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('DoorConnection: a stale replay window does not leak (review F1)', () => {
+  it('events held for a replay that a forwarded connect cancelled never reach the door later', async () => {
+    const { inner, dc, door, engine } = rig();
+    dc.door().connect('aerin', 'pw');
+    loginUpToSelect(inner);
+    dc.connect('aerin', 'pw'); // adopt: the replay is pending
+    inner.emit({ type: 'timeSync', data: 77 }); // held behind it
+    dc.connect('aerin', 'OTHERPW'); // before the macrotask: a different password forwards a fresh login
+    expect(inner.connects).toHaveLength(2);
+    await tick();
+    expect(engine).toEqual([]); // the cancelled replay delivered nothing
+    inner.emit({ type: 'connected' });
+    inner.emit({ type: 'characterList', data: aceCharacterList(LIST_1) });
+    door.length = 0;
+    dc.releaseToDoor({ keep: true });
+    expect(door).toEqual([]);
+  });
+
+  it('adopting twice before the first replay fires does not deliver the first window\'s events after the second replay', async () => {
+    const { inner, dc, engine } = rig();
+    dc.door().connect('aerin', 'pw');
+    loginUpToSelect(inner);
+    dc.connect('aerin', 'pw');
+    inner.emit({ type: 'timeSync', data: 1 });
+    dc.connect('aerin', 'pw');
+    await tick();
+    expect(types(engine)).toEqual([...REPLAY_EVENT_ORDER]);
+  });
+});
+
+describe('DoorConnection: adoption is for the same world (review F2)', () => {
+  it('a changed bridge URL is not adopted: a fresh login on the new URL', () => {
+    const { inner, dc } = rig();
+    inner.setUrl('ws://a');
+    dc.door().connect('aerin', 'pw');
+    loginUpToSelect(inner);
+    expect(dc.canAdopt('aerin', 'pw')).toBe(true);
+    inner.setUrl('ws://b'); // the engine points the connection at another world before it connects
+    expect(dc.canAdopt('aerin', 'pw')).toBe(false);
+    dc.connect('aerin', 'pw');
+    expect(inner.connects).toHaveLength(2);
+    expect(inner.bridgeUrl).toBe('ws://b');
+  });
+
+  it('the same URL set again is still adopted', () => {
+    const { inner, dc } = rig();
+    inner.setUrl('ws://a');
+    dc.door().connect('aerin', 'pw');
+    loginUpToSelect(inner);
+    inner.setUrl('ws://a');
+    dc.connect('aerin', 'pw');
+    expect(inner.connects).toHaveLength(1);
+  });
+
+  it('after a forwarded login on the new URL, the session is adoptable on that URL only', () => {
+    const { inner, dc } = rig();
+    inner.setUrl('ws://a');
+    dc.door().connect('aerin', 'pw');
+    loginUpToSelect(inner);
+    inner.setUrl('ws://b');
+    dc.connect('aerin', 'pw');
+    loginUpToSelect(inner);
+    expect(dc.canAdopt('aerin', 'pw')).toBe(true);
+    inner.setUrl('ws://a');
+    expect(dc.canAdopt('aerin', 'pw')).toBe(false);
+  });
+});
+
+describe('DoorConnection: a forwarded connect over a live session ends it first (review F3)', () => {
+  it('disconnects the old session before connecting the new one, in that order', () => {
+    const { inner, dc } = rig();
+    dc.door().connect('aerin', 'pw');
+    loginUpToSelect(inner);
+    dc.connect('aerin', 'OTHERPW');
+    expect(inner.calls).toEqual(['connect', 'disconnect', 'connect']);
+  });
+
+  it('the old socket\'s close, reported after the new connect, is not reported (the real connection swallows it): no stray disconnected', () => {
+    const { inner, dc, engine } = rig();
+    dc.door().connect('aerin', 'pw');
+    loginUpToSelect(inner);
+    dc.connect('talmor', 'pw');
+    inner.flushClose(); // nothing pending: connect() replaced the socket
+    expect(engine).toEqual([]);
+  });
+
+  it('a first connect, and a connect after the session died, do not disconnect', () => {
+    const { inner, dc } = rig();
+    dc.connect('aerin', 'pw');
+    expect(inner.calls).toEqual(['connect']);
+    inner.emit({ type: 'connected' });
+    inner.emit({ type: 'disconnected' });
+    dc.connect('aerin', 'pw');
+    expect(inner.calls).toEqual(['connect', 'connect']);
+  });
+
+  it('a different world (URL change) over a live session also disconnects first', () => {
+    const { inner, dc } = rig();
+    inner.setUrl('ws://a');
+    dc.door().connect('aerin', 'pw');
+    loginUpToSelect(inner);
+    inner.setUrl('ws://b');
+    dc.connect('aerin', 'pw');
+    expect(inner.calls).toEqual(['connect', 'disconnect', 'connect']);
+  });
+});
+
+describe('DoorConnection: disconnected during the replay window (review F6)', () => {
+  it('cancels the replay: the engine gets the disconnect and nothing of the login', async () => {
+    const { inner, dc, engine } = rig();
+    dc.door().connect('aerin', 'pw');
+    loginUpToSelect(inner);
+    dc.connect('aerin', 'pw');
+    inner.emit({ type: 'disconnected', deliberate: false });
+    expect(types(engine)).toEqual(['disconnected']);
+    await tick();
+    expect(types(engine)).toEqual(['disconnected']);
+    expect(dc.session).toMatchObject({ live: false, pastLogin: false, atCharacterSelect: false });
+  });
+
+  it('a listener that throws during the replay does not stop the rest of the replay or the held events', async () => {
+    const { inner, dc, engine } = rig();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    dc.door().connect('aerin', 'pw');
+    loginUpToSelect(inner);
+    dc.on(() => { throw new Error('boom'); });
+    dc.connect('aerin', 'pw');
+    inner.emit({ type: 'timeSync', data: 1 });
+    await tick();
+    expect(types(engine)).toEqual([...REPLAY_EVENT_ORDER, 'timeSync']);
+  });
+});
+
+describe('DoorConnection.dispose (review F7)', () => {
+  it('detaches from the wrapped connection: later inner events reach neither channel', async () => {
+    const { inner, dc, door, engine } = rig();
+    expect(inner.listeners).toHaveLength(1);
+    dc.dispose();
+    expect(inner.listeners).toHaveLength(0);
+    inner.emit({ type: 'timeSync' });
+    expect(door).toEqual([]);
+    expect(engine).toEqual([]);
+  });
+
+  it('drops a pending replay', async () => {
+    const { inner, dc, engine } = rig();
+    dc.door().connect('aerin', 'pw');
+    loginUpToSelect(inner);
+    dc.connect('aerin', 'pw');
+    dc.dispose();
+    await tick();
+    expect(engine).toEqual([]);
   });
 });

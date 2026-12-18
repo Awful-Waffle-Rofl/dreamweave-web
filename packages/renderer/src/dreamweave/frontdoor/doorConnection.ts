@@ -27,6 +27,9 @@
  * is live, past login, for the same account (and password), and sitting at character select, nothing is sent: the
  * cached events are replayed to the engine channel on a macrotask, so the engine sees the login it would have had.
  * Anything else forwards connect to the wrapped connection (a fresh login).
+ *
+ * NOT replayed (deferred to S3, the engine hand-off): `timeSync` and `charSelectNews` (the 1999 era's clock anchor and
+ * character-select news) are not cached, and the DDD interrogation answer used the dat iterations the door held at login.
  */
 import {
   BinaryWriter, GameMessageOpcode, loginWireCredentials, parseCharacterList, encodeWindows1252, type CharacterListData, type CharacterCreateResponseData, type ConnectionEvent, type ConnectionListener,
@@ -141,11 +144,14 @@ export class DoorConnection implements NetConnection {
   /** A replay is scheduled: live inner events for the engine wait behind it so the engine sees the login first. */
   private replayTimer: ReturnType<typeof setTimeout> | null = null;
   private held: ConnectionEvent[] = [];
+  /** The bridge URL the session was started on: an adoption must be for the same world. */
+  private sessionUrl: string | null = null;
   private readonly doorView: DoorView;
+  private readonly innerListener: ConnectionListener = (e) => this.onInner(e);
 
   constructor(inner: NetConnection) {
     this.inner = inner;
-    inner.on((e) => this.onInner(e));
+    inner.on(this.innerListener);
     const self = this;
     this.doorView = {
       get datIterations() { return self.inner.datIterations; },
@@ -175,10 +181,11 @@ export class DoorConnection implements NetConnection {
   /**
    * Whether engine connect(account, password) would adopt the session instead of logging in again: live, past login,
    * at character select, a cached CharacterList, and the same account (compared as it goes on the wire,
-   * retailLowercase, which is how ACE sees it) and password.
+   * retailLowercase, which is how ACE sees it) and password, on the same bridge URL (the world) the session was started on.
    */
   canAdopt(account: string, password: string): boolean {
     if (!this.live || !this.pastLogin || !this.atSelect || !this.cache.characterList || !this.wire) return false;
+    if (this.inner.bridgeUrl !== this.sessionUrl) return false;
     const w = loginWireCredentials(account, password, this.inner.loginProfile);
     return w.account === this.wire.account && w.password === this.wire.password;
   }
@@ -195,6 +202,13 @@ export class DoorConnection implements NetConnection {
     this.held = [];
     for (const e of held) fire(this.doorListeners, e);
     if (!opts.keep) this.teardown();
+  }
+
+  /** Detach from the wrapped connection (the constructor's listener) and drop any pending replay. The session itself is left as it is. */
+  dispose(): void {
+    this.inner.off(this.innerListener);
+    this.cancelReplay();
+    this.held = [];
   }
 
   // -- listener channels ------------------------------------------------------------------------------------------
@@ -214,6 +228,7 @@ export class DoorConnection implements NetConnection {
   connect(account: string, password: string): void {
     this.owner_ = 'engine';
     this.cancelReplay();
+    this.held = []; // a replay starts from a fresh snapshot; what an earlier, cancelled one held belongs to that window
     if (!this.canAdopt(account, password)) { this.forwardConnect(account, password); return; }
     const replay = this.snapshotReplay();
     this.replayTimer = setTimeout(() => {
@@ -256,13 +271,22 @@ export class DoorConnection implements NetConnection {
 
   /** Start a fresh login on the wrapped connection (the cache belongs to the old session). */
   private forwardConnect(account: string, password: string): void {
+    // A session still up is ended properly first (CharacterLogOff + Disconnect), so ACE frees it instead of answering
+    // this login with "account already logged on". Not on a first connect: nothing is live.
+    const wasLive = this.live;
     this.clearSession();
+    if (wasLive) this.inner.disconnect();
+    this.sessionUrl = this.inner.bridgeUrl;
     this.account = account;
     this.wire = loginWireCredentials(account, password, this.inner.loginProfile);
     this.inner.connect(account, password);
   }
 
-  /** End the session: a deliberate disconnect emits no further 'disconnected' we could learn it from. */
+  /**
+   * End the session now. The wrapped connection reports its own disconnect() later, when the socket's close arrives
+   * ('disconnected' with deliberate: true, ClientConnection.handleSocketEnded); that late event clears the (already
+   * clear) session again and goes to whoever owns the session then.
+   */
   private teardown(): void {
     this.cancelReplay();
     this.held = [];
@@ -272,6 +296,7 @@ export class DoorConnection implements NetConnection {
 
   private clearSession(): void {
     this.cache = {};
+    this.held = [];
     this.live = false;
     this.pastLogin = false;
     this.atSelect = false;
@@ -324,7 +349,12 @@ export class DoorConnection implements NetConnection {
       case 'playerCreate':
         this.atSelect = false;
         break;
-      case 'disconnected': this.clearSession(); break;
+      case 'disconnected':
+        // Mid-replay: the session is gone, so the login the replay would show is stale. Cancel it; the owner gets
+        // only the disconnect.
+        this.cancelReplay();
+        this.clearSession();
+        break;
       default: break;
     }
     if (this.owner_ === 'door') { fire(this.doorListeners, e); return; }
