@@ -16,10 +16,10 @@
  *  - `leaving(refusal)`: main.ts is leaving for the launcher; the refusal, if any, becomes the door's banner.
  *  - `holdsScreen()`: the door is up and the engine has no session (late events of the session just closed are dropped).
  *
- * S4: the engine does not log in again on Play. The door's one connection (a DoorConnection, doorConnection.ts) is attached
+ * The engine does not log in again on Play. The door's one connection (a DoorConnection, doorConnection.ts) is attached
  * (`attachSession`), main.ts takes it (`hookAdoptConnection`) as its own connection, and its connect() adopts the door's live
  * session: no release wait applies to a live session (`deliver`), and a leave that ends the session (`hookLeaveSession`) hands it
- * back to the door ended (`hookLeaveEnd`). S5: a logoff leave keeps the session instead (it is back at character select), and the door
+ * back to the door ended (`hookLeaveEnd`). A logoff leave keeps the session instead (it is back at character select), and the door
  * lists the account from ACE's post-logoff CharacterList with no re-list and no wait. Anything that is not an adoption (a session that ended, a different account) is the
  * fresh login of before, after the waits below.
  *
@@ -56,7 +56,7 @@ export interface HandoffDoor {
   resume(o: { notice: string | null; engineEnded?: boolean; cause?: NoticeCause }): void;
   /** List the signed-in account again (with summaries). */
   refresh(): Promise<void>;
-  /** Resolves when no headless session of the door is running and the last one is `ACE_RELEASE_MS` behind. */
+  /** Resolves when no door session operation is running and the last one is `ACE_RELEASE_MS` behind. */
   idle(): Promise<void>;
   dispose(): void;
   /** The door's one connection (null before its first sign-in); attach() hands it to attachSession. Absent: no session to adopt. */
@@ -134,7 +134,7 @@ export interface HandoffDeps {
   refreshDelayMs?: number;
   /** The gap between two ACE sessions of this account (ACE's termination window plus a margin). */
   releaseMs?: number;
-  /** What a leave does with the engine's session (default hookLeaveSession: a logoff keeps it, S5). Test seam. */
+  /** What a leave does with the engine's session (default hookLeaveSession: a logoff keeps it). Test seam. */
   leaveSession?: (why: string, h: LeaveSessionAsk) => 'keep' | 'disconnect';
 }
 
@@ -226,7 +226,7 @@ export class FrontDoorHandoff {
     if (!st.live || !st.pastLogin || !st.atCharacterSelect) return false;
     return login ? c.canAdopt(login.username, login.password) : true;
   }
-  /** The leave under way (leaving()) keeps the engine's session: hookLeaveSession said 'keep' (a logoff, S5). */
+  /** The leave under way (leaving()) keeps the engine's session: hookLeaveSession said 'keep' (a logoff). */
   leaveKeepsSession(): boolean { return this.sessionKept; }
   /** The engine holds the door's connection and its session is up and past login (in the world, or at character select): a logoff can keep it. */
   engineSessionLive(): boolean {
@@ -348,7 +348,7 @@ export class FrontDoorHandoff {
   /**
    * main.ts leaveForLauncher. 'old': no door, the old path. 'door': the door takes over (the refusal, if any, is its
    * banner). 'already': the door is up with no engine session, so this leave has nothing to do (no second runLauncher).
-   * `noRelist`: the door keeps its cached character list and its banner and starts no headless session by itself
+   * `noRelist`: the door keeps its cached character list and its banner and starts no session operation by itself
    * (the re-list would log the SAME account in again behind the player's back, booting another tab that took it and
    * overwriting the banner when the server is down); the player's Play still logs in fresh.
    */
@@ -386,7 +386,7 @@ export class FrontDoorHandoff {
 
   /**
    * `engineEnded`: an engine session existed and just ended (the door's next session waits ACE_RELEASE_MS after it). `kept`: the
-   * session stayed up (a logoff, S5): the door lists the account from the post-logoff CharacterList (DoorSession.onRelist), so no
+   * session stayed up (a logoff): the door lists the account from the post-logoff CharacterList (DoorSession.onRelist), so no
    * re-list is asked for and no wait follows.
    */
   private backToDoor(notice: string | null, engineEnded: boolean, kept = false): void {
@@ -415,7 +415,7 @@ export class FrontDoorHandoff {
 
   /**
    * Hand a pressed Play to a waiting runLauncher. A live session the engine can adopt (sessionAdoptable) needs no wait at all: no
-   * login follows, so there is nothing for ACE to release. Otherwise a fresh login follows: after the door's headless sessions and
+   * login follows, so there is nothing for ACE to release. Otherwise a fresh login follows: after the door's own session operations and
    * the last session this page ended (the engine's, when its leave disconnected it).
    */
   private deliver(): void {

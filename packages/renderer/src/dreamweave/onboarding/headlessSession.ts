@@ -1,10 +1,19 @@
 /**
  * DreamWeave onboarding (plan r2 step 8): create a character with no game files and no renderer.
  *
- * One session over the relay WebSocket, through webAC's own ClientConnection (createConnection, the one
- * construction site): login with the stored credentials -> CharacterList -> CharacterCreate -> its response ->
- * a clean Disconnect. Every attempt is its own session; a name the server refuses ends the session and the
- * creator asks for another name, which opens a new one.
+ * The session protocol of the front door's sign-in, create and re-list, over the relay WebSocket through webAC's own
+ * ClientConnection: login with the credentials -> CharacterList -> (summaries) -> CharacterCreate -> its response.
+ *
+ * Two layers live here:
+ *  - the CORES, signInOn / createOn / summariesOn: they drive a connection the caller owns and never connect or disconnect it
+ *    themselves (signInOn issues the connect it is handed). The mounted door uses these, on the door's one session
+ *    (frontdoor/doorSession.ts): one login serves sign-in, every create and every re-list, and the engine then enters the world on
+ *    it (frontdoor/README.md, "One ACE session per sign-in");
+ *  - the one-shot WRAPPERS, listCharactersHeadless and createCharacterHeadless: each builds its own connection, runs one core and
+ *    disconnects, so every call is a session of its own (a refused name ends the session and the next attempt opens a new one).
+ *    The mounted door calls neither. createCharacterHeadless is still the default `run` of the non-door creator (onboarding/submit.ts,
+ *    creatorUi.ts) and of frontdoor/creator/create.ts when no DoorSession runner is given; listCharactersHeadless has no production
+ *    caller left (onboarding/index.ts exports it) and is exercised by the tests (the golden and select-summaries ones).
  *
  * What ACE does on this path (origin/master, read for this step):
  *  - an unknown account name with a non-empty password is CREATED at login with that password, when Config.js
@@ -19,12 +28,11 @@
  *    (pins.ts DAT_ITERATIONS: the files the player is downloading) and waits for DDD_EndDDD before it creates,
  *    so a mismatch fails the attempt cleanly instead of racing the create.
  *
- * Reusable cores (S1): signInOn, createOn and summariesOn drive a connection the caller owns and never connect or disconnect
- * it. Rules for a long-lived caller: (1) calls on one connection must not overlap, one core at a time (never summariesOn
+ * Rules for a caller that keeps the connection (the door): (1) calls on one connection must not overlap, one core at a time (never summariesOn
  * during createOn or signInOn: each subscribes its own listener and would answer the other's events); (2) sign in with
  * awaitDdd:true and pass dddEnded:true to createOn (the outcome does not distinguish DDD_EndDDD from the dddMs fallback);
  * (3) the cores only listen while running, so between calls nothing watches the connection: keep your own 'disconnected'
- * listener. The two *Headless functions are the one-shot wrappers that own and disconnect their connection.
+ * listener.
  */
 import {
   BinaryReader, createConnection, parseCharacterList, GameMessageGroup, GameMessageOpcode, EOR_LOGIN_PROFILE,

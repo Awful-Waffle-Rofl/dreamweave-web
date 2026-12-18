@@ -756,7 +756,7 @@ export class PreworldReporter {
   }
 
   /**
-   * DreamWeave front door (S4): this attempt (connectAttempt, just before) adopts the door's live session instead of logging in. The
+   * DreamWeave front door: this attempt (connectAttempt, just before) adopts the door's live session instead of logging in. The
    * replayed 'connected' then must not start a login clock: the events that follow carry no sinceLoginMs rather than a ~0 ms login.
    */
   sessionAdopted(): void {
@@ -782,7 +782,8 @@ export class PreworldReporter {
     if (withStream) this.streamReportedOnCharList = true;
     let afterRefusal: AfterRefusal | null = null;
     try { afterRefusal = this.opts.loginRefusals?.accepted() ?? null; } catch { /* reporting must never throw */ }
-    this.report('char_list', { count: Math.max(0, Math.min(1000, Math.trunc(count))), ...(afterRefusal ? { afterRefusal } : {}) }, withStream);
+    // An adopted Play (the door's live session, sessionAdopted) says so in the token: no login happened, so no sinceLoginMs either.
+    this.report('char_list', { count: Math.max(0, Math.min(1000, Math.trunc(count))), ...(this.adopted ? { token: 'adopted' } : {}), ...(afterRefusal ? { afterRefusal } : {}) }, withStream); // privacy-scan: allow token=adopted
   }
 
   /** A CharacterGenerationVerificationResponse: Ok, or the refusal code with its string-table token (ID_Character_Err_*). */

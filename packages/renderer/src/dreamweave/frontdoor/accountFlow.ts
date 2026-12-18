@@ -1,7 +1,7 @@
 /**
  * DreamWeave front door: what "Continue" does on the account card.
  *
- * One headless login that ends after the CharacterList (onboarding/headlessSession.ts listCharactersHeadless),
+ * One login whose result is the CharacterList (the door's DoorSession.signIn, which keeps the session up; in tests onboarding/headlessSession.ts listCharactersHeadless),
  * mapped to the design's states. ACE creates an unknown account at its first login (AuthenticationHandler.DoLoginCore,
  * when AllowAutoAccountCreation and account_creation_enabled are on), so "new" and "returning" use the same call.
  *
@@ -29,7 +29,7 @@ export interface AccountFlowDeps {
   list(opts: HeadlessListOptions): Promise<ListOutcome>;
   /**
    * The re-list of the signed-in account (the select screen after the creator, the return from the world): on the door's live
-   * session when there is one (S3, doorSession.ts), otherwise the same as `list`. Absent = `list`.
+   * session when there is one (doorSession.ts), otherwise the same as `list`. Absent = `list`.
    */
   refresh?(opts: HeadlessListOptions): Promise<ListOutcome>;
   save(server: string, username: string, password: string): Promise<unknown>;

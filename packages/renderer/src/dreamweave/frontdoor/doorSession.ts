@@ -1,11 +1,11 @@
 /**
- * DreamWeave front door, step S3: the door's ONE ACE session.
+ * DreamWeave front door: the door's ONE ACE session.
  *
- * Sign-in, character create and the re-list (summaries) used to be a throwaway "headless" session each, and the engine
- * then logged in AGAIN on Play; every extra login raced ACE releasing the one before it. Retail keeps one session from
- * login to world. DoorSession owns the door's one connection (a DoorConnection, S2, around the same Worker-hosted
- * connection factory the engine uses) and runs the S1 cores (headlessSession.ts signInOn / createOn / summariesOn) on it:
- * one inner connect per sign-in, however many creates, re-lists and Back presses follow.
+ * Every extra login races ACE releasing the one before it, so sign-in, character create and the re-list (summaries) share one
+ * session, and the engine enters the world on it. DoorSession owns the door's one connection (a DoorConnection, around the same
+ * Worker-hosted connection factory the engine uses) and runs the cores (headlessSession.ts signInOn / createOn / summariesOn)
+ * on it: one inner connect per sign-in, however many creates, re-lists and Back presses follow. README.md ("One ACE session per
+ * sign-in") describes the whole life of the session.
  *
  * WHAT IT DOES
  *  - signIn(o): a fresh login (the one inner connect), CharacterList, summaries, DDD end (signInOn awaitDdd).
@@ -17,10 +17,10 @@
  *    session for the next attempt; any other failure ends it (the next attempt signs in fresh).
  *  - signOut(): ends the session (CharacterLogOff + Disconnect through DoorConnection) and bumps the epoch so results
  *    that arrive later are dropped.
- *  - yieldToEngine(): what Play does (S4): door work still queued or running is dropped, the SESSION stays up, and the engine
+ *  - yieldToEngine(): what Play does: door work still queued or running is dropped, the SESSION stays up, and the engine
  *    adopts it (DoorConnection.connect). When the engine hands the session back ended (DoorConnection.releaseToDoor keep:false),
  *    onRelease clears this object's flags, so the next sign-in is fresh and waits ACE_RELEASE_MS from that end.
- *  All of them run through ONE queue: the S1 cores must never overlap on a connection.
+ *  All of them run through ONE queue: the cores must never overlap on a connection.
  *
  * WHEN THE SESSION ENDS BY ITSELF (onEnd; none of these logs in again: the next user action signs in fresh)
  *  - the server went away (a boot, a restart, a dropped socket, serverTimeout): banner "The connection to the server has
@@ -68,7 +68,7 @@ export const DOOR_IDLE_CAP_MS = 30 * 60_000;
 export const SUMMARIES_MIN_GAP_MS = 2_250;
 
 /**
- * How long a kept session (a logoff, S5) waits for ACE's post-logoff CharacterList. ACE sends CharacterLogOff, CharacterList and
+ * How long a kept session (a logoff) waits for ACE's post-logoff CharacterList. ACE sends CharacterLogOff, CharacterList and
  * ServerName back to back from one method (Session.SendFinalLogOffMessages, after the logout animation has played out: the
  * engine only sees CharacterLogOff once that is over), with CheckCharactersForDeletion (a database pass) between the first two.
  * So the list follows within a network round trip plus that pass; 5 s covers a slow database and a slow link, and is short
@@ -103,7 +103,7 @@ export interface DoorSessionPort {
   readonly connection?: DoorConnection | null;
   /** Called when the session ends without the door asking (see DoorEndCause). Returns an unsubscribe. */
   onEnd(fn: (end: DoorEnd) => void): () => void;
-  /** Called with the post-logoff CharacterList of a session the engine handed back kept (S5). Returns an unsubscribe. */
+  /** Called with the post-logoff CharacterList of a session the engine handed back kept (a logoff). Returns an unsubscribe. */
   onRelist?(fn: (list: DoorRelist) => void): () => void;
 }
 
@@ -158,7 +158,7 @@ export class DoorSession implements DoorSessionPort {
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly endListeners = new Set<(end: DoorEnd) => void>();
   private readonly relistListeners = new Set<(list: DoorRelist) => void>();
-  /** A kept session is waiting for the post-logoff CharacterList (S5); the timer ends it when none comes. */
+  /** A kept session is waiting for the post-logoff CharacterList; the timer ends it when none comes. */
   private listTimer: ReturnType<typeof setTimeout> | null = null;
   /** The listeners the running core registered through coreView(): signOut ends them at once instead of leaving them to their timeouts. */
   private readonly coreListeners = new Set<ConnectionListener>();
@@ -209,7 +209,7 @@ export class DoorSession implements DoorSessionPort {
   }
 
   /**
-   * Play (S4): the engine takes the session. Work queued behind this call is skipped (stale epoch) and a core still running is
+   * Play: the engine takes the session. Work queued behind this call is skipped (stale epoch) and a core still running is
    * ended, as signOut() does, but a session that is signed in stays up and so does `live`. The idle cap stops (the engine owns it
    * now). A sign-in still under way is closed (returns true): only a session past its CharacterList can be adopted.
    */
@@ -347,7 +347,7 @@ export class DoorSession implements DoorSessionPort {
   }
 
   /**
-   * The view the S1 cores drive: the door view, with the listeners it hands out recorded so signOut() can end a core that is
+   * The view the cores drive: the door view, with the listeners it hands out recorded so signOut() can end a core that is
    * waiting on a connection that will not report (a login retry between two sockets reports nothing).
    */
   private coreView(): HeadlessConnection {
@@ -372,7 +372,7 @@ export class DoorSession implements DoorSessionPort {
   /**
    * The engine handed the session back (DoorConnection.releaseToDoor). keep:false = it is over (the engine's leave ended it): the
    * flags clear and the end is stamped, so a sign-in after it waits ACE_RELEASE_MS. keep:true = still up, the door owns it again
-   * (S5, a logoff): the idle cap re-arms and the session waits for ACE's post-logoff CharacterList (expectList).
+   * (a logoff): the idle cap re-arms and the session waits for ACE's post-logoff CharacterList (expectList).
    */
   private engineReleased(o: { keep: boolean }): void {
     if (o.keep) {
@@ -507,7 +507,7 @@ export class DoorSession implements DoorSessionPort {
     if (!this.liveFlag) return;
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null;
-      // Only while the door owns the session (S4: the engine owns it from Play to logout).
+      // Only while the door owns the session (the engine owns it from Play to logout).
       if (this.liveFlag && this.conn?.owner === 'door') this.endBy('idle');
     }, this.idleCapMs);
   }

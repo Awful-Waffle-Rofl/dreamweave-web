@@ -1007,6 +1007,7 @@ describe('S4: an adopted Play is not a 0 ms login', () => {
     h.r.characterList(1);
     expect(h.sent[0].body.outcome).toBe('char_list');
     expect(h.sent[0].body.sinceLoginMs).toBeNull();
+    expect(h.sent[0].body.token).toBe('adopted'); // the existing token field says it was an adoption
 
     // A fresh login through the same wiring (the session ended, the engine connects for real) is a login again.
     dc.releaseToDoor({ keep: false });
@@ -1015,5 +1016,6 @@ describe('S4: an adopted Play is not a 0 ms login', () => {
     h.clock.t += 900;
     h.r.characterList(1);
     expect(h.sent[1].body.sinceLoginMs).toBe(900);
+    expect(h.sent[1].body.token).toBeNull(); // a fresh login is not marked
   });
 });

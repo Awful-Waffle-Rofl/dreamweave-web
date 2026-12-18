@@ -46,7 +46,7 @@ export interface MountOptions {
   overrides?: Partial<Pick<FrontDoorDeps, 'files' | 'prefill' | 'creator' | 'selectPreview' | 'selection' | 'serverStatus' | 'clock'>> & {
     /** Any of the account flow's services; one left out is the real one (a `list` given here replaces the door session's sign-in, and its re-list with it). */
     account?: Partial<FrontDoorDeps['account']>;
-    /** The door's one ACE session (S3). Default: a new DoorSession, which builds its connection lazily, on the first sign-in. */
+    /** The door's one ACE session. Default: a new DoorSession, which builds its connection lazily, on the first sign-in. */
     doorSession?: DoorSession;
   };
 }
@@ -69,7 +69,7 @@ export function withDollProbe<D extends { debug: { frames(): number } }>(make: (
   };
 }
 
-/** The creator's Create on the door's one session (S3): createForSession with its session runner swapped for DoorSession.create. */
+/** The creator's Create on the door's one session: createForSession with its session runner swapped for DoorSession.create. */
 export function createOnDoorSession(doorSession: Pick<DoorSession, 'create'>, deps: { server: string; bridgeUrl: string }): (c: Creator, who: CreateCredentials) => Promise<CreateResult> {
   return (c, who) => createForSession(c, who, { server: deps.server, bridgeUrl: deps.bridgeUrl, run: (opts) => doorSession.create(opts) });
 }
@@ -97,7 +97,7 @@ export function mountFrontDoor(o: MountOptions): FrontDoor {
     w.history.replaceState(w.history.state, '', w.location.pathname + w.location.search);
   };
   const client = o.client ?? ((): FilesClientLike => (own ??= new GameFilesClient()));
-  // S3: sign-in, create and re-list share ONE session (and so one connection object, built on the first sign-in); S4's engine
+  // Sign-in, create and re-list share ONE session (and so one connection object, built on the first sign-in); the engine
   // adopts it on Play. Built here, so only a mounted door ever has one.
   const doorSession = o.overrides?.doorSession ?? new DoorSession();
   const door = createFrontDoor({

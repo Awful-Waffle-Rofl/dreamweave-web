@@ -1,5 +1,5 @@
 /**
- * DreamWeave front door, step S2: DoorConnection (frontdoor/doorConnection.ts), the one session shared by the door and the engine.
+ * DreamWeave front door: DoorConnection (frontdoor/doorConnection.ts), the one session shared by the door and the engine.
  *
  * The wrapped connection is a fake that records connect / disconnect / sendMessage and lets a test emit events as
  * ClientConnection does. The CharacterList fixtures are built here byte by byte in ACE's GameMessageCharacterList

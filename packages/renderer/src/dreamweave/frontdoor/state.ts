@@ -1,7 +1,7 @@
 /**
  * DreamWeave front door: the state every view renders from, and the tiny store that holds it.
  *
- * The shape is the contract later steps (creator, character select, hand-off) plug into: `view`, the signed-in
+ * The shape is the contract the views (creator, character select, hand-off) plug into: `view`, the signed-in
  * `session` (account name, the character slots the CharacterList returned, and the credential, in memory for this
  * tab), and `files` (the game-file state). Nothing here touches the DOM, the network or storage.
  */
