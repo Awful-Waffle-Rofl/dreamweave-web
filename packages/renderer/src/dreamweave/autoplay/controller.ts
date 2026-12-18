@@ -110,6 +110,12 @@ export const ROUTE_POLL_MS = 250;
  */
 export const PORTAL_LINE_WAIT_MS = 35_000;
 
+/**
+ * The longest a hold (pause) may last (ms). The strict runner holds for one loot, a few seconds; a hold nobody resumes (the runner died, a call was lost) would leave the
+ * character standing in a fight with the HUD showing Auto Fight on, so the controller stops the run itself, saying why in the trace.
+ */
+export const HOLD_MAX_MS = 120_000;
+
 /** How often the engine's skipped monster is read for the status line. */
 export const SKIP_POLL_MS = 1000;
 
@@ -163,6 +169,8 @@ export class AutoPlayController {
   private skipPolledAt = -Infinity;
   /** The run going is held (pause): the engine is paused, and the run, its weapon pick and its quest rule are kept for `resume`. */
   private held = false;
+  /** When the hold began (the controller's clock), for HOLD_MAX_MS. */
+  private heldAt = 0;
   /** The agent test build's quest-target rule (QuestTargetMatch): ANDed into the engage filter while set; cleared by every stop. Null: the engage rule alone. */
   private questMatch: QuestTargetMatch | null = null;
   /** Why the last run stopped (null: none yet, or a run has been asked for since); read by the agent test build's autoplay answer. */
@@ -198,12 +206,15 @@ export class AutoPlayController {
     const routine = this.deps.routine();
     if (!this.running || !routine) return false;
     if (this.held) return true;
+    // A start or a switch is being handled (its gather awaited): it replaces the run when it lands, and a hold now would be dropped by it.
+    if (this.inFlight > 0) return false;
     let ok = false;
     try { ok = routine.pause().ok; } catch { ok = false; }
     if (!ok) return false;
     // The pause cancelled the attack order (stopMoving): the resume orders it again, not waiting out the old one.
     try { routine.forgetMacroAttack(); } catch { /* never throws into the caller */ }
     this.held = true;
+    this.heldAt = this.clock();
     this.trace('hold: paused');
     return true;
   }
@@ -249,6 +260,8 @@ export class AutoPlayController {
     const quest = (): void => { if (questTarget !== undefined) this.questMatch = questTarget; };
     try {
       if (!attack && !nav) { this.stop('player'); return; }
+      // A start asked for while the run is held means run: the hold ends here (an Attack-only call on a run going would otherwise return untouched, leaving it paused).
+      if (this.held) this.resume();
       this.lastStop = null;
       quest();
       const navOnlyNow = this.patrol && !this.fight;
@@ -688,6 +701,10 @@ export class AutoPlayController {
     this.wasTeleporting = frame.teleporting;
     this.pollRoute();
     this.pollSkip();
+    if (this.held && this.clock() - this.heldAt > HOLD_MAX_MS) {
+      this.trace(`hold: held for ${Math.round((this.clock() - this.heldAt) / 1000)} s with no resume (limit ${HOLD_MAX_MS / 1000} s); stopping the run`);
+      this.stop('fault');
+    }
     if (this.running && !this.held && !rising) this.watchAmmo();
     if (rising) { try { this.deps.teleported?.(); } catch { /* a listener never breaks the switch */ } }
     if (rising && (this.fight || this.patrol)) this.stop('teleport');

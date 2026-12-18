@@ -97,7 +97,7 @@ export const doorOpenIn = (o: { nearby?: Array<{ guid: number; open?: boolean }>
 };
 
 /** ac_autoplay's output as the AgentPort answer: `ok` follows the tool (a refused start, an unreachable page), the rest is the page's own `data`. */
-export const autoplayAnswer = (o: { text: string; isError?: boolean; data?: Record<string, unknown> }): { ok: boolean; stopReason?: string; targetDied?: number; blows?: number; held?: boolean; message?: string } => {
+export const autoplayAnswer = (o: { text: string; isError?: boolean; data?: Record<string, unknown> }): { ok: boolean; stopReason?: string; targetDied?: number; blows?: number; held?: boolean; unsupported?: boolean; message?: string } => {
   const d = o.data ?? {};
   return {
     ok: !o.isError && d.ok !== false,
@@ -105,6 +105,7 @@ export const autoplayAnswer = (o: { text: string; isError?: boolean; data?: Reco
     ...(typeof d.targetDied === 'number' ? { targetDied: d.targetDied } : {}),
     ...(typeof d.blows === 'number' ? { blows: d.blows } : {}),
     ...(typeof d.held === 'boolean' ? { held: d.held } : {}),
+    ...(d.unsupported === true ? { unsupported: true } : {}),
     message: o.text,
   };
 };

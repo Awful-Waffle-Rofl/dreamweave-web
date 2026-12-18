@@ -14,6 +14,12 @@ export const FIGHT_POLL_MS = 2000;
  * (Auto Fight's status call every FIGHT_STATUS_MS, the page's blow count) keep their own cadence; this is only the cheap scene read.
  */
 export const FIGHT_CORPSE_POLL_MS = 500;
+/**
+ * Stop reasons on a refused hold (page `hold`) that end the step instead of being answered with a restart: the character left or lost the world (teleport, logout, thread)
+ * or the engine faulted, so starting Auto Fight again would fight somewhere else or hide the fault. `died` is the old rule. A `takeover`, a `player` stop or no reason is a
+ * run that went by itself and is started again.
+ */
+export const HOLD_FATAL_STOPS: ReadonlySet<string> = new Set(['died', 'teleport', 'logout', 'thread', 'fault']);
 /** Where one loot's time went (page ms; AgentApi.loot `phases`): the peace wait, the settle before the Use, the Use to the listing, the picks, the close. */
 export interface LootPhases {
   peaceMs: number;

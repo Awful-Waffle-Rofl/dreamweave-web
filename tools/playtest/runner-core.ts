@@ -59,9 +59,9 @@ export interface AgentPort {
   /**
    * Hold or carry on the Auto Fight run that is going (the ac_autoplay tool's `hold`), with no stop and no new start: the loadout and the weapon pick are not gathered again.
    * Optional: a port or page without it is answered with the full stop and start. `held` is true while the run is held; `ok: false` means no run is going to hold or resume
-   * (it stopped, or the page has no hold), and the caller starts it afresh.
+   * (it stopped, or a start is in flight), and the caller starts it afresh for that loot only; `unsupported: true` is a page that cannot hold at all (the caller stops asking).
    */
-  hold?(mode: 'pause' | 'resume'): Promise<{ ok: boolean; held?: boolean; stopReason?: string; targetDied?: number; blows?: number; message?: string }>;
+  hold?(mode: 'pause' | 'resume'): Promise<{ ok: boolean; held?: boolean; unsupported?: boolean; stopReason?: string; targetDied?: number; blows?: number; message?: string }>;
   /** Open the corpse or chest `container` (a guid) and take the items whose names match the regex `match` (the ac_loot tool); `taken` is the guids that reached the pack; `phases` is where the time went (AgentApi.loot). */
   loot(container: number, match: string): Promise<{ ok: boolean; taken?: number[]; message?: string; phases?: LootPhases }>;
   /**

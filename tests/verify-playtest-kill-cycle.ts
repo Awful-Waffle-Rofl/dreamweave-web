@@ -61,7 +61,7 @@ class World {
   recentChat = (): string[] => [];
 }
 
-type HoldAnswer = { ok: boolean; held?: boolean; stopReason?: string; targetDied?: number; message?: string };
+type HoldAnswer = { ok: boolean; held?: boolean; unsupported?: boolean; stopReason?: string; targetDied?: number; message?: string };
 
 /**
  * A fighter that kills a creature KILL_MS after its first swing and again every KILL_MS while the run goes and is not held; a (re)start costs START_MS to answer and
@@ -74,10 +74,15 @@ class Agent {
   corpses: Array<{ guid: number; at: number }> = [];
   /** The Nth corpse (1-based) carries the item. */
   dropsOn = 3;
-  /** Whether the page's hold works; false answers a refusal. */
+  /** Whether the page's hold works; false answers a refusal that is not "unsupported" (like "no run is going"). */
   holdWorks = true;
-  /** The run went by itself while held (a stop of its own): the resume is refused. */
+  /** The page cannot hold at all: the refusal says so (`unsupported`). */
+  holdUnsupported = false;
+  /** The run went by itself while held (a stop of its own): the resume is refused, with this stop reason. */
   dieWhileHeld = false;
+  heldStopReason: string | undefined = 'takeover';
+  /** The loot call throws this message. */
+  lootThrows: string | null = null;
   /** The phases the page's loot reports (undefined: a page without them). */
   phases: LootPhases | undefined = PHASES;
   lootReply = 'took 1: Academy Token';
@@ -134,11 +139,12 @@ class Agent {
   hold = async (mode: 'pause' | 'resume'): Promise<HoldAnswer> => {
     this.advance();
     this.log(`hold ${mode}`);
-    if (!this.holdWorks) return { ok: false, held: false, message: 'Auto Fight pause refused: this page cannot hold a run' };
+    if (this.holdUnsupported) return { ok: false, held: false, unsupported: true, message: `Auto Fight ${mode} refused: this page cannot hold a run` };
+    if (!this.holdWorks) return { ok: false, held: false, message: `Auto Fight ${mode} refused: no run is going` };
     if (!this.running) return { ok: false, held: false, stopReason: 'player', targetDied: 0, message: `Auto Fight ${mode} refused: no run is going` };
     this.w.now += HOLD_MS;
     if (mode === 'pause') { this.held = true; return { ok: true, held: true, targetDied: this.died() }; }
-    if (this.dieWhileHeld) { this.running = false; this.held = false; this.nextKillAt = null; return { ok: false, held: false, stopReason: 'takeover', message: 'Auto Fight resume refused: no run is going (last stop: takeover)' }; }
+    if (this.dieWhileHeld) { this.running = false; this.held = false; this.nextKillAt = null; return { ok: false, held: false, ...(this.heldStopReason ? { stopReason: this.heldStopReason } : {}), message: `Auto Fight resume refused: no run is going (last stop: ${this.heldStopReason})` }; }
     this.held = false;
     this.nextKillAt = this.w.now + HOLD_TO_SWING_MS + KILL_MS;
     return { ok: true, held: false, targetDied: this.died() };
@@ -147,6 +153,7 @@ class Agent {
   loot = async (container: number, match: string): Promise<{ ok: boolean; taken?: number[]; message?: string; phases?: LootPhases }> => {
     this.log(`loot ${container} ${match}`);
     this.lootAt.set(container, this.w.now);
+    if (this.lootThrows) throw new Error(this.lootThrows);
     this.w.now += LOOT_MS;
     const n = this.corpses.findIndex((c) => c.guid === container) + 1;
     if (n === this.dropsOn) { this.w.inv.set(String(ITEM), 1); this.w.done.add('s0'); }
@@ -257,9 +264,9 @@ describe('fightLoot kill cycle: hold and resume instead of stop and start', () =
     expect(rec.steps[0].loots?.map((l) => l.mode)).toEqual(['restart', 'restart']);
   });
 
-  it('a page that refuses the hold: asked once, then the full stop and start for this and every later loot', async () => {
+  it('a page that says it cannot hold (unsupported): asked once, then the full stop and start for this and every later loot', async () => {
     const { agent, ports, logs } = rig();
-    agent.holdWorks = false;
+    agent.holdUnsupported = true;
     agent.dropsOn = 3;
     const rec = await runPlan(planOf([fightLoot(5)]), ports, OPTS);
     expect(rec.result).toBe('pass');
@@ -267,19 +274,86 @@ describe('fightLoot kill cycle: hold and resume instead of stop and start', () =
     expect(agent.calls.filter((c) => c === 'hold resume')).toHaveLength(0);
     expect(agent.calls.filter((c) => c === 'autoplay attack')).toHaveLength(3);
     expect(rec.steps[0].loots?.map((l) => l.mode)).toEqual(['restart', 'restart', 'restart']);
-    expect(logs.some((l) => /Auto Fight hold refused/.test(l))).toBe(true);
+    expect(logs.some((l) => /Auto Fight hold refused.*from here/.test(l))).toBe(true);
   });
 
-  it('a run that went while held (the resume is refused) is started again, and the fight goes on', async () => {
+  it('a refusal that is not "unsupported" (no run is going) takes the full stop and start for THAT loot only: the next loot asks for the hold again', async () => {
+    const { agent, ports, logs } = rig();
+    agent.holdWorks = false;
+    agent.dropsOn = 3;
+    const rec = await runPlan(planOf([fightLoot(5)]), ports, OPTS);
+    expect(rec.result).toBe('pass');
+    // Asked at every loot, refused every time, answered with the full path every time; never latched.
+    expect(agent.calls.filter((c) => c === 'hold pause')).toHaveLength(3);
+    expect(agent.calls.filter((c) => c === 'autoplay attack')).toHaveLength(3);
+    expect(rec.steps[0].loots?.map((l) => l.mode)).toEqual(['restart', 'restart', 'restart']);
+    expect(logs.filter((l) => /Auto Fight hold refused/.test(l) && /around this loot/.test(l))).toHaveLength(3);
+  });
+
+  it('a run that went while held (the resume is refused, takeover) is started again, and the NEXT loot holds again', async () => {
     const { agent, ports, logs } = rig();
     agent.dieWhileHeld = true;
     agent.dropsOn = 2;
     const rec = await runPlan(planOf([fightLoot(5)]), ports, OPTS);
     expect(rec.result).toBe('pass');
     const [c1, c2] = agent.corpses.map((c) => c.guid);
-    // The refused resume is answered with a start; from there the hold is not tried again (a run that went once may go again), so the next loot stops and starts.
-    expect(noStatus(agent.calls)).toEqual(['autoplay attack', 'hold pause', `loot ${c1} ^Academy Token$`, 'hold resume', 'autoplay attack', 'autoplay off', `loot ${c2} ^Academy Token$`, 'autoplay off']);
+    // The refused resume is answered with a start, which re-arms the hold: the second loot pauses by hold, not by stop. (A latch on the first refusal gives `autoplay off` here.)
+    expect(noStatus(agent.calls)).toEqual(['autoplay attack', 'hold pause', `loot ${c1} ^Academy Token$`, 'hold resume', 'autoplay attack', 'hold pause', `loot ${c2} ^Academy Token$`, 'autoplay off']);
     expect(logs.some((l) => /not going to resume/.test(l))).toBe(true);
+  });
+
+  it.each(['teleport', 'logout', 'thread', 'fault'])('a refused resume that names %s ends the step through autoFightFailure; it is not restarted', async (reason) => {
+    const { agent, ports } = rig();
+    agent.dieWhileHeld = true;
+    agent.heldStopReason = reason;
+    agent.dropsOn = 5;
+    const rec = await runPlan(planOf([fightLoot(5)]), ports, OPTS);
+    expect(rec).toMatchObject({ result: 'fail', classification: 'runner' });
+    expect(rec.failure?.reason).toMatch(new RegExp(`^autofight-${reason}: Auto Fight stopped while fighting`));
+    expect(agent.calls.filter((c) => c === 'autoplay attack')).toHaveLength(1);
+    expect(agent.calls[agent.calls.length - 1]).toBe('autoplay off');
+  });
+
+  it.each(['takeover', 'player', undefined])('a refused resume with stop reason %s (or none) is started again', async (reason) => {
+    const { agent, ports } = rig();
+    agent.dieWhileHeld = true;
+    agent.heldStopReason = reason;
+    agent.dropsOn = 2;
+    const rec = await runPlan(planOf([fightLoot(5)]), ports, OPTS);
+    expect(rec.result).toBe('pass');
+    expect(agent.calls.filter((c) => c === 'autoplay attack').length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('a refused PAUSE that names teleport ends the step the same way, with Auto Fight off after it', async () => {
+    const { agent, ports } = rig();
+    agent.dropsOn = 5;
+    agent.hold = async (mode) => { agent.calls.push(`hold ${mode}`); return { ok: false, held: false, stopReason: 'teleport', message: 'Auto Fight pause refused: no run is going (last stop: teleport)' }; };
+    const rec = await runPlan(planOf([fightLoot(5)]), ports, OPTS);
+    expect(rec).toMatchObject({ result: 'fail', classification: 'runner' });
+    expect(rec.failure?.reason).toMatch(/^autofight-teleport:/);
+    expect(agent.calls.some((c) => c.startsWith('loot '))).toBe(false);
+    expect(agent.calls[agent.calls.length - 1]).toBe('autoplay off');
+  });
+
+  it('a loot that throws after the hold pause: Auto Fight is turned off last (the held run is not left held)', async () => {
+    const { agent, ports } = rig();
+    agent.lootThrows = 'loot exploded';
+    const rec = await runPlan(planOf([fightLoot(5)]), ports, OPTS);
+    expect(rec.result).toBe('fail');
+    const calls = noStatus(agent.calls);
+    expect(calls.slice(0, 3)).toEqual(['autoplay attack', 'hold pause', `loot ${agent.corpses[0].guid} ^Academy Token$`]);
+    expect(calls[calls.length - 1]).toBe('autoplay off');
+    expect(calls.filter((c) => c === 'hold resume')).toHaveLength(0);
+  });
+
+  it('a loot that loses the daemon after the hold pause aborts the batch, and Auto Fight is still turned off last', async () => {
+    const { agent, ports } = rig();
+    agent.lootThrows = 'connect ECONNREFUSED 127.0.0.1:9';
+    let aborted: unknown = null;
+    try { await runPlan(planOf([fightLoot(5)]), ports, OPTS); } catch (e) { aborted = e; }
+    expect((aborted as { name?: string; constructor: { name: string } } | null)?.constructor.name).toBe('AbortBatch');
+    expect(agent.calls.some((c) => c === 'hold pause')).toBe(true);
+    expect(agent.calls[agent.calls.length - 1]).toBe('autoplay off');
   });
 
   it('a death reported by the hold is content:died', async () => {
