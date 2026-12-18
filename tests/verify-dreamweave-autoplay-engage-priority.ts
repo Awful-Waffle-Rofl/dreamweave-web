@@ -558,6 +558,17 @@ describe('why a monster in range is left alone', () => {
     expect(f.why(99)).toBeNull();
   });
 
+  it('the no-line-of-fire reason names what the line hits first when the host says so, and stays as it was when it does not', () => {
+    const lof = new Map<number, { dist: number; blockedAt: number | null; blocker?: string } | null>([[1, { dist: 7, blockedAt: 1, blocker: 'Training Pillar' }], [2, { dist: 7, blockedAt: 1, blocker: 'a wall' }], [3, { dist: 7, blockedAt: 1 }]]);
+    const f = createEngageFilter({ lineOfFire: (g) => lof.get(g) ?? null, petOwner: () => 0, now: () => 0, rangeM: () => 8 });
+    expect(f({ guid: 1, dist: 7 })).toBe(false);
+    expect(f.why(1)).toBe('no line of fire (blocked 1 m along it by Training Pillar)');
+    expect(f({ guid: 2, dist: 7 })).toBe(false);
+    expect(f.why(2)).toBe('no line of fire (blocked 1 m along it by a wall)');
+    expect(f({ guid: 3, dist: 7 })).toBe(false);
+    expect(f.why(3)).toBe('no line of fire (blocked 1 m along it)');
+  });
+
   it('the filter measures a monster against its OWN range when the deps give one, and asks for it only between the floor and the bound', () => {
     const asked: number[] = [];
     const f = createEngageFilter({
