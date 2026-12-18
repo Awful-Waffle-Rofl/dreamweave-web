@@ -8,12 +8,16 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import {
   EOR_LOGIN_PROFILE, GameMessageOpcode, parseCharacterList, parseServerName,
-  type ConnectionEvent, type ConnectionListener, type NetConnection,
+  type ConnectionEvent, type ConnectionListener, type LoginProfile, type NetConnection,
 } from '@ac/network';
 import type { HeadlessConnection } from '../packages/renderer/src/dreamweave/onboarding/headlessSession.js';
 import {
-  DoorConnection, REPLAY_EVENT_ORDER, encodeCharacterList,
+  DoorConnection, REPLAY_EVENT_ORDER, encodeCharacterList, urlWithoutTrace,
 } from '../packages/renderer/src/dreamweave/frontdoor/doorConnection.js';
+import { PreworldReporter } from '../packages/renderer/src/telemetry/PreworldReporter.js';
+import { LoginCaseFallback, passwordCaseFor } from '../packages/renderer/src/session/LoginCredentialCase.js';
+import { EOR_ERA_ID, ERA_PROFILES, eraProfile } from '../packages/renderer/src/era/EraProfiles.js';
+import { dreamweaveWorld } from '../packages/renderer/src/dreamweave/world.js';
 
 afterEach(() => { vi.restoreAllMocks(); });
 
@@ -56,11 +60,13 @@ const LIST_3: FixtureChar[] = [
 
 class FakeInner {
   datIterations = { portal: 1, cell: 2, language: 3 };
-  loginProfile = EOR_LOGIN_PROFILE;
+  loginProfile: LoginProfile = EOR_LOGIN_PROFILE;
   isConnected = false;
   bridgeUrl = 'ws://fake';
   listeners: ConnectionListener[] = [];
   connects: Array<[string, string]> = [];
+  /** The third argument of each connect (the engine's keepRetryBudget), as the connection received it. */
+  connectOpts: unknown[] = [];
   disconnects = 0;
   sent: Uint8Array[] = [];
   logOffs = 0;
@@ -72,7 +78,7 @@ class FakeInner {
   /** Like ClientConnection: disconnect() closes the socket and its close is reported LATER (flushClose), unless a new connect() replaced the socket first. */
   private closePending = false;
   setUrl(url: string): void { this.bridgeUrl = url; }
-  connect(a: string, p: string): void { this.connects.push([a, p]); this.calls.push('connect'); this.closePending = false; }
+  connect(a: string, p: string, opts?: { keepRetryBudget?: boolean }): void { this.connects.push([a, p]); this.connectOpts.push(opts); this.calls.push('connect'); this.closePending = false; }
   disconnect(): void { this.disconnects++; this.calls.push('disconnect'); this.closePending = true; }
   /** The socket's close arrives: 'disconnected' with deliberate: true (ClientConnection.handleSocketEnded). */
   flushClose(): void {
@@ -94,9 +100,9 @@ class FakeInner {
   emit(e: ConnectionEvent): void { for (const l of this.listeners.slice()) l(e); }
 }
 
-function rig() {
+function rig(o: { doorProfile?: LoginProfile } = {}) {
   const inner = new FakeInner();
-  const dc = new DoorConnection(inner as unknown as NetConnection);
+  const dc = new DoorConnection(inner as unknown as NetConnection, o);
   const door: ConnectionEvent[] = [];
   const engine: ConnectionEvent[] = [];
   dc.onDoor((e) => door.push(e));
@@ -108,6 +114,7 @@ function rig() {
 function loginUpToSelect(inner: FakeInner, list: FixtureChar[] = LIST_1, account = 'aerin'): void {
   inner.emit({ type: 'connected' });
   inner.emit({ type: 'serverReached' });
+  inner.emit({ type: 'timeSync', data: 1_234_567.5 }); // ConnectRequest's server clock, before the handshake completes
   inner.emit({ type: 'handshakeComplete' });
   inner.emit({ type: 'characterList', data: aceCharacterList(list, account) });
   inner.emit({ type: 'serverName', data: parseServerName(serverNamePayload('DreamWeave')) });
@@ -118,8 +125,8 @@ const types = (es: ConnectionEvent[]) => es.map((e) => e.type);
 const opcodeBytes = (op: number) => Uint8Array.from(u32(op));
 
 describe('DoorConnection: replay on adoption', () => {
-  it('REPLAY_EVENT_ORDER is exactly connected, serverReached, handshakeComplete, characterList, serverName', () => {
-    expect([...REPLAY_EVENT_ORDER]).toEqual(['connected', 'serverReached', 'handshakeComplete', 'characterList', 'serverName']);
+  it('REPLAY_EVENT_ORDER is exactly connected, serverReached, timeSync, handshakeComplete, characterList, serverName', () => {
+    expect([...REPLAY_EVENT_ORDER]).toEqual(['connected', 'serverReached', 'timeSync', 'handshakeComplete', 'characterList', 'serverName']);
   });
 
   it('a live, same-account session at character select is replayed to the engine in order, with zero inner connects', async () => {
@@ -127,7 +134,7 @@ describe('DoorConnection: replay on adoption', () => {
     dc.door().connect('Aerin', 'pw');
     expect(inner.connects).toEqual([['Aerin', 'pw']]);
     loginUpToSelect(inner, LIST_3);
-    expect(types(door)).toEqual(['connected', 'serverReached', 'handshakeComplete', 'characterList', 'serverName']);
+    expect(types(door)).toEqual(['connected', 'serverReached', 'timeSync', 'handshakeComplete', 'characterList', 'serverName']);
     expect(engine).toEqual([]);
 
     dc.connect('Aerin', 'pw');
@@ -138,12 +145,14 @@ describe('DoorConnection: replay on adoption', () => {
 
     expect(inner.connects).toHaveLength(1);
     expect(types(engine)).toEqual([...REPLAY_EVENT_ORDER]);
-    const list = parseCharacterList(engine[3].data as Uint8Array);
+    const list = parseCharacterList(engine[4].data as Uint8Array);
     expect(list.characters).toEqual(LIST_3);
     expect(list.accountName).toBe('aerin');
-    expect(engine[4].data).toEqual(parseServerName(serverNamePayload('DreamWeave')));
+    expect(engine[5].data).toEqual(parseServerName(serverNamePayload('DreamWeave')));
     // the replayed list is byte-for-byte the one the server sent
-    expect(engine[3].data).toEqual(aceCharacterList(LIST_3));
+    expect(engine[4].data).toEqual(aceCharacterList(LIST_3));
+    // the server clock the sky syncs to (main.ts case 'timeSync'): the payload as received
+    expect(engine[2]).toEqual({ type: 'timeSync', data: 1_234_567.5 });
   });
 
   it('the account is compared as it goes on the wire (ASCII case-insensitive), and the password must match', async () => {
@@ -156,11 +165,35 @@ describe('DoorConnection: replay on adoption', () => {
     dc.connect('AERIN', 'pw');
     await tick();
     expect(inner.connects).toHaveLength(1);
-    expect(types(engine)).toHaveLength(5);
+    expect(types(engine)).toHaveLength(6);
   });
 
   it('omits serverName from the replay when the session never received one', async () => {
     const { inner, dc, engine } = rig();
+    dc.door().connect('aerin', 'pw');
+    inner.emit({ type: 'connected' });
+    inner.emit({ type: 'serverReached' });
+    inner.emit({ type: 'handshakeComplete' });
+    inner.emit({ type: 'characterList', data: aceCharacterList(LIST_1) });
+    dc.connect('aerin', 'pw');
+    await tick();
+    expect(types(engine)).toEqual(['connected', 'serverReached', 'handshakeComplete', 'characterList']);
+  });
+
+  it('timeSync: the LAST one is replayed (payload and anchor flag as received), in its place in the order; none cached = none replayed; a new socket starts clean', async () => {
+    const { inner, dc, engine } = rig();
+    dc.door().connect('aerin', 'pw');
+    loginUpToSelect(inner);
+    inner.emit({ type: 'timeSync', data: 2_000_000.25, clockAnchor: true }); // ACE's periodic sync (every ~20 s) while the door waits
+    dc.connect('aerin', 'pw');
+    await tick();
+    expect(types(engine)).toEqual([...REPLAY_EVENT_ORDER]);
+    expect(engine[2]).toEqual({ type: 'timeSync', data: 2_000_000.25, clockAnchor: true });
+
+    // A new socket forgets the old clock: this login saw none, so none is replayed.
+    dc.releaseToDoor({ keep: false });
+    inner.flushClose();
+    engine.length = 0;
     dc.door().connect('aerin', 'pw');
     inner.emit({ type: 'connected' });
     inner.emit({ type: 'serverReached' });
@@ -178,7 +211,7 @@ describe('DoorConnection: replay on adoption', () => {
     inner.emit({ type: 'serverName', data: parseServerName(serverNamePayload('Renamed', 9, 10)) });
     dc.connect('aerin', 'pw');
     await tick();
-    expect(engine[4].data).toMatchObject({ serverName: 'Renamed', currentConnections: 9 });
+    expect(engine[5].data).toMatchObject({ serverName: 'Renamed', currentConnections: 9 });
   });
 
   it('a live inner event that arrives between connect and the replay is delivered AFTER the replay', async () => {
@@ -186,10 +219,10 @@ describe('DoorConnection: replay on adoption', () => {
     dc.door().connect('aerin', 'pw');
     loginUpToSelect(inner);
     dc.connect('aerin', 'pw');
-    inner.emit({ type: 'timeSync', data: 5 });
+    inner.emit({ type: 'message', data: { opcode: 1 } });
     expect(engine).toEqual([]);
     await tick();
-    expect(types(engine)).toEqual([...REPLAY_EVENT_ORDER, 'timeSync']);
+    expect(types(engine)).toEqual([...REPLAY_EVENT_ORDER, 'message']);
   });
 
   it('a replayed list is a copy: an engine listener that scribbles on it does not corrupt the cache', async () => {
@@ -198,7 +231,7 @@ describe('DoorConnection: replay on adoption', () => {
     loginUpToSelect(inner);
     dc.connect('aerin', 'pw');
     await tick();
-    (engine[3].data as Uint8Array).fill(0xee);
+    (engine[4].data as Uint8Array).fill(0xee);
     dc.releaseToDoor({ keep: true });
     dc.connect('aerin', 'pw');
     await tick();
@@ -451,11 +484,11 @@ describe('DoorConnection: handing the session back', () => {
     loginUpToSelect(inner);
     door.length = 0;
     dc.connect('aerin', 'pw');
-    inner.emit({ type: 'timeSync', data: 1 });
+    inner.emit({ type: 'message', data: { opcode: 1 } });
     dc.releaseToDoor({ keep: true });
     await tick();
     expect(engine).toEqual([]);
-    expect(types(door)).toEqual(['timeSync']);
+    expect(types(door)).toEqual(['message']);
   });
 
   it('a disconnect() from the owner ends the session at once, without waiting for the socket\'s own close report', () => {
@@ -760,5 +793,172 @@ describe('DoorConnection.dispose (review F7)', () => {
     dc.dispose();
     await tick();
     expect(engine).toEqual([]);
+  });
+});
+
+// -- S4: what the engine really presents to canAdopt --------------------------------------------------------------
+
+/** The page's real trace tag (PreworldReporter.tagUrl, the function main.ts calls on its URL), without building a reporter. */
+const tagged = (url: string, trace = 'a1b2c3d4e5f60718'): string => PreworldReporter.prototype.tagUrl.call({ trace }, url) as string;
+/** The engine's login profile for the DreamWeave world, exactly as main.ts builds it: loginCase.profile(activeEra.login) after useLauncherLogin's reset. */
+function engineProfile(): LoginProfile {
+  const era = eraProfile(EOR_ERA_ID)!;
+  const loginCase = new LoginCaseFallback(passwordCaseFor(era.login, dreamweaveWorld().emu));
+  return loginCase.profile(era.login);
+}
+const RELAY = 'wss://play.acdreamweave.com/relay';
+
+describe('DoorConnection: the URL compare ignores the page\'s trace tag (S4)', () => {
+  it('the engine\'s tagged URL (the real PreworldReporter.tagUrl output) adopts a session the door started on the untagged one', async () => {
+    const { inner, dc, engine } = rig({ doorProfile: EOR_LOGIN_PROFILE });
+    inner.setUrl(RELAY);
+    dc.door().connect('aerin', 'pw');
+    loginUpToSelect(inner);
+    const url = tagged(RELAY);
+    expect(url).not.toBe(RELAY); // the tag really is on it
+    expect(url).toContain('trace=a1b2c3d4e5f60718');
+    dc.setUrl(url); // main.ts: aceConnection.setUrl(preworldReporter?.tagUrl(connectUrl) ?? connectUrl)
+    expect(dc.canAdopt('aerin', 'pw')).toBe(true);
+    dc.connect('aerin', 'pw');
+    await tick();
+    expect(inner.connects).toHaveLength(1);
+    expect(types(engine)).toEqual([...REPLAY_EVENT_ORDER]);
+  });
+
+  it('a different world is still refused: another path, another host, another query value (only `trace` is ignored)', () => {
+    for (const other of ['wss://play.acdreamweave.com/other', 'wss://web-stage.acdreamweave.com/relay', `${RELAY}?server=7`]) {
+      const { inner, dc } = rig();
+      inner.setUrl(RELAY);
+      dc.door().connect('aerin', 'pw');
+      loginUpToSelect(inner);
+      dc.setUrl(tagged(other));
+      expect(dc.canAdopt('aerin', 'pw')).toBe(false);
+    }
+  });
+
+  it('urlWithoutTrace: removes only trace, keeps the other parameters, and leaves unparseable text alone', () => {
+    expect(urlWithoutTrace(`${RELAY}?server=7&trace=abc`)).toBe(`${RELAY}?server=7`);
+    expect(urlWithoutTrace(RELAY)).toBe(RELAY);
+    expect(urlWithoutTrace('not a url')).toBe('not a url');
+  });
+});
+
+describe('DoorConnection: the login profile (S4)', () => {
+  it('the DreamWeave engine\'s profile (era login + the world\'s password case) adopts the door\'s EOR_LOGIN_PROFILE session', async () => {
+    const { inner, dc, engine } = rig({ doorProfile: EOR_LOGIN_PROFILE });
+    dc.door().connect('Aerin', 'Pw-MiXed');
+    loginUpToSelect(inner);
+    const mine = engineProfile();
+    expect(mine).toEqual({ ...EOR_LOGIN_PROFILE, passwordCase: 'verbatim' }); // the one difference is the explicit case; the wire is the same
+    dc.loginProfile = mine; // main.ts syncLoginProfile
+    expect(dc.canAdopt('aerin', 'Pw-MiXed')).toBe(true);
+    dc.connect('aerin', 'Pw-MiXed');
+    await tick();
+    expect(inner.connects).toHaveLength(1);
+    expect(types(engine)).toEqual([...REPLAY_EVENT_ORDER]);
+  });
+
+  it('a profile that changes what goes on the wire is not adopted: another era\'s client version, auth style or protocol', () => {
+    const base = eraProfile(EOR_ERA_ID)!.login;
+    const other = Object.values(ERA_PROFILES).find((e) => e.login.clientVersion !== base.clientVersion)!;
+    expect(other).toBeDefined();
+    for (const p of [{ ...base, clientVersion: other.login.clientVersion }, { ...base, authStyle: 'account-colon-password' as const }, { ...base, protocol: 'ac1999' as const }]) {
+      const { inner, dc } = rig({ doorProfile: EOR_LOGIN_PROFILE });
+      dc.door().connect('aerin', 'pw');
+      loginUpToSelect(inner);
+      dc.loginProfile = p;
+      expect(dc.canAdopt('aerin', 'pw')).toBe(false);
+      dc.connect('aerin', 'pw');
+      expect(inner.connects).toHaveLength(2); // a fresh login with the engine's profile
+    }
+  });
+
+  it('a lowercased password case is compared on the wire: the same bytes adopt, different bytes do not', () => {
+    const { inner, dc } = rig({ doorProfile: EOR_LOGIN_PROFILE });
+    dc.door().connect('aerin', 'secret');
+    loginUpToSelect(inner);
+    dc.loginProfile = { ...EOR_LOGIN_PROFILE, passwordCase: 'lower' };
+    expect(dc.canAdopt('aerin', 'SECRET')).toBe(true); // the engine would send 'secret' too
+    const b = rig({ doorProfile: EOR_LOGIN_PROFILE });
+    b.dc.door().connect('aerin', 'Secret');
+    loginUpToSelect(b.inner);
+    b.dc.loginProfile = { ...EOR_LOGIN_PROFILE, passwordCase: 'lower' };
+    expect(b.dc.canAdopt('aerin', 'Secret')).toBe(false); // the session sent 'Secret', the engine would send 'secret'
+  });
+
+  it('the door logs in with its own profile whatever the engine set on the shared connection since', () => {
+    const { inner, dc } = rig({ doorProfile: EOR_LOGIN_PROFILE });
+    dc.loginProfile = { ...EOR_LOGIN_PROFILE, clientVersion: 'c118', passwordCase: 'lower' }; // the engine's last login
+    dc.door().connect('aerin', 'Secret');
+    expect(inner.loginProfile).toEqual(EOR_LOGIN_PROFILE);
+    loginUpToSelect(inner);
+    dc.loginProfile = engineProfile();
+    expect(dc.canAdopt('aerin', 'Secret')).toBe(true);
+  });
+});
+
+describe('DoorConnection: dispose, retry budget, and a late close (S4)', () => {
+  it('canAdopt is false after dispose(), and connect forwards a fresh login', () => {
+    const { inner, dc } = rig();
+    dc.door().connect('aerin', 'pw');
+    loginUpToSelect(inner);
+    expect(dc.canAdopt('aerin', 'pw')).toBe(true);
+    dc.dispose();
+    expect(dc.canAdopt('aerin', 'pw')).toBe(false);
+    dc.connect('aerin', 'pw');
+    expect(inner.connects).toHaveLength(2);
+  });
+
+  it('the engine\'s keepRetryBudget reaches the connection on a forwarded login (and is absent when not given)', () => {
+    const { inner, dc } = rig();
+    dc.connect('aerin', 'pw', { keepRetryBudget: true });
+    dc.connect('aerin', 'pw');
+    expect(inner.connectOpts).toEqual([{ keepRetryBudget: true }, undefined]);
+  });
+
+  it('a late close of the OLD socket between a forwarded connect and the new socket\'s open is not a drop of the new login; a real one after it is', () => {
+    const { inner, dc, engine } = rig();
+    dc.door().connect('aerin', 'pw');
+    loginUpToSelect(inner);
+    dc.connect('talmor', 'pw'); // a different account: forwarded over the live session
+    engine.length = 0;
+    inner.emit({ type: 'disconnected', everOpened: true, deliberate: false }); // the old socket's close, in flight when we connected
+    expect(engine).toEqual([]);
+    inner.emit({ type: 'connected' }); // the new socket
+    inner.emit({ type: 'disconnected', everOpened: true, deliberate: false }); // now a real drop
+    expect(types(engine)).toEqual(['connected', 'disconnected']);
+    expect(dc.session.live).toBe(false);
+  });
+
+  it('a new socket that never opens still reports its own end (everOpened false) inside that window', () => {
+    const { inner, dc, engine } = rig();
+    dc.connect('aerin', 'pw');
+    inner.emit({ type: 'disconnected', everOpened: false, deliberate: false });
+    expect(types(engine)).toEqual(['disconnected']);
+  });
+
+  it('an adopted session that really dies is reported (the guard belongs to forwarded logins only)', async () => {
+    const { inner, dc, engine } = rig();
+    dc.door().connect('aerin', 'pw');
+    loginUpToSelect(inner);
+    dc.connect('aerin', 'pw');
+    await tick();
+    engine.length = 0;
+    inner.emit({ type: 'disconnected', everOpened: true, deliberate: false });
+    expect(types(engine)).toEqual(['disconnected']);
+  });
+
+  it('onRelease tells the door\'s session object about each release, with keep; unsubscribing stops it', () => {
+    const { inner, dc } = rig();
+    dc.door().connect('aerin', 'pw');
+    loginUpToSelect(inner);
+    const seen: boolean[] = [];
+    const off = dc.onRelease((o) => seen.push(o.keep));
+    dc.connect('aerin', 'pw');
+    dc.releaseToDoor({ keep: true });
+    dc.releaseToDoor({ keep: false });
+    off();
+    dc.releaseToDoor({ keep: false });
+    expect(seen).toEqual([true, false]);
   });
 });

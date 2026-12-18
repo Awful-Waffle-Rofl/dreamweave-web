@@ -6,7 +6,8 @@
  * page's one (Worker-hosted) connection so the door signs in on it, and on Play the engine ADOPTS the live session
  * instead of logging in again; logout hands it back to the door.
  *
- * This module is self-contained and not wired into main.ts / frontDoor.ts / handoff.ts yet (later steps do that).
+ * S4 wires it: the door's DoorSession owns the one DoorConnection, handoff.ts hands it to main.ts (hookAdoptConnection), and
+ * the engine's connect() adopts the live session on Play.
  *
  * WHO IS TALKING (the "sender" rule)
  * ----------------------------------
@@ -28,12 +29,23 @@
  * cached events are replayed to the engine channel on a macrotask, so the engine sees the login it would have had.
  * Anything else forwards connect to the wrapped connection (a fresh login).
  *
- * NOT replayed (deferred to S3, the engine hand-off): `timeSync` and `charSelectNews` (the 1999 era's clock anchor and
- * character-select news) are not cached, and the DDD interrogation answer used the dat iterations the door held at login.
+ * NOT replayed: `charSelectNews` (the 1999 era's character-select news; an adoption needs the end-of-retail login profile, which
+ * never emits it). The DDD interrogation answer used the dat iterations the door held at login (the pinned ones, pins.ts
+ * DAT_ITERATIONS): the files flow only lets files with exactly those iterations through (localImport.ts, storedVersion.ts), so the
+ * engine's own totalIterations equal them.
+ *
+ * WHAT MAKES TWO LOGINS "THE SAME" (canAdopt)
+ *  - the account and password as they go on the wire (loginWireCredentials, under the engine's CURRENT profile) equal the
+ *    wire form the session logged in with;
+ *  - the login profile's wire shape (clientVersion, authStyle, protocol) equals the one the session logged in with (recorded at
+ *    forwardConnect): a session opened as one era's client is never handed to another;
+ *  - the bridge URL is the same world: compared WITHOUT the `trace` query parameter. The engine tags its URL with the page's
+ *    trace id (PreworldReporter.tagUrl) and the door, which runs before that reporter exists, does not; the tag is telemetry
+ *    only, it never selects a world.
  */
 import {
   BinaryWriter, GameMessageOpcode, loginWireCredentials, parseCharacterList, encodeWindows1252, type CharacterListData, type CharacterCreateResponseData, type ConnectionEvent, type ConnectionListener,
-  type GameMessageGroup, type NetConnection,
+  type GameMessageGroup, type LoginProfile, type NetConnection,
 } from '@ac/network';
 
 /** Who the session belongs to right now. */
@@ -42,13 +54,29 @@ export type DoorOwner = 'door' | 'engine';
 /**
  * The events the engine is replayed on adoption, IN THIS ORDER (and ONLY these). Defined here and nowhere else:
  * later steps (the engine hand-off) rely on this exact set and order.
- *  - connected, serverReached, handshakeComplete: the socket and handshake the engine would have seen first;
+ *  - connected, serverReached, timeSync, handshakeComplete: the socket and handshake the engine would have seen first
+ *    (timeSync is the last server game clock the session received: main.ts syncs the sky's day/night to it, and the sky's clock only
+ *    moves forward, so an older value is harmless and ACE's next sync, every ~20 s, corrects it);
  *  - characterList: the payload is the RAW 0xF658 body (opcode already consumed), the same bytes ClientConnection
  *    emits, rebuilt with encodeCharacterList when a create patched the list;
  *  - serverName: the last one the session received (omitted from the replay when none arrived).
  */
-export const REPLAY_EVENT_ORDER = ['connected', 'serverReached', 'handshakeComplete', 'characterList', 'serverName'] as const;
+export const REPLAY_EVENT_ORDER = ['connected', 'serverReached', 'timeSync', 'handshakeComplete', 'characterList', 'serverName'] as const;
 export type ReplayEventType = (typeof REPLAY_EVENT_ORDER)[number];
+
+/** The login profile's fields that change what goes on the wire (everything but the password case, which loginWireCredentials covers). */
+function profileWireShape(p: Readonly<LoginProfile> | null | undefined): string {
+  return JSON.stringify([p?.clientVersion ?? null, p?.authStyle ?? null, p?.protocol ?? 'eor']);
+}
+
+/** A bridge URL without its `trace` query parameter (the page's telemetry tag, PreworldReporter.tagUrl); unparseable text as it is. */
+export function urlWithoutTrace(url: string): string {
+  try {
+    const u = new URL(url);
+    u.searchParams.delete('trace');
+    return u.toString();
+  } catch { return url; }
+}
 
 /** CharacterCreateResponse ok code (CG_VERIFICATION_RESPONSE; headlessSession CREATE_RESPONSE.Ok). */
 const CREATE_OK = 1;
@@ -113,6 +141,7 @@ export interface DoorSessionState {
 interface LoginCache {
   connected?: ConnectionEvent;
   serverReached?: ConnectionEvent;
+  timeSync?: ConnectionEvent;
   handshakeComplete?: ConnectionEvent;
   /** The raw CharacterList payload (never handed out: replays get copies). */
   characterList?: Uint8Array;
@@ -146,11 +175,24 @@ export class DoorConnection implements NetConnection {
   private held: ConnectionEvent[] = [];
   /** The bridge URL the session was started on: an adoption must be for the same world. */
   private sessionUrl: string | null = null;
+  /** The login profile the session actually logged in with (a copy, taken at forwardConnect). */
+  private sessionProfile: LoginProfile | null = null;
+  /**
+   * A forwarded connect() is under way and its socket has not reported 'connected' yet. A 'disconnected' that says its socket HAD
+   * opened (everOpened) can only be an older socket's late report in this window (the new one has not opened), so it is dropped:
+   * main.ts would read it as a drop of the login that is just starting.
+   */
+  private awaitingConnected = false;
+  private disposed = false;
+  private releaseListeners: Array<(o: { keep: boolean }) => void> = [];
   private readonly doorView: DoorView;
   private readonly innerListener: ConnectionListener = (e) => this.onInner(e);
+  /** The profile the door logs in with: set on the connection before each of the DOOR's connects (the engine sets its own before its connects). */
+  private readonly doorProfile: LoginProfile | null;
 
-  constructor(inner: NetConnection) {
+  constructor(inner: NetConnection, opts: { doorProfile?: LoginProfile } = {}) {
     this.inner = inner;
+    this.doorProfile = opts.doorProfile ?? null;
     inner.on(this.innerListener);
     const self = this;
     this.doorView = {
@@ -159,7 +201,12 @@ export class DoorConnection implements NetConnection {
       get isConnected() { return self.inner.isConnected; },
       on: (l) => this.onDoor(l),
       off: (l) => this.offDoor(l),
-      connect: (a, p) => { if (this.allow('door', 'connect')) this.forwardConnect(a, p); },
+      connect: (a, p) => {
+        if (!this.allow('door', 'connect')) return;
+        // The engine may have set its own profile on the shared connection since the door's last login.
+        if (this.doorProfile) this.inner.loginProfile = { ...this.doorProfile };
+        this.forwardConnect(a, p);
+      },
       disconnect: () => { if (this.allow('door', 'disconnect')) this.teardown(); },
       sendMessage: (b, q) => { if (this.allow('door', 'sendMessage')) this.sendThrough(b, q); },
       sendCharacterLogOff: () => { if (this.allow('door', 'sendCharacterLogOff')) this.logOffThrough(); },
@@ -179,13 +226,15 @@ export class DoorConnection implements NetConnection {
   }
 
   /**
-   * Whether engine connect(account, password) would adopt the session instead of logging in again: live, past login,
-   * at character select, a cached CharacterList, and the same account (compared as it goes on the wire,
-   * retailLowercase, which is how ACE sees it) and password, on the same bridge URL (the world) the session was started on.
+   * Whether engine connect(account, password) would adopt the session instead of logging in again: not disposed, live, past login,
+   * at character select, a cached CharacterList, the same login profile wire shape the session logged in with, the same account
+   * (compared as it goes on the wire, retailLowercase, which is how ACE sees it) and password under the profile the engine would
+   * log in with now, and the same bridge URL (the world; `trace` ignored, see the module comment).
    */
   canAdopt(account: string, password: string): boolean {
-    if (!this.live || !this.pastLogin || !this.atSelect || !this.cache.characterList || !this.wire) return false;
-    if (this.inner.bridgeUrl !== this.sessionUrl) return false;
+    if (this.disposed || !this.live || !this.pastLogin || !this.atSelect || !this.cache.characterList || !this.wire || !this.sessionProfile) return false;
+    if (this.sessionUrl === null || urlWithoutTrace(this.inner.bridgeUrl) !== urlWithoutTrace(this.sessionUrl)) return false;
+    if (profileWireShape(this.inner.loginProfile) !== profileWireShape(this.sessionProfile)) return false;
     const w = loginWireCredentials(account, password, this.inner.loginProfile);
     return w.account === this.wire.account && w.password === this.wire.password;
   }
@@ -197,6 +246,8 @@ export class DoorConnection implements NetConnection {
   releaseToDoor(opts: { keep: boolean }): void {
     this.owner_ = 'door';
     this.cancelReplay();
+    // Told first (synchronously): the door's session object learns the session ended before anything of the door runs again.
+    for (const fn of this.releaseListeners.slice()) { try { fn(opts); } catch (err) { console.error('[DoorConnection] release listener error:', err); } }
     // What was held back for the engine now belongs to the door.
     const held = this.held;
     this.held = [];
@@ -204,8 +255,16 @@ export class DoorConnection implements NetConnection {
     if (!opts.keep) this.teardown();
   }
 
-  /** Detach from the wrapped connection (the constructor's listener) and drop any pending replay. The session itself is left as it is. */
+  /** The session was handed back to the door (releaseToDoor): the door's session object keeps its own flags in step. Returns an unsubscribe. */
+  onRelease(fn: (o: { keep: boolean }) => void): () => void {
+    this.releaseListeners.push(fn);
+    return () => { this.releaseListeners = this.releaseListeners.filter((l) => l !== fn); };
+  }
+
+  /** Detach from the wrapped connection (the constructor's listener) and drop any pending replay. The session itself is left as it is; nothing is adopted after this. */
   dispose(): void {
+    this.disposed = true;
+    this.releaseListeners = [];
     this.inner.off(this.innerListener);
     this.cancelReplay();
     this.held = [];
@@ -225,11 +284,11 @@ export class DoorConnection implements NetConnection {
   /**
    * The engine's login. Takes ownership; adopts the door's session when canAdopt, else forwards a fresh login.
    */
-  connect(account: string, password: string): void {
+  connect(account: string, password: string, opts?: { keepRetryBudget?: boolean }): void {
     this.owner_ = 'engine';
     this.cancelReplay();
     this.held = []; // a replay starts from a fresh snapshot; what an earlier, cancelled one held belongs to that window
-    if (!this.canAdopt(account, password)) { this.forwardConnect(account, password); return; }
+    if (!this.canAdopt(account, password)) { this.forwardConnect(account, password, opts); return; }
     const replay = this.snapshotReplay();
     this.replayTimer = setTimeout(() => {
       this.replayTimer = null;
@@ -270,16 +329,19 @@ export class DoorConnection implements NetConnection {
   }
 
   /** Start a fresh login on the wrapped connection (the cache belongs to the old session). */
-  private forwardConnect(account: string, password: string): void {
+  private forwardConnect(account: string, password: string, opts?: { keepRetryBudget?: boolean }): void {
     // A session still up is ended properly first (CharacterLogOff + Disconnect), so ACE frees it instead of answering
     // this login with "account already logged on". Not on a first connect: nothing is live.
     const wasLive = this.live;
     this.clearSession();
     if (wasLive) this.inner.disconnect();
     this.sessionUrl = this.inner.bridgeUrl;
+    this.sessionProfile = { ...this.inner.loginProfile };
     this.account = account;
-    this.wire = loginWireCredentials(account, password, this.inner.loginProfile);
-    this.inner.connect(account, password);
+    this.wire = loginWireCredentials(account, password, this.sessionProfile);
+    this.awaitingConnected = true;
+    // opts (the engine's keepRetryBudget) go through: a resume attempt shares one stale-session retry budget.
+    if (opts) this.inner.connect(account, password, opts); else this.inner.connect(account, password);
   }
 
   /**
@@ -333,11 +395,13 @@ export class DoorConnection implements NetConnection {
   private onInner(e: ConnectionEvent): void {
     switch (e.type) {
       case 'connected':
+        this.awaitingConnected = false;
         // A new socket (a first open, or the connection's own login retry): everything cached belongs to the old one.
         this.cache = { connected: { ...e } };
         this.live = true; this.pastLogin = false; this.atSelect = false;
         break;
       case 'serverReached': this.cache.serverReached = { ...e }; break;
+      case 'timeSync': this.cache.timeSync = { ...e }; break;
       case 'handshakeComplete': this.cache.handshakeComplete = { ...e }; break;
       case 'serverName': this.cache.serverName = { ...e }; break;
       case 'characterList':
@@ -350,6 +414,9 @@ export class DoorConnection implements NetConnection {
         this.atSelect = false;
         break;
       case 'disconnected':
+        // An older socket's late report between a forwarded connect() and the new socket's 'connected' (see awaitingConnected).
+        if (this.awaitingConnected && e.everOpened === true) return;
+        this.awaitingConnected = false;
         // Mid-replay: the session is gone, so the login the replay would show is stale. Cancel it; the owner gets
         // only the disconnect.
         this.cancelReplay();

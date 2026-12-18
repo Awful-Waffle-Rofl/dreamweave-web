@@ -258,10 +258,35 @@ flag off it runs unchanged.
     in again by itself; the next action signs in fresh. The banner clears when the session is back.
   - 30 minutes with no door operation while the door owns the session, or pagehide, closes it quietly (no banner); the next
     action signs in fresh.
-  - **S3-interim (removed by S4).** The engine does not adopt the session yet, so Play ends the door's session first
-    (`endSessionForPlay` in `frontDoor.ts`: CharacterLogOff + Disconnect, queued door work dropped, the end stamped so
-    `idle()` and the hand-off wait `ACE_RELEASE_MS` from it) and the engine logs in on its own connection as before. After
-    the engine leaves, the door signs in fresh.
+- **The engine adopts the door's session (S4).** Play no longer ends the door's session and the engine no longer logs in a
+  second time (every extra login raced ACE releasing the one before it: "account already logged on", retry loops). main.ts
+  builds NO connection of its own in door mode: `hookAdoptConnection(frontDoorHandoff)` hands it the door's one
+  `DoorConnection` (`attach` takes it from the door's `connection()`; null with no door, so the old
+  `createNetConnection` runs), and it stays the page's `aceConnection` for every later Play.
+  - On Play the door only drops work still queued or running (`DoorSession.yieldToEngine`) and leaves the session up; a
+    sign-in still under way is closed (nothing to adopt). `deliver` then skips BOTH waits (the door's `idle()` and the leave's
+    release window) when the session is live, past login, at character select, held by the door and for the same account
+    and password (`sessionAdoptable`): `takeLogin` resolves at +0 ms. A session that is not adoptable (it ended, an idle cap
+    or a drop) keeps both waits and logs in fresh on the same connection object.
+  - The engine's `connect()` on the DoorConnection adopts when `canAdopt`: same account and password on the wire under the
+    engine's CURRENT login profile, the same profile wire shape the session logged in with (client version, auth style,
+    protocol; recorded at the door's connect, which sets the door's profile each time), and the same bridge URL ignoring
+    the `trace` query parameter (the page's telemetry tag: the engine's URL carries it, the door runs before the reporter
+    exists). It then replays `REPLAY_EVENT_ORDER` (connected, serverReached, timeSync, handshakeComplete, characterList,
+    serverName) on a macrotask. main.ts's consumers (AccountTabGuard claim, `loginCase` / `provenLoginRetry`,
+    `handoff.characterList` 'connecting' -> 'enter', the sky's `timeSync`) all work from the replay; the 750 ms connect delay
+    after a launcher is 0 when it adopts (`hookConnectDelay`), and `PreworldReporter.sessionAdopted()` keeps an adopted Play
+    from being timed as a 0 ms login.
+  - Every leave ends the session in S4 (`hookLeaveSession` -> 'disconnect'; S5 will make a logoff 'keep'): main.ts
+    `leaveForLauncher` calls `hookLeaveEnd`, which hands the DoorConnection back to the door (`releaseToDoor({ keep: false })`:
+    CharacterLogOff + Disconnect, owner back to the door), the door's session object clears its own flags from that release,
+    and the next Play (or the re-list after `ACE_RELEASE_MS`) signs in fresh. `leaving()` stamps the release window only
+    for a leave that disconnects. A failed Enter World on an adopted session takes this same route. `abandon()` (URL login,
+    era reload) ends the door's session and drops the connection, so those paths log in fresh as before.
+  - The DDD interrogation was answered at the door's login with the pinned iterations (pins.ts `DAT_ITERATIONS`); the files
+    flow only lets files with exactly those iterations through (localImport.ts, storedVersion.ts), so they equal the engine's
+    own `totalIterations`. `eventDiag` is fixed when the worker is created, so the door's connection takes the engine's value
+    (`diagnosticsOn()`).
 - **Play.** main.ts `runLauncher` calls `takeLogin()` before the old stored login and the launcher: it resolves with the
   session's username and password and the chosen guid once Play is pressed and the waits above are over. main.ts logs
   in with them as a launcher login. On the CharacterList (asked before the old character select would be built, so it

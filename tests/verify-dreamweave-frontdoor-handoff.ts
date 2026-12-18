@@ -12,6 +12,11 @@ import { loadDomWindow } from './_harness/dom.js';
 import type { HeadlessListOptions, ListOutcome } from '../packages/renderer/src/dreamweave/onboarding/headlessSession.js';
 import { createFrontDoor, SESSION_WATCHDOG_MS, type FrontDoor } from '../packages/renderer/src/dreamweave/frontdoor/frontDoor.js';
 import {
+  EOR_LOGIN_PROFILE, BinaryWriter, type ConnectionEvent, type ConnectionListener, type NetConnection,
+} from '@ac/network';
+import { DoorConnection } from '../packages/renderer/src/dreamweave/frontdoor/doorConnection.js';
+import {
+  hookAdoptConnection, hookConnectAdopts, hookConnectDelay, hookLeaveEnd, hookLeaveSession,
   ACE_RELEASE_MS, FrontDoorHandoff, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor, doorBannerText, hookLeaveMayReload, makeDoorLossSteps, routeLossToDoor, REFRESH_DELAY_MS,
   type EngineSlot, type HandoffDoor, type HandoffLogin, type LeaveOptions,
 } from '../packages/renderer/src/dreamweave/frontdoor/handoff.js';
@@ -1036,5 +1041,225 @@ describe('the lost-connection banner turns into "The server is back" when the se
     r.status.server = 'online';
     await r.clock.advance(STATUS_RETRY_MS);
     expect(r.door.state().session).toBeNull();
+  });
+});
+
+
+// -------------------------------------------------------------------------
+// S4: the engine adopts the door's live session.
+
+/** The wrapped connection under a DoorConnection: records what it is asked, emits what a test makes it. */
+class MiniInner {
+  datIterations = { portal: 0, cell: 0, language: 0 };
+  loginProfile = EOR_LOGIN_PROFILE;
+  isConnected = false;
+  bridgeUrl = 'wss://relay.test/relay';
+  listeners: ConnectionListener[] = [];
+  connects = 0;
+  disconnects = 0;
+  setUrl(u: string): void { this.bridgeUrl = u; }
+  connect(): void { this.connects++; }
+  disconnect(): void { this.disconnects++; }
+  sendMessage(): void { /* not under test */ }
+  sendCharacterLogOff(): void { /* not under test */ }
+  requestRoutinesGrant(): void { /* not under test */ }
+  sendBridgeText(): void { /* not under test */ }
+  handover(): void { /* not under test */ }
+  async checkHealth(): Promise<never> { throw new Error('not under test'); }
+  getLinkStatus(): never { throw new Error('not under test'); }
+  getPacketLossPercentage(): number { return 0; }
+  getDiagnostics(): never { throw new Error('not under test'); }
+  on(l: ConnectionListener): void { this.listeners.push(l); }
+  off(l: ConnectionListener): void { this.listeners = this.listeners.filter((x) => x !== l); }
+  emit(e: ConnectionEvent): void { for (const l of this.listeners.slice()) l(e); }
+}
+function charList(account: string): Uint8Array {
+  const w = new BinaryWriter(128);
+  w.writeUInt32(0); w.writeUInt32(1); w.writeUInt32(AERIN); w.writeString16('Aerin Vale'); w.writeUInt32(0);
+  w.writeUInt32(0); w.writeUInt32(11); w.writeString16(account); w.writeUInt32(1); w.writeUInt32(1);
+  return w.toBuffer();
+}
+/** The door's DoorConnection, signed in at character select as `lanternrunner` (the session() credentials). */
+function signedIn(account = 'lanternrunner', secret = 'hunter2hunter2') { // privacy-scan: allow secret=hunter2hunter2
+  const inner = new MiniInner();
+  const dc = new DoorConnection(inner as unknown as NetConnection, { doorProfile: EOR_LOGIN_PROFILE });
+  dc.door().connect(account, secret);
+  inner.emit({ type: 'connected' }); inner.emit({ type: 'serverReached' }); inner.emit({ type: 'handshakeComplete' });
+  inner.emit({ type: 'characterList', data: charList(account) });
+  return { inner, dc };
+}
+/** A door that has a connection and counts idle() calls (the headless-session wait the live path must skip). */
+class ConnDoor extends FakeDoor {
+  idles = 0;
+  ended: Array<boolean | undefined> = [];
+  constructor(public dc: DoorConnection | null) { super(); }
+  connection() { return this.dc; }
+  override idle() { this.idles++; return this.idleGate; }
+  override resume(o: { notice: string | null; cause?: string; engineEnded?: boolean }) { super.resume(o); this.ended.push(o.engineEnded); }
+}
+
+describe('S4: hookAdoptConnection and hookLeaveSession with no door are the old path', () => {
+  it('no door: no connection to adopt, and a leave disconnects', () => {
+    const h = new FrontDoorHandoff();
+    expect(hookAdoptConnection(h)).toBeNull();
+    expect(h.takeConnection()).toBeNull();
+    for (const why of ['world_box', 'exit_logoff', 'refused', 'connection_lost', 'account_ended']) expect(hookLeaveSession(why, h)).toBe('disconnect');
+    let old = 0;
+    hookLeaveEnd(h, () => { old++; });
+    expect(old).toBe(1); // the engine's own aceConnection.disconnect()
+  });
+
+  it('a door that has no connection (not signed in yet, or one without the seam) hands out none', () => {
+    const h = new FrontDoorHandoff();
+    h.attach(new FakeDoor());
+    expect(hookAdoptConnection(h)).toBeNull();
+    h.attach(new ConnDoor(null));
+    expect(hookAdoptConnection(h)).toBeNull();
+    let old = 0;
+    hookLeaveEnd(h, () => { old++; });
+    expect(old).toBe(1);
+  });
+
+  it('with a door and its connection: every leave in S4 disconnects (S5 will make a logoff keep)', () => {
+    const { dc } = signedIn();
+    const h = new FrontDoorHandoff();
+    h.attach(new ConnDoor(dc));
+    for (const why of ['world_box', 'exit_logoff', 'refused', 'connection_lost', 'account_ended']) expect(hookLeaveSession(why, h)).toBe('disconnect');
+  });
+
+  it('hookConnectAdopts / hookConnectDelay: 0 ms only for a connect that adopts; the old delay for a fresh login, and with no door connection', () => {
+    const { dc } = signedIn();
+    expect(hookConnectAdopts(dc, 'lanternrunner', 'hunter2hunter2')).toBe(true);
+    expect(hookConnectDelay(dc, 'lanternrunner', 'hunter2hunter2', 750)).toBe(0);
+    expect(hookConnectAdopts(dc, 'lanternrunner', 'another-password')).toBe(false);
+    expect(hookConnectDelay(dc, 'lanternrunner', 'another-password', 750)).toBe(750);
+    expect(hookConnectAdopts(null, 'lanternrunner', 'hunter2hunter2')).toBe(false);
+    expect(hookConnectDelay(null, 'lanternrunner', 'hunter2hunter2', 750)).toBe(750);
+  });
+});
+
+describe('S4: the hand-off on a live session', () => {
+  it('Play on a live session: takeLogin resolves with no wait, the door\'s idle() is not asked, and the connection is the door\'s one object every time', async () => {
+    const { dc } = signedIn();
+    const { h, clock } = rig();
+    const door = new ConnDoor(dc);
+    h.attach(door);
+    expect(hookAdoptConnection(h)).toBe(dc);
+    h.onPlay(slotOf(AERIN, 'Aerin Vale'), session());
+    const a = ask(h);
+    await ticks(4); // no clock.advance: the manual clock never moved
+    expect(a.got).toMatchObject({ guid: AERIN, username: 'lanternrunner' });
+    expect(door.idles).toBe(0);
+    expect(clock.pending()).toBe(1); // the no-progress timer only: no release wait was set
+    expect(hookAdoptConnection(h)).toBe(dc);
+    expect(h.state()).toBe('connecting');
+  });
+
+  it('the same Play after a leave that ENDED the session waits: idle() is asked, and the login goes only ACE_RELEASE_MS after the leave', async () => {
+    const { dc, inner } = signedIn();
+    const { h, clock } = rig();
+    const door = new ConnDoor(dc);
+    h.attach(door);
+    h.onPlay(slotOf(AERIN, 'Aerin Vale'), session());
+    const first = ask(h);
+    await ticks(4);
+    expect(first.got).not.toBeNull();
+    h.characterList(ENGINE_LIST, { resuming: false });
+    h.worldEntered();
+    expect(h.leaving(undefined, undefined, 'exit_logoff')).toBe('door');
+    hookLeaveEnd(h, () => { throw new Error('old path'); }); // released: the session ended
+    expect(inner.disconnects).toBe(1);
+    const again = ask(h);
+    h.onPlay(slotOf(AERIN, 'Aerin Vale'), session());
+    await clock.advance(ACE_RELEASE_MS - 10);
+    expect(again.got).toBeNull(); // not adoptable: the release wait applies
+    expect(door.idles).toBeGreaterThan(0);
+    await clock.advance(10);
+    expect(again.got).toMatchObject({ guid: AERIN });
+  });
+
+  it('leave -> release -> the door signs the account in again -> the next Play is adopted with no wait (the release wait never applies to a live session)', async () => {
+    const { dc, inner } = signedIn();
+    const { h, clock } = rig();
+    const door = new ConnDoor(dc);
+    h.attach(door);
+    h.onPlay(slotOf(AERIN, 'Aerin Vale'), session());
+    ask(h);
+    await ticks(4);
+    h.characterList(ENGINE_LIST, { resuming: false });
+    h.worldEntered();
+    h.leaving(undefined, { noRelist: true }, 'exit_logoff');
+    hookLeaveEnd(h, () => { throw new Error('old path'); });
+    expect(inner.disconnects).toBe(1);
+    expect(dc.owner).toBe('door');
+    ask(h); // runLauncher again
+    await clock.advance(50);
+    // the door's fresh sign-in (its own refresh, after the release wait) is live again
+    inner.emit({ type: 'disconnected', everOpened: true, deliberate: true }); // the old socket's close
+    dc.door().connect('lanternrunner', 'hunter2hunter2');
+    inner.emit({ type: 'connected' }); inner.emit({ type: 'serverReached' }); inner.emit({ type: 'handshakeComplete' });
+    inner.emit({ type: 'characterList', data: charList('lanternrunner') });
+    const before = door.idles;
+    h.onPlay(slotOf(AERIN, 'Aerin Vale'), session());
+    await ticks(4); // still 50 ms after the leave: a wait would still be pending
+    expect(door.idles).toBe(before);
+    expect(h.state()).toBe('connecting');
+  });
+
+  it('a session held for ANOTHER account is not adopted: the Play takes the idle() path', async () => {
+    const { dc } = signedIn('someone-else', 'pw');
+    const { h } = rig();
+    const door = new ConnDoor(dc);
+    h.attach(door);
+    h.onPlay(slotOf(AERIN, 'Aerin Vale'), session());
+    ask(h);
+    await ticks(4);
+    expect(door.idles).toBe(1);
+  });
+
+  it('a session the engine already owns is not adoptable (mid-world), whatever the flags say', async () => {
+    const { dc } = signedIn();
+    dc.connect('lanternrunner', 'hunter2hunter2'); // the engine took it
+    const { h } = rig();
+    h.attach(new ConnDoor(dc));
+    expect(h.sessionAdoptable()).toBe(false);
+  });
+
+  it('leaving() stamps the release window only when the leave disconnects: a leave that keeps the session (S5\'s seam) waits for nothing and tells the door nothing ended', async () => {
+    for (const keep of [false, true]) {
+      const { dc } = signedIn();
+      const clock = fakeClock();
+      const h = new FrontDoorHandoff({ setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now, enterTimeoutMs: 100_000, leaveSession: () => (keep ? 'keep' : 'disconnect') });
+      const door = new ConnDoor(dc);
+      h.attach(door);
+      h.onPlay(slotOf(AERIN, 'Aerin Vale'), session());
+      ask(h);
+      await ticks(4);
+      h.characterList(ENGINE_LIST, { resuming: false });
+      h.worldEntered();
+      h.leaving(undefined, { noRelist: true }, 'exit_logoff');
+      expect(h.leaveKeepsSession()).toBe(keep);
+      hookLeaveEnd(h, () => { throw new Error('old path'); });
+      expect(dc.session.live).toBe(keep); // keep: the session is still up for the door
+      const again = ask(h);
+      expect(door.ended).toEqual([!keep]); // resume({ engineEnded }): a kept session did not end
+      h.onPlay(slotOf(AERIN, 'Aerin Vale'), session());
+      await ticks(4); // no clock.advance
+      // Kept: no release window was stamped and the live session is adopted at once. Disconnected: Play waits out the window.
+      expect(again.got !== null).toBe(keep);
+    }
+  });
+
+  it('abandon() (a URL login, an era reload) ends the door\'s session and drops the connection: the page logs in fresh as before', () => {
+    const { dc, inner } = signedIn();
+    const h = new FrontDoorHandoff();
+    const door = new ConnDoor(dc);
+    h.attach(door);
+    expect(hookAdoptConnection(h)).toBe(dc);
+    h.abandon();
+    expect(inner.disconnects).toBe(1);
+    expect(dc.session.live).toBe(false);
+    expect(hookAdoptConnection(h)).toBeNull();
+    expect(door.calls).toContain('dispose');
   });
 });

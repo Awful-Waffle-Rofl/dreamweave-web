@@ -16,7 +16,10 @@
  *  - create(o): createOn on the live session (dddEnded), after a sign-in when none is live. A refused name keeps the
  *    session for the next attempt; any other failure ends it (the next attempt signs in fresh).
  *  - signOut(): ends the session (CharacterLogOff + Disconnect through DoorConnection) and bumps the epoch so results
- *    that arrive later are dropped. Also what Play does in S3 (see frontDoor.ts, "S3-interim").
+ *    that arrive later are dropped.
+ *  - yieldToEngine(): what Play does (S4): door work still queued or running is dropped, the SESSION stays up, and the engine
+ *    adopts it (DoorConnection.connect). When the engine hands the session back ended (DoorConnection.releaseToDoor keep:false),
+ *    onRelease clears this object's flags, so the next sign-in is fresh and waits ACE_RELEASE_MS from that end.
  *  All of them run through ONE queue: the S1 cores must never overlap on a connection.
  *
  * WHEN THE SESSION ENDS BY ITSELF (onEnd; none of these logs in again: the next user action signs in fresh)
@@ -36,14 +39,14 @@
  * ACE_RELEASE_MS of its own last end (a refresh waiting out the summaries gap while the session dies, a pagehide
  * restored from the back/forward cache). Neither wait ever applies to a live session.
  *
- * S3-interim: the engine does not adopt this connection yet (S4 does: `connection` is the DoorConnection it will take).
- * Until then Play ends the door's session first (frontDoor.ts) and the engine logs in on its own connection.
+ * `connection` is the DoorConnection the engine adopts (handoff.ts takeConnection -> main.ts): never build another connection.
  */
 import {
   createConnection, EOR_LOGIN_PROFILE, GameMessageOpcode,
   type ConnectionEvent, type ConnectionListener, type NetConnection,
 } from '@ac/network';
 import { CharacterError } from '@ac/shared';
+import { diagnosticsOn } from '../diagnostics.js';
 import { createNetConnection } from '../../network/NetWorkerClient.js';
 import { connectionLostText } from '../../ui/ConnectionNotices.js';
 import {
@@ -75,10 +78,17 @@ export interface DoorEnd {
 
 /** What frontDoor.ts needs from the door's session (DoorSession implements it; tests pass a fake). */
 export interface DoorSessionPort {
-  /** A signed-in session is up and the door owns it (false while a sign-in is still running). */
+  /** A signed-in session is up (false while a sign-in is still running). It stays true while the engine owns the session. */
   readonly live: boolean;
+  /**
+   * Play: drop door work still queued or running and leave the session up for the engine to adopt (see DoorSession.yieldToEngine).
+   * True when it had to close a sign-in still under way (that session ended now: the release wait counts from it).
+   */
+  yieldToEngine?(): boolean;
   /** End the session now (CharacterLogOff + Disconnect) and drop queued work. True when a session was up or starting. */
   signOut(): boolean;
+  /** The door's one connection (null before the first sign-in): what the engine adopts. */
+  readonly connection?: DoorConnection | null;
   /** Called when the session ends without the door asking (see DoorEndCause). Returns an unsubscribe. */
   onEnd(fn: (end: DoorEnd) => void): () => void;
 }
@@ -93,12 +103,16 @@ export interface DoorSessionOptions {
   clock?: { now(): number; sleep(ms: number): Promise<void> };
 }
 
-/** The same factory the engine uses (main.ts), with the headless path's login profile; no diagnostics (the door needs none). */
+/**
+ * The same factory the engine uses (main.ts), with the headless path's login profile. This connection is the engine's after
+ * Play, and `eventDiag` is fixed when the worker is created (NetCommand init; no later setter), so it takes the value main.ts
+ * passes for the engine: diagnosticsOn() (off in the DreamWeave edition unless ?diag=1).
+ */
 function defaultMakeConnection(url: string): NetConnection {
   return createNetConnection(url, {
     search: typeof window !== 'undefined' ? window.location.search : '',
     loginProfile: EOR_LOGIN_PROFILE,
-    eventDiag: false,
+    eventDiag: diagnosticsOn(),
     inThread: (u) => createConnection(u, { loginProfile: EOR_LOGIN_PROFILE }),
   }).connection;
 }
@@ -133,6 +147,7 @@ export class DoorSession implements DoorSessionPort {
   private readonly win: Pick<Window, 'addEventListener' | 'removeEventListener'> | null;
   private readonly onPageHide = (): void => this.pageHidden();
   private readonly watch: ConnectionListener = (e) => this.onSessionEvent(e);
+  private unsubRelease: (() => void) | null = null;
 
   constructor(private readonly opts: DoorSessionOptions = {}) {
     this.idleCapMs = opts.idleCapMs ?? DOOR_IDLE_CAP_MS;
@@ -142,11 +157,9 @@ export class DoorSession implements DoorSessionPort {
   get live(): boolean { return this.liveFlag; }
 
   /**
-   * The one connection, once a sign-in has built it (null before). S4's engine adopts this object: never build another
-   * connection for the door.
+   * The one connection, once a sign-in has built it (null before). The engine adopts this object (handoff.ts takeConnection):
+   * never build another connection for the door.
    */
-  // S4: DoorConnection.canAdopt compares inner.bridgeUrl with the URL this session started on, and the engine's URL carries the
-  // ?trace= tag (preworldReporter.tagUrl) the door's does not, so an adoption would fall back to a fresh login: compare without it.
   get connection(): DoorConnection | null { return this.conn; }
 
   onEnd(fn: (end: DoorEnd) => void): () => void {
@@ -171,7 +184,23 @@ export class DoorSession implements DoorSessionPort {
     return this.enqueue((ep) => this.createLocked(o, ep), () => ({ kind: 'unreachable' }));
   }
 
-  /** The door asked for the end (sign out, Play in S3, dispose). True when a session was up or starting. */
+  /**
+   * Play (S4): the engine takes the session. Work queued behind this call is skipped (stale epoch) and a core still running is
+   * ended, as signOut() does, but a session that is signed in stays up and so does `live`. The idle cap stops (the engine owns it
+   * now). A sign-in still under way is closed (returns true): only a session past its CharacterList can be adopted.
+   */
+  yieldToEngine(): boolean {
+    this.epoch++;
+    this.stopIdle();
+    // A sign-in still under way never reached the character list: nothing to adopt, and its socket must not outlive Play (the
+    // engine logs in fresh, after the release wait counted from this end).
+    const unfinished = this.active && !this.liveFlag;
+    if (unfinished) this.endSession();
+    this.abortCores();
+    return unfinished;
+  }
+
+  /** The door asked for the end (sign out, dispose). True when a session was up or starting. */
   signOut(): boolean {
     this.epoch++;
     const was = this.active || this.liveFlag;
@@ -184,6 +213,7 @@ export class DoorSession implements DoorSessionPort {
     this.signOut();
     this.win?.removeEventListener('pagehide', this.onPageHide);
     this.endListeners.clear();
+    this.unsubRelease?.();
     this.conn?.dispose();
   }
 
@@ -282,8 +312,9 @@ export class DoorSession implements DoorSessionPort {
   private ensureConnection(url: string): void {
     if (!this.conn) {
       const inner = (this.opts.makeConnection ?? defaultMakeConnection)(url);
-      this.conn = new DoorConnection(inner);
+      this.conn = new DoorConnection(inner, { doorProfile: EOR_LOGIN_PROFILE });
       this.view = this.conn.door();
+      this.unsubRelease = this.conn.onRelease((o) => this.engineReleased(o));
       this.view.on(this.watch);
       this.win?.addEventListener('pagehide', this.onPageHide);
     } else if (this.conn.bridgeUrl !== url) this.conn.setUrl(url);
@@ -310,6 +341,20 @@ export class DoorSession implements DoorSessionPort {
   private abortCores(): void {
     const synthetic: ConnectionEvent = { type: 'disconnected', everOpened: false, deliberate: true };
     for (const l of [...this.coreListeners]) { try { l(synthetic); } catch (e) { console.error('[DreamWeave] a door core listener threw', e); } }
+  }
+
+  /**
+   * The engine handed the session back (DoorConnection.releaseToDoor). keep:false = it is over (the engine's leave ended it): the
+   * flags clear and the end is stamped, so a sign-in after it waits ACE_RELEASE_MS. keep:true = still up, the door owns it again.
+   */
+  private engineReleased(o: { keep: boolean }): void {
+    if (o.keep) { this.armIdle(); return; }
+    const had = this.active || this.liveFlag;
+    this.liveFlag = false;
+    this.active = false;
+    this.signed = null;
+    this.stopIdle();
+    if (had) this.endedAt = this.now();
   }
 
   /** The session is over, whoever ended it: flags cleared, the connection closed (CharacterLogOff + Disconnect). */

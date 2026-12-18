@@ -220,7 +220,7 @@ import { UnreachedFlood, createDungeonCameraCell } from './dreamweave/perf/unrea
 import { perfViewChatHandled, readCaptureState } from './dreamweave/perf/scenarioCapture.js';
 import { applyStaffFlagsFromDesc, clearStaffFlags } from './dreamweave/staffFlags.js';
 import { installHudPrewarm } from './dreamweave/perf/HudPrewarm.js';
-import { HANDOFF_COPY, frontDoorHandoff, type LeaveOptions, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor, hookLeaveMayReload, makeDoorLossSteps, routeLossToDoor } from './dreamweave/frontdoor/handoff.js';
+import { HANDOFF_COPY, frontDoorHandoff, type LeaveOptions, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor, hookLeaveMayReload, hookAdoptConnection, hookLeaveEnd, hookConnectAdopts, hookConnectDelay, makeDoorLossSteps, routeLossToDoor } from './dreamweave/frontdoor/handoff.js';
 import { returnFilesReady, returnHideBanner, returnLauncherShown, returnLoginAccepted, returnLoginFailed, returnPrefillAccount, returnRefreshBanner, returnTakeAutoLogin } from './dreamweave/return/wiring.js';
 import { AgentApi, agentApiEnabled, agentStopMovingNeeded, automationUiEnabled, doorFacing, fixtureReach, parseMapCoords, toGlobal as agentToGlobal, yawToCompass, type AgentHost, type AgentHostObject, type AgentPlacementSent } from './agent/AgentApi.js';
 import { createHostAttack } from './agent/hostAttack.js';
@@ -514,7 +514,7 @@ import {
   buildChangeStoragePermissionPayload,
   buildAddFriendPayload,
   buildRemoveFriendPayload} from '@ac/network';
-import type { PacedStats, NetDiagnostics, ConnectionEvent, CharacterListData, CharacterCreateResponseData, CharacterRestoreResponseData, CreateObjectData, GameMessage, SetCharacterOptionsFields, RoutinesGrant, PairingReply, RelayLinkNotice, HandoverResult, DatPatchProgressEvent } from '@ac/network';
+import type { PacedStats, NetDiagnostics, ConnectionEvent, CharacterListData, CharacterCreateResponseData, CharacterRestoreResponseData, CreateObjectData, GameMessage, SetCharacterOptionsFields, RoutinesGrant, PairingReply, RelayLinkNotice, HandoverResult, DatPatchProgressEvent, NetConnection } from '@ac/network';
 import { ServerMessageHandler } from './network/ServerMessageHandler.js';
 import { applySetStackSize } from './network/applySetStackSize.js';
 import { getObjectSplitSize } from './inventory/dragSplit.js';
@@ -9220,7 +9220,13 @@ async function main() {
   // so ACKs and the ~3 s keepalive keep flowing through long main-thread
   // tasks (network/NetWorkerClient.ts); ?networker=0 keeps it on the page.
   // RELEASE.preworld-outcomes — the page's trace id rides on the socket URL (the bridge logs it on session_open).
-  const { connection: aceConnection, inWorker: netInWorker } = createNetConnection(preworldReporter?.tagUrl(connectUrl) ?? connectUrl, {
+  // DreamWeave front door (handoff.ts hookAdoptConnection): the door's ONE connection is the page's; its connect() adopts the door's
+  // live session on Play instead of logging in again. Null with no door: the connection is built here, as before.
+  const doorConnection = hookAdoptConnection(frontDoorHandoff);
+  // The URL this login is for (trace-tagged, as the engine's own connection would be): adoption compares it with the session's world.
+  doorConnection?.setUrl(preworldReporter?.tagUrl(connectUrl) ?? connectUrl);
+  if (doorConnection) doorConnection.loginProfile = loginCase.profile(activeEra.login); // as createNetConnection's own would: a fresh login, or the profile adoption is checked against
+  const { connection: aceConnection, inWorker: netInWorker }: { connection: NetConnection; inWorker: boolean } = doorConnection ? { connection: doorConnection, inWorker: true } : createNetConnection(preworldReporter?.tagUrl(connectUrl) ?? connectUrl, {
     search: window.location.search,
     loginProfile: loginCase.profile(activeEra.login),
     eventDiag: diagOn, // DreamWeave fork: off, the worker's diagnostics ride its 250 ms snapshot, not every message
@@ -9249,6 +9255,8 @@ async function main() {
     pageHideClose.connectAttempt();
     // OBS.login-refusal-identity — the attempt's salted world + account tag (never the account itself).
     preworldReporter?.connectAttempt(accountTag(connectUrl, account));
+    // DreamWeave front door: this Play adopts the door's live session (no login follows), so it is not a 0 ms login.
+    if (hookConnectAdopts(doorConnection, account, password)) preworldReporter?.sessionAdopted();
     // OBS.login-after-refusal — the credentials as typed (connect()'s arguments; the connection applies the
     // password's wire case itself), so a case retry (LoginCaseFallback) is not a changed password.
     if (preworldReporter) void loginRefusalMemory.attempt(connectUrl, account, password); // its only reader; none with diagnostics off
@@ -9737,7 +9745,7 @@ async function main() {
     console.log(`[AC] ACE: ${why} — leaving this world for the launcher`);
     // DreamWeave front door: the door is the launcher, and a refusal is its banner (not a dialog under it). Already
     // up with no engine session (a second leave for the same end): nothing to do, never a second runLauncher.
-    const doorLeave = frontDoorHandoff.leaving(refusal, opts);
+    const doorLeave = frontDoorHandoff.leaving(refusal, opts, why);
     if (doorLeave === 'already') return;
     const doorTakesOver = doorLeave === 'door';
     // BUG.resume-silent-launcher — every return to the server select says why (a resume
@@ -9752,7 +9760,8 @@ async function main() {
     // UX.chargen-resume — leaving this world (a logout to the server select): no draft follows.
     chargenDrafts.clear();
     enterRequestTimer.cancel();
-    aceConnection.disconnect();
+    // DreamWeave front door: the session goes back to the door, ended (handoff.ts hookLeaveSession); else the old disconnect.
+    hookLeaveEnd(frontDoorHandoff, () => aceConnection.disconnect());
     pageStorage('session').setItem('aceDisconnectTime', Date.now().toString());
     if (doorTakesOver) {
       // DreamWeave front door: a world that had started to come up (a failed or timed-out enter) is torn down as
@@ -9778,9 +9787,10 @@ async function main() {
         exposeDebugGlobal('__aceAccount', aceAccount);
         gameUI.showConnectingScreen();
         gameUI.setWorldName(launcherWorldName ?? '');
+        // 750 ms for the bridge to ship its Disconnect packet; none when the door's live session is adopted (nothing is sent).
         setTimeout(() => {
           aceConnection.connect(aceAccount, acePassword);
-        }, 750);
+        }, hookConnectDelay(doorConnection, aceAccount, acePassword, 750));
       } catch (err) {
         console.error('[AC] leaving for the launcher: the post-launcher setup threw:', err);
         gameUI.showRefusalDialog(`Could not reconnect: ${err instanceof Error ? err.message : String(err)}`, relaunchConnectCycle);
