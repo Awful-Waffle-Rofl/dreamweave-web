@@ -318,7 +318,8 @@ describe('the walker\'s doorway ladder', () => {
       // wide-first search's capped "none" ("the same search from here found no way ...") at once.
       const last = lines.findIndex((l) => /no door on the way helps; searching wide straight for the goal/.test(l.text));
       expect(last, all).toBeGreaterThanOrEqual(0);
-      const after = lines.slice(last + 1, last + 4).map((l) => l.text).join('\n');
+      // (Lines of the idle trace, if the build has one, are not part of what the search says.)
+      const after = lines.slice(last + 1).filter((l) => !/walk (idle|waiting):/.test(l.text)).slice(0, 3).map((l) => l.text).join('\n');
       expect(after, all).not.toMatch(/the same search from here found no way/);
       expect(after, all).toMatch(/walk search stopped after 3\d s standing still/);
     });
