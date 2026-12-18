@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { loadPlaybookFile, type Condition, type Guide, type GuideStep, type ItemSource, type Playbook, type Writer } from '../tools/playtest/playbook.ts';
-import { classifyGuide, describeAction, distinctSetupItems, lootCap, planGuide, type Action, type Plan, type PlannedStep } from '../tools/playtest/planner.ts';
+import { aceCorpseCreateRow, classifyGuide, describeAction, distinctSetupItems, isCorpseDrop, lootCap, planGuide, type Action, type Plan, type PlannedStep } from '../tools/playtest/planner.ts';
 
 const FIXTURE_V2 = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'playtest', 'playbook-onboarding-v2.json');
 
@@ -195,6 +195,181 @@ describe('strict acquire', () => {
     }
     // No source at all (an empty list, or an unknown wcid) is the only case setup gives.
     expect(hasItem({ '700': [] }).setupItems).toEqual([{ wcid: 700, name: null, step: 'a' }]);
+  });
+
+  describe('anyOf and stamp-route tie-break: no kill when an equal route needs none', () => {
+    const CREATURE = { '601': { type: 10, name: 'Hoarder' } };
+    const placed: ItemSource = { kind: 'placed', landblock: '0x1' };
+    const kills = (st: PlannedStep): boolean => st.actions.some((a) => a.kind === 'fightLoot');
+
+    it('an anyOf of [a dest-1 Creature drop, a placed item] picks the placed item, in either order', () => {
+      const items = { '700': [create(601, 1, 1)], '701': [placed] };
+      for (const anyOf of [[{ hasItem: 700 }, { hasItem: 701 }], [{ hasItem: 701 }, { hasItem: 700 }]]) {
+        const st = planS(pbOf([step('a', { anyOf })], { items, weenies: CREATURE })).steps[0];
+        expect(lines(st), JSON.stringify(anyOf)).toEqual(['shard navto item 701', 'agent travel (600000ms)', 'agent pickUp 701']);
+      }
+    });
+
+    it('an anyOf of [a dest-1 Creature drop, an item the pack already holds] picks the held one', () => {
+      const st = planS(pbOf([step('a', { anyOf: [{ hasItem: 700 }, { hasItem: 701 }] })], { items: { '700': [create(601, 1, 1)], '701': [placed] }, weenies: CREATURE, requires: [{ hasItem: 701 }] })).steps[0];
+      expect(st.actions).toEqual([]);
+    });
+
+    it('an anyOf of a kill and a stamp whose only writer is a Use writer keeps the first leaf, in either order', () => {
+      const weenies = { ...CREATURE, '602': { type: 10, name: 'Other' } };
+      const items = { '700': [create(601, 1, 1)] };
+      // A Use writer is not an item route: it never wins a tie on being kill-free (its emote stamps whatever it stamps), and a kill never loses one to it.
+      for (const anyOf of [[{ hasItem: 700 }, { stamp: 'U' }], [{ stamp: 'U' }, { hasItem: 700 }]]) {
+        const st = planS(pbOf([step('a', { anyOf })], { writers: { u: [writer(602, 'Use')] }, items, weenies })).steps[0];
+        expect(st.actions.some((a) => a.kind === 'fightLoot'), JSON.stringify(anyOf)).toBe('hasItem' in anyOf[0]);
+      }
+    });
+
+    it('a pickup beats a kill on a tie only from a SURE ground source: an untyped generator (maybe a chest) keeps the first of equals', () => {
+      const items = { '700': [create(601, 1, 1)], '701': [{ kind: 'generated', source: 900 } as ItemSource] };
+      const killFirst = [{ hasItem: 700 }, { hasItem: 701 }];
+      const run = (anyOf: Condition[], generator?: { type: number; name: string | null }) =>
+        planS(pbOf([step('a', { anyOf })], { items, weenies: { ...CREATURE, ...(generator ? { '900': generator } : {}) } })).steps[0];
+      const kills = (st: PlannedStep): boolean => st.actions.some((a) => a.kind === 'fightLoot');
+      // Untyped, or a Chest: no preference, so the first leaf stays (a kill first stays a kill, a pickup first stays a pickup).
+      for (const gen of [undefined, { type: 20, name: 'Chest' }]) {
+        expect(kills(run(killFirst, gen)), `kill first, ${gen?.name ?? 'untyped'}`).toBe(true);
+        expect(kills(run([...killFirst].reverse(), gen)), `pickup first, ${gen?.name ?? 'untyped'}`).toBe(false);
+      }
+      // A Generic (type 1) generator is a sure pickup: it wins either way.
+      const typed = { type: 1, name: 'Item Food Generator' };
+      expect(kills(run(killFirst, typed))).toBe(false);
+      expect(kills(run([...killFirst].reverse(), typed))).toBe(false);
+      // The same through the stamp route pick: two Give writers, one needing a kill, one a generated item.
+      const stamp = (writers: Writer[], gen?: { type: number; name: string | null }) =>
+        planS(pbOf([step('a', { stamp: 'S' })], { writers: { s: writers }, items, weenies: { ...CREATURE, ...(gen ? { '900': gen } : {}) } })).steps[0];
+      const ws = [writer(600, 'Give', 700), writer(600, 'Give', 701)];
+      expect(kills(stamp(ws))).toBe(true);
+      expect(kills(stamp(ws, typed))).toBe(false);
+    });
+
+    it('equal leaves that both kill, or neither, keep the first', () => {
+      const items = { '700': [create(601, 1, 1)], '702': [create(602, 1, 1)] };
+      const weenies = { ...CREATURE, '602': { type: 10, name: 'Other' } };
+      const st = planS(pbOf([step('a', { anyOf: [{ hasItem: 702 }, { hasItem: 700 }] })], { items, weenies })).steps[0];
+      expect(st.actions).toContainEqual({ kind: 'fightLoot', creature: 602, item: 702, cap: 3 });
+    });
+
+    it('a stamp with two Refuse writers uses the one whose item is already held (a Refuse leaves no spend effect) over a kill', () => {
+      const writers = { s: [writer(600, 'Refuse', 700), writer(600, 'Refuse', 701)] };
+      const items = { '700': [create(601, 1, 1)], '701': [create(601, 1, 1)] };
+      const held = planS(pbOf([step('a', { stamp: 'S' })], { writers, items, weenies: CREATURE, requires: [{ hasItem: 701 }] })).steps[0];
+      expect(kills(held)).toBe(false);
+      expect(held.actions.map(describeAction).some((l) => l.includes('give 701'))).toBe(true);
+      // Nothing held: the first writer, as before.
+      expect(planS(pbOf([step('a', { stamp: 'S' })], { writers, items, weenies: CREATURE })).steps[0].actions).toContainEqual({ kind: 'fightLoot', creature: 601, item: 700, cap: 3 });
+    });
+
+    it('a stamp with two Give writers, neither killing, uses the one whose item is already held over a pickup', () => {
+      const writers = { s: [writer(600, 'Give', 700), writer(600, 'Give', 701)] };
+      const items = { '700': [placed], '701': [placed] };
+      const st = planS(pbOf([step('a', { stamp: 'S' })], { writers, items, requires: [{ hasItem: 701 }] })).steps[0];
+      expect(st.actions.map(describeAction).some((l) => l.includes('pickUp'))).toBe(false);
+      expect(st.actions.map(describeAction).some((l) => l.includes('give 701'))).toBe(true);
+      const none = planS(pbOf([step('a', { stamp: 'S' })], { writers, items })).steps[0];
+      expect(none.actions.map(describeAction).some((l) => l.includes('pickUp 700'))).toBe(true);
+    });
+
+    it('a stamp with two Give writers uses the one whose item is already held, not the first writer that needs a kill', () => {
+      const writers = { s: [writer(600, 'Give', 700), writer(600, 'Give', 701)] };
+      const items = { '700': [create(601, 1, 1)], '701': [create(601, 1, 1)] };
+      const held = planS(pbOf([step('a', { stamp: 'S' })], { writers, items, weenies: CREATURE, requires: [{ hasItem: 701 }] })).steps[0];
+      expect(kills(held)).toBe(false);
+      expect(held.actions.map(describeAction).some((l) => l.includes('give 701'))).toBe(true);
+      // Neither held: the first writer, as before.
+      const none = planS(pbOf([step('a', { stamp: 'S' })], { writers, items, weenies: CREATURE })).steps[0];
+      expect(none.actions).toContainEqual({ kind: 'fightLoot', creature: 601, item: 700, cap: 3 });
+    });
+  });
+
+  describe('create rows ACE puts on a corpse (Contain, or Treasure without Wield)', () => {
+    const CREATURE = { '601': { type: 10, name: 'Hoarder' } };
+    const PACK = { '601': { type: 21, name: 'Sack' } };
+    const plan = (dest: number, weenies: Record<string, { type: number; name: string | null }>, chance?: number) =>
+      planS(pbOf([step('a', { hasItem: 700 })], { items: { '700': [create(601, dest, chance)] }, weenies }));
+
+    it('the ACE rule: Contain (1), or Treasure (8) without Wield (2); 10 is not on it', () => {
+      const on = [1, 3, 5, 7, 8, 9, 11, 12, 13, 15];
+      const off = [0, 2, 4, 6, 10, 14];
+      for (const d of on) expect(aceCorpseCreateRow(d), `dest ${d}`).toBe(true);
+      for (const d of off) expect(aceCorpseCreateRow(d), `dest ${d}`).toBe(false);
+    });
+
+    it('a dest-1 create from a Creature plans navto + travel + fightLoot, capped like any other drop', () => {
+      const p = plan(1, CREATURE, 1);
+      expect(p.steps[0].mode).toBe('real');
+      expect(lines(p.steps[0])).toEqual(['shard navto npc 601', 'agent travel (600000ms)', 'fightLoot 601 for 700 (cap 3)']);
+      expect(plan(12, CREATURE, 0.5).steps[0].actions).toContainEqual({ kind: 'fightLoot', creature: 601, item: 700, cap: 12 });
+      expect(plan(3, CREATURE, 1).steps[0].actions).toContainEqual({ kind: 'fightLoot', creature: 601, item: 700, cap: 3 });
+    });
+
+    it('a dest-1 create from a pack (type 21), or from a source the playbook does not know, stays a gap', () => {
+      for (const weenies of [PACK, {}]) {
+        const p = plan(1, weenies, 1);
+        expect(p.steps[0].mode).toBe('gap');
+        expect(p.steps[0].actions.some((a) => a.kind === 'fightLoot')).toBe(false);
+        expect(p.setupItems).toEqual([]);
+        expect(p.notes.join('\n')).toContain('has sources the strict planner cannot walk (create)');
+      }
+    });
+
+    it('a dest-8 source is unchanged: a drop whatever the source type is', () => {
+      for (const weenies of [CREATURE, PACK, {}]) expect(plan(8, weenies, 1).steps[0].actions).toContainEqual({ kind: 'fightLoot', creature: 601, item: 700, cap: 3 });
+    });
+
+    it('a Contain-only drop yields to a placed or generated source (that pickup plan is unchanged), while dest 8, 9, 10 still beat it', () => {
+      const placed: ItemSource = { kind: 'placed', landblock: '0x1' };
+      const withGround = (dest: number) => planS(pbOf([step('a', { hasItem: 700 })], { items: { '700': [placed, create(601, dest, 1)] }, weenies: CREATURE })).steps[0];
+      expect(lines(withGround(1))).toEqual(['shard navto item 700', 'agent travel (600000ms)', 'agent pickUp 700']);
+      expect(withGround(9).actions.some((a) => a.kind === 'fightLoot')).toBe(true);
+    });
+
+    it('a drop row yields only to a SURE ground pickup: a placed item, or a generated one from a Generic (type 1) generator', () => {
+      const gen = (source: number): ItemSource => ({ kind: 'generated', source });
+      const run = (dest: number, generator: { type: number; name: string | null } | undefined, ground: ItemSource = gen(900)) =>
+        planS(pbOf([step('a', { hasItem: 700 })], { items: { '700': [ground, create(601, dest, 1)] }, weenies: { ...CREATURE, ...(generator ? { '900': generator } : {}) } })).steps[0];
+      const kills = (st: PlannedStep): boolean => st.actions.some((a) => a.kind === 'fightLoot');
+      const PICKUP = ['shard navto item 700', 'agent travel (600000ms)', 'agent pickUp 700'];
+      // A Chest (20), a Container (21: a corpse, pack or shelf the item sits inside), a Creature-typed device (10: a Reward Giver), any other type, or a
+      // generator the playbook does not type at all: the kill stays the plan, for a Contain-only row and a rolled one.
+      const NOT_SURE: Array<[string, { type: number; name: string | null } | undefined]> = [
+        ['chest', { type: 20, name: 'Chest' }], ['container', { type: 21, name: 'Corpse of Abmim ibn Ibsar' }], ['creature device', { type: 10, name: 'Strange Device 4 Reward Giver' }],
+        ['other type', { type: 5, name: 'Other' }], ['untyped', undefined],
+      ];
+      for (const dest of [1, 3, 12]) {
+        for (const [what, generator] of NOT_SURE) expect(lines(run(dest, generator)), `${what}, dest ${dest}`).toEqual(['shard navto npc 601', 'agent travel (600000ms)', 'fightLoot 601 for 700 (cap 3)']);
+      }
+      // dest 9 beats any ground source, as it always did.
+      expect(kills(run(9, undefined))).toBe(true);
+      // A Generic generator, or a placed item, is a sure pickup that keeps the yield.
+      for (const dest of [1, 3, 12]) {
+        expect(lines(run(dest, { type: 1, name: 'Item Food Generator' })), `generic, dest ${dest}`).toEqual(PICKUP);
+        expect(lines(run(dest, undefined, { kind: 'placed', landblock: '0x1' })), `placed, dest ${dest}`).toEqual(PICKUP);
+      }
+    });
+
+    it('a row without the Treasure bit ignores its chance: a dest-1 row at 0.01 caps at 3, while a Treasure row at 0.01 keeps its cap', () => {
+      expect(plan(1, CREATURE, 0.01).steps[0].actions).toContainEqual({ kind: 'fightLoot', creature: 601, item: 700, cap: 3 });
+      expect(plan(3, CREATURE, 0.5).steps[0].actions).toContainEqual({ kind: 'fightLoot', creature: 601, item: 700, cap: 3 });
+      expect(plan(12, CREATURE, 0.01).steps[0].actions).toContainEqual({ kind: 'fightLoot', creature: 601, item: 700, cap: 300 });
+      expect(plan(9, CREATURE, 0.01).steps[0].actions).toContainEqual({ kind: 'fightLoot', creature: 601, item: 700, cap: 300 });
+    });
+
+    it('a Wield-only or other non-corpse destination from a Creature stays a gap', () => {
+      for (const d of [0, 2, 4]) expect(plan(d, CREATURE, 1).steps[0].mode, `dest ${d}`).toBe('gap');
+    });
+
+    it('isCorpseDrop: only a create source with a numeric source and destination', () => {
+      const pb = pbOf([step('a', { hasItem: 700 })], { weenies: CREATURE });
+      expect(isCorpseDrop(pb, create(601, 1))).toBe(true);
+      expect(isCorpseDrop(pb, { kind: 'placed', source: 601, destination: 1 })).toBe(false);
+      expect(isCorpseDrop(pb, { kind: 'create', source: '601', destination: 1 })).toBe(false);
+    });
   });
 
   it('a missing chance caps at 12', () => {

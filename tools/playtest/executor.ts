@@ -721,6 +721,7 @@ class Attempt implements AttemptApi {
     const t0 = this.now();
     let reason: string | null = null;
     let detail = '';
+    let navtoGuideDataReason: string | null = null;
     if (navto === null) { reason = 'nonavto'; detail = `no navto verb: ${a.fallback === undefined ? 'the travel has no fallback' : `the fallback ${describeAction(a.fallback)}`} has no navto twin`; }
     else {
       this.navtoWcid = null;
@@ -728,7 +729,10 @@ class Attempt implements AttemptApi {
       if (reply !== null && reply.status === 'OK' && /^\d+$/.test(reply.kv.wcid ?? '')) this.navtoWcid = Number(reply.kv.wcid);
       this.note(rec, `shard ${navto} => ${reply === null ? 'no reply' : describeResult(reply)}`);
       if (reply === null) { reason = 'noreply'; detail = `no reply to ${navto}`; }
-      else if (reply.status !== 'OK') { reason = reply.reason ?? reply.status.toLowerCase(); detail = describeResult(reply); }
+      else if (reply.status !== 'OK') {
+        reason = reply.reason ?? reply.status.toLowerCase(); detail = describeResult(reply);
+        if (reply.status === 'ERR' && reply.reason !== null && GUIDE_DATA_REASONS.has(reply.reason)) navtoGuideDataReason = reply.reason;
+      }
     }
     let elapsedMs = 0;
     if (reason === null) {
@@ -748,6 +752,9 @@ class Attempt implements AttemptApi {
     const trace: TravelTrace = { outcome: 'failed', reason: reasonToken(reason), fallbackUsed: this.gate === null, elapsedMs: elapsedMs || this.now() - t0 };
     (rec.travel ??= []).push(trace);
     this.note(rec, `${describeAction(a)} => failed (${reason}): ${detail}`);
+    // Strict: a refused navto whose reason is a guide-data one (`noplacement`: the server has no place for the target) is the GUIDE'S data, not a failed
+    // walk, so it is not a `fallback:<why>` strict failure and no fallback runs (it would be a teleport past the same missing placement).
+    if (this.gate !== null && navtoGuideDataReason !== null) throw new GuideFailure(label, 'guide-data', `${navto}: ${detail}`);
     await this.runFallback(a.fallback, label, rec, `travel failed (${reason})`, reasonToken(reason));
   }
 
