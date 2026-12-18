@@ -1074,7 +1074,8 @@ export const TOOLS: AgentTool[] = [
     target: { type: 'string', description: 'Corpse/chest id or name (default: nearest corpse).' },
     container: { type: 'string', description: 'Same as target (older name).' },
     match: { type: 'string', description: 'Regex of item names to take (default: all).' },
-  }, [], (a) => { const t = a.target ?? a.container; return [t === undefined ? null : guidOrName(t), a.match ?? null]; }, 90_000),
+    max: { type: 'number', description: 'Take at most this many items, then close the corpse (default: every match). The rest are listed as not tried.' },
+  }, [], (a) => { const t = a.target ?? a.container; const base = [t === undefined ? null : guidOrName(t), a.match ?? null]; return a.max === undefined || a.max === null || a.max === '' || !Number.isFinite(Number(a.max)) ? base : [...base, Number(a.max)]; }, 90_000),
   act('ac_drop', 'Drop an item from your inventory on the ground.', { item: { type: 'string', description: 'Item id or name.' } }, ['item'], (a) => [guidOrName(a.item)]),
   act('ac_give', 'Give an item to an NPC or player (quest turn-ins work this way). A give refused because one of you was busy ("too busy to accept gifts", "one item at a time") is tried once more after 3 s; the reply says so.', {
     item: { type: 'string', description: 'Item id or name.' },

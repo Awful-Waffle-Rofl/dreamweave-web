@@ -157,8 +157,8 @@ export function makeAgentPort(profile: string): AgentPort {
     },
     // Hold or carry on the run that is going, with no stop and no new start (the page's `hold`); a page without it answers a refusal and the executor stops and starts instead.
     hold: async (mode) => autoplayAnswer(await TOOL_BY_NAME.get('ac_autoplay')!.run({ profile, hold: mode })),
-    loot: async (container, match) => {
-      const o = await TOOL_BY_NAME.get('ac_loot')!.run({ profile, target: `#${(container >>> 0).toString(16)}`, match });
+    loot: async (container, match, max) => {
+      const o = await TOOL_BY_NAME.get('ac_loot')!.run({ profile, target: `#${(container >>> 0).toString(16)}`, match, ...(max !== undefined ? { max } : {}) });
       return lootAnswer(o);
     },
     scene: async () => {
