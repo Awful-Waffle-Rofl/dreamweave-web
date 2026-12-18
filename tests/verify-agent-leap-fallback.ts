@@ -215,7 +215,7 @@ describe.skipIf(!haveDat)('the walker\'s leap fallback', () => {
       } finally { host.dispose(); }
     }, 240_000);
 
-    it('(c) a walk ended by its give-up while the take-off search is being laid again remembers the leap (the 30 min of a whole search)', async () => {
+    it('(c) a walk ended by its give-up while the take-off search is being laid again remembers the leap (for the short time: a give-up is not a whole search verdict)', async () => {
       const host = await newHost(nav, LB);
       try {
         let api!: AgentApi;
@@ -230,7 +230,8 @@ describe.skipIf(!haveDat)('the walker\'s leap fallback', () => {
         expect(trace.match(/remembering the 7\.1 m leap/g)?.length, trace).toBe(1);
         expect(trace, trace).toMatch(/\(no take-off found\)/);
         expect(host.launches.length).toBe(0);
-        expect(priv(api).leapsFailed.map((l) => l.ttl)).toEqual([undefined]);
+        expect(priv(api).leapsFailed.map((l) => l.ttl)).toEqual([AgentApi.LEAP_FAILED_CAPPED_MS]);
+        expect(trace).toMatch(/later routes leave it out for 5 min/);
       } finally { host.dispose(); }
     }, 240_000);
 

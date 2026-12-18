@@ -11368,9 +11368,8 @@ export class AgentApi {
     let leapRegrids = 0;
     // The leap leg whose take-off search ran its course and found none (the regrid ladder below is under way): remembered at a
     // give-up, so the travel retry that follows routes round it. Cleared when a search finds a way, and at the take-off (a
-    // leap with a take-off found is not one your jump fails). `leapNoneCapped`: that search was cut at its rung's wall.
+    // leap with a take-off found is not one your jump fails).
     let leapNone: RouteStep | null = null;
-    let leapNoneCapped = false;
     // The last search ended early because you were under attack (FLEE_SEARCH_MS), not because it found no way.
     let cutShortUnderAttack = false;
     // A closed door blocks the probe like a wall: with no way found, walk to the untried door nearest
@@ -12450,8 +12449,9 @@ export class AgentApi {
         const why = opts.giveUp();
         if (why) {
           // The take-off search for the route's leap had run its course and found none: remembered, so the retry routes round it.
-          // Only a walk that stood in the ladder with no way found (no leg to walk): not one that has a take-off to walk to.
-          if (leapNone && route[0] === leapNone && !legs.length && !cutShortUnderAttack) this.noteLeapFailed(leapNone, 'no-takeoff', leapNoneCapped ? AgentApi.LEAP_FAILED_CAPPED_MS : undefined);
+          // Only a walk that stood in the ladder with no way found (no leg to walk): not one that has a take-off to walk to. A
+          // give-up (a stall, or a cancel the walk cannot tell from one) is not a whole search's verdict: the short time.
+          if (leapNone && route[0] === leapNone && !legs.length && !cutShortUnderAttack) this.noteLeapFailed(leapNone, 'no-takeoff', AgentApi.LEAP_FAILED_CAPPED_MS);
           release(); gaveUp = true; this.trace(`walk: giving up: ${why}`);
           return { ok: false, message: `stopped ${d.toFixed(1)} m short: ${why}${featText()}` };
         }
@@ -13297,7 +13297,7 @@ export class AgentApi {
               }
             }
           }
-          leapNone = leap0; leapNoneCapped = tierCapped;
+          leapNone = leap0;
           // The next spot a step aside the body can walk to straight (one by a wall is skipped).
           while (leapRegrids < AgentApi.LEAP_REGRID.length) {
             const [ox, oy] = AgentApi.LEAP_REGRID[leapRegrids++];
