@@ -641,7 +641,7 @@ function searchRoute(g: CellGraph, fromCell: number, from: Vec3, toCell: number,
     if (!door.has(k)) door.set(k, d);
     if (!pos.has(k)) {
       const fall = d.below !== undefined && !d.climb && d.landing !== null && d.landing !== undefined;
-      pos.set(k, Math.abs(d.normal.z) > 0.7 && !d.slanted ? { ...d.at, floor: true, ...(fall ? { drop: d.at.z - d.landing!, landing: d.landing! } : {}) } : withFeet(d, d.slanted ? slantFoot(d) : d.at));
+      pos.set(k, Math.abs(d.normal.z) > 0.7 && !d.slanted ? { ...(d.climb ? climbAim(g, d) ?? d.at : d.at), floor: true, ...(fall ? { drop: d.at.z - d.landing!, landing: d.landing! } : {}) } : withFeet(d, d.slanted ? slantFoot(d) : d.at));
     }
     const cs = cellsOf.get(k) ?? [];
     cs.push(cell);
@@ -796,6 +796,44 @@ function stairTop(g: CellGraph, d: CellDoor): { z: number; minX: number; maxX: n
   if (z === -Infinity) return null;
   const pts = near.flatMap((p) => p.pts.filter((q) => q.z >= z - STEP_ONTO_M));
   return { z, minX: Math.min(...pts.map((q) => q.x)), maxX: Math.max(...pts.map((q) => q.x)), minY: Math.min(...pts.map((q) => q.y)), maxY: Math.max(...pts.map((q) => q.y)) };
+}
+
+/**
+ * Whether a body can stand at (x, y) at about height `z` on one of `floors`: a walkable polygon covers the spot in plan and
+ * its plane there is within `tol` of `z`.
+ */
+function standableAt(floors: FloorPoly[], x: number, y: number, z: number, tol: number): boolean {
+  return floors.some((f) => f.n.z > 1e-6 && insideXY(f.pts, x, y) && Math.abs((f.d - f.n.x * x - f.n.y * y) / f.n.z - z) <= tol);
+}
+
+/**
+ * Where a route aims at floor opening `d` that a stair climbs through (CellDoor.climb), or null for the opening's own centre
+ * `d.at`. The centre is right where the stair's top reaches the opening. A U-stair or a switchback leaves the floor under
+ * the centre far below the opening (the flat landing at the bottom: a point in mid-air a body cannot reach, which the
+ * walk's search then burned minutes failing to satisfy), the real top lying off to one side. Where nothing standable
+ * lies under the centre within a step (WALK_STEP_UP_M) of the opening's height, aim at the top of the stair instead
+ * (stairTop): the centre of its footprint at its height, or the centre of its highest floor polygon when that spot is
+ * not on a floor. null when the centre is standable, or no top within a climb's reach (CLIMB_REACH_M) of the opening is known to
+ * aim at. Geometry only.
+ */
+export function climbAim(g: CellGraph, d: CellDoor): Vec3 | null {
+  if (d.below === undefined || !d.climb || d.slanted) return null;
+  const floors = g.floors?.get(d.below >>> 0);
+  if (!floors || !floors.length) return null;
+  const tol = WALK_STEP_UP_M + 0.01;
+  if (standableAt(floors, d.at.x, d.at.y, d.at.z, tol)) return null;
+  const top = stairTop(g, d);
+  if (!top || top.z < d.at.z - CLIMB_REACH_M) return null;
+  const mid = { x: (top.minX + top.maxX) / 2, y: (top.minY + top.maxY) / 2, z: top.z };
+  if (standableAt(floors, mid.x, mid.y, top.z, tol)) return mid;
+  // The footprint's centre is off the floor (an L-shaped top): the centroid of the highest polygon that has a point at the top.
+  let best: Vec3 | null = null;
+  for (const f of floors) {
+    if (f.pts.length < 3 || !f.pts.some((q) => q.z >= top.z - 0.01)) continue;
+    const c = { x: f.pts.reduce((t, q) => t + q.x, 0) / f.pts.length, y: f.pts.reduce((t, q) => t + q.y, 0) / f.pts.length, z: top.z };
+    if (standableAt([f], c.x, c.y, top.z, tol)) { best = c; break; }
+  }
+  return best;
 }
 
 /**
