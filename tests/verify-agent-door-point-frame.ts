@@ -82,16 +82,48 @@ describe('the walker\'s door point (F18)', () => {
       // Measured from the sent frame (3 m behind): 8.8 m, not the 5.8 m the live body is from it.
       expect(door.dist).toBeCloseTo(8.8, 1);
       const truth = toGlobal(ROOM, DOOR_X, DOOR_Y);
-      const at = api.objectPoint(door);
+      const at = api.objectPoint(door)!;
       expect(at.x).toBeCloseTo(truth.x, 6);
       expect(at.y).toBeCloseTo(truth.y, 6);
+    });
+
+    it('its height is the door\'s own too: the body on a slope, the sent frame 1.5 m lower as well as 3 m behind', () => {
+      setup(3);
+      // Running down a ramp: the sent frame stands 3 m behind and 1.5 m higher than the live body (z 94), the door at z 94.
+      const live = host.self;
+      host.self = () => ({ ...live(), z: host.me.z + 1.5 });
+      const door = api.nearby(12, undefined, undefined, undefined, true).find((o) => o.guid === DOOR)!;
+      // dz is measured from the sent frame's z: 94 - 95.5.
+      expect(door.dz).toBeCloseTo(-1.5, 1);
+      expect(api.objectPoint(door)!.z).toBeCloseTo(94, 6);
+    });
+
+    it('the door detour goal z is the door\'s own z with a sloped, lagging sent frame (the trace names it)', async () => {
+      setup(3);
+      const live = host.self;
+      host.self = () => ({ ...live(), z: host.me.z + 1.5 });
+      const p = api.walkTo('Skeleton Warrior', { within: 1.5 });
+      run(api, host, 60_000);
+      const r = await p;
+      expect(r.ok, all()).toBe(true);
+      const i = find(/the doorway ahead has a closed door; going to open Door/);
+      expect(i, all()).toBeGreaterThanOrEqual(0);
+      expect(lines[i].text).toContain('z 94.0,');
+    });
+
+    it('with no sent frame and no host object there is no point (null, not a made-up one)', () => {
+      setup(0);
+      const door = api.nearby(12, undefined, undefined, undefined, true).find((o) => o.guid === DOOR)!;
+      host.objs.delete(DOOR);
+      host.self = () => null as never;
+      expect(api.objectPoint(door)).toBeNull();
     });
 
     it('a door the host no longer holds falls back to the sent frame\'s own measure', () => {
       setup(0);
       const door = api.nearby(12, undefined, undefined, undefined, true).find((o) => o.guid === DOOR)!;
       host.objs.delete(DOOR);
-      const at = api.objectPoint(door);
+      const at = api.objectPoint(door)!;
       const truth = toGlobal(ROOM, DOOR_X, DOOR_Y);
       expect(Math.hypot(at.x - truth.x, at.y - truth.y)).toBeLessThan(0.15);
     });
@@ -108,7 +140,7 @@ describe('the walker\'s door point (F18)', () => {
         expect(i, all()).toBeGreaterThanOrEqual(0);
         // The door point it goes to is the door's own: (75.8, 40) local, whatever the lag; the line names how far behind the frame is.
         const g = toGlobal(ROOM, DOOR_X, DOOR_Y);
-        expect(lines[i].text).toContain(`door at (${g.x.toFixed(1)}, ${g.y.toFixed(1)})`);
+        expect(lines[i].text).toContain(`door at (${g.x.toFixed(1)}, ${g.y.toFixed(1)}), z 94.0,`);
         expect(lines[i].text).toContain(`the body ${lag.toFixed(1)} m from the last sent frame`);
         // No search round the door, no doorway left out.
         expect(find(/no way into the doorway|searching wider|searching wide straight/), all()).toBe(-1);
@@ -177,6 +209,112 @@ describe('the walker\'s door point (F18)', () => {
       expect(near, all()).toBeDefined();
       expect(near!.text).toContain(`doors: Door #${DOOR.toString(16)} open at (`);
       expect(near!.text).toMatch(/within 4 m$/);
+    });
+  });
+  describe('(d) a door only a jump or a drop reaches keeps a jump rung, after the on-foot one', () => {
+    it('a pit across the way: on foot finds none, a capped rung with jumps finds the door and the walk Uses it', async () => {
+      // A 1.6 m pit (no floor) across the whole room between the body and the door: the walk can only jump it.
+      host.floors = (x) => (x > 72 && x < 73.6 ? [] : [94]);
+      setup(0);
+      const seen: Array<{ hasJumps: boolean; after: string }> = [];
+      const step = PathSearch.prototype.step;
+      vi.spyOn(PathSearch.prototype, 'step').mockImplementation(function (this: PathSearch, ...a: Parameters<PathSearch['step']>) {
+        if (!seen.some((q) => (q as { s?: PathSearch }).s === this)) seen.push({ s: this, hasJumps: this.hasJumps, after: lines[lines.length - 1]?.text ?? '' } as never);
+        return step.apply(this, a);
+      });
+      const p = api.walkTo('Skeleton Warrior', { within: 1.5, timeoutMs: 120_000 });
+      run(api, host, 90_000);
+      const r = await p;
+      const text = all();
+      const foot = find(/searching wider round to it on foot/);
+      const jumps = find(/no way on foot to the door; searching round to it with jumps and drops/);
+      expect(foot, text).toBeGreaterThanOrEqual(0);
+      expect(jumps, text).toBeGreaterThan(foot);
+      // The jump rung's search carries the jump kit, the on-foot one does not.
+      expect(seen.find((q) => /searching round to it with jumps and drops/.test(q.after))?.hasJumps, text).toBe(true);
+      expect(seen.find((q) => /searching wider round to it on foot/.test(q.after))?.hasJumps, text).toBe(false);
+      // The rung found a way and the door was opened; the walk got through.
+      expect(lines.slice(jumps).some((l) => /walk search found after/.test(l.text)), text).toBe(true);
+      expect(uses(DOOR), text).toBe(1);
+      expect(r.ok, text).toBe(true);
+    });
+  });
+
+  describe('(e) every start of a door search is a rung of the ladder: each stands the rung wall indoors', () => {
+    /** The wall times (s) of the searches that stopped standing still after the first line matching `re`. */
+    const stopsAfter = (re: RegExp): number[] => {
+      const from = lines.findIndex((l) => re.test(l.text));
+      return from < 0 ? [] : lines.slice(from).filter((l) => /walk search stopped after \d+ s standing still/.test(l.text)).map((l) => Number(/after (\d+) s/.exec(l.text)![1]));
+    };
+    const rung = (stops: number[]): boolean => stops.length > 0 && stops[0] >= 6 && stops[0] <= 8;
+
+    it('"no way through; going to open": a door in a wall, no doorway route', () => {
+      // A wall across the room with a shut door in it and no doorway route: the searches find none, and the stall picks the door.
+      host.me.cell = ROOM; host.me.x = 70; host.me.y = 40;
+      host.wall = (x, y) => inBand(x, 76.5, 0.4) && y > 20 && y < 60;
+      host.add({ guid: 0x8000004b, name: 'Skeleton Warrior', itemType: 0x10, cell: ROOM, x: 82, y: 40 });
+      host.add({ guid: DOOR, name: 'Door', objectDescFlags: 0x1000, physicsState: 0, cell: ROOM, x: 76.5, y: 40 });
+      vi.spyOn(PathSearch.prototype, 'step').mockImplementation(() => null);
+      void api.walkTo('Skeleton Warrior', { within: 1.5, timeoutMs: 600_000 });
+      run(api, host, 80_000);
+      expect(find(/no way through; going to open Door/), all()).toBeGreaterThanOrEqual(0);
+      expect(stopsAfter(/no way through; going to open Door/), all()).toSatisfy(rung);
+    });
+
+    it('"the Use hasn\'t reached it": the server walks the body off, the door still shut', () => {
+      setup(0);
+      host.busy = () => true;
+      const use = host.use;
+      host.use = (g: number) => { const ok = use(g); if (g === DOOR) { host.me.x = 60; host.sent.push('walked off'); } return ok; };
+      // The door never opens (the Use above is the stock one but the state is not flipped: setup's flips it, so undo it).
+      const d = host.objs.get(DOOR)!;
+      const hold = vi.fn();
+      Object.defineProperty(d, 'physicsState', { get: () => 0, set: hold, configurable: true });
+      const step = PathSearch.prototype.step;
+      vi.spyOn(PathSearch.prototype, 'step').mockImplementation(function (this: PathSearch, ...a: Parameters<PathSearch['step']>) {
+        return lines.some((l) => /hasn't reached it/.test(l.text)) ? null : step.apply(this, a);
+      });
+      void api.walkTo('Skeleton Warrior', { within: 1.5, timeoutMs: 600_000 });
+      run(api, host, 60_000);
+      expect(find(/the Use of Door #7860aaaa hasn't reached it/), all()).toBeGreaterThanOrEqual(0);
+      expect(stopsAfter(/hasn't reached it/), all()).toSatisfy(rung);
+    });
+
+    it('"over the door on another floor": the way down to its own floor', () => {
+      setup(0);
+      let first = true;
+      const step = PathSearch.prototype.step;
+      vi.spyOn(PathSearch.prototype, 'step').mockImplementation(function (this: PathSearch, ...a: Parameters<PathSearch['step']>) {
+        if (first) {
+          // The close-by search ends at once with nothing to walk, the body having come up to the door's spot but a storey above it.
+          first = false;
+          host.me.x = 74.6; host.me.z = 97.5;
+          return { status: 'found', path: [], expanded: 1, jumps: 0 };
+        }
+        void step;
+        return null;
+      });
+      void api.walkTo('Skeleton Warrior', { within: 1.5, timeoutMs: 600_000 });
+      run(api, host, 30_000);
+      expect(find(/finding the way to its own floor/), all()).toBeGreaterThanOrEqual(0);
+      expect(stopsAfter(/finding the way to its own floor/), all()).toSatisfy(rung);
+    });
+  });
+
+  describe('(c2) the trace of a doorway names an avoid disk too', () => {
+    it('an NPC standing by the doorway is listed as a disk', () => {
+      host.floors = () => [94];
+      host.me.cell = ROOM; host.me.x = 60; host.me.y = 20; host.me.z = 94;
+      host.wall = (x, y) => (Math.abs(y - 40) < 0.4 && x > 40 && x < 120 && !(x > 95 && x < 98)) || Math.hypot(x - 80, y - 41) < 1.2 && Math.abs(y - 40.5) < 1.3;
+      host.add({ guid: 0x8000004b, name: 'Skeleton Warrior', itemType: 0x10, cell: GOAL_ROOM, x: 80, y: 60 });
+      host.add({ guid: 0x80000099, name: 'Gate Keeper', itemType: 0x10, objectDescFlags: 0, cell: ROOM, x: 77.5, y: 38 });
+      host.route = ((_fc: number, _f: unknown, _tc: number, to: { x: number; y: number; z: number }, o?: { closed?: unknown[] }) =>
+        (o?.closed?.length ? null : [{ x: 80, y: 40.5, z: 94 }, to])) as typeof host.route;
+      void api.walkTo('Skeleton Warrior', { within: 1.5, timeoutMs: 300_000 });
+      run(api, host, 60_000);
+      const near = lines.find((l) => /walk: near that doorway:/.test(l.text));
+      expect(near, all()).toBeDefined();
+      expect(near!.text).toMatch(/disks: .* at \(/);
     });
   });
 });
