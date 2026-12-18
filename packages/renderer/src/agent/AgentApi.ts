@@ -11239,7 +11239,7 @@ export class AgentApi {
     // same spot over the same world finds no way again. The stall replans ran the same box and jump searches from the same
     // spot up to three times (AC1999 tutorial 0x0179, Jump 50 and no key: 2 × 26 s of probing over again, ~50 s more
     // standing for each live, and the test that walks it passed alone at 116 s of its 120 and timed out under load).
-    const searchMemo = new Map<string, { reach: number; r: PlanResult; at: number }>();
+    const searchMemo = new Map<string, { reach: number; r: PlanResult; at: number; capped?: boolean }>();
     let timedWorld = '';
     let lastTick = start;
     let best = Infinity;
@@ -11703,21 +11703,27 @@ export class AgentApi {
       return goal();
     };
     const legWithin = (aim: { drop?: number }): number => (doorDetour ? 1.6 : aim.drop !== undefined ? 3 : route.length ? 0.6 : farRoute.length ? AgentApi.FAR_WAYPOINT_M : Math.max(0.6, within - 0.2));
+    // The searches that are rungs of the leg's ladder (startSearch's, and the wide search that goes first for a stair): the ones
+    // TIER_SEARCH_WALL_MS cuts indoors. A stretch, fine, door-detour or far search keeps its own wall.
+    const ladderSearches = new WeakSet<PathSearch>();
     const startSearch = (from: NavStep, aim: { x: number; y: number; z?: number; drop?: number }, t: number): void => {
       tier = t;
       const jumps = t >= 2 ? jumpSearch() : null;
       const box = t >= 1 || directWide || doorDetour?.wide ? wideOpts : { margin: 12, maxNodes: 4000 };
       search = new PathSearch(probe!, from, aim, { within: legWithin(aim), ...box, ...(jumps ? { jumps } : {}) });
+      ladderSearches.add(search);
     };
     /** The last resort, now: a wide search straight for the goal (jumps and drops when you can take them), the route dropped. */
-    const goWide = (from: NavStep, why: string): boolean => {
+    const goWide = (from: NavStep, why: string, noJumps = false): boolean => {
       const gl = partial ? { x: partial.x, y: partial.y, ...(partial.z !== undefined ? { z: partial.z } : {}) } : goal();
       if (!probe || !gl || directWide) return false;
       directWide = true;
       route = []; legs = []; doorDetour = null; tier = 0; farRoute = [];
-      const jumps = jumpSearch();
-      this.trace(`walk: ${why}; searching wide straight for the goal${jumps ? ', jumps and drops included' : ''} (${((this.host.now() - start) / 1000).toFixed(1)} s into the walk)`);
+      // `noJumps`: the wide search that goes first for a stair is on foot; the jump rung after it still carries the jumps and drops.
+      const jumps = noJumps ? null : jumpSearch();
+      this.trace(`walk: ${why}; searching wide straight for the goal${jumps ? ', jumps and drops included' : noJumps ? ' on foot' : ''} (${((this.host.now() - start) / 1000).toFixed(1)} s into the walk)`);
       search = new PathSearch(probe, from, gl, { within: Math.max(1, within - 0.2), ...wideOpts, ...(jumps ? { jumps } : {}) });
+      ladderSearches.add(search);
       return true;
     };
     // A lever door just met: it is what the walk stopped for only when a plan with it shut finds no doorway route to the goal (the plan is made now, not read
@@ -13177,17 +13183,18 @@ export class AgentApi {
         this.key('ShiftLeft', false);
         const sr = search as PathSearch;
         let r: PlanResult | null = null;
+        let tierCapped = false;
         if (sr !== timed) {
           timed = sr; timedAt = now; cutShortUnderAttack = false;
           timedWorld = searchWorld();
           const seen = searchMemo.get(`${sr.signature}|${timedWorld}`);
           if (seen && seen.reach >= sr.reach) {
             r = seen.r;
+            tierCapped = !!seen.capped;
             this.trace(`walk: the same search from here found no way ${((now - seen.at) / 1000).toFixed(0)} s ago, and nothing it sees has changed; not standing through it again`);
           }
         }
         let fresh = false;
-        let tierCapped = false;
         if (!r) { r = sr.step(Math.min(25, Math.max(6, frameMs * AgentApi.SEARCH_FRAME_SHARE))); fresh = !!r; }
         if (!r && underAttack && now - timedAt > AgentApi.FLEE_SEARCH_MS) {
           // Hit while standing searching: a player under attack doesn't stand still to think. Take what the search
@@ -13198,7 +13205,7 @@ export class AgentApi {
         }
         // Indoors, each rung of the ladder stands TIER_SEARCH_WALL_MS at most; the far search and the walk's last resort (the wide
         // search straight for the goal, with no route kept to fall back on) keep their own, longer walls.
-        const rungCapped = sr !== farSearch && (me.s.cell & 0xffff) >= 0x100 && !(directWide && !detourKept);
+        const rungCapped = ladderSearches.has(sr) && sr !== farSearch && (me.s.cell & 0xffff) >= 0x100 && !(directWide && !detourKept);
         if (!r && now - timedAt > (sr === farSearch ? AgentApi.FAR_SEARCH_WALL_MS : rungCapped ? AgentApi.TIER_SEARCH_WALL_MS : AgentApi.SEARCH_WALL_MS)) {
           r = sr.abandon();
           fresh = true; // run its full standing time: the same search again stands as long for no more
@@ -13210,16 +13217,16 @@ export class AgentApi {
         // Remembered only when the world it saw held still to its end (a door swung or an NPC stepped mid-search: run it again).
         if (fresh && r.status === 'none' && searchWorld() === timedWorld) {
           const k = `${sr.signature}|${timedWorld}`;
-          if ((searchMemo.get(k)?.reach ?? -1) < sr.reach) searchMemo.set(k, { reach: sr.reach, r, at: now });
+          if ((searchMemo.get(k)?.reach ?? -1) < sr.reach) searchMemo.set(k, { reach: sr.reach, r, at: now, ...(tierCapped ? { capped: true } : {}) });
         }
         search = null;
         legs = r.status === 'found' ? r.path : [];
         noWay = r.status === 'none';
-        if (sr === wideFirstSearch) {
-          wideFirstSearch = null;
-          // Found: the walk goes straight on by it (the route it kept is not wanted back). None: the route's own ladder runs, below.
-          if (r.status === 'found') detourKept = null; else wideFirstFailed = true;
-        }
+        // A wide search straight for the goal found the way: the walk goes on by it, and the route kept to fall back on is not wanted
+        // back (a stale one would also lift the last resort's longer wall and block the wide-first rung for the rest of the walk).
+        if (r.status === 'found' && directWide) detourKept = null;
+        // The wide search that went first for a stair found none: the route's own ladder runs, below.
+        if (sr === wideFirstSearch) { wideFirstSearch = null; if (r.status !== 'found') wideFirstFailed = true; }
         if (sr === farSearch) {
           farSearch = null;
           if (r.status === 'found') {
@@ -13260,7 +13267,7 @@ export class AgentApi {
         // 0.15 m) can't thread though the body slides through it, as out of the Holtburg scriveners' back corner past the
         // Scrivener of War Magic (west along the wall behind him, up the 0.8 m step: a 0.5 m flood of the body's own moves
         // gets out). Laid again once from here, finer, before the wider searches, doors and jumps.
-        if (r.status === 'none' && r.expanded <= AgentApi.FINE_SEARCH_MAX_EXPANDED && probe && sr !== fineSearch) {
+        if (r.status === 'none' && r.expanded <= AgentApi.FINE_SEARCH_MAX_EXPANDED && probe && sr !== fineSearch && !tierCapped) {
           const fk = `${here.x.toFixed(1)},${here.y.toFixed(1)},${here.z.toFixed(0)}`;
           if (!fineFrom.has(fk)) {
             fineFrom.add(fk);
@@ -13473,7 +13480,8 @@ export class AgentApi {
           }
           // A fall the route takes that no drop or jump reaches (a rail round the opening higher than your jump
           // clears): route round it, by stairs, ramps and doors, as a player without the Jump for it does.
-          if (aim && aim.drop !== undefined && !doorDetour && !directWide && tier >= 2 && route[0]) {
+          // (Not when the search was cut at its wall: it never ran its course, so the opening is not given up on.)
+          if (aim && aim.drop !== undefined && !doorDetour && !directWide && tier >= 2 && route[0] && !tierCapped) {
             const r0 = route[0];
             dropsFailed.push({ x: r0.x, y: r0.y, z: r0.z ?? (r0.landing ?? here.z) + (r0.drop ?? 0) });
             route = this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, false, noDropFirst);
@@ -13481,7 +13489,7 @@ export class AgentApi {
             if (route.length) { prev = null; planLegs(); best = Infinity; bestAt = now; return null; }
           }
           // The leg's ladder is spent when its last rung found no way (jumps and drops, or wider when you can't jump).
-          if (aim && !doorDetour && !directWide && sr !== stretchSearch && (tier >= 2 || (tier >= 1 && !jumpSearch()))) {
+          if (aim && !doorDetour && !directWide && sr !== stretchSearch && !tierCapped && (tier >= 2 || (tier >= 1 && !jumpSearch()))) {
             const k = aimKey(aim);
             legsExhausted.set(k, (legsExhausted.get(k) ?? 0) + 1);
           }
@@ -13494,7 +13502,7 @@ export class AgentApi {
             && (me.s.cell & 0xffff) >= 0x100 && aim.z !== undefined && Math.abs(aim.z - here.z) >= AgentApi.FLOOR_APART_M && !(aim.zTop !== undefined && onGoalLevel(aim, here.z))) {
             wideFirstTried = true;
             detourKept = route;
-            if (goWide(here, `the doorway at (${aim.x.toFixed(1)}, ${aim.y.toFixed(1)}) is ${Math.abs(aim.z - here.z).toFixed(1)} m ${aim.z > here.z ? 'up' : 'down'} and the box search found no way to it`)) { wideFirstSearch = search as PathSearch | null; return null; }
+            if (goWide(here, `the doorway at (${aim.x.toFixed(1)}, ${aim.y.toFixed(1)}) is ${Math.abs(aim.z - here.z).toFixed(1)} m ${aim.z > here.z ? 'up' : 'down'} and the box search found no way to it`, true)) { wideFirstSearch = search as PathSearch | null; return null; }
             detourKept = null;
           }
           // Escalate the leg first: past the search's box (a ramp round the corner), then on with jumps and drops.
@@ -13891,7 +13899,8 @@ export class AgentApi {
           this.key('KeyW', false);
           useDoor(last.guid, now);
           stalls = 3;
-          dodgeUntil = now + 2500;
+          dodgeUntil = now + AgentApi.DOOR_SWING_WAIT_MS;
+          dodgeDoor = last.guid;
           return null;
         }
         // The goal a storey over or under you and no doorway way being walked: plan the way to its own floor once more (a
@@ -13918,7 +13927,7 @@ export class AgentApi {
       this.key('ShiftLeft', false);
       if (door) {
         useDoor(door.guid, now);
-        dodgeUntil = now + 2500;
+        dodgeUntil = now + AgentApi.DOOR_SWING_WAIT_MS;
         dodgeDoor = door.guid;
         return null;
       }

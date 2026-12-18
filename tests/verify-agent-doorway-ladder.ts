@@ -175,7 +175,7 @@ describe('the walker\'s doorway ladder', () => {
       const stopped = lines.filter((l) => /walk search stopped after \d+ s standing still/.test(l.text)).map((l) => Number(/after (\d+) s/.exec(l.text)![1]));
       expect(stopped.length, lines.map((l) => l.text).join('\n')).toBeGreaterThanOrEqual(3);
       // The box rung and the straight rung (route kept to fall back on) are cut at 6 s, as is every rung of the ladder after them.
-      expect(stopped.slice(0, 3).every((s) => s >= 6 && s <= 8), JSON.stringify(stopped)).toBe(true);
+      expect(stopped.slice(0, 3).every((s) => s >= 6 && s <= 8), JSON.stringify(stopped) + lines.map((l) => `\n${l.t} ${l.text}`).join("")).toBe(true);
       expect(Math.max(...stopped.slice(0, 3))).toBeLessThan(10);
       const order = lines.map((l) => l.text).filter((t) => /searching wide straight for the goal|no way inside the search box; searching wider|no way on foot; searching with jumps/.test(t));
       expect(order[0]).toMatch(/searching wide straight for the goal/);
@@ -203,6 +203,99 @@ describe('the walker\'s doorway ladder', () => {
       const stopped = lines.filter((l) => /walk search stopped after \d+ s standing still/.test(l.text)).map((l) => Number(/after (\d+) s/.exec(l.text)![1]));
       expect(stopped.length, lines.map((l) => l.text).join('\n')).toBeGreaterThanOrEqual(1);
       expect(stopped.every((s) => s >= 30), JSON.stringify(stopped)).toBe(true);
+    });
+  });
+
+  describe('the straight wide search that goes first for a stair is on foot, and gives the route back when it finds nothing', () => {
+    /**
+     * The wall at y 40 with its gap far to the east, the stair doorway (6 m up) behind it with nothing standing in it, and the goal
+     * walled in a ring: the box search finds no way to the doorway, the wide search straight for the goal finds none either (the
+     * ring), and the wider search finds the doorway by the gap. `ringed`: the goal's ring is shut (else the wide search wins).
+     */
+    function ringRoom(): void {
+      // The floor climbs 6 m over the 12 m before the wall (a ramp), so the doorway behind it is a stair's top, 6 m above the start.
+      host.floors = (_x, y) => [88 + 6 * Math.min(1, Math.max(0, (y - 28) / 12))];
+      host.me.cell = ROOM; host.me.x = 60; host.me.y = 20; host.me.z = 88;
+      host.wall = (x, y) => (Math.abs(y - 40) < 0.4 && x > 40 && x < 120 && !(x > 95 && x < 98)) || Math.abs(Math.hypot(x - 80, y - 60) - 3) < 0.4;
+      host.add({ guid: 0x8000004b, name: 'Skeleton Warrior', itemType: 0x10, cell: GOAL_ROOM, x: 80, y: 60 });
+      host.route = ((_fc: number, _f: unknown, _tc: number, to: { x: number; y: number; z: number }, o?: { closed?: unknown[] }) =>
+        (o?.closed?.length ? null : [{ x: 80, y: 40.5, z: 94 }, to])) as typeof host.route;
+    }
+    const texts = (): string[] => lines.map((l) => l.text);
+
+    it('wide-first finding no way: the route is taken back, then the wider search runs and finds the doorway', () => {
+      ringRoom();
+      void api.walkTo('Skeleton Warrior', { within: 1.5, timeoutMs: 300_000 });
+      run(api, host, 30_000);
+      const all = texts().join('\n');
+      const wide = find(/searching wide straight for the goal/);
+      const back = find(/the straight wide search found no way; back to the 1 doorway\(s\) of the route/);
+      const wider = find(/no way inside the search box; searching wider/);
+      expect(wide, all).toBeGreaterThanOrEqual(0);
+      expect(back, all).toBeGreaterThan(wide);
+      expect(wider, all).toBeGreaterThan(back);
+      // The wider search (the doorway's own) is the one that finds the way, by the gap.
+      expect(lines.slice(wider).some((l) => /walk search found after \d+ points/.test(l.text)), all).toBe(true);
+    });
+
+    it('it carries no jumps or drops (the later jump rung does): the rungs run box, straight (on foot), wider, jumps', () => {
+      ringRoom();
+      // A doorway no search reaches either: the plinth of the first test stands in it.
+      const wall = host.wall!;
+      host.wall = (x, y) => wall(x, y) || Math.hypot(x - 80, y - 41) < 1.2 && Math.abs(y - 40.5) < 1.3;
+      const jumpsOf: boolean[] = [];
+      const seen = new Set<PathSearch>();
+      const step = PathSearch.prototype.step;
+      vi.spyOn(PathSearch.prototype, 'step').mockImplementation(function (this: PathSearch, ...a: Parameters<PathSearch['step']>) {
+        if (!seen.has(this)) { seen.add(this); jumpsOf.push(this.hasJumps); }
+        return step.apply(this, a);
+      });
+      void api.walkTo('Skeleton Warrior', { within: 1.5, timeoutMs: 300_000 });
+      run(api, host, 60_000);
+      const all = texts().join('\n');
+      const wide = lines.find((l) => /searching wide straight for the goal/.test(l.text));
+      expect(wide, all).toBeDefined();
+      expect(wide!.text).toMatch(/on foot/);
+      expect(wide!.text).not.toMatch(/jumps and drops included/);
+      // The ladder still has its jump rung after it.
+      expect(find(/no way on foot; searching with jumps and drops/), all).toBeGreaterThan(find(/searching wide straight for the goal/));
+      // Search 1 is the box, 2 the straight one: neither carries jumps; some later rung does.
+      expect(jumpsOf[0], JSON.stringify(jumpsOf)).toBe(false);
+      expect(jumpsOf[1], JSON.stringify(jumpsOf)).toBe(false);
+      expect(jumpsOf.slice(2).some(Boolean), JSON.stringify(jumpsOf)).toBe(true);
+    });
+  });
+
+  describe('a search cut at the rung wall is not an exhausted one', () => {
+    it('a floor opening whose take-off search was cut at 6 s is not given up on (dropsFailed)', () => {
+      vi.spyOn(PathSearch.prototype, 'step').mockImplementation(() => null);
+      host.floors = () => [94];
+      host.me.cell = ROOM; host.me.x = 60; host.me.y = 20; host.me.z = 94;
+      host.add({ guid: 0x8000004b, name: 'Skeleton Warrior', itemType: 0x10, cell: GOAL_ROOM, x: 80, y: 60 });
+      host.route = ((_fc: number, _f: unknown, _tc: number, to: { x: number; y: number; z: number }) =>
+        [{ x: 70, y: 30, z: 94, drop: 6, landing: 88 }, to]) as unknown as typeof host.route;
+      void api.walkTo('Skeleton Warrior', { within: 1.5, timeoutMs: 300_000 });
+      run(api, host, 9_000);
+      const all = texts2().join('\n');
+      expect(find(/walk leg drops .* searching for the edge to drop from/), all).toBeGreaterThanOrEqual(0);
+      expect(find(/walk search stopped after \d+ s standing still \(the most one rung/), all).toBeGreaterThanOrEqual(0);
+      expect(find(/no drop or jump gets down through the opening/), all).toBe(-1);
+    });
+    const texts2 = (): string[] => lines.map((l) => l.text);
+  });
+
+  describe('(a) a released door that never opens', () => {
+    it('is used once or twice and given up on: the walk ends, no loop of Uses', async () => {
+      const { useAt } = setup({ doorLost: true, doorFlipsAfterMs: null });
+      const p = api.walkTo('Skeleton Warrior', { within: 1.5, timeoutMs: 60_000 });
+      let done = false;
+      void p.then(() => { done = true; });
+      // Each door Use credits the walk 30 s (the detour's), so the walk's own 60 s timeout ends it well after that.
+      run(api, host, 200_000);
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+      expect(done, lines.slice(-12).map((l) => `${l.t} ${l.text}`).join('\n')).toBe(true);
+      expect(useAt.length).toBeGreaterThanOrEqual(1);
+      expect(useAt.length).toBeLessThanOrEqual(2);
     });
   });
 });
