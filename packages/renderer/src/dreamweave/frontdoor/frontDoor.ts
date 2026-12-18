@@ -23,6 +23,7 @@ import { createCreatorView, type CreatorViewDeps } from './creator/creatorView.j
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
 import { setFrontDoorActive } from '../return/wiring.js';
 import { ACE_RELEASE_MS, type NoticeCause } from './handoff.js';
+import type { DoorSessionPort } from './doorSession.js';
 import { CREATOR_COPY } from '../onboarding/copy.js';
 import { notify as notifyTips } from '../tips/index.js';
 import { browserPollerDeps, createServerStatusPoller, type PollerDeps, type ServerStatus, type ServerStatusPoller } from './serverStatus.js';
@@ -80,8 +81,8 @@ export interface FrontDoor {
   /** List the signed-in account again (with summaries), as after the creator. */
   refresh(): Promise<void>;
   /**
-   * Resolves when none of the door's headless sessions (sign-in, re-list, create) is running and the last one ended
-   * ACE_RELEASE_MS ago: one ACE session at a time, and never inside ACE's termination window.
+   * Resolves when none of the door's sessions (sign-in, re-list, create) is running and the last one ended ACE_RELEASE_MS
+   * ago: one ACE session at a time, and never inside ACE's termination window. At once while the door's own session is live.
    */
   idle(): Promise<void>;
   dispose(): void;
@@ -125,6 +126,13 @@ export interface FrontDoorDeps {
    * clock and visibility source (default: the browser's). Absent or null = no poller, and the pill reads "Checking...".
    */
   serverStatus?: (Partial<Omit<PollerDeps, 'onStatus'>> & Pick<PollerDeps, 'url'>) | null;
+  /**
+   * S3: the door's one ACE session (doorSession.ts). With it, sign-in, create and re-list run on one live connection: the
+   * release wait applies only before a FRESH login (never on a live session), idle() resolves at once while the session is
+   * live, an end the door did not ask for becomes the select screen's banner, and Play ends the session before the hand-off
+   * (S3-interim). Absent = the headless sessions of before, every one gated, exactly as it was.
+   */
+  doorSession?: DoorSessionPort;
 }
 
 /**
@@ -158,6 +166,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
   // session that never ends is given up after SESSION_WATCHDOG_MS so the queue cannot wedge.
   const clock = deps.clock ?? { now: () => Date.now(), sleep: (ms: number) => new Promise<void>((r) => { setTimeout(r, ms); }) };
   const watchdog = deps.watchdog ?? { set: (fn: () => void, ms: number) => setTimeout(fn, ms), clear: (t: unknown) => clearTimeout(t as ReturnType<typeof setTimeout>) };
+  const doorSession = deps.doorSession ?? null;
   const busy = new Set<Promise<unknown>>();
   let lastSessionEndedAt = Number.NEGATIVE_INFINITY;
   let chain: Promise<unknown> = Promise.resolve();
@@ -171,11 +180,13 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
       await clock.sleep(wait);
     }
   };
-  const gated = <T>(start: () => Promise<T>, skipped: () => T): Promise<T> => {
+  // `reuse`: the operation runs on the door's live session when there is one (a re-list, a create): no release wait then,
+  // because no new ACE session starts. A sign-in is never `reuse`: it is a fresh login.
+  const gated = <T>(start: () => Promise<T>, skipped: () => T, reuse = false): Promise<T> => {
     const mine = epoch;
     const run = async (): Promise<T> => {
       if (mine !== epoch) return skipped();
-      await released();
+      if (!(reuse && doorSession?.live)) await released();
       if (mine !== epoch) return skipped();
       let timer: unknown = null;
       const expired = new Promise<T>((resolve) => {
@@ -184,7 +195,8 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
       // Started on a microtask, so a synchronous throw is a rejection and still disarms the watchdog below.
       const session = Promise.resolve().then(start);
       session.then(() => undefined, () => undefined).then(() => { watchdog.clear(timer); });
-      try { return await Promise.race([session, expired]); } finally { lastSessionEndedAt = clock.now(); }
+      // A session still live after the operation is not an ended one: its end is stamped when it ends (onEnd, signOut).
+      try { return await Promise.race([session, expired]); } finally { if (!doorSession?.live) lastSessionEndedAt = clock.now(); }
     };
     const p = chain.then(run);
     chain = p.then(() => undefined, () => undefined);
@@ -196,6 +208,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
   const idle = async (): Promise<void> => {
     for (;;) {
       if (busy.size) { await Promise.allSettled([...busy]); continue; }
+      if (doorSession?.live) return; // nothing is ending: the door's own session stays up (it is the one the engine will adopt, S4)
       await released();
       if (!busy.size) return;
     }
@@ -209,11 +222,55 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
       const tok = refreshToken;
       return gated(() => { if (tok && pendingRefresh === tok) pendingRefresh = null; return deps.account.list(o); }, () => ({ kind: 'unreachable' as const }));
     },
+    refresh: async (o) => {
+      const tok = refreshToken;
+      const outcome = await gated(() => {
+        if (tok && pendingRefresh === tok) pendingRefresh = null;
+        return deps.account.refresh ? deps.account.refresh(o) : deps.account.list(o);
+      }, () => ({ kind: 'unreachable' as const }), true);
+      // The session is back (a re-list on it, or a fresh sign-in): an end banner it left is stale now.
+      if (outcome.kind === 'listed' && doorSession?.live) clearDoorBanner();
+      return outcome;
+    },
     show,
     creatorAvailable: !!deps.creator,
   });
-  /** Sign out: queued sessions of the account that leaves are dropped (the epoch moves on). */
-  const signOut = (): void => { epoch++; pendingRefresh = null; account.signOut(); store.update((s) => (s.filesPanel ? { ...s, filesPanel: false } : s)); };
+  /** Sign out: queued sessions of the account that leaves are dropped (the epoch moves on), and the door's session ends. */
+  const signOut = (): void => {
+    epoch++; pendingRefresh = null;
+    if (doorSession?.signOut()) lastSessionEndedAt = clock.now();
+    account.signOut();
+    store.update((s) => (s.filesPanel ? { ...s, filesPanel: false } : s));
+  };
+  // S3-interim: removed by S4. Play ends the door's session before the hand-off, because the engine still logs in on its own
+  // connection (main.ts runLauncher) and a live door session would answer that login "account already logged on". The end is
+  // stamped, so idle() (handoff.ts deliver) waits ACE_RELEASE_MS from it; queued door work is dropped (it would sign in
+  // beside the engine). S4 replaces all of this with the engine adopting the live session.
+  const endSessionForPlay = (): void => {
+    epoch++; pendingRefresh = null;
+    if (doorSession?.signOut()) lastSessionEndedAt = clock.now();
+  };
+  /** The text the door's session left as the select screen's banner (an end it did not ask for), while it is still showing. */
+  let doorBanner: string | null = null;
+  const clearDoorBanner = (): void => {
+    const text = doorBanner;
+    doorBanner = null;
+    if (text === null) return;
+    if (lossBanner?.text === text) lossBanner = null;
+    store.update((s) => (s.session && s.session.notice === text ? { ...s, session: { ...s.session, notice: null, noticeKind: 'info' } } : s));
+  };
+  // The session ended without the door asking (the server went away, the account was taken elsewhere, the idle cap, pagehide).
+  // Nothing logs in again by itself: the banner says what happened, and the next action signs in fresh (after the release wait,
+  // counted from this end).
+  const unsubEnd = doorSession?.onEnd((end) => {
+    lastSessionEndedAt = clock.now();
+    const text = end.banner;
+    const st = store.get();
+    if (text === null || !st.session || st.play?.phase === 'handed') return;
+    doorBanner = text;
+    lossBanner = end.cause === 'connection_lost' ? { text, sawDown: false } : null; // set first: the store's subscriber drops a marker whose text differs
+    store.update((s) => (s.session ? { ...s, session: { ...s.session, notice: text, noticeKind: 'error' } } : s));
+  });
 
   const root = doc.createElement('div');
   root.id = FRONT_DOOR_ROOT_ID;
@@ -243,7 +300,10 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
       return;
     }
     store.update((x) => ({ ...x, play: { guid, phase: 'handed' } })); // before the callback: a second Play cannot fire it twice
-    try { deps.onPlay?.(slot, store.get().session ?? s.session); } catch (e) {
+    try {
+      if (deps.onPlay) endSessionForPlay(); // S3-interim: removed by S4
+      deps.onPlay?.(slot, store.get().session ?? s.session);
+    } catch (e) {
       console.error('[DreamWeave] the play hand-off threw', e);
       store.update((x) => ({ ...x, play: null }));
     }
@@ -290,7 +350,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
     creator: () => deps.creator
       ? createCreatorView({
         ...deps.creator,
-        create: (...a) => gated(() => deps.creator!.create(...a), () => ({ kind: 'error' as const, message: CREATOR_COPY.unreachable })),
+        create: (...a) => gated(() => deps.creator!.create(...a), () => ({ kind: 'error' as const, message: CREATOR_COPY.unreachable }), true),
         doc,
         state: () => store.get(),
         // The character exists on the server: ALWAYS list it (even when the player left the screen mid-create) ...
@@ -492,7 +552,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
     },
     refresh,
     idle,
-    dispose() { poller?.stop(); epoch++; pendingRefresh = null; setDocKeys(false); unsub(); unsubPlay(); files.dispose(); handle?.dispose?.(); root.remove(); setFrontDoorActive(false); },
+    dispose() { poller?.stop(); epoch++; pendingRefresh = null; unsubEnd?.(); doorSession?.signOut(); setDocKeys(false); unsub(); unsubPlay(); files.dispose(); handle?.dispose?.(); root.remove(); setFrontDoorActive(false); },
   };
 }
 

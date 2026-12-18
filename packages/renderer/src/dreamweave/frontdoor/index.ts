@@ -6,9 +6,10 @@ import { edition } from '../edition.js';
 import { GameFilesClient, pickGameFiles } from '../files/GameFilesClient.js';
 import { forgetSignedInAccount, getAccount, saveSignedInAccount } from '../onboarding/accountStore.js';
 import { fetchCatalog } from '../onboarding/catalog.js';
-import { listCharactersHeadless } from '../onboarding/headlessSession.js';
 import { createCharacterPreview, createLocalPortal, createLookPreview } from './preview/index.js';
-import { createForSession } from './creator/create.js';
+import { createForSession, type CreateCredentials, type CreateResult } from './creator/create.js';
+import type { Creator } from '../onboarding/creatorState.js';
+import { DoorSession } from './doorSession.js';
 import { createFrontDoor, type FrontDoor, type FrontDoorDeps } from './frontDoor.js';
 import { offerBrowserCredential } from './accountFlow.js';
 import type { FilesClientLike } from './filesFlow.js';
@@ -42,7 +43,12 @@ export interface MountOptions {
    */
   onPlay?: FrontDoorDeps['onPlay'];
   /** Test seams; the defaults are the real ones. */
-  overrides?: Partial<Pick<FrontDoorDeps, 'account' | 'files' | 'prefill' | 'creator' | 'selectPreview' | 'selection' | 'serverStatus'>>;
+  overrides?: Partial<Pick<FrontDoorDeps, 'files' | 'prefill' | 'creator' | 'selectPreview' | 'selection' | 'serverStatus' | 'clock'>> & {
+    /** Any of the account flow's services; one left out is the real one (a `list` given here replaces the door session's sign-in, and its re-list with it). */
+    account?: Partial<FrontDoorDeps['account']>;
+    /** The door's one ACE session (S3). Default: a new DoorSession, which builds its connection lazily, on the first sign-in. */
+    doorSession?: DoorSession;
+  };
 }
 
 /** The preview kit's `baseUrl` (where `chargen/v1/` lives) from the runtime config's `chargenSetUrl`; same origin when absent. */
@@ -61,6 +67,11 @@ export function withDollProbe<D extends { debug: { frames(): number } }>(make: (
     handoff.setDollProbe(() => doll.debug.frames());
     return doll;
   };
+}
+
+/** The creator's Create on the door's one session (S3): createForSession with its session runner swapped for DoorSession.create. */
+export function createOnDoorSession(doorSession: Pick<DoorSession, 'create'>, deps: { server: string; bridgeUrl: string }): (c: Creator, who: CreateCredentials) => Promise<CreateResult> {
+  return (c, who) => createForSession(c, who, { server: deps.server, bridgeUrl: deps.bridgeUrl, run: (opts) => doorSession.create(opts) });
 }
 
 /** Mount the front door over the page and return its API. */
@@ -86,13 +97,16 @@ export function mountFrontDoor(o: MountOptions): FrontDoor {
     w.history.replaceState(w.history.state, '', w.location.pathname + w.location.search);
   };
   const client = o.client ?? ((): FilesClientLike => (own ??= new GameFilesClient()));
-  return createFrontDoor({
+  // S3: sign-in, create and re-list share ONE session (and so one connection object, built on the first sign-in); S4's engine
+  // adopts it on Play. Built here, so only a mounted door ever has one.
+  const doorSession = o.overrides?.doorSession ?? new DoorSession();
+  const door = createFrontDoor({
     doc: o.doc,
-    account: { server, bridgeUrl: o.bridgeUrl, list: listCharactersHeadless, save: saveSignedInAccount, forget: forgetSignedInAccount, getStored: getAccount, offerCredential: (u, p) => offerBrowserCredential(win(), u, p), noteSignedIn, noteSignedOut, ...o.overrides?.account },
+    account: { server, bridgeUrl: o.bridgeUrl, list: (opts) => doorSession.signIn(opts), refresh: o.overrides?.account?.list && !o.overrides.account.refresh ? undefined : (opts) => doorSession.refresh(opts), save: saveSignedInAccount, forget: forgetSignedInAccount, getStored: getAccount, offerCredential: (u, p) => offerBrowserCredential(win(), u, p), noteSignedIn, noteSignedOut, ...o.overrides?.account },
     files: { client, pick: () => pickGameFiles(), ...o.overrides?.files },
     creator: o.overrides?.creator ?? (o.catalogUrl ? {
       loadCatalog: () => fetchCatalog(o.catalogUrl!),
-      create: (c, who) => createForSession(c, who, { server, bridgeUrl: o.bridgeUrl }),
+      create: createOnDoorSession(doorSession, { server, bridgeUrl: o.bridgeUrl }),
       createPreview: (canvas) => createCharacterPreview(canvas, { baseUrl: chargenBaseUrl(o.chargenSetUrl) }),
     } : undefined),
     // The select screen's doll needs the hosted set: offered whenever the creator is (same runtime config). Only this
@@ -102,9 +116,13 @@ export function mountFrontDoor(o: MountOptions): FrontDoor {
     // The status pill polls the relay's same-origin /status; no usable bridge URL = no poller. `overrides.serverStatus: null` turns it off.
     serverStatus: o.overrides && 'serverStatus' in o.overrides ? o.overrides.serverStatus : ((u) => (u ? { url: u } : null))(statusUrl(o.bridgeUrl)),
     onPlay: o.onPlay,
+    doorSession,
+    clock: o.overrides?.clock,
     prefill: o.overrides?.prefill ?? (async () => {
       const r = await getAccount(server);
       return r ? { username: r.username, password: r.password } : null;
     }),
   });
+  const base = door.dispose;
+  return { ...door, dispose() { base(); doorSession.dispose(); } };
 }

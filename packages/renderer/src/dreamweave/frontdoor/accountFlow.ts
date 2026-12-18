@@ -27,6 +27,11 @@ export interface AccountFlowDeps {
   server: string;
   bridgeUrl: string;
   list(opts: HeadlessListOptions): Promise<ListOutcome>;
+  /**
+   * The re-list of the signed-in account (the select screen after the creator, the return from the world): on the door's live
+   * session when there is one (S3, doorSession.ts), otherwise the same as `list`. Absent = `list`.
+   */
+  refresh?(opts: HeadlessListOptions): Promise<ListOutcome>;
   save(server: string, username: string, password: string): Promise<unknown>;
   /** Sign out: delete the remembered record when that is safe (accountStore.forgetSignedInAccount). */
   forget?(server: string, username: string): Promise<unknown>;
@@ -152,7 +157,9 @@ export class AccountFlow {
     const mine = ++this.calls;
     const outs = this.signOuts;
     try {
-      const outcome = await this.deps.list({ url: this.deps.bridgeUrl, username: s0.username, password: s0.password, withSummaries: true });
+      const { username, password } = s0;
+      const o = { url: this.deps.bridgeUrl, username, password, withSummaries: true };
+      const outcome = await (this.deps.refresh ? this.deps.refresh(o) : this.deps.list(o));
       // A failed answer never discards an older success; a listed one is dropped only after a sign out, or when a newer
       // listed answer already went in.
       if (outcome.kind !== 'listed' || outs !== this.signOuts || mine < this.applied) return;
