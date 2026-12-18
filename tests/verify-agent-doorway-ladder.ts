@@ -298,4 +298,57 @@ describe('the walker\'s doorway ladder', () => {
       expect(useAt.length).toBeLessThanOrEqual(2);
     });
   });
+
+  describe('a capped rung result is not replayed to the last resort', () => {
+    it('on foot the wide-first search and the last resort share a signature: the last resort stands its own wall, not the capped "none"', () => {
+      // Every search hangs until its wall cuts it. The wide-first search is cut at 6 s (a capped, boxed none, remembered); the last resort
+      // after the ladder is the same search from the same place on foot, and must stand its full wall rather than be handed that none.
+      vi.spyOn(PathSearch.prototype, 'step').mockImplementation(() => null);
+      host.floors = (_x, y) => [88 + 6 * Math.min(1, Math.max(0, (y - 28) / 12))];
+      host.me.cell = ROOM; host.me.x = 60; host.me.y = 20; host.me.z = 88;
+      host.wall = (x, y) => (Math.abs(y - 40) < 0.4 && x > 40 && x < 120 && !(x > 95 && x < 98)) || Math.hypot(x - 80, y - 41) < 1.2;
+      host.add({ guid: 0x8000004b, name: 'Skeleton Warrior', itemType: 0x10, cell: GOAL_ROOM, x: 80, y: 60 });
+      host.route = ((_fc: number, _f: unknown, _tc: number, to: { x: number; y: number; z: number }, o?: { closed?: unknown[] }) =>
+        (o?.closed?.length ? null : [{ x: 80, y: 40.5, z: 94 }, to])) as typeof host.route;
+      void api.walkTo('Skeleton Warrior', { within: 1.5, timeoutMs: 600_000, noDrops: true });
+      run(api, host, 300_000);
+      const all = lines.map((l) => `${l.t} ${l.text}`).join('\n');
+      expect(find(/the straight wide search found no way; back to the 1 doorway/), all).toBeGreaterThanOrEqual(0);
+      // The last resort ("no door on the way helps; searching wide straight for the goal") stands its full wall (30 s), and is not handed the
+      // wide-first search's capped "none" ("the same search from here found no way ...") at once.
+      const last = lines.findIndex((l) => /no door on the way helps; searching wide straight for the goal/.test(l.text));
+      expect(last, all).toBeGreaterThanOrEqual(0);
+      const after = lines.slice(last + 1, last + 4).map((l) => l.text).join('\n');
+      expect(after, all).not.toMatch(/the same search from here found no way/);
+      expect(after, all).toMatch(/walk search stopped after 3\d s standing still/);
+    });
+  });
+
+  describe('the long way round stays the fallback after a wide search found a way', () => {
+    /** A long wall (x 80, y -55..300) with a 2 m gap at y 52..54, the doorway route's one doorway in it at y 40 (a solid wall: no search
+     * gets into it), and its way round 30 doorways south. The test shuts the gap once the body is up at it, so the wide search that found
+     * the way through it finds none from there. Indoors, so the wide search stands its rung wall. */
+    function wall(gapShut: () => boolean): void {
+      host.wall = (x, y) => inBand(x, 80, 1.5) && y > -55 && y < 300 && !(y > 52 && y < 54 && !gapShut());
+      host.me.cell = ROOM; host.me.x = 70; host.me.y = 40;
+      host.add({ guid: 0x8000004b, name: 'Tusker Pup', itemType: 0x10, cell: GOAL_ROOM, x: 90, y: 40 });
+      host.route = ((_fc: number, _f: unknown, _tc: number, to: { x: number; y: number; z: number }, opts?: { closed?: Array<{ x: number; y: number; z: number }> }) => {
+        const shut = opts?.closed?.some((c) => Math.hypot(c.x - 80, c.y - 40) <= 2.5);
+        if (!shut) return [{ x: 80, y: 40, z: 94 }, to];
+        return [...Array.from({ length: 30 }, (_, i) => ({ x: 70, y: 36 - i * 3.3, z: 94 })), to];
+      }) as typeof host.route;
+    }
+
+    it('the wide search finds the way, a later leg is blocked and the wide search from there finds none: the 30 doorways are taken after all', () => {
+      let shut = false;
+      wall(() => shut);
+      void api.walkTo('Tusker Pup', { within: 1.5, timeoutMs: 300_000 });
+      for (let i = 0; i < 400 && host.me.y < 48; i++) run(api, host, 100);
+      expect(find(/the way round it is 30 doorway\(s\) against 1, so a wide search for the goal first/), lines.map((l) => l.text).join('\n')).toBeGreaterThanOrEqual(0);
+      expect(host.me.y, 'the wide search never got the body up to the gap').toBeGreaterThanOrEqual(48);
+      shut = true;
+      run(api, host, 120_000);
+      expect(find(/the wide search found no way either; routing round by 30 doorway\(s\)/), lines.slice(-14).map((l) => `${l.t} ${l.text}`).join('\n')).toBeGreaterThanOrEqual(0);
+    });
+  });
 });

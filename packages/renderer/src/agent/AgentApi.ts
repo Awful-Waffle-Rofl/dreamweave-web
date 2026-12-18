@@ -13184,11 +13184,16 @@ export class AgentApi {
         const sr = search as PathSearch;
         let r: PlanResult | null = null;
         let tierCapped = false;
+        // Indoors, each rung of the ladder stands TIER_SEARCH_WALL_MS at most; the far search and the walk's last resort (the wide
+        // search straight for the goal, with no route kept to fall back on) keep their own, longer walls.
+        const rungCapped = ladderSearches.has(sr) && sr !== farSearch && (me.s.cell & 0xffff) >= 0x100 && !(directWide && !detourKept);
         if (sr !== timed) {
           timed = sr; timedAt = now; cutShortUnderAttack = false;
           timedWorld = searchWorld();
           const seen = searchMemo.get(`${sr.signature}|${timedWorld}`);
-          if (seen && seen.reach >= sr.reach) {
+          // A result cut at a rung's wall says nothing of what the same search would find standing its full wall: on foot with no jump
+          // kit the wide-first search and the last resort have the same signature, and the last resort must not be handed the capped "none".
+          if (seen && seen.reach >= sr.reach && (!seen.capped || rungCapped)) {
             r = seen.r;
             tierCapped = !!seen.capped;
             this.trace(`walk: the same search from here found no way ${((now - seen.at) / 1000).toFixed(0)} s ago, and nothing it sees has changed; not standing through it again`);
@@ -13203,9 +13208,6 @@ export class AgentApi {
           cutShortUnderAttack = true;
           this.trace(`walk search stopped after ${((now - timedAt) / 1000).toFixed(1)} s: under attack`);
         }
-        // Indoors, each rung of the ladder stands TIER_SEARCH_WALL_MS at most; the far search and the walk's last resort (the wide
-        // search straight for the goal, with no route kept to fall back on) keep their own, longer walls.
-        const rungCapped = ladderSearches.has(sr) && sr !== farSearch && (me.s.cell & 0xffff) >= 0x100 && !(directWide && !detourKept);
         if (!r && now - timedAt > (sr === farSearch ? AgentApi.FAR_SEARCH_WALL_MS : rungCapped ? AgentApi.TIER_SEARCH_WALL_MS : AgentApi.SEARCH_WALL_MS)) {
           r = sr.abandon();
           fresh = true; // run its full standing time: the same search again stands as long for no more
@@ -13217,16 +13219,18 @@ export class AgentApi {
         // Remembered only when the world it saw held still to its end (a door swung or an NPC stepped mid-search: run it again).
         if (fresh && r.status === 'none' && searchWorld() === timedWorld) {
           const k = `${sr.signature}|${timedWorld}`;
-          if ((searchMemo.get(k)?.reach ?? -1) < sr.reach) searchMemo.set(k, { reach: sr.reach, r, at: now, ...(tierCapped ? { capped: true } : {}) });
+          const had = searchMemo.get(k);
+          // A full-wall none replaces a capped one of the same reach.
+          if ((had?.reach ?? -1) < sr.reach || (had?.capped && !tierCapped && had.reach <= sr.reach)) searchMemo.set(k, { reach: sr.reach, r, at: now, ...(tierCapped ? { capped: true } : {}) });
         }
         search = null;
         legs = r.status === 'found' ? r.path : [];
         noWay = r.status === 'none';
-        // A wide search straight for the goal found the way: the walk goes on by it, and the route kept to fall back on is not wanted
-        // back (a stale one would also lift the last resort's longer wall and block the wide-first rung for the rest of the walk).
-        if (r.status === 'found' && directWide) detourKept = null;
-        // The wide search that went first for a stair found none: the route's own ladder runs, below.
-        if (sr === wideFirstSearch) { wideFirstSearch = null; if (r.status !== 'found') wideFirstFailed = true; }
+        // The wide search that went first for a stair: found the way, and the walk goes on by it, the route kept for its failing is not wanted
+        // back (a stale one would also lift the last resort's longer wall); found none, the route's own ladder runs, below. The search for
+        // "the way round is far longer" that found a way keeps its long route: a later leg that stalls, its wide search finding nothing,
+        // is routed round by it after all (the wide search found no way either; routing round by N doorway(s)).
+        if (sr === wideFirstSearch) { wideFirstSearch = null; if (r.status === 'found') detourKept = null; else wideFirstFailed = true; }
         if (sr === farSearch) {
           farSearch = null;
           if (r.status === 'found') {
