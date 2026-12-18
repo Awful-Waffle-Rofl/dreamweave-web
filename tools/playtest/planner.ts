@@ -253,6 +253,17 @@ export function isCorpseDrop(pb: Playbook, s: ItemSource): boolean {
 /** The weenie type of a Chest (ACE `WeenieType.Chest`): a generated item from one is behind a lock or a roll, not a sure ground pickup. */
 export const CHEST_WEENIE_TYPE = 20;
 
+/** A generated item is a sure ground pickup only when its generator is typed in the playbook and is not a Chest. An untyped generator is not sure. */
+function sureGenerator(pb: Playbook, generator: unknown): boolean {
+  const t = pb.weenies?.[String(generator)]?.type;
+  return t !== undefined && t !== CHEST_WEENIE_TYPE;
+}
+
+/** True when the playbook lists a SURE ground source for item `wcid`: a placed item, or a generated one from a generator typed and not a Chest. */
+export function hasSureGround(pb: Playbook, wcid: number): boolean {
+  return (pb.items?.[String(wcid)] ?? []).some((s) => s.kind === 'placed' || (s.kind === 'generated' && sureGenerator(pb, s.source)));
+}
+
 /** A `create` row without the Treasure bit drops on every kill, so its `chance` (a shade there, not a probability) must not stretch the kill cap. */
 const dropCap = (d: ItemSource): number => lootCap(((d.destination as number) & 8) === 0 ? 1 : d.chance);
 
@@ -600,11 +611,12 @@ function acquire(ctx: Ctx, wcid: number, n = 1): Acquired {
   const sources = ctx.pb.items?.[String(wcid)] ?? [];
   // The historic destinations (8, 9, 10) beat a placed or generated source, as ever. A Contain-only create row from a Creature is a drop only when nothing
   // better is known: a ground source is walked and picked up, which is the plan that already worked before these rows counted.
-  // A Contain-only row (no Treasure bit) drops on every kill, so it yields only to a source as sure: a placed item, or a generated one whose generator is
-  // not a Chest (an untyped generator keeps the yield). A row with the Treasure bit is rolled by chance, so any ground source beats it.
+  // A non-historic drop row (Contain-only rows drop on every kill; Treasure rows are rolled) yields only to a ground source that is a sure pickup: a placed
+  // item, or a generated one whose generator the playbook types as something other than a Chest. An UNTYPED generator is not sure: the playbook omits
+  // generator types it does not know, and some of those are chests, so the kill stays the plan.
   const historic = sources.filter((s) => s.kind === 'create' && typeof s.source === 'number' && typeof s.destination === 'number' && CORPSE_DESTINATIONS.has(s.destination));
-  const sureGround = sources.some((s) => s.kind === 'placed' || (s.kind === 'generated' && ctx.pb.weenies?.[String(s.source)]?.type !== CHEST_WEENIE_TYPE));
-  const drops = historic.length > 0 ? historic : sources.filter((s) => isCorpseDrop(ctx.pb, s) && !(((s.destination as number) & 8) === 0 ? sureGround : sources.some(isGroundSource)));
+  const sureGround = hasSureGround(ctx.pb, wcid);
+  const drops = historic.length > 0 ? historic : sources.filter((s) => isCorpseDrop(ctx.pb, s) && !sureGround);
   const drop = drops[0];
   // Several different droppers: the creature is the server's choice (`navto npc W1,W2` picks the copy with the cheapest route and replies `wcid=`), not the
   // first in playbook order, which can spawn only in landblocks far from the player (Bellows 12710, TrainingAcademy: 12703 only in 0x0363-0x0368).
@@ -701,7 +713,7 @@ function planStamp(ctx: Ctx, name: string, min: number | undefined): Leaf {
   const pick = (ok: (l: Leaf) => boolean): Leaf | undefined => {
     const cands = leaves.filter(ok);
     let best = cands[0];
-    for (const l of cands.slice(1)) if (l.mode === best.mode && tieBetter(l, best)) best = l;
+    for (const l of cands.slice(1)) if (l.mode === best.mode && tieBetter(ctx.pb, l, best)) best = l;
     return best;
   };
   return pick((l) => free(l) && !ctx.latches?.(l.effects)) ?? pick(free) ?? pick((l) => l.mode !== 'gap' && !ctx.latches?.(l.effects)) ?? pick((l) => l.mode !== 'gap') ?? leaves[0];
@@ -775,24 +787,30 @@ function planCondition(ctx: Ctx, c: Condition): Leaf {
   // that spends an item already held, then a leaf with no kill to loot (see `leafBetter`).
   const leaves = c.anyOf.map((x) => planCondition(ctx, x));
   let best = leaves[0];
-  for (const l of leaves.slice(1)) if (leafBetter(l, best)) best = l;
+  for (const l of leaves.slice(1)) if (leafBetter(ctx.pb, l, best)) best = l;
   return best;
 }
 
 /** True when leaf `l` is strictly better than `best` for an anyOf: higher rank; else organic over enter; else fewer setup gives; else it spends an item already held; else it has no `fightLoot`. */
-function leafBetter(l: Leaf, best: Leaf): boolean {
+function leafBetter(pb: Playbook, l: Leaf, best: Leaf): boolean {
   if (leafRank(l) !== leafRank(best)) return leafRank(l) > leafRank(best);
   if (l.organic !== best.organic) return l.organic;
   if (l.setupItems.length !== best.setupItems.length) return l.setupItems.length < best.setupItems.length;
-  return tieBetter(l, best);
+  return tieBetter(pb, l, best);
 }
 
-/** Equal-rank tie-break: a leaf that spends an item already held beats one that does not; then a leaf with no `fightLoot` beats one that kills for a drop. */
-function tieBetter(l: Leaf, best: Leaf): boolean {
+/**
+ * Equal-rank tie-break: a leaf that spends an item already held beats one that does not; then an ITEM route with no `fightLoot` (the pack already holds what it
+ * needs, or it picks the item up from the ground) beats one that kills for a drop. A `Use` / `walkUse` writer is not an item route: it stamps whatever its
+ * emote stamps, so it never wins a tie on being kill-free, and a kill never loses one to it either (first of equals).
+ */
+function tieBetter(pb: Playbook, l: Leaf, best: Leaf): boolean {
   const spends = (x: Leaf): boolean => x.effects.some((e) => e.kind === 'item' && e.spend === true);
   if (spends(l) !== spends(best)) return spends(l);
   const kills = (x: Leaf): boolean => x.actions.some((a) => a.kind === 'fightLoot');
-  if (kills(l) !== kills(best)) return !kills(l);
+  // A pickup counts only from a sure ground source: an untyped generator may be a chest, and the kill it would replace is the known route.
+  const itemRoute = (x: Leaf): boolean => !kills(x) && (x.actions.length === 0 || x.actions.some((a) => a.kind === 'agent' && a.op === 'pickUp' && typeof a.target.wcid === 'number' && hasSureGround(pb, a.target.wcid)));
+  if (kills(best) && itemRoute(l)) return true;
   return false;
 }
 

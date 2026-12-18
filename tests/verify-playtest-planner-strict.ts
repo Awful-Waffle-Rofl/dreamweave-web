@@ -215,6 +215,39 @@ describe('strict acquire', () => {
       expect(st.actions).toEqual([]);
     });
 
+    it('an anyOf of a kill and a stamp whose only writer is a Use writer keeps the first leaf, in either order', () => {
+      const weenies = { ...CREATURE, '602': { type: 10, name: 'Other' } };
+      const items = { '700': [create(601, 1, 1)] };
+      // A Use writer is not an item route: it never wins a tie on being kill-free (its emote stamps whatever it stamps), and a kill never loses one to it.
+      for (const anyOf of [[{ hasItem: 700 }, { stamp: 'U' }], [{ stamp: 'U' }, { hasItem: 700 }]]) {
+        const st = planS(pbOf([step('a', { anyOf })], { writers: { u: [writer(602, 'Use')] }, items, weenies })).steps[0];
+        expect(st.actions.some((a) => a.kind === 'fightLoot'), JSON.stringify(anyOf)).toBe('hasItem' in anyOf[0]);
+      }
+    });
+
+    it('a pickup beats a kill on a tie only from a SURE ground source: an untyped generator (maybe a chest) keeps the first of equals', () => {
+      const items = { '700': [create(601, 1, 1)], '701': [{ kind: 'generated', source: 900 } as ItemSource] };
+      const killFirst = [{ hasItem: 700 }, { hasItem: 701 }];
+      const run = (anyOf: Condition[], generator?: { type: number; name: string | null }) =>
+        planS(pbOf([step('a', { anyOf })], { items, weenies: { ...CREATURE, ...(generator ? { '900': generator } : {}) } })).steps[0];
+      const kills = (st: PlannedStep): boolean => st.actions.some((a) => a.kind === 'fightLoot');
+      // Untyped, or a Chest: no preference, so the first leaf stays (a kill first stays a kill, a pickup first stays a pickup).
+      for (const gen of [undefined, { type: 20, name: 'Chest' }]) {
+        expect(kills(run(killFirst, gen)), `kill first, ${gen?.name ?? 'untyped'}`).toBe(true);
+        expect(kills(run([...killFirst].reverse(), gen)), `pickup first, ${gen?.name ?? 'untyped'}`).toBe(false);
+      }
+      // A typed non-chest generator is a sure pickup: it wins either way.
+      const typed = { type: 1, name: 'Spawner' };
+      expect(kills(run(killFirst, typed))).toBe(false);
+      expect(kills(run([...killFirst].reverse(), typed))).toBe(false);
+      // The same through the stamp route pick: two Give writers, one needing a kill, one a generated item.
+      const stamp = (writers: Writer[], gen?: { type: number; name: string | null }) =>
+        planS(pbOf([step('a', { stamp: 'S' })], { writers: { s: writers }, items, weenies: { ...CREATURE, ...(gen ? { '900': gen } : {}) } })).steps[0];
+      const ws = [writer(600, 'Give', 700), writer(600, 'Give', 701)];
+      expect(kills(stamp(ws))).toBe(true);
+      expect(kills(stamp(ws, typed))).toBe(false);
+    });
+
     it('equal leaves that both kill, or neither, keep the first', () => {
       const items = { '700': [create(601, 1, 1)], '702': [create(602, 1, 1)] };
       const weenies = { ...CREATURE, '602': { type: 10, name: 'Other' } };
@@ -286,19 +319,24 @@ describe('strict acquire', () => {
       expect(withGround(9).actions.some((a) => a.kind === 'fightLoot')).toBe(true);
     });
 
-    it('a Contain-only drop yields to a generated source unless its generator is a Chest (type 20); a rolled Treasure row yields to any ground source', () => {
+    it('a drop row yields only to a SURE ground pickup: a placed item, or a generated one whose generator is typed and not a Chest', () => {
       const gen = (source: number): ItemSource => ({ kind: 'generated', source });
       const run = (dest: number, generator: { type: number; name: string | null } | undefined, ground: ItemSource = gen(900)) =>
         planS(pbOf([step('a', { hasItem: 700 })], { items: { '700': [ground, create(601, dest, 1)] }, weenies: { ...CREATURE, ...(generator ? { '900': generator } : {}) } })).steps[0];
       const kills = (st: PlannedStep): boolean => st.actions.some((a) => a.kind === 'fightLoot');
-      // A chest generator: the Contain-only row drops on every kill, the chest item is not a sure pickup, so the kill wins.
-      expect(lines(run(1, { type: 20, name: 'Chest' }))).toEqual(['shard navto npc 601', 'agent travel (600000ms)', 'fightLoot 601 for 700 (cap 3)']);
-      // Any other generator type, an untyped generator, and a placed item keep the yield.
-      expect(kills(run(1, { type: 1, name: 'Spawner' }))).toBe(false);
-      expect(kills(run(1, undefined))).toBe(false);
-      expect(kills(run(1, undefined, { kind: 'placed', landblock: '0x1' }))).toBe(false);
-      // A row with the Treasure bit is rolled by chance: any ground source, a chest's too, beats it (dest 12 = Treasure plus an unrelated bit).
-      expect(kills(run(12, { type: 20, name: 'Chest' }))).toBe(false);
+      const PICKUP = ['shard navto item 700', 'agent travel (600000ms)', 'agent pickUp 700'];
+      // A chest generator, or one the playbook does not type at all (some of those are chests): the kill stays the plan, for a Contain-only row and a rolled one.
+      for (const dest of [1, 3, 12]) {
+        expect(lines(run(dest, { type: 20, name: 'Chest' })), `chest, dest ${dest}`).toEqual(['shard navto npc 601', 'agent travel (600000ms)', 'fightLoot 601 for 700 (cap 3)']);
+        expect(kills(run(dest, undefined)), `untyped, dest ${dest}`).toBe(true);
+      }
+      // dest 9 beats any ground source, as it always did.
+      expect(kills(run(9, undefined))).toBe(true);
+      // A typed non-chest generator, or a placed item, is a sure pickup that keeps the yield.
+      for (const dest of [1, 3, 12]) {
+        expect(lines(run(dest, { type: 1, name: 'Spawner' })), `typed, dest ${dest}`).toEqual(PICKUP);
+        expect(lines(run(dest, undefined, { kind: 'placed', landblock: '0x1' })), `placed, dest ${dest}`).toEqual(PICKUP);
+      }
     });
 
     it('a row without the Treasure bit ignores its chance: a dest-1 row at 0.01 caps at 3, while a Treasure row at 0.01 keeps its cap', () => {
