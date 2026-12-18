@@ -312,8 +312,8 @@ hold, liveness, ping tracker, indicator) hangs on it, and it touches nothing of 
     that has already ended when the door resumes (`takeLogin` sees it not live) takes the normal path below.
 - **Every other leave ends the session** (refused, drop, error, world box, a failed Enter World): `hookLeaveSession` ->
   'disconnect', `releaseToDoor({ keep: false })` (CharacterLogOff + Disconnect), the door's session object clears its flags from
-  that release, `leaving()` stamps the release window, and the door lists the account again `ACE_RELEASE_MS` later (a refused or lost
-  world leaves the list to the next Play when `noRelist`). The next Play signs in fresh on the same connection object.
+  that release, `leaving()` stamps the release window, and the door lists the account again `ACE_RELEASE_MS` later (only a lost in-world
+  connection sets `noRelist`, which leaves the list to the next Play; a pre-world refusal still re-lists). The next Play signs in fresh on the same connection object.
 - `abandon()` (URL login, era reload) ends the door's session and drops the connection, so those paths log in fresh, as before the door.
 
 ### 4. When the session ends by itself
