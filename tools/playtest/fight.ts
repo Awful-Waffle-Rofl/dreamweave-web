@@ -21,6 +21,7 @@ export const FIGHT_ENGAGE_MS = 20_000;
  * "Engaged" before the escalation means progress, not selection: the fight target counts as engaged only while a blow landed (Auto Fight's count rose), its health
  * changed, or it got a real step nearer (FIGHT_STUCK_NEAR_M) within this long (ms). A target that stays selected but shows none of these is unengaged, so the
  * FIGHT_ENGAGE_MS escalation to Attack plus Nav fires (a target the engage filter refuses, e.g. for no line of fire, stays selected and was never fought).
+ * The blow count is read only at Auto Fight's start, its 10 s status call and the escalation, so a blow-only signal arrives at about 10 s granularity.
  */
 export const FIGHT_PROGRESS_WINDOW_MS = 6000;
 /** After the escalation: nothing engaged for this long ends the fight with `nodropper`. */
@@ -82,7 +83,7 @@ export class FightProgress {
   reading(now: number, engaged: boolean, sc: { targetDist?: number; targetHealth?: number }): void {
     if (!engaged) { this.since = now; this.best = Number.POSITIVE_INFINITY; this.health = undefined; return; }
     // Nothing to measure (the observe answer gave neither): no verdict, the old rules decide.
-    if (sc.targetHealth === undefined && sc.targetDist === undefined) { this.since = now; return; }
+    if (sc.targetHealth === undefined && sc.targetDist === undefined) { this.since = now; this.lastMove = now; return; }
     if (sc.targetHealth !== undefined) {
       if (this.health !== undefined && sc.targetHealth !== this.health) { this.since = now; this.lastMove = now; }
       this.health = sc.targetHealth;

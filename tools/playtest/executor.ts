@@ -1049,7 +1049,7 @@ class Attempt implements AttemptApi {
           if (engagedNow && (escalated || progress.movedWithin(this.now(), FIGHT_PROGRESS_WINDOW_MS))) lastEngaged = this.now();
           // Selected, yet no blow, no kill, no health change and no nearer for FIGHT_STUCK_MS: the character is held (an NPC or a wall on the run-up), or the target was never
           // engaged at all. This is its own failure, saying what happened instead of waiting out the run.
-          if (progress.stuckMs(this.now()) >= FIGHT_STUCK_MS) throw new GuideFailure(label, 'runner', `fight-stuck: ${creature} selected for ${Math.round(FIGHT_STUCK_MS / 1000)} s, never engaged: no blow landed, no kill, no change to its health and no nearer to it (${tally.kills} kill(s) so far); the character is probably held by something on the way to it, or Auto Fight refused the target${sc.targetDist !== undefined ? ` (${sc.targetDist.toFixed(1)} m off)` : ''}`);
+          if (progress.stuckMs(this.now()) >= FIGHT_STUCK_MS) throw new GuideFailure(label, 'runner', `fight-stuck: ${creature} selected for ${Math.round(FIGHT_STUCK_MS / 1000)} s with no blow landed, no kill, no change to its health and no nearer to it (${tally.kills} kill(s) so far); the character is probably held by something on the way to it, or Auto Fight refused the target${sc.targetDist !== undefined ? ` (${sc.targetDist.toFixed(1)} m off)` : ''}`);
           for (const guid of fresh) {
             if (loot === null) continue;
             // Pause Auto Fight, take the item from this corpse (the window is open while the call runs), read the shard, resume when it is not held.

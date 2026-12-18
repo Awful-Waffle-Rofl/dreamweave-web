@@ -233,7 +233,7 @@ describe('fightLoot', () => {
     agent.targetHealth = () => 1;
     const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
     expect(rec).toMatchObject({ result: 'fail', classification: 'runner' });
-    expect(rec.failure?.reason, JSON.stringify(rec.failure)).toMatch(/^fight-stuck: Sparring Golem selected for 90 s, never engaged: no blow landed, no kill, no change to its health and no nearer to it \(0 kill\(s\) so far\).*\(6\.2 m off\)/);
+    expect(rec.failure?.reason, JSON.stringify(rec.failure)).toMatch(/^fight-stuck: Sparring Golem selected for 90 s with no blow landed, no kill, no change to its health and no nearer to it \(0 kill\(s\) so far\).*\(6\.2 m off\)/);
     expect(w.now).toBeGreaterThanOrEqual(FIGHT_STUCK_MS);
     expect(w.now).toBeLessThan(FIGHT_STUCK_MS + 30_000);
     expect(lastAutoplay(agent)).toEqual({ attack: false, nav: false });
@@ -244,6 +244,10 @@ describe('fightLoot', () => {
     agent.targetDist = () => 6.2; // the engage filter refused it (no line of fire): selected, never fought
     agent.targetHealth = () => 1;
     agent.blows = () => 0;
+    // 300 ms of latency per scene read: with exact 2 s polls nodropper (escalation + 60 s) and fight-stuck (90 s) tie and fight-stuck wins on statement order, which would hide
+    // whether the post-escalation `escalated ||` in the loop is doing its job. With latency a loop that lets progress alone decide ends as strict nodropper instead.
+    const realScene = agent.scene;
+    agent.scene = async () => { w.now += 300; return realScene(); };
     const navAt: number[] = [];
     const base = agent.autoplay;
     agent.autoplay = async (o) => { if (o.nav) navAt.push(w.now); return base(o); };
@@ -252,7 +256,7 @@ describe('fightLoot', () => {
     // Escalation: no progress since the first reading (a first distance counts as a step), so nav goes on within the engage window plus the progress window plus a poll or two.
     expect(navAt[0]).toBeGreaterThan(FIGHT_ENGAGE_MS);
     expect(navAt[0]).toBeLessThanOrEqual(FIGHT_ENGAGE_MS + FIGHT_PROGRESS_WINDOW_MS + 6000);
-    expect(navAt[0]).toBeLessThan(30_000 + FIGHT_PROGRESS_WINDOW_MS);
+    expect(navAt[0]).toBeLessThan(FIGHT_ENGAGE_MS + 2 * FIGHT_PROGRESS_WINDOW_MS);
     expect(navAt[0]).toBeLessThan(FIGHT_STUCK_MS);
     // Selection counts again once escalated, so a held character still ends as the runner's fight-stuck, not as the drop table's nodropper.
     expect(rec).toMatchObject({ result: 'fail', classification: 'runner' });
@@ -263,7 +267,7 @@ describe('fightLoot', () => {
     const { agent, ports } = rig();
     agent.targetDist = () => 1.2;
     agent.targetHealth = () => 1; // the bar never reads a change
-    agent.blows = (now) => Math.floor(now / 5000); // seen at every 2 s poll and the 10 s status read
+    agent.blows = (now) => Math.floor(now / 5000); // read at the start, at the 10 s status call and at an escalation (not at every 2 s poll)
     agent.kills = [{ at: 100_000, guid: 0x80001, drops: true }];
     const rec = await runPlan(planOf([fightLoot(3)]), ports, { ...OPTS, guideTimeoutMs: 900_000 });
     expect(rec).toMatchObject({ result: 'pass' });
@@ -766,6 +770,14 @@ describe('FightProgress (unit)', () => {
     expect(p.movedWithin(60_000, FIGHT_PROGRESS_WINDOW_MS)).toBe(false);
     p.kill(70_000);
     expect(p.movedWithin(70_000, FIGHT_PROGRESS_WINDOW_MS)).toBe(true);
+  });
+
+  it('an engaged reading with neither distance nor health measures nothing: no verdict, so movedWithin stays true (the old rules decide)', () => {
+    const p = new FightProgress(0);
+    p.reading(100_000, true, {});
+    expect(p.movedWithin(100_000, FIGHT_PROGRESS_WINDOW_MS)).toBe(true);
+    p.reading(200_000, true, {});
+    expect(p.movedWithin(200_000, FIGHT_PROGRESS_WINDOW_MS)).toBe(true);
   });
 
   it('a rising blow count is progress; the same count, or a count that restarted lower (a new run), is not', () => {
