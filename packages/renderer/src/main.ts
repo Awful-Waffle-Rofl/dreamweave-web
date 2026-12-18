@@ -10232,6 +10232,8 @@ async function main() {
       gear: () => (autoPlayRuntime ? autoPlayRuntime.gear.gather() : Promise.reject(new Error('the auto-play runtime is not running'))),
       gearNow: () => autoPlayRuntime?.gear.now() ?? { items: [], quickBar: [], recipes: null },
       status: (lines) => autoPlayHud?.setStatus(lines),
+      // Turn-on phase timings and holds, for the strict playtest's console evidence; a player build prints nothing.
+      ...(DW_AGENT_BUILD ? { trace: (text: string) => console.log(`[AC:Agent] ${text}`) } : {}),
     });
     threadZoneFeed.onChange = (state) => autoPlay?.onThreadState(state);
     // Abilities and Market: the market site's pages framed over the game view, signed in by a quiet @weblogin code (webLaunch).
@@ -20328,6 +20330,7 @@ async function main() {
           threadState: () => threadZoneFeed.state,
           events: agentApi,
           log: (t) => console.log(`[AC:Agent] ${t}`),
+          trace: (t) => console.log(`[AC:Agent] ${t}`),
           describe: (guid) => { const o = serverObjectManager?.getObject(guid); return o ? { name: o.name, wcid: o.weenieClassId } : null; },
         }));
         if (agentAutoplay) agentSurface.autoplay = agentAutoplay;

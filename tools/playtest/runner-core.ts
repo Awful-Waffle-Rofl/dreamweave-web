@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { drawOneFrame } from '../lib/draw-one-frame.ts';
 import type { ReplyStatus, ShardControl, ShardResult } from './shard-control.ts';
 import { describeResult, SenderUnavailable, ShardTimeout } from './shard-control.ts';
-import type { FightScene } from './fight.ts';
+import type { FightScene, LootPhases } from './fight.ts';
 import type { WalkStopReason } from '../../packages/renderer/src/agent/types.ts';
 import type { LeverPoint } from './lever-doors.ts';
 
@@ -56,8 +56,14 @@ export interface AgentPort {
    * quest targets died since the run was started (a start while one is going keeps the count). Strict playtest: step 5 owns this shape.
    */
   autoplay(opts: { attack: boolean; nav: boolean; questTarget?: Array<string | number> }): Promise<{ ok: boolean; stopReason?: string; targetDied?: number; blows?: number; message?: string }>;
-  /** Open the corpse or chest `container` (a guid) and take the items whose names match the regex `match` (the ac_loot tool); `taken` is the guids that reached the pack. */
-  loot(container: number, match: string): Promise<{ ok: boolean; taken?: number[]; message?: string }>;
+  /**
+   * Hold or carry on the Auto Fight run that is going (the ac_autoplay tool's `hold`), with no stop and no new start: the loadout and the weapon pick are not gathered again.
+   * Optional: a port or page without it is answered with the full stop and start. `held` is true while the run is held; `ok: false` means no run is going to hold or resume
+   * (it stopped, or the page has no hold), and the caller starts it afresh.
+   */
+  hold?(mode: 'pause' | 'resume'): Promise<{ ok: boolean; held?: boolean; stopReason?: string; targetDied?: number; blows?: number; message?: string }>;
+  /** Open the corpse or chest `container` (a guid) and take the items whose names match the regex `match` (the ac_loot tool); `taken` is the guids that reached the pack; `phases` is where the time went (AgentApi.loot). */
+  loot(container: number, match: string): Promise<{ ok: boolean; taken?: number[]; message?: string; phases?: LootPhases }>;
   /**
    * What is around the character right now (the page's observe: nearby corpses, the selected target, whether the character is dead), or null when the page
    * answered nothing usable. Strict fight-and-loot watches it for a new corpse of the creature, for an engagement, and for death.

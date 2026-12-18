@@ -16148,9 +16148,14 @@ export class AgentApi {
     }
     let re: RegExp | null = null;
     if (match) { try { re = new RegExp(match, 'i'); } catch { re = new RegExp(match.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'); } }
-    const leftCombat = this.host.self()?.combatMode !== 'peace';
+    const self0 = this.host.self();
+    const leftCombat = self0?.combatMode !== 'peace';
+    // Already peaceful at the call (the client's mode and the server's): no mode change is in flight, so the minimum settle below buys nothing.
+    const startedPeaceful = !leftCombat && (!self0?.serverMode || self0.serverMode === 'peace');
     if (leftCombat) this.host.setCombatMode('peace'); // a Use while an attack is in flight is refused
     const start = this.host.now();
+    // Phase clock for the answer's `phases` (page ms): peace reached, the opening Use sent, the listing seen, the last item answered, the close done.
+    const clock: { peace: number | null; use: number | null; take: number | null; fin: number | null } = { peace: null, use: null, take: null, fin: null };
     let phase: 'settle' | 'open' | 'take' = 'settle';
     let openedAt = 0;
     let uses = 0;
@@ -16210,6 +16215,7 @@ export class AgentApi {
     // of the corpse), which landed in the middle of the next travel leg (strict playtest 2026-12-17, 16:18:08 and 16:18:40).
     let closing: { at: number; r: AgentResult } | null = null;
     const finish = (r: AgentResult): AgentResult | null => {
+      clock.fin ??= this.host.now();
       if (opts.close && isOpen() && !closing) {
         this.host.use(guid);
         closing = { at: this.host.now(), r };
@@ -16222,15 +16228,18 @@ export class AgentApi {
       if (now - start > 90_000) return finish(report(true));
       if (phase === 'settle') {
         // Already open to you (ac_use opened it): a Use now would close it.
-        if (isOpen()) { phase = 'open'; openedAt = now; return null; }
+        if (isOpen()) { clock.peace ??= now; clock.use ??= now; phase = 'open'; openedAt = now; return null; }
         // Peace first, really: a mode change asked for mid-swing waits for a ready position (SetCombatMode's
         // pendingCombatMode) and goes out later, and arriving during the server's walk to the corpse it ended that
         // MoveTo (ACE: the walk fails unless you already stand within reach), so the Use answered done and nothing
         // opened. Bulwark's loots right after kills, 3.7 m off, all failed that way (2026-10-12).
         const s = this.host.self();
         const peaceful = !leftCombat || (s?.combatMode === 'peace' && (!s.serverMode || s.serverMode === 'peace'));
-        if (now - start < 1500 || this.host.busy() || (!peaceful && now - start < AgentApi.LOOT_PEACE_WAIT_MS)) return null;
+        if (peaceful) clock.peace ??= now;
+        // The 1.5 s minimum settle is for a mode change that may still be landing; one that started in peace has none.
+        if ((!startedPeaceful && now - start < 1500) || this.host.busy() || (!peaceful && now - start < AgentApi.LOOT_PEACE_WAIT_MS)) return null;
         useSeq = this.seqN;
+        clock.use = now;
         this.host.use(guid);
         uses = 1;
         phase = 'open';
@@ -16250,6 +16259,7 @@ export class AgentApi {
             return finish({ ok: true, message: oc.items.length ? `${name}: nothing matching /${match}/ (${oc.items.length} items)` : `${name} is empty` });
           }
           phase = 'take';
+          clock.take ??= now;
           return null;
         }
         // Refused outright (ACE Chest "The Chest is locked", Corpse "You do not yet have the right to loot …", Container
@@ -16329,7 +16339,17 @@ export class AgentApi {
         pending = null;
       }
       return null;
-    }, () => {});
+    }, () => {}).then((r) => {
+      // Where the time went (page ms): the peace wait, the Use to the listing, the picks, the close. A caller that can't read it is unaffected (the message is untouched).
+      const end = this.host.now();
+      const at = (v: number | null, d: number): number => v ?? d;
+      const use = at(clock.use, end);
+      const fin = at(clock.fin, end);
+      const take = at(clock.take, fin);
+      const phases = { peaceMs: at(clock.peace, use) - start, settleMs: use - start, openMs: Math.max(0, take - use), takeMs: Math.max(0, fin - take), closeMs: Math.max(0, end - fin), totalMs: end - start, startedPeaceful };
+      this.trace(`loot ${name} #${guid.toString(16)}: ${r.ok ? 'ok' : 'failed'} in ${phases.totalMs} ms (peace wait ${phases.peaceMs}, before the Use ${phases.settleMs}, open ${phases.openMs}, take ${phases.takeMs}, close ${phases.closeMs}; ${startedPeaceful ? 'started in peace' : 'left combat'})`);
+      return { ...r, phases };
+    });
   }
 
   /** "; the server said: …" for the chat lines since `sinceT` (page ms), or ''. */

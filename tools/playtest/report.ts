@@ -18,6 +18,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { GuideMode, SetupItem, StepMode } from './planner.ts';
+import type { LootPhases } from './fight.ts';
 import { redactSecrets } from './runner-core.ts';
 import type { GuideTier } from './playbook.ts';
 
@@ -59,7 +60,30 @@ export interface PickupTrace {
   elapsedMs: number;
 }
 
+/** One corpse looted in a `fightLoot` (executor runFight): the reply, where the cycle's time went, and how Auto Fight was held and carried on. */
+export interface LootRecord {
+  /** The corpse's guid, hex. */
+  corpse: string;
+  /** Kills counted when it was looted. */
+  kill: number;
+  ok: boolean;
+  /** ac_loot's reply text (at most 300 chars). */
+  reply: string;
+  /** Held with the run kept (`hold`) or stopped and started again (`restart`), and how long the pause, the loot calls (with their retry wait) and the resume took (ms, runner clock). */
+  mode: 'hold' | 'restart';
+  pauseMs: number;
+  lootMs: number;
+  /** The loot call's phases as the page measured them (AgentApi.loot); absent from a page without them. */
+  phases?: LootPhases;
+  /** Whether the item was in the pack after this corpse. */
+  held: boolean;
+  /** The resume (or start) after an empty corpse took this long; absent when the item was held (no resume). */
+  resumeMs?: number;
+}
+
 export interface StepRecord {
+  /** Every corpse a fight step looted, in order (absent for a step that looted none). */
+  loots?: LootRecord[];
   id: string;
   mode: StepMode;
   pre: AssertOutcome;
