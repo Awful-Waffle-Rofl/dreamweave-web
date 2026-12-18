@@ -365,6 +365,7 @@ export class DoorConnection implements NetConnection {
     // A session still up is ended properly first (CharacterLogOff + Disconnect), so ACE frees it instead of answering
     // this login with "account already logged on". Not on a first connect: nothing is live.
     const wasLive = this.live;
+    const wasPastLogin = this.pastLogin; // a refused or timed-out login leaves `live` set but never reached character select: ACE holds nothing to release
     this.clearSession();
     if (wasLive) this.inner.disconnect();
     this.sessionUrl = this.inner.bridgeUrl;
@@ -375,7 +376,7 @@ export class DoorConnection implements NetConnection {
     // opts (the engine's keepRetryBudget) go through: a resume attempt shares one stale-session retry budget.
     const go = (): void => { if (opts) this.inner.connect(account, password, opts); else this.inner.connect(account, password); };
     // A live session just ended: ACE frees it ~2 s later and answers a login inside that window with "already logged on".
-    if (wasLive && this.releaseMs > 0) this.connectTimer = setTimeout(() => { this.connectTimer = null; go(); }, this.releaseMs);
+    if (wasLive && wasPastLogin && this.releaseMs > 0) this.connectTimer = setTimeout(() => { this.connectTimer = null; go(); }, this.releaseMs);
     else go();
   }
 

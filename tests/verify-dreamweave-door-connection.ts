@@ -1058,6 +1058,18 @@ describe('DoorConnection: a forwarded login over a live session waits out the re
     expect(i.connectOpts[1]).toEqual({ keepRetryBudget: true });
   });
 
+  it('a refused login (connected, then only an error, no characterList) leaves nothing for ACE to release: the next connect goes out at once', () => {
+    vi.useFakeTimers();
+    const i = new FakeInner();
+    const c = new DoorConnection(i as unknown as NetConnection, { releaseMs: WINDOW });
+    c.connect('aerin', 'pw');
+    i.emit({ type: 'connected' });
+    i.emit({ type: 'error', serverNetError: { stringId: 1, tableId: 2 } } as ConnectionEvent); // ClientConnection reports a refusal as 'error' only; `live` stays set
+    expect(c.session.live).toBe(true);
+    c.connect('aerin', 'pw2'); // the as-typed password retry
+    expect(i.calls).toEqual(['connect', 'disconnect', 'connect']); // synchronously: no window
+  });
+
   it('a first connect is never delayed', () => {
     vi.useFakeTimers();
     const i = new FakeInner();
