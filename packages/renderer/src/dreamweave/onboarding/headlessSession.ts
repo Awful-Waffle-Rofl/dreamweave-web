@@ -18,6 +18,13 @@
  *    answers it from `datIterations`, so this session reports the pinned end-of-retail files' iterations
  *    (pins.ts DAT_ITERATIONS: the files the player is downloading) and waits for DDD_EndDDD before it creates,
  *    so a mismatch fails the attempt cleanly instead of racing the create.
+ *
+ * Reusable cores (S1): signInOn, createOn and summariesOn drive a connection the caller owns and never connect or disconnect
+ * it. Rules for a long-lived caller: (1) calls on one connection must not overlap, one core at a time (never summariesOn
+ * during createOn or signInOn: each subscribes its own listener and would answer the other's events); (2) sign in with
+ * awaitDdd:true and pass dddEnded:true to createOn (the outcome does not distinguish DDD_EndDDD from the dddMs fallback);
+ * (3) the cores only listen while running, so between calls nothing watches the connection: keep your own 'disconnected'
+ * listener. The two *Headless functions are the one-shot wrappers that own and disconnect their connection.
  */
 import {
   BinaryReader, createConnection, parseCharacterList, GameMessageGroup, GameMessageOpcode, EOR_LOGIN_PROFILE,
@@ -148,6 +155,12 @@ function pinDatIterations(conn: HeadlessConnection): void {
 // -- create ---------------------------------------------------------------
 
 /** What `createOn` needs to know about the sign-in it continues (the `listed` outcome of `signInOn`, plus whether DDD ended). */
+/**
+ * What `createOn` needs to know about the sign-in it continues. A long-lived caller (one that keeps the connection and
+ * plays on it) must sign in with `signInOn({ awaitDdd: true })` and pass `dddEnded: true` here; without it createOn waits
+ * `dddMs` for a DDD_EndDDD that already went by. The sign-in outcome does not say whether DDD_EndDDD arrived or the
+ * `dddMs` fallback fired, so `dddEnded: true` after an awaitDdd sign-in means "ended or gave up waiting".
+ */
 export interface SignedIn {
   accountName: string;
   characters: CharacterSlot[];
@@ -212,7 +225,7 @@ function createSession(conn: HeadlessConnection, p: CreateSessionParams): Promis
       p.onPhase?.('creating');
       let bytes: Uint8Array;
       try { bytes = p.buildMessage(accountName); } catch (e) { fail('rejected', e instanceof Error ? e.message : undefined); return; }
-      conn.sendMessage(bytes, GameMessageGroup.UIQueue);
+      try { conn.sendMessage(bytes, GameMessageGroup.UIQueue); } catch (e) { fail('server_error', e instanceof Error ? e.message : undefined); return; }
       arm(t.createMs, () => fail('timeout'));
     };
 
@@ -304,6 +317,9 @@ function createSession(conn: HeadlessConnection, p: CreateSessionParams): Promis
  * timer. Continues from the CharacterList the sign-in saw: recognises a character an earlier attempt already made
  * (`recovered`), refuses a full account (`no_slot`), waits for DDD_EndDDD up to `dddMs` unless `signedIn.dddEnded`, sends
  * the CharacterCreate and waits `createMs` for its response. Same outcomes as createCharacterHeadless. Never rejects.
+ * One core call at a time per connection: do not overlap it with signInOn or summariesOn. The core does not watch the
+ * connection between calls; a caller that keeps it open needs its own 'disconnected' watcher (see the module header).
+ * A sendMessage that throws ends as failed/server_error.
  */
 export function createOn(conn: HeadlessConnection, opts: CreateOnOptions): Promise<CreateOutcome> {
   const t: HeadlessTimeouts = { ...DEFAULT_TIMEOUTS, ...opts.timeouts };
@@ -438,6 +454,11 @@ export interface SignInOptions {
  * timers. Resolves the ListOutcome shape; never rejects. DAT iterations are pinned on the connection first (see header).
  */
 export function signInOn(conn: HeadlessConnection, opts: SignInOptions): Promise<ListOutcome> {
+  return signInSession(conn, opts, false);
+}
+
+/** signInOn's body; `disconnectOnFinish` (the list wrapper only) disconnects between removing the listener and resolving. */
+function signInSession(conn: HeadlessConnection, opts: SignInOptions, disconnectOnFinish: boolean): Promise<ListOutcome> {
   const t = { loginMs: DEFAULT_TIMEOUTS.loginMs, loginRetryMs: DEFAULT_TIMEOUTS.loginRetryMs, dddMs: DEFAULT_TIMEOUTS.dddMs, summariesMs: SUMMARIES_WAIT_MS, ...opts.timeouts };
   pinDatIterations(conn);
 
@@ -456,6 +477,7 @@ export function signInOn(conn: HeadlessConnection, opts: SignInOptions): Promise
       if (timer) clearTimeout(timer);
       timer = null;
       conn.off(listener);
+      if (disconnectOnFinish) { try { conn.disconnect(); } catch { /* already gone */ } }
       resolve(o);
     };
     const fail = (reason: FailureReason, detail?: string): void => finish({ kind: 'failed', reason, ...(detail ? { detail } : {}) });
@@ -473,20 +495,30 @@ export function signInOn(conn: HeadlessConnection, opts: SignInOptions): Promise
       afterSummaries();
     };
 
+    /** Events that end a waiting (awaitDdd) sign-in as a failure; true when `e` was one. */
+    const fatalWhileWaiting = (e: ConnectionEvent): boolean => {
+      if (e.type === 'message') {
+        const op = (e.data as { opcode?: number } | undefined)?.opcode;
+        if (op === GameMessageOpcode.AccountBanned) { fail('banned'); return true; }
+        if (op === GameMessageOpcode.AccountBoot) { fail('files_mismatch'); return true; }
+        return false;
+      }
+      if (e.type === 'disconnected') { fail('connection_lost'); return true; }
+      if (e.type === 'serverTimeout') { fail('timeout'); return true; }
+      return false;
+    };
+
     const listener: ConnectionListener = (e) => {
       if (done) return;
       if (waiting) {
         if (stage === 'summaries') {
+          // With awaitDdd a dead connection must not be reported as listed: these end the sign-in as in the DDD wait.
+          if (opts.awaitDdd && fatalWhileWaiting(e)) return;
           const v = summariesVerdict(e);
           if (v) finishListed(v.done);
           else if (e.type === 'message' && (e.data as { opcode?: number } | undefined)?.opcode === GameMessageOpcode.DDD_EndDDD) dddEnded = true;
-        } else if (e.type === 'message') {
-          const m = e.data as { opcode?: number; payload?: Uint8Array } | undefined;
-          if (m?.opcode === GameMessageOpcode.DDD_EndDDD) finish(waiting);
-          else if (m?.opcode === GameMessageOpcode.AccountBanned) fail('banned');
-          else if (m?.opcode === GameMessageOpcode.AccountBoot) fail('files_mismatch');
-        } else if (e.type === 'disconnected') fail('connection_lost');
-        else if (e.type === 'serverTimeout') fail('timeout');
+        } else if (e.type === 'message' && (e.data as { opcode?: number } | undefined)?.opcode === GameMessageOpcode.DDD_EndDDD) finish(waiting);
+        else fatalWhileWaiting(e);
         return;
       }
       switch (e.type) {
@@ -551,7 +583,7 @@ export function signInOn(conn: HeadlessConnection, opts: SignInOptions): Promise
  * ClientConnection answers it from the same pinned iterations. Characters marked for
  * deletion stay on the list, flagged `deleted`. Never rejects; always ends the session it opened. An unknown account with a non-empty
  * password is created by ACE at this login (see the header comment), which is why a first login can list nothing.
- * A thin wrapper: makes the connection, connects it inside `signInOn`, and disconnects when it resolves.
+ * A thin wrapper: makes the connection, connects it inside the sign-in core, and disconnects it (after removing the listener, before resolving).
  */
 export function listCharactersHeadless(opts: HeadlessListOptions): Promise<ListOutcome> {
   let conn: HeadlessConnection;
@@ -560,11 +592,8 @@ export function listCharactersHeadless(opts: HeadlessListOptions): Promise<ListO
   } catch {
     return Promise.resolve({ kind: 'unreachable' });
   }
-  return signInOn(conn, {
+  return signInSession(conn, {
     username: opts.username, timeouts: opts.timeouts, withSummaries: opts.withSummaries, onPhase: opts.onPhase,
     connect: () => conn.connect(opts.username, opts.password),
-  }).then((o) => {
-    try { conn.disconnect(); } catch { /* already gone */ }
-    return o;
-  });
+  }, true);
 }

@@ -191,6 +191,24 @@ describe('signInOn', () => {
       expect(await p).toMatchObject({ kind: 'listed', summaries: { enabled: true } });
       await expectClean(c);
     });
+
+    it('with summaries too, a fatal event during the summaries wait ends the sign-in at once, clean (not listed 8 s later)', async () => {
+      const cases: Array<[string, ConnectionEvent, unknown]> = [
+        ['boot', msg(GameMessageOpcode.AccountBoot, bootBody('dats')), { kind: 'failed', reason: 'files_mismatch' }],
+        ['banned', msg(GameMessageOpcode.AccountBanned), { kind: 'failed', reason: 'banned' }],
+        ['disconnected', { type: 'disconnected', everOpened: true } as ConnectionEvent, { kind: 'failed', reason: 'connection_lost' }],
+        ['serverTimeout', { type: 'serverTimeout' } as ConnectionEvent, { kind: 'failed', reason: 'timeout' }],
+      ];
+      for (const [name, ev, want] of cases) {
+        const c = new Conn();
+        const p = signInOn(c, { username: 'x', awaitDdd: true, withSummaries: true });
+        c.emit({ type: 'connected' }); list(c);
+        await vi.advanceTimersByTimeAsync(50);
+        c.emit(ev);
+        expect(await p, name).toEqual(want);
+        await expectClean(c);
+      }
+    });
   });
 });
 
@@ -254,6 +272,12 @@ describe('createOn', () => {
     c = new Conn();
     const o = await createOn(c, { characterName: 'A', signedIn: signedIn({ dddEnded: true }), buildMessage: () => { throw new Error('bad look'); } });
     expect(o).toEqual({ kind: 'failed', reason: 'rejected', detail: 'bad look' });
+    await expectClean(c);
+  });
+
+  it('a sendMessage that throws ends as server_error, clean (the listener is not leaked)', async () => {
+    const c = new Conn(); c.sendThrows = true;
+    expect(await run(c, signedIn({ dddEnded: true }))).toEqual({ kind: 'failed', reason: 'server_error', detail: 'send' });
     await expectClean(c);
   });
 
