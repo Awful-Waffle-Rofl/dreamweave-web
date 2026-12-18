@@ -220,7 +220,7 @@ import { UnreachedFlood, createDungeonCameraCell } from './dreamweave/perf/unrea
 import { perfViewChatHandled, readCaptureState } from './dreamweave/perf/scenarioCapture.js';
 import { applyStaffFlagsFromDesc, clearStaffFlags } from './dreamweave/staffFlags.js';
 import { installHudPrewarm } from './dreamweave/perf/HudPrewarm.js';
-import { HANDOFF_COPY, frontDoorHandoff, type LeaveOptions, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor, hookProgressEvent, hookLeaveMayReload, makeDoorLossSteps, routeLossToDoor } from './dreamweave/frontdoor/handoff.js';
+import { HANDOFF_COPY, frontDoorHandoff, type LeaveOptions, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor, hookLeaveMayReload, makeDoorLossSteps, routeLossToDoor } from './dreamweave/frontdoor/handoff.js';
 import { returnFilesReady, returnHideBanner, returnLauncherShown, returnLoginAccepted, returnLoginFailed, returnPrefillAccount, returnRefreshBanner, returnTakeAutoLogin } from './dreamweave/return/wiring.js';
 import { AgentApi, agentApiEnabled, agentStopMovingNeeded, automationUiEnabled, doorFacing, fixtureReach, parseMapCoords, toGlobal as agentToGlobal, yawToCompass, type AgentHost, type AgentHostObject, type AgentPlacementSent } from './agent/AgentApi.js';
 import { createHostAttack } from './agent/hostAttack.js';
@@ -9534,7 +9534,8 @@ async function main() {
   const resumeRunner = new ResumeRunner({
     lifecycle: sessionLifecycle,
     connect: () => {
-      aceConnection.connect(aceAccount, acePassword);
+      // A resume attempt keeps the stale-session login retry budget: the whole resume shares one.
+      aceConnection.connect(aceAccount, acePassword, { keepRetryBudget: true });
     },
     online: windowOnlineSource(window),
     // BUG.sleep-darkwake-resume-loop — a resume after the machine slept waits for the tab to be shown.
@@ -9770,17 +9771,23 @@ async function main() {
     if (hookLeaveMayReload(doorTakesOver, opts) && reloadIfUpdatePending()) return;
     void runLauncher().then(() => {
       leaveRecoveryTried = false;
-      aceConnection.setUrl(preworldReporter?.tagUrl(connectUrl) ?? connectUrl);
-      syncLoginProfile();
-      exposeDebugGlobal('__aceAccount', aceAccount);
-      gameUI.showConnectingScreen();
-      gameUI.setWorldName(launcherWorldName ?? '');
-      setTimeout(() => {
-        aceConnection.connect(aceAccount, acePassword);
-      }, 750);
-    }).catch((err: unknown) => {
-      // A throw here would leave the screen on "Entering Dereth..." forever. Route back to the door once; a second
-      // failure (the route itself throwing) is logged and shown, never recursed into.
+      // The launcher is up: a throw in the rest is logged and shown once, never routed back through leaveForLauncher.
+      try {
+        aceConnection.setUrl(preworldReporter?.tagUrl(connectUrl) ?? connectUrl);
+        syncLoginProfile();
+        exposeDebugGlobal('__aceAccount', aceAccount);
+        gameUI.showConnectingScreen();
+        gameUI.setWorldName(launcherWorldName ?? '');
+        setTimeout(() => {
+          aceConnection.connect(aceAccount, acePassword);
+        }, 750);
+      } catch (err) {
+        console.error('[AC] leaving for the launcher: the post-launcher setup threw:', err);
+        gameUI.showRefusalDialog(`Could not reconnect: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }, (err: unknown) => {
+      // Only a runLauncher rejection lands here (it would leave the screen on "Entering Dereth..." forever). Route back
+      // to the door once; a second failure (the route itself throwing) is logged and shown, never recursed into.
       console.error('[AC] runLauncher failed while leaving for the launcher:', err);
       const message = `Could not return to the launcher: ${err instanceof Error ? err.message : String(err)}`;
       if (!leaveRecoveryTried) {
@@ -21086,7 +21093,7 @@ async function main() {
           // MAX_LOGIN_REJECT_RETRIES). CORE.17.k.b: the wait is carried by the
           // connecting screen's Please Wait dialog, never chat; a wait that can
           // run minutes says what it is waiting for under Please Wait.
-          if (hookProgressEvent('loginRetry')) frontDoorHandoff.progress(); // DreamWeave front door: a login retry is progress (handoff.ts)
+          frontDoorHandoff.progress(); // DreamWeave front door: a login retry is progress (handoff.ts)
           const a = event.reconnectAttempt ?? 0;
           const m = event.reconnectMax ?? 0;
           const s = event.reconnectDelaySec ?? 0;

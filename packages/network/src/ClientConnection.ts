@@ -849,13 +849,16 @@ export class ClientConnection {
   /**
    * Connect to the server and begin the login sequence.
    */
-  connect(account: string, password: string): void {
+  connect(account: string, password: string, opts?: { keepRetryBudget?: boolean }): void {
     this.lastAccount = account;
     this.lastPassword = password;
     // A page-initiated attempt gets a fresh stale-session retry budget. The
-    // retry timer calls doConnect() directly, so its own cap still holds.
-    this.loginRejectRetryAttempts = 0;
-    if (this.loginRejectRetryTimer) { clearTimeout(this.loginRejectRetryTimer); this.loginRejectRetryTimer = null; }
+    // retry timer calls doConnect() directly, so its own cap still holds; a
+    // resume attempt (keepRetryBudget) shares one budget across the whole resume.
+    if (!opts?.keepRetryBudget) {
+      this.loginRejectRetryAttempts = 0;
+      if (this.loginRejectRetryTimer) { clearTimeout(this.loginRejectRetryTimer); this.loginRejectRetryTimer = null; }
+    }
     this.doConnect(account, password);
   }
 

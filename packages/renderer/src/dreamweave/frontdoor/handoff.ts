@@ -396,11 +396,6 @@ export function hookLogOffLeaves(exitToLauncherAfterLogOff: boolean, h: Controll
   return exitToLauncherAfterLogOff || h.inCharge();
 }
 
-/** case 'loginRetry' (a stale-session login retry): the enter is making progress, so the no-progress timeout restarts. */
-export function hookProgressEvent(type: string): boolean {
-  return type === 'loginRetry';
-}
-
 /** A pre-world ServerDied or char-select CharacterError: back to the door instead of the engine's own screen. */
 export function hookPreWorldFailureToDoor(h: Controller): boolean {
   return h.preWorld();
