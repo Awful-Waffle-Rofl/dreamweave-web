@@ -27,7 +27,7 @@ export interface NetConnection {
   readonly isConnected: boolean;
   readonly bridgeUrl: string;
   setUrl(url: string): void;
-  connect(account: string, password: string): void;
+  connect(account: string, password: string, opts?: { keepRetryBudget?: boolean }): void;
   disconnect(): void;
   sendMessage(messageBytes: Uint8Array, queue?: GameMessageGroup): void;
   sendCharacterLogOff(): void;
@@ -69,7 +69,7 @@ export type NetCommand =
   | { t: 'init'; url: string; loginProfile?: LoginProfile; eventDiag?: boolean }
   | { t: 'set'; datIterations?: NetConnection['datIterations']; loginProfile?: LoginProfile }
   | { t: 'setUrl'; url: string }
-  | { t: 'connect'; account: string; password: string }
+  | { t: 'connect'; account: string; password: string; keepRetryBudget?: boolean }
   | { t: 'disconnect' }
   | { t: 'send'; bytes: Uint8Array; queue?: GameMessageGroup }
   | { t: 'logOff' }
@@ -136,7 +136,7 @@ export function hostClientConnection(port: NetPort): () => void {
         if (cmd.loginProfile) conn.loginProfile = cmd.loginProfile;
         break;
       case 'setUrl': conn.setUrl(cmd.url); break;
-      case 'connect': conn.connect(cmd.account, cmd.password); break;
+      case 'connect': conn.connect(cmd.account, cmd.password, cmd.keepRetryBudget ? { keepRetryBudget: true } : undefined); break;
       case 'disconnect': conn.disconnect(); break;
       case 'send': conn.sendMessage(cmd.bytes, cmd.queue); break;
       case 'logOff': conn.sendCharacterLogOff(); break;

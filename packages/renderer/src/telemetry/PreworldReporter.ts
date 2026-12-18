@@ -521,13 +521,13 @@ export const MAX_HANDOVER_EVENTS = 60;
  * path that connects (each call site in main.ts, and any later one) resets
  * the reporter's per-session state before the attempt can fail. Returns `conn`.
  */
-export function reportConnectAttempts<C extends { connect(account: string, password: string): void }>(
+export function reportConnectAttempts<C extends { connect(account: string, password: string, opts?: { keepRetryBudget?: boolean }): void }>(
   conn: C, onAttempt: (account: string, password: string) => void,
 ): C {
   const connect = conn.connect.bind(conn);
-  conn.connect = (account: string, password: string): void => {
+  conn.connect = (account: string, password: string, opts?: { keepRetryBudget?: boolean }): void => {
     try { onAttempt(account, password); } catch { /* reporting must never throw */ }
-    connect(account, password);
+    connect(account, password, opts);
   };
   return conn;
 }
