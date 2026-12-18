@@ -641,7 +641,7 @@ function searchRoute(g: CellGraph, fromCell: number, from: Vec3, toCell: number,
     if (!door.has(k)) door.set(k, d);
     if (!pos.has(k)) {
       const fall = d.below !== undefined && !d.climb && d.landing !== null && d.landing !== undefined;
-      pos.set(k, Math.abs(d.normal.z) > 0.7 && !d.slanted ? { ...(d.climb ? climbAim(g, d) ?? d.at : d.at), floor: true, ...(fall ? { drop: d.at.z - d.landing!, landing: d.landing! } : {}) } : withFeet(d, d.slanted ? slantFoot(d) : d.at));
+      pos.set(k, Math.abs(d.normal.z) > 0.7 && !d.slanted ? { ...(d.climb ? climbAim(g, d) ?? lowerCopy(g, d).at : d.at), floor: true, ...(fall ? { drop: d.at.z - d.landing!, landing: d.landing! } : {}) } : withFeet(d, d.slanted ? slantFoot(d) : d.at));
     }
     const cs = cellsOf.get(k) ?? [];
     cs.push(cell);

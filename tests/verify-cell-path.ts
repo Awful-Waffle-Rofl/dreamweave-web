@@ -754,6 +754,18 @@ describe('climbAim: a floor opening a stair climbs through is aimed at where a b
     expect(findRoute(b.g, UP, v(10, 10, 3), LOW, v(6, 6, 0))).toEqual(findRoute(a.g, UP, v(10, 10, 3), LOW, v(6, 6, 0)));
   });
 
+  it('with no aim to give, the point is the lower cell\'s centre whichever copy the door map yields first', () => {
+    // The centre is standable (a floor at 2.8 under it), so there is no aim; the two copies' centres differ by (2.5, 2.5).
+    const floors = [sq(5, 5, 15, 15, 2.8), landing];
+    const a = build(floors), b = build(floors, { upFirst: true });
+    expect(climbAim(b.g, b.up)).toBeNull();
+    const ra = findRoute(a.g, LOW, v(6, 6, 2.8), UP, v(10, 10, 3))!, rb = findRoute(b.g, LOW, v(6, 6, 2.8), UP, v(10, 10, 3))!;
+    expect(ra[0]).toMatchObject({ x: 10, y: 10, z: 3, floor: true });
+    expect(rb[0]).toMatchObject({ x: 10, y: 10, z: 3, floor: true });
+    const da = findRoute(a.g, UP, v(10, 10, 3), LOW, v(6, 6, 2.8))!, db = findRoute(b.g, UP, v(10, 10, 3), LOW, v(6, 6, 2.8))!;
+    expect(db).toEqual(da);
+  });
+
   it('an L-shaped top (the footprint\'s centre in the gap) aims at the nearest top polygon, never at a far platform at the same height listed first', () => {
     const far = sq(60, 5, 64, 15, 3);
     const a = sq(14, 5, 16, 7, 3), b = sq(14, 13, 16, 15, 3);
