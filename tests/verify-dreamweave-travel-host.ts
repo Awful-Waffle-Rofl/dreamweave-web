@@ -373,6 +373,43 @@ describe('travel host: a walk that cannot finish fails fast, and hops a portal w
       expect(at!).toBeLessThanOrEqual(1000 + NO_PROGRESS_MS + NO_PROGRESS_EXTRA_MAX_MS + 1000);
     });
 
+    it('a real straight-line gain refills the ceiling: after one, a corridor of new cells survives about 60 s again; with no gain the walk is cut at about 60 s', async () => {
+      // Phase 1: 50 s of corridor away from the goal, a new cell every second (spends the whole 40 s ceiling). Phase 2: a real gain on the goal.
+      // Phase 3: a corridor away again, a new cell every second.
+      const run = async (gain: boolean): Promise<{ gainAt: number; cutAt: number | null }> => {
+        const { clock, body, giveUp } = await setup(true);
+        giveUp(); // first poll, t = 0, 100 m off
+        let t = 0;
+        const tick = (): string | null => { t += 1000; clock.t = t; body.x -= 1; body.cell += 1; return giveUp(); };
+        for (let i = 0; i < 50; i++) expect(tick(), `phase 1 at ${t} ms`).toBeNull();
+        let gainAt = t;
+        if (gain) { gainAt = t += 1000; clock.t = t; body.x = 1020; body.cell += 1; expect(giveUp()).toBeNull(); } // 100 m -> 80 m off
+        let cutAt: number | null = null;
+        for (let i = 0; i < 100 && cutAt === null; i++) if (tick() !== null) cutAt = t;
+        return { gainAt, cutAt };
+      };
+      const withGain = await run(true);
+      expect(withGain.cutAt).not.toBeNull();
+      expect(withGain.cutAt! - withGain.gainAt).toBeGreaterThan(NO_PROGRESS_MS + NO_PROGRESS_EXTRA_MAX_MS);
+      expect(withGain.cutAt! - withGain.gainAt).toBeLessThanOrEqual(NO_PROGRESS_MS + NO_PROGRESS_EXTRA_MAX_MS + 2000);
+      // No gain: the same walk, 50 s of corridor and on, is cut about 60 s after its first poll (the ceiling was spent in phase 1).
+      const without = await run(false);
+      expect(without.cutAt).not.toBeNull();
+      expect(without.cutAt!).toBeLessThanOrEqual(NO_PROGRESS_MS + NO_PROGRESS_EXTRA_MAX_MS + 2000);
+    });
+
+    it('a tier whose credit forgives nothing does not spend the cap', async () => {
+      const { clock, giveUp, progress } = await setup(true);
+      giveUp();
+      // Tiers one after another at one instant: the first forgives the idle time (here 1 s), the other five find none to forgive, so only one cap slot is used.
+      clock.t = 1000;
+      for (let i = 1; i <= 6; i++) { progress.tierStarts = i; expect(giveUp()).toBeNull(); }
+      // The cap has five slots left: a tier every second for five more seconds is forgiven each time, so the clock stands at 6 s.
+      for (let i = 7; i <= 11; i++) { clock.t = (i - 5) * 1000; progress.tierStarts = i; expect(giveUp()).toBeNull(); }
+      clock.t = 26_000; expect(giveUp()).toBeNull();
+      clock.t = 27_000; expect(giveUp()).toMatch(/forgiven for 6 tier/);
+    });
+
     it('outdoors the watch stays off, whatever the cells, route and tiers say (as before)', async () => {
       const { clock, body, giveUp, progress } = await setup(false);
       expect(giveUp()).toBeNull();
