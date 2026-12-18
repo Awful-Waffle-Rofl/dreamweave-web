@@ -24,6 +24,8 @@ The look and every player-facing string come from the owner-approved design (`dw
 | `zoomCheck.ts` | The browser-zoom warning on Start and Character select: `estimateZoom` (outerWidth / innerWidth), `isZoomed` (5% off 100% and within 0.015 of a standard zoom step, so docked devtools and side panels usually do not trigger it; a panel that lands the ratio within 1.5% of a step can) and `createZoomWarning`, an info line (in the DOM only while zoomed) re-checked on `resize`. Heuristic: Firefox can read ~1 (no warning, accepted); copy is `ZOOM_COPY` |
 | `frontDoor.ts` | The shell and the router/state API |
 | `serverStatus.ts` | The server status poller behind the header pill (see "Server status pill" below) |
+| `doorConnection.ts` | S2: `DoorConnection`, the page's one connection with a door view and an engine view, the login-event cache and the adoption replay |
+| `doorSession.ts` | S3: `DoorSession`, the door's one ACE session (sign-in, create, re-list on one `DoorConnection`); see "The door's one session" below |
 | `handoff.ts` | The hand-off to the engine: Play enters the world, logout / Exit Game come back to select (see "Hand-off" below) |
 | `index.ts` | `mountFrontDoor` with the real services |
 | `dev/` | `dev/select.html` (the select screen; see below) and `dev/index.html` under `vite`: the screen with fake services (`?files=choose|downloading|ready&account=created|wrong|unreachable|returning|busy&tip=account|remember|files`) |
@@ -239,6 +241,27 @@ flag off it runs unchanged.
   (`resume()` stamps that). `door.idle()` waits on the same gate; the hand-off also waits 3 s after the engine left.
   Seen on stage before the gate covered the door's own sessions: the re-list on the way back from the creator started
   while the create's session was still closing.
+- **The door's one session (S3).** `doorSession.ts` replaces the throwaway headless sessions: sign-in, create and
+  re-list run on ONE connection (`DoorConnection` around the same Worker-hosted factory the engine uses, built on the
+  first sign-in), with the S1 cores (`signInOn` / `createOn` / `summariesOn`) behind one queue so they never overlap.
+  Continue, creator, create, Back, re-list and Sign out are one inner connect.
+  - The release wait (`ACE_RELEASE_MS`) applies only before a FRESH login after this page ended a session of the
+    account, never on a live one: `frontDoor.ts` `gated` skips it for a re-list or create while `doorSession.live`, and
+    `idle()` resolves at once while the session is live. DoorSession also never connects within `ACE_RELEASE_MS` of its
+    own last end.
+  - A re-list sends the summaries request at least `SUMMARIES_MIN_GAP_MS` (2.25 s) after the previous one: ACE drops a
+    closer one without answering, so a refresh that is too early waits instead of being dropped.
+  - A session that ends at the door (server boot or restart, dropped socket, `serverTimeout`, a second tab took the account
+    (ACE boots the old session with CharacterError.Logon: the latest login wins), an AccountBoot message, AccountBanned) is
+    `onEnd` -> the select screen's banner (the lost-connection text for a drop, `TODO_COPY.accountTakenElsewhere` for the
+    second tab, `TODO_COPY.accountInUse` for an AccountBoot; only a drop is marked for the "server is back" swap). Nothing logs
+    in again by itself; the next action signs in fresh. The banner clears when the session is back.
+  - 30 minutes with no door operation while the door owns the session, or pagehide, closes it quietly (no banner); the next
+    action signs in fresh.
+  - **S3-interim (removed by S4).** The engine does not adopt the session yet, so Play ends the door's session first
+    (`endSessionForPlay` in `frontDoor.ts`: CharacterLogOff + Disconnect, queued door work dropped, the end stamped so
+    `idle()` and the hand-off wait `ACE_RELEASE_MS` from it) and the engine logs in on its own connection as before. After
+    the engine leaves, the door signs in fresh.
 - **Play.** main.ts `runLauncher` calls `takeLogin()` before the old stored login and the launcher: it resolves with the
   session's username and password and the chosen guid once Play is pressed and the waits above are over. main.ts logs
   in with them as a launcher login. On the CharacterList (asked before the old character select would be built, so it

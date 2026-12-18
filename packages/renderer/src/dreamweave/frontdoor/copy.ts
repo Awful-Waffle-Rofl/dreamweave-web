@@ -141,6 +141,9 @@ export const TODO_COPY = {
   rememberFailed: 'You\'re signed in, but this browser couldn\'t remember you. You\'ll need to sign in again next time.',
   recordKept: 'You\'re signed in. This browser already remembers a different account, so it kept that one.',
   accountInUse: 'That account is signed in somewhere else. Log out there, then try again.',
+  // TODO(owner copy): the door's session was ended because the account signed in from another window (latest login wins:
+  // ACE booted this session with CharacterError.Logon after the login). Not a server drop, and nothing to log out of.
+  accountTakenElsewhere: 'This account was signed in from another window. Sign in again to play here.',
   // TODO(owner copy): carried over from the old first-run screen (files/firstRun.ts persistRefused).
   persistRefused: 'Your browser may clear these files if your disk gets full.',
   rowProblem: 'Problem',
