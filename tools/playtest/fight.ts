@@ -30,9 +30,13 @@ export interface LootPhases {
   totalMs: number;
   /** The character was already in peace mode at the call, so the minimum settle was skipped. */
   startedPeaceful: boolean;
+  /** The server reported peace after the call, which ended the minimum settle too (absent from an older page). */
+  serverConfirmed?: boolean;
+  /** How long after the last pick the closing Use went out (ms), or null when none did (absent from an older page); a wait for the client to be free shows here. */
+  closeSentMs?: number | null;
 }
 /** `phases` as one log fragment: `peace 0, settle 0, open 1200, take 900, close 600, total 2700 ms (started in peace)`. */
-export const lootPhasesText = (p: LootPhases): string => `peace ${p.peaceMs}, settle ${p.settleMs}, open ${p.openMs}, take ${p.takeMs}, close ${p.closeMs}, total ${p.totalMs} ms (${p.startedPeaceful ? 'started in peace' : 'left combat'})`;
+export const lootPhasesText = (p: LootPhases): string => `peace ${p.peaceMs}, settle ${p.settleMs}, open ${p.openMs}, take ${p.takeMs}, close ${p.closeMs}${p.closeSentMs === undefined || p.closeSentMs === null ? '' : ` (Use sent +${p.closeSentMs})`}, total ${p.totalMs} ms (${p.startedPeaceful ? 'started in peace' : 'left combat'}${p.serverConfirmed ? ', server confirmed peace' : ''})`;
 /** How often a running Auto Fight is re-asked with the same options to read its stop reason and kill count (a start while a run goes keeps the count). */
 export const FIGHT_STATUS_MS = 10_000;
 /** Auto Fight off that failed (refused or threw): tried once more after this. */

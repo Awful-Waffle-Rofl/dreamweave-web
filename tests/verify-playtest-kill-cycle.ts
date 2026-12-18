@@ -150,8 +150,13 @@ class Agent {
     return { ok: true, held: false, targetDied: this.died() };
   };
 
-  loot = async (container: number, match: string): Promise<{ ok: boolean; taken?: number[]; message?: string; phases?: LootPhases }> => {
+  lootMax: Array<number | undefined> = [];
+  /** The next N loot calls fail outright (the step asks again after 2 s). */
+  failFirstLoot = 0;
+  loot = async (container: number, match: string, max?: number): Promise<{ ok: boolean; taken?: number[]; message?: string; phases?: LootPhases }> => {
+    this.lootMax.push(max);
     this.log(`loot ${container} ${match}`);
+    if (this.failFirstLoot > 0) { this.failFirstLoot--; return { ok: false, message: 'Corpse of Sparring Golem won\'t open: (test)' }; }
     this.lootAt.set(container, this.w.now);
     if (this.lootThrows) throw new Error(this.lootThrows);
     this.w.now += LOOT_MS;
@@ -365,6 +370,25 @@ describe('fightLoot kill cycle: hold and resume instead of stop and start', () =
     expect(rec).toMatchObject({ result: 'fail', classification: 'content' });
     expect(rec.failure?.reason).toMatch(/^died:/);
     expect(agent.calls[agent.calls.length - 1]).toBe('autoplay off');
+  });
+});
+
+describe('fightLoot kill cycle: one item is all the loot takes', () => {
+  it('every loot call asks for at most one item (the step needs the item held once; a corpse of five orbs cost 12 s of refused picks)', async () => {
+    const { agent, ports } = rig();
+    agent.dropsOn = 3;
+    const rec = await runPlan(planOf([fightLoot(5)]), ports, OPTS);
+    expect(rec.result).toBe('pass');
+    expect(agent.lootMax).toEqual([1, 1, 1]);
+  });
+
+  it('the asking again after a failed loot asks for one item too', async () => {
+    const { agent, ports } = rig();
+    agent.dropsOn = 1;
+    agent.failFirstLoot = 1;
+    const rec = await runPlan(planOf([fightLoot(5)]), ports, OPTS);
+    expect(rec.result).toBe('pass');
+    expect(agent.lootMax).toEqual([1, 1]);
   });
 });
 

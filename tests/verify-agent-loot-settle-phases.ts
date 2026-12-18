@@ -93,8 +93,8 @@ describe('AgentApi.loot: the opening Use and its phases', () => {
   it('the answer carries the phases (open, take, total) and the console gets one line; the message text has no phases in it', async () => {
     host.me.combatMode = 'peace';
     const r = await settle(api, host, api.loot(null, null), 30_000);
-    const p = r!.phases as { peaceMs: number; settleMs: number; openMs: number; takeMs: number; closeMs: number; totalMs: number; startedPeaceful: boolean };
-    expect(Object.keys(p).sort()).toEqual(['closeMs', 'openMs', 'peaceMs', 'settleMs', 'startedPeaceful', 'takeMs', 'totalMs']);
+    const p = r!.phases as { peaceMs: number; settleMs: number; openMs: number; takeMs: number; closeMs: number; totalMs: number; startedPeaceful: boolean; serverConfirmed: boolean; closeSentMs: number | null };
+    expect(Object.keys(p).sort()).toEqual(['closeMs', 'closeSentMs', 'openMs', 'peaceMs', 'serverConfirmed', 'settleMs', 'startedPeaceful', 'takeMs', 'totalMs']);
     expect(p.totalMs).toBeGreaterThan(0);
     expect(p.settleMs + p.openMs + p.takeMs + p.closeMs).toBe(p.totalMs);
     expect(r!.message).not.toMatch(/phases|peace wait/);
@@ -104,6 +104,122 @@ describe('AgentApi.loot: the opening Use and its phases', () => {
     // The tool's data and the strict port's answer carry them to the runner.
     expect(result(r!).data?.phases).toEqual(p);
     expect(lootAnswer({ text: r!.message, data: result(r!).data }).phases).toEqual(p);
+  });
+
+  it('in combat mode, the server\'s own report of peace ends the wait: the Use goes out then, not at the 1.5 s minimum', async () => {
+    host.me.combatMode = 'melee';
+    (host.me as unknown as { serverMode?: string }).serverMode = 'melee';
+    // The mode lands in the client at once (the fake) and the server reports it 300 ms later.
+    host.setCombatMode = (m: string) => { host.sent.push(`mode ${m}`); host.me.combatMode = m as never; setTimeout(() => { (host.me as unknown as { serverMode?: string }).serverMode = m; }, 300); };
+    const r = await settle(api, host, api.loot(null, null), 30_000);
+    expect(r).toMatchObject({ ok: true });
+    expect(useAt! - t0).toBeGreaterThanOrEqual(300);
+    expect(useAt! - t0).toBeLessThan(1500);
+    expect(r!.phases).toMatchObject({ startedPeaceful: false, serverConfirmed: true });
+    expect(r!.message).toMatch(/\(switched to peace mode to loot\)/);
+  });
+
+  it('a server that already said peace while the client was in melee (a request still on its way) proves nothing: the 1.5 s minimum holds', async () => {
+    host.me.combatMode = 'melee';
+    (host.me as unknown as { serverMode?: string }).serverMode = 'peace';
+    const r = await settle(api, host, api.loot(null, null), 30_000);
+    expect(r).toMatchObject({ ok: true });
+    expect(useAt! - t0).toBeGreaterThanOrEqual(1500);
+    expect(r!.phases).toMatchObject({ serverConfirmed: false });
+  });
+
+  it('in combat mode with the server still reporting melee, nothing is sent until it reports peace (the 8 s peace wait is unchanged)', async () => {
+    host.me.combatMode = 'melee';
+    (host.me as unknown as { serverMode?: string }).serverMode = 'melee';
+    // The mode change is stuck behind a swing: the client says peace, the server has not.
+    host.setCombatMode = (m: string) => { host.sent.push(`mode ${m}`); host.me.combatMode = m as never; setTimeout(() => { (host.me as unknown as { serverMode?: string }).serverMode = m; }, 5000); };
+    const r = await settle(api, host, api.loot(null, null), 30_000);
+    expect(r).toMatchObject({ ok: true });
+    expect(useAt! - t0).toBeGreaterThanOrEqual(5000);
+    expect(r!.phases).toMatchObject({ serverConfirmed: true });
+  });
+
+  describe('the close of the corpse', () => {
+    const SECOND = 0x80000073;
+    /** A corpse that opens on the first Use and shuts on the second; every Use is stamped. */
+    const uses: number[] = [];
+    beforeEach(() => {
+      uses.length = 0;
+      host.use = (g: number) => {
+        host.sent.push(`use ${g.toString(16)}`);
+        uses.push(host.t);
+        host.container = host.container?.guid === g ? null : { guid: g, items: [] };
+        return true;
+      };
+    });
+
+    it('an empty corpse is closed once the client is free, not on the tick the listing is seen with the opening Use still unanswered', async () => {
+      host.me.combatMode = 'peace';
+      // The opening Use's own answer (UseDone) arrives 700 ms after it: the client is busy until then.
+      host.busy = () => uses.length > 0 && host.t < uses[0] + 700;
+      const r = await settle(api, host, api.loot(null, null, undefined, { close: true }), 30_000);
+      expect(r).toMatchObject({ ok: true });
+      expect(r!.message).toMatch(/is empty/);
+      expect(uses).toHaveLength(2);
+      expect(uses[1] - uses[0]).toBeGreaterThanOrEqual(700);
+      expect(host.container).toBeNull();
+      const p = r!.phases as { closeMs: number; closeSentMs: number | null };
+      expect(p.closeSentMs).toBeGreaterThanOrEqual(500);
+      expect(p.closeMs).toBeLessThan(1500);
+    });
+
+    it('a client that stays busy does not hold the close back for ever: it is sent after LOOT_CLOSE_BUSY_MS and the answer still comes inside LOOT_CLOSE_WAIT_MS', async () => {
+      host.me.combatMode = 'peace';
+      host.busy = () => uses.length > 0 && host.t < uses[0] + 60_000;
+      const r = await settle(api, host, api.loot(null, null, undefined, { close: true }), 30_000);
+      expect(r).toMatchObject({ ok: true });
+      expect(uses).toHaveLength(2);
+      expect(uses[1] - uses[0]).toBeGreaterThanOrEqual(AgentApi.LOOT_CLOSE_BUSY_MS);
+      expect(uses[1] - uses[0]).toBeLessThan(AgentApi.LOOT_CLOSE_BUSY_MS + 400);
+      expect((r!.phases as { closeMs: number }).closeMs).toBeLessThanOrEqual(AgentApi.LOOT_CLOSE_WAIT_MS + 200);
+    });
+
+    it('a free client closes at once, as before (no wait added to a loot that took items)', async () => {
+      host.me.combatMode = 'peace';
+      const r = await settle(api, host, api.loot(null, null, undefined, { close: true }), 30_000);
+      expect(r).toMatchObject({ ok: true });
+      expect(uses).toHaveLength(2);
+      expect((r!.phases as { closeSentMs: number | null }).closeSentMs).toBe(0);
+      expect((r!.phases as { closeMs: number }).closeMs).toBeLessThanOrEqual(300);
+    });
+  });
+
+  describe('max: take at most so many', () => {
+    const items = [0x80000072, 0x80000073, 0x80000074].map((guid) => ({ guid, name: 'Protection Orb' }));
+    beforeEach(() => {
+      host.use = (g: number) => { host.sent.push(`use ${g.toString(16)}`); host.container = host.container?.guid === g ? null : { guid: g, items }; return true; };
+    });
+
+    it('max 1 takes one of three matches and lists the rest as not tried; no pick is sent for them', async () => {
+      host.me.combatMode = 'peace';
+      const r = await settle(api, host, api.loot(null, '^Protection Orb$', undefined, { close: true, max: 1 }), 30_000);
+      expect(r).toMatchObject({ ok: true });
+      expect(host.sent.filter((x) => x.startsWith('pickup '))).toHaveLength(1);
+      expect(r!.message).toMatch(/^took 1: [^;]+; not tried: Protection Orb, Protection Orb$/m);
+    });
+
+    it('with no max every match is taken', async () => {
+      host.me.combatMode = 'peace';
+      const r = await settle(api, host, api.loot(null, '^Protection Orb$', undefined, { close: true }), 30_000);
+      expect(r!.message).toMatch(/^took 3: /);
+      expect(host.sent.filter((x) => x.startsWith('pickup '))).toHaveLength(3);
+    });
+
+    it('the surface and the tool pass it: ac_loot max reaches loot as an option, and a bad value is ignored', async () => {
+      const { TOOL_BY_NAME } = await import('../tools/ac-agent/tools.ts');
+      const seen: unknown[][] = [];
+      const caller = { call: async (_m: string, args: unknown[] = []) => { seen.push(args); return { ok: true, message: 'x' }; }, notice: null } as never;
+      const { TOOL_CALLER } = await import('../tools/ac-agent/tools.ts');
+      await TOOL_CALLER.run(caller, () => TOOL_BY_NAME.get('ac_loot')!.run({ target: '#80000070', match: 'x', max: 1 }));
+      await TOOL_CALLER.run(caller, () => TOOL_BY_NAME.get('ac_loot')!.run({ target: '#80000070', match: 'x' }));
+      expect(seen[0]).toEqual([0x80000070, 'x', 1]);
+      expect(seen[1]).toEqual([0x80000070, 'x']);
+    });
   });
 
   it('lootAnswer drops a malformed phases value (a page without the field, or a bad one) instead of passing it on', () => {

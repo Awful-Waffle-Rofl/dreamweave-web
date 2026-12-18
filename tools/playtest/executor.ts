@@ -1095,8 +1095,8 @@ class Attempt implements AttemptApi {
             await pause();
             const tLoot = this.now();
             const mode: LootRecord['mode'] = runHeld ? 'hold' : 'restart';
-            let r = await this.agentCall(() => ag.loot(guid, itemMatch(loot.name)).then((x) => ({ ...x, text: x.message ?? '' })));
-            for (let i = 1; !r.ok && i < LOOT_ATTEMPTS; i++) { await this.sleep(2000); r = await this.agentCall(() => ag.loot(guid, itemMatch(loot.name)).then((x) => ({ ...x, text: x.message ?? '' }))); }
+            let r = await this.agentCall(() => ag.loot(guid, itemMatch(loot.name), 1).then((x) => ({ ...x, text: x.message ?? '' })));
+            for (let i = 1; !r.ok && i < LOOT_ATTEMPTS; i++) { await this.sleep(2000); r = await this.agentCall(() => ag.loot(guid, itemMatch(loot.name), 1).then((x) => ({ ...x, text: x.message ?? '' }))); }
             const lootMs = this.now() - tLoot;
             if (!r.ok) lootFailed.push(guid);
             const held = await this.itemHeld(label, loot.wcid);

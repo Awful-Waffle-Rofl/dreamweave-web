@@ -62,8 +62,8 @@ export interface AgentPort {
    * (it stopped, or a start is in flight), and the caller starts it afresh for that loot only; `unsupported: true` is a page that cannot hold at all (the caller stops asking).
    */
   hold?(mode: 'pause' | 'resume'): Promise<{ ok: boolean; held?: boolean; unsupported?: boolean; stopReason?: string; targetDied?: number; blows?: number; message?: string }>;
-  /** Open the corpse or chest `container` (a guid) and take the items whose names match the regex `match` (the ac_loot tool); `taken` is the guids that reached the pack; `phases` is where the time went (AgentApi.loot). */
-  loot(container: number, match: string): Promise<{ ok: boolean; taken?: number[]; message?: string; phases?: LootPhases }>;
+  /** Open the corpse or chest `container` (a guid) and take the items whose names match the regex `match` (the ac_loot tool); `taken` is the guids that reached the pack; `phases` is where the time went (AgentApi.loot). `max` takes at most that many items (the strict fight loot needs one). */
+  loot(container: number, match: string, max?: number): Promise<{ ok: boolean; taken?: number[]; message?: string; phases?: LootPhases }>;
   /**
    * What is around the character right now (the page's observe: nearby corpses, the selected target, whether the character is dead), or null when the page
    * answered nothing usable. Strict fight-and-loot watches it for a new corpse of the creature, for an engagement, and for death.
