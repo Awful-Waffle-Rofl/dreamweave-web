@@ -44,9 +44,14 @@
  *    only, it never selects a world.
  *
  * INVARIANTS (S4)
- *  - A leave still delivers the engine its own 'disconnected': releaseToDoor({keep:false}) hands the session over at once, so the
+ *  - A leave still delivers the engine its own 'disconnected': releaseToDoor hands the session over at once, so on keep:false the
  *    connection's real (late) deliberate 'disconnected' goes to the DOOR channel; the engine gets ONE synthetic deliberate
- *    'disconnected' instead (main.ts's end-of-session cleanup hangs on it). keep:true delivers none: the session stays up.
+ *    'disconnected' instead (main.ts's end-of-session cleanup hangs on it). keep:true delivers the same one (S5): the ENGINE's
+ *    session is over either way (its gate, liveness and indicator cleanup run), while the socket stays up: the synthetic event
+ *    touches nothing of the wrapped connection.
+ *  - After a keep:true release (a logoff) the session sits at character select again: ACE sends CharacterLogOff, CharacterList,
+ *    ServerName and the list/name go to the DOOR channel and replace the cache whichever side owns the session when they arrive
+ *    (onInner caches before it routes), so the next adoption replays the post-logoff list.
  *  - The engine's own connect() on a live session it must replace waits out the ACE release window before the new login
  *    (constructor opts.releaseMs); a resume after a real drop does not (nothing is live then).
  */
@@ -257,12 +262,13 @@ export class DoorConnection implements NetConnection {
 
   /**
    * Hand the session back to the door (logout, or a failed hand-off). keep=true leaves the session up, so the
-   * CharacterList the server sends after a logoff reaches the door channel; keep=false also disconnects it.
+   * CharacterList the server sends after a logoff reaches the door channel; keep=false also disconnects it. Either way the engine
+   * is told its session is over (the synthetic 'disconnected', see INVARIANTS).
    */
   releaseToDoor(opts: { keep: boolean }): void {
     // The engine's session ends here for the engine: the inner's own deliberate 'disconnected' arrives later and, with the owner
     // flipped, goes to the door. The engine is owed exactly one, so it gets a synthetic one (macrotask: after the leave finishes).
-    const owesEnd = opts.keep === false && this.owner_ === 'engine' && this.engineOpen;
+    const owesEnd = this.owner_ === 'engine' && this.engineOpen;
     this.engineOpen = false;
     this.owner_ = 'door';
     this.cancelReplay();
@@ -282,6 +288,9 @@ export class DoorConnection implements NetConnection {
     for (const e of held) fire(this.doorListeners, e);
     if (!opts.keep) this.teardown();
   }
+
+  /** The CharacterList the session last received (the raw 0xF658 body, as replayed), or null. A copy. */
+  cachedCharacterList(): Uint8Array | null { return this.cache.characterList ? this.cache.characterList.slice() : null; }
 
   /** The session was handed back to the door (releaseToDoor): the door's session object keeps its own flags in step. Returns an unsubscribe. */
   onRelease(fn: (o: { keep: boolean }) => void): () => void {

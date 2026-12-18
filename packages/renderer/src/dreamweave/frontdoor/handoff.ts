@@ -19,7 +19,8 @@
  * S4: the engine does not log in again on Play. The door's one connection (a DoorConnection, doorConnection.ts) is attached
  * (`attachSession`), main.ts takes it (`hookAdoptConnection`) as its own connection, and its connect() adopts the door's live
  * session: no release wait applies to a live session (`deliver`), and a leave that ends the session (`hookLeaveSession`) hands it
- * back to the door ended (`hookLeaveEnd`). Anything that is not an adoption (a session that ended, a different account) is the
+ * back to the door ended (`hookLeaveEnd`). S5: a logoff leave keeps the session instead (it is back at character select), and the door
+ * lists the account from ACE's post-logoff CharacterList with no re-list and no wait. Anything that is not an adoption (a session that ended, a different account) is the
  * fresh login of before, after the waits below.
  *
  * ACE keeps a session for 2 s after its connection ends (Session.Terminate sets TerminationEndTicks to now + 2 s, and
@@ -133,9 +134,12 @@ export interface HandoffDeps {
   refreshDelayMs?: number;
   /** The gap between two ACE sessions of this account (ACE's termination window plus a margin). */
   releaseMs?: number;
-  /** What a leave does with the engine's session (default hookLeaveSession; S5 makes a logoff keep it). Test seam. */
-  leaveSession?: (why: string, h: Pick<FrontDoorHandoff, 'inCharge'>) => 'keep' | 'disconnect';
+  /** What a leave does with the engine's session (default hookLeaveSession: a logoff keeps it, S5). Test seam. */
+  leaveSession?: (why: string, h: LeaveSessionAsk) => 'keep' | 'disconnect';
 }
+
+/** What hookLeaveSession asks of the hand-off: a door attached, and the engine's session up (the second is absent on a fake, which counts as not up). */
+export type LeaveSessionAsk = Pick<FrontDoorHandoff, 'inCharge'> & Partial<Pick<FrontDoorHandoff, 'engineSessionLive'>>;
 
 /** ACE's 2 s session termination window plus a margin. */
 export const ACE_RELEASE_MS = 3_000;
@@ -222,8 +226,13 @@ export class FrontDoorHandoff {
     if (!st.live || !st.pastLogin || !st.atCharacterSelect) return false;
     return login ? c.canAdopt(login.username, login.password) : true;
   }
-  /** The leave under way (leaving()) keeps the engine's session: hookLeaveSession said 'keep'. Always false in S4. */
+  /** The leave under way (leaving()) keeps the engine's session: hookLeaveSession said 'keep' (a logoff, S5). */
   leaveKeepsSession(): boolean { return this.sessionKept; }
+  /** The engine holds the door's connection and its session is up and past login (in the world, or at character select): a logoff can keep it. */
+  engineSessionLive(): boolean {
+    const c = this.takeConnection();
+    return !!c && c.owner === 'engine' && c.session.live && c.session.pastLogin;
+  }
   inCharge(): boolean { return this.door !== null; }
   state(): HandoffPhase { return this.phase; }
   /** Play was taken by the engine and the world is not up yet. */
@@ -262,7 +271,11 @@ export class FrontDoorHandoff {
   takeLogin(): Promise<HandoffLogin> | null {
     const door = this.door;
     if (!door) return null;
-    if (this.phase !== 'door' && this.phase !== 'pending') this.backToDoor(this.notice, !this.sessionKept);
+    if (this.phase !== 'door' && this.phase !== 'pending') {
+      const kept = this.sessionKept;
+      this.sessionKept = false; // read once: the next leave decides again (a stale 'kept' must not skip a later re-list)
+      this.backToDoor(this.notice, !kept, kept);
+    }
     this.notice = null;
     this.perfMarks.takeLoginAt = this.perfNow();
     return new Promise<HandoffLogin>((resolve) => { this.waiter = resolve; this.deliver(); });
@@ -366,8 +379,12 @@ export class FrontDoorHandoff {
 
   // -- internals ---------------------------------------------------------------------------------------------
 
-  /** `engineEnded`: an engine session existed and just ended (the door's next session waits ACE_RELEASE_MS after it). */
-  private backToDoor(notice: string | null, engineEnded: boolean): void {
+  /**
+   * `engineEnded`: an engine session existed and just ended (the door's next session waits ACE_RELEASE_MS after it). `kept`: the
+   * session stayed up (a logoff, S5): the door lists the account from the post-logoff CharacterList (DoorSession.onRelist), so no
+   * re-list is asked for and no wait follows.
+   */
+  private backToDoor(notice: string | null, engineEnded: boolean, kept = false): void {
     const door = this.door!;
     this.cancelEnterTimer();
     this.cancelRefresh();
@@ -382,7 +399,7 @@ export class FrontDoorHandoff {
     // An in-world loss: no automatic re-list (leaving's noRelist). Play still waits out ACE_RELEASE_MS (deliver).
     const noRelist = this.noRelist;
     this.noRelist = false;
-    if (noRelist) return;
+    if (noRelist || kept) return;
     // The account is listed again once the server has let go of the engine's session (ACE_RELEASE_MS).
     const wait = Math.max(this.refreshDelayMs, this.leftAt + this.releaseMs - this.now());
     this.refreshTimer = this.setTimer(() => {
@@ -458,11 +475,13 @@ export function hookAdoptConnection(h: Pick<FrontDoorHandoff, 'takeConnection'>)
 
 /**
  * What a leave does with the session the engine holds: 'disconnect' ends it (CharacterLogOff + Disconnect; the door signs in fresh
- * after ACE_RELEASE_MS), 'keep' hands it back to the door still up. Every leave disconnects in S4; S5 makes a logoff keep it
- * (the CharacterLogOff itself returns the session to character select). With no door there is nothing to keep: 'disconnect'.
+ * after ACE_RELEASE_MS), 'keep' hands it back to the door still up. Only the logoff leave ('exit_logoff': Log Out and Exit Game both
+ * end in ACE's CharacterLogOff, which returns the session to character select) keeps it, and only while the engine's session is up
+ * and past login (engineSessionLive). Every other leave (refused, drop, error, world box, URL login, era reload, abandon) ends it, and
+ * with no door there is nothing to keep: 'disconnect'.
  */
-export function hookLeaveSession(_why: string, _h: Pick<FrontDoorHandoff, 'inCharge'>): 'keep' | 'disconnect' {
-  return 'disconnect';
+export function hookLeaveSession(why: string, h: LeaveSessionAsk): 'keep' | 'disconnect' {
+  return why === 'exit_logoff' && h.inCharge() && h.engineSessionLive?.() === true ? 'keep' : 'disconnect';
 }
 
 /**

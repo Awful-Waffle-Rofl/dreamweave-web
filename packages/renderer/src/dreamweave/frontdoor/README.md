@@ -277,21 +277,42 @@ flag off it runs unchanged.
     `handoff.characterList` 'connecting' -> 'enter', the sky's `timeSync`) all work from the replay; the 750 ms connect delay
     after a launcher is 0 when it adopts (`hookConnectDelay`), and `PreworldReporter.sessionAdopted()` keeps an adopted Play
     from being timed as a 0 ms login.
-  - Every leave ends the session in S4 (`hookLeaveSession` -> 'disconnect'; S5 will make a logoff 'keep'): main.ts
+  - Every leave except a logoff ends the session (`hookLeaveSession` -> 'disconnect'; a logoff keeps it, see below): main.ts
     `leaveForLauncher` calls `hookLeaveEnd`, which hands the DoorConnection back to the door (`releaseToDoor({ keep: false })`:
     CharacterLogOff + Disconnect, owner back to the door), the door's session object clears its own flags from that release,
     and the next Play (or the re-list after `ACE_RELEASE_MS`) signs in fresh. `leaving()` stamps the release window only
     for a leave that disconnects. A failed Enter World on an adopted session takes this same route. `abandon()` (URL login,
     era reload) ends the door's session and drops the connection, so those paths log in fresh as before.
   - A leave still delivers the engine its own `disconnected`: the release flips the owner at once, so the connection's real
-    (late) close goes to the door channel, and `releaseToDoor({ keep: false })` sends the engine ONE synthetic deliberate
-    `disconnected` (macrotask; none for keep:true, none if the engine already saw its session end). main.ts's end-of-session
+    (late) close goes to the door channel, and `releaseToDoor` sends the engine ONE synthetic deliberate
+    `disconnected` (macrotask; for keep:true too, S5; none if the engine already saw its session end). main.ts's end-of-session
     cleanup (session event gate, DDD status, streaming hold, liveness, indicator) hangs on it. A forwarded login that replaces a
     live session waits `releaseMs` (the ACE release window) after ending it; a resume after a real drop is not delayed.
   - The DDD interrogation was answered at the door's login with the pinned iterations (pins.ts `DAT_ITERATIONS`); the files
     flow only lets files with exactly those iterations through (localImport.ts, storedVersion.ts), so they equal the engine's
     own `totalIterations`. `eventDiag` is fixed when the worker is created, so the door's connection takes the engine's value
     (`diagnosticsOn()`).
+- **Logout keeps the session (S5).** Retail keeps the logon session across a character logout (ClientNet::ExitWorldDisconnect
+  keeps the logon record). ACE sends CharacterLogOff, CharacterList and ServerName back to back from one method
+  (Session.SendFinalLogOffMessages, after the logout animation) and sets the session back to AuthConnected, where
+  CharacterEnterWorldRequest is accepted again. So the logoff leave (`'exit_logoff'`: Log Out and Exit Game both end in
+  CharacterLogOff) keeps the session (`hookLeaveSession` -> 'keep', only while the engine's session is up and past login):
+  - main.ts's `onCharacterLogOff` runs its world teardown and calls `leaveForLauncher('exit_logoff')`; `hookLeaveEnd` releases
+    the DoorConnection to the door with `keep: true` (nothing disconnected). The engine is still told its session is over (the
+    synthetic deliberate `disconnected`): the event gate, DDD status, streaming hold, liveness, ping tracker and indicator
+    cleanup all hang on it, and it touches nothing of the socket.
+  - The CharacterList and ServerName that follow go to the DOOR channel (the owner flipped at the release) and replace the
+    connection's cache (the cache is updated before events are routed, so even a list the engine saw first is cached). The
+    engine never consumes them as a login's list.
+  - `DoorSession.engineReleased({ keep: true })` re-arms the idle cap and waits for that list (`LOGOFF_LIST_WAIT_MS`, 5 s: ACE
+    sends it right behind the logoff, after a database pass for pending character deletions); it replaces the sign-in's
+    characters and `frontDoor` shows them (`onRelist`). `backToDoor(kept)` asks for NO re-list (no summaries request) and no
+    release wait is stamped, so the next Play adopts at +0 ms.
+  - Fallback: no list in time (ACE shutting down, the socket silently gone), or a session the door held no record of, ends the
+    session (`logoff_not_kept`, quiet) and the door lists the account again on a fresh sign-in after `ACE_RELEASE_MS`. A drop
+    meanwhile is the usual `connection_lost` end; a second tab's Logon is the usual `account_ended`.
+  - The door's levels and looks come from the sign-in's summaries: nothing is requested after a logout, so they can be a
+    session old (the characters list itself is current).
 - **Play.** main.ts `runLauncher` calls `takeLogin()` before the old stored login and the launcher: it resolves with the
   session's username and password and the chosen guid once Play is pressed and the waits above are over. main.ts logs
   in with them as a launcher login. On the CharacterList (asked before the old character select would be built, so it

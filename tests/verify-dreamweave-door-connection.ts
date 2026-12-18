@@ -487,7 +487,7 @@ describe('DoorConnection: handing the session back', () => {
     inner.emit({ type: 'message', data: { opcode: 1 } });
     dc.releaseToDoor({ keep: true });
     await tick();
-    expect(engine).toEqual([]);
+    expect(types(engine)).toEqual(['disconnected']); // none of the login was replayed; only its leave's end (S5: also on keep)
     expect(types(door)).toEqual(['message']);
   });
 
@@ -988,13 +988,63 @@ describe('DoorConnection: a leave still delivers the engine its own disconnected
     expect(types(door)).toEqual(['disconnected']);
   });
 
-  it('keep:true delivers the engine nothing', async () => {
-    const { dc, door, engine } = await adopted();
+  it('keep:true delivers the engine the same ONE deliberate disconnected (S5: its session is over, the socket stays up): nothing touches the wrapped connection', async () => {
+    const { inner, dc, door, engine } = await adopted();
     dc.releaseToDoor({ keep: true });
     await tick();
     await tick();
-    expect(engine).toEqual([]);
+    expect(engine).toEqual([{ type: 'disconnected', everOpened: true, deliberate: true, endCause: 'local' }]);
     expect(door).toEqual([]);
+    expect(inner.disconnects).toBe(0);
+    expect(dc.session.live).toBe(true);
+  });
+
+  it('the real ACE logoff order (CharacterList and ServerName right behind CharacterLogOff) with the engine leaving ON the logoff: the door channel gets the new list and name, the engine only its end, and the cache holds the post-logoff list', async () => {
+    const { inner, dc, door, engine } = rig();
+    dc.door().connect('aerin', 'pw');
+    loginUpToSelect(inner, LIST_1);
+    dc.connect('aerin', 'pw');
+    await tick();
+    dc.sendMessage(opcodeBytes(GameMessageOpcode.CharacterEnterWorldRequest)); // the engine enters the world: past select
+    expect(dc.session.atCharacterSelect).toBe(false);
+    engine.length = 0;
+    door.length = 0;
+    // The engine's leave runs inside its handler of the logoff event, as main.ts's onCharacterLogOff does.
+    dc.on((e) => { if (e.type === 'message') dc.releaseToDoor({ keep: true }); });
+    inner.emit({ type: 'message', data: { opcode: GameMessageOpcode.CharacterLogOff } });
+    inner.emit({ type: 'characterList', data: aceCharacterList(LIST_3) });
+    inner.emit({ type: 'serverName', data: parseServerName(serverNamePayload('DreamWeave', 4, 200)) });
+    expect(types(door)).toEqual(['characterList', 'serverName']); // the engine never consumes the list as a new login's
+    expect(types(engine)).toEqual(['message']);
+    await tick();
+    expect(types(engine)).toEqual(['message', 'disconnected']);
+    expect(dc.session).toMatchObject({ live: true, pastLogin: true, atCharacterSelect: true });
+    expect(parseCharacterList(dc.cachedCharacterList()!).characters.map((c) => c.id)).toEqual(LIST_3.map((c) => c.id));
+    // the next Play adopts that list
+    engine.length = 0;
+    expect(dc.canAdopt('aerin', 'pw')).toBe(true);
+    dc.connect('aerin', 'pw');
+    await tick();
+    expect(types(engine)).toEqual([...REPLAY_EVENT_ORDER]);
+    expect(parseCharacterList(engine.find((e) => e.type === 'characterList')!.data as Uint8Array).characters).toHaveLength(3);
+    expect(inner.connects).toHaveLength(1);
+  });
+
+  it('the list that arrives BEFORE the engine\'s leave runs (the engine saw it first) is cached all the same, and the cache ends with the post-logoff list', async () => {
+    const { inner, dc, engine } = rig();
+    dc.door().connect('aerin', 'pw');
+    loginUpToSelect(inner, LIST_1);
+    dc.connect('aerin', 'pw');
+    await tick();
+    dc.sendMessage(opcodeBytes(GameMessageOpcode.CharacterEnterWorldRequest));
+    inner.emit({ type: 'message', data: { opcode: GameMessageOpcode.CharacterLogOff } });
+    inner.emit({ type: 'characterList', data: aceCharacterList(LIST_3) }); // the engine still owns: it gets this one
+    expect(types(engine)).toContain('characterList');
+    expect(parseCharacterList(dc.cachedCharacterList()!).characters).toHaveLength(3);
+    expect(dc.session.atCharacterSelect).toBe(true);
+    dc.releaseToDoor({ keep: true });
+    expect(parseCharacterList(dc.cachedCharacterList()!).characters).toHaveLength(3);
+    expect(dc.canAdopt('aerin', 'pw')).toBe(true);
   });
 
   it('a session the engine already saw end (a real disconnected) is not ended a second time by a later leave', async () => {

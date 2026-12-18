@@ -25,8 +25,9 @@ vi.mock('../packages/renderer/src/dreamweave/frontdoor/doorSession.js', async (i
 });
 
 import {
-  DOOR_IDLE_CAP_MS, DoorSession, SUMMARIES_MIN_GAP_MS, type DoorEnd, type DoorSessionOptions,
+  DOOR_IDLE_CAP_MS, DoorSession, LOGOFF_LIST_WAIT_MS, SUMMARIES_MIN_GAP_MS, type DoorEnd, type DoorSessionOptions,
 } from '../packages/renderer/src/dreamweave/frontdoor/doorSession.js';
+import type { DoorConnection } from '../packages/renderer/src/dreamweave/frontdoor/doorConnection.js';
 import { DAT_ITERATIONS } from '../packages/renderer/src/dreamweave/files/pins.js';
 import { PASSWORD_MISMATCH_BOOT_REASON } from '../packages/renderer/src/session/AccountBoot.js';
 import { connectionLostText } from '../packages/renderer/src/ui/ConnectionNotices.js';
@@ -77,6 +78,7 @@ const summariesPayload = (): Uint8Array => {
   dv.setUint32(0, 1, true); dv.setUint32(4, body.length, true); b.set(body, 8);
   return b;
 };
+const enterWorldPacket = (): Uint8Array => { const w = new BinaryWriter(8); w.writeUInt32(GameMessageOpcode.CharacterEnterWorldRequest); w.writeUInt32(1342177281); return w.toBuffer(); };
 const createMessage = (account: string): Uint8Array => { const w = new BinaryWriter(64); w.writeUInt32(GameMessageOpcode.CharacterCreate); w.writeString16(account); return w.toBuffer(); };
 
 interface InnerOptions { chars?: Array<{ id: number; name: string }>; now?: () => number; loginDelayMs?: number }
@@ -495,6 +497,94 @@ describe('DoorSession (fake timers)', () => {
       expect(inner.connects[2].at - left).toBeGreaterThanOrEqual(ACE_RELEASE_MS);
     });
 
+    describe('a session the engine handed back kept after a logoff (S5)', () => {
+      /** The engine adopted the session, entered the world, and leaves on a logoff: released kept, the list not yet arrived. */
+      const loggedOff = async () => {
+        const rig = setup();
+        await done(rig.session.signIn(SIGN));
+        const conn = rig.session.connection!;
+        conn.connect('lanternrunner', 'pw-one'); // adopt
+        await vi.advanceTimersByTimeAsync(5);
+        conn.sendMessage(enterWorldPacket()); // in the world: no longer at select
+        conn.releaseToDoor({ keep: true });
+        return { ...rig, conn };
+      };
+      const list = (chars: Array<{ id: number; name: string }>): ConnectionEvent => ({ type: 'characterList', data: charListBytes(chars, 'lanternrunner') });
+
+      it('the idle cap is re-armed from the release: 30 minutes of nothing ends the session quietly', async () => {
+        const { inner, session, ends } = await loggedOff();
+        inner.emit(list([{ id: 1342177281, name: 'Aerin' }]));
+        await vi.advanceTimersByTimeAsync(DOOR_IDLE_CAP_MS - 1000);
+        expect(session.live).toBe(true);
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(session.live).toBe(false);
+        expect(ends).toEqual([{ cause: 'idle', banner: null }]);
+      });
+
+      it('the post-logoff list replaces the sign-in\'s and is announced once; a list already cached when the engine leaves is applied at the release', async () => {
+        const { inner, session, conn } = await loggedOff();
+        const got: number[][] = [];
+        session.onRelist((l) => got.push(l.characters.map((c) => c.guid)));
+        inner.emit(list([{ id: 1342177281, name: 'Aerin' }, { id: 7, name: 'Seven' }]));
+        expect(got).toEqual([[1342177281, 7]]);
+        // the other order: the list reached the connection while the engine still owned it
+        conn.connect('lanternrunner', 'pw-one');
+        await vi.advanceTimersByTimeAsync(5);
+        conn.sendMessage(enterWorldPacket()); // in the world
+        inner.emit(list([{ id: 9, name: 'Nine' }]));
+        conn.releaseToDoor({ keep: true });
+        expect(got).toEqual([[1342177281, 7], [9]]);
+      });
+
+      it('no list within LOGOFF_LIST_WAIT_MS ends the session (quiet end, disconnect, release wait stamped); a list in time cancels the wait', async () => {
+        const a = await loggedOff();
+        await vi.advanceTimersByTimeAsync(LOGOFF_LIST_WAIT_MS - 100);
+        expect(a.session.live).toBe(true);
+        expect(a.inner.disconnects).toBe(0);
+        await vi.advanceTimersByTimeAsync(200);
+        expect(a.session.live).toBe(false);
+        expect(a.inner.disconnects).toBe(1);
+        expect(a.ends).toEqual([{ cause: 'logoff_not_kept', banner: null }]);
+        const out = await done(a.session.refresh(SIGN));
+        expect(out.kind).toBe('listed');
+        expect(a.inner.connects).toHaveLength(2);
+        expect(a.inner.connects[1].at - a.inner.disconnectAt[0]).toBeGreaterThanOrEqual(ACE_RELEASE_MS);
+
+        const b = await loggedOff();
+        await vi.advanceTimersByTimeAsync(LOGOFF_LIST_WAIT_MS - 1000);
+        b.inner.emit(list([{ id: 1342177281, name: 'Aerin' }]));
+        await vi.advanceTimersByTimeAsync(LOGOFF_LIST_WAIT_MS * 2);
+        expect(b.session.live).toBe(true); // the wait did not fire; only the idle cap (30 min) is left
+        expect(b.ends).toEqual([]);
+      });
+
+      it('the session dropping while it waits is one connection_lost end, and the wait does not end it a second time', async () => {
+        const { inner, session, ends } = await loggedOff();
+        inner.emit({ type: 'disconnected', everOpened: true, deliberate: false });
+        await vi.advanceTimersByTimeAsync(LOGOFF_LIST_WAIT_MS * 2);
+        expect(session.live).toBe(false);
+        expect(ends.map((e) => e.cause)).toEqual(['connection_lost']);
+      });
+
+      it('a second tab taking the account while the session is kept at the door is the S3 account_ended end', async () => {
+        const { inner, session, ends } = await loggedOff();
+        inner.emit(list([{ id: 1342177281, name: 'Aerin' }]));
+        inner.emit({ type: 'error', characterError: CharacterError.Logon, loginRetryScheduled: false } as ConnectionEvent);
+        inner.emit({ type: 'disconnected', everOpened: true, deliberate: false });
+        await vi.advanceTimersByTimeAsync(10);
+        expect(session.live).toBe(false);
+        expect(ends).toEqual([{ cause: 'account_ended', banner: TODO_COPY.accountTakenElsewhere }]);
+      });
+
+      it('Play while the list has not come yet hands the session to the engine: the wait stops and ends nothing', async () => {
+        const { session, ends, conn } = await loggedOff();
+        session.yieldToEngine();
+        conn.connect('lanternrunner', 'pw-one');
+        await vi.advanceTimersByTimeAsync(LOGOFF_LIST_WAIT_MS * 2);
+        expect(ends).toEqual([]);
+      });
+    });
+
     it('while the engine owns the session the cap does not end it (S4: the engine plays on it)', async () => {
       const { inner, session, ends } = setup();
       await done(session.signIn(SIGN));
@@ -598,7 +688,7 @@ function recordingClock() {
 const FIX = resolve(__dirname, 'fixtures/dreamweave-chargen');
 const CATALOG = (() => { const r = parseCatalog(JSON.parse(readFileSync(resolve(FIX, 'catalog-v1.json'), 'utf8'))); if (!r.ok) throw new Error(r.error); return r.catalog; })();
 
-async function doorRig(o: { chars?: Array<{ id: number; name: string }>; handoff?: FrontDoorHandoff; serverStatus?: NonNullable<Parameters<typeof mountFrontDoor>[0]['overrides']>['serverStatus'] } = {}) {
+async function doorRig(o: { chars?: Array<{ id: number; name: string }>; handoff?: FrontDoorHandoff; listWaitMs?: number; serverStatus?: NonNullable<Parameters<typeof mountFrontDoor>[0]['overrides']>['serverStatus'] } = {}) {
   setAccountBackend(memoryBackend());
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const win: any = await loadDomWindow({ innerWidth: 1920, innerHeight: 940 });
@@ -606,7 +696,7 @@ async function doorRig(o: { chars?: Array<{ id: number; name: string }>; handoff
   const ck = recordingClock();
   const inner = new FakeInner({ chars: o.chars ?? [], now: ck.now });
   let made = 0;
-  const session = new DoorSession({ makeConnection: () => { made++; return inner as unknown as NetConnection; }, win: null, clock: ck.clock });
+  const session = new DoorSession({ makeConnection: () => { made++; return inner as unknown as NetConnection; }, win: null, clock: ck.clock, listWaitMs: o.listWaitMs });
   const plays: Array<{ guid: number; live: boolean; disconnects: number }> = [];
   const rig = { win, doc, inner, session, ck, plays, made: () => made, door: null as unknown as ReturnType<typeof mountFrontDoor> };
   rig.door = mountFrontDoor({
@@ -952,7 +1042,7 @@ describe('the door on one session', () => {
     expect(conn0.owner).toBe('engine');
 
     // The leave main.ts makes (a failed enter, a logout in S4): the session ends, the door has it again.
-    expect(handoff.leaving(undefined, { noRelist: true }, 'exit_logoff')).toBe('door');
+    expect(handoff.leaving(undefined, { noRelist: true }, 'connection_lost')).toBe('door');
     hookLeaveEnd(handoff, () => { throw new Error('the old disconnect path must not run with a door connection'); });
     expect(r.inner.disconnects).toBe(1);
     expect(conn0.owner).toBe('door');
@@ -992,7 +1082,7 @@ describe('the door on one session', () => {
     await login1;
     engineConnect(hookAdoptConnection(handoff)!);
     await ticks(2);
-    handoff.leaving(undefined, undefined, 'exit_logoff');
+    handoff.leaving(undefined, undefined, 'connection_lost');
     hookLeaveEnd(handoff, () => { throw new Error('unreachable'); });
     r.ck.sleeps.length = 0;
     void handoff.takeLogin(); // runLauncher: the door resumes and (its refresh delay passed at once) lists the account again
@@ -1014,6 +1104,108 @@ describe('the door on one session', () => {
     expect(r.inner.connects).toHaveLength(2); // adopted: no third login
     expect(seen.map((e) => e.type)).toEqual(['connected', 'serverReached', 'handshakeComplete', 'characterList']);
     expect(r.made()).toBe(1);
+    r.door.dispose();
+  });
+
+  /** main.ts's onCharacterLogOff on the door route: the leave runs inside the engine's handler of ACE's CharacterLogOff. */
+  const engineLeavesOnLogoff = (conn: DoorConnection, handoff: FrontDoorHandoff, why = 'exit_logoff'): void => {
+    conn.on((e) => {
+      if (e.type !== 'message' || (e.data as { opcode?: number }).opcode !== GameMessageOpcode.CharacterLogOff) return;
+      expect(handoff.leaving(undefined, undefined, why)).toBe('door');
+      hookLeaveEnd(handoff, () => { throw new Error('the old disconnect path must not run with a door connection'); });
+    });
+  };
+  /** What ACE sends on a character logoff, in its order (Session.SendFinalLogOffMessages): CharacterLogOff, CharacterList, ServerName. */
+  const aceLogoff = (inner: FakeInner, chars: Array<{ id: number; name: string }>): void => {
+    inner.characters = chars;
+    inner.emit(msg(GameMessageOpcode.CharacterLogOff));
+    inner.emit({ type: 'characterList', data: charListBytes(chars, 'lanternrunner') });
+    inner.emit({ type: 'serverName', data: { serverName: 'DreamWeave', currentConnections: 1, maxConnections: 200 } } as ConnectionEvent);
+  };
+
+  it('Logout keeps the session (S5): sign-in, Play, logout, Play again is ONE inner connect, no summaries request after the logout, the select screen shows the post-logoff list, and the next Play adopts at +0 ms', async () => {
+    const { handoff, waits } = fastHandoff();
+    const r = await doorRig({ chars: [{ id: 1342177281, name: 'Aerin' }], handoff });
+    handoff.attach(r.door);
+    r.door.markFilesReady();
+    await formSignIn(r);
+    const conn = r.session.connection!;
+    const summariesAtSignIn = r.inner.summariesSeen.length;
+    expect(summariesAtSignIn).toBe(1);
+
+    // Play 1: adopted.
+    const login1 = handoff.takeLogin()!;
+    q<HTMLButtonElement>(r, '.dwfs-play').click();
+    await login1;
+    const seen1 = engineConnect(hookAdoptConnection(handoff)!);
+    await ticks(2);
+    conn.sendMessage(enterWorldRequest(1342177281));
+    engineLeavesOnLogoff(conn, handoff);
+
+    // The logoff, with the list CHANGED (a character was added to the account meanwhile): the leave runs on the logoff event.
+    seen1.length = 0;
+    aceLogoff(r.inner, [{ id: 1342177281, name: 'Aerin' }, { id: 1342177299, name: 'Newbie' }]);
+    expect(handoff.leaveKeepsSession()).toBe(true);
+    expect(seen1.map((e) => e.type)).toEqual(['message']); // the engine never consumes the post-logoff list as a login's
+    await ticks(2);
+    expect(seen1.map((e) => e.type)).toEqual(['message', 'disconnected']); // its own end (gate, liveness, indicator cleanup), no socket touched
+    expect(r.inner.disconnects).toBe(0);
+    expect(conn.owner).toBe('door');
+    expect(r.session.live).toBe(true);
+
+    // runLauncher: the door comes back on the select screen from the post-logoff list; nothing is asked of the server.
+    r.ck.sleeps.length = 0;
+    const login2 = handoff.takeLogin()!;
+    await ticks(24); // every hand-off timer fires at once in this rig: a re-list would have gone out by now
+    expect(r.door.state().view).toBe('character');
+    expect(r.door.state().session!.characters.map((c) => c.guid)).toEqual([1342177281, 1342177299]);
+    expect(r.inner.summariesSeen).toHaveLength(summariesAtSignIn);
+    expect(r.inner.connects).toHaveLength(1);
+    expect(r.ck.sleeps).toEqual([]);
+
+    // Play 2: no wait, no login.
+    const waitsBefore = waits().length;
+    q<HTMLButtonElement>(r, '.dwfs-play').click();
+    await ticks(2);
+    await login2;
+    expect(waits()).toHaveLength(waitsBefore);
+    expect(r.ck.sleeps).toEqual([]);
+    const seen2 = engineConnect(handoff.takeConnection()!);
+    await ticks(2);
+    expect(seen2.map((e) => e.type)).toEqual(['connected', 'serverReached', 'handshakeComplete', 'characterList', 'serverName']);
+    expect(parseCharacterList(seen2[3].data as Uint8Array).characters.map((c) => c.id)).toEqual([1342177281, 1342177299]);
+    expect(r.inner.connects).toHaveLength(1); // across sign-in, Play, logout, Play
+    expect(r.inner.disconnects).toBe(0);
+    expect(r.made()).toBe(1);
+    r.door.dispose();
+  });
+
+  it('a logoff whose post-logoff list never comes ends the session after the wait and falls back: the door lists the account again on a fresh sign-in after ACE_RELEASE_MS', async () => {
+    const { handoff } = fastHandoff();
+    const r = await doorRig({ chars: [{ id: 1342177281, name: 'Aerin' }], handoff, listWaitMs: 30 });
+    handoff.attach(r.door);
+    r.door.markFilesReady();
+    await formSignIn(r);
+    const conn = r.session.connection!;
+    const login1 = handoff.takeLogin()!;
+    q<HTMLButtonElement>(r, '.dwfs-play').click();
+    await login1;
+    engineConnect(hookAdoptConnection(handoff)!);
+    await ticks(2);
+    conn.sendMessage(enterWorldRequest(1342177281));
+    engineLeavesOnLogoff(conn, handoff);
+    r.inner.emit(msg(GameMessageOpcode.CharacterLogOff)); // ACE sent the logoff and then no list
+    await ticks(2);
+    expect(r.inner.disconnects).toBe(0); // still waiting
+    expect(r.session.live).toBe(true);
+    void handoff.takeLogin();
+    await new Promise<void>((res) => { setTimeout(res, 80); }); // past the wait
+    await ticks(24);
+    expect(r.inner.disconnects).toBe(1); // the stale session ended: the door never sits on it
+    expect(r.inner.connects).toHaveLength(2); // and listed the account again on a fresh login
+    expect(r.inner.connects[1].at - r.inner.disconnectAt[0]).toBeGreaterThanOrEqual(ACE_RELEASE_MS);
+    expect(r.session.live).toBe(true);
+    expect(r.session.connection).toBe(conn);
     r.door.dispose();
   });
 
