@@ -19,6 +19,7 @@ import type { DatFileSource } from '../packages/dat-parser/src/RangedDat.js';
 import { LIGHTS_OFFSET, LIGHT_BYTES, LIGHT_SETS_OFFSET, LIGHT_SET_BYTES, LIGHT_SET_SIZE } from '../packages/acgl2/src/gl/Lights.js';
 import { GLSL_CELL_AMBIENT } from '../packages/acgl2/src/shaders/cell.js';
 import { cellFloodViewInto, type CellCamera } from '../packages/world-geom/src/records/cellVisibility.js';
+import { ParticleEmitterSim } from '../packages/world-geom/src/particleKinematics.js';
 import { DoorwayCull, sphereNdcRect, type NdcRect } from '../packages/world-geom/src/doorwayCull.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 import { glslFunction } from './_harness/glslEval.ts';
@@ -1463,24 +1464,23 @@ describe('BUG.indoor-view-other-building-cells: an indoor frame draws only the v
     expect(Object.keys(t.before).sort()).toEqual(['A', 'C']);
   });
 
-  it('an env-cell emitter on another building\'s stab draws in the landscape pass (before the depth clear); one on the viewer\'s stab draws after the cells', () => {
-    const r = world();
+  /** An adopted world emitter (the production path: `WorldParticleAdopter` -> `Particles.adopt` + `setAdoptedDrawn`) standing in `owner`, two particles at a world point in front of the camera. */
+  function adoptedEmitter(r: Rig, p: Particles, owner: number, x: number, drawn = true): { h: number; n: number } {
     const info = {
-      emitterType: 1, particleType: 1, birthrate: 100, maxParticles: 2, initialParticles: 2, totalParticles: 0, totalSeconds: 0, lifespan: 100, lifespanRand: 0,
+      emitterType: 1, particleType: 1, birthrate: 0.01, maxParticles: 2, initialParticles: 2, totalParticles: 0, totalSeconds: 0, lifespan: 100, lifespanRand: 0,
       offsetDir: { x: 0, y: 0, z: 0 }, minOffset: 0, maxOffset: 0, a: { x: 0, y: 0, z: 0 }, minA: 0, maxA: 0, b: { x: 0, y: 0, z: 0 }, minB: 0, maxB: 0, c: { x: 0, y: 0, z: 0 }, minC: 0, maxC: 0,
       startScale: 1, finalScale: 1, scaleRand: 0, startTrans: 0, finalTrans: 0, transRand: 0, isParentLocal: 0, hwGfxObjId: 0x02000002, gfxObjId: 0,
     } as unknown as ParticleEmitterInfo;
-    const p = new Particles(particleHostOf(r.a as never, r.lib), { getFileData: () => null });
-    (r.a as unknown as { particles: Particles | null }).particles = p;
-    const stab = (cell: number): number => r.w.cellOwnedParts(cell).find((i) => !(r.w.flags[i] & PART_CELL_MESH))!;
-    const zero = { x: 0, y: 0, z: 0 };
-    // two instances each: C's emitter (another building of the viewer's block) is the run at byte 0, A's (the viewer's) the run at byte 72
-    expect(p.start(info, { staticPart: stab(CELL_C) }, -1, zero)).toBeGreaterThan(0);
-    expect(p.start(info, { staticPart: stab(CELL_A) }, -1, zero)).toBeGreaterThan(0);
-    r.a.setCellFrame(indoorFrame(true));
-    r.a.invalidateGlState();
-    r.a.beginFrame(frameInput(CAM));
-    expect(p.recordCount(0)).toBe(2);
+    const sim = new ParticleEmitterSim(info as never, () => 0.5, { x: 0, y: 0, z: 0 });
+    sim.setFrameOrigin(x, 2, OZ - 12);
+    for (let k = 0; k < 6; k++) { sim.advance(0.05); sim.stepActive(); sim.updateOutputs(); }
+    const h = p.adopt(info, sim, false);
+    expect(h).toBeGreaterThan(0);
+    expect(p.setAdoptedDrawn(h, drawn, false, owner)).toBe(true);
+    return { h, n: sim.particles.length };
+  }
+  /** The names of the instanced draws and the depth clear of one `drawOpaque`: `inst@<byte offset of the run>` / `clear`. */
+  function opaqueNames(r: Rig): string[] {
     const from = r.fake.log.length;
     r.a.drawOpaque(TARGET);
     const names: string[] = [];
@@ -1490,9 +1490,59 @@ describe('BUG.indoor-view-other-building-cells: an indoor frame draws only the v
       else if (c.name === 'drawElementsInstanced') names.push(`inst@${off}`);
       else if (c.name === 'clear') names.push('clear');
     }
-    const clear = names.indexOf('clear');
+    return names;
+  }
+
+  it('an adopted emitter whose owner cell is another building\'s draws in the landscape pass (before the depth clear); the viewer\'s, and one with no owner cell, draw after the cells', () => {
+    const r = world();
+    const p = new Particles(particleHostOf(r.a as never, r.lib), { getFileData: () => null });
+    (r.a as unknown as { particles: Particles | null }).particles = p;
+    const other = adoptedEmitter(r, p, CELL_C, OX + 12), viewer = adoptedEmitter(r, p, CELL_A, OX + 13), none = adoptedEmitter(r, p, 0, OX + 14);
+    expect(other.n).toBeGreaterThan(0);
+    r.a.setCellFrame(indoorFrame(true));
+    r.a.invalidateGlState();
+    r.a.beginFrame(frameInput(CAM));
+    expect(p.recordCount(0)).toBe(3);
+    expect(r.w.cellDrawsWithLandscape(CELL_C)).toBe(true);
+    expect(r.w.cellDrawsWithLandscape(CELL_D)).toBe(true);
+    expect(r.w.cellDrawsWithLandscape(CELL_A)).toBe(false); // a viewer cell is never answered true
+    const names = opaqueNames(r), clear = names.indexOf('clear');
     expect(clear).toBeGreaterThan(-1);
     expect(names.slice(0, clear)).toEqual(['inst@0']);
-    expect(names.slice(clear + 1)).toEqual(['inst@72']);
+    expect(names.slice(clear + 1)).toEqual([`inst@${other.n * 36}`, `inst@${(other.n + viewer.n) * 36}`]);
+    expect(none.n).toBeGreaterThan(0);
+  });
+
+  it('the owner cell decides, not a part: a stab owned by the viewer\'s cell A and spilled into the other building C keeps its emitter after the clear', () => {
+    const r = world();
+    const rec = r.lib.objectFor(0x02000002, false)!;
+    const m = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, OX + 14, 1, OZ + 12, 1]);
+    const spilled = r.w.addCellPart(CELL_A, rec.parts[0].chain, m, OX + 14, 1, OZ + 12, PART_CELL, -1, [CELL_C]);
+    expect(spilled).toBeGreaterThanOrEqual(0);
+    let inC = false;
+    for (let n = r.w.cellListHead(CELL_C); n >= 0; n = r.w.nodeNextAt(n)) if (r.w.nodePartAt(n) === spilled) inC = true;
+    expect(inC).toBe(true); // the part really is in the early cell's list too
+    const p = new Particles(particleHostOf(r.a as never, r.lib), { getFileData: () => null });
+    (r.a as unknown as { particles: Particles | null }).particles = p;
+    adoptedEmitter(r, p, CELL_A, OX + 12);
+    r.a.setCellFrame(indoorFrame(true));
+    r.a.invalidateGlState();
+    r.a.beginFrame(frameInput(CAM));
+    const names = opaqueNames(r), clear = names.indexOf('clear');
+    expect(names.slice(0, clear)).toEqual([]);
+    expect(names.slice(clear + 1)).toEqual(['inst@0']);
+  });
+
+  it('a frame without cells answers false for every cell (the stamp does not outlive its frame)', () => {
+    const r = world();
+    r.a.setCellFrame(indoorFrame(true));
+    r.a.beginFrame(frameInput(CAM));
+    expect(r.w.cellDrawsWithLandscape(CELL_C)).toBe(true);
+    r.a.clearCellFrame();
+    r.a.beginFrame(frameInput(CAM));
+    expect(r.w.cellDrawsWithLandscape(CELL_C)).toBe(false);
+    r.a.setCellFrame(indoorFrame(true, 0)); // an outdoor frame
+    r.a.beginFrame(frameInput(CAM));
+    expect(r.w.cellDrawsWithLandscape(CELL_C)).toBe(false);
   });
 });

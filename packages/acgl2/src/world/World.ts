@@ -91,7 +91,7 @@ const CELL_MESH_SET_UNSET = -2;
 export { PART_BUILDING, PART_SCENERY, PART_CELL, PART_CELL_MESH, PART_NO_DEGRADE } from './PartFlags.js';
 
 /** What the world keeps per env cell: its block slot, the parts it OWNS (chained through `nextInBlock`) and every cell list those parts are filed in. */
-interface CellEntry { slot: number; head: number; lists: number[]; /** The cell mesh part's bounding-sphere centre (world), for choosing the lights of the cell's objects. */ cx: number; cy: number; cz: number; /** The cell mesh part's 8 world bounding-box corners (x, y, z each), null until the part is added or when its mesh has no box: the doorway cull judges the structure by them. */ box: Float64Array | null }
+interface CellEntry { slot: number; head: number; lists: number[]; /** The cell mesh part's bounding-sphere centre (world), for choosing the lights of the cell's objects. */ cx: number; cy: number; cz: number; /** The cell mesh part's 8 world bounding-box corners (x, y, z each), null until the part is added or when its mesh has no box: the doorway cull judges the structure by them. */ box: Float64Array | null; /** `earlyFrames` of the latest cull that drew this cell WITH the landscape (the indoor view's other buildings): see `cellDrawsWithLandscape`. */ earlyAt: number }
 
 export interface WorldOptions {
   /** Part rows reserved for the dynamic band (rows 0..n-1 of the part-matrix texture; static parts start at n). 0 = no dynamic parts (the default here). */
@@ -959,7 +959,7 @@ export class World implements GrassTerrainSource {
   openCell(cellId: number, slot: number): boolean {
     const id = cellId | 0;
     if (this.cellEntries.has(id) || slot < 0 || this.blockKey[slot] < 0) return false;
-    this.cellEntries.set(id, { slot, head: -1, lists: [], cx: 0, cy: 0, cz: 0, box: null });
+    this.cellEntries.set(id, { slot, head: -1, lists: [], cx: 0, cy: 0, cz: 0, box: null, earlyAt: 0 });
     this.cellPins[slot]++;
     return true;
   }
@@ -1707,7 +1707,11 @@ export class World implements GrassTerrainSource {
     const earlyNow = this.earlyFrames; // advanced by every `cull`, so a frame without cells matches no stamp
     for (let k = 0; k < this.cellDrawN; k++) {
       const early = splitOn && !this.backdrop.isViewerCell(this.cellDraw[k]);
-      if (early) fill.setIndoorWithLandscape(k);
+      if (early) {
+        fill.setIndoorWithLandscape(k);
+        const ce = this.cellEntries.get(this.cellDraw[k]);
+        if (ce !== undefined) ce.earlyAt = earlyNow;
+      }
       const objSet = LIGHT_SET_OBJECT_BASE + this.cellSetOf[k];
       const meshSet = this.drawnCellMeshSet(k); // the cell's mesh part is filed in its own list only, so this is its own cell's set
       // A cell the doorway cull holds to the shown doorways (an outdoor frame): its parts are tested against them below.
@@ -1721,7 +1725,6 @@ export class World implements GrassTerrainSource {
       const clipGroup = clipOn ? this.cellClipGroupOf(k) : -1;
       for (let n = this.cellListHead(this.cellDraw[k]); n >= 0; n = this.nodeNext[n]) {
         const i = this.nodePart[n];
-        if (early) this.markEarlyPart(i, earlyNow);
         let vis: boolean;
         const isMesh = (this.flags[i] & PART_CELL_MESH) !== 0;
         if (this.stamp[i] === stampNow) {
@@ -1751,21 +1754,15 @@ export class World implements GrassTerrainSource {
   }
 
   /**
-   * The parts of the cells this frame draws WITH the landscape (the indoor view's other buildings), by part row: `earlyStamp[i] === earlyFrames`. Read by the particle layout
-   * (`partDrawsWithLandscape`): an emitter riding such a part draws in the landscape pass, before the depth clear, not after the viewer's cells. Grows only when a larger row first appears.
+   * Whether the latest cull drew cell `cellId` (a FULL id) WITH the landscape, before the depth clear: one of the indoor view's other buildings' cells. The particle layout asks it for an
+   * emitter's owner cell (`Particles.setAdoptedDrawn`): an emitter in such a cell draws in the landscape pass too, so its building's shell hides it. A cell is the viewer's or not (`isViewerCell`),
+   * never both, so a viewer cell is never answered true. `earlyFrames` advances every `cull`, so a frame without cells matches no cell. Allocation free (a Map read on an integer key).
    */
-  private earlyStamp = new Int32Array(256);
-  private earlyFrames = 0;
-  private markEarlyPart(i: number, now: number): void {
-    if (i >= this.earlyStamp.length) {
-      let n = this.earlyStamp.length;
-      while (n <= i) n *= 2;
-      const g = new Int32Array(n); g.set(this.earlyStamp); this.earlyStamp = g;
-    }
-    this.earlyStamp[i] = now;
+  cellDrawsWithLandscape(cellId: number): boolean {
+    const e = this.cellEntries.get(cellId | 0);
+    return e !== undefined && e.earlyAt === this.earlyFrames;
   }
-  /** Whether part row `i` belongs to a cell the latest cull drew with the landscape (see `earlyStamp`). */
-  partDrawsWithLandscape(i: number): boolean { return i >= 0 && i < this.earlyStamp.length && this.earlyStamp[i] === this.earlyFrames; }
+  private earlyFrames = 1;
 
   // ---- the indoor view's cell clip (BUG.outside-viewer-wall) --------------------------------------------------------------------------------------------------
   /**
