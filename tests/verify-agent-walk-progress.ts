@@ -11,14 +11,16 @@ import { FakeHost, run } from './_harness/agentFake.ts';
 const PEDESTAL = 0x7a9b4044;
 const STATUE = 0x8000a001;
 
-async function walkToStatue(withProgress: boolean): Promise<{ ok: boolean; progress: WalkProgress; routeSeen: number[]; tierSeen: number[]; lines: string[] }> {
+async function walkToStatue(withProgress: boolean, reruns?: number): Promise<{ ok: boolean; progress: WalkProgress; routeSeen: number[]; tierSeen: number[]; lines: string[] }> {
   const host = new FakeHost();
   const api = new AgentApi(host);
   const lines: string[] = [];
   vi.spyOn(console, 'log').mockImplementation((m: unknown) => { lines.push(String(m)); });
-  const progress: WalkProgress = { tierStarts: 0, routeLeftM: null };
+  const progress: WalkProgress = { tierStarts: 0, routeLeftM: null, routeEpoch: 0 };
   const routeSeen: number[] = [];
   const tierSeen: number[] = [];
+  const before = AgentApi.LEG_LADDER_RERUNS;
+  if (reruns !== undefined) AgentApi.LEG_LADDER_RERUNS = reruns;
   try {
     host.floors = () => [94];
     host.me.x = 80; host.me.y = 20; host.me.z = 94;
@@ -36,6 +38,7 @@ async function walkToStatue(withProgress: boolean): Promise<{ ok: boolean; progr
     const r = await Promise.race([p, Promise.resolve(null)]);
     return { ok: !!r?.ok, progress, routeSeen, tierSeen, lines };
   } finally {
+    AgentApi.LEG_LADDER_RERUNS = before;
     vi.restoreAllMocks();
   }
 }
@@ -60,9 +63,19 @@ describe('walkTo fills WalkOpts.progress for the caller\'s giveUp', () => {
     expect(Math.max(...r.routeSeen)).toBeLessThan(60);
   });
 
+  it('counts DISTINCT (aim, tier) starts: a ladder run again for the same aim is not counted twice; a replaced route bumps routeEpoch', async () => {
+    // Old order: the doorway's whole ladder (the box, wider, jumps and drops) runs twice. Four tier starts beyond the first, two distinct.
+    const old = await walkToStatue(true, Infinity);
+    expect(old.ok).toBe(true);
+    expect(old.lines.filter((l) => /walk search none/.test(l)).length).toBeGreaterThanOrEqual(6);
+    expect(old.progress.tierStarts).toBe(2);
+    // The door detour put another route in place of the first at least once.
+    expect(old.progress.routeEpoch).toBeGreaterThanOrEqual(1);
+  });
+
   it('without an object passed, nothing is written (the walk is as it was)', async () => {
     const r = await walkToStatue(false);
     expect(r.ok).toBe(true);
-    expect(r.progress).toEqual({ tierStarts: 0, routeLeftM: null });
+    expect(r.progress).toEqual({ tierStarts: 0, routeLeftM: null, routeEpoch: 0 });
   });
 });
