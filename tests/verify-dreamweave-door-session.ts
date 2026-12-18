@@ -1,5 +1,5 @@
 /**
- * DreamWeave front door, step S3: DoorSession (frontdoor/doorSession.ts) and the door's use of it.
+ * DreamWeave front door: DoorSession (frontdoor/doorSession.ts) and the door's use of it.
  *
  * Two layers. DoorSession alone, over a fake wrapped connection that answers the way ACE does (login script, summaries
  * with ACE's 2 s drop rule, CharacterCreate responses), under fake timers. Then the real wiring (mountFrontDoor, the

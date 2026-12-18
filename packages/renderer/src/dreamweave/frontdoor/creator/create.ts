@@ -1,8 +1,9 @@
 /**
- * The creator's Create button, from the signed-in front-door session to the server: ONE headless session
- * (onboarding/headlessSession.ts createCharacterHeadless) with the account the player typed, sending the
- * CharacterCreate that `creatorCharacterCreate` builds (webAC's one encoder). Unlike onboarding/submit.ts it never
- * generates or replaces an account record: the credential is the session's.
+ * The creator's Create button, from the signed-in front-door session to the server: a create with the account the player typed,
+ * sending the CharacterCreate that `creatorCharacterCreate` builds (webAC's one encoder). The mounted door runs it on the door's
+ * one ACE session (`run` = DoorSession.create, frontdoor/index.ts createOnDoorSession); `run` defaults to
+ * onboarding/headlessSession.ts createCharacterHeadless (a throwaway session of its own), which the dev pages and tests use. Unlike
+ * onboarding/submit.ts it never generates or replaces an account record: the credential is the session's.
  */
 import { CREATOR_COPY } from '../../onboarding/copy.js';
 import { addCharacter, getAccount } from '../../onboarding/accountStore.js';

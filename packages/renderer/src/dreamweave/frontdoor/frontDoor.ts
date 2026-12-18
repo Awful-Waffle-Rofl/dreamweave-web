@@ -87,7 +87,7 @@ export interface FrontDoor {
    */
   idle(): Promise<void>;
   /**
-   * The door's one connection (S2 DoorConnection, built on the first sign-in; null before, and with no door session), which the
+   * The door's one connection (DoorConnection, built on the first sign-in; null before, and with no door session), which the
    * hand-off gives to main.ts: the engine adopts it on Play instead of logging in again.
    */
   connection?(): DoorConnection | null;
@@ -116,7 +116,7 @@ export interface FrontDoorDeps {
   /** Reloads the page (default: `location.reload()`). Play calls it, instead of entering the world, once a files job closed this tab's game files. Test seam. */
   reload?: () => void;
   /**
-   * The clock idle() waits on (ACE_RELEASE_MS after the door's last headless session). Default: Date.now and
+   * The clock idle() waits on (ACE_RELEASE_MS after the door's last session operation). Default: Date.now and
    * setTimeout. Test seam.
    */
   clock?: { now(): number; sleep(ms: number): Promise<void> };
@@ -133,10 +133,10 @@ export interface FrontDoorDeps {
    */
   serverStatus?: (Partial<Omit<PollerDeps, 'onStatus'>> & Pick<PollerDeps, 'url'>) | null;
   /**
-   * S3: the door's one ACE session (doorSession.ts). With it, sign-in, create and re-list run on one live connection: the
+   * The door's one ACE session (doorSession.ts). With it, sign-in, create and re-list run on one live connection: the
    * release wait applies only before a FRESH login (never on a live session), idle() resolves at once while the session is
    * live, an end the door did not ask for becomes the select screen's banner, and Play leaves the session up for the engine to
-   * adopt (S4). Absent = the headless sessions of before, every one gated, exactly as it was.
+   * adopt. Absent = one throwaway headless session per operation (the onboarding wrappers), every one gated.
    */
   doorSession?: DoorSessionPort;
 }
@@ -248,14 +248,14 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
     account.signOut();
     store.update((s) => (s.filesPanel ? { ...s, filesPanel: false } : s));
   };
-  // Play (S4): the engine adopts the door's live session (doorConnection.ts), so nothing ends here. Door work still queued is
+  // Play: the engine adopts the door's live session (doorConnection.ts), so nothing ends here. Door work still queued is
   // dropped (it would run a re-list or a create on the session beside the engine), a core still running is ended, and the
   // session stays up (`live` too), so idle() resolves at once and the hand-off waits for nothing.
   const yieldForPlay = (): void => {
     epoch++; pendingRefresh = null;
     if (doorSession?.yieldToEngine?.()) lastSessionEndedAt = clock.now(); // a sign-in still under way was closed: the release wait counts from it
   };
-  // The post-logoff CharacterList of a session the engine handed back kept (S5): it replaces the characters on the select screen.
+  // The post-logoff CharacterList of a session the engine handed back kept: it replaces the characters on the select screen.
   // The list names the characters but not their levels and looks, so one summaries request is queued on the live session (the door's
   // own re-list, spaced like any other): never a login, and Play drops it as it drops any door work (yieldForPlay; deliver does
   // not wait on it for an adoptable session).
@@ -281,7 +281,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
     lastSessionEndedAt = clock.now();
     const text = end.banner;
     const st = store.get();
-    // A kept session (a logoff, S5) that could not be handed back: the select screen shows the characters from before the
+    // A kept session (a logoff) that could not be handed back: the select screen shows the characters from before the
     // world, so the account is listed again on a fresh session (after the release wait the gate counts from this end).
     if (end.cause === 'logoff_not_kept' && st.session && st.play?.phase !== 'handed') void refresh();
     if (text === null || !st.session || st.play?.phase === 'handed') return;

@@ -1,13 +1,11 @@
 /**
- * DreamWeave front door, step S2: ONE session shared by the front door and the engine.
+ * DreamWeave front door: ONE session shared by the front door and the engine.
  *
- * Retail keeps a single session from login to the world. The door used to open throwaway sessions and the engine
- * logged in again on Play; that second login is what produced the Enter World failures. DoorConnection wraps the
- * page's one (Worker-hosted) connection so the door signs in on it, and on Play the engine ADOPTS the live session
- * instead of logging in again; logout hands it back to the door.
- *
- * S4 wires it: the door's DoorSession owns the one DoorConnection, handoff.ts hands it to main.ts (hookAdoptConnection), and
- * the engine's connect() adopts the live session on Play.
+ * Retail keeps a single session from login to the world (and across a logout). DoorConnection wraps the page's one
+ * (Worker-hosted) connection so the door signs in on it, and on Play the engine ADOPTS the live session instead of logging in
+ * again; a logoff hands it back to the door still up. The door's DoorSession owns the one DoorConnection, handoff.ts hands it to
+ * main.ts (hookAdoptConnection), and the engine's connect() adopts the live session on Play. See README.md, "One ACE session per
+ * sign-in", for the whole life of a session.
  *
  * WHO IS TALKING (the "sender" rule)
  * ----------------------------------
@@ -43,10 +41,10 @@
  *    trace id (PreworldReporter.tagUrl) and the door, which runs before that reporter exists, does not; the tag is telemetry
  *    only, it never selects a world.
  *
- * INVARIANTS (S4)
+ * INVARIANTS
  *  - A leave still delivers the engine its own 'disconnected': releaseToDoor hands the session over at once, so on keep:false the
  *    connection's real (late) deliberate 'disconnected' goes to the DOOR channel; the engine gets ONE synthetic deliberate
- *    'disconnected' instead (main.ts's end-of-session cleanup hangs on it). keep:true delivers the same one (S5): the ENGINE's
+ *    'disconnected' instead (main.ts's end-of-session cleanup hangs on it). keep:true delivers the same one: the ENGINE's
  *    session is over either way (its gate, liveness and indicator cleanup run), while the socket stays up: the synthetic event
  *    touches nothing of the wrapped connection.
  *  - After a keep:true release (a logoff) the session sits at character select again: ACE sends CharacterLogOff, CharacterList,
@@ -65,7 +63,7 @@ export type DoorOwner = 'door' | 'engine';
 
 /**
  * The events the engine is replayed on adoption, IN THIS ORDER (and ONLY these). Defined here and nowhere else:
- * later steps (the engine hand-off) rely on this exact set and order.
+ * the engine's consumers (main.ts) rely on this exact set and order.
  *  - connected, serverReached, timeSync, handshakeComplete: the socket and handshake the engine would have seen first
  *    (timeSync is the last server game clock the session received: main.ts syncs the sky's day/night to it, and the sky's clock only
  *    moves forward, so an older value is harmless and ACE's next sync, every ~20 s, corrects it);
@@ -138,7 +136,7 @@ export interface DoorView {
   sendCharacterLogOff(): void;
 }
 
-/** What DoorConnection knows about the session (a copy; for later steps and tests). */
+/** What DoorConnection knows about the session (a copy; read by handoff.ts and the tests). */
 export interface DoorSessionState {
   /** The wrapped connection has connected and has not been disconnected or lost since. */
   live: boolean;
