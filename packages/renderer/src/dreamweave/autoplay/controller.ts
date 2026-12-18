@@ -111,10 +111,10 @@ export const ROUTE_POLL_MS = 250;
 export const PORTAL_LINE_WAIT_MS = 35_000;
 
 /**
- * The longest a hold (pause) may last (ms). The strict runner holds for one loot, a few seconds; a hold nobody resumes (the runner died, a call was lost) would leave the
+ * The longest a hold (pause) may last (ms). The strict runner holds for one loot, a few seconds, up to about 3 minutes with a failed loot asked again (182 s measured in a probe); a hold nobody resumes (the runner died, a call was lost) would leave the
  * character standing in a fight with the HUD showing Auto Fight on, so the controller stops the run itself, saying why in the trace.
  */
-export const HOLD_MAX_MS = 120_000;
+export const HOLD_MAX_MS = 240_000;
 
 /** How often the engine's skipped monster is read for the status line. */
 export const SKIP_POLL_MS = 1000;

@@ -168,7 +168,7 @@ describe('AgentApi.loot: the opening Use and its phases', () => {
       expect(p.closeMs).toBeLessThan(1500);
     });
 
-    it('a client that stays busy does not hold the close back for ever: it is sent after LOOT_CLOSE_BUSY_MS and the answer still comes inside LOOT_CLOSE_WAIT_MS', async () => {
+    it('a client that stays busy does not hold the close back for ever: it is sent after LOOT_CLOSE_BUSY_MS and the answer still comes inside LOOT_CLOSE_BUSY_MS + LOOT_CLOSE_WAIT_MS', async () => {
       host.me.combatMode = 'peace';
       host.busy = () => uses.length > 0 && host.t < uses[0] + 60_000;
       const r = await settle(api, host, api.loot(null, null, undefined, { close: true }), 30_000);
@@ -176,7 +176,35 @@ describe('AgentApi.loot: the opening Use and its phases', () => {
       expect(uses).toHaveLength(2);
       expect(uses[1] - uses[0]).toBeGreaterThanOrEqual(AgentApi.LOOT_CLOSE_BUSY_MS);
       expect(uses[1] - uses[0]).toBeLessThan(AgentApi.LOOT_CLOSE_BUSY_MS + 400);
-      expect((r!.phases as { closeMs: number }).closeMs).toBeLessThanOrEqual(AgentApi.LOOT_CLOSE_WAIT_MS + 200);
+      expect((r!.phases as { closeMs: number }).closeMs).toBeLessThanOrEqual(AgentApi.LOOT_CLOSE_BUSY_MS + AgentApi.LOOT_CLOSE_WAIT_MS + 200);
+    });
+
+    it('a corpse that shuts by itself while the close waits for a busy client is not used again (that would open it): exactly one Use, and it ends shut', async () => {
+      host.me.combatMode = 'peace';
+      // The client stays busy for 60 s; the corpse shuts 300 ms after it opened (the server closed it, or it was out of range).
+      host.busy = () => uses.length > 0 && host.t < uses[0] + 60_000;
+      const base = host.use;
+      host.use = (g: number) => { const ok = base(g); if (uses.length === 1) setTimeout(() => { host.container = null; }, 300); return ok; };
+      const r = await settle(api, host, api.loot(null, null, undefined, { close: true }), 30_000);
+      expect(r).toMatchObject({ ok: true });
+      expect(uses).toHaveLength(1);
+      expect(host.container).toBeNull();
+      const p = r!.phases as { closeMs: number; closeSentMs: number | null };
+      expect(p.closeSentMs).toBeNull();
+      expect(p.closeMs).toBeLessThanOrEqual(AgentApi.LOOT_CLOSE_BUSY_MS + 200);
+    });
+
+    it('a close that waited for the client still gets the whole shut-wait counted from its Use', async () => {
+      host.me.combatMode = 'peace';
+      host.busy = () => uses.length > 0 && host.t < uses[0] + 1_000;
+      // The closing Use is sent once the client is free (about 1 s) but the corpse never shuts.
+      host.use = (g: number) => { host.sent.push(`use ${g.toString(16)}`); uses.push(host.t); if (uses.length === 1) host.container = { guid: g, items: [] }; return true; };
+      const r = await settle(api, host, api.loot(null, null, undefined, { close: true }), 30_000);
+      expect(r).toMatchObject({ ok: true });
+      expect(uses).toHaveLength(2);
+      const p = r!.phases as { closeMs: number; closeSentMs: number | null };
+      expect(p.closeMs - (p.closeSentMs ?? 0)).toBeGreaterThanOrEqual(AgentApi.LOOT_CLOSE_WAIT_MS);
+      expect(p.closeMs - (p.closeSentMs ?? 0)).toBeLessThan(AgentApi.LOOT_CLOSE_WAIT_MS + 300);
     });
 
     it('a free client closes at once, as before (no wait added to a loot that took items)', async () => {

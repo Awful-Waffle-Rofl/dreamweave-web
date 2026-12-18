@@ -78,6 +78,12 @@ class Agent {
   holdWorks = true;
   /** The page cannot hold at all: the refusal says so (`unsupported`). */
   holdUnsupported = false;
+  /** An older page: it does not know `hold`, so the call is a plain on/off answered ok with no `held` field. */
+  holdOldPage = false;
+  /** A resume answered ok with no `held` field (a page that did not take it as a resume): the run is not going. */
+  resumeNoHeld = false;
+  /** The first item of the wanted NAME is another weenie's: a loot with max 1 takes it and says the rest were not tried; only a loot without max finds the wanted one. */
+  wrongItemFirst = false;
   /** The run went by itself while held (a stop of its own): the resume is refused, with this stop reason. */
   dieWhileHeld = false;
   heldStopReason: string | undefined = 'takeover';
@@ -139,6 +145,7 @@ class Agent {
   hold = async (mode: 'pause' | 'resume'): Promise<HoldAnswer> => {
     this.advance();
     this.log(`hold ${mode}`);
+    if (this.holdOldPage) { this.running = false; this.held = false; this.nextKillAt = null; return { ok: true, targetDied: this.died(), message: 'Auto Fight off' } as HoldAnswer; }
     if (this.holdUnsupported) return { ok: false, held: false, unsupported: true, message: `Auto Fight ${mode} refused: this page cannot hold a run` };
     if (!this.holdWorks) return { ok: false, held: false, message: `Auto Fight ${mode} refused: no run is going` };
     if (!this.running) return { ok: false, held: false, stopReason: 'player', targetDied: 0, message: `Auto Fight ${mode} refused: no run is going` };
@@ -146,6 +153,7 @@ class Agent {
     if (mode === 'pause') { this.held = true; return { ok: true, held: true, targetDied: this.died() }; }
     if (this.dieWhileHeld) { this.running = false; this.held = false; this.nextKillAt = null; return { ok: false, held: false, ...(this.heldStopReason ? { stopReason: this.heldStopReason } : {}), message: `Auto Fight resume refused: no run is going (last stop: ${this.heldStopReason})` }; }
     this.held = false;
+    if (this.resumeNoHeld) { this.running = false; this.nextKillAt = null; return { ok: true, targetDied: this.died() }; }
     this.nextKillAt = this.w.now + HOLD_TO_SWING_MS + KILL_MS;
     return { ok: true, held: false, targetDied: this.died() };
   };
@@ -161,6 +169,7 @@ class Agent {
     if (this.lootThrows) throw new Error(this.lootThrows);
     this.w.now += LOOT_MS;
     const n = this.corpses.findIndex((c) => c.guid === container) + 1;
+    if (this.wrongItemFirst && n === this.dropsOn && max === 1) return { ok: true, taken: [998], message: 'took 1: Drudge Charm; not tried: Drudge Charm' };
     if (n === this.dropsOn) { this.w.inv.set(String(ITEM), 1); this.w.done.add('s0'); }
     return { ok: true, taken: n === this.dropsOn ? [999] : [], message: n === this.dropsOn ? this.lootReply : 'Corpse of Sparring Golem is empty', ...(this.phases ? { phases: this.phases } : {}) };
   };
@@ -282,6 +291,29 @@ describe('fightLoot kill cycle: hold and resume instead of stop and start', () =
     expect(logs.some((l) => /Auto Fight hold refused.*from here/.test(l))).toBe(true);
   });
 
+  it('an older page answers the hold as a plain on/off (ok, no `held`): that is no hold, so it is never asked again and the loot goes round the full stop and start', async () => {
+    const { agent, ports, logs } = rig();
+    agent.holdOldPage = true;
+    agent.dropsOn = 3;
+    const rec = await runPlan(planOf([fightLoot(5)]), ports, OPTS);
+    expect(rec.result).toBe('pass');
+    expect(agent.calls.filter((c) => c === 'hold pause')).toHaveLength(1);
+    expect(agent.calls.filter((c) => c === 'hold resume')).toHaveLength(0);
+    expect(rec.steps[0].loots?.map((l) => l.mode)).toEqual(['restart', 'restart', 'restart']);
+    expect(logs.some((l) => /Auto Fight hold refused.*from here/.test(l))).toBe(true);
+  });
+
+  it('a resume answered ok without `held` was no resume: the run is started again and the hold is not asked for again', async () => {
+    const { agent, ports } = rig();
+    agent.resumeNoHeld = true;
+    agent.dropsOn = 3;
+    const rec = await runPlan(planOf([fightLoot(5)]), ports, OPTS);
+    expect(rec.result).toBe('pass');
+    expect(agent.calls.filter((c) => c === 'autoplay attack').length).toBeGreaterThanOrEqual(2);
+    expect(agent.calls.filter((c) => c === 'hold pause')).toHaveLength(1);
+    expect(agent.calls.filter((c) => c === 'hold resume')).toHaveLength(1);
+  });
+
   it('a refusal that is not "unsupported" (no run is going) takes the full stop and start for THAT loot only: the next loot asks for the hold again', async () => {
     const { agent, ports, logs } = rig();
     agent.holdWorks = false;
@@ -389,6 +421,29 @@ describe('fightLoot kill cycle: one item is all the loot takes', () => {
     const rec = await runPlan(planOf([fightLoot(5)]), ports, OPTS);
     expect(rec.result).toBe('pass');
     expect(agent.lootMax).toEqual([1, 1]);
+  });
+});
+
+describe('fightLoot kill cycle: a same-name item of another weenie', () => {
+  it('max 1 took the wrong item and the reply lists items not tried: the same corpse is looted once more without max, and the step passes without a second kill', async () => {
+    const { agent, ports } = rig();
+    agent.dropsOn = 1;
+    agent.wrongItemFirst = true;
+    const rec = await runPlan(planOf([fightLoot(5)]), ports, OPTS);
+    expect(rec.result).toBe('pass');
+    expect(agent.lootMax).toEqual([1, undefined]);
+    const l = rec.steps[0].loots ?? [];
+    expect(l).toHaveLength(1);
+    expect(l[0].held).toBe(true);
+    expect(l[0].reply).toMatch(/^\(second pass, no max\) /);
+  });
+
+  it('with nothing left untried the second pass is not made (the wanted item is not on that corpse)', async () => {
+    const { agent, ports } = rig();
+    agent.dropsOn = 3;
+    const rec = await runPlan(planOf([fightLoot(5)]), ports, OPTS);
+    expect(rec.result).toBe('pass');
+    expect(agent.lootMax).toEqual([1, 1, 1]);
   });
 });
 

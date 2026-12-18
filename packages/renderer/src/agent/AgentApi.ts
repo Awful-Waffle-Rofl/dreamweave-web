@@ -16236,15 +16236,16 @@ export class AgentApi {
     return this.startTask(`looting ${name}`, (now) => {
       if (closing) {
         if (closing.sentAt === null) {
-          // Shut by itself while it waited for the client to be free: nothing to close.
-          if (!isOpen() && !this.host.busy()) return closing.r;
+          // Shut by itself while it waited for the client to be free: nothing to close, and a Use now would open it again.
+          if (!isOpen()) return !this.host.busy() || now - closing.at >= AgentApi.LOOT_CLOSE_BUSY_MS ? closing.r : null;
           if (this.host.busy() && now - closing.at < AgentApi.LOOT_CLOSE_BUSY_MS) return null;
           this.host.use(guid);
           closing.sentAt = now;
           clock.closeSent = now;
           return null;
         }
-        return (!isOpen() && !this.host.busy()) || now - closing.at > AgentApi.LOOT_CLOSE_WAIT_MS ? closing.r : null;
+        // The shut-wait counts from the Use that was sent, so a close that waited for the client still gets all of LOOT_CLOSE_WAIT_MS.
+        return (!isOpen() && !this.host.busy()) || now - closing.sentAt > AgentApi.LOOT_CLOSE_WAIT_MS ? closing.r : null;
       }
       if (now - start > 90_000) return finish(report(true));
       if (phase === 'settle') {
