@@ -660,18 +660,25 @@ function strictPickup(ctx: Ctx, wcid: number, expectStamp?: string): Action[] {
 
 /**
  * The carrier item for `stamp`, or null: among `carriers[stamp]` with a placed or generated source, a `generated` carrier beats a `placed` one (the server
- * stamps generator-spawned items only), then the lowest wcid.
+ * stamps generator-spawned items only), then the lowest wcid. `skip` (strict): carriers it names are passed over. The strict planner skips a non-generated
+ * carrier that `acquire` would kill for (a corpse-drop row beats a placed one, and the corpse is what stamps), which `pickupStampLeaf` then plans.
  */
-export function pickCarrier(pb: Playbook, stamp: string): number | null {
+export function pickCarrier(pb: Playbook, stamp: string, skip?: (wcid: number) => boolean): number | null {
   const list = pb.carriers?.[stamp.toLowerCase()] ?? [];
   let best: number | null = null;
   let bestGen = false;
   for (const w of list) {
     if (!hasGroundSource(pb, w)) continue;
-    const gen = (pb.items?.[String(w)] ?? []).some((s) => s.kind === 'generated');
+    const gen = hasGeneratedSource(pb, w);
+    if (skip?.(w)) continue;
     if (best === null || (gen && !bestGen) || (gen === bestGen && w < best)) { best = w; bestGen = gen; }
   }
   return best;
+}
+
+/** True when the playbook lists a `generated` source for item `wcid`: a generator-spawned item is stamped on pickup. */
+function hasGeneratedSource(pb: Playbook, wcid: number): boolean {
+  return (pb.items?.[String(wcid)] ?? []).some((s) => s.kind === 'generated');
 }
 
 /** True when the playbook lists a placed or generated source for item `wcid` (a ground item the agent can walk to and pick up). */
@@ -692,13 +699,15 @@ function pickupActions(ctx: Ctx, wcid: number, fallback: Action, extra: { expect
 }
 
 /**
- * Strict: a stamp whose only writers are `PickUp` emotes (the server stamps the quest when a player picks the item up off a corpse that is not their own;
- * Player_Inventory VerifyQuest) and which has no ground carrier. The writer's own wcid is the item (a PickUp writer carries no `itemWcid`); the candidates are
+ * Strict: a stamp whose only writers are `PickUp` emotes and which has no carrier that stamps. The server stamps a PickUp only when the item has a
+ * `GeneratorId`, or when it is taken off a corpse that is not the picker's own (Player_Inventory VerifyQuest; the exporter says "PickUp means possible, never
+ * guaranteed"), so a placed-only ground item does NOT stamp. The writer's own wcid is the item (a PickUp writer carries no `itemWcid`); the candidates are
  * `carriers[stamp]` and every such writer. The first one `acquire` can plan for real (no gap, not already held, no setup give: a setup give never stamps)
- * is the leaf: its actions plus the stamp and the item (`ifMissing`, so a later hand-in of the item does not acquire it a second time). Null when none
- * qualifies, so the caller's gap stays exactly what it was.
+ * AND whose plan can stamp (it kills for the item, `fightLoot`, or the item has a `generated` source) is the leaf: its actions (a pickup carries
+ * `expectStamp`) plus the stamp and the item (`ifMissing`, so a later hand-in of the item does not acquire it a second time). Null when none qualifies,
+ * so the caller's gap stays a gap.
  */
-function pickupStampLeaf(ctx: Ctx, name: string, notes: string[]): Leaf | null {
+function pickupStampLeaf(ctx: Ctx, name: string): Leaf | null {
   const candidates: number[] = [];
   const add = (w: number): void => { if (!candidates.includes(w)) candidates.push(w); };
   for (const w of ctx.pb.carriers?.[name.toLowerCase()] ?? []) add(w);
@@ -706,7 +715,9 @@ function pickupStampLeaf(ctx: Ctx, name: string, notes: string[]): Leaf | null {
   for (const wcid of candidates) {
     const got = acquire(ctx, wcid);
     if (got.gap !== null || got.held || got.setup !== undefined) continue;
-    return leaf('real', got.actions, [...notes, ...notesOf(got)], true, [stampEffect(name), { kind: 'item', wcid, n: 1, consumed: false, ifMissing: true }]);
+    if (!got.actions.some((a) => a.kind === 'fightLoot') && !hasGeneratedSource(ctx.pb, wcid)) continue;
+    const actions = got.actions.map((a): Action => (a.kind === 'agent' && a.op === 'pickUp' ? { ...a, expectStamp: name } : a));
+    return leaf('real', actions, notesOf(got), true, [stampEffect(name), { kind: 'item', wcid, n: 1, consumed: false, ifMissing: true }]);
   }
   return null;
 }
@@ -719,9 +730,9 @@ function planStamp(ctx: Ctx, name: string, min: number | undefined): Leaf {
     const writers = ctx.pb.writers[name.toLowerCase()] ?? [];
     const notes = writers.length === 0 ? [] : [`stamp ${name}: no writer the agent can trigger (${[...new Set(writers.map(writerBase))].join('/')})`];
     if (ctx.opts.strict) {
-      const carrier = pickCarrier(ctx.pb, name);
+      const carrier = pickCarrier(ctx.pb, name, (w) => !hasGeneratedSource(ctx.pb, w) && acquire(ctx, w).actions.some((a) => a.kind === 'fightLoot'));
       if (carrier !== null) return leaf('real', strictPickup(ctx, carrier, name), notes, true, [stampEffect(name)]);
-      const looted = pickupStampLeaf(ctx, name, notes);
+      const looted = pickupStampLeaf(ctx, name);
       if (looted !== null) return looted;
       return leaf('gap', [], [...notes, `stamp ${name}: no writer or carrier a player can use (strict plans never stamp)`]);
     }
