@@ -324,7 +324,9 @@ describe('a hold keeps the run; a resume starts nothing', () => {
       expect(c.isHeld).toBe(false);
       expect(c.state.fight).toBe(false);
       expect(c.lastStopReason).toBe('fault');
-      expect(traces.some((t) => /hold: held for 121 s with no resume \(limit 120 s\); stopping the run/.test(t))).toBe(true);
+      expect(traces.some((t) => t.includes(`hold: held for ${HOLD_MAX_MS / 1000 + 1} s with no resume (limit ${HOLD_MAX_MS / 1000} s); stopping the run`))).toBe(true);
+      // A held loot with its retries lasts about 182 s: the limit must clear it.
+      expect(HOLD_MAX_MS).toBeGreaterThanOrEqual(240_000);
     });
 
     it('a resume inside the limit resets it: a later hold gets its own HOLD_MAX_MS', async () => {

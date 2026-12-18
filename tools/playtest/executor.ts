@@ -1044,7 +1044,8 @@ class Attempt implements AttemptApi {
         const h = await this.holdCall('pause');
         holdStopped(h);
         if (h.ok && h.held === true) { runHeld = true; tally.reading(h.targetDied); progress.blows(this.now(), h.blows); return; }
-        if (h.unsupported === true) holdOk = false;
+        // An older page does not know `hold`: it answers the call as a plain on/off (ok, no `held` field), which is no hold.
+        if (h.unsupported === true || (h.ok && h.held === undefined)) holdOk = false;
         this.log(`step ${label}: Auto Fight hold refused (${(h.message ?? '').slice(0, 120)}); ${holdOk ? 'stopping and starting it around this loot' : 'stopping and starting it around each loot from here'}`);
       }
       const r = await this.autoplayCall({ attack: false, nav: false });
@@ -1056,9 +1057,9 @@ class Attempt implements AttemptApi {
         runHeld = false;
         const h = await this.holdCall('resume');
         holdStopped(h);
-        if (h.ok) { tally.reading(h.targetDied); progress.blows(this.now(), h.blows); return; }
+        if (h.ok && h.held !== undefined) { tally.reading(h.targetDied); progress.blows(this.now(), h.blows); return; }
         // The run went while held by itself (takeover, a stop of the player's): its count starts again from zero, which `start` and the tally already take.
-        if (h.unsupported === true) holdOk = false;
+        if (h.unsupported === true || (h.ok && h.held === undefined)) holdOk = false;
         this.log(`step ${label}: Auto Fight was not going to resume (${(h.message ?? '').slice(0, 120)}); starting it again`);
       }
       await start('after looting a corpse');
@@ -1097,12 +1098,20 @@ class Attempt implements AttemptApi {
             const mode: LootRecord['mode'] = runHeld ? 'hold' : 'restart';
             let r = await this.agentCall(() => ag.loot(guid, itemMatch(loot.name), 1).then((x) => ({ ...x, text: x.message ?? '' })));
             for (let i = 1; !r.ok && i < LOOT_ATTEMPTS; i++) { await this.sleep(2000); r = await this.agentCall(() => ag.loot(guid, itemMatch(loot.name), 1).then((x) => ({ ...x, text: x.message ?? '' }))); }
+            let held = await this.itemHeld(label, loot.wcid);
+            // `max` 1 takes the first item of that NAME, which can be another weenie's: it took one, the wanted item is not held and the reply says items were left, so the same
+            // corpse is looted once more for all of them.
+            let again = false;
+            if (r.ok && !held && /\bnot tried:/.test(r.text)) {
+              again = true;
+              r = await this.agentCall(() => ag.loot(guid, itemMatch(loot.name)).then((x) => ({ ...x, text: x.message ?? '' })));
+              held = await this.itemHeld(label, loot.wcid);
+            }
             const lootMs = this.now() - tLoot;
             if (!r.ok) lootFailed.push(guid);
-            const held = await this.itemHeld(label, loot.wcid);
             this.note(rec, `loot #${(guid >>> 0).toString(16)} for ${loot.name} => ${r.ok ? `took ${r.taken?.length ?? 0}` : `failed: ${r.text.slice(0, 120)}`}; item ${loot.wcid} ${held ? 'held' : 'not held'} after kill ${tally.kills}`);
             // The reply and where the time went, in the step record and one console line: the 14.8 s hive loot against 3.4 s for a thrungus has no named cause yet.
-            const lootRec: LootRecord = { corpse: (guid >>> 0).toString(16), kill: tally.kills, ok: r.ok, reply: redactSecrets(r.text).slice(0, 300), mode, pauseMs: tLoot - tPause, lootMs, ...(r.phases ? { phases: r.phases } : {}), held };
+            const lootRec: LootRecord = { corpse: (guid >>> 0).toString(16), kill: tally.kills, ok: r.ok, reply: redactSecrets(`${again ? '(second pass, no max) ' : ''}${r.text}`).slice(0, 300), mode, pauseMs: tLoot - tPause, lootMs, ...(r.phases ? { phases: r.phases } : {}), held };
             (rec.loots ??= []).push(lootRec);
             const lootLine = (): string => `step ${label}: loot #${lootRec.corpse} kill ${lootRec.kill} ${r.ok ? 'ok' : 'FAILED'} via ${mode}: pause ${lootRec.pauseMs} ms, loot ${lootMs} ms${r.phases ? ` [page: ${lootPhasesText(r.phases)}]` : ''}${lootRec.resumeMs !== undefined ? `, resume ${lootRec.resumeMs} ms` : ''}; reply: ${lootRec.reply.replace(/\s+/g, ' ').slice(0, 160)}`;
             if (held) { this.log(lootLine()); looted = true; this.note(rec, `${describeAction(a)} => item held after ${tally.kills} kill(s)`); return; }
