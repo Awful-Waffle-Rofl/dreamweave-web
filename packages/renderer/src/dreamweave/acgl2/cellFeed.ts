@@ -36,6 +36,8 @@ export type CellMode = typeof CELL_MODE_OUTDOORS | typeof CELL_MODE_INDOOR_VIEW 
  *
  * - `drawn`: the cells that draw this frame (surface cell record slots with `visible`; dungeon cells the flood rule draws, else the PVS slots). The census
  *   contract: acgl2 draws exactly these.
+ * - `drawn` in an indoor view: acgl2 draws only the cells in `indoor.cells` (the viewer's cell and its PVS, in the viewer's block) after the depth clear; every other drawn cell is
+ *   another building's and acgl2 draws it with the landscape, depth-tested (`BackdropClip.isViewerCell`), so its exterior shell hides it as it does in an outdoor frame.
  * - `rects`: the cells clipped to a portal-flood rectangle. Indoor view: the cells the flood from the camera's cell reaches (an uncovered drawn cell draws
  *   unclipped, depth-tested with the landscape, as three does). Outdoors: the building cells held to their doorways, each with the bounding rectangle of the
  *   rooms the outdoor doorway flood (doorwayFlood.ts) reaches for it; the exact per-room rectangles and the planes are in `doorway`.

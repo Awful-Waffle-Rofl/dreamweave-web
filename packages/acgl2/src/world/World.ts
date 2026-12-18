@@ -1700,7 +1700,11 @@ export class World implements GrassTerrainSource {
     const planned = fill.plannedCells;
     st.envCellsDrawn = this.cellDrawN;
     const dj = punchOn ? this.doorway : null;
+    // The indoor view with the landscape: only the viewer's own cells (its cell and PVS) draw after the depth clear. Another building's cell is drawn with the landscape, depth-tested, as an outdoor frame draws it
+    // and as fdf0e334 did (see the cell clip below): its own shell hides it. Drawn after the clear it would paint over that shell (BUG.indoor-view-other-building-cells).
+    const splitOn = this.cellMode === 1 && this.landscapeDraws;
     for (let k = 0; k < this.cellDrawN; k++) {
+      if (splitOn && !this.backdrop.isViewerCell(this.cellDraw[k])) fill.setIndoorWithLandscape(k);
       const objSet = LIGHT_SET_OBJECT_BASE + this.cellSetOf[k];
       const meshSet = this.drawnCellMeshSet(k); // the cell's mesh part is filed in its own list only, so this is its own cell's set
       // A cell the doorway cull holds to the shown doorways (an outdoor frame): its parts are tested against them below.

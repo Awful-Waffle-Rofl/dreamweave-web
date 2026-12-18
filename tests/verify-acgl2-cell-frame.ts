@@ -1318,3 +1318,92 @@ describe('BUG.outside-viewer-wall: parts held by two cells, and env-cell particl
     expect(r.fake.gl.isEnabled(r.fake.gl.SCISSOR_TEST)).toBe(false);
   });
 });
+
+describe('BUG.indoor-view-other-building-cells: an indoor frame draws only the viewer\'s own cells after the depth clear; every other building\'s cells draw with the landscape, depth-tested', () => {
+  const BLOCK_KEY = (BX << 8) | BY;
+  /** A cell of ANOTHER landblock (block 0xa9b5): a second building the viewer is not in. C is another building of the viewer's own block. */
+  const CELL_D = 0xa9b50101;
+  const VIEWER_CELLS = new Set([0x101, 0x102]);
+  function world(): Rig {
+    const cells = dungeon();
+    cells.set(CELL_D, cellData({ x: 10, y: 10, z: 0 }, 0xffff, [{ id: 0x02000002, frame: frameAt(11, 11, 1) }]));
+    const r = rig(cells);
+    for (const id of [CELL_A, CELL_B, CELL_C, CELL_D]) expect(r.cl.loadCell(id)).toBe(true);
+    addOutdoorPart(r);
+    return r;
+  }
+  function indoorFrame(withViewerCells: boolean, mode = 1, eyeIn = CELL_A): CellFrameInput {
+    return {
+      ...cellFrame(mode, true, [CELL_A, CELL_B, CELL_C, CELL_D]),
+      indoor: { blockKey: BLOCK_KEY, viewerCell: 0x101, portalGraph: null, outsidePortals: null, cellAt: () => eyeIn, ...(withViewerCells ? { cells: VIEWER_CELLS } : {}) },
+    };
+  }
+  /** The cell program's records on each side of the split, by owning cell. */
+  function sides(r: Rig): { before: Record<string, number>; after: Record<string, number>; split: number; count: number } {
+    const recs = opaqueRecords(r), split = r.w.opaqueSplit;
+    const owner = new Map<number, string>();
+    for (const [name, id] of [['A', CELL_A], ['B', CELL_B], ['C', CELL_C], ['D', CELL_D]] as const) for (const p of partsOf(r, id)) owner.set(p, name);
+    const before: Record<string, number> = {}, after: Record<string, number> = {};
+    recs.forEach((x, i) => {
+      const o = owner.get(x.part);
+      if (o === undefined || !CELL_PIPES.has(x.pipeline)) return;
+      const side = i < split ? before : after;
+      side[o] = (side[o] ?? 0) + 1;
+    });
+    return { before, after, split, count: recs.length };
+  }
+
+  it('viewer cells A and B draw after the split; another building\'s cells (C: same block, D: another block) draw before it, with the landscape', () => {
+    const r = world();
+    r.a.setCellFrame(indoorFrame(true));
+    r.a.beginFrame(frameInput(CAM));
+    const s = sides(r);
+    expect(s.split).toBeGreaterThan(0);
+    expect(s.split).toBeLessThan(s.count);
+    expect(Object.keys(s.before).sort()).toEqual(['C', 'D']);
+    expect(Object.keys(s.after).sort()).toEqual(['A', 'B']);
+  });
+
+  it('the draw order the executor receives: the other buildings\' cell parts are issued before the one depth clear, the viewer\'s after it', () => {
+    const r = world();
+    r.a.setCellFrame(indoorFrame(true));
+    r.a.invalidateGlState();
+    r.a.beginFrame(frameInput(CAM));
+    const from = r.fake.log.length;
+    r.a.drawOpaque(TARGET);
+    const seq: Array<number | 'clear'> = [];
+    for (const c of r.fake.since(from)) { if (c.name === 'clear') seq.push('clear'); else if (c.name === 'uniform2i') seq.push(c.args[1] as number); }
+    expect(seq.filter((x) => x === 'clear')).toHaveLength(1);
+    const at = seq.indexOf('clear');
+    const drawnBefore = new Set(seq.slice(0, at)), drawnAfter = new Set(seq.slice(at + 1));
+    const mesh = (cell: number): number => r.w.cellOwnedParts(cell).find((i) => r.w.flags[i] & PART_CELL_MESH)!;
+    expect(drawnBefore.has(mesh(CELL_C)) && drawnBefore.has(mesh(CELL_D))).toBe(true);
+    expect(drawnAfter.has(mesh(CELL_A)) && drawnAfter.has(mesh(CELL_B))).toBe(true);
+    expect(drawnAfter.has(mesh(CELL_C)) || drawnAfter.has(mesh(CELL_D))).toBe(false);
+    expect(drawnBefore.has(mesh(CELL_A)) || drawnBefore.has(mesh(CELL_B))).toBe(false);
+  });
+
+  it('an indoor record without the viewer\'s cell set (a hand-built frame) keeps every cell after the split, as before; an outdoor frame never splits', () => {
+    const r = world();
+    r.a.setCellFrame(indoorFrame(false));
+    r.a.beginFrame(frameInput(CAM));
+    const s = sides(r);
+    expect(Object.keys(s.before)).toEqual([]);
+    expect(Object.keys(s.after).sort()).toEqual(['A', 'B', 'C', 'D']);
+    r.a.setCellFrame(indoorFrame(true, 0));
+    r.a.beginFrame(frameInput(CAM));
+    const o = sides(r);
+    expect(o.split).toBe(o.count); // no depth clear outdoors: nothing is split off
+    expect(Object.keys(o.before).sort()).toEqual(['A', 'B', 'C', 'D']);
+  });
+
+  it('the eye outside every cell (the doorway frame): the cell clip is unchanged, the other buildings\' cells stay clipped to nothing', () => {
+    const r = world();
+    r.a.setCellFrame(indoorFrame(true, 1, 0));
+    r.a.beginFrame(frameInput(CAM));
+    expect(r.w.cellClipOn).toBe(true);
+    const s = sides(r);
+    expect(Object.keys(s.before).sort()).toEqual(['C', 'D']);
+    expect(Object.keys(s.after).sort()).toEqual(['A', 'B']);
+  });
+});

@@ -31,6 +31,11 @@ export interface BackdropIndoorInput {
   readonly outsidePortals?: readonly (readonly { x: number; y: number; z: number }[])[] | null;
   /** The interior cell (full id) holding an AC world point (x, y, z), 0 for none. */
   readonly cellAt?: (acX: number, acY: number, acZ: number) => number;
+  /**
+   * The viewer's cell and its PVS (cell indices, low 16 bits) in the block `blockKey`: the cells of the viewer's own building, which draw after the depth clear. Any other drawn cell
+   * is another building's and draws with the landscape (`isViewerCell`). Absent: every drawn cell is taken for the viewer's (a hand-built input).
+   */
+  readonly cells?: { has(index: number): boolean };
 }
 
 /** The slice of a cell frame this class reads (`CellFrameInput`). */
@@ -228,6 +233,16 @@ export class BackdropClip {
   eyeOutsideCells(cameraPos: Float64Array): boolean {
     const at = this.snapCellAt;
     return this.modeIndoor && at !== undefined && at(cameraPos[0], cameraPos[2], cameraPos[1]) === 0;
+  }
+
+  /**
+   * Whether the FULL cell id `cellId` belongs to the viewer's own indoor view: in the viewer's block and in the record's `cells` (the viewer's cell and its PVS). True when the frame
+   * is not an indoor view or the record carries no cell set (nothing is known, so every cell keeps drawing as the viewer's). Allocation free.
+   */
+  isViewerCell(cellId: number): boolean {
+    const iv = this.input, cells = iv === null ? undefined : iv.cells;
+    if (!this.modeIndoor || cells === undefined) return true;
+    return ((cellId & 0xffff0000) >>> 0) === this.prefix && cells.has(cellId & 0xffff);
   }
 
   /** The index of the cell (a FULL id) among this frame's flooded cells, -1 when the flood did not reach it. `floodRect(k, out)` then gives its rectangle. */

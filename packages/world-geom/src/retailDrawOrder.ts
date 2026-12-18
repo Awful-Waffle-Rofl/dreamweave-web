@@ -259,6 +259,12 @@ export interface IndoorCell {
   envSurfaces: ArrayLike<number>;
   /** The cell's shadow part list in its CURRENT order; sorted in place when it holds more than one. */
   parts: DrawPart[];
+  /**
+   * An indoor frame with a landscape only: the cell belongs to another building than the viewer's, so it is planned with the landscape (after `drawLandscape`, before the
+   * landscape's flush) instead of after it. An outdoor frame draws such a cell after the landscape with no clear between (depth-tested, so the building's own shell hides it), and so did fdf0e334's
+   * indoor view; drawn after PView::DrawCells' depth clear it would paint over its shell. Absent or false: a viewer cell. Ignored when the frame has no landscape.
+   */
+  withLandscape?: boolean;
 }
 
 export interface PlanOptions {
@@ -291,8 +297,13 @@ export class DrawPlan {
   droppedCount = 0;
   droppedIds = new Int32Array(16);
   droppedSurfaces = new Int32Array(16);
+  /**
+   * `planIndoor` only: the entries from this index on belong to the viewer's own cells (planned after the landscape's flush); the entries before it are the landscape's and the
+   * `withLandscape` cells'. 0 when the frame has no landscape (every entry is a viewer cell's).
+   */
+  cellStart = 0;
 
-  reset(): void { this.count = 0; this.flushCount = 0; this.droppedCount = 0; }
+  reset(): void { this.count = 0; this.flushCount = 0; this.droppedCount = 0; this.cellStart = 0; }
 
   push(id: number, surface: number, kind: number): void {
     if (this.count === this.ids.length) this.growEntries();
@@ -383,12 +394,24 @@ export class RetailDrawPlanner {
     this.begin(out, options);
     if (landscape !== null) {
       this.drawLandscape(landscape, out);
+      this.drawCells(cells, 1, out); // the other buildings' cells: part of the landscape pass, so a shell in front of them hides them
       this.flush(0, FLUSH_LANDSCAPE_END, out);
       this.nextStamp();
+      out.cellStart = out.count;
+      this.drawCells(cells, 2, out);
+    } else {
+      out.cellStart = 0;
+      this.drawCells(cells, 0, out);
     }
+    this.flush(0, FLUSH_FRAME_END, out);
+  }
+
+  /** The two walks of PView::DrawCells over `cells` (its list is walked from the END): `which` 0 every cell, 1 the `withLandscape` ones, 2 the others. */
+  private drawCells(cells: readonly IndoorCell[], which: number, out: DrawPlan): void {
     for (let i = cells.length - 1; i >= 0; i--) {
       const c = cells[i];
       if (!c.hasStructure) continue;
+      if (which !== 0 && (c.withLandscape === true) !== (which === 1)) continue;
       if (this.testAndSet(this.envStamp, c.id, true)) continue;
       this.queueSurfaces(c.id, c.envSurfaces, out);
     }
@@ -396,10 +419,10 @@ export class RetailDrawPlanner {
       // No structure test here: the second walk of PView::DrawCells (disassembly 005a4af0..005a4b17) goes straight to
       // DrawObjCellForDummies, so a cell without a drawing_bsp still draws its parts.
       const c = cells[i];
+      if (which !== 0 && (c.withLandscape === true) !== (which === 1)) continue;
       if (c.parts.length > 1) sortShadowParts(c.parts);
       this.drawParts(c.parts, out);
     }
-    this.flush(0, FLUSH_FRAME_END, out);
   }
 
   // -- internals --
