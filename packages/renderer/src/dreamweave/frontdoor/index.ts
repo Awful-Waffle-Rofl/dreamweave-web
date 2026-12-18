@@ -124,5 +124,5 @@ export function mountFrontDoor(o: MountOptions): FrontDoor {
     }),
   });
   const base = door.dispose;
-  return { ...door, dispose() { base(); doorSession.dispose(); } };
+  return { ...door, connection: () => doorSession.connection, dispose() { base(); doorSession.dispose(); } };
 }

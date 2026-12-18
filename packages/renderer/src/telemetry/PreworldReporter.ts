@@ -625,6 +625,8 @@ export class PreworldReporter {
   private readonly startedAt: number;
   private sent = 0;
   private loginAt: number | null = null;
+  /** This attempt adopted the door's live session (sessionAdopted): no login happened, so none is timed. */
+  private adopted = false;
   private enterAt: number | null = null;
   private charListSeen = false;
   /** enter_retry went out for the current enter request. */
@@ -740,6 +742,7 @@ export class PreworldReporter {
    */
   connectAttempt(acct: Promise<string | null> | string | null = null): void {
     this.loginAt = null;
+    this.adopted = false;
     this.charListSeen = false;
     this.enterAt = null;
     // OBS.login-refusal-identity — the attempt's account tag (LoginTags.accountTag), once its digest is in.
@@ -752,9 +755,17 @@ export class PreworldReporter {
     else acct.then(take, () => take(null));
   }
 
+  /**
+   * DreamWeave front door (S4): this attempt (connectAttempt, just before) adopts the door's live session instead of logging in. The
+   * replayed 'connected' then must not start a login clock: the events that follow carry no sinceLoginMs rather than a ~0 ms login.
+   */
+  sessionAdopted(): void {
+    this.adopted = true;
+  }
+
   /** The bridge socket opened and the login request is going out (both eras' 'connected'). */
   loginStarted(): void {
-    this.loginAt = this.now();
+    this.loginAt = this.adopted ? null : this.now();
     this.charListSeen = false;
     this.enterAt = null;
   }

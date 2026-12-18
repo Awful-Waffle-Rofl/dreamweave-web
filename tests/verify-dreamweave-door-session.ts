@@ -4,9 +4,9 @@
  * Two layers. DoorSession alone, over a fake wrapped connection that answers the way ACE does (login script, summaries
  * with ACE's 2 s drop rule, CharacterCreate responses), under fake timers. Then the real wiring (mountFrontDoor, the
  * select / creator screens, the hand-off controller) over the same fake, so the invariants hold for what the player does:
- * Continue, creator, create, back, refresh and sign out are ONE inner connect; Play ends the door's session before the
- * engine's login is released, with the ACE release wait counted from that end; a session that ends at the door is a
- * banner and never a login.
+ * Continue, creator, create, back, refresh and sign out are ONE inner connect; Play (S4) leaves the session up and the engine's
+ * connect() adopts it (no second login, no release wait), while a session that is NOT live still waits the ACE release wait
+ * and logs in fresh on the same connection object; a session that ends at the door is a banner and never a login.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -31,7 +31,14 @@ import { DAT_ITERATIONS } from '../packages/renderer/src/dreamweave/files/pins.j
 import { PASSWORD_MISMATCH_BOOT_REASON } from '../packages/renderer/src/session/AccountBoot.js';
 import { connectionLostText } from '../packages/renderer/src/ui/ConnectionNotices.js';
 import { CREATE_RESPONSE, type HeadlessCreateOptions, type HeadlessListOptions } from '../packages/renderer/src/dreamweave/onboarding/headlessSession.js';
-import { ACE_RELEASE_MS, FrontDoorHandoff, doorBannerText } from '../packages/renderer/src/dreamweave/frontdoor/handoff.js';
+import {
+  ACE_RELEASE_MS, ENTER_TIMEOUT_MS, FrontDoorHandoff, doorBannerText, hookAdoptConnection, hookLeaveEnd,
+} from '../packages/renderer/src/dreamweave/frontdoor/handoff.js';
+import { PreworldReporter } from '../packages/renderer/src/telemetry/PreworldReporter.js';
+import { LoginCaseFallback, passwordCaseFor } from '../packages/renderer/src/session/LoginCredentialCase.js';
+import { EOR_ERA_ID, eraProfile } from '../packages/renderer/src/era/EraProfiles.js';
+import { dreamweaveWorld } from '../packages/renderer/src/dreamweave/world.js';
+import { parseCharacterList } from '@ac/network';
 import { OPCODE_SUMMARIES_REQUEST, OPCODE_SUMMARIES_RESPONSE } from '../packages/renderer/src/dreamweave/select/summaries.js';
 import { TODO_COPY, fill } from '../packages/renderer/src/dreamweave/frontdoor/copy.js';
 import { createOnDoorSession, mountFrontDoor } from '../packages/renderer/src/dreamweave/frontdoor/index.js';
@@ -89,6 +96,8 @@ class FakeInner {
   summariesSeen: number[] = [];
   summariesDropped = 0;
   createsSeen: Uint8Array[] = [];
+  /** The opcode of every message sent through sendMessage (the engine's CharacterEnterWorldRequest among them). */
+  sentOps: number[] = [];
   characters: Array<{ id: number; name: string }>;
   accountName = 'lanternrunner';
   slots = 11;
@@ -124,6 +133,7 @@ class FakeInner {
   }
   sendMessage(b: Uint8Array): void {
     const op = new DataView(b.buffer, b.byteOffset, b.length).getUint32(0, true);
+    this.sentOps.push(op);
     if (op === OPCODE_SUMMARIES_REQUEST) {
       const t = this.now();
       this.log.push('req:summaries');
@@ -468,6 +478,23 @@ describe('DoorSession (fake timers)', () => {
       expect(session.live).toBe(false);
     });
 
+    it('the engine\'s FRESH session ends by a release (the door had ended earlier by idle): the next door login still waits ACE_RELEASE_MS from that release (S4 review 2)', async () => {
+      const { inner, session } = setup();
+      await done(session.signIn(SIGN));
+      await vi.advanceTimersByTimeAsync(DOOR_IDLE_CAP_MS + 1000); // the door's own session ended by idle: its flags are clear, its end is old
+      expect(session.live).toBe(false);
+      const conn = session.connection!;
+      conn.connect('lanternrunner', 'pw-one'); // the engine logs in fresh on the shared connection
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(inner.connects).toHaveLength(2);
+      conn.releaseToDoor({ keep: false }); // the engine leaves: the session it had ends NOW
+      const left = inner.disconnectAt[inner.disconnectAt.length - 1];
+      await vi.advanceTimersByTimeAsync(200); // a click on "create" a moment later
+      expect(await done(session.create(createOpts('Soon')))).toMatchObject({ kind: 'created' });
+      expect(inner.connects).toHaveLength(3);
+      expect(inner.connects[2].at - left).toBeGreaterThanOrEqual(ACE_RELEASE_MS);
+    });
+
     it('while the engine owns the session the cap does not end it (S4: the engine plays on it)', async () => {
       const { inner, session, ends } = setup();
       await done(session.signIn(SIGN));
@@ -725,35 +752,62 @@ describe('the door on one session', () => {
     r.door.dispose();
   });
 
-  it('Play ends the door\'s session BEFORE the engine\'s login is released, and the release wait counts from that end', async () => {
-    const handoff = new FrontDoorHandoff({ setTimer: () => 0, clearTimer: () => undefined, perfNow: () => 0 });
+  /** What main.ts does at its connection site and its connect: the real tag on the URL, the DreamWeave engine's profile, then connect(). */
+  const engineConnect = (conn: ReturnType<FrontDoorHandoff['takeConnection']> & object, account = 'lanternrunner', secret = 'pw-one'): ConnectionEvent[] => { // privacy-scan: allow secret=pw-one
+    const seen: ConnectionEvent[] = [];
+    conn.on((e) => seen.push(e));
+    conn.setUrl(PreworldReporter.prototype.tagUrl.call({ trace: 'a1b2c3d4e5f60718' }, URL) as string);
+    const era = eraProfile(EOR_ERA_ID)!;
+    conn.loginProfile = new LoginCaseFallback(passwordCaseFor(era.login, dreamweaveWorld().emu)).profile(era.login);
+    conn.connect(account, secret);
+    return seen;
+  };
+  const enterWorldRequest = (guid: number): Uint8Array => { const w = new BinaryWriter(16); w.writeUInt32(GameMessageOpcode.CharacterEnterWorldRequest); w.writeUInt32(guid); return w.toBuffer(); };
+  /** A hand-off whose timers are recorded and whose waits fire at once (the wait lengths are what the tests read). */
+  const fastHandoff = () => {
+    const timers: number[] = [];
+    const handoff = new FrontDoorHandoff({ setTimer: (fn, ms) => { timers.push(ms); if (ms !== ENTER_TIMEOUT_MS) setTimeout(fn, 0); return 0; }, clearTimer: () => undefined, perfNow: () => 0 });
+    return { handoff, timers, waits: () => timers.filter((ms) => ms !== ENTER_TIMEOUT_MS) };
+  };
+
+  it('Play on a live session (S4): the engine\'s login is released at +0 ms, nothing is disconnected or connected, and the engine adopts the SAME session: the replay in order, then its EnterWorldRequest on the same inner connection', async () => {
+    const { handoff, waits } = fastHandoff();
     const r = await doorRig({ chars: [{ id: 1342177281, name: 'Aerin' }], handoff });
     handoff.attach(r.door);
     r.door.markFilesReady();
     await formSignIn(r);
     expect(r.session.live).toBe(true);
-    expect(r.inner.disconnects).toBe(0);
     r.ck.sleeps.length = 0;
 
-    const seen: { disconnects: number; sleeps: number[] } = { disconnects: -1, sleeps: [] };
-    const login = handoff.takeLogin()!; // the engine's runLauncher, parked on the door
     let released = false;
-    void login.then(() => { released = true; seen.disconnects = r.inner.disconnects; seen.sleeps = [...r.ck.sleeps]; });
+    const login = handoff.takeLogin()!;
+    void login.then(() => { released = true; });
     q<HTMLButtonElement>(r, '.dwfs-play').click();
-    await ticks(12);
-
-    // The door's session was already ended when the hand-off callback ran: CharacterLogOff + Disconnect went out first.
-    expect(r.plays).toEqual([{ guid: 1342177281, live: false, disconnects: 1 }]);
-    expect(r.inner.log.filter((x) => x === 'disconnect')).toHaveLength(1);
+    await ticks(2); // microtask-short: no timer, no sleep
     expect(released).toBe(true);
-    expect(seen.disconnects).toBe(1);
-    // ... and the engine's login was held for ACE_RELEASE_MS measured from that end (the door's idle(), handoff.deliver).
-    expect(seen.sleeps).toEqual([ACE_RELEASE_MS]);
-    expect(r.inner.connects).toHaveLength(1); // the door logged nobody in again
+    expect(waits()).toEqual([]); // the hand-off waited for nothing
+    expect(r.ck.sleeps).toEqual([]); // and neither did the door's idle()
+    expect(r.plays).toEqual([{ guid: 1342177281, live: true, disconnects: 0 }]); // the session was NOT ended for Play
+    expect(r.session.live).toBe(true);
+
+    // main.ts at its connection site and its connect
+    const conn = hookAdoptConnection(handoff)!;
+    expect(conn).toBe(r.session.connection);
+    const seen = engineConnect(conn);
+    await ticks(2);
+    expect(r.inner.connects).toHaveLength(1); // the sign-in's: Play logged nobody in
+    expect(r.inner.disconnects).toBe(0);
+    expect(seen.map((e) => e.type)).toEqual(['connected', 'serverReached', 'handshakeComplete', 'characterList']);
+    // handoff.characterList('connecting' -> 'enter') from the replayed list
+    const slots = parseCharacterList(seen[3].data as Uint8Array).characters.map((c) => ({ id: String(c.id), name: c.name, deleteTime: c.deleteTime }));
+    expect(handoff.characterList(slots, { resuming: false })).toMatchObject({ kind: 'enter', slot: { id: '1342177281' } });
+    // the engine's enter goes out on the same inner connection
+    conn.sendMessage(enterWorldRequest(1342177281));
+    expect(r.inner.sentOps).toContain(GameMessageOpcode.CharacterEnterWorldRequest);
     r.door.dispose();
   });
 
-  it('Play with files still downloading keeps the door\'s session until the hand-off actually happens', async () => {
+  it('Play with files still downloading keeps the door\'s session until the hand-off, and then hands it over live', async () => {
     const r = await doorRig({ chars: [{ id: 1342177281, name: 'Aerin' }], handoff: new FrontDoorHandoff({ setTimer: () => 0, clearTimer: () => undefined, perfNow: () => 0 }) });
     await formSignIn(r);
     q<HTMLButtonElement>(r, '.dwfs-play').click(); // files not ready: Play waits
@@ -763,24 +817,25 @@ describe('the door on one session', () => {
     expect(r.inner.disconnects).toBe(0);
     r.door.markFilesReady();
     await ticks(6);
-    expect(r.plays).toEqual([{ guid: 1342177281, live: false, disconnects: 1 }]);
+    expect(r.plays).toEqual([{ guid: 1342177281, live: true, disconnects: 0 }]);
+    expect(r.inner.disconnects).toBe(0);
     r.door.dispose();
   });
 
   describe('Play while the door is still working', () => {
     const handoffRig = async () => {
-      const handoff = new FrontDoorHandoff({ setTimer: () => 0, clearTimer: () => undefined, perfNow: () => 0 });
-      const r = await doorRig({ chars: [{ id: 1342177281, name: 'Aerin' }], handoff });
-      handoff.attach(r.door);
+      const f = fastHandoff();
+      const r = await doorRig({ chars: [{ id: 1342177281, name: 'Aerin' }], handoff: f.handoff });
+      f.handoff.attach(r.door);
       r.door.markFilesReady();
       await formSignIn(r);
-      return { r, handoff };
+      return { r, handoff: f.handoff, waits: f.waits };
     };
     /** True once `p` has settled (a promise nobody awaits must still end: no pending promise left behind). */
     const watch = (p: Promise<unknown>) => { const w = { settled: false }; void p.then(() => { w.settled = true; }, () => { w.settled = true; }); return w; };
 
-    it('(a) during a re-list sleeping in the summaries gap: no extra connect, no summaries sent after the end, the engine\'s login still goes after ACE_RELEASE_MS, nothing left pending', async () => {
-      const { r, handoff } = await handoffRig();
+    it('(a) during a re-list sleeping in the summaries gap: the re-list ends without asking anything, the session stays up and is adopted, no wait, nothing left pending', async () => {
+      const { r, handoff, waits } = await handoffRig();
       const asked = r.inner.summariesSeen.length + r.inner.summariesDropped;
       r.ck.hold(ACE_RELEASE_MS);
       const refreshed = watch(r.door.refresh());
@@ -791,21 +846,22 @@ describe('the door on one session', () => {
       const loginOut = watch(login);
       q<HTMLButtonElement>(r, '.dwfs-play').click();
       await ticks(12);
-      expect(r.plays).toEqual([{ guid: 1342177281, live: false, disconnects: 1 }]);
-      r.ck.releaseHeld(); // the gap sleep ends: the re-list must find a dead session and do nothing
+      expect(r.plays).toEqual([{ guid: 1342177281, live: true, disconnects: 0 }]);
+      r.ck.releaseHeld(); // the gap sleep ends: the re-list must find its work stale and do nothing
       await ticks(24);
       expect(refreshed.settled).toBe(true);
       expect(loginOut.settled).toBe(true);
-      expect(r.ck.sleeps.filter((ms) => ms >= ACE_RELEASE_MS)).toEqual([ACE_RELEASE_MS]); // one release wait for the engine's login
+      expect(waits()).toEqual([]);
       expect(r.inner.connects).toHaveLength(1);
-      expect(r.inner.summariesSeen.length + r.inner.summariesDropped).toBe(asked); // nothing was asked on the closed session
-      expect(r.inner.disconnects).toBe(1);
+      expect(r.inner.summariesSeen.length + r.inner.summariesDropped).toBe(asked); // nothing was asked beside the engine
+      expect(r.inner.disconnects).toBe(0);
+      expect(r.session.live).toBe(true);
       await r.door.idle();
       r.door.dispose();
     });
 
-    it('(b) with a create in flight: no extra connect, the create ends, the engine\'s login still goes after ACE_RELEASE_MS, nothing left pending', async () => {
-      const { r, handoff } = await handoffRig();
+    it('(b) with a create in flight: the create ends, the session stays up, the login is released at once, nothing left pending', async () => {
+      const { r, handoff, waits } = await handoffRig();
       r.inner.answerCreates = false; // the create is sent and never answered
       const creating = watch(r.session.create(createOpts('Slow')));
       await ticks(6);
@@ -818,14 +874,15 @@ describe('the door on one session', () => {
       await ticks(24);
       expect(creating.settled).toBe(true);
       expect(loginOut.settled).toBe(true);
-      expect(r.ck.sleeps).toContain(ACE_RELEASE_MS);
-      expect(r.plays).toEqual([{ guid: 1342177281, live: false, disconnects: 1 }]);
+      expect(waits()).toEqual([]);
+      expect(r.ck.sleeps).toEqual([]);
+      expect(r.plays).toEqual([{ guid: 1342177281, live: true, disconnects: 0 }]);
       expect(r.inner.connects).toHaveLength(1);
-      expect(r.session.live).toBe(false);
+      expect(r.session.live).toBe(true);
       r.door.dispose();
     });
 
-    it('(c) during a sign-in on a connection that never answers: no extra connect, the sign-in ends, the engine\'s login still goes after ACE_RELEASE_MS, nothing left pending', async () => {
+    it('(c) during a sign-in on a connection that never answers: that sign-in is closed, and the engine\'s login (a fresh one) still waits ACE_RELEASE_MS from that end', async () => {
       const { r, handoff } = await handoffRig();
       r.inner.emit({ type: 'disconnected', everOpened: true, deliberate: false }); // the session ends at the door ...
       await ticks(4);
@@ -848,22 +905,116 @@ describe('the door on one session', () => {
       expect(r.inner.disconnects).toBe(2); // the hung sign-in was closed too
       r.door.dispose();
     });
+  });
 
-    it('Play, then resume({ engineEnded: true }) and a refresh: exactly one new connect, and no listeners left on the connection beyond the ones a live session has', async () => {
-      const { r } = await handoffRig();
-      const liveListeners = r.inner.listeners.length;
-      q<HTMLButtonElement>(r, '.dwfs-play').click();
-      await ticks(12);
-      expect(r.session.live).toBe(false);
-      expect(r.inner.listeners.length).toBe(liveListeners); // the connection is the one thing kept: the same watcher, nothing added
-      r.door.resume({ notice: null, engineEnded: true });
-      await r.door.refresh();
-      await ticks(12);
-      expect(r.inner.connects).toHaveLength(2); // exactly one new connect
-      expect(r.session.live).toBe(true);
-      expect(r.inner.listeners.length).toBe(liveListeners);
-      r.door.dispose();
-    });
+  it('Play after the door\'s session ended (a drop at the door) still waits ACE_RELEASE_MS and forwards a REAL connect on the same connection', async () => {
+    const { handoff, waits } = fastHandoff();
+    const r = await doorRig({ chars: [{ id: 1342177281, name: 'Aerin' }], handoff });
+    handoff.attach(r.door);
+    r.door.markFilesReady();
+    await formSignIn(r);
+    r.inner.emit({ type: 'disconnected', everOpened: true, deliberate: false });
+    await ticks(4);
+    expect(r.session.live).toBe(false);
+    r.ck.sleeps.length = 0;
+    const login = handoff.takeLogin()!;
+    let released = false;
+    void login.then(() => { released = true; });
+    q<HTMLButtonElement>(r, '.dwfs-play').click();
+    await ticks(12);
+    expect(released).toBe(true);
+    expect(r.ck.sleeps).toContain(ACE_RELEASE_MS); // the door's idle(): the release counted from the end it saw
+    expect(waits()).toEqual([]); // the engine itself left nothing to wait for
+    const conn = hookAdoptConnection(handoff)!;
+    expect(conn).toBe(r.session.connection);
+    engineConnect(conn);
+    expect(r.inner.connects).toHaveLength(2); // a real login
+    expect(r.inner.connects[1].account).toBe('lanternrunner');
+    r.door.dispose();
+  });
+
+  it('leave -> releaseToDoor({keep:false}) -> the door; the next Play signs in fresh after ACE_RELEASE_MS and adopts the NEXT live session: one connection object throughout', async () => {
+    const { handoff, waits } = fastHandoff();
+    const r = await doorRig({ chars: [{ id: 1342177281, name: 'Aerin' }], handoff });
+    handoff.attach(r.door);
+    r.door.markFilesReady();
+    await formSignIn(r);
+    const conn0 = r.session.connection!;
+    expect(handoff.takeConnection()).toBe(conn0);
+
+    // Play 1: adopted.
+    const login1 = handoff.takeLogin()!;
+    q<HTMLButtonElement>(r, '.dwfs-play').click();
+    await login1;
+    engineConnect(hookAdoptConnection(handoff)!);
+    await ticks(2);
+    expect(r.inner.connects).toHaveLength(1);
+    expect(conn0.owner).toBe('engine');
+
+    // The leave main.ts makes (a failed enter, a logout in S4): the session ends, the door has it again.
+    expect(handoff.leaving(undefined, { noRelist: true }, 'exit_logoff')).toBe('door');
+    hookLeaveEnd(handoff, () => { throw new Error('the old disconnect path must not run with a door connection'); });
+    expect(r.inner.disconnects).toBe(1);
+    expect(conn0.owner).toBe('door');
+    expect(r.session.live).toBe(false); // the door's session object knows it ended
+
+    // runLauncher again: the door resumes on select; Play 2 (no automatic re-list: noRelist).
+    r.ck.sleeps.length = 0;
+    const login2 = handoff.takeLogin()!;
+    await ticks(2);
+    expect(r.door.state().view).toBe('character');
+    q<HTMLButtonElement>(r, '.dwfs-play').click();
+    await ticks(12);
+    await login2;
+    expect(r.ck.sleeps).toContain(ACE_RELEASE_MS); // the door's idle(): fresh login ahead, the end is stamped
+    expect(waits().some((ms) => ms > 0 && ms <= ACE_RELEASE_MS)).toBe(true); // and the hand-off's own wait after the leave
+    expect(handoff.takeConnection()).toBe(conn0);
+    const seen = engineConnect(handoff.takeConnection()!);
+    expect(r.inner.connects).toHaveLength(2); // a fresh login: the old session was ended
+    await ticks(2);
+    r.inner.login(); // ACE answers it
+    await ticks(2);
+    expect(seen.some((e) => e.type === 'characterList')).toBe(true);
+    expect(r.made()).toBe(1); // exactly one connection object across all of it
+    expect(r.session.connection).toBe(conn0);
+    r.door.dispose();
+  });
+
+  it('the re-list after a leave signs in fresh (after ACE_RELEASE_MS) on the same connection, and the NEXT Play adopts that session at +0 ms', async () => {
+    const { handoff, waits } = fastHandoff();
+    const r = await doorRig({ chars: [{ id: 1342177281, name: 'Aerin' }], handoff });
+    handoff.attach(r.door);
+    r.door.markFilesReady();
+    await formSignIn(r);
+    const conn0 = r.session.connection!;
+    const login1 = handoff.takeLogin()!;
+    q<HTMLButtonElement>(r, '.dwfs-play').click();
+    await login1;
+    engineConnect(hookAdoptConnection(handoff)!);
+    await ticks(2);
+    handoff.leaving(undefined, undefined, 'exit_logoff');
+    hookLeaveEnd(handoff, () => { throw new Error('unreachable'); });
+    r.ck.sleeps.length = 0;
+    void handoff.takeLogin(); // runLauncher: the door resumes and (its refresh delay passed at once) lists the account again
+    await ticks(24);
+    expect(r.inner.connects).toHaveLength(2); // the re-list's fresh sign-in
+    expect(r.ck.sleeps).toContain(ACE_RELEASE_MS);
+    expect(r.session.live).toBe(true);
+    expect(r.session.connection).toBe(conn0);
+
+    r.ck.sleeps.length = 0;
+    const waitsBefore = waits().length;
+    q<HTMLButtonElement>(r, '.dwfs-play').click();
+    await ticks(2);
+    // The leave stamped the release window a moment ago, but the session is live again: Play waits for nothing.
+    expect(waits()).toHaveLength(waitsBefore);
+    expect(r.ck.sleeps).toEqual([]);
+    const seen = engineConnect(handoff.takeConnection()!);
+    await ticks(2);
+    expect(r.inner.connects).toHaveLength(2); // adopted: no third login
+    expect(seen.map((e) => e.type)).toEqual(['connected', 'serverReached', 'handshakeComplete', 'characterList']);
+    expect(r.made()).toBe(1);
+    r.door.dispose();
   });
 
   it('signing out ends the session (CharacterLogOff + Disconnect) and a sign-in after it is a fresh connect', async () => {

@@ -24,6 +24,7 @@ import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
 import { setFrontDoorActive } from '../return/wiring.js';
 import { ACE_RELEASE_MS, type NoticeCause } from './handoff.js';
 import type { DoorSessionPort } from './doorSession.js';
+import type { DoorConnection } from './doorConnection.js';
 import { CREATOR_COPY } from '../onboarding/copy.js';
 import { notify as notifyTips } from '../tips/index.js';
 import { browserPollerDeps, createServerStatusPoller, type PollerDeps, type ServerStatus, type ServerStatusPoller } from './serverStatus.js';
@@ -85,6 +86,11 @@ export interface FrontDoor {
    * ago: one ACE session at a time, and never inside ACE's termination window. At once while the door's own session is live.
    */
   idle(): Promise<void>;
+  /**
+   * The door's one connection (S2 DoorConnection, built on the first sign-in; null before, and with no door session), which the
+   * hand-off gives to main.ts: the engine adopts it on Play instead of logging in again.
+   */
+  connection?(): DoorConnection | null;
   dispose(): void;
 }
 
@@ -129,8 +135,8 @@ export interface FrontDoorDeps {
   /**
    * S3: the door's one ACE session (doorSession.ts). With it, sign-in, create and re-list run on one live connection: the
    * release wait applies only before a FRESH login (never on a live session), idle() resolves at once while the session is
-   * live, an end the door did not ask for becomes the select screen's banner, and Play ends the session before the hand-off
-   * (S3-interim). Absent = the headless sessions of before, every one gated, exactly as it was.
+   * live, an end the door did not ask for becomes the select screen's banner, and Play leaves the session up for the engine to
+   * adopt (S4). Absent = the headless sessions of before, every one gated, exactly as it was.
    */
   doorSession?: DoorSessionPort;
 }
@@ -208,7 +214,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
   const idle = async (): Promise<void> => {
     for (;;) {
       if (busy.size) { await Promise.allSettled([...busy]); continue; }
-      if (doorSession?.live) return; // nothing is ending: the door's own session stays up (it is the one the engine will adopt, S4)
+      if (doorSession?.live) return; // nothing is ending: the door's own session stays up (it is the one the engine adopts)
       await released();
       if (!busy.size) return;
     }
@@ -242,13 +248,12 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
     account.signOut();
     store.update((s) => (s.filesPanel ? { ...s, filesPanel: false } : s));
   };
-  // S3-interim: removed by S4. Play ends the door's session before the hand-off, because the engine still logs in on its own
-  // connection (main.ts runLauncher) and a live door session would answer that login "account already logged on". The end is
-  // stamped, so idle() (handoff.ts deliver) waits ACE_RELEASE_MS from it; queued door work is dropped (it would sign in
-  // beside the engine). S4 replaces all of this with the engine adopting the live session.
-  const endSessionForPlay = (): void => {
+  // Play (S4): the engine adopts the door's live session (doorConnection.ts), so nothing ends here. Door work still queued is
+  // dropped (it would run a re-list or a create on the session beside the engine), a core still running is ended, and the
+  // session stays up (`live` too), so idle() resolves at once and the hand-off waits for nothing.
+  const yieldForPlay = (): void => {
     epoch++; pendingRefresh = null;
-    if (doorSession?.signOut()) lastSessionEndedAt = clock.now();
+    if (doorSession?.yieldToEngine?.()) lastSessionEndedAt = clock.now(); // a sign-in still under way was closed: the release wait counts from it
   };
   /** The text the door's session left as the select screen's banner (an end it did not ask for), while it is still showing. */
   let doorBanner: string | null = null;
@@ -301,7 +306,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
     }
     store.update((x) => ({ ...x, play: { guid, phase: 'handed' } })); // before the callback: a second Play cannot fire it twice
     try {
-      if (deps.onPlay) endSessionForPlay(); // S3-interim: removed by S4
+      if (deps.onPlay) yieldForPlay();
       deps.onPlay?.(slot, store.get().session ?? s.session);
     } catch (e) {
       console.error('[DreamWeave] the play hand-off threw', e);
