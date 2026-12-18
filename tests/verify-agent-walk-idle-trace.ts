@@ -23,6 +23,7 @@ describe('the walk idle trace', () => {
   });
   afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
   const idleLines = (): Array<{ t: number; text: string }> => lines.filter((l) => /walk idle:/.test(l.text));
+  const waitLines = (): Array<{ t: number; text: string }> => lines.filter((l) => /walk (idle|waiting):/.test(l.text));
 
   /** A wall across the way with a gap far off: the straight walk is blocked at once, so a search starts at the first plan. */
   function blockedWalk(): void {
@@ -73,5 +74,17 @@ describe('the walk idle trace', () => {
     const r = await p;
     expect(r.ok, lines.map((l) => l.text).join('\n')).toBe(true);
     expect(idleLines()).toEqual([]);
+  });
+
+  it('a follow standing beside a still leader for 10 s says nothing (an expected wait, not an idle walk)', async () => {
+    host.me.x = 60; host.me.y = 20;
+    host.add({ guid: 0x8000004b, name: 'Claude Arcanist', itemType: 0x10, x: 60, y: 22 });
+    const p = api.follow('Claude Arcanist', { within: 4, durationMs: 10_000 });
+    run(api, host, 10_000);
+    run(api, host, 1_000);
+    const r = await p;
+    expect(r.ok, lines.map((l) => l.text).join('\n')).toBe(true);
+    // Beside the leader the whole time (the body never moved): no `idle:` or `waiting:` line of any gate, unnamed included.
+    expect(waitLines(), lines.map((l) => l.text).join('\n')).toEqual([]);
   });
 });

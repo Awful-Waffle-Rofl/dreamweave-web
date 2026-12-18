@@ -12141,25 +12141,37 @@ export class AgentApi {
       return Math.hypot(g.x - m.g.x, g.y - m.g.y) <= within && (g.z === undefined || Math.abs(m.s.z - g.z) < AgentApi.FLOOR_APART_M);
     };
     // The gate a walk step returned at with nothing done, for the `idle:` trace (idleCheck): named at the waits that can repeat across ticks;
-    // any other null return is an "unnamed" gate, reported only when the body has also stood still.
+    // any other null return is an "unnamed" gate, reported only when the body has also stood still. A gate where the body is moving anyway
+    // (airborne, falling, the server walking it) is a `waiting:` line, not an `idle:` one. An EXPECTED wait (a follow standing beside its
+    // leader, or waiting out the leader's absence) says nothing until it outlasts `expectedMs` (Infinity: never).
     let idleGate = '';
     let idleDetail = '';
-    const idle = (gate: string, detail = ''): null => { idleGate = gate; idleDetail = detail; return null; };
-    const idleState: { gate: string; since: number; at: { x: number; y: number } | null; last: Map<string, number> } = { gate: '', since: 0, at: null, last: new Map() };
+    let idleMoving = false;
+    let idleExpectedMs = -1;
+    const idle = (gate: string, detail = '', o: { moving?: boolean; expectedMs?: number } = {}): null => {
+      idleGate = gate; idleDetail = detail; idleMoving = !!o.moving; idleExpectedMs = o.expectedMs ?? -1;
+      return null;
+    };
+    // since: when the current run of null steps began (-1: none); reset only by a step that did something, or an unnamed run that moved.
+    const idleState: { since: number; at: { x: number; y: number } | null; last: Map<string, number> } = { since: -1, at: null, last: new Map() };
     const idleCheck = (now: number, r: AgentResult | null): void => {
-      if (r !== null) { idleState.gate = ''; return; }
-      const me = this.liveMe();
+      if (r !== null || idleExpectedMs === Infinity) { idleState.since = -1; idleState.at = null; return; }
+      if (idleState.since < 0) idleState.since = now;
       const gate = idleGate || 'unnamed';
-      const at = me ? { x: me.g.x, y: me.g.y } : null;
-      if (gate !== idleState.gate) { idleState.gate = gate; idleState.since = now; idleState.at = at; return; }
       // An unnamed null is how a walk that is walking returns every tick: only a body that has stood still counts.
-      if (gate === 'unnamed' && at && idleState.at && Math.hypot(at.x - idleState.at.x, at.y - idleState.at.y) >= 0.3) { idleState.since = now; idleState.at = at; return; }
-      if (now - idleState.since < AgentApi.IDLE_TRACE_AFTER_MS) return;
+      if (gate === 'unnamed') {
+        const me = this.liveMe();
+        const at = me ? { x: me.g.x, y: me.g.y } : null;
+        if (!idleState.at) idleState.at = at;
+        else if (at && Math.hypot(at.x - idleState.at.x, at.y - idleState.at.y) >= 0.3) { idleState.since = now; idleState.at = at; return; }
+      }
+      if (now - idleState.since < AgentApi.IDLE_TRACE_AFTER_MS + Math.max(0, idleExpectedMs)) return;
       if (now - (idleState.last.get(gate) ?? -Infinity) < AgentApi.IDLE_TRACE_EVERY_MS) return;
       idleState.last.set(gate, now);
       const sr = search as PathSearch | null;
-      const live = sr ? `; a search is live: ${sr.progress.expanded} point(s) expanded, ${sr.progress.open} open, ${sr.hasJumps ? 'with' : 'no'} jumps, tier ${tier}, ${((now - timedAt) / 1000).toFixed(1)} s old` : '; no search';
-      this.trace(`walk idle: ${gate}${idleDetail ? ` (${idleDetail})` : ''} for ${((now - idleState.since) / 1000).toFixed(1)} s${live}; ${legs.length} leg(s), ${route.length} doorway(s)${doorDetour ? ', door detour' : ''}${directWide ? ', straight wide' : ''}${now < dodgeUntil ? `, dodge ${((dodgeUntil - now) / 1000).toFixed(1)} s more` : ''}${replanAfterDoor ? ', waiting on a door Use' : ''}${jumping ? `, jump ${jumping.phase}` : ''}`);
+      const age = sr === timed ? `${((now - timedAt) / 1000).toFixed(1)} s old` : 'not stepped yet';
+      const live = sr ? `; a search is live: ${sr.progress.expanded} point(s) expanded, ${sr.progress.open} open, ${sr.hasJumps ? 'with' : 'no'} jumps, tier ${tier}, ${age}` : '; no search';
+      this.trace(`walk ${idleMoving ? 'waiting' : 'idle'}: ${gate}${idleDetail ? ` (${idleDetail})` : ''} for ${((now - idleState.since) / 1000).toFixed(1)} s${live}; ${legs.length} leg(s), ${route.length} doorway(s)${doorDetour ? ', door detour' : ''}${directWide ? ', straight wide' : ''}${now < dodgeUntil ? `, dodge ${((dodgeUntil - now) / 1000).toFixed(1)} s more` : ''}${replanAfterDoor ? ', waiting on a door Use' : ''}${jumping ? `, jump ${jumping.phase}` : ''}`);
     };
     const walkStep = (now: number): AgentResult | null => {
       refreshTargetReach();
@@ -12236,7 +12248,7 @@ export class AgentApi {
             if (portal) return { ok: false, message: `stopped following: ${name} went out of sight beside ${portal.name} #${portal.guid.toString(16)} (${where(portal.g)}): they most likely went through it. ac_use it to follow, or ask them where they are${featText()}` };
             return { ok: false, message: `stopped following: ${name} went out of sight${last ? `, last seen ${where(last)}` : ''} (a portal, a recall, or too far off): ask them where they are${featText()}` };
           }
-          return null;
+          return idle('follow: leader out of sight', '', { expectedMs: AgentApi.FOLLOW_LOST_MS });
         }
         leaderLostAt = 0;
         if (lo.cell) leaderSeen = toGlobal(lo.cell, lo.x, lo.y);
@@ -12780,7 +12792,7 @@ export class AgentApi {
           credit += now - lastTick;
           lastTick = now;
           best = Infinity; bestAt = now; stalls = 0;
-          return null;
+          return idle('follow: beside the leader', '', { expectedMs: Infinity });
         }
         if (standing) { standing = false; prev = null; plan(); best = Infinity; bestAt = now; }
         besideSince = 0;
@@ -12877,7 +12889,7 @@ export class AgentApi {
         // After a drop or jump, stand a moment first: a landing on an edge slides off (the dam pylons, 2026-10-11).
         if ((feats.drops.length || feats.jumps) && !settleAt) { release(); settleAt = { until: now + AgentApi.LANDING_SETTLE_MS, z: me.s.z }; return null; }
         if (settleAt && now < settleAt.until) return idle('landing settle');
-        if (fallFrom !== null) return idle('falling'); // still falling
+        if (fallFrom !== null) return idle('falling', '', { moving: true }); // still falling
         // A rolling arrival leaves the keys held for the next leg (tick() lets go after ROLL_HOLD_MS if none takes over).
         if (rolls) { this.rollHold = { until: now + ROLL_HOLD_MS }; this.trace(`walk: rolling arrival, reach ${arriveWithin.toFixed(1)} m (run ${rollSpeed.toFixed(1)} m/s)`); } else release();
         // A player the client has let go (not placed lately, and not beside you on your floor) is only where they were:
@@ -13026,7 +13038,7 @@ export class AgentApi {
           jumping = { spec, phase: 'air', until: now + Math.max(120, spec.holdMs) + Math.max(spec.flight * 1000 + 700, (spec.settle ?? 0) * 1000 + 300) };
           return null;
         }
-        if (now < j.until) return idle(`jump ${j.phase}`);
+        if (now < j.until) return idle(`jump ${j.phase}`, '', { moving: true });
         // Landed (or not where it should have): on with the legs, else plan again from here.
         jumping = null;
         prev = null;
@@ -13133,7 +13145,7 @@ export class AgentApi {
           const dz = used.z - me.s.z;
           const gp = toGlobal(used.cell, used.x, used.y);
           const near = Math.hypot(gp.x - me.g.x, gp.y - me.g.y) <= AgentApi.DOOR_USE_REACH_M && Math.abs(dz) < AgentApi.DOOR_STOREY_M;
-          if (near && now - doorUsedAt < AgentApi.SERVER_MOVETO_MS) return idle('door Use, server walking to it');
+          if (near && now - doorUsedAt < AgentApi.SERVER_MOVETO_MS) return idle('door Use, server walking to it', '', { moving: true });
           if (!near) {
             replanAfterDoor = false;
             doorUses.set(used.guid, Math.max(0, (doorUses.get(used.guid) ?? 1) - 1));
@@ -13726,7 +13738,7 @@ export class AgentApi {
       if (this.steerTurns && needsStandTurn((me.s.cell & 0xffff) >= 0x100, steered.before, steered.remaining, wasRunning)) {
         this.key('KeyW', false);
         best = Infinity; bestAt = now;
-        return null;
+        return idle('turning on the spot', '', { moving: true });
       }
       // Never into a portal the walk wasn't sent to (portalGuard): within a portal's disk and heading nearer it, let go
       // and plan again from here (the planner's probe only leads out of a disk); its disk on the next metres ahead, walk.
@@ -13982,7 +13994,7 @@ export class AgentApi {
     this.rollHold = null;
     this.steerAt = null;
     return this.startTask(label, (now) => {
-      idleGate = ''; idleDetail = '';
+      idleGate = ''; idleDetail = ''; idleMoving = false; idleExpectedMs = -1;
       const r = walkMemo.step(() => walkStep(now));
       idleCheck(now, r);
       return r && !r.lostFellow && !r.rejoinFellow ? { ...after(r), afterApplied: true } : r;
