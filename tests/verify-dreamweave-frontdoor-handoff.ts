@@ -12,7 +12,7 @@ import { loadDomWindow } from './_harness/dom.js';
 import type { HeadlessListOptions, ListOutcome } from '../packages/renderer/src/dreamweave/onboarding/headlessSession.js';
 import { createFrontDoor, SESSION_WATCHDOG_MS, type FrontDoor } from '../packages/renderer/src/dreamweave/frontdoor/frontDoor.js';
 import {
-  ACE_RELEASE_MS, FrontDoorHandoff, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor, doorBannerText, hookLeaveMayReload, makeDoorLossSteps, routeLossToDoor, REFRESH_DELAY_MS,
+  ACE_RELEASE_MS, FrontDoorHandoff, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor, hookProgressEvent, doorBannerText, hookLeaveMayReload, makeDoorLossSteps, routeLossToDoor, REFRESH_DELAY_MS,
   type EngineSlot, type HandoffDoor, type HandoffLogin, type LeaveOptions,
 } from '../packages/renderer/src/dreamweave/frontdoor/handoff.js';
 import { PROXY_REFUSED_HINT, DAT_MISMATCH_HINT } from '../packages/renderer/src/session/AccountBoot.js';
@@ -1036,5 +1036,12 @@ describe('the lost-connection banner turns into "The server is back" when the se
     r.status.server = 'online';
     await r.clock.advance(STATUS_RETRY_MS);
     expect(r.door.state().session).toBeNull();
+  });
+});
+
+describe('hookProgressEvent', () => {
+  it('a stale-session login retry is enter progress; other hook events are not', () => {
+    expect(hookProgressEvent('loginRetry')).toBe(true);
+    for (const type of ['error', 'characterList', 'disconnected', 'serverReached', '']) expect(hookProgressEvent(type)).toBe(false);
   });
 });

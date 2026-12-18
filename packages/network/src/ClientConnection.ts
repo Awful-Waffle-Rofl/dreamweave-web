@@ -852,6 +852,10 @@ export class ClientConnection {
   connect(account: string, password: string): void {
     this.lastAccount = account;
     this.lastPassword = password;
+    // A page-initiated attempt gets a fresh stale-session retry budget. The
+    // retry timer calls doConnect() directly, so its own cap still holds.
+    this.loginRejectRetryAttempts = 0;
+    if (this.loginRejectRetryTimer) { clearTimeout(this.loginRejectRetryTimer); this.loginRejectRetryTimer = null; }
     this.doConnect(account, password);
   }
 
@@ -1014,7 +1018,11 @@ export class ClientConnection {
     };
 
     socket.onerror = () => {
-      if (this.ws === socket) this.stopOpenTimeout();
+      // A socket we already left (replaced by a newer connect, or closed by
+      // disconnect() while CONNECTING) still fires onerror; it is not a failure
+      // of the current attempt.
+      if (this.ws !== socket) return;
+      this.stopOpenTimeout();
       if (!this.wsEverOpened) {
         console.warn(`[AC:NET] Bridge not reachable at ${this.url} — start: npx tsx services/ws-tcp-bridge/src/bridge.ts`);
         // CORE.17.k.b — the browser client's local socket layer could not be
@@ -1307,8 +1315,11 @@ export class ClientConnection {
       this.sendCharacterLogOff();
       // Send disconnect packet
       this.sendPacket(PacketHeaderFlags.Disconnect, new Uint8Array(0));
-      this.ws.close();
+      // Leave first, then close: a close of a CONNECTING socket fires onerror before onclose, and
+      // onerror must see a socket that is no longer current (the onclose still reports 'disconnected').
+      const socket = this.ws;
       this.ws = null;
+      socket.close();
     }
   }
 

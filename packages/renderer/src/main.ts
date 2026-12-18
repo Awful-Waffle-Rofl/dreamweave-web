@@ -220,7 +220,7 @@ import { UnreachedFlood, createDungeonCameraCell } from './dreamweave/perf/unrea
 import { perfViewChatHandled, readCaptureState } from './dreamweave/perf/scenarioCapture.js';
 import { applyStaffFlagsFromDesc, clearStaffFlags } from './dreamweave/staffFlags.js';
 import { installHudPrewarm } from './dreamweave/perf/HudPrewarm.js';
-import { HANDOFF_COPY, frontDoorHandoff, type LeaveOptions, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor, hookLeaveMayReload, makeDoorLossSteps, routeLossToDoor } from './dreamweave/frontdoor/handoff.js';
+import { HANDOFF_COPY, frontDoorHandoff, type LeaveOptions, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor, hookProgressEvent, hookLeaveMayReload, makeDoorLossSteps, routeLossToDoor } from './dreamweave/frontdoor/handoff.js';
 import { returnFilesReady, returnHideBanner, returnLauncherShown, returnLoginAccepted, returnLoginFailed, returnPrefillAccount, returnRefreshBanner, returnTakeAutoLogin } from './dreamweave/return/wiring.js';
 import { AgentApi, agentApiEnabled, agentStopMovingNeeded, automationUiEnabled, doorFacing, fixtureReach, parseMapCoords, toGlobal as agentToGlobal, yawToCompass, type AgentHost, type AgentHostObject, type AgentPlacementSent } from './agent/AgentApi.js';
 import { createHostAttack } from './agent/hostAttack.js';
@@ -9725,6 +9725,8 @@ async function main() {
   };
   /** Set by Options → Exit Game in the world: the CharacterLogOff ack goes to the launcher. */
   let exitToLauncherAfterLogOff = false;
+  /** leaveForLauncher's runLauncher failed once and was routed back through itself; a second failure stops there. */
+  let leaveRecoveryTried = false;
   /**
    * Leave this world for the launcher (server selection): the char-select
    * World box, the char-select EXIT epilogue and Options → Exit Game (after
@@ -9767,6 +9769,7 @@ async function main() {
     // An in-world loss on the door route reloads nothing here (handoff.ts hookLeaveMayReload).
     if (hookLeaveMayReload(doorTakesOver, opts) && reloadIfUpdatePending()) return;
     void runLauncher().then(() => {
+      leaveRecoveryTried = false;
       aceConnection.setUrl(preworldReporter?.tagUrl(connectUrl) ?? connectUrl);
       syncLoginProfile();
       exposeDebugGlobal('__aceAccount', aceAccount);
@@ -9775,6 +9778,17 @@ async function main() {
       setTimeout(() => {
         aceConnection.connect(aceAccount, acePassword);
       }, 750);
+    }).catch((err: unknown) => {
+      // A throw here would leave the screen on "Entering Dereth..." forever. Route back to the door once; a second
+      // failure (the route itself throwing) is logged and shown, never recursed into.
+      console.error('[AC] runLauncher failed while leaving for the launcher:', err);
+      const message = `Could not return to the launcher: ${err instanceof Error ? err.message : String(err)}`;
+      if (!leaveRecoveryTried) {
+        leaveRecoveryTried = true;
+        leaveForLauncher('refused', message);
+      } else {
+        gameUI.showRefusalDialog(message);
+      }
     });
     // runLauncher drew the launcher synchronously (LauncherScreen.build → prepareScreen,
     // which closes every dialog): the refusal goes on top of it.
@@ -21072,6 +21086,7 @@ async function main() {
           // MAX_LOGIN_REJECT_RETRIES). CORE.17.k.b: the wait is carried by the
           // connecting screen's Please Wait dialog, never chat; a wait that can
           // run minutes says what it is waiting for under Please Wait.
+          if (hookProgressEvent('loginRetry')) frontDoorHandoff.progress(); // DreamWeave front door: a login retry is progress (handoff.ts)
           const a = event.reconnectAttempt ?? 0;
           const m = event.reconnectMax ?? 0;
           const s = event.reconnectDelaySec ?? 0;
