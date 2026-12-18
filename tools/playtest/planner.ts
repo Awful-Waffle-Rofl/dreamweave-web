@@ -250,16 +250,20 @@ export function isCorpseDrop(pb: Playbook, s: ItemSource): boolean {
   return aceCorpseCreateRow(s.destination) && pb.weenies?.[String(s.source)]?.type === CREATURE_WEENIE_TYPE;
 }
 
-/** The weenie type of a Chest (ACE `WeenieType.Chest`): a generated item from one is behind a lock or a roll, not a sure ground pickup. */
-export const CHEST_WEENIE_TYPE = 20;
+/**
+ * The generator weenie types whose spawn is a plain ground item a player can pick up: 1 (ACE `WeenieType.Generic`, the item and mix generators). Every other
+ * type in the playbook is not: 20 (Chest) is behind a lock or a roll, 21 (Container: corpses, packs, shelves, the Pool of Lethe) holds the item inside,
+ * and 10 (Creature: the Reward Giver and Exit Controller devices) hands it out by script. An untyped generator is not sure either.
+ */
+export const GROUND_GENERATOR_TYPES: ReadonlySet<number> = new Set([1]);
 
-/** A generated item is a sure ground pickup only when its generator is typed in the playbook and is not a Chest. An untyped generator is not sure. */
+/** A generated item is a sure ground pickup only when its generator's type is in GROUND_GENERATOR_TYPES. */
 function sureGenerator(pb: Playbook, generator: unknown): boolean {
   const t = pb.weenies?.[String(generator)]?.type;
-  return t !== undefined && t !== CHEST_WEENIE_TYPE;
+  return t !== undefined && GROUND_GENERATOR_TYPES.has(t);
 }
 
-/** True when the playbook lists a SURE ground source for item `wcid`: a placed item, or a generated one from a generator typed and not a Chest. */
+/** True when the playbook lists a SURE ground source for item `wcid`: a placed item, or a generated one from a Generic-typed generator. */
 export function hasSureGround(pb: Playbook, wcid: number): boolean {
   return (pb.items?.[String(wcid)] ?? []).some((s) => s.kind === 'placed' || (s.kind === 'generated' && sureGenerator(pb, s.source)));
 }
@@ -596,7 +600,7 @@ interface Acquired {
 /**
  * Strict: plan getting `n` of item `wcid` into the pack by a path a player can take. In order:
  *  1. the pack already holds it (the setup or an earlier step): nothing to do;
- *  2. a `create` source from a creature whose destination is 8, 9 or 10, or any other destination ACE puts on a corpse (a Contain bit) when the source is a Creature (`isCorpseDrop`) and a ground source does not beat it (a Contain-only row, which drops on every kill, yields only to a placed source or a generated one whose generator is not a Chest; a rolled Treasure row yields to any ground source): walk to the creature, `fightLoot` (cap `lootCap(chance)`); with two or more different
+ *  2. a `create` source from a creature whose destination is 8, 9 or 10, or any other destination ACE puts on a corpse (a Contain bit) when the source is a Creature (`isCorpseDrop`) and a ground source does not beat it (a Contain-only row, which drops on every kill, yields, like a rolled Treasure row, only to a SURE ground source: a placed one, or a generated one from a Generic-typed generator): walk to the creature, `fightLoot` (cap `lootCap(chance)`); with two or more different
  *     such creatures ONE `navto npc W1,W2,..` lets the server pick the closest by route, and the `fightLoot` carries `candidates` (resolved at run time);
  *  3. a placed or generated source: walk to the item and pick it up;
  *  4. a `give:<npc>` source: only usable when the item is already held (rule 1), so it is a gap here;
@@ -612,8 +616,8 @@ function acquire(ctx: Ctx, wcid: number, n = 1): Acquired {
   // The historic destinations (8, 9, 10) beat a placed or generated source, as ever. A Contain-only create row from a Creature is a drop only when nothing
   // better is known: a ground source is walked and picked up, which is the plan that already worked before these rows counted.
   // A non-historic drop row (Contain-only rows drop on every kill; Treasure rows are rolled) yields only to a ground source that is a sure pickup: a placed
-  // item, or a generated one whose generator the playbook types as something other than a Chest. An UNTYPED generator is not sure: the playbook omits
-  // generator types it does not know, and some of those are chests, so the kill stays the plan.
+  // item, or a generated one whose generator is typed Generic (GROUND_GENERATOR_TYPES). A Chest, a Container, a Creature-typed device or an untyped
+  // generator is not sure (the item is locked, held inside something, scripted or of unknown kind), so the kill stays the plan.
   const historic = sources.filter((s) => s.kind === 'create' && typeof s.source === 'number' && typeof s.destination === 'number' && CORPSE_DESTINATIONS.has(s.destination));
   const sureGround = hasSureGround(ctx.pb, wcid);
   const drops = historic.length > 0 ? historic : sources.filter((s) => isCorpseDrop(ctx.pb, s) && !sureGround);
@@ -801,15 +805,20 @@ function leafBetter(pb: Playbook, l: Leaf, best: Leaf): boolean {
 
 /**
  * Equal-rank tie-break: a leaf that spends an item already held beats one that does not; then an ITEM route with no `fightLoot` (the pack already holds what it
- * needs, or it picks the item up from the ground) beats one that kills for a drop. A `Use` / `walkUse` writer is not an item route: it stamps whatever its
+ * hands in, or it picks the item up from a sure ground source) beats one that kills for a drop. A `Use` / `walkUse` writer is not an item route: it stamps whatever its
  * emote stamps, so it never wins a tie on being kill-free, and a kill never loses one to it either (first of equals).
  */
 function tieBetter(pb: Playbook, l: Leaf, best: Leaf): boolean {
   const spends = (x: Leaf): boolean => x.effects.some((e) => e.kind === 'item' && e.spend === true);
   if (spends(l) !== spends(best)) return spends(l);
   const kills = (x: Leaf): boolean => x.actions.some((a) => a.kind === 'fightLoot');
-  // A pickup counts only from a sure ground source: an untyped generator may be a chest, and the kill it would replace is the known route.
-  const itemRoute = (x: Leaf): boolean => !kills(x) && (x.actions.length === 0 || x.actions.some((a) => a.kind === 'agent' && a.op === 'pickUp' && typeof a.target.wcid === 'number' && hasSureGround(pb, a.target.wcid)));
+  // An item route hands in or picks up an item, with no kill: the pack holds it already (no actions, or a give of it: a Refuse writer's held item leaves no
+  // `spend` effect, since the NPC returns it), or a pickup from a SURE ground source. A pickup from an untyped or non-ground generator is not one: it may be
+  // a chest, and the kill it would replace is the known route. A leaf that only talks to an NPC (`walkUse`, `useItem`) is not one.
+  const pickUps = (x: Leaf) => x.actions.filter((a) => a.kind === 'agent' && a.op === 'pickUp');
+  const sure = (a: Action): boolean => a.kind === 'agent' && 'target' in a && hasSureGround(pb, a.target.wcid);
+  const itemRoute = (x: Leaf): boolean => !kills(x) && pickUps(x).every(sure)
+    && (x.actions.length === 0 || pickUps(x).length > 0 || x.actions.some((a) => a.kind === 'agent' && a.op === 'give'));
   if (kills(best) && itemRoute(l)) return true;
   return false;
 }

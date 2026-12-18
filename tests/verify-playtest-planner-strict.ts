@@ -236,8 +236,8 @@ describe('strict acquire', () => {
         expect(kills(run(killFirst, gen)), `kill first, ${gen?.name ?? 'untyped'}`).toBe(true);
         expect(kills(run([...killFirst].reverse(), gen)), `pickup first, ${gen?.name ?? 'untyped'}`).toBe(false);
       }
-      // A typed non-chest generator is a sure pickup: it wins either way.
-      const typed = { type: 1, name: 'Spawner' };
+      // A Generic (type 1) generator is a sure pickup: it wins either way.
+      const typed = { type: 1, name: 'Item Food Generator' };
       expect(kills(run(killFirst, typed))).toBe(false);
       expect(kills(run([...killFirst].reverse(), typed))).toBe(false);
       // The same through the stamp route pick: two Give writers, one needing a kill, one a generated item.
@@ -253,6 +253,16 @@ describe('strict acquire', () => {
       const weenies = { ...CREATURE, '602': { type: 10, name: 'Other' } };
       const st = planS(pbOf([step('a', { anyOf: [{ hasItem: 702 }, { hasItem: 700 }] })], { items, weenies })).steps[0];
       expect(st.actions).toContainEqual({ kind: 'fightLoot', creature: 602, item: 702, cap: 3 });
+    });
+
+    it('a stamp with two Refuse writers uses the one whose item is already held (a Refuse leaves no spend effect) over a kill', () => {
+      const writers = { s: [writer(600, 'Refuse', 700), writer(600, 'Refuse', 701)] };
+      const items = { '700': [create(601, 1, 1)], '701': [create(601, 1, 1)] };
+      const held = planS(pbOf([step('a', { stamp: 'S' })], { writers, items, weenies: CREATURE, requires: [{ hasItem: 701 }] })).steps[0];
+      expect(kills(held)).toBe(false);
+      expect(held.actions.map(describeAction).some((l) => l.includes('give 701'))).toBe(true);
+      // Nothing held: the first writer, as before.
+      expect(planS(pbOf([step('a', { stamp: 'S' })], { writers, items, weenies: CREATURE })).steps[0].actions).toContainEqual({ kind: 'fightLoot', creature: 601, item: 700, cap: 3 });
     });
 
     it('a stamp with two Give writers, neither killing, uses the one whose item is already held over a pickup', () => {
@@ -319,22 +329,26 @@ describe('strict acquire', () => {
       expect(withGround(9).actions.some((a) => a.kind === 'fightLoot')).toBe(true);
     });
 
-    it('a drop row yields only to a SURE ground pickup: a placed item, or a generated one whose generator is typed and not a Chest', () => {
+    it('a drop row yields only to a SURE ground pickup: a placed item, or a generated one from a Generic (type 1) generator', () => {
       const gen = (source: number): ItemSource => ({ kind: 'generated', source });
       const run = (dest: number, generator: { type: number; name: string | null } | undefined, ground: ItemSource = gen(900)) =>
         planS(pbOf([step('a', { hasItem: 700 })], { items: { '700': [ground, create(601, dest, 1)] }, weenies: { ...CREATURE, ...(generator ? { '900': generator } : {}) } })).steps[0];
       const kills = (st: PlannedStep): boolean => st.actions.some((a) => a.kind === 'fightLoot');
       const PICKUP = ['shard navto item 700', 'agent travel (600000ms)', 'agent pickUp 700'];
-      // A chest generator, or one the playbook does not type at all (some of those are chests): the kill stays the plan, for a Contain-only row and a rolled one.
+      // A Chest (20), a Container (21: a corpse, pack or shelf the item sits inside), a Creature-typed device (10: a Reward Giver), any other type, or a
+      // generator the playbook does not type at all: the kill stays the plan, for a Contain-only row and a rolled one.
+      const NOT_SURE: Array<[string, { type: number; name: string | null } | undefined]> = [
+        ['chest', { type: 20, name: 'Chest' }], ['container', { type: 21, name: 'Corpse of Abmim ibn Ibsar' }], ['creature device', { type: 10, name: 'Strange Device 4 Reward Giver' }],
+        ['other type', { type: 5, name: 'Other' }], ['untyped', undefined],
+      ];
       for (const dest of [1, 3, 12]) {
-        expect(lines(run(dest, { type: 20, name: 'Chest' })), `chest, dest ${dest}`).toEqual(['shard navto npc 601', 'agent travel (600000ms)', 'fightLoot 601 for 700 (cap 3)']);
-        expect(kills(run(dest, undefined)), `untyped, dest ${dest}`).toBe(true);
+        for (const [what, generator] of NOT_SURE) expect(lines(run(dest, generator)), `${what}, dest ${dest}`).toEqual(['shard navto npc 601', 'agent travel (600000ms)', 'fightLoot 601 for 700 (cap 3)']);
       }
       // dest 9 beats any ground source, as it always did.
       expect(kills(run(9, undefined))).toBe(true);
-      // A typed non-chest generator, or a placed item, is a sure pickup that keeps the yield.
+      // A Generic generator, or a placed item, is a sure pickup that keeps the yield.
       for (const dest of [1, 3, 12]) {
-        expect(lines(run(dest, { type: 1, name: 'Spawner' })), `typed, dest ${dest}`).toEqual(PICKUP);
+        expect(lines(run(dest, { type: 1, name: 'Item Food Generator' })), `generic, dest ${dest}`).toEqual(PICKUP);
         expect(lines(run(dest, undefined, { kind: 'placed', landblock: '0x1' })), `placed, dest ${dest}`).toEqual(PICKUP);
       }
     });
