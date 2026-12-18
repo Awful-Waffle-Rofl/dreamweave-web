@@ -133,12 +133,12 @@ export function travelOutput(raw: unknown): ToolOutput {
 
 /** The page's `autoplay` answer (dreamweave/autoplay/agentAutoplay.ts AgentAutoplayResult) as a tool output: the message, with the stop reason and the target-died count in `data`. */
 export function autoplayOutput(raw: unknown): ToolOutput {
-  const o = raw as { ok?: unknown; stopReason?: unknown; targetDied?: unknown; blows?: unknown; held?: unknown; message?: unknown } | null;
+  const o = raw as { ok?: unknown; stopReason?: unknown; targetDied?: unknown; blows?: unknown; held?: unknown; unsupported?: unknown; message?: unknown } | null;
   if (o && typeof o.ok === 'boolean') {
     const stopReason = typeof o.stopReason === 'string' ? o.stopReason : undefined;
     const targetDied = typeof o.targetDied === 'number' ? o.targetDied : undefined;
     const blows = typeof o.blows === 'number' ? o.blows : undefined;
-    return { text: typeof o.message === 'string' ? o.message : o.ok ? 'ok' : 'failed', isError: !o.ok, data: { ok: o.ok, ...(stopReason !== undefined ? { stopReason } : {}), ...(targetDied !== undefined ? { targetDied } : {}), ...(blows !== undefined ? { blows } : {}), ...(typeof o.held === 'boolean' ? { held: o.held } : {}) } };
+    return { text: typeof o.message === 'string' ? o.message : o.ok ? 'ok' : 'failed', isError: !o.ok, data: { ok: o.ok, ...(stopReason !== undefined ? { stopReason } : {}), ...(targetDied !== undefined ? { targetDied } : {}), ...(blows !== undefined ? { blows } : {}), ...(typeof o.held === 'boolean' ? { held: o.held } : {}), ...(o.unsupported === true ? { unsupported: true } : {}) } };
   }
   return { text: `autoplay answered something unexpected: ${JSON.stringify(raw)?.slice(0, 200)}`, isError: true, data: { ok: false } };
 }

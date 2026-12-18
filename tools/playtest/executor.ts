@@ -41,10 +41,8 @@ import { StrictGate, StrictViolation } from './strict.ts';
 import { doorText, openLeverDoor, type LeverEnv } from './lever-doors.ts';
 import type { LeverDoorMap } from './playbook.ts';
 import type { WalkStopReason } from '../../packages/renderer/src/agent/types.ts';
-import { corpseName, CORPSE_GRACE_MS, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_OFF_RETRY_MS, FIGHT_POLL_MS, FIGHT_PROGRESS_WINDOW_MS, FIGHT_SCENE_WAIT_MS, FIGHT_STATUS_MS, FIGHT_STUCK_MS, FightProgress, itemMatch, KillTally, LOOT_ATTEMPTS, sameName, type KitItem } from './fight.ts';
-import type { Classification, FailureInfo, GuideRecord, GuideResult, PickupTrace, Report, StampDiffEntry, StepRecord, TravelTrace } from './report.ts';
-import { FIGHT_CORPSE_POLL_MS, lootPhasesText } from './fight.ts';
-import type { LootRecord } from './report.ts';
+import { corpseName, CORPSE_GRACE_MS, FIGHT_CORPSE_POLL_MS, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_OFF_RETRY_MS, FIGHT_POLL_MS, FIGHT_PROGRESS_WINDOW_MS, FIGHT_SCENE_WAIT_MS, FIGHT_STATUS_MS, FIGHT_STUCK_MS, FightProgress, HOLD_FATAL_STOPS, itemMatch, KillTally, LOOT_ATTEMPTS, lootPhasesText, sameName, type KitItem } from './fight.ts';
+import type { Classification, FailureInfo, GuideRecord, GuideResult, LootRecord, PickupTrace, Report, StampDiffEntry, StepRecord, TravelTrace } from './report.ts';
 
 // ------------------------------------------------------------------------------------------------------------------------------------ ports
 
@@ -953,7 +951,7 @@ class Attempt implements AttemptApi {
   }
 
   /** Hold or carry on the Auto Fight run (the page's `hold`), through the same daemon-loss rule as every agent call. Only called when the port has `hold`. */
-  private holdCall(mode: 'pause' | 'resume'): Promise<{ ok: boolean; text: string; held?: boolean; stopReason?: string; targetDied?: number; blows?: number; message?: string }> {
+  private holdCall(mode: 'pause' | 'resume'): Promise<{ ok: boolean; text: string; held?: boolean; unsupported?: boolean; stopReason?: string; targetDied?: number; blows?: number; message?: string }> {
     return this.agentCall(async () => { const r = await this.ports.agent.hold!(mode); return { ...r, text: r.message ?? '' }; });
   }
 
@@ -1035,16 +1033,19 @@ class Attempt implements AttemptApi {
       if (!r.ok) throw this.autoFightFailure(label, r, doing);
     };
     // The loot holds the run (page `hold`) and carries on from it: the controller keeps its loadout, weapon pick and quest rule, so no start gathers them again (the full
-    // stop and start cost about 6 s per kill, strict run 2026-12-18 D6). A port or page without `hold`, or a run that is no longer going, takes the full stop and start.
+    // stop and start cost about 6 s per kill, strict run 2026-12-18 D6). A port without `hold`, or a page that says it cannot hold (`unsupported`), is never asked again.
+    // Any other refusal (no run going, a start in flight) takes the full stop and start for THIS loot only: the next loot asks again, since the start re-arms the hold.
     let holdOk = this.ports.agent.hold !== undefined;
     let runHeld = false;
+    // A refused hold that names why the run is gone ends the step like a death: the character left the world or the engine faulted, and a start would hide it.
+    const holdStopped = (h: { stopReason?: string; message?: string }): void => { if (h.stopReason !== undefined && HOLD_FATAL_STOPS.has(h.stopReason)) throw this.autoFightFailure(label, h, 'while fighting'); };
     const pause = async (): Promise<void> => {
       if (holdOk) {
         const h = await this.holdCall('pause');
-        if (h.stopReason === 'died') throw this.autoFightFailure(label, h, 'while fighting');
+        holdStopped(h);
         if (h.ok && h.held === true) { runHeld = true; tally.reading(h.targetDied); progress.blows(this.now(), h.blows); return; }
-        holdOk = false;
-        this.log(`step ${label}: Auto Fight hold refused (${(h.message ?? '').slice(0, 120)}); stopping and starting it around each loot from here`);
+        if (h.unsupported === true) holdOk = false;
+        this.log(`step ${label}: Auto Fight hold refused (${(h.message ?? '').slice(0, 120)}); ${holdOk ? 'stopping and starting it around this loot' : 'stopping and starting it around each loot from here'}`);
       }
       const r = await this.autoplayCall({ attack: false, nav: false });
       tally.paused(r.targetDied);
@@ -1054,10 +1055,10 @@ class Attempt implements AttemptApi {
       if (runHeld) {
         runHeld = false;
         const h = await this.holdCall('resume');
-        if (h.stopReason === 'died') throw this.autoFightFailure(label, h, 'while fighting');
+        holdStopped(h);
         if (h.ok) { tally.reading(h.targetDied); progress.blows(this.now(), h.blows); return; }
-        // The run went while held (a stop of its own): its count starts again from zero, which `start` and the tally already take.
-        holdOk = false;
+        // The run went while held by itself (takeover, a stop of the player's): its count starts again from zero, which `start` and the tally already take.
+        if (h.unsupported === true) holdOk = false;
         this.log(`step ${label}: Auto Fight was not going to resume (${(h.message ?? '').slice(0, 120)}); starting it again`);
       }
       await start('after looting a corpse');

@@ -25,7 +25,7 @@ export const agentAutoplayMarker = 'dwAgentAutoplay';
  * gathers the loadout and picks the weapon again, about 6 s per kill). With `hold` the attack, nav and questTarget options are ignored: the run keeps what it started with.
  */
 export interface AgentAutoplayOptions { attack: boolean; nav: boolean; questTarget?: Array<string | number>; hold?: 'pause' | 'resume' }
-export interface AgentAutoplayResult { ok: boolean; stopReason?: string; targetDied?: number; /** With `hold`: whether the run is held now. */ held?: boolean; /** Blows the character landed ("You hit X for N points" lines) since the run was started: a fight that lands blows is not stuck. */ blows?: number; message?: string }
+export interface AgentAutoplayResult { ok: boolean; stopReason?: string; targetDied?: number; /** With `hold`: whether the run is held now. */ held?: boolean; /** With `hold`: this page cannot hold a run at all (the controller has no pause), so the caller stops asking; absent for every other refusal. */ unsupported?: boolean; /** Blows the character landed ("You hit X for N points" lines) since the run was started: a fight that lands blows is not stuck. */ blows?: number; message?: string }
 export type AgentAutoplayFn = (opts: AgentAutoplayOptions) => Promise<AgentAutoplayResult>;
 
 /** The slice of AutoPlayController this bridge calls. */
@@ -141,11 +141,12 @@ export function makeAgentAutoplay(d: AgentAutoplayDeps): AgentAutoplayFn {
   const trace = (text: string): void => d.trace?.(`[${agentAutoplayMarker}] trace: ${text}`);
   const hold = async (c: AutoplayDriver, mode: 'pause' | 'resume'): Promise<AgentAutoplayResult> => {
     readDeaths();
+    if (mode === 'pause' ? c.pause === undefined : c.resume === undefined) return { ok: false, held: false, unsupported: true, targetDied: died.size, blows, message: `Auto Fight ${mode} refused: this page cannot hold a run` };
     const going = c.state.fight || c.state.patrol;
     const ok = going && (mode === 'pause' ? c.pause?.() === true : c.resume?.() === true);
     if (!ok) {
       const stopReason = c.lastStopReason ?? undefined;
-      const why = !going ? `no run is going${stopReason ? ` (last stop: ${stopReason})` : ''}` : mode === 'pause' && c.pause === undefined ? 'this page cannot hold a run' : `the run could not be ${mode === 'pause' ? 'held' : 'resumed'}`;
+      const why = !going ? `no run is going${stopReason ? ` (last stop: ${stopReason})` : ''}` : `the run could not be ${mode === 'pause' ? 'held (a start may be in flight)' : 'resumed'}`;
       return { ok: false, held: false, ...(stopReason ? { stopReason } : {}), targetDied: died.size, blows, message: `Auto Fight ${mode} refused: ${why}` };
     }
     if (mode === 'resume') startedAt = { at: nowMs(), what: 'resume', blows };

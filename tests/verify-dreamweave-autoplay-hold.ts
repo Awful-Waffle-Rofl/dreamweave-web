@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
 import type { LoadoutInput } from '../packages/renderer/src/agent/macro/defaultLoadout.ts';
 import { createEngageFilter } from '../packages/renderer/src/dreamweave/autoplay/engage.ts';
-import { AutoPlayController, type AutoPlayDeps } from '../packages/renderer/src/dreamweave/autoplay/controller.ts';
+import { AutoPlayController, HOLD_MAX_MS, type AutoPlayDeps } from '../packages/renderer/src/dreamweave/autoplay/controller.ts';
 import { DEATH_POLL_MS, makeAgentAutoplay, type AgentAutoplayDeps } from '../packages/renderer/src/dreamweave/autoplay/agentAutoplay.ts';
 import { autoplayOutput } from '../tools/ac-agent/tools.ts';
 import { autoplayAnswer } from '../tools/playtest/session.ts';
@@ -22,9 +22,10 @@ const SWORD = 0x50000301;
 const HEAVY = 44;
 const GOLEM = 0x80001101;
 const WASP = 0x80001102;
+const GOLEM2 = 0x80001103;
 const skill = (id: number, name: string) => ({ id, name, training: 'trained' as const, base: 200, buffed: 200 });
 const SPELL_TABLE = { spells: new Map([[27, { name: 'Flame Bolt I', desc: '', category: 120, school: 1, bitfield: 0, power: 1, baseMana: 10 }]]) };
-const NAMES = new Map<number, { name: string; wcid: number }>([[GOLEM, { name: 'Sparring Golem', wcid: 12698 }], [WASP, { name: 'Carpenter Wasp', wcid: 12704 }]]);
+const NAMES = new Map<number, { name: string; wcid: number }>([[GOLEM, { name: 'Sparring Golem', wcid: 12698 }], [WASP, { name: 'Carpenter Wasp', wcid: 12704 }], [GOLEM2, { name: 'Sparring Golem', wcid: 12698 }]]);
 const describeGuid = (g: number) => NAMES.get(g >>> 0) ?? null;
 void HOLTBURG;
 
@@ -168,6 +169,192 @@ describe('a hold keeps the run; a resume starts nothing', () => {
     c.stop('player');
   });
 
+  describe('what the resume does after a loot (the loot leaves the character in peace)', () => {
+    const afterIdx = (from: number, pred: (x: string) => boolean): number => { const i = host.sent.slice(from).findIndex(pred); return i < 0 ? -1 : from + i; };
+
+    it('peace mode (client and server) after the pause: the resume sends mode melee, then a fresh attack on the quest target', async () => {
+      monster(GOLEM, 5);
+      const c = controller();
+      await c.setRun(true, false, (g) => g === GOLEM);
+      await step(3000);
+      expect(attacks(GOLEM)).toBeGreaterThan(0);
+      expect(host.me.combatMode).not.toBe('peace');
+      expect(c.pause()).toBe(true);
+      // What the loot does: peace in the client and the server, and Stop Moving ended the attack chain (the fake host does not drop it itself).
+      host.me.combatMode = 'peace';
+      (host.me as unknown as { serverMode?: string }).serverMode = 'peace';
+      host.pending = false;
+      const mark = host.sent.length;
+      await step(1500);
+      expect(host.sent.slice(mark).filter((x) => x.startsWith('mode ') || x.startsWith('attack '))).toEqual([]);
+      expect(c.resume()).toBe(true);
+      await step(4000);
+      const mode = afterIdx(mark, (x) => x === 'mode melee');
+      const attack = afterIdx(mark, (x) => x.startsWith(`attack ${GOLEM.toString(16)} `));
+      expect(mode, host.sent.slice(mark).join(',')).toBeGreaterThan(-1);
+      expect(attack, host.sent.slice(mark).join(',')).toBeGreaterThan(mode);
+      c.stop('player');
+    });
+
+    it('combat mode kept through the hold (no stance change to forget the order): the resume still orders a fresh attack, because the pause dropped the macro\'s order (forgetMacroAttack)', async () => {
+      monster(GOLEM, 5);
+      const c = controller();
+      await c.setRun(true, false, (g) => g === GOLEM);
+      await step(3000);
+      const before = attacks(GOLEM);
+      expect(before).toBeGreaterThan(0);
+      // The macro forgets its attack order on a pause (a stop did, controller.stop). The swing wait in flight at the pause also ends on the target-lost event of Stop Moving and
+      // forgets it, so the behaviour below does not tell the call away; a pause between two decisions has only this call to do it, hence the call itself is pinned.
+      const forget = vi.spyOn(api.routine, 'forgetMacroAttack');
+      expect(c.pause()).toBe(true);
+      expect(forget).toHaveBeenCalledTimes(1);
+      // Stop Moving ended the attack chain; the stance is untouched.
+      host.pending = false;
+      const mark = host.sent.length;
+      await step(1500);
+      c.resume();
+      await step(4000);
+      expect(host.sent.slice(mark).filter((x) => x.startsWith('mode '))).toEqual([]);
+      expect(attacks(GOLEM), host.sent.slice(mark).join(',')).toBeGreaterThan(before);
+      c.stop('player');
+    });
+
+    it('the target died during the hold: the resume goes for the next quest monster, never the dead one', async () => {
+      monster(GOLEM, 5);
+      const c = controller();
+      await c.setRun(true, false, (g) => g === GOLEM || g === GOLEM2);
+      await step(3000);
+      c.pause();
+      host.pending = false;
+      host.objs.delete(GOLEM);
+      host.add({ guid: 0x800011f1, name: 'Corpse of Sparring Golem', objectDescFlags: 0x2000, x: 96, y: 101 });
+      monster(GOLEM2, 6);
+      await step(1000);
+      const mark = host.sent.length;
+      c.resume();
+      await step(4000);
+      expect(host.sent.slice(mark).some((x) => x.startsWith(`attack ${GOLEM2.toString(16)} `)), host.sent.slice(mark).join(',')).toBe(true);
+      expect(host.sent.slice(mark).some((x) => x.startsWith(`attack ${GOLEM.toString(16)} `))).toBe(false);
+      c.stop('player');
+    });
+
+    it('a quest monster that appears during the hold is fought after the resume; one that is not a quest target is left alone', async () => {
+      monster(GOLEM, 5);
+      const c = controller();
+      await c.setRun(true, false, (g) => g === GOLEM || g === GOLEM2);
+      await step(3000);
+      c.pause();
+      host.pending = false;
+      host.objs.delete(GOLEM);
+      await step(500);
+      monster(GOLEM2, 6);
+      monster(WASP, 5);
+      await step(1000);
+      const mark = host.sent.length;
+      c.resume();
+      await step(4000);
+      expect(host.sent.slice(mark).some((x) => x.startsWith(`attack ${GOLEM2.toString(16)} `)), host.sent.slice(mark).join(',')).toBe(true);
+      expect(host.sent.slice(mark).some((x) => x.startsWith(`attack ${WASP.toString(16)} `))).toBe(false);
+      c.stop('player');
+    });
+  });
+
+  describe('everything that ends the run ends the hold', () => {
+    const held = async (): Promise<AutoPlayController> => {
+      monster(GOLEM, 5);
+      const c = controller();
+      await c.setRun(true, false);
+      expect(c.pause()).toBe(true);
+      expect(c.isHeld).toBe(true);
+      return c;
+    };
+
+    it('a portal (tick with teleporting)', async () => {
+      const c = await held();
+      c.tick({ teleporting: true });
+      expect(c.isHeld).toBe(false);
+      expect(c.state.fight).toBe(false);
+      expect(c.lastStopReason).toBe('teleport');
+      expect(c.resume()).toBe(false);
+    });
+
+    it('entering a Thread (onThreadState inside)', async () => {
+      const c = await held();
+      c.onThreadState('inside');
+      expect(c.isHeld).toBe(false);
+      expect(c.state.fight).toBe(false);
+      expect(c.lastStopReason).toBe('thread');
+    });
+
+    it('the session ending (sessionEnded)', async () => {
+      const c = await held();
+      c.sessionEnded();
+      expect(c.isHeld).toBe(false);
+      expect(c.state.fight).toBe(false);
+      expect(c.lastStopReason).toBe('logout');
+    });
+
+    it('a pause while a start is in flight is refused (the start would drop it)', async () => {
+      monster(GOLEM, 5);
+      let release: () => void = () => undefined;
+      const gate = new Promise<void>((r) => { release = r; });
+      const c = controller({ loadout: async () => { await gate; return input(); } });
+      const starting = c.setRun(true, false);
+      await Promise.resolve();
+      expect(c.pause()).toBe(false);
+      release();
+      await starting;
+      expect(c.pause()).toBe(true);
+      c.stop('player');
+    });
+  });
+
+  describe('the hold watchdog', () => {
+    it('a hold nobody resumes ends the run with a trace line after HOLD_MAX_MS, and not before', async () => {
+      monster(GOLEM, 5);
+      const c = controller();
+      await c.setRun(true, false);
+      c.pause();
+      host.t += HOLD_MAX_MS - 1000;
+      c.tick({ teleporting: false });
+      expect(c.isHeld).toBe(true);
+      expect(c.state.fight).toBe(true);
+      host.t += 2000;
+      c.tick({ teleporting: false });
+      expect(c.isHeld).toBe(false);
+      expect(c.state.fight).toBe(false);
+      expect(c.lastStopReason).toBe('fault');
+      expect(traces.some((t) => /hold: held for 121 s with no resume \(limit 120 s\); stopping the run/.test(t))).toBe(true);
+    });
+
+    it('a resume inside the limit resets it: a later hold gets its own HOLD_MAX_MS', async () => {
+      monster(GOLEM, 5);
+      const c = controller();
+      await c.setRun(true, false);
+      c.pause();
+      host.t += HOLD_MAX_MS - 1000;
+      c.resume();
+      c.pause();
+      host.t += HOLD_MAX_MS - 1000;
+      c.tick({ teleporting: false });
+      expect(c.isHeld).toBe(true);
+      c.stop('player');
+    });
+
+    it('a start asked for with the same options while held ends the hold (it does not leave the run paused and answer ok)', async () => {
+      monster(GOLEM, 5);
+      const c = controller();
+      await c.setRun(true, false);
+      c.pause();
+      await c.setRun(true, false);
+      expect(c.isHeld).toBe(false);
+      expect(api.routine.status().paused).toBe(false);
+      expect(c.state.fight).toBe(true);
+      expect([loadouts, runtimes]).toEqual([1, 1]);
+      c.stop('player');
+    });
+  });
+
   describe('the page autoplay bridge with hold', () => {
     const bridge = (c: AutoPlayController, logs: string[], over: Partial<AgentAutoplayDeps> = {}) => makeAgentAutoplay({
       controller: () => c, threadState: () => 'outside', events: api, describe: describeGuid, every: () => () => undefined, log: (t) => { logs.push(t); }, trace: (t) => { logs.push(t); }, now: () => host.now(), ...over,
@@ -197,6 +384,7 @@ describe('a hold keeps the run; a resume starts nothing', () => {
       const auto = bridge(c, logs);
       const p = await auto({ attack: false, nav: false, hold: 'pause' });
       expect(p).toMatchObject({ ok: false, held: false });
+      expect(p).not.toHaveProperty('unsupported');
       expect(p.message).toMatch(/pause refused: no run is going/);
       await auto({ attack: true, nav: false });
       await auto({ attack: false, nav: false });
@@ -211,7 +399,9 @@ describe('a hold keeps the run; a resume starts nothing', () => {
       await c.setRun(true, false);
       const bare = { setRun: c.setRun.bind(c), get state() { return c.state; }, get lastStopReason() { return c.lastStopReason; } };
       const auto = makeAgentAutoplay({ controller: () => bare, threadState: () => 'outside', events: api, describe: describeGuid, every: () => () => undefined });
-      expect(await auto({ attack: false, nav: false, hold: 'pause' })).toMatchObject({ ok: false, held: false });
+      // A page that cannot hold says so in a field the runner reads (it stops asking); the other refusals do not carry it.
+      expect(await auto({ attack: false, nav: false, hold: 'pause' })).toMatchObject({ ok: false, held: false, unsupported: true });
+      expect(await auto({ attack: false, nav: false, hold: 'resume' })).toMatchObject({ ok: false, held: false, unsupported: true });
       c.stop('player');
       void logs;
     });
@@ -254,5 +444,7 @@ describe('the tool and port answers carry held', () => {
     expect(autoplayOutput({ ok: true, message: 'x' }).data).not.toHaveProperty('held');
     expect(autoplayAnswer({ text: 'x', data: { ok: true } })).not.toHaveProperty('held');
     expect(autoplayAnswer(autoplayOutput({ ok: false, held: false, message: 'refused' }))).toMatchObject({ ok: false, held: false });
+    expect(autoplayAnswer(autoplayOutput({ ok: false, held: false, unsupported: true, message: 'refused' }))).toMatchObject({ ok: false, held: false, unsupported: true });
+    expect(autoplayAnswer(autoplayOutput({ ok: false, held: false, message: 'refused' }))).not.toHaveProperty('unsupported');
   });
 });
