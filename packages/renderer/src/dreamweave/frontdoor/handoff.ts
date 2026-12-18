@@ -272,7 +272,12 @@ export class FrontDoorHandoff {
     const door = this.door;
     if (!door) return null;
     if (this.phase !== 'door' && this.phase !== 'pending') {
-      const kept = this.sessionKept;
+      // A kept session that has already ended (the door held no record of it and closed it at the release, or it dropped) is an
+      // ended one: the normal re-list path, after the release window counted from now.
+      const conn = this.takeConnection();
+      const gone = this.sessionKept && conn !== null && !conn.session.live;
+      const kept = this.sessionKept && !gone;
+      if (gone) this.leftAt = this.now();
       this.sessionKept = false; // read once: the next leave decides again (a stale 'kept' must not skip a later re-list)
       this.backToDoor(this.notice, !kept, kept);
     }

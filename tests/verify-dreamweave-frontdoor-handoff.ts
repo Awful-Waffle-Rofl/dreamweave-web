@@ -1160,6 +1160,32 @@ describe('S4: hookAdoptConnection and hookLeaveSession with no door are the old 
     }
   });
 
+  it('S5: a kept session that has already ended when the door resumes takes the normal re-list path: re-list after ACE_RELEASE_MS, and the door is told an engine session ended', async () => {
+    const { dc, inner } = signedIn();
+    dc.connect('lanternrunner', 'hunter2hunter2'); // the engine adopted it (the door's own session had ended earlier: the engine's is what the logoff keeps)
+    const clock = fakeClock();
+    const h = new FrontDoorHandoff({ setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now, enterTimeoutMs: 100_000 });
+    const door = new ConnDoor(dc);
+    h.attach(door);
+    h.onPlay(slotOf(AERIN, 'Aerin Vale'), session());
+    ask(h);
+    await ticks(4);
+    h.characterList(ENGINE_LIST, { resuming: false });
+    h.worldEntered();
+    h.leaving(undefined, undefined, 'exit_logoff');
+    expect(h.leaveKeepsSession()).toBe(true);
+    hookLeaveEnd(h, () => { throw new Error('old path'); });
+    // the door's session object closed the unrecorded session at the release (DoorSession.engineReleased): it is gone before takeLogin
+    inner.emit({ type: 'disconnected', everOpened: true, deliberate: true });
+    expect(dc.session.live).toBe(false);
+    void h.takeLogin();
+    await clock.advance(ACE_RELEASE_MS - 200);
+    expect(door.calls.filter((c) => c === 'refresh').length).toBe(0);
+    await clock.advance(400);
+    expect(door.calls.filter((c) => c === 'refresh').length).toBe(1);
+    expect(door.ended).toEqual([true]);
+  });
+
   it('S5: a kept leave\'s return to the door asks for NO re-list and stamps no release wait; a disconnecting leave still re-lists after the wait', async () => {
     for (const keep of [true, false]) {
       const { dc } = signedIn();

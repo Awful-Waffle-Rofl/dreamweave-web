@@ -1123,7 +1123,7 @@ describe('the door on one session', () => {
     inner.emit({ type: 'serverName', data: { serverName: 'DreamWeave', currentConnections: 1, maxConnections: 200 } } as ConnectionEvent);
   };
 
-  it('Logout keeps the session (S5): sign-in, Play, logout, Play again is ONE inner connect, no summaries request after the logout, the select screen shows the post-logoff list, and the next Play adopts at +0 ms', async () => {
+  it('Logout keeps the session (S5): sign-in, Play, logout, Play again is ONE inner connect, one summaries request after the logout (no sign-in), the select screen shows the post-logoff list, and the next Play adopts at +0 ms', async () => {
     const { handoff, waits } = fastHandoff();
     const r = await doorRig({ chars: [{ id: 1342177281, name: 'Aerin' }], handoff });
     handoff.attach(r.door);
@@ -1153,15 +1153,18 @@ describe('the door on one session', () => {
     expect(conn.owner).toBe('door');
     expect(r.session.live).toBe(true);
 
-    // runLauncher: the door comes back on the select screen from the post-logoff list; nothing is asked of the server.
+    // runLauncher: the door comes back on the select screen from the post-logoff list. No sign-in follows: the only thing asked of the
+    // server is ONE summaries request on the live session, for the levels and looks the list does not carry (spaced like any other).
     r.ck.sleeps.length = 0;
     const login2 = handoff.takeLogin()!;
     await ticks(24); // every hand-off timer fires at once in this rig: a re-list would have gone out by now
     expect(r.door.state().view).toBe('character');
     expect(r.door.state().session!.characters.map((c) => c.guid)).toEqual([1342177281, 1342177299]);
-    expect(r.inner.summariesSeen).toHaveLength(summariesAtSignIn);
+    expect(r.inner.summariesSeen).toHaveLength(summariesAtSignIn + 1);
+    expect(r.inner.summariesSeen[summariesAtSignIn] - r.inner.summariesSeen[0]).toBeGreaterThanOrEqual(SUMMARIES_MIN_GAP_MS);
     expect(r.inner.connects).toHaveLength(1);
-    expect(r.ck.sleeps).toEqual([]);
+    expect(r.ck.sleeps).not.toContain(ACE_RELEASE_MS); // no release wait: nothing logged in
+    r.ck.sleeps.length = 0;
 
     // Play 2: no wait, no login.
     const waitsBefore = waits().length;
@@ -1175,6 +1178,49 @@ describe('the door on one session', () => {
     expect(seen2.map((e) => e.type)).toEqual(['connected', 'serverReached', 'handshakeComplete', 'characterList', 'serverName']);
     expect(parseCharacterList(seen2[3].data as Uint8Array).characters.map((c) => c.id)).toEqual([1342177281, 1342177299]);
     expect(r.inner.connects).toHaveLength(1); // across sign-in, Play, logout, Play
+    expect(r.inner.disconnects).toBe(0);
+    expect(r.made()).toBe(1);
+    r.door.dispose();
+  });
+
+  it('S5 note B: the summaries request queued after a kept logout never delays Play: a Play while it is waiting adopts at +0 ms, asks nothing beside the engine and makes no connect', async () => {
+    const { handoff, waits } = fastHandoff();
+    const r = await doorRig({ chars: [{ id: 1342177281, name: 'Aerin' }], handoff });
+    handoff.attach(r.door);
+    r.door.markFilesReady();
+    await formSignIn(r);
+    const conn = r.session.connection!;
+    const login1 = handoff.takeLogin()!;
+    q<HTMLButtonElement>(r, '.dwfs-play').click();
+    await login1;
+    engineConnect(hookAdoptConnection(handoff)!);
+    await ticks(2);
+    conn.sendMessage(enterWorldRequest(1342177281));
+    engineLeavesOnLogoff(conn, handoff);
+    r.ck.hold(ACE_RELEASE_MS); // the summaries gap parks: the queued request has not gone out
+    r.ck.sleeps.length = 0;
+    aceLogoff(r.inner, [{ id: 1342177281, name: 'Aerin' }]);
+    await ticks(2);
+    const login2 = handoff.takeLogin()!;
+    await ticks(12);
+    const asked = r.inner.summariesSeen.length + r.inner.summariesDropped;
+    expect(r.ck.sleeps.some((ms) => ms > 0 && ms < ACE_RELEASE_MS)).toBe(true); // the summaries request IS queued, parked in its gap
+    expect(r.inner.connects).toHaveLength(1);
+    const waitsBefore = waits().length;
+    r.ck.sleeps.length = 0;
+    q<HTMLButtonElement>(r, '.dwfs-play').click();
+    await ticks(12);
+    await login2;
+    expect(waits()).toHaveLength(waitsBefore);
+    expect(r.ck.sleeps).toEqual([]); // the hand-off's idle() was not even asked: the session is adoptable
+    expect(r.plays[r.plays.length - 1]).toEqual({ guid: 1342177281, live: true, disconnects: 0 });
+    const seen = engineConnect(handoff.takeConnection()!);
+    await ticks(2);
+    r.ck.releaseHeld(); // the gap ends: the queued request finds its work stale and does nothing
+    await ticks(24);
+    expect(seen.map((e) => e.type)).toContain('characterList');
+    expect(r.inner.summariesSeen.length + r.inner.summariesDropped).toBe(asked);
+    expect(r.inner.connects).toHaveLength(1);
     expect(r.inner.disconnects).toBe(0);
     expect(r.made()).toBe(1);
     r.door.dispose();

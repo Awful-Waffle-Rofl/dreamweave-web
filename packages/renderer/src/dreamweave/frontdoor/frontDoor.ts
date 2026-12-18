@@ -256,9 +256,14 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
     if (doorSession?.yieldToEngine?.()) lastSessionEndedAt = clock.now(); // a sign-in still under way was closed: the release wait counts from it
   };
   // The post-logoff CharacterList of a session the engine handed back kept (S5): it replaces the characters on the select screen.
-  // No summaries request follows (the session is as it was), so the levels and looks the screen has stay for the ones still listed.
+  // The list names the characters but not their levels and looks, so one summaries request is queued on the live session (the door's
+  // own re-list, spaced like any other): never a login, and Play drops it as it drops any door work (yieldForPlay; deliver does
+  // not wait on it for an adoptable session).
   const unsubRelist = doorSession?.onRelist?.((list) => {
     store.update((s) => (s.session ? { ...s, session: { ...s.session, characters: list.characters, slotCount: list.slotCount } } : s));
+    // Not gated on the Play state: this runs after the release, while the screen is still marked handed (resume() clears it), and
+    // the list only comes while the door owns the session (yieldToEngine stops the wait).
+    if (store.get().session) void refresh();
   });
   /** The text the door's session left as the select screen's banner (an end it did not ask for), while it is still showing. */
   let doorBanner: string | null = null;

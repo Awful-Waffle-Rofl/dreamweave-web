@@ -413,7 +413,7 @@ export class DoorSession implements DoorSessionPort {
     if (this.listTimer !== null) { clearTimeout(this.listTimer); this.listTimer = null; }
   }
 
-  /** The post-logoff list replaces the sign-in's: the door's select screen shows it (no summaries request: the session is as it was). */
+  /** The post-logoff list replaces the sign-in's: the door's select screen shows it (frontDoor then queues one summaries request on the live session for the levels and looks). */
   private applyList(bytes: Uint8Array): void {
     this.stopListWait();
     const s = this.signed;

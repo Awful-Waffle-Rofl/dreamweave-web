@@ -306,13 +306,15 @@ flag off it runs unchanged.
     engine never consumes them as a login's list.
   - `DoorSession.engineReleased({ keep: true })` re-arms the idle cap and waits for that list (`LOGOFF_LIST_WAIT_MS`, 5 s: ACE
     sends it right behind the logoff, after a database pass for pending character deletions); it replaces the sign-in's
-    characters and `frontDoor` shows them (`onRelist`). `backToDoor(kept)` asks for NO re-list (no summaries request) and no
-    release wait is stamped, so the next Play adopts at +0 ms.
+    characters and `frontDoor` shows them (`onRelist`). `backToDoor(kept)` asks for no headless re-list and no
+    release wait is stamped, so the next Play adopts at +0 ms. A kept session that had already ended by the time the door
+    resumes (`takeLogin` sees it not live) takes the normal re-list path after `ACE_RELEASE_MS`.
   - Fallback: no list in time (ACE shutting down, the socket silently gone), or a session the door held no record of, ends the
     session (`logoff_not_kept`, quiet) and the door lists the account again on a fresh sign-in after `ACE_RELEASE_MS`. A drop
     meanwhile is the usual `connection_lost` end; a second tab's Logon is the usual `account_ended`.
-  - The door's levels and looks come from the sign-in's summaries: nothing is requested after a logout, so they can be a
-    session old (the characters list itself is current).
+  - The list carries names, not levels or looks, so `frontDoor` queues ONE summaries request on the live session (the door's own
+    re-list, spaced 2.25 s like any other). Play drops it as it drops any door work (`yieldForPlay`), and an adoptable Play does
+    not wait on it: it never delays Play and never makes a connect.
 - **Play.** main.ts `runLauncher` calls `takeLogin()` before the old stored login and the launcher: it resolves with the
   session's username and password and the chosen guid once Play is pressed and the waits above are over. main.ts logs
   in with them as a launcher login. On the CharacterList (asked before the old character select would be built, so it
