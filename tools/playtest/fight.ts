@@ -9,6 +9,34 @@ import type { Action, Plan } from './planner.ts';
 
 /** How often the loop looks at the scene (corpses, target, death). */
 export const FIGHT_POLL_MS = 2000;
+/**
+ * How often the loop looks for a new corpse (the scene's corpse list): a kill is seen, and its loot started, within this long instead of FIGHT_POLL_MS. The slow reads
+ * (Auto Fight's status call every FIGHT_STATUS_MS, the page's blow count) keep their own cadence; this is only the cheap scene read.
+ */
+export const FIGHT_CORPSE_POLL_MS = 500;
+/**
+ * Stop reasons on a refused hold (page `hold`) that end the step instead of being answered with a restart: the character left or lost the world (teleport, logout, thread)
+ * or the engine faulted, so starting Auto Fight again would fight somewhere else or hide the fault. `died` is the old rule. A `takeover`, a `player` stop or no reason is a
+ * run that went by itself and is started again.
+ */
+export const HOLD_FATAL_STOPS: ReadonlySet<string> = new Set(['died', 'teleport', 'logout', 'thread', 'fault']);
+/** Where one loot's time went (page ms; AgentApi.loot `phases`): the peace wait, the settle before the Use, the Use to the listing, the picks, the close. */
+export interface LootPhases {
+  peaceMs: number;
+  settleMs: number;
+  openMs: number;
+  takeMs: number;
+  closeMs: number;
+  totalMs: number;
+  /** The character was already in peace mode at the call, so the minimum settle was skipped. */
+  startedPeaceful: boolean;
+  /** The server reported peace after the call, which ended the minimum settle too (absent from an older page). */
+  serverConfirmed?: boolean;
+  /** How long after the last pick the closing Use went out (ms), or null when none did (absent from an older page); a wait for the client to be free shows here. */
+  closeSentMs?: number | null;
+}
+/** `phases` as one log fragment: `peace 0, settle 0, open 1200, take 900, close 600, total 2700 ms (started in peace)`. */
+export const lootPhasesText = (p: LootPhases): string => `peace ${p.peaceMs}, settle ${p.settleMs}, open ${p.openMs}, take ${p.takeMs}, close ${p.closeMs}${p.closeSentMs === undefined || p.closeSentMs === null ? '' : ` (Use sent +${p.closeSentMs})`}, total ${p.totalMs} ms (${p.startedPeaceful ? 'started in peace' : 'left combat'}${p.serverConfirmed ? ', server confirmed peace' : ''})`;
 /** How often a running Auto Fight is re-asked with the same options to read its stop reason and kill count (a start while a run goes keeps the count). */
 export const FIGHT_STATUS_MS = 10_000;
 /** Auto Fight off that failed (refused or threw): tried once more after this. */

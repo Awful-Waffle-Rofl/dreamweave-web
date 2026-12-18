@@ -1325,6 +1325,8 @@ export interface LootOptions {
   itemTries?: number;
   /** Close the corpse when done (a second Use), as VTank does. */
   close?: boolean;
+  /** Take at most this many items, then finish (default: every match). The rest are reported as not tried. */
+  max?: number;
   /** Internal: the walk round a wall to it is done (loot walks there first when the server's straight walk would stop short). */
   walked?: boolean;
 }
@@ -14817,6 +14819,12 @@ export class AgentApi {
   static readonly LOOT_REUSE_MS = 6000;
   /** The longest a loot waits for the corpse to shut after its closing Use (ms). */
   static readonly LOOT_CLOSE_WAIT_MS = 4000;
+  /**
+   * The longest the closing Use waits for the client to be free (no Use or inventory request unanswered) before it is sent anyway (ms). A corpse that opens empty is
+   * closed on the tick its listing is seen, while the opening Use's own answer (UseDone) may still be on its way; a loot that took items closes about 1 s later and shuts in
+   * 0.1 s, an empty one sat the whole LOOT_CLOSE_WAIT_MS (8 of 20 loots, strict run 2026-12-18 21:01).
+   */
+  static readonly LOOT_CLOSE_BUSY_MS = 1500;
   /** A container's (or door's) refusal to open: locked, not yours to loot, someone else has it open, or no Use opens it. */
   static readonly OPEN_REFUSED = /\bis locked\b|\bmay not loot\b|\bdo not yet have the right to loot\b|\bis already in use by\b|\bcannot be used\b|can't open or close this/i;
 
@@ -16148,9 +16156,15 @@ export class AgentApi {
     }
     let re: RegExp | null = null;
     if (match) { try { re = new RegExp(match, 'i'); } catch { re = new RegExp(match.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'); } }
-    const leftCombat = this.host.self()?.combatMode !== 'peace';
+    const self0 = this.host.self();
+    const leftCombat = self0?.combatMode !== 'peace';
+    // Already peaceful at the call (the client's mode and the server's): no mode change is in flight, so the minimum settle below buys nothing.
+    const startedPeaceful = !leftCombat && (!self0?.serverMode || self0.serverMode === 'peace');
+    const serverInCombat0 = !!self0?.serverMode && self0.serverMode !== 'peace' && self0.serverMode !== 'unknown';
     if (leftCombat) this.host.setCombatMode('peace'); // a Use while an attack is in flight is refused
     const start = this.host.now();
+    // Phase clock for the answer's `phases` (page ms): peace reached, the opening Use sent, the listing seen, the last item answered, the close done.
+    const clock: { peace: number | null; use: number | null; take: number | null; fin: number | null; closeSent: number | null; serverConfirmed: boolean } = { peace: null, use: null, take: null, fin: null, closeSent: null, serverConfirmed: false };
     let phase: 'settle' | 'open' | 'take' = 'settle';
     let openedAt = 0;
     let uses = 0;
@@ -16208,29 +16222,50 @@ export class AgentApi {
     // The close is waited for: the loot answers only once the corpse is shut (or CLOSE_WAIT_MS has passed), so no Use of it is outstanding when the
     // caller goes on. A panel left open is closed by the client itself when the body walks beyond its UseRadius (CloseCurrentContainer: a Use
     // of the corpse), which landed in the middle of the next travel leg (strict playtest 2026-12-17, 16:18:08 and 16:18:40).
-    let closing: { at: number; r: AgentResult } | null = null;
+    // The closing Use goes out when the client is free (LOOT_CLOSE_BUSY_MS at most): `sentAt` null until then.
+    let closing: { at: number; r: AgentResult; sentAt: number | null } | null = null;
     const finish = (r: AgentResult): AgentResult | null => {
+      clock.fin ??= this.host.now();
       if (opts.close && isOpen() && !closing) {
-        this.host.use(guid);
-        closing = { at: this.host.now(), r };
+        closing = { at: this.host.now(), r, sentAt: null };
+        if (!this.host.busy()) { this.host.use(guid); closing.sentAt = closing.at; clock.closeSent = closing.at; }
         return null;
       }
       return r;
     };
     return this.startTask(`looting ${name}`, (now) => {
-      if (closing) return (!isOpen() && !this.host.busy()) || now - closing.at > AgentApi.LOOT_CLOSE_WAIT_MS ? closing.r : null;
+      if (closing) {
+        if (closing.sentAt === null) {
+          // Shut by itself while it waited for the client to be free: nothing to close, and a Use now would open it again.
+          if (!isOpen()) return !this.host.busy() || now - closing.at >= AgentApi.LOOT_CLOSE_BUSY_MS ? closing.r : null;
+          if (this.host.busy() && now - closing.at < AgentApi.LOOT_CLOSE_BUSY_MS) return null;
+          this.host.use(guid);
+          closing.sentAt = now;
+          clock.closeSent = now;
+          return null;
+        }
+        // The shut-wait counts from the Use that was sent, so a close that waited for the client still gets all of LOOT_CLOSE_WAIT_MS.
+        return (!isOpen() && !this.host.busy()) || now - closing.sentAt > AgentApi.LOOT_CLOSE_WAIT_MS ? closing.r : null;
+      }
       if (now - start > 90_000) return finish(report(true));
       if (phase === 'settle') {
         // Already open to you (ac_use opened it): a Use now would close it.
-        if (isOpen()) { phase = 'open'; openedAt = now; return null; }
+        if (isOpen()) { clock.peace ??= now; clock.use ??= now; phase = 'open'; openedAt = now; return null; }
         // Peace first, really: a mode change asked for mid-swing waits for a ready position (SetCombatMode's
         // pendingCombatMode) and goes out later, and arriving during the server's walk to the corpse it ended that
         // MoveTo (ACE: the walk fails unless you already stand within reach), so the Use answered done and nothing
         // opened. Bulwark's loots right after kills, 3.7 m off, all failed that way (2026-10-12).
         const s = this.host.self();
         const peaceful = !leftCombat || (s?.combatMode === 'peace' && (!s.serverMode || s.serverMode === 'peace'));
-        if (now - start < 1500 || this.host.busy() || (!peaceful && now - start < AgentApi.LOOT_PEACE_WAIT_MS)) return null;
+        if (peaceful) clock.peace ??= now;
+        // The 1.5 s minimum settle was the first guard against a mode change still landing (2026-10-10); the check above (client AND server in peace, 2026-10-12) is the
+        // real one. The server's own report of peace (it comes only after any deferred change has run: Player.HandleActionChangeCombatMode) ends the wait as well as a start in
+        // peace does. A server that reports no mode keeps the 1.5 s (the strict fight loot: the routine's pause leaves the character in melee, and the mode lands in about 50 ms).
+        // Only when the server was in a combat mode at the call: a server already saying peace while the client was in melee is a request still on its way, and its report proves nothing.
+        if (serverInCombat0 && s?.combatMode === 'peace' && s.serverMode === 'peace') clock.serverConfirmed = true;
+        if ((!startedPeaceful && !clock.serverConfirmed && now - start < 1500) || this.host.busy() || (!peaceful && now - start < AgentApi.LOOT_PEACE_WAIT_MS)) return null;
         useSeq = this.seqN;
+        clock.use = now;
         this.host.use(guid);
         uses = 1;
         phase = 'open';
@@ -16250,6 +16285,7 @@ export class AgentApi {
             return finish({ ok: true, message: oc.items.length ? `${name}: nothing matching /${match}/ (${oc.items.length} items)` : `${name} is empty` });
           }
           phase = 'take';
+          clock.take ??= now;
           return null;
         }
         // Refused outright (ACE Chest "The Chest is locked", Corpse "You do not yet have the right to loot …", Container
@@ -16284,6 +16320,8 @@ export class AgentApi {
         lastAnswer = now;
         return null;
       }
+      // The caller asked for only so many (the strict fight loot needs one item): the rest of the queue is left, as `not tried`.
+      if (opts.max !== undefined && takenItems.length >= opts.max) return finish(report(false));
       if (!isOpen()) {
         // It closed under us (out of range, reset, someone else): open it again for what's left, at most twice.
         const remaining = queue.filter((i) => !done.has(i.guid)).length + [...failed.values()].filter((f) => f.tries < itemTries).length;
@@ -16329,7 +16367,17 @@ export class AgentApi {
         pending = null;
       }
       return null;
-    }, () => {});
+    }, () => {}).then((r) => {
+      // Where the time went (page ms): the peace wait, the Use to the listing, the picks, the close. A caller that can't read it is unaffected (the message is untouched).
+      const end = this.host.now();
+      const at = (v: number | null, d: number): number => v ?? d;
+      const use = at(clock.use, end);
+      const fin = at(clock.fin, end);
+      const take = at(clock.take, fin);
+      const phases = { peaceMs: at(clock.peace, use) - start, settleMs: use - start, openMs: Math.max(0, take - use), takeMs: Math.max(0, fin - take), closeMs: Math.max(0, end - fin), totalMs: end - start, startedPeaceful, serverConfirmed: clock.serverConfirmed, closeSentMs: clock.closeSent === null ? null : Math.max(0, clock.closeSent - fin) };
+      this.trace(`loot ${name} #${guid.toString(16)}: ${r.ok ? 'ok' : 'failed'} in ${phases.totalMs} ms (peace wait ${phases.peaceMs}, before the Use ${phases.settleMs}, open ${phases.openMs}, take ${phases.takeMs}, close ${phases.closeMs}${phases.closeSentMs === null ? '' : ` (Use sent +${phases.closeSentMs}`}${phases.closeSentMs === null ? '' : ')'}; ${startedPeaceful ? 'started in peace' : 'left combat'}${clock.serverConfirmed ? ', server confirmed peace' : ''})`);
+      return { ...r, phases };
+    });
   }
 
   /** "; the server said: …" for the chat lines since `sinceT` (page ms), or ''. */
@@ -17058,7 +17106,7 @@ export class AgentApi {
         : this.cast(s, t, o ?? undefined)),
       pickUp: (t: TargetArg) => this.pickUp(t),
       // Shut when done: the answer comes with no Use of the corpse outstanding (the client's own range-exit close would otherwise send one later).
-      loot: (c: TargetArg, m: string | null) => this.loot(c, m, undefined, { close: true }),
+      loot: (c: TargetArg, m: string | null, max?: number | null) => this.loot(c, m, undefined, { close: true, ...(typeof max === 'number' && max >= 1 ? { max: Math.floor(max) } : {}) }),
       drop: (t: TargetArg) => this.drop(t),
       give: (i: TargetArg, t: TargetArg, n: number | null) => this.give(i, t, n),
       equip: (t: TargetArg, slot?: string | null) => this.equip(t, slot ?? null),
