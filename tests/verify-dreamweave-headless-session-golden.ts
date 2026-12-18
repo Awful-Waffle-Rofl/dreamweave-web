@@ -139,7 +139,7 @@ afterEach(() => { vi.useRealTimers(); });
 describe('headless session golden (recorded from the pre-extraction code)', () => {
   it('matches the recorded sequences and outcomes', async () => {
     await scenarios();
-    if (process.env.GOLDEN_DUMP) console.log('GOLDEN_JSON_BEGIN\n' + JSON.stringify(results, null, 1) + '\nGOLDEN_JSON_END');
+    // To re-record (only if the session's behaviour is changed on purpose): temporarily console.log(JSON.stringify(results, null, 1)) here, run once, and paste it into GOLDEN.
     for (const k of Object.keys(GOLDEN)) expect(results[k], k).toEqual(GOLDEN[k]);
     expect(Object.keys(results).sort()).toEqual(Object.keys(GOLDEN).sort());
   });
