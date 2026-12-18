@@ -9783,7 +9783,7 @@ async function main() {
         }, 750);
       } catch (err) {
         console.error('[AC] leaving for the launcher: the post-launcher setup threw:', err);
-        gameUI.showRefusalDialog(`Could not reconnect: ${err instanceof Error ? err.message : String(err)}`);
+        gameUI.showRefusalDialog(`Could not reconnect: ${err instanceof Error ? err.message : String(err)}`, relaunchConnectCycle);
       }
     }, (err: unknown) => {
       // Only a runLauncher rejection lands here (it would leave the screen on "Entering Dereth..." forever). Route back

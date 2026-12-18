@@ -946,3 +946,17 @@ describe('transport limits and endpoint', () => {
     }
   });
 });
+
+describe('reportConnectAttempts forwards connect options', () => {
+  it('a resume connect({ keepRetryBudget }) reaches the wrapped connect, and a plain connect passes none', () => {
+    const calls: Array<{ account: string; password: string; opts?: { keepRetryBudget?: boolean } }> = [];
+    const fake = { connect(account: string, password: string, opts?: { keepRetryBudget?: boolean }): void { calls.push({ account, password, opts }); } };
+    const seen: string[] = [];
+    const conn = reportConnectAttempts(fake, (account) => { seen.push(account); });
+    conn.connect('acct', 'pw', { keepRetryBudget: true });
+    conn.connect('acct', 'pw');
+    expect(seen).toEqual(['acct', 'acct']);
+    expect(calls[0].opts).toEqual({ keepRetryBudget: true });
+    expect(calls[1].opts).toBeUndefined();
+  });
+});

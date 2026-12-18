@@ -855,10 +855,8 @@ export class ClientConnection {
     // A page-initiated attempt gets a fresh stale-session retry budget. The
     // retry timer calls doConnect() directly, so its own cap still holds; a
     // resume attempt (keepRetryBudget) shares one budget across the whole resume.
-    if (!opts?.keepRetryBudget) {
-      this.loginRejectRetryAttempts = 0;
-      if (this.loginRejectRetryTimer) { clearTimeout(this.loginRejectRetryTimer); this.loginRejectRetryTimer = null; }
-    }
+    if (!opts?.keepRetryBudget) this.loginRejectRetryAttempts = 0;
+    if (this.loginRejectRetryTimer) { clearTimeout(this.loginRejectRetryTimer); this.loginRejectRetryTimer = null; }
     this.doConnect(account, password);
   }
 
