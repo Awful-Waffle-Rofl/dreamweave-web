@@ -197,6 +197,53 @@ describe('strict acquire', () => {
     expect(hasItem({ '700': [] }).setupItems).toEqual([{ wcid: 700, name: null, step: 'a' }]);
   });
 
+  describe('anyOf and stamp-route tie-break: no kill when an equal route needs none', () => {
+    const CREATURE = { '601': { type: 10, name: 'Hoarder' } };
+    const placed: ItemSource = { kind: 'placed', landblock: '0x1' };
+    const kills = (st: PlannedStep): boolean => st.actions.some((a) => a.kind === 'fightLoot');
+
+    it('an anyOf of [a dest-1 Creature drop, a placed item] picks the placed item, in either order', () => {
+      const items = { '700': [create(601, 1, 1)], '701': [placed] };
+      for (const anyOf of [[{ hasItem: 700 }, { hasItem: 701 }], [{ hasItem: 701 }, { hasItem: 700 }]]) {
+        const st = planS(pbOf([step('a', { anyOf })], { items, weenies: CREATURE })).steps[0];
+        expect(lines(st), JSON.stringify(anyOf)).toEqual(['shard navto item 701', 'agent travel (600000ms)', 'agent pickUp 701']);
+      }
+    });
+
+    it('an anyOf of [a dest-1 Creature drop, an item the pack already holds] picks the held one', () => {
+      const st = planS(pbOf([step('a', { anyOf: [{ hasItem: 700 }, { hasItem: 701 }] })], { items: { '700': [create(601, 1, 1)], '701': [placed] }, weenies: CREATURE, requires: [{ hasItem: 701 }] })).steps[0];
+      expect(st.actions).toEqual([]);
+    });
+
+    it('equal leaves that both kill, or neither, keep the first', () => {
+      const items = { '700': [create(601, 1, 1)], '702': [create(602, 1, 1)] };
+      const weenies = { ...CREATURE, '602': { type: 10, name: 'Other' } };
+      const st = planS(pbOf([step('a', { anyOf: [{ hasItem: 702 }, { hasItem: 700 }] })], { items, weenies })).steps[0];
+      expect(st.actions).toContainEqual({ kind: 'fightLoot', creature: 602, item: 702, cap: 3 });
+    });
+
+    it('a stamp with two Give writers, neither killing, uses the one whose item is already held over a pickup', () => {
+      const writers = { s: [writer(600, 'Give', 700), writer(600, 'Give', 701)] };
+      const items = { '700': [placed], '701': [placed] };
+      const st = planS(pbOf([step('a', { stamp: 'S' })], { writers, items, requires: [{ hasItem: 701 }] })).steps[0];
+      expect(st.actions.map(describeAction).some((l) => l.includes('pickUp'))).toBe(false);
+      expect(st.actions.map(describeAction).some((l) => l.includes('give 701'))).toBe(true);
+      const none = planS(pbOf([step('a', { stamp: 'S' })], { writers, items })).steps[0];
+      expect(none.actions.map(describeAction).some((l) => l.includes('pickUp 700'))).toBe(true);
+    });
+
+    it('a stamp with two Give writers uses the one whose item is already held, not the first writer that needs a kill', () => {
+      const writers = { s: [writer(600, 'Give', 700), writer(600, 'Give', 701)] };
+      const items = { '700': [create(601, 1, 1)], '701': [create(601, 1, 1)] };
+      const held = planS(pbOf([step('a', { stamp: 'S' })], { writers, items, weenies: CREATURE, requires: [{ hasItem: 701 }] })).steps[0];
+      expect(kills(held)).toBe(false);
+      expect(held.actions.map(describeAction).some((l) => l.includes('give 701'))).toBe(true);
+      // Neither held: the first writer, as before.
+      const none = planS(pbOf([step('a', { stamp: 'S' })], { writers, items, weenies: CREATURE })).steps[0];
+      expect(none.actions).toContainEqual({ kind: 'fightLoot', creature: 601, item: 700, cap: 3 });
+    });
+  });
+
   describe('create rows ACE puts on a corpse (Contain, or Treasure without Wield)', () => {
     const CREATURE = { '601': { type: 10, name: 'Hoarder' } };
     const PACK = { '601': { type: 21, name: 'Sack' } };
@@ -214,7 +261,7 @@ describe('strict acquire', () => {
       const p = plan(1, CREATURE, 1);
       expect(p.steps[0].mode).toBe('real');
       expect(lines(p.steps[0])).toEqual(['shard navto npc 601', 'agent travel (600000ms)', 'fightLoot 601 for 700 (cap 3)']);
-      expect(plan(1, CREATURE, 0.5).steps[0].actions).toContainEqual({ kind: 'fightLoot', creature: 601, item: 700, cap: 12 });
+      expect(plan(12, CREATURE, 0.5).steps[0].actions).toContainEqual({ kind: 'fightLoot', creature: 601, item: 700, cap: 12 });
       expect(plan(3, CREATURE, 1).steps[0].actions).toContainEqual({ kind: 'fightLoot', creature: 601, item: 700, cap: 3 });
     });
 
@@ -237,6 +284,28 @@ describe('strict acquire', () => {
       const withGround = (dest: number) => planS(pbOf([step('a', { hasItem: 700 })], { items: { '700': [placed, create(601, dest, 1)] }, weenies: CREATURE })).steps[0];
       expect(lines(withGround(1))).toEqual(['shard navto item 700', 'agent travel (600000ms)', 'agent pickUp 700']);
       expect(withGround(9).actions.some((a) => a.kind === 'fightLoot')).toBe(true);
+    });
+
+    it('a Contain-only drop yields to a generated source unless its generator is a Chest (type 20); a rolled Treasure row yields to any ground source', () => {
+      const gen = (source: number): ItemSource => ({ kind: 'generated', source });
+      const run = (dest: number, generator: { type: number; name: string | null } | undefined, ground: ItemSource = gen(900)) =>
+        planS(pbOf([step('a', { hasItem: 700 })], { items: { '700': [ground, create(601, dest, 1)] }, weenies: { ...CREATURE, ...(generator ? { '900': generator } : {}) } })).steps[0];
+      const kills = (st: PlannedStep): boolean => st.actions.some((a) => a.kind === 'fightLoot');
+      // A chest generator: the Contain-only row drops on every kill, the chest item is not a sure pickup, so the kill wins.
+      expect(lines(run(1, { type: 20, name: 'Chest' }))).toEqual(['shard navto npc 601', 'agent travel (600000ms)', 'fightLoot 601 for 700 (cap 3)']);
+      // Any other generator type, an untyped generator, and a placed item keep the yield.
+      expect(kills(run(1, { type: 1, name: 'Spawner' }))).toBe(false);
+      expect(kills(run(1, undefined))).toBe(false);
+      expect(kills(run(1, undefined, { kind: 'placed', landblock: '0x1' }))).toBe(false);
+      // A row with the Treasure bit is rolled by chance: any ground source, a chest's too, beats it (dest 12 = Treasure plus an unrelated bit).
+      expect(kills(run(12, { type: 20, name: 'Chest' }))).toBe(false);
+    });
+
+    it('a row without the Treasure bit ignores its chance: a dest-1 row at 0.01 caps at 3, while a Treasure row at 0.01 keeps its cap', () => {
+      expect(plan(1, CREATURE, 0.01).steps[0].actions).toContainEqual({ kind: 'fightLoot', creature: 601, item: 700, cap: 3 });
+      expect(plan(3, CREATURE, 0.5).steps[0].actions).toContainEqual({ kind: 'fightLoot', creature: 601, item: 700, cap: 3 });
+      expect(plan(12, CREATURE, 0.01).steps[0].actions).toContainEqual({ kind: 'fightLoot', creature: 601, item: 700, cap: 300 });
+      expect(plan(9, CREATURE, 0.01).steps[0].actions).toContainEqual({ kind: 'fightLoot', creature: 601, item: 700, cap: 300 });
     });
 
     it('a Wield-only or other non-corpse destination from a Creature stays a gap', () => {
