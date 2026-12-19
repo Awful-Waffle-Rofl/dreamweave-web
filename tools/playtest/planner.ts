@@ -172,8 +172,8 @@ export interface PlanOptions {
   /** Strict: the weapon the setup gives, chosen by the runner from the character's TRAINED skills. Absent: no kit give is planned (the executor splices the kit in once it has read the character's skills). */
   weaponWcid?: number;
   /**
-   * Setup gains `reload lb <hex>[,<hex>..]` actions (`reloadLandblocks`, at most MAX_RELOAD_LB ids each): the server reloads the landblocks the plan's targets stand in, so every attempt starts in a fresh
-   * world (no corpse, no dead unique, no moved door from an earlier attempt). Default false here (a plan without it is the old plan); the CLI turns it on unless `--no-reload-lb`.
+   * Setup gains `reload lb <hex>[,<hex>..]` actions (`reloadLandblocks`, at most MAX_RELOAD_LB ids each): the server reloads the landblocks of what the plan kills, picks up or works and of its enter sets, so every attempt starts in a fresh
+   * world (no corpse, no dead unique, no moved door from an earlier attempt). Strict plans only (the baked spawns that name the landblocks are passed to strict runs only). Default false here (a plan without it is the old plan); the CLI turns it on unless `--no-reload-lb`.
    */
   reloadLb?: boolean;
 }
@@ -1141,8 +1141,8 @@ export function planGuide(pb: Playbook, guideId: string, options: PlanOptions = 
     }
   }
   const setupItems = planned.flatMap((p) => p.setupItems);
-  if (options.reloadLb === true) {
-    const reload = reloadLandblocks(pb, guide, [...setup, ...setupTail, ...steps.flatMap((st) => st.actions)]);
+  if (options.reloadLb === true && strict) {
+    const reload = reloadLandblocks(pb, guide, steps.flatMap((st) => st.actions));
     if (reload !== null) {
       const chunks: Action[] = [];
       for (let i = 0; i < reload.length; i += MAX_RELOAD_LB) chunks.push(shard(`reload lb ${reload.slice(i, i + MAX_RELOAD_LB).join(',')}`));
@@ -1159,17 +1159,21 @@ export function planGuide(pb: Playbook, guideId: string, options: PlanOptions = 
 /** The most landblocks one `reload lb` takes (WaffleACE #2736 answers `ERR badargs` above it): a longer list is several actions. */
 export const MAX_RELOAD_LB = 16;
 
-/** `navto|goto npc W1,W2,..` and `navto|goto item W`: the wcids a shard verb walks to. */
-function verbWcids(verb: string): number[] {
-  const m = /^(?:navto|goto) (?:npc|item) ([\d,]+)$/.exec(verb.trim());
-  return m === null ? [] : m[1].split(',').filter((t) => t !== '').map(Number);
+/** `navto|goto item W`: the item wcid a shard verb walks to to pick up. */
+function itemVerbWcid(verb: string): number | null {
+  const m = /^(?:navto|goto) item (\d+)$/.exec(verb.trim());
+  return m === null ? null : Number(m[1]);
 }
 
+/** WeenieType numbers of the people a guide talks to or hands items to (ACE WeenieType: Creature 10, Vendor 12): they do not die or move, so they need no reset. */
+const PEOPLE_TYPES: ReadonlySet<number> = new Set([10, 12]);
+
 /**
- * The landblocks (4 hex digits, upper case, sorted) a plan's targets stand in, or null when there is nothing to reload: the high 16 bits of every baked spawn cell
- * (`pb.spawns`, the guide's realm only) of a wcid the actions go to (`navto|goto npc|item`, a fight or fightLoot creature, an agent action's target and candidates), and
- * the landblocks of every `landblockSets` entry named by a `goto|navto set <guide> <key>` action. Null for a guide in a realm other than 0 (the server verb reloads the
- * base world only), and when neither source gave one.
+ * The landblocks (4 hex digits, upper case, sorted) a plan resets, or null when there is nothing to reload. What a reload is for is what an earlier attempt can have changed:
+ * things that die (a creature the plan kills: a `fight` or `fightLoot` creature and candidates, an `attack` target), things that move or are taken (an item it picks up: `navto|goto item`,
+ * a `pickUp` target) and objects it works (a `walkUse` target whose playbook weenie is known and is not a person: a lever, door, chest). Their baked spawn rows (`pb.spawns`, the guide's
+ * realm only) give the landblocks. Talk and give NPCs add nothing (a reload empties a landblock and refills it over the following ticks, which would race a talk step in a town).
+ * The landblocks of every `landblockSets` entry named by a `goto|navto set <guide> <key>` action are included. Null for a guide in a realm other than 0 (the verb reloads the base world only).
  */
 export function reloadLandblocks(pb: Playbook, guide: Guide, actions: readonly Action[]): string[] | null {
   const realm = guide.realm ?? 0;
@@ -1178,12 +1182,17 @@ export function reloadLandblocks(pb: Playbook, guide: Guide, actions: readonly A
   const sets: Array<{ guideId: string; key: string }> = [];
   for (const a of actions) {
     if (a.kind === 'shard') {
-      for (const w of verbWcids(a.verb)) wcids.add(w);
+      const item = itemVerbWcid(a.verb);
+      if (item !== null) wcids.add(item);
       const m = /^(?:navto|goto) set (\S+) (\S+)$/.exec(a.verb.trim());
       if (m !== null) sets.push({ guideId: m[1], key: m[2] });
     } else if (a.kind === 'fight') wcids.add(a.creature);
     else if (a.kind === 'fightLoot') { wcids.add(a.creature); for (const c of a.candidates ?? []) wcids.add(c.creature); }
-    else if (a.kind === 'agent' && a.op !== 'travel') { wcids.add(a.target.wcid); for (const c of a.candidates ?? []) wcids.add(c.wcid); }
+    else if (a.kind === 'agent' && (a.op === 'pickUp' || a.op === 'attack')) { wcids.add(a.target.wcid); for (const c of a.candidates ?? []) wcids.add(c.wcid); }
+    else if (a.kind === 'agent' && a.op === 'walkUse') {
+      const objects = [a.target, ...(a.candidates ?? [])].filter((t) => { const type = pb.weenies[String(t.wcid)]?.type; return type !== undefined && !PEOPLE_TYPES.has(type); });
+      for (const t of objects) wcids.add(t.wcid);
+    }
   }
   const out = new Set<string>();
   for (const w of wcids) {

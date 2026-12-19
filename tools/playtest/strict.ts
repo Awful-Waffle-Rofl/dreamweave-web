@@ -9,7 +9,7 @@
  * Verb classes:
  *   observe  any time: reads the world and changes nothing (`ping`, `assert *`, `snapshot *`, `locate item`).
  *   route    any time: asks the server for a real route the agent then walks (`navto *`).
- *   setup    allowed in the setup phase only (`reset *`, `track`, `stamp set`, `stamp erase`, `give`, and ONE `goto`); refused once the phase is `play`.
+ *   setup    allowed in the setup phase only (`reset *`, `reload lb`, `track`, `stamp set`, `stamp erase`, `give`, and ONE `goto`); refused once the phase is `play`.
  *   skip     a shortcut: refused in both phases (`spawn`, `kill`, `regen item`).
  * "Skip verbs refused after setup" in the design is every class but observe and route: `isSkipVerb`.
  * A verb the table does not know is refused like a skip verb (deny by default): a new `/test` verb must be classified here before a strict run can send it.
