@@ -170,6 +170,11 @@ export interface PlanOptions {
   strict?: boolean;
   /** Strict: the weapon the setup gives, chosen by the runner from the character's TRAINED skills. Absent: no kit give is planned (the executor splices the kit in once it has read the character's skills). */
   weaponWcid?: number;
+  /**
+   * Setup gains one `reload lb <hex>[,<hex>..]` action (`reloadLandblocks`): the server reloads the landblocks the plan's targets stand in, so every attempt starts in a fresh
+   * world (no corpse, no dead unique, no moved door from an earlier attempt). Default false here (a plan without it is the old plan); the CLI turns it on unless `--no-reload-lb`.
+   */
+  reloadLb?: boolean;
 }
 
 // -------------------------------------------------------------------------------------------------------------------------------- constants
@@ -927,6 +932,7 @@ export function planGuide(pb: Playbook, guideId: string, options: PlanOptions = 
 
   const req = planRequires(guide.requires, notes);
   const setup: Action[] = [shard(`reset quests ${guide.id}`), shard('reset inv'), ...req.actions];
+  const reloadAt = setup.length - req.actions.length; // right after `reset inv`
   // Strict: a weapon the character can use, when the runner supplied one. Setup is the only place a strict plan gives anything; the items nothing in the
   // playbook sources (`setupItems`) are added after the steps are planned, before the goto.
   if (strict && opts.weaponWcid !== undefined) setup.push(shard(`give ${opts.weaponWcid}`));
@@ -1000,9 +1006,58 @@ export function planGuide(pb: Playbook, guideId: string, options: PlanOptions = 
     }
   }
   const setupItems = planned.flatMap((p) => p.setupItems);
+  if (options.reloadLb === true) {
+    const reload = reloadLandblocks(pb, guide, [...setup, ...setupTail, ...steps.flatMap((st) => st.actions)]);
+    if (reload !== null) setup.splice(reloadAt, 0, shard(`reload lb ${reload.join(',')}`));
+  }
   if (strict) for (const it of setupItems) setup.push(shard(`give ${it.wcid}`));
   setup.push(...setupTail);
   return { guideId: guide.id, tier: guide.tier, setup, steps, mode: classifyGuide(steps, latched, strict), final: { kind: 'guide', guideId: guide.id, state: 'complete' }, notes, ...(strict ? { setupItems } : {}) };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------- reload landblocks
+
+/** `navto|goto npc W1,W2,..` and `navto|goto item W`: the wcids a shard verb walks to. */
+function verbWcids(verb: string): number[] {
+  const m = /^(?:navto|goto) (?:npc|item) ([\d,]+)$/.exec(verb.trim());
+  return m === null ? [] : m[1].split(',').filter((t) => t !== '').map(Number);
+}
+
+/**
+ * The landblocks (4 hex digits, upper case, sorted) a plan's targets stand in, or null when there is nothing to reload: the high 16 bits of every baked spawn cell
+ * (`pb.spawns`, the guide's realm only) of a wcid the actions go to (`navto|goto npc|item`, a fight or fightLoot creature, an agent action's target and candidates), and
+ * the landblocks of every `landblockSets` entry named by a `goto|navto set <guide> <key>` action. Null for a guide in a realm other than 0 (the server verb reloads the
+ * base world only), and when neither source gave one.
+ */
+export function reloadLandblocks(pb: Playbook, guide: Guide, actions: readonly Action[]): string[] | null {
+  const realm = guide.realm ?? 0;
+  if (realm !== 0) return null;
+  const wcids = new Set<number>();
+  const sets: Array<{ guideId: string; key: string }> = [];
+  for (const a of actions) {
+    if (a.kind === 'shard') {
+      for (const w of verbWcids(a.verb)) wcids.add(w);
+      const m = /^(?:navto|goto) set (\S+) (\S+)$/.exec(a.verb.trim());
+      if (m !== null) sets.push({ guideId: m[1], key: m[2] });
+    } else if (a.kind === 'fight') wcids.add(a.creature);
+    else if (a.kind === 'fightLoot') { wcids.add(a.creature); for (const c of a.candidates ?? []) wcids.add(c.creature); }
+    else if (a.kind === 'agent' && a.op !== 'travel') { wcids.add(a.target.wcid); for (const c of a.candidates ?? []) wcids.add(c.wcid); }
+  }
+  const out = new Set<string>();
+  for (const w of wcids) {
+    for (const sp of pb.spawns?.[String(w)] ?? []) {
+      if (sp.realm !== realm) continue;
+      const m = /^0x([0-9a-fA-F]{8})$/.exec(sp.cell);
+      if (m !== null) out.add(m[1].slice(0, 4).toUpperCase());
+    }
+  }
+  for (const { guideId, key } of sets) {
+    for (const lb of pb.guides[guideId]?.landblockSets[key] ?? []) {
+      const m = /^(?:0x)?([0-9a-fA-F]{4})$/.exec(lb);
+      if (m !== null) out.add(m[1].toUpperCase());
+    }
+  }
+  return out.size === 0 ? null : [...out].sort();
 }
 
 // ------------------------------------------------------------------------------------------------------------------------------- selection

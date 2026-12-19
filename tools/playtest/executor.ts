@@ -39,7 +39,7 @@ import { recordKey, writeFailureFiles } from './report.ts';
 import { consoleText, recordsText, traceText, type PageEvidence } from './evidence.ts';
 import { StrictGate, StrictViolation } from './strict.ts';
 import { doorText, openLeverDoor, type LeverEnv } from './lever-doors.ts';
-import type { LeverDoorMap } from './playbook.ts';
+import type { LeverDoorMap, SpawnMap } from './playbook.ts';
 import type { WalkStopReason } from '../../packages/renderer/src/agent/types.ts';
 import { corpseName, CORPSE_GRACE_MS, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_OFF_RETRY_MS, FIGHT_POLL_MS, FIGHT_SCENE_WAIT_MS, FIGHT_STATUS_MS, FIGHT_STUCK_MS, FightProgress, itemMatch, KillTally, LOOT_ATTEMPTS, sameName, type KitItem } from './fight.ts';
 import type { Classification, FailureInfo, GuideRecord, GuideResult, PickupTrace, Report, StampDiffEntry, StepRecord, TravelTrace } from './report.ts';
@@ -110,6 +110,13 @@ export interface ExecOptions {
    * (`reason.kind === 'lever-only'`) is handed to tools/playtest/lever-doors.ts, which works what opens it, and the walk is made again. Without it that walk fails as before.
    */
   leverDoors?: LeverDoorMap;
+  /**
+   * The playbook's `spawns` (playbook.ts; absent in an older playbook): a fight that reaches its creature's place and finds none engaged waits for a respawn instead of escalating
+   * at once, when a spawn of the creature in the guide's realm names `respawnS` and the wait fits the guide's remaining budget (`respawnWait`). Without it, or without `respawnS`, the fight is as before.
+   */
+  spawns?: SpawnMap;
+  /** A guide's realm (absent: 0), to pick the spawns that belong to it. */
+  guideRealm?: (guideId: string) => number | undefined;
   /**
    * Extra setup actions (the strict kit `give`, chosen by the runner after reading the character's skills), spliced into a COPY of the setup of EVERY attempt, a
    * retry included, before the first `goto` (else at the end). They run in the setup phase, so the strict gate allows them (a `give` is a setup verb).
@@ -329,6 +336,11 @@ class Attempt implements AttemptApi {
   private lastGotoName: string | null = null;
   /** The `wcid=` of the latest `navto` reply that carried one (the creature or item the server's pick went to), or null: a fightLoot with several candidates fights this one. */
   private navtoWcid: number | null = null;
+  /**
+   * The corpses THIS attempt made itself (guid -> corpse name, and whether it was looted). A later `fightLoot` of that creature loots them instead of ignoring them as it does the
+   * corpses that were already there. Per attempt, never carried over: a retry builds a new Attempt, and the world it starts in is a fresh one.
+   */
+  private readonly ownCorpses = new Map<number, { name: string; looted: boolean }>();
   readonly stepMs: number;
   private readonly walkTries: number;
   /** Strict mode: the gate every shard call goes through (null in a plain run). */
@@ -1008,7 +1020,10 @@ class Attempt implements AttemptApi {
     let first = await this.scene();
     for (const t0 = this.now(); first === null && this.now() - t0 < FIGHT_SCENE_WAIT_MS;) { this.checkDeadline(label); await this.sleep(FIGHT_POLL_MS); first = await this.scene(); }
     if (first === null) throw new GuideFailure(label, 'runner', `fight-no-scene: the page gave no scene (not in the world?) for ${FIGHT_SCENE_WAIT_MS / 1000} s before the fight`);
-    tally.ignore(first.corpses.filter((c) => sameName(c.name, corpse)).map((c) => c.guid));
+    // Every corpse of the creature already there is ignored as a kill of THIS action; the ones this attempt made itself and has not looted are looted below (fightLoot only).
+    const there = first.corpses.filter((c) => sameName(c.name, corpse)).map((c) => c.guid);
+    tally.ignore(there);
+    const ownUnlooted = loot === null ? [] : there.filter((g) => this.ownCorpses.get(g)?.looted === false);
     const progress = new FightProgress(this.now());
     let seenKills = 0;
     let nav = false;
@@ -1027,7 +1042,29 @@ class Attempt implements AttemptApi {
     };
     let looted = false;
     const lootFailed: number[] = [];
+    /** Take the item from corpse `guid` (the window is open while the call runs) and read the shard: whether the item is held now. */
+    const lootCorpse = async (guid: number, loot: { wcid: number; name: string }): Promise<boolean> => {
+      let r = await this.agentCall(() => ag.loot(guid, itemMatch(loot.name)).then((x) => ({ ...x, text: x.message ?? '' })));
+      for (let i = 1; !r.ok && i < LOOT_ATTEMPTS; i++) { await this.sleep(2000); r = await this.agentCall(() => ag.loot(guid, itemMatch(loot.name)).then((x) => ({ ...x, text: x.message ?? '' }))); }
+      if (!r.ok) lootFailed.push(guid);
+      else { const own = this.ownCorpses.get(guid); if (own !== undefined) own.looted = true; }
+      const held = await this.itemHeld(label, loot.wcid);
+      this.note(rec, `loot #${(guid >>> 0).toString(16)} for ${loot.name} => ${r.ok ? `took ${r.taken?.length ?? 0}` : `failed: ${r.text.slice(0, 120)}`}; item ${loot.wcid} ${held ? 'held' : 'not held'} after kill ${tally.kills}`);
+      return held;
+    };
+    // The respawn wait (see `respawnS`): decided once, the first time nothing has been engaged for the engage window.
+    let respawnDecided = false;
+    let waitEnd: number | null = null;
+    let waitedS: number | null = null;
+    let respawnReason = '';
     try {
+      if (loot !== null) {
+        // Corpses this attempt made itself and has not looted (an earlier `fight` step's kill): the item may be on one of them, so loot before fighting anything else.
+        for (const guid of ownUnlooted) {
+          this.note(rec, `${describeAction(a)} => own unlooted corpse #${(guid >>> 0).toString(16)} of ${creature} from an earlier action`);
+          if (await lootCorpse(guid, loot)) { looted = true; this.note(rec, `${describeAction(a)} => item held from an earlier kill`); return; }
+        }
+      }
       await start('at the start of the fight');
       let lastEngaged = this.now();
       let lastStatus = this.now();
@@ -1041,6 +1078,7 @@ class Attempt implements AttemptApi {
           const engagedNow = sc.targetName !== null && sameName(sc.targetName, creature);
           if (engagedNow) lastEngaged = this.now();
           const fresh = tally.newCorpses(sc.corpses.filter((c) => sameName(c.name, corpse)).map((c) => c.guid));
+          for (const g of fresh) this.ownCorpses.set(g, { name: corpse, looted: false });
           if (fresh.length > 0) { lastEngaged = this.now(); progress.kill(this.now()); }
           if (tally.kills > seenKills) { seenKills = tally.kills; progress.kill(this.now()); }
           progress.reading(this.now(), engagedNow, sc);
@@ -1051,11 +1089,7 @@ class Attempt implements AttemptApi {
             if (loot === null) continue;
             // Pause Auto Fight, take the item from this corpse (the window is open while the call runs), read the shard, resume when it is not held.
             await pause();
-            let r = await this.agentCall(() => ag.loot(guid, itemMatch(loot.name)).then((x) => ({ ...x, text: x.message ?? '' })));
-            for (let i = 1; !r.ok && i < LOOT_ATTEMPTS; i++) { await this.sleep(2000); r = await this.agentCall(() => ag.loot(guid, itemMatch(loot.name)).then((x) => ({ ...x, text: x.message ?? '' }))); }
-            if (!r.ok) lootFailed.push(guid);
-            const held = await this.itemHeld(label, loot.wcid);
-            this.note(rec, `loot #${(guid >>> 0).toString(16)} for ${loot.name} => ${r.ok ? `took ${r.taken?.length ?? 0}` : `failed: ${r.text.slice(0, 120)}`}; item ${loot.wcid} ${held ? 'held' : 'not held'} after kill ${tally.kills}`);
+            const held = await lootCorpse(guid, loot);
             if (held) { looted = true; this.note(rec, `${describeAction(a)} => item held after ${tally.kills} kill(s)`); return; }
             await start('after looting a corpse');
             lastEngaged = this.now();
@@ -1069,7 +1103,17 @@ class Attempt implements AttemptApi {
           progress.blows(this.now(), r.blows);
           if (!r.ok) throw this.autoFightFailure(label, r, 'during the fight');
         }
-        if (loot === null && tally.kills >= want) { this.note(rec, `${describeAction(a)} => ${tally.kills} kill(s)`); return; }
+        if (loot === null && tally.kills >= want) {
+          // Auto Fight's own count can lead the scene by a poll: give the last corpses CORPSE_GRACE_MS to show up, so the ledger has every kill of this action (a later `fightLoot` loots them).
+          for (const t0 = this.now(); tally.corpses < tally.kills && this.now() - t0 < CORPSE_GRACE_MS;) {
+            await this.sleep(FIGHT_POLL_MS);
+            const sc2 = await this.scene();
+            if (sc2 === null) continue;
+            for (const g of tally.newCorpses(sc2.corpses.filter((c) => sameName(c.name, corpse)).map((c) => c.guid))) this.ownCorpses.set(g, { name: corpse, looted: false });
+          }
+          this.note(rec, `${describeAction(a)} => ${tally.kills} kill(s)`);
+          return;
+        }
         if (loot !== null && tally.kills >= loot.cap) {
           // The corpse of the last counted kill (Auto Fight's own count can lead the scene by a poll) gets CORPSE_GRACE_MS to show up and be looted first.
           capAt ??= this.now();
@@ -1080,7 +1124,24 @@ class Attempt implements AttemptApi {
         }
         const window = escalated ? FIGHT_ESCALATED_ENGAGE_MS : FIGHT_ENGAGE_MS;
         if (this.now() - lastEngaged > window) {
-          if (escalated) throw new GuideFailure(label, 'strict', `nodropper: no ${creature} found or engaged within ${Math.round((FIGHT_ENGAGE_MS + FIGHT_ESCALATED_ENGAGE_MS) / 1000)} s with Attack plus Nav (${tally.kills} kill(s) so far)`);
+          if (!escalated && !respawnDecided) {
+            // Arrived at the creature's place and nothing engaged: the creature may simply not be spawned (another player or an earlier attempt killed it). When the playbook says how
+            // long its spawn takes to come back, and that fits the guide's budget, wait for it here instead of walking off; else say so in the failure and go on as before.
+            respawnDecided = true;
+            const rs = this.respawnS(creatureWcid);
+            if (rs !== null) {
+              const left = this.deadline - this.now();
+              if (rs * 1000 + FIGHT_KILL_S * 1000 <= left) {
+                waitEnd = this.now() + rs * 1000;
+                waitedS = rs;
+                const line = `no ${creature} at its spawn; waiting up to ${rs} s for a respawn`;
+                this.log(`step ${label}: ${line}`);
+                this.note(rec, `${describeAction(a)} => ${line}`);
+              } else respawnReason = `; absent at spawn; respawn ${rs} s does not fit the ${Math.max(0, Math.round(left / 1000))} s of budget left`;
+            }
+          }
+          if (waitEnd !== null && this.now() < waitEnd) continue; // still waiting for the respawn: Auto Fight (Attack only) keeps running and engages it when it appears
+          if (escalated) throw new GuideFailure(label, 'strict', `nodropper: no ${creature} found or engaged within ${Math.round((FIGHT_ENGAGE_MS + FIGHT_ESCALATED_ENGAGE_MS) / 1000)} s with Attack plus Nav (${tally.kills} kill(s) so far)${waitedS !== null ? `; waited ${waitedS} s for a respawn first` : ''}${respawnReason}`);
           escalated = true;
           nav = true;
           this.note(rec, `nothing engaged within ${FIGHT_ENGAGE_MS / 1000} s: Auto Fight now Attack plus Nav`);
@@ -1095,6 +1156,19 @@ class Attempt implements AttemptApi {
       await this.autoplayOff(label);
       if (!looted && loot !== null) this.log(`step ${label}: fightLoot ended without the item after ${tally.kills} kill(s)`);
     }
+  }
+
+  /**
+   * Seconds the spawn of creature `wcid` takes to come back after it died, from the playbook's `spawns` (the guide's realm only): the LONGEST `respawnS` among its spawns there (each is already a worst case), so a
+   * wait of that long covers whichever spawn the character stands at and ends as soon as the target engages. Null when the playbook has no spawns, none in the realm, or none names `respawnS` (never guessed).
+   */
+  private respawnS(wcid: number): number | null {
+    const rows = this.o.spawns?.[String(wcid)];
+    if (rows === undefined) return null;
+    const realm = this.o.guideRealm?.(this.plan.guideId) ?? 0;
+    let best: number | null = null;
+    for (const r of rows) if (r.realm === realm && typeof r.respawnS === 'number' && Number.isFinite(r.respawnS) && r.respawnS > 0) best = Math.max(best ?? 0, r.respawnS);
+    return best;
   }
 
   /** The page's scene, or null when it could not be read (a failed read is a missed poll, never a failed guide). A lost daemon still aborts. */

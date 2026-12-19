@@ -1,0 +1,93 @@
+/**
+ * F23: the strict planner's setup reloads the landblocks the plan's targets stand in (`reload lb <hex>[,<hex>..]`), so every attempt starts in a fresh world. Pure: no
+ * browser, no shard. The playbook is built in the test; the spawn cells are what a `spawns` section carries (landblock-local, the cell's high 16 bits name the landblock).
+ */
+import { describe, expect, it } from 'vitest';
+import { playbookIssues, validatePlaybook, type Guide, type GuideStep, type Playbook, type PlaybookSpawn } from '../tools/playtest/playbook.ts';
+import { describeAction, planGuide, type Plan } from '../tools/playtest/planner.ts';
+import { parseArgs, planOptions } from '../tools/playtest/run-guides.ts';
+import { classifyVerb } from '../tools/playtest/strict.ts';
+
+const spawn = (cell: string, extra: Partial<PlaybookSpawn> = {}): PlaybookSpawn => ({ cell, x: 1, y: 2, z: 3, realm: 0, via: 'direct', ...extra });
+
+/** A guide: giver 600, a talk step at the giver, a kill step on creature 700 (a spawn in two landblocks, and one in realm 1), an enter step on set `vault`. */
+function fixture(guideExtra: Partial<Guide> = {}, spawns: Playbook['spawns'] | undefined = undefined): Playbook {
+  const steps: GuideStep[] = [
+    { id: 'greet', text: 'greet', done: { talk: 600 }, npc: 600, pin: { wcid: 600 } },
+    { id: 'kill', text: 'kill', done: { kill: 700, need: 1 } },
+    { id: 'enter', text: 'enter', done: { enter: 'vault' }, pin: { wcid: 600 } },
+  ];
+  const guide: Guide = { id: 'G', title: 'G', tier: 'A', requires: [], landblockSets: { vault: ['0x7202', '0x7203'] }, steps, complete: { allSteps: true }, giver: { wcid: 600 }, ...guideExtra };
+  return {
+    schema: 2, guidesSha: '0123456789abcdef', guides: { G: guide }, dropped: [], writers: {}, carriers: {}, items: {},
+    weenies: { '600': { type: 10, name: 'Giver' }, '700': { type: 10, name: 'Beast' } },
+    ...(spawns === undefined ? {} : { spawns }),
+  };
+}
+
+const SPAWNS: NonNullable<Playbook['spawns']> = {
+  '600': [spawn('0x01E20103')],
+  '700': [spawn('0x01E30349'), spawn('0x01E3034A'), spawn('0x01E00001'), spawn('0x05A10001', { realm: 1 })],
+  '999': [spawn('0x09990001')], // a wcid no step goes to
+};
+
+const setupLines = (p: Plan): string[] => p.setup.map(describeAction);
+const reloadOf = (p: Plan): string[] => setupLines(p).filter((l) => l.startsWith('shard reload '));
+
+describe('reload lb in the planner setup', () => {
+  it('names the distinct landblocks of the targets spawns and the enter-set, sorted, right after reset inv; a spawn in another realm and an untargeted wcid add nothing', () => {
+    const p = planGuide(fixture({}, SPAWNS), 'G', { strict: true, reloadLb: true, weaponWcid: 4001 });
+    expect(reloadOf(p)).toEqual(['shard reload lb 01E0,01E2,01E3,7202,7203']);
+    expect(setupLines(p).slice(0, 4)).toEqual(['shard reset quests G', 'shard reset inv', 'shard reload lb 01E0,01E2,01E3,7202,7203', 'shard give 4001']);
+  });
+
+  it('a guide in realm 1 gets no reload action', () => {
+    const p = planGuide(fixture({ realm: 1 }, SPAWNS), 'G', { strict: true, reloadLb: true });
+    expect(reloadOf(p)).toEqual([]);
+  });
+
+  it('the realm of the spawn rows is the guide realm: a realm 0 guide never reads a realm 1 row (control: the same row in realm 0 adds its landblock)', () => {
+    const without = planGuide(fixture({}, SPAWNS), 'G', { strict: true, reloadLb: true });
+    expect(reloadOf(without)[0]).not.toContain('05A1');
+    const sp = { ...SPAWNS, '700': [...SPAWNS['700'], spawn('0x05A20001')] };
+    expect(reloadOf(planGuide(fixture({}, sp), 'G', { strict: true, reloadLb: true }))[0]).toContain('05A2');
+  });
+
+  it('without the option, and with it but no spawns and no set, the plan has no reload action (a plan without it is the old plan)', () => {
+    expect(reloadOf(planGuide(fixture({}, SPAWNS), 'G', { strict: true }))).toEqual([]);
+    const bare = fixture({ landblockSets: {} });
+    bare.guides.G.steps[2] = { id: 'enter', text: 'enter', done: { talk: 600 }, npc: 600, pin: { wcid: 600 } };
+    expect(reloadOf(planGuide(bare, 'G', { strict: true, reloadLb: true }))).toEqual([]);
+  });
+
+  it('with the option the plan differs from the plan without it by exactly that one action', () => {
+    const on = planGuide(fixture({}, SPAWNS), 'G', { strict: true, reloadLb: true });
+    const off = planGuide(fixture({}, SPAWNS), 'G', { strict: true });
+    expect(setupLines(on).filter((l) => !l.startsWith('shard reload '))).toEqual(setupLines(off));
+    expect(on.steps).toEqual(off.steps);
+  });
+});
+
+describe('reload lb: the runner flag, the verb class and the playbook field', () => {
+  it('--no-reload-lb turns it off; the default is on, and planOptions carries it to the planner', () => {
+    const base = ['--playbook', 'p.json', '--guide', 'G', '--strict'];
+    expect(parseArgs(base, {}).reloadLb).toBe(true);
+    expect(parseArgs([...base, '--no-reload-lb'], {}).reloadLb).toBe(false);
+    expect(planOptions(parseArgs(base, {}))).toMatchObject({ reloadLb: true });
+    expect(planOptions(parseArgs([...base, '--no-reload-lb'], {}))).not.toHaveProperty('reloadLb');
+  });
+
+  it('`reload lb` is a setup verb: classified, so a strict run may send it in setup (and the gate refuses it after)', () => {
+    expect(classifyVerb('reload lb 01E3,7202').rule?.cls).toBe('setup');
+    expect(classifyVerb('reload other').rule).toBeNull();
+  });
+
+  it('respawnS is optional on a spawn and, when present, must be a positive number', () => {
+    const pb = (sp: unknown): unknown => ({ ...fixture(), spawns: { '700': [sp] } });
+    expect(playbookIssues(pb(spawn('0x01E30349')))).toEqual([]);
+    expect(playbookIssues(pb(spawn('0x01E30349', { respawnS: 420 })))).toEqual([]);
+    for (const bad of [0, -1, '420', Number.NaN]) expect(playbookIssues(pb({ ...spawn('0x01E30349'), respawnS: bad })).join('\n')).toMatch(/respawnS/);
+    expect(validatePlaybook(pb(spawn('0x01E30349', { respawnS: 420 }))).spawns?.['700'][0].respawnS).toBe(420);
+    expect(validatePlaybook(fixture()).spawns).toBeUndefined();
+  });
+});
