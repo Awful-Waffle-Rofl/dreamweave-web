@@ -80,7 +80,9 @@ export const result = (r: AgentResult): ToolOutput => {
   const reason = isStopReason(r.reason) ? r.reason : undefined;
   // `phases`: where a loot's time went (AgentApi.loot): the strict runner records it, a player build ignores it.
   const phases = r.phases !== null && typeof r.phases === 'object' ? r.phases : undefined;
-  const data = { ...(Array.isArray(r.taken) ? { taken: r.taken } : {}), ...(reason ? { reason } : {}), ...(phases ? { phases } : {}) };
+  // ac_loot's structured answer (AgentApi.loot): what the container listed, how many names were still missing, what was not tried.
+  const listing = typeof r.listed === 'number' ? { listed: r.listed, ...(typeof r.unnamed === 'number' ? { unnamed: r.unnamed } : {}), ...(Array.isArray(r.notTried) ? { notTried: r.notTried } : {}) } : {};
+  const data = { ...(Array.isArray(r.taken) ? { taken: r.taken } : {}), ...listing, ...(reason ? { reason } : {}), ...(phases ? { phases } : {}) };
   return { text: r.message, isError: !r.ok && !r.targetGone, ...(r.targetGone ? { targetGone: true } : {}), ...(Object.keys(data).length > 0 ? { data } : {}) };
 };
 
@@ -272,6 +274,16 @@ function act(name: string, description: string, props: Props, required: string[]
       return withNotice(c, result(await c.call<AgentResult>(name.replace(/^ac_/, '').replace(/_([a-z])/g, (_, x) => x.toUpperCase()), toArgs(a), timeoutMs)));
     },
   };
+}
+
+/**
+ * ac_loot's flags as ONE options object for the page's loot (a new flag is a field here, not another positional argument); null when none is set.
+ * `max` (take at most that many items) and `expect_item` (a sure drop is expected: reopen an empty listing once) today; F13 adds `unlock`.
+ */
+export function lootOptionsArg(a: Record<string, any>): { max?: number; expectItem?: true } | null {
+  const max = a.max === undefined || a.max === null || a.max === '' || !Number.isFinite(Number(a.max)) ? undefined : Number(a.max);
+  const expectItem = a.expect_item === true || a.expect_item === 'true';
+  return max === undefined && !expectItem ? null : { ...(max !== undefined ? { max } : {}), ...(expectItem ? { expectItem: true as const } : {}) };
 }
 
 /** ac_cast's spells= as a list: a comma-separated string (ids as numbers), or an array as an MCP client may send it. */
@@ -1082,7 +1094,8 @@ export const TOOLS: AgentTool[] = [
     container: { type: 'string', description: 'Same as target (older name).' },
     match: { type: 'string', description: 'Regex of item names to take (default: all).' },
     max: { type: 'number', description: 'Take at most this many items, then close the corpse (default: every match). The rest are listed as not tried.' },
-  }, [], (a) => { const t = a.target ?? a.container; const base = [t === undefined ? null : guidOrName(t), a.match ?? null]; return a.max === undefined || a.max === null || a.max === '' || !Number.isFinite(Number(a.max)) ? base : [...base, Number(a.max)]; }, 90_000),
+    expect_item: { type: 'boolean', description: 'You expect a drop here: an empty or non-matching listing is closed and opened once more after about a second before it counts as empty.' },
+  }, [], (a) => { const t = a.target ?? a.container; const o = lootOptionsArg(a); return [t === undefined ? null : guidOrName(t), a.match ?? null, ...(o === null ? [] : [o])]; }, 90_000),
   act('ac_drop', 'Drop an item from your inventory on the ground.', { item: { type: 'string', description: 'Item id or name.' } }, ['item'], (a) => [guidOrName(a.item)]),
   act('ac_give', 'Give an item to an NPC or player (quest turn-ins work this way). A give refused because one of you was busy ("too busy to accept gifts", "one item at a time") is tried once more after 3 s; the reply says so.', {
     item: { type: 'string', description: 'Item id or name.' },

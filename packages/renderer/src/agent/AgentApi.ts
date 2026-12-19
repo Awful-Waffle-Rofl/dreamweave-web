@@ -41,6 +41,8 @@ import { type SocialRequest, isSocialRefusal, isSocialRefusalCode } from './soci
 import type { PlanSpell, RoutineProfile } from '@ac/shared';
 import { parseMapCoordsText, isPartialMapCoordsText, missileShot, getProjectileSpeed, DEFAULT_MAX_VELOCITY, MATERIAL_NAMES, EquipMask, WeenieError, weenieErrorText, type MissileShot } from '@ac/shared';
 import { RoutineEngine, type ItemPalette } from './RoutineEngine.ts';
+import { planCorpseListing } from './corpseListing.ts';
+import { isUnresolvedItemName } from '../world/OpenContainerTracker.ts';
 import { FACE_SNAP_DEG, FACE_TIMEOUT_MS, FACE_WITHIN_DEG, ROLL_HOLD_MS, needsStandTurn, rollingRadius, steerDt, stepHeading, turnRateDegPerS, turnRateRadPerS } from '../dreamweave/autoplay/steer.ts';
 import type { AgentTickMarks } from '../telemetry/MainThreadCost.ts';
 import type { RoutineSyncResult } from './RoutineSync.ts';
@@ -1340,8 +1342,30 @@ export interface LootOptions {
   close?: boolean;
   /** Take at most this many items, then finish (default: every match). The rest are reported as not tried. */
   max?: number;
+  /**
+   * The caller expects an item on this corpse (a kill's sure drop): an empty listing, or one with no match once the names
+   * are in, closes the container and Uses it again once, ~1 s later, as a player clicking the corpse again (the first open
+   * can list before the server has filled the corpse). Off by default: most empty corpses are empty.
+   */
+  expectItem?: boolean;
   /** Internal: the walk round a wall to it is done (loot walks there first when the server's straight walk would stop short). */
   walked?: boolean;
+}
+
+/**
+ * What the page's `loot` takes as its third argument (the ac_loot tool's flags as ONE object; F13 adds `unlock`): `max` and
+ * `expectItem` today. A bare number is the older form of `{ max }` and still means it, over the untyped RPC a caller that has not
+ * moved over would otherwise lose its limit without a word.
+ */
+export type LootCallArg = { max?: number | null; expectItem?: boolean } | number | null | undefined;
+
+/** The LootOptions a page `loot` call's third argument asks for (nothing for a missing or malformed one). */
+export function lootCallOptions(o: LootCallArg): Pick<LootOptions, 'max' | 'expectItem'> {
+  const obj = typeof o === 'number' ? { max: o } : o && typeof o === 'object' ? o : {};
+  return {
+    ...(typeof obj.max === 'number' && obj.max >= 1 ? { max: Math.floor(obj.max) } : {}),
+    ...(obj.expectItem === true ? { expectItem: true } : {}),
+  };
 }
 
 export interface ObserveOptions {
@@ -15113,6 +15137,8 @@ export class AgentApi {
   static readonly LOOT_PEACE_WAIT_MS = 8000;
   /** loot: a container still not open this long after the Use gets one more. */
   static readonly LOOT_REUSE_MS = 6000;
+  /** loot expectItem: how long after the Use that closes an empty-looking container it is Used again (ms). */
+  static readonly LOOT_EXPECT_REOPEN_MS = 1000;
   /** The longest a loot waits for the corpse to shut after its closing Use (ms). */
   static readonly LOOT_CLOSE_WAIT_MS = 4000;
   /**
@@ -16467,6 +16493,12 @@ export class AgentApi {
     // The event seq when the opening Use went out: a refusal after it is the answer (no second Use, no 20 s wait).
     let useSeq = this.seqN;
     let reopens = 0;
+    // When the open container's listing was first seen (names are waited for from here), and the expectItem reopen's stage.
+    let listedAt: number | null = null;
+    let expectStage: 'off' | 'closing' | 'reopened' = 'off';
+    let expectAt = 0;
+    let listedCount = 0;
+    let unnamedCount = 0;
     // Items still to try, and the one whose answer we're waiting for.
     let queue: Array<{ guid: number; name: string; uiEffects?: number; itemType?: number; objectDescFlags?: number }> = [];
     let pending: { item: { guid: number; name: string }; at: number; seq: number; units: number; tries: number } | null = null;
@@ -16476,7 +16508,7 @@ export class AgentApi {
     const takenItems: Array<{ guid: number; name: string }> = [];
     const named = (it: { guid: number; name: string }): string => {
       const now = this.host.inventory().find((i) => i.guid === it.guid)?.name ?? this.host.object(it.guid)?.name;
-      return now && !/^\?+$/.test(now) ? now : it.name;
+      return !isUnresolvedItemName(now) ? now! : it.name;
     };
     const failed = new Map<number, { item: { guid: number; name: string; itemType?: number; objectDescFlags?: number }; why: string; tries: number }>();
     /** Picks sent per item (a retried item keeps its count). */
@@ -16508,8 +16540,11 @@ export class AgentApi {
       const slotNote = full || (slotsAtStart && slotsAtStart.free <= AgentApi.PACK_SLOTS_LOW) ? `\n${this.packSlotsAdvice(slotsAtStart, full)}` : '';
       const mine = this.ownCorpseNote(guid, took, timedOut ? undefined : notTaken.length + untried.length + left.length);
       // `taken`: the guids moved to the pack (the strict playtest's loot step reads them; every other caller reads the message).
-      return { ok: took.length > 0 || (!notTaken.length && !timedOut), taken: takenItems.map((i) => i.guid >>> 0), message: `${parts.join('; ')}${leftCombat ? ' (switched to peace mode to loot)' : ''}${mine ? `\n  ${mine}` : ''}${slotNote}` };
+      // listed / unnamed / notTried: the same facts as the text, for a caller that should not parse it.
+      return { ok: took.length > 0 || (!notTaken.length && !timedOut), taken: takenItems.map((i) => i.guid >>> 0), ...structure(untried), message: `${parts.join('; ')}${leftCombat ? ' (switched to peace mode to loot)' : ''}${mine ? `\n  ${mine}` : ''}${slotNote}` };
     };
+    /** The structured side of a loot answer: what the container listed, how many names were still missing, what was not tried. */
+    const structure = (notTried: string[]): { listed: number; unnamed: number; notTried: string[] } => ({ listed: listedCount, unnamed: unnamedCount, notTried });
     const isOpen = (): boolean => this.host.openContainer()?.guid === guid;
     const openTimeout = opts.openTimeoutMs ?? 20_000;
     const itemTries = Math.max(1, opts.itemTries ?? 2);
@@ -16571,17 +16606,49 @@ export class AgentApi {
       if (phase === 'open') {
         const oc = this.host.openContainer();
         if (oc && oc.guid === guid) {
+          // The expectItem reopen is under way: the Use that closes it has gone out (below); the Use that opens it again follows.
+          if (expectStage === 'closing') {
+            if (now - expectAt <= AgentApi.LOOT_CLOSE_WAIT_MS) return null;
+            expectStage = 'reopened'; // the close never took: the listing as it is is the answer
+            listedAt = null;
+          }
           // Its items can follow the open (CorpseItemAppearanceTimeoutSeconds): an empty listing waits for them.
           if (!oc.items.length && !takenItems.length && now - openedAt < (opts.appearMs ?? 0)) return null;
-          const fresh = oc.items.filter((i) => !done.has(i.guid) && (!re || re.test(i.name)));
+          // The listing is guids first; each name arrives in its own CreateObject. Decide on names, not on "???" (planCorpseListing).
+          listedAt ??= now;
+          const candidates = oc.items.filter((i) => !done.has(i.guid)).map((i) => ({ ...i, name: named(i) }));
+          const plan = planCorpseListing(candidates, { re, decide: !!decide }, { now, since: listedAt });
+          if (plan.kind === 'wait') return null;
+          listedCount = oc.items.length;
+          unnamedCount = plan.unnamed;
+          listedAt = null;
+          if (plan.kind === 'none' && opts.expectItem && expectStage === 'off' && !takenItems.length) {
+            // A sure drop is missing: shut the container (a Use of one you view closes it), then Use it again once.
+            this.trace(`loot: ${name} lists ${oc.items.length ? 'nothing matching' : 'nothing'} but an item was expected; closing and opening it again`);
+            this.host.use(guid);
+            expectStage = 'closing';
+            expectAt = now;
+            return null;
+          }
           // After a re-open, the ones it refused because it had closed get one more try.
-          queue = fresh.filter((i) => { const f = failed.get(i.guid); return !f || f.tries < itemTries; });
+          queue = (plan.kind === 'take' ? plan.queue : []).filter((i) => { const f = failed.get(i.guid); return !f || f.tries < itemTries; });
           for (const i of queue) failed.delete(i.guid);
           if (!queue.length && !takenItems.length && !failed.size && !left.length) {
-            return finish({ ok: true, message: oc.items.length ? `${name}: nothing matching /${match}/ (${oc.items.length} items)` : `${name} is empty` });
+            if (plan.kind === 'unnamed') return finish({ ok: false, ...structure([]), message: `${name}: ${plan.unnamed} item(s) with no name yet` });
+            return finish({ ok: true, ...structure([]), message: oc.items.length ? `${name}: nothing matching /${match}/ (${oc.items.length} items)` : `${name} is empty` });
           }
           phase = 'take';
           clock.take ??= now;
+          return null;
+        }
+        // The expectItem reopen: once the container has shut (or CLOSE_WAIT_MS has passed), a second later it is Used again.
+        if (expectStage === 'closing') {
+          if (now - expectAt < AgentApi.LOOT_EXPECT_REOPEN_MS || this.host.busy()) return null;
+          expectStage = 'reopened';
+          useSeq = this.seqN;
+          this.host.use(guid);
+          uses = 1;
+          openedAt = now;
           return null;
         }
         // Refused outright (ACE Chest "The Chest is locked", Corpse "You do not yet have the right to loot …", Container
@@ -17420,7 +17487,9 @@ export class AgentApi {
         : this.cast(s, t, o ?? undefined)),
       pickUp: (t: TargetArg) => this.pickUp(t),
       // Shut when done: the answer comes with no Use of the corpse outstanding (the client's own range-exit close would otherwise send one later).
-      loot: (c: TargetArg, m: string | null, max?: number | null) => this.loot(c, m, undefined, { close: true, ...(typeof max === 'number' && max >= 1 ? { max: Math.floor(max) } : {}) }),
+      // The caller's loot options as ONE object (ac_loot's max / expect_item today; F13 adds unlock), so a new flag is a field of it, not another positional.
+      // A bare number is the older `max` form and still means it: a caller that has not moved over is not silently dropped.
+      loot: (c: TargetArg, m: string | null, o?: LootCallArg) => this.loot(c, m, undefined, { close: true, ...lootCallOptions(o) }),
       drop: (t: TargetArg) => this.drop(t),
       give: (i: TargetArg, t: TargetArg, n: number | null) => this.give(i, t, n),
       equip: (t: TargetArg, slot?: string | null) => this.equip(t, slot ?? null),

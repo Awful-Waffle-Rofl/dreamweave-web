@@ -112,11 +112,12 @@ export const autoplayAnswer = (o: { text: string; isError?: boolean; data?: Reco
 };
 
 /** ac_loot's output as the AgentPort answer: `taken` is the guids the page reported moving into the pack (absent when the call never got that far). */
-export const lootAnswer = (o: { text: string; isError?: boolean; data?: Record<string, unknown> }): { ok: boolean; taken?: number[]; phases?: LootPhases; message?: string } => {
+export const lootAnswer = (o: { text: string; isError?: boolean; data?: Record<string, unknown> }): { ok: boolean; taken?: number[]; phases?: LootPhases; message?: string; listed?: number; unnamed?: number; notTried?: string[] } => {
   const taken = Array.isArray(o.data?.taken) ? (o.data!.taken as unknown[]).filter((g): g is number => typeof g === 'number') : undefined;
   const p = o.data?.phases as Partial<LootPhases> | undefined;
   const phases = p && typeof p === 'object' && typeof p.totalMs === 'number' ? (p as LootPhases) : undefined;
-  return { ok: !o.isError, ...(taken ? { taken } : {}), ...(phases ? { phases } : {}), message: o.text };
+  const notTried = Array.isArray(o.data?.notTried) ? (o.data!.notTried as unknown[]).filter((n): n is string => typeof n === 'string') : undefined;
+  return { ok: !o.isError, ...(taken ? { taken } : {}), ...(phases ? { phases } : {}), ...(typeof o.data?.listed === 'number' ? { listed: o.data.listed } : {}), ...(typeof o.data?.unnamed === 'number' ? { unnamed: o.data.unnamed } : {}), ...(notTried ? { notTried } : {}), message: o.text };
 };
 
 /** The ac-agent tool wrappers as an AgentPort, for the daemon of `profile`. */
@@ -199,9 +200,11 @@ export function makeAgentPort(profile: string): AgentPort {
     },
     // Hold or carry on the run that is going, with no stop and no new start (the page's `hold`); a page without it answers a refusal and the executor stops and starts instead.
     hold: async (mode) => autoplayAnswer(await TOOL_BY_NAME.get('ac_autoplay')!.run({ profile, hold: mode })),
-    loot: async (container, match, max) => {
-      const o = await TOOL_BY_NAME.get('ac_loot')!.run({ profile, target: `#${(container >>> 0).toString(16)}`, match, ...(max !== undefined ? { max } : {}) });
-      return lootAnswer(o);
+    loot: async (container, match, opts) => {
+      // One options object (a bare number is the older `max`): each field becomes its ac_loot argument.
+      const o = typeof opts === 'number' ? { max: opts } : opts;
+      const r = await TOOL_BY_NAME.get('ac_loot')!.run({ profile, target: `#${(container >>> 0).toString(16)}`, match, ...(o?.max !== undefined ? { max: o.max } : {}), ...(o?.expectItem ? { expect_item: true } : {}) });
+      return lootAnswer(r);
     },
     scene: async () => {
       const d = findDaemon(profile);
