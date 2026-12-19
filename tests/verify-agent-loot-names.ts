@@ -10,7 +10,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentApi, lootCallOptions, type LootDecision } from '../packages/renderer/src/agent/AgentApi.ts';
 import { LOOT_NAME_WAIT_MS } from '../packages/renderer/src/agent/corpseListing.ts';
-import { corpseBookSettings } from '../packages/renderer/src/agent/macro/corpseBook.ts';
+import { CORPSE_UNNAMED_ATTEMPTS, CorpseBook, corpseBookSettings } from '../packages/renderer/src/agent/macro/corpseBook.ts';
 import { ALL_MODULES_OFF, type RoutineProfile } from '../packages/shared/src/routines/index.ts';
 import { lootOptionsArg } from '../tools/ac-agent/tools.ts';
 import { FakeHost, run } from './_harness/agentFake.ts';
@@ -243,6 +243,19 @@ describe('loot: item names that arrive after the listing', () => {
       expect(useAt[2]! - useAt[1]!).toBeGreaterThanOrEqual(AgentApi.LOOT_EXPECT_REOPEN_MS);
     });
 
+    it('a busy tick after the name cap does not start the name wait again: the close goes out the first free tick', async () => {
+      rows = [{ guid: KEY, name: '???' }];
+      let busyFrom = -1;
+      let busyUntil = -1;
+      const use = host.use;
+      host.use = (g: number) => { const ok = use(g); if (useAt.length === 1) { busyFrom = host.t + 3000; busyUntil = host.t + 3500; } return ok; };
+      host.busy = () => host.t >= busyFrom && host.t < busyUntil && busyFrom >= 0;
+      await settle(api.loot(CORPSE, '^Key$', undefined, { expectItem: true }), 60_000);
+      // The cap passes at +3100 (the listing was first seen at +100); busy until +3500: the close goes out on the first free tick, +3500,
+      // not a fresh 3 s name wait later.
+      expect(useAt[1]).toBe(busyUntil);
+    });
+
     it('with close:true (the page\'s call): open, close, open, then the finishing close, and the container ends shut', async () => {
       const r = await settle(api.loot(CORPSE, '^Key$', undefined, { expectItem: true, close: true }), 60_000);
       expect(r.ok).toBe(true);
@@ -314,6 +327,29 @@ describe('the loot options object: one shape from the tool to the page', () => {
   });
 });
 
+describe('CorpseBook.unnamedFailed: its own small attempt count, whatever BlacklistCorpseOpenAttemptCount is', () => {
+  it('sets the corpse aside on the third unnamed loot, counts again after the blacklist time, and a finished corpse starts over', () => {
+    for (const attempts of [1, 2, 30, 1000]) {
+      const s = corpseBookSettings({ BlacklistCorpseOpenAttemptCount: attempts, BlacklistCorpseOpenTimeoutSeconds: 100 });
+      const b = new CorpseBook();
+      b.observe([1], 0, s);
+      expect([b.unnamedFailed(1, 0), b.unnamedFailed(1, 1000)]).toEqual([false, false]);
+      expect(b.skipped(1, 1000, s)).toBe(false);
+      expect(b.unnamedFailed(1, 2000)).toBe(true);
+      expect(b.skipped(1, 3000, s)).toBe(true);
+      expect(b.skipped(1, 2000 + 100_000, s)).toBe(false);
+      expect(b.unnamedFailed(1, 200_000)).toBe(false); // a new count after the blacklist
+    }
+    const s = corpseBookSettings({});
+    const b = new CorpseBook();
+    b.observe([2], 0, s);
+    b.unnamedFailed(2, 0);
+    b.unnamedFailed(2, 1);
+    b.complete(2, 2);
+    expect(b.unnamedFailed(2, 3)).toBe(false); // complete() starts the count over (else this would be the third)
+  });
+});
+
 describe('RoutineEngine.lootOne: a corpse whose names never came is not finished', () => {
   let host: FakeHost;
   let api: AgentApi;
@@ -321,7 +357,7 @@ describe('RoutineEngine.lootOne: a corpse whose names never came is not finished
     name: 'Loot', modules: { ...ALL_MODULES_OFF, looting: true, combat: true, inventory: true },
     initialState: 'Hunt', loot: [], buffSets: [], routes: [], macro: true,
     states: [{ name: 'Hunt', rules: [] }],
-    settings: { AttackDistance: 20, EnableLooting: true, EnableBuffing: false, BlacklistCorpseOpenAttemptCount: 2, BlacklistCorpseOpenTimeoutSeconds: 3600 },
+    settings: { AttackDistance: 20, EnableLooting: true, EnableBuffing: false, BlacklistCorpseOpenTimeoutSeconds: 3600 },
   });
   const tick = async (ms: number) => { for (let t = 0; t < ms; t += 100) { run(api, host, 100); await vi.advanceTimersByTimeAsync(100); } };
   const uses = () => host.sent.filter((x) => x === `use ${CORPSE.toString(16)}`).length;
@@ -350,17 +386,20 @@ describe('RoutineEngine.lootOne: a corpse whose names never came is not finished
   });
   afterEach(() => { api.routine.stop(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
-  it('the first unnamed answer is an attempt, not a finish: the corpse is looted again, and set aside after BlacklistCorpseOpenAttemptCount', async () => {
-    expect(corpseBookSettings(profile().settings ?? {}).openAttempts).toBe(2);
+  it('an unnamed answer is an attempt, not a finish: looted again, and set aside after CORPSE_UNNAMED_ATTEMPTS (3), at the default BlacklistCorpseOpenAttemptCount (30)', async () => {
+    expect(corpseBookSettings(profile().settings ?? {}).openAttempts).toBe(30);
+    expect(CORPSE_UNNAMED_ATTEMPTS).toBe(3);
     const first = await step(profile());
     expect(first.message).toMatch(/no name yet/);
     expect(first.message).not.toMatch(/skipping it/);
     const usesAfterFirst = uses();
     const second = await step(profile());
     expect(uses()).toBeGreaterThan(usesAfterFirst); // asked again, not "set aside" as a finished corpse
-    expect(second.message).toMatch(/no name yet.*skipping it for 3600 s/);
+    expect(second.message).not.toMatch(/skipping it/);
     const third = await step(profile());
-    expect(third.message).toMatch(/set aside/);
+    expect(third.message).toMatch(/no name yet.*skipping it for 3600 s/);
+    const fourth = await step(profile());
+    expect(fourth.message).toMatch(/set aside/);
   });
 
   it('control: a corpse that opened with its names in is finished at once (the next ask finds it set aside)', async () => {

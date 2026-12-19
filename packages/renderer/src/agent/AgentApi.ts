@@ -16626,19 +16626,21 @@ export class AgentApi {
           if (plan.kind === 'wait') return null;
           listedCount = oc.items.length;
           unnamedCount = plan.unnamed;
-          listedAt = null;
           if ((plan.kind === 'none' || plan.kind === 'unnamed') && opts.expectItem && expectStage === 'off' && !takenItems.length) {
             // A sure drop is missing (or its name never came): shut the container (a Use of one you view closes it), then Use it again once.
             // The close goes out when the client is free, as the finishing close does (a Use sent while a request is unanswered is swallowed:
             // LOOT_CLOSE_BUSY_MS at most).
             expectBusyAt ??= now;
+            // The name wait is over (plan came back unnamed / none): a busy tick must not start it again, so listedAt is cleared only below this gate.
             if (this.host.busy() && now - expectBusyAt < AgentApi.LOOT_CLOSE_BUSY_MS) return null;
+            listedAt = null;
             this.trace(`loot: ${name} lists ${plan.kind === 'unnamed' ? 'items with no name' : oc.items.length ? 'nothing matching' : 'nothing'} but an item was expected; closing and opening it again`);
             this.host.use(guid);
             expectStage = 'closing';
             expectAt = now;
             return null;
           }
+          listedAt = null;
           // After a re-open, the ones it refused because it had closed get one more try.
           queue = (plan.kind === 'take' ? plan.queue : []).filter((i) => { const f = failed.get(i.guid); return !f || f.tries < itemTries; });
           for (const i of queue) failed.delete(i.guid);
