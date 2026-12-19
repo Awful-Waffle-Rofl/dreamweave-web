@@ -248,11 +248,12 @@ describe('acgl2 drawOpaque: the probes run after the opaque world, one query per
   });
 
   it('under RASTERIZER_DISCARD (the gpuProbe discard arm) no probe is drawn and no query is opened: a probe would count zero samples and hide every doorway', () => {
-    expect(runFrame([], false).qgl.begins).toBe(2); // the control: the same frame without discard probes both doorways
+    const control = runFrame([], false);
+    expect(control.qgl.begins).toBe(2); // the control: the same frame without discard probes both doorways
     const { qgl, draws } = runFrame([], true);
     expect(qgl.begins).toBe(0);
     expect(qgl.ends).toBe(0);
-    expect(draws.filter((d) => d.args[3] === 100 * 4 || d.args[3] === 106 * 4)).toHaveLength(0); // neither doorway polygon's index range was drawn
+    expect(draws.length).toBe(control.draws.length - 2); // the frame's other draws are untouched; only the two probe draws are gone
   });
 
   it('a hidden doorway is probed but pushes no pass: the frame draws only that doorway\'s probe for it (a doorway coming back into view is seen)', () => {
