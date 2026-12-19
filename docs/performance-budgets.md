@@ -782,6 +782,18 @@ from the viewer distance (floored at 0) before the per-level range test, so the 
   in one frame set). Both switches update in the frame loop, so the probe lets real frames run after each toggle before it reads the framebuffer.
 - Streamed DATs: a building whose lower-level GfxObj was not resident when its landblock built gets its record when the file lands (`onDatMissResolved`), not at the next load.
 
+## Closed-door gate rule (`?doorclose=`, W3, 2026-12-19)
+
+When every door standing in a building doorway is closed and opaque, the rooms behind that doorway are not drawn from outside. The rule works on the building gate (whole cells dropped, like the far-interior rule above), not on the per-part doorway cull, and does not read `doorwayCull.ts` or its flood.
+
+- Code: `packages/world-geom/src/closedDoorGates.ts` (the door state machine and the doorway pairing and coverage test), `doorGeometry.ts` (a door Setup's box and see-through flag from the dat lookups), `packages/renderer/src/dreamweave/world/closedDoorGate.ts` (the host and the `?doorclose=0` switch), `packages/renderer/src/world/ServerObjectManager.ts` `collectDoors` (the door read), and the gate pass in `buildingGates.ts` (`SurfaceView.closedDoorGates`).
+- A blocked gate keeps its doorway punch, the door's own parts and the entry cell behind the doorway (the portal's `otherCellId`); it drops every cell reached only through it. A cell another open gate (or the player's own PVS) reaches stays.
+- A door counts closed when its motion state is Off, it is not Ethereal or checking for ethereal, no motion is pending or moving, and that has held for `DOOR_CLOSE_AFTER_FRAMES` (2) updates; open is immediate; an unknown state reads open. A door whose surfaces are see-through (clip map, translucent, alpha, additive), whose live translucency or a hidden part is set, or whose Setup is not resident never blocks. The closed doors' boxes must cover every vertex of the doorway polygon within 0.3 m.
+- Switch: `?doorclose=0` turns it off (default on). `acDebug.setClosedDoorGate(on?, limit?)` overrides it and reports `narrowedGates`, `droppedCells` (cells actually kept shut, net of other open gates), the tracker's door counts, `blockedGates` and the blocked gates with their worst door gap; `limit` lets only the first N blocked gates act (the pixel twin's bisect).
+- Perf-ablate row `doorway.doorclose.off` (control: `droppedCells` reads above zero with the rule on). A pose where every closed doorway is backed by another open gate reads vacuous and is refused: that is `eastham-square` (draws identical, 0 cells kept shut at every heading).
+- Pixel twin: `tools/acgl2-doorclose-twin.ts` (rule on against off at 12 headings, twice, with the repeat floor; `--bisect` names the gate that brings a differing pixel).
+- Scenario for the A/B: `a9b4-census-doorsview` (the Holtburg census spot turned to compass 300, 2-4 doorway gates narrowed).
+
 ## acgl2 measurement grid and verdict rule (M5 A5.0)
 
 acgl2 was judged against three.js on the same scene and preset, one commit and one machine, with a vsync-free A/B. That tool (`tools/acgl2-ab-uncapped.ts`) was removed in cutover C0 with the three path it compared against (see git history for the method); a cell is still one scene on one graphics preset (`GfxPreset`: `classic`, `low`, `medium`, `high`; tier rows in `qualityTiers.ts` `TIER_ROWS`). Each cell is its own scenario file that differs from its High parent in `name`, `preset`, `tier` and `notes` only.
