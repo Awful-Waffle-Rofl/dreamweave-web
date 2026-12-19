@@ -128,8 +128,11 @@ export interface Totals {
   flaky: number;
   ms: number;
   byClassification: Record<Classification, number>;
-  /** Travel actions run, by outcome (`failed`: the goto fallback ran). Present only when some step ran one. */
-  travel?: { arrived: number; failed: number };
+  /**
+   * Travel actions run, by outcome (`failed`: the goto fallback ran, or a baked spawn walk did not arrive). Present only when some step ran one. `bakedFailed` (only when above 0)
+   * is how many of the failed ones were baked spawn walks (reason `bakedwalk`), which run no goto fallback.
+   */
+  travel?: { arrived: number; failed: number; bakedFailed?: number };
   /** Pickup actions run: `real` picked up, `fallback` the Phase 1 action ran, `held` skipped as already carried. Present only when some step ran one. */
   pickups?: { real: number; fallback: number; held: number };
   /** Steps whose agent act reported a failure the shard overrode (`StepRecord.actErrorButDone`). Present only when some step had one. */
@@ -173,7 +176,11 @@ export function computeTotals(guides: readonly GuideRecord[]): Totals {
     t.ms += g.ms;
     if (g.classification !== null) t.byClassification[g.classification]++;
     for (const st of g.steps) {
-      for (const x of st.travel ?? []) { t.travel ??= { arrived: 0, failed: 0 }; t.travel[x.outcome]++; }
+      for (const x of st.travel ?? []) {
+        t.travel ??= { arrived: 0, failed: 0 };
+        t.travel[x.outcome]++;
+        if (x.outcome === 'failed' && x.reason === 'bakedwalk') t.travel.bakedFailed = (t.travel.bakedFailed ?? 0) + 1;
+      }
       for (const x of st.pickups ?? []) { t.pickups ??= { real: 0, fallback: 0, held: 0 }; t.pickups[x.outcome]++; }
       if (st.actErrorButDone) t.actErrorButDone = (t.actErrorButDone ?? 0) + 1;
       if (st.dialogs !== undefined && st.dialogs.length > 0) t.dialogs = (t.dialogs ?? 0) + st.dialogs.length;
@@ -288,7 +295,12 @@ function renderSummaryRaw(r: Report): string[] {
   if (rs) out.push(`- rounds: ${rs.rounds}  held ${rs.held}  streak ${rs.streak}`);
   const cls = CLASSIFICATIONS.filter((c) => t.byClassification[c] > 0).map((c) => `${c} ${t.byClassification[c]}`);
   if (cls.length > 0) out.push(`- not passed, by classification: ${cls.join(', ')}`);
-  if (t.travel) out.push(`- travel: ${t.travel.arrived} arrived, ${t.travel.failed} failed (the goto fallback ran)`);
+  if (t.travel) {
+    // A failed baked spawn walk runs no goto fallback: all-baked failures say plain "failed", a mix names how many were baked.
+    const baked = t.travel.bakedFailed ?? 0;
+    const why = baked === 0 ? ' (the goto fallback ran)' : baked === t.travel.failed ? '' : ` (${baked} baked spawn walks; the goto fallback ran for the rest)`;
+    out.push(`- travel: ${t.travel.arrived} arrived, ${t.travel.failed} failed${why}`);
+  }
   if (t.pickups) out.push(`- pickups: ${t.pickups.real} real, ${t.pickups.fallback} fallback (the Phase 1 action ran), ${t.pickups.held} already held`);
   if (t.actErrorButDone) out.push(`- act errors the shard overrode: ${t.actErrorButDone} step(s) (the agent reported a failure, the step's post assertion went from false to true)`);
   if (t.dialogs) out.push(`- dialogs answered by the page's policy: ${t.dialogs} (the text and button of each are on its step record in report.json)`);
