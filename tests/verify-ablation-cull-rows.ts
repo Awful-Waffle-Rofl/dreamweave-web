@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
-import { ABLATIONS, CULL_METER, judgeControl, fingerprintTask, type Ablation } from '../tools/lib/ablations.ts';
+import { ABLATIONS, ablationBaseParams, CULL_METER, judgeControl, fingerprintTask, type Ablation } from '../tools/lib/ablations.ts';
 
 const ROWS = ['doorway.cull.off', 'doorway.planes.off', 'interiors.far.off', 'backdrop.clip.off'] as const;
 const row = (n: string): Ablation => { const a = ABLATIONS.find((x) => x.name === n); if (!a) throw new Error(n); return a; };
@@ -80,6 +80,12 @@ describe('cull rows: apply / revert / control against a fake page', () => {
       expect(verdict.vacuous).toBe(true);
     });
   }
+
+  it('doorway.planes.off opens its base arm with the planes stage ON (the stage is off by default, so the row would otherwise be vacuous); the cull row needs no param', () => {
+    expect(ablationBaseParams(['doorway.planes.off'])).toEqual([['doorwayplanes', '1']]);
+    expect(ablationBaseParams(['doorway.cull.off'])).toEqual([]);
+    expect(ablationBaseParams(['doorway.planes.off', 'doorway.cull.off'])).toEqual([['doorwayplanes', '1']]);
+  });
 
   it('a page without the switch throws at apply and the message names it', async () => {
     await expect(fakePage({}, ['setDoorwayCull']).run(row('doorway.cull.off').apply)).rejects.toThrow(/setDoorwayCull/);

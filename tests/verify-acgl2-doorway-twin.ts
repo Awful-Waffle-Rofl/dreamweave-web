@@ -1,6 +1,7 @@
 // The same-frame doorway twin (tools/acgl2-doorway-twin.ts) and the runtime overrides it flips (perfSwitch.setDoorwayCullOverride / setDoorwayPlanesOverride).
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  DOORWAY_CULL_DREAMWEAVE_DEFAULT, DOORWAY_PLANES_DREAMWEAVE_DEFAULT, perfSwitchOn,
   doorwayCullOn, doorwayCullOverrideValue, doorwayPlanesOn, doorwayPlanesOverrideValue, setDoorwayCullOverride, setDoorwayPlanesOverride,
 } from '../packages/renderer/src/dreamweave/perf/perfSwitch.js';
 import { ARMS, COMPARISONS, armPngTask, diffPngTask, judgeHeading, sampleDoorwayTask, type DwSample } from '../tools/acgl2-doorway-twin.ts';
@@ -30,6 +31,22 @@ describe('the runtime doorway overrides', () => {
   });
 });
 
+describe('the doorway cull page switches: the cull is on by default, the planes stage off', () => {
+  const at = (name: string, search: string, dreamWeaveDefault: boolean, urlOverrides: boolean, dreamWeave = true): boolean => perfSwitchOn(name, { search, dreamWeave, urlOverrides, dreamWeaveDefault });
+  it('the DreamWeave defaults: cull on, planes off', () => {
+    expect(DOORWAY_CULL_DREAMWEAVE_DEFAULT).toBe(true);
+    expect(DOORWAY_PLANES_DREAMWEAVE_DEFAULT).toBe(false);
+    expect(at('doorwaycull', '', DOORWAY_CULL_DREAMWEAVE_DEFAULT, false)).toBe(true);
+    expect(at('doorwayplanes', '', DOORWAY_PLANES_DREAMWEAVE_DEFAULT, true)).toBe(false);
+    expect(at('doorwayplanes', '', DOORWAY_PLANES_DREAMWEAVE_DEFAULT, false, false)).toBe(false); // the upstream edition
+  });
+  it('?doorwayplanes=1 turns the planes stage back on (URL overrides honoured); ?doorwaycull=0 stands the cull down', () => {
+    expect(at('doorwayplanes', '?doorwayplanes=1', DOORWAY_PLANES_DREAMWEAVE_DEFAULT, true)).toBe(true);
+    expect(at('doorwayplanes', '?doorwayplanes=1', DOORWAY_PLANES_DREAMWEAVE_DEFAULT, false)).toBe(false); // a build that ignores URL overrides
+    expect(at('doorwaycull', '?doorwaycull=0', DOORWAY_CULL_DREAMWEAVE_DEFAULT, true)).toBe(false);
+  });
+});
+
 describe('the doorway twin: heading verdicts and page tasks', () => {
   it('a heading is identical and trusted when every comparison is zero', () => {
     expect(judgeHeading(sample())).toEqual({ trusted: true, differs: false, why: [] });
@@ -41,6 +58,8 @@ describe('the doorway twin: heading verdicts and page tasks', () => {
     expect(judgeHeading(sample({ cmp: { on2VsOff2: 600 } }))).toMatchObject({ trusted: true, differs: true });
     expect(judgeHeading(sample({ cmp: { onVsOff: 100, onFloor: 40 } }))).toMatchObject({ trusted: true, differs: false }); // 100 <= 40 + 64
     expect(judgeHeading(sample({ cmp: { onVsOff: 105, onFloor: 40 } }))).toMatchObject({ trusted: true, differs: true });
+    expect(judgeHeading(sample({ cmp: { noPlanesVsOff: 600, offFloor: 5 } }))).toMatchObject({ trusted: true, differs: true }); // the shipped config (cull on, planes off) alone differs
+    expect(judgeHeading(sample({ cmp: { noPlanesVsOff: 20, offFloor: 5 } }))).toMatchObject({ trusted: true, differs: false });
     expect(judgeHeading(sample({ cmp: { onVsOff: 1 } }), 0)).toMatchObject({ differs: true }); // a stricter bar: any pixel
     const noisy = judgeHeading(sample({ cmp: { offFloor: 65 } }));
     expect(noisy.trusted).toBe(false); expect(noisy.why.join(' ')).toContain('offFloor');

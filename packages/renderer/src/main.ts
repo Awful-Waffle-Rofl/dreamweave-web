@@ -18204,7 +18204,7 @@ async function main() {
         if (on !== undefined) setDoorwayCullOverride(on === null ? null : !!on);
         return { on: doorwayCullOn(), override: doorwayCullOverrideValue() };
       },
-      /** The planes stage of that cull (`?doorwayplanes=0`); the same contract as `setDoorwayCull`. */
+      /** The planes stage of that cull (off by default; `?doorwayplanes=1` turns it on); the same contract as `setDoorwayCull`. */
       setDoorwayPlanes: (on?: boolean | null) => {
         if (on !== undefined) setDoorwayPlanesOverride(on === null ? null : !!on);
         return { on: doorwayPlanesOn(), override: doorwayPlanesOverrideValue() };
