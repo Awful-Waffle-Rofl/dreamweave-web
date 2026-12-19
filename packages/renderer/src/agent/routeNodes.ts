@@ -21,6 +21,7 @@
  */
 import { RECALL_SPELLS, type Route, type RoutineAction } from '@ac/shared';
 import { MAP_COORD_ORIGIN, parseMapCoords, type AgentApi } from './AgentApi.ts';
+import { doorLock } from './doorUnlock.ts';
 import type { AgentItem, AgentObject, AgentResult } from './types.ts';
 
 /** How long a portal, recall or NPC step tries (outside portal space) before the route goes on. */
@@ -40,11 +41,6 @@ export const DOOR_CORRIDOR_M = 1;
 /** AC's Lockpick skill, the lockpick ObjectDescriptionFlag, and ACE's lock properties. */
 export const LOCKPICK_SKILL = 23;
 export const LOCKPICK_FLAG = 0x20000;
-const PROP_BOOL_LOCKED = 3;
-/** ResistLockpick: the lock's difficulty (ACE sends it only while the door or chest is locked, AppraiseInfo). */
-const PROP_INT_RESIST_LOCKPICK = 38;
-/** AppraisalLockpickSuccessPercent: your chance, sent only for a locked one (and on GDLE only with Lockpick trained). */
-const PROP_INT_LOCKPICK_SUCCESS_PERCENT = 173;
 /**
  * A lockpick's LockpickMod (float multiplier, int bonus; ACE Lock.cs). ACE never sends either (not an
  * [AssessmentProperty]); GDLE sends the int. Where it isn't sent every listed pick scores the same.
@@ -314,19 +310,7 @@ export function doorOnRoute(door: { x: number; y: number; dz: number }, me: { x:
   return ox * ox + oy * oy <= DOOR_CORRIDOR_M * DOOR_CORRIDOR_M && Math.abs(door.dz - f * (goal.dz ?? 0)) <= DOOR_CORRIDOR_M;
 }
 
-/**
- * What the door's appraisal says about its lock: locked (Locked, or a success chance, which only a locked one has),
- * and the lock's difficulty (ResistLockpick) when known. Before 2026-11-17 the difficulty was read from 173, the
- * success percent, so VTank's skill-versus-difficulty test compared your skill with your own chance; and GDLE,
- * which sends ResistLockpick on unlocked doors too, would have read every such door as locked.
- */
-export function doorLock(data: { int?: Record<number, number>; bool?: Record<number, boolean> } | null): { locked: boolean; difficulty?: number } {
-  if (!data) return { locked: false };
-  const flag = data.bool?.[PROP_BOOL_LOCKED];
-  const locked = flag === true || (flag === undefined && data.int?.[PROP_INT_LOCKPICK_SUCCESS_PERCENT] !== undefined);
-  const difficulty = locked ? data.int?.[PROP_INT_RESIST_LOCKPICK] : undefined;
-  return { locked, ...(difficulty !== undefined ? { difficulty } : {}) };
-}
+export { doorLock };
 
 /**
  * The lockpick to use on a locked door: one you carry that the Consumables tab

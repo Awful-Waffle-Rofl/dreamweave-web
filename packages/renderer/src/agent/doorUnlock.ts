@@ -253,3 +253,22 @@ export class DoorUnlocker {
     return { kind: 'failed', missing, message: `${this.door.name} is locked and nothing you carry opens it: ${missing}` };
   }
 }
+
+const PROP_BOOL_LOCKED = 3;
+/** ResistLockpick: the lock's difficulty (ACE sends it only while the door or chest is locked, AppraiseInfo). */
+const PROP_INT_RESIST_LOCKPICK = 38;
+/** AppraisalLockpickSuccessPercent: your chance, sent only for a locked one (and on GDLE only with Lockpick trained). */
+const PROP_INT_LOCKPICK_SUCCESS_PERCENT = 173;
+/**
+ * What the door's appraisal says about its lock: locked (Locked, or a success chance, which only a locked one has),
+ * and the lock's difficulty (ResistLockpick) when known. Before 2026-11-17 the difficulty was read from 173, the
+ * success percent, so VTank's skill-versus-difficulty test compared your skill with your own chance; and GDLE,
+ * which sends ResistLockpick on unlocked doors too, would have read every such door as locked.
+ */
+export function doorLock(data: { int?: Record<number, number>; bool?: Record<number, boolean> } | null): { locked: boolean; difficulty?: number } {
+  if (!data) return { locked: false };
+  const flag = data.bool?.[PROP_BOOL_LOCKED];
+  const locked = flag === true || (flag === undefined && data.int?.[PROP_INT_LOCKPICK_SUCCESS_PERCENT] !== undefined);
+  const difficulty = locked ? data.int?.[PROP_INT_RESIST_LOCKPICK] : undefined;
+  return { locked, ...(difficulty !== undefined ? { difficulty } : {}) };
+}
