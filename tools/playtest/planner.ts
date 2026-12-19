@@ -172,7 +172,7 @@ export interface PlanOptions {
   /** Strict: the weapon the setup gives, chosen by the runner from the character's TRAINED skills. Absent: no kit give is planned (the executor splices the kit in once it has read the character's skills). */
   weaponWcid?: number;
   /**
-   * Setup gains one `reload lb <hex>[,<hex>..]` action (`reloadLandblocks`): the server reloads the landblocks the plan's targets stand in, so every attempt starts in a fresh
+   * Setup gains `reload lb <hex>[,<hex>..]` actions (`reloadLandblocks`, at most MAX_RELOAD_LB ids each): the server reloads the landblocks the plan's targets stand in, so every attempt starts in a fresh
    * world (no corpse, no dead unique, no moved door from an earlier attempt). Default false here (a plan without it is the old plan); the CLI turns it on unless `--no-reload-lb`.
    */
   reloadLb?: boolean;
@@ -1143,7 +1143,11 @@ export function planGuide(pb: Playbook, guideId: string, options: PlanOptions = 
   const setupItems = planned.flatMap((p) => p.setupItems);
   if (options.reloadLb === true) {
     const reload = reloadLandblocks(pb, guide, [...setup, ...setupTail, ...steps.flatMap((st) => st.actions)]);
-    if (reload !== null) setup.splice(reloadAt, 0, shard(`reload lb ${reload.join(',')}`));
+    if (reload !== null) {
+      const chunks: Action[] = [];
+      for (let i = 0; i < reload.length; i += MAX_RELOAD_LB) chunks.push(shard(`reload lb ${reload.slice(i, i + MAX_RELOAD_LB).join(',')}`));
+      setup.splice(reloadAt, 0, ...chunks);
+    }
   }
   if (strict) for (const it of setupItems) setup.push(shard(`give ${it.wcid}`));
   setup.push(...setupTail);
@@ -1151,6 +1155,9 @@ export function planGuide(pb: Playbook, guideId: string, options: PlanOptions = 
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------- reload landblocks
+
+/** The most landblocks one `reload lb` takes (WaffleACE #2736 answers `ERR badargs` above it): a longer list is several actions. */
+export const MAX_RELOAD_LB = 16;
 
 /** `navto|goto npc W1,W2,..` and `navto|goto item W`: the wcids a shard verb walks to. */
 function verbWcids(verb: string): number[] {

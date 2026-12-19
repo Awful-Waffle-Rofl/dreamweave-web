@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { playbookIssues, validatePlaybook, type Guide, type GuideStep, type Playbook, type PlaybookSpawn } from '../tools/playtest/playbook.ts';
-import { describeAction, planGuide, type Plan } from '../tools/playtest/planner.ts';
+import { describeAction, MAX_RELOAD_LB, planGuide, type Plan } from '../tools/playtest/planner.ts';
 import { parseArgs, planOptions } from '../tools/playtest/run-guides.ts';
 import { classifyVerb } from '../tools/playtest/strict.ts';
 
@@ -39,6 +39,21 @@ describe('reload lb in the planner setup', () => {
     const p = planGuide(fixture({}, SPAWNS), 'G', { strict: true, reloadLb: true, weaponWcid: 4001 });
     expect(reloadOf(p)).toEqual(['shard reload lb 01E0,01E2,01E3,7202,7203']);
     expect(setupLines(p).slice(0, 4)).toEqual(['shard reset quests G', 'shard reset inv', 'shard reload lb 01E0,01E2,01E3,7202,7203', 'shard give 4001']);
+  });
+
+  it('a list longer than the verb takes (16 ids) is split into several actions of at most 16, in order, none lost or repeated', () => {
+    const many: NonNullable<Playbook['spawns']> = { '700': Array.from({ length: 26 }, (_, i) => spawn(`0x${(0x0363 + i).toString(16).toUpperCase().padStart(4, '0')}0001`)) };
+    const p = planGuide(fixture({ landblockSets: {} }, many), 'G', { strict: true, reloadLb: true, weaponWcid: 4001 });
+    const lines = reloadOf(p);
+    expect(MAX_RELOAD_LB).toBe(16);
+    expect(lines).toHaveLength(2);
+    const ids = lines.map((l) => l.replace('shard reload lb ', '').split(','));
+    expect(ids.map((x) => x.length)).toEqual([16, 10]);
+    expect(ids.flat()).toEqual(Array.from({ length: 26 }, (_, i) => (0x0363 + i).toString(16).toUpperCase().padStart(4, '0')));
+    expect(setupLines(p).slice(0, 5)).toEqual(['shard reset quests G', 'shard reset inv', lines[0], lines[1], 'shard give 4001']);
+    // exactly 16 stays one action
+    const sixteen = { '700': many['700'].slice(0, 16) };
+    expect(reloadOf(planGuide(fixture({ landblockSets: {} }, sixteen), 'G', { strict: true, reloadLb: true }))).toHaveLength(1);
   });
 
   it('a guide in realm 1 gets no reload action', () => {
