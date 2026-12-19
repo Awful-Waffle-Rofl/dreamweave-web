@@ -273,6 +273,18 @@ export const WHY = Object.freeze({
 });
 
 /**
+ * The closer of two full-power misses: the one that lands farther; when neither lands (the rise is above every mode's apex),
+ * the higher apex (the same for every mode at full power), then the faster mode. Ties keep the first, so the answer is the
+ * same on every run.
+ */
+function closer(a: Trajectory, b: Trajectory): boolean {
+  const da = a.landing?.distance ?? -Infinity, db = b.landing?.distance ?? -Infinity;
+  if (da !== db) return da > db;
+  if (a.apex !== b.apex) return a.apex > b.apex;
+  return a.speed > b.speed;
+}
+
+/**
  * The jump(s) that cross `gap`: for each mode, the least extent `minExtent` that lands at or beyond `gap.distance` (and
  * clears the lip). The returned `extent` is `minExtent + extentSlop`, so a hold that runs short by up to the slop still
  * reaches and one that runs long by up to the slop is still inside the checks. A mode is a candidate when `extent` is within
@@ -286,18 +298,6 @@ export const WHY = Object.freeze({
  *   - reaching the height:      sqrt(2 g (R + c)),
  * and then the extent is h / GetJumpHeight(load, skill, 1) with h = vz^2 / 19.6 (the minimum extent when h is under the 0.35 m floor).
  */
-/**
- * The closer of two full-power misses: the one that lands farther; when neither lands (the rise is above every mode's apex),
- * the higher apex (the same for every mode at full power), then the faster mode. Ties keep the first, so the answer is the
- * same on every run.
- */
-function closer(a: Trajectory, b: Trajectory): boolean {
-  const da = a.landing?.distance ?? -Infinity, db = b.landing?.distance ?? -Infinity;
-  if (da !== db) return da > db;
-  if (a.apex !== b.apex) return a.apex > b.apex;
-  return a.speed > b.speed;
-}
-
 export function solveJump(stats: JumpStats, gap: Gap, o: SolveOptions): SolveResult {
   const D = gap.distance, R = gap.rise;
   if (!(D > 0) || !Number.isFinite(D) || !Number.isFinite(R)) return { ok: false, why: WHY.badGap };
