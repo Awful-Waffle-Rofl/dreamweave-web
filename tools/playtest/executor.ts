@@ -41,7 +41,7 @@ import { StrictGate, StrictViolation } from './strict.ts';
 import { doorText, openLeverDoor, type LeverEnv } from './lever-doors.ts';
 import type { LeverDoorMap } from './playbook.ts';
 import type { WalkStopReason } from '../../packages/renderer/src/agent/types.ts';
-import { corpseName, CORPSE_GRACE_MS, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_OFF_RETRY_MS, FIGHT_POLL_MS, FIGHT_SCENE_WAIT_MS, FIGHT_STATUS_MS, FIGHT_STUCK_MS, FightProgress, itemMatch, KillTally, LOOT_ATTEMPTS, sameName, type KitItem } from './fight.ts';
+import { corpseName, CORPSE_GRACE_MS, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_OFF_RETRY_MS, FIGHT_POLL_MS, FIGHT_PROGRESS_WINDOW_MS, FIGHT_SCENE_WAIT_MS, FIGHT_STATUS_MS, FIGHT_STUCK_MS, FightProgress, itemMatch, KillTally, LOOT_ATTEMPTS, sameName, type KitItem } from './fight.ts';
 import type { Classification, FailureInfo, GuideRecord, GuideResult, PickupTrace, Report, StampDiffEntry, StepRecord, TravelTrace } from './report.ts';
 
 // ------------------------------------------------------------------------------------------------------------------------------------ ports
@@ -1039,14 +1039,17 @@ class Attempt implements AttemptApi {
         if (sc !== null) {
           if (sc.dead) throw this.autoFightFailure(label, { stopReason: 'died' }, 'while fighting');
           const engagedNow = sc.targetName !== null && sameName(sc.targetName, creature);
-          if (engagedNow) lastEngaged = this.now();
           const fresh = tally.newCorpses(sc.corpses.filter((c) => sameName(c.name, corpse)).map((c) => c.guid));
           if (fresh.length > 0) { lastEngaged = this.now(); progress.kill(this.now()); }
           if (tally.kills > seenKills) { seenKills = tally.kills; progress.kill(this.now()); }
           progress.reading(this.now(), engagedNow, sc);
-          // Selected and fought, yet no kill, no health change and no nearer for FIGHT_STUCK_MS: the character is held (an NPC or a wall on the run-up). The target stays
-          // selected the whole time, so the engage window below never fires on it; this is its own failure, saying what happened instead of waiting out the run.
-          if (progress.stuckMs(this.now()) >= FIGHT_STUCK_MS) throw new GuideFailure(label, 'runner', `fight-stuck: ${creature} selected and fought for ${Math.round(FIGHT_STUCK_MS / 1000)} s with no kill, no change to its health and no nearer to it (${tally.kills} kill(s) so far); the character is probably held by something on the way to it${sc.targetDist !== undefined ? ` (${sc.targetDist.toFixed(1)} m off)` : ''}`);
+          // Before the escalation, engaged means PROGRESS (a blow, a health change, a nearer step within FIGHT_PROGRESS_WINDOW_MS), not selection: a target the engage filter
+          // refuses (no line of fire) stays selected without ever being fought, and used to hold this clock at zero so the escalation to Attack plus Nav never fired. After the
+          // escalation selection counts again, so a held character still ends as fight-stuck (runner), not nodropper (strict).
+          if (engagedNow && (escalated || progress.movedWithin(this.now(), FIGHT_PROGRESS_WINDOW_MS))) lastEngaged = this.now();
+          // Selected, yet no blow, no kill, no health change and no nearer for FIGHT_STUCK_MS: the character is held (an NPC or a wall on the run-up), or the target was never
+          // engaged at all. This is its own failure, saying what happened instead of waiting out the run.
+          if (progress.stuckMs(this.now()) >= FIGHT_STUCK_MS) throw new GuideFailure(label, 'runner', `fight-stuck: ${creature} selected for ${Math.round(FIGHT_STUCK_MS / 1000)} s with no blow landed, no kill, no change to its health and no nearer to it (${tally.kills} kill(s) so far); the character is probably held by something on the way to it, or Auto Fight refused the target${sc.targetDist !== undefined ? ` (${sc.targetDist.toFixed(1)} m off)` : ''}`);
           for (const guid of fresh) {
             if (loot === null) continue;
             // Pause Auto Fight, take the item from this corpse (the window is open while the call runs), read the shard, resume when it is not held.
