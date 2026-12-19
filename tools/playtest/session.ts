@@ -22,7 +22,7 @@ import { envProfileDir, type TempProfile } from '../lib/temp-profile.ts';
 import { DEVTOOLS_PORT_ARG, devToolsUrl, waitForDevToolsPort } from './devtools-port.ts';
 import { ATTACH_CONNECT_TIMEOUT_MS, collectAttachDiagnostics, redactSecrets, EXIT, type AgentPort, type BuildIdentity } from './runner-core.ts';
 import { PortBusyError } from './bundle.ts';
-import type { FightScene } from './fight.ts';
+import type { FightScene, LootPhases } from './fight.ts';
 import { bootPage, datLinkProblem, IDENTITY_JS, shardTargetProblem, waitForHttp } from './phase0-gate-lib.ts';
 import { PageLog } from './evidence.ts';
 import { acDebugSender, FileChatTail, PageConsoleChatSource, ShardControl, type ChatSource } from './shard-control.ts';
@@ -98,21 +98,25 @@ export const doorOpenIn = (o: { nearby?: Array<{ guid: number; open?: boolean }>
 };
 
 /** ac_autoplay's output as the AgentPort answer: `ok` follows the tool (a refused start, an unreachable page), the rest is the page's own `data`. */
-export const autoplayAnswer = (o: { text: string; isError?: boolean; data?: Record<string, unknown> }): { ok: boolean; stopReason?: string; targetDied?: number; blows?: number; message?: string } => {
+export const autoplayAnswer = (o: { text: string; isError?: boolean; data?: Record<string, unknown> }): { ok: boolean; stopReason?: string; targetDied?: number; blows?: number; held?: boolean; unsupported?: boolean; message?: string } => {
   const d = o.data ?? {};
   return {
     ok: !o.isError && d.ok !== false,
     ...(typeof d.stopReason === 'string' ? { stopReason: d.stopReason } : {}),
     ...(typeof d.targetDied === 'number' ? { targetDied: d.targetDied } : {}),
     ...(typeof d.blows === 'number' ? { blows: d.blows } : {}),
+    ...(typeof d.held === 'boolean' ? { held: d.held } : {}),
+    ...(d.unsupported === true ? { unsupported: true } : {}),
     message: o.text,
   };
 };
 
 /** ac_loot's output as the AgentPort answer: `taken` is the guids the page reported moving into the pack (absent when the call never got that far). */
-export const lootAnswer = (o: { text: string; isError?: boolean; data?: Record<string, unknown> }): { ok: boolean; taken?: number[]; message?: string } => {
+export const lootAnswer = (o: { text: string; isError?: boolean; data?: Record<string, unknown> }): { ok: boolean; taken?: number[]; phases?: LootPhases; message?: string } => {
   const taken = Array.isArray(o.data?.taken) ? (o.data!.taken as unknown[]).filter((g): g is number => typeof g === 'number') : undefined;
-  return { ok: !o.isError, ...(taken ? { taken } : {}), message: o.text };
+  const p = o.data?.phases as Partial<LootPhases> | undefined;
+  const phases = p && typeof p === 'object' && typeof p.totalMs === 'number' ? (p as LootPhases) : undefined;
+  return { ok: !o.isError, ...(taken ? { taken } : {}), ...(phases ? { phases } : {}), message: o.text };
 };
 
 /** The ac-agent tool wrappers as an AgentPort, for the daemon of `profile`. */
@@ -193,8 +197,10 @@ export function makeAgentPort(profile: string): AgentPort {
       });
       return autoplayAnswer(o);
     },
-    loot: async (container, match) => {
-      const o = await TOOL_BY_NAME.get('ac_loot')!.run({ profile, target: `#${(container >>> 0).toString(16)}`, match });
+    // Hold or carry on the run that is going, with no stop and no new start (the page's `hold`); a page without it answers a refusal and the executor stops and starts instead.
+    hold: async (mode) => autoplayAnswer(await TOOL_BY_NAME.get('ac_autoplay')!.run({ profile, hold: mode })),
+    loot: async (container, match, max) => {
+      const o = await TOOL_BY_NAME.get('ac_loot')!.run({ profile, target: `#${(container >>> 0).toString(16)}`, match, ...(max !== undefined ? { max } : {}) });
       return lootAnswer(o);
     },
     scene: async () => {

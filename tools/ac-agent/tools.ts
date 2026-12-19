@@ -78,7 +78,9 @@ export const AC_WAIT_MAX_S = 100;
 export const result = (r: AgentResult): ToolOutput => {
   // `reason`: a walk that ended stuck at a door says which and why as data (the text names the same door); the playtest runner reads it, a player build has no use for it.
   const reason = isStopReason(r.reason) ? r.reason : undefined;
-  const data = { ...(Array.isArray(r.taken) ? { taken: r.taken } : {}), ...(reason ? { reason } : {}) };
+  // `phases`: where a loot's time went (AgentApi.loot): the strict runner records it, a player build ignores it.
+  const phases = r.phases !== null && typeof r.phases === 'object' ? r.phases : undefined;
+  const data = { ...(Array.isArray(r.taken) ? { taken: r.taken } : {}), ...(reason ? { reason } : {}), ...(phases ? { phases } : {}) };
   return { text: r.message, isError: !r.ok && !r.targetGone, ...(r.targetGone ? { targetGone: true } : {}), ...(Object.keys(data).length > 0 ? { data } : {}) };
 };
 
@@ -132,12 +134,12 @@ export function travelOutput(raw: unknown): ToolOutput {
 
 /** The page's `autoplay` answer (dreamweave/autoplay/agentAutoplay.ts AgentAutoplayResult) as a tool output: the message, with the stop reason and the target-died count in `data`. */
 export function autoplayOutput(raw: unknown): ToolOutput {
-  const o = raw as { ok?: unknown; stopReason?: unknown; targetDied?: unknown; blows?: unknown; message?: unknown } | null;
+  const o = raw as { ok?: unknown; stopReason?: unknown; targetDied?: unknown; blows?: unknown; held?: unknown; unsupported?: unknown; message?: unknown } | null;
   if (o && typeof o.ok === 'boolean') {
     const stopReason = typeof o.stopReason === 'string' ? o.stopReason : undefined;
     const targetDied = typeof o.targetDied === 'number' ? o.targetDied : undefined;
     const blows = typeof o.blows === 'number' ? o.blows : undefined;
-    return { text: typeof o.message === 'string' ? o.message : o.ok ? 'ok' : 'failed', isError: !o.ok, data: { ok: o.ok, ...(stopReason !== undefined ? { stopReason } : {}), ...(targetDied !== undefined ? { targetDied } : {}), ...(blows !== undefined ? { blows } : {}) } };
+    return { text: typeof o.message === 'string' ? o.message : o.ok ? 'ok' : 'failed', isError: !o.ok, data: { ok: o.ok, ...(stopReason !== undefined ? { stopReason } : {}), ...(targetDied !== undefined ? { targetDied } : {}), ...(blows !== undefined ? { blows } : {}), ...(typeof o.held === 'boolean' ? { held: o.held } : {}), ...(o.unsupported === true ? { unsupported: true } : {}) } };
   }
   return { text: `autoplay answered something unexpected: ${JSON.stringify(raw)?.slice(0, 200)}`, isError: true, data: { ok: false } };
 }
@@ -872,13 +874,15 @@ export const TOOLS: AgentTool[] = [
       attack: { type: 'boolean', description: 'The Attack module (default false).' },
       nav: { type: 'boolean', description: 'The Nav module (default false). Both false stops Auto Fight.' },
       quest_target: { type: 'string', description: 'Creature names or weenie class ids to fight, comma separated (e.g. "Sparring Golem" or "12698"). Default: whatever the engage rule allows.' },
+      hold: { type: 'string', enum: ['pause', 'resume'], description: 'pause: hold the run that is going (the engine stops, the weapon choice, quest_target and kill count stay) so the character can loot; resume: carry on from the hold with no new start (nothing is gathered or picked again). Both answer held=true while the run is held; a run that is not going (stopped, died) answers not ok, and the caller starts it afresh. attack, nav and quest_target are ignored with hold.' },
     },
     required: [],
     async run(a) {
       const c = callerFor(a.profile);
       const on = (v: unknown): boolean => v === true || v === 'true';
       const list = a.quest_target === undefined || a.quest_target === null || String(a.quest_target).trim() === '' ? undefined : castListArg(a.quest_target);
-      const opts = { attack: on(a.attack), nav: on(a.nav), ...(list ? { questTarget: list } : {}) };
+      const hold = a.hold === 'pause' || a.hold === 'resume' ? a.hold : undefined;
+      const opts = { attack: on(a.attack), nav: on(a.nav), ...(list ? { questTarget: list } : {}), ...(hold ? { hold } : {}) };
       return withNotice(c, autoplayOutput(await c.call<unknown>('autoplay', [opts], 120_000)));
     },
   },
@@ -1077,7 +1081,8 @@ export const TOOLS: AgentTool[] = [
     target: { type: 'string', description: 'Corpse/chest id or name (default: nearest corpse).' },
     container: { type: 'string', description: 'Same as target (older name).' },
     match: { type: 'string', description: 'Regex of item names to take (default: all).' },
-  }, [], (a) => { const t = a.target ?? a.container; return [t === undefined ? null : guidOrName(t), a.match ?? null]; }, 90_000),
+    max: { type: 'number', description: 'Take at most this many items, then close the corpse (default: every match). The rest are listed as not tried.' },
+  }, [], (a) => { const t = a.target ?? a.container; const base = [t === undefined ? null : guidOrName(t), a.match ?? null]; return a.max === undefined || a.max === null || a.max === '' || !Number.isFinite(Number(a.max)) ? base : [...base, Number(a.max)]; }, 90_000),
   act('ac_drop', 'Drop an item from your inventory on the ground.', { item: { type: 'string', description: 'Item id or name.' } }, ['item'], (a) => [guidOrName(a.item)]),
   act('ac_give', 'Give an item to an NPC or player (quest turn-ins work this way). A give refused because one of you was busy ("too busy to accept gifts", "one item at a time") is tried once more after 3 s; the reply says so.', {
     item: { type: 'string', description: 'Item id or name.' },

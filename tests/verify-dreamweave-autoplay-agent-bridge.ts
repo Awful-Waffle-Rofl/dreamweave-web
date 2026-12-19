@@ -505,6 +505,12 @@ describe('the ac_autoplay tool and the AgentPort over it', () => {
     expect(calls.map((c) => [c.method, c.args])).toEqual([['loot', [0x80005678, '^Academy Token$']]]);
   });
 
+  it('makeAgentPort.loot with max sends it as the third argument', async () => {
+    answer = { ok: true, message: 'took 1: Academy Token', taken: [0x80001234] };
+    await TOOL_CALLER.run(caller, () => makeAgentPort('p').loot(0x80005678, '^Academy Token$', 1));
+    expect(calls.map((c) => [c.method, c.args])).toEqual([['loot', [0x80005678, '^Academy Token$', 1]]]);
+  });
+
   it('the answer helpers: a failure is ok false, and a page that sent no taken list gives none', () => {
     expect(autoplayAnswer({ text: 'boom', isError: true })).toEqual({ ok: false, message: 'boom' });
     expect(lootAnswer({ text: 'no corpse nearby', isError: true })).toEqual({ ok: false, message: 'no corpse nearby' });

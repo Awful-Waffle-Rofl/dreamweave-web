@@ -42,8 +42,8 @@ import { doorText, openLeverDoor, type LeverEnv } from './lever-doors.ts';
 import type { LeverDoorMap, SpawnMap } from './playbook.ts';
 import { MAX_ROUTE_MEASURED, navtoNpcWcids, rankByRoute, realmAllowsSpawnWalk, SPAWN_WITHIN_M, ROUTE_UNREACHABLE, spawnPoint, spawnsInArea, spawnWalkNote, straightM, UNMEASURED_DZ_M, walkableUnmeasured, type CellPoint } from './spawn-walk.ts';
 import type { WalkStopReason } from '../../packages/renderer/src/agent/types.ts';
-import { corpseName, CORPSE_GRACE_MS, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_OFF_RETRY_MS, FIGHT_POLL_MS, FIGHT_SCENE_WAIT_MS, FIGHT_STATUS_MS, FIGHT_STUCK_MS, FightProgress, itemMatch, KillTally, LOOT_ATTEMPTS, sameName, type KitItem } from './fight.ts';
-import type { Classification, FailureInfo, GuideRecord, GuideResult, PickupTrace, Report, StampDiffEntry, StepRecord, TravelTrace } from './report.ts';
+import { corpseName, CORPSE_GRACE_MS, FIGHT_CORPSE_POLL_MS, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_OFF_RETRY_MS, FIGHT_POLL_MS, FIGHT_SCENE_WAIT_MS, FIGHT_STATUS_MS, FIGHT_STUCK_MS, FightProgress, HOLD_FATAL_STOPS, itemMatch, KillTally, LOOT_ATTEMPTS, lootPhasesText, sameName, type KitItem } from './fight.ts';
+import type { Classification, FailureInfo, GuideRecord, GuideResult, LootRecord, PickupTrace, Report, StampDiffEntry, StepRecord, TravelTrace } from './report.ts';
 
 // ------------------------------------------------------------------------------------------------------------------------------------ ports
 
@@ -1093,6 +1093,11 @@ class Attempt implements AttemptApi {
     return this.agentCall(async () => { const r = await this.ports.agent.autoplay(o); return { ...r, text: r.message ?? '' }; });
   }
 
+  /** Hold or carry on the Auto Fight run (the page's `hold`), through the same daemon-loss rule as every agent call. Only called when the port has `hold`. */
+  private holdCall(mode: 'pause' | 'resume'): Promise<{ ok: boolean; text: string; held?: boolean; unsupported?: boolean; stopReason?: string; targetDied?: number; blows?: number; message?: string }> {
+    return this.agentCall(async () => { const r = await this.ports.agent.hold!(mode); return { ...r, text: r.message ?? '' }; });
+  }
+
   /**
    * Auto Fight off, whatever happened. A reply with `ok: false` (the page could not stop it) and a throw are both logged and tried once more after FIGHT_OFF_RETRY_MS;
    * it never throws over the failure that brought us here, and a still-failing off is logged loudly (Auto Fight may be running on).
@@ -1173,22 +1178,65 @@ class Attempt implements AttemptApi {
       progress.blows(this.now(), r.blows);
       if (!r.ok) throw this.autoFightFailure(label, r, doing);
     };
+    // The loot holds the run (page `hold`) and carries on from it: the controller keeps its loadout, weapon pick and quest rule, so no start gathers them again (the full
+    // stop and start cost about 6 s per kill, strict run 2026-12-18 D6). A port without `hold`, or a page that says it cannot hold (`unsupported`), is never asked again.
+    // Any other refusal (no run going, a start in flight) takes the full stop and start for THIS loot only: the next loot asks again, since the start re-arms the hold.
+    let holdOk = this.ports.agent.hold !== undefined;
+    let runHeld = false;
+    // A refused hold that names why the run is gone ends the step like a death: the character left the world or the engine faulted, and a start would hide it.
+    const holdStopped = (h: { stopReason?: string; message?: string }): void => { if (h.stopReason !== undefined && HOLD_FATAL_STOPS.has(h.stopReason)) throw this.autoFightFailure(label, h, 'while fighting'); };
     const pause = async (): Promise<void> => {
+      if (holdOk) {
+        const h = await this.holdCall('pause');
+        holdStopped(h);
+        if (h.ok && h.held === true) { runHeld = true; tally.reading(h.targetDied); progress.blows(this.now(), h.blows); return; }
+        // An older page does not know `hold`: it answers the call as a plain on/off (ok, no `held` field), which is no hold.
+        if (h.unsupported === true || (h.ok && h.held === undefined)) holdOk = false;
+        this.log(`step ${label}: Auto Fight hold refused (${(h.message ?? '').slice(0, 120)}); ${holdOk ? 'stopping and starting it around this loot' : 'stopping and starting it around each loot from here'}`);
+      }
       const r = await this.autoplayCall({ attack: false, nav: false });
       tally.paused(r.targetDied);
       if (r.stopReason === 'died') throw this.autoFightFailure(label, r, 'while fighting');
     };
+    const resume = async (): Promise<void> => {
+      if (runHeld) {
+        runHeld = false;
+        const h = await this.holdCall('resume');
+        holdStopped(h);
+        if (h.ok && h.held !== undefined) { tally.reading(h.targetDied); progress.blows(this.now(), h.blows); return; }
+        // The run went while held by itself (takeover, a stop of the player's): its count starts again from zero, which `start` and the tally already take.
+        if (h.unsupported === true || (h.ok && h.held === undefined)) holdOk = false;
+        this.log(`step ${label}: Auto Fight was not going to resume (${(h.message ?? '').slice(0, 120)}); starting it again`);
+      }
+      await start('after looting a corpse');
+    };
     let looted = false;
     const lootFailed: number[] = [];
-    /** Take the item from corpse `guid` (the window is open while the call runs) and read the shard: whether the item is held now. */
-    const lootCorpse = async (guid: number, loot: { wcid: number; name: string }): Promise<boolean> => {
-      let r = await this.agentCall(() => ag.loot(guid, itemMatch(loot.name)).then((x) => ({ ...x, text: x.message ?? '' })));
-      for (let i = 1; !r.ok && i < LOOT_ATTEMPTS; i++) { await this.sleep(2000); r = await this.agentCall(() => ag.loot(guid, itemMatch(loot.name)).then((x) => ({ ...x, text: x.message ?? '' }))); }
+    /**
+     * Take the item from corpse `guid` (the window is open while the call runs) and read the shard. `max` 1 takes the first item of that NAME, which can be another weenie's: it took
+     * one, the wanted item is not held and the reply says items were left, so the same corpse is looted once more for all of them. Records the reply and where the time went in the
+     * step record (`rec.loots`); the caller logs `line()` once the resume time is known. A corpse this attempt made itself is marked looted when the loot went through (both passes).
+     */
+    const lootCorpse = async (guid: number, loot: { wcid: number; name: string }, tPause: number, mode: LootRecord['mode']): Promise<{ held: boolean; rec: LootRecord; line: () => string }> => {
+      const tLoot = this.now();
+      let r = await this.agentCall(() => ag.loot(guid, itemMatch(loot.name), 1).then((x) => ({ ...x, text: x.message ?? '' })));
+      for (let i = 1; !r.ok && i < LOOT_ATTEMPTS; i++) { await this.sleep(2000); r = await this.agentCall(() => ag.loot(guid, itemMatch(loot.name), 1).then((x) => ({ ...x, text: x.message ?? '' }))); }
+      let held = await this.itemHeld(label, loot.wcid);
+      let again = false;
+      if (r.ok && !held && /\bnot tried:/.test(r.text)) {
+        again = true;
+        r = await this.agentCall(() => ag.loot(guid, itemMatch(loot.name)).then((x) => ({ ...x, text: x.message ?? '' })));
+        held = await this.itemHeld(label, loot.wcid);
+      }
+      const lootMs = this.now() - tLoot;
       if (!r.ok) lootFailed.push(guid);
       else { const own = this.ownCorpses.get(guid); if (own !== undefined) own.looted = true; }
-      const held = await this.itemHeld(label, loot.wcid);
       this.note(rec, `loot #${(guid >>> 0).toString(16)} for ${loot.name} => ${r.ok ? `took ${r.taken?.length ?? 0}` : `failed: ${r.text.slice(0, 120)}`}; item ${loot.wcid} ${held ? 'held' : 'not held'} after kill ${tally.kills}`);
-      return held;
+      // The reply and where the time went, in the step record and one console line: the 14.8 s hive loot against 3.4 s for a thrungus has no named cause yet.
+      const lootRec: LootRecord = { corpse: (guid >>> 0).toString(16), kill: tally.kills, ok: r.ok, reply: redactSecrets(`${again ? '(second pass, no max) ' : ''}${r.text}`).slice(0, 300), mode, pauseMs: tLoot - tPause, lootMs, ...(r.phases ? { phases: r.phases } : {}), held };
+      (rec.loots ??= []).push(lootRec);
+      const line = (): string => `step ${label}: loot #${lootRec.corpse} kill ${lootRec.kill} ${r.ok ? 'ok' : 'FAILED'} via ${mode}: pause ${lootRec.pauseMs} ms, loot ${lootMs} ms${r.phases ? ` [page: ${lootPhasesText(r.phases)}]` : ''}${lootRec.resumeMs !== undefined ? `, resume ${lootRec.resumeMs} ms` : ''}; reply: ${lootRec.reply.replace(/\s+/g, ' ').slice(0, 160)}`;
+      return { held, rec: lootRec, line };
     };
     // The respawn wait (see `respawnS`): decided once, the first time nothing has been engaged for the engage window.
     let respawnDecided = false;
@@ -1200,7 +1248,10 @@ class Attempt implements AttemptApi {
         // Corpses this attempt made itself and has not looted (an earlier `fight` step's kill): the item may be on one of them, so loot before fighting anything else.
         for (const guid of ownUnlooted) {
           this.note(rec, `${describeAction(a)} => own unlooted corpse #${(guid >>> 0).toString(16)} of ${creature} from an earlier action`);
-          if (await lootCorpse(guid, loot)) { looted = true; this.note(rec, `${describeAction(a)} => item held from an earlier kill`); return; }
+          // No run is going (Auto Fight starts below), so nothing is held or resumed: recorded as a restart with no pause.
+          const lc = await lootCorpse(guid, loot, this.now(), 'restart');
+          this.log(lc.line());
+          if (lc.held) { looted = true; this.note(rec, `${describeAction(a)} => item held from an earlier kill`); return; }
         }
       }
       await start('at the start of the fight');
@@ -1209,7 +1260,7 @@ class Attempt implements AttemptApi {
       let capAt: number | null = null;
       for (;;) {
         this.checkDeadline(label);
-        await this.sleep(FIGHT_POLL_MS);
+        await this.sleep(FIGHT_CORPSE_POLL_MS);
         const sc = await this.scene();
         if (sc !== null) {
           if (sc.dead) throw this.autoFightFailure(label, { stopReason: 'died' }, 'while fighting');
@@ -1228,10 +1279,14 @@ class Attempt implements AttemptApi {
           for (const guid of fresh) {
             if (loot === null) continue;
             // Pause Auto Fight, take the item from this corpse (the window is open while the call runs), read the shard, resume when it is not held.
+            const tPause = this.now();
             await pause();
-            const held = await lootCorpse(guid, loot);
-            if (held) { looted = true; this.note(rec, `${describeAction(a)} => item held after ${tally.kills} kill(s)`); return; }
-            await start('after looting a corpse');
+            const lc = await lootCorpse(guid, loot, tPause, runHeld ? 'hold' : 'restart');
+            if (lc.held) { this.log(lc.line()); looted = true; this.note(rec, `${describeAction(a)} => item held after ${tally.kills} kill(s)`); return; }
+            const tResume = this.now();
+            await resume();
+            lc.rec.resumeMs = this.now() - tResume;
+            this.log(lc.line());
             lastEngaged = this.now();
             lastStatus = this.now();
           }
