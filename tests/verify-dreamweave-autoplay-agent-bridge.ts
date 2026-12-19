@@ -13,7 +13,7 @@ import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
 import type { LoadoutInput } from '../packages/renderer/src/agent/macro/defaultLoadout.ts';
 import { createEngageFilter } from '../packages/renderer/src/dreamweave/autoplay/engage.ts';
 import { AutoPlayController, type AutoPlayDeps } from '../packages/renderer/src/dreamweave/autoplay/controller.ts';
-import { agentAutoplayMarker, DEATH_POLL_MS, makeAgentAutoplay, questTargetMatch, type AgentAutoplayDeps } from '../packages/renderer/src/dreamweave/autoplay/agentAutoplay.ts';
+import { agentAutoplayMarker, DEATH_POLL_MS, makeAgentAutoplay, questTargetMatch, ZONE_RESUBSCRIBE_WAIT_MS, ZONE_WAIT_MS, type AgentAutoplayDeps } from '../packages/renderer/src/dreamweave/autoplay/agentAutoplay.ts';
 import { outdoorPatrolPlan } from '../packages/renderer/src/dreamweave/autoplay/patrolRing.ts';
 import { guardAgentAutoplay } from '../packages/renderer/src/dreamweave/automationEntry.ts';
 import { agentTestApiAllowed, automationAllowed, autoPlayAllowed, resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.ts';
@@ -343,6 +343,35 @@ describe('the quest-target rule and the page autoplay, on the real engine', () =
       expect(c.hasQuestTarget).toBe(false);
     });
 
+    it('right after a portal the zone is unknown until the feed answers: the start waits for it and succeeds instead of refusing', async () => {
+      const c = controller();
+      const autoplay = bridge(c);
+      zone = 'unknown';
+      setTimeout(() => { zone = 'outside'; }, 300);
+      const started = autoplay({ attack: true, nav: false });
+      await vi.advanceTimersByTimeAsync(400);
+      const r = await started;
+      expect(r.ok).toBe(true);
+      expect(c.state.fight).toBe(true);
+    });
+
+    it('a zone that stays unknown through the wait: the Subscribe is sent again once, then the start is refused with the zone reason; an answer after the re-send is taken', async () => {
+      const c = controller();
+      let resent = 0;
+      const autoplay = bridge(c, { resubscribe: () => { resent++; return true; } });
+      zone = 'unknown';
+      const refused = autoplay({ attack: true, nav: false });
+      await vi.advanceTimersByTimeAsync(ZONE_WAIT_MS + ZONE_RESUBSCRIBE_WAIT_MS + 300);
+      expect((await refused).message).toContain('zone');
+      expect(resent).toBe(1);
+      const late = autoplay({ attack: true, nav: false });
+      await vi.advanceTimersByTimeAsync(ZONE_WAIT_MS + 100);
+      setTimeout(() => { zone = 'outside'; }, 1000);
+      await vi.advanceTimersByTimeAsync(ZONE_RESUBSCRIBE_WAIT_MS + 100);
+      expect((await late).ok).toBe(true);
+      expect(resent).toBe(2);
+    });
+
     it('a start the zone refuses answers ok false with the reason and leaves no rule behind; an empty list is refused before anything starts', async () => {
       const c = controller();
       const autoplay = bridge(c);
@@ -352,7 +381,9 @@ describe('the quest-target rule and the page autoplay, on the real engine', () =
       expect(inside.message).toContain('Thread');
       expect(c.hasQuestTarget).toBe(false);
       zone = 'unknown';
-      expect((await autoplay({ attack: true, nav: false })).message).toContain('zone');
+      const refused = autoplay({ attack: true, nav: false });
+      await vi.advanceTimersByTimeAsync(ZONE_WAIT_MS + 200);
+      expect((await refused).message).toContain('zone');
       zone = 'outside';
       const setRun = vi.spyOn(c, 'setRun');
       const empty = await autoplay({ attack: true, nav: false, questTarget: [] });
