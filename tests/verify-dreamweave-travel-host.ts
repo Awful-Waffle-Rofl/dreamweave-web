@@ -86,6 +86,9 @@ describe('travel host: where the character is', () => {
   it('landblock is the top 16 bits of the agent\'s cell (a dungeon cell and an outdoor cell alike); null when the agent has no usable cell', () => {
     expect(host({ cell: '0x01E20103' }).host.landblock!()).toBe(0x01e2);
     expect(host({ cell: '0xA9B40021' }).host.landblock!()).toBe(0xa9b4);
+    expect(host({ cell: '0xa9b40021' }).host.landblock!()).toBe(0xa9b4); // lower case
+    expect(host({ cell: '0x01E2' }).host.landblock!()).toBeNull(); // fewer than 8 digits is not a cell
+    expect(host({ cell: '0x00000000' }).host.landblock!()).toBe(0); // the fake's default cell: landblock 0 (a real position never has it; self() is null then)
     expect(host({ cell: 'nonsense' }).host.landblock!()).toBeNull();
   });
 });

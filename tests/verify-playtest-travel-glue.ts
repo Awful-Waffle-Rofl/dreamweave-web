@@ -431,6 +431,22 @@ describe('the ac_travel tool and the AgentPort over it', () => {
     expect(calls).toEqual([['travel', [0, { timeoutMs: 90_000 }], 120_000]]);
   });
 
+  it('arrive_in reads the server\'s grammar (0x hex, a bare number decimal), drops EMPTY tokens (a trailing comma is not landblock 0), and a non-empty value that names no landblock is an error that never reaches the page', async () => {
+    const tool = TOOL_BY_NAME.get('ac_travel')!;
+    calls.length = 0;
+    await TOOL_CALLER.run(caller, () => tool.run({ timeout_s: 90, arrive_in: '0x01E2,' }));
+    await TOOL_CALLER.run(caller, () => tool.run({ timeout_s: 90, arrive_in: ' , 482 ,, ' }));
+    await TOOL_CALLER.run(caller, () => tool.run({ timeout_s: 90, arrive_in: '0x10000, 0x0137' }));
+    expect(calls.map((c) => (c[1][1] as { arriveIn: number[] }).arriveIn)).toEqual([[0x01e2], [482], [0x0137]]);
+    calls.length = 0;
+    for (const bad of ['abc', '-1', '0x', '65536', ' , abc ,', ',', ' ; , ']) {
+      const r = await TOOL_CALLER.run(caller, () => tool.run({ timeout_s: 90, arrive_in: bad }));
+      expect(r.isError, bad).toBe(true);
+      expect(r.text, bad).toContain('names no landblock id');
+    }
+    expect(calls).toEqual([]);
+  });
+
   it('the port: travel(timeoutMs, arriveIn) carries the landblocks to the page; without them the call is unchanged', async () => {
     const port = makeAgentPort('p');
     await TOOL_CALLER.run(caller, () => port.travel(120_000, [0x01e2]));
