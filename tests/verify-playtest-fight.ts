@@ -939,6 +939,23 @@ describe('F23 review: a creature that is present is not absent, and the wait fol
     expect(notes(rec2)).toMatch(/waiting up to 30 s for a respawn/);
   });
 
+  it('a creaturesNear read that fails is unknown, not absent: no respawn wait, Nav goes to look (at the decision and in the middle of a wait)', async () => {
+    const a = rig();
+    a.agent.targetFrom = null;
+    a.agent.near = () => { throw new Error('observe timed out'); };
+    const rec = await runPlan(planOf([fightLoot(3)]), a.ports, spawnsOf(row('0x01E20010', 1, 300)));
+    expect(navOn(a.agent)).toBe(true);
+    expect(notes(rec)).toMatch(/could not read what is near .*: no respawn wait/);
+    expect(notes(rec)).not.toMatch(/waiting up to/);
+    const b = rig();
+    b.agent.targetFrom = null;
+    b.agent.near = (now) => { if (now >= 40_000) throw new Error('observe timed out'); return []; };
+    const rec2 = await runPlan(planOf([fightLoot(3)]), b.ports, spawnsOf(row('0x01E20010', 1, 300)));
+    expect(notes(rec2)).toMatch(/waiting up to 300 s/);
+    expect(notes(rec2)).toMatch(/could not read what is near: the wait ends/);
+    expect(navOn(b.agent)).toBe(true);
+  });
+
   it('a creature that shows up during the wait without being engaged ends the wait, and Nav goes to it', async () => {
     const { w, agent, ports } = rig();
     agent.targetFrom = null;

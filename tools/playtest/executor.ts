@@ -1331,7 +1331,9 @@ class Attempt implements AttemptApi {
             const rs = this.respawnS(creatureWcid);
             if (rs !== null) {
               const left = this.deadline - this.now();
-              if (await this.creaturePresent(creature)) this.note(rec, `${describeAction(a)} => ${creature} is present but not engaged: no respawn wait`);
+              const seen = await this.creaturePresent(creature);
+              if (seen === 'present') this.note(rec, `${describeAction(a)} => ${creature} is present but not engaged: no respawn wait`);
+              else if (seen === 'unknown') this.note(rec, `${describeAction(a)} => could not read what is near (is ${creature} there?): no respawn wait, Nav goes to look`);
               else if (rs * 1000 + FIGHT_KILL_S * 1000 <= left) {
                 waitEnd = this.now() + rs * 1000;
                 waitedS = rs;
@@ -1343,9 +1345,10 @@ class Attempt implements AttemptApi {
           }
           if (waitEnd !== null && this.now() < waitEnd) {
             // Still waiting for the respawn: Auto Fight (Attack only) keeps running and engages it when it appears. One that shows up near the character and is not engaged ends the wait, and Nav goes to it.
-            if (!(await this.creaturePresent(creature))) continue;
+            const seen = await this.creaturePresent(creature);
+            if (seen === 'absent') continue;
             waitEnd = null;
-            this.note(rec, `${describeAction(a)} => ${creature} appeared but is not engaged: the wait ends`);
+            this.note(rec, `${describeAction(a)} => ${seen === 'present' ? `${creature} appeared but is not engaged` : 'could not read what is near'}: the wait ends`);
           }
           if (escalated) throw new GuideFailure(label, 'strict', `nodropper: no ${creature} found or engaged within ${Math.round((FIGHT_ENGAGE_MS + FIGHT_ESCALATED_ENGAGE_MS) / 1000)} s with Attack plus Nav (${tally.kills} kill(s) so far)${waitedS !== null ? `; waited ${waitedS} s for a respawn first` : ''}${respawnReason}`);
           escalated = true;
@@ -1383,16 +1386,18 @@ class Attempt implements AttemptApi {
   }
 
   /**
-   * Whether a live creature called `name` stands near the character (the page's own nearby list within its scene radius; a dying one and a corpse do not count). A port that cannot
-   * say, or a read that fails, reads as not present: the playbook's respawn wait then applies.
+   * Whether a live creature called `name` stands near the character (the page's nearby list within its scene radius; a dying one and a corpse do not count): `present`, `absent`, or
+   * `unknown` when the read failed (logged): the respawn wait is then skipped, as for a present creature, and Nav goes to look. A port that does not exist reads `absent` (a test or
+   * an older page: the playbook's wait applies).
    */
-  private async creaturePresent(name: string): Promise<boolean> {
+  private async creaturePresent(name: string): Promise<'present' | 'absent' | 'unknown'> {
     const ag = this.ports.agent;
-    if (ag.creaturesNear === undefined) return false;
-    try { return (await ag.creaturesNear()).some((o) => o.dying !== true && sameName(o.name, name)); } catch (e) {
+    if (ag.creaturesNear === undefined) return 'absent';
+    try { return (await ag.creaturesNear()).some((o) => o.dying !== true && sameName(o.name, name)) ? 'present' : 'absent'; } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       if (DAEMON_LOSS.test(msg)) throw new AbortBatch('env', `lost the agent daemon or page: ${msg.slice(0, 200)}`);
-      return false;
+      this.log(`could not read the creatures near (${msg.slice(0, 120)}): not waiting for a respawn of ${name}`);
+      return 'unknown';
     }
   }
 
