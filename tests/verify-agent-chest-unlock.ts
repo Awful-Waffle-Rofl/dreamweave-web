@@ -1,6 +1,7 @@
 /**
  * Looting a LOCKED chest (AgentApi.loot): the owner's order for a lock, as for a door - the keys in the pack first, then a lockpick, else stuck with what was missing.
- * ACE answers a Use of a locked chest "The Chest is locked" (Chest.CheckUseRequirements); a key or pick used on it answers "The Chest has been unlocked." /
+ * ACE answers a Use of a locked chest "The Chest is locked" only where fix_chest_missing_inventory_window is true (Chest.cs:150-156; its default is a bare UseDone, which
+ * tests/verify-agent-chest-silent-lock.ts covers through the appraisal); a key or pick used on it answers "The Chest has been unlocked." /
  * "You have successfully picked the lock!  It is now unlocked." (UnlockerHelper.ConsumeUnlocker); a wrong key UseDone KeyDoesntFitThisLock. The ladder is the doors' own
  * (doorUnlock.ts); this file pins that the LOOT runs it on a chest and then opens it once more, and that a chest nothing opens fails as `locked`.
  */
