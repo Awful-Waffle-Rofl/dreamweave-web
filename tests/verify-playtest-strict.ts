@@ -288,6 +288,29 @@ describe('strict executor', () => {
     expect(w.sent).not.toContain('goto npc 11');
   });
 
+  it('a navto refused with a guide-data reason (noplacement) fails as guide-data with the server reason, and no fallback runs (strict only)', async () => {
+    const refuse = (w: World): void => { w.call = ((orig) => async (verb: string, args: readonly (string | number)[] = []) => (verb === 'navto' ? res('navto', 'ERR', 'noplacement') : orig(verb, args)))(w.call); };
+    const strict = rig();
+    refuse(strict.w);
+    const rec = await runPlan(planOf([stepOf('s0', [...travelTo('goto npc 11'), useNpc])]), strict.ports, { strict: true, retries: 0 });
+    expect(rec).toMatchObject({ result: 'fail', classification: 'guide-data' });
+    expect(rec.failure?.step).toBe('s0');
+    expect(rec.failure?.reason).toContain('noplacement');
+    expect(rec.failure?.reason).not.toMatch(/^fallback:/);
+    expect(strict.w.sent).not.toContain('goto npc 11');
+    expect(strict.agent.calls).toEqual([]);
+    expect(rec.fallbackSteps ?? []).toEqual([]);
+
+    // A plain run keeps its fallback: the teleport can still work where the route cannot.
+    const plain = rig();
+    refuse(plain.w);
+    plain.w.required = ['s0'];
+    plain.agent.onUse = () => { plain.w.done.add('s0'); };
+    const p = await runPlan(planOf([stepOf('s0', [...travelTo('goto npc 11'), useNpc])]), plain.ports, { retries: 0 });
+    expect(p.result).toBe('wired');
+    expect(plain.w.sent).toContain('goto npc 11');
+  });
+
   it('a stuck walk fails as strict fallback:stuckwalk instead of re-teleporting', async () => {
     const { w, agent, ports } = rig();
     agent.walkOk = false;

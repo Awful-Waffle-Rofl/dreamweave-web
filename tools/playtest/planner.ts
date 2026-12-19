@@ -53,7 +53,7 @@
  * and the expanded sub-steps of a wrapper.
  */
 import { isGroundSource } from './playbook.ts';
-import type { Condition, Guide, GuideStep, GuideTier, Pin, Playbook, Writer, WcidOrList } from './playbook.ts';
+import type { Condition, Guide, ItemSource, GuideStep, GuideTier, Pin, Playbook, Writer, WcidOrList } from './playbook.ts';
 
 // ----------------------------------------------------------------------------------------------------------------------------------- model
 
@@ -225,6 +225,51 @@ export const MAX_NAVTO_WCIDS = 8;
 
 /** Strict: the `create` destinations (ACE `DestinationType`) that put the item in the killer's reach from a corpse: 8, 9 and 10 (design, step 4 acquire rule 2). */
 export const CORPSE_DESTINATIONS: ReadonlySet<number> = new Set([8, 9, 10]);
+
+/** The weenie type of a Creature in the playbook's `weenies` table (ACE `WeenieType.Creature`). */
+export const CREATURE_WEENIE_TYPE = 10;
+
+/**
+ * ACE's rule for which create-list rows `Creature.Die` puts on the corpse: `(DestinationType & Contain) != 0 || (Treasure != 0 && Wield == 0)`, with
+ * Contain = 1, Wield = 2, Treasure = 8. Dest 10 (Wield | Treasure) is not on this create-list filter, but it has the Treasure bit, so the wielded-treasure path
+ * drops it too, with `creatures_drop_createlist_wield` on or off (that config only adds Wield-only rows, dest 2). 10 stays in CORPSE_DESTINATIONS for strict
+ * acquire and is not decided here. A row without the Treasure bit (Contain only: 1, 3, 5, 7) drops on every kill: the server rolls `chance` only for Treasure rows.
+ */
+export function aceCorpseCreateRow(destination: number): boolean {
+  return (destination & 1) !== 0 || ((destination & 8) !== 0 && (destination & 2) === 0);
+}
+
+/**
+ * Strict: is this `create` source a corpse drop the killer can loot? Destinations 8, 9 and 10 always are (the historic rule). Any other destination the ACE
+ * rule puts on a corpse (a Contain bit: 1, 3, 5, 7, ...) counts only when the source weenie is a Creature: the same Contain bit on a container (a pack,
+ * type 21) means "created inside the pack", which no kill delivers, so that stays a gap.
+ */
+export function isCorpseDrop(pb: Playbook, s: ItemSource): boolean {
+  if (s.kind !== 'create' || typeof s.source !== 'number' || typeof s.destination !== 'number') return false;
+  if (CORPSE_DESTINATIONS.has(s.destination)) return true;
+  return aceCorpseCreateRow(s.destination) && pb.weenies?.[String(s.source)]?.type === CREATURE_WEENIE_TYPE;
+}
+
+/**
+ * The generator weenie types whose spawn is a plain ground item a player can pick up: 1 (ACE `WeenieType.Generic`, the item and mix generators). Every other
+ * type in the playbook is not: 20 (Chest) is behind a lock or a roll, 21 (Container: corpses, packs, shelves, the Pool of Lethe) holds the item inside,
+ * and 10 (Creature: the Reward Giver and Exit Controller devices) hands it out by script. An untyped generator is not sure either.
+ */
+export const GROUND_GENERATOR_TYPES: ReadonlySet<number> = new Set([1]);
+
+/** A generated item is a sure ground pickup only when its generator's type is in GROUND_GENERATOR_TYPES. */
+function sureGenerator(pb: Playbook, generator: unknown): boolean {
+  const t = pb.weenies?.[String(generator)]?.type;
+  return t !== undefined && GROUND_GENERATOR_TYPES.has(t);
+}
+
+/** True when the playbook lists a SURE ground source for item `wcid`: a placed item, or a generated one from a Generic-typed generator. */
+export function hasSureGround(pb: Playbook, wcid: number): boolean {
+  return (pb.items?.[String(wcid)] ?? []).some((s) => s.kind === 'placed' || (s.kind === 'generated' && sureGenerator(pb, s.source)));
+}
+
+/** A `create` row without the Treasure bit drops on every kill, so its `chance` (a shade there, not a probability) must not stretch the kill cap. */
+const dropCap = (d: ItemSource): number => lootCap(((d.destination as number) & 8) === 0 ? 1 : d.chance);
 
 /**
  * Strict: the kill cap of a `fightLoot`. `chance === 1` (a sure drop): 3. Otherwise `max(12, ceil(3 / chance))`; LOOT_CAP_DEFAULT (12) when `chance` is
@@ -555,7 +600,7 @@ interface Acquired {
 /**
  * Strict: plan getting `n` of item `wcid` into the pack by a path a player can take. In order:
  *  1. the pack already holds it (the setup or an earlier step): nothing to do;
- *  2. a `create` source from a creature whose destination is 8, 9 or 10: walk to the creature, `fightLoot` (cap `lootCap(chance)`); with two or more different
+ *  2. a `create` source from a creature whose destination is 8, 9 or 10, or any other destination ACE puts on a corpse (a Contain bit) when the source is a Creature (`isCorpseDrop`) and a ground source does not beat it (a Contain-only row, which drops on every kill, yields, like a rolled Treasure row, only to a SURE ground source: a placed one, or a generated one from a Generic-typed generator): walk to the creature, `fightLoot` (cap `lootCap(chance)`); with two or more different
  *     such creatures ONE `navto npc W1,W2,..` lets the server pick the closest by route, and the `fightLoot` carries `candidates` (resolved at run time);
  *  3. a placed or generated source: walk to the item and pick it up;
  *  4. a `give:<npc>` source: only usable when the item is already held (rule 1), so it is a gap here;
@@ -568,12 +613,19 @@ function acquire(ctx: Ctx, wcid: number, n = 1): Acquired {
   const label = `item ${wcid}${target(ctx.pb, wcid).name ? ` "${target(ctx.pb, wcid).name}"` : ''}`;
   if (n > 1) return { actions: [], held: false, gap: `${label}: strict plans acquire one at a time, ${n} wanted` };
   const sources = ctx.pb.items?.[String(wcid)] ?? [];
-  const drops = sources.filter((s) => s.kind === 'create' && typeof s.source === 'number' && typeof s.destination === 'number' && CORPSE_DESTINATIONS.has(s.destination));
+  // The historic destinations (8, 9, 10) beat a placed or generated source, as ever. A Contain-only create row from a Creature is a drop only when nothing
+  // better is known: a ground source is walked and picked up, which is the plan that already worked before these rows counted.
+  // A non-historic drop row (Contain-only rows drop on every kill; Treasure rows are rolled) yields only to a ground source that is a sure pickup: a placed
+  // item, or a generated one whose generator is typed Generic (GROUND_GENERATOR_TYPES). A Chest, a Container, a Creature-typed device or an untyped
+  // generator is not sure (the item is locked, held inside something, scripted or of unknown kind), so the kill stays the plan.
+  const historic = sources.filter((s) => s.kind === 'create' && typeof s.source === 'number' && typeof s.destination === 'number' && CORPSE_DESTINATIONS.has(s.destination));
+  const sureGround = hasSureGround(ctx.pb, wcid);
+  const drops = historic.length > 0 ? historic : sources.filter((s) => isCorpseDrop(ctx.pb, s) && !sureGround);
   const drop = drops[0];
   // Several different droppers: the creature is the server's choice (`navto npc W1,W2` picks the copy with the cheapest route and replies `wcid=`), not the
   // first in playbook order, which can spawn only in landblocks far from the player (Bellows 12710, TrainingAcademy: 12703 only in 0x0363-0x0368).
   const candidates: LootCandidate[] = [];
-  for (const d of drops) if (!candidates.some((c) => c.creature === d.source)) candidates.push({ creature: d.source as number, cap: lootCap(d.chance) });
+  for (const d of drops) if (!candidates.some((c) => c.creature === d.source)) candidates.push({ creature: d.source as number, cap: dropCap(d) });
   const notes: string[] = [];
   if (candidates.length > MAX_NAVTO_WCIDS) {
     // The server takes at most MAX_NAVTO_WCIDS wcids in one navto: the later droppers are never offered, so say so in the plan rather than cut silently.
@@ -588,7 +640,7 @@ function acquire(ctx: Ctx, wcid: number, n = 1): Acquired {
   }
   if (drop !== undefined) {
     const creature = drop.source as number;
-    return { actions: [...navtoTravel(`npc ${creature}`), { kind: 'fightLoot', creature, item: wcid, cap: lootCap(drop.chance) }], held: false, gap: null };
+    return { actions: [...navtoTravel(`npc ${creature}`), { kind: 'fightLoot', creature, item: wcid, cap: dropCap(drop) }], held: false, gap: null };
   }
   if (sources.some(isGroundSource)) return { actions: strictPickup(ctx, wcid), held: false, gap: null };
   const giver = sources.find((s) => s.kind === 'give');
@@ -661,7 +713,14 @@ function planStamp(ctx: Ctx, name: string, min: number | undefined): Leaf {
   const leaves = routes.map((r) => routeLeaf(ctx, name, r));
   // Strict: a route that needs no setup give beats one that does (a real fight over a shard-given item), then the usual order.
   const free = (l: Leaf): boolean => l.mode !== 'gap' && l.setupItems.length === 0;
-  return leaves.find((l) => free(l) && !ctx.latches?.(l.effects)) ?? leaves.find(free) ?? leaves.find((l) => l.mode !== 'gap' && !ctx.latches?.(l.effects)) ?? leaves.find((l) => l.mode !== 'gap') ?? leaves[0];
+  // Within the first class that has a route, a route that spends an item already held, then one with no kill to loot, beats the first of equals (`tieBetter`).
+  const pick = (ok: (l: Leaf) => boolean): Leaf | undefined => {
+    const cands = leaves.filter(ok);
+    let best = cands[0];
+    for (const l of cands.slice(1)) if (l.mode === best.mode && tieBetter(ctx.pb, l, best)) best = l;
+    return best;
+  };
+  return pick((l) => free(l) && !ctx.latches?.(l.effects)) ?? pick(free) ?? pick((l) => l.mode !== 'gap' && !ctx.latches?.(l.effects)) ?? pick((l) => l.mode !== 'gap') ?? leaves[0];
 }
 
 function planEnter(ctx: Ctx, key: string): Leaf {
@@ -728,14 +787,40 @@ function planCondition(ctx: Ctx, c: Condition): Leaf {
     const worst = live.reduce((a, b) => (MODE_RANK[b.mode] < MODE_RANK[a.mode] ? b : a));
     return leaf(worst.mode, actions, notes, live.every((l) => l.organic), effects, setupItems);
   }
-  // anyOf: the single best leaf; the first of equals, except that a non-enter leaf beats an enter leaf of the same mode.
+  // anyOf: the single best leaf; the first of equals, except that a non-enter leaf beats an enter leaf of the same mode, then fewer setup gives, then a leaf
+  // that spends an item already held, then a leaf with no kill to loot (see `leafBetter`).
   const leaves = c.anyOf.map((x) => planCondition(ctx, x));
   let best = leaves[0];
-  for (const l of leaves.slice(1)) {
-    const same = leafRank(l) === leafRank(best);
-    if (leafRank(l) > leafRank(best) || (same && l.organic && !best.organic) || (same && l.organic === best.organic && l.setupItems.length < best.setupItems.length)) best = l;
-  }
+  for (const l of leaves.slice(1)) if (leafBetter(ctx.pb, l, best)) best = l;
   return best;
+}
+
+/** True when leaf `l` is strictly better than `best` for an anyOf: higher rank; else organic over enter; else fewer setup gives; else it spends an item already held; else it has no `fightLoot`. */
+function leafBetter(pb: Playbook, l: Leaf, best: Leaf): boolean {
+  if (leafRank(l) !== leafRank(best)) return leafRank(l) > leafRank(best);
+  if (l.organic !== best.organic) return l.organic;
+  if (l.setupItems.length !== best.setupItems.length) return l.setupItems.length < best.setupItems.length;
+  return tieBetter(pb, l, best);
+}
+
+/**
+ * Equal-rank tie-break: a leaf that spends an item already held beats one that does not; then an ITEM route with no `fightLoot` (the pack already holds what it
+ * hands in, or it picks the item up from a sure ground source) beats one that kills for a drop. A `Use` / `walkUse` writer is not an item route: it stamps whatever its
+ * emote stamps, so it never wins a tie on being kill-free, and a kill never loses one to it either (first of equals).
+ */
+function tieBetter(pb: Playbook, l: Leaf, best: Leaf): boolean {
+  const spends = (x: Leaf): boolean => x.effects.some((e) => e.kind === 'item' && e.spend === true);
+  if (spends(l) !== spends(best)) return spends(l);
+  const kills = (x: Leaf): boolean => x.actions.some((a) => a.kind === 'fightLoot');
+  // An item route hands in or picks up an item, with no kill: the pack holds it already (no actions, or a give of it: a Refuse writer's held item leaves no
+  // `spend` effect, since the NPC returns it), or a pickup from a SURE ground source. A pickup from an untyped or non-ground generator is not one: it may be
+  // a chest, and the kill it would replace is the known route. A leaf that only talks to an NPC (`walkUse`, `useItem`) is not one.
+  const pickUps = (x: Leaf) => x.actions.filter((a) => a.kind === 'agent' && a.op === 'pickUp');
+  const sure = (a: Action): boolean => a.kind === 'agent' && 'target' in a && hasSureGround(pb, a.target.wcid);
+  const itemRoute = (x: Leaf): boolean => !kills(x) && pickUps(x).every(sure)
+    && (x.actions.length === 0 || pickUps(x).length > 0 || x.actions.some((a) => a.kind === 'agent' && a.op === 'give'));
+  if (kills(best) && itemRoute(l)) return true;
+  return false;
 }
 
 function isManualOnly(c: Condition): boolean {
