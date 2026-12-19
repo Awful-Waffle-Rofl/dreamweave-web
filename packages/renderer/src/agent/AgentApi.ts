@@ -11231,8 +11231,9 @@ export class AgentApi {
       const fresh = this.sleepersNear(at, targetGuid).filter(({ o, d: dd }) => {
         if (this.harmlessKind(o.name)) return false;
         if (lead && me0) {
-          const b = o.bearing / DEG;
-          const mx = me0.g.x + o.dist * Math.sin(b), my = me0.g.y + o.dist * Math.cos(b), mz = me0.s.z + o.dz;
+          const pt = this.objectPoint(o);
+          if (!pt) return false;
+          const { x: mx, y: my, z: mz } = pt;
           const toLead = Math.hypot(mx - lead.x, my - lead.y, lead.z === undefined ? 0 : mz - lead.z);
           if (toLead <= dd + AgentApi.FOLLOW_PACK_LEADER_M) return false;
         }
@@ -11299,7 +11300,7 @@ export class AgentApi {
     // A door on your storey (or the doorway's, `z`): its origin (the sill) within DOOR_STOREY_M. The Holtburg scriveners'
     // balcony door #7a9b3006 stands 3 m over the ground floor's doorways, and a 2D match sent Arcanist to Use it six
     // times from below, each Use swinging it the other way (landblock 0xA9B3, 2026-10-16).
-    const onStorey = (o: AgentObject, z?: number): boolean => { const me = this.liveMe(); return !me || Math.abs(me.s.z + o.dz - (z ?? me.s.z)) < AgentApi.DOOR_STOREY_M; };
+    const onStorey = (o: AgentObject, z?: number): boolean => { const me = this.liveMe(); return !me || Math.abs((this.objectPoint(o)?.z ?? me.s.z + o.dz) - (z ?? me.s.z)) < AgentApi.DOOR_STOREY_M; };
     // The doors the doorway route leaves out: a door left shut as a door (not a doorway something stands in) stops
     // counting once it stands open (a partner pulled its lever), so the route goes through it again.
     const shutNow = (): Array<{ x: number; y: number; z: number }> => doorsShut.filter((c) => c.guid === undefined || !isOpenNow(c.guid));
@@ -11400,7 +11401,7 @@ export class AgentApi {
     // the destination, open it and plan again, as a player would.
     // `z`: the door's sill (its storey). A 2D search for a door's spot can end on the floor over it (the Archmage
     // Cindrue building, 0xA9B4: the upper room 0x011B covers the east vestibule), and a Use from there never arrives.
-    let doorDetour: { guid: number; x: number; y: number; z?: number; wide: boolean; levelSearched?: boolean } | null = null;
+    let doorDetour: { guid: number; x: number; y: number; z?: number; wide: boolean; jumpsTried?: boolean; levelSearched?: boolean } | null = null;
     // The last resort ran: a wide search for the goal itself, the doorway route dropped.
     let directWide = false;
     // A long way round a doorway no search got into, kept while a wide search for the goal runs first (REROUTE_LONG_*).
@@ -11520,9 +11521,14 @@ export class AgentApi {
       }
       return { ok: false, message: `stuck ${d.toFixed(1)} m short (${why})${featText()}. ${leapFailed ? 'Meet on this side, or go round by the way out' : 'ac_map shows the room and its exits; try another route or target'}.` };
     };
-    const doorPos = (o: AgentObject, me: { g: { x: number; y: number } }): { x: number; y: number } => {
-      const b = (o.bearing * Math.PI) / 180;
-      return { x: me.g.x + o.dist * Math.sin(b), y: me.g.y + o.dist * Math.cos(b) };
+    // The door's own place (global): never the live body plus nearby()'s dist and bearing, which are measured from the last SENT
+    // frame (objectPoint). The two frames differ by up to 3 m while the body runs.
+    // No place known (no sent frame to fall back on): NaN, which no distance test passes, so such a door is never near anything.
+    const doorPos = (o: AgentObject): { x: number; y: number; z: number } => this.objectPoint(o) ?? { x: Number.NaN, y: Number.NaN, z: Number.NaN };
+    /** How far the live body is from the last frame sent, for the door-detour trace lines (the lag a nearby() dist carries). */
+    const sentLagText = (): string => {
+      const live = this.liveMe(), sent = this.me();
+      return live && sent ? `${Math.hypot(live.g.x - sent.g.x, live.g.y - sent.g.y).toFixed(1)} m from the last sent frame` : 'no sent frame';
     };
     // Every portal but the destination is kept out of, like a wall (agent/portalAvoid.ts): stepping
     // into one teleports the player, and the collision the probe walks treats it as air.
@@ -11649,6 +11655,19 @@ export class AgentApi {
       }
       return null;
     };
+    /**
+     * What stands round a doorway the searches found no way into, for the trace: the avoid disks live now (portals, NPCs, monsters)
+     * and the doors (shut or open, by their own place) within DOORWAY_NEAR_TRACE_M of it.
+     */
+    const standNear = (r0: { x: number; y: number }): string => {
+      const near = (x: number, y: number): number => Math.hypot(x - r0.x, y - r0.y);
+      const disks = allDisks().filter((d) => near(d.x, d.y) <= AgentApi.DOORWAY_NEAR_TRACE_M + d.r)
+        .map((d) => `${(d as { label?: string }).label ?? 'disk'} at (${d.x.toFixed(1)}, ${d.y.toFixed(1)}) r ${d.r.toFixed(1)} (${near(d.x, d.y).toFixed(1)} m off)`);
+      const doors = this.nearby(AgentApi.DOORWAY_NEAR_TRACE_M + 40, undefined, undefined, undefined, true).filter((o) => o.kind === 'door')
+        .map((o) => ({ o, p: this.objectPoint(o) })).filter((dd): dd is { o: AgentObject; p: { x: number; y: number; z: number } } => !!dd.p && near(dd.p.x, dd.p.y) <= AgentApi.DOORWAY_NEAR_TRACE_M)
+        .map((dd) => `${dd.o.name} #${dd.o.guid.toString(16)} ${dd.o.open ? 'open' : 'shut'} at (${dd.p.x.toFixed(1)}, ${dd.p.y.toFixed(1)}) (${near(dd.p.x, dd.p.y).toFixed(1)} m off)`);
+      return `${disks.length ? `disks: ${disks.join('; ')}` : 'no avoid disk'}; ${doors.length ? `doors: ${doors.join('; ')}` : 'no door'} within ${AgentApi.DOORWAY_NEAR_TRACE_M} m`;
+    };
     // The doorway of the only doorway route that such a creature was found standing in (the searches found no way into it).
     let standerMet: { o: AgentHostObject; at: { x: number; y: number; z?: number } } | null = null;
     // The walk's end when the only doorway route there is through a doorway such a creature stands in.
@@ -11742,6 +11761,15 @@ export class AgentApi {
       search = new PathSearch(probe!, from, aim, { within: legWithin(aim), ...box, ...(jumps ? { jumps } : {}) });
       ladderSearches.add(search);
     };
+    /**
+     * Every search toward a door the walk is going to open (close by, wider, wider with jumps, the other floor's way down): a rung
+     * of the ladder, so indoors TIER_SEARCH_WALL_MS cuts it, not the 30 s of a last resort. The one place they are made, so none
+     * can leave the ladder out.
+     */
+    const startDoorSearch = (from: ConstructorParameters<typeof PathSearch>[1], dd: NonNullable<typeof doorDetour>, opts: ConstructorParameters<typeof PathSearch>[3]): void => {
+      search = new PathSearch(probe!, from, dd, { within: 1.6, ...opts });
+      ladderSearches.add(search);
+    };
     /** The last resort, now: a wide search straight for the goal (jumps and drops when you can take them), the route dropped. */
     const goWide = (from: NavStep, why: string, noJumps = false): boolean => {
       const gl = partial ? { x: partial.x, y: partial.y, ...(partial.z !== undefined ? { z: partial.z } : {}) } : goal();
@@ -11770,12 +11798,12 @@ export class AgentApi {
     // last seen): Training Academy's Door #78602038 was released a second before the walk planned its leg through its doorway,
     // the probe stopped at the shut leaf, and the walk searched 19 s for a way round before the next walk saw the door and
     // opened it at once (watched run, 2026-12-18 13:41:19-47Z).
-    const shutDoorAhead = (aim: { x: number; y: number; z?: number }, from: { x: number; y: number }): { o: AgentObject; p: { x: number; y: number } } | undefined => {
+    const shutDoorAhead = (aim: { x: number; y: number; z?: number }, from: { x: number; y: number }): { o: AgentObject; p: { x: number; y: number; z: number } } | undefined => {
       const me = this.liveMe();
       if (!me) return undefined;
       return this.nearby(12, undefined, undefined, undefined, true)
         .filter((o) => o.kind === 'door' && !o.open && (!doorsTried.has(o.guid) || canReopen(o.guid)))
-        .map((o) => ({ o, p: doorPos(o, me) }))
+        .map((o) => ({ o, p: doorPos(o) }))
         // Or the doorway just reached: its point can sit beside the door's leaf, so it counts as passed while
         // the door still blocks the leg after it (the AC1999 tutorial key room's locked door, 2026-10-11).
         // Never a door already behind the body (relative to the way on): the walk does not turn back for it.
@@ -11882,10 +11910,10 @@ export class AgentApi {
           return;
         }
         if (shut) {
-          doorDetour = { guid: shut.o.guid, ...shut.p, z: me.s.z + shut.o.dz, wide: false };
-          this.trace(`walk: the doorway ahead has a closed door; going to open ${shut.o.name} #${shut.o.guid.toString(16)} first`);
+          doorDetour = { guid: shut.o.guid, ...shut.p, wide: false };
+          this.trace(`walk: the doorway ahead has a closed door; going to open ${shut.o.name} #${shut.o.guid.toString(16)} first (door at (${shut.p.x.toFixed(1)}, ${shut.p.y.toFixed(1)}), z ${shut.p.z.toFixed(1)}, the body ${sentLagText()})`);
           if (straightWalk(probe, from, doorDetour)) return;
-          search = new PathSearch(probe, from, doorDetour, { within: 1.6, margin: 12, maxNodes: 4000 });
+          startDoorSearch(from, doorDetour, { margin: 12, maxNodes: 4000 });
           return;
         }
       }
@@ -13183,7 +13211,7 @@ export class AgentApi {
             doorUsed = null;
             this.trace(`walk: the Use of ${used.name} #${used.guid.toString(16)} hasn't reached it (the server is still walking you there${Math.abs(dz) >= AgentApi.DOOR_STOREY_M ? `, ${Math.abs(dz).toFixed(1)} m ${dz < 0 ? 'below' : 'above'} you` : ''}); going to it`);
             prev = null;
-            search = probe ? new PathSearch(probe, here, doorDetour, { within: 1.6, margin: 12, maxNodes: 4000 }) : null;
+            if (probe) startDoorSearch(here, doorDetour, { margin: 12, maxNodes: 4000 }); else search = null;
             best = Infinity; bestAt = now;
             return null;
           }
@@ -13539,6 +13567,7 @@ export class AgentApi {
               if (goWide(here, 'the way round is far longer')) return null;
               detourKept = null;
             }
+            this.trace(`walk: near that doorway: ${standNear(r0)}`);
             this.trace(`walk: no way into the doorway at (${r0.x.toFixed(1)}, ${r0.y.toFixed(1)}) (something stands in it); ${again.length ? `routing round it, ${again.length} doorway(s)` : 'no other doorway route'}`);
             if (again.length) { route = again; prev = null; noWay = false; planLegs(); best = Infinity; bestAt = now; return null; }
             doorsShut.pop();
@@ -13613,8 +13642,18 @@ export class AgentApi {
           const wide = { ...wideOpts, ...(jumps ? { jumps } : {}) };
           if (doorDetour && !doorDetour.wide) {
             doorDetour = { ...doorDetour, wide: true };
-            this.trace(`walk: no way to the door close by; searching wider round to it`);
-            search = new PathSearch(probe, here, doorDetour, { within: 1.6, ...wide });
+            // On foot: a door is reached by the floor, and a jump search stands ~13 points/s over the wide box (the Training Academy
+            // library door stood 14 s). A rung of the ladder, so indoors TIER_SEARCH_WALL_MS cuts it.
+            this.trace(`walk: no way to the door close by; searching wider round to it on foot`);
+            startDoorSearch(here, doorDetour, wideOpts);
+            return null;
+          }
+          // A door only a jump or a drop reaches (a ledge, across a gap): the third rung, after the on-foot one found none, with
+          // the jump kit and the same rung wall. The on-foot rung goes first because a jump search is ~5x slower per point.
+          if (doorDetour && jumps && !doorDetour.jumpsTried) {
+            doorDetour = { ...doorDetour, jumpsTried: true };
+            this.trace(`walk: no way on foot to the door; searching round to it with jumps and drops`);
+            startDoorSearch(here, doorDetour, wide);
             return null;
           }
           if (doorDetour) { doorsTried.add(doorDetour.guid); doorDetour = null; }
@@ -13627,18 +13666,18 @@ export class AgentApi {
           const onTheWay = this.nearby(35)
             // On your storey, or on a doorway's of the route (a door at the top of the stairs ahead).
             .filter((o) => o.kind === 'door' && !o.open && !doorsTried.has(o.guid) && (onStorey(o) || route.some((r) => r.z !== undefined && onStorey(o, r.z))))
-            .map((o) => ({ o, p: doorPos(o, me) }))
+            .map((o) => ({ o, p: doorPos(o) }))
             .filter((dd) => (outdoors ? segmentDistance(dd.p, me.g, gl) < 6 : doorOnTheWay(dd.p, me.g, aimNow, route)));
           // A shut door on the way that no hand opens: not one to walk to and use; the answer names it and its levers.
-          for (const dd of onTheWay) if (dd.o.notByHand) { leverDoorsMet.add(dd.o.guid); noteLeverBlock(dd.o.guid, { x: dd.p.x, y: dd.p.y, z: me.s.z + dd.o.dz }); }
+          for (const dd of onTheWay) if (dd.o.notByHand) { leverDoorsMet.add(dd.o.guid); noteLeverBlock(dd.o.guid, { x: dd.p.x, y: dd.p.y, z: dd.p.z }); }
           const door = onTheWay.filter((dd) => !dd.o.notByHand)
             .sort((a, b) => Math.hypot(a.p.x - aimNow.x, a.p.y - aimNow.y) - Math.hypot(b.p.x - aimNow.x, b.p.y - aimNow.y))[0];
           // Every untried door on the way gets its turn: the way on can be past a second or third one (Holtburg
           // Redoubt: the stairs from the walkway to the hall are behind more than one door).
           if (door) {
-            doorDetour = { guid: door.o.guid, ...door.p, z: me.s.z + door.o.dz, wide: false };
-            this.trace(`walk: no way through; going to open ${door.o.name} #${door.o.guid.toString(16)} at (${door.p.x.toFixed(1)}, ${door.p.y.toFixed(1)})`);
-            search = new PathSearch(probe, here, doorDetour, { within: 1.6, margin: 12, maxNodes: 4000 });
+            doorDetour = { guid: door.o.guid, ...door.p, wide: false };
+            this.trace(`walk: no way through; going to open ${door.o.name} #${door.o.guid.toString(16)} at (${door.p.x.toFixed(1)}, ${door.p.y.toFixed(1)}) (the body ${sentLagText()})`);
+            startDoorSearch(here, doorDetour, { margin: 12, maxNodes: 4000 });
             return null;
           }
           if (!directWide) {
@@ -13704,7 +13743,7 @@ export class AgentApi {
         if (!dd.levelSearched && probe) {
           dd.levelSearched = true;
           this.trace(`walk: over ${this.nameOf(dd.guid)} #${dd.guid.toString(16)} on another floor (${(me.s.z - dd.z!).toFixed(1)} m); finding the way to its own floor`);
-          search = new PathSearch(probe, { x: me.g.x, y: me.g.y, z: me.s.z }, dd, { within: 1.6, margin: 12, maxNodes: 4000 });
+          startDoorSearch({ x: me.g.x, y: me.g.y, z: me.s.z }, dd, { margin: 12, maxNodes: 4000 });
           return null;
         }
         doorsTried.add(dd.guid);
@@ -13999,7 +14038,7 @@ export class AgentApi {
       const glNow = goal();
       const outdoorsNow = (me.s.cell & 0xffff) < 0x100 && ((goalLocal()?.cell ?? 0) & 0xffff) < 0x100;
       const door = this.nearby(4).find((o) => o.kind === 'door' && !o.open && onStorey(o) && !o.notByHand && (!doorsTried.has(o.guid) || canReopen(o.guid))
-        && (!outdoorsNow || !glNow || segmentDistance(doorPos(o, me), me.g, glNow) < 6));
+        && (!outdoorsNow || !glNow || segmentDistance(doorPos(o), me.g, glNow) < 6));
       this.key('KeyW', false);
       this.key('ShiftLeft', false);
       if (door) {
@@ -14195,6 +14234,8 @@ export class AgentApi {
    * points each, 46-173 points/s) before the straight wide search found the way in 71 points and 3.3 s (watched run 2026-12-18).
    */
   static readonly TIER_SEARCH_WALL_MS = 6000;
+  /** The trace of a doorway the searches found no way into names the avoid disks and doors within this of it (m). */
+  static readonly DOORWAY_NEAR_TRACE_M = 4;
   /** With no way found and a wall right ahead, the stall comes this soon (ms) instead of after 3 s of pressing into it. */
   static readonly PRESSING_STALL_MS = 600;
   /** ACE's MoveTo for a Use gives up after 15 s (Player_Move.cs defaultMoveToTimeout). */
@@ -14593,10 +14634,7 @@ export class AgentApi {
    * creature within a body's width. Null when every open way is blocked by one.
    */
   private wayAround(probe: NavProbe, here: NavPoint, aim: { x: number; y: number }): { to: NavStep; dir: string } | null {
-    const creatures = this.nearby(8).filter((o) => o.kind === 'monster' || o.kind === 'npc' || o.kind === 'player' || o.kind === 'vendor').map((o) => {
-      const b = o.bearing / DEG;
-      return { x: here.x + o.dist * Math.sin(b), y: here.y + o.dist * Math.cos(b) };
-    });
+    const creatures = this.nearby(8).filter((o) => o.kind === 'monster' || o.kind === 'npc' || o.kind === 'player' || o.kind === 'vendor').flatMap((o) => this.objectPoint(o) ?? []);
     const way = bearing(here, aim);
     const tries: Array<{ to: NavStep; dir: string; off: number }> = [];
     for (let i = 0; i < 16; i++) {
@@ -16673,6 +16711,23 @@ export class AgentApi {
     const b = me ? this.host.bodyPosition?.() : null;
     if (!me || !b || !b.cell) return me;
     return { ...me, s: { ...me.s, cell: b.cell >>> 0, x: b.x, y: b.y, z: b.z }, g: toGlobal(b.cell, b.x, b.y) };
+  }
+  /**
+   * Where an object stands, global metres and its own height: its own place from the host, not liveMe() plus its nearby()/describe() dist and
+   * bearing. Those two are measured from self(), the last frame SENT, and while the body runs that frame lags the live body by
+   * 0-3 m, so a point built on the live body from them lands that far off (the Training Academy library door's point came out
+   * behind its closed leaf, and the close-by search never reached it); the height likewise (the live body's z plus a dz measured
+   * from the sent frame's z is off by the slope under the lag). Falls back to the sent frame's own measure when the host no longer
+   * holds the object, and to null with no sent frame.
+   */
+  objectPoint(o: { guid: number; dist: number; bearing: number; dz: number }): { x: number; y: number; z: number } | null {
+    const h = this.host.object(o.guid);
+    if (h && h.cell) return { ...toGlobal(h.cell, h.x, h.y), z: h.z };
+    // No sent frame either: nothing to measure from, and no place is better than a made-up one (nearby() gives no objects then).
+    const me = this.me();
+    if (!me) return null;
+    const b = (o.bearing * Math.PI) / 180;
+    return { x: me.g.x + o.dist * Math.sin(b), y: me.g.y + o.dist * Math.cos(b), z: me.s.z + o.dz };
   }
   /** The live body's global position (AgentHost.bodyPosition when the host has one, else self()'s frame); null before one is known. */
   bodyPos(): { x: number; y: number; z: number } | null {
