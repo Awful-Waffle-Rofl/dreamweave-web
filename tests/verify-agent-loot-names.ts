@@ -351,7 +351,7 @@ describe('RoutineEngine.lootOne: a corpse whose names never came is not finished
   afterEach(() => { api.routine.stop(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
   it('the first unnamed answer is an attempt, not a finish: the corpse is looted again, and set aside after BlacklistCorpseOpenAttemptCount', async () => {
-    expect(corpseBookSettings(profile().settings).openAttempts).toBe(2);
+    expect(corpseBookSettings(profile().settings ?? {}).openAttempts).toBe(2);
     const first = await step(profile());
     expect(first.message).toMatch(/no name yet/);
     expect(first.message).not.toMatch(/skipping it/);
