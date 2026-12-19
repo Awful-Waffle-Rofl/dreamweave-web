@@ -53,8 +53,8 @@
  * and the expanded sub-steps of a wrapper.
  */
 import { parseLandblockId } from '../ac-agent/landblockId.ts';
-import { isGroundSource } from './playbook.ts';
-import type { Condition, Guide, ItemSource, GuideStep, GuideTier, Pin, Playbook, Writer, WcidOrList } from './playbook.ts';
+import { isContainerSource, isGroundSource } from './playbook.ts';
+import type { Condition, ContainerLock, Guide, ItemSource, GuideStep, GuideTier, Pin, Playbook, Writer, WcidOrList } from './playbook.ts';
 
 // ----------------------------------------------------------------------------------------------------------------------------------- model
 
@@ -99,6 +99,13 @@ export type Action =
    * guide's time budget); the executor narrows both to the candidate the navto reply named, and fails the step when the reply names none.
    */
   | { kind: 'fightLoot'; creature: number; item: number; cap: number; candidates?: LootCandidate[] }
+  /**
+   * Strict only. Take `item` out of the container `container` (a chest: the playbook's generator that creates the item INSIDE itself), standing at it already (the plan puts
+   * `navto npc <container>` + `travel` before it, so the baked spawn walk brings the body there). The executor finds the container beside the body, opens it (a locked one
+   * first with a key in the pack, then a lockpick; neither: the step fails, saying what was missing) and takes the item, then reads the shard for it.
+   * `lock` is the playbook's `containers` entry (what the data says of the lock; a hint for the report only, the server's answer decides). `expectStamp` as a stamp-leaf pickup's.
+   */
+  | { kind: 'takeFrom'; container: Target; item: Target; lock?: ContainerLock; expectStamp?: string }
   | { kind: 'wait'; ms: number };
 
 /** One creature that drops a looted item, with the kill cap `lootCap` gives for ITS chance. */
@@ -271,7 +278,7 @@ function sureGenerator(pb: Playbook, generator: unknown): boolean {
 
 /** True when the playbook lists a SURE ground source for item `wcid`: a placed item, or a generated one from a Generic-typed generator. */
 export function hasSureGround(pb: Playbook, wcid: number): boolean {
-  return (pb.items?.[String(wcid)] ?? []).some((s) => s.kind === 'placed' || (s.kind === 'generated' && sureGenerator(pb, s.source)));
+  return (pb.items?.[String(wcid)] ?? []).some((s) => s.kind === 'placed' || (s.kind === 'generated' && !isContainerSource(s) && sureGenerator(pb, s.source)));
 }
 
 /** A `create` row without the Treasure bit drops on every kill, so its `chance` (a shade there, not a probability) must not stretch the kill cap. */
@@ -652,12 +659,26 @@ function acquire(ctx: Ctx, wcid: number, n = 1): Acquired {
     return { actions: [...navtoTravel(`npc ${creature}`), { kind: 'fightLoot', creature, item: wcid, cap: dropCap(drop) }], held: false, gap: null };
   }
   if (sources.some(isGroundSource)) return { actions: strictPickup(ctx, wcid), held: false, gap: null };
+  // No ground source, but a generator that creates the item INSIDE itself (a chest's contents): walk to the container, open it and take the item out. Which one when the data names
+  // several: the first with a baked spawn (the client can walk there on its own), else the first listed.
+  const holders = sources.filter(isContainerSource).map((s) => s.source).filter((w): w is number => typeof w === 'number');
+  if (holders.length > 0) {
+    const holder = holders.find((w) => (ctx.pb.spawns?.[String(w)]?.length ?? 0) > 0) ?? holders[0];
+    return { actions: strictTakeFrom(ctx, wcid, holder), held: false, gap: null };
+  }
   const giver = sources.find((s) => s.kind === 'give');
   if (giver !== undefined) return { actions: [], held: false, gap: `${label}: only given by npc ${String(giver.source)}, and it is not in the pack from an earlier step` };
   // Setup gives an item ONLY when the playbook knows no source at all. Any other source the planner cannot walk (a create with another destination, a
   // treasure drop, a recipe, a give that is not held) is a gap: the item has a real route, and the shard must not stand in for it.
   if (sources.length === 0) return { actions: [], held: false, gap: null, setup: { wcid, name: target(ctx.pb, wcid).name ?? null, step: ctx.gotoStepId } };
   return { actions: [], held: false, gap: `${label}: has sources the strict planner cannot walk (${[...new Set(sources.map((x) => x.kind))].join(', ')}), so it is a gap, not a setup give` };
+}
+
+/** Strict container take: walk to the container (`navto npc`, so the baked spawn walk applies) and take the item out of it; no fallback. */
+function strictTakeFrom(ctx: Ctx, wcid: number, container: number, expectStamp?: string): Action[] {
+  const lock = ctx.pb.containers?.[String(container)];
+  const take: Action = { kind: 'takeFrom', container: target(ctx.pb, container), item: target(ctx.pb, wcid), ...(lock !== undefined ? { lock } : {}), ...(expectStamp !== undefined ? { expectStamp } : {}) };
+  return [...navtoTravel(`npc ${container}`), take];
 }
 
 /** Strict pickup: walk to the ground item and pick it up; no fallback. */
@@ -727,7 +748,7 @@ function pickupStampLeaf(ctx: Ctx, name: string): Leaf | null {
     // A held item plans no actions but a held generated one would still pass the generated test below, so `held` is named. A setup give has no source at all.
     if (got.gap !== null || got.held) continue;
     if (!got.actions.some((a) => a.kind === 'fightLoot') && !hasGeneratedSource(ctx.pb, wcid)) continue;
-    const actions = got.actions.map((a): Action => (a.kind === 'agent' && a.op === 'pickUp' ? { ...a, expectStamp: name } : a));
+    const actions = got.actions.map((a): Action => ((a.kind === 'agent' && a.op === 'pickUp') || a.kind === 'takeFrom' ? { ...a, expectStamp: name } : a));
     return leaf('real', actions, notesOf(got), true, [stampEffect(name), { kind: 'item', wcid, n: 1, consumed: false, ifMissing: true }]);
   }
   return null;
@@ -1188,6 +1209,7 @@ export function reloadLandblocks(pb: Playbook, guide: Guide, actions: readonly A
       if (m !== null) sets.push({ guideId: m[1], key: m[2] });
     } else if (a.kind === 'fight') wcids.add(a.creature);
     else if (a.kind === 'fightLoot') { wcids.add(a.creature); for (const c of a.candidates ?? []) wcids.add(c.creature); }
+    else if (a.kind === 'takeFrom') { wcids.add(a.container.wcid); wcids.add(a.item.wcid); }
     else if (a.kind === 'agent' && (a.op === 'pickUp' || a.op === 'attack')) { wcids.add(a.target.wcid); for (const c of a.candidates ?? []) wcids.add(c.wcid); }
     else if (a.kind === 'agent' && a.op === 'walkUse') {
       const objects = [a.target, ...(a.candidates ?? [])].filter((t) => { const type = pb.weenies[String(t.wcid)]?.type; return type !== undefined && !PEOPLE_TYPES.has(type); });
@@ -1280,6 +1302,8 @@ export function describeAction(a: Action): string {
     case 'fightLoot':
       if (a.candidates !== undefined) return `fightLoot one of ${a.candidates.map((c) => c.creature).join(', ')} for ${a.item} (cap ${a.candidates.map((c) => c.cap).join(' | ')} by the picked one)`;
       return `fightLoot ${a.creature} for ${a.item} (cap ${a.cap})`;
+    case 'takeFrom':
+      return `takeFrom ${a.container.wcid}${a.container.name ? ` "${a.container.name}"` : ''} the item ${a.item.wcid}${a.item.name ? ` "${a.item.name}"` : ''}${a.lock === undefined ? '' : ` (${a.lock.locked ? 'locked' : 'unlocked'}${a.lock.resistLockpick !== undefined ? `, pick ${a.lock.resistLockpick}` : ''}${a.lock.keys !== undefined ? `, keys ${a.lock.keys.join('/')}` : ''})`}${a.expectStamp !== undefined ? ` (expects stamp ${a.expectStamp})` : ''}`;
     case 'agent': {
       if (a.op === 'travel') {
         const inSet = a.arriveIn === undefined ? '' : ` [arrive in landblocks ${a.arriveIn.map((n) => `0x${n.toString(16).toUpperCase().padStart(4, '0')}`).join(',')}]`;

@@ -15,6 +15,9 @@
  * `spawns` is optional (an older playbook has none and plays exactly as before): every place a creature or NPC of that wcid appears in the world, `cell` the obj_Cell_Id
  * as a hex string and `x`, `y`, `z` landblock-local metres (the frame of `leverDoors` openers), so a run walks there with its own walker (spawn-walk.ts). `respawnS` (optional, seconds) is the WORST-CASE time until the creature is back
  * after it died (generator delay plus regeneration interval); it is absent when unknown and when the creature never respawns, and absent means no wait.
+ * `containers` is optional (an older playbook has none): the lock of each container that holds an item, `{ "<wcid>": { "locked": true, "resistLockpick"?: 150, "keys"?: [<key wcid>] } }`. A container is the `source` of a
+ * `generated` item source whose `"where"` has the Contain bit (8) and neither Specific (4) nor Scatter (2), ACE's order (the generator profile creates the item INSIDE it, a chest's contents); any other `generated` source is a ground item. The planner walks to the
+ * container's `spawns` entry and takes the item out (`takeFrom`); the lock is a hint for the report, the server's answer decides.
  * The guide schema is `Content/quest-guides/README.md` in ACE. This file types and validates the part a planner reads (ids, steps, conditions,
  * pins, landblock sets, requires, untrackOnLeave, tier). Keys the planner never reads are not checked, because the ACE server is the authority
  * on the full schema and a playbook only holds guides that already loaded there.
@@ -100,8 +103,16 @@ export interface ItemSource {
   [field: string]: unknown;
 }
 
-/** A source a player can walk to and pick up from the ground: a placed object or a generator's spawn. */
-export const isGroundSource = (s: ItemSource): boolean => s.kind === 'placed' || s.kind === 'generated';
+/** ACE RegenLocationType.Contain: a generator profile with this bit creates its item INSIDE the generator (a chest's contents), not on the ground. */
+export const REGEN_CONTAIN = 0x08;
+/** ACE RegenLocationType.Scatter (2) | Specific (4): GeneratorProfile.Spawn checks Specific, then Scatter, then Contain, so a profile with either of those bits spawns its item on the ground, Contain or not. */
+export const REGEN_GROUND = 0x06;
+
+/** A `generated` source whose profile puts the item inside the generator (the export's `where` has the Contain bit and neither Specific nor Scatter: ACE's order, so Contain|Specific = 12 is on the ground): the item is taken out of a container, not picked up. */
+export const isContainerSource = (s: ItemSource): boolean => s.kind === 'generated' && typeof s.where === 'number' && Number.isInteger(s.where) && (s.where & REGEN_CONTAIN) !== 0 && (s.where & REGEN_GROUND) === 0;
+
+/** A source a player can walk to and pick up from the ground: a placed object or a generator's spawn that does not hold the item inside itself. */
+export const isGroundSource = (s: ItemSource): boolean => s.kind === 'placed' || (s.kind === 'generated' && !isContainerSource(s));
 
 export interface Playbook {
   schema: 1 | 2;
@@ -132,7 +143,18 @@ export interface Playbook {
    * target walks to it with the client's own walker instead of asking the server's `navto` (spawn-walk.ts); a creature absent at its spawn waits for a respawn of `respawnS` seconds.
    */
   spawns?: SpawnMap;
+  /**
+   * Optional (absent in an older playbook, which then has no container locks): the lock of each container (wcid) that holds an item, i.e. the `source` of a `generated` item source with
+   * `where` 8. Where the container stands is its `spawns` entry.
+   */
+  containers?: Record<string, ContainerLock>;
 }
+
+/**
+ * The lock of a container that holds an item. `locked` is the weenie's own Locked bool (the lock it is created with). `resistLockpick` (absent when none) the Lockpick skill a pick needs
+ * (ACE cannot pick a lock with none, or with 9999 and up). `keys` (absent when none) the Key weenie wcids whose code is the container's lock code. Hints only: the server's answer decides.
+ */
+export interface ContainerLock { locked: boolean; resistLockpick?: number; keys?: number[] }
 
 /**
  * One thing that opens a lever door: a switch to Use (`kind: 'use'`) or a pressure plate to walk onto (`kind: 'walk'`, never Used). `cell` is the obj_Cell_Id and `x`, `y`,
@@ -365,6 +387,7 @@ export function playbookIssues(v: unknown): string[] {
   }
   if (v.leverDoors !== undefined) checkLeverDoors(v.leverDoors, out);
   if (v.spawns !== undefined) checkSpawns(v.spawns, out);
+  if (v.containers !== undefined) checkContainers(v.containers, out);
   return out;
 }
 
@@ -389,6 +412,18 @@ function checkSpawns(m: unknown, out: string[]): void {
       if (sp.gen !== undefined && !isPosInt(sp.gen)) out.push(`${op}.gen: a generator wcid (positive integer) is required`);
       if (sp.respawnS !== undefined && !(isFiniteNum(sp.respawnS) && sp.respawnS > 0)) out.push(`${op}.respawnS: a positive number of seconds is required when present`);
     });
+  }
+}
+
+function checkContainers(m: unknown, out: string[]): void {
+  if (!isObj(m)) { out.push('containers: an object keyed by wcid is required'); return; }
+  for (const [wcid, c] of Object.entries(m)) {
+    const at = `containers.${wcid}`;
+    if (!/^[1-9][0-9]*$/.test(wcid)) out.push(`${at}: the key must be a decimal wcid`);
+    if (!isObj(c)) { out.push(`${at}: an entry must be an object`); continue; }
+    if (typeof c.locked !== 'boolean') out.push(`${at}.locked: a boolean is required`);
+    if (c.resistLockpick !== undefined && !(isFiniteNum(c.resistLockpick) && c.resistLockpick >= 0)) out.push(`${at}.resistLockpick: a non-negative number is required when present`);
+    if (c.keys !== undefined && !(Array.isArray(c.keys) && c.keys.every(isPosInt))) out.push(`${at}.keys: an array of key wcids is required when present`);
   }
 }
 
@@ -438,6 +473,7 @@ export function validatePlaybook(v: unknown): Playbook {
   if (raw.pickupQuests !== undefined) pb.pickupQuests = raw.pickupQuests as Record<string, string>;
   if (raw.leverDoors !== undefined) pb.leverDoors = raw.leverDoors as LeverDoorMap;
   if (raw.spawns !== undefined) pb.spawns = raw.spawns as SpawnMap;
+  if (raw.containers !== undefined) pb.containers = raw.containers as Record<string, ContainerLock>;
   return pb;
 }
 
