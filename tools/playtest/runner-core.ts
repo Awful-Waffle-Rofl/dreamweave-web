@@ -45,7 +45,14 @@ export interface AgentPort {
    * Strict lever doors (tools/playtest/lever-doors.ts; optional, a port without them cannot work a lever): walk to a playbook position (landblock-local, with its cell), stopping
    * within `within` metres, and read a door's state in the client's own view (true open, false shut, null not in view).
    */
-  walkToPoint?(point: LeverPoint, within: number): Promise<{ ok: boolean; text: string; reason?: WalkStopReason }>;
+  walkToPoint?(point: LeverPoint, within: number, timeoutMs?: number): Promise<{ ok: boolean; text: string; reason?: WalkStopReason }>;
+  /**
+   * Where the body stands, as a landblock-local point with its cell (the frame of `walkToPoint`), or null when the page cannot say. Optional: a port without it never walks by
+   * baked spawn (spawn-walk.ts), the server's navto is used.
+   */
+  bodyAt?(): Promise<LeverPoint | null>;
+  /** The walking route's length in metres from the body to each point along the cell graph (the page's `routeLengths`), null for one it cannot measure. Optional: absent, spawns are ranked by straight distance. */
+  routeLengths?(points: readonly LeverPoint[]): Promise<Array<number | null>>;
   doorOpen?(guid: number): Promise<boolean | null>;
   /** Sleep until chat arrives (or the timeout); informational, never a pass condition. */
   waitChat(seconds: number): Promise<{ ok: boolean; text: string }>;
