@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "name": "door-hill-a9b4-doorsview",
+  "teleport": "@teleloc 0xA9B40012 [63.76 29.7 89.14] 0.866 0 0 0.5",
+  "heading": 300,
+  "pitch": 0,
+  "cameraDistance": 0,
+  "preset": "high",
+  "tier": {
+    "landscapeDrawDistance": 15,
+    "degradeDistance": 100,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": 1
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.5,
+    "dayGroup": 0,
+    "skyEmitters": "hidden"
+  },
+  "population": {
+    "mode": "live"
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "local",
+    "buildId": "seed",
+    "at": "2026-12-19T00:00:00.000Z"
+  },
+  "notes": "W3 closed-door gate rule (2026-12-19): the same spot as door-hill-a9b4, turned to compass 300 (the pixel twin's heading 8: the rule narrowed 2-4 doorway gates here and the frame dropped 20-37% of its draws), so the perf A/B of doorway.doorclose.off has closed doors in view. Facing is the only change."
+}
