@@ -504,7 +504,7 @@ describe('report and CLI', () => {
 
   it('planOptions passes strict through (and no weaponWcid), a plain run does not', () => {
     const a = parseArgs(['--playbook', 'p.json', '--guide', 'G', '--strict'], {});
-    expect(planOptions(a)).toEqual({ includeOptional: true, travel: true, pickups: true, strict: true });
+    expect(planOptions(a)).toEqual({ includeOptional: true, travel: true, pickups: true, strict: true, reloadLb: true });
     expect(planOptions(parseArgs(['--playbook', 'p.json', '--guide', 'G'], {}))).toEqual({ includeOptional: false });
   });
 

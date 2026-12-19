@@ -7,7 +7,7 @@
  *          [--repeat N] [--stop-on-fail] [--optional] [--travel] [--pickups] [--strict] [--shard i/n] [--retries 1] [--guide-timeout-s <n>] [--step-timeout-s <n>]
  *          [--resume <report.json>] [--plan-only] [--allow-unknown-sha] [--label <name>] [--out <dir>]
  *          [--attach <cdp>] [--command @test|/test] [--profile <p>] [--port <vite port>] [--chat-source daemon|page] [--run-timeout-s <n>]
- *          [--sessions N] [--viewport WxH] [--render] [--dist <dir>] [--rebuild] [--no-samples] [--help]
+ *          [--sessions N] [--viewport WxH] [--render] [--dist <dir>] [--rebuild] [--no-samples] [--no-reload-lb] [--help]
  * Env:   the same as phase0-gate.ts (AC_ACCOUNT / AC_PASSWORD / AC_BRIDGE, AC_BASE, AC_ATTACH, AC_CHARACTER, AC_DW_FILES_DIR, AC_BROWSER_PROFILE_DIR),
  *        and with --sessions N the other sessions' logins: AC_ACCOUNT_2..N, AC_PASSWORD_2..N (default: the account name), AC_CHARACTER_2..N (default: the account's only character).
  *
@@ -36,6 +36,8 @@
  *                    costing about 4 cores of software rendering; failure screenshots draw one frame on demand); --render turns that off. One session draws, as before.
  *   --dist <dir>     serve this already built agent test bundle (default with --sessions > 1: build the worktree into dist/playtest/<stamp>, reused while HEAD, tracked changes
  *                    and the VITE_ and ACJS_ env are unchanged; --rebuild forces a build). A diagnostics-on TEST build: never deploy it. With --sessions 1 and --dist the same static server serves the single run.
+ *   --no-reload-lb   setup normally sends `reload lb <hex>[,<hex>..]` (strict runs only; the landblocks of what the guide kills, picks up or works and of its enter sets, realm 0 only,
+ *                    at most 16 ids per action) so each attempt starts in a fresh world; this leaves it out, for a server without the verb (WaffleACE#2736), which fails setup with ERR otherwise.
  *   --no-samples     do not write samples.jsonl (total PSS and CPU of the run's process tree, plus a `browser` block read over DevTools: CPU per process type and per session tab, and Windows memory when the browser is a Windows process; one line a minute, Linux or WSL only).
  *
  * Exit: 0 at least one guide held (pass or wired) and none failed | 1 a guide failed | 2 usage, setup, the /test gate closed, a guides sha mismatch, or the
@@ -111,6 +113,8 @@ export interface RunArgs {
   /** `--render`: draw the world even with several sessions. false = the default (no-draw with more than one session). */
   render: boolean;
   samples: boolean;
+  /** A strict run's setup reloads the landblocks of what the plan kills, picks up or works and of its enter sets (`reload lb`); `--no-reload-lb` turns it off, for a server without the verb (WaffleACE#2736). Default on; a plain run never sends it. */
+  reloadLb: boolean;
   /** `--dialog-rules <file>`: the Yes/No rules of the page's dialog policy (a JSON array of { text: regex, button }); null = none, so every Yes/No is answered No. */
   dialogRules: string | null;
   help: boolean;
@@ -141,13 +145,13 @@ export const USAGE = [
   'usage: npx tsx tools/playtest/run-guides.ts --character "<Developer-access character>" --playbook <file> (--guide a,b | --list <file> | --all | --tier A|B|C | --chain <file>)',
   '         [--repeat N] [--stop-on-fail] [--optional] [--travel] [--pickups] [--strict] [--shard i/n] [--retries 1] [--guide-timeout-s <n>] [--step-timeout-s <n>] [--resume <report.json>] [--plan-only]',
   '         [--allow-unknown-sha] [--label <name>] [--out <dir>] [--attach <cdp>] [--command @test|/test] [--profile <p>] [--port <n>] [--chat-source daemon|page] [--run-timeout-s <n>]',
-  '         [--sessions N] [--viewport WxH] [--render] [--dist <dir>] [--rebuild] [--no-samples]   (N tabs, one account each: AC_ACCOUNT, AC_ACCOUNT_2..N)',
+  '         [--sessions N] [--viewport WxH] [--render] [--dist <dir>] [--rebuild] [--no-samples] [--no-reload-lb]   (N tabs, one account each: AC_ACCOUNT, AC_ACCOUNT_2..N)',
   '         [--dialog-rules <file>]   (JSON array of { "text": "<regex>", "button": "Yes" }: how Yes/No dialogs are answered; none = No)',
   'exit: 0 held, 1 a guide failed, 2 usage / setup / sha mismatch / batch aborted (resumable), 3 wrong build, 4 nothing held (all skipped), 10 preflight skip',
 ].join('\n');
 
 const VALUE_FLAGS = new Set(['character', 'playbook', 'guide', 'list', 'tier', 'chain', 'repeat', 'shard', 'retries', 'guide-timeout-s', 'step-timeout-s', 'resume', 'label', 'out', 'attach', 'command', 'profile', 'port', 'chat-source', 'dialog-rules', 'run-timeout-s', 'sessions', 'viewport', 'dist']);
-const BOOL_FLAGS = new Set(['all', 'stop-on-fail', 'optional', 'travel', 'pickups', 'strict', 'plan-only', 'allow-unknown-sha', 'rebuild', 'render', 'no-samples', 'help']);
+const BOOL_FLAGS = new Set(['all', 'stop-on-fail', 'optional', 'travel', 'pickups', 'strict', 'plan-only', 'allow-unknown-sha', 'rebuild', 'render', 'no-samples', 'no-reload-lb', 'help']);
 
 function intFlag(name: string, v: string, min: number, max: number): number {
   const n = Number(v);
@@ -236,6 +240,7 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
     rebuild: bools.has('rebuild'),
     render: bools.has('render'),
     samples: !bools.has('no-samples'),
+    reloadLb: !bools.has('no-reload-lb'),
     dialogRules: get('dialog-rules') ?? null,
     help,
   };
@@ -266,9 +271,9 @@ export function resumeMatchesStrict(resume: Pick<Report, 'strict'>, args: Pick<R
 }
 
 /** The planner's options for a run's flags (a chain overrides includeOptional: it never plans optional steps). */
-export function planOptions(args: Pick<RunArgs, 'optional' | 'travel' | 'pickups'> & { strict?: boolean }): PlanOptions {
+export function planOptions(args: Pick<RunArgs, 'optional' | 'travel' | 'pickups'> & { strict?: boolean; reloadLb?: boolean }): PlanOptions {
   // No `weaponWcid`: the kit is not known at plan time. The kit `give` is spliced into every attempt's setup by the executor (`ExecOptions.extraSetup`, before the gate's phase flips to play) once the runner has read the character's skills.
-  return { includeOptional: args.optional, ...(args.travel ? { travel: true } : {}), ...(args.pickups ? { pickups: true } : {}), ...(args.strict ? { strict: true } : {}) };
+  return { includeOptional: args.optional, ...(args.travel ? { travel: true } : {}), ...(args.pickups ? { pickups: true } : {}), ...(args.strict ? { strict: true } : {}), ...(args.reloadLb && args.strict ? { reloadLb: true } : {}) };
 }
 
 /** The guide ids to run, in order: the selection, then this shard's share. `readFile` is injectable for tests. */
