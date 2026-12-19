@@ -13,6 +13,8 @@ import { FakeQueryGL } from './_harness/fakeQueryGl.ts';
 /** Two doorway polygons of one building on the part-local plane x = 0: polygon 0 (indices 0..6) needs the viewer on +x, polygon 1 (6..12) on -x; a camera in the plane passes both. */
 const SIDES = [0, 6, 1, 0, 0, 0, 1, 6, 6, 1, 0, 0, 0, 0];
 const PORTALS = [0, 1];
+/** Each polygon's bounding sphere in part-local space: a small one at the part origin, well inside the view of the test camera. */
+const SPHERES = [0, 0, 0, 0.5, 0, 0, 0, 0.5];
 const BASE = buildingGateKey(0xce94, 3, 0); // a block with x >= 0x80: the packed int32 key is NEGATIVE (a `>= 0` test on it dropped every real doorway, found on the first live run)
 const TARGET = { framebuffer: null, width: 640, height: 480 };
 const IN_PLANE: [number, number, number] = [96, 3, 60];
@@ -24,12 +26,12 @@ function records(list: Int32Array, count: number): number[][] {
 }
 
 /** A rig holding one building part with the two-polygon punch, filed under `gateBase` (-1: no key, like a cell's outside-portal punch). */
-function building(gateBase: number, portals: number[] | null = PORTALS): Rig & { part: number } {
+function building(gateBase: number, portals: number[] | null = PORTALS, spheres: number[] | null = SPHERES): Rig & { part: number } {
   const r = rig();
   const slot = r.w.addBlock(0x00000000);
   const mesh = addMesh(r, [PIPE_MESH_OPAQUE]);
   const c = addChain(r, [mesh]);
-  const pun = r.w.addPunchMesh(100, 12, SIDES, portals);
+  const pun = r.w.addPunchMesh(100, 12, SIDES, portals, spheres);
   r.w.gateBase = gateBase;
   const part = r.w.addPart(slot, c, matrix(96, 0, 100), 96, 0, 100, 0, pun);
   r.w.gateBase = -1;
@@ -83,6 +85,21 @@ describe('acgl2 world: doorway probes (the hidden-doorway rule)', () => {
     r.w.cull(frame(IN_PLANE));
     expect(r.w.probeCount).toBe(2);
     expect(passes(r)).toHaveLength(2);
+  });
+
+  it('a doorway polygon the view clips (its sphere is not wholly inside the frustum) is never probed or hidden, and its stale verdict is dropped: zero samples there mean off-screen, not occluded', () => {
+    const r = building(BASE, PORTALS, [0, 0, 0, 1e6, 0, 0, 0, 1e6]);
+    const dropped: number[] = [];
+    r.w.doorwayProbes = { hidden: () => true, note: () => {}, drop: (k) => { dropped.push(k); } };
+    r.w.cull(frame(IN_PLANE));
+    expect(r.w.probeCount).toBe(0);
+    expect(passes(r)).toHaveLength(4); // hidden() says true for every key, and both polygons still draw their mark and erase
+    expect(dropped).toEqual([BASE, BASE + 1]);
+    const none = building(BASE, PORTALS, null); // a punch with no spheres is never judged either
+    none.w.doorwayProbes = { hidden: () => true, note: () => {} };
+    none.w.cull(frame(IN_PLANE));
+    expect(none.w.probeCount).toBe(0);
+    expect(passes(none)).toHaveLength(4);
   });
 
   it('a hidden doorway pushes neither its mark nor its erase, but is STILL probed (so a doorway coming back into view is seen); the other doorway is untouched', () => {

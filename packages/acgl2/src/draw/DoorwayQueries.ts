@@ -113,6 +113,8 @@ export class DoorwayQueries {
 
   /** The doorway `key` is probed this frame (its draw is in the probe list): the book's gap tracking. */
   note(key: number): void { this.book.note(key); }
+  /** A doorway the view clips (or cannot judge): its verdict is dropped, so it is open until judged again. */
+  drop(key: number): void { this.book.forget(key); }
 
   /** The verdict: doorway `key` is hidden (its gate stays closed). */
   hidden(key: number): boolean { return this.active && !this.dry && this.book.hidden(key); }

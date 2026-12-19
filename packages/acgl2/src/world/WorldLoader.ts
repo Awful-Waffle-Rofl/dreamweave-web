@@ -436,6 +436,7 @@ export class WorldLoader {
         const refs: Array<{ portalIndex: number; polygonId: number }> = [];
         const sides: number[] = [];
         const portals: number[] = []; // the portal index of each side polygon (the hidden-doorway rule's key)
+        const spheres: number[] = []; // each side polygon's bounding sphere in mesh space (cx, cy, cz, r): the rule judges a doorway only while the whole polygon is inside the view
         const walk = (n: { inPortals?: Array<{ portalIndex: number; polygonId: number }>; posNode?: unknown; negNode?: unknown } | null | undefined): void => {
           if (!n) return;
           if (n.inPortals) for (const r of n.inPortals) refs.push(r);
@@ -458,6 +459,7 @@ export class WorldLoader {
           for (let k = 1; k + 1 < vs.length; k++) { idx.push(base, base + k, base + k + 1); idx.push(base, base + k + 1, base + k); }
           sides.push(...doorwaySide(vs, portalFlags[ref.portalIndex], off, idx.length - off));
           portals.push(ref.portalIndex);
+          { let cx = 0, cy = 0, cz = 0; for (const v of vs) { cx += v.x; cy += v.z; cz += v.y; } cx /= vs.length; cy /= vs.length; cz /= vs.length; let r = 0; for (const v of vs) r = Math.max(r, Math.hypot(v.x - cx, v.z - cy, v.y - cz)); spheres.push(cx, cy, cz, r); }
         }
         if (idx.length > 0) {
           const n = pos.length / 3;
@@ -466,7 +468,7 @@ export class WorldLoader {
             indices: Uint32Array.from(idx), surfaceIndices: new Uint8Array(idx.length / 3),
           };
           const rec = this.arena.add(geom, () => ({ slot: 0, list: 'opaque' }));
-          id = this.world.addPunchMesh(rec.firstIndex, rec.indexCount, Float64Array.from(sides), portals);
+          id = this.world.addPunchMesh(rec.firstIndex, rec.indexCount, Float64Array.from(sides), portals, Float64Array.from(spheres));
           this.punchGeoms[id] = geom;
         }
       }
