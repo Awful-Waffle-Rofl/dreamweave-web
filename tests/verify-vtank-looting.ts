@@ -232,7 +232,8 @@ describe('which corpses the macro loots', () => {
     await tick(8_000);
     expect(uses(0x80005031)).toBe(1);
     expect(api.routine.history().join('\n')).toMatch(/refused, skipping it for 10 s/);
-    await tick(5_000);
+    // 1.5 s in (not 5): a loot that starts in peace mode sends its Use on the first tick, with no 1.5 s minimum settle (Phase 3 F12), so the 10 s skip ends 1.5 s earlier.
+    await tick(1_500);
     expect(uses(0x80005031)).toBe(1);
     refuse = false;
     await tick(20_000);

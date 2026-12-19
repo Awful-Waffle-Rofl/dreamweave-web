@@ -170,7 +170,8 @@ describe('doors a lever opens', () => {
     const p = api.loot('Chest', null);
     run(api, host, 4000);
     const r = await p;
-    expect(r).toEqual({ ok: false, message: 'Chest won\'t open: The Chest is locked' });
+    // The answer also carries `phases` (F12 loot instrumentation); this test is about the refusal, so ok and message are what it pins.
+    expect(r).toMatchObject({ ok: false, message: 'Chest won\'t open: The Chest is locked' });
     expect(host.sent.filter((x) => x === 'use 80000910')).toHaveLength(1);
   });
 });

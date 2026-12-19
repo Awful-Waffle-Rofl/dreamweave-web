@@ -20,8 +20,12 @@ import { blowPoints } from '../../agent/macro/combatPlan.js';
 /** The literal a built test bundle carries and a player bundle must not (see the header). */
 export const agentAutoplayMarker = 'dwAgentAutoplay';
 
-export interface AgentAutoplayOptions { attack: boolean; nav: boolean; questTarget?: Array<string | number> }
-export interface AgentAutoplayResult { ok: boolean; stopReason?: string; targetDied?: number; /** Blows the character landed ("You hit X for N points" lines) since the run was started: a fight that lands blows is not stuck. */ blows?: number; message?: string }
+/**
+ * `hold`: `pause` holds the run that is going and `resume` carries on from the hold, with no stop and no new start (the strict fightLoot's loot pause: a stop and start
+ * gathers the loadout and picks the weapon again, about 6 s per kill). With `hold` the attack, nav and questTarget options are ignored: the run keeps what it started with.
+ */
+export interface AgentAutoplayOptions { attack: boolean; nav: boolean; questTarget?: Array<string | number>; hold?: 'pause' | 'resume' }
+export interface AgentAutoplayResult { ok: boolean; stopReason?: string; targetDied?: number; /** With `hold`: whether the run is held now. */ held?: boolean; /** With `hold`: this page cannot hold a run at all (the controller has no pause), so the caller stops asking; absent for every other refusal. */ unsupported?: boolean; /** Blows the character landed ("You hit X for N points" lines) since the run was started: a fight that lands blows is not stuck. */ blows?: number; message?: string }
 export type AgentAutoplayFn = (opts: AgentAutoplayOptions) => Promise<AgentAutoplayResult>;
 
 /** The slice of AutoPlayController this bridge calls. */
@@ -29,6 +33,10 @@ export interface AutoplayDriver {
   setRun(attack: boolean, nav: boolean, questTarget?: QuestTargetMatch | null): Promise<void>;
   readonly state: { fight: boolean; patrol: boolean };
   readonly lastStopReason: AutoStopReason | null;
+  /** Hold the run that is going (the engine pauses; the run, its weapon choice and its quest rule stay); false when none is going. */
+  pause?(): boolean;
+  /** Carry on from a hold; false when none is going. A run that is going and not held answers true (nothing to do). */
+  resume?(): boolean;
 }
 
 /** The slice of AgentApi it reads: the event ring (`target-died`, with the creature's guid). */
@@ -51,6 +59,10 @@ export interface AgentAutoplayDeps {
   /** How often a running run's deaths are read (the event ring holds 400 events, a long fight can outlast it). Default setInterval. */
   every?(fn: () => void, ms: number): () => void;
   log?(text: string): void;
+  /** Trace lines (the first blow after a start or a resume, a start's own latency); unset: none. A separate line from `log`, which says one line per call. */
+  trace?(text: string): void;
+  /** A millisecond clock for the first-blow trace; default Date.now. */
+  now?(): number;
 }
 
 /** How often the deaths of a running run are read. */
@@ -90,6 +102,9 @@ export function makeAgentAutoplay(d: AgentAutoplayDeps): AgentAutoplayFn {
   /** The fight clock when the run was last started from off: a creature fought before it is not this run's. */
   let runStart = d.events.fightClock();
   let stopPoll: (() => void) | null = null;
+  const nowMs = (): number => (d.now ?? Date.now)();
+  /** When the run was last started or resumed, and the blow count then: the first blow after it is traced (how long a start takes to its first swing). */
+  let startedAt: { at: number; what: string; blows: number } | null = null;
 
   /** A blow you landed (blowPoints, the macro's own reading of the combat chat) on a creature this run went for. */
   const blowNamesFought = (text: string): boolean => {
@@ -102,7 +117,11 @@ export function makeAgentAutoplay(d: AgentAutoplayDeps): AgentAutoplayFn {
       mark = Math.max(mark, e.seq);
       // Passed both rules AND the run went for it: the filter is consulted for every monster in reach, and a death seen nearby (another
       // session on a shared copy, a fellow) is not this run's kill.
-      if (e.type === 'chat' && typeof e.text === 'string' && blowNamesFought(e.text.replace(/^\([a-z]+\) /i, '').trim())) blows++;
+      if (e.type === 'chat' && typeof e.text === 'string' && blowNamesFought(e.text.replace(/^\([a-z]+\) /i, '').trim())) {
+        blows++;
+        // Read at the poll (DEATH_POLL_MS): the delay is to within that.
+        if (startedAt !== null && blows > startedAt.blows) { trace(`first blow ${nowMs() - startedAt.at} ms after ${startedAt.what} (read within ${DEATH_POLL_MS} ms)`); startedAt = null; }
+      }
       if (e.type === 'target-died' && e.guid !== undefined && engaged.has(e.guid >>> 0) && d.events.lastFightSeq(e.guid) > runStart) died.add(e.guid >>> 0);
     }
   };
@@ -119,11 +138,28 @@ export function makeAgentAutoplay(d: AgentAutoplayDeps): AgentAutoplayFn {
   };
 
   const say = (text: string): void => d.log?.(`[${agentAutoplayMarker}] ${text}`);
+  const trace = (text: string): void => d.trace?.(`[${agentAutoplayMarker}] trace: ${text}`);
+  const hold = async (c: AutoplayDriver, mode: 'pause' | 'resume'): Promise<AgentAutoplayResult> => {
+    readDeaths();
+    if (mode === 'pause' ? c.pause === undefined : c.resume === undefined) return { ok: false, held: false, unsupported: true, targetDied: died.size, blows, message: `Auto Fight ${mode} refused: this page cannot hold a run` };
+    const going = c.state.fight || c.state.patrol;
+    const ok = going && (mode === 'pause' ? c.pause?.() === true : c.resume?.() === true);
+    if (!ok) {
+      const stopReason = c.lastStopReason ?? undefined;
+      const why = !going ? `no run is going${stopReason ? ` (last stop: ${stopReason})` : ''}` : `the run could not be ${mode === 'pause' ? 'held (a start may be in flight)' : 'resumed'}`;
+      return { ok: false, held: false, ...(stopReason ? { stopReason } : {}), targetDied: died.size, blows, message: `Auto Fight ${mode} refused: ${why}` };
+    }
+    if (mode === 'resume') startedAt = { at: nowMs(), what: 'resume', blows };
+    else startedAt = null;
+    return { ok: true, held: mode === 'pause', targetDied: died.size, blows, message: mode === 'pause' ? 'Auto Fight held (the run keeps its weapon, targets and kill count)' : 'Auto Fight resumed' };
+  };
   const run = async (opts: AgentAutoplayOptions): Promise<AgentAutoplayResult> => {
     const c = d.controller();
     if (c === null) return { ok: false, message: 'no auto-play controller on this page' };
     const attack = opts?.attack === true, nav = opts?.nav === true;
+    if (opts?.hold === 'pause' || opts?.hold === 'resume') return hold(c, opts.hold);
     if (!attack && !nav) {
+      startedAt = null;
       readDeaths();
       polling(false);
       try { await c.setRun(false, false); } catch (e) { return { ok: false, message: `Auto Fight off failed: ${(e as Error).message ?? String(e)}` }; }
@@ -148,6 +184,7 @@ export function makeAgentAutoplay(d: AgentAutoplayDeps): AgentAutoplayFn {
       if (name) fought.add(name);
       return true;
     };
+    const startAt = nowMs();
     try { await c.setRun(attack, nav, recording); } catch (e) { await c.setRun(false, false).catch(() => undefined); polling(false); return { ok: false, message: `Auto Fight on failed: ${(e as Error).message ?? String(e)}` }; }
     const now = c.state;
     if (!now.fight && !now.patrol) {
@@ -160,6 +197,11 @@ export function makeAgentAutoplay(d: AgentAutoplayDeps): AgentAutoplayFn {
       return { ok: false, ...(stopReason ? { stopReason } : {}), targetDied: died.size, blows, message: `Auto Fight ${why}` };
     }
     polling(true);
+    // A start from off (a call that repeats the options of a run going, the status read, is no start).
+    if (!wasActive) {
+      startedAt = { at: startAt, what: 'start', blows };
+      trace(`start answered ${nowMs() - startAt} ms after the call (the runtime, the loadout gather and the weapon pick have their own trace lines)`);
+    }
     return { ok: true, targetDied: died.size, blows, message: `Auto Fight on (attack ${attack ? 'on' : 'off'}, nav ${nav ? 'on' : 'off'}${list ? `; targets: ${list.join(', ')}` : ''})` };
   };
 
