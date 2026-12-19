@@ -116,6 +116,17 @@ def run(dirp):
     return res
 
 
+def clean(x):
+    """NaN and inf are not JSON: write them as null."""
+    if isinstance(x, float) and (x != x or x in (float('inf'), float('-inf'))):
+        return None
+    if isinstance(x, dict):
+        return {k: clean(v) for k, v in x.items()}
+    if isinstance(x, list):
+        return [clean(v) for v in x]
+    return x
+
+
 def main(argv):
     js = None
     if '--json' in argv:
@@ -144,7 +155,7 @@ def main(argv):
                 off = 'n/a' if v['off'] is None else f"{v['off']:.4f}"
                 print(f"   meter {k}: on={on} off={off}")
     if js:
-        json.dump(allres, open(js, 'w'), indent=1)
+        json.dump(clean(allres), open(js, 'w'), indent=1, allow_nan=False)
 
 
 if __name__ == '__main__':

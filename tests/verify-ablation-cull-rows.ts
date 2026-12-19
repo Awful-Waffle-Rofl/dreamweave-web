@@ -36,7 +36,7 @@ function fakePage(init: Partial<Fake['state']> = {}, drop: string[] = []): Fake 
   ctx.window = ctx; ctx.acDebug = acDebug;
   ctx.__ac = { acgl2: { enabled: true, debugInstance: () => instance } };
   vm.createContext(ctx);
-  return { ctx, state, run: <T>(src: string) => Promise.resolve(vm.runInContext(src, ctx) as T) };
+  return { ctx, state, run: <T>(src: string) => new Promise<T>((res) => res(vm.runInContext(src, ctx) as T)) };
 }
 
 type Key = 'doorway' | 'planes' | 'far';
@@ -123,12 +123,12 @@ describe('cull rows: apply / revert / control against a fake page', () => {
 /** Fake World / DoorwayCull / BackdropClip classes: the real method names on real prototypes, a synchronous frame that calls them, a clock that moves 0.5 per read. */
 function fakeMeterPage(): { run: <T>(src: string) => Promise<T>; protos: Record<string, unknown>; orig: Record<string, unknown>; calls: { cull: number; sph: number } } {
   const calls = { cull: 0, sph: 0 };
-  class Doorway { active = true; stats = {}; update(): boolean { return true; } cullSphere(): boolean { calls.sph++; return false; } cullBox(): boolean { return false; } }
+  class Doorway { active = true; stats = {}; update(): boolean { return true; } cullSphere(..._a: unknown[]): boolean { calls.sph++; return false; } cullBox(..._a: unknown[]): boolean { return false; } }
   class Backdrop { active = true; stats = { partsTested: 10, partsCulled: 6, blocksTested: 5, blocksCulled: 2 }; prepare(): boolean { return true; } }
   class World {
     stats = { partsTested: 100, partsDrawn: 60, records: 40, alphaRecords: 2, blocksDrawn: 9, doorwayTested: 30, doorwayCulled: 12 };
     doorway = new Doorway(); backdrop = new Backdrop();
-    cull(): void { calls.cull++; this.doorway.update(); this.backdrop.prepare(); for (let i = 0; i < 40; i++) this.doorway.cullSphere(); this.doorway.cullBox(); }
+    cull(): void { calls.cull++; this.doorway.update(); this.backdrop.prepare(); for (let i = 0; i < 40; i++) this.doorway.cullSphere(1, 2, true, [0, 0, 0, 1]); this.doorway.cullBox(1, 2, new Array(24).fill(0)); }
   }
   const world = new World();
   let clock = 0, game = 0;
@@ -138,7 +138,7 @@ function fakeMeterPage(): { run: <T>(src: string) => Promise<T>; protos: Record<
   vm.createContext(ctx);
   const protos = { World: World.prototype, Doorway: Doorway.prototype, Backdrop: Backdrop.prototype };
   const orig = { cull: World.prototype.cull, update: Doorway.prototype.update, cullSphere: Doorway.prototype.cullSphere, cullBox: Doorway.prototype.cullBox, prepare: Backdrop.prototype.prepare };
-  return { run: <T>(src: string) => Promise.resolve(vm.runInContext(src, ctx) as T), protos, orig, calls };
+  return { run: <T>(src: string) => new Promise<T>((res) => res(vm.runInContext(src, ctx) as T)), protos, orig, calls };
 }
 
 describe('cull-rules meter: nothing is wrapped while the slice is timed (review F1)', () => {
