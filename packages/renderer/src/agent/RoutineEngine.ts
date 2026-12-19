@@ -2742,6 +2742,15 @@ export class RoutineEngine {
       }
       return r;
     }
+    // Items the loot could not name before its cap (the listing came, their CreateObjects did not) were left on the corpse: nothing, or only part, was
+    // taken. Not finished: counted as an attempt, so it is tried again within CORPSE_UNNAMED_ATTEMPTS and set aside after that (AgentApi.loot `unnamed`).
+    if (typeof r.unnamed === 'number' && r.unnamed > 0) {
+      if (book.unnamedFailed(corpse.guid, now())) {
+        if (kill) kill.looted = true;
+        return { ...r, message: `${r.message}; skipping it for ${bs.blacklistSeconds} s` };
+      }
+      return r;
+    }
     book.complete(corpse.guid, now());
     if (kill) kill.looted = true;
     return r;

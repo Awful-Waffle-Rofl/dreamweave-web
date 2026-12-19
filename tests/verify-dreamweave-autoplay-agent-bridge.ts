@@ -505,10 +505,18 @@ describe('the ac_autoplay tool and the AgentPort over it', () => {
     expect(calls.map((c) => [c.method, c.args])).toEqual([['loot', [0x80005678, '^Academy Token$']]]);
   });
 
-  it('makeAgentPort.loot with max sends it as the third argument', async () => {
+  it('makeAgentPort.loot with max sends it inside the one options object (a bare number is {max})', async () => {
     answer = { ok: true, message: 'took 1: Academy Token', taken: [0x80001234] };
     await TOOL_CALLER.run(caller, () => makeAgentPort('p').loot(0x80005678, '^Academy Token$', 1));
-    expect(calls.map((c) => [c.method, c.args])).toEqual([['loot', [0x80005678, '^Academy Token$', 1]]]);
+    await TOOL_CALLER.run(caller, () => makeAgentPort('p').loot(0x80005678, '^Academy Token$', { max: 1 }));
+    expect(calls.map((c) => [c.method, c.args])).toEqual([['loot', [0x80005678, '^Academy Token$', { max: 1 }]], ['loot', [0x80005678, '^Academy Token$', { max: 1 }]]]);
+  });
+
+  it('makeAgentPort.loot carries expectItem with max in one options object and answers the listing facts', async () => {
+    answer = { ok: true, message: 'Corpse is empty', listed: 0, unnamed: 0, notTried: [] };
+    const r = await TOOL_CALLER.run(caller, () => makeAgentPort('p').loot(0x80005678, '^Key$', { expectItem: true, max: 2 }));
+    expect(r).toEqual({ ok: true, listed: 0, unnamed: 0, notTried: [], message: 'Corpse is empty' });
+    expect(calls.map((c) => [c.method, c.args])).toEqual([['loot', [0x80005678, '^Key$', { max: 2, expectItem: true }]]]);
   });
 
   it('the answer helpers: a failure is ok false, and a page that sent no taken list gives none', () => {
