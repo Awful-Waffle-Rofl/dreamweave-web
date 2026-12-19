@@ -531,7 +531,7 @@ describe('the pixel twin tool (tools/acgl2-doorclose-twin.ts)', () => {
 
 describe('the live reports: the worst door gap of a blocked gate, and the limit the twin bisects with', () => {
   const gateA = gateFor(doorwayAt(5), 0x0100, [0x0101]);
-  const gateB = gateFor(doorwayAt(5, 10), 0x0110, [0x0111]);
+  const gateB = gateFor(doorwayAt(5, 10), 0x0108, [0x0109]);
   it('a blocked gate reports the worst doorway vertex distance outside the closed doors (0.25 m short of the top reads 0.25)', () => {
     const t = new DoorTracker<BuildingGate>();
     const d = probe({ geometry: { box: [-0.1, 0, 0, 0.1, 2.75, 2], seeThrough: false } });

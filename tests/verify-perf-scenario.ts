@@ -54,7 +54,9 @@ const MILESTONE = ['ms-drift-hub', 'ms-drift-021e', 'ms-drift-026e', 'ms-hand-ca
 const WATER = ['water-river', 'water-coast', 'water-river-medium', 'water-coast-medium'];
 /** The acgl2 grass PoC scenes (W4): three on the 0xA9B3 grassland south of Holtburg (field, building edge, road) and one flat open field on 0xA6B3; tests/verify-grass-scenes.ts pins them. */
 const GRASS = ['grass-holtburg-field', 'grass-holtburg-edge', 'grass-holtburg-road', 'grass-open-flat'];
-const ALL = [...SEEDS, ...SKY_NIGHT, ...WATER, ...GRASS, ...SKY_RAIN, ...OWNER_BUGS, ...MILESTONE, ...CROWD_MATRIX, ...DENSITY, ...DENSITY_COMBAT, ...DENSITY_DUP_COMBAT, ...REALM_SCENES_FILES, ...PARTICLE_SWEEP].sort();
+/** The two Holtburg spots turned to face closed doors (W3, 2026-12-19): the A/B of doorway.doorclose.off needs closed doors in view. */
+const DOOR_CLOSE = ['a9b4-census-doorsview', 'door-hill-a9b4-doorsview'];
+const ALL = [...SEEDS, ...SKY_NIGHT, ...WATER, ...GRASS, ...SKY_RAIN, ...OWNER_BUGS, ...DOOR_CLOSE, ...MILESTONE, ...CROWD_MATRIX, ...DENSITY, ...DENSITY_COMBAT, ...DENSITY_DUP_COMBAT, ...REALM_SCENES_FILES, ...PARTICLE_SWEEP].sort();
 const seed = (): PerfScenario => JSON.parse(readFileSync(join(SCENARIO_DIR, 'holtburg-town-view.json'), 'utf8')) as PerfScenario;
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 const bad = (mut: (s: Record<string, any>) => void): string[] => { const s = clone(seed()) as unknown as Record<string, any>; mut(s); return validateScenario(s); };
