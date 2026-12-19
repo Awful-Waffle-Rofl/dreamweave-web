@@ -52,6 +52,7 @@
  * `Plan.final` and `Plan.notes` and `PlannedStep.sub` are additions to the minimal model: the closing `assert guide <id> complete`, planner remarks,
  * and the expanded sub-steps of a wrapper.
  */
+import { parseLandblockId } from '../ac-agent/landblockId.ts';
 import { isGroundSource } from './playbook.ts';
 import type { Condition, Guide, ItemSource, GuideStep, GuideTier, Pin, Playbook, Writer, WcidOrList } from './playbook.ts';
 
@@ -323,8 +324,8 @@ function target(pb: Playbook, wcid: number): Target {
   return typeof name === 'string' && name !== '' ? { wcid, name } : { wcid };
 }
 
-/** A landblocks set's entries (`"0x01E2"`) as numbers; an entry that is not hex is dropped. */
-const setLandblocks = (set: readonly string[]): number[] => set.map((x) => Number.parseInt(x, 16)).filter((n) => Number.isFinite(n));
+/** A landblocks set's entries as landblock ids, read as the server reads them (`0x01E2` hex, a bare number decimal; see parseLandblockId); an entry that is neither is dropped. */
+const setLandblocks = (set: readonly string[]): number[] => set.map(parseLandblockId).filter((n) => Number.isFinite(n));
 
 /** A strict travel: follow the `navto` route, no fallback. */
 const travelOnly = (): Extract<Action, { kind: 'agent'; op: 'travel' }> => ({ kind: 'agent', op: 'travel', timeoutMs: TRAVEL_TIMEOUT_MS });
@@ -767,9 +768,15 @@ function planEnter(ctx: Ctx, key: string): Leaf {
   // A set with no standing spot answers `ERR noplacement`: that failure stays loud, nothing falls back to the step.
   // The trip is FOR the set, not for the server's spot inside it: `arriveIn` (the set's landblocks, from the guide) ends the trip the moment the body stands in one, after
   // the portal or on the walk, instead of walking on to a spot that may sit behind doors only later steps open.
+  // A set with no usable landblock id is a gap (the old plain travel would walk to the server's spot, the very failure this avoids, with no word of it).
+  // The server's enter detector also needs the body in the GUIDE'S realm (`e.Realm == guide.Realm`), and the client does not know its realm (main.ts: "the player's
+  // realm is not known client-side"), so a landblock match alone cannot say the step is done in a realm != 0 guide (the same landblock id may exist in realm 0): such a guide
+  // keeps the plain travel (the server's spot), as before. A guide with no `realm` is realm 0.
   if (ctx.opts.strict === true && key in ctx.setsGuide.landblockSets) {
     const arriveIn = setLandblocks(ctx.setsGuide.landblockSets[key]);
-    return leaf('real', [shard(VERBS.navto(`set ${ctx.setsGuide.id} ${key}`)), arriveIn.length > 0 ? { ...travelOnly(), arriveIn } : travelOnly()], [], false);
+    if (arriveIn.length === 0) return leaf('gap', [], [`enter ${key}: the guide's landblock set ${key} has no usable landblock id (${ctx.setsGuide.landblockSets[key].join(', ') || 'empty'})`], false);
+    const travel = (ctx.setsGuide.realm ?? 0) === 0 ? { ...travelOnly(), arriveIn } : travelOnly();
+    return leaf('real', [shard(VERBS.navto(`set ${ctx.setsGuide.id} ${key}`)), travel], [], false);
   }
   if (ctx.hasPlace) {
     const actions: Action[] = [shard(`goto step ${ctx.guide.id} ${ctx.gotoStepId}`)];

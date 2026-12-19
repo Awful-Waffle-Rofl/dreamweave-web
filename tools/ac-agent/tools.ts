@@ -20,6 +20,7 @@ import { EXAMPLE_HUNT_PROFILE, ROUTINE_SCHEMA_VERSION, explainProfile, exportVTa
 import { readFileSync, writeFileSync } from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { findDaemon } from './client.ts';
+import { parseLandblockId } from './landblockId.ts';
 
 const journalOf = (info: DaemonInfo) => loadJournal(info.era ?? 'eor', info.account, info.character);
 
@@ -838,7 +839,7 @@ export const TOOLS: AgentTool[] = [
       ...PROFILE_PROP,
       indicator: { type: 'number', description: 'Which Nav-to indicator to start and follow: 0 (default) is the quest pin, 1 to 5 a pin slot.' },
       timeout_s: { type: 'number', description: `The trip's CEILING, seconds (default ${DEFAULT_TRAVEL_S}, max ${MAX_TRAVEL_S}); past it the trip is cancelled and fails with reason timeout. A trip that keeps making progress (a step done, the character moving) runs up to it; one that makes none for 90 s fails timeout sooner.` },
-      arrive_in: { type: 'string', description: 'Landblock ids, comma separated (0x01E2,0x01E3): the trip is for entering that area, so it ends "arrived" as soon as you stand in one of them (after a portal, or on the walk), instead of walking on to the route\'s own spot.' },
+      arrive_in: { type: 'string', description: 'Landblock ids, comma separated (0x01E2,0x01E3; 0x is hex, a bare number is decimal): the trip is for entering that area, so it ends "arrived" as soon as you stand in one of them (after a portal, or on the walk), instead of walking on to the route\'s own spot.' },
     },
     async run(a) {
       const c = callerFor(a.profile);
@@ -847,7 +848,11 @@ export const TOOLS: AgentTool[] = [
       if (!Number.isInteger(indicator) || indicator < 0 || indicator > 5) return { text: 'indicator must be an integer 0-5', isError: true };
       if (!Number.isFinite(budgetS) || budgetS < 1) return { text: 'timeout_s must be a number of at least 1', isError: true };
       const ms = Math.round(Math.min(budgetS, MAX_TRAVEL_S) * 1000);
-      const arriveIn = a.arrive_in === undefined || a.arrive_in === null || String(a.arrive_in).trim() === '' ? [] : String(a.arrive_in).split(/\s*[,;]\s*/).map((x) => Number(x.trim())).filter((n) => Number.isInteger(n) && n >= 0);
+      // arrive_in: landblock ids as the server's guides write them (`0x01E2` hex, a bare number decimal). Empty tokens are dropped; a non-empty value that names no landblock is an
+      // error, never a silent plain travel (that walks on to the route's own spot, the very thing arrive_in is there to stop).
+      const arriveText = a.arrive_in === undefined || a.arrive_in === null ? '' : String(a.arrive_in).trim();
+      const arriveIn = arriveText === '' ? [] : arriveText.split(/[,;]/).map((x) => x.trim()).filter((x) => x !== '').map(parseLandblockId).filter((n) => Number.isFinite(n));
+      if (arriveText !== '' && arriveIn.length === 0) return { text: `arrive_in "${String(a.arrive_in)}" names no landblock id (0x01E2 hex or a bare decimal number, at most 0xFFFF)`, isError: true };
       const t0 = Date.now();
       let raw = await c.call<unknown>('travel', [indicator, { timeoutMs: ms, ...(arriveIn.length > 0 ? { arriveIn } : {}) }], ms + 30_000);
       // The daemon holds a call at most DAEMON_REPLY_MS: a longer trip goes on in the page, so join it until it ends (or the ceiling and its slack are gone).

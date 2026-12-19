@@ -898,4 +898,48 @@ describe('travel controller: arriveIn ends the trip inside the set', () => {
     expect(trip.out).toBeNull();
     expect(t.log).toEqual(['walk@0']);
   });
+  it('a trip that STARTS inside the set (a stale cell: a portal that leaves from inside it has not moved the sent cell yet) ends at once: the Start went out, no host action runs, and the server route is dropped right behind it', async () => {
+    const t = setup();
+    t.where.lb = IN;
+    const trip = track(t.controller.start(0, { arriveIn: SET }));
+    await t.tick();
+    expect(t.started).toEqual([0]);
+    expect(trip.out).toMatchObject({ result: 'arrived', detail: 'inside set (landblock 0x01E2)' });
+    expect(t.log).toEqual(['halt']); // no portal, no walk
+    expect(t.stops).toHaveLength(1);
+    expect(t.controller.running).toBe(false);
+  });
+
+  it('a second trip started right after an inside-set end runs its own route: the first trip\'s walk still unwinding (and answering late) does not touch it', async () => {
+    const t = setup();
+    t.where.lb = OUT;
+    t.store.apply(snap([WALK], 0));
+    const first = track(t.controller.follow({ arriveIn: SET }));
+    await t.tick();
+    const stale = t.calls[0]!;
+    t.where.lb = IN;
+    await t.tick(PROGRESS_POLL_MS + 10);
+    expect(first.out).toMatchObject({ result: 'arrived', detail: 'inside set (landblock 0x01E2)' });
+    expect(stale.ctl.alive()).toBe(false);
+    // The next step's trip starts at once: a new route for another indicator, walked from outside the set.
+    t.where.lb = OUT;
+    t.store.apply(cleared(NavClearReason.Stopped));
+    const second = track(t.controller.start(0, { arriveIn: SET }));
+    await t.tick(START_GAP_MS + 10);
+    t.store.apply(pending(0));
+    await t.tick(50);
+    t.store.apply(snap([WALK], 0, 0));
+    await t.tick();
+    expect(t.log.filter((l) => l.startsWith('walk'))).toEqual(['walk@0', 'walk@0']); // the second trip started its own walk
+    stale.resolve({ result: 'stuck', message: 'late answer of the first trip' }); // the dead walk answers late
+    await t.tick(100);
+    expect(second.out).toBeNull(); // not failed or ended by it
+    expect(t.controller.running).toBe(true);
+    t.calls[1]!.resolve({ result: 'ok', message: 'arrived' });
+    t.store.apply(cleared(NavClearReason.Arrived, 0));
+    await t.tick();
+    expect(second.out).toMatchObject({ result: 'arrived', detail: 'arrived' });
+    expect(t.controller.running).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
