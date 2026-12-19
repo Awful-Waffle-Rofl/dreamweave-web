@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import type { Browser, Page } from 'playwright';
 import { AgentClient, findDaemon, startDaemon } from '../ac-agent/client.ts';
 import type { WalkStopReason } from '../../packages/renderer/src/agent/types.ts';
-import { pointTarget } from './lever-doors.ts';
+import { pointTarget, type LeverPoint } from './lever-doors.ts';
 import { parseTravelText, TOOL_BY_NAME } from '../ac-agent/tools.ts';
 import { attachCrashAlarms, claimOnGoto, gameUrl, importDreamWeaveFilesIfRequested, IN_WORLD_JS, isTrue, openSession, REPO } from '../lib/game-session.ts';
 import { envProfileDir, type TempProfile } from '../lib/temp-profile.ts';
@@ -128,13 +128,25 @@ export function makeAgentPort(profile: string): AgentPort {
       return travelAnswer(o, t);
     },
     // Strict lever doors: the page's own walkTo with a playbook position (map coordinates and a height, as ac_walk_to takes them but exact to ~2 cm), and the door states of observe.
-    walkToPoint: async (point, within) => {
+    walkToPoint: async (point, within, timeoutMs = 60_000) => {
       const d = findDaemon(profile);
       if (!d) return { ok: false, text: 'no agent daemon for this profile' };
       const { target, z } = pointTarget(point);
-      const r = await new AgentClient(d).call<{ ok: boolean; message: string; reason?: unknown }>('walkTo', [target, { within, z, timeoutMs: 60_000 }], 320_000);
+      const r = await new AgentClient(d).call<{ ok: boolean; message: string; reason?: unknown }>('walkTo', [target, { within, z, timeoutMs }], 320_000);
       const reason = stopReasonOf({ reason: r.reason });
       return { ok: r.ok === true, text: String(r.message ?? ''), ...(reason ? { reason } : {}) };
+    },
+    // Baked spawn walks (spawn-walk.ts): where the body stands (the page's `where` is global metres; the walker's frame is landblock-local), and the route lengths to a set of points.
+    bodyAt: async () => {
+      const d = findDaemon(profile);
+      if (!d) return null;
+      return bodyPointOf(await new AgentClient(d).call<WhereAnswer>('where'));
+    },
+    routeLengths: async (points) => {
+      const d = findDaemon(profile);
+      if (!d) return points.map(() => null);
+      const r = await new AgentClient(d).call<unknown>('routeLengths', [points.map((p) => ({ cell: p.cell, x: p.x, y: p.y, z: p.z }))]);
+      return Array.isArray(r) ? points.map((_, i) => (typeof r[i] === 'number' && Number.isFinite(r[i]) ? (r[i] as number) : null)) : points.map(() => null);
     },
     doorOpen: async (guid) => {
       const d = findDaemon(profile);
@@ -163,6 +175,16 @@ export function makeAgentPort(profile: string): AgentPort {
     equip: (item, slot) => tool('ac_equip', { item, ...(slot !== undefined ? { slot } : {}) }),
     characterSheet: async () => (await TOOL_BY_NAME.get('ac_character')!.run({ profile })).text,
   };
+}
+
+/** The page's `where` (AgentApi surface): global map metres (landblock-local plus 192 m per landblock column and row), the floor height, and the cell id. Null when not in the world. */
+export type WhereAnswer = { x: number; y: number; z: number; cell: number } | null;
+
+/** `where` as the walker's frame: landblock-local metres with the cell (the frame of `walkToPoint`). Null for no answer or a cell that is not a number. */
+export function bodyPointOf(w: WhereAnswer | undefined): LeverPoint | null {
+  if (!w || ![w.x, w.y, w.z, w.cell].every((n) => typeof n === 'number' && Number.isFinite(n)) || w.cell === 0) return null;
+  const cell = w.cell >>> 0;
+  return { cell, x: w.x - ((cell >>> 24) & 0xff) * 192, y: w.y - ((cell >>> 16) & 0xff) * 192, z: w.z };
 }
 
 /** The slice of an observe answer the fight loop reads (AgentObservation: `me`, `target`, `nearby`). */
