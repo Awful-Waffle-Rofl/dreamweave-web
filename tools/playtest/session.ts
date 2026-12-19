@@ -146,6 +146,12 @@ export function makeAgentPort(profile: string): AgentPort {
       if (!d) return null;
       return bodyPointOf(await new AgentClient(d).call<WhereAnswer>('where'));
     },
+    creaturesNear: async () => {
+      const d = findDaemon(profile);
+      if (!d) return [];
+      const o = await new AgentClient(d).call<ObservationSlice>('observe', [{ radius: SCENE_RADIUS_M, max: SCENE_MAX_OBJECTS }]);
+      return (o.nearby ?? []).filter((x) => x.kind === 'monster' || x.kind === 'npc').map((x) => ({ name: x.name, kind: x.kind, ...(x.dying === true ? { dying: true } : {}) }));
+    },
     routeLengths: async (points) => {
       const d = findDaemon(profile);
       if (!d) return points.map(() => null);
@@ -197,7 +203,7 @@ export function bodyPointOf(w: WhereAnswer | undefined): LeverPoint | null {
 export interface ObservationSlice {
   me?: { dead?: boolean } | null;
   target?: { name?: string; dist?: number; health?: number } | null;
-  nearby?: Array<{ guid: number; name: string; kind: string }>;
+  nearby?: Array<{ guid: number; name: string; kind: string; dying?: boolean }>;
 }
 const SCENE_RADIUS_M = 40;
 /** The door read for a lever door: how far round the character it is looked for (a door across a big hall) and how many doors the answer holds. */

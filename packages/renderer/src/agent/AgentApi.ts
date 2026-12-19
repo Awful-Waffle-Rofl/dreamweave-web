@@ -14792,7 +14792,7 @@ export class AgentApi {
 
   /**
    * The walking length in metres from where you stand to each landblock-local point (`cell`, `x`, `y`, `z`), along the doorway route walk_to plans (host.route, with
-   * no fall or leap limit: this measures which place is nearest, the walk itself plans what it can take). Null for a point in another landblock, with no doorway
+   * the fall and leap limits of this body). Null for a point in another landblock, with no doorway
    * route, with both ends on the landscape (a straight walk) or on a host with no cell graph. The playtest executor ranks baked spawns by it (tools/playtest/spawn-walk.ts).
    */
   routeLengths(points: ReadonlyArray<{ cell: number; x: number; y: number; z: number }>): Array<number | null> {
@@ -14801,12 +14801,16 @@ export class AgentApi {
     const interior = (c: number): boolean => (c & 0xffff) >= 0x100;
     const from = { x: s.x, y: s.y, z: s.z };
     const fromCell = this.feetCell(s.cell, from);
+    // The falls and leaps the walk itself may plan (planRoute's own limits), so a spawn that only a drop this body cannot take reaches is not ranked first.
+    const kit = this.jumpKit();
+    const maxDrop = kit ? safeDropHeight(fallBudget(s.health), kit.fall) : 0;
+    const jumpAcross = kit ? Math.max(0, AgentApi.jumpReach(kit) - AgentApi.LEAP_MARGIN_M) : 0;
     return points.map((p) => {
       if (((p.cell ^ s.cell) & 0xffff0000) !== 0) return null;
       const to = { x: p.x, y: p.y, z: p.z };
       const toCell = this.feetCell(p.cell >>> 0, to, s.z);
       if (!interior(fromCell) && !interior(toCell)) return null;
-      const pts = this.host.route(fromCell, from, toCell, to, { maxDrop: Infinity });
+      const pts = this.host.route(fromCell, from, toCell, to, { maxDrop, ...(jumpAcross > 0 ? { jumpAcross } : {}) });
       if (!pts) return null;
       let len = 0;
       let at = from;
