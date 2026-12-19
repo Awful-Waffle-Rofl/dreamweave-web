@@ -266,6 +266,9 @@ describe('doorway queries: where a read is dear (Firefox) no manager is built', 
     expect(probeQueryReadCost(new TimedGL(t, 110), coarse)).toBe(false); // 1280 reads = 141 ms: seen over the largest trial, dear
     t.ms = 0;
     expect(probeQueryReadCost(new TimedGL(t, 0.1), coarse)).toBe(false); // flat zero at every size: unknown, no manager
+    const hundredUs = (): number => Math.floor(t.ms / 0.1) * 0.1; // Chromium without cross-origin isolation rounds performance.now() to 100 us
+    t.ms = 0;
+    expect(probeQueryReadCost(new TimedGL(t, 0.1), hundredUs)).toBe(true); // 0.1 us reads: seen only over the larger trials, and cheap (a quantised 100 us over 320+ reads is under 0.4 us a read)
     const fine = (): number => Math.floor(t.ms / 0.005) * 0.005; // 5 us granularity (Chromium without isolation is 100 us; with it 5 us)
     t.ms = 0;
     expect(probeQueryReadCost(new TimedGL(t, 0.1), fine)).toBe(true); // 20 reads are 2 us (invisible); 80 reads are seen and cheap

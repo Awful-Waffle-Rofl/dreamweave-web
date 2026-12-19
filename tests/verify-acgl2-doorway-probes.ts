@@ -211,7 +211,7 @@ describe('acgl2 world: doorway probes (the hidden-doorway rule)', () => {
 
 describe('acgl2 drawOpaque: the probes run after the opaque world, one query per doorway', () => {
   /** Drive a real frame on the fake GL with a query manager whose events are stamped against the GL call log. */
-  function runFrame(hidden: number[]): { events: Array<{ kind: string; at: number }>; draws: Array<{ at: number; args: unknown[] }>; calls: Array<{ name: string; args: unknown[]; at: number }>; qgl: FakeQueryGL; r: Rig } {
+  function runFrame(hidden: number[], discard = false): { events: Array<{ kind: string; at: number }>; draws: Array<{ at: number; args: unknown[] }>; calls: Array<{ name: string; args: unknown[]; at: number }>; qgl: FakeQueryGL; r: Rig } {
     const r = building(BASE);
     const qgl = new FakeQueryGL();
     const dq = new DoorwayQueries(qgl);
@@ -224,6 +224,7 @@ describe('acgl2 drawOpaque: the probes run after the opaque world, one query per
     r.a.beginDoorwayQueries([96, 3, 60, 0, 0, 1]);
     const from = r.fake.log.length;
     r.a.beginFrame(frame(IN_PLANE));
+    if (discard) (r.fake.gl as unknown as { enable(c: number): void }).enable(0x8c89); // RASTERIZER_DISCARD: the host's gpuProbe 'discard' arm
     r.a.drawOpaque(TARGET);
     const calls = r.fake.log.slice(from).map((c, i) => ({ name: c.name, args: c.args as unknown[], at: from + i }));
     const draws = calls.filter((c) => c.name === 'drawElements').map((c) => ({ at: c.at, args: c.args }));
@@ -244,6 +245,14 @@ describe('acgl2 drawOpaque: the probes run after the opaque world, one query per
     const outside = draws.filter((d) => d.at < events[0].at);
     expect(outside.length).toBe(draws.length - 2);
     expect(outside.length).toBeGreaterThanOrEqual(5); // 2 marks + 2 erases + the part
+  });
+
+  it('under RASTERIZER_DISCARD (the gpuProbe discard arm) no probe is drawn and no query is opened: a probe would count zero samples and hide every doorway', () => {
+    expect(runFrame([], false).qgl.begins).toBe(2); // the control: the same frame without discard probes both doorways
+    const { qgl, draws } = runFrame([], true);
+    expect(qgl.begins).toBe(0);
+    expect(qgl.ends).toBe(0);
+    expect(draws.filter((d) => d.args[3] === 100 * 4 || d.args[3] === 106 * 4).length).toBe(runFrame([], true).draws.filter((d) => d.args[3] === 100 * 4 || d.args[3] === 106 * 4).length); // stable
   });
 
   it('a hidden doorway is probed but pushes no pass: the frame draws only that doorway\'s probe for it (a doorway coming back into view is seen)', () => {

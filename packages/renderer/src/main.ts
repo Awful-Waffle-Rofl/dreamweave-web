@@ -184,6 +184,7 @@ import { lightTintSource, wireSpellLightTint } from './dreamweave/gfx/lights/spe
 import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
 import { blackFrameOn, drainSliceOn, doorwayCullOn, doorwayCullOverrideValue, doorwayPlanesOn, doorwayPlanesOverrideValue, setDoorwayCullOverride, setDoorwayPlanesOverride, doorwayQueryOn, doorwayQueryOverrideValue, setDoorwayQueryOverride } from './dreamweave/perf/perfSwitch.js';
+import { stepDoorwayQuery } from './dreamweave/acgl2/doorwayQueryStep.js';
 import { createBlackFrameControl, type BlackFrameControl, type BlackFrameSceneHost } from './dreamweave/perf/blackFrameInstall.js';
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
 import { animLodOverride, installAnimLodExempt, readAnimLodStats, setAnimLodOverride } from './dreamweave/perf/animLod.js';
@@ -3087,7 +3088,7 @@ async function main() {
   let doorwayQueryDry = false;
   /** Whether the current `frameStep` draws (the background ticker steps with draw = false): the hidden-doorway book advances only on drawn frames, so a background tick cannot age answers. */
   let doorwayQueryFrameDraws = true;
-  let doorwayQuerySize = -1, doorwayQueryRatio = -1;
+  const doorwayQueryView = { size: -1, ratio: -1 };
   const doorwayQueryHidden = (key: number): boolean => acgl2Handle?.doorwayQuery?.hidden(key) === true;
 
   /**
@@ -3156,23 +3157,11 @@ async function main() {
     surfaceView.interiorLevel = (farInteriorDebug ?? farInteriorOn()) ? farInteriorLevel : undefined;
     if (closedDoorDebug ?? closedDoorOn()) surfaceView.closedDoorGates = closedDoorGates.update(surfaceCellRecord.blocks, landblockObjects.surfaceCellGeneration);
     else if (surfaceView.closedDoorGates) { surfaceView.closedDoorGates = undefined; closedDoorGates.clear(); }
-    const dq = acgl2Handle?.doorwayQuery;
-    if (dq && doorwayQueryOn()) {
-      dq.setOn(true);
-      dq.setDry(doorwayQueryDry);
-      if (doorwayQueryFrameDraws) {
-        const cr = sceneManager.cameraRecord, q = cr.quat, p = doorwayQueryPose;
-        p[0] = cr.pos[0]; p[1] = cr.pos[1]; p[2] = cr.pos[2];
-        p[3] = -2 * (q[0] * q[2] + q[3] * q[1]); p[4] = -2 * (q[1] * q[2] - q[3] * q[0]); p[5] = -(1 - 2 * (q[0] * q[0] + q[1] * q[1]));
-        const rend = sceneManager.renderer, el = rend?.domElement, size = el ? el.width * 65536 + el.height : -1, ratio = rend?.getPixelRatio() ?? -1;
-        if (size !== doorwayQuerySize || ratio !== doorwayQueryRatio) { if (doorwayQuerySize >= 0) dq.reset(); doorwayQuerySize = size; doorwayQueryRatio = ratio; }
-        dq.begin(p);
-      }
-      surfaceView.gateHidden = doorwayQueryHidden;
-    } else {
-      dq?.setOn(false);
-      surfaceView.gateHidden = undefined;
-    }
+    const cr = sceneManager.cameraRecord, q = cr.quat, p = doorwayQueryPose;
+    p[0] = cr.pos[0]; p[1] = cr.pos[1]; p[2] = cr.pos[2];
+    p[3] = -2 * (q[0] * q[2] + q[3] * q[1]); p[4] = -2 * (q[1] * q[2] - q[3] * q[0]); p[5] = -(1 - 2 * (q[0] * q[0] + q[1] * q[1]));
+    const rend = sceneManager.renderer, el = rend?.domElement;
+    surfaceView.gateHidden = stepDoorwayQuery(acgl2Handle?.doorwayQuery, doorwayQueryOn(), doorwayQueryDry, doorwayQueryFrameDraws, p, el ? el.width * 65536 + el.height : -1, rend?.getPixelRatio() ?? -1, doorwayQueryView) ? doorwayQueryHidden : undefined;
     applySurfaceCellVisibility(surfaceCellRecord.blocks, playerBlockKey, surfacePvs, surfacePortalGatingEnabled ? surfaceView : undefined);
     landblockObjects.syncCellAnchorVisibility(); // C3-cl: the cells' script-anchor groups follow the slots the rule just wrote
   }

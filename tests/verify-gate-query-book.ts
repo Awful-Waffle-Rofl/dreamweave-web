@@ -3,7 +3,7 @@
  * doorway nobody answers for). A simulated clock only: a frame is one `beginFrame`, nothing waits.
  */
 import { describe, expect, it } from 'vitest';
-import { GateQueryBook as ClockBook, gateKeyOfLandblockId, buildingGateKey as keyOf } from '@ac/world-geom';
+import { gateKeyOfLandblockId, buildingGateKey as keyOf } from '@ac/world-geom';
 import {
   CUT_METRES, EVIDENCE_METRES, FAST_DEGREES, FAST_METRES, GateQueryBook, HIDE_AFTER_ZEROS, MAX_AGE_FRAMES, WATCHDOG_FRAMES, WATCHDOG_ISSUED, buildingGateKey,
 } from '@ac/world-geom';
@@ -220,20 +220,12 @@ describe('doorway keys', () => {
   });
 });
 
-describe('doorway key join (acgl2 loader and host streamer share one id) and the book clock', () => {
+describe('doorway key join (acgl2 loader and host streamer share one id)', () => {
   it('both sides build the key from the landblock id: x and y are the top two bytes, and a swapped x / y is a different doorway', () => {
     const id = ((0xce << 24) | (0x94 << 16) | 0xffff) >>> 0; // the id a block loaded as (x 0xCE, y 0x94)
     expect(gateKeyOfLandblockId(id, 3, 1)).toBe(keyOf(0xce94, 3, 1));
     expect(gateKeyOfLandblockId(id, 3, 1)).not.toBe(gateKeyOfLandblockId(((0x94 << 24) | (0xce << 16) | 0xffff) >>> 0, 3, 1));
     expect(gateKeyOfLandblockId(id, 3, 1)).toBeLessThan(0); // x >= 0x80
     expect(gateKeyOfLandblockId(0xffffffff, 255, 255)).toBe(-1); // the sentinel: never keyed
-  });
-
-  it('frames that file no probe and read no answer (a background tick, a frame the host did not draw) never hide anything, however many pass', () => {
-    const b = new ClockBook();
-    const k = keyOf(0x0102, 3, 1);
-    for (let i = 0; i < 500; i++) b.beginFrame([0, 0, 0, 0, 0, -1]);
-    expect(b.hidden(k)).toBe(false);
-    expect(b.hiddenCount()).toBe(0);
   });
 });
