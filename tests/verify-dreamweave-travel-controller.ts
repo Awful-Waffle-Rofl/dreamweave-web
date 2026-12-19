@@ -10,7 +10,7 @@ import { NavClearReason, NavStepFlag, NavStepKind, parseNavRoute, type NavRouteM
 import { NavStore } from '../packages/renderer/src/dreamweave/nav/navStore.js';
 import { CONFIRM_ARRIVE_MS, CONFIRM_JUMP_MS, type FollowMe } from '../packages/renderer/src/dreamweave/nav/navFollow.js';
 import {
-  ABORT_GRACE_MS, DEFAULT_TRAVEL_LIMITS, START_GAP_MS, TravelController, type ActionControl, type HostResult, type TravelHost, type TravelLimits, type TravelOutcome,
+  ABORT_GRACE_MS, DEFAULT_TRAVEL_LIMITS, PROGRESS_POLL_MS, START_GAP_MS, TravelController, type ActionControl, type HostResult, type TravelHost, type TravelLimits, type TravelOutcome,
 } from '../packages/renderer/src/dreamweave/autoplay/travelController.js';
 
 const fromHex = (h: string): Uint8Array => Uint8Array.from(h.match(/../g) ?? [], (b) => parseInt(b, 16));
@@ -38,6 +38,8 @@ function fakeHost(auto: Partial<Record<string, HostResult>> = {}) {
   const calls: Call[] = [];
   const log: string[] = [];
   const me: FollowMe = { x: 0, y: 0, z: 0, realm: null };
+  /** The landblock the fake character stands in (null: unknown). */
+  const where: { lb: number | null } = { lb: null };
   const act = (kind: string) => (a: { step: number; point?: { x: number; y: number; z: number } }, ctl: ActionControl): Promise<HostResult> => {
     log.push(`${kind}@${a.step}`);
     const fixed = auto[kind];
@@ -48,8 +50,9 @@ function fakeHost(auto: Partial<Record<string, HostResult>> = {}) {
     position: () => me,
     walk: act('walk'), usePortal: act('usePortal'), talk: act('talk'), recall: act('recall'), useGem: act('useGem'),
     halt: () => { log.push('halt'); },
+    landblock: () => where.lb,
   };
-  return { host, calls, log, me };
+  return { host, calls, log, me, where };
 }
 
 function setup(opts: { auto?: Partial<Record<string, HostResult>>; limits?: Partial<TravelLimits>; sendOk?: boolean } = {}) {
@@ -788,5 +791,155 @@ describe('travel controller: the budget scales with progress (a trip that keeps 
     const trip = track(t.controller.follow());
     await t.tick(WINDOW + 3 * S + ABORT_GRACE_MS);
     expect(trip.out).toMatchObject({ result: 'failed', reason: 'timeout' });
+  });
+});
+
+// ------------------------------------------------------------------------------------------------------------------------ arriveIn: a trip FOR an area
+
+describe('travel controller: arriveIn ends the trip inside the set', () => {
+  const SET = [0x01e2];
+  const OUT = 0x0007;
+  const IN = 0x01e2;
+
+  it('a portal that lands inside the set ends the trip arrived; the walk step to the server\'s spot is never started and the server route is dropped', async () => {
+    const t = setup();
+    t.where.lb = OUT;
+    const trip = track(t.controller.start(0, { arriveIn: SET }));
+    await t.tick();
+    t.store.apply(pending(0));
+    await t.tick(50);
+    t.store.apply(snap([PORTAL, WALK], 0, 0));
+    await t.tick();
+    expect(t.log).toEqual(['usePortal@0']);
+    t.where.lb = IN; // the portal landed
+    t.calls[0]!.resolve({ result: 'ok', message: 'went through' });
+    t.store.apply(snap([PORTAL, WALK], 1, 0)); // the server advanced to the walk step
+    await t.tick();
+    expect(trip.out).toMatchObject({ result: 'arrived', reason: null, detail: 'inside set (landblock 0x01E2)' });
+    expect(t.log).toEqual(['usePortal@0', 'halt']); // no walk@1
+    expect(t.stops).toHaveLength(1);
+    expect(t.controller.running).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('the portal step is cut as soon as the body is inside the set, even while the host action is still running', async () => {
+    const t = setup();
+    t.where.lb = OUT;
+    t.store.apply(snap([PORTAL, WALK], 0, 0));
+    const trip = track(t.controller.follow({ arriveIn: SET }));
+    await t.tick();
+    expect(t.log).toEqual(['usePortal@0']);
+    t.where.lb = IN;
+    await t.tick(PROGRESS_POLL_MS + 10);
+    expect(trip.out).toMatchObject({ result: 'arrived', detail: 'inside set (landblock 0x01E2)' });
+    expect(t.calls[0]!.ctl.alive()).toBe(false);
+    expect(t.log).toEqual(['usePortal@0', 'halt']);
+  });
+
+  it('a portal that lands OUTSIDE the set still walks on (control)', async () => {
+    const t = setup();
+    t.where.lb = OUT;
+    const trip = track(t.controller.start(0, { arriveIn: SET }));
+    await t.tick();
+    t.store.apply(pending(0));
+    await t.tick(50);
+    t.store.apply(snap([PORTAL, WALK], 0, 0));
+    await t.tick();
+    t.where.lb = 0x0008; // landed in another landblock, not the set
+    t.calls[0]!.resolve({ result: 'ok', message: 'went through' });
+    t.store.apply(snap([PORTAL, WALK], 1, 0));
+    await t.tick();
+    expect(t.log).toEqual(['usePortal@0', 'walk@1']);
+    expect(trip.out).toBeNull();
+    t.calls[1]!.resolve({ result: 'ok', message: 'arrived' });
+    t.store.apply(cleared(NavClearReason.Arrived, 0));
+    await t.tick();
+    expect(trip.out).toMatchObject({ result: 'arrived', detail: 'arrived' });
+    expect(t.stops).toHaveLength(0);
+  });
+
+  it('a walk that enters the set partway ends the trip there, with the walk still running', async () => {
+    const t = setup();
+    t.where.lb = OUT;
+    t.store.apply(snap([WALK], 0));
+    const trip = track(t.controller.follow({ arriveIn: SET }));
+    await t.tick();
+    expect(t.log).toEqual(['walk@0']);
+    await t.tick(5 * PROGRESS_POLL_MS);
+    expect(trip.out).toBeNull(); // still outside
+    t.where.lb = IN;
+    await t.tick(PROGRESS_POLL_MS + 10);
+    expect(trip.out).toMatchObject({ result: 'arrived', detail: 'inside set (landblock 0x01E2)' });
+    expect(t.calls[0]!.ctl.alive()).toBe(false);
+    expect(t.log).toEqual(['walk@0', 'halt']);
+    expect(t.stops).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('without arriveIn the landblock is never consulted: the same landing walks on (control)', async () => {
+    const t = setup();
+    t.where.lb = IN;
+    t.store.apply(snap([PORTAL, WALK], 0));
+    const trip = track(t.controller.follow());
+    await t.tick();
+    t.calls[0]!.resolve({ result: 'ok', message: '' });
+    t.store.apply(snap([PORTAL, WALK], 1));
+    await t.tick();
+    expect(t.log).toEqual(['usePortal@0', 'walk@1']);
+    expect(trip.out).toBeNull();
+  });
+
+  it('a host that cannot say its landblock never ends an arriveIn trip early', async () => {
+    const t = setup();
+    (t.host as { landblock?: unknown }).landblock = undefined;
+    t.store.apply(snap([WALK], 0));
+    const trip = track(t.controller.follow({ arriveIn: SET }));
+    await t.tick(5 * PROGRESS_POLL_MS);
+    expect(trip.out).toBeNull();
+    expect(t.log).toEqual(['walk@0']);
+  });
+  it('a trip that STARTS inside the set (a stale cell: a portal that leaves from inside it has not moved the sent cell yet) ends at once: the Start went out, no host action runs, and the server route is dropped right behind it', async () => {
+    const t = setup();
+    t.where.lb = IN;
+    const trip = track(t.controller.start(0, { arriveIn: SET }));
+    await t.tick();
+    expect(t.started).toEqual([0]);
+    expect(trip.out).toMatchObject({ result: 'arrived', detail: 'inside set (landblock 0x01E2)' });
+    expect(t.log).toEqual(['halt']); // no portal, no walk
+    expect(t.stops).toHaveLength(1);
+    expect(t.controller.running).toBe(false);
+  });
+
+  it('a second trip started right after an inside-set end runs its own route: the first trip\'s walk still unwinding (and answering late) does not touch it', async () => {
+    const t = setup();
+    t.where.lb = OUT;
+    t.store.apply(snap([WALK], 0));
+    const first = track(t.controller.follow({ arriveIn: SET }));
+    await t.tick();
+    const stale = t.calls[0]!;
+    t.where.lb = IN;
+    await t.tick(PROGRESS_POLL_MS + 10);
+    expect(first.out).toMatchObject({ result: 'arrived', detail: 'inside set (landblock 0x01E2)' });
+    expect(stale.ctl.alive()).toBe(false);
+    // The next step's trip starts at once: a new route for another indicator, walked from outside the set.
+    t.where.lb = OUT;
+    t.store.apply(cleared(NavClearReason.Stopped));
+    const second = track(t.controller.start(0, { arriveIn: SET }));
+    await t.tick(START_GAP_MS + 10);
+    t.store.apply(pending(0));
+    await t.tick(50);
+    t.store.apply(snap([WALK], 0, 0));
+    await t.tick();
+    expect(t.log.filter((l) => l.startsWith('walk'))).toEqual(['walk@0', 'walk@0']); // the second trip started its own walk
+    stale.resolve({ result: 'stuck', message: 'late answer of the first trip' }); // the dead walk answers late
+    await t.tick(100);
+    expect(second.out).toBeNull(); // not failed or ended by it
+    expect(t.controller.running).toBe(true);
+    t.calls[1]!.resolve({ result: 'ok', message: 'arrived' });
+    t.store.apply(cleared(NavClearReason.Arrived, 0));
+    await t.tick();
+    expect(second.out).toMatchObject({ result: 'arrived', detail: 'arrived' });
+    expect(t.controller.running).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

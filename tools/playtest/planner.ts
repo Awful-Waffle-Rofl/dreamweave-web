@@ -52,6 +52,7 @@
  * `Plan.final` and `Plan.notes` and `PlannedStep.sub` are additions to the minimal model: the closing `assert guide <id> complete`, planner remarks,
  * and the expanded sub-steps of a wrapper.
  */
+import { parseLandblockId } from '../ac-agent/landblockId.ts';
 import { isGroundSource } from './playbook.ts';
 import type { Condition, Guide, ItemSource, GuideStep, GuideTier, Pin, Playbook, Writer, WcidOrList } from './playbook.ts';
 
@@ -83,8 +84,8 @@ export type Action =
    * only the first candidate; the executor swaps it for the candidate the reply named, and fails the step when the reply names none or an unlisted one.
    */
   | { kind: 'agent'; op: Exclude<AgentOp, 'travel'>; target: Target; item?: Target; fallback?: Action; expectStamp?: string; ifMissing?: true; candidates?: Target[] }
-  /** Follow the route the preceding shard `navto` verb set up, for at most `timeoutMs`. `fallback` is the original shard `goto`, run when travel fails; ABSENT in a strict plan (a failed travel fails the run). */
-  | { kind: 'agent'; op: 'travel'; timeoutMs: number; fallback?: Action }
+  /** Follow the route the preceding shard `navto` verb set up, for at most `timeoutMs`. `fallback` is the original shard `goto`, run when travel fails; ABSENT in a strict plan (a failed travel fails the run). `arriveIn` (strict `enter` leaves only): landblock ids of the guide's set the trip is FOR, so the trip is done the moment the body stands in one of them (the portal landing, or the walk entering), not at the server's one spot inside it. */
+  | { kind: 'agent'; op: 'travel'; timeoutMs: number; fallback?: Action; arriveIn?: number[] }
   /**
    * Strict only. Fight `creature` (a wcid) until `count` of them are dead, through Auto Fight. Defined once, here.
    * The executor must have walked to the creature first (the plan puts `navto npc <creature>` + `travel` before it).
@@ -323,8 +324,11 @@ function target(pb: Playbook, wcid: number): Target {
   return typeof name === 'string' && name !== '' ? { wcid, name } : { wcid };
 }
 
+/** A landblocks set's entries as landblock ids, read as the server reads them (`0x01E2` hex, a bare number decimal; see parseLandblockId); an entry that is neither is dropped. */
+const setLandblocks = (set: readonly string[]): number[] => set.map(parseLandblockId).filter((n) => Number.isFinite(n));
+
 /** A strict travel: follow the `navto` route, no fallback. */
-const travelOnly = (): Action => ({ kind: 'agent', op: 'travel', timeoutMs: TRAVEL_TIMEOUT_MS });
+const travelOnly = (): Extract<Action, { kind: 'agent'; op: 'travel' }> => ({ kind: 'agent', op: 'travel', timeoutMs: TRAVEL_TIMEOUT_MS });
 const navtoTravel = (rest: string): Action[] => [shard(VERBS.navto(rest)), travelOnly()];
 
 /** In-step gotos become `navto` + agent `travel` (the goto as fallback). Idempotent: a `navto` or an agent action never matches. */
@@ -762,7 +766,18 @@ function planEnter(ctx: Ctx, key: string): Leaf {
   // Strict: `goto step` is a walk to the step's place (the portal's entrance), which stops short of the landblock the `enter` detector watches. The set's
   // route is the one the server's Nav carries through the portal into the set's landblock (`navto set` + travel), so a guide with the set walks that.
   // A set with no standing spot answers `ERR noplacement`: that failure stays loud, nothing falls back to the step.
-  if (ctx.opts.strict === true && key in ctx.setsGuide.landblockSets) return leaf('real', [shard(`goto set ${ctx.setsGuide.id} ${key}`)], [], false);
+  // The trip is FOR the set, not for the server's spot inside it: `arriveIn` (the set's landblocks, from the guide) ends the trip the moment the body stands in one, after
+  // the portal or on the walk, instead of walking on to a spot that may sit behind doors only later steps open.
+  // A set with no usable landblock id is a gap (the old plain travel would walk to the server's spot, the very failure this avoids, with no word of it).
+  // The server's enter detector also needs the body in the GUIDE'S realm (`e.Realm == guide.Realm`), and the client does not know its realm (main.ts: "the player's
+  // realm is not known client-side"), so a landblock match alone cannot say the step is done in a realm != 0 guide (the same landblock id may exist in realm 0): such a guide
+  // keeps the plain travel (the server's spot), as before. A guide with no `realm` is realm 0.
+  if (ctx.opts.strict === true && key in ctx.setsGuide.landblockSets) {
+    const arriveIn = setLandblocks(ctx.setsGuide.landblockSets[key]);
+    if (arriveIn.length === 0) return leaf('gap', [], [`enter ${key}: the guide's landblock set ${key} has no usable landblock id (${ctx.setsGuide.landblockSets[key].join(', ') || 'empty'})`], false);
+    const travel = (ctx.setsGuide.realm ?? 0) === 0 ? { ...travelOnly(), arriveIn } : travelOnly();
+    return leaf('real', [shard(VERBS.navto(`set ${ctx.setsGuide.id} ${key}`)), travel], [], false);
+  }
   if (ctx.hasPlace) {
     const actions: Action[] = [shard(`goto step ${ctx.guide.id} ${ctx.gotoStepId}`)];
     const pw = pinWcid(ctx.step.pin);
@@ -1195,7 +1210,10 @@ export function describeAction(a: Action): string {
       if (a.candidates !== undefined) return `fightLoot one of ${a.candidates.map((c) => c.creature).join(', ')} for ${a.item} (cap ${a.candidates.map((c) => c.cap).join(' | ')} by the picked one)`;
       return `fightLoot ${a.creature} for ${a.item} (cap ${a.cap})`;
     case 'agent': {
-      if (a.op === 'travel') return a.fallback === undefined ? `agent travel (${a.timeoutMs}ms)` : `agent travel (${a.timeoutMs}ms) [fallback: ${describeAction(a.fallback)}]`;
+      if (a.op === 'travel') {
+        const inSet = a.arriveIn === undefined ? '' : ` [arrive in landblocks ${a.arriveIn.map((n) => `0x${n.toString(16).toUpperCase().padStart(4, '0')}`).join(',')}]`;
+        return a.fallback === undefined ? `agent travel (${a.timeoutMs}ms)${inSet}` : `agent travel (${a.timeoutMs}ms) [fallback: ${describeAction(a.fallback)}]${inSet}`;
+      }
       const fb = `${a.ifMissing ? ' (if missing)' : ''}${a.expectStamp !== undefined ? ` (expects stamp ${a.expectStamp})` : ''}${a.fallback ? ` [fallback: ${describeAction(a.fallback)}]` : ''}`;
       const t = a.candidates !== undefined
         ? `one of ${a.candidates.map((c) => c.wcid).join(', ')}${a.target.name ? ` "${a.target.name}"` : ''}`

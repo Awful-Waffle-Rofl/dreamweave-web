@@ -49,6 +49,7 @@ COPY tools/lib/temp-profile.ts ./tools/lib/temp-profile.ts
 COPY tools/ac-agent/eras.ts ./tools/ac-agent/eras.ts
 COPY tools/ac-agent/hostedGuide.ts ./tools/ac-agent/hostedGuide.ts
 COPY tools/ac-agent/journal.ts ./tools/ac-agent/journal.ts
+COPY tools/ac-agent/landblockId.ts ./tools/ac-agent/landblockId.ts
 COPY tools/ac-agent/mcp-server.ts ./tools/ac-agent/mcp-server.ts
 COPY tools/ac-agent/routineStore.ts ./tools/ac-agent/routineStore.ts
 COPY tools/ac-agent/state.ts ./tools/ac-agent/state.ts

@@ -47,6 +47,8 @@ interface FakeOpts {
   portalOnUse?: boolean;
   /** Answers a walkTo call by its index (0 first); wins over `walks` and `walk`. */
   walkImpl?: (n: number, opts: Record<string, unknown>) => Promise<{ ok: boolean; message: string; attacked?: boolean }>;
+  /** The character's cell as the agent reports it (default 0x00000000). */
+  cell?: string;
 }
 
 function fakeApi(o: FakeOpts = {}) {
@@ -57,7 +59,7 @@ function fakeApi(o: FakeOpts = {}) {
   const portal = (): void => { events.push({ seq: ++seq, type: 'portal', text: 'entered portal space' }, { seq: ++seq, type: 'portal', text: 'arrived' }); pos = { x: pos.x + (o.portalShift ?? 5000), y: pos.y, z: pos.z }; };
   const walkArgs: Array<{ target: string; opts: Record<string, unknown> }> = [];
   const api = {
-    self: () => ({ pos: o.posNow ? o.posNow() : pos, cell: o.cellNow ? o.cellNow() : '0x00000000', combatMode: 'peace' }),
+    self: () => ({ pos: o.posNow ? o.posNow() : pos, cell: o.cellNow ? o.cellNow() : (o.cell ?? '0x00000000'), combatMode: 'peace' }),
     nearby: () => o.nearby ?? [],
     inventory: () => o.inventory ?? [],
     status: () => ({ screen: 'world' }),
@@ -83,6 +85,15 @@ const portalAction = (point = { x: here.x, y: here.y + 2, z: here.z }): PortalAc
 describe('travel host: where the character is', () => {
   it('position is the agent\'s own, with no realm', () => {
     expect(host().host.position()).toEqual({ ...here, realm: null });
+  });
+
+  it('landblock is the top 16 bits of the agent\'s cell (a dungeon cell and an outdoor cell alike); null when the agent has no usable cell', () => {
+    expect(host({ cell: '0x01E20103' }).host.landblock!()).toBe(0x01e2);
+    expect(host({ cell: '0xA9B40021' }).host.landblock!()).toBe(0xa9b4);
+    expect(host({ cell: '0xa9b40021' }).host.landblock!()).toBe(0xa9b4); // lower case
+    expect(host({ cell: '0x01E2' }).host.landblock!()).toBeNull(); // fewer than 8 digits is not a cell
+    expect(host({ cell: '0x00000000' }).host.landblock!()).toBe(0); // the fake's default cell: landblock 0 (a real position never has it; self() is null then)
+    expect(host({ cell: 'nonsense' }).host.landblock!()).toBeNull();
   });
 });
 

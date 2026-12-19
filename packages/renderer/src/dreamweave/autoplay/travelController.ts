@@ -66,6 +66,8 @@ export interface TravelHost {
   useGem(a: GemAction, ctl: ActionControl): Promise<HostResult>;
   /** Stops any movement; called when a trip ends. */
   halt?(): void;
+  /** The landblock id (the cell's top 16 bits, `0x01E2`) the character stands in, or null when unknown. Absent: a trip with `arriveIn` never ends inside a set. */
+  landblock?(): number | null;
 }
 
 export interface TravelLimits {
@@ -113,6 +115,11 @@ export const CONFIRM_POLL_MS = 250;
 export interface TripOptions {
   /** The caller cancels the trip this many ms after it begins: an action asks `remainingMs()` for the lesser of its own deadline and this. */
   budgetMs?: number;
+  /**
+   * Landblock ids the trip is FOR (an "enter an area" step): the trip is `arrived` as soon as the character stands in a cell of one of them, after a portal step
+   * or part of the way through a walk step, instead of walking on to the spot the server's route ends at. Needs the host's `landblock()`.
+   */
+  arriveIn?: readonly number[];
 }
 
 export interface TravelStepInfo { index: number; kind: FollowActionKind; label: string }
@@ -151,8 +158,8 @@ export interface TravelDeps {
 interface Inflight {
   key: string;
   /** Why it was told to stop (null while it may run). */
-  why: 'superseded' | 'timeout' | 'stalled' | 'cancelled' | null;
-  trip(why: 'superseded' | 'timeout' | 'stalled' | 'cancelled'): void;
+  why: 'superseded' | 'timeout' | 'stalled' | 'cancelled' | 'inset' | null;
+  trip(why: 'superseded' | 'timeout' | 'stalled' | 'cancelled' | 'inset'): void;
 }
 
 interface Attempt { key: string; step: number; action: FollowActionKind; result: FollowResult; tries: number; endedAt: number }
@@ -185,6 +192,10 @@ export class TravelController {
   private blocker: TravelBlocker | undefined;
   /** When the caller will cancel this trip (its budget), or null when it has no such limit. */
   private tripEndsAt: number | null = null;
+  /** The landblocks this trip is for (TripOptions.arriveIn), or null. */
+  private arriveIn: ReadonlySet<number> | null = null;
+  /** The landblock the character was found in when the trip ended inside the set. */
+  private inSetAt: number | null = null;
   private readonly limits: TravelLimits;
   /** When the trip last made progress (a step completed, the character moved: see the header), and what the sampler last saw. */
   private progressAt = 0;
@@ -259,6 +270,8 @@ export class TravelController {
     this.seenCurrent = 0;
     // This call's own time limit (the caller cancels the trip then): never carried to the next trip.
     this.tripEndsAt = trip.budgetMs !== undefined && trip.budgetMs > 0 ? this.t0 + trip.budgetMs : null;
+    this.arriveIn = trip.arriveIn !== undefined && trip.arriveIn.length > 0 ? new Set(trip.arriveIn) : null;
+    this.inSetAt = null;
     return this.run(mode, indicator).then((o) => { this.lastOutcome = o; return o; });
   }
 
@@ -275,6 +288,19 @@ export class TravelController {
 
   private arrived(): Finish {
     return new Finish(this.outcome('arrived', null, 'arrived', this.total ?? this.maxCurrent, this.lastStep, this.deps.now() - this.t0));
+  }
+
+  /** The landblock the character stands in when it is one of the trip's `arriveIn` set, else null. */
+  private insideSet(): number | null {
+    if (this.arriveIn === null) return null;
+    const lb = this.deps.host.landblock?.() ?? null;
+    return lb !== null && this.arriveIn.has(lb) ? lb : null;
+  }
+
+  /** The trip's end when the character stands inside its set: the route the server still holds is dropped (the walk on to its spot is not wanted). */
+  private arrivedInSet(lb: number): Finish {
+    try { this.deps.stopRoute?.(); } catch { /* best effort */ }
+    return new Finish(this.outcome('arrived', null, `inside set (landblock 0x${lb.toString(16).toUpperCase().padStart(4, '0')})`, this.maxCurrent, this.lastStep, this.deps.now() - this.t0));
   }
 
   private log(text: string): void { this.deps.log?.(`travel: ${text}`); }
@@ -350,6 +376,9 @@ export class TravelController {
     for (;;) {
       if (this.cancelled) throw this.fail('cancelled', 'cancelled');
       if (now() - this.t0 >= this.limits.routeMs) throw this.fail('timeout', `the trip took longer than ${Math.round(this.limits.routeMs / 1000)} s`);
+      // An `arriveIn` trip is done the moment the character stands in its set (a portal landed there, or a walk entered it): before the next step is decided.
+      const inSet = this.insideSet();
+      if (inSet !== null) throw this.arrivedInSet(inSet);
       const state = store.state;
       if (state.kind === 'route') {
         this.total = state.steps.length;
@@ -403,6 +432,7 @@ export class TravelController {
           const res = await this.execute(action, key);
           if (res === 'superseded') break;
           if (res === 'cancelled') throw this.fail('cancelled', 'cancelled');
+          if (res === 'inset') throw this.arrivedInSet(this.inSetAt ?? this.insideSet() ?? 0);
           if (res === 'stalled') throw this.fail('timeout', this.stallWhy);
           const tries: number = attempt && attempt.key === key && attempt.action === action.kind ? attempt.tries + 1 : 1;
           attempt = { key, step: action.step, action: action.kind, result: res.result, tries, endedAt: now() };
@@ -415,7 +445,7 @@ export class TravelController {
   }
 
   /** Runs one host action under its deadline. 'superseded': the route moved on under it (no result to record). */
-  private async execute(action: Exclude<FollowAction, { kind: 'wait' | 'done' | 'failed' }>, key: string): Promise<HostResult | 'superseded' | 'stalled' | 'cancelled'> {
+  private async execute(action: Exclude<FollowAction, { kind: 'wait' | 'done' | 'failed' }>, key: string): Promise<HostResult | 'superseded' | 'stalled' | 'cancelled' | 'inset'> {
     const { after } = this.deps;
     this.lastStep = { index: action.step, kind: action.kind, label: action.label };
     this.whereNow = `step ${action.step + 1} of ${this.total ?? '?'} ${action.kind} still running${action.kind === 'walk' && action.distanceM != null ? ` (${Math.round(action.distanceM)} m)` : ''}`;
@@ -438,16 +468,19 @@ export class TravelController {
     let cancelWatch: () => void = () => {};
     const watch = (): void => {
       if (f.why) return;
+      // An `arriveIn` trip ends when a step takes the character into its set, even part of the way through a walk.
+      const lb = this.insideSet();
+      if (lb !== null) { this.inSetAt = lb; f.trip('inset'); return; }
       this.sampleProgress(action);
       const quiet = this.deps.now() - this.progressAt;
-      if (quiet >= this.limits.progressMs) {
+      if (Number.isFinite(this.limits.progressMs) && quiet >= this.limits.progressMs) {
         this.stallWhy = `step ${action.step + 1} of ${this.total ?? '?'} ${action.kind} made no progress for ${Math.round(quiet / 1000)} s`;
         f.trip('stalled');
         return;
       }
       cancelWatch = after(watch, PROGRESS_POLL_MS);
     };
-    if (Number.isFinite(this.limits.progressMs)) cancelWatch = after(watch, PROGRESS_POLL_MS);
+    if (Number.isFinite(this.limits.progressMs) || this.arriveIn !== null) cancelWatch = after(watch, PROGRESS_POLL_MS);
     const box: { r: HostResult | null } = { r: null };
     try {
       const hostDone = Promise.resolve().then(() => this.invoke(action, ctl)).then((r) => { box.r = r; }, (e: unknown) => {
@@ -455,7 +488,7 @@ export class TravelController {
       });
       await Promise.race([hostDone, stopped]);
       // A trip that is over (cancelled, or the route cleared: arrival) need not wait for the host: halt() runs as it ends.
-      const over = f.why === 'cancelled' || this.cancelled || (f.why === 'superseded' && (this.deps.store.state.kind === 'cleared' || this.deps.store.state.kind === 'disabled'));
+      const over = f.why === 'cancelled' || f.why === 'inset' || this.cancelled || (f.why === 'superseded' && (this.deps.store.state.kind === 'cleared' || this.deps.store.state.kind === 'disabled'));
       if (box.r === null && !over) {
         // Told to stop (route moved on, deadline) while the host was still going: give it a moment to wind down.
         let cancelGrace: () => void = () => {};
@@ -468,6 +501,7 @@ export class TravelController {
       this.inflight = null;
     }
     if (f.why === 'cancelled' || this.cancelled) return 'cancelled';
+    if (f.why === 'inset') return 'inset';
     if (f.why === 'superseded') return 'superseded';
     if (f.why === 'stalled') return 'stalled';
     if (f.why === 'timeout') return { result: 'timeout', message: `step ${action.step + 1} ran past its time` };

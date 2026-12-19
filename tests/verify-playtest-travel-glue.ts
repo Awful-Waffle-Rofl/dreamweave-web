@@ -37,7 +37,7 @@ const GOLDEN: NavRouteMsg = ((): NavRouteMsg => {
 const WALK = GOLDEN.steps[2] as NavStep;
 const msg = (kind: NavRouteMsg['kind'], indicator: number, steps: NavStep[] = [], current = 0, reason = 0): NavRouteMsg => ({ ...GOLDEN, kind, indicator, steps, current, reason });
 
-function pageRig(o: { start?: (i: number) => boolean; walk?: HostResult | 'hang'; portal?: 'hang'; pos?: () => { x: number; y: number; z: number; realm: number | null } | null; trace?: boolean; self?: () => unknown } = {}) {
+function pageRig(o: { lb?: () => number | null; start?: (i: number) => boolean; walk?: HostResult | 'hang'; portal?: 'hang'; pos?: () => { x: number; y: number; z: number; realm: number | null } | null; trace?: boolean; self?: () => unknown } = {}) {
   const store = new NavStore();
   const starts: number[] = [];
   const stops: number[] = [];
@@ -64,6 +64,7 @@ function pageRig(o: { start?: (i: number) => boolean; walk?: HostResult | 'hang'
       ? new Promise<HostResult>((res) => { const t = setInterval(() => { if (!ctl.alive()) { clearInterval(t); res({ result: 'refused', message: 'stopped' }); } }, 50); })
       : Promise.resolve({ result: 'ok', message: '' }),
     talk: async () => ({ result: 'ok', message: '' }), recall: async () => ({ result: 'ok', message: '' }), useGem: async () => ({ result: 'ok', message: '' }),
+    ...(o.lb ? { landblock: o.lb } : {}),
   };
   let current: AgentTravelNav | null = nav;
   let running: () => boolean = () => { throw new Error('publishRunning was not called'); };
@@ -92,6 +93,27 @@ describe('the agent TEST surface travel(indicator, opts)', () => {
     expect(out).toMatchObject({ result: 'arrived', reason: null });
     expect(JSON.parse(JSON.stringify(out))).toEqual(out); // JSON-safe: the daemon's /call carries it
     expect(t.logs.every((l) => l.startsWith(`[${agentTravelMarker}] travel:`))).toBe(true);
+  });
+
+  it('opts.arriveIn reaches the controller: a walk that has entered the set ends the trip arrived inside it; without it the same walk runs on', async () => {
+    const inSet = pageRig({ walk: 'hang', lb: () => 0x01e2 });
+    const p = inSet.travel(0, { arriveIn: [0x01e2] });
+    await vi.advanceTimersByTimeAsync(0);
+    inSet.store.apply(msg('pending', 0));
+    inSet.store.apply(msg('snapshot', 0, [WALK], 0));
+    await vi.advanceTimersByTimeAsync(0);
+    // the first check (loop top) is already inside the set: no walk starts at all
+    expect(await p).toMatchObject({ result: 'arrived', detail: 'inside set (landblock 0x01E2)' });
+    expect(inSet.walks).toEqual([]);
+    const plain = pageRig({ walk: 'hang', lb: () => 0x01e2 });
+    const q = plain.travel(0, { timeoutMs: 5000 });
+    await vi.advanceTimersByTimeAsync(0);
+    plain.store.apply(msg('pending', 0));
+    plain.store.apply(msg('snapshot', 0, [WALK], 0));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(plain.walks).toEqual(['walk@0']);
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(await q).toMatchObject({ result: 'failed', reason: 'timeout' });
   });
 
   it('publishes the controller running state: false idle, true while a trip walks, false once it ends', async () => {
@@ -372,6 +394,10 @@ describe('ac_travel text grammar', () => {
     const bad = formatTravelOutcome({ result: 'failed', reason: 'missing-item', stepsDone: 1, elapsedMs: 800, detail: 'no gem: carried none' });
     expect(bad).toBe('travel failed (missing-item) after 0.8 s (1 step): no gem: carried none');
     expect(parseTravelText(bad)).toEqual({ arrived: false, reason: 'missing-item', elapsedMs: 800, stepsDone: 1 });
+    // An arrival inside an area says so, and the executor's reader still reads it.
+    const inSet = formatTravelOutcome({ result: 'arrived', reason: null, stepsDone: 1, elapsedMs: 2000, detail: 'inside set (landblock 0x01E2)' });
+    expect(inSet).toBe('travel arrived after 2.0 s (1 step): inside set (landblock 0x01E2)');
+    expect(parseTravelText(inSet)).toEqual({ arrived: true, reason: null, elapsedMs: 2000, stepsDone: 1 });
     expect(parseTravelText('travel is still in progress after 240 s')).toBeNull();
     expect(parseTravelText('error: agent API not loaded')).toBeNull();
   });
@@ -395,6 +421,36 @@ describe('the ac_travel tool and the AgentPort over it', () => {
     expect(r).toEqual({ text: 'travel arrived after 9.1 s (4 steps)', isError: false });
     expect(calls).toEqual([['travel', [0, { timeoutMs: 90_000 }], 120_000]]);
     expect(TOOL_BY_NAME.get('ac_travel')!.description).toContain('AGENT TEST BUILD ONLY');
+  });
+
+  it('arrive_in (hex or decimal landblock ids) becomes the page\'s arriveIn; junk entries are dropped; absent, the call is the old shape', async () => {
+    await TOOL_CALLER.run(caller, () => TOOL_BY_NAME.get('ac_travel')!.run({ timeout_s: 90, arrive_in: '0x01E2, 0x01E3;x;-1' }));
+    expect(calls).toEqual([['travel', [0, { timeoutMs: 90_000, arriveIn: [0x01e2, 0x01e3] }], 120_000]]);
+    calls.length = 0;
+    await TOOL_CALLER.run(caller, () => TOOL_BY_NAME.get('ac_travel')!.run({ timeout_s: 90, arrive_in: '' }));
+    expect(calls).toEqual([['travel', [0, { timeoutMs: 90_000 }], 120_000]]);
+  });
+
+  it('arrive_in reads the server\'s grammar (0x hex, a bare number decimal), drops EMPTY tokens (a trailing comma is not landblock 0), and a non-empty value that names no landblock is an error that never reaches the page', async () => {
+    const tool = TOOL_BY_NAME.get('ac_travel')!;
+    calls.length = 0;
+    await TOOL_CALLER.run(caller, () => tool.run({ timeout_s: 90, arrive_in: '0x01E2,' }));
+    await TOOL_CALLER.run(caller, () => tool.run({ timeout_s: 90, arrive_in: ' , 482 ,, ' }));
+    await TOOL_CALLER.run(caller, () => tool.run({ timeout_s: 90, arrive_in: '0x10000, 0x0137' }));
+    expect(calls.map((c) => (c[1][1] as { arriveIn: number[] }).arriveIn)).toEqual([[0x01e2], [482], [0x0137]]);
+    calls.length = 0;
+    for (const bad of ['abc', '-1', '0x', '65536', ' , abc ,', ',', ' ; , ']) {
+      const r = await TOOL_CALLER.run(caller, () => tool.run({ timeout_s: 90, arrive_in: bad }));
+      expect(r.isError, bad).toBe(true);
+      expect(r.text, bad).toContain('names no landblock id');
+    }
+    expect(calls).toEqual([]);
+  });
+
+  it('the port: travel(timeoutMs, arriveIn) carries the landblocks to the page; without them the call is unchanged', async () => {
+    const port = makeAgentPort('p');
+    await TOOL_CALLER.run(caller, () => port.travel(120_000, [0x01e2]));
+    expect(calls[0]).toEqual(['travel', [0, { timeoutMs: 120_000, arriveIn: [0x01e2] }], 150_000]);
   });
 
   it('clamps timeout_s to MAX_TRAVEL_S (the ceiling); the reply says it was cut', async () => {

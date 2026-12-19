@@ -22,6 +22,7 @@
 !tools/ac-agent/eras.ts
 !tools/ac-agent/hostedGuide.ts
 !tools/ac-agent/journal.ts
+!tools/ac-agent/landblockId.ts
 !tools/ac-agent/mcp-server.ts
 !tools/ac-agent/routineStore.ts
 !tools/ac-agent/state.ts

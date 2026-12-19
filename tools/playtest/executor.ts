@@ -736,7 +736,7 @@ class Attempt implements AttemptApi {
     }
     let elapsedMs = 0;
     if (reason === null) {
-      const r = await this.fallibleAgentCall(() => this.ports.agent.travel(a.timeoutMs));
+      const r = await this.fallibleAgentCall(() => this.ports.agent.travel(a.timeoutMs, ...(a.arriveIn !== undefined ? [a.arriveIn] : [])));
       elapsedMs = ('elapsedMs' in r ? r.elapsedMs : undefined) ?? this.now() - t0;
       if (r.ok) {
         (rec.travel ??= []).push({ outcome: 'arrived', reason: null, fallbackUsed: false, elapsedMs });
