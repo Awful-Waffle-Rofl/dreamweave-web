@@ -64,6 +64,8 @@ interface RigOpts {
   body?: LeverPoint | null;
   routes?: Array<number | null>;
   noRouteLengths?: boolean;
+  /** routeLengths' answers by ask (the last one repeats); wins over `routes`. */
+  routeSeq?: Array<Array<number | null>>;
   noBodyAt?: boolean;
   /** waitSettled's answer (a port without it when absent). */
   settled?: { ready: true } | { ready: false; why: string };
@@ -93,7 +95,7 @@ function rig(o: RigOpts = {}): Rig {
     ...(o.settled ? { waitSettled: async () => { r.order.push('settle'); return o.settled; } } : {}),
     stopMoving: async () => { r.stops++; },
     ...(o.creatures ? { creaturesNear: async () => o.creatures } : {}),
-    ...(o.noRouteLengths ? {} : { routeLengths: async (pts: readonly LeverPoint[]) => { r.order.push('route'); r.routeAsks.push([...pts]); return o.routes ?? pts.map((p) => Math.round(Math.hypot(p.x - body!.x, p.y - body!.y))); } }),
+    ...(o.noRouteLengths ? {} : { routeLengths: async (pts: readonly LeverPoint[]) => { r.order.push('route'); r.routeAsks.push([...pts]); if (o.routeSeq) return o.routeSeq[Math.min(r.routeAsks.length - 1, o.routeSeq.length - 1)]; return o.routes ?? pts.map((p) => Math.round(Math.hypot(p.x - body!.x, p.y - body!.y))); } }),
     pickUp: async () => ({ ok: true, text: 'ok' }), autoplay: async () => ({ ok: true }), loot: async () => ({ ok: true }), scene: async () => null, equip: async () => ({ ok: true, text: 'ok' }), characterSheet: async () => '',
   };
   r.ports = { control: shard, agent, log: () => undefined, now: () => t, sleep: async (ms: number) => { t += ms; }, dumpFailure: async () => null } as unknown as ExecPorts;
@@ -201,6 +203,28 @@ describe('executor: walking to a baked spawn', () => {
     await run(r, 'navto npc 1273', { spawns });
     expect(r.walks.map((w) => w.point.x)).toEqual([30]);
     expect(r.shard.navtos()).toEqual([]);
+  });
+
+  it('every indoor candidate unmeasured (a part-loaded graph): one more ask after a second, and the walk goes by the route it then gets', async () => {
+    const r = rig({ routeSeq: [[null], [15]] });
+    await run(r, 'navto npc 1273', { spawns: RAT });
+    expect(r.order).toEqual(['body', 'route', 'route', 'walk']);
+    expect(r.walks).toHaveLength(1);
+    expect(r.shard.navtos()).toEqual([]);
+  });
+
+  it('still unmeasured on the second ask: the server\'s navto, after exactly two asks; a landscape pair or an answered ask is not asked twice', async () => {
+    const r = rig({ routeSeq: [[null]] });
+    await run(r, 'navto npc 1273', { spawns: RAT });
+    expect(r.routeAsks).toHaveLength(2);
+    expect(r.walks).toEqual([]);
+    expect(r.shard.navtos()).toEqual(['navto npc 1273']);
+    const land = rig({ body: LAND_BODY, routeSeq: [[null]] });
+    await run(land, 'navto npc 1273', { spawns: { '1273': [sp('0x72020010', 40, 10)] } });
+    expect(land.routeAsks).toHaveLength(1);
+    const measured = rig({ routeSeq: [[15]] });
+    await run(measured, 'navto npc 1273', { spawns: RAT });
+    expect(measured.routeAsks).toHaveLength(1);
   });
 
   it('indoors a spawn with no measured route is left to the server', async () => {
@@ -419,7 +443,7 @@ describe('executor: walking to a baked spawn', () => {
     expect(b.walks).toEqual([]);
     expect(b.shard.navtos()).toEqual(['navto npc 1273']);
     expect(b.trips).toBe(1);
-    expect(notes(rec).some((l) => l.startsWith('server navto (no nearby baked spawn is reachable on foot (1 with no route in the cell graph'))).toBe(true);
+    expect(notes(rec).some((l) => l.startsWith('server navto (no nearby baked spawn is reachable on foot (1 with no route this body can take (none in the cell graph, or one that needs a drop or leap it cannot make)'))).toBe(true);
   });
 
   it('an answer of "still in progress" is not an arrival: the walk is stopped and the server\'s navto runs', async () => {
@@ -677,6 +701,23 @@ describe('AgentApi.routeLengths', () => {
  * A baked spawn in a dungeon sits in the landblock frame, which runs outside 0-192 (the academy's rooms sit at local y -50..-20). The spawn goes through the real chain: `pointTarget`
  * (the walker's map-coordinate text and height) into the page's own `walkTo`, whose `coordsCell` must land in the room whose floor is under it, on the spawn's own storey.
  */
+/** The page's surface walkTo, the call the daemon makes (not AgentApi.walkTo itself). */
+const surfaceWalk = (a: AgentApi, target: string, o: Record<string, unknown>): ReturnType<AgentApi['walkTo']> => (a.surface().walkTo as (t: string, o: Record<string, unknown>) => ReturnType<AgentApi['walkTo']>)(target, o);
+
+describe('the surface walkTo (the daemon\'s path) forwards the storey height', () => {
+  it('z reaches AgentApi.walkTo (a non-finite z is dropped); the other options still go through', () => {
+    const api = new AgentApi(new FakeHost());
+    const spy = vi.spyOn(api, 'walkTo').mockResolvedValue({ ok: true, message: '' } as never);
+    const walkTo = api.surface().walkTo as (t: string, o?: Record<string, unknown>) => unknown;
+    void walkTo('10.0N, 20.0E', { within: 3, z: 12.5, timeoutMs: 5000, avoidMonsters: false });
+    expect(spy.mock.calls[0][1]).toMatchObject({ within: 3, z: 12.5, timeoutMs: 5000, avoidMonsters: false });
+    void walkTo('10.0N, 20.0E', { within: 3, z: Number.NaN });
+    expect(spy.mock.calls[1][1]).not.toHaveProperty('z');
+    void walkTo('10.0N, 20.0E', { within: 3 });
+    expect(spy.mock.calls[2][1]).not.toHaveProperty('z');
+  });
+});
+
 describe('a negative-local dungeon spawn through the real walkTo', () => {
   const ACADEMY = 0x72020000, HALL_A = 0x72020273, HALL_B = 0x72020274, LOFT = 0x72020310;
   const floors = (lb: number, x: number, y: number): Array<{ cell: number; z: number }> => {
@@ -704,7 +745,7 @@ describe('a negative-local dungeon spawn through the real walkTo', () => {
   it('a spawn at y -30 in the next hall is walked as that hall (routed to it, not the loft over it)', async () => {
     const spawn = sp('0x72020274', 82, -30, 0);
     const { target, z } = pointTarget({ cell: 0x72020274, x: spawn.x, y: spawn.y, z: spawn.z });
-    const p = api.walkTo(target, { within: 3, z });
+    const p = surfaceWalk(api, target, { within: 3, z });
     let out: Awaited<typeof p> | null = null;
     void p.then((r) => { out = r; });
     for (let t = 0; t < 15_000 && out === null; t += 100) { tick(api, host, 100); await Promise.resolve(); await Promise.resolve(); }
@@ -716,7 +757,7 @@ describe('a negative-local dungeon spawn through the real walkTo', () => {
 
   it('the same spot on the loft\'s storey (z 6.8) is walked as the loft', async () => {
     const { target, z } = pointTarget({ cell: LOFT, x: 82, y: -30, z: 6.8 });
-    void api.walkTo(target, { within: 3, z });
+    void surfaceWalk(api, target, { within: 3, z });
     tick(api, host, 300);
     expect(routedTo).toContain(LOFT);
     expect(routedTo).not.toContain(HALL_B);

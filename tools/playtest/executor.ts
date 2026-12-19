@@ -151,6 +151,8 @@ const NAVTO_REPLY_MS = 30_000;
 const BAKED_WALK_MAX_MS = 140_000;
 /** How long a baked walk waits for the world to settle after a portal (screen up, position still, zone known) before it leaves the walk to the server's navto. */
 const SETTLE_WAIT_MS = 15_000;
+/** The wait before routeLengths is asked once more when every indoor candidate came back unmeasured (a part-loaded cell graph). */
+const ROUTE_RETRY_MS = 1000;
 /** The daemon's answer for an acting call that outlived its reply deadline: ok, but the walk has not ended (callDeadline.ts stillInProgressMessage). Never an arrival. */
 const STILL_RUNNING = /is still in progress after \d+ s and keeps going/;
 /** The longest a walk to a spawn with no measured route may run (ms): a naive straight walk that is going to stall does so within a minute, and the server's route is then still in time. */
@@ -771,14 +773,18 @@ class Attempt implements AttemptApi {
     const near = spawnsInArea(this.o.spawns, wcids, body, MAX_ROUTE_MEASURED);
     if (near.length === 0) return server('no baked spawn of the target in this area');
     let routes: Array<number | null> = [];
-    if (ag.routeLengths !== undefined) {
+    const readRoutes = async (): Promise<void> => {
+      if (ag.routeLengths === undefined) return;
       try { routes = await ag.routeLengths(near.map((c) => c.point)); } catch (e) {
         if (DAEMON_LOSS.test(e instanceof Error ? e.message : String(e))) throw new AbortBatch('env', `lost the agent daemon or page: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
       }
-    }
+    };
+    await readRoutes();
+    // Every indoor candidate unmeasured: the cell graph is only partly loaded (a streamed landblock's rooms are still arriving). Give it a second and ask once more.
+    if (routes.length > 0 && routes.every((r) => r === null) && near.some((c) => (c.point.cell & 0xffff) >= 0x100)) { await this.sleep(ROUTE_RETRY_MS); await readRoutes(); }
     // A spawn with no measured route (a landscape pair, or no doorway route) is a naive straight walk: one on another floor or ledge is left out (spawn-walk.ts UNMEASURED_DZ_M).
     const ranked = rankByRoute(near, routes).filter((c) => walkableUnmeasured(body, c));
-    if (ranked.length === 0) return server(`no nearby baked spawn is reachable on foot (${routes.filter((r) => r === ROUTE_UNREACHABLE).length} with no route in the cell graph; the rest unmeasured indoors, or more than ${UNMEASURED_DZ_M} m above or below the body on the landscape)`);
+    if (ranked.length === 0) return server(`no nearby baked spawn is reachable on foot (${routes.filter((r) => r === ROUTE_UNREACHABLE).length} with no route this body can take (none in the cell graph, or one that needs a drop or leap it cannot make); the rest unmeasured indoors, or more than ${UNMEASURED_DZ_M} m above or below the body on the landscape)`);
     const failures: string[] = [];
     // One budget for the whole baked attempt, both tries: the second try gets what the first left, and none when nothing is left.
     const bakedDeadline = this.now() + BAKED_WALK_MAX_MS;

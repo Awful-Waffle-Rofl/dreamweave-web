@@ -4,7 +4,7 @@
  */
 import { existsSync } from 'node:fs';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { type CellDoor, type CellGraph, type FloorPoly, type Vec3, OPENING_MIN_HEIGHT_M, WALK_STEP_UP_M, cellStandPoint, climbAim, findRoute, findRouteViaOutside, frameToParent, loadCellGraph, lowDoorway, onLevel, walkableExit, yawToward } from '../tools/lib/cell-path.ts';
+import { type CellDoor, type CellGraph, type FloorPoly, type Vec3, OPENING_MIN_HEIGHT_M, WALK_STEP_UP_M, cellStandPoint, climbAim, findRoute, findRouteViaOutside, frameToParent, graphIsWhole, loadCellGraph, lowDoorway, onLevel, walkableExit, yawToward } from '../tools/lib/cell-path.ts';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.ts';
 import { DatReader } from '../packages/dat-parser/src/DatReader.ts';
@@ -237,6 +237,24 @@ describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('a
     expect(loadCellGraph(cell, partialPortal, 0xA9B40000).complete).toBe(false);
     const noBundle = { getFileData: () => null } as unknown as typeof cell;
     expect(loadCellGraph(noBundle, portal, 0xA9B40000).complete).toBe(false);
+  });
+
+  it('is incomplete when the LandblockInfo has not streamed in and the cell loop ends on a gap after 0x0100 (the cells past it may be in flight)', () => {
+    const cell = openDat(DAT_PATHS.cell), portal = openDat(DAT_PATHS.portal);
+    // Info hidden, the first cells readable, the rest absent: the loop ends on a gap that is a miss, not the end.
+    const cut = { getFileData: (id: number) => ((id & 0xFFFF) === 0xFFFE || (id & 0xFFFF) > 0x0103 ? null : cell.getFileData(id)) } as unknown as typeof cell;
+    expect(loadCellGraph(cut, portal, 0xA9B40000).complete).toBe(false);
+    // The same cells with the info readable: the gap below NumCells is a miss too, so incomplete; with everything readable it is whole.
+    const cutWithInfo = { getFileData: (id: number) => ((id & 0xFFFF) > 0x0103 && (id & 0xFFFF) !== 0xFFFE ? null : cell.getFileData(id)) } as unknown as typeof cell;
+    expect(loadCellGraph(cutWithInfo, portal, 0xA9B40000).complete).toBe(false);
+    expect(loadCellGraph(cell, portal, 0xA9B40000).complete).toBe(true);
+  });
+
+  it('graphIsWhole: only a graph marked incomplete is not whole (a hand-built graph with no flag is)', () => {
+    const base = { landblock: 0, doors: new Map(), centers: new Map(), airCells: new Set<number>(), floors: new Map() } as unknown as CellGraph;
+    expect(graphIsWhole(base)).toBe(true);
+    expect(graphIsWhole({ ...base, complete: true })).toBe(true);
+    expect(graphIsWhole({ ...base, complete: false })).toBe(false);
   });
 });
 
