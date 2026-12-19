@@ -41,6 +41,12 @@ export const IDLE_MIN_SECS = 1200;
 /** The env var that lowers (or raises) the idle minimum for one run: `PERF_IDLE_MIN_SECS=0` runs a perf-ab A/B with the owner present (docs/perf-lab.md). */
 export const IDLE_MIN_ENV = 'PERF_IDLE_MIN_SECS';
 /**
+ * `PERF_IGNORE_ACCLIENT=1` skips the acclient.exe check for one run, the way `PERF_IDLE_MIN_SECS=0` skips the idle check. The sim queue sets both for an exclusive
+ * job the machine's owner released with the `available` override (the manager has already judged the owner). Only the exact value `1` counts; the preflight logs
+ * that the check was skipped.
+ */
+export const IGNORE_ACCLIENT_ENV = 'PERF_IGNORE_ACCLIENT';
+/**
  * Why a launch-time override in `env` is unusable, or null: the idle minimum (the message idleMinSecsFrom throws) first, then PERF_HOST (perf-host.ts) and, in alt mode,
  * the GPU busy threshold. A CLI calls this once at start so a bad value stops the run before any lock or login. (The name predates PERF_HOST; every live tool already calls it, so
  * the new variables are checked at the same one place.)
@@ -104,6 +110,8 @@ export interface PreflightOpts {
   /** Bridge sessions that are ours (the health probe itself is always subtracted). Default 0. */
   ownSessions?: number;
   idleMinSecs?: number;
+  /** Skip the acclient.exe check. Default: true exactly when PERF_IGNORE_ACCLIENT=1 (IGNORE_ACCLIENT_ENV). */
+  ignoreAcclient?: boolean;
   ports?: number[];
   /** Hard time limit per check (external command or probe), ms. Default DEFAULT_CHECK_TIMEOUT_MS. */
   timeoutMs?: number;
@@ -325,6 +333,8 @@ export async function preflight(opts: PreflightOpts = {}): Promise<PreflightResu
   const overallMs = opts.overallMs ?? DEFAULT_OVERALL_TIMEOUT_MS;
   const idleMin = opts.idleMinSecs ?? idleMinSecsFrom();
   if (opts.idleMinSecs === undefined && idleMin !== IDLE_MIN_SECS) log(`preflight: idle minimum ${idleMin} s from ${IDLE_MIN_ENV} (default ${IDLE_MIN_SECS} s)`);
+  const ignoreAcclient = opts.ignoreAcclient ?? process.env[IGNORE_ACCLIENT_ENV] === '1';
+  if (ignoreAcclient) log(`preflight: acclient.exe check skipped (${IGNORE_ACCLIENT_ENV}=1)`);
   const ports = opts.ports ?? DEFAULT_PORTS;
   const reasons: string[] = [];
   const errors: string[] = [];
@@ -351,6 +361,7 @@ export async function preflight(opts: PreflightOpts = {}): Promise<PreflightResu
       if (secs < idleMin) reasons.push(`Windows input ${Math.round(secs)} s ago (need ${idleMin} s idle)`);
     },
     async (to) => {
+      if (ignoreAcclient) return;
       const r = await bounded(run('tasklist.exe', ['/FI', 'IMAGENAME eq acclient.exe'], to), to + 500, 'tasklist');
       const n = parseAcclientCount(exited0(r, 'tasklist.exe'));
       facts.acclientProcesses = n;
