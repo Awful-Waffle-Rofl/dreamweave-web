@@ -42,6 +42,7 @@ export const STRICT_VERBS: readonly VerbRule[] = [
   { verb: 'locate', sub: ['item'], cls: 'observe' },
   { verb: 'navto', cls: 'route' },
   { verb: 'reset', sub: ['quests', 'inv'], cls: 'setup' },
+  { verb: 'reload', sub: ['lb'], cls: 'setup' },
   { verb: 'track', cls: 'setup' },
   { verb: 'give', cls: 'setup' },
   { verb: 'stamp', sub: ['set', 'erase'], cls: 'setup' },

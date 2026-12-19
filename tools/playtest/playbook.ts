@@ -9,8 +9,12 @@
  *     schema 2 only: "carriers": { "<stamp lowercased>": [<itemWcid>] }, "items": { "<wcid>": [ { "kind": ..., ... } ],
  *     optional (schema stays 2; absent in an older playbook): "pickupQuests": { "<itemWcid>": "<quest the item's pickup stamps>" },
  *     "leverDoors": { "<door guid>": { "wcid", "reset", "openers": [ { "guid", "wcid", "kind": "use"|"walk", "cell", "x", "y", "z", "via": [guid] } ], "skipped" }
- *     | { "leafOf": <parent door guid> } } } }
+ *     | { "leafOf": <parent door guid> } },
+ *     "spawns": { "<wcid>": [ { "cell": "0x01E2012F", "x", "y", "z", "realm", "via": "direct"|"generator", "gen"?: <generator wcid>, "respawnS"?: <seconds> } ] } }
  *
+ * `spawns` is optional (an older playbook has none and plays exactly as before): every place a creature or NPC of that wcid appears in the world, `cell` the obj_Cell_Id
+ * as a hex string and `x`, `y`, `z` landblock-local metres (the frame of `leverDoors` openers). `respawnS` (optional, seconds) is the WORST-CASE time until the creature is back
+ * after it died (generator delay plus regeneration interval); it is absent when unknown and when the creature never respawns, and absent means no wait.
  * The guide schema is `Content/quest-guides/README.md` in ACE. This file types and validates the part a planner reads (ids, steps, conditions,
  * pins, landblock sets, requires, untrackOnLeave, tier). Keys the planner never reads are not checked, because the ACE server is the authority
  * on the full schema and a playbook only holds guides that already loaded there.
@@ -123,6 +127,11 @@ export interface Playbook {
    * it (ACE QuestGuidesPlaybookCommand). Offline test-tooling data: a strict run that stops at such a door reads it (lever-doors.ts); nothing here is asked of the server or shown to a player.
    */
   leverDoors?: LeverDoorMap;
+  /**
+   * Optional (absent in an older playbook, which then behaves exactly as before): wcid -> every place it appears. A run reads the landblocks of the places its plan targets (the
+   * setup's `reload lb`) and, for a creature absent at its spawn, how long to wait for a respawn (`respawnS`).
+   */
+  spawns?: SpawnMap;
 }
 
 /**
@@ -148,6 +157,16 @@ export interface LeverLeaf { leafOf: number }
 
 /** The playbook's `leverDoors`: door guid (decimal string) -> its entry, or a leaf's pointer to the parent door. */
 export type LeverDoorMap = Record<string, LeverDoorEntry | LeverLeaf>;
+
+/**
+ * One place a wcid appears in the world (WaffleACE #2734): `via: 'direct'` is a placement of the weenie itself, `'generator'` a spot of a generator (`gen` its wcid) that spawns it.
+ * `cell` is the obj_Cell_Id as a hex string (`0x01E2012F`); `x`, `y`, `z` are landblock-local metres; `realm` the realm id the spawn lives in (0 = the base world).
+ * `respawnS`: worst-case seconds until the creature is back once it died (generator delay plus regeneration interval); ABSENT when unknown or when it never respawns (never read as 0).
+ */
+export interface PlaybookSpawn { cell: string; x: number; y: number; z: number; realm: number; via: 'direct' | 'generator'; gen?: number; respawnS?: number }
+
+/** The playbook's `spawns`: wcid (decimal string) -> its places. */
+export type SpawnMap = Record<string, PlaybookSpawn[]>;
 
 export const isLeverLeaf = (e: LeverDoorEntry | LeverLeaf): e is LeverLeaf => 'leafOf' in e;
 
@@ -345,11 +364,33 @@ export function playbookIssues(v: unknown): string[] {
     }
   }
   if (v.leverDoors !== undefined) checkLeverDoors(v.leverDoors, out);
+  if (v.spawns !== undefined) checkSpawns(v.spawns, out);
   return out;
 }
 
 const isGuid = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v > 0;
 const isFiniteNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+
+const SPAWN_CELL_RE = /^0x[0-9a-fA-F]{8}$/;
+
+function checkSpawns(m: unknown, out: string[]): void {
+  if (!isObj(m)) { out.push('spawns: an object keyed by wcid is required'); return; }
+  for (const [wcid, list] of Object.entries(m)) {
+    const at = `spawns.${wcid}`;
+    if (!/^[1-9][0-9]*$/.test(wcid)) out.push(`${at}: the key must be a decimal wcid`);
+    if (!Array.isArray(list)) { out.push(`${at}: an array of spawns is required`); continue; }
+    list.forEach((sp, i) => {
+      const op = `${at}[${i}]`;
+      if (!isObj(sp)) { out.push(`${op}: a spawn must be an object`); return; }
+      if (typeof sp.cell !== 'string' || !SPAWN_CELL_RE.test(sp.cell)) out.push(`${op}.cell: a hex cell id like 0x01E2012F is required`);
+      for (const k of ['x', 'y', 'z']) if (!isFiniteNum(sp[k])) out.push(`${op}.${k}: a number is required`);
+      if (typeof sp.realm !== 'number' || !Number.isInteger(sp.realm) || sp.realm < 0) out.push(`${op}.realm: a non-negative integer is required`);
+      if (sp.via !== 'direct' && sp.via !== 'generator') out.push(`${op}.via: must be "direct" or "generator"`);
+      if (sp.gen !== undefined && !isPosInt(sp.gen)) out.push(`${op}.gen: a generator wcid (positive integer) is required`);
+      if (sp.respawnS !== undefined && !(isFiniteNum(sp.respawnS) && sp.respawnS > 0)) out.push(`${op}.respawnS: a positive number of seconds is required when present`);
+    });
+  }
+}
 
 function checkLeverDoors(m: unknown, out: string[]): void {
   if (!isObj(m)) { out.push('leverDoors: an object keyed by door guid is required'); return; }
@@ -396,6 +437,7 @@ export function validatePlaybook(v: unknown): Playbook {
   if (raw.items !== undefined) pb.items = raw.items as Record<string, ItemSource[]>;
   if (raw.pickupQuests !== undefined) pb.pickupQuests = raw.pickupQuests as Record<string, string>;
   if (raw.leverDoors !== undefined) pb.leverDoors = raw.leverDoors as LeverDoorMap;
+  if (raw.spawns !== undefined) pb.spawns = raw.spawns as SpawnMap;
   return pb;
 }
 
