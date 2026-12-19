@@ -797,3 +797,118 @@ describe('FightProgress (unit)', () => {
     expect(p.stuckMs(99_000)).toBe(4000);
   });
 });
+
+// ------------------------------------------------------------------------------------------------------------------------------------ F23: own kills
+
+describe('F23: a fightLoot loots the corpse this attempt made itself', () => {
+  const G = 0x80001;
+  const G2 = 0x80002;
+
+  it('fight x1 then fightLoot: the second action loots the corpse the first one made (and no Auto Fight is started for it), and the step passes', async () => {
+    const { w, agent, ports } = rig();
+    agent.kills = [{ at: 4000, guid: G, drops: true }];
+    const rec = await runPlan(planOf([fight(1), fightLoot(3)]), ports, OPTS);
+    expect(rec, JSON.stringify(rec.failure)).toMatchObject({ result: 'pass', classification: null, failure: null });
+    expect(agent.loots.map((l) => l.container)).toEqual([G]);
+    expect(agent.calls.filter((c) => c === 'autoplay attack')).toHaveLength(1); // the fight's start; the fightLoot found the item without fighting
+    expect(w.inv.get(String(ITEM))).toBe(1);
+    expect(rec.steps[0].actions.join('\n')).toMatch(/own unlooted corpse #80001 of Sparring Golem/);
+    expect(rec.steps[0].actions.join('\n')).toMatch(/item held from an earlier kill/);
+  });
+
+  it('control: a corpse that was there before (not made by this attempt) stays ignored; only the own one is looted, then the fight goes on', async () => {
+    const { agent, ports } = rig();
+    agent.targetFrom = null; // no golem to engage: the fight after the own loot ends as nodropper
+    agent.kills = [{ at: -5000, guid: G2, drops: true }, { at: 4000, guid: G }]; // G2 lay there at the start and would give the item; G is ours and gives nothing
+    const rec = await runPlan(planOf([fight(1), fightLoot(1)]), ports, OPTS);
+    expect(rec, JSON.stringify(rec.failure)).toMatchObject({ result: 'fail', classification: 'strict' });
+    expect(rec.failure?.reason).toMatch(/^nodropper: /);
+    expect(agent.loots.map((l) => l.container)).toEqual([G]);
+  });
+
+  it('a new attempt starts with a fresh ledger: the corpse an earlier attempt made is just an old corpse and is not looted', async () => {
+    const { agent, ports } = rig();
+    agent.targetFrom = null;
+    agent.kills = [{ at: 4000, guid: G, drops: true, credit: true }];
+    const first = await runPlan(planOf([fight(1)]), ports, { ...OPTS, retries: 0 });
+    expect(first.result).toBe('pass');
+    expect(agent.loots).toEqual([]);
+    const second = await runPlan(planOf([fightLoot(1)]), ports, { ...OPTS, retries: 0 });
+    expect(second).toMatchObject({ result: 'fail', classification: 'strict' });
+    expect(second.failure?.reason).toMatch(/^nodropper: /);
+    expect(agent.loots).toEqual([]);
+  });
+
+  it('a kill Auto Fight counted before the scene showed its corpse is still in the ledger: the last corpse is given CORPSE_GRACE_MS to show, so a fightLoot later loots it', async () => {
+    const { w, agent, ports } = rig();
+    agent.kills = [{ at: 4000, guid: G, drops: true }];
+    const sceneOf1 = agent.scene;
+    // The page's nearby list lags Auto Fight's own count: the corpse is not in the scene until 12 s, 2 s after the fight action's own count (read at its 10 s status call) ended it.
+    agent.scene = async () => { const s = await sceneOf1(); return s !== null && w.now < 12_000 ? { ...s, corpses: s.corpses.filter((c) => c.guid !== G) } : s; };
+    // The wait stands for the walk to the next place: the corpse is in the scene when the fightLoot reads its baseline.
+    const rec = await runPlan(planOf([fight(1), { kind: 'wait', ms: 5000 }, fightLoot(3)]), ports, OPTS);
+    expect(rec, JSON.stringify(rec.failure)).toMatchObject({ result: 'pass' });
+    expect(agent.loots.map((l) => l.container)).toEqual([G]);
+  });
+});
+
+describe('F23: an absent creature at its spawn waits for a respawn when the playbook says how long', () => {
+  const SPAWN = { cell: '0x01E20103', x: 1, y: 2, z: 3, realm: 0, via: 'direct' as const };
+  const withSpawns = (respawnS?: number, realm = 0): ExecOptions => ({ ...OPTS, spawns: { [String(GOLEM)]: [{ ...SPAWN, realm, ...(respawnS === undefined ? {} : { respawnS }) }] } });
+  const navOn = (a: Agent): boolean => a.autoplays.some((o) => o.nav);
+
+  it('respawnS 30: Attack only keeps polling past the engage window, the creature appears at 45 s, is fought and looted: no escalation, a log line says how long it waits', async () => {
+    const { w, agent, ports } = rig();
+    agent.targetFrom = 45_000;
+    agent.kills = [{ at: 50_000, guid: G_RESP, drops: true }];
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, withSpawns(30));
+    expect(rec, JSON.stringify(rec.failure)).toMatchObject({ result: 'pass', classification: null });
+    expect(navOn(agent)).toBe(false);
+    expect(w.now).toBeGreaterThan(FIGHT_ENGAGE_MS);
+    expect(rec.steps[0].actions.join('\n')).toMatch(/no Sparring Golem at its spawn; waiting up to 30 s for a respawn/);
+  });
+
+  it('control: without respawnS (or without spawns at all) the behaviour is as before: Attack plus Nav after the engage window, and the failure text is unchanged', async () => {
+    for (const o of [withSpawns(undefined), OPTS]) {
+      const { agent, ports } = rig();
+      agent.targetFrom = null;
+      const rec = await runPlan(planOf([fightLoot(3)]), ports, o);
+      expect(navOn(agent)).toBe(true);
+      expect(rec).toMatchObject({ result: 'fail', classification: 'strict' });
+      expect(rec.failure?.reason).toBe(`nodropper: no ${GOLEM_NAME} found or engaged within ${(FIGHT_ENGAGE_MS + FIGHT_ESCALATED_ENGAGE_MS) / 1000} s with Attack plus Nav (0 kill(s) so far)`);
+    }
+  });
+
+  it('a respawn that never comes: the wait ends after respawnS, then the old escalation and nodropper run, and the failure says it waited', async () => {
+    const { agent, ports } = rig();
+    agent.targetFrom = null;
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, withSpawns(30));
+    expect(navOn(agent)).toBe(true);
+    expect(rec.failure?.reason).toMatch(/^nodropper: .*; waited 30 s for a respawn first$/);
+  });
+
+  it('respawnS beyond the guide budget: no wait, the old behaviour, and the failure says the respawn does not fit', async () => {
+    const { agent, ports } = rig();
+    agent.targetFrom = null;
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, { ...withSpawns(420), guideTimeoutMs: 200_000 });
+    expect(navOn(agent)).toBe(true);
+    expect(rec.failure?.reason).toMatch(/^nodropper: .*; absent at spawn; respawn 420 s does not fit the \d+ s of budget left$/);
+    expect(rec.steps[0].actions.join('\n')).not.toMatch(/waiting up to/);
+  });
+
+  it('only the guide realm counts: a realm 1 spawn with respawnS is ignored by a realm 0 guide and read by a realm 1 guide', async () => {
+    const a = rig();
+    a.agent.targetFrom = 45_000; // it would appear while a wait is on: a realm 0 guide must not wait on the realm 1 row, so it escalates at 20 s
+    a.agent.kills = [{ at: 50_000, guid: G_RESP, drops: true }];
+    await runPlan(planOf([fightLoot(3)]), a.ports, withSpawns(30, 1));
+    expect(navOn(a.agent)).toBe(true);
+    const b = rig();
+    b.agent.targetFrom = 45_000;
+    b.agent.kills = [{ at: 50_000, guid: G_RESP, drops: true }];
+    const rec = await runPlan(planOf([fightLoot(3)]), b.ports, { ...withSpawns(30, 1), guideRealm: () => 1 });
+    expect(rec.result).toBe('pass');
+    expect(navOn(b.agent)).toBe(false);
+  });
+});
+
+const G_RESP = 0x80009;

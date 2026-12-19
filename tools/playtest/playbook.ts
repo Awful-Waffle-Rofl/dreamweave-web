@@ -10,10 +10,11 @@
  *     optional (schema stays 2; absent in an older playbook): "pickupQuests": { "<itemWcid>": "<quest the item's pickup stamps>" },
  *     "leverDoors": { "<door guid>": { "wcid", "reset", "openers": [ { "guid", "wcid", "kind": "use"|"walk", "cell", "x", "y", "z", "via": [guid] } ], "skipped" }
  *     | { "leafOf": <parent door guid> } },
- *     "spawns": { "<wcid>": [ { "cell": "0x01E2012F", "x", "y", "z", "realm", "via": "direct"|"generator", "gen"?: <generator wcid> } ] } }
+ *     "spawns": { "<wcid>": [ { "cell": "0x01E2012F", "x", "y", "z", "realm", "via": "direct"|"generator", "gen"?: <generator wcid>, "respawnS"?: <seconds> } ] } }
  *
  * `spawns` is optional (an older playbook has none and plays exactly as before): every place a creature or NPC of that wcid appears in the world, `cell` the obj_Cell_Id
- * as a hex string and `x`, `y`, `z` landblock-local metres (the frame of `leverDoors` openers), so a run walks there with its own walker (spawn-walk.ts).
+ * as a hex string and `x`, `y`, `z` landblock-local metres (the frame of `leverDoors` openers), so a run walks there with its own walker (spawn-walk.ts). `respawnS` (optional, seconds) is the WORST-CASE time until the creature is back
+ * after it died (generator delay plus regeneration interval); it is absent when unknown and when the creature never respawns, and absent means no wait.
  * The guide schema is `Content/quest-guides/README.md` in ACE. This file types and validates the part a planner reads (ids, steps, conditions,
  * pins, landblock sets, requires, untrackOnLeave, tier). Keys the planner never reads are not checked, because the ACE server is the authority
  * on the full schema and a playbook only holds guides that already loaded there.
@@ -128,7 +129,7 @@ export interface Playbook {
   leverDoors?: LeverDoorMap;
   /**
    * Optional (absent in an older playbook, which then behaves exactly as before): wcid -> every place it appears. A strict run that stands in an area holding a spawn of the
-   * target walks to it with the client's own walker instead of asking the server's `navto` (spawn-walk.ts).
+   * target walks to it with the client's own walker instead of asking the server's `navto` (spawn-walk.ts); a creature absent at its spawn waits for a respawn of `respawnS` seconds.
    */
   spawns?: SpawnMap;
 }
@@ -160,8 +161,9 @@ export type LeverDoorMap = Record<string, LeverDoorEntry | LeverLeaf>;
 /**
  * One place a wcid appears in the world (WaffleACE #2734): `via: 'direct'` is a placement of the weenie itself, `'generator'` a spot of a generator (`gen` its wcid) that spawns it.
  * `cell` is the obj_Cell_Id as a hex string (`0x01E2012F`); `x`, `y`, `z` are landblock-local metres; `realm` the realm id the spawn lives in (0 = the base world).
+ * `respawnS`: worst-case seconds until the creature is back once it died (generator delay plus regeneration interval); ABSENT when unknown or when it never respawns (never read as 0).
  */
-export interface PlaybookSpawn { cell: string; x: number; y: number; z: number; realm: number; via: 'direct' | 'generator'; gen?: number }
+export interface PlaybookSpawn { cell: string; x: number; y: number; z: number; realm: number; via: 'direct' | 'generator'; gen?: number; respawnS?: number }
 
 /** The playbook's `spawns`: wcid (decimal string) -> its places. */
 export type SpawnMap = Record<string, PlaybookSpawn[]>;
@@ -385,6 +387,7 @@ function checkSpawns(m: unknown, out: string[]): void {
       if (typeof sp.realm !== 'number' || !Number.isInteger(sp.realm) || sp.realm < 0) out.push(`${op}.realm: a non-negative integer is required`);
       if (sp.via !== 'direct' && sp.via !== 'generator') out.push(`${op}.via: must be "direct" or "generator"`);
       if (sp.gen !== undefined && !isPosInt(sp.gen)) out.push(`${op}.gen: a generator wcid (positive integer) is required`);
+      if (sp.respawnS !== undefined && !(isFiniteNum(sp.respawnS) && sp.respawnS > 0)) out.push(`${op}.respawnS: a positive number of seconds is required when present`);
     });
   }
 }
