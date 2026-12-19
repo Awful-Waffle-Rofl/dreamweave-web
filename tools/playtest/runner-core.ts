@@ -28,7 +28,7 @@ export interface BuildIdentity {
 
 /** The agent side: walking, using and giving through tools/ac-agent. Each returns the tool's text and whether it succeeded. */
 /** AgentPort.loot's options as ONE object (F13 adds `unlock`); the page's `loot` takes the same fields. */
-export interface LootPortOptions { max?: number; expectItem?: boolean }
+export interface LootPortOptions { max?: number; expectItem?: boolean; unlock?: boolean }
 
 export interface AgentPort {
   /** `reason` is the walk's structured stop (AgentApi.walkTo): a door no Use opens (`lever-only`) or one the key and lockpick ladder could not open (`locked-door`). */
@@ -82,7 +82,12 @@ export interface AgentPort {
    */
   hold?(mode: 'pause' | 'resume'): Promise<{ ok: boolean; held?: boolean; unsupported?: boolean; stopReason?: string; targetDied?: number; blows?: number; message?: string }>;
   /** Open the corpse or chest `container` (a guid) and take the items whose names match the regex `match` (the ac_loot tool); `taken` is the guids that reached the pack; `phases` is where the time went (AgentApi.loot). `opts` is ONE options object (`max`: take at most that many items, which the strict fight loot needs one of; `expectItem`: a sure drop is expected, so an empty or no-match listing is reopened once); a bare number is `{ max }`. `listed` / `unnamed` / `notTried` are the container's listing facts. */
-  loot(container: number, match: string, opts?: LootPortOptions | number): Promise<{ ok: boolean; taken?: number[]; message?: string; phases?: LootPhases; listed?: number; unnamed?: number; notTried?: string[] }>;
+  loot(container: number, match: string, opts?: LootPortOptions | number): Promise<{ ok: boolean; taken?: number[]; message?: string; phases?: LootPhases; listed?: number; unnamed?: number; notTried?: string[]; locked?: boolean }>;
+  /**
+   * The containers (chests, not corpses) the page sees around the body now, nearest first: guid, name and distance in metres. Optional: a port without it cannot take an item out of a chest (the
+   * strict `takeFrom` fails, saying so). `loot` on one of these opens it; with `opts.unlock` a locked one is unlocked first with a key in the pack, else a lockpick (`locked: true` when neither opens it).
+   */
+  containersNear?(): Promise<Array<{ guid: number; name: string; dist: number }>>;
   /**
    * What is around the character right now (the page's observe: nearby corpses, the selected target, whether the character is dead), or null when the page
    * answered nothing usable. Strict fight-and-loot watches it for a new corpse of the creature, for an engagement, and for death.

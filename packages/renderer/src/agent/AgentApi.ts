@@ -23,7 +23,7 @@ import { skillKey, spellLineName } from './spellFamilies.js';
 import { BODY_RADIUS_M, PORTAL_REPORT_NEAR_M, STEP_CLEAR_M, avoidDisks, chordNeedsReport, portalGuard, portalStepThreat, type AvoidDisk } from './portalAvoid.js';
 import { PathSearch, SKIP_TAKEOFF_M, floorPlan, onGoalLevel, straightWalk, type JumpSearch, type NavPoint, type NavProbe, type NavStep, type PlanResult } from './navPlanner.js';
 import { walkMemoOver } from './straightWalkMemo.js';
-import { DoorUnlocker, ITEM_TYPE_KEY, OBJECT_DESC_LOCKPICK, type UnlockEnv, type UnlockStatus } from './doorUnlock.ts';
+import { DoorUnlocker, ITEM_TYPE_KEY, OBJECT_DESC_LOCKPICK, UNLOCK_TOTAL_MS, type UnlockEnv, type UnlockStatus } from './doorUnlock.ts';
 import { blockersText, planLocal, type LocalPlan, type PlanBody } from './localPlanner.js';
 import { BUFF_LOW_S, buffTimeText, compassPoint, filterInventory, isJunk, isSellable, MANA_STONE_CHARGING, PACK_SLOTS_LOW, unplacedText } from './format.ts';
 import { BODY_BITS, casterGap, equipSwapText, gearEmptyFacts, shieldRefusal } from './gear.ts';
@@ -1350,6 +1350,8 @@ export interface LootOptions {
   expectItem?: boolean;
   /** Internal: the walk round a wall to it is done (loot walks there first when the server's straight walk would stop short). */
   walked?: boolean;
+  /** A locked chest is worked on: the keys in the pack in order, then a lockpick (the doors' ladder), then it is used again to open it. Off by default: a loot spends a key or a pick only when the caller asks, so a routine's loot of a locked chest answers `locked: true` and uses nothing. */
+  unlock?: boolean;
 }
 
 /**
@@ -1357,14 +1359,15 @@ export interface LootOptions {
  * `expectItem` today. A bare number is the older form of `{ max }` and still means it, over the untyped RPC a caller that has not
  * moved over would otherwise lose its limit without a word.
  */
-export type LootCallArg = { max?: number | null; expectItem?: boolean } | number | null | undefined;
+export type LootCallArg = { max?: number | null; expectItem?: boolean; unlock?: boolean } | number | null | undefined;
 
 /** The LootOptions a page `loot` call's third argument asks for (nothing for a missing or malformed one). */
-export function lootCallOptions(o: LootCallArg): Pick<LootOptions, 'max' | 'expectItem'> {
+export function lootCallOptions(o: LootCallArg): Pick<LootOptions, 'max' | 'expectItem' | 'unlock'> {
   const obj = typeof o === 'number' ? { max: o } : o && typeof o === 'object' ? o : {};
   return {
     ...(typeof obj.max === 'number' && obj.max >= 1 ? { max: Math.floor(obj.max) } : {}),
     ...(obj.expectItem === true ? { expectItem: true } : {}),
+    ...(obj.unlock === true ? { unlock: true } : {}),
   };
 }
 
@@ -15151,6 +15154,10 @@ export class AgentApi {
    */
   static readonly LOOT_CLOSE_BUSY_MS = 1500;
   /** A container's (or door's) refusal to open: locked, not yours to loot, someone else has it open, or no Use opens it. */
+  /** A chest's refusal because of its lock (ACE Chest.CheckUseRequirements: "The <name> is locked"). */
+  static readonly CHEST_LOCKED = /\bis locked\b/i;
+  /** Ladders (key, then lockpick) one loot runs on a locked chest: a chest that unlocks and is locked again at once is not worked on forever. */
+  static readonly LOOT_UNLOCK_LADDERS = 2;
   static readonly OPEN_REFUSED = /\bis locked\b|\bmay not loot\b|\bdo not yet have the right to loot\b|\bis already in use by\b|\bcannot be used\b|can't open or close this/i;
 
   /** How long swings may report nothing about the target before the next height is tried (several swings). */
@@ -16490,8 +16497,12 @@ export class AgentApi {
     const start = this.host.now();
     // Phase clock for the answer's `phases` (page ms): peace reached, the opening Use sent, the listing seen, the last item answered, the close done.
     const clock: { peace: number | null; use: number | null; take: number | null; fin: number | null; closeSent: number | null; serverConfirmed: boolean } = { peace: null, use: null, take: null, fin: null, closeSent: null, serverConfirmed: false };
-    let phase: 'settle' | 'open' | 'take' = 'settle';
+    let phase: 'settle' | 'open' | 'unlock' | 'take' = 'settle';
     let openedAt = 0;
+    // A locked chest: the key-then-lockpick ladder of the doors (doorUnlock.ts), run on the chest, then one more Use to open it. At most LOOT_UNLOCK_LADDERS ladders, each its own time (the loot's limit grows by it).
+    let ladder: DoorUnlocker | null = null;
+    let ladders = 0;
+    let limitMs = 90_000;
     let uses = 0;
     // The event seq when the opening Use went out: a refusal after it is the answer (no second Use, no 20 s wait).
     let useSeq = this.seqN;
@@ -16583,7 +16594,7 @@ export class AgentApi {
         // The shut-wait counts from the Use that was sent, so a close that waited for the client still gets all of LOOT_CLOSE_WAIT_MS.
         return (!isOpen() && !this.host.busy()) || now - closing.sentAt > AgentApi.LOOT_CLOSE_WAIT_MS ? closing.r : null;
       }
-      if (now - start > 90_000) return finish(report(true));
+      if (now - start > limitMs) return finish(report(true));
       if (phase === 'settle') {
         // Already open to you (ac_use opened it): a Use now would close it.
         if (isOpen()) { clock.peace ??= now; clock.use ??= now; phase = 'open'; openedAt = now; return null; }
@@ -16668,13 +16679,37 @@ export class AgentApi {
         // Refused outright (ACE Chest "The Chest is locked", Corpse "You do not yet have the right to loot …", Container
         // "… is already in use by someone else!"): say so now. A second Use gets the same answer.
         const refusal = this.eventsSince(useSeq).find((e) => e.type === 'chat' && !AgentApi.spokenEvent(e) && AgentApi.OPEN_REFUSED.test(e.text));
-        if (refusal && !takenItems.length) return { ok: false, message: `${name} won't open: ${refusal.text.replace(/^\(\w+\) /, '')}` };
+        // "The Chest is locked", and the caller asked for it (`unlock`): the owner's order for a lock, as for a door: the keys in the pack first, then a lockpick, else stuck with what was missing.
+        if (refusal && !takenItems.length && AgentApi.CHEST_LOCKED.test(refusal.text) && ladders < AgentApi.LOOT_UNLOCK_LADDERS && opts.unlock === true) {
+          ladders++;
+          limitMs += UNLOCK_TOTAL_MS + 30_000;
+          // What the door walker keeps for a lock (so a second loot of the same chest, or a walk through it, skips what already failed): the items tried, and a lock that takes no key.
+          if (!this.doorSkipItems.has(guid)) this.doorSkipItems.set(guid, new Set());
+          ladder = new DoorUnlocker(this.unlockEnv(), { guid, name: `${name} #${guid.toString(16)}`, plain: name }, this.doorKeys.get(guid), this.doorSkipItems.get(guid), undefined, this.doorTakesNoKey.has(guid));
+          this.trace(`loot: ${name} is locked; trying the keys in the pack, then a lockpick`);
+          phase = 'unlock';
+          return null;
+        }
+        // `locked: true` only where the ladder was asked for (`unlock`): a plain loot's answer keeps the shape it always had.
+        if (refusal && !takenItems.length) return { ok: false, ...(opts.unlock === true && AgentApi.CHEST_LOCKED.test(refusal.text) ? { locked: true } : {}), message: `${name} won't open: ${refusal.text.replace(/^\(\w+\) /, '')}` };
         // A Use the server answered without opening it (its walk there cut short): once more, as a player clicks again.
         if (uses < 2 && !takenItems.length && now - openedAt > AgentApi.LOOT_REUSE_MS && !this.host.busy()) { this.host.use(guid); uses++; return null; }
         if (now - openedAt > openTimeout) {
           if (takenItems.length || failed.size) return finish(report(false));
           return { ok: false, message: `${name} never opened (too far, someone else's corpse, or locked)${this.saidNote(start)}` };
         }
+        return null;
+      }
+      if (phase === 'unlock') {
+        const st = ladder!.step();
+        if (st.kind === 'waiting') return null;
+        if (ladder!.lockTakesNoKey) this.doorTakesNoKey.add(guid);
+        if (st.kind === 'failed') return { ok: false, locked: true, message: `${name} won't open: ${st.message}` };
+        // Unlocked (or found unlocked or open): one more Use opens it.
+        if (st.by !== null && !st.by.pick) this.doorKeys.set(guid, st.by.guid);
+        this.trace(`loot: ${st.message}`);
+        ladder = null;
+        phase = 'settle';
         return null;
       }
       // phase 'take'
@@ -17501,7 +17536,7 @@ export class AgentApi {
         : this.cast(s, t, o ?? undefined)),
       pickUp: (t: TargetArg) => this.pickUp(t),
       // Shut when done: the answer comes with no Use of the corpse outstanding (the client's own range-exit close would otherwise send one later).
-      // The caller's loot options as ONE object (ac_loot's max / expect_item today; F13 adds unlock), so a new flag is a field of it, not another positional.
+      // The caller's loot options as ONE object (ac_loot's max / expect_item / unlock), so a new flag is a field of it, not another positional.
       // A bare number is the older `max` form and still means it: a caller that has not moved over is not silently dropped.
       loot: (c: TargetArg, m: string | null, o?: LootCallArg) => this.loot(c, m, undefined, { close: true, ...lootCallOptions(o) }),
       drop: (t: TargetArg) => this.drop(t),

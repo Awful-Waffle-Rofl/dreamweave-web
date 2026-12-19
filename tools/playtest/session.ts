@@ -15,7 +15,7 @@ import type { Browser, Page } from 'playwright';
 import { AgentClient, findDaemon, startDaemon } from '../ac-agent/client.ts';
 import type { WalkStopReason } from '../../packages/renderer/src/agent/types.ts';
 import { pointTarget, type LeverPoint } from './lever-doors.ts';
-import { isStillInProgress, parseTravelText, TOOL_BY_NAME } from '../ac-agent/tools.ts';
+import { callerFor, isStillInProgress, parseTravelText, TOOL_BY_NAME, TOOL_CALLER } from '../ac-agent/tools.ts';
 import { waitSettled } from './spawn-walk.ts';
 import { attachCrashAlarms, claimOnGoto, gameUrl, importDreamWeaveFilesIfRequested, IN_WORLD_JS, isTrue, openSession, REPO } from '../lib/game-session.ts';
 import { envProfileDir, type TempProfile } from '../lib/temp-profile.ts';
@@ -112,12 +112,12 @@ export const autoplayAnswer = (o: { text: string; isError?: boolean; data?: Reco
 };
 
 /** ac_loot's output as the AgentPort answer: `taken` is the guids the page reported moving into the pack (absent when the call never got that far). */
-export const lootAnswer = (o: { text: string; isError?: boolean; data?: Record<string, unknown> }): { ok: boolean; taken?: number[]; phases?: LootPhases; message?: string; listed?: number; unnamed?: number; notTried?: string[] } => {
+export const lootAnswer = (o: { text: string; isError?: boolean; data?: Record<string, unknown> }): { ok: boolean; taken?: number[]; phases?: LootPhases; message?: string; listed?: number; unnamed?: number; notTried?: string[]; locked?: boolean } => {
   const taken = Array.isArray(o.data?.taken) ? (o.data!.taken as unknown[]).filter((g): g is number => typeof g === 'number') : undefined;
   const p = o.data?.phases as Partial<LootPhases> | undefined;
   const phases = p && typeof p === 'object' && typeof p.totalMs === 'number' ? (p as LootPhases) : undefined;
   const notTried = Array.isArray(o.data?.notTried) ? (o.data!.notTried as unknown[]).filter((n): n is string => typeof n === 'string') : undefined;
-  return { ok: !o.isError, ...(taken ? { taken } : {}), ...(phases ? { phases } : {}), ...(typeof o.data?.listed === 'number' ? { listed: o.data.listed } : {}), ...(typeof o.data?.unnamed === 'number' ? { unnamed: o.data.unnamed } : {}), ...(notTried ? { notTried } : {}), message: o.text };
+  return { ok: !o.isError, ...(taken ? { taken } : {}), ...(phases ? { phases } : {}), ...(typeof o.data?.listed === 'number' ? { listed: o.data.listed } : {}), ...(typeof o.data?.unnamed === 'number' ? { unnamed: o.data.unnamed } : {}), ...(notTried ? { notTried } : {}), ...(o.data?.locked === true ? { locked: true } : {}), message: o.text };
 };
 
 /** The ac-agent tool wrappers as an AgentPort, for the daemon of `profile`. */
@@ -203,13 +203,19 @@ export function makeAgentPort(profile: string): AgentPort {
     loot: async (container, match, opts) => {
       // One options object (a bare number is the older `max`): each field becomes its ac_loot argument.
       const o = typeof opts === 'number' ? { max: opts } : opts;
-      const r = await TOOL_BY_NAME.get('ac_loot')!.run({ profile, target: `#${(container >>> 0).toString(16)}`, match, ...(o?.max !== undefined ? { max: o.max } : {}), ...(o?.expectItem ? { expect_item: true } : {}) });
+      const r = await TOOL_BY_NAME.get('ac_loot')!.run({ profile, target: `#${(container >>> 0).toString(16)}`, match, ...(o?.max !== undefined ? { max: o.max } : {}), ...(o?.expectItem ? { expect_item: true } : {}), ...(o?.unlock ? { unlock: true } : {}) });
       return lootAnswer(r);
     },
     scene: async () => {
       const d = findDaemon(profile);
       if (!d) return null;
       return sceneOf(await new AgentClient(d).call<ObservationSlice>('observe', [{ radius: SCENE_RADIUS_M, max: SCENE_MAX_OBJECTS, filter: 'corpse' }]));
+    },
+    // The chests round the body with their distance, nearest first (observe lists by distance): the container a `takeFrom` opens. Corpses are `corpse`, never `container`.
+    containersNear: async () => {
+      // The tool table's own caller (the hosted connector's relay when one is set, else the daemon), as the tools use: no daemon is an empty list, as for the scene.
+      if (!TOOL_CALLER.getStore() && !findDaemon(profile)) return [];
+      return containersOf(await callerFor(profile).call<ObservationSlice>('observe', [{ radius: SCENE_RADIUS_M, max: SCENE_MAX_OBJECTS, filter: 'container' }]));
     },
     equip: (item, slot) => tool('ac_equip', { item, ...(slot !== undefined ? { slot } : {}) }),
     characterSheet: async () => (await TOOL_BY_NAME.get('ac_character')!.run({ profile })).text,
@@ -235,7 +241,7 @@ export function bodyGlobalOf(w: WhereAnswer | undefined): { x: number; y: number
 export interface ObservationSlice {
   me?: { dead?: boolean } | null;
   target?: { name?: string; dist?: number; health?: number } | null;
-  nearby?: Array<{ guid: number; name: string; kind: string; dying?: boolean }>;
+  nearby?: Array<{ guid: number; name: string; kind: string; dist?: number; dying?: boolean }>;
 }
 const SCENE_RADIUS_M = 40;
 /** The door read for a lever door: how far round the character it is looked for (a door across a big hall) and how many doors the answer holds. */
@@ -243,6 +249,12 @@ const DOOR_RADIUS_M = 200;
 const DOOR_MAX_OBJECTS = 300;
 /** The list is filtered to corpses (the observe filter matches the object's kind) before the cut, so a crowd of monsters cannot push a corpse past `max`. */
 const SCENE_MAX_OBJECTS = 200;
+
+/** The `container` objects of an observe answer (chests; a corpse is its own kind), in the page's order (nearest first). */
+export function containersOf(o: ObservationSlice | null | undefined): Array<{ guid: number; name: string; dist: number }> {
+  // `dist`: metres from the body (observe's horizontal distance); a container the page gave no distance for is left out, because the take cannot tell which of two same-named chests it is.
+  return (o?.nearby ?? []).filter((x) => x.kind === 'container' && typeof x.dist === 'number' && Number.isFinite(x.dist)).map((x) => ({ guid: x.guid, name: x.name, dist: x.dist as number }));
+}
 
 /** An observe answer as a FightScene; null when the page is not in the world (no `me`: a loading screen, a login). */
 export function sceneOf(o: ObservationSlice | null | undefined): FightScene | null {

@@ -16,6 +16,7 @@
 !packages/shared/src/ace-enums.ts
 !packages/renderer/src/agent/format.ts
 !packages/renderer/src/agent/gear.ts
+!packages/renderer/src/agent/doorUnlock.ts
 !tools/ac-agent/client.ts
 !tools/ac-agent/accountClaim.ts
 !tools/lib/temp-profile.ts

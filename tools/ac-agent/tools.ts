@@ -9,6 +9,7 @@ import {
 } from '../../packages/renderer/src/agent/format.ts';
 import type { AgentEvent, AgentItem, AgentPackSlots, AgentObservation, AgentResult, AgentSpell, AgentStatus, AgentTracePoint } from '../../packages/renderer/src/agent/types.ts';
 import { formatGear } from '../../packages/renderer/src/agent/gear.ts';
+import { UNLOCK_TOTAL_MS } from '../../packages/renderer/src/agent/doorUnlock.ts';
 import { AgentClient, DEFAULT_PROFILE, requireClient, startDaemon } from './client.ts';
 import { listInfos, type DaemonInfo } from './state.ts';
 import { AGENT_ERAS, ERA_IDS } from './eras.ts';
@@ -78,11 +79,12 @@ export const AC_WAIT_MAX_S = 100;
 export const result = (r: AgentResult): ToolOutput => {
   // `reason`: a walk that ended stuck at a door says which and why as data (the text names the same door); the playtest runner reads it, a player build has no use for it.
   const reason = isStopReason(r.reason) ? r.reason : undefined;
+  // `locked`: a chest that stayed shut because no key or lockpick in the pack opened it (ac_loot, asked with unlock); the playtest runner reads it.
   // `phases`: where a loot's time went (AgentApi.loot): the strict runner records it, a player build ignores it.
   const phases = r.phases !== null && typeof r.phases === 'object' ? r.phases : undefined;
   // ac_loot's structured answer (AgentApi.loot): what the container listed, how many names were still missing, what was not tried.
   const listing = typeof r.listed === 'number' ? { listed: r.listed, ...(typeof r.unnamed === 'number' ? { unnamed: r.unnamed } : {}), ...(Array.isArray(r.notTried) ? { notTried: r.notTried } : {}) } : {};
-  const data = { ...(Array.isArray(r.taken) ? { taken: r.taken } : {}), ...listing, ...(reason ? { reason } : {}), ...(phases ? { phases } : {}) };
+  const data = { ...(Array.isArray(r.taken) ? { taken: r.taken } : {}), ...listing, ...(reason ? { reason } : {}), ...(phases ? { phases } : {}), ...(r.locked === true ? { locked: true } : {}) };
   return { text: r.message, isError: !r.ok && !r.targetGone, ...(r.targetGone ? { targetGone: true } : {}), ...(Object.keys(data).length > 0 ? { data } : {}) };
 };
 
@@ -203,7 +205,7 @@ export function formatStatus(conn: HostedConnection | null, tab: AgentStatus | n
 /** The caller for this request when one is set (the hosted connector runs each MCP call inside one). */
 export const TOOL_CALLER = new AsyncLocalStorage<ToolCaller>();
 /** Hosted: the connection's caller, or the linked tab `profile` (the hosted tools' `account`) names. Local: that daemon. */
-const callerFor = (profile?: string): ToolCaller => {
+export const callerFor = (profile?: string): ToolCaller => {
   const hosted = TOOL_CALLER.getStore();
   if (hosted) return profile && hosted.forTab ? hosted.forTab(profile) : hosted;
   return requireClient(profile);
@@ -266,24 +268,32 @@ function withNotice(c: ToolCaller, out: ToolOutput): ToolOutput {
   return { ...out, text: `NOTE: ${n}\n\n${out.text}` };
 }
 
-function act(name: string, description: string, props: Props, required: string[], toArgs: (a: Record<string, any>) => unknown[], timeoutMs = 120_000): AgentTool {
+function act(name: string, description: string, props: Props, required: string[], toArgs: (a: Record<string, any>) => unknown[], timeoutMs: number | ((a: Record<string, any>) => number) = 120_000): AgentTool {
   return {
     name, description, props: { ...props, ...PROFILE_PROP }, required,
     async run(a) {
       const c = callerFor(a.profile);
-      return withNotice(c, result(await c.call<AgentResult>(name.replace(/^ac_/, '').replace(/_([a-z])/g, (_, x) => x.toUpperCase()), toArgs(a), timeoutMs)));
+      return withNotice(c, result(await c.call<AgentResult>(name.replace(/^ac_/, '').replace(/_([a-z])/g, (_, x) => x.toUpperCase()), toArgs(a), typeof timeoutMs === 'function' ? timeoutMs(a) : timeoutMs)));
     },
   };
 }
 
 /**
  * ac_loot's flags as ONE options object for the page's loot (a new flag is a field here, not another positional argument); null when none is set.
- * `max` (take at most that many items) and `expect_item` (a sure drop is expected: reopen an empty listing once) today; F13 adds `unlock`.
+ * `max` (take at most that many items), `expect_item` (a sure drop is expected: reopen an empty listing once) and `unlock` (a locked chest: the keys in the pack, then a lockpick).
  */
-export function lootOptionsArg(a: Record<string, any>): { max?: number; expectItem?: true } | null {
+export function lootOptionsArg(a: Record<string, any>): { max?: number; expectItem?: true; unlock?: true } | null {
   const max = a.max === undefined || a.max === null || a.max === '' || !Number.isFinite(Number(a.max)) ? undefined : Number(a.max);
   const expectItem = a.expect_item === true || a.expect_item === 'true';
-  return max === undefined && !expectItem ? null : { ...(max !== undefined ? { max } : {}), ...(expectItem ? { expectItem: true as const } : {}) };
+  const unlock = a.unlock === true || a.unlock === 'true';
+  return max === undefined && !expectItem && !unlock ? null : { ...(max !== undefined ? { max } : {}), ...(expectItem ? { expectItem: true as const } : {}), ...(unlock ? { unlock: true as const } : {}) };
+}
+
+/** How long ac_loot waits for the page: a plain loot's 90 s, and with `unlock` the two ladders a loot may run (AgentApi LOOT_UNLOCK_LADDERS, UNLOCK_TOTAL_MS + 30 s each) on top. */
+export const LOOT_PLAIN_TIMEOUT_MS = 90_000;
+export const LOOT_UNLOCK_TIMEOUT_MS = LOOT_PLAIN_TIMEOUT_MS + 2 * (UNLOCK_TOTAL_MS + 30_000);
+export function lootTimeoutMs(a: Record<string, any>): number {
+  return lootOptionsArg(a)?.unlock === true ? LOOT_UNLOCK_TIMEOUT_MS : LOOT_PLAIN_TIMEOUT_MS;
 }
 
 /** ac_cast's spells= as a list: a comma-separated string (ids as numbers), or an array as an MCP client may send it. */
@@ -1095,7 +1105,8 @@ export const TOOLS: AgentTool[] = [
     match: { type: 'string', description: 'Regex of item names to take (default: all).' },
     max: { type: 'number', description: 'Take at most this many items, then close the corpse (default: every match). The rest are listed as not tried.' },
     expect_item: { type: 'boolean', description: 'You expect a drop here: an empty or non-matching listing is closed and opened once more after about a second before it counts as empty.' },
-  }, [], (a) => { const t = a.target ?? a.container; const o = lootOptionsArg(a); return [t === undefined ? null : guidOrName(t), a.match ?? null, ...(o === null ? [] : [o])]; }, 90_000),
+    unlock: { type: 'boolean', description: 'A locked chest: try the keys in your pack in order, then a lockpick, and open it. Default off: a locked chest answers that it is locked and nothing is spent.' },
+  }, [], (a) => { const t = a.target ?? a.container; const o = lootOptionsArg(a); return [t === undefined ? null : guidOrName(t), a.match ?? null, ...(o === null ? [] : [o])]; }, (a) => lootTimeoutMs(a)),
   act('ac_drop', 'Drop an item from your inventory on the ground.', { item: { type: 'string', description: 'Item id or name.' } }, ['item'], (a) => [guidOrName(a.item)]),
   act('ac_give', 'Give an item to an NPC or player (quest turn-ins work this way). A give refused because one of you was busy ("too busy to accept gifts", "one item at a time") is tried once more after 3 s; the reply says so.', {
     item: { type: 'string', description: 'Item id or name.' },

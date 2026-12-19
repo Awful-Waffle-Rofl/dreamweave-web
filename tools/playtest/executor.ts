@@ -157,6 +157,16 @@ const ROUTE_RETRY_MS = 1000;
 const STILL_RUNNING = /is still in progress after \d+ s and keeps going/;
 /** The longest a walk to a spawn with no measured route may run (ms): a naive straight walk that is going to stall does so within a minute, and the server's route is then still in time. */
 const UNMEASURED_WALK_MS = 60_000;
+/** How long a takeFrom looks for its container beside the body (it may still be streaming in after the walk), and how often it looks. */
+export const TAKE_FIND_MS = 20_000;
+/** How far from the body (after the walk) a chest may stand and still be the one: several chests of one name stand in a castle (the Bandit Castle's two are about 31 m apart), so the nearest within this, never the first by name. */
+export const TAKE_CHEST_WITHIN_M = 8;
+export const TAKE_FIND_POLL_MS = 2000;
+/** Seconds a guide's budget grows by for each `takeFrom`: finding the container (TAKE_FIND_MS) and one loot that runs both unlock ladders (ac_loot's LOOT_UNLOCK_TIMEOUT_MS, 330 s). */
+export const TAKE_BUDGET_S = 360;
+/** How many times a takeFrom asks for the loot: a call that fails for a reason other than a lock gets one more. */
+const TAKE_ATTEMPTS = 2;
+
 /** How many ranked spawns a baked walk tries (the next-ranked once) before the server's navto runs. */
 const BAKED_TRIES = 2;
 
@@ -178,7 +188,8 @@ export function defaultGuideTimeoutMs(plan: Plan, strict = false): number {
   const travels = plan.steps.reduce((k, s) => k + s.actions.filter(isTravel).length, 0);
   const waits = strict ? plan.steps.reduce((k, s) => k + s.actions.filter(isPickUp).length, 0) * (STRICT_LOCATE_MS / 1000) : 0;
   const fights = plan.steps.reduce((k, s) => k + s.actions.reduce((j, a) => j + (a.kind === 'fight' ? FIGHT_BASE_S + FIGHT_KILL_S * a.count : a.kind === 'fightLoot' ? FIGHT_BASE_S + FIGHT_KILL_S * a.cap : 0), 0), 0);
-  return Math.min(TRAVEL_BUDGET_CAP_S, Math.min(1800, 120 + 90 * n) + TRAVEL_BUDGET_S * travels + waits + fights) * 1000;
+  const takes = strict ? plan.steps.reduce((k, s) => k + s.actions.filter((a) => a.kind === 'takeFrom').length, 0) * TAKE_BUDGET_S : 0;
+  return Math.min(TRAVEL_BUDGET_CAP_S, Math.min(1800, 120 + 90 * n) + TRAVEL_BUDGET_S * travels + waits + fights + takes) * 1000;
 }
 
 type ShardAction = Extract<Action, { kind: 'shard' }>;
@@ -733,7 +744,7 @@ class Attempt implements AttemptApi {
   private async runPlain(a: Action, label: string, rec: StepRecord): Promise<void> {
     if (a.kind === 'wait') { this.note(rec, describeAction(a)); await this.sleep(a.ms); return; }
     if (a.kind === 'shard') { await this.runShard(a, label, rec); return; }
-    if (a.kind === 'fight' || a.kind === 'fightLoot') throw new GuideFailure(label, 'runner', `${describeAction(a)} cannot run as a fallback`);
+    if (a.kind === 'fight' || a.kind === 'fightLoot' || a.kind === 'takeFrom') throw new GuideFailure(label, 'runner', `${describeAction(a)} cannot run as a fallback`);
     await this.runAgent(a, label, rec);
   }
 
@@ -986,6 +997,66 @@ class Attempt implements AttemptApi {
     return finish('real', null, `picked up ${name}: ${r.text.slice(0, 160)}`);
   }
 
+  /**
+   * `takeFrom`: the body stands at a chest the playbook says holds the item (the plan's `navto npc` walked there). Find the chest beside the body by its name, open it and take the
+   * item out through the agent's loot, asked to unlock a locked chest first (`unlock: true`: a key in the pack, then a lockpick) and says what was missing when neither opens it; then read the shard
+   * for the item. Never a respawn and never a fallback: the failure token starts the message (`nocontainer`, `locked`, `notaken`, `nostamp:<name>`), class strict.
+   */
+  private async runTakeFrom(a: Extract<Action, { kind: 'takeFrom' }>, label: string, rec: StepRecord): Promise<void> {
+    const t0 = this.now();
+    const wcid = a.item.wcid;
+    const ag = this.ports.agent;
+    const done = (outcome: PickupTrace['outcome'], reason: string | null, line: string): void => {
+      (rec.pickups ??= []).push({ outcome, reason: reason === null ? null : reasonToken(reason), fallbackUsed: false, regen: false, elapsedMs: this.now() - t0 });
+      this.note(rec, `${describeAction(a)} => ${line}`);
+    };
+    const fail = (token: string, why: string): never => {
+      done('fallback', token, `${token}: ${why}`);
+      if (!this.fallbackSteps.includes(label)) this.fallbackSteps.push(label);
+      throw new GuideFailure(label, 'strict', `${token}: ${why}; strict mode takes the item from the container for real and never conjures it`);
+    };
+    if (await this.itemHeld(label, wcid)) { done('held', null, `item ${wcid} is already held`); return; }
+    const chest = this.weenieNameOf(a.container.wcid, false, label, 'container');
+    const item = this.weenieNameOf(wcid, false, label, 'item');
+    if (ag.containersNear === undefined) return fail('nocontainer', 'this agent port cannot list the containers beside the body');
+    let guid: number | null = null;
+    for (const end = this.now() + TAKE_FIND_MS; ;) {
+      this.checkDeadline(label);
+      let list: Awaited<ReturnType<NonNullable<AgentPort['containersNear']>>> = [];
+      try { list = await ag.containersNear(); } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        if (DAEMON_LOSS.test(msg)) throw new AbortBatch('env', `lost the agent daemon or page: ${msg.slice(0, 200)}`);
+      }
+      // The nearest chest of that name within reach: another chest of the same name further off is not the one the walk went to.
+      guid = list.filter((c) => sameName(c.name, chest) && c.dist <= TAKE_CHEST_WITHIN_M).sort((x, y) => x.dist - y.dist)[0]?.guid ?? null;
+      if (guid !== null || this.now() >= end) break;
+      await this.sleep(TAKE_FIND_POLL_MS);
+    }
+    if (guid === null) return fail('nocontainer', `no "${chest}" (the container ${a.container.wcid}) within ${TAKE_CHEST_WITHIN_M} m of the body after ${Math.round(TAKE_FIND_MS / 1000)} s`);
+    const lock = a.lock === undefined ? '' : ` (the playbook: ${a.lock.locked ? 'locked' : 'unlocked'}${a.lock.resistLockpick !== undefined ? `, picks at ${a.lock.resistLockpick}` : ''}${a.lock.keys !== undefined ? `, keys ${a.lock.keys.join('/')}` : ''})`;
+    const before = await this.stamps();
+    let last = '';
+    for (let i = 0; i < TAKE_ATTEMPTS; i++) {
+      this.checkDeadline(label);
+      const r = await this.agentCall(() => ag.loot(guid!, itemMatch(item), { unlock: true }).then((x) => ({ ...x, text: x.message ?? '' })));
+      last = r.text;
+      this.note(rec, `loot #${(guid >>> 0).toString(16)} for ${item} => ${r.ok ? `took ${r.taken?.length ?? 0}` : `failed: ${r.text.slice(0, 160)}`}`);
+      if (!r.ok && r.locked === true) return fail('locked', `${chest} #${(guid >>> 0).toString(16)} stays shut${lock}: ${r.text.slice(0, 300)}`);
+      if (await this.itemHeld(label, wcid)) {
+        const after = before === null ? null : await this.stamps();
+        const diff = before !== null && after !== null ? diffStamps(before, after) : [];
+        if (before !== null && after !== null) rec.stampDiff = mergeDiffs(rec.stampDiff, diff);
+        if (a.expectStamp !== undefined && !diff.some((d) => d.name.toLowerCase() === a.expectStamp!.toLowerCase() && d.to !== null)) {
+          return fail(`nostamp:${a.expectStamp}`, `took ${item} out of ${chest} but stamp ${a.expectStamp} did not appear`);
+        }
+        done('real', null, `took ${item} out of ${chest} #${(guid >>> 0).toString(16)}: ${r.text.slice(0, 160)}`);
+        return;
+      }
+      if (i + 1 < TAKE_ATTEMPTS) await this.sleep(2000);
+    }
+    return fail('notaken', `${item} is not in the pack after opening ${chest} #${(guid >>> 0).toString(16)}${lock}; the last loot said: ${last.slice(0, 200)}`);
+  }
+
   /** `navto item W` / `goto item W` shard actions, and a travel whose fallback is `goto item W`: the walk a pickup of W is preceded by. */
   private static walksToItem(a: Action, wcid: number): boolean {
     const verb = (v: string): boolean => v === `navto item ${wcid}` || v === `goto item ${wcid}`;
@@ -1038,6 +1109,7 @@ class Attempt implements AttemptApi {
         continue;
       }
       if (a.kind === 'fight' || a.kind === 'fightLoot') { await this.runFight(a, step.id, rec); continue; }
+      if (a.kind === 'takeFrom') { await this.runTakeFrom(a, step.id, rec); continue; }
       try {
         if (isTravel(a)) await this.doTravel(navtoOf(a.fallback), a, step.id, rec);
         else if (isPickUp(a)) await this.doPickUp(a, step.actions.slice(0, i).filter(isTravel).reverse().find((b) => Attempt.walksToItem(b, a.target.wcid)) ?? null, step.id, rec);
@@ -1521,7 +1593,7 @@ class Attempt implements AttemptApi {
     try {
       for (const a of this.setup) {
         if (a.kind === 'wait') { await this.sleep(a.ms); continue; }
-        if (a.kind === 'agent' || a.kind === 'fight' || a.kind === 'fightLoot') throw new GuideFailure('setup', 'runner', `an agent action in setup: ${describeAction(a)}`);
+        if (a.kind === 'agent' || a.kind === 'fight' || a.kind === 'fightLoot' || a.kind === 'takeFrom') throw new GuideFailure('setup', 'runner', `an agent action in setup: ${describeAction(a)}`);
         await this.runShard(a, 'setup', setupRec);
         await this.sweepPopups('setup', setupRec);
       }
