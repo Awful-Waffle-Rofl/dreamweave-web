@@ -52,6 +52,11 @@ export interface AgentTravelOptions {
    * ac_travel tool joins after the daemon answered "still in progress" (a call is held at most DAEMON_REPLY_MS), so a trip may outlast one call.
    */
   join?: boolean;
+  /**
+   * Landblock ids the trip is for (an "enter an area" step): it ends `arrived` the moment the character stands in one, after a portal or part of the way through a walk,
+   * instead of walking on to the server's spot (travelController.ts TripOptions.arriveIn). Non-numbers are dropped.
+   */
+  arriveIn?: number[];
 }
 
 export interface AgentTravelDeps {
@@ -176,7 +181,8 @@ export function makeAgentTravel(d: AgentTravelDeps): AgentTravelFn {
     const endTrace = d.trace ? startTrace(d, nav, d.trace, now, after, indicator, budget) : null;
     let final: TravelOutcome | null = null;
     try {
-      const out = await controller.start(indicator, { budgetMs: budget });
+      const arriveIn = Array.isArray(opts.arriveIn) ? opts.arriveIn.filter((n) => typeof n === 'number' && Number.isFinite(n)) : [];
+      const out = await controller.start(indicator, { budgetMs: budget, ...(arriveIn.length > 0 ? { arriveIn } : {}) });
       // The budget's own cancel reads `cancelled`; say what it was.
       final = expired && out.result === 'failed' && out.reason === 'cancelled' ? { ...out, reason: 'timeout', detail: `the trip passed its ${Math.round(budget / 1000)} s budget and was ${out.detail}` } : out;
       return final;

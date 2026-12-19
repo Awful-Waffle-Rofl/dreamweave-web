@@ -36,9 +36,9 @@ export interface AgentPort {
   attack(target: string): Promise<{ ok: boolean; text: string }>;
   /**
    * Follow the route a preceding `/test navto` set up (the ac_travel tool, agent TEST build only), for at most `timeoutMs`. `reason` is the follower's typed failure
-   * reason (`stuck`, `timeout`, `noroute`, ...) and `elapsedMs` the trip's time, when the tool reported them.
+   * reason (`stuck`, `timeout`, `noroute`, ...) and `elapsedMs` the trip's time, when the tool reported them. `arriveIn` (landblock ids): the trip is done as soon as the body stands in one.
    */
-  travel(timeoutMs: number): Promise<{ ok: boolean; text: string; reason?: string | null; elapsedMs?: number; blocker?: WalkStopReason }>;
+  travel(timeoutMs: number, arriveIn?: number[]): Promise<{ ok: boolean; text: string; reason?: string | null; elapsedMs?: number; blocker?: WalkStopReason }>;
   /** Pick up the ground item called `item` (the ac_pick_up tool: it walks the last metres and waits for the server's answer). */
   pickUp(item: string): Promise<{ ok: boolean; text: string }>;
   /**

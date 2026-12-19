@@ -330,8 +330,15 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
     return r;
   }
 
+  /** The landblock the character's cell (`0x01E20103`) is in. */
+  const landblock = (): number | null => {
+    const m = /^0x([0-9a-f]{8})$/i.exec(api.self()?.cell ?? '');
+    return m ? Number.parseInt(m[1]!, 16) >>> 16 : null;
+  };
+
   return {
     position: me,
+    landblock,
 
     async walk(a: WalkAction, ctl: ActionControl): Promise<HostResult> {
       let r = await walkRequest(a.point, a.within, a.indoor, a.distanceM, ctl);
