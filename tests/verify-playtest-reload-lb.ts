@@ -4,9 +4,9 @@
  */
 import { describe, expect, it } from 'vitest';
 import { playbookIssues, validatePlaybook, type Guide, type GuideStep, type Playbook, type PlaybookSpawn } from '../tools/playtest/playbook.ts';
-import { describeAction, MAX_RELOAD_LB, planGuide, type Plan } from '../tools/playtest/planner.ts';
+import { describeAction, MAX_RELOAD_LB, planGuide, reloadLandblocks, type Action, type Plan } from '../tools/playtest/planner.ts';
 import { parseArgs, planOptions } from '../tools/playtest/run-guides.ts';
-import { classifyVerb } from '../tools/playtest/strict.ts';
+import { classifyVerb, StrictGate, StrictViolation } from '../tools/playtest/strict.ts';
 
 const spawn = (cell: string, extra: Partial<PlaybookSpawn> = {}): PlaybookSpawn => ({ cell, x: 1, y: 2, z: 3, realm: 0, via: 'direct', ...extra });
 
@@ -35,10 +35,11 @@ const setupLines = (p: Plan): string[] => p.setup.map(describeAction);
 const reloadOf = (p: Plan): string[] => setupLines(p).filter((l) => l.startsWith('shard reload '));
 
 describe('reload lb in the planner setup', () => {
-  it('names the distinct landblocks of the targets spawns and the enter-set, sorted, right after reset inv; a spawn in another realm and an untargeted wcid add nothing', () => {
+  it('names the distinct landblocks of the spawns of the killed creature and the enter-set, sorted, right after reset inv; the giver NPC, a spawn in another realm and an untargeted wcid add nothing', () => {
     const p = planGuide(fixture({}, SPAWNS), 'G', { strict: true, reloadLb: true, weaponWcid: 4001 });
-    expect(reloadOf(p)).toEqual(['shard reload lb 01E0,01E2,01E3,7202,7203']);
-    expect(setupLines(p).slice(0, 4)).toEqual(['shard reset quests G', 'shard reset inv', 'shard reload lb 01E0,01E2,01E3,7202,7203', 'shard give 4001']);
+    // The giver (600, a talk target in landblock 01E2) adds nothing; the kill target 700 and the enter set do.
+    expect(reloadOf(p)).toEqual(['shard reload lb 01E0,01E3,7202,7203']);
+    expect(setupLines(p).slice(0, 4)).toEqual(['shard reset quests G', 'shard reset inv', 'shard reload lb 01E0,01E3,7202,7203', 'shard give 4001']);
   });
 
   it('a list longer than the verb takes (16 ids) is split into several actions of at most 16, in order, none lost or repeated', () => {
@@ -83,13 +84,51 @@ describe('reload lb in the planner setup', () => {
   });
 });
 
+describe('reloadLandblocks: only what an earlier attempt can have changed', () => {
+  const walkUse = (wcid: number): Action => ({ kind: 'agent', op: 'walkUse', target: { wcid } });
+  const pbWith = (spawns: NonNullable<Playbook['spawns']>, weenies: Record<string, { type: number; name: string | null }> = {}): Playbook => ({ ...fixture({}, spawns), weenies: { ...fixture().weenies, ...weenies } });
+  const lb = (pb: Playbook, actions: Action[]): string[] | null => reloadLandblocks(pb, pb.guides.G, actions);
+
+  it('a talk or give NPC standing in a town landblock is NOT reloaded; a fight creature is', () => {
+    const pb = pbWith({ '600': [spawn('0xA9B40001')], '700': [spawn('0x01E30001')] });
+    const talk: Action[] = [{ kind: 'shard', verb: 'navto npc 600' }, walkUse(600), { kind: 'agent', op: 'give', target: { wcid: 600 }, item: { wcid: 5 } }];
+    expect(lb(pb, talk)).toBeNull();
+    expect(lb(pb, [...talk, { kind: 'fight', creature: 700, count: 1 }])).toEqual(['01E3']);
+    expect(lb(pb, [{ kind: 'fightLoot', creature: 700, item: 9, cap: 3 }])).toEqual(['01E3']);
+  });
+
+  it('a picked up item and a worked object (a non-person weenie) are reloaded; a walkUse of a person or of an unknown weenie is not', () => {
+    const pb = pbWith({ '800': [spawn('0x01E50001')], '801': [spawn('0x01E60001')], '802': [spawn('0x01E70001')], '803': [spawn('0x01E80001')], '804': [spawn('0x01E90001')] }, { '800': { type: 1, name: 'Key' }, '801': { type: 26, name: 'Lever' }, '802': { type: 10, name: 'Guard' }, '803': { type: 12, name: 'Vendor' } });
+    expect(lb(pb, [{ kind: 'shard', verb: 'navto item 800' }, { kind: 'agent', op: 'pickUp', target: { wcid: 800 } }])).toEqual(['01E5']);
+    expect(lb(pb, [walkUse(801)])).toEqual(['01E6']);
+    expect(lb(pb, [walkUse(802), walkUse(803), walkUse(804)])).toBeNull();
+  });
+
+  it('a strict plan only: a plain plan asked for reloadLb sends none, even when its steps name an enter set (control: the strict plan of the same guide does)', () => {
+    const enterOnly = (): Playbook => ({ ...fixture({}, SPAWNS), guides: { G: { ...fixture().guides.G, giver: null, steps: [{ id: 'enter', text: 'enter', done: { enter: 'vault' } }] } } });
+    const plain = planGuide(enterOnly(), 'G', { reloadLb: true });
+    expect(plain.steps[0].actions.map(describeAction)).toContain('shard goto set G vault'); // the set is in the plan, so only the strict rule keeps it out of setup
+    expect(reloadOf(plain)).toEqual([]);
+    expect(reloadOf(planGuide(enterOnly(), 'G', { strict: true, reloadLb: true }))).toEqual(['shard reload lb 7202,7203']);
+  });
+});
+
 describe('reload lb: the runner flag, the verb class and the playbook field', () => {
+  it('the real StrictGate lets `reload lb` through in setup and refuses it once play has begun', () => {
+    const g = new StrictGate();
+    expect(() => g.check('reload', ['lb', '01E3'])).not.toThrow();
+    g.beginPlay();
+    expect(() => g.check('reload', ['lb', '01E3'])).toThrow(StrictViolation);
+    expect(() => g.check('reload', ['lb', '01E3'])).toThrow(/setup verb after setup/);
+  });
+
   it('--no-reload-lb turns it off; the default is on, and planOptions carries it to the planner', () => {
     const base = ['--playbook', 'p.json', '--guide', 'G', '--strict'];
     expect(parseArgs(base, {}).reloadLb).toBe(true);
     expect(parseArgs([...base, '--no-reload-lb'], {}).reloadLb).toBe(false);
     expect(planOptions(parseArgs(base, {}))).toMatchObject({ reloadLb: true });
     expect(planOptions(parseArgs([...base, '--no-reload-lb'], {}))).not.toHaveProperty('reloadLb');
+    expect(planOptions(parseArgs(['--playbook', 'p.json', '--guide', 'G'], {}))).not.toHaveProperty('reloadLb'); // a plain run: consistent with spawns, which only a strict run passes
   });
 
   it('`reload lb` is a setup verb: classified, so a strict run may send it in setup (and the gate refuses it after)', () => {

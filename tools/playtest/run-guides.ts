@@ -36,8 +36,8 @@
  *                    costing about 4 cores of software rendering; failure screenshots draw one frame on demand); --render turns that off. One session draws, as before.
  *   --dist <dir>     serve this already built agent test bundle (default with --sessions > 1: build the worktree into dist/playtest/<stamp>, reused while HEAD, tracked changes
  *                    and the VITE_ and ACJS_ env are unchanged; --rebuild forces a build). A diagnostics-on TEST build: never deploy it. With --sessions 1 and --dist the same static server serves the single run.
- *   --no-reload-lb   setup normally sends `reload lb <hex>[,<hex>..]` (the landblocks the guide's baked spawns and enter-sets stand in, realm 0 only) so each attempt starts in a fresh
- *                    world; this leaves it out, for a server that has no such verb.
+ *   --no-reload-lb   setup normally sends `reload lb <hex>[,<hex>..]` (strict runs only; the landblocks of what the guide kills, picks up or works and of its enter sets, realm 0 only,
+ *                    at most 16 ids per action) so each attempt starts in a fresh world; this leaves it out, for a server without the verb (WaffleACE#2736), which fails setup with ERR otherwise.
  *   --no-samples     do not write samples.jsonl (total PSS and CPU of the run's process tree, plus a `browser` block read over DevTools: CPU per process type and per session tab, and Windows memory when the browser is a Windows process; one line a minute, Linux or WSL only).
  *
  * Exit: 0 at least one guide held (pass or wired) and none failed | 1 a guide failed | 2 usage, setup, the /test gate closed, a guides sha mismatch, or the
@@ -113,7 +113,7 @@ export interface RunArgs {
   /** `--render`: draw the world even with several sessions. false = the default (no-draw with more than one session). */
   render: boolean;
   samples: boolean;
-  /** Setup reloads the landblocks the plan's targets stand in (`reload lb`); `--no-reload-lb` turns it off, for a server without the verb. Default on. */
+  /** A strict run's setup reloads the landblocks of what the plan kills, picks up or works and of its enter sets (`reload lb`); `--no-reload-lb` turns it off, for a server without the verb (WaffleACE#2736). Default on; a plain run never sends it. */
   reloadLb: boolean;
   /** `--dialog-rules <file>`: the Yes/No rules of the page's dialog policy (a JSON array of { text: regex, button }); null = none, so every Yes/No is answered No. */
   dialogRules: string | null;
@@ -273,7 +273,7 @@ export function resumeMatchesStrict(resume: Pick<Report, 'strict'>, args: Pick<R
 /** The planner's options for a run's flags (a chain overrides includeOptional: it never plans optional steps). */
 export function planOptions(args: Pick<RunArgs, 'optional' | 'travel' | 'pickups'> & { strict?: boolean; reloadLb?: boolean }): PlanOptions {
   // No `weaponWcid`: the kit is not known at plan time. The kit `give` is spliced into every attempt's setup by the executor (`ExecOptions.extraSetup`, before the gate's phase flips to play) once the runner has read the character's skills.
-  return { includeOptional: args.optional, ...(args.travel ? { travel: true } : {}), ...(args.pickups ? { pickups: true } : {}), ...(args.strict ? { strict: true } : {}), ...(args.reloadLb ? { reloadLb: true } : {}) };
+  return { includeOptional: args.optional, ...(args.travel ? { travel: true } : {}), ...(args.pickups ? { pickups: true } : {}), ...(args.strict ? { strict: true } : {}), ...(args.reloadLb && args.strict ? { reloadLb: true } : {}) };
 }
 
 /** The guide ids to run, in order: the selection, then this shard's share. `readFile` is injectable for tests. */

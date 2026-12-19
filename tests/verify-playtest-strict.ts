@@ -505,7 +505,7 @@ describe('report and CLI', () => {
   it('planOptions passes strict through (and no weaponWcid), a plain run does not', () => {
     const a = parseArgs(['--playbook', 'p.json', '--guide', 'G', '--strict'], {});
     expect(planOptions(a)).toEqual({ includeOptional: true, travel: true, pickups: true, strict: true, reloadLb: true });
-    expect(planOptions(parseArgs(['--playbook', 'p.json', '--guide', 'G'], {}))).toEqual({ includeOptional: false, reloadLb: true });
+    expect(planOptions(parseArgs(['--playbook', 'p.json', '--guide', 'G'], {}))).toEqual({ includeOptional: false });
   });
 
   it('--strict turns the dialog policy on (with no --dialog-rules) and makes a failed setPolicy a setup failure; a plain run keeps the warning', () => {

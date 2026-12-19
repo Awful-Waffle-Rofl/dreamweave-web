@@ -40,7 +40,7 @@ import { consoleText, recordsText, traceText, type PageEvidence } from './eviden
 import { StrictGate, StrictViolation } from './strict.ts';
 import { doorText, openLeverDoor, type LeverEnv } from './lever-doors.ts';
 import type { LeverDoorMap, SpawnMap } from './playbook.ts';
-import { MAX_ROUTE_MEASURED, navtoNpcWcids, rankByRoute, realmAllowsSpawnWalk, SPAWN_WITHIN_M, ROUTE_UNREACHABLE, spawnsInArea, spawnWalkNote, UNMEASURED_DZ_M, walkableUnmeasured } from './spawn-walk.ts';
+import { MAX_ROUTE_MEASURED, navtoNpcWcids, rankByRoute, realmAllowsSpawnWalk, SPAWN_WITHIN_M, ROUTE_UNREACHABLE, spawnPoint, spawnsInArea, spawnWalkNote, straightM, UNMEASURED_DZ_M, walkableUnmeasured, type CellPoint } from './spawn-walk.ts';
 import type { WalkStopReason } from '../../packages/renderer/src/agent/types.ts';
 import { corpseName, CORPSE_GRACE_MS, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_OFF_RETRY_MS, FIGHT_POLL_MS, FIGHT_SCENE_WAIT_MS, FIGHT_STATUS_MS, FIGHT_STUCK_MS, FightProgress, itemMatch, KillTally, LOOT_ATTEMPTS, sameName, type KitItem } from './fight.ts';
 import type { Classification, FailureInfo, GuideRecord, GuideResult, PickupTrace, Report, StampDiffEntry, StepRecord, TravelTrace } from './report.ts';
@@ -352,6 +352,8 @@ class Attempt implements AttemptApi {
   private lastGotoName: string | null = null;
   /** The `wcid=` of the latest `navto` reply that carried one (the creature or item the server's pick went to), or null: a fightLoot with several candidates fights this one. */
   private navtoWcid: number | null = null;
+  /** Where the latest baked spawn walk ended (the spawn it walked to), or null: the latest trip was the server's `navto`, or none. `respawnS` reads the spawn row nearest it. */
+  private walkedSpawn: CellPoint | null = null;
   /**
    * The corpses THIS attempt made itself (guid -> corpse name, and whether it was looted). A later `fightLoot` of that creature loots them instead of ignoring them as it does the
    * corpses that were already there. Per attempt, never carried over: a retry builds a new Attempt, and the world it starts in is a fresh one.
@@ -441,6 +443,7 @@ class Attempt implements AttemptApi {
       const refusal = r.status === 'ERR' && r.reason !== null ? TRACK_REFUSALS[r.reason] : undefined;
       if (refusal !== undefined) throw new GuideFailure(label, refusal.cls, `track refused: ${describeResult(r)}`, refusal.result);
     }
+    if (toks[0] === 'reload' && r.status === 'ERR') throw new GuideFailure(label, 'setup', `${verb}: ${describeResult(r)}; the server did not accept the landblock reload (a server without WaffleACE#2736 has no such verb): run with --no-reload-lb to leave it out`);
     this.learnName(toks, r);
     if (r.status === 'OK' || r.status === 'PASS') return r;
     if (r.status === 'PEND') throw new GuideFailure(label, 'env', `${verb}: still PEND after ${this.o.pendRetries ?? 5} retries (placements not loaded)`);
@@ -811,6 +814,7 @@ class Attempt implements AttemptApi {
           // can share a spot (a generator's slot), so the wcid is the one actually in view there, the spawn's own only when none is.
           const wcid = await this.wcidInView(ranked.map((c) => c.wcid), best.wcid, rec);
           this.navtoWcid = wcid;
+          this.walkedSpawn = best.point;
           const known = this.o.weenieName?.(wcid);
           if (!this.names.has(String(wcid)) && known) this.names.set(String(wcid), known);
           (rec.travel ??= []).push({ outcome: 'arrived', reason: null, fallbackUsed: false, elapsedMs: this.now() - t0 });
@@ -856,6 +860,7 @@ class Attempt implements AttemptApi {
   /** `navto ...` (from the plan, or derived from the fallback goto), then the agent follows the route; any failure runs the fallback and the step is `wired`. */
   private async doTravel(navto: string | null, a: TravelAction, label: string, rec: StepRecord, leverPasses = new Map<number, number>(), tryBaked = true): Promise<void> {
     if (tryBaked && navto !== null && await this.bakedWalk(navto, a, label, rec, leverPasses)) return;
+    this.walkedSpawn = null; // the trip below is the server's route: no spawn is known to have been walked to
     const t0 = this.now();
     let reason: string | null = null;
     let detail = '';
@@ -1212,6 +1217,8 @@ class Attempt implements AttemptApi {
           if (engagedNow) lastEngaged = this.now();
           const fresh = tally.newCorpses(sc.corpses.filter((c) => sameName(c.name, corpse)).map((c) => c.guid));
           for (const g of fresh) this.ownCorpses.set(g, { name: corpse, looted: false });
+          // A kill ends the absence: the next one (a fightLoot with a cap above 1) is decided afresh, with a wait of its own.
+          if (fresh.length > 0) { respawnDecided = false; waitEnd = null; waitedS = null; respawnReason = ''; }
           if (fresh.length > 0) { lastEngaged = this.now(); progress.kill(this.now()); }
           if (tally.kills > seenKills) { seenKills = tally.kills; progress.kill(this.now()); }
           progress.reading(this.now(), engagedNow, sc);
@@ -1239,6 +1246,7 @@ class Attempt implements AttemptApi {
         if (loot === null && tally.kills >= want) {
           // Auto Fight's own count can lead the scene by a poll: give the last corpses CORPSE_GRACE_MS to show up, so the ledger has every kill of this action (a later `fightLoot` loots them).
           for (const t0 = this.now(); tally.corpses < tally.kills && this.now() - t0 < CORPSE_GRACE_MS;) {
+            this.checkDeadline(label);
             await this.sleep(FIGHT_POLL_MS);
             const sc2 = await this.scene();
             if (sc2 === null) continue;
@@ -1260,11 +1268,13 @@ class Attempt implements AttemptApi {
           if (!escalated && !respawnDecided) {
             // Arrived at the creature's place and nothing engaged: the creature may simply not be spawned (another player or an earlier attempt killed it). When the playbook says how
             // long its spawn takes to come back, and that fits the guide's budget, wait for it here instead of walking off; else say so in the failure and go on as before.
+            // A creature that IS there (seen near the character, just not engaged: out of Auto Fight's reach or round a corner) is not absent: no wait, Nav goes to it.
             respawnDecided = true;
             const rs = this.respawnS(creatureWcid);
             if (rs !== null) {
               const left = this.deadline - this.now();
-              if (rs * 1000 + FIGHT_KILL_S * 1000 <= left) {
+              if (await this.creaturePresent(creature)) this.note(rec, `${describeAction(a)} => ${creature} is present but not engaged: no respawn wait`);
+              else if (rs * 1000 + FIGHT_KILL_S * 1000 <= left) {
                 waitEnd = this.now() + rs * 1000;
                 waitedS = rs;
                 const line = `no ${creature} at its spawn; waiting up to ${rs} s for a respawn`;
@@ -1273,7 +1283,12 @@ class Attempt implements AttemptApi {
               } else respawnReason = `; absent at spawn; respawn ${rs} s does not fit the ${Math.max(0, Math.round(left / 1000))} s of budget left`;
             }
           }
-          if (waitEnd !== null && this.now() < waitEnd) continue; // still waiting for the respawn: Auto Fight (Attack only) keeps running and engages it when it appears
+          if (waitEnd !== null && this.now() < waitEnd) {
+            // Still waiting for the respawn: Auto Fight (Attack only) keeps running and engages it when it appears. One that shows up near the character and is not engaged ends the wait, and Nav goes to it.
+            if (!(await this.creaturePresent(creature))) continue;
+            waitEnd = null;
+            this.note(rec, `${describeAction(a)} => ${creature} appeared but is not engaged: the wait ends`);
+          }
           if (escalated) throw new GuideFailure(label, 'strict', `nodropper: no ${creature} found or engaged within ${Math.round((FIGHT_ENGAGE_MS + FIGHT_ESCALATED_ENGAGE_MS) / 1000)} s with Attack plus Nav (${tally.kills} kill(s) so far)${waitedS !== null ? `; waited ${waitedS} s for a respawn first` : ''}${respawnReason}`);
           escalated = true;
           nav = true;
@@ -1292,16 +1307,35 @@ class Attempt implements AttemptApi {
   }
 
   /**
-   * Seconds the spawn of creature `wcid` takes to come back after it died, from the playbook's `spawns` (the guide's realm only): the LONGEST `respawnS` among its spawns there (each is already a worst case), so a
-   * wait of that long covers whichever spawn the character stands at and ends as soon as the target engages. Null when the playbook has no spawns, none in the realm, or none names `respawnS` (never guessed).
+   * Seconds until creature `wcid` is back at the spawn the character stands at, from the playbook's `spawns` (guide realm only; `respawnS` is a worst case). When the step walked to a
+   * spawn, the row of `wcid` nearest it decides: a row with no `respawnS` (it never respawns, or nobody knows) means no wait. With no walked-to spawn (the server's route) the wait
+   * happens only when EVERY row of the realm names `respawnS`, and is the longest of them. Null: no wait.
    */
   private respawnS(wcid: number): number | null {
-    const rows = this.o.spawns?.[String(wcid)];
-    if (rows === undefined) return null;
     const realm = this.o.guideRealm?.(this.plan.guideId) ?? 0;
-    let best: number | null = null;
-    for (const r of rows) if (r.realm === realm && typeof r.respawnS === 'number' && Number.isFinite(r.respawnS) && r.respawnS > 0) best = Math.max(best ?? 0, r.respawnS);
-    return best;
+    const rows = (this.o.spawns?.[String(wcid)] ?? []).filter((r) => r.realm === realm);
+    if (rows.length === 0) return null;
+    const valid = (r: { respawnS?: number }): r is { respawnS: number } => typeof r.respawnS === 'number' && Number.isFinite(r.respawnS) && r.respawnS > 0;
+    const walked = this.walkedSpawn;
+    if (walked !== null) {
+      const nearest = rows.reduce((a, b) => (straightM(walked, spawnPoint(b)) < straightM(walked, spawnPoint(a)) ? b : a));
+      return valid(nearest) ? nearest.respawnS : null;
+    }
+    return rows.every(valid) ? Math.max(...rows.map((r) => r.respawnS as number)) : null;
+  }
+
+  /**
+   * Whether a live creature called `name` stands near the character (the page's own nearby list within its scene radius; a dying one and a corpse do not count). A port that cannot
+   * say, or a read that fails, reads as not present: the playbook's respawn wait then applies.
+   */
+  private async creaturePresent(name: string): Promise<boolean> {
+    const ag = this.ports.agent;
+    if (ag.creaturesNear === undefined) return false;
+    try { return (await ag.creaturesNear()).some((o) => o.dying !== true && sameName(o.name, name)); } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (DAEMON_LOSS.test(msg)) throw new AbortBatch('env', `lost the agent daemon or page: ${msg.slice(0, 200)}`);
+      return false;
+    }
   }
 
   /** The page's scene, or null when it could not be read (a failed read is a missed poll, never a failed guide). A lost daemon still aborts. */
