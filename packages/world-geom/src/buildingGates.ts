@@ -123,6 +123,11 @@ export interface BuildingGate {
   /** doorway polys; empty → gate always open (no geometry resolved) */
   polys: GatePortalPoly[];
   /**
+   * The cells that open directly onto the doorway (the portal's otherCellId, range-filtered; a subset of `cells`). The closed-door rule (closedDoorGates.ts) keeps these and drops
+   * the rest of `cells`. Absent: the gate has no entry record and a closed door never narrows it.
+   */
+  entryCells?: number[];
+  /**
    * VISUAL.landblock-statics-missing-vs-retail — the portal-poly punch
    * (world/PortalPunch.ts) retail draws whenever ConstructView draws this
    * portal: shown exactly while the gate is open.
@@ -191,10 +196,18 @@ export interface SurfaceView {
    * leaves the rule off: a doorway's cells draw at any distance.
    */
   interiorLevel?: (chain: DegradeChain, distance: number) => number;
+  /**
+   * The closed-door rule (closedDoorGates.ts DoorTracker.blocked): gates whose doorway is filled by closed, opaque doors. A blocked gate still opens (its punch shows, the door draws) but
+   * contributes only its `entryCells`. Absent leaves the rule off.
+   */
+  closedDoorGates?: ReadonlySet<object>;
 }
 
 /** The last applySurfaceCellVisibility's doorway gates: `gates` open by side and frustum, of which `closedGates` (and their `closedCells`) the far-interior rule closed (always 0 with the rule off). Debug / ablation control. */
 export const interiorLodStats = { gates: 0, closedGates: 0, closedCells: 0 };
+
+/** The last applySurfaceCellVisibility's closed-door rule: `narrowedGates` open gates narrowed to their entry cells, `droppedCells` the cells that stayed shut because of it (a cell another open gate of the block reaches is not counted). */
+export const closedDoorStats = { narrowedGates: 0, droppedCells: 0 };
 
 /**
  * Whether a building's current degrade level keeps its doorway polygons (true when the rule is off, the gate
@@ -290,7 +303,8 @@ export function buildBuildingGates(
     const resolved = polysByPortal.get(i)?.length ?? 0;
     const punchComplete = punch !== null && polys.length > 0 && polys.length === resolved
       && (punchedPolyCount?.(i) ?? 0) === resolved;
-    gates.push({ cells: [...cellSet], polys, punch, punchComplete });
+    const entryCells = isInteriorIndex(portal.otherCellId, numCells) ? [portal.otherCellId] : [];
+    gates.push({ cells: [...cellSet], entryCells, polys, punch, punchComplete });
   }
   return gates;
 }
@@ -353,6 +367,8 @@ export interface SurfaceCellBlock<M extends { visible: boolean } = { visible: bo
  */
 /** applySurfaceCellVisibility's per-block scratch (it runs every frame; cleared per block, never reallocated). */
 const scratchOpenCells = new Set<number>();
+const scratchNarrowed: BuildingGate[] = [];
+const scratchDropped = new Set<number>();
 
 export function applySurfaceCellVisibility<M extends { visible: boolean }>(
   registry: Map<number, SurfaceCellBlock<M>>,
@@ -363,6 +379,7 @@ export function applySurfaceCellVisibility<M extends { visible: boolean }>(
   const openCells = scratchOpenCells;
   interiorLodPass++;
   interiorLodStats.gates = 0; interiorLodStats.closedGates = 0; interiorLodStats.closedCells = 0;
+  closedDoorStats.narrowedGates = 0; closedDoorStats.droppedCells = 0;
   for (const [blockKey, block] of registry) {
     const inPlayerBlock = blockKey === playerBlockKey;
     if (view && block.gates) {
@@ -378,12 +395,22 @@ export function applySurfaceCellVisibility<M extends { visible: boolean }>(
           }
         }
         if (open) {
-          for (const c of gate.cells) openCells.add(c);
+          // A closed-door gate keeps the doorway (punch, door, entry cells) and drops the rooms reached only through it; another open gate reaching a cell keeps it.
+          // A gate with no entry cell (the portal's otherCellId is not an interior index) is never narrowed: there is nothing to keep behind the doorway, so it stays fully open.
+          const entry = view.closedDoorGates?.has(gate) && gate.entryCells && gate.entryCells.length > 0 ? gate.entryCells : undefined;
+          if (entry) { closedDoorStats.narrowedGates++; scratchNarrowed.push(gate); }
+          for (const c of entry ?? gate.cells) openCells.add(c);
         }
         if (gate.punch) gate.punch.visible = open;
       }
       for (const [idx, mesh] of block.meshes) {
         mesh.visible = openCells.has(idx) || (inPlayerBlock && pvs.has(idx));
+      }
+      if (scratchNarrowed.length > 0) {
+        scratchDropped.clear();
+        for (const g of scratchNarrowed) for (const c of g.cells) if (!openCells.has(c) && !(inPlayerBlock && pvs.has(c))) scratchDropped.add(c);
+        closedDoorStats.droppedCells += scratchDropped.size;
+        scratchNarrowed.length = 0;
       }
     } else {
       for (const [idx, mesh] of block.meshes) {

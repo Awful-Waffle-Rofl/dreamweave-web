@@ -1,5 +1,5 @@
 /**
- * The cull rows of the perf-ablate catalog (doorway.cull.off, doorway.planes.off, backdrop.clip.off, interiors.far.off), their `cull-rules` meter and the
+ * The cull rows of the perf-ablate catalog (doorway.cull.off, doorway.planes.off, backdrop.clip.off, interiors.far.off, doorway.doorclose.off), their `cull-rules` meter and the
  * report script (tools/perf-cull-report.py), run against fakes: the rows' page tasks are evaluated in a vm context whose `window` holds stub switches, the meter
  * against fake World / DoorwayCull / BackdropClip classes, the report on fixture JSON. Simulated clock only (a counter behind performance.now, a synchronous
  * requestAnimationFrame): nothing here waits for real time.
@@ -13,17 +13,17 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { ABLATIONS, ablationBaseParams, CULL_METER, judgeControl, fingerprintTask, type Ablation } from '../tools/lib/ablations.ts';
 
-const ROWS = ['doorway.cull.off', 'doorway.planes.off', 'interiors.far.off', 'backdrop.clip.off'] as const;
+const ROWS = ['doorway.cull.off', 'doorway.planes.off', 'interiors.far.off', 'doorway.doorclose.off', 'backdrop.clip.off'] as const;
 const row = (n: string): Ablation => { const a = ABLATIONS.find((x) => x.name === n); if (!a) throw new Error(n); return a; };
 
-interface Fake { ctx: vm.Context; state: { doorway: boolean | null; planes: boolean | null; far: boolean | null; backdrop: boolean }; run: <T>(src: string) => Promise<T> }
+interface Fake { ctx: vm.Context; state: { doorway: boolean | null; planes: boolean | null; far: boolean | null; door: boolean | null; backdrop: boolean }; run: <T>(src: string) => Promise<T> }
 
 /** A page whose switches behave like the real ones: an override (null: the page default, on) read by `on`, the rule's counter 0 while it is off. */
 function fakePage(init: Partial<Fake['state']> = {}, drop: string[] = []): Fake {
-  const state = { doorway: null as boolean | null, planes: null as boolean | null, far: null as boolean | null, backdrop: true, ...init };
+  const state = { doorway: null as boolean | null, planes: null as boolean | null, far: null as boolean | null, door: null as boolean | null, backdrop: true, ...init };
   const on = (o: boolean | null): boolean => o ?? true;
-  const pick = (k: 'doorway' | 'planes' | 'far') => (v?: boolean | null) => { if (v !== undefined) state[k] = v === null ? null : !!v; return { on: on(state[k]), override: state[k], gates: 12, closedGates: on(state[k]) ? 9 : 0 }; };
-  const acDebug: Record<string, unknown> = { setDoorwayCull: pick('doorway'), setDoorwayPlanes: pick('planes'), setFarInterior: pick('far') };
+  const pick = (k: 'doorway' | 'planes' | 'far' | 'door') => (v?: boolean | null) => { if (v !== undefined) state[k] = v === null ? null : !!v; return { on: on(state[k]), override: state[k], gates: 12, closedGates: on(state[k]) ? 9 : 0, narrowedGates: on(state[k]) ? 3 : 0, droppedCells: on(state[k]) ? 8 : 0 }; };
+  const acDebug: Record<string, unknown> = { setDoorwayCull: pick('doorway'), setDoorwayPlanes: pick('planes'), setFarInterior: pick('far'), setClosedDoorGate: pick('door') };
   for (const d of drop) delete acDebug[d];
   const world = {
     stats: { get doorwayCulled() { return on(state.doorway) ? 392 : 0; } },
@@ -39,11 +39,11 @@ function fakePage(init: Partial<Fake['state']> = {}, drop: string[] = []): Fake 
   return { ctx, state, run: <T>(src: string) => new Promise<T>((res) => res(vm.runInContext(src, ctx) as T)) };
 }
 
-type Key = 'doorway' | 'planes' | 'far';
-const KEY: Record<string, Key> = { 'doorway.cull.off': 'doorway', 'doorway.planes.off': 'planes', 'interiors.far.off': 'far' };
+type Key = 'doorway' | 'planes' | 'far' | 'door';
+const KEY: Record<string, Key> = { 'doorway.cull.off': 'doorway', 'doorway.planes.off': 'planes', 'interiors.far.off': 'far', 'doorway.doorclose.off': 'door' };
 
 describe('cull rows: apply / revert / control against a fake page', () => {
-  for (const name of ['doorway.cull.off', 'doorway.planes.off', 'interiors.far.off']) {
+  for (const name of ['doorway.cull.off', 'doorway.planes.off', 'interiors.far.off', 'doorway.doorclose.off']) {
     const a = row(name), k = KEY[name];
     it(`${name}: apply turns the rule off, revert restores a prior true, false and null`, async () => {
       for (const prior of [true, false, null] as const) {
@@ -91,6 +91,7 @@ describe('cull rows: apply / revert / control against a fake page', () => {
     await expect(fakePage({}, ['setDoorwayCull']).run(row('doorway.cull.off').apply)).rejects.toThrow(/setDoorwayCull/);
     await expect(fakePage({}, ['setDoorwayPlanes']).run(row('doorway.planes.off').apply)).rejects.toThrow(/setDoorwayPlanes/);
     await expect(fakePage({}, ['setFarInterior']).run(row('interiors.far.off').apply)).rejects.toThrow(/setFarInterior/);
+    await expect(fakePage({}, ['setClosedDoorGate']).run(row('doorway.doorclose.off').apply)).rejects.toThrow(/setClosedDoorGate/);
     await expect(fakePage({}, ['setBackdropClip']).run(row('backdrop.clip.off').apply)).rejects.toThrow(/setBackdropClip/);
   });
 
@@ -112,7 +113,7 @@ describe('cull rows: apply / revert / control against a fake page', () => {
     expect(await f.run<number>(a.control.observe)).toBe(0);
   });
 
-  it('all four rows add work, name the cull meter, and the fingerprint carries the three new switches', async () => {
+  it('all five rows add work, name the cull meter, and the fingerprint carries the three new switches', async () => {
     for (const n of ROWS) { expect(row(n).addsWork).toBe(true); expect(row(n).meter?.name).toBe('cull-rules'); }
     const f = fakePage();
     const c = f.ctx as Record<string, unknown>;
@@ -121,8 +122,11 @@ describe('cull rows: apply / revert / control against a fake page', () => {
     expect(fp.handles['acDebug.doorwayCull']).toBe('null');
     expect(fp.handles['acDebug.doorwayPlanes']).toBe('null');
     expect(fp.handles['acgl2.backdropClip']).toBe('true');
+    expect(fp.handles['acDebug.closedDoorGate']).toBe('null');
     await f.run(row('doorway.cull.off').apply);
     expect((await f.run<{ handles: Record<string, string> }>(fingerprintTask())).handles['acDebug.doorwayCull']).toBe('false');
+    await f.run(row('doorway.doorclose.off').apply);
+    expect((await f.run<{ handles: Record<string, string> }>(fingerprintTask())).handles['acDebug.closedDoorGate']).toBe('false');
   });
 });
 
