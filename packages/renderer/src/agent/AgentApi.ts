@@ -14547,7 +14547,7 @@ export class AgentApi {
   /**
    * The walking length in metres from where you stand to each landblock-local point (`cell`, `x`, `y`, `z`), along the doorway route walk_to plans (host.route, with
    * the fall and leap limits of this body). Null for a point in another landblock, with no doorway
-   * route on a part-loaded graph, with both ends on the landscape (a straight walk) or on a host with no cell graph. ROUTE_UNREACHABLE (-1): both ends are rooms of one landblock, the graph is whole and no route joins them. The playtest executor ranks baked spawns by it (tools/playtest/spawn-walk.ts).
+   * route on a part-loaded graph, with both ends on the landscape (a straight walk) or on a host with no cell graph. ROUTE_UNREACHABLE (-1): both ends are rooms of one landblock, the graph is whole and no route this body can take joins them (none at all, or one that needs a drop or leap its health or kit cannot make). The playtest executor ranks baked spawns by it (tools/playtest/spawn-walk.ts).
    */
   routeLengths(points: ReadonlyArray<{ cell: number; x: number; y: number; z: number }>): Array<number | null> {
     const s = this.me()?.s ?? null;
@@ -17083,7 +17083,7 @@ export class AgentApi {
       // walk keeps clear of monsters near the way (avoid_monsters=false walks straight).
       // drop=true reaches the walk: the surface's own option list left it out, so `walk_to … stay_with=… drop=true` stopped
       // at the edge with the same "stay_with doesn't go down without them" (Bulwark, Mountain Keep, 2026-10-17 07:50:34Z).
-      walkTo: (t: number | string, o?: { within?: number; timeoutMs?: number; flee?: boolean; stayWith?: string; stayWithin?: number; stopOnAggro?: boolean | null; avoidMonsters?: boolean | null; line?: boolean; drop?: boolean }) => this.walkTo(t, { ...(o ? { within: o.within, timeoutMs: o.timeoutMs, flee: o.flee, stayWith: o.stayWith, stayWithin: o.stayWithin, ...(o.line ? { line: true } : {}), ...(o.drop ? { drop: true } : {}) } : {}), onAwayKeepGoing: true, stopOnAggro: o?.stopOnAggro !== false, ...(o?.stopOnAggro === false ? { walkThroughHits: true } : {}), avoidMonsters: o?.avoidMonsters !== false }),
+      walkTo: (t: number | string, o?: { within?: number; timeoutMs?: number; z?: number; flee?: boolean; stayWith?: string; stayWithin?: number; stopOnAggro?: boolean | null; avoidMonsters?: boolean | null; line?: boolean; drop?: boolean }) => this.walkTo(t, { ...(o ? { within: o.within, timeoutMs: o.timeoutMs, flee: o.flee, stayWith: o.stayWith, stayWithin: o.stayWithin, ...(typeof o.z === 'number' && Number.isFinite(o.z) ? { z: o.z } : {}), ...(o.line ? { line: true } : {}), ...(o.drop ? { drop: true } : {}) } : {}), onAwayKeepGoing: true, stopOnAggro: o?.stopOnAggro !== false, ...(o?.stopOnAggro === false ? { walkThroughHits: true } : {}), avoidMonsters: o?.avoidMonsters !== false }),
       follow: (t: TargetArg, o?: { within?: number | null; durationMs?: number | null; flee?: boolean | null; stopOnAggro?: boolean | null }) => this.follow(t, { ...(o?.within != null ? { within: o.within } : {}), ...(o?.durationMs != null ? { durationMs: o.durationMs } : {}), ...(o?.flee ? { flee: true } : {}), stopOnAggro: o?.stopOnAggro !== false, ...(o?.stopOnAggro === false ? { walkThroughHits: true } : {}) }),
       turn: (t: number | string) => this.turn(t),
       move: (d: string, s?: number) => this.move(d, s),
