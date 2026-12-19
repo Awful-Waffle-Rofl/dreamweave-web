@@ -26,8 +26,9 @@
  *                      `--doorway-flood` is the default and is accepted so old command lines keep working. The two occlusion rules (doorclose, doorwayquery) are not modeled here:
  *                      rule 2 needs a GPU occlusion query and rule 1 the live door state (ServerObjectManager.collectDoors), so the census baseline is the default as far as Node can run it.
  *                      With --calibrate the flood defaults OFF (the committed live recording predates the default); pass --doorway-flood to compare a recording of a flood-on page.
- *   --no-doorway-planes  run with the doorway planes stage OFF (dreamweave/world/portalViews.ts, mirrored in tools/lib/draw-census/frame.ts: on by default in the DreamWeave edition since PR #312, so the
- *                      census runs it unless told otherwise; with --calibrate it defaults off, the committed recording predating the default; `--doorway-planes` turns it on there).
+ *   --no-doorway-planes  run with the doorway planes stage OFF (dreamweave/world/portalViews.ts, mirrored in tools/lib/draw-census/frame.ts). The census mirrors the PR #312 configuration, planes ON, so its committed baselines keep matching;
+ *                      the shipped DreamWeave page has the planes stage OFF since 2026-12-19, so `--no-doorway-planes` is the run that matches the shipped page (with --calibrate it defaults off, the committed recording predating
+ *                      the stage; `--doorway-planes` turns it on there).
  *                      Counts differ from the baseline by design: it excludes --check and --update-baseline (exit 2)
  *   --no-far-interior  run with the far-interior rule OFF (dreamweave/world/farBuildingInterior.ts, mirrored in tools/lib/draw-census/frame.ts: on by default in the DreamWeave edition, so the
  *                      census runs it unless told otherwise; with --calibrate it defaults off, the committed recording predating the rule; `--far-interior` turns it on there). Counts differ from
@@ -328,7 +329,7 @@ async function run(args: Args, log: (...a: unknown[]) => void): Promise<number> 
   censusAcgl2 = args.acgl2;
   // An unset flood follows the edition's default (on); a calibration run defaults it off, the committed recording being of a page that predates the default.
   censusDoorwayFlood = args.doorwayFlood ?? !args.calibrate;
-  // The doorway planes stage runs by default (dreamweave/world/portalViews.ts); a calibration run defaults it off, the committed recording being of a page that predates it.
+  // The census runs the planes stage by default (the PR #312 configuration its baselines were made with; the shipped page has it off since 2026-12-19, `--no-doorway-planes` matches that); a calibration run defaults it off, the committed recording being of a page that predates it.
   censusDoorwayPlanes = args.doorwayPlanes ?? !args.calibrate;
   // The far-interior rule runs by default (dreamweave/world/farBuildingInterior.ts); a calibration run defaults it off, the committed recording being of a page that predates it.
   censusFarInterior = args.farInterior ?? !args.calibrate;

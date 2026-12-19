@@ -58,6 +58,8 @@ describe('the doorway twin: heading verdicts and page tasks', () => {
     expect(judgeHeading(sample({ cmp: { on2VsOff2: 600 } }))).toMatchObject({ trusted: true, differs: true });
     expect(judgeHeading(sample({ cmp: { onVsOff: 100, onFloor: 40 } }))).toMatchObject({ trusted: true, differs: false }); // 100 <= 40 + 64
     expect(judgeHeading(sample({ cmp: { onVsOff: 105, onFloor: 40 } }))).toMatchObject({ trusted: true, differs: true });
+    expect(judgeHeading(sample({ cmp: { noPlanesVsOff: 600, offFloor: 5 } }))).toMatchObject({ trusted: true, differs: true }); // the shipped config (cull on, planes off) alone differs
+    expect(judgeHeading(sample({ cmp: { noPlanesVsOff: 20, offFloor: 5 } }))).toMatchObject({ trusted: true, differs: false });
     expect(judgeHeading(sample({ cmp: { onVsOff: 1 } }), 0)).toMatchObject({ differs: true }); // a stricter bar: any pixel
     const noisy = judgeHeading(sample({ cmp: { offFloor: 65 } }));
     expect(noisy.trusted).toBe(false); expect(noisy.why.join(' ')).toContain('offFloor');

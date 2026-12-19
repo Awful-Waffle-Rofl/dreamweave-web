@@ -1276,12 +1276,13 @@ export const CULL_METER: PageMeter = {
 };
 
 /** One cull row: `switchJs` is the page expression that reads the rule's state (an object with `on` and `override`) and `setJs(x)` the one that forces it. */
-function cullRuleOff(spec: { name: string; describe: string; getJs: string; setJs: (arg: string) => string; onOf: string; precheckJs: string; quantity: string; observeValueJs: string; expect: ControlExpect }): Ablation {
+function cullRuleOff(spec: { name: string; describe: string; baseParams?: Ablation['baseParams']; getJs: string; setJs: (arg: string) => string; onOf: string; precheckJs: string; quantity: string; observeValueJs: string; expect: ControlExpect }): Ablation {
   const K = JSON.stringify(spec.name);
   return {
     name: spec.name,
     addsWork: true,
     describe: spec.describe,
+    ...(spec.baseParams === undefined ? {} : { baseParams: spec.baseParams }),
     meter: CULL_METER,
     apply: `(async () => {
       ${spec.precheckJs}
@@ -1324,7 +1325,8 @@ const doorwayCullOff = cullRuleOff({
 
 const doorwayPlanesOff = cullRuleOff({
   name: 'doorway.planes.off',
-  describe: 'stands the planes stage of the doorway cull down (acDebug.setDoorwayPlanes(false)): the rectangle stages (union, flood) still run, the per-doorway frustum planes (PortalViews.addTriangle and the plane test per part) do not; the delta is the planes stage\'s net saving',
+  describe: 'stands the planes stage of the doorway cull down (acDebug.setDoorwayPlanes(false)): the rectangle stages (union, flood) still run, the per-doorway frustum planes (PortalViews.addTriangle and the plane test per part) do not. The planes stage is OFF by default since 2026-12-19, so the row opens the base arm with ?doorwayplanes=1 (the opt-in stage) and the delta is the saving of leaving it off (the shipped state)',
+  baseParams: [['doorwayplanes', '1']],
   getJs: `window.acDebug.setDoorwayPlanes()`, setJs: (a) => `window.acDebug.setDoorwayPlanes(${a})`, onOf: `cur.on`, precheckJs: DOORWAY_PRECHECK,
   quantity: 'planes-stage openings held per frame (DoorwayCull.stats.planesOpenings)', observeValueJs: `((${ACGL2_WORLD}).doorway ? (${ACGL2_WORLD}).doorway.stats.planesOpenings : 0)`, expect: { kind: 'zero' },
 });
