@@ -245,7 +245,7 @@ describe('AgentApi.loot: the opening Use and its phases', () => {
       const { TOOL_CALLER } = await import('../tools/ac-agent/tools.ts');
       await TOOL_CALLER.run(caller, () => TOOL_BY_NAME.get('ac_loot')!.run({ target: '#80000070', match: 'x', max: 1 }));
       await TOOL_CALLER.run(caller, () => TOOL_BY_NAME.get('ac_loot')!.run({ target: '#80000070', match: 'x' }));
-      expect(seen[0]).toEqual([0x80000070, 'x', 1]);
+      expect(seen[0]).toEqual([0x80000070, 'x', { max: 1 }]);
       expect(seen[1]).toEqual([0x80000070, 'x']);
     });
   });

@@ -43,7 +43,7 @@ export type CorpseListingPlan<T extends ListedItem> =
 
 /**
  * Decide the listing. Returns `wait` only while (a) some item's name is unresolved and (b) the outcome could still change
- * with it: with a name filter, when no item matches yet; with a per-item rule, always (the rule reads each name).
+ * with it: with a name filter or a per-item rule, always (a missing name may be a match, or the rule reads each name).
  * Without either (no filter, no rule) the names only label the report, so nothing waits. A listing whose names are all
  * resolved, and an empty one, is decided on the first call.
  */
@@ -52,10 +52,13 @@ export function planCorpseListing<T extends ListedItem>(items: readonly T[], fil
   const missing = items.filter((i) => isUnresolvedItemName(i.name)).length;
   // A name filter can only be tested against a name; with none it keeps every item (the names then only label the report).
   const matching = filter.re ? items.filter((i) => !isUnresolvedItemName(i.name) && filter.re!.test(i.name)) : items.slice();
-  const needsNames = missing > 0 && (filter.decide || (filter.re !== null && matching.length === 0));
-  if (!needsNames) return matching.length ? { kind: 'take', queue: matching, unnamed: missing } : { kind: 'none', unnamed: missing };
+  // With a filter or a rule, a missing name may still turn out to be a match (a Gold Key behind a Key), so all of them are waited for, not
+  // only the first match. `unnamed` counts what the loot leaves behind for want of a name: nothing when it needs none.
+  const needsNames = missing > 0 && (filter.decide || filter.re !== null);
+  const leftBehind = filter.decide || filter.re !== null ? missing : 0;
+  if (!needsNames) return matching.length ? { kind: 'take', queue: matching, unnamed: leftBehind } : { kind: 'none', unnamed: leftBehind };
   if (state.now - state.since < LOOT_NAME_WAIT_MS) return { kind: 'wait' };
   // The cap passed. What has a name goes on (a rule never sees "???"); with nothing nameable to take the loot says so.
   const ready = matching.filter((i) => !isUnresolvedItemName(i.name));
-  return ready.length ? { kind: 'take', queue: ready, unnamed: missing } : { kind: 'unnamed', unnamed: missing };
+  return ready.length ? { kind: 'take', queue: ready, unnamed: leftBehind } : { kind: 'unnamed', unnamed: leftBehind };
 }

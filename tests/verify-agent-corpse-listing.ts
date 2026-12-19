@@ -9,6 +9,7 @@ import { isUnresolvedItemName } from '../packages/renderer/src/world/OpenContain
 
 const item = (guid: number, name: string): ListedItem => ({ guid, name });
 const KEY = /^Key$/i;
+const KEY_ANY = /Key/i;
 const filter = (re: RegExp | null, decide = false) => ({ re, decide });
 
 describe('isUnresolvedItemName', () => {
@@ -47,15 +48,23 @@ describe('planCorpseListing: the name filter path', () => {
     expect(planCorpseListing([], filter(null, true), { now: 0, since: 0 })).toEqual({ kind: 'none', unnamed: 0 });
   });
 
-  it('does not wait for the missing names when a name already matches (the outcome cannot become "nothing")', () => {
-    const plan = planCorpseListing([item(1, 'Key'), item(2, '???')], filter(KEY), { now: 0, since: 0 });
-    expect(plan).toMatchObject({ kind: 'take', unnamed: 1 });
-    expect(plan.kind === 'take' && plan.queue.map((i) => i.guid)).toEqual([1]);
+  it('waits for every name when a filter is set, even with one match already: a later name can be another match (Key, then Gold Key)', () => {
+    const t0 = 0;
+    expect(planCorpseListing([item(1, 'Key'), item(2, '???')], filter(KEY_ANY), { now: t0 + 500, since: t0 }).kind).toBe('wait');
+    const landed = planCorpseListing([item(1, 'Key'), item(2, 'Gold Key')], filter(KEY_ANY), { now: t0 + 500, since: t0 });
+    expect(landed).toMatchObject({ kind: 'take', unnamed: 0 });
+    expect(landed.kind === 'take' && landed.queue.map((i) => i.guid)).toEqual([1, 2]);
+    // The cap passed with one name still missing: the named match goes on, and the one left behind is counted.
+    const capped = planCorpseListing([item(1, 'Key'), item(2, '???')], filter(KEY_ANY), { now: t0 + LOOT_NAME_WAIT_MS, since: t0 });
+    expect(capped).toMatchObject({ kind: 'take', unnamed: 1 });
+    expect(capped.kind === 'take' && capped.queue.map((i) => i.guid)).toEqual([1]);
   });
 
   it('without a filter every item is taken at once, unnamed or not (the names only label the report)', () => {
     const plan = planCorpseListing([item(1, '???'), item(2, 'Pea')], filter(null), { now: 0, since: 0 });
     expect(plan.kind === 'take' && plan.queue.map((i) => i.guid)).toEqual([1, 2]);
+    // Nothing was left behind for want of a name, so nothing is counted as unnamed.
+    expect(plan).toMatchObject({ unnamed: 0 });
   });
 });
 

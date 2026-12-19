@@ -1368,6 +1368,9 @@ export function lootCallOptions(o: LootCallArg): Pick<LootOptions, 'max' | 'expe
   };
 }
 
+/** The `left` entry loot writes for the items it could not name before its cap (AgentApi.loot). */
+const UNNAMED_LEFT = /^\d+ item\(s\) with no name yet$/;
+
 export interface ObserveOptions {
   radius?: number; max?: number; filter?: string;
   /** Examine the nearest monsters with no known level (the player's ac_observe / ac_look; routines don't). */
@@ -16497,6 +16500,8 @@ export class AgentApi {
     let listedAt: number | null = null;
     let expectStage: 'off' | 'closing' | 'reopened' = 'off';
     let expectAt = 0;
+    /** When the expectItem close first found the client busy (the close waits for it, LOOT_CLOSE_BUSY_MS at most). */
+    let expectBusyAt: number | null = null;
     let listedCount = 0;
     let unnamedCount = 0;
     // Items still to try, and the one whose answer we're waiting for.
@@ -16622,9 +16627,13 @@ export class AgentApi {
           listedCount = oc.items.length;
           unnamedCount = plan.unnamed;
           listedAt = null;
-          if (plan.kind === 'none' && opts.expectItem && expectStage === 'off' && !takenItems.length) {
-            // A sure drop is missing: shut the container (a Use of one you view closes it), then Use it again once.
-            this.trace(`loot: ${name} lists ${oc.items.length ? 'nothing matching' : 'nothing'} but an item was expected; closing and opening it again`);
+          if ((plan.kind === 'none' || plan.kind === 'unnamed') && opts.expectItem && expectStage === 'off' && !takenItems.length) {
+            // A sure drop is missing (or its name never came): shut the container (a Use of one you view closes it), then Use it again once.
+            // The close goes out when the client is free, as the finishing close does (a Use sent while a request is unanswered is swallowed:
+            // LOOT_CLOSE_BUSY_MS at most).
+            expectBusyAt ??= now;
+            if (this.host.busy() && now - expectBusyAt < AgentApi.LOOT_CLOSE_BUSY_MS) return null;
+            this.trace(`loot: ${name} lists ${plan.kind === 'unnamed' ? 'items with no name' : oc.items.length ? 'nothing matching' : 'nothing'} but an item was expected; closing and opening it again`);
             this.host.use(guid);
             expectStage = 'closing';
             expectAt = now;
@@ -16633,6 +16642,9 @@ export class AgentApi {
           // After a re-open, the ones it refused because it had closed get one more try.
           queue = (plan.kind === 'take' ? plan.queue : []).filter((i) => { const f = failed.get(i.guid); return !f || f.tries < itemTries; });
           for (const i of queue) failed.delete(i.guid);
+          // Items the loot could not name by the cap are left on the corpse, and the answer says so (the routine reads `unnamed` to try the corpse again).
+          for (let k = left.length - 1; k >= 0; k--) if (UNNAMED_LEFT.test(left[k]!)) left.splice(k, 1);
+          if (plan.kind === 'take' && plan.unnamed > 0) left.push(`${plan.unnamed} item(s) with no name yet`);
           if (!queue.length && !takenItems.length && !failed.size && !left.length) {
             if (plan.kind === 'unnamed') return finish({ ok: false, ...structure([]), message: `${name}: ${plan.unnamed} item(s) with no name yet` });
             return finish({ ok: true, ...structure([]), message: oc.items.length ? `${name}: nothing matching /${match}/ (${oc.items.length} items)` : `${name} is empty` });
