@@ -132,16 +132,25 @@ export class FakeHost implements AgentHost {
   appraisals = new Map<number, string>();
   /** Every appraise call, with whether it was quiet (the automation's own looks: no Examine window). */
   appraiseCalls: Array<{ guid: number; quiet: boolean }> = [];
-  appraise = (g: number, quiet?: boolean) => { this.appraised.push(g); this.appraisedAt.set(g, this.t); this.appraiseCalls.push({ guid: g, quiet: !!quiet }); };
+  appraise = (g: number, quiet?: boolean) => { this.appraised.push(g); this.stampAt(g); this.appraiseCalls.push({ guid: g, quiet: !!quiet }); };
   appraisal = (g: number) => (this.appraised.includes(g) ? this.appraisals.get(g) ?? null : null);
   /** Identify data by guid (int/float/… properties and spell names), shown once appraised. */
   appraisalDatas = new Map<number, { int: Record<number, number>; float: Record<number, number>; string: Record<number, string>; bool: Record<number, boolean>; did: Record<number, number>; spells: string[]; spellIds?: number[]; activeSpellIds?: number[]; maxVelocity?: number; at?: number }>();
-  /** When each guid was last appraised (host.t): the `at` a record without its own carries, as the page stamps an identify response. */
-  appraisedAt = new Map<number, number>();
+  /** Records whose `at` this harness stamped (a test that sets its own `at` keeps it). */
+  private stampedAt = new WeakSet<object>();
+  /**
+   * The record is returned AS STORED, with `at` (host.t, as the page stamps an identify response) written into it: callers compare records by identity to see a new answer
+   * (the examine waits in AgentApi), so a copy per call would read as a new answer every time. An `appraise` of the guid restamps a record this harness stamped.
+   */
+  private stampAt(g: number): void {
+    const d = this.appraisalDatas.get(g);
+    if (d && (d.at === undefined || this.stampedAt.has(d))) { d.at = this.t; this.stampedAt.add(d); }
+  }
   appraisalData = (g: number) => {
     if (!this.appraised.includes(g)) return null;
     const d = this.appraisalDatas.get(g);
-    return d ? (d.at !== undefined ? d : { ...d, at: this.appraisedAt.get(g) ?? this.t }) : null;
+    if (d && d.at === undefined) this.stampAt(g);
+    return d ?? null;
   };
   /** Palettes by id (0xRRGGBB entries); a missing one reads as not loaded yet. */
   palettes = new Map<number, number[]>();
