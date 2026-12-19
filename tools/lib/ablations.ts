@@ -1205,55 +1205,73 @@ const ACGL2_INSTANCE = `(() => { const a = window.__ac && window.__ac.acgl2; ret
 
 export const CULL_METER_NAME = 'cull-rules';
 /**
- * A whole-slice meter for the cull rows. Wraps the PROTOTYPES of World.cull, DoorwayCull.update (host side, once per outdoor frame), BackdropClip.prepare and, for the first calls of a
- * slice, DoorwayCull.cullSphere / cullBox (their arguments are kept and replayed at read time to price one judge call). Per game frame it reports: the time inside World.cull, the
- * counters of the cull (parts tested / drawn, list records, the doorway cull's tested / culled, the backdrop clip's bounded frames and parts / blocks it hid), the rule's own
- * time (the doorway update, the backdrop prepare) and the replayed per-call judge cost. Timer reads cost about 0.1 us each against a clock of 0.1 ms resolution: the means over a slice are the numbers, not a single frame.
- * The doorway prototype is remembered from the first slice that sees a live judge (the base arm: the ablated arm has none), so the ablated arm's wrappers are the same.
+ * The cull rows' meter. It measures NOTHING inside the timed slice: `install` only remembers the DoorwayCull prototype (a live judge exists only while the rule is on, so the
+ * first base slice records it) and wraps no method, so the frames the recorder times run the shipped code in both arms. All of the work is `read`, which the runner calls AFTER the
+ * frame recorder was read and while the slice's arm is still in force: it runs a short UNTIMED probe (PROBE_FRAMES game frames, the recorder is reset by the next slice) that
+ *   1. wraps the judge's cullSphere / cullBox for PROBE_SAMPLE_FRAMES frames to keep up to 96 argument sets, then unwraps them;
+ *   2. wraps World.cull, DoorwayCull.update and BackdropClip.prepare for the remaining frames and reads the cull counters after every cull;
+ *   3. unwraps everything and replays the kept judge calls in a hot loop to price one cullSphere / cullBox call (a lower bound: the loop is cache-hot).
+ * Reported per World.cull call (a game frame runs one, `cullCallsPerGameFrame` says so): the time inside World.cull, the cull counters, the rule's own time (the doorway update, the
+ * backdrop prepare) and the replayed per-call judge cost. The three per-frame wrappers of step 2 are in both arms, and the timer reads cost well under the clock's 0.1 ms resolution,
+ * so the means over the probe are the numbers, never one frame. Because the probe is not timed, the paired CPU and GPU deltas of the rows carry no meter overhead at all (review F1 of #785).
  */
+const PROBE_FRAMES = 60;
+const PROBE_SAMPLE_FRAMES = 3;
 export const CULL_METER: PageMeter = {
   name: CULL_METER_NAME,
   install: `(() => {
     const M = (window.__perfMeters ||= {}); if (M[${JSON.stringify(CULL_METER_NAME)}]) throw new Error('cull meter: already installed');
     const w = ${ACGL2_WORLD}; if (!w) throw new Error('cull meter: no acgl2 world (the page has no acgl2 instance)');
     const S = (window.__perfCullProto ||= {}); const dw0 = w.doorway; if (dw0) S.dw = Object.getPrototypeOf(dw0);
-    const f0 = window.__ac && window.__ac.framePhases && typeof window.__ac.framePhases.frames === 'number' ? window.__ac.framePhases.frames : 0;
-    const rec = { wraps: [], f0, t0: performance.now(), cullCalls: 0, cullMs: 0, partsTested: 0, partsDrawn: 0, records: 0, alphaRecords: 0, blocksDrawn: 0, dwTested: 0, dwCulled: 0, dwFrames: 0,
-      dwUpdates: 0, dwUpdateMs: 0, bdPrepares: 0, bdPrepareMs: 0, bdActive: 0, bdPartsTested: 0, bdPartsCulled: 0, bdBlocksTested: 0, bdBlocksCulled: 0, sph: [], box: [] };
-    const wrap = (proto, name, make) => { if (!proto || typeof proto[name] !== 'function') return; const own = Object.prototype.hasOwnProperty.call(proto, name); const orig = proto[name]; const fn = make(orig); proto[name] = fn; rec.wraps.push({ proto, name, own, orig, fn }); };
-    wrap(Object.getPrototypeOf(w), 'cull', (orig) => function () {
-      const t = performance.now(); try { return orig.apply(this, arguments); } finally {
-        rec.cullMs += performance.now() - t; rec.cullCalls++;
-        const st = this.stats; rec.partsTested += st.partsTested; rec.partsDrawn += st.partsDrawn; rec.records += st.records; rec.alphaRecords += st.alphaRecords; rec.blocksDrawn += st.blocksDrawn; rec.dwTested += st.doorwayTested; rec.dwCulled += st.doorwayCulled;
-        const b = this.backdrop; if (b && b.active) { rec.bdActive++; rec.bdPartsTested += b.stats.partsTested; rec.bdPartsCulled += b.stats.partsCulled; rec.bdBlocksTested += b.stats.blocksTested; rec.bdBlocksCulled += b.stats.blocksCulled; }
-        if (this.doorway) rec.dwFrames++;
-      }
-    });
-    wrap(S.dw, 'update', (orig) => function () { const t = performance.now(); try { return orig.apply(this, arguments); } finally { rec.dwUpdateMs += performance.now() - t; rec.dwUpdates++; } });
-    wrap(S.dw, 'cullSphere', (orig) => function (bk, cell, scope, b) { if (rec.sph.length < 96) rec.sph.push([bk, cell, scope, [b[0], b[1], b[2], b[3]]]); return orig.apply(this, arguments); });
-    wrap(S.dw, 'cullBox', (orig) => function (bk, cell, c) { if (rec.box.length < 96) rec.box.push([bk, cell, Array.from(c)]); return orig.apply(this, arguments); });
-    wrap(Object.getPrototypeOf(w.backdrop), 'prepare', (orig) => function () { const t = performance.now(); try { return orig.apply(this, arguments); } finally { rec.bdPrepareMs += performance.now() - t; rec.bdPrepares++; } });
-    M[${JSON.stringify(CULL_METER_NAME)}] = rec;
+    M[${JSON.stringify(CULL_METER_NAME)}] = { t0: performance.now() };
     return true;
   })()`,
-  read: `(() => {
-    const M = window.__perfMeters; const rec = M && M[${JSON.stringify(CULL_METER_NAME)}]; if (!rec) return null;
-    for (const x of rec.wraps.slice().reverse()) { if (x.proto[x.name] === x.fn) { if (x.own) x.proto[x.name] = x.orig; else delete x.proto[x.name]; } }
-    const w = ${ACGL2_WORLD}; const dw = w && w.doorway;
-    let sphereNs = 0, boxNs = 0, sphereN = 0, boxN = 0;
-    if (dw && dw.active) {
-      const K = 400;
-      const R = []; for (const s of rec.sph) R.push(s);
-      if (rec.sph.length) { const t = performance.now(); for (let k = 0; k < K; k++) for (const s of rec.sph) dw.cullSphere(s[0], s[1], s[2], s[3]); sphereNs = (performance.now() - t) * 1e6 / (K * rec.sph.length); sphereN = rec.sph.length; }
-      if (rec.box.length) { const t = performance.now(); for (let k = 0; k < K; k++) for (const s of rec.box) dw.cullBox(s[0], s[1], s[2]); boxNs = (performance.now() - t) * 1e6 / (K * rec.box.length); boxN = rec.box.length; }
-    }
-    const f1 = window.__ac && window.__ac.framePhases && typeof window.__ac.framePhases.frames === 'number' ? window.__ac.framePhases.frames : rec.f0;
-    const frames = Math.max(1, f1 - rec.f0); const c = Math.max(1, rec.cullCalls); const windowMs = performance.now() - rec.t0; delete M[${JSON.stringify(CULL_METER_NAME)}];
-    return { gameFrames: frames, cullCalls: rec.cullCalls, windowMs,
-      cullMsPerFrame: rec.cullMs / frames, partsTestedPerFrame: rec.partsTested / c, partsDrawnPerFrame: rec.partsDrawn / c, recordsPerFrame: (rec.records + rec.alphaRecords) / c, blocksDrawnPerFrame: rec.blocksDrawn / c,
-      doorwayFramesFrac: rec.dwFrames / c, doorwayTestedPerFrame: rec.dwTested / c, doorwayCulledPerFrame: rec.dwCulled / c, doorwayUpdateMsPerFrame: rec.dwUpdateMs / frames,
-      judgeSphereNsPerCall: sphereNs, judgeBoxNsPerCall: boxNs, judgeSamples: sphereN + boxN,
-      backdropActiveFrac: rec.bdActive / c, backdropPrepareMsPerFrame: rec.bdPrepareMs / frames, backdropPartsTestedPerFrame: rec.bdPartsTested / c, backdropPartsCulledPerFrame: rec.bdPartsCulled / c, backdropBlocksTestedPerFrame: rec.bdBlocksTested / c, backdropBlocksCulledPerFrame: rec.bdBlocksCulled / c };
+  read: `(async () => {
+    const M = window.__perfMeters; const mark = M && M[${JSON.stringify(CULL_METER_NAME)}]; if (!mark) return null;
+    delete M[${JSON.stringify(CULL_METER_NAME)}];
+    const w = ${ACGL2_WORLD}; if (!w) return null;
+    const S = (window.__perfCullProto ||= {}); const dw0 = w.doorway; if (dw0) S.dw = Object.getPrototypeOf(dw0);
+    const wraps = [];
+    const wrap = (proto, name, make) => { if (!proto || typeof proto[name] !== 'function') return null; const own = Object.prototype.hasOwnProperty.call(proto, name); const orig = proto[name]; const fn = make(orig); proto[name] = fn; const e = { proto, name, own, orig, fn }; wraps.push(e); return e; };
+    const unwrap = (e) => { if (!e) return; if (e.proto[e.name] === e.fn) { if (e.own) e.proto[e.name] = e.orig; else delete e.proto[e.name]; } };
+    const frame = () => new Promise((res) => requestAnimationFrame(() => res()));
+    const sph = [], box = [];
+    try {
+      // 1. the judge's arguments, for the first frames only (the wrappers are gone before anything is timed)
+      const ws = wrap(S.dw, 'cullSphere', (orig) => function (bk, cell, scope, b) { if (sph.length < 96) sph.push([bk, cell, scope, [b[0], b[1], b[2], b[3]]]); return orig.apply(this, arguments); });
+      const wb = wrap(S.dw, 'cullBox', (orig) => function (bk, cell, c) { if (box.length < 96) box.push([bk, cell, Array.from(c)]); return orig.apply(this, arguments); });
+      for (let i = 0; i < ${PROBE_SAMPLE_FRAMES}; i++) await frame();
+      unwrap(wb); unwrap(ws);
+      // 2. the per-cull wrappers
+      const rec = { calls: 0, cullMs: 0, partsTested: 0, partsDrawn: 0, records: 0, alphaRecords: 0, blocksDrawn: 0, dwTested: 0, dwCulled: 0, dwFrames: 0, dwUpdates: 0, dwUpdateMs: 0, bdPrepares: 0, bdPrepareMs: 0, bdActive: 0, bdPartsTested: 0, bdPartsCulled: 0, bdBlocksTested: 0, bdBlocksCulled: 0 };
+      wrap(Object.getPrototypeOf(w), 'cull', (orig) => function () {
+        const t = performance.now(); try { return orig.apply(this, arguments); } finally {
+          rec.cullMs += performance.now() - t; rec.calls++;
+          const st = this.stats; rec.partsTested += st.partsTested; rec.partsDrawn += st.partsDrawn; rec.records += st.records; rec.alphaRecords += st.alphaRecords; rec.blocksDrawn += st.blocksDrawn; rec.dwTested += st.doorwayTested; rec.dwCulled += st.doorwayCulled;
+          const b = this.backdrop; if (b && b.active) { rec.bdActive++; rec.bdPartsTested += b.stats.partsTested; rec.bdPartsCulled += b.stats.partsCulled; rec.bdBlocksTested += b.stats.blocksTested; rec.bdBlocksCulled += b.stats.blocksCulled; }
+          if (this.doorway) rec.dwFrames++;
+        }
+      });
+      wrap(S.dw, 'update', (orig) => function () { const t = performance.now(); try { return orig.apply(this, arguments); } finally { rec.dwUpdateMs += performance.now() - t; rec.dwUpdates++; } });
+      wrap(Object.getPrototypeOf(w.backdrop), 'prepare', (orig) => function () { const t = performance.now(); try { return orig.apply(this, arguments); } finally { rec.bdPrepareMs += performance.now() - t; rec.bdPrepares++; } });
+      const f0 = window.__ac && window.__ac.framePhases && typeof window.__ac.framePhases.frames === 'number' ? window.__ac.framePhases.frames : 0;
+      for (let i = 0; i < ${PROBE_FRAMES - PROBE_SAMPLE_FRAMES}; i++) await frame();
+      const f1 = window.__ac && window.__ac.framePhases && typeof window.__ac.framePhases.frames === 'number' ? window.__ac.framePhases.frames : f0;
+      // 3. nothing wrapped any more: price the judge on the kept calls
+      for (const e of wraps.slice().reverse()) unwrap(e);
+      const dw = w.doorway; let sphereNs = 0, boxNs = 0;
+      if (dw && dw.active) {
+        const K = 400;
+        if (sph.length) { const t = performance.now(); for (let k = 0; k < K; k++) for (const s of sph) dw.cullSphere(s[0], s[1], s[2], s[3]); sphereNs = (performance.now() - t) * 1e6 / (K * sph.length); }
+        if (box.length) { const t = performance.now(); for (let k = 0; k < K; k++) for (const s of box) dw.cullBox(s[0], s[1], s[2]); boxNs = (performance.now() - t) * 1e6 / (K * box.length); }
+      }
+      const c = Math.max(1, rec.calls), games = Math.max(1, f1 - f0);
+      return { probeFrames: ${PROBE_FRAMES - PROBE_SAMPLE_FRAMES}, cullCalls: rec.calls, cullCallsPerGameFrame: rec.calls / games,
+        cullMs: rec.cullMs / c, partsTested: rec.partsTested / c, partsDrawn: rec.partsDrawn / c, records: (rec.records + rec.alphaRecords) / c, blocksDrawn: rec.blocksDrawn / c,
+        doorwayFramesFrac: rec.dwFrames / c, doorwayTested: rec.dwTested / c, doorwayCulled: rec.dwCulled / c, doorwayUpdateMs: rec.dwUpdateMs / c,
+        judgeSphereNsPerCall: sphereNs, judgeBoxNsPerCall: boxNs, judgeSamples: sph.length + box.length,
+        backdropActiveFrac: rec.bdActive / c, backdropPrepareMs: rec.bdPrepareMs / c, backdropPartsTested: rec.bdPartsTested / c, backdropPartsCulled: rec.bdPartsCulled / c, backdropBlocksTested: rec.bdBlocksTested / c, backdropBlocksCulled: rec.bdBlocksCulled / c };
+    } finally { for (const e of wraps.slice().reverse()) unwrap(e); }
   })()`,
 };
 
@@ -1269,10 +1287,10 @@ function cullRuleOff(spec: { name: string; describe: string; getJs: string; setJ
       ${spec.precheckJs}
       const S = (window.__perfAbl ||= {}); if (S[${K}]) { ${spec.setJs('false')}; return { already: true, touched: [] }; }
       const cur = (${spec.getJs});
-      if (!(${spec.onOf})) throw new Error(${K} + ': the rule is already off in the base arm, so the row would measure nothing');
+      // A rule found off is NOT an error: the row still applies, its control reads 0 in the base arm and refuses it as vacuous (data, and the other rows of the session go on).
       S[${K}] = { was: cur.override === undefined ? null : cur.override };
       ${spec.setJs('false')};
-      return { was: S[${K}].was, wasOn: true, touched: [] };
+      return { was: S[${K}].was, wasOn: !!(${spec.onOf}), touched: [] };
     })()`,
     revert: `(() => {
       const S = window.__perfAbl; const rec = S && S[${K}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
@@ -1322,9 +1340,9 @@ const backdropClipOff = ((): Ablation => {
     apply: `(() => {
       ${BACKDROP_PRECHECK}
       const i = (${ACGL2_INSTANCE}); const S = (window.__perfAbl ||= {}); if (S[${K}]) { i.setBackdropClip(false); return { already: true, touched: [] }; }
-      if (!i.world.backdrop.enabled) throw new Error(${K} + ': the backdrop clip is already off in the base arm');
-      S[${K}] = { was: true }; i.setBackdropClip(false);
-      return { was: true, touched: [] };
+      const was = i.world.backdrop.enabled === true; // found state, restored by revert; found off: the control reads 0 in base and the row is refused as vacuous
+      S[${K}] = { was }; i.setBackdropClip(false);
+      return { was, wasOn: was, touched: [] };
     })()`,
     revert: `(() => {
       const S = window.__perfAbl; const rec = S && S[${K}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
