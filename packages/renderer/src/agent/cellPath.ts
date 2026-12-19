@@ -231,6 +231,9 @@ export interface CellGraphOptions { landHeightTable?: ArrayLike<number> }
 /** The human body (Setup 0x02000001): how high it steps up (StepUpHeight, 0.6 m in the end-of-retail DAT). */
 const HUMAN_SETUP = 0x02000001;
 
+/** Whether the graph holds every door of its landblock: only a graph marked incomplete (a streamed read that missed) does not. A hand-built graph (no flag) is whole. */
+export const graphIsWhole = (g: CellGraph): boolean => g.complete !== false;
+
 /** Read every EnvCell of `landblock` (0xXXYY0000) and its doors. */
 export function loadCellGraph(cellDat: DatDatabase, portalDat: DatDatabase, landblock: number, opts: CellGraphOptions = {}): CellGraph {
   const lb = (landblock & 0xFFFF0000) >>> 0;
@@ -249,7 +252,8 @@ export function loadCellGraph(cellDat: DatDatabase, portalDat: DatDatabase, land
   for (let n = 0x0100; n <= last; n++) {
     const id = (lb | n) >>> 0;
     const data = cellDat.getFileData(id);
-    if (!data) { if (info || n === 0x0100) complete = false; if (info) continue; break; } // none at all may be a bundle still in flight
+    // none at all may be a bundle still in flight. Without the LandblockInfo (it streams in on its own) a gap is no proof of the end: the cells past it may be in flight.
+    if (!data) { if (info || n === 0x0100) complete = false; if (info) continue; if (n > 0x0100) complete = false; break; }
     const cell = new EnvCell(new DatReader(data));
     if (!envs.has(cell.environmentId)) {
       const e = portalDat.getFileData(cell.environmentId);

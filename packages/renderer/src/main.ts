@@ -250,7 +250,7 @@ let agentMeleeSentTap: ((height: string) => void) | null = null;
 let agentWeenieErrorTap: ((code: number) => void) | null = null;
 import { examineText } from './agent/examineText.js';
 import { EMOTE_INPUT_ACTION_MOTIONS, resolvePress, dispatchKeyPress } from './input/KeybindActionLookup.js';
-import { cellIdRange, cellStandPoint, floorsAt, findRouteViaOutside, loadCellGraph, routeBarrier, routeCutOff, type CellGraph } from './agent/cellPath.js';
+import { cellIdRange, cellStandPoint, floorsAt, findRouteViaOutside, graphIsWhole, loadCellGraph, routeBarrier, routeCutOff, type CellGraph } from './agent/cellPath.js';
 import { RoutineSync } from './agent/RoutineSync.js';
 import { isAutomationCommand } from './ui/automation/AutomationPanel.js';
 import { bridgeConnectApi } from './launcher/ConnectScreen.js';
@@ -19731,6 +19731,7 @@ async function main() {
           ({ accept: cb.onAcceptTrade, decline: cb.onDeclineTrade, reset: cb.onResetTrade, close: cb.onCloseTrade })[action]?.();
           return true;
         },
+        cellGraphComplete: (cell) => graphIsWhole(agentCellGraph(cell)),
         route: apSpans.wrap<Parameters<AgentHost['route']>, ReturnType<AgentHost['route']>>('ap:route', (fromCell, from, toCell, to, opts) => findRouteViaOutside(agentCellGraph(fromCell), fromCell, from, toCell, to, opts)),
         // What floorless cell (a rift, a shaft) stands between two rooms no doorway route joins: the walk's answer names it.
         routeBarrier: (fromCell, toCell, opts) => routeBarrier(agentCellGraph(fromCell), fromCell, toCell, opts),
@@ -20317,6 +20318,8 @@ async function main() {
           modal: () => gameUI.openBlockingWindow(),
           emit: (text) => agentApi.push('dialog', text),
         }, DW_AGENT_BUILD);
+        // The server's Thread zone as the feed holds it ('unknown' until the arrival's update after every portal): the playtest executor waits for it before a baked walk.
+        agentSurface.dwZoneState = () => threadZoneFeed.state;
         if (dialogPolicy) {
           agentSurface.dwDialogPolicy = (rules: DialogRule[]) => { try { return dialogPolicy.setRules(rules); } catch (e) { return { ok: false, message: (e as Error).message }; } };
           agentSurface.dwPopupSweep = () => dialogPolicy.sweep();
@@ -20330,6 +20333,7 @@ async function main() {
         const agentAutoplay = guardAgentAutoplay(() => makeAgentAutoplay({
           controller: () => autoPlay,
           threadState: () => threadZoneFeed.state,
+          resubscribe: () => threadZoneFeed.resubscribe(),
           events: agentApi,
           log: (t) => console.log(`[AC:Agent] ${t}`),
           trace: (t) => console.log(`[AC:Agent] ${t}`),
