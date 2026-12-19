@@ -51,6 +51,8 @@ export interface AgentPort {
    * baked spawn (spawn-walk.ts), the server's navto is used.
    */
   bodyAt?(): Promise<LeverPoint | null>;
+  /** The monsters and NPCs the page sees around the body now (observe's `nearby`: name, kind, and `dying`), or an empty list. Optional: absent, a baked walk keeps the spawn's own wcid. */
+  creaturesNear?(): Promise<Array<{ name: string; kind: string; dying?: boolean }>>;
   /** The walking route's length in metres from the body to each point along the cell graph (the page's `routeLengths`), null for one it cannot measure. Optional: absent, spawns are ranked by straight distance. */
   routeLengths?(points: readonly LeverPoint[]): Promise<Array<number | null>>;
   doorOpen?(guid: number): Promise<boolean | null>;

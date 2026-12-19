@@ -20,6 +20,12 @@ import type { PlaybookSpawn, SpawnMap } from './playbook.ts';
 export const OUTDOOR_REACH_M = 192;
 /** At most this many of the nearest-by-straight-line spawns have their route measured; the measure is a graph search per spawn. */
 export const MAX_ROUTE_MEASURED = 12;
+/**
+ * A spawn with no measured route (a landscape pair, or no doorway route) is walked as a straight line with only local avoidance, so one this far above or below the body
+ * (another storey, a ledge, a balcony) is left to the server's route. 6 m is one storey (the academy-style lofts stand 6.8 m over their hall) less a margin: a gentle slope
+ * over a landblock's width (6 m in 192 m is under 2 degrees) still passes.
+ */
+export const UNMEASURED_DZ_M = 6;
 /** A spawn is walked to within this many metres (the same reach as ac_walk_to's default for a creature). */
 export const SPAWN_WITHIN_M = 3;
 
@@ -108,3 +114,6 @@ export function spawnWalkNote(c: SpawnCandidate): string {
   const cell = `0x${(c.point.cell >>> 0).toString(16).toUpperCase().padStart(8, '0')}`;
   return `walked to baked spawn ${c.wcid} at ${cell} (${c.routeM !== null ? `${c.routeM.toFixed(1)} m by route` : `${c.straightM.toFixed(1)} m straight`})`;
 }
+
+/** Whether the walk to `c` may go ahead: it has a measured route, or its height is within UNMEASURED_DZ_M of the body's. */
+export const walkableUnmeasured = (body: CellPoint, c: SpawnCandidate): boolean => c.routeM !== null || Math.abs(c.point.z - body.z) <= UNMEASURED_DZ_M;

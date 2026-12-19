@@ -40,7 +40,7 @@ import { consoleText, recordsText, traceText, type PageEvidence } from './eviden
 import { StrictGate, StrictViolation } from './strict.ts';
 import { doorText, openLeverDoor, type LeverEnv } from './lever-doors.ts';
 import type { LeverDoorMap, SpawnMap } from './playbook.ts';
-import { MAX_ROUTE_MEASURED, navtoNpcWcids, rankByRoute, realmAllowsSpawnWalk, SPAWN_WITHIN_M, spawnsInArea, spawnWalkNote } from './spawn-walk.ts';
+import { MAX_ROUTE_MEASURED, navtoNpcWcids, rankByRoute, realmAllowsSpawnWalk, SPAWN_WITHIN_M, spawnsInArea, spawnWalkNote, UNMEASURED_DZ_M, walkableUnmeasured } from './spawn-walk.ts';
 import type { WalkStopReason } from '../../packages/renderer/src/agent/types.ts';
 import { corpseName, CORPSE_GRACE_MS, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_OFF_RETRY_MS, FIGHT_POLL_MS, FIGHT_SCENE_WAIT_MS, FIGHT_STATUS_MS, FIGHT_STUCK_MS, FightProgress, itemMatch, KillTally, LOOT_ATTEMPTS, sameName, type KitItem } from './fight.ts';
 import type { Classification, FailureInfo, GuideRecord, GuideResult, PickupTrace, Report, StampDiffEntry, StepRecord, TravelTrace } from './report.ts';
@@ -146,6 +146,10 @@ const STRICT_LOCATE_POLL_MS = 3000;
 const NAVTO_REPLY_MS = 30_000;
 /** The longest one walk to a baked spawn may run (ms): the daemon answers an acting call after 240 s, so the walk stays under it. */
 const BAKED_WALK_MAX_MS = 200_000;
+/** The longest a walk to a spawn with no measured route may run (ms): a naive straight walk that is going to stall does so within a minute, and the server's route is then still in time. */
+const UNMEASURED_WALK_MS = 60_000;
+/** How many ranked spawns a baked walk tries (the next-ranked once) before the server's navto runs. */
+const BAKED_TRIES = 2;
 
 /** Seconds a guide's budget grows by for each `travel` action in its steps (a route can take minutes), and the ceiling that growth stops at. */
 export const TRAVEL_BUDGET_S = 600;
@@ -755,29 +759,66 @@ class Attempt implements AttemptApi {
         if (DAEMON_LOSS.test(e instanceof Error ? e.message : String(e))) throw new AbortBatch('env', `lost the agent daemon or page: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
       }
     }
-    const best = rankByRoute(near, routes)[0];
-    const cell = `0x${best.point.cell.toString(16).toUpperCase().padStart(8, '0')}`;
-    for (;;) {
-      const r = await this.fallibleAgentCall(() => ag.walkToPoint!(best.point, SPAWN_WITHIN_M, Math.min(a.timeoutMs, BAKED_WALK_MAX_MS)));
-      if (r.ok) {
-        // The pick is the client's own now: a fight or writer with several candidates reads it where it would read the navto reply's wcid=.
-        this.navtoWcid = best.wcid;
-        const known = this.o.weenieName?.(best.wcid);
-        if (!this.names.has(String(best.wcid)) && known) this.names.set(String(best.wcid), known);
-        (rec.travel ??= []).push({ outcome: 'arrived', reason: null, fallbackUsed: false, elapsedMs: this.now() - t0 });
-        this.note(rec, spawnWalkNote(best));
-        this.note(rec, `${describeAction(a)} => arrived: baked spawn walk: ${r.text.slice(0, 120)}`);
-        return true;
+    // A spawn with no measured route (a landscape pair, or no doorway route) is a naive straight walk: one on another floor or ledge is left out (spawn-walk.ts UNMEASURED_DZ_M).
+    const ranked = rankByRoute(near, routes).filter((c) => walkableUnmeasured(body, c));
+    if (ranked.length === 0) return server(`the nearby baked spawns have no measured route and stand more than ${UNMEASURED_DZ_M} m above or below the body`);
+    const failures: string[] = [];
+    for (const best of ranked.slice(0, BAKED_TRIES)) {
+      const cell = `0x${best.point.cell.toString(16).toUpperCase().padStart(8, '0')}`;
+      const walkMs = Math.min(a.timeoutMs, best.routeM !== null ? BAKED_WALK_MAX_MS : UNMEASURED_WALK_MS);
+      const tTry = this.now();
+      for (;;) {
+        const r = await this.fallibleAgentCall(() => ag.walkToPoint!(best.point, SPAWN_WITHIN_M, walkMs));
+        if (r.ok) {
+          // The pick is the client's own now: a fight or writer with several candidates reads it where it would read the navto reply's wcid=. Spawns of several listed wcids
+          // can share a spot (a generator's slot), so the wcid is the one actually in view there, the spawn's own only when none is.
+          const wcid = await this.wcidInView(ranked.map((c) => c.wcid), best.wcid, rec);
+          this.navtoWcid = wcid;
+          const known = this.o.weenieName?.(wcid);
+          if (!this.names.has(String(wcid)) && known) this.names.set(String(wcid), known);
+          (rec.travel ??= []).push({ outcome: 'arrived', reason: null, fallbackUsed: false, elapsedMs: this.now() - t0 });
+          this.note(rec, spawnWalkNote(best));
+          this.note(rec, `${describeAction(a)} => arrived: baked spawn walk: ${r.text.slice(0, 120)}`);
+          return true;
+        }
+        const stop = 'reason' in r ? r.reason : undefined;
+        if (this.leverApplies(stop)) { await this.leverStop(stop!, label, rec, leverPasses); continue; }
+        // A failed baked walk is a travel entry of its own (the server's navto, if it runs, adds another), and the next-ranked spawn gets one try before the server does.
+        (rec.travel ??= []).push({ outcome: 'failed', reason: 'bakedwalk', fallbackUsed: false, elapsedMs: this.now() - tTry });
+        failures.push(`baked spawn ${best.wcid} at ${cell} did not arrive: ${r.text.slice(0, 160)}`);
+        break;
       }
-      const stop = 'reason' in r ? r.reason : undefined;
-      if (this.leverApplies(stop)) { await this.leverStop(stop!, label, rec, leverPasses); continue; }
-      return server(`the walk to baked spawn ${best.wcid} at ${cell} did not arrive: ${r.text.slice(0, 160)}`);
     }
+    return server(`the walk to ${failures.join('; then ')}`);
+  }
+
+  /**
+   * The wcid of `listed` (in rank order) whose creature is in view now: a monster or NPC, not dying, called what the playbook or the server calls that wcid. `spawnWcid` (the
+   * spawn walked to) when it is in view, or when none or no way to tell. Only a list of several wcids is asked; one wcid is exact.
+   */
+  private async wcidInView(listed: readonly number[], spawnWcid: number, rec: StepRecord): Promise<number> {
+    const distinct = [...new Set([spawnWcid, ...listed])];
+    const ag = this.ports.agent;
+    if (distinct.length < 2 || ag.creaturesNear === undefined) return spawnWcid;
+    let near: Awaited<ReturnType<NonNullable<AgentPort['creaturesNear']>>>;
+    try { near = await ag.creaturesNear(); } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (DAEMON_LOSS.test(msg)) throw new AbortBatch('env', `lost the agent daemon or page: ${msg.slice(0, 200)}`);
+      return spawnWcid;
+    }
+    const alive = near.filter((o) => (o.kind === 'monster' || o.kind === 'npc') && o.dying !== true);
+    const inView = distinct.filter((w) => {
+      const name = this.names.get(String(w)) ?? this.o.weenieName?.(w) ?? null;
+      return name !== null && alive.some((o) => sameName(o.name, name));
+    });
+    const pick = inView.includes(spawnWcid) || inView.length === 0 ? spawnWcid : inView[0];
+    if (pick !== spawnWcid) this.note(rec, `the target in view at the spot is ${pick}, not ${spawnWcid} (the spawns share a spot)`);
+    return pick;
   }
 
   /** `navto ...` (from the plan, or derived from the fallback goto), then the agent follows the route; any failure runs the fallback and the step is `wired`. */
-  private async doTravel(navto: string | null, a: TravelAction, label: string, rec: StepRecord, leverPasses = new Map<number, number>()): Promise<void> {
-    if (navto !== null && await this.bakedWalk(navto, a, label, rec, leverPasses)) return;
+  private async doTravel(navto: string | null, a: TravelAction, label: string, rec: StepRecord, leverPasses = new Map<number, number>(), tryBaked = true): Promise<void> {
+    if (tryBaked && navto !== null && await this.bakedWalk(navto, a, label, rec, leverPasses)) return;
     const t0 = this.now();
     let reason: string | null = null;
     let detail = '';
@@ -805,7 +846,7 @@ class Attempt implements AttemptApi {
       }
       // The trip ended stuck at a door only a lever opens (strict, with the playbook's map): work it, then send the route again; not a failed travel.
       const stop = 'blocker' in r ? r.blocker : undefined;
-      if (this.leverApplies(stop)) { await this.leverStop(stop!, label, rec, leverPasses); return this.doTravel(navto, a, label, rec, leverPasses); }
+      if (this.leverApplies(stop)) { await this.leverStop(stop!, label, rec, leverPasses); return this.doTravel(navto, a, label, rec, leverPasses, false); }
       reason = 'reason' in r && r.reason !== undefined && r.reason !== null ? r.reason : 'error';
       detail = r.text.slice(0, 200);
     }
