@@ -361,8 +361,10 @@ import { Ac1999PatchProgress } from './era/Ac1999PatchProgress.js';
 import { eraPortalOverlay, eraStreamPlan, eraUnavailableText, forgetImportedEraFiles, eraSwitchReloadUrl, planEraDats, loadDatFromSource, rangedSplashUrl, resolveBootEra, stashEraSwitch, takeEraSwitch, type DatSource, type EraDatPlan, type EraStreamPlan, type EraSwitch } from './era/EraBoot.js';
 import { EnvCellRenderer } from './world/EnvCellRenderer.js';
 import {
-  applySurfaceCellVisibility, interiorLodStats, objectCellDrawn, surfaceCellDrawn, type SurfaceView} from './world/buildingCells.js';
+  applySurfaceCellVisibility, interiorLodStats, closedDoorStats, objectCellDrawn, surfaceCellDrawn, type SurfaceView} from './world/buildingCells.js';
 import { farInteriorOn } from './dreamweave/world/farBuildingInterior.js';
+import { ClosedDoorGates, closedDoorOn } from './dreamweave/world/closedDoorGate.js';
+import { gfxObjLocalBox } from '@ac/world-geom/figureBounds.js';
 import { DungeonRenderer } from './world/DungeonRenderer.js';
 import { placementFrameOf, PLACEMENT_RESTING, resolvedPlacementFrameId } from './models/SetupModelGroup.js';
 import { DungeonCollision, type CollisionMoveState } from './world/DungeonCollision.js';
@@ -3068,6 +3070,18 @@ async function main() {
   // degrade level has doorway polygons. `?farinterior=` (on by default in DreamWeave) or acDebug.setFarInterior; the level pick is every part's.
   let farInteriorDebug: boolean | null = null;
   const farInteriorLevel: NonNullable<SurfaceView['interiorLevel']> = (chain, distance) => degradeLod.levelFor(chain, distance);
+  // DreamWeave perf (W3, dreamweave/world/closedDoorGate.ts): a doorway whose doors are all closed and opaque opens only its entry cells. `?doorclose=0` turns it off (on by default in
+  // DreamWeave) or acDebug.setClosedDoorGate; it reads the doors from the server objects and acts at the gate, whatever `?doorwaycull=` says.
+  let closedDoorDebug: boolean | null = null;
+  const closedDoorGates = new ClosedDoorGates({
+    collectDoors: (out, geometryOf) => { if (serverObjectManager) serverObjectManager.collectDoors(out, geometryOf); else out.length = 0; },
+    source: {
+      setupOf: (id) => { try { return setupModelRenderer.loadSetupModel(id); } catch { return null; } },
+      gfxBox: (id, out) => { const g = modelRenderer.getGeometry(id); return g ? gfxObjLocalBox(g, out) : null; },
+      gfxSurfaces: (id) => modelRenderer.loadGfxObj(id)?.surfaces ?? null,
+      surfaceType: (id) => modelRenderer.getSurface(id)?.type ?? null,
+    },
+  });
 
   /**
    * Per-frame surface interior visibility (retail CObjCell::draw_visible).
@@ -3133,6 +3147,8 @@ async function main() {
     // coords; three world (X,Y,Z) = AC (x,z,y), so swap y/z on conversion.
     cameraGateView(sceneManager.cameraRecord, surfaceView);
     surfaceView.interiorLevel = (farInteriorDebug ?? farInteriorOn()) ? farInteriorLevel : undefined;
+    if (closedDoorDebug ?? closedDoorOn()) surfaceView.closedDoorGates = closedDoorGates.update(surfaceCellRecord.blocks, landblockObjects.surfaceCellGeneration);
+    else if (surfaceView.closedDoorGates) { surfaceView.closedDoorGates = undefined; closedDoorGates.clear(); }
     applySurfaceCellVisibility(surfaceCellRecord.blocks, playerBlockKey, surfacePvs, surfacePortalGatingEnabled ? surfaceView : undefined);
     landblockObjects.syncCellAnchorVisibility(); // C3-cl: the cells' script-anchor groups follow the slots the rule just wrote
   }
@@ -18090,6 +18106,15 @@ async function main() {
       setFarInterior: (on?: boolean | null) => {
         if (on !== undefined) farInteriorDebug = on === null ? null : !!on;
         return { on: farInteriorDebug ?? farInteriorOn(), override: farInteriorDebug, ...interiorLodStats };
+      },
+      /**
+       * DreamWeave perf (W3, dreamweave/world/closedDoorGate.ts): a doorway whose doors are all closed and opaque opens only its entry cells (the rooms behind it are not drawn from outside).
+       * ON by default in DreamWeave (`?doorclose=0` turns it off); a boolean overrides the page switch, `null` follows it again. No argument reports only: `narrowedGates` is the open gates the rule
+       * narrowed in the last surface-cell pass and `droppedCells` the cells it dropped before other gates' union; `doors` / `closedDoors` / `pairedDoors` / `seeThroughDoors` are the tracker's counts.
+       */
+      setClosedDoorGate: (on?: boolean | null) => {
+        if (on !== undefined) closedDoorDebug = on === null ? null : !!on;
+        return { on: closedDoorDebug ?? closedDoorOn(), override: closedDoorDebug, ...closedDoorStats, ...closedDoorGates.stats };
       },
       /** CORE.14.b.1 — A/B toggle for the doorway-gate rule (verification). */
       setPortalGating: (on: boolean) => { surfacePortalGatingEnabled = !!on; return surfacePortalGatingEnabled; },

@@ -361,8 +361,8 @@ describe('screening', () => {
     const ordinary = pickLatestAblate([mk('objects.anim', -1.0, -1.4, -0.6)], 's', 'objects.anim', 7 * day, NOW)!;
     expect(ordinary.costMs).toBe(1.0);
     expect(ordinary.costCi95).toEqual([0.6, 1.4]);
-    // The flagged catalog entries: this one, the filler skip (lights.filler.skip.off), and the perf-lab candidate rows (indoor shadow skip, off-screen skip, lod fast, cut-out batch, particle cull and freeze) and the cull-rule rows (doorway cull and planes, backdrop clip, far interiors), which also put work back.
-    expect(ABLATIONS.filter((a) => a.addsWork).map((a) => a.name)).toEqual(['shadows.indoorskip.off', 'dungeoncells.flood.off', 'lod.fast.off', 'anim.lod.off', 'particles.cull.off', 'particles.freeze.off', 'doorway.cull.off', 'doorway.planes.off', 'backdrop.clip.off', 'interiors.far.off']);
+    // The flagged catalog entries: this one, the filler skip (lights.filler.skip.off), and the perf-lab candidate rows (indoor shadow skip, off-screen skip, lod fast, cut-out batch, particle cull and freeze) and the cull-rule rows (doorway cull and planes, backdrop clip, far interiors, closed doors), which also put work back.
+    expect(ABLATIONS.filter((a) => a.addsWork).map((a) => a.name)).toEqual(['shadows.indoorskip.off', 'dungeoncells.flood.off', 'lod.fast.off', 'anim.lod.off', 'particles.cull.off', 'particles.freeze.off', 'doorway.cull.off', 'doorway.planes.off', 'backdrop.clip.off', 'interiors.far.off', 'doorway.doorclose.off']);
   });
 
   it('--screen dungeoncells.flood.off passes a scenario whose ablate delta is positive (the saving) and screens one out whose delta is about zero', async () => {
