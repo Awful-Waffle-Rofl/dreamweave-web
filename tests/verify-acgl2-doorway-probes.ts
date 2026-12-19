@@ -252,7 +252,7 @@ describe('acgl2 drawOpaque: the probes run after the opaque world, one query per
     const { qgl, draws } = runFrame([], true);
     expect(qgl.begins).toBe(0);
     expect(qgl.ends).toBe(0);
-    expect(draws.filter((d) => d.args[3] === 100 * 4 || d.args[3] === 106 * 4).length).toBe(runFrame([], true).draws.filter((d) => d.args[3] === 100 * 4 || d.args[3] === 106 * 4).length); // stable
+    expect(draws.filter((d) => d.args[3] === 100 * 4 || d.args[3] === 106 * 4)).toHaveLength(0); // neither doorway polygon's index range was drawn
   });
 
   it('a hidden doorway is probed but pushes no pass: the frame draws only that doorway\'s probe for it (a doorway coming back into view is seen)', () => {
