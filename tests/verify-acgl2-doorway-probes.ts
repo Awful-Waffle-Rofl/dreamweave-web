@@ -26,14 +26,14 @@ function records(list: Int32Array, count: number): number[][] {
 }
 
 /** A rig holding one building part with the two-polygon punch, filed under `gateBase` (-1: no key, like a cell's outside-portal punch). */
-function building(gateBase: number, portals: number[] | null = PORTALS, spheres: number[] | null = SPHERES): Rig & { part: number } {
+function building(gateBase: number, portals: number[] | null = PORTALS, spheres: number[] | null = SPHERES, scale = 1): Rig & { part: number } {
   const r = rig();
   const slot = r.w.addBlock(0x00000000);
   const mesh = addMesh(r, [PIPE_MESH_OPAQUE]);
   const c = addChain(r, [mesh]);
   const pun = r.w.addPunchMesh(100, 12, SIDES, portals, spheres);
   r.w.gateBase = gateBase;
-  const part = r.w.addPart(slot, c, matrix(96, 0, 100), 96, 0, 100, 0, pun);
+  const part = r.w.addPart(slot, c, scale === 1 ? matrix(96, 0, 100) : Float64Array.of(scale, 0, 0, 0, 0, scale, 0, 0, 0, 0, scale, 0, 96, 0, 100, 1), 96, 0, 100, 0, pun);
   r.w.gateBase = -1;
   return Object.assign(r, { part });
 }
@@ -100,6 +100,75 @@ describe('acgl2 world: doorway probes (the hidden-doorway rule)', () => {
     none.w.cull(frame(IN_PLANE));
     expect(none.w.probeCount).toBe(0);
     expect(passes(none)).toHaveLength(4);
+  });
+
+  it('a doorway with two polygons under ONE key is judged only when both are wholly in view, whichever polygon comes first (the verdict is per key)', () => {
+    for (const order of [[0.5, 1e6], [1e6, 0.5]]) {
+      const r = building(BASE, [0, 0], [0, 0, 0, order[0], 0, 0, 0, order[1]]);
+      let asked = 0; const dropped: number[] = [];
+      r.w.doorwayProbes = { hidden: () => { asked++; return true; }, note: () => {}, drop: (k) => { dropped.push(k); } };
+      r.w.cull(frame(IN_PLANE)); r.w.sortProbes();
+      expect(r.w.probeCount, `order ${order}`).toBe(0);
+      expect(asked, `order ${order}`).toBe(0);
+      expect(passes(r), `order ${order}`).toHaveLength(4); // the unjudged doorway draws both polygons whatever hidden() would say
+      expect(new Set(dropped), `order ${order}`).toEqual(new Set([BASE]));
+    }
+    const both = building(BASE, [0, 0]); // both wholly in view: one key, two probes, judged
+    both.w.doorwayProbes = { hidden: () => true, note: () => {} };
+    both.w.cull(frame(IN_PLANE));
+    expect(both.w.probeCount).toBe(2);
+    expect(Array.from(both.w.probeKeys.subarray(0, 2))).toEqual([BASE, BASE]);
+    expect(passes(both)).toHaveLength(0);
+  });
+
+  it('a doorway one PART of which is clipped by the view is not judged even though another part of it is in view (the drop wins within the frame)', () => {
+    const r = rig();
+    const slot = r.w.addBlock(0x00000000);
+    const c = addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE])]);
+    const inView = r.w.addPunchMesh(100, 12, SIDES, [0, 0], SPHERES), clipped = r.w.addPunchMesh(100, 12, SIDES, [0, 0], [0, 0, 0, 1e6, 0, 0, 0, 1e6]);
+    r.w.gateBase = BASE;
+    r.w.addPart(slot, c, matrix(96, 0, 100), 96, 0, 100, 0, inView);
+    r.w.addPart(slot, c, matrix(96, 0, 100), 96, 0, 100, 0, clipped);
+    r.w.gateBase = -1;
+    r.w.doorwayProbes = { hidden: () => false, note: () => {}, drop: () => {} };
+    r.w.cull(frame(IN_PLANE));
+    expect(r.w.probeCount).toBeGreaterThan(0); // the in-view part filed its probes ...
+    r.w.sortProbes();
+    expect(r.w.probeCount).toBe(0); // ... and the clipped part's drop purged them
+  });
+
+  it('the part scale widens the sphere: a doorway in view at scale 1 is clipped at scale 2', () => {
+    const wide = [0, 0, 0, 10, 0, 0, 0, 10];
+    const one = building(BASE, PORTALS, wide); one.w.doorwayProbes = sink([]);
+    one.w.cull(frame(IN_PLANE));
+    expect(one.w.probeCount).toBe(2);
+    const two = building(BASE, PORTALS, wide, 2); two.w.doorwayProbes = sink([]);
+    two.w.cull(frame(IN_PLANE));
+    expect(two.w.probeCount).toBe(0);
+  });
+
+  it('end to end through the real drop path: a doorway hidden by two zeros is open again the frame it is clipped, and is not hidden by that old zero when it is wholly in view again', () => {
+    const gl = new FakeQueryGL();
+    const dq = new DoorwayQueries(gl);
+    const r = building(BASE, PORTALS, [0, 0, 0, 10, 0, 0, 0, 10]);
+    r.w.doorwayProbes = dq;
+    const POSE0 = [96, 3, 60, 0, 0, 1];
+    const step = (cam: [number, number, number]): void => {
+      dq.beginFrame(POSE0);
+      r.w.cull(frame(cam)); r.w.sortProbes();
+      const keys = Array.from(r.w.probeKeys.subarray(0, r.w.probeCount));
+      for (const k of new Set(keys)) if (dq.begin(k)) dq.end();
+      gl.finish(0);
+    };
+    for (let f = 0; f < 4; f++) step(IN_PLANE);
+    expect(dq.hidden(BASE)).toBe(true);
+    step([96, 3, 95]); // 5 m from the doorway: its sphere (10 m) is clipped by the view
+    expect(r.w.probeCount).toBe(0);
+    expect(dq.hidden(BASE)).toBe(false);
+    dq.beginFrame(POSE0);
+    r.w.cull(frame(IN_PLANE)); // wholly in view again: judged afresh, the old zeros are gone
+    expect(dq.hidden(BASE)).toBe(false);
+    expect(passes(r)).toHaveLength(4);
   });
 
   it('a hidden doorway pushes neither its mark nor its erase, but is STILL probed (so a doorway coming back into view is seen); the other doorway is untouched', () => {

@@ -3085,6 +3085,9 @@ async function main() {
   // DreamWeave perf (hidden doorways, world-geom gateQuery.ts + acgl2 DoorwayQueries): a doorway that drew no samples last frame keeps its gate closed. `?doorwayquery=0` or acDebug.setDoorwayQuery.
   const doorwayQueryPose = new Float64Array(6);
   let doorwayQueryDry = false;
+  /** Whether the current `frameStep` draws (the background ticker steps with draw = false): the hidden-doorway book advances only on drawn frames, so a background tick cannot age answers. */
+  let doorwayQueryFrameDraws = true;
+  let doorwayQuerySize = -1, doorwayQueryRatio = -1;
   const doorwayQueryHidden = (key: number): boolean => acgl2Handle?.doorwayQuery?.hidden(key) === true;
 
   /**
@@ -3099,7 +3102,7 @@ async function main() {
   function updateSurfaceCellVisibility(acX: number, acY: number, acZ: number): void {
     // The sealed-interior toggle owns global visibility while it is active
     // (landscape hidden) — do not fight its hidden-object bookkeeping.
-    if (!landblockObjects.landscapeVisible) return;
+    if (!landblockObjects.landscapeVisible) { acgl2Handle?.doorwayQuery?.setOn(false); return; } // sealed interior: nothing is probed, and the stale verdicts go
 
     let found = 0;
     if (currentSurfaceCellId !== 0 || buildingShells.some(b => b.wasInside)) {
@@ -3155,12 +3158,16 @@ async function main() {
     else if (surfaceView.closedDoorGates) { surfaceView.closedDoorGates = undefined; closedDoorGates.clear(); }
     const dq = acgl2Handle?.doorwayQuery;
     if (dq && doorwayQueryOn()) {
-      const cr = sceneManager.cameraRecord, q = cr.quat, p = doorwayQueryPose;
-      p[0] = cr.pos[0]; p[1] = cr.pos[1]; p[2] = cr.pos[2];
-      p[3] = -2 * (q[0] * q[2] + q[3] * q[1]); p[4] = -2 * (q[1] * q[2] - q[3] * q[0]); p[5] = -(1 - 2 * (q[0] * q[0] + q[1] * q[1]));
       dq.setOn(true);
       dq.setDry(doorwayQueryDry);
-      dq.begin(p);
+      if (doorwayQueryFrameDraws) {
+        const cr = sceneManager.cameraRecord, q = cr.quat, p = doorwayQueryPose;
+        p[0] = cr.pos[0]; p[1] = cr.pos[1]; p[2] = cr.pos[2];
+        p[3] = -2 * (q[0] * q[2] + q[3] * q[1]); p[4] = -2 * (q[1] * q[2] - q[3] * q[0]); p[5] = -(1 - 2 * (q[0] * q[0] + q[1] * q[1]));
+        const el = sceneManager.renderer.domElement, size = el.width * 65536 + el.height, ratio = sceneManager.renderer.getPixelRatio();
+        if (size !== doorwayQuerySize || ratio !== doorwayQueryRatio) { if (doorwayQuerySize >= 0) dq.reset(); doorwayQuerySize = size; doorwayQueryRatio = ratio; }
+        dq.begin(p);
+      }
       surfaceView.gateHidden = doorwayQueryHidden;
     } else {
       dq?.setOn(false);
@@ -22345,6 +22352,7 @@ async function main() {
 
   /** One frame of the game; `draw` false runs everything but the 3D draw (the background beat). */
   function frameStep(draw: boolean, frameTime?: number) {
+    doorwayQueryFrameDraws = draw;
     const workStart = performance.now();
     framePhases.begin(workStart);
     compileTrace?.frameBegin();

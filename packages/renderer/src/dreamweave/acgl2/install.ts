@@ -54,6 +54,7 @@ export function makeDoorwayQueryHandle(a: Acgl2Instance, forced: boolean): Doorw
     begin: (cam) => a.beginDoorwayQueries?.(cam),
     hidden: (key) => a.doorwayHidden?.(key) === true,
     setOn: (on) => a.setDoorwayQueriesOn?.(on),
+    reset: () => a.resetDoorwayQueries?.(),
     setDry: (on) => a.setDoorwayQueriesDry?.(on),
     report: () => {
       const q = a.doorwayQueries, st = q?.book.stats;
@@ -113,6 +114,7 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   clearCellFrame?(): void;
   /** The hidden-doorway rule (acgl2 `DoorwayQueries`; optional: an older core lacks it and every doorway stays open). */
   enableDoorwayQueries?(forced?: boolean): boolean;
+  resetDoorwayQueries?(): void;
   setDoorwayQueriesOn?(on: boolean): void;
   setDoorwayQueriesDry?(on: boolean): void;
   beginDoorwayQueries?(cam: ArrayLike<number>): void;

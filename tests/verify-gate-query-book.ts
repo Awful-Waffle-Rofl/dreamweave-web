@@ -3,6 +3,7 @@
  * doorway nobody answers for). A simulated clock only: a frame is one `beginFrame`, nothing waits.
  */
 import { describe, expect, it } from 'vitest';
+import { GateQueryBook as ClockBook, gateKeyOfLandblockId, buildingGateKey as keyOf } from '@ac/world-geom';
 import {
   CUT_METRES, EVIDENCE_METRES, FAST_DEGREES, FAST_METRES, GateQueryBook, HIDE_AFTER_ZEROS, MAX_AGE_FRAMES, WATCHDOG_FRAMES, WATCHDOG_ISSUED, buildingGateKey,
 } from '@ac/world-geom';
@@ -207,9 +208,32 @@ describe('hidden-doorway verdicts: the watchdog', () => {
 describe('doorway keys', () => {
   it('pack block, building and portal into one int32, and refuse an index that does not fit a byte', () => {
     expect(buildingGateKey(0x0102, 3, 1)).toBe(((0x0102 << 16) | (3 << 8) | 1) | 0);
+    expect(buildingGateKey(0x8102, 0, 0)).toBeLessThan(0); // a block with x >= 0x80: the packed int32 key is negative, and is a key (only -1 is the sentinel)
+    expect(buildingGateKey(0x8102, 0, 0)).not.toBe(buildingGateKey(0x0102, 0, 0)); // block x and x + 0x80 are different doorways
+    const k = buildingGateKey(0xce94, 5, 7);
+    expect([k >>> 16, (k >>> 8) & 255, k & 255]).toEqual([0xce94, 5, 7]);
+    expect(buildingGateKey(0xffff, 255, 255)).toBe(-1); // collides with the no-key sentinel: such a doorway is never keyed, so never judged
     expect(buildingGateKey(0x0102, 256, 0)).toBe(-1);
     expect(buildingGateKey(0x0102, 0, 256)).toBe(-1);
     expect(buildingGateKey(0x0102, -1, 0)).toBe(-1);
     expect(new Set([buildingGateKey(1, 2, 3), buildingGateKey(1, 3, 2), buildingGateKey(2, 2, 3)]).size).toBe(3);
+  });
+});
+
+describe('doorway key join (acgl2 loader and host streamer share one id) and the book clock', () => {
+  it('both sides build the key from the landblock id: x and y are the top two bytes, and a swapped x / y is a different doorway', () => {
+    const id = ((0xce << 24) | (0x94 << 16) | 0xffff) >>> 0; // the id a block loaded as (x 0xCE, y 0x94)
+    expect(gateKeyOfLandblockId(id, 3, 1)).toBe(keyOf(0xce94, 3, 1));
+    expect(gateKeyOfLandblockId(id, 3, 1)).not.toBe(gateKeyOfLandblockId(((0x94 << 24) | (0xce << 16) | 0xffff) >>> 0, 3, 1));
+    expect(gateKeyOfLandblockId(id, 3, 1)).toBeLessThan(0); // x >= 0x80
+    expect(gateKeyOfLandblockId(0xffffffff, 255, 255)).toBe(-1); // the sentinel: never keyed
+  });
+
+  it('frames that file no probe and read no answer (a background tick, a frame the host did not draw) never hide anything, however many pass', () => {
+    const b = new ClockBook();
+    const k = keyOf(0x0102, 3, 1);
+    for (let i = 0; i < 500; i++) b.beginFrame([0, 0, 0, 0, 0, -1]);
+    expect(b.hidden(k)).toBe(false);
+    expect(b.hiddenCount()).toBe(0);
   });
 });

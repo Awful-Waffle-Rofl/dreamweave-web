@@ -325,6 +325,11 @@ export class World implements GrassTerrainSource {
   probeRecs = new Int32Array(64 * REC_INTS);
   probeKeys = new Int32Array(64);
   probeCount = 0;
+  /** Doorway keys a part clipped by the view dropped this frame (a doorway judged from one part must not be judged while another part of it is clipped): their probes are purged by `sortProbes`. */
+  private dropKeys = new Int32Array(16);
+  private dropCount = 0;
+  /** Scratch for `pushPunch`: portal indices of the part whose doorway is not wholly in view (cleared after use). */
+  private readonly clipMark = new Uint8Array(256);
 
   // ------------------------------------------------------------------------------------------------------- frame
   private readonly frustum = new Frustum();
@@ -630,7 +635,7 @@ export class World implements GrassTerrainSource {
   addPunchMesh(first: number, count: number, sides?: ArrayLike<number> | null, portals?: ArrayLike<number> | null, spheres?: ArrayLike<number> | null): number {
     this.punchFirst.push(first); this.punchCount.push(count);
     this.punchSides.push(sides ?? null);
-    this.punchPortals.push(portals ? Uint8Array.from(portals) : null);
+    this.punchPortals.push(portals && Array.prototype.every.call(portals, (v: number) => v >= 0 && v <= 255) ? Uint8Array.from(portals) : null); // a portal index over 255 would wrap onto another doorway's key: such a punch is never keyed
     this.punchSpheres.push(spheres ? Float64Array.from(spheres) : null);
     return this.punchFirst.length - 1;
   }
@@ -1458,7 +1463,7 @@ export class World implements GrassTerrainSource {
     if (this.billCount > 0 && this.landscapeDraws) this.orientBillboards(camX, camY, camZ, degMul, objDist2dSq, dd);
     // The indoor view's backdrop clip: with the openings bounded, the landscape walks skip what lies wholly outside every opening (BackdropClip.ts).
     const bd = this.cellMode === 1 && this.landscapeDraws && this.backdrop.prepare(f.view, f.proj, f.cameraPos, this.cx, this.cy, this.cz, this.rad) ? this.backdrop : null;
-    this.probeCount = 0;
+    this.probeCount = 0; this.dropCount = 0;
     if (this.landscapeDraws) this.cullLandscape(stampNow, bd);
     if (this.landscapeDraws && this.wideN > 0) this.cullWide(stampNow, camX, camZ, bd);
     else { this.wideDrawn = 0; this.wideNoCell = 0; }
@@ -1666,18 +1671,48 @@ export class World implements GrassTerrainSource {
     // The hidden-doorway rule: a building doorway polygon (a part with a key base, outdoors only) is probed this frame; one that drew no samples last frame pushes no pass.
     const dp = this.doorwayProbes, base = dp !== null && this.cellMode === 0 ? this.partGate.get(i) : undefined;
     const portals = base === undefined ? null : this.punchPortals[pun];
+    // The verdict is per KEY (one doorway = one query around all its polygons): a doorway is judged only when EVERY side-open polygon of it in this part is wholly in view.
+    // One clipped polygon (zero samples there mean off-screen, not occluded) un-judges the whole doorway, whatever order the polygons come in.
+    let clipped = false;
+    if (portals !== null) {
+      for (let k = 0; k + PUNCH_SIDE_STRIDE - 1 < planes.length; k += PUNCH_SIDE_STRIDE) {
+        if (!punchSideOpen(planes, k, cx, cy, cz)) continue;
+        const pi = k / PUNCH_SIDE_STRIDE;
+        if (!this.polygonInView(i, pi)) { this.clipMark[portals[pi]] = 1; clipped = true; }
+      }
+    }
     for (let k = 0; k + PUNCH_SIDE_STRIDE - 1 < planes.length; k += PUNCH_SIDE_STRIDE) {
       if (!punchSideOpen(planes, k, cx, cy, cz)) continue;
       if (portals !== null) {
-        const pi = k / PUNCH_SIDE_STRIDE, key = base! + portals[pi];
-        if (this.polygonInView(i, pi)) {
+        const p = portals[k / PUNCH_SIDE_STRIDE], key = base! + p;
+        if (this.clipMark[p] === 0) {
           this.addProbe(key, i, first + planes[k], planes[k + 1]);
           dp!.note(key);
           if (dp!.hidden(key)) continue;
-        } else dp!.drop?.(key); // clipped by the view (or no sphere): zero samples there would not mean hidden, so it is never judged, and a stale verdict is dropped (open)
+        } else { dp!.drop?.(key); this.noteDropped(key); } // clipped by the view (or no sphere): never judged, a stale verdict is dropped (open)
       }
       this.pushPunchPasses(fill, i, first + planes[k], planes[k + 1]);
     }
+    if (clipped) this.clipMark.fill(0);
+  }
+
+  private noteDropped(key: number): void {
+    if (this.dropCount === this.dropKeys.length) { const g = new Int32Array(this.dropCount * 2); g.set(this.dropKeys); this.dropKeys = g; }
+    this.dropKeys[this.dropCount++] = key;
+  }
+
+  /** Remove this frame's probes of every doorway a clipped part dropped (a doorway whose other part is wholly in view must still not be judged this frame). */
+  private purgeDropped(): void {
+    const r = this.probeRecs, k = this.probeKeys, n = this.probeCount;
+    let w = 0;
+    for (let a = 0; a < n; a++) {
+      let dropped = false;
+      for (let d = 0; d < this.dropCount; d++) if (this.dropKeys[d] === k[a]) { dropped = true; break; }
+      if (dropped) continue;
+      if (w !== a) { k[w] = k[a]; r[w * REC_INTS + 2] = r[a * REC_INTS + 2]; r[w * REC_INTS + 4] = r[a * REC_INTS + 4]; r[w * REC_INTS + 5] = r[a * REC_INTS + 5]; }
+      w++;
+    }
+    this.probeCount = w;
   }
 
   /** The doorway polygon's whole bounding sphere lies inside all six frustum planes (a polygon at the screen edge draws no samples for want of view, not for occlusion). */
@@ -1702,6 +1737,7 @@ export class World implements GrassTerrainSource {
 
   /** Sort this frame's probe records by doorway key (a doorway's polygons may come from several parts), so one query wraps one doorway's draws. A stable insertion sort: a frame holds a few dozen. */
   sortProbes(): void {
+    if (this.dropCount > 0) this.purgeDropped();
     const n = this.probeCount, r = this.probeRecs, k = this.probeKeys;
     for (let a = 1; a < n; a++) {
       const key = k[a];

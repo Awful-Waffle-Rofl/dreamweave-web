@@ -61,7 +61,7 @@ import type { DegradeLod } from '../models/DegradeLod.js';
 import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { retailPortalPunchDrawn } from '@ac/world-geom/portalPunch.js';
 import { makeGatePunch } from '@ac/world-geom/doorwayCull.js';
-import { buildingGateKey } from '@ac/world-geom/gateQuery.js';
+import { gateKeyOfLandblockId } from '@ac/world-geom/gateQuery.js';
 import { resolveBuildingInteriorLod } from '../dreamweave/world/farBuildingInterior.js';
 import { datMissEpoch, noDatMissSince, onDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
 import type { AnchorGroup, StaticAnchor, StaticAnchorRecords, StaticAnchorSpec } from './StaticAnchorRecords.js';
@@ -1118,7 +1118,7 @@ export class LandblockObjectStreamer {
         // which the outdoor doorway cull (world-geom doorwayCull.ts) reads, and which makes `punchComplete` true for a gate whose every polygon resolved.
         const doorGates = buildingDoorGates(building, resolved, info.numCells, (_portalIndex, polys) => makeGatePunch(polys));
         // The hidden-doorway rule's key (world-geom gateQuery.ts): acgl2's WorldLoader builds the same key for this portal's doorway polygons (same landblock, same list index, same portal index).
-        for (const gate of doorGates) if (gate.portalIndex !== undefined) { const k = buildingGateKey(((blockX & 0xff) << 8) | (blockY & 0xff), buildingIndex, gate.portalIndex); if (k !== -1) gate.queryKey = k; }
+        for (const gate of doorGates) if (gate.portalIndex !== undefined) { const k = gateKeyOfLandblockId(prefix, buildingIndex, gate.portalIndex); if (k !== -1) gate.queryKey = k; }
         if (interiorLod) for (const gate of doorGates) gate.interiorLod = interiorLod;
         else if (farDeps && !resolved.allIncomplete && !noDatMissSince(missEpoch) && doorGates.length > 0) {
           // A file missed while the record was read (streamed DATs): try again when files land, instead of leaving the doorways unlimited for the block's life.

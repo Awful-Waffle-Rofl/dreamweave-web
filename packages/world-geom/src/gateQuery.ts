@@ -15,7 +15,7 @@
  *  - Fast camera: while the camera moves or turns more than FAST_METRES / FAST_DEGREES between two frames nothing is hidden (state is kept).
  *  - Age: a doorway with no answer for MAX_AGE_FRAMES frames reopens; an answer older than that when it is read is dropped.
  *  - A gap: a doorway not probed for a frame (off screen, seen from behind) forgets its state, and answers issued before the gap are dropped.
- *  - A camera cut (a jump over CUT_METRES or a turn over CUT_DEGREES between two frames), a resize or a preset change: `reset()`, and answers in flight are dropped.
+ *  - A camera cut (a jump over CUT_METRES or a turn over CUT_DEGREES between two frames), a canvas size or pixel-ratio change (the host calls `reset()`; a preset change that moves neither is not seen), and answers in flight are dropped.
  */
 
 /** Zero answers in a row before a doorway counts as hidden. */
@@ -45,6 +45,14 @@ export const WATCHDOG_ISSUED = 12;
 export function buildingGateKey(blockKey: number, buildingIndex: number, portalIndex: number): number {
   if (buildingIndex < 0 || buildingIndex > 255 || portalIndex < 0 || portalIndex > 255) return -1;
   return ((blockKey & 0xffff) << 16 | buildingIndex << 8 | portalIndex) | 0;
+}
+
+/**
+ * The key of a doorway from the LANDBLOCK ID the block was loaded under (top two bytes = block x, y) - the one input acgl2's WorldLoader and the host's LandblockObjectStreamer both
+ * build a key from, so the two cannot disagree about x and y. A key equal to -1 (block 0xffff, building 255, portal 255) is the "no key" sentinel: such a doorway is never judged.
+ */
+export function gateKeyOfLandblockId(landblockId: number, buildingIndex: number, portalIndex: number): number {
+  return buildingGateKey((((landblockId >>> 24) & 0xff) << 8) | ((landblockId >>> 16) & 0xff), buildingIndex, portalIndex);
 }
 
 /** A camera pose: position (0..2) and unit view direction (3..5), in any one consistent space. */
@@ -168,7 +176,7 @@ export class GateQueryBook {
 
   private forgetState(s: GateState): void { s.zeros = 0; s.hidden = false; s.lastAnswerFrame = this.frame; }
 
-  /** A camera cut, a resize, a preset change, a context restore: every state clears and the answers in flight (stamped with the old epoch) are dropped. */
+  /** A camera cut, a canvas size or pixel-ratio change, a context restore: every state clears and the answers in flight (stamped with the old epoch) are dropped. */
   reset(): void {
     this.epoch++;
     this.stats.resets++;

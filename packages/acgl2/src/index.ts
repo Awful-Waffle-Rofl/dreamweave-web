@@ -2187,6 +2187,9 @@ export class Acgl2 {
     if (this.world) this.world.doorwayProbes = dq.active ? dq : null;
   }
 
+  /** The camera view changed shape (a canvas size or pixel-ratio change): every verdict is forgotten and the answers in flight are dropped. */
+  resetDoorwayQueries(): void { this.doorwayQueries?.book.reset(); }
+
   /** DRY mode (`DoorwayQueries.dry`): the queries run and the verdicts are kept, but nothing is closed or skipped. */
   setDoorwayQueriesDry(on: boolean): void { if (this.doorwayQueries) this.doorwayQueries.dry = on; }
 
@@ -2200,6 +2203,7 @@ export class Acgl2 {
   private runDoorwayProbes(w: World): void {
     const dq = this.doorwayQueries;
     if (dq === null || w.doorwayProbes === null || !dq.active || w.probeCount === 0 || !this.arena) return;
+    if (this.gl.isEnabled(0x8c89)) return; // RASTERIZER_DISCARD (the host's gpuProbe 'discard' arm): a probe would count zero samples and hide every doorway
     const std = this.standardPipelines();
     if (!std) return;
     const mark = std[PIPE_PUNCH_MARK];

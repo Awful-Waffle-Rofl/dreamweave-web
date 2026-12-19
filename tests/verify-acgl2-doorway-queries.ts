@@ -206,7 +206,72 @@ describe('doorway queries: another tool\'s query, the watchdog, switches and a l
   });
 });
 
+describe('doorway queries: drop, release and leaks', () => {
+  it('drop() forgets a hidden verdict at once, and a zero issued before the drop cannot hide the doorway once it is judged again', () => {
+    const gl = new FakeQueryGL();
+    const dq = new DoorwayQueries(gl);
+    frame(dq); gl.finish(0); frame(dq); gl.finish(0); frame(dq);
+    expect(dq.hidden(KEY)).toBe(true);
+    dq.drop(KEY);
+    expect(dq.hidden(KEY)).toBe(false);
+    dq.beginFrame(POSE); dq.note(KEY); // judged again (its query of the frame before the drop is still on the GPU)
+    gl.finish(0);
+    dq.beginFrame(POSE); dq.note(KEY);
+    expect(dq.book.stats.droppedGap).toBeGreaterThan(0);
+    expect(dq.hidden(KEY)).toBe(false);
+  });
+
+  it('a query whose endQuery throws is deleted, and a begin that took but could not be confirmed is ended on the GL', () => {
+    const gl = new FakeQueryGL();
+    const dq = new DoorwayQueries(gl);
+    dq.beginFrame(POSE); dq.note(KEY);
+    expect(dq.begin(KEY)).toBe(true);
+    gl.endQuery = () => { throw new Error('lost'); };
+    dq.end();
+    expect(gl.queries[0].deleted).toBe(true);
+    const gl2 = new FakeQueryGL();
+    const dq2 = new DoorwayQueries(gl2);
+    let n = 0;
+    gl2.getQuery = () => { if (++n >= 3) throw new Error('lost'); return null; }; // the two foreign checks pass, the confirmation throws
+    expect(frame(dq2)).toBe(false);
+    expect(gl2.ends).toBe(1); // our begin did not stay open
+  });
+
+  it('a rule latched off by the watchdog, or switched off, frees the queries it still had in flight', () => {
+    const gl = new FakeQueryGL();
+    const dq = new DoorwayQueries(gl);
+    const keys = [0, 1, 2, 3, 4].map((i) => buildingGateKey(0x0102, i, 0));
+    for (let i = 0; i < WATCHDOG_FRAMES + 5 && dq.active; i++) { dq.beginFrame(POSE); for (const k of keys) { dq.note(k); if (dq.begin(k)) dq.end(); } }
+    expect(dq.active).toBe(false);
+    expect(gl.queries.some((q) => !q.deleted)).toBe(true);
+    dq.beginFrame(POSE);
+    expect(gl.queries.every((q) => q.deleted)).toBe(true);
+    const gl2 = new FakeQueryGL();
+    const dq2 = new DoorwayQueries(gl2);
+    frame(dq2); frame(dq2);
+    dq2.setEnabled(false);
+    expect(gl2.queries.length).toBeGreaterThan(0);
+    expect(gl2.queries.every((q) => q.deleted)).toBe(true);
+  });
+});
+
 describe('doorway queries: where a read is dear (Firefox) no manager is built', () => {
+  /** A GL whose every query read advances a shared clock by `usPerRead` microseconds. */
+  class TimedGL extends FakeQueryGL {
+    constructor(private readonly t: { ms: number }, private readonly usPerRead: number) { super(); }
+    getQueryParameter(q: unknown, p: number): unknown { this.t.ms += this.usPerRead / 1000; return super.getQueryParameter(q, p); }
+  }
+  it('a clock too coarse to see the reads (a hardened Firefox rounds to 100 ms) is unknown, so no manager; a coarse clock still sees reads that cost 110 us each, and a fine clock sees cheap ones', () => {
+    const t = { ms: 0 };
+    const coarse = (): number => Math.floor(t.ms / 100) * 100;
+    expect(probeQueryReadCost(new TimedGL(t, 110), coarse)).toBe(false); // 1280 reads = 141 ms: seen over the largest trial, dear
+    t.ms = 0;
+    expect(probeQueryReadCost(new TimedGL(t, 0.1), coarse)).toBe(false); // flat zero at every size: unknown, no manager
+    const fine = (): number => Math.floor(t.ms / 0.005) * 0.005; // 5 us granularity (Chromium without isolation is 100 us; with it 5 us)
+    t.ms = 0;
+    expect(probeQueryReadCost(new TimedGL(t, 0.1), fine)).toBe(true); // 20 reads are 2 us (invisible); 80 reads are seen and cheap
+  });
+
   /** A clock that advances `msPerCall` on every read of it. */
   const clock = (msPerCall: number): (() => number) => { let t = 0; return () => (t += msPerCall); };
 

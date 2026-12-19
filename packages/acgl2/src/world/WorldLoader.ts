@@ -16,7 +16,7 @@ import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { PortalFileType } from '@ac/dat-parser/DatFileType.js';
 import type { RegionDesc } from '@ac/dat-parser/file-types/RegionDesc.js';
 import type { SetupModel } from '@ac/dat-parser/file-types/SetupModel.js';
-import { acFrameMatrix, buildingCellMask, eraLightColor, generateScenery, makeTerrainSampler, getPartPlacements, buildingGateKey, retailLightRange, sceneryPlacementMatrix, type AcQuat } from '@ac/world-geom';
+import { acFrameMatrix, buildingCellMask, eraLightColor, generateScenery, makeTerrainSampler, getPartPlacements, gateKeyOfLandblockId, retailLightRange, sceneryPlacementMatrix, type AcQuat } from '@ac/world-geom';
 import type { MeshArena, MeshGeometryInput } from '../gl/MeshArena.js';
 import { ModelLib, type ObjectRec } from './ModelLib.js';
 import { MAX_BLOCKS } from '../gl/Capabilities.js';
@@ -376,7 +376,7 @@ export class WorldLoader {
         const b = li.buildings[bi];
         if (!b.modelId) continue;
         // The hidden-doorway rule's key (world-geom gateQuery.ts): the host builds the same key for the gate of this building's portal (LandblockObjectStreamer, same list order).
-        world.gateBase = buildingGateKey((bx << 8) | by, bi, 0);
+        world.gateBase = gateKeyOfLandblockId(id, bi, 0);
         try {
           if (placeFrame(b.modelId, b.frame, PART_BUILDING, li.numCells > 0, b.portals.map((p) => p.flags))) info.buildings++;
         } finally { world.gateBase = -1; }

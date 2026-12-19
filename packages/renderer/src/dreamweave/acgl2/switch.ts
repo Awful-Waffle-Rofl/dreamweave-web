@@ -150,6 +150,8 @@ export interface DoorwayQueryHandle {
   hidden(key: number): boolean;
   /** Switch the rule on or off (off drops every verdict). */
   setOn(on: boolean): void;
+  /** The view changed shape (canvas size or pixel ratio): forget every verdict and drop the answers in flight. */
+  reset(): void;
   /** DRY mode: queries run and verdicts are kept, but no gate is closed and no pass is skipped (the pixel twin's control arm). */
   setDry(on: boolean): void;
   /** Whether the manager issues queries (false where a read is dear and the page does not force it). */

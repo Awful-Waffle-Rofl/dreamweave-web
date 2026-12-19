@@ -76,6 +76,7 @@ export class DoorwayQueries {
     this.enabled = on;
     this.abandonOpen();
     this.book.reset();
+    if (!on) this.releaseAll();
   }
 
   /** The context was lost or restored: every GL object is gone (never deleted: they belong to the dead context) and the answers are about nothing. */
@@ -91,7 +92,8 @@ export class DoorwayQueries {
   beginFrame(cam: ArrayLike<number>): void {
     if (this.isOpen) this.abandonOpen(); // a draw threw between begin and end
     this.book.beginFrame(cam);
-    if (!this.active) return;
+    if (!this.active) { if (this.slots.size > 0 && !this.lost) this.releaseAll(); return; } // switched off or latched by the watchdog: the answers in flight will never be read, so free them
+
     const gl = this.gl!;
     for (const [key, s] of this.slots) {
       while (s.inflight.length > 0) {
@@ -130,13 +132,15 @@ export class DoorwayQueries {
     let slot = this.slots.get(key);
     if (slot === undefined) { slot = { ring: [], inflight: [], spare: [], lastIssue: this.book.frame }; this.slots.set(key, slot); }
     if (slot.inflight.length >= QUERY_RING) { this.glStats.skippedBusy++; return false; }
-    let q: unknown = null;
+    let q: unknown = null, began = false;
     try {
       if (gl.getQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE, gl.CURRENT_QUERY) || gl.getQuery(gl.ANY_SAMPLES_PASSED, gl.CURRENT_QUERY)) { this.glStats.skippedForeign++; return false; }
       q = slot.ring.pop() ?? gl.createQuery();
       gl.beginQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE, q);
-      if (gl.getQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE, gl.CURRENT_QUERY) !== q) { slot.ring.push(q); this.glStats.skippedForeign++; return false; }
+      began = true;
+      if (gl.getQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE, gl.CURRENT_QUERY) !== q) { began = false; slot.ring.push(q); this.glStats.skippedForeign++; return false; }
     } catch {
+      if (began) { try { gl.endQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE); } catch { /* gone */ } } // our begin took: never leave it open on the GL
       if (q !== null && q !== undefined) slot.ring.push(q);
       this.glStats.skippedBusy++;
       return false;
@@ -152,7 +156,7 @@ export class DoorwayQueries {
     const o = this.openRec, slot = o.slot!;
     try {
       this.gl!.endQuery(this.gl!.ANY_SAMPLES_PASSED_CONSERVATIVE);
-    } catch { return; }
+    } catch { try { this.gl!.deleteQuery(o.q); } catch { /* gone */ } o.slot = null; return; } // an end that threw: the query is not recycled, and not leaked
     const f = slot.spare.pop() ?? { q: null, frame: 0, epoch: 0, pose: new Float64Array(6) };
     f.q = o.q; f.frame = this.book.frame; f.epoch = this.book.epoch; f.pose.set(this.book.pose);
     slot.inflight.push(f);
@@ -182,11 +186,16 @@ export class DoorwayQueries {
     }
   }
 
-  dispose(): void {
-    this.abandonOpen();
+  /** Delete every query this manager made (in flight and idle) and forget the slots. */
+  private releaseAll(): void {
     const gl = this.gl;
     if (gl) for (const s of this.slots.values()) { for (const f of s.inflight) { try { gl.deleteQuery(f.q); } catch { /* gone */ } } for (const q of s.ring) { try { gl.deleteQuery(q); } catch { /* gone */ } } }
     this.slots.clear();
+  }
+
+  dispose(): void {
+    this.abandonOpen();
+    this.releaseAll();
   }
 }
 
@@ -195,13 +204,15 @@ export class DoorwayQueries {
 /** Probe: trials, calls per trial, and the dearest read (microseconds per call, best trial) at which the query rule still pays. */
 export const READ_PROBE_TRIALS = 3;
 export const READ_PROBE_CALLS = 20;
+/** Larger single trials tried while the clock reads zero (a coarse or hardened clock cannot see 20 cheap reads): 80, 320, 1280 reads. A clock that still reads zero is unknown, so no manager. */
+export const READ_PROBE_SIZES: readonly number[] = [READ_PROBE_CALLS, 80, 320, 1280];
 export const READ_COST_LIMIT_US = 25;
 
 /**
  * Whether reading a query's state is cheap in this browser (Firefox: it is not). Chromium answers `getQueryParameter` from shared memory (about 0.1 us a call); Firefox makes a
  * synchronous round trip to its graphics process for each one (about 110 us measured on the three build's manager: 2 ms a frame at 10 doorways), while the rule saves about 0.5 ms
  * at the town view. The probe times READ_PROBE_CALLS reads of a fresh, ended query, READ_PROBE_TRIALS times, and keeps the BEST trial, so one late frame or garbage collection
- * cannot turn the rule off. Unknown means on: a throw, or a clock too coarse to see the cost (a hardened Firefox rounds to 100 ms), leaves the rule as it was.
+ * cannot turn the rule off. A clock that reads zero over 20 reads is tried over 80, 320 and 1280; one that still reads zero is unknown and counts as dear. A throw is unknown too, but leaves the rule as it was (null).
  *
  * Returns null when the probe could not run (no query could be made, another query was open, the context is lost, a call threw): the caller treats that as cheap and must not remember it.
  */
@@ -214,13 +225,19 @@ export function probeQueryReadCost(gl: QueryGL, now: () => number = () => perfor
     if (q === null || q === undefined) return null;
     gl.beginQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE, q);
     gl.endQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE);
-    let best = Infinity;
-    for (let t = 0; t < READ_PROBE_TRIALS; t++) {
-      const t0 = now();
-      for (let i = 0; i < READ_PROBE_CALLS; i++) gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE);
-      best = Math.min(best, now() - t0);
+    let best = Infinity, calls = READ_PROBE_CALLS;
+    for (let s = 0; s < READ_PROBE_SIZES.length && !(best > 0 && best < Infinity); s++) {
+      calls = READ_PROBE_SIZES[s];
+      best = Infinity;
+      const trials = s === 0 ? READ_PROBE_TRIALS : 1;
+      for (let t = 0; t < trials; t++) {
+        const t0 = now();
+        for (let i = 0; i < calls; i++) gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE);
+        best = Math.min(best, now() - t0);
+      }
     }
-    return (best * 1000) / READ_PROBE_CALLS <= READ_COST_LIMIT_US;
+    if (!(best > 0)) return false; // the clock saw nothing even over the largest trial (a hardened Firefox rounds to 100 ms): cost unknown, so treated as dear (no manager)
+    return (best * 1000) / calls <= READ_COST_LIMIT_US;
   } catch {
     return null;
   } finally {
