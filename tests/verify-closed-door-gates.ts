@@ -308,6 +308,18 @@ describe('the gate pass: a blocked gate keeps the doorway and its entry cell, dr
     applySurfaceCellVisibility(reg, -1, new Set(), view);
     expect(visibleOf(b)).toEqual([0x0100, 0x0101, 0x0103]);
     expect(closed.punch!.visible).toBe(true);
+    // the rule narrowed one gate; of the two cells it would have shut (0x0101, 0x0102) the other doorway holds 0x0101 open, so only 0x0102 stayed shut
+    expect(closedDoorStats.narrowedGates).toBe(1);
+    expect(closedDoorStats.droppedCells).toBe(1);
+  });
+  it('a closed doorway fully backed by an open one shuts nothing: narrowed 1, dropped 0 (a zero-effect pose reads vacuous, not a saving)', () => {
+    const closed = gateFor(doorwayAt(5), 0x0100, [0x0101]);
+    const other = gateFor(doorwayAt(-5), 0x0103, [0x0101, 0x0100]); // reaches both cells of the closed one
+    const { block: b, reg } = block([closed, other], [0x0100, 0x0101, 0x0103]);
+    applySurfaceCellVisibility(reg, -1, new Set(), { ...VIEW, closedDoorGates: new Set([closed]) });
+    expect(visibleOf(b)).toEqual([0x0100, 0x0101, 0x0103]);
+    expect(closedDoorStats.narrowedGates).toBe(1);
+    expect(closedDoorStats.droppedCells).toBe(0);
   });
   it('a blocked gate that is closed by side or frustum stays closed: the rule never opens anything', () => {
     const closed = gateFor(doorwayAt(5), 0x0100, [0x0101]);
@@ -456,9 +468,9 @@ describe('the pixel twin tool (tools/acgl2-doorclose-twin.ts)', () => {
     stats: { OFF: { on: false, narrowedGates: 0, droppedCells: 0, doors: 3, closedDoors: 2, pairedDoors: 2, seeThroughDoors: 0, blockedGates: 0 }, ON: { on: true, narrowedGates: 2, droppedCells: 7, doors: 3, closedDoors: 2, pairedDoors: 2, seeThroughDoors: 0, blockedGates: 2 } },
     ...over,
   });
-  it('a heading where ON equals OFF is the same and reports how many gates the rule narrowed (0 = vacuous there)', () => {
-    expect(judgeHeading(sample())).toMatchObject({ trusted: true, differs: false, narrowed: 2 });
-    expect(judgeHeading(sample({ stats: { OFF: sample().stats.OFF, ON: { ...sample().stats.ON!, narrowedGates: 0 } } }))).toMatchObject({ trusted: true, differs: false, narrowed: 0 });
+  it('a heading where ON equals OFF is the same and reports how many cells the rule kept shut (0 = vacuous there)', () => {
+    expect(judgeHeading(sample())).toMatchObject({ trusted: true, differs: false, dropped: 7 });
+    expect(judgeHeading(sample({ stats: { OFF: sample().stats.OFF, ON: { ...sample().stats.ON!, narrowedGates: 0, droppedCells: 0 } } }))).toMatchObject({ trusted: true, differs: false, dropped: 0 });
   });
   it('ON differing from OFF by more than the floor is a DIFFERS; within the floor it is not', () => {
     expect(judgeHeading(sample({ cmp: { onVsOff: pd(500), on2VsOff2: pd(500), offFloor: pd(0), onFloor: pd(0) } })).differs).toBe(true);

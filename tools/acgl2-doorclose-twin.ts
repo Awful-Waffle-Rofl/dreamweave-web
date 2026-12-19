@@ -108,14 +108,14 @@ export function sampleDoorcloseTask(warm: number, cullOverride: 'false' | 'null'
 })()`;
 }
 
-export interface HeadingVerdict { trusted: boolean; differs: boolean; narrowed: number; why: string[] }
+export interface HeadingVerdict { trusted: boolean; differs: boolean; dropped: number; why: string[] }
 /**
  * A heading is trusted when each world draw happened once and both same-state repeats differ by at most `floorPx` pixels. It DIFFERS when ON vs OFF (either pair) exceeds the larger repeat by more than
- * `floorPx`. `narrowed` is the gates the rule narrowed in the ON arm: 0 means the rule had nothing to do at this heading (the comparison is vacuous there, not a pass).
+ * `floorPx`. `dropped` is the cells the rule kept shut in the ON arm: 0 means the rule changed nothing at this heading (the comparison is vacuous there, not a pass).
  */
 export function judgeHeading(s: DcSample, floorPx = DEFAULT_FLOOR_PX): HeadingVerdict {
   const why: string[] = [];
-  if (!s.ok) return { trusted: false, differs: false, narrowed: 0, why: [`the task failed: ${s.why ?? '?'}`] };
+  if (!s.ok) return { trusted: false, differs: false, dropped: 0, why: [`the task failed: ${s.why ?? '?'}`] };
   for (const a of ARMS) if (s.renders[a] !== 1) why.push(`arm ${a} rendered the world ${s.renders[a]} times (1 expected)`);
   for (const f of ['offFloor', 'onFloor'] as const) {
     const n = s.cmp[f]?.n;
@@ -124,7 +124,7 @@ export function judgeHeading(s: DcSample, floorPx = DEFAULT_FLOOR_PX): HeadingVe
   if (s.stats.OFF && s.stats.OFF.narrowedGates !== 0) why.push('the rule was narrowing gates in the OFF arm (the switch did not take)');
   const floor = Math.max(s.cmp.offFloor?.n ?? 0, s.cmp.onFloor?.n ?? 0);
   const differs = Math.max(s.cmp.onVsOff?.n ?? 0, s.cmp.on2VsOff2?.n ?? 0) > floor + floorPx;
-  return { trusted: why.length === 0, differs, narrowed: s.stats.ON?.narrowedGates ?? 0, why };
+  return { trusted: why.length === 0, differs, dropped: s.stats.ON?.droppedCells ?? 0, why };
 }
 
 const dataUrlBytes = (u: string): Buffer => Buffer.from(u.replace(/^data:image\/png;base64,/, ''), 'base64');

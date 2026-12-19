@@ -206,7 +206,7 @@ export interface SurfaceView {
 /** The last applySurfaceCellVisibility's doorway gates: `gates` open by side and frustum, of which `closedGates` (and their `closedCells`) the far-interior rule closed (always 0 with the rule off). Debug / ablation control. */
 export const interiorLodStats = { gates: 0, closedGates: 0, closedCells: 0 };
 
-/** The last applySurfaceCellVisibility's closed-door rule: `narrowedGates` open gates narrowed to their entry cells, `droppedCells` the cells they would have opened beyond the entry (before the union with other open gates). */
+/** The last applySurfaceCellVisibility's closed-door rule: `narrowedGates` open gates narrowed to their entry cells, `droppedCells` the cells that stayed shut because of it (a cell another open gate of the block reaches is not counted). */
 export const closedDoorStats = { narrowedGates: 0, droppedCells: 0 };
 
 /**
@@ -367,6 +367,8 @@ export interface SurfaceCellBlock<M extends { visible: boolean } = { visible: bo
  */
 /** applySurfaceCellVisibility's per-block scratch (it runs every frame; cleared per block, never reallocated). */
 const scratchOpenCells = new Set<number>();
+const scratchNarrowed: BuildingGate[] = [];
+const scratchDropped = new Set<number>();
 
 export function applySurfaceCellVisibility<M extends { visible: boolean }>(
   registry: Map<number, SurfaceCellBlock<M>>,
@@ -395,16 +397,19 @@ export function applySurfaceCellVisibility<M extends { visible: boolean }>(
         if (open) {
           // A closed-door gate keeps the doorway (punch, door, entry cells) and drops the rooms reached only through it; another open gate reaching a cell keeps it.
           const entry = view.closedDoorGates?.has(gate) ? gate.entryCells : undefined;
-          if (entry) {
-            closedDoorStats.narrowedGates++;
-            closedDoorStats.droppedCells += gate.cells.length - entry.length;
-          }
+          if (entry) { closedDoorStats.narrowedGates++; scratchNarrowed.push(gate); }
           for (const c of entry ?? gate.cells) openCells.add(c);
         }
         if (gate.punch) gate.punch.visible = open;
       }
       for (const [idx, mesh] of block.meshes) {
         mesh.visible = openCells.has(idx) || (inPlayerBlock && pvs.has(idx));
+      }
+      if (scratchNarrowed.length > 0) {
+        scratchDropped.clear();
+        for (const g of scratchNarrowed) for (const c of g.cells) if (!openCells.has(c) && !(inPlayerBlock && pvs.has(c))) scratchDropped.add(c);
+        closedDoorStats.droppedCells += scratchDropped.size;
+        scratchNarrowed.length = 0;
       }
     } else {
       for (const [idx, mesh] of block.meshes) {

@@ -22,7 +22,7 @@ interface Fake { ctx: vm.Context; state: { doorway: boolean | null; planes: bool
 function fakePage(init: Partial<Fake['state']> = {}, drop: string[] = []): Fake {
   const state = { doorway: null as boolean | null, planes: null as boolean | null, far: null as boolean | null, door: null as boolean | null, backdrop: true, ...init };
   const on = (o: boolean | null): boolean => o ?? true;
-  const pick = (k: 'doorway' | 'planes' | 'far' | 'door') => (v?: boolean | null) => { if (v !== undefined) state[k] = v === null ? null : !!v; return { on: on(state[k]), override: state[k], gates: 12, closedGates: on(state[k]) ? 9 : 0, narrowedGates: on(state[k]) ? 3 : 0 }; };
+  const pick = (k: 'doorway' | 'planes' | 'far' | 'door') => (v?: boolean | null) => { if (v !== undefined) state[k] = v === null ? null : !!v; return { on: on(state[k]), override: state[k], gates: 12, closedGates: on(state[k]) ? 9 : 0, narrowedGates: on(state[k]) ? 3 : 0, droppedCells: on(state[k]) ? 8 : 0 }; };
   const acDebug: Record<string, unknown> = { setDoorwayCull: pick('doorway'), setDoorwayPlanes: pick('planes'), setFarInterior: pick('far'), setClosedDoorGate: pick('door') };
   for (const d of drop) delete acDebug[d];
   const world = {

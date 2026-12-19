@@ -1374,14 +1374,15 @@ const interiorsFarOff = cullRuleOff({
 /**
  * doorway.doorclose.off: the closed-door gate rule (dreamweave/world/closedDoorGate.ts, W3): a building doorway whose doors are all closed and opaque opens only its entry cells, so the rooms behind
  * it are not drawn from outside. ON by default; the row stands it down (acDebug.setClosedDoorGate(false)) and the delta is the rule's net saving. The control reads the surface-cell pass's own count of
- * open gates narrowed to their entry cells (closedDoorStats.narrowedGates); a spot with no closed door in view reads 0 in the base arm and the row is refused as vacuous.
+ * cells the rule kept shut (closedDoorStats.droppedCells: beyond the entry cell and reached by no other open gate); a spot with no closed door in view, or whose closed doorways are all backed by an
+ * open one, reads 0 in the base arm and the row is refused as vacuous.
  */
 const doorwayDoorcloseOff = cullRuleOff({
   name: 'doorway.doorclose.off',
   describe: 'stands the closed-door gate rule down (acDebug.setClosedDoorGate(false), on by default): a building doorway whose doors are all closed and opaque draws the rooms behind it from outside again (the doorway punch, the door and the entry cell are drawn either way); the delta is the rule\'s net saving, and it refuses as vacuous when no closed door stands in a doorway in view',
   getJs: `window.acDebug.setClosedDoorGate()`, setJs: (a) => `window.acDebug.setClosedDoorGate(${a})`, onOf: `cur.on`,
   precheckJs: `{ const d = window.acDebug; if (!d || typeof d.setClosedDoorGate !== 'function') throw new Error('acDebug.setClosedDoorGate is missing (renamed, or the page predates the candidate)'); }`,
-  quantity: 'open doorway gates the closed-door rule narrowed to their entry cells per frame (acDebug.setClosedDoorGate().narrowedGates)', observeValueJs: `(window.acDebug.setClosedDoorGate().narrowedGates | 0)`, expect: { kind: 'zero' },
+  quantity: 'interior cells the closed-door rule kept shut per frame (acDebug.setClosedDoorGate().droppedCells: cells beyond the entry that no other open gate reaches)', observeValueJs: `(window.acDebug.setClosedDoorGate().droppedCells | 0)`, expect: { kind: 'zero' },
 });
 
 /** The v1 catalog, in the plan's order. */
