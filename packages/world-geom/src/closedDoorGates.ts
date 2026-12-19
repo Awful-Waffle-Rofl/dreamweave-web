@@ -222,7 +222,11 @@ export class DoorTracker<G extends DoorGateKey = DoorGateKey> {
   /** Per blocked gate: the worst doorway vertex's distance (m) outside the closed doors' boxes (0 = fully inside; at most DOOR_COVER_MARGIN). The live reports read it: the pixels a gap lets through. */
   readonly gaps = new Map<G, number>();
 
-  clear(): void { this.entries.clear(); this.gateDoors.clear(); this.blocked.clear(); this.gaps.clear(); }
+  clear(): void {
+    this.entries.clear(); this.gateDoors.clear(); this.blocked.clear(); this.gaps.clear();
+    const st = this.stats;
+    st.doors = 0; st.closedDoors = 0; st.pairedDoors = 0; st.seeThroughDoors = 0; st.blockedGates = 0;
+  }
 
   update(
     probes: readonly DoorProbe[], gatesOf: () => Iterable<G>, generation: number, footprintOf: (g: G) => GateFootprint | null,

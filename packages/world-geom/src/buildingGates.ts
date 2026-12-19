@@ -396,7 +396,8 @@ export function applySurfaceCellVisibility<M extends { visible: boolean }>(
         }
         if (open) {
           // A closed-door gate keeps the doorway (punch, door, entry cells) and drops the rooms reached only through it; another open gate reaching a cell keeps it.
-          const entry = view.closedDoorGates?.has(gate) ? gate.entryCells : undefined;
+          // A gate with no entry cell (the portal's otherCellId is not an interior index) is never narrowed: there is nothing to keep behind the doorway, so it stays fully open.
+          const entry = view.closedDoorGates?.has(gate) && gate.entryCells && gate.entryCells.length > 0 ? gate.entryCells : undefined;
           if (entry) { closedDoorStats.narrowedGates++; scratchNarrowed.push(gate); }
           for (const c of entry ?? gate.cells) openCells.add(c);
         }

@@ -348,6 +348,13 @@ describe('the gate pass: a blocked gate keeps the doorway and its entry cell, dr
     applySurfaceCellVisibility(reg, -1, new Set(), { ...VIEW, closedDoorGates: new Set([bare]) });
     expect(visibleOf(b)).toEqual([0x0100, 0x0101]);
   });
+  it('a gate whose entryCells is empty (portal otherCellId not an interior index, stab list has interior cells) is never narrowed: it keeps every cell', () => {
+    const noEntry: BuildingGate = { cells: [0x0100, 0x0101], entryCells: [], polys: [makeGatePortalPoly(doorwayAt(5), 0x2)!] };
+    const { block: b, reg } = block([noEntry], [0x0100, 0x0101]);
+    applySurfaceCellVisibility(reg, -1, new Set(), { ...VIEW, closedDoorGates: new Set([noEntry]) });
+    expect(visibleOf(b)).toEqual([0x0100, 0x0101]);
+    expect(closedDoorStats.narrowedGates).toBe(0);
+  });
   it('the far-interior rule still runs first: a gate it closes draws nothing, and is not counted as narrowed', () => {
     const g0 = gateFor(doorwayAt(5), 0x0100, [0x0101]);
     g0.interiorLod = { cx: 0, cy: 0, cz: 0, invScale: 1, levelHasPortals: [true, false], chain: {} as never };
@@ -384,6 +391,7 @@ describe('the host: ClosedDoorGates over the real gate pass', () => {
     expect(reads).toBe(2);
     // the rule off: the host forgets the door, so a return to ON needs the count again
     host.clear();
+    expect(host.stats).toEqual({ doors: 0, closedDoors: 0, pairedDoors: 0, seeThroughDoors: 0, blockedGates: 0 });
     expect(host.update(blocks, 1).has(gate)).toBe(false);
     expect(host.update(blocks, 1).has(gate)).toBe(true);
   });
