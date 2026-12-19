@@ -1,13 +1,16 @@
 /**
  * acgl2-doorclose-twin: the same-build, same-frame pixel proof of the closed-door gate rule (world-geom closedDoorGates.ts; W3).
  *
- *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-doorclose-twin.ts --scenario eastham-square --label dctwin --runs-dir runs-acgl2 [--warm 3] [--settle-ms 2500] [--save-all] [--doorwaycull off|default]
+ *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-doorclose-twin.ts --scenario eastham-square --label dctwin --runs-dir runs-acgl2 [--warm 3] [--settle-ms 2500] [--save-all] [--doorwaycull off|default] [--bisect]
  *
  * The mechanism is acgl2-doorway-twin.ts's (tools/lib/pixel-twin-lib.ts: the clocks held, one seeded Math.random stream replayed before every frame, the game loop called with frameTime 0, the
  * camera pinned). At each of 12 headings ONE synchronous page task renders four arms from the same world: OFF (acDebug.setClosedDoorGate(false)), ON (true), OFF2, ON2. ON vs OFF is the rule and
  * nothing else; OFF vs OFF2 and ON vs ON2 are the noise floor. The per-part doorway cull is forced OFF in every arm by default (`--doorwaycull off`), because the rule must not depend on it (and the
  * shipped default is moving to off); `--doorwaycull default` leaves the page's own state. Each arm also reads the rule's counters (`acDebug.setClosedDoorGate()`: gates narrowed, cells dropped,
  * doors, closed doors, paired doors), so a heading where the rule did nothing says so: a zero diff there proves nothing.
+ *
+ * `--bisect`: at a heading where ON differs from OFF, k = 1..blocked renders with only the first k blocked gates acting (`acDebug.setClosedDoorGate(true, k)`) and compares each with OFF, so the gate that
+ * brings the pixels is named, with its worst door gap (m) from `blocked`.
  *
  * Writes <runs-dir>/<label>/doorclose-twin.json and, per heading, the OFF and ON frames and a diff PNG (the OFF frame dimmed, every differing pixel red) for every heading whose ON vs OFF differs, or
  * for every heading with --save-all. Exit: 0 every heading trusted and ON within the floor of OFF; 4 a trusted heading differs (a missing visible thing to trace); 3 untrusted or the loop not found.
@@ -31,10 +34,13 @@ export interface DcSample {
   ok: boolean; why?: string; w: number; h: number;
   draws: Partial<Record<DcArm, number>>; renders: Partial<Record<DcArm, number>>; cmp: Partial<Record<DcComparison, PixelDiff>>; camPinDelta: number;
   stats: Partial<Record<DcArm, DoorCloseCounters>>;
+  /** --bisect, only when ON differed from OFF: the blocked gates (index, punch centre, cells, worst door gap in m) and, for k = 1..n, the pixels that differ from OFF when only the first k act. */
+  blocked?: { index: number; centre: number[]; cells: number; entryCells: number; gap: number }[];
+  bisect?: { limit: number; px: number; maxD: number; bbox: [number, number, number, number] | null }[];
 }
 
 /** Page task: every arm of one heading. Buffers stay in window.__twin.bufs for the PNG tasks. `cullOverride` is the doorway cull's state in every arm: `false` (forced off) or `null` (the page's own). */
-export function sampleDoorcloseTask(warm: number, cullOverride: 'false' | 'null' = 'false'): string {
+export function sampleDoorcloseTask(warm: number, cullOverride: 'false' | 'null' = 'false', bisect = false): string {
   return `(() => {
   ${COMPARE_JS}
   const T = window.__twin, ac = window.__ac, dbg = window.acDebug;
@@ -94,11 +100,23 @@ export function sampleDoorcloseTask(warm: number, cullOverride: 'false' | 'null'
       out.stats[name] = { on: s.on, narrowedGates: s.narrowedGates | 0, droppedCells: s.droppedCells | 0, doors: s.doors | 0, closedDoors: s.closedDoors | 0, pairedDoors: s.pairedDoors | 0, seeThroughDoors: s.seeThroughDoors | 0, blockedGates: s.blockedGates | 0 };
     }
     for (const [k, a, b] of ${JSON.stringify(COMPARISONS)}) if (T.bufs[a] && T.bufs[b]) out.cmp[k] = twinCompare(T.bufs[a], T.bufs[b], w, h);
+    // Bisect (--bisect): when ON differs from OFF, let only the first k blocked gates act (k = 1..blocked) and compare each frame with OFF: the k where the pixels appear names the gate (its index in \`blocked\`).
+    if (${bisect ? 'true' : 'false'} && out.cmp.onVsOff && out.cmp.onVsOff.n > 0) {
+      out.blocked = dbg.setClosedDoorGate(true, -1).blocked; out.bisect = [];
+      for (let k = 1; k <= out.blocked.length; k++) {
+        dbg.setClosedDoorGate(true, k);
+        for (let i = 0; i < ${Math.max(0, Math.floor(warm))}; i++) frame(null);
+        const buf = new Uint8Array(w * h * 4); frame(buf); T.bufs['B' + k] = buf;
+        const c = twinCompare(buf, T.bufs.OFF, w, h);
+        out.bisect.push({ limit: k, px: c.n, maxD: c.maxD, bbox: c.bbox });
+      }
+      dbg.setClosedDoorGate(true, -1);
+    }
     return out;
   } catch (e) {
     out.ok = false; out.why = String(e && e.stack || e); return out;
   } finally {
-    try { dbg.setClosedDoorGate(prevOv[0] ?? null); } catch (e) { /* reported by the next heading */ }
+    try { dbg.setClosedDoorGate(prevOv[0] ?? null, -1); } catch (e) { /* reported by the next heading */ }
     try { dbg.setDoorwayCull(prevOv[1] ?? null); } catch (e) { /* as above */ }
     if (hadOwnRender) sm.render = prevRender; else delete sm.render;
     window.requestAnimationFrame = realRaf;
@@ -135,7 +153,7 @@ export async function main(argv: string[]): Promise<number> {
   const scenarioName = flag('scenario', 'eastham-square'), label = flag('label', 'doorclose-twin');
   const runsDir = flag('runs-dir', DEFAULT_RUNS_DIR), settleMs = Number(flag('settle-ms', '2500')), warm = Number(flag('warm', '3'));
   const saveAll = argv.includes('--save-all'), floorPx = Number(flag('floor-px', String(DEFAULT_FLOOR_PX)));
-  const cullOverride = flag('doorwaycull', 'off') === 'default' ? 'null' : 'false';
+  const cullOverride = flag('doorwaycull', 'off') === 'default' ? 'null' : 'false', bisect = argv.includes('--bisect');
   const deps = defaultDeps(log, { argv });
   const scenario = deps.loadScenario(scenarioName);
   const dir = join(resolve(runsDir), label);
@@ -167,12 +185,13 @@ export async function main(argv: string[]): Promise<number> {
         const yaw = (k * 2 * Math.PI) / HEADINGS;
         await page.evaluate(`window.acDebug.setPlayerYaw(${yaw})`);
         await page.waitForTimeout(settleMs);
-        const sample = await page.evaluate(sampleDoorcloseTask(warm, cullOverride)) as DcSample;
+        const sample = await page.evaluate(sampleDoorcloseTask(warm, cullOverride, bisect)) as DcSample;
         const verdict = judgeHeading(sample, floorPx);
         rows.push({ heading: k, yaw, sample, verdict });
         const c = (n: DcComparison): string => (sample.cmp[n] ? String(sample.cmp[n]!.n) : '-');
         const st = sample.stats.ON;
         log(`[doorclose-twin] h${k}: draws off ${sample.draws.OFF} on ${sample.draws.ON} | rule narrowed ${st?.narrowedGates ?? '-'} gates, dropped ${st?.droppedCells ?? '-'} cells; doors ${st?.doors ?? '-'} closed ${st?.closedDoors ?? '-'} paired ${st?.pairedDoors ?? '-'} see-through ${st?.seeThroughDoors ?? '-'} | px on-off ${c('onVsOff')} on2-off2 ${c('on2VsOff2')} floor off ${c('offFloor')} on ${c('onFloor')} | ${verdict.trusted ? (verdict.differs ? 'DIFFERS' : 'same') : `untrusted: ${verdict.why.join('; ')}`}`);
+        if (sample.bisect) log(`[doorclose-twin] h${k} bisect (px vs OFF with the first k blocked gates acting): ${sample.bisect.map((b) => `${b.limit}:${b.px}`).join(' ')}; gates ${JSON.stringify(sample.blocked)}`);
         if (!verdict.trusted) worst = Math.max(worst, 3); else if (verdict.differs) worst = Math.max(worst, 4);
         if (sample.ok && (saveAll || verdict.differs || !verdict.trusted)) {
           const save = async (name: string, task: string): Promise<void> => { const u = await page.evaluate(task) as string | null; if (u) writeFileSync(join(dir, name), dataUrlBytes(u)); };

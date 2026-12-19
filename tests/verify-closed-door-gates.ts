@@ -486,6 +486,7 @@ describe('the pixel twin tool (tools/acgl2-doorclose-twin.ts)', () => {
     const seen: { arm: number; rule: boolean | null | undefined; cull: boolean | null | undefined }[] = [];
     const ov: { rule: boolean | null; cull: boolean | null } = { rule: null, cull };
     let renderCalls = 0;
+    const limits: number[] = [];
     const gl = { drawingBufferWidth: 2, drawingBufferHeight: 2, RGBA: 1, UNSIGNED_BYTE: 2, readPixels: (_x: number, _y: number, _w: number, _h: number, _f: number, _t: number, buf: Uint8Array) => { buf.fill(ov.rule ? 7 : 9); } };
     const sm: Record<string, unknown> = { renderer: { getContext: () => gl }, cameraRecord: { pos: [0, 0, 0], quat: [0, 0, 0, 1] }, publishCameraPose: () => {}, render: () => { renderCalls++; } };
     const ctx: Record<string, unknown> = {};
@@ -493,12 +494,12 @@ describe('the pixel twin tool (tools/acgl2-doorclose-twin.ts)', () => {
     ctx.__twin = { loop: () => { (sm.render as () => void)(); seen.push({ arm: seen.length, rule: ov.rule, cull: ov.cull }); } };
     ctx.__ac = { sceneManager: sm, acgl2: { stats: { draws: 5 } } };
     ctx.acDebug = {
-      setClosedDoorGate: (v?: boolean | null) => { if (v !== undefined) ov.rule = v; return { on: ov.rule ?? true, override: ov.rule, narrowedGates: ov.rule === false ? 0 : 2, droppedCells: 4, doors: 1, closedDoors: 1, pairedDoors: 1, seeThroughDoors: 0, blockedGates: 2 }; },
+      setClosedDoorGate: (v?: boolean | null, limit?: number) => { if (v !== undefined) ov.rule = v; if (limit !== undefined) limits.push(limit); return { on: ov.rule ?? true, override: ov.rule, narrowedGates: ov.rule === false ? 0 : 2, droppedCells: 4, doors: 1, closedDoors: 1, pairedDoors: 1, seeThroughDoors: 0, blockedGates: 2, blocked: [{ index: 0, centre: [1, 2, 3], cells: 3, entryCells: 1, gap: 0.1 }, { index: 1, centre: [4, 5, 6], cells: 2, entryCells: 1, gap: 0 }] }; },
       setDoorwayCull: (v?: boolean | null) => { if (v !== undefined) ov.cull = v; return { override: ov.cull }; },
     };
     vm.createContext(ctx);
     const out = vm.runInContext(task, ctx) as DcSample;
-    return { out, seen, ov, renderCalls };
+    return { out, seen, ov, renderCalls, limits };
   }
   it('the page task renders OFF, ON, OFF2, ON2 with the rule flipped per arm and the doorway cull forced off, reads the counters, and restores both overrides', () => {
     const r = runTask(sampleDoorcloseTask(1, 'false'), null);
@@ -513,9 +514,58 @@ describe('the pixel twin tool (tools/acgl2-doorclose-twin.ts)', () => {
     expect(r.out.cmp.offFloor!.n).toBe(0);
     expect(r.ov).toEqual({ rule: null, cull: null });
   });
+  it('--bisect renders with only the first k blocked gates acting, k = 1..n, compares each with OFF, and hands the limit back', () => {
+    const r = runTask(sampleDoorcloseTask(0, 'false', true), null);
+    expect(r.out.bisect!.map((b) => b.limit)).toEqual([1, 2]);
+    expect(r.out.blocked!.map((g) => g.gap)).toEqual([0.1, 0]);
+    expect(r.limits).toEqual([-1, 1, 2, -1, -1]); // the report call, k = 1, k = 2, the reset, the finally
+    const none = runTask(sampleDoorcloseTask(0, 'false', false), null);
+    expect(none.out.bisect).toBeUndefined();
+  });
   it('with --doorwaycull default the cull override is handed back (null) in every arm', () => {
     const r = runTask(sampleDoorcloseTask(0, 'null'), true);
     expect(r.seen.every((x) => x.cull === null)).toBe(true);
     expect(r.ov).toEqual({ rule: null, cull: true });
+  });
+});
+
+describe('the live reports: the worst door gap of a blocked gate, and the limit the twin bisects with', () => {
+  const gateA = gateFor(doorwayAt(5), 0x0100, [0x0101]);
+  const gateB = gateFor(doorwayAt(5, 10), 0x0110, [0x0111]);
+  it('a blocked gate reports the worst doorway vertex distance outside the closed doors (0.25 m short of the top reads 0.25)', () => {
+    const t = new DoorTracker<BuildingGate>();
+    const d = probe({ geometry: { box: [-0.1, 0, 0, 0.1, 2.75, 2], seeThrough: false } });
+    run([gateA], [d], t); run([gateA], [d], t);
+    expect(t.blocked.has(gateA)).toBe(true);
+    expect(t.gaps.get(gateA)).toBeCloseTo(0.25, 6);
+    const exact = new DoorTracker<BuildingGate>();
+    const e = probe();
+    run([gateA], [e], exact); run([gateA], [e], exact);
+    expect(exact.gaps.get(gateA)).toBe(0);
+  });
+  it('ClosedDoorGates.limit lets only the first N blocked gates act, and describeBlocked names them in that order', () => {
+    const blocks = new Map<number, SurfaceCellBlock>([[1, { meshes: new Map(), stabSet: new Set(), gates: [gateA, gateB] }]]);
+    const doors = [probe({ pos: [5, 0, 0] }), probe({ pos: [5, 0, 10] })];
+    const host = new ClosedDoorGates({
+      collectDoors: (out, geometryOf) => { out.length = 0; for (const d of doors) out.push({ ...d, geometry: geometryOf(1) }); },
+      source: {
+        setupOf: () => ({ parts: [1], defaultScale: [], parentIndex: [], holdingLocations: new Map(), connectionPoints: new Map(), placementFrames: new Map([[0x65, { frames: [{ origin: { x: 0, y: 0, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }] }]]) }) as never,
+        gfxBox: (_id, out) => { out[0] = -0.1; out[1] = 0; out[2] = 0; out[3] = 0.1; out[4] = 3; out[5] = 2; return true; },
+        gfxSurfaces: () => [], surfaceType: () => 0,
+      },
+    });
+    host.update(blocks, 1);
+    expect([...host.update(blocks, 1)]).toEqual([gateA, gateB]);
+    const desc = host.describeBlocked();
+    expect(desc.map((g) => g.index)).toEqual([0, 1]);
+    expect(desc[0]).toMatchObject({ cells: 2, entryCells: 1, gap: 0 });
+    // the punch centre is the polygon's mean in the renderer frame: AC (5, 0..2, 0..3) -> x 5, y 0..3, z 0..2; the fan repeats vertices, so check the plane and range only
+    expect(desc[0].centre[0]).toBeCloseTo(5, 2);
+    host.limit = 1;
+    expect([...host.update(blocks, 1)]).toEqual([gateA]);
+    host.limit = 0;
+    expect(host.update(blocks, 1).size).toBe(0);
+    host.limit = Infinity;
+    expect(host.update(blocks, 1).size).toBe(2);
   });
 });

@@ -41,6 +41,8 @@ export class ClosedDoorGates {
   private readonly probes: DoorProbe[] = [];
   private readonly geometry = new Map<number, { geom: DoorGeometry | null; retryAt: number }>();
   private updates = 0;
+  /** Debug (the twin's bisect): only the first `limit` blocked gates take effect. Infinity = all. */
+  limit = Infinity;
   private gateSource: Map<number, SurfaceCellBlock> | null = null;
   private readonly geometryOf = (setupId: number): DoorGeometry | null => {
     let e = this.geometry.get(setupId);
@@ -71,7 +73,23 @@ export class ClosedDoorGates {
     this.deps.collectDoors(this.probes, this.geometryOf);
     this.tracker.update(this.probes, this.gatesOf, generation, gateFootprintOf);
     this.gateSource = null;
-    return this.tracker.blocked;
+    const blocked = this.tracker.blocked;
+    if (this.limit >= blocked.size) return blocked;
+    const some = new Set<object>(); let n = 0;
+    for (const g of blocked) { if (n++ >= this.limit) break; some.add(g); }
+    return some;
+  }
+
+  /** The gates blocked by the latest update, in the order `limit` takes them: their punch centre (renderer frame), cell counts and the worst door gap (m). For the live reports. */
+  describeBlocked(): { index: number; centre: number[]; cells: number; entryCells: number; gap: number }[] {
+    const out: { index: number; centre: number[]; cells: number; entryCells: number; gap: number }[] = [];
+    let i = 0;
+    for (const g of this.tracker.blocked) {
+      const t = g.punch?.tris; let cx = 0, cy = 0, cz = 0, n = 0;
+      if (t) for (let k = 0; k + 2 < t.length; k += 3) { cx += t[k]; cy += t[k + 1]; cz += t[k + 2]; n++; }
+      out.push({ index: i++, centre: n ? [cx / n, cy / n, cz / n].map((v) => Math.round(v * 100) / 100) : [], cells: g.cells.length, entryCells: g.entryCells?.length ?? 0, gap: Math.round((this.tracker.gaps.get(g) ?? 0) * 1000) / 1000 });
+    }
+    return out;
   }
 
   /** The rule is off: forget the doors (a door must read closed again for the hysteresis once the rule is back on) and the blocked set. */

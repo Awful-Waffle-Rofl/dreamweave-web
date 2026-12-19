@@ -18110,11 +18110,12 @@ async function main() {
       /**
        * DreamWeave perf (W3, dreamweave/world/closedDoorGate.ts): a doorway whose doors are all closed and opaque opens only its entry cells (the rooms behind it are not drawn from outside).
        * ON by default in DreamWeave (`?doorclose=0` turns it off); a boolean overrides the page switch, `null` follows it again. No argument reports only: `narrowedGates` is the open gates the rule
-       * narrowed in the last surface-cell pass and `droppedCells` the cells it dropped before other gates' union; `doors` / `closedDoors` / `pairedDoors` / `seeThroughDoors` are the tracker's counts.
+       * narrowed in the last surface-cell pass and `droppedCells` the cells it kept shut (net of other open gates); `limit` (second argument, -1 = all) lets only the first N blocked gates act (the twin's bisect); `blocked` lists them with their door gap; `doors` / `closedDoors` / `pairedDoors` / `seeThroughDoors` are the tracker's counts.
        */
-      setClosedDoorGate: (on?: boolean | null) => {
+      setClosedDoorGate: (on?: boolean | null, limit?: number) => {
         if (on !== undefined) closedDoorDebug = on === null ? null : !!on;
-        return { on: closedDoorDebug ?? closedDoorOn(), override: closedDoorDebug, ...closedDoorStats, ...closedDoorGates.stats };
+        if (limit !== undefined) closedDoorGates.limit = limit < 0 || !Number.isFinite(limit) ? Infinity : limit;
+        return { on: closedDoorDebug ?? closedDoorOn(), override: closedDoorDebug, limit: closedDoorGates.limit, ...closedDoorStats, ...closedDoorGates.stats, blocked: closedDoorGates.describeBlocked() };
       },
       /** CORE.14.b.1 — A/B toggle for the doorway-gate rule (verification). */
       setPortalGating: (on: boolean) => { surfacePortalGatingEnabled = !!on; return surfacePortalGatingEnabled; },

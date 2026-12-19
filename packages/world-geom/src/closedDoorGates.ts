@@ -219,13 +219,15 @@ export class DoorTracker<G extends DoorGateKey = DoorGateKey> {
   private readonly live = new Set<number>();
   /** The gates blocked by the latest update. */
   readonly blocked = new Set<G>();
+  /** Per blocked gate: the worst doorway vertex's distance (m) outside the closed doors' boxes (0 = fully inside; at most DOOR_COVER_MARGIN). The live reports read it: the pixels a gap lets through. */
+  readonly gaps = new Map<G, number>();
 
-  clear(): void { this.entries.clear(); this.gateDoors.clear(); this.blocked.clear(); }
+  clear(): void { this.entries.clear(); this.gateDoors.clear(); this.blocked.clear(); this.gaps.clear(); }
 
   update(
     probes: readonly DoorProbe[], gatesOf: () => Iterable<G>, generation: number, footprintOf: (g: G) => GateFootprint | null,
   ): void {
-    this.blocked.clear();
+    this.blocked.clear(); this.gaps.clear();
     const st = this.stats;
     st.doors = probes.length; st.closedDoors = 0; st.pairedDoors = 0; st.seeThroughDoors = 0; st.blockedGates = 0;
     // 1. Hysteresis: open at once, closed after the raw state has held.
@@ -275,7 +277,7 @@ export class DoorTracker<G extends DoorGateKey = DoorGateKey> {
       for (const e of list) if (e.closedFrames < this.closeAfterFrames || e.seeThrough) { all = false; break; }
       if (!all) continue;
       // Covered when every doorway vertex lies inside some door's box (grown by DOOR_COVER_MARGIN).
-      let covered = true;
+      let covered = true, worst = 0;
       for (let k = 0; k < fp.verts.length && covered; k += 3) {
         let best = Infinity;
         for (const e of list) {
@@ -283,9 +285,10 @@ export class DoorTracker<G extends DoorGateKey = DoorGateKey> {
           best = Math.min(best, doorBoxGap(p.geometry!.box, p.pos, p.quat, p.scale, fp.verts[k], fp.verts[k + 1], fp.verts[k + 2]));
         }
         if (best > DOOR_COVER_MARGIN) covered = false;
+        if (best > worst) worst = best;
       }
       if (!covered) continue;
-      this.blocked.add(g);
+      this.blocked.add(g); this.gaps.set(g, worst);
       st.blockedGates++;
     }
   }
