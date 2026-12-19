@@ -243,9 +243,8 @@ describe('doorway queries: drop, release and leaks', () => {
     const keys = [0, 1, 2, 3, 4].map((i) => buildingGateKey(0x0102, i, 0));
     for (let i = 0; i < WATCHDOG_FRAMES + 5 && dq.active; i++) { dq.beginFrame(POSE); for (const k of keys) { dq.note(k); if (dq.begin(k)) dq.end(); } }
     expect(dq.active).toBe(false);
-    expect(gl.queries.some((q) => !q.deleted)).toBe(true);
-    dq.beginFrame(POSE);
-    expect(gl.queries.every((q) => q.deleted)).toBe(true);
+    expect(gl.queries.length).toBeGreaterThanOrEqual(15); // 5 doorways x QUERY_RING were issued, none answered
+    expect(gl.queries.every((q) => q.deleted)).toBe(true); // freed in the frame that latched, not kept for the session
     const gl2 = new FakeQueryGL();
     const dq2 = new DoorwayQueries(gl2);
     frame(dq2); frame(dq2);

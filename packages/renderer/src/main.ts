@@ -3164,7 +3164,7 @@ async function main() {
         const cr = sceneManager.cameraRecord, q = cr.quat, p = doorwayQueryPose;
         p[0] = cr.pos[0]; p[1] = cr.pos[1]; p[2] = cr.pos[2];
         p[3] = -2 * (q[0] * q[2] + q[3] * q[1]); p[4] = -2 * (q[1] * q[2] - q[3] * q[0]); p[5] = -(1 - 2 * (q[0] * q[0] + q[1] * q[1]));
-        const el = sceneManager.renderer.domElement, size = el.width * 65536 + el.height, ratio = sceneManager.renderer.getPixelRatio();
+        const rend = sceneManager.renderer, el = rend?.domElement, size = el ? el.width * 65536 + el.height : -1, ratio = rend?.getPixelRatio() ?? -1;
         if (size !== doorwayQuerySize || ratio !== doorwayQueryRatio) { if (doorwayQuerySize >= 0) dq.reset(); doorwayQuerySize = size; doorwayQueryRatio = ratio; }
         dq.begin(p);
       }
