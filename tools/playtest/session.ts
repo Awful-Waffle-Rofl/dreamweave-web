@@ -122,8 +122,8 @@ export function makeAgentPort(profile: string): AgentPort {
     use: (target) => tool('ac_use', { target }),
     give: (item, target) => tool('ac_give', { item, target }),
     attack: (target) => tool('ac_attack', { target }, true),
-    travel: async (timeoutMs) => {
-      const o = await TOOL_BY_NAME.get('ac_travel')!.run({ profile, timeout_s: Math.max(1, Math.ceil(timeoutMs / 1000)) });
+    travel: async (timeoutMs, arriveIn) => {
+      const o = await TOOL_BY_NAME.get('ac_travel')!.run({ profile, timeout_s: Math.max(1, Math.ceil(timeoutMs / 1000)), ...(arriveIn && arriveIn.length > 0 ? { arrive_in: arriveIn.map((n) => `0x${n.toString(16)}`).join(',') } : {}) });
       const t = parseTravelText(o.text);
       return travelAnswer(o, t);
     },

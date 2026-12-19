@@ -43,24 +43,41 @@ const planG = (pb: Playbook, o: Record<string, unknown> = {}): Plan => planGuide
 
 describe('strict enter walks the landblock set', () => {
   it('Mnemosyne `site` (a guide-text coordinate, so a place exists): navto set + travel, not navto step', () => {
-    expect(lines(stepOf(planReal('Mnemosyne'), 'site'))).toEqual(['shard navto set Mnemosyne site', 'agent travel (600000ms)']);
+    expect(lines(stepOf(planReal('Mnemosyne'), 'site'))).toEqual(['shard navto set Mnemosyne site', 'agent travel (600000ms) [arrive in landblocks 0x029D]']);
   });
 
   it('StoneTool `vault`: navto set + travel', () => {
-    expect(lines(stepOf(planReal('StoneTool'), 'vault'))).toEqual(['shard navto set StoneTool vault', 'agent travel (600000ms)']);
+    expect(lines(stepOf(planReal('StoneTool'), 'vault'))).toEqual(['shard navto set StoneTool vault', 'agent travel (600000ms) [arrive in landblocks 0x0137]']);
   });
 
   it('GemOfImpulse `area` and `tunnels` (no place of their own) walk their sets too', () => {
     const p = planReal('GemOfImpulse');
-    expect(lines(stepOf(p, 'area'))).toEqual(['shard navto set GemOfImpulse area', 'agent travel (600000ms)']);
-    expect(lines(stepOf(p, 'tunnels'))).toEqual(['shard navto set GemOfImpulse tunnels', 'agent travel (600000ms)']);
+    expect(lines(stepOf(p, 'area'))).toEqual(['shard navto set GemOfImpulse area', 'agent travel (600000ms) [arrive in landblocks 0x02D2]']);
+    expect(lines(stepOf(p, 'tunnels'))).toEqual(['shard navto set GemOfImpulse tunnels', 'agent travel (600000ms) [arrive in landblocks 0x02C6]']);
   });
 
   it('a pin with a wcid no longer adds a walkUse in strict (the route already goes through the portal); the travel has no fallback', () => {
     const g = guideOf([step('e', { enter: 'in' }, { pin: { wcid: 700 } })], { landblockSets: { in: ['0x0137'] } });
     const s = planG(pbOf(g)).steps[0];
-    expect(s.actions).toEqual([{ kind: 'shard', verb: 'navto set G in' }, { kind: 'agent', op: 'travel', timeoutMs: 600000 }]);
+    expect(s.actions).toEqual([{ kind: 'shard', verb: 'navto set G in' }, { kind: 'agent', op: 'travel', timeoutMs: 600000, arriveIn: [0x0137] }]);
     expect(s.mode).toBe('real');
+  });
+
+  it('the enter travel carries EVERY landblock of the set (hex strings read as numbers, an entry that is not hex dropped); a set with none left plans a plain travel', () => {
+    const many = guideOf([step('e', { enter: 'in' })], { landblockSets: { in: ['0x0137', '0x01E2', 'zz'] } });
+    expect(planG(pbOf(many)).steps[0].actions[1]).toEqual({ kind: 'agent', op: 'travel', timeoutMs: 600000, arriveIn: [0x0137, 0x01e2] });
+    const none = guideOf([step('e', { enter: 'in' })], { landblockSets: { in: ['zz'] } });
+    expect(planG(pbOf(none)).steps[0].actions[1]).toEqual({ kind: 'agent', op: 'travel', timeoutMs: 600000 });
+  });
+
+  it('only an enter-set leaf carries arriveIn: a kill, a talk and a placed enter in a guide with no such set plan plain travels', () => {
+    const g = guideOf([step('k', { kill: 600, need: 1 }), step('e', { enter: 'nowhere' }, { npc: 600 })], { landblockSets: { in: ['0x0137'] } });
+    const acts = planG(pbOf(g)).steps.flatMap((s) => s.actions);
+    expect(acts.filter((a) => a.kind === 'agent' && a.op === 'travel' && a.arriveIn !== undefined)).toEqual([]);
+  });
+
+  it('describeAction names the landblocks a travel is for', () => {
+    expect(describeAction({ kind: 'agent', op: 'travel', timeoutMs: 600000, arriveIn: [0x0137, 0x01e2] })).toBe('agent travel (600000ms) [arrive in landblocks 0x0137,0x01E2]');
   });
 
   it('a key the guide has no set for keeps the old routes: a placed step goes to its place, an unplaced one is a gap', () => {
@@ -75,7 +92,7 @@ describe('strict enter walks the landblock set', () => {
     const outer = guideOf([step('w', { allSteps: true }, { guide: { id: 'Inner', through: 'i' }, npc: 5 })]);
     const pb = pbOf(outer);
     pb.guides.Inner = inner;
-    expect(lines(planG(pb).steps[0])).toEqual(['shard navto set Inner k', 'agent travel (600000ms)']);
+    expect(lines(planG(pb).steps[0])).toEqual(['shard navto set Inner k', 'agent travel (600000ms) [arrive in landblocks 0x0002]']);
   });
 
   it('non-strict is unchanged: a placed enter is `goto step` (plus walkUse of a pinned portal), an unplaced one `goto set`', () => {
@@ -83,6 +100,8 @@ describe('strict enter walks the landblock set', () => {
     expect(lines(planGuide(pbOf(pinned), 'G').steps[0])).toEqual(['shard goto step G e', 'agent walkUse 700']);
     const bare = guideOf([step('e', { enter: 'in' })], { landblockSets: { in: ['0x0137'] } });
     expect(lines(planGuide(pbOf(bare), 'G').steps[0])).toEqual(['shard goto set G in']);
+    // The non-strict travel mode keeps its navto + fallback travel, with no arriveIn.
+    expect(planGuide(pbOf(bare), 'G', { travel: true }).steps[0].actions).toEqual([{ kind: 'shard', verb: 'navto set G in' }, { kind: 'agent', op: 'travel', timeoutMs: 600000, fallback: { kind: 'shard', verb: 'goto set G in' } }]);
   });
 });
 

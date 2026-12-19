@@ -132,9 +132,12 @@ class Agent {
   /** What `travel` answers: ok, or a typed failure reason. */
   travelAnswer: { ok: boolean; reason?: string } = { ok: true };
   travels: number[] = [];
-  travel = async (timeoutMs: number): Promise<{ ok: boolean; text: string; reason?: string | null; elapsedMs?: number }> => {
+  /** The `arriveIn` argument of each travel call (undefined when the call carried none). */
+  arriveIns: Array<number[] | undefined> = [];
+  travel = async (timeoutMs: number, arriveIn?: number[]): Promise<{ ok: boolean; text: string; reason?: string | null; elapsedMs?: number }> => {
     this.calls.push('travel');
     this.travels.push(timeoutMs);
+    this.arriveIns.push(arriveIn);
     if (this.throwOn === 'travel') throw new Error('daemon exploded');
     return this.travelAnswer.ok
       ? { ok: true, text: 'travel arrived after 12.0 s (3 steps)', reason: null, elapsedMs: 12_000 }
@@ -1386,6 +1389,20 @@ const pickUp = (wcid: number, o: { fallback?: Action; expectStamp?: string; ifMi
 const travelSteps = (): Action[] => [shard('navto npc 11'), travelTo(), use(11, 'Edda')];
 
 describe('travel: navto, then the agent follows the route', () => {
+  it('an arriveIn travel hands its landblocks to the port; a plain travel hands none; an arrival inside the set is an arrival', async () => {
+    const r = rig();
+    completes(r, 's0');
+    const inSet: Action = { kind: 'agent', op: 'travel', timeoutMs: 600000, arriveIn: [0x01e2] };
+    const rec = await runPlan(planOf([stepOf('s0', [shard('navto set G in'), inSet, use(11, 'Edda')], { travel: true })]), r.ports, { retries: 0 });
+    expect(rec).toMatchObject({ result: 'pass' });
+    expect(r.agent.arriveIns).toEqual([[0x01e2]]);
+    expect(rec.steps[0].travel).toEqual([{ outcome: 'arrived', reason: null, fallbackUsed: false, elapsedMs: 12000 }]);
+    const r2 = rig();
+    completes(r2, 's0');
+    await runPlan(planOf([stepOf('s0', travelSteps(), { travel: true })]), r2.ports, { retries: 0 });
+    expect(r2.agent.arriveIns).toEqual([undefined]);
+  });
+
   it('arrives: the goto fallback never runs, the step is recorded arrived, and a full plan stays PASS', async () => {
     const r = rig();
     completes(r, 's0');
